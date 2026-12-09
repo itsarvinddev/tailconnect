@@ -1,5 +1,13 @@
 # TailAssist
 
+<!--
+  Public v1.0 Proof-of-Work Badges (uncomment once repo is public and stats.tailassist.dev is live):
+  [![Latest Release](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fstats.tailassist.dev%2Fpublic-stats.json&query=%24.github.latest_version&label=release&color=0ea5e9&style=flat-square)](https://github.com/itsarvinddev/tailassist/releases)
+  [![Total Downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fstats.tailassist.dev%2Fpublic-stats.json&query=%24.github.total_downloads&label=downloads&color=10b981&style=flat-square)](https://github.com/itsarvinddev/tailassist/releases)
+  [![Active Installs (30d)](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fstats.tailassist.dev%2Fpublic-stats.json&query=%24.installs.mau_30d&label=active%20installs%20(30d)&color=6366f1&style=flat-square)](docs/telemetry.md)
+  [![Direct P2P Rate](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fstats.tailassist.dev%2Fpublic-stats.json&query=%24.sessions.direct_p2p_pct&suffix=%25&label=direct%20P2P&color=22c55e&style=flat-square)](docs/telemetry.md)
+-->
+
 > **Status:** Private repository under active development (planned open-source release at `v1.0`).
 
 **TailAssist** is a serverless, zero-CLI remote desktop and integrated Meet application built on **embedded Tailscale (`tsnet`)** and **WebRTC (`pion/webrtc/v4`)**.
@@ -39,8 +47,11 @@ tailassist/
 │   ├── clipboard/     # Clipboard syncer interface + SHA-256 LoopGuard
 │   ├── files/         # Transfer offer/approval manager + resumable SHA-256 transfers
 │   ├── storage/       # SQLite repository interface + schema.sql
+│   ├── telemetry/     # Privacy-first proof-of-work telemetry (zero PII, monthly rotating hash)
 │   └── webui/         # Dual-mode embed (!embedui fallback, embedui embeds dist/)
-├── docs/              # Architecture, protocol specification, and MVP roadmap
+├── services/
+│   └── stats-worker/  # Self-hosted Cloudflare Worker + D1 public stats collector ($0/mo)
+├── docs/              # Architecture, protocol, telemetry specification, and MVP roadmap
 └── scripts/           # Full verification scripts
 ```
 
@@ -81,8 +92,19 @@ make dev-web     # terminal 2 (http://127.0.0.1:5173, proxies /api to :7443)
 
 Open `http://127.0.0.1:7443` (or `:5173` during frontend HMR) to inspect the TailAssist Host Dashboard, create rooms with 6-digit PINs, simulate guest join requests, and exercise the Host Approval Gate.
 
+## Privacy-First Telemetry & Proof-of-Work Stats
+
+TailAssist includes an auditable, zero-PII telemetry pipeline (`internal/telemetry` + `services/stats-worker`) for verifiable active installs, OS breakdown, and Direct WebRTC P2P percentages:
+
+- **Zero PII:** Never collects or logs IPs, Tailscale logins/emails, tailnet names, hostnames, room tokens, clipboard contents, or filenames.
+- **Monthly Rotating Hash:** Derives `SHA256(local_0600_seed + ":" + YYYY-MM)` so there is zero cross-month tracking, locally throttled to at most 1 heartbeat per UTC day.
+- **Transparent & Opt-Out:** Disabled by default in `--dev-local`, unconditionally honors `DO_NOT_TRACK=1`, `TAILASSIST_NO_TELEMETRY=1`, and `--no-telemetry`, and exposes a live toggle + exact JSON payload inspector in the **Settings** tab.
+
+See [Telemetry & Public Stats Specification](docs/telemetry.md) for the exact wire schemas, Cloudflare Worker + D1 deployment steps, and Shields.io badge templates.
+
 ## Documentation
 
 - [Architecture Blueprint](docs/architecture.md)
 - [Wire Protocol Specification](docs/protocol.md)
+- [Privacy-First Telemetry & Public Stats](docs/telemetry.md)
 - [MVP Roadmap & Open-Source Release Checklist](docs/roadmap.md)

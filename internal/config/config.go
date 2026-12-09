@@ -32,6 +32,8 @@ const (
 	DefaultMaxClipboardBytes = 2 * 1024 * 1024        // 2 MiB
 	DefaultMaxFileBytes      = 4 * 1024 * 1024 * 1024 // 4 GiB
 	DefaultLogLevel          = "info"
+	DefaultTelemetryEndpoint = "https://stats.tailassist.dev/v1/event"
+	DefaultPostHogHost       = "https://us.i.posthog.com"
 )
 
 // Config holds runtime settings shared by apps/agent and apps/desktop.
@@ -48,9 +50,15 @@ type Config struct {
 	TailscaleAPIKey   string
 	TailscaleTailnet  string
 	LogLevel          string
+	TelemetryEnabled  bool
+	TelemetryBackend  string
+	TelemetryEndpoint string
+	PostHogAPIKey     string
+	PostHogHost       string
 }
 
 // Default returns a Config populated with safe, runnable defaults.
+// Telemetry is disabled by default in --dev-local mode.
 func Default() Config {
 	return Config{
 		Mode:              ModeDevLocal,
@@ -63,6 +71,10 @@ func Default() Config {
 		MaxClipboardBytes: DefaultMaxClipboardBytes,
 		MaxFileBytes:      DefaultMaxFileBytes,
 		LogLevel:          DefaultLogLevel,
+		TelemetryEnabled:  false,
+		TelemetryBackend:  "noop",
+		TelemetryEndpoint: "",
+		PostHogHost:       DefaultPostHogHost,
 	}
 }
 
@@ -127,6 +139,44 @@ func LoadFromEnv() (Config, error) {
 		cfg.LogLevel = strings.ToLower(v)
 	}
 
+	// Mode-sensitive telemetry defaults: disabled in dev-local, enabled in tailnet
+	// unless overridden by env vars or persisted user preference.
+	if cfg.Mode == ModeTailnet {
+		cfg.TelemetryEnabled = true
+		cfg.TelemetryBackend = "worker"
+		cfg.TelemetryEndpoint = DefaultTelemetryEndpoint
+	} else {
+		cfg.TelemetryEnabled = false
+		cfg.TelemetryBackend = "noop"
+		cfg.TelemetryEndpoint = ""
+	}
+
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY_ENDPOINT")); v != "" {
+		cfg.TelemetryEndpoint = v
+		if cfg.TelemetryBackend == "noop" {
+			cfg.TelemetryBackend = "worker"
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_POSTHOG_KEY")); v != "" {
+		cfg.PostHogAPIKey = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_POSTHOG_HOST")); v != "" {
+		cfg.PostHogHost = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY_BACKEND")); v != "" {
+		cfg.TelemetryBackend = strings.ToLower(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid TAILASSIST_TELEMETRY: %w", err)
+		}
+		cfg.TelemetryEnabled = b
+	}
+	if isTruthyOptOut(os.Getenv("DO_NOT_TRACK")) || isTruthyOptOut(os.Getenv("TAILASSIST_NO_TELEMETRY")) {
+		cfg.TelemetryEnabled = false
+	}
+
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -160,7 +210,27 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("unsupported log level %q", c.LogLevel)
 	}
+	switch c.TelemetryBackend {
+	case "worker", "posthog", "hybrid", "noop":
+	default:
+		return fmt.Errorf("unsupported telemetry backend %q", c.TelemetryBackend)
+	}
 	return nil
+}
+
+// TelemetryStatePath returns the 0600 JSON file path used for the rotating
+// telemetry seed, daily throttle marker, and user toggle preference.
+func (c Config) TelemetryStatePath() string {
+	return filepath.Join(c.DataDir, "telemetry.json")
+}
+
+func isTruthyOptOut(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 // DatabasePath returns the resolved SQLite database file path under DataDir.

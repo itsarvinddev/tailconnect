@@ -13,8 +13,9 @@ go test -race ./...
 echo "==> Running Biome lint/format check..."
 bun run lint
 
-echo "==> Running TypeScript typecheck..."
+echo "==> Running TypeScript typecheck & worker tests..."
 bun run typecheck
+bun run test:worker
 
 echo "==> Building web bundle and embedded Go binaries..."
 make build

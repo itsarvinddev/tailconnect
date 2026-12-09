@@ -45,6 +45,10 @@ func runFallback(args []string) error {
 	defer stop()
 
 	app := NewDesktopApp(cfg)
+	if app.Telemetry != nil {
+		defer func() { _ = app.Telemetry.Close() }()
+		app.Telemetry.TriggerHeartbeat()
+	}
 	if err := app.Node.Start(ctx); err != nil {
 		return err
 	}

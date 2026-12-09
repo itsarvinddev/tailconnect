@@ -11,12 +11,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/config"
 	"github.com/itsarvinddev/tailassist/internal/signaling"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
+	"github.com/itsarvinddev/tailassist/internal/telemetry"
 	"github.com/itsarvinddev/tailassist/internal/webui"
 )
 
@@ -39,14 +41,36 @@ func run(args []string) error {
 	devLocal := fs.Bool("dev-local", cfg.Mode == config.ModeDevLocal, "run local HTTP server without embedded tsnet")
 	addr := fs.String("addr", cfg.Addr, "HTTP listen address in --dev-local mode")
 	hostname := fs.String("hostname", cfg.Hostname, "TailAssist host display name")
+	noTelemetry := fs.Bool("no-telemetry", false, "disable anonymous proof-of-work telemetry for this run")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
+	explicitTelemetry := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY")) != ""
+	explicitEndpoint := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY_ENDPOINT")) != ""
+	explicitBackend := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY_BACKEND")) != ""
+
 	if *devLocal {
 		cfg.Mode = config.ModeDevLocal
+		if !explicitTelemetry {
+			cfg.TelemetryEnabled = false
+		}
+		if !explicitBackend && !explicitEndpoint {
+			cfg.TelemetryBackend = "noop"
+			cfg.TelemetryEndpoint = ""
+		}
 	} else {
 		cfg.Mode = config.ModeTailnet
+		if !explicitTelemetry {
+			cfg.TelemetryEnabled = true
+		}
+		if !explicitBackend && !explicitEndpoint {
+			cfg.TelemetryBackend = "worker"
+			cfg.TelemetryEndpoint = config.DefaultTelemetryEndpoint
+		}
+	}
+	if *noTelemetry {
+		cfg.TelemetryEnabled = false
 	}
 	cfg.Addr = *addr
 	cfg.Hostname = *hostname
@@ -63,6 +87,51 @@ func run(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	reporter, err := telemetry.BuildReporter(
+		cfg.TelemetryBackend,
+		cfg.TelemetryEndpoint,
+		cfg.PostHogAPIKey,
+		cfg.PostHogHost,
+		appVersion,
+	)
+	if err != nil {
+		logger.Warn("telemetry reporter disabled due to config error", "error", err)
+		reporter = telemetry.NoopReporter{}
+	}
+
+	getenv := os.Getenv
+	if *noTelemetry {
+		getenv = func(key string) string {
+			if key == "TAILASSIST_NO_TELEMETRY" {
+				return "1"
+			}
+			return os.Getenv(key)
+		}
+	}
+
+	telemetryClient, err := telemetry.NewClient(telemetry.ClientConfig{
+		StatePath:      cfg.TelemetryStatePath(),
+		DefaultEnabled: cfg.TelemetryEnabled,
+		AppVersion:     appVersion,
+		Reporter:       reporter,
+		Getenv:         getenv,
+		Logger:         logger,
+	})
+	if err != nil {
+		logger.Warn("falling back to ephemeral telemetry state", "error", err)
+		telemetryClient, _ = telemetry.NewClient(telemetry.ClientConfig{
+			DefaultEnabled: false,
+			AppVersion:     appVersion,
+			Reporter:       telemetry.NoopReporter{},
+			Getenv:         getenv,
+			Logger:         logger,
+		})
+	}
+	if telemetryClient != nil {
+		defer func() { _ = telemetryClient.Close() }()
+		telemetryClient.TriggerHeartbeat()
+	}
 
 	node := tailnet.NewLocalDevNode(cfg.Hostname, cfg.Addr)
 	if err := node.Start(ctx); err != nil {
@@ -83,6 +152,7 @@ func run(args []string) error {
 		Version:    appVersion,
 		Manager:    roomMgr,
 		Node:       node,
+		Telemetry:  telemetryClient,
 		EmbeddedUI: webui.IsEmbedded(),
 		StartedAt:  time.Now().UTC(),
 	})

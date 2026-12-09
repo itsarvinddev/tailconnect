@@ -9,6 +9,8 @@ import type {
   ListRoomsResponse,
   RevokeParticipantRequest,
   Room,
+  TelemetryStatus,
+  UpdateTelemetryRequest,
 } from '@tailassist/protocol';
 
 export class ApiError extends Error {
@@ -79,6 +81,15 @@ export const api = {
   revokeParticipant: (roomId: string, req: RevokeParticipantRequest): Promise<JoinRoomResponse> =>
     requestJSON<JoinRoomResponse>(`/api/rooms/${encodeURIComponent(roomId)}/revoke`, {
       method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  getTelemetrySettings: (): Promise<TelemetryStatus> =>
+    requestJSON<TelemetryStatus>('/api/settings/telemetry'),
+
+  updateTelemetrySettings: (req: UpdateTelemetryRequest): Promise<TelemetryStatus> =>
+    requestJSON<TelemetryStatus>('/api/settings/telemetry', {
+      method: 'PATCH',
       body: JSON.stringify(req),
     }),
 

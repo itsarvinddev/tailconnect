@@ -2,16 +2,19 @@ package signaling
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
+	"github.com/itsarvinddev/tailassist/internal/telemetry"
 )
 
 func TestRoomLifecycleAndApprovalGate(t *testing.T) {
@@ -230,5 +233,122 @@ func TestManagerConcurrentAccess(t *testing.T) {
 	}
 	if snap.ApprovedCount != 17 { // 1 host + 16 peers
 		t.Fatalf("expected 17 approved participants, got %d", snap.ApprovedCount)
+	}
+}
+
+type captureReporter struct {
+	ch chan telemetry.Event
+}
+
+func (r *captureReporter) Name() string     { return "capture" }
+func (r *captureReporter) Endpoint() string { return "https://stats.example.test/v1/event" }
+func (r *captureReporter) Close() error     { return nil }
+func (r *captureReporter) Report(_ context.Context, ev telemetry.Event) error {
+	r.ch <- ev
+	return nil
+}
+
+func TestTelemetrySettingsEndpointsAndSessionEndHook(t *testing.T) {
+	rep := &captureReporter{ch: make(chan telemetry.Event, 4)}
+	tc, err := telemetry.NewClient(telemetry.ClientConfig{
+		StatePath:      filepath.Join(t.TempDir(), "telemetry.json"),
+		DefaultEnabled: false,
+		AppVersion:     "0.1.0-test",
+		Reporter:       rep,
+		Getenv:         func(string) string { return "" },
+	})
+	if err != nil {
+		t.Fatalf("telemetry.NewClient failed: %v", err)
+	}
+	defer func() { _ = tc.Close() }()
+
+	srv := NewServer(ServerConfig{
+		Version:   "0.1.0-test",
+		Manager:   NewManager(ManagerConfig{HostName: "telemetry-host"}),
+		Node:      tailnet.NewLocalDevNode("telemetry-host", "127.0.0.1:7443"),
+		Telemetry: tc,
+	})
+
+	// GET starts disabled by default.
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/settings/telemetry", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET telemetry status = %d, want 200", rec.Code)
+	}
+	var st protocol.TelemetryStatus
+	if err := json.NewDecoder(rec.Body).Decode(&st); err != nil {
+		t.Fatalf("decode telemetry status: %v", err)
+	}
+	if st.Enabled {
+		t.Fatal("expected initial telemetry enabled=false")
+	}
+
+	// PATCH enables telemetry.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/settings/telemetry", bytes.NewBufferString(`{"enabled":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH telemetry status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	if !tc.Enabled() {
+		t.Fatal("expected telemetry client enabled=true after PATCH")
+	}
+
+	// Create room, join & approve guest, then close room -> emits session_end.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/rooms", bytes.NewBufferString(`{"title":"Telemetry Test","mode":"guest_funnel"}`)))
+	var created protocol.CreateRoomResponse
+	_ = json.NewDecoder(rec.Body).Decode(&created)
+
+	joinBody, _ := json.Marshal(protocol.JoinRoomRequest{
+		Token:       created.Room.Token,
+		PIN:         created.Room.PIN,
+		DisplayName: "Guest",
+		Role:        protocol.RoleGuest,
+	})
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/rooms/"+created.Room.ID+"/join", bytes.NewReader(joinBody)))
+	var joined protocol.JoinRoomResponse
+	_ = json.NewDecoder(rec.Body).Decode(&joined)
+
+	approveBody, _ := json.Marshal(protocol.ApproveParticipantRequest{ParticipantID: joined.Participant.ID})
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/rooms/"+created.Room.ID+"/approve", bytes.NewReader(approveBody)))
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/rooms/"+created.Room.ID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE room status = %d, want 200", rec.Code)
+	}
+
+	select {
+	case ev := <-rep.ch:
+		if ev.Type != telemetry.EventSessionEnd || ev.Mode != telemetry.SessionModeMeetGuest {
+			t.Fatalf("unexpected session_end event: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for session_end telemetry event")
+	}
+
+	// Verify DO_NOT_TRACK returns 409 Conflict when trying to enable.
+	lockedClient, err := telemetry.NewClient(telemetry.ClientConfig{
+		DefaultEnabled: false,
+		AppVersion:     "0.1.0-test",
+		Getenv: func(k string) string {
+			if k == "DO_NOT_TRACK" {
+				return "1"
+			}
+			return ""
+		},
+	})
+	if err != nil {
+		t.Fatalf("locked NewClient failed: %v", err)
+	}
+	defer func() { _ = lockedClient.Close() }()
+
+	lockedSrv := NewServer(ServerConfig{Telemetry: lockedClient})
+	rec = httptest.NewRecorder()
+	lockedSrv.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/settings/telemetry", bytes.NewBufferString(`{"enabled":true}`)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict under DO_NOT_TRACK=1, got %d (%s)", rec.Code, rec.Body.String())
 	}
 }

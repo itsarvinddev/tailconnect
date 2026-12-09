@@ -37,6 +37,15 @@ type ManagerConfig struct {
 type roomRecord struct {
 	room         protocol.Room
 	participants map[string]*protocol.Participant
+	peakApproved int
+}
+
+// RoomCloseSummary captures anonymized session metrics at room close time.
+type RoomCloseSummary struct {
+	AlreadyClosed bool
+	Mode          protocol.RoomMode
+	PeakApproved  int
+	Duration      time.Duration
 }
 
 // Manager maintains active rooms and enforces the Host Approval Gate.
@@ -127,6 +136,7 @@ func (m *Manager) CreateRoom(req protocol.CreateRoomRequest) (protocol.Room, err
 		participants: map[string]*protocol.Participant{
 			hostParticipant.ID: hostParticipant,
 		},
+		peakApproved: 1,
 	}
 
 	m.mu.Lock()
@@ -175,14 +185,30 @@ func (m *Manager) GetRoom(roomID string) (protocol.Room, error) {
 
 // CloseRoom terminates a room and revokes all non-host participants.
 func (m *Manager) CloseRoom(roomID string) (protocol.Room, error) {
+	room, _, err := m.CloseRoomWithSummary(roomID)
+	return room, err
+}
+
+// CloseRoomWithSummary terminates a room and returns anonymized session summary
+// metrics captured atomically under the manager lock.
+func (m *Manager) CloseRoomWithSummary(roomID string) (protocol.Room, RoomCloseSummary, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	rec, ok := m.rooms[roomID]
 	if !ok {
-		return protocol.Room{}, ErrRoomNotFound
+		return protocol.Room{}, RoomCloseSummary{}, ErrRoomNotFound
 	}
 	now := m.now()
+	summary := RoomCloseSummary{
+		AlreadyClosed: rec.room.Closed,
+		Mode:          rec.room.Mode,
+		PeakApproved:  rec.peakApproved,
+		Duration:      now.Sub(rec.room.CreatedAt),
+	}
+	if summary.Duration < 0 {
+		summary.Duration = 0
+	}
 	rec.room.Closed = true
 	for _, p := range rec.participants {
 		if p.Role != protocol.RoleHost {
@@ -191,7 +217,7 @@ func (m *Manager) CloseRoom(roomID string) (protocol.Room, error) {
 			p.UpdatedAt = now
 		}
 	}
-	return m.snapshotLocked(rec), nil
+	return m.snapshotLocked(rec), summary, nil
 }
 
 // RequestJoin validates the room token and 6-digit PIN and enters a participant
@@ -265,6 +291,15 @@ func (m *Manager) ApproveParticipant(roomID string, req protocol.ApproveParticip
 	p.ApprovalState = protocol.ApprovalApproved
 	p.InputGranted = req.GrantInput
 	p.UpdatedAt = m.now()
+	approved := 0
+	for _, member := range rec.participants {
+		if member.ApprovalState == protocol.ApprovalApproved {
+			approved++
+		}
+	}
+	if approved > rec.peakApproved {
+		rec.peakApproved = approved
+	}
 	return *p, nil
 }
 

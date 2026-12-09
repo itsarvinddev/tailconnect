@@ -17,6 +17,74 @@ func TestDefaultValid(t *testing.T) {
 	if cfg.Addr != DefaultAddr {
 		t.Fatalf("expected default addr %q, got %q", DefaultAddr, cfg.Addr)
 	}
+	if cfg.TelemetryEnabled {
+		t.Fatal("expected telemetry disabled by default in dev-local mode")
+	}
+	if cfg.TelemetryBackend != "noop" {
+		t.Fatalf("expected default dev-local telemetry backend noop, got %q", cfg.TelemetryBackend)
+	}
+}
+
+func TestTelemetryEnvDefaultsAndOptOut(t *testing.T) {
+	t.Run("tailnet enables worker telemetry by default", func(t *testing.T) {
+		t.Setenv("TAILASSIST_MODE", "tailnet")
+		t.Setenv("DO_NOT_TRACK", "")
+		t.Setenv("TAILASSIST_NO_TELEMETRY", "")
+
+		cfg, err := LoadFromEnv()
+		if err != nil {
+			t.Fatalf("LoadFromEnv() error: %v", err)
+		}
+		if !cfg.TelemetryEnabled {
+			t.Fatal("expected TelemetryEnabled=true in tailnet mode")
+		}
+		if cfg.TelemetryBackend != "worker" || cfg.TelemetryEndpoint != DefaultTelemetryEndpoint {
+			t.Fatalf("unexpected telemetry defaults: backend=%q endpoint=%q", cfg.TelemetryBackend, cfg.TelemetryEndpoint)
+		}
+	})
+
+	t.Run("DO_NOT_TRACK overrides TAILASSIST_TELEMETRY=true", func(t *testing.T) {
+		t.Setenv("TAILASSIST_MODE", "tailnet")
+		t.Setenv("TAILASSIST_TELEMETRY", "true")
+		t.Setenv("DO_NOT_TRACK", "1")
+
+		cfg, err := LoadFromEnv()
+		if err != nil {
+			t.Fatalf("LoadFromEnv() error: %v", err)
+		}
+		if cfg.TelemetryEnabled {
+			t.Fatal("expected DO_NOT_TRACK=1 to force TelemetryEnabled=false")
+		}
+	})
+
+	t.Run("TAILASSIST_NO_TELEMETRY overrides enabled", func(t *testing.T) {
+		t.Setenv("TAILASSIST_MODE", "tailnet")
+		t.Setenv("TAILASSIST_NO_TELEMETRY", "1")
+
+		cfg, err := LoadFromEnv()
+		if err != nil {
+			t.Fatalf("LoadFromEnv() error: %v", err)
+		}
+		if cfg.TelemetryEnabled {
+			t.Fatal("expected TAILASSIST_NO_TELEMETRY=1 to force TelemetryEnabled=false")
+		}
+	})
+
+	t.Run("dev-local can opt in with custom worker endpoint", func(t *testing.T) {
+		t.Setenv("TAILASSIST_MODE", "dev-local")
+		t.Setenv("TAILASSIST_TELEMETRY", "true")
+		t.Setenv("TAILASSIST_TELEMETRY_ENDPOINT", "http://127.0.0.1:8787/v1/event")
+		t.Setenv("DO_NOT_TRACK", "")
+		t.Setenv("TAILASSIST_NO_TELEMETRY", "")
+
+		cfg, err := LoadFromEnv()
+		if err != nil {
+			t.Fatalf("LoadFromEnv() error: %v", err)
+		}
+		if !cfg.TelemetryEnabled || cfg.TelemetryBackend != "worker" {
+			t.Fatalf("unexpected dev-local override: enabled=%v backend=%q", cfg.TelemetryEnabled, cfg.TelemetryBackend)
+		}
+	})
 }
 
 func TestLoadFromEnvOverrides(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/signaling"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
+	"github.com/itsarvinddev/tailassist/internal/telemetry"
 	"github.com/itsarvinddev/tailassist/internal/webui"
 )
 
@@ -22,6 +23,7 @@ type DesktopApp struct {
 	Node      tailnet.Node
 	Rooms     *signaling.Manager
 	Input     *input.PermissionGuard
+	Telemetry *telemetry.Client
 	API       *signaling.Server
 	RootMux   *http.ServeMux
 	StartedAt time.Time
@@ -36,10 +38,34 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		DefaultTTL: cfg.RoomTTL,
 	})
 	guard := input.NewPermissionGuard()
+	reporter, err := telemetry.BuildReporter(
+		cfg.TelemetryBackend,
+		cfg.TelemetryEndpoint,
+		cfg.PostHogAPIKey,
+		cfg.PostHogHost,
+		desktopVersion,
+	)
+	if err != nil {
+		reporter = telemetry.NoopReporter{}
+	}
+	telemetryClient, err := telemetry.NewClient(telemetry.ClientConfig{
+		StatePath:      cfg.TelemetryStatePath(),
+		DefaultEnabled: cfg.TelemetryEnabled,
+		AppVersion:     desktopVersion,
+		Reporter:       reporter,
+	})
+	if err != nil {
+		telemetryClient, _ = telemetry.NewClient(telemetry.ClientConfig{
+			DefaultEnabled: false,
+			AppVersion:     desktopVersion,
+			Reporter:       telemetry.NoopReporter{},
+		})
+	}
 	api := signaling.NewServer(signaling.ServerConfig{
 		Version:    desktopVersion,
 		Manager:    rooms,
 		Node:       node,
+		Telemetry:  telemetryClient,
 		EmbeddedUI: webui.IsEmbedded(),
 		StartedAt:  started,
 	})
@@ -53,6 +79,7 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		Node:      node,
 		Rooms:     rooms,
 		Input:     guard,
+		Telemetry: telemetryClient,
 		API:       api,
 		RootMux:   mux,
 		StartedAt: started,

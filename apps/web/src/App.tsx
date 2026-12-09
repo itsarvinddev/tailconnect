@@ -1,14 +1,23 @@
 import type { HealthResponse, Room } from '@tailassist/protocol';
-import { FolderSync, LayoutDashboard, MessageSquare, Monitor, Shield, Users } from 'lucide-react';
+import {
+  FolderSync,
+  LayoutDashboard,
+  MessageSquare,
+  Monitor,
+  Settings,
+  Shield,
+  Users,
+} from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { ChatPanel } from './features/chat/ChatPanel';
 import { FilesPanel } from './features/files/FilesPanel';
 import { HostDashboard } from './features/host/HostDashboard';
 import { MeetGridPanel } from './features/meet/MeetGridPanel';
 import { RemoteSessionPanel } from './features/session/RemoteSessionPanel';
+import { SettingsPanel } from './features/settings/SettingsPanel';
 import { api } from './lib/api';
 
-type TabKey = 'host' | 'session' | 'meet' | 'chat' | 'files';
+type TabKey = 'host' | 'session' | 'meet' | 'chat' | 'files' | 'settings';
 
 const NAV_TABS: Array<{ key: TabKey; label: string; icon: typeof LayoutDashboard }> = [
   { key: 'host', label: 'Host Dashboard', icon: LayoutDashboard },
@@ -16,6 +25,7 @@ const NAV_TABS: Array<{ key: TabKey; label: string; icon: typeof LayoutDashboard
   { key: 'meet', label: 'Meet (Mini-SFU)', icon: Users },
   { key: 'chat', label: 'Chat', icon: MessageSquare },
   { key: 'files', label: 'Files', icon: FolderSync },
+  { key: 'settings', label: 'Settings', icon: Settings },
 ];
 
 export function App() {
@@ -134,6 +144,7 @@ export function App() {
         {activeTab === 'meet' && <MeetGridPanel />}
         {activeTab === 'chat' && <ChatPanel />}
         {activeTab === 'files' && <FilesPanel />}
+        {activeTab === 'settings' && <SettingsPanel health={health} />}
       </main>
     </div>
   );

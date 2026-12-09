@@ -1,0 +1,24 @@
+name = "tailassist-stats-worker"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+GITHUB_REPO = "itsarvinddev/tailassist"
+PUBLIC_STATS_CACHE_TTL = "600"
+
+# Create the D1 database with:
+#   wrangler d1 create tailassist-stats
+# Then replace database_id below and apply migrations:
+#   wrangler d1 execute tailassist-stats --remote --file=./schema.sql
+[[d1_databases]]
+binding = "DB"
+database_name = "tailassist-stats"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+# Hourly cron trigger syncing GitHub stars, forks, latest tag, and release downloads.
+[triggers]
+crons = ["0 * * * *"]
+
+# Optional secrets (set via `wrangler secret put <NAME>`, never commit):
+# - GITHUB_TOKEN: Raises GitHub API rate limits (and allows syncing while repo is private)
+# - POSTHOG_PERSONAL_API_KEY / POSTHOG_PROJECT_ID: Only if enabling optional Hybrid PostHog mode
