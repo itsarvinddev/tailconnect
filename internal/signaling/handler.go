@@ -766,6 +766,8 @@ func writeManagerError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnauthorized, "invalid_token", err.Error())
 	case errors.Is(err, ErrInvalidPIN):
 		writeError(w, http.StatusForbidden, "invalid_pin", err.Error())
+	case errors.Is(err, ErrTooManyPINAttempts):
+		writeError(w, http.StatusTooManyRequests, "pin_locked", err.Error())
 	case errors.Is(err, ErrRoomClosed), errors.Is(err, ErrRoomExpired):
 		writeError(w, http.StatusGone, "room_inactive", err.Error())
 	default:

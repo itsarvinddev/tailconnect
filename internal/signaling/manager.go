@@ -24,7 +24,13 @@ var (
 	ErrRoomExpired         = errors.New("room has expired")
 	ErrInvalidToken        = errors.New("invalid room token")
 	ErrInvalidPIN          = errors.New("invalid room PIN")
+	ErrTooManyPINAttempts  = errors.New("too many invalid PIN attempts; try again later")
 	ErrParticipantNotFound = errors.New("participant not found")
+)
+
+const (
+	maxFailedPINAttempts = 5
+	pinLockoutWindow     = 5 * time.Minute
 )
 
 // ManagerConfig configures the in-memory signaling room manager.
@@ -35,9 +41,11 @@ type ManagerConfig struct {
 }
 
 type roomRecord struct {
-	room         protocol.Room
-	participants map[string]*protocol.Participant
-	peakApproved int
+	room           protocol.Room
+	participants   map[string]*protocol.Participant
+	peakApproved   int
+	failedPINCount int
+	pinLockedUntil time.Time
 }
 
 // RoomCloseSummary captures anonymized session metrics at room close time.
@@ -238,9 +246,26 @@ func (m *Manager) RequestJoin(roomID string, req protocol.JoinRoomRequest, tailn
 	if subtle.ConstantTimeCompare([]byte(req.Token), []byte(rec.room.Token)) != 1 {
 		return protocol.Participant{}, ErrInvalidToken
 	}
+
+	now := m.now()
+	if !rec.pinLockedUntil.IsZero() && now.Before(rec.pinLockedUntil) {
+		return protocol.Participant{}, ErrTooManyPINAttempts
+	}
+	if !rec.pinLockedUntil.IsZero() && !now.Before(rec.pinLockedUntil) {
+		rec.failedPINCount = 0
+		rec.pinLockedUntil = time.Time{}
+	}
+
 	if subtle.ConstantTimeCompare([]byte(req.PIN), []byte(rec.room.PIN)) != 1 {
+		rec.failedPINCount++
+		if rec.failedPINCount >= maxFailedPINAttempts {
+			rec.pinLockedUntil = now.Add(pinLockoutWindow)
+			return protocol.Participant{}, ErrTooManyPINAttempts
+		}
 		return protocol.Participant{}, ErrInvalidPIN
 	}
+	rec.failedPINCount = 0
+	rec.pinLockedUntil = time.Time{}
 
 	pid, err := randomPrefixedID("p_", 6)
 	if err != nil {
@@ -256,7 +281,6 @@ func (m *Manager) RequestJoin(roomID string, req protocol.JoinRoomRequest, tailn
 		}
 	}
 
-	now := m.now()
 	p := &protocol.Participant{
 		ID:            pid,
 		DisplayName:   strings.TrimSpace(req.DisplayName),

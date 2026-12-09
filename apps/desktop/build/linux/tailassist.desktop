@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=TailAssist
+GenericName=Remote Desktop & Meet
+Comment=Serverless, zero-CLI remote desktop and Meet over embedded Tailscale + WebRTC
+Exec=tailassist-desktop
+Icon=tailassist
+Terminal=false
+Categories=Network;RemoteAccess;AudioVideo;
+StartupNotify=true
+Keywords=remote;desktop;tailscale;webrtc;meet;screen-share;

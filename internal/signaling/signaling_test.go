@@ -20,7 +20,7 @@ import (
 func TestRoomLifecycleAndApprovalGate(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	mgr := NewManager(ManagerConfig{
-		HostName:   "arvind-linux",
+		HostName:   "workstation-linux",
 		DefaultTTL: 30 * time.Minute,
 		Now:        func() time.Time { return now },
 	})

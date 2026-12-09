@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -181,6 +182,14 @@ func (p *LoopbackProxy) handlePeerProxy(transport *http.Transport) http.HandlerF
 			http.Error(w, "missing peer target host", http.StatusBadRequest)
 			return
 		}
+		hostOnly := targetHost
+		if h, _, splitErr := net.SplitHostPort(targetHost); splitErr == nil {
+			hostOnly = h
+		}
+		if !p.isAllowedPeerTarget(r.Context(), hostOnly) {
+			http.Error(w, "target host is not a known tailnet peer", http.StatusForbidden)
+			return
+		}
 		if !hasSlash {
 			restPath = ""
 		}
@@ -230,4 +239,39 @@ func (p *LoopbackProxy) resolvePeerTarget(ctx context.Context, host string) (dia
 		}
 	}
 	return clean, clean
+}
+
+var (
+	tailscaleCGNAT = netip.MustParsePrefix("100.64.0.0/10")
+	tailscaleULA   = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+)
+
+// isAllowedPeerTarget prevents SSRF through LoopbackProxy by permitting only
+// targets present in the embedded node's peer table or inside Tailscale IP space.
+func (p *LoopbackProxy) isAllowedPeerTarget(ctx context.Context, host string) bool {
+	clean := strings.TrimSuffix(strings.TrimSpace(host), ".")
+	if clean == "" {
+		return false
+	}
+	if addr, err := netip.ParseAddr(clean); err == nil {
+		if tailscaleCGNAT.Contains(addr) || tailscaleULA.Contains(addr) {
+			return true
+		}
+	}
+	peers, err := p.node.Peers(ctx)
+	if err != nil {
+		return false
+	}
+	lower := strings.ToLower(clean)
+	for _, peer := range peers {
+		if strings.ToLower(peer.DNSName) == lower || strings.ToLower(peer.HostName) == lower {
+			return true
+		}
+		for _, ip := range peer.TailnetIPs {
+			if ip == clean {
+				return true
+			}
+		}
+	}
+	return false
 }

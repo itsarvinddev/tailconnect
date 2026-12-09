@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
+	"runtime"
 	"time"
 
+	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/clipboard"
 	"github.com/itsarvinddev/tailassist/internal/config"
 	"github.com/itsarvinddev/tailassist/internal/files"
@@ -19,7 +23,39 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/webui"
 )
 
-const desktopVersion = "0.1.0-dev"
+// appVersion is overridden at release build time via -ldflags "-X main.appVersion=vX.Y.Z".
+var appVersion = "0.1.0-dev"
+
+// OSPermissionCheck reports platform permission or capability readiness for the
+// Wails v3 onboarding wizard and Settings diagnostics.
+type OSPermissionCheck struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Granted  bool   `json:"granted"`
+	Required bool   `json:"required"`
+	Guidance string `json:"guidance"`
+}
+
+// TrayAction describes a declarative native system tray menu entry bound by the
+// Wails v3 desktop shell.
+type TrayAction struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Shortcut string `json:"shortcut,omitempty"`
+}
+
+// DesktopStatus is a Wails-bindable runtime snapshot for tray tooltips & windows.
+type DesktopStatus struct {
+	Version      string              `json:"version"`
+	Mode         string              `json:"mode"`
+	Hostname     string              `json:"hostname"`
+	Ready        bool                `json:"ready"`
+	FunnelActive bool                `json:"funnel_active"`
+	ActiveRooms  int                 `json:"active_rooms"`
+	PanicHotkey  string              `json:"panic_hotkey"`
+	EmbeddedUI   bool                `json:"embedded_ui"`
+	Permissions  []OSPermissionCheck `json:"permissions"`
+}
 
 // DesktopApp encapsulates the shared Go application state exposed both to
 // Wails v3 native bindings (//go:build wails) and the headless fallback shell.
@@ -31,6 +67,9 @@ type DesktopApp struct {
 	Store     storage.Repository
 	Rooms     *signaling.Manager
 	Input     *input.PermissionGuard
+	Injector  input.Injector
+	Capturer  capture.Capturer
+	Files     *files.Manager
 	Telemetry *telemetry.Client
 	API       *signaling.Server
 	RootMux   *http.ServeMux
@@ -70,12 +109,15 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		DefaultTTL: cfg.RoomTTL,
 	})
 	guard := input.NewPermissionGuard()
+	injector := input.NewPlatformInjector()
+	capturer := capture.NewPlatformCapturer()
+
 	reporter, err := telemetry.BuildReporter(
 		cfg.TelemetryBackend,
 		cfg.TelemetryEndpoint,
 		cfg.PostHogAPIKey,
 		cfg.PostHogHost,
-		desktopVersion,
+		appVersion,
 	)
 	if err != nil {
 		reporter = telemetry.NoopReporter{}
@@ -83,13 +125,13 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 	telemetryClient, err := telemetry.NewClient(telemetry.ClientConfig{
 		StatePath:      cfg.TelemetryStatePath(),
 		DefaultEnabled: cfg.TelemetryEnabled,
-		AppVersion:     desktopVersion,
+		AppVersion:     appVersion,
 		Reporter:       reporter,
 	})
 	if err != nil {
 		telemetryClient, _ = telemetry.NewClient(telemetry.ClientConfig{
 			DefaultEnabled: false,
-			AppVersion:     desktopVersion,
+			AppVersion:     appVersion,
 			Reporter:       telemetry.NoopReporter{},
 		})
 	}
@@ -110,14 +152,15 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 	fileMgr, _ := files.NewManager(cfg.TransfersDir(), cfg.MaxFileBytes)
 
 	api := signaling.NewServer(signaling.ServerConfig{
-		Version:        desktopVersion,
+		Version:        appVersion,
 		Manager:        rooms,
 		Node:           node,
 		Funnel:         funnelSrv,
 		Store:          store,
 		Telemetry:      telemetryClient,
 		InputGuard:     guard,
-		Injector:       input.NewPlatformInjector(),
+		Injector:       injector,
+		Capturer:       capturer,
 		Files:          fileMgr,
 		ClipboardGuard: clipboard.NewLoopGuard(clipboard.LoopGuardConfig{MaxBytes: cfg.MaxClipboardBytes}),
 		EnableRTC:      true,
@@ -140,6 +183,9 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		Store:     store,
 		Rooms:     rooms,
 		Input:     guard,
+		Injector:  injector,
+		Capturer:  capturer,
+		Files:     fileMgr,
 		Telemetry: telemetryClient,
 		API:       api,
 		RootMux:   mux,
@@ -148,17 +194,132 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 	}
 }
 
+// Status returns a Wails-bindable summary of desktop host health & permissions.
+func (a *DesktopApp) Status() DesktopStatus {
+	nodeSt := a.Node.Status()
+	return DesktopStatus{
+		Version:      appVersion,
+		Mode:         nodeSt.Mode,
+		Hostname:     nodeSt.Hostname,
+		Ready:        nodeSt.Ready,
+		FunnelActive: nodeSt.FunnelActive,
+		ActiveRooms:  a.Rooms.ActiveRoomCount(),
+		PanicHotkey:  input.DefaultPanicHotkey().String(),
+		EmbeddedUI:   webui.IsEmbedded(),
+		Permissions:  a.PermissionChecklist(),
+	}
+}
+
+// TrayActions returns the system tray action schema bound by native desktop menus.
+func (a *DesktopApp) TrayActions() []TrayAction {
+	return []TrayAction{
+		{ID: "new_private_room", Label: "New Private Tailnet Room"},
+		{ID: "new_guest_room", Label: "New Guest Browser Meet Link"},
+		{ID: "toggle_funnel", Label: "Toggle Guest Browser Funnel"},
+		{ID: "panic_cut", Label: "Panic Cut Remote Input", Shortcut: input.DefaultPanicHotkey().String()},
+		{ID: "quit", Label: "Quit TailAssist"},
+	}
+}
+
+// PermissionChecklist evaluates OS-specific capture, audio, and HID permissions
+// so the native permission wizard can guide users cleanly without CLI steps.
+func (a *DesktopApp) PermissionChecklist() []OSPermissionCheck {
+	switch runtime.GOOS {
+	case "darwin":
+		return []OSPermissionCheck{
+			{
+				ID:       "screen_recording",
+				Title:    "macOS Screen Recording (ScreenCaptureKit)",
+				Granted:  false,
+				Required: true,
+				Guidance: "System Settings -> Privacy & Security -> Screen & System Audio Recording -> Enable TailAssist.",
+			},
+			{
+				ID:       "accessibility_hid",
+				Title:    "macOS Accessibility (Remote HID Control)",
+				Granted:  false,
+				Required: false,
+				Guidance: "System Settings -> Privacy & Security -> Accessibility -> Enable TailAssist for remote mouse/keyboard.",
+			},
+		}
+	case "windows":
+		return []OSPermissionCheck{
+			{
+				ID:       "dxgi_capture",
+				Title:    "Windows DXGI Desktop Duplication & WASAPI Audio",
+				Granted:  true,
+				Required: true,
+				Guidance: "Available on Windows 10/11 user desktop sessions (Per-Monitor V2 DPI manifest bundled).",
+			},
+			{
+				ID:       "sendinput_hid",
+				Title:    "Windows SendInput HID Injection",
+				Granted:  true,
+				Required: false,
+				Guidance: "Standard user apps work automatically; elevated UAC prompts require running TailAssist elevated.",
+			},
+		}
+	default:
+		uinputWritable := false
+		if f, err := os.OpenFile("/dev/uinput", os.O_WRONLY, 0); err == nil {
+			uinputWritable = true
+			_ = f.Close()
+		}
+		_, ffmpegErr := exec.LookPath("ffmpeg")
+		_, wlPasteErr := exec.LookPath("wl-paste")
+		_, xclipErr := exec.LookPath("xclip")
+		return []OSPermissionCheck{
+			{
+				ID:       "linux_capture_encoder",
+				Title:    "Linux Screen Capture & VP8/VAAPI Encoder (ffmpeg)",
+				Granted:  ffmpegErr == nil,
+				Required: true,
+				Guidance: "Install ffmpeg (with PipeWire/VAAPI support) for live hardware-accelerated desktop capture.",
+			},
+			{
+				ID:       "linux_uinput",
+				Title:    "Linux Virtual HID Input (/dev/uinput)",
+				Granted:  uinputWritable,
+				Required: false,
+				Guidance: "Install apps/desktop/build/linux/99-tailassist-uinput.rules and join the 'input' group for remote mouse/keyboard.",
+			},
+			{
+				ID:       "linux_clipboard",
+				Title:    "Linux Clipboard Sync (wl-clipboard / xclip)",
+				Granted:  wlPasteErr == nil || xclipErr == nil,
+				Required: false,
+				Guidance: "Install wl-clipboard (Wayland, supports passwordManagerHint filtering) or xclip (X11).",
+			},
+		}
+	}
+}
+
 // CreateQuickRoom is a Wails-bindable convenience method for one-click room creation.
-func (a *DesktopApp) CreateQuickRoom(title string) (protocol.Room, error) {
+func (a *DesktopApp) CreateQuickRoom(title string, mode protocol.RoomMode) (protocol.Room, error) {
+	if mode == "" {
+		mode = protocol.RoomModeGuestFunnel
+	}
 	return a.Rooms.CreateRoom(protocol.CreateRoomRequest{
 		Title: title,
-		Mode:  protocol.RoomModeGuestFunnel,
+		Mode:  mode,
 	})
 }
 
-// PanicCut immediately revokes all remote input grants on the host.
+// ToggleFunnel enables or disables the on-demand Guest Browser Funnel listener.
+func (a *DesktopApp) ToggleFunnel(ctx context.Context, enabled bool) (tailnet.NodeStatus, error) {
+	if a.Funnel == nil {
+		return a.Node.Status(), tailnet.ErrFunnelUnsupported
+	}
+	return a.Funnel.SetFunnelEnabled(ctx, enabled)
+}
+
+// PanicCut immediately revokes all remote input grants on the host and releases held keys.
 func (a *DesktopApp) PanicCut(ctx context.Context) error {
-	err := a.Input.PanicRevoke(ctx, input.NewPlatformInjector())
+	inj := a.Injector
+	if inj == nil {
+		inj = input.NewPlatformInjector()
+	}
+	err := a.Input.PanicRevoke(ctx, inj)
 	if a.Store != nil {
 		_ = a.Store.AppendAuditLog(ctx, storage.AuditLogRecord{
 			ActorID:    "p_host",
@@ -168,4 +329,36 @@ func (a *DesktopApp) PanicCut(ctx context.Context) error {
 		})
 	}
 	return err
+}
+
+// Close releases active WebRTC PeerConnections, capture pipelines, Funnel listeners,
+// SQLite handles, telemetry state, and embedded tsnet cleanly.
+func (a *DesktopApp) Close(ctx context.Context) error {
+	var errs []error
+	if a.Funnel != nil {
+		if err := a.Funnel.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if a.API != nil {
+		if err := a.API.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if a.Telemetry != nil {
+		if err := a.Telemetry.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if a.Store != nil {
+		if err := a.Store.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if a.Node != nil {
+		if err := a.Node.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }

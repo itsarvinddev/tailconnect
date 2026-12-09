@@ -120,7 +120,7 @@ func TestSQLiteRepositoryPersistenceAndConcurrency(t *testing.T) {
 		ID:               "rm_abc",
 		RoomID:           "rm_abc",
 		Mode:             "private_tailnet",
-		HostName:         "arvind-linux",
+		HostName:         "workstation-linux",
 		StartedAt:        now,
 		ParticipantCount: 1,
 	}); err != nil {
@@ -131,7 +131,7 @@ func TestSQLiteRepositoryPersistenceAndConcurrency(t *testing.T) {
 		ID:               "rm_abc",
 		RoomID:           "rm_abc",
 		Mode:             "private_tailnet",
-		HostName:         "arvind-linux",
+		HostName:         "workstation-linux",
 		StartedAt:        now,
 		EndedAt:          &ended,
 		ParticipantCount: 3,

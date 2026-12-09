@@ -107,14 +107,33 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		if err := protocol.DecodeJSON(payload, &msg); err != nil {
 			return err
 		}
+		roomID := getPeerRoom(peerID)
+		if roomID == "" {
+			return nil
+		}
+		// Stamp authoritative room, sender ID, and verified participant name so
+		// peers cannot spoof Host or Tailscale WhoIs identities over DataChannels.
+		msg.RoomID = roomID
+		msg.SenderID = peerID
+		msg.SentAt = time.Now().UTC()
+		if msg.MessageID == "" {
+			msg.MessageID = "msg_" + peerID + "_" + msg.SentAt.Format("150405.000000")
+		}
+		if room, err := s.manager.GetRoom(roomID); err == nil {
+			if p, ok := findParticipant(room.Participants, peerID); ok && p.DisplayName != "" {
+				msg.SenderName = p.DisplayName
+			}
+		}
+		if msg.SenderName == "" {
+			msg.SenderName = peerID
+		}
 		if err := msg.Validate(); err != nil {
 			return err
 		}
-		roomID := getPeerRoom(peerID)
-		if roomID != "" {
-			s.appendChatMessage(roomID, msg)
-			if s.rtc != nil {
-				s.rtc.BroadcastRoom(ctx, roomID, peerID, rtc.ChannelChat, payload)
+		s.appendChatMessage(roomID, msg)
+		if s.rtc != nil {
+			if stamped, err := json.Marshal(msg); err == nil {
+				s.rtc.BroadcastRoom(ctx, roomID, peerID, rtc.ChannelChat, stamped)
 			}
 		}
 		return nil
@@ -128,22 +147,50 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		if err := ev.Validate(); err != nil {
 			return err
 		}
+		decoded, err := base64.StdEncoding.DecodeString(ev.ContentBase64)
+		if err != nil {
+			return err
+		}
+		var digest string
 		if s.clipboardGuard != nil {
-			decoded, err := base64.StdEncoding.DecodeString(ev.ContentBase64)
-			if err != nil {
-				return err
-			}
-			if _, err := s.clipboardGuard.CheckAndRecord(clipboard.Item{
+			var guardErr error
+			digest, guardErr = s.clipboardGuard.CheckAndRecord(clipboard.Item{
 				MIMEType:  ev.MIMEType,
 				Data:      decoded,
 				Sensitive: ev.Sensitive,
-			}); err != nil {
+			})
+			if guardErr != nil {
+				if errors.Is(guardErr, clipboard.ErrSensitiveContent) {
+					s.clipboardSensitive.Add(1)
+				} else if errors.Is(guardErr, clipboard.ErrLoopSuppressed) {
+					s.clipboardLoops.Add(1)
+				}
 				return nil
 			}
+		} else {
+			digest = clipboard.ComputeSHA256(decoded)
 		}
+
+		// Stamp authoritative origin peer, byte size, and computed SHA-256.
+		ev.OriginPeerID = peerID
+		ev.ByteSize = int64(len(decoded))
+		ev.SHA256 = digest
+		ev.Sensitive = false
+		ev.SentAt = time.Now().UTC()
+
+		s.clipboardMu.Lock()
+		s.lastClipboardHash = digest
+		s.clipboardHistory = append([]protocol.ClipboardEvent{ev}, s.clipboardHistory...)
+		if len(s.clipboardHistory) > maxClipboardHistory {
+			s.clipboardHistory = s.clipboardHistory[:maxClipboardHistory]
+		}
+		s.clipboardMu.Unlock()
+
 		roomID := getPeerRoom(peerID)
 		if roomID != "" && s.rtc != nil {
-			s.rtc.BroadcastRoom(ctx, roomID, peerID, rtc.ChannelClipboard, payload)
+			if stamped, err := json.Marshal(ev); err == nil {
+				s.rtc.BroadcastRoom(ctx, roomID, peerID, rtc.ChannelClipboard, stamped)
+			}
 		}
 		return nil
 	})

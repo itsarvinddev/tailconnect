@@ -28,7 +28,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/webui"
 )
 
-const appVersion = "0.1.0-dev"
+var appVersion = "0.1.0-dev"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -49,8 +49,13 @@ func run(args []string) error {
 	hostname := fs.String("hostname", cfg.Hostname, "TailAssist host display name")
 	enableFunnel := fs.Bool("enable-funnel", cfg.EnableFunnel, "enable on-demand Guest Browser Funnel once tailnet is ready")
 	noTelemetry := fs.Bool("no-telemetry", false, "disable anonymous proof-of-work telemetry for this run")
+	showVersion := fs.Bool("version", false, "print tailassist-agent version and exit")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *showVersion {
+		fmt.Println(appVersion)
+		return nil
 	}
 
 	explicitTelemetry := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY")) != ""

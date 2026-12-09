@@ -321,6 +321,18 @@ func TestDialPeerTLSAndLoopbackProxyDNSBypass(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || string(body) != "hello-via-dns-bypass:/api/health" {
 		t.Fatalf("unexpected proxy response: %d %q", resp.StatusCode, string(body))
 	}
+
+	// 3. SSRF protection: unknown external or cloud-metadata hosts return 403 Forbidden.
+	for _, blocked := range []string{"169.254.169.254", "evil.example:443"} {
+		bResp, err := http.Get("http://" + proxyAddr + "/peer/" + blocked + "/latest/meta-data/")
+		if err != nil {
+			t.Fatalf("GET blocked target %s failed: %v", blocked, err)
+		}
+		_ = bResp.Body.Close()
+		if bResp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden for non-peer target %s, got %d", blocked, bResp.StatusCode)
+		}
+	}
 }
 
 func TestHTTPDeviceInviteClient(t *testing.T) {

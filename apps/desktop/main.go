@@ -40,8 +40,13 @@ func runFallback(args []string) error {
 	fs := flag.NewFlagSet("tailassist-desktop", flag.ContinueOnError)
 	devLocal := fs.Bool("dev-local", cfg.Mode == config.ModeDevLocal, "run local HTTP server without embedded tsnet")
 	addr := fs.String("addr", cfg.Addr, "HTTP listen address for browser fallback shell")
+	showVersion := fs.Bool("version", false, "print tailassist-desktop version and exit")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *showVersion {
+		fmt.Println(appVersion)
+		return nil
 	}
 	explicitTelemetry := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY")) != ""
 	explicitEndpoint := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY_ENDPOINT")) != ""

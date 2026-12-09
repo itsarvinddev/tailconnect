@@ -108,9 +108,12 @@ TailAssist includes an auditable, zero-PII telemetry pipeline (`internal/telemet
 
 See [Telemetry & Public Stats Specification](docs/telemetry.md) for the exact wire schemas, Cloudflare Worker + D1 deployment steps, and Shields.io badge templates.
 
-## Documentation
+## Documentation & Governance
 
 - [Architecture Blueprint](docs/architecture.md)
 - [Wire Protocol Specification](docs/protocol.md)
+- [Security Threat Model & Audit Summary](docs/security-threat-model.md)
 - [Privacy-First Telemetry & Public Stats](docs/telemetry.md)
+- [Desktop Packaging & Signing Manifests](apps/desktop/build/README.md)
 - [MVP Roadmap & Open-Source Release Checklist](docs/roadmap.md)
+- [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Apache-2.0 License](LICENSE)

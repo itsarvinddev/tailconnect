@@ -1,0 +1,26 @@
+name: Feature Request
+description: Propose a new capability or UX improvement for TailAssist
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the workflow gap you are trying to solve.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should this work while staying serverless, zero-CLI, and privacy-first?
+    validations:
+      required: true
+  - type: checkboxes
+    id: alignment
+    attributes:
+      label: Design principles check
+      options:
+        - label: Works without central relay accounts or mandatory CLI steps for end users
+        - label: Introduces zero PII into telemetry or logs
