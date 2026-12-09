@@ -1,7 +1,9 @@
 SHELL := /usr/bin/env bash
-.PHONY: all dev dev-agent dev-web build build-web build-go test test-go test-web lint lint-go lint-web fmt clean check
+.PHONY: all dev dev-agent dev-web build build-web build-go test test-go test-web lint lint-go lint-web fmt clean check gen-icons package-linux package-macos package-windows package-all
 
 BIN_DIR := bin
+DIST_DIR := dist
+VERSION ?= 0.1.0
 AGENT_BIN := $(BIN_DIR)/tailassist-agent
 DESKTOP_BIN := $(BIN_DIR)/tailassist-desktop
 ADDR ?= 127.0.0.1:7443
@@ -51,5 +53,19 @@ fmt:
 check:
 	./scripts/check.sh
 
+gen-icons:
+	node scripts/gen-desktop-icons.mjs
+
+package-linux: build-web
+	./scripts/package-linux.sh $(VERSION) amd64 $(DIST_DIR)
+
+package-macos: build-web
+	./scripts/package-macos.sh $(VERSION) arm64 $(DIST_DIR)
+
+package-windows: build-web
+	./scripts/package-windows.sh $(VERSION) amd64 $(DIST_DIR)
+
+package-all: package-linux package-macos package-windows
+
 clean:
-	rm -rf $(BIN_DIR) internal/webui/dist apps/web/dist
+	rm -rf $(BIN_DIR) $(DIST_DIR) internal/webui/dist apps/web/dist

@@ -8,14 +8,28 @@ import (
 	"time"
 )
 
-// platformAudioInput resolves a DirectShow audio device that carries system
+// probePlatformAudio reports whether a Windows DirectShow loopback audio driver
+// is available via ffmpeg.
+func probePlatformAudio(ctx context.Context) (backend string, ready bool) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return "dshow-loopback", false
+	}
+	cmdCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, _ := exec.CommandContext(cmdCtx, ffmpegPath, "-hide_banner", "-f", "dshow", "-list_devices", "true", "-i", "dummy").CombinedOutput()
+	name := parseDShowAudioDevice(string(out))
+	return "dshow-ffmpeg-opus", name != ""
+}
+
+// platformAudioSpec resolves a DirectShow audio device that carries system
 // audio. Windows has no built-in loopback input for DirectShow, so a virtual
 // driver such as VB-Cable must be installed; without one, audio capture is
 // skipped.
-func platformAudioInput(ctx context.Context, _ AudioCaptureConfig) (args []string, source string, exclusion audioExclusion, ok bool) {
+func platformAudioSpec(ctx context.Context, cfg AudioCaptureConfig) (audioCommandSpec, audioExclusion, bool) {
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		return nil, "", nil, false
+		return audioCommandSpec{}, nil, false
 	}
 
 	cmdCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -27,7 +41,8 @@ func platformAudioInput(ctx context.Context, _ AudioCaptureConfig) (args []strin
 
 	name := parseDShowAudioDevice(string(out))
 	if name == "" {
-		return nil, "", nil, false
+		return audioCommandSpec{}, nil, false
 	}
-	return []string{"-f", "dshow", "-i", `audio="` + name + `"`}, name, nil, true
+	spec := ffmpegAudioSpec(ffmpegPath, []string{"-f", "dshow", "-i", `audio="` + name + `"`}, cfg, "dshow-ffmpeg-opus", name)
+	return spec, nil, true
 }

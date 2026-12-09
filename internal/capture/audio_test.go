@@ -78,3 +78,18 @@ func TestAudioPipelineStopIsNilSafe(t *testing.T) {
 	var p *audioPipeline
 	p.stop() // must not panic
 }
+
+func TestParseAVFoundationScreenDevices(t *testing.T) {
+	output := `[AVFoundation indev @ 0x7f8] AVFoundation video devices:
+[AVFoundation indev @ 0x7f8] [0] FaceTime HD Camera
+[AVFoundation indev @ 0x7f8] [1] Capture screen 0
+[AVFoundation indev @ 0x7f8] [2] Capture screen 1
+[AVFoundation indev @ 0x7f8] AVFoundation audio devices:
+[AVFoundation indev @ 0x7f8] [0] Built-in Microphone
+[AVFoundation indev @ 0x7f8] [1] BlackHole 2ch
+`
+	screens := parseAVFoundationScreenDevices(output)
+	if len(screens) != 2 || screens[0] != "1" || screens[1] != "2" {
+		t.Fatalf("parseAVFoundationScreenDevices = %v, want [1 2]", screens)
+	}
+}

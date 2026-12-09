@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -31,16 +32,19 @@ func NewPlatformCapturer() Capturer {
 
 func (c *DarwinCapturer) BackendName() string { return "darwin-screencapturekit-videotoolbox" }
 
-func (c *DarwinCapturer) Capabilities(_ context.Context) CaptureCapabilities {
+func (c *DarwinCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	encoders := []string{"videotoolbox"}
 	_, ffmpegErr := exec.LookPath("ffmpeg")
 	if ffmpegErr == nil {
 		encoders = append(encoders, "software-vp8")
 	}
+	audioBackend, audioReady := probePlatformAudio(ctx)
 	return CaptureCapabilities{
 		Backend:            c.BackendName(),
 		DisplayServer:      "quartz",
 		HardwareEncoders:   encoders,
+		AudioBackend:       audioBackend,
+		AudioReady:         audioReady,
 		AudioExclusionMode: "screencapturekit-excepting-apps",
 		ExcludedPID:        os.Getpid(),
 		CaptureReady:       ffmpegErr == nil,
@@ -105,13 +109,14 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		displayID = "display-0"
 	}
 
+	screenDevice := resolveAVFoundationScreenIndex(ctx, ffmpegPath, displayID)
 	runCtx, cancel := context.WithCancel(context.Background())
 	args := []string{
 		"-hide_banner", "-loglevel", "error",
 		"-f", "avfoundation",
 		"-framerate", strconv.Itoa(fps),
 		"-capture_cursor", "1",
-		"-i", "1:none",
+		"-i", screenDevice + ":none",
 		"-c:v", "libvpx",
 		"-deadline", "realtime",
 		"-cpu-used", "8",
@@ -241,4 +246,24 @@ func (c *DarwinCapturer) IsRunning() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.running
+}
+
+func resolveAVFoundationScreenIndex(ctx context.Context, ffmpegPath, displayID string) string {
+	idx := 0
+	if suffix, ok := strings.CutPrefix(strings.TrimSpace(displayID), "display-"); ok {
+		if parsed, err := strconv.Atoi(suffix); err == nil && parsed >= 0 {
+			idx = parsed
+		}
+	}
+	cmdCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, _ := exec.CommandContext(cmdCtx, ffmpegPath, "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", "").CombinedOutput()
+	screens := parseAVFoundationScreenDevices(string(out))
+	if idx < len(screens) {
+		return screens[idx]
+	}
+	if len(screens) > 0 {
+		return screens[0]
+	}
+	return "1"
 }

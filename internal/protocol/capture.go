@@ -4,6 +4,8 @@ package protocol
 type DisplayInfo struct {
 	ID      string  `json:"id"`
 	Name    string  `json:"name"`
+	X       int     `json:"x"`
+	Y       int     `json:"y"`
 	Width   int     `json:"width"`
 	Height  int     `json:"height"`
 	Scale   float64 `json:"scale"`
@@ -24,6 +26,8 @@ type CaptureStatusResponse struct {
 	Backend            string             `json:"backend"`
 	DisplayServer      string             `json:"display_server"`
 	HardwareEncoders   []string           `json:"hardware_encoders"`
+	AudioBackend       string             `json:"audio_backend,omitempty"`
+	AudioReady         bool               `json:"audio_ready"`
 	AudioExclusionMode string             `json:"audio_exclusion_mode"`
 	ExcludedPID        int                `json:"excluded_pid"`
 	CaptureReady       bool               `json:"capture_ready"`
@@ -40,6 +44,8 @@ type StartCaptureRequest struct {
 	DisplayID        string `json:"display_id,omitempty"`
 	TargetFPS        int    `json:"target_fps,omitempty"`
 	BitrateKbps      int    `json:"bitrate_kbps,omitempty"`
+	AudioEnabled     *bool  `json:"audio_enabled,omitempty"`
 	ExcludeSelfAudio *bool  `json:"exclude_self_audio,omitempty"`
 	AllowTestPattern bool   `json:"allow_test_pattern,omitempty"`
+	ResetPortalToken bool   `json:"reset_portal_token,omitempty"`
 }

@@ -1,6 +1,8 @@
 export interface DisplayInfo {
   id: string;
   name: string;
+  x?: number;
+  y?: number;
   width: number;
   height: number;
   scale: number;
@@ -18,6 +20,8 @@ export interface CaptureStatusResponse {
   backend: string;
   display_server: string;
   hardware_encoders: string[];
+  audio_backend?: string;
+  audio_ready?: boolean;
   audio_exclusion_mode: string;
   excluded_pid: number;
   capture_ready: boolean;
@@ -33,6 +37,8 @@ export interface StartCaptureRequest {
   display_id?: string;
   target_fps?: number;
   bitrate_kbps?: number;
+  audio_enabled?: boolean;
   exclude_self_audio?: boolean;
   allow_test_pattern?: boolean;
+  reset_portal_token?: boolean;
 }

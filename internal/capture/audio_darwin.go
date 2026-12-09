@@ -8,13 +8,27 @@ import (
 	"time"
 )
 
-// platformAudioInput resolves an AVFoundation audio device that carries system
-// audio. macOS has no built-in loopback input, so a virtual driver such as
-// BlackHole must be installed; without one, audio capture is skipped.
-func platformAudioInput(ctx context.Context, _ AudioCaptureConfig) (args []string, source string, exclusion audioExclusion, ok bool) {
+// probePlatformAudio reports whether a macOS loopback audio capture driver is
+// available via AVFoundation + ffmpeg.
+func probePlatformAudio(ctx context.Context) (backend string, ready bool) {
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		return nil, "", nil, false
+		return "avfoundation-loopback", false
+	}
+	cmdCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, _ := exec.CommandContext(cmdCtx, ffmpegPath, "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", "").CombinedOutput()
+	index, _ := parseAVFoundationAudioDevice(string(out))
+	return "avfoundation-ffmpeg-opus", index != ""
+}
+
+// platformAudioSpec resolves an AVFoundation audio device that carries system
+// audio. macOS has no built-in loopback input, so a virtual driver such as
+// BlackHole must be installed; without one, audio capture is skipped.
+func platformAudioSpec(ctx context.Context, cfg AudioCaptureConfig) (audioCommandSpec, audioExclusion, bool) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return audioCommandSpec{}, nil, false
 	}
 
 	cmdCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -26,7 +40,8 @@ func platformAudioInput(ctx context.Context, _ AudioCaptureConfig) (args []strin
 
 	index, name := parseAVFoundationAudioDevice(string(out))
 	if index == "" {
-		return nil, "", nil, false
+		return audioCommandSpec{}, nil, false
 	}
-	return []string{"-f", "avfoundation", "-i", ":" + index}, name, nil, true
+	spec := ffmpegAudioSpec(ffmpegPath, []string{"-f", "avfoundation", "-i", ":" + index}, cfg, "avfoundation-ffmpeg-opus", name)
+	return spec, nil, true
 }

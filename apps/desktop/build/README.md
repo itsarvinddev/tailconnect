@@ -1,21 +1,35 @@
 # TailAssist Desktop Packaging & Signing Manifests
 
-This directory contains platform metadata required to package and sign `tailassist-desktop` and `tailassist-agent` for release distributions.
+This directory contains platform metadata, icons, and installer definitions used by `scripts/package-{macos,linux,windows}.sh` and `.github/workflows/release.yml` to package `tailassist-desktop` and `tailassist-agent`.
+
+## Desktop App Icons (`icons/`)
+
+Regenerate deterministic vector + raster icons (`tailassist.svg`, `tailassist-256.png`, `tailassist-512.png`, `tailassist.icns`, `tailassist.ico`) with zero external dependencies:
+
+```bash
+make gen-icons
+```
 
 ## macOS (`.app` / `.dmg` / Notarization)
 
-- `darwin/Info.plist`: Declares `LSMinimumSystemVersion` (`13.0` for ScreenCaptureKit) and TCC usage strings for Screen Recording, Accessibility, Microphone, and Camera.
+- `darwin/Info.plist`: Declares `LSMinimumSystemVersion` (`13.0` for ScreenCaptureKit), `CFBundleIconFile`, and TCC usage strings for Screen Recording, Accessibility, Microphone, and Camera.
 - `darwin/entitlements.plist`: Hardened Runtime entitlements (`com.apple.security.network.client`, `com.apple.security.network.server`, audio/camera input) compatible with `codesign --options runtime` and `xcrun notarytool submit`.
+- Packaging command: `make package-macos VERSION=v0.5.0` (outputs `TailAssist.app.tar.gz`, plus `.dmg` when run on macOS, and signs automatically if `APPLE_SIGN_IDENTITY` is set).
 
-## Linux (`.AppImage` / `.deb` / systemd)
+## Linux (`.deb` / Portable `.tar.gz` / systemd)
 
 - `linux/tailassist.desktop`: Freedesktop menu launcher entry.
 - `linux/99-tailassist-uinput.rules`: Grants non-root `input` group access to `/dev/uinput` so virtual mouse/keyboard HID injection works without running TailAssist as `root`.
+- `linux/tailassist-agent.service`: `systemd --user` unit for always-on headless TailAssist (`systemctl --user enable --now tailassist-agent`).
+- Packaging command: `make package-linux VERSION=v0.5.0` (outputs `.deb` + portable `.tar.gz`).
 
-## Windows (MSIX / NSIS)
+## Windows (`.zip` / PerMonitorV2 Manifest / NSIS & PowerShell Installer)
 
-- `windows/tailassist.manifest`: Sets `PerMonitorV2` DPI awareness so normalized pointer coordinates `[0.0, 1.0]` map accurately across mixed-DPI multi-monitor setups, and runs as `asInvoker` (least privilege).
+- `windows/tailassist.manifest`: Side-by-side `PerMonitorV2` DPI awareness manifest (`tailassist-desktop.exe.manifest`) so normalized pointer coordinates `[0.0, 1.0]` map accurately across mixed-DPI multi-monitor setups, running as `asInvoker` (least privilege).
+- `windows/Install-TailAssist.ps1`: Zero-UAC per-user PowerShell installer/uninstaller included in the portable `.zip`.
+- `windows/installer.nsi`: Per-user NSIS installer script (`makensis`) for producing signed Windows `Setup.exe` installers.
+- Packaging command: `make package-windows VERSION=v0.5.0` (outputs `.zip`, plus `-setup.exe` when `makensis` is installed).
 
 ## Reproducible Releases & Auto-Update Manifest
 
-GitHub Actions (`.github/workflows/release.yml`) builds stripped, reproducible (`CGO_ENABLED=0 -trimpath`) archives with `SHA256SUMS.txt` and `update-manifest.json` attached to draft GitHub Releases.
+GitHub Actions (`.github/workflows/release.yml`) runs lint, typechecks, web + worker + Go `-race` tests, builds stripped reproducible (`CGO_ENABLED=0 -trimpath`) native packages for Linux, macOS, and Windows, and attaches `SHA256SUMS.txt` and `update-manifest.json` to draft GitHub Releases.

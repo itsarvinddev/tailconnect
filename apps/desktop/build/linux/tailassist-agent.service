@@ -1,0 +1,15 @@
+[Unit]
+Description=TailAssist Serverless Remote Desktop & Meet Agent
+Documentation=https://github.com/itsarvinddev/tailassist
+After=network-online.target graphical-session.target pipewire.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/tailassist-agent --dev-local=false --addr 127.0.0.1:7443
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

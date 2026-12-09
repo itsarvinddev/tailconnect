@@ -12,17 +12,37 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 var (
-	winUser32           = syscall.NewLazyDLL("user32.dll")
-	procGetSystemMetric = winUser32.NewProc("GetSystemMetrics")
+	winUser32               = syscall.NewLazyDLL("user32.dll")
+	procGetSystemMetric     = winUser32.NewProc("GetSystemMetrics")
+	procEnumDisplayMonitors = winUser32.NewProc("EnumDisplayMonitors")
+	procGetMonitorInfoW     = winUser32.NewProc("GetMonitorInfoW")
 )
 
 const (
-	smCXScreen = 0
-	smCYScreen = 1
+	smCXScreen        = 0
+	smCYScreen        = 1
+	monitorInfoPrim   = 1
+	cchDeviceNameSize = 32
 )
+
+type winRect struct {
+	Left   int32
+	Top    int32
+	Right  int32
+	Bottom int32
+}
+
+type winMonitorInfoEx struct {
+	Size    uint32
+	Monitor winRect
+	Work    winRect
+	Flags   uint32
+	Device  [cchDeviceNameSize]uint16
+}
 
 // WindowsCapturer implements Windows display discovery via Win32 GetSystemMetrics,
 // WASAPI process-tree audio echo exclusion, and DXGI/GDI VP8 IVF capture.
@@ -42,16 +62,19 @@ func NewPlatformCapturer() Capturer {
 
 func (c *WindowsCapturer) BackendName() string { return "windows-dxgi-mediafoundation" }
 
-func (c *WindowsCapturer) Capabilities(_ context.Context) CaptureCapabilities {
+func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	encoders := []string{"mediafoundation"}
 	_, ffmpegErr := exec.LookPath("ffmpeg")
 	if ffmpegErr == nil {
 		encoders = append(encoders, "software-vp8")
 	}
+	audioBackend, audioReady := probePlatformAudio(ctx)
 	return CaptureCapabilities{
 		Backend:            c.BackendName(),
 		DisplayServer:      "dxgi",
 		HardwareEncoders:   encoders,
+		AudioBackend:       audioBackend,
+		AudioReady:         audioReady,
 		AudioExclusionMode: "wasapi-exclude-process-tree",
 		ExcludedPID:        os.Getpid(),
 		CaptureReady:       ffmpegErr == nil,
@@ -59,6 +82,9 @@ func (c *WindowsCapturer) Capabilities(_ context.Context) CaptureCapabilities {
 }
 
 func (c *WindowsCapturer) ListDisplays(_ context.Context) ([]DisplayInfo, error) {
+	if displays := enumerateWindowsMonitors(); len(displays) > 0 {
+		return displays, nil
+	}
 	w, _, _ := procGetSystemMetric.Call(smCXScreen)
 	h, _, _ := procGetSystemMetric.Call(smCYScreen)
 	width := int(w)
@@ -74,6 +100,41 @@ func (c *WindowsCapturer) ListDisplays(_ context.Context) ([]DisplayInfo, error)
 		Scale:   1.0,
 		Primary: true,
 	}}, nil
+}
+
+func enumerateWindowsMonitors() []DisplayInfo {
+	var displays []DisplayInfo
+	cb := syscall.NewCallback(func(hMonitor, _, _, _ uintptr) uintptr {
+		var info winMonitorInfoEx
+		info.Size = uint32(unsafe.Sizeof(info))
+		ok, _, _ := procGetMonitorInfoW.Call(hMonitor, uintptr(unsafe.Pointer(&info)))
+		if ok == 0 {
+			return 1
+		}
+		w := int(info.Monitor.Right - info.Monitor.Left)
+		h := int(info.Monitor.Bottom - info.Monitor.Top)
+		if w <= 0 || h <= 0 {
+			return 1
+		}
+		idx := len(displays)
+		name := syscall.UTF16ToString(info.Device[:])
+		if name == "" {
+			name = fmt.Sprintf("Display %d", idx+1)
+		}
+		displays = append(displays, DisplayInfo{
+			ID:      fmt.Sprintf("display-%d", idx),
+			Name:    name,
+			X:       int(info.Monitor.Left),
+			Y:       int(info.Monitor.Top),
+			Width:   w,
+			Height:  h,
+			Scale:   1.0,
+			Primary: (info.Flags & monitorInfoPrim) != 0,
+		})
+		return 1
+	})
+	_, _, _ = procEnumDisplayMonitors.Call(0, 0, cb, 0)
+	return displays
 }
 
 // BuildAudioExclusion configures WASAPI AUDIOCLIENT_PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
@@ -111,10 +172,27 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 	}
 
 	runCtx, cancel := context.WithCancel(context.Background())
+	var target *DisplayInfo
+	if !opts.AllowTestPattern {
+		if displays, lErr := c.ListDisplays(ctx); lErr == nil {
+			if matched, found := FindDisplayByID(displays, displayID); found {
+				target = &matched
+			}
+		}
+	}
 	args := []string{
 		"-hide_banner", "-loglevel", "error",
 		"-f", "gdigrab",
 		"-framerate", strconv.Itoa(fps),
+	}
+	if target != nil && target.Width > 0 && target.Height > 0 {
+		args = append(args,
+			"-offset_x", strconv.Itoa(target.X),
+			"-offset_y", strconv.Itoa(target.Y),
+			"-video_size", fmt.Sprintf("%dx%d", target.Width, target.Height),
+		)
+	}
+	args = append(args,
 		"-i", "desktop",
 		"-c:v", "libvpx",
 		"-deadline", "realtime",
@@ -122,7 +200,7 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 		"-b:v", fmt.Sprintf("%dk", bitrateKbps),
 		"-f", "ivf",
 		"pipe:1",
-	}
+	)
 	if opts.AllowTestPattern {
 		args = []string{
 			"-hide_banner", "-loglevel", "error",

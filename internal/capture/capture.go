@@ -21,6 +21,8 @@ var (
 type DisplayInfo struct {
 	ID      string  `json:"id"`
 	Name    string  `json:"name"`
+	X       int     `json:"x"`
+	Y       int     `json:"y"`
 	Width   int     `json:"width"`
 	Height  int     `json:"height"`
 	Scale   float64 `json:"scale"`
@@ -33,6 +35,8 @@ type CaptureCapabilities struct {
 	Backend            string   `json:"backend"`
 	DisplayServer      string   `json:"display_server"`
 	HardwareEncoders   []string `json:"hardware_encoders"`
+	AudioBackend       string   `json:"audio_backend,omitempty"`
+	AudioReady         bool     `json:"audio_ready"`
 	AudioExclusionMode string   `json:"audio_exclusion_mode"`
 	ExcludedPID        int      `json:"excluded_pid"`
 	CaptureReady       bool     `json:"capture_ready"`
@@ -64,6 +68,7 @@ type CaptureOptions struct {
 	Codec            string // e.g. "vp8", "h264", "av1"
 	BitrateKbps      int
 	AllowTestPattern bool // Allows synthetic VP8 test stream on headless hosts
+	ResetPortalToken bool // Forces Wayland ScreenCast portal picker to re-open
 	Audio            AudioCaptureConfig
 	OnVideoFrame     func(VideoFrame)
 	OnAudioFrame     func(AudioFrame)

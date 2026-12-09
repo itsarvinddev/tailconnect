@@ -8,6 +8,8 @@
   <string>TailAssist</string>
   <key>CFBundleExecutable</key>
   <string>tailassist-desktop</string>
+  <key>CFBundleIconFile</key>
+  <string>tailassist</string>
   <key>CFBundleIdentifier</key>
   <string>dev.itsarvind.tailassist</string>
   <key>CFBundleInfoDictionaryVersion</key>

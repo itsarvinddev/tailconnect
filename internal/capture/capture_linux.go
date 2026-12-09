@@ -21,15 +21,16 @@ import (
 // using ffmpeg VP8/VAAPI IVF piping and computes PipeWire node exclusion plans
 // so TailAssist's own Meet playback never echoes into desktop audio.
 type LinuxCapturer struct {
-	mu           sync.Mutex
-	running      bool
-	cancel       context.CancelFunc
-	cmd          *exec.Cmd
-	done         chan struct{}
-	portal       *waylandPortalSession
-	restoreToken string
-	audio        *audioPipeline
-	exclusion    audioExclusion
+	mu            sync.Mutex
+	running       bool
+	cancel        context.CancelFunc
+	cmd           *exec.Cmd
+	done          chan struct{}
+	portal        *waylandPortalSession
+	restoreToken  string
+	lastDisplayID string
+	audio         *audioPipeline
+	exclusion     audioExclusion
 }
 
 // NewPlatformCapturer returns the Linux PipeWire/X11/VAAPI capturer.
@@ -41,7 +42,7 @@ func (c *LinuxCapturer) BackendName() string { return "linux-pipewire-vaapi" }
 
 // Capabilities inspects the host Linux display server, hardware render nodes,
 // and PipeWire availability.
-func (c *LinuxCapturer) Capabilities(_ context.Context) CaptureCapabilities {
+func (c *LinuxCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	displayServer := "headless"
 	switch {
 	case strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) != "":
@@ -78,10 +79,14 @@ func (c *LinuxCapturer) Capabilities(_ context.Context) CaptureCapabilities {
 		hint = "No active X11/Wayland session detected; headless VP8 diagnostic stream is available."
 	}
 
+	audioBackend, audioReady := probePlatformAudio(ctx)
+
 	return CaptureCapabilities{
 		Backend:            c.BackendName(),
 		DisplayServer:      displayServer,
 		HardwareEncoders:   encoders,
+		AudioBackend:       audioBackend,
+		AudioReady:         audioReady,
 		AudioExclusionMode: "pipewire-node-exclude",
 		ExcludedPID:        os.Getpid(),
 		CaptureReady:       captureReady,
@@ -156,6 +161,7 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		return nil
 	}
 	prevRestoreToken := c.restoreToken
+	prevDisplayID := c.lastDisplayID
 	c.mu.Unlock()
 
 	fps := opts.TargetFPS
@@ -172,6 +178,9 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	displayID := opts.DisplayID
 	if displayID == "" {
 		displayID = "display-0"
+	}
+	if opts.ResetPortalToken || (prevDisplayID != "" && prevDisplayID != displayID) {
+		prevRestoreToken = ""
 	}
 
 	waylandDisplay := strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY"))
@@ -206,8 +215,16 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		if x11Display == "" && !opts.AllowTestPattern {
 			return errors.New("no active DISPLAY for X11 capture (pass allow_test_pattern=true for headless VP8 stream)")
 		}
+		var targetDisplay *DisplayInfo
+		if x11Display != "" && !opts.AllowTestPattern {
+			if displays, lErr := c.ListDisplays(ctx); lErr == nil {
+				if matched, found := FindDisplayByID(displays, displayID); found {
+					targetDisplay = &matched
+				}
+			}
+		}
 		binPath = ffmpegPath
-		args = buildLinuxFFmpegArgs(x11Display, fps, bitrateKbps, opts.AllowTestPattern)
+		args = buildLinuxFFmpegArgs(x11Display, targetDisplay, fps, bitrateKbps, opts.AllowTestPattern)
 	}
 
 	c.mu.Lock()
@@ -255,6 +272,7 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	c.cmd = cmd
 	c.done = done
 	c.portal = portalSession
+	c.lastDisplayID = displayID
 	c.mu.Unlock()
 
 	// Audio starts outside the lock: it shells out and may probe the OS.
@@ -367,15 +385,20 @@ func (c *LinuxCapturer) IsRunning() bool {
 	return c.running
 }
 
-func buildLinuxFFmpegArgs(x11Display string, fps, bitrateKbps int, allowTestPattern bool) []string {
+func buildLinuxFFmpegArgs(x11Display string, target *DisplayInfo, fps, bitrateKbps int, allowTestPattern bool) []string {
 	var args []string
 	if x11Display != "" && !allowTestPattern {
+		inputSpec := x11Display
 		args = append(args,
 			"-hide_banner", "-loglevel", "error",
 			"-f", "x11grab",
 			"-framerate", strconv.Itoa(fps),
-			"-i", x11Display,
 		)
+		if target != nil && target.Width > 0 && target.Height > 0 {
+			args = append(args, "-video_size", fmt.Sprintf("%dx%d", target.Width, target.Height))
+			inputSpec = fmt.Sprintf("%s+%d,%d", x11Display, target.X, target.Y)
+		}
+		args = append(args, "-i", inputSpec)
 	} else if allowTestPattern {
 		patternFPS := fps
 		if patternFPS > 15 {
@@ -410,6 +433,7 @@ func probeDRMDisplays() []DisplayInfo {
 	}
 	var out []DisplayInfo
 	idx := 0
+	nextX := 0
 	for _, statusPath := range matches {
 		rawStatus, err := os.ReadFile(statusPath)
 		if err != nil || strings.TrimSpace(string(rawStatus)) != "connected" {
@@ -432,11 +456,14 @@ func probeDRMDisplays() []DisplayInfo {
 		out = append(out, DisplayInfo{
 			ID:      fmt.Sprintf("display-%d", idx),
 			Name:    name,
+			X:       nextX,
+			Y:       0,
 			Width:   w,
 			Height:  h,
 			Scale:   1.0,
 			Primary: idx == 0,
 		})
+		nextX += w
 		idx++
 	}
 	return out

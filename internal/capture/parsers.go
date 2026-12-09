@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	xrandrConnectedRe = regexp.MustCompile(`^(\S+)\s+connected\s*(primary\s+)?(\d+)x(\d+)\+\d+\+\d+`)
+	xrandrConnectedRe = regexp.MustCompile(`^(\S+)\s+connected\s*(primary\s+)?(\d+)x(\d+)\+(\d+)\+(\d+)`)
 	pwNodeHeaderRe    = regexp.MustCompile(`id\s+(\d+),\s+type\s+PipeWire:Interface:Node`)
 	pwPIDRe           = regexp.MustCompile(`application\.process\.id\s*=\s*"?(\d+)"?`)
 	pwAppNameRe       = regexp.MustCompile(`application\.name\s*=\s*"([^"]+)"`)
@@ -24,23 +24,28 @@ type PipeWireNode struct {
 	MediaClass string
 }
 
-// ParseXrandrOutput extracts active displays from `xrandr --query` stdout.
+// ParseXrandrOutput extracts active displays (including virtual desktop X/Y
+// offsets) from `xrandr --query` stdout.
 func ParseXrandrOutput(raw string) []DisplayInfo {
 	var displays []DisplayInfo
 	idx := 0
 	for _, line := range strings.Split(raw, "\n") {
 		m := xrandrConnectedRe.FindStringSubmatch(strings.TrimSpace(line))
-		if len(m) != 5 {
+		if len(m) != 7 {
 			continue
 		}
 		w, _ := strconv.Atoi(m[3])
 		h, _ := strconv.Atoi(m[4])
+		x, _ := strconv.Atoi(m[5])
+		y, _ := strconv.Atoi(m[6])
 		if w <= 0 || h <= 0 {
 			continue
 		}
 		displays = append(displays, DisplayInfo{
 			ID:      fmt.Sprintf("display-%d", idx),
 			Name:    m[1],
+			X:       x,
+			Y:       y,
 			Width:   w,
 			Height:  h,
 			Scale:   1.0,
@@ -49,6 +54,28 @@ func ParseXrandrOutput(raw string) []DisplayInfo {
 		idx++
 	}
 	return displays
+}
+
+// FindDisplayByID returns the matching DisplayInfo for displayID, falling back
+// to the primary display or the first available display.
+func FindDisplayByID(displays []DisplayInfo, displayID string) (DisplayInfo, bool) {
+	if len(displays) == 0 {
+		return DisplayInfo{}, false
+	}
+	id := strings.TrimSpace(displayID)
+	if id != "" {
+		for _, d := range displays {
+			if d.ID == id {
+				return d, true
+			}
+		}
+	}
+	for _, d := range displays {
+		if d.Primary {
+			return d, true
+		}
+	}
+	return displays[0], true
 }
 
 // ParsePipeWireNodes parses `pw-cli ls Node` output to locate playback nodes

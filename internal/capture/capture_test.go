@@ -69,8 +69,17 @@ DP-2 disconnected (normal left inverted right x axis y axis)`
 	if len(displays) != 2 {
 		t.Fatalf("expected 2 xrandr displays, got %d: %+v", len(displays), displays)
 	}
-	if !displays[0].Primary || displays[0].Width != 2560 || displays[1].Name != "HDMI-1" {
-		t.Fatalf("unexpected parsed xrandr displays: %+v", displays)
+	if !displays[0].Primary || displays[0].Width != 2560 || displays[0].X != 0 || displays[0].Y != 0 {
+		t.Fatalf("unexpected primary xrandr display: %+v", displays[0])
+	}
+	if displays[1].Name != "HDMI-1" || displays[1].X != 2560 || displays[1].Y != 0 || displays[1].Width != 1920 {
+		t.Fatalf("unexpected secondary xrandr display: %+v", displays[1])
+	}
+	if picked, ok := FindDisplayByID(displays, "display-1"); !ok || picked.Name != "HDMI-1" {
+		t.Fatalf("FindDisplayByID(display-1) = %+v, %v", picked, ok)
+	}
+	if picked, ok := FindDisplayByID(displays, "nonexistent"); !ok || !picked.Primary {
+		t.Fatalf("FindDisplayByID fallback = %+v, %v", picked, ok)
 	}
 
 	pwOut := `	id 42, type PipeWire:Interface:Node/3

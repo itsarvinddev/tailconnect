@@ -92,3 +92,34 @@ func matchesAnyHint(name string, hints []string) bool {
 	}
 	return false
 }
+
+// parseAVFoundationScreenDevices extracts the AVFoundation video device indices
+// corresponding to macOS screens ("Capture screen 0", "Capture screen 1", ...)
+// from `ffmpeg -f avfoundation -list_devices true` output.
+func parseAVFoundationScreenDevices(output string) []string {
+	inVideo := false
+	var indices []string
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.Contains(trimmed, "AVFoundation video devices"):
+			inVideo = true
+			continue
+		case strings.Contains(trimmed, "AVFoundation audio devices"):
+			inVideo = false
+			continue
+		}
+		if !inVideo {
+			continue
+		}
+		match := avfoundationAudioDevice.FindStringSubmatch(trimmed)
+		if match == nil {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(match[2]))
+		if strings.Contains(name, "capture screen") {
+			indices = append(indices, match[1])
+		}
+	}
+	return indices
+}

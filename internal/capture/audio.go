@@ -20,8 +20,17 @@ type audioExclusion interface {
 	restore(ctx context.Context)
 }
 
-// audioPipeline runs a second ffmpeg process that captures system audio, encodes
-// it to Opus, and hands complete Opus packets to opts.OnAudioFrame.
+// audioCommandSpec describes a subprocess that writes an Ogg/Opus byte stream
+// to stdout (e.g. GStreamer pipewiresrc on Linux or ffmpeg on X11/macOS/Windows).
+type audioCommandSpec struct {
+	binPath string
+	args    []string
+	backend string
+	source  string
+}
+
+// audioPipeline runs a dedicated subprocess that captures system audio, encodes
+// it to Opus inside Ogg, and hands complete Opus packets to opts.OnAudioFrame.
 //
 // It is intentionally separate from the video process: audio must keep flowing
 // (and must never block video) even if the video encoder is restarted, and a
@@ -32,32 +41,25 @@ type audioPipeline struct {
 	done   chan struct{}
 }
 
-// startAudioPipeline launches ffmpeg with the given input arguments and begins
-// emitting Opus frames. input must contain the complete `-f <demuxer> -i <src>`
-// portion of the command line.
-func startAudioPipeline(ctx context.Context, opts CaptureOptions, input []string) (*audioPipeline, error) {
-	ffmpegPath, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		return nil, ErrNoCaptureTool
-	}
-
-	runCtx, cancel := context.WithCancel(context.Background())
-	args := make([]string, 0, len(input)+16)
-	args = append(args, "-hide_banner", "-loglevel", "error")
-	args = append(args, input...)
-	sampleRate := opts.Audio.SampleRateHz
+// ffmpegAudioSpec builds an ffmpeg Ogg/Opus encoding command from platform input
+// flags (`-f <demuxer> -i <src>`).
+func ffmpegAudioSpec(ffmpegPath string, input []string, cfg AudioCaptureConfig, backend, source string) audioCommandSpec {
+	sampleRate := cfg.SampleRateHz
 	if sampleRate <= 0 {
 		sampleRate = 48000
 	}
-	channels := opts.Audio.Channels
+	channels := cfg.Channels
 	if channels <= 0 {
 		channels = 2
 	}
 
+	args := make([]string, 0, len(input)+18)
+	args = append(args, "-hide_banner", "-loglevel", "error")
+	args = append(args, input...)
 	args = append(args,
 		"-vn",
 		"-c:a", "libopus",
-		"-b:a", "96k",
+		"-b:a", strconv.Itoa(audioBitrateKbps)+"k",
 		"-ar", strconv.Itoa(sampleRate),
 		"-ac", strconv.Itoa(channels),
 		"-application", "audio",
@@ -66,8 +68,35 @@ func startAudioPipeline(ctx context.Context, opts CaptureOptions, input []string
 		"-f", "ogg",
 		"pipe:1",
 	)
+	return audioCommandSpec{
+		binPath: ffmpegPath,
+		args:    args,
+		backend: backend,
+		source:  source,
+	}
+}
 
-	cmd := exec.CommandContext(runCtx, ffmpegPath, args...)
+// startAudioPipeline launches ffmpeg with the given input arguments and begins
+// emitting Opus frames. input must contain the complete `-f <demuxer> -i <src>`
+// portion of the command line.
+func startAudioPipeline(ctx context.Context, opts CaptureOptions, input []string) (*audioPipeline, error) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return nil, ErrNoCaptureTool
+	}
+	spec := ffmpegAudioSpec(ffmpegPath, input, opts.Audio, "ffmpeg-opus", "")
+	return startAudioCommand(ctx, spec, opts)
+}
+
+// startAudioCommand launches any Ogg/Opus-emitting subprocess and feeds Opus
+// packets to opts.OnAudioFrame.
+func startAudioCommand(ctx context.Context, spec audioCommandSpec, opts CaptureOptions) (*audioPipeline, error) {
+	if spec.binPath == "" {
+		return nil, ErrNoCaptureTool
+	}
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(runCtx, spec.binPath, spec.args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
@@ -139,16 +168,16 @@ func (p *audioPipeline) stop() {
 
 // startPlatformAudio resolves the OS audio source and starts the pipeline.
 // Audio is best-effort: a missing device, a missing loopback driver, or an
-// ffmpeg failure must never break screen capture.
+// encoder failure must never break screen capture.
 func startPlatformAudio(ctx context.Context, opts CaptureOptions) (*audioPipeline, audioExclusion) {
 	if !opts.Audio.Enabled || opts.OnAudioFrame == nil {
 		return nil, nil
 	}
-	inputArgs, _, exclusion, ok := platformAudioInput(ctx, opts.Audio)
+	spec, exclusion, ok := platformAudioSpec(ctx, opts.Audio)
 	if !ok {
 		return nil, nil
 	}
-	pipeline, err := startAudioPipeline(ctx, opts, inputArgs)
+	pipeline, err := startAudioCommand(ctx, spec, opts)
 	if err != nil {
 		if exclusion != nil {
 			exclusion.restore(context.Background())

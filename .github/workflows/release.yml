@@ -44,50 +44,23 @@ jobs:
           bun install --frozen-lockfile
           bun run lint
           bun run typecheck
+          bun run test:web
           bun run test:worker
           bun run build:web
           go test -count=1 -race ./...
 
-      - name: Build reproducible archives
+      - name: Build native multi-platform packages
         env:
           TAG: ${{ steps.version.outputs.tag }}
-          CGO_ENABLED: "0"
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p release-artifacts
-          TARGETS=(
-            "linux/amd64"
-            "linux/arm64"
-            "darwin/arm64"
-            "darwin/amd64"
-            "windows/amd64"
-          )
-
-          for target in "${TARGETS[@]}"; do
-            GOOS="${target%/*}"
-            GOARCH="${target#*/}"
-            EXT=""
-            if [ "$GOOS" = "windows" ]; then EXT=".exe"; fi
-
-            STAGE="release-artifacts/stage-${GOOS}-${GOARCH}"
-            mkdir -p "$STAGE"
-            GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -tags embedui \
-              -ldflags="-s -w -X main.appVersion=${TAG}" \
-              -o "${STAGE}/tailassist-agent${EXT}" ./apps/agent
-            GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -tags embedui \
-              -ldflags="-s -w -X main.appVersion=${TAG}" \
-              -o "${STAGE}/tailassist-desktop${EXT}" ./apps/desktop
-
-            cp LICENSE README.md "$STAGE/"
-            ARCHIVE_BASE="tailassist_${TAG}_${GOOS}_${GOARCH}"
-            if [ "$GOOS" = "windows" ]; then
-              (cd "$STAGE" && zip -q -r "../${ARCHIVE_BASE}.zip" .)
-            else
-              tar -C "$STAGE" -czf "release-artifacts/${ARCHIVE_BASE}.tar.gz" .
-            fi
-            rm -rf "$STAGE"
-          done
+          ./scripts/package-linux.sh "$TAG" amd64 release-artifacts
+          ./scripts/package-linux.sh "$TAG" arm64 release-artifacts
+          ./scripts/package-macos.sh "$TAG" arm64 release-artifacts
+          ./scripts/package-macos.sh "$TAG" amd64 release-artifacts
+          ./scripts/package-windows.sh "$TAG" amd64 release-artifacts
 
           (cd release-artifacts && sha256sum tailassist_* > SHA256SUMS.txt)
 

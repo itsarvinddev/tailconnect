@@ -78,6 +78,8 @@ func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusR
 		protoDisplays = append(protoDisplays, protocol.DisplayInfo{
 			ID:      d.ID,
 			Name:    d.Name,
+			X:       d.X,
+			Y:       d.Y,
 			Width:   d.Width,
 			Height:  d.Height,
 			Scale:   d.Scale,
@@ -99,6 +101,8 @@ func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusR
 		Backend:            caps.Backend,
 		DisplayServer:      caps.DisplayServer,
 		HardwareEncoders:   caps.HardwareEncoders,
+		AudioBackend:       caps.AudioBackend,
+		AudioReady:         caps.AudioReady,
 		AudioExclusionMode: caps.AudioExclusionMode,
 		ExcludedPID:        caps.ExcludedPID,
 		CaptureReady:       caps.CaptureReady,
@@ -132,6 +136,10 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 	if fps <= 0 {
 		fps = 30
 	}
+	audioEnabled := true
+	if req.AudioEnabled != nil {
+		audioEnabled = *req.AudioEnabled
+	}
 	excludeSelf := true
 	if req.ExcludeSelfAudio != nil {
 		excludeSelf = *req.ExcludeSelfAudio
@@ -147,8 +155,9 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 		TargetFPS:        fps,
 		BitrateKbps:      req.BitrateKbps,
 		AllowTestPattern: allowTest,
+		ResetPortalToken: req.ResetPortalToken,
 		Audio: capture.AudioCaptureConfig{
-			Enabled:          true,
+			Enabled:          audioEnabled,
 			ExcludeSelfAudio: excludeSelf,
 		},
 		OnVideoFrame: func(frame capture.VideoFrame) {
@@ -167,9 +176,13 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 		return err
 	}
 
+	// Clear one-shot ResetPortalToken on saved req so adaptive FPS/bitrate
+	// restarts reuse the newly approved Wayland ScreenCast restore token silently.
+	savedReq := req
+	savedReq.ResetPortalToken = false
 	s.captureMu.Lock()
 	s.activeDisplay = displayID
-	s.captureReq = req
+	s.captureReq = savedReq
 	s.captureAllowTest = allowTest
 	s.captureMu.Unlock()
 	return nil
