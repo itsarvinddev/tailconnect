@@ -1,6 +1,8 @@
 package signaling
 
 import (
+	"context"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -76,6 +78,7 @@ func (s *Server) handleCreateTransfer(w http.ResponseWriter, r *http.Request) {
 		"file_name":   tr.SafeFileName,
 		"size_bytes":  tr.SizeBytes,
 	})
+	s.broadcastTransferUpdate(r.Context(), tr)
 	writeJSON(w, http.StatusCreated, toProtocolTransfer(tr))
 }
 
@@ -94,6 +97,7 @@ func (s *Server) handleApproveTransfer(w http.ResponseWriter, r *http.Request) {
 		"transfer_id": tr.ID,
 		"file_name":   tr.SafeFileName,
 	})
+	s.broadcastTransferUpdate(r.Context(), tr)
 	writeJSON(w, http.StatusOK, toProtocolTransfer(tr))
 }
 
@@ -112,6 +116,7 @@ func (s *Server) handleRejectTransfer(w http.ResponseWriter, r *http.Request) {
 		"transfer_id": tr.ID,
 		"file_name":   tr.SafeFileName,
 	})
+	s.broadcastTransferUpdate(r.Context(), tr)
 	writeJSON(w, http.StatusOK, toProtocolTransfer(tr))
 }
 
@@ -158,6 +163,7 @@ func (s *Server) handleUploadTransferChunk(w http.ResponseWriter, r *http.Reques
 			"file_name":   tr.SafeFileName,
 			"sha256":      tr.ComputedSHA256,
 		})
+		s.broadcastTransferUpdate(r.Context(), tr)
 	}
 
 	writeJSON(w, http.StatusOK, toProtocolTransfer(tr))
@@ -179,6 +185,7 @@ func (s *Server) handleFinalizeTransfer(w http.ResponseWriter, r *http.Request) 
 		"file_name":   tr.SafeFileName,
 		"sha256":      tr.ComputedSHA256,
 	})
+	s.broadcastTransferUpdate(r.Context(), tr)
 	writeJSON(w, http.StatusOK, toProtocolTransfer(tr))
 }
 
@@ -472,6 +479,134 @@ func parseUploadOffset(r *http.Request) (int64, error) {
 		return n, nil
 	}
 	return 0, nil
+}
+
+func (s *Server) broadcastTransferUpdate(ctx context.Context, tr files.Transfer) {
+	if s.rtc == nil {
+		return
+	}
+	if payload, err := json.Marshal(toProtocolTransfer(tr)); err == nil {
+		s.rtc.BroadcastAll(ctx, rtc.ChannelFiles, payload)
+	}
+}
+
+// requireApprovedRoomParticipant validates constant-time room token + approved
+// participant identity for guest-accessible room-scoped file transfer routes.
+func (s *Server) requireApprovedRoomParticipant(w http.ResponseWriter, r *http.Request) (protocol.Room, protocol.Participant, bool) {
+	roomID := r.PathValue("id")
+	room, err := s.manager.GetRoom(roomID)
+	if err != nil {
+		writeManagerError(w, err)
+		return protocol.Room{}, protocol.Participant{}, false
+	}
+	if room.Closed {
+		writeManagerError(w, ErrRoomClosed)
+		return protocol.Room{}, protocol.Participant{}, false
+	}
+	if time.Now().UTC().After(room.ExpiresAt) {
+		writeManagerError(w, ErrRoomExpired)
+		return protocol.Room{}, protocol.Participant{}, false
+	}
+	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	if token == "" {
+		token = strings.TrimSpace(r.Header.Get("X-Room-Token"))
+	}
+	if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(room.Token)) != 1 {
+		writeError(w, http.StatusUnauthorized, "invalid_token", ErrInvalidToken.Error())
+		return protocol.Room{}, protocol.Participant{}, false
+	}
+	pid := strings.TrimSpace(r.URL.Query().Get("participant_id"))
+	if pid == "" {
+		pid = strings.TrimSpace(r.Header.Get("X-Participant-ID"))
+	}
+	participant, ok := findParticipant(room.Participants, pid)
+	if !ok || participant.ApprovalState != protocol.ApprovalApproved {
+		writeError(w, http.StatusForbidden, "not_approved", "approved room participant required")
+		return protocol.Room{}, protocol.Participant{}, false
+	}
+	return room, participant, true
+}
+
+func (s *Server) handleRoomListTransfers(w http.ResponseWriter, r *http.Request) {
+	if _, _, ok := s.requireApprovedRoomParticipant(w, r); !ok {
+		return
+	}
+	s.handleListTransfers(w, r)
+}
+
+func (s *Server) handleRoomCreateTransfer(w http.ResponseWriter, r *http.Request) {
+	room, participant, ok := s.requireApprovedRoomParticipant(w, r)
+	if !ok {
+		return
+	}
+	if s.files == nil {
+		writeError(w, http.StatusServiceUnavailable, "files_unavailable", "file transfer manager is not initialized")
+		return
+	}
+	var req protocol.CreateTransferRequest
+	if err := decodeStrictJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if strings.TrimSpace(req.FileName) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "file_name is required")
+		return
+	}
+	mime := strings.TrimSpace(req.MIMEType)
+	if mime == "" {
+		mime = "application/octet-stream"
+	}
+	tr, err := s.files.CreateOffer(files.Offer{
+		SenderPeerID: participant.ID,
+		FileName:     req.FileName,
+		SizeBytes:    req.SizeBytes,
+		MIMEType:     mime,
+		ExpectedHash: req.ExpectedSHA256,
+	})
+	if err != nil {
+		writeTransferError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), room.ID, participant.ID, "file.offered", map[string]any{
+		"transfer_id": tr.ID,
+		"file_name":   tr.SafeFileName,
+		"size_bytes":  tr.SizeBytes,
+	})
+	s.broadcastTransferUpdate(r.Context(), tr)
+	writeJSON(w, http.StatusCreated, toProtocolTransfer(tr))
+}
+
+func (s *Server) handleRoomUploadTransferChunk(w http.ResponseWriter, r *http.Request) {
+	_, participant, ok := s.requireApprovedRoomParticipant(w, r)
+	if !ok {
+		return
+	}
+	if s.files == nil {
+		writeError(w, http.StatusServiceUnavailable, "files_unavailable", "file transfer manager is not initialized")
+		return
+	}
+	tid := r.PathValue("tid")
+	tr, err := s.files.GetTransfer(tid)
+	if err != nil {
+		writeTransferError(w, err)
+		return
+	}
+	if tr.SenderPeerID != participant.ID {
+		writeError(w, http.StatusForbidden, "transfer_sender_mismatch", "only the offer sender may upload chunks")
+		return
+	}
+	r2 := r.Clone(r.Context())
+	r2.SetPathValue("id", tid)
+	s.handleUploadTransferChunk(w, r2)
+}
+
+func (s *Server) handleRoomDownloadTransferChunk(w http.ResponseWriter, r *http.Request) {
+	if _, _, ok := s.requireApprovedRoomParticipant(w, r); !ok {
+		return
+	}
+	r2 := r.Clone(r.Context())
+	r2.SetPathValue("id", r.PathValue("tid"))
+	s.handleDownloadTransferChunk(w, r2)
 }
 
 func toProtocolTransfer(tr files.Transfer) protocol.TransferRecord {

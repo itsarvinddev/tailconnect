@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -293,6 +294,9 @@ func (i *LinuxInjector) ensurePointerLocked() error {
 		_ = f.Close()
 		return fmt.Errorf("uinput pointer UI_DEV_CREATE: %w", err)
 	}
+	// Give udev/libinput/Wayland compositor a brief moment to attach the new
+	// virtual pointer device before the first click event is delivered.
+	time.Sleep(120 * time.Millisecond)
 
 	i.pointerFd = f
 	return nil
@@ -330,6 +334,7 @@ func (i *LinuxInjector) ensureKeyboardLocked() error {
 		_ = f.Close()
 		return fmt.Errorf("uinput keyboard UI_DEV_CREATE: %w", err)
 	}
+	time.Sleep(120 * time.Millisecond)
 
 	i.keyboardFd = f
 	return nil

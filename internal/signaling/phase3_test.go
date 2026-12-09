@@ -297,3 +297,92 @@ func TestPhase3ClipboardSyncChatAndMeetEndpoints(t *testing.T) {
 		t.Fatalf("unexpected meet status: %+v", meetResp)
 	}
 }
+
+func TestPhase3ViewerRoomTransfersOverGuestHandler(t *testing.T) {
+	fileMgr, err := files.NewManager(t.TempDir(), 1024*1024)
+	if err != nil {
+		t.Fatalf("files.NewManager: %v", err)
+	}
+	mgr := NewManager(ManagerConfig{HostName: "share-host"})
+	srv := NewServer(ServerConfig{
+		Version: "0.4.0-test",
+		Manager: mgr,
+		Node:    tailnet.NewLocalDevNode("share-host", "127.0.0.1:0"),
+		Files:   fileMgr,
+	})
+	guest := srv.GuestHandler()
+
+	room, err := mgr.CreateRoom(protocol.CreateRoomRequest{Title: "File Share", Mode: protocol.RoomModeGuestFunnel})
+	if err != nil {
+		t.Fatalf("CreateRoom: %v", err)
+	}
+	viewer, err := mgr.RequestJoin(room.ID, protocol.JoinRoomRequest{
+		Token:       room.Token,
+		PIN:         room.PIN,
+		DisplayName: "Viewer",
+		Role:        protocol.RoleGuest,
+	}, "")
+	if err != nil {
+		t.Fatalf("RequestJoin: %v", err)
+	}
+
+	// Wrong token -> 401; unapproved viewer -> 403.
+	rec := httptest.NewRecorder()
+	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/rooms/"+room.ID+"/transfers?token=bad&participant_id="+viewer.ID, nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong token status = %d, want 401", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/rooms/"+room.ID+"/transfers?token="+room.Token+"&participant_id="+viewer.ID, nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("unapproved viewer status = %d, want 403", rec.Code)
+	}
+
+	// Approve viewer.
+	if _, err := mgr.ApproveParticipant(room.ID, protocol.ApproveParticipantRequest{ParticipantID: viewer.ID}); err != nil {
+		t.Fatalf("ApproveParticipant: %v", err)
+	}
+	qs := "?token=" + room.Token + "&participant_id=" + viewer.ID
+
+	// Viewer offers a file via GuestHandler -> Host approves -> Viewer uploads -> downloads back.
+	data := []byte("viewer-to-host-verified-file")
+	sum := sha256.Sum256(data)
+	offerBody, _ := json.Marshal(protocol.CreateTransferRequest{
+		FileName:       "notes.txt",
+		SizeBytes:      int64(len(data)),
+		ExpectedSHA256: hex.EncodeToString(sum[:]),
+	})
+	rec = httptest.NewRecorder()
+	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/rooms/"+room.ID+"/transfers"+qs, bytes.NewReader(offerBody)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("viewer offer status = %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	var tr protocol.TransferRecord
+	_ = json.NewDecoder(rec.Body).Decode(&tr)
+	if tr.SenderPeerID != viewer.ID {
+		t.Fatalf("expected sender_peer_id=%s, got %q", viewer.ID, tr.SenderPeerID)
+	}
+
+	// Host approves on Host mux.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/transfers/"+tr.ID+"/approve", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("host approve status = %d, want 200", rec.Code)
+	}
+
+	// Viewer uploads chunks via GuestHandler.
+	upReq := httptest.NewRequest(http.MethodPost, "/api/rooms/"+room.ID+"/transfers/"+tr.ID+"/chunks"+qs, bytes.NewReader(data))
+	upReq.Header.Set("X-Chunk-Offset", "0")
+	rec = httptest.NewRecorder()
+	guest.ServeHTTP(rec, upReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("viewer chunk upload status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Viewer downloads file via GuestHandler.
+	rec = httptest.NewRecorder()
+	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/rooms/"+room.ID+"/transfers/"+tr.ID+"/chunks"+qs, nil))
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), data) {
+		t.Fatalf("viewer download failed: code=%d body=%q", rec.Code, rec.Body.String())
+	}
+}

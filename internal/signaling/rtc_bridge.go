@@ -70,11 +70,17 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			return input.ErrPermissionDenied
 		}
 		if err := s.guardedInput.InjectForPeer(ctx, peerID, ev); err != nil {
-			// On headless hosts without an OS display server, treat ErrNotImplemented
-			// as a validated dry-run so protocol & PermissionGuard enforcement stays testable.
-			if !errors.Is(err, input.ErrNotImplemented) {
-				return err
+			if errors.Is(err, input.ErrNotImplemented) {
+				granted := true
+				s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
+					Kind:         "input_denied",
+					InputGranted: &granted,
+					Reason:       "host_os_input_unavailable",
+					SentAt:       time.Now().UTC(),
+				})
+				return nil
 			}
+			return err
 		}
 		return nil
 	})
@@ -224,13 +230,47 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		},
 		OnChannelOpen: func(roomID, peerID string, label rtc.DataChannelLabel) {
 			setPeerRoom(peerID, roomID)
-			if label == rtc.ChannelControl {
+			switch label {
+			case rtc.ChannelControl:
 				granted := s.inputGuard.CanInject(peerID)
 				s.sendControlToPeer(context.Background(), roomID, peerID, protocol.ControlMessage{
 					Kind:         "permission_update",
 					InputGranted: &granted,
 					SentAt:       time.Now().UTC(),
 				})
+			case rtc.ChannelChat:
+				// Replay room chat history so late-joining viewers see earlier host messages.
+				s.chatMu.RLock()
+				history := append([]protocol.ChatMessage(nil), s.chatByRoom[roomID]...)
+				s.chatMu.RUnlock()
+				for _, msg := range history {
+					if raw, err := json.Marshal(msg); err == nil {
+						_ = s.rtc.SendToPeer(context.Background(), roomID, peerID, rtc.ChannelChat, raw)
+					}
+				}
+			case rtc.ChannelFiles:
+				// Replay current transfers so viewers immediately see shared files.
+				if s.files != nil {
+					for _, tr := range s.files.ListTransfers() {
+						if raw, err := json.Marshal(toProtocolTransfer(tr)); err == nil {
+							_ = s.rtc.SendToPeer(context.Background(), roomID, peerID, rtc.ChannelFiles, raw)
+						}
+					}
+				}
+			case rtc.ChannelClipboard:
+				// Replay the most recent non-sensitive clipboard event if present.
+				s.clipboardMu.RLock()
+				var latest *protocol.ClipboardEvent
+				if len(s.clipboardHistory) > 0 {
+					ev := s.clipboardHistory[0]
+					latest = &ev
+				}
+				s.clipboardMu.RUnlock()
+				if latest != nil {
+					if raw, err := json.Marshal(latest); err == nil {
+						_ = s.rtc.SendToPeer(context.Background(), roomID, peerID, rtc.ChannelClipboard, raw)
+					}
+				}
 			}
 		},
 	})

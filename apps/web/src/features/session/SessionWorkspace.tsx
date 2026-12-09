@@ -1,5 +1,6 @@
 import type {
   ChatMessage,
+  ClipboardEvent,
   InputEvent,
   Room,
   TailnetStatusResponse,
@@ -88,6 +89,22 @@ function encodeUTF8Base64(text: string): string {
   return btoa(binary);
 }
 
+function decodeUTF8Base64(b64: string): string {
+  try {
+    const binary = atob(b64);
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return '';
+  }
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 async function computeSHA256(file: File): Promise<string | undefined> {
   if (!window.crypto?.subtle) return undefined;
   const buf = await file.arrayBuffer();
@@ -95,6 +112,14 @@ async function computeSHA256(file: File): Promise<string | undefined> {
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
+}
+
+function upsertTransfer(list: TransferRecord[], item: TransferRecord): TransferRecord[] {
+  const idx = list.findIndex((t) => t.id === item.id);
+  if (idx === -1) return [item, ...list];
+  const next = [...list];
+  next[idx] = item;
+  return next;
 }
 
 export function SessionWorkspace({
@@ -111,11 +136,16 @@ export function SessionWorkspace({
   const activeRoomId = hostRoom?.id ?? viewerSession?.roomId ?? '';
 
   const [drawer, setDrawer] = useState<DrawerTab>(null);
+  const drawerRef = useRef<DrawerTab>(null);
+  drawerRef.current = drawer;
+
+  const [unreadChat, setUnreadChat] = useState(0);
+  const [unreadFiles, setUnreadFiles] = useState(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  // Host native browser screen share state (getDisplayMedia -> p_host_share -> Pion VP8 relay)
+  // Host native browser screen share state (getDisplayMedia -> p_host_share -> Pion zero-copy RTP)
   const [shareState, setShareState] = useState<HostScreenShareState>({
     active: false,
     connecting: false,
@@ -136,13 +166,26 @@ export function SessionWorkspace({
   const keyTrapRef = useRef<HTMLInputElement | null>(null);
   const lastMoveRef = useRef(0);
 
-  // Drawer state: Chat, Files, Clipboard
+  // Shared session tools: Chat, Files, Clipboard
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatDraft, setChatDraft] = useState('');
   const [transfers, setTransfers] = useState<TransferRecord[]>([]);
+  const [uploadingName, setUploadingName] = useState<string | null>(null);
   const [clipboardText, setClipboardText] = useState('');
+  const [clipboardFeed, setClipboardFeed] = useState<ClipboardEvent[]>([]);
   const [clipboardMsg, setClipboardMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingViewerFilesRef = useRef<Map<string, File>>(new Map());
+  const seenChatCountRef = useRef(0);
+
+  const openDrawer = (tab: DrawerTab) => {
+    setDrawer((curr) => {
+      const next = curr === tab ? null : tab;
+      if (next === 'chat') setUnreadChat(0);
+      if (next === 'files') setUnreadFiles(0);
+      return next;
+    });
+  };
 
   // Host sharer lifecycle
   const startHostScreenShare = useCallback(async () => {
@@ -187,15 +230,64 @@ export function SessionWorkspace({
     }
   }, [hostPreviewStream]);
 
-  // Viewer WebRTC lifecycle — depends strictly on primitive IDs so parent polls
-  // never tear down or blink an active WebRTC stream.
+  // Primitive viewer identifiers so parent re-renders NEVER tear down WebRTC.
   const viewerRoomId = viewerSession?.roomId ?? '';
   const viewerParticipantId = viewerSession?.participantId ?? '';
   const viewerToken = viewerSession?.token ?? '';
 
+  const streamViewerApprovedFile = useCallback(
+    async (tr: TransferRecord) => {
+      const file = pendingViewerFilesRef.current.get(tr.id);
+      if (!file || !viewerRoomId || !viewerParticipantId || !viewerToken) return;
+      pendingViewerFilesRef.current.delete(tr.id);
+      setUploadingName(file.name);
+      try {
+        let offset = tr.bytes_transferred;
+        if (file.size === 0) {
+          const upd = await api.uploadRoomTransferChunk(
+            viewerRoomId,
+            tr.id,
+            viewerParticipantId,
+            viewerToken,
+            0,
+            new Blob([]),
+          );
+          setTransfers((prev) => upsertTransfer(prev, upd));
+        } else {
+          while (offset < file.size) {
+            const slice = file.slice(offset, Math.min(offset + CHUNK_SIZE, file.size));
+            const upd = await api.uploadRoomTransferChunk(
+              viewerRoomId,
+              tr.id,
+              viewerParticipantId,
+              viewerToken,
+              offset,
+              slice,
+            );
+            offset = upd.bytes_transferred;
+            setTransfers((prev) => upsertTransfer(prev, upd));
+          }
+        }
+      } catch (err) {
+        setNotice(err instanceof Error ? err.message : 'File upload failed');
+      } finally {
+        setUploadingName(null);
+      }
+    },
+    [viewerRoomId, viewerParticipantId, viewerToken],
+  );
+
+  // Viewer WebRTC lifecycle
   useEffect(() => {
     if (!viewerRoomId || !viewerParticipantId || !viewerToken) return;
     setRemoteVideoReady(false);
+
+    // Fetch existing room transfers once on connect.
+    void api
+      .listRoomTransfers(viewerRoomId, viewerParticipantId, viewerToken)
+      .then((res) => setTransfers(res.transfers ?? []))
+      .catch(() => {});
+
     const client = new TailAssistWebRTC({
       roomId: viewerRoomId,
       participantId: viewerParticipantId,
@@ -212,9 +304,27 @@ export function SessionWorkspace({
         }
       },
       onChatMessage: (msg) => {
-        setMessages((prev) =>
-          prev.some((m) => m.message_id === msg.message_id) ? prev : [...prev, msg],
+        setMessages((prev) => {
+          if (prev.some((m) => m.message_id === msg.message_id)) return prev;
+          if (drawerRef.current !== 'chat' && msg.sender_id !== viewerParticipantId) {
+            setUnreadChat((n) => n + 1);
+          }
+          return [...prev, msg];
+        });
+      },
+      onClipboardEvent: (ev) => {
+        setClipboardFeed((prev) =>
+          prev.some((c) => c.event_id === ev.event_id) ? prev : [ev, ...prev].slice(0, 10),
         );
+      },
+      onFileTransfer: (tr) => {
+        setTransfers((prev) => upsertTransfer(prev, tr));
+        if (drawerRef.current !== 'files') {
+          setUnreadFiles((n) => n + 1);
+        }
+        if (tr.status === 'approved' && pendingViewerFilesRef.current.has(tr.id)) {
+          void streamViewerApprovedFile(tr);
+        }
       },
     });
     rtcRef.current = client;
@@ -223,7 +333,7 @@ export function SessionWorkspace({
       client.disconnect();
       rtcRef.current = null;
     };
-  }, [viewerRoomId, viewerParticipantId, viewerToken]);
+  }, [viewerRoomId, viewerParticipantId, viewerToken, streamViewerApprovedFile]);
 
   // Release held remote inputs whenever viewer tab loses focus.
   useEffect(() => {
@@ -237,36 +347,32 @@ export function SessionWorkspace({
     return () => window.removeEventListener('blur', onBlur);
   }, [isHost, rtcSnap.inputGranted]);
 
-  // Host drawer polling (chat & files only when that drawer is open)
+  // Host continuous lightweight sync for Chat, Files, and Clipboard so unread badges stay live.
   useEffect(() => {
     if (!isHost || !activeRoomId) return;
-    if (drawer === 'chat') {
-      const loadChat = async () => {
-        try {
-          const res = await api.getRoomChat(activeRoomId);
-          setMessages(res.messages ?? []);
-        } catch {
-          // ignore
+    const syncHostTools = async () => {
+      try {
+        const [chatRes, fileRes, cbRes] = await Promise.all([
+          api.getRoomChat(activeRoomId),
+          api.listTransfers(),
+          api.getClipboardStatus(),
+        ]);
+        const nextMsgs = chatRes.messages ?? [];
+        if (nextMsgs.length > seenChatCountRef.current && drawerRef.current !== 'chat') {
+          setUnreadChat((n) => n + (nextMsgs.length - seenChatCountRef.current));
         }
-      };
-      void loadChat();
-      const t = window.setInterval(() => void loadChat(), 3000);
-      return () => window.clearInterval(t);
-    }
-    if (drawer === 'files') {
-      const loadFiles = async () => {
-        try {
-          const res = await api.listTransfers();
-          setTransfers(res.transfers ?? []);
-        } catch {
-          // ignore
-        }
-      };
-      void loadFiles();
-      const t = window.setInterval(() => void loadFiles(), 4000);
-      return () => window.clearInterval(t);
-    }
-  }, [isHost, activeRoomId, drawer]);
+        seenChatCountRef.current = nextMsgs.length;
+        setMessages(nextMsgs);
+        setTransfers(fileRes.transfers ?? []);
+        setClipboardFeed(cbRes.recent_events ?? []);
+      } catch {
+        // ignore transient poll failure
+      }
+    };
+    void syncHostTools();
+    const timer = window.setInterval(() => void syncHostTools(), 2500);
+    return () => window.clearInterval(timer);
+  }, [isHost, activeRoomId]);
 
   const handleCopy = async (key: string, text: string) => {
     try {
@@ -361,6 +467,7 @@ export function SessionWorkspace({
           sender_name: `${hostRoom.host_name} (Host)`,
           body: trimmed,
         });
+        seenChatCountRef.current += 1;
         setMessages((prev) => [...prev, sent]);
         setChatDraft('');
       } catch (err) {
@@ -381,61 +488,101 @@ export function SessionWorkspace({
           },
         ]);
         setChatDraft('');
+      } else {
+        setNotice('Chat channel is still connecting — try again in a moment.');
       }
     }
   };
 
-  // File upload (Host)
+  // File upload (both Host & Viewer!)
   const handleFileUpload = async (fileList: FileList | null) => {
-    if (!fileList || !isHost) return;
+    if (!fileList || fileList.length === 0) return;
+
     for (const file of Array.from(fileList)) {
+      setUploadingName(file.name);
       try {
         const hash = await computeSHA256(file);
-        const created = await api.createTransfer({
-          sender_peer_id: 'p_host',
-          file_name: file.name,
-          size_bytes: file.size,
-          mime_type: file.type || 'application/octet-stream',
-          expected_sha256: hash,
-        });
-        await api.approveTransfer(created.id);
-        let offset = 0;
-        if (file.size === 0) {
-          await api.uploadTransferChunk(created.id, 0, new Blob([]));
-        } else {
-          while (offset < file.size) {
-            const slice = file.slice(offset, Math.min(offset + CHUNK_SIZE, file.size));
-            const upd = await api.uploadTransferChunk(created.id, offset, slice);
-            offset = upd.bytes_transferred;
+        if (isHost) {
+          const created = await api.createTransfer({
+            sender_peer_id: 'p_host',
+            file_name: file.name,
+            size_bytes: file.size,
+            mime_type: file.type || 'application/octet-stream',
+            expected_sha256: hash,
+          });
+          await api.approveTransfer(created.id);
+          let offset = 0;
+          if (file.size === 0) {
+            const upd = await api.uploadTransferChunk(created.id, 0, new Blob([]));
+            setTransfers((prev) => upsertTransfer(prev, upd));
+          } else {
+            while (offset < file.size) {
+              const slice = file.slice(offset, Math.min(offset + CHUNK_SIZE, file.size));
+              const upd = await api.uploadTransferChunk(created.id, offset, slice);
+              offset = upd.bytes_transferred;
+              setTransfers((prev) => upsertTransfer(prev, upd));
+            }
           }
+        } else if (viewerRoomId && viewerParticipantId && viewerToken) {
+          const offered = await api.createRoomTransfer(
+            viewerRoomId,
+            viewerParticipantId,
+            viewerToken,
+            {
+              file_name: file.name,
+              size_bytes: file.size,
+              mime_type: file.type || 'application/octet-stream',
+              expected_sha256: hash,
+            },
+          );
+          pendingViewerFilesRef.current.set(offered.id, file);
+          setTransfers((prev) => upsertTransfer(prev, offered));
+          setNotice(`Offered "${offered.safe_file_name}" — waiting for host to accept.`);
         }
-        const refreshed = await api.listTransfers();
-        setTransfers(refreshed.transfers ?? []);
       } catch (err) {
         setNotice(err instanceof Error ? err.message : 'File upload failed');
+      } finally {
+        setUploadingName(null);
       }
     }
   };
 
-  // Clipboard sync (Host)
+  const handleHostTransferDecision = async (transferId: string, accept: boolean) => {
+    try {
+      const updated = accept
+        ? await api.approveTransfer(transferId)
+        : await api.rejectTransfer(transferId);
+      setTransfers((prev) => upsertTransfer(prev, updated));
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Unable to update transfer');
+    }
+  };
+
+  // Clipboard sync (both Host & Viewer!)
   const handleSyncClipboard = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!clipboardText.trim() || !isHost) return;
-    try {
-      const resp = await api.syncClipboard({
-        room_id: activeRoomId,
-        origin_peer_id: 'p_host',
-        mime_type: 'text/plain',
-        content_base64: encodeUTF8Base64(clipboardText),
-      });
-      setClipboardMsg(resp.applied ? 'Synced safely to viewers' : `Skipped (${resp.reason})`);
-      setClipboardText('');
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 422) {
-        setClipboardMsg('Blocked sensitive content');
-      } else {
-        setClipboardMsg(err instanceof Error ? err.message : 'Sync failed');
+    if (!clipboardText.trim()) return;
+    if (isHost) {
+      try {
+        const resp = await api.syncClipboard({
+          room_id: activeRoomId,
+          origin_peer_id: 'p_host',
+          mime_type: 'text/plain',
+          content_base64: encodeUTF8Base64(clipboardText),
+        });
+        setClipboardMsg(resp.applied ? 'Synced to viewers' : `Skipped (${resp.reason})`);
+        setClipboardText('');
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 422) {
+          setClipboardMsg('Blocked sensitive content');
+        } else {
+          setClipboardMsg(err instanceof Error ? err.message : 'Sync failed');
+        }
       }
+    } else if (rtcRef.current) {
+      const ok = await rtcRef.current.sendClipboard(clipboardText);
+      setClipboardMsg(ok ? 'Sent to host & room' : 'Clipboard channel not open yet');
+      if (ok) setClipboardText('');
     }
   };
 
@@ -467,7 +614,7 @@ export function SessionWorkspace({
   const handlePointerButton = (e: React.PointerEvent<HTMLDivElement>, pressed: boolean) => {
     if (!canControl) return;
     if (pressed) {
-      keyTrapRef.current?.focus();
+      keyTrapRef.current?.focus({ preventScroll: true });
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
@@ -539,6 +686,7 @@ export function SessionWorkspace({
   const approvedGuests = (hostRoom?.participants ?? []).filter(
     (p) => p.role !== 'host' && p.approval_state === 'approved',
   );
+  const pendingFileOffers = transfers.filter((t) => t.status === 'offered').length;
   const anyControlGranted = approvedGuests.some((p) => p.input_granted);
   const shareUrl = hostRoom ? api.shareURL(hostRoom, tailnetStatus) : '';
 
@@ -655,7 +803,7 @@ export function SessionWorkspace({
               <span
                 className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium ${
                   rtcSnap.inputGranted
-                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
                     : 'border-slate-700 bg-slate-950 text-slate-300'
                 }`}
               >
@@ -673,6 +821,7 @@ export function SessionWorkspace({
               </span>
               <button
                 type="button"
+                aria-label="Toggle fit mode"
                 onClick={() => setFitMode((m) => (m === 'fit' ? 'native' : 'fit'))}
                 className="rounded-xl border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
               >
@@ -680,6 +829,7 @@ export function SessionWorkspace({
               </button>
               <button
                 type="button"
+                aria-label="Toggle fullscreen"
                 onClick={() => void handleFullscreen()}
                 className="rounded-xl border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
               >
@@ -697,13 +847,13 @@ export function SessionWorkspace({
             </>
           )}
 
-          {/* Drawer Toggles */}
+          {/* Drawer Toggles — Chat, Files, Clipboard available for BOTH Host and Viewer */}
           <div className="ml-1 flex items-center gap-1 border-l border-slate-800 pl-2">
             {isHost && (
               <button
                 type="button"
                 aria-label="People"
-                onClick={() => setDrawer((d) => (d === 'people' ? null : 'people'))}
+                onClick={() => openDrawer('people')}
                 className={`relative rounded-xl p-1.5 transition ${
                   drawer === 'people'
                     ? 'bg-sky-500/20 text-sky-200'
@@ -721,43 +871,49 @@ export function SessionWorkspace({
             <button
               type="button"
               aria-label="Chat"
-              onClick={() => setDrawer((d) => (d === 'chat' ? null : 'chat'))}
-              className={`rounded-xl p-1.5 transition ${
+              onClick={() => openDrawer('chat')}
+              className={`relative rounded-xl p-1.5 transition ${
                 drawer === 'chat'
                   ? 'bg-sky-500/20 text-sky-200'
                   : 'text-slate-400 hover:bg-slate-800 hover:text-white'
               }`}
             >
               <MessageSquare className="h-4 w-4" />
+              {unreadChat > 0 && (
+                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-bold text-slate-950">
+                  {unreadChat}
+                </span>
+              )}
             </button>
-            {isHost && (
-              <>
-                <button
-                  type="button"
-                  aria-label="Files"
-                  onClick={() => setDrawer((d) => (d === 'files' ? null : 'files'))}
-                  className={`rounded-xl p-1.5 transition ${
-                    drawer === 'files'
-                      ? 'bg-sky-500/20 text-sky-200'
-                      : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-                  }`}
-                >
-                  <FolderSync className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Clipboard"
-                  onClick={() => setDrawer((d) => (d === 'clipboard' ? null : 'clipboard'))}
-                  className={`rounded-xl p-1.5 transition ${
-                    drawer === 'clipboard'
-                      ? 'bg-sky-500/20 text-sky-200'
-                      : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-                  }`}
-                >
-                  <ClipboardCheck className="h-4 w-4" />
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              aria-label="Files"
+              onClick={() => openDrawer('files')}
+              className={`relative rounded-xl p-1.5 transition ${
+                drawer === 'files'
+                  ? 'bg-sky-500/20 text-sky-200'
+                  : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <FolderSync className="h-4 w-4" />
+              {(unreadFiles > 0 || (isHost && pendingFileOffers > 0)) && (
+                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-400 px-1 text-[10px] font-bold text-slate-950">
+                  {isHost && pendingFileOffers > 0 ? pendingFileOffers : unreadFiles}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              aria-label="Clipboard"
+              onClick={() => openDrawer('clipboard')}
+              className={`rounded-xl p-1.5 transition ${
+                drawer === 'clipboard'
+                  ? 'bg-sky-500/20 text-sky-200'
+                  : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <ClipboardCheck className="h-4 w-4" />
+            </button>
           </div>
         </div>
       </div>
@@ -874,7 +1030,11 @@ export function SessionWorkspace({
             }}
             onContextMenu={(e) => e.preventDefault()}
             onWheel={handleWheel}
-            className="relative flex min-h-[62vh] flex-1 select-none items-center justify-center overflow-hidden rounded-2xl border border-slate-800 bg-slate-950"
+            className={`relative flex min-h-[62vh] flex-1 select-none items-center justify-center overflow-hidden rounded-2xl border bg-slate-950 transition ${
+              canControl
+                ? 'cursor-crosshair border-amber-500/60 ring-1 ring-amber-500/30'
+                : 'border-slate-800'
+            }`}
           >
             <input
               ref={keyTrapRef}
@@ -925,7 +1085,7 @@ export function SessionWorkspace({
 
         {/* Clean Collapsible Right Sidebar */}
         {drawer && (
-          <aside className="flex w-full shrink-0 flex-col rounded-2xl border border-slate-800 bg-slate-900/80 lg:w-80">
+          <aside className="flex max-h-[78vh] w-full shrink-0 flex-col rounded-2xl border border-slate-800 bg-slate-900/80 lg:w-80">
             <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
                 {drawer}
@@ -941,9 +1101,16 @@ export function SessionWorkspace({
 
             {drawer === 'people' && isHost && (
               <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
+                <p className="text-[11px] text-slate-400">
+                  Remote control injects mouse &amp; keyboard directly on the host machine running{' '}
+                  <span className="font-mono text-slate-300">
+                    {hostRoom?.host_name ?? 'tailassist'}
+                  </span>
+                  .
+                </p>
                 {approvedGuests.length === 0 ? (
-                  <p className="text-xs text-slate-400">
-                    Share the link and PIN above to invite up to 5 viewers.
+                  <p className="text-xs text-slate-500">
+                    Share the link and PIN above to invite viewers.
                   </p>
                 ) : (
                   approvedGuests.map((p) => (
@@ -1018,7 +1185,7 @@ export function SessionWorkspace({
               </>
             )}
 
-            {drawer === 'files' && isHost && (
+            {drawer === 'files' && (
               <div className="flex-1 space-y-3 overflow-y-auto p-4">
                 <input
                   ref={fileInputRef}
@@ -1032,56 +1199,129 @@ export function SessionWorkspace({
                 />
                 <button
                   type="button"
+                  disabled={Boolean(uploadingName)}
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-slate-700 bg-slate-950/60 py-4 text-xs font-medium text-sky-300 hover:border-sky-500/50"
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-slate-700 bg-slate-950/60 py-3.5 text-xs font-medium text-sky-300 hover:border-sky-500/50 disabled:opacity-50"
                 >
                   <FileUp className="h-4 w-4" />
-                  Upload File (SHA-256)
+                  {uploadingName ? `Uploading ${uploadingName}...` : 'Send File (SHA-256)'}
                 </button>
-                <div className="space-y-2">
-                  {transfers.map((tr) => (
-                    <div
-                      key={tr.id}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs"
-                    >
-                      <span className="truncate font-mono text-slate-200">{tr.safe_file_name}</span>
-                      {tr.status === 'completed' ? (
-                        <a
-                          href={api.downloadTransferURL(tr.id)}
-                          download={tr.safe_file_name}
-                          className="shrink-0 text-sky-300 hover:text-sky-200"
+
+                {transfers.length === 0 ? (
+                  <p className="text-center text-xs text-slate-500">No shared files yet.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {transfers.map((tr) => {
+                      const downloadHref = isHost
+                        ? api.downloadTransferURL(tr.id)
+                        : api.downloadRoomTransferURL(
+                            viewerRoomId,
+                            tr.id,
+                            viewerParticipantId,
+                            viewerToken,
+                          );
+                      return (
+                        <div
+                          key={tr.id}
+                          className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-xs"
                         >
-                          <Download className="h-3.5 w-3.5" />
-                        </a>
-                      ) : (
-                        <span className="text-[11px] text-slate-500">{tr.status}</span>
-                      )}
-                    </div>
-                  ))}
-                </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="truncate font-mono text-slate-100">
+                                {tr.safe_file_name}
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                {formatSize(tr.size_bytes)} · {tr.status}
+                              </p>
+                            </div>
+                            {tr.status === 'completed' && (
+                              <a
+                                href={downloadHref}
+                                download={tr.safe_file_name}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2 py-1 font-medium text-sky-200 hover:bg-sky-500/20"
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                                Save
+                              </a>
+                            )}
+                          </div>
+
+                          {isHost && tr.status === 'offered' && (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleHostTransferDecision(tr.id, true)}
+                                className="flex-1 rounded-lg bg-emerald-500 py-1 font-semibold text-slate-950 hover:bg-emerald-400"
+                              >
+                                Accept
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleHostTransferDecision(tr.id, false)}
+                                className="flex-1 rounded-lg border border-rose-500/40 bg-rose-500/10 py-1 text-rose-200 hover:bg-rose-500/20"
+                              >
+                                Decline
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
 
-            {drawer === 'clipboard' && isHost && (
-              <form
-                onSubmit={(e) => void handleSyncClipboard(e)}
-                className="flex flex-1 flex-col gap-2.5 p-4"
-              >
-                <textarea
-                  rows={5}
-                  value={clipboardText}
-                  onChange={(e) => setClipboardText(e.target.value)}
-                  placeholder="Paste text to share across viewers..."
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-xs text-white focus:border-sky-500 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  className="rounded-xl bg-emerald-500 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
-                >
-                  Sync Clipboard
-                </button>
-                {clipboardMsg && <p className="text-xs text-slate-300">{clipboardMsg}</p>}
-              </form>
+            {drawer === 'clipboard' && (
+              <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4">
+                <form onSubmit={(e) => void handleSyncClipboard(e)} className="space-y-2">
+                  <textarea
+                    rows={3}
+                    value={clipboardText}
+                    onChange={(e) => setClipboardText(e.target.value)}
+                    placeholder="Paste text to share with the room..."
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="w-full rounded-xl bg-emerald-500 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+                  >
+                    Sync Clipboard
+                  </button>
+                  {clipboardMsg && <p className="text-[11px] text-slate-300">{clipboardMsg}</p>}
+                </form>
+
+                {clipboardFeed.length > 0 && (
+                  <div className="space-y-2 border-t border-slate-800 pt-3">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      Synced Clips
+                    </p>
+                    {clipboardFeed.slice(0, 5).map((ev) => {
+                      const decoded = decodeUTF8Base64(ev.content_base64);
+                      return (
+                        <div
+                          key={ev.event_id}
+                          className="flex items-start justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 text-xs"
+                        >
+                          <p className="line-clamp-3 flex-1 break-all text-slate-200">{decoded}</p>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(ev.event_id, decoded)}
+                            className="shrink-0 text-sky-300 hover:text-sky-200"
+                            aria-label="Copy synced text"
+                          >
+                            {copiedKey === ev.event_id ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-400" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             )}
           </aside>
         )}

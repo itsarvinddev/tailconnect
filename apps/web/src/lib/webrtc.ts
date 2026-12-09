@@ -6,6 +6,7 @@ import {
   type PeerQualityStats,
   PROTOCOL_VERSION,
   type SignalEnvelope,
+  type TransferRecord,
 } from '@tailassist/protocol';
 import { SignalingSocket, type SignalingSocketState } from './ws';
 
@@ -41,6 +42,7 @@ export interface TailAssistWebRTCOptions {
   onApprovalChanged?: (state: string) => void;
   onChatMessage?: (msg: ChatMessage) => void;
   onClipboardEvent?: (ev: ClipboardEvent) => void;
+  onFileTransfer?: (tr: TransferRecord) => void;
 }
 
 interface SDPPayload {
@@ -129,6 +131,34 @@ export class TailAssistWebRTC {
       sent_at: new Date().toISOString(),
     };
     ch.send(JSON.stringify(msg));
+    return true;
+  }
+
+  async sendClipboard(text: string): Promise<boolean> {
+    const ch = this.channels.get('clipboard');
+    if (ch?.readyState !== 'open') return false;
+    const bytes = new TextEncoder().encode(text);
+    let binary = '';
+    for (const b of bytes) binary += String.fromCharCode(b);
+    const contentBase64 = btoa(binary);
+    let digest = '0'.repeat(64);
+    if (window.crypto?.subtle) {
+      const hashBuf = await window.crypto.subtle.digest('SHA-256', bytes);
+      digest = Array.from(new Uint8Array(hashBuf))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+    const ev: ClipboardEvent = {
+      event_id: `cb_${Date.now()}`,
+      origin_peer_id: this.opts.participantId,
+      mime_type: 'text/plain',
+      content_base64: contentBase64,
+      byte_size: bytes.byteLength,
+      sha256: digest,
+      sensitive: false,
+      sent_at: new Date().toISOString(),
+    };
+    ch.send(JSON.stringify(ev));
     return true;
   }
 
@@ -251,6 +281,15 @@ export class TailAssistWebRTC {
               this.opts.onClipboardEvent?.(ev);
             } catch {
               // ignore malformed clipboard payload
+            }
+          } else if (label === 'files') {
+            try {
+              const tr = JSON.parse(event.data) as TransferRecord;
+              if (tr?.id) {
+                this.opts.onFileTransfer?.(tr);
+              }
+            } catch {
+              // ignore malformed transfer payload
             }
           }
         };

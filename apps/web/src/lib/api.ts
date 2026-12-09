@@ -232,6 +232,78 @@ export const api = {
   downloadTransferURL: (transferId: string): string =>
     `/api/transfers/${encodeURIComponent(transferId)}/chunks`,
 
+  listRoomTransfers: (
+    roomId: string,
+    participantId: string,
+    token: string,
+  ): Promise<ListTransfersResponse> => {
+    const qs = new URLSearchParams({ participant_id: participantId, token });
+    return requestJSON<ListTransfersResponse>(
+      `/api/rooms/${encodeURIComponent(roomId)}/transfers?${qs.toString()}`,
+    );
+  },
+
+  createRoomTransfer: (
+    roomId: string,
+    participantId: string,
+    token: string,
+    req: CreateTransferRequest,
+  ): Promise<TransferRecord> => {
+    const qs = new URLSearchParams({ participant_id: participantId, token });
+    return requestJSON<TransferRecord>(
+      `/api/rooms/${encodeURIComponent(roomId)}/transfers?${qs.toString()}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(req),
+      },
+    );
+  },
+
+  uploadRoomTransferChunk: async (
+    roomId: string,
+    transferId: string,
+    participantId: string,
+    token: string,
+    offset: number,
+    chunk: Blob | ArrayBuffer,
+  ): Promise<TransferRecord> => {
+    const qs = new URLSearchParams({ participant_id: participantId, token });
+    const res = await fetch(
+      `/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(transferId)}/chunks?${qs.toString()}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Chunk-Offset': String(offset),
+        },
+        body: chunk,
+      },
+    );
+    if (!res.ok) {
+      let errMsg = `HTTP ${res.status}`;
+      let errCode: string | undefined;
+      try {
+        const body = (await res.json()) as ErrorResponse;
+        if (body.error) errMsg = body.error;
+        errCode = body.code;
+      } catch {
+        // Non-JSON error body
+      }
+      throw new ApiError(errMsg, res.status, errCode);
+    }
+    return (await res.json()) as TransferRecord;
+  },
+
+  downloadRoomTransferURL: (
+    roomId: string,
+    transferId: string,
+    participantId: string,
+    token: string,
+  ): string => {
+    const qs = new URLSearchParams({ participant_id: participantId, token });
+    return `/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(transferId)}/chunks?${qs.toString()}`;
+  },
+
   roomWebSocketURL: (roomId: string, participantId: string, token: string): string => {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const qs = new URLSearchParams({
