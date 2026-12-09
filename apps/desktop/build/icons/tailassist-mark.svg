@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="76 75 360 360" fill="none" role="img" aria-labelledby="title">
+  <title id="title">TailAssist</title>
+  <defs>
+
+    <linearGradient id="depth" x1="127" y1="128" x2="344" y2="391" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A1CFFF"/><stop offset="1" stop-color="#4166CE"/>
+    </linearGradient>
+    <linearGradient id="face" x1="132" y1="137" x2="295" y2="350" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#92CBFF"/><stop offset="1" stop-color="#4365DB"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="204" y1="229" x2="298" y2="383" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3658BF"/><stop offset="1" stop-color="#6F91F3"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="136" y1="135" x2="336" y2="357" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff" stop-opacity=".78"/><stop offset=".55" stop-color="#fff" stop-opacity=".17"/><stop offset="1" stop-color="#fff" stop-opacity=".58"/>
+    </linearGradient>
+    <clipPath id="silhouette"><path d="M136 131H376A38 38 0 0 1 414 169V181A38 38 0 0 1 376 219H329A25 25 0 0 0 304 244V340A42 42 0 0 1 262 382H250A42 42 0 0 1 208 340V244A25 25 0 0 0 183 219H136A38 38 0 0 1 98 181V169A38 38 0 0 1 136 131Z"/></clipPath>
+    <filter id="crease" x="-35%" y="-25%" width="180%" height="160%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+
+  </defs>
+  <g transform="rotate(-6 256 256)">
+    <path d="M136 131H376A38 38 0 0 1 414 169V181A38 38 0 0 1 376 219H329A25 25 0 0 0 304 244V340A42 42 0 0 1 262 382H250A42 42 0 0 1 208 340V244A25 25 0 0 0 183 219H136A38 38 0 0 1 98 181V169A38 38 0 0 1 136 131Z" transform="translate(3 11)" fill="url(#depth)"/>
+    <path d="M136 131H376A38 38 0 0 1 414 169V181A38 38 0 0 1 376 219H329A25 25 0 0 0 304 244V340A42 42 0 0 1 262 382H250A42 42 0 0 1 208 340V244A25 25 0 0 0 183 219H136A38 38 0 0 1 98 181V169A38 38 0 0 1 136 131Z" fill="url(#fold)"/>
+    <path d="M329 219C273 219 254 302 208 338" clip-path="url(#silhouette)" filter="url(#crease)" stroke="#172F7B" stroke-width="14" opacity=".63"/>
+    <path d="M136 131H376A38 38 0 0 1 414 169V181A38 38 0 0 1 376 219H329C273 219 254 302 208 338V244A25 25 0 0 0 183 219H136A38 38 0 0 1 98 181V169A38 38 0 0 1 136 131Z" fill="url(#face)" stroke="url(#rim)" stroke-width="2" stroke-linejoin="round"/>
+  </g>
+</svg>
