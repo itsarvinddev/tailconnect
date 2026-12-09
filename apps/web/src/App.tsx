@@ -1,4 +1,9 @@
-import type { HealthResponse, Room } from '@tailassist/protocol';
+import type {
+  HealthResponse,
+  Room,
+  TailnetPeer,
+  TailnetStatusResponse,
+} from '@tailassist/protocol';
 import {
   FolderSync,
   LayoutDashboard,
@@ -31,6 +36,8 @@ const NAV_TABS: Array<{ key: TabKey; label: string; icon: typeof LayoutDashboard
 export function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('host');
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [tailnetStatus, setTailnetStatus] = useState<TailnetStatusResponse | null>(null);
+  const [peers, setPeers] = useState<TailnetPeer[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -38,14 +45,21 @@ export function App() {
   const loadState = useCallback(async () => {
     setLoading(true);
     try {
-      const [h, r] = await Promise.all([api.getHealth(), api.listRooms()]);
+      const [h, r, ts, p] = await Promise.all([
+        api.getHealth(),
+        api.listRooms(),
+        api.getTailnetStatus(),
+        api.getTailnetPeers(),
+      ]);
       setHealth(h);
       setRooms(r.rooms ?? []);
+      setTailnetStatus(ts);
+      setPeers(p.peers ?? []);
       setError(null);
     } catch (err) {
       setError(
         err instanceof Error
-          ? `Backend unreachable (${err.message}). Start tailassist-agent with --dev-local.`
+          ? `Backend unreachable (${err.message}). Start tailassist-agent (--dev-local or TAILASSIST_MODE=tailnet).`
           : 'Backend unreachable.',
       );
     } finally {
@@ -87,17 +101,27 @@ export function App() {
           <div className="flex items-center gap-2.5 text-xs">
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-medium ${
-                health?.status === 'ok'
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                  : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                health?.status !== 'ok'
+                  ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                  : tailnetStatus?.mode === 'tailnet' && !tailnetStatus.ready
+                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
               }`}
             >
               <span
                 className={`h-2 w-2 rounded-full ${
-                  health?.status === 'ok' ? 'bg-emerald-400' : 'bg-rose-400'
+                  health?.status !== 'ok'
+                    ? 'bg-rose-400'
+                    : tailnetStatus?.mode === 'tailnet' && !tailnetStatus.ready
+                      ? 'bg-amber-400'
+                      : 'bg-emerald-400'
                 }`}
               />
-              {health?.status === 'ok' ? `${health.mode} online` : 'agent offline'}
+              {health?.status !== 'ok'
+                ? 'agent offline'
+                : tailnetStatus?.mode === 'tailnet' && !tailnetStatus.ready
+                  ? `tailnet ${tailnetStatus.backend_state}`
+                  : `${health.mode} online`}
             </span>
           </div>
         </div>
@@ -133,6 +157,8 @@ export function App() {
         {activeTab === 'host' && (
           <HostDashboard
             health={health}
+            tailnetStatus={tailnetStatus}
+            peers={peers}
             rooms={rooms}
             loading={loading}
             error={error}

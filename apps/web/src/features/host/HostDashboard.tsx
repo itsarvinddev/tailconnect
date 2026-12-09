@@ -1,11 +1,23 @@
-import type { HealthResponse, Room, RoomMode } from '@tailassist/protocol';
+import type {
+  HealthResponse,
+  Room,
+  RoomMode,
+  TailnetPeer,
+  TailnetStatusResponse,
+} from '@tailassist/protocol';
 import {
+  AlertTriangle,
   Check,
+  CheckCircle2,
   Copy,
+  ExternalLink,
   Globe,
   KeyRound,
   Lock,
+  LogIn,
+  Network,
   Plus,
+  Radio,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -19,6 +31,8 @@ import { api } from '../../lib/api';
 
 interface HostDashboardProps {
   health: HealthResponse | null;
+  tailnetStatus: TailnetStatusResponse | null;
+  peers: TailnetPeer[];
   rooms: Room[];
   loading: boolean;
   error: string | null;
@@ -28,6 +42,8 @@ interface HostDashboardProps {
 
 export function HostDashboard({
   health,
+  tailnetStatus,
+  peers,
   rooms,
   loading,
   error,
@@ -40,6 +56,8 @@ export function HostDashboard({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [funnelBusy, setFunnelBusy] = useState(false);
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,6 +80,36 @@ export function HostDashboard({
       window.setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 1800);
     } catch {
       setActionError('Clipboard write blocked by browser permissions');
+    }
+  };
+
+  const handleStartLogin = async () => {
+    setLoginBusy(true);
+    setActionError(null);
+    try {
+      const resp = await api.startTailnetLogin();
+      await onRefresh();
+      if (resp.auth_url) {
+        window.open(resp.auth_url, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to start Tailscale SSO login');
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
+  const handleToggleFunnel = async () => {
+    if (!tailnetStatus || funnelBusy) return;
+    setFunnelBusy(true);
+    setActionError(null);
+    try {
+      await api.setTailnetFunnel({ enabled: !tailnetStatus.funnel_active });
+      await onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to toggle Guest Funnel');
+    } finally {
+      setFunnelBusy(false);
     }
   };
 
@@ -136,18 +184,86 @@ export function HostDashboard({
       .map((participant) => ({ room, participant })),
   );
 
+  const needsTailscaleLogin = tailnetStatus?.mode === 'tailnet' && !tailnetStatus.ready;
+  const caps = tailnetStatus?.capabilities;
+
   return (
     <div className="space-y-6">
+      {/* Zero-CLI Tailscale SSO Login Prompt */}
+      {needsTailscaleLogin && (
+        <section className="rounded-2xl border border-sky-500/40 bg-sky-500/10 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <LogIn className="mt-0.5 h-5 w-5 shrink-0 text-sky-400" />
+              <div>
+                <h2 className="text-base font-semibold text-white">
+                  Sign in to Tailscale (Zero-CLI Embedded tsnet)
+                </h2>
+                <p className="mt-1 text-xs text-sky-100/80">
+                  Embedded node state:{' '}
+                  <span className="font-mono font-semibold text-sky-300">
+                    {tailnetStatus.backend_state}
+                  </span>
+                  . Authorize this host once via Tailscale SSO to activate Private Tailnet{' '}
+                  <span className="font-mono">ListenTLS</span>, peer discovery, and on-demand Guest
+                  Funnel.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {tailnetStatus.auth_url ? (
+                <>
+                  <a
+                    href={tailnetStatus.auth_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-sky-400 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-300"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Open Tailscale SSO Login
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy('auth-url', tailnetStatus.auth_url ?? '')}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/40 bg-slate-950/70 px-3 py-2 text-xs font-medium text-sky-200 transition hover:bg-slate-900"
+                  >
+                    {copiedKey === 'auth-url' ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    Copy Login URL
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={loginBusy}
+                  onClick={() => void handleStartLogin()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-400 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-300 disabled:opacity-60"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  {loginBusy ? 'Requesting SSO Link...' : 'Start Tailscale SSO Login'}
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Top Status & Room Generator Grid */}
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* Tailnet Node Status Card */}
+        {/* Tailnet Node Status & Capabilities Card */}
         <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6 lg:col-span-5">
           <div className="flex items-start justify-between gap-4">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-sky-400">
                 Embedded Transport
               </p>
-              <h2 className="mt-1 text-lg font-semibold text-white">Host Node Status</h2>
+              <h2 className="mt-1 text-lg font-semibold text-white">
+                Host Node &amp; Capabilities
+              </h2>
             </div>
             <button
               type="button"
@@ -160,30 +276,104 @@ export function HostDashboard({
             </button>
           </div>
 
-          <dl className="mt-5 grid grid-cols-2 gap-3 text-sm">
+          <dl className="mt-4 grid grid-cols-2 gap-3 text-sm">
             <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
               <dt className="text-xs text-slate-400">Hostname</dt>
-              <dd className="mt-1 font-mono text-sm text-slate-100">
-                {health?.hostname ?? 'Connecting...'}
+              <dd className="mt-1 truncate font-mono text-sm text-slate-100">
+                {tailnetStatus?.hostname ?? health?.hostname ?? 'Connecting...'}
               </dd>
             </div>
             <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-              <dt className="text-xs text-slate-400">Runtime Mode</dt>
-              <dd className="mt-1 font-mono text-sm text-sky-300">{health?.mode ?? '—'}</dd>
-            </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-              <dt className="text-xs text-slate-400">Guest Funnel</dt>
-              <dd className="mt-1 text-sm font-medium text-slate-200">
-                {health?.funnel_active ? 'Active (ListenFunnel)' : 'Standby (On-Demand)'}
+              <dt className="text-xs text-slate-400">State / Mode</dt>
+              <dd className="mt-1 font-mono text-sm text-sky-300">
+                {tailnetStatus?.backend_state ?? health?.mode ?? '—'}
               </dd>
             </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-              <dt className="text-xs text-slate-400">UI Bundle</dt>
-              <dd className="mt-1 text-sm font-medium text-slate-200">
-                {health?.embedded_ui ? 'Embedded (-tags embedui)' : 'External Vite HMR'}
+            <div className="col-span-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-xs text-slate-400">MagicDNS / Tailscale IP</dt>
+                {tailnetStatus?.magic_dns_name && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy('magic-dns', tailnetStatus.magic_dns_name ?? '')}
+                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-white"
+                  >
+                    {copiedKey === 'magic-dns' ? (
+                      <Check className="h-3 w-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    Copy
+                  </button>
+                )}
+              </div>
+              <dd className="mt-1 truncate font-mono text-xs text-slate-100">
+                {tailnetStatus?.magic_dns_name || 'Pending tailnet registration'}
               </dd>
+              <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+                {tailnetStatus?.tailnet_ips?.join(', ') || '—'}
+                {tailnetStatus?.loopback_proxy_addr
+                  ? ` · DNS-bypass proxy ${tailnetStatus.loopback_proxy_addr}`
+                  : ''}
+              </p>
             </div>
           </dl>
+
+          {/* Capability Readiness Badges */}
+          <div className="mt-4 flex flex-wrap gap-2 text-[11px]">
+            <CapabilityPill label="MagicDNS" enabled={caps?.magic_dns_enabled ?? false} />
+            <CapabilityPill label="HTTPS Certs" enabled={caps?.https_enabled ?? false} />
+            <CapabilityPill label="Funnel ACL" enabled={caps?.funnel_capable ?? false} />
+          </div>
+
+          {/* On-Demand Guest Funnel Control */}
+          {tailnetStatus?.mode === 'tailnet' && tailnetStatus.ready && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3.5 py-2.5 text-xs">
+              <div className="min-w-0">
+                <p className="font-medium text-slate-200">
+                  Guest Funnel:{' '}
+                  <span
+                    className={tailnetStatus.funnel_active ? 'text-emerald-300' : 'text-slate-400'}
+                  >
+                    {tailnetStatus.funnel_active ? 'Active' : 'Standby'}
+                  </span>
+                </p>
+                {tailnetStatus.funnel_url && (
+                  <p className="mt-0.5 truncate font-mono text-[11px] text-sky-300">
+                    {tailnetStatus.funnel_url}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={funnelBusy || (!tailnetStatus.funnel_active && !caps?.funnel_capable)}
+                onClick={() => void handleToggleFunnel()}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                  tailnetStatus.funnel_active
+                    ? 'border border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
+                    : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
+                }`}
+              >
+                <Radio className="h-3.5 w-3.5" />
+                {funnelBusy
+                  ? 'Updating...'
+                  : tailnetStatus.funnel_active
+                    ? 'Stop Funnel'
+                    : 'Start Funnel'}
+              </button>
+            </div>
+          )}
+
+          {caps?.warnings && caps.warnings.length > 0 && (
+            <div className="mt-3 space-y-1.5 rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 text-[11px] text-amber-200/90">
+              {caps.warnings.map((warning) => (
+                <p key={warning} className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  <span>{warning}</span>
+                </p>
+              ))}
+            </div>
+          )}
 
           <div className="mt-4 flex items-center justify-between rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-3.5 py-2.5 text-xs text-emerald-300">
             <span className="inline-flex items-center gap-2">
@@ -372,7 +562,7 @@ export function HostDashboard({
         ) : (
           <div className="mt-5 space-y-4">
             {rooms.map((room) => {
-              const shareUrl = api.shareURL(room);
+              const shareUrl = api.shareURL(room, tailnetStatus);
               return (
                 <div
                   key={room.id}
@@ -492,6 +682,107 @@ export function HostDashboard({
           </div>
         )}
       </section>
+
+      {/* Discovered Tailnet Peers */}
+      <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Network className="h-5 w-5 text-sky-400" />
+            <div>
+              <h3 className="text-base font-semibold text-white">
+                Discovered Tailnet Peers ({tailnetStatus?.online_peer_count ?? 0} online /{' '}
+                {peers.length} total)
+              </h3>
+              <p className="text-xs text-slate-400">
+                Peers authenticated via embedded Tailscale <span className="font-mono">WhoIs</span>{' '}
+                and reachable directly by Tailscale IP (DNS-bypass safe).
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {peers.length === 0 ? (
+          <div className="mt-4 rounded-xl border border-dashed border-slate-800 bg-slate-950/50 p-6 text-center">
+            <p className="text-sm font-medium text-slate-300">
+              {tailnetStatus?.mode === 'dev-local'
+                ? 'Peer discovery inactive in --dev-local mode'
+                : 'No tailnet peers discovered yet'}
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              {tailnetStatus?.mode === 'dev-local'
+                ? 'Launch tailassist-agent with TAILASSIST_MODE=tailnet (or --dev-local=false) to join your Tailscale network with zero CLI.'
+                : 'Complete Tailscale SSO login above or ensure other devices are online in your tailnet.'}
+            </p>
+          </div>
+        ) : (
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {peers.map((peer) => (
+              <div
+                key={peer.id}
+                className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        peer.online ? 'bg-emerald-400' : 'bg-slate-600'
+                      }`}
+                    />
+                    <span className="truncate font-semibold text-slate-100">{peer.hostname}</span>
+                  </div>
+                  {peer.os && (
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                      {peer.os}
+                    </span>
+                  )}
+                </div>
+
+                {peer.dns_name && (
+                  <p className="mt-1.5 truncate font-mono text-[11px] text-sky-300">
+                    {peer.dns_name}
+                  </p>
+                )}
+
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                  <span className="font-mono">{peer.tailnet_ips?.[0] ?? '—'}</span>
+                  <span>
+                    {peer.direct_addr
+                      ? 'Direct P2P'
+                      : peer.relay
+                        ? `DERP (${peer.relay})`
+                        : peer.online
+                          ? 'Online'
+                          : 'Offline'}
+                  </span>
+                </div>
+
+                {peer.login_name && (
+                  <p className="mt-1 truncate text-[11px] text-slate-500">{peer.login_name}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
+  );
+}
+
+function CapabilityPill({ label, enabled }: { label: string; enabled: boolean }) {
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium ${
+        enabled
+          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+          : 'border-slate-700 bg-slate-950 text-slate-400'
+      }`}
+    >
+      {enabled ? (
+        <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+      ) : (
+        <AlertTriangle className="h-3 w-3 text-amber-400" />
+      )}
+      {label}
+    </span>
   );
 }

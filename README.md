@@ -79,13 +79,19 @@ make test
 make build
 ```
 
-### Run Locally (`--dev-local`)
+### Run Locally (`--dev-local`) or with Embedded Tailscale (`tailnet`)
 
 ```bash
-# Option A: Run the built binary with the embedded React dashboard
+# Option A: Fast offline local dev (embedded React dashboard, telemetry off by default)
 ./bin/tailassist-agent --dev-local --addr 127.0.0.1:7443
 
-# Option B: Develop frontend with Vite HMR + live Go backend
+# Option B: Zero-CLI Embedded Tailscale (tsnet) mode
+# Opens local Host Dashboard immediately at http://127.0.0.1:7443 for one-click
+# Tailscale SSO login, then automatically activates Private Tailnet ListenTLS,
+# peer discovery, DNS-bypass loopback proxy, and on-demand Guest Funnel.
+./bin/tailassist-agent --dev-local=false --hostname my-workstation
+
+# Option C: Develop frontend with Vite HMR + live Go backend
 make dev-agent   # terminal 1 (127.0.0.1:7443)
 make dev-web     # terminal 2 (http://127.0.0.1:5173, proxies /api to :7443)
 ```

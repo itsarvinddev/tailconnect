@@ -75,8 +75,13 @@ type HealthResponse struct {
 	Version      string    `json:"version"`
 	Mode         string    `json:"mode"`
 	Hostname     string    `json:"hostname"`
+	BackendState string    `json:"backend_state,omitempty"`
 	TailnetReady bool      `json:"tailnet_ready"`
 	FunnelActive bool      `json:"funnel_active"`
+	FunnelURL    string    `json:"funnel_url,omitempty"`
+	MagicDNSName string    `json:"magic_dns_name,omitempty"`
+	TailnetIPs   []string  `json:"tailnet_ips,omitempty"`
+	AuthURL      string    `json:"auth_url,omitempty"`
 	EmbeddedUI   bool      `json:"embedded_ui"`
 	ActiveRooms  int       `json:"active_rooms"`
 	UptimeSec    int64     `json:"uptime_sec"`

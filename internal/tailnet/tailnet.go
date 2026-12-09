@@ -1,11 +1,8 @@
-// Package tailnet defines the embedded Tailscale (tsnet) transport interface,
-// WhoIs identity model, ListenTLS / ListenFunnel configuration, Tailscale REST
-// API v2 device-invites client interface, and a working LocalDev transport for
-// zero-setup --dev-local development.
-//
-// Milestone 1 integrates tailscale.com/tsnet as the production implementation
-// of Node, including direct Tailscale IP dialing and the optional 127.0.0.1
-// loopback proxy to bypass broken OS DNS resolvers such as NextDNS.
+// Package tailnet implements the embedded Tailscale (tailscale.com/tsnet)
+// transport, WhoIs identity resolution, ListenTLS / on-demand ListenFunnel
+// management, capability checks (MagicDNS/HTTPS/Funnel), peer discovery,
+// direct-IP DNS-bypass dialing + 127.0.0.1 loopback proxy, Tailscale REST API
+// v2 device-invites, and a zero-setup LocalDevNode for --dev-local mode.
 package tailnet
 
 import (
@@ -17,8 +14,19 @@ import (
 	"time"
 )
 
-// ErrFunnelUnsupported is returned by transports that cannot expose public Funnel listeners.
-var ErrFunnelUnsupported = errors.New("tailscale funnel is not available in local-dev transport")
+var (
+	// ErrFunnelUnsupported is returned by transports that cannot expose public Funnel listeners.
+	ErrFunnelUnsupported = errors.New("tailscale funnel is not available in local-dev transport")
+	// ErrNodeNotReady is returned when an operation requires a Running tailnet node.
+	ErrNodeNotReady = errors.New("tailnet node is not ready")
+	// ErrLoginNotRequired is returned by transports that do not require Tailscale SSO login.
+	ErrLoginNotRequired = errors.New("interactive login is not required in local-dev mode")
+)
+
+// DefaultFunnelAddr uses port 8443 (one of Tailscale Funnel's supported ports:
+// 443, 8443, 10000) with tsnet.FunnelOnly() so on-demand Guest Funnel never
+// collides with the Private Tailnet ListenTLS listener on :443.
+const DefaultFunnelAddr = ":8443"
 
 // WhoIsIdentity captures verified Tailscale peer identity resolved via LocalClient.WhoIs.
 type WhoIsIdentity struct {
@@ -29,6 +37,32 @@ type WhoIsIdentity struct {
 	TailnetIPs   []string `json:"tailnet_ips,omitempty"`
 	Tags         []string `json:"tags,omitempty"`
 	IsTagged     bool     `json:"is_tagged"`
+}
+
+// Capabilities reports tailnet feature readiness needed by Private Tailnet and Guest Funnel modes.
+type Capabilities struct {
+	MagicDNSEnabled bool     `json:"magic_dns_enabled"`
+	HTTPSEnabled    bool     `json:"https_enabled"`
+	FunnelCapable   bool     `json:"funnel_capable"`
+	CertDomains     []string `json:"cert_domains,omitempty"`
+	Warnings        []string `json:"warnings,omitempty"`
+}
+
+// PeerInfo summarizes a peer discovered on the current tailnet.
+type PeerInfo struct {
+	ID          string    `json:"id"`
+	HostName    string    `json:"hostname"`
+	DNSName     string    `json:"dns_name,omitempty"`
+	OS          string    `json:"os,omitempty"`
+	LoginName   string    `json:"login_name,omitempty"`
+	DisplayName string    `json:"display_name,omitempty"`
+	TailnetIPs  []string  `json:"tailnet_ips,omitempty"`
+	Tags        []string  `json:"tags,omitempty"`
+	Online      bool      `json:"online"`
+	Active      bool      `json:"active"`
+	DirectAddr  string    `json:"direct_addr,omitempty"`
+	Relay       string    `json:"relay,omitempty"`
+	LastSeen    time.Time `json:"last_seen,omitempty"`
 }
 
 // TLSConfig configures tsnet.Server.ListenTLS for Private Tailnet mode.
@@ -42,6 +76,7 @@ type TLSConfig struct {
 type FunnelConfig struct {
 	Addr        string
 	MaxDuration time.Duration
+	FunnelOnly  bool
 }
 
 // LoopbackProxyConfig configures a local 127.0.0.1 proxy tunneling requests over
@@ -53,13 +88,23 @@ type LoopbackProxyConfig struct {
 
 // NodeStatus reports live connectivity state of the embedded node.
 type NodeStatus struct {
-	Mode         string   `json:"mode"`
-	Hostname     string   `json:"hostname"`
-	Ready        bool     `json:"ready"`
-	FunnelActive bool     `json:"funnel_active"`
-	ListenAddr   string   `json:"listen_addr,omitempty"`
-	TailnetIPs   []string `json:"tailnet_ips,omitempty"`
-	MagicDNSName string   `json:"magic_dns_name,omitempty"`
+	Mode              string       `json:"mode"`
+	Hostname          string       `json:"hostname"`
+	BackendState      string       `json:"backend_state"`
+	Ready             bool         `json:"ready"`
+	AuthURL           string       `json:"auth_url,omitempty"`
+	TailnetName       string       `json:"tailnet_name,omitempty"`
+	SelfLogin         string       `json:"self_login,omitempty"`
+	SelfDisplayName   string       `json:"self_display_name,omitempty"`
+	FunnelActive      bool         `json:"funnel_active"`
+	FunnelURL         string       `json:"funnel_url,omitempty"`
+	ListenAddr        string       `json:"listen_addr,omitempty"`
+	LoopbackProxyAddr string       `json:"loopback_proxy_addr,omitempty"`
+	TailnetIPs        []string     `json:"tailnet_ips,omitempty"`
+	MagicDNSName      string       `json:"magic_dns_name,omitempty"`
+	Capabilities      Capabilities `json:"capabilities"`
+	PeerCount         int          `json:"peer_count"`
+	OnlinePeerCount   int          `json:"online_peer_count"`
 }
 
 // Node abstracts embedded Tailscale (tailscale.com/tsnet) networking so the
@@ -69,8 +114,11 @@ type Node interface {
 	Close() error
 	ListenTLS(cfg TLSConfig) (net.Listener, error)
 	ListenFunnel(cfg FunnelConfig) (net.Listener, error)
+	StopFunnel() error
 	DialContext(ctx context.Context, network, addr string) (net.Conn, error)
 	WhoIs(ctx context.Context, remoteAddr string) (WhoIsIdentity, error)
+	Peers(ctx context.Context) ([]PeerInfo, error)
+	StartLogin(ctx context.Context) (string, error)
 	Status() NodeStatus
 }
 
@@ -167,6 +215,11 @@ func (n *LocalDevNode) ListenFunnel(_ FunnelConfig) (net.Listener, error) {
 	return nil, ErrFunnelUnsupported
 }
 
+// StopFunnel is a no-op in LocalDevNode.
+func (n *LocalDevNode) StopFunnel() error {
+	return nil
+}
+
 // DialContext dials using the standard net.Dialer in local-dev mode.
 func (n *LocalDevNode) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	var d net.Dialer
@@ -188,17 +241,39 @@ func (n *LocalDevNode) WhoIs(_ context.Context, remoteAddr string) (WhoIsIdentit
 	}, nil
 }
 
+// Peers returns an empty peer list in offline dev-local mode.
+func (n *LocalDevNode) Peers(_ context.Context) ([]PeerInfo, error) {
+	return []PeerInfo{}, nil
+}
+
+// StartLogin reports that interactive Tailscale SSO is not required in dev-local mode.
+func (n *LocalDevNode) StartLogin(_ context.Context) (string, error) {
+	return "", ErrLoginNotRequired
+}
+
 // Status returns the current state of the LocalDevNode.
 func (n *LocalDevNode) Status() NodeStatus {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 	return NodeStatus{
-		Mode:         "dev-local",
-		Hostname:     n.hostname,
-		Ready:        n.started,
-		FunnelActive: false,
-		ListenAddr:   n.addr,
-		TailnetIPs:   []string{"127.0.0.1"},
-		MagicDNSName: n.hostname + ".local",
+		Mode:            "dev-local",
+		Hostname:        n.hostname,
+		BackendState:    "LocalDev",
+		Ready:           n.started,
+		TailnetName:     "local.dev",
+		SelfLogin:       "dev@local.tailassist",
+		SelfDisplayName: "Local Dev User",
+		FunnelActive:    false,
+		ListenAddr:      n.addr,
+		TailnetIPs:      []string{"127.0.0.1"},
+		MagicDNSName:    n.hostname + ".local",
+		Capabilities: Capabilities{
+			MagicDNSEnabled: false,
+			HTTPSEnabled:    false,
+			FunnelCapable:   false,
+			Warnings: []string{
+				"Running in --dev-local offline mode; start without --dev-local (TAILASSIST_MODE=tailnet) to use embedded Tailscale (tsnet).",
+			},
+		},
 	}
 }

@@ -38,8 +38,13 @@ export interface HealthResponse {
   version: string;
   mode: string;
   hostname: string;
+  backend_state?: string;
   tailnet_ready: boolean;
   funnel_active: boolean;
+  funnel_url?: string;
+  magic_dns_name?: string;
+  tailnet_ips?: string[];
+  auth_url?: string;
   embedded_ui: boolean;
   active_rooms: number;
   uptime_sec: number;

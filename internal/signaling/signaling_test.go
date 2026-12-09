@@ -352,3 +352,117 @@ func TestTelemetrySettingsEndpointsAndSessionEndHook(t *testing.T) {
 		t.Fatalf("expected 409 Conflict under DO_NOT_TRACK=1, got %d (%s)", rec.Code, rec.Body.String())
 	}
 }
+
+type mockFunnelController struct {
+	mu      sync.Mutex
+	enabled bool
+	node    tailnet.Node
+}
+
+func (f *mockFunnelController) SetFunnelEnabled(_ context.Context, enabled bool) (tailnet.NodeStatus, error) {
+	f.mu.Lock()
+	f.enabled = enabled
+	f.mu.Unlock()
+	st := f.node.Status()
+	st.FunnelActive = enabled
+	if enabled {
+		st.FunnelURL = "https://mock-host.tail123.ts.net:8443"
+	}
+	return st, nil
+}
+
+func TestTailnetEndpointsAndGuestFunnelIsolation(t *testing.T) {
+	node := tailnet.NewLocalDevNode("funnel-host", "127.0.0.1:7443")
+	mgr := NewManager(ManagerConfig{HostName: "funnel-host"})
+	fc := &mockFunnelController{node: node}
+	srv := NewServer(ServerConfig{
+		Version: "0.1.0-test",
+		Manager: mgr,
+		Node:    node,
+		Funnel:  fc,
+	})
+
+	// 1. Host endpoints work on ServeHTTP.
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/tailnet/status", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/tailnet/status = %d, want 200", rec.Code)
+	}
+	var tsStatus protocol.TailnetStatusResponse
+	if err := json.NewDecoder(rec.Body).Decode(&tsStatus); err != nil {
+		t.Fatalf("decode tailnet status: %v", err)
+	}
+	if tsStatus.Hostname != "funnel-host" || tsStatus.BackendState != "LocalDev" {
+		t.Fatalf("unexpected tailnet status: %+v", tsStatus)
+	}
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/tailnet/peers", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/tailnet/peers = %d, want 200", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/tailnet/funnel", bytes.NewBufferString(`{"enabled":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/tailnet/funnel = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	var funnelResp protocol.TailnetStatusResponse
+	_ = json.NewDecoder(rec.Body).Decode(&funnelResp)
+	if !funnelResp.FunnelActive || funnelResp.FunnelURL == "" {
+		t.Fatalf("expected FunnelActive=true with URL, got %+v", funnelResp)
+	}
+
+	// Create room via host mux.
+	room, err := mgr.CreateRoom(protocol.CreateRoomRequest{Title: "Guest Room", Mode: protocol.RoomModeGuestFunnel})
+	if err != nil {
+		t.Fatalf("CreateRoom: %v", err)
+	}
+
+	// 2. GuestHandler strictly isolates host-only routes while permitting guest join & sanitized health.
+	guest := srv.GuestHandler()
+
+	// Blocked host-only routes return 403 Forbidden.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/rooms"},
+		{http.MethodPost, "/api/rooms"},
+		{http.MethodPost, "/api/rooms/" + room.ID + "/approve"},
+		{http.MethodGet, "/api/tailnet/status"},
+		{http.MethodPost, "/api/tailnet/funnel"},
+		{http.MethodGet, "/api/settings/telemetry"},
+	} {
+		rec = httptest.NewRecorder()
+		guest.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("GuestHandler %s %s = %d, want 403", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// Sanitized guest health omits active_rooms & tailnet_ips.
+	rec = httptest.NewRecorder()
+	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GuestHandler GET /api/health = %d, want 200", rec.Code)
+	}
+	var gHealth protocol.HealthResponse
+	_ = json.NewDecoder(rec.Body).Decode(&gHealth)
+	if gHealth.ActiveRooms != 0 || len(gHealth.TailnetIPs) != 0 || gHealth.AuthURL != "" {
+		t.Fatalf("guest health leaked host metadata: %+v", gHealth)
+	}
+
+	// Guest join works with valid token + PIN.
+	joinBody, _ := json.Marshal(protocol.JoinRoomRequest{
+		Token:       room.Token,
+		PIN:         room.PIN,
+		DisplayName: "External Browser Guest",
+		Role:        protocol.RoleGuest,
+	})
+	rec = httptest.NewRecorder()
+	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/rooms/"+room.ID+"/join", bytes.NewReader(joinBody)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("GuestHandler POST join = %d, want 202 (%s)", rec.Code, rec.Body.String())
+	}
+}

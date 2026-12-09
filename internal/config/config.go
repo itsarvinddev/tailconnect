@@ -38,23 +38,26 @@ const (
 
 // Config holds runtime settings shared by apps/agent and apps/desktop.
 type Config struct {
-	Mode              Mode
-	Addr              string
-	DataDir           string
-	Hostname          string
-	EnableFunnel      bool
-	LoopbackProxy     bool
-	RoomTTL           time.Duration
-	MaxClipboardBytes int64
-	MaxFileBytes      int64
-	TailscaleAPIKey   string
-	TailscaleTailnet  string
-	LogLevel          string
-	TelemetryEnabled  bool
-	TelemetryBackend  string
-	TelemetryEndpoint string
-	PostHogAPIKey     string
-	PostHogHost       string
+	Mode                Mode
+	Addr                string
+	DataDir             string
+	Hostname            string
+	EnableFunnel        bool
+	LoopbackProxy       bool
+	RoomTTL             time.Duration
+	MaxClipboardBytes   int64
+	MaxFileBytes        int64
+	TailscaleAPIKey     string
+	TailscaleTailnet    string
+	TailscaleAuthKey    string
+	TailscaleControlURL string
+	TailscaleEphemeral  bool
+	LogLevel            string
+	TelemetryEnabled    bool
+	TelemetryBackend    string
+	TelemetryEndpoint   string
+	PostHogAPIKey       string
+	PostHogHost         string
 }
 
 // Default returns a Config populated with safe, runnable defaults.
@@ -134,6 +137,21 @@ func LoadFromEnv() (Config, error) {
 	}
 	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TS_TAILNET")); v != "" {
 		cfg.TailscaleTailnet = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TS_AUTH_KEY")); v != "" {
+		cfg.TailscaleAuthKey = v
+	} else if v := strings.TrimSpace(os.Getenv("TS_AUTHKEY")); v != "" {
+		cfg.TailscaleAuthKey = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TS_CONTROL_URL")); v != "" {
+		cfg.TailscaleControlURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TS_EPHEMERAL")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid TAILASSIST_TS_EPHEMERAL: %w", err)
+		}
+		cfg.TailscaleEphemeral = b
 	}
 	if v := strings.TrimSpace(os.Getenv("TAILASSIST_LOG_LEVEL")); v != "" {
 		cfg.LogLevel = strings.ToLower(v)

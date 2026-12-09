@@ -9,6 +9,10 @@ import type {
   ListRoomsResponse,
   RevokeParticipantRequest,
   Room,
+  TailnetFunnelRequest,
+  TailnetLoginResponse,
+  TailnetPeersResponse,
+  TailnetStatusResponse,
   TelemetryStatus,
   UpdateTelemetryRequest,
 } from '@tailassist/protocol';
@@ -93,10 +97,41 @@ export const api = {
       body: JSON.stringify(req),
     }),
 
+  getTailnetStatus: (): Promise<TailnetStatusResponse> =>
+    requestJSON<TailnetStatusResponse>('/api/tailnet/status'),
+
+  getTailnetPeers: (): Promise<TailnetPeersResponse> =>
+    requestJSON<TailnetPeersResponse>('/api/tailnet/peers'),
+
+  startTailnetLogin: (): Promise<TailnetLoginResponse> =>
+    requestJSON<TailnetLoginResponse>('/api/tailnet/login', {
+      method: 'POST',
+    }),
+
+  setTailnetFunnel: (req: TailnetFunnelRequest): Promise<TailnetStatusResponse> =>
+    requestJSON<TailnetStatusResponse>('/api/tailnet/funnel', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
   roomWebSocketURL: (roomId: string): string => {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${window.location.host}/api/rooms/${encodeURIComponent(roomId)}/ws`;
   },
 
-  shareURL: (room: Room): string => `${window.location.origin}${room.share_path}`,
+  shareURL: (room: Room, tailnetStatus?: TailnetStatusResponse | null): string => {
+    if (room.mode === 'guest_funnel' && tailnetStatus?.funnel_active && tailnetStatus.funnel_url) {
+      return `${tailnetStatus.funnel_url}${room.share_path}`;
+    }
+    if (
+      room.mode === 'private_tailnet' &&
+      tailnetStatus?.mode === 'tailnet' &&
+      tailnetStatus.ready &&
+      tailnetStatus.magic_dns_name
+    ) {
+      const scheme = tailnetStatus.capabilities.https_enabled ? 'https' : 'http';
+      return `${scheme}://${tailnetStatus.magic_dns_name}${room.share_path}`;
+    }
+    return `${window.location.origin}${room.share_path}`;
+  },
 };

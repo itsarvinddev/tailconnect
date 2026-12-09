@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/config"
@@ -21,18 +23,44 @@ const desktopVersion = "0.1.0-dev"
 type DesktopApp struct {
 	Config    config.Config
 	Node      tailnet.Node
+	TsnetNode *tailnet.TsnetNode
+	Funnel    *signaling.FunnelServer
 	Rooms     *signaling.Manager
 	Input     *input.PermissionGuard
 	Telemetry *telemetry.Client
 	API       *signaling.Server
 	RootMux   *http.ServeMux
+	GuestMux  *http.ServeMux
 	StartedAt time.Time
 }
 
-// NewDesktopApp wires the local TailAssist runtime for the desktop shell.
+// NewDesktopApp wires the TailAssist runtime (either --dev-local or embedded tsnet)
+// for the desktop shell.
 func NewDesktopApp(cfg config.Config) *DesktopApp {
 	started := time.Now().UTC()
-	node := tailnet.NewLocalDevNode(cfg.Hostname, cfg.Addr)
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	var (
+		node   tailnet.Node
+		tsNode *tailnet.TsnetNode
+	)
+	if cfg.Mode == config.ModeTailnet {
+		if n, err := tailnet.NewTsnetNode(tailnet.TsnetConfig{
+			Hostname:   cfg.Hostname,
+			StateDir:   cfg.TsnetStateDir(),
+			AuthKey:    cfg.TailscaleAuthKey,
+			ControlURL: cfg.TailscaleControlURL,
+			Ephemeral:  cfg.TailscaleEphemeral,
+			Logger:     logger,
+		}); err == nil {
+			tsNode = n
+			node = n
+		}
+	}
+	if node == nil {
+		node = tailnet.NewLocalDevNode(cfg.Hostname, cfg.Addr)
+	}
+
 	rooms := signaling.NewManager(signaling.ManagerConfig{
 		HostName:   cfg.Hostname,
 		DefaultTTL: cfg.RoomTTL,
@@ -61,14 +89,25 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 			Reporter:       telemetry.NoopReporter{},
 		})
 	}
+
+	guestMux := http.NewServeMux()
+	var funnelSrv *signaling.FunnelServer
+	if tsNode != nil {
+		funnelSrv = signaling.NewFunnelServer(node, guestMux, tailnet.DefaultFunnelAddr, logger)
+	}
+
 	api := signaling.NewServer(signaling.ServerConfig{
 		Version:    desktopVersion,
 		Manager:    rooms,
 		Node:       node,
+		Funnel:     funnelSrv,
 		Telemetry:  telemetryClient,
 		EmbeddedUI: webui.IsEmbedded(),
 		StartedAt:  started,
 	})
+
+	guestMux.Handle("/api/", api.GuestHandler())
+	guestMux.Handle("/", webui.Handler())
 
 	mux := http.NewServeMux()
 	mux.Handle("/api/", api)
@@ -77,11 +116,14 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 	return &DesktopApp{
 		Config:    cfg,
 		Node:      node,
+		TsnetNode: tsNode,
+		Funnel:    funnelSrv,
 		Rooms:     rooms,
 		Input:     guard,
 		Telemetry: telemetryClient,
 		API:       api,
 		RootMux:   mux,
+		GuestMux:  guestMux,
 		StartedAt: started,
 	}
 }

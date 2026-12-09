@@ -8,10 +8,12 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -39,8 +41,9 @@ func run(args []string) error {
 
 	fs := flag.NewFlagSet("tailassist-agent", flag.ContinueOnError)
 	devLocal := fs.Bool("dev-local", cfg.Mode == config.ModeDevLocal, "run local HTTP server without embedded tsnet")
-	addr := fs.String("addr", cfg.Addr, "HTTP listen address in --dev-local mode")
+	addr := fs.String("addr", cfg.Addr, "local host dashboard HTTP listen address")
 	hostname := fs.String("hostname", cfg.Hostname, "TailAssist host display name")
+	enableFunnel := fs.Bool("enable-funnel", cfg.EnableFunnel, "enable on-demand Guest Browser Funnel once tailnet is ready")
 	noTelemetry := fs.Bool("no-telemetry", false, "disable anonymous proof-of-work telemetry for this run")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -74,16 +77,13 @@ func run(args []string) error {
 	}
 	cfg.Addr = *addr
 	cfg.Hostname = *hostname
+	cfg.EnableFunnel = *enableFunnel
 
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-
-	if cfg.Mode == config.ModeTailnet {
-		return errors.New("embedded tsnet mode is scheduled for Milestone 1; run with --dev-local for local development")
-	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -133,49 +133,158 @@ func run(args []string) error {
 		telemetryClient.TriggerHeartbeat()
 	}
 
-	node := tailnet.NewLocalDevNode(cfg.Hostname, cfg.Addr)
+	var (
+		node   tailnet.Node
+		tsNode *tailnet.TsnetNode
+	)
+	if cfg.Mode == config.ModeTailnet {
+		tsNode, err = tailnet.NewTsnetNode(tailnet.TsnetConfig{
+			Hostname:   cfg.Hostname,
+			StateDir:   cfg.TsnetStateDir(),
+			AuthKey:    cfg.TailscaleAuthKey,
+			ControlURL: cfg.TailscaleControlURL,
+			Ephemeral:  cfg.TailscaleEphemeral,
+			Logger:     logger,
+		})
+		if err != nil {
+			return err
+		}
+		node = tsNode
+	} else {
+		node = tailnet.NewLocalDevNode(cfg.Hostname, cfg.Addr)
+	}
+
 	if err := node.Start(ctx); err != nil {
 		return err
 	}
 	defer func() { _ = node.Close() }()
 
-	ln, err := node.ListenTLS(tailnet.TLSConfig{Addr: cfg.Addr})
-	if err != nil {
-		return err
+	// Optional 127.0.0.1 loopback proxy bypassing broken OS DNS resolvers (e.g. NextDNS).
+	var loopbackProxy *tailnet.LoopbackProxy
+	if cfg.Mode == config.ModeTailnet && cfg.LoopbackProxy {
+		loopbackProxy = tailnet.NewLoopbackProxy(node, tailnet.LoopbackProxyConfig{
+			Enabled:    true,
+			ListenAddr: "127.0.0.1:0",
+		})
+		if proxyAddr, proxyErr := loopbackProxy.Start(); proxyErr != nil {
+			logger.Warn("failed to start loopback DNS-bypass proxy", "error", proxyErr)
+		} else {
+			tsNode.SetLoopbackProxyAddr(proxyAddr)
+			logger.Info("loopback DNS-bypass proxy listening", "addr", proxyAddr)
+		}
 	}
 
 	roomMgr := signaling.NewManager(signaling.ManagerConfig{
 		HostName:   cfg.Hostname,
 		DefaultTTL: cfg.RoomTTL,
 	})
+
+	guestMux := http.NewServeMux()
+	var funnelSrv *signaling.FunnelServer
+	if cfg.Mode == config.ModeTailnet {
+		funnelSrv = signaling.NewFunnelServer(node, guestMux, tailnet.DefaultFunnelAddr, logger)
+	}
+
 	apiSrv := signaling.NewServer(signaling.ServerConfig{
 		Version:    appVersion,
 		Manager:    roomMgr,
 		Node:       node,
+		Funnel:     funnelSrv,
 		Telemetry:  telemetryClient,
 		EmbeddedUI: webui.IsEmbedded(),
 		StartedAt:  time.Now().UTC(),
 	})
 
+	guestMux.Handle("/api/", apiSrv.GuestHandler())
+	guestMux.Handle("/", webui.Handler())
+
 	rootMux := http.NewServeMux()
 	rootMux.Handle("/api/", apiSrv)
 	rootMux.Handle("/", webui.Handler())
 
-	httpSrv := &http.Server{
+	// Always bind the local Host Dashboard listener immediately so users can
+	// complete zero-CLI Tailscale SSO login right in the browser UI.
+	var localLn net.Listener
+	if cfg.Mode == config.ModeDevLocal {
+		localLn, err = node.ListenTLS(tailnet.TLSConfig{Addr: cfg.Addr})
+	} else {
+		localLn, err = net.Listen("tcp", cfg.Addr)
+	}
+	if err != nil {
+		return fmt.Errorf("listen local dashboard %s: %w", cfg.Addr, err)
+	}
+
+	localSrv := &http.Server{
 		Handler:           rootMux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	var (
+		tailnetMu  sync.Mutex
+		tailnetSrv *http.Server
+	)
+
+	// In embedded tsnet mode, automatically bring up Private Tailnet ListenTLS
+	// (and optional Funnel) as soon as the node finishes SSO login and enters Running.
+	if tsNode != nil {
+		go func() {
+			if waitErr := tsNode.WaitReady(ctx); waitErr != nil {
+				return
+			}
+			status := tsNode.Status()
+			logger.Info("embedded tailnet node ready",
+				"tailnet", status.TailnetName,
+				"magic_dns", status.MagicDNSName,
+				"tailnet_ips", status.TailnetIPs,
+				"https_enabled", status.Capabilities.HTTPSEnabled,
+				"funnel_capable", status.Capabilities.FunnelCapable,
+			)
+
+			tsLn, listenErr := tsNode.ListenTLS(tailnet.TLSConfig{Addr: ":443"})
+			if listenErr != nil {
+				logger.Error("failed to start Private Tailnet listener", "error", listenErr)
+				return
+			}
+
+			srv := &http.Server{
+				Handler:           rootMux,
+				ReadHeaderTimeout: 10 * time.Second,
+			}
+			tailnetMu.Lock()
+			tailnetSrv = srv
+			tailnetMu.Unlock()
+
+			scheme := "http"
+			if status.Capabilities.HTTPSEnabled {
+				scheme = "https"
+			}
+			logger.Info("private tailnet listener active",
+				"url", fmt.Sprintf("%s://%s", scheme, status.MagicDNSName),
+				"listen_addr", tsNode.Status().ListenAddr,
+			)
+
+			if cfg.EnableFunnel && funnelSrv != nil {
+				if _, funnelErr := funnelSrv.SetFunnelEnabled(ctx, true); funnelErr != nil {
+					logger.Warn("auto-enable guest funnel skipped", "error", funnelErr)
+				}
+			}
+
+			if serveErr := srv.Serve(tsLn); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+				logger.Warn("private tailnet HTTP server stopped", "error", serveErr)
+			}
+		}()
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("tailassist-agent listening",
+		logger.Info("tailassist-agent host dashboard listening",
 			"mode", cfg.Mode,
-			"addr", ln.Addr().String(),
-			"url", "http://"+ln.Addr().String(),
+			"addr", localLn.Addr().String(),
+			"url", "http://"+localLn.Addr().String(),
 			"embedded_ui", webui.IsEmbedded(),
 		)
-		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
+		if serveErr := localSrv.Serve(localLn); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			errCh <- serveErr
 		}
 		close(errCh)
 	}()
@@ -185,7 +294,30 @@ func run(args []string) error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		logger.Info("shutting down tailassist-agent")
-		return httpSrv.Shutdown(shutdownCtx)
+
+		var errs []error
+		if funnelSrv != nil {
+			if err := funnelSrv.Close(shutdownCtx); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		tailnetMu.Lock()
+		tsSrv := tailnetSrv
+		tailnetMu.Unlock()
+		if tsSrv != nil {
+			if err := tsSrv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errs = append(errs, err)
+			}
+		}
+		if loopbackProxy != nil {
+			if err := loopbackProxy.Close(shutdownCtx); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if err := localSrv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errs = append(errs, err)
+		}
+		return errors.Join(errs...)
 	case serveErr := <-errCh:
 		return serveErr
 	}
