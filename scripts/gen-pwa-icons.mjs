@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Generates the TailAssist PWA suite with the canonical desktop artwork.
- * Uses only local code and Node built-ins; all edges use 4×4 supersampling.
+ * Imports the exact SDF/normal-lit desktop renderer, including its materials,
+ * soft cast shadows and 4×4 supersampling. Node built-ins only.
  *
  * Usage: node scripts/gen-pwa-icons.mjs [outDir]
  *        (defaults to apps/web/public)
