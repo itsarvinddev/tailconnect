@@ -49,7 +49,7 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		roomID := getPeerRoom(peerID)
 		// Never inject WebRTC HID events from the host's own local browser preview
 		// (prevents cursor warping and click feedback loops when testing on localhost).
-		if peerID == "p_host" {
+		if peerID == "p_host" || peerID == rtc.HostScreenPublisherID {
 			granted := false
 			s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
 				Kind:         "input_denied",
@@ -292,7 +292,7 @@ func (s *Server) handleUpdatePermissions(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if req.ParticipantID == "p_host" {
+	if req.ParticipantID == "p_host" || req.ParticipantID == rtc.HostScreenPublisherID {
 		writeError(w, http.StatusBadRequest, "host_self_input_blocked", "cannot grant remote HID injection to the local host preview")
 		return
 	}

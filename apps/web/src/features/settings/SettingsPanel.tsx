@@ -1,8 +1,16 @@
-import type { HealthResponse, TelemetryStatus } from '@tailassist/protocol';
+import type {
+  AuditLogEntry,
+  HealthResponse,
+  TailnetStatusResponse,
+  TelemetryStatus,
+} from '@tailassist/protocol';
 import {
   CheckCircle2,
   Eye,
+  History,
   Lock,
+  Network,
+  Radio,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -13,6 +21,9 @@ import { api } from '../../lib/api';
 
 interface SettingsPanelProps {
   health: HealthResponse | null;
+  tailnetStatus?: TailnetStatusResponse | null;
+  auditLogs?: AuditLogEntry[];
+  onRefreshHost?: () => Promise<void>;
 }
 
 type PayloadTab = 'heartbeat' | 'session_end';
@@ -25,10 +36,16 @@ const PRIVACY_GUARANTEES = [
   'Short async HTTP timeout (3s) with silent offline failure — never blocks startup or exit.',
 ];
 
-export function SettingsPanel({ health }: SettingsPanelProps) {
+export function SettingsPanel({
+  health,
+  tailnetStatus = null,
+  auditLogs = [],
+  onRefreshHost,
+}: SettingsPanelProps) {
   const [status, setStatus] = useState<TelemetryStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [funnelBusy, setFunnelBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [payloadTab, setPayloadTab] = useState<PayloadTab>('heartbeat');
 
@@ -60,6 +77,20 @@ export function SettingsPanel({ health }: SettingsPanelProps) {
       setError(err instanceof Error ? err.message : 'Failed to update telemetry preference');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleToggleFunnel = async () => {
+    if (!tailnetStatus || funnelBusy) return;
+    setFunnelBusy(true);
+    setError(null);
+    try {
+      await api.setTailnetFunnel({ enabled: !tailnetStatus.funnel_active });
+      await onRefreshHost?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to toggle Guest Funnel');
+    } finally {
+      setFunnelBusy(false);
     }
   };
 
@@ -255,6 +286,91 @@ export function SettingsPanel({ health }: SettingsPanelProps) {
         <pre className="mt-4 overflow-x-auto rounded-xl border border-slate-800 bg-slate-950 p-4 font-mono text-xs leading-relaxed text-sky-200">
           {activePayload ? JSON.stringify(activePayload, null, 2) : 'Loading payload preview...'}
         </pre>
+      </section>
+
+      {/* Network & Tailnet Diagnostics */}
+      {tailnetStatus && (
+        <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Network className="h-5 w-5 text-sky-400" />
+              <div>
+                <h3 className="text-base font-semibold text-white">Tailnet &amp; Guest Funnel</h3>
+                <p className="text-xs text-slate-400">
+                  {tailnetStatus.magic_dns_name || tailnetStatus.hostname} ·{' '}
+                  {tailnetStatus.tailnet_ips?.join(', ') || tailnetStatus.mode}
+                </p>
+              </div>
+            </div>
+
+            {tailnetStatus.mode === 'tailnet' && tailnetStatus.ready && (
+              <button
+                type="button"
+                disabled={
+                  funnelBusy ||
+                  (!tailnetStatus.funnel_active && !tailnetStatus.capabilities?.funnel_capable)
+                }
+                onClick={() => void handleToggleFunnel()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-sky-500/50 disabled:opacity-50"
+              >
+                <Radio className="h-3.5 w-3.5 text-sky-400" />
+                {tailnetStatus.funnel_active ? 'Stop Public Funnel' : 'Enable Public Funnel'}
+              </button>
+            )}
+          </div>
+
+          <dl className="mt-4 grid gap-3 text-xs sm:grid-cols-3">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+              <dt className="text-slate-400">MagicDNS / HTTPS</dt>
+              <dd className="mt-1 font-mono text-slate-200">
+                {tailnetStatus.capabilities?.magic_dns_enabled ? 'MagicDNS OK' : 'MagicDNS Off'} ·{' '}
+                {tailnetStatus.capabilities?.https_enabled ? 'HTTPS OK' : 'HTTPS Off'}
+              </dd>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+              <dt className="text-slate-400">Public Funnel ACL</dt>
+              <dd className="mt-1 font-mono text-slate-200">
+                {tailnetStatus.capabilities?.funnel_capable ? 'Enabled' : 'Not granted in ACL'}
+              </dd>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+              <dt className="text-slate-400">DNS-Bypass Proxy</dt>
+              <dd className="mt-1 font-mono text-slate-200">
+                {tailnetStatus.loopback_proxy_addr || 'Inactive'}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      )}
+
+      {/* Security Audit Log (SQLite) */}
+      <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6">
+        <div className="flex items-center gap-2.5">
+          <History className="h-5 w-5 text-emerald-400" />
+          <div>
+            <h3 className="text-base font-semibold text-white">
+              Security Audit Log ({auditLogs.length})
+            </h3>
+            <p className="text-xs text-slate-400">
+              Recent approvals, permission toggles, and room events stored locally in SQLite.
+            </p>
+          </div>
+        </div>
+        {auditLogs.length === 0 ? (
+          <p className="mt-4 text-xs text-slate-500">No audit events recorded yet.</p>
+        ) : (
+          <div className="mt-4 max-h-60 divide-y divide-slate-800/70 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/60 text-xs">
+            {auditLogs.map((entry) => (
+              <div key={entry.id} className="flex items-center justify-between gap-3 px-3.5 py-2">
+                <span className="font-mono text-sky-300">{entry.action}</span>
+                <span className="truncate text-slate-400">{entry.actor_id}</span>
+                <span className="shrink-0 font-mono text-[11px] text-slate-500">
+                  {new Date(entry.created_at).toLocaleTimeString()}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );

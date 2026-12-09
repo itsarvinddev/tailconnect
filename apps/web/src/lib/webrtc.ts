@@ -1,4 +1,6 @@
 import {
+  type ChatMessage,
+  type ClipboardEvent,
   type ControlMessage,
   type InputEvent,
   type PeerQualityStats,
@@ -9,6 +11,10 @@ import { SignalingSocket, type SignalingSocketState } from './ws';
 
 export const DATA_CHANNEL_LABELS = ['control', 'input', 'clipboard', 'chat', 'files'] as const;
 export type DataChannelName = (typeof DATA_CHANNEL_LABELS)[number];
+
+export const HOST_SCREEN_PUBLISHER_ID = 'p_host_share';
+
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
 
 export interface WebRTCSessionSnapshot {
   wsState: SignalingSocketState;
@@ -33,6 +39,8 @@ export interface TailAssistWebRTCOptions {
   onSnapshot: (snap: WebRTCSessionSnapshot) => void;
   onRemoteStream?: (stream: MediaStream) => void;
   onApprovalChanged?: (state: string) => void;
+  onChatMessage?: (msg: ChatMessage) => void;
+  onClipboardEvent?: (ev: ClipboardEvent) => void;
 }
 
 interface SDPPayload {
@@ -109,6 +117,21 @@ export class TailAssistWebRTC {
     return true;
   }
 
+  sendChat(body: string, senderName: string): boolean {
+    const ch = this.channels.get('chat');
+    if (ch?.readyState !== 'open') return false;
+    const msg: ChatMessage = {
+      message_id: `msg_${Date.now()}`,
+      room_id: this.opts.roomId,
+      sender_id: this.opts.participantId,
+      sender_name: senderName,
+      body,
+      sent_at: new Date().toISOString(),
+    };
+    ch.send(JSON.stringify(msg));
+    return true;
+  }
+
   requestQualityOverride(profile: string): void {
     this.update({ qualityOverride: profile });
     this.sendControl({ kind: 'quality_override', quality_override: profile });
@@ -154,7 +177,7 @@ export class TailAssistWebRTC {
   private async startPeerNegotiation(): Promise<void> {
     this.offerStarted = true;
     try {
-      const pc = new RTCPeerConnection({ iceServers: [] });
+      const pc = new RTCPeerConnection({ iceServers: DEFAULT_ICE_SERVERS });
       this.pc = pc;
       this.remoteDescSet = false;
       this.pendingICE = [];
@@ -212,8 +235,23 @@ export class TailAssistWebRTC {
         };
         dc.onclose = () => this.syncOpenChannels();
         dc.onmessage = (event) => {
-          if (label === 'control' && typeof event.data === 'string') {
+          if (typeof event.data !== 'string') return;
+          if (label === 'control') {
             this.handleControlMessage(event.data);
+          } else if (label === 'chat') {
+            try {
+              const msg = JSON.parse(event.data) as ChatMessage;
+              this.opts.onChatMessage?.(msg);
+            } catch {
+              // ignore malformed chat payload
+            }
+          } else if (label === 'clipboard') {
+            try {
+              const ev = JSON.parse(event.data) as ClipboardEvent;
+              this.opts.onClipboardEvent?.(ev);
+            } catch {
+              // ignore malformed clipboard payload
+            }
           }
         };
       }
@@ -298,9 +336,8 @@ export class TailAssistWebRTC {
       case 'error': {
         const errPayload = env.payload as { error?: string; code?: string } | undefined;
         if (errPayload?.code === 'not_approved') {
-          // Waiting for host approval — reset offerStarted so we negotiate once approved!
           this.offerStarted = false;
-          this.update({ lastControlNotice: 'Waiting for Host Approval Gate...' });
+          this.update({ lastControlNotice: 'Waiting for host approval...' });
         } else if (errPayload?.error) {
           this.update({ error: errPayload.error });
         }
@@ -316,22 +353,20 @@ export class TailAssistWebRTC {
         case 'permission_update':
           this.update({
             inputGranted: Boolean(msg.input_granted),
-            lastControlNotice: msg.input_granted
-              ? 'Remote input control active'
-              : 'Session is View-Only',
+            lastControlNotice: msg.input_granted ? 'Remote control is active' : 'View-only mode',
           });
           break;
         case 'panic_cut':
           this.update({
             inputGranted: false,
-            lastControlNotice: 'Panic Cut executed by host — input immediately revoked',
+            lastControlNotice: 'Host revoked all remote control',
           });
           break;
         case 'input_denied':
           this.update({
             inputGranted: false,
             inputDeniedCount: this.snap.inputDeniedCount + 1,
-            lastControlNotice: 'Input blocked by host PermissionGuard (View-Only)',
+            lastControlNotice: 'View-only mode — ask host to enable control',
           });
           break;
         case 'quality_stats':
@@ -343,10 +378,7 @@ export class TailAssistWebRTC {
           break;
         case 'quality_override':
           if (msg.quality_override) {
-            this.update({
-              qualityOverride: msg.quality_override,
-              lastControlNotice: `Quality profile set to ${msg.quality_override}`,
-            });
+            this.update({ qualityOverride: msg.quality_override });
           }
           break;
       }
@@ -360,7 +392,7 @@ export class TailAssistWebRTC {
     this.statsTimer = window.setInterval(() => {
       void this.pollLocalStats();
       this.sendControl({ kind: 'quality_request' });
-    }, 2000);
+    }, 2500);
   }
 
   private async pollLocalStats(): Promise<void> {
@@ -409,5 +441,225 @@ export class TailAssistWebRTC {
   private update(patch: Partial<WebRTCSessionSnapshot>): void {
     this.snap = { ...this.snap, ...patch };
     this.opts.onSnapshot(this.snap);
+  }
+}
+
+export interface HostScreenShareState {
+  active: boolean;
+  connecting: boolean;
+  connectionState: RTCPeerConnectionState | 'idle';
+  error: string | null;
+}
+
+export interface TailAssistHostSharerOptions {
+  roomId: string;
+  token: string;
+  onStateChange: (state: HostScreenShareState) => void;
+  onLocalStream: (stream: MediaStream | null) => void;
+}
+
+/**
+ * Publishes the host's real OS display/window via browser getDisplayMedia
+ * (native Wayland ScreenCast portal, macOS ScreenCaptureKit, Windows DXGI)
+ * straight into the local Go Pion host (p_host_share), which relays VP8/Opus
+ * to every approved viewer in the room with zero CPU overhead.
+ */
+export class TailAssistHostSharer {
+  private readonly opts: TailAssistHostSharerOptions;
+  private socket: SignalingSocket | null = null;
+  private pc: RTCPeerConnection | null = null;
+  private stream: MediaStream | null = null;
+  private pendingICE: RTCIceCandidateInit[] = [];
+  private remoteDescSet = false;
+  private offerStarted = false;
+
+  constructor(opts: TailAssistHostSharerOptions) {
+    this.opts = opts;
+  }
+
+  async start(): Promise<boolean> {
+    this.stop();
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      this.opts.onStateChange({
+        active: false,
+        connecting: false,
+        connectionState: 'idle',
+        error: 'Screen picker requires HTTPS or localhost.',
+      });
+      return false;
+    }
+
+    this.opts.onStateChange({
+      active: false,
+      connecting: true,
+      connectionState: 'connecting',
+      error: null,
+    });
+
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          frameRate: { ideal: 30, max: 60 },
+        },
+        audio: true,
+      });
+      this.stream = stream;
+      this.opts.onLocalStream(stream);
+
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.onended = () => {
+          this.stop();
+        };
+      }
+
+      this.socket = new SignalingSocket({
+        roomId: this.opts.roomId,
+        participantId: HOST_SCREEN_PUBLISHER_ID,
+        token: this.opts.token,
+        onStateChange: (wsState) => {
+          if (wsState === 'connected' && !this.offerStarted) {
+            void this.negotiate(stream);
+          }
+        },
+        onMessage: (env) => {
+          void this.handleSignal(env);
+        },
+      });
+      this.socket.connect();
+      return true;
+    } catch (err) {
+      const cancelled = err instanceof DOMException && err.name === 'NotAllowedError';
+      this.opts.onStateChange({
+        active: false,
+        connecting: false,
+        connectionState: 'idle',
+        error: cancelled ? null : err instanceof Error ? err.message : 'Screen sharing failed',
+      });
+      this.opts.onLocalStream(null);
+      return false;
+    }
+  }
+
+  stop(): void {
+    this.offerStarted = false;
+    this.remoteDescSet = false;
+    this.pendingICE = [];
+
+    if (this.stream) {
+      for (const t of this.stream.getTracks()) {
+        t.onended = null;
+        t.stop();
+      }
+      this.stream = null;
+    }
+    this.opts.onLocalStream(null);
+
+    if (this.pc) {
+      this.pc.close();
+      this.pc = null;
+    }
+    if (this.socket) {
+      this.socket.close();
+      this.socket = null;
+    }
+    this.opts.onStateChange({
+      active: false,
+      connecting: false,
+      connectionState: 'idle',
+      error: null,
+    });
+  }
+
+  private async negotiate(stream: MediaStream): Promise<void> {
+    this.offerStarted = true;
+    try {
+      const pc = new RTCPeerConnection({ iceServers: [] });
+      this.pc = pc;
+      this.remoteDescSet = false;
+      this.pendingICE = [];
+
+      for (const track of stream.getTracks()) {
+        const transceiver = pc.addTransceiver(track, {
+          direction: 'sendonly',
+          streams: [stream],
+        });
+        if (track.kind === 'video' && typeof transceiver.setCodecPreferences === 'function') {
+          const caps = RTCRtpReceiver.getCapabilities?.('video');
+          if (caps?.codecs) {
+            const vp8 = caps.codecs.filter((c) => c.mimeType.toLowerCase() === 'video/vp8');
+            const rest = caps.codecs.filter((c) => c.mimeType.toLowerCase() !== 'video/vp8');
+            if (vp8.length > 0) {
+              transceiver.setCodecPreferences([...vp8, ...rest]);
+            }
+          }
+        }
+      }
+
+      pc.onicecandidate = (event) => {
+        if (!event.candidate || !this.socket) return;
+        this.socket.send({
+          version: PROTOCOL_VERSION,
+          type: 'ice_candidate',
+          room_id: this.opts.roomId,
+          sender_id: HOST_SCREEN_PUBLISHER_ID,
+          target_id: 'p_host',
+          sent_at: new Date().toISOString(),
+          payload: event.candidate.toJSON(),
+        });
+      };
+
+      pc.onconnectionstatechange = () => {
+        const connected = pc.connectionState === 'connected';
+        this.opts.onStateChange({
+          active: connected || pc.connectionState === 'connecting',
+          connecting: pc.connectionState === 'connecting' || pc.connectionState === 'new',
+          connectionState: pc.connectionState,
+          error: pc.connectionState === 'failed' ? 'Screen stream disconnected' : null,
+        });
+      };
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      this.socket?.send({
+        version: PROTOCOL_VERSION,
+        type: 'sdp_offer',
+        room_id: this.opts.roomId,
+        sender_id: HOST_SCREEN_PUBLISHER_ID,
+        target_id: 'p_host',
+        sent_at: new Date().toISOString(),
+        payload: { sdp: offer.sdp },
+      });
+    } catch (err) {
+      this.opts.onStateChange({
+        active: false,
+        connecting: false,
+        connectionState: 'failed',
+        error: err instanceof Error ? err.message : 'Unable to start screen stream',
+      });
+    }
+  }
+
+  private async handleSignal(env: SignalEnvelope): Promise<void> {
+    if (!this.pc) return;
+    if (env.type === 'sdp_answer') {
+      const payload = env.payload as SDPPayload | undefined;
+      if (!payload?.sdp) return;
+      await this.pc.setRemoteDescription({ type: 'answer', sdp: payload.sdp });
+      this.remoteDescSet = true;
+      for (const cand of this.pendingICE) {
+        await this.pc.addIceCandidate(cand);
+      }
+      this.pendingICE = [];
+    } else if (env.type === 'ice_candidate') {
+      const cand = env.payload as RTCIceCandidateInit | undefined;
+      if (!cand?.candidate) return;
+      if (!this.remoteDescSet) {
+        this.pendingICE.push(cand);
+        return;
+      }
+      await this.pc.addIceCandidate(cand);
+    }
   }
 }

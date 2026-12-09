@@ -9,15 +9,22 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
+
+// HostScreenPublisherID is the dedicated signaling ID used by the host's local
+// browser (getDisplayMedia) to publish real OS screen video/audio into Pion
+// without colliding with the host dashboard's p_host presence WebSocket.
+const HostScreenPublisherID = "p_host_share"
 
 // PionPeerConfig configures a production Pion WebRTC PeerConnection session.
 type PionPeerConfig struct {
 	PeerID            string
 	ICE               ICEConfig
 	Router            *DataChannelRouter
+	PublisherOnly     bool
 	OnICECandidate    func(peerID string, candidateJSON string)
 	OnStateChange     func(peerID string, state webrtc.PeerConnectionState, stats QualityStats)
 	OnDataChannelOpen func(peerID string, label DataChannelLabel)
@@ -56,32 +63,42 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 		return nil, fmt.Errorf("create pion PeerConnection: %w", err)
 	}
 
-	videoTrack, err := webrtc.NewTrackLocalStaticSample(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8},
-		"screen-video",
-		"tailassist-host",
+	var (
+		videoTrack *webrtc.TrackLocalStaticSample
+		audioTrack *webrtc.TrackLocalStaticSample
 	)
-	if err != nil {
-		_ = pc.Close()
-		return nil, fmt.Errorf("create screen video track: %w", err)
-	}
-	if _, err := pc.AddTrack(videoTrack); err != nil {
-		_ = pc.Close()
-		return nil, fmt.Errorf("add screen video track: %w", err)
-	}
+	if !cfg.PublisherOnly {
+		videoTrack, err = webrtc.NewTrackLocalStaticSample(
+			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8},
+			"screen-video",
+			"tailassist-host",
+		)
+		if err != nil {
+			_ = pc.Close()
+			return nil, fmt.Errorf("create screen video track: %w", err)
+		}
+		videoSender, err := pc.AddTrack(videoTrack)
+		if err != nil {
+			_ = pc.Close()
+			return nil, fmt.Errorf("add screen video track: %w", err)
+		}
+		go drainRTCP(videoSender)
 
-	audioTrack, err := webrtc.NewTrackLocalStaticSample(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
-		"screen-audio",
-		"tailassist-host",
-	)
-	if err != nil {
-		_ = pc.Close()
-		return nil, fmt.Errorf("create screen audio track: %w", err)
-	}
-	if _, err := pc.AddTrack(audioTrack); err != nil {
-		_ = pc.Close()
-		return nil, fmt.Errorf("add screen audio track: %w", err)
+		audioTrack, err = webrtc.NewTrackLocalStaticSample(
+			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
+			"screen-audio",
+			"tailassist-host",
+		)
+		if err != nil {
+			_ = pc.Close()
+			return nil, fmt.Errorf("create screen audio track: %w", err)
+		}
+		audioSender, err := pc.AddTrack(audioTrack)
+		if err != nil {
+			_ = pc.Close()
+			return nil, fmt.Errorf("add screen audio track: %w", err)
+		}
+		go drainRTCP(audioSender)
 	}
 
 	sess := &PionPeerSession{
@@ -260,6 +277,23 @@ func (s *PionPeerSession) WriteAudioSample(data []byte, duration time.Duration) 
 	return s.audioTrack.WriteSample(media.Sample{
 		Data:     data,
 		Duration: duration,
+	})
+}
+
+// SendPLI sends a Picture Loss Indication RTCP packet to request an immediate
+// video keyframe from this peer (used when a new viewer joins a live screen share).
+func (s *PionPeerSession) SendPLI(mediaSSRC uint32) error {
+	if mediaSSRC == 0 {
+		return nil
+	}
+	s.mu.RLock()
+	closed := s.closed
+	s.mu.RUnlock()
+	if closed || s.pc.ConnectionState() == webrtc.PeerConnectionStateClosed {
+		return nil
+	}
+	return s.pc.WriteRTCP([]rtcp.Packet{
+		&rtcp.PictureLossIndication{MediaSSRC: mediaSSRC},
 	})
 }
 

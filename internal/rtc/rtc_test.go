@@ -2,12 +2,14 @@ package rtc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 func TestDataChannelRouterDispatch(t *testing.T) {
@@ -176,5 +178,131 @@ func TestPionLoopbackNegotiationAndFiveDataChannels(t *testing.T) {
 	}
 	if stats[0].QualityProfile == "" || stats[0].TargetFPS <= 0 {
 		t.Fatalf("expected populated adaptive profile in stats: %+v", stats[0])
+	}
+}
+
+func TestHostScreenPublisherRelayToViewer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var (
+		hostMgr *Manager
+		pubPC   *webrtc.PeerConnection
+		viewPC  *webrtc.PeerConnection
+	)
+	hostMgr = NewManager(ManagerConfig{
+		OnICECandidate: func(_ string, peerID, candJSON string) {
+			var init webrtc.ICECandidateInit
+			if json.Unmarshal([]byte(candJSON), &init) != nil {
+				return
+			}
+			if peerID == HostScreenPublisherID && pubPC != nil {
+				_ = pubPC.AddICECandidate(init)
+			}
+			if peerID == "p_viewer" && viewPC != nil {
+				_ = viewPC.AddICECandidate(init)
+			}
+		},
+	})
+	defer func() { _ = hostMgr.Close() }()
+
+	var err error
+	// 1. Connect viewer PeerConnection (recvonly video).
+	viewPC, err = webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("viewer NewPeerConnection: %v", err)
+	}
+	defer func() { _ = viewPC.Close() }()
+	_, _ = viewPC.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionRecvonly,
+	})
+	viewPC.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c != nil {
+			raw, _ := json.Marshal(c.ToJSON())
+			_ = hostMgr.HandleICECandidate(ctx, "rm_share", "p_viewer", string(raw))
+		}
+	})
+	receivedRTP := make(chan struct{}, 4)
+	viewPC.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		if tr.Kind() != webrtc.RTPCodecTypeVideo {
+			return
+		}
+		go func() {
+			if _, _, rErr := tr.ReadRTP(); rErr == nil {
+				select {
+				case receivedRTP <- struct{}{}:
+				default:
+				}
+			}
+		}()
+	})
+
+	vOffer, err := viewPC.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("viewer CreateOffer: %v", err)
+	}
+	_ = viewPC.SetLocalDescription(vOffer)
+	vAns, err := hostMgr.HandleOffer(ctx, "rm_share", "p_viewer", vOffer.SDP)
+	if err != nil {
+		t.Fatalf("HandleOffer viewer: %v", err)
+	}
+	_ = viewPC.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: vAns})
+
+	// 2. Connect Host Browser Screen Publisher (p_host_share) publishing VP8 track.
+	pubPC, err = webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("publisher NewPeerConnection: %v", err)
+	}
+	defer func() { _ = pubPC.Close() }()
+	pubTrack, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8},
+		"browser-screen",
+		"host-display",
+	)
+	if err != nil {
+		t.Fatalf("NewTrackLocalStaticSample: %v", err)
+	}
+	pubSender, err := pubPC.AddTrack(pubTrack)
+	if err != nil {
+		t.Fatalf("publisher AddTrack: %v", err)
+	}
+	go drainRTCP(pubSender)
+	pubPC.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c != nil {
+			raw, _ := json.Marshal(c.ToJSON())
+			_ = hostMgr.HandleICECandidate(ctx, "rm_share", HostScreenPublisherID, string(raw))
+		}
+	})
+
+	pOffer, err := pubPC.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("publisher CreateOffer: %v", err)
+	}
+	_ = pubPC.SetLocalDescription(pOffer)
+	pAns, err := hostMgr.HandleOffer(ctx, "rm_share", HostScreenPublisherID, pOffer.SDP)
+	if err != nil {
+		t.Fatalf("HandleOffer publisher: %v", err)
+	}
+	_ = pubPC.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: pAns})
+
+	// 3. Stream synthetic VP8 keyframe samples from publisher -> verify viewer receives RTP!
+	go func() {
+		vp8Key := []byte{0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x80, 0x02, 0xe0, 0x01}
+		ticker := time.NewTicker(33 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = pubTrack.WriteSample(media.Sample{Data: vp8Key, Duration: 33 * time.Millisecond})
+			}
+		}
+	}()
+
+	select {
+	case <-receivedRTP:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for viewer to receive relayed VP8 screen video from p_host_share")
 	}
 }

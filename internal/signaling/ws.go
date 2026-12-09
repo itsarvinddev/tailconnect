@@ -13,6 +13,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailassist/internal/rtc"
 )
 
 const (
@@ -273,14 +274,29 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	participant, ok := findParticipant(room.Participants, participantID)
-	if !ok {
-		writeError(w, http.StatusNotFound, "not_found", ErrParticipantNotFound.Error())
-		return
-	}
-	if participant.ApprovalState == protocol.ApprovalRevoked {
-		writeError(w, http.StatusForbidden, "participant_revoked", "participant has been revoked from this room")
-		return
+	isHostScreenPub := participantID == rtc.HostScreenPublisherID
+	var participant protocol.Participant
+	if isHostScreenPub {
+		participant = protocol.Participant{
+			ID:            rtc.HostScreenPublisherID,
+			DisplayName:   room.HostName + " (Screen Publisher)",
+			Role:          protocol.RoleHost,
+			ApprovalState: protocol.ApprovalApproved,
+			InputGranted:  false,
+			JoinedAt:      room.CreatedAt,
+			UpdatedAt:     time.Now().UTC(),
+		}
+	} else {
+		var ok bool
+		participant, ok = findParticipant(room.Participants, participantID)
+		if !ok {
+			writeError(w, http.StatusNotFound, "not_found", ErrParticipantNotFound.Error())
+			return
+		}
+		if participant.ApprovalState == protocol.ApprovalRevoked {
+			writeError(w, http.StatusForbidden, "participant_revoked", "participant has been revoked from this room")
+			return
+		}
 	}
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
@@ -314,7 +330,7 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	if participant.ApprovalState == protocol.ApprovalApproved {
+	if !isHostScreenPub && participant.ApprovalState == protocol.ApprovalApproved {
 		s.broadcastPeerPresence(roomID, protocol.SignalPeerJoined, participant)
 	}
 
@@ -378,9 +394,17 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 
 	if removed := s.hub.unregister(client); removed {
-		if client.participantID != "p_host" && s.inputGuard.CanInject(client.participantID) {
-			s.inputGuard.Revoke(client.participantID)
-			s.releaseInjectorIfIdle(context.Background())
+		if client.participantID == rtc.HostScreenPublisherID {
+			if s.rtc != nil {
+				s.rtc.RemovePeer(roomID, rtc.HostScreenPublisherID)
+			}
+			return
+		}
+		// Flush any held mouse buttons/keys on transient WS disconnect without
+		// dropping the host's explicit approval grant (prevents stuck clicks
+		// while preserving GuestJoinView -> SessionWorkspace handoff).
+		if client.participantID != "p_host" && s.injector != nil {
+			_ = s.injector.ReleaseAll(context.Background())
 		}
 		if currentRoom, err := s.manager.GetRoom(roomID); err == nil {
 			if p, exists := findParticipant(currentRoom.Participants, participantID); exists {
@@ -415,13 +439,23 @@ func (s *Server) readWSLoop(ctx context.Context, client *wsClient) {
 		if err != nil || room.Closed || time.Now().UTC().After(room.ExpiresAt) {
 			return
 		}
-		sender, exists := findParticipant(room.Participants, client.participantID)
-		if !exists || sender.ApprovalState == protocol.ApprovalRevoked {
-			return
-		}
-		if sender.ApprovalState != protocol.ApprovalApproved {
-			s.sendWSError(client, "not_approved", "waiting for host approval before exchanging signaling messages")
-			continue
+		var sender protocol.Participant
+		if client.participantID == rtc.HostScreenPublisherID {
+			sender = protocol.Participant{
+				ID:            rtc.HostScreenPublisherID,
+				Role:          protocol.RoleHost,
+				ApprovalState: protocol.ApprovalApproved,
+			}
+		} else {
+			var exists bool
+			sender, exists = findParticipant(room.Participants, client.participantID)
+			if !exists || sender.ApprovalState == protocol.ApprovalRevoked {
+				return
+			}
+			if sender.ApprovalState != protocol.ApprovalApproved {
+				s.sendWSError(client, "not_approved", "waiting for host approval before exchanging signaling messages")
+				continue
+			}
 		}
 
 		// Only the host may emit approval or permission authority events.

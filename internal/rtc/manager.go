@@ -3,11 +3,15 @@ package rtc
 import (
 	"context"
 	"errors"
+	"io"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media/samplebuilder"
 )
 
 // ManagerConfig configures the host-side WebRTC PeerConnection registry.
@@ -20,10 +24,12 @@ type ManagerConfig struct {
 }
 
 type roomRTCState struct {
-	peers        map[string]*PionPeerSession
-	sfu          *HostMiniSFU
-	anyConnected bool
-	anyRelayed   bool
+	peers         map[string]*PionPeerSession
+	screenPub     *PionPeerSession
+	screenPubSSRC uint32
+	sfu           *HostMiniSFU
+	anyConnected  bool
+	anyRelayed    bool
 }
 
 // Manager owns active PionPeerSession instances per signaling room.
@@ -51,12 +57,19 @@ func (m *Manager) Router() *DataChannelRouter {
 }
 
 // HandleOffer creates (or replaces) a PionPeerSession for (roomID, peerID) and
-// returns the host's SDP answer.
+// returns the host's SDP answer. When peerID is HostScreenPublisherID, the session
+// acts as the room's native browser screen publisher and relays VP8/Opus frames
+// directly to all viewers without requiring viewer renegotiation.
 func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP string) (string, error) {
-	sess, err := NewPionPeerSession(PionPeerConfig{
-		PeerID: peerID,
-		ICE:    m.cfg.ICE,
-		Router: m.cfg.Router,
+	isHostPublisher := peerID == HostScreenPublisherID
+
+	var sess *PionPeerSession
+	var err error
+	sess, err = NewPionPeerSession(PionPeerConfig{
+		PeerID:        peerID,
+		ICE:           m.cfg.ICE,
+		Router:        m.cfg.Router,
+		PublisherOnly: isHostPublisher,
 		OnICECandidate: func(pid, candidateJSON string) {
 			if m.cfg.OnICECandidate != nil {
 				m.cfg.OnICECandidate(roomID, pid, candidateJSON)
@@ -66,12 +79,19 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 			if state == webrtc.PeerConnectionStateConnected {
 				m.mu.Lock()
 				if rs, ok := m.rooms[roomID]; ok {
-					rs.anyConnected = true
-					if stats.RelayedViaDERP {
-						rs.anyRelayed = true
+					if !isHostPublisher {
+						rs.anyConnected = true
+						if stats.RelayedViaDERP {
+							rs.anyRelayed = true
+						}
 					}
 				}
 				m.mu.Unlock()
+				if !isHostPublisher {
+					// Immediately request a fresh keyframe from the host screen publisher
+					// so newly connected viewers render video in <200ms.
+					m.RequestRoomKeyframe(roomID)
+				}
 			}
 			if m.cfg.OnStateChange != nil {
 				m.cfg.OnStateChange(roomID, pid, state, stats)
@@ -80,6 +100,11 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 		OnDataChannelOpen: func(pid string, label DataChannelLabel) {
 			if m.cfg.OnChannelOpen != nil {
 				m.cfg.OnChannelOpen(roomID, pid, label)
+			}
+		},
+		OnTrack: func(_ string, remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+			if isHostPublisher {
+				go m.relayHostScreenTrack(roomID, sess, remote)
 			}
 		},
 	})
@@ -96,18 +121,25 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 		}
 		m.rooms[roomID] = rs
 	}
-	prev := rs.peers[peerID]
-	rs.peers[peerID] = sess
+	var prev *PionPeerSession
+	if isHostPublisher {
+		prev = rs.screenPub
+		rs.screenPub = sess
+		rs.screenPubSSRC = 0
+	} else {
+		prev = rs.peers[peerID]
+		rs.peers[peerID] = sess
+	}
 	sfu := rs.sfu
 	m.mu.Unlock()
 
 	if prev != nil {
-		if sfu != nil {
+		if !isHostPublisher && sfu != nil {
 			_ = sfu.RemovePeer(peerID)
 		}
 		_ = prev.Close()
 	}
-	if sfu != nil {
+	if !isHostPublisher && sfu != nil {
 		_ = sfu.AddPeer(ctx, sess)
 	}
 
@@ -170,6 +202,133 @@ func (m *Manager) BroadcastAll(ctx context.Context, label DataChannelLabel, payl
 
 	for _, p := range peers {
 		_ = p.SendData(ctx, label, payload)
+	}
+}
+
+// BroadcastVideoSampleForRoom pushes an encoded VP8 video frame to every
+// connected viewer in roomID.
+func (m *Manager) BroadcastVideoSampleForRoom(roomID string, data []byte, duration time.Duration) {
+	m.mu.RLock()
+	rs := m.rooms[roomID]
+	var peers []*PionPeerSession
+	if rs != nil {
+		for _, p := range rs.peers {
+			peers = append(peers, p)
+		}
+	}
+	m.mu.RUnlock()
+
+	for _, p := range peers {
+		_ = p.WriteVideoSample(data, duration)
+	}
+}
+
+// BroadcastAudioSampleForRoom pushes an encoded Opus audio frame to every
+// connected viewer in roomID.
+func (m *Manager) BroadcastAudioSampleForRoom(roomID string, data []byte, duration time.Duration) {
+	m.mu.RLock()
+	rs := m.rooms[roomID]
+	var peers []*PionPeerSession
+	if rs != nil {
+		for _, p := range rs.peers {
+			peers = append(peers, p)
+		}
+	}
+	m.mu.RUnlock()
+
+	for _, p := range peers {
+		_ = p.WriteAudioSample(data, duration)
+	}
+}
+
+// RequestRoomKeyframe sends a PLI keyframe request to the room's host browser
+// screen publisher if active.
+func (m *Manager) RequestRoomKeyframe(roomID string) {
+	m.mu.RLock()
+	rs := m.rooms[roomID]
+	var pub *PionPeerSession
+	var ssrc uint32
+	if rs != nil {
+		pub = rs.screenPub
+		ssrc = rs.screenPubSSRC
+	}
+	m.mu.RUnlock()
+
+	if pub != nil && ssrc != 0 {
+		_ = pub.SendPLI(ssrc)
+	}
+}
+
+func (m *Manager) relayHostScreenTrack(roomID string, pub *PionPeerSession, remote *webrtc.TrackRemote) {
+	mime := strings.ToLower(remote.Codec().MimeType)
+	switch {
+	case strings.Contains(mime, "vp8"):
+		ssrc := uint32(remote.SSRC())
+		m.mu.Lock()
+		if rs, ok := m.rooms[roomID]; ok && rs.screenPub == pub {
+			rs.screenPubSSRC = ssrc
+		}
+		m.mu.Unlock()
+
+		stopPLI := make(chan struct{})
+		defer close(stopPLI)
+		go func() {
+			_ = pub.SendPLI(ssrc)
+			ticker := time.NewTicker(2 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopPLI:
+					return
+				case <-ticker.C:
+					_ = pub.SendPLI(ssrc)
+				}
+			}
+		}()
+
+		sb := samplebuilder.New(64, &codecs.VP8Packet{}, 90000)
+		for {
+			pkt, _, err := remote.ReadRTP()
+			if err != nil {
+				if !errors.Is(err, io.EOF) {
+					_ = err
+				}
+				return
+			}
+			sb.Push(pkt)
+			for {
+				sample := sb.Pop()
+				if sample == nil {
+					break
+				}
+				dur := sample.Duration
+				if dur <= 0 {
+					dur = 33 * time.Millisecond
+				}
+				m.BroadcastVideoSampleForRoom(roomID, sample.Data, dur)
+			}
+		}
+
+	case strings.Contains(mime, "opus"):
+		sb := samplebuilder.New(32, &codecs.OpusPacket{}, 48000)
+		for {
+			pkt, _, err := remote.ReadRTP()
+			if err != nil {
+				return
+			}
+			sb.Push(pkt)
+			for {
+				sample := sb.Pop()
+				if sample == nil {
+					break
+				}
+				dur := sample.Duration
+				if dur <= 0 {
+					dur = 20 * time.Millisecond
+				}
+				m.BroadcastAudioSampleForRoom(roomID, sample.Data, dur)
+			}
+		}
 	}
 }
 
@@ -271,10 +430,16 @@ func (m *Manager) RemovePeer(roomID, peerID string) {
 		sfu  *HostMiniSFU
 	)
 	if rs, ok := m.rooms[roomID]; ok {
-		sess = rs.peers[peerID]
-		sfu = rs.sfu
-		delete(rs.peers, peerID)
-		if len(rs.peers) == 0 {
+		if peerID == HostScreenPublisherID {
+			sess = rs.screenPub
+			rs.screenPub = nil
+			rs.screenPubSSRC = 0
+		} else {
+			sess = rs.peers[peerID]
+			sfu = rs.sfu
+			delete(rs.peers, peerID)
+		}
+		if len(rs.peers) == 0 && rs.screenPub == nil {
 			delete(m.rooms, roomID)
 		}
 	}
@@ -298,6 +463,9 @@ func (m *Manager) CloseRoom(roomID string) {
 	if rs == nil {
 		return
 	}
+	if rs.screenPub != nil {
+		_ = rs.screenPub.Close()
+	}
 	if rs.sfu != nil {
 		_ = rs.sfu.Close()
 	}
@@ -315,6 +483,11 @@ func (m *Manager) Close() error {
 
 	var errs []error
 	for _, rs := range rooms {
+		if rs.screenPub != nil {
+			if err := rs.screenPub.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
 		if rs.sfu != nil {
 			_ = rs.sfu.Close()
 		}
@@ -331,6 +504,9 @@ func (m *Manager) getPeer(roomID, peerID string) *PionPeerSession {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if rs, ok := m.rooms[roomID]; ok {
+		if peerID == HostScreenPublisherID {
+			return rs.screenPub
+		}
 		return rs.peers[peerID]
 	}
 	return nil
