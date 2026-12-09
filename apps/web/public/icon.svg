@@ -1,112 +1,64 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none" role="img" aria-labelledby="title">
   <title id="title">TailAssist</title>
   <defs>
-    <linearGradient id="chassis" x1="68" y1="24" x2="424" y2="496" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#273E5C"/><stop offset=".18" stop-color="#13223C"/><stop offset=".62" stop-color="#0B1529"/><stop offset="1" stop-color="#030711"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="80" y1="20" x2="390" y2="492" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#D0EAF5" stop-opacity=".7"/><stop offset=".32" stop-color="#7B9FBF" stop-opacity=".22"/><stop offset=".68" stop-color="#12233C" stop-opacity="0"/><stop offset="1" stop-color="#6383B0" stop-opacity=".14"/>
-    </linearGradient>
-    <radialGradient id="dish" cx="188" cy="130" r="384" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#213855"/><stop offset=".55" stop-color="#101C32"/><stop offset="1" stop-color="#080F20"/>
+    <radialGradient id="tile" cx="210" cy="155" r="372" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#17243E"/><stop offset=".56" stop-color="#131C30"/><stop offset="1" stop-color="#090E1A"/>
     </radialGradient>
-    <radialGradient id="bounce" cx="182" cy="190" r="212" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#0EA5E9" stop-opacity=".15"/><stop offset="1" stop-color="#0EA5E9" stop-opacity="0"/>
+    <linearGradient id="tile-rim" x1="98" y1="20" x2="426" y2="492" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#52698A" stop-opacity=".72"/><stop offset=".46" stop-color="#405575" stop-opacity=".35"/><stop offset="1" stop-color="#1B2B47" stop-opacity=".48"/>
+    </linearGradient>
+    <linearGradient id="rear-side" x2=".8" y2="1">
+      <stop stop-color="#3C58B4"/><stop offset=".7" stop-color="#293A92"/><stop offset="1" stop-color="#232F76"/>
+    </linearGradient>
+    <linearGradient id="rear-face" x2=".8" y2="1">
+      <stop stop-color="#80A7F6"/><stop offset=".47" stop-color="#3F59B8"/><stop offset="1" stop-color="#26377B"/>
+    </linearGradient>
+    <linearGradient id="rear-rim" x2="1" y2="1">
+      <stop stop-color="#98BCF5"/><stop offset=".45" stop-color="#6789E7" stop-opacity=".48"/><stop offset="1" stop-color="#8999FF" stop-opacity=".62"/>
+    </linearGradient>
+    <linearGradient id="front-side" x2="1" y2=".8">
+      <stop stop-color="#52B8CB"/><stop offset=".46" stop-color="#2769AE"/><stop offset="1" stop-color="#2463B5"/>
+    </linearGradient>
+    <linearGradient id="front-face" x2=".83" y2="1">
+      <stop stop-color="#A1F6FA"/><stop offset=".27" stop-color="#76D7F1"/><stop offset=".62" stop-color="#4DA9E9"/><stop offset="1" stop-color="#2964CA"/>
+    </linearGradient>
+    <linearGradient id="front-rim" x2="1" y2="1">
+      <stop stop-color="#CEFCFF"/><stop offset=".49" stop-color="#9EEBFF" stop-opacity=".8"/><stop offset="1" stop-color="#72B5FF" stop-opacity=".37"/>
+    </linearGradient>
+    <linearGradient id="catchlight" x2=".62" y2="1">
+      <stop stop-color="#E2F9FF" stop-opacity=".34"/><stop offset=".45" stop-color="#A4D7FF" stop-opacity=".07"/><stop offset="1" stop-color="#A4D7FF" stop-opacity=".34"/>
+    </linearGradient>
+    <linearGradient id="camera" x2=".76" y2="1">
+      <stop stop-color="#183C78"/><stop offset=".48" stop-color="#225695"/><stop offset="1" stop-color="#2B79BB"/>
+    </linearGradient>
+    <linearGradient id="camera-rim" x2=".55" y2="1">
+      <stop stop-color="#244B90"/><stop offset=".5" stop-color="#72B3DE"/><stop offset="1" stop-color="#AEF3FF"/>
+    </linearGradient>
+    <radialGradient id="lens" cx=".38" cy=".32" r=".65">
+      <stop stop-color="#E7FFFF"/><stop offset=".38" stop-color="#85D9FF"/><stop offset="1" stop-color="#2B77B8"/>
     </radialGradient>
-    <radialGradient id="indigo-bounce" cx="353" cy="275" r="159" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#6366F1" stop-opacity=".14"/><stop offset="1" stop-color="#6366F1" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="signal" x1="132" y1="132" x2="370" y2="222" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#38BDF8"/><stop offset=".5" stop-color="#0EA5E9"/><stop offset="1" stop-color="#6366F1"/>
-    </linearGradient>
-    <linearGradient id="tube-side" x1="145" y1="132" x2="357" y2="340" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#075574"/><stop offset=".5" stop-color="#063D89"/><stop offset="1" stop-color="#27226F"/>
-    </linearGradient>
-    <radialGradient id="pearl" cx=".3" cy=".24" r=".82" gradientUnits="objectBoundingBox">
-      <stop stop-color="#FFFFFF"/><stop offset=".48" stop-color="#EDFDFF"/><stop offset=".66" stop-color="#A6EDFF"/><stop offset=".83" stop-color="#59B5EF"/><stop offset="1" stop-color="#4556B5"/>
-    </radialGradient>
-    <linearGradient id="pointer-side" x1="251" y1="252" x2="353" y2="395" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#70B9D9"/><stop offset=".5" stop-color="#35799E"/><stop offset="1" stop-color="#3F438E"/>
-    </linearGradient>
-    <linearGradient id="pointer" x1="244" y1="230" x2="325" y2="394" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#F0FDFF"/><stop offset=".42" stop-color="#D2F4FF"/><stop offset="1" stop-color="#98C7EF"/>
-    </linearGradient>
-    <linearGradient id="facet" x1="262" y1="244" x2="354" y2="377" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#B9EFFF"/><stop offset=".5" stop-color="#83C9F7"/><stop offset="1" stop-color="#7E8FE0"/>
-    </linearGradient>
-    <linearGradient id="pointer-edge" x1="244" y1="230" x2="351" y2="387" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#FFFFFF" stop-opacity=".95"/><stop offset=".48" stop-color="#E3FAFF" stop-opacity=".7"/><stop offset="1" stop-color="#BFCFFF" stop-opacity=".16"/>
-    </linearGradient>
-    <clipPath id="tile-clip"><rect x="20" y="20" width="472" height="472" rx="112"/></clipPath>
-    <clipPath id="pointer-clip"><path d="M244 230L370 306L320 320L350 372L320 390L288 336L260 368Z"/></clipPath>
-    <filter id="tube-shadow" x="-30%" y="-30%" width="170%" height="180%" color-interpolation-filters="sRGB">
-      <feDropShadow dx="6" dy="12" stdDeviation="9" flood-color="#010410" flood-opacity=".72"/>
-      <feDropShadow dx="1" dy="4" stdDeviation="2" flood-color="#010511" flood-opacity=".55"/>
-    </filter>
-    <filter id="tube-glow" x="-30%" y="-35%" width="160%" height="180%" color-interpolation-filters="sRGB">
-      <feGaussianBlur stdDeviation="9"/>
-    </filter>
-    <filter id="chassis-surface" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="6" result="height"/>
-      <feDiffuseLighting in="height" surfaceScale="12" diffuseConstant=".65" lighting-color="#FFFFFF" result="diffuse">
-        <feDistantLight azimuth="232" elevation="48"/>
-      </feDiffuseLighting>
-      <feComposite in="diffuse" in2="SourceGraphic" operator="arithmetic" k1=".8" k2="0" k3=".6" k4="0" result="lit"/>
-      <feSpecularLighting in="height" surfaceScale="12" specularConstant=".3" specularExponent="30" lighting-color="#B8DDF3" result="specular">
-        <feDistantLight azimuth="232" elevation="48"/>
-      </feSpecularLighting>
-      <feComposite in="specular" in2="SourceAlpha" operator="in" result="reflection"/>
-      <feBlend in="lit" in2="reflection" mode="screen" result="surface"/>
-      <feComposite in="surface" in2="SourceAlpha" operator="in"/>
-    </filter>
-    <filter id="tube-surface" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="6" result="height"/>
-      <feDiffuseLighting in="height" surfaceScale="24" diffuseConstant=".8" lighting-color="#FFFFFF" result="diffuse">
-        <feDistantLight azimuth="232" elevation="48"/>
-      </feDiffuseLighting>
-      <feComposite in="diffuse" in2="SourceGraphic" operator="arithmetic" k1=".8" k2="0" k3=".3" k4="0" result="lit"/>
-      <feSpecularLighting in="height" surfaceScale="24" specularConstant=".75" specularExponent="36" lighting-color="#DDF7FF" result="specular">
-        <feDistantLight azimuth="232" elevation="48"/>
-      </feSpecularLighting>
-      <feComposite in="specular" in2="SourceAlpha" operator="in" result="reflection"/>
-      <feBlend in="lit" in2="reflection" mode="screen" result="surface"/>
-      <feComposite in="surface" in2="SourceAlpha" operator="in"/>
-    </filter>
-    <filter id="dish-soft" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="3"/></filter>
-    <filter id="pointer-shadow" x="-65%" y="-45%" width="240%" height="220%" color-interpolation-filters="sRGB">
-      <feDropShadow dx="10" dy="19" stdDeviation="11" flood-color="#010413" flood-opacity=".6"/>
-      <feDropShadow dx="3" dy="7" stdDeviation="3" flood-color="#020719" flood-opacity=".54"/>
-    </filter>
-    <filter id="pearl-glow" x="-125%" y="-125%" width="350%" height="350%" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="1" stdDeviation="4" flood-color="#7DD3FC" flood-opacity=".6"/>
+    <filter id="shadow" x="-18%" y="-18%" width="146%" height="151%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="5" dy="11" stdDeviation="9" flood-color="#020713" flood-opacity=".58"/>
     </filter>
   </defs>
-  <g clip-path="url(#tile-clip)">
-    <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#chassis)" filter="url(#chassis-surface)"/>
-    <rect x="34" y="33" width="444" height="444" rx="98" fill="url(#dish)" filter="url(#dish-soft)"/>
-    <rect x="35" y="34" width="442" height="442" rx="97" stroke="#020815" stroke-opacity=".35" stroke-width="2" filter="url(#dish-soft)"/>
-    <rect x="20.8" y="20.8" width="470.4" height="470.4" rx="111.2" stroke="url(#rim)" stroke-width="1.6"/>
-    <rect x="20" y="20" width="472" height="472" fill="url(#bounce)"/>
-    <rect x="20" y="20" width="472" height="472" fill="url(#indigo-bounce)"/>
-    <path d="M224 326H176A30 30 0 0 1 146 296V180A30 30 0 0 1 176 150H332A30 30 0 0 1 362 180V220" transform="translate(0 6)" stroke="url(#signal)" stroke-width="37" stroke-linecap="round" opacity=".33" filter="url(#tube-glow)"/>
-    <g filter="url(#tube-shadow)">
-      <path d="M176 132H332A48 48 0 0 1 380 180V220A18 18 0 0 1 344 220V180A12 12 0 0 0 332 168H176A12 12 0 0 0 164 180V296A12 12 0 0 0 176 308H224A18 18 0 0 1 224 344H176A48 48 0 0 1 128 296V180A48 48 0 0 1 176 132Z" transform="translate(1.5 5)" fill="url(#tube-side)"/>
-      <path d="M176 132H332A48 48 0 0 1 380 180V220A18 18 0 0 1 344 220V180A12 12 0 0 0 332 168H176A12 12 0 0 0 164 180V296A12 12 0 0 0 176 308H224A18 18 0 0 1 224 344H176A48 48 0 0 1 128 296V180A48 48 0 0 1 176 132Z" fill="url(#signal)" filter="url(#tube-surface)"/>
-      <g filter="url(#pearl-glow)">
-        <circle cx="362" cy="221.5" r="8.5" fill="#172C76"/>
-        <circle cx="224" cy="327.5" r="8.5" fill="#075572"/>
-        <circle cx="362" cy="220" r="8.5" fill="url(#pearl)"/>
-        <circle cx="224" cy="326" r="8.5" fill="url(#pearl)"/>
-        <circle cx="359.3" cy="217" r="2.1" fill="#FFFFFF" opacity=".95"/>
-        <circle cx="221.3" cy="323" r="2.1" fill="#FFFFFF" opacity=".95"/>
-      </g>
+  <path d="M256 20C344 20 417 20 454.5 57.5C492 95 492 168 492 256C492 344 492 417 454.5 454.5C417 492 344 492 256 492C168 492 95 492 57.5 454.5C20 417 20 344 20 256C20 168 20 95 57.5 57.5C95 20 168 20 256 20Z" fill="url(#tile)" stroke="url(#tile-rim)" stroke-width="1.5"/>
+  <g filter="url(#shadow)">
+    <g transform="matrix(0.883 -0.204 0.046 0.934 208 221)">
+      <path d="M-93 -53H93L104.651 -43.237V62.763H-81.349L-93 53Z" fill="url(#rear-side)" stroke="url(#rear-side)" stroke-width="40" stroke-linejoin="round"/>
+      <rect x="-113" y="-73" width="226" height="146" rx="20" fill="url(#rear-face)"/>
+      <rect x="-112" y="-72" width="224" height="144" rx="19" stroke="url(#rear-rim)" stroke-width="2"/>
+      <rect x="-106" y="-66" width="212" height="132" rx="13" stroke="url(#catchlight)" stroke-width="1.7"/>
     </g>
-    <g filter="url(#pointer-shadow)">
-      <path d="M244 230L370 306L320 320L350 372L320 390L288 336L260 368Z" transform="translate(2.5 6.5)" fill="url(#pointer-side)" stroke="#A5B8F2" stroke-opacity=".18" stroke-width="1" stroke-linejoin="round"/>
-      <path d="M244 230L370 306L320 320L350 372L320 390L288 336L260 368Z" fill="url(#pointer)"/>
-      <path d="M244 230L370 306L320 320L350 372L336 380.4L303 314Z" fill="url(#facet)"/>
-      <path d="M244 230L303 314L336 380.4" stroke="url(#pointer-edge)" stroke-width="1.7" stroke-linejoin="round"/>
-      <path d="M244 230L370 306L320 320L350 372L320 390L288 336L260 368Z" stroke="url(#pointer-edge)" stroke-width="3" stroke-linejoin="round" clip-path="url(#pointer-clip)"/>
+    <g transform="matrix(0.883 -0.204 0.046 0.934 289 280)">
+      <path d="M-98 -56H98L109.651 -46.237V65.763H-86.349L-98 56Z" fill="url(#front-side)" stroke="url(#front-side)" stroke-width="44" stroke-linejoin="round"/>
+      <rect x="-120" y="-78" width="240" height="156" rx="22" fill="url(#front-face)"/>
+      <rect x="-119" y="-77" width="238" height="154" rx="21" stroke="url(#front-rim)" stroke-width="2"/>
+      <rect x="-113" y="-71" width="226" height="142" rx="15" stroke="url(#catchlight)" stroke-width="1.7"/>
+      <g transform="translate(0 -4)">
+        <path d="M-48 -31H8Q21 -31 21 -18V-13L58 -26Q66 -29 66 -20V20Q66 29 58 26L21 13V18Q21 31 8 31H-48Q-61 31 -61 18V-18Q-61 -31 -48 -31Z" fill="url(#camera)" stroke="url(#camera-rim)" stroke-width="2.6"/>
+        <circle cx="-22" cy="0" r="12.5" fill="#2B619C"/>
+        <circle cx="-22" cy="0" r="8" fill="url(#lens)"/>
+      </g>
     </g>
   </g>
 </svg>

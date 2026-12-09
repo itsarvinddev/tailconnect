@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Generates the TailAssist PWA suite with the canonical desktop artwork.
- * Imports the exact SDF/normal-lit desktop renderer, including its materials,
- * soft cast shadows and 4×4 supersampling. Node built-ins only.
+ * Shares the desktop glass scene, studio lighting and 4×4 supersampling.
+ * Node built-ins only.
  *
  * Usage: node scripts/gen-pwa-icons.mjs [outDir]
  *        (defaults to apps/web/public)
@@ -14,8 +14,8 @@ import { renderPng, renderSvg } from './gen-desktop-icons.mjs';
 const outDir = resolve(process.argv[2] ?? 'apps/web/public');
 mkdirSync(outDir, { recursive: true });
 
-// Maskable PWA and Apple icons require opaque corners. The complete emblem
-// remains inside the central 80% safe circle, including its pointer's tail.
+// The gradient reaches the canvas edges for platform masking. The sculpture
+// sits inside the centered maskable safe circle at every output size.
 for (const [name, size] of [
   ['icon-192.png', 192],
   ['icon-512.png', 512],

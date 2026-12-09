@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Deterministic TailAssist artwork. Zero dependencies: Node built-ins only.
- * Geometry is shared by SVG, desktop and PWA output; raster surfaces use analytic
- * signed distances, height-field normals, Blinn–Phong lighting and 4×4 sampling.
+ * Desktop and PWA rasters use the same orthographic scene, with bevelled glass,
+ * analytic surface normals, soft studio reflections and 4×4 supersampling.
  * Usage: node scripts/gen-desktop-icons.mjs [outDir]
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -10,427 +10,323 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 
-// Keep this 512-unit silhouette and the matching BrandLogo.tsx geometry intact.
-const FRAME_PATH =
-  'M176 132H332A48 48 0 0 1 380 180V220A18 18 0 0 1 344 220V180A12 12 0 0 0 332 168H176A12 12 0 0 0 164 180V296A12 12 0 0 0 176 308H224A18 18 0 0 1 224 344H176A48 48 0 0 1 128 296V180A48 48 0 0 1 176 132Z';
-const TUBE_PATH =
-  'M224 326H176A30 30 0 0 1 146 296V180A30 30 0 0 1 176 150H332A30 30 0 0 1 362 180V220';
-const POINTER = [
-  [244, 230],
-  [370, 306],
-  [320, 320],
-  [350, 372],
-  [320, 390],
-  [288, 336],
-  [260, 368],
-];
-const FACET = [
-  [244, 230],
-  [370, 306],
-  [320, 320],
-  [350, 372],
-  [336, 380.4],
-  [303, 314],
-];
-const polygonPath = (points) =>
-  `${points.map(([x, y], i) => `${i ? 'L' : 'M'}${x} ${y}`).join('')}Z`;
-
-/** Vector counterpart of the raster materials: bevel, tubing, pearls, facets. */
-export function renderSvg() {
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none" role="img" aria-labelledby="title">
-  <title id="title">TailAssist</title>
-  <defs>
-    <linearGradient id="chassis" x1="68" y1="24" x2="424" y2="496" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#273E5C"/><stop offset=".18" stop-color="#13223C"/><stop offset=".62" stop-color="#0B1529"/><stop offset="1" stop-color="#030711"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="80" y1="20" x2="390" y2="492" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#D0EAF5" stop-opacity=".7"/><stop offset=".32" stop-color="#7B9FBF" stop-opacity=".22"/><stop offset=".68" stop-color="#12233C" stop-opacity="0"/><stop offset="1" stop-color="#6383B0" stop-opacity=".14"/>
-    </linearGradient>
-    <radialGradient id="dish" cx="188" cy="130" r="384" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#213855"/><stop offset=".55" stop-color="#101C32"/><stop offset="1" stop-color="#080F20"/>
-    </radialGradient>
-    <radialGradient id="bounce" cx="182" cy="190" r="212" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#0EA5E9" stop-opacity=".15"/><stop offset="1" stop-color="#0EA5E9" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="indigo-bounce" cx="353" cy="275" r="159" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#6366F1" stop-opacity=".14"/><stop offset="1" stop-color="#6366F1" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="signal" x1="132" y1="132" x2="370" y2="222" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#38BDF8"/><stop offset=".5" stop-color="#0EA5E9"/><stop offset="1" stop-color="#6366F1"/>
-    </linearGradient>
-    <linearGradient id="tube-side" x1="145" y1="132" x2="357" y2="340" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#075574"/><stop offset=".5" stop-color="#063D89"/><stop offset="1" stop-color="#27226F"/>
-    </linearGradient>
-    <radialGradient id="pearl" cx=".3" cy=".24" r=".82" gradientUnits="objectBoundingBox">
-      <stop stop-color="#FFFFFF"/><stop offset=".48" stop-color="#EDFDFF"/><stop offset=".66" stop-color="#A6EDFF"/><stop offset=".83" stop-color="#59B5EF"/><stop offset="1" stop-color="#4556B5"/>
-    </radialGradient>
-    <linearGradient id="pointer-side" x1="251" y1="252" x2="353" y2="395" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#70B9D9"/><stop offset=".5" stop-color="#35799E"/><stop offset="1" stop-color="#3F438E"/>
-    </linearGradient>
-    <linearGradient id="pointer" x1="244" y1="230" x2="325" y2="394" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#F0FDFF"/><stop offset=".42" stop-color="#D2F4FF"/><stop offset="1" stop-color="#98C7EF"/>
-    </linearGradient>
-    <linearGradient id="facet" x1="262" y1="244" x2="354" y2="377" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#B9EFFF"/><stop offset=".5" stop-color="#83C9F7"/><stop offset="1" stop-color="#7E8FE0"/>
-    </linearGradient>
-    <linearGradient id="pointer-edge" x1="244" y1="230" x2="351" y2="387" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#FFFFFF" stop-opacity=".95"/><stop offset=".48" stop-color="#E3FAFF" stop-opacity=".7"/><stop offset="1" stop-color="#BFCFFF" stop-opacity=".16"/>
-    </linearGradient>
-    <clipPath id="tile-clip"><rect x="20" y="20" width="472" height="472" rx="112"/></clipPath>
-    <clipPath id="pointer-clip"><path d="${polygonPath(POINTER)}"/></clipPath>
-    <filter id="tube-shadow" x="-30%" y="-30%" width="170%" height="180%" color-interpolation-filters="sRGB">
-      <feDropShadow dx="6" dy="12" stdDeviation="9" flood-color="#010410" flood-opacity=".72"/>
-      <feDropShadow dx="1" dy="4" stdDeviation="2" flood-color="#010511" flood-opacity=".55"/>
-    </filter>
-    <filter id="tube-glow" x="-30%" y="-35%" width="160%" height="180%" color-interpolation-filters="sRGB">
-      <feGaussianBlur stdDeviation="9"/>
-    </filter>
-    <filter id="chassis-surface" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="6" result="height"/>
-      <feDiffuseLighting in="height" surfaceScale="12" diffuseConstant=".65" lighting-color="#FFFFFF" result="diffuse">
-        <feDistantLight azimuth="232" elevation="48"/>
-      </feDiffuseLighting>
-      <feComposite in="diffuse" in2="SourceGraphic" operator="arithmetic" k1=".8" k2="0" k3=".6" k4="0" result="lit"/>
-      <feSpecularLighting in="height" surfaceScale="12" specularConstant=".3" specularExponent="30" lighting-color="#B8DDF3" result="specular">
-        <feDistantLight azimuth="232" elevation="48"/>
-      </feSpecularLighting>
-      <feComposite in="specular" in2="SourceAlpha" operator="in" result="reflection"/>
-      <feBlend in="lit" in2="reflection" mode="screen" result="surface"/>
-      <feComposite in="surface" in2="SourceAlpha" operator="in"/>
-    </filter>
-    <filter id="tube-surface" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="6" result="height"/>
-      <feDiffuseLighting in="height" surfaceScale="24" diffuseConstant=".8" lighting-color="#FFFFFF" result="diffuse">
-        <feDistantLight azimuth="232" elevation="48"/>
-      </feDiffuseLighting>
-      <feComposite in="diffuse" in2="SourceGraphic" operator="arithmetic" k1=".8" k2="0" k3=".3" k4="0" result="lit"/>
-      <feSpecularLighting in="height" surfaceScale="24" specularConstant=".75" specularExponent="36" lighting-color="#DDF7FF" result="specular">
-        <feDistantLight azimuth="232" elevation="48"/>
-      </feSpecularLighting>
-      <feComposite in="specular" in2="SourceAlpha" operator="in" result="reflection"/>
-      <feBlend in="lit" in2="reflection" mode="screen" result="surface"/>
-      <feComposite in="surface" in2="SourceAlpha" operator="in"/>
-    </filter>
-    <filter id="dish-soft" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="3"/></filter>
-    <filter id="pointer-shadow" x="-65%" y="-45%" width="240%" height="220%" color-interpolation-filters="sRGB">
-      <feDropShadow dx="10" dy="19" stdDeviation="11" flood-color="#010413" flood-opacity=".6"/>
-      <feDropShadow dx="3" dy="7" stdDeviation="3" flood-color="#020719" flood-opacity=".54"/>
-    </filter>
-    <filter id="pearl-glow" x="-125%" y="-125%" width="350%" height="350%" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="1" stdDeviation="4" flood-color="#7DD3FC" flood-opacity=".6"/>
-    </filter>
-  </defs>
-  <g clip-path="url(#tile-clip)">
-    <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#chassis)" filter="url(#chassis-surface)"/>
-    <rect x="34" y="33" width="444" height="444" rx="98" fill="url(#dish)" filter="url(#dish-soft)"/>
-    <rect x="35" y="34" width="442" height="442" rx="97" stroke="#020815" stroke-opacity=".35" stroke-width="2" filter="url(#dish-soft)"/>
-    <rect x="20.8" y="20.8" width="470.4" height="470.4" rx="111.2" stroke="url(#rim)" stroke-width="1.6"/>
-    <rect x="20" y="20" width="472" height="472" fill="url(#bounce)"/>
-    <rect x="20" y="20" width="472" height="472" fill="url(#indigo-bounce)"/>
-    <path d="${TUBE_PATH}" transform="translate(0 6)" stroke="url(#signal)" stroke-width="37" stroke-linecap="round" opacity=".33" filter="url(#tube-glow)"/>
-    <g filter="url(#tube-shadow)">
-      <path d="${FRAME_PATH}" transform="translate(1.5 5)" fill="url(#tube-side)"/>
-      <path d="${FRAME_PATH}" fill="url(#signal)" filter="url(#tube-surface)"/>
-      <g filter="url(#pearl-glow)">
-        <circle cx="362" cy="221.5" r="8.5" fill="#172C76"/>
-        <circle cx="224" cy="327.5" r="8.5" fill="#075572"/>
-        <circle cx="362" cy="220" r="8.5" fill="url(#pearl)"/>
-        <circle cx="224" cy="326" r="8.5" fill="url(#pearl)"/>
-        <circle cx="359.3" cy="217" r="2.1" fill="#FFFFFF" opacity=".95"/>
-        <circle cx="221.3" cy="323" r="2.1" fill="#FFFFFF" opacity=".95"/>
-      </g>
-    </g>
-    <g filter="url(#pointer-shadow)">
-      <path d="${polygonPath(POINTER)}" transform="translate(2.5 6.5)" fill="url(#pointer-side)" stroke="#A5B8F2" stroke-opacity=".18" stroke-width="1" stroke-linejoin="round"/>
-      <path d="${polygonPath(POINTER)}" fill="url(#pointer)"/>
-      <path d="${polygonPath(FACET)}" fill="url(#facet)"/>
-      <path d="M244 230L303 314L336 380.4" stroke="url(#pointer-edge)" stroke-width="1.7" stroke-linejoin="round"/>
-      <path d="${polygonPath(POINTER)}" stroke="url(#pointer-edge)" stroke-width="3" stroke-linejoin="round" clip-path="url(#pointer-clip)"/>
-    </g>
-  </g>
-</svg>
-`;
-}
-
-const clamp = (v) => Math.max(0, Math.min(1, v));
+const clamp = (value) => Math.min(1, Math.max(0, value));
 const mix = (a, b, t) => [
   a[0] + (b[0] - a[0]) * t,
   a[1] + (b[1] - a[1]) * t,
   a[2] + (b[2] - a[2]) * t,
 ];
-const scale = (a, t) => [a[0] * t, a[1] * t, a[2] * t];
-const add = (a, b, t) => [a[0] + b[0] * t, a[1] + b[1] * t, a[2] + b[2] * t];
-const smooth = (a, b, x) => {
-  const t = clamp((x - a) / (b - a));
+const add = (color, light, amount) => [
+  color[0] + light[0] * amount,
+  color[1] + light[1] * amount,
+  color[2] + light[2] * amount,
+];
+const dim = (color, amount) => color.map((channel) => channel * (1 - amount));
+const smooth = (start, end, value) => {
+  const t = clamp((value - start) / (end - start));
   return t * t * (3 - 2 * t);
 };
-const gaussian = (x, width) => Math.exp(-(x * x) / (2 * width * width));
-const softMask = (sd, blur) => 1 - smooth(-blur, blur, sd);
-const normalize = (x, y, z) => {
-  const d = Math.sqrt(x * x + y * y + z * z);
-  return [x / d, y / d, z / d];
+const bell = (value, width) => Math.exp(-0.5 * (value / width) ** 2);
+
+const TILE_RADIUS = 236;
+const BEVEL = 5;
+const DEPTH = 23;
+
+// The two pieces share the same orientation. These are the local X, Y and Z
+// axes after tilting the glass toward the viewer and turning it counterclockwise.
+const radians = (degrees) => (degrees * Math.PI) / 180;
+const sx = Math.sin(radians(23));
+const cx = Math.cos(radians(23));
+const sy = Math.sin(radians(-25));
+const cy = Math.cos(radians(-25));
+const sz = Math.sin(radians(-13));
+const cz = Math.cos(radians(-13));
+const U = [cz * cy, sz * cy, -sy];
+const V = [cz * sy * sx - sz * cx, sz * sy * sx + cz * cx, cy * sx];
+const N = [cz * sy * cx + sz * sx, sz * sy * cx - cz * sx, cy * cx];
+const RAY_U = U[2] / N[2];
+const RAY_V = V[2] / N[2];
+const RAY_TRAVEL = DEPTH * Math.hypot(RAY_U, RAY_V);
+
+const FRONT = {
+  x: 289,
+  y: 280,
+  halfWidth: 120,
+  halfHeight: 78,
+  corner: 22,
+  ice: [104, 229, 241],
+  tint: [38, 114, 226],
+  edge: [24, 84, 174],
+  light: [151, 242, 255],
 };
-const LIGHT = normalize(-0.46, -0.58, 0.78);
-const HALF = normalize(LIGHT[0], LIGHT[1], LIGHT[2] + 1);
-const WHITE = [224, 244, 255];
-
-function linearGradient(x1, y1, x2, y2, stops) {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const lengthSquared = dx * dx + dy * dy;
-  return (x, y) => {
-    const t = clamp(((x - x1) * dx + (y - y1) * dy) / lengthSquared);
-    for (let i = 1; i < stops.length; i += 1) {
-      if (t <= stops[i][0]) {
-        const [start, a] = stops[i - 1];
-        const [end, b] = stops[i];
-        return mix(a, b, (t - start) / (end - start));
-      }
-    }
-    return stops.at(-1)[1];
-  };
-}
-const tileColor = linearGradient(68, 24, 424, 496, [
-  [0, [25, 42, 66]],
-  [0.5, [12, 23, 41]],
-  [1, [5, 11, 24]],
-]);
-const signalColor = linearGradient(132, 132, 370, 222, [
-  [0, [56, 189, 248]],
-  [0.5, [14, 165, 233]],
-  [1, [99, 102, 241]],
-]);
-const pointerColor = linearGradient(244, 230, 325, 394, [
-  [0, [232, 253, 255]],
-  [0.42, [203, 239, 254]],
-  [1, [146, 193, 237]],
-]);
-const facetColor = linearGradient(262, 244, 354, 377, [
-  [0, [185, 239, 255]],
-  [0.5, [131, 201, 247]],
-  [1, [126, 143, 224]],
-]);
-
-// Exact rounded-rectangle SDF with an analytic outward gradient.
-function roundField(x, y, cx, cy, hx, hy, radius) {
-  const px = x - cx;
-  const py = y - cy;
-  const qx = Math.abs(px) - hx + radius;
-  const qy = Math.abs(py) - hy + radius;
-  const ox = Math.max(qx, 0);
-  const oy = Math.max(qy, 0);
-  const length = Math.sqrt(ox * ox + oy * oy);
-  const sd = length + Math.min(Math.max(qx, qy), 0) - radius;
-  if (length > 0)
-    return { sd, nx: (Math.sign(px) * ox) / length, ny: (Math.sign(py) * oy) / length };
-  return qx > qy ? { sd, nx: Math.sign(px), ny: 0 } : { sd, nx: 0, ny: Math.sign(py) };
-}
-// Nearest points on the original centerline, including its three exact arcs.
-// Using a true distance (rather than CSG unions) avoids normal seams at caps.
-function frameField(x, y) {
-  let dx = x - Math.max(176, Math.min(332, x));
-  let dy = y - 150;
-  let best = dx * dx + dy * dy;
-  let gx = dx;
-  let gy = dy;
-  const consider = (px, py) => {
-    const squared = px * px + py * py;
-    if (squared < best) {
-      best = squared;
-      gx = px;
-      gy = py;
-    }
-  };
-  consider(x - 146, y - Math.max(180, Math.min(296, y)));
-  consider(x - Math.max(176, Math.min(224, x)), y - 326);
-  consider(x - 362, y - Math.max(180, Math.min(220, y)));
-  for (const [cx, cy, sx, sy] of [
-    [176, 180, -1, -1],
-    [176, 296, -1, 1],
-    [332, 180, 1, -1],
-  ]) {
-    dx = x - cx;
-    dy = y - cy;
-    if (dx * sx >= 0 && dy * sy >= 0) {
-      const length = Math.hypot(dx, dy);
-      if (length) consider(dx * (1 - 30 / length), dy * (1 - 30 / length));
-    }
-  }
-  const d = Math.sqrt(best);
-  return { sd: d - 18, nx: d ? gx / d : 0, ny: d ? gy / d : 0 };
-}
-const frameDistance = (x, y) => frameField(x, y).sd;
-const segmentDistance = (x, y, ax, ay, bx, by) => {
-  const ex = bx - ax;
-  const ey = by - ay;
-  const t = clamp(((x - ax) * ex + (y - ay) * ey) / (ex * ex + ey * ey));
-  return Math.hypot(x - ax - ex * t, y - ay - ey * t);
+const REAR = {
+  x: 208,
+  y: 221,
+  halfWidth: 113,
+  halfHeight: 73,
+  corner: 20,
+  ice: [76, 118, 230],
+  tint: [31, 46, 127],
+  edge: [34, 42, 127],
+  light: [132, 161, 255],
 };
-function polygonField(x, y, polygon) {
-  let inside = false;
-  let minSquared = Infinity;
-  let gx = 0;
-  let gy = 0;
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const [ax, ay] = polygon[j];
-    const [bx, by] = polygon[i];
-    const ex = bx - ax;
-    const ey = by - ay;
-    const t = clamp(((x - ax) * ex + (y - ay) * ey) / (ex * ex + ey * ey));
-    const dx = x - ax - ex * t;
-    const dy = y - ay - ey * t;
-    const d2 = dx * dx + dy * dy;
-    if (d2 < minSquared) {
-      minSquared = d2;
-      gx = dx;
-      gy = dy;
-    }
-    if (ay > y !== by > y && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) inside = !inside;
-  }
-  const distance = Math.sqrt(minSquared);
-  const sign = inside ? -1 : 1;
-  return {
-    sd: distance * sign,
-    nx: distance ? (gx * sign) / distance : 0,
-    ny: distance ? (gy * sign) / distance : 0,
-  };
-}
-function insidePolygon(x, y, polygon) {
-  let inside = false;
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const [ax, ay] = polygon[j];
-    const [bx, by] = polygon[i];
-    if (ay > y !== by > y && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) inside = !inside;
-  }
-  return inside;
+const CAMERA_BODY = { halfWidth: 41, halfHeight: 31, corner: 13 };
+const CAMERA_FLARE = { nearX: 14, farX: 60, nearY: 9, farY: 22, radius: 6 };
+const CAMERA_PATH =
+  'M-48 -31H8Q21 -31 21 -18V-13L58 -26Q66 -29 66 -20V20Q66 29 58 26L21 13V18Q21 31 8 31H-48Q-61 31 -61 18V-18Q-61 -31 -48 -31Z';
+
+// Cubic approximation of the fourth-power squircle used by the raster sampler.
+const TILE =
+  'M256 20C344 20 417 20 454.5 57.5C492 95 492 168 492 256C492 344 492 417 454.5 454.5C417 492 344 492 256 492C168 492 95 492 57.5 454.5C20 417 20 344 20 256C20 168 20 95 57.5 57.5C95 20 168 20 256 20Z';
+const round = (value) => Number(value.toFixed(3));
+
+function vectorPrism(prism, material, details = '') {
+  const { x, y, halfWidth: w, halfHeight: h, corner } = prism;
+  const pose = [U[0], U[1], V[0], V[1], x, y].map(round).join(' ');
+  const dx = RAY_U * DEPTH;
+  const dy = RAY_V * DEPTH;
+  const a = w - corner;
+  const b = h - corner;
+  const side = `M${-a} ${-b}H${a}L${round(a + dx)} ${round(-b + dy)}V${round(b + dy)}H${round(-a + dx)}L${-a} ${b}Z`;
+  const inner = 7;
+
+  return `<g transform="matrix(${pose})">
+      <path d="${side}" fill="url(#${material}-side)" stroke="url(#${material}-side)" stroke-width="${2 * corner}" stroke-linejoin="round"/>
+      <rect x="${-w}" y="${-h}" width="${2 * w}" height="${2 * h}" rx="${corner}" fill="url(#${material}-face)"/>
+      <rect x="${1 - w}" y="${1 - h}" width="${2 * (w - 1)}" height="${2 * (h - 1)}" rx="${corner - 1}" stroke="url(#${material}-rim)" stroke-width="2"/>
+      <rect x="${inner - w}" y="${inner - h}" width="${2 * (w - inner)}" height="${2 * (h - inner)}" rx="${corner - inner}" stroke="url(#catchlight)" stroke-width="1.7"/>${details ? `\n      ${details}` : ''}
+    </g>`;
 }
 
-// Material response from a true surface normal, with a broad key and narrow
-// dielectric reflection. Blue fill light keeps the lower bevel dimensional.
-function illuminate(
-  base,
-  nx,
-  ny,
-  nz,
-  { ambient = 0.35, diffuse = 0.65, specular = 0.3, gloss = 48 } = {},
-) {
-  const n = normalize(nx, ny, nz);
-  const lambert = Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
-  const blinn = Math.max(0, n[0] * HALF[0] + n[1] * HALF[1] + n[2] * HALF[2]) ** gloss;
-  let c = scale(base, ambient + diffuse * lambert);
-  c = add(c, WHITE, specular * blinn);
-  return add(c, [41, 64, 139], Math.max(0, n[0] * 0.4 + n[1] * 0.5) * 0.12);
+/** A vector interpretation of the same projected sculpture for scalable icons. */
+export function renderSvg() {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none" role="img" aria-labelledby="title">
+  <title id="title">TailAssist</title>
+  <defs>
+    <radialGradient id="tile" cx="210" cy="155" r="372" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#17243E"/><stop offset=".56" stop-color="#131C30"/><stop offset="1" stop-color="#090E1A"/>
+    </radialGradient>
+    <linearGradient id="tile-rim" x1="98" y1="20" x2="426" y2="492" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#52698A" stop-opacity=".72"/><stop offset=".46" stop-color="#405575" stop-opacity=".35"/><stop offset="1" stop-color="#1B2B47" stop-opacity=".48"/>
+    </linearGradient>
+    <linearGradient id="rear-side" x2=".8" y2="1">
+      <stop stop-color="#3C58B4"/><stop offset=".7" stop-color="#293A92"/><stop offset="1" stop-color="#232F76"/>
+    </linearGradient>
+    <linearGradient id="rear-face" x2=".8" y2="1">
+      <stop stop-color="#80A7F6"/><stop offset=".47" stop-color="#3F59B8"/><stop offset="1" stop-color="#26377B"/>
+    </linearGradient>
+    <linearGradient id="rear-rim" x2="1" y2="1">
+      <stop stop-color="#98BCF5"/><stop offset=".45" stop-color="#6789E7" stop-opacity=".48"/><stop offset="1" stop-color="#8999FF" stop-opacity=".62"/>
+    </linearGradient>
+    <linearGradient id="front-side" x2="1" y2=".8">
+      <stop stop-color="#52B8CB"/><stop offset=".46" stop-color="#2769AE"/><stop offset="1" stop-color="#2463B5"/>
+    </linearGradient>
+    <linearGradient id="front-face" x2=".83" y2="1">
+      <stop stop-color="#A1F6FA"/><stop offset=".27" stop-color="#76D7F1"/><stop offset=".62" stop-color="#4DA9E9"/><stop offset="1" stop-color="#2964CA"/>
+    </linearGradient>
+    <linearGradient id="front-rim" x2="1" y2="1">
+      <stop stop-color="#CEFCFF"/><stop offset=".49" stop-color="#9EEBFF" stop-opacity=".8"/><stop offset="1" stop-color="#72B5FF" stop-opacity=".37"/>
+    </linearGradient>
+    <linearGradient id="catchlight" x2=".62" y2="1">
+      <stop stop-color="#E2F9FF" stop-opacity=".34"/><stop offset=".45" stop-color="#A4D7FF" stop-opacity=".07"/><stop offset="1" stop-color="#A4D7FF" stop-opacity=".34"/>
+    </linearGradient>
+    <linearGradient id="camera" x2=".76" y2="1">
+      <stop stop-color="#183C78"/><stop offset=".48" stop-color="#225695"/><stop offset="1" stop-color="#2B79BB"/>
+    </linearGradient>
+    <linearGradient id="camera-rim" x2=".55" y2="1">
+      <stop stop-color="#244B90"/><stop offset=".5" stop-color="#72B3DE"/><stop offset="1" stop-color="#AEF3FF"/>
+    </linearGradient>
+    <radialGradient id="lens" cx=".38" cy=".32" r=".65">
+      <stop stop-color="#E7FFFF"/><stop offset=".38" stop-color="#85D9FF"/><stop offset="1" stop-color="#2B77B8"/>
+    </radialGradient>
+    <filter id="shadow" x="-18%" y="-18%" width="146%" height="151%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="5" dy="11" stdDeviation="9" flood-color="#020713" flood-opacity=".58"/>
+    </filter>
+  </defs>
+  <path d="${TILE}" fill="url(#tile)" stroke="url(#tile-rim)" stroke-width="1.5"/>
+  <g filter="url(#shadow)">
+    ${vectorPrism(REAR, 'rear')}
+    ${vectorPrism(
+      FRONT,
+      'front',
+      `<g transform="translate(0 -4)">
+        <path d="${CAMERA_PATH}" fill="url(#camera)" stroke="url(#camera-rim)" stroke-width="2.6"/>
+        <circle cx="-22" cy="0" r="12.5" fill="#2B619C"/>
+        <circle cx="-22" cy="0" r="8" fill="url(#lens)"/>
+      </g>`,
+    )}
+  </g>
+</svg>
+`;
+}
+
+function localPoint(x, y, pane) {
+  const dx = x - pane.x;
+  const dy = y - pane.y;
+  const z = -(dx * N[0] + dy * N[1]) / N[2];
+  return [dx * U[0] + dy * U[1] + z * U[2], dx * V[0] + dy * V[1] + z * V[2]];
+}
+
+function outline(u, v, { halfWidth, halfHeight, corner }) {
+  const x = Math.abs(u) - halfWidth + corner;
+  const y = Math.abs(v) - halfHeight + corner;
+  const a = Math.max(0, x);
+  const b = Math.max(0, y);
+  return Math.sqrt(a * a + b * b) + Math.min(0, Math.max(x, y)) - corner;
+}
+
+// Intersect the viewing ray with a filleted extrusion of the rounded rectangle.
+// The normal comes from the circular bevel profile and the silhouette gradient.
+function glassHit(u, v, prism) {
+  const face = outline(u, v, prism);
+  if (face < -BEVEL) return { u, v, depth: 0, nx: N[0], ny: N[1], nz: N[2], inset: -face };
+  if (face > RAY_TRAVEL) return null;
+
+  let depth = 0;
+  for (let step = 0; step < 34; step += 1) {
+    const a = u - depth * RAY_U;
+    const b = v - depth * RAY_V;
+    const wall = outline(a, b, prism) + BEVEL;
+    const cap = Math.abs(depth - DEPTH / 2) - (DEPTH / 2 - BEVEL);
+    const w = Math.max(wall, 0);
+    const c = Math.max(cap, 0);
+    const length = Math.sqrt(w * w + c * c);
+    const distance = length - BEVEL;
+    if (distance < 0.007) {
+      const px = Math.abs(a) - prism.halfWidth + prism.corner;
+      const py = Math.abs(b) - prism.halfHeight + prism.corner;
+      const ox = Math.max(0, px);
+      const oy = Math.max(0, py);
+      const cornerLength = Math.sqrt(ox * ox + oy * oy);
+      const gx = cornerLength ? (Math.sign(a) * ox) / cornerLength : px > py ? Math.sign(a) : 0;
+      const gy = cornerLength ? (Math.sign(b) * oy) / cornerLength : py >= px ? Math.sign(b) : 0;
+      const side = w / length;
+      const top = (depth < DEPTH / 2 ? c : -c) / length;
+      return {
+        u: a,
+        v: b,
+        depth,
+        nx: gx * side * U[0] + gy * side * V[0] + top * N[0],
+        ny: gx * side * U[1] + gy * side * V[1] + top * N[1],
+        nz: gx * side * U[2] + gy * side * V[2] + top * N[2],
+        inset: BEVEL - wall,
+      };
+    }
+    depth += distance * N[2];
+    if (depth > DEPTH) return null;
+  }
+  return null;
+}
+
+function shadow(u, v, prism, amount) {
+  const penumbra = smooth(-8, 24, outline(u - 8, v - 17, prism));
+  const contact = smooth(-3, 7, outline(u - 3, v - 6, prism));
+  return amount * (0.7 * (1 - penumbra) + 0.3 * (1 - contact));
+}
+
+function glassColor(hit, prism, transmitted, front) {
+  const { u, v, nx, ny, nz, inset, depth } = hit;
+  const gradient = clamp(0.46 + u * 0.0036 + v * 0.005);
+  const frost = mix(prism.ice, prism.tint, gradient);
+  const body = mix(frost, transmitted, front ? 0.19 : 0.09);
+  const thickness = smooth(1, 18, depth);
+  let color = mix(body, prism.edge, thickness * 0.9);
+
+  // A wide softbox and a narrow strip are reflected off the fillets. The
+  // broader wash on the flat face follows the panes' tilted surface.
+  const rx = 2 * nz * nx;
+  const ry = 2 * nz * ny;
+  const key = bell(rx + 0.4, 0.28) * bell(ry + 0.86, 0.15);
+  const strip = bell(rx + 0.93, 0.09) * bell(ry + 0.07, 0.31);
+  const bounce = bell(rx - 0.72, 0.38) * bell(ry - 0.47, 0.29);
+  const wash = bell(v + prism.halfHeight * 0.83 + u * 0.16, 17) * (1 - thickness);
+  color = add(color, [171, 219, 252], 0.54 * key + 0.27 * strip + 0.25 * wash);
+  color = add(color, prism.light, 0.28 * bounce + 0.18 * (1 - clamp(nz)) ** 3);
+
+  const innerEdge = bell(inset - 8.1, 0.95) * (1 - thickness);
+  const edgeLight = 0.045 + 0.095 * smooth(-25, 72, v - u * 0.12);
+  return add(color, prism.light, innerEdge * edgeLight);
+}
+
+function backdrop(x, y, edge, fullBleed) {
+  const falloff = clamp((y + x * 0.32) / 620);
+  const studio = bell(x - 237, 156) * bell(y - 211, 159);
+  let color = add(mix([16, 24, 43], [9, 14, 26], falloff), [8, 13, 24], studio * 0.64);
+  color = add(color, [2, 7, 18], bell(x - 331, 96) * bell(y - 341, 73) * 0.32);
+  if (!fullBleed && edge < 5) {
+    const facing = clamp(0.45 + (256 - x) / 600 + (256 - y) / 420);
+    const rim = bell(edge - 0.95, 0.65) * (0.1 + 0.46 * facing);
+    color = add(color, [72, 94, 124], rim);
+  }
+  return color;
+}
+
+function cameraDistance(u, v) {
+  const body = outline(u + 20, v, CAMERA_BODY);
+  const { nearX, farX, nearY, farY, radius } = CAMERA_FLARE;
+  const x = u - nearX;
+  const y = Math.abs(v);
+  const dx = farX - nearX;
+  const dy = farY - nearY;
+  const t = clamp((x * dx + (y - nearY) * dy) / (dx * dx + dy * dy));
+  const slanted = (x - dx * t) ** 2 + (y - nearY - dy * t) ** 2;
+  const near = x * x + Math.max(0, y - nearY) ** 2;
+  const far = (x - dx) ** 2 + Math.max(0, y - farY) ** 2;
+  const inside = x >= 0 && x <= dx && (y - nearY) * dx <= x * dy;
+  const flare = Math.sqrt(Math.min(slanted, near, far)) * (inside ? -1 : 1) - radius;
+  const blend = Math.max(0, 6 - Math.abs(body - flare));
+  return Math.min(body, flare) - (blend * blend) / 24;
+}
+
+function cameraColor(color, u, v) {
+  // A video camera is etched into the glass. Its concave edge catches the
+  // studio light on the lower lip while a lens glints from inside the recess.
+  const distance = cameraDistance(u, v);
+  if (distance > 4) return color;
+
+  const coverage = 1 - smooth(-2.8, 2.6, distance);
+  const glass = mix([22, 53, 112], [36, 115, 179], clamp((v + u * 0.2 + 32) / 65));
+  let surface = mix(color, glass, coverage * 0.95);
+  if (distance > -4) {
+    const normal = cameraDistance(u, v + 0.4) - cameraDistance(u, v - 0.4);
+    const lip = bell(distance - 0.35, 1.2) * clamp(0.07 + 0.5 * normal);
+    surface = add(surface, [142, 209, 251], lip);
+  }
+
+  const lens = Math.hypot(u + 22, v);
+  if (lens > 26 || distance >= -4) return surface;
+  surface = add(surface, [85, 209, 249], bell(lens, 13) * 0.13);
+  const lensRim = bell(lens - 11.5, 0.8) * clamp(0.19 + v * 0.012);
+  surface = add(surface, [111, 202, 255], lensRim);
+  const core = 1 - smooth(5.8, 8.2, lens);
+  const catchlight = bell(Math.hypot(u + 24.8, v + 2.4), 3.3);
+  return mix(surface, add([71, 155, 218], [157, 112, 83], catchlight), core);
 }
 
 function sample(x, y, fullBleed) {
-  const tile = roundField(x, y, 256, 256, 236, 236, 112);
-  if (!fullBleed && tile.sd > 0) return [0, 0, 0, 0];
-  const inset = Math.max(0, -tile.sd);
-  let color = tileColor(x, y);
-  if (!fullBleed || inset > 0) {
-    // Circular outer bevel rolls into a shallow, recessed satin dish.
-    const t = clamp(inset / 15);
-    const bevelSlope =
-      inset < 15 ? (0.88 * (1 - t)) / Math.sqrt(Math.max(0.025, 1 - (1 - t) ** 2)) : 0;
-    const dishSlope =
-      inset > 15 && inset < 36 ? -0.22 * Math.sin(((inset - 15) / 21) * Math.PI) : 0;
-    const slope = bevelSlope + dishSlope;
-    color = illuminate(color, tile.nx * slope, tile.ny * slope, 1, {
-      ambient: 0.64,
-      diffuse: 0.43,
-      specular: inset < 16 ? 0.34 : 0.025,
-      gloss: inset < 16 ? 30 : 12,
-    });
-    const keyFacing = clamp(-tile.nx * 0.65 - tile.ny * 0.76);
-    color = add(color, [139, 184, 209], gaussian(inset - 2.3, 0.85) * keyFacing * 0.55);
-    color = scale(color, 1 - gaussian(inset - 18, 3.8) * 0.32);
-    color = scale(color, 1 - gaussian(inset - 7, 5) * clamp(tile.nx * 0.5 + tile.ny * 0.8) * 0.6);
-  }
-  color = add(color, [12, 79, 109], gaussian(Math.hypot(x - 182, y - 190), 138) * 0.13);
-  color = add(color, [55, 42, 135], gaussian(Math.hypot(x - 353, y - 275), 100) * 0.13);
+  const dx = Math.abs(x - 256);
+  const dy = Math.abs(y - 256);
+  const edge = TILE_RADIUS - Math.sqrt(Math.sqrt(dx ** 4 + dy ** 4));
+  if (edge < 0 && !fullBleed) return [0, 0, 0, 0];
 
-  const frame = frameField(x, y);
-  if (x > 82 && x < 428 && y > 88 && y < 397) {
-    const shadow =
-      0.45 * softMask(frameDistance(x - 6, y - 12), 17) +
-      0.25 * softMask(frameDistance(x - 1, y - 4), 4);
-    color = scale(color, 1 - Math.min(shadow, 0.78));
-    const halo = gaussian(Math.max(0, frame.sd), 10) * 0.17;
-    color = add(color, signalColor(x, y), halo);
-  }
-  const side = frameDistance(x - 1.5, y - 5);
-  if (side <= 0) color = scale(signalColor(x, y), 0.27 + 0.08 * clamp((344 - y) / 212));
-  if (frame.sd <= 0) {
-    // h = sqrt(r² - d²): the signed-distance gradient gives exact cylindrical
-    // normals, including the circular corners and hemispherical terminal caps.
-    const radial = clamp((frame.sd + 18) / 18);
-    const nz = Math.sqrt(Math.max(0, 1 - radial * radial));
-    color = illuminate(signalColor(x, y), frame.nx * radial, frame.ny * radial, nz, {
-      ambient: 0.3,
-      diffuse: 0.69,
-      specular: 0.66,
-      gloss: 42,
-    });
-    const fresnel = (1 - nz) ** 3;
-    color = add(color, [80, 136, 216], fresnel * 0.12);
-  }
-  // The mesh terminals sit on the tubing as tiny luminous glass pearls.
-  for (const [cx, cy] of [
-    [362, 220],
-    [224, 326],
-  ]) {
-    const dx = x - cx;
-    const dy = y - cy;
-    const d = Math.hypot(dx, dy);
-    if (d < 18) color = add(color, [80, 181, 255], gaussian(d, 7) * 0.22);
-    if (d <= 8.5) {
-      const nz = Math.sqrt(Math.max(0, 1 - (d / 8.5) ** 2));
-      color = illuminate([168, 229, 255], dx / 8.5, dy / 8.5, nz, {
-        ambient: 0.42,
-        diffuse: 0.6,
-        specular: 0.8,
-        gloss: 60,
-      });
-      color = add(color, [32, 52, 124], (1 - nz) ** 3 * 0.25);
+  let color = backdrop(x, y, edge, fullBleed);
+  if (x > 77 && x < 454 && y > 88 && y < 439) {
+    const [ru, rv] = localPoint(x, y, REAR);
+    const [fu, fv] = localPoint(x, y, FRONT);
+    color = dim(color, shadow(ru, rv, REAR, 0.44) + shadow(fu, fv, FRONT, 0.39));
+    const front = glassHit(fu, fv, FRONT);
+    const shade = shadow(fu, fv, FRONT, 0.32);
+    const rear = front
+      ? glassHit(ru - 3 - front.nx * 4, rv + 3 - front.ny * 4, REAR)
+      : glassHit(ru, rv, REAR);
+    if (rear) color = glassColor(rear, REAR, color, false);
+    color = dim(color, shade);
+    if (front) {
+      color = glassColor(front, FRONT, color, true);
+      if (front.depth === 0) color = cameraColor(color, front.u, front.v + 4);
     }
   }
-
-  if (x > 205 && x < 420 && y > 193 && y < 443) {
-    // Two penumbras make the pointer visibly float, and are evaluated after
-    // tubing/pearls so its shadow falls across those raised surfaces as well.
-    const near = polygonField(x - 3, y - 7, POINTER).sd;
-    const far = polygonField(x - 10, y - 19, POINTER).sd;
-    color = scale(color, 1 - Math.min(0.83, 0.38 * softMask(near, 5) + 0.43 * softMask(far, 21)));
-    const pointerSide = polygonField(x - 2.5, y - 6.5, POINTER);
-    if (pointerSide.sd <= 0) {
-      color = illuminate([77, 111, 177], pointerSide.nx, pointerSide.ny, 0.3, {
-        ambient: 0.48,
-        diffuse: 0.48,
-        specular: 0.12,
-        gloss: 36,
-      });
-    }
-    const pointer = polygonField(x, y, POINTER);
-    if (pointer.sd <= 0) {
-      const right = insidePolygon(x, y, FACET);
-      const bevel = 1 - smooth(0, 2.2, -pointer.sd);
-      color = illuminate(
-        right ? facetColor(x, y) : pointerColor(x, y),
-        (right ? 0.3 : -0.12) + pointer.nx * bevel * 1.2,
-        (right ? 0.06 : -0.08) + pointer.ny * bevel * 1.2,
-        1,
-        { ambient: 0.6, diffuse: 0.48, specular: 0.09, gloss: 45 },
-      );
-      // Crisp luminous spine between the two machined faces.
-      const spine = Math.min(
-        segmentDistance(x, y, 244, 230, 303, 314),
-        segmentDistance(x, y, 303, 314, 336, 380.4),
-      );
-      if (Math.abs(spine) < 0.85 && right)
-        color = mix(color, [236, 251, 255], 0.45 * (1 - Math.abs(spine) / 0.85));
-    }
-  }
-  return [...color.map((c) => Math.min(255, Math.max(0, c))), 255];
+  return [...color.map((channel) => Math.min(255, Math.max(0, channel))), 255];
 }
 
 const CRC_TABLE = (() => {

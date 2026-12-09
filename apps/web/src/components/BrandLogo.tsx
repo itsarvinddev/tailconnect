@@ -5,9 +5,115 @@ interface TailAssistLogoProps {
   className?: string;
 }
 
-/** Canonical 3D mark; geometry and materials match gen-desktop-icons.mjs. */
+type GradientStop = [offset: number, color: string, opacity?: number];
+
+const GLASS_GRADIENTS: {
+  name: string;
+  x2: number;
+  y2: number;
+  stops: GradientStop[];
+}[] = [
+  {
+    name: 'rear-side',
+    x2: 0.8,
+    y2: 1,
+    stops: [
+      [0, '#3C58B4'],
+      [0.7, '#293A92'],
+      [1, '#232F76'],
+    ],
+  },
+  {
+    name: 'rear-face',
+    x2: 0.8,
+    y2: 1,
+    stops: [
+      [0, '#80A7F6'],
+      [0.47, '#3F59B8'],
+      [1, '#26377B'],
+    ],
+  },
+  {
+    name: 'rear-rim',
+    x2: 1,
+    y2: 1,
+    stops: [
+      [0, '#98BCF5'],
+      [0.45, '#6789E7', 0.48],
+      [1, '#8999FF', 0.62],
+    ],
+  },
+  {
+    name: 'front-side',
+    x2: 1,
+    y2: 0.8,
+    stops: [
+      [0, '#52B8CB'],
+      [0.46, '#2769AE'],
+      [1, '#2463B5'],
+    ],
+  },
+  {
+    name: 'front-face',
+    x2: 0.83,
+    y2: 1,
+    stops: [
+      [0, '#A1F6FA'],
+      [0.27, '#76D7F1'],
+      [0.62, '#4DA9E9'],
+      [1, '#2964CA'],
+    ],
+  },
+  {
+    name: 'front-rim',
+    x2: 1,
+    y2: 1,
+    stops: [
+      [0, '#CEFCFF'],
+      [0.49, '#9EEBFF', 0.8],
+      [1, '#72B5FF', 0.37],
+    ],
+  },
+  {
+    name: 'catchlight',
+    x2: 0.62,
+    y2: 1,
+    stops: [
+      [0, '#E2F9FF', 0.34],
+      [0.45, '#A4D7FF', 0.07],
+      [1, '#A4D7FF', 0.34],
+    ],
+  },
+  {
+    name: 'camera',
+    x2: 0.76,
+    y2: 1,
+    stops: [
+      [0, '#183C78'],
+      [0.48, '#225695'],
+      [1, '#2B79BB'],
+    ],
+  },
+  {
+    name: 'camera-rim',
+    x2: 0.55,
+    y2: 1,
+    stops: [
+      [0, '#244B90'],
+      [0.5, '#72B3DE'],
+      [1, '#AEF3FF'],
+    ],
+  },
+];
+
+const TILE_PATH =
+  'M256 20C344 20 417 20 454.5 57.5C492 95 492 168 492 256C492 344 492 417 454.5 454.5C417 492 344 492 256 492C168 492 95 492 57.5 454.5C20 417 20 344 20 256C20 168 20 95 57.5 57.5C95 20 168 20 256 20Z';
+const PROJECTION = '0.883 -0.204 0.046 0.934';
+
+/** Vector counterpart of the glass display mark in gen-desktop-icons.mjs. */
 export function TailAssistLogo({ size = 32, className }: TailAssistLogoProps) {
   const id = useId();
+  const paint = (name: string) => `url(#${id}-${name})`;
 
   return (
     <svg
@@ -23,379 +129,113 @@ export function TailAssistLogo({ size = 32, className }: TailAssistLogoProps) {
     >
       <title id={`${id}-title`}>TailAssist</title>
       <defs>
-        <linearGradient
-          id={`${id}-chassis`}
-          x1="68"
-          y1="24"
-          x2="424"
-          y2="496"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop stopColor="#273E5C" />
-          <stop offset=".18" stopColor="#13223C" />
-          <stop offset=".62" stopColor="#0B1529" />
-          <stop offset="1" stopColor="#030711" />
-        </linearGradient>
-        <linearGradient
-          id={`${id}-rim`}
-          x1="80"
-          y1="20"
-          x2="390"
-          y2="492"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop stopColor="#D0EAF5" stopOpacity=".7" />
-          <stop offset=".32" stopColor="#7B9FBF" stopOpacity=".22" />
-          <stop offset=".68" stopColor="#12233C" stopOpacity="0" />
-          <stop offset="1" stopColor="#6383B0" stopOpacity=".14" />
-        </linearGradient>
-        <radialGradient id={`${id}-dish`} cx="188" cy="130" r="384" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#213855" />
-          <stop offset=".55" stopColor="#101C32" />
-          <stop offset="1" stopColor="#080F20" />
-        </radialGradient>
-        <radialGradient
-          id={`${id}-bounce`}
-          cx="182"
-          cy="190"
-          r="212"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop stopColor="#0EA5E9" stopOpacity=".15" />
-          <stop offset="1" stopColor="#0EA5E9" stopOpacity="0" />
-        </radialGradient>
-        <radialGradient
-          id={`${id}-indigo-bounce`}
-          cx="353"
-          cy="275"
-          r="159"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop stopColor="#6366F1" stopOpacity=".14" />
-          <stop offset="1" stopColor="#6366F1" stopOpacity="0" />
+        <radialGradient id={`${id}-tile`} cx={210} cy={155} r={372} gradientUnits="userSpaceOnUse">
+          <stop stopColor="#17243E" />
+          <stop offset={0.56} stopColor="#131C30" />
+          <stop offset={1} stopColor="#090E1A" />
         </radialGradient>
         <linearGradient
-          id={`${id}-signal`}
-          x1="132"
-          y1="132"
-          x2="370"
-          y2="222"
+          id={`${id}-tile-rim`}
+          x1={98}
+          y1={20}
+          x2={426}
+          y2={492}
           gradientUnits="userSpaceOnUse"
         >
-          <stop stopColor="#38BDF8" />
-          <stop offset=".5" stopColor="#0EA5E9" />
-          <stop offset="1" stopColor="#6366F1" />
+          <stop stopColor="#52698A" stopOpacity={0.72} />
+          <stop offset={0.46} stopColor="#405575" stopOpacity={0.35} />
+          <stop offset={1} stopColor="#1B2B47" stopOpacity={0.48} />
         </linearGradient>
-        <linearGradient
-          id={`${id}-tube-side`}
-          x1="145"
-          y1="132"
-          x2="357"
-          y2="340"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop stopColor="#075574" />
-          <stop offset=".5" stopColor="#063D89" />
-          <stop offset="1" stopColor="#27226F" />
-        </linearGradient>
-        <radialGradient
-          id={`${id}-pearl`}
-          cx=".3"
-          cy=".24"
-          r=".82"
-          gradientUnits="objectBoundingBox"
-        >
-          <stop stopColor="#FFFFFF" />
-          <stop offset=".48" stopColor="#EDFDFF" />
-          <stop offset=".66" stopColor="#A6EDFF" />
-          <stop offset=".83" stopColor="#59B5EF" />
-          <stop offset="1" stopColor="#4556B5" />
+        {GLASS_GRADIENTS.map(({ name, x2, y2, stops }) => (
+          <linearGradient key={name} id={`${id}-${name}`} x2={x2} y2={y2}>
+            {stops.map(([offset, color, opacity]) => (
+              <stop key={offset} offset={offset} stopColor={color} stopOpacity={opacity} />
+            ))}
+          </linearGradient>
+        ))}
+        <radialGradient id={`${id}-lens`} cx={0.38} cy={0.32} r={0.65}>
+          <stop stopColor="#E7FFFF" />
+          <stop offset={0.38} stopColor="#85D9FF" />
+          <stop offset={1} stopColor="#2B77B8" />
         </radialGradient>
-        <linearGradient
-          id={`${id}-pointer-side`}
-          x1="251"
-          y1="252"
-          x2="353"
-          y2="395"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop stopColor="#70B9D9" />
-          <stop offset=".5" stopColor="#35799E" />
-          <stop offset="1" stopColor="#3F438E" />
-        </linearGradient>
-        <linearGradient
-          id={`${id}-pointer`}
-          x1="244"
-          y1="230"
-          x2="325"
-          y2="394"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop stopColor="#F0FDFF" />
-          <stop offset=".42" stopColor="#D2F4FF" />
-          <stop offset="1" stopColor="#98C7EF" />
-        </linearGradient>
-        <linearGradient
-          id={`${id}-facet`}
-          x1="262"
-          y1="244"
-          x2="354"
-          y2="377"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop stopColor="#B9EFFF" />
-          <stop offset=".5" stopColor="#83C9F7" />
-          <stop offset="1" stopColor="#7E8FE0" />
-        </linearGradient>
-        <linearGradient
-          id={`${id}-pointer-edge`}
-          x1="244"
-          y1="230"
-          x2="351"
-          y2="387"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop stopColor="#FFFFFF" stopOpacity=".95" />
-          <stop offset=".48" stopColor="#E3FAFF" stopOpacity=".7" />
-          <stop offset="1" stopColor="#BFCFFF" stopOpacity=".16" />
-        </linearGradient>
-        <clipPath id={`${id}-tile-clip`}>
-          <rect x="20" y="20" width="472" height="472" rx="112" />
-        </clipPath>
-        <clipPath id={`${id}-pointer-clip`}>
-          <path d="M244 230L370 306L320 320L350 372L320 390L288 336L260 368Z" />
-        </clipPath>
         <filter
-          id={`${id}-tube-shadow`}
-          x="-30%"
-          y="-30%"
-          width="170%"
-          height="180%"
+          id={`${id}-shadow`}
+          x="-18%"
+          y="-18%"
+          width="146%"
+          height="151%"
           colorInterpolationFilters="sRGB"
         >
-          <feDropShadow dx="6" dy="12" stdDeviation="9" floodColor="#010410" floodOpacity=".72" />
-          <feDropShadow dx="1" dy="4" stdDeviation="2" floodColor="#010511" floodOpacity=".55" />
-        </filter>
-        <filter
-          id={`${id}-tube-glow`}
-          x="-30%"
-          y="-35%"
-          width="160%"
-          height="180%"
-          colorInterpolationFilters="sRGB"
-        >
-          <feGaussianBlur stdDeviation="9" />
-        </filter>
-        <filter
-          id={`${id}-chassis-surface`}
-          x="-10%"
-          y="-10%"
-          width="120%"
-          height="120%"
-          colorInterpolationFilters="sRGB"
-        >
-          <feGaussianBlur in="SourceAlpha" stdDeviation="6" result="height" />
-          <feDiffuseLighting
-            in="height"
-            surfaceScale="12"
-            diffuseConstant=".65"
-            lightingColor="#FFFFFF"
-            result="diffuse"
-          >
-            <feDistantLight azimuth="232" elevation="48" />
-          </feDiffuseLighting>
-          <feComposite
-            in="diffuse"
-            in2="SourceGraphic"
-            operator="arithmetic"
-            k1=".8"
-            k2="0"
-            k3=".6"
-            k4="0"
-            result="lit"
-          />
-          <feSpecularLighting
-            in="height"
-            surfaceScale="12"
-            specularConstant=".3"
-            specularExponent="30"
-            lightingColor="#B8DDF3"
-            result="specular"
-          >
-            <feDistantLight azimuth="232" elevation="48" />
-          </feSpecularLighting>
-          <feComposite in="specular" in2="SourceAlpha" operator="in" result="reflection" />
-          <feBlend in="lit" in2="reflection" mode="screen" result="surface" />
-          <feComposite in="surface" in2="SourceAlpha" operator="in" />
-        </filter>
-        <filter
-          id={`${id}-tube-surface`}
-          x="-15%"
-          y="-15%"
-          width="130%"
-          height="130%"
-          colorInterpolationFilters="sRGB"
-        >
-          <feGaussianBlur in="SourceAlpha" stdDeviation="6" result="height" />
-          <feDiffuseLighting
-            in="height"
-            surfaceScale="24"
-            diffuseConstant=".8"
-            lightingColor="#FFFFFF"
-            result="diffuse"
-          >
-            <feDistantLight azimuth="232" elevation="48" />
-          </feDiffuseLighting>
-          <feComposite
-            in="diffuse"
-            in2="SourceGraphic"
-            operator="arithmetic"
-            k1=".8"
-            k2="0"
-            k3=".3"
-            k4="0"
-            result="lit"
-          />
-          <feSpecularLighting
-            in="height"
-            surfaceScale="24"
-            specularConstant=".75"
-            specularExponent="36"
-            lightingColor="#DDF7FF"
-            result="specular"
-          >
-            <feDistantLight azimuth="232" elevation="48" />
-          </feSpecularLighting>
-          <feComposite in="specular" in2="SourceAlpha" operator="in" result="reflection" />
-          <feBlend in="lit" in2="reflection" mode="screen" result="surface" />
-          <feComposite in="surface" in2="SourceAlpha" operator="in" />
-        </filter>
-        <filter id={`${id}-dish-soft`} x="-10%" y="-10%" width="120%" height="120%">
-          <feGaussianBlur stdDeviation="3" />
-        </filter>
-        <filter
-          id={`${id}-pointer-shadow`}
-          x="-65%"
-          y="-45%"
-          width="240%"
-          height="220%"
-          colorInterpolationFilters="sRGB"
-        >
-          <feDropShadow dx="10" dy="19" stdDeviation="11" floodColor="#010413" floodOpacity=".6" />
-          <feDropShadow dx="3" dy="7" stdDeviation="3" floodColor="#020719" floodOpacity=".54" />
-        </filter>
-        <filter
-          id={`${id}-pearl-glow`}
-          x="-125%"
-          y="-125%"
-          width="350%"
-          height="350%"
-          colorInterpolationFilters="sRGB"
-        >
-          <feDropShadow dx="0" dy="1" stdDeviation="4" floodColor="#7DD3FC" floodOpacity=".6" />
+          <feDropShadow dx={5} dy={11} stdDeviation={9} floodColor="#020713" floodOpacity={0.58} />
         </filter>
       </defs>
-      <g clipPath={`url(#${id}-tile-clip)`}>
-        <rect
-          x="20"
-          y="20"
-          width="472"
-          height="472"
-          rx="112"
-          fill={`url(#${id}-chassis)`}
-          filter={`url(#${id}-chassis-surface)`}
-        />
-        <rect
-          x="34"
-          y="33"
-          width="444"
-          height="444"
-          rx="98"
-          fill={`url(#${id}-dish)`}
-          filter={`url(#${id}-dish-soft)`}
-        />
-        <rect
-          x="35"
-          y="34"
-          width="442"
-          height="442"
-          rx="97"
-          stroke="#020815"
-          strokeOpacity=".35"
-          strokeWidth="2"
-          filter={`url(#${id}-dish-soft)`}
-        />
-        <rect
-          x="20.8"
-          y="20.8"
-          width="470.4"
-          height="470.4"
-          rx="111.2"
-          stroke={`url(#${id}-rim)`}
-          strokeWidth="1.6"
-        />
-        <rect x="20" y="20" width="472" height="472" fill={`url(#${id}-bounce)`} />
-        <rect x="20" y="20" width="472" height="472" fill={`url(#${id}-indigo-bounce)`} />
-        <path
-          d="M224 326H176A30 30 0 0 1 146 296V180A30 30 0 0 1 176 150H332A30 30 0 0 1 362 180V220"
-          transform="translate(0 6)"
-          stroke={`url(#${id}-signal)`}
-          strokeWidth="37"
-          strokeLinecap="round"
-          opacity=".33"
-          filter={`url(#${id}-tube-glow)`}
-        />
-        <g filter={`url(#${id}-tube-shadow)`}>
+      <path d={TILE_PATH} fill={paint('tile')} stroke={paint('tile-rim')} strokeWidth={1.5} />
+      <g filter={paint('shadow')}>
+        <g transform={`matrix(${PROJECTION} 208 221)`}>
           <path
-            d="M176 132H332A48 48 0 0 1 380 180V220A18 18 0 0 1 344 220V180A12 12 0 0 0 332 168H176A12 12 0 0 0 164 180V296A12 12 0 0 0 176 308H224A18 18 0 0 1 224 344H176A48 48 0 0 1 128 296V180A48 48 0 0 1 176 132Z"
-            transform="translate(1.5 5)"
-            fill={`url(#${id}-tube-side)`}
+            d="M-93 -53H93L104.651 -43.237V62.763H-81.349L-93 53Z"
+            fill={paint('rear-side')}
+            stroke={paint('rear-side')}
+            strokeWidth={40}
+            strokeLinejoin="round"
           />
-          <path
-            d="M176 132H332A48 48 0 0 1 380 180V220A18 18 0 0 1 344 220V180A12 12 0 0 0 332 168H176A12 12 0 0 0 164 180V296A12 12 0 0 0 176 308H224A18 18 0 0 1 224 344H176A48 48 0 0 1 128 296V180A48 48 0 0 1 176 132Z"
-            fill={`url(#${id}-signal)`}
-            filter={`url(#${id}-tube-surface)`}
+          <rect x={-113} y={-73} width={226} height={146} rx={20} fill={paint('rear-face')} />
+          <rect
+            x={-112}
+            y={-72}
+            width={224}
+            height={144}
+            rx={19}
+            stroke={paint('rear-rim')}
+            strokeWidth={2}
           />
-          <g filter={`url(#${id}-pearl-glow)`}>
-            <circle cx="362" cy="221.5" r="8.5" fill="#172C76" />
-            <circle cx="224" cy="327.5" r="8.5" fill="#075572" />
-            <circle cx="362" cy="220" r="8.5" fill={`url(#${id}-pearl)`} />
-            <circle cx="224" cy="326" r="8.5" fill={`url(#${id}-pearl)`} />
-            <circle cx="359.3" cy="217" r="2.1" fill="#FFFFFF" opacity=".95" />
-            <circle cx="221.3" cy="323" r="2.1" fill="#FFFFFF" opacity=".95" />
-          </g>
+          <rect
+            x={-106}
+            y={-66}
+            width={212}
+            height={132}
+            rx={13}
+            stroke={paint('catchlight')}
+            strokeWidth={1.7}
+          />
         </g>
-        <g filter={`url(#${id}-pointer-shadow)`}>
+        <g transform={`matrix(${PROJECTION} 289 280)`}>
           <path
-            d="M244 230L370 306L320 320L350 372L320 390L288 336L260 368Z"
-            transform="translate(2.5 6.5)"
-            fill={`url(#${id}-pointer-side)`}
-            stroke="#A5B8F2"
-            strokeOpacity=".18"
-            strokeWidth="1"
+            d="M-98 -56H98L109.651 -46.237V65.763H-86.349L-98 56Z"
+            fill={paint('front-side')}
+            stroke={paint('front-side')}
+            strokeWidth={44}
             strokeLinejoin="round"
           />
-          <path
-            d="M244 230L370 306L320 320L350 372L320 390L288 336L260 368Z"
-            fill={`url(#${id}-pointer)`}
+          <rect x={-120} y={-78} width={240} height={156} rx={22} fill={paint('front-face')} />
+          <rect
+            x={-119}
+            y={-77}
+            width={238}
+            height={154}
+            rx={21}
+            stroke={paint('front-rim')}
+            strokeWidth={2}
           />
-          <path
-            d="M244 230L370 306L320 320L350 372L336 380.4L303 314Z"
-            fill={`url(#${id}-facet)`}
+          <rect
+            x={-113}
+            y={-71}
+            width={226}
+            height={142}
+            rx={15}
+            stroke={paint('catchlight')}
+            strokeWidth={1.7}
           />
-          <path
-            d="M244 230L303 314L336 380.4"
-            stroke={`url(#${id}-pointer-edge)`}
-            strokeWidth="1.7"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M244 230L370 306L320 320L350 372L320 390L288 336L260 368Z"
-            stroke={`url(#${id}-pointer-edge)`}
-            strokeWidth="3"
-            strokeLinejoin="round"
-            clipPath={`url(#${id}-pointer-clip)`}
-          />
+          <g transform="translate(0 -4)">
+            <path
+              d="M-48 -31H8Q21 -31 21 -18V-13L58 -26Q66 -29 66 -20V20Q66 29 58 26L21 13V18Q21 31 8 31H-48Q-61 31 -61 18V-18Q-61 -31 -48 -31Z"
+              fill={paint('camera')}
+              stroke={paint('camera-rim')}
+              strokeWidth={2.6}
+            />
+            <circle cx={-22} cy={0} r={12.5} fill="#2B619C" />
+            <circle cx={-22} cy={0} r={8} fill={paint('lens')} />
+          </g>
         </g>
       </g>
     </svg>
