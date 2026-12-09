@@ -33,6 +33,7 @@ import type {
   TailnetStatusResponse,
   TelemetryStatus,
   TransferRecord,
+  UpdateCheckResponse,
   UpdatePermissionRequest,
   UpdateTelemetryRequest,
 } from '@tailassist/protocol';
@@ -199,6 +200,9 @@ export const api = {
 
   getAuditLogs: (limit = 15): Promise<AuditLogsResponse> =>
     requestJSON<AuditLogsResponse>(`/api/audit?limit=${encodeURIComponent(String(limit))}`),
+
+  checkForUpdates: (force = false): Promise<UpdateCheckResponse> =>
+    requestJSON<UpdateCheckResponse>(force ? '/api/system/update?force=1' : '/api/system/update'),
 
   getMeetStatus: (roomId: string, auth?: RoomAuthParams): Promise<MeetStatusResponse> =>
     requestJSON<MeetStatusResponse>(

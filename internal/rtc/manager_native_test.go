@@ -77,3 +77,50 @@ func TestActiveRoomIDsListsOnlyRoomsWithViewers(t *testing.T) {
 		t.Fatalf("ActiveRoomIDs() = %v, want [room-with-viewer]", ids)
 	}
 }
+
+func TestDualCodecH264NegotiationAndMidSessionSwap(t *testing.T) {
+	renegCalled := make(chan string, 4)
+	mgr := NewManager(ManagerConfig{
+		OnRenegotiateOffer: func(_, peerID, offerSDP string) {
+			if sdpSupportsH264(offerSDP) {
+				renegCalled <- peerID
+			}
+		},
+	})
+	defer mgr.Close()
+
+	// Create a client PeerConnection that advertises standard H264+VP8 video.
+	viewer := newTestSession(t, "p_viewer_h264", false)
+	offerSDP, err := viewer.CreateOffer(t.Context())
+	if err != nil {
+		t.Fatalf("CreateOffer: %v", err)
+	}
+
+	// Start in VP8, negotiate initial connection.
+	answerSDP, err := mgr.HandleOffer(t.Context(), "rm_codec", "p_viewer_h264", offerSDP)
+	if err != nil {
+		t.Fatalf("HandleOffer: %v", err)
+	}
+	if err := viewer.SetRemoteAnswer(t.Context(), answerSDP); err != nil {
+		t.Fatalf("SetRemoteAnswer: %v", err)
+	}
+
+	// Switch manager to hardware H.264 mid-session and verify track swaps + renegotiation offer fires.
+	mgr.SetPreferredVideoCodec("h264")
+	if got := mgr.PreferredVideoCodec(); got != "h264" {
+		t.Fatalf("PreferredVideoCodec = %q, want h264", got)
+	}
+	peer := mgr.getPeer("rm_codec", "p_viewer_h264")
+	if peer == nil || peer.VideoCodec() != "h264" {
+		t.Fatalf("expected peer codec to switch to h264, got %v", peer)
+	}
+
+	// Writing a mismatched VP8 frame is safely ignored while H.264 writes succeed.
+	if err := peer.WriteVideoSampleForCodec("vp8", []byte{0x10, 0x00}, 33); err != nil {
+		t.Fatalf("mismatched codec write should no-op cleanly, got %v", err)
+	}
+	annexB := []byte{0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84}
+	if err := peer.WriteVideoSampleForCodec("h264", annexB, 33); err != nil {
+		t.Fatalf("H.264 Annex-B WriteVideoSampleForCodec failed: %v", err)
+	}
+}

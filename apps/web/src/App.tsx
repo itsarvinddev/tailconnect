@@ -6,8 +6,9 @@ import type {
   TailnetPeer,
   TailnetStatusResponse,
 } from '@tailassist/protocol';
-import { Home, Monitor, Settings, Shield } from 'lucide-react';
+import { Home, Monitor, Settings } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { TailAssistLogo } from './components/BrandLogo';
 import { GuestJoinView } from './features/guest/GuestJoinView';
 import { HomeView } from './features/home/HomeView';
 import { SessionWorkspace } from './features/session/SessionWorkspace';
@@ -144,9 +145,7 @@ export function App() {
       <header className="sticky top-0 z-20 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 ring-1 ring-sky-500/40">
-              <Shield className="h-4 w-4 text-sky-400" />
-            </div>
+            <TailAssistLogo size={32} className="shrink-0" />
             <span className="text-sm font-bold tracking-tight text-white">TailAssist</span>
             <span
               className={`hidden items-center gap-1.5 truncate rounded-full border px-2.5 py-0.5 text-xs font-medium sm:inline-flex ${statusTone}`}

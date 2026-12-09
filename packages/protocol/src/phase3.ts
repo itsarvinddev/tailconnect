@@ -86,3 +86,16 @@ export interface MeetStatusResponse {
   peer_ids: string[];
   participants?: MeetParticipant[];
 }
+
+export interface UpdateCheckResponse {
+  current_version: string;
+  latest_version?: string;
+  update_available: boolean;
+  artifact_name?: string;
+  artifact_sha256?: string;
+  download_url?: string;
+  published_at?: string;
+  disabled: boolean;
+  checked_at: string;
+  error?: string;
+}

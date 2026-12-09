@@ -31,6 +31,7 @@ type PionPeerConfig struct {
 	ICE               ICEConfig
 	Router            *DataChannelRouter
 	PublisherOnly     bool
+	VideoCodec        string // "vp8" (default) or "h264"
 	OnICECandidate    func(peerID string, candidateJSON string)
 	OnStateChange     func(peerID string, state webrtc.PeerConnectionState, stats QualityStats)
 	OnDataChannelOpen func(peerID string, label DataChannelLabel)
@@ -42,11 +43,13 @@ type PionPeerConfig struct {
 // labeled SCTP DataChannels, zero-copy RTP screen/audio tracks, buffered
 // trickle ICE, and live candidate-pair quality telemetry.
 type PionPeerSession struct {
-	peerID     string
-	cfg        PionPeerConfig
-	pc         *webrtc.PeerConnection
-	videoTrack *webrtc.TrackLocalStaticRTP
-	audioTrack *webrtc.TrackLocalStaticRTP
+	peerID      string
+	cfg         PionPeerConfig
+	pc          *webrtc.PeerConnection
+	videoCodec  string
+	videoTrack  *webrtc.TrackLocalStaticRTP
+	videoSender *webrtc.RTPSender
+	audioTrack  *webrtc.TrackLocalStaticRTP
 
 	sampleMu        sync.Mutex
 	videoPacketizer rtp.Packetizer
@@ -82,22 +85,20 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 	}
 
 	var (
+		videoCodec      = normalizeVideoCodec(cfg.VideoCodec)
 		videoTrack      *webrtc.TrackLocalStaticRTP
+		videoSender     *webrtc.RTPSender
 		audioTrack      *webrtc.TrackLocalStaticRTP
 		videoPacketizer rtp.Packetizer
 		audioPacketizer rtp.Packetizer
 	)
 	if !cfg.PublisherOnly {
-		videoTrack, err = webrtc.NewTrackLocalStaticRTP(
-			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8},
-			"screen-video",
-			"tailassist-host",
-		)
+		videoTrack, videoPacketizer, err = newScreenVideoTrack(videoCodec)
 		if err != nil {
 			_ = pc.Close()
 			return nil, fmt.Errorf("create screen video track: %w", err)
 		}
-		videoSender, err := pc.AddTrack(videoTrack)
+		videoSender, err = pc.AddTrack(videoTrack)
 		if err != nil {
 			_ = pc.Close()
 			return nil, fmt.Errorf("add screen video track: %w", err)
@@ -107,14 +108,6 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 				cfg.OnKeyframeRequest(cfg.PeerID)
 			}
 		})
-		videoPacketizer = rtp.NewPacketizer(
-			1200,
-			96,
-			0,
-			&codecs.VP8Payloader{EnablePictureID: true},
-			rtp.NewRandomSequencer(),
-			90000,
-		)
 
 		audioTrack, err = webrtc.NewTrackLocalStaticRTP(
 			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
@@ -145,7 +138,9 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 		peerID:          cfg.PeerID,
 		cfg:             cfg,
 		pc:              pc,
+		videoCodec:      videoCodec,
 		videoTrack:      videoTrack,
+		videoSender:     videoSender,
 		audioTrack:      audioTrack,
 		videoPacketizer: videoPacketizer,
 		audioPacketizer: audioPacketizer,
@@ -398,14 +393,64 @@ func (s *PionPeerSession) SendData(_ context.Context, label DataChannelLabel, pa
 	return dc.Send(payload)
 }
 
-// WriteVideoRTP forwards a raw VP8 RTP packet directly to the outbound track
+// VideoCodec returns the active screen video codec ("vp8" or "h264").
+func (s *PionPeerSession) VideoCodec() string {
+	s.sampleMu.Lock()
+	defer s.sampleMu.Unlock()
+	return s.videoCodec
+}
+
+// SetVideoCodec switches the outbound screen track between VP8 and H.264.
+// When changed is true, the caller must trigger a host-initiated SDP
+// renegotiation so the remote peer binds the new RTP sender.
+func (s *PionPeerSession) SetVideoCodec(codec string) (changed bool, err error) {
+	target := normalizeVideoCodec(codec)
+	s.sampleMu.Lock()
+	defer s.sampleMu.Unlock()
+	if s.cfg.PublisherOnly || s.videoCodec == target {
+		return false, nil
+	}
+	s.mu.RLock()
+	closed := s.closed
+	s.mu.RUnlock()
+	if closed {
+		return false, nil
+	}
+
+	newTrack, newPacketizer, err := newScreenVideoTrack(target)
+	if err != nil {
+		return false, err
+	}
+	if s.videoSender != nil {
+		_ = s.pc.RemoveTrack(s.videoSender)
+	}
+	sender, err := s.pc.AddTrack(newTrack)
+	if err != nil {
+		return false, err
+	}
+	go drainRTCPWithPLI(sender, func() {
+		if s.cfg.OnKeyframeRequest != nil {
+			s.cfg.OnKeyframeRequest(s.cfg.PeerID)
+		}
+	})
+	s.videoCodec = target
+	s.videoTrack = newTrack
+	s.videoSender = sender
+	s.videoPacketizer = newPacketizer
+	return true, nil
+}
+
+// WriteVideoRTP forwards a raw video RTP packet directly to the outbound track
 // with zero buffering and zero depacketization overhead (safe for 4K keyframes).
 func (s *PionPeerSession) WriteVideoRTP(pkt *rtp.Packet) error {
-	if s.videoTrack == nil || pkt == nil {
+	s.sampleMu.Lock()
+	track := s.videoTrack
+	s.sampleMu.Unlock()
+	if track == nil || pkt == nil {
 		return errors.New("video track not initialized")
 	}
 	pktCopy := *pkt
-	return s.videoTrack.WriteRTP(&pktCopy)
+	return track.WriteRTP(&pktCopy)
 }
 
 // WriteAudioRTP forwards a raw Opus RTP packet directly to the outbound track.
@@ -420,22 +465,93 @@ func (s *PionPeerSession) WriteAudioRTP(pkt *rtp.Packet) error {
 // WriteVideoSample packetizes an encoded VP8 frame (e.g. from ffmpeg IVF capture)
 // and writes its RTP packets to the outbound screen track.
 func (s *PionPeerSession) WriteVideoSample(data []byte, duration time.Duration) error {
-	if s.videoTrack == nil || s.videoPacketizer == nil {
-		return errors.New("video track not initialized")
-	}
+	return s.WriteVideoSampleForCodec("vp8", data, duration)
+}
+
+// WriteVideoSampleForCodec packetizes an encoded VP8 or H.264 Annex-B frame and
+// writes its RTP packets to the outbound screen track when codecs match.
+func (s *PionPeerSession) WriteVideoSampleForCodec(codec string, data []byte, duration time.Duration) error {
+	reqCodec := normalizeVideoCodec(codec)
 	samples := uint32(duration.Seconds() * 90000)
 	if samples == 0 {
 		samples = 3000 // ~33ms at 90kHz
 	}
 	s.sampleMu.Lock()
+	if s.videoTrack == nil || s.videoPacketizer == nil {
+		s.sampleMu.Unlock()
+		return errors.New("video track not initialized")
+	}
+	if s.videoCodec != reqCodec {
+		// Drop mismatched frames cleanly while renegotiation swaps tracks.
+		s.sampleMu.Unlock()
+		return nil
+	}
 	packets := s.videoPacketizer.Packetize(data, samples)
+	track := s.videoTrack
 	s.sampleMu.Unlock()
 	for _, pkt := range packets {
-		if err := s.videoTrack.WriteRTP(pkt); err != nil {
+		if err := track.WriteRTP(pkt); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func normalizeVideoCodec(codec string) string {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "h264", "avc", "video/h264":
+		return "h264"
+	default:
+		return "vp8"
+	}
+}
+
+func sdpSupportsH264(offerSDP string) bool {
+	return strings.Contains(strings.ToUpper(offerSDP), "H264/90000")
+}
+
+func newScreenVideoTrack(codec string) (*webrtc.TrackLocalStaticRTP, rtp.Packetizer, error) {
+	if normalizeVideoCodec(codec) == "h264" {
+		track, err := webrtc.NewTrackLocalStaticRTP(
+			webrtc.RTPCodecCapability{
+				MimeType:    webrtc.MimeTypeH264,
+				ClockRate:   90000,
+				SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+			},
+			"screen-video-h264",
+			"tailassist-host",
+		)
+		if err != nil {
+			return nil, nil, err
+		}
+		packetizer := rtp.NewPacketizer(
+			1200,
+			102,
+			0,
+			&codecs.H264Payloader{},
+			rtp.NewRandomSequencer(),
+			90000,
+		)
+		return track, packetizer, nil
+	}
+
+	track, err := webrtc.NewTrackLocalStaticRTP(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8},
+		"screen-video",
+		"tailassist-host",
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	packetizer := rtp.NewPacketizer(
+		1200,
+		96,
+		0,
+		&codecs.VP8Payloader{EnablePictureID: true},
+		rtp.NewRandomSequencer(),
+		90000,
+	)
+	return track, packetizer, nil
 }
 
 // WriteAudioSample packetizes an encoded Opus frame and writes its RTP packets

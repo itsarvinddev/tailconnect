@@ -15,6 +15,7 @@ import (
 
 	"github.com/itsarvinddev/tailassist/internal/clipboard"
 	"github.com/itsarvinddev/tailassist/internal/files"
+	"github.com/itsarvinddev/tailassist/internal/notify"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 )
@@ -86,6 +87,14 @@ func (s *Server) handleCreateTransfer(w http.ResponseWriter, r *http.Request) {
 		"size_bytes":  tr.SizeBytes,
 	})
 	s.broadcastTransferUpdate(r.Context(), tr)
+	if sender != "p_host" {
+		s.sendHostNotification(notify.Message{
+			Title:   "TailAssist — Incoming File Offer",
+			Body:    fmt.Sprintf("%s wants to send %s (%d bytes).", senderName, tr.SafeFileName, tr.SizeBytes),
+			Urgency: notify.UrgencyNormal,
+			Key:     "file:" + tr.ID,
+		})
+	}
 	writeJSON(w, http.StatusCreated, toProtocolTransfer(tr))
 }
 
@@ -967,6 +976,14 @@ func (s *Server) handleRoomCreateTransfer(w http.ResponseWriter, r *http.Request
 		"size_bytes":  tr.SizeBytes,
 	})
 	s.broadcastTransferUpdate(r.Context(), tr)
+	if participant.ID != "p_host" {
+		s.sendHostNotification(notify.Message{
+			Title:   "TailAssist — Incoming File Offer",
+			Body:    fmt.Sprintf("%s wants to send %s (%d bytes).", participant.DisplayName, tr.SafeFileName, tr.SizeBytes),
+			Urgency: notify.UrgencyNormal,
+			Key:     "file:" + tr.ID,
+		})
+	}
 	writeJSON(w, http.StatusCreated, toProtocolTransfer(tr))
 }
 

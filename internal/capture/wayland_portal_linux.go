@@ -367,6 +367,106 @@ func buildWaylandGstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int) []
 	}
 }
 
+var (
+	waylandH264Once sync.Once
+	waylandH264Enc  string
+	waylandH264HW   bool
+)
+
+// waylandH264GstEncoder returns the best available GStreamer H.264 encoder
+// plugin (preferring hardware VAAPI/NVENC, falling back to x264enc) along with
+// whether it is GPU hardware-accelerated.
+func waylandH264GstEncoder() (encoder string, hardware bool) {
+	waylandH264Once.Do(func() {
+		gstInspect, err := exec.LookPath("gst-inspect-1.0")
+		if err != nil {
+			return
+		}
+		candidates := []struct {
+			name string
+			hw   bool
+		}{
+			{"vah264enc", true},
+			{"vaapih264enc", true},
+			{"nvh264enc", true},
+			{"x264enc", false},
+		}
+		for _, c := range candidates {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			ok := exec.CommandContext(ctx, gstInspect, c.name).Run() == nil
+			cancel()
+			if ok {
+				waylandH264Enc = c.name
+				waylandH264HW = c.hw
+				return
+			}
+		}
+	})
+	return waylandH264Enc, waylandH264HW
+}
+
+// buildWaylandH264GstArgs constructs a low-latency Annex-B H.264 GStreamer
+// pipeline from a PipeWire screencast node into stdout (fd=1).
+func buildWaylandH264GstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int, encName string) []string {
+	if fps <= 0 {
+		fps = 30
+	}
+	if fps > 60 {
+		fps = 60
+	}
+	if bitrateKbps <= 0 {
+		bitrateKbps = 2500
+	}
+	keyInt := fps * 2
+
+	args := []string{
+		"-q",
+		"pipewiresrc",
+		fmt.Sprintf("fd=%d", pipewireFD),
+		fmt.Sprintf("path=%d", nodeID),
+		"do-timestamp=true",
+		"keepalive-time=1000",
+		"!",
+		"videoconvert",
+		"!",
+		"videoscale",
+		"!",
+		fmt.Sprintf("video/x-raw,max-framerate=%d/1", fps),
+		"!",
+	}
+	switch encName {
+	case "vah264enc", "vaapih264enc":
+		args = append(args,
+			encName,
+			fmt.Sprintf("bitrate=%d", bitrateKbps),
+			fmt.Sprintf("key-int-max=%d", keyInt),
+		)
+	case "nvh264enc":
+		args = append(args,
+			"nvh264enc",
+			"preset=low-latency-hp",
+			fmt.Sprintf("bitrate=%d", bitrateKbps),
+			fmt.Sprintf("gop-size=%d", keyInt),
+		)
+	default:
+		args = append(args,
+			"x264enc",
+			"tune=zerolatency",
+			"speed-preset=ultrafast",
+			fmt.Sprintf("bitrate=%d", bitrateKbps),
+			fmt.Sprintf("key-int-max=%d", keyInt),
+		)
+	}
+	args = append(args,
+		"!",
+		"video/x-h264,stream-format=byte-stream,profile=constrained-baseline",
+		"!",
+		"fdsink",
+		"fd=1",
+	)
+	return args
+}
+
 func randomPortalToken(prefix string) string {
 	var b [6]byte
 	_, _ = rand.Read(b[:])

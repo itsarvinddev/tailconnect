@@ -92,6 +92,7 @@ func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusR
 	})
 	s.captureMu.RLock()
 	activeDisp := s.activeDisplay
+	activeCodec := s.activeCodec
 	s.captureMu.RUnlock()
 	if activeDisp == "" && len(protoDisplays) > 0 {
 		activeDisp = protoDisplays[0].ID
@@ -108,6 +109,7 @@ func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusR
 		CaptureReady:       caps.CaptureReady,
 		Streaming:          s.capturer.IsRunning(),
 		ActiveDisplayID:    activeDisp,
+		ActiveCodec:        activeCodec,
 		FramesSent:         s.captureFrames.Load(),
 		PermissionsHint:    caps.PermissionsHint,
 		Displays:           protoDisplays,
@@ -153,6 +155,7 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 	err := s.capturer.Start(context.Background(), capture.CaptureOptions{
 		DisplayID:        displayID,
 		TargetFPS:        fps,
+		Codec:            req.Codec,
 		BitrateKbps:      req.BitrateKbps,
 		AllowTestPattern: allowTest,
 		ResetPortalToken: req.ResetPortalToken,
@@ -162,8 +165,21 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 		},
 		OnVideoFrame: func(frame capture.VideoFrame) {
 			s.captureFrames.Add(1)
+			frameCodec := frame.Codec
+			if frameCodec == "" {
+				frameCodec = "vp8"
+			}
+			s.captureMu.Lock()
+			codecChanged := s.activeCodec != frameCodec
+			if codecChanged {
+				s.activeCodec = frameCodec
+			}
+			s.captureMu.Unlock()
 			if s.rtc != nil {
-				s.rtc.BroadcastVideoSample(frame.Data, frame.Duration)
+				if codecChanged {
+					s.rtc.SetPreferredVideoCodec(frameCodec)
+				}
+				s.rtc.BroadcastVideoFrame(frameCodec, frame.Data, frame.Duration)
 			}
 		},
 		OnAudioFrame: func(frame capture.AudioFrame) {
@@ -182,8 +198,14 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 	savedReq.ResetPortalToken = false
 	s.captureMu.Lock()
 	s.activeDisplay = displayID
+	if req.Codec == "h264" || req.Codec == "vp8" {
+		s.activeCodec = req.Codec
+	}
 	s.captureReq = savedReq
 	s.captureAllowTest = allowTest
 	s.captureMu.Unlock()
+	if s.rtc != nil && (req.Codec == "h264" || req.Codec == "vp8") {
+		s.rtc.SetPreferredVideoCodec(req.Codec)
+	}
 	return nil
 }

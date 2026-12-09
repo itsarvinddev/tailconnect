@@ -110,29 +110,41 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	}
 
 	screenDevice := resolveAVFoundationScreenIndex(ctx, ffmpegPath, displayID)
+	reqCodec := strings.ToLower(strings.TrimSpace(opts.Codec))
+	useH264 := reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && !opts.AllowTestPattern)
+
 	runCtx, cancel := context.WithCancel(context.Background())
-	args := []string{
-		"-hide_banner", "-loglevel", "error",
-		"-f", "avfoundation",
-		"-framerate", strconv.Itoa(fps),
-		"-capture_cursor", "1",
-		"-i", screenDevice + ":none",
-		"-c:v", "libvpx",
-		"-deadline", "realtime",
-		"-cpu-used", "8",
-		"-b:v", fmt.Sprintf("%dk", bitrateKbps),
-		"-f", "ivf",
-		"pipe:1",
-	}
+	args := []string{"-hide_banner", "-loglevel", "error"}
 	if opts.AllowTestPattern {
-		args = []string{
-			"-hide_banner", "-loglevel", "error",
-			"-re", "-f", "lavfi",
-			"-i", fmt.Sprintf("testsrc2=size=1280x720:rate=%d", fps),
-			"-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8",
+		args = append(args, "-re", "-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=1280x720:rate=%d", fps))
+	} else {
+		args = append(args,
+			"-f", "avfoundation",
+			"-framerate", strconv.Itoa(fps),
+			"-capture_cursor", "1",
+			"-i", screenDevice+":none",
+		)
+	}
+	if useH264 {
+		args = append(args,
+			"-c:v", "h264_videotoolbox",
+			"-realtime", "true",
+			"-profile:v", "baseline",
+			"-pix_fmt", "nv12",
 			"-b:v", fmt.Sprintf("%dk", bitrateKbps),
-			"-f", "ivf", "pipe:1",
-		}
+			"-g", strconv.Itoa(fps*2),
+			"-f", "h264",
+			"pipe:1",
+		)
+	} else {
+		args = append(args,
+			"-c:v", "libvpx",
+			"-deadline", "realtime",
+			"-cpu-used", "8",
+			"-b:v", fmt.Sprintf("%dk", bitrateKbps),
+			"-f", "ivf",
+			"pipe:1",
+		)
 	}
 
 	cmd := exec.CommandContext(runCtx, ffmpegPath, args...)
@@ -191,6 +203,26 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 				exclusion.restore(context.Background())
 			}
 		}()
+		if useH264 {
+			reader := NewH264Reader(stdout)
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-ctx.Done():
+					cancel()
+					return
+				default:
+				}
+				frame, fErr := reader.NextFrame(displayID, dur)
+				if fErr != nil {
+					return
+				}
+				if opts.OnVideoFrame != nil {
+					opts.OnVideoFrame(frame)
+				}
+			}
+		}
 		reader, rErr := NewIVFReader(stdout)
 		if rErr != nil {
 			return

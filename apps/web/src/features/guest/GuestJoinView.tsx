@@ -1,6 +1,7 @@
 import type { ApprovalState } from '@tailassist/protocol';
-import { Clock, KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Clock, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { TailAssistLogo } from '../../components/BrandLogo';
 import { api } from '../../lib/api';
 import { SignalingSocket } from '../../lib/ws';
 import { SessionWorkspace } from '../session/SessionWorkspace';
@@ -78,9 +79,7 @@ export function GuestJoinView({ roomId, token, onExitGuestMode }: GuestJoinViewP
   return (
     <div className="mx-auto mt-10 max-w-sm rounded-3xl border border-slate-800 bg-slate-900/80 p-7">
       <div className="flex items-center gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/15 ring-1 ring-sky-500/40">
-          <KeyRound className="h-5 w-5 text-sky-400" />
-        </div>
+        <TailAssistLogo size={40} className="shrink-0" />
         <div>
           <h2 className="text-base font-semibold text-white">Join Session</h2>
           <p className="text-xs text-slate-400">Enter the 6-digit PIN from the host</p>

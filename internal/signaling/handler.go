@@ -17,11 +17,13 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/clipboard"
 	"github.com/itsarvinddev/tailassist/internal/files"
 	"github.com/itsarvinddev/tailassist/internal/input"
+	"github.com/itsarvinddev/tailassist/internal/notify"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 	"github.com/itsarvinddev/tailassist/internal/storage"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
 	"github.com/itsarvinddev/tailassist/internal/telemetry"
+	"github.com/itsarvinddev/tailassist/internal/updater"
 )
 
 // FunnelController manages the lifecycle of the on-demand public ListenFunnel
@@ -57,6 +59,10 @@ type ServerConfig struct {
 	// DeviceInvites mints one-click cross-tailnet share invites (nil when no
 	// Tailscale API key is configured).
 	DeviceInvites tailnet.DeviceInviteClient
+	// Notifier dispatches optional host OS desktop notifications (knocks, file offers, panic cut).
+	Notifier notify.Notifier
+	// Updater checks release update manifests for GET /api/system/update.
+	Updater *updater.Checker
 }
 
 // Server exposes the /api/* HTTP and WebSocket signaling routes.
@@ -76,6 +82,7 @@ type Server struct {
 	capturer      capture.Capturer
 	captureMu     sync.RWMutex
 	activeDisplay string
+	activeCodec   string
 	// Last capture request, replayed when the adaptive ladder reconfigures the encoder.
 	captureReq         protocol.StartCaptureRequest
 	captureAllowTest   bool
@@ -99,6 +106,8 @@ type Server struct {
 	chatByRoom         map[string][]protocol.ChatMessage
 	hostLogins         []string
 	deviceInvites      tailnet.DeviceInviteClient
+	notifier           notify.Notifier
+	updater            *updater.Checker
 	rtc                *rtc.Manager
 	setPeerRoom        func(peerID, roomID string)
 	hub                *Hub
@@ -153,6 +162,8 @@ func NewServer(cfg ServerConfig) *Server {
 		chatByRoom:      make(map[string][]protocol.ChatMessage),
 		hostLogins:      append([]string(nil), cfg.HostLogins...),
 		deviceInvites:   cfg.DeviceInvites,
+		notifier:        cfg.Notifier,
+		updater:         cfg.Updater,
 		hub:             NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
 		embeddedUI:      cfg.EmbeddedUI,
 		startedAt:       cfg.StartedAt,
@@ -210,6 +221,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("POST /api/tailnet/invites", s.handleCreateDeviceInvite)
 	s.mux.HandleFunc("DELETE /api/tailnet/invites/{id}", s.handleDeleteDeviceInvite)
 	s.mux.HandleFunc("GET /api/audit", s.handleAuditLogs)
+	s.mux.HandleFunc("GET /api/system/update", s.handleSystemUpdateCheck)
 	s.mux.HandleFunc("GET /api/settings/telemetry", s.handleGetTelemetrySettings)
 	s.mux.HandleFunc("PATCH /api/settings/telemetry", s.handleUpdateTelemetrySettings)
 	s.mux.HandleFunc("PUT /api/settings/telemetry", s.handleUpdateTelemetrySettings)
@@ -453,6 +465,14 @@ func (s *Server) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.notifyApprovalChange(roomID, participant, "")
+	if participant.ApprovalState == protocol.ApprovalPending {
+		s.sendHostNotification(notify.Message{
+			Title:   "TailAssist — Join Request",
+			Body:    participant.DisplayName + " wants to join your session.",
+			Urgency: notify.UrgencyNormal,
+			Key:     "knock:" + roomID + ":" + participant.ID,
+		})
+	}
 	if s.store != nil {
 		_ = s.store.UpsertPeer(r.Context(), storage.PeerRecord{
 			ID:           participant.ID,
@@ -555,6 +575,30 @@ func (s *Server) handleRevokeParticipant(w http.ResponseWriter, r *http.Request)
 		RoomID:      roomID,
 		Participant: participant,
 	})
+}
+
+func (s *Server) sendHostNotification(msg notify.Message) {
+	if s.notifier == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = s.notifier.Notify(ctx, msg)
+	}()
+}
+
+func (s *Server) handleSystemUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	checker := s.updater
+	if checker == nil {
+		checker = updater.NewChecker(updater.Config{
+			CurrentVersion: s.version,
+			Disabled:       true,
+		})
+	}
+	force := r.URL.Query().Get("force") == "1" || strings.EqualFold(r.URL.Query().Get("force"), "true")
+	res := checker.Check(r.Context(), force)
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {

@@ -27,6 +27,7 @@ export interface CaptureStatusResponse {
   capture_ready: boolean;
   streaming: boolean;
   active_display_id?: string;
+  active_codec?: string;
   frames_sent: number;
   permissions_hint?: string;
   displays: DisplayInfo[];
@@ -36,6 +37,7 @@ export interface CaptureStatusResponse {
 export interface StartCaptureRequest {
   display_id?: string;
   target_fps?: number;
+  codec?: 'auto' | 'h264' | 'vp8';
   bitrate_kbps?: number;
   audio_enabled?: boolean;
   exclude_self_audio?: boolean;

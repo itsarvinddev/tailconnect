@@ -5,6 +5,11 @@ import { api } from '../../lib/api';
 import { computeMonitorLayout, formatDisplaySummary } from '../../lib/displays';
 
 const FPS_OPTIONS = [15, 30, 60];
+const CODEC_OPTIONS: Array<{ value: 'auto' | 'h264' | 'vp8'; label: string }> = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'h264', label: 'H.264 (HW)' },
+  { value: 'vp8', label: 'VP8' },
+];
 
 /**
  * Host-side control for the native capture pipeline (Wayland ScreenCast Portal
@@ -15,6 +20,7 @@ export function NativeCapturePanel() {
   const [status, setStatus] = useState<CaptureStatusResponse | null>(null);
   const [displayId, setDisplayId] = useState('display-0');
   const [fps, setFps] = useState(30);
+  const [codec, setCodec] = useState<'auto' | 'h264' | 'vp8'>('auto');
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [excludeSelfAudio, setExcludeSelfAudio] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -41,15 +47,20 @@ export function NativeCapturePanel() {
   }, [refresh]);
 
   const startWith = useCallback(
-    async (targetDisplayId: string, opts?: { resetPortalToken?: boolean; targetFps?: number }) => {
+    async (
+      targetDisplayId: string,
+      opts?: { resetPortalToken?: boolean; targetFps?: number; codec?: 'auto' | 'h264' | 'vp8' },
+    ) => {
       if (busy) return;
       setBusy(true);
       setNotice(null);
       const nextFps = opts?.targetFps ?? fps;
+      const nextCodec = opts?.codec ?? codec;
       try {
         const next = await api.startCapture({
           display_id: targetDisplayId,
           target_fps: nextFps,
+          codec: nextCodec,
           audio_enabled: audioEnabled,
           exclude_self_audio: excludeSelfAudio,
           allow_test_pattern: status?.display_server === 'headless',
@@ -62,7 +73,7 @@ export function NativeCapturePanel() {
         );
         setNotice(
           next.streaming
-            ? `Streaming ${picked?.name ?? targetDisplayId} at ${nextFps} fps`
+            ? `Streaming ${picked?.name ?? targetDisplayId} at ${nextFps} fps (${(next.active_codec ?? nextCodec).toUpperCase()})`
             : 'Native capture did not start',
         );
       } catch (err) {
@@ -71,7 +82,7 @@ export function NativeCapturePanel() {
         setBusy(false);
       }
     },
-    [audioEnabled, busy, excludeSelfAudio, fps, status?.display_server],
+    [audioEnabled, busy, codec, excludeSelfAudio, fps, status?.display_server],
   );
 
   const stop = useCallback(async () => {
@@ -223,6 +234,40 @@ export function NativeCapturePanel() {
               }`}
             >
               {option} fps
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Video Codec Segmented Selector */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between text-xs">
+          <span className="text-slate-400">Video codec</span>
+          {status?.active_codec && (
+            <span className="font-mono text-[10px] uppercase text-sky-300">
+              active: {status.active_codec}
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-800 bg-slate-950/70 p-1">
+          {CODEC_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setCodec(option.value);
+                if (streaming) {
+                  void startWith(displayId, { codec: option.value });
+                }
+              }}
+              className={`rounded-lg py-1.5 text-xs font-medium transition ${
+                codec === option.value
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              {option.label}
             </button>
           ))}
         </div>

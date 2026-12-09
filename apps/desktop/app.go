@@ -16,12 +16,14 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/config"
 	"github.com/itsarvinddev/tailassist/internal/files"
 	"github.com/itsarvinddev/tailassist/internal/input"
+	"github.com/itsarvinddev/tailassist/internal/notify"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 	"github.com/itsarvinddev/tailassist/internal/signaling"
 	"github.com/itsarvinddev/tailassist/internal/storage"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
 	"github.com/itsarvinddev/tailassist/internal/telemetry"
+	"github.com/itsarvinddev/tailassist/internal/updater"
 	"github.com/itsarvinddev/tailassist/internal/webui"
 )
 
@@ -73,6 +75,8 @@ type DesktopApp struct {
 	Capturer  capture.Capturer
 	Files     *files.Manager
 	Telemetry *telemetry.Client
+	Notifier  notify.Notifier
+	Updater   *updater.Checker
 	API       *signaling.Server
 	RootMux   *http.ServeMux
 	GuestMux  *http.ServeMux
@@ -163,6 +167,9 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		}
 	}
 
+	notifier := notify.NewPlatformNotifier()
+	updateChecker := updater.NewChecker(updater.Config{CurrentVersion: appVersion})
+
 	api := signaling.NewServer(signaling.ServerConfig{
 		Version:              appVersion,
 		Manager:              rooms,
@@ -189,6 +196,8 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		StartedAt:     started,
 		HostLogins:    cfg.HostLogins,
 		DeviceInvites: inviteClient,
+		Notifier:      notifier,
+		Updater:       updateChecker,
 	})
 
 	guestMux.Handle("/api/", api.GuestHandler())
@@ -210,6 +219,8 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		Capturer:  capturer,
 		Files:     fileMgr,
 		Telemetry: telemetryClient,
+		Notifier:  notifier,
+		Updater:   updateChecker,
 		API:       api,
 		RootMux:   mux,
 		GuestMux:  guestMux,
@@ -316,6 +327,15 @@ func (a *DesktopApp) PermissionChecklist() []OSPermissionCheck {
 			},
 		}
 	}
+}
+
+// CheckForUpdates queries the TailAssist release update manifest (honoring cache
+// unless force is true) and returns the verified SHA-256 artifact metadata.
+func (a *DesktopApp) CheckForUpdates(ctx context.Context, force bool) updater.CheckResult {
+	if a.Updater == nil {
+		return updater.CheckResult{CurrentVersion: appVersion, Disabled: true, CheckedAt: time.Now().UTC()}
+	}
+	return a.Updater.Check(ctx, force)
 }
 
 // CreateQuickRoom is a Wails-bindable convenience method for one-click room creation.

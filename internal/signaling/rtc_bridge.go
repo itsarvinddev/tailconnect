@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/input"
+	"github.com/itsarvinddev/tailassist/internal/notify"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 	"github.com/itsarvinddev/tailassist/internal/storage"
@@ -392,6 +393,13 @@ func (s *Server) handlePanicRevoke(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:  time.Now().UTC(),
 		})
 	}
+
+	s.sendHostNotification(notify.Message{
+		Title:   "TailAssist — Panic Cut Activated",
+		Body:    "All remote keyboard and mouse permissions have been immediately revoked.",
+		Urgency: notify.UrgencyCritical,
+		Key:     "panic_cut",
+	})
 
 	writeJSON(w, http.StatusOK, protocol.PanicRevokeResponse{
 		PanicCount:   panicCount,

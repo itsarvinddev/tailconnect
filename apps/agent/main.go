@@ -21,11 +21,13 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/config"
 	"github.com/itsarvinddev/tailassist/internal/files"
 	"github.com/itsarvinddev/tailassist/internal/input"
+	"github.com/itsarvinddev/tailassist/internal/notify"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 	"github.com/itsarvinddev/tailassist/internal/signaling"
 	"github.com/itsarvinddev/tailassist/internal/storage"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
 	"github.com/itsarvinddev/tailassist/internal/telemetry"
+	"github.com/itsarvinddev/tailassist/internal/updater"
 	"github.com/itsarvinddev/tailassist/internal/webui"
 )
 
@@ -247,6 +249,8 @@ func run(args []string) error {
 		StartedAt:     time.Now().UTC(),
 		HostLogins:    cfg.HostLogins,
 		DeviceInvites: inviteClient,
+		Notifier:      notify.NewPlatformNotifier(),
+		Updater:       updater.NewChecker(updater.Config{CurrentVersion: appVersion}),
 	})
 	defer func() { _ = apiSrv.Close() }()
 

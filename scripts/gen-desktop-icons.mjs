@@ -8,30 +8,98 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 
-const OUT_DIR = resolve(process.argv[2] ?? 'apps/desktop/build/icons');
-
-const BG = [11, 18, 32];
-const DISC = [14, 165, 233];
-const ARROW = [255, 255, 255];
-
-const ARROW_PATH = [
-  [4, 2],
-  [4, 19],
-  [8.6, 15.1],
-  [11.6, 22],
-  [14.2, 20.9],
-  [11.2, 14.1],
-  [17, 14],
+// Canonical 512-unit artwork. PWA generation imports this renderer; keep the
+// paths and gradient coordinates in BrandLogo.tsx aligned with this geometry.
+const FRAME_PATH =
+  'M176 132H332A48 48 0 0 1 380 180V220A18 18 0 0 1 344 220V180A12 12 0 0 0 332 168H176A12 12 0 0 0 164 180V296A12 12 0 0 0 176 308H224A18 18 0 0 1 224 344H176A48 48 0 0 1 128 296V180A48 48 0 0 1 176 132Z';
+const POINTER = [
+  [244, 230],
+  [370, 306],
+  [320, 320],
+  [350, 372],
+  [320, 390],
+  [288, 336],
+  [260, 368],
 ];
+const FACET = [
+  [244, 230],
+  [370, 306],
+  [320, 320],
+  [350, 372],
+  [336, 380.4],
+  [303, 314],
+];
+const polygonPath = (points) =>
+  `${points.map(([x, y], i) => `${i ? 'L' : 'M'}${x} ${y}`).join('')}Z`;
 
-const ARROW_BOX = 24;
-const ARROW_SCALE = 0.42 / ARROW_BOX;
-const ARROW_OFFSET = 0.5 - 0.21;
-const ARROW_POLYGON = ARROW_PATH.map(([x, y]) => [
-  ARROW_OFFSET + x * ARROW_SCALE,
-  ARROW_OFFSET + y * ARROW_SCALE,
+export function renderSvg() {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none" role="img" aria-labelledby="title">
+  <title id="title">TailAssist</title>
+  <defs>
+    <linearGradient id="tile" x1="72" y1="32" x2="432" y2="488" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0F1B33"/><stop offset="1" stop-color="#070D1A"/>
+    </linearGradient>
+    <radialGradient id="light" cx="140" cy="100" r="420" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#223F68" stop-opacity=".34"/><stop offset="1" stop-color="#223F68" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge" x1="256" y1="20" x2="256" y2="492" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#BAE6FD" stop-opacity=".24"/><stop offset="1" stop-color="#BAE6FD" stop-opacity=".025"/>
+    </linearGradient>
+    <linearGradient id="signal" x1="132" y1="132" x2="370" y2="222" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#38BDF8"/><stop offset=".5" stop-color="#0EA5E9"/><stop offset="1" stop-color="#6366F1"/>
+    </linearGradient>
+    <linearGradient id="pointer" x1="244" y1="230" x2="350" y2="390" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F0FDFF"/><stop offset=".55" stop-color="#BAE6FD"/><stop offset="1" stop-color="#818CF8"/>
+    </linearGradient>
+  </defs>
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#tile)"/>
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#light)"/>
+  <rect x="21" y="21" width="470" height="470" rx="111" stroke="url(#edge)" stroke-width="2"/>
+  <path d="${FRAME_PATH}" fill="url(#signal)"/>
+  <circle cx="362" cy="220" r="6" fill="#E0F2FE" fill-opacity=".9"/>
+  <circle cx="224" cy="326" r="6" fill="#E0F2FE" fill-opacity=".9"/>
+  <path d="${polygonPath(POINTER)}" fill="url(#pointer)"/>
+  <path d="${polygonPath(FACET)}" fill="#38BDF8" fill-opacity=".28"/>
+</svg>
+`;
+}
+
+const mix = (a, b, t) => a.map((channel, i) => channel + (b[i] - channel) * t);
+const clamp = (value) => Math.max(0, Math.min(1, value));
+
+function linearGradient(x1, y1, x2, y2, stops) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lengthSquared = dx * dx + dy * dy;
+  return (x, y) => {
+    const t = clamp(((x - x1) * dx + (y - y1) * dy) / lengthSquared);
+    for (let i = 1; i < stops.length; i += 1) {
+      if (t <= stops[i][0]) {
+        const [start, a] = stops[i - 1];
+        const [end, b] = stops[i];
+        return mix(a, b, (t - start) / (end - start));
+      }
+    }
+    return stops.at(-1)[1];
+  };
+}
+
+const tileColor = linearGradient(72, 32, 432, 488, [
+  [0, [15, 27, 51]],
+  [1, [7, 13, 26]],
+]);
+const signalColor = linearGradient(132, 132, 370, 222, [
+  [0, [56, 189, 248]],
+  [0.5, [14, 165, 233]],
+  [1, [99, 102, 241]],
+]);
+const pointerColor = linearGradient(244, 230, 350, 390, [
+  [0, [240, 253, 255]],
+  [0.55, [186, 230, 253]],
+  [1, [129, 140, 248]],
 ]);
 
 const CRC_TABLE = (() => {
@@ -90,28 +158,44 @@ function insidePolygon(x, y, polygon) {
   return inside;
 }
 
-function insideRoundedRect(u, v, pad, radius) {
-  const x = Math.abs(u - 0.5);
-  const y = Math.abs(v - 0.5);
-  const half = 0.5 - pad;
-  if (x > half || y > half) return false;
-  const inner = half - radius;
-  if (x <= inner || y <= inner) return true;
-  return Math.hypot(x - inner, y - inner) <= radius;
+function insideRoundedRect(x, y, left, top, width, height, radius) {
+  const dx = Math.abs(x - left - width / 2) - (width / 2 - radius);
+  const dy = Math.abs(y - top - height / 2) - (height / 2 - radius);
+  return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) <= radius;
 }
 
-function sample(u, v) {
-  if (!insideRoundedRect(u, v, 0.04, 0.2)) return [0, 0, 0, 0];
-  const dx = u - 0.5;
-  const dy = v - 0.5;
-  if (Math.hypot(dx, dy) <= 0.34) {
-    if (insidePolygon(u, v, ARROW_POLYGON)) return [...ARROW, 255];
-    return [...DISC, 255];
+function sample(x, y, fullBleed) {
+  if (!fullBleed && !insideRoundedRect(x, y, 20, 20, 472, 472, 112)) return [0, 0, 0, 0];
+
+  let color;
+  if (insidePolygon(x, y, POINTER)) {
+    color = pointerColor(x, y);
+    if (insidePolygon(x, y, FACET)) color = mix(color, [56, 189, 248], 0.28);
+  } else if (
+    (insideRoundedRect(x, y, 128, 132, 252, 212, 48) &&
+      !insideRoundedRect(x, y, 164, 168, 180, 140, 12) &&
+      !(x >= 224 && y >= 220)) ||
+    Math.hypot(x - 362, y - 220) <= 18 ||
+    Math.hypot(x - 224, y - 326) <= 18
+  ) {
+    color = signalColor(x, y);
+    if (Math.hypot(x - 362, y - 220) <= 6 || Math.hypot(x - 224, y - 326) <= 6) {
+      color = mix(color, [224, 242, 254], 0.9);
+    }
+  } else {
+    const light = 0.34 * (1 - clamp(Math.hypot(x - 140, y - 100) / 420));
+    color = mix(tileColor(x, y), [34, 63, 104], light);
+    if (!fullBleed && !insideRoundedRect(x, y, 22, 22, 468, 468, 110)) {
+      color = mix(color, [186, 230, 253], 0.24 + (0.025 - 0.24) * clamp((y - 20) / 472));
+    }
   }
-  return [...BG, 255];
+  return [...color, 255];
 }
 
-function renderPng(size) {
+export function renderPng(size, { fullBleed = false } = {}) {
+  if (!Number.isInteger(size) || size < 1 || size > 2048) {
+    throw new RangeError('Icon size must be an integer from 1 to 2048.');
+  }
   const rgba = Buffer.alloc(size * size * 4);
   const SS = 4;
   for (let y = 0; y < size; y += 1) {
@@ -123,8 +207,9 @@ function renderPng(size) {
       for (let sy = 0; sy < SS; sy += 1) {
         for (let sx = 0; sx < SS; sx += 1) {
           const [cr, cg, cb, ca] = sample(
-            (x + (sx + 0.5) / SS) / size,
-            (y + (sy + 0.5) / SS) / size,
+            ((x + (sx + 0.5) / SS) * 512) / size,
+            ((y + (sy + 0.5) / SS) * 512) / size,
+            fullBleed,
           );
           r += cr * (ca / 255);
           g += cg * (ca / 255);
@@ -193,42 +278,36 @@ function encodeIco(entries) {
   return Buffer.concat([header, dir, ...entries.map(([, buf]) => buf)]);
 }
 
-mkdirSync(OUT_DIR, { recursive: true });
+// Importing from the PWA generator must not produce desktop files as a side effect.
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const OUT_DIR = resolve(process.argv[2] ?? 'apps/desktop/build/icons');
+  mkdirSync(OUT_DIR, { recursive: true });
 
-const png32 = renderPng(32);
-const png64 = renderPng(64);
-const png128 = renderPng(128);
-const png256 = renderPng(256);
-const png512 = renderPng(512);
+  const png32 = renderPng(32);
+  const png64 = renderPng(64);
+  const png128 = renderPng(128);
+  const png256 = renderPng(256);
+  const png512 = renderPng(512);
 
-writeFileSync(resolve(OUT_DIR, 'tailassist-256.png'), png256);
-writeFileSync(resolve(OUT_DIR, 'tailassist-512.png'), png512);
-writeFileSync(
-  resolve(OUT_DIR, 'tailassist.icns'),
-  encodeIcns([
-    ['ic07', png128],
-    ['ic08', png256],
-    ['ic09', png512],
-  ]),
-);
-writeFileSync(
-  resolve(OUT_DIR, 'tailassist.ico'),
-  encodeIco([
-    [32, png32],
-    [64, png64],
-    [256, png256],
-  ]),
-);
+  writeFileSync(resolve(OUT_DIR, 'tailassist-256.png'), png256);
+  writeFileSync(resolve(OUT_DIR, 'tailassist-512.png'), png512);
+  writeFileSync(
+    resolve(OUT_DIR, 'tailassist.icns'),
+    encodeIcns([
+      ['ic07', png128],
+      ['ic08', png256],
+      ['ic09', png512],
+    ]),
+  );
+  writeFileSync(
+    resolve(OUT_DIR, 'tailassist.ico'),
+    encodeIco([
+      [32, png32],
+      [64, png64],
+      [256, png256],
+    ]),
+  );
 
-const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="TailAssist">
-  <rect x="20" y="20" width="472" height="472" rx="102" fill="#0b1220" />
-  <circle cx="256" cy="256" r="174" fill="#0ea5e9" />
-  <path
-    d="M4 2 L4 19 L8.6 15.1 L11.6 22 L14.2 20.9 L11.2 14.1 L17 14 Z"
-    fill="#ffffff"
-    transform="translate(148.5 148.5) scale(8.96)"
-  />
-</svg>
-`;
-writeFileSync(resolve(OUT_DIR, 'tailassist.svg'), svg);
-process.stdout.write(`wrote desktop icons into ${OUT_DIR}\n`);
+  writeFileSync(resolve(OUT_DIR, 'tailassist.svg'), renderSvg());
+  process.stdout.write(`wrote desktop icons into ${OUT_DIR}\n`);
+}

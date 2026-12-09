@@ -38,8 +38,9 @@ type roomRTCState struct {
 type Manager struct {
 	cfg ManagerConfig
 
-	mu    sync.RWMutex
-	rooms map[string]*roomRTCState
+	mu                  sync.RWMutex
+	rooms               map[string]*roomRTCState
+	preferredVideoCodec string
 }
 
 // NewManager constructs a host WebRTC Manager.
@@ -48,8 +49,52 @@ func NewManager(cfg ManagerConfig) *Manager {
 		cfg.Router = NewDataChannelRouter()
 	}
 	return &Manager{
-		cfg:   cfg,
-		rooms: make(map[string]*roomRTCState),
+		cfg:                 cfg,
+		rooms:               make(map[string]*roomRTCState),
+		preferredVideoCodec: "vp8",
+	}
+}
+
+// PreferredVideoCodec returns the current screen video codec ("vp8" or "h264").
+func (m *Manager) PreferredVideoCodec() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.preferredVideoCodec == "" {
+		return "vp8"
+	}
+	return m.preferredVideoCodec
+}
+
+// SetPreferredVideoCodec updates the preferred screen codec for native capture
+// and renegotiates existing viewer PeerConnections when the codec changes.
+func (m *Manager) SetPreferredVideoCodec(codec string) {
+	target := normalizeVideoCodec(codec)
+	m.mu.Lock()
+	if m.preferredVideoCodec == target {
+		m.mu.Unlock()
+		return
+	}
+	m.preferredVideoCodec = target
+	type peerRef struct {
+		roomID string
+		peerID string
+		sess   *PionPeerSession
+	}
+	var toUpdate []peerRef
+	for roomID, rs := range m.rooms {
+		if rs.screenPub != nil {
+			continue
+		}
+		for peerID, sess := range rs.peers {
+			toUpdate = append(toUpdate, peerRef{roomID: roomID, peerID: peerID, sess: sess})
+		}
+	}
+	m.mu.Unlock()
+
+	for _, ref := range toUpdate {
+		if changed, err := ref.sess.SetVideoCodec(target); err == nil && changed {
+			m.schedulePeerRenegotiation(ref.roomID, ref.peerID)
+		}
 	}
 }
 
@@ -87,6 +132,11 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 		}
 	}
 
+	videoCodec := m.PreferredVideoCodec()
+	if videoCodec == "h264" && !sdpSupportsH264(offerSDP) {
+		videoCodec = "vp8"
+	}
+
 	var sess *PionPeerSession
 	var err error
 	sess, err = NewPionPeerSession(PionPeerConfig{
@@ -94,6 +144,7 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 		ICE:           m.cfg.ICE,
 		Router:        m.cfg.Router,
 		PublisherOnly: isHostPublisher || isHostMeet,
+		VideoCodec:    videoCodec,
 		OnICECandidate: func(pid, candidateJSON string) {
 			if m.cfg.OnICECandidate != nil {
 				m.cfg.OnICECandidate(roomID, pid, candidateJSON)
@@ -399,14 +450,15 @@ func (m *Manager) relayHostScreenTrack(roomID string, pub *PionPeerSession, remo
 
 // BroadcastVideoSample pushes an encoded VP8 video frame to every connected
 // peer's outbound screen track.
-//
-// Rooms fed by the host browser publisher are skipped: both paths write the
-// same outbound track, and interleaving two VP8 streams on it corrupts the
-// picture. The publisher wins while it is connected; native capture resumes
-// automatically once it disconnects.
 func (m *Manager) BroadcastVideoSample(data []byte, duration time.Duration) {
+	m.BroadcastVideoFrame("vp8", data, duration)
+}
+
+// BroadcastVideoFrame pushes an encoded VP8 or H.264 Annex-B video frame to
+// every connected peer's outbound screen track, skipping publisher-fed rooms.
+func (m *Manager) BroadcastVideoFrame(codec string, data []byte, duration time.Duration) {
 	for _, p := range m.nativeSampleTargets() {
-		_ = p.WriteVideoSample(data, duration)
+		_ = p.WriteVideoSampleForCodec(codec, data, duration)
 	}
 }
 

@@ -191,8 +191,10 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		args          []string
 		extraFiles    []*os.File
 		portalSession *waylandPortalSession
+		activeCodec   = "vp8"
 	)
 
+	reqCodec := strings.ToLower(strings.TrimSpace(opts.Codec))
 	if waylandDisplay != "" && !opts.AllowTestPattern {
 		gstPath, ok := waylandPipeWireReady()
 		if !ok {
@@ -205,7 +207,13 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		portalSession = ps
 		binPath = gstPath
 		// cmd.ExtraFiles[0] is inherited by the child process as file descriptor 3.
-		args = buildWaylandGstArgs(ps.nodeID, 3, fps, bitrateKbps)
+		if gstH264, isHW := waylandH264GstEncoder(); gstH264 != "" && (reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && isHW)) {
+			activeCodec = "h264"
+			args = buildWaylandH264GstArgs(ps.nodeID, 3, fps, bitrateKbps, gstH264)
+		} else {
+			activeCodec = "vp8"
+			args = buildWaylandGstArgs(ps.nodeID, 3, fps, bitrateKbps)
+		}
 		extraFiles = []*os.File{ps.pwFile}
 	} else {
 		ffmpegPath, err := exec.LookPath("ffmpeg")
@@ -223,8 +231,18 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 				}
 			}
 		}
+		hwEnc := detectLinuxH264FFmpegEncoder()
+		if reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && !opts.AllowTestPattern && (hwEnc == "h264_vaapi" || hwEnc == "h264_nvenc")) {
+			if hwEnc == "" {
+				hwEnc = "libx264"
+			}
+			activeCodec = "h264"
+			args = buildLinuxH264FFmpegArgs(x11Display, targetDisplay, fps, bitrateKbps, hwEnc, opts.AllowTestPattern)
+		} else {
+			activeCodec = "vp8"
+			args = buildLinuxFFmpegArgs(x11Display, targetDisplay, fps, bitrateKbps, opts.AllowTestPattern)
+		}
 		binPath = ffmpegPath
-		args = buildLinuxFFmpegArgs(x11Display, targetDisplay, fps, bitrateKbps, opts.AllowTestPattern)
 	}
 
 	c.mu.Lock()
@@ -315,6 +333,27 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 				exclusion.restore(context.Background())
 			}
 		}()
+
+		if activeCodec == "h264" {
+			reader := NewH264Reader(stdout)
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-ctx.Done():
+					cancel()
+					return
+				default:
+				}
+				frame, fErr := reader.NextFrame(displayID, frameDuration)
+				if fErr != nil {
+					return
+				}
+				if opts.OnVideoFrame != nil {
+					opts.OnVideoFrame(frame)
+				}
+			}
+		}
 
 		reader, rErr := NewIVFReader(stdout)
 		if rErr != nil {
@@ -421,6 +460,73 @@ func buildLinuxFFmpegArgs(x11Display string, target *DisplayInfo, fps, bitrateKb
 		"-b:v", fmt.Sprintf("%dk", bitrateKbps),
 		"-g", strconv.Itoa(fps*2),
 		"-f", "ivf",
+		"pipe:1",
+	)
+	return args
+}
+
+func detectLinuxH264FFmpegEncoder() string {
+	if f, err := os.OpenFile("/dev/dri/renderD128", os.O_RDWR, 0); err == nil {
+		_ = f.Close()
+		return "h264_vaapi"
+	}
+	if _, err := os.Stat("/dev/nvidia0"); err == nil {
+		return "h264_nvenc"
+	}
+	return "libx264"
+}
+
+func buildLinuxH264FFmpegArgs(x11Display string, target *DisplayInfo, fps, bitrateKbps int, encoder string, allowTestPattern bool) []string {
+	args := []string{"-hide_banner", "-loglevel", "error"}
+	if encoder == "h264_vaapi" {
+		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
+	}
+	if x11Display != "" && !allowTestPattern {
+		inputSpec := x11Display
+		args = append(args, "-f", "x11grab", "-framerate", strconv.Itoa(fps))
+		if target != nil && target.Width > 0 && target.Height > 0 {
+			args = append(args, "-video_size", fmt.Sprintf("%dx%d", target.Width, target.Height))
+			inputSpec = fmt.Sprintf("%s+%d,%d", x11Display, target.X, target.Y)
+		}
+		args = append(args, "-i", inputSpec)
+	} else {
+		patternFPS := fps
+		if patternFPS > 15 {
+			patternFPS = 15
+		}
+		args = append(args,
+			"-re", "-f", "lavfi",
+			"-i", fmt.Sprintf("smptebars=size=960x540:rate=%d", patternFPS),
+		)
+	}
+
+	switch encoder {
+	case "h264_vaapi":
+		args = append(args,
+			"-vf", "format=nv12,hwupload",
+			"-c:v", "h264_vaapi",
+			"-profile:v", "constrained_baseline",
+		)
+	case "h264_nvenc":
+		args = append(args,
+			"-c:v", "h264_nvenc",
+			"-preset", "p1",
+			"-tune", "ull",
+			"-profile:v", "baseline",
+		)
+	default:
+		args = append(args,
+			"-c:v", "libx264",
+			"-preset", "ultrafast",
+			"-tune", "zerolatency",
+			"-profile:v", "baseline",
+			"-pix_fmt", "yuv420p",
+		)
+	}
+	args = append(args,
+		"-b:v", fmt.Sprintf("%dk", bitrateKbps),
+		"-g", strconv.Itoa(fps*2),
+		"-f", "h264",
 		"pipe:1",
 	)
 	return args
