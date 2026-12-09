@@ -499,7 +499,9 @@ export class TailAssistHostSharer {
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: {
-          frameRate: { ideal: 30, max: 60 },
+          width: { ideal: 1920, max: 2560 },
+          height: { ideal: 1080, max: 1440 },
+          frameRate: { ideal: 30, max: 30 },
         },
         audio: true,
       });
@@ -508,6 +510,9 @@ export class TailAssistHostSharer {
 
       const videoTrack = stream.getVideoTracks()[0];
       if (videoTrack) {
+        if ('contentHint' in videoTrack) {
+          videoTrack.contentHint = 'detail';
+        }
         videoTrack.onended = () => {
           this.stop();
         };
@@ -584,14 +589,28 @@ export class TailAssistHostSharer {
           direction: 'sendonly',
           streams: [stream],
         });
-        if (track.kind === 'video' && typeof transceiver.setCodecPreferences === 'function') {
-          const caps = RTCRtpReceiver.getCapabilities?.('video');
-          if (caps?.codecs) {
-            const vp8 = caps.codecs.filter((c) => c.mimeType.toLowerCase() === 'video/vp8');
-            const rest = caps.codecs.filter((c) => c.mimeType.toLowerCase() !== 'video/vp8');
-            if (vp8.length > 0) {
-              transceiver.setCodecPreferences([...vp8, ...rest]);
+        if (track.kind === 'video') {
+          if (typeof transceiver.setCodecPreferences === 'function') {
+            const caps = RTCRtpReceiver.getCapabilities?.('video');
+            if (caps?.codecs) {
+              const vp8 = caps.codecs.filter((c) => c.mimeType.toLowerCase() === 'video/vp8');
+              const rest = caps.codecs.filter((c) => c.mimeType.toLowerCase() !== 'video/vp8');
+              if (vp8.length > 0) {
+                transceiver.setCodecPreferences([...vp8, ...rest]);
+              }
             }
+          }
+          // Cap max bitrate for smooth low-latency desktop streaming without encoder bursts.
+          try {
+            const params = transceiver.sender.getParameters();
+            if (!params.encodings || params.encodings.length === 0) {
+              params.encodings = [{}];
+            }
+            params.encodings[0].maxBitrate = 4_000_000;
+            params.degradationPreference = 'maintain-resolution';
+            await transceiver.sender.setParameters(params);
+          } catch {
+            // Ignore browsers that reject pre-negotiation setParameters
           }
         }
       }

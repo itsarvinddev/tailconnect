@@ -10,8 +10,9 @@ import (
 	"time"
 
 	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
+	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 // HostScreenPublisherID is the dedicated signaling ID used by the host's local
@@ -29,17 +30,22 @@ type PionPeerConfig struct {
 	OnStateChange     func(peerID string, state webrtc.PeerConnectionState, stats QualityStats)
 	OnDataChannelOpen func(peerID string, label DataChannelLabel)
 	OnTrack           func(peerID string, track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver)
+	OnKeyframeRequest func(peerID string)
 }
 
 // PionPeerSession wraps a github.com/pion/webrtc/v4 PeerConnection with
-// labeled SCTP DataChannels, screen/audio local tracks, buffered trickle ICE,
-// and live candidate-pair quality telemetry.
+// labeled SCTP DataChannels, zero-copy RTP screen/audio tracks, buffered
+// trickle ICE, and live candidate-pair quality telemetry.
 type PionPeerSession struct {
 	peerID     string
 	cfg        PionPeerConfig
 	pc         *webrtc.PeerConnection
-	videoTrack *webrtc.TrackLocalStaticSample
-	audioTrack *webrtc.TrackLocalStaticSample
+	videoTrack *webrtc.TrackLocalStaticRTP
+	audioTrack *webrtc.TrackLocalStaticRTP
+
+	sampleMu        sync.Mutex
+	videoPacketizer rtp.Packetizer
+	audioPacketizer rtp.Packetizer
 
 	mu           sync.RWMutex
 	channels     map[DataChannelLabel]*webrtc.DataChannel
@@ -64,11 +70,13 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 	}
 
 	var (
-		videoTrack *webrtc.TrackLocalStaticSample
-		audioTrack *webrtc.TrackLocalStaticSample
+		videoTrack      *webrtc.TrackLocalStaticRTP
+		audioTrack      *webrtc.TrackLocalStaticRTP
+		videoPacketizer rtp.Packetizer
+		audioPacketizer rtp.Packetizer
 	)
 	if !cfg.PublisherOnly {
-		videoTrack, err = webrtc.NewTrackLocalStaticSample(
+		videoTrack, err = webrtc.NewTrackLocalStaticRTP(
 			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8},
 			"screen-video",
 			"tailassist-host",
@@ -82,9 +90,21 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 			_ = pc.Close()
 			return nil, fmt.Errorf("add screen video track: %w", err)
 		}
-		go drainRTCP(videoSender)
+		go drainRTCPWithPLI(videoSender, func() {
+			if cfg.OnKeyframeRequest != nil {
+				cfg.OnKeyframeRequest(cfg.PeerID)
+			}
+		})
+		videoPacketizer = rtp.NewPacketizer(
+			1200,
+			96,
+			0,
+			&codecs.VP8Payloader{EnablePictureID: true},
+			rtp.NewRandomSequencer(),
+			90000,
+		)
 
-		audioTrack, err = webrtc.NewTrackLocalStaticSample(
+		audioTrack, err = webrtc.NewTrackLocalStaticRTP(
 			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
 			"screen-audio",
 			"tailassist-host",
@@ -99,15 +119,25 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 			return nil, fmt.Errorf("add screen audio track: %w", err)
 		}
 		go drainRTCP(audioSender)
+		audioPacketizer = rtp.NewPacketizer(
+			1200,
+			111,
+			0,
+			&codecs.OpusPayloader{},
+			rtp.NewRandomSequencer(),
+			48000,
+		)
 	}
 
 	sess := &PionPeerSession{
-		peerID:     cfg.PeerID,
-		cfg:        cfg,
-		pc:         pc,
-		videoTrack: videoTrack,
-		audioTrack: audioTrack,
-		channels:   make(map[DataChannelLabel]*webrtc.DataChannel),
+		peerID:          cfg.PeerID,
+		cfg:             cfg,
+		pc:              pc,
+		videoTrack:      videoTrack,
+		audioTrack:      audioTrack,
+		videoPacketizer: videoPacketizer,
+		audioPacketizer: audioPacketizer,
+		channels:        make(map[DataChannelLabel]*webrtc.DataChannel),
 	}
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
@@ -258,26 +288,83 @@ func (s *PionPeerSession) SendData(_ context.Context, label DataChannelLabel, pa
 	return dc.Send(payload)
 }
 
-// WriteVideoSample writes an encoded screen video sample to the outbound VP8 track.
-func (s *PionPeerSession) WriteVideoSample(data []byte, duration time.Duration) error {
-	if s.videoTrack == nil {
+// WriteVideoRTP forwards a raw VP8 RTP packet directly to the outbound track
+// with zero buffering and zero depacketization overhead (safe for 4K keyframes).
+func (s *PionPeerSession) WriteVideoRTP(pkt *rtp.Packet) error {
+	if s.videoTrack == nil || pkt == nil {
 		return errors.New("video track not initialized")
 	}
-	return s.videoTrack.WriteSample(media.Sample{
-		Data:     data,
-		Duration: duration,
-	})
+	pktCopy := *pkt
+	return s.videoTrack.WriteRTP(&pktCopy)
 }
 
-// WriteAudioSample writes an encoded Opus audio sample to the outbound audio track.
-func (s *PionPeerSession) WriteAudioSample(data []byte, duration time.Duration) error {
-	if s.audioTrack == nil {
+// WriteAudioRTP forwards a raw Opus RTP packet directly to the outbound track.
+func (s *PionPeerSession) WriteAudioRTP(pkt *rtp.Packet) error {
+	if s.audioTrack == nil || pkt == nil {
 		return errors.New("audio track not initialized")
 	}
-	return s.audioTrack.WriteSample(media.Sample{
-		Data:     data,
-		Duration: duration,
-	})
+	pktCopy := *pkt
+	return s.audioTrack.WriteRTP(&pktCopy)
+}
+
+// WriteVideoSample packetizes an encoded VP8 frame (e.g. from ffmpeg IVF capture)
+// and writes its RTP packets to the outbound screen track.
+func (s *PionPeerSession) WriteVideoSample(data []byte, duration time.Duration) error {
+	if s.videoTrack == nil || s.videoPacketizer == nil {
+		return errors.New("video track not initialized")
+	}
+	samples := uint32(duration.Seconds() * 90000)
+	if samples == 0 {
+		samples = 3000 // ~33ms at 90kHz
+	}
+	s.sampleMu.Lock()
+	packets := s.videoPacketizer.Packetize(data, samples)
+	s.sampleMu.Unlock()
+	for _, pkt := range packets {
+		if err := s.videoTrack.WriteRTP(pkt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WriteAudioSample packetizes an encoded Opus frame and writes its RTP packets
+// to the outbound audio track.
+func (s *PionPeerSession) WriteAudioSample(data []byte, duration time.Duration) error {
+	if s.audioTrack == nil || s.audioPacketizer == nil {
+		return errors.New("audio track not initialized")
+	}
+	samples := uint32(duration.Seconds() * 48000)
+	if samples == 0 {
+		samples = 960 // 20ms at 48kHz
+	}
+	s.sampleMu.Lock()
+	packets := s.audioPacketizer.Packetize(data, samples)
+	s.sampleMu.Unlock()
+	for _, pkt := range packets {
+		if err := s.audioTrack.WriteRTP(pkt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func drainRTCPWithPLI(sender *webrtc.RTPSender, onPLI func()) {
+	for {
+		pkts, _, err := sender.ReadRTCP()
+		if err != nil {
+			return
+		}
+		if onPLI == nil {
+			continue
+		}
+		for _, p := range pkts {
+			switch p.(type) {
+			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+				onPLI()
+			}
+		}
+	}
 }
 
 // SendPLI sends a Picture Loss Indication RTCP packet to request an immediate

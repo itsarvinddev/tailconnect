@@ -1,6 +1,6 @@
 import type { ApprovalState } from '@tailassist/protocol';
 import { Clock, KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../lib/api';
 import { SignalingSocket } from '../../lib/ws';
 import { SessionWorkspace } from '../session/SessionWorkspace';
@@ -61,18 +61,18 @@ export function GuestJoinView({ roomId, token, onExitGuestMode }: GuestJoinViewP
     }
   };
 
-  if (participantId && approvalState === 'approved') {
-    return (
-      <SessionWorkspace
-        viewerSession={{
-          roomId,
-          participantId,
-          token,
-          displayName: displayName.trim() || 'Guest',
-        }}
-        onLeaveViewer={onExitGuestMode}
-      />
-    );
+  const viewerSession = useMemo(() => {
+    if (!participantId || approvalState !== 'approved') return null;
+    return {
+      roomId,
+      participantId,
+      token,
+      displayName: displayName.trim() || 'Guest',
+    };
+  }, [roomId, participantId, token, approvalState, displayName]);
+
+  if (viewerSession) {
+    return <SessionWorkspace viewerSession={viewerSession} onLeaveViewer={onExitGuestMode} />;
   }
 
   return (

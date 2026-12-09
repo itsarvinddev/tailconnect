@@ -67,11 +67,13 @@ export function App() {
 
   useEffect(() => {
     void loadState();
+    // Guest viewers use live WebSocket + WebRTC and do not need background HTTP polling.
+    if (guestLink) return;
     const timer = window.setInterval(() => {
       void loadState();
     }, 6000);
     return () => window.clearInterval(timer);
-  }, [loadState]);
+  }, [loadState, guestLink]);
 
   const activeRoom =
     rooms.find((r) => r.id === activeRoomId) ?? (rooms.length > 0 ? rooms[0] : null);

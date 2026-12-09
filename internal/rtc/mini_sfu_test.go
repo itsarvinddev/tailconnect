@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 func TestHostMiniSFUCapacityEnforcement(t *testing.T) {
@@ -151,10 +150,7 @@ func TestHostMiniSFUThreePeerRTPForwarding(t *testing.T) {
 			case <-stopPub:
 				return
 			case <-ticker.C:
-				_ = clientA.audioTrack.WriteSample(media.Sample{
-					Data:     []byte{0xF8, 0xFF, 0xFE},
-					Duration: 20 * time.Millisecond,
-				})
+				_ = clientA.WriteAudioSample([]byte{0xF8, 0xFF, 0xFE}, 20*time.Millisecond)
 			}
 		}
 	}()

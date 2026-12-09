@@ -187,19 +187,27 @@ export function SessionWorkspace({
     }
   }, [hostPreviewStream]);
 
-  // Viewer WebRTC lifecycle — connects automatically once approved.
+  // Viewer WebRTC lifecycle — depends strictly on primitive IDs so parent polls
+  // never tear down or blink an active WebRTC stream.
+  const viewerRoomId = viewerSession?.roomId ?? '';
+  const viewerParticipantId = viewerSession?.participantId ?? '';
+  const viewerToken = viewerSession?.token ?? '';
+
   useEffect(() => {
-    if (!viewerSession) return;
+    if (!viewerRoomId || !viewerParticipantId || !viewerToken) return;
     setRemoteVideoReady(false);
     const client = new TailAssistWebRTC({
-      roomId: viewerSession.roomId,
-      participantId: viewerSession.participantId,
-      token: viewerSession.token,
+      roomId: viewerRoomId,
+      participantId: viewerParticipantId,
+      token: viewerToken,
       onSnapshot: setRtcSnap,
       onRemoteStream: (stream) => {
         const el = remoteVideoRef.current;
-        if (el && el.srcObject !== stream) {
+        if (!el) return;
+        if (el.srcObject !== stream) {
           el.srcObject = stream;
+        }
+        if (el.paused) {
           void el.play().catch(() => {});
         }
       },
@@ -215,7 +223,7 @@ export function SessionWorkspace({
       client.disconnect();
       rtcRef.current = null;
     };
-  }, [viewerSession]);
+  }, [viewerRoomId, viewerParticipantId, viewerToken]);
 
   // Release held remote inputs whenever viewer tab loses focus.
   useEffect(() => {

@@ -9,9 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pion/rtp/codecs"
+	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media/samplebuilder"
 )
 
 // ManagerConfig configures the host-side WebRTC PeerConnection registry.
@@ -27,6 +26,7 @@ type roomRTCState struct {
 	peers         map[string]*PionPeerSession
 	screenPub     *PionPeerSession
 	screenPubSSRC uint32
+	lastPLIAt     time.Time
 	sfu           *HostMiniSFU
 	anyConnected  bool
 	anyRelayed    bool
@@ -89,8 +89,12 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 				m.mu.Unlock()
 				if !isHostPublisher {
 					// Immediately request a fresh keyframe from the host screen publisher
-					// so newly connected viewers render video in <200ms.
+					// (with one short follow-up) so newly connected viewers render crisp video immediately.
 					m.RequestRoomKeyframe(roomID)
+					go func() {
+						time.Sleep(450 * time.Millisecond)
+						m.RequestRoomKeyframe(roomID)
+					}()
 				}
 			}
 			if m.cfg.OnStateChange != nil {
@@ -105,6 +109,11 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 		OnTrack: func(_ string, remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 			if isHostPublisher {
 				go m.relayHostScreenTrack(roomID, sess, remote)
+			}
+		},
+		OnKeyframeRequest: func(_ string) {
+			if !isHostPublisher {
+				m.RequestRoomKeyframe(roomID)
 			}
 		},
 	})
@@ -205,9 +214,9 @@ func (m *Manager) BroadcastAll(ctx context.Context, label DataChannelLabel, payl
 	}
 }
 
-// BroadcastVideoSampleForRoom pushes an encoded VP8 video frame to every
-// connected viewer in roomID.
-func (m *Manager) BroadcastVideoSampleForRoom(roomID string, data []byte, duration time.Duration) {
+// BroadcastVideoRTPForRoom forwards a raw VP8 RTP packet directly to every
+// connected viewer in roomID with zero buffering or frame-size limits.
+func (m *Manager) BroadcastVideoRTPForRoom(roomID string, pkt *rtp.Packet) {
 	m.mu.RLock()
 	rs := m.rooms[roomID]
 	var peers []*PionPeerSession
@@ -219,13 +228,13 @@ func (m *Manager) BroadcastVideoSampleForRoom(roomID string, data []byte, durati
 	m.mu.RUnlock()
 
 	for _, p := range peers {
-		_ = p.WriteVideoSample(data, duration)
+		_ = p.WriteVideoRTP(pkt)
 	}
 }
 
-// BroadcastAudioSampleForRoom pushes an encoded Opus audio frame to every
+// BroadcastAudioRTPForRoom forwards a raw Opus RTP packet directly to every
 // connected viewer in roomID.
-func (m *Manager) BroadcastAudioSampleForRoom(roomID string, data []byte, duration time.Duration) {
+func (m *Manager) BroadcastAudioRTPForRoom(roomID string, pkt *rtp.Packet) {
 	m.mu.RLock()
 	rs := m.rooms[roomID]
 	var peers []*PionPeerSession
@@ -237,28 +246,34 @@ func (m *Manager) BroadcastAudioSampleForRoom(roomID string, data []byte, durati
 	m.mu.RUnlock()
 
 	for _, p := range peers {
-		_ = p.WriteAudioSample(data, duration)
+		_ = p.WriteAudioRTP(pkt)
 	}
 }
 
-// RequestRoomKeyframe sends a PLI keyframe request to the room's host browser
-// screen publisher if active.
+// RequestRoomKeyframe sends a rate-limited PLI keyframe request to the room's
+// host browser screen publisher if active (at most once per 400ms to prevent
+// periodic keyframe stutter while ensuring instant recovery on packet loss).
 func (m *Manager) RequestRoomKeyframe(roomID string) {
-	m.mu.RLock()
+	now := time.Now()
+	m.mu.Lock()
 	rs := m.rooms[roomID]
 	var pub *PionPeerSession
 	var ssrc uint32
-	if rs != nil {
+	if rs != nil && rs.screenPub != nil && rs.screenPubSSRC != 0 && now.Sub(rs.lastPLIAt) >= 400*time.Millisecond {
+		rs.lastPLIAt = now
 		pub = rs.screenPub
 		ssrc = rs.screenPubSSRC
 	}
-	m.mu.RUnlock()
+	m.mu.Unlock()
 
 	if pub != nil && ssrc != 0 {
 		_ = pub.SendPLI(ssrc)
 	}
 }
 
+// relayHostScreenTrack forwards RTP packets directly from p_host_share to all
+// room viewers with zero depacketization, zero jitter-buffer delay, and no
+// packet-count cap on high-resolution keyframes.
 func (m *Manager) relayHostScreenTrack(roomID string, pub *PionPeerSession, remote *webrtc.TrackRemote) {
 	mime := strings.ToLower(remote.Codec().MimeType)
 	switch {
@@ -267,26 +282,13 @@ func (m *Manager) relayHostScreenTrack(roomID string, pub *PionPeerSession, remo
 		m.mu.Lock()
 		if rs, ok := m.rooms[roomID]; ok && rs.screenPub == pub {
 			rs.screenPubSSRC = ssrc
+			rs.lastPLIAt = time.Time{}
 		}
 		m.mu.Unlock()
 
-		stopPLI := make(chan struct{})
-		defer close(stopPLI)
-		go func() {
-			_ = pub.SendPLI(ssrc)
-			ticker := time.NewTicker(2 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-stopPLI:
-					return
-				case <-ticker.C:
-					_ = pub.SendPLI(ssrc)
-				}
-			}
-		}()
+		// Request one clean initial keyframe right as the stream begins.
+		_ = pub.SendPLI(ssrc)
 
-		sb := samplebuilder.New(64, &codecs.VP8Packet{}, 90000)
 		for {
 			pkt, _, err := remote.ReadRTP()
 			if err != nil {
@@ -295,39 +297,16 @@ func (m *Manager) relayHostScreenTrack(roomID string, pub *PionPeerSession, remo
 				}
 				return
 			}
-			sb.Push(pkt)
-			for {
-				sample := sb.Pop()
-				if sample == nil {
-					break
-				}
-				dur := sample.Duration
-				if dur <= 0 {
-					dur = 33 * time.Millisecond
-				}
-				m.BroadcastVideoSampleForRoom(roomID, sample.Data, dur)
-			}
+			m.BroadcastVideoRTPForRoom(roomID, pkt)
 		}
 
 	case strings.Contains(mime, "opus"):
-		sb := samplebuilder.New(32, &codecs.OpusPacket{}, 48000)
 		for {
 			pkt, _, err := remote.ReadRTP()
 			if err != nil {
 				return
 			}
-			sb.Push(pkt)
-			for {
-				sample := sb.Pop()
-				if sample == nil {
-					break
-				}
-				dur := sample.Duration
-				if dur <= 0 {
-					dur = 20 * time.Millisecond
-				}
-				m.BroadcastAudioSampleForRoom(roomID, sample.Data, dur)
-			}
+			m.BroadcastAudioRTPForRoom(roomID, pkt)
 		}
 	}
 }
