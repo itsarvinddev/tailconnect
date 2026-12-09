@@ -14,16 +14,17 @@
 
 No central relay account, no port forwarding, no terminal commands for end users. Each host runs a single self-contained binary (headless agent or desktop app) that brings its own Tailscale node, peer identity verification (`WhoIs`), WebRTC media engine (1-on-1 or 3–6 person Mini-SFU), and embedded web UI for browser guests.
 
-## Core Capabilities (Target Architecture)
+## Core Capabilities
 
-- **Remote Desktop & Audio:** Hardware-accelerated screen capture (ScreenCaptureKit/VideoToolbox on macOS, PipeWire/VAAPI on Linux, DXGI/MediaFoundation on Windows) with per-app audio exclusion to prevent voice echo during Meet sessions.
-- **Zero-Trust Input Control:** HID scancode injection guarded by a host-side `PermissionGuard` (view-only by default, explicit host grant/revoke, instant local panic cut).
-- **Integrated Meet (1-on-1 & Small Group):** Host-embedded Pion Mini-SFU supporting 3–6 simultaneous voice/video participants without external media servers.
-- **Presence & Chat:** Real-time room chat and participant presence backed by Tailscale `WhoIs` identity (or Host Approval Gate for guest browser users).
-- **Safe Clipboard Sync:** Bidirectional text/image sync with SHA-256 loop prevention, sensitive password-manager skip flags, and configurable payload caps.
-- **Resumable File Transfer:** DataChannel transfer offers + resumable HTTPS chunked upload/download over Tailscale with SHA-256 integrity verification.
+- **Remote Desktop & Audio:** Hardware-accelerated H.264 & VP8 screen capture (Wayland ScreenCast Portal + PipeWire & X11 VAAPI/NVENC on Linux, AVFoundation/VideoToolbox on macOS, DXGI/GDI MediaFoundation on Windows) with proportional multi-monitor picking, dual-codec live WebRTC renegotiation, and native PipeWire/PulseAudio/macOS/Windows desktop audio with per-app echo exclusion.
+- **Zero-Trust Input Control:** HID scancode injection guarded by a host-side `PermissionGuard` (view-only by default, explicit host grant/revoke, multi-monitor virtual-desktop coordinate remapping, touch trackpad/zoom viewer UX, and instant `Ctrl+Alt+Shift+Backspace` panic cut).
+- **Integrated Meet (1-on-1 & Small Group):** Host-embedded Pion Mini-SFU with glare-free SDP renegotiation supporting 3–6 simultaneous voice/video participants, active-speaker detection, and persistent Meet audio playback without external media servers.
+- **Presence & Chat:** Real-time room chat and participant presence backed by Tailscale `WhoIs` identity (or Host Approval Gate for guest browser users) plus native OS desktop notifications for knocks, file offers, and panic cuts.
+- **Safe Clipboard Sync:** Automatic two-way OS clipboard watching with SHA-256 loop prevention, sensitive password-manager skip flags, and configurable payload caps.
+- **Resumable File Transfer:** Room-scoped DataChannel/WS transfer offers + resumable HTTPS chunked upload/download with SHA-256 integrity verification and drag-and-drop UI.
+- **Native Desktop Packaging & Verified Updates:** Zero-CGO reproducible packaging for Linux (`.deb`, `.tar.gz`, `systemd --user`, `udev` rule), macOS (`TailAssist.app`, `.dmg`, Hardened Runtime entitlements), and Windows (`.zip`, `PerMonitorV2` manifest, zero-UAC PowerShell/NSIS installer), plus SHA-256 verified `update-manifest.json` checks and a Host Readiness diagnostics checklist.
 - **Two Zero-CLI Connection Modes:**
-  1. **Private Tailnet:** Embedded `tsnet.ListenTLS` with automatic `WhoIs` verification, optional `127.0.0.1` loopback proxy / direct IP dialing to bypass broken OS DNS (e.g. NextDNS), and optional Tailscale REST API v2 `device-invites` for one-click cross-tailnet sharing.
+  1. **Private Tailnet:** Embedded `tsnet.ListenTLS` with automatic `WhoIs` verification, direct-IP `:80` fallback + `127.0.0.1` loopback proxy to bypass broken OS DNS (e.g. NextDNS), and optional Tailscale REST API v2 `device-invites` for one-click cross-tailnet sharing.
   2. **Guest Browser Meet / Support:** On-demand temporary `tsnet.ListenFunnel` serving signaling + web UI behind a random room token, 6-digit PIN, and Host Approval Gate popup, then upgrading to direct WebRTC P2P.
 
 ## Monorepo Layout
@@ -42,11 +43,13 @@ tailassist/
 │   ├── tailnet/       # tsnet Node interface, WhoIs, ListenTLS/Funnel, device-invites, LocalDev
 │   ├── signaling/     # Room + PIN + Host Approval Gate state machine & HTTP/WS API
 │   ├── rtc/           # WebRTC PeerConnection, Host Mini-SFU & DataChannel router
-│   ├── capture/       # Cross-platform screen/audio capture interface & OS stubs
-│   ├── input/         # HID injector interface + PermissionGuard (panic revoke)
-│   ├── clipboard/     # Clipboard syncer interface + SHA-256 LoopGuard
+│   ├── capture/       # Cross-platform screen/audio capture (Wayland Portal, PipeWire, VAAPI/H.264, IVF)
+│   ├── input/         # HID injectors, multi-monitor coordinate mapping & PermissionGuard
+│   ├── clipboard/     # Two-way OS clipboard syncers & SHA-256 LoopGuard
 │   ├── files/         # Transfer offer/approval manager + resumable SHA-256 transfers
-│   ├── storage/       # SQLite repository interface + schema.sql
+│   ├── notify/        # Cross-platform OS desktop notifications (D-Bus, osascript, WinRT toast)
+│   ├── updater/       # Verified SHA-256 release update-manifest checker
+│   ├── storage/       # SQLite repository & schema.sql
 │   ├── telemetry/     # Privacy-first proof-of-work telemetry (zero PII, monthly rotating hash)
 │   └── webui/         # Dual-mode embed (!embedui fallback, embedui embeds dist/)
 ├── services/

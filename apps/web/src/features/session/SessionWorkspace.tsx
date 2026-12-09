@@ -640,7 +640,7 @@ export function SessionWorkspace({
     }
   };
 
-  const handlePanicCut = async () => {
+  const handlePanicCut = useCallback(async () => {
     try {
       await api.panicRevoke();
       await onRoomsChanged?.();
@@ -648,7 +648,20 @@ export function SessionWorkspace({
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Panic cut failed');
     }
-  };
+  }, [onRoomsChanged]);
+
+  // Global host panic-cut shortcut: Ctrl+Alt+Shift+Backspace revokes all remote HID grants immediately.
+  useEffect(() => {
+    if (!isHost) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey && event.altKey && event.shiftKey && event.key === 'Backspace') {
+        event.preventDefault();
+        void handlePanicCut();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isHost, handlePanicCut]);
 
   const handleEndSession = async () => {
     if (!hostRoom) return;
@@ -1136,6 +1149,7 @@ export function SessionWorkspace({
               {anyControlGranted && (
                 <button
                   type="button"
+                  title="Revoke all remote control immediately (Ctrl+Alt+Shift+Backspace)"
                   onClick={() => void handlePanicCut()}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-500"
                 >

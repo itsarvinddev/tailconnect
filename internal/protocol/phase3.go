@@ -89,3 +89,22 @@ type MeetStatusResponse struct {
 	PeerIDs          []string          `json:"peer_ids"`
 	Participants     []MeetParticipant `json:"participants,omitempty"`
 }
+
+// ReadinessCheck describes one host OS capability or permission check for the
+// Settings diagnostics checklist and desktop onboarding wizard.
+type ReadinessCheck struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Ready    bool   `json:"ready"`
+	Required bool   `json:"required"`
+	Detail   string `json:"detail"`
+	Guidance string `json:"guidance,omitempty"`
+}
+
+// SystemReadinessResponse is returned by host-only GET /api/system/readiness.
+type SystemReadinessResponse struct {
+	HostOS      string           `json:"host_os"`
+	PanicHotkey string           `json:"panic_hotkey"`
+	AllReady    bool             `json:"all_ready"`
+	Checks      []ReadinessCheck `json:"checks"`
+}

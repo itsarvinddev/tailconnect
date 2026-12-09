@@ -118,10 +118,56 @@ func (g *PermissionGuard) PanicCount() uint64 {
 	return g.panics
 }
 
-// GuardedInjector wraps an OS Injector with validation and PermissionGuard checks.
+// DisplayMapping maps normalized pointer coordinates [0.0, 1.0] within a single
+// captured display onto normalized [0.0, 1.0] coordinates across the host's
+// full virtual desktop bounding box.
+type DisplayMapping struct {
+	VirtualX int
+	VirtualY int
+	VirtualW int
+	VirtualH int
+	TargetX  int
+	TargetY  int
+	TargetW  int
+	TargetH  int
+}
+
+// Active reports whether m describes a non-empty sub-region of a virtual desktop.
+func (m DisplayMapping) Active() bool {
+	return m.VirtualW > 0 && m.VirtualH > 0 && m.TargetW > 0 && m.TargetH > 0
+}
+
+// Map transforms display-local normalized coordinates (x, y) into virtual
+// desktop normalized coordinates clamped to [0.0, 1.0].
+func (m DisplayMapping) Map(x, y float64) (float64, float64) {
+	if !m.Active() {
+		return clampUnit(x), clampUnit(y)
+	}
+	absX := float64(m.TargetX) + clampUnit(x)*float64(m.TargetW)
+	absY := float64(m.TargetY) + clampUnit(y)*float64(m.TargetH)
+	vx := (absX - float64(m.VirtualX)) / float64(m.VirtualW)
+	vy := (absY - float64(m.VirtualY)) / float64(m.VirtualH)
+	return clampUnit(vx), clampUnit(vy)
+}
+
+func clampUnit(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+// GuardedInjector wraps an OS Injector with validation, multi-monitor viewport
+// coordinate mapping, and PermissionGuard checks.
 type GuardedInjector struct {
 	guard    *PermissionGuard
 	injector Injector
+
+	mapMu   sync.RWMutex
+	mapping DisplayMapping
 }
 
 // NewGuardedInjector constructs a GuardedInjector.
@@ -132,7 +178,21 @@ func NewGuardedInjector(guard *PermissionGuard, injector Injector) *GuardedInjec
 	}
 }
 
-// InjectForPeer validates the event and verifies host permission before injecting.
+// SetDisplayMapping configures active-monitor coordinate remapping for
+// multi-monitor native capture sessions.
+func (gi *GuardedInjector) SetDisplayMapping(m DisplayMapping) {
+	gi.mapMu.Lock()
+	gi.mapping = m
+	gi.mapMu.Unlock()
+}
+
+// ClearDisplayMapping restores 1:1 full-desktop coordinate mapping.
+func (gi *GuardedInjector) ClearDisplayMapping() {
+	gi.SetDisplayMapping(DisplayMapping{})
+}
+
+// InjectForPeer validates the event, applies active display coordinate mapping,
+// and verifies host permission before injecting.
 func (gi *GuardedInjector) InjectForPeer(ctx context.Context, peerID string, ev protocol.InputEvent) error {
 	if !gi.guard.CanInject(peerID) {
 		return ErrPermissionDenied
@@ -148,5 +208,20 @@ func (gi *GuardedInjector) InjectForPeer(ctx context.Context, peerID string, ev 
 		}
 		return nil
 	}
+
+	gi.mapMu.RLock()
+	mapping := gi.mapping
+	gi.mapMu.RUnlock()
+	if mapping.Active() {
+		switch ev.Kind {
+		case protocol.InputMouseMove:
+			ev.X, ev.Y = mapping.Map(ev.X, ev.Y)
+		case protocol.InputMouseButton:
+			if ev.X > 0 || ev.Y > 0 {
+				ev.X, ev.Y = mapping.Map(ev.X, ev.Y)
+			}
+		}
+	}
+
 	return gi.injector.Inject(ctx, ev)
 }

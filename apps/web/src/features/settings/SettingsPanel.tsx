@@ -1,6 +1,7 @@
 import type {
   AuditLogEntry,
   HealthResponse,
+  SystemReadinessResponse,
   TailnetStatusResponse,
   TelemetryStatus,
   UpdateCheckResponse,
@@ -49,6 +50,8 @@ export function SettingsPanel({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [funnelBusy, setFunnelBusy] = useState(false);
+  const [readiness, setReadiness] = useState<SystemReadinessResponse | null>(null);
+  const [readinessLoading, setReadinessLoading] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,9 +70,22 @@ export function SettingsPanel({
     }
   }, []);
 
+  const loadReadiness = useCallback(async () => {
+    setReadinessLoading(true);
+    try {
+      const next = await api.getSystemReadiness();
+      setReadiness(next);
+    } catch {
+      // Non-fatal: Settings still renders telemetry and tailnet controls.
+    } finally {
+      setReadinessLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadSettings();
-  }, [loadSettings]);
+    void loadReadiness();
+  }, [loadSettings, loadReadiness]);
 
   const handleToggle = async () => {
     if (!status || status.locked_by_env || saving) return;
@@ -368,6 +384,82 @@ export function SettingsPanel({
       )}
 
       <DeviceInvitesPanel />
+
+      {/* Host Readiness & OS Permissions Checklist */}
+      <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="h-5 w-5 text-emerald-400" />
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-base font-semibold text-white">
+                  Host Readiness &amp; Permissions
+                </h3>
+                {readiness && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-mono text-[10px] ${
+                      readiness.all_ready
+                        ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                        : 'border border-amber-500/30 bg-amber-500/10 text-amber-200'
+                    }`}
+                  >
+                    {readiness.all_ready ? 'all ready' : 'attention needed'}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-400">
+                Live OS capability probes for screen capture, desktop audio, remote HID control, and
+                clipboard sync. Panic hotkey:{' '}
+                <span className="font-mono text-slate-300">
+                  {readiness?.panic_hotkey ?? 'Ctrl+Alt+Shift+Backspace'}
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={readinessLoading}
+            onClick={() => void loadReadiness()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:border-sky-500/50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${readinessLoading ? 'animate-spin' : ''}`} />
+            Re-check
+          </button>
+        </div>
+
+        {readiness && readiness.checks.length > 0 && (
+          <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+            {readiness.checks.map((chk) => (
+              <div
+                key={chk.id}
+                className={`rounded-xl border p-3.5 text-xs ${
+                  chk.ready
+                    ? 'border-slate-800 bg-slate-950/60'
+                    : 'border-amber-500/30 bg-amber-500/5'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-white">{chk.title}</span>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] ${
+                      chk.ready
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : 'bg-amber-500/15 text-amber-200'
+                    }`}
+                  >
+                    {chk.ready ? 'ready' : chk.required ? 'action needed' : 'optional'}
+                  </span>
+                </div>
+                <p className="mt-1 font-mono text-[11px] text-slate-400">{chk.detail}</p>
+                {chk.guidance && (
+                  <p className="mt-1.5 text-[11px] text-amber-200/90">{chk.guidance}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* App Version & Verified Release Updates */}
       <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6">

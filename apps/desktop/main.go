@@ -40,6 +40,7 @@ func runFallback(args []string) error {
 	fs := flag.NewFlagSet("tailassist-desktop", flag.ContinueOnError)
 	devLocal := fs.Bool("dev-local", cfg.Mode == config.ModeDevLocal, "run local HTTP server without embedded tsnet")
 	addr := fs.String("addr", cfg.Addr, "HTTP listen address for browser fallback shell")
+	noOpen := fs.Bool("no-open", false, "do not automatically open the Host Dashboard in the default browser")
 	showVersion := fs.Bool("version", false, "print tailassist-desktop version and exit")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -94,6 +95,21 @@ func runFallback(args []string) error {
 	}
 	defer func() { _ = app.Node.Close() }()
 
+	// Optional 127.0.0.1 loopback proxy bypassing broken OS DNS resolvers (e.g. NextDNS).
+	var loopbackProxy *tailnet.LoopbackProxy
+	if app.TsnetNode != nil && cfg.LoopbackProxy {
+		loopbackProxy = tailnet.NewLoopbackProxy(app.Node, tailnet.LoopbackProxyConfig{
+			Enabled:    true,
+			ListenAddr: "127.0.0.1:0",
+		})
+		if proxyAddr, proxyErr := loopbackProxy.Start(); proxyErr != nil {
+			logger.Warn("desktop loopback DNS-bypass proxy unavailable", "error", proxyErr)
+		} else {
+			app.TsnetNode.SetLoopbackProxyAddr(proxyAddr)
+			logger.Info("desktop loopback DNS-bypass proxy listening", "addr", proxyAddr)
+		}
+	}
+
 	var ln net.Listener
 	if app.TsnetNode != nil {
 		ln, err = net.Listen("tcp", cfg.Addr)
@@ -105,8 +121,9 @@ func runFallback(args []string) error {
 	}
 
 	var (
-		tsMu  sync.Mutex
-		tsSrv *http.Server
+		tsMu   sync.Mutex
+		tsSrv  *http.Server
+		tsHTTP *http.Server
 	)
 	if app.TsnetNode != nil {
 		go func() {
@@ -115,14 +132,25 @@ func runFallback(args []string) error {
 			}
 			tsLn, listenErr := app.TsnetNode.ListenTLS(tailnet.TLSConfig{Addr: ":443"})
 			if listenErr != nil {
-				logger.Error("desktop tailnet listener failed", "error", listenErr)
-				return
+				logger.Error("desktop tailnet HTTPS listener failed", "error", listenErr)
+			} else {
+				s := &http.Server{Handler: app.PeerMux, ReadHeaderTimeout: 10 * time.Second}
+				tsMu.Lock()
+				tsSrv = s
+				tsMu.Unlock()
+				go func() { _ = s.Serve(tsLn) }()
 			}
-			s := &http.Server{Handler: app.PeerMux, ReadHeaderTimeout: 10 * time.Second}
-			tsMu.Lock()
-			tsSrv = s
-			tsMu.Unlock()
-			_ = s.Serve(tsLn)
+
+			// Direct Tailscale IPv4 :80 fallback for clients with broken MagicDNS resolvers.
+			if ipLn, ipErr := app.TsnetNode.ListenPlain(":80"); ipErr != nil {
+				logger.Warn("desktop direct-IP :80 fallback unavailable", "error", ipErr)
+			} else {
+				hs := &http.Server{Handler: app.PeerMux, ReadHeaderTimeout: 10 * time.Second}
+				tsMu.Lock()
+				tsHTTP = hs
+				tsMu.Unlock()
+				go func() { _ = hs.Serve(ipLn) }()
+			}
 		}()
 	}
 
@@ -131,13 +159,20 @@ func runFallback(args []string) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	dashboardURL := "http://" + ln.Addr().String()
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("tailassist-desktop fallback shell running (build with -tags wails for native WebView)",
+		logger.Info("tailassist-desktop running",
 			"mode", cfg.Mode,
-			"url", "http://"+ln.Addr().String(),
+			"url", dashboardURL,
 			"embedded_ui", webui.IsEmbedded(),
 		)
+		if shouldAutoOpenBrowser(*noOpen, os.Getenv) {
+			go func() {
+				time.Sleep(250 * time.Millisecond)
+				openBrowserAsync(dashboardURL)
+			}()
+		}
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -148,14 +183,21 @@ func runFallback(args []string) error {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		if loopbackProxy != nil {
+			_ = loopbackProxy.Close(shutdownCtx)
+		}
 		if app.Funnel != nil {
 			_ = app.Funnel.Close(shutdownCtx)
 		}
 		tsMu.Lock()
 		s := tsSrv
+		hs := tsHTTP
 		tsMu.Unlock()
 		if s != nil {
 			_ = s.Shutdown(shutdownCtx)
+		}
+		if hs != nil {
+			_ = hs.Shutdown(shutdownCtx)
 		}
 		return srv.Shutdown(shutdownCtx)
 	case serveErr := <-errCh:

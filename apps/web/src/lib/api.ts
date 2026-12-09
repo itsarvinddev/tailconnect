@@ -27,6 +27,7 @@ import type {
   RoomStatsResponse,
   SendChatRequest,
   StartCaptureRequest,
+  SystemReadinessResponse,
   TailnetFunnelRequest,
   TailnetLoginResponse,
   TailnetPeersResponse,
@@ -200,6 +201,9 @@ export const api = {
 
   getAuditLogs: (limit = 15): Promise<AuditLogsResponse> =>
     requestJSON<AuditLogsResponse>(`/api/audit?limit=${encodeURIComponent(String(limit))}`),
+
+  getSystemReadiness: (): Promise<SystemReadinessResponse> =>
+    requestJSON<SystemReadinessResponse>('/api/system/readiness'),
 
   checkForUpdates: (force = false): Promise<UpdateCheckResponse> =>
     requestJSON<UpdateCheckResponse>(force ? '/api/system/update?force=1' : '/api/system/update'),

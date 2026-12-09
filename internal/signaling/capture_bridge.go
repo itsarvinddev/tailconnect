@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/itsarvinddev/tailassist/internal/capture"
+	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 )
 
@@ -58,6 +59,9 @@ func (s *Server) handleCaptureStop(w http.ResponseWriter, r *http.Request) {
 	if s.capturer != nil && s.capturer.IsRunning() {
 		_ = s.capturer.Stop()
 		s.recordAudit(r.Context(), "", "p_host", "capture.stopped", nil)
+	}
+	if s.guardedInput != nil {
+		s.guardedInput.ClearDisplayMapping()
 	}
 	writeJSON(w, http.StatusOK, s.buildCaptureStatus(r.Context()))
 }
@@ -207,5 +211,51 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 	if s.rtc != nil && (req.Codec == "h264" || req.Codec == "vp8") {
 		s.rtc.SetPreferredVideoCodec(req.Codec)
 	}
+	s.updateInputDisplayMapping(context.Background(), displayID)
 	return nil
+}
+
+// updateInputDisplayMapping computes the host's virtual desktop bounding box
+// and locks remote pointer injection onto the actively captured display so
+// clicks on secondary monitors land at exact pixel coordinates.
+func (s *Server) updateInputDisplayMapping(ctx context.Context, displayID string) {
+	if s.guardedInput == nil || s.capturer == nil {
+		return
+	}
+	displays, err := s.capturer.ListDisplays(ctx)
+	if err != nil || len(displays) <= 1 {
+		s.guardedInput.ClearDisplayMapping()
+		return
+	}
+	target, ok := capture.FindDisplayByID(displays, displayID)
+	if !ok {
+		s.guardedInput.ClearDisplayMapping()
+		return
+	}
+	minX, minY := displays[0].X, displays[0].Y
+	maxX, maxY := displays[0].X+displays[0].Width, displays[0].Y+displays[0].Height
+	for _, d := range displays[1:] {
+		if d.X < minX {
+			minX = d.X
+		}
+		if d.Y < minY {
+			minY = d.Y
+		}
+		if right := d.X + d.Width; right > maxX {
+			maxX = right
+		}
+		if bottom := d.Y + d.Height; bottom > maxY {
+			maxY = bottom
+		}
+	}
+	s.guardedInput.SetDisplayMapping(input.DisplayMapping{
+		VirtualX: minX,
+		VirtualY: minY,
+		VirtualW: maxX - minX,
+		VirtualH: maxY - minY,
+		TargetX:  target.X,
+		TargetY:  target.Y,
+		TargetW:  target.Width,
+		TargetH:  target.Height,
+	})
 }

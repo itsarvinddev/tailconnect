@@ -148,3 +148,83 @@ func TestTypeTextExpansionAndProbeInjector(t *testing.T) {
 		t.Fatalf("ProbeInjector(nil) = (%q, %v)", backend, ready)
 	}
 }
+
+func TestDisplayMappingAndGuardedInjectorRemapping(t *testing.T) {
+	ctx := context.Background()
+	guard := NewPermissionGuard()
+	rec := &recordingInjector{}
+	guarded := NewGuardedInjector(guard, rec)
+	guard.Grant("p_guest")
+
+	// Dual-monitor layout:
+	//   Monitor 0: 2560x1440 at (0, 0)
+	//   Monitor 1: 1920x1080 at (2560, 360)
+	//   Virtual desktop bounding box: 4480x1440 at (0, 0)
+	guarded.SetDisplayMapping(DisplayMapping{
+		VirtualX: 0,
+		VirtualY: 0,
+		VirtualW: 4480,
+		VirtualH: 1440,
+		TargetX:  2560,
+		TargetY:  360,
+		TargetW:  1920,
+		TargetH:  1080,
+	})
+
+	// Center (0.5, 0.5) of Monitor 1 -> virtual pixel (3520, 900) -> (3520/4480, 900/1440).
+	if err := guarded.InjectForPeer(ctx, "p_guest", protocol.InputEvent{
+		Kind: protocol.InputMouseMove,
+		X:    0.5,
+		Y:    0.5,
+	}); err != nil {
+		t.Fatalf("InjectForPeer(mouse_move) failed: %v", err)
+	}
+	got := rec.events[len(rec.events)-1]
+	wantX := 3520.0 / 4480.0
+	wantY := 900.0 / 1440.0
+	if diff := got.X - wantX; diff < -0.0001 || diff > 0.0001 {
+		t.Fatalf("mapped X = %.5f, want %.5f", got.X, wantX)
+	}
+	if diff := got.Y - wantY; diff < -0.0001 || diff > 0.0001 {
+		t.Fatalf("mapped Y = %.5f, want %.5f", got.Y, wantY)
+	}
+
+	// Negative-offset monitor left of primary: (-1920, 0) width 1920 inside virtual (-1920..2560).
+	guarded.SetDisplayMapping(DisplayMapping{
+		VirtualX: -1920,
+		VirtualY: 0,
+		VirtualW: 4480,
+		VirtualH: 1440,
+		TargetX:  -1920,
+		TargetY:  0,
+		TargetW:  1920,
+		TargetH:  1080,
+	})
+	if err := guarded.InjectForPeer(ctx, "p_guest", protocol.InputEvent{
+		Kind:    protocol.InputMouseButton,
+		Button:  protocol.MouseLeft,
+		Pressed: true,
+		X:       1.0,
+		Y:       1.0,
+	}); err != nil {
+		t.Fatalf("InjectForPeer(mouse_button) failed: %v", err)
+	}
+	btn := rec.events[len(rec.events)-1]
+	if diff := btn.X - (1920.0 / 4480.0); diff < -0.0001 || diff > 0.0001 {
+		t.Fatalf("negative-offset button X = %.5f, want %.5f", btn.X, 1920.0/4480.0)
+	}
+
+	// Clearing display mapping restores 1:1 identity coordinates.
+	guarded.ClearDisplayMapping()
+	if err := guarded.InjectForPeer(ctx, "p_guest", protocol.InputEvent{
+		Kind: protocol.InputMouseMove,
+		X:    0.25,
+		Y:    0.75,
+	}); err != nil {
+		t.Fatalf("InjectForPeer after ClearDisplayMapping failed: %v", err)
+	}
+	last := rec.events[len(rec.events)-1]
+	if last.X != 0.25 || last.Y != 0.75 {
+		t.Fatalf("expected identity coordinates after clear, got (%.3f, %.3f)", last.X, last.Y)
+	}
+}

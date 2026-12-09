@@ -94,7 +94,7 @@ func hasAudit(store *storage.MemoryRepository, action string) bool {
 func TestPeerHandlerAllowsLoopbackHostRoutes(t *testing.T) {
 	srv, _ := newAuthzServer(t, nodeReturning(malloryLogin))
 
-	for _, path := range []string{"/api/rooms", "/api/audit", "/api/tailnet/status", "/api/capture/status"} {
+	for _, path := range []string{"/api/rooms", "/api/audit", "/api/tailnet/status", "/api/capture/status", "/api/system/readiness", "/api/system/update"} {
 		rec := call(srv, http.MethodGet, path, "127.0.0.1:51234")
 		if rec.Code == http.StatusForbidden {
 			t.Fatalf("GET %s from loopback = 403 (%s), want host access", path, rec.Body.String())
@@ -121,6 +121,8 @@ func TestPeerHandlerDeniesHostRoutesForTailnetPeers(t *testing.T) {
 		{http.MethodPost, "/api/input/panic"},
 		{http.MethodPost, "/api/capture/start"},
 		{http.MethodGet, "/api/audit"},
+		{http.MethodGet, "/api/system/readiness"},
+		{http.MethodGet, "/api/system/update"},
 		{http.MethodPatch, "/api/settings/telemetry"},
 		{http.MethodGet, "/api/clipboard"},
 		{http.MethodPost, "/api/tailnet/funnel"},

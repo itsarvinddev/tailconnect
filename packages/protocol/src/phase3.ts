@@ -99,3 +99,19 @@ export interface UpdateCheckResponse {
   checked_at: string;
   error?: string;
 }
+
+export interface ReadinessCheck {
+  id: string;
+  title: string;
+  ready: boolean;
+  required: boolean;
+  detail: string;
+  guidance?: string;
+}
+
+export interface SystemReadinessResponse {
+  host_os: string;
+  panic_hotkey: string;
+  all_ready: boolean;
+  checks: ReadinessCheck[];
+}

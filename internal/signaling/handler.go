@@ -221,6 +221,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("POST /api/tailnet/invites", s.handleCreateDeviceInvite)
 	s.mux.HandleFunc("DELETE /api/tailnet/invites/{id}", s.handleDeleteDeviceInvite)
 	s.mux.HandleFunc("GET /api/audit", s.handleAuditLogs)
+	s.mux.HandleFunc("GET /api/system/readiness", s.handleSystemReadiness)
 	s.mux.HandleFunc("GET /api/system/update", s.handleSystemUpdateCheck)
 	s.mux.HandleFunc("GET /api/settings/telemetry", s.handleGetTelemetrySettings)
 	s.mux.HandleFunc("PATCH /api/settings/telemetry", s.handleUpdateTelemetrySettings)

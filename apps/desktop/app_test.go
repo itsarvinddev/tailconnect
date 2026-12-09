@@ -65,3 +65,44 @@ func TestDesktopAppLifecycleBindingsAndPanicCut(t *testing.T) {
 		t.Fatalf("expected input.panic_revoke audit record, got logs=%+v err=%v", logs, err)
 	}
 }
+
+func TestDesktopBrowserAutoOpenDecisionAndCommands(t *testing.T) {
+	guiEnv := func(k string) string {
+		if k == "WAYLAND_DISPLAY" {
+			return "wayland-0"
+		}
+		return ""
+	}
+	if !shouldAutoOpenBrowser(false, guiEnv) {
+		t.Fatal("expected auto-open enabled in GUI desktop session")
+	}
+	if shouldAutoOpenBrowser(true, guiEnv) {
+		t.Fatal("expected --no-open to suppress browser auto-open")
+	}
+	if shouldAutoOpenBrowser(false, func(k string) string {
+		if k == "TAILASSIST_NO_OPEN" {
+			return "1"
+		}
+		return guiEnv(k)
+	}) {
+		t.Fatal("expected TAILASSIST_NO_OPEN=1 to suppress browser auto-open")
+	}
+	if shouldAutoOpenBrowser(false, func(k string) string {
+		if k == "CI" {
+			return "true"
+		}
+		return guiEnv(k)
+	}) {
+		t.Fatal("expected CI env to suppress browser auto-open")
+	}
+
+	if bin, args := openBrowserCommand("darwin", "http://127.0.0.1:7443"); bin != "open" || len(args) != 1 {
+		t.Fatalf("unexpected darwin open command: %s %v", bin, args)
+	}
+	if bin, args := openBrowserCommand("windows", "http://127.0.0.1:7443"); bin != "rundll32" || len(args) != 2 {
+		t.Fatalf("unexpected windows open command: %s %v", bin, args)
+	}
+	if bin, args := openBrowserCommand("linux", "http://127.0.0.1:7443"); bin != "xdg-open" || len(args) != 1 {
+		t.Fatalf("unexpected linux open command: %s %v", bin, args)
+	}
+}

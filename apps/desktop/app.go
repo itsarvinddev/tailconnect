@@ -6,8 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
-	"runtime"
 	"strings"
 	"time"
 
@@ -256,77 +254,28 @@ func (a *DesktopApp) TrayActions() []TrayAction {
 	}
 }
 
-// PermissionChecklist evaluates OS-specific capture, audio, and HID permissions
-// so the native permission wizard can guide users cleanly without CLI steps.
+// PermissionChecklist evaluates OS-specific capture, audio, HID, clipboard, and
+// tailnet readiness so the desktop shell and web Settings panel share one truth.
 func (a *DesktopApp) PermissionChecklist() []OSPermissionCheck {
-	switch runtime.GOOS {
-	case "darwin":
-		return []OSPermissionCheck{
-			{
-				ID:       "screen_recording",
-				Title:    "macOS Screen Recording (ScreenCaptureKit)",
-				Granted:  false,
-				Required: true,
-				Guidance: "System Settings -> Privacy & Security -> Screen & System Audio Recording -> Enable TailAssist.",
-			},
-			{
-				ID:       "accessibility_hid",
-				Title:    "macOS Accessibility (Remote HID Control)",
-				Granted:  false,
-				Required: false,
-				Guidance: "System Settings -> Privacy & Security -> Accessibility -> Enable TailAssist for remote mouse/keyboard.",
-			},
-		}
-	case "windows":
-		return []OSPermissionCheck{
-			{
-				ID:       "dxgi_capture",
-				Title:    "Windows DXGI Desktop Duplication & WASAPI Audio",
-				Granted:  true,
-				Required: true,
-				Guidance: "Available on Windows 10/11 user desktop sessions (Per-Monitor V2 DPI manifest bundled).",
-			},
-			{
-				ID:       "sendinput_hid",
-				Title:    "Windows SendInput HID Injection",
-				Granted:  true,
-				Required: false,
-				Guidance: "Standard user apps work automatically; elevated UAC prompts require running TailAssist elevated.",
-			},
-		}
-	default:
-		uinputWritable := false
-		if f, err := os.OpenFile("/dev/uinput", os.O_WRONLY, 0); err == nil {
-			uinputWritable = true
-			_ = f.Close()
-		}
-		_, ffmpegErr := exec.LookPath("ffmpeg")
-		_, wlPasteErr := exec.LookPath("wl-paste")
-		_, xclipErr := exec.LookPath("xclip")
-		return []OSPermissionCheck{
-			{
-				ID:       "linux_capture_encoder",
-				Title:    "Linux Screen Capture & VP8/VAAPI Encoder (ffmpeg)",
-				Granted:  ffmpegErr == nil,
-				Required: true,
-				Guidance: "Install ffmpeg (with PipeWire/VAAPI support) for live hardware-accelerated desktop capture.",
-			},
-			{
-				ID:       "linux_uinput",
-				Title:    "Linux Virtual HID Input (/dev/uinput)",
-				Granted:  uinputWritable,
-				Required: false,
-				Guidance: "Install apps/desktop/build/linux/99-tailassist-uinput.rules and join the 'input' group for remote mouse/keyboard.",
-			},
-			{
-				ID:       "linux_clipboard",
-				Title:    "Linux Clipboard Sync (wl-clipboard / xclip)",
-				Granted:  wlPasteErr == nil || xclipErr == nil,
-				Required: false,
-				Guidance: "Install wl-clipboard (Wayland, supports passwordManagerHint filtering) or xclip (X11).",
-			},
-		}
+	if a.API == nil {
+		return nil
 	}
+	readiness := a.API.BuildSystemReadiness(context.Background())
+	out := make([]OSPermissionCheck, 0, len(readiness.Checks))
+	for _, c := range readiness.Checks {
+		guidance := c.Guidance
+		if guidance == "" {
+			guidance = c.Detail
+		}
+		out = append(out, OSPermissionCheck{
+			ID:       c.ID,
+			Title:    c.Title,
+			Granted:  c.Ready,
+			Required: c.Required,
+			Guidance: guidance,
+		})
+	}
+	return out
 }
 
 // CheckForUpdates queries the TailAssist release update manifest (honoring cache
