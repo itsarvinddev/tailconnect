@@ -1,21 +1,21 @@
-// Package capture defines TailAssist's cross-platform screen and system audio
-// capture interfaces, including per-app audio exclusion to prevent voice echo
-// during integrated Meet calls.
-//
-// Platform backends (Milestone 2):
-//   - macOS (darwin): ScreenCaptureKit + VideoToolbox + SCContentFilter app exclusion
-//   - Linux (linux): PipeWire Desktop Portal + VAAPI/NVENC + PipeWire node exclusion
-//   - Windows (windows): DXGI Desktop Duplication + MediaFoundation + WASAPI process loopback exclusion
+// Package capture implements TailAssist's cross-platform screen and system
+// audio capture pipeline, display enumeration, per-app audio echo exclusion,
+// and pure-Go IVF frame demuxing for WebRTC VP8/VP9/AV1 streaming.
 package capture
 
 import (
 	"context"
 	"errors"
+	"os"
 	"time"
 )
 
-// ErrNotImplemented indicates the platform capture backend is not yet wired.
-var ErrNotImplemented = errors.New("platform capture backend not implemented in scaffold")
+var (
+	// ErrNotImplemented indicates a platform backend requires native permissions or tools.
+	ErrNotImplemented = errors.New("platform capture backend not available on this host")
+	// ErrNoCaptureTool indicates no screen capture encoder (ffmpeg/gstreamer) was found on PATH.
+	ErrNoCaptureTool = errors.New("no screen capture encoder (ffmpeg) found in PATH")
+)
 
 // DisplayInfo describes a capturable monitor or virtual display.
 type DisplayInfo struct {
@@ -25,6 +25,27 @@ type DisplayInfo struct {
 	Height  int     `json:"height"`
 	Scale   float64 `json:"scale"`
 	Primary bool    `json:"primary"`
+}
+
+// CaptureCapabilities summarizes detected display server, encoders, and
+// per-app audio echo exclusion configuration on the current host.
+type CaptureCapabilities struct {
+	Backend            string   `json:"backend"`
+	DisplayServer      string   `json:"display_server"`
+	HardwareEncoders   []string `json:"hardware_encoders"`
+	AudioExclusionMode string   `json:"audio_exclusion_mode"`
+	ExcludedPID        int      `json:"excluded_pid"`
+	CaptureReady       bool     `json:"capture_ready"`
+	PermissionsHint    string   `json:"permissions_hint,omitempty"`
+}
+
+// AudioExclusionPlan describes which OS audio nodes/processes are excluded from
+// desktop loopback capture so Meet participants never hear their own voices echoed.
+type AudioExclusionPlan struct {
+	Mode            string   `json:"mode"`
+	ExcludedPIDs    []int    `json:"excluded_pids"`
+	ExcludedNodeIDs []string `json:"excluded_node_ids,omitempty"`
+	ExcludedBundles []string `json:"excluded_bundles,omitempty"`
 }
 
 // AudioCaptureConfig controls system audio loopback and echo exclusion.
@@ -38,30 +59,62 @@ type AudioCaptureConfig struct {
 
 // CaptureOptions configures a capture session.
 type CaptureOptions struct {
-	DisplayID string
-	TargetFPS int
-	Codec     string // e.g. "h264", "av1", "vp9"
-	Audio     AudioCaptureConfig
+	DisplayID        string
+	TargetFPS        int
+	Codec            string // e.g. "vp8", "h264", "av1"
+	BitrateKbps      int
+	AllowTestPattern bool // Allows synthetic VP8 test stream on headless hosts
+	Audio            AudioCaptureConfig
+	OnVideoFrame     func(VideoFrame)
+	OnAudioFrame     func(AudioFrame)
 }
 
-// VideoFrame represents an encoded or raw captured video frame.
+// VideoFrame represents an encoded captured video frame ready for WebRTC RTP packetization.
 type VideoFrame struct {
 	DisplayID string
 	Timestamp time.Time
+	Duration  time.Duration
 	KeyFrame  bool
+	Codec     string
 	Data      []byte
 }
 
 // AudioFrame represents captured desktop audio PCM/Opus samples.
 type AudioFrame struct {
 	Timestamp time.Time
+	Duration  time.Duration
 	Data      []byte
 }
 
 // Capturer streams display video and system audio from the host OS.
 type Capturer interface {
 	BackendName() string
+	Capabilities(ctx context.Context) CaptureCapabilities
 	ListDisplays(ctx context.Context) ([]DisplayInfo, error)
+	BuildAudioExclusion(ctx context.Context, cfg AudioCaptureConfig) AudioExclusionPlan
 	Start(ctx context.Context, opts CaptureOptions) error
 	Stop() error
+	IsRunning() bool
+}
+
+// NormalizedExcludedPIDs merges os.Getpid() (when ExcludeSelfAudio is true) with
+// caller-supplied PIDs without duplicates.
+func NormalizedExcludedPIDs(cfg AudioCaptureConfig) []int {
+	seen := make(map[int]struct{})
+	var out []int
+	if cfg.ExcludeSelfAudio {
+		self := os.Getpid()
+		seen[self] = struct{}{}
+		out = append(out, self)
+	}
+	for _, pid := range cfg.ExcludeProcessIDs {
+		if pid <= 0 {
+			continue
+		}
+		if _, exists := seen[pid]; !exists {
+			seen[pid] = struct{}{}
+			out = append(out, pid)
+		}
+	}
+	return out
 }

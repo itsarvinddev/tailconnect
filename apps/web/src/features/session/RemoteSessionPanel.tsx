@@ -1,4 +1,4 @@
-import type { InputEvent, Room } from '@tailassist/protocol';
+import type { CaptureStatusResponse, InputEvent, Room } from '@tailassist/protocol';
 import {
   Activity,
   ClipboardCheck,
@@ -9,9 +9,11 @@ import {
   Monitor,
   MousePointer2,
   OctagonAlert,
+  Play,
   Plug,
   PlugZap,
   ShieldCheck,
+  Square,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -78,6 +80,9 @@ export function RemoteSessionPanel({
 }: RemoteSessionPanelProps) {
   const [selectedRoomId, setSelectedRoomId] = useState<string>('');
   const [selectedPeerId, setSelectedPeerId] = useState<string>('p_host');
+  const [captureStatus, setCaptureStatus] = useState<CaptureStatusResponse | null>(null);
+  const [selectedDisplayId, setSelectedDisplayId] = useState<string>('display-0');
+  const [captureBusy, setCaptureBusy] = useState(false);
   const [excludeMeetAudio, setExcludeMeetAudio] = useState(true);
   const [clipboardSync, setClipboardSync] = useState(true);
   const [fitMode, setFitMode] = useState<'fit' | 'native'>('fit');
@@ -137,6 +142,32 @@ export function RemoteSessionPanel({
     };
   }, [guestSession]);
 
+  // Load host display & encoder capabilities in host mode.
+  useEffect(() => {
+    if (guestSession) return;
+    let active = true;
+    const loadCap = async () => {
+      try {
+        const st = await api.getCaptureStatus();
+        if (!active) return;
+        setCaptureStatus(st);
+        if (st.active_display_id) {
+          setSelectedDisplayId(st.active_display_id);
+        } else if (st.displays[0]?.id) {
+          setSelectedDisplayId(st.displays[0].id);
+        }
+      } catch {
+        // Ignore if backend is offline
+      }
+    };
+    void loadCap();
+    const timer = window.setInterval(() => void loadCap(), 6000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [guestSession]);
+
   // Cleanup on unmount in host mode.
   useEffect(() => {
     return () => {
@@ -150,6 +181,32 @@ export function RemoteSessionPanel({
     snap.connectionState === 'connecting' ||
     snap.wsState === 'connecting' ||
     snap.wsState === 'reconnecting';
+
+  const handleToggleCapture = async () => {
+    if (guestSession || captureBusy) return;
+    setCaptureBusy(true);
+    setActionNotice(null);
+    try {
+      const next = captureStatus?.streaming
+        ? await api.stopCapture()
+        : await api.startCapture({
+            display_id: selectedDisplayId,
+            target_fps: 30,
+            exclude_self_audio: excludeMeetAudio,
+            allow_test_pattern: captureStatus?.display_server === 'headless',
+          });
+      setCaptureStatus(next);
+      setActionNotice(
+        next.streaming
+          ? `Streaming ${next.active_display_id} (${next.backend}) with ${next.audio_exclusion_mode}`
+          : 'Screen capture stopped',
+      );
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : 'Capture toggle failed');
+    } finally {
+      setCaptureBusy(false);
+    }
+  };
 
   const handleToggleConnect = () => {
     if (isConnected || isConnecting) {
@@ -379,6 +436,46 @@ export function RemoteSessionPanel({
             </>
           )}
 
+          {!guestSession && captureStatus && (
+            <>
+              {captureStatus.displays.length > 0 && (
+                <select
+                  aria-label="Select host display"
+                  value={selectedDisplayId}
+                  onChange={(e) => setSelectedDisplayId(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
+                >
+                  {captureStatus.displays.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} ({d.width}×{d.height}
+                      {d.scale > 1 ? ` @${d.scale}x` : ''})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <button
+                type="button"
+                disabled={captureBusy || !captureStatus.capture_ready}
+                onClick={() => void handleToggleCapture()}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
+                  captureStatus.streaming
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                    : 'border-sky-500/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20'
+                }`}
+              >
+                {captureStatus.streaming ? (
+                  <Square className="h-3 w-3" />
+                ) : (
+                  <Play className="h-3 w-3" />
+                )}
+                {captureStatus.streaming
+                  ? `Streaming (${captureStatus.frames_sent}f)`
+                  : 'Start Screen Stream'}
+              </button>
+            </>
+          )}
+
           <button
             type="button"
             onClick={handleToggleConnect}
@@ -451,6 +548,13 @@ export function RemoteSessionPanel({
             <Gauge className="h-3 w-3 text-sky-400" />
             RTT: {rttDisplay} · {activeProfile}
           </span>
+
+          {captureStatus && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-slate-800 bg-slate-950 px-2.5 py-0.5 font-mono text-[11px] text-slate-400">
+              Audio Exclusion: {captureStatus.audio_exclusion_mode} (PID{' '}
+              {captureStatus.excluded_pid})
+            </span>
+          )}
 
           <span
             className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${

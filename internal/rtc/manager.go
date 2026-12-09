@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/pion/webrtc/v4"
 )
@@ -158,6 +159,40 @@ func (m *Manager) BroadcastAll(ctx context.Context, label DataChannelLabel, payl
 
 	for _, p := range peers {
 		_ = p.SendData(ctx, label, payload)
+	}
+}
+
+// BroadcastVideoSample pushes an encoded VP8 video frame to every connected
+// peer's outbound screen track.
+func (m *Manager) BroadcastVideoSample(data []byte, duration time.Duration) {
+	m.mu.RLock()
+	var peers []*PionPeerSession
+	for _, rs := range m.rooms {
+		for _, p := range rs.peers {
+			peers = append(peers, p)
+		}
+	}
+	m.mu.RUnlock()
+
+	for _, p := range peers {
+		_ = p.WriteVideoSample(data, duration)
+	}
+}
+
+// BroadcastAudioSample pushes an encoded Opus audio frame to every connected
+// peer's outbound system audio track.
+func (m *Manager) BroadcastAudioSample(data []byte, duration time.Duration) {
+	m.mu.RLock()
+	var peers []*PionPeerSession
+	for _, rs := range m.rooms {
+		for _, p := range rs.peers {
+			peers = append(peers, p)
+		}
+	}
+	m.mu.RUnlock()
+
+	for _, p := range peers {
+		_ = p.WriteAudioSample(data, duration)
 	}
 }
 

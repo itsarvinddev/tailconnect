@@ -1,0 +1,146 @@
+package signaling
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/itsarvinddev/tailassist/internal/capture"
+	"github.com/itsarvinddev/tailassist/internal/protocol"
+)
+
+func (s *Server) handleCaptureStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.buildCaptureStatus(r.Context()))
+}
+
+func (s *Server) handleCaptureStart(w http.ResponseWriter, r *http.Request) {
+	if s.capturer == nil {
+		writeError(w, http.StatusServiceUnavailable, "capture_unavailable", "capture subsystem is not initialized")
+		return
+	}
+	var req protocol.StartCaptureRequest
+	if err := decodeOptionalJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+
+	displayID := req.DisplayID
+	if displayID == "" {
+		displayID = "display-0"
+	}
+	fps := req.TargetFPS
+	if fps <= 0 {
+		fps = 30
+	}
+	excludeSelf := true
+	if req.ExcludeSelfAudio != nil {
+		excludeSelf = *req.ExcludeSelfAudio
+	}
+
+	// Stop existing stream first if switching displays/settings.
+	if s.capturer.IsRunning() {
+		_ = s.capturer.Stop()
+	}
+
+	caps := s.capturer.Capabilities(r.Context())
+	allowTest := req.AllowTestPattern || caps.DisplayServer == "headless"
+
+	err := s.capturer.Start(context.Background(), capture.CaptureOptions{
+		DisplayID:        displayID,
+		TargetFPS:        fps,
+		BitrateKbps:      req.BitrateKbps,
+		AllowTestPattern: allowTest,
+		Audio: capture.AudioCaptureConfig{
+			Enabled:          true,
+			ExcludeSelfAudio: excludeSelf,
+		},
+		OnVideoFrame: func(frame capture.VideoFrame) {
+			s.captureFrames.Add(1)
+			if s.rtc != nil {
+				s.rtc.BroadcastVideoSample(frame.Data, frame.Duration)
+			}
+		},
+		OnAudioFrame: func(frame capture.AudioFrame) {
+			if s.rtc != nil {
+				s.rtc.BroadcastAudioSample(frame.Data, frame.Duration)
+			}
+		},
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "capture_start_failed", err.Error())
+		return
+	}
+
+	s.captureMu.Lock()
+	s.activeDisplay = displayID
+	s.captureMu.Unlock()
+
+	s.recordAudit(r.Context(), "", "p_host", "capture.started", map[string]any{
+		"display_id":         displayID,
+		"target_fps":         fps,
+		"exclude_self_audio": excludeSelf,
+	})
+
+	writeJSON(w, http.StatusOK, s.buildCaptureStatus(r.Context()))
+}
+
+func (s *Server) handleCaptureStop(w http.ResponseWriter, r *http.Request) {
+	if s.capturer != nil && s.capturer.IsRunning() {
+		_ = s.capturer.Stop()
+		s.recordAudit(r.Context(), "", "p_host", "capture.stopped", nil)
+	}
+	writeJSON(w, http.StatusOK, s.buildCaptureStatus(r.Context()))
+}
+
+func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusResponse {
+	if s.capturer == nil {
+		return protocol.CaptureStatusResponse{
+			Backend:          "disabled",
+			DisplayServer:    "none",
+			HardwareEncoders: []string{},
+			Displays:         []protocol.DisplayInfo{},
+		}
+	}
+	caps := s.capturer.Capabilities(ctx)
+	displays, _ := s.capturer.ListDisplays(ctx)
+	protoDisplays := make([]protocol.DisplayInfo, 0, len(displays))
+	for _, d := range displays {
+		protoDisplays = append(protoDisplays, protocol.DisplayInfo{
+			ID:      d.ID,
+			Name:    d.Name,
+			Width:   d.Width,
+			Height:  d.Height,
+			Scale:   d.Scale,
+			Primary: d.Primary,
+		})
+	}
+	plan := s.capturer.BuildAudioExclusion(ctx, capture.AudioCaptureConfig{
+		Enabled:          true,
+		ExcludeSelfAudio: true,
+	})
+	s.captureMu.RLock()
+	activeDisp := s.activeDisplay
+	s.captureMu.RUnlock()
+	if activeDisp == "" && len(protoDisplays) > 0 {
+		activeDisp = protoDisplays[0].ID
+	}
+
+	return protocol.CaptureStatusResponse{
+		Backend:            caps.Backend,
+		DisplayServer:      caps.DisplayServer,
+		HardwareEncoders:   caps.HardwareEncoders,
+		AudioExclusionMode: caps.AudioExclusionMode,
+		ExcludedPID:        caps.ExcludedPID,
+		CaptureReady:       caps.CaptureReady,
+		Streaming:          s.capturer.IsRunning(),
+		ActiveDisplayID:    activeDisp,
+		FramesSent:         s.captureFrames.Load(),
+		PermissionsHint:    caps.PermissionsHint,
+		Displays:           protoDisplays,
+		AudioExclusion: protocol.AudioExclusionPlan{
+			Mode:            plan.Mode,
+			ExcludedPIDs:    plan.ExcludedPIDs,
+			ExcludedNodeIDs: plan.ExcludedNodeIDs,
+			ExcludedBundles: plan.ExcludedBundles,
+		},
+	}
+}

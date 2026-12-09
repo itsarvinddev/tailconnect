@@ -1,0 +1,45 @@
+package protocol
+
+// DisplayInfo describes a capturable host display.
+type DisplayInfo struct {
+	ID      string  `json:"id"`
+	Name    string  `json:"name"`
+	Width   int     `json:"width"`
+	Height  int     `json:"height"`
+	Scale   float64 `json:"scale"`
+	Primary bool    `json:"primary"`
+}
+
+// AudioExclusionPlan describes how TailAssist excludes its own Meet playback
+// from desktop audio capture on the current OS.
+type AudioExclusionPlan struct {
+	Mode            string   `json:"mode"`
+	ExcludedPIDs    []int    `json:"excluded_pids"`
+	ExcludedNodeIDs []string `json:"excluded_node_ids,omitempty"`
+	ExcludedBundles []string `json:"excluded_bundles,omitempty"`
+}
+
+// CaptureStatusResponse is returned by GET /api/capture/status and POST /api/capture/start|stop.
+type CaptureStatusResponse struct {
+	Backend            string             `json:"backend"`
+	DisplayServer      string             `json:"display_server"`
+	HardwareEncoders   []string           `json:"hardware_encoders"`
+	AudioExclusionMode string             `json:"audio_exclusion_mode"`
+	ExcludedPID        int                `json:"excluded_pid"`
+	CaptureReady       bool               `json:"capture_ready"`
+	Streaming          bool               `json:"streaming"`
+	ActiveDisplayID    string             `json:"active_display_id,omitempty"`
+	FramesSent         uint64             `json:"frames_sent"`
+	PermissionsHint    string             `json:"permissions_hint,omitempty"`
+	Displays           []DisplayInfo      `json:"displays"`
+	AudioExclusion     AudioExclusionPlan `json:"audio_exclusion"`
+}
+
+// StartCaptureRequest is sent to POST /api/capture/start.
+type StartCaptureRequest struct {
+	DisplayID        string `json:"display_id,omitempty"`
+	TargetFPS        int    `json:"target_fps,omitempty"`
+	BitrateKbps      int    `json:"bitrate_kbps,omitempty"`
+	ExcludeSelfAudio *bool  `json:"exclude_self_audio,omitempty"`
+	AllowTestPattern bool   `json:"allow_test_pattern,omitempty"`
+}

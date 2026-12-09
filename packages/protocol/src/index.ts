@@ -1,3 +1,4 @@
+export * from './capture';
 export * from './chat';
 export * from './clipboard';
 export * from './files';

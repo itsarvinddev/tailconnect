@@ -71,3 +71,39 @@ func TestPermissionGuardDefaultViewOnlyAndPanicRevoke(t *testing.T) {
 		t.Fatalf("expected ErrPermissionDenied after PanicRevoke, got %v", err)
 	}
 }
+
+func TestKeymapTranslationsAndPanicHotkeyChord(t *testing.T) {
+	// USB HID 4 ('A'), 40 (Enter), 41 (Escape), 224 (LeftCtrl)
+	for _, tc := range []struct {
+		hid   uint16
+		linux uint16
+		win   uint16
+		mac   uint16
+	}{
+		{4, 30, 0x41, 0x00},
+		{40, 28, 0x0D, 0x24},
+		{41, 1, 0x1B, 0x35},
+		{224, 29, 0xA2, 0x3B},
+	} {
+		if got, ok := HIDToLinuxEvdev(tc.hid); !ok || got != tc.linux {
+			t.Fatalf("HIDToLinuxEvdev(%d) = (%d, %v), want (%d, true)", tc.hid, got, ok, tc.linux)
+		}
+		if got, ok := HIDToWindowsVK(tc.hid); !ok || got != tc.win {
+			t.Fatalf("HIDToWindowsVK(%d) = (0x%X, %v), want (0x%X, true)", tc.hid, got, ok, tc.win)
+		}
+		if got, ok := HIDToDarwinKeyCode(tc.hid); !ok || got != tc.mac {
+			t.Fatalf("HIDToDarwinKeyCode(%d) = (0x%X, %v), want (0x%X, true)", tc.hid, got, ok, tc.mac)
+		}
+	}
+
+	cfg := DefaultPanicHotkey()
+	if !MatchPanicChord(cfg, []string{"ctrl", "alt", "shift"}, 42) {
+		t.Fatal("expected DefaultPanicHotkey to match Ctrl+Alt+Shift+Backspace")
+	}
+	if MatchPanicChord(cfg, []string{"ctrl", "shift"}, 42) {
+		t.Fatal("expected partial modifier chord not to trigger panic")
+	}
+	if MatchPanicChord(cfg, []string{"ctrl", "alt", "shift"}, 4) {
+		t.Fatal("expected wrong key not to trigger panic")
+	}
+}

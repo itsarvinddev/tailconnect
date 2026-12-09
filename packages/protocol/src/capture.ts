@@ -1,0 +1,38 @@
+export interface DisplayInfo {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  scale: number;
+  primary: boolean;
+}
+
+export interface AudioExclusionPlan {
+  mode: string;
+  excluded_pids: number[];
+  excluded_node_ids?: string[];
+  excluded_bundles?: string[];
+}
+
+export interface CaptureStatusResponse {
+  backend: string;
+  display_server: string;
+  hardware_encoders: string[];
+  audio_exclusion_mode: string;
+  excluded_pid: number;
+  capture_ready: boolean;
+  streaming: boolean;
+  active_display_id?: string;
+  frames_sent: number;
+  permissions_hint?: string;
+  displays: DisplayInfo[];
+  audio_exclusion: AudioExclusionPlan;
+}
+
+export interface StartCaptureRequest {
+  display_id?: string;
+  target_fps?: number;
+  bitrate_kbps?: number;
+  exclude_self_audio?: boolean;
+  allow_test_pattern?: boolean;
+}

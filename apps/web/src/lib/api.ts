@@ -1,6 +1,7 @@
 import type {
   ApproveParticipantRequest,
   AuditLogsResponse,
+  CaptureStatusResponse,
   CreateRoomRequest,
   CreateRoomResponse,
   ErrorResponse,
@@ -12,6 +13,7 @@ import type {
   RevokeParticipantRequest,
   Room,
   RoomStatsResponse,
+  StartCaptureRequest,
   TailnetFunnelRequest,
   TailnetLoginResponse,
   TailnetPeersResponse,
@@ -103,6 +105,20 @@ export const api = {
 
   panicRevoke: (): Promise<PanicRevokeResponse> =>
     requestJSON<PanicRevokeResponse>('/api/input/panic', {
+      method: 'POST',
+    }),
+
+  getCaptureStatus: (): Promise<CaptureStatusResponse> =>
+    requestJSON<CaptureStatusResponse>('/api/capture/status'),
+
+  startCapture: (req: StartCaptureRequest = {}): Promise<CaptureStatusResponse> =>
+    requestJSON<CaptureStatusResponse>('/api/capture/start', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  stopCapture: (): Promise<CaptureStatusResponse> =>
+    requestJSON<CaptureStatusResponse>('/api/capture/stop', {
       method: 'POST',
     }),
 

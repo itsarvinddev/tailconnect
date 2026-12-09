@@ -8,8 +8,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/clipboard"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
@@ -35,6 +38,7 @@ type ServerConfig struct {
 	Telemetry      *telemetry.Client
 	InputGuard     *input.PermissionGuard
 	Injector       input.Injector
+	Capturer       capture.Capturer
 	ClipboardGuard *clipboard.LoopGuard
 	EnableRTC      bool
 	ICE            rtc.ICEConfig
@@ -55,6 +59,10 @@ type Server struct {
 	inputGuard     *input.PermissionGuard
 	injector       input.Injector
 	guardedInput   *input.GuardedInjector
+	capturer       capture.Capturer
+	captureMu      sync.RWMutex
+	activeDisplay  string
+	captureFrames  atomic.Uint64
 	clipboardGuard *clipboard.LoopGuard
 	rtc            *rtc.Manager
 	setPeerRoom    func(peerID, roomID string)
@@ -82,6 +90,9 @@ func NewServer(cfg ServerConfig) *Server {
 	if cfg.Injector == nil {
 		cfg.Injector = input.NewPlatformInjector()
 	}
+	if cfg.Capturer == nil && cfg.EnableRTC {
+		cfg.Capturer = capture.NewPlatformCapturer()
+	}
 	if cfg.ClipboardGuard == nil {
 		cfg.ClipboardGuard = clipboard.NewLoopGuard(clipboard.LoopGuardConfig{
 			MaxBytes: 2 * 1024 * 1024,
@@ -99,6 +110,7 @@ func NewServer(cfg ServerConfig) *Server {
 		inputGuard:     cfg.InputGuard,
 		injector:       cfg.Injector,
 		guardedInput:   input.NewGuardedInjector(cfg.InputGuard, cfg.Injector),
+		capturer:       cfg.Capturer,
 		clipboardGuard: cfg.ClipboardGuard,
 		hub:            NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
 		embeddedUI:     cfg.EmbeddedUI,
@@ -122,6 +134,9 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("GET /api/rooms/{id}/stats", s.handleRoomStats)
 	s.mux.HandleFunc("GET /api/rooms/{id}/ws", s.handleRoomWS)
 	s.mux.HandleFunc("POST /api/input/panic", s.handlePanicRevoke)
+	s.mux.HandleFunc("GET /api/capture/status", s.handleCaptureStatus)
+	s.mux.HandleFunc("POST /api/capture/start", s.handleCaptureStart)
+	s.mux.HandleFunc("POST /api/capture/stop", s.handleCaptureStop)
 	s.mux.HandleFunc("GET /api/tailnet/status", s.handleTailnetStatus)
 	s.mux.HandleFunc("GET /api/tailnet/peers", s.handleTailnetPeers)
 	s.mux.HandleFunc("POST /api/tailnet/login", s.handleTailnetLogin)
@@ -142,12 +157,20 @@ func NewServer(cfg ServerConfig) *Server {
 	return s
 }
 
-// Close releases active WebRTC PeerConnections held by the signaling server.
+// Close releases active WebRTC PeerConnections and stops screen capture cleanly.
 func (s *Server) Close() error {
-	if s.rtc != nil {
-		return s.rtc.Close()
+	var errs []error
+	if s.capturer != nil && s.capturer.IsRunning() {
+		if err := s.capturer.Stop(); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return nil
+	if s.rtc != nil {
+		if err := s.rtc.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // ServeHTTP dispatches signaling API requests with clean JSON defaults.
