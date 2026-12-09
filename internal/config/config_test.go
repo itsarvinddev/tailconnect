@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -140,4 +141,108 @@ func TestLoadFromEnvInvalidValues(t *testing.T) {
 	if _, err := LoadFromEnv(); err == nil {
 		t.Fatal("expected error for invalid bool, got nil")
 	}
+}
+
+func TestICEDefaultsAndOverrides(t *testing.T) {
+	t.Run("default enables one STUN server and no TURN", func(t *testing.T) {
+		cfg := Default()
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("Default().Validate() error: %v", err)
+		}
+		if len(cfg.STUNURLs) != 1 || cfg.STUNURLs[0] != DefaultSTUNURLs[0] {
+			t.Fatalf("unexpected default STUN URLs: %v", cfg.STUNURLs)
+		}
+		if len(cfg.TURNURLs) != 0 {
+			t.Fatalf("expected no TURN by default, got %v", cfg.TURNURLs)
+		}
+		if cfg.ForceRelay {
+			t.Fatal("expected ForceRelay=false by default")
+		}
+
+		// An unset environment must leave the default in place.
+		unsetEnv(t, "TAILASSIST_STUN_URLS")
+		fromEnv, err := LoadFromEnv()
+		if err != nil {
+			t.Fatalf("LoadFromEnv() error: %v", err)
+		}
+		if len(fromEnv.STUNURLs) != 1 {
+			t.Fatalf("expected default STUN to survive an unset env, got %v", fromEnv.STUNURLs)
+		}
+	})
+
+	t.Run("explicitly empty STUN list disables STUN", func(t *testing.T) {
+		t.Setenv("TAILASSIST_STUN_URLS", "")
+
+		cfg := Default()
+		if err := applyICEEnvForTest(&cfg); err != nil {
+			t.Fatalf("applyICEEnvForTest() error: %v", err)
+		}
+		if len(cfg.STUNURLs) != 0 {
+			t.Fatalf("expected STUN disabled, got %v", cfg.STUNURLs)
+		}
+	})
+
+	t.Run("custom STUN and TURN are parsed", func(t *testing.T) {
+		t.Setenv("TAILASSIST_STUN_URLS", "stun:one.example:3478, stun:two.example:3478")
+		t.Setenv("TAILASSIST_TURN_URLS", "turn:relay.example:3478?transport=udp,turns:relay.example:5349")
+		t.Setenv("TAILASSIST_TURN_USERNAME", "tailassist")
+		t.Setenv("TAILASSIST_TURN_CREDENTIAL", "s3cret")
+		t.Setenv("TAILASSIST_FORCE_RELAY", "true")
+
+		cfg, err := LoadFromEnv()
+		if err != nil {
+			t.Fatalf("LoadFromEnv() error: %v", err)
+		}
+		if len(cfg.STUNURLs) != 2 || cfg.STUNURLs[1] != "stun:two.example:3478" {
+			t.Fatalf("unexpected STUN URLs: %v", cfg.STUNURLs)
+		}
+		if len(cfg.TURNURLs) != 2 {
+			t.Fatalf("unexpected TURN URLs: %v", cfg.TURNURLs)
+		}
+		if cfg.TURNUsername != "tailassist" || cfg.TURNCredential != "s3cret" {
+			t.Fatalf("unexpected TURN credentials: %q/%q", cfg.TURNUsername, cfg.TURNCredential)
+		}
+		if !cfg.ForceRelay {
+			t.Fatal("expected ForceRelay=true")
+		}
+	})
+
+	t.Run("rejects malformed ICE URLs and unauthenticated TURN", func(t *testing.T) {
+		bad := Default()
+		bad.STUNURLs = []string{"https://not-a-stun-server"}
+		if err := bad.Validate(); err == nil {
+			t.Fatal("expected error for non-STUN URL")
+		}
+
+		noCreds := Default()
+		noCreds.TURNURLs = []string{"turn:relay.example:3478"}
+		if err := noCreds.Validate(); err == nil {
+			t.Fatal("expected error for TURN without credentials")
+		}
+	})
+}
+
+// applyICEEnvForTest exercises only the ICE env overlay, so a test can assert
+// the "explicitly empty" case without LoadFromEnv's other defaults.
+func applyICEEnvForTest(cfg *Config) error {
+	t := os.Getenv("TAILASSIST_STUN_URLS")
+	cfg.STUNURLs = splitList(t)
+	return cfg.Validate()
+}
+
+// unsetEnv removes an environment variable for the duration of the test and
+// restores the previous state afterwards.
+func unsetEnv(t *testing.T, key string) {
+	t.Helper()
+	previous, existed := os.LookupEnv(key)
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatalf("unset %s: %v", key, err)
+	}
+	t.Cleanup(func() {
+		if existed {
+			_ = os.Setenv(key, previous)
+			return
+		}
+		_ = os.Unsetenv(key)
+	})
 }

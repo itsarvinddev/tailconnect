@@ -96,6 +96,7 @@ type NodeStatus struct {
 	TailnetName       string       `json:"tailnet_name,omitempty"`
 	SelfLogin         string       `json:"self_login,omitempty"`
 	SelfDisplayName   string       `json:"self_display_name,omitempty"`
+	SelfDeviceID      string       `json:"self_device_id,omitempty"`
 	FunnelActive      bool         `json:"funnel_active"`
 	FunnelURL         string       `json:"funnel_url,omitempty"`
 	ListenAddr        string       `json:"listen_addr,omitempty"`
@@ -263,6 +264,7 @@ func (n *LocalDevNode) Status() NodeStatus {
 		TailnetName:     "local.dev",
 		SelfLogin:       "dev@local.tailassist",
 		SelfDisplayName: "Local Dev User",
+		SelfDeviceID:    "local-dev-node",
 		FunnelActive:    false,
 		ListenAddr:      n.addr,
 		TailnetIPs:      []string{"127.0.0.1"},

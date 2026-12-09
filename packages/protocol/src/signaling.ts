@@ -102,6 +102,7 @@ export type SignalType =
   | 'chat_message'
   | 'transfer_update'
   | 'clipboard_event'
+  | 'quality_override'
   | 'error';
 
 export interface SignalEnvelope<TPayload = unknown> {
@@ -117,4 +118,12 @@ export interface SignalEnvelope<TPayload = unknown> {
 export interface ErrorResponse {
   error: string;
   code?: string;
+}
+
+export interface QualityOverridePayload {
+  profile: string;
+  bitrate_kbps: number;
+  max_width?: number;
+  max_height?: number;
+  target_fps?: number;
 }

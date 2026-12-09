@@ -313,36 +313,65 @@ func (m *Manager) relayHostScreenTrack(roomID string, pub *PionPeerSession, remo
 
 // BroadcastVideoSample pushes an encoded VP8 video frame to every connected
 // peer's outbound screen track.
+//
+// Rooms fed by the host browser publisher are skipped: both paths write the
+// same outbound track, and interleaving two VP8 streams on it corrupts the
+// picture. The publisher wins while it is connected; native capture resumes
+// automatically once it disconnects.
 func (m *Manager) BroadcastVideoSample(data []byte, duration time.Duration) {
-	m.mu.RLock()
-	var peers []*PionPeerSession
-	for _, rs := range m.rooms {
-		for _, p := range rs.peers {
-			peers = append(peers, p)
-		}
-	}
-	m.mu.RUnlock()
-
-	for _, p := range peers {
+	for _, p := range m.nativeSampleTargets() {
 		_ = p.WriteVideoSample(data, duration)
 	}
 }
 
 // BroadcastAudioSample pushes an encoded Opus audio frame to every connected
-// peer's outbound system audio track.
+// peer's outbound system audio track, skipping publisher-fed rooms for the same
+// reason as BroadcastVideoSample.
 func (m *Manager) BroadcastAudioSample(data []byte, duration time.Duration) {
+	for _, p := range m.nativeSampleTargets() {
+		_ = p.WriteAudioSample(data, duration)
+	}
+}
+
+// nativeSampleTargets returns the viewer sessions that native capture should
+// feed: every viewer in rooms that are not currently fed by the host browser
+// publisher.
+func (m *Manager) nativeSampleTargets() []*PionPeerSession {
 	m.mu.RLock()
+	defer m.mu.RUnlock()
 	var peers []*PionPeerSession
 	for _, rs := range m.rooms {
+		if rs.screenPub != nil {
+			continue
+		}
 		for _, p := range rs.peers {
 			peers = append(peers, p)
 		}
 	}
-	m.mu.RUnlock()
+	return peers
+}
 
-	for _, p := range peers {
-		_ = p.WriteAudioSample(data, duration)
+// RoomHasScreenPublisher reports whether roomID is currently fed by the host
+// browser screen publisher (p_host_share).
+func (m *Manager) RoomHasScreenPublisher(roomID string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rs, ok := m.rooms[roomID]
+	return ok && rs.screenPub != nil
+}
+
+// ActiveRoomIDs lists rooms with at least one viewer PeerConnection.
+func (m *Manager) ActiveRoomIDs() []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]string, 0, len(m.rooms))
+	for roomID, rs := range m.rooms {
+		if len(rs.peers) > 0 {
+			out = append(out, roomID)
+		}
 	}
+	sort.Strings(out)
+	return out
 }
 
 // StatsForRoom returns live QualityStats for all active WebRTC peers in roomID.

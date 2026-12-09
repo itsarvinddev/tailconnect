@@ -1,5 +1,7 @@
 package rtc
 
+import "time"
+
 // VideoProfile defines an adaptive resolution, framerate, and bitrate rung on
 // TailAssist's DERP/bandwidth ladder.
 type VideoProfile struct {
@@ -66,4 +68,127 @@ func SelectVideoProfile(stats QualityStats) VideoProfile {
 		return Profile1080p30
 	}
 	return Profile4K60
+}
+
+// ProfileRank orders the ladder from most constrained (0) to most demanding.
+func ProfileRank(p VideoProfile) int {
+	switch p.Name {
+	case ProfileStaticClarity.Name:
+		return 0
+	case Profile720p15.Name:
+		return 1
+	case Profile1080p30.Name:
+		return 2
+	case Profile4K60.Name:
+		return 3
+	default:
+		return 1
+	}
+}
+
+const (
+	// adaptiveMinInterval stops a burst of evaluations from thrashing the encoder.
+	adaptiveMinInterval = 2 * time.Second
+	// adaptiveUpgradeHold requires the better rung to look stable before climbing.
+	adaptiveUpgradeHold = 10 * time.Second
+	// adaptiveUpgradeCooldown keeps a recent downgrade from being undone instantly.
+	adaptiveUpgradeCooldown = 15 * time.Second
+)
+
+// AdaptiveDecision is the outcome of one ladder evaluation for a room.
+type AdaptiveDecision struct {
+	Profile VideoProfile
+	Changed bool
+	Reason  string
+}
+
+// AdaptiveState holds the hysteresis state for one room's encoder rung.
+//
+// Downgrades apply immediately (interactivity beats sharpness), upgrades must
+// hold for adaptiveUpgradeHold and respect adaptiveUpgradeCooldown, so a
+// momentarily clean link cannot make the encoder oscillate.
+type AdaptiveState struct {
+	current      VideoProfile
+	initialized  bool
+	pending      VideoProfile
+	pendingSince time.Time
+	lastChange   time.Time
+}
+
+// Current returns the rung currently in force.
+func (a *AdaptiveState) Current() VideoProfile {
+	if !a.initialized {
+		return Profile1080p30
+	}
+	return a.current
+}
+
+// Decide evaluates the worst viewer in stats and returns the rung to apply.
+func (a *AdaptiveState) Decide(stats []QualityStats, now time.Time) AdaptiveDecision {
+	if len(stats) == 0 {
+		return AdaptiveDecision{Profile: a.Current(), Reason: "no_peers"}
+	}
+
+	worst := worstStats(stats)
+	target := SelectVideoProfile(worst)
+
+	if !a.initialized {
+		a.initialized = true
+		a.current = target
+		a.lastChange = now
+		a.pending = VideoProfile{}
+		return AdaptiveDecision{Profile: target, Changed: true, Reason: "initial"}
+	}
+
+	if target.Name == a.current.Name {
+		a.pending = VideoProfile{}
+		return AdaptiveDecision{Profile: a.current, Reason: "steady"}
+	}
+
+	if now.Sub(a.lastChange) < adaptiveMinInterval {
+		return AdaptiveDecision{Profile: a.current, Reason: "rate_limited"}
+	}
+
+	downgrade := ProfileRank(target) < ProfileRank(a.current)
+	if downgrade {
+		a.current = target
+		a.lastChange = now
+		a.pending = VideoProfile{}
+		return AdaptiveDecision{Profile: target, Changed: true, Reason: "downgrade"}
+	}
+
+	// Upgrade: require stability and a cooldown since the last change.
+	if a.pending.Name != target.Name {
+		a.pending = target
+		a.pendingSince = now
+	}
+	if now.Sub(a.pendingSince) < adaptiveUpgradeHold || now.Sub(a.lastChange) < adaptiveUpgradeCooldown {
+		return AdaptiveDecision{Profile: a.current, Reason: "upgrade_hold"}
+	}
+
+	a.current = target
+	a.lastChange = now
+	a.pending = VideoProfile{}
+	return AdaptiveDecision{Profile: target, Changed: true, Reason: "upgrade"}
+}
+
+// worstStats aggregates a room's viewers into the most constrained view: highest
+// RTT, highest loss, any relay path, and the lowest measured send bitrate.
+func worstStats(stats []QualityStats) QualityStats {
+	worst := stats[0]
+	for _, st := range stats[1:] {
+		if st.RTTMillis > worst.RTTMillis {
+			worst.RTTMillis = st.RTTMillis
+		}
+		if st.PacketLossRatio > worst.PacketLossRatio {
+			worst.PacketLossRatio = st.PacketLossRatio
+		}
+		if st.RelayedViaDERP {
+			worst.RelayedViaDERP = true
+		}
+		if st.BitrateKbps > 0 && (worst.BitrateKbps == 0 || st.BitrateKbps < worst.BitrateKbps) {
+			worst.BitrateKbps = st.BitrateKbps
+		}
+	}
+	return worst
 }

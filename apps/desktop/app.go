@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/capture"
@@ -16,6 +17,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/files"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailassist/internal/rtc"
 	"github.com/itsarvinddev/tailassist/internal/signaling"
 	"github.com/itsarvinddev/tailassist/internal/storage"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
@@ -74,6 +76,9 @@ type DesktopApp struct {
 	API       *signaling.Server
 	RootMux   *http.ServeMux
 	GuestMux  *http.ServeMux
+	// PeerMux wraps RootMux so host-only routes and host WebSocket identities
+	// require loopback or a verified host login on every listener.
+	PeerMux   http.Handler
 	StartedAt time.Time
 }
 
@@ -151,6 +156,13 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 
 	fileMgr, _ := files.NewManager(cfg.TransfersDir(), cfg.MaxFileBytes)
 
+	var inviteClient tailnet.DeviceInviteClient
+	if strings.TrimSpace(cfg.TailscaleAPIKey) != "" {
+		if client, cErr := tailnet.NewHTTPDeviceInviteClient(cfg.TailscaleAPIKey, "", nil); cErr == nil {
+			inviteClient = client
+		}
+	}
+
 	api := signaling.NewServer(signaling.ServerConfig{
 		Version:        appVersion,
 		Manager:        rooms,
@@ -164,8 +176,17 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		Files:          fileMgr,
 		ClipboardGuard: clipboard.NewLoopGuard(clipboard.LoopGuardConfig{MaxBytes: cfg.MaxClipboardBytes}),
 		EnableRTC:      true,
-		EmbeddedUI:     webui.IsEmbedded(),
-		StartedAt:      started,
+		ICE: rtc.ICEConfig{
+			STUNURLs:     cfg.STUNURLs,
+			TURNURLs:     cfg.TURNURLs,
+			TURNUsername: cfg.TURNUsername,
+			TURNCred:     cfg.TURNCredential,
+			ForceRelay:   cfg.ForceRelay,
+		},
+		EmbeddedUI:    webui.IsEmbedded(),
+		StartedAt:     started,
+		HostLogins:    cfg.HostLogins,
+		DeviceInvites: inviteClient,
 	})
 
 	guestMux.Handle("/api/", api.GuestHandler())
@@ -190,6 +211,7 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		API:       api,
 		RootMux:   mux,
 		GuestMux:  guestMux,
+		PeerMux:   api.PeerHandler(mux),
 		StartedAt: started,
 	}
 }

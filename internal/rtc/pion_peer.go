@@ -54,6 +54,9 @@ type PionPeerSession struct {
 	closed       bool
 	everRelayed  bool
 	packetLoss   float64
+	// Previous outbound byte counter, used to derive a real send bitrate.
+	prevBytesSent uint64
+	prevStatsAt   time.Time
 }
 
 // NewPionPeerSession creates a Pion WebRTC PeerConnection equipped with host
@@ -403,6 +406,8 @@ func (s *PionPeerSession) Stats() QualityStats {
 	s.mu.RLock()
 	closed := s.closed
 	loss := s.packetLoss
+	prevBytes := s.prevBytesSent
+	prevAt := s.prevStatsAt
 	openCount := 0
 	for _, dc := range s.channels {
 		if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
@@ -463,6 +468,60 @@ func (s *PionPeerSession) Stats() QualityStats {
 		if pair.Nominated {
 			break
 		}
+	}
+
+	// RTCP receiver reports describe what the viewer actually received on our
+	// outbound video: real loss and a per-stream RTT, which the candidate pair
+	// alone cannot provide.
+	var (
+		rrLoss      float64
+		rrRTT       float64
+		bytesSent   uint64
+		sampledAt   = time.Now()
+		haveRemote  bool
+		haveOutboud bool
+	)
+	for _, entry := range report {
+		switch stat := entry.(type) {
+		case webrtc.RemoteInboundRTPStreamStats:
+			if stat.Kind != "video" {
+				continue
+			}
+			haveRemote = true
+			if total := int64(stat.PacketsLost) + int64(stat.PacketsReceived); total > 0 && stat.PacketsLost > 0 {
+				rrLoss = float64(stat.PacketsLost) / float64(total)
+			} else if stat.FractionLost > 0 {
+				rrLoss = stat.FractionLost
+			}
+			if stat.RoundTripTime > 0 {
+				rrRTT = stat.RoundTripTime * 1000
+			}
+		case webrtc.OutboundRTPStreamStats:
+			if stat.Kind == "video" {
+				bytesSent = stat.BytesSent
+				haveOutboud = true
+			}
+		}
+	}
+
+	if haveRemote {
+		if rrLoss > 0 {
+			st.PacketLossRatio = rrLoss
+		}
+		if rrRTT > 0 {
+			st.RTTMillis = rrRTT
+		}
+	}
+	if haveOutboud {
+		if prevBytes > 0 && !prevAt.IsZero() && bytesSent >= prevBytes {
+			if elapsed := sampledAt.Sub(prevAt).Seconds(); elapsed > 0 {
+				st.BitrateKbps = int(float64(bytesSent-prevBytes) * 8 / elapsed / 1000)
+			}
+		}
+		s.mu.Lock()
+		s.prevBytesSent = bytesSent
+		s.prevStatsAt = sampledAt
+		s.mu.Unlock()
 	}
 
 	profile := SelectVideoProfile(st)

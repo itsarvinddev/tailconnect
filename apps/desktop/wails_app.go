@@ -100,7 +100,7 @@ func runWailsShell(args []string) error {
 	)
 
 	srv := &http.Server{
-		Handler:           app.RootMux,
+		Handler:           app.PeerMux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 1)

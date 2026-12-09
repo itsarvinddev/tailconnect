@@ -197,6 +197,8 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			}
 		},
 	})
+
+	s.startAdaptiveLoop()
 	s.setPeerRoom = setPeerRoom
 }
 

@@ -274,6 +274,14 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The host participant and the host screen publisher are host credentials:
+	// holding the room token is not enough to speak with host authority.
+	if participantID == hostParticipantID || participantID == rtc.HostScreenPublisherID {
+		if !s.requireHostIdentity(w, r, participantID) {
+			return
+		}
+	}
+
 	isHostScreenPub := participantID == rtc.HostScreenPublisherID
 	var participant protocol.Participant
 	if isHostScreenPub {

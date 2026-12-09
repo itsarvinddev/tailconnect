@@ -55,3 +55,21 @@ export interface TailnetLoginResponse {
 export interface TailnetFunnelRequest {
   enabled: boolean;
 }
+
+export interface CreateDeviceInviteRequest {
+  multi_use?: boolean;
+  allow_exit_node?: boolean;
+  email?: string;
+}
+
+export interface DeviceInvite {
+  id: string;
+  invite_url: string;
+  created_at: string;
+  accepted: boolean;
+}
+
+export interface DeviceInvitesResponse {
+  device_id?: string;
+  invites: DeviceInvite[];
+}

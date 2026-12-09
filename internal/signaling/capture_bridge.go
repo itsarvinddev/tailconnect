@@ -2,6 +2,7 @@ package signaling
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/itsarvinddev/tailassist/internal/capture"
@@ -36,43 +37,13 @@ func (s *Server) handleCaptureStart(w http.ResponseWriter, r *http.Request) {
 		excludeSelf = *req.ExcludeSelfAudio
 	}
 
-	// Stop existing stream first if switching displays/settings.
-	if s.capturer.IsRunning() {
-		_ = s.capturer.Stop()
-	}
-
 	caps := s.capturer.Capabilities(r.Context())
 	allowTest := req.AllowTestPattern || caps.DisplayServer == "headless"
 
-	err := s.capturer.Start(context.Background(), capture.CaptureOptions{
-		DisplayID:        displayID,
-		TargetFPS:        fps,
-		BitrateKbps:      req.BitrateKbps,
-		AllowTestPattern: allowTest,
-		Audio: capture.AudioCaptureConfig{
-			Enabled:          true,
-			ExcludeSelfAudio: excludeSelf,
-		},
-		OnVideoFrame: func(frame capture.VideoFrame) {
-			s.captureFrames.Add(1)
-			if s.rtc != nil {
-				s.rtc.BroadcastVideoSample(frame.Data, frame.Duration)
-			}
-		},
-		OnAudioFrame: func(frame capture.AudioFrame) {
-			if s.rtc != nil {
-				s.rtc.BroadcastAudioSample(frame.Data, frame.Duration)
-			}
-		},
-	})
-	if err != nil {
+	if err := s.startCapture(req, allowTest); err != nil {
 		writeError(w, http.StatusBadRequest, "capture_start_failed", err.Error())
 		return
 	}
-
-	s.captureMu.Lock()
-	s.activeDisplay = displayID
-	s.captureMu.Unlock()
 
 	s.recordAudit(r.Context(), "", "p_host", "capture.started", map[string]any{
 		"display_id":         displayID,
@@ -143,4 +114,63 @@ func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusR
 			ExcludedBundles: plan.ExcludedBundles,
 		},
 	}
+}
+
+// startCapture (re)starts native capture with the given request. It is shared by
+// POST /api/capture/start and the adaptive ladder, which restarts the encoder
+// when the selected rung changes.
+func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) error {
+	if s.capturer == nil {
+		return errors.New("capture subsystem is not initialized")
+	}
+
+	displayID := req.DisplayID
+	if displayID == "" {
+		displayID = "display-0"
+	}
+	fps := req.TargetFPS
+	if fps <= 0 {
+		fps = 30
+	}
+	excludeSelf := true
+	if req.ExcludeSelfAudio != nil {
+		excludeSelf = *req.ExcludeSelfAudio
+	}
+
+	// Stop existing stream first if switching displays/settings.
+	if s.capturer.IsRunning() {
+		_ = s.capturer.Stop()
+	}
+
+	err := s.capturer.Start(context.Background(), capture.CaptureOptions{
+		DisplayID:        displayID,
+		TargetFPS:        fps,
+		BitrateKbps:      req.BitrateKbps,
+		AllowTestPattern: allowTest,
+		Audio: capture.AudioCaptureConfig{
+			Enabled:          true,
+			ExcludeSelfAudio: excludeSelf,
+		},
+		OnVideoFrame: func(frame capture.VideoFrame) {
+			s.captureFrames.Add(1)
+			if s.rtc != nil {
+				s.rtc.BroadcastVideoSample(frame.Data, frame.Duration)
+			}
+		},
+		OnAudioFrame: func(frame capture.AudioFrame) {
+			if s.rtc != nil {
+				s.rtc.BroadcastAudioSample(frame.Data, frame.Duration)
+			}
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	s.captureMu.Lock()
+	s.activeDisplay = displayID
+	s.captureReq = req
+	s.captureAllowTest = allowTest
+	s.captureMu.Unlock()
+	return nil
 }

@@ -17,6 +17,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { DeviceInvitesPanel } from '../../components/tailnet/DeviceInvitesPanel';
 import { api } from '../../lib/api';
 
 interface SettingsPanelProps {
@@ -342,6 +343,8 @@ export function SettingsPanel({
           </dl>
         </section>
       )}
+
+      <DeviceInvitesPanel />
 
       {/* Security Audit Log (SQLite) */}
       <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6">

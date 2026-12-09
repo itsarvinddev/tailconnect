@@ -21,6 +21,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/config"
 	"github.com/itsarvinddev/tailassist/internal/files"
 	"github.com/itsarvinddev/tailassist/internal/input"
+	"github.com/itsarvinddev/tailassist/internal/rtc"
 	"github.com/itsarvinddev/tailassist/internal/signaling"
 	"github.com/itsarvinddev/tailassist/internal/storage"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
@@ -210,6 +211,17 @@ func run(args []string) error {
 		logger.Warn("file transfer staging disabled", "error", fileErr)
 	}
 
+	// One-click cross-tailnet sharing needs a Tailscale API key; without one the
+	// invite endpoints stay disabled rather than failing at request time.
+	var inviteClient tailnet.DeviceInviteClient
+	if strings.TrimSpace(cfg.TailscaleAPIKey) != "" {
+		if client, cErr := tailnet.NewHTTPDeviceInviteClient(cfg.TailscaleAPIKey, "", nil); cErr == nil {
+			inviteClient = client
+		} else {
+			logger.Warn("device-invites disabled", "error", cErr)
+		}
+	}
+
 	apiSrv := signaling.NewServer(signaling.ServerConfig{
 		Version:         appVersion,
 		Manager:         roomMgr,
@@ -223,8 +235,17 @@ func run(args []string) error {
 		ClipboardGuard:  clipboard.NewLoopGuard(clipboard.LoopGuardConfig{MaxBytes: cfg.MaxClipboardBytes}),
 		ClipboardSyncer: clipboard.NewPlatformSyncer(),
 		EnableRTC:       true,
-		EmbeddedUI:      webui.IsEmbedded(),
-		StartedAt:       time.Now().UTC(),
+		ICE: rtc.ICEConfig{
+			STUNURLs:     cfg.STUNURLs,
+			TURNURLs:     cfg.TURNURLs,
+			TURNUsername: cfg.TURNUsername,
+			TURNCred:     cfg.TURNCredential,
+			ForceRelay:   cfg.ForceRelay,
+		},
+		EmbeddedUI:    webui.IsEmbedded(),
+		StartedAt:     time.Now().UTC(),
+		HostLogins:    cfg.HostLogins,
+		DeviceInvites: inviteClient,
 	})
 	defer func() { _ = apiSrv.Close() }()
 
@@ -234,6 +255,10 @@ func run(args []string) error {
 	rootMux := http.NewServeMux()
 	rootMux.Handle("/api/", apiSrv)
 	rootMux.Handle("/", webui.Handler())
+
+	// Every listener that a peer can reach is wrapped so host-only routes and
+	// host WebSocket identities require loopback or a verified host login.
+	peerMux := apiSrv.PeerHandler(rootMux)
 
 	// Always bind the local Host Dashboard listener immediately so users can
 	// complete zero-CLI Tailscale SSO login right in the browser UI.
@@ -248,7 +273,7 @@ func run(args []string) error {
 	}
 
 	localSrv := &http.Server{
-		Handler:           rootMux,
+		Handler:           peerMux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -281,7 +306,7 @@ func run(args []string) error {
 			}
 
 			srv := &http.Server{
-				Handler:           rootMux,
+				Handler:           peerMux,
 				ReadHeaderTimeout: 10 * time.Second,
 			}
 			tailnetMu.Lock()
@@ -303,7 +328,7 @@ func run(args []string) error {
 			if status.Capabilities.HTTPSEnabled {
 				if plainLn, plainErr := tsNode.ListenPlain(":80"); plainErr == nil {
 					pSrv := &http.Server{
-						Handler:           rootMux,
+						Handler:           peerMux,
 						ReadHeaderTimeout: 10 * time.Second,
 					}
 					tailnetMu.Lock()

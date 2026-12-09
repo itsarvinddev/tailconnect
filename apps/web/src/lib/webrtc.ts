@@ -5,9 +5,11 @@ import {
   type InputEvent,
   type PeerQualityStats,
   PROTOCOL_VERSION,
+  type QualityOverridePayload,
   type SignalEnvelope,
   type TransferRecord,
 } from '@tailassist/protocol';
+import { api } from './api';
 import { SignalingSocket, type SignalingSocketState } from './ws';
 
 export const DATA_CHANNEL_LABELS = ['control', 'input', 'clipboard', 'chat', 'files'] as const;
@@ -16,6 +18,27 @@ export type DataChannelName = (typeof DATA_CHANNEL_LABELS)[number];
 export const HOST_SCREEN_PUBLISHER_ID = 'p_host_share';
 
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+
+/**
+ * Resolves the STUN/TURN servers the host is configured with. Guest Browser
+ * (Funnel) sessions need these to traverse NAT; a host that has STUN disabled
+ * deliberately returns an empty list, which is honoured. The built-in default
+ * is only used when the host predates `GET /api/ice` or the request fails.
+ */
+async function resolveICEServers(roomId: string, token: string): Promise<RTCIceServer[]> {
+  try {
+    const res = await api.getICEServers(roomId, token);
+    return (res.ice_servers ?? [])
+      .filter((server) => Array.isArray(server.urls) && server.urls.length > 0)
+      .map((server) => ({
+        urls: server.urls,
+        ...(server.username ? { username: server.username } : {}),
+        ...(server.credential ? { credential: server.credential } : {}),
+      }));
+  } catch {
+    return DEFAULT_ICE_SERVERS;
+  }
+}
 
 export interface WebRTCSessionSnapshot {
   wsState: SignalingSocketState;
@@ -140,6 +163,15 @@ export class TailAssistWebRTC {
     return true;
   }
 
+  /**
+   * The live peer connection, or null before negotiation starts / after
+   * teardown. Callers that poll `getStats()` (the stream HUD) resolve it at
+   * poll time rather than holding a stale reference.
+   */
+  getPeerConnection(): RTCPeerConnection | null {
+    return this.pc;
+  }
+
   sendChat(body: string, senderName: string): boolean {
     const ch = this.channels.get('chat');
     if (ch?.readyState !== 'open') return false;
@@ -228,7 +260,8 @@ export class TailAssistWebRTC {
   private async startPeerNegotiation(): Promise<void> {
     this.offerStarted = true;
     try {
-      const pc = new RTCPeerConnection({ iceServers: DEFAULT_ICE_SERVERS });
+      const iceServers = await resolveICEServers(this.opts.roomId, this.opts.token);
+      const pc = new RTCPeerConnection({ iceServers });
       this.pc = pc;
       this.remoteDescSet = false;
       this.pendingICE = [];
@@ -566,6 +599,9 @@ export class TailAssistHostSharer {
   private pendingICE: RTCIceCandidateInit[] = [];
   private remoteDescSet = false;
   private offerStarted = false;
+  private videoSender: RTCRtpSender | null = null;
+  private sourceWidth = 0;
+  private sourceHeight = 0;
 
   constructor(opts: TailAssistHostSharerOptions) {
     this.opts = opts;
@@ -644,6 +680,7 @@ export class TailAssistHostSharer {
     this.offerStarted = false;
     this.remoteDescSet = false;
     this.pendingICE = [];
+    this.videoSender = null;
 
     if (this.stream) {
       for (const t of this.stream.getTracks()) {
@@ -673,7 +710,8 @@ export class TailAssistHostSharer {
   private async negotiate(stream: MediaStream): Promise<void> {
     this.offerStarted = true;
     try {
-      const pc = new RTCPeerConnection({ iceServers: [] });
+      const iceServers = await resolveICEServers(this.opts.roomId, this.opts.token);
+      const pc = new RTCPeerConnection({ iceServers });
       this.pc = pc;
       this.remoteDescSet = false;
       this.pendingICE = [];
@@ -684,6 +722,10 @@ export class TailAssistHostSharer {
           streams: [stream],
         });
         if (track.kind === 'video') {
+          this.videoSender = transceiver.sender;
+          const settings = track.getSettings();
+          this.sourceWidth = settings.width ?? 0;
+          this.sourceHeight = settings.height ?? 0;
           if (typeof transceiver.setCodecPreferences === 'function') {
             const caps = RTCRtpReceiver.getCapabilities?.('video');
             if (caps?.codecs) {
@@ -700,7 +742,8 @@ export class TailAssistHostSharer {
             if (!params.encodings || params.encodings.length === 0) {
               params.encodings = [{}];
             }
-            params.encodings[0].maxBitrate = 4_000_000;
+            params.encodings[0].maxBitrate = 4_500_000;
+            params.encodings[0].maxFramerate = 30;
             params.degradationPreference = 'maintain-resolution';
             await transceiver.sender.setParameters(params);
           } catch {
@@ -756,6 +799,10 @@ export class TailAssistHostSharer {
 
   private async handleSignal(env: SignalEnvelope): Promise<void> {
     if (!this.pc) return;
+    if (env.type === 'quality_override') {
+      await this.applyQualityOverride(env.payload as QualityOverridePayload | undefined);
+      return;
+    }
     if (env.type === 'sdp_answer') {
       const payload = env.payload as SDPPayload | undefined;
       if (!payload?.sdp) return;
@@ -773,6 +820,42 @@ export class TailAssistHostSharer {
         return;
       }
       await this.pc.addIceCandidate(cand);
+    }
+  }
+
+  /**
+   * Applies an encoder rung chosen by the host's adaptive ladder. Advisory: a
+   * browser that rejects the parameters simply keeps its current encoding.
+   */
+  private async applyQualityOverride(payload: QualityOverridePayload | undefined): Promise<void> {
+    const sender = this.videoSender;
+    if (!sender || !payload || typeof payload.bitrate_kbps !== 'number') return;
+
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      const encoding = params.encodings[0];
+      encoding.maxBitrate = Math.max(100_000, payload.bitrate_kbps * 1000);
+      if (payload.target_fps && payload.target_fps > 0) {
+        encoding.maxFramerate = payload.target_fps;
+      }
+      if (
+        payload.max_width &&
+        payload.max_height &&
+        this.sourceWidth > 0 &&
+        this.sourceHeight > 0
+      ) {
+        const scale = Math.max(
+          payload.max_width / this.sourceWidth,
+          payload.max_height / this.sourceHeight,
+        );
+        encoding.scaleResolutionDownBy = Math.min(1, Math.max(0.25, scale));
+      }
+      await sender.setParameters(params);
+    } catch {
+      // Ignore browsers that reject mid-session parameter changes.
     }
   }
 }

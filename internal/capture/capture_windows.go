@@ -27,10 +27,12 @@ const (
 // WindowsCapturer implements Windows display discovery via Win32 GetSystemMetrics,
 // WASAPI process-tree audio echo exclusion, and DXGI/GDI VP8 IVF capture.
 type WindowsCapturer struct {
-	mu      sync.Mutex
-	running bool
-	cancel  context.CancelFunc
-	done    chan struct{}
+	mu        sync.Mutex
+	running   bool
+	cancel    context.CancelFunc
+	done      chan struct{}
+	audio     *audioPipeline
+	exclusion audioExclusion
 }
 
 // NewPlatformCapturer returns the Windows DXGI / MediaFoundation capturer.
@@ -152,6 +154,24 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 	c.done = done
 	c.mu.Unlock()
 
+	// Audio starts outside the lock: it shells out and may probe the OS.
+	audioProc, exclusion := startPlatformAudio(ctx, opts)
+	c.mu.Lock()
+	stillRunning := c.running
+	c.audio = audioProc
+	c.exclusion = exclusion
+	c.mu.Unlock()
+	if !stillRunning {
+		audioProc.stop()
+		if exclusion != nil {
+			exclusion.restore(context.Background())
+		}
+		return nil
+	}
+	if exclusion != nil {
+		go keepExclusionApplied(runCtx, exclusion)
+	}
+
 	dur := time.Second / time.Duration(fps)
 	go func() {
 		defer close(done)
@@ -160,7 +180,15 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 			c.mu.Lock()
 			c.running = false
 			c.cancel = nil
+			audioProc := c.audio
+			exclusion := c.exclusion
+			c.audio = nil
+			c.exclusion = nil
 			c.mu.Unlock()
+			audioProc.stop()
+			if exclusion != nil {
+				exclusion.restore(context.Background())
+			}
 		}()
 		reader, rErr := NewIVFReader(stdout)
 		if rErr != nil {
@@ -191,6 +219,10 @@ func (c *WindowsCapturer) Stop() error {
 	c.mu.Lock()
 	cancel := c.cancel
 	done := c.done
+	audioProc := c.audio
+	exclusion := c.exclusion
+	c.audio = nil
+	c.exclusion = nil
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -200,6 +232,11 @@ func (c *WindowsCapturer) Stop() error {
 		case <-done:
 		case <-time.After(2 * time.Second):
 		}
+	}
+
+	audioProc.stop()
+	if exclusion != nil {
+		exclusion.restore(context.Background())
 	}
 	return nil
 }

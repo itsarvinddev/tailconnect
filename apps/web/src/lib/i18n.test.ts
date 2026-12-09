@@ -1,0 +1,82 @@
+import { describe, expect, test } from 'bun:test';
+import { de } from '../locales/de';
+import { en } from '../locales/en';
+import { es } from '../locales/es';
+import { fr } from '../locales/fr';
+import { ja } from '../locales/ja';
+import { ko } from '../locales/ko';
+import { pt } from '../locales/pt';
+import { zhHans } from '../locales/zh-Hans';
+import { zhHant } from '../locales/zh-Hant';
+import { normalizeLocale, t } from './i18n';
+
+describe('normalizeLocale', () => {
+  test('maps base languages onto supported locales', () => {
+    expect(normalizeLocale('en')).toBe('en');
+    expect(normalizeLocale('es')).toBe('es');
+    expect(normalizeLocale('de-AT')).toBe('de');
+    expect(normalizeLocale('fr_CA')).toBe('fr');
+    expect(normalizeLocale('pt-BR')).toBe('pt');
+    expect(normalizeLocale('ja-JP')).toBe('ja');
+    expect(normalizeLocale('ko-KR')).toBe('ko');
+  });
+
+  test('splits Chinese into Simplified and Traditional', () => {
+    expect(normalizeLocale('zh')).toBe('zh-Hans');
+    expect(normalizeLocale('zh-CN')).toBe('zh-Hans');
+    expect(normalizeLocale('zh-SG')).toBe('zh-Hans');
+    expect(normalizeLocale('zh-TW')).toBe('zh-Hant');
+    expect(normalizeLocale('zh-HK')).toBe('zh-Hant');
+    expect(normalizeLocale('zh-Hant')).toBe('zh-Hant');
+  });
+
+  test('falls back to English for anything unsupported', () => {
+    expect(normalizeLocale('xx')).toBe('en');
+    expect(normalizeLocale('')).toBe('en');
+    expect(normalizeLocale(null)).toBe('en');
+    expect(normalizeLocale(undefined)).toBe('en');
+    expect(normalizeLocale('   ')).toBe('en');
+  });
+});
+
+describe('t', () => {
+  test('resolves English strings by default', () => {
+    expect(t('common.copy')).toBe('Copy');
+    expect(t('session.viewOnly')).toBe('View Only');
+  });
+
+  test('falls back to the key when it is unknown', () => {
+    expect(t('does.not.exist')).toBe('does.not.exist');
+  });
+
+  test('substitutes {placeholders} and leaves unknown ones intact', () => {
+    expect(t('missing.{name}', { name: 'Arvind' })).toBe('missing.Arvind');
+    expect(t('missing.{name}')).toBe('missing.{name}');
+  });
+});
+
+describe('locale tables', () => {
+  const tables = { es, de, fr, ja, ko, pt, zhHans, zhHant };
+  const englishKeys = Object.keys(en).sort();
+
+  test('every locale covers exactly the English key set', () => {
+    for (const [name, dict] of Object.entries(tables)) {
+      expect(Object.keys(dict).sort(), `${name} key set`).toEqual(englishKeys);
+    }
+  });
+
+  test('no locale ships an empty or whitespace-only string', () => {
+    for (const [name, dict] of Object.entries(tables)) {
+      for (const [key, value] of Object.entries(dict)) {
+        expect(value?.trim().length, `${name}.${key}`).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  test('translations differ from English where a translation exists', () => {
+    expect(es['common.copy']).toBe('Copiar');
+    expect(ja['common.copy']).toBe('コピー');
+    expect(zhHans['common.copy']).toBe('复制');
+    expect(zhHant['common.copy']).toBe('複製');
+  });
+});

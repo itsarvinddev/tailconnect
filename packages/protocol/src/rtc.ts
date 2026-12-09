@@ -55,3 +55,13 @@ export interface ControlMessage {
   stats?: PeerQualityStats;
   sent_at?: string;
 }
+
+export interface ICEServer {
+  urls: string[];
+  username?: string;
+  credential?: string;
+}
+
+export interface ICEServersResponse {
+  ice_servers: ICEServer[];
+}

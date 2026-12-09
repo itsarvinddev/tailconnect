@@ -50,6 +50,7 @@ type TsnetNode struct {
 	tailnetName       string
 	selfLogin         string
 	selfDisplayName   string
+	selfDeviceID      string
 	magicDNSName      string
 	tailnetIPs        []string
 	capabilities      Capabilities
@@ -462,6 +463,7 @@ func (n *TsnetNode) Status() NodeStatus {
 		TailnetName:       n.tailnetName,
 		SelfLogin:         n.selfLogin,
 		SelfDisplayName:   n.selfDisplayName,
+		SelfDeviceID:      n.selfDeviceID,
 		FunnelActive:      n.funnelListener != nil,
 		FunnelURL:         n.funnelURL,
 		ListenAddr:        n.listenAddr,
@@ -570,12 +572,13 @@ func (n *TsnetNode) applyIPNStatus(st *ipnstate.Status) {
 		ips = append(ips, ip.String())
 	}
 
-	var magicDNS, tailnetName, selfLogin, selfDisplay string
+	var magicDNS, tailnetName, selfLogin, selfDisplay, selfDeviceID string
 	if st.CurrentTailnet != nil {
 		tailnetName = st.CurrentTailnet.Name
 	}
 	if st.Self != nil {
 		magicDNS = strings.TrimSuffix(st.Self.DNSName, ".")
+		selfDeviceID = string(st.Self.ID)
 		if profile, ok := st.User[st.Self.UserID]; ok {
 			selfLogin = profile.LoginName
 			selfDisplay = profile.DisplayName
@@ -595,6 +598,7 @@ func (n *TsnetNode) applyIPNStatus(st *ipnstate.Status) {
 	n.tailnetName = tailnetName
 	n.selfLogin = selfLogin
 	n.selfDisplayName = selfDisplay
+	n.selfDeviceID = selfDeviceID
 	n.magicDNSName = magicDNS
 	n.tailnetIPs = ips
 	n.capabilities = caps

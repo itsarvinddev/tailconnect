@@ -118,7 +118,7 @@ func runFallback(args []string) error {
 				logger.Error("desktop tailnet listener failed", "error", listenErr)
 				return
 			}
-			s := &http.Server{Handler: app.RootMux, ReadHeaderTimeout: 10 * time.Second}
+			s := &http.Server{Handler: app.PeerMux, ReadHeaderTimeout: 10 * time.Second}
 			tsMu.Lock()
 			tsSrv = s
 			tsMu.Unlock()
@@ -127,7 +127,7 @@ func runFallback(args []string) error {
 	}
 
 	srv := &http.Server{
-		Handler:           app.RootMux,
+		Handler:           app.PeerMux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

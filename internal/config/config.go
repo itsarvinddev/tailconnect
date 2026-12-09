@@ -36,6 +36,12 @@ const (
 	DefaultPostHogHost       = "https://us.i.posthog.com"
 )
 
+// DefaultSTUNURLs keeps Guest Browser (Funnel) WebRTC reachable across NAT.
+// It matches the STUN server the web viewer already uses, so enabling it
+// introduces no new third party. Set TAILASSIST_STUN_URLS= (empty) to disable
+// STUN entirely and rely on tailnet/LAN host candidates only.
+var DefaultSTUNURLs = []string{"stun:stun.l.google.com:19302"}
+
 // Config holds runtime settings shared by apps/agent and apps/desktop.
 type Config struct {
 	Mode                Mode
@@ -52,6 +58,12 @@ type Config struct {
 	TailscaleAuthKey    string
 	TailscaleControlURL string
 	TailscaleEphemeral  bool
+	HostLogins          []string
+	STUNURLs            []string
+	TURNURLs            []string
+	TURNUsername        string
+	TURNCredential      string
+	ForceRelay          bool
 	LogLevel            string
 	TelemetryEnabled    bool
 	TelemetryBackend    string
@@ -73,6 +85,7 @@ func Default() Config {
 		RoomTTL:           DefaultRoomTTL,
 		MaxClipboardBytes: DefaultMaxClipboardBytes,
 		MaxFileBytes:      DefaultMaxFileBytes,
+		STUNURLs:          append([]string(nil), DefaultSTUNURLs...),
 		LogLevel:          DefaultLogLevel,
 		TelemetryEnabled:  false,
 		TelemetryBackend:  "noop",
@@ -156,6 +169,34 @@ func LoadFromEnv() (Config, error) {
 	if v := strings.TrimSpace(os.Getenv("TAILASSIST_LOG_LEVEL")); v != "" {
 		cfg.LogLevel = strings.ToLower(v)
 	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_HOST_LOGINS")); v != "" {
+		for _, login := range strings.Split(v, ",") {
+			if trimmed := strings.TrimSpace(login); trimmed != "" {
+				cfg.HostLogins = append(cfg.HostLogins, trimmed)
+			}
+		}
+	}
+
+	// STUN/TURN. An explicitly empty TAILASSIST_STUN_URLS disables STUN.
+	if raw, ok := os.LookupEnv("TAILASSIST_STUN_URLS"); ok {
+		cfg.STUNURLs = splitList(raw)
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TURN_URLS")); v != "" {
+		cfg.TURNURLs = splitList(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TURN_USERNAME")); v != "" {
+		cfg.TURNUsername = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TURN_CREDENTIAL")); v != "" {
+		cfg.TURNCredential = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_FORCE_RELAY")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid TAILASSIST_FORCE_RELAY: %w", err)
+		}
+		cfg.ForceRelay = b
+	}
 
 	// Mode-sensitive telemetry defaults: disabled in dev-local, enabled in tailnet
 	// unless overridden by env vars or persisted user preference.
@@ -223,6 +264,15 @@ func (c Config) Validate() error {
 	if c.MaxFileBytes <= 0 {
 		return errors.New("max file bytes must be positive")
 	}
+	if err := validateICEURLs("STUN URL", c.STUNURLs); err != nil {
+		return err
+	}
+	if err := validateICEURLs("TURN URL", c.TURNURLs); err != nil {
+		return err
+	}
+	if len(c.TURNURLs) > 0 && c.TURNUsername == "" && c.TURNCredential == "" {
+		return errors.New("TURN URLs require TAILASSIST_TURN_USERNAME and TAILASSIST_TURN_CREDENTIAL")
+	}
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":
 	default:
@@ -283,4 +333,28 @@ func expandHome(p string) string {
 		}
 	}
 	return p
+}
+
+// splitList parses a comma-separated env value into trimmed, non-empty entries.
+func splitList(raw string) []string {
+	var out []string
+	for _, item := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+// validateICEURLs rejects anything that is not a STUN/TURN URL, so a typo in
+// the environment cannot silently disable NAT traversal.
+func validateICEURLs(name string, urls []string) error {
+	for _, raw := range urls {
+		u := strings.ToLower(strings.TrimSpace(raw))
+		if !strings.HasPrefix(u, "stun:") && !strings.HasPrefix(u, "stuns:") &&
+			!strings.HasPrefix(u, "turn:") && !strings.HasPrefix(u, "turns:") {
+			return fmt.Errorf("%s entry %q must start with stun:, stuns:, turn: or turns:", name, raw)
+		}
+	}
+	return nil
 }

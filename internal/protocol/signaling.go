@@ -193,8 +193,20 @@ const (
 	SignalChatMessage      SignalType = "chat_message"
 	SignalTransferUpdate   SignalType = "transfer_update"
 	SignalClipboardEvent   SignalType = "clipboard_event"
+	SignalQualityOverride  SignalType = "quality_override"
 	SignalError            SignalType = "error"
 )
+
+// QualityOverridePayload tells a host screen publisher which encoder rung to
+// use. It is sent host -> publisher only, as the result of adaptive ladder
+// evaluation, and never grants any authority to the receiver.
+type QualityOverridePayload struct {
+	Profile     string `json:"profile"`
+	BitrateKbps int    `json:"bitrate_kbps"`
+	MaxWidth    int    `json:"max_width,omitempty"`
+	MaxHeight   int    `json:"max_height,omitempty"`
+	TargetFPS   int    `json:"target_fps,omitempty"`
+}
 
 // SignalEnvelope wraps WebRTC signaling and presence messages.
 type SignalEnvelope struct {

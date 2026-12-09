@@ -10,6 +10,7 @@ import type {
   TransferRecord,
 } from '@tailassist/protocol';
 import {
+  Activity,
   ArrowLeft,
   Check,
   ClipboardCheck,
@@ -22,6 +23,7 @@ import {
   Keyboard,
   Maximize2,
   MessageSquare,
+  Monitor,
   MonitorOff,
   MonitorUp,
   MousePointer2,
@@ -37,6 +39,11 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { NativeCapturePanel } from '../../components/capture/NativeCapturePanel';
+import { StatsHud } from '../../components/hud/StatsHud';
+import { LanguageSwitcher } from '../../components/LanguageSwitcher';
+import { MeetStatusPanel } from '../../components/meet/MeetStatusPanel';
+import { RemoteTouchLayer } from '../../components/touch/RemoteTouchLayer';
 import { ApiError, api } from '../../lib/api';
 import {
   browserButtonToProtocol,
@@ -44,6 +51,7 @@ import {
   extractModifiers,
   normalizePointerInViewport,
 } from '../../lib/hid';
+import { useI18n } from '../../lib/i18n';
 import { generateQRMatrix, qrMatrixToSVG } from '../../lib/qrcode';
 import {
   type HostScreenShareState,
@@ -52,7 +60,7 @@ import {
   type WebRTCSessionSnapshot,
 } from '../../lib/webrtc';
 
-type DrawerTab = 'people' | 'chat' | 'files' | 'clipboard' | null;
+type DrawerTab = 'people' | 'chat' | 'files' | 'clipboard' | 'capture' | 'meet' | null;
 
 interface SessionWorkspaceProps {
   /** Host mode: live Room from Host state */
@@ -171,6 +179,8 @@ export function SessionWorkspace({
 }: SessionWorkspaceProps) {
   const isHost = Boolean(hostRoom) && !viewerSession;
   const activeRoomId = hostRoom?.id ?? viewerSession?.roomId ?? '';
+  // Subscribes the whole session subtree to locale changes.
+  const { t } = useI18n();
 
   const [drawer, setDrawer] = useState<DrawerTab>(null);
   const drawerRef = useRef<DrawerTab>(null);
@@ -203,6 +213,8 @@ export function SessionWorkspace({
   const [remoteVideoReady, setRemoteVideoReady] = useState(false);
   const [audioMuted, setAudioMuted] = useState(true);
   const [fitMode, setFitMode] = useState<'fit' | 'native'>('fit');
+  const [hudVisible, setHudVisible] = useState(false);
+  const [clipboardSensitive, setClipboardSensitive] = useState(false);
   const [stickyMods, setStickyMods] = useState<string[]>([]);
   const [typeTextOpen, setTypeTextOpen] = useState(false);
   const [typeTextDraft, setTypeTextDraft] = useState('');
@@ -747,6 +759,8 @@ export function SessionWorkspace({
         origin_peer_id: isHost ? 'p_host' : viewerParticipantId,
         mime_type: 'text/plain',
         content_base64: encodeUTF8Base64(rawText),
+        // Marked entries are dropped by the host LoopGuard and never leave this machine.
+        sensitive: clipboardSensitive,
       };
       const resp = isHost
         ? await api.syncClipboard(payload)
@@ -981,8 +995,8 @@ export function SessionWorkspace({
                   ? `Sharing screen · ${approvedGuests.length} viewer${approvedGuests.length === 1 ? '' : 's'}${hostHealth?.host_os ? ` · ${hostHealth.host_os}` : ''}`
                   : `Screen paused · ${approvedGuests.length} viewer${approvedGuests.length === 1 ? '' : 's'}${hostHealth?.host_os ? ` · ${hostHealth.host_os}` : ''}`
                 : rtcSnap.connectionState === 'connected'
-                  ? `Connected${rttMs !== null ? ` · ${rttMs}ms` : ''}${rtcSnap.relayed ? ' (Relay)' : ' (Direct)'}`
-                  : `Connecting (${rtcSnap.connectionState})...`}
+                  ? `${t('session.connected')}${rttMs !== null ? ` · ${rttMs}ms` : ''} (${rtcSnap.relayed ? t('session.relay') : t('session.direct')})`
+                  : `${t('session.connecting')} (${rtcSnap.connectionState})`}
             </p>
           </div>
         </div>
@@ -1098,15 +1112,29 @@ export function SessionWorkspace({
                 {rtcSnap.inputGranted ? (
                   <>
                     <MousePointer2 className="h-3.5 w-3.5" />
-                    Control On
+                    {t('session.controlOn')}
                   </>
                 ) : (
                   <>
                     <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-                    View Only
+                    {t('session.viewOnly')}
                   </>
                 )}
               </span>
+              <button
+                type="button"
+                aria-pressed={hudVisible}
+                aria-label={hudVisible ? t('hud.hide') : t('hud.show')}
+                title={hudVisible ? t('hud.hide') : t('hud.show')}
+                onClick={() => setHudVisible((v) => !v)}
+                className={`rounded-xl border px-2.5 py-1.5 text-xs transition ${
+                  hudVisible
+                    ? 'border-sky-500/40 bg-sky-500/15 text-sky-200'
+                    : 'border-slate-800 bg-slate-950 text-slate-300 hover:text-white'
+                }`}
+              >
+                <Activity className="h-3.5 w-3.5" />
+              </button>
               <button
                 type="button"
                 aria-label={audioMuted ? 'Unmute remote audio' : 'Mute remote audio'}
@@ -1127,7 +1155,7 @@ export function SessionWorkspace({
               <button
                 type="button"
                 aria-label="Toggle fit mode"
-                title={fitMode === 'fit' ? 'Switch to 1:1 native pixels' : 'Fit to screen'}
+                title={fitMode === 'fit' ? t('session.nativePixels') : t('session.fitToScreen')}
                 onClick={() => setFitMode((m) => (m === 'fit' ? 'native' : 'fit'))}
                 className="rounded-xl border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
               >
@@ -1136,7 +1164,7 @@ export function SessionWorkspace({
               <button
                 type="button"
                 aria-label="Toggle fullscreen"
-                title="Fullscreen"
+                title={t('session.fullscreen')}
                 onClick={() => void handleFullscreen()}
                 className="rounded-xl border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
               >
@@ -1148,11 +1176,13 @@ export function SessionWorkspace({
                   onClick={onLeaveViewer}
                   className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs text-slate-300 hover:text-white"
                 >
-                  Leave
+                  {t('session.leave')}
                 </button>
               )}
             </>
           )}
+
+          <LanguageSwitcher className="ml-1" />
 
           {/* Drawer Toggles — Chat, Files, Clipboard available for BOTH Host and Viewer */}
           <div className="ml-1 flex items-center gap-1 border-l border-slate-800 pl-2">
@@ -1211,6 +1241,34 @@ export function SessionWorkspace({
                 </span>
               )}
             </button>
+            {isHost && (
+              <button
+                type="button"
+                aria-label="Meet status"
+                onClick={() => openDrawer('meet')}
+                className={`relative rounded-xl p-1.5 transition ${
+                  drawer === 'meet'
+                    ? 'bg-sky-500/20 text-sky-200'
+                    : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <Users className="h-4 w-4" />
+              </button>
+            )}
+            {isHost && (
+              <button
+                type="button"
+                aria-label="Native capture"
+                onClick={() => openDrawer('capture')}
+                className={`relative rounded-xl p-1.5 transition ${
+                  drawer === 'capture'
+                    ? 'bg-sky-500/20 text-sky-200'
+                    : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <Monitor className="h-4 w-4" />
+              </button>
+            )}
             <button
               type="button"
               aria-label="Clipboard"
@@ -1484,7 +1542,7 @@ export function SessionWorkspace({
           <div
             ref={stageRef}
             role="application"
-            aria-label="Remote screen"
+            aria-label={t('session.remoteScreen')}
             onDragOver={handleStageDragOver}
             onDragLeave={handleStageDragLeave}
             onDrop={handleStageDrop}
@@ -1535,17 +1593,39 @@ export function SessionWorkspace({
                 fitMode === 'fit' ? 'object-contain' : 'object-none'
               } ${remoteVideoReady ? 'opacity-100' : 'opacity-0'}`}
             />
+            <RemoteTouchLayer
+              stageRef={stageRef}
+              videoRef={remoteVideoRef}
+              enabled={canControl}
+              send={sendHID}
+              fitMode={fitMode}
+            />
+            {hudVisible && (
+              <div
+                data-touch-ui="true"
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerMove={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                onWheel={(e) => e.stopPropagation()}
+                className="absolute top-3 left-3 z-30 max-w-[92%]"
+              >
+                <StatsHud
+                  getPc={() => rtcRef.current?.getPeerConnection() ?? null}
+                  hostStats={rtcSnap.hostStats}
+                  visible={hudVisible}
+                />
+              </div>
+            )}
             {!remoteVideoReady && (
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
                 <div className="h-9 w-9 animate-spin rounded-full border-2 border-slate-700 border-t-sky-400" />
                 <p className="mt-4 text-sm font-medium text-slate-200">
                   {rtcSnap.connectionState === 'connected'
-                    ? 'Connected — waiting for host to share their screen...'
-                    : 'Connecting directly via WebRTC...'}
+                    ? t('session.waitingForHost')
+                    : t('session.connecting')}
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  Video starts automatically the moment the host picks a display. Drop files here
-                  anytime to send to host.
+                  {t('session.videoStartsAutomatically')} {t('session.dropFilesHint')}
                 </p>
               </div>
             )}
@@ -1844,6 +1924,18 @@ export function SessionWorkspace({
               </section>
             )}
 
+            {drawer === 'capture' && isHost && (
+              <div className="flex-1 overflow-y-auto p-4">
+                <NativeCapturePanel />
+              </div>
+            )}
+
+            {drawer === 'meet' && isHost && (
+              <div className="flex-1 overflow-y-auto p-4">
+                <MeetStatusPanel roomId={activeRoomId} />
+              </div>
+            )}
+
             {drawer === 'clipboard' && (
               <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4">
                 <button
@@ -1862,6 +1954,15 @@ export function SessionWorkspace({
                     placeholder="Or paste text here to sync..."
                     className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-xs text-white focus:border-sky-500 focus:outline-none"
                   />
+                  <label className="flex items-center gap-2 text-[11px] text-slate-400">
+                    <input
+                      type="checkbox"
+                      checked={clipboardSensitive}
+                      onChange={(e) => setClipboardSensitive(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-slate-700 bg-slate-950"
+                    />
+                    Mark as sensitive (host drops it, never synced)
+                  </label>
                   <button
                     type="submit"
                     disabled={!clipboardText.trim()}

@@ -63,3 +63,15 @@ type ControlMessage struct {
 	Stats           *PeerQualityStats `json:"stats,omitempty"`
 	SentAt          time.Time         `json:"sent_at,omitempty"`
 }
+
+// ICEServer describes one STUN/TURN server a browser PeerConnection should use.
+type ICEServer struct {
+	URLs       []string `json:"urls"`
+	Username   string   `json:"username,omitempty"`
+	Credential string   `json:"credential,omitempty"`
+}
+
+// ICEServersResponse is returned by GET /api/ice for browser PeerConnections.
+type ICEServersResponse struct {
+	ICEServers []ICEServer `json:"ice_servers"`
+}

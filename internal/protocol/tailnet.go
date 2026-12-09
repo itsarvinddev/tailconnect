@@ -65,3 +65,24 @@ type TailnetLoginResponse struct {
 type TailnetFunnelRequest struct {
 	Enabled bool `json:"enabled"`
 }
+
+// CreateDeviceInviteRequest is sent to POST /api/tailnet/invites.
+type CreateDeviceInviteRequest struct {
+	MultiUse      bool   `json:"multi_use,omitempty"`
+	AllowExitNode bool   `json:"allow_exit_node,omitempty"`
+	Email         string `json:"email,omitempty"`
+}
+
+// DeviceInvite mirrors a Tailscale device-invite on the wire.
+type DeviceInvite struct {
+	ID        string    `json:"id"`
+	InviteURL string    `json:"invite_url"`
+	CreatedAt time.Time `json:"created_at"`
+	Accepted  bool      `json:"accepted"`
+}
+
+// DeviceInvitesResponse is returned by GET /api/tailnet/invites.
+type DeviceInvitesResponse struct {
+	DeviceID string         `json:"device_id,omitempty"`
+	Invites  []DeviceInvite `json:"invites"`
+}

@@ -6,11 +6,15 @@ import type {
   ClipboardStatusResponse,
   ClipboardSyncRequest,
   ClipboardSyncResponse,
+  CreateDeviceInviteRequest,
   CreateRoomRequest,
   CreateRoomResponse,
   CreateTransferRequest,
+  DeviceInvite,
+  DeviceInvitesResponse,
   ErrorResponse,
   HealthResponse,
+  ICEServersResponse,
   JoinRoomRequest,
   JoinRoomResponse,
   ListRoomsResponse,
@@ -87,6 +91,12 @@ function withRoomAuth(path: string, auth?: RoomAuthParams): string {
 export const api = {
   getHealth: (): Promise<HealthResponse> => requestJSON<HealthResponse>('/api/health'),
 
+  /** STUN/TURN servers for the browser PeerConnection (requires a valid room token). */
+  getICEServers: (roomId: string, token: string): Promise<ICEServersResponse> => {
+    const qs = new URLSearchParams({ room: roomId, token });
+    return requestJSON<ICEServersResponse>(`/api/ice?${qs.toString()}`);
+  },
+
   listRooms: (): Promise<ListRoomsResponse> => requestJSON<ListRoomsResponse>('/api/rooms'),
 
   createRoom: (req: CreateRoomRequest = {}): Promise<CreateRoomResponse> =>
@@ -131,6 +141,21 @@ export const api = {
     requestJSON<PanicRevokeResponse>('/api/input/panic', {
       method: 'POST',
     }),
+
+  listDeviceInvites: (): Promise<DeviceInvitesResponse> =>
+    requestJSON<DeviceInvitesResponse>('/api/tailnet/invites'),
+
+  createDeviceInvite: (req: CreateDeviceInviteRequest): Promise<DeviceInvite> =>
+    requestJSON<DeviceInvite>('/api/tailnet/invites', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  deleteDeviceInvite: (id: string): Promise<{ deleted: boolean; id: string }> =>
+    requestJSON<{ deleted: boolean; id: string }>(
+      `/api/tailnet/invites/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
 
   getCaptureStatus: (): Promise<CaptureStatusResponse> =>
     requestJSON<CaptureStatusResponse>('/api/capture/status'),

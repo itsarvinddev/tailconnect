@@ -50,26 +50,40 @@ type ServerConfig struct {
 	StartedAt       time.Time
 	WSPingInterval  time.Duration
 	WSPingTimeout   time.Duration
+	// HostLogins lists extra Tailscale logins allowed to exercise host-only
+	// routes and host WebSocket identities, beyond the node's own login.
+	HostLogins []string
+	// DeviceInvites mints one-click cross-tailnet share invites (nil when no
+	// Tailscale API key is configured).
+	DeviceInvites tailnet.DeviceInviteClient
 }
 
 // Server exposes the /api/* HTTP and WebSocket signaling routes.
 type Server struct {
-	version            string
-	manager            *Manager
-	node               tailnet.Node
-	funnel             FunnelController
-	store              storage.Repository
-	telemetry          *telemetry.Client
-	inputGuard         *input.PermissionGuard
-	injector           input.Injector
-	guardedInput       *input.GuardedInjector
-	inputInjected      atomic.Uint64
-	inputErrMu         sync.RWMutex
-	lastInputErr       string
-	capturer           capture.Capturer
-	captureMu          sync.RWMutex
-	activeDisplay      string
+	version       string
+	manager       *Manager
+	node          tailnet.Node
+	funnel        FunnelController
+	store         storage.Repository
+	telemetry     *telemetry.Client
+	inputGuard    *input.PermissionGuard
+	injector      input.Injector
+	guardedInput  *input.GuardedInjector
+	inputInjected atomic.Uint64
+	inputErrMu    sync.RWMutex
+	lastInputErr  string
+	capturer      capture.Capturer
+	captureMu     sync.RWMutex
+	activeDisplay string
+	// Last capture request, replayed when the adaptive ladder reconfigures the encoder.
+	captureReq         protocol.StartCaptureRequest
+	captureAllowTest   bool
 	captureFrames      atomic.Uint64
+	ice                rtc.ICEConfig
+	adaptiveMu         sync.Mutex
+	adaptive           map[string]*adaptiveRoomState
+	adaptiveStop       chan struct{}
+	lastCaptureTune    time.Time
 	files              *files.Manager
 	clipboardGuard     *clipboard.LoopGuard
 	clipboardSyncer    clipboard.Syncer
@@ -80,6 +94,8 @@ type Server struct {
 	clipboardSensitive atomic.Uint64
 	chatMu             sync.RWMutex
 	chatByRoom         map[string][]protocol.ChatMessage
+	hostLogins         []string
+	deviceInvites      tailnet.DeviceInviteClient
 	rtc                *rtc.Manager
 	setPeerRoom        func(peerID, roomID string)
 	hub                *Hub
@@ -127,10 +143,13 @@ func NewServer(cfg ServerConfig) *Server {
 		injector:        cfg.Injector,
 		guardedInput:    input.NewGuardedInjector(cfg.InputGuard, cfg.Injector),
 		capturer:        cfg.Capturer,
+		ice:             cfg.ICE,
 		files:           cfg.Files,
 		clipboardGuard:  cfg.ClipboardGuard,
 		clipboardSyncer: cfg.ClipboardSyncer,
 		chatByRoom:      make(map[string][]protocol.ChatMessage),
+		hostLogins:      append([]string(nil), cfg.HostLogins...),
+		deviceInvites:   cfg.DeviceInvites,
 		hub:             NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
 		embeddedUI:      cfg.EmbeddedUI,
 		startedAt:       cfg.StartedAt,
@@ -142,6 +161,7 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/ice", s.handleICEServers)
 	s.mux.HandleFunc("GET /api/rooms", s.handleListRooms)
 	s.mux.HandleFunc("POST /api/rooms", s.handleCreateRoom)
 	s.mux.HandleFunc("GET /api/rooms/{id}", s.handleGetRoom)
@@ -180,6 +200,9 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("GET /api/tailnet/peers", s.handleTailnetPeers)
 	s.mux.HandleFunc("POST /api/tailnet/login", s.handleTailnetLogin)
 	s.mux.HandleFunc("POST /api/tailnet/funnel", s.handleTailnetFunnel)
+	s.mux.HandleFunc("GET /api/tailnet/invites", s.handleListDeviceInvites)
+	s.mux.HandleFunc("POST /api/tailnet/invites", s.handleCreateDeviceInvite)
+	s.mux.HandleFunc("DELETE /api/tailnet/invites/{id}", s.handleDeleteDeviceInvite)
 	s.mux.HandleFunc("GET /api/audit", s.handleAuditLogs)
 	s.mux.HandleFunc("GET /api/settings/telemetry", s.handleGetTelemetrySettings)
 	s.mux.HandleFunc("PATCH /api/settings/telemetry", s.handleUpdateTelemetrySettings)
@@ -187,6 +210,7 @@ func NewServer(cfg ServerConfig) *Server {
 
 	// Guest-only Funnel mux: strictly isolates public Funnel traffic from host-only controls.
 	s.guestMux.HandleFunc("GET /api/health", s.handleGuestHealth)
+	s.guestMux.HandleFunc("GET /api/ice", s.handleICEServers)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/join", s.handleJoinRoom)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/ws", s.handleRoomWS)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/chat", s.handleGuestRoomChatGet)
@@ -198,7 +222,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/chunks", s.handleRoomUploadTransferChunk)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/transfers/{tid}/chunks", s.handleRoomDownloadTransferChunk)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/cancel", s.handleRoomCancelTransfer)
-	s.guestMux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+	s.guestMux.HandleFunc(guestDenyPattern, func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusForbidden, "funnel_forbidden", "host-only endpoint is not exposed on public Funnel")
 	})
 
@@ -208,6 +232,7 @@ func NewServer(cfg ServerConfig) *Server {
 // Close releases active WebRTC PeerConnections, stops screen capture, and destroys
 // any open virtual HID devices cleanly.
 func (s *Server) Close() error {
+	s.stopAdaptiveLoop()
 	var errs []error
 	if s.injector != nil {
 		_ = s.injector.ReleaseAll(context.Background())
