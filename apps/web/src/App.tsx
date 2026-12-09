@@ -17,6 +17,7 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { ChatPanel } from './features/chat/ChatPanel';
 import { FilesPanel } from './features/files/FilesPanel';
+import { GuestJoinView } from './features/guest/GuestJoinView';
 import { HostDashboard } from './features/host/HostDashboard';
 import { MeetGridPanel } from './features/meet/MeetGridPanel';
 import { RemoteSessionPanel } from './features/session/RemoteSessionPanel';
@@ -36,6 +37,12 @@ const NAV_TABS: Array<{ key: TabKey; label: string; icon: typeof LayoutDashboard
 ];
 
 export function App() {
+  const [guestLink, setGuestLink] = useState<{ roomId: string; token: string } | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const roomId = params.get('room')?.trim();
+    const token = params.get('token')?.trim();
+    return roomId && token ? { roomId, token } : null;
+  });
   const [activeTab, setActiveTab] = useState<TabKey>('host');
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [tailnetStatus, setTailnetStatus] = useState<TailnetStatusResponse | null>(null);
@@ -49,6 +56,12 @@ export function App() {
   const loadState = useCallback(async () => {
     setLoading(true);
     try {
+      if (guestLink) {
+        const h = await api.getHealth();
+        setHealth(h);
+        setError(null);
+        return;
+      }
       const [h, r, ts, p, audit] = await Promise.all([
         api.getHealth(),
         api.listRooms(),
@@ -71,7 +84,7 @@ export function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [guestLink]);
 
   useEffect(() => {
     void loadState();
@@ -160,53 +173,70 @@ export function App() {
           </div>
         </div>
 
-        <nav className="mx-auto flex max-w-6xl gap-1 overflow-x-auto px-4 pb-2 sm:px-6">
-          {NAV_TABS.map(({ key, label, icon: Icon }) => {
-            const active = activeTab === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setActiveTab(key)}
-                className={`inline-flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-medium transition ${
-                  active
-                    ? 'bg-sky-500/15 text-sky-200 ring-1 ring-sky-500/40'
-                    : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {label}
-                {key === 'host' && pendingTotal > 0 && (
-                  <span className="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
-                    {pendingTotal}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
+        {!guestLink && (
+          <nav className="mx-auto flex max-w-6xl gap-1 overflow-x-auto px-4 pb-2 sm:px-6">
+            {NAV_TABS.map(({ key, label, icon: Icon }) => {
+              const active = activeTab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setActiveTab(key)}
+                  className={`inline-flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-medium transition ${
+                    active
+                      ? 'bg-sky-500/15 text-sky-200 ring-1 ring-sky-500/40'
+                      : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {label}
+                  {key === 'host' && pendingTotal > 0 && (
+                    <span className="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                      {pendingTotal}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        )}
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
-        {activeTab === 'host' && (
-          <HostDashboard
-            health={health}
-            tailnetStatus={tailnetStatus}
-            peers={peers}
-            rooms={rooms}
-            auditLogs={auditLogs}
-            wsState={wsState}
-            loading={loading}
-            error={error}
-            onRefresh={loadState}
-            onRoomsChanged={loadState}
+        {guestLink ? (
+          <GuestJoinView
+            roomId={guestLink.roomId}
+            token={guestLink.token}
+            onExitGuestMode={() => {
+              window.history.replaceState({}, '', '/');
+              setGuestLink(null);
+            }}
           />
+        ) : (
+          <>
+            {activeTab === 'host' && (
+              <HostDashboard
+                health={health}
+                tailnetStatus={tailnetStatus}
+                peers={peers}
+                rooms={rooms}
+                auditLogs={auditLogs}
+                wsState={wsState}
+                loading={loading}
+                error={error}
+                onRefresh={loadState}
+                onRoomsChanged={loadState}
+              />
+            )}
+            {activeTab === 'session' && (
+              <RemoteSessionPanel rooms={rooms} onRoomsChanged={loadState} />
+            )}
+            {activeTab === 'meet' && <MeetGridPanel />}
+            {activeTab === 'chat' && <ChatPanel />}
+            {activeTab === 'files' && <FilesPanel />}
+            {activeTab === 'settings' && <SettingsPanel health={health} />}
+          </>
         )}
-        {activeTab === 'session' && <RemoteSessionPanel />}
-        {activeTab === 'meet' && <MeetGridPanel />}
-        {activeTab === 'chat' && <ChatPanel />}
-        {activeTab === 'files' && <FilesPanel />}
-        {activeTab === 'settings' && <SettingsPanel health={health} />}
       </main>
     </div>
   );

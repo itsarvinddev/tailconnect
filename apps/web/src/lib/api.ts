@@ -8,13 +8,16 @@ import type {
   JoinRoomRequest,
   JoinRoomResponse,
   ListRoomsResponse,
+  PanicRevokeResponse,
   RevokeParticipantRequest,
   Room,
+  RoomStatsResponse,
   TailnetFunnelRequest,
   TailnetLoginResponse,
   TailnetPeersResponse,
   TailnetStatusResponse,
   TelemetryStatus,
+  UpdatePermissionRequest,
   UpdateTelemetryRequest,
 } from '@tailassist/protocol';
 
@@ -87,6 +90,20 @@ export const api = {
     requestJSON<JoinRoomResponse>(`/api/rooms/${encodeURIComponent(roomId)}/revoke`, {
       method: 'POST',
       body: JSON.stringify(req),
+    }),
+
+  updatePermission: (roomId: string, req: UpdatePermissionRequest): Promise<JoinRoomResponse> =>
+    requestJSON<JoinRoomResponse>(`/api/rooms/${encodeURIComponent(roomId)}/permissions`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  getRoomStats: (roomId: string): Promise<RoomStatsResponse> =>
+    requestJSON<RoomStatsResponse>(`/api/rooms/${encodeURIComponent(roomId)}/stats`),
+
+  panicRevoke: (): Promise<PanicRevokeResponse> =>
+    requestJSON<PanicRevokeResponse>('/api/input/panic', {
+      method: 'POST',
     }),
 
   getTelemetrySettings: (): Promise<TelemetryStatus> =>

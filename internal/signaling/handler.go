@@ -10,7 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/itsarvinddev/tailassist/internal/clipboard"
+	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailassist/internal/rtc"
 	"github.com/itsarvinddev/tailassist/internal/storage"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
 	"github.com/itsarvinddev/tailassist/internal/telemetry"
@@ -30,6 +33,11 @@ type ServerConfig struct {
 	Funnel         FunnelController
 	Store          storage.Repository
 	Telemetry      *telemetry.Client
+	InputGuard     *input.PermissionGuard
+	Injector       input.Injector
+	ClipboardGuard *clipboard.LoopGuard
+	EnableRTC      bool
+	ICE            rtc.ICEConfig
 	EmbeddedUI     bool
 	StartedAt      time.Time
 	WSPingInterval time.Duration
@@ -38,17 +46,23 @@ type ServerConfig struct {
 
 // Server exposes the /api/* HTTP and WebSocket signaling routes.
 type Server struct {
-	version    string
-	manager    *Manager
-	node       tailnet.Node
-	funnel     FunnelController
-	store      storage.Repository
-	telemetry  *telemetry.Client
-	hub        *Hub
-	embeddedUI bool
-	startedAt  time.Time
-	mux        *http.ServeMux
-	guestMux   *http.ServeMux
+	version        string
+	manager        *Manager
+	node           tailnet.Node
+	funnel         FunnelController
+	store          storage.Repository
+	telemetry      *telemetry.Client
+	inputGuard     *input.PermissionGuard
+	injector       input.Injector
+	guardedInput   *input.GuardedInjector
+	clipboardGuard *clipboard.LoopGuard
+	rtc            *rtc.Manager
+	setPeerRoom    func(peerID, roomID string)
+	hub            *Hub
+	embeddedUI     bool
+	startedAt      time.Time
+	mux            *http.ServeMux
+	guestMux       *http.ServeMux
 }
 
 // NewServer builds a signaling HTTP Server using Go's stdlib ServeMux.
@@ -62,19 +76,38 @@ func NewServer(cfg ServerConfig) *Server {
 	if cfg.StartedAt.IsZero() {
 		cfg.StartedAt = time.Now().UTC()
 	}
+	if cfg.InputGuard == nil {
+		cfg.InputGuard = input.NewPermissionGuard()
+	}
+	if cfg.Injector == nil {
+		cfg.Injector = input.NewPlatformInjector()
+	}
+	if cfg.ClipboardGuard == nil {
+		cfg.ClipboardGuard = clipboard.NewLoopGuard(clipboard.LoopGuardConfig{
+			MaxBytes: 2 * 1024 * 1024,
+			TTL:      10 * time.Second,
+		})
+	}
 
 	s := &Server{
-		version:    cfg.Version,
-		manager:    cfg.Manager,
-		node:       cfg.Node,
-		funnel:     cfg.Funnel,
-		store:      cfg.Store,
-		telemetry:  cfg.Telemetry,
-		hub:        NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
-		embeddedUI: cfg.EmbeddedUI,
-		startedAt:  cfg.StartedAt,
-		mux:        http.NewServeMux(),
-		guestMux:   http.NewServeMux(),
+		version:        cfg.Version,
+		manager:        cfg.Manager,
+		node:           cfg.Node,
+		funnel:         cfg.Funnel,
+		store:          cfg.Store,
+		telemetry:      cfg.Telemetry,
+		inputGuard:     cfg.InputGuard,
+		injector:       cfg.Injector,
+		guardedInput:   input.NewGuardedInjector(cfg.InputGuard, cfg.Injector),
+		clipboardGuard: cfg.ClipboardGuard,
+		hub:            NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
+		embeddedUI:     cfg.EmbeddedUI,
+		startedAt:      cfg.StartedAt,
+		mux:            http.NewServeMux(),
+		guestMux:       http.NewServeMux(),
+	}
+	if cfg.EnableRTC {
+		s.initRTCBridge(cfg.ICE)
 	}
 
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
@@ -85,7 +118,10 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("POST /api/rooms/{id}/join", s.handleJoinRoom)
 	s.mux.HandleFunc("POST /api/rooms/{id}/approve", s.handleApproveParticipant)
 	s.mux.HandleFunc("POST /api/rooms/{id}/revoke", s.handleRevokeParticipant)
+	s.mux.HandleFunc("POST /api/rooms/{id}/permissions", s.handleUpdatePermissions)
+	s.mux.HandleFunc("GET /api/rooms/{id}/stats", s.handleRoomStats)
 	s.mux.HandleFunc("GET /api/rooms/{id}/ws", s.handleRoomWS)
+	s.mux.HandleFunc("POST /api/input/panic", s.handlePanicRevoke)
 	s.mux.HandleFunc("GET /api/tailnet/status", s.handleTailnetStatus)
 	s.mux.HandleFunc("GET /api/tailnet/peers", s.handleTailnetPeers)
 	s.mux.HandleFunc("POST /api/tailnet/login", s.handleTailnetLogin)
@@ -104,6 +140,14 @@ func NewServer(cfg ServerConfig) *Server {
 	})
 
 	return s
+}
+
+// Close releases active WebRTC PeerConnections held by the signaling server.
+func (s *Server) Close() error {
+	if s.rtc != nil {
+		return s.rtc.Close()
+	}
+	return nil
 }
 
 // ServeHTTP dispatches signaling API requests with clean JSON defaults.
@@ -221,10 +265,23 @@ func (s *Server) handleGetRoom(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCloseRoom(w http.ResponseWriter, r *http.Request) {
 	roomID := r.PathValue("id")
+	var rtcConnected, rtcRelayed bool
+	if s.rtc != nil {
+		rtcConnected, rtcRelayed = s.rtc.RoomTransportSummary(roomID)
+	}
+
 	room, summary, err := s.manager.CloseRoomWithSummary(roomID)
 	if err != nil {
 		writeManagerError(w, err)
 		return
+	}
+	for _, p := range room.Participants {
+		if p.Role != protocol.RoleHost {
+			s.inputGuard.Revoke(p.ID)
+		}
+	}
+	if s.rtc != nil {
+		s.rtc.CloseRoom(roomID)
 	}
 	s.hub.CloseRoom(roomID, "room closed")
 	if s.store != nil && !summary.AlreadyClosed {
@@ -243,7 +300,15 @@ func (s *Server) handleCloseRoom(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if s.telemetry != nil && !summary.AlreadyClosed && summary.PeakApproved >= 2 {
-		s.telemetry.RecordSessionEnd(telemetrySummaryFromRoom(summary))
+		telSummary := telemetrySummaryFromRoom(summary)
+		if rtcConnected {
+			if rtcRelayed {
+				telSummary.Connection = telemetry.ConnectionDERPRelay
+			} else {
+				telSummary.Connection = telemetry.ConnectionP2PDirect
+			}
+		}
+		s.telemetry.RecordSessionEnd(telSummary)
 	}
 	writeJSON(w, http.StatusOK, protocol.CreateRoomResponse{Room: room})
 }
@@ -303,6 +368,11 @@ func (s *Server) handleApproveParticipant(w http.ResponseWriter, r *http.Request
 		writeManagerError(w, err)
 		return
 	}
+	if req.GrantInput {
+		s.inputGuard.Grant(participant.ID)
+	} else {
+		s.inputGuard.Revoke(participant.ID)
+	}
 	s.notifyApprovalChange(roomID, participant, "")
 	if s.store != nil {
 		_ = s.store.UpsertPeer(r.Context(), storage.PeerRecord{
@@ -348,6 +418,10 @@ func (s *Server) handleRevokeParticipant(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		writeManagerError(w, err)
 		return
+	}
+	s.inputGuard.Revoke(participant.ID)
+	if s.rtc != nil {
+		s.rtc.RemovePeer(roomID, participant.ID)
 	}
 	s.notifyApprovalChange(roomID, participant, req.Reason)
 	if s.store != nil {

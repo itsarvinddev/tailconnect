@@ -1,0 +1,395 @@
+package signaling
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/itsarvinddev/tailassist/internal/clipboard"
+	"github.com/itsarvinddev/tailassist/internal/input"
+	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailassist/internal/rtc"
+	"github.com/itsarvinddev/tailassist/internal/storage"
+)
+
+type sdpPayload struct {
+	SDP string `json:"sdp"`
+}
+
+// initRTCBridge wires the host-side Pion WebRTC Manager, DataChannelRouter,
+// PermissionGuard, and clipboard LoopGuard onto Server.
+func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
+	router := rtc.NewDataChannelRouter()
+
+	var peerRoomMu sync.RWMutex
+	peerRooms := make(map[string]string)
+
+	setPeerRoom := func(peerID, roomID string) {
+		peerRoomMu.Lock()
+		peerRooms[peerID] = roomID
+		peerRoomMu.Unlock()
+	}
+	getPeerRoom := func(peerID string) string {
+		peerRoomMu.RLock()
+		defer peerRoomMu.RUnlock()
+		return peerRooms[peerID]
+	}
+
+	_ = router.Register(rtc.ChannelInput, func(ctx context.Context, peerID string, payload []byte) error {
+		var ev protocol.InputEvent
+		if err := protocol.DecodeJSON(payload, &ev); err != nil {
+			return err
+		}
+		roomID := getPeerRoom(peerID)
+		if !s.inputGuard.CanInject(peerID) {
+			granted := false
+			s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
+				Kind:         "input_denied",
+				InputGranted: &granted,
+				Reason:       "view_only",
+				SentAt:       time.Now().UTC(),
+			})
+			return input.ErrPermissionDenied
+		}
+		if err := s.guardedInput.InjectForPeer(ctx, peerID, ev); err != nil {
+			// On headless hosts without an OS display server, treat ErrNotImplemented
+			// as a validated dry-run so protocol & PermissionGuard enforcement stays testable.
+			if !errors.Is(err, input.ErrNotImplemented) {
+				return err
+			}
+		}
+		return nil
+	})
+
+	_ = router.Register(rtc.ChannelControl, func(ctx context.Context, peerID string, payload []byte) error {
+		var msg protocol.ControlMessage
+		if err := protocol.DecodeJSON(payload, &msg); err != nil {
+			return err
+		}
+		roomID := getPeerRoom(peerID)
+		if roomID == "" || s.rtc == nil {
+			return nil
+		}
+		switch msg.Kind {
+		case "quality_request":
+			for _, st := range s.rtc.StatsForRoom(roomID) {
+				if st.PeerID == peerID {
+					ps := toProtocolPeerStats(st)
+					granted := s.inputGuard.CanInject(peerID)
+					s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
+						Kind:         "quality_stats",
+						InputGranted: &granted,
+						Stats:        &ps,
+						SentAt:       time.Now().UTC(),
+					})
+					break
+				}
+			}
+		case "quality_override":
+			granted := s.inputGuard.CanInject(peerID)
+			s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
+				Kind:            "quality_override",
+				InputGranted:    &granted,
+				QualityOverride: msg.QualityOverride,
+				SentAt:          time.Now().UTC(),
+			})
+		}
+		return nil
+	})
+
+	_ = router.Register(rtc.ChannelChat, func(ctx context.Context, peerID string, payload []byte) error {
+		var msg protocol.ChatMessage
+		if err := protocol.DecodeJSON(payload, &msg); err != nil {
+			return err
+		}
+		if err := msg.Validate(); err != nil {
+			return err
+		}
+		roomID := getPeerRoom(peerID)
+		if roomID != "" && s.rtc != nil {
+			s.rtc.BroadcastRoom(ctx, roomID, peerID, rtc.ChannelChat, payload)
+		}
+		return nil
+	})
+
+	_ = router.Register(rtc.ChannelClipboard, func(ctx context.Context, peerID string, payload []byte) error {
+		var ev protocol.ClipboardEvent
+		if err := protocol.DecodeJSON(payload, &ev); err != nil {
+			return err
+		}
+		if err := ev.Validate(); err != nil {
+			return err
+		}
+		if s.clipboardGuard != nil {
+			decoded, err := base64.StdEncoding.DecodeString(ev.ContentBase64)
+			if err != nil {
+				return err
+			}
+			if _, err := s.clipboardGuard.CheckAndRecord(clipboard.Item{
+				MIMEType:  ev.MIMEType,
+				Data:      decoded,
+				Sensitive: ev.Sensitive,
+			}); err != nil {
+				return nil
+			}
+		}
+		roomID := getPeerRoom(peerID)
+		if roomID != "" && s.rtc != nil {
+			s.rtc.BroadcastRoom(ctx, roomID, peerID, rtc.ChannelClipboard, payload)
+		}
+		return nil
+	})
+
+	s.rtc = rtc.NewManager(rtc.ManagerConfig{
+		ICE:    iceCfg,
+		Router: router,
+		OnICECandidate: func(roomID, peerID, candidateJSON string) {
+			s.hub.SendTo(roomID, peerID, protocol.SignalEnvelope{
+				Version:  protocol.Version,
+				Type:     protocol.SignalICECandidate,
+				RoomID:   roomID,
+				SenderID: "p_host",
+				TargetID: peerID,
+				SentAt:   time.Now().UTC(),
+				Payload:  json.RawMessage(candidateJSON),
+			})
+		},
+		OnChannelOpen: func(roomID, peerID string, label rtc.DataChannelLabel) {
+			setPeerRoom(peerID, roomID)
+			if label == rtc.ChannelControl {
+				granted := s.inputGuard.CanInject(peerID)
+				s.sendControlToPeer(context.Background(), roomID, peerID, protocol.ControlMessage{
+					Kind:         "permission_update",
+					InputGranted: &granted,
+					SentAt:       time.Now().UTC(),
+				})
+			}
+		},
+	})
+	s.setPeerRoom = setPeerRoom
+}
+
+// handleHostSignalingEnvelope intercepts SDP offers and trickle ICE candidates
+// targeted at p_host when the embedded Pion WebRTC manager is enabled.
+func (s *Server) handleHostSignalingEnvelope(ctx context.Context, client *wsClient, env protocol.SignalEnvelope) bool {
+	if s.rtc == nil || env.TargetID != "p_host" {
+		return false
+	}
+
+	switch env.Type {
+	case protocol.SignalSDPOffer:
+		var offer sdpPayload
+		if err := json.Unmarshal(env.Payload, &offer); err != nil || strings.TrimSpace(offer.SDP) == "" {
+			s.sendWSError(client, "invalid_sdp", "sdp_offer payload must contain non-empty sdp")
+			return true
+		}
+		if s.setPeerRoom != nil {
+			s.setPeerRoom(client.participantID, client.roomID)
+		}
+		answerSDP, err := s.rtc.HandleOffer(ctx, client.roomID, client.participantID, offer.SDP)
+		if err != nil {
+			s.sendWSError(client, "rtc_offer_failed", err.Error())
+			return true
+		}
+		answerBytes, _ := json.Marshal(sdpPayload{SDP: answerSDP})
+		s.hub.SendTo(client.roomID, client.participantID, protocol.SignalEnvelope{
+			Version:  protocol.Version,
+			Type:     protocol.SignalSDPAnswer,
+			RoomID:   client.roomID,
+			SenderID: "p_host",
+			TargetID: client.participantID,
+			SentAt:   time.Now().UTC(),
+			Payload:  answerBytes,
+		})
+		return true
+
+	case protocol.SignalICECandidate:
+		if len(env.Payload) > 0 {
+			_ = s.rtc.HandleICECandidate(ctx, client.roomID, client.participantID, string(env.Payload))
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) handleUpdatePermissions(w http.ResponseWriter, r *http.Request) {
+	roomID := r.PathValue("id")
+	var req protocol.UpdatePermissionRequest
+	if err := decodeStrictJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+
+	participant, err := s.manager.SetParticipantInputGrant(roomID, req.ParticipantID, req.GrantInput)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+
+	if req.GrantInput {
+		s.inputGuard.Grant(participant.ID)
+	} else {
+		s.inputGuard.Revoke(participant.ID)
+	}
+
+	granted := req.GrantInput
+	s.sendControlToPeer(r.Context(), roomID, participant.ID, protocol.ControlMessage{
+		Kind:         "permission_update",
+		InputGranted: &granted,
+		SentAt:       time.Now().UTC(),
+	})
+
+	if payload, err := json.Marshal(map[string]any{
+		"participant":   participant,
+		"input_granted": granted,
+	}); err == nil {
+		env := protocol.SignalEnvelope{
+			Version:  protocol.Version,
+			Type:     protocol.SignalPermissionUpdate,
+			RoomID:   roomID,
+			SenderID: "p_host",
+			TargetID: participant.ID,
+			SentAt:   time.Now().UTC(),
+			Payload:  payload,
+		}
+		s.hub.SendTo(roomID, participant.ID, env)
+		s.hub.BroadcastRoom(roomID, participant.ID, env)
+	}
+
+	action := "input.revoked"
+	if req.GrantInput {
+		action = "input.granted"
+	}
+	s.recordAudit(r.Context(), roomID, "p_host", action, map[string]any{
+		"participant_id": participant.ID,
+		"display_name":   participant.DisplayName,
+		"grant_input":    req.GrantInput,
+	})
+
+	writeJSON(w, http.StatusOK, protocol.JoinRoomResponse{
+		RoomID:      roomID,
+		Participant: participant,
+	})
+}
+
+func (s *Server) handlePanicRevoke(w http.ResponseWriter, r *http.Request) {
+	revokedRoomPeers := s.manager.RevokeAllInputGrants()
+	grantedBefore := len(s.inputGuard.GrantedPeers())
+	if grantedBefore > revokedRoomPeers {
+		revokedRoomPeers = grantedBefore
+	}
+
+	if err := s.inputGuard.PanicRevoke(r.Context(), s.injector); err != nil && !errors.Is(err, input.ErrNotImplemented) {
+		writeError(w, http.StatusInternalServerError, "panic_revoke_failed", err.Error())
+		return
+	}
+
+	granted := false
+	if s.rtc != nil {
+		if raw, err := json.Marshal(protocol.ControlMessage{
+			Kind:         "panic_cut",
+			InputGranted: &granted,
+			Reason:       "host_panic_revoke",
+			SentAt:       time.Now().UTC(),
+		}); err == nil {
+			s.rtc.BroadcastAll(r.Context(), rtc.ChannelControl, raw)
+		}
+	}
+
+	// Notify connected room WS participants so HUD updates immediately.
+	for _, room := range s.manager.ListRooms() {
+		if payload, err := json.Marshal(map[string]any{
+			"panic_cut":     true,
+			"input_granted": false,
+		}); err == nil {
+			s.hub.BroadcastRoom(room.ID, "", protocol.SignalEnvelope{
+				Version:  protocol.Version,
+				Type:     protocol.SignalPermissionUpdate,
+				RoomID:   room.ID,
+				SenderID: "p_host",
+				SentAt:   time.Now().UTC(),
+				Payload:  payload,
+			})
+		}
+	}
+
+	panicCount := s.inputGuard.PanicCount()
+	if s.store != nil {
+		_ = s.store.AppendAuditLog(r.Context(), storage.AuditLogRecord{
+			ActorID:    "p_host",
+			Action:     "input.panic_revoke",
+			DetailJSON: mustJSON(map[string]any{"revoked_peers": revokedRoomPeers, "panic_count": panicCount}),
+			CreatedAt:  time.Now().UTC(),
+		})
+	}
+
+	writeJSON(w, http.StatusOK, protocol.PanicRevokeResponse{
+		PanicCount:   panicCount,
+		RevokedPeers: revokedRoomPeers,
+	})
+}
+
+func (s *Server) handleRoomStats(w http.ResponseWriter, r *http.Request) {
+	roomID := r.PathValue("id")
+	if _, err := s.manager.GetRoom(roomID); err != nil {
+		writeManagerError(w, err)
+		return
+	}
+
+	peers := make([]protocol.PeerQualityStats, 0)
+	if s.rtc != nil {
+		for _, st := range s.rtc.StatsForRoom(roomID) {
+			peers = append(peers, toProtocolPeerStats(st))
+		}
+	}
+
+	writeJSON(w, http.StatusOK, protocol.RoomStatsResponse{
+		RoomID:     roomID,
+		Peers:      peers,
+		PanicCount: s.inputGuard.PanicCount(),
+	})
+}
+
+func (s *Server) sendControlToPeer(ctx context.Context, roomID, peerID string, msg protocol.ControlMessage) {
+	if s.rtc == nil || roomID == "" || peerID == "" {
+		return
+	}
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	_ = s.rtc.SendToPeer(ctx, roomID, peerID, rtc.ChannelControl, raw)
+}
+
+func toProtocolPeerStats(st rtc.QualityStats) protocol.PeerQualityStats {
+	return protocol.PeerQualityStats{
+		PeerID:          st.PeerID,
+		ICEState:        st.ICEState,
+		CandidateType:   st.CandidateType,
+		RTTMillis:       st.RTTMillis,
+		PacketLossRatio: st.PacketLossRatio,
+		BitrateKbps:     st.BitrateKbps,
+		RelayedViaDERP:  st.RelayedViaDERP,
+		QualityProfile:  st.QualityProfile,
+		TargetFPS:       st.TargetFPS,
+		OpenChannels:    st.OpenChannels,
+	}
+}
+
+func mustJSON(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "{}"
+	}
+	return string(raw)
+}

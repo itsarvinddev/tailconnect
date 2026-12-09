@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/itsarvinddev/tailassist/internal/clipboard"
 	"github.com/itsarvinddev/tailassist/internal/config"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
@@ -106,14 +107,18 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 	}
 
 	api := signaling.NewServer(signaling.ServerConfig{
-		Version:    desktopVersion,
-		Manager:    rooms,
-		Node:       node,
-		Funnel:     funnelSrv,
-		Store:      store,
-		Telemetry:  telemetryClient,
-		EmbeddedUI: webui.IsEmbedded(),
-		StartedAt:  started,
+		Version:        desktopVersion,
+		Manager:        rooms,
+		Node:           node,
+		Funnel:         funnelSrv,
+		Store:          store,
+		Telemetry:      telemetryClient,
+		InputGuard:     guard,
+		Injector:       input.NewPlatformInjector(),
+		ClipboardGuard: clipboard.NewLoopGuard(clipboard.LoopGuardConfig{MaxBytes: cfg.MaxClipboardBytes}),
+		EnableRTC:      true,
+		EmbeddedUI:     webui.IsEmbedded(),
+		StartedAt:      started,
 	})
 
 	guestMux.Handle("/api/", api.GuestHandler())

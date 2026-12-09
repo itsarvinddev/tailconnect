@@ -17,7 +17,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/itsarvinddev/tailassist/internal/clipboard"
 	"github.com/itsarvinddev/tailassist/internal/config"
+	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/signaling"
 	"github.com/itsarvinddev/tailassist/internal/storage"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
@@ -198,15 +200,20 @@ func run(args []string) error {
 	}
 
 	apiSrv := signaling.NewServer(signaling.ServerConfig{
-		Version:    appVersion,
-		Manager:    roomMgr,
-		Node:       node,
-		Funnel:     funnelSrv,
-		Store:      store,
-		Telemetry:  telemetryClient,
-		EmbeddedUI: webui.IsEmbedded(),
-		StartedAt:  time.Now().UTC(),
+		Version:        appVersion,
+		Manager:        roomMgr,
+		Node:           node,
+		Funnel:         funnelSrv,
+		Store:          store,
+		Telemetry:      telemetryClient,
+		InputGuard:     input.NewPermissionGuard(),
+		Injector:       input.NewPlatformInjector(),
+		ClipboardGuard: clipboard.NewLoopGuard(clipboard.LoopGuardConfig{MaxBytes: cfg.MaxClipboardBytes}),
+		EnableRTC:      true,
+		EmbeddedUI:     webui.IsEmbedded(),
+		StartedAt:      time.Now().UTC(),
 	})
+	defer func() { _ = apiSrv.Close() }()
 
 	guestMux.Handle("/api/", apiSrv.GuestHandler())
 	guestMux.Handle("/", webui.Handler())

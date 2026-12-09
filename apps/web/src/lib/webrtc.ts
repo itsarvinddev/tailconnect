@@ -1,0 +1,413 @@
+import {
+  type ControlMessage,
+  type InputEvent,
+  type PeerQualityStats,
+  PROTOCOL_VERSION,
+  type SignalEnvelope,
+} from '@tailassist/protocol';
+import { SignalingSocket, type SignalingSocketState } from './ws';
+
+export const DATA_CHANNEL_LABELS = ['control', 'input', 'clipboard', 'chat', 'files'] as const;
+export type DataChannelName = (typeof DATA_CHANNEL_LABELS)[number];
+
+export interface WebRTCSessionSnapshot {
+  wsState: SignalingSocketState;
+  connectionState: RTCPeerConnectionState | 'idle';
+  iceState: RTCIceConnectionState | 'new';
+  openChannels: DataChannelName[];
+  inputGranted: boolean;
+  inputDeniedCount: number;
+  qualityOverride: string;
+  hostStats: PeerQualityStats | null;
+  localRttMs: number | null;
+  localCandidateType: string;
+  relayed: boolean;
+  lastControlNotice: string | null;
+  error: string | null;
+}
+
+export interface TailAssistWebRTCOptions {
+  roomId: string;
+  participantId: string;
+  token: string;
+  onSnapshot: (snap: WebRTCSessionSnapshot) => void;
+  onRemoteStream?: (stream: MediaStream) => void;
+  onApprovalChanged?: (state: string) => void;
+}
+
+interface SDPPayload {
+  sdp?: string;
+}
+
+/**
+ * Browser WebRTC engine negotiating 1-on-1 screen/audio tracks and the 5
+ * canonical SCTP DataChannels directly against the TailAssist Go Pion host.
+ */
+export class TailAssistWebRTC {
+  private readonly opts: TailAssistWebRTCOptions;
+  private socket: SignalingSocket | null = null;
+  private pc: RTCPeerConnection | null = null;
+  private channels = new Map<DataChannelName, RTCDataChannel>();
+  private pendingICE: RTCIceCandidateInit[] = [];
+  private remoteDescSet = false;
+  private statsTimer: number | null = null;
+  private offerStarted = false;
+  private remoteStream: MediaStream | null = null;
+
+  private snap: WebRTCSessionSnapshot = {
+    wsState: 'closed',
+    connectionState: 'idle',
+    iceState: 'new',
+    openChannels: [],
+    inputGranted: false,
+    inputDeniedCount: 0,
+    qualityOverride: 'auto',
+    hostStats: null,
+    localRttMs: null,
+    localCandidateType: '',
+    relayed: false,
+    lastControlNotice: null,
+    error: null,
+  };
+
+  constructor(opts: TailAssistWebRTCOptions) {
+    this.opts = opts;
+  }
+
+  connect(): void {
+    this.disconnect();
+    this.update({ error: null, lastControlNotice: null });
+
+    this.socket = new SignalingSocket({
+      roomId: this.opts.roomId,
+      participantId: this.opts.participantId,
+      token: this.opts.token,
+      onStateChange: (wsState) => {
+        this.update({ wsState });
+        if (wsState === 'connected' && !this.offerStarted) {
+          void this.startPeerNegotiation();
+        }
+      },
+      onMessage: (env) => {
+        void this.handleSignal(env);
+      },
+    });
+    this.socket.connect();
+  }
+
+  sendInput(ev: InputEvent): boolean {
+    const ch = this.channels.get('input');
+    if (ch?.readyState !== 'open') return false;
+    ch.send(JSON.stringify(ev));
+    return true;
+  }
+
+  sendControl(msg: ControlMessage): boolean {
+    const ch = this.channels.get('control');
+    if (ch?.readyState !== 'open') return false;
+    ch.send(JSON.stringify({ ...msg, sent_at: new Date().toISOString() }));
+    return true;
+  }
+
+  requestQualityOverride(profile: string): void {
+    this.update({ qualityOverride: profile });
+    this.sendControl({ kind: 'quality_override', quality_override: profile });
+  }
+
+  disconnect(): void {
+    if (this.statsTimer !== null) {
+      window.clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
+    this.offerStarted = false;
+    this.remoteDescSet = false;
+    this.pendingICE = [];
+
+    for (const ch of this.channels.values()) {
+      try {
+        ch.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+    this.channels.clear();
+
+    if (this.pc) {
+      this.pc.close();
+      this.pc = null;
+    }
+    if (this.socket) {
+      this.socket.close();
+      this.socket = null;
+    }
+    this.remoteStream = null;
+
+    this.update({
+      wsState: 'closed',
+      connectionState: 'idle',
+      iceState: 'new',
+      openChannels: [],
+      localRttMs: null,
+    });
+  }
+
+  private async startPeerNegotiation(): Promise<void> {
+    this.offerStarted = true;
+    try {
+      const pc = new RTCPeerConnection({ iceServers: [] });
+      this.pc = pc;
+      this.remoteDescSet = false;
+      this.pendingICE = [];
+
+      // Request host screen video + audio tracks (recvonly).
+      pc.addTransceiver('video', { direction: 'recvonly' });
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+
+      pc.ontrack = (event) => {
+        if (!this.remoteStream) {
+          this.remoteStream = event.streams[0] ?? new MediaStream();
+        }
+        if (!this.remoteStream.getTracks().includes(event.track)) {
+          this.remoteStream.addTrack(event.track);
+        }
+        this.opts.onRemoteStream?.(this.remoteStream);
+      };
+
+      pc.onicecandidate = (event) => {
+        if (!event.candidate || !this.socket) return;
+        this.socket.send({
+          version: PROTOCOL_VERSION,
+          type: 'ice_candidate',
+          room_id: this.opts.roomId,
+          sender_id: this.opts.participantId,
+          target_id: 'p_host',
+          sent_at: new Date().toISOString(),
+          payload: event.candidate.toJSON(),
+        });
+      };
+
+      pc.onconnectionstatechange = () => {
+        this.update({ connectionState: pc.connectionState });
+        if (pc.connectionState === 'connected') {
+          this.startStatsPolling();
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        this.update({ iceState: pc.iceConnectionState });
+      };
+
+      // Open the 5 canonical SCTP DataChannels matching docs/protocol.md.
+      for (const label of DATA_CHANNEL_LABELS) {
+        const init: RTCDataChannelInit =
+          label === 'input' ? { ordered: false, maxRetransmits: 0 } : { ordered: true };
+        const dc = pc.createDataChannel(label, init);
+        this.channels.set(label, dc);
+
+        dc.onopen = () => {
+          this.syncOpenChannels();
+          if (label === 'control') {
+            this.sendControl({ kind: 'quality_request' });
+          }
+        };
+        dc.onclose = () => this.syncOpenChannels();
+        dc.onmessage = (event) => {
+          if (label === 'control' && typeof event.data === 'string') {
+            this.handleControlMessage(event.data);
+          }
+        };
+      }
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      this.socket?.send({
+        version: PROTOCOL_VERSION,
+        type: 'sdp_offer',
+        room_id: this.opts.roomId,
+        sender_id: this.opts.participantId,
+        target_id: 'p_host',
+        sent_at: new Date().toISOString(),
+        payload: { sdp: offer.sdp },
+      });
+    } catch (err) {
+      this.offerStarted = false;
+      this.update({
+        error: err instanceof Error ? err.message : 'WebRTC negotiation failed',
+      });
+    }
+  }
+
+  private async handleSignal(env: SignalEnvelope): Promise<void> {
+    switch (env.type) {
+      case 'sdp_answer': {
+        const payload = env.payload as SDPPayload | undefined;
+        if (!this.pc || !payload?.sdp) return;
+        await this.pc.setRemoteDescription({ type: 'answer', sdp: payload.sdp });
+        this.remoteDescSet = true;
+        for (const cand of this.pendingICE) {
+          await this.pc.addIceCandidate(cand);
+        }
+        this.pendingICE = [];
+        return;
+      }
+
+      case 'ice_candidate': {
+        const cand = env.payload as RTCIceCandidateInit | undefined;
+        if (!this.pc || !cand?.candidate) return;
+        if (!this.remoteDescSet) {
+          this.pendingICE.push(cand);
+          return;
+        }
+        await this.pc.addIceCandidate(cand);
+        return;
+      }
+
+      case 'approval_update': {
+        const body = env.payload as
+          | { participant?: { approval_state?: string; input_granted?: boolean } }
+          | undefined;
+        const state = body?.participant?.approval_state;
+        if (state) {
+          this.opts.onApprovalChanged?.(state);
+          if (state === 'approved' && !this.offerStarted) {
+            void this.startPeerNegotiation();
+          }
+        }
+        if (typeof body?.participant?.input_granted === 'boolean') {
+          this.update({ inputGranted: body.participant.input_granted });
+        }
+        return;
+      }
+
+      case 'permission_update': {
+        const body = env.payload as { input_granted?: boolean; panic_cut?: boolean } | undefined;
+        if (typeof body?.input_granted === 'boolean') {
+          this.update({
+            inputGranted: body.input_granted,
+            lastControlNotice: body.panic_cut
+              ? 'Host triggered Panic Cut — all remote input revoked'
+              : body.input_granted
+                ? 'Host granted remote input control'
+                : 'Host switched session to View-Only',
+          });
+        }
+        return;
+      }
+
+      case 'error': {
+        const errPayload = env.payload as { error?: string; code?: string } | undefined;
+        if (errPayload?.code === 'not_approved') {
+          // Waiting for host approval — reset offerStarted so we negotiate once approved!
+          this.offerStarted = false;
+          this.update({ lastControlNotice: 'Waiting for Host Approval Gate...' });
+        } else if (errPayload?.error) {
+          this.update({ error: errPayload.error });
+        }
+        return;
+      }
+    }
+  }
+
+  private handleControlMessage(raw: string): void {
+    try {
+      const msg = JSON.parse(raw) as ControlMessage;
+      switch (msg.kind) {
+        case 'permission_update':
+          this.update({
+            inputGranted: Boolean(msg.input_granted),
+            lastControlNotice: msg.input_granted
+              ? 'Remote input control active'
+              : 'Session is View-Only',
+          });
+          break;
+        case 'panic_cut':
+          this.update({
+            inputGranted: false,
+            lastControlNotice: 'Panic Cut executed by host — input immediately revoked',
+          });
+          break;
+        case 'input_denied':
+          this.update({
+            inputGranted: false,
+            inputDeniedCount: this.snap.inputDeniedCount + 1,
+            lastControlNotice: 'Input blocked by host PermissionGuard (View-Only)',
+          });
+          break;
+        case 'quality_stats':
+          this.update({
+            hostStats: msg.stats ?? null,
+            inputGranted:
+              typeof msg.input_granted === 'boolean' ? msg.input_granted : this.snap.inputGranted,
+          });
+          break;
+        case 'quality_override':
+          if (msg.quality_override) {
+            this.update({
+              qualityOverride: msg.quality_override,
+              lastControlNotice: `Quality profile set to ${msg.quality_override}`,
+            });
+          }
+          break;
+      }
+    } catch {
+      // ignore malformed control message
+    }
+  }
+
+  private startStatsPolling(): void {
+    if (this.statsTimer !== null) return;
+    this.statsTimer = window.setInterval(() => {
+      void this.pollLocalStats();
+      this.sendControl({ kind: 'quality_request' });
+    }, 2000);
+  }
+
+  private async pollLocalStats(): Promise<void> {
+    if (!this.pc) return;
+    try {
+      const report = await this.pc.getStats();
+      const candidates = new Map<string, { candidateType?: string }>();
+      let rttMs: number | null = null;
+      let candidateType = '';
+      let relayed = false;
+
+      report.forEach((stat) => {
+        if (stat.type === 'local-candidate' || stat.type === 'remote-candidate') {
+          candidates.set(stat.id, { candidateType: stat.candidateType });
+        }
+      });
+
+      report.forEach((stat) => {
+        if (stat.type === 'candidate-pair' && (stat.nominated || stat.state === 'succeeded')) {
+          if (typeof stat.currentRoundTripTime === 'number') {
+            rttMs = Math.round(stat.currentRoundTripTime * 1000 * 10) / 10;
+          }
+          const local = candidates.get(stat.localCandidateId);
+          const remote = candidates.get(stat.remoteCandidateId);
+          candidateType = local?.candidateType ?? remote?.candidateType ?? '';
+          relayed = local?.candidateType === 'relay' || remote?.candidateType === 'relay';
+        }
+      });
+
+      this.update({ localRttMs: rttMs, localCandidateType: candidateType, relayed });
+    } catch {
+      // ignore transient getStats errors
+    }
+  }
+
+  private syncOpenChannels(): void {
+    const open: DataChannelName[] = [];
+    for (const [label, ch] of this.channels.entries()) {
+      if (ch.readyState === 'open') {
+        open.push(label);
+      }
+    }
+    this.update({ openChannels: open });
+  }
+
+  private update(patch: Partial<WebRTCSessionSnapshot>): void {
+    this.snap = { ...this.snap, ...patch };
+    this.opts.onSnapshot(this.snap);
+  }
+}

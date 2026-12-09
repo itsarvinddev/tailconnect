@@ -74,6 +74,9 @@ func runFallback(args []string) error {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	app := NewDesktopApp(cfg)
+	if app.API != nil {
+		defer func() { _ = app.API.Close() }()
+	}
 	if app.Store != nil {
 		defer func() { _ = app.Store.Close() }()
 	}

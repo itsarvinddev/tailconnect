@@ -428,6 +428,9 @@ func (s *Server) readWSLoop(ctx context.Context, client *wsClient) {
 		}
 
 		if env.TargetID != "" {
+			if s.handleHostSignalingEnvelope(ctx, client, env) {
+				continue
+			}
 			if !s.hub.SendTo(client.roomID, env.TargetID, env) {
 				s.sendWSError(client, "target_offline", "target participant is not connected")
 			}

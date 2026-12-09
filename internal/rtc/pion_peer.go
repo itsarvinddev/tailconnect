@@ -1,0 +1,470 @@
+package rtc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
+)
+
+// PionPeerConfig configures a production Pion WebRTC PeerConnection session.
+type PionPeerConfig struct {
+	PeerID            string
+	ICE               ICEConfig
+	Router            *DataChannelRouter
+	OnICECandidate    func(peerID string, candidateJSON string)
+	OnStateChange     func(peerID string, state webrtc.PeerConnectionState, stats QualityStats)
+	OnDataChannelOpen func(peerID string, label DataChannelLabel)
+	OnTrack           func(peerID string, track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver)
+}
+
+// PionPeerSession wraps a github.com/pion/webrtc/v4 PeerConnection with
+// labeled SCTP DataChannels, screen/audio local tracks, buffered trickle ICE,
+// and live candidate-pair quality telemetry.
+type PionPeerSession struct {
+	peerID     string
+	cfg        PionPeerConfig
+	pc         *webrtc.PeerConnection
+	videoTrack *webrtc.TrackLocalStaticSample
+	audioTrack *webrtc.TrackLocalStaticSample
+
+	mu           sync.RWMutex
+	channels     map[DataChannelLabel]*webrtc.DataChannel
+	pendingICE   []webrtc.ICECandidateInit
+	remoteDescOK bool
+	closed       bool
+	everRelayed  bool
+	packetLoss   float64
+}
+
+// NewPionPeerSession creates a Pion WebRTC PeerConnection equipped with host
+// screen video (VP8) and system audio (Opus) tracks and DataChannel routing.
+func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
+	if strings.TrimSpace(cfg.PeerID) == "" {
+		return nil, errors.New("peer ID is required")
+	}
+
+	rtcCfg := buildWebRTCConfig(cfg.ICE)
+	pc, err := webrtc.NewPeerConnection(rtcCfg)
+	if err != nil {
+		return nil, fmt.Errorf("create pion PeerConnection: %w", err)
+	}
+
+	videoTrack, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8},
+		"screen-video",
+		"tailassist-host",
+	)
+	if err != nil {
+		_ = pc.Close()
+		return nil, fmt.Errorf("create screen video track: %w", err)
+	}
+	if _, err := pc.AddTrack(videoTrack); err != nil {
+		_ = pc.Close()
+		return nil, fmt.Errorf("add screen video track: %w", err)
+	}
+
+	audioTrack, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
+		"screen-audio",
+		"tailassist-host",
+	)
+	if err != nil {
+		_ = pc.Close()
+		return nil, fmt.Errorf("create screen audio track: %w", err)
+	}
+	if _, err := pc.AddTrack(audioTrack); err != nil {
+		_ = pc.Close()
+		return nil, fmt.Errorf("add screen audio track: %w", err)
+	}
+
+	sess := &PionPeerSession{
+		peerID:     cfg.PeerID,
+		cfg:        cfg,
+		pc:         pc,
+		videoTrack: videoTrack,
+		audioTrack: audioTrack,
+		channels:   make(map[DataChannelLabel]*webrtc.DataChannel),
+	}
+
+	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c == nil || cfg.OnICECandidate == nil {
+			return
+		}
+		raw, err := json.Marshal(c.ToJSON())
+		if err == nil {
+			cfg.OnICECandidate(sess.peerID, string(raw))
+		}
+	})
+
+	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		st := sess.Stats()
+		if st.RelayedViaDERP {
+			sess.mu.Lock()
+			sess.everRelayed = true
+			sess.mu.Unlock()
+		}
+		if cfg.OnStateChange != nil {
+			cfg.OnStateChange(sess.peerID, state, st)
+		}
+	})
+
+	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
+		sess.attachDataChannel(dc)
+	})
+
+	pc.OnTrack(func(track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
+		if cfg.OnTrack != nil {
+			cfg.OnTrack(sess.peerID, track, receiver)
+		}
+	})
+
+	return sess, nil
+}
+
+// PeerID returns the signaling participant ID for this session.
+func (s *PionPeerSession) PeerID() string {
+	return s.peerID
+}
+
+// CreateOffer initializes the 5 canonical SCTP DataChannels and produces a
+// local SDP offer (used when initiating a connection from Go or in loopback tests).
+func (s *PionPeerSession) CreateOffer(_ context.Context) (string, error) {
+	for _, label := range AllDataChannels {
+		dc, err := s.pc.CreateDataChannel(string(label), DataChannelOptions(label))
+		if err != nil {
+			return "", fmt.Errorf("create data channel %s: %w", label, err)
+		}
+		s.attachDataChannel(dc)
+	}
+
+	offer, err := s.pc.CreateOffer(nil)
+	if err != nil {
+		return "", fmt.Errorf("create SDP offer: %w", err)
+	}
+	if err := s.pc.SetLocalDescription(offer); err != nil {
+		return "", fmt.Errorf("set local offer description: %w", err)
+	}
+	return offer.SDP, nil
+}
+
+// SetRemoteAnswer applies an answer SDP to an initiating PeerConnection and
+// flushes any buffered trickle ICE candidates.
+func (s *PionPeerSession) SetRemoteAnswer(_ context.Context, answerSDP string) error {
+	if strings.TrimSpace(answerSDP) == "" {
+		return errors.New("answer SDP must not be empty")
+	}
+	if err := s.pc.SetRemoteDescription(webrtc.SessionDescription{
+		Type: webrtc.SDPTypeAnswer,
+		SDP:  answerSDP,
+	}); err != nil {
+		return fmt.Errorf("set remote answer: %w", err)
+	}
+	return s.flushPendingICE()
+}
+
+// SetRemoteOffer applies an incoming browser/peer SDP offer, flushes buffered
+// ICE candidates, creates the host's SDP answer, and returns answerSDP.
+func (s *PionPeerSession) SetRemoteOffer(_ context.Context, offerSDP string) (string, error) {
+	if strings.TrimSpace(offerSDP) == "" {
+		return "", errors.New("offer SDP must not be empty")
+	}
+	if err := s.pc.SetRemoteDescription(webrtc.SessionDescription{
+		Type: webrtc.SDPTypeOffer,
+		SDP:  offerSDP,
+	}); err != nil {
+		return "", fmt.Errorf("set remote offer: %w", err)
+	}
+	if err := s.flushPendingICE(); err != nil {
+		return "", err
+	}
+
+	answer, err := s.pc.CreateAnswer(nil)
+	if err != nil {
+		return "", fmt.Errorf("create SDP answer: %w", err)
+	}
+	if err := s.pc.SetLocalDescription(answer); err != nil {
+		return "", fmt.Errorf("set local answer: %w", err)
+	}
+	return answer.SDP, nil
+}
+
+// AddICECandidate applies a trickle ICE candidate JSON or raw candidate string,
+// buffering cleanly if called before SetRemoteOffer / SetRemoteAnswer.
+func (s *PionPeerSession) AddICECandidate(_ context.Context, candidate string) error {
+	trimmed := strings.TrimSpace(candidate)
+	if trimmed == "" {
+		return nil
+	}
+	var init webrtc.ICECandidateInit
+	if strings.HasPrefix(trimmed, "{") {
+		if err := json.Unmarshal([]byte(trimmed), &init); err != nil {
+			return fmt.Errorf("decode ICE candidate JSON: %w", err)
+		}
+	} else {
+		init = webrtc.ICECandidateInit{Candidate: trimmed}
+	}
+	if strings.TrimSpace(init.Candidate) == "" {
+		return nil
+	}
+
+	s.mu.Lock()
+	if !s.remoteDescOK {
+		s.pendingICE = append(s.pendingICE, init)
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
+
+	if err := s.pc.AddICECandidate(init); err != nil {
+		return fmt.Errorf("add ICE candidate: %w", err)
+	}
+	return nil
+}
+
+// SendData transmits payload over the open labeled SCTP DataChannel.
+func (s *PionPeerSession) SendData(_ context.Context, label DataChannelLabel, payload []byte) error {
+	s.mu.RLock()
+	dc, ok := s.channels[label]
+	closed := s.closed
+	s.mu.RUnlock()
+
+	if closed || !ok || dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
+		return fmt.Errorf("%w: %s", ErrChannelNotOpen, label)
+	}
+	return dc.Send(payload)
+}
+
+// WriteVideoSample writes an encoded screen video sample to the outbound VP8 track.
+func (s *PionPeerSession) WriteVideoSample(data []byte, duration time.Duration) error {
+	if s.videoTrack == nil {
+		return errors.New("video track not initialized")
+	}
+	return s.videoTrack.WriteSample(media.Sample{
+		Data:     data,
+		Duration: duration,
+	})
+}
+
+// WriteAudioSample writes an encoded Opus audio sample to the outbound audio track.
+func (s *PionPeerSession) WriteAudioSample(data []byte, duration time.Duration) error {
+	if s.audioTrack == nil {
+		return errors.New("audio track not initialized")
+	}
+	return s.audioTrack.WriteSample(media.Sample{
+		Data:     data,
+		Duration: duration,
+	})
+}
+
+// SetPacketLossRatio updates observed RTCP loss ratio for adaptive profile selection.
+func (s *PionPeerSession) SetPacketLossRatio(ratio float64) {
+	if ratio < 0 {
+		ratio = 0
+	}
+	if ratio > 1 {
+		ratio = 1
+	}
+	s.mu.Lock()
+	s.packetLoss = ratio
+	s.mu.Unlock()
+}
+
+// Stats inspects Pion's ICE candidate-pair statistics to report RTT, relay status,
+// open DataChannel count, and the active adaptive VideoProfile rung.
+func (s *PionPeerSession) Stats() QualityStats {
+	s.mu.RLock()
+	closed := s.closed
+	loss := s.packetLoss
+	openCount := 0
+	for _, dc := range s.channels {
+		if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
+			openCount++
+		}
+	}
+	s.mu.RUnlock()
+
+	st := QualityStats{
+		PeerID:          s.peerID,
+		ICEState:        s.pc.ICEConnectionState().String(),
+		PacketLossRatio: loss,
+		OpenChannels:    openCount,
+	}
+	if closed || s.pc.ConnectionState() == webrtc.PeerConnectionStateClosed {
+		profile := SelectVideoProfile(st)
+		st.QualityProfile = profile.Name
+		st.TargetFPS = profile.TargetFPS
+		st.BitrateKbps = profile.BitrateKbps
+		return st
+	}
+
+	report := s.pc.GetStats()
+	candidates := make(map[string]webrtc.ICECandidateStats)
+	for _, entry := range report {
+		if cs, ok := entry.(webrtc.ICECandidateStats); ok {
+			candidates[cs.ID] = cs
+		}
+	}
+
+	for _, entry := range report {
+		pair, ok := entry.(webrtc.ICECandidatePairStats)
+		if !ok {
+			continue
+		}
+		if !pair.Nominated && pair.State != webrtc.StatsICECandidatePairStateSucceeded {
+			continue
+		}
+		if pair.CurrentRoundTripTime > 0 {
+			st.RTTMillis = pair.CurrentRoundTripTime * 1000
+		}
+		if pair.AvailableOutgoingBitrate > 0 {
+			st.BitrateKbps = int(pair.AvailableOutgoingBitrate / 1000)
+		}
+		localCand := candidates[pair.LocalCandidateID]
+		remoteCand := candidates[pair.RemoteCandidateID]
+		var candType string
+		if localCand.CandidateType != webrtc.ICECandidateTypeUnknown {
+			candType = localCand.CandidateType.String()
+		} else if remoteCand.CandidateType != webrtc.ICECandidateTypeUnknown {
+			candType = remoteCand.CandidateType.String()
+		}
+		st.CandidateType = candType
+		if localCand.CandidateType == webrtc.ICECandidateTypeRelay ||
+			remoteCand.CandidateType == webrtc.ICECandidateTypeRelay {
+			st.RelayedViaDERP = true
+		}
+		if pair.Nominated {
+			break
+		}
+	}
+
+	profile := SelectVideoProfile(st)
+	st.QualityProfile = profile.Name
+	st.TargetFPS = profile.TargetFPS
+	if st.BitrateKbps == 0 {
+		st.BitrateKbps = profile.BitrateKbps
+	}
+	return st
+}
+
+// WasRelayed returns true if this session ever negotiated a relayed candidate path.
+func (s *PionPeerSession) WasRelayed() bool {
+	if s.Stats().RelayedViaDERP {
+		return true
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.everRelayed
+}
+
+// OpenChannels returns the labels of currently open SCTP DataChannels.
+func (s *PionPeerSession) OpenChannels() []DataChannelLabel {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]DataChannelLabel, 0, len(s.channels))
+	for label, dc := range s.channels {
+		if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
+			out = append(out, label)
+		}
+	}
+	return out
+}
+
+// Close closes all DataChannels and tears down the underlying PeerConnection.
+func (s *PionPeerSession) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	clear(s.channels)
+	s.mu.Unlock()
+
+	return s.pc.Close()
+}
+
+func (s *PionPeerSession) attachDataChannel(dc *webrtc.DataChannel) {
+	label := DataChannelLabel(dc.Label())
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = dc.Close()
+		return
+	}
+	s.channels[label] = dc
+	s.mu.Unlock()
+
+	dc.OnOpen(func() {
+		if s.cfg.OnDataChannelOpen != nil {
+			s.cfg.OnDataChannelOpen(s.peerID, label)
+		}
+	})
+
+	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+		if s.cfg.Router == nil {
+			return
+		}
+		_ = s.cfg.Router.Route(context.Background(), s.peerID, label, msg.Data)
+	})
+}
+
+func (s *PionPeerSession) flushPendingICE() error {
+	s.mu.Lock()
+	s.remoteDescOK = true
+	queued := s.pendingICE
+	s.pendingICE = nil
+	s.mu.Unlock()
+
+	for _, cand := range queued {
+		if err := s.pc.AddICECandidate(cand); err != nil {
+			return fmt.Errorf("flush buffered ICE candidate: %w", err)
+		}
+	}
+	return nil
+}
+
+// DataChannelOptions returns the reliability configuration defined by docs/protocol.md.
+func DataChannelOptions(label DataChannelLabel) *webrtc.DataChannelInit {
+	orderedTrue := true
+	orderedFalse := false
+	zeroRetransmits := uint16(0)
+
+	switch label {
+	case ChannelInput:
+		return &webrtc.DataChannelInit{
+			Ordered:        &orderedFalse,
+			MaxRetransmits: &zeroRetransmits,
+		}
+	default:
+		return &webrtc.DataChannelInit{
+			Ordered: &orderedTrue,
+		}
+	}
+}
+
+func buildWebRTCConfig(ice ICEConfig) webrtc.Configuration {
+	var servers []webrtc.ICEServer
+	if len(ice.STUNURLs) > 0 {
+		servers = append(servers, webrtc.ICEServer{URLs: ice.STUNURLs})
+	}
+	if len(ice.TURNURLs) > 0 {
+		servers = append(servers, webrtc.ICEServer{
+			URLs:           ice.TURNURLs,
+			Username:       ice.TURNUsername,
+			Credential:     ice.TURNCred,
+			CredentialType: webrtc.ICECredentialTypePassword,
+		})
+	}
+	cfg := webrtc.Configuration{ICEServers: servers}
+	if ice.ForceRelay {
+		cfg.ICETransportPolicy = webrtc.ICETransportPolicyRelay
+	}
+	return cfg
+}

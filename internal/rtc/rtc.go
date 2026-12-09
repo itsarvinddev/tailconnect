@@ -1,8 +1,6 @@
-// Package rtc defines TailAssist's WebRTC PeerConnection, Host-embedded
-// Mini-SFU (3-6 participant Meet forwarding), DERP relay quality stats, and
-// DataChannel router interfaces.
-//
-// Milestone 2 integrates github.com/pion/webrtc/v4 to back PeerSession and MiniSFU.
+// Package rtc implements TailAssist's WebRTC PeerConnection manager (backed by
+// github.com/pion/webrtc/v4), 5 labeled SCTP DataChannels, DERP/RTT adaptive
+// video bitrate ladder, Host-embedded Mini-SFU interfaces, and DataChannel router.
 package rtc
 
 import (
@@ -23,24 +21,46 @@ const (
 	ChannelFiles     DataChannelLabel = "files"
 )
 
-// ErrChannelUnhandled is returned when no handler is registered for a channel label.
-var ErrChannelUnhandled = errors.New("no handler registered for data channel")
+// AllDataChannels lists the 5 canonical SCTP channels negotiated per session.
+var AllDataChannels = []DataChannelLabel{
+	ChannelControl,
+	ChannelInput,
+	ChannelClipboard,
+	ChannelChat,
+	ChannelFiles,
+}
+
+var (
+	// ErrChannelUnhandled is returned when no handler is registered for a channel label.
+	ErrChannelUnhandled = errors.New("no handler registered for data channel")
+	// ErrChannelNotOpen is returned when attempting to send before a DataChannel opens.
+	ErrChannelNotOpen = errors.New("data channel is not open")
+	// ErrPeerNotFound is returned when addressing an unknown room peer session.
+	ErrPeerNotFound = errors.New("webrtc peer session not found")
+)
 
 // ICEConfig describes STUN/TURN and Tailscale ICE preferences.
 type ICEConfig struct {
 	STUNURLs     []string
 	TURNURLs     []string
+	TURNUsername string
+	TURNCred     string
 	ForceRelay   bool
 	MaxMeetPeers int // Defaults to 6 for Host-embedded Mini-SFU
 }
 
-// QualityStats summarizes live RTCP metrics used for DERP/bandwidth adaptation.
+// QualityStats summarizes live ICE/RTCP metrics used for DERP/bandwidth adaptation.
 type QualityStats struct {
 	PeerID          string  `json:"peer_id"`
+	ICEState        string  `json:"ice_state,omitempty"`
+	CandidateType   string  `json:"candidate_type,omitempty"`
 	RTTMillis       float64 `json:"rtt_ms"`
 	PacketLossRatio float64 `json:"packet_loss_ratio"`
 	BitrateKbps     int     `json:"bitrate_kbps"`
 	RelayedViaDERP  bool    `json:"relayed_via_derp"`
+	QualityProfile  string  `json:"quality_profile,omitempty"`
+	TargetFPS       int     `json:"target_fps,omitempty"`
+	OpenChannels    int     `json:"open_channels,omitempty"`
 }
 
 // PeerSession represents one remote WebRTC peer connection.

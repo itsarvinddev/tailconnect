@@ -1,0 +1,48 @@
+export interface PeerQualityStats {
+  peer_id: string;
+  ice_state?: string;
+  candidate_type?: string;
+  rtt_ms: number;
+  packet_loss_ratio: number;
+  bitrate_kbps: number;
+  relayed_via_derp: boolean;
+  quality_profile?: string;
+  target_fps?: number;
+  open_channels?: number;
+}
+
+export interface RoomStatsResponse {
+  room_id: string;
+  peers: PeerQualityStats[];
+  panic_count: number;
+}
+
+export interface UpdatePermissionRequest {
+  participant_id: string;
+  grant_input: boolean;
+}
+
+export interface PanicRevokeResponse {
+  panic_count: number;
+  revoked_peers: number;
+}
+
+export type ControlMessageKind =
+  | 'permission_update'
+  | 'panic_cut'
+  | 'input_denied'
+  | 'input_ack'
+  | 'quality_request'
+  | 'quality_stats'
+  | 'quality_override'
+  | 'display_select';
+
+export interface ControlMessage {
+  kind: ControlMessageKind;
+  input_granted?: boolean;
+  reason?: string;
+  quality_override?: string;
+  display_id?: string;
+  stats?: PeerQualityStats;
+  sent_at?: string;
+}

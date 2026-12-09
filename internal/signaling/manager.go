@@ -326,6 +326,48 @@ func (m *Manager) RevokeParticipant(roomID string, req protocol.RevokeParticipan
 	return *p, nil
 }
 
+// SetParticipantInputGrant updates an approved participant's remote input control
+// permission live without disconnecting their session.
+func (m *Manager) SetParticipantInputGrant(roomID, participantID string, grant bool) (protocol.Participant, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rec, err := m.getOpenRoomLocked(roomID)
+	if err != nil {
+		return protocol.Participant{}, err
+	}
+	p, ok := rec.participants[participantID]
+	if !ok {
+		return protocol.Participant{}, ErrParticipantNotFound
+	}
+	if p.ApprovalState != protocol.ApprovalApproved {
+		return protocol.Participant{}, errors.New("cannot grant input to unapproved participant")
+	}
+	p.InputGranted = grant
+	p.UpdatedAt = m.now()
+	return *p, nil
+}
+
+// RevokeAllInputGrants clears remote input control for all non-host participants
+// across every room and returns how many active grants were cleared.
+func (m *Manager) RevokeAllInputGrants() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := m.now()
+	revoked := 0
+	for _, rec := range m.rooms {
+		for _, p := range rec.participants {
+			if p.Role != protocol.RoleHost && p.InputGranted {
+				p.InputGranted = false
+				p.UpdatedAt = now
+				revoked++
+			}
+		}
+	}
+	return revoked
+}
+
 func (m *Manager) getOpenRoomLocked(roomID string) (*roomRecord, error) {
 	rec, ok := m.rooms[roomID]
 	if !ok {

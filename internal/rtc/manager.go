@@ -1,0 +1,263 @@
+package rtc
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"sync"
+
+	"github.com/pion/webrtc/v4"
+)
+
+// ManagerConfig configures the host-side WebRTC PeerConnection registry.
+type ManagerConfig struct {
+	ICE            ICEConfig
+	Router         *DataChannelRouter
+	OnICECandidate func(roomID, peerID, candidateJSON string)
+	OnStateChange  func(roomID, peerID string, state webrtc.PeerConnectionState, stats QualityStats)
+	OnChannelOpen  func(roomID, peerID string, label DataChannelLabel)
+}
+
+type roomRTCState struct {
+	peers        map[string]*PionPeerSession
+	anyConnected bool
+	anyRelayed   bool
+}
+
+// Manager owns active PionPeerSession instances per signaling room.
+type Manager struct {
+	cfg ManagerConfig
+
+	mu    sync.RWMutex
+	rooms map[string]*roomRTCState
+}
+
+// NewManager constructs a host WebRTC Manager.
+func NewManager(cfg ManagerConfig) *Manager {
+	if cfg.Router == nil {
+		cfg.Router = NewDataChannelRouter()
+	}
+	return &Manager{
+		cfg:   cfg,
+		rooms: make(map[string]*roomRTCState),
+	}
+}
+
+// Router returns the shared DataChannelRouter for registering subsystem handlers.
+func (m *Manager) Router() *DataChannelRouter {
+	return m.cfg.Router
+}
+
+// HandleOffer creates (or replaces) a PionPeerSession for (roomID, peerID) and
+// returns the host's SDP answer.
+func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP string) (string, error) {
+	sess, err := NewPionPeerSession(PionPeerConfig{
+		PeerID: peerID,
+		ICE:    m.cfg.ICE,
+		Router: m.cfg.Router,
+		OnICECandidate: func(pid, candidateJSON string) {
+			if m.cfg.OnICECandidate != nil {
+				m.cfg.OnICECandidate(roomID, pid, candidateJSON)
+			}
+		},
+		OnStateChange: func(pid string, state webrtc.PeerConnectionState, stats QualityStats) {
+			if state == webrtc.PeerConnectionStateConnected {
+				m.mu.Lock()
+				if rs, ok := m.rooms[roomID]; ok {
+					rs.anyConnected = true
+					if stats.RelayedViaDERP {
+						rs.anyRelayed = true
+					}
+				}
+				m.mu.Unlock()
+			}
+			if m.cfg.OnStateChange != nil {
+				m.cfg.OnStateChange(roomID, pid, state, stats)
+			}
+		},
+		OnDataChannelOpen: func(pid string, label DataChannelLabel) {
+			if m.cfg.OnChannelOpen != nil {
+				m.cfg.OnChannelOpen(roomID, pid, label)
+			}
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+
+	m.mu.Lock()
+	rs, ok := m.rooms[roomID]
+	if !ok {
+		rs = &roomRTCState{peers: make(map[string]*PionPeerSession)}
+		m.rooms[roomID] = rs
+	}
+	prev := rs.peers[peerID]
+	rs.peers[peerID] = sess
+	m.mu.Unlock()
+
+	if prev != nil {
+		_ = prev.Close()
+	}
+
+	answerSDP, err := sess.SetRemoteOffer(ctx, offerSDP)
+	if err != nil {
+		m.RemovePeer(roomID, peerID)
+		return "", err
+	}
+	return answerSDP, nil
+}
+
+// HandleICECandidate forwards an incoming trickle ICE candidate to (roomID, peerID).
+func (m *Manager) HandleICECandidate(ctx context.Context, roomID, peerID, candidate string) error {
+	sess := m.getPeer(roomID, peerID)
+	if sess == nil {
+		return ErrPeerNotFound
+	}
+	return sess.AddICECandidate(ctx, candidate)
+}
+
+// SendToPeer sends payload to one peer over the specified DataChannel label.
+func (m *Manager) SendToPeer(ctx context.Context, roomID, peerID string, label DataChannelLabel, payload []byte) error {
+	sess := m.getPeer(roomID, peerID)
+	if sess == nil {
+		return ErrPeerNotFound
+	}
+	return sess.SendData(ctx, label, payload)
+}
+
+// BroadcastRoom sends payload to every peer in roomID (optionally excluding excludePeerID).
+func (m *Manager) BroadcastRoom(ctx context.Context, roomID, excludePeerID string, label DataChannelLabel, payload []byte) {
+	m.mu.RLock()
+	rs := m.rooms[roomID]
+	var peers []*PionPeerSession
+	if rs != nil {
+		for pid, p := range rs.peers {
+			if pid == excludePeerID {
+				continue
+			}
+			peers = append(peers, p)
+		}
+	}
+	m.mu.RUnlock()
+
+	for _, p := range peers {
+		_ = p.SendData(ctx, label, payload)
+	}
+}
+
+// BroadcastAll sends payload to every active WebRTC peer across all rooms (e.g. panic cut).
+func (m *Manager) BroadcastAll(ctx context.Context, label DataChannelLabel, payload []byte) {
+	m.mu.RLock()
+	var peers []*PionPeerSession
+	for _, rs := range m.rooms {
+		for _, p := range rs.peers {
+			peers = append(peers, p)
+		}
+	}
+	m.mu.RUnlock()
+
+	for _, p := range peers {
+		_ = p.SendData(ctx, label, payload)
+	}
+}
+
+// StatsForRoom returns live QualityStats for all active WebRTC peers in roomID.
+func (m *Manager) StatsForRoom(roomID string) []QualityStats {
+	m.mu.RLock()
+	rs := m.rooms[roomID]
+	var peers []*PionPeerSession
+	if rs != nil {
+		for _, p := range rs.peers {
+			peers = append(peers, p)
+		}
+	}
+	m.mu.RUnlock()
+
+	out := make([]QualityStats, 0, len(peers))
+	for _, p := range peers {
+		out = append(out, p.Stats())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].PeerID < out[j].PeerID
+	})
+	return out
+}
+
+// RoomTransportSummary reports whether any peer in roomID connected directly
+// via P2P or required a relay (used to populate accurate proof-of-work telemetry).
+func (m *Manager) RoomTransportSummary(roomID string) (connected bool, relayed bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rs, ok := m.rooms[roomID]
+	if !ok {
+		return false, false
+	}
+	connected = rs.anyConnected
+	relayed = rs.anyRelayed
+	for _, p := range rs.peers {
+		if p.WasRelayed() {
+			relayed = true
+		}
+	}
+	return connected, relayed
+}
+
+// RemovePeer closes and removes a single peer connection from roomID.
+func (m *Manager) RemovePeer(roomID, peerID string) {
+	m.mu.Lock()
+	var sess *PionPeerSession
+	if rs, ok := m.rooms[roomID]; ok {
+		sess = rs.peers[peerID]
+		delete(rs.peers, peerID)
+		if len(rs.peers) == 0 {
+			delete(m.rooms, roomID)
+		}
+	}
+	m.mu.Unlock()
+
+	if sess != nil {
+		_ = sess.Close()
+	}
+}
+
+// CloseRoom closes all PeerConnections associated with roomID.
+func (m *Manager) CloseRoom(roomID string) {
+	m.mu.Lock()
+	rs := m.rooms[roomID]
+	delete(m.rooms, roomID)
+	m.mu.Unlock()
+
+	if rs == nil {
+		return
+	}
+	for _, p := range rs.peers {
+		_ = p.Close()
+	}
+}
+
+// Close shuts down every PeerConnection managed by Manager.
+func (m *Manager) Close() error {
+	m.mu.Lock()
+	rooms := m.rooms
+	m.rooms = make(map[string]*roomRTCState)
+	m.mu.Unlock()
+
+	var errs []error
+	for _, rs := range rooms {
+		for _, p := range rs.peers {
+			if err := p.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (m *Manager) getPeer(roomID, peerID string) *PionPeerSession {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if rs, ok := m.rooms[roomID]; ok {
+		return rs.peers[peerID]
+	}
+	return nil
+}
