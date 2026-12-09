@@ -328,4 +328,12 @@ export const api = {
     }
     return `${window.location.origin}${room.share_path}`;
   },
+
+  shareIPURL: (room: Room, tailnetStatus?: TailnetStatusResponse | null): string | null => {
+    const ipv4 = tailnetStatus?.tailnet_ips?.find((ip) => !ip.includes(':'));
+    if (!ipv4 || tailnetStatus?.mode !== 'tailnet' || !tailnetStatus.ready) {
+      return null;
+    }
+    return `http://${ipv4}${room.share_path}`;
+  },
 };

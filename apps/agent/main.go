@@ -252,8 +252,9 @@ func run(args []string) error {
 	}
 
 	var (
-		tailnetMu  sync.Mutex
-		tailnetSrv *http.Server
+		tailnetMu       sync.Mutex
+		tailnetSrv      *http.Server
+		tailnetPlainSrv *http.Server
 	)
 
 	// In embedded tsnet mode, automatically bring up Private Tailnet ListenTLS
@@ -295,6 +296,32 @@ func run(args []string) error {
 				"listen_addr", tsNode.Status().ListenAddr,
 			)
 
+			// When HTTPS is active on :443, also bind a WireGuard-only HTTP :80
+			// listener so peers with broken OS/Chrome DNS (NXDOMAIN on *.ts.net)
+			// can connect directly via http://<tailnet-ip>/ with full WhoIs auth.
+			if status.Capabilities.HTTPSEnabled {
+				if plainLn, plainErr := tsNode.ListenPlain(":80"); plainErr == nil {
+					pSrv := &http.Server{
+						Handler:           rootMux,
+						ReadHeaderTimeout: 10 * time.Second,
+					}
+					tailnetMu.Lock()
+					tailnetPlainSrv = pSrv
+					tailnetMu.Unlock()
+					if len(status.TailnetIPs) > 0 {
+						logger.Info("direct-IP tailnet fallback active (DNS-bypass)",
+							"url", fmt.Sprintf("http://%s", status.TailnetIPs[0]),
+							"listen_addr", ":80",
+						)
+					}
+					go func() {
+						if err := pSrv.Serve(plainLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+							logger.Warn("direct-IP tailnet HTTP server stopped", "error", err)
+						}
+					}()
+				}
+			}
+
 			if cfg.EnableFunnel && funnelSrv != nil {
 				if _, funnelErr := funnelSrv.SetFunnelEnabled(ctx, true); funnelErr != nil {
 					logger.Warn("auto-enable guest funnel skipped", "error", funnelErr)
@@ -335,7 +362,13 @@ func run(args []string) error {
 		}
 		tailnetMu.Lock()
 		tsSrv := tailnetSrv
+		tsPlainSrv := tailnetPlainSrv
 		tailnetMu.Unlock()
+		if tsPlainSrv != nil {
+			if err := tsPlainSrv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errs = append(errs, err)
+			}
+		}
 		if tsSrv != nil {
 			if err := tsSrv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errs = append(errs, err)

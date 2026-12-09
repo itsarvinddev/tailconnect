@@ -689,6 +689,7 @@ export function SessionWorkspace({
   const pendingFileOffers = transfers.filter((t) => t.status === 'offered').length;
   const anyControlGranted = approvedGuests.some((p) => p.input_granted);
   const shareUrl = hostRoom ? api.shareURL(hostRoom, tailnetStatus) : '';
+  const shareIpUrl = hostRoom ? api.shareIPURL(hostRoom, tailnetStatus) : null;
 
   const rttMs =
     rtcSnap.hostStats?.rtt_ms && rtcSnap.hostStats.rtt_ms > 0
@@ -748,6 +749,24 @@ export function SessionWorkspace({
               )}
               {copiedKey === 'link' ? 'Copied!' : 'Copy Invite Link'}
             </button>
+            {shareIpUrl && (
+              <>
+                <span className="text-slate-700">|</span>
+                <button
+                  type="button"
+                  title="Use this direct Tailscale IP link if a browser blocks *.ts.net DNS (e.g. NextDNS or Chrome Secure DNS)"
+                  onClick={() => void handleCopy('ip-link', shareIpUrl)}
+                  className="inline-flex items-center gap-1 text-slate-300 transition hover:text-white"
+                >
+                  {copiedKey === 'ip-link' ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  {copiedKey === 'ip-link' ? 'Copied IP!' : 'IP Link'}
+                </button>
+              </>
+            )}
           </div>
         )}
 

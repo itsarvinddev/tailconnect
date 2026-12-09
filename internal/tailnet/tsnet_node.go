@@ -254,6 +254,29 @@ func (n *TsnetNode) ListenTLS(cfg TLSConfig) (net.Listener, error) {
 	return ln, nil
 }
 
+// ListenPlain opens a WireGuard-only plain HTTP listener (e.g. :80) on the
+// private tailnet so peers whose OS/browser DNS hijacks *.ts.net (NextDNS,
+// Chrome Secure DNS) can connect directly by Tailscale IP (http://100.x.y.z)
+// while remaining 100% WireGuard-encrypted and WhoIs-authenticated.
+func (n *TsnetNode) ListenPlain(addr string) (net.Listener, error) {
+	n.mu.RLock()
+	srv := n.srv
+	ready := n.backendState == "Running"
+	n.mu.RUnlock()
+
+	if srv == nil || !ready {
+		return nil, ErrNodeNotReady
+	}
+	if addr == "" {
+		addr = ":80"
+	}
+	ln, err := srv.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("tsnet plain listen %s: %w", addr, err)
+	}
+	return ln, nil
+}
+
 // ListenFunnel opens an on-demand public Tailscale Funnel HTTPS listener for Guest Browser Meet/Support.
 func (n *TsnetNode) ListenFunnel(cfg FunnelConfig) (net.Listener, error) {
 	n.mu.Lock()
