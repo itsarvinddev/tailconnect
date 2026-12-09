@@ -15,11 +15,12 @@ import (
 
 // ManagerConfig configures the host-side WebRTC PeerConnection registry.
 type ManagerConfig struct {
-	ICE            ICEConfig
-	Router         *DataChannelRouter
-	OnICECandidate func(roomID, peerID, candidateJSON string)
-	OnStateChange  func(roomID, peerID string, state webrtc.PeerConnectionState, stats QualityStats)
-	OnChannelOpen  func(roomID, peerID string, label DataChannelLabel)
+	ICE                ICEConfig
+	Router             *DataChannelRouter
+	OnICECandidate     func(roomID, peerID, candidateJSON string)
+	OnStateChange      func(roomID, peerID string, state webrtc.PeerConnectionState, stats QualityStats)
+	OnChannelOpen      func(roomID, peerID string, label DataChannelLabel)
+	OnRenegotiateOffer func(roomID, peerID, offerSDP string)
 }
 
 type roomRTCState struct {
@@ -27,6 +28,7 @@ type roomRTCState struct {
 	screenPub     *PionPeerSession
 	screenPubSSRC uint32
 	lastPLIAt     time.Time
+	renegTimers   map[string]*time.Timer
 	sfu           *HostMiniSFU
 	anyConnected  bool
 	anyRelayed    bool
@@ -56,12 +58,34 @@ func (m *Manager) Router() *DataChannelRouter {
 	return m.cfg.Router
 }
 
-// HandleOffer creates (or replaces) a PionPeerSession for (roomID, peerID) and
-// returns the host's SDP answer. When peerID is HostScreenPublisherID, the session
-// acts as the room's native browser screen publisher and relays VP8/Opus frames
-// directly to all viewers without requiring viewer renegotiation.
+// HandleOffer creates (or renegotiates/replaces) a PionPeerSession for (roomID, peerID)
+// and returns the host's SDP answer.
+//
+//   - If peerID already has an active PeerConnection carrying the same ICE ufrag,
+//     the offer is applied in-place as a WebRTC renegotiation (for example, when a
+//     participant enables their Meet microphone or camera mid-session) without
+//     interrupting DataChannels or screen video.
+//   - When peerID is HostScreenPublisherID, the session acts as the room's screen
+//     publisher and relays VP8/Opus frames directly to viewers.
+//   - When peerID is HostMeetPeerID, the session joins the room's HostMiniSFU for
+//     bidirectional voice/video without receiving the host's own screen back.
 func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP string) (string, error) {
 	isHostPublisher := peerID == HostScreenPublisherID
+	isHostMeet := peerID == HostMeetPeerID
+
+	// Fast path: in-place renegotiation on an existing PeerConnection (matching ICE ufrag).
+	if !isHostPublisher {
+		if existing := m.getPeer(roomID, peerID); existing != nil && existing.MatchesRemoteICEUfrag(offerSDP) {
+			answerSDP, needsFollowUp, err := existing.ApplyRemoteOffer(ctx, offerSDP)
+			if err != nil {
+				return "", err
+			}
+			if needsFollowUp {
+				m.schedulePeerRenegotiation(roomID, peerID)
+			}
+			return answerSDP, nil
+		}
+	}
 
 	var sess *PionPeerSession
 	var err error
@@ -69,7 +93,7 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 		PeerID:        peerID,
 		ICE:           m.cfg.ICE,
 		Router:        m.cfg.Router,
-		PublisherOnly: isHostPublisher,
+		PublisherOnly: isHostPublisher || isHostMeet,
 		OnICECandidate: func(pid, candidateJSON string) {
 			if m.cfg.OnICECandidate != nil {
 				m.cfg.OnICECandidate(roomID, pid, candidateJSON)
@@ -87,7 +111,7 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 					}
 				}
 				m.mu.Unlock()
-				if !isHostPublisher {
+				if !isHostPublisher && !isHostMeet {
 					// Immediately request a fresh keyframe from the host screen publisher
 					// (with one short follow-up) so newly connected viewers render crisp video immediately.
 					m.RequestRoomKeyframe(roomID)
@@ -112,7 +136,7 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 			}
 		},
 		OnKeyframeRequest: func(_ string) {
-			if !isHostPublisher {
+			if !isHostPublisher && !isHostMeet {
 				m.RequestRoomKeyframe(roomID)
 			}
 		},
@@ -125,8 +149,14 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 	rs, ok := m.rooms[roomID]
 	if !ok {
 		rs = &roomRTCState{
-			peers: make(map[string]*PionPeerSession),
-			sfu:   NewHostMiniSFU(MiniSFUConfig{MaxPeers: m.cfg.ICE.MaxMeetPeers}),
+			peers:       make(map[string]*PionPeerSession),
+			renegTimers: make(map[string]*time.Timer),
+			sfu: NewHostMiniSFU(MiniSFUConfig{
+				MaxPeers: m.cfg.ICE.MaxMeetPeers,
+				OnPeerNeedsOffer: func(targetPeerID string) {
+					m.schedulePeerRenegotiation(roomID, targetPeerID)
+				},
+			}),
 		}
 		m.rooms[roomID] = rs
 	}
@@ -148,16 +178,72 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 		}
 		_ = prev.Close()
 	}
-	if !isHostPublisher && sfu != nil {
-		_ = sfu.AddPeer(ctx, sess)
-	}
 
-	answerSDP, err := sess.SetRemoteOffer(ctx, offerSDP)
+	// Complete initial SDP offer/answer FIRST before attaching already-published
+	// Meet tracks in HostMiniSFU so the initial answer matches the browser's
+	// offer m-lines cleanly; any existing Meet tracks then trigger a single
+	// host-initiated renegotiation offer via OnPeerNeedsOffer.
+	answerSDP, needsFollowUp, err := sess.ApplyRemoteOffer(ctx, offerSDP)
 	if err != nil {
 		m.RemovePeer(roomID, peerID)
 		return "", err
 	}
+	if !isHostPublisher && sfu != nil {
+		_ = sfu.AddPeer(ctx, sess)
+	}
+	if needsFollowUp {
+		m.schedulePeerRenegotiation(roomID, peerID)
+	}
 	return answerSDP, nil
+}
+
+// HandleAnswer applies a browser/peer SDP answer to a host-initiated Mini-SFU
+// renegotiation offer.
+func (m *Manager) HandleAnswer(_ context.Context, roomID, peerID, answerSDP string) error {
+	sess := m.getPeer(roomID, peerID)
+	if sess == nil {
+		return ErrPeerNotFound
+	}
+	needsFollowUp, err := sess.ApplyRemoteAnswer(answerSDP)
+	if err != nil {
+		return err
+	}
+	if needsFollowUp {
+		m.schedulePeerRenegotiation(roomID, peerID)
+	}
+	return nil
+}
+
+// schedulePeerRenegotiation coalesces rapid track additions/removals (such as
+// simultaneous mic + camera activation) into a single host-initiated SDP offer.
+func (m *Manager) schedulePeerRenegotiation(roomID, peerID string) {
+	if m.cfg.OnRenegotiateOffer == nil || peerID == HostScreenPublisherID {
+		return
+	}
+	m.mu.Lock()
+	rs, ok := m.rooms[roomID]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	if rs.renegTimers == nil {
+		rs.renegTimers = make(map[string]*time.Timer)
+	}
+	if prev := rs.renegTimers[peerID]; prev != nil {
+		prev.Stop()
+	}
+	rs.renegTimers[peerID] = time.AfterFunc(40*time.Millisecond, func() {
+		sess := m.getPeer(roomID, peerID)
+		if sess == nil {
+			return
+		}
+		offerSDP, ok, err := sess.CreateRenegotiationOffer()
+		if err != nil || !ok || offerSDP == "" {
+			return
+		}
+		m.cfg.OnRenegotiateOffer(roomID, peerID, offerSDP)
+	})
+	m.mu.Unlock()
 }
 
 // HandleICECandidate forwards an incoming trickle ICE candidate to (roomID, peerID).
@@ -438,6 +524,10 @@ func (m *Manager) RemovePeer(roomID, peerID string) {
 		sfu  *HostMiniSFU
 	)
 	if rs, ok := m.rooms[roomID]; ok {
+		if timer := rs.renegTimers[peerID]; timer != nil {
+			timer.Stop()
+			delete(rs.renegTimers, peerID)
+		}
 		if peerID == HostScreenPublisherID {
 			sess = rs.screenPub
 			rs.screenPub = nil
@@ -471,6 +561,9 @@ func (m *Manager) CloseRoom(roomID string) {
 	if rs == nil {
 		return
 	}
+	for _, t := range rs.renegTimers {
+		t.Stop()
+	}
 	if rs.screenPub != nil {
 		_ = rs.screenPub.Close()
 	}
@@ -491,6 +584,9 @@ func (m *Manager) Close() error {
 
 	var errs []error
 	for _, rs := range rooms {
+		for _, t := range rs.renegTimers {
+			t.Stop()
+		}
 		if rs.screenPub != nil {
 			if err := rs.screenPub.Close(); err != nil {
 				errs = append(errs, err)

@@ -1,0 +1,31 @@
+import { describe, expect, test } from 'bun:test';
+import { parseMeetStreamPeerId, participantInitials, resolveParticipantLabel } from './meet';
+
+describe('Meet stream & participant helpers', () => {
+  test('separates HostMiniSFU meet streams from host screen streams', () => {
+    expect(parseMeetStreamPeerId('meet-p_abc123')).toBe('p_abc123');
+    expect(parseMeetStreamPeerId('meet-p_host_meet')).toBe('p_host_meet');
+    expect(parseMeetStreamPeerId('tailassist-host')).toBeNull();
+    expect(parseMeetStreamPeerId('meet-')).toBeNull();
+    expect(parseMeetStreamPeerId('')).toBeNull();
+    expect(parseMeetStreamPeerId(undefined)).toBeNull();
+  });
+
+  test('resolves participant display labels cleanly', () => {
+    const dir = [
+      { id: 'p_1', display_name: 'Alice', role: 'guest' },
+      { id: 'p_host_meet', display_name: 'ubuntu-box (Host)', role: 'host' },
+    ];
+    expect(resolveParticipantLabel('p_1', dir)).toBe('Alice');
+    expect(resolveParticipantLabel('p_host_meet', dir)).toBe('ubuntu-box (Host)');
+    expect(resolveParticipantLabel('p_host_meet', [])).toBe('Host');
+    expect(resolveParticipantLabel('p_unknown', dir)).toBe('p_unknown');
+  });
+
+  test('computes clean two-letter initials', () => {
+    expect(participantInitials('Arvind Sangwan')).toBe('AS');
+    expect(participantInitials('tailassist (Host)')).toBe('TA');
+    expect(participantInitials('Alice')).toBe('AL');
+    expect(participantInitials('')).toBe('TA');
+  });
+});

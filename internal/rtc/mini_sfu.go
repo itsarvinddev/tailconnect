@@ -174,6 +174,9 @@ func (s *HostMiniSFU) RemovePeer(peerID string) error {
 			s.mu.Unlock()
 			if sender != nil {
 				_ = other.session.pc.RemoveTrack(sender)
+				if s.cfg.OnPeerNeedsOffer != nil {
+					s.cfg.OnPeerNeedsOffer(other.session.PeerID())
+				}
 			}
 		}
 	}
@@ -294,7 +297,9 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 		}()
 	}
 
-	// Zero-transcode RTP packet forwarding loop.
+	// Zero-transcode RTP packet forwarding loop. Clean up the published track
+	// and remove its senders from subscribers when the publisher stops or ends.
+	defer s.removePublishedTrack(publisherID, trackID)
 	for {
 		select {
 		case <-pub.stopCh:
@@ -312,6 +317,43 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 			return
 		}
 		s.forwarded.Add(1)
+	}
+}
+
+func (s *HostMiniSFU) removePublishedTrack(publisherID, trackID string) {
+	key := publisherID + ":" + trackID
+	s.mu.Lock()
+	pub, exists := s.tracks[key]
+	if !exists {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.tracks, key)
+	others := make([]*sfuPeerEntry, 0, len(s.peers))
+	for id, entry := range s.peers {
+		if id != publisherID {
+			others = append(others, entry)
+		}
+	}
+	s.mu.Unlock()
+
+	select {
+	case <-pub.stopCh:
+	default:
+		close(pub.stopCh)
+	}
+
+	for _, other := range others {
+		s.mu.Lock()
+		sender := other.senders[trackID]
+		delete(other.senders, trackID)
+		s.mu.Unlock()
+		if sender != nil {
+			_ = other.session.pc.RemoveTrack(sender)
+			if s.cfg.OnPeerNeedsOffer != nil {
+				s.cfg.OnPeerNeedsOffer(other.session.PeerID())
+			}
+		}
 	}
 }
 

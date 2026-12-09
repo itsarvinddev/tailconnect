@@ -23,6 +23,8 @@ import {
   Keyboard,
   Maximize2,
   MessageSquare,
+  Mic,
+  MicOff,
   Monitor,
   MonitorOff,
   MonitorUp,
@@ -34,6 +36,7 @@ import {
   UserCheck,
   Users,
   UserX,
+  Video,
   Volume2,
   VolumeX,
   X,
@@ -42,7 +45,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NativeCapturePanel } from '../../components/capture/NativeCapturePanel';
 import { StatsHud } from '../../components/hud/StatsHud';
 import { LanguageSwitcher } from '../../components/LanguageSwitcher';
-import { MeetStatusPanel } from '../../components/meet/MeetStatusPanel';
+import { MeetAudioRenderer, MeetStatusPanel } from '../../components/meet/MeetStatusPanel';
 import { RemoteTouchLayer } from '../../components/touch/RemoteTouchLayer';
 import { ApiError, api } from '../../lib/api';
 import {
@@ -54,7 +57,11 @@ import {
 import { useI18n } from '../../lib/i18n';
 import { generateQRMatrix, qrMatrixToSVG } from '../../lib/qrcode';
 import {
+  HOST_MEET_PEER_ID,
   type HostScreenShareState,
+  INITIAL_MEET_LOCAL,
+  type MeetLocalState,
+  type MeetPeerStream,
   TailAssistHostSharer,
   TailAssistWebRTC,
   type WebRTCSessionSnapshot,
@@ -224,7 +231,10 @@ export function SessionWorkspace({
   const keyTrapRef = useRef<HTMLInputElement | null>(null);
   const lastMoveRef = useRef(0);
 
-  // Shared session tools: Chat, Files, Clipboard
+  // Shared session tools: Meet Voice/Video, Chat, Files, Clipboard
+  const [meetLocal, setMeetLocal] = useState<MeetLocalState>(INITIAL_MEET_LOCAL);
+  const [meetPeers, setMeetPeers] = useState<MeetPeerStream[]>([]);
+  const hostMeetRef = useRef<TailAssistWebRTC | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatDraft, setChatDraft] = useState('');
   const [chatSending, setChatSending] = useState(false);
@@ -372,6 +382,46 @@ export function SessionWorkspace({
     [viewerRoomId, viewerParticipantId, viewerToken],
   );
 
+  // Host Meet-only WebRTC peer (p_host_meet) so Host can hear/see viewers and
+  // join bidirectional voice/video without colliding with p_host or p_host_share.
+  const hostRoomId = hostRoom?.id ?? '';
+  const hostRoomToken = hostRoom?.token ?? '';
+  useEffect(() => {
+    if (!isHost || !hostRoomId || !hostRoomToken) return;
+    const meetClient = new TailAssistWebRTC({
+      roomId: hostRoomId,
+      participantId: HOST_MEET_PEER_ID,
+      token: hostRoomToken,
+      recvScreen: false,
+      onSnapshot: () => {},
+      onMeetStreams: setMeetPeers,
+      onMeetLocalChange: setMeetLocal,
+    });
+    hostMeetRef.current = meetClient;
+    meetClient.connect();
+    return () => {
+      meetClient.disconnect();
+      hostMeetRef.current = null;
+      setMeetPeers([]);
+      setMeetLocal(INITIAL_MEET_LOCAL);
+    };
+  }, [isHost, hostRoomId, hostRoomToken]);
+
+  const handleToggleMeetMic = () => {
+    const target = isHost ? hostMeetRef.current : rtcRef.current;
+    void target?.toggleMeetMic();
+  };
+
+  const handleToggleMeetCam = () => {
+    const target = isHost ? hostMeetRef.current : rtcRef.current;
+    void target?.toggleMeetCam();
+  };
+
+  const handleLeaveMeet = () => {
+    const target = isHost ? hostMeetRef.current : rtcRef.current;
+    void target?.leaveMeetMedia();
+  };
+
   // Viewer WebRTC + initial HTTP history sync (Chat, Files, Clipboard)
   useEffect(() => {
     if (!viewerRoomId || !viewerParticipantId || !viewerToken) return;
@@ -399,6 +449,8 @@ export function SessionWorkspace({
       participantId: viewerParticipantId,
       token: viewerToken,
       onSnapshot: setRtcSnap,
+      onMeetStreams: setMeetPeers,
+      onMeetLocalChange: setMeetLocal,
       onRemoteStream: (stream) => {
         const el = remoteVideoRef.current;
         if (!el) return;
@@ -1184,8 +1236,41 @@ export function SessionWorkspace({
 
           <LanguageSwitcher className="ml-1" />
 
-          {/* Drawer Toggles — Chat, Files, Clipboard available for BOTH Host and Viewer */}
+          {/* Drawer Toggles — Meet, Chat, Files, Clipboard available for BOTH Host and Viewer */}
           <div className="ml-1 flex items-center gap-1 border-l border-slate-800 pl-2">
+            <button
+              type="button"
+              aria-label={meetLocal.micOn ? 'Mute microphone' : 'Unmute microphone'}
+              title={meetLocal.micOn ? 'Mute Meet mic' : 'Join Meet voice (unmute mic)'}
+              onClick={handleToggleMeetMic}
+              className={`rounded-xl p-1.5 transition ${
+                meetLocal.micOn
+                  ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                  : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              {meetLocal.micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              aria-label="Meet voice & video"
+              title="Meet voice & video call"
+              onClick={() => openDrawer('meet')}
+              className={`relative rounded-xl p-1.5 transition ${
+                drawer === 'meet'
+                  ? 'bg-sky-500/20 text-sky-200'
+                  : meetPeers.length > 0 || meetLocal.camOn
+                    ? 'text-emerald-300 hover:bg-slate-800'
+                    : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <Video className="h-4 w-4" />
+              {meetPeers.length > 0 && (
+                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-400 px-1 text-[10px] font-bold text-slate-950">
+                  {meetPeers.length}
+                </span>
+              )}
+            </button>
             {isHost && (
               <button
                 type="button"
@@ -1241,20 +1326,6 @@ export function SessionWorkspace({
                 </span>
               )}
             </button>
-            {isHost && (
-              <button
-                type="button"
-                aria-label="Meet status"
-                onClick={() => openDrawer('meet')}
-                className={`relative rounded-xl p-1.5 transition ${
-                  drawer === 'meet'
-                    ? 'bg-sky-500/20 text-sky-200'
-                    : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                <Users className="h-4 w-4" />
-              </button>
-            )}
             {isHost && (
               <button
                 type="button"
@@ -1930,9 +2001,26 @@ export function SessionWorkspace({
               </div>
             )}
 
-            {drawer === 'meet' && isHost && (
+            {drawer === 'meet' && (
               <div className="flex-1 overflow-y-auto p-4">
-                <MeetStatusPanel roomId={activeRoomId} />
+                <MeetStatusPanel
+                  roomId={activeRoomId}
+                  auth={
+                    !isHost && viewerParticipantId && viewerToken
+                      ? { participantId: viewerParticipantId, token: viewerToken }
+                      : undefined
+                  }
+                  selfLabel={
+                    isHost
+                      ? `${hostRoom?.host_name ?? 'Host'} (Host)`
+                      : viewerSession?.displayName || 'Viewer'
+                  }
+                  localMeet={meetLocal}
+                  remotePeers={meetPeers}
+                  onToggleMic={handleToggleMeetMic}
+                  onToggleCam={handleToggleMeetCam}
+                  onLeaveMeet={handleLeaveMeet}
+                />
               </div>
             )}
 
@@ -2008,6 +2096,9 @@ export function SessionWorkspace({
           </aside>
         )}
       </div>
+
+      {/* Persistent hidden audio playback for remote Meet voice streams even when drawer is closed */}
+      <MeetAudioRenderer peers={meetPeers} />
 
       {/* Host QR Invite Modal */}
       {isHost && qrOpen && hostRoom && (

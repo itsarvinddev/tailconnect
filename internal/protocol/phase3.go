@@ -72,12 +72,20 @@ type RoomChatResponse struct {
 	Messages []ChatMessage `json:"messages"`
 }
 
+// MeetParticipant describes an active participant in a Meet room for tile labels.
+type MeetParticipant struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name"`
+	Role        string `json:"role"`
+}
+
 // MeetStatusResponse is returned by GET /api/rooms/{id}/meet.
 type MeetStatusResponse struct {
-	RoomID           string   `json:"room_id"`
-	PeerCount        int      `json:"peer_count"`
-	MaxPeers         int      `json:"max_peers"`
-	ActiveTrackCount int      `json:"active_track_count"`
-	ForwardedPackets uint64   `json:"forwarded_packets"`
-	PeerIDs          []string `json:"peer_ids"`
+	RoomID           string            `json:"room_id"`
+	PeerCount        int               `json:"peer_count"`
+	MaxPeers         int               `json:"max_peers"`
+	ActiveTrackCount int               `json:"active_track_count"`
+	ForwardedPackets uint64            `json:"forwarded_packets"`
+	PeerIDs          []string          `json:"peer_ids"`
+	Participants     []MeetParticipant `json:"participants,omitempty"`
 }

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 )
@@ -228,10 +229,16 @@ func (n *LocalDevNode) DialContext(ctx context.Context, network, addr string) (n
 }
 
 // WhoIs synthesizes a verified local developer identity for loopback peers.
+// Non-loopback addresses are rejected so a LAN/external caller cannot spoof
+// host identity when --dev-local is bound to a non-loopback address.
 func (n *LocalDevNode) WhoIs(_ context.Context, remoteAddr string) (WhoIsIdentity, error) {
 	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
 		host = remoteAddr
+	}
+	ip := net.ParseIP(strings.TrimSpace(host))
+	if ip == nil || !ip.IsLoopback() {
+		return WhoIsIdentity{}, fmt.Errorf("local-dev whois: %q is not a loopback peer", host)
 	}
 	return WhoIsIdentity{
 		NodeStableID: "local-dev-node",

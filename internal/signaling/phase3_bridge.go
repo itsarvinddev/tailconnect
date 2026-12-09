@@ -420,6 +420,91 @@ func (s *Server) applyClipboardUpdate(
 	}, http.StatusOK, nil
 }
 
+// startClipboardWatcher monitors the host OS clipboard in the background and
+// automatically forwards fresh non-sensitive local copies to active rooms
+// while LoopGuard suppresses echoes of remote clipboard updates.
+func (s *Server) startClipboardWatcher() {
+	watchCtx, cancel := context.WithCancel(context.Background())
+	ch, err := s.clipboardSyncer.Watch(watchCtx)
+	if err != nil {
+		cancel()
+		return
+	}
+	done := make(chan struct{})
+	s.clipWatchCancel = cancel
+	s.clipWatchDone = done
+
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-watchCtx.Done():
+				return
+			case item, ok := <-ch:
+				if !ok {
+					return
+				}
+				if !item.Sensitive && len(item.Data) == 0 {
+					continue
+				}
+				activeRooms := s.activeRoomIDs()
+				if len(activeRooms) == 0 {
+					continue
+				}
+				ev, resp, _, applyErr := s.applyClipboardUpdate(
+					watchCtx,
+					activeRooms[0],
+					"p_host",
+					item.MIMEType,
+					item.Data,
+					item.Sensitive,
+				)
+				if applyErr != nil || !resp.Applied || len(activeRooms) <= 1 {
+					continue
+				}
+				if payload, err := json.Marshal(ev); err == nil {
+					for _, roomID := range activeRooms[1:] {
+						if s.rtc != nil {
+							s.rtc.BroadcastRoom(watchCtx, roomID, "p_host", rtc.ChannelClipboard, payload)
+						}
+						s.hub.BroadcastRoom(roomID, "", protocol.SignalEnvelope{
+							Version:  protocol.Version,
+							Type:     protocol.SignalClipboardEvent,
+							RoomID:   roomID,
+							SenderID: "p_host",
+							SentAt:   ev.SentAt,
+							Payload:  payload,
+						})
+					}
+				}
+			}
+		}
+	}()
+}
+
+func (s *Server) stopClipboardWatcher() {
+	if s.clipWatchCancel != nil {
+		s.clipWatchCancel()
+	}
+	if s.clipWatchDone != nil {
+		select {
+		case <-s.clipWatchDone:
+		case <-time.After(1 * time.Second):
+		}
+	}
+}
+
+func (s *Server) activeRoomIDs() []string {
+	rooms := s.manager.ListRooms()
+	out := make([]string, 0, len(rooms))
+	for _, r := range rooms {
+		if !r.Closed {
+			out = append(out, r.ID)
+		}
+	}
+	return out
+}
+
 func (s *Server) handleSyncClipboard(w http.ResponseWriter, r *http.Request) {
 	var req protocol.ClipboardSyncRequest
 	if err := decodeStrictJSON(r.Body, &req); err != nil {
@@ -667,22 +752,61 @@ func (s *Server) appendChatMessage(roomID string, msg protocol.ChatMessage) {
 }
 
 func (s *Server) handleGetMeetStatus(w http.ResponseWriter, r *http.Request) {
-	roomID := r.PathValue("id")
-	if _, err := s.manager.GetRoom(roomID); err != nil {
-		writeManagerError(w, err)
+	var room protocol.Room
+	if hasRoomAuthParams(r) {
+		var ok bool
+		room, _, ok = s.requireApprovedRoomParticipant(w, r)
+		if !ok {
+			return
+		}
+	} else {
+		var err error
+		room, err = s.manager.GetRoom(r.PathValue("id"))
+		if err != nil {
+			writeManagerError(w, err)
+			return
+		}
+	}
+	s.writeMeetStatus(w, room)
+}
+
+func (s *Server) handleGuestMeetStatus(w http.ResponseWriter, r *http.Request) {
+	room, _, ok := s.requireApprovedRoomParticipant(w, r)
+	if !ok {
 		return
 	}
+	s.writeMeetStatus(w, room)
+}
+
+func (s *Server) writeMeetStatus(w http.ResponseWriter, room protocol.Room) {
 	stats := rtc.MiniSFUStats{MaxPeers: rtc.DefaultMaxMeetPeers, PeerIDs: []string{}}
 	if s.rtc != nil {
-		stats = s.rtc.MeetStats(roomID)
+		stats = s.rtc.MeetStats(room.ID)
 	}
+	participants := make([]protocol.MeetParticipant, 0, len(room.Participants)+1)
+	for _, p := range room.Participants {
+		if p.ApprovalState != protocol.ApprovalApproved {
+			continue
+		}
+		participants = append(participants, protocol.MeetParticipant{
+			ID:          p.ID,
+			DisplayName: p.DisplayName,
+			Role:        string(p.Role),
+		})
+	}
+	participants = append(participants, protocol.MeetParticipant{
+		ID:          rtc.HostMeetPeerID,
+		DisplayName: room.HostName + " (Host)",
+		Role:        string(protocol.RoleHost),
+	})
 	writeJSON(w, http.StatusOK, protocol.MeetStatusResponse{
-		RoomID:           roomID,
+		RoomID:           room.ID,
 		PeerCount:        stats.PeerCount,
 		MaxPeers:         stats.MaxPeers,
 		ActiveTrackCount: stats.ActiveTrackCount,
 		ForwardedPackets: stats.ForwardedPackets,
 		PeerIDs:          stats.PeerIDs,
+		Participants:     participants,
 	})
 }
 

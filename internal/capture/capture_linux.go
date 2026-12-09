@@ -21,13 +21,15 @@ import (
 // using ffmpeg VP8/VAAPI IVF piping and computes PipeWire node exclusion plans
 // so TailAssist's own Meet playback never echoes into desktop audio.
 type LinuxCapturer struct {
-	mu        sync.Mutex
-	running   bool
-	cancel    context.CancelFunc
-	cmd       *exec.Cmd
-	done      chan struct{}
-	audio     *audioPipeline
-	exclusion audioExclusion
+	mu           sync.Mutex
+	running      bool
+	cancel       context.CancelFunc
+	cmd          *exec.Cmd
+	done         chan struct{}
+	portal       *waylandPortalSession
+	restoreToken string
+	audio        *audioPipeline
+	exclusion    audioExclusion
 }
 
 // NewPlatformCapturer returns the Linux PipeWire/X11/VAAPI capturer.
@@ -56,14 +58,23 @@ func (c *LinuxCapturer) Capabilities(_ context.Context) CaptureCapabilities {
 		encoders = append(encoders, "nvenc")
 	}
 	_, ffmpegErr := exec.LookPath("ffmpeg")
-	if ffmpegErr == nil {
+	_, waylandReady := waylandPipeWireReady()
+	if ffmpegErr == nil || waylandReady {
 		encoders = append(encoders, "software-vp8")
 	}
 
+	captureReady := ffmpegErr == nil
 	hint := ""
-	if ffmpegErr != nil {
+	switch {
+	case displayServer == "wayland" && waylandReady:
+		captureReady = true
+		hint = "Wayland ScreenCast Portal + PipeWire capture ready."
+	case displayServer == "wayland" && !waylandReady:
+		captureReady = ffmpegErr == nil
+		hint = "Install gstreamer1.0-pipewire, gstreamer1.0-plugins-good, and gstreamer1.0-libav for native Wayland capture (or use browser Share Screen)."
+	case ffmpegErr != nil:
 		hint = "Install ffmpeg (and PipeWire/VAAPI drivers) to enable live Linux screen capture."
-	} else if displayServer == "headless" {
+	case displayServer == "headless":
 		hint = "No active X11/Wayland session detected; headless VP8 diagnostic stream is available."
 	}
 
@@ -73,7 +84,7 @@ func (c *LinuxCapturer) Capabilities(_ context.Context) CaptureCapabilities {
 		HardwareEncoders:   encoders,
 		AudioExclusionMode: "pipewire-node-exclude",
 		ExcludedPID:        os.Getpid(),
-		CaptureReady:       ffmpegErr == nil,
+		CaptureReady:       captureReady,
 		PermissionsHint:    hint,
 	}
 }
@@ -131,20 +142,21 @@ func (c *LinuxCapturer) BuildAudioExclusion(ctx context.Context, cfg AudioCaptur
 	return plan
 }
 
-// Start launches an ffmpeg VP8 IVF capture pipeline (x11grab when $DISPLAY is set,
-// or low-CPU diagnostic VP8 test pattern when AllowTestPattern is true on headless hosts)
-// and streams encoded VP8 VideoFrames into opts.OnVideoFrame.
+// Start launches a realtime VP8 IVF capture pipeline:
+//   - On Wayland (WAYLAND_DISPLAY set, !AllowTestPattern): negotiates an XDG
+//     Desktop Portal ScreenCast session over D-Bus and streams PipeWire frames
+//     through gst-launch-1.0 (pipewiresrc -> vp8enc -> avmux_ivf -> stdout).
+//   - On X11 (DISPLAY set): streams x11grab through ffmpeg libvpx IVF.
+//   - On headless hosts with AllowTestPattern=true: streams a low-CPU smptebars
+//     VP8 diagnostic signal.
 func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
-	ffmpegPath, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		return ErrNoCaptureTool
-	}
-
 	c.mu.Lock()
 	if c.running {
 		c.mu.Unlock()
 		return nil
 	}
+	prevRestoreToken := c.restoreToken
+	c.mu.Unlock()
 
 	fps := opts.TargetFPS
 	if fps <= 0 {
@@ -162,28 +174,79 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		displayID = "display-0"
 	}
 
+	waylandDisplay := strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY"))
 	x11Display := strings.TrimSpace(os.Getenv("DISPLAY"))
-	if x11Display == "" && !opts.AllowTestPattern {
+
+	var (
+		binPath       string
+		args          []string
+		extraFiles    []*os.File
+		portalSession *waylandPortalSession
+	)
+
+	if waylandDisplay != "" && !opts.AllowTestPattern {
+		gstPath, ok := waylandPipeWireReady()
+		if !ok {
+			return errors.New("Wayland capture requires gst-launch-1.0 with pipewiresrc, vp8enc, and avmux_ivf (or use Share Screen in the browser)")
+		}
+		ps, pErr := openWaylandScreenCastPortal(ctx, prevRestoreToken)
+		if pErr != nil {
+			return pErr
+		}
+		portalSession = ps
+		binPath = gstPath
+		// cmd.ExtraFiles[0] is inherited by the child process as file descriptor 3.
+		args = buildWaylandGstArgs(ps.nodeID, 3, fps, bitrateKbps)
+		extraFiles = []*os.File{ps.pwFile}
+	} else {
+		ffmpegPath, err := exec.LookPath("ffmpeg")
+		if err != nil {
+			return ErrNoCaptureTool
+		}
+		if x11Display == "" && !opts.AllowTestPattern {
+			return errors.New("no active DISPLAY for X11 capture (pass allow_test_pattern=true for headless VP8 stream)")
+		}
+		binPath = ffmpegPath
+		args = buildLinuxFFmpegArgs(x11Display, fps, bitrateKbps, opts.AllowTestPattern)
+	}
+
+	c.mu.Lock()
+	if c.running {
 		c.mu.Unlock()
-		return errors.New("no active DISPLAY for X11 capture (pass allow_test_pattern=true for headless VP8 stream)")
+		portalSession.Close()
+		return nil
 	}
 
 	runCtx, cancel := context.WithCancel(context.Background())
-	args := buildLinuxFFmpegArgs(x11Display, fps, bitrateKbps, opts.AllowTestPattern)
-	cmd := exec.CommandContext(runCtx, ffmpegPath, args...)
+	cmd := exec.CommandContext(runCtx, binPath, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if len(extraFiles) > 0 {
+		cmd.ExtraFiles = extraFiles
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
 		c.mu.Unlock()
-		return fmt.Errorf("ffmpeg stdout pipe: %w", err)
+		portalSession.Close()
+		return fmt.Errorf("capture stdout pipe: %w", err)
 	}
 	cmd.Stderr = io.Discard
 
 	if err := cmd.Start(); err != nil {
 		cancel()
 		c.mu.Unlock()
-		return fmt.Errorf("start ffmpeg capture: %w", err)
+		portalSession.Close()
+		return fmt.Errorf("start capture pipeline: %w", err)
+	}
+	// Parent no longer needs its copy of the PipeWire remote FD once inherited by gst-launch-1.0.
+	if portalSession != nil {
+		if portalSession.pwFile != nil {
+			_ = portalSession.pwFile.Close()
+			portalSession.pwFile = nil
+		}
+		if portalSession.restoreToken != "" {
+			c.restoreToken = portalSession.restoreToken
+		}
 	}
 
 	done := make(chan struct{})
@@ -191,6 +254,7 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	c.cancel = cancel
 	c.cmd = cmd
 	c.done = done
+	c.portal = portalSession
 	c.mu.Unlock()
 
 	// Audio starts outside the lock: it shells out and may probe the OS.
@@ -220,11 +284,14 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			c.running = false
 			c.cancel = nil
 			c.cmd = nil
+			portal := c.portal
 			audioProc := c.audio
 			exclusion := c.exclusion
+			c.portal = nil
 			c.audio = nil
 			c.exclusion = nil
 			c.mu.Unlock()
+			portal.Close()
 			audioProc.stop()
 			if exclusion != nil {
 				exclusion.restore(context.Background())
@@ -264,8 +331,10 @@ func (c *LinuxCapturer) Stop() error {
 	cancel := c.cancel
 	cmd := c.cmd
 	done := c.done
+	portal := c.portal
 	audioProc := c.audio
 	exclusion := c.exclusion
+	c.portal = nil
 	c.audio = nil
 	c.exclusion = nil
 	c.mu.Unlock()
@@ -283,6 +352,7 @@ func (c *LinuxCapturer) Stop() error {
 		}
 	}
 
+	portal.Close()
 	audioProc.stop()
 	if exclusion != nil {
 		exclusion.restore(context.Background())
@@ -299,7 +369,7 @@ func (c *LinuxCapturer) IsRunning() bool {
 
 func buildLinuxFFmpegArgs(x11Display string, fps, bitrateKbps int, allowTestPattern bool) []string {
 	var args []string
-	if x11Display != "" {
+	if x11Display != "" && !allowTestPattern {
 		args = append(args,
 			"-hide_banner", "-loglevel", "error",
 			"-f", "x11grab",

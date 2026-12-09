@@ -274,20 +274,30 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The host participant and the host screen publisher are host credentials:
-	// holding the room token is not enough to speak with host authority.
-	if participantID == hostParticipantID || participantID == rtc.HostScreenPublisherID {
+	// The host participant, screen publisher, and host Meet peer are host
+	// credentials: holding the room token is not enough to speak with host authority.
+	if participantID == hostParticipantID || participantID == rtc.HostScreenPublisherID || participantID == rtc.HostMeetPeerID {
 		if !s.requireHostIdentity(w, r, participantID) {
 			return
 		}
 	}
 
-	isHostScreenPub := participantID == rtc.HostScreenPublisherID
+	isHostVirtualPeer := participantID == rtc.HostScreenPublisherID || participantID == rtc.HostMeetPeerID
 	var participant protocol.Participant
-	if isHostScreenPub {
+	if participantID == rtc.HostScreenPublisherID {
 		participant = protocol.Participant{
 			ID:            rtc.HostScreenPublisherID,
 			DisplayName:   room.HostName + " (Screen Publisher)",
+			Role:          protocol.RoleHost,
+			ApprovalState: protocol.ApprovalApproved,
+			InputGranted:  false,
+			JoinedAt:      room.CreatedAt,
+			UpdatedAt:     time.Now().UTC(),
+		}
+	} else if participantID == rtc.HostMeetPeerID {
+		participant = protocol.Participant{
+			ID:            rtc.HostMeetPeerID,
+			DisplayName:   room.HostName + " (Host)",
 			Role:          protocol.RoleHost,
 			ApprovalState: protocol.ApprovalApproved,
 			InputGranted:  false,
@@ -338,7 +348,7 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	if !isHostScreenPub && participant.ApprovalState == protocol.ApprovalApproved {
+	if !isHostVirtualPeer && participant.ApprovalState == protocol.ApprovalApproved {
 		s.broadcastPeerPresence(roomID, protocol.SignalPeerJoined, participant)
 	}
 
@@ -402,9 +412,9 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 
 	if removed := s.hub.unregister(client); removed {
-		if client.participantID == rtc.HostScreenPublisherID {
+		if client.participantID == rtc.HostScreenPublisherID || client.participantID == rtc.HostMeetPeerID {
 			if s.rtc != nil {
-				s.rtc.RemovePeer(roomID, rtc.HostScreenPublisherID)
+				s.rtc.RemovePeer(roomID, client.participantID)
 			}
 			return
 		}
@@ -448,9 +458,9 @@ func (s *Server) readWSLoop(ctx context.Context, client *wsClient) {
 			return
 		}
 		var sender protocol.Participant
-		if client.participantID == rtc.HostScreenPublisherID {
+		if client.participantID == rtc.HostScreenPublisherID || client.participantID == rtc.HostMeetPeerID {
 			sender = protocol.Participant{
-				ID:            rtc.HostScreenPublisherID,
+				ID:            client.participantID,
 				Role:          protocol.RoleHost,
 				ApprovalState: protocol.ApprovalApproved,
 			}

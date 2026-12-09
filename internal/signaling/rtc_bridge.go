@@ -151,6 +151,21 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				Payload:  json.RawMessage(candidateJSON),
 			})
 		},
+		OnRenegotiateOffer: func(roomID, peerID, offerSDP string) {
+			offerBytes, err := json.Marshal(sdpPayload{SDP: offerSDP})
+			if err != nil {
+				return
+			}
+			s.hub.SendTo(roomID, peerID, protocol.SignalEnvelope{
+				Version:  protocol.Version,
+				Type:     protocol.SignalSDPOffer,
+				RoomID:   roomID,
+				SenderID: "p_host",
+				TargetID: peerID,
+				SentAt:   time.Now().UTC(),
+				Payload:  offerBytes,
+			})
+		},
 		OnChannelOpen: func(roomID, peerID string, label rtc.DataChannelLabel) {
 			setPeerRoom(peerID, roomID)
 			switch label {
@@ -236,6 +251,17 @@ func (s *Server) handleHostSignalingEnvelope(ctx context.Context, client *wsClie
 		})
 		return true
 
+	case protocol.SignalSDPAnswer:
+		var answer sdpPayload
+		if err := json.Unmarshal(env.Payload, &answer); err != nil || strings.TrimSpace(answer.SDP) == "" {
+			s.sendWSError(client, "invalid_sdp", "sdp_answer payload must contain non-empty sdp")
+			return true
+		}
+		if err := s.rtc.HandleAnswer(ctx, client.roomID, client.participantID, answer.SDP); err != nil {
+			s.sendWSError(client, "rtc_answer_failed", err.Error())
+		}
+		return true
+
 	case protocol.SignalICECandidate:
 		if len(env.Payload) > 0 {
 			_ = s.rtc.HandleICECandidate(ctx, client.roomID, client.participantID, string(env.Payload))
@@ -257,7 +283,7 @@ func (s *Server) handleUpdatePermissions(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if req.ParticipantID == "p_host" || req.ParticipantID == rtc.HostScreenPublisherID {
+	if req.ParticipantID == "p_host" || req.ParticipantID == rtc.HostScreenPublisherID || req.ParticipantID == rtc.HostMeetPeerID {
 		writeError(w, http.StatusBadRequest, "host_self_input_blocked", "cannot grant remote HID injection to the local host preview")
 		return
 	}
@@ -376,7 +402,7 @@ func (s *Server) handlePanicRevoke(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string, ev protocol.InputEvent) error {
 	// Never inject WebRTC HID events from the host's own local browser preview
 	// (prevents cursor warping and click feedback loops when testing on localhost).
-	if peerID == "p_host" || peerID == rtc.HostScreenPublisherID {
+	if peerID == "p_host" || peerID == rtc.HostScreenPublisherID || peerID == rtc.HostMeetPeerID {
 		granted := false
 		s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
 			Kind:         "input_denied",

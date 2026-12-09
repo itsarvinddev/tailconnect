@@ -10,12 +10,37 @@ import {
   type TransferRecord,
 } from '@tailassist/protocol';
 import { api } from './api';
+import { parseMeetStreamPeerId } from './meet';
 import { SignalingSocket, type SignalingSocketState } from './ws';
 
 export const DATA_CHANNEL_LABELS = ['control', 'input', 'clipboard', 'chat', 'files'] as const;
 export type DataChannelName = (typeof DATA_CHANNEL_LABELS)[number];
 
 export const HOST_SCREEN_PUBLISHER_ID = 'p_host_share';
+export const HOST_MEET_PEER_ID = 'p_host_meet';
+
+export interface MeetPeerStream {
+  peerId: string;
+  stream: MediaStream;
+  hasVideo: boolean;
+  hasAudio: boolean;
+}
+
+export interface MeetLocalState {
+  joined: boolean;
+  micOn: boolean;
+  camOn: boolean;
+  localStream: MediaStream | null;
+  error: string | null;
+}
+
+export const INITIAL_MEET_LOCAL: MeetLocalState = {
+  joined: false,
+  micOn: false,
+  camOn: false,
+  localStream: null,
+  error: null,
+};
 
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
 
@@ -61,8 +86,12 @@ export interface TailAssistWebRTCOptions {
   roomId: string;
   participantId: string;
   token: string;
+  /** When false (used by p_host_meet), skips recvonly host screen tracks and only participates in Mini-SFU Meet. */
+  recvScreen?: boolean;
   onSnapshot: (snap: WebRTCSessionSnapshot) => void;
   onRemoteStream?: (stream: MediaStream) => void;
+  onMeetStreams?: (peers: MeetPeerStream[]) => void;
+  onMeetLocalChange?: (local: MeetLocalState) => void;
   onApprovalChanged?: (state: string) => void;
   onChatMessage?: (msg: ChatMessage) => void;
   onClipboardEvent?: (ev: ClipboardEvent) => void;
@@ -87,6 +116,12 @@ export class TailAssistWebRTC {
   private statsTimer: number | null = null;
   private offerStarted = false;
   private remoteStream: MediaStream | null = null;
+  private meetStreams = new Map<string, MediaStream>();
+  private localMeetStream: MediaStream | null = null;
+  private localMicSender: RTCRtpSender | null = null;
+  private localCamSender: RTCRtpSender | null = null;
+  private meetLocal: MeetLocalState = { ...INITIAL_MEET_LOCAL };
+  private sigChain: Promise<void> = Promise.resolve();
 
   private snap: WebRTCSessionSnapshot = {
     wsState: 'closed',
@@ -220,6 +255,177 @@ export class TailAssistWebRTC {
     this.sendControl({ kind: 'quality_override', quality_override: profile });
   }
 
+  /**
+   * Toggles the local Meet microphone on/off. On first enable it captures mic
+   * audio via getUserMedia and performs glare-safe in-place WebRTC renegotiation
+   * so HostMiniSFU forwards audio to all other room participants immediately.
+   */
+  async toggleMeetMic(): Promise<void> {
+    if (!this.pc) {
+      this.updateMeetLocal({ error: 'Connect to the room before enabling microphone.' });
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      this.updateMeetLocal({ error: 'Microphone requires HTTPS or localhost.' });
+      return;
+    }
+
+    const existingTrack = this.localMeetStream?.getAudioTracks()[0] ?? null;
+    if (existingTrack && existingTrack.readyState === 'live') {
+      const nextOn = !this.meetLocal.micOn;
+      existingTrack.enabled = nextOn;
+      this.updateMeetLocal({ micOn: nextOn, error: null });
+      return;
+    }
+
+    try {
+      const captured = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false,
+      });
+      const track = captured.getAudioTracks()[0];
+      if (!track) return;
+      if (!this.localMeetStream) {
+        this.localMeetStream = new MediaStream();
+      }
+      this.localMeetStream.addTrack(track);
+      track.onended = () => {
+        this.updateMeetLocal({ micOn: false });
+      };
+
+      if (this.localMicSender) {
+        await this.localMicSender.replaceTrack(track);
+      } else {
+        this.localMicSender = this.pc.addTrack(track, this.localMeetStream);
+        await this.renegotiateLocalOffer();
+      }
+      this.updateMeetLocal({
+        joined: true,
+        micOn: true,
+        localStream: this.localMeetStream,
+        error: null,
+      });
+    } catch (err) {
+      this.updateMeetLocal({
+        error: err instanceof Error ? err.message : 'Unable to access microphone',
+      });
+    }
+  }
+
+  /**
+   * Toggles the local Meet camera on/off. Disabling stops the hardware camera
+   * track immediately (turning off the webcam LED) and renegotiates cleanly.
+   */
+  async toggleMeetCam(): Promise<void> {
+    if (!this.pc) {
+      this.updateMeetLocal({ error: 'Connect to the room before enabling camera.' });
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      this.updateMeetLocal({ error: 'Camera requires HTTPS or localhost.' });
+      return;
+    }
+
+    if (this.meetLocal.camOn) {
+      const vidTracks = this.localMeetStream?.getVideoTracks() ?? [];
+      for (const t of vidTracks) {
+        t.onended = null;
+        t.stop();
+        this.localMeetStream?.removeTrack(t);
+      }
+      if (this.localCamSender && this.pc) {
+        try {
+          this.pc.removeTrack(this.localCamSender);
+        } catch {
+          // ignore if already removed
+        }
+        this.localCamSender = null;
+        await this.renegotiateLocalOffer();
+      }
+      this.updateMeetLocal({
+        camOn: false,
+        joined: this.meetLocal.micOn,
+        localStream:
+          this.localMeetStream && this.localMeetStream.getTracks().length > 0
+            ? new MediaStream(this.localMeetStream.getTracks())
+            : null,
+        error: null,
+      });
+      return;
+    }
+
+    try {
+      const captured = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 640, max: 1280 },
+          height: { ideal: 360, max: 720 },
+          frameRate: { ideal: 24, max: 30 },
+        },
+        audio: false,
+      });
+      const track = captured.getVideoTracks()[0];
+      if (!track) return;
+      if (!this.localMeetStream) {
+        this.localMeetStream = new MediaStream();
+      }
+      this.localMeetStream.addTrack(track);
+      track.onended = () => {
+        this.updateMeetLocal({ camOn: false });
+      };
+
+      this.localCamSender = this.pc.addTrack(track, this.localMeetStream);
+      await this.renegotiateLocalOffer();
+      this.updateMeetLocal({
+        joined: true,
+        camOn: true,
+        localStream: new MediaStream(this.localMeetStream.getTracks()),
+        error: null,
+      });
+    } catch (err) {
+      this.updateMeetLocal({
+        error: err instanceof Error ? err.message : 'Unable to access camera',
+      });
+    }
+  }
+
+  /**
+   * Stops local Meet microphone and camera tracks and removes their RTP senders.
+   */
+  async leaveMeetMedia(): Promise<void> {
+    let removed = false;
+    if (this.localMeetStream) {
+      for (const t of this.localMeetStream.getTracks()) {
+        t.onended = null;
+        t.stop();
+      }
+      this.localMeetStream = null;
+    }
+    if (this.pc) {
+      if (this.localMicSender) {
+        try {
+          this.pc.removeTrack(this.localMicSender);
+          removed = true;
+        } catch {
+          // ignore
+        }
+        this.localMicSender = null;
+      }
+      if (this.localCamSender) {
+        try {
+          this.pc.removeTrack(this.localCamSender);
+          removed = true;
+        } catch {
+          // ignore
+        }
+        this.localCamSender = null;
+      }
+    }
+    this.updateMeetLocal({ ...INITIAL_MEET_LOCAL });
+    if (removed) {
+      await this.renegotiateLocalOffer();
+    }
+  }
+
   disconnect(): void {
     if (this.statsTimer !== null) {
       window.clearInterval(this.statsTimer);
@@ -228,6 +434,19 @@ export class TailAssistWebRTC {
     this.offerStarted = false;
     this.remoteDescSet = false;
     this.pendingICE = [];
+
+    if (this.localMeetStream) {
+      for (const t of this.localMeetStream.getTracks()) {
+        t.onended = null;
+        t.stop();
+      }
+      this.localMeetStream = null;
+    }
+    this.localMicSender = null;
+    this.localCamSender = null;
+    this.meetStreams.clear();
+    this.emitMeetStreams();
+    this.updateMeetLocal({ ...INITIAL_MEET_LOCAL });
 
     for (const ch of this.channels.values()) {
       try {
@@ -266,11 +485,38 @@ export class TailAssistWebRTC {
       this.remoteDescSet = false;
       this.pendingICE = [];
 
-      // Request host screen video + audio tracks (recvonly).
-      pc.addTransceiver('video', { direction: 'recvonly' });
-      pc.addTransceiver('audio', { direction: 'recvonly' });
+      // Request host screen video + audio tracks (recvonly) unless running Meet-only.
+      if (this.opts.recvScreen !== false) {
+        pc.addTransceiver('video', { direction: 'recvonly' });
+        pc.addTransceiver('audio', { direction: 'recvonly' });
+      }
 
       pc.ontrack = (event) => {
+        const streamId = event.streams[0]?.id ?? '';
+        const meetPeerId = parseMeetStreamPeerId(streamId);
+        if (meetPeerId) {
+          let peerStream = this.meetStreams.get(meetPeerId);
+          if (!peerStream) {
+            peerStream = new MediaStream();
+            this.meetStreams.set(meetPeerId, peerStream);
+          }
+          if (!peerStream.getTracks().includes(event.track)) {
+            peerStream.addTrack(event.track);
+          }
+          const cleanupTrack = () => {
+            const current = this.meetStreams.get(meetPeerId);
+            if (!current) return;
+            current.removeTrack(event.track);
+            if (current.getTracks().length === 0) {
+              this.meetStreams.delete(meetPeerId);
+            }
+            this.emitMeetStreams();
+          };
+          event.track.onended = cleanupTrack;
+          this.emitMeetStreams();
+          return;
+        }
+
         if (!this.remoteStream) {
           this.remoteStream = event.streams[0] ?? new MediaStream();
         }
@@ -371,15 +617,60 @@ export class TailAssistWebRTC {
 
   private async handleSignal(env: SignalEnvelope): Promise<void> {
     switch (env.type) {
+      case 'sdp_offer': {
+        const payload = env.payload as SDPPayload | undefined;
+        if (!payload?.sdp) return;
+        const sdp = payload.sdp;
+        this.sigChain = this.sigChain
+          .then(async () => {
+            if (!this.pc) return;
+            // Polite peer rollback if a local renegotiation collided with host offer.
+            if (this.pc.signalingState !== 'stable') {
+              await this.pc.setLocalDescription({ type: 'rollback' });
+            }
+            await this.pc.setRemoteDescription({ type: 'offer', sdp });
+            this.remoteDescSet = true;
+            for (const cand of this.pendingICE) {
+              await this.pc.addIceCandidate(cand);
+            }
+            this.pendingICE = [];
+            const answer = await this.pc.createAnswer();
+            await this.pc.setLocalDescription(answer);
+            this.socket?.send({
+              version: PROTOCOL_VERSION,
+              type: 'sdp_answer',
+              room_id: this.opts.roomId,
+              sender_id: this.opts.participantId,
+              target_id: 'p_host',
+              sent_at: new Date().toISOString(),
+              payload: { sdp: answer.sdp },
+            });
+          })
+          .catch((err) => {
+            this.update({
+              error: err instanceof Error ? err.message : 'Meet renegotiation failed',
+            });
+          });
+        return;
+      }
+
       case 'sdp_answer': {
         const payload = env.payload as SDPPayload | undefined;
-        if (!this.pc || !payload?.sdp) return;
-        await this.pc.setRemoteDescription({ type: 'answer', sdp: payload.sdp });
-        this.remoteDescSet = true;
-        for (const cand of this.pendingICE) {
-          await this.pc.addIceCandidate(cand);
-        }
-        this.pendingICE = [];
+        if (!payload?.sdp) return;
+        const sdp = payload.sdp;
+        this.sigChain = this.sigChain
+          .then(async () => {
+            if (this.pc?.signalingState !== 'have-local-offer') return;
+            await this.pc.setRemoteDescription({ type: 'answer', sdp });
+            this.remoteDescSet = true;
+            for (const cand of this.pendingICE) {
+              await this.pc.addIceCandidate(cand);
+            }
+            this.pendingICE = [];
+          })
+          .catch(() => {
+            // ignore stale answer after rollback
+          });
         return;
       }
 
@@ -563,6 +854,51 @@ export class TailAssistWebRTC {
       }
     }
     this.update({ openChannels: open });
+  }
+
+  private async renegotiateLocalOffer(): Promise<void> {
+    this.sigChain = this.sigChain
+      .then(async () => {
+        if (!this.pc || !this.socket) return;
+        const offer = await this.pc.createOffer();
+        await this.pc.setLocalDescription(offer);
+        this.socket.send({
+          version: PROTOCOL_VERSION,
+          type: 'sdp_offer',
+          room_id: this.opts.roomId,
+          sender_id: this.opts.participantId,
+          target_id: 'p_host',
+          sent_at: new Date().toISOString(),
+          payload: { sdp: offer.sdp },
+        });
+      })
+      .catch((err) => {
+        this.updateMeetLocal({
+          error: err instanceof Error ? err.message : 'Unable to renegotiate Meet media',
+        });
+      });
+    await this.sigChain;
+  }
+
+  private emitMeetStreams(): void {
+    if (!this.opts.onMeetStreams) return;
+    const list: MeetPeerStream[] = [];
+    for (const [peerId, stream] of this.meetStreams.entries()) {
+      const tracks = stream.getTracks().filter((t) => t.readyState === 'live');
+      if (tracks.length === 0) continue;
+      list.push({
+        peerId,
+        stream,
+        hasVideo: tracks.some((t) => t.kind === 'video'),
+        hasAudio: tracks.some((t) => t.kind === 'audio'),
+      });
+    }
+    this.opts.onMeetStreams(list);
+  }
+
+  private updateMeetLocal(patch: Partial<MeetLocalState>): void {
+    this.meetLocal = { ...this.meetLocal, ...patch };
+    this.opts.onMeetLocalChange?.(this.meetLocal);
   }
 
   private update(patch: Partial<WebRTCSessionSnapshot>): void {

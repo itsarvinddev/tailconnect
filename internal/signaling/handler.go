@@ -32,24 +32,25 @@ type FunnelController interface {
 
 // ServerConfig configures the signaling HTTP/WS API handler.
 type ServerConfig struct {
-	Version         string
-	Manager         *Manager
-	Node            tailnet.Node
-	Funnel          FunnelController
-	Store           storage.Repository
-	Telemetry       *telemetry.Client
-	InputGuard      *input.PermissionGuard
-	Injector        input.Injector
-	Capturer        capture.Capturer
-	Files           *files.Manager
-	ClipboardGuard  *clipboard.LoopGuard
-	ClipboardSyncer clipboard.Syncer
-	EnableRTC       bool
-	ICE             rtc.ICEConfig
-	EmbeddedUI      bool
-	StartedAt       time.Time
-	WSPingInterval  time.Duration
-	WSPingTimeout   time.Duration
+	Version              string
+	Manager              *Manager
+	Node                 tailnet.Node
+	Funnel               FunnelController
+	Store                storage.Repository
+	Telemetry            *telemetry.Client
+	InputGuard           *input.PermissionGuard
+	Injector             input.Injector
+	Capturer             capture.Capturer
+	Files                *files.Manager
+	ClipboardGuard       *clipboard.LoopGuard
+	ClipboardSyncer      clipboard.Syncer
+	EnableClipboardWatch bool
+	EnableRTC            bool
+	ICE                  rtc.ICEConfig
+	EmbeddedUI           bool
+	StartedAt            time.Time
+	WSPingInterval       time.Duration
+	WSPingTimeout        time.Duration
 	// HostLogins lists extra Tailscale logins allowed to exercise host-only
 	// routes and host WebSocket identities, beyond the node's own login.
 	HostLogins []string
@@ -87,6 +88,8 @@ type Server struct {
 	files              *files.Manager
 	clipboardGuard     *clipboard.LoopGuard
 	clipboardSyncer    clipboard.Syncer
+	clipWatchCancel    context.CancelFunc
+	clipWatchDone      chan struct{}
 	clipboardMu        sync.RWMutex
 	clipboardHistory   []protocol.ClipboardEvent
 	lastClipboardHash  string
@@ -159,6 +162,9 @@ func NewServer(cfg ServerConfig) *Server {
 	if cfg.EnableRTC {
 		s.initRTCBridge(cfg.ICE)
 	}
+	if cfg.EnableClipboardWatch && s.clipboardSyncer != nil {
+		s.startClipboardWatcher()
+	}
 
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/ice", s.handleICEServers)
@@ -213,6 +219,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.guestMux.HandleFunc("GET /api/ice", s.handleICEServers)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/join", s.handleJoinRoom)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/ws", s.handleRoomWS)
+	s.guestMux.HandleFunc("GET /api/rooms/{id}/meet", s.handleGuestMeetStatus)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/chat", s.handleGuestRoomChatGet)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/chat", s.handleGuestRoomChatPost)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/clipboard", s.handleGuestRoomClipboardGet)
@@ -233,6 +240,7 @@ func NewServer(cfg ServerConfig) *Server {
 // any open virtual HID devices cleanly.
 func (s *Server) Close() error {
 	s.stopAdaptiveLoop()
+	s.stopClipboardWatcher()
 	var errs []error
 	if s.injector != nil {
 		_ = s.injector.ReleaseAll(context.Background())

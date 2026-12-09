@@ -20,6 +20,11 @@ import (
 // without colliding with the host dashboard's p_host presence WebSocket.
 const HostScreenPublisherID = "p_host_share"
 
+// HostMeetPeerID is the dedicated signaling ID used by the host's browser to
+// participate in interactive Meet voice/video via the room's HostMiniSFU
+// without colliding with p_host (presence WS) or p_host_share (screen relay).
+const HostMeetPeerID = "p_host_meet"
+
 // PionPeerConfig configures a production Pion WebRTC PeerConnection session.
 type PionPeerConfig struct {
 	PeerID            string
@@ -46,6 +51,10 @@ type PionPeerSession struct {
 	sampleMu        sync.Mutex
 	videoPacketizer rtp.Packetizer
 	audioPacketizer rtp.Packetizer
+
+	sigMu              sync.Mutex
+	pendingRenegotiate bool
+	remoteICEUfrag     string
 
 	mu           sync.RWMutex
 	channels     map[DataChannelLabel]*webrtc.DataChannel
@@ -207,42 +216,140 @@ func (s *PionPeerSession) CreateOffer(_ context.Context) (string, error) {
 // SetRemoteAnswer applies an answer SDP to an initiating PeerConnection and
 // flushes any buffered trickle ICE candidates.
 func (s *PionPeerSession) SetRemoteAnswer(_ context.Context, answerSDP string) error {
+	_, err := s.ApplyRemoteAnswer(answerSDP)
+	return err
+}
+
+// ApplyRemoteAnswer applies a remote SDP answer (for either an initial offer or
+// a host-initiated Mini-SFU renegotiation offer) and reports whether another
+// renegotiation offer was queued while waiting for this answer.
+func (s *PionPeerSession) ApplyRemoteAnswer(answerSDP string) (needsFollowUp bool, err error) {
 	if strings.TrimSpace(answerSDP) == "" {
-		return errors.New("answer SDP must not be empty")
+		return false, errors.New("answer SDP must not be empty")
 	}
+	s.sigMu.Lock()
+	defer s.sigMu.Unlock()
+
 	if err := s.pc.SetRemoteDescription(webrtc.SessionDescription{
 		Type: webrtc.SDPTypeAnswer,
 		SDP:  answerSDP,
 	}); err != nil {
-		return fmt.Errorf("set remote answer: %w", err)
+		return false, fmt.Errorf("set remote answer: %w", err)
 	}
-	return s.flushPendingICE()
+	if err := s.flushPendingICE(); err != nil {
+		return false, err
+	}
+	needsFollowUp = s.pendingRenegotiate
+	s.pendingRenegotiate = false
+	return needsFollowUp, nil
+}
+
+// CreateRenegotiationOffer generates a host-initiated SDP offer on an already
+// established PeerConnection (used by HostMiniSFU when remote participants add
+// or remove Meet mic/camera tracks). If the signaling state is not stable yet,
+// it queues the request and returns ok=false so ApplyRemoteAnswer/SetRemoteOffer
+// will trigger it once signaling stabilizes.
+func (s *PionPeerSession) CreateRenegotiationOffer() (offerSDP string, ok bool, err error) {
+	s.sigMu.Lock()
+	defer s.sigMu.Unlock()
+
+	s.mu.RLock()
+	closed := s.closed
+	remoteOK := s.remoteDescOK
+	s.mu.RUnlock()
+
+	if closed {
+		return "", false, nil
+	}
+	connState := s.pc.ConnectionState()
+	if connState == webrtc.PeerConnectionStateClosed || connState == webrtc.PeerConnectionStateFailed {
+		return "", false, nil
+	}
+	if !remoteOK || s.pc.SignalingState() != webrtc.SignalingStateStable {
+		s.pendingRenegotiate = true
+		return "", false, nil
+	}
+
+	s.pendingRenegotiate = false
+	offer, err := s.pc.CreateOffer(nil)
+	if err != nil {
+		return "", false, fmt.Errorf("create renegotiation offer: %w", err)
+	}
+	if err := s.pc.SetLocalDescription(offer); err != nil {
+		return "", false, fmt.Errorf("set local renegotiation offer: %w", err)
+	}
+	return offer.SDP, true, nil
+}
+
+// MatchesRemoteICEUfrag returns true when offerSDP carries the same ICE ufrag
+// as the session's active remote description (indicating an in-place WebRTC
+// renegotiation on the same PeerConnection rather than a fresh reconnect).
+func (s *PionPeerSession) MatchesRemoteICEUfrag(offerSDP string) bool {
+	incoming := extractSDPICEUfrag(offerSDP)
+	if incoming == "" {
+		return false
+	}
+	s.sigMu.Lock()
+	defer s.sigMu.Unlock()
+	s.mu.RLock()
+	closed := s.closed
+	s.mu.RUnlock()
+	if closed || s.remoteICEUfrag == "" {
+		return false
+	}
+	return s.remoteICEUfrag == incoming
 }
 
 // SetRemoteOffer applies an incoming browser/peer SDP offer, flushes buffered
 // ICE candidates, creates the host's SDP answer, and returns answerSDP.
-func (s *PionPeerSession) SetRemoteOffer(_ context.Context, offerSDP string) (string, error) {
+func (s *PionPeerSession) SetRemoteOffer(ctx context.Context, offerSDP string) (string, error) {
+	answer, _, err := s.ApplyRemoteOffer(ctx, offerSDP)
+	return answer, err
+}
+
+// ApplyRemoteOffer applies an incoming offer under sigMu (handling both initial
+// negotiation and glare-safe in-place renegotiation) and reports whether a
+// queued host-initiated renegotiation should run immediately afterward.
+func (s *PionPeerSession) ApplyRemoteOffer(_ context.Context, offerSDP string) (answerSDP string, needsFollowUp bool, err error) {
 	if strings.TrimSpace(offerSDP) == "" {
-		return "", errors.New("offer SDP must not be empty")
+		return "", false, errors.New("offer SDP must not be empty")
 	}
+	s.sigMu.Lock()
+	defer s.sigMu.Unlock()
+
 	if err := s.pc.SetRemoteDescription(webrtc.SessionDescription{
 		Type: webrtc.SDPTypeOffer,
 		SDP:  offerSDP,
 	}); err != nil {
-		return "", fmt.Errorf("set remote offer: %w", err)
+		return "", false, fmt.Errorf("set remote offer: %w", err)
+	}
+	if ufrag := extractSDPICEUfrag(offerSDP); ufrag != "" {
+		s.remoteICEUfrag = ufrag
 	}
 	if err := s.flushPendingICE(); err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	answer, err := s.pc.CreateAnswer(nil)
 	if err != nil {
-		return "", fmt.Errorf("create SDP answer: %w", err)
+		return "", false, fmt.Errorf("create SDP answer: %w", err)
 	}
 	if err := s.pc.SetLocalDescription(answer); err != nil {
-		return "", fmt.Errorf("set local answer: %w", err)
+		return "", false, fmt.Errorf("set local answer: %w", err)
 	}
-	return answer.SDP, nil
+	needsFollowUp = s.pendingRenegotiate
+	s.pendingRenegotiate = false
+	return answer.SDP, needsFollowUp, nil
+}
+
+func extractSDPICEUfrag(sdp string) string {
+	for _, line := range strings.Split(sdp, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "a=ice-ufrag:") {
+			return strings.TrimSpace(strings.TrimPrefix(trimmed, "a=ice-ufrag:"))
+		}
+	}
+	return ""
 }
 
 // AddICECandidate applies a trickle ICE candidate JSON or raw candidate string,

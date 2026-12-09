@@ -432,7 +432,6 @@ func TestTailnetEndpointsAndGuestFunnelIsolation(t *testing.T) {
 		{http.MethodPost, "/api/rooms/" + room.ID + "/approve"},
 		{http.MethodPost, "/api/rooms/" + room.ID + "/permissions"},
 		{http.MethodGet, "/api/rooms/" + room.ID + "/stats"},
-		{http.MethodGet, "/api/rooms/" + room.ID + "/meet"},
 		{http.MethodPost, "/api/input/panic"},
 		{http.MethodGet, "/api/capture/status"},
 		{http.MethodPost, "/api/capture/start"},
@@ -459,6 +458,7 @@ func TestTailnetEndpointsAndGuestFunnelIsolation(t *testing.T) {
 		method string
 		path   string
 	}{
+		{http.MethodGet, "/api/rooms/" + room.ID + "/meet"},
 		{http.MethodGet, "/api/rooms/" + room.ID + "/chat"},
 		{http.MethodPost, "/api/rooms/" + room.ID + "/chat"},
 		{http.MethodGet, "/api/rooms/" + room.ID + "/clipboard"},

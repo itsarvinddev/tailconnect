@@ -71,6 +71,12 @@ export interface RoomChatResponse {
   messages: ChatMessage[];
 }
 
+export interface MeetParticipant {
+  id: string;
+  display_name: string;
+  role: string;
+}
+
 export interface MeetStatusResponse {
   room_id: string;
   peer_count: number;
@@ -78,4 +84,5 @@ export interface MeetStatusResponse {
   active_track_count: number;
   forwarded_packets: number;
   peer_ids: string[];
+  participants?: MeetParticipant[];
 }

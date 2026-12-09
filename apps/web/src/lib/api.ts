@@ -200,8 +200,10 @@ export const api = {
   getAuditLogs: (limit = 15): Promise<AuditLogsResponse> =>
     requestJSON<AuditLogsResponse>(`/api/audit?limit=${encodeURIComponent(String(limit))}`),
 
-  getMeetStatus: (roomId: string): Promise<MeetStatusResponse> =>
-    requestJSON<MeetStatusResponse>(`/api/rooms/${encodeURIComponent(roomId)}/meet`),
+  getMeetStatus: (roomId: string, auth?: RoomAuthParams): Promise<MeetStatusResponse> =>
+    requestJSON<MeetStatusResponse>(
+      withRoomAuth(`/api/rooms/${encodeURIComponent(roomId)}/meet`, auth),
+    ),
 
   getRoomChat: (roomId: string, auth?: RoomAuthParams): Promise<RoomChatResponse> =>
     requestJSON<RoomChatResponse>(
