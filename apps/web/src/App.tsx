@@ -2,11 +2,12 @@ import type {
   AuditLogEntry,
   HealthResponse,
   Room,
+  SignalEnvelope,
   TailnetPeer,
   TailnetStatusResponse,
 } from '@tailassist/protocol';
 import { Home, Monitor, Settings, Shield } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { GuestJoinView } from './features/guest/GuestJoinView';
 import { HomeView } from './features/home/HomeView';
 import { SessionWorkspace } from './features/session/SessionWorkspace';
@@ -34,6 +35,8 @@ export function App() {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [hostSignal, setHostSignal] = useState<{ seq: number; env: SignalEnvelope } | null>(null);
+  const hostSignalSeqRef = useRef(0);
 
   const loadState = useCallback(async () => {
     try {
@@ -91,9 +94,19 @@ export function App() {
         if (
           env.type === 'approval_update' ||
           env.type === 'peer_joined' ||
-          env.type === 'peer_left'
+          env.type === 'peer_left' ||
+          env.type === 'permission_update'
         ) {
           void loadState();
+        }
+        if (
+          env.type === 'chat_message' ||
+          env.type === 'transfer_update' ||
+          env.type === 'clipboard_event' ||
+          env.type === 'permission_update'
+        ) {
+          hostSignalSeqRef.current += 1;
+          setHostSignal({ seq: hostSignalSeqRef.current, env });
         }
       },
     });
@@ -209,6 +222,8 @@ export function App() {
         ) : view === 'session' && activeRoom ? (
           <SessionWorkspace
             hostRoom={activeRoom}
+            hostHealth={health}
+            hostSignal={hostSignal}
             tailnetStatus={tailnetStatus}
             autoStartShare={autoStartShare}
             onAutoShareHandled={() => setAutoStartShare(false)}

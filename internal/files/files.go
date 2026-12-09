@@ -40,7 +40,9 @@ const (
 
 // Offer describes an incoming or outgoing file transfer request.
 type Offer struct {
+	RoomID       string
 	SenderPeerID string
+	SenderName   string
 	FileName     string
 	SizeBytes    int64
 	MIMEType     string
@@ -50,7 +52,9 @@ type Offer struct {
 // Transfer tracks metadata and resumable progress for a single transfer.
 type Transfer struct {
 	ID               string    `json:"id"`
+	RoomID           string    `json:"room_id,omitempty"`
 	SenderPeerID     string    `json:"sender_peer_id"`
+	SenderName       string    `json:"sender_name,omitempty"`
 	SafeFileName     string    `json:"safe_file_name"`
 	SizeBytes        int64     `json:"size_bytes"`
 	MIMEType         string    `json:"mime_type"`
@@ -120,7 +124,9 @@ func (m *Manager) CreateOffer(offer Offer) (Transfer, error) {
 
 	tr := &Transfer{
 		ID:             id,
+		RoomID:         strings.TrimSpace(offer.RoomID),
 		SenderPeerID:   offer.SenderPeerID,
+		SenderName:     strings.TrimSpace(offer.SenderName),
 		SafeFileName:   safeName,
 		SizeBytes:      offer.SizeBytes,
 		MIMEType:       offer.MIMEType,
@@ -195,10 +201,20 @@ func (m *Manager) GetTransfer(id string) (Transfer, error) {
 
 // ListTransfers returns all transfers ordered newest first.
 func (m *Manager) ListTransfers() []Transfer {
+	return m.ListTransfersForRoom("")
+}
+
+// ListTransfersForRoom returns transfers belonging to roomID (or all transfers
+// when roomID is empty), ordered newest first.
+func (m *Manager) ListTransfersForRoom(roomID string) []Transfer {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	roomID = strings.TrimSpace(roomID)
 	out := make([]Transfer, 0, len(m.transfers))
 	for _, tr := range m.transfers {
+		if roomID != "" && tr.RoomID != roomID {
+			continue
+		}
 		out = append(out, *tr)
 	}
 	sort.Slice(out, func(i, j int) bool {

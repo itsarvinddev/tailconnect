@@ -63,6 +63,7 @@ const INITIAL_SNAPSHOT: WebRTCSessionSnapshot = {
   iceState: 'new',
   openChannels: [],
   inputGranted: false,
+  inputSentCount: 0,
   inputDeniedCount: 0,
   qualityOverride: 'auto',
   hostStats: null,

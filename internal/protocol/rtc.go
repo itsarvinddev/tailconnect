@@ -22,9 +22,14 @@ type PeerQualityStats struct {
 
 // RoomStatsResponse is returned by GET /api/rooms/{id}/stats.
 type RoomStatsResponse struct {
-	RoomID     string             `json:"room_id"`
-	Peers      []PeerQualityStats `json:"peers"`
-	PanicCount uint64             `json:"panic_count"`
+	RoomID         string             `json:"room_id"`
+	Peers          []PeerQualityStats `json:"peers"`
+	PanicCount     uint64             `json:"panic_count"`
+	InputBackend   string             `json:"input_backend,omitempty"`
+	InputReady     bool               `json:"input_ready"`
+	InputHint      string             `json:"input_hint,omitempty"`
+	InjectedEvents uint64             `json:"injected_events"`
+	LastInputError string             `json:"last_input_error,omitempty"`
 }
 
 // UpdatePermissionRequest is sent to POST /api/rooms/{id}/permissions.
@@ -54,6 +59,7 @@ type ControlMessage struct {
 	Reason          string            `json:"reason,omitempty"`
 	QualityOverride string            `json:"quality_override,omitempty"`
 	DisplayID       string            `json:"display_id,omitempty"`
+	Input           *InputEvent       `json:"input,omitempty"`
 	Stats           *PeerQualityStats `json:"stats,omitempty"`
 	SentAt          time.Time         `json:"sent_at,omitempty"`
 }

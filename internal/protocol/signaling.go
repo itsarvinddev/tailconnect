@@ -75,6 +75,10 @@ type HealthResponse struct {
 	Version      string    `json:"version"`
 	Mode         string    `json:"mode"`
 	Hostname     string    `json:"hostname"`
+	HostOS       string    `json:"host_os,omitempty"`
+	InputBackend string    `json:"input_backend,omitempty"`
+	InputReady   bool      `json:"input_ready"`
+	InputHint    string    `json:"input_hint,omitempty"`
 	BackendState string    `json:"backend_state,omitempty"`
 	TailnetReady bool      `json:"tailnet_ready"`
 	FunnelActive bool      `json:"funnel_active"`
@@ -186,6 +190,9 @@ const (
 	SignalPeerLeft         SignalType = "peer_left"
 	SignalApprovalUpdate   SignalType = "approval_update"
 	SignalPermissionUpdate SignalType = "permission_update"
+	SignalChatMessage      SignalType = "chat_message"
+	SignalTransferUpdate   SignalType = "transfer_update"
+	SignalClipboardEvent   SignalType = "clipboard_event"
 	SignalError            SignalType = "error"
 )
 

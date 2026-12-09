@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,23 +32,24 @@ type FunnelController interface {
 
 // ServerConfig configures the signaling HTTP/WS API handler.
 type ServerConfig struct {
-	Version        string
-	Manager        *Manager
-	Node           tailnet.Node
-	Funnel         FunnelController
-	Store          storage.Repository
-	Telemetry      *telemetry.Client
-	InputGuard     *input.PermissionGuard
-	Injector       input.Injector
-	Capturer       capture.Capturer
-	Files          *files.Manager
-	ClipboardGuard *clipboard.LoopGuard
-	EnableRTC      bool
-	ICE            rtc.ICEConfig
-	EmbeddedUI     bool
-	StartedAt      time.Time
-	WSPingInterval time.Duration
-	WSPingTimeout  time.Duration
+	Version         string
+	Manager         *Manager
+	Node            tailnet.Node
+	Funnel          FunnelController
+	Store           storage.Repository
+	Telemetry       *telemetry.Client
+	InputGuard      *input.PermissionGuard
+	Injector        input.Injector
+	Capturer        capture.Capturer
+	Files           *files.Manager
+	ClipboardGuard  *clipboard.LoopGuard
+	ClipboardSyncer clipboard.Syncer
+	EnableRTC       bool
+	ICE             rtc.ICEConfig
+	EmbeddedUI      bool
+	StartedAt       time.Time
+	WSPingInterval  time.Duration
+	WSPingTimeout   time.Duration
 }
 
 // Server exposes the /api/* HTTP and WebSocket signaling routes.
@@ -61,12 +63,16 @@ type Server struct {
 	inputGuard         *input.PermissionGuard
 	injector           input.Injector
 	guardedInput       *input.GuardedInjector
+	inputInjected      atomic.Uint64
+	inputErrMu         sync.RWMutex
+	lastInputErr       string
 	capturer           capture.Capturer
 	captureMu          sync.RWMutex
 	activeDisplay      string
 	captureFrames      atomic.Uint64
 	files              *files.Manager
 	clipboardGuard     *clipboard.LoopGuard
+	clipboardSyncer    clipboard.Syncer
 	clipboardMu        sync.RWMutex
 	clipboardHistory   []protocol.ClipboardEvent
 	lastClipboardHash  string
@@ -111,24 +117,25 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 
 	s := &Server{
-		version:        cfg.Version,
-		manager:        cfg.Manager,
-		node:           cfg.Node,
-		funnel:         cfg.Funnel,
-		store:          cfg.Store,
-		telemetry:      cfg.Telemetry,
-		inputGuard:     cfg.InputGuard,
-		injector:       cfg.Injector,
-		guardedInput:   input.NewGuardedInjector(cfg.InputGuard, cfg.Injector),
-		capturer:       cfg.Capturer,
-		files:          cfg.Files,
-		clipboardGuard: cfg.ClipboardGuard,
-		chatByRoom:     make(map[string][]protocol.ChatMessage),
-		hub:            NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
-		embeddedUI:     cfg.EmbeddedUI,
-		startedAt:      cfg.StartedAt,
-		mux:            http.NewServeMux(),
-		guestMux:       http.NewServeMux(),
+		version:         cfg.Version,
+		manager:         cfg.Manager,
+		node:            cfg.Node,
+		funnel:          cfg.Funnel,
+		store:           cfg.Store,
+		telemetry:       cfg.Telemetry,
+		inputGuard:      cfg.InputGuard,
+		injector:        cfg.Injector,
+		guardedInput:    input.NewGuardedInjector(cfg.InputGuard, cfg.Injector),
+		capturer:        cfg.Capturer,
+		files:           cfg.Files,
+		clipboardGuard:  cfg.ClipboardGuard,
+		clipboardSyncer: cfg.ClipboardSyncer,
+		chatByRoom:      make(map[string][]protocol.ChatMessage),
+		hub:             NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
+		embeddedUI:      cfg.EmbeddedUI,
+		startedAt:       cfg.StartedAt,
+		mux:             http.NewServeMux(),
+		guestMux:        http.NewServeMux(),
 	}
 	if cfg.EnableRTC {
 		s.initRTCBridge(cfg.ICE)
@@ -147,10 +154,13 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("GET /api/rooms/{id}/meet", s.handleGetMeetStatus)
 	s.mux.HandleFunc("GET /api/rooms/{id}/chat", s.handleGetRoomChat)
 	s.mux.HandleFunc("POST /api/rooms/{id}/chat", s.handleSendRoomChat)
+	s.mux.HandleFunc("GET /api/rooms/{id}/clipboard", s.handleRoomClipboardGet)
+	s.mux.HandleFunc("POST /api/rooms/{id}/clipboard", s.handleRoomClipboardSync)
 	s.mux.HandleFunc("GET /api/rooms/{id}/transfers", s.handleRoomListTransfers)
 	s.mux.HandleFunc("POST /api/rooms/{id}/transfers", s.handleRoomCreateTransfer)
 	s.mux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/chunks", s.handleRoomUploadTransferChunk)
 	s.mux.HandleFunc("GET /api/rooms/{id}/transfers/{tid}/chunks", s.handleRoomDownloadTransferChunk)
+	s.mux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/cancel", s.handleRoomCancelTransfer)
 	s.mux.HandleFunc("GET /api/rooms/{id}/ws", s.handleRoomWS)
 	s.mux.HandleFunc("POST /api/input/panic", s.handlePanicRevoke)
 	s.mux.HandleFunc("GET /api/capture/status", s.handleCaptureStatus)
@@ -160,6 +170,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("POST /api/transfers", s.handleCreateTransfer)
 	s.mux.HandleFunc("POST /api/transfers/{id}/approve", s.handleApproveTransfer)
 	s.mux.HandleFunc("POST /api/transfers/{id}/reject", s.handleRejectTransfer)
+	s.mux.HandleFunc("POST /api/transfers/{id}/cancel", s.handleCancelTransfer)
 	s.mux.HandleFunc("POST /api/transfers/{id}/chunks", s.handleUploadTransferChunk)
 	s.mux.HandleFunc("GET /api/transfers/{id}/chunks", s.handleDownloadTransferChunk)
 	s.mux.HandleFunc("POST /api/transfers/{id}/finalize", s.handleFinalizeTransfer)
@@ -178,10 +189,15 @@ func NewServer(cfg ServerConfig) *Server {
 	s.guestMux.HandleFunc("GET /api/health", s.handleGuestHealth)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/join", s.handleJoinRoom)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/ws", s.handleRoomWS)
+	s.guestMux.HandleFunc("GET /api/rooms/{id}/chat", s.handleGuestRoomChatGet)
+	s.guestMux.HandleFunc("POST /api/rooms/{id}/chat", s.handleGuestRoomChatPost)
+	s.guestMux.HandleFunc("GET /api/rooms/{id}/clipboard", s.handleGuestRoomClipboardGet)
+	s.guestMux.HandleFunc("POST /api/rooms/{id}/clipboard", s.handleGuestRoomClipboardSync)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/transfers", s.handleRoomListTransfers)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/transfers", s.handleRoomCreateTransfer)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/chunks", s.handleRoomUploadTransferChunk)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/transfers/{tid}/chunks", s.handleRoomDownloadTransferChunk)
+	s.guestMux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/cancel", s.handleRoomCancelTransfer)
 	s.guestMux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusForbidden, "funnel_forbidden", "host-only endpoint is not exposed on public Funnel")
 	})
@@ -232,12 +248,17 @@ func (s *Server) GuestHandler() http.Handler {
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	status := s.currentNodeStatus()
+	inBackend, inReady, inHint := input.ProbeInjector(s.injector)
 
 	resp := protocol.HealthResponse{
 		Status:       "ok",
 		Version:      s.version,
 		Mode:         status.Mode,
 		Hostname:     status.Hostname,
+		HostOS:       runtime.GOOS + "/" + runtime.GOARCH,
+		InputBackend: inBackend,
+		InputReady:   inReady,
+		InputHint:    inHint,
 		BackendState: status.BackendState,
 		TailnetReady: status.Ready,
 		FunnelActive: status.FunnelActive,

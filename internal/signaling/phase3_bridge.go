@@ -25,12 +25,13 @@ const (
 	maxClipboardHistory = 20
 )
 
-func (s *Server) handleListTransfers(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleListTransfers(w http.ResponseWriter, r *http.Request) {
 	if s.files == nil {
 		writeJSON(w, http.StatusOK, protocol.ListTransfersResponse{Transfers: []protocol.TransferRecord{}})
 		return
 	}
-	list := s.files.ListTransfers()
+	roomID := strings.TrimSpace(r.URL.Query().Get("room_id"))
+	list := s.files.ListTransfersForRoom(roomID)
 	out := make([]protocol.TransferRecord, 0, len(list))
 	for _, tr := range list {
 		out = append(out, toProtocolTransfer(tr))
@@ -56,13 +57,19 @@ func (s *Server) handleCreateTransfer(w http.ResponseWriter, r *http.Request) {
 	if sender == "" {
 		sender = "p_host"
 	}
+	senderName := strings.TrimSpace(req.SenderName)
+	if senderName == "" && sender == "p_host" {
+		senderName = s.manager.hostName + " (Host)"
+	}
 	mime := strings.TrimSpace(req.MIMEType)
 	if mime == "" {
 		mime = "application/octet-stream"
 	}
 
 	tr, err := s.files.CreateOffer(files.Offer{
+		RoomID:       strings.TrimSpace(req.RoomID),
 		SenderPeerID: sender,
+		SenderName:   senderName,
 		FileName:     req.FileName,
 		SizeBytes:    req.SizeBytes,
 		MIMEType:     mime,
@@ -73,7 +80,7 @@ func (s *Server) handleCreateTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.recordAudit(r.Context(), "", sender, "file.offered", map[string]any{
+	s.recordAudit(r.Context(), tr.RoomID, sender, "file.offered", map[string]any{
 		"transfer_id": tr.ID,
 		"file_name":   tr.SafeFileName,
 		"size_bytes":  tr.SizeBytes,
@@ -93,7 +100,7 @@ func (s *Server) handleApproveTransfer(w http.ResponseWriter, r *http.Request) {
 		writeTransferError(w, err)
 		return
 	}
-	s.recordAudit(r.Context(), "", "p_host", "file.approved", map[string]any{
+	s.recordAudit(r.Context(), tr.RoomID, "p_host", "file.approved", map[string]any{
 		"transfer_id": tr.ID,
 		"file_name":   tr.SafeFileName,
 	})
@@ -112,7 +119,26 @@ func (s *Server) handleRejectTransfer(w http.ResponseWriter, r *http.Request) {
 		writeTransferError(w, err)
 		return
 	}
-	s.recordAudit(r.Context(), "", "p_host", "file.rejected", map[string]any{
+	s.recordAudit(r.Context(), tr.RoomID, "p_host", "file.rejected", map[string]any{
+		"transfer_id": tr.ID,
+		"file_name":   tr.SafeFileName,
+	})
+	s.broadcastTransferUpdate(r.Context(), tr)
+	writeJSON(w, http.StatusOK, toProtocolTransfer(tr))
+}
+
+func (s *Server) handleCancelTransfer(w http.ResponseWriter, r *http.Request) {
+	if s.files == nil {
+		writeError(w, http.StatusServiceUnavailable, "files_unavailable", "file transfer manager is not initialized")
+		return
+	}
+	id := r.PathValue("id")
+	tr, err := s.files.Cancel(id)
+	if err != nil {
+		writeTransferError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), tr.RoomID, "p_host", "file.cancelled", map[string]any{
 		"transfer_id": tr.ID,
 		"file_name":   tr.SafeFileName,
 	})
@@ -158,13 +184,13 @@ func (s *Server) handleUploadTransferChunk(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		tr = done
-		s.recordAudit(r.Context(), "", tr.SenderPeerID, "file.completed", map[string]any{
+		s.recordAudit(r.Context(), tr.RoomID, tr.SenderPeerID, "file.completed", map[string]any{
 			"transfer_id": tr.ID,
 			"file_name":   tr.SafeFileName,
 			"sha256":      tr.ComputedSHA256,
 		})
-		s.broadcastTransferUpdate(r.Context(), tr)
 	}
+	s.broadcastTransferUpdate(r.Context(), tr)
 
 	writeJSON(w, http.StatusOK, toProtocolTransfer(tr))
 }
@@ -180,7 +206,7 @@ func (s *Server) handleFinalizeTransfer(w http.ResponseWriter, r *http.Request) 
 		writeTransferError(w, err)
 		return
 	}
-	s.recordAudit(r.Context(), "", tr.SenderPeerID, "file.completed", map[string]any{
+	s.recordAudit(r.Context(), tr.RoomID, tr.SenderPeerID, "file.completed", map[string]any{
 		"transfer_id": tr.ID,
 		"file_name":   tr.SafeFileName,
 		"sha256":      tr.ComputedSHA256,
@@ -266,6 +292,10 @@ func (s *Server) handleDownloadTransferChunk(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleGetClipboardStatus(w http.ResponseWriter, _ *http.Request) {
+	s.writeClipboardStatus(w)
+}
+
+func (s *Server) writeClipboardStatus(w http.ResponseWriter) {
 	s.clipboardMu.RLock()
 	events := append([]protocol.ClipboardEvent(nil), s.clipboardHistory...)
 	lastHash := s.lastClipboardHash
@@ -279,55 +309,59 @@ func (s *Server) handleGetClipboardStatus(w http.ResponseWriter, _ *http.Request
 	})
 }
 
-func (s *Server) handleSyncClipboard(w http.ResponseWriter, r *http.Request) {
-	var req protocol.ClipboardSyncRequest
-	if err := decodeStrictJSON(r.Body, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
-		return
-	}
-	rawData, err := base64.StdEncoding.DecodeString(req.ContentBase64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_base64", err.Error())
-		return
-	}
-
-	mime := strings.TrimSpace(req.MIMEType)
+// applyClipboardUpdate validates an incoming clipboard payload via LoopGuard,
+// records it, writes remote clipboard updates to the host OS clipboard (if a
+// platform syncer is configured), and broadcasts instantaneously over both
+// WebRTC DataChannels and room signaling WebSockets.
+func (s *Server) applyClipboardUpdate(
+	ctx context.Context,
+	roomID string,
+	origin string,
+	mime string,
+	rawData []byte,
+	sensitive bool,
+) (protocol.ClipboardEvent, protocol.ClipboardSyncResponse, int, error) {
+	mime = strings.TrimSpace(mime)
 	if mime == "" {
 		mime = "text/plain"
 	}
-	origin := strings.TrimSpace(req.OriginPeerID)
+	origin = strings.TrimSpace(origin)
 	if origin == "" {
 		origin = "p_host"
 	}
 
-	digest, guardErr := s.clipboardGuard.CheckAndRecord(clipboard.Item{
-		MIMEType:  mime,
-		Data:      rawData,
-		Sensitive: req.Sensitive,
-	})
+	var (
+		digest   string
+		guardErr error
+	)
+	if s.clipboardGuard != nil {
+		digest, guardErr = s.clipboardGuard.CheckAndRecord(clipboard.Item{
+			MIMEType:  mime,
+			Data:      rawData,
+			Sensitive: sensitive,
+		})
+	} else {
+		digest = clipboard.ComputeSHA256(rawData)
+	}
 	if guardErr != nil {
 		switch {
 		case errors.Is(guardErr, clipboard.ErrSensitiveContent):
 			s.clipboardSensitive.Add(1)
-			writeJSON(w, http.StatusUnprocessableEntity, protocol.ClipboardSyncResponse{
+			return protocol.ClipboardEvent{}, protocol.ClipboardSyncResponse{
 				Applied: false,
 				Reason:  "sensitive_content_skipped",
-			})
-			return
+			}, http.StatusUnprocessableEntity, nil
 		case errors.Is(guardErr, clipboard.ErrPayloadTooLarge):
-			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", guardErr.Error())
-			return
+			return protocol.ClipboardEvent{}, protocol.ClipboardSyncResponse{}, http.StatusRequestEntityTooLarge, guardErr
 		case errors.Is(guardErr, clipboard.ErrLoopSuppressed):
 			s.clipboardLoops.Add(1)
-			writeJSON(w, http.StatusOK, protocol.ClipboardSyncResponse{
+			return protocol.ClipboardEvent{}, protocol.ClipboardSyncResponse{
 				Applied: false,
 				SHA256:  digest,
 				Reason:  "loop_suppressed",
-			})
-			return
+			}, http.StatusOK, nil
 		default:
-			writeError(w, http.StatusBadRequest, "clipboard_error", guardErr.Error())
-			return
+			return protocol.ClipboardEvent{}, protocol.ClipboardSyncResponse{}, http.StatusBadRequest, guardErr
 		}
 	}
 
@@ -335,7 +369,7 @@ func (s *Server) handleSyncClipboard(w http.ResponseWriter, r *http.Request) {
 		EventID:       fmt.Sprintf("cb_%d", time.Now().UTC().UnixNano()),
 		OriginPeerID:  origin,
 		MIMEType:      mime,
-		ContentBase64: req.ContentBase64,
+		ContentBase64: base64.StdEncoding.EncodeToString(rawData),
 		ByteSize:      int64(len(rawData)),
 		SHA256:        digest,
 		Sensitive:     false,
@@ -350,27 +384,182 @@ func (s *Server) handleSyncClipboard(w http.ResponseWriter, r *http.Request) {
 	}
 	s.clipboardMu.Unlock()
 
-	if s.rtc != nil && req.RoomID != "" {
+	// Apply remote peer clipboard updates to the host OS clipboard so Ctrl+V works
+	// immediately on the host machine without manual copying.
+	if s.clipboardSyncer != nil && origin != "p_host" {
+		dataCopy := append([]byte(nil), rawData...)
+		go func() {
+			wCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = s.clipboardSyncer.Write(wCtx, clipboard.Item{
+				MIMEType: mime,
+				Data:     dataCopy,
+			})
+		}()
+	}
+
+	if roomID != "" {
 		if payload, err := json.Marshal(ev); err == nil {
-			s.rtc.BroadcastRoom(r.Context(), req.RoomID, origin, rtc.ChannelClipboard, payload)
+			if s.rtc != nil {
+				s.rtc.BroadcastRoom(ctx, roomID, origin, rtc.ChannelClipboard, payload)
+			}
+			s.hub.BroadcastRoom(roomID, "", protocol.SignalEnvelope{
+				Version:  protocol.Version,
+				Type:     protocol.SignalClipboardEvent,
+				RoomID:   roomID,
+				SenderID: origin,
+				SentAt:   ev.SentAt,
+				Payload:  payload,
+			})
 		}
 	}
 
-	writeJSON(w, http.StatusOK, protocol.ClipboardSyncResponse{
+	return ev, protocol.ClipboardSyncResponse{
 		Applied: true,
 		SHA256:  digest,
-	})
+	}, http.StatusOK, nil
+}
+
+func (s *Server) handleSyncClipboard(w http.ResponseWriter, r *http.Request) {
+	var req protocol.ClipboardSyncRequest
+	if err := decodeStrictJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	rawData, err := base64.StdEncoding.DecodeString(req.ContentBase64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_base64", err.Error())
+		return
+	}
+
+	_, resp, statusCode, applyErr := s.applyClipboardUpdate(
+		r.Context(),
+		strings.TrimSpace(req.RoomID),
+		req.OriginPeerID,
+		req.MIMEType,
+		rawData,
+		req.Sensitive,
+	)
+	if applyErr != nil {
+		code := "clipboard_error"
+		if statusCode == http.StatusRequestEntityTooLarge {
+			code = "payload_too_large"
+		}
+		writeError(w, statusCode, code, applyErr.Error())
+		return
+	}
+	writeJSON(w, statusCode, resp)
+}
+
+func (s *Server) handleRoomClipboardGet(w http.ResponseWriter, r *http.Request) {
+	if hasRoomAuthParams(r) {
+		if _, _, ok := s.requireApprovedRoomParticipant(w, r); !ok {
+			return
+		}
+	} else {
+		roomID := r.PathValue("id")
+		if _, err := s.manager.GetRoom(roomID); err != nil {
+			writeManagerError(w, err)
+			return
+		}
+	}
+	s.writeClipboardStatus(w)
+}
+
+func (s *Server) handleGuestRoomClipboardGet(w http.ResponseWriter, r *http.Request) {
+	if _, _, ok := s.requireApprovedRoomParticipant(w, r); !ok {
+		return
+	}
+	s.writeClipboardStatus(w)
+}
+
+func (s *Server) handleRoomClipboardSync(w http.ResponseWriter, r *http.Request) {
+	roomID := r.PathValue("id")
+	origin := "p_host"
+	if hasRoomAuthParams(r) {
+		room, participant, ok := s.requireApprovedRoomParticipant(w, r)
+		if !ok {
+			return
+		}
+		roomID = room.ID
+		origin = participant.ID
+	} else {
+		if _, err := s.manager.GetRoom(roomID); err != nil {
+			writeManagerError(w, err)
+			return
+		}
+	}
+	s.syncRoomClipboardBody(w, r, roomID, origin)
+}
+
+func (s *Server) handleGuestRoomClipboardSync(w http.ResponseWriter, r *http.Request) {
+	room, participant, ok := s.requireApprovedRoomParticipant(w, r)
+	if !ok {
+		return
+	}
+	s.syncRoomClipboardBody(w, r, room.ID, participant.ID)
+}
+
+func (s *Server) syncRoomClipboardBody(w http.ResponseWriter, r *http.Request, roomID, origin string) {
+	var req protocol.ClipboardSyncRequest
+	if err := decodeStrictJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	rawData, err := base64.StdEncoding.DecodeString(req.ContentBase64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_base64", err.Error())
+		return
+	}
+	_, resp, statusCode, applyErr := s.applyClipboardUpdate(
+		r.Context(),
+		roomID,
+		origin,
+		req.MIMEType,
+		rawData,
+		req.Sensitive,
+	)
+	if applyErr != nil {
+		code := "clipboard_error"
+		if statusCode == http.StatusRequestEntityTooLarge {
+			code = "payload_too_large"
+		}
+		writeError(w, statusCode, code, applyErr.Error())
+		return
+	}
+	writeJSON(w, statusCode, resp)
 }
 
 func (s *Server) handleGetRoomChat(w http.ResponseWriter, r *http.Request) {
 	roomID := r.PathValue("id")
-	if _, err := s.manager.GetRoom(roomID); err != nil {
-		writeManagerError(w, err)
+	if hasRoomAuthParams(r) {
+		if _, _, ok := s.requireApprovedRoomParticipant(w, r); !ok {
+			return
+		}
+	} else {
+		if _, err := s.manager.GetRoom(roomID); err != nil {
+			writeManagerError(w, err)
+			return
+		}
+	}
+	s.writeRoomChatHistory(w, roomID)
+}
+
+func (s *Server) handleGuestRoomChatGet(w http.ResponseWriter, r *http.Request) {
+	room, _, ok := s.requireApprovedRoomParticipant(w, r)
+	if !ok {
 		return
 	}
+	s.writeRoomChatHistory(w, room.ID)
+}
+
+func (s *Server) writeRoomChatHistory(w http.ResponseWriter, roomID string) {
 	s.chatMu.RLock()
 	msgs := append([]protocol.ChatMessage(nil), s.chatByRoom[roomID]...)
 	s.chatMu.RUnlock()
+	if msgs == nil {
+		msgs = []protocol.ChatMessage{}
+	}
 	writeJSON(w, http.StatusOK, protocol.RoomChatResponse{
 		RoomID:   roomID,
 		Messages: msgs,
@@ -379,23 +568,56 @@ func (s *Server) handleGetRoomChat(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSendRoomChat(w http.ResponseWriter, r *http.Request) {
 	roomID := r.PathValue("id")
-	if _, err := s.manager.GetRoom(roomID); err != nil {
-		writeManagerError(w, err)
+	var (
+		authParticipant *protocol.Participant
+	)
+	if hasRoomAuthParams(r) {
+		_, participant, ok := s.requireApprovedRoomParticipant(w, r)
+		if !ok {
+			return
+		}
+		authParticipant = &participant
+	} else {
+		if _, err := s.manager.GetRoom(roomID); err != nil {
+			writeManagerError(w, err)
+			return
+		}
+	}
+	s.postRoomChat(w, r, roomID, authParticipant)
+}
+
+func (s *Server) handleGuestRoomChatPost(w http.ResponseWriter, r *http.Request) {
+	room, participant, ok := s.requireApprovedRoomParticipant(w, r)
+	if !ok {
 		return
 	}
+	s.postRoomChat(w, r, room.ID, &participant)
+}
+
+func (s *Server) postRoomChat(w http.ResponseWriter, r *http.Request, roomID string, participant *protocol.Participant) {
 	var req protocol.SendChatRequest
 	if err := decodeStrictJSON(r.Body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
 
-	senderID := strings.TrimSpace(req.SenderID)
-	if senderID == "" {
-		senderID = "p_host"
-	}
-	senderName := strings.TrimSpace(req.SenderName)
-	if senderName == "" {
-		senderName = s.manager.hostName + " (Host)"
+	var senderID, senderName string
+	if participant != nil {
+		// Authoritative participant identity — viewers cannot spoof host/peer names.
+		senderID = participant.ID
+		senderName = participant.DisplayName
+		if senderName == "" {
+			senderName = participant.ID
+		}
+	} else {
+		senderID = strings.TrimSpace(req.SenderID)
+		if senderID == "" {
+			senderID = "p_host"
+		}
+		senderName = strings.TrimSpace(req.SenderName)
+		if senderName == "" {
+			senderName = s.manager.hostName + " (Host)"
+		}
 	}
 
 	msg := protocol.ChatMessage{
@@ -411,13 +633,27 @@ func (s *Server) handleSendRoomChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.appendChatMessage(roomID, msg)
-	if s.rtc != nil {
-		if payload, err := json.Marshal(msg); err == nil {
-			s.rtc.BroadcastRoom(r.Context(), roomID, senderID, rtc.ChannelChat, payload)
-		}
-	}
+	s.recordAndBroadcastChat(r.Context(), roomID, msg)
 	writeJSON(w, http.StatusCreated, msg)
+}
+
+func (s *Server) recordAndBroadcastChat(ctx context.Context, roomID string, msg protocol.ChatMessage) {
+	s.appendChatMessage(roomID, msg)
+	payload, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	if s.rtc != nil {
+		s.rtc.BroadcastRoom(ctx, roomID, msg.SenderID, rtc.ChannelChat, payload)
+	}
+	s.hub.BroadcastRoom(roomID, "", protocol.SignalEnvelope{
+		Version:  protocol.Version,
+		Type:     protocol.SignalChatMessage,
+		RoomID:   roomID,
+		SenderID: msg.SenderID,
+		SentAt:   msg.SentAt,
+		Payload:  payload,
+	})
 }
 
 func (s *Server) appendChatMessage(roomID string, msg protocol.ChatMessage) {
@@ -482,16 +718,38 @@ func parseUploadOffset(r *http.Request) (int64, error) {
 }
 
 func (s *Server) broadcastTransferUpdate(ctx context.Context, tr files.Transfer) {
-	if s.rtc == nil {
+	payload, err := json.Marshal(toProtocolTransfer(tr))
+	if err != nil {
 		return
 	}
-	if payload, err := json.Marshal(toProtocolTransfer(tr)); err == nil {
+	if tr.RoomID != "" {
+		if s.rtc != nil {
+			s.rtc.BroadcastRoom(ctx, tr.RoomID, "", rtc.ChannelFiles, payload)
+		}
+		s.hub.BroadcastRoom(tr.RoomID, "", protocol.SignalEnvelope{
+			Version:  protocol.Version,
+			Type:     protocol.SignalTransferUpdate,
+			RoomID:   tr.RoomID,
+			SenderID: tr.SenderPeerID,
+			SentAt:   time.Now().UTC(),
+			Payload:  payload,
+		})
+		return
+	}
+	if s.rtc != nil {
 		s.rtc.BroadcastAll(ctx, rtc.ChannelFiles, payload)
 	}
 }
 
+func hasRoomAuthParams(r *http.Request) bool {
+	return strings.TrimSpace(r.URL.Query().Get("token")) != "" ||
+		strings.TrimSpace(r.Header.Get("X-Room-Token")) != "" ||
+		strings.TrimSpace(r.URL.Query().Get("participant_id")) != "" ||
+		strings.TrimSpace(r.Header.Get("X-Participant-ID")) != ""
+}
+
 // requireApprovedRoomParticipant validates constant-time room token + approved
-// participant identity for guest-accessible room-scoped file transfer routes.
+// participant identity for guest-accessible room-scoped routes.
 func (s *Server) requireApprovedRoomParticipant(w http.ResponseWriter, r *http.Request) (protocol.Room, protocol.Participant, bool) {
 	roomID := r.PathValue("id")
 	room, err := s.manager.GetRoom(roomID)
@@ -528,10 +786,20 @@ func (s *Server) requireApprovedRoomParticipant(w http.ResponseWriter, r *http.R
 }
 
 func (s *Server) handleRoomListTransfers(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := s.requireApprovedRoomParticipant(w, r); !ok {
+	room, _, ok := s.requireApprovedRoomParticipant(w, r)
+	if !ok {
 		return
 	}
-	s.handleListTransfers(w, r)
+	if s.files == nil {
+		writeJSON(w, http.StatusOK, protocol.ListTransfersResponse{Transfers: []protocol.TransferRecord{}})
+		return
+	}
+	list := s.files.ListTransfersForRoom(room.ID)
+	out := make([]protocol.TransferRecord, 0, len(list))
+	for _, tr := range list {
+		out = append(out, toProtocolTransfer(tr))
+	}
+	writeJSON(w, http.StatusOK, protocol.ListTransfersResponse{Transfers: out})
 }
 
 func (s *Server) handleRoomCreateTransfer(w http.ResponseWriter, r *http.Request) {
@@ -557,7 +825,9 @@ func (s *Server) handleRoomCreateTransfer(w http.ResponseWriter, r *http.Request
 		mime = "application/octet-stream"
 	}
 	tr, err := s.files.CreateOffer(files.Offer{
+		RoomID:       room.ID,
 		SenderPeerID: participant.ID,
+		SenderName:   participant.DisplayName,
 		FileName:     req.FileName,
 		SizeBytes:    req.SizeBytes,
 		MIMEType:     mime,
@@ -577,7 +847,7 @@ func (s *Server) handleRoomCreateTransfer(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleRoomUploadTransferChunk(w http.ResponseWriter, r *http.Request) {
-	_, participant, ok := s.requireApprovedRoomParticipant(w, r)
+	room, participant, ok := s.requireApprovedRoomParticipant(w, r)
 	if !ok {
 		return
 	}
@@ -591,6 +861,10 @@ func (s *Server) handleRoomUploadTransferChunk(w http.ResponseWriter, r *http.Re
 		writeTransferError(w, err)
 		return
 	}
+	if tr.RoomID != "" && tr.RoomID != room.ID {
+		writeTransferError(w, files.ErrTransferNotFound)
+		return
+	}
 	if tr.SenderPeerID != participant.ID {
 		writeError(w, http.StatusForbidden, "transfer_sender_mismatch", "only the offer sender may upload chunks")
 		return
@@ -601,18 +875,71 @@ func (s *Server) handleRoomUploadTransferChunk(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) handleRoomDownloadTransferChunk(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := s.requireApprovedRoomParticipant(w, r); !ok {
+	room, _, ok := s.requireApprovedRoomParticipant(w, r)
+	if !ok {
+		return
+	}
+	if s.files == nil {
+		writeError(w, http.StatusServiceUnavailable, "files_unavailable", "file transfer manager is not initialized")
+		return
+	}
+	tid := r.PathValue("tid")
+	tr, err := s.files.GetTransfer(tid)
+	if err != nil {
+		writeTransferError(w, err)
+		return
+	}
+	if tr.RoomID != "" && tr.RoomID != room.ID {
+		writeTransferError(w, files.ErrTransferNotFound)
 		return
 	}
 	r2 := r.Clone(r.Context())
-	r2.SetPathValue("id", r.PathValue("tid"))
+	r2.SetPathValue("id", tid)
 	s.handleDownloadTransferChunk(w, r2)
+}
+
+func (s *Server) handleRoomCancelTransfer(w http.ResponseWriter, r *http.Request) {
+	room, participant, ok := s.requireApprovedRoomParticipant(w, r)
+	if !ok {
+		return
+	}
+	if s.files == nil {
+		writeError(w, http.StatusServiceUnavailable, "files_unavailable", "file transfer manager is not initialized")
+		return
+	}
+	tid := r.PathValue("tid")
+	existing, err := s.files.GetTransfer(tid)
+	if err != nil {
+		writeTransferError(w, err)
+		return
+	}
+	if existing.RoomID != "" && existing.RoomID != room.ID {
+		writeTransferError(w, files.ErrTransferNotFound)
+		return
+	}
+	if existing.SenderPeerID != participant.ID && participant.Role != protocol.RoleHost {
+		writeError(w, http.StatusForbidden, "transfer_sender_mismatch", "only the sender or host may cancel a transfer")
+		return
+	}
+	tr, err := s.files.Cancel(tid)
+	if err != nil {
+		writeTransferError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), room.ID, participant.ID, "file.cancelled", map[string]any{
+		"transfer_id": tr.ID,
+		"file_name":   tr.SafeFileName,
+	})
+	s.broadcastTransferUpdate(r.Context(), tr)
+	writeJSON(w, http.StatusOK, toProtocolTransfer(tr))
 }
 
 func toProtocolTransfer(tr files.Transfer) protocol.TransferRecord {
 	return protocol.TransferRecord{
 		ID:               tr.ID,
+		RoomID:           tr.RoomID,
 		SenderPeerID:     tr.SenderPeerID,
+		SenderName:       tr.SenderName,
 		SafeFileName:     tr.SafeFileName,
 		SizeBytes:        tr.SizeBytes,
 		MIMEType:         tr.MIMEType,

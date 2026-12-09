@@ -70,6 +70,20 @@ async function requestJSON<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+export interface RoomAuthParams {
+  participantId: string;
+  token: string;
+}
+
+function withRoomAuth(path: string, auth?: RoomAuthParams): string {
+  if (!auth) return path;
+  const qs = new URLSearchParams({
+    participant_id: auth.participantId,
+    token: auth.token,
+  });
+  return `${path}?${qs.toString()}`;
+}
+
 export const api = {
   getHealth: (): Promise<HealthResponse> => requestJSON<HealthResponse>('/api/health'),
 
@@ -164,11 +178,17 @@ export const api = {
   getMeetStatus: (roomId: string): Promise<MeetStatusResponse> =>
     requestJSON<MeetStatusResponse>(`/api/rooms/${encodeURIComponent(roomId)}/meet`),
 
-  getRoomChat: (roomId: string): Promise<RoomChatResponse> =>
-    requestJSON<RoomChatResponse>(`/api/rooms/${encodeURIComponent(roomId)}/chat`),
+  getRoomChat: (roomId: string, auth?: RoomAuthParams): Promise<RoomChatResponse> =>
+    requestJSON<RoomChatResponse>(
+      withRoomAuth(`/api/rooms/${encodeURIComponent(roomId)}/chat`, auth),
+    ),
 
-  sendRoomChat: (roomId: string, req: SendChatRequest): Promise<ChatMessage> =>
-    requestJSON<ChatMessage>(`/api/rooms/${encodeURIComponent(roomId)}/chat`, {
+  sendRoomChat: (
+    roomId: string,
+    req: SendChatRequest,
+    auth?: RoomAuthParams,
+  ): Promise<ChatMessage> =>
+    requestJSON<ChatMessage>(withRoomAuth(`/api/rooms/${encodeURIComponent(roomId)}/chat`, auth), {
       method: 'POST',
       body: JSON.stringify(req),
     }),
@@ -182,8 +202,28 @@ export const api = {
       body: JSON.stringify(req),
     }),
 
-  listTransfers: (): Promise<ListTransfersResponse> =>
-    requestJSON<ListTransfersResponse>('/api/transfers'),
+  getRoomClipboard: (roomId: string, auth?: RoomAuthParams): Promise<ClipboardStatusResponse> =>
+    requestJSON<ClipboardStatusResponse>(
+      withRoomAuth(`/api/rooms/${encodeURIComponent(roomId)}/clipboard`, auth),
+    ),
+
+  syncRoomClipboard: (
+    roomId: string,
+    req: ClipboardSyncRequest,
+    auth?: RoomAuthParams,
+  ): Promise<ClipboardSyncResponse> =>
+    requestJSON<ClipboardSyncResponse>(
+      withRoomAuth(`/api/rooms/${encodeURIComponent(roomId)}/clipboard`, auth),
+      {
+        method: 'POST',
+        body: JSON.stringify(req),
+      },
+    ),
+
+  listTransfers: (roomId?: string): Promise<ListTransfersResponse> =>
+    requestJSON<ListTransfersResponse>(
+      roomId ? `/api/transfers?room_id=${encodeURIComponent(roomId)}` : '/api/transfers',
+    ),
 
   createTransfer: (req: CreateTransferRequest): Promise<TransferRecord> =>
     requestJSON<TransferRecord>('/api/transfers', {
@@ -198,6 +238,11 @@ export const api = {
 
   rejectTransfer: (transferId: string): Promise<TransferRecord> =>
     requestJSON<TransferRecord>(`/api/transfers/${encodeURIComponent(transferId)}/reject`, {
+      method: 'POST',
+    }),
+
+  cancelTransfer: (transferId: string): Promise<TransferRecord> =>
+    requestJSON<TransferRecord>(`/api/transfers/${encodeURIComponent(transferId)}/cancel`, {
       method: 'POST',
     }),
 
@@ -302,6 +347,19 @@ export const api = {
   ): string => {
     const qs = new URLSearchParams({ participant_id: participantId, token });
     return `/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(transferId)}/chunks?${qs.toString()}`;
+  },
+
+  cancelRoomTransfer: (
+    roomId: string,
+    transferId: string,
+    participantId: string,
+    token: string,
+  ): Promise<TransferRecord> => {
+    const qs = new URLSearchParams({ participant_id: participantId, token });
+    return requestJSON<TransferRecord>(
+      `/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(transferId)}/cancel?${qs.toString()}`,
+      { method: 'POST' },
+    );
   },
 
   roomWebSocketURL: (roomId: string, participantId: string, token: string): string => {

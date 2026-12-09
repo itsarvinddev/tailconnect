@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/clipboard"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
@@ -46,43 +45,7 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		if err := protocol.DecodeJSON(payload, &ev); err != nil {
 			return err
 		}
-		roomID := getPeerRoom(peerID)
-		// Never inject WebRTC HID events from the host's own local browser preview
-		// (prevents cursor warping and click feedback loops when testing on localhost).
-		if peerID == "p_host" || peerID == rtc.HostScreenPublisherID {
-			granted := false
-			s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
-				Kind:         "input_denied",
-				InputGranted: &granted,
-				Reason:       "host_local_preview",
-				SentAt:       time.Now().UTC(),
-			})
-			return input.ErrPermissionDenied
-		}
-		if !s.inputGuard.CanInject(peerID) {
-			granted := false
-			s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
-				Kind:         "input_denied",
-				InputGranted: &granted,
-				Reason:       "view_only",
-				SentAt:       time.Now().UTC(),
-			})
-			return input.ErrPermissionDenied
-		}
-		if err := s.guardedInput.InjectForPeer(ctx, peerID, ev); err != nil {
-			if errors.Is(err, input.ErrNotImplemented) {
-				granted := true
-				s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
-					Kind:         "input_denied",
-					InputGranted: &granted,
-					Reason:       "host_os_input_unavailable",
-					SentAt:       time.Now().UTC(),
-				})
-				return nil
-			}
-			return err
-		}
-		return nil
+		return s.handlePeerInputEvent(ctx, getPeerRoom(peerID), peerID, ev)
 	})
 
 	_ = router.Register(rtc.ChannelControl, func(ctx context.Context, peerID string, payload []byte) error {
@@ -95,6 +58,11 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			return nil
 		}
 		switch msg.Kind {
+		case "input_reliable":
+			if msg.Input == nil {
+				return nil
+			}
+			return s.handlePeerInputEvent(ctx, roomID, peerID, *msg.Input)
 		case "quality_request":
 			for _, st := range s.rtc.StatsForRoom(roomID) {
 				if st.PeerID == peerID {
@@ -149,12 +117,7 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		if err := msg.Validate(); err != nil {
 			return err
 		}
-		s.appendChatMessage(roomID, msg)
-		if s.rtc != nil {
-			if stamped, err := json.Marshal(msg); err == nil {
-				s.rtc.BroadcastRoom(ctx, roomID, peerID, rtc.ChannelChat, stamped)
-			}
-		}
+		s.recordAndBroadcastChat(ctx, roomID, msg)
 		return nil
 	})
 
@@ -170,47 +133,7 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		if err != nil {
 			return err
 		}
-		var digest string
-		if s.clipboardGuard != nil {
-			var guardErr error
-			digest, guardErr = s.clipboardGuard.CheckAndRecord(clipboard.Item{
-				MIMEType:  ev.MIMEType,
-				Data:      decoded,
-				Sensitive: ev.Sensitive,
-			})
-			if guardErr != nil {
-				if errors.Is(guardErr, clipboard.ErrSensitiveContent) {
-					s.clipboardSensitive.Add(1)
-				} else if errors.Is(guardErr, clipboard.ErrLoopSuppressed) {
-					s.clipboardLoops.Add(1)
-				}
-				return nil
-			}
-		} else {
-			digest = clipboard.ComputeSHA256(decoded)
-		}
-
-		// Stamp authoritative origin peer, byte size, and computed SHA-256.
-		ev.OriginPeerID = peerID
-		ev.ByteSize = int64(len(decoded))
-		ev.SHA256 = digest
-		ev.Sensitive = false
-		ev.SentAt = time.Now().UTC()
-
-		s.clipboardMu.Lock()
-		s.lastClipboardHash = digest
-		s.clipboardHistory = append([]protocol.ClipboardEvent{ev}, s.clipboardHistory...)
-		if len(s.clipboardHistory) > maxClipboardHistory {
-			s.clipboardHistory = s.clipboardHistory[:maxClipboardHistory]
-		}
-		s.clipboardMu.Unlock()
-
-		roomID := getPeerRoom(peerID)
-		if roomID != "" && s.rtc != nil {
-			if stamped, err := json.Marshal(ev); err == nil {
-				s.rtc.BroadcastRoom(ctx, roomID, peerID, rtc.ChannelClipboard, stamped)
-			}
-		}
+		_, _, _, _ = s.applyClipboardUpdate(ctx, getPeerRoom(peerID), peerID, ev.MIMEType, decoded, ev.Sensitive)
 		return nil
 	})
 
@@ -249,9 +172,9 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 					}
 				}
 			case rtc.ChannelFiles:
-				// Replay current transfers so viewers immediately see shared files.
+				// Replay current room-scoped transfers so viewers immediately see shared files.
 				if s.files != nil {
-					for _, tr := range s.files.ListTransfers() {
+					for _, tr := range s.files.ListTransfersForRoom(roomID) {
 						if raw, err := json.Marshal(toProtocolTransfer(tr)); err == nil {
 							_ = s.rtc.SendToPeer(context.Background(), roomID, peerID, rtc.ChannelFiles, raw)
 						}
@@ -448,6 +371,59 @@ func (s *Server) handlePanicRevoke(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string, ev protocol.InputEvent) error {
+	// Never inject WebRTC HID events from the host's own local browser preview
+	// (prevents cursor warping and click feedback loops when testing on localhost).
+	if peerID == "p_host" || peerID == rtc.HostScreenPublisherID {
+		granted := false
+		s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
+			Kind:         "input_denied",
+			InputGranted: &granted,
+			Reason:       "host_local_preview",
+			SentAt:       time.Now().UTC(),
+		})
+		return input.ErrPermissionDenied
+	}
+	if !s.inputGuard.CanInject(peerID) {
+		granted := false
+		s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
+			Kind:         "input_denied",
+			InputGranted: &granted,
+			Reason:       "view_only",
+			SentAt:       time.Now().UTC(),
+		})
+		return input.ErrPermissionDenied
+	}
+	if err := s.guardedInput.InjectForPeer(ctx, peerID, ev); err != nil {
+		s.inputErrMu.Lock()
+		s.lastInputErr = err.Error()
+		s.inputErrMu.Unlock()
+		if errors.Is(err, input.ErrNotImplemented) {
+			granted := true
+			s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
+				Kind:         "input_denied",
+				InputGranted: &granted,
+				Reason:       "host_os_input_unavailable",
+				SentAt:       time.Now().UTC(),
+			})
+			return nil
+		}
+		granted := true
+		s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
+			Kind:         "input_denied",
+			InputGranted: &granted,
+			Reason:       err.Error(),
+			SentAt:       time.Now().UTC(),
+		})
+		return err
+	}
+	s.inputInjected.Add(1)
+	s.inputErrMu.Lock()
+	s.lastInputErr = ""
+	s.inputErrMu.Unlock()
+	return nil
+}
+
 func (s *Server) handleRoomStats(w http.ResponseWriter, r *http.Request) {
 	roomID := r.PathValue("id")
 	if _, err := s.manager.GetRoom(roomID); err != nil {
@@ -462,10 +438,20 @@ func (s *Server) handleRoomStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	inBackend, inReady, inHint := input.ProbeInjector(s.injector)
+	s.inputErrMu.RLock()
+	lastErr := s.lastInputErr
+	s.inputErrMu.RUnlock()
+
 	writeJSON(w, http.StatusOK, protocol.RoomStatsResponse{
-		RoomID:     roomID,
-		Peers:      peers,
-		PanicCount: s.inputGuard.PanicCount(),
+		RoomID:         roomID,
+		Peers:          peers,
+		PanicCount:     s.inputGuard.PanicCount(),
+		InputBackend:   inBackend,
+		InputReady:     inReady,
+		InputHint:      inHint,
+		InjectedEvents: s.inputInjected.Load(),
+		LastInputError: lastErr,
 	})
 }
 

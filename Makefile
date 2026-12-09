@@ -33,6 +33,7 @@ test-go:
 
 test-web:
 	bun run typecheck
+	bun run test:web
 	bun run test:worker
 
 lint: lint-go lint-web

@@ -29,6 +29,11 @@ func NewPlatformInjector() Injector {
 
 func (i *DarwinInjector) BackendName() string { return "darwin-cgevent" }
 
+// Probe reports that CGO native builds are required on macOS for live CGEvent posting.
+func (i *DarwinInjector) Probe() (bool, string) {
+	return false, "Build TailAssist natively on macOS (CGO enabled) and grant Accessibility permission for live remote control."
+}
+
 func (i *DarwinInjector) Inject(ctx context.Context, ev protocol.InputEvent) error {
 	if ev.Kind == protocol.InputReleaseAll {
 		return i.ReleaseAll(ctx)

@@ -300,7 +300,7 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		OriginPatterns: []string{"127.0.0.1:*", "localhost:*"},
+		OriginPatterns: []string{"127.0.0.1:*", "localhost:*", "*.ts.net", "*.ts.net:*"},
 	})
 	if err != nil {
 		return

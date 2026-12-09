@@ -14,6 +14,7 @@ const (
 	InputMouseWheel  InputKind = "mouse_wheel"
 	InputKeyDown     InputKind = "key_down"
 	InputKeyUp       InputKind = "key_up"
+	InputTypeText    InputKind = "type_text"
 	InputReleaseAll  InputKind = "release_all"
 )
 
@@ -40,6 +41,7 @@ type InputEvent struct {
 	DeltaY    float64     `json:"delta_y,omitempty"`
 	HIDCode   uint16      `json:"hid_code,omitempty"`
 	Modifiers []string    `json:"modifiers,omitempty"`
+	Text      string      `json:"text,omitempty"`
 }
 
 // Validate verifies coordinate bounds and required fields for an InputEvent.
@@ -50,6 +52,9 @@ func (e InputEvent) Validate() error {
 			return errors.New("mouse_move coordinates must be normalized in [0, 1]")
 		}
 	case InputMouseButton:
+		if e.X < 0 || e.X > 1 || e.Y < 0 || e.Y > 1 {
+			return errors.New("mouse_button coordinates must be normalized in [0, 1]")
+		}
 		switch e.Button {
 		case MouseLeft, MouseMiddle, MouseRight, MouseBack, MouseForward:
 		default:
@@ -60,6 +65,13 @@ func (e InputEvent) Validate() error {
 	case InputKeyDown, InputKeyUp:
 		if e.HIDCode == 0 {
 			return errors.New("hid_code must be non-zero for key events")
+		}
+	case InputTypeText:
+		if len(e.Text) == 0 {
+			return errors.New("text must be non-empty for type_text events")
+		}
+		if len(e.Text) > 4096 {
+			return errors.New("text exceeds 4096 byte limit")
 		}
 	case InputReleaseAll:
 		// Always valid.

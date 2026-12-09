@@ -98,6 +98,22 @@ func NewPlatformInjector() Injector {
 
 func (i *LinuxInjector) BackendName() string { return "linux-uinput" }
 
+// Probe checks whether /dev/uinput is accessible for virtual HID injection.
+func (i *LinuxInjector) Probe() (bool, string) {
+	i.mu.Lock()
+	alreadyOpen := i.pointerFd != nil || i.keyboardFd != nil
+	i.mu.Unlock()
+	if alreadyOpen {
+		return true, ""
+	}
+	f, err := os.OpenFile(uinputPath, os.O_WRONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return false, "Grant write access to /dev/uinput (e.g. sudo usermod -aG input $USER and re-login)."
+	}
+	_ = f.Close()
+	return true, ""
+}
+
 // Inject delivers a validated pointer or keyboard event through /dev/uinput.
 func (i *LinuxInjector) Inject(ctx context.Context, ev protocol.InputEvent) error {
 	if ev.Kind == protocol.InputReleaseAll {
@@ -125,6 +141,16 @@ func (i *LinuxInjector) Inject(ctx context.Context, ev protocol.InputEvent) erro
 	case protocol.InputMouseButton:
 		if err := i.ensurePointerLocked(); err != nil {
 			return err
+		}
+		// Atomically position the cursor alongside the button event whenever
+		// coordinates are included so clicks never land at a stale position.
+		if ev.X > 0 || ev.Y > 0 {
+			if err := writeEvent(i.pointerFd, evAbs, absX, clampCoord(ev.X)); err != nil {
+				return err
+			}
+			if err := writeEvent(i.pointerFd, evAbs, absY, clampCoord(ev.Y)); err != nil {
+				return err
+			}
 		}
 		btn := linuxButtonCode(ev.Button)
 		val := int32(0)

@@ -211,19 +211,20 @@ func run(args []string) error {
 	}
 
 	apiSrv := signaling.NewServer(signaling.ServerConfig{
-		Version:        appVersion,
-		Manager:        roomMgr,
-		Node:           node,
-		Funnel:         funnelSrv,
-		Store:          store,
-		Telemetry:      telemetryClient,
-		InputGuard:     input.NewPermissionGuard(),
-		Injector:       input.NewPlatformInjector(),
-		Files:          fileMgr,
-		ClipboardGuard: clipboard.NewLoopGuard(clipboard.LoopGuardConfig{MaxBytes: cfg.MaxClipboardBytes}),
-		EnableRTC:      true,
-		EmbeddedUI:     webui.IsEmbedded(),
-		StartedAt:      time.Now().UTC(),
+		Version:         appVersion,
+		Manager:         roomMgr,
+		Node:            node,
+		Funnel:          funnelSrv,
+		Store:           store,
+		Telemetry:       telemetryClient,
+		InputGuard:      input.NewPermissionGuard(),
+		Injector:        input.NewPlatformInjector(),
+		Files:           fileMgr,
+		ClipboardGuard:  clipboard.NewLoopGuard(clipboard.LoopGuardConfig{MaxBytes: cfg.MaxClipboardBytes}),
+		ClipboardSyncer: clipboard.NewPlatformSyncer(),
+		EnableRTC:       true,
+		EmbeddedUI:      webui.IsEmbedded(),
+		StartedAt:       time.Now().UTC(),
 	})
 	defer func() { _ = apiSrv.Close() }()
 

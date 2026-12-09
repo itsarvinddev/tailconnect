@@ -83,6 +83,9 @@ func TestKeymapTranslationsAndPanicHotkeyChord(t *testing.T) {
 		{4, 30, 0x41, 0x00},
 		{40, 28, 0x0D, 0x24},
 		{41, 1, 0x1B, 0x35},
+		{88, 96, 0x0D, 0x4C},  // KP Enter
+		{89, 79, 0x61, 0x53},  // KP 1
+		{100, 86, 0xE2, 0x0A}, // IntlBackslash
 		{224, 29, 0xA2, 0x3B},
 	} {
 		if got, ok := HIDToLinuxEvdev(tc.hid); !ok || got != tc.linux {
@@ -105,5 +108,43 @@ func TestKeymapTranslationsAndPanicHotkeyChord(t *testing.T) {
 	}
 	if MatchPanicChord(cfg, []string{"ctrl", "alt", "shift"}, 4) {
 		t.Fatal("expected wrong key not to trigger panic")
+	}
+}
+
+func TestTypeTextExpansionAndProbeInjector(t *testing.T) {
+	ctx := context.Background()
+	guard := NewPermissionGuard()
+	rec := &recordingInjector{}
+	guarded := NewGuardedInjector(guard, rec)
+
+	guard.Grant("p_guest")
+	if err := guarded.InjectForPeer(ctx, "p_guest", protocol.InputEvent{
+		Kind: protocol.InputTypeText,
+		Text: "Hi!\n",
+	}); err != nil {
+		t.Fatalf("InjectForPeer(type_text) failed: %v", err)
+	}
+
+	// 'H' (Shift down, H down, H up, Shift up = 4) + 'i' (2) + '!' (4) + '\n' (2) = 12 events.
+	if len(rec.events) != 12 {
+		t.Fatalf("expected 12 key events for %q, got %d: %+v", "Hi!\n", len(rec.events), rec.events)
+	}
+	if rec.events[0].Kind != protocol.InputKeyDown || rec.events[0].HIDCode != hidLeftShift {
+		t.Fatalf("expected Shift down first, got %+v", rec.events[0])
+	}
+	if rec.events[1].Kind != protocol.InputKeyDown || rec.events[1].HIDCode != 11 {
+		t.Fatalf("expected 'H' (HID 11) down second, got %+v", rec.events[1])
+	}
+	if rec.events[len(rec.events)-1].Kind != protocol.InputKeyUp || rec.events[len(rec.events)-1].HIDCode != 40 {
+		t.Fatalf("expected Enter up last, got %+v", rec.events[len(rec.events)-1])
+	}
+
+	backend, ready, hint := ProbeInjector(rec)
+	if backend != "test-recorder" || !ready || hint != "" {
+		t.Fatalf("ProbeInjector(rec) = (%q, %v, %q)", backend, ready, hint)
+	}
+	backend, ready, _ = ProbeInjector(nil)
+	if backend != "none" || ready {
+		t.Fatalf("ProbeInjector(nil) = (%q, %v)", backend, ready)
 	}
 }

@@ -4,7 +4,9 @@ import "time"
 
 // CreateTransferRequest is sent to POST /api/transfers to offer a file transfer.
 type CreateTransferRequest struct {
+	RoomID         string `json:"room_id,omitempty"`
 	SenderPeerID   string `json:"sender_peer_id,omitempty"`
+	SenderName     string `json:"sender_name,omitempty"`
 	FileName       string `json:"file_name"`
 	SizeBytes      int64  `json:"size_bytes"`
 	MIMEType       string `json:"mime_type,omitempty"`
@@ -14,7 +16,9 @@ type CreateTransferRequest struct {
 // TransferRecord mirrors files.Transfer over HTTP.
 type TransferRecord struct {
 	ID               string    `json:"id"`
+	RoomID           string    `json:"room_id,omitempty"`
 	SenderPeerID     string    `json:"sender_peer_id"`
+	SenderName       string    `json:"sender_name,omitempty"`
 	SafeFileName     string    `json:"safe_file_name"`
 	SizeBytes        int64     `json:"size_bytes"`
 	MIMEType         string    `json:"mime_type"`

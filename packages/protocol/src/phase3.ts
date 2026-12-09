@@ -2,7 +2,9 @@ import type { ChatMessage } from './chat';
 import type { ClipboardEvent } from './clipboard';
 
 export interface CreateTransferRequest {
+  room_id?: string;
   sender_peer_id?: string;
+  sender_name?: string;
   file_name: string;
   size_bytes: number;
   mime_type?: string;
@@ -19,7 +21,9 @@ export type TransferStatus =
 
 export interface TransferRecord {
   id: string;
+  room_id?: string;
   sender_peer_id: string;
+  sender_name?: string;
   safe_file_name: string;
   size_bytes: number;
   mime_type: string;

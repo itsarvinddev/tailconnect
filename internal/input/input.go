@@ -26,6 +26,26 @@ type Injector interface {
 	ReleaseAll(ctx context.Context) error
 }
 
+// Prober is optionally implemented by OS injectors to report live readiness
+// (for example, /dev/uinput access on Linux or Accessibility trust on macOS).
+type Prober interface {
+	Probe() (ready bool, hint string)
+}
+
+// ProbeInjector returns the backend name, readiness boolean, and an actionable
+// diagnostic hint if OS input injection is unavailable.
+func ProbeInjector(inj Injector) (backend string, ready bool, hint string) {
+	if inj == nil {
+		return "none", false, "no input injector configured"
+	}
+	backend = inj.BackendName()
+	if p, ok := inj.(Prober); ok {
+		ready, hint = p.Probe()
+		return backend, ready, hint
+	}
+	return backend, true, ""
+}
+
 // PermissionGuard enforces view-only default access and instant panic cut.
 type PermissionGuard struct {
 	mu      sync.RWMutex
@@ -119,6 +139,14 @@ func (gi *GuardedInjector) InjectForPeer(ctx context.Context, peerID string, ev 
 	}
 	if err := ev.Validate(); err != nil {
 		return err
+	}
+	if ev.Kind == protocol.InputTypeText {
+		for _, stroke := range TextToKeyEvents(ev.Text) {
+			if err := gi.injector.Inject(ctx, stroke); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	return gi.injector.Inject(ctx, ev)
 }

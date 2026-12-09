@@ -2,12 +2,14 @@ package signaling
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +18,37 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
 )
+
+type spyClipboardSyncer struct {
+	mu      sync.Mutex
+	written []clipboard.Item
+	done    chan clipboard.Item
+}
+
+func newSpyClipboardSyncer() *spyClipboardSyncer {
+	return &spyClipboardSyncer{done: make(chan clipboard.Item, 8)}
+}
+
+func (s *spyClipboardSyncer) Read(_ context.Context) (clipboard.Item, error) {
+	return clipboard.Item{}, nil
+}
+
+func (s *spyClipboardSyncer) Write(_ context.Context, item clipboard.Item) error {
+	s.mu.Lock()
+	s.written = append(s.written, item)
+	s.mu.Unlock()
+	select {
+	case s.done <- item:
+	default:
+	}
+	return nil
+}
+
+func (s *spyClipboardSyncer) Watch(_ context.Context) (<-chan clipboard.Item, error) {
+	ch := make(chan clipboard.Item)
+	close(ch)
+	return ch, nil
+}
 
 func TestPhase3ResumableFileTransferEndpoints(t *testing.T) {
 	fileMgr, err := files.NewManager(t.TempDir(), 1024*1024)
@@ -384,5 +417,157 @@ func TestPhase3ViewerRoomTransfersOverGuestHandler(t *testing.T) {
 	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/rooms/"+room.ID+"/transfers/"+tr.ID+"/chunks"+qs, nil))
 	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), data) {
 		t.Fatalf("viewer download failed: code=%d body=%q", rec.Code, rec.Body.String())
+	}
+
+	// Cross-room transfer isolation: a transfer created in Room B is invisible and inaccessible to Room A.
+	roomB, err := mgr.CreateRoom(protocol.CreateRoomRequest{Title: "Other Room", Mode: protocol.RoomModePrivateTailnet})
+	if err != nil {
+		t.Fatalf("CreateRoom B: %v", err)
+	}
+	hostOfferB, _ := json.Marshal(protocol.CreateTransferRequest{
+		RoomID:    roomB.ID,
+		FileName:  "secret-b.txt",
+		SizeBytes: 5,
+	})
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/transfers", bytes.NewReader(hostOfferB)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("host offer B = %d, want 201", rec.Code)
+	}
+	var trB protocol.TransferRecord
+	_ = json.NewDecoder(rec.Body).Decode(&trB)
+
+	rec = httptest.NewRecorder()
+	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/rooms/"+room.ID+"/transfers"+qs, nil))
+	var listA protocol.ListTransfersResponse
+	_ = json.NewDecoder(rec.Body).Decode(&listA)
+	for _, item := range listA.Transfers {
+		if item.ID == trB.ID {
+			t.Fatalf("room A leaked room B transfer %s", trB.ID)
+		}
+	}
+	rec = httptest.NewRecorder()
+	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/rooms/"+room.ID+"/transfers/"+trB.ID+"/chunks"+qs, nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-room download status = %d, want 404", rec.Code)
+	}
+
+	// Viewer can cancel their own offered transfer.
+	cancelOffer, _ := json.Marshal(protocol.CreateTransferRequest{
+		FileName:  "abort-me.bin",
+		SizeBytes: 12,
+	})
+	rec = httptest.NewRecorder()
+	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/rooms/"+room.ID+"/transfers"+qs, bytes.NewReader(cancelOffer)))
+	var cancelTr protocol.TransferRecord
+	_ = json.NewDecoder(rec.Body).Decode(&cancelTr)
+
+	rec = httptest.NewRecorder()
+	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/rooms/"+room.ID+"/transfers/"+cancelTr.ID+"/cancel"+qs, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("viewer cancel status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	var cancelled protocol.TransferRecord
+	_ = json.NewDecoder(rec.Body).Decode(&cancelled)
+	if cancelled.Status != "cancelled" {
+		t.Fatalf("expected status=cancelled, got %q", cancelled.Status)
+	}
+}
+
+func TestPhase3ViewerRoomChatAndClipboardWithOSSync(t *testing.T) {
+	spyCB := newSpyClipboardSyncer()
+	mgr := NewManager(ManagerConfig{HostName: "collab-host"})
+	srv := NewServer(ServerConfig{
+		Version:         "0.4.0-test",
+		Manager:         mgr,
+		Node:            tailnet.NewLocalDevNode("collab-host", "127.0.0.1:0"),
+		ClipboardSyncer: spyCB,
+	})
+	guest := srv.GuestHandler()
+
+	room, err := mgr.CreateRoom(protocol.CreateRoomRequest{Title: "Support Room", Mode: protocol.RoomModeGuestFunnel})
+	if err != nil {
+		t.Fatalf("CreateRoom: %v", err)
+	}
+	viewer, err := mgr.RequestJoin(room.ID, protocol.JoinRoomRequest{
+		Token:       room.Token,
+		PIN:         room.PIN,
+		DisplayName: "Alice Guest",
+		Role:        protocol.RoleGuest,
+	}, "")
+	if err != nil {
+		t.Fatalf("RequestJoin: %v", err)
+	}
+	qs := "?token=" + room.Token + "&participant_id=" + viewer.ID
+
+	// Unapproved viewer is blocked (403) on chat & clipboard.
+	rec := httptest.NewRecorder()
+	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/rooms/"+room.ID+"/chat"+qs, nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("unapproved chat GET = %d, want 403", rec.Code)
+	}
+
+	if _, err := mgr.ApproveParticipant(room.ID, protocol.ApproveParticipantRequest{ParticipantID: viewer.ID}); err != nil {
+		t.Fatalf("ApproveParticipant: %v", err)
+	}
+
+	// Approved viewer posts chat; even if they try to spoof sender_id/sender_name, server stamps real identity.
+	spoofChat, _ := json.Marshal(protocol.SendChatRequest{
+		SenderID:   "p_host",
+		SenderName: "Fake Host",
+		Body:       "Hello from guest over HTTP!",
+	})
+	rec = httptest.NewRecorder()
+	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/rooms/"+room.ID+"/chat"+qs, bytes.NewReader(spoofChat)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("guest chat POST = %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	var msg protocol.ChatMessage
+	_ = json.NewDecoder(rec.Body).Decode(&msg)
+	if msg.SenderID != viewer.ID || msg.SenderName != "Alice Guest" {
+		t.Fatalf("expected authoritative viewer identity, got %+v", msg)
+	}
+
+	// Viewer fetches history back.
+	rec = httptest.NewRecorder()
+	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/rooms/"+room.ID+"/chat"+qs, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("guest chat GET = %d, want 200", rec.Code)
+	}
+	var hist protocol.RoomChatResponse
+	_ = json.NewDecoder(rec.Body).Decode(&hist)
+	if len(hist.Messages) != 1 || hist.Messages[0].MessageID != msg.MessageID {
+		t.Fatalf("unexpected guest chat history: %+v", hist)
+	}
+
+	// Approved viewer syncs clipboard -> applied to room AND written to Host OS ClipboardSyncer.
+	cbBody, _ := json.Marshal(protocol.ClipboardSyncRequest{
+		MIMEType:      "text/plain",
+		ContentBase64: base64.StdEncoding.EncodeToString([]byte("paste-to-host-ok")),
+	})
+	rec = httptest.NewRecorder()
+	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/rooms/"+room.ID+"/clipboard"+qs, bytes.NewReader(cbBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("guest clipboard POST = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+
+	select {
+	case item := <-spyCB.done:
+		if string(item.Data) != "paste-to-host-ok" {
+			t.Fatalf("host OS clipboard got %q, want paste-to-host-ok", string(item.Data))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for Host OS ClipboardSyncer.Write")
+	}
+
+	rec = httptest.NewRecorder()
+	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/rooms/"+room.ID+"/clipboard"+qs, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("guest clipboard GET = %d, want 200", rec.Code)
+	}
+	var cbStatus protocol.ClipboardStatusResponse
+	_ = json.NewDecoder(rec.Body).Decode(&cbStatus)
+	if len(cbStatus.RecentEvents) != 1 || cbStatus.RecentEvents[0].OriginPeerID != viewer.ID {
+		t.Fatalf("unexpected guest clipboard status: %+v", cbStatus)
 	}
 }

@@ -1,3 +1,5 @@
+import type { InputEvent } from './input';
+
 export interface PeerQualityStats {
   peer_id: string;
   ice_state?: string;
@@ -15,6 +17,11 @@ export interface RoomStatsResponse {
   room_id: string;
   peers: PeerQualityStats[];
   panic_count: number;
+  input_backend?: string;
+  input_ready?: boolean;
+  input_hint?: string;
+  injected_events?: number;
+  last_input_error?: string;
 }
 
 export interface UpdatePermissionRequest {
@@ -32,6 +39,7 @@ export type ControlMessageKind =
   | 'panic_cut'
   | 'input_denied'
   | 'input_ack'
+  | 'input_reliable'
   | 'quality_request'
   | 'quality_stats'
   | 'quality_override'
@@ -43,6 +51,7 @@ export interface ControlMessage {
   reason?: string;
   quality_override?: string;
   display_id?: string;
+  input?: InputEvent;
   stats?: PeerQualityStats;
   sent_at?: string;
 }

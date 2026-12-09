@@ -4,6 +4,7 @@ export type InputKind =
   | 'mouse_wheel'
   | 'key_down'
   | 'key_up'
+  | 'type_text'
   | 'release_all';
 
 export type MouseButton = 'left' | 'middle' | 'right' | 'back' | 'forward';
@@ -19,4 +20,5 @@ export interface InputEvent {
   delta_y?: number;
   hid_code?: number;
   modifiers?: string[];
+  text?: string;
 }

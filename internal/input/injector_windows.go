@@ -27,10 +27,15 @@ const (
 	mouseEventFRightUp     = 0x0010
 	mouseEventFMiddleDown  = 0x0020
 	mouseEventFMiddleUp    = 0x0040
+	mouseEventFXDown       = 0x0080
+	mouseEventFXUp         = 0x0100
 	mouseEventFWheel       = 0x0800
 	mouseEventFHWheel      = 0x1000
 	mouseEventFVirtualDesk = 0x4000
 	mouseEventFAbsolute    = 0x8000
+
+	xButton1 = 0x0001
+	xButton2 = 0x0002
 
 	keyEventFKeyUp = 0x0002
 )
@@ -77,6 +82,14 @@ func NewPlatformInjector() Injector {
 
 func (i *WindowsInjector) BackendName() string { return "windows-sendinput" }
 
+// Probe checks that user32.dll SendInput is resolvable on this Windows host.
+func (i *WindowsInjector) Probe() (bool, string) {
+	if err := procSendInput.Find(); err != nil {
+		return false, "user32.dll SendInput unavailable: " + err.Error()
+	}
+	return true, ""
+}
+
 func (i *WindowsInjector) Inject(ctx context.Context, ev protocol.InputEvent) error {
 	if ev.Kind == protocol.InputReleaseAll {
 		return i.ReleaseAll(ctx)
@@ -95,13 +108,22 @@ func (i *WindowsInjector) Inject(ctx context.Context, ev protocol.InputEvent) er
 		return sendMouse(mi)
 
 	case protocol.InputMouseButton:
-		flags := winButtonFlags(ev.Button, ev.Pressed)
+		flags, mouseData := winButtonFlags(ev.Button, ev.Pressed)
+		mi := winMouseInput{
+			MouseData: mouseData,
+			Flags:     flags,
+		}
+		if ev.X > 0 || ev.Y > 0 {
+			mi.DX = int32(ev.X * 65535)
+			mi.DY = int32(ev.Y * 65535)
+			mi.Flags |= mouseEventFMove | mouseEventFAbsolute | mouseEventFVirtualDesk
+		}
 		if ev.Pressed {
 			i.pressedButtons[ev.Button] = struct{}{}
 		} else {
 			delete(i.pressedButtons, ev.Button)
 		}
-		return sendMouse(winMouseInput{Flags: flags})
+		return sendMouse(mi)
 
 	case protocol.InputMouseWheel:
 		if ev.DeltaY != 0 {
@@ -143,7 +165,8 @@ func (i *WindowsInjector) ReleaseAll(_ context.Context) error {
 		_ = sendKey(winKeybdInput{VK: vk, Flags: keyEventFKeyUp})
 	}
 	for btn := range i.pressedButtons {
-		_ = sendMouse(winMouseInput{Flags: winButtonFlags(btn, false)})
+		flags, mouseData := winButtonFlags(btn, false)
+		_ = sendMouse(winMouseInput{MouseData: mouseData, Flags: flags})
 	}
 	clear(i.pressedKeys)
 	clear(i.pressedButtons)
@@ -166,22 +189,32 @@ func sendKey(ki winKeybdInput) error {
 	return nil
 }
 
-func winButtonFlags(btn protocol.MouseButton, pressed bool) uint32 {
+func winButtonFlags(btn protocol.MouseButton, pressed bool) (uint32, uint32) {
 	switch btn {
 	case protocol.MouseRight:
 		if pressed {
-			return mouseEventFRightDown
+			return mouseEventFRightDown, 0
 		}
-		return mouseEventFRightUp
+		return mouseEventFRightUp, 0
 	case protocol.MouseMiddle:
 		if pressed {
-			return mouseEventFMiddleDown
+			return mouseEventFMiddleDown, 0
 		}
-		return mouseEventFMiddleUp
+		return mouseEventFMiddleUp, 0
+	case protocol.MouseBack:
+		if pressed {
+			return mouseEventFXDown, xButton1
+		}
+		return mouseEventFXUp, xButton1
+	case protocol.MouseForward:
+		if pressed {
+			return mouseEventFXDown, xButton2
+		}
+		return mouseEventFXUp, xButton2
 	default:
 		if pressed {
-			return mouseEventFLeftDown
+			return mouseEventFLeftDown, 0
 		}
-		return mouseEventFLeftUp
+		return mouseEventFLeftUp, 0
 	}
 }

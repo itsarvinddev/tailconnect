@@ -38,6 +38,10 @@ export interface HealthResponse {
   version: string;
   mode: string;
   hostname: string;
+  host_os?: string;
+  input_backend?: string;
+  input_ready?: boolean;
+  input_hint?: string;
   backend_state?: string;
   tailnet_ready: boolean;
   funnel_active: boolean;
@@ -95,6 +99,9 @@ export type SignalType =
   | 'peer_left'
   | 'approval_update'
   | 'permission_update'
+  | 'chat_message'
+  | 'transfer_update'
+  | 'clipboard_event'
   | 'error';
 
 export interface SignalEnvelope<TPayload = unknown> {

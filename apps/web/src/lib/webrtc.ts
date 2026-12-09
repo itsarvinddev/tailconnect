@@ -23,6 +23,7 @@ export interface WebRTCSessionSnapshot {
   iceState: RTCIceConnectionState | 'new';
   openChannels: DataChannelName[];
   inputGranted: boolean;
+  inputSentCount: number;
   inputDeniedCount: number;
   qualityOverride: string;
   hostStats: PeerQualityStats | null;
@@ -70,6 +71,7 @@ export class TailAssistWebRTC {
     iceState: 'new',
     openChannels: [],
     inputGranted: false,
+    inputSentCount: 0,
     inputDeniedCount: 0,
     qualityOverride: 'auto',
     hostStats: null,
@@ -106,9 +108,28 @@ export class TailAssistWebRTC {
   }
 
   sendInput(ev: InputEvent): boolean {
+    // Route discrete clicks, key presses, wheel scrolls, text typing, and release_all
+    // over the reliable ordered 'control' channel so packet loss can never drop mouse_up
+    // or key_up events. Keep high-frequency mouse_move on unordered 'input' for lowest latency.
+    const needsReliability = ev.kind !== 'mouse_move';
+    if (needsReliability) {
+      const ctrl = this.channels.get('control');
+      if (ctrl?.readyState === 'open') {
+        ctrl.send(
+          JSON.stringify({
+            kind: 'input_reliable',
+            input: ev,
+            sent_at: new Date().toISOString(),
+          } satisfies ControlMessage),
+        );
+        this.snap = { ...this.snap, inputSentCount: this.snap.inputSentCount + 1 };
+        return true;
+      }
+    }
     const ch = this.channels.get('input');
     if (ch?.readyState !== 'open') return false;
     ch.send(JSON.stringify(ev));
+    this.snap = { ...this.snap, inputSentCount: this.snap.inputSentCount + 1 };
     return true;
   }
 
@@ -372,6 +393,30 @@ export class TailAssistWebRTC {
         return;
       }
 
+      case 'chat_message': {
+        const msg = env.payload as ChatMessage | undefined;
+        if (msg?.message_id) {
+          this.opts.onChatMessage?.(msg);
+        }
+        return;
+      }
+
+      case 'transfer_update': {
+        const tr = env.payload as TransferRecord | undefined;
+        if (tr?.id) {
+          this.opts.onFileTransfer?.(tr);
+        }
+        return;
+      }
+
+      case 'clipboard_event': {
+        const ev = env.payload as ClipboardEvent | undefined;
+        if (ev?.event_id) {
+          this.opts.onClipboardEvent?.(ev);
+        }
+        return;
+      }
+
       case 'error': {
         const errPayload = env.payload as { error?: string; code?: string } | undefined;
         if (errPayload?.code === 'not_approved') {
@@ -401,13 +446,23 @@ export class TailAssistWebRTC {
             lastControlNotice: 'Host revoked all remote control',
           });
           break;
-        case 'input_denied':
+        case 'input_denied': {
+          const stillGranted = typeof msg.input_granted === 'boolean' ? msg.input_granted : false;
+          const notice =
+            msg.reason === 'host_os_input_unavailable'
+              ? 'Host OS input unavailable — check /dev/uinput (Linux) or Accessibility (macOS)'
+              : msg.reason === 'host_local_preview'
+                ? 'Local host preview does not inject input onto itself'
+                : msg.reason && msg.reason !== 'view_only'
+                  ? `Remote input error: ${msg.reason}`
+                  : 'View-only mode — ask host to enable control';
           this.update({
-            inputGranted: false,
+            inputGranted: stillGranted,
             inputDeniedCount: this.snap.inputDeniedCount + 1,
-            lastControlNotice: 'View-only mode — ask host to enable control',
+            lastControlNotice: notice,
           });
           break;
+        }
         case 'quality_stats':
           this.update({
             hostStats: msg.stats ?? null,

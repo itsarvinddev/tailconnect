@@ -433,14 +433,13 @@ func TestTailnetEndpointsAndGuestFunnelIsolation(t *testing.T) {
 		{http.MethodPost, "/api/rooms/" + room.ID + "/permissions"},
 		{http.MethodGet, "/api/rooms/" + room.ID + "/stats"},
 		{http.MethodGet, "/api/rooms/" + room.ID + "/meet"},
-		{http.MethodGet, "/api/rooms/" + room.ID + "/chat"},
-		{http.MethodPost, "/api/rooms/" + room.ID + "/chat"},
 		{http.MethodPost, "/api/input/panic"},
 		{http.MethodGet, "/api/capture/status"},
 		{http.MethodPost, "/api/capture/start"},
 		{http.MethodGet, "/api/transfers"},
 		{http.MethodPost, "/api/transfers"},
 		{http.MethodPost, "/api/transfers/tr_1/approve"},
+		{http.MethodPost, "/api/transfers/tr_1/cancel"},
 		{http.MethodGet, "/api/clipboard"},
 		{http.MethodPost, "/api/clipboard/sync"},
 		{http.MethodGet, "/api/audit"},
@@ -452,6 +451,25 @@ func TestTailnetEndpointsAndGuestFunnelIsolation(t *testing.T) {
 		guest.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("GuestHandler %s %s = %d, want 403", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// Token-authenticated guest room endpoints reject missing/bad tokens with 401.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/rooms/" + room.ID + "/chat"},
+		{http.MethodPost, "/api/rooms/" + room.ID + "/chat"},
+		{http.MethodGet, "/api/rooms/" + room.ID + "/clipboard"},
+		{http.MethodPost, "/api/rooms/" + room.ID + "/clipboard"},
+		{http.MethodGet, "/api/rooms/" + room.ID + "/transfers"},
+		{http.MethodPost, "/api/rooms/" + room.ID + "/transfers"},
+	} {
+		rec = httptest.NewRecorder()
+		guest.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("GuestHandler unauth %s %s = %d, want 401", tc.method, tc.path, rec.Code)
 		}
 	}
 
