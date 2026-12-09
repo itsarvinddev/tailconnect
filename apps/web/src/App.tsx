@@ -1,4 +1,5 @@
 import type {
+  AuditLogEntry,
   HealthResponse,
   Room,
   TailnetPeer,
@@ -21,6 +22,7 @@ import { MeetGridPanel } from './features/meet/MeetGridPanel';
 import { RemoteSessionPanel } from './features/session/RemoteSessionPanel';
 import { SettingsPanel } from './features/settings/SettingsPanel';
 import { api } from './lib/api';
+import { SignalingSocket, type SignalingSocketState } from './lib/ws';
 
 type TabKey = 'host' | 'session' | 'meet' | 'chat' | 'files' | 'settings';
 
@@ -39,22 +41,26 @@ export function App() {
   const [tailnetStatus, setTailnetStatus] = useState<TailnetStatusResponse | null>(null);
   const [peers, setPeers] = useState<TailnetPeer[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [wsState, setWsState] = useState<SignalingSocketState>('closed');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const loadState = useCallback(async () => {
     setLoading(true);
     try {
-      const [h, r, ts, p] = await Promise.all([
+      const [h, r, ts, p, audit] = await Promise.all([
         api.getHealth(),
         api.listRooms(),
         api.getTailnetStatus(),
         api.getTailnetPeers(),
+        api.getAuditLogs(15),
       ]);
       setHealth(h);
       setRooms(r.rooms ?? []);
       setTailnetStatus(ts);
       setPeers(p.peers ?? []);
+      setAuditLogs(audit.logs ?? []);
       setError(null);
     } catch (err) {
       setError(
@@ -74,6 +80,34 @@ export function App() {
     }, 8000);
     return () => window.clearInterval(timer);
   }, [loadState]);
+
+  // Keep a live auto-reconnecting signaling WebSocket open for the newest active room
+  // so Host Approval Gate knocks & peer presence updates arrive in real time.
+  const primaryRoomId = rooms[0]?.id ?? '';
+  const primaryRoomToken = rooms[0]?.token ?? '';
+  useEffect(() => {
+    if (!primaryRoomId || !primaryRoomToken) {
+      setWsState('closed');
+      return;
+    }
+    const sock = new SignalingSocket({
+      roomId: primaryRoomId,
+      participantId: 'p_host',
+      token: primaryRoomToken,
+      onStateChange: setWsState,
+      onMessage: (env) => {
+        if (
+          env.type === 'approval_update' ||
+          env.type === 'peer_joined' ||
+          env.type === 'peer_left'
+        ) {
+          void loadState();
+        }
+      },
+    });
+    sock.connect();
+    return () => sock.close();
+  }, [primaryRoomId, primaryRoomToken, loadState]);
 
   const pendingTotal = rooms.reduce((sum, room) => sum + room.pending_count, 0);
 
@@ -160,6 +194,8 @@ export function App() {
             tailnetStatus={tailnetStatus}
             peers={peers}
             rooms={rooms}
+            auditLogs={auditLogs}
+            wsState={wsState}
             loading={loading}
             error={error}
             onRefresh={loadState}

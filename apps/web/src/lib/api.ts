@@ -1,5 +1,6 @@
 import type {
   ApproveParticipantRequest,
+  AuditLogsResponse,
   CreateRoomRequest,
   CreateRoomResponse,
   ErrorResponse,
@@ -114,9 +115,16 @@ export const api = {
       body: JSON.stringify(req),
     }),
 
-  roomWebSocketURL: (roomId: string): string => {
+  getAuditLogs: (limit = 15): Promise<AuditLogsResponse> =>
+    requestJSON<AuditLogsResponse>(`/api/audit?limit=${encodeURIComponent(String(limit))}`),
+
+  roomWebSocketURL: (roomId: string, participantId: string, token: string): string => {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${proto}//${window.location.host}/api/rooms/${encodeURIComponent(roomId)}/ws`;
+    const qs = new URLSearchParams({
+      participant_id: participantId,
+      token,
+    });
+    return `${proto}//${window.location.host}/api/rooms/${encodeURIComponent(roomId)}/ws?${qs.toString()}`;
   },
 
   shareURL: (room: Room, tailnetStatus?: TailnetStatusResponse | null): string => {

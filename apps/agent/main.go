@@ -19,6 +19,7 @@ import (
 
 	"github.com/itsarvinddev/tailassist/internal/config"
 	"github.com/itsarvinddev/tailassist/internal/signaling"
+	"github.com/itsarvinddev/tailassist/internal/storage"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
 	"github.com/itsarvinddev/tailassist/internal/telemetry"
 	"github.com/itsarvinddev/tailassist/internal/webui"
@@ -179,6 +180,17 @@ func run(args []string) error {
 		DefaultTTL: cfg.RoomTTL,
 	})
 
+	var store storage.Repository
+	sqliteStore, storeErr := storage.OpenSQLite(ctx, cfg.DatabasePath())
+	if storeErr != nil {
+		logger.Warn("falling back to in-memory storage", "path", cfg.DatabasePath(), "error", storeErr)
+		store = storage.NewMemoryRepository()
+	} else {
+		store = sqliteStore
+		logger.Info("sqlite storage ready", "path", cfg.DatabasePath())
+	}
+	defer func() { _ = store.Close() }()
+
 	guestMux := http.NewServeMux()
 	var funnelSrv *signaling.FunnelServer
 	if cfg.Mode == config.ModeTailnet {
@@ -190,6 +202,7 @@ func run(args []string) error {
 		Manager:    roomMgr,
 		Node:       node,
 		Funnel:     funnelSrv,
+		Store:      store,
 		Telemetry:  telemetryClient,
 		EmbeddedUI: webui.IsEmbedded(),
 		StartedAt:  time.Now().UTC(),

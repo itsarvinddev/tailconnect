@@ -11,6 +11,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/signaling"
+	"github.com/itsarvinddev/tailassist/internal/storage"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
 	"github.com/itsarvinddev/tailassist/internal/telemetry"
 	"github.com/itsarvinddev/tailassist/internal/webui"
@@ -25,6 +26,7 @@ type DesktopApp struct {
 	Node      tailnet.Node
 	TsnetNode *tailnet.TsnetNode
 	Funnel    *signaling.FunnelServer
+	Store     storage.Repository
 	Rooms     *signaling.Manager
 	Input     *input.PermissionGuard
 	Telemetry *telemetry.Client
@@ -90,6 +92,13 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		})
 	}
 
+	var store storage.Repository
+	if sqliteStore, storeErr := storage.OpenSQLite(context.Background(), cfg.DatabasePath()); storeErr == nil {
+		store = sqliteStore
+	} else {
+		store = storage.NewMemoryRepository()
+	}
+
 	guestMux := http.NewServeMux()
 	var funnelSrv *signaling.FunnelServer
 	if tsNode != nil {
@@ -101,6 +110,7 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		Manager:    rooms,
 		Node:       node,
 		Funnel:     funnelSrv,
+		Store:      store,
 		Telemetry:  telemetryClient,
 		EmbeddedUI: webui.IsEmbedded(),
 		StartedAt:  started,
@@ -118,6 +128,7 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		Node:      node,
 		TsnetNode: tsNode,
 		Funnel:    funnelSrv,
+		Store:     store,
 		Rooms:     rooms,
 		Input:     guard,
 		Telemetry: telemetryClient,
@@ -138,5 +149,14 @@ func (a *DesktopApp) CreateQuickRoom(title string) (protocol.Room, error) {
 
 // PanicCut immediately revokes all remote input grants on the host.
 func (a *DesktopApp) PanicCut(ctx context.Context) error {
-	return a.Input.PanicRevoke(ctx, input.NewPlatformInjector())
+	err := a.Input.PanicRevoke(ctx, input.NewPlatformInjector())
+	if a.Store != nil {
+		_ = a.Store.AppendAuditLog(ctx, storage.AuditLogRecord{
+			ActorID:    "p_host",
+			Action:     "input.panic_revoke",
+			DetailJSON: `{"source":"desktop_panic_cut"}`,
+			CreatedAt:  time.Now().UTC(),
+		})
+	}
+	return err
 }

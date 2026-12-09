@@ -1,8 +1,6 @@
-// Package storage defines TailAssist's local persistence interfaces and SQLite
-// schema (peers, sessions, audit_logs).
-//
-// Milestone 1 integrates modernc.org/sqlite (pure Go, CGo-free) to implement
-// Repository using the embedded schema.sql.
+// Package storage implements TailAssist's local persistence interfaces and
+// pure-Go SQLite (modernc.org/sqlite) repository backed by schema.sql for
+// peers, sessions, and audit_logs.
 package storage
 
 import (
@@ -58,6 +56,7 @@ type Repository interface {
 	UpsertPeer(ctx context.Context, peer PeerRecord) error
 	ListPeers(ctx context.Context) ([]PeerRecord, error)
 	SaveSession(ctx context.Context, sess SessionRecord) error
+	ListSessions(ctx context.Context, limit int) ([]SessionRecord, error)
 	AppendAuditLog(ctx context.Context, entry AuditLogRecord) error
 	RecentAuditLogs(ctx context.Context, limit int) ([]AuditLogRecord, error)
 	Close() error
@@ -102,6 +101,27 @@ func (r *MemoryRepository) SaveSession(_ context.Context, sess SessionRecord) er
 	r.sessions[sess.ID] = sess
 	r.mu.Unlock()
 	return nil
+}
+
+func (r *MemoryRepository) ListSessions(_ context.Context, limit int) ([]SessionRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]SessionRecord, 0, len(r.sessions))
+	for _, s := range r.sessions {
+		out = append(out, s)
+	}
+	// Newest first.
+	for i := 0; i < len(out); i++ {
+		for j := i + 1; j < len(out); j++ {
+			if out[j].StartedAt.After(out[i].StartedAt) {
+				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 func (r *MemoryRepository) AppendAuditLog(_ context.Context, entry AuditLogRecord) error {

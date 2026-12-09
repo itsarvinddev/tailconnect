@@ -1,4 +1,5 @@
 import type {
+  AuditLogEntry,
   HealthResponse,
   Room,
   RoomMode,
@@ -12,6 +13,7 @@ import {
   Copy,
   ExternalLink,
   Globe,
+  History,
   KeyRound,
   Lock,
   LogIn,
@@ -25,15 +27,19 @@ import {
   UserCheck,
   UserPlus,
   UserX,
+  Wifi,
 } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../../lib/api';
+import type { SignalingSocketState } from '../../lib/ws';
 
 interface HostDashboardProps {
   health: HealthResponse | null;
   tailnetStatus: TailnetStatusResponse | null;
   peers: TailnetPeer[];
   rooms: Room[];
+  auditLogs: AuditLogEntry[];
+  wsState: SignalingSocketState;
   loading: boolean;
   error: string | null;
   onRefresh: () => Promise<void>;
@@ -45,6 +51,8 @@ export function HostDashboard({
   tailnetStatus,
   peers,
   rooms,
+  auditLogs,
+  wsState,
   loading,
   error,
   onRefresh,
@@ -542,13 +550,27 @@ export function HostDashboard({
 
       {/* Active Rooms List */}
       <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6">
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h3 className="text-base font-semibold text-white">Active Rooms ({rooms.length})</h3>
             <p className="mt-0.5 text-xs text-slate-400">
               Live signaling rooms hosted by this TailAssist instance.
             </p>
           </div>
+          {rooms.length > 0 && (
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                wsState === 'connected'
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  : wsState === 'reconnecting' || wsState === 'connecting'
+                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                    : 'border-slate-700 bg-slate-950 text-slate-400'
+              }`}
+            >
+              <Wifi className="h-3 w-3" />
+              WS Signaling: {wsState}
+            </span>
+          )}
         </div>
 
         {rooms.length === 0 ? (
@@ -761,6 +783,59 @@ export function HostDashboard({
                 )}
               </div>
             ))}
+          </div>
+        )}
+      </section>
+
+      {/* Security Audit Trail (SQLite) */}
+      <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6">
+        <div className="flex items-center gap-2.5">
+          <History className="h-5 w-5 text-emerald-400" />
+          <div>
+            <h3 className="text-base font-semibold text-white">
+              Security Audit Trail ({auditLogs.length})
+            </h3>
+            <p className="text-xs text-slate-400">
+              Locally persisted in <span className="font-mono">tailassist.sqlite</span> (owner-only{' '}
+              <span className="font-mono">0600</span>) — room lifecycle, approvals, revokes, and
+              panic cuts.
+            </p>
+          </div>
+        </div>
+
+        {auditLogs.length === 0 ? (
+          <p className="mt-4 rounded-xl border border-dashed border-slate-800 bg-slate-950/50 p-4 text-center text-xs text-slate-500">
+            No audit events recorded yet. Create a room or approve a guest to see live SQLite audit
+            entries.
+          </p>
+        ) : (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-500">
+                  <th className="py-2 pr-3 font-medium">Action</th>
+                  <th className="py-2 pr-3 font-medium">Actor</th>
+                  <th className="py-2 pr-3 font-medium">Session</th>
+                  <th className="py-2 pr-3 font-medium">Detail</th>
+                  <th className="py-2 font-medium text-right">Time (UTC)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60 font-mono text-[11px]">
+                {auditLogs.map((entry) => (
+                  <tr key={entry.id} className="text-slate-300">
+                    <td className="py-2 pr-3 font-semibold text-sky-300">{entry.action}</td>
+                    <td className="py-2 pr-3 text-slate-400">{entry.actor_id}</td>
+                    <td className="py-2 pr-3 text-slate-400">{entry.session_id || '—'}</td>
+                    <td className="max-w-xs truncate py-2 pr-3 text-slate-400">
+                      {entry.detail_json}
+                    </td>
+                    <td className="py-2 text-right text-slate-500">
+                      {entry.created_at.replace('T', ' ').slice(0, 19)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </section>

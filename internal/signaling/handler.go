@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailassist/internal/storage"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
 	"github.com/itsarvinddev/tailassist/internal/telemetry"
 )
@@ -22,13 +24,16 @@ type FunnelController interface {
 
 // ServerConfig configures the signaling HTTP/WS API handler.
 type ServerConfig struct {
-	Version    string
-	Manager    *Manager
-	Node       tailnet.Node
-	Funnel     FunnelController
-	Telemetry  *telemetry.Client
-	EmbeddedUI bool
-	StartedAt  time.Time
+	Version        string
+	Manager        *Manager
+	Node           tailnet.Node
+	Funnel         FunnelController
+	Store          storage.Repository
+	Telemetry      *telemetry.Client
+	EmbeddedUI     bool
+	StartedAt      time.Time
+	WSPingInterval time.Duration
+	WSPingTimeout  time.Duration
 }
 
 // Server exposes the /api/* HTTP and WebSocket signaling routes.
@@ -37,7 +42,9 @@ type Server struct {
 	manager    *Manager
 	node       tailnet.Node
 	funnel     FunnelController
+	store      storage.Repository
 	telemetry  *telemetry.Client
+	hub        *Hub
 	embeddedUI bool
 	startedAt  time.Time
 	mux        *http.ServeMux
@@ -61,7 +68,9 @@ func NewServer(cfg ServerConfig) *Server {
 		manager:    cfg.Manager,
 		node:       cfg.Node,
 		funnel:     cfg.Funnel,
+		store:      cfg.Store,
 		telemetry:  cfg.Telemetry,
+		hub:        NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
 		embeddedUI: cfg.EmbeddedUI,
 		startedAt:  cfg.StartedAt,
 		mux:        http.NewServeMux(),
@@ -81,6 +90,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("GET /api/tailnet/peers", s.handleTailnetPeers)
 	s.mux.HandleFunc("POST /api/tailnet/login", s.handleTailnetLogin)
 	s.mux.HandleFunc("POST /api/tailnet/funnel", s.handleTailnetFunnel)
+	s.mux.HandleFunc("GET /api/audit", s.handleAuditLogs)
 	s.mux.HandleFunc("GET /api/settings/telemetry", s.handleGetTelemetrySettings)
 	s.mux.HandleFunc("PATCH /api/settings/telemetry", s.handleUpdateTelemetrySettings)
 	s.mux.HandleFunc("PUT /api/settings/telemetry", s.handleUpdateTelemetrySettings)
@@ -182,6 +192,20 @@ func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	if s.store != nil {
+		_ = s.store.SaveSession(r.Context(), storage.SessionRecord{
+			ID:               room.ID,
+			RoomID:           room.ID,
+			Mode:             string(room.Mode),
+			HostName:         room.HostName,
+			StartedAt:        room.CreatedAt,
+			ParticipantCount: room.ApprovedCount,
+		})
+		s.recordAudit(r.Context(), room.ID, "p_host", "room.created", map[string]any{
+			"title": room.Title,
+			"mode":  room.Mode,
+		})
+	}
 	writeJSON(w, http.StatusCreated, protocol.CreateRoomResponse{Room: room})
 }
 
@@ -202,6 +226,22 @@ func (s *Server) handleCloseRoom(w http.ResponseWriter, r *http.Request) {
 		writeManagerError(w, err)
 		return
 	}
+	s.hub.CloseRoom(roomID, "room closed")
+	if s.store != nil && !summary.AlreadyClosed {
+		ended := time.Now().UTC()
+		_ = s.store.SaveSession(r.Context(), storage.SessionRecord{
+			ID:               room.ID,
+			RoomID:           room.ID,
+			Mode:             string(room.Mode),
+			HostName:         room.HostName,
+			StartedAt:        room.CreatedAt,
+			EndedAt:          &ended,
+			ParticipantCount: summary.PeakApproved,
+		})
+		s.recordAudit(r.Context(), room.ID, "p_host", "room.closed", map[string]any{
+			"peak_approved": summary.PeakApproved,
+		})
+	}
 	if s.telemetry != nil && !summary.AlreadyClosed && summary.PeakApproved >= 2 {
 		s.telemetry.RecordSessionEnd(telemetrySummaryFromRoom(summary))
 	}
@@ -216,17 +256,33 @@ func (s *Server) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var tailnetLogin string
+	var who tailnet.WhoIsIdentity
 	if s.node != nil {
-		if who, err := s.node.WhoIs(r.Context(), r.RemoteAddr); err == nil {
-			tailnetLogin = who.LoginName
+		if resolved, err := s.node.WhoIs(r.Context(), r.RemoteAddr); err == nil {
+			who = resolved
 		}
 	}
 
-	participant, err := s.manager.RequestJoin(roomID, req, tailnetLogin)
+	participant, err := s.manager.RequestJoin(roomID, req, who.LoginName)
 	if err != nil {
 		writeManagerError(w, err)
 		return
+	}
+	s.notifyApprovalChange(roomID, participant, "")
+	if s.store != nil {
+		_ = s.store.UpsertPeer(r.Context(), storage.PeerRecord{
+			ID:           participant.ID,
+			NodeStableID: who.NodeStableID,
+			DisplayName:  participant.DisplayName,
+			TailnetLogin: participant.TailnetLogin,
+			LastSeenAt:   participant.JoinedAt,
+			CreatedAt:    participant.JoinedAt,
+		})
+		s.recordAudit(r.Context(), roomID, participant.ID, "room.join_requested", map[string]any{
+			"display_name":  participant.DisplayName,
+			"role":          participant.Role,
+			"tailnet_login": participant.TailnetLogin,
+		})
 	}
 	writeJSON(w, http.StatusAccepted, protocol.JoinRoomResponse{
 		RoomID:      roomID,
@@ -247,6 +303,33 @@ func (s *Server) handleApproveParticipant(w http.ResponseWriter, r *http.Request
 		writeManagerError(w, err)
 		return
 	}
+	s.notifyApprovalChange(roomID, participant, "")
+	if s.store != nil {
+		_ = s.store.UpsertPeer(r.Context(), storage.PeerRecord{
+			ID:                participant.ID,
+			DisplayName:       participant.DisplayName,
+			TailnetLogin:      participant.TailnetLogin,
+			Trusted:           true,
+			AllowInputDefault: req.GrantInput,
+			LastSeenAt:        participant.UpdatedAt,
+			CreatedAt:         participant.JoinedAt,
+		})
+		if room, getErr := s.manager.GetRoom(roomID); getErr == nil {
+			_ = s.store.SaveSession(r.Context(), storage.SessionRecord{
+				ID:               room.ID,
+				RoomID:           room.ID,
+				Mode:             string(room.Mode),
+				HostName:         room.HostName,
+				StartedAt:        room.CreatedAt,
+				ParticipantCount: room.ApprovedCount,
+			})
+		}
+		s.recordAudit(r.Context(), roomID, "p_host", "room.participant_approved", map[string]any{
+			"participant_id": participant.ID,
+			"display_name":   participant.DisplayName,
+			"grant_input":    req.GrantInput,
+		})
+	}
 	writeJSON(w, http.StatusOK, protocol.JoinRoomResponse{
 		RoomID:      roomID,
 		Participant: participant,
@@ -266,31 +349,69 @@ func (s *Server) handleRevokeParticipant(w http.ResponseWriter, r *http.Request)
 		writeManagerError(w, err)
 		return
 	}
+	s.notifyApprovalChange(roomID, participant, req.Reason)
+	if s.store != nil {
+		s.recordAudit(r.Context(), roomID, "p_host", "room.participant_revoked", map[string]any{
+			"participant_id": participant.ID,
+			"display_name":   participant.DisplayName,
+			"reason":         req.Reason,
+		})
+	}
 	writeJSON(w, http.StatusOK, protocol.JoinRoomResponse{
 		RoomID:      roomID,
 		Participant: participant,
 	})
 }
 
-// handleRoomWS validates room existence and reports signaling WebSocket upgrade
-// readiness. Milestone 1 upgrades this handler with github.com/coder/websocket.
-func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
-	roomID := r.PathValue("id")
-	if _, err := s.manager.GetRoom(roomID); err != nil {
-		writeManagerError(w, err)
+func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		writeJSON(w, http.StatusOK, protocol.AuditLogsResponse{Logs: []protocol.AuditLogEntry{}})
 		return
 	}
-	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-		writeJSON(w, http.StatusUpgradeRequired, map[string]any{
-			"error":            "websocket upgrade required",
-			"room_id":          roomID,
-			"protocol_version": protocol.Version,
+	limit := 25
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	records, err := s.store.RecentAuditLogs(r.Context(), limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "audit_query_failed", err.Error())
+		return
+	}
+	out := make([]protocol.AuditLogEntry, 0, len(records))
+	for _, rec := range records {
+		out = append(out, protocol.AuditLogEntry{
+			ID:         rec.ID,
+			SessionID:  rec.SessionID,
+			ActorID:    rec.ActorID,
+			Action:     rec.Action,
+			DetailJSON: rec.DetailJSON,
+			CreatedAt:  rec.CreatedAt,
 		})
+	}
+	writeJSON(w, http.StatusOK, protocol.AuditLogsResponse{Logs: out})
+}
+
+func (s *Server) recordAudit(ctx context.Context, sessionID, actorID, action string, detail map[string]any) {
+	if s.store == nil {
 		return
 	}
-	writeJSON(w, http.StatusNotImplemented, protocol.ErrorResponse{
-		Error: "live WebSocket signaling upgrade is scheduled for Milestone 1",
-		Code:  "ws_milestone_1",
+	detailJSON := "{}"
+	if detail != nil {
+		if raw, err := json.Marshal(detail); err == nil {
+			detailJSON = string(raw)
+		}
+	}
+	_ = s.store.AppendAuditLog(ctx, storage.AuditLogRecord{
+		SessionID:  sessionID,
+		ActorID:    actorID,
+		Action:     action,
+		DetailJSON: detailJSON,
+		CreatedAt:  time.Now().UTC(),
 	})
 }
 
