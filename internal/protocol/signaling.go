@@ -1,0 +1,231 @@
+// Package protocol defines canonical JSON wire types shared between the Go
+// runtime and the TypeScript @tailassist/protocol package.
+package protocol
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Version is the current wire protocol schema version.
+const Version = 1
+
+// RoomMode determines how a room is exposed to remote participants.
+type RoomMode string
+
+const (
+	RoomModePrivateTailnet RoomMode = "private_tailnet"
+	RoomModeGuestFunnel    RoomMode = "guest_funnel"
+)
+
+// ParticipantRole identifies a participant's trust tier inside a room.
+type ParticipantRole string
+
+const (
+	RoleHost  ParticipantRole = "host"
+	RolePeer  ParticipantRole = "peer"
+	RoleGuest ParticipantRole = "guest"
+)
+
+// ApprovalState models the Host Approval Gate lifecycle for each participant.
+type ApprovalState string
+
+const (
+	ApprovalPending  ApprovalState = "pending_approval"
+	ApprovalApproved ApprovalState = "approved"
+	ApprovalRevoked  ApprovalState = "revoked"
+)
+
+// Participant represents a host, tailnet peer, or guest browser member in a room.
+type Participant struct {
+	ID            string          `json:"id"`
+	DisplayName   string          `json:"display_name"`
+	Role          ParticipantRole `json:"role"`
+	ApprovalState ApprovalState   `json:"approval_state"`
+	TailnetLogin  string          `json:"tailnet_login,omitempty"`
+	InputGranted  bool            `json:"input_granted"`
+	JoinedAt      time.Time       `json:"joined_at"`
+	UpdatedAt     time.Time       `json:"updated_at"`
+}
+
+// Room represents an active remote desktop / Meet signaling room hosted on this node.
+type Room struct {
+	ID            string        `json:"id"`
+	Title         string        `json:"title"`
+	Mode          RoomMode      `json:"mode"`
+	HostName      string        `json:"host_name"`
+	Token         string        `json:"token,omitempty"`
+	PIN           string        `json:"pin,omitempty"`
+	SharePath     string        `json:"share_path"`
+	CreatedAt     time.Time     `json:"created_at"`
+	ExpiresAt     time.Time     `json:"expires_at"`
+	Closed        bool          `json:"closed"`
+	Participants  []Participant `json:"participants"`
+	PendingCount  int           `json:"pending_count"`
+	ApprovedCount int           `json:"approved_count"`
+}
+
+// HealthResponse is returned by GET /api/health.
+type HealthResponse struct {
+	Status       string    `json:"status"`
+	Version      string    `json:"version"`
+	Mode         string    `json:"mode"`
+	Hostname     string    `json:"hostname"`
+	TailnetReady bool      `json:"tailnet_ready"`
+	FunnelActive bool      `json:"funnel_active"`
+	EmbeddedUI   bool      `json:"embedded_ui"`
+	ActiveRooms  int       `json:"active_rooms"`
+	UptimeSec    int64     `json:"uptime_sec"`
+	Timestamp    time.Time `json:"timestamp"`
+}
+
+// CreateRoomRequest is sent to POST /api/rooms.
+type CreateRoomRequest struct {
+	Title      string   `json:"title"`
+	Mode       RoomMode `json:"mode,omitempty"`
+	TTLMinutes int      `json:"ttl_minutes,omitempty"`
+}
+
+// Validate validates a CreateRoomRequest.
+func (r CreateRoomRequest) Validate() error {
+	if r.Mode != "" && r.Mode != RoomModePrivateTailnet && r.Mode != RoomModeGuestFunnel {
+		return fmt.Errorf("invalid room mode %q", r.Mode)
+	}
+	if r.TTLMinutes < 0 || r.TTLMinutes > 24*60 {
+		return errors.New("ttl_minutes must be between 0 and 1440")
+	}
+	return nil
+}
+
+// CreateRoomResponse is returned by POST /api/rooms.
+type CreateRoomResponse struct {
+	Room Room `json:"room"`
+}
+
+// ListRoomsResponse is returned by GET /api/rooms.
+type ListRoomsResponse struct {
+	Rooms []Room `json:"rooms"`
+}
+
+// JoinRoomRequest is sent to POST /api/rooms/{id}/join.
+type JoinRoomRequest struct {
+	Token       string          `json:"token"`
+	PIN         string          `json:"pin"`
+	DisplayName string          `json:"display_name"`
+	Role        ParticipantRole `json:"role,omitempty"`
+}
+
+// Validate checks required fields on a JoinRoomRequest.
+func (r JoinRoomRequest) Validate() error {
+	if strings.TrimSpace(r.Token) == "" {
+		return errors.New("token is required")
+	}
+	if len(strings.TrimSpace(r.PIN)) != 6 {
+		return errors.New("pin must be a 6-digit code")
+	}
+	if strings.TrimSpace(r.DisplayName) == "" {
+		return errors.New("display_name is required")
+	}
+	if r.Role != "" && r.Role != RolePeer && r.Role != RoleGuest {
+		return fmt.Errorf("invalid join role %q", r.Role)
+	}
+	return nil
+}
+
+// JoinRoomResponse is returned by POST /api/rooms/{id}/join.
+type JoinRoomResponse struct {
+	RoomID      string      `json:"room_id"`
+	Participant Participant `json:"participant"`
+}
+
+// ApproveParticipantRequest is sent to POST /api/rooms/{id}/approve.
+type ApproveParticipantRequest struct {
+	ParticipantID string `json:"participant_id"`
+	GrantInput    bool   `json:"grant_input,omitempty"`
+}
+
+// Validate ensures participant_id is set.
+func (r ApproveParticipantRequest) Validate() error {
+	if strings.TrimSpace(r.ParticipantID) == "" {
+		return errors.New("participant_id is required")
+	}
+	return nil
+}
+
+// RevokeParticipantRequest is sent to POST /api/rooms/{id}/revoke.
+type RevokeParticipantRequest struct {
+	ParticipantID string `json:"participant_id"`
+	Reason        string `json:"reason,omitempty"`
+}
+
+// Validate ensures participant_id is set.
+func (r RevokeParticipantRequest) Validate() error {
+	if strings.TrimSpace(r.ParticipantID) == "" {
+		return errors.New("participant_id is required")
+	}
+	return nil
+}
+
+// SignalType identifies signaling WebSocket envelope message kinds.
+type SignalType string
+
+const (
+	SignalSDPOffer         SignalType = "sdp_offer"
+	SignalSDPAnswer        SignalType = "sdp_answer"
+	SignalICECandidate     SignalType = "ice_candidate"
+	SignalPeerJoined       SignalType = "peer_joined"
+	SignalPeerLeft         SignalType = "peer_left"
+	SignalApprovalUpdate   SignalType = "approval_update"
+	SignalPermissionUpdate SignalType = "permission_update"
+	SignalError            SignalType = "error"
+)
+
+// SignalEnvelope wraps WebRTC signaling and presence messages.
+type SignalEnvelope struct {
+	Version  int             `json:"version"`
+	Type     SignalType      `json:"type"`
+	RoomID   string          `json:"room_id"`
+	SenderID string          `json:"sender_id"`
+	TargetID string          `json:"target_id,omitempty"`
+	SentAt   time.Time       `json:"sent_at"`
+	Payload  json.RawMessage `json:"payload,omitempty"`
+}
+
+// Validate verifies required envelope fields.
+func (e SignalEnvelope) Validate() error {
+	if e.Version != Version {
+		return fmt.Errorf("unsupported protocol version %d", e.Version)
+	}
+	if e.Type == "" {
+		return errors.New("signal type is required")
+	}
+	if strings.TrimSpace(e.RoomID) == "" {
+		return errors.New("room_id is required")
+	}
+	if strings.TrimSpace(e.SenderID) == "" {
+		return errors.New("sender_id is required")
+	}
+	return nil
+}
+
+// ErrorResponse is the standard JSON error body returned by HTTP endpoints.
+type ErrorResponse struct {
+	Error string `json:"error"`
+	Code  string `json:"code,omitempty"`
+}
+
+// EncodeJSON marshals a protocol payload into compact JSON bytes.
+func EncodeJSON(v any) ([]byte, error) {
+	return json.Marshal(v)
+}
+
+// DecodeJSON strictly unmarshals JSON bytes into target, rejecting unknown fields.
+func DecodeJSON(data []byte, target any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode(target)
+}

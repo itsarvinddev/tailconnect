@@ -1,0 +1,70 @@
+package protocol
+
+import (
+	"errors"
+	"fmt"
+)
+
+// InputKind identifies a remote HID input event.
+type InputKind string
+
+const (
+	InputMouseMove   InputKind = "mouse_move"
+	InputMouseButton InputKind = "mouse_button"
+	InputMouseWheel  InputKind = "mouse_wheel"
+	InputKeyDown     InputKind = "key_down"
+	InputKeyUp       InputKind = "key_up"
+	InputReleaseAll  InputKind = "release_all"
+)
+
+// MouseButton enumerates pointer buttons.
+type MouseButton string
+
+const (
+	MouseLeft    MouseButton = "left"
+	MouseMiddle  MouseButton = "middle"
+	MouseRight   MouseButton = "right"
+	MouseBack    MouseButton = "back"
+	MouseForward MouseButton = "forward"
+)
+
+// InputEvent represents a normalized pointer or USB HID keyboard event.
+type InputEvent struct {
+	Kind      InputKind   `json:"kind"`
+	DisplayID string      `json:"display_id,omitempty"`
+	X         float64     `json:"x,omitempty"`
+	Y         float64     `json:"y,omitempty"`
+	Button    MouseButton `json:"button,omitempty"`
+	Pressed   bool        `json:"pressed,omitempty"`
+	DeltaX    float64     `json:"delta_x,omitempty"`
+	DeltaY    float64     `json:"delta_y,omitempty"`
+	HIDCode   uint16      `json:"hid_code,omitempty"`
+	Modifiers []string    `json:"modifiers,omitempty"`
+}
+
+// Validate verifies coordinate bounds and required fields for an InputEvent.
+func (e InputEvent) Validate() error {
+	switch e.Kind {
+	case InputMouseMove:
+		if e.X < 0 || e.X > 1 || e.Y < 0 || e.Y > 1 {
+			return errors.New("mouse_move coordinates must be normalized in [0, 1]")
+		}
+	case InputMouseButton:
+		switch e.Button {
+		case MouseLeft, MouseMiddle, MouseRight, MouseBack, MouseForward:
+		default:
+			return fmt.Errorf("invalid mouse button %q", e.Button)
+		}
+	case InputMouseWheel:
+		// Any finite delta is valid.
+	case InputKeyDown, InputKeyUp:
+		if e.HIDCode == 0 {
+			return errors.New("hid_code must be non-zero for key events")
+		}
+	case InputReleaseAll:
+		// Always valid.
+	default:
+		return fmt.Errorf("unsupported input kind %q", e.Kind)
+	}
+	return nil
+}

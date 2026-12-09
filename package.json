@@ -1,0 +1,22 @@
+{
+  "name": "tailassist",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Serverless, zero-CLI remote desktop and Meet application built on embedded Tailscale (tsnet) and WebRTC",
+  "workspaces": [
+    "apps/web",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:web": "bun --filter @tailassist/web dev",
+    "build:web": "bun --filter @tailassist/web build",
+    "typecheck": "bun --filter @tailassist/protocol typecheck && bun --filter @tailassist/web typecheck",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "fmt": "biome format --write ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.3.0",
+    "typescript": "^5.9.0"
+  }
+}

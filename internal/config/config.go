@@ -1,0 +1,198 @@
+// Package config provides typed runtime configuration, path resolution,
+// environment overrides, and validation for TailAssist processes.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Mode controls which network transport TailAssist runs under.
+type Mode string
+
+const (
+	// ModeDevLocal binds a local HTTP listener (default 127.0.0.1:7443) for
+	// zero-setup local development and UI/signaling testing.
+	ModeDevLocal Mode = "dev-local"
+
+	// ModeTailnet runs the embedded tailscale.com/tsnet node with ListenTLS
+	// and optional on-demand ListenFunnel support.
+	ModeTailnet Mode = "tailnet"
+)
+
+const (
+	DefaultAddr              = "127.0.0.1:7443"
+	DefaultHostname          = "tailassist"
+	DefaultRoomTTL           = 4 * time.Hour
+	DefaultMaxClipboardBytes = 2 * 1024 * 1024        // 2 MiB
+	DefaultMaxFileBytes      = 4 * 1024 * 1024 * 1024 // 4 GiB
+	DefaultLogLevel          = "info"
+)
+
+// Config holds runtime settings shared by apps/agent and apps/desktop.
+type Config struct {
+	Mode              Mode
+	Addr              string
+	DataDir           string
+	Hostname          string
+	EnableFunnel      bool
+	LoopbackProxy     bool
+	RoomTTL           time.Duration
+	MaxClipboardBytes int64
+	MaxFileBytes      int64
+	TailscaleAPIKey   string
+	TailscaleTailnet  string
+	LogLevel          string
+}
+
+// Default returns a Config populated with safe, runnable defaults.
+func Default() Config {
+	return Config{
+		Mode:              ModeDevLocal,
+		Addr:              DefaultAddr,
+		DataDir:           defaultDataDir(),
+		Hostname:          DefaultHostname,
+		EnableFunnel:      false,
+		LoopbackProxy:     true,
+		RoomTTL:           DefaultRoomTTL,
+		MaxClipboardBytes: DefaultMaxClipboardBytes,
+		MaxFileBytes:      DefaultMaxFileBytes,
+		LogLevel:          DefaultLogLevel,
+	}
+}
+
+// LoadFromEnv overlays TAILASSIST_* environment variables onto Default().
+func LoadFromEnv() (Config, error) {
+	cfg := Default()
+
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_MODE")); v != "" {
+		cfg.Mode = Mode(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_ADDR")); v != "" {
+		cfg.Addr = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_DATA_DIR")); v != "" {
+		cfg.DataDir = expandHome(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_HOSTNAME")); v != "" {
+		cfg.Hostname = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_ENABLE_FUNNEL")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid TAILASSIST_ENABLE_FUNNEL: %w", err)
+		}
+		cfg.EnableFunnel = b
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_LOOPBACK_PROXY")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid TAILASSIST_LOOPBACK_PROXY: %w", err)
+		}
+		cfg.LoopbackProxy = b
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_ROOM_TTL")); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid TAILASSIST_ROOM_TTL: %w", err)
+		}
+		cfg.RoomTTL = d
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_MAX_CLIPBOARD_BYTES")); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid TAILASSIST_MAX_CLIPBOARD_BYTES: %w", err)
+		}
+		cfg.MaxClipboardBytes = n
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_MAX_FILE_BYTES")); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid TAILASSIST_MAX_FILE_BYTES: %w", err)
+		}
+		cfg.MaxFileBytes = n
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TS_API_KEY")); v != "" {
+		cfg.TailscaleAPIKey = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TS_TAILNET")); v != "" {
+		cfg.TailscaleTailnet = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_LOG_LEVEL")); v != "" {
+		cfg.LogLevel = strings.ToLower(v)
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// Validate checks that required fields and bounds are valid.
+func (c Config) Validate() error {
+	switch c.Mode {
+	case ModeDevLocal, ModeTailnet:
+	default:
+		return fmt.Errorf("unsupported mode %q (expected %q or %q)", c.Mode, ModeDevLocal, ModeTailnet)
+	}
+	if strings.TrimSpace(c.Addr) == "" {
+		return errors.New("addr must not be empty")
+	}
+	if strings.TrimSpace(c.Hostname) == "" {
+		return errors.New("hostname must not be empty")
+	}
+	if c.RoomTTL <= 0 {
+		return errors.New("room TTL must be positive")
+	}
+	if c.MaxClipboardBytes <= 0 {
+		return errors.New("max clipboard bytes must be positive")
+	}
+	if c.MaxFileBytes <= 0 {
+		return errors.New("max file bytes must be positive")
+	}
+	switch c.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		return fmt.Errorf("unsupported log level %q", c.LogLevel)
+	}
+	return nil
+}
+
+// DatabasePath returns the resolved SQLite database file path under DataDir.
+func (c Config) DatabasePath() string {
+	return filepath.Join(c.DataDir, "tailassist.sqlite")
+}
+
+// TsnetStateDir returns the resolved state directory for embedded tsnet.
+func (c Config) TsnetStateDir() string {
+	return filepath.Join(c.DataDir, "tsnet")
+}
+
+// TransfersDir returns the resolved staging directory for resumable file transfers.
+func (c Config) TransfersDir() string {
+	return filepath.Join(c.DataDir, "transfers")
+}
+
+func defaultDataDir() string {
+	if base, err := os.UserConfigDir(); err == nil && base != "" {
+		return filepath.Join(base, "tailassist")
+	}
+	return filepath.Join(".", ".tailassist")
+}
+
+func expandHome(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				return home
+			}
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}

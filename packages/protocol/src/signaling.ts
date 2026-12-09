@@ -1,0 +1,108 @@
+export const PROTOCOL_VERSION = 1 as const;
+
+export type RoomMode = 'private_tailnet' | 'guest_funnel';
+
+export type ParticipantRole = 'host' | 'peer' | 'guest';
+
+export type ApprovalState = 'pending_approval' | 'approved' | 'revoked';
+
+export interface Participant {
+  id: string;
+  display_name: string;
+  role: ParticipantRole;
+  approval_state: ApprovalState;
+  tailnet_login?: string;
+  input_granted: boolean;
+  joined_at: string;
+  updated_at: string;
+}
+
+export interface Room {
+  id: string;
+  title: string;
+  mode: RoomMode;
+  host_name: string;
+  token?: string;
+  pin?: string;
+  share_path: string;
+  created_at: string;
+  expires_at: string;
+  closed: boolean;
+  participants: Participant[];
+  pending_count: number;
+  approved_count: number;
+}
+
+export interface HealthResponse {
+  status: string;
+  version: string;
+  mode: string;
+  hostname: string;
+  tailnet_ready: boolean;
+  funnel_active: boolean;
+  embedded_ui: boolean;
+  active_rooms: number;
+  uptime_sec: number;
+  timestamp: string;
+}
+
+export interface CreateRoomRequest {
+  title?: string;
+  mode?: RoomMode;
+  ttl_minutes?: number;
+}
+
+export interface CreateRoomResponse {
+  room: Room;
+}
+
+export interface ListRoomsResponse {
+  rooms: Room[];
+}
+
+export interface JoinRoomRequest {
+  token: string;
+  pin: string;
+  display_name: string;
+  role?: Exclude<ParticipantRole, 'host'>;
+}
+
+export interface JoinRoomResponse {
+  room_id: string;
+  participant: Participant;
+}
+
+export interface ApproveParticipantRequest {
+  participant_id: string;
+  grant_input?: boolean;
+}
+
+export interface RevokeParticipantRequest {
+  participant_id: string;
+  reason?: string;
+}
+
+export type SignalType =
+  | 'sdp_offer'
+  | 'sdp_answer'
+  | 'ice_candidate'
+  | 'peer_joined'
+  | 'peer_left'
+  | 'approval_update'
+  | 'permission_update'
+  | 'error';
+
+export interface SignalEnvelope<TPayload = unknown> {
+  version: typeof PROTOCOL_VERSION;
+  type: SignalType;
+  room_id: string;
+  sender_id: string;
+  target_id?: string;
+  sent_at: string;
+  payload?: TPayload;
+}
+
+export interface ErrorResponse {
+  error: string;
+  code?: string;
+}

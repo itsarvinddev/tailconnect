@@ -1,0 +1,113 @@
+// Package clipboard defines TailAssist's clipboard synchronization interface
+// and LoopGuard (SHA-256 deduplication, sensitive password-manager skip flag,
+// and maximum payload byte cap).
+//
+// Milestone 3 integrates golang.design/x/clipboard along with OS concealed
+// pasteboard detection.
+package clipboard
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"sync"
+	"time"
+)
+
+var (
+	// ErrSensitiveContent indicates a clipboard entry was marked sensitive (e.g. password manager).
+	ErrSensitiveContent = errors.New("clipboard item marked sensitive; sync skipped")
+	// ErrPayloadTooLarge indicates a clipboard item exceeds the configured size cap.
+	ErrPayloadTooLarge = errors.New("clipboard payload exceeds maximum allowed bytes")
+	// ErrLoopSuppressed indicates the digest was recently applied/seen and skipped to avoid echo loops.
+	ErrLoopSuppressed = errors.New("clipboard payload suppressed by SHA-256 loop guard")
+)
+
+// Item represents a clipboard payload observed locally or received from a peer.
+type Item struct {
+	MIMEType  string
+	Data      []byte
+	Sensitive bool
+}
+
+// Syncer abstracts OS clipboard read/write/watch operations.
+type Syncer interface {
+	Read(ctx context.Context) (Item, error)
+	Write(ctx context.Context, item Item) error
+	Watch(ctx context.Context) (<-chan Item, error)
+}
+
+// LoopGuard prevents infinite clipboard echo loops using SHA-256 digests while
+// enforcing size caps and skipping sensitive password-manager entries.
+type LoopGuard struct {
+	mu       sync.Mutex
+	maxBytes int64
+	ttl      time.Duration
+	now      func() time.Time
+	seen     map[string]time.Time
+}
+
+// LoopGuardConfig configures a LoopGuard.
+type LoopGuardConfig struct {
+	MaxBytes int64
+	TTL      time.Duration
+	Now      func() time.Time
+}
+
+// NewLoopGuard creates a LoopGuard with sensible defaults (2 MiB cap, 10s dedupe window).
+func NewLoopGuard(cfg LoopGuardConfig) *LoopGuard {
+	if cfg.MaxBytes <= 0 {
+		cfg.MaxBytes = 2 * 1024 * 1024
+	}
+	if cfg.TTL <= 0 {
+		cfg.TTL = 10 * time.Second
+	}
+	if cfg.Now == nil {
+		cfg.Now = func() time.Time { return time.Now().UTC() }
+	}
+	return &LoopGuard{
+		maxBytes: cfg.MaxBytes,
+		ttl:      cfg.TTL,
+		now:      cfg.Now,
+		seen:     make(map[string]time.Time),
+	}
+}
+
+// ComputeSHA256 returns the lowercase hex SHA-256 digest of data.
+func ComputeSHA256(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// CheckAndRecord validates an item against sensitive flag, size cap, and recent
+// SHA-256 history. If accepted, it records the digest and returns the digest.
+func (g *LoopGuard) CheckAndRecord(item Item) (string, error) {
+	if item.Sensitive {
+		return "", ErrSensitiveContent
+	}
+	if int64(len(item.Data)) > g.maxBytes {
+		return "", ErrPayloadTooLarge
+	}
+
+	digest := ComputeSHA256(item.Data)
+	now := g.now()
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.pruneLocked(now)
+	if exp, ok := g.seen[digest]; ok && now.Before(exp) {
+		return digest, ErrLoopSuppressed
+	}
+	g.seen[digest] = now.Add(g.ttl)
+	return digest, nil
+}
+
+func (g *LoopGuard) pruneLocked(now time.Time) {
+	for k, exp := range g.seen {
+		if !now.Before(exp) {
+			delete(g.seen, k)
+		}
+	}
+}

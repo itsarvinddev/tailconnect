@@ -1,0 +1,22 @@
+export type InputKind =
+  | 'mouse_move'
+  | 'mouse_button'
+  | 'mouse_wheel'
+  | 'key_down'
+  | 'key_up'
+  | 'release_all';
+
+export type MouseButton = 'left' | 'middle' | 'right' | 'back' | 'forward';
+
+export interface InputEvent {
+  kind: InputKind;
+  display_id?: string;
+  x?: number;
+  y?: number;
+  button?: MouseButton;
+  pressed?: boolean;
+  delta_x?: number;
+  delta_y?: number;
+  hid_code?: number;
+  modifiers?: string[];
+}

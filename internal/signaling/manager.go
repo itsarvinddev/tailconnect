@@ -1,0 +1,359 @@
+// Package signaling implements TailAssist's room lifecycle, cryptographic room
+// tokens, 6-digit PIN verification, and the Host Approval Gate state machine
+// along with HTTP/WS signaling endpoints.
+package signaling
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"math/big"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/itsarvinddev/tailassist/internal/protocol"
+)
+
+var (
+	ErrRoomNotFound        = errors.New("room not found")
+	ErrRoomClosed          = errors.New("room is closed")
+	ErrRoomExpired         = errors.New("room has expired")
+	ErrInvalidToken        = errors.New("invalid room token")
+	ErrInvalidPIN          = errors.New("invalid room PIN")
+	ErrParticipantNotFound = errors.New("participant not found")
+)
+
+// ManagerConfig configures the in-memory signaling room manager.
+type ManagerConfig struct {
+	HostName   string
+	DefaultTTL time.Duration
+	Now        func() time.Time
+}
+
+type roomRecord struct {
+	room         protocol.Room
+	participants map[string]*protocol.Participant
+}
+
+// Manager maintains active rooms and enforces the Host Approval Gate.
+type Manager struct {
+	mu         sync.RWMutex
+	hostName   string
+	defaultTTL time.Duration
+	now        func() time.Time
+	rooms      map[string]*roomRecord
+}
+
+// NewManager constructs a ready-to-use signaling Manager.
+func NewManager(cfg ManagerConfig) *Manager {
+	if cfg.HostName == "" {
+		cfg.HostName = "tailassist"
+	}
+	if cfg.DefaultTTL <= 0 {
+		cfg.DefaultTTL = 4 * time.Hour
+	}
+	if cfg.Now == nil {
+		cfg.Now = func() time.Time { return time.Now().UTC() }
+	}
+	return &Manager{
+		hostName:   cfg.HostName,
+		defaultTTL: cfg.DefaultTTL,
+		now:        cfg.Now,
+		rooms:      make(map[string]*roomRecord),
+	}
+}
+
+// CreateRoom provisions a new room with a random 128-bit token and 6-digit PIN.
+func (m *Manager) CreateRoom(req protocol.CreateRoomRequest) (protocol.Room, error) {
+	if err := req.Validate(); err != nil {
+		return protocol.Room{}, err
+	}
+
+	roomID, err := randomPrefixedID("rm_", 8)
+	if err != nil {
+		return protocol.Room{}, fmt.Errorf("generate room id: %w", err)
+	}
+	token, err := randomURLToken(16)
+	if err != nil {
+		return protocol.Room{}, fmt.Errorf("generate room token: %w", err)
+	}
+	pin, err := randomSixDigitPIN()
+	if err != nil {
+		return protocol.Room{}, fmt.Errorf("generate room PIN: %w", err)
+	}
+
+	mode := req.Mode
+	if mode == "" {
+		mode = protocol.RoomModeGuestFunnel
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		title = fmt.Sprintf("%s Session", m.hostName)
+	}
+
+	ttl := m.defaultTTL
+	if req.TTLMinutes > 0 {
+		ttl = time.Duration(req.TTLMinutes) * time.Minute
+	}
+
+	now := m.now()
+	hostParticipant := &protocol.Participant{
+		ID:            "p_host",
+		DisplayName:   m.hostName + " (Host)",
+		Role:          protocol.RoleHost,
+		ApprovalState: protocol.ApprovalApproved,
+		InputGranted:  true,
+		JoinedAt:      now,
+		UpdatedAt:     now,
+	}
+
+	rec := &roomRecord{
+		room: protocol.Room{
+			ID:        roomID,
+			Title:     title,
+			Mode:      mode,
+			HostName:  m.hostName,
+			Token:     token,
+			PIN:       pin,
+			SharePath: fmt.Sprintf("/?room=%s&token=%s", roomID, token),
+			CreatedAt: now,
+			ExpiresAt: now.Add(ttl),
+			Closed:    false,
+		},
+		participants: map[string]*protocol.Participant{
+			hostParticipant.ID: hostParticipant,
+		},
+	}
+
+	m.mu.Lock()
+	m.rooms[roomID] = rec
+	snap := m.snapshotLocked(rec)
+	m.mu.Unlock()
+
+	return snap, nil
+}
+
+// ListRooms returns all active (non-closed, non-expired) rooms ordered newest first.
+func (m *Manager) ListRooms() []protocol.Room {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	now := m.now()
+	out := make([]protocol.Room, 0, len(m.rooms))
+	for _, rec := range m.rooms {
+		if rec.room.Closed || now.After(rec.room.ExpiresAt) {
+			continue
+		}
+		out = append(out, m.snapshotLocked(rec))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out
+}
+
+// ActiveRoomCount returns the count of active rooms.
+func (m *Manager) ActiveRoomCount() int {
+	return len(m.ListRooms())
+}
+
+// GetRoom returns the current snapshot of a room by ID.
+func (m *Manager) GetRoom(roomID string) (protocol.Room, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	rec, ok := m.rooms[roomID]
+	if !ok {
+		return protocol.Room{}, ErrRoomNotFound
+	}
+	return m.snapshotLocked(rec), nil
+}
+
+// CloseRoom terminates a room and revokes all non-host participants.
+func (m *Manager) CloseRoom(roomID string) (protocol.Room, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rec, ok := m.rooms[roomID]
+	if !ok {
+		return protocol.Room{}, ErrRoomNotFound
+	}
+	now := m.now()
+	rec.room.Closed = true
+	for _, p := range rec.participants {
+		if p.Role != protocol.RoleHost {
+			p.ApprovalState = protocol.ApprovalRevoked
+			p.InputGranted = false
+			p.UpdatedAt = now
+		}
+	}
+	return m.snapshotLocked(rec), nil
+}
+
+// RequestJoin validates the room token and 6-digit PIN and enters a participant
+// into the Host Approval Gate (pending_approval).
+func (m *Manager) RequestJoin(roomID string, req protocol.JoinRoomRequest, tailnetLogin string) (protocol.Participant, error) {
+	if err := req.Validate(); err != nil {
+		return protocol.Participant{}, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rec, err := m.getOpenRoomLocked(roomID)
+	if err != nil {
+		return protocol.Participant{}, err
+	}
+
+	if subtle.ConstantTimeCompare([]byte(req.Token), []byte(rec.room.Token)) != 1 {
+		return protocol.Participant{}, ErrInvalidToken
+	}
+	if subtle.ConstantTimeCompare([]byte(req.PIN), []byte(rec.room.PIN)) != 1 {
+		return protocol.Participant{}, ErrInvalidPIN
+	}
+
+	pid, err := randomPrefixedID("p_", 6)
+	if err != nil {
+		return protocol.Participant{}, fmt.Errorf("generate participant id: %w", err)
+	}
+
+	role := req.Role
+	if role == "" {
+		if tailnetLogin != "" {
+			role = protocol.RolePeer
+		} else {
+			role = protocol.RoleGuest
+		}
+	}
+
+	now := m.now()
+	p := &protocol.Participant{
+		ID:            pid,
+		DisplayName:   strings.TrimSpace(req.DisplayName),
+		Role:          role,
+		ApprovalState: protocol.ApprovalPending,
+		TailnetLogin:  tailnetLogin,
+		InputGranted:  false, // View-only by default
+		JoinedAt:      now,
+		UpdatedAt:     now,
+	}
+	rec.participants[pid] = p
+	return *p, nil
+}
+
+// ApproveParticipant transitions a participant to approved in the Host Approval Gate.
+func (m *Manager) ApproveParticipant(roomID string, req protocol.ApproveParticipantRequest) (protocol.Participant, error) {
+	if err := req.Validate(); err != nil {
+		return protocol.Participant{}, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rec, err := m.getOpenRoomLocked(roomID)
+	if err != nil {
+		return protocol.Participant{}, err
+	}
+	p, ok := rec.participants[req.ParticipantID]
+	if !ok {
+		return protocol.Participant{}, ErrParticipantNotFound
+	}
+	p.ApprovalState = protocol.ApprovalApproved
+	p.InputGranted = req.GrantInput
+	p.UpdatedAt = m.now()
+	return *p, nil
+}
+
+// RevokeParticipant denies or kicks a participant and immediately revokes input.
+func (m *Manager) RevokeParticipant(roomID string, req protocol.RevokeParticipantRequest) (protocol.Participant, error) {
+	if err := req.Validate(); err != nil {
+		return protocol.Participant{}, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rec, ok := m.rooms[roomID]
+	if !ok {
+		return protocol.Participant{}, ErrRoomNotFound
+	}
+	p, ok := rec.participants[req.ParticipantID]
+	if !ok {
+		return protocol.Participant{}, ErrParticipantNotFound
+	}
+	p.ApprovalState = protocol.ApprovalRevoked
+	p.InputGranted = false
+	p.UpdatedAt = m.now()
+	return *p, nil
+}
+
+func (m *Manager) getOpenRoomLocked(roomID string) (*roomRecord, error) {
+	rec, ok := m.rooms[roomID]
+	if !ok {
+		return nil, ErrRoomNotFound
+	}
+	if rec.room.Closed {
+		return nil, ErrRoomClosed
+	}
+	if m.now().After(rec.room.ExpiresAt) {
+		return nil, ErrRoomExpired
+	}
+	return rec, nil
+}
+
+func (m *Manager) snapshotLocked(rec *roomRecord) protocol.Room {
+	snap := rec.room
+	participants := make([]protocol.Participant, 0, len(rec.participants))
+	pending := 0
+	approved := 0
+	for _, p := range rec.participants {
+		participants = append(participants, *p)
+		switch p.ApprovalState {
+		case protocol.ApprovalPending:
+			pending++
+		case protocol.ApprovalApproved:
+			approved++
+		}
+	}
+	sort.Slice(participants, func(i, j int) bool {
+		if participants[i].Role == protocol.RoleHost {
+			return true
+		}
+		if participants[j].Role == protocol.RoleHost {
+			return false
+		}
+		return participants[i].JoinedAt.Before(participants[j].JoinedAt)
+	})
+	snap.Participants = participants
+	snap.PendingCount = pending
+	snap.ApprovedCount = approved
+	return snap
+}
+
+func randomURLToken(numBytes int) (string, error) {
+	buf := make([]byte, numBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+func randomPrefixedID(prefix string, numBytes int) (string, error) {
+	tok, err := randomURLToken(numBytes)
+	if err != nil {
+		return "", err
+	}
+	return prefix + tok, nil
+}
+
+func randomSixDigitPIN() (string, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%06d", n.Int64()), nil
+}

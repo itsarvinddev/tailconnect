@@ -1,0 +1,94 @@
+package protocol
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSignalingEnvelopeRoundTrip(t *testing.T) {
+	env := SignalEnvelope{
+		Version:  Version,
+		Type:     SignalSDPOffer,
+		RoomID:   "rm_test123",
+		SenderID: "p_host",
+		TargetID: "p_guest",
+		SentAt:   time.Now().UTC().Truncate(time.Second),
+		Payload:  json.RawMessage(`{"sdp":"v=0"}`),
+	}
+	if err := env.Validate(); err != nil {
+		t.Fatalf("Validate() failed: %v", err)
+	}
+
+	raw, err := EncodeJSON(env)
+	if err != nil {
+		t.Fatalf("EncodeJSON() failed: %v", err)
+	}
+
+	var decoded SignalEnvelope
+	if err := DecodeJSON(raw, &decoded); err != nil {
+		t.Fatalf("DecodeJSON() failed: %v", err)
+	}
+	if decoded.RoomID != env.RoomID || decoded.Type != env.Type {
+		t.Fatalf("roundtrip mismatch: got %+v, want %+v", decoded, env)
+	}
+}
+
+func TestInputEventValidation(t *testing.T) {
+	validMove := InputEvent{Kind: InputMouseMove, X: 0.5, Y: 0.75}
+	if err := validMove.Validate(); err != nil {
+		t.Fatalf("expected valid mouse_move, got %v", err)
+	}
+
+	invalidMove := InputEvent{Kind: InputMouseMove, X: 1.5, Y: 0.5}
+	if err := invalidMove.Validate(); err == nil {
+		t.Fatal("expected error for out-of-range coordinate")
+	}
+
+	invalidKey := InputEvent{Kind: InputKeyDown, HIDCode: 0}
+	if err := invalidKey.Validate(); err == nil {
+		t.Fatal("expected error for zero hid_code")
+	}
+
+	release := InputEvent{Kind: InputReleaseAll}
+	if err := release.Validate(); err != nil {
+		t.Fatalf("expected valid release_all, got %v", err)
+	}
+}
+
+func TestClipboardChatAndFileValidation(t *testing.T) {
+	cb := ClipboardEvent{
+		EventID:      "cb_1",
+		OriginPeerID: "p_1",
+		MIMEType:     "text/plain",
+		ByteSize:     4,
+		SHA256:       strings.Repeat("a", 64),
+		SentAt:       time.Now().UTC(),
+	}
+	if err := cb.Validate(); err != nil {
+		t.Fatalf("valid ClipboardEvent rejected: %v", err)
+	}
+
+	msg := ChatMessage{
+		MessageID:  "m_1",
+		RoomID:     "rm_1",
+		SenderID:   "p_1",
+		SenderName: "Host",
+		Body:       "Hello",
+		SentAt:     time.Now().UTC(),
+	}
+	if err := msg.Validate(); err != nil {
+		t.Fatalf("valid ChatMessage rejected: %v", err)
+	}
+
+	offer := FileTransferEvent{
+		Kind:       FileTransferOffer,
+		TransferID: "tr_1",
+		FileName:   "logs.zip",
+		SizeBytes:  1024,
+	}
+	if err := offer.Validate(); err != nil {
+		t.Fatalf("valid FileTransferEvent rejected: %v", err)
+	}
+}

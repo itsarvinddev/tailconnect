@@ -1,0 +1,41 @@
+# Build artifacts
+/bin/
+/dist/
+/internal/webui/dist/
+/apps/web/dist/
+/apps/desktop/build/bin/
+
+# Dependencies
+node_modules/
+.bun/
+
+# Local environment & runtime state
+.env
+.env.local
+.env.*.local
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+.tailassist/
+
+# Coverage & profiling
+coverage.out
+coverage.html
+*.test
+*.prof
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+*.swo
