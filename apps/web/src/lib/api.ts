@@ -2,23 +2,33 @@ import type {
   ApproveParticipantRequest,
   AuditLogsResponse,
   CaptureStatusResponse,
+  ChatMessage,
+  ClipboardStatusResponse,
+  ClipboardSyncRequest,
+  ClipboardSyncResponse,
   CreateRoomRequest,
   CreateRoomResponse,
+  CreateTransferRequest,
   ErrorResponse,
   HealthResponse,
   JoinRoomRequest,
   JoinRoomResponse,
   ListRoomsResponse,
+  ListTransfersResponse,
+  MeetStatusResponse,
   PanicRevokeResponse,
   RevokeParticipantRequest,
   Room,
+  RoomChatResponse,
   RoomStatsResponse,
+  SendChatRequest,
   StartCaptureRequest,
   TailnetFunnelRequest,
   TailnetLoginResponse,
   TailnetPeersResponse,
   TailnetStatusResponse,
   TelemetryStatus,
+  TransferRecord,
   UpdatePermissionRequest,
   UpdateTelemetryRequest,
 } from '@tailassist/protocol';
@@ -150,6 +160,77 @@ export const api = {
 
   getAuditLogs: (limit = 15): Promise<AuditLogsResponse> =>
     requestJSON<AuditLogsResponse>(`/api/audit?limit=${encodeURIComponent(String(limit))}`),
+
+  getMeetStatus: (roomId: string): Promise<MeetStatusResponse> =>
+    requestJSON<MeetStatusResponse>(`/api/rooms/${encodeURIComponent(roomId)}/meet`),
+
+  getRoomChat: (roomId: string): Promise<RoomChatResponse> =>
+    requestJSON<RoomChatResponse>(`/api/rooms/${encodeURIComponent(roomId)}/chat`),
+
+  sendRoomChat: (roomId: string, req: SendChatRequest): Promise<ChatMessage> =>
+    requestJSON<ChatMessage>(`/api/rooms/${encodeURIComponent(roomId)}/chat`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  getClipboardStatus: (): Promise<ClipboardStatusResponse> =>
+    requestJSON<ClipboardStatusResponse>('/api/clipboard'),
+
+  syncClipboard: (req: ClipboardSyncRequest): Promise<ClipboardSyncResponse> =>
+    requestJSON<ClipboardSyncResponse>('/api/clipboard/sync', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  listTransfers: (): Promise<ListTransfersResponse> =>
+    requestJSON<ListTransfersResponse>('/api/transfers'),
+
+  createTransfer: (req: CreateTransferRequest): Promise<TransferRecord> =>
+    requestJSON<TransferRecord>('/api/transfers', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  approveTransfer: (transferId: string): Promise<TransferRecord> =>
+    requestJSON<TransferRecord>(`/api/transfers/${encodeURIComponent(transferId)}/approve`, {
+      method: 'POST',
+    }),
+
+  rejectTransfer: (transferId: string): Promise<TransferRecord> =>
+    requestJSON<TransferRecord>(`/api/transfers/${encodeURIComponent(transferId)}/reject`, {
+      method: 'POST',
+    }),
+
+  uploadTransferChunk: async (
+    transferId: string,
+    offset: number,
+    chunk: Blob | ArrayBuffer,
+  ): Promise<TransferRecord> => {
+    const res = await fetch(`/api/transfers/${encodeURIComponent(transferId)}/chunks`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Chunk-Offset': String(offset),
+      },
+      body: chunk,
+    });
+    if (!res.ok) {
+      let errMsg = `HTTP ${res.status}`;
+      let errCode: string | undefined;
+      try {
+        const body = (await res.json()) as ErrorResponse;
+        if (body.error) errMsg = body.error;
+        errCode = body.code;
+      } catch {
+        // Non-JSON error body
+      }
+      throw new ApiError(errMsg, res.status, errCode);
+    }
+    return (await res.json()) as TransferRecord;
+  },
+
+  downloadTransferURL: (transferId: string): string =>
+    `/api/transfers/${encodeURIComponent(transferId)}/chunks`,
 
   roomWebSocketURL: (roomId: string, participantId: string, token: string): string => {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';

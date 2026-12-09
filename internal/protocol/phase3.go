@@ -1,0 +1,79 @@
+package protocol
+
+import "time"
+
+// CreateTransferRequest is sent to POST /api/transfers to offer a file transfer.
+type CreateTransferRequest struct {
+	SenderPeerID   string `json:"sender_peer_id,omitempty"`
+	FileName       string `json:"file_name"`
+	SizeBytes      int64  `json:"size_bytes"`
+	MIMEType       string `json:"mime_type,omitempty"`
+	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
+}
+
+// TransferRecord mirrors files.Transfer over HTTP.
+type TransferRecord struct {
+	ID               string    `json:"id"`
+	SenderPeerID     string    `json:"sender_peer_id"`
+	SafeFileName     string    `json:"safe_file_name"`
+	SizeBytes        int64     `json:"size_bytes"`
+	MIMEType         string    `json:"mime_type"`
+	ExpectedSHA256   string    `json:"expected_sha256,omitempty"`
+	ComputedSHA256   string    `json:"computed_sha256,omitempty"`
+	BytesTransferred int64     `json:"bytes_transferred"`
+	Status           string    `json:"status"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// ListTransfersResponse is returned by GET /api/transfers.
+type ListTransfersResponse struct {
+	Transfers []TransferRecord `json:"transfers"`
+}
+
+// ClipboardSyncRequest is sent to POST /api/clipboard/sync.
+type ClipboardSyncRequest struct {
+	RoomID        string `json:"room_id,omitempty"`
+	OriginPeerID  string `json:"origin_peer_id,omitempty"`
+	MIMEType      string `json:"mime_type,omitempty"`
+	ContentBase64 string `json:"content_base64"`
+	Sensitive     bool   `json:"sensitive,omitempty"`
+}
+
+// ClipboardSyncResponse is returned by POST /api/clipboard/sync.
+type ClipboardSyncResponse struct {
+	Applied bool   `json:"applied"`
+	SHA256  string `json:"sha256,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// ClipboardStatusResponse is returned by GET /api/clipboard.
+type ClipboardStatusResponse struct {
+	LastSHA256       string           `json:"last_sha256,omitempty"`
+	RecentEvents     []ClipboardEvent `json:"recent_events"`
+	SuppressedLoops  uint64           `json:"suppressed_loops"`
+	BlockedSensitive uint64           `json:"blocked_sensitive"`
+}
+
+// SendChatRequest is sent to POST /api/rooms/{id}/chat.
+type SendChatRequest struct {
+	SenderID   string `json:"sender_id,omitempty"`
+	SenderName string `json:"sender_name,omitempty"`
+	Body       string `json:"body"`
+}
+
+// RoomChatResponse is returned by GET /api/rooms/{id}/chat.
+type RoomChatResponse struct {
+	RoomID   string        `json:"room_id"`
+	Messages []ChatMessage `json:"messages"`
+}
+
+// MeetStatusResponse is returned by GET /api/rooms/{id}/meet.
+type MeetStatusResponse struct {
+	RoomID           string   `json:"room_id"`
+	PeerCount        int      `json:"peer_count"`
+	MaxPeers         int      `json:"max_peers"`
+	ActiveTrackCount int      `json:"active_track_count"`
+	ForwardedPackets uint64   `json:"forwarded_packets"`
+	PeerIDs          []string `json:"peer_ids"`
+}

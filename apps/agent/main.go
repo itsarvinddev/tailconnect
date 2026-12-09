@@ -19,6 +19,7 @@ import (
 
 	"github.com/itsarvinddev/tailassist/internal/clipboard"
 	"github.com/itsarvinddev/tailassist/internal/config"
+	"github.com/itsarvinddev/tailassist/internal/files"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/signaling"
 	"github.com/itsarvinddev/tailassist/internal/storage"
@@ -199,6 +200,11 @@ func run(args []string) error {
 		funnelSrv = signaling.NewFunnelServer(node, guestMux, tailnet.DefaultFunnelAddr, logger)
 	}
 
+	fileMgr, fileErr := files.NewManager(cfg.TransfersDir(), cfg.MaxFileBytes)
+	if fileErr != nil {
+		logger.Warn("file transfer staging disabled", "error", fileErr)
+	}
+
 	apiSrv := signaling.NewServer(signaling.ServerConfig{
 		Version:        appVersion,
 		Manager:        roomMgr,
@@ -208,6 +214,7 @@ func run(args []string) error {
 		Telemetry:      telemetryClient,
 		InputGuard:     input.NewPermissionGuard(),
 		Injector:       input.NewPlatformInjector(),
+		Files:          fileMgr,
 		ClipboardGuard: clipboard.NewLoopGuard(clipboard.LoopGuardConfig{MaxBytes: cfg.MaxClipboardBytes}),
 		EnableRTC:      true,
 		EmbeddedUI:     webui.IsEmbedded(),

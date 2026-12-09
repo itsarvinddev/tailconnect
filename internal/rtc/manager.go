@@ -21,6 +21,7 @@ type ManagerConfig struct {
 
 type roomRTCState struct {
 	peers        map[string]*PionPeerSession
+	sfu          *HostMiniSFU
 	anyConnected bool
 	anyRelayed   bool
 }
@@ -89,15 +90,25 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 	m.mu.Lock()
 	rs, ok := m.rooms[roomID]
 	if !ok {
-		rs = &roomRTCState{peers: make(map[string]*PionPeerSession)}
+		rs = &roomRTCState{
+			peers: make(map[string]*PionPeerSession),
+			sfu:   NewHostMiniSFU(MiniSFUConfig{MaxPeers: m.cfg.ICE.MaxMeetPeers}),
+		}
 		m.rooms[roomID] = rs
 	}
 	prev := rs.peers[peerID]
 	rs.peers[peerID] = sess
+	sfu := rs.sfu
 	m.mu.Unlock()
 
 	if prev != nil {
+		if sfu != nil {
+			_ = sfu.RemovePeer(peerID)
+		}
 		_ = prev.Close()
+	}
+	if sfu != nil {
+		_ = sfu.AddPeer(ctx, sess)
 	}
 
 	answerSDP, err := sess.SetRemoteOffer(ctx, offerSDP)
@@ -237,12 +248,31 @@ func (m *Manager) RoomTransportSummary(roomID string) (connected bool, relayed b
 	return connected, relayed
 }
 
+// MeetStats returns Host Mini-SFU forwarding statistics for roomID.
+func (m *Manager) MeetStats(roomID string) MiniSFUStats {
+	m.mu.RLock()
+	rs := m.rooms[roomID]
+	m.mu.RUnlock()
+	if rs == nil || rs.sfu == nil {
+		maxPeers := m.cfg.ICE.MaxMeetPeers
+		if maxPeers <= 0 {
+			maxPeers = DefaultMaxMeetPeers
+		}
+		return MiniSFUStats{MaxPeers: maxPeers, PeerIDs: []string{}}
+	}
+	return rs.sfu.Stats()
+}
+
 // RemovePeer closes and removes a single peer connection from roomID.
 func (m *Manager) RemovePeer(roomID, peerID string) {
 	m.mu.Lock()
-	var sess *PionPeerSession
+	var (
+		sess *PionPeerSession
+		sfu  *HostMiniSFU
+	)
 	if rs, ok := m.rooms[roomID]; ok {
 		sess = rs.peers[peerID]
+		sfu = rs.sfu
 		delete(rs.peers, peerID)
 		if len(rs.peers) == 0 {
 			delete(m.rooms, roomID)
@@ -250,6 +280,9 @@ func (m *Manager) RemovePeer(roomID, peerID string) {
 	}
 	m.mu.Unlock()
 
+	if sfu != nil {
+		_ = sfu.RemovePeer(peerID)
+	}
 	if sess != nil {
 		_ = sess.Close()
 	}
@@ -265,6 +298,9 @@ func (m *Manager) CloseRoom(roomID string) {
 	if rs == nil {
 		return
 	}
+	if rs.sfu != nil {
+		_ = rs.sfu.Close()
+	}
 	for _, p := range rs.peers {
 		_ = p.Close()
 	}
@@ -279,6 +315,9 @@ func (m *Manager) Close() error {
 
 	var errs []error
 	for _, rs := range rooms {
+		if rs.sfu != nil {
+			_ = rs.sfu.Close()
+		}
 		for _, p := range rs.peers {
 			if err := p.Close(); err != nil {
 				errs = append(errs, err)

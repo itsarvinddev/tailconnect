@@ -1,0 +1,508 @@
+package signaling
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/itsarvinddev/tailassist/internal/clipboard"
+	"github.com/itsarvinddev/tailassist/internal/files"
+	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailassist/internal/rtc"
+)
+
+const (
+	maxChunkUploadBytes = 8 * 1024 * 1024 // 8 MiB per HTTP chunk
+	maxChatHistory      = 200
+	maxClipboardHistory = 20
+)
+
+func (s *Server) handleListTransfers(w http.ResponseWriter, _ *http.Request) {
+	if s.files == nil {
+		writeJSON(w, http.StatusOK, protocol.ListTransfersResponse{Transfers: []protocol.TransferRecord{}})
+		return
+	}
+	list := s.files.ListTransfers()
+	out := make([]protocol.TransferRecord, 0, len(list))
+	for _, tr := range list {
+		out = append(out, toProtocolTransfer(tr))
+	}
+	writeJSON(w, http.StatusOK, protocol.ListTransfersResponse{Transfers: out})
+}
+
+func (s *Server) handleCreateTransfer(w http.ResponseWriter, r *http.Request) {
+	if s.files == nil {
+		writeError(w, http.StatusServiceUnavailable, "files_unavailable", "file transfer manager is not initialized")
+		return
+	}
+	var req protocol.CreateTransferRequest
+	if err := decodeStrictJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if strings.TrimSpace(req.FileName) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "file_name is required")
+		return
+	}
+	sender := strings.TrimSpace(req.SenderPeerID)
+	if sender == "" {
+		sender = "p_host"
+	}
+	mime := strings.TrimSpace(req.MIMEType)
+	if mime == "" {
+		mime = "application/octet-stream"
+	}
+
+	tr, err := s.files.CreateOffer(files.Offer{
+		SenderPeerID: sender,
+		FileName:     req.FileName,
+		SizeBytes:    req.SizeBytes,
+		MIMEType:     mime,
+		ExpectedHash: req.ExpectedSHA256,
+	})
+	if err != nil {
+		writeTransferError(w, err)
+		return
+	}
+
+	s.recordAudit(r.Context(), "", sender, "file.offered", map[string]any{
+		"transfer_id": tr.ID,
+		"file_name":   tr.SafeFileName,
+		"size_bytes":  tr.SizeBytes,
+	})
+	writeJSON(w, http.StatusCreated, toProtocolTransfer(tr))
+}
+
+func (s *Server) handleApproveTransfer(w http.ResponseWriter, r *http.Request) {
+	if s.files == nil {
+		writeError(w, http.StatusServiceUnavailable, "files_unavailable", "file transfer manager is not initialized")
+		return
+	}
+	id := r.PathValue("id")
+	tr, err := s.files.Approve(id)
+	if err != nil {
+		writeTransferError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), "", "p_host", "file.approved", map[string]any{
+		"transfer_id": tr.ID,
+		"file_name":   tr.SafeFileName,
+	})
+	writeJSON(w, http.StatusOK, toProtocolTransfer(tr))
+}
+
+func (s *Server) handleRejectTransfer(w http.ResponseWriter, r *http.Request) {
+	if s.files == nil {
+		writeError(w, http.StatusServiceUnavailable, "files_unavailable", "file transfer manager is not initialized")
+		return
+	}
+	id := r.PathValue("id")
+	tr, err := s.files.Reject(id)
+	if err != nil {
+		writeTransferError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), "", "p_host", "file.rejected", map[string]any{
+		"transfer_id": tr.ID,
+		"file_name":   tr.SafeFileName,
+	})
+	writeJSON(w, http.StatusOK, toProtocolTransfer(tr))
+}
+
+// handleUploadTransferChunk supports resumable uploads via X-Chunk-Offset or Content-Range
+// ("bytes <start>-<end>/<total>") and automatically finalizes & SHA-256 verifies on the last byte.
+func (s *Server) handleUploadTransferChunk(w http.ResponseWriter, r *http.Request) {
+	if s.files == nil {
+		writeError(w, http.StatusServiceUnavailable, "files_unavailable", "file transfer manager is not initialized")
+		return
+	}
+	id := r.PathValue("id")
+	offset, err := parseUploadOffset(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_offset", err.Error())
+		return
+	}
+
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxChunkUploadBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "read_failed", err.Error())
+		return
+	}
+	if len(data) > maxChunkUploadBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "chunk_too_large", "chunk exceeds 8 MiB limit")
+		return
+	}
+
+	tr, err := s.files.WriteChunk(id, offset, data)
+	if err != nil {
+		writeTransferError(w, err)
+		return
+	}
+
+	// Auto-finalize once exact declared byte length is reached.
+	if tr.BytesTransferred == tr.SizeBytes {
+		done, finErr := s.files.Finalize(id)
+		if finErr != nil {
+			writeTransferError(w, finErr)
+			return
+		}
+		tr = done
+		s.recordAudit(r.Context(), "", tr.SenderPeerID, "file.completed", map[string]any{
+			"transfer_id": tr.ID,
+			"file_name":   tr.SafeFileName,
+			"sha256":      tr.ComputedSHA256,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, toProtocolTransfer(tr))
+}
+
+func (s *Server) handleFinalizeTransfer(w http.ResponseWriter, r *http.Request) {
+	if s.files == nil {
+		writeError(w, http.StatusServiceUnavailable, "files_unavailable", "file transfer manager is not initialized")
+		return
+	}
+	id := r.PathValue("id")
+	tr, err := s.files.Finalize(id)
+	if err != nil {
+		writeTransferError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), "", tr.SenderPeerID, "file.completed", map[string]any{
+		"transfer_id": tr.ID,
+		"file_name":   tr.SafeFileName,
+		"sha256":      tr.ComputedSHA256,
+	})
+	writeJSON(w, http.StatusOK, toProtocolTransfer(tr))
+}
+
+// handleDownloadTransferChunk serves resumable downloads with HTTP Range support.
+func (s *Server) handleDownloadTransferChunk(w http.ResponseWriter, r *http.Request) {
+	if s.files == nil {
+		writeError(w, http.StatusServiceUnavailable, "files_unavailable", "file transfer manager is not initialized")
+		return
+	}
+	id := r.PathValue("id")
+	tr, err := s.files.GetTransfer(id)
+	if err != nil {
+		writeTransferError(w, err)
+		return
+	}
+	if tr.Status != files.StatusCompleted && tr.Status != files.StatusInProgress {
+		writeTransferError(w, files.ErrTransferNotAllowed)
+		return
+	}
+
+	offset := int64(0)
+	chunkLen := tr.BytesTransferred
+	isPartial := false
+
+	if rng := strings.TrimSpace(r.Header.Get("Range")); strings.HasPrefix(rng, "bytes=") {
+		spec := strings.TrimPrefix(rng, "bytes=")
+		startStr, endStr, ok := strings.Cut(spec, "-")
+		if !ok {
+			writeError(w, http.StatusRequestedRangeNotSatisfiable, "invalid_range", "malformed Range header")
+			return
+		}
+		start, err := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
+		if err != nil || start < 0 || start >= tr.BytesTransferred {
+			writeError(w, http.StatusRequestedRangeNotSatisfiable, "invalid_range", "range start out of bounds")
+			return
+		}
+		end := tr.BytesTransferred - 1
+		if strings.TrimSpace(endStr) != "" {
+			parsedEnd, err := strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
+			if err != nil || parsedEnd < start {
+				writeError(w, http.StatusRequestedRangeNotSatisfiable, "invalid_range", "range end invalid")
+				return
+			}
+			if parsedEnd < end {
+				end = parsedEnd
+			}
+		}
+		offset = start
+		chunkLen = end - start + 1
+		isPartial = true
+	}
+
+	if chunkLen > maxChunkUploadBytes {
+		chunkLen = maxChunkUploadBytes
+		isPartial = true
+	}
+
+	chunk, err := s.files.ReadChunk(id, offset, int(chunkLen))
+	if err != nil {
+		writeTransferError(w, err)
+		return
+	}
+
+	w.Header().Set("Content-Type", tr.MIMEType)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, tr.SafeFileName))
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("Accept-Ranges", "bytes")
+	if tr.ComputedSHA256 != "" {
+		w.Header().Set("X-TailAssist-SHA256", tr.ComputedSHA256)
+	}
+	if isPartial && len(chunk) > 0 {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, offset+int64(len(chunk))-1, tr.BytesTransferred))
+		w.WriteHeader(http.StatusPartialContent)
+	} else {
+		w.WriteHeader(http.StatusOK)
+	}
+	_, _ = w.Write(chunk)
+}
+
+func (s *Server) handleGetClipboardStatus(w http.ResponseWriter, _ *http.Request) {
+	s.clipboardMu.RLock()
+	events := append([]protocol.ClipboardEvent(nil), s.clipboardHistory...)
+	lastHash := s.lastClipboardHash
+	s.clipboardMu.RUnlock()
+
+	writeJSON(w, http.StatusOK, protocol.ClipboardStatusResponse{
+		LastSHA256:       lastHash,
+		RecentEvents:     events,
+		SuppressedLoops:  s.clipboardLoops.Load(),
+		BlockedSensitive: s.clipboardSensitive.Load(),
+	})
+}
+
+func (s *Server) handleSyncClipboard(w http.ResponseWriter, r *http.Request) {
+	var req protocol.ClipboardSyncRequest
+	if err := decodeStrictJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	rawData, err := base64.StdEncoding.DecodeString(req.ContentBase64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_base64", err.Error())
+		return
+	}
+
+	mime := strings.TrimSpace(req.MIMEType)
+	if mime == "" {
+		mime = "text/plain"
+	}
+	origin := strings.TrimSpace(req.OriginPeerID)
+	if origin == "" {
+		origin = "p_host"
+	}
+
+	digest, guardErr := s.clipboardGuard.CheckAndRecord(clipboard.Item{
+		MIMEType:  mime,
+		Data:      rawData,
+		Sensitive: req.Sensitive,
+	})
+	if guardErr != nil {
+		switch {
+		case errors.Is(guardErr, clipboard.ErrSensitiveContent):
+			s.clipboardSensitive.Add(1)
+			writeJSON(w, http.StatusUnprocessableEntity, protocol.ClipboardSyncResponse{
+				Applied: false,
+				Reason:  "sensitive_content_skipped",
+			})
+			return
+		case errors.Is(guardErr, clipboard.ErrPayloadTooLarge):
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", guardErr.Error())
+			return
+		case errors.Is(guardErr, clipboard.ErrLoopSuppressed):
+			s.clipboardLoops.Add(1)
+			writeJSON(w, http.StatusOK, protocol.ClipboardSyncResponse{
+				Applied: false,
+				SHA256:  digest,
+				Reason:  "loop_suppressed",
+			})
+			return
+		default:
+			writeError(w, http.StatusBadRequest, "clipboard_error", guardErr.Error())
+			return
+		}
+	}
+
+	ev := protocol.ClipboardEvent{
+		EventID:       fmt.Sprintf("cb_%d", time.Now().UTC().UnixNano()),
+		OriginPeerID:  origin,
+		MIMEType:      mime,
+		ContentBase64: req.ContentBase64,
+		ByteSize:      int64(len(rawData)),
+		SHA256:        digest,
+		Sensitive:     false,
+		SentAt:        time.Now().UTC(),
+	}
+
+	s.clipboardMu.Lock()
+	s.lastClipboardHash = digest
+	s.clipboardHistory = append([]protocol.ClipboardEvent{ev}, s.clipboardHistory...)
+	if len(s.clipboardHistory) > maxClipboardHistory {
+		s.clipboardHistory = s.clipboardHistory[:maxClipboardHistory]
+	}
+	s.clipboardMu.Unlock()
+
+	if s.rtc != nil && req.RoomID != "" {
+		if payload, err := json.Marshal(ev); err == nil {
+			s.rtc.BroadcastRoom(r.Context(), req.RoomID, origin, rtc.ChannelClipboard, payload)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, protocol.ClipboardSyncResponse{
+		Applied: true,
+		SHA256:  digest,
+	})
+}
+
+func (s *Server) handleGetRoomChat(w http.ResponseWriter, r *http.Request) {
+	roomID := r.PathValue("id")
+	if _, err := s.manager.GetRoom(roomID); err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	s.chatMu.RLock()
+	msgs := append([]protocol.ChatMessage(nil), s.chatByRoom[roomID]...)
+	s.chatMu.RUnlock()
+	writeJSON(w, http.StatusOK, protocol.RoomChatResponse{
+		RoomID:   roomID,
+		Messages: msgs,
+	})
+}
+
+func (s *Server) handleSendRoomChat(w http.ResponseWriter, r *http.Request) {
+	roomID := r.PathValue("id")
+	if _, err := s.manager.GetRoom(roomID); err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	var req protocol.SendChatRequest
+	if err := decodeStrictJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+
+	senderID := strings.TrimSpace(req.SenderID)
+	if senderID == "" {
+		senderID = "p_host"
+	}
+	senderName := strings.TrimSpace(req.SenderName)
+	if senderName == "" {
+		senderName = s.manager.hostName + " (Host)"
+	}
+
+	msg := protocol.ChatMessage{
+		MessageID:  fmt.Sprintf("msg_%d", time.Now().UTC().UnixNano()),
+		RoomID:     roomID,
+		SenderID:   senderID,
+		SenderName: senderName,
+		Body:       strings.TrimSpace(req.Body),
+		SentAt:     time.Now().UTC(),
+	}
+	if err := msg.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_chat", err.Error())
+		return
+	}
+
+	s.appendChatMessage(roomID, msg)
+	if s.rtc != nil {
+		if payload, err := json.Marshal(msg); err == nil {
+			s.rtc.BroadcastRoom(r.Context(), roomID, senderID, rtc.ChannelChat, payload)
+		}
+	}
+	writeJSON(w, http.StatusCreated, msg)
+}
+
+func (s *Server) appendChatMessage(roomID string, msg protocol.ChatMessage) {
+	s.chatMu.Lock()
+	list := append(s.chatByRoom[roomID], msg)
+	if len(list) > maxChatHistory {
+		list = list[len(list)-maxChatHistory:]
+	}
+	s.chatByRoom[roomID] = list
+	s.chatMu.Unlock()
+}
+
+func (s *Server) handleGetMeetStatus(w http.ResponseWriter, r *http.Request) {
+	roomID := r.PathValue("id")
+	if _, err := s.manager.GetRoom(roomID); err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	stats := rtc.MiniSFUStats{MaxPeers: rtc.DefaultMaxMeetPeers, PeerIDs: []string{}}
+	if s.rtc != nil {
+		stats = s.rtc.MeetStats(roomID)
+	}
+	writeJSON(w, http.StatusOK, protocol.MeetStatusResponse{
+		RoomID:           roomID,
+		PeerCount:        stats.PeerCount,
+		MaxPeers:         stats.MaxPeers,
+		ActiveTrackCount: stats.ActiveTrackCount,
+		ForwardedPackets: stats.ForwardedPackets,
+		PeerIDs:          stats.PeerIDs,
+	})
+}
+
+func parseUploadOffset(r *http.Request) (int64, error) {
+	if raw := strings.TrimSpace(r.Header.Get("X-Chunk-Offset")); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 {
+			return 0, errors.New("X-Chunk-Offset must be a non-negative integer")
+		}
+		return n, nil
+	}
+	if cr := strings.TrimSpace(r.Header.Get("Content-Range")); strings.HasPrefix(cr, "bytes ") {
+		rest := strings.TrimPrefix(cr, "bytes ")
+		rangePart, _, _ := strings.Cut(rest, "/")
+		startStr, _, ok := strings.Cut(rangePart, "-")
+		if !ok {
+			return 0, errors.New("invalid Content-Range header")
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
+		if err != nil || n < 0 {
+			return 0, errors.New("invalid Content-Range start")
+		}
+		return n, nil
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("offset")); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 {
+			return 0, errors.New("offset query parameter must be non-negative")
+		}
+		return n, nil
+	}
+	return 0, nil
+}
+
+func toProtocolTransfer(tr files.Transfer) protocol.TransferRecord {
+	return protocol.TransferRecord{
+		ID:               tr.ID,
+		SenderPeerID:     tr.SenderPeerID,
+		SafeFileName:     tr.SafeFileName,
+		SizeBytes:        tr.SizeBytes,
+		MIMEType:         tr.MIMEType,
+		ExpectedSHA256:   tr.ExpectedSHA256,
+		ComputedSHA256:   tr.ComputedSHA256,
+		BytesTransferred: tr.BytesTransferred,
+		Status:           string(tr.Status),
+		CreatedAt:        tr.CreatedAt,
+		UpdatedAt:        tr.UpdatedAt,
+	}
+}
+
+func writeTransferError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, files.ErrTransferNotFound):
+		writeError(w, http.StatusNotFound, "transfer_not_found", err.Error())
+	case errors.Is(err, files.ErrTransferNotAllowed):
+		writeError(w, http.StatusForbidden, "transfer_not_approved", err.Error())
+	case errors.Is(err, files.ErrOffsetMismatch):
+		writeError(w, http.StatusConflict, "offset_mismatch", err.Error())
+	case errors.Is(err, files.ErrSizeExceeded):
+		writeError(w, http.StatusRequestEntityTooLarge, "size_exceeded", err.Error())
+	case errors.Is(err, files.ErrDigestMismatch):
+		writeError(w, http.StatusUnprocessableEntity, "sha256_mismatch", err.Error())
+	default:
+		writeError(w, http.StatusBadRequest, "transfer_error", err.Error())
+	}
+}

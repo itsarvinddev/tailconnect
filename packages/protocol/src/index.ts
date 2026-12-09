@@ -3,6 +3,7 @@ export * from './chat';
 export * from './clipboard';
 export * from './files';
 export * from './input';
+export * from './phase3';
 export * from './rtc';
 export * from './signaling';
 export * from './storage';

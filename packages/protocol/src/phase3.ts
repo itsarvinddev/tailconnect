@@ -1,0 +1,77 @@
+import type { ChatMessage } from './chat';
+import type { ClipboardEvent } from './clipboard';
+
+export interface CreateTransferRequest {
+  sender_peer_id?: string;
+  file_name: string;
+  size_bytes: number;
+  mime_type?: string;
+  expected_sha256?: string;
+}
+
+export type TransferStatus =
+  | 'offered'
+  | 'approved'
+  | 'rejected'
+  | 'in_progress'
+  | 'completed'
+  | 'cancelled';
+
+export interface TransferRecord {
+  id: string;
+  sender_peer_id: string;
+  safe_file_name: string;
+  size_bytes: number;
+  mime_type: string;
+  expected_sha256?: string;
+  computed_sha256?: string;
+  bytes_transferred: number;
+  status: TransferStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListTransfersResponse {
+  transfers: TransferRecord[];
+}
+
+export interface ClipboardSyncRequest {
+  room_id?: string;
+  origin_peer_id?: string;
+  mime_type?: string;
+  content_base64: string;
+  sensitive?: boolean;
+}
+
+export interface ClipboardSyncResponse {
+  applied: boolean;
+  sha256?: string;
+  reason?: string;
+}
+
+export interface ClipboardStatusResponse {
+  last_sha256?: string;
+  recent_events: ClipboardEvent[];
+  suppressed_loops: number;
+  blocked_sensitive: number;
+}
+
+export interface SendChatRequest {
+  sender_id?: string;
+  sender_name?: string;
+  body: string;
+}
+
+export interface RoomChatResponse {
+  room_id: string;
+  messages: ChatMessage[];
+}
+
+export interface MeetStatusResponse {
+  room_id: string;
+  peer_count: number;
+  max_peers: number;
+  active_track_count: number;
+  forwarded_packets: number;
+  peer_ids: string[];
+}

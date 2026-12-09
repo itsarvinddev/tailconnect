@@ -9,6 +9,7 @@ import (
 
 	"github.com/itsarvinddev/tailassist/internal/clipboard"
 	"github.com/itsarvinddev/tailassist/internal/config"
+	"github.com/itsarvinddev/tailassist/internal/files"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/signaling"
@@ -106,6 +107,8 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		funnelSrv = signaling.NewFunnelServer(node, guestMux, tailnet.DefaultFunnelAddr, logger)
 	}
 
+	fileMgr, _ := files.NewManager(cfg.TransfersDir(), cfg.MaxFileBytes)
+
 	api := signaling.NewServer(signaling.ServerConfig{
 		Version:        desktopVersion,
 		Manager:        rooms,
@@ -115,6 +118,7 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		Telemetry:      telemetryClient,
 		InputGuard:     guard,
 		Injector:       input.NewPlatformInjector(),
+		Files:          fileMgr,
 		ClipboardGuard: clipboard.NewLoopGuard(clipboard.LoopGuardConfig{MaxBytes: cfg.MaxClipboardBytes}),
 		EnableRTC:      true,
 		EmbeddedUI:     webui.IsEmbedded(),

@@ -111,8 +111,11 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			return err
 		}
 		roomID := getPeerRoom(peerID)
-		if roomID != "" && s.rtc != nil {
-			s.rtc.BroadcastRoom(ctx, roomID, peerID, rtc.ChannelChat, payload)
+		if roomID != "" {
+			s.appendChatMessage(roomID, msg)
+			if s.rtc != nil {
+				s.rtc.BroadcastRoom(ctx, roomID, peerID, rtc.ChannelChat, payload)
+			}
 		}
 		return nil
 	})

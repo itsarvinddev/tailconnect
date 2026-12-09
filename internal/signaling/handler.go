@@ -14,6 +14,7 @@ import (
 
 	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/clipboard"
+	"github.com/itsarvinddev/tailassist/internal/files"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
@@ -39,6 +40,7 @@ type ServerConfig struct {
 	InputGuard     *input.PermissionGuard
 	Injector       input.Injector
 	Capturer       capture.Capturer
+	Files          *files.Manager
 	ClipboardGuard *clipboard.LoopGuard
 	EnableRTC      bool
 	ICE            rtc.ICEConfig
@@ -50,27 +52,35 @@ type ServerConfig struct {
 
 // Server exposes the /api/* HTTP and WebSocket signaling routes.
 type Server struct {
-	version        string
-	manager        *Manager
-	node           tailnet.Node
-	funnel         FunnelController
-	store          storage.Repository
-	telemetry      *telemetry.Client
-	inputGuard     *input.PermissionGuard
-	injector       input.Injector
-	guardedInput   *input.GuardedInjector
-	capturer       capture.Capturer
-	captureMu      sync.RWMutex
-	activeDisplay  string
-	captureFrames  atomic.Uint64
-	clipboardGuard *clipboard.LoopGuard
-	rtc            *rtc.Manager
-	setPeerRoom    func(peerID, roomID string)
-	hub            *Hub
-	embeddedUI     bool
-	startedAt      time.Time
-	mux            *http.ServeMux
-	guestMux       *http.ServeMux
+	version            string
+	manager            *Manager
+	node               tailnet.Node
+	funnel             FunnelController
+	store              storage.Repository
+	telemetry          *telemetry.Client
+	inputGuard         *input.PermissionGuard
+	injector           input.Injector
+	guardedInput       *input.GuardedInjector
+	capturer           capture.Capturer
+	captureMu          sync.RWMutex
+	activeDisplay      string
+	captureFrames      atomic.Uint64
+	files              *files.Manager
+	clipboardGuard     *clipboard.LoopGuard
+	clipboardMu        sync.RWMutex
+	clipboardHistory   []protocol.ClipboardEvent
+	lastClipboardHash  string
+	clipboardLoops     atomic.Uint64
+	clipboardSensitive atomic.Uint64
+	chatMu             sync.RWMutex
+	chatByRoom         map[string][]protocol.ChatMessage
+	rtc                *rtc.Manager
+	setPeerRoom        func(peerID, roomID string)
+	hub                *Hub
+	embeddedUI         bool
+	startedAt          time.Time
+	mux                *http.ServeMux
+	guestMux           *http.ServeMux
 }
 
 // NewServer builds a signaling HTTP Server using Go's stdlib ServeMux.
@@ -111,7 +121,9 @@ func NewServer(cfg ServerConfig) *Server {
 		injector:       cfg.Injector,
 		guardedInput:   input.NewGuardedInjector(cfg.InputGuard, cfg.Injector),
 		capturer:       cfg.Capturer,
+		files:          cfg.Files,
 		clipboardGuard: cfg.ClipboardGuard,
+		chatByRoom:     make(map[string][]protocol.ChatMessage),
 		hub:            NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
 		embeddedUI:     cfg.EmbeddedUI,
 		startedAt:      cfg.StartedAt,
@@ -132,11 +144,23 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("POST /api/rooms/{id}/revoke", s.handleRevokeParticipant)
 	s.mux.HandleFunc("POST /api/rooms/{id}/permissions", s.handleUpdatePermissions)
 	s.mux.HandleFunc("GET /api/rooms/{id}/stats", s.handleRoomStats)
+	s.mux.HandleFunc("GET /api/rooms/{id}/meet", s.handleGetMeetStatus)
+	s.mux.HandleFunc("GET /api/rooms/{id}/chat", s.handleGetRoomChat)
+	s.mux.HandleFunc("POST /api/rooms/{id}/chat", s.handleSendRoomChat)
 	s.mux.HandleFunc("GET /api/rooms/{id}/ws", s.handleRoomWS)
 	s.mux.HandleFunc("POST /api/input/panic", s.handlePanicRevoke)
 	s.mux.HandleFunc("GET /api/capture/status", s.handleCaptureStatus)
 	s.mux.HandleFunc("POST /api/capture/start", s.handleCaptureStart)
 	s.mux.HandleFunc("POST /api/capture/stop", s.handleCaptureStop)
+	s.mux.HandleFunc("GET /api/transfers", s.handleListTransfers)
+	s.mux.HandleFunc("POST /api/transfers", s.handleCreateTransfer)
+	s.mux.HandleFunc("POST /api/transfers/{id}/approve", s.handleApproveTransfer)
+	s.mux.HandleFunc("POST /api/transfers/{id}/reject", s.handleRejectTransfer)
+	s.mux.HandleFunc("POST /api/transfers/{id}/chunks", s.handleUploadTransferChunk)
+	s.mux.HandleFunc("GET /api/transfers/{id}/chunks", s.handleDownloadTransferChunk)
+	s.mux.HandleFunc("POST /api/transfers/{id}/finalize", s.handleFinalizeTransfer)
+	s.mux.HandleFunc("GET /api/clipboard", s.handleGetClipboardStatus)
+	s.mux.HandleFunc("POST /api/clipboard/sync", s.handleSyncClipboard)
 	s.mux.HandleFunc("GET /api/tailnet/status", s.handleTailnetStatus)
 	s.mux.HandleFunc("GET /api/tailnet/peers", s.handleTailnetPeers)
 	s.mux.HandleFunc("POST /api/tailnet/login", s.handleTailnetLogin)

@@ -231,8 +231,10 @@ export function App() {
             {activeTab === 'session' && (
               <RemoteSessionPanel rooms={rooms} onRoomsChanged={loadState} />
             )}
-            {activeTab === 'meet' && <MeetGridPanel />}
-            {activeTab === 'chat' && <ChatPanel />}
+            {activeTab === 'meet' && (
+              <MeetGridPanel rooms={rooms} onOpenRemoteDesktop={() => setActiveTab('session')} />
+            )}
+            {activeTab === 'chat' && <ChatPanel rooms={rooms} />}
             {activeTab === 'files' && <FilesPanel />}
             {activeTab === 'settings' && <SettingsPanel health={health} />}
           </>

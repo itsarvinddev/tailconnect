@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -151,7 +152,7 @@ func (m *Manager) Approve(id string) (Transfer, error) {
 	return *tr, nil
 }
 
-// Reject denies a transfer offer.
+// Reject denies a transfer offer and removes any staged partial bytes.
 func (m *Manager) Reject(id string) (Transfer, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -162,7 +163,48 @@ func (m *Manager) Reject(id string) (Transfer, error) {
 	}
 	tr.Status = StatusRejected
 	tr.UpdatedAt = time.Now().UTC()
+	_ = os.Remove(tr.StagingPath)
 	return *tr, nil
+}
+
+// Cancel aborts a transfer and removes any staged partial bytes.
+func (m *Manager) Cancel(id string) (Transfer, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	tr, ok := m.transfers[id]
+	if !ok {
+		return Transfer{}, ErrTransferNotFound
+	}
+	tr.Status = StatusCancelled
+	tr.UpdatedAt = time.Now().UTC()
+	_ = os.Remove(tr.StagingPath)
+	return *tr, nil
+}
+
+// GetTransfer returns a snapshot of a transfer by ID.
+func (m *Manager) GetTransfer(id string) (Transfer, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tr, ok := m.transfers[id]
+	if !ok {
+		return Transfer{}, ErrTransferNotFound
+	}
+	return *tr, nil
+}
+
+// ListTransfers returns all transfers ordered newest first.
+func (m *Manager) ListTransfers() []Transfer {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Transfer, 0, len(m.transfers))
+	for _, tr := range m.transfers {
+		out = append(out, *tr)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out
 }
 
 // WriteChunk appends data at offset for a resumable upload.
@@ -235,8 +277,17 @@ func (m *Manager) Finalize(id string) (Transfer, error) {
 	if !ok {
 		return Transfer{}, ErrTransferNotFound
 	}
+	if tr.Status != StatusApproved && tr.Status != StatusInProgress {
+		return Transfer{}, ErrTransferNotAllowed
+	}
 	if tr.BytesTransferred != tr.SizeBytes {
 		return Transfer{}, fmt.Errorf("incomplete transfer: %d of %d bytes received", tr.BytesTransferred, tr.SizeBytes)
+	}
+	if tr.SizeBytes == 0 {
+		// Ensure a staged empty file exists for 0-byte approved transfers.
+		if f, err := os.OpenFile(tr.StagingPath, os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			_ = f.Close()
+		}
 	}
 
 	digest, err := ComputeFileSHA256(tr.StagingPath)
