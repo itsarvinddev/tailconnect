@@ -168,7 +168,20 @@ export function RemoteSessionPanel({
     };
   }, [guestSession]);
 
-  // Cleanup on unmount in host mode.
+  // Cleanup on unmount in host mode, and release held remote buttons/keys on window blur
+  // so no mouse button or modifier key can ever stay latched when focus leaves the tab.
+  useEffect(() => {
+    const handleBlur = () => {
+      if (rtcRef.current && snap.inputGranted) {
+        rtcRef.current.sendInput({ kind: 'release_all' });
+      }
+    };
+    window.addEventListener('blur', handleBlur);
+    return () => {
+      window.removeEventListener('blur', handleBlur);
+    };
+  }, [snap.inputGranted]);
+
   useEffect(() => {
     return () => {
       rtcRef.current?.disconnect();
@@ -284,8 +297,11 @@ export function RemoteSessionPanel({
     }
   };
 
+  const activeParticipantId = guestSession?.participantId ?? selectedPeerId;
+  const canSendRemoteHID = isConnected && snap.inputGranted && activeParticipantId !== 'p_host';
+
   const sendInputEvent = (ev: InputEvent) => {
-    if (!rtcRef.current) return;
+    if (!rtcRef.current || !canSendRemoteHID) return;
     if (rtcRef.current.sendInput(ev)) {
       setInputSentCount((c) => c + 1);
     }
@@ -303,6 +319,7 @@ export function RemoteSessionPanel({
     );
     setCursorCoords(coords);
 
+    if (!canSendRemoteHID) return;
     const now = performance.now();
     if (now - lastMoveSentRef.current < 16) return; // ~60Hz throttle
     lastMoveSentRef.current = now;
@@ -315,6 +332,22 @@ export function RemoteSessionPanel({
   };
 
   const handlePointerButton = (e: React.PointerEvent<HTMLDivElement>, pressed: boolean) => {
+    if (!canSendRemoteHID) return;
+    if (pressed) {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic pointer events may not support capture
+      }
+    } else {
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+    }
     const rect = e.currentTarget.getBoundingClientRect();
     const vid = videoRef.current;
     const coords = normalizePointerInViewport(
@@ -492,16 +525,27 @@ export function RemoteSessionPanel({
           {!guestSession && selectedParticipant && (
             <button
               type="button"
-              disabled={busyAction}
+              disabled={busyAction || selectedParticipant.role === 'host'}
+              title={
+                selectedParticipant.role === 'host'
+                  ? 'Local host preview never injects HID events into itself to prevent mouse/click feedback loops'
+                  : 'Toggle remote mouse/keyboard control for this participant'
+              }
               onClick={() => void handleHostToggleInputGrant()}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                selectedParticipant.input_granted
-                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
-                  : 'border-slate-700 bg-slate-800 text-slate-300 hover:border-slate-600'
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                selectedParticipant.role === 'host'
+                  ? 'border-slate-700 bg-slate-900 text-slate-400'
+                  : selectedParticipant.input_granted
+                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                    : 'border-slate-700 bg-slate-800 text-slate-300 hover:border-slate-600'
               }`}
             >
               <MousePointer2 className="h-3.5 w-3.5" />
-              {selectedParticipant.input_granted ? 'Input: Granted' : 'Input: View-Only'}
+              {selectedParticipant.role === 'host'
+                ? 'Local Preview (Safe)'
+                : selectedParticipant.input_granted
+                  ? 'Input: Granted'
+                  : 'Input: View-Only'}
             </button>
           )}
 
@@ -651,6 +695,11 @@ export function RemoteSessionPanel({
           handlePointerButton(e, true);
         }}
         onPointerUp={(e) => handlePointerButton(e, false)}
+        onPointerCancel={() => {
+          if (canSendRemoteHID) {
+            sendInputEvent({ kind: 'release_all' });
+          }
+        }}
         onContextMenu={(e) => e.preventDefault()}
         onWheel={handleWheel}
         className="relative flex aspect-video w-full select-none flex-col items-center justify-center overflow-hidden rounded-2xl border border-slate-800 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 focus-within:border-sky-500/70 focus-within:ring-2 focus-within:ring-sky-500/20"

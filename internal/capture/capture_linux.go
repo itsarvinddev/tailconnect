@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -168,6 +169,7 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	runCtx, cancel := context.WithCancel(context.Background())
 	args := buildLinuxFFmpegArgs(x11Display, fps, bitrateKbps, opts.AllowTestPattern)
 	cmd := exec.CommandContext(runCtx, ffmpegPath, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
@@ -227,15 +229,20 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	return nil
 }
 
-// Stop terminates any running screen capture subprocess cleanly.
+// Stop terminates any running screen capture subprocess cleanly, including its
+// entire process group so ffmpeg can never linger in the background.
 func (c *LinuxCapturer) Stop() error {
 	c.mu.Lock()
 	cancel := c.cancel
+	cmd := c.cmd
 	done := c.done
 	c.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	if done != nil {
 		select {
@@ -263,17 +270,23 @@ func buildLinuxFFmpegArgs(x11Display string, fps, bitrateKbps int, allowTestPatt
 			"-i", x11Display,
 		)
 	} else if allowTestPattern {
+		patternFPS := fps
+		if patternFPS > 15 {
+			patternFPS = 15
+		}
 		args = append(args,
 			"-hide_banner", "-loglevel", "error",
 			"-re",
 			"-f", "lavfi",
-			"-i", fmt.Sprintf("testsrc2=size=1280x720:rate=%d", fps),
+			"-i", fmt.Sprintf("smptebars=size=960x540:rate=%d", patternFPS),
 		)
 	}
 	args = append(args,
 		"-c:v", "libvpx",
+		"-threads", "2",
 		"-deadline", "realtime",
-		"-cpu-used", "8",
+		"-cpu-used", "12",
+		"-lag-in-frames", "0",
 		"-error-resilient", "1",
 		"-b:v", fmt.Sprintf("%dk", bitrateKbps),
 		"-g", strconv.Itoa(fps*2),

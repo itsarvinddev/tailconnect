@@ -181,9 +181,18 @@ func NewServer(cfg ServerConfig) *Server {
 	return s
 }
 
-// Close releases active WebRTC PeerConnections and stops screen capture cleanly.
+// Close releases active WebRTC PeerConnections, stops screen capture, and destroys
+// any open virtual HID devices cleanly.
 func (s *Server) Close() error {
 	var errs []error
+	if s.injector != nil {
+		_ = s.injector.ReleaseAll(context.Background())
+		if closer, ok := s.injector.(io.Closer); ok {
+			if err := closer.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
 	if s.capturer != nil && s.capturer.IsRunning() {
 		if err := s.capturer.Stop(); err != nil {
 			errs = append(errs, err)
@@ -327,6 +336,7 @@ func (s *Server) handleCloseRoom(w http.ResponseWriter, r *http.Request) {
 			s.inputGuard.Revoke(p.ID)
 		}
 	}
+	s.releaseInjectorIfIdle(r.Context())
 	if s.rtc != nil {
 		s.rtc.CloseRoom(roomID)
 	}
@@ -467,6 +477,7 @@ func (s *Server) handleRevokeParticipant(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.inputGuard.Revoke(participant.ID)
+	s.releaseInjectorIfIdle(r.Context())
 	if s.rtc != nil {
 		s.rtc.RemovePeer(roomID, participant.ID)
 	}

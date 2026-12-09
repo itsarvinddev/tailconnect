@@ -378,6 +378,10 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 
 	if removed := s.hub.unregister(client); removed {
+		if client.participantID != "p_host" && s.inputGuard.CanInject(client.participantID) {
+			s.inputGuard.Revoke(client.participantID)
+			s.releaseInjectorIfIdle(context.Background())
+		}
 		if currentRoom, err := s.manager.GetRoom(roomID); err == nil {
 			if p, exists := findParticipant(currentRoom.Participants, participantID); exists {
 				s.broadcastPeerPresence(roomID, protocol.SignalPeerLeft, p)

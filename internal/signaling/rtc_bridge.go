@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -46,6 +47,18 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			return err
 		}
 		roomID := getPeerRoom(peerID)
+		// Never inject WebRTC HID events from the host's own local browser preview
+		// (prevents cursor warping and click feedback loops when testing on localhost).
+		if peerID == "p_host" {
+			granted := false
+			s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
+				Kind:         "input_denied",
+				InputGranted: &granted,
+				Reason:       "host_local_preview",
+				SentAt:       time.Now().UTC(),
+			})
+			return input.ErrPermissionDenied
+		}
 		if !s.inputGuard.CanInject(peerID) {
 			granted := false
 			s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
@@ -279,6 +292,10 @@ func (s *Server) handleUpdatePermissions(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	if req.ParticipantID == "p_host" {
+		writeError(w, http.StatusBadRequest, "host_self_input_blocked", "cannot grant remote HID injection to the local host preview")
+		return
+	}
 
 	participant, err := s.manager.SetParticipantInputGrant(roomID, req.ParticipantID, req.GrantInput)
 	if err != nil {
@@ -290,6 +307,7 @@ func (s *Server) handleUpdatePermissions(w http.ResponseWriter, r *http.Request)
 		s.inputGuard.Grant(participant.ID)
 	} else {
 		s.inputGuard.Revoke(participant.ID)
+		s.releaseInjectorIfIdle(r.Context())
 	}
 
 	granted := req.GrantInput
@@ -343,6 +361,7 @@ func (s *Server) handlePanicRevoke(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "panic_revoke_failed", err.Error())
 		return
 	}
+	s.closeInjectorIfIdle()
 
 	granted := false
 	if s.rtc != nil {
@@ -419,6 +438,25 @@ func (s *Server) sendControlToPeer(ctx context.Context, roomID, peerID string, m
 		return
 	}
 	_ = s.rtc.SendToPeer(ctx, roomID, peerID, rtc.ChannelControl, raw)
+}
+
+// releaseInjectorIfIdle releases all held virtual keys/buttons and destroys the
+// virtual HID device (e.g. /dev/uinput) whenever zero remote peers hold input permission.
+func (s *Server) releaseInjectorIfIdle(ctx context.Context) {
+	if s.injector == nil {
+		return
+	}
+	_ = s.injector.ReleaseAll(ctx)
+	s.closeInjectorIfIdle()
+}
+
+func (s *Server) closeInjectorIfIdle() {
+	if s.injector == nil || len(s.inputGuard.GrantedPeers()) > 0 {
+		return
+	}
+	if closer, ok := s.injector.(io.Closer); ok {
+		_ = closer.Close()
+	}
 }
 
 func toProtocolPeerStats(st rtc.QualityStats) protocol.PeerQualityStats {
