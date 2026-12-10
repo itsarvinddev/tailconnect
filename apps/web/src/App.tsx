@@ -264,6 +264,13 @@ export function App() {
 
       const myName = localDisplayName();
       const cleanPin = (pin ?? '').replace(/\D/g, '');
+      const remoteMode =
+        probe.health && typeof probe.health.mode === 'string' ? probe.health.mode : '';
+      if (remoteMode === 'guest_funnel' && cleanPin.length !== 6) {
+        throw new Error(
+          'This remote computer is reachable via public Tailscale Funnel. Enter its 6-digit Session PIN or paste the full invite link to join.',
+        );
+      }
       setApiBasePath(probe.proxy_prefix);
       try {
         const resp =

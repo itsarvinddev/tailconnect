@@ -64,10 +64,35 @@ func validateRemoteTarget(scheme, target string) (cleanScheme, cleanHost, hostOn
 	return cleanScheme, cleanHost, hostOnly, nil
 }
 
-// shouldDialViaTsnet reports whether hostOnly should be dialed through the
-// embedded tsnet node (enabling App-to-App over WireGuard even without system
-// Tailscale or working OS MagicDNS).
-func (s *Server) shouldDialViaTsnet(ctx context.Context, hostOnly string) (useTsnet bool, dialIP string, tlsServerName string) {
+func isFunnelPort(targetHost string) bool {
+	_, port, err := net.SplitHostPort(targetHost)
+	return err == nil && (port == "8443" || port == "10000")
+}
+
+func ownTailnetDomainSuffix(magicDNSName string) string {
+	clean := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(magicDNSName), "."))
+	if !strings.HasSuffix(clean, ".ts.net") {
+		return ""
+	}
+	dot := strings.IndexByte(clean, '.')
+	if dot <= 0 || dot+1 >= len(clean) {
+		return ""
+	}
+	return clean[dot:] // e.g. ".tailabc123.ts.net"
+}
+
+// shouldDialViaTsnet reports whether targetHost/hostOnly should be dialed
+// through the embedded tsnet node (enabling App-to-App over private WireGuard
+// even without system Tailscale or OS MagicDNS).
+//
+// Cross-account Funnel URLs (explicit Funnel ports :8443/:10000, or foreign
+// *.ts.net domains not present in our own tailnet or shared Peers list) return
+// false so they dial cleanly over public HTTPS instead of failing inside the
+// local private tsnet dialer.
+func (s *Server) shouldDialViaTsnet(ctx context.Context, targetHost, hostOnly string) (useTsnet bool, dialIP string, tlsServerName string) {
+	if isFunnelPort(targetHost) {
+		return false, "", ""
+	}
 	if s.node == nil {
 		return false, "", ""
 	}
@@ -94,7 +119,10 @@ func (s *Server) shouldDialViaTsnet(ctx context.Context, hostOnly string) (useTs
 			}
 		}
 	}
-	if strings.HasSuffix(lower, ".ts.net") {
+	// Only route unresolved *.ts.net hosts through private tsnet when they
+	// belong to our own tailnet domain (e.g. ".tailabc123.ts.net"); foreign
+	// tailnets' *.ts.net hostnames are public Funnel endpoints dialed via HTTPS.
+	if suffix := ownTailnetDomainSuffix(st.MagicDNSName); suffix != "" && strings.HasSuffix(lower, suffix) {
 		return true, hostOnly, hostOnly
 	}
 	return false, "", ""
@@ -211,8 +239,8 @@ func (rt *tsnetFallbackRoundTripper) RoundTrip(req *http.Request) (*http.Respons
 	return nil, err
 }
 
-func (s *Server) remoteProxyTransport(ctx context.Context, hostOnly string) (*http.Transport, bool) {
-	useTsnet, dialIP, tlsServerName := s.shouldDialViaTsnet(ctx, hostOnly)
+func (s *Server) remoteProxyTransport(ctx context.Context, targetHost, hostOnly string) (*http.Transport, bool) {
+	useTsnet, dialIP, tlsServerName := s.shouldDialViaTsnet(ctx, targetHost, hostOnly)
 	baseDialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 
 	tr := &http.Transport{
@@ -287,7 +315,7 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 		Scheme: scheme,
 		Host:   targetHost,
 	}
-	baseTransport, useTsnet := s.remoteProxyTransport(r.Context(), hostOnly)
+	baseTransport, useTsnet := s.remoteProxyTransport(r.Context(), targetHost, hostOnly)
 	defer baseTransport.CloseIdleConnections()
 
 	var rt http.RoundTripper = baseTransport
@@ -362,27 +390,46 @@ func (s *Server) handleRemoteProbe(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(u.Scheme, "https") && canFallbackPortToPlain(u.Host) {
 			_, _, hostOnly, vErr := validateRemoteTarget(u.Scheme, u.Host)
 			if vErr == nil {
-				if useTsnet, _, _ := s.shouldDialViaTsnet(r.Context(), hostOnly); useTsnet {
+				if useTsnet, _, _ := s.shouldDialViaTsnet(r.Context(), u.Host, hostOnly); useTsnet {
 					plainHost := u.Host
 					if h, port, sErr := net.SplitHostPort(u.Host); sErr == nil && port == "443" {
 						plainHost = h
 					}
 					candidates = append(candidates, candidate{scheme: "http", host: plainHost})
+				} else if strings.HasSuffix(strings.ToLower(hostOnly), ".ts.net") {
+					// Cross-account Funnel hosts default to :8443 if :443 isn't bound.
+					candidates = append(candidates, candidate{scheme: "https", host: net.JoinHostPort(hostOnly, "8443")})
 				}
 			}
 		}
 	} else {
-		// Bare hostname or IP[:port]: prefer HTTPS if no explicit port, then HTTP fallback.
+		// Bare hostname or IP[:port]: prefer HTTPS for TLS/Funnel ports or bare hostnames.
 		if _, port, err := net.SplitHostPort(raw); err == nil && port != "" {
-			if port == "443" {
-				candidates = append(candidates, candidate{"https", raw}, candidate{"http", raw})
+			if port == "443" || port == "8443" || port == "10000" {
+				candidates = append(candidates, candidate{"https", raw})
+				if port == "443" {
+					candidates = append(candidates, candidate{"http", raw})
+				}
 			} else {
 				candidates = append(candidates, candidate{"http", raw}, candidate{"https", raw})
 			}
 		} else if ip := net.ParseIP(strings.Trim(raw, "[]")); ip != nil {
 			candidates = append(candidates, candidate{"http", raw}, candidate{"https", raw})
 		} else {
-			candidates = append(candidates, candidate{"https", raw}, candidate{"http", raw})
+			candidates = append(candidates, candidate{"https", raw})
+			_, _, hostOnly, vErr := validateRemoteTarget("https", raw)
+			useTsnet := false
+			if vErr == nil {
+				useTsnet, _, _ = s.shouldDialViaTsnet(r.Context(), raw, hostOnly)
+			}
+			if useTsnet {
+				candidates = append(candidates, candidate{"http", raw})
+			} else if strings.HasSuffix(strings.ToLower(raw), ".ts.net") {
+				// Foreign tailnet Funnel host pasted without :8443.
+				candidates = append(candidates, candidate{"https", net.JoinHostPort(strings.TrimSuffix(raw, "."), "8443")})
+			} else {
+				candidates = append(candidates, candidate{"http", raw})
+			}
 		}
 	}
 
@@ -394,7 +441,7 @@ func (s *Server) handleRemoteProbe(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		probeCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		tr, _ := s.remoteProxyTransport(probeCtx, hostOnly)
+		tr, _ := s.remoteProxyTransport(probeCtx, targetHost, hostOnly)
 		client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 		req, reqErr := http.NewRequestWithContext(probeCtx, http.MethodGet, fmt.Sprintf("%s://%s/api/health", scheme, targetHost), nil)
 		if reqErr != nil {

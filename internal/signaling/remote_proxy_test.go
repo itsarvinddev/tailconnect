@@ -224,3 +224,43 @@ func TestTeamViewerDirectConnectAndJoinByPIN(t *testing.T) {
 		t.Fatalf("join-by-pin returned mismatched room/token: %+v vs %+v", pinResp, connResp)
 	}
 }
+
+func TestShouldDialViaTsnetDistinguishesOwnTailnetSharedPeersAndCrossAccountFunnel(t *testing.T) {
+	node := &fakeTailnetProxyNode{}
+	srv := NewServer(ServerConfig{
+		Version: "0.2.0-test",
+		Manager: NewManager(ManagerConfig{HostName: "mac"}),
+		Node:    node,
+	})
+	defer func() { _ = srv.Close() }()
+
+	ctx := t.Context()
+
+	// 1. Known peer in Peers() (same tailnet or Tailscale Shared Device) uses tsnet.
+	if useTsnet, dialIP, _ := srv.shouldDialViaTsnet(ctx, "tailassist-1.tailabc123.ts.net", "tailassist-1.tailabc123.ts.net"); !useTsnet || dialIP != "100.64.1.53" {
+		t.Fatalf("expected known peer to dial via tsnet IP 100.64.1.53, got useTsnet=%v dialIP=%q", useTsnet, dialIP)
+	}
+
+	// 2. Unlisted machine on our OWN tailnet suffix still uses tsnet.
+	if useTsnet, _, _ := srv.shouldDialViaTsnet(ctx, "fresh-node.tailabc123.ts.net", "fresh-node.tailabc123.ts.net"); !useTsnet {
+		t.Fatal("expected machine on own tailnet suffix to dial via tsnet")
+	}
+
+	// 3. Explicit Funnel port (:8443 or :10000) ALWAYS dials over public HTTPS, never private tsnet.
+	if useTsnet, _, _ := srv.shouldDialViaTsnet(ctx, "tailassist-1.tailabc123.ts.net:8443", "tailassist-1.tailabc123.ts.net"); useTsnet {
+		t.Fatal("expected :8443 Funnel target to bypass private tsnet and use public HTTPS")
+	}
+	if useTsnet, _, _ := srv.shouldDialViaTsnet(ctx, "friend.tail999abc.ts.net:10000", "friend.tail999abc.ts.net"); useTsnet {
+		t.Fatal("expected :10000 Funnel target to bypass private tsnet and use public HTTPS")
+	}
+
+	// 4. Foreign tailnet *.ts.net host NOT in Peers() dials over public HTTPS (cross-account Funnel).
+	if useTsnet, _, _ := srv.shouldDialViaTsnet(ctx, "friend.tail999abc.ts.net", "friend.tail999abc.ts.net"); useTsnet {
+		t.Fatal("expected foreign tailnet *.ts.net host not in Peers() to dial via public HTTPS")
+	}
+
+	// 5. Direct Tailscale CGNAT IP still dials over tsnet.
+	if useTsnet, dialIP, _ := srv.shouldDialViaTsnet(ctx, "100.64.1.53", "100.64.1.53"); !useTsnet || dialIP != "100.64.1.53" {
+		t.Fatalf("expected Tailscale CGNAT IP to dial via tsnet, got useTsnet=%v dialIP=%q", useTsnet, dialIP)
+	}
+}
