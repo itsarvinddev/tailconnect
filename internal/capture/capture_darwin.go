@@ -32,9 +32,29 @@ func NewPlatformCapturer() Capturer {
 
 func (c *DarwinCapturer) BackendName() string { return "darwin-screencapturekit-videotoolbox" }
 
+// resolveDarwinBinary finds a macOS binary on PATH first, then checks standard
+// macOS system and Homebrew install locations so GUI .app bundles (whose
+// LaunchServices PATH omits /opt/homebrew/bin and sometimes /usr/sbin) still
+// discover ffmpeg and system_profiler reliably.
+func resolveDarwinBinary(name string, fallbacks ...string) (string, error) {
+	if p, err := exec.LookPath(name); err == nil {
+		return p, nil
+	}
+	for _, candidate := range fallbacks {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate, nil
+		}
+	}
+	return "", exec.ErrNotFound
+}
+
+func resolveDarwinFFmpeg() (string, error) {
+	return resolveDarwinBinary("ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg")
+}
+
 func (c *DarwinCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	encoders := []string{"videotoolbox"}
-	_, ffmpegErr := exec.LookPath("ffmpeg")
+	_, ffmpegErr := resolveDarwinFFmpeg()
 	if ffmpegErr == nil {
 		encoders = append(encoders, "software-vp8")
 	}
@@ -55,10 +75,12 @@ func (c *DarwinCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 func (c *DarwinCapturer) ListDisplays(ctx context.Context) ([]DisplayInfo, error) {
 	cmdCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(cmdCtx, "system_profiler", "SPDisplaysDataType", "-json").Output()
+	profilerPath, err := resolveDarwinBinary("system_profiler", "/usr/sbin/system_profiler")
 	if err == nil {
-		if displays := ParseDarwinDisplaysJSON(out); len(displays) > 0 {
-			return displays, nil
+		if out, runErr := exec.CommandContext(cmdCtx, profilerPath, "SPDisplaysDataType", "-json").Output(); runErr == nil {
+			if displays := ParseDarwinDisplaysJSON(out); len(displays) > 0 {
+				return displays, nil
+			}
 		}
 	}
 	return []DisplayInfo{{
@@ -85,7 +107,7 @@ func (c *DarwinCapturer) BuildAudioExclusion(_ context.Context, cfg AudioCapture
 }
 
 func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
-	ffmpegPath, err := exec.LookPath("ffmpeg")
+	ffmpegPath, err := resolveDarwinFFmpeg()
 	if err != nil {
 		return ErrNoCaptureTool
 	}

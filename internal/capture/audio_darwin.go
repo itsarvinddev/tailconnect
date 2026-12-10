@@ -11,7 +11,7 @@ import (
 // probePlatformAudio reports whether a macOS loopback audio capture driver is
 // available via AVFoundation + ffmpeg.
 func probePlatformAudio(ctx context.Context) (backend string, ready bool) {
-	ffmpegPath, err := exec.LookPath("ffmpeg")
+	ffmpegPath, err := resolveDarwinFFmpeg()
 	if err != nil {
 		return "avfoundation-loopback", false
 	}
@@ -26,7 +26,7 @@ func probePlatformAudio(ctx context.Context) (backend string, ready bool) {
 // audio. macOS has no built-in loopback input, so a virtual driver such as
 // BlackHole must be installed; without one, audio capture is skipped.
 func platformAudioSpec(ctx context.Context, cfg AudioCaptureConfig) (audioCommandSpec, audioExclusion, bool) {
-	ffmpegPath, err := exec.LookPath("ffmpeg")
+	ffmpegPath, err := resolveDarwinFFmpeg()
 	if err != nil {
 		return audioCommandSpec{}, nil, false
 	}
