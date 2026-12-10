@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/itsarvinddev/tailassist/internal/audiomodels"
 	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/clipboard"
 	"github.com/itsarvinddev/tailassist/internal/files"
@@ -63,6 +64,8 @@ type ServerConfig struct {
 	Notifier notify.Notifier
 	// Updater checks release update manifests for GET /api/system/update.
 	Updater *updater.Checker
+	// AudioModels manages optional SHA-256 verified voice enhancement packs (e.g. DeepFilterNet3).
+	AudioModels *audiomodels.Manager
 }
 
 // Server exposes the /api/* HTTP and WebSocket signaling routes.
@@ -108,6 +111,7 @@ type Server struct {
 	deviceInvites      tailnet.DeviceInviteClient
 	notifier           notify.Notifier
 	updater            *updater.Checker
+	audioModels        *audiomodels.Manager
 	rtc                *rtc.Manager
 	setPeerRoom        func(peerID, roomID string)
 	hub                *Hub
@@ -164,6 +168,7 @@ func NewServer(cfg ServerConfig) *Server {
 		deviceInvites:   cfg.DeviceInvites,
 		notifier:        cfg.Notifier,
 		updater:         cfg.Updater,
+		audioModels:     cfg.AudioModels,
 		hub:             NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
 		embeddedUI:      cfg.EmbeddedUI,
 		startedAt:       cfg.StartedAt,
@@ -223,6 +228,10 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("GET /api/audit", s.handleAuditLogs)
 	s.mux.HandleFunc("GET /api/system/readiness", s.handleSystemReadiness)
 	s.mux.HandleFunc("GET /api/system/update", s.handleSystemUpdateCheck)
+	s.mux.HandleFunc("GET /api/audio/models/deepfilternet3", s.handleAudioModelStatus)
+	s.mux.HandleFunc("POST /api/audio/models/deepfilternet3/install", s.handleAudioModelInstall)
+	s.mux.HandleFunc("DELETE /api/audio/models/deepfilternet3", s.handleAudioModelRemove)
+	s.mux.HandleFunc("GET /api/audio/models/deepfilternet3/assets/{file}", s.handleAudioModelAsset)
 	s.mux.HandleFunc("GET /api/settings/telemetry", s.handleGetTelemetrySettings)
 	s.mux.HandleFunc("PATCH /api/settings/telemetry", s.handleUpdateTelemetrySettings)
 	s.mux.HandleFunc("PUT /api/settings/telemetry", s.handleUpdateTelemetrySettings)
@@ -230,6 +239,8 @@ func NewServer(cfg ServerConfig) *Server {
 	// Guest-only Funnel mux: strictly isolates public Funnel traffic from host-only controls.
 	s.guestMux.HandleFunc("GET /api/health", s.handleGuestHealth)
 	s.guestMux.HandleFunc("GET /api/ice", s.handleICEServers)
+	s.guestMux.HandleFunc("GET /api/audio/models/deepfilternet3", s.handleAudioModelStatus)
+	s.guestMux.HandleFunc("GET /api/audio/models/deepfilternet3/assets/{file}", s.handleAudioModelAsset)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/join", s.handleJoinRoom)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/ws", s.handleRoomWS)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/meet", s.handleGuestMeetStatus)

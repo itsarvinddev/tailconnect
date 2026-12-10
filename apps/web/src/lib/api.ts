@@ -1,5 +1,6 @@
 import type {
   ApproveParticipantRequest,
+  AudioModelPackStatus,
   AuditLogsResponse,
   CaptureStatusResponse,
   ChatMessage,
@@ -207,6 +208,19 @@ export const api = {
 
   checkForUpdates: (force = false): Promise<UpdateCheckResponse> =>
     requestJSON<UpdateCheckResponse>(force ? '/api/system/update?force=1' : '/api/system/update'),
+
+  getDeepFilterNet3Status: (): Promise<AudioModelPackStatus> =>
+    requestJSON<AudioModelPackStatus>('/api/audio/models/deepfilternet3'),
+
+  installDeepFilterNet3: (): Promise<AudioModelPackStatus> =>
+    requestJSON<AudioModelPackStatus>('/api/audio/models/deepfilternet3/install', {
+      method: 'POST',
+    }),
+
+  removeDeepFilterNet3: (): Promise<AudioModelPackStatus> =>
+    requestJSON<AudioModelPackStatus>('/api/audio/models/deepfilternet3', {
+      method: 'DELETE',
+    }),
 
   getMeetStatus: (roomId: string, auth?: RoomAuthParams): Promise<MeetStatusResponse> =>
     requestJSON<MeetStatusResponse>(

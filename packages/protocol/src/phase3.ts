@@ -115,3 +115,16 @@ export interface SystemReadinessResponse {
   all_ready: boolean;
   checks: ReadinessCheck[];
 }
+
+export interface AudioModelPackStatus {
+  id: string;
+  name: string;
+  version: string;
+  license: string;
+  installed: boolean;
+  installing: boolean;
+  downloaded_bytes: number;
+  total_bytes: number;
+  asset_urls?: Record<string, string>;
+  error?: string;
+}

@@ -101,6 +101,8 @@ export const zhHant: LocaleDict = {
   'meet.noise.rnnoise': '均衡（RNNoise）',
   'meet.noise.rnnoise_gate': '均衡 + 門限',
   'meet.noise.gtcrn': '增強（GTCRN）',
+  'meet.noise.ultra': '旗艦（DeepFilterNet3）',
+  'meet.noise.ultraInstall': '安裝旗艦模型包',
   'meet.noise.hint': '在本瀏覽器本機執行——音訊不會離開你的裝置。',
   'meet.noise.unsupported': 'AI 雜訊抑制需要 HTTPS 或 localhost。',
   'meet.cleanIncoming': '清理對方語音雜訊',

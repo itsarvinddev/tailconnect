@@ -1,5 +1,5 @@
-import type { MeetStatusResponse } from '@tailassist/protocol';
-import { Activity, Mic, MicOff, PhoneOff, Users, Video, VideoOff } from 'lucide-react';
+import type { AudioModelPackStatus, MeetStatusResponse } from '@tailassist/protocol';
+import { Activity, Download, Mic, MicOff, PhoneOff, Users, Video, VideoOff } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type RoomAuthParams } from '../../lib/api';
 import {
@@ -28,6 +28,8 @@ export interface MeetStatusPanelProps {
   /** Discord-style local denoising of incoming remote peer voice streams. */
   cleanIncoming?: boolean;
   onToggleCleanIncoming?: () => void;
+  /** Host may install the optional DeepFilterNet3 Ultra model pack on demand. */
+  isHost?: boolean;
 }
 
 /**
@@ -246,8 +248,11 @@ export function MeetStatusPanel({
   noiseSupported = true,
   cleanIncoming = false,
   onToggleCleanIncoming,
+  isHost = false,
 }: MeetStatusPanelProps) {
   const [status, setStatus] = useState<MeetStatusResponse | null>(null);
+  const [df3Status, setDf3Status] = useState<AudioModelPackStatus | null>(null);
+  const [df3Busy, setDf3Busy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const authParticipantId = auth?.participantId ?? '';
@@ -267,13 +272,51 @@ export function MeetStatusPanel({
     }
   }, [roomId, authParticipantId, authToken]);
 
+  const refreshDf3 = useCallback(async () => {
+    try {
+      setDf3Status(await api.getDeepFilterNet3Status());
+    } catch {
+      // Older hosts without audio model pack routes stay gracefully on RNNoise/GTCRN.
+    }
+  }, []);
+
   useEffect(() => {
     void refresh();
+    void refreshDf3();
     const timer = window.setInterval(() => void refresh(), 3000);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, refreshDf3]);
+
+  useEffect(() => {
+    if (!df3Busy && !df3Status?.installing) return;
+    const poll = window.setInterval(() => void refreshDf3(), 600);
+    return () => window.clearInterval(poll);
+  }, [df3Busy, df3Status?.installing, refreshDf3]);
+
+  const handleInstallUltra = async () => {
+    if (df3Busy || !isHost) return;
+    setDf3Busy(true);
+    setError(null);
+    try {
+      const next = await api.installDeepFilterNet3();
+      setDf3Status(next);
+      if (next.installed) {
+        onNoiseModeChange?.('ultra');
+      } else if (next.error) {
+        setError(next.error);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to install DeepFilterNet3 pack');
+    } finally {
+      setDf3Busy(false);
+    }
+  };
 
   const inCall = localMeet.joined || localMeet.micOn || localMeet.camOn;
+  const df3Pct =
+    df3Status && df3Status.total_bytes > 0
+      ? Math.min(100, Math.round((df3Status.downloaded_bytes / df3Status.total_bytes) * 100))
+      : 0;
 
   return (
     <div className="space-y-3.5">
@@ -323,20 +366,60 @@ export function MeetStatusPanel({
       </div>
 
       {onNoiseModeChange && noiseMode && (
-        <label className="flex items-center justify-between gap-2 text-[11px] text-ink-3">
-          <span>{t('meet.noiseSuppression')}</span>
-          <select
-            value={noiseMode}
-            disabled={!noiseSupported}
-            onChange={(event) => onNoiseModeChange(event.target.value as NoiseSuppressionMode)}
-            className="rounded border border-line-strong bg-surface px-2 py-1 text-[11px] text-ink focus:border-accent focus:outline-none disabled:opacity-50"
-          >
-            <option value="off">{t('meet.noise.off')}</option>
-            <option value="rnnoise">{t('meet.noise.rnnoise')}</option>
-            <option value="rnnoise_gate">{t('meet.noise.rnnoise_gate')}</option>
-            <option value="gtcrn">{t('meet.noise.gtcrn')}</option>
-          </select>
-        </label>
+        <div className="space-y-2">
+          <label className="flex items-center justify-between gap-2 text-[11px] text-ink-3">
+            <span>{t('meet.noiseSuppression')}</span>
+            <select
+              value={noiseMode}
+              disabled={!noiseSupported}
+              onChange={(event) => {
+                const chosen = event.target.value as NoiseSuppressionMode;
+                if (chosen === 'ultra' && !df3Status?.installed) {
+                  if (isHost) {
+                    void handleInstallUltra();
+                  }
+                  return;
+                }
+                onNoiseModeChange(chosen);
+              }}
+              className="rounded border border-line-strong bg-surface px-2 py-1 text-[11px] text-ink focus:border-accent focus:outline-none disabled:opacity-50"
+            >
+              <option value="off">{t('meet.noise.off')}</option>
+              <option value="rnnoise">{t('meet.noise.rnnoise')}</option>
+              <option value="rnnoise_gate">{t('meet.noise.rnnoise_gate')}</option>
+              <option value="gtcrn">{t('meet.noise.gtcrn')}</option>
+              <option value="ultra" disabled={!isHost && !df3Status?.installed}>
+                {t('meet.noise.ultra')}
+                {!df3Status?.installed ? (isHost ? ' (+22 MB)' : ' (Host)') : ''}
+              </option>
+            </select>
+          </label>
+
+          {isHost && df3Status && !df3Status.installed && (
+            <div className="space-y-1.5 border-t border-line pt-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-ink-3">DeepFilterNet3 Ultra · SHA-256</span>
+                <button
+                  type="button"
+                  disabled={df3Busy || df3Status.installing}
+                  onClick={() => void handleInstallUltra()}
+                  className="ta-control-shadow inline-flex h-6 items-center gap-1 rounded border border-line-strong bg-surface px-2 text-[10.5px] font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
+                >
+                  <Download className="h-3 w-3 text-accent-text" />
+                  {df3Busy || df3Status.installing ? `${df3Pct}%` : t('meet.noise.ultraInstall')}
+                </button>
+              </div>
+              {(df3Busy || df3Status.installing) && (
+                <div className="h-1 w-full overflow-hidden rounded-full bg-surface-active">
+                  <div
+                    className="h-full bg-accent transition-all"
+                    style={{ width: `${Math.max(4, df3Pct)}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       )}
 
       {onNoiseModeChange && noiseMode && noiseMode !== 'off' && (

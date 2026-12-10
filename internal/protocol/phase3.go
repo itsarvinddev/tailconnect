@@ -108,3 +108,18 @@ type SystemReadinessResponse struct {
 	AllReady    bool             `json:"all_ready"`
 	Checks      []ReadinessCheck `json:"checks"`
 }
+
+// AudioModelPackStatus describes the availability and download state of an
+// optional client-side AI voice model pack (such as DeepFilterNet3 Ultra).
+type AudioModelPackStatus struct {
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	Version         string            `json:"version"`
+	License         string            `json:"license"`
+	Installed       bool              `json:"installed"`
+	Installing      bool              `json:"installing"`
+	DownloadedBytes int64             `json:"downloaded_bytes"`
+	TotalBytes      int64             `json:"total_bytes"`
+	AssetURLs       map[string]string `json:"asset_urls,omitempty"`
+	Error           string            `json:"error,omitempty"`
+}

@@ -316,6 +316,12 @@ func (c Config) TransfersDir() string {
 	return filepath.Join(c.DataDir, "transfers")
 }
 
+// AudioModelsDir returns the local directory storing optional SHA-256 verified
+// client-side voice enhancement model packs (e.g. DeepFilterNet3).
+func (c Config) AudioModelsDir() string {
+	return filepath.Join(c.DataDir, "models")
+}
+
 func defaultDataDir() string {
 	if base, err := os.UserConfigDir(); err == nil && base != "" {
 		return filepath.Join(base, "tailassist")

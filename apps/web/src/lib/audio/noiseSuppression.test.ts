@@ -214,6 +214,7 @@ describe('noise suppression mode & storage helpers', () => {
     expect(isNoiseSuppressionMode('rnnoise')).toBe(true);
     expect(isNoiseSuppressionMode('rnnoise_gate')).toBe(true);
     expect(isNoiseSuppressionMode('gtcrn')).toBe(true);
+    expect(isNoiseSuppressionMode('ultra')).toBe(true);
     expect(isNoiseSuppressionMode('krisp')).toBe(false);
     expect(isNoiseSuppressionMode(null)).toBe(false);
   });
@@ -265,7 +266,7 @@ describe('MicNoiseSuppressionPipeline', () => {
     expect(activeMocks.isContextClosed()).toBe(true);
   });
 
-  test('supports custom UltraNodeFactory and automatically falls back to RNNoise on GTCRN/Ultra failure', async () => {
+  test('supports custom UltraNodeFactory and automatically falls back to RNNoise on Ultra failure', async () => {
     activeMocks = installAudioMocks();
     failGtcrnLoad = true;
 
@@ -277,7 +278,7 @@ describe('MicNoiseSuppressionPipeline', () => {
       },
     });
 
-    const track = await pipeline.start({ mode: 'gtcrn' });
+    const track = await pipeline.start({ mode: 'ultra' });
     expect(track).toBe(activeMocks.processedTrack as unknown as MediaStreamTrack);
     expect(pipeline.getMode()).toBe('rnnoise');
     expect(createdRnnoiseNodes).toHaveLength(1);

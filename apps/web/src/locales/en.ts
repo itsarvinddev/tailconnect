@@ -118,6 +118,8 @@ export const en = {
   'meet.noise.rnnoise': 'Balanced (RNNoise)',
   'meet.noise.rnnoise_gate': 'Balanced + gate',
   'meet.noise.gtcrn': 'Enhanced (GTCRN)',
+  'meet.noise.ultra': 'Ultra (DeepFilterNet3)',
+  'meet.noise.ultraInstall': 'Install Ultra pack',
   'meet.noise.hint': 'Runs locally in this browser — no audio leaves your device.',
   'meet.noise.unsupported': 'AI noise suppression needs HTTPS or localhost.',
   'meet.cleanIncoming': 'Clean incoming voice',

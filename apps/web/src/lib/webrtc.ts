@@ -401,13 +401,31 @@ export class TailAssistWebRTC {
     const mode = loadNoiseSuppressionMode();
 
     if (mode !== 'off' && isNoiseSuppressionSupported()) {
+      let pipeline: MicNoiseSuppressionPipeline | null = null;
       try {
-        const pipeline = new MicNoiseSuppressionPipeline();
-        const track = await pipeline.start({ mode });
-        this.micPipeline = pipeline;
+        const created = new MicNoiseSuppressionPipeline({
+          onOverload: () => {
+            if (this.micPipeline !== created) return;
+            // Auto-fallback to Balanced (RNNoise) on CPU overload without dropping the call.
+            saveNoiseSuppressionMode('rnnoise');
+            void created.setMode('rnnoise').then(() => {
+              if (this.micPipeline !== created) return;
+              this.updateMeetLocal({
+                error: 'CPU load high for Ultra — switched automatically to Balanced (RNNoise).',
+              });
+            });
+          },
+        });
+        pipeline = created;
+        const track = await created.start({ mode });
+        this.micPipeline = created;
+        const actual = created.getMode();
+        if (actual !== mode) {
+          saveNoiseSuppressionMode(actual);
+        }
         return track;
       } catch {
-        await this.micPipeline?.dispose().catch(() => {});
+        await pipeline?.dispose().catch(() => {});
         this.micPipeline = null;
       }
     }
@@ -437,15 +455,19 @@ export class TailAssistWebRTC {
    * Persists the mode and, when a call is live, rebuilds the audio graph in
    * place — the outgoing track is unchanged, so no renegotiation is needed.
    */
-  async setNoiseSuppressionMode(mode: NoiseSuppressionMode): Promise<void> {
+  async setNoiseSuppressionMode(mode: NoiseSuppressionMode): Promise<NoiseSuppressionMode> {
     saveNoiseSuppressionMode(mode);
     if (!this.micPipeline) {
-      return;
+      return mode;
     }
     try {
-      await this.micPipeline.setMode(mode);
+      const actual = await this.micPipeline.setMode(mode);
+      if (actual !== mode) {
+        saveNoiseSuppressionMode(actual);
+      }
+      return actual;
     } catch {
-      // Keep the call running on the previous graph.
+      return this.micPipeline.getMode();
     }
   }
 

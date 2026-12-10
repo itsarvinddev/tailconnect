@@ -33,13 +33,14 @@ import rnnoiseWorkletUrl from '@sapphi-red/web-noise-suppressor/rnnoiseWorklet.j
  * DeepFilterNet3 worklet without changing WebRTC or UI plumbing.
  */
 
-export type NoiseSuppressionMode = 'off' | 'rnnoise' | 'rnnoise_gate' | 'gtcrn';
+export type NoiseSuppressionMode = 'off' | 'rnnoise' | 'rnnoise_gate' | 'gtcrn' | 'ultra';
 
 export const NOISE_SUPPRESSION_MODES: readonly NoiseSuppressionMode[] = [
   'off',
   'rnnoise',
   'rnnoise_gate',
   'gtcrn',
+  'ultra',
 ];
 
 export interface UltraNodeFactory {
@@ -143,6 +144,8 @@ export interface MicPipelineOptions {
   mode?: NoiseSuppressionMode;
   deviceId?: string;
   ultraFactory?: UltraNodeFactory;
+  /** Called if DeepFilterNet3 Ultra exceeds real-time CPU load budget. */
+  onOverload?: (load: number) => void;
 }
 
 export class MicNoiseSuppressionPipeline {
@@ -158,10 +161,12 @@ export class MicNoiseSuppressionPipeline {
   private readonly loadedWorklets = new Set<string>();
   private mode: NoiseSuppressionMode = 'off';
   private ultraFactory?: UltraNodeFactory;
+  private onOverload?: (load: number) => void;
   private switchSeq = 0;
 
-  constructor(options?: { ultraFactory?: UltraNodeFactory }) {
+  constructor(options?: { ultraFactory?: UltraNodeFactory; onOverload?: (load: number) => void }) {
     this.ultraFactory = options?.ultraFactory;
+    this.onOverload = options?.onOverload;
   }
 
   /**
@@ -175,6 +180,9 @@ export class MicNoiseSuppressionPipeline {
 
     if (options.ultraFactory) {
       this.ultraFactory = options.ultraFactory;
+    }
+    if (options.onOverload) {
+      this.onOverload = options.onOverload;
     }
 
     const mode = options.mode ?? loadNoiseSuppressionMode();
@@ -245,21 +253,34 @@ export class MicNoiseSuppressionPipeline {
       return this.mode;
     }
 
-    if (mode === 'gtcrn') {
+    if (mode === 'ultra') {
       try {
-        if (this.ultraFactory) {
-          const { node, dispose } = await this.ultraFactory.createNode(ctx);
-          if (seq !== this.switchSeq || !this.ctx) {
-            dispose();
-            return this.mode;
-          }
-          sourceNode.connect(node);
-          node.connect(destinationNode);
-          this.processorNodes.push(node);
-          this.disposers.push(dispose);
-          this.mode = 'gtcrn';
+        const factory =
+          this.ultraFactory ??
+          (await import('./deepFilterNet3')).createDeepFilterNet3UltraFactory({
+            onOverload: (load) => {
+              this.onOverload?.(load);
+            },
+          });
+        const { node, dispose } = await factory.createNode(ctx);
+        if (seq !== this.switchSeq || !this.ctx) {
+          dispose();
           return this.mode;
         }
+        sourceNode.connect(node);
+        node.connect(destinationNode);
+        this.processorNodes.push(node);
+        this.disposers.push(dispose);
+        this.mode = 'ultra';
+        return this.mode;
+      } catch {
+        // Ultra pack missing, offline, or failed compile — fall back smoothly to RNNoise.
+        if (seq !== this.switchSeq || !this.ctx) return this.mode;
+      }
+    }
+
+    if (mode === 'gtcrn') {
+      try {
         const node = await this.createGtcrnNode(ctx, seq);
         if (!node) return this.mode;
         sourceNode.connect(node);

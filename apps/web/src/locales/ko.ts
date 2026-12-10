@@ -101,6 +101,8 @@ export const ko: LocaleDict = {
   'meet.noise.rnnoise': '균형 (RNNoise)',
   'meet.noise.rnnoise_gate': '균형 + 게이트',
   'meet.noise.gtcrn': '고급 (GTCRN)',
+  'meet.noise.ultra': '울트라 (DeepFilterNet3)',
+  'meet.noise.ultraInstall': '울트라 팩 설치',
   'meet.noise.hint': '이 브라우저에서 로컬로 실행되며 오디오가 기기 밖으로 전송되지 않습니다.',
   'meet.noise.unsupported': 'AI 노이즈 제거에는 HTTPS 또는 localhost가 필요합니다.',
   'meet.cleanIncoming': '수신 음성 노이즈 제거',

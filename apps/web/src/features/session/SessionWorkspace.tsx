@@ -432,7 +432,12 @@ export function SessionWorkspace({
   const handleNoiseModeChange = (mode: NoiseSuppressionMode) => {
     setNoiseMode(mode);
     const target = isHost ? hostMeetRef.current : rtcRef.current;
-    void target?.setNoiseSuppressionMode(mode);
+    if (!target) return;
+    void target.setNoiseSuppressionMode(mode).then((actual) => {
+      if (actual && actual !== mode) {
+        setNoiseMode(actual);
+      }
+    });
   };
 
   const handleToggleCleanIncoming = () => {
@@ -2199,6 +2204,7 @@ export function SessionWorkspace({
                   onNoiseModeChange={handleNoiseModeChange}
                   cleanIncoming={cleanIncomingVoice}
                   onToggleCleanIncoming={handleToggleCleanIncoming}
+                  isHost={isHost}
                 />
               </div>
             )}

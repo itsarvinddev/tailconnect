@@ -105,6 +105,8 @@ export const de: LocaleDict = {
   'meet.noise.rnnoise': 'Ausgewogen (RNNoise)',
   'meet.noise.rnnoise_gate': 'Ausgewogen + Gate',
   'meet.noise.gtcrn': 'Verbessert (GTCRN)',
+  'meet.noise.ultra': 'Ultra (DeepFilterNet3)',
+  'meet.noise.ultraInstall': 'Ultra-Paket installieren',
   'meet.noise.hint': 'Läuft lokal in diesem Browser – kein Audio verlässt dein Gerät.',
   'meet.noise.unsupported': 'KI-Rauschunterdrückung benötigt HTTPS oder localhost.',
   'meet.cleanIncoming': 'Eingehende Stimmen filtern',

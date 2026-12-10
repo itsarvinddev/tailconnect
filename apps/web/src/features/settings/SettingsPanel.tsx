@@ -1,4 +1,5 @@
 import type {
+  AudioModelPackStatus,
   AuditLogEntry,
   HealthResponse,
   SystemReadinessResponse,
@@ -61,6 +62,8 @@ export function SettingsPanel({
   const [readinessLoading, setReadinessLoading] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [df3Status, setDf3Status] = useState<AudioModelPackStatus | null>(null);
+  const [df3Busy, setDf3Busy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [payloadTab, setPayloadTab] = useState<PayloadTab>('heartbeat');
 
@@ -89,10 +92,53 @@ export function SettingsPanel({
     }
   }, []);
 
+  const loadDf3 = useCallback(async () => {
+    try {
+      setDf3Status(await api.getDeepFilterNet3Status());
+    } catch {
+      // Optional model pack endpoint may not be configured.
+    }
+  }, []);
+
   useEffect(() => {
     void loadSettings();
     void loadReadiness();
-  }, [loadSettings, loadReadiness]);
+    void loadDf3();
+  }, [loadSettings, loadReadiness, loadDf3]);
+
+  useEffect(() => {
+    if (!df3Busy && !df3Status?.installing) return;
+    const timer = window.setInterval(() => void loadDf3(), 600);
+    return () => window.clearInterval(timer);
+  }, [df3Busy, df3Status?.installing, loadDf3]);
+
+  const handleInstallDf3 = async () => {
+    if (df3Busy) return;
+    setDf3Busy(true);
+    setError(null);
+    try {
+      const next = await api.installDeepFilterNet3();
+      setDf3Status(next);
+      if (next.error) setError(next.error);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to install DeepFilterNet3 pack');
+    } finally {
+      setDf3Busy(false);
+    }
+  };
+
+  const handleRemoveDf3 = async () => {
+    if (df3Busy) return;
+    setDf3Busy(true);
+    setError(null);
+    try {
+      setDf3Status(await api.removeDeepFilterNet3());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to remove DeepFilterNet3 pack');
+    } finally {
+      setDf3Busy(false);
+    }
+  };
 
   const handleToggle = async () => {
     if (!status || status.locked_by_env || saving) return;
@@ -635,6 +681,85 @@ export function SettingsPanel({
                       <span className="h-1.5 w-1.5 rounded-full bg-live" />
                       Up to date ({updateInfo.latest_version ?? updateInfo.current_version}).
                     </p>
+                  )}
+                </div>
+              )}
+
+              {/* Optional On-Demand DeepFilterNet3 Ultra Model Pack */}
+              {df3Status && (
+                <div className="space-y-2 py-3.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-[13px] font-medium text-ink">
+                        DeepFilterNet3 Ultra Voice Pack
+                      </p>
+                      <p className="mt-0.5 text-ink-2">
+                        Optional local 48 kHz Krisp-grade noise suppressor served from this host to
+                        all guests · <span className="font-mono">{df3Status.license}</span> ·{' '}
+                        <span className="font-mono">
+                          {(df3Status.total_bytes / (1024 * 1024)).toFixed(1)} MB
+                        </span>
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {df3Status.installed ? (
+                        <>
+                          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-live-text">
+                            <span className="h-1.5 w-1.5 rounded-full bg-live" />
+                            Installed
+                          </span>
+                          <button
+                            type="button"
+                            disabled={df3Busy}
+                            onClick={() => void handleRemoveDf3()}
+                            className="h-7 rounded-md px-2.5 text-xs font-medium text-danger-text transition hover:bg-danger-soft disabled:opacity-50"
+                          >
+                            Remove
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={df3Busy || df3Status.installing}
+                          onClick={() => void handleInstallDf3()}
+                          className="ta-control-shadow inline-flex h-7 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
+                        >
+                          <Download className="h-3 w-3 text-accent-text" />
+                          {df3Busy || df3Status.installing
+                            ? `Installing ${
+                                df3Status.total_bytes > 0
+                                  ? Math.min(
+                                      100,
+                                      Math.round(
+                                        (df3Status.downloaded_bytes / df3Status.total_bytes) * 100,
+                                      ),
+                                    )
+                                  : 0
+                              }%`
+                            : 'Install Ultra Pack'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {(df3Busy || df3Status.installing) && df3Status.total_bytes > 0 && (
+                    <div className="h-1 w-full overflow-hidden rounded-full bg-surface-active">
+                      <div
+                        className="h-full bg-accent transition-all"
+                        style={{
+                          width: `${Math.max(
+                            4,
+                            Math.min(
+                              100,
+                              Math.round(
+                                (df3Status.downloaded_bytes / df3Status.total_bytes) * 100,
+                              ),
+                            ),
+                          )}%`,
+                        }}
+                      />
+                    </div>
                   )}
                 </div>
               )}

@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/itsarvinddev/tailassist/internal/audiomodels"
 	"github.com/itsarvinddev/tailassist/internal/clipboard"
 	"github.com/itsarvinddev/tailassist/internal/config"
 	"github.com/itsarvinddev/tailassist/internal/files"
@@ -251,6 +252,7 @@ func run(args []string) error {
 		DeviceInvites: inviteClient,
 		Notifier:      notify.NewPlatformNotifier(),
 		Updater:       updater.NewChecker(updater.Config{CurrentVersion: appVersion}),
+		AudioModels:   audiomodels.NewManager(audiomodels.ManagerConfig{RootDir: cfg.AudioModelsDir()}),
 	})
 	defer func() { _ = apiSrv.Close() }()
 

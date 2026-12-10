@@ -104,6 +104,8 @@ export const es: LocaleDict = {
   'meet.noise.rnnoise': 'Equilibrada (RNNoise)',
   'meet.noise.rnnoise_gate': 'Equilibrada + compuerta',
   'meet.noise.gtcrn': 'Mejorada (GTCRN)',
+  'meet.noise.ultra': 'Ultra (DeepFilterNet3)',
+  'meet.noise.ultraInstall': 'Instalar paquete Ultra',
   'meet.noise.hint':
     'Se ejecuta localmente en este navegador: ningún audio sale de tu dispositivo.',
   'meet.noise.unsupported': 'La supresión de ruido con IA requiere HTTPS o localhost.',

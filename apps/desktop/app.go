@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/itsarvinddev/tailassist/internal/audiomodels"
 	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/clipboard"
 	"github.com/itsarvinddev/tailassist/internal/config"
@@ -167,6 +168,7 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 
 	notifier := notify.NewPlatformNotifier()
 	updateChecker := updater.NewChecker(updater.Config{CurrentVersion: appVersion})
+	audioModels := audiomodels.NewManager(audiomodels.ManagerConfig{RootDir: cfg.AudioModelsDir()})
 
 	api := signaling.NewServer(signaling.ServerConfig{
 		Version:              appVersion,
@@ -196,6 +198,7 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		DeviceInvites: inviteClient,
 		Notifier:      notifier,
 		Updater:       updateChecker,
+		AudioModels:   audioModels,
 	})
 
 	guestMux.Handle("/api/", api.GuestHandler())
