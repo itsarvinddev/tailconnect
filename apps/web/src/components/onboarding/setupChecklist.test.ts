@@ -28,12 +28,14 @@ function baseTailnet(overrides: Partial<TailnetStatusResponse> = {}): TailnetSta
     mode: 'tailnet',
     ready: false,
     hostname: 'macbook',
+    backend_state: 'NeedsLogin',
     funnel_active: false,
+    peer_count: 0,
+    online_peer_count: 0,
     capabilities: {
       funnel_capable: false,
-      serve_capable: true,
       magic_dns_enabled: true,
-      https_certs_enabled: false,
+      https_enabled: false,
     },
     ...overrides,
   };
@@ -83,9 +85,8 @@ describe('First-run setup checklist state', () => {
         magic_dns_name: 'tailassist-2.tailabc123.ts.net',
         capabilities: {
           funnel_capable: true,
-          serve_capable: true,
           magic_dns_enabled: true,
-          https_certs_enabled: true,
+          https_enabled: true,
         },
       }),
     );
@@ -96,14 +97,29 @@ describe('First-run setup checklist state', () => {
     expect(funnel?.actionLabel).toBe('Enable Funnel');
   });
 
-  it('links to Tailscale Admin DNS when Funnel is not yet enabled on the tailnet', () => {
-    const summary = computeSetupChecklist(
+  it('links to Tailscale Admin DNS when HTTPS certs are off, and ACLs when HTTPS is already enabled', () => {
+    const dnsSummary = computeSetupChecklist(
       baseHealth({ host_os: 'linux/amd64', input_ready: true, capture_ready: true }),
       baseTailnet({ ready: true }),
     );
-    expect(summary.allRequiredReady).toBe(true);
-    const funnel = summary.steps.find((s) => s.id === 'funnel');
-    expect(funnel?.action).toBe('open_tailscale_dns');
-    expect(funnel?.externalUrl).toBe('https://login.tailscale.com/admin/dns');
+    expect(dnsSummary.allRequiredReady).toBe(true);
+    const dnsFunnel = dnsSummary.steps.find((s) => s.id === 'funnel');
+    expect(dnsFunnel?.action).toBe('open_tailscale_dns');
+    expect(dnsFunnel?.externalUrl).toBe('https://login.tailscale.com/admin/dns');
+
+    const aclSummary = computeSetupChecklist(
+      baseHealth({ host_os: 'linux/amd64', input_ready: true, capture_ready: true }),
+      baseTailnet({
+        ready: true,
+        capabilities: {
+          magic_dns_enabled: true,
+          https_enabled: true,
+          funnel_capable: false,
+        },
+      }),
+    );
+    const aclFunnel = aclSummary.steps.find((s) => s.id === 'funnel');
+    expect(aclFunnel?.externalUrl).toBe('https://login.tailscale.com/admin/acls/file');
+    expect(aclFunnel?.actionLabel).toBe('Tailscale Access Controls');
   });
 });

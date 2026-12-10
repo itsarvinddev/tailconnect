@@ -53,6 +53,8 @@ export function computeSetupChecklist(
   const controlDone = health?.input_ready === true;
   const funnelActive = Boolean(tailnetStatus?.funnel_active);
   const funnelCapable = Boolean(tailnetStatus?.capabilities?.funnel_capable);
+  const magicDNSEnabled = Boolean(tailnetStatus?.capabilities?.magic_dns_enabled);
+  const httpsEnabled = Boolean(tailnetStatus?.capabilities?.https_enabled);
 
   const tailscaleStep: SetupChecklistStep = {
     id: 'tailscale',
@@ -140,11 +142,17 @@ export function computeSetupChecklist(
   } else if (funnelCapable) {
     funnelAction = 'toggle_funnel';
     funnelActionLabel = 'Enable Funnel';
-  } else {
-    funnelDesc = 'Enable HTTPS Certificates & Funnel once in your Tailscale Admin DNS settings.';
+  } else if (!magicDNSEnabled || !httpsEnabled) {
+    funnelDesc = 'Enable MagicDNS & HTTPS Certificates once in your Tailscale Admin DNS settings.';
     funnelAction = 'open_tailscale_dns';
     funnelActionLabel = 'Tailscale DNS Settings';
     funnelUrl = 'https://login.tailscale.com/admin/dns';
+  } else {
+    funnelDesc =
+      'HTTPS is ready! Grant "funnel" in Tailscale Access controls (nodeAttrs) to allow external guests.';
+    funnelAction = 'open_tailscale_dns';
+    funnelActionLabel = 'Tailscale Access Controls';
+    funnelUrl = 'https://login.tailscale.com/admin/acls/file';
   }
 
   const funnelStep: SetupChecklistStep = {
