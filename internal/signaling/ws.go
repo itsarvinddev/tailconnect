@@ -282,7 +282,9 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	isPeerScreenPub := rtc.IsPeerScreenPublisher(participantID)
 	isHostVirtualPeer := participantID == rtc.HostScreenPublisherID || participantID == rtc.HostMeetPeerID
+	isVirtualPeer := isHostVirtualPeer || isPeerScreenPub
 	var participant protocol.Participant
 	if participantID == rtc.HostScreenPublisherID {
 		participant = protocol.Participant{
@@ -302,6 +304,30 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 			ApprovalState: protocol.ApprovalApproved,
 			InputGranted:  false,
 			JoinedAt:      room.CreatedAt,
+			UpdatedAt:     time.Now().UTC(),
+		}
+	} else if isPeerScreenPub {
+		ownerID := rtc.PeerScreenPublisherOwner(participantID)
+		if ownerID == hostParticipantID || ownerID == rtc.HostMeetPeerID || ownerID == rtc.HostScreenPublisherID {
+			writeError(w, http.StatusForbidden, "forbidden", "invalid screen publisher owner")
+			return
+		}
+		owner, ok := findParticipant(room.Participants, ownerID)
+		if !ok {
+			writeError(w, http.StatusNotFound, "not_found", ErrParticipantNotFound.Error())
+			return
+		}
+		if owner.ApprovalState != protocol.ApprovalApproved {
+			writeError(w, http.StatusForbidden, "not_approved", "only approved participants may publish their screen")
+			return
+		}
+		participant = protocol.Participant{
+			ID:            participantID,
+			DisplayName:   owner.DisplayName + " (Screen Publisher)",
+			Role:          owner.Role,
+			ApprovalState: protocol.ApprovalApproved,
+			InputGranted:  false,
+			JoinedAt:      owner.JoinedAt,
 			UpdatedAt:     time.Now().UTC(),
 		}
 	} else {
@@ -333,10 +359,16 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 		replaced.closeNow()
 	}
 
-	// Send initial approval/presence state immediately upon connect.
-	if payload, err := json.Marshal(map[string]any{
+	// Send initial approval/presence + authoritative room_state immediately upon connect.
+	initPayload := map[string]any{
 		"participant": participant,
-	}); err == nil {
+	}
+	if !isPeerScreenPub && participantID != rtc.HostScreenPublisherID && participant.ApprovalState == protocol.ApprovalApproved {
+		if snap := s.snapshotRoomShareState(roomID); snap != nil {
+			initPayload["room_state"] = snap
+		}
+	}
+	if payload, err := json.Marshal(initPayload); err == nil {
 		client.enqueue(protocol.SignalEnvelope{
 			Version:  protocol.Version,
 			Type:     protocol.SignalApprovalUpdate,
@@ -348,7 +380,7 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	if !isHostVirtualPeer && participant.ApprovalState == protocol.ApprovalApproved {
+	if !isVirtualPeer && participant.ApprovalState == protocol.ApprovalApproved {
 		s.broadcastPeerPresence(roomID, protocol.SignalPeerJoined, participant)
 	}
 
@@ -416,6 +448,17 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 			if s.rtc != nil {
 				s.rtc.RemovePeer(roomID, client.participantID)
 			}
+			if client.participantID == rtc.HostScreenPublisherID && (s.capturer == nil || !s.capturer.IsRunning()) {
+				s.setRoomScreenShare(context.Background(), roomID, hostParticipantID, false, false)
+			}
+			return
+		}
+		if rtc.IsPeerScreenPublisher(client.participantID) {
+			if s.rtc != nil {
+				s.rtc.RemovePeer(roomID, client.participantID)
+			}
+			ownerID := rtc.PeerScreenPublisherOwner(client.participantID)
+			s.clearSharerIfMatches(context.Background(), roomID, ownerID)
 			return
 		}
 		// Flush any held mouse buttons/keys on transient WS disconnect without
@@ -423,6 +466,9 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 		// while preserving GuestJoinView -> SessionWorkspace handoff).
 		if client.participantID != "p_host" && s.injector != nil {
 			_ = s.injector.ReleaseAll(context.Background())
+		}
+		if client.participantID != "p_host" {
+			s.clearSharerIfMatches(context.Background(), roomID, client.participantID)
 		}
 		if currentRoom, err := s.manager.GetRoom(roomID); err == nil {
 			if p, exists := findParticipant(currentRoom.Participants, participantID); exists {
@@ -462,6 +508,17 @@ func (s *Server) readWSLoop(ctx context.Context, client *wsClient) {
 			sender = protocol.Participant{
 				ID:            client.participantID,
 				Role:          protocol.RoleHost,
+				ApprovalState: protocol.ApprovalApproved,
+			}
+		} else if rtc.IsPeerScreenPublisher(client.participantID) {
+			ownerID := rtc.PeerScreenPublisherOwner(client.participantID)
+			owner, exists := findParticipant(room.Participants, ownerID)
+			if !exists || owner.ApprovalState != protocol.ApprovalApproved {
+				return
+			}
+			sender = protocol.Participant{
+				ID:            client.participantID,
+				Role:          owner.Role,
 				ApprovalState: protocol.ApprovalApproved,
 			}
 		} else {

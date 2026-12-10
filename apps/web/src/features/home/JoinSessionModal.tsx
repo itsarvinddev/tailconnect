@@ -1,5 +1,5 @@
 import type { ApprovalState } from '@tailassist/protocol';
-import { ArrowRight, Globe, Laptop, Link2, X } from 'lucide-react';
+import { ArrowRight, Laptop, Link2, X } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../../lib/api';
 import {
@@ -9,29 +9,17 @@ import {
   setApiBasePath,
 } from '../../lib/remoteTarget';
 
-export type JoinModalResult =
-  | {
-      kind: 'desktop_room';
-      proxyPrefix: string;
-      hostLabel: string;
-      roomId: string;
-      token: string;
-      pin?: string;
-      participantId?: string;
-      approvalState?: ApprovalState;
-      displayName?: string;
-    }
-  | {
-      kind: 'b2b_room';
-      roomId: string;
-      token: string;
-      signalBaseURL?: string;
-      pin?: string;
-    }
-  | {
-      kind: 'b2b_code';
-      offerCode: string;
-    };
+export type JoinModalResult = {
+  kind: 'desktop_room';
+  proxyPrefix: string;
+  hostLabel: string;
+  roomId: string;
+  token: string;
+  pin?: string;
+  participantId?: string;
+  approvalState?: ApprovalState;
+  displayName?: string;
+};
 
 interface JoinSessionModalProps {
   hasLocalAgent: boolean;
@@ -55,27 +43,7 @@ export function JoinSessionModal({
     setError(null);
     const parsed = parseJoinTarget(input);
     if (!parsed) {
-      setError('Paste a TailAssist invite link, Tailscale hostname/IP, or TA-P2P-OFFER code.');
-      return;
-    }
-
-    if (parsed.kind === 'b2b_room') {
-      onResolved({
-        kind: 'b2b_room',
-        roomId: parsed.roomId,
-        token: parsed.token,
-        signalBaseURL: parsed.signalBaseURL,
-        pin: parsed.pin,
-      });
-      return;
-    }
-
-    if (parsed.kind === 'b2b_code') {
-      if (parsed.role !== 'offer') {
-        setError('To join a Browser P2P session, paste the host’s TA-P2P-OFFER code.');
-        return;
-      }
-      onResolved({ kind: 'b2b_code', offerCode: parsed.code });
+      setError('Paste a TailAssist meeting invite link or Tailscale hostname/IP.');
       return;
     }
 
@@ -130,7 +98,7 @@ export function JoinSessionModal({
       return;
     }
 
-    // Bare Tailscale hostname / IP (App-to-App direct in-app TeamViewer connect)
+    // Bare Tailscale hostname / IP (App-to-App direct in-app connect)
     if (parsed.kind === 'direct_host') {
       if (!hasLocalAgent) {
         const url = /^https?:\/\//i.test(parsed.target)
@@ -186,17 +154,16 @@ export function JoinSessionModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Join Remote Session"
+      aria-label="Join Meeting"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
     >
       <div className="w-full max-w-lg rounded-xl border border-line-strong bg-surface p-5 shadow-2xl">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-[15px] font-semibold tracking-tight text-ink">
-              Join a Remote Session
-            </h2>
+            <h2 className="text-[15px] font-semibold tracking-tight text-ink">Join a Meeting</h2>
             <p className="mt-0.5 text-xs text-ink-2">
-              Works across Desktop App ↔ Desktop App, Desktop App ↔ Browser, and Browser ↔ Browser.
+              Join any TailAssist meeting room over WireGuard or Tailscale Funnel — share screens
+              and exchange remote control either way.
             </p>
           </div>
           <button
@@ -212,7 +179,7 @@ export function JoinSessionModal({
         <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3">
           <div>
             <label htmlFor="join-target-input" className="block text-xs font-medium text-ink-2">
-              Invite link, Tailscale machine, or P2P code
+              Meeting invite link or Tailscale computer address
             </label>
             <div className="relative mt-1">
               <Link2 className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" />
@@ -221,7 +188,7 @@ export function JoinSessionModal({
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="https://host.ts.net/?room=...&token=... or TA-P2P-OFFER-..."
+                placeholder="https://host.ts.net/?room=...&token=... or 100.x.y.z"
                 className="h-9 w-full rounded-md border border-line-strong bg-inset pr-3 pl-9 font-mono text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
               />
             </div>
@@ -233,21 +200,13 @@ export function JoinSessionModal({
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-2 rounded-lg border border-line bg-rail p-2.5 text-[11px] text-ink-2">
-            <div className="flex items-start gap-2">
-              <Laptop className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-text" />
-              <span>
-                <strong className="text-ink">App ↔ App / Browser:</strong> Paste any host invite
-                link to connect in-app over WireGuard.
-              </span>
-            </div>
-            <div className="flex items-start gap-2">
-              <Globe className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-text" />
-              <span>
-                <strong className="text-ink">Browser ↔ Browser:</strong> Paste a{' '}
-                <code>?b2b=...</code> link or <code>TA-P2P-OFFER-...</code> code.
-              </span>
-            </div>
+          <div className="flex items-start gap-2 rounded-lg border border-line bg-rail p-2.5 text-[11px] text-ink-2">
+            <Laptop className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-text" />
+            <span>
+              <strong className="text-ink">Unified Meeting Rooms:</strong> Paste a meeting link or
+              Tailscale host address. Once inside, any member can share their screen and allow
+              remote control anytime.
+            </span>
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-1">
@@ -263,7 +222,7 @@ export function JoinSessionModal({
               disabled={busy || !input.trim()}
               className="ta-primary-shadow inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3.5 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50"
             >
-              {busy ? 'Connecting…' : 'Continue'}
+              {busy ? 'Connecting…' : 'Join Meeting'}
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>

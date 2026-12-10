@@ -1,4 +1,4 @@
-import { Mic, MicOff, Pin, PinOff, Users, Video } from 'lucide-react';
+import { Mic, MicOff, MonitorUp, Pin, PinOff, Users, Video } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useSpeakingIndicator } from '../../lib/audio/speakingMonitor';
 import { t } from '../../lib/i18n';
@@ -45,9 +45,15 @@ function StageTile({
 
   return (
     <div
-      className={`group relative flex items-center justify-center overflow-hidden rounded-lg border bg-surface transition ${
-        large ? 'min-h-[42vh] flex-1' : 'aspect-video'
-      } ${speaking ? 'border-accent ring-1 ring-accent' : 'border-line'}`}
+      className={`group relative flex items-center justify-center overflow-hidden rounded-xl border bg-surface transition ${
+        large ? 'min-h-[42vh] flex-1' : 'aspect-video min-h-[180px]'
+      } ${
+        speaking
+          ? 'border-accent ring-2 ring-accent/70'
+          : participant.isSharing
+            ? 'border-live/60 ring-1 ring-live/40'
+            : 'border-line-strong'
+      }`}
     >
       {participant.hasVideo ? (
         <video
@@ -58,17 +64,26 @@ function StageTile({
           className={`h-full w-full object-cover ${participant.isSelf ? '-scale-x-100' : ''}`}
         />
       ) : (
-        <div
-          className={`flex items-center justify-center rounded-full font-semibold ${
-            large ? 'h-20 w-20 text-xl' : 'h-12 w-12 text-sm'
-          } ${
-            speaking
-              ? 'bg-accent-soft text-accent-text ring-1 ring-accent'
-              : 'bg-surface-active text-ink'
-          }`}
-        >
-          {participantInitials(participant.label)}
+        <div className="flex flex-col items-center justify-center gap-3 p-4">
+          <div
+            className={`flex items-center justify-center rounded-full font-semibold tracking-wide transition ${
+              large ? 'h-24 w-24 text-2xl' : 'h-16 w-16 text-lg'
+            } ${
+              speaking
+                ? 'bg-accent text-accent-ink ring-4 ring-accent/35'
+                : 'border border-line-strong bg-surface-active text-ink'
+            }`}
+          >
+            {participantInitials(participant.label)}
+          </div>
         </div>
+      )}
+
+      {participant.isSharing && (
+        <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 rounded-full border border-live/40 bg-dock px-2 py-0.5 text-[10.5px] font-medium text-live-text backdrop-blur-xs">
+          <MonitorUp className="h-3 w-3" />
+          Sharing
+        </span>
       )}
 
       <button
@@ -76,7 +91,7 @@ function StageTile({
         onClick={onTogglePin}
         aria-label={pinned ? t('stage.unpin') : t('stage.pin')}
         title={pinned ? t('stage.unpin') : t('stage.pin')}
-        className={`absolute top-2 right-2 inline-flex h-7 w-7 items-center justify-center rounded-md border border-line-strong bg-dock text-ink-2 backdrop-blur-xs transition hover:text-ink ${
+        className={`absolute top-2.5 right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-md border border-line-strong bg-dock text-ink-2 backdrop-blur-xs transition hover:text-ink ${
           pinned
             ? 'opacity-100 text-accent-text'
             : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
@@ -85,15 +100,24 @@ function StageTile({
         {pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
       </button>
 
-      <div className="absolute right-2 bottom-2 left-2 flex items-center justify-between gap-2 rounded-md bg-dock px-2.5 py-1 text-xs backdrop-blur-xs">
-        <span className="truncate font-medium text-ink">
-          {participant.label}
-          {participant.isSelf ? ' (You)' : ''}
+      <div className="absolute right-2.5 bottom-2.5 left-2.5 flex items-center justify-between gap-2 rounded-lg bg-dock px-2.5 py-1.5 text-xs backdrop-blur-xs">
+        <span className="flex min-w-0 items-center gap-1.5 truncate font-medium text-ink">
+          <span className="truncate">
+            {participant.label}
+            {participant.isSelf ? ' (You)' : ''}
+          </span>
+          {participant.isHost && (
+            <span className="shrink-0 rounded border border-line-strong bg-surface px-1.5 py-0.2 text-[9.5px] font-medium text-ink-2">
+              Host
+            </span>
+          )}
         </span>
         {participant.hasAudio ? (
-          <Mic className={`h-3.5 w-3.5 shrink-0 ${speaking ? 'text-accent-text' : 'text-ink-3'}`} />
+          <Mic
+            className={`h-3.5 w-3.5 shrink-0 ${speaking ? 'text-accent-text' : 'text-live-text'}`}
+          />
         ) : (
-          <MicOff className="h-3.5 w-3.5 shrink-0 text-danger-text" />
+          <MicOff className="h-3.5 w-3.5 shrink-0 text-ink-3" />
         )}
       </div>
     </div>

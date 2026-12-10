@@ -52,6 +52,11 @@ func (s *Server) handleCaptureStart(w http.ResponseWriter, r *http.Request) {
 		"exclude_self_audio": excludeSelf,
 	})
 
+	_, inReady, _ := input.ProbeInjector(s.injector)
+	for _, rm := range s.manager.ListRooms() {
+		s.setRoomScreenShare(r.Context(), rm.ID, hostParticipantID, true, inReady)
+	}
+
 	writeJSON(w, http.StatusOK, s.buildCaptureStatus(r.Context()))
 }
 
@@ -62,6 +67,9 @@ func (s *Server) handleCaptureStop(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.guardedInput != nil {
 		s.guardedInput.ClearDisplayMapping()
+	}
+	for _, rm := range s.manager.ListRooms() {
+		s.setRoomScreenShare(r.Context(), rm.ID, hostParticipantID, false, false)
 	}
 	writeJSON(w, http.StatusOK, s.buildCaptureStatus(r.Context()))
 }

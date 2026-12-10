@@ -7,6 +7,8 @@ export interface MeetStageParticipant {
   hasVideo: boolean;
   hasAudio: boolean;
   isSelf?: boolean;
+  isHost?: boolean;
+  isSharing?: boolean;
 }
 
 export interface SpotlightResolution {

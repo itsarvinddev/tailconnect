@@ -1,14 +1,26 @@
 import { describe, expect, test } from 'bun:test';
-import { parseMeetStreamPeerId, participantInitials, resolveParticipantLabel } from './meet';
+import {
+  parseMeetStreamPeerId,
+  parseScreenStreamPeerId,
+  participantInitials,
+  resolveParticipantLabel,
+} from './meet';
 
 describe('Meet stream & participant helpers', () => {
-  test('separates HostMiniSFU meet streams from host screen streams', () => {
+  test('separates HostMiniSFU meet streams from screen streams', () => {
     expect(parseMeetStreamPeerId('meet-p_abc123')).toBe('p_abc123');
     expect(parseMeetStreamPeerId('meet-p_host_meet')).toBe('p_host_meet');
+    expect(parseMeetStreamPeerId('screen-p_abc123')).toBeNull();
     expect(parseMeetStreamPeerId('tailassist-host')).toBeNull();
     expect(parseMeetStreamPeerId('meet-')).toBeNull();
     expect(parseMeetStreamPeerId('')).toBeNull();
     expect(parseMeetStreamPeerId(undefined)).toBeNull();
+
+    expect(parseScreenStreamPeerId('screen-p_abc123')).toBe('p_abc123');
+    expect(parseScreenStreamPeerId('meet-p_abc123')).toBeNull();
+    expect(parseScreenStreamPeerId('tailassist-host')).toBeNull();
+    expect(parseScreenStreamPeerId('screen-')).toBeNull();
+    expect(parseScreenStreamPeerId(undefined)).toBeNull();
   });
 
   test('resolves participant display labels cleanly', () => {

@@ -9,16 +9,14 @@ import {
   Check,
   Copy,
   ExternalLink,
-  Globe,
   Laptop,
   Monitor,
-  MonitorUp,
-  MousePointer2,
   Search,
   Server,
   ShieldCheck,
   Smartphone,
   Trash2,
+  Video,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { SetupChecklistCard } from '../../components/onboarding/SetupChecklistCard';
@@ -35,7 +33,6 @@ interface HomeViewProps {
   onRefresh: () => Promise<void>;
   onOpenSession: (roomId: string, autoShare?: boolean) => void;
   onOpenJoinModal: () => void;
-  onStartBrowserP2P: () => void;
   onConnectPeer: (peer: TailnetPeer) => Promise<void>;
   onConnectTarget?: (target: string, pin?: string) => Promise<void>;
   onResolveJoin?: (result: JoinModalResult) => void;
@@ -71,7 +68,6 @@ export function HomeView({
   onRefresh,
   onOpenSession,
   onOpenJoinModal,
-  onStartBrowserP2P,
   onConnectPeer,
   onConnectTarget,
   onResolveJoin,
@@ -115,20 +111,20 @@ export function HomeView({
   const selfIP = tailnetStatus?.tailnet_ips?.[0] ?? '';
   const activeRoom = rooms[0] ?? null;
 
-  const handleStartRemoteAssist = async (autoShare: boolean) => {
+  const handleStartMeeting = async () => {
     if (starting) return;
     setStarting(true);
     setLocalError(null);
     try {
       const hostLabel = tailnetStatus?.hostname ?? health?.hostname ?? 'TailAssist';
       const created = await api.createRoom({
-        title: `${hostLabel} Remote Assist`,
+        title: `${hostLabel} Meeting`,
         mode: defaultMode,
       });
       await onRefresh();
-      onOpenSession(created.room.id, autoShare);
+      onOpenSession(created.room.id, false);
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Unable to start remote assist session');
+      setLocalError(err instanceof Error ? err.message : 'Unable to start meeting');
     } finally {
       setStarting(false);
     }
@@ -165,43 +161,27 @@ export function HomeView({
     setLocalError(null);
     try {
       const parsed = parseJoinTarget(raw);
-      if (parsed && parsed.kind !== 'direct_host' && onResolveJoin) {
-        if (parsed.kind === 'b2b_room') {
-          onResolveJoin({
-            kind: 'b2b_room',
-            roomId: parsed.roomId,
-            token: parsed.token,
-            signalBaseURL: parsed.signalBaseURL,
-            pin: parsed.pin ?? (partnerPin.replace(/\D/g, '') || undefined),
-          });
-          return;
-        }
-        if (parsed.kind === 'b2b_code') {
-          onResolveJoin({ kind: 'b2b_code', offerCode: parsed.code });
-          return;
-        }
-        if (parsed.kind === 'desktop_room') {
-          let proxyPrefix = buildRemoteProxyPrefix(parsed.scheme, parsed.host);
-          if (agentReady) {
-            try {
-              const probe = await api.probeRemoteHost(`${parsed.scheme}://${parsed.host}`);
-              if (probe.reachable && probe.proxy_prefix) {
-                proxyPrefix = probe.proxy_prefix;
-              }
-            } catch {
-              // fallback to default prefix
+      if (parsed && parsed.kind === 'desktop_room' && onResolveJoin) {
+        let proxyPrefix = buildRemoteProxyPrefix(parsed.scheme, parsed.host);
+        if (agentReady) {
+          try {
+            const probe = await api.probeRemoteHost(`${parsed.scheme}://${parsed.host}`);
+            if (probe.reachable && probe.proxy_prefix) {
+              proxyPrefix = probe.proxy_prefix;
             }
+          } catch {
+            // fallback to default prefix
           }
-          onResolveJoin({
-            kind: 'desktop_room',
-            proxyPrefix,
-            hostLabel: parsed.host,
-            roomId: parsed.roomId,
-            token: parsed.token,
-            pin: parsed.pin ?? (partnerPin.replace(/\D/g, '') || undefined),
-          });
-          return;
         }
+        onResolveJoin({
+          kind: 'desktop_room',
+          proxyPrefix,
+          hostLabel: parsed.host,
+          roomId: parsed.roomId,
+          token: parsed.token,
+          pin: parsed.pin ?? (partnerPin.replace(/\D/g, '') || undefined),
+        });
+        return;
       }
 
       if (onConnectTarget) {
@@ -243,24 +223,17 @@ export function HomeView({
       {!agentReady && error ? (
         <section className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-accent-soft px-6 py-3">
           <div className="space-y-0.5">
-            <h2 className="text-xs font-semibold text-ink">Standalone Browser Mode</h2>
+            <h2 className="text-xs font-semibold text-ink">Join a Meeting</h2>
             <p className="text-xs text-ink-2">
-              No local Desktop App detected — start a Browser P2P session or join an invite link.
+              No local Desktop App detected — paste an invite link to join a TailAssist meeting
+              directly in your browser.
             </p>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onStartBrowserP2P}
-              className="ta-primary-shadow inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink transition hover:bg-accent-hover"
-            >
-              <Globe className="h-3.5 w-3.5" />
-              Start Browser P2P
-            </button>
-            <button
-              type="button"
               onClick={onOpenJoinModal}
-              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover"
+              className="ta-primary-shadow inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink transition hover:bg-accent-hover"
             >
               Join Invite
             </button>
@@ -274,18 +247,19 @@ export function HomeView({
         )
       )}
 
-      {/* TeamViewer-Style Dual Workbench: Allow Remote Control | Control Remote Computer */}
+      {/* Unified Dual Workbench: Start a Meeting | Join a Meeting */}
       <section className="grid gap-4 border-b border-line p-6 lg:grid-cols-2">
-        {/* Left Card: This Computer (Allow Remote Control) */}
+        {/* Left Card: Start a Meeting */}
         <div className="flex flex-col justify-between rounded-xl border border-line-strong bg-rail p-5">
           <div className="space-y-3">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h1 className="text-[15px] font-semibold tracking-tight text-ink">
-                  Allow Remote Control
+                  Start a Meeting
                 </h1>
                 <p className="mt-0.5 text-xs text-ink-2">
-                  Let another TailAssist device view and control this computer with your approval.
+                  Start a Meet room where anyone can talk, share their screen, and allow remote
+                  control in either direction.
                 </p>
               </div>
               {health?.input_ready ? (
@@ -396,8 +370,8 @@ export function HomeView({
                   onClick={() => onOpenSession(activeRoom.id, false)}
                   className="ta-primary-shadow inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3.5 text-xs font-medium text-accent-ink transition hover:bg-accent-hover"
                 >
-                  <MonitorUp className="h-3.5 w-3.5" />
-                  Open Remote Session
+                  <Video className="h-3.5 w-3.5" />
+                  Open Meeting
                 </button>
                 <button
                   type="button"
@@ -415,8 +389,8 @@ export function HomeView({
                   type="button"
                   disabled={busyId === activeRoom.id}
                   onClick={() => void handleEndRoom(activeRoom.id)}
-                  aria-label="End session"
-                  title="End session"
+                  aria-label="End meeting"
+                  title="End meeting"
                   className="inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-xs text-danger-text transition hover:bg-danger-soft disabled:opacity-50"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -428,28 +402,28 @@ export function HomeView({
                 <button
                   type="button"
                   disabled={starting}
-                  onClick={() => void handleStartRemoteAssist(true)}
+                  onClick={() => void handleStartMeeting()}
                   className="ta-primary-shadow inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3.5 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50"
                 >
-                  <MonitorUp className="h-3.5 w-3.5" />
-                  {starting ? 'Starting...' : 'Start Remote Assist'}
+                  <Video className="h-3.5 w-3.5" />
+                  {starting ? 'Starting…' : 'Start Meeting'}
                 </button>
               )
             )}
           </div>
         </div>
 
-        {/* Right Card: Control a Remote Computer */}
+        {/* Right Card: Join a Meeting */}
         <div className="flex flex-col justify-between rounded-xl border border-line-strong bg-rail p-5">
           <div className="space-y-3">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-[15px] font-semibold tracking-tight text-ink">
-                  Control Remote Computer
+                  Join a Meeting
                 </h2>
                 <p className="mt-0.5 text-xs text-ink-2">
-                  Enter a partner’s computer ID, Tailscale IP, or invite link to connect directly
-                  inside this app.
+                  Enter a partner’s computer ID, Tailscale IP, or invite link to join their meeting
+                  directly inside this app.
                 </p>
               </div>
               <ShieldCheck className="h-4 w-4 shrink-0 text-accent-text" />
@@ -499,18 +473,9 @@ export function HomeView({
                   disabled={connectingPartner || !partnerTarget.trim()}
                   className="ta-primary-shadow inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-4 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-45"
                 >
-                  <MousePointer2 className="h-3.5 w-3.5" />
-                  {connectingPartner ? 'Connecting…' : 'Connect'}
+                  <Video className="h-3.5 w-3.5" />
+                  {connectingPartner ? 'Joining…' : 'Join'}
                   <ArrowRight className="h-3.5 w-3.5" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onStartBrowserP2P}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[11.5px] font-medium text-ink-2 transition hover:bg-surface hover:text-ink"
-                >
-                  <Globe className="h-3.5 w-3.5 text-ink-3" />
-                  Browser P2P (No App)
                 </button>
               </div>
             </form>
@@ -556,7 +521,7 @@ export function HomeView({
             <p className="mt-1 text-xs text-ink-2">
               {tailnetStatus?.mode === 'dev-local'
                 ? 'Launch TailAssist in tailnet mode to discover and connect to your computers directly.'
-                : 'Open TailAssist on another computer signed into the same Tailscale account, or click Start Remote Assist above.'}
+                : 'Open TailAssist on another computer signed into the same Tailscale account, or click Start Meeting above.'}
             </p>
           </div>
         ) : orderedPeers.length === 0 ? (
@@ -571,7 +536,7 @@ export function HomeView({
                   <th className="py-2 pr-3 pl-6 font-medium">Computer</th>
                   <th className="px-3 py-2 font-medium">Tailscale IP</th>
                   <th className="px-3 py-2 font-medium">Status</th>
-                  <th className="py-2 pr-6 pl-3 text-right font-medium">Remote Control</th>
+                  <th className="py-2 pr-6 pl-3 text-right font-medium">Meeting</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line text-[13px]">
@@ -658,8 +623,8 @@ export function HomeView({
                               }}
                               className="ta-primary-shadow inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50"
                             >
-                              <MousePointer2 className="h-3 w-3" />
-                              {connectingPeerId === peer.id ? 'Connecting…' : 'Connect'}
+                              <Video className="h-3 w-3" />
+                              {connectingPeerId === peer.id ? 'Joining…' : 'Join'}
                             </button>
                           ) : (
                             <span className="text-xs text-ink-3">

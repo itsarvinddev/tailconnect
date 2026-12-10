@@ -1,4 +1,5 @@
 import type { InputEvent } from './input';
+import type { MeetParticipant } from './phase3';
 
 export interface PeerQualityStats {
   peer_id: string;
@@ -53,6 +54,14 @@ export interface AnnotationEvent {
   sent_at?: string;
 }
 
+export interface RoomShareControlState {
+  active_sharer_id?: string;
+  active_sharer_name?: string;
+  active_sharer_can_control?: boolean;
+  control_grants?: Record<string, string[]>;
+  members?: MeetParticipant[];
+}
+
 export type ControlMessageKind =
   | 'permission_update'
   | 'control_request'
@@ -64,7 +73,11 @@ export type ControlMessageKind =
   | 'quality_stats'
   | 'quality_override'
   | 'display_select'
-  | 'annotation';
+  | 'annotation'
+  | 'room_state'
+  | 'screen_share_update'
+  | 'peer_control_grant'
+  | 'peer_input';
 
 export interface ControlMessage {
   kind: ControlMessageKind;
@@ -72,6 +85,13 @@ export interface ControlMessage {
   reason?: string;
   quality_override?: string;
   display_id?: string;
+  target_id?: string;
+  sender_id?: string;
+  sender_name?: string;
+  controller_id?: string;
+  sharing?: boolean;
+  can_remote_control?: boolean;
+  room_state?: RoomShareControlState;
   input?: InputEvent;
   stats?: PeerQualityStats;
   annotation?: AnnotationEvent;

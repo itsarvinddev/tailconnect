@@ -7,6 +7,7 @@ import {
   type PeerQualityStats,
   PROTOCOL_VERSION,
   type QualityOverridePayload,
+  type RoomShareControlState,
   type SignalEnvelope,
   type TransferRecord,
 } from '@tailassist/protocol';
@@ -19,7 +20,7 @@ import {
   type NoiseSuppressionMode,
   saveNoiseSuppressionMode,
 } from './audio/noiseSuppression';
-import { parseMeetStreamPeerId } from './meet';
+import { parseMeetStreamPeerId, parseScreenStreamPeerId } from './meet';
 import { SignalingSocket, type SignalingSocketState } from './ws';
 
 export const DATA_CHANNEL_LABELS = ['control', 'input', 'clipboard', 'chat', 'files'] as const;
@@ -27,6 +28,7 @@ export type DataChannelName = (typeof DATA_CHANNEL_LABELS)[number];
 
 export const HOST_SCREEN_PUBLISHER_ID = 'p_host_share';
 export const HOST_MEET_PEER_ID = 'p_host_meet';
+export const PEER_SCREEN_PUBLISHER_PREFIX = 'p_share_';
 
 export interface MeetPeerStream {
   peerId: string;
@@ -99,6 +101,10 @@ export interface TailAssistWebRTCOptions {
   recvScreen?: boolean;
   onSnapshot: (snap: WebRTCSessionSnapshot) => void;
   onRemoteStream?: (stream: MediaStream) => void;
+  onPeerScreenStream?: (sharerId: string, stream: MediaStream | null) => void;
+  onRoomState?: (state: RoomShareControlState) => void;
+  onPeerControlRequest?: (req: { senderId: string; senderName: string; targetId: string }) => void;
+  onPeerInput?: (senderId: string, ev: InputEvent) => void;
   onMeetStreams?: (peers: MeetPeerStream[]) => void;
   onMeetLocalChange?: (local: MeetLocalState) => void;
   onApprovalChanged?: (state: string) => void;
@@ -126,6 +132,7 @@ export class TailAssistWebRTC {
   private statsTimer: number | null = null;
   private offerStarted = false;
   private remoteStream: MediaStream | null = null;
+  private peerScreenStreams = new Map<string, MediaStream>();
   private meetStreams = new Map<string, MediaStream>();
   private localMeetStream: MediaStream | null = null;
   private localMicSender: RTCRtpSender | null = null;
@@ -209,9 +216,35 @@ export class TailAssistWebRTC {
     return true;
   }
 
-  /** Asks the host to grant remote mouse & keyboard control to this viewer. */
-  requestControl(): boolean {
-    return this.sendControl({ kind: 'control_request' });
+  /** Sends an HID input event targeted at a specific sharing member ("p_host" or "p_xxx"). */
+  sendPeerInput(targetId: string, ev: InputEvent): boolean {
+    return this.sendInput({ ...ev, target_id: targetId });
+  }
+
+  /** Announces this participant's screen-sharing state and remote-control capability. */
+  announceScreenShare(sharing: boolean, canRemoteControl: boolean): boolean {
+    return this.sendControl({
+      kind: 'screen_share_update',
+      sharing,
+      can_remote_control: canRemoteControl,
+    });
+  }
+
+  /** Grants or revokes remote control of THIS participant's shared screen to controllerId. */
+  setPeerControlGrant(controllerId: string, granted: boolean): boolean {
+    return this.sendControl({
+      kind: 'peer_control_grant',
+      controller_id: controllerId,
+      input_granted: granted,
+    });
+  }
+
+  /** Asks the active screen sharer (Host or Peer) to grant mouse & keyboard control. */
+  requestControl(targetId?: string): boolean {
+    return this.sendControl({
+      kind: 'control_request',
+      ...(targetId ? { target_id: targetId } : {}),
+    });
   }
 
   /**
@@ -723,6 +756,7 @@ export class TailAssistWebRTC {
     }
     this.localMicSender = null;
     this.localCamSender = null;
+    this.peerScreenStreams.clear();
     this.meetStreams.clear();
     this.emitMeetStreams();
     this.updateMeetLocal({ ...INITIAL_MEET_LOCAL });
@@ -772,6 +806,46 @@ export class TailAssistWebRTC {
 
       pc.ontrack = (event) => {
         const streamId = event.streams[0]?.id ?? '';
+        const screenPeerId = parseScreenStreamPeerId(streamId);
+        if (screenPeerId) {
+          if (event.track.kind === 'video' && event.receiver) {
+            const rx = event.receiver as RTCRtpReceiver & {
+              playoutDelayHint?: number;
+              jitterBufferTarget?: number;
+            };
+            try {
+              if ('playoutDelayHint' in rx) rx.playoutDelayHint = 0;
+              if ('jitterBufferTarget' in rx) rx.jitterBufferTarget = 0;
+            } catch {
+              // Ignore browser-specific receiver hint restrictions.
+            }
+          }
+          const prevStream = this.peerScreenStreams.get(screenPeerId);
+          const keptTracks = (prevStream?.getTracks() ?? []).filter(
+            (t) => t.kind !== event.track.kind && t.readyState === 'live',
+          );
+          const screenStream = new MediaStream([...keptTracks, event.track]);
+          this.peerScreenStreams.set(screenPeerId, screenStream);
+          const cleanupScreenTrack = () => {
+            const current = this.peerScreenStreams.get(screenPeerId);
+            if (!current) return;
+            const remaining = current
+              .getTracks()
+              .filter((t) => t !== event.track && t.readyState === 'live');
+            if (remaining.length === 0) {
+              this.peerScreenStreams.delete(screenPeerId);
+              this.opts.onPeerScreenStream?.(screenPeerId, null);
+            } else {
+              const updated = new MediaStream(remaining);
+              this.peerScreenStreams.set(screenPeerId, updated);
+              this.opts.onPeerScreenStream?.(screenPeerId, updated);
+            }
+          };
+          event.track.onended = cleanupScreenTrack;
+          this.opts.onPeerScreenStream?.(screenPeerId, screenStream);
+          return;
+        }
+
         const meetPeerId = parseMeetStreamPeerId(streamId);
         if (meetPeerId) {
           let peerStream = this.meetStreams.get(meetPeerId);
@@ -858,7 +932,16 @@ export class TailAssistWebRTC {
         dc.onclose = () => this.syncOpenChannels();
         dc.onmessage = (event) => {
           if (typeof event.data !== 'string') return;
-          if (label === 'control') {
+          if (label === 'input') {
+            try {
+              const msg = JSON.parse(event.data) as ControlMessage;
+              if (msg.kind === 'peer_input' && msg.sender_id && msg.input) {
+                this.opts.onPeerInput?.(msg.sender_id, msg.input);
+              }
+            } catch {
+              // ignore malformed peer input payload
+            }
+          } else if (label === 'control') {
             this.handleControlMessage(event.data);
           } else if (label === 'chat') {
             try {
@@ -979,7 +1062,10 @@ export class TailAssistWebRTC {
 
       case 'approval_update': {
         const body = env.payload as
-          | { participant?: { approval_state?: string; input_granted?: boolean } }
+          | {
+              participant?: { approval_state?: string; input_granted?: boolean };
+              room_state?: RoomShareControlState;
+            }
           | undefined;
         const state = body?.participant?.approval_state;
         if (state) {
@@ -991,11 +1077,34 @@ export class TailAssistWebRTC {
         if (typeof body?.participant?.input_granted === 'boolean') {
           this.update({ inputGranted: body.participant.input_granted });
         }
+        if (body?.room_state) {
+          this.opts.onRoomState?.(body.room_state);
+        }
         return;
       }
 
       case 'permission_update': {
-        const body = env.payload as { input_granted?: boolean; panic_cut?: boolean } | undefined;
+        const body = env.payload as
+          | {
+              input_granted?: boolean;
+              panic_cut?: boolean;
+              room_state?: RoomShareControlState;
+              control_requested?: boolean;
+              participant_id?: string;
+              display_name?: string;
+              target_id?: string;
+            }
+          | undefined;
+        if (body?.room_state) {
+          this.opts.onRoomState?.(body.room_state);
+        }
+        if (body?.control_requested && body.participant_id) {
+          this.opts.onPeerControlRequest?.({
+            senderId: body.participant_id,
+            senderName: body.display_name || body.participant_id,
+            targetId: body.target_id || this.opts.participantId,
+          });
+        }
         if (typeof body?.input_granted === 'boolean') {
           this.update({
             inputGranted: body.input_granted,
@@ -1102,6 +1211,25 @@ export class TailAssistWebRTC {
         case 'annotation':
           if (msg.annotation?.kind) {
             this.opts.onAnnotation?.(msg.annotation);
+          }
+          break;
+        case 'room_state':
+          if (msg.room_state) {
+            this.opts.onRoomState?.(msg.room_state);
+          }
+          break;
+        case 'control_request':
+          if (msg.sender_id) {
+            this.opts.onPeerControlRequest?.({
+              senderId: msg.sender_id,
+              senderName: msg.sender_name || msg.sender_id,
+              targetId: msg.target_id || this.opts.participantId,
+            });
+          }
+          break;
+        case 'peer_input':
+          if (msg.sender_id && msg.input) {
+            this.opts.onPeerInput?.(msg.sender_id, msg.input);
           }
           break;
       }
@@ -1222,6 +1350,8 @@ export interface HostScreenShareState {
 export interface TailAssistHostSharerOptions {
   roomId: string;
   token: string;
+  /** Signaling publisher ID — defaults to p_host_share; pass p_share_<participantId> for joined browser guests. */
+  publisherId?: string;
   onStateChange: (state: HostScreenShareState) => void;
   onLocalStream: (stream: MediaStream | null) => void;
 }
@@ -1289,9 +1419,10 @@ export class TailAssistHostSharer {
         };
       }
 
+      const pubId = this.opts.publisherId ?? HOST_SCREEN_PUBLISHER_ID;
       this.socket = new SignalingSocket({
         roomId: this.opts.roomId,
-        participantId: HOST_SCREEN_PUBLISHER_ID,
+        participantId: pubId,
         token: this.opts.token,
         onStateChange: (wsState) => {
           if (wsState === 'connected' && !this.offerStarted) {
@@ -1393,13 +1524,14 @@ export class TailAssistHostSharer {
         }
       }
 
+      const pubId = this.opts.publisherId ?? HOST_SCREEN_PUBLISHER_ID;
       pc.onicecandidate = (event) => {
         if (!event.candidate || !this.socket) return;
         this.socket.send({
           version: PROTOCOL_VERSION,
           type: 'ice_candidate',
           room_id: this.opts.roomId,
-          sender_id: HOST_SCREEN_PUBLISHER_ID,
+          sender_id: pubId,
           target_id: 'p_host',
           sent_at: new Date().toISOString(),
           payload: event.candidate.toJSON(),
@@ -1423,7 +1555,7 @@ export class TailAssistHostSharer {
         version: PROTOCOL_VERSION,
         type: 'sdp_offer',
         room_id: this.opts.roomId,
-        sender_id: HOST_SCREEN_PUBLISHER_ID,
+        sender_id: pubId,
         target_id: 'p_host',
         sent_at: new Date().toISOString(),
         payload: { sdp: offer.sdp },

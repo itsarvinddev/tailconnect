@@ -2,7 +2,6 @@
  * Cross-topology target routing and invite parser enabling:
  *  - Desktop App <-> Desktop App via same-origin `/api/remote/{scheme}/{host}`
  *  - Desktop App <-> Browser via direct URLs or invite links
- *  - Browser <-> Browser via `/api/b2b/*` signaling links or zero-server SDP codes
  */
 
 export type ParsedJoinTarget =
@@ -13,18 +12,6 @@ export type ParsedJoinTarget =
       roomId: string;
       token: string;
       pin?: string;
-    }
-  | {
-      kind: 'b2b_room';
-      roomId: string;
-      token: string;
-      signalBaseURL?: string;
-      pin?: string;
-    }
-  | {
-      kind: 'b2b_code';
-      role: 'offer' | 'answer';
-      code: string;
     }
   | {
       kind: 'direct_host';
@@ -68,37 +55,19 @@ export function buildRemoteProxyPrefix(scheme: 'http' | 'https', host: string): 
 }
 
 /**
- * Parses any pasted TailAssist invite link, `tailassist://` URI, Browser-to-Browser
- * relay link, zero-server `TA-P2P-*` code, or bare hostname/Tailscale IP.
+ * Parses any pasted TailAssist invite link, `tailassist://` URI,
+ * or bare hostname/Tailscale IP.
  */
 export function parseJoinTarget(rawInput: string): ParsedJoinTarget | null {
   const raw = rawInput.trim();
   if (!raw) return null;
 
-  // 1. Zero-server Browser-to-Browser SDP exchange codes.
-  if (raw.startsWith('TA-P2P-OFFER-')) {
-    return { kind: 'b2b_code', role: 'offer', code: raw };
-  }
-  if (raw.startsWith('TA-P2P-ANSWER-')) {
-    return { kind: 'b2b_code', role: 'answer', code: raw };
-  }
-
-  // 2. Custom desktop deep link: tailassist://join?host=...&room=...&token=...
+  // 1. Custom desktop deep link: tailassist://join?host=...&room=...&token=...
   if (raw.startsWith('tailassist://')) {
     try {
       const u = new URL(raw);
-      const b2b = u.searchParams.get('b2b')?.trim();
       const token = u.searchParams.get('token')?.trim();
       const pin = u.searchParams.get('pin')?.trim() || undefined;
-      if (b2b && token) {
-        return {
-          kind: 'b2b_room',
-          roomId: b2b,
-          token,
-          signalBaseURL: u.searchParams.get('signal')?.trim() || undefined,
-          pin,
-        };
-      }
       const roomId = u.searchParams.get('room')?.trim();
       const host = u.searchParams.get('host')?.trim();
       const scheme = u.searchParams.get('scheme') === 'http' ? 'http' : 'https';
@@ -113,23 +82,13 @@ export function parseJoinTarget(rawInput: string): ParsedJoinTarget | null {
     }
   }
 
-  // 3. Standard http:// or https:// URLs (Desktop/Agent invite or Browser P2P invite).
+  // 2. Standard http:// or https:// URLs (Desktop/Agent invite link or host URL).
   if (/^https?:\/\//i.test(raw)) {
     try {
       const u = new URL(raw);
       const scheme = u.protocol === 'http:' ? 'http' : 'https';
-      const b2b = u.searchParams.get('b2b')?.trim();
       const token = u.searchParams.get('token')?.trim();
       const pin = u.searchParams.get('pin')?.trim() || undefined;
-      if (b2b && token) {
-        return {
-          kind: 'b2b_room',
-          roomId: b2b,
-          token,
-          signalBaseURL: u.searchParams.get('signal')?.trim() || u.origin,
-          pin,
-        };
-      }
       const roomId = u.searchParams.get('room')?.trim();
       if (roomId && token && u.host) {
         return {
@@ -149,27 +108,7 @@ export function parseJoinTarget(rawInput: string): ParsedJoinTarget | null {
     }
   }
 
-  // 4. Relative query-only paste like ?b2b=...&token=... or ?room=...&token=...
-  if (raw.startsWith('?')) {
-    try {
-      const params = new URLSearchParams(raw);
-      const b2b = params.get('b2b')?.trim();
-      const token = params.get('token')?.trim();
-      if (b2b && token) {
-        return {
-          kind: 'b2b_room',
-          roomId: b2b,
-          token,
-          signalBaseURL: params.get('signal')?.trim() || undefined,
-          pin: params.get('pin')?.trim() || undefined,
-        };
-      }
-    } catch {
-      return null;
-    }
-  }
-
-  // 5. Bare Tailscale hostname, MagicDNS FQDN, or IP[:port].
+  // 3. Bare Tailscale hostname, MagicDNS FQDN, or IP[:port].
   if (!/\s/.test(raw) && raw.length >= 2) {
     return { kind: 'direct_host', target: raw };
   }

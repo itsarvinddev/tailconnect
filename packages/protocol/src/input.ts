@@ -11,6 +11,7 @@ export type MouseButton = 'left' | 'middle' | 'right' | 'back' | 'forward';
 
 export interface InputEvent {
   kind: InputKind;
+  target_id?: string;
   display_id?: string;
   x?: number;
   y?: number;

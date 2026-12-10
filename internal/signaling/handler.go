@@ -110,6 +110,10 @@ type Server struct {
 	clipboardSensitive atomic.Uint64
 	chatMu             sync.RWMutex
 	chatByRoom         map[string][]protocol.ChatMessage
+	roomCtrlMu         sync.RWMutex
+	roomCtrl           map[string]*roomControlState
+	localShareMu       sync.Mutex
+	localShare         *localScreenPublisher
 	hostLogins         []string
 	deviceInvites      tailnet.DeviceInviteClient
 	notifier           notify.Notifier
@@ -170,6 +174,7 @@ func NewServer(cfg ServerConfig) *Server {
 		clipboardGuard:   cfg.ClipboardGuard,
 		clipboardSyncer:  cfg.ClipboardSyncer,
 		chatByRoom:       make(map[string][]protocol.ChatMessage),
+		roomCtrl:         make(map[string]*roomControlState),
 		hostLogins:       append([]string(nil), cfg.HostLogins...),
 		deviceInvites:    cfg.DeviceInvites,
 		notifier:         cfg.Notifier,
@@ -255,6 +260,14 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("GET /api/remote/probe", s.handleRemoteProbe)
 	s.mux.HandleFunc("/api/remote/{scheme}/{target}/{rest...}", s.handleRemoteProxy)
 
+	// Loopback-only local Desktop App bridge allowing a joined room member to
+	// publish their native OS display and accept explicitly granted remote HID input.
+	s.mux.HandleFunc("GET /api/local/input/ws", s.handleLocalInputWS)
+	s.mux.HandleFunc("POST /api/local/input/release", s.handleLocalInputRelease)
+	s.mux.HandleFunc("GET /api/local/share/status", s.handleLocalShareStatus)
+	s.mux.HandleFunc("POST /api/local/share/start", s.handleLocalShareStart)
+	s.mux.HandleFunc("POST /api/local/share/stop", s.handleLocalShareStop)
+
 	// Ephemeral RAM-only Browser-to-Browser WebRTC signaling relay (zero media on server).
 	s.mux.HandleFunc("OPTIONS /api/b2b/{rest...}", s.handleB2BOptions)
 	s.mux.HandleFunc("POST /api/b2b/rooms", s.handleB2BCreateRoom)
@@ -296,6 +309,7 @@ func NewServer(cfg ServerConfig) *Server {
 func (s *Server) Close() error {
 	s.stopAdaptiveLoop()
 	s.stopClipboardWatcher()
+	s.stopLocalScreenPublisher()
 	if s.b2b != nil {
 		s.b2b.closeAll()
 	}
@@ -500,6 +514,7 @@ func (s *Server) handleCloseRoom(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.releaseInjectorIfIdle(r.Context())
+	s.deleteRoomControlState(roomID)
 	if s.rtc != nil {
 		s.rtc.CloseRoom(roomID)
 	}
@@ -578,6 +593,7 @@ func (s *Server) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
 
 	s.notifyApprovalChange(roomID, participant, "")
 	if autoApproved {
+		s.broadcastRoomShareState(r.Context(), roomID)
 		s.sendHostNotification(notify.Message{
 			Title:   "TailAssist — Trusted Peer Connected",
 			Body:    participant.DisplayName + " connected automatically (" + who.LoginName + ").",
@@ -757,7 +773,7 @@ func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Reque
 		}
 		var createErr error
 		room, createErr = s.manager.CreateRoom(protocol.CreateRoomRequest{
-			Title: hostLabel + " Remote Assist",
+			Title: hostLabel + " Meeting",
 			Mode:  protocol.RoomModePrivateTailnet,
 		})
 		if createErr != nil {
@@ -821,6 +837,9 @@ func (s *Server) maybeAutoApproveTrustedPeer(ctx context.Context, roomID string,
 
 func (s *Server) finalizeJoinNotificationAndAudit(ctx context.Context, roomID string, participant protocol.Participant, who tailnet.WhoIsIdentity, autoApproved bool) {
 	s.notifyApprovalChange(roomID, participant, "")
+	if autoApproved {
+		s.broadcastRoomShareState(ctx, roomID)
+	}
 	if autoApproved {
 		s.sendHostNotification(notify.Message{
 			Title:   "TailAssist — Trusted Peer Connected",
@@ -894,6 +913,7 @@ func (s *Server) handleApproveParticipant(w http.ResponseWriter, r *http.Request
 		s.inputGuard.Revoke(participant.ID)
 	}
 	s.notifyApprovalChange(roomID, participant, "")
+	s.broadcastRoomShareState(r.Context(), roomID)
 	if s.store != nil {
 		peerID := participant.ID
 		trusted := false
@@ -958,8 +978,11 @@ func (s *Server) handleRevokeParticipant(w http.ResponseWriter, r *http.Request)
 	s.releaseInjectorIfIdle(r.Context())
 	if s.rtc != nil {
 		s.rtc.RemovePeer(roomID, participant.ID)
+		s.rtc.RemovePeer(roomID, rtc.PeerScreenPublisherPrefix+participant.ID)
 	}
+	s.clearSharerIfMatches(r.Context(), roomID, participant.ID)
 	s.notifyApprovalChange(roomID, participant, req.Reason)
+	s.broadcastRoomShareState(r.Context(), roomID)
 	if s.store != nil {
 		s.recordAudit(r.Context(), roomID, "p_host", "room.participant_revoked", map[string]any{
 			"participant_id": participant.ID,

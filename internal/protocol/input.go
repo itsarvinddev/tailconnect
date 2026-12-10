@@ -32,6 +32,7 @@ const (
 // InputEvent represents a normalized pointer or USB HID keyboard event.
 type InputEvent struct {
 	Kind      InputKind   `json:"kind"`
+	TargetID  string      `json:"target_id,omitempty"`
 	DisplayID string      `json:"display_id,omitempty"`
 	X         float64     `json:"x,omitempty"`
 	Y         float64     `json:"y,omitempty"`

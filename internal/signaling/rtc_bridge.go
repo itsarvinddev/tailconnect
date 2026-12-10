@@ -47,7 +47,7 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		if err := protocol.DecodeJSON(payload, &ev); err != nil {
 			return err
 		}
-		return s.handlePeerInputEvent(ctx, getPeerRoom(peerID), peerID, ev)
+		return s.handleBidirectionalInput(ctx, getPeerRoom(peerID), peerID, ev, false)
 	})
 
 	_ = router.Register(rtc.ChannelControl, func(ctx context.Context, peerID string, payload []byte) error {
@@ -64,7 +64,7 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			if msg.Input == nil {
 				return nil
 			}
-			return s.handlePeerInputEvent(ctx, roomID, peerID, *msg.Input)
+			return s.handleBidirectionalInput(ctx, roomID, peerID, *msg.Input, true)
 		case "quality_request":
 			for _, st := range s.rtc.StatsForRoom(roomID) {
 				if st.PeerID == peerID {
@@ -89,33 +89,14 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				SentAt:          time.Now().UTC(),
 			})
 		case "control_request":
-			displayName := peerID
-			if room, err := s.manager.GetRoom(roomID); err == nil {
-				if p, ok := findParticipant(room.Participants, peerID); ok && p.DisplayName != "" {
-					displayName = p.DisplayName
-				}
-			}
-			if payload, err := json.Marshal(map[string]any{
-				"control_requested": true,
-				"participant_id":    peerID,
-				"display_name":      displayName,
-			}); err == nil {
-				s.hub.SendTo(roomID, hostParticipantID, protocol.SignalEnvelope{
-					Version:  protocol.Version,
-					Type:     protocol.SignalPermissionUpdate,
-					RoomID:   roomID,
-					SenderID: peerID,
-					TargetID: hostParticipantID,
-					SentAt:   time.Now().UTC(),
-					Payload:  payload,
-				})
-			}
-			s.sendHostNotification(notify.Message{
-				Title:   "TailAssist — Remote Control Requested",
-				Body:    displayName + " is asking for mouse & keyboard control.",
-				Urgency: notify.UrgencyNormal,
-				Key:     "ctrl_req:" + roomID + ":" + peerID,
-			})
+			s.handleBidirectionalControlRequest(ctx, roomID, peerID, msg.TargetID)
+		case "screen_share_update":
+			sharing := msg.Sharing != nil && *msg.Sharing
+			canControl := msg.CanRemoteControl != nil && *msg.CanRemoteControl
+			s.setRoomScreenShare(ctx, roomID, peerID, sharing, canControl)
+		case "peer_control_grant":
+			granted := msg.InputGranted != nil && *msg.InputGranted
+			_ = s.setPeerControlGrant(ctx, roomID, peerID, msg.ControllerID, granted)
 		case "annotation":
 			if msg.Annotation == nil {
 				return nil
@@ -217,6 +198,7 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 					InputGranted: &granted,
 					SentAt:       time.Now().UTC(),
 				})
+				s.sendRoomShareStateToPeer(context.Background(), roomID, peerID)
 			case rtc.ChannelChat:
 				// Replay room chat history so late-joining viewers see earlier host messages.
 				s.chatMu.RLock()
@@ -348,6 +330,7 @@ func (s *Server) handleUpdatePermissions(w http.ResponseWriter, r *http.Request)
 		InputGranted: &granted,
 		SentAt:       time.Now().UTC(),
 	})
+	s.broadcastRoomShareState(r.Context(), roomID)
 
 	if payload, err := json.Marshal(map[string]any{
 		"participant":   participant,
@@ -422,6 +405,7 @@ func (s *Server) handlePanicRevoke(w http.ResponseWriter, r *http.Request) {
 				Payload:  payload,
 			})
 		}
+		s.broadcastRoomShareState(r.Context(), room.ID)
 	}
 
 	panicCount := s.inputGuard.PanicCount()

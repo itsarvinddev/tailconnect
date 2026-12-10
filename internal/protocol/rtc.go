@@ -120,17 +120,35 @@ func isValidHexColor(c string) bool {
 	return true
 }
 
+// RoomShareControlState is the authoritative single-source-of-truth snapshot
+// for bidirectional screen sharing, remote control grants, and active members
+// inside a unified Meet + Remote Control room.
+type RoomShareControlState struct {
+	ActiveSharerID         string              `json:"active_sharer_id,omitempty"`
+	ActiveSharerName       string              `json:"active_sharer_name,omitempty"`
+	ActiveSharerCanControl bool                `json:"active_sharer_can_control,omitempty"`
+	ControlGrants          map[string][]string `json:"control_grants,omitempty"`
+	Members                []MeetParticipant   `json:"members,omitempty"`
+}
+
 // ControlMessage is exchanged over the reliable "control" WebRTC DataChannel.
 type ControlMessage struct {
-	Kind            string            `json:"kind"`
-	InputGranted    *bool             `json:"input_granted,omitempty"`
-	Reason          string            `json:"reason,omitempty"`
-	QualityOverride string            `json:"quality_override,omitempty"`
-	DisplayID       string            `json:"display_id,omitempty"`
-	Input           *InputEvent       `json:"input,omitempty"`
-	Stats           *PeerQualityStats `json:"stats,omitempty"`
-	Annotation      *AnnotationEvent  `json:"annotation,omitempty"`
-	SentAt          time.Time         `json:"sent_at,omitempty"`
+	Kind             string                 `json:"kind"`
+	InputGranted     *bool                  `json:"input_granted,omitempty"`
+	Reason           string                 `json:"reason,omitempty"`
+	QualityOverride  string                 `json:"quality_override,omitempty"`
+	DisplayID        string                 `json:"display_id,omitempty"`
+	TargetID         string                 `json:"target_id,omitempty"`
+	SenderID         string                 `json:"sender_id,omitempty"`
+	SenderName       string                 `json:"sender_name,omitempty"`
+	ControllerID     string                 `json:"controller_id,omitempty"`
+	Sharing          *bool                  `json:"sharing,omitempty"`
+	CanRemoteControl *bool                  `json:"can_remote_control,omitempty"`
+	RoomState        *RoomShareControlState `json:"room_state,omitempty"`
+	Input            *InputEvent            `json:"input,omitempty"`
+	Stats            *PeerQualityStats      `json:"stats,omitempty"`
+	Annotation       *AnnotationEvent       `json:"annotation,omitempty"`
+	SentAt           time.Time              `json:"sent_at,omitempty"`
 }
 
 // ICEServer describes one STUN/TURN server a browser PeerConnection should use.

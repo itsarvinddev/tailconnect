@@ -14,6 +14,7 @@ import type {
   DeviceInvite,
   DeviceInvitesResponse,
   DirectConnectRequest,
+  DisplayInfo,
   ErrorResponse,
   HealthResponse,
   ICEServersResponse,
@@ -55,6 +56,33 @@ export interface RemoteProbeResponse {
   proxy_prefix?: string;
   health?: HealthResponse;
   error?: string;
+}
+
+export interface LocalShareStatusResponse {
+  active: boolean;
+  room_id?: string;
+  participant_id?: string;
+  display_id?: string;
+  codec?: string;
+  frames_sent: number;
+  ice_state?: string;
+  error?: string;
+  input_ready: boolean;
+  input_backend?: string;
+  input_hint?: string;
+  capture_ready: boolean;
+  displays?: DisplayInfo[];
+}
+
+export interface LocalShareStartRequest {
+  proxy_prefix?: string;
+  room_id: string;
+  participant_id: string;
+  token: string;
+  display_id?: string;
+  target_fps?: number;
+  bitrate_kbps?: number;
+  audio_enabled?: boolean;
 }
 
 export class ApiError extends Error {
@@ -123,6 +151,41 @@ export const api = {
       undefined,
       { localOnly: true },
     ),
+
+  /** Local Desktop App bridge (always hits 127.0.0.1 even when connected to a remote room). */
+  getLocalShareStatus: (): Promise<LocalShareStatusResponse> =>
+    requestJSON<LocalShareStatusResponse>('/api/local/share/status', undefined, {
+      localOnly: true,
+    }),
+
+  startLocalShare: (req: LocalShareStartRequest): Promise<LocalShareStatusResponse> =>
+    requestJSON<LocalShareStatusResponse>(
+      '/api/local/share/start',
+      {
+        method: 'POST',
+        body: JSON.stringify(req),
+      },
+      { localOnly: true },
+    ),
+
+  stopLocalShare: (): Promise<LocalShareStatusResponse> =>
+    requestJSON<LocalShareStatusResponse>(
+      '/api/local/share/stop',
+      { method: 'POST' },
+      { localOnly: true },
+    ),
+
+  releaseLocalInput: (): Promise<{ released: boolean }> =>
+    requestJSON<{ released: boolean }>(
+      '/api/local/input/release',
+      { method: 'POST' },
+      { localOnly: true },
+    ),
+
+  localInputWebSocketURL: (): string => {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}/api/local/input/ws`;
+  },
 
   /** STUN/TURN servers for the browser PeerConnection (requires a valid room token). */
   getICEServers: (roomId: string, token: string): Promise<ICEServersResponse> => {

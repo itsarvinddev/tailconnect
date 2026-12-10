@@ -205,9 +205,7 @@ export function GuestJoinView({
       <main className="mx-auto flex w-full max-w-[348px] flex-1 flex-col items-center justify-center px-6 pb-16 text-center">
         <TailAssistLogo size={44} className="shrink-0" />
 
-        <h1 className="mt-4 text-[20px] font-semibold tracking-tight text-ink">
-          Join Remote Session
-        </h1>
+        <h1 className="mt-4 text-[20px] font-semibold tracking-tight text-ink">Join Meeting</h1>
         <p className="mt-1 text-[13px] text-ink-2">
           Enter your name and the 6-digit PIN shared by the host.
         </p>
@@ -219,7 +217,7 @@ export function GuestJoinView({
             </div>
             <p className="text-sm font-semibold text-ink">Waiting for host approval</p>
             <p className="text-xs leading-relaxed text-ink-2">
-              The remote screen opens automatically as soon as the host allows your request.
+              You will join the meeting automatically as soon as the host admits your request.
             </p>
           </div>
         ) : approvalState === 'revoked' ? (
@@ -308,7 +306,7 @@ export function GuestJoinView({
 
         <p className="mt-6 inline-flex items-center gap-1.5 text-[11.5px] text-ink-3">
           <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
-          Direct WebRTC · Host approves view &amp; control
+          Direct WebRTC · Share screen &amp; remote control either way
         </p>
       </main>
     </div>

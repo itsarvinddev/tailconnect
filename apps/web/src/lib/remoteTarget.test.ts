@@ -45,30 +45,6 @@ describe('remoteTarget cross-topology routing & invite parser', () => {
     });
   });
 
-  it('parses Browser-to-Browser relay links and zero-server SDP codes', () => {
-    expect(
-      parseJoinTarget('https://app.tailassist.dev/?b2b=b2b_xyz&token=gtok&signal=https://sig.dev'),
-    ).toEqual({
-      kind: 'b2b_room',
-      roomId: 'b2b_xyz',
-      token: 'gtok',
-      signalBaseURL: 'https://sig.dev',
-      pin: undefined,
-    });
-
-    expect(parseJoinTarget('TA-P2P-OFFER-eyJzZHAiOiJ2PTAifQ')).toEqual({
-      kind: 'b2b_code',
-      role: 'offer',
-      code: 'TA-P2P-OFFER-eyJzZHAiOiJ2PTAifQ',
-    });
-
-    expect(parseJoinTarget('TA-P2P-ANSWER-eyJzZHAiOiJ2PTAifQ')).toEqual({
-      kind: 'b2b_code',
-      role: 'answer',
-      code: 'TA-P2P-ANSWER-eyJzZHAiOiJ2PTAifQ',
-    });
-  });
-
   it('parses custom tailassist:// deep links and bare Tailscale hosts', () => {
     expect(parseJoinTarget('tailassist://join?host=mac.tail.ts.net&room=rm_1&token=tok_2')).toEqual(
       {

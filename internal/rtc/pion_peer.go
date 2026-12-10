@@ -25,6 +25,27 @@ const HostScreenPublisherID = "p_host_share"
 // without colliding with p_host (presence WS) or p_host_share (screen relay).
 const HostMeetPeerID = "p_host_meet"
 
+// PeerScreenPublisherPrefix identifies a joined member's dedicated native
+// screen-share PeerConnection (e.g. "p_share_p_abc123"), allowing any room
+// member to share their OS display via HostMiniSFU (including macOS WKWebView
+// where navigator.mediaDevices.getDisplayMedia is unavailable).
+const PeerScreenPublisherPrefix = "p_share_"
+
+// IsPeerScreenPublisher reports whether peerID is a non-host member's native
+// screen-share publisher PeerConnection ("p_share_<participantID>").
+func IsPeerScreenPublisher(peerID string) bool {
+	return strings.HasPrefix(peerID, PeerScreenPublisherPrefix) && len(peerID) > len(PeerScreenPublisherPrefix)
+}
+
+// PeerScreenPublisherOwner strips the PeerScreenPublisherPrefix if present,
+// returning the underlying participant ID.
+func PeerScreenPublisherOwner(peerID string) string {
+	if IsPeerScreenPublisher(peerID) {
+		return strings.TrimPrefix(peerID, PeerScreenPublisherPrefix)
+	}
+	return peerID
+}
+
 // PionPeerConfig configures a production Pion WebRTC PeerConnection session.
 type PionPeerConfig struct {
 	PeerID            string
@@ -528,14 +549,23 @@ func sdpSupportsH264(offerSDP string) bool {
 
 func newScreenVideoTrack(codec string) (*webrtc.TrackLocalStaticRTP, rtp.Packetizer, error) {
 	if normalizeVideoCodec(codec) == "h264" {
+		return NewScreenTrackForCodec("h264", "screen-video-h264", "tailassist-host")
+	}
+	return NewScreenTrackForCodec("vp8", "screen-video", "tailassist-host")
+}
+
+// NewScreenTrackForCodec creates a Pion RTP video track and matching packetizer
+// for either H.264 Annex-B or VP8 frames with the specified track and stream IDs.
+func NewScreenTrackForCodec(codec, trackID, streamID string) (*webrtc.TrackLocalStaticRTP, rtp.Packetizer, error) {
+	if normalizeVideoCodec(codec) == "h264" {
 		track, err := webrtc.NewTrackLocalStaticRTP(
 			webrtc.RTPCodecCapability{
 				MimeType:    webrtc.MimeTypeH264,
 				ClockRate:   90000,
 				SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
 			},
-			"screen-video-h264",
-			"tailassist-host",
+			trackID,
+			streamID,
 		)
 		if err != nil {
 			return nil, nil, err
@@ -553,8 +583,8 @@ func newScreenVideoTrack(codec string) (*webrtc.TrackLocalStaticRTP, rtp.Packeti
 
 	track, err := webrtc.NewTrackLocalStaticRTP(
 		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8},
-		"screen-video",
-		"tailassist-host",
+		trackID,
+		streamID,
 	)
 	if err != nil {
 		return nil, nil, err

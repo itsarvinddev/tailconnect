@@ -7,14 +7,13 @@ import type {
   TailnetPeer,
   TailnetStatusResponse,
 } from '@tailassist/protocol';
-import { Globe, Monitor, MousePointer2, Radio, Settings, UserCheck, UserX } from 'lucide-react';
+import { Monitor, Radio, Settings, UserCheck, UserX } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { TailAssistLogo } from './components/BrandLogo';
 import { ThemeSwitcher } from './components/ThemeSwitcher';
 import { GuestJoinView } from './features/guest/GuestJoinView';
 import { HomeView } from './features/home/HomeView';
 import { type JoinModalResult, JoinSessionModal } from './features/home/JoinSessionModal';
-import type { BrowserP2PInitialConfig } from './features/p2p/BrowserP2PWorkspace';
 import { api } from './lib/api';
 import { setApiBasePath } from './lib/remoteTarget';
 import { SignalingSocket } from './lib/ws';
@@ -24,9 +23,6 @@ const SessionWorkspace = lazy(() =>
 );
 const SettingsPanel = lazy(() =>
   import('./features/settings/SettingsPanel').then((m) => ({ default: m.SettingsPanel })),
-);
-const BrowserP2PWorkspace = lazy(() =>
-  import('./features/p2p/BrowserP2PWorkspace').then((m) => ({ default: m.BrowserP2PWorkspace })),
 );
 
 function ViewLoadingFallback() {
@@ -57,22 +53,6 @@ export function App() {
     const token = params.get('token')?.trim();
     const initialPin = params.get('pin')?.trim() || undefined;
     return roomId && token ? { roomId, token, initialPin } : null;
-  });
-
-  const [b2bConfig, setB2bConfig] = useState<BrowserP2PInitialConfig | null>(() => {
-    const params = new URLSearchParams(window.location.search);
-    const roomId = params.get('b2b')?.trim();
-    const token = params.get('token')?.trim();
-    if (roomId && token) {
-      return {
-        role: 'guest',
-        roomId,
-        token,
-        signalBaseURL: params.get('signal')?.trim() || undefined,
-        initialPin: params.get('pin')?.trim() || undefined,
-      };
-    }
-    return null;
   });
 
   const [joinModalOpen, setJoinModalOpen] = useState(false);
@@ -210,33 +190,16 @@ export function App() {
 
   const handleJoinResolved = useCallback((result: JoinModalResult) => {
     setJoinModalOpen(false);
-    if (result.kind === 'desktop_room') {
-      setApiBasePath(result.proxyPrefix);
-      setGuestLink({
-        roomId: result.roomId,
-        token: result.token,
-        initialPin: result.pin,
-        initialParticipantId: result.participantId,
-        initialApprovalState: result.approvalState,
-        initialDisplayName: result.displayName,
-        proxyPrefix: result.proxyPrefix,
-        remoteHostLabel: result.hostLabel,
-      });
-      return;
-    }
-    if (result.kind === 'b2b_room') {
-      setB2bConfig({
-        role: 'guest',
-        roomId: result.roomId,
-        token: result.token,
-        signalBaseURL: result.signalBaseURL,
-        initialPin: result.pin,
-      });
-      return;
-    }
-    setB2bConfig({
-      role: 'guest_code',
-      offerCode: result.offerCode,
+    setApiBasePath(result.proxyPrefix);
+    setGuestLink({
+      roomId: result.roomId,
+      token: result.token,
+      initialPin: result.pin,
+      initialParticipantId: result.participantId,
+      initialApprovalState: result.approvalState,
+      initialDisplayName: result.displayName,
+      proxyPrefix: result.proxyPrefix,
+      remoteHostLabel: result.hostLabel,
     });
   }, []);
 
@@ -331,7 +294,7 @@ export function App() {
         });
         await loadState();
         setActiveRoomId(roomId);
-        setAutoStartShare(true);
+        setAutoStartShare(false);
         setView('session');
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to approve incoming request');
@@ -366,22 +329,7 @@ export function App() {
       .map((participant) => ({ room, participant })),
   );
 
-  // Direct Browser-to-Browser P2P Workspace (works with zero desktop install on any browser/OS).
-  if (b2bConfig) {
-    return (
-      <Suspense fallback={<ViewLoadingFallback />}>
-        <BrowserP2PWorkspace
-          config={b2bConfig}
-          onExit={() => {
-            window.history.replaceState({}, '', '/');
-            setB2bConfig(null);
-          }}
-        />
-      </Suspense>
-    );
-  }
-
-  // Guest browser links & in-app Desktop-to-Desktop connections get a distraction-free viewer studio.
+  // Guest browser links & in-app Desktop-to-Desktop connections enter the unified Meet + Remote Control studio.
   if (guestLink) {
     return (
       <GuestJoinView
@@ -513,7 +461,7 @@ export function App() {
               >
                 <span className="flex items-center gap-2.5">
                   <Radio className="h-4 w-4 text-live" />
-                  Live Session
+                  Live Meeting
                 </span>
                 {pendingTotal > 0 ? (
                   <span className="rounded-full bg-warn-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-warn-text">
@@ -524,25 +472,6 @@ export function App() {
                 )}
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={() =>
-                setB2bConfig({
-                  role: 'host',
-                  hostName: tailnetStatus?.hostname ?? health?.hostname ?? 'Browser Host',
-                })
-              }
-              className="flex h-8 w-full items-center justify-between rounded-md px-2.5 text-[13px] font-medium text-ink-2 transition hover:bg-surface hover:text-ink"
-            >
-              <span className="flex items-center gap-2.5">
-                <Globe className="h-4 w-4 text-ink-3" />
-                Browser P2P
-              </span>
-              <span className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[9.5px] text-ink-3">
-                P2P
-              </span>
-            </button>
 
             <button
               type="button"
@@ -605,7 +534,7 @@ export function App() {
 
       {/* Main Workbench Pane */}
       <main className="flex min-w-0 flex-1 flex-col bg-canvas">
-        {/* Global Incoming Remote Assist Approval Banner (TeamViewer-style) */}
+        {/* Global Incoming Meeting Join Request Banner */}
         {pendingRequests.length > 0 && (
           <div className="divide-y divide-line border-b border-warn/40 bg-warn-soft/80">
             {pendingRequests.map(({ room, participant }) => (
@@ -617,7 +546,7 @@ export function App() {
                   <span className="h-2 w-2 animate-pulse rounded-full bg-warn" />
                   <div>
                     <span className="font-semibold text-ink">{participant.display_name}</span>{' '}
-                    <span className="text-ink-2">wants to connect to this computer</span>
+                    <span className="text-ink-2">wants to join your meeting</span>
                     {participant.tailnet_login && (
                       <span className="ml-1.5 font-mono text-[11px] text-ink-3">
                         ({participant.tailnet_login})
@@ -629,20 +558,11 @@ export function App() {
                   <button
                     type="button"
                     disabled={approvingId === participant.id}
-                    onClick={() => void handleQuickApprove(room.id, participant.id, true)}
+                    onClick={() => void handleQuickApprove(room.id, participant.id, false)}
                     className="ta-primary-shadow inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50"
                   >
-                    <MousePointer2 className="h-3.5 w-3.5" />
-                    Allow Remote Control
-                  </button>
-                  <button
-                    type="button"
-                    disabled={approvingId === participant.id}
-                    onClick={() => void handleQuickApprove(room.id, participant.id, false)}
-                    className="ta-control-shadow inline-flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
-                  >
-                    <UserCheck className="h-3.5 w-3.5 text-live-text" />
-                    View Only
+                    <UserCheck className="h-3.5 w-3.5" />
+                    Admit to Meeting
                   </button>
                   <button
                     type="button"
@@ -682,12 +602,6 @@ export function App() {
               setView('session');
             }}
             onOpenJoinModal={() => setJoinModalOpen(true)}
-            onStartBrowserP2P={() =>
-              setB2bConfig({
-                role: 'host',
-                hostName: tailnetStatus?.hostname ?? health?.hostname ?? 'Browser Host',
-              })
-            }
             onConnectPeer={handleConnectPeer}
             onConnectTarget={handleConnectTarget}
             onResolveJoin={handleJoinResolved}

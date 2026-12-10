@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -43,15 +44,20 @@ type MiniSFUConfig struct {
 
 type publishedTrack struct {
 	publisherID string
+	ownerID     string
 	trackID     string
 	kind        string
+	isScreen    bool
+	pubPeer     *PionPeerSession
+	remoteSSRC  uint32
 	local       *webrtc.TrackLocalStaticRTP
 	stopCh      chan struct{}
 }
 
 type sfuPeerEntry struct {
-	session *PionPeerSession
-	senders map[string]*webrtc.RTPSender // trackID -> sender on this peer's PC
+	session     *PionPeerSession
+	isScreenPub bool
+	senders     map[string]*webrtc.RTPSender // trackID -> sender on this peer's PC
 }
 
 // HostMiniSFU implements zero-transcode RTP packet forwarding for 3–6 Meet
@@ -91,28 +97,44 @@ func (s *HostMiniSFU) AddPeer(_ context.Context, peer PeerSession) error {
 	}
 
 	peerID := pionPeer.PeerID()
+	isScreenPub := IsPeerScreenPublisher(peerID)
 
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return errors.New("mini-sfu is closed")
 	}
-	if _, exists := s.peers[peerID]; !exists && len(s.peers) >= s.cfg.MaxPeers {
-		s.mu.Unlock()
-		return fmt.Errorf("%w (%d)", ErrMeetRoomFull, s.cfg.MaxPeers)
+	if !isScreenPub {
+		if _, exists := s.peers[peerID]; !exists {
+			meetPeerCount := 0
+			for _, p := range s.peers {
+				if !p.isScreenPub {
+					meetPeerCount++
+				}
+			}
+			if meetPeerCount >= s.cfg.MaxPeers {
+				s.mu.Unlock()
+				return fmt.Errorf("%w (%d)", ErrMeetRoomFull, s.cfg.MaxPeers)
+			}
+		}
 	}
 
 	entry := &sfuPeerEntry{
-		session: pionPeer,
-		senders: make(map[string]*webrtc.RTPSender),
+		session:     pionPeer,
+		isScreenPub: isScreenPub,
+		senders:     make(map[string]*webrtc.RTPSender),
 	}
 	s.peers[peerID] = entry
 
 	// Snapshot existing tracks published by other peers so the new peer subscribes immediately.
-	existing := make([]*publishedTrack, 0, len(s.tracks))
-	for _, tr := range s.tracks {
-		if tr.publisherID != peerID {
-			existing = append(existing, tr)
+	// Sendonly native screen publishers (p_share_*) never subscribe to other peers' tracks.
+	var existing []*publishedTrack
+	if !isScreenPub {
+		existing = make([]*publishedTrack, 0, len(s.tracks))
+		for _, tr := range s.tracks {
+			if tr.publisherID != peerID && (!tr.isScreen || tr.ownerID != peerID) {
+				existing = append(existing, tr)
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -125,7 +147,16 @@ func (s *HostMiniSFU) AddPeer(_ context.Context, peer PeerSession) error {
 				cur.senders[tr.trackID] = sender
 			}
 			s.mu.Unlock()
-			go drainRTCP(sender)
+			if tr.kind == webrtc.RTPCodecTypeVideo.String() && tr.pubPeer != nil && tr.remoteSSRC != 0 {
+				pubSession := tr.pubPeer
+				ssrc := tr.remoteSSRC
+				go drainRTCPWithPLI(sender, func() {
+					_ = pubSession.SendPLI(ssrc)
+				})
+				_ = pubSession.SendPLI(ssrc)
+			} else {
+				go drainRTCP(sender)
+			}
 			attachedAny = true
 		}
 	}
@@ -183,19 +214,28 @@ func (s *HostMiniSFU) RemovePeer(peerID string) error {
 	return nil
 }
 
-// PeerCount returns the current number of participants attached to the Mini-SFU.
+// PeerCount returns the current number of participants attached to the Mini-SFU
+// (excluding auxiliary sendonly screen-share publishers).
 func (s *HostMiniSFU) PeerCount() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return len(s.peers)
+	count := 0
+	for _, p := range s.peers {
+		if !p.isScreenPub {
+			count++
+		}
+	}
+	return count
 }
 
 // Stats snapshots Mini-SFU participant count, active tracks, and forwarded RTP count.
 func (s *HostMiniSFU) Stats() MiniSFUStats {
 	s.mu.RLock()
 	peerIDs := make([]string, 0, len(s.peers))
-	for id := range s.peers {
-		peerIDs = append(peerIDs, id)
+	for id, p := range s.peers {
+		if !p.isScreenPub {
+			peerIDs = append(peerIDs, id)
+		}
 	}
 	trackCount := len(s.tracks)
 	s.mu.RUnlock()
@@ -233,17 +273,30 @@ func (s *HostMiniSFU) Close() error {
 }
 
 func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeerSession, remote *webrtc.TrackRemote) {
+	isScreen := IsPeerScreenPublisher(publisherID) ||
+		strings.HasPrefix(remote.StreamID(), "screen-") ||
+		strings.HasPrefix(remote.ID(), "screen-")
+	ownerID := PeerScreenPublisherOwner(publisherID)
+
 	trackID := publisherID + "-" + remote.ID()
 	streamID := "meet-" + publisherID
+	if isScreen {
+		streamID = "screen-" + ownerID
+	}
 	local, err := webrtc.NewTrackLocalStaticRTP(remote.Codec().RTPCodecCapability, trackID, streamID)
 	if err != nil {
 		return
 	}
 
+	remoteSSRC := uint32(remote.SSRC())
 	pub := &publishedTrack{
 		publisherID: publisherID,
+		ownerID:     ownerID,
 		trackID:     trackID,
 		kind:        remote.Kind().String(),
+		isScreen:    isScreen,
+		pubPeer:     pubPeer,
+		remoteSSRC:  remoteSSRC,
 		local:       local,
 		stopCh:      make(chan struct{}),
 	}
@@ -257,9 +310,13 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 
 	others := make([]*sfuPeerEntry, 0, len(s.peers))
 	for id, entry := range s.peers {
-		if id != publisherID {
-			others = append(others, entry)
+		if id == publisherID || entry.isScreenPub {
+			continue
 		}
+		if isScreen && id == ownerID {
+			continue
+		}
+		others = append(others, entry)
 	}
 	s.mu.Unlock()
 
@@ -268,7 +325,13 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 			s.mu.Lock()
 			other.senders[trackID] = sender
 			s.mu.Unlock()
-			go drainRTCP(sender)
+			if remote.Kind() == webrtc.RTPCodecTypeVideo && remoteSSRC != 0 {
+				go drainRTCPWithPLI(sender, func() {
+					_ = pubPeer.SendPLI(remoteSSRC)
+				})
+			} else {
+				go drainRTCP(sender)
+			}
 			if s.cfg.OnPeerNeedsOffer != nil {
 				s.cfg.OnPeerNeedsOffer(other.session.PeerID())
 			}
@@ -279,8 +342,10 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 		s.cfg.OnTrackPublished(publisherID, trackID, pub.kind)
 	}
 
-	// For video tracks, send periodic PLI so newly joined peers get clean keyframes.
+	// For video tracks, request an immediate keyframe and send periodic PLI so
+	// subscribers decode crisp screen/camera video immediately.
 	if remote.Kind() == webrtc.RTPCodecTypeVideo {
+		_ = pubPeer.SendPLI(remoteSSRC)
 		go func() {
 			ticker := time.NewTicker(s.cfg.PLIInterval)
 			defer ticker.Stop()
@@ -290,7 +355,7 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 					return
 				case <-ticker.C:
 					_ = pubPeer.pc.WriteRTCP([]rtcp.Packet{
-						&rtcp.PictureLossIndication{MediaSSRC: uint32(remote.SSRC())},
+						&rtcp.PictureLossIndication{MediaSSRC: remoteSSRC},
 					})
 				}
 			}

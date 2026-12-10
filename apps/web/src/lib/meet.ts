@@ -1,16 +1,29 @@
 import type { MeetParticipant } from '@tailassist/protocol';
 
 const MEET_STREAM_PREFIX = 'meet-';
+const SCREEN_STREAM_PREFIX = 'screen-';
 
 /**
  * Extracts the publishing participant ID from a HostMiniSFU forwarded stream ID
- * (`meet-<peerID>`). Returns null for the host screen stream (`tailassist-host`).
+ * (`meet-<peerID>`). Returns null for screen streams.
  */
 export function parseMeetStreamPeerId(streamId: string | undefined | null): string | null {
   if (!streamId?.startsWith(MEET_STREAM_PREFIX)) {
     return null;
   }
   const peerId = streamId.slice(MEET_STREAM_PREFIX.length).trim();
+  return peerId.length > 0 ? peerId : null;
+}
+
+/**
+ * Extracts the owning participant ID from a HostMiniSFU forwarded screen-share
+ * stream ID (`screen-<peerID>`).
+ */
+export function parseScreenStreamPeerId(streamId: string | undefined | null): string | null {
+  if (!streamId?.startsWith(SCREEN_STREAM_PREFIX)) {
+    return null;
+  }
+  const peerId = streamId.slice(SCREEN_STREAM_PREFIX.length).trim();
   return peerId.length > 0 ? peerId : null;
 }
 

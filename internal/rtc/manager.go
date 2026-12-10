@@ -121,9 +121,10 @@ func (m *Manager) Router() *DataChannelRouter {
 func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP string) (string, error) {
 	isHostPublisher := peerID == HostScreenPublisherID
 	isHostMeet := peerID == HostMeetPeerID
+	isPeerScreenPub := IsPeerScreenPublisher(peerID)
 
 	// Fast path: in-place renegotiation on an existing PeerConnection (matching ICE ufrag).
-	if !isHostPublisher {
+	if !isHostPublisher && !isPeerScreenPub {
 		if existing := m.getPeer(roomID, peerID); existing != nil && existing.MatchesRemoteICEUfrag(offerSDP) {
 			answerSDP, needsFollowUp, err := existing.ApplyRemoteOffer(ctx, offerSDP)
 			if err != nil {
@@ -147,7 +148,7 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 		PeerID:        peerID,
 		ICE:           m.cfg.ICE,
 		Router:        m.cfg.Router,
-		PublisherOnly: isHostPublisher || isHostMeet,
+		PublisherOnly: isHostPublisher || isHostMeet || isPeerScreenPub,
 		VideoCodec:    videoCodec,
 		OnICECandidate: func(pid, candidateJSON string) {
 			if m.cfg.OnICECandidate != nil {
@@ -158,7 +159,7 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 			if state == webrtc.PeerConnectionStateConnected {
 				m.mu.Lock()
 				if rs, ok := m.rooms[roomID]; ok {
-					if !isHostPublisher {
+					if !isHostPublisher && !isPeerScreenPub {
 						rs.anyConnected = true
 						if stats.RelayedViaDERP {
 							rs.anyRelayed = true
@@ -166,7 +167,7 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 					}
 				}
 				m.mu.Unlock()
-				if !isHostPublisher && !isHostMeet {
+				if !isHostPublisher && !isHostMeet && !isPeerScreenPub {
 					// Immediately request a fresh keyframe from the host screen publisher
 					// (with one short follow-up) so newly connected viewers render crisp video immediately.
 					m.RequestRoomKeyframe(roomID)
@@ -191,7 +192,7 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 			}
 		},
 		OnKeyframeRequest: func(_ string) {
-			if !isHostPublisher && !isHostMeet {
+			if !isHostPublisher && !isHostMeet && !isPeerScreenPub {
 				m.RequestRoomKeyframe(roomID)
 			}
 		},
@@ -274,7 +275,7 @@ func (m *Manager) HandleAnswer(_ context.Context, roomID, peerID, answerSDP stri
 // schedulePeerRenegotiation coalesces rapid track additions/removals (such as
 // simultaneous mic + camera activation) into a single host-initiated SDP offer.
 func (m *Manager) schedulePeerRenegotiation(roomID, peerID string) {
-	if m.cfg.OnRenegotiateOffer == nil || peerID == HostScreenPublisherID {
+	if m.cfg.OnRenegotiateOffer == nil || peerID == HostScreenPublisherID || IsPeerScreenPublisher(peerID) {
 		return
 	}
 	m.mu.Lock()
@@ -541,6 +542,9 @@ func (rs *roomRTCState) rebuildPeerSnapLocked() {
 	}
 	snap := make([]*PionPeerSession, 0, len(rs.peers))
 	for _, p := range rs.peers {
+		if p.cfg.PublisherOnly {
+			continue
+		}
 		snap = append(snap, p)
 	}
 	rs.peerSnap = snap

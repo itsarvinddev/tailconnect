@@ -5,7 +5,9 @@ import type {
   ClipboardEvent,
   HealthResponse,
   InputEvent,
+  MeetParticipant,
   Room,
+  RoomShareControlState,
   RoomStatsResponse,
   SignalEnvelope,
   TailnetStatusResponse,
@@ -64,7 +66,7 @@ import { ShortcutSheetDialog } from '../../components/session/ShortcutSheetDialo
 import { ThemeSwitcher } from '../../components/ThemeSwitcher';
 import { RemoteTouchLayer } from '../../components/touch/RemoteTouchLayer';
 import { ANNOTATION_PALETTE, AnnotationStore, type AnnotationTool } from '../../lib/annotations';
-import { ApiError, api } from '../../lib/api';
+import { ApiError, api, type LocalShareStatusResponse } from '../../lib/api';
 import { applyAudioSinkId, loadPreferredDevices } from '../../lib/audio/devices';
 import {
   isNoiseSuppressionSupported,
@@ -91,6 +93,7 @@ import {
   SessionRecorder,
   triggerRecordingDownload,
 } from '../../lib/recorder';
+import { getApiBasePath } from '../../lib/remoteTarget';
 import { captureVideoScreenshot } from '../../lib/screenshot';
 import { resolveSessionShortcut } from '../../lib/shortcuts';
 import {
@@ -99,6 +102,7 @@ import {
   INITIAL_MEET_LOCAL,
   type MeetLocalState,
   type MeetPeerStream,
+  PEER_SCREEN_PUBLISHER_PREFIX,
   TailAssistHostSharer,
   TailAssistWebRTC,
   type WebRTCSessionSnapshot,
@@ -264,6 +268,27 @@ export function SessionWorkspace({
   const sharerRef = useRef<TailAssistHostSharer | null>(null);
   const hostVideoRef = useRef<HTMLVideoElement | null>(null);
 
+  // Unified bidirectional room state (single source of truth for Meet + Screen Share + Remote Control)
+  const [roomState, setRoomState] = useState<RoomShareControlState | null>(null);
+  const [hostMeetSnap, setHostMeetSnap] = useState<WebRTCSessionSnapshot>(INITIAL_RTC);
+  const [hostRemoteStream, setHostRemoteStream] = useState<MediaStream | null>(null);
+  const [peerScreenStreams, setPeerScreenStreams] = useState<Record<string, MediaStream>>({});
+
+  // Joined Desktop App member local daemon bridge (native capture + loopback HID injection)
+  const [localDaemonStatus, setLocalDaemonStatus] = useState<LocalShareStatusResponse | null>(null);
+  const [peerShareStarting, setPeerShareStarting] = useState(false);
+  const [peerBrowserShareState, setPeerBrowserShareState] = useState<HostScreenShareState>({
+    active: false,
+    connecting: false,
+    connectionState: 'idle',
+    error: null,
+  });
+  const [peerPreviewStream, setPeerPreviewStream] = useState<MediaStream | null>(null);
+  const peerSharerRef = useRef<TailAssistHostSharer | null>(null);
+  const localInputWsRef = useRef<WebSocket | null>(null);
+  const isPeerSharingLocalRef = useRef(false);
+  const myGrantedControllersRef = useRef<string[]>([]);
+
   // Viewer WebRTC + remote control ergonomics state
   const [rtcSnap, setRtcSnap] = useState<WebRTCSessionSnapshot>(INITIAL_RTC);
   const [remoteVideoReady, setRemoteVideoReady] = useState(false);
@@ -352,6 +377,14 @@ export function SessionWorkspace({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [qrOpen]);
 
+  // Primitive viewer identifiers so parent re-renders NEVER tear down WebRTC.
+  const viewerRoomId = viewerSession?.roomId ?? '';
+  const viewerParticipantId = viewerSession?.participantId ?? '';
+  const viewerToken = viewerSession?.token ?? '';
+  const myActorId = isHost ? 'p_host' : viewerParticipantId;
+
+  const inputReady = roomStats?.input_ready ?? hostHealth?.input_ready ?? true;
+
   // Host sharer lifecycle: prefers Native OS Capture (works inside macOS WKWebView
   // and Linux standalone app with zero mirror loop), falling back seamlessly to
   // browser getDisplayMedia if native capture is unavailable or cancelled.
@@ -362,12 +395,20 @@ export function SessionWorkspace({
     const sharer = new TailAssistHostSharer({
       roomId: hostRoom.id,
       token: hostRoom.token,
-      onStateChange: setShareState,
+      onStateChange: (next) => {
+        setShareState(next);
+        if (!next.active && !next.connecting) {
+          hostMeetRef.current?.announceScreenShare(false, false);
+        }
+      },
       onLocalStream: setHostPreviewStream,
     });
     sharerRef.current = sharer;
-    await sharer.start();
-  }, [hostRoom?.id, hostRoom?.token]);
+    const ok = await sharer.start();
+    if (ok) {
+      hostMeetRef.current?.announceScreenShare(true, inputReady);
+    }
+  }, [hostRoom?.id, hostRoom?.token, inputReady]);
 
   const startHostScreenShare = useCallback(async () => {
     if (!hostRoom?.token || nativeStarting) return;
@@ -377,6 +418,7 @@ export function SessionWorkspace({
       const status = await api.getCaptureStatus();
       setNativeCapture(status);
       if (status.streaming) {
+        hostMeetRef.current?.announceScreenShare(true, inputReady);
         return;
       }
       if (status.capture_ready) {
@@ -392,6 +434,7 @@ export function SessionWorkspace({
         });
         setNativeCapture(started);
         if (started.streaming) {
+          hostMeetRef.current?.announceScreenShare(true, inputReady);
           return;
         }
       }
@@ -407,18 +450,174 @@ export function SessionWorkspace({
     if (typeof navigator.mediaDevices?.getDisplayMedia === 'function') {
       await startHostBrowserShare();
     }
-  }, [hostRoom?.token, nativeStarting, startHostBrowserShare]);
+  }, [hostRoom?.token, nativeStarting, startHostBrowserShare, inputReady]);
 
-  const stopHostScreenShare = useCallback(() => {
+  const stopHostScreenShare = useCallback((announce = true) => {
     sharerRef.current?.stop();
     sharerRef.current = null;
     void api
       .stopCapture()
       .then((next) => setNativeCapture(next))
       .catch(() => {});
+    if (announce) {
+      hostMeetRef.current?.announceScreenShare(false, false);
+    }
   }, []);
 
-  const isSharingScreen = shareState.active || Boolean(nativeCapture?.streaming);
+  // Joined member (B) screen-share lifecycle: uses local Desktop App native
+  // publisher (/api/local/share/start) so macOS WKWebView, Linux, and Windows
+  // share hardware-encoded video + support bidirectional remote control! Falls
+  // back cleanly to browser getDisplayMedia for pure browser guests.
+  const startPeerBrowserShare = useCallback(async () => {
+    if (!viewerRoomId || !viewerParticipantId || !viewerToken) return;
+    setNotice(null);
+    peerSharerRef.current?.stop();
+    const sharer = new TailAssistHostSharer({
+      roomId: viewerRoomId,
+      token: viewerToken,
+      publisherId: `${PEER_SCREEN_PUBLISHER_PREFIX}${viewerParticipantId}`,
+      onStateChange: (next) => {
+        setPeerBrowserShareState(next);
+        if (!next.active && !next.connecting) {
+          rtcRef.current?.announceScreenShare(false, false);
+        }
+      },
+      onLocalStream: setPeerPreviewStream,
+    });
+    peerSharerRef.current = sharer;
+    const ok = await sharer.start();
+    if (ok) {
+      rtcRef.current?.announceScreenShare(true, false);
+    }
+  }, [viewerRoomId, viewerParticipantId, viewerToken]);
+
+  const startPeerScreenShare = useCallback(async () => {
+    if (!viewerRoomId || !viewerParticipantId || !viewerToken || peerShareStarting) return;
+    setNotice(null);
+    setPeerShareStarting(true);
+    try {
+      let localStatus = localDaemonStatus;
+      if (!localStatus) {
+        try {
+          localStatus = await api.getLocalShareStatus();
+          setLocalDaemonStatus(localStatus);
+        } catch {
+          localStatus = null;
+        }
+      }
+      if (localStatus?.capture_ready) {
+        peerSharerRef.current?.stop();
+        peerSharerRef.current = null;
+        const started = await api.startLocalShare({
+          proxy_prefix: getApiBasePath(),
+          room_id: viewerRoomId,
+          participant_id: viewerParticipantId,
+          token: viewerToken,
+          display_id: localStatus.displays?.[0]?.id || 'display-0',
+          target_fps: 30,
+          audio_enabled: true,
+        });
+        setLocalDaemonStatus(started);
+        if (started.active) {
+          rtcRef.current?.announceScreenShare(true, Boolean(started.input_ready));
+          return;
+        }
+      }
+    } catch (err) {
+      if (typeof navigator.mediaDevices?.getDisplayMedia !== 'function') {
+        setNotice(err instanceof Error ? err.message : 'Unable to start screen sharing');
+        return;
+      }
+    } finally {
+      setPeerShareStarting(false);
+    }
+    if (typeof navigator.mediaDevices?.getDisplayMedia === 'function') {
+      await startPeerBrowserShare();
+    } else {
+      setNotice(
+        'Screen sharing requires the TailAssist Desktop App or a browser supporting screen capture.',
+      );
+    }
+  }, [
+    viewerRoomId,
+    viewerParticipantId,
+    viewerToken,
+    peerShareStarting,
+    localDaemonStatus,
+    startPeerBrowserShare,
+  ]);
+
+  const stopPeerScreenShare = useCallback((announce = true) => {
+    peerSharerRef.current?.stop();
+    peerSharerRef.current = null;
+    setPeerPreviewStream(null);
+    if (localInputWsRef.current) {
+      try {
+        localInputWsRef.current.close();
+      } catch {
+        // ignore
+      }
+      localInputWsRef.current = null;
+    }
+    void api
+      .stopLocalShare()
+      .then((next) => setLocalDaemonStatus(next))
+      .catch(() => {});
+    void api.releaseLocalInput().catch(() => {});
+    setControlRequests([]);
+    if (announce) {
+      rtcRef.current?.announceScreenShare(false, false);
+    }
+  }, []);
+
+  const isHostSharingLocal = shareState.active || Boolean(nativeCapture?.streaming);
+  const isPeerSharingLocal = Boolean(localDaemonStatus?.active) || peerBrowserShareState.active;
+  const isSharingScreen = isHost ? isHostSharingLocal : isPeerSharingLocal;
+  isPeerSharingLocalRef.current = isPeerSharingLocal;
+
+  const handleStartMyScreenShare = useCallback(async () => {
+    if (isHost) {
+      await startHostScreenShare();
+    } else {
+      await startPeerScreenShare();
+    }
+  }, [isHost, startHostScreenShare, startPeerScreenShare]);
+
+  const handleStopMyScreenShare = useCallback(
+    (announce = true) => {
+      if (isHost) {
+        stopHostScreenShare(announce);
+      } else {
+        stopPeerScreenShare(announce);
+      }
+    },
+    [isHost, stopHostScreenShare, stopPeerScreenShare],
+  );
+
+  // Probe local Desktop App daemon on mount for joined members so native capture
+  // & bidirectional remote control work seamlessly inside macOS/Linux/Windows apps.
+  useEffect(() => {
+    if (isHost) return;
+    let cancelled = false;
+    const pollLocalDaemon = async () => {
+      try {
+        const st = await api.getLocalShareStatus();
+        if (!cancelled) setLocalDaemonStatus(st);
+      } catch {
+        // Pure browser guest without local Desktop App daemon
+      }
+    };
+    void pollLocalDaemon();
+    const timer = window.setInterval(() => {
+      if (isPeerSharingLocalRef.current) {
+        void pollLocalDaemon();
+      }
+    }, 3500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isHost]);
 
   useEffect(() => {
     if (isHost && autoStartShare && hostRoom) {
@@ -431,19 +630,34 @@ export function SessionWorkspace({
     return () => {
       sharerRef.current?.stop();
       sharerRef.current = null;
+      peerSharerRef.current?.stop();
+      peerSharerRef.current = null;
+      if (localInputWsRef.current) {
+        try {
+          localInputWsRef.current.close();
+        } catch {
+          // ignore
+        }
+        localInputWsRef.current = null;
+      }
+      if (isPeerSharingLocalRef.current) {
+        void api.stopLocalShare().catch(() => {});
+        void api.releaseLocalInput().catch(() => {});
+      }
     };
   }, []);
 
+  const localSharePreviewStream = isHost ? hostPreviewStream : peerPreviewStream;
   useEffect(() => {
     const el = hostVideoRef.current;
     if (!el) return;
-    el.srcObject = hostPreviewStream;
-    if (hostPreviewStream) {
+    el.srcObject = localSharePreviewStream;
+    if (localSharePreviewStream) {
       void el.play().catch(() => {});
     }
-  }, [hostPreviewStream]);
+  }, [localSharePreviewStream]);
 
-  // Sync audioMuted toggle onto the viewer <video> element.
+  // Sync audioMuted toggle onto the remote screen <video> element.
   useEffect(() => {
     const el = remoteVideoRef.current;
     if (!el) return;
@@ -452,11 +666,6 @@ export function SessionWorkspace({
       void el.play().catch(() => {});
     }
   }, [audioMuted]);
-
-  // Primitive viewer identifiers so parent re-renders NEVER tear down WebRTC.
-  const viewerRoomId = viewerSession?.roomId ?? '';
-  const viewerParticipantId = viewerSession?.participantId ?? '';
-  const viewerToken = viewerSession?.token ?? '';
 
   const streamViewerApprovedFile = useCallback(
     async (tr: TransferRecord) => {
@@ -530,8 +739,45 @@ export function SessionWorkspace({
     [isHost],
   );
 
-  // Host Meet-only WebRTC peer (p_host_meet) so Host can hear/see viewers and
-  // join bidirectional voice/video without colliding with p_host or p_host_share.
+  const handleIncomingPeerScreenStream = useCallback(
+    (sharerId: string, stream: MediaStream | null) => {
+      setPeerScreenStreams((prev) => {
+        if (!stream) {
+          if (!(sharerId in prev)) return prev;
+          const next = { ...prev };
+          delete next[sharerId];
+          return next;
+        }
+        return { ...prev, [sharerId]: stream };
+      });
+    },
+    [],
+  );
+
+  const handleIncomingControlRequest = useCallback(
+    (req: { senderId: string; senderName: string; targetId: string }) => {
+      setControlRequests((prev) =>
+        prev.some((r) => r.participantId === req.senderId)
+          ? prev
+          : [...prev, { participantId: req.senderId, displayName: req.senderName }],
+      );
+    },
+    [],
+  );
+
+  const handleIncomingPeerInput = useCallback((senderId: string, ev: InputEvent) => {
+    if (!isPeerSharingLocalRef.current) return;
+    if (ev.kind !== 'release_all' && !myGrantedControllersRef.current.includes(senderId)) {
+      return;
+    }
+    const ws = localInputWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(ev));
+    }
+  }, []);
+
+  // Host Meet + bidirectional Screen/Control WebRTC peer (p_host_meet) so Host can
+  // hear/see all members, view ANY member's shared screen, and control their computer.
   const hostRoomId = hostRoom?.id ?? '';
   const hostRoomToken = hostRoom?.token ?? '';
   useEffect(() => {
@@ -541,9 +787,12 @@ export function SessionWorkspace({
       participantId: HOST_MEET_PEER_ID,
       token: hostRoomToken,
       recvScreen: false,
-      onSnapshot: () => {},
+      onSnapshot: setHostMeetSnap,
       onMeetStreams: setMeetPeers,
       onMeetLocalChange: setMeetLocal,
+      onPeerScreenStream: handleIncomingPeerScreenStream,
+      onRoomState: setRoomState,
+      onPeerControlRequest: handleIncomingControlRequest,
       onAnnotation: applyIncomingAnnotation,
     });
     hostMeetRef.current = meetClient;
@@ -551,10 +800,19 @@ export function SessionWorkspace({
     return () => {
       meetClient.disconnect();
       hostMeetRef.current = null;
+      setHostMeetSnap(INITIAL_RTC);
       setMeetPeers([]);
+      setPeerScreenStreams({});
       setMeetLocal(INITIAL_MEET_LOCAL);
     };
-  }, [isHost, hostRoomId, hostRoomToken, applyIncomingAnnotation]);
+  }, [
+    isHost,
+    hostRoomId,
+    hostRoomToken,
+    applyIncomingAnnotation,
+    handleIncomingPeerScreenStream,
+    handleIncomingControlRequest,
+  ]);
 
   const handleToggleMeetMic = () => {
     const target = isHost ? hostMeetRef.current : rtcRef.current;
@@ -597,9 +855,198 @@ export function SessionWorkspace({
     [isHost],
   );
 
-  // Stage layout (Screen / Meet Gallery Grid / Meet Spotlight)
-  const [stageView, setStageView] = useState<StageViewMode>('screen');
+  // Stage layout: defaults to Meet Avatar Grid ('grid') so every meeting opens
+  // in Discord / Google Meet call mode until any member starts sharing their screen.
+  const [stageView, setStageView] = useState<StageViewMode>('grid');
   const [pinnedMeetId, setPinnedMeetId] = useState<string | null>(null);
+
+  const pendingGuests = useMemo(
+    () => (hostRoom?.participants ?? []).filter((p) => p.approval_state === 'pending_approval'),
+    [hostRoom?.participants],
+  );
+  const approvedGuests = useMemo(
+    () =>
+      (hostRoom?.participants ?? []).filter(
+        (p) => p.role !== 'host' && p.approval_state === 'approved',
+      ),
+    [hostRoom?.participants],
+  );
+
+  // Authoritative unified room member list (Host + all approved peers).
+  const roomMembers = useMemo<MeetParticipant[]>(() => {
+    if (roomState?.members && roomState.members.length > 0) {
+      return roomState.members;
+    }
+    if (isHost && hostRoom) {
+      return hostRoom.participants
+        .filter((p) => p.approval_state === 'approved')
+        .map((p) => ({
+          id: p.id,
+          display_name: p.display_name || (p.role === 'host' ? hostRoom.host_name : p.id),
+          role: p.role,
+        }));
+    }
+    const list: MeetParticipant[] = [];
+    if (myActorId) {
+      list.push({
+        id: myActorId,
+        display_name: viewerSession?.displayName || 'You',
+        role: 'peer',
+      });
+    }
+    return list;
+  }, [roomState?.members, isHost, hostRoom, myActorId, viewerSession?.displayName]);
+
+  const activeSharerId =
+    roomState?.active_sharer_id ||
+    (isHost && isHostSharingLocal ? 'p_host' : !isHost && isPeerSharingLocal ? myActorId : '');
+  const isMeSharing = Boolean(activeSharerId && activeSharerId === myActorId) || isSharingScreen;
+  const isSomeoneElseSharing = Boolean(activeSharerId && activeSharerId !== myActorId);
+  const activeSharerName = useMemo(() => {
+    if (!activeSharerId) return '';
+    if (roomState?.active_sharer_name) return roomState.active_sharer_name;
+    const match = roomMembers.find((m) => m.id === activeSharerId);
+    if (match?.display_name) return match.display_name;
+    return activeSharerId === 'p_host' ? (hostRoom?.host_name ?? 'Host') : activeSharerId;
+  }, [activeSharerId, roomState?.active_sharer_name, roomMembers, hostRoom?.host_name]);
+
+  const activeSharerCanControl = useMemo(() => {
+    if (!activeSharerId) return false;
+    if (activeSharerId === myActorId) {
+      return isHost
+        ? inputReady
+        : Boolean(localDaemonStatus?.active && localDaemonStatus?.input_ready);
+    }
+    return Boolean(roomState?.active_sharer_can_control);
+  }, [
+    activeSharerId,
+    myActorId,
+    isHost,
+    inputReady,
+    localDaemonStatus?.active,
+    localDaemonStatus?.input_ready,
+    roomState?.active_sharer_can_control,
+  ]);
+
+  const activeSharerGrants = useMemo<string[]>(() => {
+    if (!activeSharerId) return [];
+    const fromState = roomState?.control_grants?.[activeSharerId] ?? [];
+    if (activeSharerId === 'p_host' && isHost) {
+      const merged = new Set(fromState);
+      for (const g of approvedGuests) {
+        if (g.input_granted) merged.add(g.id);
+      }
+      return Array.from(merged);
+    }
+    return fromState;
+  }, [activeSharerId, roomState?.control_grants, isHost, approvedGuests]);
+
+  const myGrantedControllers = isMeSharing ? activeSharerGrants : [];
+  myGrantedControllersRef.current = myGrantedControllers;
+  const otherMembers = useMemo(
+    () => roomMembers.filter((m) => m.id !== myActorId),
+    [roomMembers, myActorId],
+  );
+  const myCanBeControlled = isHost
+    ? inputReady
+    : Boolean(localDaemonStatus?.active && localDaemonStatus?.input_ready);
+
+  const activeRtcClient = isHost ? hostMeetRef.current : rtcRef.current;
+  const activeRtcConnected = isHost
+    ? hostMeetSnap.connectionState === 'connected'
+    : rtcSnap.connectionState === 'connected';
+
+  // True when ANOTHER member is actively sharing AND has explicitly granted control to us!
+  const canControl =
+    isSomeoneElseSharing &&
+    activeRtcConnected &&
+    (activeSharerGrants.includes(myActorId) ||
+      (!isHost && activeSharerId === 'p_host' && rtcSnap.inputGranted));
+
+  const incomingScreenStream = useMemo<MediaStream | null>(() => {
+    if (!isSomeoneElseSharing || !activeSharerId) return null;
+    if (activeSharerId === 'p_host') return hostRemoteStream;
+    return peerScreenStreams[activeSharerId] ?? null;
+  }, [isSomeoneElseSharing, activeSharerId, hostRemoteStream, peerScreenStreams]);
+
+  // Attach whichever active incoming screen stream belongs to activeSharerId onto remoteVideoRef.
+  useEffect(() => {
+    const el = remoteVideoRef.current;
+    if (!el) return;
+    if (!incomingScreenStream) {
+      el.srcObject = null;
+      setRemoteVideoReady(false);
+      return;
+    }
+    if (el.srcObject !== incomingScreenStream) {
+      setRemoteVideoReady(false);
+      el.srcObject = incomingScreenStream;
+    }
+    if (el.paused) {
+      void el.play().catch(() => {});
+    }
+    if (el.videoWidth > 0) {
+      setRemoteVideoReady(true);
+    }
+  }, [incomingScreenStream]);
+
+  // Auto-switch stage between Meet Avatar Grid <-> Screen Stage whenever anyone starts/stops sharing,
+  // and cleanly stop our own share if another member takes over presenting.
+  const prevActiveSharerRef = useRef<string>('');
+  useEffect(() => {
+    const prev = prevActiveSharerRef.current;
+    prevActiveSharerRef.current = activeSharerId;
+    if (activeSharerId && activeSharerId !== prev) {
+      setStageView('screen');
+      setControlReqSent(false);
+      if (activeSharerId !== myActorId && isSharingScreen) {
+        handleStopMyScreenShare(false);
+      }
+    } else if (!activeSharerId && prev) {
+      setStageView('grid');
+      setRemoteVideoReady(false);
+      setControlReqSent(false);
+      setAnnotationTool('off');
+      setControlRequests([]);
+    }
+  }, [activeSharerId, myActorId, isSharingScreen, handleStopMyScreenShare]);
+
+  // Loopback HID injection WebSocket on joined Desktop App member (B):
+  // ONLY opens while B is actively sharing AND has explicitly granted control to >= 1 member.
+  // Automatically closes & calls ReleaseAll the instant control stops, share stops, or member leaves.
+  const shouldOpenLocalInputBridge =
+    !isHost &&
+    isPeerSharingLocal &&
+    myGrantedControllers.length > 0 &&
+    Boolean(localDaemonStatus?.input_ready);
+
+  useEffect(() => {
+    if (!shouldOpenLocalInputBridge) {
+      if (localInputWsRef.current) {
+        try {
+          localInputWsRef.current.close();
+        } catch {
+          // ignore
+        }
+        localInputWsRef.current = null;
+        void api.releaseLocalInput().catch(() => {});
+      }
+      return;
+    }
+    const ws = new WebSocket(api.localInputWebSocketURL());
+    localInputWsRef.current = ws;
+    return () => {
+      if (localInputWsRef.current === ws) {
+        localInputWsRef.current = null;
+      }
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+      void api.releaseLocalInput().catch(() => {});
+    };
+  }, [shouldOpenLocalInputBridge]);
 
   // Zero-upload local WebM session recorder (video + mixed desktop & Meet audio)
   const recorderRef = useRef<SessionRecorder | null>(null);
@@ -635,9 +1082,7 @@ export function SessionWorkspace({
       return;
     }
 
-    const screenStream = isHost
-      ? hostPreviewStream
-      : ((remoteVideoRef.current?.srcObject as MediaStream | null) ?? null);
+    const screenStream = isSomeoneElseSharing ? incomingScreenStream : localSharePreviewStream;
     if (!screenStream || screenStream.getVideoTracks().length === 0) {
       setNotice(t('record.noVideo'));
       return;
@@ -665,7 +1110,9 @@ export function SessionWorkspace({
   }, [
     isRecording,
     isHost,
-    hostPreviewStream,
+    isSomeoneElseSharing,
+    incomingScreenStream,
+    localSharePreviewStream,
     hostRoom?.title,
     meetLocal.localStream,
     meetPeers,
@@ -682,42 +1129,70 @@ export function SessionWorkspace({
     };
   }, []);
 
+  // Always render EVERY active room member as a Meet avatar tile (Discord / Google Meet style),
+  // even when mic & camera are muted, upgrading smoothly to live camera video when enabled.
   const stageParticipants = useMemo<MeetStageParticipant[]>(() => {
     const list: MeetStageParticipant[] = [];
-    const selfActive = meetLocal.joined || meetLocal.micOn || meetLocal.camOn;
-    if (selfActive) {
+    const seen = new Set<string>();
+
+    const selfLabel = isHost ? hostRoom?.host_name || 'Host' : viewerSession?.displayName || 'You';
+    const selfId = myActorId || 'self';
+    list.push({
+      id: selfId,
+      label: selfLabel,
+      stream: meetLocal.localStream,
+      hasVideo: meetLocal.camOn,
+      hasAudio: meetLocal.micOn,
+      isSelf: true,
+      isHost,
+      isSharing: activeSharerId === selfId,
+    });
+    seen.add(selfId);
+
+    for (const member of roomMembers) {
+      if (seen.has(member.id)) continue;
+      seen.add(member.id);
+      const streamEntry = meetPeers.find(
+        (p) => p.peerId === member.id || (member.id === 'p_host' && p.peerId === HOST_MEET_PEER_ID),
+      );
       list.push({
-        id: isHost ? 'p_host' : viewerParticipantId || 'self',
-        label: isHost
-          ? `${hostRoom?.host_name ?? 'Host'} (Host)`
-          : viewerSession?.displayName || 'Viewer',
-        stream: meetLocal.localStream,
-        hasVideo: meetLocal.camOn,
-        hasAudio: meetLocal.micOn,
-        isSelf: true,
+        id: member.id,
+        label: member.display_name || resolveParticipantLabel(member.id, roomMembers),
+        stream: streamEntry?.stream ?? null,
+        hasVideo: streamEntry?.hasVideo ?? false,
+        hasAudio: streamEntry?.hasAudio ?? false,
+        isHost: member.id === 'p_host' || member.role === 'host',
+        isSharing: activeSharerId === member.id,
       });
     }
+
     for (const peer of meetPeers) {
+      const normalizedId = peer.peerId === HOST_MEET_PEER_ID ? 'p_host' : peer.peerId;
+      if (seen.has(normalizedId)) continue;
+      seen.add(normalizedId);
       list.push({
-        id: peer.peerId,
-        label: resolveParticipantLabel(peer.peerId, hostRoom?.participants),
+        id: normalizedId,
+        label: resolveParticipantLabel(peer.peerId, roomMembers),
         stream: peer.stream,
         hasVideo: peer.hasVideo,
         hasAudio: peer.hasAudio,
+        isHost: normalizedId === 'p_host',
+        isSharing: activeSharerId === normalizedId,
       });
     }
+
     return list;
   }, [
     isHost,
     hostRoom?.host_name,
-    hostRoom?.participants,
-    viewerParticipantId,
     viewerSession?.displayName,
-    meetLocal.joined,
+    myActorId,
     meetLocal.micOn,
     meetLocal.camOn,
     meetLocal.localStream,
+    roomMembers,
     meetPeers,
+    activeSharerId,
   ]);
 
   const handleTogglePin = useCallback((id: string) => {
@@ -726,7 +1201,7 @@ export function SessionWorkspace({
   }, []);
 
   const handleTakeScreenshot = useCallback(async () => {
-    const videoEl = isHost ? hostVideoRef.current : remoteVideoRef.current;
+    const videoEl = isSomeoneElseSharing ? remoteVideoRef.current : hostVideoRef.current;
     try {
       const res = await captureVideoScreenshot(
         videoEl,
@@ -741,20 +1216,15 @@ export function SessionWorkspace({
     } catch {
       setNotice(t('shot.noVideo'));
     }
-  }, [isHost, hostRoom?.title, t]);
+  }, [isHost, isSomeoneElseSharing, hostRoom?.title, t]);
 
   const handleQualityOverrideChange = useCallback((profile: string) => {
     rtcRef.current?.requestQualityOverride(profile);
   }, []);
 
   // Push-to-Talk (Spacebar hold) + Safe Session Keyboard Shortcuts (`?` cheat sheet).
-  // Automatically pauses whenever typing in inputs or when viewer remote HID control is active.
-  const remoteControlKeyCapture =
-    !isHost &&
-    rtcSnap.connectionState === 'connected' &&
-    rtcSnap.inputGranted &&
-    stageView === 'screen' &&
-    annotationTool === 'off';
+  // Automatically pauses whenever typing in inputs or when remote HID control is active.
+  const remoteControlKeyCapture = canControl && stageView === 'screen' && annotationTool === 'off';
 
   useEffect(() => {
     const modalOpen = shortcutsOpen || qrOpen;
@@ -891,21 +1361,23 @@ export function SessionWorkspace({
     handleEmitAnnotation(ev);
   }, [handleEmitAnnotation]);
 
-  // Reset annotations & stage view cleanly when switching rooms.
+  // Reset annotations & default stage view to Meet Avatar Grid when switching rooms.
   useEffect(() => {
     if (!activeRoomId) return;
     annotationStoreRef.current.applyEvent({ kind: 'clear' });
     setAnnotationRevision((r) => r + 1);
     setAnnotationTool('off');
-    setStageView('screen');
+    setStageView('grid');
     setPinnedMeetId(null);
+    setRoomState(null);
+    setPeerScreenStreams({});
+    setHostRemoteStream(null);
   }, [activeRoomId]);
 
-  // Route viewer remote desktop <video> audio to selected speaker when setSinkId is supported.
+  // Route remote screen <video> audio to selected speaker when setSinkId is supported.
   useEffect(() => {
-    if (isHost) return;
     void applyAudioSinkId(remoteVideoRef.current, speakerDeviceId);
-  }, [isHost, speakerDeviceId]);
+  }, [speakerDeviceId]);
 
   const handleMicDeviceChange = (deviceId: string) => {
     const target = isHost ? hostMeetRef.current : rtcRef.current;
@@ -976,15 +1448,12 @@ export function SessionWorkspace({
       onMeetStreams: setMeetPeers,
       onMeetLocalChange: setMeetLocal,
       onRemoteStream: (stream) => {
-        const el = remoteVideoRef.current;
-        if (!el) return;
-        if (el.srcObject !== stream) {
-          el.srcObject = stream;
-        }
-        if (el.paused) {
-          void el.play().catch(() => {});
-        }
+        setHostRemoteStream(stream);
       },
+      onPeerScreenStream: handleIncomingPeerScreenStream,
+      onRoomState: setRoomState,
+      onPeerControlRequest: handleIncomingControlRequest,
+      onPeerInput: handleIncomingPeerInput,
       onChatMessage: (msg) => {
         setMessages((prev) => {
           if (prev.some((m) => m.message_id === msg.message_id)) return prev;
@@ -1023,6 +1492,8 @@ export function SessionWorkspace({
     return () => {
       client.disconnect();
       rtcRef.current = null;
+      setHostRemoteStream(null);
+      setPeerScreenStreams({});
     };
   }, [
     viewerRoomId,
@@ -1030,20 +1501,22 @@ export function SessionWorkspace({
     viewerToken,
     streamViewerApprovedFile,
     applyIncomingAnnotation,
+    handleIncomingPeerScreenStream,
+    handleIncomingControlRequest,
+    handleIncomingPeerInput,
   ]);
 
-  // Release held remote inputs whenever viewer tab loses focus.
+  // Release held remote inputs whenever the controlling window loses focus.
   useEffect(() => {
-    if (isHost) return;
     const onBlur = () => {
-      if (rtcRef.current && rtcSnap.inputGranted) {
+      if (canControl && activeSharerId && activeRtcClient) {
         setStickyMods([]);
-        rtcRef.current.sendInput({ kind: 'release_all' });
+        activeRtcClient.sendPeerInput(activeSharerId, { kind: 'release_all' });
       }
     };
     window.addEventListener('blur', onBlur);
     return () => window.removeEventListener('blur', onBlur);
-  }, [isHost, rtcSnap.inputGranted]);
+  }, [canControl, activeSharerId, activeRtcClient]);
 
   // Host instant WebSocket push handler (from App's p_host SignalingSocket).
   useEffect(() => {
@@ -1087,8 +1560,16 @@ export function SessionWorkspace({
       }
     } else if (env.type === 'permission_update') {
       const payload = env.payload as
-        | { control_requested?: boolean; participant_id?: string; display_name?: string }
+        | {
+            control_requested?: boolean;
+            participant_id?: string;
+            display_name?: string;
+            room_state?: RoomShareControlState;
+          }
         | undefined;
+      if (payload?.room_state) {
+        setRoomState(payload.room_state);
+      }
       if (payload?.control_requested && payload.participant_id) {
         const pid = payload.participant_id;
         const pname = payload.display_name || pid;
@@ -1133,10 +1614,10 @@ export function SessionWorkspace({
   }, [isHost, activeRoomId]);
 
   useEffect(() => {
-    if (rtcSnap.inputGranted) {
+    if (canControl) {
       setControlReqSent(false);
     }
-  }, [rtcSnap.inputGranted]);
+  }, [canControl]);
 
   const handleCopy = async (key: string, text: string) => {
     try {
@@ -1166,15 +1647,21 @@ export function SessionWorkspace({
   };
 
   const handleToggleControl = async (participantId: string, nextGrant: boolean) => {
-    if (!hostRoom) return;
     setBusyId(participantId);
     try {
-      await api.updatePermission(hostRoom.id, {
-        participant_id: participantId,
-        grant_input: nextGrant,
-      });
+      if (isHost && hostRoom) {
+        await api.updatePermission(hostRoom.id, {
+          participant_id: participantId,
+          grant_input: nextGrant,
+        });
+        await onRoomsChanged?.();
+      } else if (rtcRef.current) {
+        rtcRef.current.setPeerControlGrant(participantId, nextGrant);
+        if (!nextGrant) {
+          void api.releaseLocalInput().catch(() => {});
+        }
+      }
       setControlRequests((prev) => prev.filter((r) => r.participantId !== participantId));
-      await onRoomsChanged?.();
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Permission update failed');
     } finally {
@@ -1200,17 +1687,26 @@ export function SessionWorkspace({
 
   const handlePanicCut = useCallback(async () => {
     try {
-      await api.panicRevoke();
-      await onRoomsChanged?.();
+      if (isHost) {
+        await api.panicRevoke();
+        await onRoomsChanged?.();
+      } else {
+        for (const cid of myGrantedControllersRef.current) {
+          rtcRef.current?.setPeerControlGrant(cid, false);
+        }
+        await api.releaseLocalInput().catch(() => {});
+      }
+      setControlRequests([]);
       setNotice('All remote input control immediately revoked.');
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Panic cut failed');
     }
-  }, [onRoomsChanged]);
+  }, [isHost, onRoomsChanged]);
 
-  // Global host panic-cut shortcut: Ctrl+Alt+Shift+Backspace revokes all remote HID grants immediately.
+  // Global panic-cut shortcut for BOTH Host and any sharing Member:
+  // Ctrl+Alt+Shift+Backspace revokes all remote HID grants on this computer immediately.
   useEffect(() => {
-    if (!isHost) return;
+    if (!isHost && !isMeSharing) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey && event.altKey && event.shiftKey && event.key === 'Backspace') {
         event.preventDefault();
@@ -1219,11 +1715,11 @@ export function SessionWorkspace({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isHost, handlePanicCut]);
+  }, [isHost, isMeSharing, handlePanicCut]);
 
   const handleEndSession = async () => {
     if (!hostRoom) return;
-    stopHostScreenShare();
+    stopHostScreenShare(true);
     try {
       await api.closeRoom(hostRoom.id);
       await onRoomsChanged?.();
@@ -1231,6 +1727,13 @@ export function SessionWorkspace({
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Unable to end session');
     }
+  };
+
+  const handleLeaveSession = () => {
+    if (isPeerSharingLocal) {
+      stopPeerScreenShare(true);
+    }
+    onLeaveViewer?.();
   };
 
   // Reliable bidirectional Chat submit (canonical REST -> instant WS + DataChannel fanout)
@@ -1439,12 +1942,11 @@ export function SessionWorkspace({
     }
   };
 
-  // Viewer HID handlers (only active when host explicitly granted control)
-  const canControl = !isHost && rtcSnap.connectionState === 'connected' && rtcSnap.inputGranted;
-
+  // Bidirectional HID sender: targets whichever member is currently sharing
+  // their screen ("p_host" OR another Desktop App member "p_xxx").
   const sendHID = (ev: InputEvent) => {
-    if (!canControl || !rtcRef.current) return;
-    rtcRef.current.sendInput(ev);
+    if (!canControl || !activeSharerId || !activeRtcClient) return;
+    activeRtcClient.sendPeerInput(activeSharerId, ev);
   };
 
   // Cache the remote <video> bounding rect via ResizeObserver/scroll/resize so
@@ -1456,7 +1958,7 @@ export function SessionWorkspace({
   }, []);
 
   useEffect(() => {
-    if (isHost) return;
+    if (!isSomeoneElseSharing) return;
     refreshRemoteRect();
     const vid = remoteVideoRef.current;
     const stage = stageRef.current;
@@ -1473,7 +1975,7 @@ export function SessionWorkspace({
       window.removeEventListener('resize', refreshRemoteRect);
       window.removeEventListener('scroll', refreshRemoteRect);
     };
-  }, [isHost, refreshRemoteRect]);
+  }, [isSomeoneElseSharing, refreshRemoteRect]);
 
   const pointerCoordsFromEvent = (e: React.PointerEvent<HTMLDivElement>, forceMeasure = false) => {
     const vid = remoteVideoRef.current;
@@ -1591,16 +2093,10 @@ export function SessionWorkspace({
     }
   };
 
-  const pendingGuests = (hostRoom?.participants ?? []).filter(
-    (p) => p.approval_state === 'pending_approval',
-  );
-  const approvedGuests = (hostRoom?.participants ?? []).filter(
-    (p) => p.role !== 'host' && p.approval_state === 'approved',
-  );
   const incomingFileOffers = transfers.filter(
     (t) => t.status === 'offered' && t.sender_peer_id !== 'p_host',
   );
-  const anyControlGranted = approvedGuests.some((p) => p.input_granted);
+  const anyControlGranted = myGrantedControllers.length > 0;
   const shareUrl = hostRoom ? api.shareURL(hostRoom, tailnetStatus) : '';
   const shareIpUrl = hostRoom ? api.shareIPURL(hostRoom, tailnetStatus) : null;
 
@@ -1614,16 +2110,22 @@ export function SessionWorkspace({
     }
   }, [qrOpen, activeQrUrl]);
 
+  const activeSnap = isHost ? hostMeetSnap : rtcSnap;
   const rttMs =
-    rtcSnap.hostStats?.rtt_ms && rtcSnap.hostStats.rtt_ms > 0
-      ? Math.round(rtcSnap.hostStats.rtt_ms)
-      : rtcSnap.localRttMs !== null
-        ? Math.round(rtcSnap.localRttMs)
+    activeSnap.hostStats?.rtt_ms && activeSnap.hostStats.rtt_ms > 0
+      ? Math.round(activeSnap.hostStats.rtt_ms)
+      : activeSnap.localRttMs !== null
+        ? Math.round(activeSnap.localRttMs)
         : null;
 
-  const inputReady = roomStats?.input_ready ?? hostHealth?.input_ready ?? true;
-  const inputBackend = roomStats?.input_backend ?? hostHealth?.input_backend ?? '';
-  const inputHint = roomStats?.input_hint ?? hostHealth?.input_hint ?? '';
+  const localInputReady = isHost ? inputReady : Boolean(localDaemonStatus?.input_ready);
+  const inputBackend = isHost
+    ? (roomStats?.input_backend ?? hostHealth?.input_backend ?? '')
+    : (localDaemonStatus?.input_backend ?? '');
+  const inputHint = isHost
+    ? (roomStats?.input_hint ?? hostHealth?.input_hint ?? '')
+    : (localDaemonStatus?.input_hint ?? '');
+  const shareStarting = isHost ? nativeStarting : peerShareStarting;
 
   const formattedPin =
     hostRoom?.pin && hostRoom.pin.length === 6
@@ -1647,25 +2149,21 @@ export function SessionWorkspace({
             : undefined,
       icon: MessageSquare,
     },
-    ...(isHost
-      ? [
-          {
-            id: 'people' as const,
-            label: 'People & Control',
-            badge:
-              pendingGuests.length + controlRequests.length > 0
-                ? pendingGuests.length + controlRequests.length
-                : approvedGuests.length > 0
-                  ? approvedGuests.length
-                  : undefined,
-            icon: Users,
-          },
-          { id: 'capture' as const, label: 'Display', icon: Monitor },
-        ]
-      : []),
+    {
+      id: 'people',
+      label: 'People & Control',
+      badge:
+        (isHost ? pendingGuests.length : 0) + controlRequests.length > 0
+          ? (isHost ? pendingGuests.length : 0) + controlRequests.length
+          : roomMembers.length > 1
+            ? roomMembers.length
+            : undefined,
+      icon: Users,
+    },
+    ...(isHost ? [{ id: 'capture' as const, label: 'Display', icon: Monitor }] : []),
     {
       id: 'meet',
-      label: 'Meet',
+      label: 'Meet Audio & Video',
       badge: meetPeers.length > 0 ? meetPeers.length : undefined,
       icon: Video,
     },
@@ -1690,37 +2188,33 @@ export function SessionWorkspace({
             </button>
           )}
           <span className="truncate text-[13px] font-semibold tracking-tight text-ink">
-            {hostRoom?.title ?? 'Remote Session'}
+            {hostRoom?.title ?? 'TailAssist Meeting'}
           </span>
           <span className="hidden h-3.5 w-px bg-line-strong sm:inline-block" aria-hidden="true" />
           <span className="hidden items-center gap-1.5 font-mono text-[11px] text-ink-2 sm:inline-flex">
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                isHost
-                  ? isSharingScreen
-                    ? 'bg-live'
-                    : 'bg-ink-3'
-                  : rtcSnap.connectionState === 'connected'
-                    ? 'bg-live'
-                    : 'bg-warn'
+                activeSharerId || activeRtcConnected || isHost ? 'bg-live' : 'bg-warn'
               }`}
             />
-            {isHost
-              ? `${isSharingScreen ? 'Sharing Screen' : 'Not Sharing'} · ${approvedGuests.length} viewer${approvedGuests.length === 1 ? '' : 's'}${hostHealth?.host_os ? ` · ${hostHealth.host_os}` : ''}`
-              : rtcSnap.connectionState === 'connected'
-                ? `${rttMs !== null ? `${rttMs}ms · ` : ''}${rtcSnap.relayed ? t('session.relay') : t('session.direct')}`
-                : `${t('session.connecting')} (${rtcSnap.connectionState})`}
+            {isMeSharing
+              ? `Sharing your screen · ${roomMembers.length} in meeting`
+              : isSomeoneElseSharing
+                ? `Viewing ${activeSharerName}’s screen${rttMs !== null ? ` · ${rttMs}ms` : ''}${activeSnap.relayed ? ` · ${t('session.relay')}` : ''}`
+                : isHost || activeRtcConnected
+                  ? `Meet Call · ${roomMembers.length} ${roomMembers.length === 1 ? 'member' : 'members'}`
+                  : `${t('session.connecting')} (${activeSnap.connectionState})`}
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {isHost && hostRoom ? (
+          {isHost && hostRoom && (
             <>
               {/* Unified Copyable PIN + Invite Chip */}
               <button
                 type="button"
                 onClick={() => void handleCopy('link', shareUrl)}
-                title="Copy session invite link"
+                title="Copy meeting invite link"
                 className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-canvas px-2.5 font-mono text-[11px] font-semibold tracking-wide text-ink transition hover:border-accent hover:bg-surface"
               >
                 <span>{copiedKey === 'link' ? 'Copied Link' : formattedPin}</span>
@@ -1757,47 +2251,54 @@ export function SessionWorkspace({
                 <QrCode className="h-3.5 w-3.5 text-ink-3" />
                 QR
               </button>
-
-              {approvedGuests.length > 0 && !anyControlGranted && (
-                <button
-                  type="button"
-                  title="Allow connected viewer to control your mouse & keyboard"
-                  onClick={() => {
-                    const first = approvedGuests[0];
-                    if (first) void handleToggleControl(first.id, true);
-                  }}
-                  className="ta-primary-shadow inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-2.5 text-[11.5px] font-semibold text-accent-ink transition hover:bg-accent-hover"
-                >
-                  <MousePointer2 className="h-3.5 w-3.5" />
-                  Allow Control
-                </button>
-              )}
-
-              {anyControlGranted && (
-                <button
-                  type="button"
-                  title="Revoke all remote control immediately (Ctrl+Alt+Shift+Backspace)"
-                  onClick={() => void handlePanicCut()}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-md bg-danger px-2.5 text-[11.5px] font-semibold text-white transition hover:brightness-110"
-                >
-                  <OctagonAlert className="h-3.5 w-3.5" />
-                  Stop Control
-                </button>
-              )}
             </>
-          ) : (
+          )}
+
+          {/* Sharer's quick Allow/Stop Remote Control action (works for Host A AND Member B!) */}
+          {isMeSharing && otherMembers.length > 0 && myCanBeControlled && !anyControlGranted && (
+            <button
+              type="button"
+              title="Allow a room member to control your mouse & keyboard"
+              onClick={() => {
+                if (otherMembers.length === 1) {
+                  void handleToggleControl(otherMembers[0].id, true);
+                } else {
+                  setDrawer('people');
+                }
+              }}
+              className="ta-primary-shadow inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-2.5 text-[11.5px] font-semibold text-accent-ink transition hover:bg-accent-hover"
+            >
+              <MousePointer2 className="h-3.5 w-3.5" />
+              Allow Control
+            </button>
+          )}
+
+          {isMeSharing && anyControlGranted && (
+            <button
+              type="button"
+              title="Revoke all remote control on your computer immediately (Ctrl+Alt+Shift+Backspace)"
+              onClick={() => void handlePanicCut()}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md bg-danger px-2.5 text-[11.5px] font-semibold text-white transition hover:brightness-110"
+            >
+              <OctagonAlert className="h-3.5 w-3.5" />
+              Stop Control
+            </button>
+          )}
+
+          {/* Viewer's Control status + Request Control action (works for Host A viewing B AND Member B viewing A!) */}
+          {isSomeoneElseSharing && (
             <>
               <span
                 className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11.5px] font-medium ${
-                  rtcSnap.inputGranted
+                  canControl
                     ? 'border-warn/40 bg-warn-soft text-warn-text'
                     : 'border-line-strong bg-surface text-ink-2'
                 }`}
               >
-                {rtcSnap.inputGranted ? (
+                {canControl ? (
                   <>
                     <MousePointer2 className="h-3 w-3" />
-                    {t('session.controlOn')}
+                    Controlling {activeSharerName}
                   </>
                 ) : (
                   <>
@@ -1807,14 +2308,14 @@ export function SessionWorkspace({
                 )}
               </span>
 
-              {rtcSnap.connectionState === 'connected' && !rtcSnap.inputGranted && (
+              {activeRtcConnected && !canControl && activeSharerCanControl && (
                 <button
                   type="button"
                   disabled={controlReqSent}
                   onClick={() => {
-                    if (rtcRef.current?.requestControl()) {
+                    if (activeRtcClient?.requestControl(activeSharerId)) {
                       setControlReqSent(true);
-                      setNotice('Asked host for remote mouse & keyboard control.');
+                      setNotice(`Asked ${activeSharerName} for remote mouse & keyboard control.`);
                     }
                   }}
                   className="ta-primary-shadow inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-2.5 text-[11.5px] font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-60"
@@ -2004,26 +2505,17 @@ export function SessionWorkspace({
               <div className="flex items-center gap-2">
                 <span className="h-2 w-2 animate-pulse rounded-full bg-warn" />
                 <span className="font-semibold text-ink">{guest.display_name}</span>
-                <span className="text-ink-2">wants to join this session</span>
+                <span className="text-ink-2">wants to join this meeting</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   disabled={busyId === guest.id}
                   onClick={() => void handleApprove(guest.id, false)}
-                  className="ta-control-shadow inline-flex h-7 items-center gap-1 rounded-md border border-line-strong bg-surface px-2.5 font-medium text-ink transition hover:bg-surface-hover"
-                >
-                  <UserCheck className="h-3.5 w-3.5 text-live-text" />
-                  Allow View
-                </button>
-                <button
-                  type="button"
-                  disabled={busyId === guest.id}
-                  onClick={() => void handleApprove(guest.id, true)}
                   className="ta-primary-shadow inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2.5 font-medium text-accent-ink transition hover:bg-accent-hover"
                 >
-                  <MousePointer2 className="h-3.5 w-3.5" />
-                  Allow Control
+                  <UserCheck className="h-3.5 w-3.5" />
+                  Admit to Meeting
                 </button>
                 <button
                   type="button"
@@ -2032,7 +2524,7 @@ export function SessionWorkspace({
                   className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-danger-text transition hover:bg-danger-soft"
                 >
                   <UserX className="h-3.5 w-3.5" />
-                  Deny
+                  Decline
                 </button>
               </div>
             </div>
@@ -2040,8 +2532,8 @@ export function SessionWorkspace({
         </div>
       )}
 
-      {/* Inline Remote Control Request Strip (Host only) */}
-      {isHost && controlRequests.length > 0 && (
+      {/* Inline Remote Control Request Strip (shown to whoever is currently sharing: Host A OR Member B!) */}
+      {isMeSharing && controlRequests.length > 0 && (
         <div className="divide-y divide-line border-b border-line">
           {controlRequests.map((req) => (
             <div
@@ -2052,7 +2544,7 @@ export function SessionWorkspace({
                 <MousePointer2 className="h-3.5 w-3.5 text-warn-text" />
                 <span className="font-semibold text-ink">{req.displayName}</span>
                 <span className="text-ink-2">
-                  is requesting remote mouse &amp; keyboard control
+                  is requesting remote mouse &amp; keyboard control of your screen
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
@@ -2118,9 +2610,21 @@ export function SessionWorkspace({
         </div>
       )}
 
-      {(notice || shareState.error || rtcSnap.error || rtcSnap.lastControlNotice) && (
+      {(notice ||
+        shareState.error ||
+        peerBrowserShareState.error ||
+        localDaemonStatus?.error ||
+        activeSnap.error ||
+        activeSnap.lastControlNotice) && (
         <div className="flex items-center justify-between gap-2 border-b border-line bg-surface px-4 py-1.5 text-xs text-ink-2">
-          <span>{shareState.error ?? rtcSnap.error ?? notice ?? rtcSnap.lastControlNotice}</span>
+          <span>
+            {shareState.error ??
+              peerBrowserShareState.error ??
+              localDaemonStatus?.error ??
+              activeSnap.error ??
+              notice ??
+              activeSnap.lastControlNotice}
+          </span>
           <button
             type="button"
             onClick={() => setNotice(null)}
@@ -2131,429 +2635,93 @@ export function SessionWorkspace({
         </div>
       )}
 
-      {/* Full-Bleed Cinema Stage + Collapsible Right Inspector Rail */}
+      {/* Unified Meet-First + Bidirectional Screen Share Stage + Collapsible Right Inspector Rail */}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        {isHost ? (
-          <section
-            ref={stageRef}
-            aria-label="Host screen preview and file drop zone"
-            onDragOver={handleStageDragOver}
-            onDragLeave={handleStageDragLeave}
-            onDrop={handleStageDrop}
-            className={`relative flex min-h-[60vh] flex-1 select-none items-center justify-center overflow-hidden bg-stage pb-16 transition ${
-              dragOver ? 'ring-2 ring-inset ring-accent' : ''
-            }`}
-          >
-            <video
-              ref={hostVideoRef}
-              autoPlay
-              muted
-              playsInline
-              className={`h-full max-h-[82vh] w-full object-contain transition-opacity ${
-                stageView !== 'screen'
-                  ? 'hidden'
-                  : hostPreviewStream
-                    ? 'opacity-100'
-                    : 'pointer-events-none opacity-0'
-              }`}
-            />
-            {stageView === 'screen' ? (
-              <>
-                <AnnotationCanvas
-                  stageRef={stageRef}
-                  videoRef={hostVideoRef}
-                  fitMode="fit"
-                  store={annotationStoreRef.current}
-                  revision={annotationRevision}
-                  tool={annotationTool}
-                  color={annotationColor}
-                  selfActorId="p_host"
-                  selfActorName={`${hostRoom?.host_name ?? 'Host'} (Host)`}
-                  onEmit={handleEmitAnnotation}
-                />
-                {!hostPreviewStream && nativeCapture?.streaming ? (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-live/30 bg-live-soft text-live-text">
-                      <MonitorUp className="h-5 w-5" />
-                    </div>
-                    <h2 className="mt-4 text-[15px] font-semibold tracking-tight text-white">
-                      Sharing your desktop natively
-                    </h2>
-                    <p className="mt-1 max-w-md font-mono text-xs text-[#B4BCCB]">
-                      {nativeCapture.displays.find((d) => d.id === nativeCapture.active_display_id)
-                        ?.name ?? nativeCapture.active_display_id}{' '}
-                      · {(nativeCapture.active_codec ?? 'vp8').toUpperCase()} ·{' '}
-                      {(nativeCapture.frames_sent ?? 0).toLocaleString()} frames sent
-                    </p>
-                    <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-[#8F98A8]">
-                      {approvedGuests.length > 0
-                        ? anyControlGranted
-                          ? 'Remote mouse & keyboard control is active. Press Ctrl+Alt+Shift+Backspace anytime to stop.'
-                          : 'Viewer is connected in View-Only mode. Click Allow Control in the top bar to hand over mouse & keyboard.'
-                        : 'Share the 6-digit PIN above or let another TailAssist device click Connect.'}
-                    </p>
-                    <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setDrawer('capture')}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-md border border-white/15 bg-white/10 px-3.5 text-xs font-medium text-white transition hover:bg-white/15"
-                      >
-                        <Monitor className="h-3.5 w-3.5" />
-                        Switch Display / Quality
-                      </button>
-                      <button
-                        type="button"
-                        onClick={stopHostScreenShare}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-md bg-danger/90 px-3.5 text-xs font-medium text-white transition hover:bg-danger"
-                      >
-                        <MonitorOff className="h-3.5 w-3.5" />
-                        Stop Sharing
-                      </button>
-                    </div>
-                  </div>
-                ) : !hostPreviewStream ? (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-[#B8C8FF]">
-                      <MonitorUp className="h-5 w-5" />
-                    </div>
-                    <h2 className="mt-4 text-[15px] font-semibold tracking-tight text-white">
-                      Ready to share your screen
-                    </h2>
-                    <p className="mt-1 max-w-sm text-xs leading-relaxed text-[#9EA6B4]">
-                      Starts native OS desktop capture (Wayland PipeWire, macOS, or Windows) so
-                      remote viewers can see and control your computer.
-                    </p>
-                    <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-                      <button
-                        type="button"
-                        disabled={nativeStarting}
-                        onClick={() => void startHostScreenShare()}
-                        className="ta-primary-shadow inline-flex h-9 items-center gap-2 rounded-md bg-accent px-4 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50"
-                      >
-                        <MonitorUp className="h-4 w-4" />
-                        {nativeStarting ? 'Starting Capture…' : 'Share Screen'}
-                      </button>
-                      {typeof navigator !== 'undefined' &&
-                        typeof navigator.mediaDevices?.getDisplayMedia === 'function' && (
-                          <button
-                            type="button"
-                            onClick={() => void startHostBrowserShare()}
-                            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-3.5 text-xs font-medium text-[#D6DCE8] transition hover:bg-white/10"
-                          >
-                            Pick Window / Tab
-                          </button>
-                        )}
-                    </div>
-                  </div>
-                ) : null}
-              </>
-            ) : (
-              <MeetStageGrid
-                mode={stageView}
-                participants={stageParticipants}
-                pinnedId={pinnedMeetId}
-                onTogglePin={handleTogglePin}
-                onJoinMic={handleToggleMeetMic}
-                onJoinCam={handleToggleMeetCam}
-              />
-            )}
-            {dragOver && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/75 backdrop-blur-xs">
-                <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-accent bg-accent-soft px-8 py-6 text-center">
-                  <FileUp className="h-7 w-7 text-[#B8C8FF]" />
-                  <p className="text-sm font-semibold text-white">Drop file to share with room</p>
-                  <p className="font-mono text-[11px] text-[#B4BCCB]">
-                    Resumable HTTPS · SHA-256 verified
-                  </p>
-                </div>
-              </div>
-            )}
+        <div
+          ref={stageRef}
+          role="application"
+          aria-label="Meeting and remote screen stage"
+          onDragOver={handleStageDragOver}
+          onDragLeave={handleStageDragLeave}
+          onDrop={handleStageDrop}
+          onPointerMove={handlePointerMove}
+          onPointerDown={(e) => handlePointerButton(e, true)}
+          onPointerUp={(e) => handlePointerButton(e, false)}
+          onPointerCancel={() => {
+            if (canControl) sendHID({ kind: 'release_all' });
+          }}
+          onContextMenu={(e) => {
+            if (canControl && stageView === 'screen' && isSomeoneElseSharing) {
+              e.preventDefault();
+            }
+          }}
+          onWheel={handleWheel}
+          className={`relative flex min-h-[60vh] flex-1 select-none items-center justify-center overflow-hidden bg-stage pb-16 transition ${
+            dragOver
+              ? 'ring-2 ring-inset ring-accent'
+              : canControl && stageView === 'screen' && isSomeoneElseSharing
+                ? 'cursor-crosshair ring-1 ring-inset ring-warn/60'
+                : ''
+          }`}
+        >
+          <input
+            ref={keyTrapRef}
+            type="text"
+            readOnly
+            aria-label="Remote keyboard input"
+            onKeyDown={(e) => handleKey(e, true)}
+            onKeyUp={(e) => handleKey(e, false)}
+            className="sr-only"
+          />
 
-            {/* Floating Bottom Studio Dock (Host) */}
-            <div
-              role="toolbar"
-              aria-label="Session controls"
-              className="ta-dock-shadow absolute bottom-3.5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-[10px] border border-line-strong bg-dock p-1 backdrop-blur-md"
-            >
-              <button
-                type="button"
-                disabled={nativeStarting}
-                onClick={() =>
-                  isSharingScreen ? stopHostScreenShare() : void startHostScreenShare()
-                }
-                className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition disabled:opacity-50 ${
-                  isSharingScreen
-                    ? 'bg-accent-soft text-accent-text hover:bg-surface-hover'
-                    : 'ta-primary-shadow bg-accent text-accent-ink hover:bg-accent-hover'
-                }`}
-              >
-                {isSharingScreen ? (
-                  <>
-                    <MonitorOff className="h-3.5 w-3.5" />
-                    Stop Share
-                  </>
-                ) : (
-                  <>
-                    <MonitorUp className="h-3.5 w-3.5" />
-                    {nativeStarting ? 'Starting…' : 'Share Screen'}
-                  </>
-                )}
-              </button>
-
-              <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
-
-              <button
-                type="button"
-                aria-label={meetLocal.micOn ? 'Mute microphone' : 'Unmute microphone'}
-                title={meetLocal.micOn ? 'Mute Meet mic' : 'Join Meet voice'}
-                onClick={handleToggleMeetMic}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-                  meetLocal.micOn
-                    ? 'bg-accent-soft text-accent-text'
-                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-                }`}
-              >
-                {meetLocal.micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
-              </button>
-
-              <button
-                type="button"
-                aria-label={meetLocal.camOn ? 'Turn camera off' : 'Turn camera on'}
-                title={meetLocal.camOn ? 'Turn camera off' : 'Turn camera on'}
-                onClick={handleToggleMeetCam}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-                  meetLocal.camOn
-                    ? 'bg-accent-soft text-accent-text'
-                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-                }`}
-              >
-                {meetLocal.camOn ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
-              </button>
-
-              <button
-                type="button"
-                aria-label={t('annotate.laser')}
-                title={t('annotate.laser')}
-                onClick={() => setAnnotationTool((cur) => (cur === 'laser' ? 'off' : 'laser'))}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-                  annotationTool === 'laser'
-                    ? 'bg-accent-soft text-accent-text'
-                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-                }`}
-              >
-                <Crosshair className="h-3.5 w-3.5" />
-              </button>
-
-              <button
-                type="button"
-                aria-label={t('annotate.draw')}
-                title={t('annotate.draw')}
-                onClick={() => setAnnotationTool((cur) => (cur === 'pen' ? 'off' : 'pen'))}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-                  annotationTool === 'pen'
-                    ? 'bg-accent-soft text-accent-text'
-                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-                }`}
-              >
-                <PenTool className="h-3.5 w-3.5" />
-              </button>
-
-              {(annotationTool !== 'off' || annotationStoreRef.current.hasContent()) && (
-                <>
-                  <button
-                    type="button"
-                    aria-label="Cycle annotation color"
-                    title="Cycle annotation color"
-                    onClick={() =>
-                      setAnnotationColorIdx((i) => (i + 1) % ANNOTATION_PALETTE.length)
-                    }
-                    className="inline-flex h-8 w-7 items-center justify-center rounded-md transition hover:bg-surface-hover"
-                  >
-                    <span
-                      className="h-3 w-3 rounded-full ring-1 ring-white/40"
-                      style={{ backgroundColor: annotationColor }}
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('annotate.undo')}
-                    title={t('annotate.undo')}
-                    onClick={handleUndoAnnotation}
-                    className="inline-flex h-8 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
-                  >
-                    <Undo2 className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('annotate.clear')}
-                    title={t('annotate.clear')}
-                    onClick={handleClearAnnotations}
-                    className="inline-flex h-8 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-danger-soft hover:text-danger-text"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </>
-              )}
-
-              <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
-
-              <button
-                type="button"
-                aria-label={t('stage.screen')}
-                aria-pressed={stageView === 'screen'}
-                title={t('stage.screen')}
-                onClick={() => setStageView('screen')}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-                  stageView === 'screen'
-                    ? 'bg-accent-soft text-accent-text'
-                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-                }`}
-              >
-                <Monitor className="h-3.5 w-3.5" />
-              </button>
-
-              <button
-                type="button"
-                aria-label={t('stage.grid')}
-                aria-pressed={stageView === 'grid'}
-                title={t('stage.grid')}
-                onClick={() => setStageView('grid')}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-                  stageView === 'grid'
-                    ? 'bg-accent-soft text-accent-text'
-                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-                }`}
-              >
-                <LayoutGrid className="h-3.5 w-3.5" />
-              </button>
-
-              <button
-                type="button"
-                aria-label={t('stage.spotlight')}
-                aria-pressed={stageView === 'spotlight'}
-                title={t('stage.spotlight')}
-                onClick={() => setStageView('spotlight')}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-                  stageView === 'spotlight'
-                    ? 'bg-accent-soft text-accent-text'
-                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-                }`}
-              >
-                <Focus className="h-3.5 w-3.5" />
-              </button>
-
-              {isSessionRecordingSupported() && (
-                <button
-                  type="button"
-                  aria-label={isRecording ? t('record.stop') : t('record.start')}
-                  title={isRecording ? t('record.stop') : t('record.start')}
-                  onClick={() => void handleToggleRecording()}
-                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition ${
-                    isRecording
-                      ? 'bg-danger-soft text-danger-text'
-                      : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-                  }`}
-                >
-                  {isRecording ? (
-                    <>
-                      <Square className="h-3 w-3 fill-current" />
-                      <span className="font-mono tabular-nums">
-                        {formatRecordingDuration(recordingSec)}
-                      </span>
-                    </>
-                  ) : (
-                    <CircleDot className="h-3.5 w-3.5" />
-                  )}
-                </button>
-              )}
-
-              <button
-                type="button"
-                aria-label={t('shot.capture')}
-                title={t('shot.capture')}
-                onClick={() => void handleTakeScreenshot()}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
-              >
-                <Camera className="h-3.5 w-3.5" />
-              </button>
-
-              <button
-                type="button"
-                aria-label="Toggle fullscreen"
-                title={t('session.fullscreen')}
-                onClick={() => void handleFullscreen()}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
-              >
-                <Maximize2 className="h-3.5 w-3.5" />
-              </button>
-
-              <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
-
-              <button
-                type="button"
-                onClick={() => void handleEndSession()}
-                className="inline-flex h-8 items-center justify-center rounded-md bg-danger px-3 text-xs font-semibold text-white transition hover:brightness-110"
-              >
-                End
-              </button>
-            </div>
-          </section>
-        ) : (
-          <div
-            ref={stageRef}
-            role="application"
-            aria-label={t('session.remoteScreen')}
-            onDragOver={handleStageDragOver}
-            onDragLeave={handleStageDragLeave}
-            onDrop={handleStageDrop}
-            onPointerMove={handlePointerMove}
-            onPointerDown={(e) => handlePointerButton(e, true)}
-            onPointerUp={(e) => handlePointerButton(e, false)}
-            onPointerCancel={() => {
-              if (canControl) sendHID({ kind: 'release_all' });
+          {/* Incoming remote screen video (used whenever ANOTHER member A or B is sharing) */}
+          <video
+            ref={remoteVideoRef}
+            autoPlay
+            playsInline
+            muted={audioMuted}
+            onLoadedMetadata={(e) => {
+              const vid = e.currentTarget;
+              if (vid.videoWidth > 0) setRemoteVideoReady(true);
+              void vid.play().catch(() => {});
             }}
-            onContextMenu={(e) => e.preventDefault()}
-            onWheel={handleWheel}
-            className={`relative flex min-h-[60vh] flex-1 select-none items-center justify-center overflow-hidden bg-stage pb-16 transition ${
-              dragOver
-                ? 'ring-2 ring-inset ring-accent'
-                : canControl
-                  ? 'cursor-crosshair ring-1 ring-inset ring-warn/60'
-                  : ''
+            onCanPlay={(e) => {
+              const vid = e.currentTarget;
+              if (vid.videoWidth > 0) setRemoteVideoReady(true);
+              void vid.play().catch(() => {});
+            }}
+            onPlaying={(e) => {
+              if (e.currentTarget.videoWidth > 0) setRemoteVideoReady(true);
+            }}
+            onResize={(e) => {
+              if (e.currentTarget.videoWidth > 0) setRemoteVideoReady(true);
+            }}
+            className={`h-full max-h-[82vh] w-full transition-opacity ${
+              fitMode === 'fit' ? 'object-contain' : 'object-none'
+            } ${
+              stageView !== 'screen' || !isSomeoneElseSharing
+                ? 'hidden'
+                : remoteVideoReady
+                  ? 'opacity-100'
+                  : 'opacity-0'
             }`}
-          >
-            <input
-              ref={keyTrapRef}
-              type="text"
-              readOnly
-              aria-label="Remote keyboard input"
-              onKeyDown={(e) => handleKey(e, true)}
-              onKeyUp={(e) => handleKey(e, false)}
-              className="sr-only"
-            />
-            <video
-              ref={remoteVideoRef}
-              autoPlay
-              playsInline
-              muted={audioMuted}
-              onLoadedMetadata={(e) => {
-                const vid = e.currentTarget;
-                if (vid.videoWidth > 0) setRemoteVideoReady(true);
-                void vid.play().catch(() => {});
-              }}
-              onCanPlay={(e) => {
-                const vid = e.currentTarget;
-                if (vid.videoWidth > 0) setRemoteVideoReady(true);
-                void vid.play().catch(() => {});
-              }}
-              onResize={(e) => {
-                if (e.currentTarget.videoWidth > 0) setRemoteVideoReady(true);
-              }}
-              className={`h-full max-h-[82vh] w-full transition-opacity ${
-                fitMode === 'fit' ? 'object-contain' : 'object-none'
-              } ${stageView !== 'screen' ? 'hidden' : remoteVideoReady ? 'opacity-100' : 'opacity-0'}`}
-            />
-            {stageView === 'screen' ? (
+          />
+
+          {/* Local browser screen-share preview (only when using browser getDisplayMedia) */}
+          <video
+            ref={hostVideoRef}
+            autoPlay
+            muted
+            playsInline
+            className={`h-full max-h-[82vh] w-full object-contain transition-opacity ${
+              stageView !== 'screen' || !isMeSharing || !localSharePreviewStream
+                ? 'hidden'
+                : 'opacity-100'
+            }`}
+          />
+
+          {stageView === 'screen' ? (
+            isSomeoneElseSharing ? (
               <>
                 <RemoteTouchLayer
                   stageRef={stageRef}
@@ -2570,106 +2738,302 @@ export function SessionWorkspace({
                   revision={annotationRevision}
                   tool={annotationTool}
                   color={annotationColor}
-                  selfActorId={viewerParticipantId || 'viewer'}
-                  selfActorName={viewerSession?.displayName || 'Viewer'}
+                  selfActorId={myActorId || 'member'}
+                  selfActorName={
+                    isHost
+                      ? `${hostRoom?.host_name ?? 'Host'} (Host)`
+                      : viewerSession?.displayName || 'Member'
+                  }
                   onEmit={handleEmitAnnotation}
                 />
+
+                {/* Top-left sharer indicator pill */}
+                <div
+                  data-touch-ui="true"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="absolute top-3 left-3 z-20 flex items-center gap-2 rounded-full border border-line-strong bg-dock px-3 py-1 text-[11.5px] font-medium text-ink backdrop-blur-md"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-live" />
+                  <span>{activeSharerName}’s screen</span>
+                </div>
+
                 {!remoteVideoReady && (
                   <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
                     <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/15 border-t-accent" />
                     <p className="mt-4 text-sm font-medium text-white">
-                      {rtcSnap.connectionState === 'connected'
-                        ? t('session.waitingForHost')
-                        : t('session.connecting')}
+                      Connecting to {activeSharerName}’s screen…
                     </p>
                     <p className="mt-1 text-xs text-[#8F98A8]">
-                      {t('session.videoStartsAutomatically')} {t('session.dropFilesHint')}
+                      {t('session.videoStartsAutomatically')}
                     </p>
                   </div>
                 )}
               </>
+            ) : isMeSharing ? (
+              <>
+                {localSharePreviewStream && (
+                  <AnnotationCanvas
+                    stageRef={stageRef}
+                    videoRef={hostVideoRef}
+                    fitMode="fit"
+                    store={annotationStoreRef.current}
+                    revision={annotationRevision}
+                    tool={annotationTool}
+                    color={annotationColor}
+                    selfActorId={myActorId || 'member'}
+                    selfActorName={
+                      isHost
+                        ? `${hostRoom?.host_name ?? 'Host'} (Host)`
+                        : viewerSession?.displayName || 'Member'
+                    }
+                    onEmit={handleEmitAnnotation}
+                  />
+                )}
+                {!localSharePreviewStream && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-live/30 bg-live-soft text-live-text">
+                      <MonitorUp className="h-5 w-5" />
+                    </div>
+                    <h2 className="mt-4 text-[15px] font-semibold tracking-tight text-white">
+                      You are sharing your screen
+                    </h2>
+                    <p className="mt-1 max-w-md font-mono text-xs text-[#B4BCCB]">
+                      {isHost
+                        ? `${
+                            nativeCapture?.displays.find(
+                              (d) => d.id === nativeCapture.active_display_id,
+                            )?.name ??
+                            nativeCapture?.active_display_id ??
+                            'Display'
+                          } · ${(nativeCapture?.active_codec ?? 'vp8').toUpperCase()} · ${(nativeCapture?.frames_sent ?? 0).toLocaleString()} frames sent`
+                        : `${
+                            localDaemonStatus?.displays?.find(
+                              (d) => d.id === localDaemonStatus.display_id,
+                            )?.name ??
+                            localDaemonStatus?.display_id ??
+                            'Display'
+                          } · ${(localDaemonStatus?.codec ?? 'vp8').toUpperCase()} · ${(localDaemonStatus?.frames_sent ?? 0).toLocaleString()} frames sent`}
+                    </p>
+                    <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-[#8F98A8]">
+                      {otherMembers.length > 0
+                        ? anyControlGranted
+                          ? 'Remote mouse & keyboard control is active on your computer. Press Ctrl+Alt+Shift+Backspace anytime to stop.'
+                          : myCanBeControlled
+                            ? 'Members can view your screen. Click Allow Control whenever you want to hand over mouse & keyboard.'
+                            : 'Members can view your screen. Enable local Accessibility input permissions to allow remote control.'
+                        : 'Waiting for other members to join the meeting.'}
+                    </p>
+                    <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                      {otherMembers.length > 0 && myCanBeControlled && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (anyControlGranted) {
+                              void handlePanicCut();
+                            } else if (otherMembers.length === 1) {
+                              void handleToggleControl(otherMembers[0].id, true);
+                            } else {
+                              setDrawer('people');
+                            }
+                          }}
+                          className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3.5 text-xs font-medium transition ${
+                            anyControlGranted
+                              ? 'bg-warn text-black hover:brightness-110'
+                              : 'ta-primary-shadow bg-accent text-accent-ink hover:bg-accent-hover'
+                          }`}
+                        >
+                          <MousePointer2 className="h-3.5 w-3.5" />
+                          {anyControlGranted ? 'Stop Remote Control' : 'Allow Remote Control'}
+                        </button>
+                      )}
+                      {isHost && (
+                        <button
+                          type="button"
+                          onClick={() => setDrawer('capture')}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-white/15 bg-white/10 px-3.5 text-xs font-medium text-white transition hover:bg-white/15"
+                        >
+                          <Monitor className="h-3.5 w-3.5" />
+                          Switch Display
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleStopMyScreenShare(true)}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-md bg-danger/90 px-3.5 text-xs font-medium text-white transition hover:bg-danger"
+                      >
+                        <MonitorOff className="h-3.5 w-3.5" />
+                        Stop Sharing
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
             ) : (
-              <MeetStageGrid
-                mode={stageView}
-                participants={stageParticipants}
-                pinnedId={pinnedMeetId}
-                onTogglePin={handleTogglePin}
-                onJoinMic={handleToggleMeetMic}
-                onJoinCam={handleToggleMeetCam}
-              />
-            )}
-            {hudVisible && (
-              <div
-                data-touch-ui="true"
-                onPointerDown={(e) => e.stopPropagation()}
-                onPointerMove={(e) => e.stopPropagation()}
-                onPointerUp={(e) => e.stopPropagation()}
-                onWheel={(e) => e.stopPropagation()}
-                className="absolute top-3 left-3 z-30 max-w-[92%]"
-              >
-                <StatsHud
-                  getPc={() => rtcRef.current?.getPeerConnection() ?? null}
-                  hostStats={rtcSnap.hostStats}
-                  visible={hudVisible}
-                />
-              </div>
-            )}
-            {dragOver && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/75 backdrop-blur-xs">
-                <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-accent bg-accent-soft px-8 py-6 text-center">
-                  <FileUp className="h-7 w-7 text-[#B8C8FF]" />
-                  <p className="text-sm font-semibold text-white">Drop file to send to host</p>
-                  <p className="font-mono text-[11px] text-[#B4BCCB]">
-                    Host approves · SHA-256 verified
-                  </p>
+              <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
+                <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-[#B8C8FF]">
+                  <MonitorUp className="h-5 w-5" />
+                </div>
+                <h2 className="mt-4 text-[15px] font-semibold tracking-tight text-white">
+                  No one is sharing a screen
+                </h2>
+                <p className="mt-1 max-w-sm text-xs leading-relaxed text-[#9EA6B4]">
+                  Any member in this meeting can share their screen and allow remote control
+                  whenever needed.
+                </p>
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    disabled={shareStarting}
+                    onClick={() => void handleStartMyScreenShare()}
+                    className="ta-primary-shadow inline-flex h-9 items-center gap-2 rounded-md bg-accent px-4 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50"
+                  >
+                    <MonitorUp className="h-4 w-4" />
+                    {shareStarting ? 'Starting Share…' : 'Share Screen'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStageView('grid')}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-3.5 text-xs font-medium text-[#D6DCE8] transition hover:bg-white/10"
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                    Back to Meet Grid
+                  </button>
                 </div>
               </div>
-            )}
+            )
+          ) : (
+            <MeetStageGrid
+              mode={stageView}
+              participants={stageParticipants}
+              pinnedId={pinnedMeetId}
+              onTogglePin={handleTogglePin}
+              onJoinMic={handleToggleMeetMic}
+              onJoinCam={handleToggleMeetCam}
+            />
+          )}
 
-            {/* Floating Bottom Studio Dock (Viewer — hidden on coarse-pointer touch screens) */}
+          {hudVisible && isSomeoneElseSharing && (
             <div
               data-touch-ui="true"
-              role="toolbar"
-              aria-label="Viewer session controls"
               onPointerDown={(e) => e.stopPropagation()}
               onPointerMove={(e) => e.stopPropagation()}
               onPointerUp={(e) => e.stopPropagation()}
-              className="ta-dock-shadow absolute bottom-3.5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-[10px] border border-line-strong bg-dock p-1 backdrop-blur-md [@media(pointer:coarse)]:hidden"
+              onWheel={(e) => e.stopPropagation()}
+              className="absolute top-12 left-3 z-30 max-w-[92%]"
             >
+              <StatsHud
+                getPc={() => activeRtcClient?.getPeerConnection() ?? null}
+                hostStats={activeSnap.hostStats}
+                visible={hudVisible}
+              />
+            </div>
+          )}
+
+          {dragOver && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/75 backdrop-blur-xs">
+              <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-accent bg-accent-soft px-8 py-6 text-center">
+                <FileUp className="h-7 w-7 text-[#B8C8FF]" />
+                <p className="text-sm font-semibold text-white">Drop file to share with meeting</p>
+                <p className="font-mono text-[11px] text-[#B4BCCB]">
+                  Resumable HTTPS · SHA-256 verified
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Unified Floating Meet Actions Dock (Host A AND Joined Member B!) */}
+          <div
+            data-touch-ui="true"
+            role="toolbar"
+            aria-label="Meeting controls"
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerMove={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
+            className="ta-dock-shadow absolute bottom-3.5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-[10px] border border-line-strong bg-dock p-1 backdrop-blur-md"
+          >
+            <button
+              type="button"
+              aria-label={meetLocal.micOn ? 'Mute microphone' : 'Unmute microphone'}
+              title={meetLocal.micOn ? 'Mute mic' : 'Unmute mic'}
+              onClick={handleToggleMeetMic}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                meetLocal.micOn
+                  ? 'bg-accent-soft text-accent-text'
+                  : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+              }`}
+            >
+              {meetLocal.micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+            </button>
+
+            <button
+              type="button"
+              aria-label={meetLocal.camOn ? 'Turn camera off' : 'Turn camera on'}
+              title={meetLocal.camOn ? 'Turn camera off' : 'Turn camera on'}
+              onClick={handleToggleMeetCam}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                meetLocal.camOn
+                  ? 'bg-accent-soft text-accent-text'
+                  : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+              }`}
+            >
+              {meetLocal.camOn ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
+            </button>
+
+            <button
+              type="button"
+              disabled={shareStarting}
+              onClick={() =>
+                isMeSharing ? handleStopMyScreenShare(true) : void handleStartMyScreenShare()
+              }
+              className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition disabled:opacity-50 ${
+                isMeSharing
+                  ? 'bg-live-soft text-live-text hover:bg-surface-hover'
+                  : 'ta-primary-shadow bg-accent text-accent-ink hover:bg-accent-hover'
+              }`}
+            >
+              {isMeSharing ? (
+                <>
+                  <MonitorOff className="h-3.5 w-3.5" />
+                  Stop Share
+                </>
+              ) : (
+                <>
+                  <MonitorUp className="h-3.5 w-3.5" />
+                  {shareStarting ? 'Starting…' : 'Share Screen'}
+                </>
+              )}
+            </button>
+
+            {isMeSharing && otherMembers.length > 0 && myCanBeControlled && (
               <button
                 type="button"
-                aria-label={meetLocal.micOn ? 'Mute microphone' : 'Unmute microphone'}
-                title={meetLocal.micOn ? 'Mute Meet mic' : 'Join Meet voice'}
-                onClick={handleToggleMeetMic}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-                  meetLocal.micOn
-                    ? 'bg-accent-soft text-accent-text'
-                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                onClick={() => {
+                  if (anyControlGranted) {
+                    void handlePanicCut();
+                  } else if (otherMembers.length === 1) {
+                    void handleToggleControl(otherMembers[0].id, true);
+                  } else {
+                    setDrawer('people');
+                  }
+                }}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition ${
+                  anyControlGranted
+                    ? 'bg-warn text-black hover:brightness-110'
+                    : 'border border-line-strong bg-surface text-ink hover:bg-surface-hover'
                 }`}
               >
-                {meetLocal.micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+                <MousePointer2 className="h-3.5 w-3.5" />
+                {anyControlGranted ? 'Stop Control' : 'Allow Control'}
               </button>
+            )}
 
+            <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
+
+            {isSomeoneElseSharing && (
               <button
                 type="button"
-                aria-label={meetLocal.camOn ? 'Turn camera off' : 'Turn camera on'}
-                title={meetLocal.camOn ? 'Turn camera off' : 'Turn camera on'}
-                onClick={handleToggleMeetCam}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-                  meetLocal.camOn
-                    ? 'bg-accent-soft text-accent-text'
-                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-                }`}
-              >
-                {meetLocal.camOn ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
-              </button>
-
-              <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
-
-              <button
-                type="button"
-                aria-label={audioMuted ? 'Unmute remote audio' : 'Mute remote audio'}
-                title={audioMuted ? 'Unmute remote desktop audio' : 'Mute remote desktop audio'}
+                aria-label={audioMuted ? 'Unmute shared audio' : 'Mute shared audio'}
+                title={audioMuted ? 'Unmute shared audio' : 'Mute shared audio'}
                 onClick={() => setAudioMuted((m) => !m)}
                 className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
                   audioMuted
@@ -2679,72 +3043,82 @@ export function SessionWorkspace({
               >
                 {audioMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
               </button>
+            )}
 
-              <button
-                type="button"
-                aria-label={t('annotate.laser')}
-                title={t('annotate.laser')}
-                onClick={() => setAnnotationTool((cur) => (cur === 'laser' ? 'off' : 'laser'))}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-                  annotationTool === 'laser'
-                    ? 'bg-accent-soft text-accent-text'
-                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-                }`}
-              >
-                <Crosshair className="h-3.5 w-3.5" />
-              </button>
+            {Boolean(activeSharerId) && (
+              <>
+                <button
+                  type="button"
+                  aria-label={t('annotate.laser')}
+                  title={t('annotate.laser')}
+                  onClick={() => {
+                    setStageView('screen');
+                    setAnnotationTool((cur) => (cur === 'laser' ? 'off' : 'laser'));
+                  }}
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                    annotationTool === 'laser'
+                      ? 'bg-accent-soft text-accent-text'
+                      : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                  }`}
+                >
+                  <Crosshair className="h-3.5 w-3.5" />
+                </button>
 
-              <button
-                type="button"
-                aria-label={t('annotate.draw')}
-                title={t('annotate.draw')}
-                onClick={() => setAnnotationTool((cur) => (cur === 'pen' ? 'off' : 'pen'))}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-                  annotationTool === 'pen'
-                    ? 'bg-accent-soft text-accent-text'
-                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-                }`}
-              >
-                <PenTool className="h-3.5 w-3.5" />
-              </button>
+                <button
+                  type="button"
+                  aria-label={t('annotate.draw')}
+                  title={t('annotate.draw')}
+                  onClick={() => {
+                    setStageView('screen');
+                    setAnnotationTool((cur) => (cur === 'pen' ? 'off' : 'pen'));
+                  }}
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                    annotationTool === 'pen'
+                      ? 'bg-accent-soft text-accent-text'
+                      : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                  }`}
+                >
+                  <PenTool className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
 
-              {(annotationTool !== 'off' || annotationStoreRef.current.hasContent()) && (
-                <>
-                  <button
-                    type="button"
-                    aria-label="Cycle annotation color"
-                    title="Cycle annotation color"
-                    onClick={() =>
-                      setAnnotationColorIdx((i) => (i + 1) % ANNOTATION_PALETTE.length)
-                    }
-                    className="inline-flex h-8 w-7 items-center justify-center rounded-md transition hover:bg-surface-hover"
-                  >
-                    <span
-                      className="h-3 w-3 rounded-full ring-1 ring-white/40"
-                      style={{ backgroundColor: annotationColor }}
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('annotate.undo')}
-                    title={t('annotate.undo')}
-                    onClick={handleUndoAnnotation}
-                    className="inline-flex h-8 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
-                  >
-                    <Undo2 className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('annotate.clear')}
-                    title={t('annotate.clear')}
-                    onClick={handleClearAnnotations}
-                    className="inline-flex h-8 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-danger-soft hover:text-danger-text"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </>
-              )}
+            {(annotationTool !== 'off' || annotationStoreRef.current.hasContent()) && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Cycle annotation color"
+                  title="Cycle annotation color"
+                  onClick={() => setAnnotationColorIdx((i) => (i + 1) % ANNOTATION_PALETTE.length)}
+                  className="inline-flex h-8 w-7 items-center justify-center rounded-md transition hover:bg-surface-hover"
+                >
+                  <span
+                    className="h-3 w-3 rounded-full ring-1 ring-white/40"
+                    style={{ backgroundColor: annotationColor }}
+                  />
+                </button>
+                <button
+                  type="button"
+                  aria-label={t('annotate.undo')}
+                  title={t('annotate.undo')}
+                  onClick={handleUndoAnnotation}
+                  className="inline-flex h-8 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={t('annotate.clear')}
+                  title={t('annotate.clear')}
+                  onClick={handleClearAnnotations}
+                  className="inline-flex h-8 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-danger-soft hover:text-danger-text"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
 
+            {isSomeoneElseSharing && (
               <button
                 type="button"
                 aria-label="Toggle fit mode"
@@ -2758,9 +3132,41 @@ export function SessionWorkspace({
               >
                 <Expand className="h-3.5 w-3.5" />
               </button>
+            )}
 
-              <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
+            <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
 
+            <button
+              type="button"
+              aria-label={t('stage.grid')}
+              aria-pressed={stageView === 'grid'}
+              title={t('stage.grid')}
+              onClick={() => setStageView('grid')}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                stageView === 'grid'
+                  ? 'bg-accent-soft text-accent-text'
+                  : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              aria-label={t('stage.spotlight')}
+              aria-pressed={stageView === 'spotlight'}
+              title={t('stage.spotlight')}
+              onClick={() => setStageView('spotlight')}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                stageView === 'spotlight'
+                  ? 'bg-accent-soft text-accent-text'
+                  : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+              }`}
+            >
+              <Focus className="h-3.5 w-3.5" />
+            </button>
+
+            {Boolean(activeSharerId) && (
               <button
                 type="button"
                 aria-label={t('stage.screen')}
@@ -2775,62 +3181,34 @@ export function SessionWorkspace({
               >
                 <Monitor className="h-3.5 w-3.5" />
               </button>
+            )}
 
+            {Boolean(activeSharerId) && isSessionRecordingSupported() && (
               <button
                 type="button"
-                aria-label={t('stage.grid')}
-                aria-pressed={stageView === 'grid'}
-                title={t('stage.grid')}
-                onClick={() => setStageView('grid')}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-                  stageView === 'grid'
-                    ? 'bg-accent-soft text-accent-text'
+                aria-label={isRecording ? t('record.stop') : t('record.start')}
+                title={isRecording ? t('record.stop') : t('record.start')}
+                onClick={() => void handleToggleRecording()}
+                className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition ${
+                  isRecording
+                    ? 'bg-danger-soft text-danger-text'
                     : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
                 }`}
               >
-                <LayoutGrid className="h-3.5 w-3.5" />
+                {isRecording ? (
+                  <>
+                    <Square className="h-3 w-3 fill-current" />
+                    <span className="font-mono tabular-nums">
+                      {formatRecordingDuration(recordingSec)}
+                    </span>
+                  </>
+                ) : (
+                  <CircleDot className="h-3.5 w-3.5" />
+                )}
               </button>
+            )}
 
-              <button
-                type="button"
-                aria-label={t('stage.spotlight')}
-                aria-pressed={stageView === 'spotlight'}
-                title={t('stage.spotlight')}
-                onClick={() => setStageView('spotlight')}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-                  stageView === 'spotlight'
-                    ? 'bg-accent-soft text-accent-text'
-                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-                }`}
-              >
-                <Focus className="h-3.5 w-3.5" />
-              </button>
-
-              {isSessionRecordingSupported() && (
-                <button
-                  type="button"
-                  aria-label={isRecording ? t('record.stop') : t('record.start')}
-                  title={isRecording ? t('record.stop') : t('record.start')}
-                  onClick={() => void handleToggleRecording()}
-                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition ${
-                    isRecording
-                      ? 'bg-danger-soft text-danger-text'
-                      : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-                  }`}
-                >
-                  {isRecording ? (
-                    <>
-                      <Square className="h-3 w-3 fill-current" />
-                      <span className="font-mono tabular-nums">
-                        {formatRecordingDuration(recordingSec)}
-                      </span>
-                    </>
-                  ) : (
-                    <CircleDot className="h-3.5 w-3.5" />
-                  )}
-                </button>
-              )}
-
+            {Boolean(activeSharerId) && (
               <button
                 type="button"
                 aria-label={t('shot.capture')}
@@ -2840,7 +3218,9 @@ export function SessionWorkspace({
               >
                 <Camera className="h-3.5 w-3.5" />
               </button>
+            )}
 
+            {!isHost && isSomeoneElseSharing && activeSharerId === 'p_host' && (
               <select
                 aria-label={t('quality.label')}
                 title={t('quality.label')}
@@ -2854,32 +3234,41 @@ export function SessionWorkspace({
                 <option value="low">{t('quality.low')}</option>
                 <option value="clarity">{t('quality.clarity')}</option>
               </select>
+            )}
 
+            <button
+              type="button"
+              aria-label="Toggle fullscreen"
+              title={t('session.fullscreen')}
+              onClick={() => void handleFullscreen()}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+            </button>
+
+            <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
+
+            {isHost ? (
               <button
                 type="button"
-                aria-label="Toggle fullscreen"
-                title={t('session.fullscreen')}
-                onClick={() => void handleFullscreen()}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+                onClick={() => void handleEndSession()}
+                className="inline-flex h-8 items-center justify-center rounded-md bg-danger px-3 text-xs font-semibold text-white transition hover:brightness-110"
               >
-                <Maximize2 className="h-3.5 w-3.5" />
+                End
               </button>
-
-              {onLeaveViewer && (
-                <>
-                  <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
-                  <button
-                    type="button"
-                    onClick={onLeaveViewer}
-                    className="inline-flex h-8 items-center justify-center rounded-md bg-danger px-3 text-xs font-semibold text-white transition hover:brightness-110"
-                  >
-                    {t('session.leave')}
-                  </button>
-                </>
-              )}
-            </div>
+            ) : (
+              onLeaveViewer && (
+                <button
+                  type="button"
+                  onClick={handleLeaveSession}
+                  className="inline-flex h-8 items-center justify-center rounded-md bg-danger px-3 text-xs font-semibold text-white transition hover:brightness-110"
+                >
+                  {t('session.leave')}
+                </button>
+              )
+            )}
           </div>
-        )}
+        </div>
 
         {/* Collapsible Hairline Right Inspector Rail */}
         {drawer && (
@@ -2921,95 +3310,195 @@ export function SessionWorkspace({
               })}
             </div>
 
-            {drawer === 'people' && isHost && (
+            {drawer === 'people' && (
               <div className="flex-1 space-y-4 overflow-y-auto p-3.5">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-ink">Participants</h3>
+                  <h3 className="text-xs font-semibold text-ink">People &amp; Remote Control</h3>
                   <span className="font-mono text-[11px] text-ink-3">
-                    {approvedGuests.length} connected
+                    {roomMembers.length} {roomMembers.length === 1 ? 'member' : 'members'}
                   </span>
                 </div>
 
-                {/* Remote Control Engine Status Row */}
-                <div className="border-y border-line py-2.5 text-[11.5px]">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium text-ink">Remote Input Engine</span>
-                    <span
-                      className={`inline-flex items-center gap-1.5 font-mono text-[10.5px] ${
-                        inputReady ? 'text-live-text' : 'text-warn-text'
+                {/* Screen Share & Control Status Summary */}
+                <div className="space-y-2 rounded-lg border border-line bg-inset p-2.5 text-[11.5px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-ink">
+                      {isMeSharing
+                        ? 'You are sharing your screen'
+                        : isSomeoneElseSharing
+                          ? `${activeSharerName} is sharing`
+                          : 'No screen shared'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={shareStarting}
+                      onClick={() =>
+                        isMeSharing
+                          ? handleStopMyScreenShare(true)
+                          : void handleStartMyScreenShare()
+                      }
+                      className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium transition disabled:opacity-50 ${
+                        isMeSharing
+                          ? 'bg-danger-soft text-danger-text hover:bg-danger/20'
+                          : 'bg-accent text-accent-ink hover:bg-accent-hover'
                       }`}
                     >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${inputReady ? 'bg-live' : 'bg-warn'}`}
-                      />
-                      {inputReady ? 'Ready' : 'Setup Needed'}
-                    </span>
+                      {isMeSharing ? 'Stop Share' : 'Share Screen'}
+                    </button>
                   </div>
-                  <p className="mt-1 font-mono text-[10.5px] text-ink-3">
-                    {hostHealth?.host_os ?? 'host'} · {inputBackend || 'native'}
-                    {roomStats?.injected_events ? ` · ${roomStats.injected_events} events` : ''}
+                  <p className="text-[11px] leading-relaxed text-ink-3">
+                    {isMeSharing
+                      ? 'Grant or revoke mouse & keyboard control to any member below, or click Stop Share anytime.'
+                      : 'Any member can share their screen and allow remote control in either direction without rejoining.'}
                   </p>
-                  {!inputReady && inputHint && (
-                    <div className="mt-1.5 space-y-1.5">
-                      <p className="text-warn-text">{inputHint}</p>
-                      <button
-                        type="button"
-                        onClick={() => void api.openSystemSettings('accessibility').catch(() => {})}
-                        className="inline-flex h-6 items-center gap-1 rounded border border-warn/40 bg-warn-soft px-2 text-[10.5px] font-medium text-warn-text transition hover:bg-warn/25"
-                      >
-                        Open Accessibility Settings
-                      </button>
-                    </div>
-                  )}
-                  {roomStats?.last_input_error && (
-                    <p className="mt-1 text-danger-text">
-                      Last error: {roomStats.last_input_error}
-                    </p>
-                  )}
                 </div>
 
-                {approvedGuests.length === 0 ? (
+                {/* Local Computer's Remote Input Engine Status (Host A OR Desktop Member B) */}
+                {(isHost || localDaemonStatus !== null) && (
+                  <div className="border-y border-line py-2.5 text-[11.5px]">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-ink">This Computer’s Control Engine</span>
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-mono text-[10.5px] ${
+                          localInputReady ? 'text-live-text' : 'text-warn-text'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            localInputReady ? 'bg-live' : 'bg-warn'
+                          }`}
+                        />
+                        {localInputReady ? 'Ready' : 'Setup Needed'}
+                      </span>
+                    </div>
+                    <p className="mt-1 font-mono text-[10.5px] text-ink-3">
+                      {inputBackend || 'native'}
+                      {isHost && roomStats?.injected_events
+                        ? ` · ${roomStats.injected_events} events`
+                        : ''}
+                    </p>
+                    {!localInputReady && inputHint && (
+                      <div className="mt-1.5 space-y-1.5">
+                        <p className="text-warn-text">{inputHint}</p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void api.openSystemSettings('accessibility').catch(() => {})
+                          }
+                          className="inline-flex h-6 items-center gap-1 rounded border border-warn/40 bg-warn-soft px-2 text-[10.5px] font-medium text-warn-text transition hover:bg-warn/25"
+                        >
+                          Open Accessibility Settings
+                        </button>
+                      </div>
+                    )}
+                    {isHost && roomStats?.last_input_error && (
+                      <p className="mt-1 text-danger-text">
+                        Last error: {roomStats.last_input_error}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {roomMembers.length <= 1 ? (
                   <p className="text-xs text-ink-3">
-                    Copy the PIN invite link or QR code above to bring viewers in.
+                    {isHost
+                      ? 'Copy the PIN invite link or QR code above to bring others into this meeting.'
+                      : 'Connected to the meeting.'}
                   </p>
                 ) : (
                   <div className="divide-y divide-line">
-                    {approvedGuests.map((p) => (
-                      <div key={p.id} className="space-y-2 py-2.5 text-xs">
-                        <div className="flex items-center justify-between">
-                          <span className="font-medium text-ink">{p.display_name}</span>
-                          <span className="inline-flex items-center gap-1.5 text-[11px] text-ink-2">
-                            <span
-                              className={`h-1.5 w-1.5 rounded-full ${
-                                p.input_granted ? 'bg-warn' : 'bg-live'
-                              }`}
-                            />
-                            {p.input_granted ? 'Control' : 'View'}
-                          </span>
+                    {roomMembers.map((member) => {
+                      const isSelf = member.id === myActorId;
+                      const isMemberHost = member.id === 'p_host' || member.role === 'host';
+                      const isMemberSharing = activeSharerId === member.id;
+                      const hasControlOfMyScreen =
+                        isMeSharing && myGrantedControllers.includes(member.id);
+                      const isControllingActive =
+                        Boolean(activeSharerId) && activeSharerGrants.includes(member.id);
+
+                      return (
+                        <div key={member.id} className="space-y-2 py-2.5 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate font-medium text-ink">
+                                {member.display_name}
+                                {isSelf ? ' (You)' : ''}
+                              </span>
+                              {isMemberHost && (
+                                <span className="shrink-0 rounded border border-line bg-surface px-1 py-0.2 text-[9.5px] text-ink-3">
+                                  Host
+                                </span>
+                              )}
+                            </div>
+                            <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-ink-2">
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  isMemberSharing
+                                    ? 'bg-accent'
+                                    : isControllingActive
+                                      ? 'bg-warn'
+                                      : 'bg-live'
+                                }`}
+                              />
+                              {isMemberSharing
+                                ? 'Sharing'
+                                : isControllingActive
+                                  ? 'Control'
+                                  : 'In Call'}
+                            </span>
+                          </div>
+
+                          {!isSelf && (
+                            <div className="flex items-center gap-1.5">
+                              {isMeSharing && myCanBeControlled && (
+                                <button
+                                  type="button"
+                                  disabled={busyId === member.id}
+                                  onClick={() =>
+                                    void handleToggleControl(member.id, !hasControlOfMyScreen)
+                                  }
+                                  className={`h-7 flex-1 rounded-md border px-2 text-[11.5px] font-medium transition ${
+                                    hasControlOfMyScreen
+                                      ? 'border-warn/40 bg-warn-soft text-warn-text'
+                                      : 'ta-control-shadow border-line-strong bg-surface text-ink hover:bg-surface-hover'
+                                  }`}
+                                >
+                                  {hasControlOfMyScreen ? 'Stop Control' : 'Allow Control'}
+                                </button>
+                              )}
+
+                              {isMemberSharing && activeSharerCanControl && !canControl && (
+                                <button
+                                  type="button"
+                                  disabled={controlReqSent}
+                                  onClick={() => {
+                                    if (activeRtcClient?.requestControl(member.id)) {
+                                      setControlReqSent(true);
+                                      setNotice(
+                                        `Asked ${member.display_name} for remote mouse & keyboard control.`,
+                                      );
+                                    }
+                                  }}
+                                  className="ta-primary-shadow h-7 flex-1 rounded-md bg-accent px-2 text-[11.5px] font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-60"
+                                >
+                                  {controlReqSent ? 'Requested…' : 'Request Control'}
+                                </button>
+                              )}
+
+                              {isHost && !isMemberHost && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRevoke(member.id)}
+                                  className="h-7 rounded-md px-2 text-[11.5px] text-danger-text transition hover:bg-danger-soft"
+                                >
+                                  Kick
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={busyId === p.id}
-                            onClick={() => void handleToggleControl(p.id, !p.input_granted)}
-                            className={`h-7 flex-1 rounded-md border px-2 text-[11.5px] font-medium transition ${
-                              p.input_granted
-                                ? 'border-warn/40 bg-warn-soft text-warn-text'
-                                : 'ta-control-shadow border-line-strong bg-surface text-ink hover:bg-surface-hover'
-                            }`}
-                          >
-                            {p.input_granted ? 'Demote to View' : 'Grant Control'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleRevoke(p.id)}
-                            className="h-7 rounded-md px-2 text-[11.5px] text-danger-text transition hover:bg-danger-soft"
-                          >
-                            Kick
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

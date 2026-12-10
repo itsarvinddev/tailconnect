@@ -191,24 +191,8 @@ func (gi *GuardedInjector) ClearDisplayMapping() {
 	gi.SetDisplayMapping(DisplayMapping{})
 }
 
-// InjectForPeer validates the event, applies active display coordinate mapping,
-// and verifies host permission before injecting.
-func (gi *GuardedInjector) InjectForPeer(ctx context.Context, peerID string, ev protocol.InputEvent) error {
-	if !gi.guard.CanInject(peerID) {
-		return ErrPermissionDenied
-	}
-	if err := ev.Validate(); err != nil {
-		return err
-	}
-	if ev.Kind == protocol.InputTypeText {
-		for _, stroke := range TextToKeyEvents(ev.Text) {
-			if err := gi.injector.Inject(ctx, stroke); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
+// MapEvent applies the active multi-monitor display coordinate mapping to ev.
+func (gi *GuardedInjector) MapEvent(ev protocol.InputEvent) protocol.InputEvent {
 	gi.mapMu.RLock()
 	mapping := gi.mapping
 	gi.mapMu.RUnlock()
@@ -222,6 +206,35 @@ func (gi *GuardedInjector) InjectForPeer(ctx context.Context, peerID string, ev 
 			}
 		}
 	}
+	return ev
+}
 
-	return gi.injector.Inject(ctx, ev)
+// InjectMapped validates ev, expands type_text into HID strokes, applies active
+// display coordinate mapping, and injects into the OS HID backend. Callers MUST
+// enforce authorization before invoking InjectMapped.
+func (gi *GuardedInjector) InjectMapped(ctx context.Context, ev protocol.InputEvent) error {
+	if err := ev.Validate(); err != nil {
+		return err
+	}
+	if ev.Kind == protocol.InputReleaseAll {
+		return gi.injector.ReleaseAll(ctx)
+	}
+	if ev.Kind == protocol.InputTypeText {
+		for _, stroke := range TextToKeyEvents(ev.Text) {
+			if err := gi.injector.Inject(ctx, stroke); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return gi.injector.Inject(ctx, gi.MapEvent(ev))
+}
+
+// InjectForPeer validates the event, applies active display coordinate mapping,
+// and verifies host permission before injecting.
+func (gi *GuardedInjector) InjectForPeer(ctx context.Context, peerID string, ev protocol.InputEvent) error {
+	if !gi.guard.CanInject(peerID) {
+		return ErrPermissionDenied
+	}
+	return gi.InjectMapped(ctx, ev)
 }
