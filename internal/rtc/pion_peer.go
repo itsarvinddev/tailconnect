@@ -757,13 +757,21 @@ func (s *PionPeerSession) Stats() QualityStats {
 }
 
 // WasRelayed returns true if this session ever negotiated a relayed candidate path.
+// Fast-paths the cached everRelayed latch before inspecting Pion's full stats report.
 func (s *PionPeerSession) WasRelayed() bool {
-	if s.Stats().RelayedViaDERP {
+	s.mu.RLock()
+	relayed := s.everRelayed
+	s.mu.RUnlock()
+	if relayed {
 		return true
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.everRelayed
+	if s.Stats().RelayedViaDERP {
+		s.mu.Lock()
+		s.everRelayed = true
+		s.mu.Unlock()
+		return true
+	}
+	return false
 }
 
 // OpenChannels returns the labels of currently open SCTP DataChannels.

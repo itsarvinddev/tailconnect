@@ -1337,9 +1337,40 @@ export function SessionWorkspace({
     rtcRef.current.sendInput(ev);
   };
 
-  const pointerCoordsFromEvent = (e: React.PointerEvent<HTMLDivElement>) => {
+  // Cache the remote <video> bounding rect via ResizeObserver/scroll/resize so
+  // 60Hz mouse_move pointer events avoid forcing synchronous browser layout reflow.
+  const remoteRectRef = useRef<DOMRect | null>(null);
+  const refreshRemoteRect = useCallback(() => {
+    const el = remoteVideoRef.current ?? stageRef.current;
+    remoteRectRef.current = el ? el.getBoundingClientRect() : null;
+  }, []);
+
+  useEffect(() => {
+    if (isHost) return;
+    refreshRemoteRect();
     const vid = remoteVideoRef.current;
-    const rect = (vid ?? e.currentTarget).getBoundingClientRect();
+    const stage = stageRef.current;
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(refreshRemoteRect);
+      if (vid) ro.observe(vid);
+      if (stage) ro.observe(stage);
+    }
+    window.addEventListener('resize', refreshRemoteRect, { passive: true });
+    window.addEventListener('scroll', refreshRemoteRect, { passive: true });
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', refreshRemoteRect);
+      window.removeEventListener('scroll', refreshRemoteRect);
+    };
+  }, [isHost, refreshRemoteRect]);
+
+  const pointerCoordsFromEvent = (e: React.PointerEvent<HTMLDivElement>, forceMeasure = false) => {
+    const vid = remoteVideoRef.current;
+    if (forceMeasure || !remoteRectRef.current) {
+      remoteRectRef.current = (vid ?? e.currentTarget).getBoundingClientRect();
+    }
+    const rect = remoteRectRef.current;
     return normalizePointerInViewport(
       e.clientX,
       e.clientY,
@@ -1354,13 +1385,14 @@ export function SessionWorkspace({
     const now = performance.now();
     if (now - lastMoveRef.current < 16) return;
     lastMoveRef.current = now;
-    const c = pointerCoordsFromEvent(e);
+    const c = pointerCoordsFromEvent(e, false);
     sendHID({ kind: 'mouse_move', display_id: 'display-0', x: c.x, y: c.y });
   };
 
   const handlePointerButton = (e: React.PointerEvent<HTMLDivElement>, pressed: boolean) => {
     if (!canControl || annotationTool !== 'off' || stageView !== 'screen') return;
     if (pressed) {
+      refreshRemoteRect();
       keyTrapRef.current?.focus({ preventScroll: true });
       try {
         e.currentTarget.setPointerCapture(e.pointerId);

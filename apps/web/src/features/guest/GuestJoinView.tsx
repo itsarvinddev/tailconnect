@@ -1,12 +1,15 @@
 import type { ApprovalState } from '@tailassist/protocol';
 import { Clock, Lock, ShieldAlert } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { TailAssistLogo } from '../../components/BrandLogo';
 import { LanguageSwitcher } from '../../components/LanguageSwitcher';
 import { ThemeSwitcher } from '../../components/ThemeSwitcher';
 import { api } from '../../lib/api';
 import { SignalingSocket } from '../../lib/ws';
-import { SessionWorkspace } from '../session/SessionWorkspace';
+
+const SessionWorkspace = lazy(() =>
+  import('../session/SessionWorkspace').then((m) => ({ default: m.SessionWorkspace })),
+);
 
 interface GuestJoinViewProps {
   roomId: string;
@@ -140,7 +143,15 @@ export function GuestJoinView({ roomId, token, onExitGuestMode }: GuestJoinViewP
   if (viewerSession) {
     return (
       <div className="flex min-h-dvh flex-col bg-canvas text-ink">
-        <SessionWorkspace viewerSession={viewerSession} onLeaveViewer={onExitGuestMode} />
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center bg-canvas p-8 text-xs text-ink-3">
+              Connecting session workspace…
+            </div>
+          }
+        >
+          <SessionWorkspace viewerSession={viewerSession} onLeaveViewer={onExitGuestMode} />
+        </Suspense>
       </div>
     );
   }

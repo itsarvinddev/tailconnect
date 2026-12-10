@@ -6,6 +6,7 @@ package storage
 import (
 	"context"
 	_ "embed"
+	"slices"
 	"sync"
 	"time"
 )
@@ -118,14 +119,16 @@ func (r *MemoryRepository) ListSessions(_ context.Context, limit int) ([]Session
 	for _, s := range r.sessions {
 		out = append(out, s)
 	}
-	// Newest first.
-	for i := 0; i < len(out); i++ {
-		for j := i + 1; j < len(out); j++ {
-			if out[j].StartedAt.After(out[i].StartedAt) {
-				out[i], out[j] = out[j], out[i]
-			}
+	// Newest first in O(N log N).
+	slices.SortFunc(out, func(a, b SessionRecord) int {
+		if a.StartedAt.After(b.StartedAt) {
+			return -1
 		}
-	}
+		if b.StartedAt.After(a.StartedAt) {
+			return 1
+		}
+		return 0
+	})
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/rtp"
@@ -25,6 +26,7 @@ type ManagerConfig struct {
 
 type roomRTCState struct {
 	peers         map[string]*PionPeerSession
+	peerSnap      []*PionPeerSession // copy-on-write immutable slice for zero-alloc RTP fan-out
 	screenPub     *PionPeerSession
 	screenPubSSRC uint32
 	lastPLIAt     time.Time
@@ -40,6 +42,7 @@ type Manager struct {
 
 	mu                  sync.RWMutex
 	rooms               map[string]*roomRTCState
+	nativeTargets       atomic.Pointer[[]*PionPeerSession]
 	preferredVideoCodec string
 }
 
@@ -219,7 +222,9 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 	} else {
 		prev = rs.peers[peerID]
 		rs.peers[peerID] = sess
+		rs.rebuildPeerSnapLocked()
 	}
+	m.rebuildNativeTargetsLocked()
 	sfu := rs.sfu
 	m.mu.Unlock()
 
@@ -352,14 +357,18 @@ func (m *Manager) BroadcastAll(ctx context.Context, label DataChannelLabel, payl
 }
 
 // BroadcastVideoRTPForRoom forwards a raw VP8 RTP packet directly to every
-// connected viewer in roomID with zero buffering or frame-size limits.
+// connected viewer in roomID with zero per-packet slice allocation.
 func (m *Manager) BroadcastVideoRTPForRoom(roomID string, pkt *rtp.Packet) {
 	m.mu.RLock()
-	rs := m.rooms[roomID]
 	var peers []*PionPeerSession
-	if rs != nil {
-		for _, p := range rs.peers {
-			peers = append(peers, p)
+	if rs := m.rooms[roomID]; rs != nil {
+		if rs.peerSnap != nil {
+			peers = rs.peerSnap
+		} else if len(rs.peers) > 0 {
+			peers = make([]*PionPeerSession, 0, len(rs.peers))
+			for _, p := range rs.peers {
+				peers = append(peers, p)
+			}
 		}
 	}
 	m.mu.RUnlock()
@@ -370,14 +379,18 @@ func (m *Manager) BroadcastVideoRTPForRoom(roomID string, pkt *rtp.Packet) {
 }
 
 // BroadcastAudioRTPForRoom forwards a raw Opus RTP packet directly to every
-// connected viewer in roomID.
+// connected viewer in roomID with zero per-packet slice allocation.
 func (m *Manager) BroadcastAudioRTPForRoom(roomID string, pkt *rtp.Packet) {
 	m.mu.RLock()
-	rs := m.rooms[roomID]
 	var peers []*PionPeerSession
-	if rs != nil {
-		for _, p := range rs.peers {
-			peers = append(peers, p)
+	if rs := m.rooms[roomID]; rs != nil {
+		if rs.peerSnap != nil {
+			peers = rs.peerSnap
+		} else if len(rs.peers) > 0 {
+			peers = make([]*PionPeerSession, 0, len(rs.peers))
+			for _, p := range rs.peers {
+				peers = append(peers, p)
+			}
 		}
 	}
 	m.mu.RUnlock()
@@ -471,10 +484,13 @@ func (m *Manager) BroadcastAudioSample(data []byte, duration time.Duration) {
 	}
 }
 
-// nativeSampleTargets returns the viewer sessions that native capture should
-// feed: every viewer in rooms that are not currently fed by the host browser
-// publisher.
+// nativeSampleTargets returns the immutable copy-on-write slice of viewer
+// sessions fed by native capture (lock-free, zero-allocation hot path once
+// peers are registered through HandleOffer/RemovePeer).
 func (m *Manager) nativeSampleTargets() []*PionPeerSession {
+	if snap := m.nativeTargets.Load(); snap != nil {
+		return *snap
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var peers []*PionPeerSession
@@ -487,6 +503,29 @@ func (m *Manager) nativeSampleTargets() []*PionPeerSession {
 		}
 	}
 	return peers
+}
+
+func (rs *roomRTCState) rebuildPeerSnapLocked() {
+	if len(rs.peers) == 0 {
+		rs.peerSnap = nil
+		return
+	}
+	snap := make([]*PionPeerSession, 0, len(rs.peers))
+	for _, p := range rs.peers {
+		snap = append(snap, p)
+	}
+	rs.peerSnap = snap
+}
+
+func (m *Manager) rebuildNativeTargetsLocked() {
+	var targets []*PionPeerSession
+	for _, rs := range m.rooms {
+		if rs.screenPub != nil {
+			continue
+		}
+		targets = append(targets, rs.peerSnap...)
+	}
+	m.nativeTargets.Store(&targets)
 }
 
 // RoomHasScreenPublisher reports whether roomID is currently fed by the host
@@ -588,10 +627,12 @@ func (m *Manager) RemovePeer(roomID, peerID string) {
 			sess = rs.peers[peerID]
 			sfu = rs.sfu
 			delete(rs.peers, peerID)
+			rs.rebuildPeerSnapLocked()
 		}
 		if len(rs.peers) == 0 && rs.screenPub == nil {
 			delete(m.rooms, roomID)
 		}
+		m.rebuildNativeTargetsLocked()
 	}
 	m.mu.Unlock()
 
@@ -608,6 +649,7 @@ func (m *Manager) CloseRoom(roomID string) {
 	m.mu.Lock()
 	rs := m.rooms[roomID]
 	delete(m.rooms, roomID)
+	m.rebuildNativeTargetsLocked()
 	m.mu.Unlock()
 
 	if rs == nil {
@@ -632,6 +674,8 @@ func (m *Manager) Close() error {
 	m.mu.Lock()
 	rooms := m.rooms
 	m.rooms = make(map[string]*roomRTCState)
+	var empty []*PionPeerSession
+	m.nativeTargets.Store(&empty)
 	m.mu.Unlock()
 
 	var errs []error

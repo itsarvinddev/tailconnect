@@ -19,14 +19,15 @@ import {
   enumerateMediaDevices,
   loadPreferredDevices,
   type MediaDeviceSnapshot,
-  MicLoopbackTester,
   savePreferredDevice,
 } from '../../lib/audio/devices';
+import { MicLoopbackTester } from '../../lib/audio/micTester';
 import {
   IncomingAudioDenoiser,
   isNoiseSuppressionSupported,
   type NoiseSuppressionMode,
 } from '../../lib/audio/noiseSuppression';
+import { useSpeakingIndicator } from '../../lib/audio/speakingMonitor';
 import { t } from '../../lib/i18n';
 import { participantInitials, resolveParticipantLabel } from '../../lib/meet';
 import type { MeetLocalState, MeetPeerStream } from '../../lib/webrtc';
@@ -155,58 +156,6 @@ function HiddenPeerAudio({
       <audio ref={playbackRef} autoPlay playsInline />
     </>
   );
-}
-
-/**
- * Tracks real-time voice energy via Web Audio AnalyserNode to highlight the
- * active speaker tile cleanly without modifying audio playback.
- */
-function useSpeakingIndicator(stream: MediaStream | null, enabled: boolean): boolean {
-  const [speaking, setSpeaking] = useState(false);
-
-  useEffect(() => {
-    if (!stream || !enabled || stream.getAudioTracks().length === 0) {
-      setSpeaking(false);
-      return;
-    }
-    const AudioCtx = window.AudioContext;
-    if (!AudioCtx) return;
-
-    let ctx: AudioContext | null = null;
-    let rafId = 0;
-    try {
-      ctx = new AudioCtx();
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      source.connect(analyser);
-      const data = new Uint8Array(analyser.frequencyBinCount);
-
-      const sample = () => {
-        analyser.getByteTimeDomainData(data);
-        let sum = 0;
-        for (let i = 0; i < data.length; i++) {
-          const v = (data[i] - 128) / 128;
-          sum += v * v;
-        }
-        const rms = Math.sqrt(sum / data.length);
-        setSpeaking(rms > 0.035);
-        rafId = window.setTimeout(sample, 140);
-      };
-      sample();
-    } catch {
-      setSpeaking(false);
-    }
-
-    return () => {
-      if (rafId) window.clearTimeout(rafId);
-      if (ctx) {
-        void ctx.close().catch(() => {});
-      }
-    };
-  }, [stream, enabled]);
-
-  return speaking;
 }
 
 function ParticipantTile({

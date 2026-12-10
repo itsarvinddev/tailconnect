@@ -20,5 +20,18 @@ export default defineConfig({
     outDir: fileURLToPath(new URL('../../internal/webui/dist', import.meta.url)),
     emptyOutDir: true,
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) {
+            return 'react-vendor';
+          }
+          if (id.includes('node_modules/lucide-react/')) {
+            return 'icons-vendor';
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

@@ -19,6 +19,11 @@ const (
 	oggFlagContinued = 0x01
 )
 
+var (
+	opusHeadPrefix = []byte("OpusHead")
+	opusTagsPrefix = []byte("OpusTags")
+)
+
 // OggReader demuxes an Ogg bitstream into packets, joining segments that span
 // page boundaries. It is deliberately codec-agnostic: the caller decides what a
 // packet means (TailAssist forwards Opus packets straight to RTP).
@@ -27,6 +32,8 @@ type OggReader struct {
 	serial  uint32
 	pending []byte
 	queue   [][]byte
+	qHead   int
+	pageBuf []byte
 	// HeaderType of the most recently read page, exposed for callers that want
 	// to detect end-of-stream.
 	lastHeaderType byte
@@ -34,7 +41,10 @@ type OggReader struct {
 
 // NewOggReader wraps r and reads the first page header to validate the stream.
 func NewOggReader(r io.Reader) (*OggReader, error) {
-	o := &OggReader{br: bufio.NewReaderSize(r, 64*1024)}
+	o := &OggReader{
+		br:      bufio.NewReaderSize(r, 64*1024),
+		pageBuf: make([]byte, 0, 8*1024),
+	}
 	if err := o.readPage(); err != nil {
 		return nil, err
 	}
@@ -49,13 +59,20 @@ func (o *OggReader) EndOfStream() bool { return o.lastHeaderType&0x04 != 0 }
 
 // NextPacket returns the next complete packet in the stream.
 func (o *OggReader) NextPacket() ([]byte, error) {
-	for len(o.queue) == 0 {
+	for o.qHead >= len(o.queue) {
+		o.queue = o.queue[:0]
+		o.qHead = 0
 		if err := o.readPage(); err != nil {
 			return nil, err
 		}
 	}
-	pkt := o.queue[0]
-	o.queue = o.queue[1:]
+	pkt := o.queue[o.qHead]
+	o.queue[o.qHead] = nil // release reference immediately for GC
+	o.qHead++
+	if o.qHead == len(o.queue) {
+		o.queue = o.queue[:0]
+		o.qHead = 0
+	}
 	return pkt, nil
 }
 
@@ -78,7 +95,8 @@ func (o *OggReader) readPage() error {
 	}
 
 	segCount := int(hdr[26])
-	segTable := make([]byte, segCount)
+	var segArr [255]byte
+	segTable := segArr[:segCount]
 	if _, err := io.ReadFull(o.br, segTable); err != nil {
 		return err
 	}
@@ -87,8 +105,12 @@ func (o *OggReader) readPage() error {
 	for _, seg := range segTable {
 		total += int(seg)
 	}
-	payload := make([]byte, total)
-	if _, err := io.ReadFull(o.br, payload); err != nil {
+	if cap(o.pageBuf) < total {
+		o.pageBuf = make([]byte, total)
+	} else {
+		o.pageBuf = o.pageBuf[:total]
+	}
+	if _, err := io.ReadFull(o.br, o.pageBuf); err != nil {
 		return err
 	}
 
@@ -100,8 +122,18 @@ func (o *OggReader) readPage() error {
 
 	offset := 0
 	for _, seg := range segTable {
-		current = append(current, payload[offset:offset+int(seg)]...)
-		offset += int(seg)
+		segLen := int(seg)
+		// Fast path for single-segment packets (common for 20ms Opus frames ~40-160B):
+		// allocate exact packet size once instead of growing via repeated appends.
+		if current == nil && seg < 255 {
+			pkt := make([]byte, segLen)
+			copy(pkt, o.pageBuf[offset:offset+segLen])
+			o.queue = append(o.queue, pkt)
+			offset += segLen
+			continue
+		}
+		current = append(current, o.pageBuf[offset:offset+segLen]...)
+		offset += segLen
 		if seg < 255 {
 			o.queue = append(o.queue, current)
 			current = nil
@@ -117,7 +149,7 @@ func (o *OggReader) readPage() error {
 // IsOpusHeaderPacket reports whether pkt is an OpusHead or OpusTags packet,
 // which carry setup data rather than audio and must not be forwarded as RTP.
 func IsOpusHeaderPacket(pkt []byte) bool {
-	return bytes.HasPrefix(pkt, []byte("OpusHead")) || bytes.HasPrefix(pkt, []byte("OpusTags"))
+	return bytes.HasPrefix(pkt, opusHeadPrefix) || bytes.HasPrefix(pkt, opusTagsPrefix)
 }
 
 // OpusPacketDuration derives a packet's duration from its TOC byte, per RFC 6716.

@@ -7,15 +7,28 @@ import type {
   TailnetStatusResponse,
 } from '@tailassist/protocol';
 import { Monitor, Radio, Settings } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { TailAssistLogo } from './components/BrandLogo';
 import { ThemeSwitcher } from './components/ThemeSwitcher';
 import { GuestJoinView } from './features/guest/GuestJoinView';
 import { HomeView } from './features/home/HomeView';
-import { SessionWorkspace } from './features/session/SessionWorkspace';
-import { SettingsPanel } from './features/settings/SettingsPanel';
 import { api } from './lib/api';
 import { SignalingSocket } from './lib/ws';
+
+const SessionWorkspace = lazy(() =>
+  import('./features/session/SessionWorkspace').then((m) => ({ default: m.SessionWorkspace })),
+);
+const SettingsPanel = lazy(() =>
+  import('./features/settings/SettingsPanel').then((m) => ({ default: m.SettingsPanel })),
+);
+
+function ViewLoadingFallback() {
+  return (
+    <div className="flex flex-1 items-center justify-center bg-canvas p-8 text-xs text-ink-3">
+      Loading workspace…
+    </div>
+  );
+}
 
 type ViewKey = 'home' | 'session' | 'settings';
 
@@ -156,16 +169,18 @@ export function App() {
   if (view === 'session' && activeRoom) {
     return (
       <div className="flex min-h-dvh flex-col bg-canvas text-ink">
-        <SessionWorkspace
-          hostRoom={activeRoom}
-          hostHealth={health}
-          hostSignal={hostSignal}
-          tailnetStatus={tailnetStatus}
-          autoStartShare={autoStartShare}
-          onAutoShareHandled={() => setAutoStartShare(false)}
-          onBackHome={() => setView('home')}
-          onRoomsChanged={loadState}
-        />
+        <Suspense fallback={<ViewLoadingFallback />}>
+          <SessionWorkspace
+            hostRoom={activeRoom}
+            hostHealth={health}
+            hostSignal={hostSignal}
+            tailnetStatus={tailnetStatus}
+            autoStartShare={autoStartShare}
+            onAutoShareHandled={() => setAutoStartShare(false)}
+            onBackHome={() => setView('home')}
+            onRoomsChanged={loadState}
+          />
+        </Suspense>
       </div>
     );
   }
@@ -336,12 +351,14 @@ export function App() {
       {/* Main Workbench Pane */}
       <main className="flex min-w-0 flex-1 flex-col bg-canvas">
         {view === 'settings' ? (
-          <SettingsPanel
-            health={health}
-            tailnetStatus={tailnetStatus}
-            auditLogs={auditLogs}
-            onRefreshHost={loadState}
-          />
+          <Suspense fallback={<ViewLoadingFallback />}>
+            <SettingsPanel
+              health={health}
+              tailnetStatus={tailnetStatus}
+              auditLogs={auditLogs}
+              onRefreshHost={loadState}
+            />
+          </Suspense>
         ) : (
           <HomeView
             health={health}

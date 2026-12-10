@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"sync"
 	"time"
@@ -130,27 +131,15 @@ func (i *LinuxInjector) Inject(ctx context.Context, ev protocol.InputEvent) erro
 		}
 		x := clampCoord(ev.X)
 		y := clampCoord(ev.Y)
-		if err := writeEvent(i.pointerFd, evAbs, absX, x); err != nil {
-			return err
-		}
-		if err := writeEvent(i.pointerFd, evAbs, absY, y); err != nil {
-			return err
-		}
-		return writeEvent(i.pointerFd, evSyn, synReport, 0)
+		return writeEvents(i.pointerFd,
+			rawInputEvent{evAbs, absX, x},
+			rawInputEvent{evAbs, absY, y},
+			rawInputEvent{evSyn, synReport, 0},
+		)
 
 	case protocol.InputMouseButton:
 		if err := i.ensurePointerLocked(); err != nil {
 			return err
-		}
-		// Atomically position the cursor alongside the button event whenever
-		// coordinates are included so clicks never land at a stale position.
-		if ev.X > 0 || ev.Y > 0 {
-			if err := writeEvent(i.pointerFd, evAbs, absX, clampCoord(ev.X)); err != nil {
-				return err
-			}
-			if err := writeEvent(i.pointerFd, evAbs, absY, clampCoord(ev.Y)); err != nil {
-				return err
-			}
 		}
 		btn := linuxButtonCode(ev.Button)
 		val := int32(0)
@@ -160,28 +149,39 @@ func (i *LinuxInjector) Inject(ctx context.Context, ev protocol.InputEvent) erro
 		} else {
 			delete(i.pressedButtons, btn)
 		}
-		if err := writeEvent(i.pointerFd, evKey, btn, val); err != nil {
-			return err
+		// Atomically position the cursor alongside the button event whenever
+		// coordinates are included so clicks never land at a stale position,
+		// batched into a single write(2) kernel syscall.
+		if ev.X > 0 || ev.Y > 0 {
+			return writeEvents(i.pointerFd,
+				rawInputEvent{evAbs, absX, clampCoord(ev.X)},
+				rawInputEvent{evAbs, absY, clampCoord(ev.Y)},
+				rawInputEvent{evKey, btn, val},
+				rawInputEvent{evSyn, synReport, 0},
+			)
 		}
-		return writeEvent(i.pointerFd, evSyn, synReport, 0)
+		return writeEvents(i.pointerFd,
+			rawInputEvent{evKey, btn, val},
+			rawInputEvent{evSyn, synReport, 0},
+		)
 
 	case protocol.InputMouseWheel:
 		if err := i.ensurePointerLocked(); err != nil {
 			return err
 		}
+		var batch [3]rawInputEvent
+		n := 0
 		if ev.DeltaY != 0 {
-			steps := wheelSteps(ev.DeltaY)
-			if err := writeEvent(i.pointerFd, evRel, relWheel, -steps); err != nil {
-				return err
-			}
+			batch[n] = rawInputEvent{evRel, relWheel, -wheelSteps(ev.DeltaY)}
+			n++
 		}
 		if ev.DeltaX != 0 {
-			steps := wheelSteps(ev.DeltaX)
-			if err := writeEvent(i.pointerFd, evRel, relHWheel, steps); err != nil {
-				return err
-			}
+			batch[n] = rawInputEvent{evRel, relHWheel, wheelSteps(ev.DeltaX)}
+			n++
 		}
-		return writeEvent(i.pointerFd, evSyn, synReport, 0)
+		batch[n] = rawInputEvent{evSyn, synReport, 0}
+		n++
+		return writeEvents(i.pointerFd, batch[:n]...)
 
 	case protocol.InputKeyDown, protocol.InputKeyUp:
 		code, ok := HIDToLinuxEvdev(ev.HIDCode)
@@ -198,10 +198,10 @@ func (i *LinuxInjector) Inject(ctx context.Context, ev protocol.InputEvent) erro
 		} else {
 			delete(i.pressedKeys, code)
 		}
-		if err := writeEvent(i.keyboardFd, evKey, code, val); err != nil {
-			return err
-		}
-		return writeEvent(i.keyboardFd, evSyn, synReport, 0)
+		return writeEvents(i.keyboardFd,
+			rawInputEvent{evKey, code, val},
+			rawInputEvent{evSyn, synReport, 0},
+		)
 	}
 	return nil
 }
@@ -223,12 +223,16 @@ func (i *LinuxInjector) releaseAllLocked() {
 		_ = writeEvent(i.keyboardFd, evSyn, synReport, 0)
 	}
 	if i.pointerFd != nil {
-		// Unconditionally release all mouse buttons so a lost pointerup packet
-		// can never leave a virtual mouse button latched in libinput/Wayland.
-		for _, btn := range []uint16{btnLeft, btnRight, btnMiddle, btnSide, btnExtra} {
-			_ = writeEvent(i.pointerFd, evKey, btn, 0)
-		}
-		_ = writeEvent(i.pointerFd, evSyn, synReport, 0)
+		// Unconditionally release all mouse buttons in one atomic write so a lost
+		// pointerup packet can never leave a virtual mouse button latched.
+		_ = writeEvents(i.pointerFd,
+			rawInputEvent{evKey, btnLeft, 0},
+			rawInputEvent{evKey, btnRight, 0},
+			rawInputEvent{evKey, btnMiddle, 0},
+			rawInputEvent{evKey, btnSide, 0},
+			rawInputEvent{evKey, btnExtra, 0},
+			rawInputEvent{evSyn, synReport, 0},
+		)
 	}
 	clear(i.pressedKeys)
 	clear(i.pressedButtons)
@@ -366,21 +370,45 @@ func (i *LinuxInjector) ensureKeyboardLocked() error {
 	return nil
 }
 
-func writeEvent(f *os.File, evType, code uint16, value int32) error {
-	// struct input_event on 64-bit Linux: 16 bytes timeval + uint16 type + uint16 code + int32 value = 24 bytes
-	var buf [24]byte
-	binary.LittleEndian.PutUint16(buf[16:18], evType)
-	binary.LittleEndian.PutUint16(buf[18:20], code)
-	binary.LittleEndian.PutUint32(buf[20:24], uint32(value))
-	_, err := f.Write(buf[:])
+type rawInputEvent struct {
+	evType uint16
+	code   uint16
+	value  int32
+}
+
+// writeEvents batches up to 6 Linux input_event structs (24 bytes each on
+// 64-bit Linux) into a single stack-allocated buffer and issues one atomic
+// write(2) syscall to /dev/uinput, cutting kernel context switches by 66-75%.
+func writeEvents(f *os.File, events ...rawInputEvent) error {
+	if len(events) == 0 {
+		return nil
+	}
+	var stackBuf [6 * 24]byte
+	var buf []byte
+	if len(events) <= 6 {
+		buf = stackBuf[:len(events)*24]
+	} else {
+		buf = make([]byte, len(events)*24)
+	}
+	for idx, ev := range events {
+		off := idx * 24
+		binary.LittleEndian.PutUint16(buf[off+16:off+18], ev.evType)
+		binary.LittleEndian.PutUint16(buf[off+18:off+20], ev.code)
+		binary.LittleEndian.PutUint32(buf[off+20:off+24], uint32(ev.value))
+	}
+	_, err := f.Write(buf)
 	return err
 }
 
+func writeEvent(f *os.File, evType, code uint16, value int32) error {
+	return writeEvents(f, rawInputEvent{evType: evType, code: code, value: value})
+}
+
 func clampCoord(v float64) int32 {
-	if v < 0 {
+	if math.IsNaN(v) || math.IsInf(v, -1) || v < 0 {
 		return 0
 	}
-	if v > 1 {
+	if math.IsInf(v, 1) || v > 1 {
 		return absMaxCoord
 	}
 	return int32(v * absMaxCoord)

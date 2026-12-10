@@ -34,3 +34,5 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_room_id ON sessions(room_id);
+CREATE INDEX IF NOT EXISTS idx_peers_tailnet_login ON peers(tailnet_login);
+CREATE INDEX IF NOT EXISTS idx_peers_last_seen ON peers(last_seen_at DESC);

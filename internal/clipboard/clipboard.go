@@ -80,6 +80,8 @@ func ComputeSHA256(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+const maxLoopGuardEntries = 1024
+
 // CheckAndRecord validates an item against sensitive flag, size cap, and recent
 // SHA-256 history. If accepted, it records the digest and returns the digest.
 func (g *LoopGuard) CheckAndRecord(item Item) (string, error) {
@@ -96,9 +98,25 @@ func (g *LoopGuard) CheckAndRecord(item Item) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	g.pruneLocked(now)
 	if exp, ok := g.seen[digest]; ok && now.Before(exp) {
 		return digest, ErrLoopSuppressed
+	}
+	if len(g.seen) >= 32 {
+		g.pruneLocked(now)
+	}
+	if len(g.seen) >= maxLoopGuardEntries {
+		// Evict oldest entry so sustained clipboard churn stays bounded in O(1) memory.
+		var oldestKey string
+		var oldestExp time.Time
+		for k, exp := range g.seen {
+			if oldestKey == "" || exp.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = exp
+			}
+		}
+		if oldestKey != "" {
+			delete(g.seen, oldestKey)
+		}
 	}
 	g.seen[digest] = now.Add(g.ttl)
 	return digest, nil

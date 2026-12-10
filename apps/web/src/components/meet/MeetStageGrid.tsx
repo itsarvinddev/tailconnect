@@ -1,5 +1,6 @@
 import { Mic, MicOff, Pin, PinOff, Users, Video } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { useSpeakingIndicator } from '../../lib/audio/speakingMonitor';
 import { t } from '../../lib/i18n';
 import { participantInitials } from '../../lib/meet';
 import {
@@ -17,58 +18,6 @@ export interface MeetStageGridProps {
   onJoinCam?: () => void;
 }
 
-function useLiveSpeaking(
-  stream: MediaStream | null,
-  enabled: boolean,
-  onSpeakingChange?: (speaking: boolean) => void,
-): boolean {
-  const [speaking, setSpeaking] = useState(false);
-
-  useEffect(() => {
-    if (!stream || !enabled || stream.getAudioTracks().length === 0) {
-      setSpeaking(false);
-      onSpeakingChange?.(false);
-      return;
-    }
-    const AudioCtx = window.AudioContext;
-    if (!AudioCtx) return;
-
-    let ctx: AudioContext | null = null;
-    let timerId = 0;
-    try {
-      ctx = new AudioCtx();
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      source.connect(analyser);
-      const data = new Uint8Array(analyser.frequencyBinCount);
-
-      const sample = () => {
-        analyser.getByteTimeDomainData(data);
-        let sum = 0;
-        for (let i = 0; i < data.length; i++) {
-          const v = (data[i] - 128) / 128;
-          sum += v * v;
-        }
-        const active = Math.sqrt(sum / data.length) > 0.035;
-        setSpeaking(active);
-        onSpeakingChange?.(active);
-        timerId = window.setTimeout(sample, 160);
-      };
-      sample();
-    } catch {
-      setSpeaking(false);
-    }
-
-    return () => {
-      if (timerId) window.clearTimeout(timerId);
-      if (ctx) void ctx.close().catch(() => {});
-    };
-  }, [stream, enabled, onSpeakingChange]);
-
-  return speaking;
-}
-
 function StageTile({
   participant,
   pinned,
@@ -83,7 +32,7 @@ function StageTile({
   onSpeaking: (active: boolean) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const speaking = useLiveSpeaking(participant.stream, participant.hasAudio, onSpeaking);
+  const speaking = useSpeakingIndicator(participant.stream, participant.hasAudio, onSpeaking);
 
   useEffect(() => {
     const el = videoRef.current;
