@@ -33,6 +33,10 @@
       "name": "@tailassist/protocol",
       "version": "0.1.0",
     },
+    "services/signal-worker": {
+      "name": "@tailassist/signal-worker",
+      "version": "0.1.0",
+    },
     "services/stats-worker": {
       "name": "@tailassist/stats-worker",
       "version": "0.1.0",
@@ -221,6 +225,8 @@
     "@sapphi-red/web-noise-suppressor": ["@sapphi-red/web-noise-suppressor@0.4.2", "", {}, "sha512-1JXsxjW3nJpLo4Kndk2IupmSlEFNOC2qvUPKt/U4F65UFoERoBAMJF3RKinmTC2jyCfeHQWkVBO3VZDTfPWDPg=="],
 
     "@tailassist/protocol": ["@tailassist/protocol@workspace:packages/protocol"],
+
+    "@tailassist/signal-worker": ["@tailassist/signal-worker@workspace:services/signal-worker"],
 
     "@tailassist/stats-worker": ["@tailassist/stats-worker@workspace:services/stats-worker"],
 

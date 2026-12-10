@@ -1,0 +1,13 @@
+name = "tailassist-signal-worker"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+# Ephemeral RAM-only Durable Object rooms for Browser-to-Browser WebRTC signaling.
+# Zero video, audio, chat, clipboard, or file bytes ever traverse this worker.
+[[durable_objects.bindings]]
+name = "SIGNAL_ROOMS"
+class_name = "SignalRoom"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["SignalRoom"]

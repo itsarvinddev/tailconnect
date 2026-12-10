@@ -14,14 +14,25 @@ const SessionWorkspace = lazy(() =>
 interface GuestJoinViewProps {
   roomId: string;
   token: string;
+  initialPin?: string;
+  remoteHostLabel?: string;
   onExitGuestMode: () => void;
 }
 
 const PIN_SLOTS = [0, 1, 2, 3, 4, 5] as const;
 
-export function GuestJoinView({ roomId, token, onExitGuestMode }: GuestJoinViewProps) {
+export function GuestJoinView({
+  roomId,
+  token,
+  initialPin,
+  remoteHostLabel,
+  onExitGuestMode,
+}: GuestJoinViewProps) {
   const [displayName, setDisplayName] = useState('');
-  const [pinDigits, setPinDigits] = useState<string[]>(['', '', '', '', '', '']);
+  const [pinDigits, setPinDigits] = useState<string[]>(() => {
+    const cleaned = (initialPin ?? '').replace(/\D/g, '').slice(0, 6);
+    return Array.from({ length: 6 }, (_, i) => cleaned[i] ?? '');
+  });
   const [participantId, setParticipantId] = useState<string | null>(null);
   const [approvalState, setApprovalState] = useState<ApprovalState | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -159,9 +170,27 @@ export function GuestJoinView({ roomId, token, onExitGuestMode }: GuestJoinViewP
   return (
     <div className="flex min-h-screen flex-col bg-canvas text-ink">
       {/* Quiet Corner Controls */}
-      <div className="flex items-center justify-end gap-2 px-5 py-4">
-        <LanguageSwitcher />
-        <ThemeSwitcher compact />
+      <div className="flex items-center justify-between gap-2 px-5 py-4">
+        <div className="flex items-center gap-2">
+          {remoteHostLabel && (
+            <>
+              <button
+                type="button"
+                onClick={onExitGuestMode}
+                className="inline-flex h-7 items-center rounded-md border border-line-strong bg-surface px-2.5 text-xs font-medium text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+              >
+                ← Back to Devices
+              </button>
+              <span className="rounded border border-line bg-surface px-2 py-0.5 font-mono text-[10.5px] text-ink-2">
+                App ↔ {remoteHostLabel}
+              </span>
+            </>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <LanguageSwitcher />
+          <ThemeSwitcher compact />
+        </div>
       </div>
 
       {/* Open-Surface Centered Entry (no heavy card wrapper) */}

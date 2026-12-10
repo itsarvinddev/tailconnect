@@ -9,7 +9,9 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Globe,
   Laptop,
+  Link2,
   LogIn,
   Monitor,
   MonitorUp,
@@ -29,6 +31,9 @@ interface HomeViewProps {
   error: string | null;
   onRefresh: () => Promise<void>;
   onOpenSession: (roomId: string, autoShare?: boolean) => void;
+  onOpenJoinModal: () => void;
+  onStartBrowserP2P: () => void;
+  onConnectPeer: (peer: TailnetPeer) => Promise<void>;
 }
 
 function formatPin(pin?: string): string {
@@ -60,13 +65,18 @@ export function HomeView({
   error,
   onRefresh,
   onOpenSession,
+  onOpenJoinModal,
+  onStartBrowserP2P,
+  onConnectPeer,
 }: HomeViewProps) {
   const [starting, setStarting] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [connectingPeerId, setConnectingPeerId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
+  const agentReady = health?.status === 'ok';
   const needsTailscaleLogin = tailnetStatus?.mode === 'tailnet' && !tailnetStatus.ready;
   const defaultMode = tailnetStatus?.funnel_active ? 'guest_funnel' : 'private_tailnet';
   const hostName = tailnetStatus?.hostname ?? health?.hostname ?? '';
@@ -150,24 +160,44 @@ export function HomeView({
           </p>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={starting}
-            onClick={() => void handleStartSession(false)}
-            className="ta-control-shadow inline-flex h-8 items-center justify-center rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
+            onClick={onOpenJoinModal}
+            className="ta-control-shadow inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover"
           >
-            Chat &amp; Files
+            <Link2 className="h-3.5 w-3.5 text-ink-3" />
+            Join Session
           </button>
           <button
             type="button"
-            disabled={starting}
-            onClick={() => void handleStartSession(true)}
-            className="ta-primary-shadow inline-flex h-8 items-center justify-center gap-1.5 rounded-md bg-accent px-3.5 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50"
+            onClick={onStartBrowserP2P}
+            className="ta-control-shadow inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover"
           >
-            <MonitorUp className="h-3.5 w-3.5" />
-            {starting ? 'Starting...' : 'Share Screen'}
+            <Globe className="h-3.5 w-3.5 text-ink-3" />
+            Browser P2P
           </button>
+          {agentReady && (
+            <>
+              <button
+                type="button"
+                disabled={starting}
+                onClick={() => void handleStartSession(false)}
+                className="ta-control-shadow inline-flex h-8 items-center justify-center rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
+              >
+                Chat &amp; Files
+              </button>
+              <button
+                type="button"
+                disabled={starting}
+                onClick={() => void handleStartSession(true)}
+                className="ta-primary-shadow inline-flex h-8 items-center justify-center gap-1.5 rounded-md bg-accent px-3.5 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50"
+              >
+                <MonitorUp className="h-3.5 w-3.5" />
+                {starting ? 'Starting...' : 'Share Screen'}
+              </button>
+            </>
+          )}
         </div>
       </header>
 
@@ -203,10 +233,40 @@ export function HomeView({
         </section>
       )}
 
-      {(error || localError) && (
-        <div className="border-b border-line bg-danger-soft px-6 py-2.5 text-xs text-danger-text">
-          {localError ?? error}
-        </div>
+      {!agentReady && error ? (
+        <section className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-accent-soft px-6 py-3">
+          <div className="space-y-0.5">
+            <h2 className="text-xs font-semibold text-ink">Standalone Browser Mode</h2>
+            <p className="text-xs text-ink-2">
+              No local Desktop App detected — start a zero-install Browser-to-Browser P2P session or
+              join any invite link right now. Install the Desktop App when you need OS-wide remote
+              mouse &amp; keyboard control.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onStartBrowserP2P}
+              className="ta-primary-shadow inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink transition hover:bg-accent-hover"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              Start Browser P2P
+            </button>
+            <button
+              type="button"
+              onClick={onOpenJoinModal}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover"
+            >
+              Join Invite
+            </button>
+          </div>
+        </section>
+      ) : (
+        (error || localError) && (
+          <div className="border-b border-line bg-danger-soft px-6 py-2.5 text-xs text-danger-text">
+            {localError ?? error}
+          </div>
+        )
       )}
 
       {/* Active Session Strips (tonal hairline rows — no competing bright primary CTA) */}
@@ -397,16 +457,44 @@ export function HomeView({
                       </td>
 
                       <td className="whitespace-nowrap py-3 pr-6 pl-3 text-right">
-                        {peer.online && peer.dns_name ? (
-                          <a
-                            href={`https://${peer.dns_name}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="ta-control-shadow inline-flex h-7 items-center gap-1 rounded-md border border-line-strong bg-surface px-2.5 text-xs font-medium text-ink transition hover:bg-surface-hover"
-                          >
-                            Open
-                            <ExternalLink className="h-3 w-3 text-ink-3" />
-                          </a>
+                        {peer.online && (peer.dns_name || peer.tailnet_ips?.[0]) ? (
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {!isSelf && agentReady && (
+                              <button
+                                type="button"
+                                disabled={connectingPeerId === peer.id}
+                                onClick={async () => {
+                                  setConnectingPeerId(peer.id);
+                                  setLocalError(null);
+                                  try {
+                                    await onConnectPeer(peer);
+                                  } catch (err) {
+                                    setLocalError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : `Unable to reach ${peer.hostname}`,
+                                    );
+                                  } finally {
+                                    setConnectingPeerId(null);
+                                  }
+                                }}
+                                className="ta-control-shadow inline-flex h-7 items-center gap-1 rounded-md border border-line-strong bg-surface px-2.5 text-xs font-medium text-ink transition hover:border-accent hover:bg-surface-hover disabled:opacity-50"
+                              >
+                                {connectingPeerId === peer.id ? 'Probing…' : 'Connect'}
+                              </button>
+                            )}
+                            {peer.dns_name && (
+                              <a
+                                href={`https://${peer.dns_name}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                title={`Open ${peer.dns_name} in browser`}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-line bg-canvas text-ink-3 transition hover:bg-surface hover:text-ink"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                              </a>
+                            )}
+                          </div>
                         ) : (
                           <span className="text-xs text-ink-3">Offline</span>
                         )}

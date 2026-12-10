@@ -6,13 +6,16 @@ import type {
   TailnetPeer,
   TailnetStatusResponse,
 } from '@tailassist/protocol';
-import { Monitor, Radio, Settings } from 'lucide-react';
+import { Globe, Monitor, Radio, Settings } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { TailAssistLogo } from './components/BrandLogo';
 import { ThemeSwitcher } from './components/ThemeSwitcher';
 import { GuestJoinView } from './features/guest/GuestJoinView';
 import { HomeView } from './features/home/HomeView';
+import { type JoinModalResult, JoinSessionModal } from './features/home/JoinSessionModal';
+import type { BrowserP2PInitialConfig } from './features/p2p/BrowserP2PWorkspace';
 import { api } from './lib/api';
+import { setApiBasePath } from './lib/remoteTarget';
 import { SignalingSocket } from './lib/ws';
 
 const SessionWorkspace = lazy(() =>
@@ -20,6 +23,9 @@ const SessionWorkspace = lazy(() =>
 );
 const SettingsPanel = lazy(() =>
   import('./features/settings/SettingsPanel').then((m) => ({ default: m.SettingsPanel })),
+);
+const BrowserP2PWorkspace = lazy(() =>
+  import('./features/p2p/BrowserP2PWorkspace').then((m) => ({ default: m.BrowserP2PWorkspace })),
 );
 
 function ViewLoadingFallback() {
@@ -32,13 +38,40 @@ function ViewLoadingFallback() {
 
 type ViewKey = 'home' | 'session' | 'settings';
 
+interface ActiveGuestLink {
+  roomId: string;
+  token: string;
+  initialPin?: string;
+  proxyPrefix?: string;
+  remoteHostLabel?: string;
+}
+
 export function App() {
-  const [guestLink, setGuestLink] = useState<{ roomId: string; token: string } | null>(() => {
+  const [guestLink, setGuestLink] = useState<ActiveGuestLink | null>(() => {
     const params = new URLSearchParams(window.location.search);
     const roomId = params.get('room')?.trim();
     const token = params.get('token')?.trim();
-    return roomId && token ? { roomId, token } : null;
+    const initialPin = params.get('pin')?.trim() || undefined;
+    return roomId && token ? { roomId, token, initialPin } : null;
   });
+
+  const [b2bConfig, setB2bConfig] = useState<BrowserP2PInitialConfig | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const roomId = params.get('b2b')?.trim();
+    const token = params.get('token')?.trim();
+    if (roomId && token) {
+      return {
+        role: 'guest',
+        roomId,
+        token,
+        signalBaseURL: params.get('signal')?.trim() || undefined,
+        initialPin: params.get('pin')?.trim() || undefined,
+      };
+    }
+    return null;
+  });
+
+  const [joinModalOpen, setJoinModalOpen] = useState(false);
 
   const [view, setView] = useState<ViewKey>('home');
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
@@ -151,13 +184,83 @@ export function App() {
 
   const dotTone = isOffline ? 'bg-danger' : needsLogin ? 'bg-warn' : 'bg-live';
 
-  // Guest browser links get a distraction-free open canvas / full-bleed viewer studio.
+  useEffect(() => {
+    setApiBasePath(guestLink?.proxyPrefix ?? '');
+    return () => {
+      if (guestLink?.proxyPrefix) {
+        setApiBasePath('');
+      }
+    };
+  }, [guestLink?.proxyPrefix]);
+
+  const handleJoinResolved = useCallback((result: JoinModalResult) => {
+    setJoinModalOpen(false);
+    if (result.kind === 'desktop_room') {
+      setApiBasePath(result.proxyPrefix);
+      setGuestLink({
+        roomId: result.roomId,
+        token: result.token,
+        initialPin: result.pin,
+        proxyPrefix: result.proxyPrefix,
+        remoteHostLabel: result.hostLabel,
+      });
+      return;
+    }
+    if (result.kind === 'b2b_room') {
+      setB2bConfig({
+        role: 'guest',
+        roomId: result.roomId,
+        token: result.token,
+        signalBaseURL: result.signalBaseURL,
+        initialPin: result.pin,
+      });
+      return;
+    }
+    setB2bConfig({
+      role: 'guest_code',
+      offerCode: result.offerCode,
+    });
+  }, []);
+
+  const handleConnectPeer = useCallback(async (peer: TailnetPeer) => {
+    const target = peer.dns_name || peer.tailnet_ips?.[0];
+    if (!target) {
+      throw new Error(`No reachable Tailscale address for ${peer.hostname}.`);
+    }
+    const probe = await api.probeRemoteHost(target);
+    if (!probe.reachable || !probe.scheme) {
+      throw new Error(
+        `TailAssist is not listening on ${peer.hostname}. Start TailAssist there or paste its invite link via Join Session.`,
+      );
+    }
+    window.open(`${probe.scheme}://${probe.target}`, '_blank', 'noopener,noreferrer');
+  }, []);
+
+  // Direct Browser-to-Browser P2P Workspace (works with zero desktop install on any browser/OS).
+  if (b2bConfig) {
+    return (
+      <Suspense fallback={<ViewLoadingFallback />}>
+        <BrowserP2PWorkspace
+          config={b2bConfig}
+          onExit={() => {
+            window.history.replaceState({}, '', '/');
+            setB2bConfig(null);
+          }}
+        />
+      </Suspense>
+    );
+  }
+
+  // Guest browser links & in-app Desktop-to-Desktop connections get a distraction-free viewer studio.
   if (guestLink) {
     return (
       <GuestJoinView
         roomId={guestLink.roomId}
         token={guestLink.token}
+        initialPin={guestLink.initialPin}
+        remoteHostLabel={guestLink.remoteHostLabel}
         onExitGuestMode={() => {
+          setApiBasePath('');
           window.history.replaceState({}, '', '/');
           setGuestLink(null);
         }}
@@ -291,6 +394,25 @@ export function App() {
 
             <button
               type="button"
+              onClick={() =>
+                setB2bConfig({
+                  role: 'host',
+                  hostName: tailnetStatus?.hostname ?? health?.hostname ?? 'Browser Host',
+                })
+              }
+              className="flex h-8 w-full items-center justify-between rounded-md px-2.5 text-[13px] font-medium text-ink-2 transition hover:bg-surface hover:text-ink"
+            >
+              <span className="flex items-center gap-2.5">
+                <Globe className="h-4 w-4 text-ink-3" />
+                Browser P2P
+              </span>
+              <span className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[9.5px] text-ink-3">
+                P2P
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setView('settings')}
               className={`flex h-8 w-full items-center justify-between rounded-md px-2.5 text-[13px] font-medium transition ${
                 view === 'settings'
@@ -309,6 +431,25 @@ export function App() {
 
           <div className="border-t border-line pt-3">
             <p className="px-2.5 pb-1.5 text-[11px] font-medium text-ink-3">Host Health</p>
+            <button
+              type="button"
+              onClick={() =>
+                setB2bConfig({
+                  role: 'host',
+                  hostName: tailnetStatus?.hostname ?? health?.hostname ?? 'Browser Host',
+                })
+              }
+              className="flex h-8 w-full items-center justify-between rounded-md px-2.5 text-[13px] font-medium text-ink-2 transition hover:bg-surface hover:text-ink"
+            >
+              <span className="flex items-center gap-2.5">
+                <Globe className="h-4 w-4 text-ink-3" />
+                Browser P2P
+              </span>
+              <span className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[9.5px] text-ink-3">
+                P2P
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => setView('settings')}
@@ -372,9 +513,25 @@ export function App() {
               setAutoStartShare(Boolean(shouldAutoShare));
               setView('session');
             }}
+            onOpenJoinModal={() => setJoinModalOpen(true)}
+            onStartBrowserP2P={() =>
+              setB2bConfig({
+                role: 'host',
+                hostName: tailnetStatus?.hostname ?? health?.hostname ?? 'Browser Host',
+              })
+            }
+            onConnectPeer={handleConnectPeer}
           />
         )}
       </main>
+
+      {joinModalOpen && (
+        <JoinSessionModal
+          hasLocalAgent={!isOffline}
+          onClose={() => setJoinModalOpen(false)}
+          onResolved={handleJoinResolved}
+        />
+      )}
     </div>
   );
 }

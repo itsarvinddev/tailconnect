@@ -44,6 +44,17 @@ import type {
   UpsertTrustedPeerRequest,
 } from '@tailassist/protocol';
 
+import { resolveApiPath } from './remoteTarget';
+
+export interface RemoteProbeResponse {
+  reachable: boolean;
+  scheme?: 'http' | 'https';
+  target: string;
+  proxy_prefix?: string;
+  health?: HealthResponse;
+  error?: string;
+}
+
 export class ApiError extends Error {
   status: number;
   code?: string;
@@ -56,8 +67,13 @@ export class ApiError extends Error {
   }
 }
 
-async function requestJSON<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
+async function requestJSON<T>(
+  path: string,
+  init?: RequestInit,
+  options?: { localOnly?: boolean },
+): Promise<T> {
+  const url = options?.localOnly ? path : resolveApiPath(path);
+  const res = await fetch(url, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
@@ -97,6 +113,14 @@ function withRoomAuth(path: string, auth?: RoomAuthParams): string {
 
 export const api = {
   getHealth: (): Promise<HealthResponse> => requestJSON<HealthResponse>('/api/health'),
+
+  /** Probes a remote TailAssist host via the local Desktop App's tsnet-aware proxy. */
+  probeRemoteHost: (target: string): Promise<RemoteProbeResponse> =>
+    requestJSON<RemoteProbeResponse>(
+      `/api/remote/probe?target=${encodeURIComponent(target)}`,
+      undefined,
+      { localOnly: true },
+    ),
 
   /** STUN/TURN servers for the browser PeerConnection (requires a valid room token). */
   getICEServers: (roomId: string, token: string): Promise<ICEServersResponse> => {
@@ -386,7 +410,9 @@ export const api = {
   ): Promise<TransferRecord> => {
     const qs = new URLSearchParams({ participant_id: participantId, token });
     const res = await fetch(
-      `/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(transferId)}/chunks?${qs.toString()}`,
+      resolveApiPath(
+        `/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(transferId)}/chunks?${qs.toString()}`,
+      ),
       {
         method: 'POST',
         headers: {
@@ -418,7 +444,9 @@ export const api = {
     token: string,
   ): string => {
     const qs = new URLSearchParams({ participant_id: participantId, token });
-    return `/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(transferId)}/chunks?${qs.toString()}`;
+    return resolveApiPath(
+      `/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(transferId)}/chunks?${qs.toString()}`,
+    );
   },
 
   cancelRoomTransfer: (
@@ -440,7 +468,8 @@ export const api = {
       participant_id: participantId,
       token,
     });
-    return `${proto}//${window.location.host}/api/rooms/${encodeURIComponent(roomId)}/ws?${qs.toString()}`;
+    const path = resolveApiPath(`/api/rooms/${encodeURIComponent(roomId)}/ws?${qs.toString()}`);
+    return `${proto}//${window.location.host}${path}`;
   },
 
   shareURL: (room: Room, tailnetStatus?: TailnetStatusResponse | null): string => {

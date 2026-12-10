@@ -115,6 +115,7 @@ type Server struct {
 	rtc                *rtc.Manager
 	setPeerRoom        func(peerID, roomID string)
 	hub                *Hub
+	b2b                *b2bRelay
 	embeddedUI         bool
 	startedAt          time.Time
 	mux                *http.ServeMux
@@ -170,6 +171,7 @@ func NewServer(cfg ServerConfig) *Server {
 		updater:         cfg.Updater,
 		audioModels:     cfg.AudioModels,
 		hub:             NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
+		b2b:             newB2BRelay(),
 		embeddedUI:      cfg.EmbeddedUI,
 		startedAt:       cfg.StartedAt,
 		mux:             http.NewServeMux(),
@@ -240,9 +242,23 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("PATCH /api/settings/telemetry", s.handleUpdateTelemetrySettings)
 	s.mux.HandleFunc("PUT /api/settings/telemetry", s.handleUpdateTelemetrySettings)
 
+	// Loopback-only same-origin App-to-App remote host proxy (dials tailnet peers via tsnet).
+	s.mux.HandleFunc("GET /api/remote/probe", s.handleRemoteProbe)
+	s.mux.HandleFunc("/api/remote/{scheme}/{target}/{rest...}", s.handleRemoteProxy)
+
+	// Ephemeral RAM-only Browser-to-Browser WebRTC signaling relay (zero media on server).
+	s.mux.HandleFunc("OPTIONS /api/b2b/{rest...}", s.handleB2BOptions)
+	s.mux.HandleFunc("POST /api/b2b/rooms", s.handleB2BCreateRoom)
+	s.mux.HandleFunc("POST /api/b2b/rooms/{id}/join", s.handleB2BJoinRoom)
+	s.mux.HandleFunc("GET /api/b2b/rooms/{id}/ws", s.handleB2BWS)
+
 	// Guest-only Funnel mux: strictly isolates public Funnel traffic from host-only controls.
 	s.guestMux.HandleFunc("GET /api/health", s.handleGuestHealth)
 	s.guestMux.HandleFunc("GET /api/ice", s.handleICEServers)
+	s.guestMux.HandleFunc("OPTIONS /api/b2b/{rest...}", s.handleB2BOptions)
+	s.guestMux.HandleFunc("POST /api/b2b/rooms", s.handleB2BCreateRoom)
+	s.guestMux.HandleFunc("POST /api/b2b/rooms/{id}/join", s.handleB2BJoinRoom)
+	s.guestMux.HandleFunc("GET /api/b2b/rooms/{id}/ws", s.handleB2BWS)
 	s.guestMux.HandleFunc("GET /api/audio/models/deepfilternet3", s.handleAudioModelStatus)
 	s.guestMux.HandleFunc("GET /api/audio/models/deepfilternet3/assets/{file}", s.handleAudioModelAsset)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/join", s.handleJoinRoom)
@@ -269,6 +285,9 @@ func NewServer(cfg ServerConfig) *Server {
 func (s *Server) Close() error {
 	s.stopAdaptiveLoop()
 	s.stopClipboardWatcher()
+	if s.b2b != nil {
+		s.b2b.closeAll()
+	}
 	var errs []error
 	if s.injector != nil {
 		_ = s.injector.ReleaseAll(context.Background())

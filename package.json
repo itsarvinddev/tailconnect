@@ -11,9 +11,9 @@
   "scripts": {
     "dev:web": "bun --filter @tailassist/web dev",
     "build:web": "bun --filter @tailassist/web build",
-    "typecheck": "bun --filter @tailassist/protocol typecheck && bun --filter @tailassist/web typecheck && bun --filter @tailassist/stats-worker typecheck",
+    "typecheck": "bun --filter @tailassist/protocol typecheck && bun --filter @tailassist/web typecheck && bun --filter @tailassist/stats-worker typecheck && bun --filter @tailassist/signal-worker typecheck",
     "test:web": "bun --filter @tailassist/web test",
-    "test:worker": "bun --filter @tailassist/stats-worker test",
+    "test:worker": "bun --filter @tailassist/stats-worker test && bun --filter @tailassist/signal-worker test",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "fmt": "biome format --write .",
