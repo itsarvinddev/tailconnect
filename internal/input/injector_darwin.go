@@ -135,7 +135,7 @@ func (i *DarwinInjector) Probe() (bool, string) {
 				return true, ""
 			}
 			i.probeReady = false
-			i.probeHint = "Enable Accessibility for TailAssist in System Settings -> Privacy & Security -> Accessibility."
+			i.probeHint = "Enable Accessibility for TailAssist in System Settings -> Privacy & Security -> Accessibility (if already enabled after an update, remove it with '-' and re-add TailAssist.app)."
 			return false, i.probeHint
 		}
 	}

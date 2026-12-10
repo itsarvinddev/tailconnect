@@ -102,6 +102,12 @@ type Capturer interface {
 	IsRunning() bool
 }
 
+// KeyframeRequester is optionally implemented by native hardware capturers
+// that can emit an immediate IDR keyframe when a viewer joins or sends RTCP PLI.
+type KeyframeRequester interface {
+	RequestKeyframe() error
+}
+
 // NormalizedExcludedPIDs merges os.Getpid() (when ExcludeSelfAudio is true) with
 // caller-supplied PIDs without duplicates.
 func NormalizedExcludedPIDs(cfg AudioCaptureConfig) []int {

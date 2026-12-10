@@ -1,8 +1,12 @@
 import ApplicationServices
 import Cocoa
 import CoreGraphics
+import CoreMedia
+import CoreVideo
 import Darwin
 import Foundation
+import ScreenCaptureKit
+import VideoToolbox
 import WebKit
 
 private struct HealthPayload: Decodable {
@@ -34,6 +38,8 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     private var healthTimer: Timer?
     private var hidServer: NativeHIDSocketServer?
     private var hidSocketPath: String?
+    private var captureServer: NativeCaptureSocketServer?
+    private var captureSocketPath: String?
     private var isQuitting = false
     private var loadedInitialURL = false
     private var consecutiveRestarts = 0
@@ -52,7 +58,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
         setupMainMenu()
         setupMenuBar()
-        startNativeHIDBridge()
+        startNativeBridges()
         setupMainWindow()
         ensureDaemonRunningAndLoadWindow()
 
@@ -71,22 +77,32 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         healthTimer?.invalidate()
         healthTimer = nil
         stopDaemon()
+        captureServer?.stop()
+        captureServer = nil
         hidServer?.stop()
         hidServer = nil
         try? logHandle?.close()
         logHandle = nil
     }
 
-    private func startNativeHIDBridge() {
+    private func startNativeBridges() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches")
         let dir = caches.appendingPathComponent("TailAssist", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let sockPath = dir.appendingPathComponent("hid.sock").path
-        let server = NativeHIDSocketServer(socketPath: sockPath)
-        if server.start() {
-            hidServer = server
-            hidSocketPath = sockPath
+
+        let hidPath = dir.appendingPathComponent("hid.sock").path
+        let hidSrv = NativeHIDSocketServer(socketPath: hidPath)
+        if hidSrv.start() {
+            hidServer = hidSrv
+            hidSocketPath = hidPath
+        }
+
+        let capPath = dir.appendingPathComponent("capture.sock").path
+        let capSrv = NativeCaptureSocketServer(socketPath: capPath)
+        if capSrv.start() {
+            captureServer = capSrv
+            captureSocketPath = capPath
         }
     }
 
@@ -452,6 +468,9 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         if let sockPath = hidSocketPath {
             env["TAILASSIST_DARWIN_HID_SOCK"] = sockPath
         }
+        if let capPath = captureSocketPath {
+            env["TAILASSIST_DARWIN_CAPTURE_SOCK"] = capPath
+        }
         proc.environment = env
 
         if let fh = openLogHandle() {
@@ -757,14 +776,21 @@ private final class NativeHIDSocketServer {
     private func execute(_ cmd: HIDBridgeCommand) -> String? {
         switch cmd.kind {
         case "probe":
-            let trusted = AXIsProcessTrusted()
-            return trusted ? "{\"trusted\":true}" : "{\"trusted\":false}"
+            let ax = AXIsProcessTrusted()
+            let post = CGPreflightPostEventAccess()
+            let trusted = ax || post
+            return "{\"trusted\":\(trusted ? "true" : "false"),\"ax\":\(ax ? "true" : "false"),\"post_event\":\(post ? "true" : "false")}"
         case "prompt":
             var trusted = false
             let sem = DispatchSemaphore(value: 0)
             DispatchQueue.main.async {
                 let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-                trusted = AXIsProcessTrustedWithOptions(opts)
+                let ax = AXIsProcessTrustedWithOptions(opts)
+                var post = ax || CGPreflightPostEventAccess()
+                if !post {
+                    post = CGRequestPostEventAccess()
+                }
+                trusted = ax || post
                 sem.signal()
             }
             _ = sem.wait(timeout: .now() + 1.5)
@@ -946,6 +972,660 @@ private final class NativeHIDSocketServer {
             if let ev = CGEvent(mouseEventSource: nil, mouseType: etype, mouseCursorPosition: pt, mouseButton: cbtn) {
                 ev.post(tap: .cghidEventTap)
             }
+        }
+    }
+}
+
+// MARK: - In-Process ScreenCaptureKit + VideoToolbox Hardware H.264 Capture Bridge
+// Captures macOS displays directly via GPU-backed SCStream (NV12) and encodes
+// zero-B-frame realtime H.264 on Apple Silicon Media Engine (VTCompressionSession),
+// streaming framed Annex-B Access Units over ~/Library/Caches/TailAssist/capture.sock.
+
+private struct CaptureBridgeCommand: Decodable {
+    let kind: String
+    let display_id: String?
+    let fps: Int?
+    let bitrate_kbps: Int?
+}
+
+private struct BridgeDisplayInfo: Encodable {
+    let id: String
+    let name: String
+    let x: Int
+    let y: Int
+    let width: Int
+    let height: Int
+    let scale: Double
+    let primary: Bool
+}
+
+private func writeAllFD(_ fd: Int32, _ data: Data) -> Bool {
+    return data.withUnsafeBytes { raw in
+        guard let base = raw.baseAddress else { return true }
+        var sent = 0
+        let total = data.count
+        while sent < total {
+            let n = Darwin.write(fd, base.advanced(by: sent), total - sent)
+            if n <= 0 {
+                if errno == EINTR { continue }
+                return false
+            }
+            sent += n
+        }
+        return true
+    }
+}
+
+private func enumerateBridgeDisplays() -> [(BridgeDisplayInfo, CGDirectDisplayID)] {
+    let mainID = CGMainDisplayID()
+    var activeCount: UInt32 = 0
+    CGGetOnlineDisplayList(0, nil, &activeCount)
+    var ids = [CGDirectDisplayID](repeating: 0, count: Int(max(activeCount, 1)))
+    if activeCount > 0 {
+        CGGetOnlineDisplayList(activeCount, &ids, &activeCount)
+    } else {
+        ids = [mainID]
+        activeCount = 1
+    }
+
+    // Build NSScreen lookup map on main thread safely if needed, or read screen info directly.
+    var screenNames: [CGDirectDisplayID: (String, Double)] = [:]
+    let readScreens = {
+        for screen in NSScreen.screens {
+            if let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+                let did = CGDirectDisplayID(num.uint32Value)
+                let label = screen.localizedName.isEmpty ? "Display" : screen.localizedName
+                screenNames[did] = (label, Double(screen.backingScaleFactor))
+            }
+        }
+    }
+    if Thread.isMainThread {
+        readScreens()
+    } else {
+        DispatchQueue.main.sync(execute: readScreens)
+    }
+
+    var rawList: [(CGDirectDisplayID, Bool)] = []
+    for idx in 0..<Int(activeCount) {
+        let did = ids[idx]
+        if CGDisplayIsActive(did) == 0 && did != mainID { continue }
+        rawList.append((did, did == mainID))
+    }
+    if rawList.isEmpty {
+        rawList.append((mainID, true))
+    }
+    // Primary display always comes first as display-0.
+    rawList.sort { a, b in
+        if a.1 != b.1 { return a.1 }
+        return a.0 < b.0
+    }
+
+    var result: [(BridgeDisplayInfo, CGDirectDisplayID)] = []
+    for (idx, item) in rawList.enumerated() {
+        let did = item.0
+        let isPrimary = item.1
+        let bounds = CGDisplayBounds(did)
+        let infoPair = screenNames[did]
+        let name = infoPair?.0 ?? (isPrimary ? "Main Display" : "Display \(idx + 1)")
+        let scale = infoPair?.1 ?? 1.0
+        let info = BridgeDisplayInfo(
+            id: "display-\(idx)",
+            name: name,
+            x: Int(bounds.origin.x.rounded()),
+            y: Int(bounds.origin.y.rounded()),
+            width: max(Int(bounds.size.width.rounded()), 1),
+            height: max(Int(bounds.size.height.rounded()), 1),
+            scale: scale,
+            primary: isPrimary
+        )
+        result.append((info, did))
+    }
+    return result
+}
+
+private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDelegate {
+    private let queue = DispatchQueue(label: "dev.itsarvind.tailassist.capture", qos: .userInteractive)
+    private let writeLock = NSLock()
+    private let clientFD: Int32
+    private var fdClosed = false
+    private var headerSent = false
+    private let targetDisplayID: CGDirectDisplayID
+    private let targetFPS: Int
+    private let bitrateKbps: Int
+
+    private var stream: SCStream?
+    private var compressionSession: VTCompressionSession?
+    private var stopped = false
+    private var forceNextKeyframe = true
+    private var lastPixelBuffer: CVPixelBuffer?
+    private var lastEncodeUptimeNs: UInt64 = 0
+    private var outWidth: Int = 1920
+    private var outHeight: Int = 1080
+    private var onStopped: (() -> Void)?
+
+    init(clientFD: Int32, displayID: CGDirectDisplayID, fps: Int, bitrateKbps: Int, onStopped: @escaping () -> Void) {
+        self.clientFD = clientFD
+        self.targetDisplayID = displayID
+        self.targetFPS = max(5, min(fps, 60))
+        self.bitrateKbps = max(300, min(bitrateKbps, 16000))
+        self.onStopped = onStopped
+        super.init()
+    }
+
+    func start(completion: @escaping (Result<(Int, Int, Int), Error>) -> Void) {
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, err in
+            guard let self else { return }
+            if let err {
+                completion(.failure(err))
+                return
+            }
+            guard let content else {
+                completion(.failure(NSError(domain: "TailAssistCapture", code: 1, userInfo: [NSLocalizedDescriptionKey: "ScreenCaptureKit returned empty shareable content"])))
+                return
+            }
+            let display = content.displays.first(where: { $0.displayID == self.targetDisplayID }) ?? content.displays.first
+            guard let chosen = display else {
+                completion(.failure(NSError(domain: "TailAssistCapture", code: 2, userInfo: [NSLocalizedDescriptionKey: "No active display available for ScreenCaptureKit"])))
+                return
+            }
+
+            // Cap capture resolution at 1920x1080 (preserving aspect ratio, even dimensions)
+            // for crisp, ultra-low-latency streaming across Tailscale & Wi-Fi.
+            var w = max(chosen.width, 2)
+            var h = max(chosen.height, 2)
+            if let mode = CGDisplayCopyDisplayMode(chosen.displayID) {
+                let pw = mode.pixelWidth
+                let ph = mode.pixelHeight
+                if pw > 0 && ph > 0 {
+                    w = pw
+                    h = ph
+                }
+            }
+            let maxW = 1920
+            let maxH = 1080
+            if w > maxW || h > maxH {
+                let scale = min(Double(maxW) / Double(w), Double(maxH) / Double(h))
+                w = max(2, Int((Double(w) * scale).rounded()) & ~1)
+                h = max(2, Int((Double(h) * scale).rounded()) & ~1)
+            } else {
+                w = max(2, w & ~1)
+                h = max(2, h & ~1)
+            }
+            self.outWidth = w
+            self.outHeight = h
+
+            do {
+                try self.setupEncoder(width: w, height: h)
+                let filter = SCContentFilter(display: chosen, excludingWindows: [])
+                let cfg = SCStreamConfiguration()
+                cfg.width = w
+                cfg.height = h
+                cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                cfg.colorSpaceName = CGColorSpace.sRGB
+                cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(self.targetFPS))
+                cfg.queueDepth = 3
+                cfg.showsCursor = true
+                if #available(macOS 14.0, *) {
+                    cfg.scalesToFit = true
+                }
+
+                let scStream = SCStream(filter: filter, configuration: cfg, delegate: self)
+                try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.queue)
+                self.stream = scStream
+                scStream.startCapture { startErr in
+                    if let startErr {
+                        self.stop()
+                        completion(.failure(startErr))
+                        return
+                    }
+                    self.forceNextKeyframe = true
+                    completion(.success((w, h, self.targetFPS)))
+                }
+            } catch {
+                self.stop()
+                completion(.failure(error))
+            }
+        }
+    }
+
+    private func setupEncoder(width: Int, height: Int) throws {
+        var sess: VTCompressionSession?
+        let encoderSpec: [CFString: Any] = [
+            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true
+        ]
+        let status = VTCompressionSessionCreate(
+            allocator: nil,
+            width: Int32(width),
+            height: Int32(height),
+            codecType: kCMVideoCodecType_H264,
+            encoderSpecification: encoderSpec as CFDictionary,
+            imageBufferAttributes: nil,
+            compressedDataAllocator: nil,
+            outputCallback: nil,
+            refcon: nil,
+            compressionSessionOut: &sess
+        )
+        guard status == noErr, let session = sess else {
+            throw NSError(domain: "TailAssistCapture", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "VTCompressionSessionCreate failed (\(status))"])
+        }
+
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: targetFPS))
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: targetFPS * 2))
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 2.0))
+        let avgBits = bitrateKbps * 1000
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: avgBits))
+        let maxBytesPerSec = Int(Double(avgBits) * 1.4 / 8.0)
+        let dataRateLimits: [NSNumber] = [NSNumber(value: maxBytesPerSec), NSNumber(value: 1)]
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits as CFArray)
+        VTCompressionSessionPrepareToEncodeFrames(session)
+        compressionSession = session
+    }
+
+    func requestKeyframe() {
+        queue.async { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.forceNextKeyframe = true
+            if let buf = self.lastPixelBuffer {
+                let nowPts = CMClockGetTime(CMClockGetHostTimeClock())
+                self.encodeBufferLocked(buf, pts: nowPts, forceKey: true)
+            }
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            self?.stopLocked()
+        }
+    }
+
+    private func stopLocked() {
+        guard !stopped else { return }
+        stopped = true
+        let activeStream = stream
+        stream = nil
+        if let activeStream {
+            activeStream.stopCapture { _ in }
+        }
+        if let sess = compressionSession {
+            compressionSession = nil
+            VTCompressionSessionInvalidate(sess)
+        }
+        lastPixelBuffer = nil
+        closeFDOnce()
+        let cb = onStopped
+        onStopped = nil
+        cb?()
+    }
+
+    private func closeFDOnce() {
+        writeLock.lock()
+        let shouldClose = !fdClosed
+        fdClosed = true
+        if shouldClose {
+            Darwin.shutdown(clientFD, SHUT_RDWR)
+            Darwin.close(clientFD)
+        }
+        writeLock.unlock()
+    }
+
+    func sendControlHeader(_ line: String) -> Bool {
+        writeLock.lock()
+        let ok: Bool
+        if fdClosed {
+            ok = false
+        } else {
+            ok = writeAllFD(clientFD, Data(line.utf8))
+            if ok {
+                headerSent = true
+            }
+        }
+        writeLock.unlock()
+        if ok {
+            requestKeyframe()
+        }
+        return ok
+    }
+
+    private func writeFramePacket(_ packet: Data) -> Bool {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        if fdClosed { return false }
+        if !headerSent { return true }
+        return writeAllFD(clientFD, packet)
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        queue.async { [weak self] in
+            self?.stopLocked()
+        }
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, !stopped else { return }
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+           let statusRaw = attachments.first?[.status] as? Int,
+           let status = SCFrameStatus(rawValue: statusRaw),
+           status != .complete {
+            return
+        }
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        lastPixelBuffer = pixelBuffer
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let force = forceNextKeyframe
+        forceNextKeyframe = false
+        encodeBufferLocked(pixelBuffer, pts: pts, forceKey: force)
+    }
+
+    private func encodeBufferLocked(_ pixelBuffer: CVPixelBuffer, pts: CMTime, forceKey: Bool) {
+        guard !stopped, let session = compressionSession else { return }
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        let defaultDurNs = UInt64(1_000_000_000 / max(targetFPS, 1))
+        var durNs = defaultDurNs
+        if lastEncodeUptimeNs > 0 && nowNs > lastEncodeUptimeNs {
+            let delta = nowNs - lastEncodeUptimeNs
+            durNs = min(max(delta, 5_000_000), 250_000_000)
+        }
+        lastEncodeUptimeNs = nowNs
+
+        let frameProps: CFDictionary? = forceKey
+            ? ([kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary)
+            : nil
+        let frameDur = CMTime(value: 1, timescale: CMTimeScale(targetFPS))
+
+        let status = VTCompressionSessionEncodeFrame(
+            session,
+            imageBuffer: pixelBuffer,
+            presentationTimeStamp: pts,
+            duration: frameDur,
+            frameProperties: frameProps,
+            infoFlagsOut: nil
+        ) { [weak self] encodeStatus, _, sampleBuffer in
+            guard let self, encodeStatus == noErr, let sbuf = sampleBuffer, CMSampleBufferDataIsReady(sbuf) else { return }
+            self.emitEncodedSample(sbuf, durationNs: durNs)
+        }
+        if status != noErr {
+            stopLocked()
+        }
+    }
+
+    private func emitEncodedSample(_ sampleBuffer: CMSampleBuffer, durationNs: UInt64) {
+        var isKeyFrame = true
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]],
+           let first = attachments.first,
+           let notSync = first[kCMSampleAttachmentKey_NotSync] as? Bool {
+            isKeyFrame = !notSync
+        }
+
+        var annexB = Data()
+        let startCode: [UInt8] = [0x00, 0x00, 0x00, 0x01]
+
+        var nalHeaderLen: Int32 = 4
+        if let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer) {
+            var paramCount = 0
+            CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                fmtDesc,
+                parameterSetIndex: 0,
+                parameterSetPointerOut: nil,
+                parameterSetSizeOut: nil,
+                parameterSetCountOut: &paramCount,
+                nalUnitHeaderLengthOut: &nalHeaderLen
+            )
+            if isKeyFrame && paramCount > 0 {
+                for idx in 0..<paramCount {
+                    var ptr: UnsafePointer<UInt8>?
+                    var size = 0
+                    let st = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                        fmtDesc,
+                        parameterSetIndex: idx,
+                        parameterSetPointerOut: &ptr,
+                        parameterSetSizeOut: &size,
+                        parameterSetCountOut: nil,
+                        nalUnitHeaderLengthOut: nil
+                    )
+                    if st == noErr, let p = ptr, size > 0 {
+                        annexB.append(contentsOf: startCode)
+                        annexB.append(p, count: size)
+                    }
+                }
+            }
+        }
+
+        guard let blockBuf = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+        let totalLen = CMBlockBufferGetDataLength(blockBuf)
+        guard totalLen > 0 else { return }
+
+        var rawData = Data(count: totalLen)
+        let copyStatus = rawData.withUnsafeMutableBytes { dst -> OSStatus in
+            guard let base = dst.baseAddress else { return kCMBlockBufferBadLengthParameterErr }
+            return CMBlockBufferCopyDataBytes(blockBuf, atOffset: 0, dataLength: totalLen, destination: base)
+        }
+        guard copyStatus == noErr else { return }
+
+        let hdrLen = max(Int(nalHeaderLen), 1)
+        var offset = 0
+        rawData.withUnsafeBytes { raw in
+            guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            while offset + hdrLen <= totalLen {
+                var nalLen = 0
+                for b in 0..<hdrLen {
+                    nalLen = (nalLen << 8) | Int(bytes[offset + b])
+                }
+                offset += hdrLen
+                if nalLen <= 0 || offset + nalLen > totalLen { break }
+                annexB.append(contentsOf: startCode)
+                annexB.append(bytes.advanced(by: offset), count: nalLen)
+                offset += nalLen
+            }
+        }
+        guard !annexB.isEmpty else { return }
+
+        var packet = Data(capacity: 13 + annexB.count)
+        var lenBE = UInt32(annexB.count).bigEndian
+        var durBE = durationNs.bigEndian
+        let flags: UInt8 = isKeyFrame ? 0x01 : 0x00
+        withUnsafeBytes(of: &lenBE) { packet.append(contentsOf: $0) }
+        withUnsafeBytes(of: &durBE) { packet.append(contentsOf: $0) }
+        packet.append(flags)
+        packet.append(annexB)
+
+        if !writeFramePacket(packet) {
+            stop()
+        }
+    }
+}
+
+private final class NativeCaptureSocketServer {
+    private let socketPath: String
+    private var listenFD: Int32 = -1
+    private var running = false
+    private let sessionLock = NSLock()
+    private var activeSession: ScreenKitVideoSession?
+
+    init(socketPath: String) {
+        self.socketPath = socketPath
+    }
+
+    func start() -> Bool {
+        signal(SIGPIPE, SIG_IGN)
+        unlink(socketPath)
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = Array(socketPath.utf8)
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path) - 1
+        guard pathBytes.count <= maxLen else {
+            Darwin.close(fd)
+            return false
+        }
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: maxLen + 1) { dst in
+                for (i, b) in pathBytes.enumerated() {
+                    dst[i] = CChar(bitPattern: b)
+                }
+                dst[pathBytes.count] = 0
+            }
+        }
+
+        let bindRes = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.bind(fd, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard bindRes == 0 else {
+            Darwin.close(fd)
+            return false
+        }
+        chmod(socketPath, 0o600)
+        guard Darwin.listen(fd, 8) == 0 else {
+            Darwin.close(fd)
+            unlink(socketPath)
+            return false
+        }
+
+        listenFD = fd
+        running = true
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            self?.acceptLoop()
+        }
+        return true
+    }
+
+    func stop() {
+        running = false
+        stopActiveSession()
+        if listenFD >= 0 {
+            Darwin.close(listenFD)
+            listenFD = -1
+        }
+        unlink(socketPath)
+    }
+
+    private func stopActiveSession() {
+        sessionLock.lock()
+        let prev = activeSession
+        activeSession = nil
+        sessionLock.unlock()
+        prev?.stop()
+    }
+
+    private func acceptLoop() {
+        while running && listenFD >= 0 {
+            let clientFD = Darwin.accept(listenFD, nil, nil)
+            if clientFD < 0 {
+                if !running { break }
+                continue
+            }
+            var noSigPipe: Int32 = 1
+            setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                self?.handleClient(clientFD)
+            }
+        }
+    }
+
+    private func readCommandLine(_ fd: Int32) -> Data? {
+        var buf = Data()
+        var chunk = [UInt8](repeating: 0, count: 1024)
+        while buf.count < 8192 {
+            let n = Darwin.read(fd, &chunk, chunk.count)
+            if n <= 0 { break }
+            buf.append(chunk, count: n)
+            if let nl = buf.firstIndex(of: 0x0A) {
+                return buf.subdata(in: 0..<nl)
+            }
+        }
+        return buf.isEmpty ? nil : buf
+    }
+
+    private func sendJSONLine(_ fd: Int32, _ text: String) {
+        _ = writeAllFD(fd, Data((text + "\n").utf8))
+    }
+
+    private func handleClient(_ fd: Int32) {
+        guard let line = readCommandLine(fd),
+              let cmd = try? JSONDecoder().decode(CaptureBridgeCommand.self, from: line) else {
+            Darwin.close(fd)
+            return
+        }
+
+        switch cmd.kind {
+        case "list_displays":
+            let displays = enumerateBridgeDisplays().map { $0.0 }
+            let payload: [String: [BridgeDisplayInfo]] = ["displays": displays]
+            if let encoded = try? JSONEncoder().encode(payload),
+               let str = String(data: encoded, encoding: .utf8) {
+                sendJSONLine(fd, str)
+            } else {
+                sendJSONLine(fd, "{\"displays\":[]}")
+            }
+            Darwin.close(fd)
+
+        case "keyframe":
+            sessionLock.lock()
+            let cur = activeSession
+            sessionLock.unlock()
+            cur?.requestKeyframe()
+            sendJSONLine(fd, "{\"ok\":true}")
+            Darwin.close(fd)
+
+        case "stop":
+            stopActiveSession()
+            sendJSONLine(fd, "{\"ok\":true}")
+            Darwin.close(fd)
+
+        case "start":
+            stopActiveSession()
+            let allDisplays = enumerateBridgeDisplays()
+            let requested = cmd.display_id ?? "display-0"
+            let targetCGID = allDisplays.first(where: { $0.0.id == requested })?.1
+                ?? allDisplays.first?.1
+                ?? CGMainDisplayID()
+            let fps = cmd.fps ?? 30
+            let bitrate = cmd.bitrate_kbps ?? 2500
+
+            var sessionRef: ScreenKitVideoSession?
+            let session = ScreenKitVideoSession(
+                clientFD: fd,
+                displayID: targetCGID,
+                fps: fps,
+                bitrateKbps: bitrate,
+                onStopped: { [weak self] in
+                    guard let self else { return }
+                    self.sessionLock.lock()
+                    if let ref = sessionRef, self.activeSession === ref {
+                        self.activeSession = nil
+                    }
+                    self.sessionLock.unlock()
+                }
+            )
+            sessionRef = session
+            sessionLock.lock()
+            activeSession = session
+            sessionLock.unlock()
+
+            session.start { [weak self] result in
+                switch result {
+                case .success(let (w, h, actualFPS)):
+                    _ = session.sendControlHeader("{\"ok\":true,\"width\":\(w),\"height\":\(h),\"fps\":\(actualFPS)}\n")
+                case .failure(let err):
+                    let escaped = err.localizedDescription
+                        .replacingOccurrences(of: "\\", with: "\\\\")
+                        .replacingOccurrences(of: "\"", with: "\\\"")
+                        .replacingOccurrences(of: "\n", with: " ")
+                    _ = session.sendControlHeader("{\"ok\":false,\"error\":\"\(escaped)\"}\n")
+                    session.stop()
+                }
+                _ = self
+            }
+
+        default:
+            sendJSONLine(fd, "{\"ok\":false,\"error\":\"unknown command\"}")
+            Darwin.close(fd)
         }
     }
 }

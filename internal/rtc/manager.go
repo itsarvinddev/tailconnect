@@ -16,12 +16,13 @@ import (
 
 // ManagerConfig configures the host-side WebRTC PeerConnection registry.
 type ManagerConfig struct {
-	ICE                ICEConfig
-	Router             *DataChannelRouter
-	OnICECandidate     func(roomID, peerID, candidateJSON string)
-	OnStateChange      func(roomID, peerID string, state webrtc.PeerConnectionState, stats QualityStats)
-	OnChannelOpen      func(roomID, peerID string, label DataChannelLabel)
-	OnRenegotiateOffer func(roomID, peerID, offerSDP string)
+	ICE                     ICEConfig
+	Router                  *DataChannelRouter
+	OnICECandidate          func(roomID, peerID, candidateJSON string)
+	OnStateChange           func(roomID, peerID string, state webrtc.PeerConnectionState, stats QualityStats)
+	OnChannelOpen           func(roomID, peerID string, label DataChannelLabel)
+	OnRenegotiateOffer      func(roomID, peerID, offerSDP string)
+	OnNativeKeyframeRequest func()
 }
 
 type roomRTCState struct {
@@ -401,7 +402,8 @@ func (m *Manager) BroadcastAudioRTPForRoom(roomID string, pkt *rtp.Packet) {
 }
 
 // RequestRoomKeyframe sends a rate-limited PLI keyframe request to the room's
-// host browser screen publisher if active (at most once per 400ms to prevent
+// host browser screen publisher if active, or triggers an immediate hardware
+// IDR keyframe on the native OS capturer (at most once per 400ms to prevent
 // periodic keyframe stutter while ensuring instant recovery on packet loss).
 func (m *Manager) RequestRoomKeyframe(roomID string) {
 	now := time.Now()
@@ -409,15 +411,23 @@ func (m *Manager) RequestRoomKeyframe(roomID string) {
 	rs := m.rooms[roomID]
 	var pub *PionPeerSession
 	var ssrc uint32
-	if rs != nil && rs.screenPub != nil && rs.screenPubSSRC != 0 && now.Sub(rs.lastPLIAt) >= 400*time.Millisecond {
-		rs.lastPLIAt = now
-		pub = rs.screenPub
-		ssrc = rs.screenPubSSRC
+	var triggerNative bool
+	if rs != nil && now.Sub(rs.lastPLIAt) >= 400*time.Millisecond {
+		if rs.screenPub != nil && rs.screenPubSSRC != 0 {
+			rs.lastPLIAt = now
+			pub = rs.screenPub
+			ssrc = rs.screenPubSSRC
+		} else if rs.screenPub == nil && m.cfg.OnNativeKeyframeRequest != nil {
+			rs.lastPLIAt = now
+			triggerNative = true
+		}
 	}
 	m.mu.Unlock()
 
 	if pub != nil && ssrc != 0 {
 		_ = pub.SendPLI(ssrc)
+	} else if triggerNative {
+		go m.cfg.OnNativeKeyframeRequest()
 	}
 }
 

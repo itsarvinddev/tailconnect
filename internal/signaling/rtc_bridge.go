@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/notify"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
@@ -200,6 +201,11 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				SentAt:   time.Now().UTC(),
 				Payload:  offerBytes,
 			})
+		},
+		OnNativeKeyframeRequest: func() {
+			if kr, ok := s.capturer.(capture.KeyframeRequester); ok {
+				_ = kr.RequestKeyframe()
+			}
 		},
 		OnChannelOpen: func(roomID, peerID string, label rtc.DataChannelLabel) {
 			setPeerRoom(peerID, roomID)

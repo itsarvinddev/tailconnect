@@ -51,9 +51,10 @@ type PionPeerSession struct {
 	videoSender *webrtc.RTPSender
 	audioTrack  *webrtc.TrackLocalStaticRTP
 
-	sampleMu        sync.Mutex
-	videoPacketizer rtp.Packetizer
-	audioPacketizer rtp.Packetizer
+	sampleMu          sync.Mutex
+	videoPacketizer   rtp.Packetizer
+	audioPacketizer   rtp.Packetizer
+	lastVideoSampleAt time.Time
 
 	sigMu              sync.Mutex
 	pendingRenegotiate bool
@@ -437,6 +438,7 @@ func (s *PionPeerSession) SetVideoCodec(codec string) (changed bool, err error) 
 	s.videoTrack = newTrack
 	s.videoSender = sender
 	s.videoPacketizer = newPacketizer
+	s.lastVideoSampleAt = time.Time{}
 	return true, nil
 }
 
@@ -470,12 +472,10 @@ func (s *PionPeerSession) WriteVideoSample(data []byte, duration time.Duration) 
 
 // WriteVideoSampleForCodec packetizes an encoded VP8 or H.264 Annex-B frame and
 // writes its RTP packets to the outbound screen track when codecs match.
+// Uses actual wall-clock frame arrival intervals (clamped to [1ms, 500ms]) so
+// RTP 90kHz timestamps stay locked to real time even on variable-rate captures.
 func (s *PionPeerSession) WriteVideoSampleForCodec(codec string, data []byte, duration time.Duration) error {
 	reqCodec := normalizeVideoCodec(codec)
-	samples := uint32(duration.Seconds() * 90000)
-	if samples == 0 {
-		samples = 3000 // ~33ms at 90kHz
-	}
 	s.sampleMu.Lock()
 	if s.videoTrack == nil || s.videoPacketizer == nil {
 		s.sampleMu.Unlock()
@@ -485,6 +485,22 @@ func (s *PionPeerSession) WriteVideoSampleForCodec(codec string, data []byte, du
 		// Drop mismatched frames cleanly while renegotiation swaps tracks.
 		s.sampleMu.Unlock()
 		return nil
+	}
+	now := time.Now()
+	effectiveDur := duration
+	if !s.lastVideoSampleAt.IsZero() {
+		elapsed := now.Sub(s.lastVideoSampleAt)
+		if elapsed < time.Millisecond {
+			elapsed = time.Millisecond
+		} else if elapsed > 500*time.Millisecond {
+			elapsed = 500 * time.Millisecond
+		}
+		effectiveDur = elapsed
+	}
+	s.lastVideoSampleAt = now
+	samples := uint32(effectiveDur.Seconds() * 90000)
+	if samples == 0 {
+		samples = 90 // 1ms minimum step at 90kHz
 	}
 	packets := s.videoPacketizer.Packetize(data, samples)
 	track := s.videoTrack

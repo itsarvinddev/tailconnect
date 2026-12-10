@@ -3,26 +3,45 @@
 package capture
 
 import (
+	"bufio"
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
+const (
+	darwinProbeCacheTTL     = 30 * time.Second
+	darwinMaxSocketFrameLen = 8 * 1024 * 1024
+)
+
 // DarwinCapturer implements macOS display discovery, ScreenCaptureKit per-app
-// audio exclusion metadata (exceptingApplications), and AVFoundation/VP8 capture.
+// audio exclusion metadata (exceptingApplications), and native hardware
+// ScreenCaptureKit + VideoToolbox H.264 capture (with an AVFoundation/ffmpeg
+// fallback when running standalone outside TailAssist.app).
 type DarwinCapturer struct {
-	mu        sync.Mutex
-	running   bool
-	cancel    context.CancelFunc
-	done      chan struct{}
-	audio     *audioPipeline
-	exclusion audioExclusion
+	mu           sync.Mutex
+	running      bool
+	cancel       context.CancelFunc
+	streamConn   net.Conn
+	done         chan struct{}
+	audio        *audioPipeline
+	exclusion    audioExclusion
+	usingNative  bool
+	displaysAt   time.Time
+	displays     []DisplayInfo
+	audioProbeAt time.Time
+	audioBackend string
+	audioReady   bool
 }
 
 // NewPlatformCapturer returns the macOS ScreenCaptureKit / VideoToolbox capturer.
@@ -31,6 +50,19 @@ func NewPlatformCapturer() Capturer {
 }
 
 func (c *DarwinCapturer) BackendName() string { return "darwin-screencapturekit-videotoolbox" }
+
+func darwinCaptureSockPath() string {
+	if p := strings.TrimSpace(os.Getenv("TAILASSIST_DARWIN_CAPTURE_SOCK")); p != "" {
+		return p
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cand := filepath.Join(home, "Library", "Caches", "TailAssist", "capture.sock")
+		if _, statErr := os.Stat(cand); statErr == nil {
+			return cand
+		}
+	}
+	return ""
+}
 
 // resolveDarwinBinary finds a macOS binary on PATH first, then checks standard
 // macOS system and Homebrew install locations so GUI .app bundles (whose
@@ -52,13 +84,32 @@ func resolveDarwinFFmpeg() (string, error) {
 	return resolveDarwinBinary("ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg")
 }
 
+func (c *DarwinCapturer) cachedAudioProbe(ctx context.Context) (string, bool) {
+	c.mu.Lock()
+	if !c.audioProbeAt.IsZero() && time.Since(c.audioProbeAt) < darwinProbeCacheTTL {
+		backend, ready := c.audioBackend, c.audioReady
+		c.mu.Unlock()
+		return backend, ready
+	}
+	c.mu.Unlock()
+
+	backend, ready := probePlatformAudio(ctx)
+	c.mu.Lock()
+	c.audioBackend = backend
+	c.audioReady = ready
+	c.audioProbeAt = time.Now()
+	c.mu.Unlock()
+	return backend, ready
+}
+
 func (c *DarwinCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	encoders := []string{"videotoolbox"}
+	nativeReady := darwinCaptureSockPath() != ""
 	_, ffmpegErr := resolveDarwinFFmpeg()
 	if ffmpegErr == nil {
 		encoders = append(encoders, "software-vp8")
 	}
-	audioBackend, audioReady := probePlatformAudio(ctx)
+	audioBackend, audioReady := c.cachedAudioProbe(ctx)
 	return CaptureCapabilities{
 		Backend:            c.BackendName(),
 		DisplayServer:      "quartz",
@@ -67,18 +118,63 @@ func (c *DarwinCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 		AudioReady:         audioReady,
 		AudioExclusionMode: "screencapturekit-excepting-apps",
 		ExcludedPID:        os.Getpid(),
-		CaptureReady:       ffmpegErr == nil,
+		CaptureReady:       nativeReady || ffmpegErr == nil,
 		PermissionsHint:    "Grant Screen Recording permission in macOS System Settings -> Privacy & Security.",
 	}
 }
 
+func queryNativeDisplays(sockPath string) ([]DisplayInfo, bool) {
+	conn, err := net.DialTimeout("unix", sockPath, 500*time.Millisecond)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(1500 * time.Millisecond))
+	if _, err := conn.Write([]byte("{\"kind\":\"list_displays\"}\n")); err != nil {
+		return nil, false
+	}
+	line, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil {
+		return nil, false
+	}
+	var resp struct {
+		Displays []DisplayInfo `json:"displays"`
+	}
+	if err := json.Unmarshal(line, &resp); err != nil || len(resp.Displays) == 0 {
+		return nil, false
+	}
+	return resp.Displays, true
+}
+
 func (c *DarwinCapturer) ListDisplays(ctx context.Context) ([]DisplayInfo, error) {
+	c.mu.Lock()
+	if len(c.displays) > 0 && time.Since(c.displaysAt) < darwinProbeCacheTTL {
+		out := append([]DisplayInfo(nil), c.displays...)
+		c.mu.Unlock()
+		return out, nil
+	}
+	c.mu.Unlock()
+
+	if sockPath := darwinCaptureSockPath(); sockPath != "" {
+		if displays, ok := queryNativeDisplays(sockPath); ok {
+			c.mu.Lock()
+			c.displays = append([]DisplayInfo(nil), displays...)
+			c.displaysAt = time.Now()
+			c.mu.Unlock()
+			return displays, nil
+		}
+	}
+
 	cmdCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	profilerPath, err := resolveDarwinBinary("system_profiler", "/usr/sbin/system_profiler")
 	if err == nil {
 		if out, runErr := exec.CommandContext(cmdCtx, profilerPath, "SPDisplaysDataType", "-json").Output(); runErr == nil {
 			if displays := ParseDarwinDisplaysJSON(out); len(displays) > 0 {
+				c.mu.Lock()
+				c.displays = append([]DisplayInfo(nil), displays...)
+				c.displaysAt = time.Now()
+				c.mu.Unlock()
 				return displays, nil
 			}
 		}
@@ -101,12 +197,229 @@ func (c *DarwinCapturer) BuildAudioExclusion(_ context.Context, cfg AudioCapture
 		ExcludedPIDs: NormalizedExcludedPIDs(cfg),
 	}
 	if cfg.ExcludeSelfAudio {
-		plan.ExcludedBundles = []string{"dev.tailassist.desktop", "dev.tailassist.agent"}
+		plan.ExcludedBundles = []string{"dev.itsarvind.tailassist", "dev.tailassist.desktop", "dev.tailassist.agent"}
 	}
 	return plan
 }
 
+// RequestKeyframe asks the native ScreenCaptureKit + VideoToolbox encoder for
+// an immediate hardware IDR keyframe (triggered on viewer join or RTCP PLI).
+func (c *DarwinCapturer) RequestKeyframe() error {
+	c.mu.Lock()
+	active := c.running && c.usingNative
+	c.mu.Unlock()
+	if !active {
+		return nil
+	}
+	sockPath := darwinCaptureSockPath()
+	if sockPath == "" {
+		return nil
+	}
+	conn, err := net.DialTimeout("unix", sockPath, 300*time.Millisecond)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(500 * time.Millisecond))
+	_, err = conn.Write([]byte("{\"kind\":\"keyframe\"}\n"))
+	return err
+}
+
+func (c *DarwinCapturer) startNativeScreenKit(
+	ctx context.Context,
+	sockPath string,
+	displayID string,
+	fps int,
+	bitrateKbps int,
+	opts CaptureOptions,
+) (bool, error) {
+	conn, err := net.DialTimeout("unix", sockPath, 800*time.Millisecond)
+	if err != nil {
+		return false, nil
+	}
+	reqBytes, err := json.Marshal(struct {
+		Kind        string `json:"kind"`
+		DisplayID   string `json:"display_id"`
+		FPS         int    `json:"fps"`
+		BitrateKbps int    `json:"bitrate_kbps"`
+	}{
+		Kind:        "start",
+		DisplayID:   displayID,
+		FPS:         fps,
+		BitrateKbps: bitrateKbps,
+	})
+	if err != nil {
+		_ = conn.Close()
+		return false, err
+	}
+	reqBytes = append(reqBytes, '\n')
+	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+	if _, err := conn.Write(reqBytes); err != nil {
+		_ = conn.Close()
+		return false, nil
+	}
+	br := bufio.NewReaderSize(conn, 256*1024)
+	headerLine, err := br.ReadBytes('\n')
+	if err != nil {
+		_ = conn.Close()
+		return false, nil
+	}
+	var resp struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(headerLine, &resp); err != nil || !resp.OK {
+		_ = conn.Close()
+		if resp.Error != "" {
+			return false, fmt.Errorf("ScreenCaptureKit start failed: %s", resp.Error)
+		}
+		return false, nil
+	}
+	// Clear handshake deadline for live streaming.
+	_ = conn.SetDeadline(time.Time{})
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+
+	c.mu.Lock()
+	if c.running {
+		c.mu.Unlock()
+		cancel()
+		_ = conn.Close()
+		return true, nil
+	}
+	c.running = true
+	c.usingNative = true
+	c.cancel = cancel
+	c.streamConn = conn
+	c.done = done
+	c.mu.Unlock()
+
+	// Audio starts outside the lock: it shells out and may probe the OS.
+	audioProc, exclusion := startPlatformAudio(ctx, opts)
+	c.mu.Lock()
+	stillRunning := c.running
+	c.audio = audioProc
+	c.exclusion = exclusion
+	c.mu.Unlock()
+	if !stillRunning {
+		audioProc.stop()
+		if exclusion != nil {
+			exclusion.restore(context.Background())
+		}
+		return true, nil
+	}
+	if exclusion != nil {
+		go keepExclusionApplied(runCtx, exclusion)
+	}
+
+	go func() {
+		defer close(done)
+		defer func() {
+			_ = conn.Close()
+			c.mu.Lock()
+			c.running = false
+			c.usingNative = false
+			c.cancel = nil
+			c.streamConn = nil
+			audioProc := c.audio
+			exclusion := c.exclusion
+			c.audio = nil
+			c.exclusion = nil
+			c.mu.Unlock()
+			audioProc.stop()
+			if exclusion != nil {
+				exclusion.restore(context.Background())
+			}
+		}()
+
+		var hdr [13]byte
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ctx.Done():
+				cancel()
+				return
+			default:
+			}
+			if _, rErr := io.ReadFull(br, hdr[:]); rErr != nil {
+				return
+			}
+			frameLen := binary.BigEndian.Uint32(hdr[0:4])
+			durNs := binary.BigEndian.Uint64(hdr[4:12])
+			flags := hdr[12]
+			if frameLen == 0 || frameLen > darwinMaxSocketFrameLen {
+				return
+			}
+			payload := make([]byte, frameLen)
+			if _, rErr := io.ReadFull(br, payload); rErr != nil {
+				return
+			}
+			dur := time.Duration(durNs)
+			if dur <= 0 {
+				dur = time.Second / time.Duration(fps)
+			}
+			if opts.OnVideoFrame != nil {
+				opts.OnVideoFrame(VideoFrame{
+					DisplayID: displayID,
+					Timestamp: time.Now(),
+					Duration:  dur,
+					KeyFrame:  (flags & 0x01) != 0,
+					Codec:     "h264",
+					Data:      payload,
+				})
+			}
+		}
+	}()
+
+	return true, nil
+}
+
 func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
+	fps := opts.TargetFPS
+	if fps <= 0 {
+		fps = 30
+	}
+	if fps > 60 {
+		fps = 60
+	}
+	bitrateKbps := opts.BitrateKbps
+	if bitrateKbps <= 0 {
+		bitrateKbps = 2500
+	}
+	displayID := opts.DisplayID
+	if displayID == "" {
+		displayID = "display-0"
+	}
+
+	reqCodec := strings.ToLower(strings.TrimSpace(opts.Codec))
+	useH264 := reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && !opts.AllowTestPattern)
+
+	// Primary path: native in-process ScreenCaptureKit + Apple Silicon hardware
+	// VideoToolbox inside TailAssist.app (zero ffmpeg overhead, true NV12 GPU
+	// capture, instant PLI IDR keyframes, proper 30/60fps pacing on 75Hz/120Hz displays).
+	if useH264 && !opts.AllowTestPattern {
+		if sockPath := darwinCaptureSockPath(); sockPath != "" {
+			started, err := c.startNativeScreenKit(ctx, sockPath, displayID, fps, bitrateKbps, opts)
+			if started {
+				return err
+			}
+			// If ScreenCaptureKit explicitly returned a Screen Recording TCC
+			// denial (or ffmpeg is unavailable), surface the actionable error
+			// instead of starting a 0-frame fallback stream.
+			if err != nil {
+				lower := strings.ToLower(err.Error())
+				if strings.Contains(lower, "tcc") || strings.Contains(lower, "declined") || strings.Contains(lower, "denied") || strings.Contains(lower, "permission") {
+					return fmt.Errorf("Screen Recording permission required for TailAssist in System Settings -> Privacy & Security -> Screen & System Audio Recording (%w)", err)
+				}
+				if _, ffErr := resolveDarwinFFmpeg(); ffErr != nil {
+					return err
+				}
+			}
+		}
+	}
+
 	ffmpegPath, err := resolveDarwinFFmpeg()
 	if err != nil {
 		return ErrNoCaptureTool
@@ -118,42 +431,35 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		return nil
 	}
 
-	fps := opts.TargetFPS
-	if fps <= 0 {
-		fps = 30
-	}
-	bitrateKbps := opts.BitrateKbps
-	if bitrateKbps <= 0 {
-		bitrateKbps = 2500
-	}
-	displayID := opts.DisplayID
-	if displayID == "" {
-		displayID = "display-0"
-	}
-
 	screenDevice := resolveAVFoundationScreenIndex(ctx, ffmpegPath, displayID)
-	reqCodec := strings.ToLower(strings.TrimSpace(opts.Codec))
-	useH264 := reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && !opts.AllowTestPattern)
-
 	runCtx, cancel := context.WithCancel(context.Background())
-	args := []string{"-hide_banner", "-loglevel", "error"}
+	args := []string{"-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay"}
 	if opts.AllowTestPattern {
 		args = append(args, "-re", "-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=1280x720:rate=%d", fps))
 	} else {
 		args = append(args,
 			"-f", "avfoundation",
+			"-pixel_format", "nv12",
 			"-framerate", strconv.Itoa(fps),
 			"-capture_cursor", "1",
 			"-i", screenDevice+":none",
+			"-fps_mode", "cfr",
+			"-vf", fmt.Sprintf("fps=%d,scale=min(1920\\,iw):min(1080\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2", fps),
 		)
 	}
 	if useH264 {
+		maxRate := int(float64(bitrateKbps) * 1.35)
 		args = append(args,
 			"-c:v", "h264_videotoolbox",
 			"-realtime", "true",
+			"-prio_speed", "1",
+			"-allow_sw", "0",
+			"-bf", "0",
 			"-profile:v", "baseline",
 			"-pix_fmt", "nv12",
 			"-b:v", fmt.Sprintf("%dk", bitrateKbps),
+			"-maxrate", fmt.Sprintf("%dk", maxRate),
+			"-bufsize", fmt.Sprintf("%dk", bitrateKbps),
 			"-g", strconv.Itoa(fps*2),
 			"-f", "h264",
 			"pipe:1",
@@ -185,6 +491,7 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 
 	done := make(chan struct{})
 	c.running = true
+	c.usingNative = false
 	c.cancel = cancel
 	c.done = done
 	c.mu.Unlock()
@@ -207,7 +514,7 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		go keepExclusionApplied(runCtx, exclusion)
 	}
 
-	dur := time.Second / time.Duration(fps)
+	defaultDur := time.Second / time.Duration(fps)
 	go func() {
 		defer close(done)
 		defer func() {
@@ -225,6 +532,25 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 				exclusion.restore(context.Background())
 			}
 		}()
+
+		var lastFrameAt time.Time
+		nextDur := func() time.Duration {
+			now := time.Now()
+			if lastFrameAt.IsZero() {
+				lastFrameAt = now
+				return defaultDur
+			}
+			d := now.Sub(lastFrameAt)
+			lastFrameAt = now
+			if d < 5*time.Millisecond {
+				return 5 * time.Millisecond
+			}
+			if d > 250*time.Millisecond {
+				return 250 * time.Millisecond
+			}
+			return d
+		}
+
 		if useH264 {
 			reader := NewH264Reader(stdout)
 			for {
@@ -236,10 +562,11 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 					return
 				default:
 				}
-				frame, fErr := reader.NextFrame(displayID, dur)
+				frame, fErr := reader.NextFrame(displayID, defaultDur)
 				if fErr != nil {
 					return
 				}
+				frame.Duration = nextDur()
 				if opts.OnVideoFrame != nil {
 					opts.OnVideoFrame(frame)
 				}
@@ -258,10 +585,11 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 				return
 			default:
 			}
-			frame, fErr := reader.NextFrame(displayID, dur)
+			frame, fErr := reader.NextFrame(displayID, defaultDur)
 			if fErr != nil {
 				return
 			}
+			frame.Duration = nextDur()
 			if opts.OnVideoFrame != nil {
 				opts.OnVideoFrame(frame)
 			}
@@ -273,14 +601,30 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 func (c *DarwinCapturer) Stop() error {
 	c.mu.Lock()
 	cancel := c.cancel
+	conn := c.streamConn
+	usingNative := c.usingNative
 	done := c.done
 	audioProc := c.audio
 	exclusion := c.exclusion
+	c.streamConn = nil
 	c.audio = nil
 	c.exclusion = nil
 	c.mu.Unlock()
+
 	if cancel != nil {
 		cancel()
+	}
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if usingNative {
+		if sockPath := darwinCaptureSockPath(); sockPath != "" {
+			if ctrl, err := net.DialTimeout("unix", sockPath, 300*time.Millisecond); err == nil {
+				_ = ctrl.SetDeadline(time.Now().Add(500 * time.Millisecond))
+				_, _ = ctrl.Write([]byte("{\"kind\":\"stop\"}\n"))
+				_ = ctrl.Close()
+			}
+		}
 	}
 	if done != nil {
 		select {

@@ -796,6 +796,19 @@ export class TailAssistWebRTC {
           return;
         }
 
+        if (event.track.kind === 'video' && event.receiver) {
+          // Minimize WebRTC jitter-buffer playout latency for interactive remote desktop.
+          const rx = event.receiver as RTCRtpReceiver & {
+            playoutDelayHint?: number;
+            jitterBufferTarget?: number;
+          };
+          try {
+            if ('playoutDelayHint' in rx) rx.playoutDelayHint = 0;
+            if ('jitterBufferTarget' in rx) rx.jitterBufferTarget = 0;
+          } catch {
+            // Ignore browser-specific receiver hint restrictions.
+          }
+        }
         if (!this.remoteStream) {
           this.remoteStream = event.streams[0] ?? new MediaStream();
         }
