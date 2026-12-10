@@ -7,5 +7,5 @@ Exec=tailassist-desktop
 Icon=tailassist
 Terminal=false
 Categories=Network;RemoteAccess;AudioVideo;
-StartupNotify=true
+StartupNotify=false
 Keywords=remote;desktop;tailscale;webrtc;meet;screen-share;

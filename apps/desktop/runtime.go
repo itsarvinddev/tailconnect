@@ -35,12 +35,18 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 		return err
 	}
 
+	// Packaged desktop apps default to embedded Tailnet (tsnet) mode so double-
+	// clicking TailAssist.app or TailAssist launches with zero-CLI Tailscale
+	// sign-in and peer discovery unless --dev-local or TAILASSIST_MODE=dev-local
+	// is explicitly requested.
+	defaultDevLocal := strings.EqualFold(strings.TrimSpace(os.Getenv("TAILASSIST_MODE")), string(config.ModeDevLocal))
 	fs := flag.NewFlagSet("tailassist-desktop", flag.ContinueOnError)
-	devLocal := fs.Bool("dev-local", cfg.Mode == config.ModeDevLocal, "run local HTTP server without embedded tsnet")
+	devLocal := fs.Bool("dev-local", defaultDevLocal, "run local HTTP server without embedded tsnet")
 	addr := fs.String("addr", cfg.Addr, "local HTTP listen address for Host Dashboard bridge")
 	noOpen := fs.Bool("no-open", false, "do not automatically open the Host Dashboard in the default browser")
 	showVersion := fs.Bool("version", false, "print tailassist-desktop version and exit")
-	if err := fs.Parse(args); err != nil {
+	// Filter out macOS LaunchServices -psn_* process serial number arguments.
+	if err := fs.Parse(filterLaunchArgs(args)); err != nil {
 		return err
 	}
 	if *showVersion {
@@ -72,6 +78,16 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 		}
 	}
 	cfg.Addr = *addr
+
+	// Single-instance UX: check BEFORE initializing SQLite/tsnet whether an
+	// existing TailAssist desktop instance is already serving cfg.Addr. If so,
+	// bring up its Host Dashboard in the browser and exit cleanly.
+	if existingURL, ok := probeExistingInstance(cfg.Addr); ok {
+		if opts.AutoOpenBrowser && shouldAutoOpenBrowser(*noOpen, os.Getenv) {
+			openBrowserSync(existingURL)
+		}
+		return nil
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -206,4 +222,40 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 	case serveErr := <-errCh:
 		return serveErr
 	}
+}
+
+// filterLaunchArgs drops macOS LaunchServices process serial number flags
+// (-psn_0_*) so flag.FlagSet does not reject GUI double-click launches.
+func filterLaunchArgs(args []string) []string {
+	out := make([]string, 0, len(args))
+	for _, a := range args {
+		if strings.HasPrefix(a, "-psn_") {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// probeExistingInstance reports whether a healthy TailAssist server is already
+// listening on addr and returns its local HTTP dashboard URL.
+func probeExistingInstance(addr string) (string, bool) {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil || port == "" || port == "0" {
+		return "", false
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	baseURL := "http://" + net.JoinHostPort(host, port)
+	client := &http.Client{Timeout: 400 * time.Millisecond}
+	resp, err := client.Get(baseURL + "/api/health")
+	if err != nil {
+		return "", false
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", false
+	}
+	return baseURL, true
 }

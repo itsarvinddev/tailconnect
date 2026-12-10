@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // shouldAutoOpenBrowser reports whether tailassist-desktop should launch the
@@ -48,4 +50,18 @@ func openBrowserAsync(url string) {
 	}
 	cmd := exec.Command(path, args...)
 	_ = cmd.Start()
+}
+
+// openBrowserSync waits briefly for the OS URL opener to hand off the URL
+// before the launcher process exits (used on single-instance relaunch).
+func openBrowserSync(url string) {
+	bin, args := openBrowserCommand(runtime.GOOS, url)
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, args...)
+	_ = cmd.Run()
 }

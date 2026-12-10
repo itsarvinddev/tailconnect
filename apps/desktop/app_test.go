@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/itsarvinddev/tailassist/internal/config"
@@ -104,5 +107,32 @@ func TestDesktopBrowserAutoOpenDecisionAndCommands(t *testing.T) {
 	}
 	if bin, args := openBrowserCommand("linux", "http://127.0.0.1:7443"); bin != "xdg-open" || len(args) != 1 {
 		t.Fatalf("unexpected linux open command: %s %v", bin, args)
+	}
+}
+
+func TestDesktopFilterLaunchArgsAndSingleInstanceProbe(t *testing.T) {
+	filtered := filterLaunchArgs([]string{"-psn_0_123456", "--no-open", "--addr", "127.0.0.1:7443"})
+	if len(filtered) != 3 || filtered[0] != "--no-open" {
+		t.Fatalf("unexpected filtered args: %v", filtered)
+	}
+
+	if _, ok := probeExistingInstance("127.0.0.1:0"); ok {
+		t.Fatal("ephemeral port :0 should not report an existing instance")
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/health" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+
+	addr := strings.TrimPrefix(ts.URL, "http://")
+	gotURL, ok := probeExistingInstance(addr)
+	if !ok || gotURL != ts.URL {
+		t.Fatalf("expected healthy existing instance at %s, got ok=%v url=%q", ts.URL, ok, gotURL)
 	}
 }
