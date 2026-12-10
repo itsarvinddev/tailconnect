@@ -118,6 +118,8 @@ type Server struct {
 	b2b                *b2bRelay
 	embeddedUI         bool
 	startedAt          time.Time
+	remotePlainMu      sync.RWMutex
+	remotePlainUntil   map[string]time.Time
 	mux                *http.ServeMux
 	guestMux           *http.ServeMux
 }
@@ -150,32 +152,33 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 
 	s := &Server{
-		version:         cfg.Version,
-		manager:         cfg.Manager,
-		node:            cfg.Node,
-		funnel:          cfg.Funnel,
-		store:           cfg.Store,
-		telemetry:       cfg.Telemetry,
-		inputGuard:      cfg.InputGuard,
-		injector:        cfg.Injector,
-		guardedInput:    input.NewGuardedInjector(cfg.InputGuard, cfg.Injector),
-		capturer:        cfg.Capturer,
-		ice:             cfg.ICE,
-		files:           cfg.Files,
-		clipboardGuard:  cfg.ClipboardGuard,
-		clipboardSyncer: cfg.ClipboardSyncer,
-		chatByRoom:      make(map[string][]protocol.ChatMessage),
-		hostLogins:      append([]string(nil), cfg.HostLogins...),
-		deviceInvites:   cfg.DeviceInvites,
-		notifier:        cfg.Notifier,
-		updater:         cfg.Updater,
-		audioModels:     cfg.AudioModels,
-		hub:             NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
-		b2b:             newB2BRelay(),
-		embeddedUI:      cfg.EmbeddedUI,
-		startedAt:       cfg.StartedAt,
-		mux:             http.NewServeMux(),
-		guestMux:        http.NewServeMux(),
+		version:          cfg.Version,
+		manager:          cfg.Manager,
+		node:             cfg.Node,
+		funnel:           cfg.Funnel,
+		store:            cfg.Store,
+		telemetry:        cfg.Telemetry,
+		inputGuard:       cfg.InputGuard,
+		injector:         cfg.Injector,
+		guardedInput:     input.NewGuardedInjector(cfg.InputGuard, cfg.Injector),
+		capturer:         cfg.Capturer,
+		ice:              cfg.ICE,
+		files:            cfg.Files,
+		clipboardGuard:   cfg.ClipboardGuard,
+		clipboardSyncer:  cfg.ClipboardSyncer,
+		chatByRoom:       make(map[string][]protocol.ChatMessage),
+		hostLogins:       append([]string(nil), cfg.HostLogins...),
+		deviceInvites:    cfg.DeviceInvites,
+		notifier:         cfg.Notifier,
+		updater:          cfg.Updater,
+		audioModels:      cfg.AudioModels,
+		hub:              NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
+		b2b:              newB2BRelay(),
+		embeddedUI:       cfg.EmbeddedUI,
+		startedAt:        cfg.StartedAt,
+		remotePlainUntil: make(map[string]time.Time),
+		mux:              http.NewServeMux(),
+		guestMux:         http.NewServeMux(),
 	}
 	if cfg.EnableRTC {
 		s.initRTCBridge(cfg.ICE)

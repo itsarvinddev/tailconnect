@@ -221,6 +221,7 @@ func (n *TsnetNode) ListenTLS(cfg TLSConfig) (net.Listener, error) {
 	srv := n.srv
 	ready := n.backendState == "Running"
 	caps := n.capabilities
+	magicDNS := n.magicDNSName
 	n.mu.RUnlock()
 
 	if srv == nil || !ready {
@@ -237,6 +238,19 @@ func (n *TsnetNode) ListenTLS(cfg TLSConfig) (net.Listener, error) {
 	)
 	if caps.HTTPSEnabled {
 		ln, err = srv.ListenTLS("tcp", addr)
+		if err == nil && magicDNS != "" {
+			// Pre-warm the Let's Encrypt certificate asynchronously so the very
+			// first incoming peer TLS handshake does not hit an ACME cold-start EOF.
+			go func(domain string) {
+				lc, lcErr := srv.LocalClient()
+				if lcErr != nil || lc == nil {
+					return
+				}
+				warmCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				defer cancel()
+				_, _, _ = lc.CertPair(warmCtx, domain)
+			}(magicDNS)
+		}
 	} else {
 		// Fall back to plain TCP over WireGuard if HTTPS certificates are not yet enabled in Tailscale DNS.
 		if addr == ":443" {

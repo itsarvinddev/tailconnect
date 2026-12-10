@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
@@ -98,7 +100,118 @@ func (s *Server) shouldDialViaTsnet(ctx context.Context, hostOnly string) (useTs
 	return false, "", ""
 }
 
-func (s *Server) remoteProxyTransport(ctx context.Context, hostOnly string) *http.Transport {
+func (s *Server) shouldUseTsnetPlainFallback(hostOnly string) bool {
+	key := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(hostOnly), "."))
+	if key == "" {
+		return false
+	}
+	s.remotePlainMu.RLock()
+	until, ok := s.remotePlainUntil[key]
+	s.remotePlainMu.RUnlock()
+	return ok && time.Now().Before(until)
+}
+
+func (s *Server) markTsnetPlainFallback(hostOnly string, ttl time.Duration) {
+	key := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(hostOnly), "."))
+	if key == "" {
+		return
+	}
+	s.remotePlainMu.Lock()
+	if s.remotePlainUntil == nil {
+		s.remotePlainUntil = make(map[string]time.Time)
+	}
+	s.remotePlainUntil[key] = time.Now().Add(ttl)
+	s.remotePlainMu.Unlock()
+}
+
+type countingReadCloser struct {
+	rc    io.ReadCloser
+	reads atomic.Int64
+}
+
+func (c *countingReadCloser) Read(p []byte) (int, error) {
+	n, err := c.rc.Read(p)
+	if n > 0 {
+		c.reads.Add(int64(n))
+	}
+	return n, err
+}
+
+func (c *countingReadCloser) Close() error {
+	return c.rc.Close()
+}
+
+// tsnetFallbackRoundTripper wraps an *http.Transport for WireGuard-encrypted
+// embedded tsnet peers. If HTTPS (:443) fails during dial/TLS handshake (for
+// example, while a newly started peer is still provisioning its first Let's
+// Encrypt certificate or when tailnet HTTPS certs are disabled), it falls back
+// transparently to plain HTTP (:80) over the SAME WireGuard-encrypted tsnet
+// tunnel. Public non-tsnet HTTPS URLs never use this wrapper.
+type tsnetFallbackRoundTripper struct {
+	server   *Server
+	hostOnly string
+	base     *http.Transport
+}
+
+func rewriteRequestToPlainWireGuard(req *http.Request) *http.Request {
+	clone := req.Clone(req.Context())
+	clone.URL.Scheme = "http"
+	if h, port, err := net.SplitHostPort(clone.URL.Host); err == nil && port == "443" {
+		clone.URL.Host = h
+	}
+	if h, port, err := net.SplitHostPort(clone.Host); err == nil && port == "443" {
+		clone.Host = h
+	}
+	if origin := clone.Header.Get("Origin"); strings.HasPrefix(origin, "https://") {
+		clone.Header.Set("Origin", "http://"+strings.TrimPrefix(origin, "https://"))
+	}
+	return clone
+}
+
+func canFallbackPortToPlain(host string) bool {
+	_, port, err := net.SplitHostPort(host)
+	return err != nil || port == "" || port == "443"
+}
+
+func (rt *tsnetFallbackRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "https" || !canFallbackPortToPlain(req.URL.Host) {
+		return rt.base.RoundTrip(req)
+	}
+	if rt.server.shouldUseTsnetPlainFallback(rt.hostOnly) {
+		return rt.base.RoundTrip(rewriteRequestToPlainWireGuard(req))
+	}
+
+	var counter *countingReadCloser
+	attemptReq := req
+	if req.Body != nil && req.Body != http.NoBody {
+		counter = &countingReadCloser{rc: req.Body}
+		attemptReq = req.Clone(req.Context())
+		attemptReq.Body = counter
+	}
+
+	resp, err := rt.base.RoundTrip(attemptReq)
+	if err == nil {
+		return resp, nil
+	}
+	if req.Context().Err() != nil {
+		return nil, err
+	}
+	// Only retry over WireGuard :80 when the failure occurred before any request
+	// body bytes were sent (i.e. dial or TLS handshake failure such as ACME EOF).
+	if counter != nil && counter.reads.Load() > 0 {
+		return nil, err
+	}
+
+	fallbackReq := rewriteRequestToPlainWireGuard(req)
+	fallbackResp, fallbackErr := rt.base.RoundTrip(fallbackReq)
+	if fallbackErr == nil {
+		rt.server.markTsnetPlainFallback(rt.hostOnly, 30*time.Second)
+		return fallbackResp, nil
+	}
+	return nil, err
+}
+
+func (s *Server) remoteProxyTransport(ctx context.Context, hostOnly string) (*http.Transport, bool) {
 	useTsnet, dialIP, tlsServerName := s.shouldDialViaTsnet(ctx, hostOnly)
 	baseDialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 
@@ -142,7 +255,7 @@ func (s *Server) remoteProxyTransport(ctx context.Context, hostOnly string) *htt
 	} else {
 		tr.DialContext = baseDialer.DialContext
 	}
-	return tr
+	return tr, useTsnet
 }
 
 // handleRemoteProxy implements the loopback-only same-origin App-to-App bridge:
@@ -174,11 +287,20 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 		Scheme: scheme,
 		Host:   targetHost,
 	}
-	transport := s.remoteProxyTransport(r.Context(), hostOnly)
-	defer transport.CloseIdleConnections()
+	baseTransport, useTsnet := s.remoteProxyTransport(r.Context(), hostOnly)
+	defer baseTransport.CloseIdleConnections()
+
+	var rt http.RoundTripper = baseTransport
+	if useTsnet && scheme == "https" {
+		rt = &tsnetFallbackRoundTripper{
+			server:   s,
+			hostOnly: hostOnly,
+			base:     baseTransport,
+		}
+	}
 
 	proxy := httputil.NewSingleHostReverseProxy(targetURL)
-	proxy.Transport = transport
+	proxy.Transport = rt
 	proxy.FlushInterval = -1 // Immediate flush for SSE/streaming chunks & WebSocket frames.
 	origDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
@@ -235,6 +357,20 @@ func (s *Server) handleRemoteProbe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		candidates = append(candidates, candidate{scheme: u.Scheme, host: u.Host})
+		// For private WireGuard tailnet peers, allow HTTP :80 fallback if HTTPS :443
+		// is still provisioning its first Let's Encrypt certificate or disabled.
+		if strings.EqualFold(u.Scheme, "https") && canFallbackPortToPlain(u.Host) {
+			_, _, hostOnly, vErr := validateRemoteTarget(u.Scheme, u.Host)
+			if vErr == nil {
+				if useTsnet, _, _ := s.shouldDialViaTsnet(r.Context(), hostOnly); useTsnet {
+					plainHost := u.Host
+					if h, port, sErr := net.SplitHostPort(u.Host); sErr == nil && port == "443" {
+						plainHost = h
+					}
+					candidates = append(candidates, candidate{scheme: "http", host: plainHost})
+				}
+			}
+		}
 	} else {
 		// Bare hostname or IP[:port]: prefer HTTPS if no explicit port, then HTTP fallback.
 		if _, port, err := net.SplitHostPort(raw); err == nil && port != "" {
@@ -258,7 +394,7 @@ func (s *Server) handleRemoteProbe(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		probeCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		tr := s.remoteProxyTransport(probeCtx, hostOnly)
+		tr, _ := s.remoteProxyTransport(probeCtx, hostOnly)
 		client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 		req, reqErr := http.NewRequestWithContext(probeCtx, http.MethodGet, fmt.Sprintf("%s://%s/api/health", scheme, targetHost), nil)
 		if reqErr != nil {
