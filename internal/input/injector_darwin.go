@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,11 +32,18 @@ type darwinHIDCmd struct {
 }
 
 // DarwinInjector delivers live macOS CoreGraphics mouse and keyboard events
-// even when tailassist-desktop is cross-compiled with CGO_ENABLED=0 by piping
-// low-latency JSON HID commands to the native macOS Swift helper binary
-// (`tailassist-hid`) bundled beside the executable inside TailAssist.app.
+// even when tailassist-desktop is cross-compiled with CGO_ENABLED=0.
+//
+// Primary path: connects over the owner-only Unix domain socket exposed by the
+// host TailAssist.app Swift process (TAILASSIST_DARWIN_HID_SOCK) so both
+// AXIsProcessTrusted() and CGEventPost() run directly under TailAssist.app's
+// own TCC bundle identity (dev.itsarvind.tailassist).
+//
+// Fallback path (CLI/standalone outside TailAssist.app): spawns tailassist-hid.
 type DarwinInjector struct {
 	mu             sync.Mutex
+	sockConn       net.Conn
+	sockWriter     *bufio.Writer
 	helperPath     string
 	cmd            *exec.Cmd
 	stdin          io.WriteCloser
@@ -56,6 +64,36 @@ func NewPlatformInjector() Injector {
 }
 
 func (i *DarwinInjector) BackendName() string { return "darwin-cgevent" }
+
+func darwinHIDSockPath() string {
+	if p := strings.TrimSpace(os.Getenv("TAILASSIST_DARWIN_HID_SOCK")); p != "" {
+		return p
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cand := filepath.Join(home, "Library", "Caches", "TailAssist", "hid.sock")
+		if _, statErr := os.Stat(cand); statErr == nil {
+			return cand
+		}
+	}
+	return ""
+}
+
+func probeUnixHIDSocket(sockPath string) (trusted bool, ok bool) {
+	conn, err := net.DialTimeout("unix", sockPath, 600*time.Millisecond)
+	if err != nil {
+		return false, false
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(1 * time.Second))
+	if _, err := conn.Write([]byte("{\"kind\":\"probe\"}\n")); err != nil {
+		return false, false
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		return false, false
+	}
+	return strings.Contains(line, `"trusted":true`), true
+}
 
 func (i *DarwinInjector) resolveHelperLocked() string {
 	if i.helperPath != "" {
@@ -78,21 +116,35 @@ func (i *DarwinInjector) resolveHelperLocked() string {
 	return ""
 }
 
-// Probe checks whether tailassist-hid is present and macOS Accessibility
-// permission (`AXIsProcessTrusted`) is granted.
+// Probe checks macOS Accessibility trust via TailAssist.app's in-process
+// AXIsProcessTrusted() bridge (or tailassist-hid fallback).
 func (i *DarwinInjector) Probe() (bool, string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 
-	if time.Since(i.probeCachedAt) < 2*time.Second && !i.probeCachedAt.IsZero() {
+	if time.Since(i.probeCachedAt) < 1*time.Second && !i.probeCachedAt.IsZero() {
 		return i.probeReady, i.probeHint
+	}
+
+	if sockPath := darwinHIDSockPath(); sockPath != "" {
+		if trusted, ok := probeUnixHIDSocket(sockPath); ok {
+			i.probeCachedAt = time.Now()
+			if trusted {
+				i.probeReady = true
+				i.probeHint = ""
+				return true, ""
+			}
+			i.probeReady = false
+			i.probeHint = "Enable Accessibility for TailAssist in System Settings -> Privacy & Security -> Accessibility."
+			return false, i.probeHint
+		}
 	}
 
 	helper := i.resolveHelperLocked()
 	if helper == "" {
 		i.probeCachedAt = time.Now()
 		i.probeReady = false
-		i.probeHint = "Install TailAssist.app (with tailassist-hid) and enable Accessibility permission for remote control."
+		i.probeHint = "Open TailAssist.app and enable Accessibility permission for live remote control."
 		return false, i.probeHint
 	}
 
@@ -113,6 +165,27 @@ func (i *DarwinInjector) Probe() (bool, string) {
 	i.probeReady = false
 	i.probeHint = "Enable Accessibility for TailAssist in System Settings -> Privacy & Security -> Accessibility."
 	return false, i.probeHint
+}
+
+func (i *DarwinInjector) ensureSockLocked(sockPath string) error {
+	if i.sockConn != nil && i.sockWriter != nil {
+		return nil
+	}
+	conn, err := net.DialTimeout("unix", sockPath, 800*time.Millisecond)
+	if err != nil {
+		return err
+	}
+	i.sockConn = conn
+	i.sockWriter = bufio.NewWriterSize(conn, 4096)
+	return nil
+}
+
+func (i *DarwinInjector) closeSockLocked() {
+	if i.sockConn != nil {
+		_ = i.sockConn.Close()
+		i.sockConn = nil
+	}
+	i.sockWriter = nil
 }
 
 func (i *DarwinInjector) ensureHelperLocked() error {
@@ -141,14 +214,35 @@ func (i *DarwinInjector) ensureHelperLocked() error {
 }
 
 func (i *DarwinInjector) writeCmdLocked(c darwinHIDCmd) error {
-	if err := i.ensureHelperLocked(); err != nil {
-		return err
-	}
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}
 	raw = append(raw, '\n')
+
+	if sockPath := darwinHIDSockPath(); sockPath != "" {
+		if err := i.ensureSockLocked(sockPath); err == nil {
+			if _, wErr := i.sockWriter.Write(raw); wErr == nil {
+				if fErr := i.sockWriter.Flush(); fErr == nil {
+					return nil
+				}
+			}
+			i.closeSockLocked()
+			// Retry once on fresh connection in case the socket was reset.
+			if err := i.ensureSockLocked(sockPath); err == nil {
+				if _, wErr := i.sockWriter.Write(raw); wErr == nil {
+					if fErr := i.sockWriter.Flush(); fErr == nil {
+						return nil
+					}
+				}
+				i.closeSockLocked()
+			}
+		}
+	}
+
+	if err := i.ensureHelperLocked(); err != nil {
+		return err
+	}
 	if _, err := i.writer.Write(raw); err != nil {
 		i.closeHelperLocked()
 		return err
@@ -230,7 +324,7 @@ func (i *DarwinInjector) Inject(ctx context.Context, ev protocol.InputEvent) err
 func (i *DarwinInjector) ReleaseAll(_ context.Context) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if i.writer != nil {
+	if i.sockWriter != nil || i.writer != nil {
 		_ = i.writeCmdLocked(darwinHIDCmd{Kind: "release_all"})
 	}
 	clear(i.pressedKeys)
@@ -241,9 +335,10 @@ func (i *DarwinInjector) ReleaseAll(_ context.Context) error {
 func (i *DarwinInjector) Close() error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if i.writer != nil {
+	if i.sockWriter != nil || i.writer != nil {
 		_ = i.writeCmdLocked(darwinHIDCmd{Kind: "release_all"})
 	}
+	i.closeSockLocked()
 	i.closeHelperLocked()
 	clear(i.pressedKeys)
 	clear(i.pressedButtons)

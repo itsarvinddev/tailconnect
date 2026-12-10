@@ -1,7 +1,9 @@
 package signaling
 
 import (
+	"bufio"
 	"context"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -81,12 +83,30 @@ func resolveSystemSettingsCommand(goos, pane string, lookPath func(string) (stri
 	}
 }
 
-// triggerDarwinAccessibilityPrompt runs `tailassist-hid --prompt` if bundled
-// beside the executable so macOS registers TailAssist in the Accessibility list
-// automatically before opening System Settings.
+// triggerDarwinAccessibilityPrompt asks TailAssist.app itself (over its Unix
+// HID socket so macOS registers dev.itsarvind.tailassist in TCC Accessibility)
+// to show the native prompt before opening System Settings.
 func triggerDarwinAccessibilityPrompt() {
 	if runtime.GOOS != "darwin" {
 		return
+	}
+	sockPath := strings.TrimSpace(os.Getenv("TAILASSIST_DARWIN_HID_SOCK"))
+	if sockPath == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			cand := filepath.Join(home, "Library", "Caches", "TailAssist", "hid.sock")
+			if _, statErr := os.Stat(cand); statErr == nil {
+				sockPath = cand
+			}
+		}
+	}
+	if sockPath != "" {
+		if conn, err := net.DialTimeout("unix", sockPath, 600*time.Millisecond); err == nil {
+			_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+			_, _ = conn.Write([]byte("{\"kind\":\"prompt\"}\n"))
+			_, _ = bufio.NewReader(conn).ReadString('\n')
+			_ = conn.Close()
+			return
+		}
 	}
 	exe, err := os.Executable()
 	if err != nil {

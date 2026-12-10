@@ -1,4 +1,7 @@
+import ApplicationServices
 import Cocoa
+import CoreGraphics
+import Darwin
 import Foundation
 import WebKit
 
@@ -29,6 +32,8 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     private var daemonProcess: Process?
     private var logHandle: FileHandle?
     private var healthTimer: Timer?
+    private var hidServer: NativeHIDSocketServer?
+    private var hidSocketPath: String?
     private var isQuitting = false
     private var loadedInitialURL = false
     private var consecutiveRestarts = 0
@@ -47,6 +52,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
         setupMainMenu()
         setupMenuBar()
+        startNativeHIDBridge()
         setupMainWindow()
         ensureDaemonRunningAndLoadWindow()
 
@@ -65,8 +71,23 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         healthTimer?.invalidate()
         healthTimer = nil
         stopDaemon()
+        hidServer?.stop()
+        hidServer = nil
         try? logHandle?.close()
         logHandle = nil
+    }
+
+    private func startNativeHIDBridge() {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches")
+        let dir = caches.appendingPathComponent("TailAssist", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let sockPath = dir.appendingPathComponent("hid.sock").path
+        let server = NativeHIDSocketServer(socketPath: sockPath)
+        if server.start() {
+            hidServer = server
+            hidSocketPath = sockPath
+        }
     }
 
     // MARK: - Native Application Menu (enables Cmd+C/V/X/A/Z/R/W/Q inside WKWebView)
@@ -428,6 +449,9 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         } else {
             env["PATH"] = extraPath
         }
+        if let sockPath = hidSocketPath {
+            env["TAILASSIST_DARWIN_HID_SOCK"] = sockPath
+        }
         proc.environment = env
 
         if let fh = openLogHandle() {
@@ -568,12 +592,8 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     }
 
     @objc private func promptAccessibility(_ sender: Any?) {
-        if let hidURL = siblingBinaryURL("tailassist-hid") {
-            let p = Process()
-            p.executableURL = hidURL
-            p.arguments = ["--prompt"]
-            try? p.run()
-        }
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(opts)
         if let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(settingsURL)
         }
@@ -596,6 +616,337 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
     @objc private func quitApp(_ sender: Any?) {
         NSApp.terminate(nil)
+    }
+}
+
+// MARK: - In-Process CoreGraphics HID Unix Socket Bridge
+// Runs AXIsProcessTrusted() and CGEventPost() directly inside TailAssist.app
+// (bundle ID dev.itsarvind.tailassist) so macOS Accessibility TCC trust applies
+// immediately with zero helper-binary identifier mismatch.
+
+private struct HIDBridgeCommand: Decodable {
+    let kind: String
+    let x: Double?
+    let y: Double?
+    let button: String?
+    let pressed: Bool?
+    let delta_x: Double?
+    let delta_y: Double?
+    let keycode: UInt16?
+    let modifiers: [String]?
+}
+
+private final class NativeHIDSocketServer {
+    private let socketPath: String
+    private var listenFD: Int32 = -1
+    private var running = false
+    private let stateLock = NSLock()
+    private var lastX: Double = 0.5
+    private var lastY: Double = 0.5
+    private var pressedButtons = Set<String>()
+    private var pressedKeys = Set<UInt16>()
+
+    init(socketPath: String) {
+        self.socketPath = socketPath
+    }
+
+    func start() -> Bool {
+        signal(SIGPIPE, SIG_IGN)
+        unlink(socketPath)
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = Array(socketPath.utf8)
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path) - 1
+        guard pathBytes.count <= maxLen else {
+            Darwin.close(fd)
+            return false
+        }
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: maxLen + 1) { dst in
+                for (i, b) in pathBytes.enumerated() {
+                    dst[i] = CChar(bitPattern: b)
+                }
+                dst[pathBytes.count] = 0
+            }
+        }
+
+        let bindRes = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.bind(fd, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard bindRes == 0 else {
+            Darwin.close(fd)
+            return false
+        }
+        chmod(socketPath, 0o600)
+        guard Darwin.listen(fd, 8) == 0 else {
+            Darwin.close(fd)
+            unlink(socketPath)
+            return false
+        }
+
+        listenFD = fd
+        running = true
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            self?.acceptLoop()
+        }
+        return true
+    }
+
+    func stop() {
+        running = false
+        if listenFD >= 0 {
+            Darwin.close(listenFD)
+            listenFD = -1
+        }
+        unlink(socketPath)
+        releaseAll()
+    }
+
+    private func acceptLoop() {
+        while running && listenFD >= 0 {
+            let clientFD = Darwin.accept(listenFD, nil, nil)
+            if clientFD < 0 {
+                if !running { break }
+                continue
+            }
+            var noSigPipe: Int32 = 1
+            setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                self?.handleClient(clientFD)
+            }
+        }
+    }
+
+    private func handleClient(_ fd: Int32) {
+        defer {
+            Darwin.close(fd)
+        }
+        let decoder = JSONDecoder()
+        var buffer = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+
+        while running {
+            let n = Darwin.read(fd, &chunk, chunk.count)
+            if n <= 0 { break }
+            buffer.append(chunk, count: n)
+
+            while let nlIndex = buffer.firstIndex(of: 0x0A) {
+                let lineData = buffer.subdata(in: 0..<nlIndex)
+                buffer.removeSubrange(0...nlIndex)
+                if lineData.isEmpty { continue }
+                guard let cmd = try? decoder.decode(HIDBridgeCommand.self, from: lineData) else {
+                    continue
+                }
+                if let reply = execute(cmd) {
+                    let out = Data((reply + "\n").utf8)
+                    out.withUnsafeBytes { raw in
+                        if let base = raw.baseAddress {
+                            _ = Darwin.write(fd, base, out.count)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func execute(_ cmd: HIDBridgeCommand) -> String? {
+        switch cmd.kind {
+        case "probe":
+            let trusted = AXIsProcessTrusted()
+            return trusted ? "{\"trusted\":true}" : "{\"trusted\":false}"
+        case "prompt":
+            var trusted = false
+            let sem = DispatchSemaphore(value: 0)
+            DispatchQueue.main.async {
+                let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                trusted = AXIsProcessTrustedWithOptions(opts)
+                sem.signal()
+            }
+            _ = sem.wait(timeout: .now() + 1.5)
+            return trusted ? "{\"trusted\":true}" : "{\"trusted\":false}"
+        case "mouse_move":
+            postMouseMove(cmd.x, cmd.y, cmd.modifiers)
+            return nil
+        case "mouse_button":
+            postMouseButton(cmd.x, cmd.y, cmd.button ?? "left", cmd.pressed ?? false, cmd.modifiers)
+            return nil
+        case "mouse_wheel":
+            postScroll(cmd.delta_x ?? 0, cmd.delta_y ?? 0)
+            return nil
+        case "key_down":
+            if let kc = cmd.keycode { postKey(kc, true, cmd.modifiers) }
+            return nil
+        case "key_up":
+            if let kc = cmd.keycode { postKey(kc, false, cmd.modifiers) }
+            return nil
+        case "release_all":
+            releaseAll()
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private func displayPoint(_ nx: Double, _ ny: Double) -> CGPoint {
+        let bounds = CGDisplayBounds(CGMainDisplayID())
+        let cx = min(max(nx, 0.0), 1.0)
+        let cy = min(max(ny, 0.0), 1.0)
+        return CGPoint(
+            x: bounds.origin.x + cx * bounds.size.width,
+            y: bounds.origin.y + cy * bounds.size.height
+        )
+    }
+
+    private func buildFlagsLocked(_ modifiers: [String]?) -> CGEventFlags {
+        var flags: CGEventFlags = []
+        for code in pressedKeys {
+            switch code {
+            case 0x38, 0x3C: flags.insert(.maskShift)
+            case 0x3B, 0x3E: flags.insert(.maskControl)
+            case 0x3A, 0x3D: flags.insert(.maskAlternate)
+            case 0x37, 0x36: flags.insert(.maskCommand)
+            default: break
+            }
+        }
+        if let modifiers {
+            for m in modifiers {
+                switch m.lowercased() {
+                case "shift": flags.insert(.maskShift)
+                case "ctrl", "control": flags.insert(.maskControl)
+                case "alt", "option": flags.insert(.maskAlternate)
+                case "meta", "cmd", "command", "super": flags.insert(.maskCommand)
+                default: break
+                }
+            }
+        }
+        return flags
+    }
+
+    private func postMouseMove(_ nx: Double?, _ ny: Double?, _ modifiers: [String]?) {
+        stateLock.lock()
+        if let nx { lastX = nx }
+        if let ny { lastY = ny }
+        let pt = displayPoint(lastX, lastY)
+        let etype: CGEventType
+        let cbtn: CGMouseButton
+        if pressedButtons.contains("left") {
+            etype = .leftMouseDragged
+            cbtn = .left
+        } else if pressedButtons.contains("right") {
+            etype = .rightMouseDragged
+            cbtn = .right
+        } else if pressedButtons.contains("middle") {
+            etype = .otherMouseDragged
+            cbtn = .center
+        } else {
+            etype = .mouseMoved
+            cbtn = .left
+        }
+        let flags = buildFlagsLocked(modifiers)
+        stateLock.unlock()
+
+        if let ev = CGEvent(mouseEventSource: nil, mouseType: etype, mouseCursorPosition: pt, mouseButton: cbtn) {
+            if !flags.isEmpty { ev.flags = flags }
+            ev.post(tap: .cghidEventTap)
+        }
+    }
+
+    private func postMouseButton(_ nx: Double?, _ ny: Double?, _ button: String, _ pressed: Bool, _ modifiers: [String]?) {
+        stateLock.lock()
+        if let nx, let ny, (nx > 0 || ny > 0) {
+            lastX = nx
+            lastY = ny
+        }
+        let pt = displayPoint(lastX, lastY)
+        let norm = button.isEmpty ? "left" : button.lowercased()
+        if pressed {
+            pressedButtons.insert(norm)
+        } else {
+            pressedButtons.remove(norm)
+        }
+        let flags = buildFlagsLocked(modifiers)
+        stateLock.unlock()
+
+        let etype: CGEventType
+        let cbtn: CGMouseButton
+        switch norm {
+        case "right":
+            etype = pressed ? .rightMouseDown : .rightMouseUp
+            cbtn = .right
+        case "middle":
+            etype = pressed ? .otherMouseDown : .otherMouseUp
+            cbtn = .center
+        default:
+            etype = pressed ? .leftMouseDown : .leftMouseUp
+            cbtn = .left
+        }
+        if let ev = CGEvent(mouseEventSource: nil, mouseType: etype, mouseCursorPosition: pt, mouseButton: cbtn) {
+            if !flags.isEmpty { ev.flags = flags }
+            ev.post(tap: .cghidEventTap)
+        }
+    }
+
+    private func postScroll(_ dx: Double, _ dy: Double) {
+        let wy = Int32(max(min(-dy, 2000), -2000))
+        let wx = Int32(max(min(dx, 2000), -2000))
+        if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: wy, wheel2: wx, wheel3: 0) {
+            ev.post(tap: .cghidEventTap)
+        }
+    }
+
+    private func postKey(_ keycode: UInt16, _ pressed: Bool, _ modifiers: [String]?) {
+        stateLock.lock()
+        if pressed {
+            pressedKeys.insert(keycode)
+        } else {
+            pressedKeys.remove(keycode)
+        }
+        let flags = buildFlagsLocked(modifiers)
+        stateLock.unlock()
+
+        if let ev = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(keycode), keyDown: pressed) {
+            if !flags.isEmpty { ev.flags = flags }
+            ev.post(tap: .cghidEventTap)
+        }
+    }
+
+    private func releaseAll() {
+        stateLock.lock()
+        let keys = Array(pressedKeys)
+        let buttons = Array(pressedButtons)
+        let pt = displayPoint(lastX, lastY)
+        pressedKeys.removeAll()
+        pressedButtons.removeAll()
+        stateLock.unlock()
+
+        for code in keys {
+            if let ev = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: false) {
+                ev.post(tap: .cghidEventTap)
+            }
+        }
+        for btn in buttons {
+            let etype: CGEventType
+            let cbtn: CGMouseButton
+            switch btn {
+            case "right":
+                etype = .rightMouseUp
+                cbtn = .right
+            case "middle":
+                etype = .otherMouseUp
+                cbtn = .center
+            default:
+                etype = .leftMouseUp
+                cbtn = .left
+            }
+            if let ev = CGEvent(mouseEventSource: nil, mouseType: etype, mouseCursorPosition: pt, mouseButton: cbtn) {
+                ev.post(tap: .cghidEventTap)
+            }
+        }
     }
 }
 
