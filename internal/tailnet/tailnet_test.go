@@ -163,6 +163,34 @@ func TestExtractCapabilitiesPeersAndWhoIs(t *testing.T) {
 		t.Fatalf("unexpected second peer: %+v", peers[1])
 	}
 
+	// Funnel ingress relays (ShareeNode / funnel-ingress-node) and Mullvad exit relays must be hidden.
+	k3 := key.NewNode().Public()
+	k4 := key.NewNode().Public()
+	k5 := key.NewNode().Public()
+	st.Peer[k3] = &ipnstate.PeerStatus{
+		ID:         "nFunnelIngress1",
+		HostName:   "funnel-ingress-node-bom",
+		DNSName:    "funnel-ingress-node-bom.ts.net.",
+		ShareeNode: true,
+		Online:     true,
+	}
+	st.Peer[k4] = &ipnstate.PeerStatus{
+		ID:       "nFunnelService",
+		HostName: "funnel-ingress-node-sin",
+		DNSName:  "funnel-ingress-node-sin.tailscale.ts.net.",
+		Online:   true,
+	}
+	st.Peer[k5] = &ipnstate.PeerStatus{
+		ID:       "nMullvadExit",
+		HostName: "us-nyc-wg-001",
+		DNSName:  "us-nyc-wg-001.mullvad.ts.net.",
+		Online:   true,
+	}
+	filtered := ExtractPeers(st)
+	if len(filtered) != 2 {
+		t.Fatalf("expected Funnel ingress & Mullvad infrastructure peers filtered out, got %d: %+v", len(filtered), filtered)
+	}
+
 	// WhoIs extraction.
 	who := ExtractWhoIs(&apitype.WhoIsResponse{
 		Node: &tailcfg.Node{

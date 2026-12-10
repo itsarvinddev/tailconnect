@@ -676,7 +676,35 @@ func ExtractCapabilities(st *ipnstate.Status) Capabilities {
 	}
 }
 
-// ExtractPeers maps ipnstate.Status peer entries into sorted PeerInfo slices.
+// isHiddenInfrastructurePeer filters out Tailscale control/ingress relay peers
+// that appear in netmaps when Funnel or Mullvad exit nodes are active (matching
+// `tailscale status` behavior, which hides ShareeNode and Mullvad exit relays).
+func isHiddenInfrastructurePeer(p *ipnstate.PeerStatus, login string) bool {
+	if p == nil {
+		return true
+	}
+	if p.ShareeNode {
+		return true
+	}
+	dnsLower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(p.DNSName), "."))
+	hostLower := strings.ToLower(strings.TrimSpace(p.HostName))
+	loginLower := strings.ToLower(strings.TrimSpace(login))
+
+	if strings.HasSuffix(dnsLower, ".mullvad.ts.net") {
+		return true
+	}
+	if strings.HasPrefix(hostLower, "funnel-ingress-node") || strings.Contains(dnsLower, "funnel-ingress-node") {
+		return true
+	}
+	if loginLower == "services@tailscale.com" || loginLower == "funnel-ingress@tailscale.com" {
+		return true
+	}
+	return false
+}
+
+// ExtractPeers maps ipnstate.Status peer entries into sorted PeerInfo slices,
+// excluding inbound-only ShareeNode entries (such as Tailscale Funnel ingress
+// relay servers) and Mullvad exit-only relays.
 func ExtractPeers(st *ipnstate.Status) []PeerInfo {
 	if st == nil || len(st.Peer) == 0 {
 		return []PeerInfo{}
@@ -685,6 +713,14 @@ func ExtractPeers(st *ipnstate.Status) []PeerInfo {
 	out := make([]PeerInfo, 0, len(st.Peer))
 	for _, p := range st.Peer {
 		if p == nil {
+			continue
+		}
+		var login, display string
+		if profile, ok := st.User[p.UserID]; ok {
+			login = profile.LoginName
+			display = profile.DisplayName
+		}
+		if isHiddenInfrastructurePeer(p, login) {
 			continue
 		}
 		ips := make([]string, 0, len(p.TailscaleIPs))
@@ -697,11 +733,6 @@ func ExtractPeers(st *ipnstate.Status) []PeerInfo {
 			for i := 0; i < p.Tags.Len(); i++ {
 				tags = append(tags, p.Tags.At(i))
 			}
-		}
-		var login, display string
-		if profile, ok := st.User[p.UserID]; ok {
-			login = profile.LoginName
-			display = profile.DisplayName
 		}
 
 		out = append(out, PeerInfo{
