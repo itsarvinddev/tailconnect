@@ -28,6 +28,9 @@ export interface CaptureStatusResponse {
   streaming: boolean;
   active_display_id?: string;
   active_codec?: string;
+  active_hdr?: boolean;
+  hevc_supported?: boolean;
+  hdr_supported?: boolean;
   frames_sent: number;
   permissions_hint?: string;
   displays: DisplayInfo[];
@@ -37,7 +40,10 @@ export interface CaptureStatusResponse {
 export interface StartCaptureRequest {
   display_id?: string;
   target_fps?: number;
-  codec?: 'auto' | 'h264' | 'vp8';
+  max_width?: number;
+  max_height?: number;
+  codec?: 'auto' | 'h265_hdr' | 'h265' | 'h264' | 'vp8';
+  hdr?: boolean;
   bitrate_kbps?: number;
   audio_enabled?: boolean;
   exclude_self_audio?: boolean;

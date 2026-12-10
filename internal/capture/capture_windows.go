@@ -92,6 +92,8 @@ type WindowsCapturer struct {
 	probeAt      time.Time
 	hasDDAGrab   bool
 	h264Encoder  string
+	h265Encoder  string
+	h265HDRReady bool
 	audioBackend string
 	audioReady   bool
 }
@@ -103,12 +105,12 @@ func NewPlatformCapturer() Capturer {
 
 func (c *WindowsCapturer) BackendName() string { return "windows-dxgi-mediafoundation" }
 
-func (c *WindowsCapturer) probeRuntime(ctx context.Context, ffmpegPath string) (ddagrab bool, h264Enc string, audioBackend string, audioReady bool) {
+func (c *WindowsCapturer) probeRuntime(ctx context.Context, ffmpegPath string) (ddagrab bool, h264Enc string, h265Enc string, h265HDR bool, audioBackend string, audioReady bool) {
 	c.mu.Lock()
 	if !c.probeAt.IsZero() && time.Since(c.probeAt) < winProbeCacheTTL {
-		d, e, ab, ar := c.hasDDAGrab, c.h264Encoder, c.audioBackend, c.audioReady
+		d, e, e5, hdr, ab, ar := c.hasDDAGrab, c.h264Encoder, c.h265Encoder, c.h265HDRReady, c.audioBackend, c.audioReady
 		c.mu.Unlock()
-		return d, e, ab, ar
+		return d, e, e5, hdr, ab, ar
 	}
 	c.mu.Unlock()
 
@@ -125,7 +127,15 @@ func (c *WindowsCapturer) probeRuntime(ctx context.Context, ffmpegPath string) (
 		eCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 		encOut, _ := eCmd.CombinedOutput()
 		eCancel()
-		h264Enc = selectWindowsH264Encoder(string(encOut))
+		encStr := string(encOut)
+		h264Enc = selectWindowsH264Encoder(encStr)
+		for _, cand := range selectWindowsHEVCEncoders(encStr) {
+			if verifyHEVCEncoderProfile(ctx, ffmpegPath, cand, false) == nil {
+				h265Enc = cand
+				h265HDR = ddagrab && verifyHEVCEncoderProfile(ctx, ffmpegPath, cand, true) == nil
+				break
+			}
+		}
 	} else {
 		h264Enc = "h264_mf"
 	}
@@ -134,20 +144,28 @@ func (c *WindowsCapturer) probeRuntime(ctx context.Context, ffmpegPath string) (
 	c.mu.Lock()
 	c.hasDDAGrab = ddagrab
 	c.h264Encoder = h264Enc
+	c.h265Encoder = h265Enc
+	c.h265HDRReady = h265HDR
 	c.audioBackend = audioBackend
 	c.audioReady = audioReady
 	c.probeAt = time.Now()
 	c.mu.Unlock()
-	return ddagrab, h264Enc, audioBackend, audioReady
+	return ddagrab, h264Enc, h265Enc, h265HDR, audioBackend, audioReady
 }
 
 func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	ffmpegPath, ffmpegErr := resolveWindowsFFmpeg()
-	ddagrab, h264Enc, audioBackend, audioReady := c.probeRuntime(ctx, ffmpegPath)
+	ddagrab, h264Enc, h265Enc, h265HDR, audioBackend, audioReady := c.probeRuntime(ctx, ffmpegPath)
 
 	encoders := []string{}
 	if h264Enc != "" {
 		encoders = append(encoders, h264Enc)
+	}
+	if h265Enc != "" {
+		encoders = append(encoders, h265Enc)
+		if h265HDR {
+			encoders = append(encoders, h265Enc+"_hdr10")
+		}
 	}
 	if ffmpegErr == nil {
 		encoders = append(encoders, "software-vp8")
@@ -169,6 +187,8 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 		AudioExclusionMode: "wasapi-exclude-process-tree",
 		ExcludedPID:        os.Getpid(),
 		CaptureReady:       ffmpegErr == nil,
+		HEVCSupported:      h265Enc != "",
+		HDRSupported:       h265HDR,
 		PermissionsHint:    hint,
 	}
 }
@@ -244,7 +264,14 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 		return ErrNoCaptureTool
 	}
 
-	ddagrab, h264Enc, _, _ := c.probeRuntime(ctx, ffmpegPath)
+	ddagrab, h264Enc, h265Enc, h265HDR, _, _ := c.probeRuntime(ctx, ffmpegPath)
+	reqCodec := normalizeCaptureCodec(opts.Codec)
+	wantHDR := opts.HDR || reqCodec == "h265_hdr"
+	useH265 := reqCodec == "h265" || reqCodec == "h265_hdr" || wantHDR
+	if useH265 && h265Enc == "" {
+		return fmt.Errorf("HEVC capture requires a working NVENC, QuickSync, AMF, or MediaFoundation hardware encoder")
+	}
+	useHDR := useH265 && wantHDR && h265HDR && ddagrab && !opts.AllowTestPattern
 
 	c.mu.Lock()
 	if c.running {
@@ -277,16 +304,21 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 			}
 		}
 	}
-	reqCodec := strings.ToLower(strings.TrimSpace(opts.Codec))
 	useH264 := reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && !opts.AllowTestPattern)
+	maxW, maxH := opts.EffectiveMaxBounds()
 
 	showCursor := opts.ShowCursorEnabled()
 	args := buildWindowsCaptureArgs(windowsCaptureArgSpec{
 		DisplayID:        displayID,
 		Target:           target,
 		FPS:              fps,
+		MaxWidth:         maxW,
+		MaxHeight:        maxH,
 		BitrateKbps:      bitrateKbps,
 		UseH264:          useH264,
+		UseH265:          useH265,
+		HDR:              useHDR,
+		H265Encoder:      h265Enc,
 		H264Encoder:      h264Enc,
 		UseDDAGrab:       ddagrab && !opts.AllowTestPattern,
 		HideCursor:       !showCursor,
@@ -375,8 +407,15 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 			return d
 		}
 
-		if useH264 {
-			reader := NewH264Reader(stdout)
+		if useH264 || useH265 {
+			codec := "h264"
+			if useH265 {
+				codec = "h265"
+				if useHDR {
+					codec = "h265_hdr"
+				}
+			}
+			reader := newAnnexBFrameReader(stdout, codec)
 			for {
 				select {
 				case <-runCtx.Done():

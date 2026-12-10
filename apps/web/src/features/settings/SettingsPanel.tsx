@@ -3,6 +3,7 @@ import type {
   AuditLogEntry,
   HealthResponse,
   PeerTrustEntry,
+  PreferredVideoCodec,
   SystemReadinessResponse,
   TailnetStatusResponse,
   TelemetryStatus,
@@ -20,17 +21,21 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ThemeSwitcher } from '../../components/ThemeSwitcher';
 import { DeviceInvitesPanel } from '../../components/tailnet/DeviceInvitesPanel';
 import { api } from '../../lib/api';
 import {
   loadRemoteControlPrefs,
   type RemoteControlPrefs,
+  saveHDREnabledPref,
   saveMapCrossOSModifiersPref,
+  saveNativeResolutionPref,
+  savePreferredCodecPref,
   saveShowHostCursorPref,
   subscribeRemoteControlPrefs,
 } from '../../lib/remotePrefs';
+import { detectViewerVideoCapabilities } from '../../lib/sdp';
 
 interface SettingsPanelProps {
   health: HealthResponse | null;
@@ -83,6 +88,7 @@ export function SettingsPanel({
   const [remotePrefs, setRemotePrefs] = useState<RemoteControlPrefs>(() =>
     loadRemoteControlPrefs(),
   );
+  const viewerVideoCaps = useMemo(() => detectViewerVideoCapabilities(), []);
 
   useEffect(() => subscribeRemoteControlPrefs(setRemotePrefs), []);
 
@@ -493,6 +499,125 @@ export function SettingsPanel({
                     <span
                       className={`block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
                         remotePrefs.mapCrossOSModifiers ? 'translate-x-4' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Stream Quality, Codec & HDR Preferences */}
+            <div className="border-t border-line pt-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[14.5px] font-semibold text-ink">Stream Quality &amp; HDR</h2>
+                  <p className="mt-0.5 text-xs text-ink-2">
+                    Control native 2K/4K resolution, hardware H.265/HEVC negotiation, and 10-bit HDR
+                    streaming with automatic SDR tone-mapping fallback.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 font-mono text-[10.5px]">
+                  <span
+                    className={`rounded-full border px-2 py-0.5 ${
+                      viewerVideoCaps.supportsHEVC
+                        ? 'border-live/30 bg-live-soft text-live-text'
+                        : 'border-line-strong bg-surface text-ink-3'
+                    }`}
+                  >
+                    {viewerVideoCaps.supportsHEVC ? 'HEVC Ready' : 'H.264 High'}
+                  </span>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 ${
+                      viewerVideoCaps.supportsDisplayHDR && viewerVideoCaps.supportsHEVCMain10
+                        ? 'border-accent/40 bg-accent-soft text-accent-text'
+                        : 'border-line-strong bg-surface text-ink-3'
+                    }`}
+                  >
+                    {viewerVideoCaps.supportsDisplayHDR && viewerVideoCaps.supportsHEVCMain10
+                      ? 'HDR10 Ready'
+                      : 'SDR Display'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-3 divide-y divide-line">
+                <div className="flex items-center justify-between gap-4 py-3">
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-medium text-ink">
+                      Native display resolution (up to 4K / Ultrawide)
+                    </p>
+                    <p className="mt-0.5 text-xs text-ink-2">
+                      Streams at the remote screen&apos;s full native pixels (up to 3840×2160) in
+                      High and Ultra modes for razor-sharp code and UI text. Turn off to cap at
+                      1080p.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={remotePrefs.nativeResolution}
+                    aria-label="Native display resolution"
+                    onClick={() => saveNativeResolutionPref(!remotePrefs.nativeResolution)}
+                    className={`relative h-5 w-9 shrink-0 rounded-full border transition ${
+                      remotePrefs.nativeResolution
+                        ? 'border-accent bg-accent'
+                        : 'border-line-strong bg-surface-hover'
+                    }`}
+                  >
+                    <span
+                      className={`block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+                        remotePrefs.nativeResolution ? 'translate-x-4' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 py-3">
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-medium text-ink">Video codec preference</p>
+                    <p className="mt-0.5 text-xs text-ink-2">
+                      Auto prefers hardware H.265/HEVC (~40% sharper detail per Mbps) when both
+                      machines support it, falling back smoothly to H.264 High Profile (BT.709).
+                    </p>
+                  </div>
+                  <select
+                    aria-label="Video codec preference"
+                    value={remotePrefs.preferredCodec}
+                    onChange={(e) => savePreferredCodecPref(e.target.value as PreferredVideoCodec)}
+                    className="h-7 shrink-0 rounded-md border border-line-strong bg-surface px-2 text-xs font-medium text-ink focus:border-accent focus:outline-none"
+                  >
+                    <option value="auto">Auto (HEVC / H.264 High)</option>
+                    <option value="h265">H.265 / HEVC</option>
+                    <option value="h264">H.264 High</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 py-3">
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-medium text-ink">
+                      10-bit HDR streaming (HEVC Main10 PQ)
+                    </p>
+                    <p className="mt-0.5 text-xs text-ink-2">
+                      Streams 10-bit BT.2020 PQ HDR when both the remote host and this display
+                      support HEVC Main10. When off or viewing on an SDR monitor, HDR desktops are
+                      automatically tone-mapped to BT.709 SDR.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={remotePrefs.hdrEnabled}
+                    aria-label="10-bit HDR streaming"
+                    onClick={() => saveHDREnabledPref(!remotePrefs.hdrEnabled)}
+                    className={`relative h-5 w-9 shrink-0 rounded-full border transition ${
+                      remotePrefs.hdrEnabled
+                        ? 'border-accent bg-accent'
+                        : 'border-line-strong bg-surface-hover'
+                    }`}
+                  >
+                    <span
+                      className={`block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+                        remotePrefs.hdrEnabled ? 'translate-x-4' : 'translate-x-0.5'
                       }`}
                     />
                   </button>

@@ -19,10 +19,10 @@ type VideoProfile struct {
 var (
 	ProfileUltra120 = VideoProfile{
 		Name:                    "ultra_120",
-		MaxWidth:                1920,
-		MaxHeight:               1080,
+		MaxWidth:                3840,
+		MaxHeight:               2160,
 		TargetFPS:               120,
-		BitrateKbps:             18000,
+		BitrateKbps:             28000,
 		PrioritizeAudioAndInput: false,
 	}
 	Profile4K60 = VideoProfile{
@@ -30,7 +30,7 @@ var (
 		MaxWidth:                3840,
 		MaxHeight:               2160,
 		TargetFPS:               60,
-		BitrateKbps:             12000,
+		BitrateKbps:             20000,
 		PrioritizeAudioAndInput: false,
 	}
 	Profile1080p30 = VideoProfile{

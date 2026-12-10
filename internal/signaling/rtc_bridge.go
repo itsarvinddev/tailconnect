@@ -44,6 +44,16 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 	}
 
 	_ = router.Register(rtc.ChannelInput, func(ctx context.Context, peerID string, payload []byte) error {
+		// Compact binary frames carry no routing metadata, so they always target
+		// the room host. JSON stays supported for peer-targeted input and for
+		// events without a binary encoding (type_text, release_all).
+		if protocol.IsBinaryInputFrame(payload) {
+			ev, err := protocol.DecodeInputBinary(payload)
+			if err != nil {
+				return err
+			}
+			return s.handleBidirectionalInput(ctx, getPeerRoom(peerID), peerID, ev, false)
+		}
 		var ev protocol.InputEvent
 		if err := protocol.DecodeJSON(payload, &ev); err != nil {
 			return err
@@ -52,6 +62,16 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 	})
 
 	_ = router.Register(rtc.ChannelControl, func(ctx context.Context, peerID string, payload []byte) error {
+		// Reliable binary HID frames (clicks, wheel, keys) share the ordered
+		// 'control' channel with JSON control messages; the leading byte
+		// discriminates the two without any out-of-band negotiation.
+		if protocol.IsBinaryInputFrame(payload) {
+			ev, err := protocol.DecodeInputBinary(payload)
+			if err != nil {
+				return err
+			}
+			return s.handleBidirectionalInput(ctx, getPeerRoom(peerID), peerID, ev, true)
+		}
 		var msg protocol.ControlMessage
 		if err := protocol.DecodeJSON(payload, &msg); err != nil {
 			return err
@@ -130,6 +150,24 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				return nil
 			}
 			return s.handleAndBroadcastAnnotation(ctx, roomID, peerID, *msg.Annotation)
+		case "stream_prefs":
+			if msg.StreamPrefs == nil {
+				return nil
+			}
+			prefs := msg.StreamPrefs
+			s.captureMu.Lock()
+			if prefs.NativeResolution != nil {
+				v := *prefs.NativeResolution
+				s.streamNativeRes = &v
+			}
+			if c := strings.ToLower(strings.TrimSpace(prefs.PreferredCodec)); c == "auto" || c == "h265" || c == "h264" {
+				s.streamPrefCodec = c
+			}
+			if prefs.HDR != nil {
+				s.streamWantHDR = *prefs.HDR
+			}
+			s.captureMu.Unlock()
+			go s.reconcileStreamPreferences()
 		case "cursor_visibility":
 			if msg.ShowCursor == nil {
 				return nil
@@ -239,6 +277,9 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				_ = kr.RequestKeyframe()
 			}
 		},
+		OnViewerCodecCaps: func(_, _ string, _ rtc.PeerCodecCaps) {
+			go s.reconcileStreamPreferences()
+		},
 		OnChannelOpen: func(roomID, peerID string, label rtc.DataChannelLabel) {
 			setPeerRoom(peerID, roomID)
 			switch label {
@@ -264,6 +305,7 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 						})
 					}
 				}
+				s.sendControlToPeer(context.Background(), roomID, peerID, s.currentStreamPrefsMessage(context.Background()))
 				s.sendRoomShareStateToPeer(context.Background(), roomID, peerID)
 			case rtc.ChannelChat:
 				// Replay room chat history so late-joining viewers see earlier host messages.
@@ -307,10 +349,29 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 
 	s.startAdaptiveLoop()
 	s.setPeerRoom = setPeerRoom
+	s.dataRouter = router
 }
 
 // handleHostSignalingEnvelope intercepts SDP offers and trickle ICE candidates
 // targeted at p_host when the embedded Pion WebRTC manager is enabled.
+// applyRoomTransportPolicy restricts a room's ICE candidates to Tailscale
+// addresses unless the room can be reached from the public internet.
+//
+// Guest Funnel rooms are deliberately exempt: their browsers connect from
+// outside the tailnet and would have every candidate filtered away. Everything
+// else stays on the WireGuard tunnel, which keeps the host's public IP from
+// reaching peers and prevents media from escaping the encrypted mesh.
+func (s *Server) applyRoomTransportPolicy(roomID string) {
+	if s.rtc == nil || roomID == "" {
+		return
+	}
+	room, err := s.manager.GetRoom(roomID)
+	if err != nil {
+		return
+	}
+	s.rtc.SetRoomTailnetOnly(roomID, room.Mode != protocol.RoomModeGuestFunnel)
+}
+
 func (s *Server) handleHostSignalingEnvelope(ctx context.Context, client *wsClient, env protocol.SignalEnvelope) bool {
 	if s.rtc == nil || env.TargetID != "p_host" {
 		return false
@@ -326,6 +387,7 @@ func (s *Server) handleHostSignalingEnvelope(ctx context.Context, client *wsClie
 		if s.setPeerRoom != nil {
 			s.setPeerRoom(client.participantID, client.roomID)
 		}
+		s.applyRoomTransportPolicy(client.roomID)
 		answerSDP, err := s.rtc.HandleOffer(ctx, client.roomID, client.participantID, offer.SDP)
 		if err != nil {
 			s.sendWSError(client, "rtc_offer_failed", err.Error())
@@ -771,6 +833,8 @@ func toProtocolPeerStats(st rtc.QualityStats) protocol.PeerQualityStats {
 		RelayedViaDERP:  st.RelayedViaDERP,
 		QualityProfile:  st.QualityProfile,
 		TargetFPS:       st.TargetFPS,
+		ActiveCodec:     st.ActiveCodec,
+		ActiveHDR:       st.ActiveHDR,
 		OpenChannels:    st.OpenChannels,
 	}
 }

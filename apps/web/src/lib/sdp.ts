@@ -1,3 +1,5 @@
+import type { PreferredVideoCodec } from '@tailassist/protocol';
+
 /**
  * Upgrades conservative default H.264 SDP profile-level-id levels (e.g. 3.1 / 0x1f,
  * which caps 1080p streams to ~13-17 fps in Safari/WKWebView) to Level 5.2 (0x34,
@@ -15,6 +17,119 @@ export function upgradeOfferH264Level(sdp: string, targetLevelHex = '34'): strin
       return `profile-level-id=${prefix}${normalizedTarget}`;
     },
   );
+}
+
+/**
+ * Upgrades conservative H.265/HEVC SDP level-id values (e.g. Chrome's default
+ * level-id=93 = Level 3.1 720p30) to Level 5.2 (156, supporting 4K@120fps) in
+ * addition to upgrading H.264 profiles to Level 5.2.
+ */
+export function upgradeOfferVideoLevels(sdp: string, targetH265Level = 156): string {
+  const withH264 = upgradeOfferH264Level(sdp);
+  if (!Number.isFinite(targetH265Level) || targetH265Level <= 0) return withH264;
+  return withH264.replace(/\blevel-id=(\d+)\b/gi, (full, numStr: string) => {
+    const current = Number.parseInt(numStr, 10);
+    if (!Number.isFinite(current) || current >= targetH265Level) return full;
+    return `level-id=${targetH265Level}`;
+  });
+}
+
+export interface ViewerVideoCapabilities {
+  supportsHEVC: boolean;
+  supportsHEVCMain10: boolean;
+  supportsDisplayHDR: boolean;
+}
+
+/**
+ * Inspects browser WebRTC receiver codecs and display dynamic range so the host
+ * can negotiate hardware HEVC and 10-bit HDR (or automatic HDR->SDR tone-mapping).
+ */
+export function detectViewerVideoCapabilities(): ViewerVideoCapabilities {
+  let supportsHEVC = false;
+  let supportsHEVCMain10 = false;
+  let supportsDisplayHDR = false;
+
+  try {
+    const caps =
+      typeof RTCRtpReceiver !== 'undefined' && typeof RTCRtpReceiver.getCapabilities === 'function'
+        ? RTCRtpReceiver.getCapabilities('video')
+        : null;
+    for (const codec of caps?.codecs ?? []) {
+      const mime = (codec.mimeType || '').toLowerCase();
+      if (mime === 'video/h265' || mime === 'video/hevc') {
+        supportsHEVC = true;
+        const fmtp = (codec.sdpFmtpLine || '').toLowerCase();
+        if (fmtp.includes('profile-id=2')) {
+          supportsHEVCMain10 = true;
+        }
+      }
+    }
+  } catch {
+    // Ignore restricted environments without RTCRtpReceiver.
+  }
+
+  try {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      supportsDisplayHDR = window.matchMedia('(dynamic-range: high)').matches;
+    }
+  } catch {
+    // Ignore non-browser test environments.
+  }
+
+  return { supportsHEVC, supportsHEVCMain10, supportsDisplayHDR };
+}
+
+/**
+ * Ranks RTCRtpReceiver video codecs for transceiver.setCodecPreferences()
+ * according to the viewer's preferred codec and HDR setting, keeping RTX/FEC
+ * codecs attached in relative order.
+ */
+export function rankReceiveVideoCodecs<T extends { mimeType: string; sdpFmtpLine?: string }>(
+  codecs: readonly T[],
+  prefs: { preferredCodec: PreferredVideoCodec; hdrEnabled: boolean },
+): T[] {
+  const rank = (c: T): number => {
+    const mime = (c.mimeType || '').toLowerCase();
+    const fmtp = (c.sdpFmtpLine || '').toLowerCase();
+    const isH265 = mime === 'video/h265' || mime === 'video/hevc';
+    const isH265Main10 = isH265 && fmtp.includes('profile-id=2');
+    const isH264 = mime === 'video/h264';
+    const isH264High =
+      isH264 && (fmtp.includes('profile-level-id=6400') || fmtp.includes('profile-level-id=640c'));
+    const isH264CB = isH264 && fmtp.includes('profile-level-id=42e0');
+
+    if (mime === 'video/rtx' || mime === 'video/red' || mime === 'video/ulpfec') {
+      return 90;
+    }
+    if (prefs.preferredCodec === 'h264') {
+      if (isH264High) return 10;
+      if (isH264CB) return 20;
+      if (isH264) return 30;
+      if (isH265 && !isH265Main10) return 40;
+      if (isH265Main10) return 45;
+      if (mime === 'video/vp8') return 50;
+      return 60;
+    }
+    if (prefs.hdrEnabled) {
+      if (isH265Main10) return 5;
+      if (isH265) return 10;
+      if (isH264High) return 20;
+      if (isH264CB) return 30;
+      if (isH264) return 35;
+      if (mime === 'video/vp8') return 50;
+      return 60;
+    }
+    // Auto / H265 SDR: HEVC Main first, then HEVC Main10, then H.264 High -> CB -> VP8.
+    if (isH265 && !isH265Main10) return 10;
+    if (isH265Main10) return 15;
+    if (isH264High) return 20;
+    if (isH264CB) return 30;
+    if (isH264) return 35;
+    if (mime === 'video/vp8') return 50;
+    return 60;
+  };
+
+  return [...codecs].sort((a, b) => rank(a) - rank(b));
 }
 
 /**

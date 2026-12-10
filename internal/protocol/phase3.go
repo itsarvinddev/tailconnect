@@ -11,6 +11,10 @@ type CreateTransferRequest struct {
 	SizeBytes      int64  `json:"size_bytes"`
 	MIMEType       string `json:"mime_type,omitempty"`
 	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
+	// Destination selects the drop zone ("downloads", "desktop", "clipboard").
+	Destination string `json:"destination,omitempty"`
+	// RelativePath preserves the folder structure of a recursive drag-and-drop.
+	RelativePath string `json:"relative_path,omitempty"`
 }
 
 // TransferRecord mirrors files.Transfer over HTTP.
@@ -26,8 +30,16 @@ type TransferRecord struct {
 	ComputedSHA256   string    `json:"computed_sha256,omitempty"`
 	BytesTransferred int64     `json:"bytes_transferred"`
 	Status           string    `json:"status"`
+	Destination      string    `json:"destination,omitempty"`
+	RelativePath     string    `json:"relative_path,omitempty"`
+	DeliveredPath    string    `json:"delivered_path,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// TransferDestinationsResponse is returned by GET /api/transfers/destinations.
+type TransferDestinationsResponse struct {
+	Destinations []string `json:"destinations"`
 }
 
 // ListTransfersResponse is returned by GET /api/transfers.

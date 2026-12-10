@@ -106,8 +106,11 @@ func (c *DarwinCapturer) cachedAudioProbe(ctx context.Context) (string, bool) {
 }
 
 func (c *DarwinCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
-	encoders := []string{"videotoolbox"}
+	encoders := []string{"videotoolbox", "hevc_videotoolbox"}
 	nativeReady := darwinCaptureSockPath() != ""
+	if nativeReady {
+		encoders = append(encoders, "hevc_videotoolbox_hdr10")
+	}
 	_, ffmpegErr := resolveDarwinFFmpeg()
 	if ffmpegErr == nil {
 		encoders = append(encoders, "software-vp8")
@@ -126,6 +129,8 @@ func (c *DarwinCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 		AudioExclusionMode: "screencapturekit-excepting-apps",
 		ExcludedPID:        os.Getpid(),
 		CaptureReady:       nativeReady || ffmpegErr == nil,
+		HEVCSupported:      nativeReady || ffmpegErr == nil,
+		HDRSupported:       nativeReady,
 		PermissionsHint:    "Grant Screen Recording permission in macOS System Settings -> Privacy & Security.",
 	}
 }
@@ -299,6 +304,12 @@ func (c *DarwinCapturer) SetShowCursor(show bool) error {
 // Tune adjusts ScreenCaptureKit frame rate and VideoToolbox bitrate live
 // in-place over capture.sock with zero stream teardown or viewer freeze.
 func (c *DarwinCapturer) Tune(fps, bitrateKbps int) error {
+	return c.TuneWithResolution(fps, bitrateKbps, 0, 0)
+}
+
+// TuneWithResolution adjusts ScreenCaptureKit FPS, VideoToolbox bitrate (up to
+// 40 Mbps), and maximum resolution bounds live in-place over capture.sock.
+func (c *DarwinCapturer) TuneWithResolution(fps, bitrateKbps, maxWidth, maxHeight int) error {
 	c.mu.Lock()
 	active := c.running && c.usingNative
 	c.mu.Unlock()
@@ -316,10 +327,10 @@ func (c *DarwinCapturer) Tune(fps, bitrateKbps int) error {
 		fps = 120
 	}
 	if bitrateKbps <= 0 {
-		bitrateKbps = 6000
+		bitrateKbps = 12000
 	}
-	if bitrateKbps > 25000 {
-		bitrateKbps = 25000
+	if bitrateKbps > 40000 {
+		bitrateKbps = 40000
 	}
 	conn, err := net.DialTimeout("unix", sockPath, 300*time.Millisecond)
 	if err != nil {
@@ -327,7 +338,12 @@ func (c *DarwinCapturer) Tune(fps, bitrateKbps int) error {
 	}
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(500 * time.Millisecond))
-	msg := fmt.Sprintf("{\"kind\":\"tune\",\"fps\":%d,\"bitrate_kbps\":%d}\n", fps, bitrateKbps)
+	var msg string
+	if maxWidth > 0 && maxHeight > 0 {
+		msg = fmt.Sprintf("{\"kind\":\"tune\",\"fps\":%d,\"bitrate_kbps\":%d,\"max_width\":%d,\"max_height\":%d}\n", fps, bitrateKbps, maxWidth, maxHeight)
+	} else {
+		msg = fmt.Sprintf("{\"kind\":\"tune\",\"fps\":%d,\"bitrate_kbps\":%d}\n", fps, bitrateKbps)
+	}
 	_, err = conn.Write([]byte(msg))
 	return err
 }
@@ -344,18 +360,29 @@ func (c *DarwinCapturer) startNativeScreenKit(
 	if err != nil {
 		return false, nil
 	}
+	maxW, maxH := opts.EffectiveMaxBounds()
+	normCodec := normalizeCaptureCodec(opts.Codec)
+	wantHDR := opts.HDR || normCodec == "h265_hdr"
 	reqBytes, err := json.Marshal(struct {
 		Kind             string `json:"kind"`
+		Codec            string `json:"codec"`
+		HDR              bool   `json:"hdr"`
 		DisplayID        string `json:"display_id"`
 		FPS              int    `json:"fps"`
+		MaxWidth         int    `json:"max_width"`
+		MaxHeight        int    `json:"max_height"`
 		BitrateKbps      int    `json:"bitrate_kbps"`
 		AudioEnabled     bool   `json:"audio_enabled"`
 		ExcludeSelfAudio bool   `json:"exclude_self_audio"`
 		ShowCursor       bool   `json:"show_cursor"`
 	}{
 		Kind:             "start",
+		Codec:            normCodec,
+		HDR:              wantHDR,
 		DisplayID:        displayID,
 		FPS:              fps,
+		MaxWidth:         maxW,
+		MaxHeight:        maxH,
 		BitrateKbps:      bitrateKbps,
 		AudioEnabled:     opts.Audio.Enabled,
 		ExcludeSelfAudio: opts.Audio.ExcludeSelfAudio,
@@ -379,6 +406,8 @@ func (c *DarwinCapturer) startNativeScreenKit(
 	}
 	var resp struct {
 		OK    bool   `json:"ok"`
+		Codec string `json:"codec"`
+		HDR   bool   `json:"hdr"`
 		Audio bool   `json:"audio"`
 		Error string `json:"error"`
 	}
@@ -388,6 +417,17 @@ func (c *DarwinCapturer) startNativeScreenKit(
 			return false, fmt.Errorf("ScreenCaptureKit start failed: %s", resp.Error)
 		}
 		return false, nil
+	}
+	activeCodec := "h264"
+	switch resp.Codec {
+	case "h265_hdr":
+		activeCodec = "h265_hdr"
+	case "h265":
+		activeCodec = "h265"
+	}
+	if (normCodec == "h265" || normCodec == "h265_hdr") && activeCodec != "h265" && activeCodec != "h265_hdr" {
+		_ = conn.Close()
+		return false, fmt.Errorf("native capture helper does not support HEVC; update TailAssist.app")
 	}
 	// Clear handshake deadline for live streaming.
 	_ = conn.SetDeadline(time.Time{})
@@ -496,7 +536,7 @@ func (c *DarwinCapturer) startNativeScreenKit(
 					Timestamp: time.Now(),
 					Duration:  dur,
 					KeyFrame:  (flags & 0x01) != 0,
-					Codec:     "h264",
+					Codec:     activeCodec,
 					Data:      payload,
 				})
 			}
@@ -523,13 +563,15 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		displayID = "display-0"
 	}
 
-	reqCodec := strings.ToLower(strings.TrimSpace(opts.Codec))
+	reqCodec := normalizeCaptureCodec(opts.Codec)
+	wantHDR := opts.HDR || reqCodec == "h265_hdr"
 	useH264 := reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && !opts.AllowTestPattern)
 
 	// Primary path: native in-process ScreenCaptureKit + Apple Silicon hardware
-	// VideoToolbox inside TailAssist.app (zero ffmpeg overhead, true NV12 GPU
-	// capture, instant PLI IDR keyframes, proper 30/60fps pacing on 75Hz/120Hz displays).
-	if useH264 && !opts.AllowTestPattern {
+	// VideoToolbox inside TailAssist.app (zero ffmpeg overhead, true 8/10-bit GPU
+	// capture, instant PLI IDR keyframes, proper 60/120fps pacing up to 4K Retina HDR).
+	useH265 := reqCodec == "h265" || reqCodec == "h265_hdr" || wantHDR
+	if (useH264 || useH265) && !opts.AllowTestPattern {
 		if sockPath := darwinCaptureSockPath(); sockPath != "" {
 			started, err := c.startNativeScreenKit(ctx, sockPath, displayID, fps, bitrateKbps, opts)
 			if started {
@@ -562,6 +604,7 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	}
 
 	screenDevice := resolveAVFoundationScreenIndex(ctx, ffmpegPath, displayID)
+	maxW, maxH := opts.EffectiveMaxBounds()
 	runCtx, cancel := context.WithCancel(context.Background())
 	args := []string{"-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay"}
 	if opts.AllowTestPattern {
@@ -578,30 +621,41 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			"-capture_cursor", captureCursor,
 			"-i", screenDevice+":none",
 			"-fps_mode", "cfr",
-			"-vf", fmt.Sprintf("fps=%d,scale=min(1920\\,iw):min(1080\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2", fps),
+			"-vf", fmt.Sprintf("fps=%d,scale=min(%d\\,iw):min(%d\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2", fps, maxW, maxH),
 		)
 	}
-	if useH264 {
+	if useH264 || useH265 {
+		encoder, profile, format, pixFmt := "h264_videotoolbox", "high", "h264", "nv12"
+		if useH265 {
+			encoder, profile, format = "hevc_videotoolbox", "main", "hevc"
+			if wantHDR {
+				profile, pixFmt = "main10", "p010le"
+			}
+		}
 		maxRate := int(float64(bitrateKbps) * 1.35)
 		bufSize := bitrateKbps / 2
 		if bufSize < 500 {
 			bufSize = 500
 		}
 		args = append(args,
-			"-c:v", "h264_videotoolbox",
+			"-c:v", encoder,
 			"-realtime", "true",
 			"-prio_speed", "1",
 			"-allow_sw", "0",
 			"-bf", "0",
-			"-profile:v", "baseline",
-			"-pix_fmt", "nv12",
+			"-profile:v", profile,
+			"-pix_fmt", pixFmt,
 			"-b:v", fmt.Sprintf("%dk", bitrateKbps),
 			"-maxrate", fmt.Sprintf("%dk", maxRate),
 			"-bufsize", fmt.Sprintf("%dk", bufSize),
 			"-g", strconv.Itoa(fps),
-			"-f", "h264",
-			"pipe:1",
 		)
+		if wantHDR && useH265 {
+			args = append(args, "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc")
+		} else {
+			args = append(args, "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709")
+		}
+		args = append(args, "-f", format, "pipe:1")
 	} else {
 		args = append(args,
 			"-c:v", "libvpx",
@@ -689,8 +743,15 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			return d
 		}
 
-		if useH264 {
-			reader := NewH264Reader(stdout)
+		if useH264 || useH265 {
+			codec := "h264"
+			if useH265 {
+				codec = "h265"
+				if wantHDR {
+					codec = "h265_hdr"
+				}
+			}
+			reader := newAnnexBFrameReader(stdout, codec)
 			for {
 				select {
 				case <-runCtx.Done():

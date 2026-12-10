@@ -11,6 +11,8 @@ export interface PeerQualityStats {
   relayed_via_derp: boolean;
   quality_profile?: string;
   target_fps?: number;
+  active_codec?: string;
+  active_hdr?: boolean;
   open_channels?: number;
 }
 
@@ -85,6 +87,20 @@ export interface RoomShareControlState {
   members?: MeetParticipant[];
 }
 
+export type PreferredVideoCodec = 'auto' | 'h265' | 'h264';
+
+export interface StreamPreferences {
+  native_resolution?: boolean;
+  preferred_codec?: PreferredVideoCodec;
+  hdr?: boolean;
+  viewer_supports_hevc?: boolean;
+  viewer_supports_hdr?: boolean;
+  active_codec?: string;
+  active_hdr?: boolean;
+  host_supports_hevc?: boolean;
+  host_supports_hdr?: boolean;
+}
+
 export type ControlMessageKind =
   | 'permission_update'
   | 'control_request'
@@ -95,6 +111,7 @@ export type ControlMessageKind =
   | 'quality_request'
   | 'quality_stats'
   | 'quality_override'
+  | 'stream_prefs'
   | 'display_select'
   | 'annotation'
   | 'room_state'
@@ -122,6 +139,7 @@ export interface ControlMessage {
   mic_on?: boolean;
   cam_on?: boolean;
   show_cursor?: boolean;
+  stream_prefs?: StreamPreferences;
   room_state?: RoomShareControlState;
   input?: InputEvent;
   stats?: PeerQualityStats;

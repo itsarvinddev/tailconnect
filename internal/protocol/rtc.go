@@ -18,6 +18,8 @@ type PeerQualityStats struct {
 	RelayedViaDERP  bool    `json:"relayed_via_derp"`
 	QualityProfile  string  `json:"quality_profile,omitempty"`
 	TargetFPS       int     `json:"target_fps,omitempty"`
+	ActiveCodec     string  `json:"active_codec,omitempty"`
+	ActiveHDR       bool    `json:"active_hdr,omitempty"`
 	OpenChannels    int     `json:"open_channels,omitempty"`
 }
 
@@ -160,6 +162,21 @@ type RoomShareControlState struct {
 	Members                []MeetParticipant   `json:"members,omitempty"`
 }
 
+// StreamPreferences communicates viewer display capabilities and stream quality
+// preferences (native resolution up to 4K, preferred codec, and 10-bit HDR)
+// over the reliable "control" WebRTC DataChannel.
+type StreamPreferences struct {
+	NativeResolution   *bool  `json:"native_resolution,omitempty"`
+	PreferredCodec     string `json:"preferred_codec,omitempty"` // "auto" | "h265" | "h264"
+	HDR                *bool  `json:"hdr,omitempty"`
+	ViewerSupportsHEVC *bool  `json:"viewer_supports_hevc,omitempty"`
+	ViewerSupportsHDR  *bool  `json:"viewer_supports_hdr,omitempty"`
+	ActiveCodec        string `json:"active_codec,omitempty"`
+	ActiveHDR          *bool  `json:"active_hdr,omitempty"`
+	HostSupportsHEVC   *bool  `json:"host_supports_hevc,omitempty"`
+	HostSupportsHDR    *bool  `json:"host_supports_hdr,omitempty"`
+}
+
 // ControlMessage is exchanged over the reliable "control" WebRTC DataChannel.
 type ControlMessage struct {
 	Kind             string                 `json:"kind"`
@@ -176,6 +193,7 @@ type ControlMessage struct {
 	MicOn            *bool                  `json:"mic_on,omitempty"`
 	CamOn            *bool                  `json:"cam_on,omitempty"`
 	ShowCursor       *bool                  `json:"show_cursor,omitempty"`
+	StreamPrefs      *StreamPreferences     `json:"stream_prefs,omitempty"`
 	RoomState        *RoomShareControlState `json:"room_state,omitempty"`
 	Input            *InputEvent            `json:"input,omitempty"`
 	Stats            *PeerQualityStats      `json:"stats,omitempty"`

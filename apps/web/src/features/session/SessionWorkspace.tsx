@@ -13,6 +13,7 @@ import type {
   RoomStatsResponse,
   SignalEnvelope,
   TailnetStatusResponse,
+  TransferDestination,
   TransferRecord,
 } from '@tailassist/protocol';
 import {
@@ -89,6 +90,7 @@ import {
   saveIncomingDenoiseEnabled,
 } from '../../lib/audio/noiseSuppression';
 import { loadPttEnabled, savePttEnabled, shouldHandlePttKey } from '../../lib/audio/ptt';
+import { collectDroppedFiles, type DroppedFile } from '../../lib/dropEntries';
 import {
   browserButtonToProtocol,
   browserKeyToHID,
@@ -368,6 +370,35 @@ export function SessionWorkspace({
   const [qrOpen, setQrOpen] = useState(false);
   const [qrMode, setQrMode] = useState<'dns' | 'ip'>('dns');
   const [dragOver, setDragOver] = useState(false);
+  // Drop zones the controlled host actually offers. Empty until probed, and
+  // empty means "stage only" — the viewer then hides the dock entirely.
+  const [transferDestinations, setTransferDestinations] = useState<string[]>([]);
+  const [dropDestination, setDropDestination] = useState<string>('downloads');
+
+  // Ask the controlled host which drop zones it offers. A host that has not
+  // enabled delivery (or a public guest that cannot reach the host-only route)
+  // simply answers with an error, and the dock stays hidden.
+  useEffect(() => {
+    if (!activeRoomId) {
+      setTransferDestinations([]);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .getTransferDestinations()
+      .then((res) => {
+        if (cancelled) return;
+        const list = res?.destinations ?? [];
+        setTransferDestinations(list);
+        if (list.length > 0 && !list.includes('downloads')) setDropDestination(list[0]);
+      })
+      .catch(() => {
+        if (!cancelled) setTransferDestinations([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRoomId]);
 
   // Host screen share state: supports BOTH Native OS Capture (PipeWire/AVFoundation/DXGI)
   // AND browser getDisplayMedia fallback.
@@ -532,7 +563,8 @@ export function SessionWorkspace({
         sharerRef.current = null;
         const started = await api.startCapture({
           display_id: status.active_display_id || status.displays[0]?.id || 'display-0',
-          target_fps: 30,
+          target_fps: 60,
+          bitrate_kbps: 20000,
           codec: 'auto',
           audio_enabled: true,
           exclude_self_audio: true,
@@ -620,7 +652,7 @@ export function SessionWorkspace({
           participant_id: viewerParticipantId,
           token: viewerToken,
           display_id: localStatus.displays?.[0]?.id || 'display-0',
-          target_fps: 30,
+          target_fps: 60,
           audio_enabled: true,
         });
         setLocalDaemonStatus(started);
@@ -2345,12 +2377,19 @@ export function SessionWorkspace({
   };
 
   // Room-scoped resumable File Upload (Host & Viewer, click, paste, or drag-and-drop!)
-  const handleFileUpload = async (fileList: FileList | File[] | null) => {
-    if (!fileList || fileList.length === 0 || !activeRoomId) return;
-    const filesArr = Array.from(fileList);
+  const handleFileUpload = async (
+    input: FileList | File[] | DroppedFile[] | null,
+    destination?: string,
+  ) => {
+    if (!input || input.length === 0 || !activeRoomId) return;
+    const dropped: DroppedFile[] = Array.from(input as ArrayLike<File | DroppedFile>).map(
+      (entry) => (entry instanceof File ? { file: entry, relativePath: '' } : entry),
+    );
+    const dest =
+      destination && transferDestinations.includes(destination) ? destination : undefined;
 
-    for (const file of filesArr) {
-      setUploadingName(file.name);
+    for (const { file, relativePath } of dropped) {
+      setUploadingName(relativePath || file.name);
       try {
         const hash = await computeSHA256(file);
         if (isHost && hostRoom) {
@@ -2362,6 +2401,8 @@ export function SessionWorkspace({
             size_bytes: file.size,
             mime_type: file.type || 'application/octet-stream',
             expected_sha256: hash,
+            ...(dest ? { destination: dest as TransferDestination } : {}),
+            ...(relativePath ? { relative_path: relativePath } : {}),
           });
           setTransfers((prev) => upsertTransfer(prev, created));
           await api.approveTransfer(created.id);
@@ -2391,6 +2432,8 @@ export function SessionWorkspace({
               size_bytes: file.size,
               mime_type: file.type || 'application/octet-stream',
               expected_sha256: hash,
+              ...(dest ? { destination: dest as TransferDestination } : {}),
+              ...(relativePath ? { relative_path: relativePath } : {}),
             },
           );
           pendingViewerFilesRef.current.set(offered.id, file);
@@ -2446,11 +2489,13 @@ export function SessionWorkspace({
   const handleStageDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      setDrawer('activity');
-      setUnreadActivity(0);
-      void handleFileUpload(e.dataTransfer.files);
-    }
+    if (!e.dataTransfer.types.includes('Files')) return;
+    setDrawer('activity');
+    setUnreadActivity(0);
+    const destination = dropDestination;
+    void collectDroppedFiles(e.dataTransfer).then((dropped) => {
+      if (dropped.length > 0) void handleFileUpload(dropped, destination);
+    });
   };
 
   // Bidirectional HID sender: targets whichever member is currently sharing
@@ -2489,6 +2534,21 @@ export function SessionWorkspace({
     if (!canControl || !activeRtcClient || !activeRtcConnected) return;
     activeRtcClient.setRemoteCursorVisible(remotePrefs.showHostCursor);
   }, [canControl, activeRtcClient, activeRtcConnected, remotePrefs.showHostCursor]);
+
+  // Sync Stream Quality & HDR preferences (Native 4K, HEVC/H.264 High, 10-bit HDR)
+  // to the remote host immediately on connect and whenever toggled in Settings.
+  useEffect(() => {
+    if (isHost || !activeRtcClient || !activeRtcConnected) return;
+    activeRtcClient.sendStreamPreferences(remotePrefs);
+  }, [
+    isHost,
+    activeRtcClient,
+    activeRtcConnected,
+    remotePrefs.nativeResolution,
+    remotePrefs.preferredCodec,
+    remotePrefs.hdrEnabled,
+    remotePrefs,
+  ]);
 
   const localIsMac = useMemo(() => isLocalMacOS(), []);
   const effectiveRemoteOS = viewerSession?.remoteHostOS || detectedRemoteOS;
@@ -2807,6 +2867,26 @@ export function SessionWorkspace({
         ? Math.round(activeSnap.localRttMs)
         : null;
 
+  const activeCodecLabel = useMemo(() => {
+    const c = (activeSnap.activeCodec || activeSnap.hostStats?.active_codec || '').toLowerCase();
+    if (c === 'h265_hdr' || activeSnap.activeHDR || activeSnap.hostStats?.active_hdr) {
+      return 'HEVC HDR';
+    }
+    if (c === 'h265' || c === 'hevc') return 'HEVC';
+    if (c === 'h264') return 'H.264';
+    if (c === 'vp8') return 'VP8';
+    return '';
+  }, [
+    activeSnap.activeCodec,
+    activeSnap.activeHDR,
+    activeSnap.hostStats?.active_codec,
+    activeSnap.hostStats?.active_hdr,
+  ]);
+  const activeStreamResLabel =
+    activeSnap.videoWidth && activeSnap.videoHeight
+      ? `${activeSnap.videoWidth}×${activeSnap.videoHeight}${activeSnap.videoFps ? ` ${activeSnap.videoFps}fps` : ''}`
+      : '';
+
   const localInputReady = isHost ? inputReady : Boolean(localDaemonStatus?.input_ready);
   const inputBackend = isHost
     ? (roomStats?.input_backend ?? hostHealth?.input_backend ?? '')
@@ -2891,7 +2971,7 @@ export function SessionWorkspace({
             {isMeSharing
               ? `Sharing your screen · ${roomMembers.length} in meeting`
               : isSomeoneElseSharing
-                ? `${isDirectRemote ? 'Controlling' : 'Viewing'} ${activeSharerName}’s screen${rttMs !== null ? ` · ${rttMs}ms` : ''}${activeSnap.relayed ? ` · ${t('session.relay')}` : ''}`
+                ? `${isDirectRemote ? 'Controlling' : 'Viewing'} ${activeSharerName}’s screen${activeCodecLabel ? ` · ${activeCodecLabel}` : ''}${activeStreamResLabel ? ` · ${activeStreamResLabel}` : ''}${rttMs !== null ? ` · ${rttMs}ms` : ''}${activeSnap.relayed ? ` · ${t('session.relay')}` : ''}`
                 : isHost || activeRtcConnected
                   ? `Meet Call · ${roomMembers.length} ${roomMembers.length === 1 ? 'member' : 'members'}`
                   : `${t('session.connecting')} (${activeSnap.connectionState})`}
@@ -3542,7 +3622,7 @@ export function SessionWorkspace({
                             )?.name ??
                             nativeCapture?.active_display_id ??
                             'Display'
-                          } · ${(nativeCapture?.active_codec ?? 'vp8').toUpperCase()} · ${(nativeCapture?.frames_sent ?? 0).toLocaleString()} frames sent`
+                          } · ${nativeCapture?.active_codec === 'h265_hdr' || nativeCapture?.active_hdr ? 'HEVC HDR' : nativeCapture?.active_codec === 'h265' ? 'HEVC' : (nativeCapture?.active_codec ?? 'vp8').toUpperCase()} · ${(nativeCapture?.frames_sent ?? 0).toLocaleString()} frames sent`
                         : `${
                             localDaemonStatus?.displays?.find(
                               (d) => d.id === localDaemonStatus.display_id,
@@ -3667,14 +3747,40 @@ export function SessionWorkspace({
           )}
 
           {dragOver && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/75 backdrop-blur-xs">
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-4 bg-black/75 backdrop-blur-xs">
               <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-accent bg-accent-soft px-8 py-6 text-center">
                 <FileUp className="h-7 w-7 text-[#B8C8FF]" />
-                <p className="text-sm font-semibold text-white">Drop file to share with meeting</p>
+                <p className="text-sm font-semibold text-white">Drop files or folders to share</p>
                 <p className="font-mono text-[11px] text-[#B4BCCB]">
                   Resumable HTTPS · SHA-256 verified
                 </p>
               </div>
+              {transferDestinations.length > 0 && (
+                <fieldset
+                  aria-label="Drop destination"
+                  className="pointer-events-auto flex items-center gap-2 rounded-full border border-line bg-surface/90 px-2 py-1.5"
+                >
+                  {transferDestinations.map((dest) => (
+                    <button
+                      key={dest}
+                      type="button"
+                      aria-pressed={dropDestination === dest}
+                      onClick={() => setDropDestination(dest)}
+                      className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                        dropDestination === dest
+                          ? 'bg-accent text-white'
+                          : 'text-ink-2 hover:bg-surface-2'
+                      }`}
+                    >
+                      {dest === 'downloads'
+                        ? 'Downloads'
+                        : dest === 'desktop'
+                          ? 'Desktop'
+                          : 'Clipboard'}
+                    </button>
+                  ))}
+                </fieldset>
+              )}
             </div>
           )}
 

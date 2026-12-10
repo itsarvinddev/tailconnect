@@ -30,6 +30,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/telemetry"
 	"github.com/itsarvinddev/tailassist/internal/updater"
 	"github.com/itsarvinddev/tailassist/internal/webui"
+	"github.com/itsarvinddev/tailassist/internal/wol"
 )
 
 var appVersion = "0.1.0-dev"
@@ -45,6 +46,14 @@ func run(args []string) error {
 	cfg, err := config.LoadFromEnv()
 	if err != nil {
 		return err
+	}
+
+	// Subcommands talk to an already-running local agent and never start one.
+	if handled, code := runCLI(args, cfg.Addr, appVersion, os.Stdout, os.Stderr); handled {
+		if code != 0 {
+			os.Exit(code)
+		}
+		return nil
 	}
 
 	fs := flag.NewFlagSet("tailassist-agent", flag.ContinueOnError)
@@ -212,6 +221,8 @@ func run(args []string) error {
 	fileMgr, fileErr := files.NewManager(cfg.TransfersDir(), cfg.MaxFileBytes)
 	if fileErr != nil {
 		logger.Warn("file transfer staging disabled", "error", fileErr)
+	} else {
+		fileMgr.SetDestinationDirs(files.ResolveDestinationDirs())
 	}
 
 	// One-click cross-tailnet sharing needs a Tailscale API key; without one the
@@ -255,6 +266,7 @@ func run(args []string) error {
 		AudioModels:   audiomodels.NewManager(audiomodels.ManagerConfig{RootDir: cfg.AudioModelsDir()}),
 	})
 	defer func() { _ = apiSrv.Close() }()
+	apiSrv.AttachWakeManager(wol.NewManager())
 
 	guestMux.Handle("/api/", apiSrv.GuestHandler())
 	guestMux.Handle("/", webui.Handler())
@@ -262,6 +274,10 @@ func run(args []string) error {
 	rootMux := http.NewServeMux()
 	rootMux.Handle("/api/", apiSrv)
 	rootMux.Handle("/", webui.Handler())
+
+	if err := apiSrv.ConfigureDirectNetwork(cfg.DataDir, rootMux, os.Getenv("TAILASSIST_DIRECT_ADDR")); err != nil {
+		return fmt.Errorf("Direct Network: %w", err)
+	}
 
 	// Every listener that a peer can reach is wrapped so host-only routes and
 	// host WebSocket identities require loopback or a verified host login.

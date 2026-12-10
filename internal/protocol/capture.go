@@ -34,6 +34,9 @@ type CaptureStatusResponse struct {
 	Streaming          bool               `json:"streaming"`
 	ActiveDisplayID    string             `json:"active_display_id,omitempty"`
 	ActiveCodec        string             `json:"active_codec,omitempty"`
+	ActiveHDR          bool               `json:"active_hdr,omitempty"`
+	HEVCSupported      bool               `json:"hevc_supported,omitempty"`
+	HDRSupported       bool               `json:"hdr_supported,omitempty"`
 	FramesSent         uint64             `json:"frames_sent"`
 	PermissionsHint    string             `json:"permissions_hint,omitempty"`
 	Displays           []DisplayInfo      `json:"displays"`
@@ -44,7 +47,10 @@ type CaptureStatusResponse struct {
 type StartCaptureRequest struct {
 	DisplayID        string `json:"display_id,omitempty"`
 	TargetFPS        int    `json:"target_fps,omitempty"`
+	MaxWidth         int    `json:"max_width,omitempty"`
+	MaxHeight        int    `json:"max_height,omitempty"`
 	Codec            string `json:"codec,omitempty"`
+	HDR              bool   `json:"hdr,omitempty"`
 	BitrateKbps      int    `json:"bitrate_kbps,omitempty"`
 	AudioEnabled     *bool  `json:"audio_enabled,omitempty"`
 	ExcludeSelfAudio *bool  `json:"exclude_self_audio,omitempty"`

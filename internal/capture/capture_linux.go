@@ -70,8 +70,20 @@ func (c *LinuxCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	}
 
 	var encoders []string
-	if _, err := os.Stat("/dev/dri/renderD128"); err == nil {
-		encoders = append(encoders, "vaapi")
+	_, hasH264VAAPI, hasHEVCVAAPI, hasHDR10VAAPI := waylandFFmpegVAAPIReady()
+	if hasH264VAAPI {
+		encoders = append(encoders, "h264_vaapi")
+	}
+	if hasHEVCVAAPI {
+		encoders = append(encoders, "hevc_vaapi")
+	}
+	if hasHDR10VAAPI {
+		encoders = append(encoders, "hevc_vaapi_hdr10")
+	}
+	if len(encoders) == 0 {
+		if _, err := os.Stat("/dev/dri/renderD128"); err == nil {
+			encoders = append(encoders, "vaapi")
+		}
 	}
 	if _, err := os.Stat("/dev/nvidia0"); err == nil {
 		encoders = append(encoders, "nvenc")
@@ -108,6 +120,8 @@ func (c *LinuxCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 		AudioExclusionMode: "pipewire-node-exclude",
 		ExcludedPID:        os.Getpid(),
 		CaptureReady:       captureReady,
+		HEVCSupported:      hasHEVCVAAPI,
+		HDRSupported:       hasHDR10VAAPI,
 		PermissionsHint:    hint,
 	}
 }
@@ -218,19 +232,27 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	x11Display := strings.TrimSpace(os.Getenv("DISPLAY"))
 
 	var (
-		binPath       string
-		args          []string
-		extraFiles    []*os.File
-		portalSession *waylandPortalSession
-		activeCodec   = "vp8"
-		useCtrlStdin  bool
+		binPath          string
+		args             []string
+		extraFiles       []*os.File
+		portalSession    *waylandPortalSession
+		activeCodec      = "vp8"
+		useCtrlStdin     bool
+		useFramedPackets bool
 	)
 
-	reqCodec := strings.ToLower(strings.TrimSpace(opts.Codec))
+	maxW, maxH := opts.EffectiveMaxBounds()
+	reqCodec := normalizeCaptureCodec(opts.Codec)
+	wantHDR := opts.HDR || reqCodec == "h265_hdr"
 	if waylandDisplay != "" && !opts.AllowTestPattern {
 		gstPath, ok := waylandPipeWireReady()
 		if !ok {
 			return errors.New("Wayland capture requires gst-launch-1.0 with pipewiresrc, vp8enc, and avmux_ivf (or use Share Screen in the browser)")
+		}
+		pyPath, pyOK := waylandPyGstReady()
+		ffVAAPI, hasH264VAAPI, hasHEVCVAAPI, hasHDR10VAAPI := waylandFFmpegVAAPIReady()
+		if (reqCodec == "h265" || reqCodec == "h265_hdr" || wantHDR) && (!pyOK || !hasHEVCVAAPI) {
+			return errors.New("Wayland HEVC/HDR capture requires Python GStreamer bindings and a working VA-API HEVC GPU (/dev/dri/renderD128)")
 		}
 		var (
 			ps   *waylandPortalSession
@@ -262,36 +284,69 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			pipewireFD = 3
 			extraFiles = []*os.File{ps.pwFile}
 		}
-		// Prefer H.264 (hardware VAAPI/NVENC or ultrafast zerolatency x264enc)
-		// with zero-copy GPU DMABuf OpenGL scaling when available so 3440x1440 /
-		// 4K monitors stream at 60-120fps without stalling GNOME Shell.
-		useGL := waylandGLReady() && ps.width > 0 && ps.height > 0
-		var fallbackArgs []string
-		if gstH264, _ := waylandH264GstEncoder(); gstH264 != "" && (reqCodec == "h264" || reqCodec == "" || reqCodec == "auto") {
-			activeCodec = "h264"
-			args = buildWaylandH264GstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, gstH264, useGL, ps.width, ps.height)
-			if useGL {
-				fallbackArgs = buildWaylandH264GstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, gstH264, false, ps.width, ps.height)
-			}
-		} else {
-			activeCodec = "vp8"
-			args = buildWaylandGstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, useGL, ps.width, ps.height)
-			if useGL {
-				fallbackArgs = buildWaylandGstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, false, ps.width, ps.height)
-			}
+
+		// Primary Wayland path: zero-copy GPU PipeWire DMABuf -> NV12 -> hardware
+		// ffmpeg VA-API (hevc_vaapi Main10 HDR, hevc_vaapi Main BT.709, or
+		// h264_vaapi High BT.709) at full native 3440x1440 / 4K with <5% CPU.
+		wantVAAPICodec := ""
+		switch {
+		case wantHDR && pyOK && hasHDR10VAAPI:
+			wantVAAPICodec = "h265_hdr"
+		case (reqCodec == "h265" || wantHDR) && pyOK && hasHEVCVAAPI:
+			wantVAAPICodec = "h265"
+		case (reqCodec == "h264" || reqCodec == "" || reqCodec == "auto") && pyOK && hasH264VAAPI:
+			wantVAAPICodec = "h264"
 		}
-		// Run the GStreamer pipeline through Python gi.repository.Gst appsink
-		// when available for zero 1-frame H264Reader lag, <15ms GstForceKeyUnit
-		// PLI IDR recovery, and zero-restart live FPS/bitrate tuning up to 120fps.
-		if pyPath, pyOK := waylandPyGstReady(); pyOK {
-			binPath = pyPath
-			primaryPipe := buildWaylandAppsinkPipelineString(args)
-			fallbackPipe := ""
-			if len(fallbackArgs) > 0 {
-				fallbackPipe = buildWaylandAppsinkPipelineString(fallbackArgs)
+
+		if wantVAAPICodec != "" {
+			activeCodec = wantVAAPICodec
+			srcW, srcH := ps.width, ps.height
+			if srcW <= 0 || srcH <= 0 {
+				if displays, lErr := c.ListDisplays(ctx); lErr == nil {
+					if matched, found := FindDisplayByID(displays, displayID); found && matched.Width > 0 && matched.Height > 0 {
+						srcW, srcH = matched.Width, matched.Height
+					}
+				}
 			}
-			args = []string{"-u", "-c", linuxGstRunnerScript, primaryPipe, fallbackPipe, strconv.Itoa(fps)}
+			primaryPipe, fallbackPipe, outW, outH := buildWaylandVAAPICapturePipelines(ps.nodeID, pipewireFD, fps, srcW, srcH, maxW, maxH)
+			binPath = pyPath
+			args = []string{
+				"-u", "-c", linuxVAAPIRunnerScript,
+				primaryPipe, fallbackPipe,
+				ffVAAPI, activeCodec,
+				strconv.Itoa(outW), strconv.Itoa(outH),
+				strconv.Itoa(fps), strconv.Itoa(bitrateKbps),
+			}
 			useCtrlStdin = true
+			useFramedPackets = false
+		} else {
+			// Fallback Wayland path: GStreamer DMABuf OpenGL scaling -> x264enc High / vp8enc.
+			useGL := waylandGLReady() && ps.width > 0 && ps.height > 0
+			var fallbackArgs []string
+			if gstH264, _ := waylandH264GstEncoder(); gstH264 != "" && (reqCodec == "h264" || reqCodec == "" || reqCodec == "auto") {
+				activeCodec = "h264"
+				args = buildWaylandH264GstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, gstH264, useGL, ps.width, ps.height, maxW, maxH)
+				if useGL {
+					fallbackArgs = buildWaylandH264GstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, gstH264, false, ps.width, ps.height, maxW, maxH)
+				}
+			} else {
+				activeCodec = "vp8"
+				args = buildWaylandGstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, useGL, ps.width, ps.height, maxW, maxH)
+				if useGL {
+					fallbackArgs = buildWaylandGstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, false, ps.width, ps.height, maxW, maxH)
+				}
+			}
+			if pyOK {
+				binPath = pyPath
+				primaryPipe := buildWaylandAppsinkPipelineString(args)
+				fallbackPipe := ""
+				if len(fallbackArgs) > 0 {
+					fallbackPipe = buildWaylandAppsinkPipelineString(fallbackArgs)
+				}
+				args = []string{"-u", "-c", linuxGstRunnerScript, primaryPipe, fallbackPipe, strconv.Itoa(fps)}
+				useCtrlStdin = true
+				useFramedPackets = true
+			}
 		}
 	} else {
 		ffmpegPath, err := exec.LookPath("ffmpeg")
@@ -310,12 +365,34 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			}
 		}
 		hwEnc := detectLinuxH264FFmpegEncoder()
-		if reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && !opts.AllowTestPattern && (hwEnc == "h264_vaapi" || hwEnc == "h264_nvenc")) {
+		if reqCodec == "h265" || reqCodec == "h265_hdr" || wantHDR {
+			encoder := "hevc_nvenc"
+			if hwEnc == "h264_vaapi" {
+				encoder = "hevc_vaapi"
+			}
+			hdrOK := wantHDR
+			if hdrOK {
+				if err := verifyHEVCEncoderProfile(ctx, ffmpegPath, encoder, true); err != nil {
+					hdrOK = false
+				}
+			}
+			if !hdrOK {
+				if err := verifyHEVCEncoderProfile(ctx, ffmpegPath, encoder, false); err != nil {
+					return err
+				}
+			}
+			if hdrOK {
+				activeCodec = "h265_hdr"
+			} else {
+				activeCodec = "h265"
+			}
+			args = buildLinuxHEVCFFmpegArgs(x11Display, targetDisplay, fps, bitrateKbps, maxW, maxH, encoder, hdrOK, opts.AllowTestPattern, showCursor)
+		} else if reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && !opts.AllowTestPattern && (hwEnc == "h264_vaapi" || hwEnc == "h264_nvenc")) {
 			if hwEnc == "" {
 				hwEnc = "libx264"
 			}
 			activeCodec = "h264"
-			args = buildLinuxH264FFmpegArgs(x11Display, targetDisplay, fps, bitrateKbps, hwEnc, opts.AllowTestPattern, showCursor)
+			args = buildLinuxH264FFmpegArgs(x11Display, targetDisplay, fps, bitrateKbps, maxW, maxH, hwEnc, opts.AllowTestPattern, showCursor)
 		} else {
 			activeCodec = "vp8"
 			args = buildLinuxFFmpegArgs(x11Display, targetDisplay, fps, bitrateKbps, opts.AllowTestPattern, showCursor)
@@ -447,7 +524,7 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			}
 		}()
 
-		if useCtrlStdin {
+		if useFramedPackets {
 			// Framed Access Unit protocol ([4B lenBE][8B durNsBE][1B flags])
 			// delivers every encoded H.264/VP8 frame with zero 1-frame lookahead lag.
 			br := bufio.NewReaderSize(stdout, 256*1024)
@@ -491,8 +568,8 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			}
 		}
 
-		if activeCodec == "h264" {
-			reader := NewH264Reader(stdout)
+		if activeCodec == "h264" || activeCodec == "h265" || activeCodec == "h265_hdr" {
+			reader := newAnnexBFrameReader(stdout, activeCodec)
 			for {
 				select {
 				case <-runCtx.Done():
@@ -618,10 +695,10 @@ func (c *LinuxCapturer) Tune(fps, bitrateKbps int) error {
 		fps = 120
 	}
 	if bitrateKbps <= 0 {
-		bitrateKbps = 6000
+		bitrateKbps = 12000
 	}
-	if bitrateKbps > 25000 {
-		bitrateKbps = 25000
+	if bitrateKbps > 40000 {
+		bitrateKbps = 40000
 	}
 	c.stdinMu.Lock()
 	defer c.stdinMu.Unlock()
@@ -723,8 +800,11 @@ func detectLinuxH264FFmpegEncoder() string {
 	return "libx264"
 }
 
-func buildLinuxH264FFmpegArgs(x11Display string, target *DisplayInfo, fps, bitrateKbps int, encoder string, allowTestPattern, showCursor bool) []string {
-	args := []string{"-hide_banner", "-loglevel", "error"}
+func buildLinuxH264FFmpegArgs(x11Display string, target *DisplayInfo, fps, bitrateKbps, maxW, maxH int, encoder string, allowTestPattern, showCursor bool) []string {
+	if maxW <= 0 || maxH <= 0 {
+		maxW, maxH = 3840, 2160
+	}
+	args := []string{"-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay"}
 	if encoder == "h264_vaapi" {
 		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
 	}
@@ -751,29 +831,38 @@ func buildLinuxH264FFmpegArgs(x11Display string, target *DisplayInfo, fps, bitra
 		)
 	}
 
+	scaleExpr := fmt.Sprintf("scale=min(%d\\,iw):min(%d\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2", maxW, maxH)
 	switch encoder {
 	case "h264_vaapi":
 		args = append(args,
-			"-vf", "format=nv12,hwupload",
+			"-vf", scaleExpr+",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload",
 			"-c:v", "h264_vaapi",
-			"-profile:v", "constrained_baseline",
+			"-profile:v", "high",
+			"-rc_mode", "CBR",
+			"-bf", "0",
+			"-idr_interval", "0",
 		)
 	case "h264_nvenc":
 		args = append(args,
+			"-vf", scaleExpr+",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
 			"-c:v", "h264_nvenc",
 			"-preset", "p1",
 			"-tune", "ull",
-			"-profile:v", "baseline",
+			"-zerolatency", "1",
+			"-bf", "0",
+			"-profile:v", "high",
+			"-pix_fmt", "nv12",
 		)
 	default:
 		args = append(args,
+			"-vf", scaleExpr+",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
 			"-c:v", "libx264",
 			"-preset", "ultrafast",
 			"-tune", "zerolatency",
 			"-bf", "0",
-			"-profile:v", "baseline",
+			"-profile:v", "high",
 			"-pix_fmt", "yuv420p",
-			"-x264-params", "sliced-threads=0:repeat-headers=1:qpmax=34",
+			"-x264-params", "sliced-threads=0:repeat-headers=1:qpmax=28",
 		)
 	}
 	maxRate := int(float64(bitrateKbps) * 1.35)
@@ -785,7 +874,7 @@ func buildLinuxH264FFmpegArgs(x11Display string, target *DisplayInfo, fps, bitra
 		"-b:v", fmt.Sprintf("%dk", bitrateKbps),
 		"-maxrate", fmt.Sprintf("%dk", maxRate),
 		"-bufsize", fmt.Sprintf("%dk", bufSize),
-		"-g", strconv.Itoa(fps),
+		"-g", strconv.Itoa(min(max(fps, 30), 60)),
 		"-f", "h264",
 		"pipe:1",
 	)
@@ -833,4 +922,90 @@ func probeDRMDisplays() []DisplayInfo {
 		idx++
 	}
 	return out
+}
+
+// buildLinuxHEVCFFmpegArgs builds hardware HEVC Main (BT.709) or 10-bit HEVC
+// Main10 HDR (BT.2020 + SMPTE ST 2084 PQ) ffmpeg arguments for Linux X11.
+func buildLinuxHEVCFFmpegArgs(x11Display string, target *DisplayInfo, fps, bitrateKbps, maxW, maxH int, encoder string, hdr, allowTestPattern, showCursor bool) []string {
+	if maxW <= 0 || maxH <= 0 {
+		maxW, maxH = 3840, 2160
+	}
+	args := []string{"-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay"}
+	if encoder == "hevc_vaapi" {
+		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
+	}
+	if x11Display != "" && !allowTestPattern {
+		inputSpec := x11Display
+		drawMouse := "1"
+		if !showCursor {
+			drawMouse = "0"
+		}
+		args = append(args, "-f", "x11grab", "-draw_mouse", drawMouse, "-framerate", strconv.Itoa(fps))
+		if target != nil && target.Width > 0 && target.Height > 0 {
+			args = append(args, "-video_size", fmt.Sprintf("%dx%d", target.Width, target.Height))
+			inputSpec = fmt.Sprintf("%s+%d,%d", x11Display, target.X, target.Y)
+		}
+		args = append(args, "-i", inputSpec)
+	} else {
+		patternFPS := fps
+		if patternFPS > 15 {
+			patternFPS = 15
+		}
+		args = append(args,
+			"-re", "-f", "lavfi",
+			"-i", fmt.Sprintf("smptebars=size=960x540:rate=%d", patternFPS),
+		)
+	}
+
+	scaleExpr := fmt.Sprintf("scale=min(%d\\,iw):min(%d\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2", maxW, maxH)
+	profile := "main"
+	if hdr {
+		profile = "main10"
+	}
+	if encoder == "hevc_vaapi" {
+		if hdr {
+			args = append(args, "-vf", scaleExpr+",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload,scale_vaapi=format=p010:out_color_matrix=bt2020nc:out_color_primaries=bt2020:out_color_transfer=smpte2084")
+		} else {
+			args = append(args, "-vf", scaleExpr+",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload")
+		}
+		args = append(args,
+			"-c:v", "hevc_vaapi",
+			"-profile:v", profile,
+			"-rc_mode", "CBR",
+			"-bf", "0",
+			"-idr_interval", "0",
+			"-aud", "1",
+		)
+	} else {
+		pixFmt := "nv12"
+		if hdr {
+			pixFmt = "p010le"
+			args = append(args, "-vf", scaleExpr+",setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv")
+		} else {
+			args = append(args, "-vf", scaleExpr+",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv")
+		}
+		args = append(args,
+			"-c:v", encoder,
+			"-preset", "p1",
+			"-tune", "ull",
+			"-zerolatency", "1",
+			"-bf", "0",
+			"-profile:v", profile,
+			"-pix_fmt", pixFmt,
+		)
+	}
+	maxRate := int(float64(bitrateKbps) * 1.35)
+	bufSize := bitrateKbps / 2
+	if bufSize < 500 {
+		bufSize = 500
+	}
+	args = append(args,
+		"-b:v", fmt.Sprintf("%dk", bitrateKbps),
+		"-maxrate", fmt.Sprintf("%dk", maxRate),
+		"-bufsize", fmt.Sprintf("%dk", bufSize),
+		"-g", strconv.Itoa(min(max(fps, 30), 60)),
+		"-f", "hevc",
+		"pipe:1",
+	)
+	return args
 }

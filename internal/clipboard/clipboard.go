@@ -11,6 +11,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"mime"
+	"strings"
 	"sync"
 	"time"
 )
@@ -21,7 +23,8 @@ var (
 	// ErrPayloadTooLarge indicates a clipboard item exceeds the configured size cap.
 	ErrPayloadTooLarge = errors.New("clipboard payload exceeds maximum allowed bytes")
 	// ErrLoopSuppressed indicates the digest was recently applied/seen and skipped to avoid echo loops.
-	ErrLoopSuppressed = errors.New("clipboard payload suppressed by SHA-256 loop guard")
+	ErrLoopSuppressed  = errors.New("clipboard payload suppressed by SHA-256 loop guard")
+	ErrUnsupportedMIME = errors.New("unsupported clipboard MIME type")
 )
 
 // Item represents a clipboard payload observed locally or received from a peer.
@@ -29,6 +32,31 @@ type Item struct {
 	MIMEType  string
 	Data      []byte
 	Sensitive bool
+}
+
+// NormalizeMIME permits only interoperable data formats. File references and
+// arbitrary application types must never be installed by a remote peer.
+func NormalizeMIME(value string) (string, error) {
+	if strings.TrimSpace(value) == "" {
+		return "text/plain", nil
+	}
+	t, _, err := mime.ParseMediaType(value)
+	if err != nil {
+		return "", ErrUnsupportedMIME
+	}
+	switch strings.ToLower(t) {
+	case "text/plain", "text/html", "image/png":
+		return strings.ToLower(t), nil
+	default:
+		return "", ErrUnsupportedMIME
+	}
+}
+
+// Fingerprint includes the type, so identical bytes copied as text and HTML
+// remain distinct clipboard changes. Wire digests continue to hash data only.
+func Fingerprint(item Item) string {
+	t, _ := NormalizeMIME(item.MIMEType)
+	return t + ":" + ComputeSHA256(item.Data)
 }
 
 // Syncer abstracts OS clipboard read/write/watch operations.
@@ -100,12 +128,13 @@ func (g *LoopGuard) CheckAndRecord(item Item) (string, error) {
 	}
 
 	digest := ComputeSHA256(item.Data)
+	key := Fingerprint(item)
 	now := g.now()
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if exp, ok := g.seen[digest]; ok && now.Before(exp) {
+	if exp, ok := g.seen[key]; ok && now.Before(exp) {
 		return digest, ErrLoopSuppressed
 	}
 	if len(g.seen) >= 32 {
@@ -125,7 +154,7 @@ func (g *LoopGuard) CheckAndRecord(item Item) (string, error) {
 			delete(g.seen, oldestKey)
 		}
 	}
-	g.seen[digest] = now.Add(g.ttl)
+	g.seen[key] = now.Add(g.ttl)
 	return digest, nil
 }
 
@@ -135,4 +164,12 @@ func (g *LoopGuard) pruneLocked(now time.Time) {
 			delete(g.seen, k)
 		}
 	}
+}
+
+// Forget permits a retry after an OS clipboard write failed. Failed writes
+// must not poison the deduplication window.
+func (g *LoopGuard) Forget(item Item) {
+	g.mu.Lock()
+	delete(g.seen, Fingerprint(item))
+	g.mu.Unlock()
 }

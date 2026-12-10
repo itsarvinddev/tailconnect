@@ -1142,7 +1142,11 @@ private struct CaptureBridgeCommand: Decodable {
     let kind: String
     let display_id: String?
     let fps: Int?
+    let max_width: Int?
+    let max_height: Int?
     let bitrate_kbps: Int?
+    let codec: String?
+    let hdr: Bool?
     let audio_enabled: Bool?
     let exclude_self_audio: Bool?
     let show_cursor: Bool?
@@ -1443,7 +1447,13 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     private var fdClosed = false
     private var headerSent = false
     private let targetDisplayID: CGDirectDisplayID
+    let videoCodec: String
+    let isHDR: Bool
     private var targetFPS: Int
+    private var maxWidth: Int
+    private var maxHeight: Int
+    private var nativeWidth: Int = 1920
+    private var nativeHeight: Int = 1080
     private var bitrateKbps: Int
     private let captureAudio: Bool
     private let excludeSelfAudio: Bool
@@ -1464,11 +1474,19 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     private var audioActive = false
     private var onStopped: (() -> Void)?
 
+    private var isHEVC: Bool {
+        return videoCodec == "h265" || videoCodec == "h265_hdr"
+    }
+
     init(
         clientFD: Int32,
         displayID: CGDirectDisplayID,
         fps: Int,
+        maxWidth: Int,
+        maxHeight: Int,
         bitrateKbps: Int,
+        codec: String,
+        hdr: Bool,
         captureAudio: Bool,
         excludeSelfAudio: Bool,
         showCursor: Bool,
@@ -1476,13 +1494,46 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     ) {
         self.clientFD = clientFD
         self.targetDisplayID = displayID
+        let normCodec = codec.lowercased()
+        let wantHDR = hdr || normCodec == "h265_hdr" || normCodec == "hevc_hdr"
+        if wantHDR {
+            if #available(macOS 15.0, *) {
+                self.isHDR = true
+                self.videoCodec = "h265_hdr"
+            } else {
+                self.isHDR = false
+                self.videoCodec = "h265"
+            }
+        } else if normCodec == "h265" || normCodec == "hevc" {
+            self.isHDR = false
+            self.videoCodec = "h265"
+        } else {
+            self.isHDR = false
+            self.videoCodec = "h264"
+        }
         self.targetFPS = max(5, min(fps, 120))
-        self.bitrateKbps = max(300, min(bitrateKbps, 25000))
+        self.maxWidth = max(640, min(maxWidth > 0 ? maxWidth : 3840, 7680))
+        self.maxHeight = max(360, min(maxHeight > 0 ? maxHeight : 2160, 4320))
+        self.bitrateKbps = max(300, min(bitrateKbps, 40000))
         self.captureAudio = captureAudio
         self.excludeSelfAudio = excludeSelfAudio
         self.showCursor = showCursor
         self.onStopped = onStopped
         super.init()
+    }
+
+    private func computeScaledDimensions(srcW: Int, srcH: Int, boundW: Int, boundH: Int) -> (Int, Int) {
+        var w = max(srcW, 2)
+        var h = max(srcH, 2)
+        if w > boundW || h > boundH {
+            let scale = min(Double(boundW) / Double(w), Double(boundH) / Double(h))
+            w = max(2, Int((Double(w) * scale).rounded()) & ~1)
+            h = max(2, Int((Double(h) * scale).rounded()) & ~1)
+        } else {
+            w = max(2, w & ~1)
+            h = max(2, h & ~1)
+        }
+        return (w, h)
     }
 
     func start(completion: @escaping (Result<(Int, Int, Int, Bool), Error>) -> Void) {
@@ -1502,28 +1553,21 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                 return
             }
 
-            // Cap capture resolution at 1920x1080 (preserving aspect ratio, even dimensions)
-            // for crisp, ultra-low-latency streaming across Tailscale & Wi-Fi.
-            var w = max(chosen.width, 2)
-            var h = max(chosen.height, 2)
+            // Capture up to native Retina pixel dimensions bounded by maxWidth x maxHeight
+            // (default 3840x2160), preserving aspect ratio and even pixel alignment.
+            var srcW = max(chosen.width, 2)
+            var srcH = max(chosen.height, 2)
             if let mode = CGDisplayCopyDisplayMode(chosen.displayID) {
                 let pw = mode.pixelWidth
                 let ph = mode.pixelHeight
                 if pw > 0 && ph > 0 {
-                    w = pw
-                    h = ph
+                    srcW = pw
+                    srcH = ph
                 }
             }
-            let maxW = 1920
-            let maxH = 1080
-            if w > maxW || h > maxH {
-                let scale = min(Double(maxW) / Double(w), Double(maxH) / Double(h))
-                w = max(2, Int((Double(w) * scale).rounded()) & ~1)
-                h = max(2, Int((Double(h) * scale).rounded()) & ~1)
-            } else {
-                w = max(2, w & ~1)
-                h = max(2, h & ~1)
-            }
+            self.nativeWidth = srcW
+            self.nativeHeight = srcH
+            let (w, h) = self.computeScaledDimensions(srcW: srcW, srcH: srcH, boundW: self.maxWidth, boundH: self.maxHeight)
             self.outWidth = w
             self.outHeight = h
 
@@ -1535,8 +1579,20 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                 let cfg = SCStreamConfiguration()
                 cfg.width = w
                 cfg.height = h
-                cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-                cfg.colorSpaceName = CGColorSpace.sRGB
+                if self.isHDR {
+                    cfg.pixelFormat = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                    cfg.colorSpaceName = CGColorSpace.itur_2100_PQ
+                    if #available(macOS 15.0, *) {
+                        cfg.captureDynamicRange = .hdrLocalDisplay
+                    }
+                } else {
+                    cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                    cfg.colorSpaceName = CGColorSpace.itur_709
+                    if #available(macOS 15.0, *) {
+                        // Hardware HDR->SDR tone-mapping when streaming an XDR display to SDR viewers.
+                        cfg.captureDynamicRange = .SDR
+                    }
+                }
                 cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(self.targetFPS))
                 cfg.queueDepth = 3
                 cfg.showsCursor = self.showCursor
@@ -1583,14 +1639,17 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
 
     private func setupEncoder(width: Int, height: Int) throws {
         var sess: VTCompressionSession?
-        let encoderSpec: [CFString: Any] = [
-            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true
+        let codecType: CMVideoCodecType = isHEVC ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
+        var encoderSpec: [CFString: Any] = [
+            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
+            kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: isHEVC,
+            kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true
         ]
-        let status = VTCompressionSessionCreate(
+        var status = VTCompressionSessionCreate(
             allocator: nil,
             width: Int32(width),
             height: Int32(height),
-            codecType: kCMVideoCodecType_H264,
+            codecType: codecType,
             encoderSpecification: encoderSpec as CFDictionary,
             imageBufferAttributes: nil,
             compressedDataAllocator: nil,
@@ -1598,13 +1657,50 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             refcon: nil,
             compressionSessionOut: &sess
         )
+        if status != noErr || sess == nil {
+            // Fallback without EnableLowLatencyRateControl on older Intel Macs.
+            encoderSpec.removeValue(forKey: kVTVideoEncoderSpecification_EnableLowLatencyRateControl)
+            sess = nil
+            status = VTCompressionSessionCreate(
+                allocator: nil,
+                width: Int32(width),
+                height: Int32(height),
+                codecType: codecType,
+                encoderSpecification: encoderSpec as CFDictionary,
+                imageBufferAttributes: nil,
+                compressedDataAllocator: nil,
+                outputCallback: nil,
+                refcon: nil,
+                compressionSessionOut: &sess
+            )
+        }
         guard status == noErr, let session = sess else {
             throw NSError(domain: "TailAssistCapture", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "VTCompressionSessionCreate failed (\(status))"])
         }
 
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel)
+        if isHDR {
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_HEVC_Main10_AutoLevel)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_2020)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_2020)
+        } else if isHEVC {
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_HEVC_Main_AutoLevel)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+        } else {
+            // H.264 High Profile (CABAC + 8x8 DCT) for sharper text and 25-35% better efficiency;
+            // fall back cleanly to Constrained Baseline if the device rejects High.
+            let profStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
+            if profStatus != noErr {
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel)
+            }
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+        }
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: targetFPS))
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: min(max(targetFPS, 30), 120)))
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 1.5))
@@ -1614,6 +1710,9 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         let dataRateLimits: [NSNumber] = [NSNumber(value: maxBytesPerSec), NSNumber(value: 1)]
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits as CFArray)
         VTCompressionSessionPrepareToEncodeFrames(session)
+        if let prev = compressionSession {
+            VTCompressionSessionInvalidate(prev)
+        }
         compressionSession = session
     }
 
@@ -1643,15 +1742,42 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         }
     }
 
-    func tune(fps: Int, bitrateKbps: Int) {
+    func tune(fps: Int, bitrateKbps: Int, maxWidth: Int? = nil, maxHeight: Int? = nil) {
         queue.async { [weak self] in
             guard let self, !self.stopped else { return }
             let clampedFPS = max(5, min(fps, 120))
-            let clampedKbps = max(300, min(bitrateKbps, 25000))
+            let clampedKbps = max(300, min(bitrateKbps, 40000))
             let fpsChanged = clampedFPS != self.targetFPS
             let brChanged = clampedKbps != self.bitrateKbps
             self.targetFPS = clampedFPS
             self.bitrateKbps = clampedKbps
+
+            var resChanged = false
+            if let mw = maxWidth, let mh = maxHeight, mw > 0, mh > 0 {
+                let boundW = max(640, min(mw, 7680))
+                let boundH = max(360, min(mh, 4320))
+                self.maxWidth = boundW
+                self.maxHeight = boundH
+                let (newW, newH) = self.computeScaledDimensions(srcW: self.nativeWidth, srcH: self.nativeHeight, boundW: boundW, boundH: boundH)
+                if newW != self.outWidth || newH != self.outHeight {
+                    self.outWidth = newW
+                    self.outHeight = newH
+                    resChanged = true
+                }
+            }
+
+            if resChanged {
+                self.lastPixelBuffer = nil
+                self.forceNextKeyframe = true
+                try? self.setupEncoder(width: self.outWidth, height: self.outHeight)
+                if let activeStream = self.stream, let cfg = self.streamConfig {
+                    cfg.width = self.outWidth
+                    cfg.height = self.outHeight
+                    cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(clampedFPS))
+                    activeStream.updateConfiguration(cfg) { _ in }
+                }
+                return
+            }
 
             if let session = self.compressionSession, (fpsChanged || brChanged) {
                 let avgBits = clampedKbps * 1000
@@ -1855,25 +1981,20 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         var nalHeaderLen: Int32 = 4
         if let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer) {
             var paramCount = 0
-            CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+            let getParameterSet = isHEVC
+                ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex
+                : CMVideoFormatDescriptionGetH264ParameterSetAtIndex
+            _ = getParameterSet(
                 fmtDesc,
-                parameterSetIndex: 0,
-                parameterSetPointerOut: nil,
-                parameterSetSizeOut: nil,
-                parameterSetCountOut: &paramCount,
-                nalUnitHeaderLengthOut: &nalHeaderLen
+                0, nil, nil, &paramCount, &nalHeaderLen
             )
             if isKeyFrame && paramCount > 0 {
                 for idx in 0..<paramCount {
                     var ptr: UnsafePointer<UInt8>?
                     var size = 0
-                    let st = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                    let st = getParameterSet(
                         fmtDesc,
-                        parameterSetIndex: idx,
-                        parameterSetPointerOut: &ptr,
-                        parameterSetSizeOut: &size,
-                        parameterSetCountOut: nil,
-                        nalUnitHeaderLengthOut: nil
+                        idx, &ptr, &size, nil, nil
                     )
                     if st == noErr, let p = ptr, size > 0 {
                         annexB.append(contentsOf: startCode)
@@ -2097,7 +2218,12 @@ private final class NativeCaptureSocketServer {
             let cur = activeSession
             sessionLock.unlock()
             if let cur {
-                cur.tune(fps: cmd.fps ?? 30, bitrateKbps: cmd.bitrate_kbps ?? 6000)
+                cur.tune(
+                    fps: cmd.fps ?? 60,
+                    bitrateKbps: cmd.bitrate_kbps ?? 12000,
+                    maxWidth: cmd.max_width,
+                    maxHeight: cmd.max_height
+                )
                 sendJSONLine(fd, "{\"ok\":true}")
             } else {
                 sendJSONLine(fd, "{\"ok\":false,\"error\":\"no active session\"}")
@@ -2116,8 +2242,11 @@ private final class NativeCaptureSocketServer {
             let targetCGID = allDisplays.first(where: { $0.0.id == requested })?.1
                 ?? allDisplays.first?.1
                 ?? CGMainDisplayID()
-            let fps = cmd.fps ?? 30
-            let bitrate = cmd.bitrate_kbps ?? 6000
+            let fps = cmd.fps ?? 60
+            let maxW = cmd.max_width ?? 3840
+            let maxH = cmd.max_height ?? 2160
+            let bitrate = cmd.bitrate_kbps ?? 12000
+            let hdr = cmd.hdr ?? false
             let audioEnabled = cmd.audio_enabled ?? true
             let excludeSelfAudio = cmd.exclude_self_audio ?? true
             let showCursor = cmd.show_cursor ?? true
@@ -2127,7 +2256,11 @@ private final class NativeCaptureSocketServer {
                 clientFD: fd,
                 displayID: targetCGID,
                 fps: fps,
+                maxWidth: maxW,
+                maxHeight: maxH,
                 bitrateKbps: bitrate,
+                codec: cmd.codec ?? "h264",
+                hdr: hdr,
                 captureAudio: audioEnabled,
                 excludeSelfAudio: excludeSelfAudio,
                 showCursor: showCursor,
@@ -2148,7 +2281,7 @@ private final class NativeCaptureSocketServer {
             session.start { [weak self] result in
                 switch result {
                 case .success(let (w, h, actualFPS, audioOK)):
-                    _ = session.sendControlHeader("{\"ok\":true,\"width\":\(w),\"height\":\(h),\"fps\":\(actualFPS),\"audio\":\(audioOK ? "true" : "false")}\n")
+                    _ = session.sendControlHeader("{\"ok\":true,\"width\":\(w),\"height\":\(h),\"fps\":\(actualFPS),\"audio\":\(audioOK ? "true" : "false"),\"codec\":\"\(session.videoCodec)\",\"hdr\":\(session.isHDR ? "true" : "false")}\n")
                 case .failure(let err):
                     let escaped = err.localizedDescription
                         .replacingOccurrences(of: "\\", with: "\\\\")

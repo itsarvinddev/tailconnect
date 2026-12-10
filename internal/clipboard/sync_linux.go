@@ -70,11 +70,7 @@ func (s *SystemSyncer) Read(ctx context.Context) (Item, error) {
 	}
 
 	if xclip, err := s.findBin("xclip"); err == nil {
-		out, err := exec.CommandContext(ctx, xclip, "-o", "-selection", "clipboard").Output()
-		if err != nil {
-			return Item{}, err
-		}
-		return Item{MIMEType: "text/plain", Data: out}, nil
+		return readX11Clipboard(ctx, xclip)
 	}
 
 	if wlPaste, err := s.findBin("wl-paste"); err == nil {
@@ -86,40 +82,93 @@ func (s *SystemSyncer) Read(ctx context.Context) (Item, error) {
 
 func readWaylandClipboard(ctx context.Context, wlPaste string) (Item, error) {
 	// Check offered MIME types for KDE/GNOME password manager secret hint.
-	if typesOut, tErr := exec.CommandContext(ctx, wlPaste, "--list-types").Output(); tErr == nil {
-		if strings.Contains(strings.ToLower(string(typesOut)), "passwordmanagerhint") {
+	selected := "text/plain"
+	if typesOut, tErr := limitedOutput(ctx, wlPaste, "--list-types"); tErr == nil {
+		if sensitiveTypes(string(typesOut)) {
 			return Item{MIMEType: "text/plain", Sensitive: true}, nil
 		}
+		var ok bool
+		selected, ok = preferredMIME(string(typesOut))
+		if !ok {
+			return Item{}, ErrUnsupportedMIME
+		}
 	}
-	out, err := exec.CommandContext(ctx, wlPaste, "--no-newline").Output()
+	out, err := limitedOutput(ctx, wlPaste, "--no-newline", "--type", selected)
 	if err != nil {
 		return Item{}, err
 	}
-	return Item{MIMEType: "text/plain", Data: out}, nil
+	m, _ := NormalizeMIME(selected)
+	item := Item{MIMEType: m, Data: out}
+	return item, ValidateItem(item)
+}
+
+func readX11Clipboard(ctx context.Context, xclip string) (Item, error) {
+	selected := "UTF8_STRING"
+	if typesOut, err := limitedOutput(ctx, xclip, "-o", "-selection", "clipboard", "-target", "TARGETS"); err == nil {
+		if sensitiveTypes(string(typesOut)) {
+			return Item{Sensitive: true}, nil
+		}
+		var ok bool
+		selected, ok = preferredMIME(string(typesOut))
+		if !ok {
+			return Item{}, ErrUnsupportedMIME
+		}
+	}
+	out, err := limitedOutput(ctx, xclip, "-o", "-selection", "clipboard", "-target", selected)
+	if err != nil {
+		return Item{}, err
+	}
+	m, err := NormalizeMIME(selected)
+	if err != nil {
+		m = "text/plain"
+	}
+	item := Item{MIMEType: m, Data: out}
+	return item, ValidateItem(item)
 }
 
 func (s *SystemSyncer) Write(ctx context.Context, item Item) error {
-	if item.Sensitive {
-		return ErrSensitiveContent
+	if err := ValidateItem(item); err != nil {
+		return err
 	}
+	m, _ := NormalizeMIME(item.MIMEType)
 	if s.isWayland() {
 		if wlCopy, err := s.findBin("wl-copy"); err == nil {
-			cmd := exec.CommandContext(ctx, wlCopy)
+			cmd := exec.CommandContext(ctx, wlCopy, "--type", m)
 			cmd.Stdin = bytes.NewReader(item.Data)
 			return cmd.Run()
 		}
 	}
 	if xclip, err := s.findBin("xclip"); err == nil {
-		cmd := exec.CommandContext(ctx, xclip, "-i", "-selection", "clipboard")
+		cmd := exec.CommandContext(ctx, xclip, "-i", "-selection", "clipboard", "-target", m)
 		cmd.Stdin = bytes.NewReader(item.Data)
 		return cmd.Run()
 	}
 	if wlCopy, err := s.findBin("wl-copy"); err == nil {
-		cmd := exec.CommandContext(ctx, wlCopy)
+		cmd := exec.CommandContext(ctx, wlCopy, "--type", m)
 		cmd.Stdin = bytes.NewReader(item.Data)
 		return cmd.Run()
 	}
 	return errors.New("no Linux clipboard utility (wl-copy/xclip) found")
+}
+
+func (s *SystemSyncer) WriteFiles(ctx context.Context, paths []string) error {
+	if err := validateFilePaths(paths); err != nil {
+		return err
+	}
+	data := fileURIs(paths)
+	if s.isWayland() {
+		if bin, err := s.findBin("wl-copy"); err == nil {
+			cmd := exec.CommandContext(ctx, bin, "--type", "text/uri-list")
+			cmd.Stdin = bytes.NewReader(data)
+			return cmd.Run()
+		}
+	}
+	if bin, err := s.findBin("xclip"); err == nil {
+		cmd := exec.CommandContext(ctx, bin, "-i", "-selection", "clipboard", "-target", "text/uri-list")
+		cmd.Stdin = bytes.NewReader(data)
+		return cmd.Run()
+	}
+	return errors.New("no Linux clipboard utility supports file references")
 }
 
 func (s *SystemSyncer) Watch(ctx context.Context) (<-chan Item, error) {
@@ -152,7 +201,7 @@ func (s *SystemSyncer) Watch(ctx context.Context) (<-chan Item, error) {
 				if err != nil {
 					continue
 				}
-				h := ComputeSHA256(item.Data)
+				h := Fingerprint(item)
 				if item.Sensitive || h != lastHash {
 					lastHash = h
 					select {
@@ -208,7 +257,7 @@ func (s *SystemSyncer) watchWayland(ctx context.Context) (<-chan Item, error) {
 			if readErr != nil {
 				continue
 			}
-			h := ComputeSHA256(item.Data)
+			h := Fingerprint(item)
 			if item.Sensitive || h != lastHash {
 				lastHash = h
 				select {

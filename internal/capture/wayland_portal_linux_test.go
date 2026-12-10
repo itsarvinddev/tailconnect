@@ -128,19 +128,35 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 		"glupload",
 		"glcolorscale",
 		"glcolorconvert",
-		"video/x-raw(memory:GLMemory),format=I420,width=1920,height=804",
+		"video/x-raw(memory:GLMemory),format=I420,width=3440,height=1440",
 		"gldownload",
 		"sliced-threads=false",
-		"qp-max=32",
+		"qp-max=28",
 		"bitrate=1250",
 		"key-int-max=120",
 		"option-string=repeat-headers=1",
-		"video/x-h264,stream-format=byte-stream,alignment=au,profile=constrained-baseline",
+		"video/x-h264,stream-format=byte-stream,alignment=au,profile=high",
 		"sync=false",
 	} {
 		if !slices.Contains(mutterH264, want) {
 			t.Fatalf("expected %q in Mutter H.264 gst args: %v", want, mutterH264)
 		}
+	}
+	// Verify Balanced 1080p cap scales 3440x1440 down to 1920x804 cleanly.
+	mutter1080 := buildWaylandH264GstArgsWithGL(92, -1, 30, 6000, "x264enc", true, 3440, 1440, 1920, 1080)
+	if !slices.Contains(mutter1080, "video/x-raw(memory:GLMemory),format=I420,width=1920,height=804") {
+		t.Fatalf("expected 1920x804 cap when maxBounds=1920x1080: %v", mutter1080)
+	}
+	// Verify native VA-API pipeline skips glcolorscale at 1:1 3440x1440.
+	vaPrimary, vaFallback, vaW, vaH := buildWaylandVAAPICapturePipelines(92, -1, 120, 3440, 1440, 3840, 2160)
+	if vaW != 3440 || vaH != 1440 {
+		t.Fatalf("expected native 3440x1440 VA-API capture dims, got %dx%d", vaW, vaH)
+	}
+	if !strings.Contains(vaPrimary, "format=NV12,width=3440,height=1440") || strings.Contains(vaPrimary, "glcolorscale") {
+		t.Fatalf("expected 1:1 native VA-API GL pipeline without glcolorscale: %s", vaPrimary)
+	}
+	if !strings.Contains(vaFallback, "format=NV12") {
+		t.Fatalf("expected NV12 CPU fallback pipeline: %s", vaFallback)
 	}
 	appsinkStr := buildWaylandAppsinkPipelineString(mutterH264)
 	if !strings.Contains(appsinkStr, "appsink name=sink sync=false max-buffers=1 drop=true") || strings.Contains(appsinkStr, "fdsink") || strings.Contains(appsinkStr, "videorate") {
@@ -277,5 +293,74 @@ func TestMutterScreenCastLiveSmoke(t *testing.T) {
 		if err := lt.Tune(120, 18000); err != nil && err != ErrNotImplemented {
 			t.Fatalf("LiveTuner.Tune(120, 18000) failed: %v", err)
 		}
+	}
+	_ = c.Stop()
+
+	// Verify live hardware VA-API HEVC Main (8-bit BT.709) and HEVC Main10 HDR
+	// (10-bit BT.2020 PQ) directly from GNOME Mutter at native 3440x1440.
+	caps := c.Capabilities(ctx)
+	if !caps.HEVCSupported {
+		t.Skip("host GPU does not advertise VA-API HEVC")
+	}
+	for _, tc := range []struct {
+		name      string
+		codec     string
+		hdr       bool
+		wantCodec string
+		wantProf  string
+		wantTrc   string
+	}{
+		{"hevc_main_bt709", "h265", false, "h265", "Main", "bt709"},
+		{"hevc_main10_hdr_pq", "h265_hdr", true, "h265_hdr", "Main 10", "smpte2084"},
+	} {
+		if tc.hdr && !caps.HDRSupported {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			runCtx, runCancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer runCancel()
+			ch := make(chan VideoFrame, 8)
+			tStart := time.Now()
+			if err := c.Start(runCtx, CaptureOptions{
+				DisplayID:   "display-0",
+				TargetFPS:   60,
+				MaxWidth:    3840,
+				MaxHeight:   2160,
+				Codec:       tc.codec,
+				HDR:         tc.hdr,
+				BitrateKbps: 20000,
+				ShowCursor:  &show,
+				OnVideoFrame: func(f VideoFrame) {
+					select {
+					case ch <- f:
+					default:
+					}
+				},
+			}); err != nil {
+				t.Fatalf("Start(%s) failed: %v", tc.name, err)
+			}
+			defer func() { _ = c.Stop() }()
+			select {
+			case f := <-ch:
+				t.Logf("LIVE MUTTER %s FIRST FRAME in %v: codec=%s key=%v bytes=%d", tc.name, time.Since(tStart), f.Codec, f.KeyFrame, len(f.Data))
+				if f.Codec != tc.wantCodec {
+					t.Fatalf("frame codec = %q, want %q", f.Codec, tc.wantCodec)
+				}
+				if ffprobe, err := exec.LookPath("ffprobe"); err == nil {
+					pr := exec.CommandContext(runCtx, ffprobe, "-v", "error", "-select_streams", "v:0",
+						"-show_entries", "stream=codec_name,profile,width,height,pix_fmt,color_space,color_transfer,color_primaries",
+						"-of", "compact", "-f", "hevc", "-i", "pipe:0")
+					pr.Stdin = strings.NewReader(string(f.Data))
+					out, _ := pr.CombinedOutput()
+					probeStr := strings.TrimSpace(string(out))
+					t.Logf("ffprobe(%s): %s", tc.name, probeStr)
+					if !strings.Contains(probeStr, "profile="+tc.wantProf) || !strings.Contains(probeStr, "color_transfer="+tc.wantTrc) {
+						t.Fatalf("unexpected ffprobe metadata for %s: %s", tc.name, probeStr)
+					}
+				}
+			case <-time.After(4 * time.Second):
+				t.Fatalf("timed out waiting for first %s frame", tc.name)
+			}
+		})
 	}
 }

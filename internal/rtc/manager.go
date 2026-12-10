@@ -23,6 +23,7 @@ type ManagerConfig struct {
 	OnChannelOpen           func(roomID, peerID string, label DataChannelLabel)
 	OnRenegotiateOffer      func(roomID, peerID, offerSDP string)
 	OnNativeKeyframeRequest func()
+	OnViewerCodecCaps       func(roomID, peerID string, caps PeerCodecCaps)
 }
 
 type roomRTCState struct {
@@ -43,6 +44,7 @@ type Manager struct {
 
 	mu                  sync.RWMutex
 	rooms               map[string]*roomRTCState
+	tailnetOnly         map[string]bool
 	nativeTargets       atomic.Pointer[[]*PionPeerSession]
 	preferredVideoCodec string
 }
@@ -55,8 +57,32 @@ func NewManager(cfg ManagerConfig) *Manager {
 	return &Manager{
 		cfg:                 cfg,
 		rooms:               make(map[string]*roomRTCState),
+		tailnetOnly:         make(map[string]bool),
 		preferredVideoCodec: "vp8",
 	}
+}
+
+// SetRoomTailnetOnly records whether roomID's PeerConnections must restrict ICE
+// to Tailscale addresses. The policy is stored separately from roomRTCState so
+// it can be set before the first SDP offer creates the room.
+func (m *Manager) SetRoomTailnetOnly(roomID string, enabled bool) {
+	if roomID == "" {
+		return
+	}
+	m.mu.Lock()
+	if enabled {
+		m.tailnetOnly[roomID] = true
+	} else {
+		delete(m.tailnetOnly, roomID)
+	}
+	m.mu.Unlock()
+}
+
+// RoomTailnetOnly reports whether roomID enforces Tailscale-only ICE.
+func (m *Manager) RoomTailnetOnly(roomID string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.tailnetOnly[roomID]
 }
 
 // PreferredVideoCodec returns the current screen video codec ("vp8" or "h264").
@@ -96,10 +122,66 @@ func (m *Manager) SetPreferredVideoCodec(codec string) {
 	m.mu.Unlock()
 
 	for _, ref := range toUpdate {
-		if changed, err := ref.sess.SetVideoCodec(target); err == nil && changed {
+		caps := ref.sess.RemoteCodecCaps()
+		effective := target
+		if caps.H264 || caps.H265 || caps.H265Main10 {
+			switch target {
+			case "h265_hdr":
+				if !caps.H265Main10 {
+					if caps.H265 {
+						effective = "h265"
+					} else if caps.H264 {
+						effective = "h264"
+					} else {
+						effective = "vp8"
+					}
+				}
+			case "h265":
+				if !caps.H265 {
+					if caps.H264 {
+						effective = "h264"
+					} else {
+						effective = "vp8"
+					}
+				}
+			case "h264":
+				if !caps.H264 {
+					effective = "vp8"
+				}
+			}
+		}
+		if changed, err := ref.sess.SetVideoCodec(effective); err == nil && changed {
 			m.schedulePeerRenegotiation(ref.roomID, ref.peerID)
 		}
 	}
+}
+
+// CommonViewerCodecCaps returns the intersection of SDP video codec support
+// across all connected non-publisher viewers across active rooms.
+func (m *Manager) CommonViewerCodecCaps() (caps PeerCodecCaps, hasViewers bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, rs := range m.rooms {
+		if rs.screenPub != nil {
+			continue
+		}
+		for _, sess := range rs.peers {
+			if sess.cfg.PublisherOnly {
+				continue
+			}
+			c := sess.RemoteCodecCaps()
+			if !hasViewers {
+				caps = c
+				hasViewers = true
+			} else {
+				caps.H265Main10 = caps.H265Main10 && c.H265Main10
+				caps.H265 = caps.H265 && c.H265
+				caps.H264High = caps.H264High && c.H264High
+				caps.H264 = caps.H264 && c.H264
+			}
+		}
+	}
+	return caps, hasViewers
 }
 
 // Router returns the shared DataChannelRouter for registering subsystem handlers.
@@ -137,10 +219,7 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 		}
 	}
 
-	videoCodec := m.PreferredVideoCodec()
-	if videoCodec == "h264" && !sdpSupportsH264(offerSDP) {
-		videoCodec = "vp8"
-	}
+	videoCodec := pickNegotiableCodecForOffer(m.PreferredVideoCodec(), offerSDP)
 
 	var sess *PionPeerSession
 	var err error
@@ -150,6 +229,7 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 		Router:        m.cfg.Router,
 		PublisherOnly: isHostPublisher || isHostMeet || isPeerScreenPub,
 		VideoCodec:    videoCodec,
+		TailnetOnly:   m.RoomTailnetOnly(roomID),
 		OnICECandidate: func(pid, candidateJSON string) {
 			if m.cfg.OnICECandidate != nil {
 				m.cfg.OnICECandidate(roomID, pid, candidateJSON)
@@ -251,6 +331,9 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 	}
 	if needsFollowUp {
 		m.schedulePeerRenegotiation(roomID, peerID)
+	}
+	if !isHostPublisher && !isHostMeet && !isPeerScreenPub && m.cfg.OnViewerCodecCaps != nil {
+		m.cfg.OnViewerCodecCaps(roomID, peerID, sess.RemoteCodecCaps())
 	}
 	return answerSDP, nil
 }
@@ -698,6 +781,7 @@ func (m *Manager) CloseRoom(roomID string) {
 	m.mu.Lock()
 	rs := m.rooms[roomID]
 	delete(m.rooms, roomID)
+	delete(m.tailnetOnly, roomID)
 	m.rebuildNativeTargetsLocked()
 	m.mu.Unlock()
 
@@ -723,6 +807,7 @@ func (m *Manager) Close() error {
 	m.mu.Lock()
 	rooms := m.rooms
 	m.rooms = make(map[string]*roomRTCState)
+	m.tailnetOnly = make(map[string]bool)
 	var empty []*PionPeerSession
 	m.nativeTargets.Store(&empty)
 	m.mu.Unlock()
@@ -759,4 +844,27 @@ func (m *Manager) getPeer(roomID, peerID string) *PionPeerSession {
 		return rs.peers[peerID]
 	}
 	return nil
+}
+
+// AllViewersSupportVideoCodec requires at least one native screen viewer and
+// unanimous advertised decoder support before a global encoder can use HEVC.
+func (m *Manager) AllViewersSupportVideoCodec(codec string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	found := false
+	for _, rs := range m.rooms {
+		if rs.screenPub != nil {
+			continue
+		}
+		for _, sess := range rs.peers {
+			if sess.cfg.PublisherOnly {
+				continue
+			}
+			found = true
+			if !sess.SupportsVideoCodec(codec) {
+				return false
+			}
+		}
+	}
+	return found
 }

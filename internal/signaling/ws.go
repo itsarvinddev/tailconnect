@@ -418,6 +418,13 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 		s.broadcastPeerPresence(roomID, protocol.SignalPeerJoined, participant)
 	}
 
+	// A viewer just connected: turn the controlled display back on and make
+	// sure the machine will not idle-sleep while the session is live.
+	if !isVirtualPeer {
+		s.wakeHostDisplay(r.Context())
+	}
+	s.syncPowerInhibit()
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 

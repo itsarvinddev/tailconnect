@@ -75,6 +75,8 @@ func (s *Server) handleCreateTransfer(w http.ResponseWriter, r *http.Request) {
 		SizeBytes:    req.SizeBytes,
 		MIMEType:     mime,
 		ExpectedHash: req.ExpectedSHA256,
+		Destination:  files.Destination(strings.TrimSpace(req.Destination)),
+		RelativePath: strings.TrimSpace(req.RelativePath),
 	})
 	if err != nil {
 		writeTransferError(w, err)
@@ -169,6 +171,16 @@ func (s *Server) handleUploadTransferChunk(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// Bulk uploads share the uplink with the live screen stream, so yield when
+	// the congestion controller has flagged the media path.
+	if s.transferPacer != nil {
+		if declared := r.ContentLength; declared > 0 {
+			if err := s.transferPacer.Wait(r.Context(), int(declared)); err != nil {
+				return
+			}
+		}
+	}
+
 	data, err := io.ReadAll(io.LimitReader(r.Body, maxChunkUploadBytes+1))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "read_failed", err.Error())
@@ -193,6 +205,11 @@ func (s *Server) handleUploadTransferChunk(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		tr = done
+		// Best-effort delivery into the requested drop zone; the staged copy
+		// stays downloadable either way.
+		if delivered, dErr := s.files.Deliver(id); dErr == nil {
+			tr = delivered
+		}
 		s.recordAudit(r.Context(), tr.RoomID, tr.SenderPeerID, "file.completed", map[string]any{
 			"transfer_id": tr.ID,
 			"file_name":   tr.SafeFileName,
@@ -214,6 +231,11 @@ func (s *Server) handleFinalizeTransfer(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		writeTransferError(w, err)
 		return
+	}
+	// Delivery is best-effort: a finalized transfer is always downloadable from
+	// staging even when the drop zone is unavailable.
+	if delivered, dErr := s.files.Deliver(id); dErr == nil {
+		tr = delivered
 	}
 	s.recordAudit(r.Context(), tr.RoomID, tr.SenderPeerID, "file.completed", map[string]any{
 		"transfer_id": tr.ID,
@@ -330,9 +352,18 @@ func (s *Server) applyClipboardUpdate(
 	rawData []byte,
 	sensitive bool,
 ) (protocol.ClipboardEvent, protocol.ClipboardSyncResponse, int, error) {
-	mime = strings.TrimSpace(mime)
-	if mime == "" {
-		mime = "text/plain"
+	var mimeErr error
+	mime, mimeErr = clipboard.NormalizeMIME(mime)
+	if mimeErr != nil {
+		return protocol.ClipboardEvent{}, protocol.ClipboardSyncResponse{}, http.StatusBadRequest, mimeErr
+	}
+	item := clipboard.Item{MIMEType: mime, Data: rawData, Sensitive: sensitive}
+	if err := clipboard.ValidateItem(item); err != nil && !errors.Is(err, clipboard.ErrSensitiveContent) {
+		status := http.StatusBadRequest
+		if errors.Is(err, clipboard.ErrPayloadTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		return protocol.ClipboardEvent{}, protocol.ClipboardSyncResponse{}, status, err
 	}
 	origin = strings.TrimSpace(origin)
 	if origin == "" {
@@ -351,6 +382,9 @@ func (s *Server) applyClipboardUpdate(
 		})
 	} else {
 		digest = clipboard.ComputeSHA256(rawData)
+		if sensitive {
+			guardErr = clipboard.ErrSensitiveContent
+		}
 	}
 	if guardErr != nil {
 		switch {
@@ -385,27 +419,27 @@ func (s *Server) applyClipboardUpdate(
 		SentAt:        time.Now().UTC(),
 	}
 
+	// Serialize OS writes with history updates so a slower image helper cannot
+	// overwrite a newer clipboard event after it has already been acknowledged.
 	s.clipboardMu.Lock()
+	if s.clipboardSyncer != nil && origin != "p_host" {
+		wCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := s.clipboardSyncer.Write(wCtx, item)
+		cancel()
+		if err != nil {
+			s.clipboardMu.Unlock()
+			if s.clipboardGuard != nil {
+				s.clipboardGuard.Forget(item)
+			}
+			return protocol.ClipboardEvent{}, protocol.ClipboardSyncResponse{}, http.StatusBadGateway, fmt.Errorf("OS clipboard write: %w", err)
+		}
+	}
 	s.lastClipboardHash = digest
 	s.clipboardHistory = append([]protocol.ClipboardEvent{ev}, s.clipboardHistory...)
 	if len(s.clipboardHistory) > maxClipboardHistory {
 		s.clipboardHistory = s.clipboardHistory[:maxClipboardHistory]
 	}
 	s.clipboardMu.Unlock()
-
-	// Apply remote peer clipboard updates to the host OS clipboard so Ctrl+V works
-	// immediately on the host machine without manual copying.
-	if s.clipboardSyncer != nil && origin != "p_host" {
-		dataCopy := append([]byte(nil), rawData...)
-		go func() {
-			wCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = s.clipboardSyncer.Write(wCtx, clipboard.Item{
-				MIMEType: mime,
-				Data:     dataCopy,
-			})
-		}()
-	}
 
 	if roomID != "" {
 		if payload, err := json.Marshal(ev); err == nil {
@@ -979,6 +1013,8 @@ func (s *Server) handleRoomCreateTransfer(w http.ResponseWriter, r *http.Request
 		SizeBytes:    req.SizeBytes,
 		MIMEType:     mime,
 		ExpectedHash: req.ExpectedSHA256,
+		Destination:  files.Destination(strings.TrimSpace(req.Destination)),
+		RelativePath: strings.TrimSpace(req.RelativePath),
 	})
 	if err != nil {
 		writeTransferError(w, err)
@@ -1102,6 +1138,9 @@ func toProtocolTransfer(tr files.Transfer) protocol.TransferRecord {
 		ComputedSHA256:   tr.ComputedSHA256,
 		BytesTransferred: tr.BytesTransferred,
 		Status:           string(tr.Status),
+		Destination:      tr.Destination,
+		RelativePath:     tr.RelativePath,
+		DeliveredPath:    tr.DeliveredPath,
 		CreatedAt:        tr.CreatedAt,
 		UpdatedAt:        tr.UpdatedAt,
 	}
@@ -1122,4 +1161,26 @@ func writeTransferError(w http.ResponseWriter, err error) {
 	default:
 		writeError(w, http.StatusBadRequest, "transfer_error", err.Error())
 	}
+}
+
+// handleListTransferDestinations reports which drop zones this host will
+// deliver completed transfers into, so the viewer only offers zones that
+// actually exist on the controlled machine.
+func (s *Server) handleListTransferDestinations(w http.ResponseWriter, _ *http.Request) {
+	resp := protocol.TransferDestinationsResponse{
+		Destinations: []string{},
+	}
+	if s.files != nil {
+		dirs := s.files.DestinationDirs()
+		for _, dest := range []files.Destination{
+			files.DestinationDownloads,
+			files.DestinationDesktop,
+			files.DestinationClipboard,
+		} {
+			if dirs.Dir(dest) != "" {
+				resp.Destinations = append(resp.Destinations, string(dest))
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

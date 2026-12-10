@@ -24,6 +24,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/telemetry"
 	"github.com/itsarvinddev/tailassist/internal/updater"
 	"github.com/itsarvinddev/tailassist/internal/webui"
+	"github.com/itsarvinddev/tailassist/internal/wol"
 )
 
 // appVersion is overridden at release build time via -ldflags "-X main.appVersion=vX.Y.Z".
@@ -158,6 +159,9 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 	}
 
 	fileMgr, _ := files.NewManager(cfg.TransfersDir(), cfg.MaxFileBytes)
+	if fileMgr != nil {
+		fileMgr.SetDestinationDirs(files.ResolveDestinationDirs())
+	}
 
 	var inviteClient tailnet.DeviceInviteClient
 	if strings.TrimSpace(cfg.TailscaleAPIKey) != "" {
@@ -201,6 +205,7 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		AudioModels:         audioModels,
 		EnableNativeOverlay: true,
 	})
+	api.AttachWakeManager(wol.NewManager())
 
 	guestMux.Handle("/api/", api.GuestHandler())
 	guestMux.Handle("/", webui.Handler())
@@ -208,6 +213,10 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 	mux := http.NewServeMux()
 	mux.Handle("/api/", api)
 	mux.Handle("/", webui.Handler())
+
+	if err := api.ConfigureDirectNetwork(cfg.DataDir, mux, os.Getenv("TAILASSIST_DIRECT_ADDR")); err != nil {
+		logger.Warn("Direct Network unavailable", "error", err)
+	}
 
 	return &DesktopApp{
 		Config:    cfg,

@@ -3,7 +3,10 @@ import { browserKeyToHID, isMacOSName, isModifierHID, remapCrossOSKey } from './
 import {
   loadRemoteControlPrefs,
   type RemoteControlPrefs,
+  saveHDREnabledPref,
   saveMapCrossOSModifiersPref,
+  saveNativeResolutionPref,
+  savePreferredCodecPref,
   saveShowHostCursorPref,
   subscribeRemoteControlPrefs,
 } from './remotePrefs';
@@ -44,11 +47,14 @@ describe('remotePrefs', () => {
     } as unknown as Window & typeof globalThis;
   }
 
-  test('defaults to host cursor hidden and cross-OS shortcut mapping enabled', () => {
+  test('defaults to host cursor hidden, cross-OS shortcuts on, native resolution on, auto codec, HDR off', () => {
     installMockWindow();
     expect(loadRemoteControlPrefs()).toEqual({
       showHostCursor: false,
       mapCrossOSModifiers: true,
+      nativeResolution: true,
+      preferredCodec: 'auto',
+      hdrEnabled: false,
     });
   });
 
@@ -62,6 +68,9 @@ describe('remotePrefs', () => {
     expect(seen.at(-1)).toEqual({
       showHostCursor: true,
       mapCrossOSModifiers: true,
+      nativeResolution: true,
+      preferredCodec: 'auto',
+      hdrEnabled: false,
     });
 
     saveMapCrossOSModifiersPref(false);
@@ -69,6 +78,20 @@ describe('remotePrefs', () => {
     expect(seen.at(-1)).toEqual({
       showHostCursor: true,
       mapCrossOSModifiers: false,
+      nativeResolution: true,
+      preferredCodec: 'auto',
+      hdrEnabled: false,
+    });
+
+    saveNativeResolutionPref(false);
+    savePreferredCodecPref('h265');
+    saveHDREnabledPref(true);
+    expect(seen.at(-1)).toEqual({
+      showHostCursor: true,
+      mapCrossOSModifiers: false,
+      nativeResolution: false,
+      preferredCodec: 'h265',
+      hdrEnabled: true,
     });
 
     unsub();

@@ -1,0 +1,116 @@
+//go:build linux
+
+package display
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type xrandrBackend struct{ path string }
+
+func newBackend() backend {
+	if os.Getenv("WAYLAND_DISPLAY") != "" {
+		return &unsupportedBackend{"wayland", "Display mode changes are managed by your Wayland compositor. Use its display settings; virtual display creation is unavailable."}
+	}
+	if os.Getenv("DISPLAY") == "" {
+		return &unsupportedBackend{"headless", "No X11 session is active. Start a real or virtual display server before changing display modes."}
+	}
+	path, err := exec.LookPath("xrandr")
+	if err != nil {
+		return &unsupportedBackend{"x11", "Install xrandr to select existing display modes."}
+	}
+	return &xrandrBackend{path: path}
+}
+
+var resolutionPattern = regexp.MustCompile(`^([0-9]+)x([0-9]+)$`)
+
+func parseXrandr(data string) []Display {
+	displays := []Display{}
+	current := -1
+	for _, line := range strings.Split(data, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		if line[0] != ' ' && line[0] != '\t' {
+			current = -1
+			if fields[1] == "connected" {
+				displays = append(displays, Display{ID: fields[0], Name: fields[0], Modes: []Mode{}})
+				current = len(displays) - 1
+			}
+			continue
+		}
+		if current < 0 {
+			continue
+		}
+		match := resolutionPattern.FindStringSubmatch(fields[0])
+		if match == nil {
+			continue
+		}
+		w, _ := strconv.Atoi(match[1])
+		h, _ := strconv.Atoi(match[2])
+		for _, raw := range fields[1:] {
+			hz, err := strconv.ParseFloat(strings.TrimRight(raw, "*+"), 64)
+			if err != nil {
+				continue
+			}
+			mode := Mode{w, h, 1, hz}
+			if mode.Validate() != nil {
+				continue
+			}
+			displays[current].Modes = append(displays[current].Modes, mode)
+			if strings.Contains(raw, "*") {
+				displays[current].Current = mode
+			}
+		}
+	}
+	return displays
+}
+func (b *xrandrBackend) status(ctx context.Context) (Status, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, b.path, "--query").Output()
+	if err != nil {
+		return Status{}, fmt.Errorf("query X11 displays: %w", err)
+	}
+	return Status{Backend: "xrandr", CanSetMode: true, Hint: "Select an existing mode advertised by X11. Creating virtual outputs requires a display driver or virtual display server.", Displays: parseXrandr(string(out))}, nil
+}
+func (*xrandrBackend) create(context.Context, Mode) (Display, error) {
+	return Display{}, ErrUnsupported
+}
+func (*xrandrBackend) remove(context.Context, string) error { return ErrUnsupported }
+func (b *xrandrBackend) setMode(ctx context.Context, id string, mode Mode) error {
+	status, err := b.status(ctx)
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, d := range status.Displays {
+		if d.ID != id {
+			continue
+		}
+		for _, m := range d.Modes {
+			if modeMatches(m, mode) {
+				found = true
+			}
+		}
+	}
+	if !found {
+		return ErrNotFound
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, b.path, "--output", id, "--mode", fmt.Sprintf("%dx%d", mode.Width, mode.Height), "--rate", strconv.FormatFloat(mode.RefreshHz, 'f', 2, 64)).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("set X11 mode: %w: %.512s", err, out)
+	}
+	return nil
+}
+func (*xrandrBackend) close() error { return nil }

@@ -73,30 +73,43 @@ type Room struct {
 
 // HealthResponse is returned by GET /api/health.
 type HealthResponse struct {
-	Status               string    `json:"status"`
-	Version              string    `json:"version"`
-	Mode                 string    `json:"mode"`
-	Hostname             string    `json:"hostname"`
-	MachineName          string    `json:"machine_name,omitempty"`
-	HostOS               string    `json:"host_os,omitempty"`
-	InputBackend         string    `json:"input_backend,omitempty"`
-	InputReady           bool      `json:"input_ready"`
-	InputHint            string    `json:"input_hint,omitempty"`
-	CaptureReady         *bool     `json:"capture_ready,omitempty"`
-	AudioReady           *bool     `json:"audio_ready,omitempty"`
-	ScreenRecordingReady *bool     `json:"screen_recording_ready,omitempty"`
-	CaptureHint          string    `json:"capture_hint,omitempty"`
-	BackendState         string    `json:"backend_state,omitempty"`
-	TailnetReady         bool      `json:"tailnet_ready"`
-	FunnelActive         bool      `json:"funnel_active"`
-	FunnelURL            string    `json:"funnel_url,omitempty"`
-	MagicDNSName         string    `json:"magic_dns_name,omitempty"`
-	TailnetIPs           []string  `json:"tailnet_ips,omitempty"`
-	AuthURL              string    `json:"auth_url,omitempty"`
-	EmbeddedUI           bool      `json:"embedded_ui"`
-	ActiveRooms          int       `json:"active_rooms"`
-	UptimeSec            int64     `json:"uptime_sec"`
-	Timestamp            time.Time `json:"timestamp"`
+	Status               string   `json:"status"`
+	Version              string   `json:"version"`
+	Mode                 string   `json:"mode"`
+	Hostname             string   `json:"hostname"`
+	MachineName          string   `json:"machine_name,omitempty"`
+	HostOS               string   `json:"host_os,omitempty"`
+	InputBackend         string   `json:"input_backend,omitempty"`
+	InputReady           bool     `json:"input_ready"`
+	InputHint            string   `json:"input_hint,omitempty"`
+	CaptureReady         *bool    `json:"capture_ready,omitempty"`
+	AudioReady           *bool    `json:"audio_ready,omitempty"`
+	ScreenRecordingReady *bool    `json:"screen_recording_ready,omitempty"`
+	CaptureHint          string   `json:"capture_hint,omitempty"`
+	BackendState         string   `json:"backend_state,omitempty"`
+	TailnetReady         bool     `json:"tailnet_ready"`
+	FunnelActive         bool     `json:"funnel_active"`
+	FunnelURL            string   `json:"funnel_url,omitempty"`
+	MagicDNSName         string   `json:"magic_dns_name,omitempty"`
+	TailnetIPs           []string `json:"tailnet_ips,omitempty"`
+	AuthURL              string   `json:"auth_url,omitempty"`
+	EmbeddedUI           bool     `json:"embedded_ui"`
+	ActiveRooms          int      `json:"active_rooms"`
+	UptimeSec            int64    `json:"uptime_sec"`
+	// LAN lists the physical IPv4 segments this host can broadcast a magic
+	// packet on. Only ever populated on the host-authenticated response so a
+	// public Funnel guest never learns the host's LAN topology.
+	LAN       []LANInterface `json:"lan,omitempty"`
+	Timestamp time.Time      `json:"timestamp"`
+}
+
+// LANInterface describes one local IPv4 segment that can carry a magic packet.
+type LANInterface struct {
+	Name      string `json:"interface"`
+	IP        string `json:"ip"`
+	Broadcast string `json:"broadcast"`
+	Subnet    string `json:"subnet"`
+	MAC       string `json:"mac,omitempty"`
 }
 
 // CreateRoomRequest is sent to POST /api/rooms.

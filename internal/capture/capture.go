@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -40,6 +41,8 @@ type CaptureCapabilities struct {
 	AudioExclusionMode string   `json:"audio_exclusion_mode"`
 	ExcludedPID        int      `json:"excluded_pid"`
 	CaptureReady       bool     `json:"capture_ready"`
+	HEVCSupported      bool     `json:"hevc_supported,omitempty"`
+	HDRSupported       bool     `json:"hdr_supported,omitempty"`
 	PermissionsHint    string   `json:"permissions_hint,omitempty"`
 }
 
@@ -65,7 +68,10 @@ type AudioCaptureConfig struct {
 type CaptureOptions struct {
 	DisplayID        string
 	TargetFPS        int
-	Codec            string // e.g. "vp8", "h264", "av1"
+	MaxWidth         int    // 0 defaults to native display resolution up to 3840x2160
+	MaxHeight        int    // 0 defaults to native display resolution up to 3840x2160
+	Codec            string // e.g. "auto", "h265_hdr", "h265", "h264", "vp8"
+	HDR              bool   // true requests 10-bit BT.2020 PQ HDR (HEVC Main10) when supported
 	BitrateKbps      int
 	AllowTestPattern bool  // Allows synthetic VP8 test stream on headless hosts
 	ResetPortalToken bool  // Forces Wayland ScreenCast portal picker to re-open
@@ -73,6 +79,23 @@ type CaptureOptions struct {
 	Audio            AudioCaptureConfig
 	OnVideoFrame     func(VideoFrame)
 	OnAudioFrame     func(AudioFrame)
+}
+
+// EffectiveMaxBounds returns the maximum output width/height ceiling for a
+// capture session, defaulting to 3840x2160 (4K / 3440x1440 ultrawide native)
+// when callers omit explicit limits.
+func (o CaptureOptions) EffectiveMaxBounds() (int, int) {
+	maxW, maxH := o.MaxWidth, o.MaxHeight
+	if maxW <= 0 || maxH <= 0 {
+		return 3840, 2160
+	}
+	if maxW > 7680 {
+		maxW = 7680
+	}
+	if maxH > 4320 {
+		maxH = 4320
+	}
+	return maxW &^ 1, maxH &^ 1
 }
 
 // ShowCursorEnabled returns whether the host OS cursor should be captured in video.
@@ -130,6 +153,12 @@ type LiveTuner interface {
 	Tune(fps, bitrateKbps int) error
 }
 
+// ResolutionTuner is optionally implemented by native hardware capturers that
+// can also adjust max capture dimensions live in-place without a full stop/start.
+type ResolutionTuner interface {
+	TuneWithResolution(fps, bitrateKbps, maxWidth, maxHeight int) error
+}
+
 // ScreenPermissionProber is optionally implemented on platforms (like macOS)
 // where OS Screen Recording permission can be checked directly without starting
 // a capture stream.
@@ -157,4 +186,17 @@ func NormalizedExcludedPIDs(cfg AudioCaptureConfig) []int {
 		}
 	}
 	return out
+}
+
+// normalizeCaptureCodec keeps auto selection conservative; HEVC/HDR is opted
+// into after receiver decoder negotiation rather than inferred blindly.
+func normalizeCaptureCodec(codec string) string {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "h265_hdr", "hevc_hdr", "hevc_main10", "h265-hdr":
+		return "h265_hdr"
+	case "hevc", "h265", "video/h265", "video/hevc":
+		return "h265"
+	default:
+		return strings.ToLower(strings.TrimSpace(codec))
+	}
 }

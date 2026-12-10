@@ -21,10 +21,13 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/audiomodels"
 	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/clipboard"
+	"github.com/itsarvinddev/tailassist/internal/directnet"
+	"github.com/itsarvinddev/tailassist/internal/display"
 	"github.com/itsarvinddev/tailassist/internal/files"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/notify"
 	"github.com/itsarvinddev/tailassist/internal/overlay"
+	"github.com/itsarvinddev/tailassist/internal/power"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 	"github.com/itsarvinddev/tailassist/internal/storage"
@@ -81,6 +84,10 @@ type ServerConfig struct {
 
 // Server exposes the /api/* HTTP and WebSocket signaling routes.
 type Server struct {
+	directMu          sync.Mutex
+	directNetwork     *directnet.Manager
+	displayManager    *display.Manager
+	wakeMu            sync.Mutex
 	version           string
 	manager           *Manager
 	node              tailnet.Node
@@ -97,12 +104,17 @@ type Server struct {
 	captureMu         sync.RWMutex
 	activeDisplay     string
 	activeCodec       string
+	activeHDR         bool
 	captureCapsCached capture.CaptureCapabilities
 	captureCapsAt     time.Time
 	// Last capture request, replayed when the adaptive ladder reconfigures the encoder.
 	captureReq         protocol.StartCaptureRequest
 	captureAllowTest   bool
 	hostCursorOverride *bool
+	streamNativeRes    *bool
+	streamPrefCodec    string // "" / "auto" / "h265" / "h264"
+	streamWantHDR      bool
+	streamReconcileMu  sync.Mutex
 	captureFrames      atomic.Uint64
 	ice                rtc.ICEConfig
 	adaptiveMu         sync.Mutex
@@ -110,6 +122,9 @@ type Server struct {
 	adaptiveStop       chan struct{}
 	lastCaptureTune    time.Time
 	files              *files.Manager
+	transferPacer      *files.Pacer
+	// powerInhibitor keeps the machine awake while at least one room is open.
+	powerInhibitor     power.Inhibitor
 	clipboardGuard     *clipboard.LoopGuard
 	clipboardSyncer    clipboard.Syncer
 	clipWatchCancel    context.CancelFunc
@@ -133,16 +148,19 @@ type Server struct {
 	overlay            *overlay.Manager
 	rtc                *rtc.Manager
 	setPeerRoom        func(peerID, roomID string)
-	hub                *Hub
-	b2b                *b2bRelay
-	embeddedUI         bool
-	startedAt          time.Time
-	remotePlainMu      sync.RWMutex
-	remotePlainUntil   map[string]time.Time
-	peerProbeMu        sync.Mutex
-	peerProbeCache     map[string]cachedPeerProbe
-	mux                *http.ServeMux
-	guestMux           *http.ServeMux
+	// dataRouter exposes the SCTP DataChannel router built by initRTCBridge so
+	// inbound frame discrimination (binary HID vs JSON) can be exercised directly.
+	dataRouter       *rtc.DataChannelRouter
+	hub              *Hub
+	b2b              *b2bRelay
+	embeddedUI       bool
+	startedAt        time.Time
+	remotePlainMu    sync.RWMutex
+	remotePlainUntil map[string]time.Time
+	peerProbeMu      sync.Mutex
+	peerProbeCache   map[string]cachedPeerProbe
+	mux              *http.ServeMux
+	guestMux         *http.ServeMux
 }
 
 type cachedPeerProbe struct {
@@ -150,6 +168,7 @@ type cachedPeerProbe struct {
 	isTailAssist     bool
 	machineName      string
 	canRemoteControl bool
+	lan              []protocol.LANInterface
 }
 
 var (
@@ -220,6 +239,7 @@ func NewServer(cfg ServerConfig) *Server {
 
 	s := &Server{
 		version:          cfg.Version,
+		displayManager:   display.NewManager(),
 		manager:          cfg.Manager,
 		node:             cfg.Node,
 		funnel:           cfg.Funnel,
@@ -231,6 +251,7 @@ func NewServer(cfg ServerConfig) *Server {
 		capturer:         cfg.Capturer,
 		ice:              cfg.ICE,
 		files:            cfg.Files,
+		transferPacer:    files.NewPacer(),
 		clipboardGuard:   cfg.ClipboardGuard,
 		clipboardSyncer:  cfg.ClipboardSyncer,
 		chatByRoom:       make(map[string][]protocol.ChatMessage),
@@ -307,6 +328,9 @@ func NewServer(cfg ServerConfig) *Server {
 		s.startClipboardWatcher()
 	}
 
+	s.registerDisplayRoutes()
+	s.mux.HandleFunc("GET /api/network/direct", s.handleDirectNetwork)
+	s.mux.HandleFunc("POST /api/network/direct", s.handleDirectNetwork)
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/ice", s.handleICEServers)
 	s.mux.HandleFunc("GET /api/rooms", s.handleListRooms)
@@ -340,6 +364,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("GET /api/capture/status", s.handleCaptureStatus)
 	s.mux.HandleFunc("POST /api/capture/start", s.handleCaptureStart)
 	s.mux.HandleFunc("POST /api/capture/stop", s.handleCaptureStop)
+	s.mux.HandleFunc("GET /api/transfers/destinations", s.handleListTransferDestinations)
 	s.mux.HandleFunc("GET /api/transfers", s.handleListTransfers)
 	s.mux.HandleFunc("POST /api/transfers", s.handleCreateTransfer)
 	s.mux.HandleFunc("POST /api/transfers/{id}/approve", s.handleApproveTransfer)
@@ -393,6 +418,12 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("POST /api/local/overlay/cursor", s.handleLocalOverlayCursor)
 	s.mux.HandleFunc("POST /api/local/overlay/clear", s.handleLocalOverlayClear)
 
+	// Host-only Wake-on-LAN: magic packets and LAN topology. Never registered on
+	// guestMux — a public Funnel guest must not be able to wake this machine.
+	s.mux.HandleFunc("GET /api/wake/targets", s.handleListWakeTargets)
+	s.mux.HandleFunc("POST /api/wake", s.handleWake)
+	s.mux.HandleFunc("GET /api/lan", s.handleListLAN)
+
 	// Ephemeral RAM-only Browser-to-Browser WebRTC signaling relay (zero media on server).
 	s.mux.HandleFunc("OPTIONS /api/b2b/{rest...}", s.handleB2BOptions)
 	s.mux.HandleFunc("POST /api/b2b/rooms", s.handleB2BCreateRoom)
@@ -435,6 +466,16 @@ func NewServer(cfg ServerConfig) *Server {
 // Close releases active WebRTC PeerConnections, stops screen capture, and destroys
 // any open virtual HID devices cleanly.
 func (s *Server) Close() error {
+	s.directMu.Lock()
+	if s.directNetwork != nil {
+		_ = s.directNetwork.Close()
+	}
+	s.directMu.Unlock()
+	if s.displayManager != nil {
+		_ = s.displayManager.Close()
+	}
+	s.DetachWakeManager()
+	s.releasePowerInhibit()
 	s.stopAdaptiveLoop()
 	s.stopClipboardWatcher()
 	s.stopLocalScreenPublisher()
@@ -551,6 +592,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		EmbeddedUI:           s.embeddedUI,
 		ActiveRooms:          s.manager.ActiveRoomCount(),
 		UptimeSec:            int64(time.Since(s.startedAt).Seconds()),
+		LAN:                  localLANInterfaces(),
 		Timestamp:            time.Now().UTC(),
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -1108,7 +1150,7 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 	isLoopback := hostIP != nil && hostIP.IsLoopback()
 	isSelfIP := hostIP != nil && s.node != nil && s.isSelfTailnetIP(hostIP)
 	isOwnLogin := who.LoginName != "" && s.isAllowedHostLogin(who.LoginName)
-	if !isOwnLogin && !isLoopback && !isSelfIP {
+	if !isOwnLogin && !isLoopback && !isSelfIP && !directnet.Authenticated(r) {
 		writeError(w, http.StatusForbidden, "own_device_required", "direct remote access is restricted to your own Tailscale account devices")
 		return
 	}
@@ -1185,7 +1227,7 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 			_ = s.startCapture(protocol.StartCaptureRequest{
 				DisplayID:        "display-0",
 				TargetFPS:        60,
-				BitrateKbps:      10000,
+				BitrateKbps:      20000,
 				Codec:            "auto",
 				AudioEnabled:     &audioEnabled,
 				ExcludeSelfAudio: &excludeSelf,
@@ -1711,6 +1753,7 @@ func (s *Server) probePeerTailAssistHealth(ctx context.Context, p tailnet.PeerIn
 			isTailAssist:     prev.isTailAssist || isLikelyTailAssistHostname(p.HostName, p.DNSName),
 			machineName:      prev.machineName,
 			canRemoteControl: prev.canRemoteControl,
+			lan:              prev.lan,
 		}
 	}
 
@@ -1740,6 +1783,7 @@ func (s *Server) probePeerTailAssistHealth(ctx context.Context, p tailnet.PeerIn
 	res := cachedPeerProbe{
 		checkedAt:   now,
 		machineName: prev.machineName,
+		lan:         prev.lan,
 	}
 	for _, u := range targetURLs {
 		req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, u, nil)
@@ -1762,6 +1806,7 @@ func (s *Server) probePeerTailAssistHealth(ctx context.Context, p tailnet.PeerIn
 				res.machineName = mn
 			}
 			res.canRemoteControl = health.InputReady
+			res.lan = health.LAN
 			break
 		}
 	}

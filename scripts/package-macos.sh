@@ -65,6 +65,14 @@ if [ -f "scripts/sign-macos-local.sh" ]; then
   chmod 0755 "$APP_DIR/Contents/Resources/sign-macos-local.sh"
 fi
 
+compile_display_target() {
+  local native_arch="$1"
+  local out="$2"
+  clang -O2 -fobjc-arc -mmacosx-version-min=13.0 -arch "$native_arch" \
+    -framework Foundation -framework CoreGraphics \
+    apps/desktop/build/darwin/TailAssistDisplay.m -o "$out"
+}
+
 compile_swift_target() {
   local swift_arch="$1"
   local src="$2"
@@ -83,6 +91,9 @@ if [ "$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then
 
   if [ "$ARCH" = "universal" ]; then
     echo "==> Compiling Universal 2 (arm64 + x86_64) native macOS shell & HID helper..."
+    compile_display_target arm64 "$STAGE/tailassist-display.arm64"
+    compile_display_target x86_64 "$STAGE/tailassist-display.x86_64"
+    lipo -create -output "$APP_DIR/Contents/MacOS/tailassist-display" "$STAGE/tailassist-display.arm64" "$STAGE/tailassist-display.x86_64"
     compile_swift_target arm64 apps/desktop/build/darwin/TailAssistApp.swift "$STAGE/TailAssist.arm64" "${SHELL_FRAMEWORKS[@]}"
     compile_swift_target x86_64 apps/desktop/build/darwin/TailAssistApp.swift "$STAGE/TailAssist.x86_64" "${SHELL_FRAMEWORKS[@]}"
     lipo -create -output "$APP_DIR/Contents/MacOS/TailAssist" "$STAGE/TailAssist.arm64" "$STAGE/TailAssist.x86_64"
@@ -97,6 +108,7 @@ if [ "$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then
     if [ "$ARCH" = "amd64" ]; then
       SWIFT_ARCH="x86_64"
     fi
+    compile_display_target "$SWIFT_ARCH" "$APP_DIR/Contents/MacOS/tailassist-display"
     echo "==> Compiling native macOS AppKit + WKWebView + ScreenCaptureKit + AudioToolbox shell (${SWIFT_ARCH})..."
     compile_swift_target "$SWIFT_ARCH" apps/desktop/build/darwin/TailAssistApp.swift "$APP_DIR/Contents/MacOS/TailAssist" "${SHELL_FRAMEWORKS[@]}"
     echo "==> Compiling native macOS CoreGraphics HID injector helper (${SWIFT_ARCH})..."
@@ -138,7 +150,7 @@ fi
 
 if [ "$(uname -s)" = "Darwin" ] && [ -n "${APPLE_SIGN_IDENTITY:-}" ]; then
   echo "==> Signing TailAssist.app inner binaries + bundle with hardened runtime..."
-  for bin in tailassist-desktop tailassist-agent tailassist-hid TailAssist; do
+  for bin in tailassist-desktop tailassist-agent tailassist-hid tailassist-display TailAssist; do
     if [ -f "$APP_DIR/Contents/MacOS/$bin" ]; then
       codesign --force --options runtime --timestamp \
         --sign "$APPLE_SIGN_IDENTITY" \

@@ -61,7 +61,17 @@ type QualityStats struct {
 	RelayedViaDERP  bool    `json:"relayed_via_derp"`
 	QualityProfile  string  `json:"quality_profile,omitempty"`
 	TargetFPS       int     `json:"target_fps,omitempty"`
+	ActiveCodec     string  `json:"active_codec,omitempty"`
+	ActiveHDR       bool    `json:"active_hdr,omitempty"`
 	OpenChannels    int     `json:"open_channels,omitempty"`
+}
+
+// PeerCodecCaps records which video codecs a remote peer's SDP offer supports.
+type PeerCodecCaps struct {
+	H265Main10 bool
+	H265       bool
+	H264High   bool
+	H264       bool
 }
 
 // PeerSession represents one remote WebRTC peer connection.

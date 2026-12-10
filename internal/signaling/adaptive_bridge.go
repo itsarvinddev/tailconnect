@@ -74,6 +74,7 @@ func (s *Server) evaluateAdaptive() {
 	active := make(map[string]struct{})
 
 	var nativeTarget *rtc.VideoProfile
+	congested := false
 
 	for _, roomID := range s.rtc.ActiveRoomIDs() {
 		active[roomID] = struct{}{}
@@ -81,6 +82,9 @@ func (s *Server) evaluateAdaptive() {
 		stats := s.rtc.StatsForRoom(roomID)
 		if len(stats) == 0 {
 			continue
+		}
+		if mediaPathCongested(stats) {
+			congested = true
 		}
 		decision := s.decideAdaptive(roomID, stats, now)
 		if !decision.Changed {
@@ -103,7 +107,33 @@ func (s *Server) evaluateAdaptive() {
 	if nativeTarget != nil {
 		s.tuneNativeCapture(*nativeTarget, now, false)
 	}
+	s.syncPowerInhibit()
+	// Bulk file transfers share the uplink with the screen stream, so hand the
+	// congestion signal to the transfer pacer.
+	if s.transferPacer != nil {
+		if congested {
+			s.transferPacer.NoteCongestion()
+		} else {
+			s.transferPacer.NoteClear()
+		}
+	}
 	s.pruneAdaptiveState(active)
+}
+
+// mediaPathCongested reports whether any viewer's transport is currently
+// struggling enough that a bulk file transfer should yield bandwidth. The
+// thresholds mirror the adaptive ladder's downgrade triggers so pacing and
+// encoder quality react to the same conditions.
+func mediaPathCongested(stats []rtc.QualityStats) bool {
+	for _, st := range stats {
+		if st.RelayedViaDERP || st.RTTMillis >= 120 || st.PacketLossRatio >= 0.03 {
+			return true
+		}
+		if st.BitrateKbps > 0 && st.BitrateKbps < 2500 {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) decideAdaptive(roomID string, stats []rtc.QualityStats, now time.Time) rtc.AdaptiveDecision {
@@ -200,7 +230,25 @@ func (s *Server) tuneNativeCapture(profile rtc.VideoProfile, now time.Time, manu
 		s.adaptiveMu.Unlock()
 	}
 
-	if tuner, ok := s.capturer.(capture.LiveTuner); ok {
+	targetMaxW, targetMaxH := profile.MaxWidth, profile.MaxHeight
+	if !s.desiredNativeResolution() && (targetMaxW > 1920 || targetMaxH > 1080) {
+		targetMaxW, targetMaxH = 1920, 1080
+	}
+
+	if rt, ok := s.capturer.(capture.ResolutionTuner); ok {
+		if err := rt.TuneWithResolution(profile.TargetFPS, profile.BitrateKbps, targetMaxW, targetMaxH); err == nil {
+			s.captureMu.Lock()
+			s.captureReq.BitrateKbps = profile.BitrateKbps
+			s.captureReq.TargetFPS = profile.TargetFPS
+			s.captureReq.MaxWidth = targetMaxW
+			s.captureReq.MaxHeight = targetMaxH
+			s.captureMu.Unlock()
+			return
+		}
+	}
+
+	resUnchanged := (targetMaxW == req.MaxWidth && targetMaxH == req.MaxHeight) || (req.MaxWidth == 0 && targetMaxW == 3840)
+	if tuner, ok := s.capturer.(capture.LiveTuner); ok && (resUnchanged || !manual) {
 		if err := tuner.Tune(profile.TargetFPS, profile.BitrateKbps); err == nil {
 			s.captureMu.Lock()
 			s.captureReq.BitrateKbps = profile.BitrateKbps
@@ -218,6 +266,8 @@ func (s *Server) tuneNativeCapture(profile rtc.VideoProfile, now time.Time, manu
 
 	req.BitrateKbps = profile.BitrateKbps
 	req.TargetFPS = profile.TargetFPS
+	req.MaxWidth = targetMaxW
+	req.MaxHeight = targetMaxH
 	_ = s.startCapture(req, allowTest)
 }
 

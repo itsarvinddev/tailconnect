@@ -427,3 +427,132 @@ func TestPionNegotiatesH264Level52For120FPS(t *testing.T) {
 		t.Fatalf("expected H.264 Level 5.2 (42e034) in host SDP answer for 120fps support, got:\n%s", ansSDP)
 	}
 }
+
+func TestPionNegotiatesH265MainAndMain10HDR(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	makeViewerOffer := func(t *testing.T, withMain10 bool) (*webrtc.PeerConnection, string) {
+		t.Helper()
+		m := &webrtc.MediaEngine{}
+		if err := m.RegisterCodec(webrtc.RTPCodecParameters{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:    webrtc.MimeTypeH265,
+				ClockRate:   90000,
+				SDPFmtpLine: "level-id=156;profile-id=1;tier-flag=0;tx-mode=SRST",
+			},
+			PayloadType: 116,
+		}, webrtc.RTPCodecTypeVideo); err != nil {
+			t.Fatalf("RegisterCodec H265 Main: %v", err)
+		}
+		if withMain10 {
+			if err := m.RegisterCodec(webrtc.RTPCodecParameters{
+				RTPCodecCapability: webrtc.RTPCodecCapability{
+					MimeType:    webrtc.MimeTypeH265,
+					ClockRate:   90000,
+					SDPFmtpLine: "level-id=156;profile-id=2;tier-flag=0;tx-mode=SRST",
+				},
+				PayloadType: 118,
+			}, webrtc.RTPCodecTypeVideo); err != nil {
+				t.Fatalf("RegisterCodec H265 Main10: %v", err)
+			}
+		}
+		if err := m.RegisterDefaultCodecs(); err != nil {
+			t.Fatalf("RegisterDefaultCodecs: %v", err)
+		}
+		api := webrtc.NewAPI(webrtc.WithMediaEngine(m))
+		pc, err := api.NewPeerConnection(webrtc.Configuration{})
+		if err != nil {
+			t.Fatalf("NewPeerConnection: %v", err)
+		}
+		_, _ = pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
+			Direction: webrtc.RTPTransceiverDirectionRecvonly,
+		})
+		offer, err := pc.CreateOffer(nil)
+		if err != nil {
+			t.Fatalf("CreateOffer: %v", err)
+		}
+		_ = pc.SetLocalDescription(offer)
+		return pc, offer.SDP
+	}
+
+	// 1. HEVC Main10 HDR negotiation
+	hostHDR := NewManager(ManagerConfig{})
+	defer func() { _ = hostHDR.Close() }()
+	hostHDR.SetPreferredVideoCodec("h265_hdr")
+
+	viewerHDR, offerHDR := makeViewerOffer(t, true)
+	defer func() { _ = viewerHDR.Close() }()
+	ansHDR, err := hostHDR.HandleOffer(ctx, "rm_hdr", "p_hdr", offerHDR)
+	if err != nil {
+		t.Fatalf("HandleOffer HDR: %v", err)
+	}
+	lowerHDR := strings.ToLower(ansHDR)
+	if !strings.Contains(lowerHDR, "h265/90000") || !strings.Contains(lowerHDR, "profile-id=2") {
+		t.Fatalf("expected H265 Main10 HDR (profile-id=2) in SDP answer, got:\n%s", ansHDR)
+	}
+	caps, hasViewers := hostHDR.CommonViewerCodecCaps()
+	if !hasViewers || !caps.H265Main10 || !caps.H265 {
+		t.Fatalf("expected CommonViewerCodecCaps to detect H265Main10+H265, got hasViewers=%v caps=%+v", hasViewers, caps)
+	}
+
+	// 2. Graceful fallback from h265_hdr to h265 Main when viewer only supports Main (profile-id=1)
+	viewerMain, offerMain := makeViewerOffer(t, false)
+	defer func() { _ = viewerMain.Close() }()
+	ansMain, err := hostHDR.HandleOffer(ctx, "rm_hdr", "p_main_only", offerMain)
+	if err != nil {
+		t.Fatalf("HandleOffer Main fallback: %v", err)
+	}
+	if !strings.Contains(strings.ToLower(ansMain), "profile-id=1") {
+		t.Fatalf("expected H265 Main (profile-id=1) fallback in SDP answer, got:\n%s", ansMain)
+	}
+	capsAfter, _ := hostHDR.CommonViewerCodecCaps()
+	if capsAfter.H265Main10 || !capsAfter.H265 {
+		t.Fatalf("expected intersection caps H265Main10=false H265=true, got %+v", capsAfter)
+	}
+}
+
+func TestPionNegotiatesH264High640034(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	hostMgr := NewManager(ManagerConfig{})
+	defer func() { _ = hostMgr.Close() }()
+	hostMgr.SetPreferredVideoCodec("h264")
+
+	m := &webrtc.MediaEngine{}
+	if err := m.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:    webrtc.MimeTypeH264,
+			ClockRate:   90000,
+			SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640034",
+		},
+		PayloadType: 112,
+	}, webrtc.RTPCodecTypeVideo); err != nil {
+		t.Fatalf("RegisterCodec H264 High: %v", err)
+	}
+	if err := m.RegisterDefaultCodecs(); err != nil {
+		t.Fatalf("RegisterDefaultCodecs: %v", err)
+	}
+	viewerPC, err := webrtc.NewAPI(webrtc.WithMediaEngine(m)).NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection: %v", err)
+	}
+	defer func() { _ = viewerPC.Close() }()
+	_, _ = viewerPC.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionRecvonly,
+	})
+	offer, err := viewerPC.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("CreateOffer: %v", err)
+	}
+	_ = viewerPC.SetLocalDescription(offer)
+
+	ansSDP, err := hostMgr.HandleOffer(ctx, "rm_high", "p_high", offer.SDP)
+	if err != nil {
+		t.Fatalf("HandleOffer High: %v", err)
+	}
+	if !strings.Contains(strings.ToLower(ansSDP), "profile-level-id=640034") {
+		t.Fatalf("expected H.264 High Level 5.2 (640034) in answer, got:\n%s", ansSDP)
+	}
+}

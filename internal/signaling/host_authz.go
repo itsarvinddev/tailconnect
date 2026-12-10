@@ -2,6 +2,7 @@ package signaling
 
 import (
 	"context"
+	"github.com/itsarvinddev/tailassist/internal/directnet"
 	"net"
 	"net/http"
 	"strings"
@@ -36,6 +37,9 @@ const guestDenyPattern = "/api/"
 // Everything else — other tailnet peers, and any public Funnel caller, whose
 // WhoIs lookup fails — is not the host and must stay on guest-safe routes.
 func (s *Server) isHostRequest(r *http.Request) (bool, string) {
+	if directnet.Authenticated(r) {
+		return true, "host@direct-network"
+	}
 	host := remoteHost(r.RemoteAddr)
 	ip := net.ParseIP(host)
 	if ip != nil && ip.IsLoopback() {
@@ -110,6 +114,10 @@ func (s *Server) PeerHandler(next http.Handler) http.Handler {
 			return
 		}
 
+		if r.Method == http.MethodPost && r.URL.Path == "/api/wake" {
+			s.handleWake(w, r)
+			return
+		}
 		allowed, actor := s.isHostRequest(r)
 		if allowed {
 			next.ServeHTTP(w, r)

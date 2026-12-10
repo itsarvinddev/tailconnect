@@ -116,7 +116,58 @@ var (
 
 	waylandGLOnce sync.Once
 	waylandGLOK   bool
+
+	waylandVAAPIOnce    sync.Once
+	waylandVAAPIFFmpeg  string
+	waylandVAAPIH264OK  bool
+	waylandVAAPIHEVCOK  bool
+	waylandVAAPIHDR10OK bool
 )
+
+// waylandFFmpegVAAPIReady probes once whether /dev/dri/renderD128 and ffmpeg
+// support live hardware VA-API encoding for H.264 High, HEVC Main (8-bit),
+// and HEVC Main10 (10-bit PQ HDR).
+func waylandFFmpegVAAPIReady() (ffmpegPath string, hasH264, hasHEVC, hasHDR10 bool) {
+	waylandVAAPIOnce.Do(func() {
+		f, err := os.OpenFile("/dev/dri/renderD128", os.O_RDWR, 0)
+		if err != nil {
+			return
+		}
+		_ = f.Close()
+		ff, err := exec.LookPath("ffmpeg")
+		if err != nil {
+			return
+		}
+		ctx := context.Background()
+		h264OK := verifyVAAPIH264Encoder(ctx, ff) == nil
+		hevcOK := verifyHEVCEncoderProfile(ctx, ff, "hevc_vaapi", false) == nil
+		hdrOK := hevcOK && verifyHEVCEncoderProfile(ctx, ff, "hevc_vaapi", true) == nil
+		if h264OK || hevcOK {
+			waylandVAAPIFFmpeg = ff
+			waylandVAAPIH264OK = h264OK
+			waylandVAAPIHEVCOK = hevcOK
+			waylandVAAPIHDR10OK = hdrOK
+		}
+	})
+	return waylandVAAPIFFmpeg, waylandVAAPIH264OK, waylandVAAPIHEVCOK, waylandVAAPIHDR10OK
+}
+
+func verifyVAAPIH264Encoder(ctx context.Context, ffmpegPath string) error {
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	args := []string{
+		"-hide_banner", "-loglevel", "error",
+		"-vaapi_device", "/dev/dri/renderD128",
+		"-f", "lavfi", "-i", "color=size=256x144:rate=1", "-frames:v", "1",
+		"-vf", "format=nv12,hwupload",
+		"-c:v", "h264_vaapi", "-profile:v", "high",
+		"-f", "null", "-",
+	}
+	if out, err := exec.CommandContext(probeCtx, ffmpegPath, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("h264_vaapi unavailable: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+	return nil
+}
 
 // waylandGLReady reports whether GStreamer's OpenGL DMABuf plugins are installed
 // so Wayland PipeWire streams can scale & convert BGRA->I420 directly on the GPU
@@ -235,7 +286,7 @@ def request_keyframe():
 
 def apply_tune(fps, kbps):
     fps = max(5, min(120, int(fps)))
-    kbps = max(300, min(25000, int(kbps)))
+    kbps = max(300, min(40000, int(kbps)))
     target_fps[0] = fps
     with state_lock:
         pipe = active_pipe[0]
@@ -384,6 +435,288 @@ finally:
     except OSError:
         pass
 `
+
+// linuxVAAPIRunnerScript captures Wayland PipeWire DMABuf frames on the GPU via
+// GStreamer (glupload -> [glcolorscale] -> glcolorconvert -> NV12 -> gldownload)
+// and pipes tightly packed NV12 frames into hardware ffmpeg VA-API (h264_vaapi
+// High, hevc_vaapi Main BT.709, or hevc_vaapi Main10 10-bit BT.2020 PQ HDR via
+// GPU scale_vaapi=format=p010). Raw Annex-B frames stream directly to fd 1 for
+// Go's H264Reader/H265Reader while live "tune <fps> <kbps>" updates source-pad
+// pacing immediately and swaps only the lightweight ffmpeg encoder on large
+// bitrate shifts without ever restarting PipeWire.
+const linuxVAAPIRunnerScript = `
+import os, signal, subprocess, sys, threading, time
+import gi
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+
+out_fd = os.dup(1)
+os.dup2(2, 1)
+sys.stdout = sys.stderr
+
+Gst.init(None)
+primary_desc = sys.argv[1]
+fallback_desc = sys.argv[2] if len(sys.argv) > 2 else ""
+ffmpeg_bin = sys.argv[3]
+codec_mode = sys.argv[4]   # "h264" | "h265" | "h265_hdr"
+out_w = int(sys.argv[5])
+out_h = int(sys.argv[6])
+initial_fps = max(5, min(120, int(sys.argv[7])))
+initial_kbps = max(300, min(40000, int(sys.argv[8])))
+
+expected_nv12_bytes = out_w * out_h * 3 // 2
+
+stop_event = threading.Event()
+state_lock = threading.Lock()
+active_pipe = [None]
+target_fps = [initial_fps]
+target_kbps = [initial_kbps]
+active_kbps = [initial_kbps]
+encoder_proc = [None]
+encoder_restart_needed = [False]
+
+def build_ffmpeg_cmd(fps, kbps):
+    maxrate = int(round(kbps * 1.35))
+    bufsize = max(500, kbps // 2)
+    key_int = min(max(fps, 30), 60)
+    cmd = [
+        ffmpeg_bin, "-hide_banner", "-loglevel", "error",
+        "-fflags", "nobuffer", "-flags", "low_delay",
+        "-vaapi_device", "/dev/dri/renderD128",
+        "-f", "rawvideo", "-pix_fmt", "nv12",
+        "-s", f"{out_w}x{out_h}", "-r", str(fps), "-i", "pipe:0",
+    ]
+    if codec_mode == "h265_hdr":
+        cmd += [
+            "-vf", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload,scale_vaapi=format=p010:out_color_matrix=bt2020nc:out_color_primaries=bt2020:out_color_transfer=smpte2084",
+            "-c:v", "hevc_vaapi", "-profile:v", "main10",
+            "-rc_mode", "CBR", "-b:v", f"{kbps}k", "-maxrate", f"{maxrate}k", "-bufsize", f"{bufsize}k",
+            "-g", str(key_int), "-bf", "0", "-idr_interval", "0", "-aud", "1", "-flush_packets", "1",
+            "-f", "hevc", "pipe:1",
+        ]
+    elif codec_mode == "h265":
+        cmd += [
+            "-vf", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload",
+            "-c:v", "hevc_vaapi", "-profile:v", "main",
+            "-rc_mode", "CBR", "-b:v", f"{kbps}k", "-maxrate", f"{maxrate}k", "-bufsize", f"{bufsize}k",
+            "-g", str(key_int), "-bf", "0", "-idr_interval", "0", "-aud", "1", "-flush_packets", "1",
+            "-f", "hevc", "pipe:1",
+        ]
+    else:
+        cmd += [
+            "-vf", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload",
+            "-c:v", "h264_vaapi", "-profile:v", "high",
+            "-rc_mode", "CBR", "-b:v", f"{kbps}k", "-maxrate", f"{maxrate}k", "-bufsize", f"{bufsize}k",
+            "-g", str(key_int), "-bf", "0", "-idr_interval", "0", "-aud", "1", "-flush_packets", "1",
+            "-f", "h264", "pipe:1",
+        ]
+    return cmd
+
+def stop_encoder_locked():
+    proc = encoder_proc[0]
+    encoder_proc[0] = None
+    if proc is None:
+        return
+    try:
+        if proc.stdin:
+            proc.stdin.close()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=0.25)
+    except Exception:
+        try:
+            proc.kill()
+            proc.wait(timeout=0.25)
+        except Exception:
+            pass
+
+def ensure_encoder_locked():
+    proc = encoder_proc[0]
+    if proc is not None and proc.poll() is None and not encoder_restart_needed[0]:
+        return proc
+    stop_encoder_locked()
+    encoder_restart_needed[0] = False
+    fps = target_fps[0]
+    kbps = target_kbps[0]
+    active_kbps[0] = kbps
+    proc = subprocess.Popen(
+        build_ffmpeg_cmd(fps, kbps),
+        stdin=subprocess.PIPE,
+        stdout=out_fd,
+        stderr=subprocess.DEVNULL,
+        bufsize=0,
+    )
+    encoder_proc[0] = proc
+    return proc
+
+def apply_tune(fps, kbps):
+    fps = max(5, min(120, int(fps)))
+    kbps = max(300, min(40000, int(kbps)))
+    with state_lock:
+        target_fps[0] = fps
+        target_kbps[0] = kbps
+        pipe = active_pipe[0]
+        if abs(kbps - active_kbps[0]) >= max(500, int(active_kbps[0] * 0.15)):
+            encoder_restart_needed[0] = True
+    if pipe is not None:
+        src = pipe.get_by_name("src")
+        if src is not None:
+            try:
+                src.set_property("keepalive-time", max(8, min(200, 1000 // fps)))
+            except Exception:
+                pass
+
+def stdin_loop():
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("tune "):
+            parts = line.split()
+            if len(parts) >= 3:
+                try:
+                    apply_tune(int(parts[1]), int(parts[2]))
+                except Exception:
+                    pass
+        elif line == "stop":
+            break
+    stop_event.set()
+
+def handle_signal(*_args):
+    stop_event.set()
+
+signal.signal(signal.SIGTERM, handle_signal)
+signal.signal(signal.SIGINT, handle_signal)
+
+threading.Thread(target=stdin_loop, daemon=True).start()
+
+def run_pipeline(desc):
+    pipe = Gst.parse_launch(desc)
+    src = pipe.get_by_name("src")
+    sink = pipe.get_by_name("sink")
+    bus = pipe.get_bus()
+    last_pass_ns = [0]
+    if src is not None:
+        spad = src.get_static_pad("src")
+        if spad is not None:
+            def on_src_buf(_pad, _info):
+                now = time.monotonic_ns()
+                min_gap = int(820_000_000 / max(target_fps[0], 1))
+                if last_pass_ns[0] > 0 and (now - last_pass_ns[0]) < min_gap:
+                    return Gst.PadProbeReturn.DROP
+                last_pass_ns[0] = now
+                return Gst.PadProbeReturn.OK
+            spad.add_probe(Gst.PadProbeType.BUFFER, on_src_buf)
+    with state_lock:
+        active_pipe[0] = pipe
+    ret = pipe.set_state(Gst.State.PLAYING)
+    if ret == Gst.StateChangeReturn.FAILURE:
+        pipe.set_state(Gst.State.NULL)
+        return 0
+    frames = 0
+    try:
+        while not stop_event.is_set():
+            msg = bus.pop_filtered(Gst.MessageType.ERROR | Gst.MessageType.EOS)
+            if msg is not None:
+                break
+            sample = sink.emit("try-pull-sample", 100_000_000)
+            if sample is None:
+                continue
+            buf = sample.get_buffer()
+            if buf is None:
+                continue
+            ok, mi = buf.map(Gst.MapFlags.READ)
+            if not ok:
+                continue
+            try:
+                mv = memoryview(mi.data)
+                if len(mv) < expected_nv12_bytes:
+                    continue
+                payload = mv[:expected_nv12_bytes]
+                with state_lock:
+                    proc = ensure_encoder_locked()
+                try:
+                    proc.stdin.write(payload)
+                    frames += 1
+                except (BrokenPipeError, OSError):
+                    if frames == 0:
+                        stop_event.set()
+                        break
+                    with state_lock:
+                        encoder_restart_needed[0] = True
+            finally:
+                buf.unmap(mi)
+    finally:
+        with state_lock:
+            if active_pipe[0] is pipe:
+                active_pipe[0] = None
+            stop_encoder_locked()
+        pipe.set_state(Gst.State.NULL)
+    return frames
+
+try:
+    emitted = run_pipeline(primary_desc)
+    if emitted == 0 and fallback_desc and not stop_event.is_set():
+        run_pipeline(fallback_desc)
+finally:
+    try:
+        os.close(out_fd)
+    except OSError:
+        pass
+`
+
+// buildWaylandVAAPICapturePipelines builds the primary (zero-copy GPU DMABuf
+// OpenGL -> NV12) and CPU fallback GStreamer appsink pipelines that feed
+// tightly packed NV12 frames into hardware ffmpeg VA-API encoding.
+func buildWaylandVAAPICapturePipelines(nodeID uint32, pipewireFD, fps, srcW, srcH, maxW, maxH int) (primary, fallback string, outW, outH int) {
+	if fps <= 0 {
+		fps = 60
+	}
+	if fps > 120 {
+		fps = 120
+	}
+	if maxW <= 0 || maxH <= 0 {
+		maxW, maxH = 3840, 2160
+	}
+	if srcW <= 0 || srcH <= 0 {
+		srcW, srcH = 1920, 1080
+	}
+	outW, outH = clampWaylandCaptureSize(srcW, srcH, maxW, maxH)
+	if outW <= 0 || outH <= 0 {
+		outW, outH = 1920, 1080
+	}
+	srcTokens := []string{"pipewiresrc", "name=src"}
+	if pipewireFD >= 0 {
+		srcTokens = append(srcTokens, fmt.Sprintf("fd=%d", pipewireFD))
+	}
+	srcTokens = append(srcTokens,
+		fmt.Sprintf("path=%d", nodeID),
+		"do-timestamp=true",
+		fmt.Sprintf("keepalive-time=%d", waylandKeepaliveMs(fps)),
+		"!", "queue", "max-size-buffers=1", "leaky=downstream", "!",
+	)
+	prefix := strings.Join(srcTokens, " ")
+	sinkSuffix := "appsink name=sink sync=false max-buffers=1 drop=true"
+
+	if outW == (srcW&^1) && outH == (srcH&^1) {
+		// Native 1:1 resolution: skip glcolorscale completely for minimum GPU latency.
+		primary = fmt.Sprintf(
+			"%s glupload ! glcolorconvert ! video/x-raw(memory:GLMemory),format=NV12,width=%d,height=%d ! gldownload ! %s",
+			prefix, outW, outH, sinkSuffix,
+		)
+	} else {
+		primary = fmt.Sprintf(
+			"%s glupload ! glcolorscale ! glcolorconvert ! video/x-raw(memory:GLMemory),format=NV12,width=%d,height=%d ! gldownload ! %s",
+			prefix, outW, outH, sinkSuffix,
+		)
+	}
+	fallback = fmt.Sprintf(
+		"%s videoscale method=0 n-threads=6 ! video/x-raw,width=%d,height=%d ! videoconvert n-threads=6 ! video/x-raw,format=NV12 ! %s",
+		prefix, outW, outH, sinkSuffix,
+	)
+	return primary, fallback, outW, outH
+}
 
 func buildWaylandGstPipelineString(gstArgs []string) string {
 	if len(gstArgs) > 0 && gstArgs[0] == "-q" {
@@ -1091,23 +1424,34 @@ func clampWaylandCaptureSize(srcW, srcH, maxW, maxH int) (int, int) {
 	return outW, outH
 }
 
-func waylandRawCaps(srcW, srcH int) string {
-	w, h := clampWaylandCaptureSize(srcW, srcH, 1920, 1080)
+func waylandRawCaps(srcW, srcH, maxW, maxH int) string {
+	w, h := clampWaylandCaptureSize(srcW, srcH, maxW, maxH)
 	if w > 0 && h > 0 {
 		return fmt.Sprintf("video/x-raw,format=I420,width=%d,height=%d", w, h)
 	}
 	return "video/x-raw,format=I420"
 }
 
-func waylandGLCaps(srcW, srcH int) string {
-	w, h := clampWaylandCaptureSize(srcW, srcH, 1920, 1080)
+func waylandGLCaps(srcW, srcH, maxW, maxH int) string {
+	w, h := clampWaylandCaptureSize(srcW, srcH, maxW, maxH)
 	if w > 0 && h > 0 {
 		return fmt.Sprintf("video/x-raw(memory:GLMemory),format=I420,width=%d,height=%d", w, h)
 	}
 	return "video/x-raw(memory:GLMemory),format=I420"
 }
 
-func appendWaylandScaleConvert(args []string, useGL bool, srcW, srcH int) []string {
+func resolveWaylandDims(dims []int) (srcW, srcH, maxW, maxH int) {
+	maxW, maxH = 3840, 2160
+	if len(dims) >= 2 {
+		srcW, srcH = dims[0], dims[1]
+	}
+	if len(dims) >= 4 && dims[2] > 0 && dims[3] > 0 {
+		maxW, maxH = dims[2], dims[3]
+	}
+	return srcW, srcH, maxW, maxH
+}
+
+func appendWaylandScaleConvert(args []string, useGL bool, srcW, srcH, maxW, maxH int) []string {
 	if useGL && srcW > 0 && srcH > 0 {
 		return append(args,
 			"glupload",
@@ -1116,15 +1460,13 @@ func appendWaylandScaleConvert(args []string, useGL bool, srcW, srcH int) []stri
 			"!",
 			"glcolorconvert",
 			"!",
-			waylandGLCaps(srcW, srcH),
+			waylandGLCaps(srcW, srcH, maxW, maxH),
 			"!",
 			"gldownload",
 			"!",
 		)
 	}
-	if w, h := clampWaylandCaptureSize(srcW, srcH, 1920, 1080); w > 0 && h > 0 {
-		// Scale BEFORE color conversion on CPU so videoconvert runs on 1080p
-		// instead of full 3440x1440 / 4K BGRA (1.4x higher throughput).
+	if w, h := clampWaylandCaptureSize(srcW, srcH, maxW, maxH); w > 0 && h > 0 {
 		return append(args,
 			"videoscale",
 			"method=0",
@@ -1147,7 +1489,7 @@ func appendWaylandScaleConvert(args []string, useGL bool, srcW, srcH int) []stri
 		"method=0",
 		"n-threads=6",
 		"!",
-		waylandRawCaps(srcW, srcH),
+		waylandRawCaps(srcW, srcH, maxW, maxH),
 		"!",
 	)
 }
@@ -1171,10 +1513,7 @@ func buildWaylandGstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKbps i
 	if bitrateKbps <= 0 {
 		bitrateKbps = 6000
 	}
-	var srcW, srcH int
-	if len(dims) >= 2 {
-		srcW, srcH = dims[0], dims[1]
-	}
+	srcW, srcH, maxW, maxH := resolveWaylandDims(dims)
 	targetBitrate := bitrateKbps * 1000
 	keyframeDist := min(max(fps, 30), 120)
 
@@ -1197,7 +1536,7 @@ func buildWaylandGstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKbps i
 		fmt.Sprintf("max-rate=%d", fps),
 		"!",
 	)
-	args = appendWaylandScaleConvert(args, useGL, srcW, srcH)
+	args = appendWaylandScaleConvert(args, useGL, srcW, srcH, maxW, maxH)
 	args = append(args,
 		"vp8enc",
 		"name=enc",
@@ -1274,10 +1613,7 @@ func buildWaylandH264GstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKb
 	if bitrateKbps <= 0 {
 		bitrateKbps = 6000
 	}
-	var srcW, srcH int
-	if len(dims) >= 2 {
-		srcW, srcH = dims[0], dims[1]
-	}
+	srcW, srcH, maxW, maxH := resolveWaylandDims(dims)
 	keyInt := min(max(fps, 30), 120)
 
 	args := []string{"-q", "pipewiresrc", "name=src"}
@@ -1299,7 +1635,7 @@ func buildWaylandH264GstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKb
 		fmt.Sprintf("max-rate=%d", fps),
 		"!",
 	)
-	args = appendWaylandScaleConvert(args, useGL, srcW, srcH)
+	args = appendWaylandScaleConvert(args, useGL, srcW, srcH, maxW, maxH)
 	switch encName {
 	case "vah264enc", "vaapih264enc":
 		args = append(args,
@@ -1327,8 +1663,8 @@ func buildWaylandH264GstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKb
 			"aud=false",
 			"rc-lookahead=0",
 			"vbv-buf-capacity=300",
-			"qp-min=16",
-			"qp-max=32",
+			"qp-min=14",
+			"qp-max=28",
 			"threads=6",
 			fmt.Sprintf("bitrate=%d", x264ScaledKbps(bitrateKbps, fps)),
 			fmt.Sprintf("key-int-max=%d", keyInt),
@@ -1337,7 +1673,7 @@ func buildWaylandH264GstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKb
 	}
 	args = append(args,
 		"!",
-		"video/x-h264,stream-format=byte-stream,alignment=au,profile=constrained-baseline",
+		"video/x-h264,stream-format=byte-stream,alignment=au,profile=high",
 		"!",
 		"fdsink",
 		"name=sink",

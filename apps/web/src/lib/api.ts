@@ -42,6 +42,7 @@ import type {
   TailnetPeersResponse,
   TailnetStatusResponse,
   TelemetryStatus,
+  TransferDestinationsResponse,
   TransferRecord,
   UpdateCheckResponse,
   UpdatePeerTrustRequest,
@@ -509,6 +510,9 @@ export const api = {
     requestJSON<ListTransfersResponse>(
       roomId ? `/api/transfers?room_id=${encodeURIComponent(roomId)}` : '/api/transfers',
     ),
+
+  getTransferDestinations: (): Promise<TransferDestinationsResponse> =>
+    requestJSON<TransferDestinationsResponse>('/api/transfers/destinations'),
 
   createTransfer: (req: CreateTransferRequest): Promise<TransferRecord> =>
     requestJSON<TransferRecord>('/api/transfers', {

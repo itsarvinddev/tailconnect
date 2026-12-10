@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import { recommendedPlayoutDelaySec, upgradeOfferH264Level } from './sdp';
+import {
+  rankReceiveVideoCodecs,
+  recommendedPlayoutDelaySec,
+  upgradeOfferH264Level,
+  upgradeOfferVideoLevels,
+} from './sdp';
 
 describe('upgradeOfferH264Level', () => {
   test('upgrades Level 3.1 H.264 profiles to Level 5.2 (34) for 120fps support', () => {
@@ -18,6 +23,43 @@ describe('upgradeOfferH264Level', () => {
   test('does not downgrade higher levels', () => {
     const sdp = 'a=fmtp:102 profile-level-id=640034';
     expect(upgradeOfferH264Level(sdp, '32')).toBe(sdp);
+  });
+});
+
+describe('upgradeOfferVideoLevels', () => {
+  test('upgrades both H.264 and H.265 level-id to 4K@120fps headroom without downgrading', () => {
+    const sdp = [
+      'a=fmtp:116 level-id=93;profile-id=1;tier-flag=0;tx-mode=SRST',
+      'a=fmtp:118 level-id=180;profile-id=2;tier-flag=0;tx-mode=SRST',
+      'a=fmtp:112 profile-level-id=64001f',
+    ].join('\r\n');
+    const upgraded = upgradeOfferVideoLevels(sdp);
+    expect(upgraded).toContain('level-id=156;profile-id=1');
+    expect(upgraded).toContain('level-id=180;profile-id=2');
+    expect(upgraded).toContain('profile-level-id=640034');
+  });
+});
+
+describe('rankReceiveVideoCodecs', () => {
+  const sample = [
+    { mimeType: 'video/VP8' },
+    { mimeType: 'video/H264', sdpFmtpLine: 'profile-level-id=42e034' },
+    { mimeType: 'video/H264', sdpFmtpLine: 'profile-level-id=640034' },
+    { mimeType: 'video/H265', sdpFmtpLine: 'profile-id=1;tier-flag=0' },
+    { mimeType: 'video/H265', sdpFmtpLine: 'profile-id=2;tier-flag=0' },
+  ];
+
+  test('prioritizes H265 Main10 when HDR enabled', () => {
+    const ranked = rankReceiveVideoCodecs(sample, { preferredCodec: 'auto', hdrEnabled: true });
+    expect(ranked[0].sdpFmtpLine).toContain('profile-id=2');
+    expect(ranked[1].sdpFmtpLine).toContain('profile-id=1');
+    expect(ranked[2].sdpFmtpLine).toContain('640034');
+  });
+
+  test('prioritizes H264 High when user selects h264', () => {
+    const ranked = rankReceiveVideoCodecs(sample, { preferredCodec: 'h264', hdrEnabled: false });
+    expect(ranked[0].sdpFmtpLine).toContain('640034');
+    expect(ranked[1].sdpFmtpLine).toContain('42e034');
   });
 });
 

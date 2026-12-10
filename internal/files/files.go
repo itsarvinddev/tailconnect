@@ -50,6 +50,11 @@ type Offer struct {
 	SizeBytes    int64
 	MIMEType     string
 	ExpectedHash string // Optional lowercase hex SHA-256 digest
+	// Destination selects the drop zone a completed transfer is delivered to.
+	Destination Destination
+	// RelativePath preserves the folder structure of a recursive drag-and-drop.
+	// It must already be validated with ParseSafeRelativePath.
+	RelativePath string
 }
 
 // Transfer tracks metadata and resumable progress for a single transfer.
@@ -65,6 +70,9 @@ type Transfer struct {
 	ComputedSHA256   string    `json:"computed_sha256,omitempty"`
 	BytesTransferred int64     `json:"bytes_transferred"`
 	Status           Status    `json:"status"`
+	Destination      string    `json:"destination,omitempty"`
+	RelativePath     string    `json:"relative_path,omitempty"`
+	DeliveredPath    string    `json:"delivered_path,omitempty"`
 	StagingPath      string    `json:"-"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
@@ -82,10 +90,11 @@ type transferEntry struct {
 
 // Manager coordinates offer approval and resumable staged file transfers.
 type Manager struct {
-	mu         sync.Mutex
-	stagingDir string
-	maxBytes   int64
-	transfers  map[string]*transferEntry
+	mu              sync.Mutex
+	stagingDir      string
+	maxBytes        int64
+	transfers       map[string]*transferEntry
+	destinationDirs DestinationDirs
 }
 
 // NewManager creates a transfer Manager writing staged files inside stagingDir.
@@ -128,6 +137,17 @@ func (m *Manager) CreateOffer(offer Offer) (Transfer, error) {
 	if offer.SizeBytes < 0 || offer.SizeBytes > m.maxBytes {
 		return Transfer{}, ErrSizeExceeded
 	}
+	dest, err := ParseDestination(string(offer.Destination))
+	if err != nil {
+		return Transfer{}, err
+	}
+	relPath := ""
+	if strings.TrimSpace(offer.RelativePath) != "" {
+		relPath, err = ParseSafeRelativePath(offer.RelativePath)
+		if err != nil {
+			return Transfer{}, err
+		}
+	}
 	id, err := randomTransferID()
 	if err != nil {
 		return Transfer{}, err
@@ -146,6 +166,8 @@ func (m *Manager) CreateOffer(offer Offer) (Transfer, error) {
 			MIMEType:       offer.MIMEType,
 			ExpectedSHA256: strings.ToLower(strings.TrimSpace(offer.ExpectedHash)),
 			Status:         StatusOffered,
+			Destination:    string(dest),
+			RelativePath:   relPath,
 			StagingPath:    filepath.Join(m.stagingDir, id+"-"+safeName),
 			CreatedAt:      now,
 			UpdatedAt:      now,

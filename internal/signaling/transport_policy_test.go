@@ -1,0 +1,55 @@
+package signaling
+
+import (
+	"testing"
+
+	"github.com/itsarvinddev/tailassist/internal/protocol"
+)
+
+func TestApplyRoomTransportPolicyScopesTailnetEnforcement(t *testing.T) {
+	srv := NewServer(ServerConfig{
+		Manager:   NewManager(ManagerConfig{HostName: "HostMac"}),
+		EnableRTC: true,
+	})
+	defer func() { _ = srv.Close() }()
+
+	cases := []struct {
+		name string
+		mode protocol.RoomMode
+		want bool
+	}{
+		{name: "private tailnet rooms stay on the tunnel", mode: protocol.RoomModePrivateTailnet, want: true},
+		{name: "guest funnel rooms keep public candidates", mode: protocol.RoomModeGuestFunnel, want: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			room, err := srv.manager.CreateRoom(protocol.CreateRoomRequest{
+				Title: tc.name,
+				Mode:  tc.mode,
+			})
+			if err != nil {
+				t.Fatalf("CreateRoom: %v", err)
+			}
+			srv.applyRoomTransportPolicy(room.ID)
+			if got := srv.rtc.RoomTailnetOnly(room.ID); got != tc.want {
+				t.Fatalf("RoomTailnetOnly(%s) = %v, want %v", tc.mode, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestApplyRoomTransportPolicyIgnoresUnknownRooms(t *testing.T) {
+	srv := NewServer(ServerConfig{
+		Manager:   NewManager(ManagerConfig{HostName: "HostMac"}),
+		EnableRTC: true,
+	})
+	defer func() { _ = srv.Close() }()
+
+	// Must not panic and must not create a policy for a room that does not exist.
+	srv.applyRoomTransportPolicy("rm_missing")
+	if srv.rtc.RoomTailnetOnly("rm_missing") {
+		t.Fatal("an unknown room must not gain a tailnet-only policy")
+	}
+	srv.applyRoomTransportPolicy("")
+}

@@ -21,6 +21,7 @@ import {
   Video,
 } from 'lucide-react';
 import { useCallback, useMemo, useState } from 'react';
+import { NetworkToolsPanel } from '../../components/network/NetworkToolsPanel';
 import { SetupChecklistCard } from '../../components/onboarding/SetupChecklistCard';
 import { api } from '../../lib/api';
 import { buildRemoteProxyPrefix, parseJoinTarget } from '../../lib/remoteTarget';
@@ -820,6 +821,8 @@ export function HomeView({
           </div>
         )}
       </section>
+
+      <NetworkToolsPanel />
 
       {/* Quiet Workbench Footer */}
       <footer className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-line bg-rail px-6 py-2.5 text-[11.5px] text-ink-3">

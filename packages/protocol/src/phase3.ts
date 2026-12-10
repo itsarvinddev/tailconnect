@@ -9,7 +9,13 @@ export interface CreateTransferRequest {
   size_bytes: number;
   mime_type?: string;
   expected_sha256?: string;
+  /** Drop zone: "downloads" (default), "desktop", or "clipboard". */
+  destination?: TransferDestination;
+  /** Preserves the folder structure of a recursive drag-and-drop. */
+  relative_path?: string;
 }
+
+export type TransferDestination = 'downloads' | 'desktop' | 'clipboard';
 
 export type TransferStatus =
   | 'offered'
@@ -31,8 +37,15 @@ export interface TransferRecord {
   computed_sha256?: string;
   bytes_transferred: number;
   status: TransferStatus;
+  destination?: TransferDestination;
+  relative_path?: string;
+  delivered_path?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface TransferDestinationsResponse {
+  destinations: TransferDestination[];
 }
 
 export interface ListTransfersResponse {

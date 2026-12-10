@@ -4,6 +4,7 @@ import {
   type ClipboardEvent,
   type ControlMessage,
   type CursorShapeEvent,
+  encodeInputBinary,
   type InputEvent,
   type PeerQualityStats,
   PROTOCOL_VERSION,
@@ -24,16 +25,41 @@ import {
 } from './audio/noiseSuppression';
 import { decodeDataChannelText } from './dataChannel';
 import { parseMeetStreamPeerId, parseScreenStreamPeerId } from './meet';
-import { recommendedPlayoutDelaySec, upgradeOfferH264Level } from './sdp';
+import { loadRemoteControlPrefs, type RemoteControlPrefs } from './remotePrefs';
+import {
+  detectViewerVideoCapabilities,
+  rankReceiveVideoCodecs,
+  recommendedPlayoutDelaySec,
+  upgradeOfferVideoLevels,
+} from './sdp';
 import { SignalingSocket, type SignalingSocketState } from './ws';
 
 export { decodeDataChannelText };
 export const DATA_CHANNEL_LABELS = ['control', 'input', 'clipboard', 'chat', 'files'] as const;
 export type DataChannelName = (typeof DATA_CHANNEL_LABELS)[number];
 
+export const HOST_PEER_ID = 'p_host';
 export const HOST_SCREEN_PUBLISHER_ID = 'p_host_share';
 export const HOST_MEET_PEER_ID = 'p_host_meet';
 export const PEER_SCREEN_PUBLISHER_PREFIX = 'p_share_';
+
+/**
+ * Soft ceiling on a DataChannel's outbound queue before high-frequency pointer
+ * motion starts coalescing instead of queueing. Discrete clicks, key presses,
+ * and wheel ticks are never dropped, so input ordering stays intact.
+ */
+const INPUT_BACKPRESSURE_BYTES = 4096;
+const INPUT_LOW_WATER_BYTES = 1024;
+
+/**
+ * Automatic PeerConnection rebuild budget. A host restart, a Tailscale tunnel
+ * change, or a NAT rebind can leave ICE permanently failed while signaling is
+ * already back, and only a fresh offer/answer cycle recovers from that.
+ */
+const PEER_REBUILD_BASE_MS = 750;
+const PEER_REBUILD_MAX_MS = 8000;
+const PEER_REBUILD_WINDOW_MS = 120_000;
+const PEER_DISCONNECTED_GRACE_MS = 1500;
 
 export interface MeetPeerStream {
   peerId: string;
@@ -94,6 +120,13 @@ export interface WebRTCSessionSnapshot {
   localRttMs: number | null;
   localCandidateType: string;
   relayed: boolean;
+  activeCodec?: string;
+  activeHDR?: boolean;
+  videoWidth?: number;
+  videoHeight?: number;
+  videoFps?: number;
+  hostSupportsHEVC?: boolean;
+  hostSupportsHDR?: boolean;
   lastControlNotice: string | null;
   error: string | null;
 }
@@ -150,6 +183,18 @@ export class TailAssistWebRTC {
   private meetLocal: MeetLocalState = { ...INITIAL_MEET_LOCAL };
   private sigChain: Promise<void> = Promise.resolve();
   private roomClosedFired = false;
+  /** Latest pointer position held back while the unordered input channel is congested. */
+  private pendingMove: InputEvent | null = null;
+  /** True once disconnect() has run; suppresses any late rebuild timers. */
+  private disposed = false;
+  private rebuildTimer: number | null = null;
+  private rebuildAttempts = 0;
+  private rebuildEpisodeStartedAt: number | null = null;
+  /** Local Meet tracks to re-publish onto a rebuilt PeerConnection before its first offer. */
+  private pendingLocalTracks: {
+    mic: MediaStreamTrack | null;
+    cam: MediaStreamTrack | null;
+  } | null = null;
 
   private snap: WebRTCSessionSnapshot = {
     wsState: 'closed',
@@ -174,6 +219,7 @@ export class TailAssistWebRTC {
 
   connect(): void {
     this.disconnect();
+    this.disposed = false;
     this.update({ error: null, lastControlNotice: null });
 
     this.socket = new SignalingSocket({
@@ -193,14 +239,66 @@ export class TailAssistWebRTC {
     this.socket.connect();
   }
 
+  /**
+   * Encodes `ev` as a compact binary HID frame when the event targets the room
+   * host, falling back to `null` for peer-targeted input and for events with no
+   * binary representation (`type_text`, `release_all`).
+   *
+   * The fixed-size frames carry no routing metadata, and the server treats an
+   * empty `target_id` exactly like `p_host`, so host-targeted events are
+   * re-encoded without `target_id`/`display_id`. `display_id` is unused on the
+   * host injection path, so dropping it changes no behaviour.
+   */
+  private encodeBinaryInput(ev: InputEvent): ArrayBuffer | null {
+    if (ev.target_id && ev.target_id !== HOST_PEER_ID) return null;
+    if (ev.display_id) {
+      return encodeInputBinary({ ...ev, target_id: undefined, display_id: undefined });
+    }
+    return encodeInputBinary(ev.target_id ? { ...ev, target_id: undefined } : ev);
+  }
+
+  /** Sends a pointer move over the unordered `input` channel, honoring backpressure. */
+  private sendPointerMove(ev: InputEvent): boolean {
+    const ch = this.channels.get('input');
+    if (ch?.readyState !== 'open') return false;
+    if (ch.bufferedAmount >= INPUT_BACKPRESSURE_BYTES) {
+      // Latest position wins: hold the newest move until the queue drains so a
+      // congested link never accumulates a backlog of stale cursor positions.
+      this.pendingMove = ev;
+      return true;
+    }
+    this.pendingMove = null;
+    const binary = this.encodeBinaryInput(ev);
+    if (binary) ch.send(binary);
+    else ch.send(JSON.stringify(ev));
+    this.snap = { ...this.snap, inputSentCount: this.snap.inputSentCount + 1 };
+    return true;
+  }
+
+  /** Flushes any held pointer move so discrete events never overtake it. */
+  private flushPendingMove(): void {
+    const pending = this.pendingMove;
+    if (!pending) return;
+    this.pendingMove = null;
+    this.sendPointerMove(pending);
+  }
+
   sendInput(ev: InputEvent): boolean {
     // Route discrete clicks, key presses, wheel scrolls, text typing, and release_all
     // over the reliable ordered 'control' channel so packet loss can never drop mouse_up
     // or key_up events. Keep high-frequency mouse_move on unordered 'input' for lowest latency.
-    const needsReliability = ev.kind !== 'mouse_move';
-    if (needsReliability) {
-      const ctrl = this.channels.get('control');
-      if (ctrl?.readyState === 'open') {
+    if (ev.kind === 'mouse_move') {
+      return this.sendPointerMove(ev);
+    }
+
+    this.flushPendingMove();
+
+    const ctrl = this.channels.get('control');
+    if (ctrl?.readyState === 'open') {
+      const binary = this.encodeBinaryInput(ev);
+      if (binary) {
+        ctrl.send(binary);
+      } else {
         ctrl.send(
           JSON.stringify({
             kind: 'input_reliable',
@@ -208,10 +306,11 @@ export class TailAssistWebRTC {
             sent_at: new Date().toISOString(),
           } satisfies ControlMessage),
         );
-        this.snap = { ...this.snap, inputSentCount: this.snap.inputSentCount + 1 };
-        return true;
       }
+      this.snap = { ...this.snap, inputSentCount: this.snap.inputSentCount + 1 };
+      return true;
     }
+
     const ch = this.channels.get('input');
     if (ch?.readyState !== 'open') return false;
     ch.send(JSON.stringify(ev));
@@ -766,6 +865,8 @@ export class TailAssistWebRTC {
   }
 
   disconnect(): void {
+    this.disposed = true;
+    this.clearPeerRebuild();
     if (this.statsTimer !== null) {
       window.clearInterval(this.statsTimer);
       this.statsTimer = null;
@@ -773,6 +874,8 @@ export class TailAssistWebRTC {
     this.offerStarted = false;
     this.remoteDescSet = false;
     this.pendingICE = [];
+    this.pendingMove = null;
+    this.pendingLocalTracks = null;
 
     if (this.micPipeline) {
       void this.micPipeline.dispose().catch(() => {});
@@ -792,6 +895,24 @@ export class TailAssistWebRTC {
     this.emitMeetStreams();
     this.updateMeetLocal({ ...INITIAL_MEET_LOCAL });
 
+    this.closeTransport();
+
+    if (this.socket) {
+      this.socket.close();
+      this.socket = null;
+    }
+
+    this.update({
+      wsState: 'closed',
+      connectionState: 'idle',
+      iceState: 'new',
+      openChannels: [],
+      localRttMs: null,
+    });
+  }
+
+  /** Closes the PeerConnection and DataChannels without touching signaling or Meet state. */
+  private closeTransport(): void {
     for (const ch of this.channels.values()) {
       try {
         ch.close();
@@ -802,22 +923,87 @@ export class TailAssistWebRTC {
     this.channels.clear();
 
     if (this.pc) {
+      this.pc.onconnectionstatechange = null;
+      this.pc.oniceconnectionstatechange = null;
+      this.pc.ontrack = null;
+      this.pc.ondatachannel = null;
+      this.pc.onicecandidate = null;
       this.pc.close();
       this.pc = null;
     }
-    if (this.socket) {
-      this.socket.close();
-      this.socket = null;
-    }
     this.remoteStream = null;
+    this.localMicSender = null;
+    this.localCamSender = null;
+  }
 
-    this.update({
-      wsState: 'closed',
-      connectionState: 'idle',
-      iceState: 'new',
-      openChannels: [],
-      localRttMs: null,
-    });
+  /**
+   * Schedules a bounded rebuild of the PeerConnection. Only one rebuild is ever
+   * pending, and the whole episode is capped so a host that never comes back
+   * stops costing battery.
+   */
+  private schedulePeerRebuild(delayMs: number): void {
+    if (this.disposed || this.rebuildTimer !== null) return;
+    const now = Date.now();
+    if (this.rebuildEpisodeStartedAt === null) {
+      this.rebuildEpisodeStartedAt = now;
+    }
+    if (now - this.rebuildEpisodeStartedAt >= PEER_REBUILD_WINDOW_MS) {
+      this.update({ error: 'Remote desktop connection was lost.' });
+      return;
+    }
+    const delay = Math.max(
+      delayMs,
+      Math.min(PEER_REBUILD_BASE_MS * 2 ** this.rebuildAttempts, PEER_REBUILD_MAX_MS),
+    );
+    this.rebuildAttempts += 1;
+    this.rebuildTimer = window.setTimeout(() => {
+      this.rebuildTimer = null;
+      void this.rebuildPeerConnection();
+    }, delay);
+  }
+
+  private clearPeerRebuild(): void {
+    if (this.rebuildTimer !== null) {
+      window.clearTimeout(this.rebuildTimer);
+      this.rebuildTimer = null;
+    }
+    this.rebuildAttempts = 0;
+    this.rebuildEpisodeStartedAt = null;
+  }
+
+  private resetPeerRebuild(): void {
+    this.clearPeerRebuild();
+  }
+
+  private async rebuildPeerConnection(): Promise<void> {
+    if (this.disposed) return;
+    if (this.pc?.connectionState === 'connected') return;
+
+    // Preserve local Meet tracks so a transport rebuild never silently drops
+    // the user out of an active voice/video call.
+    const micTrack = this.localMeetStream?.getAudioTracks()[0] ?? null;
+    const camTrack = this.localMeetStream?.getVideoTracks()[0] ?? null;
+
+    this.closeTransport();
+    this.offerStarted = false;
+    this.remoteDescSet = false;
+    this.pendingICE = [];
+    this.pendingMove = null;
+    this.peerScreenStreams.clear();
+    this.meetStreams.clear();
+    this.emitMeetStreams();
+    this.update({ connectionState: 'idle', iceState: 'new', openChannels: [] });
+
+    if (this.snap.wsState !== 'connected') {
+      // Signaling is still down; its reconnect handler drives a fresh negotiation.
+      return;
+    }
+    this.pendingLocalTracks = { mic: micTrack, cam: camTrack };
+    try {
+      await this.startPeerNegotiation();
+    } finally {
+      this.pendingLocalTracks = null;
+    }
   }
 
   private async startPeerNegotiation(): Promise<void> {
@@ -831,8 +1017,31 @@ export class TailAssistWebRTC {
 
       // Request host screen video + audio tracks (recvonly) unless running Meet-only.
       if (this.opts.recvScreen !== false) {
-        pc.addTransceiver('video', { direction: 'recvonly' });
+        const videoTransceiver = pc.addTransceiver('video', { direction: 'recvonly' });
+        if (
+          typeof videoTransceiver.setCodecPreferences === 'function' &&
+          typeof RTCRtpReceiver !== 'undefined' &&
+          typeof RTCRtpReceiver.getCapabilities === 'function'
+        ) {
+          try {
+            const caps = RTCRtpReceiver.getCapabilities('video');
+            if (caps?.codecs?.length) {
+              const prefs = loadRemoteControlPrefs();
+              videoTransceiver.setCodecPreferences(rankReceiveVideoCodecs(caps.codecs, prefs));
+            }
+          } catch {
+            // Browser rejected custom codec preference list; continue with defaults.
+          }
+        }
         pc.addTransceiver('audio', { direction: 'recvonly' });
+      }
+
+      // A transport rebuild re-publishes the caller's existing Meet tracks so the
+      // rebuild is invisible to everyone already in the call.
+      const reattach = this.pendingLocalTracks;
+      if (reattach && this.localMeetStream) {
+        if (reattach.mic) this.localMicSender = pc.addTrack(reattach.mic, this.localMeetStream);
+        if (reattach.cam) this.localCamSender = pc.addTrack(reattach.cam, this.localMeetStream);
       }
 
       pc.ontrack = (event) => {
@@ -952,6 +1161,17 @@ export class TailAssistWebRTC {
         this.update({ connectionState: pc.connectionState });
         if (pc.connectionState === 'connected') {
           this.startStatsPolling();
+          this.resetPeerRebuild();
+          return;
+        }
+        if (pc.connectionState === 'failed') {
+          this.schedulePeerRebuild(PEER_REBUILD_BASE_MS);
+          return;
+        }
+        if (pc.connectionState === 'disconnected') {
+          // 'disconnected' is often a transient Wi-Fi/tunnel blip that ICE heals
+          // on its own, so give it a grace period before tearing the transport down.
+          this.schedulePeerRebuild(PEER_DISCONNECTED_GRACE_MS);
         }
       };
 
@@ -966,10 +1186,21 @@ export class TailAssistWebRTC {
         const dc = pc.createDataChannel(label, init);
         this.channels.set(label, dc);
 
+        if (label === 'input') {
+          // Wake the sender as soon as the unordered queue drains below the low
+          // water mark so a coalesced pointer move is never stranded.
+          dc.bufferedAmountLowThreshold = INPUT_LOW_WATER_BYTES;
+          dc.onbufferedamountlow = () => {
+            if (dc.readyState !== 'open' || dc.bufferedAmount >= INPUT_BACKPRESSURE_BYTES) return;
+            this.flushPendingMove();
+          };
+        }
+
         dc.onopen = () => {
           this.syncOpenChannels();
           if (label === 'control') {
             this.sendControl({ kind: 'quality_request' });
+            this.sendStreamPreferences(loadRemoteControlPrefs());
             this.sendMediaState(this.meetLocal.micOn, this.meetLocal.camOn);
           }
         };
@@ -1016,7 +1247,7 @@ export class TailAssistWebRTC {
       }
 
       const offer = await pc.createOffer();
-      const upgradedSdp = offer.sdp ? upgradeOfferH264Level(offer.sdp) : offer.sdp;
+      const upgradedSdp = offer.sdp ? upgradeOfferVideoLevels(offer.sdp) : offer.sdp;
       let finalOffer: RTCSessionDescriptionInit = offer;
       if (upgradedSdp && upgradedSdp !== offer.sdp) {
         try {
@@ -1283,9 +1514,33 @@ export class TailAssistWebRTC {
         case 'quality_stats':
           this.update({
             hostStats: msg.stats ?? null,
+            activeCodec: msg.stats?.active_codec || this.snap.activeCodec,
+            activeHDR:
+              typeof msg.stats?.active_hdr === 'boolean'
+                ? msg.stats.active_hdr
+                : this.snap.activeHDR,
             inputGranted:
               typeof msg.input_granted === 'boolean' ? msg.input_granted : this.snap.inputGranted,
           });
+          break;
+        case 'stream_prefs':
+          if (msg.stream_prefs) {
+            this.update({
+              activeCodec: msg.stream_prefs.active_codec || this.snap.activeCodec,
+              activeHDR:
+                typeof msg.stream_prefs.active_hdr === 'boolean'
+                  ? msg.stream_prefs.active_hdr
+                  : this.snap.activeHDR,
+              hostSupportsHEVC:
+                typeof msg.stream_prefs.host_supports_hevc === 'boolean'
+                  ? msg.stream_prefs.host_supports_hevc
+                  : this.snap.hostSupportsHEVC,
+              hostSupportsHDR:
+                typeof msg.stream_prefs.host_supports_hdr === 'boolean'
+                  ? msg.stream_prefs.host_supports_hdr
+                  : this.snap.hostSupportsHDR,
+            });
+          }
           break;
         case 'quality_override':
           if (msg.quality_override) {
@@ -1345,6 +1600,21 @@ export class TailAssistWebRTC {
     return this.sendControl({ kind: 'cursor_visibility', show_cursor: show });
   }
 
+  /** Sends viewer stream quality, codec, native-4K, and 10-bit HDR preferences to the host. */
+  sendStreamPreferences(prefs: RemoteControlPrefs): boolean {
+    const caps = detectViewerVideoCapabilities();
+    return this.sendControl({
+      kind: 'stream_prefs',
+      stream_prefs: {
+        native_resolution: prefs.nativeResolution,
+        preferred_codec: prefs.preferredCodec,
+        hdr: prefs.hdrEnabled && caps.supportsHEVCMain10,
+        viewer_supports_hevc: caps.supportsHEVC,
+        viewer_supports_hdr: caps.supportsHEVCMain10 && caps.supportsDisplayHDR,
+      },
+    });
+  }
+
   private triggerRoomClosed(reason: string): void {
     if (this.roomClosedFired) return;
     this.roomClosedFired = true;
@@ -1365,13 +1635,23 @@ export class TailAssistWebRTC {
     try {
       const report = await this.pc.getStats();
       const candidates = new Map<string, { candidateType?: string }>();
+      const codecsById = new Map<string, { mimeType?: string; sdpFmtpLine?: string }>();
       let rttMs: number | null = null;
       let candidateType = '';
       let relayed = false;
+      let videoWidth: number | undefined;
+      let videoHeight: number | undefined;
+      let videoFps: number | undefined;
+      let rxCodec: string | undefined;
 
       report.forEach((stat) => {
         if (stat.type === 'local-candidate' || stat.type === 'remote-candidate') {
           candidates.set(stat.id, { candidateType: stat.candidateType });
+        } else if (stat.type === 'codec') {
+          codecsById.set(stat.id, {
+            mimeType: stat.mimeType,
+            sdpFmtpLine: stat.sdpFmtpLine,
+          });
         }
       });
 
@@ -1384,10 +1664,41 @@ export class TailAssistWebRTC {
           const remote = candidates.get(stat.remoteCandidateId);
           candidateType = local?.candidateType ?? remote?.candidateType ?? '';
           relayed = local?.candidateType === 'relay' || remote?.candidateType === 'relay';
+        } else if (stat.type === 'inbound-rtp' && stat.kind === 'video') {
+          if (typeof stat.frameWidth === 'number' && stat.frameWidth > 0) {
+            videoWidth = stat.frameWidth;
+          }
+          if (typeof stat.frameHeight === 'number' && stat.frameHeight > 0) {
+            videoHeight = stat.frameHeight;
+          }
+          if (typeof stat.framesPerSecond === 'number' && stat.framesPerSecond > 0) {
+            videoFps = Math.round(stat.framesPerSecond);
+          }
+          if (typeof stat.codecId === 'string') {
+            const c = codecsById.get(stat.codecId);
+            const mime = (c?.mimeType || '').toLowerCase();
+            if (mime.includes('h265') || mime.includes('hevc')) {
+              rxCodec = (c?.sdpFmtpLine || '').toLowerCase().includes('profile-id=2')
+                ? 'h265_hdr'
+                : 'h265';
+            } else if (mime.includes('h264')) {
+              rxCodec = 'h264';
+            } else if (mime.includes('vp8')) {
+              rxCodec = 'vp8';
+            }
+          }
         }
       });
 
-      this.update({ localRttMs: rttMs, localCandidateType: candidateType, relayed });
+      this.update({
+        localRttMs: rttMs,
+        localCandidateType: candidateType,
+        relayed,
+        ...(videoWidth ? { videoWidth } : {}),
+        ...(videoHeight ? { videoHeight } : {}),
+        ...(videoFps ? { videoFps } : {}),
+        ...(rxCodec ? { activeCodec: rxCodec, activeHDR: rxCodec === 'h265_hdr' } : {}),
+      });
     } catch {
       // ignore transient getStats errors
     }

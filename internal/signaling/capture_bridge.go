@@ -2,13 +2,17 @@ package signaling
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/overlay"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailassist/internal/rtc"
 )
 
 func (s *Server) handleCaptureStatus(w http.ResponseWriter, r *http.Request) {
@@ -110,6 +114,7 @@ func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusR
 	s.captureMu.RLock()
 	activeDisp := s.activeDisplay
 	activeCodec := s.activeCodec
+	activeHDR := s.activeHDR
 	s.captureMu.RUnlock()
 	if activeDisp == "" && len(protoDisplays) > 0 {
 		activeDisp = protoDisplays[0].ID
@@ -127,6 +132,9 @@ func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusR
 		Streaming:          s.capturer.IsRunning(),
 		ActiveDisplayID:    activeDisp,
 		ActiveCodec:        activeCodec,
+		ActiveHDR:          activeHDR,
+		HEVCSupported:      caps.HEVCSupported,
+		HDRSupported:       caps.HDRSupported,
 		FramesSent:         s.captureFrames.Load(),
 		PermissionsHint:    caps.PermissionsHint,
 		Displays:           protoDisplays,
@@ -136,6 +144,151 @@ func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusR
 			ExcludedNodeIDs: plan.ExcludedNodeIDs,
 			ExcludedBundles: plan.ExcludedBundles,
 		},
+	}
+}
+
+func (s *Server) desiredNativeResolution() bool {
+	s.captureMu.RLock()
+	pref := s.streamNativeRes
+	s.captureMu.RUnlock()
+	if pref == nil {
+		return true
+	}
+	return *pref
+}
+
+func (s *Server) currentStreamPrefsMessage(ctx context.Context) protocol.ControlMessage {
+	var hostHEVC, hostHDR bool
+	if s.capturer != nil {
+		caps := s.capturer.Capabilities(ctx)
+		hostHEVC = caps.HEVCSupported
+		hostHDR = caps.HDRSupported
+	}
+	s.captureMu.RLock()
+	activeCodec := s.activeCodec
+	activeHDR := s.activeHDR
+	nativeRes := true
+	if s.streamNativeRes != nil {
+		nativeRes = *s.streamNativeRes
+	}
+	prefCodec := s.streamPrefCodec
+	if prefCodec == "" {
+		prefCodec = "auto"
+	}
+	wantHDR := s.streamWantHDR
+	s.captureMu.RUnlock()
+	return protocol.ControlMessage{
+		Kind: "stream_prefs",
+		StreamPrefs: &protocol.StreamPreferences{
+			NativeResolution: &nativeRes,
+			PreferredCodec:   prefCodec,
+			HDR:              &wantHDR,
+			ActiveCodec:      activeCodec,
+			ActiveHDR:        &activeHDR,
+			HostSupportsHEVC: &hostHEVC,
+			HostSupportsHDR:  &hostHDR,
+		},
+		SentAt: time.Now().UTC(),
+	}
+}
+
+// reconcileStreamPreferences evaluates host hardware capabilities, connected
+// viewer SDP capabilities, and viewer stream quality preferences (Native 4K,
+// Auto/HEVC/H.264 High, 10-bit HDR) and upgrades or safely falls back the live
+// capture encoder without ever leaving an incompatible browser with a black screen.
+func (s *Server) reconcileStreamPreferences() {
+	if s.capturer == nil || s.rtc == nil {
+		return
+	}
+	s.streamReconcileMu.Lock()
+	defer s.streamReconcileMu.Unlock()
+
+	if !s.capturer.IsRunning() {
+		return
+	}
+	ctx := context.Background()
+	caps := s.capturer.Capabilities(ctx)
+	commonCaps, hasViewers := s.rtc.CommonViewerCodecCaps()
+
+	s.captureMu.RLock()
+	req := s.captureReq
+	allowTest := s.captureAllowTest
+	curCodec := s.activeCodec
+	curHDR := s.activeHDR
+	nativeRes := true
+	if s.streamNativeRes != nil {
+		nativeRes = *s.streamNativeRes
+	}
+	prefCodec := strings.ToLower(strings.TrimSpace(s.streamPrefCodec))
+	wantHDR := s.streamWantHDR
+	s.captureMu.RUnlock()
+
+	if allowTest || (req.DisplayID == "" && req.TargetFPS == 0 && req.BitrateKbps == 0) {
+		return
+	}
+
+	targetMaxW, targetMaxH := req.MaxWidth, req.MaxHeight
+	if targetMaxW <= 0 || targetMaxH <= 0 {
+		targetMaxW, targetMaxH = 3840, 2160
+	}
+	if !nativeRes && (targetMaxW > 1920 || targetMaxH > 1080) {
+		targetMaxW, targetMaxH = 1920, 1080
+	} else if nativeRes && targetMaxW == 1920 && targetMaxH == 1080 && req.TargetFPS >= 60 {
+		targetMaxW, targetMaxH = 3840, 2160
+	}
+
+	targetCodec := "h264"
+	targetHDR := false
+	switch {
+	case wantHDR && prefCodec != "h264" && caps.HDRSupported && hasViewers && commonCaps.H265Main10:
+		targetCodec = "h265_hdr"
+		targetHDR = true
+	case (prefCodec == "" || prefCodec == "auto" || prefCodec == "h265") && caps.HEVCSupported && hasViewers && commonCaps.H265:
+		targetCodec = "h265"
+	default:
+		targetCodec = "h264"
+	}
+
+	codecChanged := targetCodec != curCodec || targetHDR != curHDR
+	resChanged := targetMaxW != req.MaxWidth || targetMaxH != req.MaxHeight
+
+	if !codecChanged && resChanged {
+		if rt, ok := s.capturer.(capture.ResolutionTuner); ok {
+			fps := req.TargetFPS
+			if fps <= 0 {
+				fps = 60
+			}
+			br := req.BitrateKbps
+			if br <= 0 {
+				br = 20000
+			}
+			if err := rt.TuneWithResolution(fps, br, targetMaxW, targetMaxH); err == nil {
+				s.captureMu.Lock()
+				s.captureReq.MaxWidth = targetMaxW
+				s.captureReq.MaxHeight = targetMaxH
+				s.captureMu.Unlock()
+				resChanged = false
+			}
+		}
+	}
+
+	if codecChanged || resChanged {
+		nextReq := req
+		nextReq.Codec = targetCodec
+		nextReq.HDR = targetHDR
+		nextReq.MaxWidth = targetMaxW
+		nextReq.MaxHeight = targetMaxH
+		if err := s.startCapture(nextReq, allowTest); err != nil && targetCodec != "h264" {
+			// Hardware HEVC/HDR failed to initialize on this GPU; fall back seamlessly to H.264 High.
+			nextReq.Codec = "h264"
+			nextReq.HDR = false
+			_ = s.startCapture(nextReq, allowTest)
+		}
+	}
+
+	msg := s.currentStreamPrefsMessage(ctx)
+	if raw, err := json.Marshal(msg); err == nil {
+		s.rtc.BroadcastAll(ctx, rtc.ChannelControl, raw)
 	}
 }
 
@@ -170,10 +323,23 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 	}
 
 	showCursor := s.desiredHostShowCursor()
+	maxW, maxH := req.MaxWidth, req.MaxHeight
+	if maxW <= 0 || maxH <= 0 {
+		if s.desiredNativeResolution() {
+			maxW, maxH = 3840, 2160
+		} else {
+			maxW, maxH = 1920, 1080
+		}
+	}
+	req.MaxWidth = maxW
+	req.MaxHeight = maxH
 	err := s.capturer.Start(context.Background(), capture.CaptureOptions{
 		DisplayID:        displayID,
 		TargetFPS:        fps,
+		MaxWidth:         maxW,
+		MaxHeight:        maxH,
 		Codec:            req.Codec,
+		HDR:              req.HDR,
 		BitrateKbps:      req.BitrateKbps,
 		AllowTestPattern: allowTest,
 		ResetPortalToken: req.ResetPortalToken,
@@ -192,6 +358,7 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 			codecChanged := s.activeCodec != frameCodec
 			if codecChanged {
 				s.activeCodec = frameCodec
+				s.activeHDR = frameCodec == "h265_hdr"
 			}
 			s.captureMu.Unlock()
 			if s.rtc != nil {
@@ -217,8 +384,9 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 	savedReq.ResetPortalToken = false
 	s.captureMu.Lock()
 	s.activeDisplay = displayID
-	if req.Codec == "h264" || req.Codec == "vp8" {
+	if req.Codec == "h265_hdr" || req.Codec == "h265" || req.Codec == "h264" || req.Codec == "vp8" {
 		s.activeCodec = req.Codec
+		s.activeHDR = req.Codec == "h265_hdr" || req.HDR
 	}
 	s.captureReq = savedReq
 	s.captureAllowTest = allowTest
@@ -226,7 +394,7 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 	if s.rtc != nil {
 		// Ensure native OS capture frames are never blocked by a stale browser publisher.
 		s.rtc.ClearScreenPublisher()
-		if req.Codec == "h264" || req.Codec == "vp8" {
+		if req.Codec == "h265_hdr" || req.Codec == "h265" || req.Codec == "h264" || req.Codec == "vp8" {
 			s.rtc.SetPreferredVideoCodec(req.Codec)
 		}
 	}
