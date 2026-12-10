@@ -2,6 +2,7 @@ import type {
   AudioModelPackStatus,
   AuditLogEntry,
   HealthResponse,
+  PeerTrustEntry,
   SystemReadinessResponse,
   TailnetStatusResponse,
   TelemetryStatus,
@@ -16,6 +17,8 @@ import {
   Shield,
   ShieldAlert,
   Terminal,
+  Trash2,
+  UserCheck,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { ThemeSwitcher } from '../../components/ThemeSwitcher';
@@ -64,6 +67,10 @@ export function SettingsPanel({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [df3Status, setDf3Status] = useState<AudioModelPackStatus | null>(null);
   const [df3Busy, setDf3Busy] = useState(false);
+  const [storedPeers, setStoredPeers] = useState<PeerTrustEntry[]>([]);
+  const [peerBusyId, setPeerBusyId] = useState<string | null>(null);
+  const [newPeerLogin, setNewPeerLogin] = useState('');
+  const [newPeerName, setNewPeerName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [payloadTab, setPayloadTab] = useState<PayloadTab>('heartbeat');
 
@@ -100,11 +107,73 @@ export function SettingsPanel({
     }
   }, []);
 
+  const loadTrustedPeers = useCallback(async () => {
+    try {
+      const res = await api.listTrustedPeers();
+      setStoredPeers(res.peers ?? []);
+    } catch {
+      // ignore if storage unavailable
+    }
+  }, []);
+
   useEffect(() => {
     void loadSettings();
     void loadReadiness();
     void loadDf3();
-  }, [loadSettings, loadReadiness, loadDf3]);
+    void loadTrustedPeers();
+  }, [loadSettings, loadReadiness, loadDf3, loadTrustedPeers]);
+
+  const handleAddTrustedPeer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const login = newPeerLogin.trim();
+    if (!login || peerBusyId === '__new') return;
+    setPeerBusyId('__new');
+    setError(null);
+    try {
+      await api.upsertTrustedPeer({
+        tailnet_login: login,
+        display_name: newPeerName.trim() || login,
+        trusted: true,
+        allow_input_default: false,
+      });
+      setNewPeerLogin('');
+      setNewPeerName('');
+      await loadTrustedPeers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save trusted peer');
+    } finally {
+      setPeerBusyId(null);
+    }
+  };
+
+  const handlePatchPeerTrust = async (
+    peer: PeerTrustEntry,
+    patch: { trusted?: boolean; allow_input_default?: boolean },
+  ) => {
+    setPeerBusyId(peer.id);
+    setError(null);
+    try {
+      const updated = await api.updatePeerTrust(peer.id, patch);
+      setStoredPeers((prev) => prev.map((p) => (p.id === peer.id ? updated : p)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update peer trust');
+    } finally {
+      setPeerBusyId(null);
+    }
+  };
+
+  const handleDeleteTrustedPeer = async (peerId: string) => {
+    setPeerBusyId(peerId);
+    setError(null);
+    try {
+      await api.deleteTrustedPeer(peerId);
+      setStoredPeers((prev) => prev.filter((p) => p.id !== peerId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to remove peer');
+    } finally {
+      setPeerBusyId(null);
+    }
+  };
 
   useEffect(() => {
     if (!df3Busy && !df3Status?.installing) return;
@@ -576,6 +645,116 @@ export function SettingsPanel({
                   ))}
                 </ul>
               </div>
+            </section>
+
+            {/* Trusted Tailnet Peers (Unattended Own-Device Auto-Approve) */}
+            <section className="space-y-3 border-t border-line pt-5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div>
+                  <h3 className="text-[13.5px] font-semibold text-ink">Trusted Tailnet Peers</h3>
+                  <p className="mt-0.5 text-xs text-ink-2">
+                    WhoIs-verified Tailscale accounts marked trusted bypass the manual knock gate on
+                    private tailnet rooms. Public Funnel guests are never auto-approved.
+                  </p>
+                </div>
+                <span className="font-mono text-[11px] text-ink-3">
+                  {storedPeers.filter((p) => p.trusted).length} trusted
+                </span>
+              </div>
+
+              <form onSubmit={(e) => void handleAddTrustedPeer(e)} className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={newPeerLogin}
+                  onChange={(e) => setNewPeerLogin(e.target.value)}
+                  placeholder="Tailscale login (e.g. you@example.com)"
+                  className="h-8 min-w-[200px] flex-1 rounded-md border border-line-strong bg-inset px-2.5 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={newPeerName}
+                  onChange={(e) => setNewPeerName(e.target.value)}
+                  placeholder="Label (optional)"
+                  className="h-8 w-36 rounded-md border border-line-strong bg-inset px-2.5 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!newPeerLogin.trim() || peerBusyId === '__new'}
+                  className="ta-control-shadow inline-flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover disabled:opacity-45"
+                >
+                  <UserCheck className="h-3.5 w-3.5 text-accent-text" />
+                  Trust Peer
+                </button>
+              </form>
+
+              {storedPeers.length === 0 ? (
+                <p className="py-2 text-xs text-ink-3">
+                  No saved peers yet. Add a Tailscale login above or approve a tailnet peer in a
+                  session.
+                </p>
+              ) : (
+                <div className="divide-y divide-line border-y border-line text-xs">
+                  {storedPeers.map((peer) => {
+                    const hasLogin = Boolean(peer.tailnet_login?.trim());
+                    const busy = peerBusyId === peer.id;
+                    return (
+                      <div
+                        key={peer.id}
+                        className="flex flex-wrap items-center justify-between gap-3 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-medium text-ink">{peer.display_name}</p>
+                          <p className="truncate font-mono text-[11px] text-ink-3">
+                            {hasLogin
+                              ? peer.tailnet_login
+                              : 'Anonymous guest · manual approval only'}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-3">
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-2">
+                            <input
+                              type="checkbox"
+                              checked={peer.trusted}
+                              disabled={!hasLogin || busy}
+                              onChange={(e) =>
+                                void handlePatchPeerTrust(peer, { trusted: e.target.checked })
+                              }
+                              className="h-3.5 w-3.5 accent-accent"
+                            />
+                            Auto-approve
+                          </label>
+
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-2">
+                            <input
+                              type="checkbox"
+                              checked={peer.allow_input_default}
+                              disabled={!peer.trusted || !hasLogin || busy}
+                              onChange={(e) =>
+                                void handlePatchPeerTrust(peer, {
+                                  allow_input_default: e.target.checked,
+                                })
+                              }
+                              className="h-3.5 w-3.5 accent-accent"
+                            />
+                            Auto-control
+                          </label>
+
+                          <button
+                            type="button"
+                            aria-label={`Remove ${peer.display_name}`}
+                            disabled={busy}
+                            onClick={() => void handleDeleteTrustedPeer(peer.id)}
+                            className="rounded p-1 text-ink-3 transition hover:bg-danger-soft hover:text-danger-text disabled:opacity-45"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
 
             {/* Security Audit Log */}

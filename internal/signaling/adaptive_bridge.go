@@ -193,3 +193,29 @@ func (s *Server) adaptiveSnapshot(roomID string) (rtc.VideoProfile, bool) {
 	}
 	return state.state.Current(), true
 }
+
+// applyManualQualityOverride applies a viewer's explicit quality preference
+// ("auto", "high", "balanced", "low", "clarity") to the room's adaptive state
+// and immediately updates the active browser publisher or native capturer.
+func (s *Server) applyManualQualityOverride(roomID, requested string, now time.Time) string {
+	s.adaptiveMu.Lock()
+	if s.adaptive == nil {
+		s.adaptive = make(map[string]*adaptiveRoomState)
+	}
+	state, ok := s.adaptive[roomID]
+	if !ok {
+		state = &adaptiveRoomState{}
+		s.adaptive[roomID] = state
+	}
+	decision, applied := state.state.SetOverride(requested, now)
+	s.adaptiveMu.Unlock()
+
+	if decision.Changed && s.rtc != nil {
+		if s.rtc.RoomHasScreenPublisher(roomID) {
+			s.sendPublisherQualityOverride(roomID, decision.Profile, now)
+		} else {
+			s.tuneNativeCapture(decision.Profile, now)
+		}
+	}
+	return applied
+}

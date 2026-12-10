@@ -94,7 +94,7 @@ func hasAudit(store *storage.MemoryRepository, action string) bool {
 func TestPeerHandlerAllowsLoopbackHostRoutes(t *testing.T) {
 	srv, _ := newAuthzServer(t, nodeReturning(malloryLogin))
 
-	for _, path := range []string{"/api/rooms", "/api/audit", "/api/tailnet/status", "/api/capture/status", "/api/system/readiness", "/api/system/update"} {
+	for _, path := range []string{"/api/rooms", "/api/audit", "/api/peers", "/api/tailnet/status", "/api/capture/status", "/api/system/readiness", "/api/system/update"} {
 		rec := call(srv, http.MethodGet, path, "127.0.0.1:51234")
 		if rec.Code == http.StatusForbidden {
 			t.Fatalf("GET %s from loopback = 403 (%s), want host access", path, rec.Body.String())
@@ -121,6 +121,10 @@ func TestPeerHandlerDeniesHostRoutesForTailnetPeers(t *testing.T) {
 		{http.MethodPost, "/api/input/panic"},
 		{http.MethodPost, "/api/capture/start"},
 		{http.MethodGet, "/api/audit"},
+		{http.MethodGet, "/api/peers"},
+		{http.MethodPost, "/api/peers"},
+		{http.MethodPatch, "/api/peers/tailnet:alice@example.com"},
+		{http.MethodDelete, "/api/peers/tailnet:alice@example.com"},
 		{http.MethodGet, "/api/system/readiness"},
 		{http.MethodGet, "/api/system/update"},
 		{http.MethodPost, "/api/audio/models/deepfilternet3/install"},

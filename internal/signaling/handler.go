@@ -226,6 +226,10 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("POST /api/tailnet/invites", s.handleCreateDeviceInvite)
 	s.mux.HandleFunc("DELETE /api/tailnet/invites/{id}", s.handleDeleteDeviceInvite)
 	s.mux.HandleFunc("GET /api/audit", s.handleAuditLogs)
+	s.mux.HandleFunc("GET /api/peers", s.handleListStoredPeers)
+	s.mux.HandleFunc("POST /api/peers", s.handleUpsertTrustedPeer)
+	s.mux.HandleFunc("PATCH /api/peers/{id}", s.handleUpdatePeerTrust)
+	s.mux.HandleFunc("DELETE /api/peers/{id}", s.handleDeleteStoredPeer)
 	s.mux.HandleFunc("GET /api/system/readiness", s.handleSystemReadiness)
 	s.mux.HandleFunc("GET /api/system/update", s.handleSystemUpdateCheck)
 	s.mux.HandleFunc("GET /api/audio/models/deepfilternet3", s.handleAudioModelStatus)
@@ -476,8 +480,38 @@ func (s *Server) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
 		writeManagerError(w, err)
 		return
 	}
+
+	// Unattended own-device / trusted tailnet peer auto-approval.
+	// Security invariant: ONLY applies when Tailscale WhoIs cryptographically
+	// verified a non-empty tailnet_login AND the caller is not a public guest.
+	autoApproved := false
+	var existingStored storage.PeerRecord
+	hasStored := false
+	if who.LoginName != "" {
+		existingStored, hasStored = s.findStoredPeerByLogin(r.Context(), who.LoginName)
+		if hasStored && existingStored.Trusted && participant.Role != protocol.RoleGuest {
+			if approved, appErr := s.manager.ApproveParticipant(roomID, protocol.ApproveParticipantRequest{
+				ParticipantID: participant.ID,
+				GrantInput:    existingStored.AllowInputDefault,
+			}); appErr == nil {
+				participant = approved
+				autoApproved = true
+				if existingStored.AllowInputDefault {
+					s.inputGuard.Grant(participant.ID)
+				}
+			}
+		}
+	}
+
 	s.notifyApprovalChange(roomID, participant, "")
-	if participant.ApprovalState == protocol.ApprovalPending {
+	if autoApproved {
+		s.sendHostNotification(notify.Message{
+			Title:   "TailAssist — Trusted Peer Connected",
+			Body:    participant.DisplayName + " connected automatically (" + who.LoginName + ").",
+			Urgency: notify.UrgencyNormal,
+			Key:     "trusted:" + roomID + ":" + participant.ID,
+		})
+	} else if participant.ApprovalState == protocol.ApprovalPending {
 		s.sendHostNotification(notify.Message{
 			Title:   "TailAssist — Join Request",
 			Body:    participant.DisplayName + " wants to join your session.",
@@ -486,21 +520,47 @@ func (s *Server) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if s.store != nil {
+		peerID := participant.ID
+		createdAt := participant.JoinedAt
+		trusted := false
+		allowInputDefault := false
+		if who.LoginName != "" {
+			peerID = canonicalTailnetPeerID(who.LoginName)
+			if hasStored {
+				peerID = existingStored.ID
+				trusted = existingStored.Trusted
+				allowInputDefault = existingStored.AllowInputDefault
+				if !existingStored.CreatedAt.IsZero() {
+					createdAt = existingStored.CreatedAt
+				}
+			}
+		}
 		_ = s.store.UpsertPeer(r.Context(), storage.PeerRecord{
-			ID:           participant.ID,
-			NodeStableID: who.NodeStableID,
-			DisplayName:  participant.DisplayName,
-			TailnetLogin: participant.TailnetLogin,
-			LastSeenAt:   participant.JoinedAt,
-			CreatedAt:    participant.JoinedAt,
+			ID:                peerID,
+			NodeStableID:      who.NodeStableID,
+			DisplayName:       participant.DisplayName,
+			TailnetLogin:      participant.TailnetLogin,
+			Trusted:           trusted,
+			AllowInputDefault: allowInputDefault,
+			LastSeenAt:        participant.JoinedAt,
+			CreatedAt:         createdAt,
 		})
-		s.recordAudit(r.Context(), roomID, participant.ID, "room.join_requested", map[string]any{
+		action := "room.join_requested"
+		if autoApproved {
+			action = "room.participant_auto_approved"
+		}
+		s.recordAudit(r.Context(), roomID, participant.ID, action, map[string]any{
 			"display_name":  participant.DisplayName,
 			"role":          participant.Role,
 			"tailnet_login": participant.TailnetLogin,
+			"grant_input":   participant.InputGranted,
 		})
 	}
-	writeJSON(w, http.StatusAccepted, protocol.JoinRoomResponse{
+	statusCode := http.StatusAccepted
+	if autoApproved {
+		statusCode = http.StatusOK
+	}
+	writeJSON(w, statusCode, protocol.JoinRoomResponse{
 		RoomID:      roomID,
 		Participant: participant,
 	})
@@ -526,14 +586,29 @@ func (s *Server) handleApproveParticipant(w http.ResponseWriter, r *http.Request
 	}
 	s.notifyApprovalChange(roomID, participant, "")
 	if s.store != nil {
+		peerID := participant.ID
+		trusted := false
+		allowInputDefault := false
+		createdAt := participant.JoinedAt
+		if participant.TailnetLogin != "" {
+			peerID = canonicalTailnetPeerID(participant.TailnetLogin)
+			if existing, ok := s.findStoredPeerByLogin(r.Context(), participant.TailnetLogin); ok {
+				peerID = existing.ID
+				trusted = existing.Trusted
+				allowInputDefault = existing.AllowInputDefault
+				if !existing.CreatedAt.IsZero() {
+					createdAt = existing.CreatedAt
+				}
+			}
+		}
 		_ = s.store.UpsertPeer(r.Context(), storage.PeerRecord{
-			ID:                participant.ID,
+			ID:                peerID,
 			DisplayName:       participant.DisplayName,
 			TailnetLogin:      participant.TailnetLogin,
-			Trusted:           true,
-			AllowInputDefault: req.GrantInput,
+			Trusted:           trusted,
+			AllowInputDefault: allowInputDefault,
 			LastSeenAt:        participant.UpdatedAt,
-			CreatedAt:         participant.JoinedAt,
+			CreatedAt:         createdAt,
 		})
 		if room, getErr := s.manager.GetRoom(roomID); getErr == nil {
 			_ = s.store.SaveSession(r.Context(), storage.SessionRecord{

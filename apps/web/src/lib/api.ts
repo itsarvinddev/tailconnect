@@ -18,10 +18,12 @@ import type {
   ICEServersResponse,
   JoinRoomRequest,
   JoinRoomResponse,
+  ListPeersResponse,
   ListRoomsResponse,
   ListTransfersResponse,
   MeetStatusResponse,
   PanicRevokeResponse,
+  PeerTrustEntry,
   RevokeParticipantRequest,
   Room,
   RoomChatResponse,
@@ -36,8 +38,10 @@ import type {
   TelemetryStatus,
   TransferRecord,
   UpdateCheckResponse,
+  UpdatePeerTrustRequest,
   UpdatePermissionRequest,
   UpdateTelemetryRequest,
+  UpsertTrustedPeerRequest,
 } from '@tailassist/protocol';
 
 export class ApiError extends Error {
@@ -219,6 +223,25 @@ export const api = {
 
   removeDeepFilterNet3: (): Promise<AudioModelPackStatus> =>
     requestJSON<AudioModelPackStatus>('/api/audio/models/deepfilternet3', {
+      method: 'DELETE',
+    }),
+
+  listTrustedPeers: (): Promise<ListPeersResponse> => requestJSON<ListPeersResponse>('/api/peers'),
+
+  upsertTrustedPeer: (req: UpsertTrustedPeerRequest): Promise<PeerTrustEntry> =>
+    requestJSON<PeerTrustEntry>('/api/peers', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  updatePeerTrust: (peerId: string, req: UpdatePeerTrustRequest): Promise<PeerTrustEntry> =>
+    requestJSON<PeerTrustEntry>(`/api/peers/${encodeURIComponent(peerId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(req),
+    }),
+
+  deleteTrustedPeer: (peerId: string): Promise<{ deleted: boolean; id: string }> =>
+    requestJSON<{ deleted: boolean; id: string }>(`/api/peers/${encodeURIComponent(peerId)}`, {
       method: 'DELETE',
     }),
 

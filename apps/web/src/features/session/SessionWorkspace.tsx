@@ -13,6 +13,7 @@ import type {
 import {
   Activity,
   ArrowLeft,
+  Camera,
   Check,
   CircleDot,
   ClipboardCheck,
@@ -88,6 +89,7 @@ import {
   SessionRecorder,
   triggerRecordingDownload,
 } from '../../lib/recorder';
+import { captureVideoScreenshot } from '../../lib/screenshot';
 import {
   HOST_MEET_PEER_ID,
   type HostScreenShareState,
@@ -604,6 +606,28 @@ export function SessionWorkspace({
   const handleTogglePin = useCallback((id: string) => {
     setPinnedMeetId((cur) => (cur === id ? null : id));
     setStageView('spotlight');
+  }, []);
+
+  const handleTakeScreenshot = useCallback(async () => {
+    const videoEl = isHost ? hostVideoRef.current : remoteVideoRef.current;
+    try {
+      const res = await captureVideoScreenshot(
+        videoEl,
+        isHost ? hostRoom?.title : 'remote-session',
+      );
+      setNotice(
+        t(res.copiedToClipboard ? 'shot.savedCopied' : 'shot.saved', {
+          width: String(res.width),
+          height: String(res.height),
+        }),
+      );
+    } catch {
+      setNotice(t('shot.noVideo'));
+    }
+  }, [isHost, hostRoom?.title, t]);
+
+  const handleQualityOverrideChange = useCallback((profile: string) => {
+    rtcRef.current?.requestQualityOverride(profile);
   }, []);
 
   const handleUndoAnnotation = useCallback(() => {
@@ -2015,6 +2039,16 @@ export function SessionWorkspace({
 
               <button
                 type="button"
+                aria-label={t('shot.capture')}
+                title={t('shot.capture')}
+                onClick={() => void handleTakeScreenshot()}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+              >
+                <Camera className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
                 aria-label="Toggle fullscreen"
                 title={t('session.fullscreen')}
                 onClick={() => void handleFullscreen()}
@@ -2366,6 +2400,30 @@ export function SessionWorkspace({
                   )}
                 </button>
               )}
+
+              <button
+                type="button"
+                aria-label={t('shot.capture')}
+                title={t('shot.capture')}
+                onClick={() => void handleTakeScreenshot()}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+              >
+                <Camera className="h-3.5 w-3.5" />
+              </button>
+
+              <select
+                aria-label={t('quality.label')}
+                title={t('quality.label')}
+                value={rtcSnap.qualityOverride || 'auto'}
+                onChange={(e) => handleQualityOverrideChange(e.target.value)}
+                className="h-7 rounded border border-line-strong bg-surface px-1.5 text-[11px] font-medium text-ink-2 focus:border-accent focus:outline-none"
+              >
+                <option value="auto">{t('quality.auto')}</option>
+                <option value="high">{t('quality.high')}</option>
+                <option value="balanced">{t('quality.balanced')}</option>
+                <option value="low">{t('quality.low')}</option>
+                <option value="clarity">{t('quality.clarity')}</option>
+              </select>
 
               <button
                 type="button"

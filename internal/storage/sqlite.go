@@ -168,6 +168,17 @@ func (r *SQLiteRepository) ListPeers(ctx context.Context) ([]PeerRecord, error) 
 	return out, nil
 }
 
+// DeletePeer removes a persisted peer record by ID.
+func (r *SQLiteRepository) DeletePeer(ctx context.Context, id string) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("peer id is required")
+	}
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM peers WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("delete peer %s: %w", id, err)
+	}
+	return nil
+}
+
 // SaveSession inserts or updates a hosted remote desktop or Meet session summary.
 func (r *SQLiteRepository) SaveSession(ctx context.Context, sess SessionRecord) error {
 	if strings.TrimSpace(sess.ID) == "" {

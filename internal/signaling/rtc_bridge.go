@@ -79,11 +79,12 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				}
 			}
 		case "quality_override":
+			applied := s.applyManualQualityOverride(roomID, msg.QualityOverride, time.Now())
 			granted := s.inputGuard.CanInject(peerID)
 			s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
 				Kind:            "quality_override",
 				InputGranted:    &granted,
-				QualityOverride: msg.QualityOverride,
+				QualityOverride: applied,
 				SentAt:          time.Now().UTC(),
 			})
 		case "annotation":

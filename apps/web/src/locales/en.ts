@@ -153,6 +153,18 @@ export const en = {
   'record.saved': 'Saved local recording: {filename} ({size})',
   'record.noVideo': 'Start or wait for screen video before recording.',
   'record.unsupported': 'Local WebM recording is not supported in this browser.',
+
+  // ── Stream quality override & instant screenshot ────────────────────────────
+  'quality.label': 'Stream quality',
+  'quality.auto': 'Auto',
+  'quality.high': 'Crisp (4K/60)',
+  'quality.balanced': 'Balanced (1080p)',
+  'quality.low': 'Low (720p/15)',
+  'quality.clarity': 'Text clarity (5fps)',
+  'shot.capture': 'Save PNG screenshot',
+  'shot.saved': 'Saved screenshot ({width}×{height})',
+  'shot.savedCopied': 'Saved & copied screenshot ({width}×{height})',
+  'shot.noVideo': 'Wait for screen video before taking a screenshot.',
 } as const;
 
 export type TranslationKey = keyof typeof en;

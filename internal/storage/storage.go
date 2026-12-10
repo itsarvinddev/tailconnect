@@ -55,6 +55,7 @@ type AuditLogRecord struct {
 type Repository interface {
 	UpsertPeer(ctx context.Context, peer PeerRecord) error
 	ListPeers(ctx context.Context) ([]PeerRecord, error)
+	DeletePeer(ctx context.Context, id string) error
 	SaveSession(ctx context.Context, sess SessionRecord) error
 	ListSessions(ctx context.Context, limit int) ([]SessionRecord, error)
 	AppendAuditLog(ctx context.Context, entry AuditLogRecord) error
@@ -94,6 +95,13 @@ func (r *MemoryRepository) ListPeers(_ context.Context) ([]PeerRecord, error) {
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+func (r *MemoryRepository) DeletePeer(_ context.Context, id string) error {
+	r.mu.Lock()
+	delete(r.peers, id)
+	r.mu.Unlock()
+	return nil
 }
 
 func (r *MemoryRepository) SaveSession(_ context.Context, sess SessionRecord) error {

@@ -1,6 +1,9 @@
 package rtc
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // VideoProfile defines an adaptive resolution, framerate, and bitrate rung on
 // TailAssist's DERP/bandwidth ladder.
@@ -102,21 +105,76 @@ type AdaptiveDecision struct {
 	Reason  string
 }
 
+// LookupVideoProfile maps user-friendly quality override labels or canonical
+// profile names to a concrete VideoProfile and canonical override token.
+func LookupVideoProfile(override string) (VideoProfile, string, bool) {
+	switch strings.ToLower(strings.TrimSpace(override)) {
+	case "high", "crisp", "4k_60":
+		return Profile4K60, "high", true
+	case "balanced", "medium", "1080p_30":
+		return Profile1080p30, "balanced", true
+	case "low", "720p_15":
+		return Profile720p15, "low", true
+	case "clarity", "static_clarity":
+		return ProfileStaticClarity, "clarity", true
+	default:
+		return VideoProfile{}, "auto", false
+	}
+}
+
 // AdaptiveState holds the hysteresis state for one room's encoder rung.
 //
 // Downgrades apply immediately (interactivity beats sharpness), upgrades must
 // hold for adaptiveUpgradeHold and respect adaptiveUpgradeCooldown, so a
 // momentarily clean link cannot make the encoder oscillate.
 type AdaptiveState struct {
-	current      VideoProfile
-	initialized  bool
-	pending      VideoProfile
-	pendingSince time.Time
-	lastChange   time.Time
+	current        VideoProfile
+	initialized    bool
+	pending        VideoProfile
+	pendingSince   time.Time
+	lastChange     time.Time
+	manualOverride *VideoProfile
+	overrideName   string
+}
+
+// SetOverride pins the encoder ladder to a manual rung ("high", "balanced",
+// "low", "clarity") or clears the pin when override is "" / "auto".
+func (a *AdaptiveState) SetOverride(override string, now time.Time) (AdaptiveDecision, string) {
+	norm := strings.ToLower(strings.TrimSpace(override))
+	if norm == "" || norm == "auto" {
+		a.manualOverride = nil
+		a.overrideName = "auto"
+		a.pending = VideoProfile{}
+		return AdaptiveDecision{Profile: a.Current(), Changed: false, Reason: "auto_resumed"}, "auto"
+	}
+	prof, canonical, ok := LookupVideoProfile(norm)
+	if !ok {
+		return AdaptiveDecision{Profile: a.Current(), Changed: false, Reason: "invalid_override"}, a.OverrideName()
+	}
+	changed := !a.initialized || a.current.Name != prof.Name || a.overrideName != canonical
+	pCopy := prof
+	a.manualOverride = &pCopy
+	a.overrideName = canonical
+	a.current = prof
+	a.initialized = true
+	a.lastChange = now
+	a.pending = VideoProfile{}
+	return AdaptiveDecision{Profile: prof, Changed: changed, Reason: "manual_override"}, canonical
+}
+
+// OverrideName returns the active override mode ("auto" or a pinned preset).
+func (a *AdaptiveState) OverrideName() string {
+	if a.manualOverride == nil || a.overrideName == "" {
+		return "auto"
+	}
+	return a.overrideName
 }
 
 // Current returns the rung currently in force.
 func (a *AdaptiveState) Current() VideoProfile {
+	if a.manualOverride != nil {
+		return *a.manualOverride
+	}
 	if !a.initialized {
 		return Profile1080p30
 	}
@@ -125,6 +183,9 @@ func (a *AdaptiveState) Current() VideoProfile {
 
 // Decide evaluates the worst viewer in stats and returns the rung to apply.
 func (a *AdaptiveState) Decide(stats []QualityStats, now time.Time) AdaptiveDecision {
+	if a.manualOverride != nil {
+		return AdaptiveDecision{Profile: *a.manualOverride, Changed: false, Reason: "manual_override"}
+	}
 	if len(stats) == 0 {
 		return AdaptiveDecision{Profile: a.Current(), Reason: "no_peers"}
 	}
