@@ -165,6 +165,24 @@ export const en = {
   'shot.saved': 'Saved screenshot ({width}×{height})',
   'shot.savedCopied': 'Saved & copied screenshot ({width}×{height})',
   'shot.noVideo': 'Wait for screen video before taking a screenshot.',
+
+  // ── Push-to-Talk & keyboard shortcuts ───────────────────────────────────────
+  'meet.ptt': 'Push-to-Talk (Space)',
+  'meet.pttHold': 'Hold Space to talk',
+  'meet.pttLive': 'Transmitting…',
+  'shortcuts.title': 'Keyboard shortcuts',
+  'shortcuts.groupMeet': 'Voice & Meet',
+  'shortcuts.groupStage': 'Stage & Capture',
+  'shortcuts.groupSafety': 'Safety & Navigation',
+  'shortcuts.ptt': 'Hold to talk (when Push-to-Talk is on)',
+  'shortcuts.mic': 'Toggle microphone',
+  'shortcuts.cam': 'Toggle camera',
+  'shortcuts.stageViews': 'Switch Screen / Grid / Spotlight',
+  'shortcuts.hud': 'Toggle stream telemetry HUD',
+  'shortcuts.panicCut': 'Instant Panic Cut (revoke all control)',
+  'shortcuts.escape': 'Exit tool or close dialog',
+  'shortcuts.note':
+    'Shortcuts pause automatically while typing or during active remote keyboard control.',
 } as const;
 
 export type TranslationKey = keyof typeof en;

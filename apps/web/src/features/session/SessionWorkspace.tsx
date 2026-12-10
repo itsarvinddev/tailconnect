@@ -60,6 +60,7 @@ import { LanguageSwitcher } from '../../components/LanguageSwitcher';
 import { MeetStageGrid } from '../../components/meet/MeetStageGrid';
 import { MeetAudioRenderer, MeetStatusPanel } from '../../components/meet/MeetStatusPanel';
 import { AnnotationCanvas } from '../../components/session/AnnotationCanvas';
+import { ShortcutSheetDialog } from '../../components/session/ShortcutSheetDialog';
 import { ThemeSwitcher } from '../../components/ThemeSwitcher';
 import { RemoteTouchLayer } from '../../components/touch/RemoteTouchLayer';
 import { ANNOTATION_PALETTE, AnnotationStore, type AnnotationTool } from '../../lib/annotations';
@@ -72,6 +73,7 @@ import {
   type NoiseSuppressionMode,
   saveIncomingDenoiseEnabled,
 } from '../../lib/audio/noiseSuppression';
+import { loadPttEnabled, savePttEnabled, shouldHandlePttKey } from '../../lib/audio/ptt';
 import {
   browserButtonToProtocol,
   browserKeyToHID,
@@ -90,6 +92,7 @@ import {
   triggerRecordingDownload,
 } from '../../lib/recorder';
 import { captureVideoScreenshot } from '../../lib/screenshot';
+import { resolveSessionShortcut } from '../../lib/shortcuts';
 import {
   HOST_MEET_PEER_ID,
   type HostScreenShareState,
@@ -479,6 +482,32 @@ export function SessionWorkspace({
   const [speakerDeviceId, setSpeakerDeviceId] = useState<string>(
     () => loadPreferredDevices().speakerDeviceId,
   );
+  const [pttEnabled, setPttEnabled] = useState<boolean>(() => loadPttEnabled());
+  const [pttActive, setPttActive] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  const handleTogglePtt = useCallback(() => {
+    setPttEnabled((prev) => {
+      const next = !prev;
+      savePttEnabled(next);
+      if (next) {
+        // Silence open mic immediately when entering Push-to-Talk mode.
+        const target = isHost ? hostMeetRef.current : rtcRef.current;
+        void target?.setMeetMicTransmitting(false);
+        setPttActive(false);
+      }
+      return next;
+    });
+  }, [isHost]);
+
+  const handlePttPressChange = useCallback(
+    (pressed: boolean) => {
+      setPttActive(pressed);
+      const target = isHost ? hostMeetRef.current : rtcRef.current;
+      void target?.setMeetMicTransmitting(pressed);
+    },
+    [isHost],
+  );
 
   // Stage layout (Screen / Meet Gallery Grid / Meet Spotlight)
   const [stageView, setStageView] = useState<StageViewMode>('screen');
@@ -629,6 +658,135 @@ export function SessionWorkspace({
   const handleQualityOverrideChange = useCallback((profile: string) => {
     rtcRef.current?.requestQualityOverride(profile);
   }, []);
+
+  // Push-to-Talk (Spacebar hold) + Safe Session Keyboard Shortcuts (`?` cheat sheet).
+  // Automatically pauses whenever typing in inputs or when viewer remote HID control is active.
+  const remoteControlKeyCapture =
+    !isHost &&
+    rtcSnap.connectionState === 'connected' &&
+    rtcSnap.inputGranted &&
+    stageView === 'screen' &&
+    annotationTool === 'off';
+
+  useEffect(() => {
+    const modalOpen = shortcutsOpen || qrOpen;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        shouldHandlePttKey(event, 'down', {
+          pttEnabled,
+          remoteControlActive: remoteControlKeyCapture,
+          modalOpen,
+        })
+      ) {
+        event.preventDefault();
+        handlePttPressChange(true);
+        return;
+      }
+
+      const action = resolveSessionShortcut(event, {
+        remoteControlActive: remoteControlKeyCapture,
+        modalOpen,
+        isHost,
+      });
+      if (!action) return;
+      event.preventDefault();
+
+      switch (action) {
+        case 'toggle_mic': {
+          const target = isHost ? hostMeetRef.current : rtcRef.current;
+          void target?.toggleMeetMic();
+          break;
+        }
+        case 'toggle_cam': {
+          const target = isHost ? hostMeetRef.current : rtcRef.current;
+          void target?.toggleMeetCam();
+          break;
+        }
+        case 'toggle_laser':
+          setStageView('screen');
+          setAnnotationTool((cur) => (cur === 'laser' ? 'off' : 'laser'));
+          break;
+        case 'toggle_pen':
+          setStageView('screen');
+          setAnnotationTool((cur) => (cur === 'pen' ? 'off' : 'pen'));
+          break;
+        case 'toggle_record':
+          void handleToggleRecording();
+          break;
+        case 'screenshot':
+          void handleTakeScreenshot();
+          break;
+        case 'stage_screen':
+          setStageView('screen');
+          break;
+        case 'stage_grid':
+          setStageView('grid');
+          break;
+        case 'stage_spotlight':
+          setStageView('spotlight');
+          break;
+        case 'toggle_hud':
+          if (!isHost) setHudVisible((v) => !v);
+          break;
+        case 'toggle_fullscreen': {
+          const el = stageRef.current;
+          if (!el) break;
+          if (document.fullscreenElement) {
+            void document.exitFullscreen().catch(() => {});
+          } else {
+            void el.requestFullscreen?.().catch(() => {});
+          }
+          break;
+        }
+        case 'toggle_help':
+          setShortcutsOpen((v) => !v);
+          break;
+        case 'escape':
+          if (shortcutsOpen) setShortcutsOpen(false);
+          else if (qrOpen) setQrOpen(false);
+          else if (annotationTool !== 'off') setAnnotationTool('off');
+          break;
+      }
+    };
+
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (
+        shouldHandlePttKey(event, 'up', {
+          pttEnabled,
+          remoteControlActive: remoteControlKeyCapture,
+          modalOpen,
+        })
+      ) {
+        event.preventDefault();
+        handlePttPressChange(false);
+      }
+    };
+
+    const onBlur = () => {
+      if (pttEnabled) {
+        handlePttPressChange(false);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [
+    isHost,
+    pttEnabled,
+    remoteControlKeyCapture,
+    shortcutsOpen,
+    qrOpen,
+    annotationTool,
+    handlePttPressChange,
+    handleToggleRecording,
+    handleTakeScreenshot,
+  ]);
 
   const handleUndoAnnotation = useCallback(() => {
     const actorId = isHost ? 'p_host' : viewerSession?.participantId || 'viewer';
@@ -1545,6 +1703,20 @@ export function SessionWorkspace({
                   </button>
                 );
               })}
+
+            <button
+              type="button"
+              aria-label={t('shortcuts.title')}
+              title={`${t('shortcuts.title')} (?)`}
+              onClick={() => setShortcutsOpen((v) => !v)}
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
+                shortcutsOpen
+                  ? 'bg-surface-active text-ink'
+                  : 'text-ink-2 hover:bg-surface hover:text-ink'
+              }`}
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+            </button>
 
             <button
               type="button"
@@ -2825,6 +2997,10 @@ export function SessionWorkspace({
                   onCamDeviceChange={handleCamDeviceChange}
                   speakerDeviceId={speakerDeviceId}
                   onSpeakerDeviceChange={setSpeakerDeviceId}
+                  pttEnabled={pttEnabled}
+                  pttActive={pttActive}
+                  onTogglePtt={handleTogglePtt}
+                  onPttPressChange={handlePttPressChange}
                 />
               </div>
             )}
@@ -2913,6 +3089,13 @@ export function SessionWorkspace({
         peers={meetPeers}
         cleanIncoming={cleanIncomingVoice}
         speakerDeviceId={speakerDeviceId}
+      />
+
+      {/* Keyboard Shortcuts Reference Modal (`?`) */}
+      <ShortcutSheetDialog
+        open={shortcutsOpen}
+        isHost={isHost}
+        onClose={() => setShortcutsOpen(false)}
       />
 
       {/* Host QR Invite Dialog */}

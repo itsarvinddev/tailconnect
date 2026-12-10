@@ -55,6 +55,11 @@ export interface MeetStatusPanelProps {
   onCamDeviceChange?: (deviceId: string) => void;
   speakerDeviceId?: string;
   onSpeakerDeviceChange?: (deviceId: string) => void;
+  /** Push-to-Talk (Spacebar hold) controls. */
+  pttEnabled?: boolean;
+  pttActive?: boolean;
+  onTogglePtt?: () => void;
+  onPttPressChange?: (pressed: boolean) => void;
 }
 
 /**
@@ -293,6 +298,10 @@ export function MeetStatusPanel({
   onCamDeviceChange,
   speakerDeviceId: controlledSpeakerId,
   onSpeakerDeviceChange,
+  pttEnabled = false,
+  pttActive = false,
+  onTogglePtt,
+  onPttPressChange,
 }: MeetStatusPanelProps) {
   const [status, setStatus] = useState<MeetStatusResponse | null>(null);
   const [df3Status, setDf3Status] = useState<AudioModelPackStatus | null>(null);
@@ -546,6 +555,24 @@ export function MeetStatusPanel({
         )}
       </div>
 
+      {pttEnabled && onPttPressChange && (
+        <button
+          type="button"
+          onPointerDown={() => onPttPressChange(true)}
+          onPointerUp={() => onPttPressChange(false)}
+          onPointerLeave={() => onPttPressChange(false)}
+          onPointerCancel={() => onPttPressChange(false)}
+          className={`flex h-9 w-full select-none items-center justify-center gap-2 rounded-md border text-xs font-medium transition ${
+            pttActive || localMeet.micOn
+              ? 'border-accent bg-accent text-accent-ink'
+              : 'ta-control-shadow border-line-strong bg-surface text-ink hover:bg-surface-hover'
+          }`}
+        >
+          <Mic className="h-3.5 w-3.5" />
+          {pttActive || localMeet.micOn ? t('meet.pttLive') : t('meet.pttHold')}
+        </button>
+      )}
+
       {onNoiseModeChange && noiseMode && (
         <div className="space-y-2">
           <label className="flex items-center justify-between gap-2 text-[11px] text-ink-3">
@@ -626,6 +653,28 @@ export function MeetStatusPanel({
             <span
               className={`block h-3 w-3 rounded-full bg-white transition-transform ${
                 cleanIncoming ? 'translate-x-3.5' : 'translate-x-0.5'
+              }`}
+            />
+          </button>
+        </div>
+      )}
+
+      {onTogglePtt && (
+        <div className="flex items-center justify-between gap-2 border-t border-line pt-2.5 text-[11.5px]">
+          <span className="text-ink-2">{t('meet.ptt')}</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={pttEnabled}
+            aria-label={t('meet.ptt')}
+            onClick={onTogglePtt}
+            className={`relative h-[18px] w-8 shrink-0 rounded-full border transition ${
+              pttEnabled ? 'border-accent bg-accent' : 'border-line-strong bg-surface-active'
+            }`}
+          >
+            <span
+              className={`block h-3 w-3 rounded-full bg-white transition-transform ${
+                pttEnabled ? 'translate-x-3.5' : 'translate-x-0.5'
               }`}
             />
           </button>

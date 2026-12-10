@@ -315,6 +315,40 @@ export class TailAssistWebRTC {
       return;
     }
 
+    await this.enableMeetMicInternal();
+  }
+
+  /**
+   * Sets Meet microphone transmission state explicitly for Push-to-Talk (PTT).
+   * Uses instant track.enabled toggling when already captured (0ms wake lag,
+   * zero WebRTC renegotiation, AI noise suppressor stays warm).
+   */
+  async setMeetMicTransmitting(transmitting: boolean): Promise<void> {
+    if (!this.pc) return;
+    const existingTrack = this.localMeetStream?.getAudioTracks()[0] ?? null;
+    if (existingTrack && existingTrack.readyState === 'live') {
+      if (existingTrack.enabled === transmitting && this.meetLocal.micOn === transmitting) {
+        return;
+      }
+      existingTrack.enabled = transmitting;
+      this.updateMeetLocal({ micOn: transmitting, error: null });
+      return;
+    }
+    if (!transmitting) {
+      if (this.meetLocal.micOn) {
+        this.updateMeetLocal({ micOn: false });
+      }
+      return;
+    }
+    await this.enableMeetMicInternal();
+  }
+
+  private async enableMeetMicInternal(): Promise<void> {
+    if (!this.pc) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      this.updateMeetLocal({ error: 'Microphone requires HTTPS or localhost.' });
+      return;
+    }
     try {
       const track = await this.captureMicTrack();
       if (!this.localMeetStream) {
