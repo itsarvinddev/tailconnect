@@ -239,6 +239,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("PATCH /api/peers/{id}", s.handleUpdatePeerTrust)
 	s.mux.HandleFunc("DELETE /api/peers/{id}", s.handleDeleteStoredPeer)
 	s.mux.HandleFunc("GET /api/system/readiness", s.handleSystemReadiness)
+	s.mux.HandleFunc("POST /api/system/open-settings", s.handleOpenSystemSettings)
 	s.mux.HandleFunc("GET /api/system/update", s.handleSystemUpdateCheck)
 	s.mux.HandleFunc("GET /api/audio/models/deepfilternet3", s.handleAudioModelStatus)
 	s.mux.HandleFunc("POST /api/audio/models/deepfilternet3/install", s.handleAudioModelInstall)

@@ -87,6 +87,25 @@ export function HomeView({
   const [partnerTarget, setPartnerTarget] = useState('');
   const [partnerPin, setPartnerPin] = useState('');
   const [connectingPartner, setConnectingPartner] = useState(false);
+  const [openingSettings, setOpeningSettings] = useState(false);
+
+  const isMacHost = (health?.host_os ?? '').toLowerCase().includes('darwin');
+
+  const handleOpenInputSettings = async () => {
+    if (openingSettings) return;
+    setOpeningSettings(true);
+    setLocalError(null);
+    try {
+      await api.openSystemSettings('accessibility');
+      window.setTimeout(() => void onRefresh(), 2000);
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Unable to open System Settings automatically.',
+      );
+    } finally {
+      setOpeningSettings(false);
+    }
+  };
 
   const agentReady = health?.status === 'ok';
   const needsTailscaleLogin = tailnetStatus?.mode === 'tailnet' && !tailnetStatus.ready;
@@ -306,20 +325,23 @@ export function HomeView({
                   Let another TailAssist device view and control this computer with your approval.
                 </p>
               </div>
-              <span
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10.5px] ${
-                  health?.input_ready
-                    ? 'border-live/30 bg-live-soft text-live-text'
-                    : 'border-warn/30 bg-warn-soft text-warn-text'
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    health?.input_ready ? 'bg-live' : 'bg-warn'
-                  }`}
-                />
-                {health?.input_ready ? 'Control Ready' : 'Input Setup'}
-              </span>
+              {health?.input_ready ? (
+                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-live/30 bg-live-soft px-2 py-0.5 font-mono text-[10.5px] text-live-text">
+                  <span className="h-1.5 w-1.5 rounded-full bg-live" />
+                  Control Ready
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={openingSettings}
+                  onClick={() => void handleOpenInputSettings()}
+                  title="Open Accessibility Settings"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-warn/40 bg-warn-soft px-2.5 py-0.5 font-mono text-[10.5px] text-warn-text transition hover:bg-warn/25 disabled:opacity-60"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-warn" />
+                  Input Setup
+                </button>
+              )}
             </div>
 
             {/* Your Device Address / ID */}
@@ -384,9 +406,22 @@ export function HomeView({
             </div>
 
             {health && !health.input_ready && health.input_hint && (
-              <p className="rounded-md border border-warn/30 bg-warn-soft/60 px-2.5 py-1.5 text-[11px] text-warn-text">
-                {health.input_hint}
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-warn/30 bg-warn-soft/60 px-3 py-2 text-[11px] text-warn-text">
+                <span className="min-w-0 flex-1 leading-relaxed">{health.input_hint}</span>
+                <button
+                  type="button"
+                  disabled={openingSettings}
+                  onClick={() => void handleOpenInputSettings()}
+                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-warn/50 bg-warn/20 px-2.5 text-[11px] font-semibold text-warn-text transition hover:bg-warn/30 disabled:opacity-60"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  {openingSettings
+                    ? 'Opening…'
+                    : isMacHost
+                      ? 'Open Accessibility Settings'
+                      : 'Open System Settings'}
+                </button>
+              </div>
             )}
           </div>
 

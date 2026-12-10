@@ -2949,7 +2949,18 @@ export function SessionWorkspace({
                     {hostHealth?.host_os ?? 'host'} · {inputBackend || 'native'}
                     {roomStats?.injected_events ? ` · ${roomStats.injected_events} events` : ''}
                   </p>
-                  {!inputReady && inputHint && <p className="mt-1 text-warn-text">{inputHint}</p>}
+                  {!inputReady && inputHint && (
+                    <div className="mt-1.5 space-y-1.5">
+                      <p className="text-warn-text">{inputHint}</p>
+                      <button
+                        type="button"
+                        onClick={() => void api.openSystemSettings('accessibility').catch(() => {})}
+                        className="inline-flex h-6 items-center gap-1 rounded border border-warn/40 bg-warn-soft px-2 text-[10.5px] font-medium text-warn-text transition hover:bg-warn/25"
+                      >
+                        Open Accessibility Settings
+                      </button>
+                    </div>
+                  )}
                   {roomStats?.last_input_error && (
                     <p className="mt-1 text-danger-text">
                       Last error: {roomStats.last_input_error}

@@ -371,7 +371,28 @@ export function SettingsPanel({
                       </div>
                       <p className="mt-0.5 pl-3.5 text-xs text-ink-2">{chk.detail}</p>
                       {chk.guidance && (
-                        <p className="mt-1 pl-3.5 text-[11.5px] text-warn-text">{chk.guidance}</p>
+                        <div className="mt-1 flex flex-wrap items-center gap-2 pl-3.5">
+                          <p className="text-[11.5px] text-warn-text">{chk.guidance}</p>
+                          {(chk.id === 'remote_input' || chk.id === 'screen_capture') && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void api
+                                  .openSystemSettings(
+                                    chk.id === 'remote_input'
+                                      ? 'accessibility'
+                                      : 'screen_recording',
+                                  )
+                                  .catch(() => {})
+                              }
+                              className="inline-flex h-6 items-center gap-1 rounded border border-warn/40 bg-warn-soft px-2 text-[10.5px] font-semibold text-warn-text transition hover:bg-warn/25"
+                            >
+                              {chk.id === 'remote_input'
+                                ? 'Open Accessibility Settings'
+                                : 'Open Screen Recording Settings'}
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                     <span

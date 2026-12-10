@@ -248,6 +248,18 @@ export const api = {
   getSystemReadiness: (): Promise<SystemReadinessResponse> =>
     requestJSON<SystemReadinessResponse>('/api/system/readiness'),
 
+  openSystemSettings: (
+    pane: 'accessibility' | 'screen_recording' | 'microphone' | 'camera' | 'privacy',
+  ): Promise<{ opened: boolean; pane: string; target?: string }> =>
+    requestJSON<{ opened: boolean; pane: string; target?: string }>(
+      '/api/system/open-settings',
+      {
+        method: 'POST',
+        body: JSON.stringify({ pane }),
+      },
+      { localOnly: true },
+    ),
+
   checkForUpdates: (force = false): Promise<UpdateCheckResponse> =>
     requestJSON<UpdateCheckResponse>(force ? '/api/system/update?force=1' : '/api/system/update'),
 
