@@ -34,6 +34,25 @@ export interface PanicRevokeResponse {
   revoked_peers: number;
 }
 
+export type AnnotationKind =
+  | 'laser'
+  | 'stroke_start'
+  | 'stroke_point'
+  | 'stroke_end'
+  | 'undo'
+  | 'clear';
+
+export interface AnnotationEvent {
+  kind: AnnotationKind;
+  stroke_id?: string;
+  actor_id?: string;
+  actor_name?: string;
+  color?: string;
+  x?: number;
+  y?: number;
+  sent_at?: string;
+}
+
 export type ControlMessageKind =
   | 'permission_update'
   | 'panic_cut'
@@ -43,7 +62,8 @@ export type ControlMessageKind =
   | 'quality_request'
   | 'quality_stats'
   | 'quality_override'
-  | 'display_select';
+  | 'display_select'
+  | 'annotation';
 
 export interface ControlMessage {
   kind: ControlMessageKind;
@@ -53,6 +73,7 @@ export interface ControlMessage {
   display_id?: string;
   input?: InputEvent;
   stats?: PeerQualityStats;
+  annotation?: AnnotationEvent;
   sent_at?: string;
 }
 

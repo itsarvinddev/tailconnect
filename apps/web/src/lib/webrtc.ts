@@ -1,4 +1,5 @@
 import {
+  type AnnotationEvent,
   type ChatMessage,
   type ClipboardEvent,
   type ControlMessage,
@@ -10,6 +11,7 @@ import {
   type TransferRecord,
 } from '@tailassist/protocol';
 import { api } from './api';
+import { loadPreferredDevices, savePreferredDevice } from './audio/devices';
 import {
   isNoiseSuppressionSupported,
   loadNoiseSuppressionMode,
@@ -103,6 +105,7 @@ export interface TailAssistWebRTCOptions {
   onChatMessage?: (msg: ChatMessage) => void;
   onClipboardEvent?: (ev: ClipboardEvent) => void;
   onFileTransfer?: (tr: TransferRecord) => void;
+  onAnnotation?: (ev: AnnotationEvent) => void;
 }
 
 interface SDPPayload {
@@ -204,6 +207,32 @@ export class TailAssistWebRTC {
     if (ch?.readyState !== 'open') return false;
     ch.send(JSON.stringify({ ...msg, sent_at: new Date().toISOString() }));
     return true;
+  }
+
+  /**
+   * Emits a collaborative laser pointer or freehand annotation event. Uses the
+   * open WebRTC `control` DataChannel when available for sub-10ms P2P delivery
+   * and falls back seamlessly to the room signaling WebSocket.
+   */
+  sendAnnotation(ev: AnnotationEvent): boolean {
+    const stamped: AnnotationEvent = {
+      ...ev,
+      sent_at: new Date().toISOString(),
+    };
+    if (this.sendControl({ kind: 'annotation', annotation: stamped })) {
+      return true;
+    }
+    if (this.socket) {
+      return this.socket.send({
+        version: PROTOCOL_VERSION,
+        type: 'annotation',
+        room_id: this.opts.roomId,
+        sender_id: this.opts.participantId,
+        sent_at: stamped.sent_at ?? new Date().toISOString(),
+        payload: stamped,
+      });
+    }
+    return false;
   }
 
   /**
@@ -358,16 +387,7 @@ export class TailAssistWebRTC {
     }
 
     try {
-      const captured = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 640, max: 1280 },
-          height: { ideal: 360, max: 720 },
-          frameRate: { ideal: 24, max: 30 },
-        },
-        audio: false,
-      });
-      const track = captured.getVideoTracks()[0];
-      if (!track) return;
+      const track = await this.captureCamTrack();
       if (!this.localMeetStream) {
         this.localMeetStream = new MediaStream();
       }
@@ -392,13 +412,45 @@ export class TailAssistWebRTC {
   }
 
   /**
+   * Captures the preferred camera (falling back gracefully to the OS default
+   * if the saved hardware device was unplugged).
+   */
+  private async captureCamTrack(explicitDeviceId?: string): Promise<MediaStreamTrack> {
+    const deviceId = (explicitDeviceId ?? loadPreferredDevices().camDeviceId).trim();
+    const baseVideo: MediaTrackConstraints = {
+      width: { ideal: 640, max: 1280 },
+      height: { ideal: 360, max: 720 },
+      frameRate: { ideal: 24, max: 30 },
+    };
+    let captured: MediaStream;
+    try {
+      captured = await navigator.mediaDevices.getUserMedia({
+        video: deviceId ? { ...baseVideo, deviceId: { exact: deviceId } } : baseVideo,
+        audio: false,
+      });
+    } catch {
+      if (!deviceId) throw new Error('Unable to access camera');
+      captured = await navigator.mediaDevices.getUserMedia({
+        video: baseVideo,
+        audio: false,
+      });
+    }
+    const track = captured.getVideoTracks()[0];
+    if (!track) {
+      throw new Error('Camera returned no video track');
+    }
+    return track;
+  }
+
+  /**
    * Captures the microphone, routing it through the in-browser AI noise
    * suppressor when one is enabled and supported. Any pipeline failure falls
    * back to a plain capture so a WASM/AudioWorklet problem can never stop a
    * call from starting.
    */
-  private async captureMicTrack(): Promise<MediaStreamTrack> {
+  private async captureMicTrack(explicitDeviceId?: string): Promise<MediaStreamTrack> {
     const mode = loadNoiseSuppressionMode();
+    const deviceId = (explicitDeviceId ?? loadPreferredDevices().micDeviceId).trim();
 
     if (mode !== 'off' && isNoiseSuppressionSupported()) {
       let pipeline: MicNoiseSuppressionPipeline | null = null;
@@ -417,7 +469,7 @@ export class TailAssistWebRTC {
           },
         });
         pipeline = created;
-        const track = await created.start({ mode });
+        const track = await created.start({ mode, deviceId: deviceId || undefined });
         this.micPipeline = created;
         const actual = created.getMode();
         if (actual !== mode) {
@@ -430,15 +482,112 @@ export class TailAssistWebRTC {
       }
     }
 
-    const captured = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      video: false,
-    });
+    const baseAudio: MediaTrackConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    };
+    let captured: MediaStream;
+    try {
+      captured = await navigator.mediaDevices.getUserMedia({
+        audio: deviceId ? { ...baseAudio, deviceId: { exact: deviceId } } : baseAudio,
+        video: false,
+      });
+    } catch {
+      if (!deviceId) throw new Error('Unable to access microphone');
+      captured = await navigator.mediaDevices.getUserMedia({
+        audio: baseAudio,
+        video: false,
+      });
+    }
     const track = captured.getAudioTracks()[0];
     if (!track) {
       throw new Error('Microphone returned no audio track');
     }
     return track;
+  }
+
+  /**
+   * Switches the active Meet microphone hardware device live without dropping
+   * the call or triggering WebRTC renegotiation (`replaceTrack`).
+   */
+  async setMicDevice(deviceId: string): Promise<void> {
+    savePreferredDevice('mic', deviceId);
+    if (!this.meetLocal.micOn || !this.localMicSender) {
+      return;
+    }
+    const oldPipeline = this.micPipeline;
+    try {
+      this.micPipeline = null;
+      const oldTracks = this.localMeetStream?.getAudioTracks() ?? [];
+
+      const nextTrack = await this.captureMicTrack(deviceId);
+      await this.localMicSender.replaceTrack(nextTrack);
+
+      for (const t of oldTracks) {
+        t.onended = null;
+        t.stop();
+        this.localMeetStream?.removeTrack(t);
+      }
+      await oldPipeline?.dispose().catch(() => {});
+
+      if (!this.localMeetStream) {
+        this.localMeetStream = new MediaStream();
+      }
+      this.localMeetStream.addTrack(nextTrack);
+      nextTrack.onended = () => {
+        this.updateMeetLocal({ micOn: false });
+      };
+      this.updateMeetLocal({
+        localStream: new MediaStream(this.localMeetStream.getTracks()),
+        error: null,
+      });
+    } catch (err) {
+      if (!this.micPipeline) {
+        this.micPipeline = oldPipeline;
+      }
+      this.updateMeetLocal({
+        error: err instanceof Error ? err.message : 'Unable to switch microphone',
+      });
+    }
+  }
+
+  /**
+   * Switches the active Meet camera hardware device live without renegotiation
+   * and immediately stops the previous camera track so the hardware LED turns off.
+   */
+  async setCamDevice(deviceId: string): Promise<void> {
+    savePreferredDevice('cam', deviceId);
+    if (!this.meetLocal.camOn || !this.localCamSender) {
+      return;
+    }
+    try {
+      const oldTracks = this.localMeetStream?.getVideoTracks() ?? [];
+      const nextTrack = await this.captureCamTrack(deviceId);
+      await this.localCamSender.replaceTrack(nextTrack);
+
+      for (const t of oldTracks) {
+        t.onended = null;
+        t.stop();
+        this.localMeetStream?.removeTrack(t);
+      }
+
+      if (!this.localMeetStream) {
+        this.localMeetStream = new MediaStream();
+      }
+      this.localMeetStream.addTrack(nextTrack);
+      nextTrack.onended = () => {
+        this.updateMeetLocal({ camOn: false });
+      };
+      this.updateMeetLocal({
+        localStream: new MediaStream(this.localMeetStream.getTracks()),
+        error: null,
+      });
+    } catch (err) {
+      this.updateMeetLocal({
+        error: err instanceof Error ? err.message : 'Unable to switch camera',
+      });
+    }
   }
 
   /** The noise-suppression mode the next mic capture will use. */
@@ -832,6 +981,14 @@ export class TailAssistWebRTC {
         return;
       }
 
+      case 'annotation': {
+        const ev = env.payload as AnnotationEvent | undefined;
+        if (ev?.kind) {
+          this.opts.onAnnotation?.(ev);
+        }
+        return;
+      }
+
       case 'error': {
         const errPayload = env.payload as { error?: string; code?: string } | undefined;
         if (errPayload?.code === 'not_approved') {
@@ -888,6 +1045,11 @@ export class TailAssistWebRTC {
         case 'quality_override':
           if (msg.quality_override) {
             this.update({ qualityOverride: msg.quality_override });
+          }
+          break;
+        case 'annotation':
+          if (msg.annotation?.kind) {
+            this.opts.onAnnotation?.(msg.annotation);
           }
           break;
       }

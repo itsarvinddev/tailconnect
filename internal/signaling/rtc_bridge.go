@@ -86,6 +86,11 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				QualityOverride: msg.QualityOverride,
 				SentAt:          time.Now().UTC(),
 			})
+		case "annotation":
+			if msg.Annotation == nil {
+				return nil
+			}
+			return s.handleAndBroadcastAnnotation(ctx, roomID, peerID, *msg.Annotation)
 		}
 		return nil
 	})
@@ -500,6 +505,79 @@ func (s *Server) sendControlToPeer(ctx context.Context, roomID, peerID string, m
 		return
 	}
 	_ = s.rtc.SendToPeer(ctx, roomID, peerID, rtc.ChannelControl, raw)
+}
+
+// handleAndBroadcastAnnotation validates a collaborative laser/stroke event,
+// stamps the authoritative room participant identity (preventing spoofing),
+// and delivers it once to every other approved participant via low-latency
+// WebRTC control DataChannel with automatic WebSocket fallback.
+func (s *Server) handleAndBroadcastAnnotation(ctx context.Context, roomID, senderPeerID string, ev protocol.AnnotationEvent) error {
+	if err := ev.Validate(); err != nil {
+		return err
+	}
+	room, err := s.manager.GetRoom(roomID)
+	if err != nil || room.Closed || time.Now().UTC().After(room.ExpiresAt) {
+		return nil
+	}
+
+	actorID := senderPeerID
+	if actorID == rtc.HostMeetPeerID || actorID == rtc.HostScreenPublisherID {
+		actorID = hostParticipantID
+	}
+
+	actorName := actorID
+	if actorID == hostParticipantID {
+		if p, ok := findParticipant(room.Participants, hostParticipantID); ok && p.DisplayName != "" {
+			actorName = p.DisplayName
+		} else if room.HostName != "" {
+			actorName = room.HostName + " (Host)"
+		}
+	} else {
+		p, ok := findParticipant(room.Participants, actorID)
+		if !ok || p.ApprovalState != protocol.ApprovalApproved {
+			return errors.New("only approved participants may annotate")
+		}
+		if p.DisplayName != "" {
+			actorName = p.DisplayName
+		}
+	}
+
+	now := time.Now().UTC()
+	ev.ActorID = actorID
+	ev.ActorName = actorName
+	ev.SentAt = now
+
+	controlRaw, err := json.Marshal(protocol.ControlMessage{
+		Kind:       "annotation",
+		Annotation: &ev,
+		SentAt:     now,
+	})
+	if err != nil {
+		return err
+	}
+	payloadRaw, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	wsEnv := protocol.SignalEnvelope{
+		Version:  protocol.Version,
+		Type:     protocol.SignalAnnotation,
+		RoomID:   roomID,
+		SenderID: actorID,
+		SentAt:   now,
+		Payload:  payloadRaw,
+	}
+
+	for _, member := range room.Participants {
+		if member.ID == actorID || member.ID == senderPeerID || member.ApprovalState != protocol.ApprovalApproved {
+			continue
+		}
+		if s.rtc != nil && s.rtc.SendToPeer(ctx, roomID, member.ID, rtc.ChannelControl, controlRaw) == nil {
+			continue
+		}
+		s.hub.SendTo(roomID, member.ID, wsEnv)
+	}
+	return nil
 }
 
 // releaseInjectorIfIdle releases all held virtual keys/buttons and destroys the

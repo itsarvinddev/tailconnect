@@ -103,6 +103,7 @@ export type SignalType =
   | 'transfer_update'
   | 'clipboard_event'
   | 'quality_override'
+  | 'annotation'
   | 'error';
 
 export interface SignalEnvelope<TPayload = unknown> {

@@ -1,4 +1,5 @@
 import type {
+  AnnotationEvent,
   ChatMessage,
   ClipboardEvent,
   HealthResponse,
@@ -16,6 +17,7 @@ import {
   ClipboardCheck,
   ClipboardPaste,
   Copy,
+  Crosshair,
   Download,
   Expand,
   FileUp,
@@ -31,9 +33,12 @@ import {
   MousePointer2,
   OctagonAlert,
   PanelRight,
+  PenTool,
   QrCode,
   Send,
   ShieldCheck,
+  Trash2,
+  Undo2,
   UserCheck,
   Users,
   UserX,
@@ -48,9 +53,12 @@ import { NativeCapturePanel } from '../../components/capture/NativeCapturePanel'
 import { StatsHud } from '../../components/hud/StatsHud';
 import { LanguageSwitcher } from '../../components/LanguageSwitcher';
 import { MeetAudioRenderer, MeetStatusPanel } from '../../components/meet/MeetStatusPanel';
+import { AnnotationCanvas } from '../../components/session/AnnotationCanvas';
 import { ThemeSwitcher } from '../../components/ThemeSwitcher';
 import { RemoteTouchLayer } from '../../components/touch/RemoteTouchLayer';
+import { ANNOTATION_PALETTE, AnnotationStore, type AnnotationTool } from '../../lib/annotations';
 import { ApiError, api } from '../../lib/api';
+import { applyAudioSinkId, loadPreferredDevices } from '../../lib/audio/devices';
 import {
   isNoiseSuppressionSupported,
   loadIncomingDenoiseEnabled,
@@ -392,6 +400,29 @@ export function SessionWorkspace({
     [viewerRoomId, viewerParticipantId, viewerToken],
   );
 
+  // Collaborative live screen annotation & laser pointer state
+  const annotationStoreRef = useRef<AnnotationStore>(new AnnotationStore());
+  const [annotationRevision, setAnnotationRevision] = useState(0);
+  const [annotationTool, setAnnotationTool] = useState<AnnotationTool>('off');
+  const [annotationColorIdx, setAnnotationColorIdx] = useState(0);
+  const annotationColor = ANNOTATION_PALETTE[annotationColorIdx % ANNOTATION_PALETTE.length];
+
+  const applyIncomingAnnotation = useCallback((ev: AnnotationEvent) => {
+    annotationStoreRef.current.applyEvent(ev);
+    setAnnotationRevision((r) => r + 1);
+  }, []);
+
+  const handleEmitAnnotation = useCallback(
+    (ev: AnnotationEvent) => {
+      if (ev.kind === 'stroke_start' || ev.kind === 'undo' || ev.kind === 'clear') {
+        setAnnotationRevision((r) => r + 1);
+      }
+      const target = isHost ? hostMeetRef.current : rtcRef.current;
+      target?.sendAnnotation(ev);
+    },
+    [isHost],
+  );
+
   // Host Meet-only WebRTC peer (p_host_meet) so Host can hear/see viewers and
   // join bidirectional voice/video without colliding with p_host or p_host_share.
   const hostRoomId = hostRoom?.id ?? '';
@@ -406,6 +437,7 @@ export function SessionWorkspace({
       onSnapshot: () => {},
       onMeetStreams: setMeetPeers,
       onMeetLocalChange: setMeetLocal,
+      onAnnotation: applyIncomingAnnotation,
     });
     hostMeetRef.current = meetClient;
     meetClient.connect();
@@ -415,7 +447,7 @@ export function SessionWorkspace({
       setMeetPeers([]);
       setMeetLocal(INITIAL_MEET_LOCAL);
     };
-  }, [isHost, hostRoomId, hostRoomToken]);
+  }, [isHost, hostRoomId, hostRoomToken, applyIncomingAnnotation]);
 
   const handleToggleMeetMic = () => {
     const target = isHost ? hostMeetRef.current : rtcRef.current;
@@ -428,6 +460,48 @@ export function SessionWorkspace({
   const [cleanIncomingVoice, setCleanIncomingVoice] = useState<boolean>(() =>
     loadIncomingDenoiseEnabled(),
   );
+  const [speakerDeviceId, setSpeakerDeviceId] = useState<string>(
+    () => loadPreferredDevices().speakerDeviceId,
+  );
+
+  const handleUndoAnnotation = useCallback(() => {
+    const actorId = isHost ? 'p_host' : viewerSession?.participantId || 'viewer';
+    const ev: AnnotationEvent = { kind: 'undo', actor_id: actorId };
+    annotationStoreRef.current.applyEvent(ev);
+    setAnnotationRevision((r) => r + 1);
+    handleEmitAnnotation({ kind: 'undo' });
+  }, [isHost, viewerSession?.participantId, handleEmitAnnotation]);
+
+  const handleClearAnnotations = useCallback(() => {
+    const ev: AnnotationEvent = { kind: 'clear' };
+    annotationStoreRef.current.applyEvent(ev);
+    setAnnotationRevision((r) => r + 1);
+    handleEmitAnnotation(ev);
+  }, [handleEmitAnnotation]);
+
+  // Reset annotations cleanly when switching rooms.
+  useEffect(() => {
+    if (!activeRoomId) return;
+    annotationStoreRef.current.applyEvent({ kind: 'clear' });
+    setAnnotationRevision((r) => r + 1);
+    setAnnotationTool('off');
+  }, [activeRoomId]);
+
+  // Route viewer remote desktop <video> audio to selected speaker when setSinkId is supported.
+  useEffect(() => {
+    if (isHost) return;
+    void applyAudioSinkId(remoteVideoRef.current, speakerDeviceId);
+  }, [isHost, speakerDeviceId]);
+
+  const handleMicDeviceChange = (deviceId: string) => {
+    const target = isHost ? hostMeetRef.current : rtcRef.current;
+    void target?.setMicDevice(deviceId);
+  };
+
+  const handleCamDeviceChange = (deviceId: string) => {
+    const target = isHost ? hostMeetRef.current : rtcRef.current;
+    void target?.setCamDevice(deviceId);
+  };
 
   const handleNoiseModeChange = (mode: NoiseSuppressionMode) => {
     setNoiseMode(mode);
@@ -528,6 +602,7 @@ export function SessionWorkspace({
           void streamViewerApprovedFile(tr);
         }
       },
+      onAnnotation: applyIncomingAnnotation,
     });
     rtcRef.current = client;
     client.connect();
@@ -535,7 +610,13 @@ export function SessionWorkspace({
       client.disconnect();
       rtcRef.current = null;
     };
-  }, [viewerRoomId, viewerParticipantId, viewerToken, streamViewerApprovedFile]);
+  }, [
+    viewerRoomId,
+    viewerParticipantId,
+    viewerToken,
+    streamViewerApprovedFile,
+    applyIncomingAnnotation,
+  ]);
 
   // Release held remote inputs whenever viewer tab loses focus.
   useEffect(() => {
@@ -590,8 +671,13 @@ export function SessionWorkspace({
           return [ev, ...prev].slice(0, 15);
         });
       }
+    } else if (env.type === 'annotation') {
+      const ev = env.payload as AnnotationEvent | undefined;
+      if (ev?.kind) {
+        applyIncomingAnnotation(ev);
+      }
     }
-  }, [isHost, hostSignal, activeRoomId]);
+  }, [isHost, hostSignal, activeRoomId, applyIncomingAnnotation]);
 
   // Host initial hydration + slow safety resync (15s) & live input stats refresh when People drawer is open.
   useEffect(() => {
@@ -938,7 +1024,7 @@ export function SessionWorkspace({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!canControl) return;
+    if (!canControl || annotationTool !== 'off') return;
     const now = performance.now();
     if (now - lastMoveRef.current < 16) return;
     lastMoveRef.current = now;
@@ -947,7 +1033,7 @@ export function SessionWorkspace({
   };
 
   const handlePointerButton = (e: React.PointerEvent<HTMLDivElement>, pressed: boolean) => {
-    if (!canControl) return;
+    if (!canControl || annotationTool !== 'off') return;
     if (pressed) {
       keyTrapRef.current?.focus({ preventScroll: true });
       try {
@@ -1523,6 +1609,18 @@ export function SessionWorkspace({
                 hostPreviewStream ? 'opacity-100' : 'pointer-events-none opacity-0'
               }`}
             />
+            <AnnotationCanvas
+              stageRef={stageRef}
+              videoRef={hostVideoRef}
+              fitMode="fit"
+              store={annotationStoreRef.current}
+              revision={annotationRevision}
+              tool={annotationTool}
+              color={annotationColor}
+              selfActorId="p_host"
+              selfActorName={`${hostRoom?.host_name ?? 'Host'} (Host)`}
+              onEmit={handleEmitAnnotation}
+            />
             {!hostPreviewStream && (
               <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
                 <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-[#B8C8FF]">
@@ -1619,6 +1717,71 @@ export function SessionWorkspace({
 
               <button
                 type="button"
+                aria-label={t('annotate.laser')}
+                title={t('annotate.laser')}
+                onClick={() => setAnnotationTool((cur) => (cur === 'laser' ? 'off' : 'laser'))}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                  annotationTool === 'laser'
+                    ? 'bg-accent-soft text-accent-text'
+                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                }`}
+              >
+                <Crosshair className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
+                aria-label={t('annotate.draw')}
+                title={t('annotate.draw')}
+                onClick={() => setAnnotationTool((cur) => (cur === 'pen' ? 'off' : 'pen'))}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                  annotationTool === 'pen'
+                    ? 'bg-accent-soft text-accent-text'
+                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                }`}
+              >
+                <PenTool className="h-3.5 w-3.5" />
+              </button>
+
+              {(annotationTool !== 'off' || annotationStoreRef.current.hasContent()) && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Cycle annotation color"
+                    title="Cycle annotation color"
+                    onClick={() =>
+                      setAnnotationColorIdx((i) => (i + 1) % ANNOTATION_PALETTE.length)
+                    }
+                    className="inline-flex h-8 w-7 items-center justify-center rounded-md transition hover:bg-surface-hover"
+                  >
+                    <span
+                      className="h-3 w-3 rounded-full ring-1 ring-white/40"
+                      style={{ backgroundColor: annotationColor }}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('annotate.undo')}
+                    title={t('annotate.undo')}
+                    onClick={handleUndoAnnotation}
+                    className="inline-flex h-8 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('annotate.clear')}
+                    title={t('annotate.clear')}
+                    onClick={handleClearAnnotations}
+                    className="inline-flex h-8 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-danger-soft hover:text-danger-text"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
                 aria-label="Toggle fullscreen"
                 title={t('session.fullscreen')}
                 onClick={() => void handleFullscreen()}
@@ -1696,9 +1859,21 @@ export function SessionWorkspace({
             <RemoteTouchLayer
               stageRef={stageRef}
               videoRef={remoteVideoRef}
-              enabled={canControl}
+              enabled={canControl && annotationTool === 'off'}
               send={sendHID}
               fitMode={fitMode}
+            />
+            <AnnotationCanvas
+              stageRef={stageRef}
+              videoRef={remoteVideoRef}
+              fitMode={fitMode}
+              store={annotationStoreRef.current}
+              revision={annotationRevision}
+              tool={annotationTool}
+              color={annotationColor}
+              selfActorId={viewerParticipantId || 'viewer'}
+              selfActorName={viewerSession?.displayName || 'Viewer'}
+              onEmit={handleEmitAnnotation}
             />
             {hudVisible && (
               <div
@@ -1797,6 +1972,71 @@ export function SessionWorkspace({
 
               <button
                 type="button"
+                aria-label={t('annotate.laser')}
+                title={t('annotate.laser')}
+                onClick={() => setAnnotationTool((cur) => (cur === 'laser' ? 'off' : 'laser'))}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                  annotationTool === 'laser'
+                    ? 'bg-accent-soft text-accent-text'
+                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                }`}
+              >
+                <Crosshair className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
+                aria-label={t('annotate.draw')}
+                title={t('annotate.draw')}
+                onClick={() => setAnnotationTool((cur) => (cur === 'pen' ? 'off' : 'pen'))}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                  annotationTool === 'pen'
+                    ? 'bg-accent-soft text-accent-text'
+                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                }`}
+              >
+                <PenTool className="h-3.5 w-3.5" />
+              </button>
+
+              {(annotationTool !== 'off' || annotationStoreRef.current.hasContent()) && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Cycle annotation color"
+                    title="Cycle annotation color"
+                    onClick={() =>
+                      setAnnotationColorIdx((i) => (i + 1) % ANNOTATION_PALETTE.length)
+                    }
+                    className="inline-flex h-8 w-7 items-center justify-center rounded-md transition hover:bg-surface-hover"
+                  >
+                    <span
+                      className="h-3 w-3 rounded-full ring-1 ring-white/40"
+                      style={{ backgroundColor: annotationColor }}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('annotate.undo')}
+                    title={t('annotate.undo')}
+                    onClick={handleUndoAnnotation}
+                    className="inline-flex h-8 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('annotate.clear')}
+                    title={t('annotate.clear')}
+                    onClick={handleClearAnnotations}
+                    className="inline-flex h-8 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-danger-soft hover:text-danger-text"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
                 aria-label="Toggle fit mode"
                 title={fitMode === 'fit' ? t('session.nativePixels') : t('session.fitToScreen')}
                 onClick={() => setFitMode((m) => (m === 'fit' ? 'native' : 'fit'))}
@@ -1808,6 +2048,71 @@ export function SessionWorkspace({
               >
                 <Expand className="h-3.5 w-3.5" />
               </button>
+
+              <button
+                type="button"
+                aria-label={t('annotate.laser')}
+                title={t('annotate.laser')}
+                onClick={() => setAnnotationTool((cur) => (cur === 'laser' ? 'off' : 'laser'))}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                  annotationTool === 'laser'
+                    ? 'bg-accent-soft text-accent-text'
+                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                }`}
+              >
+                <Crosshair className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
+                aria-label={t('annotate.draw')}
+                title={t('annotate.draw')}
+                onClick={() => setAnnotationTool((cur) => (cur === 'pen' ? 'off' : 'pen'))}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                  annotationTool === 'pen'
+                    ? 'bg-accent-soft text-accent-text'
+                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                }`}
+              >
+                <PenTool className="h-3.5 w-3.5" />
+              </button>
+
+              {(annotationTool !== 'off' || annotationStoreRef.current.hasContent()) && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Cycle annotation color"
+                    title="Cycle annotation color"
+                    onClick={() =>
+                      setAnnotationColorIdx((i) => (i + 1) % ANNOTATION_PALETTE.length)
+                    }
+                    className="inline-flex h-8 w-7 items-center justify-center rounded-md transition hover:bg-surface-hover"
+                  >
+                    <span
+                      className="h-3 w-3 rounded-full ring-1 ring-white/40"
+                      style={{ backgroundColor: annotationColor }}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('annotate.undo')}
+                    title={t('annotate.undo')}
+                    onClick={handleUndoAnnotation}
+                    className="inline-flex h-8 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('annotate.clear')}
+                    title={t('annotate.clear')}
+                    onClick={handleClearAnnotations}
+                    className="inline-flex h-8 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-danger-soft hover:text-danger-text"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              )}
 
               <button
                 type="button"
@@ -2205,6 +2510,10 @@ export function SessionWorkspace({
                   cleanIncoming={cleanIncomingVoice}
                   onToggleCleanIncoming={handleToggleCleanIncoming}
                   isHost={isHost}
+                  onMicDeviceChange={handleMicDeviceChange}
+                  onCamDeviceChange={handleCamDeviceChange}
+                  speakerDeviceId={speakerDeviceId}
+                  onSpeakerDeviceChange={setSpeakerDeviceId}
                 />
               </div>
             )}
@@ -2289,7 +2598,11 @@ export function SessionWorkspace({
       </div>
 
       {/* Persistent hidden audio playback for remote Meet voice streams even when drawer is closed */}
-      <MeetAudioRenderer peers={meetPeers} cleanIncoming={cleanIncomingVoice} />
+      <MeetAudioRenderer
+        peers={meetPeers}
+        cleanIncoming={cleanIncomingVoice}
+        speakerDeviceId={speakerDeviceId}
+      />
 
       {/* Host QR Invite Dialog */}
       {isHost && qrOpen && hostRoom && (

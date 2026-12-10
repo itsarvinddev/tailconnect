@@ -194,6 +194,7 @@ const (
 	SignalTransferUpdate   SignalType = "transfer_update"
 	SignalClipboardEvent   SignalType = "clipboard_event"
 	SignalQualityOverride  SignalType = "quality_override"
+	SignalAnnotation       SignalType = "annotation"
 	SignalError            SignalType = "error"
 )
 

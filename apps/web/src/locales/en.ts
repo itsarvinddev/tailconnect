@@ -123,6 +123,20 @@ export const en = {
   'meet.noise.hint': 'Runs locally in this browser — no audio leaves your device.',
   'meet.noise.unsupported': 'AI noise suppression needs HTTPS or localhost.',
   'meet.cleanIncoming': 'Clean incoming voice',
+  'meet.devices': 'Audio & video devices',
+  'meet.deviceDefault': 'System default',
+  'meet.mic': 'Microphone',
+  'meet.cam': 'Camera',
+  'meet.speaker': 'Speaker',
+  'meet.testMic': 'Test mic',
+  'meet.stopTest': 'Stop test',
+  'meet.hearSelf': 'Hear myself',
+
+  // ── Live screen annotations & laser pointer ─────────────────────────────────
+  'annotate.laser': 'Laser pointer',
+  'annotate.draw': 'Draw on screen',
+  'annotate.undo': 'Undo stroke',
+  'annotate.clear': 'Clear drawings',
 } as const;
 
 export type TranslationKey = keyof typeof en;

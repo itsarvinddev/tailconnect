@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"time"
 )
@@ -52,6 +53,73 @@ type PanicRevokeResponse struct {
 	RevokedPeers int    `json:"revoked_peers"`
 }
 
+// AnnotationKind identifies a collaborative screen annotation or laser pointer event.
+type AnnotationKind string
+
+const (
+	AnnotationLaser       AnnotationKind = "laser"
+	AnnotationStrokeStart AnnotationKind = "stroke_start"
+	AnnotationStrokePoint AnnotationKind = "stroke_point"
+	AnnotationStrokeEnd   AnnotationKind = "stroke_end"
+	AnnotationUndo        AnnotationKind = "undo"
+	AnnotationClear       AnnotationKind = "clear"
+)
+
+// AnnotationEvent represents a real-time screen laser pointer or freehand
+// highlight stroke over normalized [0..1] video coordinates. ActorID and
+// ActorName are stamped by the signaling host to prevent spoofing.
+type AnnotationEvent struct {
+	Kind      AnnotationKind `json:"kind"`
+	StrokeID  string         `json:"stroke_id,omitempty"`
+	ActorID   string         `json:"actor_id,omitempty"`
+	ActorName string         `json:"actor_name,omitempty"`
+	Color     string         `json:"color,omitempty"`
+	X         float64        `json:"x,omitempty"`
+	Y         float64        `json:"y,omitempty"`
+	SentAt    time.Time      `json:"sent_at,omitempty"`
+}
+
+// Validate checks annotation kind, bounds, stroke ID length, and hex color syntax.
+func (a AnnotationEvent) Validate() error {
+	switch a.Kind {
+	case AnnotationLaser, AnnotationStrokeStart, AnnotationStrokePoint, AnnotationStrokeEnd:
+		if math.IsNaN(a.X) || math.IsInf(a.X, 0) || math.IsNaN(a.Y) || math.IsInf(a.Y, 0) {
+			return errors.New("annotation coordinates must be finite")
+		}
+		if a.X < 0 || a.X > 1 || a.Y < 0 || a.Y > 1 {
+			return errors.New("annotation coordinates must be normalized in [0, 1]")
+		}
+		if (a.Kind == AnnotationStrokeStart || a.Kind == AnnotationStrokePoint || a.Kind == AnnotationStrokeEnd) &&
+			strings.TrimSpace(a.StrokeID) == "" {
+			return errors.New("stroke_id is required for stroke annotations")
+		}
+	case AnnotationUndo, AnnotationClear:
+		// No coordinates required.
+	default:
+		return errors.New("unsupported annotation kind")
+	}
+	if len(a.StrokeID) > 64 {
+		return errors.New("stroke_id exceeds 64 bytes")
+	}
+	if a.Color != "" && !isValidHexColor(a.Color) {
+		return errors.New("color must be a 6-digit hex code (#RRGGBB)")
+	}
+	return nil
+}
+
+func isValidHexColor(c string) bool {
+	if len(c) != 7 || c[0] != '#' {
+		return false
+	}
+	for i := 1; i < 7; i++ {
+		ch := c[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 // ControlMessage is exchanged over the reliable "control" WebRTC DataChannel.
 type ControlMessage struct {
 	Kind            string            `json:"kind"`
@@ -61,6 +129,7 @@ type ControlMessage struct {
 	DisplayID       string            `json:"display_id,omitempty"`
 	Input           *InputEvent       `json:"input,omitempty"`
 	Stats           *PeerQualityStats `json:"stats,omitempty"`
+	Annotation      *AnnotationEvent  `json:"annotation,omitempty"`
 	SentAt          time.Time         `json:"sent_at,omitempty"`
 }
 

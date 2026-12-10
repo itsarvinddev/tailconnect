@@ -1,7 +1,27 @@
 import type { AudioModelPackStatus, MeetStatusResponse } from '@tailassist/protocol';
-import { Activity, Download, Mic, MicOff, PhoneOff, Users, Video, VideoOff } from 'lucide-react';
+import {
+  Activity,
+  ChevronDown,
+  Download,
+  Headphones,
+  Mic,
+  MicOff,
+  PhoneOff,
+  SlidersHorizontal,
+  Users,
+  Video,
+  VideoOff,
+} from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type RoomAuthParams } from '../../lib/api';
+import {
+  applyAudioSinkId,
+  enumerateMediaDevices,
+  loadPreferredDevices,
+  type MediaDeviceSnapshot,
+  MicLoopbackTester,
+  savePreferredDevice,
+} from '../../lib/audio/devices';
 import {
   IncomingAudioDenoiser,
   isNoiseSuppressionSupported,
@@ -30,6 +50,11 @@ export interface MeetStatusPanelProps {
   onToggleCleanIncoming?: () => void;
   /** Host may install the optional DeepFilterNet3 Ultra model pack on demand. */
   isHost?: boolean;
+  /** Hardware device callbacks for live mid-call switching. */
+  onMicDeviceChange?: (deviceId: string) => void;
+  onCamDeviceChange?: (deviceId: string) => void;
+  speakerDeviceId?: string;
+  onSpeakerDeviceChange?: (deviceId: string) => void;
 }
 
 /**
@@ -39,16 +64,23 @@ export interface MeetStatusPanelProps {
 export function MeetAudioRenderer({
   peers,
   cleanIncoming = false,
+  speakerDeviceId = '',
 }: {
   peers: MeetPeerStream[];
   cleanIncoming?: boolean;
+  speakerDeviceId?: string;
 }) {
   return (
     <div className="sr-only" aria-hidden="true">
       {peers
         .filter((p) => p.hasAudio)
         .map((peer) => (
-          <HiddenPeerAudio key={peer.peerId} stream={peer.stream} cleanIncoming={cleanIncoming} />
+          <HiddenPeerAudio
+            key={peer.peerId}
+            stream={peer.stream}
+            cleanIncoming={cleanIncoming}
+            speakerDeviceId={speakerDeviceId}
+          />
         ))}
     </div>
   );
@@ -57,12 +89,18 @@ export function MeetAudioRenderer({
 function HiddenPeerAudio({
   stream,
   cleanIncoming,
+  speakerDeviceId,
 }: {
   stream: MediaStream;
   cleanIncoming: boolean;
+  speakerDeviceId: string;
 }) {
   const playbackRef = useRef<HTMLAudioElement | null>(null);
   const sinkRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    void applyAudioSinkId(playbackRef.current, speakerDeviceId);
+  }, [speakerDeviceId]);
 
   useEffect(() => {
     const el = playbackRef.current;
@@ -70,6 +108,7 @@ function HiddenPeerAudio({
 
     if (!cleanIncoming || !isNoiseSuppressionSupported()) {
       el.srcObject = stream;
+      void applyAudioSinkId(el, speakerDeviceId);
       void el.play().catch(() => {});
       return;
     }
@@ -91,6 +130,7 @@ function HiddenPeerAudio({
         return;
       }
       el.srcObject = cleanedStream;
+      void applyAudioSinkId(el, speakerDeviceId);
       void el.play().catch(() => {});
     });
 
@@ -101,7 +141,7 @@ function HiddenPeerAudio({
         sink.srcObject = null;
       }
     };
-  }, [stream, cleanIncoming]);
+  }, [stream, cleanIncoming, speakerDeviceId]);
 
   return (
     <>
@@ -249,11 +289,152 @@ export function MeetStatusPanel({
   cleanIncoming = false,
   onToggleCleanIncoming,
   isHost = false,
+  onMicDeviceChange,
+  onCamDeviceChange,
+  speakerDeviceId: controlledSpeakerId,
+  onSpeakerDeviceChange,
 }: MeetStatusPanelProps) {
   const [status, setStatus] = useState<MeetStatusResponse | null>(null);
   const [df3Status, setDf3Status] = useState<AudioModelPackStatus | null>(null);
   const [df3Busy, setDf3Busy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Hardware device pickers + live AI-filtered mic self-test harness
+  const [devicesOpen, setDevicesOpen] = useState(false);
+  const [devices, setDevices] = useState<MediaDeviceSnapshot>({
+    mics: [],
+    cams: [],
+    speakers: [],
+    sinkIdSupported: false,
+  });
+  const [micDeviceId, setMicDeviceId] = useState<string>(() => loadPreferredDevices().micDeviceId);
+  const [camDeviceId, setCamDeviceId] = useState<string>(() => loadPreferredDevices().camDeviceId);
+  const [localSpeakerId, setLocalSpeakerId] = useState<string>(
+    () => loadPreferredDevices().speakerDeviceId,
+  );
+  const activeSpeakerId = controlledSpeakerId ?? localSpeakerId;
+
+  const testerRef = useRef<MicLoopbackTester | null>(null);
+  const [testingMic, setTestingMic] = useState(false);
+  const [hearSelf, setHearSelf] = useState(true);
+  const [micLevel, setMicLevel] = useState(0);
+
+  const refreshDevices = useCallback(async () => {
+    setDevices(await enumerateMediaDevices());
+  }, []);
+
+  useEffect(() => {
+    void refreshDevices();
+    const md = navigator.mediaDevices;
+    if (!md?.addEventListener) return;
+    const onChange = () => void refreshDevices();
+    md.addEventListener('devicechange', onChange);
+    return () => md.removeEventListener('devicechange', onChange);
+  }, [refreshDevices]);
+
+  // Re-enumerate once permissions unlock hardware labels.
+  useEffect(() => {
+    if (localMeet.micOn || localMeet.camOn || testingMic) {
+      void refreshDevices();
+    }
+  }, [localMeet.micOn, localMeet.camOn, testingMic, refreshDevices]);
+
+  const stopMicTest = useCallback(async () => {
+    const tester = testerRef.current;
+    testerRef.current = null;
+    setTestingMic(false);
+    setMicLevel(0);
+    if (tester) {
+      await tester.dispose().catch(() => {});
+    }
+  }, []);
+
+  // Automatically stop self-test if live Meet mic turns on to avoid contention/echo.
+  useEffect(() => {
+    if (localMeet.micOn && testerRef.current) {
+      void stopMicTest();
+    }
+  }, [localMeet.micOn, stopMicTest]);
+
+  // Cleanup test harness on unmount.
+  useEffect(() => {
+    return () => {
+      void testerRef.current?.dispose().catch(() => {});
+      testerRef.current = null;
+    };
+  }, []);
+
+  // Sync live noise-suppression mode changes into active mic test harness.
+  useEffect(() => {
+    if (!testingMic || !testerRef.current || !noiseMode) return;
+    void testerRef.current.setMode(noiseMode);
+  }, [testingMic, noiseMode]);
+
+  const handleToggleMicTest = async () => {
+    if (testingMic) {
+      await stopMicTest();
+      return;
+    }
+    setError(null);
+    const tester = new MicLoopbackTester();
+    testerRef.current = tester;
+    try {
+      await tester.start({
+        mode: noiseMode ?? 'rnnoise',
+        deviceId: micDeviceId || undefined,
+        speakerDeviceId: activeSpeakerId || undefined,
+        monitorAudio: hearSelf,
+        onLevel: setMicLevel,
+        onOverload: () => {
+          onNoiseModeChange?.('rnnoise');
+        },
+      });
+      setTestingMic(true);
+    } catch (err) {
+      await tester.dispose().catch(() => {});
+      testerRef.current = null;
+      setError(err instanceof Error ? err.message : 'Unable to start microphone test');
+    }
+  };
+
+  const handleSelectMic = (nextId: string) => {
+    setMicDeviceId(nextId);
+    savePreferredDevice('mic', nextId);
+    onMicDeviceChange?.(nextId);
+    if (testingMic) {
+      void stopMicTest().then(() => {
+        const tester = new MicLoopbackTester();
+        testerRef.current = tester;
+        return tester
+          .start({
+            mode: noiseMode ?? 'rnnoise',
+            deviceId: nextId || undefined,
+            speakerDeviceId: activeSpeakerId || undefined,
+            monitorAudio: hearSelf,
+            onLevel: setMicLevel,
+          })
+          .then(() => setTestingMic(true))
+          .catch(() => {
+            testerRef.current = null;
+          });
+      });
+    }
+  };
+
+  const handleSelectCam = (nextId: string) => {
+    setCamDeviceId(nextId);
+    savePreferredDevice('cam', nextId);
+    onCamDeviceChange?.(nextId);
+  };
+
+  const handleSelectSpeaker = (nextId: string) => {
+    setLocalSpeakerId(nextId);
+    savePreferredDevice('speaker', nextId);
+    onSpeakerDeviceChange?.(nextId);
+    if (testerRef.current) {
+      void testerRef.current.setSpeakerDevice(nextId);
+    }
+  };
 
   const authParticipantId = auth?.participantId ?? '';
   const authToken = auth?.token ?? '';
@@ -450,6 +631,131 @@ export function MeetStatusPanel({
           </button>
         </div>
       )}
+
+      {/* Collapsible Audio & Video Hardware Devices + Live AI Voice Test */}
+      <div className="border-t border-line pt-2.5">
+        <button
+          type="button"
+          onClick={() => {
+            setDevicesOpen((v) => !v);
+            void refreshDevices();
+          }}
+          aria-expanded={devicesOpen}
+          className="flex w-full items-center justify-between text-[11.5px] font-medium text-ink-2 transition hover:text-ink"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <SlidersHorizontal className="h-3.5 w-3.5 text-ink-3" />
+            {t('meet.devices')}
+          </span>
+          <ChevronDown
+            className={`h-3.5 w-3.5 text-ink-3 transition-transform ${
+              devicesOpen ? 'rotate-180' : ''
+            }`}
+          />
+        </button>
+
+        {devicesOpen && (
+          <div className="mt-2.5 space-y-2.5 text-[11px]">
+            <label className="block space-y-1">
+              <span className="text-ink-3">{t('meet.mic')}</span>
+              <select
+                value={micDeviceId}
+                onChange={(e) => handleSelectMic(e.target.value)}
+                className="w-full rounded border border-line-strong bg-surface px-2 py-1 text-[11px] text-ink focus:border-accent focus:outline-none"
+              >
+                <option value="">{t('meet.deviceDefault')}</option>
+                {devices.mics.map((d) => (
+                  <option key={d.deviceId} value={d.deviceId}>
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-ink-3">{t('meet.cam')}</span>
+              <select
+                value={camDeviceId}
+                onChange={(e) => handleSelectCam(e.target.value)}
+                className="w-full rounded border border-line-strong bg-surface px-2 py-1 text-[11px] text-ink focus:border-accent focus:outline-none"
+              >
+                <option value="">{t('meet.deviceDefault')}</option>
+                {devices.cams.map((d) => (
+                  <option key={d.deviceId} value={d.deviceId}>
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {devices.sinkIdSupported && (
+              <label className="block space-y-1">
+                <span className="text-ink-3">{t('meet.speaker')}</span>
+                <select
+                  value={activeSpeakerId}
+                  onChange={(e) => handleSelectSpeaker(e.target.value)}
+                  className="w-full rounded border border-line-strong bg-surface px-2 py-1 text-[11px] text-ink focus:border-accent focus:outline-none"
+                >
+                  <option value="">{t('meet.deviceDefault')}</option>
+                  {devices.speakers.map((d) => (
+                    <option key={d.deviceId} value={d.deviceId}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {/* Self-test mic with live AI noise-suppression loopback + RMS level bar */}
+            {!localMeet.micOn && (
+              <div className="space-y-1.5 border-t border-line pt-2">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleMicTest()}
+                    className={`ta-control-shadow inline-flex h-6 items-center gap-1 rounded border px-2 text-[10.5px] font-medium transition ${
+                      testingMic
+                        ? 'border-accent-border bg-accent-soft text-accent-text'
+                        : 'border-line-strong bg-surface text-ink hover:bg-surface-hover'
+                    }`}
+                  >
+                    <Headphones className="h-3 w-3" />
+                    {testingMic ? t('meet.stopTest') : t('meet.testMic')}
+                  </button>
+
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[10.5px] text-ink-3">
+                    <input
+                      type="checkbox"
+                      checked={hearSelf}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setHearSelf(checked);
+                        if (testerRef.current) {
+                          void testerRef.current.setMonitorAudio(checked);
+                        }
+                      }}
+                      className="h-3 w-3 accent-accent"
+                    />
+                    {t('meet.hearSelf')}
+                  </label>
+                </div>
+
+                {testingMic && (
+                  <div
+                    title="Microphone input level"
+                    className="h-1.5 w-full overflow-hidden rounded-full bg-surface-active"
+                  >
+                    <div
+                      className="h-full bg-live transition-[width] duration-75"
+                      style={{ width: `${Math.max(3, Math.round(micLevel * 100))}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {localMeet.error && (
         <p className="rounded-md bg-warn-soft px-3 py-2 text-[11px] text-warn-text">

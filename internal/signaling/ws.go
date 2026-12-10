@@ -483,6 +483,18 @@ func (s *Server) readWSLoop(ctx context.Context, client *wsClient) {
 			continue
 		}
 
+		if env.Type == protocol.SignalAnnotation {
+			var ev protocol.AnnotationEvent
+			if err := protocol.DecodeJSON(env.Payload, &ev); err != nil {
+				s.sendWSError(client, "invalid_annotation", err.Error())
+				continue
+			}
+			if err := s.handleAndBroadcastAnnotation(ctx, client.roomID, client.participantID, ev); err != nil {
+				s.sendWSError(client, "invalid_annotation", err.Error())
+			}
+			continue
+		}
+
 		if env.TargetID != "" {
 			if s.handleHostSignalingEnvelope(ctx, client, env) {
 				continue
