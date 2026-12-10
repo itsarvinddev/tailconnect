@@ -24,6 +24,7 @@ coverage.out
 coverage.html
 *.test
 *.prof
+.bench-results/
 
 # Logs
 *.log

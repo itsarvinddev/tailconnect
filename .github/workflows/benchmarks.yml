@@ -1,0 +1,100 @@
+name: Benchmarks & Performance Audits
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 1"
+  pull_request:
+    branches: [main]
+    paths:
+      - "internal/capture/**"
+      - "internal/rtc/**"
+      - "internal/input/**"
+      - "internal/files/**"
+      - "internal/storage/**"
+      - "internal/clipboard/**"
+      - "apps/web/src/**"
+      - "apps/web/vite.config.ts"
+      - "scripts/bench-frontend-cdp.mjs"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-benchmarks:
+    name: Go Critical-Path Benchmarks & Query-Plan Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install benchstat
+        run: go install golang.org/x/perf/cmd/benchstat@latest
+
+      - name: Run Query-Plan, Contention, Loopback & HID Latency Audits (-race)
+        run: |
+          go test -v -count=1 -race \
+            -run='TestSQLiteQueryPlanAudit|TestSQLiteWALConcurrentReadWriteContention|TestFileTransfer_8WayContentionOutOfOrderAndListLatency|TestLinuxUinput_AtomicBatchAndLatencyUnderLoad|TestPionLoopback_4K60MultiViewerRTPLatencyHistogram' \
+            ./internal/storage ./internal/files ./internal/input ./internal/rtc
+
+      - name: Run Go Benchmarks (benchstat format)
+        run: |
+          mkdir -p .bench-results
+          go test -run='^$' -bench='.' -benchmem -count=3 -benchtime=500ms \
+            ./internal/capture \
+            ./internal/rtc \
+            ./internal/input \
+            ./internal/files \
+            ./internal/storage \
+            ./internal/clipboard | tee .bench-results/go-bench.txt
+
+      - name: Summarize with benchstat
+        run: |
+          {
+            echo "## Go Critical-Path Benchmark Summary"
+            echo '```'
+            benchstat .bench-results/go-bench.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-benchmarks
+          path: .bench-results/go-bench.txt
+
+  browser-cdp-profiler:
+    name: Headless Chromium CDP Frame-Budget & AudioContext Profiler
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install workspace dependencies & build production web bundle
+        run: |
+          bun install --frozen-lockfile
+          bun run build:web
+
+      - name: Run Headless Chrome CDP Profiler
+        run: |
+          mkdir -p .bench-results
+          bun scripts/bench-frontend-cdp.mjs | tee .bench-results/cdp-bench.json
+          {
+            echo "## Browser CDP Frame-Budget & AudioContext Report"
+            echo '```json'
+            cat .bench-results/cdp-bench.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-cdp-report
+          path: .bench-results/cdp-bench.json

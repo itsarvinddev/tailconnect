@@ -42,6 +42,8 @@ jobs:
         run: bun run lint
       - name: TypeScript Typecheck
         run: bun run typecheck
+      - name: Web Unit Tests
+        run: bun run test:web
       - name: Stats Worker Unit Tests
         run: bun run test:worker
       - name: Build Embedded Web Bundle

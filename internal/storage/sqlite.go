@@ -14,10 +14,12 @@ import (
 )
 
 // SQLiteRepository implements Repository using pure-Go modernc.org/sqlite
-// with WAL journaling, foreign keys, and owner-only (0600) database files.
+// with WAL journaling, foreign keys, owner-only (0600) database files, and
+// split read/write connection pools for lock-free concurrent WAL reads.
 type SQLiteRepository struct {
-	db   *sql.DB
-	path string
+	db     *sql.DB // serialized writer pool (MaxOpenConns=1 prevents SQLITE_BUSY)
+	readDB *sql.DB // concurrent WAL reader pool (shares db for :memory:)
+	path   string
 }
 
 // OpenSQLite opens (or creates) a SQLite database at path (or ":memory:")
@@ -55,9 +57,10 @@ func OpenSQLite(ctx context.Context, path string) (*SQLiteRepository, error) {
 		"PRAGMA foreign_keys = ON;",
 		"PRAGMA busy_timeout = 5000;",
 		"PRAGMA synchronous = NORMAL;",
+		"PRAGMA temp_store = MEMORY;",
 	}
 	if !isMemory {
-		pragmas = append(pragmas, "PRAGMA journal_mode = WAL;")
+		pragmas = append(pragmas, "PRAGMA journal_mode = WAL;", "PRAGMA cache_size = -16000;")
 	}
 	for _, p := range pragmas {
 		if _, err := db.ExecContext(ctx, p); err != nil {
@@ -71,11 +74,32 @@ func OpenSQLite(ctx context.Context, path string) (*SQLiteRepository, error) {
 		return nil, fmt.Errorf("apply schema.sql: %w", err)
 	}
 
+	readDB := db
 	if !isMemory {
 		_ = os.Chmod(path, 0o600)
+		// Open a dedicated read-only pool so WAL readers never serialize behind
+		// writer transactions. Embed per-connection PRAGMAs in the URI DSN so
+		// every pooled reader connection inherits busy_timeout & query_only.
+		readDSN := fmt.Sprintf(
+			"file:%s?_pragma=busy_timeout(5000)&_pragma=query_only(ON)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)",
+			filepath.ToSlash(path),
+		)
+		rdb, err := sql.Open("sqlite", readDSN)
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("open sqlite reader pool %s: %w", path, err)
+		}
+		rdb.SetMaxOpenConns(4)
+		rdb.SetMaxIdleConns(4)
+		if err := rdb.PingContext(ctx); err != nil {
+			_ = rdb.Close()
+			_ = db.Close()
+			return nil, fmt.Errorf("ping sqlite reader pool: %w", err)
+		}
+		readDB = rdb
 	}
 
-	return &SQLiteRepository{db: db, path: path}, nil
+	return &SQLiteRepository{db: db, readDB: readDB, path: path}, nil
 }
 
 // UpsertPeer inserts or updates a known Tailscale or guest peer.
@@ -126,7 +150,7 @@ func (r *SQLiteRepository) UpsertPeer(ctx context.Context, peer PeerRecord) erro
 
 // ListPeers returns stored peers ordered by most recently seen first.
 func (r *SQLiteRepository) ListPeers(ctx context.Context) ([]PeerRecord, error) {
-	rows, err := r.db.QueryContext(ctx, `
+	rows, err := r.readDB.QueryContext(ctx, `
 		SELECT id, node_stable_id, display_name, tailnet_login,
 		       trusted, allow_input_default, last_seen_at, created_at
 		FROM peers
@@ -223,7 +247,7 @@ func (r *SQLiteRepository) ListSessions(ctx context.Context, limit int) ([]Sessi
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := r.db.QueryContext(ctx, `
+	rows, err := r.readDB.QueryContext(ctx, `
 		SELECT id, room_id, mode, host_name, started_at, ended_at, participant_count
 		FROM sessions
 		ORDER BY started_at DESC
@@ -298,7 +322,7 @@ func (r *SQLiteRepository) RecentAuditLogs(ctx context.Context, limit int) ([]Au
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := r.db.QueryContext(ctx, `
+	rows, err := r.readDB.QueryContext(ctx, `
 		SELECT id, session_id, actor_id, action, detail_json, created_at
 		FROM audit_logs
 		ORDER BY id DESC
@@ -331,12 +355,20 @@ func (r *SQLiteRepository) RecentAuditLogs(ctx context.Context, limit int) ([]Au
 	return out, nil
 }
 
-// Close closes the underlying SQLite connection pool.
+// Close closes the underlying SQLite read and write connection pools.
 func (r *SQLiteRepository) Close() error {
-	if r.db == nil {
-		return nil
+	var errs []error
+	if r.readDB != nil && r.readDB != r.db {
+		if err := r.readDB.Close(); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return r.db.Close()
+	if r.db != nil {
+		if err := r.db.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func boolToInt(v bool) int {
