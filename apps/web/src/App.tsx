@@ -127,7 +127,18 @@ export function App() {
     const timer = window.setInterval(() => {
       void loadState();
     }, 2500);
-    return () => window.clearInterval(timer);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void loadState();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
   }, [loadState, guestLink]);
 
   const activeRoom =

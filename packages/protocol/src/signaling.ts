@@ -42,6 +42,10 @@ export interface HealthResponse {
   input_backend?: string;
   input_ready?: boolean;
   input_hint?: string;
+  capture_ready?: boolean;
+  audio_ready?: boolean;
+  screen_recording_ready?: boolean;
+  capture_hint?: string;
   backend_state?: string;
   tailnet_ready: boolean;
   funnel_active: boolean;

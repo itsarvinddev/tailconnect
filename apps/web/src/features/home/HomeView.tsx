@@ -11,7 +11,6 @@ import {
   ExternalLink,
   Globe,
   Laptop,
-  LogIn,
   Monitor,
   MonitorUp,
   MousePointer2,
@@ -22,6 +21,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { SetupChecklistCard } from '../../components/onboarding/SetupChecklistCard';
 import { api } from '../../lib/api';
 import { buildRemoteProxyPrefix, parseJoinTarget } from '../../lib/remoteTarget';
 import type { JoinModalResult } from './JoinSessionModal';
@@ -108,7 +108,6 @@ export function HomeView({
   };
 
   const agentReady = health?.status === 'ok';
-  const needsTailscaleLogin = tailnetStatus?.mode === 'tailnet' && !tailnetStatus.ready;
   const defaultMode = tailnetStatus?.funnel_active ? 'guest_funnel' : 'private_tailnet';
   const hostName = tailnetStatus?.hostname ?? health?.hostname ?? '';
   const selfAddress =
@@ -155,19 +154,6 @@ export function HomeView({
       window.setTimeout(() => setCopiedId((curr) => (curr === key ? null : curr)), 1600);
     } catch {
       // Ignore clipboard write rejection
-    }
-  };
-
-  const handleStartLogin = async () => {
-    setLocalError(null);
-    try {
-      const resp = await api.startTailnetLogin();
-      await onRefresh();
-      if (resp.auth_url) {
-        window.open(resp.auth_url, '_blank', 'noopener,noreferrer');
-      }
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Unable to open Tailscale login');
     }
   };
 
@@ -244,37 +230,14 @@ export function HomeView({
 
   return (
     <div className="flex flex-1 flex-col">
-      {/* Zero-CLI Tailscale Sign-In Row (shown only when needed) */}
-      {needsTailscaleLogin && (
-        <section className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-accent-soft px-6 py-3">
-          <div className="space-y-0.5">
-            <h2 className="text-xs font-semibold text-ink">Sign in with Tailscale</h2>
-            <p className="text-xs text-ink-2">
-              Sign in once to connect directly to your computers over private WireGuard — no
-              terminal needed.
-            </p>
-          </div>
-          {tailnetStatus.auth_url ? (
-            <a
-              href={tailnetStatus.auth_url}
-              target="_blank"
-              rel="noreferrer"
-              className="ta-primary-shadow inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink transition hover:bg-accent-hover"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              Sign in to Tailscale
-            </a>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void handleStartLogin()}
-              className="ta-primary-shadow inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink transition hover:bg-accent-hover"
-            >
-              <LogIn className="h-3.5 w-3.5" />
-              Sign in to Tailscale
-            </button>
-          )}
-        </section>
+      {/* First-Run Guided Setup Checklist (auto-shows until Tailscale, Screen, & Control are ready) */}
+      {agentReady && (
+        <SetupChecklistCard
+          health={health}
+          tailnetStatus={tailnetStatus}
+          onRefresh={onRefresh}
+          onError={setLocalError}
+        />
       )}
 
       {!agentReady && error ? (

@@ -121,6 +121,33 @@ func triggerDarwinAccessibilityPrompt() {
 	_ = exec.CommandContext(ctx, helper, "--prompt").Start()
 }
 
+// triggerDarwinScreenRecordingPrompt asks TailAssist.app itself (over capture.sock)
+// to call SCShareableContent + CGRequestScreenCaptureAccess so macOS registers
+// dev.itsarvind.tailassist under Screen & System Audio Recording reliably.
+func triggerDarwinScreenRecordingPrompt() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	sockPath := strings.TrimSpace(os.Getenv("TAILASSIST_DARWIN_CAPTURE_SOCK"))
+	if sockPath == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			cand := filepath.Join(home, "Library", "Caches", "TailAssist", "capture.sock")
+			if _, statErr := os.Stat(cand); statErr == nil {
+				sockPath = cand
+			}
+		}
+	}
+	if sockPath == "" {
+		return
+	}
+	if conn, err := net.DialTimeout("unix", sockPath, 600*time.Millisecond); err == nil {
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		_, _ = conn.Write([]byte("{\"kind\":\"request_screen\"}\n"))
+		_, _ = bufio.NewReader(conn).ReadString('\n')
+		_ = conn.Close()
+	}
+}
+
 // handleOpenSystemSettings opens the exact OS System Settings privacy pane
 // (e.g. macOS Privacy & Security -> Accessibility or Screen Recording) directly
 // on the host machine. Host-only (never registered on guestMux).
@@ -132,8 +159,13 @@ func (s *Server) handleOpenSystemSettings(w http.ResponseWriter, r *http.Request
 		pane = "accessibility"
 	}
 
-	if runtime.GOOS == "darwin" && pane == "accessibility" {
-		triggerDarwinAccessibilityPrompt()
+	if runtime.GOOS == "darwin" {
+		switch pane {
+		case "accessibility":
+			triggerDarwinAccessibilityPrompt()
+		case "screen_recording", "screen", "capture":
+			triggerDarwinScreenRecordingPrompt()
+		}
 	}
 
 	bin, args, target := resolveSystemSettingsCommand(runtime.GOOS, pane, exec.LookPath)

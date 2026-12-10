@@ -11,7 +11,7 @@ import (
 // probePlatformAudio reports whether a Windows DirectShow loopback audio driver
 // is available via ffmpeg.
 func probePlatformAudio(ctx context.Context) (backend string, ready bool) {
-	ffmpegPath, err := exec.LookPath("ffmpeg")
+	ffmpegPath, err := resolveWindowsFFmpeg()
 	if err != nil {
 		return "dshow-loopback", false
 	}
@@ -27,7 +27,7 @@ func probePlatformAudio(ctx context.Context) (backend string, ready bool) {
 // driver such as VB-Cable must be installed; without one, audio capture is
 // skipped.
 func platformAudioSpec(ctx context.Context, cfg AudioCaptureConfig) (audioCommandSpec, audioExclusion, bool) {
-	ffmpegPath, err := exec.LookPath("ffmpeg")
+	ffmpegPath, err := resolveWindowsFFmpeg()
 	if err != nil {
 		return audioCommandSpec{}, nil, false
 	}

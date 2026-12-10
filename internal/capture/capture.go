@@ -108,6 +108,13 @@ type KeyframeRequester interface {
 	RequestKeyframe() error
 }
 
+// ScreenPermissionProber is optionally implemented on platforms (like macOS)
+// where OS Screen Recording permission can be checked directly without starting
+// a capture stream.
+type ScreenPermissionProber interface {
+	ScreenRecordingReady(ctx context.Context) (ready bool, known bool)
+}
+
 // NormalizedExcludedPIDs merges os.Getpid() (when ExcludeSelfAudio is true) with
 // caller-supplied PIDs without duplicates.
 func NormalizedExcludedPIDs(cfg AudioCaptureConfig) []int {

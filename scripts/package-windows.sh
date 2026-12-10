@@ -35,6 +35,31 @@ cp apps/desktop/build/icons/tailassist.ico "$STAGE/tailassist.ico"
 cp apps/desktop/build/windows/Install-TailAssist.ps1 "$STAGE/Install-TailAssist.ps1"
 cp LICENSE README.md "$STAGE/"
 
+# Optionally bundle static ffmpeg.exe side-by-side so Windows hosts get zero-setup
+# DXGI Desktop Duplication (ddagrab) + hardware NVENC/QSV/AMF/MediaFoundation capture
+# without requiring any separate ffmpeg installation.
+if [ -n "${WINDOWS_FFMPEG_BIN:-}" ] && [ -f "${WINDOWS_FFMPEG_BIN}" ]; then
+  echo "==> Bundling Windows ffmpeg.exe from ${WINDOWS_FFMPEG_BIN}..."
+  cp "${WINDOWS_FFMPEG_BIN}" "$STAGE/ffmpeg.exe"
+elif [ "${BUNDLE_FFMPEG:-0}" = "1" ] && [ "$ARCH" = "amd64" ]; then
+  FFMPEG_URL="${WINDOWS_FFMPEG_URL:-https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip}"
+  echo "==> Downloading Windows static ffmpeg.exe (${FFMPEG_URL}) for zero-setup capture..."
+  FFMPEG_ZIP="$STAGE/_ffmpeg.zip"
+  curl -fsSL -o "$FFMPEG_ZIP" "$FFMPEG_URL"
+  python3 - "$FFMPEG_ZIP" "$STAGE/ffmpeg.exe" <<'PY'
+import sys, zipfile
+zip_path, dst_path = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(zip_path) as zf:
+    match = next((n for n in zf.namelist() if n.lower().endswith("/bin/ffmpeg.exe") or n.lower() == "ffmpeg.exe"), None)
+    if not match:
+        raise SystemExit("ffmpeg.exe not found inside downloaded archive")
+    with zf.open(match) as src, open(dst_path, "wb") as dst:
+        dst.write(src.read())
+PY
+  rm -f "$FFMPEG_ZIP"
+  echo "==> Bundled ffmpeg.exe ($(du -h "$STAGE/ffmpeg.exe" | cut -f1))"
+fi
+
 ARCHIVE_BASE="tailassist_${VERSION}_windows_${ARCH}"
 ABS_OUT="$(cd "$OUT_DIR" && pwd)"
 

@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strconv"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -28,6 +28,7 @@ const (
 	smCYScreen        = 1
 	monitorInfoPrim   = 1
 	cchDeviceNameSize = 32
+	winProbeCacheTTL  = 30 * time.Second
 )
 
 type winRect struct {
@@ -45,15 +46,52 @@ type winMonitorInfoEx struct {
 	Device  [cchDeviceNameSize]uint16
 }
 
-// WindowsCapturer implements Windows display discovery via Win32 GetSystemMetrics,
-// WASAPI process-tree audio echo exclusion, and DXGI/GDI VP8 IVF capture.
+// resolveWindowsFFmpeg discovers bundled ffmpeg.exe beside tailassist-desktop.exe
+// first (zero-setup installer bundle), then per-user LocalAppData locations, then PATH.
+func resolveWindowsFFmpeg() (string, error) {
+	if envPath := strings.TrimSpace(os.Getenv("TAILASSIST_FFMPEG_PATH")); envPath != "" {
+		if info, err := os.Stat(envPath); err == nil && !info.IsDir() {
+			return envPath, nil
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		for _, rel := range []string{"ffmpeg.exe", filepath.Join("bin", "ffmpeg.exe")} {
+			cand := filepath.Join(dir, rel)
+			if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
+				return cand, nil
+			}
+		}
+	}
+	if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+		for _, rel := range []string{
+			filepath.Join("TailAssist", "ffmpeg.exe"),
+			filepath.Join("TailAssist", "bin", "ffmpeg.exe"),
+		} {
+			cand := filepath.Join(localAppData, rel)
+			if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
+				return cand, nil
+			}
+		}
+	}
+	return exec.LookPath("ffmpeg")
+}
+
+// WindowsCapturer implements Windows display discovery via Win32 EnumDisplayMonitors,
+// WASAPI process-tree audio echo exclusion metadata, and GPU DXGI Desktop Duplication
+// (`ddagrab` with automatic `gdigrab` fallback) + hardware NVENC/QSV/AMF/MediaFoundation H.264.
 type WindowsCapturer struct {
-	mu        sync.Mutex
-	running   bool
-	cancel    context.CancelFunc
-	done      chan struct{}
-	audio     *audioPipeline
-	exclusion audioExclusion
+	mu           sync.Mutex
+	running      bool
+	cancel       context.CancelFunc
+	done         chan struct{}
+	audio        *audioPipeline
+	exclusion    audioExclusion
+	probeAt      time.Time
+	hasDDAGrab   bool
+	h264Encoder  string
+	audioBackend string
+	audioReady   bool
 }
 
 // NewPlatformCapturer returns the Windows DXGI / MediaFoundation capturer.
@@ -63,22 +101,69 @@ func NewPlatformCapturer() Capturer {
 
 func (c *WindowsCapturer) BackendName() string { return "windows-dxgi-mediafoundation" }
 
+func (c *WindowsCapturer) probeRuntime(ctx context.Context, ffmpegPath string) (ddagrab bool, h264Enc string, audioBackend string, audioReady bool) {
+	c.mu.Lock()
+	if !c.probeAt.IsZero() && time.Since(c.probeAt) < winProbeCacheTTL {
+		d, e, ab, ar := c.hasDDAGrab, c.h264Encoder, c.audioBackend, c.audioReady
+		c.mu.Unlock()
+		return d, e, ab, ar
+	}
+	c.mu.Unlock()
+
+	if ffmpegPath != "" {
+		fCtx, fCancel := context.WithTimeout(ctx, 2*time.Second)
+		filtersOut, _ := exec.CommandContext(fCtx, ffmpegPath, "-hide_banner", "-filters").CombinedOutput()
+		fCancel()
+		ddagrab = supportsWindowsDDAGrab(string(filtersOut))
+
+		eCtx, eCancel := context.WithTimeout(ctx, 2*time.Second)
+		encOut, _ := exec.CommandContext(eCtx, ffmpegPath, "-hide_banner", "-encoders").CombinedOutput()
+		eCancel()
+		h264Enc = selectWindowsH264Encoder(string(encOut))
+	} else {
+		h264Enc = "h264_mf"
+	}
+	audioBackend, audioReady = probePlatformAudio(ctx)
+
+	c.mu.Lock()
+	c.hasDDAGrab = ddagrab
+	c.h264Encoder = h264Enc
+	c.audioBackend = audioBackend
+	c.audioReady = audioReady
+	c.probeAt = time.Now()
+	c.mu.Unlock()
+	return ddagrab, h264Enc, audioBackend, audioReady
+}
+
 func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
-	encoders := []string{"mediafoundation"}
-	_, ffmpegErr := exec.LookPath("ffmpeg")
+	ffmpegPath, ffmpegErr := resolveWindowsFFmpeg()
+	ddagrab, h264Enc, audioBackend, audioReady := c.probeRuntime(ctx, ffmpegPath)
+
+	encoders := []string{}
+	if h264Enc != "" {
+		encoders = append(encoders, h264Enc)
+	}
 	if ffmpegErr == nil {
 		encoders = append(encoders, "software-vp8")
 	}
-	audioBackend, audioReady := probePlatformAudio(ctx)
+	displayServer := "dxgi"
+	if ffmpegErr == nil && !ddagrab {
+		displayServer = "gdi"
+	}
+	hint := ""
+	if ffmpegErr != nil {
+		hint = "Install the TailAssist Windows package (includes bundled ffmpeg.exe for DXGI capture) or place ffmpeg.exe beside tailassist-desktop.exe."
+	}
 	return CaptureCapabilities{
 		Backend:            c.BackendName(),
-		DisplayServer:      "dxgi",
+		DisplayServer:      displayServer,
 		HardwareEncoders:   encoders,
 		AudioBackend:       audioBackend,
 		AudioReady:         audioReady,
 		AudioExclusionMode: "wasapi-exclude-process-tree",
 		ExcludedPID:        os.Getpid(),
 		CaptureReady:       ffmpegErr == nil,
+		PermissionsHint:    hint,
 	}
 }
 
@@ -148,10 +233,12 @@ func (c *WindowsCapturer) BuildAudioExclusion(_ context.Context, cfg AudioCaptur
 }
 
 func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error {
-	ffmpegPath, err := exec.LookPath("ffmpeg")
+	ffmpegPath, err := resolveWindowsFFmpeg()
 	if err != nil {
 		return ErrNoCaptureTool
 	}
+
+	ddagrab, h264Enc, _, _ := c.probeRuntime(ctx, ffmpegPath)
 
 	c.mu.Lock()
 	if c.running {
@@ -162,6 +249,9 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 	fps := opts.TargetFPS
 	if fps <= 0 {
 		fps = 30
+	}
+	if fps > 60 {
+		fps = 60
 	}
 	bitrateKbps := opts.BitrateKbps
 	if bitrateKbps <= 0 {
@@ -184,39 +274,16 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 	reqCodec := strings.ToLower(strings.TrimSpace(opts.Codec))
 	useH264 := reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && !opts.AllowTestPattern)
 
-	args := []string{"-hide_banner", "-loglevel", "error"}
-	if opts.AllowTestPattern {
-		args = append(args, "-re", "-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=1280x720:rate=%d", fps))
-	} else {
-		args = append(args, "-f", "gdigrab", "-framerate", strconv.Itoa(fps))
-		if target != nil && target.Width > 0 && target.Height > 0 {
-			args = append(args,
-				"-offset_x", strconv.Itoa(target.X),
-				"-offset_y", strconv.Itoa(target.Y),
-				"-video_size", fmt.Sprintf("%dx%d", target.Width, target.Height),
-			)
-		}
-		args = append(args, "-i", "desktop")
-	}
-	if useH264 {
-		args = append(args,
-			"-c:v", "h264_mf",
-			"-rate_control", "cbr",
-			"-b:v", fmt.Sprintf("%dk", bitrateKbps),
-			"-g", strconv.Itoa(fps*2),
-			"-f", "h264",
-			"pipe:1",
-		)
-	} else {
-		args = append(args,
-			"-c:v", "libvpx",
-			"-deadline", "realtime",
-			"-cpu-used", "8",
-			"-b:v", fmt.Sprintf("%dk", bitrateKbps),
-			"-f", "ivf",
-			"pipe:1",
-		)
-	}
+	args := buildWindowsCaptureArgs(windowsCaptureArgSpec{
+		DisplayID:        displayID,
+		Target:           target,
+		FPS:              fps,
+		BitrateKbps:      bitrateKbps,
+		UseH264:          useH264,
+		H264Encoder:      h264Enc,
+		UseDDAGrab:       ddagrab && !opts.AllowTestPattern,
+		AllowTestPattern: opts.AllowTestPattern,
+	})
 
 	cmd := exec.CommandContext(runCtx, ffmpegPath, args...)
 	stdout, err := cmd.StdoutPipe()
@@ -256,7 +323,7 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 		go keepExclusionApplied(runCtx, exclusion)
 	}
 
-	dur := time.Second / time.Duration(fps)
+	defaultDur := time.Second / time.Duration(fps)
 	go func() {
 		defer close(done)
 		defer func() {
@@ -274,6 +341,25 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 				exclusion.restore(context.Background())
 			}
 		}()
+
+		var lastFrameAt time.Time
+		nextDur := func() time.Duration {
+			now := time.Now()
+			if lastFrameAt.IsZero() {
+				lastFrameAt = now
+				return defaultDur
+			}
+			d := now.Sub(lastFrameAt)
+			lastFrameAt = now
+			if d < 5*time.Millisecond {
+				return 5 * time.Millisecond
+			}
+			if d > 250*time.Millisecond {
+				return 250 * time.Millisecond
+			}
+			return d
+		}
+
 		if useH264 {
 			reader := NewH264Reader(stdout)
 			for {
@@ -285,10 +371,11 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 					return
 				default:
 				}
-				frame, fErr := reader.NextFrame(displayID, dur)
+				frame, fErr := reader.NextFrame(displayID, defaultDur)
 				if fErr != nil {
 					return
 				}
+				frame.Duration = nextDur()
 				if opts.OnVideoFrame != nil {
 					opts.OnVideoFrame(frame)
 				}
@@ -307,10 +394,11 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 				return
 			default:
 			}
-			frame, fErr := reader.NextFrame(displayID, dur)
+			frame, fErr := reader.NextFrame(displayID, defaultDur)
 			if fErr != nil {
 				return
 			}
+			frame.Duration = nextDur()
 			if opts.OnVideoFrame != nil {
 				opts.OnVideoFrame(frame)
 			}

@@ -1,4 +1,5 @@
 import ApplicationServices
+import AudioToolbox
 import Cocoa
 import CoreGraphics
 import CoreMedia
@@ -986,6 +987,8 @@ private struct CaptureBridgeCommand: Decodable {
     let display_id: String?
     let fps: Int?
     let bitrate_kbps: Int?
+    let audio_enabled: Bool?
+    let exclude_self_audio: Bool?
 }
 
 private struct BridgeDisplayInfo: Encodable {
@@ -1083,8 +1086,201 @@ private func enumerateBridgeDisplays() -> [(BridgeDisplayInfo, CGDirectDisplayID
     return result
 }
 
+// Encodes 48kHz stereo Float32 interleaved PCM from ScreenCaptureKit directly
+// into 20ms (960-sample) Opus frames using macOS built-in AudioToolbox (zero
+// external drivers like BlackHole and zero ffmpeg required).
+private final class NativeOpusAudioEncoder {
+    private final class FeedBox {
+        var ptr: UnsafeMutableRawPointer?
+        var byteSize: UInt32 = 0
+        var fed = false
+    }
+
+    private var converter: AudioConverterRef?
+    private var pcmRing: [Float] = []
+    private var outBuf = [UInt8](repeating: 0, count: 4096)
+    private let framesPerPacket = 960 // 20ms @ 48kHz
+    private let channels = 2
+
+    init?() {
+        var inDesc = AudioStreamBasicDescription(
+            mSampleRate: 48000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 8,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 8,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var outDesc = AudioStreamBasicDescription(
+            mSampleRate: 48000,
+            mFormatID: kAudioFormatOpus,
+            mFormatFlags: 0,
+            mBytesPerPacket: 0,
+            mFramesPerPacket: 960,
+            mBytesPerFrame: 0,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 0,
+            mReserved: 0
+        )
+        var conv: AudioConverterRef?
+        let st = AudioConverterNew(&inDesc, &outDesc, &conv)
+        guard st == noErr, let c = conv else { return nil }
+        var bitrate: UInt32 = 96_000
+        _ = AudioConverterSetProperty(c, kAudioConverterEncodeBitRate, UInt32(MemoryLayout<UInt32>.size), &bitrate)
+        converter = c
+        pcmRing.reserveCapacity(framesPerPacket * channels * 4)
+    }
+
+    deinit {
+        dispose()
+    }
+
+    func dispose() {
+        if let c = converter {
+            converter = nil
+            AudioConverterDispose(c)
+        }
+        pcmRing.removeAll(keepingCapacity: false)
+    }
+
+    func appendSampleBuffer(_ sampleBuffer: CMSampleBuffer, onPacket: (Data) -> Void) {
+        guard converter != nil,
+              let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc) else {
+            return
+        }
+        let asbd = asbdPtr.pointee
+        let numFrames = CMSampleBufferGetNumSamples(sampleBuffer)
+        guard numFrames > 0, asbd.mFormatID == kAudioFormatLinearPCM, (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0 else {
+            return
+        }
+
+        // Allocate sufficient space for up to 2 AudioBuffers (planar stereo or interleaved).
+        let maxBuffers = max(Int(asbd.mChannelsPerFrame), 2)
+        let listSize = MemoryLayout<AudioBufferList>.size + max(0, maxBuffers - 1) * MemoryLayout<AudioBuffer>.size
+        let rawList = UnsafeMutableRawPointer.allocate(byteCount: listSize, alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { rawList.deallocate() }
+        let ablPtr = rawList.bindMemory(to: AudioBufferList.self, capacity: 1)
+
+        var blockBuf: CMBlockBuffer?
+        let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: nil,
+            bufferListOut: ablPtr,
+            bufferListSize: listSize,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            blockBufferOut: &blockBuf
+        )
+        guard status == noErr else { return }
+
+        let buffers = UnsafeMutableAudioBufferListPointer(ablPtr)
+        let isNonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+        if isNonInterleaved {
+            guard let buf0 = buffers.first, let raw0 = buf0.mData else { return }
+            let left = raw0.bindMemory(to: Float.self, capacity: numFrames)
+            let right: UnsafeMutablePointer<Float>
+            if buffers.count >= 2, let raw1 = buffers[1].mData {
+                right = raw1.bindMemory(to: Float.self, capacity: numFrames)
+            } else {
+                right = left
+            }
+            for i in 0..<numFrames {
+                pcmRing.append(left[i])
+                pcmRing.append(right[i])
+            }
+        } else {
+            guard let buf0 = buffers.first, let raw0 = buf0.mData else { return }
+            let ch = max(Int(asbd.mChannelsPerFrame), 1)
+            let floats = raw0.bindMemory(to: Float.self, capacity: numFrames * ch)
+            if ch >= 2 {
+                for i in 0..<numFrames {
+                    pcmRing.append(floats[i * ch])
+                    pcmRing.append(floats[i * ch + 1])
+                }
+            } else {
+                for i in 0..<numFrames {
+                    let v = floats[i]
+                    pcmRing.append(v)
+                    pcmRing.append(v)
+                }
+            }
+        }
+
+        let neededFloats = framesPerPacket * channels
+        // Cap ring backlog at ~200ms so audio never drifts behind live video.
+        if pcmRing.count > neededFloats * 10 {
+            pcmRing.removeFirst(pcmRing.count - neededFloats * 2)
+        }
+
+        while pcmRing.count >= neededFloats {
+            let chunk = Array(pcmRing.prefix(neededFloats))
+            pcmRing.removeFirst(neededFloats)
+            if let opus = encodeChunk(chunk) {
+                onPacket(opus)
+            }
+        }
+    }
+
+    private func encodeChunk(_ chunk: [Float]) -> Data? {
+        guard let conv = converter else { return nil }
+        var local = chunk
+        let box = FeedBox()
+        var outDesc = AudioStreamPacketDescription()
+        var outPackets: UInt32 = 1
+        let byteLen = local.count * MemoryLayout<Float>.size
+
+        let st: OSStatus = local.withUnsafeMutableBytes { inRaw in
+            box.ptr = inRaw.baseAddress
+            box.byteSize = UInt32(byteLen)
+            box.fed = false
+            let userData = Unmanaged.passUnretained(box).toOpaque()
+
+            return outBuf.withUnsafeMutableBytes { outRaw in
+                var outABL = AudioBufferList(
+                    mNumberBuffers: 1,
+                    mBuffers: AudioBuffer(
+                        mNumberChannels: 2,
+                        mDataByteSize: UInt32(outRaw.count),
+                        mData: outRaw.baseAddress
+                    )
+                )
+                let proc: AudioConverterComplexInputDataProc = { _, ioNumberDataPackets, ioData, _, inUserData in
+                    guard let inUserData else {
+                        ioNumberDataPackets.pointee = 0
+                        return noErr
+                    }
+                    let fb = Unmanaged<FeedBox>.fromOpaque(inUserData).takeUnretainedValue()
+                    if fb.fed || fb.ptr == nil {
+                        ioNumberDataPackets.pointee = 0
+                        return noErr
+                    }
+                    fb.fed = true
+                    ioNumberDataPackets.pointee = 960
+                    ioData.pointee.mNumberBuffers = 1
+                    ioData.pointee.mBuffers.mNumberChannels = 2
+                    ioData.pointee.mBuffers.mDataByteSize = fb.byteSize
+                    ioData.pointee.mBuffers.mData = fb.ptr
+                    return noErr
+                }
+                return AudioConverterFillComplexBuffer(conv, proc, userData, &outPackets, &outABL, &outDesc)
+            }
+        }
+        guard st == noErr, outPackets > 0, outDesc.mDataByteSize > 0 else { return nil }
+        let start = Int(outDesc.mStartOffset)
+        let size = Int(outDesc.mDataByteSize)
+        guard start >= 0, start + size <= outBuf.count else { return nil }
+        return Data(outBuf[start..<(start + size)])
+    }
+}
+
 private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private let queue = DispatchQueue(label: "dev.itsarvind.tailassist.capture", qos: .userInteractive)
+    private let audioQueue = DispatchQueue(label: "dev.itsarvind.tailassist.capture.audio", qos: .userInteractive)
     private let writeLock = NSLock()
     private let clientFD: Int32
     private var fdClosed = false
@@ -1092,27 +1288,41 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     private let targetDisplayID: CGDirectDisplayID
     private let targetFPS: Int
     private let bitrateKbps: Int
+    private let captureAudio: Bool
+    private let excludeSelfAudio: Bool
 
     private var stream: SCStream?
     private var compressionSession: VTCompressionSession?
+    private var opusEncoder: NativeOpusAudioEncoder?
     private var stopped = false
     private var forceNextKeyframe = true
     private var lastPixelBuffer: CVPixelBuffer?
     private var lastEncodeUptimeNs: UInt64 = 0
     private var outWidth: Int = 1920
     private var outHeight: Int = 1080
+    private var audioActive = false
     private var onStopped: (() -> Void)?
 
-    init(clientFD: Int32, displayID: CGDirectDisplayID, fps: Int, bitrateKbps: Int, onStopped: @escaping () -> Void) {
+    init(
+        clientFD: Int32,
+        displayID: CGDirectDisplayID,
+        fps: Int,
+        bitrateKbps: Int,
+        captureAudio: Bool,
+        excludeSelfAudio: Bool,
+        onStopped: @escaping () -> Void
+    ) {
         self.clientFD = clientFD
         self.targetDisplayID = displayID
         self.targetFPS = max(5, min(fps, 60))
         self.bitrateKbps = max(300, min(bitrateKbps, 16000))
+        self.captureAudio = captureAudio
+        self.excludeSelfAudio = excludeSelfAudio
         self.onStopped = onStopped
         super.init()
     }
 
-    func start(completion: @escaping (Result<(Int, Int, Int), Error>) -> Void) {
+    func start(completion: @escaping (Result<(Int, Int, Int, Bool), Error>) -> Void) {
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, err in
             guard let self else { return }
             if let err {
@@ -1168,9 +1378,22 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                 if #available(macOS 14.0, *) {
                     cfg.scalesToFit = true
                 }
+                if self.captureAudio {
+                    if let opus = NativeOpusAudioEncoder() {
+                        self.opusEncoder = opus
+                        cfg.capturesAudio = true
+                        cfg.excludesCurrentProcessAudio = self.excludeSelfAudio
+                        cfg.sampleRate = 48000
+                        cfg.channelCount = 2
+                        self.audioActive = true
+                    }
+                }
 
                 let scStream = SCStream(filter: filter, configuration: cfg, delegate: self)
                 try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.queue)
+                if self.audioActive {
+                    try scStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.audioQueue)
+                }
                 self.stream = scStream
                 scStream.startCapture { startErr in
                     if let startErr {
@@ -1179,7 +1402,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                         return
                     }
                     self.forceNextKeyframe = true
-                    completion(.success((w, h, self.targetFPS)))
+                    completion(.success((w, h, self.targetFPS, self.audioActive)))
                 }
             } catch {
                 self.stop()
@@ -1253,6 +1476,10 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             compressionSession = nil
             VTCompressionSessionInvalidate(sess)
         }
+        audioQueue.async { [weak self] in
+            self?.opusEncoder?.dispose()
+            self?.opusEncoder = nil
+        }
         lastPixelBuffer = nil
         closeFDOnce()
         let cb = onStopped
@@ -1304,7 +1531,15 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, !stopped else { return }
+        guard !stopped else { return }
+        if type == .audio {
+            guard let opus = opusEncoder else { return }
+            opus.appendSampleBuffer(sampleBuffer) { [weak self] opusPacket in
+                self?.emitEncodedAudio(opusPacket)
+            }
+            return
+        }
+        guard type == .screen else { return }
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
            let statusRaw = attachments.first?[.status] as? Int,
            let status = SCFrameStatus(rawValue: statusRaw),
@@ -1317,6 +1552,21 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         let force = forceNextKeyframe
         forceNextKeyframe = false
         encodeBufferLocked(pixelBuffer, pts: pts, forceKey: force)
+    }
+
+    private func emitEncodedAudio(_ opusData: Data) {
+        guard !opusData.isEmpty else { return }
+        var packet = Data(capacity: 13 + opusData.count)
+        var lenBE = UInt32(opusData.count).bigEndian
+        var durBE = UInt64(20_000_000).bigEndian // 20ms @ 48kHz
+        let flags: UInt8 = 0x02 // bit 1 = Opus audio packet
+        withUnsafeBytes(of: &lenBE) { packet.append(contentsOf: $0) }
+        withUnsafeBytes(of: &durBE) { packet.append(contentsOf: $0) }
+        packet.append(flags)
+        packet.append(opusData)
+        if !writeFramePacket(packet) {
+            stop()
+        }
     }
 
     private func encodeBufferLocked(_ pixelBuffer: CVPixelBuffer, pts: CMTime, forceKey: Bool) {
@@ -1554,6 +1804,27 @@ private final class NativeCaptureSocketServer {
         }
 
         switch cmd.kind {
+        case "probe_screen":
+            let ready = CGPreflightScreenCaptureAccess()
+            sendJSONLine(fd, ready ? "{\"screen_ready\":true}" : "{\"screen_ready\":false}")
+            Darwin.close(fd)
+
+        case "request_screen":
+            var ready = CGPreflightScreenCaptureAccess()
+            if !ready {
+                let sem = DispatchSemaphore(value: 0)
+                DispatchQueue.main.async {
+                    // ScreenCaptureKit content query reliably registers TailAssist.app
+                    // in System Settings -> Screen & System Audio Recording on macOS 15+.
+                    SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { _, _ in }
+                    ready = CGRequestScreenCaptureAccess()
+                    sem.signal()
+                }
+                _ = sem.wait(timeout: .now() + 1.5)
+            }
+            sendJSONLine(fd, ready ? "{\"screen_ready\":true}" : "{\"screen_ready\":false}")
+            Darwin.close(fd)
+
         case "list_displays":
             let displays = enumerateBridgeDisplays().map { $0.0 }
             let payload: [String: [BridgeDisplayInfo]] = ["displays": displays]
@@ -1587,6 +1858,8 @@ private final class NativeCaptureSocketServer {
                 ?? CGMainDisplayID()
             let fps = cmd.fps ?? 30
             let bitrate = cmd.bitrate_kbps ?? 2500
+            let audioEnabled = cmd.audio_enabled ?? true
+            let excludeSelfAudio = cmd.exclude_self_audio ?? true
 
             var sessionRef: ScreenKitVideoSession?
             let session = ScreenKitVideoSession(
@@ -1594,6 +1867,8 @@ private final class NativeCaptureSocketServer {
                 displayID: targetCGID,
                 fps: fps,
                 bitrateKbps: bitrate,
+                captureAudio: audioEnabled,
+                excludeSelfAudio: excludeSelfAudio,
                 onStopped: { [weak self] in
                     guard let self else { return }
                     self.sessionLock.lock()
@@ -1610,8 +1885,8 @@ private final class NativeCaptureSocketServer {
 
             session.start { [weak self] result in
                 switch result {
-                case .success(let (w, h, actualFPS)):
-                    _ = session.sendControlHeader("{\"ok\":true,\"width\":\(w),\"height\":\(h),\"fps\":\(actualFPS)}\n")
+                case .success(let (w, h, actualFPS, audioOK)):
+                    _ = session.sendControlHeader("{\"ok\":true,\"width\":\(w),\"height\":\(h),\"fps\":\(actualFPS),\"audio\":\(audioOK ? "true" : "false")}\n")
                 case .failure(let err):
                     let escaped = err.localizedDescription
                         .replacingOccurrences(of: "\\", with: "\\\\")

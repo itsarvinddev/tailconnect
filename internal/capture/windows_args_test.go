@@ -1,0 +1,62 @@
+package capture
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestWindowsDDAGrabAndEncoderSelection(t *testing.T) {
+	if !supportsWindowsDDAGrab(" ... ddagrab |->V Captures Windows Desktop via DXGI\n") {
+		t.Fatal("expected ddagrab filter detection to return true")
+	}
+	if supportsWindowsDDAGrab(" ... gdigrab\n") {
+		t.Fatal("expected ddagrab filter detection to return false when absent")
+	}
+
+	encList := " V..... h264_mf              H264 via MediaFoundation\n V..... h264_nvenc           NVIDIA NVENC H.264 encoder\n V..... libx264              libx264 H.264\n"
+	if got := selectWindowsH264Encoder(encList); got != "h264_nvenc" {
+		t.Fatalf("selectWindowsH264Encoder = %q, want h264_nvenc", got)
+	}
+	if got := selectWindowsH264Encoder(" V..... h264_mf H264\n"); got != "h264_mf" {
+		t.Fatalf("selectWindowsH264Encoder fallback = %q, want h264_mf", got)
+	}
+}
+
+func TestBuildWindowsCaptureArgs_DDAGrabNVENC(t *testing.T) {
+	args := buildWindowsCaptureArgs(windowsCaptureArgSpec{
+		DisplayID:   "display-1",
+		FPS:         60,
+		BitrateKbps: 4000,
+		UseH264:     true,
+		H264Encoder: "h264_nvenc",
+		UseDDAGrab:  true,
+	})
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"-init_hw_device d3d11va", "ddagrab=output_idx=1:framerate=60:draw_mouse=1", "-c:v h264_nvenc", "-tune ull", "-bf 0", "-f h264"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected args %q to contain %q", joined, want)
+		}
+	}
+	if slices.Contains(args, "gdigrab") {
+		t.Fatalf("did not expect gdigrab when ddagrab is enabled: %q", joined)
+	}
+}
+
+func TestBuildWindowsCaptureArgs_GDIGrabFallback(t *testing.T) {
+	args := buildWindowsCaptureArgs(windowsCaptureArgSpec{
+		DisplayID:   "display-0",
+		Target:      &DisplayInfo{ID: "display-0", X: 1920, Y: 0, Width: 2560, Height: 1440},
+		FPS:         30,
+		BitrateKbps: 2500,
+		UseH264:     true,
+		H264Encoder: "libx264",
+		UseDDAGrab:  false,
+	})
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"-f gdigrab", "-offset_x 1920", "-video_size 2560x1440", "-c:v libx264", "-tune zerolatency"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected args %q to contain %q", joined, want)
+		}
+	}
+}

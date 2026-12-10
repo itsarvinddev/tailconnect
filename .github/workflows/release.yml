@@ -15,19 +15,11 @@ permissions:
   contents: write
 
 jobs:
-  build-and-draft-release:
-    name: Reproducible Multi-Platform Release
+  resolve-tag:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
       - name: Resolve release version
         id: version
         shell: bash
@@ -39,7 +31,24 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Verify tests & build web UI
+  build-linux-windows:
+    name: Build Linux & Zero-Setup Windows Bundles
+    needs: resolve-tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install packaging tools (NSIS)
+        run: sudo apt-get update && sudo apt-get install -y nsis
+
+      - name: Verify tests & build embedded web UI
         run: |
           bun install --frozen-lockfile
           bun run lint
@@ -49,21 +58,103 @@ jobs:
           bun run build:web
           go test -count=1 -race ./...
 
-      - name: Build native multi-platform packages
+      - name: Package Linux (.deb/.tar.gz) and Windows (.zip + Setup.exe with bundled ffmpeg.exe)
         env:
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+          BUNDLE_FFMPEG: "1"
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p release-artifacts
           ./scripts/package-linux.sh "$TAG" amd64 release-artifacts
           ./scripts/package-linux.sh "$TAG" arm64 release-artifacts
-          ./scripts/package-macos.sh "$TAG" arm64 release-artifacts
-          ./scripts/package-macos.sh "$TAG" amd64 release-artifacts
           ./scripts/package-windows.sh "$TAG" amd64 release-artifacts
 
-          (cd release-artifacts && sha256sum tailassist_* > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-windows-artifacts
+          path: release-artifacts/*
 
+  build-macos-universal:
+    name: Build Universal 2 macOS Bundle (ScreenCaptureKit + VideoToolbox + AudioToolbox)
+    needs: resolve-tag
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Build embedded web UI
+        run: |
+          bun install --frozen-lockfile
+          bun run build:web
+
+      - name: Import Developer ID Certificate (when configured in Secrets)
+        if: ${{ secrets.APPLE_CERT_P12_BASE64 != '' && secrets.APPLE_CERT_PASSWORD != '' }}
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/tailassist-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 16)"
+          CERT_PATH="$RUNNER_TEMP/devid.p12"
+          echo "$APPLE_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          rm -f "$CERT_PATH"
+
+      - name: Package macOS Universal 2 (.dmg + .app.tar.gz) with signing & notarization
+        env:
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts
+          ./scripts/package-macos.sh "$TAG" universal release-artifacts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-artifacts
+          path: release-artifacts/*
+
+  publish-release:
+    name: Publish Draft Multi-Platform Release
+    needs: [resolve-tag, build-linux-windows, build-macos-universal]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: downloaded
+
+      - name: Assemble checksums & update manifest
+        env:
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts
+          cp downloaded/linux-windows-artifacts/* release-artifacts/
+          cp downloaded/macos-artifacts/* release-artifacts/
+          (cd release-artifacts && sha256sum tailassist_* > SHA256SUMS.txt)
           bun -e '
             import { readFileSync, writeFileSync } from "node:fs";
             const tag = process.env.TAG;
@@ -86,7 +177,7 @@ jobs:
       - name: Upload Draft GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
         shell: bash
         run: |
           gh release create "$TAG" release-artifacts/* \

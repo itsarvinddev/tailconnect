@@ -30,6 +30,7 @@ $Files = @(
   "tailassist-desktop.exe",
   "tailassist-agent.exe",
   "tailassist-desktop.exe.manifest",
+  "ffmpeg.exe",
   "tailassist.ico",
   "LICENSE",
   "README.md"

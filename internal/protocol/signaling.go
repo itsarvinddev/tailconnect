@@ -71,25 +71,29 @@ type Room struct {
 
 // HealthResponse is returned by GET /api/health.
 type HealthResponse struct {
-	Status       string    `json:"status"`
-	Version      string    `json:"version"`
-	Mode         string    `json:"mode"`
-	Hostname     string    `json:"hostname"`
-	HostOS       string    `json:"host_os,omitempty"`
-	InputBackend string    `json:"input_backend,omitempty"`
-	InputReady   bool      `json:"input_ready"`
-	InputHint    string    `json:"input_hint,omitempty"`
-	BackendState string    `json:"backend_state,omitempty"`
-	TailnetReady bool      `json:"tailnet_ready"`
-	FunnelActive bool      `json:"funnel_active"`
-	FunnelURL    string    `json:"funnel_url,omitempty"`
-	MagicDNSName string    `json:"magic_dns_name,omitempty"`
-	TailnetIPs   []string  `json:"tailnet_ips,omitempty"`
-	AuthURL      string    `json:"auth_url,omitempty"`
-	EmbeddedUI   bool      `json:"embedded_ui"`
-	ActiveRooms  int       `json:"active_rooms"`
-	UptimeSec    int64     `json:"uptime_sec"`
-	Timestamp    time.Time `json:"timestamp"`
+	Status               string    `json:"status"`
+	Version              string    `json:"version"`
+	Mode                 string    `json:"mode"`
+	Hostname             string    `json:"hostname"`
+	HostOS               string    `json:"host_os,omitempty"`
+	InputBackend         string    `json:"input_backend,omitempty"`
+	InputReady           bool      `json:"input_ready"`
+	InputHint            string    `json:"input_hint,omitempty"`
+	CaptureReady         *bool     `json:"capture_ready,omitempty"`
+	AudioReady           *bool     `json:"audio_ready,omitempty"`
+	ScreenRecordingReady *bool     `json:"screen_recording_ready,omitempty"`
+	CaptureHint          string    `json:"capture_hint,omitempty"`
+	BackendState         string    `json:"backend_state,omitempty"`
+	TailnetReady         bool      `json:"tailnet_ready"`
+	FunnelActive         bool      `json:"funnel_active"`
+	FunnelURL            string    `json:"funnel_url,omitempty"`
+	MagicDNSName         string    `json:"magic_dns_name,omitempty"`
+	TailnetIPs           []string  `json:"tailnet_ips,omitempty"`
+	AuthURL              string    `json:"auth_url,omitempty"`
+	EmbeddedUI           bool      `json:"embedded_ui"`
+	ActiveRooms          int       `json:"active_rooms"`
+	UptimeSec            int64     `json:"uptime_sec"`
+	Timestamp            time.Time `json:"timestamp"`
 }
 
 // CreateRoomRequest is sent to POST /api/rooms.

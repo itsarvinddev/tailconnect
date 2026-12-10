@@ -71,22 +71,24 @@ type ServerConfig struct {
 
 // Server exposes the /api/* HTTP and WebSocket signaling routes.
 type Server struct {
-	version       string
-	manager       *Manager
-	node          tailnet.Node
-	funnel        FunnelController
-	store         storage.Repository
-	telemetry     *telemetry.Client
-	inputGuard    *input.PermissionGuard
-	injector      input.Injector
-	guardedInput  *input.GuardedInjector
-	inputInjected atomic.Uint64
-	inputErrMu    sync.RWMutex
-	lastInputErr  string
-	capturer      capture.Capturer
-	captureMu     sync.RWMutex
-	activeDisplay string
-	activeCodec   string
+	version           string
+	manager           *Manager
+	node              tailnet.Node
+	funnel            FunnelController
+	store             storage.Repository
+	telemetry         *telemetry.Client
+	inputGuard        *input.PermissionGuard
+	injector          input.Injector
+	guardedInput      *input.GuardedInjector
+	inputInjected     atomic.Uint64
+	inputErrMu        sync.RWMutex
+	lastInputErr      string
+	capturer          capture.Capturer
+	captureMu         sync.RWMutex
+	activeDisplay     string
+	activeCodec       string
+	captureCapsCached capture.CaptureCapabilities
+	captureCapsAt     time.Time
 	// Last capture request, replayed when the adaptive ladder reconfigures the encoder.
 	captureReq         protocol.StartCaptureRequest
 	captureAllowTest   bool
@@ -335,30 +337,73 @@ func (s *Server) GuestHandler() http.Handler {
 	})
 }
 
-func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) cachedCaptureCapabilities(ctx context.Context) (capture.CaptureCapabilities, bool) {
+	if s.capturer == nil {
+		return capture.CaptureCapabilities{}, false
+	}
+	s.captureMu.RLock()
+	if !s.captureCapsAt.IsZero() && time.Since(s.captureCapsAt) < 20*time.Second {
+		caps := s.captureCapsCached
+		s.captureMu.RUnlock()
+		return caps, true
+	}
+	s.captureMu.RUnlock()
+
+	caps := s.capturer.Capabilities(ctx)
+	s.captureMu.Lock()
+	s.captureCapsCached = caps
+	s.captureCapsAt = time.Now()
+	s.captureMu.Unlock()
+	return caps, true
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	status := s.currentNodeStatus()
 	inBackend, inReady, inHint := input.ProbeInjector(s.injector)
 
+	var (
+		captureReady         *bool
+		audioReady           *bool
+		screenRecordingReady *bool
+		captureHint          string
+	)
+	if caps, ok := s.cachedCaptureCapabilities(r.Context()); ok {
+		cr := caps.CaptureReady
+		ar := caps.AudioReady
+		captureReady = &cr
+		audioReady = &ar
+		captureHint = caps.PermissionsHint
+	}
+	if prober, ok := s.capturer.(capture.ScreenPermissionProber); ok {
+		if sr, known := prober.ScreenRecordingReady(r.Context()); known {
+			screenRecordingReady = &sr
+		}
+	}
+
 	resp := protocol.HealthResponse{
-		Status:       "ok",
-		Version:      s.version,
-		Mode:         status.Mode,
-		Hostname:     status.Hostname,
-		HostOS:       runtime.GOOS + "/" + runtime.GOARCH,
-		InputBackend: inBackend,
-		InputReady:   inReady,
-		InputHint:    inHint,
-		BackendState: status.BackendState,
-		TailnetReady: status.Ready,
-		FunnelActive: status.FunnelActive,
-		FunnelURL:    status.FunnelURL,
-		MagicDNSName: status.MagicDNSName,
-		TailnetIPs:   status.TailnetIPs,
-		AuthURL:      status.AuthURL,
-		EmbeddedUI:   s.embeddedUI,
-		ActiveRooms:  s.manager.ActiveRoomCount(),
-		UptimeSec:    int64(time.Since(s.startedAt).Seconds()),
-		Timestamp:    time.Now().UTC(),
+		Status:               "ok",
+		Version:              s.version,
+		Mode:                 status.Mode,
+		Hostname:             status.Hostname,
+		HostOS:               runtime.GOOS + "/" + runtime.GOARCH,
+		InputBackend:         inBackend,
+		InputReady:           inReady,
+		InputHint:            inHint,
+		CaptureReady:         captureReady,
+		AudioReady:           audioReady,
+		ScreenRecordingReady: screenRecordingReady,
+		CaptureHint:          captureHint,
+		BackendState:         status.BackendState,
+		TailnetReady:         status.Ready,
+		FunnelActive:         status.FunnelActive,
+		FunnelURL:            status.FunnelURL,
+		MagicDNSName:         status.MagicDNSName,
+		TailnetIPs:           status.TailnetIPs,
+		AuthURL:              status.AuthURL,
+		EmbeddedUI:           s.embeddedUI,
+		ActiveRooms:          s.manager.ActiveRoomCount(),
+		UptimeSec:            int64(time.Since(s.startedAt).Seconds()),
+		Timestamp:            time.Now().UTC(),
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

@@ -29,19 +29,22 @@ const (
 // ScreenCaptureKit + VideoToolbox H.264 capture (with an AVFoundation/ffmpeg
 // fallback when running standalone outside TailAssist.app).
 type DarwinCapturer struct {
-	mu           sync.Mutex
-	running      bool
-	cancel       context.CancelFunc
-	streamConn   net.Conn
-	done         chan struct{}
-	audio        *audioPipeline
-	exclusion    audioExclusion
-	usingNative  bool
-	displaysAt   time.Time
-	displays     []DisplayInfo
-	audioProbeAt time.Time
-	audioBackend string
-	audioReady   bool
+	mu            sync.Mutex
+	running       bool
+	cancel        context.CancelFunc
+	streamConn    net.Conn
+	done          chan struct{}
+	audio         *audioPipeline
+	exclusion     audioExclusion
+	usingNative   bool
+	displaysAt    time.Time
+	displays      []DisplayInfo
+	audioProbeAt  time.Time
+	audioBackend  string
+	audioReady    bool
+	screenProbeAt time.Time
+	screenReady   bool
+	screenKnown   bool
 }
 
 // NewPlatformCapturer returns the macOS ScreenCaptureKit / VideoToolbox capturer.
@@ -109,7 +112,11 @@ func (c *DarwinCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	if ffmpegErr == nil {
 		encoders = append(encoders, "software-vp8")
 	}
-	audioBackend, audioReady := c.cachedAudioProbe(ctx)
+	audioBackend := "screencapturekit-audiotoolbox-opus"
+	audioReady := nativeReady
+	if !nativeReady {
+		audioBackend, audioReady = c.cachedAudioProbe(ctx)
+	}
 	return CaptureCapabilities{
 		Backend:            c.BackendName(),
 		DisplayServer:      "quartz",
@@ -121,6 +128,43 @@ func (c *DarwinCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 		CaptureReady:       nativeReady || ffmpegErr == nil,
 		PermissionsHint:    "Grant Screen Recording permission in macOS System Settings -> Privacy & Security.",
 	}
+}
+
+// ScreenRecordingReady checks CGPreflightScreenCaptureAccess() in-process via
+// TailAssist.app's capture.sock (1s cache so toggling permission reflects immediately).
+func (c *DarwinCapturer) ScreenRecordingReady(_ context.Context) (bool, bool) {
+	c.mu.Lock()
+	if !c.screenProbeAt.IsZero() && time.Since(c.screenProbeAt) < 1*time.Second {
+		ready, known := c.screenReady, c.screenKnown
+		c.mu.Unlock()
+		return ready, known
+	}
+	c.mu.Unlock()
+
+	sockPath := darwinCaptureSockPath()
+	if sockPath == "" {
+		return false, false
+	}
+	conn, err := net.DialTimeout("unix", sockPath, 400*time.Millisecond)
+	if err != nil {
+		return false, false
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(800 * time.Millisecond))
+	if _, err := conn.Write([]byte("{\"kind\":\"probe_screen\"}\n")); err != nil {
+		return false, false
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		return false, false
+	}
+	ready := strings.Contains(line, `"screen_ready":true`)
+	c.mu.Lock()
+	c.screenReady = ready
+	c.screenKnown = true
+	c.screenProbeAt = time.Now()
+	c.mu.Unlock()
+	return ready, true
 }
 
 func queryNativeDisplays(sockPath string) ([]DisplayInfo, bool) {
@@ -238,15 +282,19 @@ func (c *DarwinCapturer) startNativeScreenKit(
 		return false, nil
 	}
 	reqBytes, err := json.Marshal(struct {
-		Kind        string `json:"kind"`
-		DisplayID   string `json:"display_id"`
-		FPS         int    `json:"fps"`
-		BitrateKbps int    `json:"bitrate_kbps"`
+		Kind             string `json:"kind"`
+		DisplayID        string `json:"display_id"`
+		FPS              int    `json:"fps"`
+		BitrateKbps      int    `json:"bitrate_kbps"`
+		AudioEnabled     bool   `json:"audio_enabled"`
+		ExcludeSelfAudio bool   `json:"exclude_self_audio"`
 	}{
-		Kind:        "start",
-		DisplayID:   displayID,
-		FPS:         fps,
-		BitrateKbps: bitrateKbps,
+		Kind:             "start",
+		DisplayID:        displayID,
+		FPS:              fps,
+		BitrateKbps:      bitrateKbps,
+		AudioEnabled:     opts.Audio.Enabled,
+		ExcludeSelfAudio: opts.Audio.ExcludeSelfAudio,
 	})
 	if err != nil {
 		_ = conn.Close()
@@ -266,6 +314,7 @@ func (c *DarwinCapturer) startNativeScreenKit(
 	}
 	var resp struct {
 		OK    bool   `json:"ok"`
+		Audio bool   `json:"audio"`
 		Error string `json:"error"`
 	}
 	if err := json.Unmarshal(headerLine, &resp); err != nil || !resp.OK {
@@ -295,22 +344,25 @@ func (c *DarwinCapturer) startNativeScreenKit(
 	c.done = done
 	c.mu.Unlock()
 
-	// Audio starts outside the lock: it shells out and may probe the OS.
-	audioProc, exclusion := startPlatformAudio(ctx, opts)
-	c.mu.Lock()
-	stillRunning := c.running
-	c.audio = audioProc
-	c.exclusion = exclusion
-	c.mu.Unlock()
-	if !stillRunning {
-		audioProc.stop()
-		if exclusion != nil {
-			exclusion.restore(context.Background())
+	// Only fall back to BlackHole/ffmpeg audio if ScreenCaptureKit did not
+	// enable native in-process Opus system audio.
+	if !resp.Audio && opts.Audio.Enabled {
+		audioProc, exclusion := startPlatformAudio(ctx, opts)
+		c.mu.Lock()
+		stillRunning := c.running
+		c.audio = audioProc
+		c.exclusion = exclusion
+		c.mu.Unlock()
+		if !stillRunning {
+			audioProc.stop()
+			if exclusion != nil {
+				exclusion.restore(context.Background())
+			}
+			return true, nil
 		}
-		return true, nil
-	}
-	if exclusion != nil {
-		go keepExclusionApplied(runCtx, exclusion)
+		if exclusion != nil {
+			go keepExclusionApplied(runCtx, exclusion)
+		}
 	}
 
 	go func() {
@@ -357,6 +409,19 @@ func (c *DarwinCapturer) startNativeScreenKit(
 				return
 			}
 			dur := time.Duration(durNs)
+			if (flags & 0x02) != 0 {
+				if dur <= 0 {
+					dur = 20 * time.Millisecond
+				}
+				if opts.OnAudioFrame != nil {
+					opts.OnAudioFrame(AudioFrame{
+						Timestamp: time.Now(),
+						Duration:  dur,
+						Data:      payload,
+					})
+				}
+				continue
+			}
 			if dur <= 0 {
 				dur = time.Second / time.Duration(fps)
 			}
