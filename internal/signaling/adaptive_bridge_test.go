@@ -118,7 +118,7 @@ func TestTuneNativeCaptureRestartsEncoderAndRateLimits(t *testing.T) {
 	}
 
 	now := time.Now()
-	srv.tuneNativeCapture(rtc.Profile720p15, now)
+	srv.tuneNativeCapture(rtc.Profile720p15, now, false)
 
 	opts, ok := capturer.lastStart()
 	if !ok {
@@ -129,21 +129,61 @@ func TestTuneNativeCaptureRestartsEncoderAndRateLimits(t *testing.T) {
 	}
 
 	before := len(capturer.starts)
-	srv.tuneNativeCapture(rtc.ProfileStaticClarity, now.Add(time.Second))
+	srv.tuneNativeCapture(rtc.ProfileStaticClarity, now.Add(time.Second), false)
 	if len(capturer.starts) != before {
 		t.Fatal("a second tune inside the interval must be skipped")
 	}
 
-	srv.tuneNativeCapture(rtc.ProfileStaticClarity, now.Add(adaptiveCaptureTuneInterval+time.Second))
+	srv.tuneNativeCapture(rtc.ProfileStaticClarity, now.Add(adaptiveCaptureTuneInterval+time.Second), false)
 	if len(capturer.starts) != before+1 {
 		t.Fatal("a tune after the interval must restart the encoder")
+	}
+}
+
+type fakeLiveTunerCapturer struct {
+	fakeCapturer
+	tuned [][2]int
+}
+
+func (f *fakeLiveTunerCapturer) Tune(fps, bitrateKbps int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tuned = append(f.tuned, [2]int{fps, bitrateKbps})
+	return nil
+}
+
+func TestTuneNativeCapturePrefersLiveTunerWithoutRestart(t *testing.T) {
+	capturer := &fakeLiveTunerCapturer{}
+	srv := NewServer(ServerConfig{
+		Version:   "0.1.0-test",
+		Manager:   NewManager(ManagerConfig{HostName: "live-tune-host"}),
+		Node:      nodeReturning(ownerLogin),
+		Capturer:  capturer,
+		EnableRTC: true,
+	})
+	t.Cleanup(func() { _ = srv.Close() })
+
+	if err := srv.startCapture(protocol.StartCaptureRequest{
+		DisplayID:   "display-0",
+		TargetFPS:   30,
+		BitrateKbps: 4500,
+	}, false); err != nil {
+		t.Fatalf("startCapture: %v", err)
+	}
+	startsBefore := len(capturer.starts)
+	srv.tuneNativeCapture(rtc.Profile720p15, time.Now(), false)
+	if len(capturer.starts) != startsBefore {
+		t.Fatalf("expected live tuner to avoid capture restart, starts=%d want %d", len(capturer.starts), startsBefore)
+	}
+	if len(capturer.tuned) != 1 || capturer.tuned[0] != [2]int{rtc.Profile720p15.TargetFPS, rtc.Profile720p15.BitrateKbps} {
+		t.Fatalf("unexpected live tune calls: %+v", capturer.tuned)
 	}
 }
 
 func TestTuneNativeCaptureIgnoresIdleCapture(t *testing.T) {
 	srv, capturer := newAdaptiveServer(t)
 
-	srv.tuneNativeCapture(rtc.Profile720p15, time.Now())
+	srv.tuneNativeCapture(rtc.Profile720p15, time.Now(), false)
 	if len(capturer.starts) != 0 {
 		t.Fatal("nothing should start when capture was never running")
 	}

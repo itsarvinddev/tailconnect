@@ -59,4 +59,30 @@ func TestBuildWindowsCaptureArgs_GDIGrabFallback(t *testing.T) {
 			t.Fatalf("expected args %q to contain %q", joined, want)
 		}
 	}
+
+	hiddenDDA := strings.Join(buildWindowsCaptureArgs(windowsCaptureArgSpec{
+		DisplayID:   "display-0",
+		FPS:         30,
+		BitrateKbps: 2500,
+		UseH264:     true,
+		H264Encoder: "h264_nvenc",
+		UseDDAGrab:  true,
+		HideCursor:  true,
+	}), " ")
+	if !strings.Contains(hiddenDDA, "draw_mouse=0") {
+		t.Fatalf("expected ddagrab HideCursor args to contain draw_mouse=0, got %q", hiddenDDA)
+	}
+
+	hiddenGDI := strings.Join(buildWindowsCaptureArgs(windowsCaptureArgSpec{
+		DisplayID:   "display-0",
+		FPS:         30,
+		BitrateKbps: 2500,
+		UseH264:     true,
+		H264Encoder: "libx264",
+		UseDDAGrab:  false,
+		HideCursor:  true,
+	}), " ")
+	if !strings.Contains(hiddenGDI, "-draw_mouse 0") {
+		t.Fatalf("expected gdigrab HideCursor args to contain -draw_mouse 0, got %q", hiddenGDI)
+	}
 }

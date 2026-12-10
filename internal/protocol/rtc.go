@@ -120,13 +120,42 @@ func isValidHexColor(c string) bool {
 	return true
 }
 
+// RemoteCursorEvent represents a named virtual remote pointer rendered on both
+// the controlled machine's native overlay and viewer stages so simultaneous
+// main-user and remote-user mouse activity stays conflict-free and legible.
+type RemoteCursorEvent struct {
+	ActorID   string    `json:"actor_id"`
+	ActorName string    `json:"actor_name,omitempty"`
+	Color     string    `json:"color,omitempty"`
+	X         float64   `json:"x"`
+	Y         float64   `json:"y"`
+	Clicking  bool      `json:"clicking,omitempty"`
+	DualMode  bool      `json:"dual_mode,omitempty"`
+	Visible   bool      `json:"visible"`
+	SentAt    time.Time `json:"sent_at,omitempty"`
+}
+
+// CursorShapeEvent conveys the host OS's active pointer shape (I-beam, hand,
+// resize arrows, wait, custom image, etc.) so remote controllers get native
+// TeamViewer / AnyDesk-style dynamic cursor feedback instead of a static crosshair.
+type CursorShapeEvent struct {
+	Shape    string `json:"shape"`
+	ImagePNG string `json:"image_png,omitempty"`
+	HotspotX int    `json:"hotspot_x,omitempty"`
+	HotspotY int    `json:"hotspot_y,omitempty"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
+}
+
 // RoomShareControlState is the authoritative single-source-of-truth snapshot
-// for bidirectional screen sharing, remote control grants, and active members
-// inside a unified Meet + Remote Control room.
+// for bidirectional screen sharing, remote control grants, room code policy,
+// and active members inside a unified Meet + Remote Control room.
 type RoomShareControlState struct {
 	ActiveSharerID         string              `json:"active_sharer_id,omitempty"`
 	ActiveSharerName       string              `json:"active_sharer_name,omitempty"`
 	ActiveSharerCanControl bool                `json:"active_sharer_can_control,omitempty"`
+	RequirePIN             bool                `json:"require_pin"`
+	DirectRemote           bool                `json:"direct_remote,omitempty"`
 	ControlGrants          map[string][]string `json:"control_grants,omitempty"`
 	Members                []MeetParticipant   `json:"members,omitempty"`
 }
@@ -144,10 +173,15 @@ type ControlMessage struct {
 	ControllerID     string                 `json:"controller_id,omitempty"`
 	Sharing          *bool                  `json:"sharing,omitempty"`
 	CanRemoteControl *bool                  `json:"can_remote_control,omitempty"`
+	MicOn            *bool                  `json:"mic_on,omitempty"`
+	CamOn            *bool                  `json:"cam_on,omitempty"`
+	ShowCursor       *bool                  `json:"show_cursor,omitempty"`
 	RoomState        *RoomShareControlState `json:"room_state,omitempty"`
 	Input            *InputEvent            `json:"input,omitempty"`
 	Stats            *PeerQualityStats      `json:"stats,omitempty"`
 	Annotation       *AnnotationEvent       `json:"annotation,omitempty"`
+	Cursor           *RemoteCursorEvent     `json:"cursor,omitempty"`
+	CursorShape      *CursorShapeEvent      `json:"cursor_shape,omitempty"`
 	SentAt           time.Time              `json:"sent_at,omitempty"`
 }
 

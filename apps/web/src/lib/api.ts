@@ -1,4 +1,5 @@
 import type {
+  AnnotationEvent,
   ApproveParticipantRequest,
   AudioModelPackStatus,
   AuditLogsResponse,
@@ -27,9 +28,11 @@ import type {
   MeetStatusResponse,
   PanicRevokeResponse,
   PeerTrustEntry,
+  RemoteCursorEvent,
   RevokeParticipantRequest,
   Room,
   RoomChatResponse,
+  RoomInfoResponse,
   RoomStatsResponse,
   SendChatRequest,
   StartCaptureRequest,
@@ -43,6 +46,7 @@ import type {
   UpdateCheckResponse,
   UpdatePeerTrustRequest,
   UpdatePermissionRequest,
+  UpdateRoomSettingsRequest,
   UpdateTelemetryRequest,
   UpsertTrustedPeerRequest,
 } from '@tailassist/protocol';
@@ -187,6 +191,68 @@ export const api = {
     return `${proto}//${window.location.host}/api/local/input/ws`;
   },
 
+  readLocalClipboard: (): Promise<{
+    available: boolean;
+    poll_safe?: boolean;
+    sensitive?: boolean;
+    mime_type?: string;
+    text?: string;
+    sha256?: string;
+  }> =>
+    requestJSON('/api/local/clipboard/read', undefined, {
+      localOnly: true,
+    }),
+
+  writeLocalClipboard: (
+    text: string,
+    mimeType = 'text/plain',
+  ): Promise<{ written: boolean; poll_safe?: boolean; sha256?: string; error?: string }> =>
+    requestJSON(
+      '/api/local/clipboard/write',
+      {
+        method: 'POST',
+        body: JSON.stringify({ text, mime_type: mimeType }),
+      },
+      { localOnly: true },
+    ),
+
+  setLocalOverlayHUD: (req: {
+    active: boolean;
+    controllers?: string[];
+    direct_remote?: boolean;
+  }): Promise<{ ok: boolean }> =>
+    requestJSON(
+      '/api/local/overlay/hud',
+      {
+        method: 'POST',
+        body: JSON.stringify(req),
+      },
+      { localOnly: true },
+    ),
+
+  sendLocalOverlayAnnotation: (ev: AnnotationEvent): Promise<{ ok: boolean }> =>
+    requestJSON(
+      '/api/local/overlay/annotation',
+      {
+        method: 'POST',
+        body: JSON.stringify(ev),
+      },
+      { localOnly: true },
+    ),
+
+  sendLocalOverlayCursor: (ev: RemoteCursorEvent): Promise<{ ok: boolean }> =>
+    requestJSON(
+      '/api/local/overlay/cursor',
+      {
+        method: 'POST',
+        body: JSON.stringify(ev),
+      },
+      { localOnly: true },
+    ),
+
+  clearLocalOverlay: (): Promise<{ ok: boolean }> =>
+    requestJSON('/api/local/overlay/clear', { method: 'POST' }, { localOnly: true }),
+
   /** STUN/TURN servers for the browser PeerConnection (requires a valid room token). */
   getICEServers: (roomId: string, token: string): Promise<ICEServersResponse> => {
     const qs = new URLSearchParams({ room: roomId, token });
@@ -206,6 +272,22 @@ export const api = {
       method: 'DELETE',
     }),
 
+  getRoomInfo: (roomId: string, token: string): Promise<RoomInfoResponse> => {
+    const qs = new URLSearchParams({ token });
+    return requestJSON<RoomInfoResponse>(
+      `/api/rooms/${encodeURIComponent(roomId)}/info?${qs.toString()}`,
+    );
+  },
+
+  updateRoomSettings: (
+    roomId: string,
+    req: UpdateRoomSettingsRequest,
+  ): Promise<CreateRoomResponse> =>
+    requestJSON<CreateRoomResponse>(`/api/rooms/${encodeURIComponent(roomId)}/settings`, {
+      method: 'PATCH',
+      body: JSON.stringify(req),
+    }),
+
   requestJoin: (roomId: string, req: JoinRoomRequest): Promise<JoinRoomResponse> =>
     requestJSON<JoinRoomResponse>(`/api/rooms/${encodeURIComponent(roomId)}/join`, {
       method: 'POST',
@@ -223,6 +305,24 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(req),
     }),
+
+  directRemoteAccess: (req: DirectConnectRequest): Promise<JoinRoomResponse> =>
+    requestJSON<JoinRoomResponse>('/api/direct-remote-access', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  directDisconnect: (roomId: string, auth: RoomAuthParams): Promise<{ disconnected: boolean }> =>
+    requestJSON<{ disconnected: boolean }>(
+      withRoomAuth(`/api/rooms/${encodeURIComponent(roomId)}/direct-disconnect`, auth),
+      { method: 'POST', keepalive: true },
+    ),
+
+  leaveRoom: (roomId: string, auth: RoomAuthParams): Promise<{ left: boolean }> =>
+    requestJSON<{ left: boolean }>(
+      withRoomAuth(`/api/rooms/${encodeURIComponent(roomId)}/leave`, auth),
+      { method: 'POST', keepalive: true },
+    ),
 
   approveParticipant: (roomId: string, req: ApproveParticipantRequest): Promise<JoinRoomResponse> =>
     requestJSON<JoinRoomResponse>(`/api/rooms/${encodeURIComponent(roomId)}/approve`, {

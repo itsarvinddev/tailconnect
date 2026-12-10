@@ -192,9 +192,9 @@ func TestBuildPipeWireAudioGstArgsAndMultiMonitorX11Args(t *testing.T) {
 		Y:      120,
 		Width:  1920,
 		Height: 1080,
-	}, 30, 2500, false)
-	if !slices.Contains(x11Args, "1920x1080") || !slices.Contains(x11Args, ":0+2560,120") {
-		t.Fatalf("expected X11 multi-monitor offset/size in args, got: %v", x11Args)
+	}, 30, 2500, false, false)
+	if !slices.Contains(x11Args, "1920x1080") || !slices.Contains(x11Args, ":0+2560,120") || !slices.Contains(x11Args, "-draw_mouse") {
+		t.Fatalf("expected X11 multi-monitor offset/size and -draw_mouse in args, got: %v", x11Args)
 	}
 }
 

@@ -9,8 +9,10 @@ import {
   Check,
   Copy,
   ExternalLink,
+  KeyRound,
   Laptop,
   Monitor,
+  MousePointer2,
   Search,
   Server,
   ShieldCheck,
@@ -18,7 +20,7 @@ import {
   Trash2,
   Video,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { SetupChecklistCard } from '../../components/onboarding/SetupChecklistCard';
 import { api } from '../../lib/api';
 import { buildRemoteProxyPrefix, parseJoinTarget } from '../../lib/remoteTarget';
@@ -34,6 +36,7 @@ interface HomeViewProps {
   onOpenSession: (roomId: string, autoShare?: boolean) => void;
   onOpenJoinModal: () => void;
   onConnectPeer: (peer: TailnetPeer) => Promise<void>;
+  onDirectRemotePeer?: (peer: TailnetPeer) => Promise<void>;
   onConnectTarget?: (target: string, pin?: string) => Promise<void>;
   onResolveJoin?: (result: JoinModalResult) => void;
 }
@@ -69,15 +72,27 @@ export function HomeView({
   onOpenSession,
   onOpenJoinModal,
   onConnectPeer,
+  onDirectRemotePeer,
   onConnectTarget,
   onResolveJoin,
 }: HomeViewProps) {
   const [starting, setStarting] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [connectingPeerId, setConnectingPeerId] = useState<string | null>(null);
+  const [directRemotePeerId, setDirectRemotePeerId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [showAllDevices, setShowAllDevices] = useState(false);
+  const [requirePinPref, setRequirePinPref] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('tailassist.require_pin');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [togglingPin, setTogglingPin] = useState(false);
 
   // TeamViewer-style "Control Remote Computer" inline fields
   const [partnerTarget, setPartnerTarget] = useState('');
@@ -106,20 +121,46 @@ export function HomeView({
   const agentReady = health?.status === 'ok';
   const defaultMode = tailnetStatus?.funnel_active ? 'guest_funnel' : 'private_tailnet';
   const hostName = tailnetStatus?.hostname ?? health?.hostname ?? '';
+  const hostDisplayName =
+    tailnetStatus?.self_display_name?.trim() ||
+    (tailnetStatus?.self_login?.split('@')[0]?.trim() ?? '') ||
+    (hostName && hostName.toLowerCase() !== 'tailassist' ? hostName : 'TailAssist');
   const selfAddress =
     tailnetStatus?.magic_dns_name || tailnetStatus?.tailnet_ips?.[0] || hostName || '127.0.0.1';
   const selfIP = tailnetStatus?.tailnet_ips?.[0] ?? '';
-  const activeRoom = rooms[0] ?? null;
+  const activeRoom = rooms.find((r) => !r.direct_remote) ?? rooms[0] ?? null;
+  const effectiveRequirePin = activeRoom ? activeRoom.require_pin !== false : requirePinPref;
+
+  const handleToggleRequirePin = async (next: boolean) => {
+    setRequirePinPref(next);
+    try {
+      window.localStorage.setItem('tailassist.require_pin', String(next));
+    } catch {
+      // ignore storage errors
+    }
+    if (!activeRoom || togglingPin) return;
+    setTogglingPin(true);
+    setLocalError(null);
+    try {
+      await api.updateRoomSettings(activeRoom.id, { require_pin: next });
+      await onRefresh();
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Unable to update join code setting');
+    } finally {
+      setTogglingPin(false);
+    }
+  };
 
   const handleStartMeeting = async () => {
     if (starting) return;
     setStarting(true);
     setLocalError(null);
     try {
-      const hostLabel = tailnetStatus?.hostname ?? health?.hostname ?? 'TailAssist';
       const created = await api.createRoom({
-        title: `${hostLabel} Meeting`,
+        title: `${hostDisplayName} Meeting`,
         mode: defaultMode,
+        require_pin: requirePinPref,
+        host_display_name: hostDisplayName,
       });
       await onRefresh();
       onOpenSession(created.room.id, false);
@@ -196,17 +237,40 @@ export function HomeView({
     }
   };
 
-  const onlinePeers = useMemo(() => peers.filter((p) => p.online), [peers]);
+  const isPeerSelf = useCallback(
+    (peer: TailnetPeer) =>
+      Boolean(peer.is_current_machine) ||
+      (Boolean(tailnetStatus?.magic_dns_name) &&
+        Boolean(peer.dns_name) &&
+        peer.dns_name?.toLowerCase() === tailnetStatus?.magic_dns_name?.toLowerCase()) ||
+      (Boolean(selfIP) && Boolean(peer.tailnet_ips?.includes(selfIP))),
+    [tailnetStatus?.magic_dns_name, selfIP],
+  );
+
+  const controllablePeers = useMemo(
+    () => peers.filter((p) => !isPeerSelf(p) && Boolean(p.is_tailassist)),
+    [peers, isPeerSelf],
+  );
+  const visibleBasePeers = showAllDevices ? peers : controllablePeers;
+  const onlineVisiblePeers = useMemo(
+    () => visibleBasePeers.filter((p) => p.online),
+    [visibleBasePeers],
+  );
+  const hiddenDeviceCount = Math.max(0, peers.length - controllablePeers.length);
+
   const orderedPeers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const list = [...peers.filter((p) => p.online), ...peers.filter((p) => !p.online)];
+    const list = [
+      ...visibleBasePeers.filter((p) => p.online),
+      ...visibleBasePeers.filter((p) => !p.online),
+    ];
     if (!q) return list;
     return list.filter((p) => {
       const hay =
-        `${p.hostname} ${p.os ?? ''} ${p.dns_name ?? ''} ${(p.tailnet_ips ?? []).join(' ')}`.toLowerCase();
+        `${p.machine_name ?? ''} ${p.hostname} ${p.os ?? ''} ${p.dns_name ?? ''} ${(p.tailnet_ips ?? []).join(' ')}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [peers, searchQuery]);
+  }, [visibleBasePeers, searchQuery]);
 
   return (
     <div className="flex flex-1 flex-col">
@@ -310,34 +374,52 @@ export function HomeView({
               </div>
 
               <div className="rounded-lg border border-line bg-inset px-3 py-2.5">
-                <span className="block text-[10.5px] font-medium uppercase tracking-wider text-ink-3">
-                  Session PIN
-                </span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] font-medium uppercase tracking-wider text-ink-3">
+                    Join Code (PIN)
+                  </span>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[10.5px] font-medium text-ink-2">
+                    <input
+                      type="checkbox"
+                      disabled={togglingPin}
+                      checked={effectiveRequirePin}
+                      onChange={(e) => void handleToggleRequirePin(e.target.checked)}
+                      className="h-3 w-3 rounded border-line-strong bg-surface accent-accent"
+                    />
+                    Required
+                  </label>
+                </div>
                 {activeRoom ? (
-                  <div className="mt-1 flex items-center justify-between gap-2">
-                    <span className="font-mono text-base font-bold tracking-widest text-accent-text">
-                      {formatPin(activeRoom.pin)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleCopy(
-                          'pin',
-                          activeRoom.pin ?? api.shareURL(activeRoom, tailnetStatus),
-                        )
-                      }
-                      title="Copy 6-digit PIN"
-                      className="shrink-0 rounded p-1 text-ink-3 transition hover:bg-surface hover:text-ink"
-                    >
-                      {copiedId === 'pin' ? (
-                        <Check className="h-3.5 w-3.5 text-live-text" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  </div>
+                  effectiveRequirePin ? (
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <span className="font-mono text-base font-bold tracking-widest text-accent-text">
+                        {formatPin(activeRoom.pin)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy('pin', activeRoom.pin ?? '')}
+                        title="Copy 6-digit join code"
+                        className="shrink-0 rounded p-1 text-ink-3 transition hover:bg-surface hover:text-ink"
+                      >
+                        {copiedId === 'pin' ? (
+                          <Check className="h-3.5 w-3.5 text-live-text" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-live-text">
+                      <KeyRound className="h-3 w-3" />
+                      No code required — link joins directly
+                    </p>
+                  )
                 ) : (
-                  <p className="mt-1.5 text-xs text-ink-3">Starts on demand or peer connect</p>
+                  <p className="mt-1.5 text-xs text-ink-3">
+                    {requirePinPref
+                      ? '6-digit code generated when meeting starts'
+                      : 'Open invite link (no code required)'}
+                  </p>
                 )}
               </div>
             </div>
@@ -487,26 +569,44 @@ export function HomeView({
       <section className="flex flex-1 flex-col">
         <div className="flex flex-wrap items-center justify-between gap-3 px-6 pt-4 pb-2.5">
           <div className="flex items-baseline gap-2">
-            <h2 className="text-[13px] font-semibold text-ink">Your Tailnet Computers</h2>
+            <h2 className="text-[13px] font-semibold text-ink">
+              {showAllDevices ? 'All Tailnet Computers' : 'Your TailAssist Computers'}
+            </h2>
             <span className="font-mono text-[11.5px] text-ink-3">
-              {onlinePeers.length} online / {peers.length}
+              {onlineVisiblePeers.length} online / {visibleBasePeers.length}
             </span>
           </div>
 
           {peers.length > 0 && (
-            <div className="relative w-full max-w-[230px]">
-              <Search
-                className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-3"
-                aria-hidden="true"
-              />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter computer or IP..."
-                aria-label="Filter devices"
-                className="h-7 w-full rounded-md border border-line-strong bg-inset pr-2.5 pl-8 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
-              />
+            <div className="flex flex-wrap items-center gap-2">
+              {hiddenDeviceCount > 0 && (
+                <button
+                  type="button"
+                  aria-pressed={showAllDevices}
+                  onClick={() => setShowAllDevices((v) => !v)}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition ${
+                    showAllDevices
+                      ? 'border-accent-border bg-accent-soft text-accent-text'
+                      : 'border-line-strong bg-surface text-ink-2 hover:bg-surface-hover hover:text-ink'
+                  }`}
+                >
+                  {showAllDevices ? 'Controllable only' : `Show all devices (${peers.length})`}
+                </button>
+              )}
+              <div className="relative w-full max-w-[220px] sm:w-[220px]">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-3"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filter computer or IP..."
+                  aria-label="Filter devices"
+                  className="h-7 w-full rounded-md border border-line-strong bg-inset pr-2.5 pl-8 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
+                />
+              </div>
             </div>
           )}
         </div>
@@ -525,8 +625,29 @@ export function HomeView({
             </p>
           </div>
         ) : orderedPeers.length === 0 ? (
-          <div className="px-6 py-10 text-center text-xs text-ink-3">
-            No machines match &ldquo;{searchQuery}&rdquo;.
+          <div className="mx-6 my-4 rounded-lg border border-dashed border-line-strong bg-rail px-6 py-8 text-center">
+            {searchQuery.trim() ? (
+              <p className="text-xs text-ink-3">No machines match &ldquo;{searchQuery}&rdquo;.</p>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-[13px] font-medium text-ink">
+                  No other TailAssist computers detected yet
+                </p>
+                <p className="text-xs text-ink-2">
+                  Open TailAssist on your other Mac, Linux, or Windows computer signed into the same
+                  Tailscale account to take instant remote control.
+                </p>
+                {hiddenDeviceCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllDevices(true)}
+                    className="mt-1 inline-flex h-7 items-center rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover"
+                  >
+                    Show all {peers.length} Tailnet devices
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -536,17 +657,19 @@ export function HomeView({
                   <th className="py-2 pr-3 pl-6 font-medium">Computer</th>
                   <th className="px-3 py-2 font-medium">Tailscale IP</th>
                   <th className="px-3 py-2 font-medium">Status</th>
-                  <th className="py-2 pr-6 pl-3 text-right font-medium">Meeting</th>
+                  <th className="py-2 pr-6 pl-3 text-right font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line text-[13px]">
                 {orderedPeers.map((peer) => {
-                  const isSelf =
-                    (Boolean(tailnetStatus?.magic_dns_name) &&
-                      Boolean(peer.dns_name) &&
-                      peer.dns_name?.toLowerCase() ===
-                        tailnetStatus?.magic_dns_name?.toLowerCase()) ||
-                    (Boolean(selfIP) && Boolean(peer.tailnet_ips?.includes(selfIP)));
+                  const isSelf = isPeerSelf(peer);
+                  const isOwnDevice =
+                    !isSelf &&
+                    Boolean(tailnetStatus?.self_login) &&
+                    Boolean(peer.login_name) &&
+                    peer.login_name?.toLowerCase() === tailnetStatus?.self_login?.toLowerCase();
+                  const isControllable = !isSelf && Boolean(peer.is_tailassist);
+                  const displayTitle = peer.machine_name?.trim() || peer.hostname;
                   return (
                     <tr key={peer.id} className="transition-colors hover:bg-surface">
                       <td className="py-3 pr-3 pl-6">
@@ -565,11 +688,21 @@ export function HomeView({
                                   peer.online ? 'text-ink' : 'text-ink-2'
                                 }`}
                               >
-                                {peer.hostname}
+                                {displayTitle}
                               </span>
                               {isSelf && (
                                 <span className="rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-ink-2">
                                   This computer
+                                </span>
+                              )}
+                              {isOwnDevice && isControllable && (
+                                <span className="rounded border border-accent-border/60 bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent-text">
+                                  Your device
+                                </span>
+                              )}
+                              {!isSelf && !isControllable && (
+                                <span className="rounded border border-line bg-inset px-1.5 py-0.5 text-[10px] font-medium text-ink-3">
+                                  No TailAssist
                                 </span>
                               )}
                             </div>
@@ -602,33 +735,77 @@ export function HomeView({
 
                       <td className="whitespace-nowrap py-3 pr-6 pl-3 text-right">
                         {peer.online && (peer.dns_name || peer.tailnet_ips?.[0]) ? (
-                          !isSelf && agentReady ? (
-                            <button
-                              type="button"
-                              disabled={connectingPeerId === peer.id}
-                              onClick={async () => {
-                                setConnectingPeerId(peer.id);
-                                setLocalError(null);
-                                try {
-                                  await onConnectPeer(peer);
-                                } catch (err) {
-                                  setLocalError(
-                                    err instanceof Error
-                                      ? err.message
-                                      : `Unable to connect to ${peer.hostname}`,
-                                  );
-                                } finally {
-                                  setConnectingPeerId(null);
+                          isControllable && agentReady ? (
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {isOwnDevice && onDirectRemotePeer && (
+                                <button
+                                  type="button"
+                                  disabled={
+                                    directRemotePeerId === peer.id || connectingPeerId === peer.id
+                                  }
+                                  title="Take instant direct remote control of your own device without joining a meeting"
+                                  onClick={async () => {
+                                    setDirectRemotePeerId(peer.id);
+                                    setLocalError(null);
+                                    try {
+                                      await onDirectRemotePeer(peer);
+                                    } catch (err) {
+                                      setLocalError(
+                                        err instanceof Error
+                                          ? err.message
+                                          : `Unable to start direct remote access to ${displayTitle}`,
+                                      );
+                                    } finally {
+                                      setDirectRemotePeerId(null);
+                                    }
+                                  }}
+                                  className="ta-primary-shadow inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-2.5 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50"
+                                >
+                                  <MousePointer2 className="h-3 w-3" />
+                                  {directRemotePeerId === peer.id ? 'Connecting…' : 'Remote Access'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={
+                                  connectingPeerId === peer.id || directRemotePeerId === peer.id
                                 }
-                              }}
-                              className="ta-primary-shadow inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50"
-                            >
-                              <Video className="h-3 w-3" />
-                              {connectingPeerId === peer.id ? 'Joining…' : 'Join'}
-                            </button>
+                                onClick={async () => {
+                                  setConnectingPeerId(peer.id);
+                                  setLocalError(null);
+                                  try {
+                                    await onConnectPeer(peer);
+                                  } catch (err) {
+                                    setLocalError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : `Unable to connect to ${displayTitle}`,
+                                    );
+                                  } finally {
+                                    setConnectingPeerId(null);
+                                  }
+                                }}
+                                className={
+                                  isOwnDevice && onDirectRemotePeer
+                                    ? 'ta-control-shadow inline-flex h-7 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-2.5 text-xs font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50'
+                                    : 'ta-primary-shadow inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50'
+                                }
+                              >
+                                <Video className="h-3 w-3" />
+                                {connectingPeerId === peer.id
+                                  ? 'Joining…'
+                                  : isOwnDevice
+                                    ? 'Meet'
+                                    : 'Join'}
+                              </button>
+                            </div>
                           ) : (
                             <span className="text-xs text-ink-3">
-                              {isSelf ? 'This computer' : 'Ready'}
+                              {isSelf
+                                ? 'This computer'
+                                : !isControllable
+                                  ? 'TailAssist not active'
+                                  : 'Ready'}
                             </span>
                           )
                         ) : (

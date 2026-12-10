@@ -38,6 +38,13 @@ type Syncer interface {
 	Watch(ctx context.Context) (<-chan Item, error)
 }
 
+// BackgroundPollChecker is optionally implemented by platform syncers whose
+// out-of-window CLI reads (such as `wl-paste` on GNOME/Mutter Wayland) create
+// transient compositor windows and MUST NOT be polled periodically.
+type BackgroundPollChecker interface {
+	CanPollInBackground() bool
+}
+
 // LoopGuard prevents infinite clipboard echo loops using SHA-256 digests while
 // enforcing size caps and skipping sensitive password-manager entries.
 type LoopGuard struct {

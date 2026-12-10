@@ -54,10 +54,33 @@ export interface AnnotationEvent {
   sent_at?: string;
 }
 
+export interface RemoteCursorEvent {
+  actor_id: string;
+  actor_name?: string;
+  color?: string;
+  x: number;
+  y: number;
+  clicking?: boolean;
+  dual_mode?: boolean;
+  visible: boolean;
+  sent_at?: string;
+}
+
+export interface CursorShapeEvent {
+  shape: string;
+  image_png?: string;
+  hotspot_x?: number;
+  hotspot_y?: number;
+  width?: number;
+  height?: number;
+}
+
 export interface RoomShareControlState {
   active_sharer_id?: string;
   active_sharer_name?: string;
   active_sharer_can_control?: boolean;
+  require_pin?: boolean;
+  direct_remote?: boolean;
   control_grants?: Record<string, string[]>;
   members?: MeetParticipant[];
 }
@@ -77,7 +100,12 @@ export type ControlMessageKind =
   | 'room_state'
   | 'screen_share_update'
   | 'peer_control_grant'
-  | 'peer_input';
+  | 'peer_input'
+  | 'media_state'
+  | 'remote_cursor'
+  | 'cursor_shape'
+  | 'cursor_visibility'
+  | 'room_closed';
 
 export interface ControlMessage {
   kind: ControlMessageKind;
@@ -91,10 +119,15 @@ export interface ControlMessage {
   controller_id?: string;
   sharing?: boolean;
   can_remote_control?: boolean;
+  mic_on?: boolean;
+  cam_on?: boolean;
+  show_cursor?: boolean;
   room_state?: RoomShareControlState;
   input?: InputEvent;
   stats?: PeerQualityStats;
   annotation?: AnnotationEvent;
+  cursor?: RemoteCursorEvent;
+  cursor_shape?: CursorShapeEvent;
   sent_at?: string;
 }
 

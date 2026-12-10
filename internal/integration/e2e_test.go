@@ -459,7 +459,68 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 		t.Fatal("timed out waiting for stamped chat message on Bob's DataChannel")
 	}
 
-	// 6. Clipboard LoopGuard over DataChannel: sensitive dropped, valid stamped & forwarded, echo suppressed.
+	// 6. PermissionGuard: view-only input denied -> clipboard ignored while view-only ->
+	// grant input -> input accepted -> clipboard auto-sync works (sensitive still dropped) ->
+	// Panic Cut revokes & flushes ReleaseAll.
+	moveBytes, _ := json.Marshal(protocol.InputEvent{
+		Kind:      protocol.InputMouseMove,
+		DisplayID: "display-0",
+		X:         0.5,
+		Y:         0.5,
+	})
+	if err := alice.inputCh.Send(moveBytes); err != nil {
+		t.Fatalf("alice send denied input: %v", err)
+	}
+	waitForControlKind(t, alice.controlMsgs, "input_denied")
+
+	viewOnlyPayload := []byte("blocked-while-view-only")
+	viewOnlyClip, _ := json.Marshal(protocol.ClipboardEvent{
+		EventID:       "cb_view_only",
+		OriginPeerID:  "p_host",
+		MIMEType:      "text/plain",
+		ContentBase64: base64.StdEncoding.EncodeToString(viewOnlyPayload),
+		ByteSize:      int64(len(viewOnlyPayload)),
+		SHA256:        clipboard.ComputeSHA256(viewOnlyPayload),
+		Sensitive:     false,
+		SentAt:        time.Now().UTC(),
+	})
+	if err := alice.clipCh.Send(viewOnlyClip); err != nil {
+		t.Fatalf("alice send view-only clipboard: %v", err)
+	}
+	select {
+	case unexpected := <-bob.clipMsgs:
+		t.Fatalf("clipboard MUST NOT sync while no remote control is granted, got: %+v", unexpected)
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	grantBody, _ := json.Marshal(protocol.UpdatePermissionRequest{
+		ParticipantID: alice.participant.ID,
+		GrantInput:    true,
+	})
+	gResp, err := http.Post(hostSrv.URL+"/api/rooms/"+room.ID+"/permissions", "application/json", bytes.NewReader(grantBody))
+	if err != nil {
+		t.Fatalf("grant input: %v", err)
+	}
+	_ = gResp.Body.Close()
+	waitForControlKind(t, alice.controlMsgs, "permission_update")
+
+	if err := alice.inputCh.Send(moveBytes); err != nil {
+		t.Fatalf("alice send granted input: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		evCount, _ := spyInj.counts()
+		if evCount >= 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if evCount, _ := spyInj.counts(); evCount < 1 {
+		t.Fatalf("expected spyInjector to receive >=1 granted input event, got %d", evCount)
+	}
+
+	// 7. Clipboard LoopGuard over DataChannel while remote control is active:
+	// sensitive dropped, valid stamped & forwarded, echo suppressed.
 	sensClip, _ := json.Marshal(protocol.ClipboardEvent{
 		EventID:       "cb_sens",
 		OriginPeerID:  "p_host",
@@ -498,44 +559,6 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for clipboard event on Bob's DataChannel")
-	}
-
-	// 7. PermissionGuard: view-only input denied -> grant input -> accepted -> Panic Cut revokes & flushes ReleaseAll.
-	moveBytes, _ := json.Marshal(protocol.InputEvent{
-		Kind:      protocol.InputMouseMove,
-		DisplayID: "display-0",
-		X:         0.5,
-		Y:         0.5,
-	})
-	if err := alice.inputCh.Send(moveBytes); err != nil {
-		t.Fatalf("alice send denied input: %v", err)
-	}
-	waitForControlKind(t, alice.controlMsgs, "input_denied")
-
-	grantBody, _ := json.Marshal(protocol.UpdatePermissionRequest{
-		ParticipantID: alice.participant.ID,
-		GrantInput:    true,
-	})
-	gResp, err := http.Post(hostSrv.URL+"/api/rooms/"+room.ID+"/permissions", "application/json", bytes.NewReader(grantBody))
-	if err != nil {
-		t.Fatalf("grant input: %v", err)
-	}
-	_ = gResp.Body.Close()
-	waitForControlKind(t, alice.controlMsgs, "permission_update")
-
-	if err := alice.inputCh.Send(moveBytes); err != nil {
-		t.Fatalf("alice send granted input: %v", err)
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		evCount, _ := spyInj.counts()
-		if evCount >= 1 {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if evCount, _ := spyInj.counts(); evCount < 1 {
-		t.Fatalf("expected spyInjector to receive >=1 granted input event, got %d", evCount)
 	}
 
 	pResp, err := http.Post(hostSrv.URL+"/api/input/panic", "application/json", nil)

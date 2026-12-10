@@ -385,6 +385,28 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 	}
 }
 
+// UnpublishKind immediately tears down any active non-screen Meet tracks of
+// the specified kind ("video" or "audio") published by peerID and triggers
+// clean SDP renegotiation on every subscriber so remote camera tiles drop
+// immediately instead of freezing on the last decoded frame.
+func (s *HostMiniSFU) UnpublishKind(peerID, kind string) {
+	if peerID == "" || kind == "" {
+		return
+	}
+	s.mu.RLock()
+	var matching []string
+	for _, tr := range s.tracks {
+		if tr.publisherID == peerID && !tr.isScreen && tr.kind == kind {
+			matching = append(matching, tr.trackID)
+		}
+	}
+	s.mu.RUnlock()
+
+	for _, tid := range matching {
+		s.removePublishedTrack(peerID, tid)
+	}
+}
+
 func (s *HostMiniSFU) removePublishedTrack(publisherID, trackID string) {
 	key := publisherID + ":" + trackID
 	s.mu.Lock()

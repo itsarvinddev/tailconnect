@@ -60,7 +60,7 @@ func (s *Server) handleCreateTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 	senderName := strings.TrimSpace(req.SenderName)
 	if senderName == "" && sender == "p_host" {
-		senderName = s.manager.hostName + " (Host)"
+		senderName = s.resolveHostDisplayName()
 	}
 	mime := strings.TrimSpace(req.MIMEType)
 	if mime == "" {
@@ -456,7 +456,7 @@ func (s *Server) startClipboardWatcher() {
 				if !item.Sensitive && len(item.Data) == 0 {
 					continue
 				}
-				activeRooms := s.activeRoomIDs()
+				activeRooms := s.activeRemoteControlRoomIDs()
 				if len(activeRooms) == 0 {
 					continue
 				}
@@ -508,6 +508,20 @@ func (s *Server) activeRoomIDs() []string {
 	out := make([]string, 0, len(rooms))
 	for _, r := range rooms {
 		if !r.Closed {
+			out = append(out, r.ID)
+		}
+	}
+	return out
+}
+
+// activeRemoteControlRoomIDs returns active rooms where remote control is
+// currently granted so OS clipboard auto-sync runs automatically only during
+// active remote control sessions (AnyDesk/TeamViewer behavior).
+func (s *Server) activeRemoteControlRoomIDs() []string {
+	rooms := s.manager.ListRooms()
+	out := make([]string, 0, len(rooms))
+	for _, r := range rooms {
+		if !r.Closed && s.hasActiveRemoteControl(r.ID) {
 			out = append(out, r.ID)
 		}
 	}
@@ -710,7 +724,7 @@ func (s *Server) postRoomChat(w http.ResponseWriter, r *http.Request, roomID str
 		}
 		senderName = strings.TrimSpace(req.SenderName)
 		if senderName == "" {
-			senderName = s.manager.hostName + " (Host)"
+			senderName = s.resolveHostDisplayName()
 		}
 	}
 
@@ -805,7 +819,7 @@ func (s *Server) writeMeetStatus(w http.ResponseWriter, room protocol.Room) {
 	}
 	participants = append(participants, protocol.MeetParticipant{
 		ID:          rtc.HostMeetPeerID,
-		DisplayName: room.HostName + " (Host)",
+		DisplayName: room.HostName,
 		Role:        string(protocol.RoleHost),
 	})
 	writeJSON(w, http.StatusOK, protocol.MeetStatusResponse{

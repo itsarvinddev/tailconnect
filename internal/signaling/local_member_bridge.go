@@ -20,7 +20,9 @@ import (
 	"github.com/pion/webrtc/v4"
 
 	"github.com/itsarvinddev/tailassist/internal/capture"
+	"github.com/itsarvinddev/tailassist/internal/clipboard"
 	"github.com/itsarvinddev/tailassist/internal/input"
+	"github.com/itsarvinddev/tailassist/internal/overlay"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 )
@@ -211,6 +213,13 @@ func (s *Server) stopLocalScreenPublisher() {
 //
 // Security invariant: Strictly loopback-only and NEVER mounted on guestMux.
 // Always calls ReleaseAll on disconnect to prevent stuck keys or mouse buttons.
+type localInputEnvelope struct {
+	protocol.InputEvent
+	ActorID   string `json:"actor_id,omitempty"`
+	ActorName string `json:"actor_name,omitempty"`
+	Color     string `json:"color,omitempty"`
+}
+
 func (s *Server) handleLocalInputWS(w http.ResponseWriter, r *http.Request) {
 	if !isLoopbackCaller(r) {
 		writeError(w, http.StatusForbidden, "loopback_only", "local input bridge is restricted to the local Desktop App")
@@ -231,17 +240,68 @@ func (s *Server) handleLocalInputWS(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		_ = s.injector.ReleaseAll(context.Background())
 		s.closeInjectorIfIdle()
+		if s.overlay != nil {
+			s.overlay.ClearCursors()
+		}
 		_ = conn.Close(websocket.StatusNormalClosure, "closed")
 	}()
 
 	ctx := r.Context()
 	for {
-		var ev protocol.InputEvent
-		if err := wsjson.Read(ctx, conn, &ev); err != nil {
+		var msg localInputEnvelope
+		if err := wsjson.Read(ctx, conn, &msg); err != nil {
 			return
 		}
+		ev := msg.InputEvent
 		if err := ev.Validate(); err != nil {
 			continue
+		}
+		if s.overlay != nil && s.overlay.IsPaused() {
+			continue
+		}
+		dualMode := s.overlay != nil && s.overlay.IsLocalMouseActive()
+		if ev.Kind == protocol.InputMouseMove || (ev.Kind == protocol.InputMouseButton && (ev.X > 0 || ev.Y > 0)) {
+			actorID := strings.TrimSpace(msg.ActorID)
+			if actorID == "" {
+				actorID = "remote"
+			}
+			if dualMode && s.overlay != nil {
+				actorName := strings.TrimSpace(msg.ActorName)
+				if actorName == "" {
+					actorName = "Remote User"
+				}
+				cursorEv := protocol.RemoteCursorEvent{
+					ActorID:   actorID,
+					ActorName: actorName,
+					Color:     msg.Color,
+					X:         ev.X,
+					Y:         ev.Y,
+					Clicking:  ev.Kind == protocol.InputMouseButton && ev.Pressed,
+					DualMode:  true,
+					Visible:   true,
+					SentAt:    time.Now().UTC(),
+				}
+				s.overlay.UpdateCursor(cursorEv)
+				_ = wsjson.Write(ctx, conn, cursorEv)
+				if ev.Kind == protocol.InputMouseMove {
+					continue
+				}
+			} else if s.overlay != nil && s.overlay.HideCursorIfActive(actorID) {
+				_ = wsjson.Write(ctx, conn, protocol.RemoteCursorEvent{
+					ActorID:  actorID,
+					DualMode: false,
+					Visible:  false,
+					SentAt:   time.Now().UTC(),
+				})
+			}
+		}
+		if s.overlay != nil && (ev.Kind == protocol.InputMouseMove || ev.Kind == protocol.InputMouseButton) {
+			if ev.X > 0 || ev.Y > 0 || ev.Kind == protocol.InputMouseMove {
+				s.overlay.RecordRemotePointer(ev.X, ev.Y)
+			}
+			if ev.Kind == protocol.InputMouseButton && s.overlay.PrepareRemoteClick(ev.X, ev.Y) {
+				time.Sleep(15 * time.Millisecond)
+			}
 		}
 		if err := s.injectLocalMemberEvent(ctx, ev); err != nil {
 			if errors.Is(err, input.ErrNotImplemented) {
@@ -280,7 +340,165 @@ func (s *Server) handleLocalInputRelease(w http.ResponseWriter, r *http.Request)
 		_ = s.injector.ReleaseAll(r.Context())
 		s.closeInjectorIfIdle()
 	}
+	if s.overlay != nil {
+		s.overlay.SetRemoteControl(false, nil, false)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"released": true})
+}
+
+// Loopback-only local OS clipboard & native overlay endpoints for joined Desktop
+// App members so bidirectional auto-clipboard sync, live desktop laser/drawings,
+// floating control indicator, and named virtual remote cursors work equally in
+// BOTH directions (A <-> B).
+
+func (s *Server) handleLocalClipboardRead(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackCaller(r) {
+		writeError(w, http.StatusForbidden, "loopback_only", "local clipboard bridge is restricted to the local Desktop App")
+		return
+	}
+	if s.clipboardSyncer == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"available": false, "poll_safe": false})
+		return
+	}
+	if checker, ok := s.clipboardSyncer.(clipboard.BackgroundPollChecker); ok && !checker.CanPollInBackground() {
+		writeJSON(w, http.StatusOK, map[string]any{"available": false, "poll_safe": false})
+		return
+	}
+	readCtx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+	defer cancel()
+	item, err := s.clipboardSyncer.Read(readCtx)
+	if err != nil || item.Sensitive {
+		writeJSON(w, http.StatusOK, map[string]any{"available": true, "poll_safe": true, "sensitive": item.Sensitive, "text": "", "sha256": ""})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"available": true,
+		"poll_safe": true,
+		"mime_type": item.MIMEType,
+		"text":      string(item.Data),
+		"sha256":    clipboard.ComputeSHA256(item.Data),
+	})
+}
+
+func (s *Server) handleLocalClipboardWrite(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackCaller(r) {
+		writeError(w, http.StatusForbidden, "loopback_only", "local clipboard bridge is restricted to the local Desktop App")
+		return
+	}
+	if s.clipboardSyncer == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"written": false, "poll_safe": false})
+		return
+	}
+	if checker, ok := s.clipboardSyncer.(clipboard.BackgroundPollChecker); ok && !checker.CanPollInBackground() {
+		writeJSON(w, http.StatusOK, map[string]any{"written": false, "poll_safe": false})
+		return
+	}
+	var req struct {
+		Text     string `json:"text"`
+		MIMEType string `json:"mime_type,omitempty"`
+	}
+	if err := decodeStrictJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	mime := strings.TrimSpace(req.MIMEType)
+	if mime == "" {
+		mime = "text/plain"
+	}
+	writeCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	data := []byte(req.Text)
+	if s.clipboardGuard != nil {
+		_, _ = s.clipboardGuard.CheckAndRecord(clipboard.Item{MIMEType: mime, Data: data})
+	}
+	if err := s.clipboardSyncer.Write(writeCtx, clipboard.Item{MIMEType: mime, Data: data}); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"written": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"written": true,
+		"sha256":  clipboard.ComputeSHA256(data),
+	})
+}
+
+func (s *Server) handleLocalOverlayStatus(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackCaller(r) {
+		writeError(w, http.StatusForbidden, "loopback_only", "local overlay bridge is restricted to the local Desktop App")
+		return
+	}
+	var hud overlay.HUDState
+	localActive := false
+	if s.overlay != nil {
+		hud = s.overlay.HUD()
+		localActive = s.overlay.IsLocalMouseActive()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"hud":                hud,
+		"local_mouse_active": localActive,
+	})
+}
+
+func (s *Server) handleLocalOverlayHUD(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackCaller(r) {
+		writeError(w, http.StatusForbidden, "loopback_only", "local overlay bridge is restricted to the local Desktop App")
+		return
+	}
+	var req overlay.HUDState
+	if err := decodeStrictJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if s.overlay != nil {
+		s.overlay.SetRemoteControl(req.Active, req.Controllers, req.DirectRemote)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleLocalOverlayAnnotation(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackCaller(r) {
+		writeError(w, http.StatusForbidden, "loopback_only", "local overlay bridge is restricted to the local Desktop App")
+		return
+	}
+	var ev protocol.AnnotationEvent
+	if err := decodeStrictJSON(r.Body, &ev); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if err := ev.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_annotation", err.Error())
+		return
+	}
+	if s.overlay != nil {
+		s.overlay.ApplyAnnotation(ev)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleLocalOverlayCursor(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackCaller(r) {
+		writeError(w, http.StatusForbidden, "loopback_only", "local overlay bridge is restricted to the local Desktop App")
+		return
+	}
+	var ev protocol.RemoteCursorEvent
+	if err := decodeStrictJSON(r.Body, &ev); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if s.overlay != nil {
+		s.overlay.UpdateCursor(ev)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleLocalOverlayClear(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackCaller(r) {
+		writeError(w, http.StatusForbidden, "loopback_only", "local overlay bridge is restricted to the local Desktop App")
+		return
+	}
+	if s.overlay != nil {
+		s.overlay.ClearAll()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) buildLocalShareStatus(ctx context.Context) localShareStatusResponse {
@@ -345,6 +563,9 @@ func (s *Server) handleLocalShareStop(w http.ResponseWriter, r *http.Request) {
 	if s.injector != nil {
 		_ = s.injector.ReleaseAll(r.Context())
 		s.closeInjectorIfIdle()
+	}
+	if s.overlay != nil {
+		s.overlay.ClearAll()
 	}
 	writeJSON(w, http.StatusOK, s.buildLocalShareStatus(r.Context()))
 }

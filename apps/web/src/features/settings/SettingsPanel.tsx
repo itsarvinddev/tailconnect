@@ -24,6 +24,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { ThemeSwitcher } from '../../components/ThemeSwitcher';
 import { DeviceInvitesPanel } from '../../components/tailnet/DeviceInvitesPanel';
 import { api } from '../../lib/api';
+import {
+  loadRemoteControlPrefs,
+  type RemoteControlPrefs,
+  saveMapCrossOSModifiersPref,
+  saveShowHostCursorPref,
+  subscribeRemoteControlPrefs,
+} from '../../lib/remotePrefs';
 
 interface SettingsPanelProps {
   health: HealthResponse | null;
@@ -73,6 +80,11 @@ export function SettingsPanel({
   const [newPeerName, setNewPeerName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [payloadTab, setPayloadTab] = useState<PayloadTab>('heartbeat');
+  const [remotePrefs, setRemotePrefs] = useState<RemoteControlPrefs>(() =>
+    loadRemoteControlPrefs(),
+  );
+
+  useEffect(() => subscribeRemoteControlPrefs(setRemotePrefs), []);
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
@@ -414,6 +426,79 @@ export function SettingsPanel({
                 {readinessLoading ? 'Running host capability probes...' : 'No probes reported.'}
               </p>
             )}
+
+            {/* Remote Control Cursor & Keyboard Preferences */}
+            <div className="border-t border-line pt-5">
+              <div>
+                <h2 className="text-[14.5px] font-semibold text-ink">Remote Control Preferences</h2>
+                <p className="mt-0.5 text-xs text-ink-2">
+                  Configure pointer visibility and keyboard shortcut mapping while controlling
+                  another computer.
+                </p>
+              </div>
+              <div className="mt-3 divide-y divide-line">
+                <div className="flex items-center justify-between gap-4 py-3">
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-medium text-ink">
+                      Show main machine cursor while controlling
+                    </p>
+                    <p className="mt-0.5 text-xs text-ink-2">
+                      Hidden by default so you see one responsive dynamic cursor matching the remote
+                      computer without double-cursor lag.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={remotePrefs.showHostCursor}
+                    aria-label="Show main machine cursor while controlling"
+                    onClick={() => saveShowHostCursorPref(!remotePrefs.showHostCursor)}
+                    className={`relative h-5 w-9 shrink-0 rounded-full border transition ${
+                      remotePrefs.showHostCursor
+                        ? 'border-accent bg-accent'
+                        : 'border-line-strong bg-surface-hover'
+                    }`}
+                  >
+                    <span
+                      className={`block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+                        remotePrefs.showHostCursor ? 'translate-x-4' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 py-3">
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-medium text-ink">
+                      Smart cross-OS shortcuts (Ctrl ↔ Cmd)
+                    </p>
+                    <p className="mt-0.5 text-xs text-ink-2">
+                      Automatically maps Cmd on macOS to Ctrl on Linux/Windows (and Ctrl on
+                      Linux/Windows to Cmd on macOS) so Copy, Paste, Select All, and Undo feel
+                      native.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={remotePrefs.mapCrossOSModifiers}
+                    aria-label="Smart cross-OS shortcuts"
+                    onClick={() => saveMapCrossOSModifiersPref(!remotePrefs.mapCrossOSModifiers)}
+                    className={`relative h-5 w-9 shrink-0 rounded-full border transition ${
+                      remotePrefs.mapCrossOSModifiers
+                        ? 'border-accent bg-accent'
+                        : 'border-line-strong bg-surface-hover'
+                    }`}
+                  >
+                    <span
+                      className={`block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+                        remotePrefs.mapCrossOSModifiers ? 'translate-x-4' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+            </div>
           </section>
         )}
 

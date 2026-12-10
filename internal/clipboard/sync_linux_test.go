@@ -130,3 +130,29 @@ func TestLinuxWatchWaylandEventDrivenUpdates(t *testing.T) {
 		t.Fatal("timed out waiting for event-driven clipboard update")
 	}
 }
+
+func TestLinuxCanPollInBackgroundDisabledOnWayland(t *testing.T) {
+	waylandSyncer := &SystemSyncer{
+		getenv: func(k string) string {
+			if k == "WAYLAND_DISPLAY" {
+				return "wayland-0"
+			}
+			return ""
+		},
+	}
+	if waylandSyncer.CanPollInBackground() {
+		t.Fatal("expected CanPollInBackground=false on Wayland to prevent GNOME dock expansion")
+	}
+
+	x11Syncer := &SystemSyncer{
+		getenv: func(k string) string {
+			if k == "DISPLAY" {
+				return ":0"
+			}
+			return ""
+		},
+	}
+	if !x11Syncer.CanPollInBackground() {
+		t.Fatal("expected CanPollInBackground=true on X11")
+	}
+}

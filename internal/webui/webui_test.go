@@ -25,9 +25,9 @@ func TestHandlerServesIndexAndSPAFallback(t *testing.T) {
 
 func TestHandlerServesWasmAndWorkletMimeTypes(t *testing.T) {
 	memFS := fstest.MapFS{
-		"index.html":                   &fstest.MapFile{Data: []byte("<html><body>ok</body></html>")},
-		"assets/rnnoise-abc123.wasm":   &fstest.MapFile{Data: []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00}},
-		"assets/worklet-def456.js":     &fstest.MapFile{Data: []byte("registerProcessor('test', class {});")},
+		"index.html":                 &fstest.MapFile{Data: []byte("<html><body>ok</body></html>")},
+		"assets/rnnoise-abc123.wasm": &fstest.MapFile{Data: []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00}},
+		"assets/worklet-def456.js":   &fstest.MapFile{Data: []byte("registerProcessor('test', class {});")},
 	}
 	h := handlerForFS(memFS)
 

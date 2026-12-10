@@ -22,7 +22,7 @@ private struct HealthPayload: Decodable {
     let input_ready: Bool?
 }
 
-final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     private let dashboardURL = URL(string: "http://127.0.0.1:7443")!
     private let healthURL = URL(string: "http://127.0.0.1:7443/api/health")!
 
@@ -41,9 +41,14 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     private var hidSocketPath: String?
     private var captureServer: NativeCaptureSocketServer?
     private var captureSocketPath: String?
+    private var overlayServer: NativeOverlaySocketServer?
+    private var overlaySocketPath: String?
     private var isQuitting = false
     private var loadedInitialURL = false
     private var consecutiveRestarts = 0
+    private var remoteKeyboardActive = false
+    private var localKeyMonitor: Any?
+    private var lastMonitoredModifiers: NSEvent.ModifierFlags = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Single-instance check: activate existing TailAssist window instead of spawning a second instance.
@@ -75,9 +80,16 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
     func applicationWillTerminate(_ notification: Notification) {
         isQuitting = true
+        if let mon = localKeyMonitor {
+            NSEvent.removeMonitor(mon)
+            localKeyMonitor = nil
+        }
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "remoteKeyboard")
         healthTimer?.invalidate()
         healthTimer = nil
         stopDaemon()
+        overlayServer?.stop()
+        overlayServer = nil
         captureServer?.stop()
         captureServer = nil
         hidServer?.stop()
@@ -104,6 +116,13 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         if capSrv.start() {
             captureServer = capSrv
             captureSocketPath = capPath
+        }
+
+        let ovPath = dir.appendingPathComponent("overlay.sock").path
+        let ovSrv = NativeOverlaySocketServer(socketPath: ovPath)
+        if ovSrv.start() {
+            overlayServer = ovSrv
+            overlaySocketPath = ovPath
         }
     }
 
@@ -163,6 +182,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         config.websiteDataStore = .default()
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        config.userContentController.add(self, name: "remoteKeyboard")
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.navigationDelegate = self
@@ -197,8 +217,73 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
         mainWindow = window
         webView = wv
+        installRemoteKeyboardMonitor()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // MARK: - Full Remote Keyboard Capture (bypasses NSMenu Cmd+C/V/X/A/Z/R/W/H/M interception)
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "remoteKeyboard" else { return }
+        if let dict = message.body as? [String: Any], let active = dict["active"] as? Bool {
+            remoteKeyboardActive = active
+            if !active {
+                lastMonitoredModifiers = []
+            }
+        }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        if remoteKeyboardActive {
+            lastMonitoredModifiers = []
+            webView?.evaluateJavaScript("window.__tailassistNativeBlur&&window.__tailassistNativeBlur()", completionHandler: nil)
+        }
+    }
+
+    private func installRemoteKeyboardMonitor() {
+        guard localKeyMonitor == nil else { return }
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
+            guard let self, self.remoteKeyboardActive, let win = self.mainWindow, event.window === win, win.isKeyWindow else {
+                return event
+            }
+            let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            // Always preserve Cmd+Q (Quit TailAssist) and Ctrl+Opt+Shift+Backspace (Panic Revoke) locally.
+            if event.type == .keyDown && event.keyCode == 0x0C && flags == [.command] {
+                return event
+            }
+            if event.type == .keyDown && event.keyCode == 0x33 && flags.contains([.control, .option, .shift]) {
+                return event
+            }
+            guard let hid = darwinKeyCodeToHID(event.keyCode) else {
+                return event
+            }
+            let pressed: Bool
+            if event.type == .flagsChanged {
+                guard let modFlag = darwinModifierFlag(for: event.keyCode) else {
+                    return event
+                }
+                let isNowDown = flags.contains(modFlag)
+                let wasDown = self.lastMonitoredModifiers.contains(modFlag)
+                self.lastMonitoredModifiers = flags
+                if isNowDown == wasDown {
+                    return nil
+                }
+                pressed = isNowDown
+            } else {
+                pressed = (event.type == .keyDown)
+                self.lastMonitoredModifiers = flags
+            }
+            var mods: [String] = []
+            if flags.contains(.control) { mods.append("\"ctrl\"") }
+            if flags.contains(.shift) { mods.append("\"shift\"") }
+            if flags.contains(.option) { mods.append("\"alt\"") }
+            if flags.contains(.command) { mods.append("\"meta\"") }
+            let modsJSON = "[" + mods.joined(separator: ",") + "]"
+            let js = "window.__tailassistNativeKey&&window.__tailassistNativeKey(\(hid),\(pressed ? "true" : "false"),\(modsJSON))"
+            self.webView?.evaluateJavaScript(js, completionHandler: nil)
+            return nil
+        }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -472,6 +557,9 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         if let capPath = captureSocketPath {
             env["TAILASSIST_DARWIN_CAPTURE_SOCK"] = capPath
         }
+        if let ovPath = overlaySocketPath {
+            env["TAILASSIST_DARWIN_OVERLAY_SOCK"] = ovPath
+        }
         proc.environment = env
 
         if let fh = openLogHandle() {
@@ -656,11 +744,49 @@ private struct HIDBridgeCommand: Decodable {
     let modifiers: [String]?
 }
 
+private let darwinKeyCodeToHIDMap: [UInt16: UInt16] = [
+    0x00: 4, 0x0B: 5, 0x08: 6, 0x02: 7, 0x0E: 8, 0x03: 9, 0x05: 10, 0x04: 11, 0x22: 12, 0x26: 13,
+    0x28: 14, 0x25: 15, 0x2E: 16, 0x2D: 17, 0x1F: 18, 0x23: 19, 0x0C: 20, 0x0F: 21, 0x01: 22, 0x11: 23,
+    0x20: 24, 0x09: 25, 0x0D: 26, 0x07: 27, 0x10: 28, 0x06: 29,
+    0x12: 30, 0x13: 31, 0x14: 32, 0x15: 33, 0x17: 34, 0x16: 35, 0x1A: 36, 0x1C: 37, 0x19: 38, 0x1D: 39,
+    0x24: 40, 0x35: 41, 0x33: 42, 0x30: 43, 0x31: 44,
+    0x1B: 45, 0x18: 46, 0x21: 47, 0x1E: 48, 0x2A: 49,
+    0x29: 51, 0x27: 52, 0x32: 53, 0x2B: 54, 0x2F: 55, 0x2C: 56, 0x39: 57,
+    0x7A: 58, 0x78: 59, 0x63: 60, 0x76: 61, 0x60: 62, 0x61: 63, 0x62: 64, 0x64: 65, 0x65: 66, 0x6D: 67, 0x67: 68, 0x6F: 69,
+    0x73: 74, 0x74: 75, 0x75: 76, 0x77: 77, 0x79: 78,
+    0x7C: 79, 0x7B: 80, 0x7D: 81, 0x7E: 82,
+    0x4B: 84, 0x43: 85, 0x4E: 86, 0x45: 87, 0x4C: 88,
+    0x53: 89, 0x54: 90, 0x55: 91, 0x56: 92, 0x57: 93, 0x58: 94, 0x59: 95, 0x5B: 96, 0x5C: 97, 0x52: 98,
+    0x41: 99, 0x0A: 100,
+    0x3B: 224, 0x38: 225, 0x3A: 226, 0x37: 227,
+    0x3E: 228, 0x3C: 229, 0x3D: 230, 0x36: 231,
+]
+
+private func darwinKeyCodeToHID(_ keyCode: UInt16) -> UInt16? {
+    return darwinKeyCodeToHIDMap[keyCode]
+}
+
+private func darwinModifierFlag(for keyCode: UInt16) -> NSEvent.ModifierFlags? {
+    switch keyCode {
+    case 0x3B, 0x3E: return .control
+    case 0x38, 0x3C: return .shift
+    case 0x3A, 0x3D: return .option
+    case 0x37, 0x36: return .command
+    case 0x39: return .capsLock
+    default: return nil
+    }
+}
+
+private func isDarwinModifierKeyCode(_ keyCode: UInt16) -> Bool {
+    return darwinModifierFlag(for: keyCode) != nil
+}
+
 private final class NativeHIDSocketServer {
     private let socketPath: String
     private var listenFD: Int32 = -1
     private var running = false
     private let stateLock = NSLock()
+    private let eventSource = CGEventSource(stateID: .hidSystemState)
     private var lastX: Double = 0.5
     private var lastY: Double = 0.5
     private var pressedButtons = Set<String>()
@@ -875,10 +1001,20 @@ private final class NativeHIDSocketServer {
             cbtn = .left
         }
         let flags = buildFlagsLocked(modifiers)
+        let isDragging = !pressedButtons.isEmpty
         stateLock.unlock()
 
-        if let ev = CGEvent(mouseEventSource: nil, mouseType: etype, mouseCursorPosition: pt, mouseButton: cbtn) {
-            if !flags.isEmpty { ev.flags = flags }
+        // Simultaneous dual-cursor protection: when the local user is physically
+        // moving their own mouse/trackpad, do not yank the hardware cursor on
+        // remote hover moves (the named virtual cursor glides on ScreenOverlayWindow).
+        if !isDragging && LocalMouseTracker.shared.isLocalMouseActive() {
+            return
+        }
+
+        if let ev = CGEvent(mouseEventSource: eventSource, mouseType: etype, mouseCursorPosition: pt, mouseButton: cbtn) {
+            ev.setIntegerValueField(.eventSourceUserData, value: LocalMouseTracker.injectedEventTag)
+            ev.flags = flags
+            LocalMouseTracker.shared.recordInjectedMouse(pt)
             ev.post(tap: .cghidEventTap)
         }
     }
@@ -912,8 +1048,14 @@ private final class NativeHIDSocketServer {
             etype = pressed ? .leftMouseDown : .leftMouseUp
             cbtn = .left
         }
-        if let ev = CGEvent(mouseEventSource: nil, mouseType: etype, mouseCursorPosition: pt, mouseButton: cbtn) {
-            if !flags.isEmpty { ev.flags = flags }
+        if let ev = CGEvent(mouseEventSource: eventSource, mouseType: etype, mouseCursorPosition: pt, mouseButton: cbtn) {
+            // Never let remote-injected clicks hit the local-only Floating HUD
+            // (which is excluded from ScreenCaptureKit capture): temporarily pass
+            // mouse events straight through the HUD to the window underneath.
+            OverlayWindowRegistry.shared.passThroughHUDIfNeeded(atCGPoint: pt)
+            ev.setIntegerValueField(.eventSourceUserData, value: LocalMouseTracker.injectedEventTag)
+            ev.flags = flags
+            LocalMouseTracker.shared.recordInjectedMouse(pt)
             ev.post(tap: .cghidEventTap)
         }
     }
@@ -921,7 +1063,11 @@ private final class NativeHIDSocketServer {
     private func postScroll(_ dx: Double, _ dy: Double) {
         let wy = Int32(max(min(-dy, 2000), -2000))
         let wx = Int32(max(min(dx, 2000), -2000))
+        if let curPos = CGEvent(source: nil)?.location {
+            OverlayWindowRegistry.shared.passThroughHUDIfNeeded(atCGPoint: curPos)
+        }
         if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: wy, wheel2: wx, wheel3: 0) {
+            ev.setIntegerValueField(.eventSourceUserData, value: LocalMouseTracker.injectedEventTag)
             ev.post(tap: .cghidEventTap)
         }
     }
@@ -936,8 +1082,14 @@ private final class NativeHIDSocketServer {
         let flags = buildFlagsLocked(modifiers)
         stateLock.unlock()
 
-        if let ev = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(keycode), keyDown: pressed) {
-            if !flags.isEmpty { ev.flags = flags }
+        if let ev = CGEvent(keyboardEventSource: eventSource, virtualKey: CGKeyCode(keycode), keyDown: pressed) {
+            // macOS requires .flagsChanged for standalone modifier virtual keys
+            // and requires ALWAYS setting ev.flags (even empty) so stale system
+            // modifier state never leaks into subsequent keystrokes.
+            if isDarwinModifierKeyCode(keycode) {
+                ev.type = .flagsChanged
+            }
+            ev.flags = flags
             ev.post(tap: .cghidEventTap)
         }
     }
@@ -952,7 +1104,11 @@ private final class NativeHIDSocketServer {
         stateLock.unlock()
 
         for code in keys {
-            if let ev = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: false) {
+            if let ev = CGEvent(keyboardEventSource: eventSource, virtualKey: CGKeyCode(code), keyDown: false) {
+                if isDarwinModifierKeyCode(code) {
+                    ev.type = .flagsChanged
+                }
+                ev.flags = []
                 ev.post(tap: .cghidEventTap)
             }
         }
@@ -989,6 +1145,7 @@ private struct CaptureBridgeCommand: Decodable {
     let bitrate_kbps: Int?
     let audio_enabled: Bool?
     let exclude_self_audio: Bool?
+    let show_cursor: Bool?
 }
 
 private struct BridgeDisplayInfo: Encodable {
@@ -1286,12 +1443,14 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     private var fdClosed = false
     private var headerSent = false
     private let targetDisplayID: CGDirectDisplayID
-    private let targetFPS: Int
-    private let bitrateKbps: Int
+    private var targetFPS: Int
+    private var bitrateKbps: Int
     private let captureAudio: Bool
     private let excludeSelfAudio: Bool
+    private var showCursor: Bool
 
     private var stream: SCStream?
+    private var streamConfig: SCStreamConfiguration?
     private var compressionSession: VTCompressionSession?
     private var opusEncoder: NativeOpusAudioEncoder?
     private var stopped = false
@@ -1310,6 +1469,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         bitrateKbps: Int,
         captureAudio: Bool,
         excludeSelfAudio: Bool,
+        showCursor: Bool,
         onStopped: @escaping () -> Void
     ) {
         self.clientFD = clientFD
@@ -1318,6 +1478,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         self.bitrateKbps = max(300, min(bitrateKbps, 16000))
         self.captureAudio = captureAudio
         self.excludeSelfAudio = excludeSelfAudio
+        self.showCursor = showCursor
         self.onStopped = onStopped
         super.init()
     }
@@ -1366,7 +1527,9 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
 
             do {
                 try self.setupEncoder(width: w, height: h)
-                let filter = SCContentFilter(display: chosen, excludingWindows: [])
+                let excludedIDs = OverlayWindowRegistry.shared.activeWindowNumbers()
+                let excludedWins = content.windows.filter { excludedIDs.contains(Int($0.windowID)) }
+                let filter = SCContentFilter(display: chosen, excludingWindows: excludedWins)
                 let cfg = SCStreamConfiguration()
                 cfg.width = w
                 cfg.height = h
@@ -1374,7 +1537,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                 cfg.colorSpaceName = CGColorSpace.sRGB
                 cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(self.targetFPS))
                 cfg.queueDepth = 3
-                cfg.showsCursor = true
+                cfg.showsCursor = self.showCursor
                 if #available(macOS 14.0, *) {
                     cfg.scalesToFit = true
                 }
@@ -1389,6 +1552,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                     }
                 }
 
+                self.streamConfig = cfg
                 let scStream = SCStream(filter: filter, configuration: cfg, delegate: self)
                 try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.queue)
                 if self.audioActive {
@@ -1454,6 +1618,44 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             if let buf = self.lastPixelBuffer {
                 let nowPts = CMClockGetTime(CMClockGetHostTimeClock())
                 self.encodeBufferLocked(buf, pts: nowPts, forceKey: true)
+            }
+        }
+    }
+
+    func setShowCursor(_ show: Bool) {
+        queue.async { [weak self] in
+            guard let self, !self.stopped, self.showCursor != show else { return }
+            self.showCursor = show
+            guard let activeStream = self.stream, let cfg = self.streamConfig else { return }
+            cfg.showsCursor = show
+            activeStream.updateConfiguration(cfg) { _ in }
+        }
+    }
+
+    func tune(fps: Int, bitrateKbps: Int) {
+        queue.async { [weak self] in
+            guard let self, !self.stopped else { return }
+            let clampedFPS = max(5, min(fps, 60))
+            let clampedKbps = max(300, min(bitrateKbps, 16000))
+            let fpsChanged = clampedFPS != self.targetFPS
+            let brChanged = clampedKbps != self.bitrateKbps
+            self.targetFPS = clampedFPS
+            self.bitrateKbps = clampedKbps
+
+            if let session = self.compressionSession, (fpsChanged || brChanged) {
+                let avgBits = clampedKbps * 1000
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: avgBits))
+                let maxBytesPerSec = Int(Double(avgBits) * 1.4 / 8.0)
+                let dataRateLimits: [NSNumber] = [NSNumber(value: maxBytesPerSec), NSNumber(value: 1)]
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits as CFArray)
+                if fpsChanged {
+                    VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: clampedFPS))
+                    VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: clampedFPS * 2))
+                }
+            }
+            if fpsChanged, let activeStream = self.stream, let cfg = self.streamConfig {
+                cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(clampedFPS))
+                activeStream.updateConfiguration(cfg) { _ in }
             }
         }
     }
@@ -1844,6 +2046,26 @@ private final class NativeCaptureSocketServer {
             sendJSONLine(fd, "{\"ok\":true}")
             Darwin.close(fd)
 
+        case "set_cursor_visible":
+            sessionLock.lock()
+            let cur = activeSession
+            sessionLock.unlock()
+            cur?.setShowCursor(cmd.show_cursor ?? true)
+            sendJSONLine(fd, "{\"ok\":true}")
+            Darwin.close(fd)
+
+        case "tune":
+            sessionLock.lock()
+            let cur = activeSession
+            sessionLock.unlock()
+            if let cur {
+                cur.tune(fps: cmd.fps ?? 30, bitrateKbps: cmd.bitrate_kbps ?? 2500)
+                sendJSONLine(fd, "{\"ok\":true}")
+            } else {
+                sendJSONLine(fd, "{\"ok\":false,\"error\":\"no active session\"}")
+            }
+            Darwin.close(fd)
+
         case "stop":
             stopActiveSession()
             sendJSONLine(fd, "{\"ok\":true}")
@@ -1860,6 +2082,7 @@ private final class NativeCaptureSocketServer {
             let bitrate = cmd.bitrate_kbps ?? 2500
             let audioEnabled = cmd.audio_enabled ?? true
             let excludeSelfAudio = cmd.exclude_self_audio ?? true
+            let showCursor = cmd.show_cursor ?? true
 
             var sessionRef: ScreenKitVideoSession?
             let session = ScreenKitVideoSession(
@@ -1869,6 +2092,7 @@ private final class NativeCaptureSocketServer {
                 bitrateKbps: bitrate,
                 captureAudio: audioEnabled,
                 excludeSelfAudio: excludeSelfAudio,
+                showCursor: showCursor,
                 onStopped: { [weak self] in
                     guard let self else { return }
                     self.sessionLock.lock()
@@ -1901,6 +2125,1290 @@ private final class NativeCaptureSocketServer {
         default:
             sendJSONLine(fd, "{\"ok\":false,\"error\":\"unknown command\"}")
             Darwin.close(fd)
+        }
+    }
+}
+
+// MARK: - Simultaneous Dual-Cursor Local Mouse Tracker + Native Screen Overlay & Floating HUD
+
+private final class RemoteSafeHUDPanel: NSPanel {
+    override func sendEvent(_ event: NSEvent) {
+        // Drop any mouse/scroll event tagged as injected by TailAssist's remote HID server
+        // so remote viewers can never accidentally click local-only HUD buttons.
+        if let cgEv = event.cgEvent,
+           cgEv.getIntegerValueField(.eventSourceUserData) == LocalMouseTracker.injectedEventTag {
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        super.setFrame(frameRect, display: flag)
+        OverlayWindowRegistry.shared.updateHUD(panel: self, visible: isVisible)
+    }
+
+    override func setFrameOrigin(_ point: NSPoint) {
+        super.setFrameOrigin(point)
+        OverlayWindowRegistry.shared.updateHUD(panel: self, visible: isVisible)
+    }
+}
+
+private final class OverlayWindowRegistry {
+    static let shared = OverlayWindowRegistry()
+    private let lock = NSLock()
+    private var windowNumbers = Set<Int>()
+    private weak var hudPanelRef: NSPanel?
+    private var hudVisible = false
+    private var hudCGRect: CGRect = .zero
+    private var restoreWorkItem: DispatchWorkItem?
+
+    func register(_ num: Int) {
+        guard num > 0 else { return }
+        lock.lock()
+        windowNumbers.insert(num)
+        lock.unlock()
+    }
+
+    func unregister(_ num: Int) {
+        lock.lock()
+        windowNumbers.remove(num)
+        lock.unlock()
+    }
+
+    func activeWindowNumbers() -> Set<Int> {
+        lock.lock()
+        defer { lock.unlock() }
+        return windowNumbers
+    }
+
+    func updateHUD(panel: NSPanel?, visible: Bool) {
+        var cgRect: CGRect = .zero
+        if visible, let panel {
+            let f = panel.frame
+            let primaryH = CGDisplayBounds(CGMainDisplayID()).height
+            cgRect = CGRect(x: f.origin.x, y: primaryH - f.maxY, width: f.width, height: f.height)
+        }
+        lock.lock()
+        hudPanelRef = panel
+        hudVisible = visible
+        hudCGRect = cgRect
+        lock.unlock()
+    }
+
+    /// Temporarily makes the Floating HUD click-through whenever a remote HID
+    /// click lands over its screen bounds, so the remote click passes cleanly
+    /// through to the browser tab or app window underneath.
+    func passThroughHUDIfNeeded(atCGPoint pt: CGPoint) {
+        lock.lock()
+        let panel = hudPanelRef
+        let vis = hudVisible
+        let rect = hudCGRect
+        lock.unlock()
+        guard vis, let panel, !rect.isEmpty, rect.insetBy(dx: -10, dy: -10).contains(pt) else {
+            return
+        }
+        let apply = { [weak self, weak panel] in
+            guard let panel else { return }
+            panel.ignoresMouseEvents = true
+            self?.restoreWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak panel] in
+                panel?.ignoresMouseEvents = false
+            }
+            self?.restoreWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: item)
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.sync(execute: apply)
+        }
+    }
+}
+
+private final class LocalMouseTracker {
+    static let shared = LocalMouseTracker()
+    static let injectedEventTag: Int64 = 0x5441494C // "TAIL"
+    private let holdWindowSec: TimeInterval = 1.2
+
+    private let lock = NSLock()
+    private var activeUntil: TimeInterval = 0
+    private var lastNotifyAt: TimeInterval = 0
+    private var lastInjectedPoint: CGPoint = .zero
+    private var lastInjectedAt: TimeInterval = 0
+    private var onLocalActivity: (() -> Void)?
+    private var globalMonitor: Any?
+    private var localMonitor: Any?
+
+    func recordInjectedMouse(_ pt: CGPoint) {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        lastInjectedPoint = pt
+        lastInjectedAt = now
+        lock.unlock()
+    }
+
+    private func handleObservedMouseEvent(_ event: NSEvent) {
+        let cg = event.cgEvent
+        if let cg, cg.getIntegerValueField(.eventSourceUserData) == LocalMouseTracker.injectedEventTag {
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let isMove = event.type == .mouseMoved || event.type == .leftMouseDragged || event.type == .rightMouseDragged
+        if isMove {
+            // Require genuine physical motion so synthetic hover/focus refreshes never trigger dual mode.
+            let deltaMag = hypot(Double(event.deltaX), Double(event.deltaY))
+            if deltaMag < 1.5 {
+                return
+            }
+            lock.lock()
+            let injAge = now - lastInjectedAt
+            let injPt = lastInjectedPoint
+            lock.unlock()
+            if injAge < 0.12, let loc = cg?.location {
+                let dist = hypot(Double(loc.x - injPt.x), Double(loc.y - injPt.y))
+                if dist <= 8.0 {
+                    return
+                }
+            }
+        }
+        markLocalActivity()
+    }
+
+    func start(onActivity: @escaping () -> Void) {
+        lock.lock()
+        onLocalActivity = onActivity
+        lock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .leftMouseDown, .rightMouseDown]
+            if self.globalMonitor == nil {
+                self.globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+                    self?.handleObservedMouseEvent(event)
+                }
+            }
+            if self.localMonitor == nil {
+                self.localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+                    self?.handleObservedMouseEvent(event)
+                    return event
+                }
+            }
+        }
+    }
+
+    func stop() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let mon = self.globalMonitor {
+                NSEvent.removeMonitor(mon)
+                self.globalMonitor = nil
+            }
+            if let mon = self.localMonitor {
+                NSEvent.removeMonitor(mon)
+                self.localMonitor = nil
+            }
+        }
+    }
+
+    func markLocalActivity() {
+        let now = ProcessInfo.processInfo.systemUptime
+        var cb: (() -> Void)?
+        lock.lock()
+        activeUntil = now + holdWindowSec
+        if now - lastNotifyAt > 0.25 {
+            lastNotifyAt = now
+            cb = onLocalActivity
+        }
+        lock.unlock()
+        cb?()
+    }
+
+    func isLocalMouseActive() -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        let active = now < activeUntil
+        lock.unlock()
+        return active
+    }
+}
+
+private struct OverlayDisplayPayload: Decodable {
+    let x: Int
+    let y: Int
+    let width: Int
+    let height: Int
+}
+
+private struct OverlayAnnotationPayload: Decodable {
+    let kind: String
+    let stroke_id: String?
+    let actor_id: String?
+    let actor_name: String?
+    let color: String?
+    let x: Double?
+    let y: Double?
+}
+
+private struct OverlayCursorPayload: Decodable {
+    let actor_id: String
+    let actor_name: String?
+    let color: String?
+    let x: Double
+    let y: Double
+    let clicking: Bool?
+    let dual_mode: Bool?
+    let visible: Bool?
+}
+
+private struct OverlayBridgeCommand: Decodable {
+    let kind: String
+    let active: Bool?
+    let paused: Bool?
+    let controllers: [String]?
+    let direct_remote: Bool?
+    let annotation: OverlayAnnotationPayload?
+    let cursor: OverlayCursorPayload?
+    let display: OverlayDisplayPayload?
+}
+
+private func parseHexNSColor(_ hex: String?, alpha: CGFloat = 1.0) -> NSColor {
+    let raw = (hex ?? "#38BDF8").trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+    guard raw.count == 6, let val = UInt32(raw, radix: 16) else {
+        return NSColor(calibratedRed: 0.22, green: 0.74, blue: 0.97, alpha: alpha)
+    }
+    let r = CGFloat((val >> 16) & 0xFF) / 255.0
+    let g = CGFloat((val >> 8) & 0xFF) / 255.0
+    let b = CGFloat(val & 0xFF) / 255.0
+    return NSColor(calibratedRed: r, green: g, blue: b, alpha: alpha)
+}
+
+private final class ScreenOverlayCanvasView: NSView {
+    struct Stroke {
+        let id: String
+        let actorId: String
+        let color: String
+        var points: [CGPoint]
+    }
+    struct LaserTrail {
+        var name: String
+        var color: String
+        var points: [(CGPoint, TimeInterval)]
+    }
+    struct VirtualCursor {
+        var name: String
+        var color: String
+        var point: CGPoint
+        var clicking: Bool
+        var dualMode: Bool
+        var updatedAt: TimeInterval
+    }
+
+    var strokes: [Stroke] = []
+    var lasers: [String: LaserTrail] = [:]
+    var cursors: [String: VirtualCursor] = [:]
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+
+    func hasDynamicContent() -> Bool {
+        return !lasers.isEmpty || !cursors.isEmpty
+    }
+
+    func hasAnyContent() -> Bool {
+        return !strokes.isEmpty || !lasers.isEmpty || !cursors.isEmpty
+    }
+
+    func prune(now: TimeInterval) {
+        for (aid, var trail) in lasers {
+            trail.points.removeAll { now - $0.1 > 1.4 }
+            if trail.points.isEmpty {
+                lasers.removeValue(forKey: aid)
+            } else {
+                lasers[aid] = trail
+            }
+        }
+        for (aid, cur) in cursors {
+            if now - cur.updatedAt > 1.5 {
+                cursors.removeValue(forKey: aid)
+            }
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.clear.setFill()
+        dirtyRect.fill()
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 1, h > 1 else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        // 1. Freehand strokes
+        for stroke in strokes where !stroke.points.isEmpty {
+            let drawPath = {
+                ctx.beginPath()
+                let p0 = stroke.points[0]
+                ctx.move(to: CGPoint(x: p0.x * w, y: p0.y * h))
+                if stroke.points.count == 1 {
+                    ctx.addLine(to: CGPoint(x: p0.x * w + 0.2, y: p0.y * h + 0.2))
+                } else {
+                    for pt in stroke.points.dropFirst() {
+                        ctx.addLine(to: CGPoint(x: pt.x * w, y: pt.y * h))
+                    }
+                }
+            }
+            drawPath()
+            ctx.setStrokeColor(NSColor(calibratedWhite: 0, alpha: 0.48).cgColor)
+            ctx.setLineWidth(6.5)
+            ctx.strokePath()
+
+            drawPath()
+            ctx.setStrokeColor(parseHexNSColor(stroke.color, alpha: 0.96).cgColor)
+            ctx.setLineWidth(3.4)
+            ctx.strokePath()
+        }
+
+        // 2. Fading laser trails
+        for trail in lasers.values where !trail.points.isEmpty {
+            for i in 1..<trail.points.count {
+                let a = trail.points[i - 1]
+                let b = trail.points[i]
+                let alpha = max(0.0, 1.0 - (now - b.1) / 1.4)
+                if alpha <= 0.02 { continue }
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: a.0.x * w, y: a.0.y * h))
+                ctx.addLine(to: CGPoint(x: b.0.x * w, y: b.0.y * h))
+                ctx.setStrokeColor(parseHexNSColor(trail.color, alpha: CGFloat(alpha * 0.72)).cgColor)
+                ctx.setLineWidth(CGFloat(2.0 + alpha * 4.5))
+                ctx.strokePath()
+            }
+            if let head = trail.points.last {
+                let ha = max(0.0, 1.0 - (now - head.1) / 1.4)
+                if ha > 0.02 {
+                    let px = head.0.x * w
+                    let py = head.0.y * h
+                    ctx.setFillColor(parseHexNSColor(trail.color, alpha: CGFloat(ha * 0.30)).cgColor)
+                    ctx.fillEllipse(in: CGRect(x: px - 14, y: py - 14, width: 28, height: 28))
+                    ctx.setFillColor(parseHexNSColor(trail.color, alpha: CGFloat(ha)).cgColor)
+                    ctx.fillEllipse(in: CGRect(x: px - 5.5, y: py - 5.5, width: 11, height: 11))
+                    ctx.setFillColor(NSColor(calibratedWhite: 1, alpha: CGFloat(ha)).cgColor)
+                    ctx.fillEllipse(in: CGRect(x: px - 2.2, y: py - 2.2, width: 4.4, height: 4.4))
+                    drawPill(ctx: ctx, x: px + 14, y: py - 10, label: trail.name, colorHex: trail.color, alpha: CGFloat(ha))
+                }
+            }
+        }
+
+        // 3. Named virtual remote cursors
+        for cur in cursors.values {
+            let px = cur.point.x * w
+            let py = cur.point.y * h
+            let accent = parseHexNSColor(cur.color, alpha: 0.98)
+
+            if cur.clicking {
+                ctx.setFillColor(parseHexNSColor(cur.color, alpha: 0.32).cgColor)
+                ctx.fillEllipse(in: CGRect(x: px - 16, y: py - 16, width: 32, height: 32))
+                ctx.setStrokeColor(accent.cgColor)
+                ctx.setLineWidth(1.8)
+                ctx.strokeEllipse(in: CGRect(x: px - 16, y: py - 16, width: 32, height: 32))
+            }
+
+            let arrow = CGMutablePath()
+            arrow.move(to: CGPoint(x: px, y: py))
+            arrow.addLine(to: CGPoint(x: px, y: py + 19))
+            arrow.addLine(to: CGPoint(x: px + 5.0, y: py + 14.5))
+            arrow.addLine(to: CGPoint(x: px + 8.8, y: py + 21.5))
+            arrow.addLine(to: CGPoint(x: px + 11.6, y: py + 20.0))
+            arrow.addLine(to: CGPoint(x: px + 7.8, y: py + 13.0))
+            arrow.addLine(to: CGPoint(x: px + 14.0, y: py + 12.6))
+            arrow.closeSubpath()
+
+            ctx.addPath(arrow)
+            ctx.setFillColor(accent.cgColor)
+            ctx.fillPath()
+            ctx.addPath(arrow)
+            ctx.setStrokeColor(NSColor.white.cgColor)
+            ctx.setLineWidth(1.6)
+            ctx.strokePath()
+
+            drawPill(ctx: ctx, x: px + 15, y: py + 15, label: cur.name, colorHex: cur.color, alpha: 0.96)
+        }
+    }
+
+    private func drawPill(ctx: CGContext, x: CGFloat, y: CGFloat, label: String, colorHex: String, alpha: CGFloat) {
+        let text = String(label.prefix(22)) as NSString
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
+            .foregroundColor: NSColor(calibratedWhite: 0.97, alpha: alpha)
+        ]
+        let sz = text.size(withAttributes: attrs)
+        let padX: CGFloat = 7
+        let padY: CGFloat = 3
+        let bw = sz.width + padX * 2
+        let bh = sz.height + padY * 2
+        let bx = min(max(6, x), max(6, bounds.width - bw - 6))
+        let by = min(max(6, y), max(6, bounds.height - bh - 6))
+        let rect = CGRect(x: bx, y: by, width: bw, height: bh)
+        let path = CGPath(roundedRect: rect, cornerWidth: 6, cornerHeight: 6, transform: nil)
+        ctx.addPath(path)
+        ctx.setFillColor(NSColor(calibratedRed: 0.06, green: 0.07, blue: 0.10, alpha: 0.88 * alpha).cgColor)
+        ctx.fillPath()
+        ctx.addPath(path)
+        ctx.setStrokeColor(parseHexNSColor(colorHex, alpha: 0.9 * alpha).cgColor)
+        ctx.setLineWidth(1.2)
+        ctx.strokePath()
+        text.draw(at: CGPoint(x: bx + padX, y: by + padY), withAttributes: attrs)
+    }
+}
+
+private final class NativeOverlayUIController {
+    private var canvasWindow: NSWindow?
+    private var canvasView: ScreenOverlayCanvasView?
+    private var hudPanel: NSPanel?
+    private var hudContainer: NSVisualEffectView?
+    private var hudDot: NSTextField?
+    private var hudBadge: NSTextField?
+    private var hudLabel: NSTextField?
+    private var hudTimerLabel: NSTextField?
+    private var hudSep: NSView?
+    private var hudPauseBtn: NSButton?
+    private var hudClearBtn: NSButton?
+    private var hudAppBtn: NSButton?
+    private var hudHideBtn: NSButton?
+    private var hudStopBtn: NSButton?
+    private var hudStack: NSStackView?
+
+    private var hudActive = false
+    private var hudPaused = false
+    private var hudHidden = false
+    private var hudControllers: [String] = []
+    private var hudDirectRemote = false
+    private var hudStartedAt: TimeInterval = 0
+    private var hudElapsedTimer: Timer?
+    private var cursorShapeTimer: Timer?
+    private var lastCursorSeed: Int32 = -1
+    private var lastCursorHash: UInt64 = 0
+    private var cursorSeedCache: [Int32: String] = [:]
+    private var cursorJSONCache: [UInt64: String] = [:]
+    private var standardCursorShapes: [UInt64: String]?
+    private var animTimer: Timer?
+    private var onAction: ((String) -> Void)?
+    private var onRawEvent: ((String) -> Void)?
+
+    private static let cgsCurrentCursorSeedFn: (@convention(c) () -> Int32)? = {
+        guard let h = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY),
+              let sym = dlsym(h, "CGSCurrentCursorSeed") else {
+            return nil
+        }
+        return unsafeBitCast(sym, to: (@convention(c) () -> Int32).self)
+    }()
+
+    init(onAction: @escaping (String) -> Void, onRawEvent: @escaping (String) -> Void) {
+        self.onAction = onAction
+        self.onRawEvent = onRawEvent
+    }
+
+    func shutdown() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.animTimer?.invalidate()
+            self.animTimer = nil
+            self.hudElapsedTimer?.invalidate()
+            self.hudElapsedTimer = nil
+            self.cursorShapeTimer?.invalidate()
+            self.cursorShapeTimer = nil
+            if let win = self.canvasWindow {
+                OverlayWindowRegistry.shared.unregister(win.windowNumber)
+                win.orderOut(nil)
+            }
+            if let panel = self.hudPanel {
+                OverlayWindowRegistry.shared.unregister(panel.windowNumber)
+                OverlayWindowRegistry.shared.updateHUD(panel: nil, visible: false)
+                panel.orderOut(nil)
+            }
+        }
+    }
+
+    func apply(_ cmd: OverlayBridgeCommand) {
+        DispatchQueue.main.async { [weak self] in
+            self?.applyOnMain(cmd)
+        }
+    }
+
+    private func ensureCanvasWindow() -> (NSWindow, ScreenOverlayCanvasView) {
+        if let w = canvasWindow, let v = canvasView {
+            return (w, v)
+        }
+        let frame = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let win = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        win.backgroundColor = .clear
+        win.isOpaque = false
+        win.hasShadow = false
+        win.ignoresMouseEvents = true
+        win.level = .screenSaver
+        win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        win.isReleasedWhenClosed = false
+        let view = ScreenOverlayCanvasView(frame: NSRect(origin: .zero, size: frame.size))
+        view.autoresizingMask = [.width, .height]
+        win.contentView = view
+        OverlayWindowRegistry.shared.register(win.windowNumber)
+        canvasWindow = win
+        canvasView = view
+        return (win, view)
+    }
+
+    private func makePillButton(title: String, action: Selector, fill: NSColor, text: NSColor, border: NSColor? = nil) -> NSButton {
+        let btn = NSButton(title: title, target: self, action: action)
+        btn.isBordered = false
+        btn.wantsLayer = true
+        btn.layer?.cornerRadius = 11
+        btn.layer?.backgroundColor = fill.cgColor
+        if let border {
+            btn.layer?.borderWidth = 1.0
+            btn.layer?.borderColor = border.cgColor
+        }
+        btn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        btn.attributedTitle = NSAttributedString(
+            string: title,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+                .foregroundColor: text
+            ]
+        )
+        btn.setContentHuggingPriority(.required, for: .horizontal)
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            btn.heightAnchor.constraint(equalToConstant: 22),
+            btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+        ])
+        return btn
+    }
+
+    private func stylePillButton(_ btn: NSButton?, title: String, fill: NSColor, text: NSColor, border: NSColor? = nil) {
+        guard let btn else { return }
+        btn.layer?.backgroundColor = fill.cgColor
+        btn.layer?.borderWidth = border != nil ? 1.0 : 0.0
+        btn.layer?.borderColor = border?.cgColor
+        btn.attributedTitle = NSAttributedString(
+            string: title,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+                .foregroundColor: text
+            ]
+        )
+    }
+
+    private func ensureHUDPanel() -> NSPanel {
+        if let p = hudPanel {
+            return p
+        }
+        let panel = RemoteSafeHUDPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 490, height: 38),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = true
+        panel.sharingType = .none
+        panel.level = .statusBar
+        panel.isMovableByWindowBackground = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        panel.isReleasedWhenClosed = false
+        panel.appearance = NSAppearance(named: .darkAqua)
+
+        let glass = NSVisualEffectView()
+        glass.material = .hudWindow
+        glass.blendingMode = .behindWindow
+        glass.state = .active
+        glass.wantsLayer = true
+        glass.layer?.cornerRadius = 19
+        glass.layer?.masksToBounds = true
+        glass.layer?.backgroundColor = NSColor(calibratedRed: 0.05, green: 0.06, blue: 0.09, alpha: 0.84).cgColor
+        glass.layer?.borderWidth = 1.0
+        glass.layer?.borderColor = NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.04, alpha: 0.58).cgColor
+
+        let grip = NSTextField(labelWithString: "⋮⋮")
+        grip.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        grip.textColor = NSColor(calibratedWhite: 1.0, alpha: 0.34)
+
+        let dot = NSTextField(labelWithString: "●")
+        dot.font = NSFont.systemFont(ofSize: 10, weight: .bold)
+        dot.textColor = NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.04, alpha: 1.0)
+
+        let badge = NSTextField(labelWithString: "REMOTE")
+        badge.font = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .bold)
+        badge.textColor = NSColor(calibratedRed: 0.99, green: 0.83, blue: 0.30, alpha: 1.0)
+        badge.wantsLayer = true
+        badge.layer?.cornerRadius = 8
+        badge.layer?.backgroundColor = NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.04, alpha: 0.18).cgColor
+        badge.alignment = .center
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 52),
+        ])
+
+        let label = NSTextField(labelWithString: "Remote Control")
+        label.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        label.textColor = NSColor(calibratedWhite: 0.97, alpha: 1.0)
+        label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 1
+
+        let timerLbl = NSTextField(labelWithString: "00:00")
+        timerLbl.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        timerLbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
+
+        let sep = NSView()
+        sep.wantsLayer = true
+        sep.layer?.backgroundColor = NSColor(calibratedWhite: 1.0, alpha: 0.16).cgColor
+        sep.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            sep.widthAnchor.constraint(equalToConstant: 1),
+            sep.heightAnchor.constraint(equalToConstant: 16),
+        ])
+
+        let subtleFill = NSColor(calibratedWhite: 1.0, alpha: 0.10)
+        let subtleBorder = NSColor(calibratedWhite: 1.0, alpha: 0.16)
+        let subtleText = NSColor(calibratedWhite: 0.93, alpha: 1.0)
+
+        let pauseBtn = makePillButton(title: " Pause ", action: #selector(clickPauseControl), fill: subtleFill, text: subtleText, border: subtleBorder)
+        pauseBtn.toolTip = "Temporarily pause/resume remote input without disconnecting"
+
+        let clearBtn = makePillButton(title: " Clear ", action: #selector(clickClearAnnotations), fill: subtleFill, text: subtleText, border: subtleBorder)
+        clearBtn.toolTip = "Clear on-screen drawings and laser pointer"
+
+        let appBtn = makePillButton(title: " App ", action: #selector(clickFocusApp), fill: subtleFill, text: subtleText, border: subtleBorder)
+        appBtn.toolTip = "Bring TailAssist window to front"
+
+        let hideBtn = makePillButton(title: " Hide ", action: #selector(toggleHUDHidden), fill: subtleFill, text: subtleText, border: subtleBorder)
+        hideBtn.toolTip = "Collapse indicator into a compact chip"
+
+        let stopBtn = makePillButton(
+            title: " Stop ",
+            action: #selector(clickStopControl),
+            fill: NSColor(calibratedRed: 0.86, green: 0.15, blue: 0.15, alpha: 0.95),
+            text: .white
+        )
+        stopBtn.toolTip = "Revoke remote control immediately"
+
+        let stack = NSStackView(views: [grip, dot, badge, label, timerLbl, sep, pauseBtn, clearBtn, appBtn, hideBtn, stopBtn])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 7
+        stack.edgeInsets = NSEdgeInsets(top: 7, left: 12, bottom: 7, right: 9)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        glass.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: glass.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: glass.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: glass.bottomAnchor),
+        ])
+
+        panel.contentView = glass
+        OverlayWindowRegistry.shared.register(panel.windowNumber)
+        hudPanel = panel
+        hudContainer = glass
+        hudDot = dot
+        hudBadge = badge
+        hudLabel = label
+        hudTimerLabel = timerLbl
+        hudSep = sep
+        hudPauseBtn = pauseBtn
+        hudClearBtn = clearBtn
+        hudAppBtn = appBtn
+        hudHideBtn = hideBtn
+        hudStopBtn = stopBtn
+        hudStack = stack
+        positionHUDTopCenter(panel)
+        return panel
+    }
+
+    private func positionHUDTopCenter(_ panel: NSPanel) {
+        let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let sz = panel.contentView?.fittingSize ?? NSSize(width: 490, height: 38)
+        let w = max(sz.width, 96)
+        let h = max(sz.height, 36)
+        let x = screenFrame.midX - w / 2
+        let y = screenFrame.maxY - h - 10
+        panel.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true)
+    }
+
+    private func formattedElapsed() -> String {
+        guard hudActive, hudStartedAt > 0 else { return "00:00" }
+        let total = max(0, Int(ProcessInfo.processInfo.systemUptime - hudStartedAt))
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    private func ensureHUDTimerRunning(_ running: Bool) {
+        if running {
+            if hudElapsedTimer == nil {
+                hudElapsedTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                    guard let self, self.hudActive else { return }
+                    self.hudTimerLabel?.stringValue = self.formattedElapsed()
+                }
+            }
+            if cursorShapeTimer == nil {
+                let timer = Timer(timeInterval: 0.06, repeats: true) { [weak self] _ in
+                    self?.pollSystemCursorShape(force: false)
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                cursorShapeTimer = timer
+            }
+            pollSystemCursorShape(force: true)
+        } else {
+            hudElapsedTimer?.invalidate()
+            hudElapsedTimer = nil
+            cursorShapeTimer?.invalidate()
+            cursorShapeTimer = nil
+            lastCursorSeed = -1
+            lastCursorHash = 0
+            cursorSeedCache.removeAll()
+        }
+    }
+
+    private func renderCursorCGImage(_ img: NSImage, outW: Int, outH: Int) -> (pngB64: String, pixelHash: UInt64)? {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: outW,
+            height: outH,
+            bitsPerComponent: 8,
+            bytesPerRow: outW * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.interpolationQuality = .high
+        var proposed = NSRect(x: 0, y: 0, width: outW, height: outH)
+        if let cg = img.cgImage(forProposedRect: &proposed, context: nil, hints: nil) {
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: outW, height: outH))
+        } else {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+            img.draw(in: NSRect(x: 0, y: 0, width: outW, height: outH), from: .zero, operation: .sourceOver, fraction: 1.0)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        var h: UInt64 = 14695981039346656037
+        var nonZeroAlpha = 0
+        if let ptr = ctx.data?.assumingMemoryBound(to: UInt8.self) {
+            let totalBytes = outW * outH * 4
+            for i in 0..<totalBytes {
+                let b = ptr[i]
+                h ^= UInt64(b)
+                h = h &* 1099511628211
+                if (i & 3) == 3 && b > 0 {
+                    nonZeroAlpha += 1
+                }
+            }
+        }
+        guard nonZeroAlpha > 0, let outCG = ctx.makeImage() else {
+            return nil
+        }
+        let rep = NSBitmapImageRep(cgImage: outCG)
+        guard let pngData = rep.representation(using: .png, properties: [:]), !pngData.isEmpty else {
+            return nil
+        }
+        return (pngData.base64EncodedString(), h)
+    }
+
+    private func ensureStandardCursorTable() -> [UInt64: String] {
+        if let table = standardCursorShapes {
+            return table
+        }
+        var table: [UInt64: String] = [:]
+        let pairs: [(NSCursor, String)] = [
+            (.arrow, "default"),
+            (.iBeam, "text"),
+            (.pointingHand, "pointer"),
+            (.crosshair, "crosshair"),
+            (.openHand, "grab"),
+            (.closedHand, "grabbing"),
+            (.resizeLeftRight, "ew-resize"),
+            (.resizeUpDown, "ns-resize"),
+            (.operationNotAllowed, "not-allowed"),
+            (.dragCopy, "copy"),
+            (.dragLink, "alias"),
+            (.contextualMenu, "context-menu"),
+            (.iBeamCursorForVerticalLayout, "vertical-text"),
+        ]
+        for (c, css) in pairs {
+            let img = c.image
+            let srcW = max(img.size.width, 1.0)
+            let srcH = max(img.size.height, 1.0)
+            let scale = min(1.0, min(28.0 / srcW, 28.0 / srcH))
+            let outW = max(1, Int((srcW * scale).rounded()))
+            let outH = max(1, Int((srcH * scale).rounded()))
+            if let rendered = renderCursorCGImage(img, outW: outW, outH: outH) {
+                table[rendered.pixelHash] = css
+            }
+        }
+        standardCursorShapes = table
+        return table
+    }
+
+    private func pollSystemCursorShape(force: Bool = false) {
+        guard hudActive, !hudPaused else { return }
+
+        // Fast zero-allocation WindowServer check: CGSCurrentCursorSeed() returns
+        // a 32-bit integer that increments ONLY when the active OS cursor changes.
+        var seed: Int32 = -1
+        if let seedFn = NativeOverlayUIController.cgsCurrentCursorSeedFn {
+            seed = seedFn()
+            if !force && seed == lastCursorSeed {
+                return
+            }
+            lastCursorSeed = seed
+            if let cachedBySeed = cursorSeedCache[seed] {
+                onRawEvent?(cachedBySeed)
+                return
+            }
+        }
+
+        guard let cur = NSCursor.currentSystem else { return }
+        let img = cur.image
+        let hot = cur.hotSpot
+        let srcW = max(img.size.width, 1.0)
+        let srcH = max(img.size.height, 1.0)
+        let maxDim: CGFloat = 28.0
+        let scale = min(1.0, min(maxDim / srcW, maxDim / srcH))
+        let outW = max(1, Int((srcW * scale).rounded()))
+        let outH = max(1, Int((srcH * scale).rounded()))
+        let hotX = max(0, min(outW - 1, Int((hot.x * scale).rounded())))
+        let hotY = max(0, min(outH - 1, Int((hot.y * scale).rounded())))
+
+        guard let rendered = renderCursorCGImage(img, outW: outW, outH: outH) else {
+            return
+        }
+        var contentKey = rendered.pixelHash
+        contentKey ^= UInt64(hotX & 0xffff) << 16
+        contentKey ^= UInt64(hotY & 0xffff)
+        if !force && contentKey == lastCursorHash {
+            if seed >= 0, let existing = cursorJSONCache[contentKey] {
+                cursorSeedCache[seed] = existing
+            }
+            return
+        }
+        lastCursorHash = contentKey
+
+        if let cached = cursorJSONCache[contentKey] {
+            if seed >= 0 { cursorSeedCache[seed] = cached }
+            onRawEvent?(cached)
+            return
+        }
+
+        let stdTable = ensureStandardCursorTable()
+        let semanticShape = stdTable[rendered.pixelHash] ?? "default"
+        let payload = "{\"event\":\"cursor_shape\",\"shape\":\"\(semanticShape)\",\"image_png\":\"\(rendered.pngB64)\",\"hotspot_x\":\(hotX),\"hotspot_y\":\(hotY),\"width\":\(outW),\"height\":\(outH)}"
+        if cursorJSONCache.count > 64 {
+            cursorJSONCache.removeAll()
+        }
+        if cursorSeedCache.count > 128 {
+            cursorSeedCache.removeAll()
+        }
+        cursorJSONCache[contentKey] = payload
+        if seed >= 0 {
+            cursorSeedCache[seed] = payload
+        }
+        onRawEvent?(payload)
+    }
+
+    @objc private func toggleHUDHidden() {
+        hudHidden.toggle()
+        refreshHUD()
+    }
+
+    @objc private func clickPauseControl() {
+        onAction?("pause_control")
+    }
+
+    @objc private func clickClearAnnotations() {
+        onAction?("clear_annotations")
+    }
+
+    @objc private func clickFocusApp() {
+        NSApp.activate(ignoringOtherApps: true)
+        for win in NSApp.windows where win !== hudPanel && win !== canvasWindow {
+            win.makeKeyAndOrderFront(nil)
+        }
+        onAction?("focus_app")
+    }
+
+    @objc private func clickStopControl() {
+        onAction?("stop_control")
+    }
+
+    private func refreshHUD() {
+        guard hudActive else {
+            ensureHUDTimerRunning(false)
+            hudPanel?.orderOut(nil)
+            OverlayWindowRegistry.shared.updateHUD(panel: hudPanel, visible: false)
+            return
+        }
+        ensureHUDTimerRunning(true)
+        let panel = ensureHUDPanel()
+        hudTimerLabel?.stringValue = formattedElapsed()
+
+        let accentColor = hudPaused
+            ? NSColor(calibratedRed: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
+            : NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.04, alpha: 1.0)
+        hudDot?.textColor = accentColor
+        hudContainer?.layer?.borderColor = accentColor.withAlphaComponent(0.60).cgColor
+
+        let subtleFill = NSColor(calibratedWhite: 1.0, alpha: 0.10)
+        let subtleBorder = NSColor(calibratedWhite: 1.0, alpha: 0.16)
+        let subtleText = NSColor(calibratedWhite: 0.93, alpha: 1.0)
+
+        if hudHidden {
+            hudBadge?.isHidden = true
+            hudLabel?.isHidden = true
+            hudSep?.isHidden = true
+            hudPauseBtn?.isHidden = true
+            hudClearBtn?.isHidden = true
+            hudAppBtn?.isHidden = true
+            hudStopBtn?.isHidden = true
+            stylePillButton(hudHideBtn, title: " Show ", fill: subtleFill, text: subtleText, border: subtleBorder)
+        } else {
+            let names = hudControllers.prefix(2).joined(separator: ", ")
+            hudBadge?.stringValue = hudPaused ? "PAUSED" : (hudDirectRemote ? "DIRECT" : "REMOTE")
+            hudBadge?.textColor = hudPaused
+                ? NSColor(calibratedRed: 0.49, green: 0.83, blue: 0.99, alpha: 1.0)
+                : NSColor(calibratedRed: 0.99, green: 0.83, blue: 0.30, alpha: 1.0)
+            hudBadge?.layer?.backgroundColor = accentColor.withAlphaComponent(0.18).cgColor
+            hudLabel?.stringValue = names.isEmpty ? "Remote Control" : names
+
+            if hudPaused {
+                stylePillButton(
+                    hudPauseBtn,
+                    title: " Resume ",
+                    fill: NSColor(calibratedRed: 0.22, green: 0.74, blue: 0.97, alpha: 0.24),
+                    text: NSColor(calibratedRed: 0.73, green: 0.90, blue: 0.99, alpha: 1.0),
+                    border: NSColor(calibratedRed: 0.22, green: 0.74, blue: 0.97, alpha: 0.55)
+                )
+            } else {
+                stylePillButton(hudPauseBtn, title: " Pause ", fill: subtleFill, text: subtleText, border: subtleBorder)
+            }
+            stylePillButton(hudHideBtn, title: " Hide ", fill: subtleFill, text: subtleText, border: subtleBorder)
+
+            hudBadge?.isHidden = false
+            hudLabel?.isHidden = false
+            hudSep?.isHidden = false
+            hudPauseBtn?.isHidden = false
+            hudClearBtn?.isHidden = false
+            hudAppBtn?.isHidden = false
+            hudStopBtn?.isHidden = false
+        }
+        panel.layoutIfNeeded()
+        if let sz = panel.contentView?.fittingSize {
+            var f = panel.frame
+            let oldMidX = f.midX
+            let oldMaxY = f.maxY
+            f.size = NSSize(width: max(sz.width, 108), height: max(sz.height, 36))
+            f.origin.x = oldMidX - f.size.width / 2
+            f.origin.y = oldMaxY - f.size.height
+            panel.setFrame(f, display: true)
+        }
+        panel.orderFrontRegardless()
+        OverlayWindowRegistry.shared.updateHUD(panel: panel, visible: true)
+    }
+
+    private func updateCanvasVisibility() {
+        guard let view = canvasView, let win = canvasWindow else { return }
+        if view.hasAnyContent() {
+            if !win.isVisible {
+                win.orderFrontRegardless()
+            }
+            view.needsDisplay = true
+            if view.hasDynamicContent() && animTimer == nil {
+                animTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+                    self?.tickAnimation()
+                }
+            }
+        } else {
+            win.orderOut(nil)
+            animTimer?.invalidate()
+            animTimer = nil
+        }
+    }
+
+    private func tickAnimation() {
+        guard let view = canvasView else { return }
+        view.prune(now: ProcessInfo.processInfo.systemUptime)
+        view.needsDisplay = true
+        if !view.hasDynamicContent() {
+            animTimer?.invalidate()
+            animTimer = nil
+            if !view.hasAnyContent() {
+                canvasWindow?.orderOut(nil)
+            }
+        }
+    }
+
+    private func applyOnMain(_ cmd: OverlayBridgeCommand) {
+        switch cmd.kind {
+        case "hud":
+            let wasActive = hudActive
+            hudActive = cmd.active ?? false
+            hudPaused = cmd.paused ?? false
+            hudControllers = cmd.controllers ?? []
+            hudDirectRemote = cmd.direct_remote ?? false
+            if hudActive && !wasActive {
+                hudStartedAt = ProcessInfo.processInfo.systemUptime
+            }
+            if !hudActive {
+                hudHidden = false
+                hudPaused = false
+                hudStartedAt = 0
+            }
+            refreshHUD()
+
+        case "display":
+            if let d = cmd.display, d.width > 0, d.height > 0 {
+                let matched = NSScreen.screens.first { s in
+                    Int(s.frame.width.rounded()) == d.width && Int(s.frame.height.rounded()) == d.height
+                } ?? NSScreen.main
+                if let frame = matched?.frame, let win = canvasWindow {
+                    win.setFrame(frame, display: false)
+                }
+            }
+
+        case "annotation":
+            guard let ev = cmd.annotation else { return }
+            let (_, view) = ensureCanvasWindow()
+            let aid = ev.actor_id ?? "peer"
+            let aname = ev.actor_name ?? aid
+            let color = ev.color ?? "#F43F5E"
+            let pt = CGPoint(x: min(max(ev.x ?? 0, 0), 1), y: min(max(ev.y ?? 0, 0), 1))
+            let now = ProcessInfo.processInfo.systemUptime
+
+            switch ev.kind {
+            case "laser":
+                var trail = view.lasers[aid] ?? ScreenOverlayCanvasView.LaserTrail(name: aname, color: color, points: [])
+                trail.name = aname
+                trail.color = color
+                trail.points.append((pt, now))
+                if trail.points.count > 28 {
+                    trail.points.removeFirst(trail.points.count - 28)
+                }
+                view.lasers[aid] = trail
+            case "stroke_start":
+                if let sid = ev.stroke_id, !sid.isEmpty {
+                    view.strokes.append(ScreenOverlayCanvasView.Stroke(id: sid, actorId: aid, color: color, points: [pt]))
+                    if view.strokes.count > 80 {
+                        view.strokes.removeFirst(view.strokes.count - 80)
+                    }
+                }
+            case "stroke_point":
+                if let sid = ev.stroke_id {
+                    for i in stride(from: view.strokes.count - 1, through: 0, by: -1) {
+                        if view.strokes[i].id == sid && view.strokes[i].actorId == aid {
+                            if view.strokes[i].points.count < 600 {
+                                view.strokes[i].points.append(pt)
+                            }
+                            break
+                        }
+                    }
+                }
+            case "undo":
+                for i in stride(from: view.strokes.count - 1, through: 0, by: -1) {
+                    if view.strokes[i].actorId == aid {
+                        view.strokes.remove(at: i)
+                        break
+                    }
+                }
+            case "clear":
+                view.strokes.removeAll()
+                view.lasers.removeAll()
+            default:
+                break
+            }
+            updateCanvasVisibility()
+
+        case "cursor":
+            guard let c = cmd.cursor else { return }
+            let (_, view) = ensureCanvasWindow()
+            if c.visible == false || c.dual_mode != true {
+                view.cursors.removeValue(forKey: c.actor_id)
+            } else {
+                view.cursors[c.actor_id] = ScreenOverlayCanvasView.VirtualCursor(
+                    name: c.actor_name ?? c.actor_id,
+                    color: c.color ?? "#38BDF8",
+                    point: CGPoint(x: min(max(c.x, 0), 1), y: min(max(c.y, 0), 1)),
+                    clicking: c.clicking ?? false,
+                    dualMode: true,
+                    updatedAt: ProcessInfo.processInfo.systemUptime
+                )
+            }
+            updateCanvasVisibility()
+
+        case "clear_cursors":
+            canvasView?.cursors.removeAll()
+            updateCanvasVisibility()
+
+        case "clear_all":
+            hudActive = false
+            hudHidden = false
+            refreshHUD()
+            canvasView?.strokes.removeAll()
+            canvasView?.lasers.removeAll()
+            canvasView?.cursors.removeAll()
+            updateCanvasVisibility()
+
+        default:
+            break
+        }
+    }
+}
+
+private final class NativeOverlaySocketServer {
+    private let socketPath: String
+    private var listenFD: Int32 = -1
+    private var running = false
+    private let clientsLock = NSLock()
+    private var clientFDs = Set<Int32>()
+    private var uiController: NativeOverlayUIController?
+
+    init(socketPath: String) {
+        self.socketPath = socketPath
+    }
+
+    func start() -> Bool {
+        signal(SIGPIPE, SIG_IGN)
+        unlink(socketPath)
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = Array(socketPath.utf8)
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path) - 1
+        guard pathBytes.count <= maxLen else {
+            Darwin.close(fd)
+            return false
+        }
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: maxLen + 1) { dst in
+                for (i, b) in pathBytes.enumerated() {
+                    dst[i] = CChar(bitPattern: b)
+                }
+                dst[pathBytes.count] = 0
+            }
+        }
+        let bindRes = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.bind(fd, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard bindRes == 0 else {
+            Darwin.close(fd)
+            return false
+        }
+        chmod(socketPath, 0o600)
+        guard Darwin.listen(fd, 8) == 0 else {
+            Darwin.close(fd)
+            unlink(socketPath)
+            return false
+        }
+
+        uiController = NativeOverlayUIController(
+            onAction: { [weak self] action in
+                self?.broadcastEvent(action)
+            },
+            onRawEvent: { [weak self] rawJSON in
+                self?.broadcastRawJSON(rawJSON)
+            }
+        )
+        LocalMouseTracker.shared.start { [weak self] in
+            self?.broadcastEvent("local_mouse_active")
+        }
+
+        listenFD = fd
+        running = true
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            self?.acceptLoop()
+        }
+        return true
+    }
+
+    func stop() {
+        running = false
+        LocalMouseTracker.shared.stop()
+        uiController?.shutdown()
+        uiController = nil
+        if listenFD >= 0 {
+            Darwin.close(listenFD)
+            listenFD = -1
+        }
+        clientsLock.lock()
+        let fds = clientFDs
+        clientFDs.removeAll()
+        clientsLock.unlock()
+        for cfd in fds {
+            Darwin.close(cfd)
+        }
+        unlink(socketPath)
+    }
+
+    private func broadcastEvent(_ name: String) {
+        broadcastRawJSON("{\"event\":\"\(name)\"}")
+    }
+
+    private func broadcastRawJSON(_ line: String) {
+        let data = Data((line + "\n").utf8)
+        clientsLock.lock()
+        let fds = Array(clientFDs)
+        clientsLock.unlock()
+        for cfd in fds {
+            _ = writeAllFD(cfd, data)
+        }
+    }
+
+    private func acceptLoop() {
+        while running && listenFD >= 0 {
+            let clientFD = Darwin.accept(listenFD, nil, nil)
+            if clientFD < 0 {
+                if !running { break }
+                continue
+            }
+            var noSigPipe: Int32 = 1
+            setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            clientsLock.lock()
+            clientFDs.insert(clientFD)
+            clientsLock.unlock()
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                self?.handleClient(clientFD)
+            }
+        }
+    }
+
+    private func handleClient(_ fd: Int32) {
+        defer {
+            clientsLock.lock()
+            clientFDs.remove(fd)
+            clientsLock.unlock()
+            Darwin.close(fd)
+        }
+        let decoder = JSONDecoder()
+        var buffer = Data()
+        var chunk = [UInt8](repeating: 0, count: 8192)
+        while running {
+            let n = Darwin.read(fd, &chunk, chunk.count)
+            if n <= 0 { break }
+            buffer.append(chunk, count: n)
+            while let nlIndex = buffer.firstIndex(of: 0x0A) {
+                let lineData = buffer.subdata(in: 0..<nlIndex)
+                buffer.removeSubrange(0...nlIndex)
+                if lineData.isEmpty { continue }
+                guard let cmd = try? decoder.decode(OverlayBridgeCommand.self, from: lineData) else {
+                    continue
+                }
+                uiController?.apply(cmd)
+            }
         }
     }
 }

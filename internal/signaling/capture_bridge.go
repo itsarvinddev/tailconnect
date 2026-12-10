@@ -7,6 +7,7 @@ import (
 
 	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/input"
+	"github.com/itsarvinddev/tailassist/internal/overlay"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 )
 
@@ -67,6 +68,10 @@ func (s *Server) handleCaptureStop(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.guardedInput != nil {
 		s.guardedInput.ClearDisplayMapping()
+	}
+	if s.overlay != nil {
+		s.overlay.ApplyAnnotation(protocol.AnnotationEvent{Kind: protocol.AnnotationClear})
+		s.overlay.ClearCursors()
 	}
 	for _, rm := range s.manager.ListRooms() {
 		s.setRoomScreenShare(r.Context(), rm.ID, hostParticipantID, false, false)
@@ -164,6 +169,7 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 		_ = s.capturer.Stop()
 	}
 
+	showCursor := s.desiredHostShowCursor()
 	err := s.capturer.Start(context.Background(), capture.CaptureOptions{
 		DisplayID:        displayID,
 		TargetFPS:        fps,
@@ -171,6 +177,7 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 		BitrateKbps:      req.BitrateKbps,
 		AllowTestPattern: allowTest,
 		ResetPortalToken: req.ResetPortalToken,
+		ShowCursor:       &showCursor,
 		Audio: capture.AudioCaptureConfig{
 			Enabled:          audioEnabled,
 			ExcludeSelfAudio: excludeSelf,
@@ -235,12 +242,23 @@ func (s *Server) updateInputDisplayMapping(ctx context.Context, displayID string
 		return
 	}
 	displays, err := s.capturer.ListDisplays(ctx)
-	if err != nil || len(displays) <= 1 {
+	if err != nil || len(displays) == 0 {
 		s.guardedInput.ClearDisplayMapping()
 		return
 	}
 	target, ok := capture.FindDisplayByID(displays, displayID)
 	if !ok {
+		target = displays[0]
+	}
+	if s.overlay != nil && target.Width > 0 && target.Height > 0 {
+		s.overlay.SetDisplayBounds(overlay.DisplayRect{
+			X:      target.X,
+			Y:      target.Y,
+			Width:  target.Width,
+			Height: target.Height,
+		})
+	}
+	if len(displays) <= 1 {
 		s.guardedInput.ClearDisplayMapping()
 		return
 	}

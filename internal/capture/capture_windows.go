@@ -87,6 +87,8 @@ type WindowsCapturer struct {
 	done         chan struct{}
 	audio        *audioPipeline
 	exclusion    audioExclusion
+	showCursor   bool
+	lastOpts     *CaptureOptions
 	probeAt      time.Time
 	hasDDAGrab   bool
 	h264Encoder  string
@@ -96,7 +98,7 @@ type WindowsCapturer struct {
 
 // NewPlatformCapturer returns the Windows DXGI / MediaFoundation capturer.
 func NewPlatformCapturer() Capturer {
-	return &WindowsCapturer{}
+	return &WindowsCapturer{showCursor: true}
 }
 
 func (c *WindowsCapturer) BackendName() string { return "windows-dxgi-mediafoundation" }
@@ -112,12 +114,16 @@ func (c *WindowsCapturer) probeRuntime(ctx context.Context, ffmpegPath string) (
 
 	if ffmpegPath != "" {
 		fCtx, fCancel := context.WithTimeout(ctx, 2*time.Second)
-		filtersOut, _ := exec.CommandContext(fCtx, ffmpegPath, "-hide_banner", "-filters").CombinedOutput()
+		fCmd := exec.CommandContext(fCtx, ffmpegPath, "-hide_banner", "-filters")
+		fCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+		filtersOut, _ := fCmd.CombinedOutput()
 		fCancel()
 		ddagrab = supportsWindowsDDAGrab(string(filtersOut))
 
 		eCtx, eCancel := context.WithTimeout(ctx, 2*time.Second)
-		encOut, _ := exec.CommandContext(eCtx, ffmpegPath, "-hide_banner", "-encoders").CombinedOutput()
+		eCmd := exec.CommandContext(eCtx, ffmpegPath, "-hide_banner", "-encoders")
+		eCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+		encOut, _ := eCmd.CombinedOutput()
 		eCancel()
 		h264Enc = selectWindowsH264Encoder(string(encOut))
 	} else {
@@ -274,6 +280,7 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 	reqCodec := strings.ToLower(strings.TrimSpace(opts.Codec))
 	useH264 := reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && !opts.AllowTestPattern)
 
+	showCursor := opts.ShowCursorEnabled()
 	args := buildWindowsCaptureArgs(windowsCaptureArgSpec{
 		DisplayID:        displayID,
 		Target:           target,
@@ -282,10 +289,12 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 		UseH264:          useH264,
 		H264Encoder:      h264Enc,
 		UseDDAGrab:       ddagrab && !opts.AllowTestPattern,
+		HideCursor:       !showCursor,
 		AllowTestPattern: opts.AllowTestPattern,
 	})
 
 	cmd := exec.CommandContext(runCtx, ffmpegPath, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
@@ -299,10 +308,16 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 		return err
 	}
 
+	optsCopy := opts
+	sc := showCursor
+	optsCopy.ShowCursor = &sc
+
 	done := make(chan struct{})
 	c.running = true
 	c.cancel = cancel
 	c.done = done
+	c.showCursor = showCursor
+	c.lastOpts = &optsCopy
 	c.mu.Unlock()
 
 	// Audio starts outside the lock: it shells out and may probe the OS.
@@ -437,4 +452,26 @@ func (c *WindowsCapturer) IsRunning() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.running
+}
+
+// SetShowCursor updates whether the Windows host OS cursor is drawn into the
+// captured video stream (ddagrab/gdigrab draw_mouse=0 vs draw_mouse=1).
+func (c *WindowsCapturer) SetShowCursor(show bool) error {
+	c.mu.Lock()
+	if !c.running || c.lastOpts == nil {
+		c.showCursor = show
+		c.mu.Unlock()
+		return nil
+	}
+	if c.showCursor == show {
+		c.mu.Unlock()
+		return nil
+	}
+	nextOpts := *c.lastOpts
+	sc := show
+	nextOpts.ShowCursor = &sc
+	c.mu.Unlock()
+
+	_ = c.Stop()
+	return c.Start(context.Background(), nextOpts)
 }

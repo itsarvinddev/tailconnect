@@ -42,8 +42,11 @@ interface ActiveGuestLink {
   initialParticipantId?: string;
   initialApprovalState?: ApprovalState;
   initialDisplayName?: string;
+  knownIdentity?: boolean;
+  directRemote?: boolean;
   proxyPrefix?: string;
   remoteHostLabel?: string;
+  remoteHostOS?: string;
 }
 
 export function App() {
@@ -146,7 +149,10 @@ export function App() {
           env.type === 'chat_message' ||
           env.type === 'transfer_update' ||
           env.type === 'clipboard_event' ||
-          env.type === 'permission_update'
+          env.type === 'permission_update' ||
+          env.type === 'annotation' ||
+          env.type === 'peer_joined' ||
+          env.type === 'peer_left'
         ) {
           hostSignalSeqRef.current += 1;
           setHostSignal({ seq: hostSignalSeqRef.current, env });
@@ -158,7 +164,8 @@ export function App() {
   }, [guestLink, primaryRoomId, primaryRoomToken, loadState]);
 
   const pendingTotal = rooms.reduce((sum, room) => sum + room.pending_count, 0);
-  const onlinePeerCount = peers.filter((p) => p.online).length;
+  const controllablePeers = peers.filter((p) => !p.is_current_machine && Boolean(p.is_tailassist));
+  const onlinePeerCount = controllablePeers.filter((p) => p.online).length;
 
   const isOffline = health?.status !== 'ok';
   const needsLogin = tailnetStatus?.mode === 'tailnet' && !tailnetStatus.ready;
@@ -188,35 +195,50 @@ export function App() {
     };
   }, [guestLink?.proxyPrefix]);
 
-  const handleJoinResolved = useCallback((result: JoinModalResult) => {
-    setJoinModalOpen(false);
-    setApiBasePath(result.proxyPrefix);
-    setGuestLink({
-      roomId: result.roomId,
-      token: result.token,
-      initialPin: result.pin,
-      initialParticipantId: result.participantId,
-      initialApprovalState: result.approvalState,
-      initialDisplayName: result.displayName,
-      proxyPrefix: result.proxyPrefix,
-      remoteHostLabel: result.hostLabel,
-    });
-  }, []);
+  const hasKnownLocalIdentity = Boolean(
+    tailnetStatus?.self_display_name?.trim() || tailnetStatus?.self_login?.trim(),
+  );
 
   const localDisplayName = useCallback(() => {
-    const base =
-      tailnetStatus?.self_display_name ||
-      tailnetStatus?.hostname ||
-      health?.hostname ||
-      'Remote Peer';
-    const osTag = health?.host_os?.split('/')[0];
-    return osTag ? `${base} (${osTag})` : base;
+    const display = tailnetStatus?.self_display_name?.trim();
+    if (display) return display;
+    const login = tailnetStatus?.self_login?.trim();
+    if (login) {
+      const localPart = login.split('@')[0]?.trim();
+      if (localPart) return localPart;
+      return login;
+    }
+    const host = tailnetStatus?.hostname?.trim() || health?.hostname?.trim() || '';
+    if (host && host.toLowerCase() !== 'tailassist') return host;
+    return 'Remote Peer';
   }, [
     tailnetStatus?.self_display_name,
+    tailnetStatus?.self_login,
     tailnetStatus?.hostname,
     health?.hostname,
-    health?.host_os,
   ]);
+
+  const handleJoinResolved = useCallback(
+    (result: JoinModalResult) => {
+      setJoinModalOpen(false);
+      setApiBasePath(result.proxyPrefix);
+      const resolvedName =
+        result.displayName?.trim() || (hasKnownLocalIdentity ? localDisplayName() : undefined);
+      setGuestLink({
+        roomId: result.roomId,
+        token: result.token,
+        initialPin: result.pin,
+        initialParticipantId: result.participantId,
+        initialApprovalState: result.approvalState,
+        initialDisplayName: resolvedName,
+        knownIdentity: hasKnownLocalIdentity || Boolean(result.displayName?.trim()),
+        directRemote: result.directRemote,
+        proxyPrefix: result.proxyPrefix,
+        remoteHostLabel: result.hostLabel,
+      });
+    },
+    [hasKnownLocalIdentity, localDisplayName],
+  );
 
   // TeamViewer-style direct in-app connection to any Tailnet machine or Host+PIN.
   // Never opens an external browser tab — connects straight inside TailAssist via
@@ -261,8 +283,59 @@ export function App() {
           initialParticipantId: resp.participant.id,
           initialApprovalState: resp.participant.approval_state,
           initialDisplayName: resp.participant.display_name || myName,
+          knownIdentity: true,
+          directRemote: Boolean(resp.direct_remote),
           proxyPrefix: probe.proxy_prefix,
           remoteHostLabel: probe.target || cleanTarget,
+          remoteHostOS: probe.health?.host_os,
+        });
+      } catch (err) {
+        setApiBasePath('');
+        throw err;
+      }
+    },
+    [localDisplayName],
+  );
+
+  // One-click Direct Remote Access to any of your OWN Tailscale devices:
+  // skips meeting lobby, skips PIN, skips approval prompt, starts screen share
+  // & remote control immediately, and shows the floating hideable HUD on the controlled screen.
+  const handleDirectRemoteAccessPeer = useCallback(
+    async (peer: TailnetPeer) => {
+      const target = peer.dns_name || peer.tailnet_ips?.[0];
+      if (!target) {
+        throw new Error(`No reachable Tailscale address for ${peer.hostname}.`);
+      }
+      const probe = await api.probeRemoteHost(target);
+      if (!probe.reachable || !probe.proxy_prefix) {
+        throw new Error(
+          probe.error
+            ? `Could not reach ${peer.hostname} (${probe.error}). Make sure TailAssist is open on that computer.`
+            : `TailAssist is not running on ${peer.hostname}. Open TailAssist on that computer first.`,
+        );
+      }
+      const myName = localDisplayName();
+      setApiBasePath(probe.proxy_prefix);
+      try {
+        const resp = await api.directRemoteAccess({
+          display_name: myName,
+          direct_remote: true,
+        });
+        if (!resp.room_id || !resp.token) {
+          throw new Error('Remote device returned an incomplete session response.');
+        }
+        setGuestLink({
+          roomId: resp.room_id,
+          token: resp.token,
+          initialPin: resp.pin,
+          initialParticipantId: resp.participant.id,
+          initialApprovalState: resp.participant.approval_state,
+          initialDisplayName: resp.participant.display_name || myName,
+          knownIdentity: true,
+          directRemote: true,
+          proxyPrefix: probe.proxy_prefix,
+          remoteHostLabel: peer.machine_name || peer.hostname || probe.target || target,
+          remoteHostOS: probe.health?.host_os || peer.os,
         });
       } catch (err) {
         setApiBasePath('');
@@ -339,7 +412,10 @@ export function App() {
         initialParticipantId={guestLink.initialParticipantId}
         initialApprovalState={guestLink.initialApprovalState}
         initialDisplayName={guestLink.initialDisplayName}
+        knownIdentity={guestLink.knownIdentity}
+        directRemote={guestLink.directRemote}
         remoteHostLabel={guestLink.remoteHostLabel}
+        remoteHostOS={guestLink.remoteHostOS}
         onExitGuestMode={() => {
           setApiBasePath('');
           window.history.replaceState({}, '', '/');
@@ -349,10 +425,10 @@ export function App() {
     );
   }
 
-  // Live Session owns the full viewport so the remote screen is the primary interface.
+  // Live Session owns the exact viewport height so nothing ever scrolls the outer desktop window.
   if (view === 'session' && activeRoom) {
     return (
-      <div className="flex min-h-dvh flex-col bg-canvas text-ink">
+      <div className="flex h-dvh w-screen flex-col overflow-hidden bg-canvas text-ink">
         <Suspense fallback={<ViewLoadingFallback />}>
           <SessionWorkspace
             hostRoom={activeRoom}
@@ -370,7 +446,7 @@ export function App() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-canvas text-ink md:grid md:grid-cols-[224px_minmax(0,1fr)]">
+    <div className="flex h-dvh w-screen flex-col overflow-hidden bg-canvas text-ink md:grid md:grid-cols-[224px_minmax(0,1fr)]">
       {/* Mobile Top Bar */}
       <header className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-line bg-rail px-3.5 py-2.5 md:hidden">
         <div className="flex min-w-0 items-center gap-2">
@@ -420,7 +496,7 @@ export function App() {
       </header>
 
       {/* Desktop Left Navigation Rail */}
-      <aside className="hidden border-r border-line bg-rail md:sticky md:top-0 md:flex md:h-screen md:flex-col md:justify-between md:p-3">
+      <aside className="hidden h-full overflow-y-auto border-r border-line bg-rail md:flex md:flex-col md:justify-between md:p-3">
         <div className="space-y-4">
           <div className="flex items-center justify-between px-2 pt-1">
             <div className="flex items-center gap-2.5">
@@ -533,7 +609,7 @@ export function App() {
       </aside>
 
       {/* Main Workbench Pane */}
-      <main className="flex min-w-0 flex-1 flex-col bg-canvas">
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-canvas">
         {/* Global Incoming Meeting Join Request Banner */}
         {pendingRequests.length > 0 && (
           <div className="divide-y divide-line border-b border-warn/40 bg-warn-soft/80">
@@ -603,6 +679,7 @@ export function App() {
             }}
             onOpenJoinModal={() => setJoinModalOpen(true)}
             onConnectPeer={handleConnectPeer}
+            onDirectRemotePeer={handleDirectRemoteAccessPeer}
             onConnectTarget={handleConnectTarget}
             onResolveJoin={handleJoinResolved}
           />

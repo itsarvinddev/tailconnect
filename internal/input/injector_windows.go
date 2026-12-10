@@ -12,8 +12,9 @@ import (
 )
 
 var (
-	user32DLL     = syscall.NewLazyDLL("user32.dll")
-	procSendInput = user32DLL.NewProc("SendInput")
+	user32DLL         = syscall.NewLazyDLL("user32.dll")
+	procSendInput     = user32DLL.NewProc("SendInput")
+	procMapVirtualKey = user32DLL.NewProc("MapVirtualKeyW")
 )
 
 const (
@@ -37,8 +38,39 @@ const (
 	xButton1 = 0x0001
 	xButton2 = 0x0002
 
-	keyEventFKeyUp = 0x0002
+	keyEventFExtendedKey = 0x0001
+	keyEventFKeyUp       = 0x0002
+
+	vkLShift   uint16 = 0xA0
+	vkRShift   uint16 = 0xA1
+	vkLControl uint16 = 0xA2
+	vkRControl uint16 = 0xA3
+	vkLMenu    uint16 = 0xA4
+	vkRMenu    uint16 = 0xA5
+	vkLWin     uint16 = 0x5B
+	vkRWin     uint16 = 0x5C
 )
+
+func isWindowsModifierVK(vk uint16) bool {
+	switch vk {
+	case vkLShift, vkRShift, vkLControl, vkRControl, vkLMenu, vkRMenu, vkLWin, vkRWin:
+		return true
+	}
+	return false
+}
+
+func isExtendedWindowsVK(vk uint16) bool {
+	switch vk {
+	case 0x21, 0x22, 0x23, 0x24, // PageUp, PageDown, End, Home
+		0x25, 0x26, 0x27, 0x28, // Arrow keys
+		0x2C, 0x2D, 0x2E, // PrintScreen, Insert, Delete
+		0x5B, 0x5C, 0x5D, // LWin, RWin, Apps/ContextMenu
+		0x6F,       // Numpad Divide
+		0xA3, 0xA5: // RControl, RMenu (Right Alt)
+		return true
+	}
+	return false
+}
 
 type winMouseInput struct {
 	DX        int32
@@ -69,6 +101,7 @@ type winInput struct {
 type WindowsInjector struct {
 	mu             sync.Mutex
 	pressedKeys    map[uint16]struct{}
+	syntheticMods  map[uint16]struct{}
 	pressedButtons map[protocol.MouseButton]struct{}
 }
 
@@ -76,6 +109,7 @@ type WindowsInjector struct {
 func NewPlatformInjector() Injector {
 	return &WindowsInjector{
 		pressedKeys:    make(map[uint16]struct{}),
+		syntheticMods:  make(map[uint16]struct{}),
 		pressedButtons: make(map[protocol.MouseButton]struct{}),
 	}
 }
@@ -145,16 +179,93 @@ func (i *WindowsInjector) Inject(ctx context.Context, ev protocol.InputEvent) er
 		if !ok {
 			return nil
 		}
+		isMod := isWindowsModifierVK(vk)
 		var flags uint32
-		if ev.Kind == protocol.InputKeyUp {
-			flags = keyEventFKeyUp
-			delete(i.pressedKeys, vk)
-		} else {
-			i.pressedKeys[vk] = struct{}{}
+		if isExtendedWindowsVK(vk) {
+			flags |= keyEventFExtendedKey
 		}
-		return sendKey(winKeybdInput{VK: vk, Flags: flags})
+		if ev.Kind == protocol.InputKeyDown {
+			if !isMod && len(ev.Modifiers) > 0 {
+				i.ensureSyntheticWinModsLocked(ev.Modifiers)
+			}
+			i.pressedKeys[vk] = struct{}{}
+			delete(i.syntheticMods, vk)
+			scan, _, _ := procMapVirtualKey.Call(uintptr(vk), 0)
+			return sendKey(winKeybdInput{VK: vk, Scan: uint16(scan), Flags: flags})
+		}
+
+		flags |= keyEventFKeyUp
+		delete(i.pressedKeys, vk)
+		delete(i.syntheticMods, vk)
+		scan, _, _ := procMapVirtualKey.Call(uintptr(vk), 0)
+		err := sendKey(winKeybdInput{VK: vk, Scan: uint16(scan), Flags: flags})
+		if !isMod && len(i.syntheticMods) > 0 {
+			i.releaseSyntheticWinModsLocked(ev.Modifiers)
+		}
+		return err
 	}
 	return nil
+}
+
+func parseWantedWinMods(modifiers []string) (ctrl, shift, alt, meta bool) {
+	for _, m := range modifiers {
+		switch m {
+		case "ctrl", "control", "Ctrl", "Control":
+			ctrl = true
+		case "shift", "Shift":
+			shift = true
+		case "alt", "option", "Alt", "Option":
+			alt = true
+		case "meta", "cmd", "command", "super", "Meta", "Cmd":
+			meta = true
+		}
+	}
+	return
+}
+
+func (i *WindowsInjector) ensureSyntheticWinModsLocked(modifiers []string) {
+	wantCtrl, wantShift, wantAlt, wantMeta := parseWantedWinMods(modifiers)
+	pressIfMissing := func(want bool, left, right uint16) {
+		if !want {
+			return
+		}
+		_, hasL := i.pressedKeys[left]
+		_, hasR := i.pressedKeys[right]
+		if !hasL && !hasR {
+			i.pressedKeys[left] = struct{}{}
+			i.syntheticMods[left] = struct{}{}
+			var fl uint32
+			if isExtendedWindowsVK(left) {
+				fl |= keyEventFExtendedKey
+			}
+			scan, _, _ := procMapVirtualKey.Call(uintptr(left), 0)
+			_ = sendKey(winKeybdInput{VK: left, Scan: uint16(scan), Flags: fl})
+		}
+	}
+	pressIfMissing(wantCtrl, vkLControl, vkRControl)
+	pressIfMissing(wantShift, vkLShift, vkRShift)
+	pressIfMissing(wantAlt, vkLMenu, vkRMenu)
+	pressIfMissing(wantMeta, vkLWin, vkRWin)
+}
+
+func (i *WindowsInjector) releaseSyntheticWinModsLocked(stillWanted []string) {
+	wantCtrl, wantShift, wantAlt, wantMeta := parseWantedWinMods(stillWanted)
+	for modVK := range i.syntheticMods {
+		keep := (modVK == vkLControl && wantCtrl) ||
+			(modVK == vkLShift && wantShift) ||
+			(modVK == vkLMenu && wantAlt) ||
+			(modVK == vkLWin && wantMeta)
+		if !keep {
+			delete(i.syntheticMods, modVK)
+			delete(i.pressedKeys, modVK)
+			fl := uint32(keyEventFKeyUp)
+			if isExtendedWindowsVK(modVK) {
+				fl |= keyEventFExtendedKey
+			}
+			scan, _, _ := procMapVirtualKey.Call(uintptr(modVK), 0)
+			_ = sendKey(winKeybdInput{VK: modVK, Scan: uint16(scan), Flags: fl})
+		}
+	}
 }
 
 func (i *WindowsInjector) ReleaseAll(_ context.Context) error {
@@ -162,13 +273,19 @@ func (i *WindowsInjector) ReleaseAll(_ context.Context) error {
 	defer i.mu.Unlock()
 
 	for vk := range i.pressedKeys {
-		_ = sendKey(winKeybdInput{VK: vk, Flags: keyEventFKeyUp})
+		flags := uint32(keyEventFKeyUp)
+		if isExtendedWindowsVK(vk) {
+			flags |= keyEventFExtendedKey
+		}
+		scan, _, _ := procMapVirtualKey.Call(uintptr(vk), 0)
+		_ = sendKey(winKeybdInput{VK: vk, Scan: uint16(scan), Flags: flags})
 	}
 	for btn := range i.pressedButtons {
 		flags, mouseData := winButtonFlags(btn, false)
 		_ = sendMouse(winMouseInput{MouseData: mouseData, Flags: flags})
 	}
 	clear(i.pressedKeys)
+	clear(i.syntheticMods)
 	clear(i.pressedButtons)
 	return nil
 }

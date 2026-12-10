@@ -67,11 +67,20 @@ type CaptureOptions struct {
 	TargetFPS        int
 	Codec            string // e.g. "vp8", "h264", "av1"
 	BitrateKbps      int
-	AllowTestPattern bool // Allows synthetic VP8 test stream on headless hosts
-	ResetPortalToken bool // Forces Wayland ScreenCast portal picker to re-open
+	AllowTestPattern bool  // Allows synthetic VP8 test stream on headless hosts
+	ResetPortalToken bool  // Forces Wayland ScreenCast portal picker to re-open
+	ShowCursor       *bool // nil defaults to true; false hides host OS cursor from captured video
 	Audio            AudioCaptureConfig
 	OnVideoFrame     func(VideoFrame)
 	OnAudioFrame     func(AudioFrame)
+}
+
+// ShowCursorEnabled returns whether the host OS cursor should be captured in video.
+func (o CaptureOptions) ShowCursorEnabled() bool {
+	if o.ShowCursor == nil {
+		return true
+	}
+	return *o.ShowCursor
 }
 
 // VideoFrame represents an encoded captured video frame ready for WebRTC RTP packetization.
@@ -106,6 +115,19 @@ type Capturer interface {
 // that can emit an immediate IDR keyframe when a viewer joins or sends RTCP PLI.
 type KeyframeRequester interface {
 	RequestKeyframe() error
+}
+
+// CursorVisibilitySetter is optionally implemented by capturers that support
+// showing or hiding the host OS cursor in the captured screen stream.
+type CursorVisibilitySetter interface {
+	SetShowCursor(show bool) error
+}
+
+// LiveTuner is optionally implemented by native hardware capturers (such as
+// macOS ScreenCaptureKit + VideoToolbox) that can adjust FPS and bitrate
+// in-place without tearing down or restarting the capture pipeline.
+type LiveTuner interface {
+	Tune(fps, bitrateKbps int) error
 }
 
 // ScreenPermissionProber is optionally implemented on platforms (like macOS)

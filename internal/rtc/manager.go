@@ -625,6 +625,22 @@ func (m *Manager) RoomTransportSummary(roomID string) (connected bool, relayed b
 	return connected, relayed
 }
 
+// UnpublishPeerKind tears down active Meet tracks of the given kind ("video" or
+// "audio") published by peerID in roomID so subscribers immediately drop stale
+// camera/mic tracks rather than displaying a frozen last frame.
+func (m *Manager) UnpublishPeerKind(roomID, peerID, kind string) {
+	m.mu.RLock()
+	rs := m.rooms[roomID]
+	var sfu *HostMiniSFU
+	if rs != nil {
+		sfu = rs.sfu
+	}
+	m.mu.RUnlock()
+	if sfu != nil {
+		sfu.UnpublishKind(peerID, kind)
+	}
+}
+
 // MeetStats returns Host Mini-SFU forwarding statistics for roomID.
 func (m *Manager) MeetStats(roomID string) MiniSFUStats {
 	m.mu.RLock()

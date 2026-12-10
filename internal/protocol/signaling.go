@@ -60,6 +60,8 @@ type Room struct {
 	HostName      string        `json:"host_name"`
 	Token         string        `json:"token,omitempty"`
 	PIN           string        `json:"pin,omitempty"`
+	RequirePIN    bool          `json:"require_pin"`
+	DirectRemote  bool          `json:"direct_remote,omitempty"`
 	SharePath     string        `json:"share_path"`
 	CreatedAt     time.Time     `json:"created_at"`
 	ExpiresAt     time.Time     `json:"expires_at"`
@@ -75,6 +77,7 @@ type HealthResponse struct {
 	Version              string    `json:"version"`
 	Mode                 string    `json:"mode"`
 	Hostname             string    `json:"hostname"`
+	MachineName          string    `json:"machine_name,omitempty"`
 	HostOS               string    `json:"host_os,omitempty"`
 	InputBackend         string    `json:"input_backend,omitempty"`
 	InputReady           bool      `json:"input_ready"`
@@ -98,9 +101,31 @@ type HealthResponse struct {
 
 // CreateRoomRequest is sent to POST /api/rooms.
 type CreateRoomRequest struct {
-	Title      string   `json:"title"`
-	Mode       RoomMode `json:"mode,omitempty"`
-	TTLMinutes int      `json:"ttl_minutes,omitempty"`
+	Title           string   `json:"title"`
+	Mode            RoomMode `json:"mode,omitempty"`
+	TTLMinutes      int      `json:"ttl_minutes,omitempty"`
+	RequirePIN      *bool    `json:"require_pin,omitempty"`
+	HostDisplayName string   `json:"host_display_name,omitempty"`
+	DirectRemote    bool     `json:"direct_remote,omitempty"`
+}
+
+// UpdateRoomSettingsRequest is sent to PATCH /api/rooms/{id}/settings.
+type UpdateRoomSettingsRequest struct {
+	RequirePIN *bool `json:"require_pin,omitempty"`
+}
+
+// RoomInfoResponse is returned by GET /api/rooms/{id}/info?token=... so joining
+// clients know whether a join code (PIN) is required and whether their Tailscale
+// display name is already verified (skipping redundant name prompts).
+type RoomInfoResponse struct {
+	RoomID            string `json:"room_id"`
+	Title             string `json:"title"`
+	HostName          string `json:"host_name"`
+	RequirePIN        bool   `json:"require_pin"`
+	DirectRemote      bool   `json:"direct_remote,omitempty"`
+	CallerKnown       bool   `json:"caller_known"`
+	CallerDisplayName string `json:"caller_display_name,omitempty"`
+	CallerLogin       string `json:"caller_login,omitempty"`
 }
 
 // Validate validates a CreateRoomRequest.
@@ -133,11 +158,12 @@ type JoinRoomRequest struct {
 }
 
 // Validate checks required fields on a JoinRoomRequest.
+// PIN presence is enforced by the room manager when Room.RequirePIN is true.
 func (r JoinRoomRequest) Validate() error {
 	if strings.TrimSpace(r.Token) == "" {
 		return errors.New("token is required")
 	}
-	if len(strings.TrimSpace(r.PIN)) != 6 {
+	if pin := strings.TrimSpace(r.PIN); pin != "" && len(pin) != 6 {
 		return errors.New("pin must be a 6-digit code")
 	}
 	if strings.TrimSpace(r.DisplayName) == "" {
@@ -151,10 +177,11 @@ func (r JoinRoomRequest) Validate() error {
 
 // JoinRoomResponse is returned by POST /api/rooms/{id}/join.
 type JoinRoomResponse struct {
-	RoomID      string      `json:"room_id"`
-	Token       string      `json:"token,omitempty"`
-	PIN         string      `json:"pin,omitempty"`
-	Participant Participant `json:"participant"`
+	RoomID       string      `json:"room_id"`
+	Token        string      `json:"token,omitempty"`
+	PIN          string      `json:"pin,omitempty"`
+	DirectRemote bool        `json:"direct_remote,omitempty"`
+	Participant  Participant `json:"participant"`
 }
 
 // JoinByPINRequest is sent to POST /api/rooms/join-by-pin (TeamViewer-style
@@ -168,7 +195,8 @@ type JoinByPINRequest struct {
 // DirectConnectRequest is sent to POST /api/connect-request by another verified
 // Tailscale peer clicking "Connect" on this machine in the Desktop App.
 type DirectConnectRequest struct {
-	DisplayName string `json:"display_name"`
+	DisplayName  string `json:"display_name"`
+	DirectRemote bool   `json:"direct_remote,omitempty"`
 }
 
 // ApproveParticipantRequest is sent to POST /api/rooms/{id}/approve.

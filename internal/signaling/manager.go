@@ -107,9 +107,18 @@ func (m *Manager) CreateRoom(req protocol.CreateRoomRequest) (protocol.Room, err
 	if mode == "" {
 		mode = protocol.RoomModeGuestFunnel
 	}
+	hostDisplay := strings.TrimSpace(req.HostDisplayName)
+	if hostDisplay == "" {
+		hostDisplay = m.hostName
+	}
 	title := strings.TrimSpace(req.Title)
 	if title == "" {
-		title = fmt.Sprintf("%s Session", m.hostName)
+		title = fmt.Sprintf("%s Meeting", hostDisplay)
+	}
+
+	requirePIN := true
+	if req.RequirePIN != nil {
+		requirePIN = *req.RequirePIN
 	}
 
 	ttl := m.defaultTTL
@@ -120,7 +129,7 @@ func (m *Manager) CreateRoom(req protocol.CreateRoomRequest) (protocol.Room, err
 	now := m.now()
 	hostParticipant := &protocol.Participant{
 		ID:            "p_host",
-		DisplayName:   m.hostName + " (Host)",
+		DisplayName:   hostDisplay,
 		Role:          protocol.RoleHost,
 		ApprovalState: protocol.ApprovalApproved,
 		InputGranted:  true,
@@ -130,16 +139,18 @@ func (m *Manager) CreateRoom(req protocol.CreateRoomRequest) (protocol.Room, err
 
 	rec := &roomRecord{
 		room: protocol.Room{
-			ID:        roomID,
-			Title:     title,
-			Mode:      mode,
-			HostName:  m.hostName,
-			Token:     token,
-			PIN:       pin,
-			SharePath: fmt.Sprintf("/?room=%s&token=%s", roomID, token),
-			CreatedAt: now,
-			ExpiresAt: now.Add(ttl),
-			Closed:    false,
+			ID:           roomID,
+			Title:        title,
+			Mode:         mode,
+			HostName:     hostDisplay,
+			Token:        token,
+			PIN:          pin,
+			RequirePIN:   requirePIN,
+			DirectRemote: req.DirectRemote,
+			SharePath:    fmt.Sprintf("/?room=%s&token=%s", roomID, token),
+			CreatedAt:    now,
+			ExpiresAt:    now.Add(ttl),
+			Closed:       false,
 		},
 		participants: map[string]*protocol.Participant{
 			hostParticipant.ID: hostParticipant,
@@ -177,6 +188,24 @@ func (m *Manager) ListRooms() []protocol.Room {
 // ActiveRoomCount returns the count of active rooms.
 func (m *Manager) ActiveRoomCount() int {
 	return len(m.ListRooms())
+}
+
+// SetRoomRequirePIN toggles whether new participants must enter the 6-digit
+// join code (PIN) when joining roomID.
+func (m *Manager) SetRoomRequirePIN(roomID string, requirePIN bool) (protocol.Room, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rec, err := m.getOpenRoomLocked(roomID)
+	if err != nil {
+		return protocol.Room{}, err
+	}
+	rec.room.RequirePIN = requirePIN
+	if !requirePIN {
+		rec.failedPINCount = 0
+		rec.pinLockedUntil = time.Time{}
+	}
+	return m.snapshotLocked(rec), nil
 }
 
 // GetRoom returns the current snapshot of a room by ID.
@@ -276,24 +305,27 @@ func (m *Manager) RequestJoin(roomID string, req protocol.JoinRoomRequest, tailn
 	}
 
 	now := m.now()
-	if !rec.pinLockedUntil.IsZero() && now.Before(rec.pinLockedUntil) {
-		return protocol.Participant{}, ErrTooManyPINAttempts
-	}
-	if !rec.pinLockedUntil.IsZero() && !now.Before(rec.pinLockedUntil) {
+	if rec.room.RequirePIN {
+		if !rec.pinLockedUntil.IsZero() && now.Before(rec.pinLockedUntil) {
+			return protocol.Participant{}, ErrTooManyPINAttempts
+		}
+		if !rec.pinLockedUntil.IsZero() && !now.Before(rec.pinLockedUntil) {
+			rec.failedPINCount = 0
+			rec.pinLockedUntil = time.Time{}
+		}
+
+		cleanPIN := strings.TrimSpace(req.PIN)
+		if len(cleanPIN) != 6 || subtle.ConstantTimeCompare([]byte(cleanPIN), []byte(rec.room.PIN)) != 1 {
+			rec.failedPINCount++
+			if rec.failedPINCount >= maxFailedPINAttempts {
+				rec.pinLockedUntil = now.Add(pinLockoutWindow)
+				return protocol.Participant{}, ErrTooManyPINAttempts
+			}
+			return protocol.Participant{}, ErrInvalidPIN
+		}
 		rec.failedPINCount = 0
 		rec.pinLockedUntil = time.Time{}
 	}
-
-	if subtle.ConstantTimeCompare([]byte(req.PIN), []byte(rec.room.PIN)) != 1 {
-		rec.failedPINCount++
-		if rec.failedPINCount >= maxFailedPINAttempts {
-			rec.pinLockedUntil = now.Add(pinLockoutWindow)
-			return protocol.Participant{}, ErrTooManyPINAttempts
-		}
-		return protocol.Participant{}, ErrInvalidPIN
-	}
-	rec.failedPINCount = 0
-	rec.pinLockedUntil = time.Time{}
 
 	pid, err := randomPrefixedID("p_", 6)
 	if err != nil {
@@ -398,6 +430,25 @@ func (m *Manager) SetParticipantInputGrant(roomID, participantID string, grant b
 	p.InputGranted = grant
 	p.UpdatedAt = m.now()
 	return *p, nil
+}
+
+// LeaveParticipant removes a departed non-host participant from roomID so active
+// member lists, Meet avatar grids, and counts update immediately.
+func (m *Manager) LeaveParticipant(roomID, participantID string) (protocol.Participant, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rec, ok := m.rooms[roomID]
+	if !ok {
+		return protocol.Participant{}, false
+	}
+	p, ok := rec.participants[participantID]
+	if !ok || p.Role == protocol.RoleHost {
+		return protocol.Participant{}, false
+	}
+	cp := *p
+	delete(rec.participants, participantID)
+	return cp, true
 }
 
 // RevokeAllInputGrants clears remote input control for all non-host participants

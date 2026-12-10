@@ -29,13 +29,18 @@ type LinuxCapturer struct {
 	portal        *waylandPortalSession
 	restoreToken  string
 	lastDisplayID string
+	showCursor    bool
+	lastOpts      *CaptureOptions
 	audio         *audioPipeline
 	exclusion     audioExclusion
 }
 
 // NewPlatformCapturer returns the Linux PipeWire/X11/VAAPI capturer.
 func NewPlatformCapturer() Capturer {
-	return &LinuxCapturer{}
+	return &LinuxCapturer{
+		restoreToken: loadWaylandRestoreToken(),
+		showCursor:   true,
+	}
 }
 
 func (c *LinuxCapturer) BackendName() string { return "linux-pipewire-vaapi" }
@@ -94,9 +99,15 @@ func (c *LinuxCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	}
 }
 
-// ListDisplays enumerates active displays via xrandr or DRM sysfs, falling back
-// cleanly to a virtual 1080p display on headless Linux servers.
+// ListDisplays enumerates active displays via GNOME Mutter DisplayConfig (on
+// Wayland), xrandr, or DRM sysfs, falling back cleanly to a virtual 1080p
+// display on headless Linux servers.
 func (c *LinuxCapturer) ListDisplays(ctx context.Context) ([]DisplayInfo, error) {
+	if strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) != "" {
+		if displays, err := listMutterDisplays(ctx); err == nil && len(displays) > 0 {
+			return displays, nil
+		}
+	}
 	if strings.TrimSpace(os.Getenv("DISPLAY")) != "" {
 		if xrandrPath, err := exec.LookPath("xrandr"); err == nil {
 			cmdCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -161,7 +172,11 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		return nil
 	}
 	prevRestoreToken := c.restoreToken
+	if prevRestoreToken == "" {
+		prevRestoreToken = loadWaylandRestoreToken()
+	}
 	prevDisplayID := c.lastDisplayID
+	showCursor := opts.ShowCursorEnabled()
 	c.mu.Unlock()
 
 	fps := opts.TargetFPS
@@ -181,6 +196,9 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	}
 	if opts.ResetPortalToken || (prevDisplayID != "" && prevDisplayID != displayID) {
 		prevRestoreToken = ""
+		if opts.ResetPortalToken {
+			saveWaylandRestoreToken("")
+		}
 	}
 
 	waylandDisplay := strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY"))
@@ -200,21 +218,46 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		if !ok {
 			return errors.New("Wayland capture requires gst-launch-1.0 with pipewiresrc, vp8enc, and avmux_ivf (or use Share Screen in the browser)")
 		}
-		ps, pErr := openWaylandScreenCastPortal(ctx, prevRestoreToken)
+		var (
+			ps   *waylandPortalSession
+			pErr error
+		)
+		// Prefer zero-dialog GNOME Mutter direct full-screen ScreenCast first so
+		// direct remote access shares full screen immediately without popping up
+		// the Wayland "Share Screen" chooser. Fall back to XDG Desktop Portal on
+		// non-GNOME compositors (KDE, Sway, Hyprland) or restricted sandboxes.
+		if !opts.ResetPortalToken {
+			ps, pErr = openMutterScreenCast(ctx, displayID, showCursor)
+		}
+		if ps == nil {
+			ps, pErr = openWaylandScreenCastPortal(ctx, prevRestoreToken, showCursor)
+			if pErr != nil && prevRestoreToken != "" && !strings.Contains(strings.ToLower(pErr.Error()), "cancelled") {
+				// Saved restore token became invalid (e.g. monitor layout changed); clear and retry once cleanly.
+				saveWaylandRestoreToken("")
+				ps, pErr = openWaylandScreenCastPortal(ctx, "", showCursor)
+			}
+		}
 		if pErr != nil {
 			return pErr
 		}
 		portalSession = ps
 		binPath = gstPath
-		// cmd.ExtraFiles[0] is inherited by the child process as file descriptor 3.
-		if gstH264, isHW := waylandH264GstEncoder(); gstH264 != "" && (reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && isHW)) {
+		pipewireFD := -1
+		if ps.pwFile != nil {
+			// cmd.ExtraFiles[0] is inherited by the child process as file descriptor 3.
+			pipewireFD = 3
+			extraFiles = []*os.File{ps.pwFile}
+		}
+		// Prefer H.264 (hardware VAAPI/NVENC or ultrafast zerolatency x264enc)
+		// because browsers & Apple Silicon WKWebView decode H.264 on dedicated
+		// hardware silicon with minimal latency; fall back to VP8 otherwise.
+		if gstH264, _ := waylandH264GstEncoder(); gstH264 != "" && (reqCodec == "h264" || reqCodec == "" || reqCodec == "auto") {
 			activeCodec = "h264"
-			args = buildWaylandH264GstArgs(ps.nodeID, 3, fps, bitrateKbps, gstH264)
+			args = buildWaylandH264GstArgs(ps.nodeID, pipewireFD, fps, bitrateKbps, gstH264, ps.width, ps.height)
 		} else {
 			activeCodec = "vp8"
-			args = buildWaylandGstArgs(ps.nodeID, 3, fps, bitrateKbps)
+			args = buildWaylandGstArgs(ps.nodeID, pipewireFD, fps, bitrateKbps, ps.width, ps.height)
 		}
-		extraFiles = []*os.File{ps.pwFile}
 	} else {
 		ffmpegPath, err := exec.LookPath("ffmpeg")
 		if err != nil {
@@ -237,10 +280,10 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 				hwEnc = "libx264"
 			}
 			activeCodec = "h264"
-			args = buildLinuxH264FFmpegArgs(x11Display, targetDisplay, fps, bitrateKbps, hwEnc, opts.AllowTestPattern)
+			args = buildLinuxH264FFmpegArgs(x11Display, targetDisplay, fps, bitrateKbps, hwEnc, opts.AllowTestPattern, showCursor)
 		} else {
 			activeCodec = "vp8"
-			args = buildLinuxFFmpegArgs(x11Display, targetDisplay, fps, bitrateKbps, opts.AllowTestPattern)
+			args = buildLinuxFFmpegArgs(x11Display, targetDisplay, fps, bitrateKbps, opts.AllowTestPattern, showCursor)
 		}
 		binPath = ffmpegPath
 	}
@@ -281,8 +324,14 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		}
 		if portalSession.restoreToken != "" {
 			c.restoreToken = portalSession.restoreToken
+			saveWaylandRestoreToken(portalSession.restoreToken)
 		}
 	}
+
+	optsCopy := opts
+	optsCopy.ResetPortalToken = false
+	sc := showCursor
+	optsCopy.ShowCursor = &sc
 
 	done := make(chan struct{})
 	c.running = true
@@ -291,6 +340,8 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	c.done = done
 	c.portal = portalSession
 	c.lastDisplayID = displayID
+	c.showCursor = showCursor
+	c.lastOpts = &optsCopy
 	c.mu.Unlock()
 
 	// Audio starts outside the lock: it shells out and may probe the OS.
@@ -424,13 +475,52 @@ func (c *LinuxCapturer) IsRunning() bool {
 	return c.running
 }
 
-func buildLinuxFFmpegArgs(x11Display string, target *DisplayInfo, fps, bitrateKbps int, allowTestPattern bool) []string {
+// SetShowCursor updates whether the Linux host OS cursor is embedded in the
+// captured video stream. When capture is already running with a different
+// cursor mode, it seamlessly restarts using the persisted Wayland restore token
+// (zero picker dialog) or X11 -draw_mouse flag.
+func (c *LinuxCapturer) SetShowCursor(show bool) error {
+	c.mu.Lock()
+	if !c.running || c.lastOpts == nil {
+		c.showCursor = show
+		c.mu.Unlock()
+		return nil
+	}
+	if c.showCursor == show {
+		c.mu.Unlock()
+		return nil
+	}
+	// On Wayland, only restart automatically when using zero-dialog Mutter or a
+	// saved restore_token so toggling cursor visibility never interrupts the host
+	// with a picker dialog.
+	isMutter := c.portal != nil && c.portal.isMutter
+	if strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) != "" && !c.lastOpts.AllowTestPattern && !isMutter && strings.TrimSpace(c.restoreToken) == "" {
+		c.showCursor = show
+		c.mu.Unlock()
+		return nil
+	}
+	nextOpts := *c.lastOpts
+	sc := show
+	nextOpts.ShowCursor = &sc
+	nextOpts.ResetPortalToken = false
+	c.mu.Unlock()
+
+	_ = c.Stop()
+	return c.Start(context.Background(), nextOpts)
+}
+
+func buildLinuxFFmpegArgs(x11Display string, target *DisplayInfo, fps, bitrateKbps int, allowTestPattern, showCursor bool) []string {
 	var args []string
 	if x11Display != "" && !allowTestPattern {
 		inputSpec := x11Display
+		drawMouse := "1"
+		if !showCursor {
+			drawMouse = "0"
+		}
 		args = append(args,
 			"-hide_banner", "-loglevel", "error",
 			"-f", "x11grab",
+			"-draw_mouse", drawMouse,
 			"-framerate", strconv.Itoa(fps),
 		)
 		if target != nil && target.Width > 0 && target.Height > 0 {
@@ -476,14 +566,18 @@ func detectLinuxH264FFmpegEncoder() string {
 	return "libx264"
 }
 
-func buildLinuxH264FFmpegArgs(x11Display string, target *DisplayInfo, fps, bitrateKbps int, encoder string, allowTestPattern bool) []string {
+func buildLinuxH264FFmpegArgs(x11Display string, target *DisplayInfo, fps, bitrateKbps int, encoder string, allowTestPattern, showCursor bool) []string {
 	args := []string{"-hide_banner", "-loglevel", "error"}
 	if encoder == "h264_vaapi" {
 		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
 	}
 	if x11Display != "" && !allowTestPattern {
 		inputSpec := x11Display
-		args = append(args, "-f", "x11grab", "-framerate", strconv.Itoa(fps))
+		drawMouse := "1"
+		if !showCursor {
+			drawMouse = "0"
+		}
+		args = append(args, "-f", "x11grab", "-draw_mouse", drawMouse, "-framerate", strconv.Itoa(fps))
 		if target != nil && target.Width > 0 && target.Height > 0 {
 			args = append(args, "-video_size", fmt.Sprintf("%dx%d", target.Width, target.Height))
 			inputSpec = fmt.Sprintf("%s+%d,%d", x11Display, target.X, target.Y)

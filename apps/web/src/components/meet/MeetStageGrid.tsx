@@ -37,16 +37,23 @@ function StageTile({
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
-    el.srcObject = participant.hasVideo ? participant.stream : null;
     if (participant.hasVideo && participant.stream) {
+      el.srcObject = participant.stream;
       void el.play().catch(() => {});
+    } else {
+      el.pause();
+      el.srcObject = null;
     }
+    return () => {
+      el.pause();
+      el.srcObject = null;
+    };
   }, [participant.stream, participant.hasVideo]);
 
   return (
     <div
       className={`group relative flex items-center justify-center overflow-hidden rounded-xl border bg-surface transition ${
-        large ? 'min-h-[42vh] flex-1' : 'aspect-video min-h-[180px]'
+        large ? 'min-h-0 flex-1' : 'aspect-video min-h-0 max-h-full w-full'
       } ${
         speaking
           ? 'border-accent ring-2 ring-accent/70'
@@ -185,7 +192,7 @@ export function MeetStageGrid({
   if (mode === 'spotlight') {
     const { primary, strip } = resolveSpotlight(participants, pinnedId, activeSpeakerId);
     return (
-      <div className="flex h-full w-full flex-col gap-3 p-4 pb-20">
+      <div className="flex h-full min-h-0 w-full flex-col gap-3 overflow-hidden p-4 pb-20">
         {primary && (
           <StageTile
             participant={primary}
@@ -221,7 +228,7 @@ export function MeetStageGrid({
         : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 max-w-6xl';
 
   return (
-    <div className="flex h-full w-full items-center justify-center p-4 pb-20">
+    <div className="flex h-full min-h-0 w-full items-center justify-center overflow-y-auto p-4 pb-20">
       <div className={`grid w-full gap-3 ${gridColsClass}`}>
         {participants.map((peer) => (
           <StageTile

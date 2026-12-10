@@ -2,11 +2,15 @@ package signaling
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"os/exec"
+	"os/user"
 	"runtime"
 	"strconv"
 	"strings"
@@ -20,6 +24,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/files"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/notify"
+	"github.com/itsarvinddev/tailassist/internal/overlay"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 	"github.com/itsarvinddev/tailassist/internal/storage"
@@ -67,6 +72,11 @@ type ServerConfig struct {
 	Updater *updater.Checker
 	// AudioModels manages optional SHA-256 verified voice enhancement packs (e.g. DeepFilterNet3).
 	AudioModels *audiomodels.Manager
+	// Overlay coordinates native OS floating control HUD, live desktop annotations,
+	// and named virtual remote cursors on the controlled screen.
+	Overlay *overlay.Manager
+	// EnableNativeOverlay creates a platform native overlay driver when Overlay is nil.
+	EnableNativeOverlay bool
 }
 
 // Server exposes the /api/* HTTP and WebSocket signaling routes.
@@ -92,6 +102,7 @@ type Server struct {
 	// Last capture request, replayed when the adaptive ladder reconfigures the encoder.
 	captureReq         protocol.StartCaptureRequest
 	captureAllowTest   bool
+	hostCursorOverride *bool
 	captureFrames      atomic.Uint64
 	ice                rtc.ICEConfig
 	adaptiveMu         sync.Mutex
@@ -119,6 +130,7 @@ type Server struct {
 	notifier           notify.Notifier
 	updater            *updater.Checker
 	audioModels        *audiomodels.Manager
+	overlay            *overlay.Manager
 	rtc                *rtc.Manager
 	setPeerRoom        func(peerID, roomID string)
 	hub                *Hub
@@ -127,8 +139,47 @@ type Server struct {
 	startedAt          time.Time
 	remotePlainMu      sync.RWMutex
 	remotePlainUntil   map[string]time.Time
+	peerProbeMu        sync.Mutex
+	peerProbeCache     map[string]cachedPeerProbe
 	mux                *http.ServeMux
 	guestMux           *http.ServeMux
+}
+
+type cachedPeerProbe struct {
+	checkedAt        time.Time
+	isTailAssist     bool
+	machineName      string
+	canRemoteControl bool
+}
+
+var (
+	localMachineNameOnce sync.Once
+	localMachineNameVal  string
+)
+
+func resolveLocalMachineName() string {
+	localMachineNameOnce.Do(func() {
+		if runtime.GOOS == "darwin" {
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			out, err := exec.CommandContext(ctx, "scutil", "--get", "ComputerName").Output()
+			cancel()
+			if err == nil {
+				if name := strings.TrimSpace(string(out)); name != "" {
+					localMachineNameVal = name
+					return
+				}
+			}
+		}
+		if host, err := os.Hostname(); err == nil {
+			host = strings.TrimSpace(strings.TrimSuffix(host, ".local"))
+			if host != "" {
+				localMachineNameVal = host
+				return
+			}
+		}
+		localMachineNameVal = "TailAssist"
+	})
+	return localMachineNameVal
 }
 
 // NewServer builds a signaling HTTP Server using Go's stdlib ServeMux.
@@ -158,6 +209,15 @@ func NewServer(cfg ServerConfig) *Server {
 		})
 	}
 
+	overlayMgr := cfg.Overlay
+	if overlayMgr == nil {
+		if cfg.EnableNativeOverlay {
+			overlayMgr = overlay.NewManager(nil)
+		} else {
+			overlayMgr = overlay.NewManager(overlay.NoopDriver{})
+		}
+	}
+
 	s := &Server{
 		version:          cfg.Version,
 		manager:          cfg.Manager,
@@ -180,13 +240,65 @@ func NewServer(cfg ServerConfig) *Server {
 		notifier:         cfg.Notifier,
 		updater:          cfg.Updater,
 		audioModels:      cfg.AudioModels,
+		overlay:          overlayMgr,
 		hub:              NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
 		b2b:              newB2BRelay(),
 		embeddedUI:       cfg.EmbeddedUI,
 		startedAt:        cfg.StartedAt,
 		remotePlainUntil: make(map[string]time.Time),
+		peerProbeCache:   make(map[string]cachedPeerProbe),
 		mux:              http.NewServeMux(),
 		guestMux:         http.NewServeMux(),
+	}
+	if s.overlay != nil {
+		s.overlay.SetStopControlHandler(func() {
+			ctx := context.Background()
+			_, _, _ = s.executePanicRevoke(ctx, "floating_hud")
+			for _, rm := range s.manager.ListRooms() {
+				if rm.DirectRemote && !rm.Closed {
+					s.cleanupDirectRemoteRoom(ctx, rm.ID)
+				}
+			}
+		})
+		s.overlay.SetActionHandler(func(action string) {
+			ctx := context.Background()
+			switch action {
+			case "pause_control":
+				nextPaused := !s.overlay.IsPaused()
+				s.overlay.SetPaused(nextPaused)
+				if nextPaused && s.injector != nil {
+					_ = s.injector.ReleaseAll(ctx)
+				}
+			case "clear_annotations":
+				clearEv := protocol.AnnotationEvent{Kind: protocol.AnnotationClear}
+				s.overlay.ApplyAnnotation(clearEv)
+				for _, rm := range s.manager.ListRooms() {
+					if !rm.Closed {
+						_ = s.handleAndBroadcastAnnotation(ctx, rm.ID, hostParticipantID, clearEv)
+					}
+				}
+			}
+		})
+		s.overlay.SetCursorShapeHandler(func(shape protocol.CursorShapeEvent) {
+			if s.rtc == nil || strings.TrimSpace(shape.Shape) == "" {
+				return
+			}
+			raw, err := json.Marshal(protocol.ControlMessage{
+				Kind:        "cursor_shape",
+				CursorShape: &shape,
+				SentAt:      time.Now().UTC(),
+			})
+			if err != nil {
+				return
+			}
+			ctx := context.Background()
+			for _, rm := range s.manager.ListRooms() {
+				if rm.Closed || !s.hasActiveRemoteControl(rm.ID) {
+					continue
+				}
+				s.rtc.BroadcastRoom(ctx, rm.ID, "", rtc.ChannelControl, raw)
+			}
+		})
 	}
 	if cfg.EnableRTC {
 		s.initRTCBridge(cfg.ICE)
@@ -201,8 +313,13 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("POST /api/rooms", s.handleCreateRoom)
 	s.mux.HandleFunc("POST /api/rooms/join-by-pin", s.handleJoinByPIN)
 	s.mux.HandleFunc("POST /api/connect-request", s.handleDirectConnectRequest)
+	s.mux.HandleFunc("POST /api/direct-remote-access", s.handleDirectRemoteAccess)
 	s.mux.HandleFunc("GET /api/rooms/{id}", s.handleGetRoom)
+	s.mux.HandleFunc("GET /api/rooms/{id}/info", s.handleGetRoomInfo)
+	s.mux.HandleFunc("PATCH /api/rooms/{id}/settings", s.handleUpdateRoomSettings)
 	s.mux.HandleFunc("DELETE /api/rooms/{id}", s.handleCloseRoom)
+	s.mux.HandleFunc("POST /api/rooms/{id}/direct-disconnect", s.handleDirectDisconnect)
+	s.mux.HandleFunc("POST /api/rooms/{id}/leave", s.handleLeaveRoom)
 	s.mux.HandleFunc("POST /api/rooms/{id}/join", s.handleJoinRoom)
 	s.mux.HandleFunc("POST /api/rooms/{id}/approve", s.handleApproveParticipant)
 	s.mux.HandleFunc("POST /api/rooms/{id}/revoke", s.handleRevokeParticipant)
@@ -261,12 +378,20 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("/api/remote/{scheme}/{target}/{rest...}", s.handleRemoteProxy)
 
 	// Loopback-only local Desktop App bridge allowing a joined room member to
-	// publish their native OS display and accept explicitly granted remote HID input.
+	// publish their native OS display, sync OS clipboard during remote control,
+	// render native screen overlays, and accept explicitly granted remote HID input.
 	s.mux.HandleFunc("GET /api/local/input/ws", s.handleLocalInputWS)
 	s.mux.HandleFunc("POST /api/local/input/release", s.handleLocalInputRelease)
 	s.mux.HandleFunc("GET /api/local/share/status", s.handleLocalShareStatus)
 	s.mux.HandleFunc("POST /api/local/share/start", s.handleLocalShareStart)
 	s.mux.HandleFunc("POST /api/local/share/stop", s.handleLocalShareStop)
+	s.mux.HandleFunc("GET /api/local/clipboard/read", s.handleLocalClipboardRead)
+	s.mux.HandleFunc("POST /api/local/clipboard/write", s.handleLocalClipboardWrite)
+	s.mux.HandleFunc("GET /api/local/overlay/status", s.handleLocalOverlayStatus)
+	s.mux.HandleFunc("POST /api/local/overlay/hud", s.handleLocalOverlayHUD)
+	s.mux.HandleFunc("POST /api/local/overlay/annotation", s.handleLocalOverlayAnnotation)
+	s.mux.HandleFunc("POST /api/local/overlay/cursor", s.handleLocalOverlayCursor)
+	s.mux.HandleFunc("POST /api/local/overlay/clear", s.handleLocalOverlayClear)
 
 	// Ephemeral RAM-only Browser-to-Browser WebRTC signaling relay (zero media on server).
 	s.mux.HandleFunc("OPTIONS /api/b2b/{rest...}", s.handleB2BOptions)
@@ -285,6 +410,9 @@ func NewServer(cfg ServerConfig) *Server {
 	s.guestMux.HandleFunc("GET /api/audio/models/deepfilternet3/assets/{file}", s.handleAudioModelAsset)
 	s.guestMux.HandleFunc("POST /api/rooms/join-by-pin", s.handleJoinByPIN)
 	s.guestMux.HandleFunc("POST /api/connect-request", s.handleDirectConnectRequest)
+	s.guestMux.HandleFunc("GET /api/rooms/{id}/info", s.handleGetRoomInfo)
+	s.guestMux.HandleFunc("POST /api/rooms/{id}/direct-disconnect", s.handleDirectDisconnect)
+	s.guestMux.HandleFunc("POST /api/rooms/{id}/leave", s.handleLeaveRoom)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/join", s.handleJoinRoom)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/ws", s.handleRoomWS)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/meet", s.handleGuestMeetStatus)
@@ -314,6 +442,11 @@ func (s *Server) Close() error {
 		s.b2b.closeAll()
 	}
 	var errs []error
+	if s.overlay != nil {
+		if err := s.overlay.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if s.injector != nil {
 		_ = s.injector.ReleaseAll(context.Background())
 		if closer, ok := s.injector.(io.Closer); ok {
@@ -399,6 +532,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Version:              s.version,
 		Mode:                 status.Mode,
 		Hostname:             status.Hostname,
+		MachineName:          resolveLocalMachineName(),
 		HostOS:               runtime.GOOS + "/" + runtime.GOARCH,
 		InputBackend:         inBackend,
 		InputReady:           inReady,
@@ -424,6 +558,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGuestHealth(w http.ResponseWriter, _ *http.Request) {
 	status := s.currentNodeStatus()
+	_, inReady, _ := input.ProbeInjector(s.injector)
 
 	// Intentionally omit auth_url, tailnet_ips, and internal active_rooms count on public Funnel.
 	resp := protocol.HealthResponse{
@@ -431,6 +566,9 @@ func (s *Server) handleGuestHealth(w http.ResponseWriter, _ *http.Request) {
 		Version:      s.version,
 		Mode:         "guest_funnel",
 		Hostname:     status.Hostname,
+		MachineName:  resolveLocalMachineName(),
+		HostOS:       runtime.GOOS + "/" + runtime.GOARCH,
+		InputReady:   inReady,
 		TailnetReady: status.Ready,
 		FunnelActive: status.FunnelActive,
 		EmbeddedUI:   s.embeddedUI,
@@ -458,11 +596,46 @@ func (s *Server) handleListRooms(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+// resolveHostDisplayName returns the human-friendly host name derived from
+// Tailscale SSO authentication (SelfDisplayName / SelfLogin) before falling
+// back to the OS user or configured hostname.
+func (s *Server) resolveHostDisplayName() string {
+	status := s.currentNodeStatus()
+	if name := strings.TrimSpace(status.SelfDisplayName); name != "" {
+		return name
+	}
+	if login := strings.TrimSpace(status.SelfLogin); login != "" {
+		if localPart, _, ok := strings.Cut(login, "@"); ok && strings.TrimSpace(localPart) != "" {
+			return strings.TrimSpace(localPart)
+		}
+		return login
+	}
+	host := strings.TrimSpace(s.manager.hostName)
+	if host != "" && !strings.EqualFold(host, "tailassist") {
+		return host
+	}
+	if u, err := user.Current(); err == nil && u != nil {
+		if name := strings.TrimSpace(u.Name); name != "" {
+			return name
+		}
+		if uname := strings.TrimSpace(u.Username); uname != "" {
+			return uname
+		}
+	}
+	if host != "" {
+		return host
+	}
+	return "Host"
+}
+
 func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 	var req protocol.CreateRoomRequest
 	if err := decodeOptionalJSON(r.Body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
+	}
+	if strings.TrimSpace(req.HostDisplayName) == "" {
+		req.HostDisplayName = s.resolveHostDisplayName()
 	}
 	room, err := s.manager.CreateRoom(req)
 	if err != nil {
@@ -479,8 +652,9 @@ func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 			ParticipantCount: room.ApprovedCount,
 		})
 		s.recordAudit(r.Context(), room.ID, "p_host", "room.created", map[string]any{
-			"title": room.Title,
-			"mode":  room.Mode,
+			"title":       room.Title,
+			"mode":        room.Mode,
+			"require_pin": room.RequirePIN,
 		})
 	}
 	writeJSON(w, http.StatusCreated, protocol.CreateRoomResponse{Room: room})
@@ -492,6 +666,93 @@ func (s *Server) handleGetRoom(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeManagerError(w, err)
 		return
+	}
+	writeJSON(w, http.StatusOK, protocol.CreateRoomResponse{Room: room})
+}
+
+// handleGetRoomInfo returns sanitized room metadata (title, host_name,
+// require_pin) plus Tailscale WhoIs caller identity so known Tailscale users
+// skip redundant name prompts and open meetings skip the 6-digit code screen.
+func (s *Server) handleGetRoomInfo(w http.ResponseWriter, r *http.Request) {
+	roomID := r.PathValue("id")
+	room, err := s.manager.GetRoom(roomID)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	if room.Closed {
+		writeManagerError(w, ErrRoomClosed)
+		return
+	}
+	if time.Now().UTC().After(room.ExpiresAt) {
+		writeManagerError(w, ErrRoomExpired)
+		return
+	}
+	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(room.Token)) != 1 {
+		writeError(w, http.StatusUnauthorized, "invalid_token", ErrInvalidToken.Error())
+		return
+	}
+
+	callerKnown := false
+	callerName := ""
+	callerLogin := ""
+	if s.node != nil {
+		if who, wErr := s.node.WhoIs(r.Context(), r.RemoteAddr); wErr == nil && (who.DisplayName != "" || who.LoginName != "") {
+			callerKnown = true
+			callerLogin = who.LoginName
+			if strings.TrimSpace(who.DisplayName) != "" {
+				callerName = strings.TrimSpace(who.DisplayName)
+			} else if localPart, _, ok := strings.Cut(who.LoginName, "@"); ok && localPart != "" {
+				callerName = localPart
+			} else {
+				callerName = who.LoginName
+			}
+		}
+	}
+	if !callerKnown && isLoopbackCaller(r) {
+		st := s.currentNodeStatus()
+		if strings.TrimSpace(st.SelfDisplayName) != "" {
+			callerKnown = true
+			callerName = strings.TrimSpace(st.SelfDisplayName)
+			callerLogin = st.SelfLogin
+		}
+	}
+
+	writeJSON(w, http.StatusOK, protocol.RoomInfoResponse{
+		RoomID:            room.ID,
+		Title:             room.Title,
+		HostName:          room.HostName,
+		RequirePIN:        room.RequirePIN,
+		DirectRemote:      room.DirectRemote,
+		CallerKnown:       callerKnown,
+		CallerDisplayName: callerName,
+		CallerLogin:       callerLogin,
+	})
+}
+
+func (s *Server) handleUpdateRoomSettings(w http.ResponseWriter, r *http.Request) {
+	roomID := r.PathValue("id")
+	var req protocol.UpdateRoomSettingsRequest
+	if err := decodeStrictJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	room, err := s.manager.GetRoom(roomID)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	if req.RequirePIN != nil {
+		room, err = s.manager.SetRoomRequirePIN(roomID, *req.RequirePIN)
+		if err != nil {
+			writeManagerError(w, err)
+			return
+		}
+		s.broadcastRoomShareState(r.Context(), roomID)
+		s.recordAudit(r.Context(), roomID, "p_host", "room.settings_updated", map[string]any{
+			"require_pin": room.RequirePIN,
+		})
 	}
 	writeJSON(w, http.StatusOK, protocol.CreateRoomResponse{Room: room})
 }
@@ -514,11 +775,12 @@ func (s *Server) handleCloseRoom(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.releaseInjectorIfIdle(r.Context())
+	s.notifyRoomClosed(r.Context(), roomID, "Host ended the meeting")
 	s.deleteRoomControlState(roomID)
+	s.syncHostOverlayHUD()
 	if s.rtc != nil {
 		s.rtc.CloseRoom(roomID)
 	}
-	s.hub.CloseRoom(roomID, "room closed")
 	if s.store != nil && !summary.AlreadyClosed {
 		ended := time.Now().UTC()
 		_ = s.store.SaveSession(r.Context(), storage.SessionRecord{
@@ -593,6 +855,7 @@ func (s *Server) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
 
 	s.notifyApprovalChange(roomID, participant, "")
 	if autoApproved {
+		s.syncHostOverlayHUD()
 		s.broadcastRoomShareState(r.Context(), roomID)
 		s.sendHostNotification(notify.Message{
 			Title:   "TailAssist — Trusted Peer Connected",
@@ -761,20 +1024,22 @@ func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	// Reuse the newest active room or automatically open a private_tailnet room.
+	// Reuse the newest active non-direct room or automatically open a private_tailnet room.
 	rooms := s.manager.ListRooms()
 	var room protocol.Room
-	if len(rooms) > 0 {
-		room = rooms[0]
-	} else {
-		hostLabel := s.manager.hostName
-		if hostLabel == "" {
-			hostLabel = "TailAssist"
+	for _, candidate := range rooms {
+		if !candidate.DirectRemote {
+			room = candidate
+			break
 		}
+	}
+	if room.ID == "" {
+		hostLabel := s.resolveHostDisplayName()
 		var createErr error
 		room, createErr = s.manager.CreateRoom(protocol.CreateRoomRequest{
-			Title: hostLabel + " Meeting",
-			Mode:  protocol.RoomModePrivateTailnet,
+			Title:           hostLabel + " Meeting",
+			Mode:            protocol.RoomModePrivateTailnet,
+			HostDisplayName: hostLabel,
 		})
 		if createErr != nil {
 			writeManagerError(w, createErr)
@@ -813,6 +1078,251 @@ func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+// handleDirectRemoteAccess allows the SAME Tailscale account owner (verified
+// cryptographically via Tailscale WhoIs, never public Funnel) to take immediate
+// direct remote access of their own device without creating or joining a meeting.
+// Automatically starts screen capture, grants input, and shows the native OS
+// floating & hideable Remote Control indicator on the controlled display.
+func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request) {
+	var req protocol.DirectConnectRequest
+	if err := decodeOptionalJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+
+	var who tailnet.WhoIsIdentity
+	if s.node != nil {
+		if resolved, wErr := s.node.WhoIs(r.Context(), r.RemoteAddr); wErr == nil {
+			who = resolved
+		}
+	}
+
+	hostIP := net.ParseIP(remoteHost(r.RemoteAddr))
+	isLoopback := hostIP != nil && hostIP.IsLoopback()
+	isSelfIP := hostIP != nil && s.node != nil && s.isSelfTailnetIP(hostIP)
+	isOwnLogin := who.LoginName != "" && s.isAllowedHostLogin(who.LoginName)
+	if !isOwnLogin && !isLoopback && !isSelfIP {
+		writeError(w, http.StatusForbidden, "own_device_required", "direct remote access is restricted to your own Tailscale account devices")
+		return
+	}
+
+	displayName := strings.TrimSpace(req.DisplayName)
+	if displayName == "" {
+		if strings.TrimSpace(who.DisplayName) != "" {
+			displayName = strings.TrimSpace(who.DisplayName)
+		} else if strings.TrimSpace(who.NodeName) != "" {
+			displayName = strings.TrimSpace(who.NodeName)
+		} else {
+			displayName = s.resolveHostDisplayName()
+		}
+	}
+
+	// Reuse an open DirectRemote room or create a fresh one without requiring a PIN.
+	var room protocol.Room
+	for _, existing := range s.manager.ListRooms() {
+		if existing.DirectRemote {
+			room = existing
+			break
+		}
+	}
+	if room.ID == "" {
+		hostLabel := s.resolveHostDisplayName()
+		requirePIN := false
+		var createErr error
+		room, createErr = s.manager.CreateRoom(protocol.CreateRoomRequest{
+			Title:           hostLabel + " — Direct Remote Access",
+			Mode:            protocol.RoomModePrivateTailnet,
+			RequirePIN:      &requirePIN,
+			HostDisplayName: hostLabel,
+			DirectRemote:    true,
+		})
+		if createErr != nil {
+			writeManagerError(w, createErr)
+			return
+		}
+		s.recordAudit(r.Context(), room.ID, "p_host", "direct_remote.started", map[string]any{
+			"caller":        displayName,
+			"tailnet_login": who.LoginName,
+		})
+	}
+
+	participant, err := s.manager.RequestJoin(room.ID, protocol.JoinRoomRequest{
+		Token:       room.Token,
+		PIN:         room.PIN,
+		DisplayName: displayName,
+		Role:        protocol.RolePeer,
+	}, who.LoginName)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+
+	approved, err := s.manager.ApproveParticipant(room.ID, protocol.ApproveParticipantRequest{
+		ParticipantID: participant.ID,
+		GrantInput:    true,
+	})
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	participant = approved
+	s.inputGuard.Grant(participant.ID)
+
+	// Automatically start native screen capture so the controlled display streams immediately.
+	_, inReady, _ := input.ProbeInjector(s.injector)
+	if s.capturer != nil && !s.capturer.IsRunning() {
+		caps := s.capturer.Capabilities(r.Context())
+		if caps.CaptureReady || caps.DisplayServer == "headless" {
+			audioEnabled := true
+			excludeSelf := true
+			_ = s.startCapture(protocol.StartCaptureRequest{
+				DisplayID:        "display-0",
+				TargetFPS:        30,
+				Codec:            "auto",
+				AudioEnabled:     &audioEnabled,
+				ExcludeSelfAudio: &excludeSelf,
+				AllowTestPattern: caps.DisplayServer == "headless",
+			}, caps.DisplayServer == "headless")
+		}
+	}
+
+	s.setRoomScreenShare(r.Context(), room.ID, hostParticipantID, true, inReady)
+	s.syncHostOverlayHUD()
+	s.notifyApprovalChange(room.ID, participant, "")
+
+	s.sendHostNotification(notify.Message{
+		Title:   "TailAssist — Direct Remote Access Active",
+		Body:    displayName + " is now remotely controlling this computer.",
+		Urgency: notify.UrgencyNormal,
+		Key:     "direct_remote:" + room.ID,
+	})
+
+	writeJSON(w, http.StatusOK, protocol.JoinRoomResponse{
+		RoomID:       room.ID,
+		Token:        room.Token,
+		PIN:          room.PIN,
+		DirectRemote: true,
+		Participant:  participant,
+	})
+}
+
+// notifyRoomClosed broadcasts a room_closed notification over both WebRTC
+// control DataChannels and signaling WebSockets right before closing room sockets,
+// so all joined participants transition cleanly with a closing countdown.
+func (s *Server) notifyRoomClosed(ctx context.Context, roomID, reason string) {
+	now := time.Now().UTC()
+	if reason == "" {
+		reason = "Host ended the meeting"
+	}
+	if s.rtc != nil {
+		if raw, err := json.Marshal(protocol.ControlMessage{
+			Kind:   "room_closed",
+			Reason: reason,
+			SentAt: now,
+		}); err == nil {
+			s.rtc.BroadcastRoom(ctx, roomID, "", rtc.ChannelControl, raw)
+		}
+	}
+	var finalEnv *protocol.SignalEnvelope
+	if payload, err := json.Marshal(map[string]any{
+		"room_closed": true,
+		"reason":      reason,
+	}); err == nil {
+		env := protocol.SignalEnvelope{
+			Version:  protocol.Version,
+			Type:     protocol.SignalApprovalUpdate,
+			RoomID:   roomID,
+			SenderID: hostParticipantID,
+			SentAt:   now,
+			Payload:  payload,
+		}
+		finalEnv = &env
+	}
+	s.hub.CloseRoomWithEnvelope(roomID, finalEnv, reason)
+}
+
+func (s *Server) handleLeaveRoom(w http.ResponseWriter, r *http.Request) {
+	room, participant, ok := s.requireApprovedRoomParticipant(w, r)
+	if !ok {
+		return
+	}
+	if participant.Role == protocol.RoleHost {
+		writeJSON(w, http.StatusOK, map[string]any{"left": false})
+		return
+	}
+	s.removeDepartedParticipant(r.Context(), room.ID, participant.ID, "left")
+	writeJSON(w, http.StatusOK, map[string]any{"left": true})
+}
+
+// removeDepartedParticipant removes a participant who explicitly left or whose
+// connection did not return after the reconnect grace period, immediately
+// updating active member lists, Meet avatar grids, SFU tracks, and input grants.
+func (s *Server) removeDepartedParticipant(ctx context.Context, roomID, participantID, reason string) {
+	if roomID == "" || participantID == "" || participantID == hostParticipantID {
+		return
+	}
+	room, err := s.manager.GetRoom(roomID)
+	if err != nil || room.Closed {
+		return
+	}
+	left, existed := s.manager.LeaveParticipant(roomID, participantID)
+	if !existed {
+		return
+	}
+	s.inputGuard.Revoke(participantID)
+	s.releaseInjectorIfIdle(ctx)
+	s.clearSharerIfMatches(ctx, roomID, participantID)
+	if s.rtc != nil {
+		s.rtc.RemovePeer(roomID, participantID)
+		s.rtc.RemovePeer(roomID, rtc.PeerScreenPublisherPrefix+participantID)
+	}
+	s.hub.DisconnectParticipant(roomID, participantID, nil, reason)
+	s.broadcastPeerPresence(roomID, protocol.SignalPeerLeft, left)
+	s.syncHostOverlayHUD()
+	s.broadcastRoomShareState(ctx, roomID)
+
+	if room.DirectRemote {
+		s.cleanupDirectRemoteRoom(ctx, roomID)
+	}
+}
+
+func (s *Server) handleDirectDisconnect(w http.ResponseWriter, r *http.Request) {
+	room, participant, ok := s.requireApprovedRoomParticipant(w, r)
+	if !ok {
+		return
+	}
+	s.removeDepartedParticipant(r.Context(), room.ID, participant.ID, "direct_disconnect")
+	writeJSON(w, http.StatusOK, map[string]any{"disconnected": true})
+}
+
+func (s *Server) cleanupDirectRemoteRoom(ctx context.Context, roomID string) {
+	room, err := s.manager.GetRoom(roomID)
+	if err != nil || !room.DirectRemote {
+		return
+	}
+	for _, p := range room.Participants {
+		if p.Role != protocol.RoleHost {
+			s.inputGuard.Revoke(p.ID)
+		}
+	}
+	_, _ = s.manager.CloseRoom(roomID)
+	s.releaseInjectorIfIdle(ctx)
+	s.notifyRoomClosed(ctx, roomID, "Direct remote session ended")
+	s.deleteRoomControlState(roomID)
+	if s.rtc != nil {
+		s.rtc.CloseRoom(roomID)
+	}
+	// Stop native capture if no other open rooms exist.
+	if s.capturer != nil && s.capturer.IsRunning() && s.manager.ActiveRoomCount() == 0 {
+		_ = s.capturer.Stop()
+	}
+	if s.overlay != nil {
+		s.overlay.ApplyAnnotation(protocol.AnnotationEvent{Kind: protocol.AnnotationClear})
+		s.overlay.ClearCursors()
+	}
+	s.syncHostOverlayHUD()
+}
+
 func (s *Server) maybeAutoApproveTrustedPeer(ctx context.Context, roomID string, participant *protocol.Participant, who tailnet.WhoIsIdentity) bool {
 	if who.LoginName == "" || participant.Role == protocol.RoleGuest {
 		return false
@@ -838,6 +1348,7 @@ func (s *Server) maybeAutoApproveTrustedPeer(ctx context.Context, roomID string,
 func (s *Server) finalizeJoinNotificationAndAudit(ctx context.Context, roomID string, participant protocol.Participant, who tailnet.WhoIsIdentity, autoApproved bool) {
 	s.notifyApprovalChange(roomID, participant, "")
 	if autoApproved {
+		s.syncHostOverlayHUD()
 		s.broadcastRoomShareState(ctx, roomID)
 	}
 	if autoApproved {
@@ -913,6 +1424,7 @@ func (s *Server) handleApproveParticipant(w http.ResponseWriter, r *http.Request
 		s.inputGuard.Revoke(participant.ID)
 	}
 	s.notifyApprovalChange(roomID, participant, "")
+	s.syncHostOverlayHUD()
 	s.broadcastRoomShareState(r.Context(), roomID)
 	if s.store != nil {
 		peerID := participant.ID
@@ -982,6 +1494,7 @@ func (s *Server) handleRevokeParticipant(w http.ResponseWriter, r *http.Request)
 	}
 	s.clearSharerIfMatches(r.Context(), roomID, participant.ID)
 	s.notifyApprovalChange(roomID, participant, req.Reason)
+	s.syncHostOverlayHUD()
 	s.broadcastRoomShareState(r.Context(), roomID)
 	if s.store != nil {
 		s.recordAudit(r.Context(), roomID, "p_host", "room.participant_revoked", map[string]any{
@@ -1076,6 +1589,179 @@ func (s *Server) handleTailnetStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, toProtocolTailnetStatus(s.currentNodeStatus()))
 }
 
+func collectLocalInterfaceIPs() map[string]struct{} {
+	ips := make(map[string]struct{})
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ips
+	}
+	for _, a := range addrs {
+		var ip net.IP
+		switch v := a.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		if ip == nil || ip.IsLoopback() {
+			continue
+		}
+		ips[strings.ToLower(ip.String())] = struct{}{}
+	}
+	return ips
+}
+
+func normalizeMachineLabel(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.TrimSuffix(s, ".local")
+	if dot := strings.IndexByte(s, '.'); dot > 0 {
+		s = s[:dot]
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func peerMatchesCurrentOS(peerOS string) bool {
+	p := strings.ToLower(strings.TrimSpace(peerOS))
+	if p == "" {
+		return true
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return p == "macos" || p == "darwin"
+	case "linux":
+		return p == "linux"
+	case "windows":
+		return p == "windows"
+	default:
+		return p == runtime.GOOS
+	}
+}
+
+func isCurrentMachinePeer(p tailnet.PeerInfo, st tailnet.NodeStatus, localIPs map[string]struct{}, osHostNorm string) bool {
+	if st.MagicDNSName != "" && p.DNSName != "" && strings.EqualFold(strings.TrimSuffix(p.DNSName, "."), strings.TrimSuffix(st.MagicDNSName, ".")) {
+		return true
+	}
+	for _, ip := range p.TailnetIPs {
+		norm := strings.ToLower(strings.TrimSpace(ip))
+		if norm == "" {
+			continue
+		}
+		if _, ok := localIPs[norm]; ok {
+			return true
+		}
+		for _, selfIP := range st.TailnetIPs {
+			if strings.EqualFold(norm, strings.TrimSpace(selfIP)) {
+				return true
+			}
+		}
+	}
+	if osHostNorm != "" && peerMatchesCurrentOS(p.OS) {
+		if normalizeMachineLabel(p.HostName) == osHostNorm {
+			return true
+		}
+		if p.DNSName != "" && normalizeMachineLabel(p.DNSName) == osHostNorm {
+			return true
+		}
+	}
+	return false
+}
+
+func isLikelyTailAssistHostname(hostname, dnsName string) bool {
+	h := strings.ToLower(strings.TrimSpace(hostname))
+	d := strings.ToLower(strings.TrimSpace(dnsName))
+	return h == "tailassist" || strings.HasPrefix(h, "tailassist-") || strings.HasPrefix(d, "tailassist.") || strings.HasPrefix(d, "tailassist-")
+}
+
+func (s *Server) probePeerTailAssistHealth(ctx context.Context, p tailnet.PeerInfo) cachedPeerProbe {
+	const cacheTTL = 20 * time.Second
+	now := time.Now()
+
+	s.peerProbeMu.Lock()
+	prev, hasPrev := s.peerProbeCache[p.ID]
+	s.peerProbeMu.Unlock()
+
+	if hasPrev && now.Sub(prev.checkedAt) < cacheTTL {
+		return prev
+	}
+
+	if !p.Online || s.node == nil {
+		return cachedPeerProbe{
+			checkedAt:        now,
+			isTailAssist:     prev.isTailAssist || isLikelyTailAssistHostname(p.HostName, p.DNSName),
+			machineName:      prev.machineName,
+			canRemoteControl: prev.canRemoteControl,
+		}
+	}
+
+	var targetURLs []string
+	for _, ip := range p.TailnetIPs {
+		if !strings.Contains(ip, ":") {
+			targetURLs = append(targetURLs, "http://"+ip+"/api/health")
+			break
+		}
+	}
+	if dns := strings.TrimSuffix(strings.TrimSpace(p.DNSName), "."); dns != "" {
+		targetURLs = append(targetURLs, "https://"+dns+"/api/health")
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	defer cancel()
+
+	tr := &http.Transport{
+		DialContext: s.node.DialContext,
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{
+		Timeout:   750 * time.Millisecond,
+		Transport: tr,
+	}
+
+	res := cachedPeerProbe{
+		checkedAt:   now,
+		machineName: prev.machineName,
+	}
+	for _, u := range targetURLs {
+		req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, u, nil)
+		if err != nil {
+			continue
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			continue
+		}
+		var health protocol.HealthResponse
+		if json.Unmarshal(body, &health) == nil && health.Status == "ok" && health.Version != "" {
+			res.isTailAssist = true
+			if mn := strings.TrimSpace(health.MachineName); mn != "" {
+				res.machineName = mn
+			}
+			res.canRemoteControl = health.InputReady
+			break
+		}
+	}
+
+	// Preserve TailAssist identity if a known tailassist node had a transient probe miss.
+	if !res.isTailAssist && isLikelyTailAssistHostname(p.HostName, p.DNSName) {
+		res.isTailAssist = true
+	}
+
+	s.peerProbeMu.Lock()
+	s.peerProbeCache[p.ID] = res
+	s.peerProbeMu.Unlock()
+	return res
+}
+
 func (s *Server) handleTailnetPeers(w http.ResponseWriter, r *http.Request) {
 	if s.node == nil {
 		writeJSON(w, http.StatusOK, protocol.TailnetPeersResponse{Peers: []protocol.TailnetPeer{}})
@@ -1086,22 +1772,52 @@ func (s *Server) handleTailnetPeers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "peers_unavailable", err.Error())
 		return
 	}
+	st := s.currentNodeStatus()
+	localIPs := collectLocalInterfaceIPs()
+	osHost, _ := os.Hostname()
+	osHostNorm := normalizeMachineLabel(osHost)
+
+	type peerResult struct {
+		isSelf bool
+		probe  cachedPeerProbe
+	}
+	results := make([]peerResult, len(peers))
+	var wg sync.WaitGroup
+	for i, p := range peers {
+		isSelf := isCurrentMachinePeer(p, st, localIPs, osHostNorm)
+		results[i].isSelf = isSelf
+		if isSelf {
+			continue
+		}
+		wg.Add(1)
+		go func(idx int, peer tailnet.PeerInfo) {
+			defer wg.Done()
+			results[idx].probe = s.probePeerTailAssistHealth(r.Context(), peer)
+		}(i, p)
+	}
+	wg.Wait()
+
 	out := make([]protocol.TailnetPeer, 0, len(peers))
-	for _, p := range peers {
+	for i, p := range peers {
+		pr := results[i]
 		out = append(out, protocol.TailnetPeer{
-			ID:          p.ID,
-			HostName:    p.HostName,
-			DNSName:     p.DNSName,
-			OS:          p.OS,
-			LoginName:   p.LoginName,
-			DisplayName: p.DisplayName,
-			TailnetIPs:  p.TailnetIPs,
-			Tags:        p.Tags,
-			Online:      p.Online,
-			Active:      p.Active,
-			DirectAddr:  p.DirectAddr,
-			Relay:       p.Relay,
-			LastSeen:    p.LastSeen,
+			ID:               p.ID,
+			HostName:         p.HostName,
+			MachineName:      pr.probe.machineName,
+			DNSName:          p.DNSName,
+			OS:               p.OS,
+			LoginName:        p.LoginName,
+			DisplayName:      p.DisplayName,
+			TailnetIPs:       p.TailnetIPs,
+			Tags:             p.Tags,
+			Online:           p.Online,
+			Active:           p.Active,
+			IsCurrentMachine: pr.isSelf,
+			IsTailAssist:     pr.probe.isTailAssist,
+			CanRemoteControl: pr.probe.canRemoteControl,
+			DirectAddr:       p.DirectAddr,
+			Relay:            p.Relay,
+			LastSeen:         p.LastSeen,
 		})
 	}
 	writeJSON(w, http.StatusOK, protocol.TailnetPeersResponse{Peers: out})

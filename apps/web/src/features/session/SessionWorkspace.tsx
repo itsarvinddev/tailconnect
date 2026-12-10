@@ -3,9 +3,11 @@ import type {
   CaptureStatusResponse,
   ChatMessage,
   ClipboardEvent,
+  CursorShapeEvent,
   HealthResponse,
   InputEvent,
   MeetParticipant,
+  RemoteCursorEvent,
   Room,
   RoomShareControlState,
   RoomStatsResponse,
@@ -19,15 +21,21 @@ import {
   Camera,
   Check,
   CircleDot,
-  ClipboardPaste,
   Copy,
   Crosshair,
   Download,
   Expand,
+  Eye,
+  EyeOff,
+  FileText,
   FileUp,
   Focus,
+  Image as ImageIcon,
   Keyboard,
   LayoutGrid,
+  Link2,
+  Lock,
+  LockOpen,
   Maximize2,
   MessageSquare,
   Mic,
@@ -38,8 +46,8 @@ import {
   MousePointer2,
   OctagonAlert,
   PanelRight,
-  Paperclip,
   PenTool,
+  Plus,
   QrCode,
   Send,
   ShieldCheck,
@@ -61,12 +69,17 @@ import { StatsHud } from '../../components/hud/StatsHud';
 import { LanguageSwitcher } from '../../components/LanguageSwitcher';
 import { MeetStageGrid } from '../../components/meet/MeetStageGrid';
 import { MeetAudioRenderer, MeetStatusPanel } from '../../components/meet/MeetStatusPanel';
-import { AnnotationCanvas } from '../../components/session/AnnotationCanvas';
+import { AnnotationCanvas, type LiveRemoteCursor } from '../../components/session/AnnotationCanvas';
 import { ShortcutSheetDialog } from '../../components/session/ShortcutSheetDialog';
 import { ThemeSwitcher } from '../../components/ThemeSwitcher';
 import { RemoteTouchLayer } from '../../components/touch/RemoteTouchLayer';
-import { ANNOTATION_PALETTE, AnnotationStore, type AnnotationTool } from '../../lib/annotations';
-import { ApiError, api, type LocalShareStatusResponse } from '../../lib/api';
+import {
+  ANNOTATION_PALETTE,
+  AnnotationStore,
+  type AnnotationTool,
+  defaultActorColor,
+} from '../../lib/annotations';
+import { api, type LocalShareStatusResponse } from '../../lib/api';
 import { applyAudioSinkId, loadPreferredDevices } from '../../lib/audio/devices';
 import {
   isNoiseSuppressionSupported,
@@ -80,10 +93,14 @@ import {
   browserButtonToProtocol,
   browserKeyToHID,
   extractModifiers,
+  isLocalMacOS,
+  isMacOSName,
+  isModifierHID,
   normalizePointerInViewport,
+  remapCrossOSKey,
 } from '../../lib/hid';
 import { useI18n } from '../../lib/i18n';
-import { resolveParticipantLabel } from '../../lib/meet';
+import { participantInitials, resolveParticipantLabel } from '../../lib/meet';
 import type { MeetStageParticipant, StageViewMode } from '../../lib/meetLayout';
 import { generateQRMatrix, qrMatrixToSVG } from '../../lib/qrcode';
 import {
@@ -93,6 +110,11 @@ import {
   SessionRecorder,
   triggerRecordingDownload,
 } from '../../lib/recorder';
+import {
+  loadRemoteControlPrefs,
+  type RemoteControlPrefs,
+  subscribeRemoteControlPrefs,
+} from '../../lib/remotePrefs';
 import { getApiBasePath } from '../../lib/remoteTarget';
 import { captureVideoScreenshot } from '../../lib/screenshot';
 import { resolveSessionShortcut } from '../../lib/shortcuts';
@@ -109,12 +131,19 @@ import {
 } from '../../lib/webrtc';
 
 type DrawerTab = 'activity' | 'people' | 'capture' | 'meet' | null;
-type ComposerMode = 'chat' | 'clipboard';
 
 type UnifiedActivityItem =
   | { kind: 'chat'; id: string; sortTs: number; msg: ChatMessage }
-  | { kind: 'file'; id: string; sortTs: number; tr: TransferRecord }
-  | { kind: 'clipboard'; id: string; sortTs: number; ev: ClipboardEvent };
+  | { kind: 'file'; id: string; sortTs: number; tr: TransferRecord };
+
+interface PendingChatAttachment {
+  id: string;
+  file: File;
+  previewUrl?: string;
+  convertedFromPaste?: boolean;
+  rawText?: string;
+  lineCount?: number;
+}
 
 interface SessionWorkspaceProps {
   /** Host mode: live Room from Host state */
@@ -127,12 +156,15 @@ interface SessionWorkspaceProps {
   onBackHome?: () => void;
   onRoomsChanged?: () => Promise<void>;
 
-  /** Viewer / Guest mode */
+  /** Viewer / Guest / Direct Remote Access mode */
   viewerSession?: {
     roomId: string;
     participantId: string;
     token: string;
     displayName?: string;
+    directRemote?: boolean;
+    remoteHostLabel?: string;
+    remoteHostOS?: string;
   } | null;
   onLeaveViewer?: () => void;
 }
@@ -155,12 +187,74 @@ const INITIAL_RTC: WebRTCSessionSnapshot = {
 };
 
 const CHUNK_SIZE = 256 * 1024;
-const STICKY_MODIFIERS = [
-  { id: 'ctrl', label: 'Ctrl', hid: 224 },
-  { id: 'alt', label: 'Alt', hid: 226 },
-  { id: 'meta', label: 'Super', hid: 227 },
-  { id: 'shift', label: 'Shift', hid: 225 },
-] as const;
+const LONG_PASTE_CHAR_THRESHOLD = 1500;
+const LONG_PASTE_LINE_THRESHOLD = 25;
+
+function looksLikeMarkdown(text: string): boolean {
+  return (
+    /^#{1,6}\s+\S/m.test(text) ||
+    /```[\s\S]*```/.test(text) ||
+    /^\s*[-*+]\s+\S/m.test(text) ||
+    /^\s*\d+\.\s+\S/m.test(text) ||
+    /\[[^\]]+\]\(https?:\/\/[^)]+\)/.test(text) ||
+    /^\|.+\|\s*$/m.test(text)
+  );
+}
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+function formatElapsedClock(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+const VALID_CSS_CURSORS = new Set([
+  'default',
+  'auto',
+  'text',
+  'vertical-text',
+  'pointer',
+  'crosshair',
+  'move',
+  'all-scroll',
+  'grab',
+  'grabbing',
+  'ew-resize',
+  'ns-resize',
+  'nwse-resize',
+  'nesw-resize',
+  'col-resize',
+  'row-resize',
+  'wait',
+  'progress',
+  'not-allowed',
+  'no-drop',
+  'copy',
+  'alias',
+  'context-menu',
+  'help',
+  'zoom-in',
+  'zoom-out',
+  'cell',
+]);
+
+function resolveDynamicCursorCSS(shape: CursorShapeEvent | null): string {
+  if (!shape) return 'default';
+  const fallback = VALID_CSS_CURSORS.has(shape.shape) ? shape.shape : 'default';
+  if (shape.image_png && /^[A-Za-z0-9+/=]+$/.test(shape.image_png)) {
+    const hx = Math.max(0, Math.min(64, Math.round(shape.hotspot_x ?? 0)));
+    const hy = Math.max(0, Math.min(64, Math.round(shape.hotspot_y ?? 0)));
+    return `url("data:image/png;base64,${shape.image_png}") ${hx} ${hy}, ${fallback}`;
+  }
+  return fallback;
+}
 
 function encodeUTF8Base64(text: string): string {
   const bytes = new TextEncoder().encode(text);
@@ -201,6 +295,17 @@ async function computeSHA256(file: File): Promise<string | undefined> {
     .join('');
 }
 
+async function computeTextSHA256(text: string): Promise<string> {
+  if (!window.crypto?.subtle) {
+    return `len_${text.length}_${text.slice(0, 24)}`;
+  }
+  const bytes = new TextEncoder().encode(text);
+  const digest = await window.crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 function upsertTransfer(list: TransferRecord[], item: TransferRecord): TransferRecord[] {
   const idx = list.findIndex((t) => t.id === item.id);
   if (idx === -1) return [item, ...list];
@@ -212,11 +317,6 @@ function upsertTransfer(list: TransferRecord[], item: TransferRecord): TransferR
 function upsertChat(list: ChatMessage[], msg: ChatMessage): ChatMessage[] {
   if (list.some((m) => m.message_id === msg.message_id)) return list;
   return [...list, msg];
-}
-
-function upsertClipboard(list: ClipboardEvent[], ev: ClipboardEvent): ClipboardEvent[] {
-  if (list.some((c) => c.event_id === ev.event_id)) return list;
-  return [ev, ...list].slice(0, 15);
 }
 
 export function SessionWorkspace({
@@ -232,16 +332,29 @@ export function SessionWorkspace({
   onLeaveViewer,
 }: SessionWorkspaceProps) {
   const isHost = Boolean(hostRoom) && !viewerSession;
+  const isDirectRemote = Boolean(viewerSession?.directRemote || hostRoom?.direct_remote);
   const activeRoomId = hostRoom?.id ?? viewerSession?.roomId ?? '';
   // Subscribes the whole session subtree to locale changes.
   const { t } = useI18n();
 
-  const [drawer, setDrawer] = useState<DrawerTab>('activity');
-  const drawerRef = useRef<DrawerTab>('activity');
+  const [drawer, setDrawer] = useState<DrawerTab>(() => (isDirectRemote ? null : 'activity'));
+  const drawerRef = useRef<DrawerTab>(drawer);
   drawerRef.current = drawer;
 
   const [unreadActivity, setUnreadActivity] = useState(0);
-  const [composerMode, setComposerMode] = useState<ComposerMode>('chat');
+  const [togglingPin, setTogglingPin] = useState(false);
+  const [inAppHudHidden, setInAppHudHidden] = useState(false);
+  const [inAppHudSec, setInAppHudSec] = useState(0);
+  const [dualCursorActive, setDualCursorActive] = useState(false);
+  const [remotePrefs, setRemotePrefs] = useState<RemoteControlPrefs>(() =>
+    loadRemoteControlPrefs(),
+  );
+  const [detectedRemoteOS, setDetectedRemoteOS] = useState<string>('');
+  const [remoteCursorShape, setRemoteCursorShape] = useState<CursorShapeEvent | null>(null);
+  const [roomClosedState, setRoomClosedState] = useState<{
+    reason: string;
+    secondsLeft: number;
+  } | null>(null);
   const [controlRequests, setControlRequests] = useState<
     Array<{ participantId: string; displayName: string }>
   >([]);
@@ -295,32 +408,28 @@ export function SessionWorkspace({
   const [audioMuted, setAudioMuted] = useState(true);
   const [fitMode, setFitMode] = useState<'fit' | 'native'>('fit');
   const [hudVisible, setHudVisible] = useState(false);
-  const [clipboardSensitive, setClipboardSensitive] = useState(false);
-  const [stickyMods, setStickyMods] = useState<string[]>([]);
-  const [typeTextOpen, setTypeTextOpen] = useState(false);
-  const [typeTextDraft, setTypeTextDraft] = useState('');
   const rtcRef = useRef<TailAssistWebRTC | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const keyTrapRef = useRef<HTMLInputElement | null>(null);
   const lastMoveRef = useRef(0);
 
-  // Shared session tools: Meet Voice/Video, Chat, Files, Clipboard
+  // Shared session tools: Meet Voice/Video, Chat, Files (clipboard auto-syncs silently on remote control)
   const [meetLocal, setMeetLocal] = useState<MeetLocalState>(INITIAL_MEET_LOCAL);
   const [meetPeers, setMeetPeers] = useState<MeetPeerStream[]>([]);
   const hostMeetRef = useRef<TailAssistWebRTC | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatDraft, setChatDraft] = useState('');
+  const [pendingAttachments, setPendingAttachments] = useState<PendingChatAttachment[]>([]);
   const [chatSending, setChatSending] = useState(false);
   const [transfers, setTransfers] = useState<TransferRecord[]>([]);
   const [uploadingName, setUploadingName] = useState<string | null>(null);
-  const [clipboardText, setClipboardText] = useState('');
-  const [clipboardFeed, setClipboardFeed] = useState<ClipboardEvent[]>([]);
-  const [clipboardMsg, setClipboardMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const pendingViewerFilesRef = useRef<Map<string, File>>(new Map());
   const activeUploadsRef = useRef<Set<string>>(new Set());
+  const lastClipboardHashRef = useRef<string>('');
+  const autoClipboardActiveRef = useRef<boolean>(false);
 
   const openDrawer = (tab: DrawerTab) => {
     setDrawer((curr) => {
@@ -330,7 +439,7 @@ export function SessionWorkspace({
     });
   };
 
-  // Auto-scroll unified Activity feed to newest item whenever drawer is open or items arrive.
+  // Auto-scroll unified Chat & Files feed to newest item whenever drawer is open or items arrive.
   const unifiedFeed = useMemo<UnifiedActivityItem[]>(() => {
     const toTs = (iso?: string) => {
       if (!iso) return 0;
@@ -350,16 +459,10 @@ export function SessionWorkspace({
         sortTs: toTs(tr.created_at || tr.updated_at),
         tr,
       })),
-      ...clipboardFeed.map((ev) => ({
-        kind: 'clipboard' as const,
-        id: `clip:${ev.event_id}`,
-        sortTs: toTs(ev.sent_at),
-        ev,
-      })),
     ];
     items.sort((a, b) => a.sortTs - b.sortTs);
     return items;
-  }, [messages, transfers, clipboardFeed]);
+  }, [messages, transfers]);
 
   useEffect(() => {
     if (drawer === 'activity' && unifiedFeed.length > 0) {
@@ -564,6 +667,8 @@ export function SessionWorkspace({
       .then((next) => setLocalDaemonStatus(next))
       .catch(() => {});
     void api.releaseLocalInput().catch(() => {});
+    void api.clearLocalOverlay().catch(() => {});
+    void api.setLocalOverlayHUD({ active: false }).catch(() => {});
     setControlRequests([]);
     if (announce) {
       rtcRef.current?.announceScreenShare(false, false);
@@ -716,27 +821,92 @@ export function SessionWorkspace({
     [viewerRoomId, viewerParticipantId, viewerToken],
   );
 
-  // Collaborative live screen annotation & laser pointer state
+  // Collaborative live screen annotation, laser pointer & dual virtual remote cursors
   const annotationStoreRef = useRef<AnnotationStore>(new AnnotationStore());
+  const remoteCursorsRef = useRef<Map<string, LiveRemoteCursor>>(new Map());
+  const canvasRedrawRef = useRef<(() => void) | null>(null);
+  const dualCursorTimerRef = useRef<number | null>(null);
+  const roomMembersRef = useRef<MeetParticipant[]>([]);
   const [annotationRevision, setAnnotationRevision] = useState(0);
   const [annotationTool, setAnnotationTool] = useState<AnnotationTool>('off');
   const [annotationColorIdx, setAnnotationColorIdx] = useState(0);
   const annotationColor = ANNOTATION_PALETTE[annotationColorIdx % ANNOTATION_PALETTE.length];
 
-  const applyIncomingAnnotation = useCallback((ev: AnnotationEvent) => {
-    annotationStoreRef.current.applyEvent(ev);
-    setAnnotationRevision((r) => r + 1);
+  useEffect(() => {
+    return () => {
+      if (dualCursorTimerRef.current !== null) {
+        window.clearTimeout(dualCursorTimerRef.current);
+        dualCursorTimerRef.current = null;
+      }
+    };
   }, []);
+
+  const applyIncomingAnnotation = useCallback(
+    (ev: AnnotationEvent) => {
+      annotationStoreRef.current.applyEvent(ev);
+      setAnnotationRevision((r) => r + 1);
+      if (!isHost && isPeerSharingLocalRef.current) {
+        void api.sendLocalOverlayAnnotation(ev).catch(() => {});
+      }
+    },
+    [isHost],
+  );
 
   const handleEmitAnnotation = useCallback(
     (ev: AnnotationEvent) => {
       if (ev.kind === 'stroke_start' || ev.kind === 'undo' || ev.kind === 'clear') {
         setAnnotationRevision((r) => r + 1);
       }
+      if (!isHost && isPeerSharingLocalRef.current) {
+        void api
+          .sendLocalOverlayAnnotation({
+            ...ev,
+            actor_id: myActorId || 'member',
+            actor_name: viewerSession?.displayName || 'Member',
+            color: ev.color || annotationColor,
+          })
+          .catch(() => {});
+      }
       const target = isHost ? hostMeetRef.current : rtcRef.current;
       target?.sendAnnotation(ev);
     },
-    [isHost],
+    [isHost, myActorId, viewerSession?.displayName, annotationColor],
+  );
+
+  const handleIncomingRemoteCursor = useCallback(
+    (ev: RemoteCursorEvent) => {
+      if (!ev.actor_id) return;
+      if (ev.visible === false || !ev.dual_mode) {
+        remoteCursorsRef.current.delete(ev.actor_id);
+      } else {
+        remoteCursorsRef.current.set(ev.actor_id, {
+          ...ev,
+          receivedAtMs: Date.now(),
+        });
+      }
+      // Redraw canvas imperatively without re-rendering the full SessionWorkspace tree.
+      canvasRedrawRef.current?.();
+
+      if (ev.actor_id === myActorId) {
+        if (ev.visible !== false && ev.dual_mode) {
+          setDualCursorActive((prev) => (prev ? prev : true));
+          if (dualCursorTimerRef.current !== null) {
+            window.clearTimeout(dualCursorTimerRef.current);
+          }
+          dualCursorTimerRef.current = window.setTimeout(() => {
+            setDualCursorActive(false);
+            dualCursorTimerRef.current = null;
+          }, 1500);
+        } else {
+          if (dualCursorTimerRef.current !== null) {
+            window.clearTimeout(dualCursorTimerRef.current);
+            dualCursorTimerRef.current = null;
+          }
+          setDualCursorActive((prev) => (prev ? false : prev));
+        }
+      }
+    },
+    [myActorId],
   );
 
   const handleIncomingPeerScreenStream = useCallback(
@@ -765,16 +935,30 @@ export function SessionWorkspace({
     [],
   );
 
-  const handleIncomingPeerInput = useCallback((senderId: string, ev: InputEvent) => {
-    if (!isPeerSharingLocalRef.current) return;
-    if (ev.kind !== 'release_all' && !myGrantedControllersRef.current.includes(senderId)) {
-      return;
-    }
-    const ws = localInputWsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(ev));
-    }
-  }, []);
+  const handleIncomingPeerInput = useCallback(
+    (senderId: string, ev: InputEvent, senderName?: string) => {
+      if (!isPeerSharingLocalRef.current) return;
+      if (ev.kind !== 'release_all' && !myGrantedControllersRef.current.includes(senderId)) {
+        return;
+      }
+      const ws = localInputWsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        const resolvedName =
+          senderName ||
+          roomMembersRef.current.find((m) => m.id === senderId)?.display_name ||
+          senderId;
+        ws.send(
+          JSON.stringify({
+            ...ev,
+            actor_id: senderId,
+            actor_name: resolvedName,
+            color: defaultActorColor(senderId),
+          }),
+        );
+      }
+    },
+    [],
+  );
 
   // Host Meet + bidirectional Screen/Control WebRTC peer (p_host_meet) so Host can
   // hear/see all members, view ANY member's shared screen, and control their computer.
@@ -792,8 +976,13 @@ export function SessionWorkspace({
       onMeetLocalChange: setMeetLocal,
       onPeerScreenStream: handleIncomingPeerScreenStream,
       onRoomState: setRoomState,
+      onRoomClosed: (reason) => {
+        setRoomClosedState((prev) => prev ?? { reason, secondsLeft: 3 });
+      },
       onPeerControlRequest: handleIncomingControlRequest,
       onAnnotation: applyIncomingAnnotation,
+      onRemoteCursor: handleIncomingRemoteCursor,
+      onCursorShape: setRemoteCursorShape,
     });
     hostMeetRef.current = meetClient;
     meetClient.connect();
@@ -810,6 +999,7 @@ export function SessionWorkspace({
     hostRoomId,
     hostRoomToken,
     applyIncomingAnnotation,
+    handleIncomingRemoteCursor,
     handleIncomingPeerScreenStream,
     handleIncomingControlRequest,
   ]);
@@ -855,9 +1045,11 @@ export function SessionWorkspace({
     [isHost],
   );
 
-  // Stage layout: defaults to Meet Avatar Grid ('grid') so every meeting opens
-  // in Discord / Google Meet call mode until any member starts sharing their screen.
-  const [stageView, setStageView] = useState<StageViewMode>('grid');
+  // Stage layout: defaults to Meet Avatar Grid ('grid') for meetings, or straight
+  // to 'screen' for Direct Remote Access of one of your own devices.
+  const [stageView, setStageView] = useState<StageViewMode>(() =>
+    isDirectRemote ? 'screen' : 'grid',
+  );
   const [pinnedMeetId, setPinnedMeetId] = useState<string | null>(null);
 
   const pendingGuests = useMemo(
@@ -896,6 +1088,7 @@ export function SessionWorkspace({
     }
     return list;
   }, [roomState?.members, isHost, hostRoom, myActorId, viewerSession?.displayName]);
+  roomMembersRef.current = roomMembers;
 
   const activeSharerId =
     roomState?.active_sharer_id ||
@@ -1034,6 +1227,16 @@ export function SessionWorkspace({
       return;
     }
     const ws = new WebSocket(api.localInputWebSocketURL());
+    ws.onmessage = (event) => {
+      try {
+        const cursor = JSON.parse(String(event.data)) as RemoteCursorEvent;
+        if (cursor?.actor_id) {
+          rtcRef.current?.sendControl({ kind: 'remote_cursor', cursor });
+        }
+      } catch {
+        // ignore non-JSON messages
+      }
+    };
     localInputWsRef.current = ws;
     return () => {
       if (localInputWsRef.current === ws) {
@@ -1047,6 +1250,25 @@ export function SessionWorkspace({
       void api.releaseLocalInput().catch(() => {});
     };
   }, [shouldOpenLocalInputBridge]);
+
+  // Keep joined Desktop App member's native floating Remote Control HUD indicator synced.
+  useEffect(() => {
+    if (isHost || localDaemonStatus === null) return;
+    const active = isPeerSharingLocal && myGrantedControllers.length > 0;
+    const controllers = myGrantedControllers.map((id) =>
+      resolveParticipantLabel(id, roomMembersRef.current),
+    );
+    void api
+      .setLocalOverlayHUD({
+        active,
+        controllers,
+        direct_remote: false,
+      })
+      .catch(() => {});
+    if (!isPeerSharingLocal) {
+      void api.clearLocalOverlay().catch(() => {});
+    }
+  }, [isHost, localDaemonStatus, isPeerSharingLocal, myGrantedControllers]);
 
   // Zero-upload local WebM session recorder (video + mixed desktop & Meet audio)
   const recorderRef = useRef<SessionRecorder | null>(null);
@@ -1149,18 +1371,20 @@ export function SessionWorkspace({
     });
     seen.add(selfId);
 
+    const hasAuthoritativeMedia = Boolean(roomState?.members && roomState.members.length > 0);
     for (const member of roomMembers) {
       if (seen.has(member.id)) continue;
       seen.add(member.id);
       const streamEntry = meetPeers.find(
         (p) => p.peerId === member.id || (member.id === 'p_host' && p.peerId === HOST_MEET_PEER_ID),
       );
+      const camExplicitlyOff = hasAuthoritativeMedia && member.cam_on === false;
       list.push({
         id: member.id,
         label: member.display_name || resolveParticipantLabel(member.id, roomMembers),
         stream: streamEntry?.stream ?? null,
-        hasVideo: streamEntry?.hasVideo ?? false,
-        hasAudio: streamEntry?.hasAudio ?? false,
+        hasVideo: !camExplicitlyOff && Boolean(streamEntry?.hasVideo),
+        hasAudio: Boolean(member.mic_on) || Boolean(streamEntry?.hasAudio),
         isHost: member.id === 'p_host' || member.role === 'host',
         isSharing: activeSharerId === member.id,
       });
@@ -1190,6 +1414,7 @@ export function SessionWorkspace({
     meetLocal.micOn,
     meetLocal.camOn,
     meetLocal.localStream,
+    roomState?.members,
     roomMembers,
     meetPeers,
     activeSharerId,
@@ -1361,18 +1586,21 @@ export function SessionWorkspace({
     handleEmitAnnotation(ev);
   }, [handleEmitAnnotation]);
 
-  // Reset annotations & default stage view to Meet Avatar Grid when switching rooms.
+  // Reset annotations & default stage view when switching rooms.
   useEffect(() => {
     if (!activeRoomId) return;
     annotationStoreRef.current.applyEvent({ kind: 'clear' });
+    remoteCursorsRef.current.clear();
     setAnnotationRevision((r) => r + 1);
     setAnnotationTool('off');
-    setStageView('grid');
+    setDualCursorActive(false);
+    setInAppHudHidden(false);
+    setStageView(isDirectRemote ? 'screen' : 'grid');
     setPinnedMeetId(null);
     setRoomState(null);
     setPeerScreenStreams({});
     setHostRemoteStream(null);
-  }, [activeRoomId]);
+  }, [activeRoomId, isDirectRemote]);
 
   // Route remote screen <video> audio to selected speaker when setSinkId is supported.
   useEffect(() => {
@@ -1418,13 +1646,153 @@ export function SessionWorkspace({
     void target?.leaveMeetMedia();
   };
 
-  // Viewer WebRTC + initial HTTP history sync (Chat, Files, Clipboard)
+  const anyControlGranted = myGrantedControllers.length > 0;
+  const autoClipboardActive = canControl || anyControlGranted;
+  autoClipboardActiveRef.current = autoClipboardActive;
+  const hasLocalDaemon = !isHost && localDaemonStatus !== null;
+  const hasLocalDaemonRef = useRef(hasLocalDaemon);
+  hasLocalDaemonRef.current = hasLocalDaemon;
+  // False on Linux Wayland where out-of-window wl-paste/wl-copy calls spawn
+  // transient GNOME dock windows; we use the focused window's Web Clipboard API there instead.
+  const localClipboardPollSafeRef = useRef<boolean | null>(null);
+
+  // Automatic silent OS clipboard sync when remote control is active (AnyDesk / TeamViewer style).
+  // Never pollutes Chat; disabled automatically whenever no remote control is active.
+  const handleIncomingAutoClipboard = useCallback(
+    async (ev: ClipboardEvent) => {
+      if (!autoClipboardActiveRef.current) return;
+      if (ev.origin_peer_id === myActorId || ev.sensitive) return;
+      const decoded = decodeUTF8Base64(ev.content_base64);
+      if (!decoded) return;
+      const hash = ev.sha256 || (await computeTextSHA256(decoded));
+      if (hash === lastClipboardHashRef.current) return;
+      lastClipboardHashRef.current = hash;
+      try {
+        // Prefer the window's native Web Clipboard API first (zero subprocesses / zero dock icons).
+        if (document.hasFocus() && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(decoded);
+          return;
+        }
+      } catch {
+        // Fall through to local daemon write on platforms where background CLI writes are safe.
+      }
+      try {
+        if (hasLocalDaemonRef.current && localClipboardPollSafeRef.current !== false) {
+          const res = await api.writeLocalClipboard(decoded, ev.mime_type || 'text/plain');
+          if (res.poll_safe === false) {
+            localClipboardPollSafeRef.current = false;
+          }
+        } else if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(decoded);
+        }
+      } catch {
+        // Ignore silently when unfocused or denied.
+      }
+    },
+    [myActorId],
+  );
+
+  // Watch joined user's OS clipboard while remote control is active and push changes automatically.
+  // On macOS / Windows / Linux X11, polls the local daemon safely; on Linux Wayland, avoids
+  // background `wl-paste` polling completely (preventing GNOME dock flicker & lag) and syncs
+  // cleanly via the focused window's `navigator.clipboard.readText()` on focus & Ctrl+V/Cmd+V.
+  useEffect(() => {
+    if (isHost || !autoClipboardActive || !viewerRoomId || !viewerParticipantId || !viewerToken) {
+      return;
+    }
+    let cancelled = false;
+    let pollTimer: number | null = null;
+
+    const pushIfChanged = async (text: string, knownHash?: string) => {
+      if (!text || cancelled) return;
+      const hash = knownHash || (await computeTextSHA256(text));
+      if (hash === lastClipboardHashRef.current || cancelled) return;
+      lastClipboardHashRef.current = hash;
+      const sent = await rtcRef.current?.sendClipboard(text);
+      if (!sent && !cancelled) {
+        await api
+          .syncRoomClipboard(
+            viewerRoomId,
+            {
+              room_id: viewerRoomId,
+              origin_peer_id: viewerParticipantId,
+              mime_type: 'text/plain',
+              content_base64: encodeUTF8Base64(text),
+              sensitive: false,
+            },
+            { participantId: viewerParticipantId, token: viewerToken },
+          )
+          .catch(() => {});
+      }
+    };
+
+    const syncFromBrowserClipboard = async () => {
+      if (cancelled || !document.hasFocus() || !navigator.clipboard?.readText) return;
+      try {
+        const txt = await navigator.clipboard.readText();
+        if (txt) await pushIfChanged(txt);
+      } catch {
+        // Browser denied clipboard read; ignore silently.
+      }
+    };
+
+    const pollDaemonClipboard = async () => {
+      if (cancelled) return;
+      if (hasLocalDaemonRef.current && localClipboardPollSafeRef.current !== false) {
+        try {
+          const res = await api.readLocalClipboard();
+          if (res.poll_safe === false) {
+            localClipboardPollSafeRef.current = false;
+            if (pollTimer !== null) {
+              window.clearInterval(pollTimer);
+              pollTimer = null;
+            }
+            await syncFromBrowserClipboard();
+            return;
+          }
+          localClipboardPollSafeRef.current = true;
+          if (res.available && !res.sensitive && res.text) {
+            await pushIfChanged(res.text, res.sha256);
+          }
+          return;
+        } catch {
+          // Fall through to browser clipboard check if focused.
+        }
+      }
+      await syncFromBrowserClipboard();
+    };
+
+    const onWindowFocus = () => {
+      void syncFromBrowserClipboard();
+    };
+    const onKeyDownSync = (ev: KeyboardEvent) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'v') {
+        void syncFromBrowserClipboard();
+      }
+    };
+
+    void pollDaemonClipboard().then(() => {
+      if (!cancelled && hasLocalDaemonRef.current && localClipboardPollSafeRef.current === true) {
+        pollTimer = window.setInterval(() => void pollDaemonClipboard(), 1200);
+      }
+    });
+    window.addEventListener('focus', onWindowFocus);
+    window.addEventListener('keydown', onKeyDownSync, true);
+    return () => {
+      cancelled = true;
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('keydown', onKeyDownSync, true);
+    };
+  }, [isHost, autoClipboardActive, viewerRoomId, viewerParticipantId, viewerToken]);
+
+  // Viewer WebRTC + initial HTTP history sync (Chat & Files)
   useEffect(() => {
     if (!viewerRoomId || !viewerParticipantId || !viewerToken) return;
     setRemoteVideoReady(false);
     const auth = { participantId: viewerParticipantId, token: viewerToken };
 
-    // Hydrate existing room chat, files, and clipboard immediately via room-scoped REST.
+    // Hydrate existing room chat and files immediately via room-scoped REST.
     void Promise.all([
       api
         .getRoomChat(viewerRoomId, auth)
@@ -1433,10 +1801,6 @@ export function SessionWorkspace({
       api
         .listRoomTransfers(viewerRoomId, viewerParticipantId, viewerToken)
         .then((res) => setTransfers(res.transfers ?? []))
-        .catch(() => {}),
-      api
-        .getRoomClipboard(viewerRoomId, auth)
-        .then((res) => setClipboardFeed(res.recent_events ?? []))
         .catch(() => {}),
     ]);
 
@@ -1452,8 +1816,13 @@ export function SessionWorkspace({
       },
       onPeerScreenStream: handleIncomingPeerScreenStream,
       onRoomState: setRoomState,
+      onRoomClosed: (reason) => {
+        setRoomClosedState((prev) => prev ?? { reason, secondsLeft: 3 });
+      },
       onPeerControlRequest: handleIncomingControlRequest,
       onPeerInput: handleIncomingPeerInput,
+      onRemoteCursor: handleIncomingRemoteCursor,
+      onCursorShape: setRemoteCursorShape,
       onChatMessage: (msg) => {
         setMessages((prev) => {
           if (prev.some((m) => m.message_id === msg.message_id)) return prev;
@@ -1464,13 +1833,7 @@ export function SessionWorkspace({
         });
       },
       onClipboardEvent: (ev) => {
-        setClipboardFeed((prev) => {
-          if (prev.some((c) => c.event_id === ev.event_id)) return prev;
-          if (drawerRef.current !== 'activity' && ev.origin_peer_id !== viewerParticipantId) {
-            setUnreadActivity((n) => n + 1);
-          }
-          return [ev, ...prev].slice(0, 15);
-        });
+        void handleIncomingAutoClipboard(ev);
       },
       onFileTransfer: (tr) => {
         setTransfers((prev) => upsertTransfer(prev, tr));
@@ -1501,16 +1864,64 @@ export function SessionWorkspace({
     viewerToken,
     streamViewerApprovedFile,
     applyIncomingAnnotation,
+    handleIncomingRemoteCursor,
+    handleIncomingAutoClipboard,
     handleIncomingPeerScreenStream,
     handleIncomingControlRequest,
     handleIncomingPeerInput,
   ]);
 
+  // Animated 3-second countdown & auto-exit when the Host closes the meeting or session.
+  useEffect(() => {
+    if (!roomClosedState) return;
+    if (isPeerSharingLocalRef.current) {
+      stopPeerScreenShare(false);
+    }
+    if (roomClosedState.secondsLeft <= 0) {
+      if (onLeaveViewer) {
+        onLeaveViewer();
+      } else {
+        onBackHome?.();
+      }
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setRoomClosedState((curr) =>
+        curr ? { ...curr, secondsLeft: Math.max(0, curr.secondsLeft - 1) } : null,
+      );
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [roomClosedState, onLeaveViewer, onBackHome, stopPeerScreenShare]);
+
+  // Notify the room server cleanly if a joined member closes the browser tab or Desktop App window.
+  useEffect(() => {
+    if (isHost || !viewerRoomId || !viewerParticipantId || !viewerToken) return;
+    const onPageHide = () => {
+      const auth = { participantId: viewerParticipantId, token: viewerToken };
+      if (viewerSession?.directRemote) {
+        void api.directDisconnect(viewerRoomId, auth).catch(() => {});
+      } else {
+        void api.leaveRoom(viewerRoomId, auth).catch(() => {});
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, [isHost, viewerRoomId, viewerParticipantId, viewerToken, viewerSession?.directRemote]);
+
+  // Elapsed timer for in-app floating Remote Control Active indicator.
+  useEffect(() => {
+    if (!isMeSharing || !anyControlGranted) {
+      setInAppHudSec(0);
+      return;
+    }
+    const timer = window.setInterval(() => setInAppHudSec((s) => s + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [isMeSharing, anyControlGranted]);
+
   // Release held remote inputs whenever the controlling window loses focus.
   useEffect(() => {
     const onBlur = () => {
       if (canControl && activeSharerId && activeRtcClient) {
-        setStickyMods([]);
         activeRtcClient.sendPeerInput(activeSharerId, { kind: 'release_all' });
       }
     };
@@ -1547,17 +1958,6 @@ export function SessionWorkspace({
           setUnreadActivity((n) => n + 1);
         }
       }
-    } else if (env.type === 'clipboard_event') {
-      const ev = env.payload as ClipboardEvent | undefined;
-      if (ev?.event_id) {
-        setClipboardFeed((prev) => {
-          if (prev.some((c) => c.event_id === ev.event_id)) return prev;
-          if (drawerRef.current !== 'activity' && ev.origin_peer_id !== 'p_host') {
-            setUnreadActivity((n) => n + 1);
-          }
-          return [ev, ...prev].slice(0, 15);
-        });
-      }
     } else if (env.type === 'permission_update') {
       const payload = env.payload as
         | {
@@ -1584,24 +1984,38 @@ export function SessionWorkspace({
       if (ev?.kind) {
         applyIncomingAnnotation(ev);
       }
+    } else if (env.type === 'peer_left') {
+      const payload = env.payload as { participant?: { id?: string } } | undefined;
+      const leftId = payload?.participant?.id;
+      if (leftId) {
+        setMeetPeers((prev) => prev.filter((p) => p.peerId !== leftId));
+        setPeerScreenStreams((prev) => {
+          if (!(leftId in prev)) return prev;
+          const next = { ...prev };
+          delete next[leftId];
+          return next;
+        });
+        setControlRequests((prev) => prev.filter((r) => r.participantId !== leftId));
+      }
+      void onRoomsChanged?.();
+    } else if (env.type === 'peer_joined') {
+      void onRoomsChanged?.();
     }
-  }, [isHost, hostSignal, activeRoomId, applyIncomingAnnotation]);
+  }, [isHost, hostSignal, activeRoomId, applyIncomingAnnotation, onRoomsChanged]);
 
   // Host initial hydration + live capture & input stats refresh.
   useEffect(() => {
     if (!isHost || !activeRoomId) return;
     const syncHostTools = async () => {
       try {
-        const [chatRes, fileRes, cbRes, statsRes, capRes] = await Promise.all([
+        const [chatRes, fileRes, statsRes, capRes] = await Promise.all([
           api.getRoomChat(activeRoomId),
           api.listTransfers(activeRoomId),
-          api.getClipboardStatus(),
           api.getRoomStats(activeRoomId),
           api.getCaptureStatus(),
         ]);
         setMessages(chatRes.messages ?? []);
         setTransfers(fileRes.transfers ?? []);
-        setClipboardFeed(cbRes.recent_events ?? []);
         setRoomStats(statsRes);
         setNativeCapture(capRes);
       } catch {
@@ -1733,32 +2147,192 @@ export function SessionWorkspace({
     if (isPeerSharingLocal) {
       stopPeerScreenShare(true);
     }
+    if (viewerRoomId && viewerParticipantId && viewerToken) {
+      const auth = { participantId: viewerParticipantId, token: viewerToken };
+      if (viewerSession?.directRemote) {
+        void api.directDisconnect(viewerRoomId, auth).catch(() => {});
+      } else {
+        void api.leaveRoom(viewerRoomId, auth).catch(() => {});
+      }
+    }
     onLeaveViewer?.();
   };
 
-  // Reliable bidirectional Chat submit (canonical REST -> instant WS + DataChannel fanout)
-  const handleSendChat = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const requirePin = hostRoom ? hostRoom.require_pin !== false : roomState?.require_pin !== false;
+
+  const handleToggleRequirePin = async () => {
+    if (!hostRoom || togglingPin) return;
+    setTogglingPin(true);
+    try {
+      const next = !requirePin;
+      await api.updateRoomSettings(hostRoom.id, { require_pin: next });
+      await onRoomsChanged?.();
+      setNotice(
+        next
+          ? 'Join code (6-digit PIN) is now required to join this meeting.'
+          : 'Join code disabled — anyone with your invite link can request to join without a code.',
+      );
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Unable to update meeting join code setting');
+    } finally {
+      setTogglingPin(false);
+    }
+  };
+
+  // Pending attachments for multi-line chat composer (via Attach button, clipboard paste, or drag-and-drop)
+  const pendingAttachmentsRef = useRef<PendingChatAttachment[]>([]);
+  pendingAttachmentsRef.current = pendingAttachments;
+  useEffect(() => {
+    return () => {
+      for (const att of pendingAttachmentsRef.current) {
+        if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+      }
+    };
+  }, []);
+
+  const addPendingFiles = useCallback((files: FileList | File[]) => {
+    const arr = Array.from(files);
+    if (arr.length === 0) return;
+    const stamped: PendingChatAttachment[] = arr.map((rawFile, idx) => {
+      let file = rawFile;
+      if (!file.name || file.name === 'image.png' || file.name === 'blob') {
+        const ext = file.type?.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+        const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+        file = new File([file], `pasted-media-${stamp}-${idx + 1}.${ext}`, {
+          type: file.type || 'application/octet-stream',
+        });
+      }
+      const isImage = /^image\/(png|jpe?g|gif|webp|avif)$/i.test(file.type);
+      return {
+        id: `att_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+        file,
+        previewUrl: isImage ? URL.createObjectURL(file) : undefined,
+      };
+    });
+    setPendingAttachments((prev) => [...prev, ...stamped]);
+  }, []);
+
+  const removePendingAttachment = useCallback((id: string) => {
+    setPendingAttachments((prev) => {
+      const target = prev.find((a) => a.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((a) => a.id !== id);
+    });
+  }, []);
+
+  const handleChatPaste = useCallback(
+    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const dt = e.clipboardData;
+      if (!dt) return;
+      const pastedFiles: File[] = [];
+      if (dt.files && dt.files.length > 0) {
+        for (const f of Array.from(dt.files)) {
+          pastedFiles.push(f);
+        }
+      } else if (dt.items && dt.items.length > 0) {
+        for (const item of Array.from(dt.items)) {
+          if (item.kind === 'file') {
+            const f = item.getAsFile();
+            if (f) pastedFiles.push(f);
+          }
+        }
+      }
+      if (pastedFiles.length > 0) {
+        e.preventDefault();
+        addPendingFiles(pastedFiles);
+        return;
+      }
+
+      // Auto-convert very long pasted text into a clean .md or .txt attachment (Slack/Discord/WhatsApp style)
+      const pastedText = dt.getData('text/plain');
+      if (pastedText) {
+        const lineCount = pastedText.split(/\r?\n/).length;
+        if (
+          pastedText.length >= LONG_PASTE_CHAR_THRESHOLD ||
+          lineCount >= LONG_PASTE_LINE_THRESHOLD
+        ) {
+          e.preventDefault();
+          const isMd = looksLikeMarkdown(pastedText);
+          const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+          const fileName = isMd ? `pasted-note-${stamp}.md` : `pasted-text-${stamp}.txt`;
+          const mime = isMd ? 'text/markdown' : 'text/plain';
+          const file = new File([pastedText], fileName, { type: mime });
+          setPendingAttachments((prev) => [
+            ...prev,
+            {
+              id: `att_txt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              file,
+              convertedFromPaste: true,
+              rawText: pastedText,
+              lineCount,
+            },
+          ]);
+        }
+      }
+    },
+    [addPendingFiles],
+  );
+
+  // Auto-resize multi-line chat textarea cleanly up to 128px (5 lines) without overflowing the window.
+  const resizeChatInput = useCallback((el: HTMLTextAreaElement | null) => {
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(128, Math.max(36, el.scrollHeight))}px`;
+  }, []);
+
+  const keepConvertedPasteAsInlineText = useCallback(
+    (att: PendingChatAttachment) => {
+      if (!att.rawText) return;
+      const snippet = att.rawText.slice(0, 3900);
+      setChatDraft((prev) => (prev ? `${prev}\n${snippet}` : snippet));
+      removePendingAttachment(att.id);
+      window.requestAnimationFrame(() => {
+        if (chatInputRef.current) {
+          resizeChatInput(chatInputRef.current);
+          chatInputRef.current.focus();
+        }
+      });
+    },
+    [removePendingAttachment, resizeChatInput],
+  );
+
+  // Reliable bidirectional Chat + inline pasted/attached media submit
+  const handleSendChat = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     const trimmed = chatDraft.trim();
-    if (!trimmed || !activeRoomId || chatSending) return;
+    const attachments = pendingAttachmentsRef.current;
+    if ((!trimmed && attachments.length === 0) || !activeRoomId || chatSending) return;
     setChatSending(true);
     try {
-      if (isHost && hostRoom) {
-        const sent = await api.sendRoomChat(hostRoom.id, {
-          sender_id: 'p_host',
-          sender_name: `${hostRoom.host_name} (Host)`,
-          body: trimmed,
-        });
-        setMessages((prev) => upsertChat(prev, sent));
+      if (trimmed) {
+        if (isHost && hostRoom) {
+          const sent = await api.sendRoomChat(hostRoom.id, {
+            sender_id: 'p_host',
+            sender_name: hostRoom.host_name,
+            body: trimmed,
+          });
+          setMessages((prev) => upsertChat(prev, sent));
+        } else if (viewerRoomId && viewerParticipantId && viewerToken) {
+          const sent = await api.sendRoomChat(
+            viewerRoomId,
+            { body: trimmed },
+            { participantId: viewerParticipantId, token: viewerToken },
+          );
+          setMessages((prev) => upsertChat(prev, sent));
+        }
         setChatDraft('');
-      } else if (viewerRoomId && viewerParticipantId && viewerToken) {
-        const sent = await api.sendRoomChat(
-          viewerRoomId,
-          { body: trimmed },
-          { participantId: viewerParticipantId, token: viewerToken },
-        );
-        setMessages((prev) => upsertChat(prev, sent));
-        setChatDraft('');
+        if (chatInputRef.current) {
+          chatInputRef.current.style.height = '36px';
+        }
+      }
+
+      if (attachments.length > 0) {
+        const filesToSend = attachments.map((a) => a.file);
+        for (const att of attachments) {
+          if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+        }
+        setPendingAttachments([]);
+        await handleFileUpload(filesToSend);
       }
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Unable to send message');
@@ -1767,7 +2341,7 @@ export function SessionWorkspace({
     }
   };
 
-  // Room-scoped resumable File Upload (Host & Viewer, click or drag-and-drop!)
+  // Room-scoped resumable File Upload (Host & Viewer, click, paste, or drag-and-drop!)
   const handleFileUpload = async (fileList: FileList | File[] | null) => {
     if (!fileList || fileList.length === 0 || !activeRoomId) return;
     const filesArr = Array.from(fileList);
@@ -1780,7 +2354,7 @@ export function SessionWorkspace({
           const created = await api.createTransfer({
             room_id: hostRoom.id,
             sender_peer_id: 'p_host',
-            sender_name: `${hostRoom.host_name} (Host)`,
+            sender_name: hostRoom.host_name,
             file_name: file.name,
             size_bytes: file.size,
             mime_type: file.type || 'application/octet-stream',
@@ -1876,78 +2450,204 @@ export function SessionWorkspace({
     }
   };
 
-  // Reliable bidirectional Clipboard Sync (writes to Host OS clipboard + WS/DataChannel broadcast)
-  const syncClipboardPayload = async (rawText: string) => {
-    if (!rawText.trim() || !activeRoomId) return;
-    try {
-      const payload = {
-        room_id: activeRoomId,
-        origin_peer_id: isHost ? 'p_host' : viewerParticipantId,
-        mime_type: 'text/plain',
-        content_base64: encodeUTF8Base64(rawText),
-        // Marked entries are dropped by the host LoopGuard and never leave this machine.
-        sensitive: clipboardSensitive,
-      };
-      const resp = isHost
-        ? await api.syncClipboard(payload)
-        : await api.syncRoomClipboard(activeRoomId, payload, {
-            participantId: viewerParticipantId,
-            token: viewerToken,
-          });
-      if (resp.applied) {
-        setClipboardMsg(
-          isHost ? 'Synced to room viewers' : 'Synced to host OS clipboard (ready for Ctrl+V)',
-        );
-        setClipboardText('');
-        // Optimistically update local feed if WS hasn't echoed yet.
-        setClipboardFeed((prev) =>
-          upsertClipboard(prev, {
-            event_id: `cb_local_${resp.sha256 ?? Date.now()}`,
-            origin_peer_id: isHost ? 'p_host' : viewerParticipantId,
-            mime_type: 'text/plain',
-            content_base64: payload.content_base64,
-            byte_size: rawText.length,
-            sha256: resp.sha256 ?? '',
-            sensitive: false,
-            sent_at: new Date().toISOString(),
-          }),
-        );
-      } else {
-        setClipboardMsg(`Skipped (${resp.reason ?? 'unchanged'})`);
-      }
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 422) {
-        setClipboardMsg('Blocked sensitive content');
-      } else {
-        setClipboardMsg(err instanceof Error ? err.message : 'Sync failed');
-      }
-    }
-  };
-
-  const handleSyncClipboard = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await syncClipboardPayload(clipboardText);
-  };
-
-  const handleGrabAndSyncClipboard = async () => {
-    try {
-      const txt = await navigator.clipboard.readText();
-      if (!txt) {
-        setClipboardMsg('Your clipboard is empty.');
-        return;
-      }
-      await syncClipboardPayload(txt);
-    } catch {
-      setClipboardMsg('Browser blocked clipboard read — paste into the box below instead.');
-    }
-  };
-
   // Bidirectional HID sender: targets whichever member is currently sharing
   // their screen ("p_host" OR another Desktop App member "p_xxx").
-  const sendHID = (ev: InputEvent) => {
-    if (!canControl || !activeSharerId || !activeRtcClient) return;
-    activeRtcClient.sendPeerInput(activeSharerId, ev);
-  };
+  const sendHID = useCallback(
+    (ev: InputEvent) => {
+      if (!canControl || !activeSharerId || !activeRtcClient) return;
+      activeRtcClient.sendPeerInput(activeSharerId, ev);
+    },
+    [canControl, activeSharerId, activeRtcClient],
+  );
+
+  // Subscribe to Settings -> Remote Control Preferences (show host main cursor &
+  // cross-OS Ctrl <-> Cmd shortcut mapping) so changes apply immediately live.
+  useEffect(() => subscribeRemoteControlPrefs(setRemotePrefs), []);
+
+  // Detect the remote host's OS when joining via a direct browser invite link
+  // (where remoteHostOS wasn't supplied by the desktop peer probe).
+  useEffect(() => {
+    if (isHost || viewerSession?.remoteHostOS) return;
+    let cancelled = false;
+    void api
+      .getHealth()
+      .then((h) => {
+        if (!cancelled && h?.host_os) setDetectedRemoteOS(h.host_os);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isHost, viewerSession?.remoteHostOS]);
+
+  // Apply the Settings "Show main machine cursor while controlling" preference
+  // immediately whenever remote control connects or the preference is toggled.
+  useEffect(() => {
+    if (!canControl || !activeRtcClient || !activeRtcConnected) return;
+    activeRtcClient.setRemoteCursorVisible(remotePrefs.showHostCursor);
+  }, [canControl, activeRtcClient, activeRtcConnected, remotePrefs.showHostCursor]);
+
+  const localIsMac = useMemo(() => isLocalMacOS(), []);
+  const effectiveRemoteOS = viewerSession?.remoteHostOS || detectedRemoteOS;
+  const shouldSwapCtrlCmd =
+    remotePrefs.mapCrossOSModifiers &&
+    Boolean(effectiveRemoteOS) &&
+    localIsMac !== isMacOSName(effectiveRemoteOS);
+
+  // TeamViewer / AnyDesk-style FULL keyboard capture whenever remote control is
+  // active on the screen stage (unless typing inside Chat or a dialog/input).
+  // Captures Tab, Esc, Cmd/Super, Alt, Ctrl+C/V, F1-F12, arrows, and all keys
+  // directly at the window capture phase (plus native macOS WKWebView bridge so
+  // AppKit menus never hijack Cmd+C/V/X/A/Z/R/W/H/M).
+  const fullKeyboardActive =
+    canControl &&
+    stageView === 'screen' &&
+    annotationTool === 'off' &&
+    !shortcutsOpen &&
+    !qrOpen &&
+    !roomClosedState;
+
+  const pressedRemoteKeysRef = useRef<Set<number>>(new Set());
+
+  const dispatchRemoteKey = useCallback(
+    (rawHid: number, pressed: boolean, rawMods: string[]) => {
+      if (!rawHid) return;
+      const { hid, modifiers } = remapCrossOSKey(rawHid, rawMods, shouldSwapCtrlCmd);
+      if (pressed) {
+        pressedRemoteKeysRef.current.add(hid);
+        sendHID({ kind: 'key_down', hid_code: hid, modifiers });
+      } else {
+        pressedRemoteKeysRef.current.delete(hid);
+        sendHID({ kind: 'key_up', hid_code: hid, modifiers });
+        // macOS browsers omit keyup for regular keys pressed while Command (Meta)
+        // was held; release any lingering non-modifier keys when Meta lifts.
+        if (rawHid === 227 || rawHid === 231) {
+          for (const stuck of Array.from(pressedRemoteKeysRef.current)) {
+            if (!isModifierHID(stuck)) {
+              pressedRemoteKeysRef.current.delete(stuck);
+              sendHID({ kind: 'key_up', hid_code: stuck, modifiers: [] });
+            }
+          }
+        }
+      }
+    },
+    [sendHID, shouldSwapCtrlCmd],
+  );
+
+  const releaseAllRemoteKeys = useCallback(() => {
+    if (pressedRemoteKeysRef.current.size > 0) {
+      for (const hid of Array.from(pressedRemoteKeysRef.current)) {
+        sendHID({ kind: 'key_up', hid_code: hid, modifiers: [] });
+      }
+      pressedRemoteKeysRef.current.clear();
+    }
+    sendHID({ kind: 'release_all' });
+  }, [sendHID]);
+
+  useEffect(() => {
+    const win = window as Window & {
+      webkit?: {
+        messageHandlers?: {
+          remoteKeyboard?: { postMessage: (msg: { active: boolean }) => void };
+        };
+      };
+      __tailassistNativeKey?: (hid: number, pressed: boolean, mods: string[]) => void;
+      __tailassistNativeBlur?: () => void;
+    };
+
+    const postNativeKeyboardActive = (active: boolean) => {
+      try {
+        win.webkit?.messageHandlers?.remoteKeyboard?.postMessage({ active });
+      } catch {
+        // Not running inside macOS WKWebView.
+      }
+    };
+
+    if (!fullKeyboardActive) {
+      postNativeKeyboardActive(false);
+      return;
+    }
+
+    const syncNativeActive = () => {
+      const editable = isEditableKeyboardTarget(document.activeElement);
+      postNativeKeyboardActive(!editable);
+    };
+    syncNativeActive();
+
+    win.__tailassistNativeKey = (hid: number, pressed: boolean, mods: string[]) => {
+      if (isEditableKeyboardTarget(document.activeElement)) return;
+      dispatchRemoteKey(hid, pressed, Array.isArray(mods) ? mods : []);
+    };
+    win.__tailassistNativeBlur = () => {
+      releaseAllRemoteKeys();
+    };
+
+    const handleGlobalRemoteKey = (e: KeyboardEvent, pressed: boolean) => {
+      if (isEditableKeyboardTarget(e.target) || isEditableKeyboardTarget(document.activeElement)) {
+        return;
+      }
+      // Keep global panic revoke shortcut reserved locally.
+      if (e.ctrlKey && e.altKey && e.shiftKey && e.key === 'Backspace') {
+        return;
+      }
+      const hid = browserKeyToHID(e.code, e.key);
+      if (!hid) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dispatchRemoteKey(hid, pressed, extractModifiers(e));
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => handleGlobalRemoteKey(e, true);
+    const onKeyUp = (e: KeyboardEvent) => handleGlobalRemoteKey(e, false);
+    const onBlur = () => releaseAllRemoteKeys();
+    const onVisibility = () => {
+      if (document.hidden) releaseAllRemoteKeys();
+    };
+    const onFocusChange = () => {
+      // Defer 1 tick so document.activeElement reflects the newly focused node.
+      window.setTimeout(syncNativeActive, 0);
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibility);
+    document.addEventListener('focusin', onFocusChange, true);
+    document.addEventListener('focusout', onFocusChange, true);
+
+    // Engage Chromium Keyboard Lock API when fullscreen so even browser/OS combos
+    // (Ctrl+W, Ctrl+T, Alt+Tab, Escape) forward cleanly to the remote computer.
+    const kb = (
+      navigator as Navigator & {
+        keyboard?: { lock?: (codes?: string[]) => Promise<void>; unlock?: () => void };
+      }
+    ).keyboard;
+    const syncKeyboardLock = () => {
+      if (!kb) return;
+      if (document.fullscreenElement) {
+        void kb.lock?.().catch(() => {});
+      } else {
+        kb.unlock?.();
+      }
+    };
+    syncKeyboardLock();
+    document.addEventListener('fullscreenchange', syncKeyboardLock);
+
+    return () => {
+      postNativeKeyboardActive(false);
+      delete win.__tailassistNativeKey;
+      delete win.__tailassistNativeBlur;
+      releaseAllRemoteKeys();
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('focusin', onFocusChange, true);
+      document.removeEventListener('focusout', onFocusChange, true);
+      document.removeEventListener('fullscreenchange', syncKeyboardLock);
+      kb?.unlock?.();
+    };
+  }, [fullKeyboardActive, dispatchRemoteKey, releaseAllRemoteKeys]);
 
   // Cache the remote <video> bounding rect via ResizeObserver/scroll/resize so
   // 60Hz mouse_move pointer events avoid forcing synchronous browser layout reflow.
@@ -2005,7 +2705,13 @@ export function SessionWorkspace({
     if (!canControl || annotationTool !== 'off' || stageView !== 'screen') return;
     if (pressed) {
       refreshRemoteRect();
-      keyTrapRef.current?.focus({ preventScroll: true });
+      // Return full keyboard capture to the remote computer when clicking the stage.
+      if (
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement !== document.body
+      ) {
+        document.activeElement.blur();
+      }
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
@@ -2028,12 +2734,12 @@ export function SessionWorkspace({
       y: c.y,
       button: browserButtonToProtocol(e.button),
       pressed,
-      modifiers: extractModifiers(e, stickyMods),
+      modifiers: extractModifiers(e),
     });
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!canControl) return;
+    if (!canControl || annotationTool !== 'off' || stageView !== 'screen') return;
     sendHID({
       kind: 'mouse_wheel',
       display_id: 'display-0',
@@ -2042,47 +2748,25 @@ export function SessionWorkspace({
     });
   };
 
-  const handleKey = (e: React.KeyboardEvent<HTMLInputElement>, pressed: boolean) => {
-    if (!canControl) return;
-    const hid = browserKeyToHID(e.code);
-    if (!hid) return;
-    e.preventDefault();
-    sendHID({
-      kind: pressed ? 'key_down' : 'key_up',
-      hid_code: hid,
-      modifiers: extractModifiers(e, stickyMods),
-    });
-  };
-
-  const toggleStickyModifier = (id: string, hid: number) => {
-    if (!canControl) return;
-    const active = stickyMods.includes(id);
-    if (active) {
-      setStickyMods((prev) => prev.filter((m) => m !== id));
-      sendHID({ kind: 'key_up', hid_code: hid });
-    } else {
-      setStickyMods((prev) => [...prev, id]);
-      sendHID({ kind: 'key_down', hid_code: hid });
+  // Release any held remote mouse/keyboard state immediately when entering Laser
+  // or Draw mode so annotation never triggers or drags remote OS cursor input.
+  useEffect(() => {
+    if (annotationTool !== 'off' && canControl) {
+      sendHID({ kind: 'release_all' });
     }
-  };
+  }, [annotationTool, canControl, sendHID]);
 
-  const sendKeyCombo = (hidCodes: number[]) => {
-    if (!canControl) return;
-    for (const code of hidCodes) {
-      sendHID({ kind: 'key_down', hid_code: code });
+  // Reset dynamic cursor shape when control is inactive.
+  useEffect(() => {
+    if (!canControl || !isSomeoneElseSharing) {
+      setRemoteCursorShape(null);
     }
-    for (let i = hidCodes.length - 1; i >= 0; i--) {
-      sendHID({ kind: 'key_up', hid_code: hidCodes[i] });
-    }
-  };
+  }, [canControl, isSomeoneElseSharing]);
 
-  const handleSendTypeText = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canControl || !typeTextDraft) return;
-    sendHID({ kind: 'type_text', text: typeTextDraft });
-    setTypeTextDraft('');
-    setTypeTextOpen(false);
-  };
+  const activeRemoteCursorCSS =
+    canControl && stageView === 'screen' && isSomeoneElseSharing && annotationTool === 'off'
+      ? resolveDynamicCursorCSS(remoteCursorShape)
+      : undefined;
 
   const handleFullscreen = async () => {
     if (!stageRef.current) return;
@@ -2096,7 +2780,6 @@ export function SessionWorkspace({
   const incomingFileOffers = transfers.filter(
     (t) => t.status === 'offered' && t.sender_peer_id !== 'p_host',
   );
-  const anyControlGranted = myGrantedControllers.length > 0;
   const shareUrl = hostRoom ? api.shareURL(hostRoom, tailnetStatus) : '';
   const shareIpUrl = hostRoom ? api.shareIPURL(hostRoom, tailnetStatus) : null;
 
@@ -2140,7 +2823,7 @@ export function SessionWorkspace({
   }> = [
     {
       id: 'activity',
-      label: 'Chat, Files & Clipboard',
+      label: 'Chat & Files',
       badge:
         isHost && incomingFileOffers.length > 0
           ? incomingFileOffers.length
@@ -2172,9 +2855,9 @@ export function SessionWorkspace({
   const defaultDrawerTab: Exclude<DrawerTab, null> = 'activity';
 
   return (
-    <div className="flex min-h-dvh flex-1 flex-col bg-canvas text-ink">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-canvas text-ink">
       {/* Slim 44px Studio Title Bar */}
-      <header className="flex min-h-11 flex-wrap items-center justify-between gap-2 border-b border-line bg-rail px-3 py-1.5">
+      <header className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-rail px-3 py-1.5">
         <div className="flex min-w-0 items-center gap-2.5">
           {isHost && onBackHome && (
             <button
@@ -2188,7 +2871,9 @@ export function SessionWorkspace({
             </button>
           )}
           <span className="truncate text-[13px] font-semibold tracking-tight text-ink">
-            {hostRoom?.title ?? 'TailAssist Meeting'}
+            {isDirectRemote
+              ? `Remote Access · ${viewerSession?.remoteHostLabel || activeSharerName || hostRoom?.title || 'Device'}`
+              : (hostRoom?.title ?? 'TailAssist Meeting')}
           </span>
           <span className="hidden h-3.5 w-px bg-line-strong sm:inline-block" aria-hidden="true" />
           <span className="hidden items-center gap-1.5 font-mono text-[11px] text-ink-2 sm:inline-flex">
@@ -2200,7 +2885,7 @@ export function SessionWorkspace({
             {isMeSharing
               ? `Sharing your screen · ${roomMembers.length} in meeting`
               : isSomeoneElseSharing
-                ? `Viewing ${activeSharerName}’s screen${rttMs !== null ? ` · ${rttMs}ms` : ''}${activeSnap.relayed ? ` · ${t('session.relay')}` : ''}`
+                ? `${isDirectRemote ? 'Controlling' : 'Viewing'} ${activeSharerName}’s screen${rttMs !== null ? ` · ${rttMs}ms` : ''}${activeSnap.relayed ? ` · ${t('session.relay')}` : ''}`
                 : isHost || activeRtcConnected
                   ? `Meet Call · ${roomMembers.length} ${roomMembers.length === 1 ? 'member' : 'members'}`
                   : `${t('session.connecting')} (${activeSnap.connectionState})`}
@@ -2208,21 +2893,61 @@ export function SessionWorkspace({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {isHost && hostRoom && (
+          {isHost && hostRoom && !isDirectRemote && (
             <>
-              {/* Unified Copyable PIN + Invite Chip */}
+              {/* Separate unambiguous Code Copy + Require Code Toggle + Copy Link buttons */}
+              {requirePin ? (
+                <div className="inline-flex h-7 items-center overflow-hidden rounded-md border border-line-strong bg-canvas">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy('pin', hostRoom.pin ?? '')}
+                    title="Copy 6-digit meeting code"
+                    className="inline-flex h-full items-center gap-1.5 whitespace-nowrap px-2.5 font-mono text-[11px] font-semibold tracking-wide text-ink transition hover:bg-surface"
+                  >
+                    <span className="text-[10px] font-medium uppercase text-ink-3">Code</span>
+                    <span>{copiedKey === 'pin' ? 'Copied' : formattedPin}</span>
+                    {copiedKey === 'pin' ? (
+                      <Check className="h-3 w-3 text-live-text" />
+                    ) : (
+                      <Copy className="h-3 w-3 text-ink-3" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={togglingPin}
+                    onClick={() => void handleToggleRequirePin()}
+                    aria-label="Join code required — click to disable code requirement"
+                    title="Join code required — click to allow joining via link without code"
+                    className="inline-flex h-full items-center border-l border-line px-1.5 text-ink-2 transition hover:bg-surface hover:text-ink disabled:opacity-50"
+                  >
+                    <Lock className="h-3 w-3 text-live-text" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={togglingPin}
+                  onClick={() => void handleToggleRequirePin()}
+                  title="Join code disabled — click to require a 6-digit code"
+                  className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-surface px-2.5 text-[11px] font-medium text-ink-2 transition hover:border-accent hover:text-ink disabled:opacity-50"
+                >
+                  <LockOpen className="h-3 w-3 text-warn-text" />
+                  <span>No Code</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => void handleCopy('link', shareUrl)}
                 title="Copy meeting invite link"
-                className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-canvas px-2.5 font-mono text-[11px] font-semibold tracking-wide text-ink transition hover:border-accent hover:bg-surface"
+                className="ta-control-shadow inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-surface px-2.5 text-[11.5px] font-medium text-ink transition hover:border-accent hover:bg-surface-hover"
               >
-                <span>{copiedKey === 'link' ? 'Copied Link' : formattedPin}</span>
                 {copiedKey === 'link' ? (
                   <Check className="h-3 w-3 text-live-text" />
                 ) : (
-                  <Copy className="h-3 w-3 text-ink-3" />
+                  <Link2 className="h-3.5 w-3.5 text-accent-text" />
                 )}
+                <span>{copiedKey === 'link' ? 'Copied Link' : 'Copy Link'}</span>
               </button>
 
               {shareIpUrl && (
@@ -2396,107 +3121,9 @@ export function SessionWorkspace({
         </div>
       </header>
 
-      {/* Viewer Remote-Control Modifier Strip (only when control is granted) */}
-      {canControl && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-warn-soft/50 px-3.5 py-1.5 text-xs">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-0.5 text-[11px] font-medium text-warn-text">Keys</span>
-            {STICKY_MODIFIERS.map((mod) => {
-              const active = stickyMods.includes(mod.id);
-              return (
-                <button
-                  key={mod.id}
-                  type="button"
-                  onClick={() => toggleStickyModifier(mod.id, mod.hid)}
-                  className={`h-6 rounded border px-2 font-mono text-[11px] font-medium transition ${
-                    active
-                      ? 'border-accent bg-accent text-accent-ink'
-                      : 'border-line-strong bg-surface text-ink-2 hover:text-ink'
-                  }`}
-                >
-                  {mod.label}
-                </button>
-              );
-            })}
-            <span className="mx-0.5 h-3.5 w-px bg-line-strong" aria-hidden="true" />
-            <button
-              type="button"
-              onClick={() => sendKeyCombo([41])}
-              className="h-6 rounded border border-line-strong bg-surface px-2 font-mono text-[11px] text-ink-2 hover:text-ink"
-            >
-              Esc
-            </button>
-            <button
-              type="button"
-              onClick={() => sendKeyCombo([43])}
-              className="h-6 rounded border border-line-strong bg-surface px-2 font-mono text-[11px] text-ink-2 hover:text-ink"
-            >
-              Tab
-            </button>
-            <button
-              type="button"
-              onClick={() => sendKeyCombo([224, 6])}
-              className="h-6 rounded border border-line-strong bg-surface px-2 font-mono text-[11px] text-ink-2 hover:text-ink"
-            >
-              Ctrl+C
-            </button>
-            <button
-              type="button"
-              onClick={() => sendKeyCombo([224, 25])}
-              className="h-6 rounded border border-line-strong bg-surface px-2 font-mono text-[11px] text-ink-2 hover:text-ink"
-            >
-              Ctrl+V
-            </button>
-            <button
-              type="button"
-              onClick={() => setTypeTextOpen((v) => !v)}
-              className={`inline-flex h-6 items-center gap-1 rounded border px-2 text-[11px] font-medium transition ${
-                typeTextOpen
-                  ? 'border-accent-border bg-accent-soft text-accent-text'
-                  : 'border-line-strong bg-surface text-ink-2 hover:text-ink'
-              }`}
-            >
-              <Keyboard className="h-3 w-3" />
-              Type Text
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setStickyMods([]);
-              sendHID({ kind: 'release_all' });
-            }}
-            className="text-[11px] font-medium text-ink-2 hover:text-ink"
-          >
-            Release Keys
-          </button>
-
-          {typeTextOpen && (
-            <form
-              onSubmit={handleSendTypeText}
-              className="mt-1 flex w-full items-center gap-2 border-t border-line pt-1.5"
-            >
-              <input
-                type="text"
-                value={typeTextDraft}
-                onChange={(e) => setTypeTextDraft(e.target.value)}
-                placeholder="Type text to inject directly on remote keyboard..."
-                className="h-7 flex-1 rounded-md border border-line-strong bg-inset px-2.5 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
-              />
-              <button
-                type="submit"
-                className="h-7 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink hover:bg-accent-hover"
-              >
-                Type
-              </button>
-            </form>
-          )}
-        </div>
-      )}
-
       {/* Inline Knock / Approval Hairline Strips (Host only) */}
       {isHost && pendingGuests.length > 0 && (
-        <div className="divide-y divide-line border-b border-line">
+        <div className="shrink-0 divide-y divide-line border-b border-line">
           {pendingGuests.map((guest) => (
             <div
               key={guest.id}
@@ -2534,7 +3161,7 @@ export function SessionWorkspace({
 
       {/* Inline Remote Control Request Strip (shown to whoever is currently sharing: Host A OR Member B!) */}
       {isMeSharing && controlRequests.length > 0 && (
-        <div className="divide-y divide-line border-b border-line">
+        <div className="shrink-0 divide-y divide-line border-b border-line">
           {controlRequests.map((req) => (
             <div
               key={req.participantId}
@@ -2576,7 +3203,7 @@ export function SessionWorkspace({
 
       {/* Inline Incoming File Offer Strip (Host only) */}
       {isHost && incomingFileOffers.length > 0 && (
-        <div className="divide-y divide-line border-b border-line">
+        <div className="shrink-0 divide-y divide-line border-b border-line">
           {incomingFileOffers.map((tr) => (
             <div
               key={tr.id}
@@ -2616,7 +3243,7 @@ export function SessionWorkspace({
         localDaemonStatus?.error ||
         activeSnap.error ||
         activeSnap.lastControlNotice) && (
-        <div className="flex items-center justify-between gap-2 border-b border-line bg-surface px-4 py-1.5 text-xs text-ink-2">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-4 py-1.5 text-xs text-ink-2">
           <span>
             {shareState.error ??
               peerBrowserShareState.error ??
@@ -2636,7 +3263,7 @@ export function SessionWorkspace({
       )}
 
       {/* Unified Meet-First + Bidirectional Screen Share Stage + Collapsible Right Inspector Rail */}
-      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
         <div
           ref={stageRef}
           role="application"
@@ -2648,38 +3275,37 @@ export function SessionWorkspace({
           onPointerDown={(e) => handlePointerButton(e, true)}
           onPointerUp={(e) => handlePointerButton(e, false)}
           onPointerCancel={() => {
-            if (canControl) sendHID({ kind: 'release_all' });
+            if (canControl && annotationTool === 'off') sendHID({ kind: 'release_all' });
           }}
           onContextMenu={(e) => {
-            if (canControl && stageView === 'screen' && isSomeoneElseSharing) {
+            if (
+              stageView === 'screen' &&
+              isSomeoneElseSharing &&
+              (canControl || annotationTool !== 'off')
+            ) {
               e.preventDefault();
             }
           }}
           onWheel={handleWheel}
-          className={`relative flex min-h-[60vh] flex-1 select-none items-center justify-center overflow-hidden bg-stage pb-16 transition ${
+          style={activeRemoteCursorCSS ? { cursor: activeRemoteCursorCSS } : undefined}
+          className={`relative flex min-h-0 flex-1 select-none items-center justify-center overflow-hidden bg-stage pb-16 transition ${
             dragOver
               ? 'ring-2 ring-inset ring-accent'
-              : canControl && stageView === 'screen' && isSomeoneElseSharing
-                ? 'cursor-crosshair ring-1 ring-inset ring-warn/60'
+              : canControl &&
+                  stageView === 'screen' &&
+                  isSomeoneElseSharing &&
+                  annotationTool === 'off'
+                ? 'ring-1 ring-inset ring-warn/60'
                 : ''
           }`}
         >
-          <input
-            ref={keyTrapRef}
-            type="text"
-            readOnly
-            aria-label="Remote keyboard input"
-            onKeyDown={(e) => handleKey(e, true)}
-            onKeyUp={(e) => handleKey(e, false)}
-            className="sr-only"
-          />
-
           {/* Incoming remote screen video (used whenever ANOTHER member A or B is sharing) */}
           <video
             ref={remoteVideoRef}
             autoPlay
             playsInline
             muted={audioMuted}
+            style={activeRemoteCursorCSS ? { cursor: activeRemoteCursorCSS } : undefined}
             onLoadedMetadata={(e) => {
               const vid = e.currentTarget;
               if (vid.videoWidth > 0) setRemoteVideoReady(true);
@@ -2696,7 +3322,7 @@ export function SessionWorkspace({
             onResize={(e) => {
               if (e.currentTarget.videoWidth > 0) setRemoteVideoReady(true);
             }}
-            className={`h-full max-h-[82vh] w-full transition-opacity ${
+            className={`h-full w-full transition-opacity ${
               fitMode === 'fit' ? 'object-contain' : 'object-none'
             } ${
               stageView !== 'screen' || !isSomeoneElseSharing
@@ -2713,7 +3339,7 @@ export function SessionWorkspace({
             autoPlay
             muted
             playsInline
-            className={`h-full max-h-[82vh] w-full object-contain transition-opacity ${
+            className={`h-full w-full object-contain transition-opacity ${
               stageView !== 'screen' || !isMeSharing || !localSharePreviewStream
                 ? 'hidden'
                 : 'opacity-100'
@@ -2741,20 +3367,60 @@ export function SessionWorkspace({
                   selfActorId={myActorId || 'member'}
                   selfActorName={
                     isHost
-                      ? `${hostRoom?.host_name ?? 'Host'} (Host)`
+                      ? (hostRoom?.host_name ?? 'Host')
                       : viewerSession?.displayName || 'Member'
                   }
+                  remoteCursors={remoteCursorsRef.current}
+                  redrawRef={canvasRedrawRef}
                   onEmit={handleEmitAnnotation}
                 />
 
-                {/* Top-left sharer indicator pill */}
+                {/* Top-left sharer indicator pill (+ full keyboard, host cursor toggle & dual-cursor status) */}
                 <div
                   data-touch-ui="true"
                   onPointerDown={(e) => e.stopPropagation()}
-                  className="absolute top-3 left-3 z-20 flex items-center gap-2 rounded-full border border-line-strong bg-dock px-3 py-1 text-[11.5px] font-medium text-ink backdrop-blur-md"
+                  onPointerMove={(e) => e.stopPropagation()}
+                  onPointerUp={(e) => e.stopPropagation()}
+                  className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-2"
                 >
-                  <span className="h-1.5 w-1.5 rounded-full bg-live" />
-                  <span>{activeSharerName}’s screen</span>
+                  <div className="flex items-center gap-2 rounded-full border border-line-strong bg-dock px-3 py-1 text-[11.5px] font-medium text-ink backdrop-blur-md">
+                    <span className="h-1.5 w-1.5 rounded-full bg-live" />
+                    <span>{activeSharerName}’s screen</span>
+                  </div>
+                  {canControl && annotationTool === 'off' && (
+                    <div
+                      title="Full keyboard and mouse control active — type directly as if seated at the remote computer (click Fullscreen to capture OS shortcuts too)"
+                      className="hidden items-center gap-1.5 rounded-full border border-live/35 bg-dock px-2.5 py-1 text-[11px] font-medium text-live-text backdrop-blur-md sm:flex"
+                    >
+                      <Keyboard className="h-3 w-3" />
+                      <span>Full Keyboard</span>
+                    </div>
+                  )}
+                  {canControl && annotationTool !== 'off' && (
+                    <button
+                      type="button"
+                      onClick={() => setAnnotationTool('off')}
+                      title="Remote cursor and keyboard control are paused while annotating — click or press Esc to resume control"
+                      className="flex items-center gap-1.5 rounded-full border border-warn/50 bg-dock px-2.5 py-1 text-[11px] font-medium text-warn-text backdrop-blur-md transition hover:bg-surface"
+                    >
+                      <PenTool className="h-3 w-3" />
+                      <span>
+                        {annotationTool === 'laser' ? 'Laser' : 'Draw'} Mode · Cursor Locked
+                      </span>
+                      <span className="rounded bg-warn-soft px-1.5 py-0.5 text-[10px] font-semibold">
+                        Resume (Esc)
+                      </span>
+                    </button>
+                  )}
+                  {dualCursorActive && canControl && (
+                    <div
+                      title="The main user is moving their mouse — your pointer is displayed as a named virtual cursor on both screens"
+                      className="flex items-center gap-1.5 rounded-full border border-accent-border bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent-text backdrop-blur-md"
+                    >
+                      <MousePointer2 className="h-3 w-3" />
+                      <span>Dual pointer active</span>
+                    </div>
+                  )}
                 </div>
 
                 {!remoteVideoReady && (
@@ -2783,11 +3449,76 @@ export function SessionWorkspace({
                     selfActorId={myActorId || 'member'}
                     selfActorName={
                       isHost
-                        ? `${hostRoom?.host_name ?? 'Host'} (Host)`
+                        ? (hostRoom?.host_name ?? 'Host')
                         : viewerSession?.displayName || 'Member'
                     }
+                    remoteCursors={remoteCursorsRef.current}
+                    redrawRef={canvasRedrawRef}
                     onEmit={handleEmitAnnotation}
                   />
+                )}
+                {/* Floating Hideable Remote Control Active Indicator (in-app mirror of native OS HUD) */}
+                {anyControlGranted && (
+                  <div
+                    data-touch-ui="true"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute top-3 left-1/2 z-30 -translate-x-1/2"
+                  >
+                    {inAppHudHidden ? (
+                      <button
+                        type="button"
+                        onClick={() => setInAppHudHidden(false)}
+                        title="Show Remote Control indicator"
+                        className="ta-dock-shadow inline-flex items-center gap-2 rounded-full border border-warn/55 bg-dock px-3 py-1 text-[11px] font-medium text-warn-text backdrop-blur-md transition hover:bg-surface"
+                      >
+                        <span className="h-2 w-2 animate-pulse rounded-full bg-warn" />
+                        <span className="font-mono text-[10.5px] text-ink-2">
+                          {formatElapsedClock(inAppHudSec)}
+                        </span>
+                        <Eye className="h-3 w-3" />
+                      </button>
+                    ) : (
+                      <div className="ta-dock-shadow flex items-center gap-2 rounded-full border border-warn/55 bg-dock py-1 pr-1.5 pl-3 text-[11.5px] font-medium text-ink backdrop-blur-md">
+                        <span className="h-2 w-2 animate-pulse rounded-full bg-warn" />
+                        <span className="rounded-full bg-warn-soft px-2 py-0.5 font-mono text-[9.5px] font-bold tracking-wide text-warn-text">
+                          {isDirectRemote ? 'DIRECT' : 'REMOTE'}
+                        </span>
+                        <span className="max-w-[160px] truncate">
+                          {myGrantedControllers
+                            .map((id) => resolveParticipantLabel(id, roomMembers))
+                            .join(', ')}
+                        </span>
+                        <span className="font-mono text-[10.5px] text-ink-3">
+                          {formatElapsedClock(inAppHudSec)}
+                        </span>
+                        <span className="h-3.5 w-px bg-line-strong" aria-hidden="true" />
+                        <button
+                          type="button"
+                          onClick={handleClearAnnotations}
+                          title="Clear on-screen drawings"
+                          className="inline-flex h-6 items-center rounded-full border border-line-strong bg-surface px-2 text-[10.5px] font-medium text-ink-2 transition hover:text-ink"
+                        >
+                          Clear
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInAppHudHidden(true)}
+                          title="Collapse indicator"
+                          className="inline-flex h-6 items-center gap-1 rounded-full border border-line-strong bg-surface px-2 text-[10.5px] font-medium text-ink-2 transition hover:text-ink"
+                        >
+                          <EyeOff className="h-3 w-3" />
+                          Hide
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handlePanicCut()}
+                          className="inline-flex h-6 items-center rounded-full bg-danger px-2.5 text-[10.5px] font-semibold text-white transition hover:brightness-110"
+                        >
+                          Stop
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 )}
                 {!localSharePreviewStream && (
                   <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
@@ -3272,12 +4003,12 @@ export function SessionWorkspace({
 
         {/* Collapsible Hairline Right Inspector Rail */}
         {drawer && (
-          <aside className="flex max-h-[82vh] w-full shrink-0 flex-col border-t border-line bg-rail lg:max-h-none lg:w-[308px] lg:border-t-0 lg:border-l">
+          <aside className="flex h-[44%] min-h-0 w-full shrink-0 flex-col overflow-hidden border-t border-line bg-rail lg:h-full lg:w-[320px] lg:border-t-0 lg:border-l">
             {/* Segmented Inspector Icon Bar */}
             <div
               role="tablist"
               aria-label="Session inspector"
-              className="grid gap-1 border-b border-line p-1.5"
+              className="grid shrink-0 gap-1 border-b border-line p-1.5"
               style={{ gridTemplateColumns: `repeat(${inspectorTabs.length}, minmax(0, 1fr))` }}
             >
               {inspectorTabs.map((tab) => {
@@ -3399,14 +4130,53 @@ export function SessionWorkspace({
                   </div>
                 )}
 
+                {/* Host Meeting Join Code Setting (toggleable live inside the room) */}
+                {isHost && hostRoom && !isDirectRemote && (
+                  <div className="space-y-2 rounded-lg border border-line bg-inset p-2.5 text-[11.5px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        {requirePin ? (
+                          <Lock className="h-3.5 w-3.5 text-live-text" />
+                        ) : (
+                          <LockOpen className="h-3.5 w-3.5 text-warn-text" />
+                        )}
+                        <span className="font-medium text-ink">Require Join Code</span>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={requirePin}
+                        disabled={togglingPin}
+                        onClick={() => void handleToggleRequirePin()}
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition disabled:opacity-50 ${
+                          requirePin
+                            ? 'border-accent bg-accent'
+                            : 'border-line-strong bg-surface-active'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+                            requirePin ? 'translate-x-4' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                    <p className="text-[10.5px] leading-relaxed text-ink-3">
+                      {requirePin
+                        ? `Guests must enter code ${formattedPin} (or use your invite link) before waiting for your approval.`
+                        : 'Join code is off — anyone with your invite link can knock without typing a 6-digit code.'}
+                    </p>
+                  </div>
+                )}
+
                 {roomMembers.length <= 1 ? (
                   <p className="text-xs text-ink-3">
                     {isHost
-                      ? 'Copy the PIN invite link or QR code above to bring others into this meeting.'
+                      ? 'Copy the invite link or QR code above to bring others into this meeting.'
                       : 'Connected to the meeting.'}
                   </p>
                 ) : (
-                  <div className="divide-y divide-line">
+                  <div className="space-y-2">
                     {roomMembers.map((member) => {
                       const isSelf = member.id === myActorId;
                       const isMemberHost = member.id === 'p_host' || member.role === 'host';
@@ -3415,41 +4185,88 @@ export function SessionWorkspace({
                         isMeSharing && myGrantedControllers.includes(member.id);
                       const isControllingActive =
                         Boolean(activeSharerId) && activeSharerGrants.includes(member.id);
+                      const micOn = isSelf ? meetLocal.micOn : Boolean(member.mic_on);
+                      const camOn = isSelf ? meetLocal.camOn : Boolean(member.cam_on);
+                      const avatarColor = defaultActorColor(member.id);
 
                       return (
-                        <div key={member.id} className="space-y-2 py-2.5 text-xs">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <span className="truncate font-medium text-ink">
-                                {member.display_name}
-                                {isSelf ? ' (You)' : ''}
-                              </span>
-                              {isMemberHost && (
-                                <span className="shrink-0 rounded border border-line bg-surface px-1 py-0.2 text-[9.5px] text-ink-3">
-                                  Host
-                                </span>
-                              )}
+                        <div
+                          key={member.id}
+                          className="space-y-2.5 rounded-lg border border-line bg-surface/65 p-2.5 text-xs transition hover:border-line-strong"
+                        >
+                          <div className="flex items-center justify-between gap-2.5">
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <div
+                                className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold tracking-tight text-white"
+                                style={{
+                                  backgroundColor: `${avatarColor}28`,
+                                  borderColor: `${avatarColor}88`,
+                                  color: avatarColor,
+                                }}
+                              >
+                                {participantInitials(member.display_name)}
+                                <span
+                                  className={`absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-rail ${
+                                    isMemberSharing
+                                      ? 'bg-accent'
+                                      : isControllingActive
+                                        ? 'bg-warn'
+                                        : 'bg-live'
+                                  }`}
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="truncate font-semibold text-ink">
+                                    {member.display_name}
+                                  </span>
+                                  {isSelf && (
+                                    <span className="shrink-0 text-[10.5px] font-normal text-ink-3">
+                                      (You)
+                                    </span>
+                                  )}
+                                  {isMemberHost && (
+                                    <span className="shrink-0 rounded-full border border-accent-border bg-accent-soft px-1.5 py-0.2 text-[9.5px] font-semibold text-accent-text">
+                                      Host
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-0.5 flex items-center gap-2 text-[10.5px] text-ink-3">
+                                  <span className="inline-flex items-center gap-1">
+                                    {isMemberSharing
+                                      ? 'Sharing screen'
+                                      : isControllingActive
+                                        ? 'Controlling screen'
+                                        : 'In Call'}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span
+                                    title={micOn ? 'Microphone on' : 'Microphone muted'}
+                                    className={micOn ? 'text-live-text' : 'text-ink-3'}
+                                  >
+                                    {micOn ? (
+                                      <Mic className="h-3 w-3" />
+                                    ) : (
+                                      <MicOff className="h-3 w-3" />
+                                    )}
+                                  </span>
+                                  <span
+                                    title={camOn ? 'Camera on' : 'Camera off'}
+                                    className={camOn ? 'text-live-text' : 'text-ink-3'}
+                                  >
+                                    {camOn ? (
+                                      <Video className="h-3 w-3" />
+                                    ) : (
+                                      <VideoOff className="h-3 w-3" />
+                                    )}
+                                  </span>
+                                </div>
+                              </div>
                             </div>
-                            <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-ink-2">
-                              <span
-                                className={`h-1.5 w-1.5 rounded-full ${
-                                  isMemberSharing
-                                    ? 'bg-accent'
-                                    : isControllingActive
-                                      ? 'bg-warn'
-                                      : 'bg-live'
-                                }`}
-                              />
-                              {isMemberSharing
-                                ? 'Sharing'
-                                : isControllingActive
-                                  ? 'Control'
-                                  : 'In Call'}
-                            </span>
                           </div>
 
                           {!isSelf && (
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5 border-t border-line/70 pt-2">
                               {isMeSharing && myCanBeControlled && (
                                 <button
                                   type="button"
@@ -3457,12 +4274,13 @@ export function SessionWorkspace({
                                   onClick={() =>
                                     void handleToggleControl(member.id, !hasControlOfMyScreen)
                                   }
-                                  className={`h-7 flex-1 rounded-md border px-2 text-[11.5px] font-medium transition ${
+                                  className={`inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition ${
                                     hasControlOfMyScreen
-                                      ? 'border-warn/40 bg-warn-soft text-warn-text'
-                                      : 'ta-control-shadow border-line-strong bg-surface text-ink hover:bg-surface-hover'
+                                      ? 'border-warn/40 bg-warn-soft text-warn-text hover:brightness-105'
+                                      : 'ta-control-shadow border-line-strong bg-canvas text-ink hover:bg-surface-hover'
                                   }`}
                                 >
+                                  <MousePointer2 className="h-3 w-3" />
                                   {hasControlOfMyScreen ? 'Stop Control' : 'Allow Control'}
                                 </button>
                               )}
@@ -3479,8 +4297,9 @@ export function SessionWorkspace({
                                       );
                                     }
                                   }}
-                                  className="ta-primary-shadow h-7 flex-1 rounded-md bg-accent px-2 text-[11.5px] font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-60"
+                                  className="ta-primary-shadow inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md bg-accent px-2 text-[11px] font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-60"
                                 >
+                                  <MousePointer2 className="h-3 w-3" />
                                   {controlReqSent ? 'Requested…' : 'Request Control'}
                                 </button>
                               )}
@@ -3488,10 +4307,12 @@ export function SessionWorkspace({
                               {isHost && !isMemberHost && (
                                 <button
                                   type="button"
+                                  disabled={busyId === member.id}
                                   onClick={() => void handleRevoke(member.id)}
-                                  className="h-7 rounded-md px-2 text-[11.5px] text-danger-text transition hover:bg-danger-soft"
+                                  className="inline-flex h-7 items-center gap-1 rounded-md border border-danger/25 bg-danger-soft/50 px-2.5 text-[11px] font-medium text-danger-text transition hover:bg-danger-soft disabled:opacity-50"
                                 >
-                                  Kick
+                                  <UserX className="h-3 w-3" />
+                                  Remove
                                 </button>
                               )}
                             </div>
@@ -3506,15 +4327,25 @@ export function SessionWorkspace({
 
             {drawer === 'activity' && (
               <section
-                aria-label="Chat, files, and clipboard share panel"
+                aria-label="Chat and files panel"
                 onDragOver={handleStageDragOver}
                 onDragLeave={handleStageDragLeave}
                 onDrop={handleStageDrop}
-                className="flex min-h-0 flex-1 flex-col"
+                className="flex min-h-0 flex-1 flex-col overflow-hidden"
               >
-                <div className="flex items-center justify-between border-b border-line px-3.5 py-2.5">
-                  <h3 className="text-xs font-semibold text-ink">Chat, Files &amp; Clipboard</h3>
-                  <span className="font-mono text-[10px] text-ink-3">E2EE · SHA-256</span>
+                <div className="flex shrink-0 items-center justify-between border-b border-line px-3.5 py-2.5">
+                  <h3 className="text-xs font-semibold text-ink">Chat &amp; Files</h3>
+                  {autoClipboardActive ? (
+                    <span
+                      title="OS clipboard automatically syncs both ways while remote control is active"
+                      className="inline-flex items-center gap-1 rounded-full border border-live/30 bg-live-soft px-2 py-0.5 font-mono text-[9.5px] font-medium text-live-text"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-live" />
+                      Auto-Clipboard
+                    </span>
+                  ) : (
+                    <span className="font-mono text-[10px] text-ink-3">E2EE · SHA-256</span>
+                  )}
                 </div>
 
                 <input
@@ -3523,41 +4354,23 @@ export function SessionWorkspace({
                   multiple
                   className="hidden"
                   onChange={(e) => {
-                    void handleFileUpload(e.target.files);
+                    if (e.target.files && e.target.files.length > 0) {
+                      addPendingFiles(e.target.files);
+                    }
                     e.target.value = '';
+                    chatInputRef.current?.focus();
                   }}
                 />
 
-                {/* Quick Action Strip: Send File + Push Clipboard in 1 click */}
-                <div className="flex items-center gap-1.5 border-b border-line bg-surface/40 px-3 py-2">
-                  <button
-                    type="button"
-                    disabled={Boolean(uploadingName)}
-                    onClick={() => fileInputRef.current?.click()}
-                    className="ta-control-shadow inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md border border-line-strong bg-surface px-2 text-[11px] font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
-                  >
-                    <Paperclip className="h-3.5 w-3.5 text-accent-text" />
-                    {uploadingName ? 'Uploading…' : 'Send File'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleGrabAndSyncClipboard()}
-                    className="ta-control-shadow inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md border border-line-strong bg-surface px-2 text-[11px] font-medium text-ink transition hover:bg-surface-hover"
-                  >
-                    <ClipboardPaste className="h-3.5 w-3.5 text-accent-text" />
-                    Sync Clipboard
-                  </button>
-                </div>
-
-                {/* Unified Chronological Feed: Chat Messages + File Transfers + Clipboard Snippets */}
-                <div className="flex-1 space-y-2.5 overflow-y-auto px-3.5 py-3">
+                {/* Unified Chronological Feed: Chat Messages + Shared Files & Inline Media */}
+                <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3.5 py-3">
                   {unifiedFeed.length === 0 ? (
                     <div className="rounded-lg border border-dashed border-line-strong bg-inset/60 px-4 py-6 text-center text-xs text-ink-3">
                       <p className="font-medium text-ink-2">
-                        Chat, drop files, or share clipboard text here
+                        Chat, paste images/text, or drop files here
                       </p>
                       <p className="mt-1 text-[11px]">
-                        Everything stays in one timeline for this session.
+                        Press Ctrl+V / Cmd+V in the box below to send copied text or screenshots.
                       </p>
                     </div>
                   ) : (
@@ -3589,157 +4402,133 @@ export function SessionWorkspace({
                         );
                       }
 
-                      if (item.kind === 'file') {
-                        const tr = item.tr;
-                        const pct =
-                          tr.size_bytes > 0
-                            ? Math.min(
-                                100,
-                                Math.round((tr.bytes_transferred / tr.size_bytes) * 100),
-                              )
-                            : tr.status === 'completed'
-                              ? 100
-                              : 0;
-                        const downloadHref = isHost
-                          ? api.downloadTransferURL(tr.id)
-                          : api.downloadRoomTransferURL(
-                              viewerRoomId,
-                              tr.id,
-                              viewerParticipantId,
-                              viewerToken,
-                            );
-                        const canCancel =
-                          (tr.status === 'offered' ||
-                            tr.status === 'approved' ||
-                            tr.status === 'in_progress') &&
-                          (isHost || tr.sender_peer_id === viewerParticipantId);
+                      const tr = item.tr;
+                      const pct =
+                        tr.size_bytes > 0
+                          ? Math.min(100, Math.round((tr.bytes_transferred / tr.size_bytes) * 100))
+                          : tr.status === 'completed'
+                            ? 100
+                            : 0;
+                      const downloadHref = isHost
+                        ? api.downloadTransferURL(tr.id)
+                        : api.downloadRoomTransferURL(
+                            viewerRoomId,
+                            tr.id,
+                            viewerParticipantId,
+                            viewerToken,
+                          );
+                      const isInlineImage =
+                        tr.status === 'completed' &&
+                        /^image\/(png|jpe?g|gif|webp|avif)$/i.test(tr.mime_type || '');
+                      const canCancel =
+                        (tr.status === 'offered' ||
+                          tr.status === 'approved' ||
+                          tr.status === 'in_progress') &&
+                        (isHost || tr.sender_peer_id === viewerParticipantId);
 
-                        return (
-                          <div
-                            key={item.id}
-                            className="space-y-1.5 rounded-lg border border-line-strong bg-surface p-2.5 text-xs"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <FileUp className="h-3 w-3 shrink-0 text-accent-text" />
-                                  <p className="truncate font-mono text-[11px] font-medium text-ink">
-                                    {tr.safe_file_name}
-                                  </p>
-                                </div>
-                                <p className="mt-0.5 text-[10.5px] text-ink-3">
-                                  {formatSize(tr.size_bytes)}
-                                  {tr.sender_name ? ` · ${tr.sender_name}` : ''}
-                                  {' · '}
-                                  <span
-                                    className={
-                                      tr.status === 'completed' ? 'text-live-text' : 'text-ink-2'
-                                    }
-                                  >
-                                    {tr.status === 'completed'
-                                      ? 'Verified'
-                                      : tr.status === 'in_progress'
-                                        ? `${pct}%`
-                                        : tr.status === 'offered'
-                                          ? 'Waiting approval'
-                                          : tr.status}
-                                  </span>
-                                </p>
-                              </div>
-                              <div className="flex shrink-0 items-center gap-1">
-                                {tr.status === 'completed' && (
-                                  <a
-                                    href={downloadHref}
-                                    download={tr.safe_file_name}
-                                    className="ta-control-shadow inline-flex h-6 items-center gap-1 rounded border border-line-strong bg-canvas px-2 text-[11px] font-medium text-ink hover:bg-surface-hover"
-                                  >
-                                    <Download className="h-3 w-3" />
-                                    Save
-                                  </a>
-                                )}
-                                {canCancel && (
-                                  <button
-                                    type="button"
-                                    aria-label="Cancel transfer"
-                                    onClick={() => void handleCancelTransfer(tr.id)}
-                                    className="rounded p-1 text-ink-3 hover:bg-danger-soft hover:text-danger-text"
-                                  >
-                                    <X className="h-3 w-3" />
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-
-                            {(tr.status === 'in_progress' || tr.status === 'approved') && (
-                              <div className="h-1 w-full overflow-hidden rounded-full bg-surface-active">
-                                <div
-                                  className="h-full bg-accent transition-all"
-                                  style={{ width: `${pct}%` }}
-                                />
-                              </div>
-                            )}
-
-                            {isHost && tr.status === 'offered' && (
-                              <div className="flex items-center gap-1.5 pt-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() => void handleHostTransferDecision(tr.id, true)}
-                                  className="ta-primary-shadow h-6 flex-1 rounded bg-accent text-[11px] font-medium text-accent-ink hover:bg-accent-hover"
-                                >
-                                  Accept File
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleHostTransferDecision(tr.id, false)}
-                                  className="h-6 flex-1 rounded text-[11px] text-danger-text hover:bg-danger-soft"
-                                >
-                                  Decline
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      }
-
-                      const ev = item.ev;
-                      const decoded = decodeUTF8Base64(ev.content_base64);
                       return (
                         <div
                           key={item.id}
-                          className="space-y-1 rounded-lg border border-line bg-inset p-2.5 text-xs"
+                          className="space-y-2 rounded-lg border border-line-strong bg-surface p-2.5 text-xs"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold uppercase tracking-wide text-accent-text">
-                              <ClipboardPaste className="h-3 w-3" />
-                              Clipboard
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-mono text-[10px] text-ink-3">
-                                {formatTime(ev.sent_at)}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => void handleCopy(ev.event_id, decoded)}
-                                className="inline-flex h-5 items-center gap-1 rounded border border-line-strong bg-surface px-1.5 text-[10.5px] font-medium text-ink transition hover:bg-surface-hover"
-                                aria-label="Copy synced text"
-                              >
-                                {copiedKey === ev.event_id ? (
-                                  <>
-                                    <Check className="h-2.5 w-2.5 text-live-text" />
-                                    Copied
-                                  </>
+                          {isInlineImage && (
+                            <a
+                              href={downloadHref}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="block overflow-hidden rounded-md border border-line bg-inset"
+                            >
+                              <img
+                                src={downloadHref}
+                                alt={tr.safe_file_name}
+                                loading="lazy"
+                                className="max-h-44 w-full object-contain"
+                              />
+                            </a>
+                          )}
+
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                {isInlineImage ? (
+                                  <ImageIcon className="h-3 w-3 shrink-0 text-accent-text" />
                                 ) : (
-                                  <>
-                                    <Copy className="h-2.5 w-2.5 text-ink-3" />
-                                    Copy
-                                  </>
+                                  <FileUp className="h-3 w-3 shrink-0 text-accent-text" />
                                 )}
-                              </button>
+                                <p className="truncate font-mono text-[11px] font-medium text-ink">
+                                  {tr.safe_file_name}
+                                </p>
+                              </div>
+                              <p className="mt-0.5 text-[10.5px] text-ink-3">
+                                {formatSize(tr.size_bytes)}
+                                {tr.sender_name ? ` · ${tr.sender_name}` : ''}
+                                {' · '}
+                                <span
+                                  className={
+                                    tr.status === 'completed' ? 'text-live-text' : 'text-ink-2'
+                                  }
+                                >
+                                  {tr.status === 'completed'
+                                    ? 'Verified'
+                                    : tr.status === 'in_progress'
+                                      ? `${pct}%`
+                                      : tr.status === 'offered'
+                                        ? 'Waiting approval'
+                                        : tr.status}
+                                </span>
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {tr.status === 'completed' && (
+                                <a
+                                  href={downloadHref}
+                                  download={tr.safe_file_name}
+                                  className="ta-control-shadow inline-flex h-6 items-center gap-1 rounded border border-line-strong bg-canvas px-2 text-[11px] font-medium text-ink hover:bg-surface-hover"
+                                >
+                                  <Download className="h-3 w-3" />
+                                  Save
+                                </a>
+                              )}
+                              {canCancel && (
+                                <button
+                                  type="button"
+                                  aria-label="Cancel transfer"
+                                  onClick={() => void handleCancelTransfer(tr.id)}
+                                  className="rounded p-1 text-ink-3 hover:bg-danger-soft hover:text-danger-text"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              )}
                             </div>
                           </div>
-                          <p className="line-clamp-4 whitespace-pre-wrap break-all font-mono text-[11px] text-ink-2">
-                            {decoded}
-                          </p>
+
+                          {(tr.status === 'in_progress' || tr.status === 'approved') && (
+                            <div className="h-1 w-full overflow-hidden rounded-full bg-surface-active">
+                              <div
+                                className="h-full bg-accent transition-all"
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          )}
+
+                          {isHost && tr.status === 'offered' && (
+                            <div className="flex items-center gap-1.5 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleHostTransferDecision(tr.id, true)}
+                                className="ta-primary-shadow h-6 flex-1 rounded bg-accent text-[11px] font-medium text-accent-ink hover:bg-accent-hover"
+                              >
+                                Accept File
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleHostTransferDecision(tr.id, false)}
+                                className="h-6 flex-1 rounded text-[11px] text-danger-text hover:bg-danger-soft"
+                              >
+                                Decline
+                              </button>
+                            </div>
+                          )}
                         </div>
                       );
                     })
@@ -3747,87 +4536,122 @@ export function SessionWorkspace({
                   <div ref={chatEndRef} />
                 </div>
 
-                {/* Unified Bottom Composer (Message | Copy-Paste + File Upload) */}
-                <div className="space-y-2 border-t border-line p-2.5">
-                  <div className="flex items-center justify-between gap-1.5">
-                    <div className="inline-flex rounded-md border border-line bg-inset p-0.5 text-[10.5px]">
-                      <button
-                        type="button"
-                        onClick={() => setComposerMode('chat')}
-                        className={`rounded px-2 py-0.5 font-medium transition ${
-                          composerMode === 'chat'
-                            ? 'bg-surface-active text-ink'
-                            : 'text-ink-3 hover:text-ink'
-                        }`}
-                      >
-                        Message
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setComposerMode('clipboard')}
-                        className={`rounded px-2 py-0.5 font-medium transition ${
-                          composerMode === 'clipboard'
-                            ? 'bg-surface-active text-ink'
-                            : 'text-ink-3 hover:text-ink'
-                        }`}
-                      >
-                        Push to Clipboard
-                      </button>
-                    </div>
-                    {clipboardMsg && (
-                      <span className="truncate text-[10.5px] text-ink-2">{clipboardMsg}</span>
-                    )}
-                  </div>
-
-                  {composerMode === 'chat' ? (
-                    <form onSubmit={(e) => void handleSendChat(e)} className="flex gap-1.5">
-                      <input
-                        type="text"
-                        value={chatDraft}
-                        onChange={(e) => setChatDraft(e.target.value)}
-                        placeholder="Type message or drop a file…"
-                        className="h-8 flex-1 rounded-md border border-line-strong bg-inset px-2.5 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        disabled={chatSending || !chatDraft.trim()}
-                        aria-label="Send message"
-                        className="ta-primary-shadow inline-flex h-8 w-8 items-center justify-center rounded-md bg-accent text-accent-ink transition hover:bg-accent-hover disabled:opacity-45"
-                      >
-                        <Send className="h-3.5 w-3.5" />
-                      </button>
-                    </form>
-                  ) : (
-                    <form onSubmit={(e) => void handleSyncClipboard(e)} className="space-y-1.5">
-                      <textarea
-                        rows={2}
-                        value={clipboardText}
-                        onChange={(e) => setClipboardText(e.target.value)}
-                        placeholder="Paste text to push to remote Ctrl+V / Cmd+V…"
-                        className="w-full rounded-md border border-line-strong bg-inset px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
-                      />
-                      <div className="flex items-center justify-between gap-2">
-                        <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px] text-ink-2">
-                          <input
-                            type="checkbox"
-                            checked={clipboardSensitive}
-                            onChange={(e) => setClipboardSensitive(e.target.checked)}
-                            className="h-3 w-3 rounded border-line-strong bg-inset accent-accent"
-                          />
-                          Sensitive (skip sync)
-                        </label>
-                        <button
-                          type="submit"
-                          disabled={!clipboardText.trim()}
-                          className="ta-primary-shadow inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2.5 text-[11px] font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-45"
+                {/* WhatsApp-Style Multi-Line Chat Composer with Built-In Media Attach & Long-Text File Auto-Conversion */}
+                <form
+                  onSubmit={(e) => void handleSendChat(e)}
+                  className="shrink-0 space-y-2 border-t border-line bg-rail/95 px-2.5 pt-2 pb-2.5"
+                >
+                  {pendingAttachments.length > 0 && (
+                    <div className="flex flex-col gap-1.5">
+                      {pendingAttachments.map((att) => (
+                        <div
+                          key={att.id}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-[11px] shadow-xs"
                         >
-                          <ClipboardPaste className="h-3 w-3" />
-                          Sync
-                        </button>
-                      </div>
-                    </form>
+                          <div className="flex min-w-0 items-center gap-2">
+                            {att.previewUrl ? (
+                              <img
+                                src={att.previewUrl}
+                                alt={att.file.name}
+                                className="h-9 w-9 shrink-0 rounded-lg border border-line object-cover"
+                              />
+                            ) : att.convertedFromPaste ? (
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-accent-border/60 bg-accent-soft text-accent-text">
+                                <FileText className="h-4 w-4" />
+                              </div>
+                            ) : (
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-inset text-accent-text">
+                                <FileUp className="h-4 w-4" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <p className="truncate font-mono text-[11px] font-semibold text-ink">
+                                {att.file.name}
+                              </p>
+                              <p className="text-[10px] text-ink-3">
+                                {formatSize(att.file.size)}
+                                {att.convertedFromPaste && att.lineCount
+                                  ? ` · ${att.lineCount} lines (auto-converted)`
+                                  : ''}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {att.convertedFromPaste && att.rawText && (
+                              <button
+                                type="button"
+                                onClick={() => keepConvertedPasteAsInlineText(att)}
+                                className="rounded-md border border-line-strong bg-canvas px-1.5 py-0.5 text-[10px] font-medium text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+                              >
+                                As text
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              aria-label={`Remove ${att.file.name}`}
+                              onClick={() => removePendingAttachment(att.id)}
+                              className="rounded-full p-1 text-ink-3 transition hover:bg-danger-soft hover:text-danger-text"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   )}
-                </div>
+
+                  {uploadingName && (
+                    <p className="truncate px-1 font-mono text-[10.5px] text-accent-text">
+                      Sending {uploadingName}…
+                    </p>
+                  )}
+
+                  <div className="flex items-end gap-1.5 rounded-2xl border border-line-strong bg-surface px-2 py-1.5 shadow-xs transition focus-within:border-accent/80 focus-within:ring-2 focus-within:ring-accent/15">
+                    <button
+                      type="button"
+                      disabled={Boolean(uploadingName)}
+                      onClick={() => fileInputRef.current?.click()}
+                      aria-label="Attach photos, videos, or files"
+                      title="Attach photos, videos, or files"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-2 transition hover:bg-surface-hover hover:text-ink disabled:opacity-45"
+                    >
+                      <Plus className="h-4 w-4" />
+                    </button>
+
+                    <textarea
+                      ref={chatInputRef}
+                      rows={1}
+                      value={chatDraft}
+                      onChange={(e) => {
+                        setChatDraft(e.target.value);
+                        resizeChatInput(e.target);
+                      }}
+                      onPaste={handleChatPaste}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          void handleSendChat();
+                        }
+                      }}
+                      placeholder="Type a message…"
+                      className="max-h-32 min-h-[34px] flex-1 resize-none bg-transparent py-1.5 text-[12.5px] leading-snug text-ink placeholder:text-ink-3 focus:outline-none"
+                    />
+
+                    <button
+                      type="submit"
+                      disabled={
+                        chatSending ||
+                        Boolean(uploadingName) ||
+                        (!chatDraft.trim() && pendingAttachments.length === 0)
+                      }
+                      aria-label="Send message"
+                      title="Send (Enter)"
+                      className="ta-primary-shadow inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-accent-ink transition hover:scale-[1.03] hover:bg-accent-hover disabled:scale-100 disabled:opacity-40"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </form>
               </section>
             )}
 
@@ -3852,7 +4676,7 @@ export function SessionWorkspace({
                   }
                   selfLabel={
                     isHost
-                      ? `${hostRoom?.host_name ?? 'Host'} (Host)`
+                      ? (hostRoom?.host_name ?? 'Host')
                       : viewerSession?.displayName || 'Viewer'
                   }
                   localMeet={meetLocal}
@@ -3963,12 +4787,33 @@ export function SessionWorkspace({
               )}
             </div>
 
-            <div className="flex items-center justify-between border-y border-line py-2 text-xs">
-              <span className="text-ink-2">Session PIN</span>
-              <span className="font-mono text-base font-semibold tracking-widest text-ink">
-                {formattedPin}
-              </span>
-            </div>
+            {requirePin ? (
+              <div className="flex items-center justify-between border-y border-line py-2 text-xs">
+                <span className="text-ink-2">Join Code</span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-base font-semibold tracking-widest text-ink">
+                    {formattedPin}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy('qr-pin', hostRoom.pin ?? '')}
+                    className="inline-flex h-6 items-center gap-1 rounded border border-line-strong bg-surface px-2 text-[11px] font-medium text-ink-2 hover:text-ink"
+                  >
+                    {copiedKey === 'qr-pin' ? (
+                      <Check className="h-3 w-3 text-live-text" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    {copiedKey === 'qr-pin' ? 'Copied' : 'Copy Code'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between border-y border-line py-2 text-xs">
+                <span className="text-ink-2">Join Code</span>
+                <span className="font-medium text-warn-text">Not required (link only)</span>
+              </div>
+            )}
 
             <div className="flex items-center gap-2">
               <input
@@ -3990,6 +4835,68 @@ export function SessionWorkspace({
                 {copiedKey === 'qr-url' ? 'Copied' : 'Copy'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* Animated Countdown Overlay when Host Ends the Meeting or Session */}
+      {roomClosedState && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Meeting ended"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <div className="ta-dock-shadow w-full max-w-sm space-y-5 rounded-2xl border border-line-strong bg-rail p-6 text-center">
+            <div className="relative mx-auto flex h-16 w-16 items-center justify-center">
+              <svg className="h-16 w-16 -rotate-90" viewBox="0 0 64 64" aria-hidden="true">
+                <circle
+                  cx="32"
+                  cy="32"
+                  r="27"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="4"
+                  className="text-surface-active"
+                />
+                <circle
+                  cx="32"
+                  cy="32"
+                  r="27"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="4"
+                  strokeLinecap="round"
+                  strokeDasharray={169.65}
+                  strokeDashoffset={169.65 * (1 - Math.max(0, roomClosedState.secondsLeft) / 3)}
+                  className="text-accent transition-all duration-700 ease-linear"
+                />
+              </svg>
+              <span className="absolute font-mono text-xl font-bold text-ink">
+                {roomClosedState.secondsLeft}
+              </span>
+            </div>
+
+            <div className="space-y-1.5">
+              <h3 className="text-[15px] font-semibold text-ink">Session Ended</h3>
+              <p className="text-xs leading-relaxed text-ink-2">{roomClosedState.reason}</p>
+              <p className="font-mono text-[11px] text-ink-3">
+                Closing automatically in {roomClosedState.secondsLeft}s…
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (onLeaveViewer) {
+                  onLeaveViewer();
+                } else {
+                  onBackHome?.();
+                }
+              }}
+              className="ta-primary-shadow inline-flex h-9 w-full items-center justify-center rounded-lg bg-accent px-4 text-xs font-semibold text-accent-ink transition hover:bg-accent-hover"
+            >
+              Return Now
+            </button>
           </div>
         </div>
       )}

@@ -75,6 +75,9 @@ export interface MeetParticipant {
   id: string;
   display_name: string;
   role: string;
+  tailnet_login?: string;
+  mic_on?: boolean;
+  cam_on?: boolean;
 }
 
 export interface MeetStatusResponse {

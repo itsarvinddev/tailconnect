@@ -5,6 +5,7 @@ package capture
 import (
 	"context"
 	"os/exec"
+	"syscall"
 	"time"
 )
 
@@ -17,7 +18,9 @@ func probePlatformAudio(ctx context.Context) (backend string, ready bool) {
 	}
 	cmdCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	out, _ := exec.CommandContext(cmdCtx, ffmpegPath, "-hide_banner", "-f", "dshow", "-list_devices", "true", "-i", "dummy").CombinedOutput()
+	cmd := exec.CommandContext(cmdCtx, ffmpegPath, "-hide_banner", "-f", "dshow", "-list_devices", "true", "-i", "dummy")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	out, _ := cmd.CombinedOutput()
 	name := parseDShowAudioDevice(string(out))
 	return "dshow-ffmpeg-opus", name != ""
 }
@@ -37,6 +40,7 @@ func platformAudioSpec(ctx context.Context, cfg AudioCaptureConfig) (audioComman
 
 	// ffmpeg lists devices on stderr and exits non-zero; both are expected.
 	cmd := exec.CommandContext(cmdCtx, ffmpegPath, "-hide_banner", "-f", "dshow", "-list_devices", "true", "-i", "dummy")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	out, _ := cmd.CombinedOutput()
 
 	name := parseDShowAudioDevice(string(out))

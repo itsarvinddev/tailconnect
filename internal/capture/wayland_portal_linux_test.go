@@ -4,7 +4,9 @@ package capture
 
 import (
 	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -44,6 +46,42 @@ func TestWaylandPortalPathAndVariantParsers(t *testing.T) {
 	if _, _, err := extractPortalStream(map[string]dbus.Variant{}); err == nil {
 		t.Fatal("expected error for missing streams")
 	}
+
+	// Verify full-screen Monitor-only default, hidden vs embedded cursor mode, and persisted restore token.
+	hiddenOpts := buildPortalSelectSourceOpts("sel_1", "tok_saved", false)
+	if got := hiddenOpts["types"].Value().(uint32); got != portalSourceMonitor {
+		t.Fatalf("expected Monitor-only types=%d, got %d", portalSourceMonitor, got)
+	}
+	if got := hiddenOpts["cursor_mode"].Value().(uint32); got != portalCursorHidden {
+		t.Fatalf("expected portalCursorHidden=%d when showCursor=false, got %d", portalCursorHidden, got)
+	}
+	if got := hiddenOpts["persist_mode"].Value().(uint32); got != portalPersistUntilExit {
+		t.Fatalf("expected persist_mode=%d, got %d", portalPersistUntilExit, got)
+	}
+	if got := hiddenOpts["restore_token"].Value().(string); got != "tok_saved" {
+		t.Fatalf("expected restore_token='tok_saved', got %q", got)
+	}
+	shownOpts := buildPortalSelectSourceOpts("sel_2", "", true)
+	if got := shownOpts["cursor_mode"].Value().(uint32); got != portalCursorEmbedded {
+		t.Fatalf("expected portalCursorEmbedded=%d when showCursor=true, got %d", portalCursorEmbedded, got)
+	}
+	if _, exists := shownOpts["restore_token"]; exists {
+		t.Fatal("did not expect restore_token when empty")
+	}
+
+	tokPath := filepath.Join(t.TempDir(), "wayland_screencast_token")
+	t.Setenv("TAILASSIST_WAYLAND_TOKEN_PATH", tokPath)
+	if got := loadWaylandRestoreToken(); got != "" {
+		t.Fatalf("expected empty initial token, got %q", got)
+	}
+	saveWaylandRestoreToken("persist-token-xyz")
+	if got := loadWaylandRestoreToken(); got != "persist-token-xyz" {
+		t.Fatalf("expected persisted token 'persist-token-xyz', got %q", got)
+	}
+	saveWaylandRestoreToken("")
+	if got := loadWaylandRestoreToken(); got != "" {
+		t.Fatalf("expected cleared token, got %q", got)
+	}
 }
 
 func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
@@ -51,11 +89,65 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 	if !slices.Contains(args, "fd=3") || !slices.Contains(args, "path=88") {
 		t.Fatalf("expected fd=3 and path=88 in gst args: %v", args)
 	}
-	if !slices.Contains(args, "video/x-raw,max-framerate=60/1") {
+	if !slices.Contains(args, "video/x-raw,format=I420,max-framerate=60/1") {
 		t.Fatalf("expected fps clamped to 60 in gst args: %v", args)
+	}
+	if w, h := clampWaylandCaptureSize(3440, 1440, 1920, 1080); w != 1920 || h != 804 {
+		t.Fatalf("clampWaylandCaptureSize(3440,1440) = (%d,%d), want (1920,804)", w, h)
+	}
+	if w, h := clampWaylandCaptureSize(1920, 1080, 1920, 1080); w != 1920 || h != 1080 {
+		t.Fatalf("clampWaylandCaptureSize(1920,1080) = (%d,%d), want (1920,1080)", w, h)
 	}
 	if !slices.Contains(args, "target-bitrate=3200000") || !slices.Contains(args, "avmux_ivf") {
 		t.Fatalf("expected 3200000 bps and avmux_ivf in gst args: %v", args)
+	}
+
+	// Direct Mutter PipeWire sessions omit fd= and connect straight to path=<nodeID>.
+	mutterArgs := buildWaylandGstArgs(92, -1, 30, 2500)
+	for _, a := range mutterArgs {
+		if strings.HasPrefix(a, "fd=") && a != "fd=1" {
+			t.Fatalf("unexpected pipewiresrc fd arg in Mutter pipeline: %v", mutterArgs)
+		}
+	}
+	if !slices.Contains(mutterArgs, "path=92") {
+		t.Fatalf("expected path=92 in Mutter gst args: %v", mutterArgs)
+	}
+	mutterH264 := buildWaylandH264GstArgs(92, -1, 30, 2500, "x264enc")
+	for _, a := range mutterH264 {
+		if strings.HasPrefix(a, "fd=") && a != "fd=1" {
+			t.Fatalf("unexpected pipewiresrc fd arg in Mutter H.264 pipeline: %v", mutterH264)
+		}
+	}
+
+	// Verify Mutter DisplayConfig parsing orders primary monitor first as display-0.
+	entries := parseMutterDisplays(
+		[]mutterMonitor{
+			{
+				Spec: mutterMonitorSpec{Connector: "HDMI-1", Vendor: "LG", Product: "27UL"},
+				Modes: []mutterMonitorMode{
+					{ID: "1920x1080@60", Width: 1920, Height: 1080, Properties: map[string]dbus.Variant{"is-current": dbus.MakeVariant(true)}},
+				},
+			},
+			{
+				Spec: mutterMonitorSpec{Connector: "DP-1", Vendor: "DEL", Product: "AW3425DWM"},
+				Modes: []mutterMonitorMode{
+					{ID: "3440x1440@180", Width: 3440, Height: 1440, Properties: map[string]dbus.Variant{"is-current": dbus.MakeVariant(true)}},
+				},
+			},
+		},
+		[]mutterLogicalMonitor{
+			{X: 3440, Y: 0, Scale: 1.0, Primary: false, Monitors: []mutterMonitorSpec{{Connector: "HDMI-1"}}},
+			{X: 0, Y: 0, Scale: 1.0, Primary: true, Monitors: []mutterMonitorSpec{{Connector: "DP-1"}}},
+		},
+	)
+	if len(entries) != 2 || entries[0].Connector != "DP-1" || entries[0].Info.ID != "display-0" || !entries[0].Info.Primary {
+		t.Fatalf("unexpected Mutter display ordering: %+v", entries)
+	}
+	if got := selectMutterConnector(entries, ""); got != "DP-1" {
+		t.Fatalf("selectMutterConnector('') = %q, want DP-1", got)
+	}
+	if got := selectMutterConnector(entries, "display-1"); got != "HDMI-1" {
+		t.Fatalf("selectMutterConnector('display-1') = %q, want HDMI-1", got)
 	}
 
 	// If GStreamer VP8+IVF plugins are available on this host, verify real IVF
@@ -102,5 +194,44 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 	}
 	if frames < 3 {
 		t.Fatalf("expected >=3 VP8 frames from GStreamer avmux_ivf pipeline, got %d", frames)
+	}
+}
+
+func TestMutterScreenCastLiveSmoke(t *testing.T) {
+	if os.Getenv("TAILASSIST_TEST_MUTTER_LIVE") != "1" {
+		t.Skip("set TAILASSIST_TEST_MUTTER_LIVE=1 to run live GNOME Mutter ScreenCast test")
+	}
+	c := NewPlatformCapturer()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	displays, err := c.ListDisplays(ctx)
+	if err != nil || len(displays) == 0 {
+		t.Fatalf("ListDisplays failed: %v, %+v", err, displays)
+	}
+	t.Logf("Mutter displays: %+v", displays)
+	show := false
+	gotFrame := make(chan VideoFrame, 4)
+	t0 := time.Now()
+	if err := c.Start(ctx, CaptureOptions{
+		DisplayID:   "display-0",
+		TargetFPS:   30,
+		Codec:       "auto",
+		BitrateKbps: 2500,
+		ShowCursor:  &show,
+		OnVideoFrame: func(f VideoFrame) {
+			select {
+			case gotFrame <- f:
+			default:
+			}
+		},
+	}); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer func() { _ = c.Stop() }()
+	select {
+	case f := <-gotFrame:
+		t.Logf("ZERO-DIALOG MUTTER FIRST FRAME in %v: codec=%s key=%v bytes=%d", time.Since(t0), f.Codec, f.KeyFrame, len(f.Data))
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first encoded frame from Mutter ScreenCast")
 	}
 }

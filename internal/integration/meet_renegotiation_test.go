@@ -547,6 +547,32 @@ func TestHostOSClipboardWatcherAutoSyncAndSensitiveFilter(t *testing.T) {
 		}
 	}()
 
+	// 0. Before remote control is granted, Host OS clipboard changes MUST NOT auto-sync.
+	watchSyncer.ch <- clipboard.Item{
+		MIMEType:  "text/plain",
+		Data:      []byte("view-only-private-copy"),
+		Sensitive: false,
+	}
+	select {
+	case leaked := <-clipCh:
+		t.Fatalf("clipboard must not auto-sync when remote control is not granted, got: %+v", leaked)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// Grant remote control so AnyDesk/TeamViewer-style automatic clipboard sync activates.
+	permBody, _ := json.Marshal(protocol.UpdatePermissionRequest{
+		ParticipantID: viewer.ID,
+		GrantInput:    true,
+	})
+	permResp, err := http.Post(hostSrv.URL+"/api/rooms/"+room.ID+"/permissions", "application/json", bytes.NewReader(permBody))
+	if err != nil {
+		t.Fatalf("grant remote control: %v", err)
+	}
+	_ = permResp.Body.Close()
+	if permResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 granting remote control, got %d", permResp.StatusCode)
+	}
+
 	// 1. Sensitive OS clipboard entry (password manager) -> MUST NOT sync!
 	watchSyncer.ch <- clipboard.Item{
 		MIMEType:  "text/plain",
@@ -554,7 +580,7 @@ func TestHostOSClipboardWatcherAutoSyncAndSensitiveFilter(t *testing.T) {
 		Sensitive: true,
 	}
 
-	// 2. Normal Host Ctrl+C clipboard item -> auto-pushed over WS!
+	// 2. Normal Host Ctrl+C clipboard item -> auto-pushed over WS once remote control is active!
 	watchSyncer.ch <- clipboard.Item{
 		MIMEType:  "text/plain",
 		Data:      []byte("auto-synced-from-host-os"),

@@ -269,6 +269,66 @@ func (c *DarwinCapturer) RequestKeyframe() error {
 	return err
 }
 
+// SetShowCursor updates SCStreamConfiguration.showsCursor live in-place over
+// capture.sock without interrupting the active VideoToolbox stream.
+func (c *DarwinCapturer) SetShowCursor(show bool) error {
+	c.mu.Lock()
+	active := c.running && c.usingNative
+	c.mu.Unlock()
+	if !active {
+		return nil
+	}
+	sockPath := darwinCaptureSockPath()
+	if sockPath == "" {
+		return nil
+	}
+	conn, err := net.DialTimeout("unix", sockPath, 300*time.Millisecond)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(500 * time.Millisecond))
+	msg := "{\"kind\":\"set_cursor_visible\",\"show_cursor\":false}\n"
+	if show {
+		msg = "{\"kind\":\"set_cursor_visible\",\"show_cursor\":true}\n"
+	}
+	_, err = conn.Write([]byte(msg))
+	return err
+}
+
+// Tune adjusts ScreenCaptureKit frame rate and VideoToolbox bitrate live
+// in-place over capture.sock with zero stream teardown or viewer freeze.
+func (c *DarwinCapturer) Tune(fps, bitrateKbps int) error {
+	c.mu.Lock()
+	active := c.running && c.usingNative
+	c.mu.Unlock()
+	if !active {
+		return ErrNotImplemented
+	}
+	sockPath := darwinCaptureSockPath()
+	if sockPath == "" {
+		return ErrNotImplemented
+	}
+	if fps <= 0 {
+		fps = 30
+	}
+	if fps > 60 {
+		fps = 60
+	}
+	if bitrateKbps <= 0 {
+		bitrateKbps = 2500
+	}
+	conn, err := net.DialTimeout("unix", sockPath, 300*time.Millisecond)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(500 * time.Millisecond))
+	msg := fmt.Sprintf("{\"kind\":\"tune\",\"fps\":%d,\"bitrate_kbps\":%d}\n", fps, bitrateKbps)
+	_, err = conn.Write([]byte(msg))
+	return err
+}
+
 func (c *DarwinCapturer) startNativeScreenKit(
 	ctx context.Context,
 	sockPath string,
@@ -288,6 +348,7 @@ func (c *DarwinCapturer) startNativeScreenKit(
 		BitrateKbps      int    `json:"bitrate_kbps"`
 		AudioEnabled     bool   `json:"audio_enabled"`
 		ExcludeSelfAudio bool   `json:"exclude_self_audio"`
+		ShowCursor       bool   `json:"show_cursor"`
 	}{
 		Kind:             "start",
 		DisplayID:        displayID,
@@ -295,6 +356,7 @@ func (c *DarwinCapturer) startNativeScreenKit(
 		BitrateKbps:      bitrateKbps,
 		AudioEnabled:     opts.Audio.Enabled,
 		ExcludeSelfAudio: opts.Audio.ExcludeSelfAudio,
+		ShowCursor:       opts.ShowCursorEnabled(),
 	})
 	if err != nil {
 		_ = conn.Close()
@@ -502,11 +564,15 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	if opts.AllowTestPattern {
 		args = append(args, "-re", "-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=1280x720:rate=%d", fps))
 	} else {
+		captureCursor := "1"
+		if !opts.ShowCursorEnabled() {
+			captureCursor = "0"
+		}
 		args = append(args,
 			"-f", "avfoundation",
 			"-pixel_format", "nv12",
 			"-framerate", strconv.Itoa(fps),
-			"-capture_cursor", "1",
+			"-capture_cursor", captureCursor,
 			"-i", screenDevice+":none",
 			"-fps_mode", "cfr",
 			"-vf", fmt.Sprintf("fps=%d,scale=min(1920\\,iw):min(1080\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2", fps),

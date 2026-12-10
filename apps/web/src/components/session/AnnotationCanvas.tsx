@@ -1,14 +1,29 @@
-import type { AnnotationEvent } from '@tailassist/protocol';
+import type { AnnotationEvent, RemoteCursorEvent } from '@tailassist/protocol';
 import { type PointerEvent, type RefObject, useCallback, useEffect, useRef } from 'react';
-import { type AnnotationStore, type AnnotationTool, LASER_TTL_MS } from '../../lib/annotations';
+import {
+  type AnnotationStore,
+  type AnnotationTool,
+  defaultActorColor,
+  LASER_TTL_MS,
+} from '../../lib/annotations';
 import { contentRect, toNormalizedPoint } from '../../lib/zoom';
+
+export interface LiveRemoteCursor extends RemoteCursorEvent {
+  receivedAtMs: number;
+}
+
+const REMOTE_CURSOR_TTL_MS = 1500;
 
 export interface AnnotationCanvasProps {
   stageRef: RefObject<HTMLElement | null>;
   videoRef: RefObject<HTMLVideoElement | null>;
   fitMode: 'fit' | 'native';
   store: AnnotationStore;
-  /** Incremented whenever a remote annotation event enters `store`. */
+  /** Live named virtual remote cursors (rendered ONLY when simultaneous dual-cursor mode is active). */
+  remoteCursors?: Map<string, LiveRemoteCursor>;
+  /** Optional imperative redraw handle so 60Hz cursor updates never re-render parent React trees. */
+  redrawRef?: { current: (() => void) | null };
+  /** Incremented whenever a remote annotation event updates. */
   revision: number;
   tool: AnnotationTool;
   color: string;
@@ -28,6 +43,8 @@ export function AnnotationCanvas({
   videoRef,
   fitMode,
   store,
+  remoteCursors,
+  redrawRef,
   revision,
   tool,
   color,
@@ -209,17 +226,99 @@ export function AnnotationCanvas({
       ctx.restore();
     }
 
-    if (hasLiveLasers) {
+    // 3. Named virtual remote cursors (rendered ONLY during simultaneous dual-cursor control)
+    let hasLiveCursors = false;
+    if (remoteCursors && remoteCursors.size > 0) {
+      for (const [actorId, cur] of remoteCursors.entries()) {
+        const age = now - cur.receivedAtMs;
+        if (!cur.visible || !cur.dual_mode || age > REMOTE_CURSOR_TTL_MS) {
+          remoteCursors.delete(actorId);
+          continue;
+        }
+        hasLiveCursors = true;
+        const p = toPx(cur.x, cur.y);
+        const curColor = cur.color || defaultActorColor(actorId);
+        const fadeAlpha =
+          age > REMOTE_CURSOR_TTL_MS - 600 ? Math.max(0, (REMOTE_CURSOR_TTL_MS - age) / 600) : 1;
+
+        ctx.save();
+        ctx.globalAlpha = fadeAlpha;
+
+        if (cur.clicking) {
+          ctx.fillStyle = curColor;
+          ctx.globalAlpha = fadeAlpha * 0.28;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 15, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = fadeAlpha * 0.85;
+          ctx.strokeStyle = curColor;
+          ctx.lineWidth = 1.75;
+          ctx.stroke();
+          ctx.globalAlpha = fadeAlpha;
+        }
+
+        // Crisp vector mouse pointer arrow
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x, p.y + 18);
+        ctx.lineTo(p.x + 4.8, p.y + 13.8);
+        ctx.lineTo(p.x + 8.5, p.y + 20.5);
+        ctx.lineTo(p.x + 11.2, p.y + 19.0);
+        ctx.lineTo(p.x + 7.5, p.y + 12.6);
+        ctx.lineTo(p.x + 13.4, p.y + 12.2);
+        ctx.closePath();
+        ctx.fillStyle = curColor;
+        ctx.fill();
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+
+        // Compact named cursor pill
+        const label = (cur.actor_name || actorId).slice(0, 22);
+        ctx.font = '600 11px Inter, system-ui, sans-serif';
+        const textW = ctx.measureText(label).width;
+        const padX = 6;
+        const pillW = textW + padX * 2;
+        const pillH = 20;
+        const pillX = Math.min(Math.max(6, p.x + 14), cssW - pillW - 6);
+        const pillY = Math.min(Math.max(6, p.y + 14), cssH - pillH - 6);
+
+        ctx.fillStyle = 'rgba(13, 15, 20, 0.9)';
+        ctx.beginPath();
+        ctx.roundRect(pillX, pillY, pillW, pillH, 6);
+        ctx.fill();
+        ctx.strokeStyle = curColor;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        ctx.fillStyle = '#F3F5F9';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, pillX + padX, pillY + pillH / 2 + 0.5);
+        ctx.restore();
+      }
+    }
+
+    if (hasLiveLasers || hasLiveCursors) {
       rafRef.current = window.requestAnimationFrame(drawFrame);
     } else {
       rafRef.current = null;
     }
-  }, [getVideoRectRelativeToCanvas, store]);
+  }, [getVideoRectRelativeToCanvas, store, remoteCursors]);
 
   const scheduleDraw = useCallback(() => {
     if (rafRef.current !== null) return;
     rafRef.current = window.requestAnimationFrame(drawFrame);
   }, [drawFrame]);
+
+  useEffect(() => {
+    if (!redrawRef) return;
+    redrawRef.current = scheduleDraw;
+    return () => {
+      if (redrawRef.current === scheduleDraw) {
+        redrawRef.current = null;
+      }
+    };
+  }, [redrawRef, scheduleDraw]);
 
   // Re-render whenever remote annotations arrive or container resizes.
   // biome-ignore lint/correctness/useExhaustiveDependencies: revision triggers redraw for mutable AnnotationStore
@@ -259,9 +358,12 @@ export function AnnotationCanvas({
   };
 
   const handlePointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
-    if (tool === 'off' || e.button !== 0) return;
+    if (tool === 'off') return;
+    // Block ALL mouse buttons (left, right, middle, back/forward) from reaching
+    // the remote control stage while Laser or Draw mode is active.
     e.preventDefault();
     e.stopPropagation();
+    if (e.button !== 0) return;
     const pt = clientToVideoPoint(e);
     if (!pt) return;
     try {
@@ -282,6 +384,7 @@ export function AnnotationCanvas({
 
   const handlePointerMove = (e: PointerEvent<HTMLCanvasElement>) => {
     if (tool === 'off') return;
+    e.preventDefault();
     e.stopPropagation();
     const pt = clientToVideoPoint(e);
     if (!pt) return;
@@ -303,6 +406,7 @@ export function AnnotationCanvas({
 
   const finishStroke = (e: PointerEvent<HTMLCanvasElement>) => {
     if (tool === 'off') return;
+    e.preventDefault();
     e.stopPropagation();
     if (tool === 'pen' && drawingStrokeIdRef.current) {
       const pt = clientToVideoPoint(e);
@@ -324,6 +428,18 @@ export function AnnotationCanvas({
       onPointerMove={handlePointerMove}
       onPointerUp={finishStroke}
       onPointerCancel={finishStroke}
+      onWheel={(e) => {
+        if (tool !== 'off') {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+      onContextMenu={(e) => {
+        if (tool !== 'off') {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
       className={`absolute inset-0 z-10 h-full w-full ${
         tool === 'off'
           ? 'pointer-events-none'

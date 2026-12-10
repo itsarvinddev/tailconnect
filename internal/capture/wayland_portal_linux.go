@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,10 +27,83 @@ const (
 	portalSessionIface     = "org.freedesktop.portal.Session"
 	portalSourceMonitor    = uint32(1)
 	portalSourceWindow     = uint32(2)
+	portalCursorHidden     = uint32(1)
 	portalCursorEmbedded   = uint32(2)
 	portalPersistUntilExit = uint32(2)
 	portalStartTimeout     = 60 * time.Second
+
+	mutterDisplayDest  = "org.gnome.Mutter.DisplayConfig"
+	mutterDisplayPath  = dbus.ObjectPath("/org/gnome/Mutter/DisplayConfig")
+	mutterDisplayIface = "org.gnome.Mutter.DisplayConfig"
+	mutterScreenDest   = "org.gnome.Mutter.ScreenCast"
+	mutterScreenPath   = dbus.ObjectPath("/org/gnome/Mutter/ScreenCast")
+	mutterScreenIface  = "org.gnome.Mutter.ScreenCast"
+	mutterSessionIface = "org.gnome.Mutter.ScreenCast.Session"
+	mutterStreamIface  = "org.gnome.Mutter.ScreenCast.Stream"
+	mutterCursorHidden = uint32(0)
+	mutterCursorEmbed  = uint32(1)
+	mutterStartTimeout = 5 * time.Second
 )
+
+func waylandRestoreTokenPath() string {
+	if p := strings.TrimSpace(os.Getenv("TAILASSIST_WAYLAND_TOKEN_PATH")); p != "" {
+		return p
+	}
+	cfgDir, err := os.UserConfigDir()
+	if err != nil || strings.TrimSpace(cfgDir) == "" {
+		return ""
+	}
+	return filepath.Join(cfgDir, "tailassist", "wayland_screencast_token")
+}
+
+func loadWaylandRestoreToken() string {
+	p := waylandRestoreTokenPath()
+	if p == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+func saveWaylandRestoreToken(token string) {
+	p := waylandRestoreTokenPath()
+	if p == "" {
+		return
+	}
+	tok := strings.TrimSpace(token)
+	if tok == "" {
+		_ = os.Remove(p)
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return
+	}
+	_ = os.WriteFile(p, []byte(tok+"\n"), 0o600)
+}
+
+func buildPortalSelectSourceOpts(selectToken, restoreToken string, showCursor bool) map[string]dbus.Variant {
+	cursorMode := portalCursorEmbedded
+	if !showCursor {
+		cursorMode = portalCursorHidden
+	}
+	// Request MONITOR (full screen) only and persist_mode=2 (persist until
+	// explicitly revoked) so direct remote access and subsequent sessions share
+	// the full display immediately without re-prompting the ScreenCast chooser.
+	selectOpts := map[string]dbus.Variant{
+		"handle_token": dbus.MakeVariant(selectToken),
+		"types":        dbus.MakeVariant(portalSourceMonitor),
+		"multiple":     dbus.MakeVariant(false),
+		"cursor_mode":  dbus.MakeVariant(cursorMode),
+		"persist_mode": dbus.MakeVariant(portalPersistUntilExit),
+	}
+	if tok := strings.TrimSpace(restoreToken); tok != "" {
+		selectOpts["restore_token"] = dbus.MakeVariant(tok)
+	}
+	return selectOpts
+}
 
 var (
 	waylandToolsOnce sync.Once
@@ -63,17 +137,21 @@ func waylandPipeWireReady() (string, bool) {
 	return waylandGstPath, waylandToolsOK
 }
 
-// waylandPortalSession holds an active XDG Desktop Portal ScreenCast session
-// and the PipeWire remote file descriptor returned by OpenPipeWireRemote.
+// waylandPortalSession holds an active Wayland ScreenCast session (either a
+// direct zero-dialog GNOME Mutter ScreenCast session or an XDG Desktop Portal
+// ScreenCast session) and any PipeWire remote FD returned by the portal.
 type waylandPortalSession struct {
 	conn          *dbus.Conn
 	sessionHandle dbus.ObjectPath
 	nodeID        uint32
 	pwFile        *os.File
 	restoreToken  string
+	isMutter      bool
+	width         int
+	height        int
 }
 
-// Close closes the D-Bus portal session (clearing the OS screen-sharing tray
+// Close closes the D-Bus ScreenCast session (clearing the OS screen-sharing
 // indicator) and releases the D-Bus connection.
 func (s *waylandPortalSession) Close() {
 	if s == nil {
@@ -85,18 +163,346 @@ func (s *waylandPortalSession) Close() {
 	}
 	if s.conn != nil {
 		if s.sessionHandle != "" {
-			_ = s.conn.Object(portalDest, s.sessionHandle).Call(portalSessionIface+".Close", 0).Err
+			if s.isMutter {
+				_ = s.conn.Object(mutterScreenDest, s.sessionHandle).Call(mutterSessionIface+".Stop", 0).Err
+			} else {
+				_ = s.conn.Object(portalDest, s.sessionHandle).Call(portalSessionIface+".Close", 0).Err
+			}
 		}
 		_ = s.conn.Close()
 		s.conn = nil
 	}
 }
 
+type mutterMonitorSpec struct {
+	Connector string
+	Vendor    string
+	Product   string
+	Serial    string
+}
+
+type mutterMonitorMode struct {
+	ID              string
+	Width           int32
+	Height          int32
+	RefreshRate     float64
+	PreferredScale  float64
+	SupportedScales []float64
+	Properties      map[string]dbus.Variant
+}
+
+type mutterMonitor struct {
+	Spec       mutterMonitorSpec
+	Modes      []mutterMonitorMode
+	Properties map[string]dbus.Variant
+}
+
+type mutterLogicalMonitor struct {
+	X          int32
+	Y          int32
+	Scale      float64
+	Transform  uint32
+	Primary    bool
+	Monitors   []mutterMonitorSpec
+	Properties map[string]dbus.Variant
+}
+
+type mutterDisplayEntry struct {
+	Info      DisplayInfo
+	Connector string
+}
+
+func parseMutterDisplays(monitors []mutterMonitor, logical []mutterLogicalMonitor) []mutterDisplayEntry {
+	resByConn := make(map[string][2]int, len(monitors))
+	labelByConn := make(map[string]string, len(monitors))
+	for _, mon := range monitors {
+		conn := strings.TrimSpace(mon.Spec.Connector)
+		if conn == "" {
+			continue
+		}
+		var w, h int
+		for _, mode := range mon.Modes {
+			if cur, ok := mode.Properties["is-current"]; ok {
+				if isCur, ok := cur.Value().(bool); ok && isCur {
+					w, h = int(mode.Width), int(mode.Height)
+					break
+				}
+			}
+		}
+		if (w <= 0 || h <= 0) && len(mon.Modes) > 0 {
+			w, h = int(mon.Modes[0].Width), int(mon.Modes[0].Height)
+		}
+		if w > 0 && h > 0 {
+			resByConn[conn] = [2]int{w, h}
+		}
+		name := strings.TrimSpace(strings.TrimSpace(mon.Spec.Vendor) + " " + strings.TrimSpace(mon.Spec.Product))
+		if name == "" {
+			name = conn
+		} else {
+			name = fmt.Sprintf("%s (%s)", name, conn)
+		}
+		labelByConn[conn] = name
+	}
+
+	var entries []mutterDisplayEntry
+	seen := make(map[string]struct{})
+	addConnector := func(conn string, x, y int, scale float64, primary bool) {
+		conn = strings.TrimSpace(conn)
+		if conn == "" {
+			return
+		}
+		if _, dup := seen[conn]; dup {
+			return
+		}
+		seen[conn] = struct{}{}
+		res := resByConn[conn]
+		w, h := res[0], res[1]
+		if w <= 0 || h <= 0 {
+			w, h = 1920, 1080
+		}
+		if scale <= 0 {
+			scale = 1.0
+		}
+		label := labelByConn[conn]
+		if label == "" {
+			label = conn
+		}
+		entries = append(entries, mutterDisplayEntry{
+			Connector: conn,
+			Info: DisplayInfo{
+				Name:    label,
+				X:       x,
+				Y:       y,
+				Width:   w,
+				Height:  h,
+				Scale:   scale,
+				Primary: primary,
+			},
+		})
+	}
+
+	// Put primary logical monitor first so display-0 always maps to the primary screen.
+	for _, lm := range logical {
+		if lm.Primary && len(lm.Monitors) > 0 {
+			addConnector(lm.Monitors[0].Connector, int(lm.X), int(lm.Y), lm.Scale, true)
+		}
+	}
+	for _, lm := range logical {
+		for _, spec := range lm.Monitors {
+			addConnector(spec.Connector, int(lm.X), int(lm.Y), lm.Scale, lm.Primary)
+		}
+	}
+	for _, mon := range monitors {
+		addConnector(mon.Spec.Connector, 0, 0, 1.0, len(entries) == 0)
+	}
+	for i := range entries {
+		entries[i].Info.ID = fmt.Sprintf("display-%d", i)
+		if i == 0 && !entries[i].Info.Primary {
+			entries[i].Info.Primary = true
+		}
+	}
+	return entries
+}
+
+func queryMutterDisplays(ctx context.Context, conn *dbus.Conn) ([]mutterDisplayEntry, error) {
+	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	var (
+		serial   uint32
+		monitors []mutterMonitor
+		logical  []mutterLogicalMonitor
+		props    map[string]dbus.Variant
+	)
+	obj := conn.Object(mutterDisplayDest, mutterDisplayPath)
+	if err := obj.CallWithContext(qCtx, mutterDisplayIface+".GetCurrentState", 0).Store(&serial, &monitors, &logical, &props); err != nil {
+		return nil, err
+	}
+	entries := parseMutterDisplays(monitors, logical)
+	if len(entries) == 0 {
+		return nil, errors.New("Mutter DisplayConfig reported no active monitors")
+	}
+	return entries, nil
+}
+
+func listMutterDisplays(ctx context.Context) ([]DisplayInfo, error) {
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	entries, err := queryMutterDisplays(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DisplayInfo, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.Info)
+	}
+	return out, nil
+}
+
+func selectMutterConnector(entries []mutterDisplayEntry, displayID string) string {
+	if len(entries) == 0 {
+		return ""
+	}
+	want := strings.TrimSpace(displayID)
+	if want == "" || want == "display-0" {
+		return entries[0].Connector
+	}
+	for _, e := range entries {
+		if e.Info.ID == want || strings.EqualFold(e.Connector, want) {
+			return e.Connector
+		}
+	}
+	if suffix, ok := strings.CutPrefix(want, "display-"); ok {
+		if idx, err := strconv.Atoi(suffix); err == nil && idx >= 0 && idx < len(entries) {
+			return entries[idx].Connector
+		}
+	}
+	return entries[0].Connector
+}
+
+// openMutterScreenCast opens a zero-dialog GNOME Mutter full-screen ScreenCast
+// stream over the user's session D-Bus directly on the target monitor. On
+// non-GNOME Wayland compositors (KDE, Sway, Hyprland) or restricted sandboxes
+// this returns an error so the caller falls back cleanly to XDG Desktop Portal.
+func openMutterScreenCast(ctx context.Context, displayID string, showCursor bool) (*waylandPortalSession, error) {
+	mCtx, cancel := context.WithTimeout(ctx, mutterStartTimeout)
+	defer cancel()
+
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		return nil, fmt.Errorf("connect session dbus: %w", err)
+	}
+	cleanupConn := true
+	defer func() {
+		if cleanupConn {
+			_ = conn.Close()
+		}
+	}()
+
+	entries, err := queryMutterDisplays(mCtx, conn)
+	if err != nil {
+		return nil, fmt.Errorf("mutter DisplayConfig: %w", err)
+	}
+	connector := selectMutterConnector(entries, displayID)
+	if connector == "" {
+		return nil, errors.New("mutter DisplayConfig returned no connector")
+	}
+	var monW, monH int
+	for _, e := range entries {
+		if e.Connector == connector {
+			monW, monH = e.Info.Width, e.Info.Height
+			break
+		}
+	}
+
+	var sessionPath dbus.ObjectPath
+	scObj := conn.Object(mutterScreenDest, mutterScreenPath)
+	if err := scObj.CallWithContext(
+		mCtx,
+		mutterScreenIface+".CreateSession",
+		0,
+		map[string]dbus.Variant{},
+	).Store(&sessionPath); err != nil {
+		return nil, fmt.Errorf("mutter CreateSession: %w", err)
+	}
+	if sessionPath == "" {
+		return nil, errors.New("mutter CreateSession returned empty path")
+	}
+
+	stopSession := func() {
+		_ = conn.Object(mutterScreenDest, sessionPath).Call(mutterSessionIface+".Stop", 0).Err
+	}
+
+	cursorMode := mutterCursorHidden
+	if showCursor {
+		cursorMode = mutterCursorEmbed
+	}
+	var streamPath dbus.ObjectPath
+	sessObj := conn.Object(mutterScreenDest, sessionPath)
+	if err := sessObj.CallWithContext(
+		mCtx,
+		mutterSessionIface+".RecordMonitor",
+		0,
+		connector,
+		map[string]dbus.Variant{
+			"cursor-mode": dbus.MakeVariant(cursorMode),
+		},
+	).Store(&streamPath); err != nil {
+		stopSession()
+		return nil, fmt.Errorf("mutter RecordMonitor(%s): %w", connector, err)
+	}
+	if streamPath == "" {
+		stopSession()
+		return nil, errors.New("mutter RecordMonitor returned empty stream path")
+	}
+
+	if err := conn.AddMatchSignal(
+		dbus.WithMatchObjectPath(streamPath),
+		dbus.WithMatchInterface(mutterStreamIface),
+		dbus.WithMatchMember("PipeWireStreamAdded"),
+	); err != nil {
+		stopSession()
+		return nil, fmt.Errorf("mutter AddMatchSignal: %w", err)
+	}
+	defer func() {
+		_ = conn.RemoveMatchSignal(
+			dbus.WithMatchObjectPath(streamPath),
+			dbus.WithMatchInterface(mutterStreamIface),
+			dbus.WithMatchMember("PipeWireStreamAdded"),
+		)
+	}()
+
+	sigCh := make(chan *dbus.Signal, 4)
+	conn.Signal(sigCh)
+	defer conn.RemoveSignal(sigCh)
+
+	if err := sessObj.CallWithContext(mCtx, mutterSessionIface+".Start", 0).Err; err != nil {
+		stopSession()
+		return nil, fmt.Errorf("mutter Session.Start: %w", err)
+	}
+
+	for {
+		select {
+		case <-mCtx.Done():
+			stopSession()
+			return nil, fmt.Errorf("mutter PipeWireStreamAdded timeout: %w", mCtx.Err())
+		case sig, ok := <-sigCh:
+			if !ok {
+				stopSession()
+				return nil, errors.New("dbus signal channel closed waiting for mutter stream")
+			}
+			if sig.Path != streamPath || sig.Name != mutterStreamIface+".PipeWireStreamAdded" {
+				continue
+			}
+			if len(sig.Body) < 1 {
+				continue
+			}
+			nodeID, ok := sig.Body[0].(uint32)
+			if !ok || nodeID == 0 {
+				stopSession()
+				return nil, fmt.Errorf("mutter returned invalid PipeWire node ID %v", sig.Body[0])
+			}
+			cleanupConn = false
+			return &waylandPortalSession{
+				conn:          conn,
+				sessionHandle: sessionPath,
+				nodeID:        nodeID,
+				isMutter:      true,
+				width:         monW,
+				height:        monH,
+			}, nil
+		}
+	}
+}
+
 // openWaylandScreenCastPortal negotiates an XDG Desktop Portal ScreenCast
 // session over the user's D-Bus session bus, returning the PipeWire node ID,
-// open PipeWire remote FD, and an optional restore token so subsequent adaptive
-// quality restarts skip the user picker dialog.
-func openWaylandScreenCastPortal(ctx context.Context, restoreToken string) (*waylandPortalSession, error) {
+// open PipeWire remote FD, and a persistent restore token so subsequent
+// sessions and adaptive quality restarts skip the screen chooser dialog.
+func openWaylandScreenCastPortal(ctx context.Context, restoreToken string, showCursor bool) (*waylandPortalSession, error) {
 	pCtx, cancel := context.WithTimeout(ctx, portalStartTimeout)
 	defer cancel()
 
@@ -137,19 +543,10 @@ func openWaylandScreenCastPortal(ctx context.Context, restoreToken string) (*way
 		return nil, err
 	}
 
-	// 2. SelectSources (Monitor | Window, embedded cursor, persist for adaptive restarts)
+	// 2. SelectSources (Monitor full-screen only, cursor hidden/embedded, persist until revoked)
 	selectToken := randomPortalToken("sel")
 	selectReqPath := portalRequestPath(sender, selectToken)
-	selectOpts := map[string]dbus.Variant{
-		"handle_token": dbus.MakeVariant(selectToken),
-		"types":        dbus.MakeVariant(portalSourceMonitor | portalSourceWindow),
-		"multiple":     dbus.MakeVariant(false),
-		"cursor_mode":  dbus.MakeVariant(portalCursorEmbedded),
-		"persist_mode": dbus.MakeVariant(portalPersistUntilExit),
-	}
-	if strings.TrimSpace(restoreToken) != "" {
-		selectOpts["restore_token"] = dbus.MakeVariant(strings.TrimSpace(restoreToken))
-	}
+	selectOpts := buildPortalSelectSourceOpts(selectToken, restoreToken, showCursor)
 	if _, err := callPortalStep(pCtx, conn, selectReqPath, func() error {
 		return portalObj.CallWithContext(pCtx, portalScreenCastIface+".SelectSources", 0, sessionHandle, selectOpts).Err
 	}); err != nil {
@@ -321,10 +718,47 @@ func extractPortalStream(results map[string]dbus.Variant) (nodeID uint32, restor
 	}
 }
 
+// clampWaylandCaptureSize scales overly wide/tall monitors (such as 3440x1440
+// ultrawides or 4K displays) down to fit within maxW x maxH while preserving
+// exact aspect ratio and even pixel dimensions for H.264/VP8 4:2:0 encoding.
+func clampWaylandCaptureSize(srcW, srcH, maxW, maxH int) (int, int) {
+	if srcW <= 0 || srcH <= 0 || maxW <= 0 || maxH <= 0 {
+		return 0, 0
+	}
+	if srcW <= maxW && srcH <= maxH {
+		return srcW &^ 1, srcH &^ 1
+	}
+	scaleW := float64(maxW) / float64(srcW)
+	scaleH := float64(maxH) / float64(srcH)
+	scale := scaleW
+	if scaleH < scale {
+		scale = scaleH
+	}
+	outW := int(float64(srcW)*scale+0.5) &^ 1
+	outH := int(float64(srcH)*scale+0.5) &^ 1
+	if outW < 2 {
+		outW = 2
+	}
+	if outH < 2 {
+		outH = 2
+	}
+	return outW, outH
+}
+
+func waylandRawCaps(fps, srcW, srcH int) string {
+	w, h := clampWaylandCaptureSize(srcW, srcH, 1920, 1080)
+	if w > 0 && h > 0 {
+		return fmt.Sprintf("video/x-raw,format=I420,width=%d,height=%d,max-framerate=%d/1", w, h, fps)
+	}
+	return fmt.Sprintf("video/x-raw,format=I420,max-framerate=%d/1", fps)
+}
+
 // buildWaylandGstArgs constructs the gst-launch-1.0 pipeline that reads a
-// PipeWire screencast node (fd=3 passed via cmd.ExtraFiles), encodes realtime
-// VP8 with bounded CPU/bitrate, muxes into IVF, and streams frames to stdout.
-func buildWaylandGstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int) []string {
+// PipeWire screencast node (with optional fd=3 for portal sessions or direct
+// PipeWire node path for GNOME Mutter), scales ultrawide/4K monitors down to
+// aspect-fitted <=1080p, encodes realtime VP8, muxes into IVF, and streams
+// frames to stdout.
+func buildWaylandGstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int, dims ...int) []string {
 	if fps <= 0 {
 		fps = 30
 	}
@@ -334,27 +768,35 @@ func buildWaylandGstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int) []
 	if bitrateKbps <= 0 {
 		bitrateKbps = 2500
 	}
+	var srcW, srcH int
+	if len(dims) >= 2 {
+		srcW, srcH = dims[0], dims[1]
+	}
 	targetBitrate := bitrateKbps * 1000
 	keyframeDist := fps * 2
 
-	return []string{
-		"-q",
-		"pipewiresrc",
-		fmt.Sprintf("fd=%d", pipewireFD),
+	args := []string{"-q", "pipewiresrc"}
+	if pipewireFD >= 0 {
+		args = append(args, fmt.Sprintf("fd=%d", pipewireFD))
+	}
+	args = append(args,
 		fmt.Sprintf("path=%d", nodeID),
 		"do-timestamp=true",
 		"keepalive-time=1000",
 		"!",
 		"videoconvert",
+		"n-threads=4",
 		"!",
 		"videoscale",
+		"method=0",
+		"n-threads=4",
 		"!",
-		fmt.Sprintf("video/x-raw,max-framerate=%d/1", fps),
+		waylandRawCaps(fps, srcW, srcH),
 		"!",
 		"vp8enc",
 		"deadline=1",
 		"cpu-used=12",
-		"threads=2",
+		"threads=4",
 		"lag-in-frames=0",
 		"error-resilient=1",
 		fmt.Sprintf("target-bitrate=%d", targetBitrate),
@@ -364,7 +806,8 @@ func buildWaylandGstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int) []
 		"!",
 		"fdsink",
 		"fd=1",
-	}
+	)
+	return args
 }
 
 var (
@@ -407,7 +850,7 @@ func waylandH264GstEncoder() (encoder string, hardware bool) {
 
 // buildWaylandH264GstArgs constructs a low-latency Annex-B H.264 GStreamer
 // pipeline from a PipeWire screencast node into stdout (fd=1).
-func buildWaylandH264GstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int, encName string) []string {
+func buildWaylandH264GstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int, encName string, dims ...int) []string {
 	if fps <= 0 {
 		fps = 30
 	}
@@ -417,23 +860,31 @@ func buildWaylandH264GstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int
 	if bitrateKbps <= 0 {
 		bitrateKbps = 2500
 	}
+	var srcW, srcH int
+	if len(dims) >= 2 {
+		srcW, srcH = dims[0], dims[1]
+	}
 	keyInt := fps * 2
 
-	args := []string{
-		"-q",
-		"pipewiresrc",
-		fmt.Sprintf("fd=%d", pipewireFD),
+	args := []string{"-q", "pipewiresrc"}
+	if pipewireFD >= 0 {
+		args = append(args, fmt.Sprintf("fd=%d", pipewireFD))
+	}
+	args = append(args,
 		fmt.Sprintf("path=%d", nodeID),
 		"do-timestamp=true",
 		"keepalive-time=1000",
 		"!",
 		"videoconvert",
+		"n-threads=4",
 		"!",
 		"videoscale",
+		"method=0",
+		"n-threads=4",
 		"!",
-		fmt.Sprintf("video/x-raw,max-framerate=%d/1", fps),
+		waylandRawCaps(fps, srcW, srcH),
 		"!",
-	}
+	)
 	switch encName {
 	case "vah264enc", "vaapih264enc":
 		args = append(args,
@@ -453,6 +904,9 @@ func buildWaylandH264GstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int
 			"x264enc",
 			"tune=zerolatency",
 			"speed-preset=ultrafast",
+			"bframes=0",
+			"aud=false",
+			"threads=4",
 			fmt.Sprintf("bitrate=%d", bitrateKbps),
 			fmt.Sprintf("key-int-max=%d", keyInt),
 		)

@@ -14,6 +14,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/notify"
+	"github.com/itsarvinddev/tailassist/internal/overlay"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 	"github.com/itsarvinddev/tailassist/internal/storage"
@@ -97,11 +98,57 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		case "peer_control_grant":
 			granted := msg.InputGranted != nil && *msg.InputGranted
 			_ = s.setPeerControlGrant(ctx, roomID, peerID, msg.ControllerID, granted)
+		case "media_state":
+			micOn := msg.MicOn != nil && *msg.MicOn
+			camOn := msg.CamOn != nil && *msg.CamOn
+			s.setPeerMediaState(ctx, roomID, peerID, micOn, camOn)
+		case "remote_cursor":
+			if msg.Cursor != nil {
+				cur := *msg.Cursor
+				senderActor := canonicalActorID(peerID)
+				reportedActor := canonicalActorID(strings.TrimSpace(cur.ActorID))
+				if reportedActor != "" && s.canControlPeer(roomID, senderActor, reportedActor) {
+					cur.ActorID = reportedActor
+				} else {
+					cur.ActorID = senderActor
+				}
+				cur.ActorName = s.resolveParticipantDisplayName(roomID, cur.ActorID)
+				if cur.Color == "" {
+					cur.Color = overlay.ColorForActor(cur.ActorID)
+				}
+				cur.SentAt = time.Now().UTC()
+				if raw, err := json.Marshal(protocol.ControlMessage{
+					Kind:   "remote_cursor",
+					Cursor: &cur,
+					SentAt: cur.SentAt,
+				}); err == nil {
+					s.rtc.BroadcastRoom(ctx, roomID, peerID, rtc.ChannelControl, raw)
+				}
+			}
 		case "annotation":
 			if msg.Annotation == nil {
 				return nil
 			}
 			return s.handleAndBroadcastAnnotation(ctx, roomID, peerID, *msg.Annotation)
+		case "cursor_visibility":
+			if msg.ShowCursor == nil {
+				return nil
+			}
+			if !s.inputGuard.CanInject(peerID) && peerID != hostParticipantID && peerID != rtc.HostMeetPeerID {
+				return nil
+			}
+			want := *msg.ShowCursor
+			s.captureMu.Lock()
+			s.hostCursorOverride = &want
+			s.captureMu.Unlock()
+			s.syncHostCursorVisibility()
+			if raw, err := json.Marshal(protocol.ControlMessage{
+				Kind:       "cursor_visibility",
+				ShowCursor: &want,
+				SentAt:     time.Now().UTC(),
+			}); err == nil {
+				s.rtc.BroadcastRoom(ctx, roomID, "", rtc.ChannelControl, raw)
+			}
 		}
 		return nil
 	})
@@ -139,6 +186,10 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 	})
 
 	_ = router.Register(rtc.ChannelClipboard, func(ctx context.Context, peerID string, payload []byte) error {
+		roomID := getPeerRoom(peerID)
+		if !s.hasActiveRemoteControl(roomID) {
+			return nil
+		}
 		var ev protocol.ClipboardEvent
 		if err := protocol.DecodeJSON(payload, &ev); err != nil {
 			return err
@@ -150,7 +201,7 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		if err != nil {
 			return err
 		}
-		_, _, _, _ = s.applyClipboardUpdate(ctx, getPeerRoom(peerID), peerID, ev.MIMEType, decoded, ev.Sensitive)
+		_, _, _, _ = s.applyClipboardUpdate(ctx, roomID, peerID, ev.MIMEType, decoded, ev.Sensitive)
 		return nil
 	})
 
@@ -198,6 +249,21 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 					InputGranted: &granted,
 					SentAt:       time.Now().UTC(),
 				})
+				showCur := s.desiredHostShowCursor()
+				s.sendControlToPeer(context.Background(), roomID, peerID, protocol.ControlMessage{
+					Kind:       "cursor_visibility",
+					ShowCursor: &showCur,
+					SentAt:     time.Now().UTC(),
+				})
+				if s.overlay != nil {
+					if shape := s.overlay.LastCursorShape(); shape.Shape != "" {
+						s.sendControlToPeer(context.Background(), roomID, peerID, protocol.ControlMessage{
+							Kind:        "cursor_shape",
+							CursorShape: &shape,
+							SentAt:      time.Now().UTC(),
+						})
+					}
+				}
 				s.sendRoomShareStateToPeer(context.Background(), roomID, peerID)
 			case rtc.ChannelChat:
 				// Replay room chat history so late-joining viewers see earlier host messages.
@@ -219,7 +285,10 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 					}
 				}
 			case rtc.ChannelClipboard:
-				// Replay the most recent non-sensitive clipboard event if present.
+				// Only auto-replay clipboard when remote control is actively granted.
+				if !s.hasActiveRemoteControl(roomID) {
+					break
+				}
 				s.clipboardMu.RLock()
 				var latest *protocol.ClipboardEvent
 				if len(s.clipboardHistory) > 0 {
@@ -330,6 +399,7 @@ func (s *Server) handleUpdatePermissions(w http.ResponseWriter, r *http.Request)
 		InputGranted: &granted,
 		SentAt:       time.Now().UTC(),
 	})
+	s.syncHostOverlayHUD()
 	s.broadcastRoomShareState(r.Context(), roomID)
 
 	if payload, err := json.Marshal(map[string]any{
@@ -366,17 +436,31 @@ func (s *Server) handleUpdatePermissions(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handlePanicRevoke(w http.ResponseWriter, r *http.Request) {
+	panicCount, revokedRoomPeers, err := s.executePanicRevoke(r.Context(), "api")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "panic_revoke_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, protocol.PanicRevokeResponse{
+		PanicCount:   panicCount,
+		RevokedPeers: revokedRoomPeers,
+	})
+}
+
+func (s *Server) executePanicRevoke(ctx context.Context, source string) (uint64, int, error) {
 	revokedRoomPeers := s.manager.RevokeAllInputGrants()
 	grantedBefore := len(s.inputGuard.GrantedPeers())
 	if grantedBefore > revokedRoomPeers {
 		revokedRoomPeers = grantedBefore
 	}
 
-	if err := s.inputGuard.PanicRevoke(r.Context(), s.injector); err != nil && !errors.Is(err, input.ErrNotImplemented) {
-		writeError(w, http.StatusInternalServerError, "panic_revoke_failed", err.Error())
-		return
+	if err := s.inputGuard.PanicRevoke(ctx, s.injector); err != nil && !errors.Is(err, input.ErrNotImplemented) {
+		return 0, 0, err
 	}
 	s.closeInjectorIfIdle()
+	if s.overlay != nil {
+		s.overlay.SetRemoteControl(false, nil, false)
+	}
 
 	granted := false
 	if s.rtc != nil {
@@ -386,7 +470,7 @@ func (s *Server) handlePanicRevoke(w http.ResponseWriter, r *http.Request) {
 			Reason:       "host_panic_revoke",
 			SentAt:       time.Now().UTC(),
 		}); err == nil {
-			s.rtc.BroadcastAll(r.Context(), rtc.ChannelControl, raw)
+			s.rtc.BroadcastAll(ctx, rtc.ChannelControl, raw)
 		}
 	}
 
@@ -405,15 +489,15 @@ func (s *Server) handlePanicRevoke(w http.ResponseWriter, r *http.Request) {
 				Payload:  payload,
 			})
 		}
-		s.broadcastRoomShareState(r.Context(), room.ID)
+		s.broadcastRoomShareState(ctx, room.ID)
 	}
 
 	panicCount := s.inputGuard.PanicCount()
 	if s.store != nil {
-		_ = s.store.AppendAuditLog(r.Context(), storage.AuditLogRecord{
+		_ = s.store.AppendAuditLog(ctx, storage.AuditLogRecord{
 			ActorID:    "p_host",
 			Action:     "input.panic_revoke",
-			DetailJSON: mustJSON(map[string]any{"revoked_peers": revokedRoomPeers, "panic_count": panicCount}),
+			DetailJSON: mustJSON(map[string]any{"revoked_peers": revokedRoomPeers, "panic_count": panicCount, "source": source}),
 			CreatedAt:  time.Now().UTC(),
 		})
 	}
@@ -424,11 +508,7 @@ func (s *Server) handlePanicRevoke(w http.ResponseWriter, r *http.Request) {
 		Urgency: notify.UrgencyCritical,
 		Key:     "panic_cut",
 	})
-
-	writeJSON(w, http.StatusOK, protocol.PanicRevokeResponse{
-		PanicCount:   panicCount,
-		RevokedPeers: revokedRoomPeers,
-	})
+	return panicCount, revokedRoomPeers, nil
 }
 
 func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string, ev protocol.InputEvent) error {
@@ -454,6 +534,54 @@ func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string
 		})
 		return input.ErrPermissionDenied
 	}
+	if s.overlay != nil && s.overlay.IsPaused() {
+		return nil
+	}
+
+	// Simultaneous dual-cursor handling:
+	// - When ONLY the remote user controls the mouse (dualMode == false), move the
+	//   real hardware OS cursor directly and keep the virtual cursor hidden.
+	// - When BOTH the main user and remote user move their mice at the same time
+	//   (dualMode == true), keep the main user's hardware cursor undisturbed and
+	//   display the remote user's named virtual cursor on both screens.
+	dualMode := s.overlay != nil && s.overlay.IsLocalMouseActive()
+	if ev.Kind == protocol.InputMouseMove || ev.Kind == protocol.InputMouseButton {
+		if err := ev.Validate(); err == nil {
+			if dualMode {
+				if s.overlay != nil && (ev.Kind == protocol.InputMouseMove || ev.X > 0 || ev.Y > 0) {
+					s.overlay.UpdateCursor(protocol.RemoteCursorEvent{
+						ActorID:   peerID,
+						ActorName: s.resolveParticipantDisplayName(roomID, peerID),
+						Color:     overlay.ColorForActor(peerID),
+						X:         ev.X,
+						Y:         ev.Y,
+						Clicking:  ev.Kind == protocol.InputMouseButton && ev.Pressed,
+						DualMode:  true,
+						Visible:   true,
+						SentAt:    time.Now().UTC(),
+					})
+				}
+				s.broadcastRemoteCursor(ctx, roomID, peerID, ev, true)
+				if ev.Kind == protocol.InputMouseMove {
+					return nil
+				}
+			} else if s.overlay != nil && s.overlay.HideCursorIfActive(peerID) {
+				s.broadcastHideRemoteCursor(ctx, roomID, peerID)
+			}
+		}
+	}
+
+	if ev.Kind == protocol.InputMouseMove || ev.Kind == protocol.InputMouseButton {
+		if s.overlay != nil && (ev.X > 0 || ev.Y > 0 || ev.Kind == protocol.InputMouseMove) {
+			s.overlay.RecordRemotePointer(ev.X, ev.Y)
+		}
+	}
+	if ev.Kind == protocol.InputMouseButton && s.overlay != nil {
+		if s.overlay.PrepareRemoteClick(ev.X, ev.Y) {
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+
 	if err := s.guardedInput.InjectForPeer(ctx, peerID, ev); err != nil {
 		s.inputErrMu.Lock()
 		s.lastInputErr = err.Error()
@@ -549,7 +677,7 @@ func (s *Server) handleAndBroadcastAnnotation(ctx context.Context, roomID, sende
 		if p, ok := findParticipant(room.Participants, hostParticipantID); ok && p.DisplayName != "" {
 			actorName = p.DisplayName
 		} else if room.HostName != "" {
-			actorName = room.HostName + " (Host)"
+			actorName = room.HostName
 		}
 	} else {
 		p, ok := findParticipant(room.Participants, actorID)
@@ -565,6 +693,15 @@ func (s *Server) handleAndBroadcastAnnotation(ctx context.Context, roomID, sende
 	ev.ActorID = actorID
 	ev.ActorName = actorName
 	ev.SentAt = now
+
+	// Render live laser pointers & freehand drawings directly onto the Host's
+	// physical screen overlay whenever the Host is actively sharing their screen.
+	if s.overlay != nil {
+		snap := s.snapshotRoomShareState(roomID)
+		if snap != nil && (snap.ActiveSharerID == hostParticipantID || snap.ActiveSharerID == "") {
+			s.overlay.ApplyAnnotation(ev)
+		}
+	}
 
 	controlRaw, err := json.Marshal(protocol.ControlMessage{
 		Kind:       "annotation",
@@ -591,7 +728,8 @@ func (s *Server) handleAndBroadcastAnnotation(ctx context.Context, roomID, sende
 		if member.ID == actorID || member.ID == senderPeerID || member.ApprovalState != protocol.ApprovalApproved {
 			continue
 		}
-		if s.rtc != nil && s.rtc.SendToPeer(ctx, roomID, member.ID, rtc.ChannelControl, controlRaw) == nil {
+		rtcTarget := rtcPeerIDForActor(member.ID)
+		if s.rtc != nil && s.rtc.SendToPeer(ctx, roomID, rtcTarget, rtc.ChannelControl, controlRaw) == nil {
 			continue
 		}
 		s.hub.SendTo(roomID, member.ID, wsEnv)

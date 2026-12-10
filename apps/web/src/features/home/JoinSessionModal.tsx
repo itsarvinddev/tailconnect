@@ -19,6 +19,7 @@ export type JoinModalResult = {
   participantId?: string;
   approvalState?: ApprovalState;
   displayName?: string;
+  directRemote?: boolean;
 };
 
 interface JoinSessionModalProps {
@@ -56,6 +57,7 @@ export function JoinSessionModal({
           roomId: parsed.roomId,
           token: parsed.token,
           pin: parsed.pin,
+          displayName: displayName?.trim() || undefined,
         });
         return;
       }
@@ -82,6 +84,7 @@ export function JoinSessionModal({
           roomId: parsed.roomId,
           token: parsed.token,
           pin: parsed.pin,
+          displayName: displayName?.trim() || undefined,
         });
       } catch {
         onResolved({
@@ -91,6 +94,7 @@ export function JoinSessionModal({
           roomId: parsed.roomId,
           token: parsed.token,
           pin: parsed.pin,
+          displayName: displayName?.trim() || undefined,
         });
       } finally {
         setBusy(false);

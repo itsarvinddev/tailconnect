@@ -34,19 +34,23 @@ type TailnetStatusResponse struct {
 
 // TailnetPeer represents a discovered peer on the user's tailnet.
 type TailnetPeer struct {
-	ID          string    `json:"id"`
-	HostName    string    `json:"hostname"`
-	DNSName     string    `json:"dns_name,omitempty"`
-	OS          string    `json:"os,omitempty"`
-	LoginName   string    `json:"login_name,omitempty"`
-	DisplayName string    `json:"display_name,omitempty"`
-	TailnetIPs  []string  `json:"tailnet_ips,omitempty"`
-	Tags        []string  `json:"tags,omitempty"`
-	Online      bool      `json:"online"`
-	Active      bool      `json:"active"`
-	DirectAddr  string    `json:"direct_addr,omitempty"`
-	Relay       string    `json:"relay,omitempty"`
-	LastSeen    time.Time `json:"last_seen,omitempty"`
+	ID               string    `json:"id"`
+	HostName         string    `json:"hostname"`
+	MachineName      string    `json:"machine_name,omitempty"`
+	DNSName          string    `json:"dns_name,omitempty"`
+	OS               string    `json:"os,omitempty"`
+	LoginName        string    `json:"login_name,omitempty"`
+	DisplayName      string    `json:"display_name,omitempty"`
+	TailnetIPs       []string  `json:"tailnet_ips,omitempty"`
+	Tags             []string  `json:"tags,omitempty"`
+	Online           bool      `json:"online"`
+	Active           bool      `json:"active"`
+	IsCurrentMachine bool      `json:"is_current_machine,omitempty"`
+	IsTailAssist     bool      `json:"is_tailassist,omitempty"`
+	CanRemoteControl bool      `json:"can_remote_control,omitempty"`
+	DirectAddr       string    `json:"direct_addr,omitempty"`
+	Relay            string    `json:"relay,omitempty"`
+	LastSeen         time.Time `json:"last_seen,omitempty"`
 }
 
 // TailnetPeersResponse is returned by GET /api/tailnet/peers.

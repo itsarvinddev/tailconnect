@@ -24,6 +24,8 @@ export interface Room {
   host_name: string;
   token?: string;
   pin?: string;
+  require_pin: boolean;
+  direct_remote?: boolean;
   share_path: string;
   created_at: string;
   expires_at: string;
@@ -38,6 +40,7 @@ export interface HealthResponse {
   version: string;
   mode: string;
   hostname: string;
+  machine_name?: string;
   host_os?: string;
   input_backend?: string;
   input_ready?: boolean;
@@ -63,6 +66,24 @@ export interface CreateRoomRequest {
   title?: string;
   mode?: RoomMode;
   ttl_minutes?: number;
+  require_pin?: boolean;
+  host_display_name?: string;
+  direct_remote?: boolean;
+}
+
+export interface UpdateRoomSettingsRequest {
+  require_pin?: boolean;
+}
+
+export interface RoomInfoResponse {
+  room_id: string;
+  title: string;
+  host_name: string;
+  require_pin: boolean;
+  direct_remote?: boolean;
+  caller_known: boolean;
+  caller_display_name?: string;
+  caller_login?: string;
 }
 
 export interface CreateRoomResponse {
@@ -75,7 +96,7 @@ export interface ListRoomsResponse {
 
 export interface JoinRoomRequest {
   token: string;
-  pin: string;
+  pin?: string;
   display_name: string;
   role?: Exclude<ParticipantRole, 'host'>;
 }
@@ -84,6 +105,7 @@ export interface JoinRoomResponse {
   room_id: string;
   token?: string;
   pin?: string;
+  direct_remote?: boolean;
   participant: Participant;
 }
 
@@ -95,6 +117,7 @@ export interface JoinByPINRequest {
 
 export interface DirectConnectRequest {
   display_name: string;
+  direct_remote?: boolean;
 }
 
 export interface ApproveParticipantRequest {

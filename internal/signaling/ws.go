@@ -216,14 +216,33 @@ func (h *Hub) DisconnectParticipant(roomID, participantID string, finalEnv *prot
 
 // CloseRoom disconnects every WebSocket client connected to roomID.
 func (h *Hub) CloseRoom(roomID, reason string) {
+	h.CloseRoomWithEnvelope(roomID, nil, reason)
+}
+
+// CloseRoomWithEnvelope sends finalEnv (when non-nil) to every connected
+// WebSocket client in roomID right before closing their sockets gracefully.
+func (h *Hub) CloseRoomWithEnvelope(roomID string, finalEnv *protocol.SignalEnvelope, reason string) {
 	h.mu.Lock()
 	members := h.rooms[roomID]
 	delete(h.rooms, roomID)
 	h.mu.Unlock()
 
 	for _, c := range members {
-		c.enqueueDisconnect(nil, websocket.StatusGoingAway, reason)
+		c.enqueueDisconnect(finalEnv, websocket.StatusGoingAway, reason)
 	}
+}
+
+// HasParticipant reports whether participantID currently holds an active
+// WebSocket connection in roomID.
+func (h *Hub) HasParticipant(roomID, participantID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	members, ok := h.rooms[roomID]
+	if !ok {
+		return false
+	}
+	_, exists := members[participantID]
+	return exists
 }
 
 // ConnectedCount returns the number of live WebSocket connections in roomID.
@@ -299,7 +318,7 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 	} else if participantID == rtc.HostMeetPeerID {
 		participant = protocol.Participant{
 			ID:            rtc.HostMeetPeerID,
-			DisplayName:   room.HostName + " (Host)",
+			DisplayName:   room.HostName,
 			Role:          protocol.RoleHost,
 			ApprovalState: protocol.ApprovalApproved,
 			InputGranted:  false,
@@ -473,6 +492,26 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 		if currentRoom, err := s.manager.GetRoom(roomID); err == nil {
 			if p, exists := findParticipant(currentRoom.Participants, participantID); exists {
 				s.broadcastPeerPresence(roomID, protocol.SignalPeerLeft, p)
+			}
+			// If this was a Direct Remote Access session and the controlling
+			// own-device disconnected, cleanly release control, stop capture,
+			// and hide the floating Remote Control HUD.
+			if currentRoom.DirectRemote && client.participantID != hostParticipantID {
+				if s.hub.ConnectedCount(roomID) == 0 {
+					s.cleanupDirectRemoteRoom(context.Background(), roomID)
+				}
+			} else if client.participantID != hostParticipantID {
+				// Grace period (3.5s) preserves GuestJoinView -> SessionWorkspace
+				// WebSocket handoff, while automatically removing members who closed
+				// their browser/app or dropped offline so member lists & avatars stay accurate.
+				pid := client.participantID
+				rid := roomID
+				time.AfterFunc(3500*time.Millisecond, func() {
+					if s.hub.HasParticipant(rid, pid) {
+						return
+					}
+					s.removeDepartedParticipant(context.Background(), rid, pid, "disconnected")
+				})
 			}
 		}
 	}

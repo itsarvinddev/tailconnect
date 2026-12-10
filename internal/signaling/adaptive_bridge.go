@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 )
@@ -100,7 +101,7 @@ func (s *Server) evaluateAdaptive() {
 	}
 
 	if nativeTarget != nil {
-		s.tuneNativeCapture(*nativeTarget, now)
+		s.tuneNativeCapture(*nativeTarget, now, false)
 	}
 	s.pruneAdaptiveState(active)
 }
@@ -153,9 +154,25 @@ func (s *Server) sendPublisherQualityOverride(roomID string, profile rtc.VideoPr
 	})
 }
 
-// tuneNativeCapture restarts the ffmpeg encoder on a new rung, rate-limited
-// because a restart costs a keyframe and a short gap.
-func (s *Server) tuneNativeCapture(profile rtc.VideoProfile, now time.Time) {
+func (s *Server) hasAnyActiveRemoteControl() bool {
+	if s.manager == nil {
+		return false
+	}
+	for _, rm := range s.manager.ListRooms() {
+		if !rm.Closed && s.hasActiveRemoteControl(rm.ID) {
+			return true
+		}
+	}
+	return false
+}
+
+// tuneNativeCapture updates the native encoder rung. When the platform capturer
+// implements capture.LiveTuner (macOS ScreenCaptureKit + VideoToolbox), bitrate
+// and FPS update live in-place with zero restart. For subprocess capturers
+// (Linux GStreamer / Windows ffmpeg), automatic background restarts are skipped
+// during active remote control to prevent 1-2s video/input freezes; explicit
+// manual quality overrides still apply immediately.
+func (s *Server) tuneNativeCapture(profile rtc.VideoProfile, now time.Time, manual bool) {
 	if s.capturer == nil || !s.capturer.IsRunning() {
 		return
 	}
@@ -169,13 +186,35 @@ func (s *Server) tuneNativeCapture(profile rtc.VideoProfile, now time.Time) {
 		return
 	}
 
-	s.adaptiveMu.Lock()
-	if !s.lastCaptureTune.IsZero() && now.Sub(s.lastCaptureTune) < adaptiveCaptureTuneInterval {
+	if !manual {
+		s.adaptiveMu.Lock()
+		if !s.lastCaptureTune.IsZero() && now.Sub(s.lastCaptureTune) < adaptiveCaptureTuneInterval {
+			s.adaptiveMu.Unlock()
+			return
+		}
+		s.lastCaptureTune = now
 		s.adaptiveMu.Unlock()
+	} else {
+		s.adaptiveMu.Lock()
+		s.lastCaptureTune = now
+		s.adaptiveMu.Unlock()
+	}
+
+	if tuner, ok := s.capturer.(capture.LiveTuner); ok {
+		if err := tuner.Tune(profile.TargetFPS, profile.BitrateKbps); err == nil {
+			s.captureMu.Lock()
+			s.captureReq.BitrateKbps = profile.BitrateKbps
+			s.captureReq.TargetFPS = profile.TargetFPS
+			s.captureMu.Unlock()
+			return
+		}
+	}
+
+	if !manual && s.hasAnyActiveRemoteControl() {
+		// Avoid killing and restarting the PipeWire/ffmpeg pipeline mid-control
+		// on brief Wi-Fi RTT jitter.
 		return
 	}
-	s.lastCaptureTune = now
-	s.adaptiveMu.Unlock()
 
 	req.BitrateKbps = profile.BitrateKbps
 	req.TargetFPS = profile.TargetFPS
@@ -214,7 +253,7 @@ func (s *Server) applyManualQualityOverride(roomID, requested string, now time.T
 		if s.rtc.RoomHasScreenPublisher(roomID) {
 			s.sendPublisherQualityOverride(roomID, decision.Profile, now)
 		} else {
-			s.tuneNativeCapture(decision.Profile, now)
+			s.tuneNativeCapture(decision.Profile, now, true)
 		}
 	}
 	return applied

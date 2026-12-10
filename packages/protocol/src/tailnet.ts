@@ -29,6 +29,7 @@ export interface TailnetStatusResponse {
 export interface TailnetPeer {
   id: string;
   hostname: string;
+  machine_name?: string;
   dns_name?: string;
   os?: string;
   login_name?: string;
@@ -37,6 +38,9 @@ export interface TailnetPeer {
   tags?: string[];
   online: boolean;
   active: boolean;
+  is_current_machine?: boolean;
+  is_tailassist?: boolean;
+  can_remote_control?: boolean;
   direct_addr?: string;
   relay?: string;
   last_seen?: string;

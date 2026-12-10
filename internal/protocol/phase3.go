@@ -74,9 +74,12 @@ type RoomChatResponse struct {
 
 // MeetParticipant describes an active participant in a Meet room for tile labels.
 type MeetParticipant struct {
-	ID          string `json:"id"`
-	DisplayName string `json:"display_name"`
-	Role        string `json:"role"`
+	ID           string `json:"id"`
+	DisplayName  string `json:"display_name"`
+	Role         string `json:"role"`
+	TailnetLogin string `json:"tailnet_login,omitempty"`
+	MicOn        bool   `json:"mic_on,omitempty"`
+	CamOn        bool   `json:"cam_on,omitempty"`
 }
 
 // MeetStatusResponse is returned by GET /api/rooms/{id}/meet.

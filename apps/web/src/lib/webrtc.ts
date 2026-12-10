@@ -3,10 +3,12 @@ import {
   type ChatMessage,
   type ClipboardEvent,
   type ControlMessage,
+  type CursorShapeEvent,
   type InputEvent,
   type PeerQualityStats,
   PROTOCOL_VERSION,
   type QualityOverridePayload,
+  type RemoteCursorEvent,
   type RoomShareControlState,
   type SignalEnvelope,
   type TransferRecord,
@@ -104,10 +106,14 @@ export interface TailAssistWebRTCOptions {
   onPeerScreenStream?: (sharerId: string, stream: MediaStream | null) => void;
   onRoomState?: (state: RoomShareControlState) => void;
   onPeerControlRequest?: (req: { senderId: string; senderName: string; targetId: string }) => void;
-  onPeerInput?: (senderId: string, ev: InputEvent) => void;
+  onPeerInput?: (senderId: string, ev: InputEvent, senderName?: string) => void;
+  onRemoteCursor?: (ev: RemoteCursorEvent) => void;
+  onCursorShape?: (shape: CursorShapeEvent) => void;
+  onCursorVisibility?: (show: boolean) => void;
   onMeetStreams?: (peers: MeetPeerStream[]) => void;
   onMeetLocalChange?: (local: MeetLocalState) => void;
   onApprovalChanged?: (state: string) => void;
+  onRoomClosed?: (reason: string) => void;
   onChatMessage?: (msg: ChatMessage) => void;
   onClipboardEvent?: (ev: ClipboardEvent) => void;
   onFileTransfer?: (tr: TransferRecord) => void;
@@ -140,6 +146,7 @@ export class TailAssistWebRTC {
   private micPipeline: MicNoiseSuppressionPipeline | null = null;
   private meetLocal: MeetLocalState = { ...INITIAL_MEET_LOCAL };
   private sigChain: Promise<void> = Promise.resolve();
+  private roomClosedFired = false;
 
   private snap: WebRTCSessionSnapshot = {
     wsState: 'closed',
@@ -236,6 +243,15 @@ export class TailAssistWebRTC {
       kind: 'peer_control_grant',
       controller_id: controllerId,
       input_granted: granted,
+    });
+  }
+
+  /** Announces authoritative Meet mic/camera enabled state so remote tiles update immediately. */
+  sendMediaState(micOn: boolean, camOn: boolean): boolean {
+    return this.sendControl({
+      kind: 'media_state',
+      mic_on: micOn,
+      cam_on: camOn,
     });
   }
 
@@ -350,6 +366,7 @@ export class TailAssistWebRTC {
       const nextOn = !this.meetLocal.micOn;
       existingTrack.enabled = nextOn;
       this.updateMeetLocal({ micOn: nextOn, error: null });
+      this.sendMediaState(nextOn, this.meetLocal.camOn);
       return;
     }
 
@@ -370,11 +387,13 @@ export class TailAssistWebRTC {
       }
       existingTrack.enabled = transmitting;
       this.updateMeetLocal({ micOn: transmitting, error: null });
+      this.sendMediaState(transmitting, this.meetLocal.camOn);
       return;
     }
     if (!transmitting) {
       if (this.meetLocal.micOn) {
         this.updateMeetLocal({ micOn: false });
+        this.sendMediaState(false, this.meetLocal.camOn);
       }
       return;
     }
@@ -395,6 +414,7 @@ export class TailAssistWebRTC {
       this.localMeetStream.addTrack(track);
       track.onended = () => {
         this.updateMeetLocal({ micOn: false });
+        this.sendMediaState(false, this.meetLocal.camOn);
       };
 
       if (this.localMicSender) {
@@ -409,6 +429,7 @@ export class TailAssistWebRTC {
         localStream: this.localMeetStream,
         error: null,
       });
+      this.sendMediaState(true, this.meetLocal.camOn);
     } catch (err) {
       this.updateMeetLocal({
         error: err instanceof Error ? err.message : 'Unable to access microphone',
@@ -418,7 +439,8 @@ export class TailAssistWebRTC {
 
   /**
    * Toggles the local Meet camera on/off. Disabling stops the hardware camera
-   * track immediately (turning off the webcam LED) and renegotiates cleanly.
+   * track immediately (turning off the webcam LED), notifies peers via media_state
+   * so remote tiles drop immediately with zero frozen frame, and renegotiates cleanly.
    */
   async toggleMeetCam(): Promise<void> {
     if (!this.pc) {
@@ -431,6 +453,9 @@ export class TailAssistWebRTC {
     }
 
     if (this.meetLocal.camOn) {
+      // Broadcast camOn=false IMMEDIATELY so remote peers unmount the video frame
+      // and tear down the SFU track in <20ms with zero frozen last frame.
+      this.sendMediaState(this.meetLocal.micOn, false);
       const vidTracks = this.localMeetStream?.getVideoTracks() ?? [];
       for (const t of vidTracks) {
         t.onended = null;
@@ -466,6 +491,7 @@ export class TailAssistWebRTC {
       this.localMeetStream.addTrack(track);
       track.onended = () => {
         this.updateMeetLocal({ camOn: false });
+        this.sendMediaState(this.meetLocal.micOn, false);
       };
 
       this.localCamSender = this.pc.addTrack(track, this.localMeetStream);
@@ -476,6 +502,7 @@ export class TailAssistWebRTC {
         localStream: new MediaStream(this.localMeetStream.getTracks()),
         error: null,
       });
+      this.sendMediaState(this.meetLocal.micOn, true);
     } catch (err) {
       this.updateMeetLocal({
         error: err instanceof Error ? err.message : 'Unable to access camera',
@@ -729,6 +756,7 @@ export class TailAssistWebRTC {
       }
     }
     this.updateMeetLocal({ ...INITIAL_MEET_LOCAL });
+    this.sendMediaState(false, false);
     if (removed) {
       await this.renegotiateLocalOffer();
     }
@@ -853,6 +881,12 @@ export class TailAssistWebRTC {
             peerStream = new MediaStream();
             this.meetStreams.set(meetPeerId, peerStream);
           }
+          // Replace any stale ended/muted track of the same kind on re-enable.
+          for (const existing of peerStream.getTracks()) {
+            if (existing.kind === event.track.kind && existing !== event.track) {
+              peerStream.removeTrack(existing);
+            }
+          }
           if (!peerStream.getTracks().includes(event.track)) {
             peerStream.addTrack(event.track);
           }
@@ -866,6 +900,8 @@ export class TailAssistWebRTC {
             this.emitMeetStreams();
           };
           event.track.onended = cleanupTrack;
+          event.track.onmute = () => this.emitMeetStreams();
+          event.track.onunmute = () => this.emitMeetStreams();
           this.emitMeetStreams();
           return;
         }
@@ -927,6 +963,7 @@ export class TailAssistWebRTC {
           this.syncOpenChannels();
           if (label === 'control') {
             this.sendControl({ kind: 'quality_request' });
+            this.sendMediaState(this.meetLocal.micOn, this.meetLocal.camOn);
           }
         };
         dc.onclose = () => this.syncOpenChannels();
@@ -936,7 +973,7 @@ export class TailAssistWebRTC {
             try {
               const msg = JSON.parse(event.data) as ControlMessage;
               if (msg.kind === 'peer_input' && msg.sender_id && msg.input) {
-                this.opts.onPeerInput?.(msg.sender_id, msg.input);
+                this.opts.onPeerInput?.(msg.sender_id, msg.input, msg.sender_name);
               }
             } catch {
               // ignore malformed peer input payload
@@ -1063,13 +1100,23 @@ export class TailAssistWebRTC {
       case 'approval_update': {
         const body = env.payload as
           | {
+              room_closed?: boolean;
+              reason?: string;
               participant?: { approval_state?: string; input_granted?: boolean };
               room_state?: RoomShareControlState;
             }
           | undefined;
+        if (body?.room_closed) {
+          this.triggerRoomClosed(body.reason || 'Host ended the meeting');
+          return;
+        }
         const state = body?.participant?.approval_state;
         if (state) {
           this.opts.onApprovalChanged?.(state);
+          if (state === 'revoked') {
+            this.triggerRoomClosed(body?.reason || 'You were removed from the meeting');
+            return;
+          }
           if (state === 'approved' && !this.offerStarted) {
             void this.startPeerNegotiation();
           }
@@ -1079,6 +1126,24 @@ export class TailAssistWebRTC {
         }
         if (body?.room_state) {
           this.opts.onRoomState?.(body.room_state);
+        }
+        return;
+      }
+
+      case 'peer_left': {
+        const body = env.payload as { participant?: { id?: string } } | undefined;
+        const leftId = body?.participant?.id;
+        if (leftId) {
+          let meetChanged = false;
+          if (this.meetStreams.delete(leftId)) {
+            meetChanged = true;
+          }
+          if (this.peerScreenStreams.delete(leftId)) {
+            this.opts.onPeerScreenStream?.(leftId, null);
+          }
+          if (meetChanged) {
+            this.emitMeetStreams();
+          }
         }
         return;
       }
@@ -1229,13 +1294,43 @@ export class TailAssistWebRTC {
           break;
         case 'peer_input':
           if (msg.sender_id && msg.input) {
-            this.opts.onPeerInput?.(msg.sender_id, msg.input);
+            this.opts.onPeerInput?.(msg.sender_id, msg.input, msg.sender_name);
           }
+          break;
+        case 'remote_cursor':
+          if (msg.cursor?.actor_id) {
+            this.opts.onRemoteCursor?.(msg.cursor);
+          }
+          break;
+        case 'cursor_shape':
+          if (msg.cursor_shape?.shape || msg.cursor_shape?.image_png) {
+            this.opts.onCursorShape?.(msg.cursor_shape);
+          }
+          break;
+        case 'cursor_visibility':
+          if (typeof msg.show_cursor === 'boolean') {
+            this.opts.onCursorVisibility?.(msg.show_cursor);
+          }
+          break;
+        case 'room_closed':
+          this.triggerRoomClosed(msg.reason || 'Host ended the meeting');
           break;
       }
     } catch {
       // ignore malformed control message
     }
+  }
+
+  /** Requests the sharing host to show or hide its OS main cursor in the video stream. */
+  setRemoteCursorVisible(show: boolean): boolean {
+    return this.sendControl({ kind: 'cursor_visibility', show_cursor: show });
+  }
+
+  private triggerRoomClosed(reason: string): void {
+    if (this.roomClosedFired) return;
+    this.roomClosedFired = true;
+    this.socket?.close();
+    this.opts.onRoomClosed?.(reason);
   }
 
   private startStatsPolling(): void {
@@ -1322,8 +1417,8 @@ export class TailAssistWebRTC {
       list.push({
         peerId,
         stream,
-        hasVideo: tracks.some((t) => t.kind === 'video'),
-        hasAudio: tracks.some((t) => t.kind === 'audio'),
+        hasVideo: tracks.some((t) => t.kind === 'video' && !t.muted && t.enabled),
+        hasAudio: tracks.some((t) => t.kind === 'audio' && t.enabled),
       });
     }
     this.opts.onMeetStreams(list);

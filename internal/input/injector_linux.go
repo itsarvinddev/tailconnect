@@ -76,6 +76,25 @@ type uinputAbsSetup struct {
 	AbsInfo inputAbsInfo
 }
 
+const (
+	keyLeftCtrl   uint16 = 29
+	keyLeftShift  uint16 = 42
+	keyRightShift uint16 = 54
+	keyLeftAlt    uint16 = 56
+	keyRightCtrl  uint16 = 97
+	keyRightAlt   uint16 = 100
+	keyLeftMeta   uint16 = 125
+	keyRightMeta  uint16 = 126
+)
+
+func isLinuxModifierCode(code uint16) bool {
+	switch code {
+	case keyLeftCtrl, keyRightCtrl, keyLeftShift, keyRightShift, keyLeftAlt, keyRightAlt, keyLeftMeta, keyRightMeta:
+		return true
+	}
+	return false
+}
+
 // LinuxInjector creates separate on-demand pure-Go /dev/uinput virtual HID
 // devices for absolute pointer (INPUT_PROP_DIRECT) and keyboard so libinput
 // and Wayland compositors (GNOME/KDE) never conflate mouse clicks with keyboard
@@ -86,6 +105,7 @@ type LinuxInjector struct {
 	pointerFd      *os.File
 	keyboardFd     *os.File
 	pressedKeys    map[uint16]struct{}
+	syntheticMods  map[uint16]struct{}
 	pressedButtons map[uint16]struct{}
 }
 
@@ -93,6 +113,7 @@ type LinuxInjector struct {
 func NewPlatformInjector() Injector {
 	return &LinuxInjector{
 		pressedKeys:    make(map[uint16]struct{}),
+		syntheticMods:  make(map[uint16]struct{}),
 		pressedButtons: make(map[uint16]struct{}),
 	}
 }
@@ -191,19 +212,96 @@ func (i *LinuxInjector) Inject(ctx context.Context, ev protocol.InputEvent) erro
 		if err := i.ensureKeyboardLocked(); err != nil {
 			return err
 		}
-		val := int32(0)
+		isMod := isLinuxModifierCode(code)
 		if ev.Kind == protocol.InputKeyDown {
-			val = 1
-			i.pressedKeys[code] = struct{}{}
-		} else {
-			delete(i.pressedKeys, code)
+			var batch []rawInputEvent
+			if !isMod && len(ev.Modifiers) > 0 {
+				batch = append(batch, i.ensureSyntheticModifiersLocked(ev.Modifiers)...)
+			}
+			// Linux kernel evdev drops duplicate value=1 events for an already-held
+			// key; emit value=2 (repeat) so holding Backspace/Arrows works smoothly.
+			val := int32(1)
+			if _, alreadyDown := i.pressedKeys[code]; alreadyDown && !isMod {
+				val = 2
+			} else {
+				i.pressedKeys[code] = struct{}{}
+				delete(i.syntheticMods, code)
+			}
+			batch = append(batch,
+				rawInputEvent{evKey, code, val},
+				rawInputEvent{evSyn, synReport, 0},
+			)
+			return writeEvents(i.keyboardFd, batch...)
 		}
-		return writeEvents(i.keyboardFd,
-			rawInputEvent{evKey, code, val},
-			rawInputEvent{evSyn, synReport, 0},
-		)
+
+		// InputKeyUp
+		delete(i.pressedKeys, code)
+		delete(i.syntheticMods, code)
+		batch := []rawInputEvent{
+			{evKey, code, 0},
+		}
+		if !isMod && len(i.syntheticMods) > 0 {
+			batch = append(batch, i.releaseSyntheticModifiersLocked(ev.Modifiers)...)
+		}
+		batch = append(batch, rawInputEvent{evSyn, synReport, 0})
+		return writeEvents(i.keyboardFd, batch...)
 	}
 	return nil
+}
+
+func parseWantedLinuxMods(modifiers []string) (ctrl, shift, alt, meta bool) {
+	for _, m := range modifiers {
+		switch m {
+		case "ctrl", "control", "Ctrl", "Control":
+			ctrl = true
+		case "shift", "Shift":
+			shift = true
+		case "alt", "option", "Alt", "Option":
+			alt = true
+		case "meta", "cmd", "command", "super", "Meta", "Cmd":
+			meta = true
+		}
+	}
+	return
+}
+
+func (i *LinuxInjector) ensureSyntheticModifiersLocked(modifiers []string) []rawInputEvent {
+	wantCtrl, wantShift, wantAlt, wantMeta := parseWantedLinuxMods(modifiers)
+	var out []rawInputEvent
+	pressIfMissing := func(want bool, left, right uint16) {
+		if !want {
+			return
+		}
+		_, hasL := i.pressedKeys[left]
+		_, hasR := i.pressedKeys[right]
+		if !hasL && !hasR {
+			i.pressedKeys[left] = struct{}{}
+			i.syntheticMods[left] = struct{}{}
+			out = append(out, rawInputEvent{evKey, left, 1})
+		}
+	}
+	pressIfMissing(wantCtrl, keyLeftCtrl, keyRightCtrl)
+	pressIfMissing(wantShift, keyLeftShift, keyRightShift)
+	pressIfMissing(wantAlt, keyLeftAlt, keyRightAlt)
+	pressIfMissing(wantMeta, keyLeftMeta, keyRightMeta)
+	return out
+}
+
+func (i *LinuxInjector) releaseSyntheticModifiersLocked(stillWanted []string) []rawInputEvent {
+	wantCtrl, wantShift, wantAlt, wantMeta := parseWantedLinuxMods(stillWanted)
+	var out []rawInputEvent
+	for modCode := range i.syntheticMods {
+		keep := (modCode == keyLeftCtrl && wantCtrl) ||
+			(modCode == keyLeftShift && wantShift) ||
+			(modCode == keyLeftAlt && wantAlt) ||
+			(modCode == keyLeftMeta && wantMeta)
+		if !keep {
+			delete(i.syntheticMods, modCode)
+			delete(i.pressedKeys, modCode)
+			out = append(out, rawInputEvent{evKey, modCode, 0})
+		}
+	}
+	return out
 }
 
 // ReleaseAll synthesizes key-up and button-up events for every mouse button and
@@ -235,6 +333,7 @@ func (i *LinuxInjector) releaseAllLocked() {
 		)
 	}
 	clear(i.pressedKeys)
+	clear(i.syntheticMods)
 	clear(i.pressedButtons)
 }
 
@@ -329,6 +428,10 @@ func (i *LinuxInjector) ensurePointerLocked() error {
 	time.Sleep(120 * time.Millisecond)
 
 	i.pointerFd = f
+	// Pre-warm the virtual keyboard device alongside the pointer so udev/libinput
+	// attaches it before the user types their very first keystroke (zero dropped
+	// initial characters or shortcuts).
+	_ = i.ensureKeyboardLocked()
 	return nil
 }
 

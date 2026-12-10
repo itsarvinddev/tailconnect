@@ -192,13 +192,14 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 			TURNCred:     cfg.TURNCredential,
 			ForceRelay:   cfg.ForceRelay,
 		},
-		EmbeddedUI:    webui.IsEmbedded(),
-		StartedAt:     started,
-		HostLogins:    cfg.HostLogins,
-		DeviceInvites: inviteClient,
-		Notifier:      notifier,
-		Updater:       updateChecker,
-		AudioModels:   audioModels,
+		EmbeddedUI:          webui.IsEmbedded(),
+		StartedAt:           started,
+		HostLogins:          cfg.HostLogins,
+		DeviceInvites:       inviteClient,
+		Notifier:            notifier,
+		Updater:             updateChecker,
+		AudioModels:         audioModels,
+		EnableNativeOverlay: true,
 	})
 
 	guestMux.Handle("/api/", api.GuestHandler())

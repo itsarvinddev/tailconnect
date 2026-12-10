@@ -8,20 +8,29 @@ import (
 	"strings"
 	"time"
 
+	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/notify"
+	"github.com/itsarvinddev/tailassist/internal/overlay"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 )
 
-// roomControlState tracks the authoritative bidirectional screen-sharing and
-// per-sharer remote-control grants for a single TailAssist room.
+type peerMediaState struct {
+	micOn bool
+	camOn bool
+}
+
+// roomControlState tracks the authoritative bidirectional screen-sharing,
+// live Meet mic/cam state, and per-sharer remote-control grants for a room.
 type roomControlState struct {
 	activeSharerID         string
 	activeSharerCanControl bool
 	// peerGrants maps non-host sharerID -> controllerID -> granted.
 	// Grants for p_host are read authoritatively from room.Participants + s.inputGuard.
 	peerGrants map[string]map[string]bool
+	// peerMedia maps canonical actorID -> authoritative mic/cam enabled state.
+	peerMedia map[string]peerMediaState
 }
 
 func canonicalActorID(peerID string) string {
@@ -48,8 +57,12 @@ func (s *Server) getOrCreateRoomCtrlLocked(roomID string) *roomControlState {
 	if !ok {
 		st = &roomControlState{
 			peerGrants: make(map[string]map[string]bool),
+			peerMedia:  make(map[string]peerMediaState),
 		}
 		s.roomCtrl[roomID] = st
+	}
+	if st.peerMedia == nil {
+		st.peerMedia = make(map[string]peerMediaState)
 	}
 	return st
 }
@@ -72,36 +85,23 @@ func (s *Server) snapshotRoomShareState(roomID string) *protocol.RoomShareContro
 	nameByID := make(map[string]string, len(room.Participants)+1)
 	hostGrants := make([]string, 0)
 
-	for _, p := range room.Participants {
-		if p.ApprovalState != protocol.ApprovalApproved {
-			continue
-		}
-		display := p.DisplayName
-		if p.ID == hostParticipantID && display == "" {
-			display = room.HostName
-		}
-		members = append(members, protocol.MeetParticipant{
-			ID:          p.ID,
-			DisplayName: display,
-			Role:        string(p.Role),
-		})
-		nameByID[p.ID] = display
-		if p.Role != protocol.RoleHost && p.InputGranted && s.inputGuard.CanInject(p.ID) {
-			hostGrants = append(hostGrants, p.ID)
-		}
-	}
-	sort.Strings(hostGrants)
-
 	s.roomCtrlMu.RLock()
 	st := s.roomCtrl[roomID]
 	var (
 		sharerID   string
 		canControl bool
 		grantsCopy map[string][]string
+		mediaCopy  map[string]peerMediaState
 	)
 	if st != nil {
 		sharerID = st.activeSharerID
 		canControl = st.activeSharerCanControl
+		if len(st.peerMedia) > 0 {
+			mediaCopy = make(map[string]peerMediaState, len(st.peerMedia))
+			for aid, ms := range st.peerMedia {
+				mediaCopy[aid] = ms
+			}
+		}
 		if len(st.peerGrants) > 0 {
 			grantsCopy = make(map[string][]string, len(st.peerGrants)+1)
 			for sid, controllers := range st.peerGrants {
@@ -122,6 +122,30 @@ func (s *Server) snapshotRoomShareState(roomID string) *protocol.RoomShareContro
 		}
 	}
 	s.roomCtrlMu.RUnlock()
+
+	for _, p := range room.Participants {
+		if p.ApprovalState != protocol.ApprovalApproved {
+			continue
+		}
+		display := p.DisplayName
+		if p.ID == hostParticipantID && display == "" {
+			display = room.HostName
+		}
+		ms := mediaCopy[p.ID]
+		members = append(members, protocol.MeetParticipant{
+			ID:           p.ID,
+			DisplayName:  display,
+			Role:         string(p.Role),
+			TailnetLogin: p.TailnetLogin,
+			MicOn:        ms.micOn,
+			CamOn:        ms.camOn,
+		})
+		nameByID[p.ID] = display
+		if p.Role != protocol.RoleHost && p.InputGranted && s.inputGuard.CanInject(p.ID) {
+			hostGrants = append(hostGrants, p.ID)
+		}
+	}
+	sort.Strings(hostGrants)
 
 	if len(hostGrants) > 0 {
 		if grantsCopy == nil {
@@ -153,6 +177,8 @@ func (s *Server) snapshotRoomShareState(roomID string) *protocol.RoomShareContro
 		ActiveSharerID:         sharerID,
 		ActiveSharerName:       sharerName,
 		ActiveSharerCanControl: canControl,
+		RequirePIN:             room.RequirePIN,
+		DirectRemote:           room.DirectRemote,
 		ControlGrants:          grantsCopy,
 		Members:                members,
 	}
@@ -248,7 +274,130 @@ func (s *Server) setRoomScreenShare(ctx context.Context, roomID, actorID string,
 	if revokedPeerID != "" {
 		s.sendReleaseAllToPeer(ctx, roomID, revokedPeerID)
 	}
+	s.syncHostOverlayHUD()
 	s.broadcastRoomShareState(ctx, roomID)
+}
+
+// setPeerMediaState records authoritative Meet mic/cam state for peerID and
+// immediately unpublishes stale SFU camera tracks when camOn transitions to false
+// so other participants never see a frozen last camera frame.
+func (s *Server) setPeerMediaState(ctx context.Context, roomID, peerID string, micOn, camOn bool) {
+	actorID := canonicalActorID(peerID)
+	if roomID == "" || actorID == "" {
+		return
+	}
+	s.roomCtrlMu.Lock()
+	st := s.getOrCreateRoomCtrlLocked(roomID)
+	prev := st.peerMedia[actorID]
+	st.peerMedia[actorID] = peerMediaState{micOn: micOn, camOn: camOn}
+	s.roomCtrlMu.Unlock()
+
+	if !camOn && (prev.camOn || s.rtc != nil) && s.rtc != nil {
+		s.rtc.UnpublishPeerKind(roomID, peerID, "video")
+		if rtcPeer := rtcPeerIDForActor(actorID); rtcPeer != peerID {
+			s.rtc.UnpublishPeerKind(roomID, rtcPeer, "video")
+		}
+	}
+	s.broadcastRoomShareState(ctx, roomID)
+}
+
+// hasActiveRemoteControl reports whether any participant holds an active remote
+// control grant in roomID (either controlling the host or another sharing member).
+func (s *Server) hasActiveRemoteControl(roomID string) bool {
+	if roomID == "" {
+		return false
+	}
+	if room, err := s.manager.GetRoom(roomID); err == nil && !room.Closed {
+		for _, p := range room.Participants {
+			if p.Role != protocol.RoleHost && p.ApprovalState == protocol.ApprovalApproved && p.InputGranted && s.inputGuard.CanInject(p.ID) {
+				return true
+			}
+		}
+	}
+	s.roomCtrlMu.RLock()
+	defer s.roomCtrlMu.RUnlock()
+	if st := s.roomCtrl[roomID]; st != nil {
+		for _, ctrls := range st.peerGrants {
+			if len(ctrls) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// syncHostOverlayHUD updates this machine's native floating Remote Control
+// indicator pill whenever host remote input grants change.
+func (s *Server) syncHostOverlayHUD() {
+	if s.overlay == nil {
+		return
+	}
+	var controllers []string
+	seen := make(map[string]struct{})
+	directRemote := false
+	for _, rm := range s.manager.ListRooms() {
+		if rm.Closed {
+			continue
+		}
+		for _, p := range rm.Participants {
+			if p.Role == protocol.RoleHost || p.ApprovalState != protocol.ApprovalApproved || !p.InputGranted {
+				continue
+			}
+			if !s.inputGuard.CanInject(p.ID) {
+				continue
+			}
+			name := strings.TrimSpace(p.DisplayName)
+			if name == "" {
+				name = p.ID
+			}
+			if _, ok := seen[name]; !ok {
+				seen[name] = struct{}{}
+				controllers = append(controllers, name)
+			}
+			if rm.DirectRemote {
+				directRemote = true
+			}
+		}
+	}
+	hasControllers := len(controllers) > 0
+	s.overlay.SetRemoteControl(hasControllers, controllers, directRemote)
+	if !hasControllers {
+		s.captureMu.Lock()
+		s.hostCursorOverride = nil
+		s.captureMu.Unlock()
+	}
+	s.syncHostCursorVisibility()
+}
+
+// desiredHostShowCursor returns whether the host OS cursor should be visible in
+// the captured video stream: hidden by default while any remote user is
+// actively controlling (so viewers see a single crisp dynamic cursor without
+// double-cursor lag), and shown by default in view-only mode — unless the
+// controlling user explicitly toggled cursor visibility.
+func (s *Server) desiredHostShowCursor() bool {
+	s.captureMu.RLock()
+	override := s.hostCursorOverride
+	s.captureMu.RUnlock()
+	if override != nil {
+		return *override
+	}
+	return len(s.inputGuard.GrantedPeers()) == 0
+}
+
+// syncHostCursorVisibility pushes desiredHostShowCursor() into the active
+// platform capturer if it supports dynamic cursor visibility toggling.
+func (s *Server) syncHostCursorVisibility() {
+	if s.capturer == nil || !s.capturer.IsRunning() {
+		return
+	}
+	setter, ok := s.capturer.(capture.CursorVisibilitySetter)
+	if !ok {
+		return
+	}
+	show := s.desiredHostShowCursor()
+	go func() {
+		_ = setter.SetShowCursor(show)
+	}()
 }
 
 // clearSharerIfMatches revokes active share and grants when a participant
@@ -280,6 +429,10 @@ func (s *Server) clearSharerIfMatches(ctx context.Context, roomID, actorID strin
 				changed = true
 			}
 		}
+		if _, hadMedia := st.peerMedia[actorID]; hadMedia {
+			delete(st.peerMedia, actorID)
+			changed = true
+		}
 	}
 	s.roomCtrlMu.Unlock()
 
@@ -289,6 +442,7 @@ func (s *Server) clearSharerIfMatches(ctx context.Context, roomID, actorID strin
 		} else {
 			s.sendReleaseAllToPeer(ctx, roomID, actorID)
 		}
+		s.syncHostOverlayHUD()
 		s.broadcastRoomShareState(ctx, roomID)
 	}
 }
@@ -317,6 +471,7 @@ func (s *Server) revokeHostGrantsInRoom(ctx context.Context, roomID string) {
 	}
 	if revokedAny {
 		s.releaseInjectorIfIdle(ctx)
+		s.syncHostOverlayHUD()
 	}
 }
 
@@ -383,6 +538,7 @@ func (s *Server) setPeerControlGrant(ctx context.Context, roomID, sharerPeerID, 
 			InputGranted: &granted,
 			SentAt:       time.Now().UTC(),
 		})
+		s.syncHostOverlayHUD()
 		s.broadcastRoomShareState(ctx, roomID)
 		return nil
 	}
@@ -455,11 +611,12 @@ func (s *Server) handleBidirectionalInput(ctx context.Context, roomID, senderPee
 	}
 
 	msg := protocol.ControlMessage{
-		Kind:     "peer_input",
-		SenderID: canonicalSender,
-		TargetID: targetID,
-		Input:    &ev,
-		SentAt:   time.Now().UTC(),
+		Kind:       "peer_input",
+		SenderID:   canonicalSender,
+		SenderName: s.resolveParticipantDisplayName(roomID, canonicalSender),
+		TargetID:   targetID,
+		Input:      &ev,
+		SentAt:     time.Now().UTC(),
 	}
 	raw, err := json.Marshal(msg)
 	if err != nil {
@@ -476,6 +633,76 @@ func (s *Server) handleBidirectionalInput(ctx context.Context, roomID, senderPee
 		return s.rtc.SendToPeer(ctx, roomID, targetID, rtc.ChannelControl, raw)
 	}
 	return nil
+}
+
+func (s *Server) resolveParticipantDisplayName(roomID, actorID string) string {
+	actorID = canonicalActorID(actorID)
+	if room, err := s.manager.GetRoom(roomID); err == nil {
+		if p, ok := findParticipant(room.Participants, actorID); ok && strings.TrimSpace(p.DisplayName) != "" {
+			return p.DisplayName
+		}
+		if actorID == hostParticipantID && strings.TrimSpace(room.HostName) != "" {
+			return room.HostName
+		}
+	}
+	if actorID == hostParticipantID {
+		return s.resolveHostDisplayName()
+	}
+	return actorID
+}
+
+// broadcastRemoteCursor shares a named virtual remote cursor position with room
+// participants so both the main user and remote viewers see simultaneous pointers.
+func (s *Server) broadcastRemoteCursor(ctx context.Context, roomID, actorID string, ev protocol.InputEvent, dualMode bool) {
+	if s.rtc == nil || roomID == "" || actorID == "" {
+		return
+	}
+	if ev.Kind == protocol.InputMouseButton && ev.X == 0 && ev.Y == 0 {
+		return
+	}
+	now := time.Now().UTC()
+	cursorEv := protocol.RemoteCursorEvent{
+		ActorID:   actorID,
+		ActorName: s.resolveParticipantDisplayName(roomID, actorID),
+		Color:     overlay.ColorForActor(actorID),
+		X:         ev.X,
+		Y:         ev.Y,
+		Clicking:  ev.Kind == protocol.InputMouseButton && ev.Pressed,
+		DualMode:  dualMode,
+		Visible:   true,
+		SentAt:    now,
+	}
+	raw, err := json.Marshal(protocol.ControlMessage{
+		Kind:   "remote_cursor",
+		Cursor: &cursorEv,
+		SentAt: now,
+	})
+	if err != nil {
+		return
+	}
+	s.rtc.BroadcastRoom(ctx, roomID, "", rtc.ChannelControl, raw)
+}
+
+func (s *Server) broadcastHideRemoteCursor(ctx context.Context, roomID, actorID string) {
+	if s.rtc == nil || roomID == "" || actorID == "" {
+		return
+	}
+	now := time.Now().UTC()
+	cursorEv := protocol.RemoteCursorEvent{
+		ActorID:  actorID,
+		DualMode: false,
+		Visible:  false,
+		SentAt:   now,
+	}
+	raw, err := json.Marshal(protocol.ControlMessage{
+		Kind:   "remote_cursor",
+		Cursor: &cursorEv,
+		SentAt: now,
+	})
+	if err != nil {
+		return
+	}
+	s.rtc.BroadcastRoom(ctx, roomID, "", rtc.ChannelControl, raw)
 }
 
 // handleBidirectionalControlRequest routes a "Request Control" prompt to

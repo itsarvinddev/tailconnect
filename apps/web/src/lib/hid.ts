@@ -109,8 +109,103 @@ const KEY_CODE_TO_HID: Record<string, number> = {
   MetaRight: 231,
 };
 
-export function browserKeyToHID(code: string): number {
-  return KEY_CODE_TO_HID[code] ?? 0;
+const KEY_FALLBACK_TO_HID: Record<string, number> = {
+  Enter: 40,
+  Escape: 41,
+  Backspace: 42,
+  Tab: 43,
+  ' ': 44,
+  '-': 45,
+  '=': 46,
+  '[': 47,
+  ']': 48,
+  '\\': 49,
+  ';': 51,
+  "'": 52,
+  '`': 53,
+  ',': 54,
+  '.': 55,
+  '/': 56,
+  CapsLock: 57,
+  Insert: 73,
+  Home: 74,
+  PageUp: 75,
+  Delete: 76,
+  End: 77,
+  PageDown: 78,
+  ArrowRight: 79,
+  ArrowLeft: 80,
+  ArrowDown: 81,
+  ArrowUp: 82,
+  Control: 224,
+  Shift: 225,
+  Alt: 226,
+  Meta: 227,
+};
+
+export function browserKeyToHID(code: string, key?: string): number {
+  const direct = KEY_CODE_TO_HID[code];
+  if (direct) return direct;
+  if (!key) return 0;
+  if (KEY_FALLBACK_TO_HID[key]) return KEY_FALLBACK_TO_HID[key];
+  if (key.length === 1) {
+    const ch = key.toUpperCase();
+    if (ch >= 'A' && ch <= 'Z') {
+      return 4 + (ch.charCodeAt(0) - 65);
+    }
+    if (ch >= '1' && ch <= '9') {
+      return 30 + (ch.charCodeAt(0) - 49);
+    }
+    if (ch === '0') return 39;
+  }
+  return 0;
+}
+
+export function isModifierHID(hid: number): boolean {
+  return hid >= 224 && hid <= 231;
+}
+
+export function isMacOSName(osName?: string | null): boolean {
+  const low = (osName ?? '').trim().toLowerCase();
+  return low.includes('darwin') || low.includes('macos') || low.includes('mac os') || low === 'mac';
+}
+
+export function isLocalMacOS(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const plat =
+    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ??
+    navigator.platform ??
+    navigator.userAgent ??
+    '';
+  return /mac|darwin/i.test(plat);
+}
+
+/**
+ * Swaps Control <-> Meta (Cmd) HID codes and modifier flags when controlling
+ * across macOS <-> Linux/Windows so Copy/Paste/Undo/Select-All/Tab shortcuts
+ * feel native on both sides.
+ */
+export function remapCrossOSKey(
+  hid: number,
+  modifiers: string[],
+  swapCtrlCmd: boolean,
+): { hid: number; modifiers: string[] } {
+  if (!swapCtrlCmd) {
+    return { hid, modifiers };
+  }
+  let mappedHid = hid;
+  if (hid === 224) mappedHid = 227;
+  else if (hid === 228) mappedHid = 231;
+  else if (hid === 227) mappedHid = 224;
+  else if (hid === 231) mappedHid = 228;
+
+  const mappedMods = modifiers.map((m) => {
+    const low = m.toLowerCase();
+    if (low === 'ctrl' || low === 'control') return 'meta';
+    if (low === 'meta' || low === 'cmd' || low === 'command' || low === 'super') return 'ctrl';
+    return m;
+  });
+  return { hid: mappedHid, modifiers: mappedMods };
 }
 
 export function browserButtonToProtocol(button: number): MouseButton {

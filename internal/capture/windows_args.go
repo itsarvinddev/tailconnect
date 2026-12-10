@@ -14,6 +14,7 @@ type windowsCaptureArgSpec struct {
 	UseH264          bool
 	H264Encoder      string // h264_nvenc, h264_qsv, h264_amf, h264_mf, libx264
 	UseDDAGrab       bool
+	HideCursor       bool
 	AllowTestPattern bool
 }
 
@@ -61,6 +62,11 @@ func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 	args := []string{"-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay"}
 	scaleFilter := "scale=min(1920\\,iw):min(1080\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2"
 
+	drawMouse := 1
+	if spec.HideCursor {
+		drawMouse = 0
+	}
+
 	switch {
 	case spec.AllowTestPattern:
 		args = append(args, "-re", "-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=1280x720:rate=%d", fps))
@@ -71,15 +77,15 @@ func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 			pixFmt = "yuv420p"
 		}
 		filterGraph := fmt.Sprintf(
-			"ddagrab=output_idx=%d:framerate=%d:draw_mouse=1,hwdownload,format=bgra,%s,format=%s",
-			idx, fps, scaleFilter, pixFmt,
+			"ddagrab=output_idx=%d:framerate=%d:draw_mouse=%d,hwdownload,format=bgra,%s,format=%s",
+			idx, fps, drawMouse, scaleFilter, pixFmt,
 		)
 		args = append(args,
 			"-init_hw_device", "d3d11va",
 			"-filter_complex", filterGraph,
 		)
 	default:
-		args = append(args, "-f", "gdigrab", "-framerate", strconv.Itoa(fps), "-draw_mouse", "1")
+		args = append(args, "-f", "gdigrab", "-framerate", strconv.Itoa(fps), "-draw_mouse", strconv.Itoa(drawMouse))
 		if spec.Target != nil && spec.Target.Width > 0 && spec.Target.Height > 0 {
 			args = append(args,
 				"-offset_x", strconv.Itoa(spec.Target.X),

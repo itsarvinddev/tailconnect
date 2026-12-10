@@ -55,6 +55,13 @@ func (s *SystemSyncer) isWayland() bool {
 	return strings.EqualFold(strings.TrimSpace(s.getEnv("XDG_SESSION_TYPE")), "wayland")
 }
 
+// CanPollInBackground reports false on Wayland because periodic `wl-paste` /
+// `wl-copy` invocations spawn transient XDG toplevel windows on GNOME/Mutter,
+// causing the Ubuntu/GNOME dock to repeatedly expand and introducing desktop lag.
+func (s *SystemSyncer) CanPollInBackground() bool {
+	return !s.isWayland()
+}
+
 func (s *SystemSyncer) Read(ctx context.Context) (Item, error) {
 	if s.isWayland() {
 		if wlPaste, err := s.findBin("wl-paste"); err == nil {
