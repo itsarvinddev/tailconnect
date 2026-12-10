@@ -132,6 +132,7 @@ export const ko: LocaleDict = {
   'record.unsupported': '이 브라우저는 로컬 WebM 녹화를 지원하지 않습니다.',
   'quality.label': '스트림 화질',
   'quality.auto': '자동',
+  'quality.ultra': '울트라 (120fps)',
   'quality.high': '선명 (4K/60)',
   'quality.balanced': '균형 (1080p)',
   'quality.low': '저대역폭 (720p/15)',

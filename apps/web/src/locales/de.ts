@@ -136,6 +136,7 @@ export const de: LocaleDict = {
   'record.unsupported': 'Lokale WebM-Aufnahme wird von diesem Browser nicht unterstützt.',
   'quality.label': 'Stream-Qualität',
   'quality.auto': 'Auto',
+  'quality.ultra': 'Ultra (120fps)',
   'quality.high': 'Scharf (4K/60)',
   'quality.balanced': 'Ausgewogen (1080p)',
   'quality.low': 'Niedrig (720p/15)',

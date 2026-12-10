@@ -29,6 +29,8 @@ const (
 	absY            = 0x01
 	relHWheel       = 0x06
 	relWheel        = 0x08
+	relWheelHiRes   = 0x0b
+	relHWheelHiRes  = 0x0c
 	btnLeft         = 0x110
 	btnRight        = 0x111
 	btnMiddle       = 0x112
@@ -107,6 +109,9 @@ type LinuxInjector struct {
 	pressedKeys    map[uint16]struct{}
 	syntheticMods  map[uint16]struct{}
 	pressedButtons map[uint16]struct{}
+	wheelAccumX    float64
+	wheelAccumY    float64
+	lastWheelAt    time.Time
 }
 
 // NewPlatformInjector returns the Linux /dev/uinput HID injector.
@@ -190,19 +195,11 @@ func (i *LinuxInjector) Inject(ctx context.Context, ev protocol.InputEvent) erro
 		if err := i.ensurePointerLocked(); err != nil {
 			return err
 		}
-		var batch [3]rawInputEvent
-		n := 0
-		if ev.DeltaY != 0 {
-			batch[n] = rawInputEvent{evRel, relWheel, -wheelSteps(ev.DeltaY)}
-			n++
+		batch := i.buildWheelEventsLocked(ev.DeltaX, ev.DeltaY, time.Now())
+		if len(batch) == 0 {
+			return nil
 		}
-		if ev.DeltaX != 0 {
-			batch[n] = rawInputEvent{evRel, relHWheel, wheelSteps(ev.DeltaX)}
-			n++
-		}
-		batch[n] = rawInputEvent{evSyn, synReport, 0}
-		n++
-		return writeEvents(i.pointerFd, batch[:n]...)
+		return writeEvents(i.pointerFd, batch...)
 
 	case protocol.InputKeyDown, protocol.InputKeyUp:
 		code, ok := HIDToLinuxEvdev(ev.HIDCode)
@@ -335,6 +332,8 @@ func (i *LinuxInjector) releaseAllLocked() {
 	clear(i.pressedKeys)
 	clear(i.syntheticMods)
 	clear(i.pressedButtons)
+	i.wheelAccumX = 0
+	i.wheelAccumY = 0
 }
 
 // Close releases all held inputs and destroys any open virtual uinput devices
@@ -388,7 +387,7 @@ func (i *LinuxInjector) ensurePointerLocked() error {
 			return fmt.Errorf("uinput pointer UI_SET_KEYBIT: %w", err)
 		}
 	}
-	for _, rel := range []uintptr{relWheel, relHWheel} {
+	for _, rel := range []uintptr{relWheel, relHWheel, relWheelHiRes, relHWheelHiRes} {
 		if err := ioctlInt(fd, uiSetRelBit, rel); err != nil {
 			_ = f.Close()
 			return fmt.Errorf("uinput pointer UI_SET_RELBIT: %w", err)
@@ -548,15 +547,72 @@ func linuxButtonCode(btn protocol.MouseButton) uint16 {
 	}
 }
 
-func wheelSteps(delta float64) int32 {
-	if delta > 0 {
-		if delta >= 120 {
-			return int32(delta / 120)
+const (
+	// linuxWheelNotchUnits is the Linux kernel REL_WHEEL_HI_RES value for one
+	// standard mouse-wheel detent (120 units == 1 REL_WHEEL tick). Mapping 1 CSS
+	// pixel ~= 1.0 hi-res unit keeps MacBook trackpad swipes 1:1 smooth instead
+	// of magnifying every 2px trackpad event into a full 120-unit wheel notch.
+	linuxWheelNotchUnits = 120.0
+	linuxWheelIdleReset  = 350 * time.Millisecond
+)
+
+func (i *LinuxInjector) buildWheelEventsLocked(deltaX, deltaY float64, now time.Time) []rawInputEvent {
+	if !i.lastWheelAt.IsZero() && now.Sub(i.lastWheelAt) > linuxWheelIdleReset {
+		i.wheelAccumX = 0
+		i.wheelAccumY = 0
+	}
+	i.lastWheelAt = now
+
+	var batch [5]rawInputEvent
+	n := 0
+
+	if deltaY != 0 {
+		// Linux evdev REL_WHEEL(+)/REL_WHEEL_HI_RES(+) scrolls UP; browser deltaY(+) scrolls DOWN.
+		hiResY := int32(math.Round(-deltaY))
+		if hiResY == 0 {
+			if deltaY > 0 {
+				hiResY = -1
+			} else {
+				hiResY = 1
+			}
 		}
-		return 1
+		batch[n] = rawInputEvent{evRel, relWheelHiRes, hiResY}
+		n++
+
+		i.wheelAccumY += -deltaY
+		if coarseY := int32(math.Trunc(i.wheelAccumY / linuxWheelNotchUnits)); coarseY != 0 {
+			i.wheelAccumY -= float64(coarseY) * linuxWheelNotchUnits
+			batch[n] = rawInputEvent{evRel, relWheel, coarseY}
+			n++
+		}
 	}
-	if delta <= -120 {
-		return int32(delta / 120)
+
+	if deltaX != 0 {
+		hiResX := int32(math.Round(deltaX))
+		if hiResX == 0 {
+			if deltaX > 0 {
+				hiResX = 1
+			} else {
+				hiResX = -1
+			}
+		}
+		batch[n] = rawInputEvent{evRel, relHWheelHiRes, hiResX}
+		n++
+
+		i.wheelAccumX += deltaX
+		if coarseX := int32(math.Trunc(i.wheelAccumX / linuxWheelNotchUnits)); coarseX != 0 {
+			i.wheelAccumX -= float64(coarseX) * linuxWheelNotchUnits
+			batch[n] = rawInputEvent{evRel, relHWheel, coarseX}
+			n++
+		}
 	}
-	return -1
+
+	if n == 0 {
+		return nil
+	}
+	batch[n] = rawInputEvent{evSyn, synReport, 0}
+	n++
+	out := make([]rawInputEvent, n)
+	copy(out, batch[:n])
+	return out
 }

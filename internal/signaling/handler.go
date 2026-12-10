@@ -781,6 +781,13 @@ func (s *Server) handleCloseRoom(w http.ResponseWriter, r *http.Request) {
 	if s.rtc != nil {
 		s.rtc.CloseRoom(roomID)
 	}
+	if s.capturer != nil && s.capturer.IsRunning() && s.manager.ActiveRoomCount() == 0 {
+		_ = s.capturer.Stop()
+	}
+	if s.overlay != nil && s.manager.ActiveRoomCount() == 0 {
+		s.overlay.ApplyAnnotation(protocol.AnnotationEvent{Kind: protocol.AnnotationClear})
+		s.overlay.ClearCursors()
+	}
 	if s.store != nil && !summary.AlreadyClosed {
 		ended := time.Now().UTC()
 		_ = s.store.SaveSession(r.Context(), storage.SessionRecord{
@@ -1177,7 +1184,8 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 			excludeSelf := true
 			_ = s.startCapture(protocol.StartCaptureRequest{
 				DisplayID:        "display-0",
-				TargetFPS:        30,
+				TargetFPS:        60,
+				BitrateKbps:      10000,
 				Codec:            "auto",
 				AudioEnabled:     &audioEnabled,
 				ExcludeSelfAudio: &excludeSelf,
@@ -1311,6 +1319,13 @@ func (s *Server) cleanupDirectRemoteRoom(ctx context.Context, roomID string) {
 	s.deleteRoomControlState(roomID)
 	if s.rtc != nil {
 		s.rtc.CloseRoom(roomID)
+	}
+	if s.capturer != nil && s.capturer.IsRunning() && s.manager.ActiveRoomCount() == 0 {
+		_ = s.capturer.Stop()
+	}
+	if s.overlay != nil && s.manager.ActiveRoomCount() == 0 {
+		s.overlay.ApplyAnnotation(protocol.AnnotationEvent{Kind: protocol.AnnotationClear})
+		s.overlay.ClearCursors()
 	}
 	// Stop native capture if no other open rooms exist.
 	if s.capturer != nil && s.capturer.IsRunning() && s.manager.ActiveRoomCount() == 0 {

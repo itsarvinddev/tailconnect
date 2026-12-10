@@ -144,6 +144,12 @@ func TestAdaptiveStateManualOverrideAndResumeAuto(t *testing.T) {
 		t.Fatalf("expected manual override to hold steady, got %+v", d)
 	}
 
+	// Pin to Ultra 120fps profile.
+	dec, name = state.SetOverride("ultra", now.Add(90*time.Second))
+	if !dec.Changed || name != "ultra" || dec.Profile.Name != ProfileUltra120.Name || dec.Profile.TargetFPS != 120 {
+		t.Fatalf("expected manual override to ultra_120 (120fps), got dec=%+v name=%q", dec, name)
+	}
+
 	// Pin to high crisp profile.
 	dec, name = state.SetOverride("high", now.Add(2*time.Minute))
 	if !dec.Changed || name != "high" || dec.Profile.Name != Profile4K60.Name {
@@ -157,5 +163,25 @@ func TestAdaptiveStateManualOverrideAndResumeAuto(t *testing.T) {
 	}
 	if d := state.Decide([]QualityStats{stats(280, 0.1, true, 500)}, now.Add(3*time.Minute+5*time.Second)); !d.Changed || d.Profile.Name != ProfileStaticClarity.Name {
 		t.Fatalf("expected auto mode to downgrade on degraded link, got %+v", d)
+	}
+}
+
+func TestIdleStaticScreenDoesNotFalseDowngradeLAN(t *testing.T) {
+	var state AdaptiveState
+	now := time.Now()
+
+	// Clean LAN link with low actual SendBitrateKbps (static desktop) and
+	// BitrateKbps == 0 (no BWE cap) must hold the top 60fps rung instead of
+	// falsely downgrading to 720p15 every time the screen pauses.
+	idleLAN := QualityStats{
+		PeerID:          "p_viewer",
+		RTTMillis:       3,
+		PacketLossRatio: 0,
+		BitrateKbps:     0,
+		SendBitrateKbps: 120,
+	}
+	d := state.Decide([]QualityStats{idleLAN}, now)
+	if d.Profile.Name != Profile4K60.Name {
+		t.Fatalf("idle static LAN screen falsely downgraded to %s, want %s", d.Profile.Name, Profile4K60.Name)
 	}
 }

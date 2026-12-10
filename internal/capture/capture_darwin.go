@@ -310,13 +310,16 @@ func (c *DarwinCapturer) Tune(fps, bitrateKbps int) error {
 		return ErrNotImplemented
 	}
 	if fps <= 0 {
-		fps = 30
-	}
-	if fps > 60 {
 		fps = 60
 	}
+	if fps > 120 {
+		fps = 120
+	}
 	if bitrateKbps <= 0 {
-		bitrateKbps = 2500
+		bitrateKbps = 6000
+	}
+	if bitrateKbps > 25000 {
+		bitrateKbps = 25000
 	}
 	conn, err := net.DialTimeout("unix", sockPath, 300*time.Millisecond)
 	if err != nil {
@@ -506,14 +509,14 @@ func (c *DarwinCapturer) startNativeScreenKit(
 func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	fps := opts.TargetFPS
 	if fps <= 0 {
-		fps = 30
-	}
-	if fps > 60 {
 		fps = 60
+	}
+	if fps > 120 {
+		fps = 120
 	}
 	bitrateKbps := opts.BitrateKbps
 	if bitrateKbps <= 0 {
-		bitrateKbps = 2500
+		bitrateKbps = 6000
 	}
 	displayID := opts.DisplayID
 	if displayID == "" {
@@ -580,6 +583,10 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	}
 	if useH264 {
 		maxRate := int(float64(bitrateKbps) * 1.35)
+		bufSize := bitrateKbps / 2
+		if bufSize < 500 {
+			bufSize = 500
+		}
 		args = append(args,
 			"-c:v", "h264_videotoolbox",
 			"-realtime", "true",
@@ -590,8 +597,8 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			"-pix_fmt", "nv12",
 			"-b:v", fmt.Sprintf("%dk", bitrateKbps),
 			"-maxrate", fmt.Sprintf("%dk", maxRate),
-			"-bufsize", fmt.Sprintf("%dk", bitrateKbps),
-			"-g", strconv.Itoa(fps*2),
+			"-bufsize", fmt.Sprintf("%dk", bufSize),
+			"-g", strconv.Itoa(fps),
 			"-f", "h264",
 			"pipe:1",
 		)

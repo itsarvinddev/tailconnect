@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
@@ -93,15 +95,112 @@ type PionPeerSession struct {
 	prevStatsAt   time.Time
 }
 
+// newPionAPI builds a Pion WebRTC API with H.264 Level 5.2 (42e034/420034/640034
+// supporting 1080p@120fps and 4K@60fps on Safari/WKWebView and Chrome) and a
+// 2048-packet NACK retransmission responder cache (~600ms at 6 Mbps) so single
+// UDP drops during fast window dragging/resizing heal in 1 RTT.
+func newPionAPI() (*webrtc.API, error) {
+	m := &webrtc.MediaEngine{}
+	videoRTCPFeedback := []webrtc.RTCPFeedback{
+		{Type: "goog-remb", Parameter: ""},
+		{Type: "ccm", Parameter: "fir"},
+		{Type: "nack", Parameter: ""},
+		{Type: "nack", Parameter: "pli"},
+	}
+	// Register Level 5.2 H.264 profiles BEFORE RegisterDefaultCodecs so they
+	// supersede Pion's default Level 3.1 (1f) entries — otherwise Safari/WKWebView
+	// caps 1080p decode rates to ~13-17 fps (108,000 macroblocks/sec).
+	for _, c := range []webrtc.RTPCodecParameters{
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeH264,
+				ClockRate:    90000,
+				SDPFmtpLine:  "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e034",
+				RTCPFeedback: videoRTCPFeedback,
+			},
+			PayloadType: 106,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeRTX,
+				ClockRate:    90000,
+				SDPFmtpLine:  "apt=106",
+				RTCPFeedback: nil,
+			},
+			PayloadType: 107,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeH264,
+				ClockRate:    90000,
+				SDPFmtpLine:  "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=420034",
+				RTCPFeedback: videoRTCPFeedback,
+			},
+			PayloadType: 102,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeRTX,
+				ClockRate:    90000,
+				SDPFmtpLine:  "apt=102",
+				RTCPFeedback: nil,
+			},
+			PayloadType: 103,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeH264,
+				ClockRate:    90000,
+				SDPFmtpLine:  "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640034",
+				RTCPFeedback: videoRTCPFeedback,
+			},
+			PayloadType: 112,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeRTX,
+				ClockRate:    90000,
+				SDPFmtpLine:  "apt=112",
+				RTCPFeedback: nil,
+			},
+			PayloadType: 113,
+		},
+	} {
+		if err := m.RegisterCodec(c, webrtc.RTPCodecTypeVideo); err != nil {
+			return nil, err
+		}
+	}
+	if err := m.RegisterDefaultCodecs(); err != nil {
+		return nil, err
+	}
+	ir := &interceptor.Registry{}
+	if err := webrtc.RegisterDefaultInterceptorsWithOptions(
+		m,
+		ir,
+		webrtc.WithNackResponderOptions(nack.ResponderSize(2048)),
+		webrtc.WithNackGeneratorOptions(nack.GeneratorSize(512)),
+	); err != nil {
+		return nil, err
+	}
+	return webrtc.NewAPI(
+		webrtc.WithMediaEngine(m),
+		webrtc.WithInterceptorRegistry(ir),
+	), nil
+}
+
 // NewPionPeerSession creates a Pion WebRTC PeerConnection equipped with host
-// screen video (VP8) and system audio (Opus) tracks and DataChannel routing.
+// screen video (VP8/H.264) and system audio (Opus) tracks and DataChannel routing.
 func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 	if strings.TrimSpace(cfg.PeerID) == "" {
 		return nil, errors.New("peer ID is required")
 	}
 
 	rtcCfg := buildWebRTCConfig(cfg.ICE)
-	pc, err := webrtc.NewPeerConnection(rtcCfg)
+	api, err := newPionAPI()
+	if err != nil {
+		return nil, fmt.Errorf("init pion WebRTC API: %w", err)
+	}
+	pc, err := api.NewPeerConnection(rtcCfg)
 	if err != nil {
 		return nil, fmt.Errorf("create pion PeerConnection: %w", err)
 	}
@@ -147,7 +246,7 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 		}
 		go drainRTCP(audioSender)
 		audioPacketizer = rtp.NewPacketizer(
-			1200,
+			1140,
 			111,
 			0,
 			&codecs.OpusPayloader{},
@@ -402,7 +501,8 @@ func (s *PionPeerSession) AddICECandidate(_ context.Context, candidate string) e
 	return nil
 }
 
-// SendData transmits payload over the open labeled SCTP DataChannel.
+// SendData transmits a UTF-8 JSON payload as an SCTP text frame over the open
+// labeled WebRTC DataChannel so browser clients receive string event.data.
 func (s *PionPeerSession) SendData(_ context.Context, label DataChannelLabel, payload []byte) error {
 	s.mu.RLock()
 	dc, ok := s.channels[label]
@@ -412,7 +512,7 @@ func (s *PionPeerSession) SendData(_ context.Context, label DataChannelLabel, pa
 	if closed || !ok || dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
 		return fmt.Errorf("%w: %s", ErrChannelNotOpen, label)
 	}
-	return dc.Send(payload)
+	return dc.SendText(string(payload))
 }
 
 // VideoCodec returns the active screen video codec ("vp8" or "h264").
@@ -526,7 +626,13 @@ func (s *PionPeerSession) WriteVideoSampleForCodec(codec string, data []byte, du
 	packets := s.videoPacketizer.Packetize(data, samples)
 	track := s.videoTrack
 	s.sampleMu.Unlock()
-	for _, pkt := range packets {
+	// Only micro-pace giant keyframes (>40 KB) so 60/120fps P-frames transmit
+	// with zero artificial sleep on low-RTT LAN links.
+	paceGiantKey := len(packets) > 36
+	for idx, pkt := range packets {
+		if paceGiantKey && idx > 0 && idx%16 == 0 {
+			time.Sleep(80 * time.Microsecond)
+		}
 		if err := track.WriteRTP(pkt); err != nil {
 			return err
 		}
@@ -562,7 +668,7 @@ func NewScreenTrackForCodec(codec, trackID, streamID string) (*webrtc.TrackLocal
 			webrtc.RTPCodecCapability{
 				MimeType:    webrtc.MimeTypeH264,
 				ClockRate:   90000,
-				SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+				SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e034",
 			},
 			trackID,
 			streamID,
@@ -571,7 +677,7 @@ func NewScreenTrackForCodec(codec, trackID, streamID string) (*webrtc.TrackLocal
 			return nil, nil, err
 		}
 		packetizer := rtp.NewPacketizer(
-			1200,
+			1140,
 			102,
 			0,
 			&codecs.H264Payloader{},
@@ -590,7 +696,7 @@ func NewScreenTrackForCodec(codec, trackID, streamID string) (*webrtc.TrackLocal
 		return nil, nil, err
 	}
 	packetizer := rtp.NewPacketizer(
-		1200,
+		1140,
 		96,
 		0,
 		&codecs.VP8Payloader{EnablePictureID: true},
@@ -784,7 +890,10 @@ func (s *PionPeerSession) Stats() QualityStats {
 	if haveOutboud {
 		if prevBytes > 0 && !prevAt.IsZero() && bytesSent >= prevBytes {
 			if elapsed := sampledAt.Sub(prevAt).Seconds(); elapsed > 0 {
-				st.BitrateKbps = int(float64(bytesSent-prevBytes) * 8 / elapsed / 1000)
+				// Record actual outbound throughput separately so a quiet/static
+				// desktop sending <2.5 Mbps is never mistaken for network congestion
+				// by SelectVideoProfile's available-bandwidth thresholds.
+				st.SendBitrateKbps = int(float64(bytesSent-prevBytes) * 8 / elapsed / 1000)
 			}
 		}
 		s.mu.Lock()
@@ -796,7 +905,7 @@ func (s *PionPeerSession) Stats() QualityStats {
 	profile := SelectVideoProfile(st)
 	st.QualityProfile = profile.Name
 	st.TargetFPS = profile.TargetFPS
-	if st.BitrateKbps == 0 {
+	if st.BitrateKbps == 0 && st.SendBitrateKbps == 0 {
 		st.BitrateKbps = profile.BitrateKbps
 	}
 	return st

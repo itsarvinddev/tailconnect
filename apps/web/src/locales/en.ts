@@ -157,6 +157,7 @@ export const en = {
   // ── Stream quality override & instant screenshot ────────────────────────────
   'quality.label': 'Stream quality',
   'quality.auto': 'Auto',
+  'quality.ultra': 'Ultra (120fps)',
   'quality.high': 'Crisp (4K/60)',
   'quality.balanced': 'Balanced (1080p)',
   'quality.low': 'Low (720p/15)',

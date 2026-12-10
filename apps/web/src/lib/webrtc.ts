@@ -22,9 +22,12 @@ import {
   type NoiseSuppressionMode,
   saveNoiseSuppressionMode,
 } from './audio/noiseSuppression';
+import { decodeDataChannelText } from './dataChannel';
 import { parseMeetStreamPeerId, parseScreenStreamPeerId } from './meet';
+import { recommendedPlayoutDelaySec, upgradeOfferH264Level } from './sdp';
 import { SignalingSocket, type SignalingSocketState } from './ws';
 
+export { decodeDataChannelText };
 export const DATA_CHANNEL_LABELS = ['control', 'input', 'clipboard', 'chat', 'files'] as const;
 export type DataChannelName = (typeof DATA_CHANNEL_LABELS)[number];
 
@@ -907,14 +910,18 @@ export class TailAssistWebRTC {
         }
 
         if (event.track.kind === 'video' && event.receiver) {
-          // Minimize WebRTC jitter-buffer playout latency for interactive remote desktop.
+          // Keep playout latency ultra-low without forcing 0ms (which causes
+          // Safari/WKWebView libwebrtc to discard multi-packet H.264 frames).
           const rx = event.receiver as RTCRtpReceiver & {
             playoutDelayHint?: number;
             jitterBufferTarget?: number;
           };
+          const hintSec = recommendedPlayoutDelaySec(
+            typeof navigator !== 'undefined' ? navigator.userAgent : '',
+          );
           try {
-            if ('playoutDelayHint' in rx) rx.playoutDelayHint = 0;
-            if ('jitterBufferTarget' in rx) rx.jitterBufferTarget = 0;
+            if ('playoutDelayHint' in rx) rx.playoutDelayHint = hintSec;
+            if ('jitterBufferTarget' in rx) rx.jitterBufferTarget = Math.round(hintSec * 1000);
           } catch {
             // Ignore browser-specific receiver hint restrictions.
           }
@@ -968,10 +975,11 @@ export class TailAssistWebRTC {
         };
         dc.onclose = () => this.syncOpenChannels();
         dc.onmessage = (event) => {
-          if (typeof event.data !== 'string') return;
+          const text = decodeDataChannelText(event.data);
+          if (text === null) return;
           if (label === 'input') {
             try {
-              const msg = JSON.parse(event.data) as ControlMessage;
+              const msg = JSON.parse(text) as ControlMessage;
               if (msg.kind === 'peer_input' && msg.sender_id && msg.input) {
                 this.opts.onPeerInput?.(msg.sender_id, msg.input, msg.sender_name);
               }
@@ -979,24 +987,24 @@ export class TailAssistWebRTC {
               // ignore malformed peer input payload
             }
           } else if (label === 'control') {
-            this.handleControlMessage(event.data);
+            this.handleControlMessage(text);
           } else if (label === 'chat') {
             try {
-              const msg = JSON.parse(event.data) as ChatMessage;
+              const msg = JSON.parse(text) as ChatMessage;
               this.opts.onChatMessage?.(msg);
             } catch {
               // ignore malformed chat payload
             }
           } else if (label === 'clipboard') {
             try {
-              const ev = JSON.parse(event.data) as ClipboardEvent;
+              const ev = JSON.parse(text) as ClipboardEvent;
               this.opts.onClipboardEvent?.(ev);
             } catch {
               // ignore malformed clipboard payload
             }
           } else if (label === 'files') {
             try {
-              const tr = JSON.parse(event.data) as TransferRecord;
+              const tr = JSON.parse(text) as TransferRecord;
               if (tr?.id) {
                 this.opts.onFileTransfer?.(tr);
               }
@@ -1008,7 +1016,18 @@ export class TailAssistWebRTC {
       }
 
       const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
+      const upgradedSdp = offer.sdp ? upgradeOfferH264Level(offer.sdp) : offer.sdp;
+      let finalOffer: RTCSessionDescriptionInit = offer;
+      if (upgradedSdp && upgradedSdp !== offer.sdp) {
+        try {
+          await pc.setLocalDescription({ type: offer.type, sdp: upgradedSdp });
+          finalOffer = { type: offer.type, sdp: upgradedSdp };
+        } catch {
+          await pc.setLocalDescription(offer);
+        }
+      } else {
+        await pc.setLocalDescription(offer);
+      }
 
       this.socket?.send({
         version: PROTOCOL_VERSION,
@@ -1017,7 +1036,7 @@ export class TailAssistWebRTC {
         sender_id: this.opts.participantId,
         target_id: 'p_host',
         sent_at: new Date().toISOString(),
-        payload: { sdp: offer.sdp },
+        payload: { sdp: finalOffer.sdp },
       });
     } catch (err) {
       this.offerStarted = false;

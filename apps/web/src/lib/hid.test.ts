@@ -4,6 +4,7 @@ import {
   browserKeyToHID,
   extractModifiers,
   normalizePointerInViewport,
+  normalizeWheelDelta,
 } from './hid';
 
 function rect(left: number, top: number, width: number, height: number): DOMRect {
@@ -85,5 +86,14 @@ describe('HID scancodes, buttons, and modifiers', () => {
       ['ctrl', 'meta'],
     );
     expect(mods.sort()).toEqual(['ctrl', 'meta', 'shift']);
+  });
+
+  test('normalizes pixel, line, and page wheel deltas preserving fine trackpad motion', () => {
+    expect(normalizeWheelDelta(0, 0)).toBe(0);
+    expect(normalizeWheelDelta(1.5, 0)).toBe(1.5);
+    expect(normalizeWheelDelta(-3.25, 0)).toBe(-3.25);
+    expect(normalizeWheelDelta(3, 1)).toBe(99);
+    expect(normalizeWheelDelta(-1, 2)).toBe(-400);
+    expect(normalizeWheelDelta(5000, 0)).toBe(1200);
   });
 });

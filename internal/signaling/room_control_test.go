@@ -933,3 +933,50 @@ func TestOverlayHUDActionsAndHealthMachineName(t *testing.T) {
 		t.Fatal("expected host main cursor visible again after remote control ends")
 	}
 }
+
+func TestCloseLastRoomStopsActiveCapture(t *testing.T) {
+	capFake := &fakeCapturer{}
+	srv := NewServer(ServerConfig{
+		Version:   "0.1.0-test",
+		Manager:   NewManager(ManagerConfig{HostName: "cleanup-host"}),
+		Node:      nodeReturning(ownerLogin),
+		Capturer:  capFake,
+		EnableRTC: true,
+	})
+	defer func() { _ = srv.Close() }()
+
+	// Create room and start native capture.
+	createReq := httptest.NewRequest(http.MethodPost, "/api/rooms", strings.NewReader(`{"title":"Cleanup Test"}`))
+	createReq.RemoteAddr = "127.0.0.1:50001"
+	createRec := httptest.NewRecorder()
+	srv.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create room failed: %d %s", createRec.Code, createRec.Body.String())
+	}
+	var created protocol.CreateRoomResponse
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode room: %v", err)
+	}
+	if err := srv.startCapture(protocol.StartCaptureRequest{
+		DisplayID:   "display-0",
+		TargetFPS:   30,
+		BitrateKbps: 6000,
+	}, false); err != nil {
+		t.Fatalf("startCapture: %v", err)
+	}
+	if !capFake.IsRunning() {
+		t.Fatal("expected capture running before closing room")
+	}
+
+	// Closing the last active room must automatically stop native capture.
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/rooms/"+created.Room.ID, nil)
+	delReq.RemoteAddr = "127.0.0.1:50001"
+	delRec := httptest.NewRecorder()
+	srv.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("close room failed: %d %s", delRec.Code, delRec.Body.String())
+	}
+	if capFake.IsRunning() {
+		t.Fatal("expected native capture to stop automatically when last room closes")
+	}
+}

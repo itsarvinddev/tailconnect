@@ -97,6 +97,7 @@ import {
   isMacOSName,
   isModifierHID,
   normalizePointerInViewport,
+  normalizeWheelDelta,
   remapCrossOSKey,
 } from '../../lib/hid';
 import { useI18n } from '../../lib/i18n';
@@ -249,8 +250,10 @@ function resolveDynamicCursorCSS(shape: CursorShapeEvent | null): string {
   if (!shape) return 'default';
   const fallback = VALID_CSS_CURSORS.has(shape.shape) ? shape.shape : 'default';
   if (shape.image_png && /^[A-Za-z0-9+/=]+$/.test(shape.image_png)) {
-    const hx = Math.max(0, Math.min(64, Math.round(shape.hotspot_x ?? 0)));
-    const hy = Math.max(0, Math.min(64, Math.round(shape.hotspot_y ?? 0)));
+    const maxX = shape.width && shape.width > 0 ? Math.min(63, shape.width - 1) : 63;
+    const maxY = shape.height && shape.height > 0 ? Math.min(63, shape.height - 1) : 63;
+    const hx = Math.max(0, Math.min(maxX, Math.round(shape.hotspot_x ?? 0)));
+    const hy = Math.max(0, Math.min(maxY, Math.round(shape.hotspot_y ?? 0)));
     return `url("data:image/png;base64,${shape.image_png}") ${hx} ${hy}, ${fallback}`;
   }
   return fallback;
@@ -2740,11 +2743,14 @@ export function SessionWorkspace({
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (!canControl || annotationTool !== 'off' || stageView !== 'screen') return;
+    const dx = normalizeWheelDelta(e.deltaX, e.deltaMode);
+    const dy = normalizeWheelDelta(e.deltaY, e.deltaMode);
+    if (dx === 0 && dy === 0) return;
     sendHID({
       kind: 'mouse_wheel',
       display_id: 'display-0',
-      delta_x: Math.round(e.deltaX),
-      delta_y: Math.round(e.deltaY),
+      delta_x: dx,
+      delta_y: dy,
     });
   };
 
@@ -3960,6 +3966,7 @@ export function SessionWorkspace({
                 className="h-7 rounded border border-line-strong bg-surface px-1.5 text-[11px] font-medium text-ink-2 focus:border-accent focus:outline-none"
               >
                 <option value="auto">{t('quality.auto')}</option>
+                <option value="ultra">{t('quality.ultra')}</option>
                 <option value="high">{t('quality.high')}</option>
                 <option value="balanced">{t('quality.balanced')}</option>
                 <option value="low">{t('quality.low')}</option>

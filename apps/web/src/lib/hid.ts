@@ -272,3 +272,20 @@ export function normalizePointerInViewport(
     y: Math.max(0, Math.min(1, Number(rawY.toFixed(4)))),
   };
 }
+
+/**
+ * Normalizes a DOM WheelEvent delta across pixel (trackpad/Chrome/Safari),
+ * line (Firefox mouse wheel), and page modes into consistent CSS pixels while
+ * preserving fine trackpad precision so Linux/Windows smooth scrolling stays 1:1.
+ */
+export function normalizeWheelDelta(delta: number, deltaMode: number): number {
+  if (!Number.isFinite(delta) || delta === 0) return 0;
+  let px = delta;
+  if (deltaMode === 1) {
+    px = delta * 33; // DOM_DELTA_LINE (~3 lines = ~100px = 1 mouse notch)
+  } else if (deltaMode === 2) {
+    px = delta * 400; // DOM_DELTA_PAGE
+  }
+  const clamped = Math.max(-1200, Math.min(1200, px));
+  return Math.round(clamped * 100) / 100;
+}

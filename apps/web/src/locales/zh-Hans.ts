@@ -132,6 +132,7 @@ export const zhHans: LocaleDict = {
   'record.unsupported': '当前浏览器不支持本地 WebM 录制。',
   'quality.label': '画面质量',
   'quality.auto': '自动',
+  'quality.ultra': '极速 (120fps)',
   'quality.high': '超清 (4K/60)',
   'quality.balanced': '均衡 (1080p)',
   'quality.low': '省流 (720p/15)',

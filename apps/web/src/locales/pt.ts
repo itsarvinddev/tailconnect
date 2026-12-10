@@ -134,6 +134,7 @@ export const pt: LocaleDict = {
   'record.unsupported': 'Gravação local em WebM não é suportada neste navegador.',
   'quality.label': 'Qualidade do stream',
   'quality.auto': 'Auto',
+  'quality.ultra': 'Ultra (120fps)',
   'quality.high': 'Nítida (4K/60)',
   'quality.balanced': 'Equilibrada (1080p)',
   'quality.low': 'Baixa (720p/15)',

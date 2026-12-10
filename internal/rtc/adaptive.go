@@ -17,6 +17,14 @@ type VideoProfile struct {
 }
 
 var (
+	ProfileUltra120 = VideoProfile{
+		Name:                    "ultra_120",
+		MaxWidth:                1920,
+		MaxHeight:               1080,
+		TargetFPS:               120,
+		BitrateKbps:             18000,
+		PrioritizeAudioAndInput: false,
+	}
 	Profile4K60 = VideoProfile{
 		Name:                    "4k_60",
 		MaxWidth:                3840,
@@ -30,7 +38,7 @@ var (
 		MaxWidth:                1920,
 		MaxHeight:               1080,
 		TargetFPS:               30,
-		BitrateKbps:             4500,
+		BitrateKbps:             6000,
 		PrioritizeAudioAndInput: false,
 	}
 	Profile720p15 = VideoProfile{
@@ -84,6 +92,8 @@ func ProfileRank(p VideoProfile) int {
 		return 2
 	case Profile4K60.Name:
 		return 3
+	case ProfileUltra120.Name:
+		return 4
 	default:
 		return 1
 	}
@@ -109,6 +119,8 @@ type AdaptiveDecision struct {
 // profile names to a concrete VideoProfile and canonical override token.
 func LookupVideoProfile(override string) (VideoProfile, string, bool) {
 	switch strings.ToLower(strings.TrimSpace(override)) {
+	case "ultra", "120", "120fps", "ultra_120":
+		return ProfileUltra120, "ultra", true
 	case "high", "crisp", "4k_60":
 		return Profile4K60, "high", true
 	case "balanced", "medium", "1080p_30":

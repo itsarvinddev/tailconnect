@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -304,5 +305,125 @@ func TestHostScreenPublisherRelayToViewer(t *testing.T) {
 	case <-receivedRTP:
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for viewer to receive relayed VP8 screen video from p_host_share")
+	}
+}
+
+func TestPionSendDataUsesTextFraming(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var hostMgr *Manager
+	var browserPC *webrtc.PeerConnection
+	opened := make(chan struct{}, 1)
+
+	hostMgr = NewManager(ManagerConfig{
+		OnICECandidate: func(_, _, candJSON string) {
+			var init webrtc.ICECandidateInit
+			if json.Unmarshal([]byte(candJSON), &init) == nil && browserPC != nil {
+				_ = browserPC.AddICECandidate(init)
+			}
+		},
+		OnChannelOpen: func(_, _ string, label DataChannelLabel) {
+			if label == ChannelControl {
+				select {
+				case opened <- struct{}{}:
+				default:
+				}
+			}
+		},
+	})
+	defer func() { _ = hostMgr.Close() }()
+
+	var err error
+	browserPC, err = webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection: %v", err)
+	}
+	defer func() { _ = browserPC.Close() }()
+
+	browserPC.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c != nil {
+			raw, _ := json.Marshal(c.ToJSON())
+			_ = hostMgr.HandleICECandidate(ctx, "rm_text", "p_browser", string(raw))
+		}
+	})
+
+	ctrlDC, err := browserPC.CreateDataChannel(string(ChannelControl), DataChannelOptions(ChannelControl))
+	if err != nil {
+		t.Fatalf("CreateDataChannel: %v", err)
+	}
+	gotMsg := make(chan webrtc.DataChannelMessage, 1)
+	ctrlDC.OnMessage(func(msg webrtc.DataChannelMessage) {
+		select {
+		case gotMsg <- msg:
+		default:
+		}
+	})
+
+	offer, err := browserPC.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("CreateOffer: %v", err)
+	}
+	_ = browserPC.SetLocalDescription(offer)
+	ans, err := hostMgr.HandleOffer(ctx, "rm_text", "p_browser", offer.SDP)
+	if err != nil {
+		t.Fatalf("HandleOffer: %v", err)
+	}
+	_ = browserPC.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: ans})
+
+	select {
+	case <-opened:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for control DataChannel open")
+	}
+
+	payload := []byte(`{"kind":"cursor_shape","cursor_shape":{"shape":"text"}}`)
+	if err := hostMgr.SendToPeer(ctx, "rm_text", "p_browser", ChannelControl, payload); err != nil {
+		t.Fatalf("SendToPeer(control): %v", err)
+	}
+
+	select {
+	case msg := <-gotMsg:
+		if !msg.IsString {
+			t.Fatalf("expected SCTP text frame (IsString=true) so browser receives string event.data, got binary frame")
+		}
+		if string(msg.Data) != string(payload) {
+			t.Fatalf("unexpected payload: got %q want %q", string(msg.Data), string(payload))
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for control DataChannel text frame")
+	}
+}
+
+func TestPionNegotiatesH264Level52For120FPS(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	hostMgr := NewManager(ManagerConfig{})
+	defer func() { _ = hostMgr.Close() }()
+	hostMgr.SetPreferredVideoCodec("h264")
+
+	viewerPC, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection: %v", err)
+	}
+	defer func() { _ = viewerPC.Close() }()
+	_, _ = viewerPC.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionRecvonly,
+	})
+	offer, err := viewerPC.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("CreateOffer: %v", err)
+	}
+	upgradedOfferSDP := strings.ReplaceAll(offer.SDP, "profile-level-id=42e01f", "profile-level-id=42e034")
+	_ = viewerPC.SetLocalDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: upgradedOfferSDP})
+
+	ansSDP, err := hostMgr.HandleOffer(ctx, "rm_120", "p_viewer", upgradedOfferSDP)
+	if err != nil {
+		t.Fatalf("HandleOffer: %v", err)
+	}
+	lowerAns := strings.ToLower(ansSDP)
+	if !strings.Contains(lowerAns, "profile-level-id=42e034") {
+		t.Fatalf("expected H.264 Level 5.2 (42e034) in host SDP answer for 120fps support, got:\n%s", ansSDP)
 	}
 }

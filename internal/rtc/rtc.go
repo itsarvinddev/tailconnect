@@ -57,6 +57,7 @@ type QualityStats struct {
 	RTTMillis       float64 `json:"rtt_ms"`
 	PacketLossRatio float64 `json:"packet_loss_ratio"`
 	BitrateKbps     int     `json:"bitrate_kbps"`
+	SendBitrateKbps int     `json:"send_bitrate_kbps,omitempty"`
 	RelayedViaDERP  bool    `json:"relayed_via_derp"`
 	QualityProfile  string  `json:"quality_profile,omitempty"`
 	TargetFPS       int     `json:"target_fps,omitempty"`

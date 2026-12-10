@@ -135,6 +135,7 @@ export const ja: LocaleDict = {
   'record.unsupported': 'このブラウザはローカル WebM 録画に対応していません。',
   'quality.label': '配信画質',
   'quality.auto': '自動',
+  'quality.ultra': 'ウルトラ (120fps)',
   'quality.high': '高精細 (4K/60)',
   'quality.balanced': 'バランス (1080p)',
   'quality.low': '省帯域 (720p/15)',

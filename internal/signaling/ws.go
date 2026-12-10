@@ -194,6 +194,21 @@ func (h *Hub) BroadcastRoom(roomID, excludeID string, env protocol.SignalEnvelop
 	}
 }
 
+// ConnectedNonHostCount returns the number of active non-host participant
+// WebSockets in roomID (excluding p_host, p_host_share, and p_host_meet).
+func (h *Hub) ConnectedNonHostCount(roomID string) int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	count := 0
+	for pid := range h.rooms[roomID] {
+		if pid == hostParticipantID || pid == rtc.HostScreenPublisherID || pid == rtc.HostMeetPeerID {
+			continue
+		}
+		count++
+	}
+	return count
+}
+
 // DisconnectParticipant queues a final envelope (delivered by the single writer
 // goroutine) and closes the participant's socket cleanly.
 func (h *Hub) DisconnectParticipant(roomID, participantID string, finalEnv *protocol.SignalEnvelope, reason string) {
@@ -497,7 +512,7 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 			// own-device disconnected, cleanly release control, stop capture,
 			// and hide the floating Remote Control HUD.
 			if currentRoom.DirectRemote && client.participantID != hostParticipantID {
-				if s.hub.ConnectedCount(roomID) == 0 {
+				if s.hub.ConnectedNonHostCount(roomID) == 0 {
 					s.cleanupDirectRemoteRoom(context.Background(), roomID)
 				}
 			} else if client.participantID != hostParticipantID {

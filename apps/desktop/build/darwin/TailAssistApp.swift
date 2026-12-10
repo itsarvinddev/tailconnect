@@ -1455,8 +1455,10 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     private var opusEncoder: NativeOpusAudioEncoder?
     private var stopped = false
     private var forceNextKeyframe = true
+    private var lastKeyframeUptimeNs: UInt64 = 0
     private var lastPixelBuffer: CVPixelBuffer?
     private var lastEncodeUptimeNs: UInt64 = 0
+    private var idleKeepaliveTimer: DispatchSourceTimer?
     private var outWidth: Int = 1920
     private var outHeight: Int = 1080
     private var audioActive = false
@@ -1474,8 +1476,8 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     ) {
         self.clientFD = clientFD
         self.targetDisplayID = displayID
-        self.targetFPS = max(5, min(fps, 60))
-        self.bitrateKbps = max(300, min(bitrateKbps, 16000))
+        self.targetFPS = max(5, min(fps, 120))
+        self.bitrateKbps = max(300, min(bitrateKbps, 25000))
         self.captureAudio = captureAudio
         self.excludeSelfAudio = excludeSelfAudio
         self.showCursor = showCursor
@@ -1559,13 +1561,17 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                     try scStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.audioQueue)
                 }
                 self.stream = scStream
-                scStream.startCapture { startErr in
+                scStream.startCapture { [weak self] startErr in
+                    guard let self else { return }
                     if let startErr {
                         self.stop()
                         completion(.failure(startErr))
                         return
                     }
-                    self.forceNextKeyframe = true
+                    self.queue.async { [weak self] in
+                        self?.forceNextKeyframe = true
+                        self?.startIdleKeepaliveLocked()
+                    }
                     completion(.success((w, h, self.targetFPS, self.audioActive)))
                 }
             } catch {
@@ -1600,11 +1606,11 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: targetFPS))
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: targetFPS * 2))
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 2.0))
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: min(max(targetFPS, 30), 120)))
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 1.5))
         let avgBits = bitrateKbps * 1000
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: avgBits))
-        let maxBytesPerSec = Int(Double(avgBits) * 1.4 / 8.0)
+        let maxBytesPerSec = Int(Double(avgBits) * 1.5 / 8.0)
         let dataRateLimits: [NSNumber] = [NSNumber(value: maxBytesPerSec), NSNumber(value: 1)]
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits as CFArray)
         VTCompressionSessionPrepareToEncodeFrames(session)
@@ -1614,6 +1620,11 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     func requestKeyframe() {
         queue.async { [weak self] in
             guard let self, !self.stopped else { return }
+            let nowNs = DispatchTime.now().uptimeNanoseconds
+            if self.lastKeyframeUptimeNs > 0 && nowNs > self.lastKeyframeUptimeNs && (nowNs - self.lastKeyframeUptimeNs) < 150_000_000 {
+                return
+            }
+            self.lastKeyframeUptimeNs = nowNs
             self.forceNextKeyframe = true
             if let buf = self.lastPixelBuffer {
                 let nowPts = CMClockGetTime(CMClockGetHostTimeClock())
@@ -1635,8 +1646,8 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     func tune(fps: Int, bitrateKbps: Int) {
         queue.async { [weak self] in
             guard let self, !self.stopped else { return }
-            let clampedFPS = max(5, min(fps, 60))
-            let clampedKbps = max(300, min(bitrateKbps, 16000))
+            let clampedFPS = max(5, min(fps, 120))
+            let clampedKbps = max(300, min(bitrateKbps, 25000))
             let fpsChanged = clampedFPS != self.targetFPS
             let brChanged = clampedKbps != self.bitrateKbps
             self.targetFPS = clampedFPS
@@ -1645,12 +1656,12 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             if let session = self.compressionSession, (fpsChanged || brChanged) {
                 let avgBits = clampedKbps * 1000
                 VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: avgBits))
-                let maxBytesPerSec = Int(Double(avgBits) * 1.4 / 8.0)
+                let maxBytesPerSec = Int(Double(avgBits) * 1.5 / 8.0)
                 let dataRateLimits: [NSNumber] = [NSNumber(value: maxBytesPerSec), NSNumber(value: 1)]
                 VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits as CFArray)
                 if fpsChanged {
                     VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: clampedFPS))
-                    VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: clampedFPS * 2))
+                    VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: min(max(clampedFPS, 30), 120)))
                 }
             }
             if fpsChanged, let activeStream = self.stream, let cfg = self.streamConfig {
@@ -1658,6 +1669,24 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                 activeStream.updateConfiguration(cfg) { _ in }
             }
         }
+    }
+
+    private func startIdleKeepaliveLocked() {
+        idleKeepaliveTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + .milliseconds(33), repeating: .milliseconds(33))
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.stopped, let buf = self.lastPixelBuffer else { return }
+            let nowNs = DispatchTime.now().uptimeNanoseconds
+            let floorFPS = max(5, min(self.targetFPS, 30))
+            let idleGapNs = UInt64(1_000_000_000 / floorFPS)
+            if self.lastEncodeUptimeNs > 0 && nowNs > self.lastEncodeUptimeNs && (nowNs - self.lastEncodeUptimeNs) >= idleGapNs {
+                let nowPts = CMClockGetTime(CMClockGetHostTimeClock())
+                self.encodeBufferLocked(buf, pts: nowPts, forceKey: false)
+            }
+        }
+        idleKeepaliveTimer = timer
+        timer.resume()
     }
 
     func stop() {
@@ -1669,6 +1698,8 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     private func stopLocked() {
         guard !stopped else { return }
         stopped = true
+        idleKeepaliveTimer?.cancel()
+        idleKeepaliveTimer = nil
         let activeStream = stream
         stream = nil
         if let activeStream {
@@ -1778,7 +1809,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         var durNs = defaultDurNs
         if lastEncodeUptimeNs > 0 && nowNs > lastEncodeUptimeNs {
             let delta = nowNs - lastEncodeUptimeNs
-            durNs = min(max(delta, 5_000_000), 250_000_000)
+            durNs = min(max(delta, 4_000_000), 250_000_000)
         }
         lastEncodeUptimeNs = nowNs
 
@@ -1794,8 +1825,15 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             duration: frameDur,
             frameProperties: frameProps,
             infoFlagsOut: nil
-        ) { [weak self] encodeStatus, _, sampleBuffer in
-            guard let self, encodeStatus == noErr, let sbuf = sampleBuffer, CMSampleBufferDataIsReady(sbuf) else { return }
+        ) { [weak self] encodeStatus, infoFlags, sampleBuffer in
+            guard let self else { return }
+            if encodeStatus == noErr, infoFlags.contains(.frameDropped) {
+                if forceKey {
+                    self.queue.async { [weak self] in self?.forceNextKeyframe = true }
+                }
+                return
+            }
+            guard encodeStatus == noErr, let sbuf = sampleBuffer, CMSampleBufferDataIsReady(sbuf) else { return }
             self.emitEncodedSample(sbuf, durationNs: durNs)
         }
         if status != noErr {
@@ -2059,7 +2097,7 @@ private final class NativeCaptureSocketServer {
             let cur = activeSession
             sessionLock.unlock()
             if let cur {
-                cur.tune(fps: cmd.fps ?? 30, bitrateKbps: cmd.bitrate_kbps ?? 2500)
+                cur.tune(fps: cmd.fps ?? 30, bitrateKbps: cmd.bitrate_kbps ?? 6000)
                 sendJSONLine(fd, "{\"ok\":true}")
             } else {
                 sendJSONLine(fd, "{\"ok\":false,\"error\":\"no active session\"}")
@@ -2079,7 +2117,7 @@ private final class NativeCaptureSocketServer {
                 ?? allDisplays.first?.1
                 ?? CGMainDisplayID()
             let fps = cmd.fps ?? 30
-            let bitrate = cmd.bitrate_kbps ?? 2500
+            let bitrate = cmd.bitrate_kbps ?? 6000
             let audioEnabled = cmd.audio_enabled ?? true
             let excludeSelfAudio = cmd.exclude_self_audio ?? true
             let showCursor = cmd.show_cursor ?? true

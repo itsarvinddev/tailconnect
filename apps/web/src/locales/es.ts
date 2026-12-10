@@ -136,6 +136,7 @@ export const es: LocaleDict = {
   'record.unsupported': 'Este navegador no admite grabación local en WebM.',
   'quality.label': 'Calidad de video',
   'quality.auto': 'Auto',
+  'quality.ultra': 'Ultra (120fps)',
   'quality.high': 'Nítida (4K/60)',
   'quality.balanced': 'Equilibrada (1080p)',
   'quality.low': 'Baja (720p/15)',

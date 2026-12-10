@@ -109,7 +109,353 @@ var (
 	waylandToolsOnce sync.Once
 	waylandToolsOK   bool
 	waylandGstPath   string
+
+	waylandPyGstOnce sync.Once
+	waylandPyGstOK   bool
+	waylandPyPath    string
+
+	waylandGLOnce sync.Once
+	waylandGLOK   bool
 )
+
+// waylandGLReady reports whether GStreamer's OpenGL DMABuf plugins are installed
+// so Wayland PipeWire streams can scale & convert BGRA->I420 directly on the GPU
+// (zero GNOME Shell glReadPixels stall, 9x lower PCIe copy, 120fps capable).
+func waylandGLReady() bool {
+	waylandGLOnce.Do(func() {
+		gstInspect, err := exec.LookPath("gst-inspect-1.0")
+		if err != nil {
+			return
+		}
+		for _, plugin := range []string{"glupload", "glcolorscale", "glcolorconvert", "gldownload"} {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			ok := exec.CommandContext(ctx, gstInspect, plugin).Run() == nil
+			cancel()
+			if !ok {
+				return
+			}
+		}
+		waylandGLOK = true
+	})
+	return waylandGLOK
+}
+
+// waylandPyGstReady reports whether Python 3 with GObject Introspection GStreamer
+// bindings (gi.repository.Gst) is available so TailAssist can send live in-place
+// GstForceKeyUnit (PLI IDR recovery) and dynamic bitrate/FPS tuning over stdin
+// without restarting PipeWire capture.
+func waylandPyGstReady() (string, bool) {
+	waylandPyGstOnce.Do(func() {
+		pyPath, err := exec.LookPath("python3")
+		if err != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		checkErr := exec.CommandContext(
+			ctx,
+			pyPath,
+			"-c",
+			"import gi; gi.require_version('Gst', '1.0'); from gi.repository import Gst, GLib; Gst.init(None)",
+		).Run()
+		cancel()
+		if checkErr != nil {
+			return
+		}
+		waylandPyPath = pyPath
+		waylandPyGstOK = true
+	})
+	return waylandPyPath, waylandPyGstOK
+}
+
+// linuxGstRunnerScript runs a GStreamer pipeline via gi.repository.Gst, pulling
+// complete Access Units directly from appsink (zero H264Reader 1-frame stall)
+// and streaming 13-byte length-prefixed packets to stdout while accepting live
+// "keyframe", "tune <fps> <kbps>", and "stop" commands on stdin. If an optional
+// CPU fallback pipeline is provided in sys.argv[2] and the primary GL DMABuf
+// pipeline errors before the first frame, it fails over transparently.
+const linuxGstRunnerScript = `
+import os, signal, struct, sys, threading, time
+import gi
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst, GLib
+
+# Claim fd 1 exclusively for binary framed video packets and redirect stdout
+# to stderr so Mesa/GL/GStreamer log lines can never corrupt framing.
+out_fd = os.dup(1)
+os.dup2(2, 1)
+sys.stdout = sys.stderr
+
+Gst.init(None)
+primary_desc = sys.argv[1]
+fallback_desc = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2].strip() else ""
+initial_fps = 60
+if len(sys.argv) > 3:
+    try:
+        initial_fps = max(5, min(120, int(sys.argv[3])))
+    except Exception:
+        initial_fps = 60
+
+stop_event = threading.Event()
+state_lock = threading.Lock()
+active_pipe = [None]
+active_sink = [None]
+target_fps = [initial_fps]
+
+def x264_scaled_kbps(kbps, fps):
+    if fps > 25:
+        return max(300, int(round(kbps * 25.0 / fps)))
+    return max(300, int(kbps))
+
+def write_all(fd, payload):
+    mv = memoryview(payload)
+    total = len(mv)
+    sent = 0
+    while sent < total:
+        n = os.write(fd, mv[sent:])
+        if n <= 0:
+            raise OSError("short write")
+        sent += n
+
+def request_keyframe():
+    with state_lock:
+        pipe = active_pipe[0]
+        sink = active_sink[0]
+    if pipe is None:
+        return
+    pad = sink.get_static_pad("sink") if sink else None
+    if pad is None:
+        enc = pipe.get_by_name("enc")
+        pad = enc.get_static_pad("src") if enc else None
+    if pad is not None:
+        ev = Gst.Event.new_custom(
+            Gst.EventType.CUSTOM_UPSTREAM,
+            Gst.Structure.new_empty("GstForceKeyUnit"),
+        )
+        pad.push_event(ev)
+
+def apply_tune(fps, kbps):
+    fps = max(5, min(120, int(fps)))
+    kbps = max(300, min(25000, int(kbps)))
+    target_fps[0] = fps
+    with state_lock:
+        pipe = active_pipe[0]
+    if pipe is None:
+        return
+    src = pipe.get_by_name("src")
+    if src is not None:
+        try:
+            src.set_property("keepalive-time", max(8, min(200, 1000 // fps)))
+        except Exception:
+            pass
+    rate = pipe.get_by_name("rate")
+    if rate is not None:
+        try:
+            rate.set_property("max-rate", fps)
+        except Exception:
+            pass
+    enc = pipe.get_by_name("enc")
+    if enc is not None:
+        factory = enc.get_factory()
+        fname = factory.get_name() if factory else ""
+        try:
+            if fname == "vp8enc":
+                enc.set_property("target-bitrate", kbps * 1000)
+            elif fname == "x264enc":
+                enc.set_property("bitrate", x264_scaled_kbps(kbps, fps))
+            else:
+                enc.set_property("bitrate", kbps)
+        except Exception:
+            pass
+        key_int = min(max(fps, 30), 120)
+        try:
+            if fname in ("x264enc", "vah264enc", "vaapih264enc"):
+                enc.set_property("key-int-max", key_int)
+            elif fname == "nvh264enc":
+                enc.set_property("gop-size", key_int)
+            elif fname == "vp8enc":
+                enc.set_property("keyframe-max-dist", key_int)
+        except Exception:
+            pass
+
+def stdin_loop():
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        if line == "keyframe":
+            request_keyframe()
+        elif line.startswith("tune "):
+            parts = line.split()
+            if len(parts) >= 3:
+                try:
+                    apply_tune(int(parts[1]), int(parts[2]))
+                except Exception:
+                    pass
+        elif line == "stop":
+            break
+    stop_event.set()
+
+def handle_signal(*_args):
+    stop_event.set()
+
+signal.signal(signal.SIGTERM, handle_signal)
+signal.signal(signal.SIGINT, handle_signal)
+
+t = threading.Thread(target=stdin_loop, daemon=True)
+t.start()
+
+def run_pipeline(desc):
+    pipe = Gst.parse_launch(desc)
+    src = pipe.get_by_name("src")
+    sink = pipe.get_by_name("sink")
+    bus = pipe.get_bus()
+    # Pace PipeWire bursts directly on the source pad before GPU scaling/encoding
+    # so 180Hz drag bursts decimate cleanly and live tune() locks immediately.
+    last_pass_ns = [0]
+    if src is not None:
+        spad = src.get_static_pad("src")
+        if spad is not None:
+            def on_src_buf(_pad, _info):
+                now = time.monotonic_ns()
+                min_gap = int(820_000_000 / max(target_fps[0], 1))
+                if last_pass_ns[0] > 0 and (now - last_pass_ns[0]) < min_gap:
+                    return Gst.PadProbeReturn.DROP
+                last_pass_ns[0] = now
+                return Gst.PadProbeReturn.OK
+            spad.add_probe(Gst.PadProbeType.BUFFER, on_src_buf)
+    with state_lock:
+        active_pipe[0] = pipe
+        active_sink[0] = sink
+    ret = pipe.set_state(Gst.State.PLAYING)
+    if ret == Gst.StateChangeReturn.FAILURE:
+        pipe.set_state(Gst.State.NULL)
+        return 0
+    frames = 0
+    last_ns = 0
+    try:
+        while not stop_event.is_set():
+            msg = bus.pop_filtered(Gst.MessageType.ERROR | Gst.MessageType.EOS)
+            if msg is not None:
+                break
+            sample = sink.emit("try-pull-sample", 100_000_000)
+            if sample is None:
+                continue
+            buf = sample.get_buffer()
+            if buf is None:
+                continue
+            is_key = not bool(buf.get_flags() & Gst.BufferFlags.DELTA_UNIT)
+            ok, mi = buf.map(Gst.MapFlags.READ)
+            if not ok:
+                continue
+            try:
+                data = bytes(mi.data)
+            finally:
+                buf.unmap(mi)
+            if not data:
+                continue
+            now_ns = time.monotonic_ns()
+            if last_ns > 0 and now_ns > last_ns:
+                dur_ns = min(max(now_ns - last_ns, 4_000_000), 250_000_000)
+            else:
+                dur_ns = 16_666_667
+            last_ns = now_ns
+            hdr = struct.pack(">IQB", len(data), dur_ns, 1 if is_key else 0)
+            try:
+                write_all(out_fd, hdr + data)
+            except OSError:
+                stop_event.set()
+                break
+            frames += 1
+    finally:
+        with state_lock:
+            if active_pipe[0] is pipe:
+                active_pipe[0] = None
+                active_sink[0] = None
+        pipe.set_state(Gst.State.NULL)
+    return frames
+
+try:
+    emitted = run_pipeline(primary_desc)
+    if emitted == 0 and fallback_desc and not stop_event.is_set():
+        run_pipeline(fallback_desc)
+finally:
+    try:
+        os.close(out_fd)
+    except OSError:
+        pass
+`
+
+func buildWaylandGstPipelineString(gstArgs []string) string {
+	if len(gstArgs) > 0 && gstArgs[0] == "-q" {
+		return strings.Join(gstArgs[1:], " ")
+	}
+	return strings.Join(gstArgs, " ")
+}
+
+// buildWaylandAppsinkPipelineString converts a gst-launch pipeline ending in
+// `fdsink name=sink fd=1 sync=false` (and for VP8, `avmux_ivf !`) into an
+// appsink pipeline for zero-latency framed Access Unit delivery. It also strips
+// `videorate` because the Python Gst runner applies exact pad-probe pacing.
+func buildWaylandAppsinkPipelineString(gstArgs []string) string {
+	cleaned := make([]string, 0, len(gstArgs))
+	start := 0
+	if len(gstArgs) > 0 && gstArgs[0] == "-q" {
+		start = 1
+	}
+	for i := start; i < len(gstArgs); i++ {
+		tok := gstArgs[i]
+		if tok == "videorate" {
+			for i < len(gstArgs) && gstArgs[i] != "!" {
+				i++
+			}
+			continue
+		}
+		if tok == "avmux_ivf" {
+			// Drop `avmux_ivf !` so appsink receives raw VP8 frames directly.
+			if i+1 < len(gstArgs) && gstArgs[i+1] == "!" {
+				i++
+			}
+			continue
+		}
+		if tok == "fdsink" {
+			cleaned = append(cleaned, "appsink", "name=sink", "sync=false", "max-buffers=1", "drop=true")
+			break
+		}
+		cleaned = append(cleaned, tok)
+	}
+	return strings.Join(cleaned, " ")
+}
+
+// x264ScaledKbps compensates for x264enc assuming 25 fps when Wayland PipeWire
+// negotiates variable framerate=(fraction)0/1. Scaling by 25/fps prevents
+// 60-120fps streams from bursting 2.4x-4.8x over the target bitrate.
+func x264ScaledKbps(bitrateKbps, fps int) int {
+	if bitrateKbps <= 0 {
+		bitrateKbps = 6000
+	}
+	if fps > 25 {
+		scaled := int(float64(bitrateKbps)*25.0/float64(fps) + 0.5)
+		if scaled < 300 {
+			return 300
+		}
+		return scaled
+	}
+	return bitrateKbps
+}
+
+func waylandKeepaliveMs(fps int) int {
+	if fps <= 0 {
+		fps = 60
+	}
+	ms := 1000 / fps
+	if ms < 8 {
+		return 8
+	}
+	if ms > 200 {
+		return 200
+	}
+	return ms
+}
 
 // waylandPipeWireReady reports whether gst-launch-1.0 and the PipeWire + VP8 +
 // IVF GStreamer plugins required for native Wayland capture are installed.
@@ -745,58 +1091,119 @@ func clampWaylandCaptureSize(srcW, srcH, maxW, maxH int) (int, int) {
 	return outW, outH
 }
 
-func waylandRawCaps(fps, srcW, srcH int) string {
+func waylandRawCaps(srcW, srcH int) string {
 	w, h := clampWaylandCaptureSize(srcW, srcH, 1920, 1080)
 	if w > 0 && h > 0 {
-		return fmt.Sprintf("video/x-raw,format=I420,width=%d,height=%d,max-framerate=%d/1", w, h, fps)
+		return fmt.Sprintf("video/x-raw,format=I420,width=%d,height=%d", w, h)
 	}
-	return fmt.Sprintf("video/x-raw,format=I420,max-framerate=%d/1", fps)
+	return "video/x-raw,format=I420"
 }
 
-// buildWaylandGstArgs constructs the gst-launch-1.0 pipeline that reads a
-// PipeWire screencast node (with optional fd=3 for portal sessions or direct
-// PipeWire node path for GNOME Mutter), scales ultrawide/4K monitors down to
-// aspect-fitted <=1080p, encodes realtime VP8, muxes into IVF, and streams
-// frames to stdout.
-func buildWaylandGstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int, dims ...int) []string {
-	if fps <= 0 {
-		fps = 30
+func waylandGLCaps(srcW, srcH int) string {
+	w, h := clampWaylandCaptureSize(srcW, srcH, 1920, 1080)
+	if w > 0 && h > 0 {
+		return fmt.Sprintf("video/x-raw(memory:GLMemory),format=I420,width=%d,height=%d", w, h)
 	}
-	if fps > 60 {
+	return "video/x-raw(memory:GLMemory),format=I420"
+}
+
+func appendWaylandScaleConvert(args []string, useGL bool, srcW, srcH int) []string {
+	if useGL && srcW > 0 && srcH > 0 {
+		return append(args,
+			"glupload",
+			"!",
+			"glcolorscale",
+			"!",
+			"glcolorconvert",
+			"!",
+			waylandGLCaps(srcW, srcH),
+			"!",
+			"gldownload",
+			"!",
+		)
+	}
+	if w, h := clampWaylandCaptureSize(srcW, srcH, 1920, 1080); w > 0 && h > 0 {
+		// Scale BEFORE color conversion on CPU so videoconvert runs on 1080p
+		// instead of full 3440x1440 / 4K BGRA (1.4x higher throughput).
+		return append(args,
+			"videoscale",
+			"method=0",
+			"n-threads=6",
+			"!",
+			fmt.Sprintf("video/x-raw,width=%d,height=%d", w, h),
+			"!",
+			"videoconvert",
+			"n-threads=6",
+			"!",
+			"video/x-raw,format=I420",
+			"!",
+		)
+	}
+	return append(args,
+		"videoconvert",
+		"n-threads=6",
+		"!",
+		"videoscale",
+		"method=0",
+		"n-threads=6",
+		"!",
+		waylandRawCaps(srcW, srcH),
+		"!",
+	)
+}
+
+// buildWaylandGstArgs constructs the GStreamer pipeline that reads a PipeWire
+// screencast node (with optional fd=3 for portal sessions or direct PipeWire
+// node path for GNOME Mutter), drops excess frames on 120Hz/180Hz displays via
+// a 1-frame leaky queue + videorate before scaling to <=1080p, encodes realtime
+// VP8, muxes into IVF, and streams frames to stdout.
+func buildWaylandGstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int, dims ...int) []string {
+	return buildWaylandGstArgsWithGL(nodeID, pipewireFD, fps, bitrateKbps, false, dims...)
+}
+
+func buildWaylandGstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKbps int, useGL bool, dims ...int) []string {
+	if fps <= 0 {
 		fps = 60
 	}
+	if fps > 120 {
+		fps = 120
+	}
 	if bitrateKbps <= 0 {
-		bitrateKbps = 2500
+		bitrateKbps = 6000
 	}
 	var srcW, srcH int
 	if len(dims) >= 2 {
 		srcW, srcH = dims[0], dims[1]
 	}
 	targetBitrate := bitrateKbps * 1000
-	keyframeDist := fps * 2
+	keyframeDist := min(max(fps, 30), 120)
 
-	args := []string{"-q", "pipewiresrc"}
+	args := []string{"-q", "pipewiresrc", "name=src"}
 	if pipewireFD >= 0 {
 		args = append(args, fmt.Sprintf("fd=%d", pipewireFD))
 	}
 	args = append(args,
 		fmt.Sprintf("path=%d", nodeID),
 		"do-timestamp=true",
-		"keepalive-time=1000",
+		fmt.Sprintf("keepalive-time=%d", waylandKeepaliveMs(fps)),
 		"!",
-		"videoconvert",
-		"n-threads=4",
+		"queue",
+		"max-size-buffers=1",
+		"leaky=downstream",
 		"!",
-		"videoscale",
-		"method=0",
-		"n-threads=4",
+		"videorate",
+		"name=rate",
+		"drop-only=true",
+		fmt.Sprintf("max-rate=%d", fps),
 		"!",
-		waylandRawCaps(fps, srcW, srcH),
-		"!",
+	)
+	args = appendWaylandScaleConvert(args, useGL, srcW, srcH)
+	args = append(args,
 		"vp8enc",
+		"name=enc",
 		"deadline=1",
 		"cpu-used=12",
-		"threads=4",
+		"threads=6",
 		"lag-in-frames=0",
 		"error-resilient=1",
 		fmt.Sprintf("target-bitrate=%d", targetBitrate),
@@ -805,7 +1212,9 @@ func buildWaylandGstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int, di
 		"avmux_ivf",
 		"!",
 		"fdsink",
+		"name=sink",
 		"fd=1",
+		"sync=false",
 	)
 	return args
 }
@@ -849,52 +1258,60 @@ func waylandH264GstEncoder() (encoder string, hardware bool) {
 }
 
 // buildWaylandH264GstArgs constructs a low-latency Annex-B H.264 GStreamer
-// pipeline from a PipeWire screencast node into stdout (fd=1).
+// pipeline from a PipeWire screencast node, supporting up to 120fps via
+// dynamic videorate pacing and single-slice x264enc / hardware VAAPI/NVENC.
 func buildWaylandH264GstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int, encName string, dims ...int) []string {
+	return buildWaylandH264GstArgsWithGL(nodeID, pipewireFD, fps, bitrateKbps, encName, false, dims...)
+}
+
+func buildWaylandH264GstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKbps int, encName string, useGL bool, dims ...int) []string {
 	if fps <= 0 {
-		fps = 30
-	}
-	if fps > 60 {
 		fps = 60
 	}
+	if fps > 120 {
+		fps = 120
+	}
 	if bitrateKbps <= 0 {
-		bitrateKbps = 2500
+		bitrateKbps = 6000
 	}
 	var srcW, srcH int
 	if len(dims) >= 2 {
 		srcW, srcH = dims[0], dims[1]
 	}
-	keyInt := fps * 2
+	keyInt := min(max(fps, 30), 120)
 
-	args := []string{"-q", "pipewiresrc"}
+	args := []string{"-q", "pipewiresrc", "name=src"}
 	if pipewireFD >= 0 {
 		args = append(args, fmt.Sprintf("fd=%d", pipewireFD))
 	}
 	args = append(args,
 		fmt.Sprintf("path=%d", nodeID),
 		"do-timestamp=true",
-		"keepalive-time=1000",
+		fmt.Sprintf("keepalive-time=%d", waylandKeepaliveMs(fps)),
 		"!",
-		"videoconvert",
-		"n-threads=4",
+		"queue",
+		"max-size-buffers=1",
+		"leaky=downstream",
 		"!",
-		"videoscale",
-		"method=0",
-		"n-threads=4",
-		"!",
-		waylandRawCaps(fps, srcW, srcH),
+		"videorate",
+		"name=rate",
+		"drop-only=true",
+		fmt.Sprintf("max-rate=%d", fps),
 		"!",
 	)
+	args = appendWaylandScaleConvert(args, useGL, srcW, srcH)
 	switch encName {
 	case "vah264enc", "vaapih264enc":
 		args = append(args,
 			encName,
+			"name=enc",
 			fmt.Sprintf("bitrate=%d", bitrateKbps),
 			fmt.Sprintf("key-int-max=%d", keyInt),
 		)
 	case "nvh264enc":
 		args = append(args,
 			"nvh264enc",
+			"name=enc",
 			"preset=low-latency-hp",
 			fmt.Sprintf("bitrate=%d", bitrateKbps),
 			fmt.Sprintf("gop-size=%d", keyInt),
@@ -902,21 +1319,30 @@ func buildWaylandH264GstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int
 	default:
 		args = append(args,
 			"x264enc",
+			"name=enc",
 			"tune=zerolatency",
 			"speed-preset=ultrafast",
+			"sliced-threads=false",
 			"bframes=0",
 			"aud=false",
-			"threads=4",
-			fmt.Sprintf("bitrate=%d", bitrateKbps),
+			"rc-lookahead=0",
+			"vbv-buf-capacity=300",
+			"qp-min=16",
+			"qp-max=32",
+			"threads=6",
+			fmt.Sprintf("bitrate=%d", x264ScaledKbps(bitrateKbps, fps)),
 			fmt.Sprintf("key-int-max=%d", keyInt),
+			"option-string=repeat-headers=1",
 		)
 	}
 	args = append(args,
 		"!",
-		"video/x-h264,stream-format=byte-stream,profile=constrained-baseline",
+		"video/x-h264,stream-format=byte-stream,alignment=au,profile=constrained-baseline",
 		"!",
 		"fdsink",
+		"name=sink",
 		"fd=1",
+		"sync=false",
 	)
 	return args
 }

@@ -85,12 +85,12 @@ func TestWaylandPortalPathAndVariantParsers(t *testing.T) {
 }
 
 func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
-	args := buildWaylandGstArgs(88, 3, 99, 3200)
+	args := buildWaylandGstArgs(88, 3, 240, 3200)
 	if !slices.Contains(args, "fd=3") || !slices.Contains(args, "path=88") {
 		t.Fatalf("expected fd=3 and path=88 in gst args: %v", args)
 	}
-	if !slices.Contains(args, "video/x-raw,format=I420,max-framerate=60/1") {
-		t.Fatalf("expected fps clamped to 60 in gst args: %v", args)
+	if !slices.Contains(args, "max-rate=120") || !slices.Contains(args, "video/x-raw,format=I420") {
+		t.Fatalf("expected fps clamped to 120 on videorate and unlocked capsfilter in gst args: %v", args)
 	}
 	if w, h := clampWaylandCaptureSize(3440, 1440, 1920, 1080); w != 1920 || h != 804 {
 		t.Fatalf("clampWaylandCaptureSize(3440,1440) = (%d,%d), want (1920,804)", w, h)
@@ -112,11 +112,45 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 	if !slices.Contains(mutterArgs, "path=92") {
 		t.Fatalf("expected path=92 in Mutter gst args: %v", mutterArgs)
 	}
-	mutterH264 := buildWaylandH264GstArgs(92, -1, 30, 2500, "x264enc")
+	mutterH264 := buildWaylandH264GstArgsWithGL(92, -1, 120, 0, "x264enc", true, 3440, 1440)
 	for _, a := range mutterH264 {
 		if strings.HasPrefix(a, "fd=") && a != "fd=1" {
 			t.Fatalf("unexpected pipewiresrc fd arg in Mutter H.264 pipeline: %v", mutterH264)
 		}
+	}
+	for _, want := range []string{
+		"name=src",
+		"keepalive-time=8",
+		"leaky=downstream",
+		"videorate",
+		"drop-only=true",
+		"max-rate=120",
+		"glupload",
+		"glcolorscale",
+		"glcolorconvert",
+		"video/x-raw(memory:GLMemory),format=I420,width=1920,height=804",
+		"gldownload",
+		"sliced-threads=false",
+		"qp-max=32",
+		"bitrate=1250",
+		"key-int-max=120",
+		"option-string=repeat-headers=1",
+		"video/x-h264,stream-format=byte-stream,alignment=au,profile=constrained-baseline",
+		"sync=false",
+	} {
+		if !slices.Contains(mutterH264, want) {
+			t.Fatalf("expected %q in Mutter H.264 gst args: %v", want, mutterH264)
+		}
+	}
+	appsinkStr := buildWaylandAppsinkPipelineString(mutterH264)
+	if !strings.Contains(appsinkStr, "appsink name=sink sync=false max-buffers=1 drop=true") || strings.Contains(appsinkStr, "fdsink") || strings.Contains(appsinkStr, "videorate") {
+		t.Fatalf("unexpected appsink conversion: %s", appsinkStr)
+	}
+	if got := x264ScaledKbps(12000, 60); got != 5000 {
+		t.Fatalf("x264ScaledKbps(12000, 60) = %d, want 5000", got)
+	}
+	if got := x264ScaledKbps(18000, 120); got != 3750 {
+		t.Fatalf("x264ScaledKbps(18000, 120) = %d, want 3750", got)
 	}
 
 	// Verify Mutter DisplayConfig parsing orders primary monitor first as display-0.
@@ -214,9 +248,9 @@ func TestMutterScreenCastLiveSmoke(t *testing.T) {
 	t0 := time.Now()
 	if err := c.Start(ctx, CaptureOptions{
 		DisplayID:   "display-0",
-		TargetFPS:   30,
+		TargetFPS:   120,
 		Codec:       "auto",
-		BitrateKbps: 2500,
+		BitrateKbps: 12000,
 		ShowCursor:  &show,
 		OnVideoFrame: func(f VideoFrame) {
 			select {
@@ -233,5 +267,15 @@ func TestMutterScreenCastLiveSmoke(t *testing.T) {
 		t.Logf("ZERO-DIALOG MUTTER FIRST FRAME in %v: codec=%s key=%v bytes=%d", time.Since(t0), f.Codec, f.KeyFrame, len(f.Data))
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for first encoded frame from Mutter ScreenCast")
+	}
+	if kr, ok := c.(KeyframeRequester); ok {
+		if err := kr.RequestKeyframe(); err != nil {
+			t.Fatalf("RequestKeyframe failed: %v", err)
+		}
+	}
+	if lt, ok := c.(LiveTuner); ok {
+		if err := lt.Tune(120, 18000); err != nil && err != ErrNotImplemented {
+			t.Fatalf("LiveTuner.Tune(120, 18000) failed: %v", err)
+		}
 	}
 }

@@ -54,9 +54,34 @@ func TestBuildWindowsCaptureArgs_GDIGrabFallback(t *testing.T) {
 		UseDDAGrab:  false,
 	})
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"-f gdigrab", "-offset_x 1920", "-video_size 2560x1440", "-c:v libx264", "-tune zerolatency"} {
+	for _, want := range []string{"-f gdigrab", "-offset_x 1920", "-video_size 2560x1440", "-c:v libx264", "-tune zerolatency", "sliced-threads=0:repeat-headers=1:qpmax=34", "-g 30"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected args %q to contain %q", joined, want)
+		}
+	}
+
+	defaultBitrate := strings.Join(buildWindowsCaptureArgs(windowsCaptureArgSpec{
+		DisplayID:   "display-0",
+		FPS:         30,
+		BitrateKbps: 0,
+		UseH264:     true,
+		H264Encoder: "libx264",
+	}), " ")
+	if !strings.Contains(defaultBitrate, "-b:v 6000k") {
+		t.Fatalf("expected default Windows bitrate 6000k, got %q", defaultBitrate)
+	}
+
+	ultra120 := strings.Join(buildWindowsCaptureArgs(windowsCaptureArgSpec{
+		DisplayID:   "display-0",
+		FPS:         120,
+		BitrateKbps: 18000,
+		UseH264:     true,
+		H264Encoder: "h264_nvenc",
+		UseDDAGrab:  true,
+	}), " ")
+	for _, want := range []string{"ddagrab=output_idx=0:framerate=120:draw_mouse=1", "-b:v 18000k", "-g 120"} {
+		if !strings.Contains(ultra120, want) {
+			t.Fatalf("expected 120fps Windows args %q to contain %q", ultra120, want)
 		}
 	}
 

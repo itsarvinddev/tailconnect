@@ -3,7 +3,9 @@
 package capture
 
 import (
+	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +18,8 @@ import (
 	"syscall"
 	"time"
 )
+
+const linuxMaxFramedBytes = 8 * 1024 * 1024
 
 // LinuxCapturer captures displays on Linux (X11/Wayland/headless test pattern)
 // using ffmpeg VP8/VAAPI IVF piping and computes PipeWire node exclusion plans
@@ -33,7 +37,16 @@ type LinuxCapturer struct {
 	lastOpts      *CaptureOptions
 	audio         *audioPipeline
 	exclusion     audioExclusion
+
+	stdinMu    sync.Mutex
+	stdinPipe  io.WriteCloser
+	lastKeyReq time.Time
 }
+
+var (
+	_ KeyframeRequester = (*LinuxCapturer)(nil)
+	_ LiveTuner         = (*LinuxCapturer)(nil)
+)
 
 // NewPlatformCapturer returns the Linux PipeWire/X11/VAAPI capturer.
 func NewPlatformCapturer() Capturer {
@@ -181,14 +194,14 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 
 	fps := opts.TargetFPS
 	if fps <= 0 {
-		fps = 30
-	}
-	if fps > 60 {
 		fps = 60
+	}
+	if fps > 120 {
+		fps = 120
 	}
 	bitrateKbps := opts.BitrateKbps
 	if bitrateKbps <= 0 {
-		bitrateKbps = 2500
+		bitrateKbps = 6000
 	}
 	displayID := opts.DisplayID
 	if displayID == "" {
@@ -210,6 +223,7 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		extraFiles    []*os.File
 		portalSession *waylandPortalSession
 		activeCodec   = "vp8"
+		useCtrlStdin  bool
 	)
 
 	reqCodec := strings.ToLower(strings.TrimSpace(opts.Codec))
@@ -249,14 +263,35 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			extraFiles = []*os.File{ps.pwFile}
 		}
 		// Prefer H.264 (hardware VAAPI/NVENC or ultrafast zerolatency x264enc)
-		// because browsers & Apple Silicon WKWebView decode H.264 on dedicated
-		// hardware silicon with minimal latency; fall back to VP8 otherwise.
+		// with zero-copy GPU DMABuf OpenGL scaling when available so 3440x1440 /
+		// 4K monitors stream at 60-120fps without stalling GNOME Shell.
+		useGL := waylandGLReady() && ps.width > 0 && ps.height > 0
+		var fallbackArgs []string
 		if gstH264, _ := waylandH264GstEncoder(); gstH264 != "" && (reqCodec == "h264" || reqCodec == "" || reqCodec == "auto") {
 			activeCodec = "h264"
-			args = buildWaylandH264GstArgs(ps.nodeID, pipewireFD, fps, bitrateKbps, gstH264, ps.width, ps.height)
+			args = buildWaylandH264GstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, gstH264, useGL, ps.width, ps.height)
+			if useGL {
+				fallbackArgs = buildWaylandH264GstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, gstH264, false, ps.width, ps.height)
+			}
 		} else {
 			activeCodec = "vp8"
-			args = buildWaylandGstArgs(ps.nodeID, pipewireFD, fps, bitrateKbps, ps.width, ps.height)
+			args = buildWaylandGstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, useGL, ps.width, ps.height)
+			if useGL {
+				fallbackArgs = buildWaylandGstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, false, ps.width, ps.height)
+			}
+		}
+		// Run the GStreamer pipeline through Python gi.repository.Gst appsink
+		// when available for zero 1-frame H264Reader lag, <15ms GstForceKeyUnit
+		// PLI IDR recovery, and zero-restart live FPS/bitrate tuning up to 120fps.
+		if pyPath, pyOK := waylandPyGstReady(); pyOK {
+			binPath = pyPath
+			primaryPipe := buildWaylandAppsinkPipelineString(args)
+			fallbackPipe := ""
+			if len(fallbackArgs) > 0 {
+				fallbackPipe = buildWaylandAppsinkPipelineString(fallbackArgs)
+			}
+			args = []string{"-u", "-c", linuxGstRunnerScript, primaryPipe, fallbackPipe, strconv.Itoa(fps)}
+			useCtrlStdin = true
 		}
 	} else {
 		ffmpegPath, err := exec.LookPath("ffmpeg")
@@ -301,8 +336,22 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	if len(extraFiles) > 0 {
 		cmd.ExtraFiles = extraFiles
 	}
+	var stdinPipe io.WriteCloser
+	if useCtrlStdin {
+		var stdinErr error
+		stdinPipe, stdinErr = cmd.StdinPipe()
+		if stdinErr != nil {
+			cancel()
+			c.mu.Unlock()
+			portalSession.Close()
+			return fmt.Errorf("capture stdin pipe: %w", stdinErr)
+		}
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		if stdinPipe != nil {
+			_ = stdinPipe.Close()
+		}
 		cancel()
 		c.mu.Unlock()
 		portalSession.Close()
@@ -311,6 +360,9 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	cmd.Stderr = io.Discard
 
 	if err := cmd.Start(); err != nil {
+		if stdinPipe != nil {
+			_ = stdinPipe.Close()
+		}
 		cancel()
 		c.mu.Unlock()
 		portalSession.Close()
@@ -342,6 +394,9 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	c.lastDisplayID = displayID
 	c.showCursor = showCursor
 	c.lastOpts = &optsCopy
+	c.stdinMu.Lock()
+	c.stdinPipe = stdinPipe
+	c.stdinMu.Unlock()
 	c.mu.Unlock()
 
 	// Audio starts outside the lock: it shells out and may probe the OS.
@@ -377,13 +432,64 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			c.portal = nil
 			c.audio = nil
 			c.exclusion = nil
+			c.stdinMu.Lock()
+			sp := c.stdinPipe
+			c.stdinPipe = nil
+			c.stdinMu.Unlock()
 			c.mu.Unlock()
+			if sp != nil {
+				_ = sp.Close()
+			}
 			portal.Close()
 			audioProc.stop()
 			if exclusion != nil {
 				exclusion.restore(context.Background())
 			}
 		}()
+
+		if useCtrlStdin {
+			// Framed Access Unit protocol ([4B lenBE][8B durNsBE][1B flags])
+			// delivers every encoded H.264/VP8 frame with zero 1-frame lookahead lag.
+			br := bufio.NewReaderSize(stdout, 256*1024)
+			var hdr [13]byte
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-ctx.Done():
+					cancel()
+					return
+				default:
+				}
+				if _, rErr := io.ReadFull(br, hdr[:]); rErr != nil {
+					return
+				}
+				frameLen := binary.BigEndian.Uint32(hdr[0:4])
+				durNs := binary.BigEndian.Uint64(hdr[4:12])
+				flags := hdr[12]
+				if frameLen == 0 || frameLen > linuxMaxFramedBytes {
+					return
+				}
+				payload := make([]byte, frameLen)
+				if _, rErr := io.ReadFull(br, payload); rErr != nil {
+					return
+				}
+				dur := time.Duration(durNs)
+				if dur <= 0 {
+					dur = frameDuration
+				}
+				if opts.OnVideoFrame != nil {
+					opts.OnVideoFrame(VideoFrame{
+						DisplayID: displayID,
+						Timestamp: time.Now(),
+						Duration:  dur,
+						KeyFrame:  (flags & 0x01) != 0,
+						Codec:     activeCodec,
+						Data:      payload,
+					})
+				}
+			}
+		}
 
 		if activeCodec == "h264" {
 			reader := NewH264Reader(stdout)
@@ -445,8 +551,16 @@ func (c *LinuxCapturer) Stop() error {
 	c.portal = nil
 	c.audio = nil
 	c.exclusion = nil
+	c.stdinMu.Lock()
+	sp := c.stdinPipe
+	c.stdinPipe = nil
+	c.stdinMu.Unlock()
 	c.mu.Unlock()
 
+	if sp != nil {
+		_, _ = io.WriteString(sp, "stop\n")
+		_ = sp.Close()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -473,6 +587,49 @@ func (c *LinuxCapturer) IsRunning() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.running
+}
+
+// RequestKeyframe pushes an upstream GstForceKeyUnit event into the live
+// Wayland GStreamer pipeline (rate-limited to >=150ms) so RTCP PLI or viewer
+// join produces an immediate IDR keyframe with inline SPS/PPS.
+func (c *LinuxCapturer) RequestKeyframe() error {
+	c.stdinMu.Lock()
+	defer c.stdinMu.Unlock()
+	if c.stdinPipe == nil {
+		return nil
+	}
+	now := time.Now()
+	if !c.lastKeyReq.IsZero() && now.Sub(c.lastKeyReq) < 150*time.Millisecond {
+		return nil
+	}
+	c.lastKeyReq = now
+	_, err := io.WriteString(c.stdinPipe, "keyframe\n")
+	return err
+}
+
+// Tune updates frame rate and encoder bitrate live in-place inside the running
+// Wayland GStreamer pipeline with zero restart or viewer freeze. Returns
+// ErrNotImplemented when running via non-interactive ffmpeg/gst-launch.
+func (c *LinuxCapturer) Tune(fps, bitrateKbps int) error {
+	if fps <= 0 {
+		fps = 60
+	}
+	if fps > 120 {
+		fps = 120
+	}
+	if bitrateKbps <= 0 {
+		bitrateKbps = 6000
+	}
+	if bitrateKbps > 25000 {
+		bitrateKbps = 25000
+	}
+	c.stdinMu.Lock()
+	defer c.stdinMu.Unlock()
+	if c.stdinPipe == nil {
+		return ErrNotImplemented
+	}
+	_, err := fmt.Fprintf(c.stdinPipe, "tune %d %d\n", fps, bitrateKbps)
+	return err
 }
 
 // SetShowCursor updates whether the Linux host OS cursor is embedded in the
@@ -613,13 +770,22 @@ func buildLinuxH264FFmpegArgs(x11Display string, target *DisplayInfo, fps, bitra
 			"-c:v", "libx264",
 			"-preset", "ultrafast",
 			"-tune", "zerolatency",
+			"-bf", "0",
 			"-profile:v", "baseline",
 			"-pix_fmt", "yuv420p",
+			"-x264-params", "sliced-threads=0:repeat-headers=1:qpmax=34",
 		)
+	}
+	maxRate := int(float64(bitrateKbps) * 1.35)
+	bufSize := bitrateKbps / 2
+	if bufSize < 500 {
+		bufSize = 500
 	}
 	args = append(args,
 		"-b:v", fmt.Sprintf("%dk", bitrateKbps),
-		"-g", strconv.Itoa(fps*2),
+		"-maxrate", fmt.Sprintf("%dk", maxRate),
+		"-bufsize", fmt.Sprintf("%dk", bufSize),
+		"-g", strconv.Itoa(fps),
 		"-f", "h264",
 		"pipe:1",
 	)

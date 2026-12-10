@@ -132,6 +132,7 @@ export const zhHant: LocaleDict = {
   'record.unsupported': '目前瀏覽器不支援本機 WebM 錄影。',
   'quality.label': '串流畫質',
   'quality.auto': '自動',
+  'quality.ultra': '極速 (120fps)',
   'quality.high': '超清 (4K/60)',
   'quality.balanced': '均衡 (1080p)',
   'quality.low': '省流量 (720p/15)',

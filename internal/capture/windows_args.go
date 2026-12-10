@@ -48,16 +48,23 @@ func selectWindowsH264Encoder(encodersOutput string) string {
 func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 	fps := spec.FPS
 	if fps <= 0 {
-		fps = 30
-	}
-	if fps > 60 {
 		fps = 60
+	}
+	if fps > 120 {
+		fps = 120
 	}
 	bitrate := spec.BitrateKbps
 	if bitrate <= 0 {
-		bitrate = 2500
+		bitrate = 6000
+	}
+	if bitrate > 25000 {
+		bitrate = 25000
 	}
 	maxRate := int(float64(bitrate) * 1.35)
+	bufSize := bitrate / 2
+	if bufSize < 500 {
+		bufSize = 500
+	}
 
 	args := []string{"-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay"}
 	scaleFilter := "scale=min(1920\\,iw):min(1080\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2"
@@ -124,8 +131,8 @@ func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 			"-pix_fmt", "nv12",
 			"-b:v", fmt.Sprintf("%dk", bitrate),
 			"-maxrate", fmt.Sprintf("%dk", maxRate),
-			"-bufsize", fmt.Sprintf("%dk", bitrate),
-			"-g", strconv.Itoa(fps*2),
+			"-bufsize", fmt.Sprintf("%dk", bufSize),
+			"-g", strconv.Itoa(fps),
 			"-f", "h264",
 			"pipe:1",
 		)
@@ -138,8 +145,8 @@ func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 			"-pix_fmt", "nv12",
 			"-b:v", fmt.Sprintf("%dk", bitrate),
 			"-maxrate", fmt.Sprintf("%dk", maxRate),
-			"-bufsize", fmt.Sprintf("%dk", bitrate),
-			"-g", strconv.Itoa(fps*2),
+			"-bufsize", fmt.Sprintf("%dk", bufSize),
+			"-g", strconv.Itoa(fps),
 			"-f", "h264",
 			"pipe:1",
 		)
@@ -153,8 +160,8 @@ func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 			"-pix_fmt", "nv12",
 			"-b:v", fmt.Sprintf("%dk", bitrate),
 			"-maxrate", fmt.Sprintf("%dk", maxRate),
-			"-bufsize", fmt.Sprintf("%dk", bitrate),
-			"-g", strconv.Itoa(fps*2),
+			"-bufsize", fmt.Sprintf("%dk", bufSize),
+			"-g", strconv.Itoa(fps),
 			"-f", "h264",
 			"pipe:1",
 		)
@@ -166,10 +173,11 @@ func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 			"-bf", "0",
 			"-profile:v", "baseline",
 			"-pix_fmt", "yuv420p",
+			"-x264-params", "sliced-threads=0:repeat-headers=1:qpmax=34",
 			"-b:v", fmt.Sprintf("%dk", bitrate),
 			"-maxrate", fmt.Sprintf("%dk", maxRate),
-			"-bufsize", fmt.Sprintf("%dk", bitrate),
-			"-g", strconv.Itoa(fps*2),
+			"-bufsize", fmt.Sprintf("%dk", bufSize),
+			"-g", strconv.Itoa(fps),
 			"-f", "h264",
 			"pipe:1",
 		)
@@ -178,7 +186,7 @@ func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 			"-c:v", "h264_mf",
 			"-rate_control", "cbr",
 			"-b:v", fmt.Sprintf("%dk", bitrate),
-			"-g", strconv.Itoa(fps*2),
+			"-g", strconv.Itoa(fps),
 			"-f", "h264",
 			"pipe:1",
 		)

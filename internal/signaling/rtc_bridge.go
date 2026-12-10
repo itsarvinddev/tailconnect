@@ -757,13 +757,17 @@ func (s *Server) closeInjectorIfIdle() {
 }
 
 func toProtocolPeerStats(st rtc.QualityStats) protocol.PeerQualityStats {
+	displayKbps := st.SendBitrateKbps
+	if displayKbps <= 0 {
+		displayKbps = st.BitrateKbps
+	}
 	return protocol.PeerQualityStats{
 		PeerID:          st.PeerID,
 		ICEState:        st.ICEState,
 		CandidateType:   st.CandidateType,
 		RTTMillis:       st.RTTMillis,
 		PacketLossRatio: st.PacketLossRatio,
-		BitrateKbps:     st.BitrateKbps,
+		BitrateKbps:     displayKbps,
 		RelayedViaDERP:  st.RelayedViaDERP,
 		QualityProfile:  st.QualityProfile,
 		TargetFPS:       st.TargetFPS,

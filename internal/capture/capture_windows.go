@@ -254,14 +254,14 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 
 	fps := opts.TargetFPS
 	if fps <= 0 {
-		fps = 30
-	}
-	if fps > 60 {
 		fps = 60
+	}
+	if fps > 120 {
+		fps = 120
 	}
 	bitrateKbps := opts.BitrateKbps
 	if bitrateKbps <= 0 {
-		bitrateKbps = 2500
+		bitrateKbps = 6000
 	}
 	displayID := opts.DisplayID
 	if displayID == "" {

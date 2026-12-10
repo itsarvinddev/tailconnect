@@ -4,8 +4,10 @@ package input
 
 import (
 	"context"
+	"math"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/itsarvinddev/tailassist/internal/protocol"
@@ -103,6 +105,9 @@ type WindowsInjector struct {
 	pressedKeys    map[uint16]struct{}
 	syntheticMods  map[uint16]struct{}
 	pressedButtons map[protocol.MouseButton]struct{}
+	wheelAccumX    float64
+	wheelAccumY    float64
+	lastWheelAt    time.Time
 }
 
 // NewPlatformInjector returns the Windows Win32 SendInput HID injector.
@@ -160,17 +165,31 @@ func (i *WindowsInjector) Inject(ctx context.Context, ev protocol.InputEvent) er
 		return sendMouse(mi)
 
 	case protocol.InputMouseWheel:
+		now := time.Now()
+		if !i.lastWheelAt.IsZero() && now.Sub(i.lastWheelAt) > 350*time.Millisecond {
+			i.wheelAccumX = 0
+			i.wheelAccumY = 0
+		}
+		i.lastWheelAt = now
 		if ev.DeltaY != 0 {
-			_ = sendMouse(winMouseInput{
-				MouseData: uint32(int32(-ev.DeltaY)),
-				Flags:     mouseEventFWheel,
-			})
+			i.wheelAccumY += -ev.DeltaY
+			if stepY := int32(math.Trunc(i.wheelAccumY)); stepY != 0 {
+				i.wheelAccumY -= float64(stepY)
+				_ = sendMouse(winMouseInput{
+					MouseData: uint32(stepY),
+					Flags:     mouseEventFWheel,
+				})
+			}
 		}
 		if ev.DeltaX != 0 {
-			_ = sendMouse(winMouseInput{
-				MouseData: uint32(int32(ev.DeltaX)),
-				Flags:     mouseEventFHWheel,
-			})
+			i.wheelAccumX += ev.DeltaX
+			if stepX := int32(math.Trunc(i.wheelAccumX)); stepX != 0 {
+				i.wheelAccumX -= float64(stepX)
+				_ = sendMouse(winMouseInput{
+					MouseData: uint32(stepX),
+					Flags:     mouseEventFHWheel,
+				})
+			}
 		}
 		return nil
 
@@ -287,6 +306,8 @@ func (i *WindowsInjector) ReleaseAll(_ context.Context) error {
 	clear(i.pressedKeys)
 	clear(i.syntheticMods)
 	clear(i.pressedButtons)
+	i.wheelAccumX = 0
+	i.wheelAccumY = 0
 	return nil
 }
 
