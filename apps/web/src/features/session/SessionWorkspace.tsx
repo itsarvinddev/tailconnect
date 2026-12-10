@@ -14,6 +14,7 @@ import {
   Activity,
   ArrowLeft,
   Check,
+  CircleDot,
   ClipboardCheck,
   ClipboardPaste,
   Copy,
@@ -21,8 +22,10 @@ import {
   Download,
   Expand,
   FileUp,
+  Focus,
   FolderSync,
   Keyboard,
+  LayoutGrid,
   Maximize2,
   MessageSquare,
   Mic,
@@ -37,6 +40,7 @@ import {
   QrCode,
   Send,
   ShieldCheck,
+  Square,
   Trash2,
   Undo2,
   UserCheck,
@@ -52,6 +56,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NativeCapturePanel } from '../../components/capture/NativeCapturePanel';
 import { StatsHud } from '../../components/hud/StatsHud';
 import { LanguageSwitcher } from '../../components/LanguageSwitcher';
+import { MeetStageGrid } from '../../components/meet/MeetStageGrid';
 import { MeetAudioRenderer, MeetStatusPanel } from '../../components/meet/MeetStatusPanel';
 import { AnnotationCanvas } from '../../components/session/AnnotationCanvas';
 import { ThemeSwitcher } from '../../components/ThemeSwitcher';
@@ -73,7 +78,16 @@ import {
   normalizePointerInViewport,
 } from '../../lib/hid';
 import { useI18n } from '../../lib/i18n';
+import { resolveParticipantLabel } from '../../lib/meet';
+import type { MeetStageParticipant, StageViewMode } from '../../lib/meetLayout';
 import { generateQRMatrix, qrMatrixToSVG } from '../../lib/qrcode';
+import {
+  formatRecordingDuration,
+  isSessionRecordingSupported,
+  type RecordingResult,
+  SessionRecorder,
+  triggerRecordingDownload,
+} from '../../lib/recorder';
 import {
   HOST_MEET_PEER_ID,
   type HostScreenShareState,
@@ -464,6 +478,134 @@ export function SessionWorkspace({
     () => loadPreferredDevices().speakerDeviceId,
   );
 
+  // Stage layout (Screen / Meet Gallery Grid / Meet Spotlight)
+  const [stageView, setStageView] = useState<StageViewMode>('screen');
+  const [pinnedMeetId, setPinnedMeetId] = useState<string | null>(null);
+
+  // Zero-upload local WebM session recorder (video + mixed desktop & Meet audio)
+  const recorderRef = useRef<SessionRecorder | null>(null);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSec, setRecordingSec] = useState(0);
+
+  const finishRecordingDownload = useCallback(
+    (result: RecordingResult | null) => {
+      setIsRecording(false);
+      setRecordingSec(0);
+      if (!result || result.sizeBytes === 0) return;
+      triggerRecordingDownload(result);
+      setNotice(
+        t('record.saved', {
+          filename: result.filename,
+          size: formatSize(result.sizeBytes),
+        }),
+      );
+    },
+    [t],
+  );
+
+  const handleToggleRecording = useCallback(async () => {
+    if (isRecording && recorderRef.current) {
+      const result = await recorderRef.current.stop();
+      recorderRef.current = null;
+      finishRecordingDownload(result);
+      return;
+    }
+
+    if (!isSessionRecordingSupported()) {
+      setNotice(t('record.unsupported'));
+      return;
+    }
+
+    const screenStream = isHost
+      ? hostPreviewStream
+      : ((remoteVideoRef.current?.srcObject as MediaStream | null) ?? null);
+    if (!screenStream || screenStream.getVideoTracks().length === 0) {
+      setNotice(t('record.noVideo'));
+      return;
+    }
+
+    const recorder = new SessionRecorder();
+    recorderRef.current = recorder;
+    try {
+      recorder.start({
+        videoStream: screenStream,
+        extraAudioStreams: [meetLocal.localStream, ...meetPeers.map((p) => p.stream)],
+        roomTitle: isHost ? hostRoom?.title : 'remote-session',
+        onTick: setRecordingSec,
+        onAutoStop: (res) => {
+          recorderRef.current = null;
+          finishRecordingDownload(res);
+        },
+      });
+      setIsRecording(true);
+      setNotice(null);
+    } catch (err) {
+      recorderRef.current = null;
+      setNotice(err instanceof Error ? err.message : t('record.unsupported'));
+    }
+  }, [
+    isRecording,
+    isHost,
+    hostPreviewStream,
+    hostRoom?.title,
+    meetLocal.localStream,
+    meetPeers,
+    finishRecordingDownload,
+    t,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (recorderRef.current?.isRecording()) {
+        void recorderRef.current.stop();
+        recorderRef.current = null;
+      }
+    };
+  }, []);
+
+  const stageParticipants = useMemo<MeetStageParticipant[]>(() => {
+    const list: MeetStageParticipant[] = [];
+    const selfActive = meetLocal.joined || meetLocal.micOn || meetLocal.camOn;
+    if (selfActive) {
+      list.push({
+        id: isHost ? 'p_host' : viewerParticipantId || 'self',
+        label: isHost
+          ? `${hostRoom?.host_name ?? 'Host'} (Host)`
+          : viewerSession?.displayName || 'Viewer',
+        stream: meetLocal.localStream,
+        hasVideo: meetLocal.camOn,
+        hasAudio: meetLocal.micOn,
+        isSelf: true,
+      });
+    }
+    for (const peer of meetPeers) {
+      list.push({
+        id: peer.peerId,
+        label: resolveParticipantLabel(peer.peerId, hostRoom?.participants),
+        stream: peer.stream,
+        hasVideo: peer.hasVideo,
+        hasAudio: peer.hasAudio,
+      });
+    }
+    return list;
+  }, [
+    isHost,
+    hostRoom?.host_name,
+    hostRoom?.participants,
+    viewerParticipantId,
+    viewerSession?.displayName,
+    meetLocal.joined,
+    meetLocal.micOn,
+    meetLocal.camOn,
+    meetLocal.localStream,
+    meetPeers,
+  ]);
+
+  const handleTogglePin = useCallback((id: string) => {
+    setPinnedMeetId((cur) => (cur === id ? null : id));
+    setStageView('spotlight');
+  }, []);
+
   const handleUndoAnnotation = useCallback(() => {
     const actorId = isHost ? 'p_host' : viewerSession?.participantId || 'viewer';
     const ev: AnnotationEvent = { kind: 'undo', actor_id: actorId };
@@ -479,12 +621,14 @@ export function SessionWorkspace({
     handleEmitAnnotation(ev);
   }, [handleEmitAnnotation]);
 
-  // Reset annotations cleanly when switching rooms.
+  // Reset annotations & stage view cleanly when switching rooms.
   useEffect(() => {
     if (!activeRoomId) return;
     annotationStoreRef.current.applyEvent({ kind: 'clear' });
     setAnnotationRevision((r) => r + 1);
     setAnnotationTool('off');
+    setStageView('screen');
+    setPinnedMeetId(null);
   }, [activeRoomId]);
 
   // Route viewer remote desktop <video> audio to selected speaker when setSinkId is supported.
@@ -1024,7 +1168,7 @@ export function SessionWorkspace({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!canControl || annotationTool !== 'off') return;
+    if (!canControl || annotationTool !== 'off' || stageView !== 'screen') return;
     const now = performance.now();
     if (now - lastMoveRef.current < 16) return;
     lastMoveRef.current = now;
@@ -1033,7 +1177,7 @@ export function SessionWorkspace({
   };
 
   const handlePointerButton = (e: React.PointerEvent<HTMLDivElement>, pressed: boolean) => {
-    if (!canControl || annotationTool !== 'off') return;
+    if (!canControl || annotationTool !== 'off' || stageView !== 'screen') return;
     if (pressed) {
       keyTrapRef.current?.focus({ preventScroll: true });
       try {
@@ -1606,42 +1750,59 @@ export function SessionWorkspace({
               muted
               playsInline
               className={`h-full max-h-[82vh] w-full object-contain transition-opacity ${
-                hostPreviewStream ? 'opacity-100' : 'pointer-events-none opacity-0'
+                stageView !== 'screen'
+                  ? 'hidden'
+                  : hostPreviewStream
+                    ? 'opacity-100'
+                    : 'pointer-events-none opacity-0'
               }`}
             />
-            <AnnotationCanvas
-              stageRef={stageRef}
-              videoRef={hostVideoRef}
-              fitMode="fit"
-              store={annotationStoreRef.current}
-              revision={annotationRevision}
-              tool={annotationTool}
-              color={annotationColor}
-              selfActorId="p_host"
-              selfActorName={`${hostRoom?.host_name ?? 'Host'} (Host)`}
-              onEmit={handleEmitAnnotation}
-            />
-            {!hostPreviewStream && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
-                <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-[#B8C8FF]">
-                  <MonitorUp className="h-5 w-5" />
-                </div>
-                <h2 className="mt-4 text-[15px] font-semibold tracking-tight text-white">
-                  Choose a screen or window to share
-                </h2>
-                <p className="mt-1 max-w-sm text-xs leading-relaxed text-[#9EA6B4]">
-                  Uses your OS native screen picker (Wayland, macOS, or Windows). Drop files
-                  anywhere on this stage to share with viewers.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void startHostScreenShare()}
-                  className="ta-primary-shadow mt-5 inline-flex h-9 items-center gap-2 rounded-md bg-accent px-4 text-xs font-medium text-accent-ink transition hover:bg-accent-hover"
-                >
-                  <MonitorUp className="h-4 w-4" />
-                  Share Screen
-                </button>
-              </div>
+            {stageView === 'screen' ? (
+              <>
+                <AnnotationCanvas
+                  stageRef={stageRef}
+                  videoRef={hostVideoRef}
+                  fitMode="fit"
+                  store={annotationStoreRef.current}
+                  revision={annotationRevision}
+                  tool={annotationTool}
+                  color={annotationColor}
+                  selfActorId="p_host"
+                  selfActorName={`${hostRoom?.host_name ?? 'Host'} (Host)`}
+                  onEmit={handleEmitAnnotation}
+                />
+                {!hostPreviewStream && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-[#B8C8FF]">
+                      <MonitorUp className="h-5 w-5" />
+                    </div>
+                    <h2 className="mt-4 text-[15px] font-semibold tracking-tight text-white">
+                      Choose a screen or window to share
+                    </h2>
+                    <p className="mt-1 max-w-sm text-xs leading-relaxed text-[#9EA6B4]">
+                      Uses your OS native screen picker (Wayland, macOS, or Windows). Drop files
+                      anywhere on this stage to share with viewers.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void startHostScreenShare()}
+                      className="ta-primary-shadow mt-5 inline-flex h-9 items-center gap-2 rounded-md bg-accent px-4 text-xs font-medium text-accent-ink transition hover:bg-accent-hover"
+                    >
+                      <MonitorUp className="h-4 w-4" />
+                      Share Screen
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : (
+              <MeetStageGrid
+                mode={stageView}
+                participants={stageParticipants}
+                pinnedId={pinnedMeetId}
+                onTogglePin={handleTogglePin}
+                onJoinMic={handleToggleMeetMic}
+                onJoinCam={handleToggleMeetCam}
+              />
             )}
             {dragOver && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/75 backdrop-blur-xs">
@@ -1780,6 +1941,78 @@ export function SessionWorkspace({
                 </>
               )}
 
+              <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
+
+              <button
+                type="button"
+                aria-label={t('stage.screen')}
+                aria-pressed={stageView === 'screen'}
+                title={t('stage.screen')}
+                onClick={() => setStageView('screen')}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                  stageView === 'screen'
+                    ? 'bg-accent-soft text-accent-text'
+                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                }`}
+              >
+                <Monitor className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
+                aria-label={t('stage.grid')}
+                aria-pressed={stageView === 'grid'}
+                title={t('stage.grid')}
+                onClick={() => setStageView('grid')}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                  stageView === 'grid'
+                    ? 'bg-accent-soft text-accent-text'
+                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
+                aria-label={t('stage.spotlight')}
+                aria-pressed={stageView === 'spotlight'}
+                title={t('stage.spotlight')}
+                onClick={() => setStageView('spotlight')}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                  stageView === 'spotlight'
+                    ? 'bg-accent-soft text-accent-text'
+                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                }`}
+              >
+                <Focus className="h-3.5 w-3.5" />
+              </button>
+
+              {isSessionRecordingSupported() && (
+                <button
+                  type="button"
+                  aria-label={isRecording ? t('record.stop') : t('record.start')}
+                  title={isRecording ? t('record.stop') : t('record.start')}
+                  onClick={() => void handleToggleRecording()}
+                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition ${
+                    isRecording
+                      ? 'bg-danger-soft text-danger-text'
+                      : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                  }`}
+                >
+                  {isRecording ? (
+                    <>
+                      <Square className="h-3 w-3 fill-current" />
+                      <span className="font-mono tabular-nums">
+                        {formatRecordingDuration(recordingSec)}
+                      </span>
+                    </>
+                  ) : (
+                    <CircleDot className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              )}
+
               <button
                 type="button"
                 aria-label="Toggle fullscreen"
@@ -1854,27 +2087,53 @@ export function SessionWorkspace({
               }}
               className={`h-full max-h-[82vh] w-full transition-opacity ${
                 fitMode === 'fit' ? 'object-contain' : 'object-none'
-              } ${remoteVideoReady ? 'opacity-100' : 'opacity-0'}`}
+              } ${stageView !== 'screen' ? 'hidden' : remoteVideoReady ? 'opacity-100' : 'opacity-0'}`}
             />
-            <RemoteTouchLayer
-              stageRef={stageRef}
-              videoRef={remoteVideoRef}
-              enabled={canControl && annotationTool === 'off'}
-              send={sendHID}
-              fitMode={fitMode}
-            />
-            <AnnotationCanvas
-              stageRef={stageRef}
-              videoRef={remoteVideoRef}
-              fitMode={fitMode}
-              store={annotationStoreRef.current}
-              revision={annotationRevision}
-              tool={annotationTool}
-              color={annotationColor}
-              selfActorId={viewerParticipantId || 'viewer'}
-              selfActorName={viewerSession?.displayName || 'Viewer'}
-              onEmit={handleEmitAnnotation}
-            />
+            {stageView === 'screen' ? (
+              <>
+                <RemoteTouchLayer
+                  stageRef={stageRef}
+                  videoRef={remoteVideoRef}
+                  enabled={canControl && annotationTool === 'off'}
+                  send={sendHID}
+                  fitMode={fitMode}
+                />
+                <AnnotationCanvas
+                  stageRef={stageRef}
+                  videoRef={remoteVideoRef}
+                  fitMode={fitMode}
+                  store={annotationStoreRef.current}
+                  revision={annotationRevision}
+                  tool={annotationTool}
+                  color={annotationColor}
+                  selfActorId={viewerParticipantId || 'viewer'}
+                  selfActorName={viewerSession?.displayName || 'Viewer'}
+                  onEmit={handleEmitAnnotation}
+                />
+                {!remoteVideoReady && (
+                  <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
+                    <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/15 border-t-accent" />
+                    <p className="mt-4 text-sm font-medium text-white">
+                      {rtcSnap.connectionState === 'connected'
+                        ? t('session.waitingForHost')
+                        : t('session.connecting')}
+                    </p>
+                    <p className="mt-1 text-xs text-[#8F98A8]">
+                      {t('session.videoStartsAutomatically')} {t('session.dropFilesHint')}
+                    </p>
+                  </div>
+                )}
+              </>
+            ) : (
+              <MeetStageGrid
+                mode={stageView}
+                participants={stageParticipants}
+                pinnedId={pinnedMeetId}
+                onTogglePin={handleTogglePin}
+                onJoinMic={handleToggleMeetMic}
+                onJoinCam={handleToggleMeetCam}
+              />
+            )}
             {hudVisible && (
               <div
                 data-touch-ui="true"
@@ -1889,19 +2148,6 @@ export function SessionWorkspace({
                   hostStats={rtcSnap.hostStats}
                   visible={hudVisible}
                 />
-              </div>
-            )}
-            {!remoteVideoReady && (
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
-                <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/15 border-t-accent" />
-                <p className="mt-4 text-sm font-medium text-white">
-                  {rtcSnap.connectionState === 'connected'
-                    ? t('session.waitingForHost')
-                    : t('session.connecting')}
-                </p>
-                <p className="mt-1 text-xs text-[#8F98A8]">
-                  {t('session.videoStartsAutomatically')} {t('session.dropFilesHint')}
-                </p>
               </div>
             )}
             {dragOver && (
@@ -2049,69 +2295,76 @@ export function SessionWorkspace({
                 <Expand className="h-3.5 w-3.5" />
               </button>
 
+              <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
+
               <button
                 type="button"
-                aria-label={t('annotate.laser')}
-                title={t('annotate.laser')}
-                onClick={() => setAnnotationTool((cur) => (cur === 'laser' ? 'off' : 'laser'))}
+                aria-label={t('stage.screen')}
+                aria-pressed={stageView === 'screen'}
+                title={t('stage.screen')}
+                onClick={() => setStageView('screen')}
                 className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-                  annotationTool === 'laser'
+                  stageView === 'screen'
                     ? 'bg-accent-soft text-accent-text'
                     : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
                 }`}
               >
-                <Crosshair className="h-3.5 w-3.5" />
+                <Monitor className="h-3.5 w-3.5" />
               </button>
 
               <button
                 type="button"
-                aria-label={t('annotate.draw')}
-                title={t('annotate.draw')}
-                onClick={() => setAnnotationTool((cur) => (cur === 'pen' ? 'off' : 'pen'))}
+                aria-label={t('stage.grid')}
+                aria-pressed={stageView === 'grid'}
+                title={t('stage.grid')}
+                onClick={() => setStageView('grid')}
                 className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-                  annotationTool === 'pen'
+                  stageView === 'grid'
                     ? 'bg-accent-soft text-accent-text'
                     : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
                 }`}
               >
-                <PenTool className="h-3.5 w-3.5" />
+                <LayoutGrid className="h-3.5 w-3.5" />
               </button>
 
-              {(annotationTool !== 'off' || annotationStoreRef.current.hasContent()) && (
-                <>
-                  <button
-                    type="button"
-                    aria-label="Cycle annotation color"
-                    title="Cycle annotation color"
-                    onClick={() =>
-                      setAnnotationColorIdx((i) => (i + 1) % ANNOTATION_PALETTE.length)
-                    }
-                    className="inline-flex h-8 w-7 items-center justify-center rounded-md transition hover:bg-surface-hover"
-                  >
-                    <span
-                      className="h-3 w-3 rounded-full ring-1 ring-white/40"
-                      style={{ backgroundColor: annotationColor }}
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('annotate.undo')}
-                    title={t('annotate.undo')}
-                    onClick={handleUndoAnnotation}
-                    className="inline-flex h-8 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
-                  >
-                    <Undo2 className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('annotate.clear')}
-                    title={t('annotate.clear')}
-                    onClick={handleClearAnnotations}
-                    className="inline-flex h-8 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-danger-soft hover:text-danger-text"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </>
+              <button
+                type="button"
+                aria-label={t('stage.spotlight')}
+                aria-pressed={stageView === 'spotlight'}
+                title={t('stage.spotlight')}
+                onClick={() => setStageView('spotlight')}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                  stageView === 'spotlight'
+                    ? 'bg-accent-soft text-accent-text'
+                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                }`}
+              >
+                <Focus className="h-3.5 w-3.5" />
+              </button>
+
+              {isSessionRecordingSupported() && (
+                <button
+                  type="button"
+                  aria-label={isRecording ? t('record.stop') : t('record.start')}
+                  title={isRecording ? t('record.stop') : t('record.start')}
+                  onClick={() => void handleToggleRecording()}
+                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition ${
+                    isRecording
+                      ? 'bg-danger-soft text-danger-text'
+                      : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                  }`}
+                >
+                  {isRecording ? (
+                    <>
+                      <Square className="h-3 w-3 fill-current" />
+                      <span className="font-mono tabular-nums">
+                        {formatRecordingDuration(recordingSec)}
+                      </span>
+                    </>
+                  ) : (
+                    <CircleDot className="h-3.5 w-3.5" />
+                  )}
+                </button>
               )}
 
               <button

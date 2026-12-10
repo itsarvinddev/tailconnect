@@ -358,5 +358,68 @@ describe('stats-worker POST /v1/event & GET /public-stats.json', () => {
     expect(stats.github.total_release_downloads).toBe(1700);
     expect(stats.github.total_downloads).toBe(1700);
     expect(stats.github.synced_at).toBe(FIXED_NOW.toISOString());
+
+    // Shields.io endpoint badge routes reflect live aggregated metrics cleanly.
+    const downloadsBadge = await handleRequest(
+      new Request('https://stats.tailassist.dev/badge/downloads.json'),
+      env,
+      undefined,
+      { now: () => FIXED_NOW },
+    );
+    expect(downloadsBadge.status).toBe(200);
+    expect(downloadsBadge.headers.get('Cache-Control')).toBe('public, max-age=600');
+    expect(await downloadsBadge.json()).toEqual({
+      schemaVersion: 1,
+      label: 'downloads',
+      message: '1.7k',
+      color: '6366f1',
+    });
+
+    const starsBadge = await handleRequest(
+      new Request('https://stats.tailassist.dev/badge/stars.json'),
+      env,
+      undefined,
+      { now: () => FIXED_NOW },
+    );
+    expect(await starsBadge.json()).toEqual({
+      schemaVersion: 1,
+      label: 'stars',
+      message: '412',
+      color: 'f59e0b',
+    });
+
+    const versionBadge = await handleRequest(
+      new Request('https://stats.tailassist.dev/badge/version.json'),
+      env,
+      undefined,
+      { now: () => FIXED_NOW },
+    );
+    expect(await versionBadge.json()).toEqual({
+      schemaVersion: 1,
+      label: 'release',
+      message: 'v1.0.1',
+      color: '3b82f6',
+    });
+
+    const nodesBadge = await handleRequest(
+      new Request('https://stats.tailassist.dev/badge/nodes.json'),
+      env,
+      undefined,
+      { now: () => FIXED_NOW },
+    );
+    expect(await nodesBadge.json()).toEqual({
+      schemaVersion: 1,
+      label: 'active nodes (30d)',
+      message: '0',
+      color: '2563eb',
+    });
+
+    const unknownBadge = await handleRequest(
+      new Request('https://stats.tailassist.dev/badge/unknown.json'),
+      env,
+      undefined,
+      { now: () => FIXED_NOW },
+    );
+    expect(unknownBadge.status).toBe(404);
   });
 });

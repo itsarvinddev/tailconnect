@@ -1,3 +1,4 @@
+import { buildShieldsBadge } from './badges';
 import { queryPublicStats, recordHeartbeat, recordSessionEnd } from './db';
 import { type FetchLike, syncGitHubStats } from './github';
 import { validateTelemetryEvent } from './schema';
@@ -45,6 +46,15 @@ export async function handleRequest(
 
   if (request.method === 'GET' && url.pathname === '/public-stats.json') {
     return handlePublicStats(request, env, now, ctx);
+  }
+
+  if (
+    request.method === 'GET' &&
+    url.pathname.startsWith('/badge/') &&
+    url.pathname.endsWith('.json')
+  ) {
+    const metric = url.pathname.slice('/badge/'.length, -'.json'.length);
+    return handleBadge(request, env, now, metric, ctx);
   }
 
   return jsonResponse({ error: 'not found' }, 404);
@@ -99,6 +109,43 @@ async function handlePublicStats(
   const repo = env.GITHUB_REPO || 'itsarvinddev/tailassist';
   const payload = await queryPublicStats(env.DB, now, repo);
   const response = jsonResponse(payload, 200, {
+    'Cache-Control': `public, max-age=${ttl}`,
+  });
+
+  if (cache && ctx) {
+    ctx.waitUntil(cache.put(cacheKey, response.clone()));
+  }
+  return response;
+}
+
+async function handleBadge(
+  request: Request,
+  env: WorkerEnv,
+  now: Date,
+  metric: string,
+  ctx?: ExecutionContext,
+): Promise<Response> {
+  const ttl = parseCacheTTL(env.PUBLIC_STATS_CACHE_TTL);
+  const cache = getDefaultEdgeCache();
+  const cacheKey = new Request(new URL(`/badge/${metric}.json`, request.url).toString(), {
+    method: 'GET',
+  });
+
+  if (cache) {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      return cached;
+    }
+  }
+
+  const repo = env.GITHUB_REPO || 'itsarvinddev/tailassist';
+  const stats = await queryPublicStats(env.DB, now, repo);
+  const badge = buildShieldsBadge(metric, stats);
+  if (!badge) {
+    return jsonResponse({ error: 'unknown badge metric' }, 404);
+  }
+
+  const response = jsonResponse(badge, 200, {
     'Cache-Control': `public, max-age=${ttl}`,
   });
 

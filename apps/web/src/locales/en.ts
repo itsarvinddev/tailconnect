@@ -137,6 +137,22 @@ export const en = {
   'annotate.draw': 'Draw on screen',
   'annotate.undo': 'Undo stroke',
   'annotate.clear': 'Clear drawings',
+
+  // ── Meet cinema stage layouts ───────────────────────────────────────────────
+  'stage.screen': 'Screen view',
+  'stage.grid': 'Meet gallery grid',
+  'stage.spotlight': 'Meet spotlight',
+  'stage.pin': 'Pin participant',
+  'stage.unpin': 'Unpin participant',
+  'stage.meetEmptyTitle': 'No active voice or video',
+  'stage.meetEmptyHint': 'Turn on Mic or Cam to appear in the Meet gallery or spotlight stage.',
+
+  // ── Local WebM session recording ────────────────────────────────────────────
+  'record.start': 'Record session locally (WebM)',
+  'record.stop': 'Stop recording & save WebM',
+  'record.saved': 'Saved local recording: {filename} ({size})',
+  'record.noVideo': 'Start or wait for screen video before recording.',
+  'record.unsupported': 'Local WebM recording is not supported in this browser.',
 } as const;
 
 export type TranslationKey = keyof typeof en;
