@@ -87,6 +87,34 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				QualityOverride: applied,
 				SentAt:          time.Now().UTC(),
 			})
+		case "control_request":
+			displayName := peerID
+			if room, err := s.manager.GetRoom(roomID); err == nil {
+				if p, ok := findParticipant(room.Participants, peerID); ok && p.DisplayName != "" {
+					displayName = p.DisplayName
+				}
+			}
+			if payload, err := json.Marshal(map[string]any{
+				"control_requested": true,
+				"participant_id":    peerID,
+				"display_name":      displayName,
+			}); err == nil {
+				s.hub.SendTo(roomID, hostParticipantID, protocol.SignalEnvelope{
+					Version:  protocol.Version,
+					Type:     protocol.SignalPermissionUpdate,
+					RoomID:   roomID,
+					SenderID: peerID,
+					TargetID: hostParticipantID,
+					SentAt:   time.Now().UTC(),
+					Payload:  payload,
+				})
+			}
+			s.sendHostNotification(notify.Message{
+				Title:   "TailAssist — Remote Control Requested",
+				Body:    displayName + " is asking for mouse & keyboard control.",
+				Urgency: notify.UrgencyNormal,
+				Key:     "ctrl_req:" + roomID + ":" + peerID,
+			})
 		case "annotation":
 			if msg.Annotation == nil {
 				return nil

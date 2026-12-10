@@ -78,7 +78,19 @@ export interface JoinRoomRequest {
 
 export interface JoinRoomResponse {
   room_id: string;
+  token?: string;
+  pin?: string;
   participant: Participant;
+}
+
+export interface JoinByPINRequest {
+  pin: string;
+  display_name: string;
+  role?: Exclude<ParticipantRole, 'host'>;
+}
+
+export interface DirectConnectRequest {
+  display_name: string;
 }
 
 export interface ApproveParticipantRequest {

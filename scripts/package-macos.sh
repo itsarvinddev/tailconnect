@@ -48,10 +48,14 @@ if [ "$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then
   if [ "$ARCH" = "amd64" ]; then
     SWIFT_ARCH="x86_64"
   fi
-  echo "==> Compiling native macOS AppKit menu-bar launcher (${SWIFT_ARCH})..."
-  swiftc -O -target "${SWIFT_ARCH}-apple-macos13.0" -framework Cocoa \
+  echo "==> Compiling native macOS AppKit + WKWebView window shell (${SWIFT_ARCH})..."
+  swiftc -O -target "${SWIFT_ARCH}-apple-macos13.0" -framework Cocoa -framework WebKit \
     apps/desktop/build/darwin/TailAssistApp.swift \
     -o "$APP_DIR/Contents/MacOS/TailAssist"
+  echo "==> Compiling native macOS CoreGraphics HID injector helper (${SWIFT_ARCH})..."
+  swiftc -O -target "${SWIFT_ARCH}-apple-macos13.0" -framework ApplicationServices -framework CoreGraphics \
+    apps/desktop/build/darwin/TailAssistHID.swift \
+    -o "$APP_DIR/Contents/MacOS/tailassist-hid"
 else
   cat > "$APP_DIR/Contents/MacOS/TailAssist" <<'EOF'
 #!/bin/sh

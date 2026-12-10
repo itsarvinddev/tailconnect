@@ -160,3 +160,67 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 		t.Fatalf("expected probe to succeed via http fallback, got %+v", pr)
 	}
 }
+
+func TestTeamViewerDirectConnectAndJoinByPIN(t *testing.T) {
+	mgr := NewManager(ManagerConfig{HostName: "workstation"})
+	srv := NewServer(ServerConfig{
+		Version: "0.2.0-test",
+		Manager: mgr,
+		Node:    tailnet.NewLocalDevNode("workstation", "127.0.0.1:0"),
+	})
+	defer func() { _ = srv.Close() }()
+
+	// 1. Direct connect from an unverified non-loopback caller must be rejected (403).
+	unauthReq := httptest.NewRequest(http.MethodPost, "/api/connect-request", bytes.NewBufferString(`{"display_name":"Stranger"}`))
+	unauthReq.RemoteAddr = "198.51.100.25:43210"
+	unauthRec := httptest.NewRecorder()
+	srv.GuestHandler().ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for unverified direct connect, got %d: %s", unauthRec.Code, unauthRec.Body.String())
+	}
+
+	// 2. Direct connect from loopback (or WhoIs-verified tailnet peer) auto-creates
+	// a private_tailnet room and enqueues a pending approval request for the host.
+	connReq := httptest.NewRequest(http.MethodPost, "/api/connect-request", bytes.NewBufferString(`{"display_name":"MacBook"}`))
+	connReq.RemoteAddr = "127.0.0.1:43211"
+	connRec := httptest.NewRecorder()
+	srv.ServeHTTP(connRec, connReq)
+	if connRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted on direct connect, got %d: %s", connRec.Code, connRec.Body.String())
+	}
+	var connResp struct {
+		RoomID      string `json:"room_id"`
+		Token       string `json:"token"`
+		PIN         string `json:"pin"`
+		Participant struct {
+			ID            string `json:"id"`
+			ApprovalState string `json:"approval_state"`
+		} `json:"participant"`
+	}
+	if err := json.Unmarshal(connRec.Body.Bytes(), &connResp); err != nil {
+		t.Fatalf("decode direct connect response: %v", err)
+	}
+	if connResp.RoomID == "" || connResp.Token == "" || len(connResp.PIN) != 6 || connResp.Participant.ApprovalState != "pending_approval" {
+		t.Fatalf("unexpected direct connect response: %+v", connResp)
+	}
+
+	// 3. Join-by-PIN works using only the 6-digit PIN without knowing room_id or token.
+	pinBody := `{"pin":"` + connResp.PIN + `","display_name":"iPad"}`
+	pinReq := httptest.NewRequest(http.MethodPost, "/api/rooms/join-by-pin", bytes.NewBufferString(pinBody))
+	pinReq.RemoteAddr = "198.51.100.26:43212"
+	pinRec := httptest.NewRecorder()
+	srv.GuestHandler().ServeHTTP(pinRec, pinReq)
+	if pinRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted on join-by-pin, got %d: %s", pinRec.Code, pinRec.Body.String())
+	}
+	var pinResp struct {
+		RoomID string `json:"room_id"`
+		Token  string `json:"token"`
+	}
+	if err := json.Unmarshal(pinRec.Body.Bytes(), &pinResp); err != nil {
+		t.Fatalf("decode join-by-pin response: %v", err)
+	}
+	if pinResp.RoomID != connResp.RoomID || pinResp.Token != connResp.Token {
+		t.Fatalf("join-by-pin returned mismatched room/token: %+v vs %+v", pinResp, connResp)
+	}
+}

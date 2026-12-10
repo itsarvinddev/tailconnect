@@ -191,6 +191,34 @@ func (m *Manager) GetRoom(roomID string) (protocol.Room, error) {
 	return m.snapshotLocked(rec), nil
 }
 
+// FindRoomByPIN finds the newest active (non-closed, non-expired) room matching
+// the provided 6-digit PIN using constant-time comparison.
+func (m *Manager) FindRoomByPIN(pin string) (protocol.Room, error) {
+	cleanPIN := strings.TrimSpace(pin)
+	if len(cleanPIN) != 6 {
+		return protocol.Room{}, ErrInvalidPIN
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	now := m.now()
+	var matched *roomRecord
+	for _, rec := range m.rooms {
+		if rec.room.Closed || now.After(rec.room.ExpiresAt) {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(rec.room.PIN), []byte(cleanPIN)) == 1 {
+			if matched == nil || rec.room.CreatedAt.After(matched.room.CreatedAt) {
+				matched = rec
+			}
+		}
+	}
+	if matched == nil {
+		return protocol.Room{}, ErrInvalidPIN
+	}
+	return m.snapshotLocked(matched), nil
+}
+
 // CloseRoom terminates a room and revokes all non-host participants.
 func (m *Manager) CloseRoom(roomID string) (protocol.Room, error) {
 	room, _, err := m.CloseRoomWithSummary(roomID)

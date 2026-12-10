@@ -208,8 +208,12 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 	s.captureReq = savedReq
 	s.captureAllowTest = allowTest
 	s.captureMu.Unlock()
-	if s.rtc != nil && (req.Codec == "h264" || req.Codec == "vp8") {
-		s.rtc.SetPreferredVideoCodec(req.Codec)
+	if s.rtc != nil {
+		// Ensure native OS capture frames are never blocked by a stale browser publisher.
+		s.rtc.ClearScreenPublisher()
+		if req.Codec == "h264" || req.Codec == "vp8" {
+			s.rtc.SetPreferredVideoCodec(req.Codec)
+		}
 	}
 	s.updateInputDisplayMapping(context.Background(), displayID)
 	return nil

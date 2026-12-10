@@ -461,6 +461,25 @@ func (m *Manager) relayHostScreenTrack(roomID string, pub *PionPeerSession, remo
 	}
 }
 
+// ClearScreenPublisher detaches any browser getDisplayMedia publisher across
+// rooms so native OS capture frames flow immediately to all connected viewers.
+func (m *Manager) ClearScreenPublisher() {
+	m.mu.Lock()
+	var stale []*PionPeerSession
+	for _, rs := range m.rooms {
+		if rs.screenPub != nil {
+			stale = append(stale, rs.screenPub)
+			rs.screenPub = nil
+			rs.screenPubSSRC = 0
+		}
+	}
+	m.rebuildNativeTargetsLocked()
+	m.mu.Unlock()
+	for _, s := range stale {
+		_ = s.Close()
+	}
+}
+
 // BroadcastVideoSample pushes an encoded VP8 video frame to every connected
 // peer's outbound screen track.
 func (m *Manager) BroadcastVideoSample(data []byte, duration time.Duration) {

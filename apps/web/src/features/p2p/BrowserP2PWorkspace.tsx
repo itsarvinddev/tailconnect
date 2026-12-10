@@ -65,7 +65,8 @@ interface PendingKnock {
   displayName: string;
 }
 
-type DrawerTab = 'chat' | 'files' | 'clipboard' | null;
+type DrawerTab = 'activity' | null;
+type B2BComposerMode = 'chat' | 'clipboard';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -126,8 +127,9 @@ export function BrowserP2PWorkspace({ config, onExit }: BrowserP2PWorkspaceProps
   const [remoteLaser, setRemoteLaser] = useState<B2BLaserPoint | null>(null);
   const [hasRemoteStream, setHasRemoteStream] = useState(false);
 
-  // Drawer state
-  const [drawer, setDrawer] = useState<DrawerTab>('chat');
+  // Unified Chat, Files & Clipboard drawer state
+  const [drawer, setDrawer] = useState<DrawerTab>('activity');
+  const [composerMode, setComposerMode] = useState<B2BComposerMode>('chat');
   const [messages, setMessages] = useState<B2BChatMessage[]>([]);
   const [chatDraft, setChatDraft] = useState('');
   const [files, setFiles] = useState<B2BFileProgress[]>([]);
@@ -1075,56 +1077,25 @@ export function BrowserP2PWorkspace({ config, onExit }: BrowserP2PWorkspaceProps
 
             <button
               type="button"
-              onClick={() => setDrawer((d) => (d === 'chat' ? null : 'chat'))}
-              title="P2P Chat"
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-md border transition ${
-                drawer === 'chat'
+              onClick={() => setDrawer((d) => (d === 'activity' ? null : 'activity'))}
+              title="Chat, Files & Clipboard"
+              className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition ${
+                drawer === 'activity'
                   ? 'border-accent bg-accent-soft text-accent-text'
                   : 'border-line bg-canvas text-ink-2 hover:bg-surface-hover'
               }`}
             >
               <MessageSquare className="h-3.5 w-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setDrawer((d) => (d === 'files' ? null : 'files'))}
-              title="P2P Files (SHA-256)"
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-md border transition ${
-                drawer === 'files'
-                  ? 'border-accent bg-accent-soft text-accent-text'
-                  : 'border-line bg-canvas text-ink-2 hover:bg-surface-hover'
-              }`}
-            >
-              <FileUp className="h-3.5 w-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setDrawer((d) => (d === 'clipboard' ? null : 'clipboard'))}
-              title="P2P Clipboard"
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-md border transition ${
-                drawer === 'clipboard'
-                  ? 'border-accent bg-accent-soft text-accent-text'
-                  : 'border-line bg-canvas text-ink-2 hover:bg-surface-hover'
-              }`}
-            >
-              <Clipboard className="h-3.5 w-3.5" />
+              Share
             </button>
           </div>
         </section>
 
-        {/* Right Collaboration Drawer (Chat / SHA-256 P2P Files / Clipboard) */}
-        {drawer && (
+        {/* Unified Right Collaboration Drawer (Chat + SHA-256 P2P Files + Clipboard) */}
+        {drawer === 'activity' && (
           <aside className="flex w-80 shrink-0 flex-col border-l border-line bg-rail">
             <div className="flex h-10 items-center justify-between border-b border-line px-3">
-              <span className="text-xs font-semibold uppercase tracking-wide text-ink-2">
-                {drawer === 'chat'
-                  ? 'P2P Chat'
-                  : drawer === 'files'
-                    ? 'P2P Files (SHA-256)'
-                    : 'P2P Clipboard'}
-              </span>
+              <span className="text-xs font-semibold text-ink">Chat, Files &amp; Clipboard</span>
               <button
                 type="button"
                 onClick={() => setDrawer(null)}
@@ -1135,30 +1106,133 @@ export function BrowserP2PWorkspace({ config, onExit }: BrowserP2PWorkspaceProps
               </button>
             </div>
 
-            {drawer === 'chat' && (
-              <>
-                <div className="flex-1 space-y-2 overflow-y-auto p-3">
-                  {messages.length === 0 ? (
-                    <p className="py-8 text-center text-xs text-ink-3">
-                      End-to-end encrypted WebRTC chat.
-                    </p>
-                  ) : (
-                    messages.map((m) => (
+            <input
+              ref={fileInputRef}
+              type="file"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0] ?? null;
+                void handleSendFile(f);
+                e.target.value = '';
+              }}
+            />
+
+            <div className="flex items-center gap-1.5 border-b border-line bg-surface/40 px-2.5 py-2">
+              <button
+                type="button"
+                disabled={!isConnected}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md border border-line-strong bg-surface px-2 text-[11px] font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
+              >
+                <FileUp className="h-3.5 w-3.5 text-accent-text" />
+                Send File
+              </button>
+              <button
+                type="button"
+                disabled={!isConnected}
+                onClick={() => setComposerMode((m) => (m === 'clipboard' ? 'chat' : 'clipboard'))}
+                className={`inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition disabled:opacity-50 ${
+                  composerMode === 'clipboard'
+                    ? 'border-accent bg-accent-soft text-accent-text'
+                    : 'border-line-strong bg-surface text-ink hover:bg-surface-hover'
+                }`}
+              >
+                <Clipboard className="h-3.5 w-3.5 text-accent-text" />
+                Clipboard
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+              {messages.length === 0 && files.length === 0 && clipItems.length === 0 ? (
+                <p className="py-8 text-center text-xs text-ink-3">
+                  End-to-end encrypted P2P chat, SHA-256 files, and clipboard share all appear here.
+                </p>
+              ) : (
+                <>
+                  {messages.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`rounded-lg border px-2.5 py-2 text-xs ${
+                        m.fromSelf
+                          ? 'border-accent/30 bg-accent-soft text-ink'
+                          : 'border-line bg-surface text-ink'
+                      }`}
+                    >
+                      <div className="font-medium text-ink-2">{m.senderName}</div>
+                      <p className="mt-0.5 break-words text-ink">{m.body}</p>
+                    </div>
+                  ))}
+
+                  {files.map((f) => {
+                    const pct =
+                      f.size > 0 ? Math.min(100, Math.round((f.bytesDone / f.size) * 100)) : 100;
+                    return (
                       <div
-                        key={m.id}
-                        className={`rounded-lg border px-2.5 py-2 text-xs ${
-                          m.fromSelf
-                            ? 'border-accent/30 bg-accent-soft text-ink'
-                            : 'border-line bg-surface text-ink'
-                        }`}
+                        key={f.id}
+                        className="rounded-lg border border-line-strong bg-surface p-2.5 text-xs"
                       >
-                        <div className="font-medium text-ink-2">{m.senderName}</div>
-                        <p className="mt-0.5 break-words text-ink">{m.body}</p>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-medium text-ink">{f.name}</span>
+                          <span className="shrink-0 font-mono text-[10.5px] text-ink-3">
+                            {formatBytes(f.size)}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-inset">
+                          <div className="h-full bg-accent" style={{ width: `${pct}%` }} />
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-between text-[11px] text-ink-2">
+                          <span>
+                            {f.status === 'completed'
+                              ? f.verified
+                                ? 'SHA-256 verified'
+                                : 'Completed'
+                              : f.status === 'failed'
+                                ? (f.error ?? 'Failed')
+                                : `${f.direction === 'sending' ? 'Sending' : 'Receiving'} ${pct}%`}
+                          </span>
+                          {f.downloadUrl && (
+                            <a
+                              href={f.downloadUrl}
+                              download={f.name}
+                              className="inline-flex items-center gap-1 font-medium text-accent-text hover:underline"
+                            >
+                              <Download className="h-3 w-3" />
+                              Save
+                            </a>
+                          )}
+                        </div>
                       </div>
-                    ))
-                  )}
-                </div>
-                <form onSubmit={handleSendChat} className="flex gap-1.5 border-t border-line p-2.5">
+                    );
+                  })}
+
+                  {clipItems.map((item) => (
+                    <div
+                      key={`${item.sentAt}-${item.sha256 || item.text.slice(0, 24)}`}
+                      className="rounded-lg border border-line bg-inset p-2.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between text-[11px] text-ink-3">
+                        <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold uppercase text-accent-text">
+                          <Clipboard className="h-3 w-3" />
+                          {item.senderName}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopy(`clip-${item.sentAt}`, item.text)}
+                          className="text-accent-text hover:underline"
+                        >
+                          {copiedKey === `clip-${item.sentAt}` ? 'Copied' : 'Copy'}
+                        </button>
+                      </div>
+                      <p className="mt-1 break-words font-mono text-[11px] text-ink">{item.text}</p>
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+
+            <div className="border-t border-line p-2.5">
+              {composerMode === 'chat' ? (
+                <form onSubmit={handleSendChat} className="flex gap-1.5">
                   <input
                     type="text"
                     value={chatDraft}
@@ -1176,87 +1250,10 @@ export function BrowserP2PWorkspace({ config, onExit }: BrowserP2PWorkspaceProps
                     <Send className="h-3.5 w-3.5" />
                   </button>
                 </form>
-              </>
-            )}
-
-            {drawer === 'files' && (
-              <div className="flex flex-1 flex-col p-3">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0] ?? null;
-                    void handleSendFile(f);
-                    e.target.value = '';
-                  }}
-                />
-                <button
-                  type="button"
-                  disabled={!isConnected}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="ta-primary-shadow inline-flex h-8 items-center justify-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink hover:bg-accent-hover disabled:opacity-50"
-                >
-                  <FileUp className="h-3.5 w-3.5" />
-                  Send File Directly P2P
-                </button>
-                <div className="mt-3 flex-1 space-y-2 overflow-y-auto">
-                  {files.length === 0 ? (
-                    <p className="py-8 text-center text-xs text-ink-3">
-                      Files stream chunked over SCTP with SHA-256 verification. Zero server storage.
-                    </p>
-                  ) : (
-                    files.map((f) => {
-                      const pct =
-                        f.size > 0 ? Math.min(100, Math.round((f.bytesDone / f.size) * 100)) : 100;
-                      return (
-                        <div
-                          key={f.id}
-                          className="rounded-lg border border-line bg-surface p-2.5 text-xs"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate font-medium text-ink">{f.name}</span>
-                            <span className="shrink-0 font-mono text-[10.5px] text-ink-3">
-                              {formatBytes(f.size)}
-                            </span>
-                          </div>
-                          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-inset">
-                            <div className="h-full bg-accent" style={{ width: `${pct}%` }} />
-                          </div>
-                          <div className="mt-1.5 flex items-center justify-between text-[11px] text-ink-2">
-                            <span>
-                              {f.status === 'completed'
-                                ? f.verified
-                                  ? 'SHA-256 verified'
-                                  : 'Completed'
-                                : f.status === 'failed'
-                                  ? (f.error ?? 'Failed')
-                                  : `${f.direction === 'sending' ? 'Sending' : 'Receiving'} ${pct}%`}
-                            </span>
-                            {f.downloadUrl && (
-                              <a
-                                href={f.downloadUrl}
-                                download={f.name}
-                                className="inline-flex items-center gap-1 font-medium text-accent-text hover:underline"
-                              >
-                                <Download className="h-3 w-3" />
-                                Save
-                              </a>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            )}
-
-            {drawer === 'clipboard' && (
-              <div className="flex flex-1 flex-col p-3">
-                <form onSubmit={(e) => void handleSendClipboard(e)} className="space-y-2">
+              ) : (
+                <form onSubmit={(e) => void handleSendClipboard(e)} className="space-y-1.5">
                   <textarea
-                    rows={3}
+                    rows={2}
                     value={clipDraft}
                     onChange={(e) => setClipDraft(e.target.value)}
                     disabled={!isConnected}
@@ -1268,34 +1265,14 @@ export function BrowserP2PWorkspace({ config, onExit }: BrowserP2PWorkspaceProps
                   <button
                     type="submit"
                     disabled={!isConnected || !clipDraft.trim()}
-                    className="ta-primary-shadow inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-accent text-xs font-medium text-accent-ink hover:bg-accent-hover disabled:opacity-50"
+                    className="ta-primary-shadow inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-md bg-accent text-xs font-medium text-accent-ink hover:bg-accent-hover disabled:opacity-50"
                   >
-                    <Clipboard className="h-3.5 w-3.5" />
-                    Send to Peer
+                    <Clipboard className="h-3 w-3" />
+                    Send to Peer Clipboard
                   </button>
                 </form>
-                <div className="mt-3 flex-1 space-y-2 overflow-y-auto">
-                  {clipItems.map((item) => (
-                    <div
-                      key={`${item.sentAt}-${item.sha256 || item.text.slice(0, 24)}`}
-                      className="rounded-lg border border-line bg-surface p-2.5 text-xs"
-                    >
-                      <div className="flex items-center justify-between text-[11px] text-ink-3">
-                        <span>{item.senderName}</span>
-                        <button
-                          type="button"
-                          onClick={() => void handleCopy(`clip-${item.sentAt}`, item.text)}
-                          className="text-accent-text hover:underline"
-                        >
-                          {copiedKey === `clip-${item.sentAt}` ? 'Copied' : 'Copy'}
-                        </button>
-                      </div>
-                      <p className="mt-1 break-words font-mono text-[11px] text-ink">{item.text}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+              )}
+            </div>
           </aside>
         )}
       </div>

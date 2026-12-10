@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"runtime"
 	"strconv"
@@ -191,6 +192,8 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("GET /api/ice", s.handleICEServers)
 	s.mux.HandleFunc("GET /api/rooms", s.handleListRooms)
 	s.mux.HandleFunc("POST /api/rooms", s.handleCreateRoom)
+	s.mux.HandleFunc("POST /api/rooms/join-by-pin", s.handleJoinByPIN)
+	s.mux.HandleFunc("POST /api/connect-request", s.handleDirectConnectRequest)
 	s.mux.HandleFunc("GET /api/rooms/{id}", s.handleGetRoom)
 	s.mux.HandleFunc("DELETE /api/rooms/{id}", s.handleCloseRoom)
 	s.mux.HandleFunc("POST /api/rooms/{id}/join", s.handleJoinRoom)
@@ -264,6 +267,8 @@ func NewServer(cfg ServerConfig) *Server {
 	s.guestMux.HandleFunc("GET /api/b2b/rooms/{id}/ws", s.handleB2BWS)
 	s.guestMux.HandleFunc("GET /api/audio/models/deepfilternet3", s.handleAudioModelStatus)
 	s.guestMux.HandleFunc("GET /api/audio/models/deepfilternet3/assets/{file}", s.handleAudioModelAsset)
+	s.guestMux.HandleFunc("POST /api/rooms/join-by-pin", s.handleJoinByPIN)
+	s.guestMux.HandleFunc("POST /api/connect-request", s.handleDirectConnectRequest)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/join", s.handleJoinRoom)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/ws", s.handleRoomWS)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/meet", s.handleGuestMeetStatus)
@@ -586,6 +591,242 @@ func (s *Server) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
 		RoomID:      roomID,
 		Participant: participant,
 	})
+}
+
+// handleJoinByPIN allows TeamViewer-style joining using only a 6-digit Session
+// PIN (without needing to copy-paste a full room_id + token invite URL).
+func (s *Server) handleJoinByPIN(w http.ResponseWriter, r *http.Request) {
+	var req protocol.JoinByPINRequest
+	if err := decodeStrictJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	cleanPIN := strings.TrimSpace(req.PIN)
+	if len(cleanPIN) != 6 {
+		writeError(w, http.StatusBadRequest, "invalid_pin", "pin must be a 6-digit code")
+		return
+	}
+	displayName := strings.TrimSpace(req.DisplayName)
+	if displayName == "" {
+		displayName = "Remote User"
+	}
+
+	room, err := s.manager.FindRoomByPIN(cleanPIN)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "invalid_pin", "no active session matches that 6-digit PIN")
+		return
+	}
+
+	var who tailnet.WhoIsIdentity
+	if s.node != nil {
+		if resolved, wErr := s.node.WhoIs(r.Context(), r.RemoteAddr); wErr == nil {
+			who = resolved
+		}
+	}
+
+	role := req.Role
+	if role == "" {
+		if who.LoginName != "" {
+			role = protocol.RolePeer
+		} else {
+			role = protocol.RoleGuest
+		}
+	}
+
+	participant, err := s.manager.RequestJoin(room.ID, protocol.JoinRoomRequest{
+		Token:       room.Token,
+		PIN:         cleanPIN,
+		DisplayName: displayName,
+		Role:        role,
+	}, who.LoginName)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+
+	autoApproved := s.maybeAutoApproveTrustedPeer(r.Context(), room.ID, &participant, who)
+	s.finalizeJoinNotificationAndAudit(r.Context(), room.ID, participant, who, autoApproved)
+
+	statusCode := http.StatusAccepted
+	if autoApproved {
+		statusCode = http.StatusOK
+	}
+	writeJSON(w, statusCode, protocol.JoinRoomResponse{
+		RoomID:      room.ID,
+		Token:       room.Token,
+		PIN:         room.PIN,
+		Participant: participant,
+	})
+}
+
+// handleDirectConnectRequest enables TeamViewer-style 1-click "Connect" between
+// Desktop Apps on the same Tailscale tailnet. Strictly verifies Tailscale WhoIs
+// (or local loopback in dev-local) — public Funnel guests are always rejected.
+// Reuses the host's active room or automatically opens a private_tailnet room
+// and notifies the host to approve Remote Control or View Only.
+func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Request) {
+	var req protocol.DirectConnectRequest
+	if err := decodeOptionalJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+
+	var who tailnet.WhoIsIdentity
+	if s.node != nil {
+		if resolved, wErr := s.node.WhoIs(r.Context(), r.RemoteAddr); wErr == nil {
+			who = resolved
+		}
+	}
+
+	hostIP := net.ParseIP(remoteHost(r.RemoteAddr))
+	isLoopback := hostIP != nil && hostIP.IsLoopback()
+	isSelfIP := hostIP != nil && s.node != nil && s.isSelfTailnetIP(hostIP)
+	if who.LoginName == "" && !isLoopback && !isSelfIP {
+		writeError(w, http.StatusForbidden, "tailnet_identity_required", "direct connect requires a verified Tailscale tailnet peer; guests must join using a 6-digit PIN")
+		return
+	}
+
+	displayName := strings.TrimSpace(req.DisplayName)
+	if displayName == "" {
+		if who.DisplayName != "" {
+			displayName = who.DisplayName
+		} else if who.NodeName != "" {
+			displayName = who.NodeName
+		} else if who.LoginName != "" {
+			displayName = who.LoginName
+		} else {
+			displayName = "Tailnet Peer"
+		}
+	}
+
+	// Reuse the newest active room or automatically open a private_tailnet room.
+	rooms := s.manager.ListRooms()
+	var room protocol.Room
+	if len(rooms) > 0 {
+		room = rooms[0]
+	} else {
+		hostLabel := s.manager.hostName
+		if hostLabel == "" {
+			hostLabel = "TailAssist"
+		}
+		var createErr error
+		room, createErr = s.manager.CreateRoom(protocol.CreateRoomRequest{
+			Title: hostLabel + " Remote Assist",
+			Mode:  protocol.RoomModePrivateTailnet,
+		})
+		if createErr != nil {
+			writeManagerError(w, createErr)
+			return
+		}
+		s.recordAudit(r.Context(), room.ID, "p_host", "room.created", map[string]any{
+			"title":   room.Title,
+			"mode":    room.Mode,
+			"trigger": "direct_connect_request",
+		})
+	}
+
+	participant, err := s.manager.RequestJoin(room.ID, protocol.JoinRoomRequest{
+		Token:       room.Token,
+		PIN:         room.PIN,
+		DisplayName: displayName,
+		Role:        protocol.RolePeer,
+	}, who.LoginName)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+
+	autoApproved := s.maybeAutoApproveTrustedPeer(r.Context(), room.ID, &participant, who)
+	s.finalizeJoinNotificationAndAudit(r.Context(), room.ID, participant, who, autoApproved)
+
+	statusCode := http.StatusAccepted
+	if autoApproved {
+		statusCode = http.StatusOK
+	}
+	writeJSON(w, statusCode, protocol.JoinRoomResponse{
+		RoomID:      room.ID,
+		Token:       room.Token,
+		PIN:         room.PIN,
+		Participant: participant,
+	})
+}
+
+func (s *Server) maybeAutoApproveTrustedPeer(ctx context.Context, roomID string, participant *protocol.Participant, who tailnet.WhoIsIdentity) bool {
+	if who.LoginName == "" || participant.Role == protocol.RoleGuest {
+		return false
+	}
+	existingStored, hasStored := s.findStoredPeerByLogin(ctx, who.LoginName)
+	if !hasStored || !existingStored.Trusted {
+		return false
+	}
+	approved, err := s.manager.ApproveParticipant(roomID, protocol.ApproveParticipantRequest{
+		ParticipantID: participant.ID,
+		GrantInput:    existingStored.AllowInputDefault,
+	})
+	if err != nil {
+		return false
+	}
+	*participant = approved
+	if existingStored.AllowInputDefault {
+		s.inputGuard.Grant(participant.ID)
+	}
+	return true
+}
+
+func (s *Server) finalizeJoinNotificationAndAudit(ctx context.Context, roomID string, participant protocol.Participant, who tailnet.WhoIsIdentity, autoApproved bool) {
+	s.notifyApprovalChange(roomID, participant, "")
+	if autoApproved {
+		s.sendHostNotification(notify.Message{
+			Title:   "TailAssist — Trusted Peer Connected",
+			Body:    participant.DisplayName + " connected automatically (" + who.LoginName + ").",
+			Urgency: notify.UrgencyNormal,
+			Key:     "trusted:" + roomID + ":" + participant.ID,
+		})
+	} else if participant.ApprovalState == protocol.ApprovalPending {
+		s.sendHostNotification(notify.Message{
+			Title:   "TailAssist — Incoming Remote Assist Request",
+			Body:    participant.DisplayName + " wants to connect to your computer.",
+			Urgency: notify.UrgencyNormal,
+			Key:     "knock:" + roomID + ":" + participant.ID,
+		})
+	}
+	if s.store != nil {
+		peerID := participant.ID
+		createdAt := participant.JoinedAt
+		trusted := false
+		allowInputDefault := false
+		if who.LoginName != "" {
+			peerID = canonicalTailnetPeerID(who.LoginName)
+			if existingStored, hasStored := s.findStoredPeerByLogin(ctx, who.LoginName); hasStored {
+				peerID = existingStored.ID
+				trusted = existingStored.Trusted
+				allowInputDefault = existingStored.AllowInputDefault
+				if !existingStored.CreatedAt.IsZero() {
+					createdAt = existingStored.CreatedAt
+				}
+			}
+		}
+		_ = s.store.UpsertPeer(ctx, storage.PeerRecord{
+			ID:                peerID,
+			NodeStableID:      who.NodeStableID,
+			DisplayName:       participant.DisplayName,
+			TailnetLogin:      participant.TailnetLogin,
+			Trusted:           trusted,
+			AllowInputDefault: allowInputDefault,
+			LastSeenAt:        participant.JoinedAt,
+			CreatedAt:         createdAt,
+		})
+		action := "room.join_requested"
+		if autoApproved {
+			action = "room.participant_auto_approved"
+		}
+		s.recordAudit(ctx, roomID, participant.ID, action, map[string]any{
+			"display_name":  participant.DisplayName,
+			"role":          participant.Role,
+			"tailnet_login": participant.TailnetLogin,
+			"grant_input":   participant.InputGranted,
+		})
+	}
 }
 
 func (s *Server) handleApproveParticipant(w http.ResponseWriter, r *http.Request) {

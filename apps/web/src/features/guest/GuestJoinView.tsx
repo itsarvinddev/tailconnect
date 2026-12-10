@@ -15,6 +15,9 @@ interface GuestJoinViewProps {
   roomId: string;
   token: string;
   initialPin?: string;
+  initialParticipantId?: string;
+  initialApprovalState?: ApprovalState;
+  initialDisplayName?: string;
   remoteHostLabel?: string;
   onExitGuestMode: () => void;
 }
@@ -25,16 +28,21 @@ export function GuestJoinView({
   roomId,
   token,
   initialPin,
+  initialParticipantId,
+  initialApprovalState,
+  initialDisplayName,
   remoteHostLabel,
   onExitGuestMode,
 }: GuestJoinViewProps) {
-  const [displayName, setDisplayName] = useState('');
+  const [displayName, setDisplayName] = useState(initialDisplayName ?? '');
   const [pinDigits, setPinDigits] = useState<string[]>(() => {
     const cleaned = (initialPin ?? '').replace(/\D/g, '').slice(0, 6);
     return Array.from({ length: 6 }, (_, i) => cleaned[i] ?? '');
   });
-  const [participantId, setParticipantId] = useState<string | null>(null);
-  const [approvalState, setApprovalState] = useState<ApprovalState | null>(null);
+  const [participantId, setParticipantId] = useState<string | null>(initialParticipantId ?? null);
+  const [approvalState, setApprovalState] = useState<ApprovalState | null>(
+    initialApprovalState ?? null,
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);

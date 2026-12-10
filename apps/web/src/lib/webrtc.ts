@@ -209,6 +209,11 @@ export class TailAssistWebRTC {
     return true;
   }
 
+  /** Asks the host to grant remote mouse & keyboard control to this viewer. */
+  requestControl(): boolean {
+    return this.sendControl({ kind: 'control_request' });
+  }
+
   /**
    * Emits a collaborative laser pointer or freehand annotation event. Uses the
    * open WebRTC `control` DataChannel when available for sub-10ms P2P delivery

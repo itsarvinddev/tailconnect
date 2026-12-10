@@ -55,6 +55,7 @@ export interface AnnotationEvent {
 
 export type ControlMessageKind =
   | 'permission_update'
+  | 'control_request'
   | 'panic_cut'
   | 'input_denied'
   | 'input_ack'

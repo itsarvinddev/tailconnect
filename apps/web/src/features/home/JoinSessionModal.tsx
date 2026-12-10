@@ -1,3 +1,4 @@
+import type { ApprovalState } from '@tailassist/protocol';
 import { ArrowRight, Globe, Laptop, Link2, X } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../../lib/api';
@@ -5,6 +6,7 @@ import {
   buildRemoteProxyPrefix,
   isSameBrowserOrigin,
   parseJoinTarget,
+  setApiBasePath,
 } from '../../lib/remoteTarget';
 
 export type JoinModalResult =
@@ -15,6 +17,9 @@ export type JoinModalResult =
       roomId: string;
       token: string;
       pin?: string;
+      participantId?: string;
+      approvalState?: ApprovalState;
+      displayName?: string;
     }
   | {
       kind: 'b2b_room';
@@ -30,11 +35,17 @@ export type JoinModalResult =
 
 interface JoinSessionModalProps {
   hasLocalAgent: boolean;
+  displayName?: string;
   onClose: () => void;
   onResolved: (result: JoinModalResult) => void;
 }
 
-export function JoinSessionModal({ hasLocalAgent, onClose, onResolved }: JoinSessionModalProps) {
+export function JoinSessionModal({
+  hasLocalAgent,
+  displayName,
+  onClose,
+  onResolved,
+}: JoinSessionModalProps) {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -119,7 +130,7 @@ export function JoinSessionModal({ hasLocalAgent, onClose, onResolved }: JoinSes
       return;
     }
 
-    // Bare Tailscale hostname / IP (App-to-App direct machine probe)
+    // Bare Tailscale hostname / IP (App-to-App direct in-app TeamViewer connect)
     if (parsed.kind === 'direct_host') {
       if (!hasLocalAgent) {
         const url = /^https?:\/\//i.test(parsed.target)
@@ -132,16 +143,37 @@ export function JoinSessionModal({ hasLocalAgent, onClose, onResolved }: JoinSes
       setBusy(true);
       try {
         const probe = await api.probeRemoteHost(parsed.target);
-        if (!probe.reachable || !probe.scheme) {
+        if (!probe.reachable || !probe.proxy_prefix) {
           setError(
             probe.error
-              ? `Could not reach ${parsed.target} (${probe.error}). Paste the host's full invite link with room & token.`
+              ? `Could not reach ${parsed.target} (${probe.error}). Make sure TailAssist is running on that computer.`
               : `Could not reach TailAssist on ${parsed.target}. Make sure TailAssist is running there.`,
           );
           return;
         }
-        window.open(`${probe.scheme}://${probe.target}`, '_blank', 'noopener,noreferrer');
-        onClose();
+        setApiBasePath(probe.proxy_prefix);
+        try {
+          const resp = await api.directConnect({
+            display_name: displayName?.trim() || 'Remote Peer',
+          });
+          if (!resp.room_id || !resp.token) {
+            throw new Error('Remote host returned an incomplete session response.');
+          }
+          onResolved({
+            kind: 'desktop_room',
+            proxyPrefix: probe.proxy_prefix,
+            hostLabel: probe.target || parsed.target,
+            roomId: resp.room_id,
+            token: resp.token,
+            pin: resp.pin,
+            participantId: resp.participant.id,
+            approvalState: resp.participant.approval_state,
+            displayName: resp.participant.display_name,
+          });
+        } catch (connErr) {
+          setApiBasePath('');
+          throw connErr;
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : `Unable to reach ${parsed.target}`);
       } finally {

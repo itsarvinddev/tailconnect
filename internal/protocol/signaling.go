@@ -148,7 +148,23 @@ func (r JoinRoomRequest) Validate() error {
 // JoinRoomResponse is returned by POST /api/rooms/{id}/join.
 type JoinRoomResponse struct {
 	RoomID      string      `json:"room_id"`
+	Token       string      `json:"token,omitempty"`
+	PIN         string      `json:"pin,omitempty"`
 	Participant Participant `json:"participant"`
+}
+
+// JoinByPINRequest is sent to POST /api/rooms/join-by-pin (TeamViewer-style
+// 6-digit PIN join without needing a full invite URL).
+type JoinByPINRequest struct {
+	PIN         string          `json:"pin"`
+	DisplayName string          `json:"display_name"`
+	Role        ParticipantRole `json:"role,omitempty"`
+}
+
+// DirectConnectRequest is sent to POST /api/connect-request by another verified
+// Tailscale peer clicking "Connect" on this machine in the Desktop App.
+type DirectConnectRequest struct {
+	DisplayName string `json:"display_name"`
 }
 
 // ApproveParticipantRequest is sent to POST /api/rooms/{id}/approve.

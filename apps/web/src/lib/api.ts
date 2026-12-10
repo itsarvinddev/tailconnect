@@ -13,9 +13,11 @@ import type {
   CreateTransferRequest,
   DeviceInvite,
   DeviceInvitesResponse,
+  DirectConnectRequest,
   ErrorResponse,
   HealthResponse,
   ICEServersResponse,
+  JoinByPINRequest,
   JoinRoomRequest,
   JoinRoomResponse,
   ListPeersResponse,
@@ -143,6 +145,18 @@ export const api = {
 
   requestJoin: (roomId: string, req: JoinRoomRequest): Promise<JoinRoomResponse> =>
     requestJSON<JoinRoomResponse>(`/api/rooms/${encodeURIComponent(roomId)}/join`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  joinByPIN: (req: JoinByPINRequest): Promise<JoinRoomResponse> =>
+    requestJSON<JoinRoomResponse>('/api/rooms/join-by-pin', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  directConnect: (req: DirectConnectRequest): Promise<JoinRoomResponse> =>
+    requestJSON<JoinRoomResponse>('/api/connect-request', {
       method: 'POST',
       body: JSON.stringify(req),
     }),

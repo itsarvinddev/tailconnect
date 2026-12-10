@@ -8,4 +8,5 @@ Icon=tailassist
 Terminal=false
 Categories=Network;RemoteAccess;AudioVideo;
 StartupNotify=false
+StartupWMClass=tailassist
 Keywords=remote;desktop;tailscale;webrtc;meet;screen-share;

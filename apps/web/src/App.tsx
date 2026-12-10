@@ -1,4 +1,5 @@
 import type {
+  ApprovalState,
   AuditLogEntry,
   HealthResponse,
   Room,
@@ -6,7 +7,7 @@ import type {
   TailnetPeer,
   TailnetStatusResponse,
 } from '@tailassist/protocol';
-import { Globe, Monitor, Radio, Settings } from 'lucide-react';
+import { Globe, Monitor, MousePointer2, Radio, Settings, UserCheck, UserX } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { TailAssistLogo } from './components/BrandLogo';
 import { ThemeSwitcher } from './components/ThemeSwitcher';
@@ -42,6 +43,9 @@ interface ActiveGuestLink {
   roomId: string;
   token: string;
   initialPin?: string;
+  initialParticipantId?: string;
+  initialApprovalState?: ApprovalState;
+  initialDisplayName?: string;
   proxyPrefix?: string;
   remoteHostLabel?: string;
 }
@@ -122,7 +126,7 @@ export function App() {
     if (guestLink) return;
     const timer = window.setInterval(() => {
       void loadState();
-    }, 6000);
+    }, 2500);
     return () => window.clearInterval(timer);
   }, [loadState, guestLink]);
 
@@ -201,6 +205,9 @@ export function App() {
         roomId: result.roomId,
         token: result.token,
         initialPin: result.pin,
+        initialParticipantId: result.participantId,
+        initialApprovalState: result.approvalState,
+        initialDisplayName: result.displayName,
         proxyPrefix: result.proxyPrefix,
         remoteHostLabel: result.hostLabel,
       });
@@ -222,19 +229,124 @@ export function App() {
     });
   }, []);
 
-  const handleConnectPeer = useCallback(async (peer: TailnetPeer) => {
-    const target = peer.dns_name || peer.tailnet_ips?.[0];
-    if (!target) {
-      throw new Error(`No reachable Tailscale address for ${peer.hostname}.`);
-    }
-    const probe = await api.probeRemoteHost(target);
-    if (!probe.reachable || !probe.scheme) {
-      throw new Error(
-        `TailAssist is not listening on ${peer.hostname}. Start TailAssist there or paste its invite link via Join Session.`,
-      );
-    }
-    window.open(`${probe.scheme}://${probe.target}`, '_blank', 'noopener,noreferrer');
-  }, []);
+  const localDisplayName = useCallback(() => {
+    const base =
+      tailnetStatus?.self_display_name ||
+      tailnetStatus?.hostname ||
+      health?.hostname ||
+      'Remote Peer';
+    const osTag = health?.host_os?.split('/')[0];
+    return osTag ? `${base} (${osTag})` : base;
+  }, [
+    tailnetStatus?.self_display_name,
+    tailnetStatus?.hostname,
+    health?.hostname,
+    health?.host_os,
+  ]);
+
+  // TeamViewer-style direct in-app connection to any Tailnet machine or Host+PIN.
+  // Never opens an external browser tab — connects straight inside TailAssist via
+  // the local WireGuard tsnet proxy (/api/remote/{scheme}/{target}/api/...).
+  const handleConnectTarget = useCallback(
+    async (target: string, pin?: string) => {
+      const cleanTarget = target.trim();
+      if (!cleanTarget) {
+        throw new Error('Enter a partner Tailscale address, IP, or invite link.');
+      }
+      const probe = await api.probeRemoteHost(cleanTarget);
+      if (!probe.reachable || !probe.proxy_prefix) {
+        throw new Error(
+          probe.error
+            ? `Could not reach ${cleanTarget} (${probe.error}). Make sure TailAssist is open on that computer.`
+            : `TailAssist is not running on ${cleanTarget}. Open TailAssist on that computer first.`,
+        );
+      }
+
+      const myName = localDisplayName();
+      const cleanPin = (pin ?? '').replace(/\D/g, '');
+      setApiBasePath(probe.proxy_prefix);
+      try {
+        const resp =
+          cleanPin.length === 6
+            ? await api.joinByPIN({ pin: cleanPin, display_name: myName })
+            : await api.directConnect({ display_name: myName });
+        if (!resp.room_id || !resp.token) {
+          throw new Error('Remote host returned an incomplete session response.');
+        }
+        setGuestLink({
+          roomId: resp.room_id,
+          token: resp.token,
+          initialPin: resp.pin ?? (cleanPin.length === 6 ? cleanPin : undefined),
+          initialParticipantId: resp.participant.id,
+          initialApprovalState: resp.participant.approval_state,
+          initialDisplayName: resp.participant.display_name || myName,
+          proxyPrefix: probe.proxy_prefix,
+          remoteHostLabel: probe.target || cleanTarget,
+        });
+      } catch (err) {
+        setApiBasePath('');
+        throw err;
+      }
+    },
+    [localDisplayName],
+  );
+
+  const handleConnectPeer = useCallback(
+    async (peer: TailnetPeer) => {
+      const target = peer.dns_name || peer.tailnet_ips?.[0];
+      if (!target) {
+        throw new Error(`No reachable Tailscale address for ${peer.hostname}.`);
+      }
+      await handleConnectTarget(target);
+    },
+    [handleConnectTarget],
+  );
+
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+  const handleQuickApprove = useCallback(
+    async (roomId: string, participantId: string, grantInput: boolean) => {
+      setApprovingId(participantId);
+      try {
+        await api.approveParticipant(roomId, {
+          participant_id: participantId,
+          grant_input: grantInput,
+        });
+        await loadState();
+        setActiveRoomId(roomId);
+        setAutoStartShare(true);
+        setView('session');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to approve incoming request');
+      } finally {
+        setApprovingId(null);
+      }
+    },
+    [loadState],
+  );
+
+  const handleQuickDecline = useCallback(
+    async (roomId: string, participantId: string) => {
+      setApprovingId(participantId);
+      try {
+        await api.revokeParticipant(roomId, {
+          participant_id: participantId,
+          reason: 'Declined by host',
+        });
+        await loadState();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to decline request');
+      } finally {
+        setApprovingId(null);
+      }
+    },
+    [loadState],
+  );
+
+  const pendingRequests = rooms.flatMap((room) =>
+    room.participants
+      .filter((p) => p.approval_state === 'pending_approval')
+      .map((participant) => ({ room, participant })),
+  );
 
   // Direct Browser-to-Browser P2P Workspace (works with zero desktop install on any browser/OS).
   if (b2bConfig) {
@@ -258,6 +370,9 @@ export function App() {
         roomId={guestLink.roomId}
         token={guestLink.token}
         initialPin={guestLink.initialPin}
+        initialParticipantId={guestLink.initialParticipantId}
+        initialApprovalState={guestLink.initialApprovalState}
+        initialDisplayName={guestLink.initialDisplayName}
         remoteHostLabel={guestLink.remoteHostLabel}
         onExitGuestMode={() => {
           setApiBasePath('');
@@ -433,25 +548,6 @@ export function App() {
             <p className="px-2.5 pb-1.5 text-[11px] font-medium text-ink-3">Host Health</p>
             <button
               type="button"
-              onClick={() =>
-                setB2bConfig({
-                  role: 'host',
-                  hostName: tailnetStatus?.hostname ?? health?.hostname ?? 'Browser Host',
-                })
-              }
-              className="flex h-8 w-full items-center justify-between rounded-md px-2.5 text-[13px] font-medium text-ink-2 transition hover:bg-surface hover:text-ink"
-            >
-              <span className="flex items-center gap-2.5">
-                <Globe className="h-4 w-4 text-ink-3" />
-                Browser P2P
-              </span>
-              <span className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[9.5px] text-ink-3">
-                P2P
-              </span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => setView('settings')}
               className="flex h-8 w-full items-center justify-between rounded-md px-2.5 text-[12.5px] font-medium text-ink-2 transition hover:bg-surface hover:text-ink"
             >
@@ -491,6 +587,60 @@ export function App() {
 
       {/* Main Workbench Pane */}
       <main className="flex min-w-0 flex-1 flex-col bg-canvas">
+        {/* Global Incoming Remote Assist Approval Banner (TeamViewer-style) */}
+        {pendingRequests.length > 0 && (
+          <div className="divide-y divide-line border-b border-warn/40 bg-warn-soft/80">
+            {pendingRequests.map(({ room, participant }) => (
+              <div
+                key={participant.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-6 py-3 text-xs"
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-warn" />
+                  <div>
+                    <span className="font-semibold text-ink">{participant.display_name}</span>{' '}
+                    <span className="text-ink-2">wants to connect to this computer</span>
+                    {participant.tailnet_login && (
+                      <span className="ml-1.5 font-mono text-[11px] text-ink-3">
+                        ({participant.tailnet_login})
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={approvingId === participant.id}
+                    onClick={() => void handleQuickApprove(room.id, participant.id, true)}
+                    className="ta-primary-shadow inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50"
+                  >
+                    <MousePointer2 className="h-3.5 w-3.5" />
+                    Allow Remote Control
+                  </button>
+                  <button
+                    type="button"
+                    disabled={approvingId === participant.id}
+                    onClick={() => void handleQuickApprove(room.id, participant.id, false)}
+                    className="ta-control-shadow inline-flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
+                  >
+                    <UserCheck className="h-3.5 w-3.5 text-live-text" />
+                    View Only
+                  </button>
+                  <button
+                    type="button"
+                    disabled={approvingId === participant.id}
+                    onClick={() => void handleQuickDecline(room.id, participant.id)}
+                    className="inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-xs font-medium text-danger-text transition hover:bg-danger-soft disabled:opacity-50"
+                  >
+                    <UserX className="h-3.5 w-3.5" />
+                    Decline
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
         {view === 'settings' ? (
           <Suspense fallback={<ViewLoadingFallback />}>
             <SettingsPanel
@@ -521,6 +671,8 @@ export function App() {
               })
             }
             onConnectPeer={handleConnectPeer}
+            onConnectTarget={handleConnectTarget}
+            onResolveJoin={handleJoinResolved}
           />
         )}
       </main>
@@ -528,6 +680,7 @@ export function App() {
       {joinModalOpen && (
         <JoinSessionModal
           hasLocalAgent={!isOffline}
+          displayName={localDisplayName()}
           onClose={() => setJoinModalOpen(false)}
           onResolved={handleJoinResolved}
         />

@@ -4,13 +4,14 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 )
 
-// shouldAutoOpenBrowser reports whether tailassist-desktop should launch the
-// user's default browser to the local Host Dashboard on startup.
+// shouldAutoOpenBrowser reports whether tailassist-desktop should open the
+// standalone desktop app window on startup.
 func shouldAutoOpenBrowser(noOpenFlag bool, getenv func(string) string) bool {
 	if noOpenFlag {
 		return false
@@ -29,8 +30,7 @@ func shouldAutoOpenBrowser(noOpenFlag bool, getenv func(string) string) bool {
 	return true
 }
 
-// openBrowserCommand returns the OS command and arguments to open url in the
-// default desktop browser without requiring a terminal.
+// openBrowserCommand returns the default OS URL opener command.
 func openBrowserCommand(goos, url string) (string, []string) {
 	switch goos {
 	case "darwin":
@@ -42,10 +42,54 @@ func openBrowserCommand(goos, url string) (string, []string) {
 	}
 }
 
+// resolveDesktopWindowCommand prefers launching a dedicated chromeless desktop
+// app window (--app=<url> with isolated profile and TailAssist WM class so it
+// opens like a native desktop app with no URL bar or browser tabs and groups
+// under the TailAssist icon in the Linux dock), falling back cleanly to the OS
+// default opener when no Chromium-family runtime is installed.
+func resolveDesktopWindowCommand(goos, url string, lookPath func(string) (string, error)) (string, []string) {
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	if goos == "linux" {
+		candidates := []string{
+			"google-chrome",
+			"google-chrome-stable",
+			"chromium",
+			"chromium-browser",
+			"brave-browser",
+			"microsoft-edge",
+		}
+		for _, bin := range candidates {
+			if p, err := lookPath(bin); err == nil {
+				args := []string{
+					"--app=" + url,
+					"--class=tailassist",
+					"--name=TailAssist",
+					"--window-size=1280,820",
+					"--new-window",
+					"--no-first-run",
+					"--no-default-browser-check",
+				}
+				if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+					profileDir := filepath.Join(cfgDir, "tailassist", "app-window")
+					_ = os.MkdirAll(profileDir, 0o700)
+					args = append(args, "--user-data-dir="+profileDir)
+				}
+				return p, args
+			}
+		}
+	}
+	bin, args := openBrowserCommand(goos, url)
+	if p, err := lookPath(bin); err == nil {
+		return p, args
+	}
+	return "", nil
+}
+
 func openBrowserAsync(url string) {
-	bin, args := openBrowserCommand(runtime.GOOS, url)
-	path, err := exec.LookPath(bin)
-	if err != nil {
+	path, args := resolveDesktopWindowCommand(runtime.GOOS, url, exec.LookPath)
+	if path == "" {
 		return
 	}
 	cmd := exec.Command(path, args...)
@@ -54,12 +98,19 @@ func openBrowserAsync(url string) {
 	}
 }
 
-// openBrowserSync waits briefly for the OS URL opener to hand off the URL
-// before the launcher process exits (used on single-instance relaunch).
+// openBrowserSync opens or focuses the standalone TailAssist window before a
+// single-instance launcher process exits.
 func openBrowserSync(url string) {
-	bin, args := openBrowserCommand(runtime.GOOS, url)
-	path, err := exec.LookPath(bin)
-	if err != nil {
+	path, args := resolveDesktopWindowCommand(runtime.GOOS, url, exec.LookPath)
+	if path == "" {
+		return
+	}
+	// On Linux, Chromium --app stays running in the foreground if no app window
+	// is open yet, so start detached and give it a brief moment to hand off.
+	if runtime.GOOS == "linux" && !strings.HasSuffix(path, "xdg-open") {
+		cmd := exec.Command(path, args...)
+		_ = cmd.Start()
+		time.Sleep(150 * time.Millisecond)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
