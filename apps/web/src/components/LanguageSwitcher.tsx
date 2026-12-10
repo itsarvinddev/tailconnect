@@ -14,18 +14,18 @@ export function LanguageSwitcher({ className = '' }: LanguageSwitcherProps) {
 
   return (
     <label
-      className={`inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-950 px-2 py-1 text-xs text-slate-300 ${className}`}
+      className={`inline-flex h-7 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-2 text-xs text-ink-2 transition hover:bg-surface-hover hover:text-ink ${className}`}
     >
-      <Languages className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+      <Languages className="h-3.5 w-3.5 text-ink-3" aria-hidden="true" />
       <span className="sr-only">{t('common.language')}</span>
       <select
         value={locale}
         aria-label={t('common.language')}
         onChange={(event) => setLocale(event.target.value as LocaleCode)}
-        className="bg-transparent text-xs text-slate-200 focus:outline-none"
+        className="cursor-pointer bg-transparent text-xs font-medium text-ink focus:outline-none"
       >
         {locales.map((code) => (
-          <option key={code} value={code} className="bg-slate-950 text-slate-100">
+          <option key={code} value={code} className="bg-canvas text-ink">
             {labels[code]}
           </option>
         ))}

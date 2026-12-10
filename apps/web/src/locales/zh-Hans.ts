@@ -96,4 +96,12 @@ export const zhHans: LocaleDict = {
   'share.qr': '显示二维码',
   'share.qrTitle': '扫码加入',
   'share.qrHint': '使用手机或平板相机扫描以打开此会话。',
+  'meet.noiseSuppression': '噪声抑制',
+  'meet.noise.off': '关闭（仅浏览器）',
+  'meet.noise.rnnoise': '均衡（RNNoise）',
+  'meet.noise.rnnoise_gate': '均衡 + 门限',
+  'meet.noise.gtcrn': '增强（GTCRN）',
+  'meet.noise.hint': '在本浏览器本地运行——音频不会离开你的设备。',
+  'meet.noise.unsupported': 'AI 噪声抑制需要 HTTPS 或 localhost。',
+  'meet.cleanIncoming': '清理对方语音噪声',
 };

@@ -13,6 +13,7 @@
       "name": "@tailassist/web",
       "version": "0.1.0",
       "dependencies": {
+        "@sapphi-red/web-noise-suppressor": "^0.4.2",
         "@tailassist/protocol": "workspace:*",
         "lucide-react": "^0.511.0",
         "react": "^19.1.0",
@@ -216,6 +217,8 @@
     "@rollup/rollup-win32-x64-gnu": ["@rollup/rollup-win32-x64-gnu@4.70.2", "", { "os": "win32", "cpu": "x64" }, "sha512-HkIOZn435tTnyQBjlXojU32zLcbX+AWOag/t0qezkcOgoSuh5MH3R0dZha1wp9TSFizyq4L2lPij/BlUvaDz9A=="],
 
     "@rollup/rollup-win32-x64-msvc": ["@rollup/rollup-win32-x64-msvc@4.70.2", "", { "os": "win32", "cpu": "x64" }, "sha512-X7FT0rNtt+BsMBV4A3pIK2TRbyfS1LwslTz0qw7cThJ4FUQntijz4DdMpFHE+Xf3bs+L+v1wofO59bSFCNDvHA=="],
+
+    "@sapphi-red/web-noise-suppressor": ["@sapphi-red/web-noise-suppressor@0.4.2", "", {}, "sha512-1JXsxjW3nJpLo4Kndk2IupmSlEFNOC2qvUPKt/U4F65UFoERoBAMJF3RKinmTC2jyCfeHQWkVBO3VZDTfPWDPg=="],
 
     "@tailassist/protocol": ["@tailassist/protocol@workspace:packages/protocol"],
 

@@ -2,10 +2,11 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { initLocale } from './lib/i18n';
+import { initTheme } from './lib/theme';
 import './index.css';
 
-// Resolve the stored/browser locale before the first paint so every `t()` call
-// (including ones outside React components) sees the right table.
+// Resolve theme and locale before first paint so there is zero flash.
+initTheme();
 initLocale();
 
 const rootEl = document.getElementById('root');

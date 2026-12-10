@@ -26,10 +26,8 @@ const FEEDBACK_MS = 2000;
 type Tone = 'good' | 'warn' | 'bad' | 'idle';
 
 interface HudSample {
-  /** Connection the last sample came from; null when no connection was resolvable. */
   pc: RTCPeerConnection | null;
   stats: StreamStats | null;
-  /** States read at the last poll tick, used when the connection has gone away. */
   connectionState: string;
   iceState: string;
 }
@@ -37,10 +35,10 @@ interface HudSample {
 const EMPTY_SAMPLE: HudSample = { pc: null, stats: null, connectionState: '', iceState: '' };
 
 const TONE_CLASS: Record<Tone, string> = {
-  good: 'text-emerald-400',
-  warn: 'text-amber-400',
-  bad: 'text-rose-400',
-  idle: 'text-slate-500',
+  good: 'text-live-text',
+  warn: 'text-warn-text',
+  bad: 'text-danger-text',
+  idle: 'text-ink-3',
 };
 
 function finite(value: number | null | undefined): number | null {
@@ -52,7 +50,7 @@ function formatFixed(value: number | null | undefined, digits: number): string {
   return safe === null ? '—' : safe.toFixed(digits);
 }
 
-/** Rose when RTT >= 260 ms or loss >= 4 %, amber at >= 120 ms / >= 1 %, else emerald. */
+/** Danger when RTT >= 260 ms or loss >= 4 %, warn at >= 120 ms / >= 1 %, else good. */
 function toneFor(rttMs: number | null, lossPct: number | null): Tone {
   if (rttMs === null && lossPct === null) return 'idle';
   const rtt = rttMs ?? 0;
@@ -62,7 +60,6 @@ function toneFor(rttMs: number | null, lossPct: number | null): Tone {
   return 'good';
 }
 
-/** Resolves the live connection, preferring the getter. Never throws. */
 function resolveConnection(
   getPc: (() => RTCPeerConnection | null) | undefined,
   pc: RTCPeerConnection | null | undefined,
@@ -87,7 +84,6 @@ export function StatsHud({
   const [copied, setCopied] = useState(false);
   const [keyframeAsked, setKeyframeAsked] = useState(false);
 
-  // Held in a ref so an inline getter identity never restarts the poll interval.
   const getPcRef = useRef(getPc);
   useEffect(() => {
     getPcRef.current = getPc;
@@ -102,7 +98,6 @@ export function StatsHud({
       if (inFlight) return;
       const conn = resolveConnection(getPcRef.current, pc);
       if (!conn) {
-        // The viewer creates its connection lazily — keep polling, show the placeholder.
         setSample((prev) =>
           prev.pc === null && prev.stats === null ? prev : { ...prev, pc: null, stats: null },
         );
@@ -115,7 +110,6 @@ export function StatsHud({
         if (cancelled) return;
         setSample((prev) => ({
           pc: conn,
-          // Deltas only make sense against a sample from the same connection.
           stats: sampleStreamStats(report, prev.pc === conn ? prev.stats : null),
           connectionState: conn.connectionState,
           iceState: conn.iceConnectionState,
@@ -186,64 +180,59 @@ export function StatsHud({
             key: 'codec',
             label: t('hud.codec'),
             value: stats.codec || '—',
-            className: 'font-mono text-slate-200',
+            className: 'font-mono text-ink',
           },
           {
             key: 'resolution',
             label: t('hud.resolution'),
             value: `${stats.width}×${stats.height}`,
-            className: 'font-mono text-slate-200',
+            className: 'font-mono text-ink',
           },
           {
             key: 'fps',
             label: t('hud.fps'),
             value: `${formatFixed(stats.fps, 0)} fps`,
-            className: 'text-slate-200',
+            className: 'font-mono text-ink',
           },
           {
             key: 'bitrate',
             label: t('hud.bitrate'),
             value: `${formatFixed(stats.bitrateKbps / 1000, 1)} Mbps`,
-            className: 'text-slate-200',
+            className: 'font-mono text-ink',
           },
           {
             key: 'rtt',
             label: t('hud.rtt'),
             value: `${formatFixed(rttMs, 0)} ms`,
-            className: TONE_CLASS[quality],
+            className: `font-mono ${TONE_CLASS[quality]}`,
           },
           {
             key: 'loss',
             label: t('hud.loss'),
             value: `${formatFixed(lossPct, 1)} %`,
-            className: TONE_CLASS[quality],
+            className: `font-mono ${TONE_CLASS[quality]}`,
           },
         ]
       : [];
-
-  const pillClass = stats?.relay
-    ? 'border-amber-400/40 bg-amber-400/10 text-amber-200'
-    : 'border-sky-500/40 bg-sky-500/10 text-sky-200';
 
   return (
     <div
       role="status"
       aria-live="polite"
       aria-label={t('hud.title')}
-      className={`rounded-xl border border-slate-800 bg-slate-900/90 px-2.5 py-1.5 text-xs text-slate-300 ${className}`}
+      className={`ta-dock-shadow rounded-lg border border-line-strong bg-dock px-2.5 py-1.5 text-xs text-ink-2 backdrop-blur-md ${className}`}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         {cells.length > 0 && stats ? (
           <>
-            <span
-              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${pillClass}`}
-            >
+            <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] font-medium text-ink">
+              <span className={`h-1.5 w-1.5 rounded-full ${stats.relay ? 'bg-warn' : 'bg-live'}`} />
               {stats.relay ? t('hud.relay') : t('hud.direct')}
             </span>
             {cells.map((cell, index) => (
               <span key={cell.key} className="inline-flex items-center gap-2">
                 {index > 0 && (
-                  <span aria-hidden="true" className="text-slate-700">
+                  <span aria-hidden="true" className="text-ink-3">
                     ·
                   </span>
                 )}
@@ -255,7 +244,7 @@ export function StatsHud({
             ))}
           </>
         ) : (
-          <span className="text-slate-500">{t('hud.noData')}</span>
+          <span className="text-ink-3">{t('hud.noData')}</span>
         )}
 
         <button
@@ -264,7 +253,7 @@ export function StatsHud({
           aria-label={t('diag.title')}
           title={t('diag.title')}
           onClick={() => setExpanded((value) => !value)}
-          className="ml-auto rounded-lg p-1 text-slate-400 motion-safe:transition-colors hover:bg-slate-800 hover:text-white"
+          className="ml-auto rounded p-1 text-ink-3 transition hover:bg-surface hover:text-ink"
         >
           {expanded ? (
             <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
@@ -275,23 +264,23 @@ export function StatsHud({
       </div>
 
       {expanded && (
-        <div className="mt-1.5 space-y-1.5 border-t border-slate-800 pt-1.5">
+        <div className="mt-1.5 space-y-1.5 border-t border-line pt-1.5">
           <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] sm:grid-cols-4">
             <div>
-              <dt className="text-slate-500">{t('hud.frames')}</dt>
-              <dd className="font-mono text-slate-200">{stats ? stats.framesDecoded : '—'}</dd>
+              <dt className="text-ink-3">{t('hud.frames')}</dt>
+              <dd className="font-mono text-ink">{stats ? stats.framesDecoded : '—'}</dd>
             </div>
             <div>
-              <dt className="text-slate-500">{t('hud.dropped')}</dt>
-              <dd className="font-mono text-slate-200">{stats ? stats.framesDropped : '—'}</dd>
+              <dt className="text-ink-3">{t('hud.dropped')}</dt>
+              <dd className="font-mono text-ink">{stats ? stats.framesDropped : '—'}</dd>
             </div>
             <div>
-              <dt className="text-slate-500">{t('hud.jitter')}</dt>
-              <dd className="font-mono text-slate-200">{`${formatFixed(stats?.jitterMs, 1)} ms`}</dd>
+              <dt className="text-ink-3">{t('hud.jitter')}</dt>
+              <dd className="font-mono text-ink">{`${formatFixed(stats?.jitterMs, 1)} ms`}</dd>
             </div>
             <div>
-              <dt className="text-slate-500">{t('hud.path')}</dt>
-              <dd className="font-mono text-slate-200">{stats?.candidateType || '—'}</dd>
+              <dt className="text-ink-3">{t('hud.path')}</dt>
+              <dd className="font-mono text-ink">{stats?.candidateType || '—'}</dd>
             </div>
           </dl>
 
@@ -303,7 +292,7 @@ export function StatsHud({
                   onRequestKeyframe();
                   setKeyframeAsked(true);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-300 motion-safe:transition-colors hover:border-slate-700 hover:text-white"
+                className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-surface px-2 py-1 text-[11px] text-ink-2 transition hover:bg-surface-hover hover:text-ink"
               >
                 <RefreshCw className="h-3 w-3" aria-hidden="true" />
                 {keyframeAsked ? t('hud.keyframeRequested') : t('hud.requestKeyframe')}
@@ -312,10 +301,10 @@ export function StatsHud({
             <button
               type="button"
               onClick={() => void handleCopy()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-200 motion-safe:transition-colors hover:bg-sky-500/20"
+              className="inline-flex items-center gap-1.5 rounded-md border border-accent-border bg-accent-soft px-2 py-1 text-[11px] font-medium text-accent-text transition hover:bg-accent hover:text-accent-ink"
             >
               {copied ? (
-                <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                <Check className="h-3 w-3 text-live-text" aria-hidden="true" />
               ) : (
                 <Copy className="h-3 w-3" aria-hidden="true" />
               )}
@@ -323,8 +312,8 @@ export function StatsHud({
             </button>
           </div>
 
-          <p className="text-[11px] text-slate-500">{t('diag.redacted')}</p>
-          {copied && <p className="text-[11px] text-emerald-400">{t('diag.copied')}</p>}
+          <p className="text-[11px] text-ink-3">{t('diag.redacted')}</p>
+          {copied && <p className="text-[11px] text-live-text">{t('diag.copied')}</p>}
         </div>
       )}
     </div>

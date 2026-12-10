@@ -6,9 +6,10 @@ import type {
   TailnetPeer,
   TailnetStatusResponse,
 } from '@tailassist/protocol';
-import { Home, Monitor, Settings } from 'lucide-react';
+import { Monitor, Radio, Settings } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { TailAssistLogo } from './components/BrandLogo';
+import { ThemeSwitcher } from './components/ThemeSwitcher';
 import { GuestJoinView } from './features/guest/GuestJoinView';
 import { HomeView } from './features/home/HomeView';
 import { SessionWorkspace } from './features/session/SessionWorkspace';
@@ -116,120 +117,225 @@ export function App() {
   }, [guestLink, primaryRoomId, primaryRoomToken, loadState]);
 
   const pendingTotal = rooms.reduce((sum, room) => sum + room.pending_count, 0);
+  const onlinePeerCount = peers.filter((p) => p.online).length;
 
-  const statusLabel =
-    health?.status !== 'ok'
-      ? 'Offline'
-      : tailnetStatus?.mode === 'tailnet' && !tailnetStatus.ready
-        ? 'Sign in needed'
-        : tailnetStatus?.magic_dns_name
-          ? tailnetStatus.magic_dns_name
-          : 'Local mode';
+  const isOffline = health?.status !== 'ok';
+  const needsLogin = tailnetStatus?.mode === 'tailnet' && !tailnetStatus.ready;
 
-  const statusTone =
-    health?.status !== 'ok'
-      ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
-      : tailnetStatus?.mode === 'tailnet' && !tailnetStatus.ready
-        ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
-        : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300';
+  const nodeLabel = isOffline
+    ? 'Agent offline'
+    : needsLogin
+      ? 'Sign in needed'
+      : tailnetStatus?.magic_dns_name || tailnetStatus?.hostname || 'Local mode';
 
-  const statusDot =
-    health?.status !== 'ok'
-      ? 'bg-rose-400'
-      : tailnetStatus?.mode === 'tailnet' && !tailnetStatus.ready
-        ? 'bg-amber-400'
-        : 'bg-emerald-400';
+  const nodeSub = isOffline
+    ? 'Reconnect host daemon'
+    : tailnetStatus?.tailnet_ips?.[0]
+      ? `${tailnetStatus.tailnet_ips[0]} · ${tailnetStatus.funnel_active ? 'Funnel' : 'P2P'}`
+      : tailnetStatus?.mode === 'dev-local'
+        ? '127.0.0.1 · Local'
+        : (health?.host_os ?? 'host');
+
+  const dotTone = isOffline ? 'bg-danger' : needsLogin ? 'bg-warn' : 'bg-live';
+
+  // Guest browser links get a distraction-free open canvas / full-bleed viewer studio.
+  if (guestLink) {
+    return (
+      <GuestJoinView
+        roomId={guestLink.roomId}
+        token={guestLink.token}
+        onExitGuestMode={() => {
+          window.history.replaceState({}, '', '/');
+          setGuestLink(null);
+        }}
+      />
+    );
+  }
+
+  // Live Session owns the full viewport so the remote screen is the primary interface.
+  if (view === 'session' && activeRoom) {
+    return (
+      <div className="flex min-h-dvh flex-col bg-canvas text-ink">
+        <SessionWorkspace
+          hostRoom={activeRoom}
+          hostHealth={health}
+          hostSignal={hostSignal}
+          tailnetStatus={tailnetStatus}
+          autoStartShare={autoStartShare}
+          onAutoShareHandled={() => setAutoStartShare(false)}
+          onBackHome={() => setView('home')}
+          onRoomsChanged={loadState}
+        />
+      </div>
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="sticky top-0 z-20 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
-            <TailAssistLogo size={32} className="shrink-0" />
-            <span className="text-sm font-bold tracking-tight text-white">TailAssist</span>
-            <span
-              className={`hidden items-center gap-1.5 truncate rounded-full border px-2.5 py-0.5 text-xs font-medium sm:inline-flex ${statusTone}`}
+    <div className="flex min-h-screen flex-col bg-canvas text-ink md:grid md:grid-cols-[224px_minmax(0,1fr)]">
+      {/* Mobile Top Bar */}
+      <header className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-line bg-rail px-3.5 py-2.5 md:hidden">
+        <div className="flex min-w-0 items-center gap-2">
+          <TailAssistLogo size={24} className="shrink-0" />
+          <span className="text-sm font-semibold tracking-tight text-ink">TailAssist</span>
+          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotTone}`} />
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setView('home')}
+            className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition ${
+              view === 'home' ? 'bg-surface-active text-ink' : 'text-ink-2 hover:bg-surface'
+            }`}
+          >
+            <Monitor className="h-3.5 w-3.5" />
+            Devices
+          </button>
+          {activeRoom && (
+            <button
+              type="button"
+              onClick={() => setView('session')}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md bg-accent-soft px-2.5 text-xs font-medium text-accent-text"
             >
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDot}`} />
-              <span className="truncate">{statusLabel}</span>
-            </span>
-          </div>
-
-          {!guestLink && (
-            <nav className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setView('home')}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
-                  view === 'home'
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
-                }`}
-              >
-                <Home className="h-3.5 w-3.5" />
-                Home
-              </button>
-
-              {activeRoom && (
-                <button
-                  type="button"
-                  onClick={() => setView('session')}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
-                    view === 'session'
-                      ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-500/40'
-                      : 'text-slate-300 hover:bg-slate-900 hover:text-white'
-                  }`}
-                >
-                  <Monitor className="h-3.5 w-3.5" />
-                  Live Session
-                  {pendingTotal > 0 && (
-                    <span className="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
-                      {pendingTotal}
-                    </span>
-                  )}
-                </button>
+              <Radio className="h-3.5 w-3.5" />
+              Live
+              {pendingTotal > 0 && (
+                <span className="rounded-full bg-warn px-1.5 text-[10px] font-bold text-black">
+                  {pendingTotal}
+                </span>
               )}
-
-              <button
-                type="button"
-                aria-label="Settings"
-                onClick={() => setView('settings')}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition ${
-                  view === 'settings'
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
-                }`}
-              >
-                <Settings className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Settings</span>
-              </button>
-            </nav>
+            </button>
           )}
+          <button
+            type="button"
+            aria-label="Settings"
+            onClick={() => setView('settings')}
+            className={`inline-flex h-7 items-center justify-center rounded-md px-2 text-xs font-medium transition ${
+              view === 'settings' ? 'bg-surface-active text-ink' : 'text-ink-2 hover:bg-surface'
+            }`}
+          >
+            <Settings className="h-3.5 w-3.5" />
+          </button>
+          <ThemeSwitcher compact />
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-5 sm:px-6">
-        {guestLink ? (
-          <GuestJoinView
-            roomId={guestLink.roomId}
-            token={guestLink.token}
-            onExitGuestMode={() => {
-              window.history.replaceState({}, '', '/');
-              setGuestLink(null);
-            }}
-          />
-        ) : view === 'session' && activeRoom ? (
-          <SessionWorkspace
-            hostRoom={activeRoom}
-            hostHealth={health}
-            hostSignal={hostSignal}
-            tailnetStatus={tailnetStatus}
-            autoStartShare={autoStartShare}
-            onAutoShareHandled={() => setAutoStartShare(false)}
-            onBackHome={() => setView('home')}
-            onRoomsChanged={loadState}
-          />
-        ) : view === 'settings' ? (
+      {/* Desktop Left Navigation Rail */}
+      <aside className="hidden border-r border-line bg-rail md:sticky md:top-0 md:flex md:h-screen md:flex-col md:justify-between md:p-3">
+        <div className="space-y-4">
+          <div className="flex items-center justify-between px-2 pt-1">
+            <div className="flex items-center gap-2.5">
+              <TailAssistLogo size={24} className="shrink-0" />
+              <span className="text-[14px] font-semibold tracking-tight text-ink">TailAssist</span>
+            </div>
+            {health?.version && (
+              <span className="font-mono text-[10.5px] text-ink-3">{health.version}</span>
+            )}
+          </div>
+
+          <nav className="space-y-0.5" aria-label="Primary navigation">
+            <button
+              type="button"
+              onClick={() => setView('home')}
+              className={`flex h-8 w-full items-center justify-between rounded-md px-2.5 text-[13px] font-medium transition ${
+                view === 'home'
+                  ? 'bg-surface-active text-ink'
+                  : 'text-ink-2 hover:bg-surface hover:text-ink'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <Monitor
+                  className={`h-4 w-4 ${view === 'home' ? 'text-accent-text' : 'text-ink-3'}`}
+                />
+                Devices
+              </span>
+              <span className="font-mono text-[11px] text-ink-3">
+                {peers.length > 0 ? peers.length : onlinePeerCount}
+              </span>
+            </button>
+
+            {activeRoom && (
+              <button
+                type="button"
+                onClick={() => setView('session')}
+                className="flex h-8 w-full items-center justify-between rounded-md px-2.5 text-[13px] font-medium text-ink-2 transition hover:bg-surface hover:text-ink"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Radio className="h-4 w-4 text-live" />
+                  Live Session
+                </span>
+                {pendingTotal > 0 ? (
+                  <span className="rounded-full bg-warn-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-warn-text">
+                    {pendingTotal}
+                  </span>
+                ) : (
+                  <span className="h-1.5 w-1.5 rounded-full bg-live" />
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setView('settings')}
+              className={`flex h-8 w-full items-center justify-between rounded-md px-2.5 text-[13px] font-medium transition ${
+                view === 'settings'
+                  ? 'bg-surface-active text-ink'
+                  : 'text-ink-2 hover:bg-surface hover:text-ink'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <Settings
+                  className={`h-4 w-4 ${view === 'settings' ? 'text-accent-text' : 'text-ink-3'}`}
+                />
+                Settings
+              </span>
+            </button>
+          </nav>
+
+          <div className="border-t border-line pt-3">
+            <p className="px-2.5 pb-1.5 text-[11px] font-medium text-ink-3">Host Health</p>
+            <button
+              type="button"
+              onClick={() => setView('settings')}
+              className="flex h-8 w-full items-center justify-between rounded-md px-2.5 text-[12.5px] font-medium text-ink-2 transition hover:bg-surface hover:text-ink"
+            >
+              <span className="flex items-center gap-2">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    isOffline ? 'bg-danger' : health?.input_ready === false ? 'bg-warn' : 'bg-live'
+                  }`}
+                />
+                {isOffline
+                  ? 'Unreachable'
+                  : health?.input_ready === false
+                    ? 'Setup needed'
+                    : 'Host ready'}
+              </span>
+              {health?.host_os && (
+                <span className="font-mono text-[10.5px] text-ink-3">{health.host_os}</span>
+              )}
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-3 border-t border-line pt-3">
+          <div className="px-1">
+            <ThemeSwitcher className="w-full justify-between" />
+          </div>
+
+          <div className="space-y-0.5 px-1.5">
+            <div className="flex items-center gap-2 text-xs font-medium text-ink">
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotTone}`} />
+              <span className="truncate">{nodeLabel}</span>
+            </div>
+            <p className="truncate pl-3.5 font-mono text-[11px] text-ink-3">{nodeSub}</p>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Workbench Pane */}
+      <main className="flex min-w-0 flex-1 flex-col bg-canvas">
+        {view === 'settings' ? (
           <SettingsPanel
             health={health}
             tailnetStatus={tailnetStatus}

@@ -99,4 +99,13 @@ export const es: LocaleDict = {
   'share.qr': 'Mostrar código QR',
   'share.qrTitle': 'Escanea para unirte',
   'share.qrHint': 'Escanea con la cámara de tu teléfono o tablet para abrir esta sesión.',
+  'meet.noiseSuppression': 'Supresión de ruido',
+  'meet.noise.off': 'Desactivada (solo navegador)',
+  'meet.noise.rnnoise': 'Equilibrada (RNNoise)',
+  'meet.noise.rnnoise_gate': 'Equilibrada + compuerta',
+  'meet.noise.gtcrn': 'Mejorada (GTCRN)',
+  'meet.noise.hint':
+    'Se ejecuta localmente en este navegador: ningún audio sale de tu dispositivo.',
+  'meet.noise.unsupported': 'La supresión de ruido con IA requiere HTTPS o localhost.',
+  'meet.cleanIncoming': 'Limpiar voz entrante',
 };

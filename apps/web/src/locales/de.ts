@@ -100,4 +100,12 @@ export const de: LocaleDict = {
   'share.qrTitle': 'Zum Beitreten scannen',
   'share.qrHint':
     'Scanne mit der Kamera deines Smartphones oder Tablets, um diese Sitzung zu öffnen.',
+  'meet.noiseSuppression': 'Rauschunterdrückung',
+  'meet.noise.off': 'Aus (nur Browser)',
+  'meet.noise.rnnoise': 'Ausgewogen (RNNoise)',
+  'meet.noise.rnnoise_gate': 'Ausgewogen + Gate',
+  'meet.noise.gtcrn': 'Verbessert (GTCRN)',
+  'meet.noise.hint': 'Läuft lokal in diesem Browser – kein Audio verlässt dein Gerät.',
+  'meet.noise.unsupported': 'KI-Rauschunterdrückung benötigt HTTPS oder localhost.',
+  'meet.cleanIncoming': 'Eingehende Stimmen filtern',
 };

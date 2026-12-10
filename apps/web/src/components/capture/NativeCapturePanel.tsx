@@ -7,7 +7,7 @@ import { computeMonitorLayout, formatDisplaySummary } from '../../lib/displays';
 const FPS_OPTIONS = [15, 30, 60];
 const CODEC_OPTIONS: Array<{ value: 'auto' | 'h264' | 'vp8'; label: string }> = [
   { value: 'auto', label: 'Auto' },
-  { value: 'h264', label: 'H.264 (HW)' },
+  { value: 'h264', label: 'H.264' },
   { value: 'vp8', label: 'VP8' },
 ];
 
@@ -113,26 +113,26 @@ export function NativeCapturePanel() {
   };
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       {/* Proportional Interactive Multi-Monitor Map */}
-      <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+      <div className="space-y-2">
         <div className="flex items-center justify-between text-xs">
-          <span className="font-medium text-slate-200">
+          <span className="font-semibold text-ink">
             Displays {displays.length > 0 ? `(${displays.length})` : ''}
           </span>
-          <span className="text-[11px] text-slate-400">
+          <span className="text-[11px] text-ink-3">
             {streaming
               ? displays.length > 1
-                ? 'Click another monitor to switch live'
-                : 'Streaming active display'
-              : 'Click a monitor to target'}
+                ? 'Click display to switch'
+                : 'Live capture'
+              : 'Select target'}
           </span>
         </div>
 
         {layout.tiles.length > 0 ? (
           <div
-            className="relative w-full overflow-hidden rounded-lg border border-slate-800/80 bg-slate-900/60 p-1.5"
-            style={{ aspectRatio: `${layout.aspectRatio}`, minHeight: '96px', maxHeight: '176px' }}
+            className="relative w-full overflow-hidden rounded-md border border-line bg-inset p-1.5"
+            style={{ aspectRatio: `${layout.aspectRatio}`, minHeight: '92px', maxHeight: '164px' }}
           >
             <div className="relative h-full w-full">
               {layout.tiles.map((tile) => {
@@ -154,42 +154,44 @@ export function NativeCapturePanel() {
                     className="group absolute p-1 text-left focus:outline-none disabled:opacity-60"
                   >
                     <div
-                      className={`flex h-full w-full flex-col justify-between rounded-lg border p-2 transition ${
+                      className={`flex h-full w-full flex-col justify-between rounded-[5px] border p-2 transition ${
                         isLive
-                          ? 'border-emerald-400 bg-emerald-500/15 ring-1 ring-emerald-400/40'
+                          ? 'border-live bg-live-soft'
                           : isSelected
-                            ? 'border-sky-400 bg-sky-500/15 ring-1 ring-sky-400/30'
-                            : 'border-slate-700 bg-slate-950/90 hover:border-slate-500'
+                            ? 'border-accent bg-accent-soft'
+                            : 'border-line-strong bg-surface hover:bg-surface-hover'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1">
                         <span
-                          className={`inline-flex h-4 min-w-4 items-center justify-center rounded px-1 font-mono text-[10px] font-bold ${
+                          className={`inline-flex h-4 min-w-4 items-center justify-center rounded px-1 font-mono text-[10px] font-semibold ${
                             isLive
-                              ? 'bg-emerald-400 text-slate-950'
+                              ? 'bg-live text-black'
                               : isSelected
-                                ? 'bg-sky-400 text-slate-950'
-                                : 'bg-slate-800 text-slate-300'
+                                ? 'bg-accent text-accent-ink'
+                                : 'bg-surface-active text-ink-2'
                           }`}
                         >
                           {tile.index + 1}
                         </span>
                         {isLive ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-emerald-300">
-                            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                            Live
+                          <span className="inline-flex items-center gap-1 font-mono text-[9.5px] font-semibold text-live-text">
+                            <span className="h-1.5 w-1.5 rounded-full bg-live" />
+                            LIVE
                           </span>
                         ) : tile.display.primary ? (
-                          <span className="rounded bg-slate-800/90 px-1 py-0.5 text-[9px] font-medium text-slate-300">
-                            Primary
-                          </span>
+                          <span className="text-[9.5px] font-medium text-ink-3">Primary</span>
                         ) : null}
                       </div>
                       <div className="min-w-0">
-                        <p className="truncate text-[11px] font-semibold text-white">
+                        <p className="truncate text-[11px] font-semibold text-ink">
                           {tile.display.name}
                         </p>
-                        <p className="truncate font-mono text-[10px] text-slate-400">
+                        <p
+                          className={`truncate font-mono text-[9.5px] ${
+                            isSelected ? 'text-accent-text' : 'text-ink-3'
+                          }`}
+                        >
                           {formatDisplaySummary(tile.display)}
                         </p>
                       </div>
@@ -200,22 +202,22 @@ export function NativeCapturePanel() {
             </div>
           </div>
         ) : (
-          <div className="rounded-lg border border-slate-800 bg-slate-900/50 px-3 py-4 text-center text-[11px] text-slate-400">
+          <div className="rounded-md border border-line bg-inset px-3 py-4 text-center text-[11px] text-ink-3">
             Detecting host displays...
           </div>
         )}
       </div>
 
       {status && !status.capture_ready && (
-        <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+        <p className="rounded-md border border-line bg-warn-soft px-3 py-2 text-[11px] text-warn-text">
           {status.permissions_hint ?? 'Native capture is not available on this host.'}
         </p>
       )}
 
-      {/* Target FPS Segmented Selector */}
+      {/* Frame Rate Segmented Control */}
       <div className="space-y-1.5">
-        <span className="block text-xs text-slate-400">Target frame rate</span>
-        <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-800 bg-slate-950/70 p-1">
+        <span className="block text-[11.5px] text-ink-3">Frame Rate</span>
+        <div className="grid grid-cols-3 gap-0.5 rounded-md border border-line bg-inset p-0.5">
           {FPS_OPTIONS.map((option) => (
             <button
               key={option}
@@ -227,10 +229,8 @@ export function NativeCapturePanel() {
                   void startWith(displayId, { targetFps: option });
                 }
               }}
-              className={`rounded-lg py-1.5 text-xs font-medium transition ${
-                fps === option
-                  ? 'bg-sky-500 text-slate-950'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              className={`h-6 rounded-[4px] font-mono text-[11px] font-medium transition ${
+                fps === option ? 'bg-surface-active text-ink' : 'text-ink-2 hover:text-ink'
               }`}
             >
               {option} fps
@@ -239,17 +239,17 @@ export function NativeCapturePanel() {
         </div>
       </div>
 
-      {/* Video Codec Segmented Selector */}
+      {/* Video Codec Segmented Control */}
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between text-xs">
-          <span className="text-slate-400">Video codec</span>
+        <div className="flex items-center justify-between text-[11.5px]">
+          <span className="text-ink-3">Encoder</span>
           {status?.active_codec && (
-            <span className="font-mono text-[10px] uppercase text-sky-300">
-              active: {status.active_codec}
+            <span className="font-mono text-[10.5px] uppercase text-accent-text">
+              {status.active_codec}
             </span>
           )}
         </div>
-        <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-800 bg-slate-950/70 p-1">
+        <div className="grid grid-cols-3 gap-0.5 rounded-md border border-line bg-inset p-0.5">
           {CODEC_OPTIONS.map((option) => (
             <button
               key={option.value}
@@ -261,10 +261,8 @@ export function NativeCapturePanel() {
                   void startWith(displayId, { codec: option.value });
                 }
               }}
-              className={`rounded-lg py-1.5 text-xs font-medium transition ${
-                codec === option.value
-                  ? 'bg-sky-500 text-slate-950'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              className={`h-6 rounded-[4px] font-mono text-[11px] font-medium transition ${
+                codec === option.value ? 'bg-surface-active text-ink' : 'text-ink-2 hover:text-ink'
               }`}
             >
               {option.label}
@@ -273,26 +271,24 @@ export function NativeCapturePanel() {
         </div>
       </div>
 
-      {/* Desktop Audio Loopback + Echo Exclusion Controls */}
-      <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs">
-        <div className="flex items-center justify-between gap-2">
+      {/* Audio Loopback & Echo Exclusion Hairline Rows */}
+      <div className="divide-y divide-line border-y border-line text-xs">
+        <div className="flex items-center justify-between gap-2 py-2.5">
           <div className="flex items-center gap-2">
             {audioEnabled ? (
-              <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+              <Volume2 className="h-3.5 w-3.5 text-ink-2" />
             ) : (
-              <VolumeX className="h-3.5 w-3.5 text-slate-500" />
+              <VolumeX className="h-3.5 w-3.5 text-ink-3" />
             )}
-            <span className="font-medium text-slate-200">Desktop audio</span>
+            <span className="text-ink-2">Desktop Audio</span>
           </div>
           <div className="flex items-center gap-2">
             <span
-              className={`rounded-full px-2 py-0.5 font-mono text-[10px] ${
-                status?.audio_ready
-                  ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                  : 'border border-amber-500/30 bg-amber-500/10 text-amber-200'
+              className={`font-mono text-[10.5px] ${
+                status?.audio_ready ? 'text-live-text' : 'text-warn-text'
               }`}
             >
-              {status?.audio_ready ? 'ready' : 'no loopback'}
+              {status?.audio_ready ? 'ready' : 'unavailable'}
             </span>
             <button
               type="button"
@@ -300,13 +296,13 @@ export function NativeCapturePanel() {
               aria-checked={audioEnabled}
               aria-label="Toggle desktop audio capture"
               onClick={() => setAudioEnabled((v) => !v)}
-              className={`relative h-5 w-9 rounded-full transition ${
-                audioEnabled ? 'bg-emerald-500' : 'bg-slate-700'
+              className={`relative h-[18px] w-8 rounded-full border transition ${
+                audioEnabled ? 'border-accent bg-accent' : 'border-line-strong bg-surface-active'
               }`}
             >
               <span
-                className={`block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-                  audioEnabled ? 'translate-x-4.5' : 'translate-x-1'
+                className={`block h-3 w-3 rounded-full bg-white transition-transform ${
+                  audioEnabled ? 'translate-x-3.5' : 'translate-x-0.5'
                 }`}
               />
             </button>
@@ -314,39 +310,42 @@ export function NativeCapturePanel() {
         </div>
 
         {audioEnabled && (
-          <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-300">
+          <div className="flex items-center justify-between gap-2 py-2.5">
+            <label htmlFor="echo-excl" className="cursor-pointer text-ink-2">
+              Echo Exclusion
+            </label>
             <input
+              id="echo-excl"
               type="checkbox"
               checked={excludeSelfAudio}
               onChange={(e) => setExcludeSelfAudio(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 accent-sky-500"
+              className="h-3.5 w-3.5 rounded border-line-strong bg-inset accent-accent"
             />
-            <span>Exclude TailAssist Meet audio (prevent voice echo)</span>
-          </label>
+          </div>
         )}
       </div>
 
-      {/* Primary Capture Controls */}
-      <div className="flex flex-col gap-2">
+      {/* Primary Capture Action */}
+      <div className="space-y-2">
         <button
           type="button"
           disabled={busy || (status !== null && !status.capture_ready && !streaming)}
           onClick={() => void (streaming ? stop() : startWith(displayId))}
-          className={`flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition disabled:opacity-50 ${
+          className={`flex h-8 w-full items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition disabled:opacity-50 ${
             streaming
-              ? 'border border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
-              : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
+              ? 'bg-danger-soft text-danger-text hover:bg-danger hover:text-white'
+              : 'ta-primary-shadow bg-accent text-accent-ink hover:bg-accent-hover'
           }`}
         >
           {streaming ? (
             <>
-              <Square className="h-3.5 w-3.5" />
-              Stop native capture
+              <Square className="h-3 w-3" />
+              Stop Native Capture
             </>
           ) : (
             <>
-              <Play className="h-3.5 w-3.5" />
-              Start native capture
+              <Play className="h-3 w-3" />
+              Start Native Capture
             </>
           )}
         </button>
@@ -356,55 +355,53 @@ export function NativeCapturePanel() {
             type="button"
             disabled={busy}
             onClick={() => void startWith(displayId, { resetPortalToken: true })}
-            className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-sky-500/50 hover:text-white disabled:opacity-50"
+            className="ta-control-shadow flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
-            Switch Wayland monitor / window
+            <RefreshCw className="h-3 w-3" />
+            Switch Wayland Source
           </button>
         )}
       </div>
 
-      {/* Compact Pipeline Telemetry */}
-      <div className="space-y-1.5 rounded-xl border border-slate-800/80 bg-slate-950/50 p-3 text-[11px]">
-        <div className="flex items-center justify-between">
-          <span className="text-slate-400">Video backend</span>
-          <span className="font-mono text-slate-200">{status?.backend ?? '—'}</span>
+      {/* Hairline Telemetry Specs */}
+      <div className="divide-y divide-line border-t border-line text-[11.5px]">
+        <div className="flex items-center justify-between py-1.5">
+          <span className="text-ink-3">Video backend</span>
+          <span className="font-mono text-ink">{status?.backend ?? '—'}</span>
         </div>
-        <div className="flex items-center justify-between">
-          <span className="text-slate-400">Display server</span>
-          <span className="font-mono text-slate-200">{status?.display_server ?? '—'}</span>
+        <div className="flex items-center justify-between py-1.5">
+          <span className="text-ink-3">Display server</span>
+          <span className="font-mono text-ink">{status?.display_server ?? '—'}</span>
         </div>
-        <div className="flex items-center justify-between">
-          <span className="text-slate-400">Audio backend</span>
-          <span className="font-mono text-slate-200">{status?.audio_backend ?? '—'}</span>
+        <div className="flex items-center justify-between py-1.5">
+          <span className="text-ink-3">Audio backend</span>
+          <span className="font-mono text-ink">{status?.audio_backend ?? '—'}</span>
         </div>
-        <div className="flex items-center justify-between">
-          <span className="text-slate-400">Audio exclusion</span>
-          <span className="font-mono text-slate-200">{status?.audio_exclusion_mode ?? '—'}</span>
+        <div className="flex items-center justify-between py-1.5">
+          <span className="text-ink-3">Audio exclusion</span>
+          <span className="font-mono text-ink">{status?.audio_exclusion_mode ?? '—'}</span>
         </div>
-        <div className="flex items-center justify-between">
-          <span className="text-slate-400">Frames sent</span>
-          <span className="font-mono text-slate-200">
-            {(status?.frames_sent ?? 0).toLocaleString()}
-          </span>
+        <div className="flex items-center justify-between py-1.5">
+          <span className="text-ink-3">Frames sent</span>
+          <span className="font-mono text-ink">{(status?.frames_sent ?? 0).toLocaleString()}</span>
         </div>
         {status?.hardware_encoders && status.hardware_encoders.length > 0 && (
-          <div className="flex items-center justify-between">
-            <span className="text-slate-400">Encoders</span>
-            <span className="font-mono text-slate-200">{status.hardware_encoders.join(', ')}</span>
+          <div className="flex items-center justify-between py-1.5">
+            <span className="text-ink-3">HW encoders</span>
+            <span className="font-mono text-ink">{status.hardware_encoders.join(', ')}</span>
           </div>
         )}
       </div>
 
-      <p className="flex items-start gap-1.5 text-[11px] text-slate-500">
+      <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-3">
         <Monitor className="mt-0.5 h-3 w-3 shrink-0" />
         <span>
-          Captures the selected OS display and desktop audio natively. Rooms already served by the
-          browser screen publisher are skipped automatically.
+          Captures the selected OS display natively. Rooms already publishing from the browser are
+          skipped automatically.
         </span>
       </p>
 
-      {notice && <p className="text-[11px] text-slate-300">{notice}</p>}
+      {notice && <p className="text-[11px] text-ink-2">{notice}</p>}
     </div>
   );
 }

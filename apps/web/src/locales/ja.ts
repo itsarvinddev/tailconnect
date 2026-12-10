@@ -99,4 +99,12 @@ export const ja: LocaleDict = {
   'share.qrTitle': 'スキャンして参加',
   'share.qrHint':
     'スマートフォンやタブレットのカメラでスキャンして、このセッションを開いてください。',
+  'meet.noiseSuppression': 'ノイズ抑制',
+  'meet.noise.off': 'オフ (ブラウザのみ)',
+  'meet.noise.rnnoise': '標準 (RNNoise)',
+  'meet.noise.rnnoise_gate': '標準 + ゲート',
+  'meet.noise.gtcrn': '高精度 (GTCRN)',
+  'meet.noise.hint': 'このブラウザ内でローカルに処理され、音声が端末の外に出ることはありません。',
+  'meet.noise.unsupported': 'AI ノイズ抑制には HTTPS または localhost が必要です。',
+  'meet.cleanIncoming': '受信音声をクリアにする',
 };

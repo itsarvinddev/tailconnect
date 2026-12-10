@@ -30,6 +30,7 @@ import {
   MonitorUp,
   MousePointer2,
   OctagonAlert,
+  PanelRight,
   QrCode,
   Send,
   ShieldCheck,
@@ -37,6 +38,7 @@ import {
   Users,
   UserX,
   Video,
+  VideoOff,
   Volume2,
   VolumeX,
   X,
@@ -46,8 +48,16 @@ import { NativeCapturePanel } from '../../components/capture/NativeCapturePanel'
 import { StatsHud } from '../../components/hud/StatsHud';
 import { LanguageSwitcher } from '../../components/LanguageSwitcher';
 import { MeetAudioRenderer, MeetStatusPanel } from '../../components/meet/MeetStatusPanel';
+import { ThemeSwitcher } from '../../components/ThemeSwitcher';
 import { RemoteTouchLayer } from '../../components/touch/RemoteTouchLayer';
 import { ApiError, api } from '../../lib/api';
+import {
+  isNoiseSuppressionSupported,
+  loadIncomingDenoiseEnabled,
+  loadNoiseSuppressionMode,
+  type NoiseSuppressionMode,
+  saveIncomingDenoiseEnabled,
+} from '../../lib/audio/noiseSuppression';
 import {
   browserButtonToProtocol,
   browserKeyToHID,
@@ -410,6 +420,27 @@ export function SessionWorkspace({
   const handleToggleMeetMic = () => {
     const target = isHost ? hostMeetRef.current : rtcRef.current;
     void target?.toggleMeetMic();
+  };
+
+  const [noiseMode, setNoiseMode] = useState<NoiseSuppressionMode>(() =>
+    loadNoiseSuppressionMode(),
+  );
+  const [cleanIncomingVoice, setCleanIncomingVoice] = useState<boolean>(() =>
+    loadIncomingDenoiseEnabled(),
+  );
+
+  const handleNoiseModeChange = (mode: NoiseSuppressionMode) => {
+    setNoiseMode(mode);
+    const target = isHost ? hostMeetRef.current : rtcRef.current;
+    void target?.setNoiseSuppressionMode(mode);
+  };
+
+  const handleToggleCleanIncoming = () => {
+    setCleanIncomingVoice((prev) => {
+      const next = !prev;
+      saveIncomingDenoiseEnabled(next);
+      return next;
+    });
   };
 
   const handleToggleMeetCam = () => {
@@ -1035,115 +1066,149 @@ export function SessionWorkspace({
   const inputBackend = roomStats?.input_backend ?? hostHealth?.input_backend ?? '';
   const inputHint = roomStats?.input_hint ?? hostHealth?.input_hint ?? '';
 
+  const formattedPin =
+    hostRoom?.pin && hostRoom.pin.length === 6
+      ? `${hostRoom.pin.slice(0, 3)}-${hostRoom.pin.slice(3)}`
+      : (hostRoom?.pin ?? '');
+
+  const inspectorTabs: Array<{
+    id: Exclude<DrawerTab, null>;
+    label: string;
+    badge?: number | boolean;
+    icon: typeof Monitor;
+  }> = [
+    ...(isHost ? [{ id: 'capture' as const, label: 'Capture', icon: Monitor }] : []),
+    {
+      id: 'meet',
+      label: 'Meet',
+      badge: meetPeers.length > 0 ? meetPeers.length : undefined,
+      icon: Video,
+    },
+    ...(isHost
+      ? [
+          {
+            id: 'people' as const,
+            label: 'People',
+            badge:
+              pendingGuests.length > 0
+                ? pendingGuests.length
+                : approvedGuests.length > 0
+                  ? approvedGuests.length
+                  : undefined,
+            icon: Users,
+          },
+        ]
+      : []),
+    {
+      id: 'chat',
+      label: 'Chat',
+      badge: unreadChat > 0 ? unreadChat : undefined,
+      icon: MessageSquare,
+    },
+    {
+      id: 'files',
+      label: 'Files',
+      badge:
+        isHost && incomingFileOffers.length > 0
+          ? incomingFileOffers.length
+          : unreadFiles > 0
+            ? unreadFiles
+            : undefined,
+      icon: FolderSync,
+    },
+    {
+      id: 'clipboard',
+      label: 'Clipboard',
+      badge: unreadClipboard > 0 ? unreadClipboard : undefined,
+      icon: ClipboardCheck,
+    },
+  ];
+
+  const defaultDrawerTab: Exclude<DrawerTab, null> = isHost ? 'capture' : 'chat';
+
   return (
-    <div className="space-y-3">
-      {/* Slim Unified Top Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-800 bg-slate-900/80 px-4 py-2.5">
-        <div className="flex items-center gap-3">
+    <div className="flex min-h-dvh flex-1 flex-col bg-canvas text-ink">
+      {/* Slim 44px Studio Title Bar */}
+      <header className="flex min-h-11 flex-wrap items-center justify-between gap-2 border-b border-line bg-rail px-3 py-1.5">
+        <div className="flex min-w-0 items-center gap-2.5">
           {isHost && onBackHome && (
             <button
               type="button"
               onClick={onBackHome}
-              aria-label="Back to Home"
-              className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-400 transition hover:text-white"
+              aria-label="Back to Devices"
+              title="Back to Devices"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface hover:text-ink"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
           )}
-          <div>
-            <p className="text-sm font-semibold text-white">
-              {hostRoom?.title ?? 'Remote Session'}
-            </p>
-            <p className="text-[11px] text-slate-400">
-              {isHost
-                ? shareState.active
-                  ? `Sharing screen · ${approvedGuests.length} viewer${approvedGuests.length === 1 ? '' : 's'}${hostHealth?.host_os ? ` · ${hostHealth.host_os}` : ''}`
-                  : `Screen paused · ${approvedGuests.length} viewer${approvedGuests.length === 1 ? '' : 's'}${hostHealth?.host_os ? ` · ${hostHealth.host_os}` : ''}`
-                : rtcSnap.connectionState === 'connected'
-                  ? `${t('session.connected')}${rttMs !== null ? ` · ${rttMs}ms` : ''} (${rtcSnap.relayed ? t('session.relay') : t('session.direct')})`
-                  : `${t('session.connecting')} (${rtcSnap.connectionState})`}
-            </p>
-          </div>
+          <span className="truncate text-[13px] font-semibold tracking-tight text-ink">
+            {hostRoom?.title ?? 'Remote Session'}
+          </span>
+          <span className="hidden h-3.5 w-px bg-line-strong sm:inline-block" aria-hidden="true" />
+          <span className="hidden items-center gap-1.5 font-mono text-[11px] text-ink-2 sm:inline-flex">
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                isHost
+                  ? shareState.active
+                    ? 'bg-live'
+                    : 'bg-ink-3'
+                  : rtcSnap.connectionState === 'connected'
+                    ? 'bg-live'
+                    : 'bg-warn'
+              }`}
+            />
+            {isHost
+              ? `${shareState.active ? 'Sharing' : 'Paused'} · ${approvedGuests.length} viewer${approvedGuests.length === 1 ? '' : 's'}${hostHealth?.host_os ? ` · ${hostHealth.host_os}` : ''}`
+              : rtcSnap.connectionState === 'connected'
+                ? `${rttMs !== null ? `${rttMs}ms · ` : ''}${rtcSnap.relayed ? t('session.relay') : t('session.direct')}`
+                : `${t('session.connecting')} (${rtcSnap.connectionState})`}
+          </span>
         </div>
 
-        {/* Center Share Chip (Host only) */}
-        {isHost && hostRoom && (
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/90 px-3 py-1.5 text-xs">
-            <span className="text-slate-400">PIN</span>
-            <span className="font-mono text-sm font-bold tracking-widest text-amber-300">
-              {hostRoom.pin}
-            </span>
-            <span className="text-slate-700">|</span>
-            <button
-              type="button"
-              onClick={() => void handleCopy('link', shareUrl)}
-              className="inline-flex items-center gap-1.5 font-medium text-sky-300 transition hover:text-sky-200"
-            >
-              {copiedKey === 'link' ? (
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
-              {copiedKey === 'link' ? 'Copied!' : 'Invite Link'}
-            </button>
-            {shareIpUrl && (
-              <>
-                <span className="text-slate-700">|</span>
-                <button
-                  type="button"
-                  title="Use this direct Tailscale IP link if a browser blocks *.ts.net DNS (e.g. NextDNS or Chrome Secure DNS)"
-                  onClick={() => void handleCopy('ip-link', shareIpUrl)}
-                  className="inline-flex items-center gap-1 text-slate-300 transition hover:text-white"
-                >
-                  {copiedKey === 'ip-link' ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-400" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
-                  )}
-                  {copiedKey === 'ip-link' ? 'Copied IP!' : 'IP Link'}
-                </button>
-              </>
-            )}
-            <span className="text-slate-700">|</span>
-            <button
-              type="button"
-              aria-label="Show QR code"
-              title="Scan QR code to join from phone, iPad, or Mac"
-              onClick={() => setQrOpen(true)}
-              className="inline-flex items-center gap-1 text-slate-300 transition hover:text-white"
-            >
-              <QrCode className="h-3.5 w-3.5" />
-              QR
-            </button>
-          </div>
-        )}
-
-        {/* Right Controls */}
         <div className="flex flex-wrap items-center gap-1.5">
-          {isHost ? (
+          {isHost && hostRoom ? (
             <>
+              {/* Unified Copyable PIN + Invite Chip */}
               <button
                 type="button"
-                onClick={() =>
-                  shareState.active ? stopHostScreenShare() : void startHostScreenShare()
-                }
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                  shareState.active
-                    ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
-                    : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
-                }`}
+                onClick={() => void handleCopy('link', shareUrl)}
+                title="Copy session invite link"
+                className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-canvas px-2.5 font-mono text-[11px] font-semibold tracking-wide text-ink transition hover:border-accent hover:bg-surface"
               >
-                {shareState.active ? (
-                  <>
-                    <MonitorOff className="h-3.5 w-3.5" />
-                    Stop Share
-                  </>
+                <span>{copiedKey === 'link' ? 'Copied Link' : formattedPin}</span>
+                {copiedKey === 'link' ? (
+                  <Check className="h-3 w-3 text-live-text" />
                 ) : (
-                  <>
-                    <MonitorUp className="h-3.5 w-3.5" />
-                    Share Screen
-                  </>
+                  <Copy className="h-3 w-3 text-ink-3" />
                 )}
+              </button>
+
+              {shareIpUrl && (
+                <button
+                  type="button"
+                  title="Copy direct Tailscale IP link (DNS bypass)"
+                  onClick={() => void handleCopy('ip-link', shareIpUrl)}
+                  className="ta-control-shadow inline-flex h-7 items-center gap-1 rounded-md border border-line-strong bg-surface px-2 text-[11.5px] font-medium text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+                >
+                  {copiedKey === 'ip-link' ? (
+                    <Check className="h-3 w-3 text-live-text" />
+                  ) : (
+                    <Copy className="h-3 w-3 text-ink-3" />
+                  )}
+                  {copiedKey === 'ip-link' ? 'Copied IP' : 'IP'}
+                </button>
+              )}
+
+              <button
+                type="button"
+                aria-label="Show QR code"
+                title="Scan QR code to join from phone, iPad, or Mac"
+                onClick={() => setQrOpen(true)}
+                className="ta-control-shadow inline-flex h-7 items-center gap-1 rounded-md border border-line-strong bg-surface px-2 text-[11.5px] font-medium text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+              >
+                <QrCode className="h-3.5 w-3.5 text-ink-3" />
+                QR
               </button>
 
               {anyControlGranted && (
@@ -1151,235 +1216,97 @@ export function SessionWorkspace({
                   type="button"
                   title="Revoke all remote control immediately (Ctrl+Alt+Shift+Backspace)"
                   onClick={() => void handlePanicCut()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-500"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-md bg-danger px-2.5 text-[11.5px] font-semibold text-white transition hover:brightness-110"
                 >
                   <OctagonAlert className="h-3.5 w-3.5" />
                   Stop Control
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={() => void handleEndSession()}
-                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-rose-500/50 hover:text-rose-200"
-              >
-                End
-              </button>
             </>
           ) : (
             <>
               <span
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium ${
+                className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11.5px] font-medium ${
                   rtcSnap.inputGranted
-                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
-                    : 'border-slate-700 bg-slate-950 text-slate-300'
+                    ? 'border-warn/40 bg-warn-soft text-warn-text'
+                    : 'border-line-strong bg-surface text-ink-2'
                 }`}
               >
                 {rtcSnap.inputGranted ? (
                   <>
-                    <MousePointer2 className="h-3.5 w-3.5" />
+                    <MousePointer2 className="h-3 w-3" />
                     {t('session.controlOn')}
                   </>
                 ) : (
                   <>
-                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                    <ShieldCheck className="h-3 w-3 text-live-text" />
                     {t('session.viewOnly')}
                   </>
                 )}
               </span>
+
               <button
                 type="button"
                 aria-pressed={hudVisible}
                 aria-label={hudVisible ? t('hud.hide') : t('hud.show')}
                 title={hudVisible ? t('hud.hide') : t('hud.show')}
                 onClick={() => setHudVisible((v) => !v)}
-                className={`rounded-xl border px-2.5 py-1.5 text-xs transition ${
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-md border transition ${
                   hudVisible
-                    ? 'border-sky-500/40 bg-sky-500/15 text-sky-200'
-                    : 'border-slate-800 bg-slate-950 text-slate-300 hover:text-white'
+                    ? 'border-accent-border bg-accent-soft text-accent-text'
+                    : 'border-line-strong bg-surface text-ink-2 hover:bg-surface-hover hover:text-ink'
                 }`}
               >
                 <Activity className="h-3.5 w-3.5" />
               </button>
-              <button
-                type="button"
-                aria-label={audioMuted ? 'Unmute remote audio' : 'Mute remote audio'}
-                title={audioMuted ? 'Unmute remote desktop audio' : 'Mute remote desktop audio'}
-                onClick={() => setAudioMuted((m) => !m)}
-                className={`rounded-xl border px-2.5 py-1.5 text-xs transition ${
-                  audioMuted
-                    ? 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
-                    : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
-                }`}
-              >
-                {audioMuted ? (
-                  <VolumeX className="h-3.5 w-3.5" />
-                ) : (
-                  <Volume2 className="h-3.5 w-3.5" />
-                )}
-              </button>
-              <button
-                type="button"
-                aria-label="Toggle fit mode"
-                title={fitMode === 'fit' ? t('session.nativePixels') : t('session.fitToScreen')}
-                onClick={() => setFitMode((m) => (m === 'fit' ? 'native' : 'fit'))}
-                className="rounded-xl border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
-              >
-                <Expand className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                aria-label="Toggle fullscreen"
-                title={t('session.fullscreen')}
-                onClick={() => void handleFullscreen()}
-                className="rounded-xl border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
-              >
-                <Maximize2 className="h-3.5 w-3.5" />
-              </button>
-              {onLeaveViewer && (
-                <button
-                  type="button"
-                  onClick={onLeaveViewer}
-                  className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs text-slate-300 hover:text-white"
-                >
-                  {t('session.leave')}
-                </button>
-              )}
             </>
           )}
 
-          <LanguageSwitcher className="ml-1" />
+          <LanguageSwitcher />
+          <ThemeSwitcher compact />
 
-          {/* Drawer Toggles — Meet, Chat, Files, Clipboard available for BOTH Host and Viewer */}
-          <div className="ml-1 flex items-center gap-1 border-l border-slate-800 pl-2">
+          {/* Quick Inspector Toggle & Compact Unread Indicators */}
+          <div className="flex items-center gap-0.5 border-l border-line pl-1.5">
+            {!drawer &&
+              inspectorTabs.map((tab) => {
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-label={tab.label}
+                    title={tab.label}
+                    onClick={() => openDrawer(tab.id)}
+                    className="relative inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface hover:text-ink"
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {tab.badge && (
+                      <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-warn" />
+                    )}
+                  </button>
+                );
+              })}
+
             <button
               type="button"
-              aria-label={meetLocal.micOn ? 'Mute microphone' : 'Unmute microphone'}
-              title={meetLocal.micOn ? 'Mute Meet mic' : 'Join Meet voice (unmute mic)'}
-              onClick={handleToggleMeetMic}
-              className={`rounded-xl p-1.5 transition ${
-                meetLocal.micOn
-                  ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
-                  : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+              aria-label={drawer ? 'Hide inspector' : 'Show inspector'}
+              title={drawer ? 'Hide inspector' : 'Show inspector'}
+              onClick={() => setDrawer((curr) => (curr ? null : defaultDrawerTab))}
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
+                drawer ? 'bg-surface-active text-ink' : 'text-ink-2 hover:bg-surface hover:text-ink'
               }`}
             >
-              {meetLocal.micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
-            </button>
-            <button
-              type="button"
-              aria-label="Meet voice & video"
-              title="Meet voice & video call"
-              onClick={() => openDrawer('meet')}
-              className={`relative rounded-xl p-1.5 transition ${
-                drawer === 'meet'
-                  ? 'bg-sky-500/20 text-sky-200'
-                  : meetPeers.length > 0 || meetLocal.camOn
-                    ? 'text-emerald-300 hover:bg-slate-800'
-                    : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <Video className="h-4 w-4" />
-              {meetPeers.length > 0 && (
-                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-400 px-1 text-[10px] font-bold text-slate-950">
-                  {meetPeers.length}
-                </span>
-              )}
-            </button>
-            {isHost && (
-              <button
-                type="button"
-                aria-label="People"
-                onClick={() => openDrawer('people')}
-                className={`relative rounded-xl p-1.5 transition ${
-                  drawer === 'people'
-                    ? 'bg-sky-500/20 text-sky-200'
-                    : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                <Users className="h-4 w-4" />
-                {approvedGuests.length > 0 && (
-                  <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-sky-500 text-[10px] font-bold text-slate-950">
-                    {approvedGuests.length}
-                  </span>
-                )}
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label="Chat"
-              onClick={() => openDrawer('chat')}
-              className={`relative rounded-xl p-1.5 transition ${
-                drawer === 'chat'
-                  ? 'bg-sky-500/20 text-sky-200'
-                  : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <MessageSquare className="h-4 w-4" />
-              {unreadChat > 0 && (
-                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-bold text-slate-950">
-                  {unreadChat}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              aria-label="Files"
-              onClick={() => openDrawer('files')}
-              className={`relative rounded-xl p-1.5 transition ${
-                drawer === 'files'
-                  ? 'bg-sky-500/20 text-sky-200'
-                  : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <FolderSync className="h-4 w-4" />
-              {(unreadFiles > 0 || (isHost && incomingFileOffers.length > 0)) && (
-                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-400 px-1 text-[10px] font-bold text-slate-950">
-                  {isHost && incomingFileOffers.length > 0
-                    ? incomingFileOffers.length
-                    : unreadFiles}
-                </span>
-              )}
-            </button>
-            {isHost && (
-              <button
-                type="button"
-                aria-label="Native capture"
-                onClick={() => openDrawer('capture')}
-                className={`relative rounded-xl p-1.5 transition ${
-                  drawer === 'capture'
-                    ? 'bg-sky-500/20 text-sky-200'
-                    : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                <Monitor className="h-4 w-4" />
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label="Clipboard"
-              onClick={() => openDrawer('clipboard')}
-              className={`relative rounded-xl p-1.5 transition ${
-                drawer === 'clipboard'
-                  ? 'bg-sky-500/20 text-sky-200'
-                  : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <ClipboardCheck className="h-4 w-4" />
-              {unreadClipboard > 0 && (
-                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-400 px-1 text-[10px] font-bold text-slate-950">
-                  {unreadClipboard}
-                </span>
-              )}
+              <PanelRight className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
-      </div>
+      </header>
 
-      {/* Viewer Compact Remote Control Toolbar (only when Control is active) */}
+      {/* Viewer Remote-Control Modifier Strip (only when control is granted) */}
       {canControl && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/5 px-3.5 py-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-warn-soft/50 px-3.5 py-1.5 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-1 text-[11px] font-medium text-amber-200/90">Keys:</span>
+            <span className="mr-0.5 text-[11px] font-medium text-warn-text">Keys</span>
             {STICKY_MODIFIERS.map((mod) => {
               const active = stickyMods.includes(mod.id);
               return (
@@ -1387,52 +1314,52 @@ export function SessionWorkspace({
                   key={mod.id}
                   type="button"
                   onClick={() => toggleStickyModifier(mod.id, mod.hid)}
-                  className={`rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${
+                  className={`h-6 rounded border px-2 font-mono text-[11px] font-medium transition ${
                     active
-                      ? 'border-amber-400 bg-amber-400 text-slate-950'
-                      : 'border-slate-700 bg-slate-950 text-slate-300 hover:text-white'
+                      ? 'border-accent bg-accent text-accent-ink'
+                      : 'border-line-strong bg-surface text-ink-2 hover:text-ink'
                   }`}
                 >
                   {mod.label}
                 </button>
               );
             })}
-            <span className="mx-1 text-slate-700">|</span>
+            <span className="mx-0.5 h-3.5 w-px bg-line-strong" aria-hidden="true" />
             <button
               type="button"
               onClick={() => sendKeyCombo([41])}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300 hover:text-white"
+              className="h-6 rounded border border-line-strong bg-surface px-2 font-mono text-[11px] text-ink-2 hover:text-ink"
             >
               Esc
             </button>
             <button
               type="button"
               onClick={() => sendKeyCombo([43])}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300 hover:text-white"
+              className="h-6 rounded border border-line-strong bg-surface px-2 font-mono text-[11px] text-ink-2 hover:text-ink"
             >
               Tab
             </button>
             <button
               type="button"
               onClick={() => sendKeyCombo([224, 6])}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300 hover:text-white"
+              className="h-6 rounded border border-line-strong bg-surface px-2 font-mono text-[11px] text-ink-2 hover:text-ink"
             >
               Ctrl+C
             </button>
             <button
               type="button"
               onClick={() => sendKeyCombo([224, 25])}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300 hover:text-white"
+              className="h-6 rounded border border-line-strong bg-surface px-2 font-mono text-[11px] text-ink-2 hover:text-ink"
             >
               Ctrl+V
             </button>
             <button
               type="button"
               onClick={() => setTypeTextOpen((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${
+              className={`inline-flex h-6 items-center gap-1 rounded border px-2 text-[11px] font-medium transition ${
                 typeTextOpen
-                  ? 'border-sky-400 bg-sky-500/20 text-sky-200'
-                  : 'border-slate-700 bg-slate-950 text-slate-300 hover:text-white'
+                  ? 'border-accent-border bg-accent-soft text-accent-text'
+                  : 'border-line-strong bg-surface text-ink-2 hover:text-ink'
               }`}
             >
               <Keyboard className="h-3 w-3" />
@@ -1445,7 +1372,7 @@ export function SessionWorkspace({
               setStickyMods([]);
               sendHID({ kind: 'release_all' });
             }}
-            className="text-[11px] text-slate-400 hover:text-white"
+            className="text-[11px] font-medium text-ink-2 hover:text-ink"
           >
             Release Keys
           </button>
@@ -1453,18 +1380,18 @@ export function SessionWorkspace({
           {typeTextOpen && (
             <form
               onSubmit={handleSendTypeText}
-              className="mt-1 flex w-full items-center gap-2 border-t border-slate-800/80 pt-2"
+              className="mt-1 flex w-full items-center gap-2 border-t border-line pt-1.5"
             >
               <input
                 type="text"
                 value={typeTextDraft}
                 onChange={(e) => setTypeTextDraft(e.target.value)}
                 placeholder="Type text to inject directly on remote keyboard..."
-                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white focus:border-sky-500 focus:outline-none"
+                className="h-7 flex-1 rounded-md border border-line-strong bg-inset px-2.5 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
               />
               <button
                 type="submit"
-                className="rounded-lg bg-sky-500 px-3 py-1 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+                className="h-7 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink hover:bg-accent-hover"
               >
                 Type
               </button>
@@ -1473,34 +1400,34 @@ export function SessionWorkspace({
         </div>
       )}
 
-      {/* Inline Knock / Approval Banner (Host only) */}
+      {/* Inline Knock / Approval Hairline Strips (Host only) */}
       {isHost && pendingGuests.length > 0 && (
-        <div className="space-y-2">
+        <div className="divide-y divide-line border-b border-line">
           {pendingGuests.map((guest) => (
             <div
               key={guest.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm"
+              className="flex flex-wrap items-center justify-between gap-3 bg-warn-soft/60 px-4 py-2 text-xs"
             >
-              <div className="flex items-center gap-2.5">
-                <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-amber-400" />
-                <span className="font-medium text-white">{guest.display_name}</span>
-                <span className="text-xs text-amber-200/80">wants to join this session</span>
-              </div>
               <div className="flex items-center gap-2">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-warn" />
+                <span className="font-semibold text-ink">{guest.display_name}</span>
+                <span className="text-ink-2">wants to join this session</span>
+              </div>
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   disabled={busyId === guest.id}
                   onClick={() => void handleApprove(guest.id, false)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+                  className="ta-control-shadow inline-flex h-7 items-center gap-1 rounded-md border border-line-strong bg-surface px-2.5 font-medium text-ink transition hover:bg-surface-hover"
                 >
-                  <UserCheck className="h-3.5 w-3.5" />
+                  <UserCheck className="h-3.5 w-3.5 text-live-text" />
                   Allow View
                 </button>
                 <button
                   type="button"
                   disabled={busyId === guest.id}
                   onClick={() => void handleApprove(guest.id, true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25"
+                  className="ta-primary-shadow inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2.5 font-medium text-accent-ink transition hover:bg-accent-hover"
                 >
                   <MousePointer2 className="h-3.5 w-3.5" />
                   Allow Control
@@ -1509,7 +1436,7 @@ export function SessionWorkspace({
                   type="button"
                   disabled={busyId === guest.id}
                   onClick={() => void handleRevoke(guest.id)}
-                  className="inline-flex items-center gap-1 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/20"
+                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-danger-text transition hover:bg-danger-soft"
                 >
                   <UserX className="h-3.5 w-3.5" />
                   Deny
@@ -1520,33 +1447,33 @@ export function SessionWorkspace({
         </div>
       )}
 
-      {/* Inline Incoming File Offer Banner (Host only) */}
+      {/* Inline Incoming File Offer Strip (Host only) */}
       {isHost && incomingFileOffers.length > 0 && (
-        <div className="space-y-2">
+        <div className="divide-y divide-line border-b border-line">
           {incomingFileOffers.map((tr) => (
             <div
               key={tr.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs"
+              className="flex flex-wrap items-center justify-between gap-3 bg-live-soft/50 px-4 py-2 text-xs"
             >
               <div className="flex items-center gap-2">
-                <FileUp className="h-4 w-4 text-emerald-400" />
-                <span className="font-semibold text-white">{tr.sender_name || 'Viewer'}</span>
-                <span className="text-slate-300">wants to send</span>
-                <span className="font-mono text-emerald-200">{tr.safe_file_name}</span>
-                <span className="text-slate-400">({formatSize(tr.size_bytes)})</span>
+                <FileUp className="h-3.5 w-3.5 text-live-text" />
+                <span className="font-semibold text-ink">{tr.sender_name || 'Viewer'}</span>
+                <span className="text-ink-2">wants to send</span>
+                <span className="font-mono text-ink">{tr.safe_file_name}</span>
+                <span className="text-ink-3">({formatSize(tr.size_bytes)})</span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => void handleHostTransferDecision(tr.id, true)}
-                  className="rounded-xl bg-emerald-500 px-3 py-1 font-semibold text-slate-950 hover:bg-emerald-400"
+                  className="ta-primary-shadow h-7 rounded-md bg-accent px-2.5 font-medium text-accent-ink hover:bg-accent-hover"
                 >
                   Accept File
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleHostTransferDecision(tr.id, false)}
-                  className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-1 text-rose-200 hover:bg-rose-500/20"
+                  className="h-7 rounded-md px-2 text-danger-text hover:bg-danger-soft"
                 >
                   Decline
                 </button>
@@ -1557,20 +1484,20 @@ export function SessionWorkspace({
       )}
 
       {(notice || shareState.error || rtcSnap.error || rtcSnap.lastControlNotice) && (
-        <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-200">
+        <div className="flex items-center justify-between gap-2 border-b border-line bg-surface px-4 py-1.5 text-xs text-ink-2">
           <span>{shareState.error ?? rtcSnap.error ?? notice ?? rtcSnap.lastControlNotice}</span>
           <button
             type="button"
             onClick={() => setNotice(null)}
-            className="text-slate-400 hover:text-white"
+            className="text-ink-3 hover:text-ink"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
-      {/* Main Stage (with Drag & Drop File Transfer) + Optional Collapsible Right Drawer */}
-      <div className="flex flex-col gap-3 lg:flex-row">
+      {/* Full-Bleed Cinema Stage + Collapsible Right Inspector Rail */}
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         {isHost ? (
           <section
             ref={stageRef}
@@ -1578,8 +1505,8 @@ export function SessionWorkspace({
             onDragOver={handleStageDragOver}
             onDragLeave={handleStageDragLeave}
             onDrop={handleStageDrop}
-            className={`relative flex min-h-[62vh] flex-1 select-none items-center justify-center overflow-hidden rounded-2xl border bg-slate-950 transition ${
-              dragOver ? 'border-sky-400 ring-2 ring-sky-400/30' : 'border-slate-800'
+            className={`relative flex min-h-[60vh] flex-1 select-none items-center justify-center overflow-hidden bg-stage pb-16 transition ${
+              dragOver ? 'ring-2 ring-inset ring-accent' : ''
             }`}
           >
             <video
@@ -1587,26 +1514,26 @@ export function SessionWorkspace({
               autoPlay
               muted
               playsInline
-              className={`h-full max-h-[75vh] w-full object-contain transition-opacity ${
+              className={`h-full max-h-[82vh] w-full object-contain transition-opacity ${
                 hostPreviewStream ? 'opacity-100' : 'pointer-events-none opacity-0'
               }`}
             />
             {!hostPreviewStream && (
               <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
-                <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-slate-800 bg-slate-900">
-                  <MonitorUp className="h-7 w-7 text-sky-400" />
+                <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-[#B8C8FF]">
+                  <MonitorUp className="h-5 w-5" />
                 </div>
-                <h3 className="mt-4 text-base font-semibold text-white">
+                <h2 className="mt-4 text-[15px] font-semibold tracking-tight text-white">
                   Choose a screen or window to share
-                </h3>
-                <p className="mt-1 max-w-sm text-xs text-slate-400">
+                </h2>
+                <p className="mt-1 max-w-sm text-xs leading-relaxed text-[#9EA6B4]">
                   Uses your OS native screen picker (Wayland, macOS, or Windows). Drop files
-                  anywhere here to share with viewers.
+                  anywhere on this stage to share with viewers.
                 </p>
                 <button
                   type="button"
                   onClick={() => void startHostScreenShare()}
-                  className="mt-5 inline-flex items-center gap-2 rounded-2xl bg-sky-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400"
+                  className="ta-primary-shadow mt-5 inline-flex h-9 items-center gap-2 rounded-md bg-accent px-4 text-xs font-medium text-accent-ink transition hover:bg-accent-hover"
                 >
                   <MonitorUp className="h-4 w-4" />
                   Share Screen
@@ -1614,14 +1541,97 @@ export function SessionWorkspace({
               </div>
             )}
             {dragOver && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-950/80 backdrop-blur-xs">
-                <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-sky-400 bg-sky-500/10 px-8 py-6 text-center">
-                  <FileUp className="h-8 w-8 text-sky-400" />
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/75 backdrop-blur-xs">
+                <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-accent bg-accent-soft px-8 py-6 text-center">
+                  <FileUp className="h-7 w-7 text-[#B8C8FF]" />
                   <p className="text-sm font-semibold text-white">Drop file to share with room</p>
-                  <p className="text-xs text-slate-300">Resumable HTTPS · SHA-256 verified</p>
+                  <p className="font-mono text-[11px] text-[#B4BCCB]">
+                    Resumable HTTPS · SHA-256 verified
+                  </p>
                 </div>
               </div>
             )}
+
+            {/* Floating Bottom Studio Dock (Host) */}
+            <div
+              role="toolbar"
+              aria-label="Session controls"
+              className="ta-dock-shadow absolute bottom-3.5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-[10px] border border-line-strong bg-dock p-1 backdrop-blur-md"
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  shareState.active ? stopHostScreenShare() : void startHostScreenShare()
+                }
+                className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition ${
+                  shareState.active
+                    ? 'bg-accent-soft text-accent-text hover:bg-surface-hover'
+                    : 'ta-primary-shadow bg-accent text-accent-ink hover:bg-accent-hover'
+                }`}
+              >
+                {shareState.active ? (
+                  <>
+                    <MonitorOff className="h-3.5 w-3.5" />
+                    Stop Share
+                  </>
+                ) : (
+                  <>
+                    <MonitorUp className="h-3.5 w-3.5" />
+                    Share
+                  </>
+                )}
+              </button>
+
+              <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
+
+              <button
+                type="button"
+                aria-label={meetLocal.micOn ? 'Mute microphone' : 'Unmute microphone'}
+                title={meetLocal.micOn ? 'Mute Meet mic' : 'Join Meet voice'}
+                onClick={handleToggleMeetMic}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                  meetLocal.micOn
+                    ? 'bg-accent-soft text-accent-text'
+                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                }`}
+              >
+                {meetLocal.micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+              </button>
+
+              <button
+                type="button"
+                aria-label={meetLocal.camOn ? 'Turn camera off' : 'Turn camera on'}
+                title={meetLocal.camOn ? 'Turn camera off' : 'Turn camera on'}
+                onClick={handleToggleMeetCam}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                  meetLocal.camOn
+                    ? 'bg-accent-soft text-accent-text'
+                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                }`}
+              >
+                {meetLocal.camOn ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
+              </button>
+
+              <button
+                type="button"
+                aria-label="Toggle fullscreen"
+                title={t('session.fullscreen')}
+                onClick={() => void handleFullscreen()}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+              </button>
+
+              <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
+
+              <button
+                type="button"
+                onClick={() => void handleEndSession()}
+                className="inline-flex h-8 items-center justify-center rounded-md bg-danger px-3 text-xs font-semibold text-white transition hover:brightness-110"
+              >
+                End
+              </button>
+            </div>
           </section>
         ) : (
           <div
@@ -1639,12 +1649,12 @@ export function SessionWorkspace({
             }}
             onContextMenu={(e) => e.preventDefault()}
             onWheel={handleWheel}
-            className={`relative flex min-h-[62vh] flex-1 select-none items-center justify-center overflow-hidden rounded-2xl border bg-slate-950 transition ${
+            className={`relative flex min-h-[60vh] flex-1 select-none items-center justify-center overflow-hidden bg-stage pb-16 transition ${
               dragOver
-                ? 'border-sky-400 ring-2 ring-sky-400/30'
+                ? 'ring-2 ring-inset ring-accent'
                 : canControl
-                  ? 'cursor-crosshair border-amber-500/60 ring-1 ring-amber-500/30'
-                  : 'border-slate-800'
+                  ? 'cursor-crosshair ring-1 ring-inset ring-warn/60'
+                  : ''
             }`}
           >
             <input
@@ -1674,7 +1684,7 @@ export function SessionWorkspace({
               onResize={(e) => {
                 if (e.currentTarget.videoWidth > 0) setRemoteVideoReady(true);
               }}
-              className={`h-full max-h-[78vh] w-full transition-opacity ${
+              className={`h-full max-h-[82vh] w-full transition-opacity ${
                 fitMode === 'fit' ? 'object-contain' : 'object-none'
               } ${remoteVideoReady ? 'opacity-100' : 'opacity-0'}`}
             />
@@ -1703,139 +1713,278 @@ export function SessionWorkspace({
             )}
             {!remoteVideoReady && (
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
-                <div className="h-9 w-9 animate-spin rounded-full border-2 border-slate-700 border-t-sky-400" />
-                <p className="mt-4 text-sm font-medium text-slate-200">
+                <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/15 border-t-accent" />
+                <p className="mt-4 text-sm font-medium text-white">
                   {rtcSnap.connectionState === 'connected'
                     ? t('session.waitingForHost')
                     : t('session.connecting')}
                 </p>
-                <p className="mt-1 text-xs text-slate-500">
+                <p className="mt-1 text-xs text-[#8F98A8]">
                   {t('session.videoStartsAutomatically')} {t('session.dropFilesHint')}
                 </p>
               </div>
             )}
             {dragOver && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-950/80 backdrop-blur-xs">
-                <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-sky-400 bg-sky-500/10 px-8 py-6 text-center">
-                  <FileUp className="h-8 w-8 text-sky-400" />
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/75 backdrop-blur-xs">
+                <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-accent bg-accent-soft px-8 py-6 text-center">
+                  <FileUp className="h-7 w-7 text-[#B8C8FF]" />
                   <p className="text-sm font-semibold text-white">Drop file to send to host</p>
-                  <p className="text-xs text-slate-300">Host approves · SHA-256 verified</p>
+                  <p className="font-mono text-[11px] text-[#B4BCCB]">
+                    Host approves · SHA-256 verified
+                  </p>
                 </div>
               </div>
             )}
+
+            {/* Floating Bottom Studio Dock (Viewer — hidden on coarse-pointer touch screens) */}
+            <div
+              data-touch-ui="true"
+              role="toolbar"
+              aria-label="Viewer session controls"
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerMove={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+              className="ta-dock-shadow absolute bottom-3.5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-[10px] border border-line-strong bg-dock p-1 backdrop-blur-md [@media(pointer:coarse)]:hidden"
+            >
+              <button
+                type="button"
+                aria-label={meetLocal.micOn ? 'Mute microphone' : 'Unmute microphone'}
+                title={meetLocal.micOn ? 'Mute Meet mic' : 'Join Meet voice'}
+                onClick={handleToggleMeetMic}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                  meetLocal.micOn
+                    ? 'bg-accent-soft text-accent-text'
+                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                }`}
+              >
+                {meetLocal.micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+              </button>
+
+              <button
+                type="button"
+                aria-label={meetLocal.camOn ? 'Turn camera off' : 'Turn camera on'}
+                title={meetLocal.camOn ? 'Turn camera off' : 'Turn camera on'}
+                onClick={handleToggleMeetCam}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                  meetLocal.camOn
+                    ? 'bg-accent-soft text-accent-text'
+                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                }`}
+              >
+                {meetLocal.camOn ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
+              </button>
+
+              <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
+
+              <button
+                type="button"
+                aria-label={audioMuted ? 'Unmute remote audio' : 'Mute remote audio'}
+                title={audioMuted ? 'Unmute remote desktop audio' : 'Mute remote desktop audio'}
+                onClick={() => setAudioMuted((m) => !m)}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                  audioMuted
+                    ? 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                    : 'bg-accent-soft text-accent-text'
+                }`}
+              >
+                {audioMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+              </button>
+
+              <button
+                type="button"
+                aria-label="Toggle fit mode"
+                title={fitMode === 'fit' ? t('session.nativePixels') : t('session.fitToScreen')}
+                onClick={() => setFitMode((m) => (m === 'fit' ? 'native' : 'fit'))}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+                  fitMode === 'native'
+                    ? 'bg-accent-soft text-accent-text'
+                    : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                }`}
+              >
+                <Expand className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
+                aria-label="Toggle fullscreen"
+                title={t('session.fullscreen')}
+                onClick={() => void handleFullscreen()}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+              </button>
+
+              {onLeaveViewer && (
+                <>
+                  <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={onLeaveViewer}
+                    className="inline-flex h-8 items-center justify-center rounded-md bg-danger px-3 text-xs font-semibold text-white transition hover:brightness-110"
+                  >
+                    {t('session.leave')}
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         )}
 
-        {/* Clean Collapsible Right Sidebar */}
+        {/* Collapsible Hairline Right Inspector Rail */}
         {drawer && (
-          <aside className="flex max-h-[78vh] w-full shrink-0 flex-col rounded-2xl border border-slate-800 bg-slate-900/80 lg:w-80">
-            <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-                {drawer}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setDrawer(null)}
-                className="text-slate-400 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
+          <aside className="flex max-h-[82vh] w-full shrink-0 flex-col border-t border-line bg-rail lg:max-h-none lg:w-[308px] lg:border-t-0 lg:border-l">
+            {/* Segmented Inspector Icon Bar */}
+            <div
+              role="tablist"
+              aria-label="Session inspector"
+              className="grid gap-1 border-b border-line p-1.5"
+              style={{ gridTemplateColumns: `repeat(${inspectorTabs.length}, minmax(0, 1fr))` }}
+            >
+              {inspectorTabs.map((tab) => {
+                const Icon = tab.icon;
+                const active = drawer === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    aria-label={tab.label}
+                    title={tab.label}
+                    onClick={() => {
+                      setDrawer(tab.id);
+                      if (tab.id === 'chat') setUnreadChat(0);
+                      if (tab.id === 'files') setUnreadFiles(0);
+                      if (tab.id === 'clipboard') setUnreadClipboard(0);
+                    }}
+                    className={`relative inline-flex h-8 items-center justify-center rounded-md transition ${
+                      active
+                        ? 'bg-surface-active text-ink'
+                        : 'text-ink-3 hover:bg-surface hover:text-ink'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" />
+                    {tab.badge && (
+                      <span className="absolute top-1.5 right-2 h-1.5 w-1.5 rounded-full bg-warn" />
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
             {drawer === 'people' && isHost && (
-              <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
-                <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 text-[11px]">
+              <div className="flex-1 space-y-4 overflow-y-auto p-3.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-ink">Participants</h3>
+                  <span className="font-mono text-[11px] text-ink-3">
+                    {approvedGuests.length} connected
+                  </span>
+                </div>
+
+                {/* Remote Control Engine Status Row */}
+                <div className="border-y border-line py-2.5 text-[11.5px]">
                   <div className="flex items-center justify-between">
-                    <span className="font-medium text-slate-300">Remote Control Engine</span>
+                    <span className="font-medium text-ink">Remote Input Engine</span>
                     <span
-                      className={`rounded-full px-2 py-0.5 font-medium ${
-                        inputReady
-                          ? 'bg-emerald-500/15 text-emerald-300'
-                          : 'bg-amber-500/15 text-amber-300'
+                      className={`inline-flex items-center gap-1.5 font-mono text-[10.5px] ${
+                        inputReady ? 'text-live-text' : 'text-warn-text'
                       }`}
                     >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${inputReady ? 'bg-live' : 'bg-warn'}`}
+                      />
                       {inputReady ? 'Ready' : 'Setup Needed'}
                     </span>
                   </div>
-                  <p className="mt-1 font-mono text-[10px] text-slate-400">
+                  <p className="mt-1 font-mono text-[10.5px] text-ink-3">
                     {hostHealth?.host_os ?? 'host'} · {inputBackend || 'native'}
                     {roomStats?.injected_events ? ` · ${roomStats.injected_events} events` : ''}
                   </p>
-                  {!inputReady && inputHint && (
-                    <p className="mt-1 text-amber-200/90">{inputHint}</p>
-                  )}
+                  {!inputReady && inputHint && <p className="mt-1 text-warn-text">{inputHint}</p>}
                   {roomStats?.last_input_error && (
-                    <p className="mt-1 text-rose-300">Last error: {roomStats.last_input_error}</p>
+                    <p className="mt-1 text-danger-text">
+                      Last error: {roomStats.last_input_error}
+                    </p>
                   )}
                 </div>
 
                 {approvedGuests.length === 0 ? (
-                  <p className="text-xs text-slate-500">
-                    Share the invite link, IP link, or QR code above to invite viewers.
+                  <p className="text-xs text-ink-3">
+                    Copy the PIN invite link or QR code above to bring viewers in.
                   </p>
                 ) : (
-                  approvedGuests.map((p) => (
-                    <div
-                      key={p.id}
-                      className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-medium text-white">{p.display_name}</span>
-                        <button
-                          type="button"
-                          onClick={() => void handleRevoke(p.id)}
-                          className="text-rose-400 hover:text-rose-300"
-                        >
-                          Remove
-                        </button>
+                  <div className="divide-y divide-line">
+                    {approvedGuests.map((p) => (
+                      <div key={p.id} className="space-y-2 py-2.5 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-medium text-ink">{p.display_name}</span>
+                          <span className="inline-flex items-center gap-1.5 text-[11px] text-ink-2">
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                p.input_granted ? 'bg-warn' : 'bg-live'
+                              }`}
+                            />
+                            {p.input_granted ? 'Control' : 'View'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busyId === p.id}
+                            onClick={() => void handleToggleControl(p.id, !p.input_granted)}
+                            className={`h-7 flex-1 rounded-md border px-2 text-[11.5px] font-medium transition ${
+                              p.input_granted
+                                ? 'border-warn/40 bg-warn-soft text-warn-text'
+                                : 'ta-control-shadow border-line-strong bg-surface text-ink hover:bg-surface-hover'
+                            }`}
+                          >
+                            {p.input_granted ? 'Demote to View' : 'Grant Control'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleRevoke(p.id)}
+                            className="h-7 rounded-md px-2 text-[11.5px] text-danger-text transition hover:bg-danger-soft"
+                          >
+                            Kick
+                          </button>
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        disabled={busyId === p.id}
-                        onClick={() => void handleToggleControl(p.id, !p.input_granted)}
-                        className={`w-full rounded-lg border px-2.5 py-1.5 font-medium transition ${
-                          p.input_granted
-                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
-                            : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-white'
-                        }`}
-                      >
-                        {p.input_granted ? 'Control Enabled (Click to Revoke)' : 'Grant Control'}
-                      </button>
-                    </div>
-                  ))
+                    ))}
+                  </div>
                 )}
               </div>
             )}
 
             {drawer === 'chat' && (
               <>
-                <div className="flex-1 space-y-2 overflow-y-auto p-4">
+                <div className="flex items-center justify-between border-b border-line px-3.5 py-2.5">
+                  <h3 className="text-xs font-semibold text-ink">Session Chat</h3>
+                  <span className="font-mono text-[10.5px] text-ink-3">E2EE</span>
+                </div>
+                <div className="flex-1 space-y-3 overflow-y-auto px-3.5 py-3">
                   {messages.length === 0 ? (
-                    <p className="text-xs text-slate-500">No messages yet.</p>
+                    <p className="text-xs text-ink-3">No messages yet.</p>
                   ) : (
                     messages.map((m) => {
                       const isSelf = isHost
                         ? m.sender_id === 'p_host'
                         : m.sender_id === viewerParticipantId;
                       return (
-                        <div
-                          key={m.message_id}
-                          className={`rounded-xl border p-2.5 text-xs ${
-                            isSelf
-                              ? 'border-sky-500/30 bg-sky-500/10'
-                              : 'border-slate-800 bg-slate-950/70'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <p className="font-semibold text-sky-300">
+                        <div key={m.message_id} className="space-y-0.5 text-xs">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span
+                              className={`font-semibold ${
+                                isSelf ? 'text-accent-text' : 'text-ink'
+                              }`}
+                            >
                               {m.sender_name}
                               {isSelf ? ' (You)' : ''}
-                            </p>
-                            <span className="text-[10px] text-slate-500">
+                            </span>
+                            <span className="font-mono text-[10px] text-ink-3">
                               {formatTime(m.sent_at)}
                             </span>
                           </div>
-                          <p className="mt-1 whitespace-pre-wrap break-words text-slate-200">
+                          <p className="whitespace-pre-wrap break-words leading-relaxed text-ink-2">
                             {m.body}
                           </p>
                         </div>
@@ -1846,20 +1995,20 @@ export function SessionWorkspace({
                 </div>
                 <form
                   onSubmit={(e) => void handleSendChat(e)}
-                  className="flex gap-1.5 border-t border-slate-800 p-3"
+                  className="flex gap-1.5 border-t border-line p-2.5"
                 >
                   <input
                     type="text"
                     value={chatDraft}
                     onChange={(e) => setChatDraft(e.target.value)}
-                    placeholder="Message..."
-                    className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+                    placeholder="Message session..."
+                    className="h-8 flex-1 rounded-md border border-line-strong bg-inset px-2.5 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
                   />
                   <button
                     type="submit"
                     disabled={chatSending || !chatDraft.trim()}
                     aria-label="Send message"
-                    className="rounded-xl bg-sky-500 p-2 text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+                    className="ta-primary-shadow inline-flex h-8 w-8 items-center justify-center rounded-md bg-accent text-accent-ink transition hover:bg-accent-hover disabled:opacity-45"
                   >
                     <Send className="h-3.5 w-3.5" />
                   </button>
@@ -1873,8 +2022,13 @@ export function SessionWorkspace({
                 onDragOver={handleStageDragOver}
                 onDragLeave={handleStageDragLeave}
                 onDrop={handleStageDrop}
-                className="flex-1 space-y-3 overflow-y-auto p-4"
+                className="flex-1 space-y-3 overflow-y-auto p-3.5"
               >
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-ink">Files</h3>
+                  <span className="font-mono text-[10.5px] text-ink-3">SHA-256</span>
+                </div>
+
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -1889,23 +2043,23 @@ export function SessionWorkspace({
                   type="button"
                   disabled={Boolean(uploadingName)}
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex w-full flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-slate-700 bg-slate-950/60 py-3.5 text-xs font-medium text-sky-300 hover:border-sky-500/50 disabled:opacity-50"
+                  className="flex w-full flex-col items-center justify-center gap-1 rounded-md border border-dashed border-line-strong bg-inset py-3.5 text-xs font-medium text-ink transition hover:border-accent hover:bg-surface disabled:opacity-50"
                 >
                   <span className="inline-flex items-center gap-1.5">
-                    <FileUp className="h-4 w-4" />
+                    <FileUp className="h-3.5 w-3.5 text-accent-text" />
                     {uploadingName ? `Uploading ${uploadingName}...` : 'Choose or Drop Files'}
                   </span>
-                  <span className="text-[10px] text-slate-500">
-                    Resumable · SHA-256 integrity checked
+                  <span className="text-[10.5px] text-ink-3">
+                    Resumable · SHA-256 integrity verified
                   </span>
                 </button>
 
                 {transfers.length === 0 ? (
-                  <p className="text-center text-xs text-slate-500">
-                    No shared files in this room.
+                  <p className="pt-2 text-center text-xs text-ink-3">
+                    No shared files in this session.
                   </p>
                 ) : (
-                  <div className="space-y-2">
+                  <div className="divide-y divide-line border-t border-line">
                     {transfers.map((tr) => {
                       const pct =
                         tr.size_bytes > 0
@@ -1927,27 +2081,29 @@ export function SessionWorkspace({
                           tr.status === 'in_progress') &&
                         (isHost || tr.sender_peer_id === viewerParticipantId);
                       return (
-                        <div
-                          key={tr.id}
-                          className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-xs"
-                        >
+                        <div key={tr.id} className="space-y-1.5 py-2.5 text-xs">
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
-                              <p className="truncate font-mono text-slate-100">
+                              <p className="truncate font-mono text-[11.5px] font-medium text-ink">
                                 {tr.safe_file_name}
                               </p>
-                              <p className="text-[11px] text-slate-500">
+                              <p className="text-[11px] text-ink-3">
                                 {formatSize(tr.size_bytes)}
                                 {tr.sender_name ? ` · ${tr.sender_name}` : ''}
-                                {` · ${
-                                  tr.status === 'completed'
+                                {' · '}
+                                <span
+                                  className={
+                                    tr.status === 'completed' ? 'text-live-text' : 'text-ink-2'
+                                  }
+                                >
+                                  {tr.status === 'completed'
                                     ? 'Verified'
                                     : tr.status === 'in_progress'
                                       ? `${pct}%`
                                       : tr.status === 'offered'
                                         ? 'Waiting approval'
-                                        : tr.status
-                                }`}
+                                        : tr.status}
+                                </span>
                               </p>
                             </div>
                             <div className="flex shrink-0 items-center gap-1">
@@ -1955,9 +2111,9 @@ export function SessionWorkspace({
                                 <a
                                   href={downloadHref}
                                   download={tr.safe_file_name}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2 py-1 font-medium text-sky-200 hover:bg-sky-500/20"
+                                  className="ta-control-shadow inline-flex h-6 items-center gap-1 rounded border border-line-strong bg-surface px-2 text-[11px] font-medium text-ink hover:bg-surface-hover"
                                 >
-                                  <Download className="h-3.5 w-3.5" />
+                                  <Download className="h-3 w-3" />
                                   Save
                                 </a>
                               )}
@@ -1966,7 +2122,7 @@ export function SessionWorkspace({
                                   type="button"
                                   aria-label="Cancel transfer"
                                   onClick={() => void handleCancelTransfer(tr.id)}
-                                  className="rounded-lg border border-slate-700 p-1 text-slate-400 hover:border-rose-500/50 hover:text-rose-300"
+                                  className="rounded p-1 text-ink-3 hover:bg-danger-soft hover:text-danger-text"
                                 >
                                   <X className="h-3 w-3" />
                                 </button>
@@ -1975,27 +2131,27 @@ export function SessionWorkspace({
                           </div>
 
                           {(tr.status === 'in_progress' || tr.status === 'approved') && (
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                            <div className="h-1 w-full overflow-hidden rounded-full bg-surface-active">
                               <div
-                                className="h-full bg-sky-400 transition-all"
+                                className="h-full bg-accent transition-all"
                                 style={{ width: `${pct}%` }}
                               />
                             </div>
                           )}
 
                           {isHost && tr.status === 'offered' && (
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-1.5 pt-1">
                               <button
                                 type="button"
                                 onClick={() => void handleHostTransferDecision(tr.id, true)}
-                                className="flex-1 rounded-lg bg-emerald-500 py-1 font-semibold text-slate-950 hover:bg-emerald-400"
+                                className="ta-primary-shadow h-6 flex-1 rounded bg-accent text-[11px] font-medium text-accent-ink hover:bg-accent-hover"
                               >
                                 Accept
                               </button>
                               <button
                                 type="button"
                                 onClick={() => void handleHostTransferDecision(tr.id, false)}
-                                className="flex-1 rounded-lg border border-rose-500/40 bg-rose-500/10 py-1 text-rose-200 hover:bg-rose-500/20"
+                                className="h-6 flex-1 rounded text-[11px] text-danger-text hover:bg-danger-soft"
                               >
                                 Decline
                               </button>
@@ -2010,13 +2166,17 @@ export function SessionWorkspace({
             )}
 
             {drawer === 'capture' && isHost && (
-              <div className="flex-1 overflow-y-auto p-4">
+              <div className="flex-1 overflow-y-auto p-3.5">
                 <NativeCapturePanel />
               </div>
             )}
 
             {drawer === 'meet' && (
-              <div className="flex-1 overflow-y-auto p-4">
+              <div className="flex-1 overflow-y-auto p-3.5">
+                <div className="mb-3 flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-ink">Meet Call</h3>
+                  <span className="font-mono text-[10.5px] text-ink-3">Mini-SFU</span>
+                </div>
                 <MeetStatusPanel
                   roomId={activeRoomId}
                   auth={
@@ -2034,75 +2194,86 @@ export function SessionWorkspace({
                   onToggleMic={handleToggleMeetMic}
                   onToggleCam={handleToggleMeetCam}
                   onLeaveMeet={handleLeaveMeet}
+                  noiseMode={noiseMode}
+                  noiseSupported={isNoiseSuppressionSupported()}
+                  onNoiseModeChange={handleNoiseModeChange}
+                  cleanIncoming={cleanIncomingVoice}
+                  onToggleCleanIncoming={handleToggleCleanIncoming}
                 />
               </div>
             )}
 
             {drawer === 'clipboard' && (
-              <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4">
+              <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-3.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-ink">Clipboard Sync</h3>
+                  <span className="font-mono text-[10.5px] text-ink-3">Two-way</span>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => void handleGrabAndSyncClipboard()}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 py-2 text-xs font-medium text-sky-200 transition hover:bg-sky-500/20"
+                  className="ta-control-shadow inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-line-strong bg-surface text-xs font-medium text-ink transition hover:bg-surface-hover"
                 >
-                  <ClipboardPaste className="h-3.5 w-3.5" />
+                  <ClipboardPaste className="h-3.5 w-3.5 text-accent-text" />
                   Send My Clipboard Now
                 </button>
+
                 <form onSubmit={(e) => void handleSyncClipboard(e)} className="space-y-2">
                   <textarea
                     rows={3}
                     value={clipboardText}
                     onChange={(e) => setClipboardText(e.target.value)}
                     placeholder="Or paste text here to sync..."
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-md border border-line-strong bg-inset p-2.5 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
                   />
-                  <label className="flex items-center gap-2 text-[11px] text-slate-400">
+                  <label className="flex cursor-pointer items-center gap-2 text-[11px] text-ink-2">
                     <input
                       type="checkbox"
                       checked={clipboardSensitive}
                       onChange={(e) => setClipboardSensitive(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-slate-700 bg-slate-950"
+                      className="h-3.5 w-3.5 rounded border-line-strong bg-inset accent-accent"
                     />
                     Mark as sensitive (host drops it, never synced)
                   </label>
                   <button
                     type="submit"
                     disabled={!clipboardText.trim()}
-                    className="w-full rounded-xl bg-emerald-500 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                    className="ta-primary-shadow h-8 w-full rounded-md bg-accent text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-45"
                   >
                     Sync Clipboard
                   </button>
-                  {clipboardMsg && <p className="text-[11px] text-slate-300">{clipboardMsg}</p>}
+                  {clipboardMsg && <p className="text-[11px] text-ink-2">{clipboardMsg}</p>}
                 </form>
 
                 {clipboardFeed.length > 0 && (
-                  <div className="space-y-2 border-t border-slate-800 pt-3">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      Synced Clips
-                    </p>
-                    {clipboardFeed.slice(0, 8).map((ev) => {
-                      const decoded = decodeUTF8Base64(ev.content_base64);
-                      return (
-                        <div
-                          key={ev.event_id}
-                          className="flex items-start justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 text-xs"
-                        >
-                          <p className="line-clamp-3 flex-1 break-all text-slate-200">{decoded}</p>
-                          <button
-                            type="button"
-                            onClick={() => void handleCopy(ev.event_id, decoded)}
-                            className="shrink-0 text-sky-300 hover:text-sky-200"
-                            aria-label="Copy synced text"
+                  <div className="space-y-1 border-t border-line pt-3">
+                    <p className="pb-1 text-[11px] font-medium text-ink-3">Recent Clips</p>
+                    <div className="divide-y divide-line">
+                      {clipboardFeed.slice(0, 8).map((ev) => {
+                        const decoded = decodeUTF8Base64(ev.content_base64);
+                        return (
+                          <div
+                            key={ev.event_id}
+                            className="flex items-start justify-between gap-2 py-2 text-xs"
                           >
-                            {copiedKey === ev.event_id ? (
-                              <Check className="h-3.5 w-3.5 text-emerald-400" />
-                            ) : (
-                              <Copy className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                        </div>
-                      );
-                    })}
+                            <p className="line-clamp-3 flex-1 break-all text-ink-2">{decoded}</p>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopy(ev.event_id, decoded)}
+                              className="shrink-0 rounded p-1 text-ink-3 transition hover:bg-surface hover:text-ink"
+                              aria-label="Copy synced text"
+                            >
+                              {copiedKey === ev.event_id ? (
+                                <Check className="h-3.5 w-3.5 text-live-text" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>
@@ -2112,9 +2283,9 @@ export function SessionWorkspace({
       </div>
 
       {/* Persistent hidden audio playback for remote Meet voice streams even when drawer is closed */}
-      <MeetAudioRenderer peers={meetPeers} />
+      <MeetAudioRenderer peers={meetPeers} cleanIncoming={cleanIncomingVoice} />
 
-      {/* Host QR Invite Modal */}
+      {/* Host QR Invite Dialog */}
       {isHost && qrOpen && hostRoom && (
         <div
           role="dialog"
@@ -2126,29 +2297,27 @@ export function SessionWorkspace({
             type="button"
             aria-label="Close QR dialog"
             onClick={() => setQrOpen(false)}
-            className="absolute inset-0 bg-slate-950/80 backdrop-blur-xs"
+            className="absolute inset-0 bg-black/70 backdrop-blur-xs"
           />
-          <div className="relative z-10 w-full max-w-sm space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-5 shadow-2xl">
+          <div className="ta-dock-shadow relative z-10 w-full max-w-sm space-y-4 rounded-xl border border-line-strong bg-rail p-5">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-white">Scan to Join Session</h3>
+              <h3 className="text-sm font-semibold text-ink">Scan to Join Session</h3>
               <button
                 type="button"
                 onClick={() => setQrOpen(false)}
-                className="text-slate-400 hover:text-white"
+                className="rounded p-1 text-ink-3 hover:bg-surface hover:text-ink"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             {shareIpUrl && (
-              <div className="flex gap-1.5 rounded-xl bg-slate-950 p-1 text-xs">
+              <div className="grid grid-cols-2 gap-1 rounded-md border border-line bg-inset p-0.5 text-xs">
                 <button
                   type="button"
                   onClick={() => setQrMode('dns')}
-                  className={`flex-1 rounded-lg py-1.5 font-medium transition ${
-                    qrMode === 'dns'
-                      ? 'bg-sky-500 text-slate-950'
-                      : 'text-slate-400 hover:text-white'
+                  className={`h-7 rounded-[4px] font-medium transition ${
+                    qrMode === 'dns' ? 'bg-surface-active text-ink' : 'text-ink-2 hover:text-ink'
                   }`}
                 >
                   MagicDNS (HTTPS)
@@ -2156,38 +2325,36 @@ export function SessionWorkspace({
                 <button
                   type="button"
                   onClick={() => setQrMode('ip')}
-                  className={`flex-1 rounded-lg py-1.5 font-medium transition ${
-                    qrMode === 'ip'
-                      ? 'bg-sky-500 text-slate-950'
-                      : 'text-slate-400 hover:text-white'
+                  className={`h-7 rounded-[4px] font-medium transition ${
+                    qrMode === 'ip' ? 'bg-surface-active text-ink' : 'text-ink-2 hover:text-ink'
                   }`}
                 >
-                  Direct IP (DNS-Bypass)
+                  Direct IP
                 </button>
               </div>
             )}
 
-            <div className="flex justify-center rounded-2xl bg-white p-4">
+            <div className="flex justify-center rounded-lg border border-line bg-white p-4">
               {qrSvg ? (
                 <svg
                   viewBox={`0 0 ${qrSvg.viewBoxSize} ${qrSvg.viewBoxSize}`}
-                  className="h-56 w-56"
+                  className="h-52 w-52"
                   shapeRendering="crispEdges"
                   role="img"
                   aria-label="Session invite QR code"
                 >
                   <rect width={qrSvg.viewBoxSize} height={qrSvg.viewBoxSize} fill="#ffffff" />
-                  <path d={qrSvg.path} fill="#0f172a" />
+                  <path d={qrSvg.path} fill="#0a0b0d" />
                 </svg>
               ) : (
-                <p className="py-12 text-xs text-slate-500">URL too long for QR code</p>
+                <p className="py-12 text-xs text-ink-3">URL too long for QR code</p>
               )}
             </div>
 
-            <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs">
-              <span className="text-slate-400">6-digit PIN</span>
-              <span className="font-mono text-base font-bold tracking-widest text-amber-300">
-                {hostRoom.pin}
+            <div className="flex items-center justify-between border-y border-line py-2 text-xs">
+              <span className="text-ink-2">Session PIN</span>
+              <span className="font-mono text-base font-semibold tracking-widest text-ink">
+                {formattedPin}
               </span>
             </div>
 
@@ -2196,12 +2363,12 @@ export function SessionWorkspace({
                 type="text"
                 readOnly
                 value={activeQrUrl}
-                className="flex-1 truncate rounded-xl border border-slate-800 bg-slate-950 px-3 py-1.5 font-mono text-[11px] text-slate-300"
+                className="h-8 flex-1 truncate rounded-md border border-line-strong bg-inset px-2.5 font-mono text-[11px] text-ink-2"
               />
               <button
                 type="button"
                 onClick={() => void handleCopy('qr-url', activeQrUrl)}
-                className="inline-flex items-center gap-1 rounded-xl bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+                className="ta-primary-shadow inline-flex h-8 items-center gap-1 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink hover:bg-accent-hover"
               >
                 {copiedKey === 'qr-url' ? (
                   <Check className="h-3.5 w-3.5" />

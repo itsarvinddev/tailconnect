@@ -2,11 +2,8 @@ import { useCallback, useEffect, useRef } from 'react';
 import { t } from '../../lib/i18n';
 
 export interface MouseDockProps {
-  /** Presses or releases a mouse button at the current remote cursor position. */
   onPress: (button: 'left' | 'right', pressed: boolean) => void;
-  /** Emits a wheel delta in remote pixels. */
   onScroll: (dx: number, dy: number) => void;
-  /** Middle click (wheel tap). */
   onMiddleClick: () => void;
 }
 
@@ -16,13 +13,6 @@ const TAP_MS = 300;
 const INERTIA_DECAY = 0.92;
 const INERTIA_MIN_SPEED = 0.5;
 
-/**
- * Floating mouse dock for touch devices: left / wheel / right.
- *
- * The wheel is a draggable virtual scroll wheel — drag it to scroll with
- * inertia, tap it for a middle click. Every control uses pointer capture so a
- * finger that slides off the button still delivers its release.
- */
 export function MouseDock({ onPress, onScroll, onMiddleClick }: MouseDockProps) {
   const wheelRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{
@@ -67,7 +57,7 @@ export function MouseDock({ onPress, onScroll, onMiddleClick }: MouseDockProps) 
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
     } catch {
-      // ignore — some browsers reject capture for synthetic pointers
+      // ignore
     }
     dragRef.current = {
       pointerId: event.pointerId,
@@ -138,12 +128,12 @@ export function MouseDock({ onPress, onScroll, onMiddleClick }: MouseDockProps) 
   return (
     <div
       data-touch-ui="true"
-      className="absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-end gap-2 rounded-2xl border border-slate-700/80 bg-slate-900/90 px-2.5 py-2 shadow-lg backdrop-blur"
+      className="ta-dock-shadow absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-end gap-2 rounded-lg border border-line-strong bg-dock px-2.5 py-2 backdrop-blur-md"
     >
       <button
         type="button"
         aria-label={t('touch.dock.left')}
-        className="flex h-12 w-12 items-center justify-center rounded-xl border border-slate-700 bg-slate-950 text-xs font-semibold text-slate-200 active:border-sky-500 active:bg-sky-500/20"
+        className="flex h-12 w-12 items-center justify-center rounded-md border border-line-strong bg-surface text-xs font-semibold text-ink active:border-accent active:bg-accent-soft"
         {...bindButton('left')}
       >
         L
@@ -163,15 +153,15 @@ export function MouseDock({ onPress, onScroll, onMiddleClick }: MouseDockProps) 
         onPointerCancel={() => {
           dragRef.current = null;
         }}
-        className="flex h-16 w-9 touch-none items-center justify-center rounded-xl border border-slate-700 bg-slate-950"
+        className="flex h-16 w-9 touch-none items-center justify-center rounded-md border border-line-strong bg-surface"
       >
-        <span className="h-9 w-1.5 rounded-full bg-slate-600" />
+        <span className="h-9 w-1.5 rounded-full bg-ink-3" />
       </div>
 
       <button
         type="button"
         aria-label={t('touch.dock.right')}
-        className="flex h-12 w-12 items-center justify-center rounded-xl border border-slate-700 bg-slate-950 text-xs font-semibold text-slate-200 active:border-sky-500 active:bg-sky-500/20"
+        className="flex h-12 w-12 items-center justify-center rounded-md border border-line-strong bg-surface text-xs font-semibold text-ink active:border-accent active:bg-accent-soft"
         {...bindButton('right')}
       >
         R

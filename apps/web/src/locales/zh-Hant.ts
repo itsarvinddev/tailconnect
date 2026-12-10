@@ -96,4 +96,12 @@ export const zhHant: LocaleDict = {
   'share.qr': '顯示 QR 碼',
   'share.qrTitle': '掃描以加入',
   'share.qrHint': '使用手機或平板相機掃描以開啟此工作階段。',
+  'meet.noiseSuppression': '雜訊抑制',
+  'meet.noise.off': '關閉（僅瀏覽器）',
+  'meet.noise.rnnoise': '均衡（RNNoise）',
+  'meet.noise.rnnoise_gate': '均衡 + 門限',
+  'meet.noise.gtcrn': '增強（GTCRN）',
+  'meet.noise.hint': '在本瀏覽器本機執行——音訊不會離開你的裝置。',
+  'meet.noise.unsupported': 'AI 雜訊抑制需要 HTTPS 或 localhost。',
+  'meet.cleanIncoming': '清理對方語音雜訊',
 };

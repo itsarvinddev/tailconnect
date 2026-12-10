@@ -9,17 +9,15 @@ import type {
 import {
   CheckCircle2,
   Download,
-  Eye,
-  History,
+  Globe,
   Lock,
-  Network,
-  Radio,
   RefreshCw,
+  Shield,
   ShieldAlert,
-  ShieldCheck,
   Terminal,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { ThemeSwitcher } from '../../components/ThemeSwitcher';
 import { DeviceInvitesPanel } from '../../components/tailnet/DeviceInvitesPanel';
 import { api } from '../../lib/api';
 
@@ -30,11 +28,19 @@ interface SettingsPanelProps {
   onRefreshHost?: () => Promise<void>;
 }
 
+type SettingsTab = 'readiness' | 'network' | 'privacy' | 'updates';
 type PayloadTab = 'heartbeat' | 'session_end';
 
+const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; icon: typeof CheckCircle2 }> = [
+  { id: 'readiness', label: 'Host Readiness', icon: CheckCircle2 },
+  { id: 'network', label: 'Tailnet & Funnel', icon: Globe },
+  { id: 'privacy', label: 'Telemetry & Audit', icon: Shield },
+  { id: 'updates', label: 'Updates', icon: Download },
+];
+
 const PRIVACY_GUARANTEES = [
-  'Zero PII collected: no IPs, emails, tailnet names, machine hostnames, room tokens, clipboard contents, or filenames.',
-  'Rotating monthly install hash derived via SHA-256(local_0600_seed + ":" + YYYY-MM) — no cross-month tracking.',
+  'Zero PII collected: no IPs, emails, tailnet names, hostnames, room tokens, clipboard contents, or filenames.',
+  'Rotating monthly install hash derived via SHA-256(local_0600_seed + ":" + YYYY-MM) with no cross-month tracking.',
   'Locally throttled to at most 1 heartbeat per UTC day so app restarts never double-send.',
   'Unconditionally honors DO_NOT_TRACK=1, TAILASSIST_NO_TELEMETRY=1, and --no-telemetry.',
   'Short async HTTP timeout (3s) with silent offline failure — never blocks startup or exit.',
@@ -46,6 +52,7 @@ export function SettingsPanel({
   auditLogs = [],
   onRefreshHost,
 }: SettingsPanelProps) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>('readiness');
   const [status, setStatus] = useState<TelemetryStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -138,428 +145,503 @@ export function SettingsPanel({
     payloadTab === 'heartbeat' ? status?.sample_heartbeat : status?.sample_session_end;
 
   return (
-    <div className="space-y-6">
-      <div className="grid gap-6 lg:grid-cols-12">
-        {/* Privacy & Telemetry Toggle Card */}
-        <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6 lg:col-span-7">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-sky-400">
-                Privacy &amp; Proof-of-Work Metrics
-              </p>
-              <h2 className="mt-1 text-lg font-semibold text-white">Anonymous Telemetry</h2>
-              <p className="mt-1 text-xs text-slate-400">
-                Helps verify real-world active installs, OS breakdown, and Direct WebRTC P2P rates
-                on our public transparency page without collecting any personal data.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void loadSettings()}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
-            </button>
+    <div className="flex flex-1 flex-col">
+      {/* Settings Header + Prodular-style Hairline Tab Bar */}
+      <header className="border-b border-line px-6 pt-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5">
+          <div>
+            <h1 className="text-[18px] font-semibold tracking-tight text-ink">Settings</h1>
+            <p className="mt-0.5 text-[12.5px] text-ink-2">
+              Host capability probes, Tailscale network routing, privacy controls, and verified
+              releases.
+            </p>
           </div>
-
-          {/* Main Switch Row */}
-          <div className="mt-5 flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-950/70 p-4">
-            <div>
-              <p className="text-sm font-medium text-white">
-                Share anonymous daily heartbeat &amp; session transport counters
-              </p>
-              <p className="mt-1 text-xs text-slate-400">
-                {status?.locked_by_env
-                  ? `Locked off by ${status.lock_reason}=1 in the host environment.`
-                  : status?.enabled
-                    ? 'Enabled. Sends at most 1 heartbeat/day and coarse session buckets.'
-                    : 'Disabled. No telemetry events will be transmitted from this host.'}
-              </p>
-            </div>
-
-            <button
-              type="button"
-              role="switch"
-              aria-checked={status?.enabled ?? false}
-              aria-label="Toggle anonymous telemetry"
-              disabled={loading || saving || !status || status.locked_by_env}
-              onClick={() => void handleToggle()}
-              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition focus:outline-none focus:ring-2 focus:ring-sky-500/40 disabled:cursor-not-allowed disabled:opacity-50 ${
-                status?.enabled
-                  ? 'border-emerald-500/50 bg-emerald-500'
-                  : 'border-slate-700 bg-slate-800'
-              }`}
-            >
-              <span
-                className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                  status?.enabled ? 'translate-x-6' : 'translate-x-1'
-                }`}
-              />
-            </button>
-          </div>
-
-          {status?.locked_by_env && (
-            <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
-              <Lock className="h-4 w-4 shrink-0 text-amber-400" />
-              <span>
-                Environment variable <span className="font-mono">{status.lock_reason}</span> is set.
-                TailAssist honors this unconditionally and keeps telemetry off.
-              </span>
-            </div>
-          )}
-
-          {health?.mode === 'dev-local' && (
-            <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-sky-500/20 bg-sky-500/5 px-4 py-3 text-xs text-sky-200">
-              <Terminal className="h-4 w-4 shrink-0 text-sky-400" />
-              <span>
-                Running in <span className="font-mono">--dev-local</span> mode: telemetry defaults
-                to disabled and uses the <span className="font-mono">noop</span> reporter unless{' '}
-                <span className="font-mono">TAILASSIST_TELEMETRY_ENDPOINT</span> is configured.
-              </span>
-            </div>
-          )}
-
-          {error && (
-            <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
-              <ShieldAlert className="h-4 w-4 shrink-0 text-rose-400" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          {/* Status Metadata Grid */}
-          <dl className="mt-5 grid gap-3 sm:grid-cols-2">
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-              <dt className="text-xs text-slate-400">Collector Backend</dt>
-              <dd className="mt-1 font-mono text-sm text-sky-300">{status?.backend ?? '—'}</dd>
-              <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
-                {status?.endpoint || 'Local noop (no outbound requests)'}
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-              <dt className="text-xs text-slate-400">Rotating Monthly Hash</dt>
-              <dd className="mt-1 font-mono text-sm text-slate-100">
-                {status?.install_hash_preview || '—'}
-              </dd>
-              <p className="mt-0.5 text-[11px] text-slate-500">
-                Month bucket: <span className="font-mono">{status?.current_month || '—'}</span>
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-              <dt className="text-xs text-slate-400">Last Daily Heartbeat</dt>
-              <dd className="mt-1 font-mono text-sm text-slate-100">
-                {status?.last_heartbeat_day || 'Not sent yet'}
-              </dd>
-            </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-              <dt className="text-xs text-slate-400">Persistence File Mode</dt>
-              <dd className="mt-1 font-mono text-sm text-emerald-300">0600 (owner-only)</dd>
-            </div>
-          </dl>
-        </section>
-
-        {/* Privacy Guardrails Card */}
-        <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6 lg:col-span-5">
-          <div className="flex items-center gap-2.5">
-            <ShieldCheck className="h-5 w-5 text-emerald-400" />
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
-                Non-Negotiables
-              </p>
-              <h2 className="text-lg font-semibold text-white">Privacy Guardrails</h2>
-            </div>
-          </div>
-
-          <ul className="mt-5 space-y-3 text-xs leading-relaxed text-slate-300">
-            {PRIVACY_GUARANTEES.map((item) => (
-              <li key={item} className="flex items-start gap-2.5">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-                <span>{item}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      </div>
-
-      {/* Exact Payload Transparency Inspector */}
-      <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Eye className="h-5 w-5 text-sky-400" />
-            <div>
-              <h3 className="text-base font-semibold text-white">Exact Wire Payload Inspector</h3>
-              <p className="text-xs text-slate-400">
-                Inspect the exact JSON fields sent when telemetry is enabled. Unknown fields are
-                rejected server-side.
-              </p>
-            </div>
-          </div>
-
-          <div className="inline-flex rounded-xl border border-slate-800 bg-slate-950 p-1 text-xs">
-            <button
-              type="button"
-              onClick={() => setPayloadTab('heartbeat')}
-              className={`rounded-lg px-3 py-1.5 font-medium transition ${
-                payloadTab === 'heartbeat'
-                  ? 'bg-sky-500/20 text-sky-200'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Daily Heartbeat
-            </button>
-            <button
-              type="button"
-              onClick={() => setPayloadTab('session_end')}
-              className={`rounded-lg px-3 py-1.5 font-medium transition ${
-                payloadTab === 'session_end'
-                  ? 'bg-sky-500/20 text-sky-200'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Session End Counter
-            </button>
-          </div>
+          <ThemeSwitcher />
         </div>
 
-        <pre className="mt-4 overflow-x-auto rounded-xl border border-slate-800 bg-slate-950 p-4 font-mono text-xs leading-relaxed text-sky-200">
-          {activePayload ? JSON.stringify(activePayload, null, 2) : 'Loading payload preview...'}
-        </pre>
-      </section>
-
-      {/* Network & Tailnet Diagnostics */}
-      {tailnetStatus && (
-        <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <Network className="h-5 w-5 text-sky-400" />
-              <div>
-                <h3 className="text-base font-semibold text-white">Tailnet &amp; Guest Funnel</h3>
-                <p className="text-xs text-slate-400">
-                  {tailnetStatus.magic_dns_name || tailnetStatus.hostname} ·{' '}
-                  {tailnetStatus.tailnet_ips?.join(', ') || tailnetStatus.mode}
-                </p>
-              </div>
-            </div>
-
-            {tailnetStatus.mode === 'tailnet' && tailnetStatus.ready && (
+        <nav
+          className="-mb-px flex items-center gap-5 overflow-x-auto"
+          aria-label="Settings sections"
+        >
+          {SETTINGS_TABS.map(({ id, label, icon: Icon }) => {
+            const active = activeTab === id;
+            return (
               <button
+                key={id}
                 type="button"
-                disabled={
-                  funnelBusy ||
-                  (!tailnetStatus.funnel_active && !tailnetStatus.capabilities?.funnel_capable)
-                }
-                onClick={() => void handleToggleFunnel()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-sky-500/50 disabled:opacity-50"
+                onClick={() => setActiveTab(id)}
+                className={`inline-flex shrink-0 items-center gap-2 border-b-2 pb-2.5 text-[12.5px] font-medium transition ${
+                  active ? 'border-accent text-ink' : 'border-transparent text-ink-2 hover:text-ink'
+                }`}
               >
-                <Radio className="h-3.5 w-3.5 text-sky-400" />
-                {tailnetStatus.funnel_active ? 'Stop Public Funnel' : 'Enable Public Funnel'}
+                <Icon
+                  className={`h-3.5 w-3.5 ${active ? 'text-accent-text' : 'text-ink-3'}`}
+                  aria-hidden="true"
+                />
+                {label}
               </button>
-            )}
-          </div>
+            );
+          })}
+        </nav>
+      </header>
 
-          <dl className="mt-4 grid gap-3 text-xs sm:grid-cols-3">
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-              <dt className="text-slate-400">MagicDNS / HTTPS</dt>
-              <dd className="mt-1 font-mono text-slate-200">
-                {tailnetStatus.capabilities?.magic_dns_enabled ? 'MagicDNS OK' : 'MagicDNS Off'} ·{' '}
-                {tailnetStatus.capabilities?.https_enabled ? 'HTTPS OK' : 'HTTPS Off'}
-              </dd>
-            </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-              <dt className="text-slate-400">Public Funnel ACL</dt>
-              <dd className="mt-1 font-mono text-slate-200">
-                {tailnetStatus.capabilities?.funnel_capable ? 'Enabled' : 'Not granted in ACL'}
-              </dd>
-            </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-              <dt className="text-slate-400">DNS-Bypass Proxy</dt>
-              <dd className="mt-1 font-mono text-slate-200">
-                {tailnetStatus.loopback_proxy_addr || 'Inactive'}
-              </dd>
-            </div>
-          </dl>
-        </section>
+      {error && (
+        <div className="flex items-center gap-2 border-b border-line bg-danger-soft px-6 py-2.5 text-xs text-danger-text">
+          <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+          <span>{error}</span>
+        </div>
       )}
 
-      <DeviceInvitesPanel />
-
-      {/* Host Readiness & OS Permissions Checklist */}
-      <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <ShieldCheck className="h-5 w-5 text-emerald-400" />
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-base font-semibold text-white">
-                  Host Readiness &amp; Permissions
-                </h3>
-                {readiness && (
-                  <span
-                    className={`rounded-full px-2 py-0.5 font-mono text-[10px] ${
-                      readiness.all_ready
-                        ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                        : 'border border-amber-500/30 bg-amber-500/10 text-amber-200'
-                    }`}
-                  >
-                    {readiness.all_ready ? 'all ready' : 'attention needed'}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-400">
-                Live OS capability probes for screen capture, desktop audio, remote HID control, and
-                clipboard sync. Panic hotkey:{' '}
-                <span className="font-mono text-slate-300">
-                  {readiness?.panic_hotkey ?? 'Ctrl+Alt+Shift+Backspace'}
-                </span>
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            disabled={readinessLoading}
-            onClick={() => void loadReadiness()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:border-sky-500/50 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${readinessLoading ? 'animate-spin' : ''}`} />
-            Re-check
-          </button>
-        </div>
-
-        {readiness && readiness.checks.length > 0 && (
-          <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
-            {readiness.checks.map((chk) => (
-              <div
-                key={chk.id}
-                className={`rounded-xl border p-3.5 text-xs ${
-                  chk.ready
-                    ? 'border-slate-800 bg-slate-950/60'
-                    : 'border-amber-500/30 bg-amber-500/5'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-white">{chk.title}</span>
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] ${
-                      chk.ready
-                        ? 'bg-emerald-500/15 text-emerald-300'
-                        : 'bg-amber-500/15 text-amber-200'
-                    }`}
-                  >
-                    {chk.ready ? 'ready' : chk.required ? 'action needed' : 'optional'}
-                  </span>
+      {/* Content Pane (clean hairline rhythm, zero nested card boxes) */}
+      <div className="max-w-3xl flex-1 px-6 py-5">
+        {/* TAB 1: HOST READINESS */}
+        {activeTab === 'readiness' && (
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-[14.5px] font-semibold text-ink">
+                    Host Readiness &amp; Permissions
+                  </h2>
+                  {readiness && (
+                    <span
+                      className={`inline-flex items-center gap-1.5 font-mono text-[11px] ${
+                        readiness.all_ready ? 'text-live-text' : 'text-warn-text'
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          readiness.all_ready ? 'bg-live' : 'bg-warn'
+                        }`}
+                      />
+                      {readiness.all_ready ? 'All ready' : 'Attention needed'}
+                    </span>
+                  )}
                 </div>
-                <p className="mt-1 font-mono text-[11px] text-slate-400">{chk.detail}</p>
-                {chk.guidance && (
-                  <p className="mt-1.5 text-[11px] text-amber-200/90">{chk.guidance}</p>
-                )}
+                <p className="mt-0.5 text-xs text-ink-2">
+                  Live OS probes for capture, audio loopback, remote HID control, and clipboard
+                  sync. Panic hotkey:{' '}
+                  <span className="font-mono text-ink">
+                    {readiness?.panic_hotkey ?? 'Ctrl+Alt+Shift+Backspace'}
+                  </span>
+                </p>
               </div>
-            ))}
+
+              <button
+                type="button"
+                disabled={readinessLoading}
+                onClick={() => void loadReadiness()}
+                className="ta-control-shadow inline-flex h-7 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-2.5 text-xs font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${readinessLoading ? 'animate-spin' : ''}`} />
+                Re-check
+              </button>
+            </div>
+
+            {readiness && readiness.checks.length > 0 ? (
+              <div className="divide-y divide-line">
+                {readiness.checks.map((chk) => (
+                  <div
+                    key={chk.id}
+                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 py-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            chk.ready ? 'bg-live' : chk.required ? 'bg-warn' : 'bg-ink-3'
+                          }`}
+                        />
+                        {chk.title}
+                      </div>
+                      <p className="mt-0.5 pl-3.5 text-xs text-ink-2">{chk.detail}</p>
+                      {chk.guidance && (
+                        <p className="mt-1 pl-3.5 text-[11.5px] text-warn-text">{chk.guidance}</p>
+                      )}
+                    </div>
+                    <span
+                      className={`font-mono text-[11px] font-medium ${
+                        chk.ready
+                          ? 'text-live-text'
+                          : chk.required
+                            ? 'text-warn-text'
+                            : 'text-ink-3'
+                      }`}
+                    >
+                      {chk.ready ? 'Ready' : chk.required ? 'Action needed' : 'Optional'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="py-6 text-xs text-ink-3">
+                {readinessLoading ? 'Running host capability probes...' : 'No probes reported.'}
+              </p>
+            )}
+          </section>
+        )}
+
+        {/* TAB 2: TAILNET & FUNNEL */}
+        {activeTab === 'network' && (
+          <div className="space-y-6">
+            <section className="space-y-3">
+              <div>
+                <h2 className="text-[14.5px] font-semibold text-ink">Tailnet &amp; Guest Funnel</h2>
+                <p className="mt-0.5 text-xs text-ink-2">
+                  Route private sessions over WireGuard or publish time-boxed guest links over
+                  Tailscale Funnel without opening router ports.
+                </p>
+              </div>
+
+              {tailnetStatus ? (
+                <div className="divide-y divide-line">
+                  <div className="flex items-center justify-between gap-4 py-3">
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-medium text-ink">MagicDNS Hostname</p>
+                      <p className="mt-0.5 truncate font-mono text-xs text-ink-2">
+                        {tailnetStatus.magic_dns_name || tailnetStatus.hostname || '—'}
+                      </p>
+                    </div>
+                    <span className="font-mono text-[11px] text-ink-2">
+                      {tailnetStatus.capabilities?.magic_dns_enabled
+                        ? 'MagicDNS OK'
+                        : 'MagicDNS Off'}{' '}
+                      · {tailnetStatus.capabilities?.https_enabled ? 'HTTPS OK' : 'HTTPS Off'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 py-3">
+                    <div>
+                      <p className="text-[13px] font-medium text-ink">Public Guest Funnel</p>
+                      <p className="mt-0.5 text-xs text-ink-2">
+                        {tailnetStatus.capabilities?.funnel_capable
+                          ? 'Allows zero-install browser guests using a 6-digit PIN + host approval.'
+                          : 'Funnel ACL is not granted on this tailnet node yet.'}
+                      </p>
+                    </div>
+                    {tailnetStatus.mode === 'tailnet' && tailnetStatus.ready ? (
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={tailnetStatus.funnel_active}
+                        aria-label="Toggle Public Guest Funnel"
+                        disabled={
+                          funnelBusy ||
+                          (!tailnetStatus.funnel_active &&
+                            !tailnetStatus.capabilities?.funnel_capable)
+                        }
+                        onClick={() => void handleToggleFunnel()}
+                        className={`relative h-5 w-9 shrink-0 rounded-full border transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                          tailnetStatus.funnel_active
+                            ? 'border-accent bg-accent'
+                            : 'border-line-strong bg-surface-active'
+                        }`}
+                      >
+                        <span
+                          className={`block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                            tailnetStatus.funnel_active ? 'translate-x-4' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </button>
+                    ) : (
+                      <span className="font-mono text-[11px] text-ink-3">Local mode</span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 py-3">
+                    <div>
+                      <p className="text-[13px] font-medium text-ink">Tailscale IP</p>
+                      <p className="mt-0.5 font-mono text-xs text-ink-2">
+                        {tailnetStatus.tailnet_ips?.join(', ') || tailnetStatus.mode}
+                      </p>
+                    </div>
+                    <span className="font-mono text-[11px] text-ink-3">WireGuard</span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 py-3">
+                    <div>
+                      <p className="text-[13px] font-medium text-ink">DNS-Bypass Loopback Proxy</p>
+                      <p className="mt-0.5 text-xs text-ink-2">
+                        Fallback listener for browsers that override private DNS resolution.
+                      </p>
+                    </div>
+                    <span className="font-mono text-[11px] text-ink-2">
+                      {tailnetStatus.loopback_proxy_addr || 'Inactive'}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <p className="py-4 text-xs text-ink-3">Tailnet status unavailable.</p>
+              )}
+            </section>
+
+            <DeviceInvitesPanel />
           </div>
         )}
-      </section>
 
-      {/* App Version & Verified Release Updates */}
-      <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Download className="h-5 w-5 text-sky-400" />
-            <div>
-              <h3 className="text-base font-semibold text-white">App Version &amp; Updates</h3>
-              <p className="text-xs text-slate-400">
-                Running{' '}
-                <span className="font-mono text-slate-200">{health?.version ?? '0.1.0-dev'}</span> ·{' '}
-                {health?.host_os ?? 'host'} · SHA-256 verified release manifest checks.
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            disabled={checkingUpdate}
-            onClick={() => void handleCheckUpdates()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:border-sky-500/50 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
-            {checkingUpdate ? 'Checking...' : 'Check for Updates'}
-          </button>
-        </div>
-
-        {updateInfo && (
-          <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 text-xs">
-            {updateInfo.disabled ? (
-              <p className="text-slate-400">
-                Update checks are disabled by host environment (TAILASSIST_NO_UPDATE_CHECK=1).
-              </p>
-            ) : updateInfo.error ? (
-              <p className="text-amber-200">{updateInfo.error}</p>
-            ) : updateInfo.update_available ? (
+        {/* TAB 3: TELEMETRY & AUDIT */}
+        {activeTab === 'privacy' && (
+          <div className="space-y-6">
+            <section className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-1">
-                  <p className="font-semibold text-emerald-300">
-                    Update available: {updateInfo.latest_version}
+                <div>
+                  <h2 className="text-[14.5px] font-semibold text-ink">Anonymous Telemetry</h2>
+                  <p className="mt-0.5 text-xs text-ink-2">
+                    Measures OS breakdown and Direct WebRTC P2P rates with zero personal data.
                   </p>
-                  {updateInfo.artifact_name && (
-                    <p className="font-mono text-[11px] text-slate-400">
-                      {updateInfo.artifact_name}
-                      {updateInfo.artifact_sha256
-                        ? ` · sha256:${updateInfo.artifact_sha256.slice(0, 12)}…`
-                        : ''}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadSettings()}
+                  disabled={loading}
+                  className="ta-control-shadow inline-flex h-7 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-2.5 text-xs font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 border-y border-line py-3">
+                <div>
+                  <p className="text-[13px] font-medium text-ink">
+                    Share daily heartbeat &amp; coarse transport counters
+                  </p>
+                  <p className="mt-0.5 text-xs text-ink-2">
+                    {status?.locked_by_env
+                      ? `Locked off by ${status.lock_reason}=1 in the host environment.`
+                      : status?.enabled
+                        ? 'Enabled. Sends at most 1 heartbeat/day and coarse session buckets.'
+                        : 'Disabled. Zero telemetry events leave this host.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={status?.enabled ?? false}
+                  aria-label="Toggle anonymous telemetry"
+                  disabled={loading || saving || !status || status.locked_by_env}
+                  onClick={() => void handleToggle()}
+                  className={`relative h-5 w-9 shrink-0 rounded-full border transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                    status?.enabled
+                      ? 'border-accent bg-accent'
+                      : 'border-line-strong bg-surface-active'
+                  }`}
+                >
+                  <span
+                    className={`block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                      status?.enabled ? 'translate-x-4' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {status?.locked_by_env && (
+                <div className="flex items-center gap-2 rounded-md bg-warn-soft px-3 py-2 text-xs text-warn-text">
+                  <Lock className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    <span className="font-mono">{status.lock_reason}</span> is set — TailAssist
+                    keeps telemetry unconditionally disabled.
+                  </span>
+                </div>
+              )}
+
+              {health?.mode === 'dev-local' && (
+                <div className="flex items-center gap-2 rounded-md bg-accent-soft px-3 py-2 text-xs text-accent-text">
+                  <Terminal className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Running in <span className="font-mono">--dev-local</span> mode: defaults to{' '}
+                    <span className="font-mono">noop</span> reporter unless{' '}
+                    <span className="font-mono">TAILASSIST_TELEMETRY_ENDPOINT</span> is set.
+                  </span>
+                </div>
+              )}
+
+              {/* Metadata Hairline Grid */}
+              <dl className="divide-y divide-line text-xs">
+                <div className="flex items-center justify-between gap-4 py-2">
+                  <dt className="text-ink-2">Collector backend</dt>
+                  <dd className="font-mono text-ink">
+                    {status?.backend ?? '—'}
+                    {status?.endpoint ? ` (${status.endpoint})` : ''}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-4 py-2">
+                  <dt className="text-ink-2">Rotating monthly hash</dt>
+                  <dd className="font-mono text-ink">
+                    {status?.install_hash_preview || '—'}{' '}
+                    {status?.current_month ? `· ${status.current_month}` : ''}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-4 py-2">
+                  <dt className="text-ink-2">Last daily heartbeat</dt>
+                  <dd className="font-mono text-ink">
+                    {status?.last_heartbeat_day || 'Not sent yet'}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-4 py-2">
+                  <dt className="text-ink-2">Persistence file mode</dt>
+                  <dd className="font-mono text-live-text">0600 (owner-only)</dd>
+                </div>
+              </dl>
+
+              {/* Exact Wire Payload Inspector */}
+              <div className="space-y-2.5 pt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-[13px] font-semibold text-ink">Exact Wire Payload</h3>
+                  <div className="inline-flex rounded-md border border-line bg-inset p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setPayloadTab('heartbeat')}
+                      className={`h-6 rounded-[4px] px-2.5 font-medium transition ${
+                        payloadTab === 'heartbeat'
+                          ? 'bg-surface-active text-ink'
+                          : 'text-ink-2 hover:text-ink'
+                      }`}
+                    >
+                      Daily Heartbeat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPayloadTab('session_end')}
+                      className={`h-6 rounded-[4px] px-2.5 font-medium transition ${
+                        payloadTab === 'session_end'
+                          ? 'bg-surface-active text-ink'
+                          : 'text-ink-2 hover:text-ink'
+                      }`}
+                    >
+                      Session End
+                    </button>
+                  </div>
+                </div>
+                <pre className="overflow-x-auto rounded-md border border-line bg-inset p-3.5 font-mono text-[11.5px] leading-relaxed text-ink-2">
+                  {activePayload ? JSON.stringify(activePayload, null, 2) : 'Loading payload...'}
+                </pre>
+              </div>
+
+              {/* Privacy Guardrails */}
+              <div className="space-y-2 border-t border-line pt-4">
+                <h3 className="text-[13px] font-semibold text-ink">Privacy Guarantees</h3>
+                <ul className="space-y-1.5 text-xs leading-relaxed text-ink-2">
+                  {PRIVACY_GUARANTEES.map((item) => (
+                    <li key={item} className="flex items-start gap-2">
+                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-live" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </section>
+
+            {/* Security Audit Log */}
+            <section className="space-y-2.5 border-t border-line pt-5">
+              <div className="flex items-baseline justify-between">
+                <h3 className="text-[13.5px] font-semibold text-ink">Security Audit Log</h3>
+                <span className="font-mono text-[11px] text-ink-3">
+                  {auditLogs.length} events · SQLite
+                </span>
+              </div>
+              {auditLogs.length === 0 ? (
+                <p className="py-3 text-xs text-ink-3">No audit events recorded yet.</p>
+              ) : (
+                <div className="max-h-60 divide-y divide-line overflow-y-auto border-y border-line text-xs">
+                  {auditLogs.map((entry) => (
+                    <div key={entry.id} className="flex items-center justify-between gap-3 py-2">
+                      <span className="font-mono text-accent-text">{entry.action}</span>
+                      <span className="truncate text-ink-2">{entry.actor_id}</span>
+                      <span className="shrink-0 font-mono text-[11px] text-ink-3">
+                        {new Date(entry.created_at).toLocaleTimeString()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* TAB 4: VERSION & UPDATES */}
+        {activeTab === 'updates' && (
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-[14.5px] font-semibold text-ink">Version &amp; Updates</h2>
+                <p className="mt-0.5 text-xs text-ink-2">
+                  Signed releases verified against SHA-256 manifest checksums before downloading.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={checkingUpdate}
+                onClick={() => void handleCheckUpdates()}
+                className="ta-control-shadow inline-flex h-7 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                {checkingUpdate ? 'Checking...' : 'Check for Updates'}
+              </button>
+            </div>
+
+            <div className="divide-y divide-line">
+              <div className="flex items-center justify-between py-3 text-xs">
+                <div>
+                  <p className="text-[13px] font-medium text-ink">Installed Build</p>
+                  <p className="mt-0.5 font-mono text-ink-2">
+                    TailAssist {health?.version ?? '0.1.0-dev'} · {health?.host_os ?? 'host'}
+                  </p>
+                </div>
+                <span className="inline-flex items-center gap-1.5 text-ink-2">
+                  <span className="h-1.5 w-1.5 rounded-full bg-live" />
+                  Active
+                </span>
+              </div>
+
+              {updateInfo && (
+                <div className="py-3 text-xs">
+                  {updateInfo.disabled ? (
+                    <p className="text-ink-2">
+                      Update checks are disabled by host environment (
+                      <span className="font-mono">TAILASSIST_NO_UPDATE_CHECK=1</span>).
+                    </p>
+                  ) : updateInfo.error ? (
+                    <p className="text-warn-text">{updateInfo.error}</p>
+                  ) : updateInfo.update_available ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <p className="font-semibold text-live-text">
+                          Update available: {updateInfo.latest_version}
+                        </p>
+                        {updateInfo.artifact_name && (
+                          <p className="font-mono text-[11px] text-ink-2">
+                            {updateInfo.artifact_name}
+                            {updateInfo.artifact_sha256
+                              ? ` · sha256:${updateInfo.artifact_sha256.slice(0, 12)}…`
+                              : ''}
+                          </p>
+                        )}
+                      </div>
+                      {updateInfo.download_url && (
+                        <a
+                          href={updateInfo.download_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="ta-primary-shadow inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink hover:bg-accent-hover"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Download
+                        </a>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="inline-flex items-center gap-1.5 text-live-text">
+                      <span className="h-1.5 w-1.5 rounded-full bg-live" />
+                      Up to date ({updateInfo.latest_version ?? updateInfo.current_version}).
                     </p>
                   )}
                 </div>
-                {updateInfo.download_url && (
-                  <a
-                    href={updateInfo.download_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Download
-                  </a>
-                )}
-              </div>
-            ) : (
-              <p className="text-emerald-300">
-                Up to date ({updateInfo.latest_version ?? updateInfo.current_version}).
-              </p>
-            )}
-          </div>
+              )}
+            </div>
+          </section>
         )}
-      </section>
-
-      {/* Security Audit Log (SQLite) */}
-      <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6">
-        <div className="flex items-center gap-2.5">
-          <History className="h-5 w-5 text-emerald-400" />
-          <div>
-            <h3 className="text-base font-semibold text-white">
-              Security Audit Log ({auditLogs.length})
-            </h3>
-            <p className="text-xs text-slate-400">
-              Recent approvals, permission toggles, and room events stored locally in SQLite.
-            </p>
-          </div>
-        </div>
-        {auditLogs.length === 0 ? (
-          <p className="mt-4 text-xs text-slate-500">No audit events recorded yet.</p>
-        ) : (
-          <div className="mt-4 max-h-60 divide-y divide-slate-800/70 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/60 text-xs">
-            {auditLogs.map((entry) => (
-              <div key={entry.id} className="flex items-center justify-between gap-3 px-3.5 py-2">
-                <span className="font-mono text-sky-300">{entry.action}</span>
-                <span className="truncate text-slate-400">{entry.actor_id}</span>
-                <span className="shrink-0 font-mono text-[11px] text-slate-500">
-                  {new Date(entry.created_at).toLocaleTimeString()}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+      </div>
     </div>
   );
 }

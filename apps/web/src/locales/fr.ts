@@ -99,4 +99,13 @@ export const fr: LocaleDict = {
   'share.qrTitle': 'Scannez pour rejoindre',
   'share.qrHint':
     'Scannez avec l’appareil photo de votre téléphone ou tablette pour ouvrir cette session.',
+  'meet.noiseSuppression': 'Suppression du bruit',
+  'meet.noise.off': 'Désactivée (navigateur seul)',
+  'meet.noise.rnnoise': 'Équilibrée (RNNoise)',
+  'meet.noise.rnnoise_gate': 'Équilibrée + porte',
+  'meet.noise.gtcrn': 'Améliorée (GTCRN)',
+  'meet.noise.hint':
+    'S’exécute localement dans ce navigateur : aucun audio ne quitte votre appareil.',
+  'meet.noise.unsupported': 'La suppression du bruit par IA nécessite HTTPS ou localhost.',
+  'meet.cleanIncoming': 'Filtrer les voix entrantes',
 };

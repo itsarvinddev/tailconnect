@@ -1,3 +1,4 @@
+import { Keyboard, X } from 'lucide-react';
 import { t } from '../../lib/i18n';
 
 export type ModifierId = 'ctrl' | 'alt' | 'shift' | 'meta';
@@ -76,11 +77,6 @@ const KEY_BUTTONS: Array<{ label: string; code: string; title?: string }> = [
   { label: '⌫', code: 'Backspace', title: 'touch.keys.backspace' },
 ];
 
-/**
- * On-screen key bar for touch devices: latching modifiers, arrows, and a few
- * one-tap shortcuts. Latched modifiers apply to the next key tap and then
- * release, which is what makes Ctrl/Alt/⌘ reachable without a hardware keyboard.
- */
 export function KeyBar({
   modifiers,
   onToggleModifier,
@@ -94,7 +90,7 @@ export function KeyBar({
   return (
     <div
       data-touch-ui="true"
-      className="absolute bottom-24 left-1/2 z-30 flex max-w-[92%] -translate-x-1/2 items-center gap-1.5 overflow-x-auto rounded-2xl border border-slate-700/80 bg-slate-900/90 px-2 py-1.5 shadow-lg backdrop-blur"
+      className="ta-dock-shadow absolute bottom-24 left-1/2 z-30 flex max-w-[92%] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-lg border border-line-strong bg-dock px-2 py-1.5 backdrop-blur-md"
     >
       {KEY_BUTTONS.map((key) => (
         <button
@@ -105,13 +101,13 @@ export function KeyBar({
             event.preventDefault();
             onKeyTap(key.code, modifiers);
           }}
-          className="shrink-0 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-200 active:border-sky-500 active:bg-sky-500/20"
+          className="shrink-0 rounded-md border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-xs font-medium text-ink active:border-accent active:bg-accent-soft"
         >
           {key.label}
         </button>
       ))}
 
-      <span className="mx-0.5 h-5 w-px shrink-0 bg-slate-700" />
+      <span className="mx-0.5 h-5 w-px shrink-0 bg-line-strong" />
 
       {MODIFIER_ORDER.map((mod) => {
         const latched = modifiers.includes(mod);
@@ -125,10 +121,10 @@ export function KeyBar({
               event.preventDefault();
               onToggleModifier(mod);
             }}
-            className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+            className={`shrink-0 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition ${
               latched
-                ? 'border-sky-400 bg-sky-500/25 text-sky-100'
-                : 'border-slate-700 bg-slate-950 text-slate-300'
+                ? 'border-accent bg-accent text-accent-ink'
+                : 'border-line-strong bg-surface text-ink-2'
             }`}
           >
             {modifierLabel(mod, platform)}
@@ -136,7 +132,7 @@ export function KeyBar({
         );
       })}
 
-      <span className="mx-0.5 h-5 w-px shrink-0 bg-slate-700" />
+      <span className="mx-0.5 h-5 w-px shrink-0 bg-line-strong" />
 
       {combos.map((combo) => (
         <button
@@ -146,13 +142,13 @@ export function KeyBar({
             event.preventDefault();
             onKeyTap(combo.code, combo.mods);
           }}
-          className="shrink-0 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-200 active:border-sky-500 active:bg-sky-500/20"
+          className="shrink-0 rounded-md border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-xs font-medium text-ink active:border-accent active:bg-accent-soft"
         >
           {combo.label}
         </button>
       ))}
 
-      <span className="mx-0.5 h-5 w-px shrink-0 bg-slate-700" />
+      <span className="mx-0.5 h-5 w-px shrink-0 bg-line-strong" />
 
       <button
         type="button"
@@ -161,9 +157,9 @@ export function KeyBar({
           event.preventDefault();
           onShowKeyboard();
         }}
-        className="shrink-0 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-200 active:border-sky-500 active:bg-sky-500/20"
+        className="inline-flex shrink-0 items-center justify-center rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-ink active:border-accent active:bg-accent-soft"
       >
-        ⌨
+        <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -172,9 +168,9 @@ export function KeyBar({
           event.preventDefault();
           onHide();
         }}
-        className="shrink-0 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-400 active:text-slate-200"
+        className="inline-flex shrink-0 items-center justify-center rounded-md border border-line-strong bg-surface px-2 py-1.5 text-ink-3 active:text-ink"
       >
-        ✕
+        <X className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
     </div>
   );

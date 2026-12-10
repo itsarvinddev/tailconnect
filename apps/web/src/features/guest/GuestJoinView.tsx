@@ -1,7 +1,9 @@
 import type { ApprovalState } from '@tailassist/protocol';
-import { Clock, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { Clock, Lock, ShieldAlert } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { TailAssistLogo } from '../../components/BrandLogo';
+import { LanguageSwitcher } from '../../components/LanguageSwitcher';
+import { ThemeSwitcher } from '../../components/ThemeSwitcher';
 import { api } from '../../lib/api';
 import { SignalingSocket } from '../../lib/ws';
 import { SessionWorkspace } from '../session/SessionWorkspace';
@@ -12,13 +14,18 @@ interface GuestJoinViewProps {
   onExitGuestMode: () => void;
 }
 
+const PIN_SLOTS = [0, 1, 2, 3, 4, 5] as const;
+
 export function GuestJoinView({ roomId, token, onExitGuestMode }: GuestJoinViewProps) {
   const [displayName, setDisplayName] = useState('');
-  const [pin, setPin] = useState('');
+  const [pinDigits, setPinDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [participantId, setParticipantId] = useState<string | null>(null);
   const [approvalState, setApprovalState] = useState<ApprovalState | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
+
+  const pin = pinDigits.join('');
 
   // Listen live on WebSocket while waiting for host approval.
   useEffect(() => {
@@ -42,14 +49,72 @@ export function GuestJoinView({ roomId, token, onExitGuestMode }: GuestJoinViewP
     return () => sock.close();
   }, [roomId, token, participantId, approvalState]);
 
+  const handleDigitChange = (idx: number, raw: string) => {
+    const cleaned = raw.replace(/\D/g, '');
+    if (!cleaned) {
+      setPinDigits((prev) => {
+        const next = [...prev];
+        next[idx] = '';
+        return next;
+      });
+      return;
+    }
+    if (cleaned.length > 1) {
+      // Handle multi-digit paste or autofill gracefully across slots.
+      setPinDigits((prev) => {
+        const next = [...prev];
+        for (let i = 0; i < cleaned.length && idx + i < 6; i++) {
+          next[idx + i] = cleaned[i];
+        }
+        return next;
+      });
+      const focusIdx = Math.min(5, idx + cleaned.length);
+      otpRefs.current[focusIdx]?.focus();
+      return;
+    }
+    setPinDigits((prev) => {
+      const next = [...prev];
+      next[idx] = cleaned;
+      return next;
+    });
+    if (idx < 5) {
+      otpRefs.current[idx + 1]?.focus();
+    }
+  };
+
+  const handleDigitKeyDown = (idx: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !pinDigits[idx] && idx > 0) {
+      otpRefs.current[idx - 1]?.focus();
+    } else if (e.key === 'ArrowLeft' && idx > 0) {
+      e.preventDefault();
+      otpRefs.current[idx - 1]?.focus();
+    } else if (e.key === 'ArrowRight' && idx < 5) {
+      e.preventDefault();
+      otpRefs.current[idx + 1]?.focus();
+    }
+  };
+
+  const handleDigitPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
+    if (!pasted) return;
+    e.preventDefault();
+    const next = ['', '', '', '', '', ''];
+    for (let i = 0; i < pasted.length; i++) {
+      next[i] = pasted[i];
+    }
+    setPinDigits(next);
+    otpRefs.current[Math.min(5, pasted.length)]?.focus();
+  };
+
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (pin.length !== 6) return;
     setSubmitting(true);
     setError(null);
     try {
       const resp = await api.requestJoin(roomId, {
         token,
-        pin: pin.trim(),
+        pin,
         display_name: displayName.trim() || 'Guest',
         role: 'guest',
       });
@@ -73,83 +138,131 @@ export function GuestJoinView({ roomId, token, onExitGuestMode }: GuestJoinViewP
   }, [roomId, participantId, token, approvalState, displayName]);
 
   if (viewerSession) {
-    return <SessionWorkspace viewerSession={viewerSession} onLeaveViewer={onExitGuestMode} />;
+    return (
+      <div className="flex min-h-dvh flex-col bg-canvas text-ink">
+        <SessionWorkspace viewerSession={viewerSession} onLeaveViewer={onExitGuestMode} />
+      </div>
+    );
   }
 
   return (
-    <div className="mx-auto mt-10 max-w-sm rounded-3xl border border-slate-800 bg-slate-900/80 p-7">
-      <div className="flex items-center gap-3">
-        <TailAssistLogo size={40} className="shrink-0" />
-        <div>
-          <h2 className="text-base font-semibold text-white">Join Session</h2>
-          <p className="text-xs text-slate-400">Enter the 6-digit PIN from the host</p>
-        </div>
+    <div className="flex min-h-screen flex-col bg-canvas text-ink">
+      {/* Quiet Corner Controls */}
+      <div className="flex items-center justify-end gap-2 px-5 py-4">
+        <LanguageSwitcher />
+        <ThemeSwitcher compact />
       </div>
 
-      {approvalState === 'pending_approval' ? (
-        <div className="mt-6 space-y-2.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-5 text-center">
-          <Clock className="mx-auto h-7 w-7 animate-pulse text-amber-400" />
-          <p className="text-sm font-semibold text-amber-100">Waiting for host approval</p>
-          <p className="text-xs text-amber-200/80">
-            The screen will open automatically as soon as the host clicks Allow.
-          </p>
-        </div>
-      ) : approvalState === 'revoked' ? (
-        <div className="mt-6 space-y-2.5 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-5 text-center">
-          <ShieldAlert className="mx-auto h-7 w-7 text-rose-400" />
-          <p className="text-sm font-semibold text-rose-100">Session declined or ended</p>
-          <p className="text-xs text-rose-200/80">Ask the host for a new link and PIN.</p>
-        </div>
-      ) : (
-        <form onSubmit={handleJoin} className="mt-5 space-y-4">
-          <div>
-            <label htmlFor="guest-name" className="block text-xs font-medium text-slate-300">
-              Your Name
-            </label>
-            <input
-              id="guest-name"
-              type="text"
-              required
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="e.g. Arvind"
-              className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-sky-500 focus:outline-none"
-            />
-          </div>
+      {/* Open-Surface Centered Entry (no heavy card wrapper) */}
+      <main className="mx-auto flex w-full max-w-[348px] flex-1 flex-col items-center justify-center px-6 pb-16 text-center">
+        <TailAssistLogo size={44} className="shrink-0" />
 
-          <div>
-            <label htmlFor="guest-pin" className="block text-xs font-medium text-slate-300">
-              6-Digit PIN
-            </label>
-            <input
-              id="guest-pin"
-              type="text"
-              inputMode="numeric"
-              maxLength={6}
-              required
-              value={pin}
-              onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
-              placeholder="000000"
-              className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-center font-mono text-xl tracking-[0.4em] text-amber-300 focus:border-sky-500 focus:outline-none"
-            />
-          </div>
+        <h1 className="mt-4 text-[20px] font-semibold tracking-tight text-ink">
+          Join Remote Session
+        </h1>
+        <p className="mt-1 text-[13px] text-ink-2">
+          Enter your name and the 6-digit PIN shared by the host.
+        </p>
 
-          {error && (
-            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
-              {error}
+        {approvalState === 'pending_approval' ? (
+          <div className="mt-7 w-full space-y-2.5 rounded-lg border border-line bg-rail p-6 text-center">
+            <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-full bg-warn-soft text-warn-text">
+              <Clock className="h-4.5 w-4.5 animate-pulse" />
             </div>
-          )}
+            <p className="text-sm font-semibold text-ink">Waiting for host approval</p>
+            <p className="text-xs leading-relaxed text-ink-2">
+              The remote screen opens automatically as soon as the host allows your request.
+            </p>
+          </div>
+        ) : approvalState === 'revoked' ? (
+          <div className="mt-7 w-full space-y-2.5 rounded-lg border border-line bg-danger-soft p-6 text-center">
+            <ShieldAlert className="mx-auto h-6 w-6 text-danger-text" />
+            <p className="text-sm font-semibold text-ink">Session declined or ended</p>
+            <p className="text-xs text-ink-2">Ask the host for a fresh invite link and PIN.</p>
+          </div>
+        ) : (
+          <form onSubmit={(e) => void handleJoin(e)} className="mt-7 w-full space-y-4 text-left">
+            <div>
+              <label htmlFor="guest-name" className="block text-xs font-medium text-ink-2">
+                Your name
+              </label>
+              <input
+                id="guest-name"
+                type="text"
+                required
+                autoComplete="name"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="e.g. Maya"
+                className="mt-1.5 h-9 w-full rounded-md border border-line-strong bg-inset px-3 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
+              />
+            </div>
 
-          <button
-            type="submit"
-            disabled={submitting || pin.length !== 6}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 disabled:opacity-50"
-          >
-            <ShieldCheck className="h-4 w-4" />
-            {submitting ? 'Joining...' : 'Join Session'}
-          </button>
-        </form>
-      )}
+            <div>
+              <span className="block text-xs font-medium text-ink-2">Session PIN</span>
+              <div className="mt-1.5 grid grid-cols-[repeat(3,minmax(0,1fr))_12px_repeat(3,minmax(0,1fr))] items-center gap-1.5">
+                {PIN_SLOTS.slice(0, 3).map((slot) => (
+                  <input
+                    key={slot}
+                    ref={(el) => {
+                      otpRefs.current[slot] = el;
+                    }}
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    value={pinDigits[slot]}
+                    onChange={(e) => handleDigitChange(slot, e.target.value)}
+                    onKeyDown={(e) => handleDigitKeyDown(slot, e)}
+                    onPaste={handleDigitPaste}
+                    aria-label={`PIN digit ${slot + 1}`}
+                    className="h-11 w-full rounded-md border border-line-strong bg-inset text-center font-mono text-lg font-semibold text-ink focus:border-accent focus:outline-none"
+                  />
+                ))}
+                <span aria-hidden="true" className="text-center font-mono text-xs text-ink-3">
+                  –
+                </span>
+                {PIN_SLOTS.slice(3, 6).map((slot) => (
+                  <input
+                    key={slot}
+                    ref={(el) => {
+                      otpRefs.current[slot] = el;
+                    }}
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={pinDigits[slot]}
+                    onChange={(e) => handleDigitChange(slot, e.target.value)}
+                    onKeyDown={(e) => handleDigitKeyDown(slot, e)}
+                    onPaste={handleDigitPaste}
+                    aria-label={`PIN digit ${slot + 1}`}
+                    className="h-11 w-full rounded-md border border-line-strong bg-inset text-center font-mono text-lg font-semibold text-ink focus:border-accent focus:outline-none"
+                  />
+                ))}
+              </div>
+            </div>
+
+            {error && (
+              <div className="rounded-md bg-danger-soft px-3 py-2 text-xs text-danger-text">
+                {error}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting || pin.length !== 6}
+              className="ta-primary-shadow inline-flex h-9 w-full items-center justify-center rounded-md bg-accent px-4 text-[13px] font-medium text-accent-ink transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              {submitting ? 'Requesting access...' : 'Request to Join'}
+            </button>
+          </form>
+        )}
+
+        <p className="mt-6 inline-flex items-center gap-1.5 text-[11.5px] text-ink-3">
+          <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+          Direct WebRTC · Host approves view &amp; control
+        </p>
+      </main>
     </div>
   );
 }

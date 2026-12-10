@@ -96,4 +96,12 @@ export const ko: LocaleDict = {
   'share.qr': 'QR 코드 표시',
   'share.qrTitle': '스캔하여 참여',
   'share.qrHint': '휴대폰이나 태블릿 카메라로 스캔하여 이 세션을 여세요.',
+  'meet.noiseSuppression': '노이즈 제거',
+  'meet.noise.off': '끔 (브라우저만)',
+  'meet.noise.rnnoise': '균형 (RNNoise)',
+  'meet.noise.rnnoise_gate': '균형 + 게이트',
+  'meet.noise.gtcrn': '고급 (GTCRN)',
+  'meet.noise.hint': '이 브라우저에서 로컬로 실행되며 오디오가 기기 밖으로 전송되지 않습니다.',
+  'meet.noise.unsupported': 'AI 노이즈 제거에는 HTTPS 또는 localhost가 필요합니다.',
+  'meet.cleanIncoming': '수신 음성 노이즈 제거',
 };

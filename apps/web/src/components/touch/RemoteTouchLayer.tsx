@@ -1,4 +1,5 @@
 import type { InputEvent } from '@tailassist/protocol';
+import { Keyboard } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { browserKeyToHID } from '../../lib/hid';
 import { t } from '../../lib/i18n';
@@ -386,7 +387,7 @@ export function RemoteTouchLayer({
               event.preventDefault();
               commitZoom(IDENTITY_ZOOM);
             }}
-            className="rounded-xl border border-slate-700 bg-slate-900/90 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 backdrop-blur"
+            className="ta-dock-shadow rounded-md border border-line-strong bg-dock px-2.5 py-1.5 text-[11px] font-medium text-ink backdrop-blur-md"
           >
             {Math.round(zoom.scale * 100)}% · {t('session.zoomReset')}
           </button>
@@ -402,7 +403,7 @@ export function RemoteTouchLayer({
               return next;
             });
           }}
-          className="rounded-xl border border-slate-700 bg-slate-900/90 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 backdrop-blur"
+          className="ta-dock-shadow rounded-md border border-line-strong bg-dock px-2.5 py-1.5 text-[11px] font-medium text-ink backdrop-blur-md"
         >
           {mode === 'trackpad' ? t('touch.mode.trackpad') : t('touch.mode.direct')}
         </button>
@@ -443,9 +444,9 @@ export function RemoteTouchLayer({
             event.preventDefault();
             setKeysVisible(true);
           }}
-          className="absolute bottom-3 left-3 z-30 rounded-xl border border-slate-700 bg-slate-900/90 px-2.5 py-2 text-xs text-slate-200 backdrop-blur"
+          className="ta-dock-shadow absolute bottom-3 left-3 z-30 inline-flex items-center justify-center rounded-md border border-line-strong bg-dock p-2 text-ink backdrop-blur-md"
         >
-          ⌨
+          <Keyboard className="h-4 w-4" aria-hidden="true" />
         </button>
       )}
 

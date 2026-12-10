@@ -10,6 +10,13 @@ import {
   type TransferRecord,
 } from '@tailassist/protocol';
 import { api } from './api';
+import {
+  isNoiseSuppressionSupported,
+  loadNoiseSuppressionMode,
+  MicNoiseSuppressionPipeline,
+  type NoiseSuppressionMode,
+  saveNoiseSuppressionMode,
+} from './audio/noiseSuppression';
 import { parseMeetStreamPeerId } from './meet';
 import { SignalingSocket, type SignalingSocketState } from './ws';
 
@@ -120,6 +127,7 @@ export class TailAssistWebRTC {
   private localMeetStream: MediaStream | null = null;
   private localMicSender: RTCRtpSender | null = null;
   private localCamSender: RTCRtpSender | null = null;
+  private micPipeline: MicNoiseSuppressionPipeline | null = null;
   private meetLocal: MeetLocalState = { ...INITIAL_MEET_LOCAL };
   private sigChain: Promise<void> = Promise.resolve();
 
@@ -279,12 +287,7 @@ export class TailAssistWebRTC {
     }
 
     try {
-      const captured = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: false,
-      });
-      const track = captured.getAudioTracks()[0];
-      if (!track) return;
+      const track = await this.captureMicTrack();
       if (!this.localMeetStream) {
         this.localMeetStream = new MediaStream();
       }
@@ -389,10 +392,72 @@ export class TailAssistWebRTC {
   }
 
   /**
+   * Captures the microphone, routing it through the in-browser AI noise
+   * suppressor when one is enabled and supported. Any pipeline failure falls
+   * back to a plain capture so a WASM/AudioWorklet problem can never stop a
+   * call from starting.
+   */
+  private async captureMicTrack(): Promise<MediaStreamTrack> {
+    const mode = loadNoiseSuppressionMode();
+
+    if (mode !== 'off' && isNoiseSuppressionSupported()) {
+      try {
+        const pipeline = new MicNoiseSuppressionPipeline();
+        const track = await pipeline.start({ mode });
+        this.micPipeline = pipeline;
+        return track;
+      } catch {
+        await this.micPipeline?.dispose().catch(() => {});
+        this.micPipeline = null;
+      }
+    }
+
+    const captured = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      video: false,
+    });
+    const track = captured.getAudioTracks()[0];
+    if (!track) {
+      throw new Error('Microphone returned no audio track');
+    }
+    return track;
+  }
+
+  /** The noise-suppression mode the next mic capture will use. */
+  getNoiseSuppressionMode(): NoiseSuppressionMode {
+    return this.micPipeline?.getMode() ?? loadNoiseSuppressionMode();
+  }
+
+  /** Whether the live mic pipeline can still switch modes in place. */
+  isNoiseSuppressionActive(): boolean {
+    return this.micPipeline !== null;
+  }
+
+  /**
+   * Persists the mode and, when a call is live, rebuilds the audio graph in
+   * place — the outgoing track is unchanged, so no renegotiation is needed.
+   */
+  async setNoiseSuppressionMode(mode: NoiseSuppressionMode): Promise<void> {
+    saveNoiseSuppressionMode(mode);
+    if (!this.micPipeline) {
+      return;
+    }
+    try {
+      await this.micPipeline.setMode(mode);
+    } catch {
+      // Keep the call running on the previous graph.
+    }
+  }
+
+  /**
    * Stops local Meet microphone and camera tracks and removes their RTP senders.
    */
   async leaveMeetMedia(): Promise<void> {
     let removed = false;
+    if (this.micPipeline) {
+      await this.micPipeline.dispose().catch(() => {});
+      this.micPipeline = null;
+    }
     if (this.localMeetStream) {
       for (const t of this.localMeetStream.getTracks()) {
         t.onended = null;
@@ -435,6 +500,10 @@ export class TailAssistWebRTC {
     this.remoteDescSet = false;
     this.pendingICE = [];
 
+    if (this.micPipeline) {
+      void this.micPipeline.dispose().catch(() => {});
+      this.micPipeline = null;
+    }
     if (this.localMeetStream) {
       for (const t of this.localMeetStream.getTracks()) {
         t.onended = null;

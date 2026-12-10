@@ -54,7 +54,7 @@ export function TouchCursor({ left, top, size, pressed, visible }: TouchCursorPr
     >
       <span
         ref={ringRef}
-        className="absolute top-0 left-0 block rounded-full border-2 border-sky-400 transition-[opacity,transform] duration-100"
+        className="absolute top-0 left-0 block rounded-full border-2 border-accent transition-[opacity,transform] duration-100"
         style={{
           width: size * 1.6,
           height: size * 1.6,

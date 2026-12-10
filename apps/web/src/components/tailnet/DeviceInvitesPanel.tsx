@@ -1,5 +1,5 @@
 import type { DeviceInvite } from '@tailassist/protocol';
-import { Check, Copy, Link2, Trash2 } from 'lucide-react';
+import { Check, Copy, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../lib/api';
 
@@ -7,7 +7,7 @@ import { api } from '../../lib/api';
  * One-click cross-tailnet sharing via Tailscale REST API v2 device-invites.
  *
  * Requires TAILASSIST_TS_API_KEY; without it the endpoints report 503 and the
- * panel says so instead of pretending to work.
+ * panel states this transparently.
  */
 export function DeviceInvitesPanel() {
   const [invites, setInvites] = useState<DeviceInvite[]>([]);
@@ -71,42 +71,39 @@ export function DeviceInvitesPanel() {
   };
 
   return (
-    <section className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6">
-      <div className="flex items-center gap-2.5">
-        <Link2 className="h-5 w-5 text-sky-400" />
-        <div>
-          <h3 className="text-base font-semibold text-white">Cross-tailnet sharing</h3>
-          <p className="text-xs text-slate-400">
-            Mint a Tailscale device-invite so a guest on another tailnet can reach this host without
-            admin-console work.
-          </p>
-        </div>
+    <section className="space-y-3 border-t border-line pt-5">
+      <div>
+        <h3 className="text-[13.5px] font-semibold text-ink">Cross-Tailnet Device Invites</h3>
+        <p className="mt-0.5 text-xs text-ink-2">
+          Mint a Tailscale device invite so a guest on another tailnet can reach this host without
+          admin-console work.
+        </p>
       </div>
 
       {unavailable ? (
-        <p className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-          Device invites are disabled. Set <code className="font-mono">TAILASSIST_TS_API_KEY</code>{' '}
-          and restart the host.
+        <p className="rounded-md bg-warn-soft px-3 py-2 text-xs text-warn-text">
+          Device invites are disabled. Set{' '}
+          <code className="font-mono font-medium">TAILASSIST_TS_API_KEY</code> and restart the host.
         </p>
       ) : (
         <>
-          <div className="mt-4 flex flex-wrap items-end gap-2">
-            <label className="flex-1 text-xs text-slate-400">
+          <div className="flex flex-wrap items-end gap-2.5">
+            <label className="min-w-[200px] flex-1 text-xs font-medium text-ink-2">
               Guest email (optional)
               <input
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="guest@example.com"
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+                className="mt-1.5 h-8 w-full rounded-md border border-line-strong bg-inset px-2.5 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
               />
             </label>
-            <label className="flex items-center gap-2 pb-2 text-xs text-slate-400">
+            <label className="flex h-8 cursor-pointer items-center gap-2 text-xs text-ink-2">
               <input
                 type="checkbox"
                 checked={multiUse}
                 onChange={(e) => setMultiUse(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-slate-700 bg-slate-950"
+                className="h-3.5 w-3.5 rounded border-line-strong bg-inset accent-accent"
               />
               Multi-use
             </label>
@@ -114,23 +111,23 @@ export function DeviceInvitesPanel() {
               type="button"
               disabled={busy}
               onClick={() => void create()}
-              className="rounded-xl bg-sky-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+              className="ta-primary-shadow inline-flex h-8 items-center rounded-md bg-accent px-3 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50"
             >
-              Create invite
+              Create Invite
             </button>
           </div>
 
           {invites.length > 0 && (
-            <div className="mt-4 space-y-2">
+            <div className="divide-y divide-line border-t border-line">
               {invites.map((invite) => (
                 <div
                   key={invite.id}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs"
+                  className="flex items-center justify-between gap-3 py-2.5 text-xs"
                 >
                   <div className="min-w-0">
-                    <p className="truncate font-mono text-slate-200">{invite.invite_url}</p>
-                    <p className="text-[11px] text-slate-500">
-                      {invite.accepted ? 'accepted' : 'pending'} ·{' '}
+                    <p className="truncate font-mono text-ink">{invite.invite_url}</p>
+                    <p className="mt-0.5 text-[11px] text-ink-3">
+                      {invite.accepted ? 'Accepted' : 'Pending'} ·{' '}
                       {new Date(invite.created_at).toLocaleString()}
                     </p>
                   </div>
@@ -139,10 +136,10 @@ export function DeviceInvitesPanel() {
                       type="button"
                       onClick={() => void copy(invite)}
                       aria-label="Copy invite link"
-                      className="rounded-lg p-1.5 text-slate-400 hover:text-white"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-3 transition hover:bg-surface hover:text-ink"
                     >
                       {copiedId === invite.id ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        <Check className="h-3.5 w-3.5 text-live-text" />
                       ) : (
                         <Copy className="h-3.5 w-3.5" />
                       )}
@@ -151,7 +148,7 @@ export function DeviceInvitesPanel() {
                       type="button"
                       onClick={() => void revoke(invite.id)}
                       aria-label="Revoke invite"
-                      className="rounded-lg p-1.5 text-rose-400 hover:text-rose-300"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-3 transition hover:bg-danger-soft hover:text-danger-text"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -163,7 +160,7 @@ export function DeviceInvitesPanel() {
         </>
       )}
 
-      {notice && <p className="mt-3 text-xs text-slate-300">{notice}</p>}
+      {notice && !unavailable && <p className="text-xs text-ink-2">{notice}</p>}
     </section>
   );
 }
