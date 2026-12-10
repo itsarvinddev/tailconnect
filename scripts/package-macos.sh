@@ -35,6 +35,35 @@ CGO_ENABLED=0 GOOS=darwin GOARCH="$ARCH" go build -trimpath -tags embedui \
 sed -e "s|<string>0.1.0</string>|<string>${CLEAN_VERSION}</string>|g" \
   apps/desktop/build/darwin/Info.plist > "$APP_DIR/Contents/Info.plist"
 cp apps/desktop/build/icons/tailassist.icns "$APP_DIR/Contents/Resources/tailassist.icns"
+if [ -f "apps/desktop/build/icons/tailassist-mark-1024.png" ]; then
+  cp apps/desktop/build/icons/tailassist-mark-1024.png "$APP_DIR/Contents/Resources/tailassist-mark.png"
+fi
+
+# Build the native AppKit menu-bar launcher when running on macOS so
+# LaunchServices receives immediate Cocoa check-in (preventing "not responding"
+# dialogs) and exposes a native Menu Bar icon. On non-macOS cross-compile hosts,
+# fall back to a detached POSIX launcher wrapper that exits immediately.
+if [ "$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then
+  SWIFT_ARCH="arm64"
+  if [ "$ARCH" = "amd64" ]; then
+    SWIFT_ARCH="x86_64"
+  fi
+  echo "==> Compiling native macOS AppKit menu-bar launcher (${SWIFT_ARCH})..."
+  swiftc -O -target "${SWIFT_ARCH}-apple-macos13.0" -framework Cocoa \
+    apps/desktop/build/darwin/TailAssistApp.swift \
+    -o "$APP_DIR/Contents/MacOS/TailAssist"
+else
+  cat > "$APP_DIR/Contents/MacOS/TailAssist" <<'EOF'
+#!/bin/sh
+DIR="$(cd "$(dirname "$0")" && pwd)"
+LOG_DIR="$HOME/Library/Logs/TailAssist"
+mkdir -p "$LOG_DIR"
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+nohup "$DIR/tailassist-desktop" >>"$LOG_DIR/desktop.log" 2>&1 </dev/null &
+exit 0
+EOF
+  chmod 0755 "$APP_DIR/Contents/MacOS/TailAssist"
+fi
 cp LICENSE README.md "$STAGE/"
 
 if [ "$(uname -s)" = "Darwin" ] && [ -n "${APPLE_SIGN_IDENTITY:-}" ]; then

@@ -7,7 +7,7 @@
   <key>CFBundleDisplayName</key>
   <string>TailAssist</string>
   <key>CFBundleExecutable</key>
-  <string>tailassist-desktop</string>
+  <string>TailAssist</string>
   <key>CFBundleIconFile</key>
   <string>tailassist</string>
   <key>CFBundleIdentifier</key>
