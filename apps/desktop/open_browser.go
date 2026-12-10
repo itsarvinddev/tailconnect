@@ -49,7 +49,9 @@ func openBrowserAsync(url string) {
 		return
 	}
 	cmd := exec.Command(path, args...)
-	_ = cmd.Start()
+	if err := cmd.Start(); err == nil {
+		go func() { _ = cmd.Wait() }()
+	}
 }
 
 // openBrowserSync waits briefly for the OS URL opener to hand off the URL
