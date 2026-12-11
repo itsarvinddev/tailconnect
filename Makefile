@@ -8,6 +8,7 @@ AGENT_BIN := $(BIN_DIR)/tailassist-agent
 DESKTOP_BIN := $(BIN_DIR)/tailassist-desktop
 UPDATER_BIN := $(BIN_DIR)/tailassist-updater
 ADDR ?= 127.0.0.1:7443
+TS_BUILD_TAGS := $(shell tr -d '\r\n' < scripts/ts-build-tags.txt)
 
 all: build
 
@@ -26,8 +27,8 @@ build-web:
 
 build-go:
 	@mkdir -p $(BIN_DIR)
-	go build -tags embedui -o $(AGENT_BIN) ./apps/agent
-	go build -tags embedui -o $(DESKTOP_BIN) ./apps/desktop
+	go build -tags "embedui,$(TS_BUILD_TAGS)" -o $(AGENT_BIN) ./apps/agent
+	go build -tags "embedui,$(TS_BUILD_TAGS)" -o $(DESKTOP_BIN) ./apps/desktop
 	go build -o $(UPDATER_BIN) ./apps/updater-helper
 
 test: test-go test-web

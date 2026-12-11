@@ -83,8 +83,10 @@ build_go_bin() {
   fi
 }
 
+TS_BUILD_TAGS="$(tr -d '\r\n' < scripts/ts-build-tags.txt)"
+
 echo "==> Building darwin/${ARCH} binaries (version=${VERSION})..."
-build_go_bin ./apps/desktop "$APP_DIR/Contents/MacOS/tailassist-desktop" embedui
+build_go_bin ./apps/desktop "$APP_DIR/Contents/MacOS/tailassist-desktop" "embedui,${TS_BUILD_TAGS}"
 build_go_bin ./apps/agent "$APP_DIR/Contents/MacOS/tailassist-agent" slim_agent
 build_go_bin ./apps/updater-helper "$APP_DIR/Contents/MacOS/tailassist-updater" ""
 

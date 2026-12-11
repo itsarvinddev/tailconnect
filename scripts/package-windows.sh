@@ -22,8 +22,10 @@ mkdir -p "$OUT_DIR"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
+TS_BUILD_TAGS="$(tr -d '\r\n' < scripts/ts-build-tags.txt)"
+
 echo "==> Building windows/${ARCH} binaries (version=${VERSION})..."
-CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH" go build -trimpath -tags embedui \
+CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH" go build -trimpath -tags "embedui,${TS_BUILD_TAGS}" \
   -ldflags="-s -w -X main.appVersion=${VERSION}" \
   -o "$STAGE/tailassist-desktop.exe" ./apps/desktop
 CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH" go build -trimpath -tags slim_agent \

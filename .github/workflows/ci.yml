@@ -72,7 +72,8 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun run build:web
-          go build -tags embedui -o bin/tailassist-agent ./apps/agent
+          TS_BUILD_TAGS="$(tr -d '\r\n' < scripts/ts-build-tags.txt)"
+          go build -tags "embedui,${TS_BUILD_TAGS}" -o bin/tailassist-agent ./apps/agent
       - name: Enforce CDP frontend bundle (<420 KiB), layout-thrash & AudioContext budgets
         run: bun scripts/bench-frontend-cdp.mjs
       - name: Run Live Headless Chrome <-> Real Daemon WebRTC/Clipboard/Transfer/Security E2E
@@ -96,9 +97,10 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          go build -o dist/tailassist-agent.exe ./apps/agent
+          $tsTags = (Get-Content -Raw scripts/ts-build-tags.txt).Trim()
+          go build -tags $tsTags -o dist/tailassist-agent.exe ./apps/agent
           go build -tags slim_agent -o dist/tailassist-agent-slim.exe ./apps/agent
-          go build -o dist/tailassist-desktop.exe ./apps/desktop
+          go build -tags $tsTags -o dist/tailassist-desktop.exe ./apps/desktop
           go build -o dist/tailassist-updater.exe ./apps/updater-helper
           go build -o dist/tailassist-windows-service.exe ./apps/windows-service
       - name: Validate PowerShell Installer Scripts (AST Parse)
@@ -230,9 +232,10 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
         run: |
           mkdir -p dist
-          go build -trimpath -tags embedui -ldflags="-s -w -X main.appVersion=ci-${GITHUB_SHA::7}" -o "dist/tailassist-agent${{ matrix.ext }}" ./apps/agent
+          TS_BUILD_TAGS="$(tr -d '\r\n' < scripts/ts-build-tags.txt)"
+          go build -trimpath -tags "embedui,${TS_BUILD_TAGS}" -ldflags="-s -w -X main.appVersion=ci-${GITHUB_SHA::7}" -o "dist/tailassist-agent${{ matrix.ext }}" ./apps/agent
           go build -trimpath -tags slim_agent -ldflags="-s -w -X main.appVersion=ci-${GITHUB_SHA::7}" -o "dist/tailassist-agent-slim${{ matrix.ext }}" ./apps/agent
-          go build -trimpath -tags embedui -ldflags="-s -w -X main.appVersion=ci-${GITHUB_SHA::7}" -o "dist/tailassist-desktop${{ matrix.ext }}" ./apps/desktop
+          go build -trimpath -tags "embedui,${TS_BUILD_TAGS}" -ldflags="-s -w -X main.appVersion=ci-${GITHUB_SHA::7}" -o "dist/tailassist-desktop${{ matrix.ext }}" ./apps/desktop
           go build -trimpath -ldflags="-s -w" -o "dist/tailassist-updater${{ matrix.ext }}" ./apps/updater-helper
           if [ "${{ matrix.goos }}" = "windows" ]; then
             go build -trimpath -ldflags="-s -w" -o "dist/tailassist-windows-service.exe" ./apps/windows-service
