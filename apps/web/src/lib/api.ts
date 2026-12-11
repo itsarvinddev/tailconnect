@@ -126,6 +126,47 @@ export interface UpdateDirectNetworkRequest {
   clear_passphrase?: boolean;
 }
 
+export interface TailcatPeerStatus {
+  node_key: string;
+  path: 'direct' | 'relay' | 'connecting' | string;
+  direct_addr?: string;
+  relay?: string;
+}
+
+export interface TailcatHostStatus {
+  enabled: boolean;
+  address?: string;
+  derp_map_url?: string;
+  derp_region?: string;
+  connected_peers: number;
+  peers: TailcatPeerStatus[];
+  turn_active: boolean;
+  cli_command?: string;
+}
+
+export interface UpdateTailcatRequest {
+  enabled?: boolean;
+  rotate_address?: boolean;
+  derp_map_url?: string;
+}
+
+export interface TailcatClientStatus {
+  active: boolean;
+  target_address?: string;
+  local_url?: string;
+  turn_port?: number;
+  path?: 'direct' | 'relay' | 'connecting' | string;
+  direct_addr?: string;
+  relay?: string;
+  latency_ms?: number;
+}
+
+export interface ConnectTailcatRequest {
+  address?: string;
+  derp_map_url?: string;
+  disconnect?: boolean;
+}
+
 export class ApiError extends Error {
   status: number;
   code?: string;
@@ -501,6 +542,24 @@ export const api = {
       body: JSON.stringify(req),
     }),
 
+  getTailcatStatus: (): Promise<TailcatHostStatus> =>
+    requestJSON<TailcatHostStatus>('/api/network/tailcat'),
+
+  updateTailcat: (req: UpdateTailcatRequest): Promise<TailcatHostStatus> =>
+    requestJSON<TailcatHostStatus>('/api/network/tailcat', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  getTailcatClientStatus: (): Promise<TailcatClientStatus> =>
+    requestJSON<TailcatClientStatus>('/api/network/tailcat/connect'),
+
+  connectTailcat: (req: ConnectTailcatRequest): Promise<TailcatClientStatus> =>
+    requestJSON<TailcatClientStatus>('/api/network/tailcat/connect', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
   openSystemSettings: (
     pane: 'accessibility' | 'screen_recording' | 'microphone' | 'camera' | 'privacy',
   ): Promise<{ opened: boolean; pane: string; target?: string }> =>
@@ -817,6 +876,7 @@ export const api = {
     }
     if (
       room.mode !== 'direct_network' &&
+      room.mode !== 'tailcat' &&
       tailnetStatus?.mode === 'tailnet' &&
       tailnetStatus.ready &&
       tailnetStatus.magic_dns_name
@@ -828,7 +888,7 @@ export const api = {
   },
 
   shareIPURL: (room: Room, tailnetStatus?: TailnetStatusResponse | null): string | null => {
-    if (room.mode === 'direct_network') {
+    if (room.mode === 'direct_network' || room.mode === 'tailcat') {
       return null;
     }
     const ipv4 = tailnetStatus?.tailnet_ips?.find((ip) => !ip.includes(':'));

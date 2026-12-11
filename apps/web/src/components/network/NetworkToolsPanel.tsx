@@ -5,6 +5,9 @@ import { resolveApiPath } from '../../lib/remoteTarget';
 const DirectNetworkSection = lazy(() =>
   import('./DirectNetworkSection').then((m) => ({ default: m.DirectNetworkSection })),
 );
+const TailcatSection = lazy(() =>
+  import('./TailcatSection').then((m) => ({ default: m.TailcatSection })),
+);
 
 type WakeTarget = { id?: string; mac?: string; name: string; online: boolean };
 
@@ -83,6 +86,9 @@ export function NetworkToolsPanel() {
       <h2 className="text-sm font-semibold text-ink">{t('host.networkTools')}</h2>
       <Suspense fallback={null}>
         <DirectNetworkSection embedded />
+      </Suspense>
+      <Suspense fallback={null}>
+        <TailcatSection embedded />
       </Suspense>
       <form
         className="flex flex-wrap items-center gap-2"

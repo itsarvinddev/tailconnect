@@ -1,6 +1,6 @@
 export const PROTOCOL_VERSION = 1 as const;
 
-export type RoomMode = 'private_tailnet' | 'guest_funnel' | 'direct_network';
+export type RoomMode = 'private_tailnet' | 'guest_funnel' | 'direct_network' | 'tailcat';
 
 export type ParticipantRole = 'host' | 'peer' | 'guest';
 

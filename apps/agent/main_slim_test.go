@@ -57,6 +57,18 @@ func TestSlimAgentPrivacyAndDirectNetworkCLI(t *testing.T) {
 				"has_passphrase":    true,
 				"revoke_on_disable": true,
 			})
+		case "/api/network/tailcat":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"enabled":         true,
+				"address":         "tcSampleAddr123",
+				"derp_region":     "New York (nyc)",
+				"connected_peers": 1,
+				"turn_active":     true,
+				"cli_command":     "tailassist-agent connect tcSampleAddr123",
+				"peers": []map[string]any{
+					{"node_key": "nodekey:1234", "path": "direct", "direct_addr": "192.0.2.1:41641"},
+				},
+			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -84,5 +96,20 @@ func TestSlimAgentPrivacyAndDirectNetworkCLI(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Passphrase:        true") {
 		t.Fatalf("unexpected direct-network output: %q", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if handled, code := runCLI([]string{"tailcat", "on"}, srv.URL, "1.0.0", &out, &errBuf); !handled || code != 0 {
+		t.Fatalf("tailcat on: handled=%v code=%d stderr=%q", handled, code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Address:   tcSampleAddr123") || !strings.Contains(out.String(), "direct 192.0.2.1:41641") {
+		t.Fatalf("unexpected tailcat output: %q", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if handled, code := runCLI([]string{"tailcat", "bogus"}, srv.URL, "1.0.0", &out, &errBuf); !handled || code != 2 {
+		t.Fatalf("invalid tailcat arg: handled=%v code=%d", handled, code)
 	}
 }

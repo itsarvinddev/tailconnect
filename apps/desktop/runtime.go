@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/config"
+	"github.com/itsarvinddev/tailassist/internal/tailcatp2p"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
 	"github.com/itsarvinddev/tailassist/internal/updater"
 	"github.com/itsarvinddev/tailassist/internal/webui"
@@ -28,11 +29,24 @@ type desktopShellOptions struct {
 	AutoOpenBrowser bool
 }
 
+func envBoolTrue(name string) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
+	return v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
 // runDesktopShell boots the shared TailAssist desktop runtime (embedded tsnet
 // node, local 127.0.0.1 loopback DNS-bypass proxy, tailnet HTTPS :443, direct
 // Tailscale IPv4 :80 fallback, and local Host Dashboard server) for both the
 // fallback browser shell (!wails) and the Wails v3 desktop runtime (wails).
 func runDesktopShell(args []string, opts desktopShellOptions) error {
+	filteredArgs := filterLaunchArgs(args)
+	// Standalone Tailcat P2P client tunnel mode (invoked directly or via slim tailassist-agent connect).
+	if len(filteredArgs) > 0 && (filteredArgs[0] == "--tailcat-connect" || filteredArgs[0] == "-tailcat-connect") {
+		connCtx, connStop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer connStop()
+		return tailcatp2p.RunConnectCLI(connCtx, filteredArgs[1:], os.Stdout, os.Stderr, openBrowserAsync)
+	}
+
 	cfg, err := config.LoadFromEnv()
 	if err != nil {
 		return err
@@ -48,12 +62,14 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 	addr := fs.String("addr", cfg.Addr, "local HTTP listen address for Host Dashboard bridge")
 	hostname := fs.String("hostname", cfg.Hostname, "TailAssist host display name")
 	enableFunnel := fs.Bool("enable-funnel", cfg.EnableFunnel, "enable on-demand Guest Browser Funnel once tailnet is ready")
+	enableTailcat := fs.Bool("tailcat", envBoolTrue("TAILASSIST_TAILCAT"), "enable opt-in zero-account Tailcat P2P sharing at startup")
+	tailcatDERPMap := fs.String("tailcat-derp-map", strings.TrimSpace(os.Getenv("TAILASSIST_TAILCAT_DERP_MAP")), "custom DERP map URL or JSON file path for Tailcat P2P")
 	noTelemetry := fs.Bool("no-telemetry", false, "disable anonymous proof-of-work telemetry for this run")
 	noOpen := fs.Bool("no-open", false, "do not automatically open the Host Dashboard in the default browser")
 	headless := fs.Bool("headless", false, "run in headless agent daemon mode (no browser auto-open, no desktop overlay)")
 	showVersion := fs.Bool("version", false, "print tailassist-desktop version and exit")
 	// Filter out macOS LaunchServices -psn_* process serial number arguments.
-	if err := fs.Parse(filterLaunchArgs(args)); err != nil {
+	if err := fs.Parse(filteredArgs); err != nil {
 		return err
 	}
 	if *showVersion {
@@ -128,6 +144,8 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 		},
 		DisableTelemetry: *noTelemetry,
 		DisableOverlay:   *headless,
+		EnableTailcat:    *enableTailcat,
+		TailcatDERPMap:   *tailcatDERPMap,
 	})
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

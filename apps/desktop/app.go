@@ -91,6 +91,8 @@ type desktopAppOptions struct {
 	OnUpdateReady    func()
 	DisableTelemetry bool
 	DisableOverlay   bool
+	EnableTailcat    bool
+	TailcatDERPMap   string
 }
 
 // NewDesktopApp wires the TailAssist runtime (either --dev-local or embedded tsnet)
@@ -246,6 +248,15 @@ func newDesktopAppWithOptions(cfg config.Config, opts desktopAppOptions) *Deskto
 
 	if err := api.ConfigureDirectNetwork(cfg.DataDir, mux, os.Getenv("TAILASSIST_DIRECT_ADDR")); err != nil {
 		logger.Warn("Direct Network unavailable", "error", err)
+	}
+	if err := api.ConfigureTailcat(mux, opts.EnableTailcat, opts.TailcatDERPMap); err != nil {
+		logger.Warn("Tailcat P2P unavailable", "error", err)
+	} else if tcSt := api.TailcatStatus(); tcSt.Enabled {
+		logger.Info("Tailcat zero-account P2P active",
+			"address", tcSt.Address,
+			"region", tcSt.DERPRegion,
+			"connect_cmd", tcSt.CLICommand,
+		)
 	}
 
 	return &DesktopApp{

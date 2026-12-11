@@ -335,3 +335,59 @@ test('direct network API reads and updates passphrase, revocation, and revoke_on
     globalThis.fetch = originalFetch;
   }
 });
+
+test('shareIPURL returns null for tailcat rooms and tailcat API endpoints round-trip payloads', async () => {
+  const tailcatRoom: Room = { ...BASE_ROOM, mode: 'tailcat' };
+  expect(api.shareIPURL(tailcatRoom, READY_TAILNET)).toBeNull();
+
+  const calls: Array<{ url: string; method: string; body?: string }> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      calls.push({
+        url,
+        method: init?.method ?? 'GET',
+        body: typeof init?.body === 'string' ? init.body : undefined,
+      });
+      if (url.endsWith('/connect')) {
+        return new Response(
+          JSON.stringify({
+            active: true,
+            target_address: 'tcSample12345678901234567890',
+            local_url: 'http://127.0.0.1:54321',
+            turn_port: 54322,
+            path: 'direct',
+          }),
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          enabled: true,
+          address: 'tcSample12345678901234567890',
+          connected_peers: 0,
+          peers: [],
+          turn_active: true,
+        }),
+      );
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+
+  try {
+    const hostSt = await api.getTailcatStatus();
+    expect(hostSt.enabled).toBe(true);
+    await api.updateTailcat({ rotate_address: true });
+    const clientSt = await api.connectTailcat({
+      address: 'tcSample12345678901234567890',
+    });
+    expect(clientSt.local_url).toBe('http://127.0.0.1:54321');
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'GET /api/network/tailcat',
+      'POST /api/network/tailcat',
+      'POST /api/network/tailcat/connect',
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

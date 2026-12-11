@@ -27,6 +27,7 @@ import { DisplayManagerPanel } from '../../components/capture/DisplayManagerPane
 import { HostServicesPanel } from '../../components/capture/HostServicesPanel';
 import { UpdateInstallerPanel } from '../../components/capture/UpdateInstallerPanel';
 import { DirectNetworkSection } from '../../components/network/DirectNetworkSection';
+import { TailcatSection } from '../../components/network/TailcatSection';
 import { ThemeSwitcher } from '../../components/ThemeSwitcher';
 import { DeviceInvitesPanel } from '../../components/tailnet/DeviceInvitesPanel';
 import { api } from '../../lib/api';
@@ -766,6 +767,8 @@ export function SettingsPanel({
             </section>
 
             <DirectNetworkSection />
+
+            <TailcatSection />
 
             <DeviceInvitesPanel />
           </div>

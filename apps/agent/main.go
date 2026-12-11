@@ -28,6 +28,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 	"github.com/itsarvinddev/tailassist/internal/signaling"
 	"github.com/itsarvinddev/tailassist/internal/storage"
+	"github.com/itsarvinddev/tailassist/internal/tailcatp2p"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
 	"github.com/itsarvinddev/tailassist/internal/telemetry"
 	"github.com/itsarvinddev/tailassist/internal/updater"
@@ -44,6 +45,11 @@ func main() {
 	}
 }
 
+func envBoolTrue(name string) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
+	return v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
 func run(args []string) error {
 	cfg, err := config.LoadFromEnv()
 	if err != nil {
@@ -58,11 +64,20 @@ func run(args []string) error {
 		return nil
 	}
 
+	// Standalone Tailcat P2P client tunnel (`tailassist-agent connect tc...`).
+	if len(args) > 0 && args[0] == "connect" {
+		connCtx, connStop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer connStop()
+		return tailcatp2p.RunConnectCLI(connCtx, args[1:], os.Stdout, os.Stderr, nil)
+	}
+
 	fs := flag.NewFlagSet("tailassist-agent", flag.ContinueOnError)
 	devLocal := fs.Bool("dev-local", cfg.Mode == config.ModeDevLocal, "run local HTTP server without embedded tsnet")
 	addr := fs.String("addr", cfg.Addr, "local host dashboard HTTP listen address")
 	hostname := fs.String("hostname", cfg.Hostname, "TailAssist host display name")
 	enableFunnel := fs.Bool("enable-funnel", cfg.EnableFunnel, "enable on-demand Guest Browser Funnel once tailnet is ready")
+	enableTailcat := fs.Bool("tailcat", envBoolTrue("TAILASSIST_TAILCAT"), "enable opt-in zero-account Tailcat P2P sharing at startup")
+	tailcatDERPMap := fs.String("tailcat-derp-map", strings.TrimSpace(os.Getenv("TAILASSIST_TAILCAT_DERP_MAP")), "custom DERP map URL or JSON file path for Tailcat P2P")
 	noTelemetry := fs.Bool("no-telemetry", false, "disable anonymous proof-of-work telemetry for this run")
 	showVersion := fs.Bool("version", false, "print tailassist-agent version and exit")
 	if err := fs.Parse(args); err != nil {
@@ -294,6 +309,16 @@ func run(args []string) error {
 
 	if err := apiSrv.ConfigureDirectNetwork(cfg.DataDir, rootMux, os.Getenv("TAILASSIST_DIRECT_ADDR")); err != nil {
 		return fmt.Errorf("Direct Network: %w", err)
+	}
+	if err := apiSrv.ConfigureTailcat(rootMux, *enableTailcat, *tailcatDERPMap); err != nil {
+		return fmt.Errorf("Tailcat P2P: %w", err)
+	}
+	if tcSt := apiSrv.TailcatStatus(); tcSt.Enabled {
+		logger.Info("Tailcat zero-account P2P active",
+			"address", tcSt.Address,
+			"region", tcSt.DERPRegion,
+			"connect_cmd", tcSt.CLICommand,
+		)
 	}
 
 	// Every listener that a peer can reach is wrapped so host-only routes and

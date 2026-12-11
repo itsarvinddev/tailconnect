@@ -37,6 +37,8 @@ Usage:
   tailassist-agent secure-desktop [status|install|remove|settings]
   tailassist-agent privacy [status|on|off]
   tailassist-agent direct-network [status|on|off|rotate|revoke-sessions|clear-passphrase]
+  tailassist-agent tailcat [status|on|off|rotate] [--derp-map <url|file>]
+  tailassist-agent connect <tc-address> [--addr 127.0.0.1:0] [--derp-map <url>] [--open]
   tailassist-agent version              Print the agent version
   tailassist-agent help                 Show this help
 
@@ -73,6 +75,8 @@ func runCLI(args []string, addr, version string, stdout, stderr io.Writer) (hand
 		return true, cliPrivacy(addr, args[1:], stdout, stderr)
 	case "direct-network":
 		return true, cliDirectNetwork(addr, args[1:], stdout, stderr)
+	case "tailcat":
+		return true, cliTailcat(addr, args[1:], stdout, stderr)
 	case "version", "--version", "-version":
 		fmt.Fprintf(stdout, "Version:  %s\n", version)
 		return true, 0
@@ -388,6 +392,94 @@ func cliDirectNetwork(addr string, args []string, stdout, stderr io.Writer) int 
 	}
 	for _, u := range result.URLs {
 		fmt.Fprintf(stdout, "URL:               %s\n", u)
+	}
+	return 0
+}
+
+func cliTailcat(addr string, args []string, stdout, stderr io.Writer) int {
+	action := "status"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		action = args[0]
+		rest = args[1:]
+	}
+
+	flags := flag.NewFlagSet("tailcat", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	derpMap := flags.String("derp-map", "", "Custom DERP map HTTP(S) URL or local JSON file path")
+	if err := flags.Parse(rest); err != nil {
+		return 2
+	}
+	if flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "Error: unexpected tailcat arguments.")
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	var result struct {
+		Enabled        bool   `json:"enabled"`
+		Address        string `json:"address"`
+		DERPMapURL     string `json:"derp_map_url"`
+		DERPRegion     string `json:"derp_region"`
+		ConnectedPeers int    `json:"connected_peers"`
+		TURNActive     bool   `json:"turn_active"`
+		CLICommand     string `json:"cli_command"`
+		Peers          []struct {
+			NodeKey    string `json:"node_key"`
+			Path       string `json:"path"`
+			DirectAddr string `json:"direct_addr"`
+			Relay      string `json:"relay"`
+		} `json:"peers"`
+	}
+
+	var err error
+	switch action {
+	case "status":
+		err = getJSON(ctx, addr, "/api/network/tailcat", &result)
+	case "on":
+		body := map[string]any{"enabled": true}
+		if strings.TrimSpace(*derpMap) != "" {
+			body["derp_map_url"] = strings.TrimSpace(*derpMap)
+		}
+		err = postJSON(ctx, addr, "/api/network/tailcat", body, &result)
+	case "off":
+		err = postJSON(ctx, addr, "/api/network/tailcat", map[string]any{"enabled": false}, &result)
+	case "rotate":
+		err = postJSON(ctx, addr, "/api/network/tailcat", map[string]any{"rotate_address": true}, &result)
+	default:
+		fmt.Fprintln(stderr, "Error: usage: tailassist-agent tailcat [status|on|off|rotate] [--derp-map <url|file>]")
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
+	}
+
+	fmt.Fprintf(stdout, "Enabled:   %t\n", result.Enabled)
+	if result.Address != "" {
+		fmt.Fprintf(stdout, "Address:   %s\n", result.Address)
+	}
+	if result.DERPRegion != "" {
+		fmt.Fprintf(stdout, "Region:    %s\n", result.DERPRegion)
+	}
+	if result.DERPMapURL != "" {
+		fmt.Fprintf(stdout, "DERP map:  %s\n", result.DERPMapURL)
+	}
+	fmt.Fprintf(stdout, "TURN:      %t\n", result.TURNActive)
+	fmt.Fprintf(stdout, "Peers:     %d\n", result.ConnectedPeers)
+	for _, p := range result.Peers {
+		detail := p.Path
+		if p.DirectAddr != "" {
+			detail += " " + p.DirectAddr
+		} else if p.Relay != "" {
+			detail += " (" + p.Relay + ")"
+		}
+		fmt.Fprintf(stdout, "  - %s: %s\n", p.NodeKey, detail)
+	}
+	if result.CLICommand != "" {
+		fmt.Fprintf(stdout, "Connect:   %s\n", result.CLICommand)
 	}
 	return 0
 }

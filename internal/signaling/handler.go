@@ -25,9 +25,11 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 	"github.com/itsarvinddev/tailassist/internal/storage"
+	"github.com/itsarvinddev/tailassist/internal/tailcatp2p"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
 	"github.com/itsarvinddev/tailassist/internal/telemetry"
 	"github.com/itsarvinddev/tailassist/internal/updater"
+	"tailscale.com/tailcfg"
 )
 
 // FunnelController manages the lifecycle of the on-demand public ListenFunnel
@@ -107,6 +109,12 @@ type Server struct {
 	directMu             sync.Mutex
 	directNetwork        *directnet.Manager
 	directListenAddr     string
+	tailcatCreationGate  sync.RWMutex
+	tailcatMu            sync.Mutex
+	tailcatHost          *tailcatp2p.HostManager
+	tailcatClient        *tailcatp2p.ClientManager
+	tailcatDERPURL       string
+	tailcatTestReg       *tailcfg.DERPRegion
 	displayManager       *display.Manager
 	displayDriverMu      sync.Mutex
 	wakeMu               sync.Mutex
@@ -133,15 +141,15 @@ type Server struct {
 	captureCapsCached    capture.CaptureCapabilities
 	captureCapsAt        time.Time
 	// Last capture request, replayed when the adaptive ladder reconfigures the encoder.
-	captureReq         protocol.StartCaptureRequest
-	captureAllowTest   bool
-	hostCursorOverride *bool
-	streamNativeRes    *bool
-	streamPrefCodec    string // "" / "auto" / "h265" / "h264"
-	streamWantHDR      bool
-	streamReconcileMu  sync.Mutex
-	captureFrames      atomic.Uint64
-	ice                rtc.ICEConfig
+	captureReq           protocol.StartCaptureRequest
+	captureAllowTest     bool
+	hostCursorOverride   *bool
+	streamNativeRes      *bool
+	streamPrefCodec      string // "" / "auto" / "h265" / "h264"
+	streamWantHDR        bool
+	streamReconcileMu    sync.Mutex
+	captureFrames        atomic.Uint64
+	ice                  rtc.ICEConfig
 	adaptiveMu           sync.Mutex
 	adaptive             map[string]*adaptiveRoomState
 	adaptiveStop         chan struct{}
@@ -153,10 +161,10 @@ type Server struct {
 	lastStaticRefine     time.Time
 	staticRefineDelay    time.Duration
 	staticRefineCooldown time.Duration
-	files              *files.Manager
-	transferPacer      *files.Pacer
-	fileDataMu         sync.Mutex
-	fileDataLastPush   map[string]fileDataPushState
+	files                *files.Manager
+	transferPacer        *files.Pacer
+	fileDataMu           sync.Mutex
+	fileDataLastPush     map[string]fileDataPushState
 	// powerInhibitor keeps the machine awake while at least one room is open.
 	powerInhibitor     power.Inhibitor
 	clipboardGuard     *clipboard.LoopGuard
@@ -384,6 +392,10 @@ func (s *Server) registerRoutes() {
 	// Local-admin routes: strictly loopback + loopback Host + same-origin + JSON on writes.
 	s.mux.HandleFunc("GET /api/network/direct", s.withLocalAdmin(true, s.handleDirectNetwork))
 	s.mux.HandleFunc("POST /api/network/direct", s.withLocalAdmin(true, s.handleDirectNetwork))
+	s.mux.HandleFunc("GET /api/network/tailcat", s.withLocalAdmin(true, s.handleTailcat))
+	s.mux.HandleFunc("POST /api/network/tailcat", s.withLocalAdmin(true, s.handleTailcat))
+	s.mux.HandleFunc("GET /api/network/tailcat/connect", s.withLocalAdmin(true, s.handleTailcatConnect))
+	s.mux.HandleFunc("POST /api/network/tailcat/connect", s.withLocalAdmin(true, s.handleTailcatConnect))
 	s.mux.HandleFunc("POST /api/system/open-url", s.withLocalAdmin(true, s.handleOpenExternalURL))
 	s.mux.HandleFunc("GET /api/system/secure-desktop", s.withLocalAdmin(true, s.handleSecureDesktop))
 	s.mux.HandleFunc("POST /api/system/secure-desktop", s.withLocalAdmin(true, s.handleSecureDesktop))
@@ -552,6 +564,16 @@ func (s *Server) Close() error {
 	s.directCreationGate.Lock()
 	s.directCreationGate.Unlock()
 	s.directMu.Unlock()
+	s.tailcatMu.Lock()
+	if s.tailcatHost != nil {
+		_ = s.tailcatHost.Close()
+	}
+	if s.tailcatClient != nil {
+		_ = s.tailcatClient.Close()
+	}
+	s.tailcatCreationGate.Lock()
+	s.tailcatCreationGate.Unlock()
+	s.tailcatMu.Unlock()
 	if s.displayManager != nil {
 		_ = s.displayManager.Close()
 	}
@@ -600,6 +622,10 @@ func (s *Server) Close() error {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if directnet.IsDirectRequest(r) && !directnet.Authenticated(r) {
 		writeError(w, 403, "direct_access_revoked", "the Direct Network session was revoked")
+		return
+	}
+	if tailcatp2p.IsTailcatRequest(r) && !tailcatp2p.Authenticated(r) {
+		writeError(w, 403, "tailcat_access_revoked", "the Tailcat P2P session was revoked or rotated")
 		return
 	}
 

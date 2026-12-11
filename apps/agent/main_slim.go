@@ -46,6 +46,11 @@ func run(args []string) error {
 		return err
 	}
 
+	if len(args) > 0 && args[0] == "connect" {
+		connectArgs := append([]string{"--tailcat-connect"}, args[1:]...)
+		return execDesktopDaemon(desktopBin, connectArgs)
+	}
+
 	execArgs := buildHeadlessDesktopArgs(args, os.Getenv("TAILASSIST_MODE"))
 	return execDesktopDaemon(desktopBin, execArgs)
 }

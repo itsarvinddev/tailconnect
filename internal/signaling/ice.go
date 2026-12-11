@@ -42,7 +42,11 @@ func (s *Server) handleICEServers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, protocol.ICEServersResponse{ICEServers: s.iceServers()})
+	servers := s.iceServers()
+	if tcTURN, ok := s.tailcatICEServerForRequest(r); ok {
+		servers = append(servers, tcTURN)
+	}
+	writeJSON(w, http.StatusOK, protocol.ICEServersResponse{ICEServers: servers})
 }
 
 // iceServers mirrors the host's rtc.ICEConfig in the browser-facing shape and

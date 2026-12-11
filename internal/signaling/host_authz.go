@@ -2,11 +2,13 @@ package signaling
 
 import (
 	"context"
-	"github.com/itsarvinddev/tailassist/internal/directnet"
 	"net"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/itsarvinddev/tailassist/internal/directnet"
+	"github.com/itsarvinddev/tailassist/internal/tailcatp2p"
 )
 
 // hostParticipantID is the participant id the room manager assigns to the host
@@ -39,6 +41,13 @@ const guestDenyPattern = "/api/"
 func (s *Server) isHostRequest(r *http.Request) (bool, string) {
 	if directnet.IsDirectRequest(r) {
 		return directnet.Authenticated(r), "host@direct-network"
+	}
+	if tailcatp2p.IsTailcatRequest(r) {
+		actor := "host@tailcat"
+		if pk := tailcatp2p.PeerKey(r); pk != "" {
+			actor = "host@tailcat:" + pk
+		}
+		return tailcatp2p.Authenticated(r), actor
 	}
 	host := remoteHost(r.RemoteAddr)
 	ip := net.ParseIP(host)

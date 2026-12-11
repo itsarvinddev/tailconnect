@@ -153,6 +153,24 @@ If your tailnet uses least-privilege `grants` instead of permissive default rule
 
 > **Direct Network (LAN / VPN TLS):** When using Direct Network outside Tailscale, allow inbound `tcp:7444` (HTTPS signaling/UI) and peer-to-peer ephemeral `udp:*` (WebRTC media) on the host firewall (macOS Application Firewall, Windows Defender Firewall, or Linux `ufw`/`nftables`).
 
+## Zero-Account WAN P2P (Opt-In Tailcat Mode)
+
+For peer-to-peer remote access across home/office NATs **without a Tailscale account, Tailscale Funnel, or router port forwarding**, TailAssist includes opt-in [`tailscale/tailcat`](https://github.com/tailscale/tailcat) transport (WireGuard + `magicsock` NAT hole-punching + DERP bootstrap + embedded host-restricted TURN relay):
+
+```bash
+# On the host (or toggle "Zero-Account P2P (Tailcat)" in Settings -> Network / Network Tools)
+tailassist-agent tailcat on
+# Rotate the ephemeral WireGuard + 256-bit PSK address at any time (disconnects old peers & closes Tailcat rooms)
+tailassist-agent tailcat rotate
+
+# On the remote viewer (or paste the tc... address inside TailAssist Desktop's Network Tools panel)
+tailassist-agent connect tc<share-address> --open
+```
+
+- **Custom DERP relays:** Pass `--derp-map <https-url-or-json-file>` (or `TAILASSIST_TAILCAT_DERP_MAP`) to bootstrap through your own `derper` instead of the default public `tailcat.dev` DERP map.
+- **Startup flag:** Launch either daemon with `--tailcat` (or `TAILASSIST_TAILCAT=1`) to expose Tailcat P2P immediately at boot.
+- **Note:** Because regular web browsers cannot dial WireGuard UDP natively, Tailcat mode is for **TailAssist-to-TailAssist** (`tailassist-agent connect` or Desktop UI) — use **Guest Browser Funnel** or **Direct Network** for zero-install browser guests.
+
 ## Privacy-First Telemetry & Proof-of-Work Stats
 
 TailAssist includes an auditable, zero-PII telemetry pipeline (`internal/telemetry` + `services/stats-worker`) for verifiable active installs, OS breakdown, and Direct WebRTC P2P percentages:

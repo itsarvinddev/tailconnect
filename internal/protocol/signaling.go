@@ -21,6 +21,7 @@ const (
 	RoomModePrivateTailnet RoomMode = "private_tailnet"
 	RoomModeGuestFunnel    RoomMode = "guest_funnel"
 	RoomModeDirectNetwork  RoomMode = "direct_network"
+	RoomModeTailcat        RoomMode = "tailcat"
 )
 
 // ParticipantRole identifies a participant's trust tier inside a room.
@@ -144,7 +145,7 @@ type RoomInfoResponse struct {
 
 // Validate validates a CreateRoomRequest.
 func (r CreateRoomRequest) Validate() error {
-	if r.Mode != "" && r.Mode != RoomModePrivateTailnet && r.Mode != RoomModeGuestFunnel && r.Mode != RoomModeDirectNetwork {
+	if r.Mode != "" && r.Mode != RoomModePrivateTailnet && r.Mode != RoomModeGuestFunnel && r.Mode != RoomModeDirectNetwork && r.Mode != RoomModeTailcat {
 		return fmt.Errorf("invalid room mode %q", r.Mode)
 	}
 	if r.TTLMinutes < 0 || r.TTLMinutes > 24*60 {

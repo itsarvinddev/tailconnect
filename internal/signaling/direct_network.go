@@ -8,6 +8,7 @@ import (
 
 	"github.com/itsarvinddev/tailassist/internal/directnet"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailassist/internal/tailcatp2p"
 )
 
 // ConfigureDirectNetwork wires the opt-in listener after the embedded UI mux
@@ -151,6 +152,16 @@ func (s *Server) lockDirectCreation(w http.ResponseWriter, r *http.Request) (fun
 		s.updateAdmissionMu.RUnlock()
 		writeError(w, http.StatusServiceUnavailable, "update_restarting", "TailAssist is restarting to install an update; reconnect shortly")
 		return nil, false
+	}
+	if tailcatp2p.IsTailcatRequest(r) {
+		s.tailcatCreationGate.RLock()
+		if !tailcatp2p.Authenticated(r) {
+			s.tailcatCreationGate.RUnlock()
+			s.updateAdmissionMu.RUnlock()
+			writeError(w, 403, "tailcat_access_revoked", "the Tailcat P2P session was revoked or rotated")
+			return nil, false
+		}
+		return func() { s.tailcatCreationGate.RUnlock(); s.updateAdmissionMu.RUnlock() }, true
 	}
 	if !directnet.IsDirectRequest(r) {
 		return s.updateAdmissionMu.RUnlock, true

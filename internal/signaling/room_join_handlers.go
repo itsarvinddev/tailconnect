@@ -12,6 +12,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/notify"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/storage"
+	"github.com/itsarvinddev/tailassist/internal/tailcatp2p"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
 )
 
@@ -292,7 +293,7 @@ func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Reque
 	defer unlock()
 
 	var who tailnet.WhoIsIdentity
-	if s.node != nil && !directnet.IsDirectRequest(r) {
+	if s.node != nil && !directnet.IsDirectRequest(r) && !tailcatp2p.IsTailcatRequest(r) {
 		if resolved, wErr := s.node.WhoIs(r.Context(), r.RemoteAddr); wErr == nil {
 			who = resolved
 		}
@@ -301,7 +302,7 @@ func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Reque
 	hostIP := net.ParseIP(remoteHost(r.RemoteAddr))
 	isLoopback := hostIP != nil && hostIP.IsLoopback()
 	isSelfIP := hostIP != nil && s.node != nil && s.isSelfTailnetIP(hostIP)
-	if who.LoginName == "" && !isLoopback && !isSelfIP && !directnet.Authenticated(r) {
+	if who.LoginName == "" && !isLoopback && !isSelfIP && !directnet.Authenticated(r) && !tailcatp2p.Authenticated(r) {
 		writeError(w, http.StatusForbidden, "tailnet_identity_required", "direct connect requires a verified Tailscale tailnet peer; guests must join using a 6-digit PIN")
 		return
 	}
@@ -314,6 +315,8 @@ func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Reque
 			displayName = who.NodeName
 		} else if who.LoginName != "" {
 			displayName = who.LoginName
+		} else if tailcatp2p.Authenticated(r) {
+			displayName = "Tailcat Peer"
 		} else {
 			displayName = "Tailnet Peer"
 		}
@@ -322,6 +325,8 @@ func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Reque
 	mode := protocol.RoomModePrivateTailnet
 	if directnet.Authenticated(r) {
 		mode = protocol.RoomModeDirectNetwork
+	} else if tailcatp2p.Authenticated(r) {
+		mode = protocol.RoomModeTailcat
 	}
 	// Reuse the newest active non-direct room or automatically open a private_tailnet room.
 	rooms := s.manager.ListRooms()
@@ -405,7 +410,7 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 	}()
 
 	var who tailnet.WhoIsIdentity
-	if s.node != nil && !directnet.IsDirectRequest(r) {
+	if s.node != nil && !directnet.IsDirectRequest(r) && !tailcatp2p.IsTailcatRequest(r) {
 		if resolved, wErr := s.node.WhoIs(r.Context(), r.RemoteAddr); wErr == nil {
 			who = resolved
 		}
@@ -415,7 +420,7 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 	isLoopback := hostIP != nil && hostIP.IsLoopback()
 	isSelfIP := hostIP != nil && s.node != nil && s.isSelfTailnetIP(hostIP)
 	isOwnLogin := who.LoginName != "" && s.isAllowedHostLogin(who.LoginName)
-	if !isOwnLogin && !isLoopback && !isSelfIP && !directnet.Authenticated(r) {
+	if !isOwnLogin && !isLoopback && !isSelfIP && !directnet.Authenticated(r) && !tailcatp2p.Authenticated(r) {
 		writeError(w, http.StatusForbidden, "own_device_required", "direct remote access is restricted to your own Tailscale account devices")
 		return
 	}
@@ -434,6 +439,8 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 	mode := protocol.RoomModePrivateTailnet
 	if directnet.Authenticated(r) {
 		mode = protocol.RoomModeDirectNetwork
+	} else if tailcatp2p.Authenticated(r) {
+		mode = protocol.RoomModeTailcat
 	}
 	// Reuse an open DirectRemote room or create a fresh one without requiring a PIN.
 	var room protocol.Room
@@ -516,6 +523,13 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 			_ = s.capturer.Stop()
 		}
 		writeError(w, 403, "direct_access_revoked", "the Direct Network session was revoked")
+		return
+	}
+	if tailcatp2p.IsTailcatRequest(r) && !tailcatp2p.Authenticated(r) {
+		if s.capturer != nil && s.capturer.IsRunning() && s.manager.ActiveRoomCount() == 0 {
+			_ = s.capturer.Stop()
+		}
+		writeError(w, 403, "tailcat_access_revoked", "the Tailcat P2P session was revoked or rotated")
 		return
 	}
 	if currentRoom, roomErr := s.manager.GetRoom(room.ID); roomErr != nil || currentRoom.Closed {

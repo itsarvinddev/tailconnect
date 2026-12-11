@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/itsarvinddev/tailassist/internal/directnet"
+	"github.com/itsarvinddev/tailassist/internal/tailcatp2p"
 )
 
 func isStateChangingMethod(method string) bool {
@@ -72,7 +73,7 @@ func rejectCrossOriginLoopbackRequest(w http.ResponseWriter, r *http.Request) bo
 // loopback Host header (blocking DNS rebinding), is not proxied through Direct
 // Network, and passes cross-origin/cross-site browser protections.
 func requireLoopbackLocal(w http.ResponseWriter, r *http.Request) bool {
-	if directnet.IsDirectRequest(r) || !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
+	if directnet.IsDirectRequest(r) || tailcatp2p.IsTailcatRequest(r) || !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
 		writeError(w, http.StatusForbidden, "loopback_only", "this endpoint is restricted to the local Desktop App")
 		return false
 	}
@@ -96,7 +97,7 @@ func (s *Server) withLoopbackLocal(next http.HandlerFunc) http.HandlerFunc {
 // tailnet hosts, Direct Network links, DNS-rebinding domains, or cross-origin
 // browser contexts.
 func requireLocalSystemAction(w http.ResponseWriter, r *http.Request) bool {
-	if !isLoopbackCaller(r) || directnet.IsDirectRequest(r) || !isLoopbackHostHeader(r.Host) {
+	if !isLoopbackCaller(r) || directnet.IsDirectRequest(r) || tailcatp2p.IsTailcatRequest(r) || !isLoopbackHostHeader(r.Host) {
 		writeError(w, http.StatusForbidden, "local_only", "native setup must be performed from the local host dashboard")
 		return false
 	}
@@ -112,7 +113,7 @@ func requireLocalSystemAction(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (s *Server) requireLocalAdmin(w http.ResponseWriter, r *http.Request, requireJSONOnWrite bool) bool {
-	if directnet.IsDirectRequest(r) {
+	if directnet.IsDirectRequest(r) || tailcatp2p.IsTailcatRequest(r) {
 		writeError(w, http.StatusForbidden, "local_only", "local administrative actions are restricted to the local host dashboard")
 		return false
 	}

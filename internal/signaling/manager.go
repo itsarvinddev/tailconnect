@@ -262,7 +262,7 @@ func (m *Manager) SetRoomMode(roomID string, mode protocol.RoomMode) (protocol.R
 	if err != nil {
 		return protocol.Room{}, err
 	}
-	if rec.room.DirectRemote || rec.room.Mode == protocol.RoomModeDirectNetwork {
+	if rec.room.DirectRemote || rec.room.Mode == protocol.RoomModeDirectNetwork || rec.room.Mode == protocol.RoomModeTailcat {
 		return m.snapshotLocked(rec), nil
 	}
 	rec.room.Mode = mode

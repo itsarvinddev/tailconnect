@@ -12,6 +12,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 	"github.com/itsarvinddev/tailassist/internal/storage"
+	"github.com/itsarvinddev/tailassist/internal/tailcatp2p"
 	"github.com/itsarvinddev/tailassist/internal/telemetry"
 )
 
@@ -34,6 +35,8 @@ func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 	defer unlock()
 	if directnet.Authenticated(r) {
 		req.Mode = protocol.RoomModeDirectNetwork
+	} else if tailcatp2p.Authenticated(r) {
+		req.Mode = protocol.RoomModeTailcat
 	}
 	if strings.TrimSpace(req.HostDisplayName) == "" {
 		req.HostDisplayName = s.resolveHostDisplayName()

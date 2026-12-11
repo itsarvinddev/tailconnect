@@ -1374,6 +1374,7 @@ export function SessionWorkspace({
     !isDirectRemote &&
     hostRoom !== null &&
     hostRoom.mode !== 'direct_network' &&
+    hostRoom.mode !== 'tailcat' &&
     tailnetStatus?.mode === 'tailnet' &&
     Boolean(tailnetStatus.ready) &&
     (!tailnetStatus.funnel_active || hostRoom.mode === 'private_tailnet') &&

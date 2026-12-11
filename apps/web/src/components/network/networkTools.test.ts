@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { DIRECT_PASSPHRASE_MIN_LENGTH, validateDirectPassphrase } from './DirectNetworkSection';
 import { normalizeWakeMAC } from './NetworkToolsPanel';
+import { validateTailcatAddress } from './TailcatSection';
 
 describe('validateDirectPassphrase', () => {
   test('enforces minimum 4 characters after trimming surrounding whitespace', () => {
@@ -13,6 +14,21 @@ describe('validateDirectPassphrase', () => {
     expect(validateDirectPassphrase('  my lan pass  ')).toEqual({
       valid: true,
       value: 'my lan pass',
+    });
+  });
+});
+
+describe('validateTailcatAddress', () => {
+  test('validates tc-prefixed base64url addresses after trimming whitespace', () => {
+    expect(validateTailcatAddress('')).toEqual({ valid: false, value: '' });
+    expect(validateTailcatAddress('tcshort')).toEqual({ valid: false, value: 'tcshort' });
+    expect(validateTailcatAddress('notc_ABCDEFGHIJKLMNOPQRSTUVWXYZ')).toEqual({
+      valid: false,
+      value: 'notc_ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+    });
+    expect(validateTailcatAddress('  tcAbCdEfGhIjKlMnOpQrStUvWxYz0123_-  ')).toEqual({
+      valid: true,
+      value: 'tcAbCdEfGhIjKlMnOpQrStUvWxYz0123_-',
     });
   });
 });
