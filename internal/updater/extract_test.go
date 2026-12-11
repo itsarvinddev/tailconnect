@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -118,7 +119,7 @@ func TestExtractTarBoundsExpansionAndVerifiesGzipTrailer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(filepath.Join(dir, "tailassist-agent")); err != nil || info.Mode().Perm() != 0755 {
+	if info, err := os.Stat(filepath.Join(dir, "tailassist-agent")); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0755) {
 		t.Fatalf("mode: %v %v", info, err)
 	}
 	corrupt := append([]byte(nil), valid...)

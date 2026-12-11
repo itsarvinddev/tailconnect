@@ -1,0 +1,159 @@
+package capture
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestWinNativeFrameEncodeDecodeAndBounds(t *testing.T) {
+	var buf bytes.Buffer
+	want := VideoFrame{
+		DisplayID: "display-1",
+		Codec:     "h265",
+		Data:      []byte{0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xAF},
+		KeyFrame:  true,
+		Duration:  16667 * time.Microsecond,
+	}
+	if err := encodeWinNativeFrame(&buf, want); err != nil {
+		t.Fatalf("encodeWinNativeFrame: %v", err)
+	}
+	got, err := decodeWinNativeFrame(&buf, "display-1")
+	if err != nil {
+		t.Fatalf("decodeWinNativeFrame: %v", err)
+	}
+	if got.Codec != "h265" || !got.KeyFrame || !bytes.Equal(got.Data, want.Data) {
+		t.Fatalf("decoded frame mismatch: got %+v want %+v", got, want)
+	}
+
+	// Corrupt magic must be rejected immediately.
+	if _, err := decodeWinNativeFrame(bytes.NewReader(make([]byte, winNativeHeaderSize)), "display-0"); err == nil {
+		t.Fatal("expected corrupt magic to fail")
+	}
+
+	// Oversize payload length in header must be rejected without allocating.
+	badHdr := []byte{'T', 'A', 'W', 'F', winNativeCodecH264, 0, 0, 0, 0, 0, 0x41, 0x1B, 0x7F, 0xFF, 0xFF, 0xFF}
+	if _, err := decodeWinNativeFrame(bytes.NewReader(badHdr), "display-0"); err == nil {
+		t.Fatal("expected oversize payload header to fail")
+	}
+}
+
+func TestBuildWinNativeCaptureArgs(t *testing.T) {
+	args := buildWinNativeCaptureArgs(winNativeCaptureSpec{
+		DisplayID:   "display-2",
+		FPS:         120,
+		BitrateKbps: 14000,
+		MaxWidth:    2560,
+		MaxHeight:   1440,
+		Codec:       "h265",
+		ShowCursor:  false,
+	})
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--capture",
+		"--display display-2",
+		"--fps 120",
+		"--bitrate 14000",
+		"--codec h265",
+		"--max-width 2560",
+		"--max-height 1440",
+		"--hide-cursor",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in %q", want, joined)
+		}
+	}
+}
+
+// TestWinNativeBridgeHelperProcess acts as a deterministic mock subprocess for
+// TestWinNativeBridgeSessionLifecycleAndControl (runs cross-platform with -race).
+func TestWinNativeBridgeHelperProcess(t *testing.T) {
+	if os.Getenv("TAILASSIST_WIN_BRIDGE_HELPER") != "1" {
+		return
+	}
+	// Emit an initial keyframe on stdout, then respond to stdin control commands.
+	_ = encodeWinNativeFrame(os.Stdout, VideoFrame{
+		Codec:    "h264",
+		Data:     []byte{0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x01},
+		KeyFrame: true,
+		Duration: 16667 * time.Microsecond,
+	})
+	sc := bufio.NewScanner(os.Stdin)
+	for sc.Scan() {
+		var cmd winNativeControlCommand
+		if err := json.Unmarshal(sc.Bytes(), &cmd); err != nil {
+			continue
+		}
+		switch cmd.Kind {
+		case "keyframe":
+			_ = encodeWinNativeFrame(os.Stdout, VideoFrame{
+				Codec:    "h264",
+				Data:     []byte{0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x02},
+				KeyFrame: true,
+				Duration: 16667 * time.Microsecond,
+			})
+		case "tune":
+			_ = encodeWinNativeFrame(os.Stdout, VideoFrame{
+				Codec:    "h264",
+				Data:     []byte(fmt.Sprintf("\x00\x00\x00\x01\x41tune:%d:%d", cmd.BitrateKbps, cmd.TargetFPS)),
+				KeyFrame: false,
+				Duration: 16667 * time.Microsecond,
+			})
+		case "stop":
+			os.Exit(0)
+		}
+	}
+	os.Exit(0)
+}
+
+func TestWinNativeBridgeSessionLifecycleAndControl(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	sess, err := startWinNativeBridgeSession(
+		ctx,
+		exe,
+		[]string{"-test.run=^TestWinNativeBridgeHelperProcess$"},
+		"display-0",
+		func(cmd *exec.Cmd) {
+			cmd.Env = append(os.Environ(), "TAILASSIST_WIN_BRIDGE_HELPER=1")
+		},
+	)
+	if err != nil {
+		t.Fatalf("startWinNativeBridgeSession: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	f1, err := sess.NextFrame()
+	if err != nil || !f1.KeyFrame || f1.Codec != "h264" {
+		t.Fatalf("first frame = (%+v, %v), want h264 keyframe", f1, err)
+	}
+	if err := sess.RequestKeyframe(); err != nil {
+		t.Fatalf("RequestKeyframe: %v", err)
+	}
+	f2, err := sess.NextFrame()
+	if err != nil || !f2.KeyFrame || f2.Data[len(f2.Data)-1] != 0x02 {
+		t.Fatalf("keyframe response = (%+v, %v)", f2, err)
+	}
+	if err := sess.Tune(9000, 60); err != nil {
+		t.Fatalf("Tune: %v", err)
+	}
+	f3, err := sess.NextFrame()
+	if err != nil || !strings.Contains(string(f3.Data), "tune:9000:60") {
+		t.Fatalf("tune frame = (%q, %v)", string(f3.Data), err)
+	}
+	if err := sess.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}

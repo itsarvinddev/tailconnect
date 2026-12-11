@@ -3,16 +3,11 @@ package signaling
 import (
 	"context"
 	"errors"
-	"mime"
-	"net"
 	"net/http"
-	"net/url"
 	"runtime"
-	"strings"
 	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/capture"
-	"github.com/itsarvinddev/tailassist/internal/directnet"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 )
@@ -39,50 +34,12 @@ type secureDesktopController interface {
 
 type secureDesktopTopologyProvider interface{ topology(context.Context) string }
 
-// Native installation/OS approval is local-only, even for otherwise trusted
-// remote host identities. Cross-origin browser requests cannot trigger it.
-func requireLocalSystemAction(w http.ResponseWriter, r *http.Request) bool {
-	ip := net.ParseIP(remoteHost(r.RemoteAddr))
-	host := strings.TrimSpace(r.Host)
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	} else {
-		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
-	}
-	hostIP := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() || directnet.IsDirectRequest(r) || (!strings.EqualFold(host, "localhost") && (hostIP == nil || !hostIP.IsLoopback())) {
-		writeError(w, http.StatusForbidden, "local_only", "native setup must be performed from the local host dashboard")
-		return false
-	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		u, err := url.Parse(origin)
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		if err != nil || u.Scheme != scheme || !strings.EqualFold(u.Host, r.Host) || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-			writeError(w, http.StatusForbidden, "origin_rejected", "native setup requires a same-origin request")
-			return false
-		}
-	}
-	return true
-}
-
 func (s *Server) handleSecureDesktop(w http.ResponseWriter, r *http.Request) {
-	if host, _ := s.isHostRequest(r); !host {
-		writeError(w, http.StatusForbidden, "host_only", "secure desktop status is restricted to the host")
+	if !s.requireLocalAdmin(w, r, true) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodPost {
-		if !requireLocalSystemAction(w, r) {
-			return
-		}
-		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || mediaType != "application/json" {
-			writeError(w, http.StatusUnsupportedMediaType, "json_required", "native setup requires application/json")
-			return
-		}
 		var req struct {
 			Action string `json:"action"`
 		}
@@ -103,7 +60,7 @@ func (s *Server) handleSecureDesktop(w http.ResponseWriter, r *http.Request) {
 		// Use secureConfigMu (not secureLeaseMu) so a 2-minute OS setup/UAC wait
 		// never blocks Panic Cut, permission revocation, or lease refresh.
 		s.secureConfigMu.Lock()
-		err = s.secureDesktop.configure(ctx, req.Action)
+		err := s.secureDesktop.configure(ctx, req.Action)
 		s.secureConfigMu.Unlock()
 		if err != nil {
 			writeError(w, http.StatusConflict, "secure_desktop_setup_failed", err.Error())

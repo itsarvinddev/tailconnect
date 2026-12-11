@@ -5,30 +5,26 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
-	"net/url"
-	"strings"
 	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/display"
 )
 
 func (s *Server) registerDisplayRoutes() {
-	s.mux.HandleFunc("GET /api/displays/manage", s.handleManagedDisplays)
-	s.mux.HandleFunc("POST /api/displays/virtual", s.handleCreateVirtualDisplay)
-	s.mux.HandleFunc("DELETE /api/displays/virtual/{display_id}", s.handleRemoveVirtualDisplay)
-	s.mux.HandleFunc("POST /api/displays/{display_id}/mode", s.handleSetDisplayMode)
-	s.mux.HandleFunc("POST /api/displays/driver/install", s.handleInstallDisplayDriver)
+	s.mux.HandleFunc("GET /api/displays/manage", s.withHost(s.handleManagedDisplays))
+	s.mux.HandleFunc("POST /api/displays/virtual", s.withHost(s.handleCreateVirtualDisplay))
+	s.mux.HandleFunc("DELETE /api/displays/virtual/{display_id}", s.withHost(s.handleRemoveVirtualDisplay))
+	s.mux.HandleFunc("POST /api/displays/{display_id}/mode", s.withHost(s.handleSetDisplayMode))
+	s.mux.HandleFunc("POST /api/displays/driver/install", s.withLocalAdmin(true, s.handleInstallDisplayDriver))
 }
 
 func (s *Server) handleInstallDisplayDriver(w http.ResponseWriter, r *http.Request) {
-	if !s.requireDisplayHost(w, r) || !requireLocalSystemAction(w, r) {
+	if !s.requireLocalAdmin(w, r, true) {
 		return
 	}
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		writeError(w, http.StatusUnsupportedMediaType, "json_required", "driver installation requires application/json")
+	if s.displayManager == nil {
+		writeError(w, http.StatusServiceUnavailable, "display_unavailable", "display management is unavailable")
 		return
 	}
 	var req struct {
@@ -64,20 +60,8 @@ func (s *Server) handleInstallDisplayDriver(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) requireDisplayHost(w http.ResponseWriter, r *http.Request) bool {
-	if allowed, _ := s.isHostRequest(r); !allowed {
-		writeError(w, http.StatusForbidden, "host_only", "display management is restricted to the TailAssist host")
+	if !s.requireHostAccess(w, r) {
 		return false
-	}
-	if origin := r.Header.Get("Origin"); origin != "" && r.Method != "GET" {
-		u, err := url.Parse(origin)
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		if err != nil || !strings.EqualFold(u.Host, r.Host) || u.Scheme != scheme || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" {
-			writeError(w, http.StatusForbidden, "origin_rejected", "display changes require a same-origin request")
-			return false
-		}
 	}
 	if s.displayManager == nil {
 		writeError(w, http.StatusServiceUnavailable, "display_unavailable", "display management is unavailable")

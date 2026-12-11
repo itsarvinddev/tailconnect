@@ -26,7 +26,7 @@ echo "==> Building windows/${ARCH} binaries (version=${VERSION})..."
 CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH" go build -trimpath -tags embedui \
   -ldflags="-s -w -X main.appVersion=${VERSION}" \
   -o "$STAGE/tailassist-desktop.exe" ./apps/desktop
-CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH" go build -trimpath -tags embedui \
+CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH" go build -trimpath -tags slim_agent \
   -ldflags="-s -w -X main.appVersion=${VERSION}" \
   -o "$STAGE/tailassist-agent.exe" ./apps/agent
 CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH" go build -trimpath \
@@ -34,6 +34,10 @@ CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH" go build -trimpath \
 
 CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH" go build -trimpath \
   -ldflags="-s -w" -o "$STAGE/tailassist-windows-service.exe" ./apps/windows-service
+if [ -n "${WINDOWS_NATIVE_CAPTURE_BIN:-}" ] && [ -f "${WINDOWS_NATIVE_CAPTURE_BIN}" ]; then
+  echo "==> Bundling native Windows DXGI/MediaFoundation capture helper..."
+  cp "${WINDOWS_NATIVE_CAPTURE_BIN}" "$STAGE/tailassist-win-capture.exe"
+fi
 cp apps/desktop/build/windows/Install-RemoteUnlock.ps1 "$STAGE/Install-RemoteUnlock.ps1"
 cp apps/desktop/build/windows/Install-VirtualDisplay.ps1 "$STAGE/Install-VirtualDisplay.ps1"
 

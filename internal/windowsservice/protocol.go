@@ -228,12 +228,14 @@ func (l *lease) expire(now time.Time) bool {
 	return true
 }
 
-// brokerPipeSDDL builds the broker named-pipe DACL: deny network logons (NU),
-// grant full control to LocalSystem (SY), and grant the installing owner
+// brokerPipeSDDL builds the broker named-pipe security descriptor: explicit
+// LocalSystem owner (O:SY — LocalSystem's default token owner on Windows is
+// BUILTIN\Administrators), deny network logons (NU), grant full control to
+// LocalSystem (SY), and grant the installing owner
 // read/write/attributes/control/synchronize (0x0012019b) WITHOUT
 // FILE_CREATE_PIPE_INSTANCE (0x0004).
 func brokerPipeSDDL(ownerSID string) string {
-	return "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019b;;;" + ownerSID + ")"
+	return "O:SYD:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019b;;;" + ownerSID + ")"
 }
 
 // matchServiceBinaryPath verifies that SCM's lpBinaryPathName resolves cleanly

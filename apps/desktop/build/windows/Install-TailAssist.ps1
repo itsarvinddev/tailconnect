@@ -31,6 +31,7 @@ $Files = @(
   "tailassist-agent.exe",
   "tailassist-updater.exe",
   "tailassist-windows-service.exe",
+  "tailassist-win-capture.exe",
   "Install-RemoteUnlock.ps1",
   "Install-VirtualDisplay.ps1",
   "tailassist-desktop.exe.manifest",

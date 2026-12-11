@@ -63,3 +63,45 @@ func TestNewDriverOutputRequiresExactPreservedTopology(t *testing.T) {
 		}
 	}
 }
+
+func TestAddedVDDOutputHandlesWin32GDIRenumberingViaStableKey(t *testing.T) {
+	// Real Windows 11 + MttVDD re-enumerates all IddCx virtual outputs on
+	// SETDISPLAYCOUNT, incrementing GDI names (\\.\DISPLAY7 -> \\.\DISPLAY8 + \\.\DISPLAY9)
+	// while keeping DISPLAY_DEVICE.DeviceKey stable per adapter output slot.
+	const key0 = `\Registry\Machine\System\CurrentControlSet\Control\Video\{9D7DEC58-F5BD-11F1-BC3B-ED459072E4FC}\0000`
+	const key1 = `\Registry\Machine\System\CurrentControlSet\Control\Video\{9D7DEC58-F5BD-11F1-BC3B-ED459072E4FC}\0001`
+	before := Status{Displays: []Display{
+		{ID: `\\.\DISPLAY3`, Virtual: false},
+		{ID: `\\.\DISPLAY7`, Virtual: true, stableKey: key0},
+	}}
+	after := Status{Displays: []Display{
+		{ID: `\\.\DISPLAY3`, Virtual: false},
+		{ID: `\\.\DISPLAY8`, Virtual: true, stableKey: key0},
+		{ID: `\\.\DISPLAY9`, Virtual: true, stableKey: key1},
+	}}
+	got, ok := addedVDDOutput(before, after, 1)
+	if !ok {
+		t.Fatal("expected addedVDDOutput to match pre-existing output via DeviceKey across GDI renumbering")
+	}
+	if got.ID != `\\.\DISPLAY9` {
+		t.Fatalf("expected newly added display \\\\.\\DISPLAY9, got %q", got.ID)
+	}
+	if !hasDisplayStableID(after, displayStableID(got)) {
+		t.Fatal("expected hasDisplayStableID to locate owned output")
+	}
+	afterRemove := Status{Displays: []Display{
+		{ID: `\\.\DISPLAY3`, Virtual: false},
+		{ID: `\\.\DISPLAY10`, Virtual: true, stableKey: key0},
+	}}
+	if hasDisplayStableID(afterRemove, displayStableID(got)) {
+		t.Fatal("expected removed output stable key to be absent after restore")
+	}
+	// If the pre-existing output slot itself disappeared/changed adapter GUID, refuse.
+	foreignAfter := Status{Displays: []Display{
+		{ID: `\\.\DISPLAY8`, Virtual: true, stableKey: `\Registry\Machine\System\CurrentControlSet\Control\Video\{OTHER}\0000`},
+		{ID: `\\.\DISPLAY9`, Virtual: true, stableKey: key1},
+	}}
+	if _, ok := addedVDDOutput(before, foreignAfter, 1); ok {
+		t.Fatal("accepted unexpected adapter key change")
+	}
+}

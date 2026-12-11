@@ -42,7 +42,8 @@ func portableTargets(goos string) []string {
 	if goos == "windows" {
 		return []string{
 			"tailassist-desktop.exe", "tailassist-agent.exe", "tailassist-updater.exe",
-			"tailassist-windows-service.exe", "tailassist-desktop.exe.manifest", "ffmpeg.exe",
+			"tailassist-windows-service.exe", "tailassist-win-capture.exe",
+			"tailassist-desktop.exe.manifest", "ffmpeg.exe",
 			"Install-RemoteUnlock.ps1", "Install-VirtualDisplay.ps1", "Install-TailAssist.ps1",
 			"tailassist.ico", "LICENSE", "README.md",
 		}
@@ -433,7 +434,7 @@ func renameWithRetry(old, new string, rename renameFunc) error {
 		if err == nil {
 			return nil
 		}
-		if runtime.GOOS != "windows" || time.Now().After(deadline) {
+		if !isRetryableRenameError(err) || time.Now().After(deadline) {
 			return err
 		}
 		time.Sleep(100 * time.Millisecond)

@@ -31,12 +31,37 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
+  build-windows-native-helper:
+    name: Build Native Windows DXGI/MediaFoundation Capture Helper
+    needs: resolve-tag
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile tailassist-win-capture.exe (MSVC amd64)
+        shell: cmd
+        run: |
+          mkdir win-helper
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /std:c++17 /O2 /EHsc /W4 /DUNICODE /D_UNICODE ^
+            apps\desktop\build\windows\TailAssistWinCapture.cpp ^
+            /Fe:win-helper\tailassist-win-capture.exe ^
+            d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib
+          win-helper\tailassist-win-capture.exe --self-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-capture-helper
+          path: win-helper/tailassist-win-capture.exe
+
   build-linux-windows:
     name: Build Linux & Zero-Setup Windows Bundles
-    needs: resolve-tag
+    needs: [resolve-tag, build-windows-native-helper]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-native-capture-helper
+          path: win-helper
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -58,10 +83,11 @@ jobs:
           bun run build:web
           go test -count=1 -race ./...
 
-      - name: Package Linux (.deb/.tar.gz) and Windows (.zip + Setup.exe with bundled ffmpeg.exe)
+      - name: Package Linux (.deb/.tar.gz) and Windows (.zip + Setup.exe with native DXGI helper + bundled ffmpeg.exe)
         env:
           TAG: ${{ needs.resolve-tag.outputs.tag }}
           BUNDLE_FFMPEG: "1"
+          WINDOWS_NATIVE_CAPTURE_BIN: win-helper/tailassist-win-capture.exe
         shell: bash
         run: |
           set -euo pipefail
@@ -69,6 +95,7 @@ jobs:
           ./scripts/package-linux.sh "$TAG" amd64 release-artifacts
           ./scripts/package-linux.sh "$TAG" arm64 release-artifacts
           ./scripts/package-windows.sh "$TAG" amd64 release-artifacts
+          WINDOWS_NATIVE_CAPTURE_BIN="" BUNDLE_FFMPEG=0 ./scripts/package-windows.sh "$TAG" arm64 release-artifacts
 
       - uses: actions/upload-artifact@v4
         with:
@@ -126,6 +153,10 @@ jobs:
           set -euo pipefail
           mkdir -p release-artifacts
           ./scripts/package-macos.sh "$TAG" universal release-artifacts
+          if tar -tzf "release-artifacts/tailassist_${TAG}_darwin_universal.app.tar.gz" | grep -q '/\._'; then
+            echo "ERROR: AppleDouble ._* entries found in macOS archive" >&2
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:

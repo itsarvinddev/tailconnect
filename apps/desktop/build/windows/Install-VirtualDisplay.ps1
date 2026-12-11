@@ -177,36 +177,72 @@ try {
   if ($Catalog.Status -ne 'Valid' -or !$Catalog.SignerCertificate -or $Catalog.SignerCertificate.Subject -notmatch 'CN=(SignPath Foundation|Microsoft Windows Hardware Compatibility Publisher|Microsoft Corporation)(,|$)') {
     throw 'The driver catalog must have a valid trusted official signature. Test-signed/untrusted drivers are refused.'
   }
-  if (Get-Command Test-FileCatalog -ErrorAction SilentlyContinue) {
-    $CatCheck = Test-FileCatalog -CatalogFilePath $CatalogPath -Path $Driver -Detailed
-    if (!$CatCheck -or !$CatCheck.CatalogItems -or $CatCheck.CatalogItems.Count -eq 0) {
-      throw 'Driver catalog verification failed: catalog contains no file hashes.'
+  $DriverDll = Join-Path $Driver 'MttVDD.dll'
+  $DllSig = Get-AuthenticodeSignature -LiteralPath $DriverDll
+  if ($DllSig.Status -ne 'Valid' -or !$DllSig.SignerCertificate -or $DllSig.SignerCertificate.Thumbprint -ne $Catalog.SignerCertificate.Thumbprint) {
+    throw 'MttVDD.dll must carry a valid Authenticode signature matching the driver catalog signer.'
+  }
+  # Verify WDK Inf2Cat catalog membership for MttVDD.inf and MttVDD.dll via Win32 wintrust.dll
+  # (PowerShell's Test-FileCatalog only supports New-FileCatalog .cat files, not Inf2Cat driver catalogs).
+  if (!('TailAssistDriverCatalogVerifier' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+public static class TailAssistDriverCatalogVerifier {
+    [DllImport("wintrust.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CryptCATOpen(string pwszFileName, uint fdwOpenFlags, IntPtr hProv, uint dwPublicVersion, uint dwEncodingType);
+    [DllImport("wintrust.dll", SetLastError = true)]
+    static extern bool CryptCATClose(IntPtr hCatalog);
+    [DllImport("wintrust.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CryptCATGetMemberInfo(IntPtr hCatalog, string pwszReferenceTag);
+    [DllImport("wintrust.dll", SetLastError = true)]
+    static extern bool CryptCATAdminAcquireContext2(out IntPtr phCatAdmin, IntPtr pgSubsystem, [MarshalAs(UnmanagedType.LPWStr)] string pwszHashAlgorithm, IntPtr pStrongHashPolicy, uint dwFlags);
+    [DllImport("wintrust.dll", SetLastError = true)]
+    static extern bool CryptCATAdminReleaseContext(IntPtr hCatAdmin, uint dwFlags);
+    [DllImport("wintrust.dll", SetLastError = true)]
+    static extern bool CryptCATAdminCalcHashFromFileHandle2(IntPtr hCatAdmin, IntPtr hFile, ref uint pcbHash, byte[] pbHash, uint dwFlags);
+
+    public static bool VerifyFileInCatalog(string catPath, string filePath) {
+        IntPtr hAdmin;
+        if (!CryptCATAdminAcquireContext2(out hAdmin, IntPtr.Zero, "SHA256", IntPtr.Zero, 0))
+            return false;
+        try {
+            byte[] hash;
+            using (var fs = File.OpenRead(filePath)) {
+                uint cb = 0;
+                CryptCATAdminCalcHashFromFileHandle2(hAdmin, fs.SafeFileHandle.DangerousGetHandle(), ref cb, null, 0);
+                if (cb == 0) return false;
+                hash = new byte[cb];
+                if (!CryptCATAdminCalcHashFromFileHandle2(hAdmin, fs.SafeFileHandle.DangerousGetHandle(), ref cb, hash, 0))
+                    return false;
+            }
+            string tag = BitConverter.ToString(hash).Replace("-", "");
+            IntPtr hCat = CryptCATOpen(catPath, 0, IntPtr.Zero, 0, 0);
+            if (hCat == IntPtr.Zero || hCat == new IntPtr(-1)) return false;
+            try {
+                return CryptCATGetMemberInfo(hCat, tag) != IntPtr.Zero;
+            } finally {
+                CryptCATClose(hCat);
+            }
+        } finally {
+            CryptCATAdminReleaseContext(hAdmin, 0);
+        }
     }
-    $CatMap = @{}
-    foreach ($Key in $CatCheck.CatalogItems.Keys) {
-      $Norm = $Key.Replace('\','/').ToLowerInvariant()
-      if ($Norm.StartsWith('./')) { $Norm = $Norm.Substring(2) }
-      $CatMap[$Norm] = $CatCheck.CatalogItems[$Key]
-    }
-    $PathMap = @{}
-    foreach ($Key in $CatCheck.PathItems.Keys) {
-      $Norm = $Key.Replace('\','/').ToLowerInvariant()
-      if ($Norm.StartsWith('./')) { $Norm = $Norm.Substring(2) }
-      $PathMap[$Norm] = $CatCheck.PathItems[$Key]
-    }
-    foreach ($Key in $CatMap.Keys) {
-      if (!$PathMap.ContainsKey($Key) -or $PathMap[$Key] -ne $CatMap[$Key]) {
-        throw "Driver catalog hash mismatch for $Key."
-      }
-    }
-    foreach ($RequiredSigned in @('mttvdd.inf','mttvdd.dll')) {
-      if (!$CatMap.ContainsKey($RequiredSigned)) {
-        throw "Driver catalog does not cover required file: $RequiredSigned"
-      }
+}
+'@
+  }
+  foreach ($RequiredSigned in @('MttVDD.inf','MttVDD.dll')) {
+    if (![TailAssistDriverCatalogVerifier]::VerifyFileInCatalog($CatalogPath, (Join-Path $Driver $RequiredSigned))) {
+      throw "Driver catalog SHA-256 verification failed for $RequiredSigned."
     }
   }
-  $Installed = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'ROOT\MTTVDD\*' }
-  if ($Installed) {
+  $Installed = @(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Where-Object {
+    if ($_.InstanceId -like 'ROOT\MTTVDD\*') { return $true }
+    $hw = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_Device_HardwareIds' -ErrorAction SilentlyContinue).Data
+    return @($hw | Where-Object { $_ -match '(^|\\)MttVDD$' }).Count -gt 0
+  })
+  if ($Installed.Count -gt 0) {
     throw 'A Virtual Display Driver is already installed. Use its official manager to update it; TailAssist will not replace another driver installation.'
   }
   # Windows requires publisher trust for this community-signed UMDF package.

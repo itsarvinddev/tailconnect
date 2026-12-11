@@ -1,3 +1,5 @@
+//go:build !slim_agent
+
 // Command tailassist-agent runs the headless TailAssist signaling, remote
 // desktop, and Meet host daemon.
 package main

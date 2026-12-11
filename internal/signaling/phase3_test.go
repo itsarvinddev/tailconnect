@@ -579,3 +579,56 @@ func TestPhase3ViewerRoomChatAndClipboardWithOSSync(t *testing.T) {
 		t.Fatalf("unexpected guest clipboard status: %+v", cbStatus)
 	}
 }
+
+func TestRoomChatTransferAutoApprovesWithoutManualAccept(t *testing.T) {
+	fileMgr, err := files.NewManager(t.TempDir(), 1024*1024)
+	if err != nil {
+		t.Fatalf("files.NewManager failed: %v", err)
+	}
+	mgr := NewManager(ManagerConfig{HostName: "chat-files-host"})
+	srv := NewServer(ServerConfig{
+		Version: "0.3.0-test",
+		Manager: mgr,
+		Node:    tailnet.NewLocalDevNode("chat-files-host", "127.0.0.1:7443"),
+		Files:   fileMgr,
+	})
+	defer func() { _ = srv.Close() }()
+
+	room, err := mgr.CreateRoom(protocol.CreateRoomRequest{
+		Mode: protocol.RoomModePrivateTailnet,
+	})
+	if err != nil {
+		t.Fatalf("CreateRoom: %v", err)
+	}
+	payload := []byte("instant-chat-file-transfer")
+	sum := sha256.Sum256(payload)
+	offerBody, _ := json.Marshal(protocol.CreateTransferRequest{
+		RoomID:         room.ID,
+		SenderPeerID:   "p_host",
+		FileName:       "notes.txt",
+		SizeBytes:      int64(len(payload)),
+		MIMEType:       "text/plain",
+		ExpectedSHA256: hex.EncodeToString(sum[:]),
+	})
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/transfers", bytes.NewReader(offerBody)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/transfers (room-scoped) = %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	var tr protocol.TransferRecord
+	if err := json.NewDecoder(rec.Body).Decode(&tr); err != nil {
+		t.Fatalf("decode room transfer response: %v", err)
+	}
+	if tr.Status != "approved" {
+		t.Fatalf("room-scoped transfer status = %q, want approved without manual accept", tr.Status)
+	}
+
+	// Chunk upload succeeds immediately without calling /approve.
+	req := httptest.NewRequest(http.MethodPost, "/api/transfers/"+tr.ID+"/chunks", bytes.NewReader(payload))
+	req.Header.Set("X-Chunk-Offset", "0")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("immediate chunk upload = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+}

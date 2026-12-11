@@ -40,11 +40,12 @@ func (m Mode) Validate() error {
 }
 
 type Display struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Virtual bool   `json:"virtual"`
-	Current Mode   `json:"current"`
-	Modes   []Mode `json:"modes"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Virtual   bool   `json:"virtual"`
+	Current   Mode   `json:"current"`
+	Modes     []Mode `json:"modes"`
+	stableKey string // OS-persistent output identity (e.g. Win32 DISPLAY_DEVICE.DeviceKey) across GDI renumbering
 }
 
 type Status struct {

@@ -228,3 +228,89 @@ func TestDisplayMappingAndGuardedInjectorRemapping(t *testing.T) {
 		t.Fatalf("expected identity coordinates after clear, got (%.3f, %.3f)", last.X, last.Y)
 	}
 }
+
+type unicodeRecordingInjector struct {
+	recordingInjector
+	texts []string
+}
+
+func (u *unicodeRecordingInjector) InjectText(_ context.Context, text string) error {
+	u.mu.Lock()
+	u.texts = append(u.texts, text)
+	u.mu.Unlock()
+	return nil
+}
+
+func TestWindowsSet1ScanCodesAndUnicodeTextSteps(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		hid      uint16
+		scan     uint16
+		extended bool
+	}{
+		{"KeyA", 4, 0x1E, false},
+		{"KeyQ", 20, 0x10, false},
+		{"KeyZ", 29, 0x2C, false},
+		{"Enter", 40, 0x1C, false},
+		{"KPEnter", 88, 0x1C, true},
+		{"ArrowLeft", 80, 0x4B, true},
+		{"ArrowUp", 82, 0x48, true},
+		{"Home", 74, 0x47, true},
+		{"IntlBackslash", 100, 0x56, false},
+		{"LeftShift", 225, 0x2A, false},
+		{"RightShift", 229, 0x36, false},
+		{"LeftCtrl", 224, 0x1D, false},
+		{"RightCtrl", 228, 0x1D, true},
+		{"RightAlt_AltGr", 230, 0x38, true},
+		{"LeftMeta", 227, 0x5B, true},
+	} {
+		scan, ext, ok := HIDToWindowsSet1ScanCode(tc.hid)
+		if !ok || scan != tc.scan || ext != tc.extended {
+			t.Fatalf("%s (HID %d): got (0x%02X, ext=%v, ok=%v), want (0x%02X, ext=%v, ok=true)",
+				tc.name, tc.hid, scan, ext, ok, tc.scan, tc.extended)
+		}
+	}
+
+	// Pause (HID 72) is intentionally omitted from single-word Set-1 so Windows falls back to VK_PAUSE.
+	if _, _, ok := HIDToWindowsSet1ScanCode(72); ok {
+		t.Fatal("expected HID 72 (Pause) to fall back to VK_PAUSE rather than single-word Set-1")
+	}
+
+	// Verify international accented chars, CRLF -> single Enter scan code, tab, and non-BMP emoji surrogate pair.
+	steps := TextToWindowsUnicodeSteps("é€\r\n\t😀")
+	want := []UnicodeKeyStep{
+		{IsScanCode: false, Code: 0x00E9}, // é
+		{IsScanCode: false, Code: 0x20AC}, // €
+		{IsScanCode: true, Code: 0x1C},    // Enter (CRLF collapsed)
+		{IsScanCode: true, Code: 0x0F},    // Tab
+		{IsScanCode: false, Code: 0xD83D}, // 😀 high surrogate
+		{IsScanCode: false, Code: 0xDE00}, // 😀 low surrogate
+	}
+	if len(steps) != len(want) {
+		t.Fatalf("TextToWindowsUnicodeSteps len = %d, want %d: %+v", len(steps), len(want), steps)
+	}
+	for i := range want {
+		if steps[i] != want[i] {
+			t.Fatalf("step[%d] = %+v, want %+v", i, steps[i], want[i])
+		}
+	}
+
+	// Verify GuardedInjector routes type_text directly to UnicodeTextInjector without dropping non-ASCII.
+	ctx := context.Background()
+	guard := NewPermissionGuard()
+	guard.Grant("p_intl")
+	uni := &unicodeRecordingInjector{}
+	guarded := NewGuardedInjector(guard, uni)
+	if err := guarded.InjectForPeer(ctx, "p_intl", protocol.InputEvent{
+		Kind: protocol.InputTypeText,
+		Text: "café über 日本語",
+	}); err != nil {
+		t.Fatalf("InjectForPeer(unicode type_text) failed: %v", err)
+	}
+	if len(uni.texts) != 1 || uni.texts[0] != "café über 日本語" {
+		t.Fatalf("expected direct Unicode delivery, got %#v", uni.texts)
+	}
+	if len(uni.events) != 0 {
+		t.Fatalf("expected no ASCII HID fallback strokes when UnicodeTextInjector is implemented, got %d", len(uni.events))
+	}
+}

@@ -412,7 +412,7 @@ func startInteractiveWorker(exe string, token windows.Token, session uint32) (*w
 		return nil, e
 	}
 	pipe := workerPipePrefix + hex.EncodeToString(nonce[:])
-	listener, e := winio.ListenPipe(pipe, &winio.PipeConfig{SecurityDescriptor: "D:P(D;;GA;;;NU)(A;;GA;;;SY)", InputBufferSize: MaxMessage, OutputBufferSize: MaxMessage})
+	listener, e := winio.ListenPipe(pipe, &winio.PipeConfig{SecurityDescriptor: "O:SYD:P(D;;GA;;;NU)(A;;GA;;;SY)", InputBufferSize: MaxMessage, OutputBufferSize: MaxMessage})
 	if e != nil {
 		return nil, e
 	}

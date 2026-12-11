@@ -39,6 +39,7 @@ type devMode struct {
 }
 type windowsBackend struct {
 	ownedID       string
+	ownedKey      string
 	baseCount     int
 	ownedTopology string
 	pending       bool
@@ -83,7 +84,17 @@ func (b *windowsBackend) status(ctx context.Context) (Status, error) {
 		if !modeOK {
 			continue
 		}
-		entry := Display{ID: name, Name: windows.UTF16ToString(d.Description[:]), Virtual: isVDD(windows.UTF16ToString(d.Description[:]), windows.UTF16ToString(d.ID[:])), Current: modeFromWin(dm), Modes: []Mode{}}
+		entry := Display{
+			ID:        name,
+			Name:      windows.UTF16ToString(d.Description[:]),
+			Virtual:   isVDD(windows.UTF16ToString(d.Description[:]), windows.UTF16ToString(d.ID[:])),
+			Current:   modeFromWin(dm),
+			Modes:     []Mode{},
+			stableKey: windows.UTF16ToString(d.Key[:]),
+		}
+		if entry.Virtual && b.ownedKey != "" && displayStableID(entry) == b.ownedKey {
+			b.ownedID = entry.ID
+		}
 		for j := uint32(0); j < 2048; j++ {
 			dm, ok := winMode(namePtr, j)
 			if !ok {

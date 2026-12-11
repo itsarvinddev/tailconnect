@@ -1,7 +1,6 @@
 package signaling
 
 import (
-	"mime"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -28,11 +27,7 @@ func (s *Server) ConfigureDirectNetwork(dataDir string, handler http.Handler, ad
 }
 
 func (s *Server) handleDirectNetwork(w http.ResponseWriter, r *http.Request) {
-	if directnet.IsDirectRequest(r) {
-		writeError(w, http.StatusForbidden, "local_only", "Direct Network links are managed from the local host dashboard")
-		return
-	}
-	if !requireLocalSystemAction(w, r) {
+	if !s.requireLocalAdmin(w, r, true) {
 		return
 	}
 	s.directMu.Lock()
@@ -43,11 +38,6 @@ func (s *Server) handleDirectNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodPost:
-		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || mediaType != "application/json" {
-			writeError(w, http.StatusUnsupportedMediaType, "json_required", "Direct Network updates require application/json")
-			return
-		}
 		var req struct {
 			Enabled     *bool `json:"enabled,omitempty"`
 			RotateToken bool  `json:"rotate_token,omitempty"`

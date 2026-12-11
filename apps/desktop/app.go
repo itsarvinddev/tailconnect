@@ -87,13 +87,23 @@ type DesktopApp struct {
 	StartedAt time.Time
 }
 
+type desktopAppOptions struct {
+	OnUpdateReady    func()
+	DisableTelemetry bool
+	DisableOverlay   bool
+}
+
 // NewDesktopApp wires the TailAssist runtime (either --dev-local or embedded tsnet)
 // for the desktop shell.
 func NewDesktopApp(cfg config.Config) *DesktopApp {
-	return newDesktopApp(cfg, nil)
+	return newDesktopAppWithOptions(cfg, desktopAppOptions{})
 }
 
 func newDesktopApp(cfg config.Config, onUpdateReady func()) *DesktopApp {
+	return newDesktopAppWithOptions(cfg, desktopAppOptions{OnUpdateReady: onUpdateReady})
+}
+
+func newDesktopAppWithOptions(cfg config.Config, opts desktopAppOptions) *DesktopApp {
 	started := time.Now().UTC()
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
@@ -136,17 +146,28 @@ func newDesktopApp(cfg config.Config, onUpdateReady func()) *DesktopApp {
 	if err != nil {
 		reporter = telemetry.NoopReporter{}
 	}
+	getenv := os.Getenv
+	if opts.DisableTelemetry {
+		getenv = func(key string) string {
+			if key == "TAILASSIST_NO_TELEMETRY" {
+				return "1"
+			}
+			return os.Getenv(key)
+		}
+	}
 	telemetryClient, err := telemetry.NewClient(telemetry.ClientConfig{
 		StatePath:      cfg.TelemetryStatePath(),
 		DefaultEnabled: cfg.TelemetryEnabled,
 		AppVersion:     appVersion,
 		Reporter:       reporter,
+		Getenv:         getenv,
 	})
 	if err != nil {
 		telemetryClient, _ = telemetry.NewClient(telemetry.ClientConfig{
 			DefaultEnabled: false,
 			AppVersion:     appVersion,
 			Reporter:       telemetry.NoopReporter{},
+			Getenv:         getenv,
 		})
 	}
 
@@ -209,10 +230,10 @@ func newDesktopApp(cfg config.Config, onUpdateReady func()) *DesktopApp {
 		Notifier:            notifier,
 		Updater:             updateChecker,
 		UpdateApplier:       updateApplier,
-		OnUpdateReady:       onUpdateReady,
+		OnUpdateReady:       opts.OnUpdateReady,
 		EnableSecureDesktop: true,
 		AudioModels:         audioModels,
-		EnableNativeOverlay: true,
+		EnableNativeOverlay: !opts.DisableOverlay,
 	})
 	api.AttachWakeManager(wol.NewManager())
 

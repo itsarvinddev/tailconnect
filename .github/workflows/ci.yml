@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_native_runners:
+        description: "Run native windows-latest and macos-14 jobs (consumes 2x/10x Actions minutes)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -15,7 +21,7 @@ concurrency:
 
 jobs:
   go-check:
-    name: Go Vet & Race Tests
+    name: Go Vet & Race Tests (Linux)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,7 +35,7 @@ jobs:
         run: go test -count=1 -race ./...
 
   web-and-worker:
-    name: Biome, Typecheck, Worker Tests & Web Build
+    name: Biome, Typecheck, Web/Worker Tests & Build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -49,6 +55,135 @@ jobs:
       - name: Build Embedded Web Bundle
         run: bun run build:web
 
+  e2e-and-cdp-budget:
+    name: Live Browser <-> Daemon E2E & CDP Budget Gate
+    needs: [go-check, web-and-worker]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Build embedded web bundle & agent binary
+        run: |
+          bun install --frozen-lockfile
+          bun run build:web
+          go build -tags embedui -o bin/tailassist-agent ./apps/agent
+      - name: Enforce CDP frontend bundle (<420 KiB), layout-thrash & AudioContext budgets
+        run: bun scripts/bench-frontend-cdp.mjs
+      - name: Run Live Headless Chrome <-> Real Daemon WebRTC/Clipboard/Transfer/Security E2E
+        run: bun scripts/e2e-live-session.mjs
+
+  windows-native:
+    name: Native Windows Tests, PowerShell Validation & DXGI Helper Build
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_native_runners }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Go Vet (Windows)
+        run: go vet ./...
+      - name: Go Tests (Windows)
+        run: go test -count=1 ./...
+      - name: Build Windows Binaries (agent, desktop, updater, service)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          go build -o dist/tailassist-agent.exe ./apps/agent
+          go build -tags slim_agent -o dist/tailassist-agent-slim.exe ./apps/agent
+          go build -o dist/tailassist-desktop.exe ./apps/desktop
+          go build -o dist/tailassist-updater.exe ./apps/updater-helper
+          go build -o dist/tailassist-windows-service.exe ./apps/windows-service
+      - name: Validate PowerShell Installer Scripts (AST Parse)
+        shell: pwsh
+        run: |
+          $scripts = @(
+            'apps/desktop/build/windows/Install-RemoteUnlock.ps1',
+            'apps/desktop/build/windows/Install-VirtualDisplay.ps1',
+            'apps/desktop/build/windows/Install-TailAssist.ps1'
+          )
+          foreach ($path in $scripts) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path), [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              throw "PowerShell syntax errors in ${path}: $($errors | Out-String)"
+            }
+            Write-Host "OK: $path"
+          }
+      - name: Build & Self-Test Native DXGI/MediaFoundation Capture Helper (MSVC)
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /std:c++17 /O2 /EHsc /W4 /WX- /DUNICODE /D_UNICODE ^
+            apps\desktop\build\windows\TailAssistWinCapture.cpp ^
+            /Fe:dist\tailassist-win-capture.exe ^
+            d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib
+          dist\tailassist-win-capture.exe --self-test
+          dist\tailassist-win-capture.exe --list-displays
+
+  macos-native:
+    name: Native macOS Tests, Modular Swift/ObjC Build & Self-Tests
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_native_runners }}
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Go Vet & Race Tests (macOS)
+        run: |
+          go vet ./...
+          go test -count=1 -race ./...
+      - name: Validate macOS Packaging Scripts Syntax
+        run: bash -n scripts/package-macos.sh scripts/notarize-macos.sh scripts/sign-macos-local.sh
+      - name: Compile Modular Swift Shell (Universal 2), ObjC Helpers & Run Native Self-Tests
+        run: |
+          set -euo pipefail
+          mkdir -p dist/mac-native
+          swiftc -O -DTAILASSIST_RUNTIME_TEST -target arm64-apple-macos13.0 \
+            apps/desktop/build/darwin/app/*.swift \
+            -framework AppKit -framework WebKit -framework CoreGraphics \
+            -framework ScreenCaptureKit -framework VideoToolbox -framework CoreMedia \
+            -framework CoreVideo -framework AudioToolbox -framework ServiceManagement \
+            -o dist/mac-native/tailassist-runtime-test
+          dist/mac-native/tailassist-runtime-test
+
+          for arch in arm64 x86_64; do
+            swiftc -O -target "${arch}-apple-macos13.0" \
+              apps/desktop/build/darwin/app/*.swift \
+              -framework AppKit -framework WebKit -framework CoreGraphics \
+              -framework ScreenCaptureKit -framework VideoToolbox -framework CoreMedia \
+              -framework CoreVideo -framework AudioToolbox -framework ServiceManagement \
+              -o "dist/mac-native/TailAssist.${arch}"
+            swiftc -O -target "${arch}-apple-macos13.0" \
+              apps/desktop/build/darwin/TailAssistHID.swift \
+              -framework ApplicationServices -framework CoreGraphics \
+              -o "dist/mac-native/tailassist-hid.${arch}"
+            clang -O2 -fobjc-arc -arch "$arch" -mmacosx-version-min=13.0 \
+              apps/desktop/build/darwin/TailAssistDisplay.m \
+              -framework Foundation -framework CoreGraphics \
+              -o "dist/mac-native/tailassist-display.${arch}"
+            clang -O2 -fobjc-arc -arch "$arch" -mmacosx-version-min=13.0 -DTAILASSIST_UNLOCK_SERVICE=1 \
+              apps/desktop/build/darwin/TailAssistUnlock.m \
+              -framework Foundation -framework CoreGraphics -framework IOKit -framework Security \
+              -o "dist/mac-native/tailassist-unlock-service.${arch}"
+            clang -O2 -fobjc-arc -arch "$arch" -mmacosx-version-min=13.0 -DTAILASSIST_UNLOCK_SERVICE=0 \
+              apps/desktop/build/darwin/TailAssistUnlock.m \
+              -framework Foundation -framework CoreGraphics -framework IOKit -framework Security \
+              -o "dist/mac-native/tailassist-unlock-client.${arch}"
+          done
+          dist/mac-native/tailassist-unlock-service.arm64 --self-test
+          dist/mac-native/tailassist-unlock-client.arm64 --self-test
+
   cross-build:
     name: Cross-Platform Build (${{ matrix.goos }}/${{ matrix.goarch }})
     needs: [go-check, web-and-worker]
@@ -66,8 +201,14 @@ jobs:
           - goos: darwin
             goarch: arm64
             ext: ""
+          - goos: darwin
+            goarch: amd64
+            ext: ""
           - goos: windows
             goarch: amd64
+            ext: ".exe"
+          - goos: windows
+            goarch: arm64
             ext: ".exe"
     steps:
       - uses: actions/checkout@v4
@@ -82,7 +223,7 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun run build:web
-      - name: Build Agent & Desktop (CGO_ENABLED=0, embedded UI)
+      - name: Build Embedded Go Binaries (CGO_ENABLED=0)
         env:
           CGO_ENABLED: "0"
           GOOS: ${{ matrix.goos }}
@@ -90,5 +231,9 @@ jobs:
         run: |
           mkdir -p dist
           go build -trimpath -tags embedui -ldflags="-s -w -X main.appVersion=ci-${GITHUB_SHA::7}" -o "dist/tailassist-agent${{ matrix.ext }}" ./apps/agent
+          go build -trimpath -tags slim_agent -ldflags="-s -w -X main.appVersion=ci-${GITHUB_SHA::7}" -o "dist/tailassist-agent-slim${{ matrix.ext }}" ./apps/agent
           go build -trimpath -tags embedui -ldflags="-s -w -X main.appVersion=ci-${GITHUB_SHA::7}" -o "dist/tailassist-desktop${{ matrix.ext }}" ./apps/desktop
-          go build -trimpath -tags "embedui wails" -ldflags="-s -w -X main.appVersion=ci-${GITHUB_SHA::7}" -o "dist/tailassist-desktop-wails${{ matrix.ext }}" ./apps/desktop
+          go build -trimpath -ldflags="-s -w" -o "dist/tailassist-updater${{ matrix.ext }}" ./apps/updater-helper
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            go build -trimpath -ldflags="-s -w" -o "dist/tailassist-windows-service.exe" ./apps/windows-service
+          fi

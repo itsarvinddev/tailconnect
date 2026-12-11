@@ -169,6 +169,10 @@ func setB2BCORSHeaders(w http.ResponseWriter) {
 
 func (s *Server) handleB2BOptions(w http.ResponseWriter, _ *http.Request) {
 	setB2BCORSHeaders(w)
+	if s.disableB2BRelay {
+		writeError(w, http.StatusServiceUnavailable, "b2b_disabled", "browser-to-browser relay is disabled")
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -176,6 +180,10 @@ func (s *Server) handleB2BOptions(w http.ResponseWriter, _ *http.Request) {
 // signaling room so any two browsers can negotiate direct P2P media/data channels.
 func (s *Server) handleB2BCreateRoom(w http.ResponseWriter, r *http.Request) {
 	setB2BCORSHeaders(w)
+	if s.disableB2BRelay {
+		writeError(w, http.StatusServiceUnavailable, "b2b_disabled", "browser-to-browser relay is disabled")
+		return
+	}
 	if s.b2b == nil {
 		writeError(w, http.StatusServiceUnavailable, "b2b_unavailable", "browser-to-browser relay unavailable")
 		return
@@ -239,6 +247,10 @@ func (s *Server) handleB2BCreateRoom(w http.ResponseWriter, r *http.Request) {
 // guest peer ID waiting for Browser Host approval.
 func (s *Server) handleB2BJoinRoom(w http.ResponseWriter, r *http.Request) {
 	setB2BCORSHeaders(w)
+	if s.disableB2BRelay {
+		writeError(w, http.StatusServiceUnavailable, "b2b_disabled", "browser-to-browser relay is disabled")
+		return
+	}
 	if s.b2b == nil {
 		writeError(w, http.StatusServiceUnavailable, "b2b_unavailable", "browser-to-browser relay unavailable")
 		return
@@ -317,6 +329,10 @@ func (s *Server) handleB2BJoinRoom(w http.ResponseWriter, r *http.Request) {
 // handleB2BWS relays WebRTC signaling envelopes between the Browser Host and
 // its Browser Guests. Zero media, files, chat, or clipboard traverse this WS.
 func (s *Server) handleB2BWS(w http.ResponseWriter, r *http.Request) {
+	if s.disableB2BRelay {
+		writeError(w, http.StatusServiceUnavailable, "b2b_disabled", "browser-to-browser relay is disabled")
+		return
+	}
 	if s.b2b == nil {
 		writeError(w, http.StatusServiceUnavailable, "b2b_unavailable", "browser-to-browser relay unavailable")
 		return

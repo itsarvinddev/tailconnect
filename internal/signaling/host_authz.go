@@ -5,7 +5,6 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/directnet"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 )
@@ -188,23 +187,16 @@ func isLoopbackHostHeader(hostHeader string) bool {
 // API requests (e.g., no-cors text/plain POSTs from untrusted webpages).
 // Requests without Origin/Sec-Fetch-Site headers (CLI, Go clients, curl) pass.
 func rejectCrossOriginStateChange(w http.ResponseWriter, r *http.Request) bool {
-	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+	if !isStateChangingMethod(r.Method) {
 		return true
 	}
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+	if isCrossSiteFetch(r) {
 		writeError(w, http.StatusForbidden, "origin_rejected", "cross-site requests are not allowed")
 		return false
 	}
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		u, err := url.Parse(origin)
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		if err != nil || u.Scheme != scheme || !strings.EqualFold(u.Host, r.Host) || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-			writeError(w, http.StatusForbidden, "origin_rejected", "cross-origin requests are not allowed")
-			return false
-		}
+	if !isSameOriginHeader(r) {
+		writeError(w, http.StatusForbidden, "origin_rejected", "cross-origin requests are not allowed")
+		return false
 	}
 	return true
 }

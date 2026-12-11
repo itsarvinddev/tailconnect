@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -76,7 +77,7 @@ func TestVerifiedArtifactCleanupAndDownloadCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := artifact.File.Name()
-	if stat, err := os.Stat(path); err != nil || stat.Mode().Perm() != 0600 {
+	if stat, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && stat.Mode().Perm() != 0600) {
 		t.Fatalf("temporary file permissions: %v %v", stat, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)

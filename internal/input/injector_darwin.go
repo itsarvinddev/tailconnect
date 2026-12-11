@@ -29,6 +29,7 @@ type darwinHIDCmd struct {
 	DeltaY    float64  `json:"delta_y,omitempty"`
 	Keycode   uint16   `json:"keycode,omitempty"`
 	Modifiers []string `json:"modifiers,omitempty"`
+	Text      string   `json:"text,omitempty"`
 }
 
 // DarwinInjector delivers live macOS CoreGraphics mouse and keyboard events
@@ -337,6 +338,29 @@ func (i *DarwinInjector) Inject(ctx context.Context, ev protocol.InputEvent) err
 			Keycode:   code,
 			Modifiers: ev.Modifiers,
 		})
+	case protocol.InputTypeText:
+		return i.writeCmdLocked(darwinHIDCmd{
+			Kind: "type_text",
+			Text: ev.Text,
+		})
+	}
+	return nil
+}
+
+// InjectText implements UnicodeTextInjector via the native macOS HID bridge
+// (CGEventKeyboardSetUnicodeString) when connected over the in-app Unix socket,
+// falling back to ASCII HID strokes when running only with the legacy helper.
+func (i *DarwinInjector) InjectText(ctx context.Context, text string) error {
+	if darwinHIDSockPath() != "" {
+		return i.Inject(ctx, protocol.InputEvent{
+			Kind: protocol.InputTypeText,
+			Text: text,
+		})
+	}
+	for _, stroke := range TextToKeyEvents(text) {
+		if err := i.Inject(ctx, stroke); err != nil {
+			return err
+		}
 	}
 	return nil
 }

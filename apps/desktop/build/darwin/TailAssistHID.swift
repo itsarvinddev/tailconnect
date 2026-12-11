@@ -124,6 +124,31 @@ private func postScroll(_ dx: Double, _ dy: Double) {
     }
 }
 
+private func isDarwinModifierKeyCode(_ keyCode: UInt16) -> Bool {
+    switch keyCode {
+    case 0x36, 0x37, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F:
+        return true
+    default:
+        return false
+    }
+}
+
+private func darwinKeyClassificationFlags(for keyCode: UInt16) -> CGEventFlags {
+    switch keyCode {
+    case 0x7B, 0x7C, 0x7D, 0x7E: // Left, Right, Down, Up arrows (Spaces / Mission Control)
+        return [.maskNumericPad, .maskSecondaryFn]
+    case 0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F,
+         0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A,
+         0x72, 0x73, 0x74, 0x75, 0x77, 0x79:
+        return .maskSecondaryFn
+    case 0x41, 0x43, 0x45, 0x47, 0x4B, 0x4C, 0x4E, 0x51,
+         0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5B, 0x5C:
+        return .maskNumericPad
+    default:
+        return []
+    }
+}
+
 private func postKey(_ keycode: UInt16, _ pressed: Bool, _ modifiers: [String]?) {
     if pressed {
         pressedKeys.insert(keycode)
@@ -131,8 +156,10 @@ private func postKey(_ keycode: UInt16, _ pressed: Bool, _ modifiers: [String]?)
         pressedKeys.remove(keycode)
     }
     if let ev = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(keycode), keyDown: pressed) {
-        let flags = buildFlags(modifiers)
-        if !flags.isEmpty { ev.flags = flags }
+        if isDarwinModifierKeyCode(keycode) {
+            ev.type = .flagsChanged
+        }
+        ev.flags = buildFlags(modifiers).union(darwinKeyClassificationFlags(for: keycode))
         ev.post(tap: .cghidEventTap)
     }
 }

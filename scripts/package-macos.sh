@@ -36,6 +36,11 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 build_go_bin() {
   local pkg="$1"
   local out="$2"
+  local tags="${3:-}"
+  local tag_args=()
+  if [ -n "$tags" ]; then
+    tag_args=(-tags "$tags")
+  fi
   if [ -n "${TAILASSIST_MAC_PREBUILT_DIR:-}" ]; then
     local name="${out##*/}"
     local go_arch native_arch source
@@ -66,22 +71,22 @@ build_go_bin() {
       echo "ERROR: universal macOS packaging requires macOS lipo" >&2
       exit 1
     fi
-    CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -tags embedui \
+    CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath ${tag_args[@]+"${tag_args[@]}"} \
       -ldflags="-s -w -X main.appVersion=${VERSION}" -o "${out}.arm64" "$pkg"
-    CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -tags embedui \
+    CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath ${tag_args[@]+"${tag_args[@]}"} \
       -ldflags="-s -w -X main.appVersion=${VERSION}" -o "${out}.amd64" "$pkg"
     lipo -create -output "$out" "${out}.arm64" "${out}.amd64"
     rm -f "${out}.arm64" "${out}.amd64"
   else
-    CGO_ENABLED=0 GOOS=darwin GOARCH="$ARCH" go build -trimpath -tags embedui \
+    CGO_ENABLED=0 GOOS=darwin GOARCH="$ARCH" go build -trimpath ${tag_args[@]+"${tag_args[@]}"} \
       -ldflags="-s -w -X main.appVersion=${VERSION}" -o "$out" "$pkg"
   fi
 }
 
 echo "==> Building darwin/${ARCH} binaries (version=${VERSION})..."
-build_go_bin ./apps/desktop "$APP_DIR/Contents/MacOS/tailassist-desktop"
-build_go_bin ./apps/agent "$APP_DIR/Contents/MacOS/tailassist-agent"
-build_go_bin ./apps/updater-helper "$APP_DIR/Contents/MacOS/tailassist-updater"
+build_go_bin ./apps/desktop "$APP_DIR/Contents/MacOS/tailassist-desktop" embedui
+build_go_bin ./apps/agent "$APP_DIR/Contents/MacOS/tailassist-agent" slim_agent
+build_go_bin ./apps/updater-helper "$APP_DIR/Contents/MacOS/tailassist-updater" ""
 
 sed -e "s|<string>0.1.0</string>|<string>${SHORT_VERSION}</string>|g" \
   apps/desktop/build/darwin/Info.plist > "$APP_DIR/Contents/Info.plist"
@@ -107,10 +112,28 @@ compile_swift_target() {
   local src="$2"
   local out="$3"
   shift 3
-  if [ -n "${CLANG_MODULE_CACHE_PATH:-}" ]; then
-    swiftc -O -target "${swift_arch}-apple-macos13.0" -module-cache-path "$CLANG_MODULE_CACHE_PATH" "$@" "$src" -o "$out"
+  local srcs=()
+  local src_count=0
+  if [ -d "$src" ]; then
+    local f
+    for f in "$src"/*.swift; do
+      if [ -f "$f" ]; then
+        srcs+=("$f")
+        src_count=$((src_count + 1))
+      fi
+    done
+    if [ "$src_count" -eq 0 ]; then
+      echo "ERROR: no Swift source files found in $src" >&2
+      exit 1
+    fi
   else
-    swiftc -O -target "${swift_arch}-apple-macos13.0" "$@" "$src" -o "$out"
+    srcs=("$src")
+    src_count=1
+  fi
+  if [ -n "${CLANG_MODULE_CACHE_PATH:-}" ]; then
+    swiftc -O -target "${swift_arch}-apple-macos13.0" -module-cache-path "$CLANG_MODULE_CACHE_PATH" ${@+"$@"} "${srcs[@]}" -o "$out"
+  else
+    swiftc -O -target "${swift_arch}-apple-macos13.0" ${@+"$@"} "${srcs[@]}" -o "$out"
   fi
 }
 
@@ -160,8 +183,8 @@ if [ "$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then
     compile_display_target x86_64 "$STAGE/tailassist-display.x86_64"
     lipo -create -output "$APP_DIR/Contents/MacOS/tailassist-display" "$STAGE/tailassist-display.arm64" "$STAGE/tailassist-display.x86_64"
     rm -f "$STAGE/tailassist-display.arm64" "$STAGE/tailassist-display.x86_64"
-    compile_swift_target arm64 apps/desktop/build/darwin/TailAssistApp.swift "$STAGE/TailAssist.arm64" "${SHELL_FRAMEWORKS[@]}"
-    compile_swift_target x86_64 apps/desktop/build/darwin/TailAssistApp.swift "$STAGE/TailAssist.x86_64" "${SHELL_FRAMEWORKS[@]}"
+    compile_swift_target arm64 apps/desktop/build/darwin/app "$STAGE/TailAssist.arm64" "${SHELL_FRAMEWORKS[@]}"
+    compile_swift_target x86_64 apps/desktop/build/darwin/app "$STAGE/TailAssist.x86_64" "${SHELL_FRAMEWORKS[@]}"
     lipo -create -output "$APP_DIR/Contents/MacOS/TailAssist" "$STAGE/TailAssist.arm64" "$STAGE/TailAssist.x86_64"
     rm -f "$STAGE/TailAssist.arm64" "$STAGE/TailAssist.x86_64"
 
@@ -176,7 +199,7 @@ if [ "$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then
     fi
     compile_display_target "$SWIFT_ARCH" "$APP_DIR/Contents/MacOS/tailassist-display"
     echo "==> Compiling native macOS AppKit + WKWebView + ScreenCaptureKit + AudioToolbox shell (${SWIFT_ARCH})..."
-    compile_swift_target "$SWIFT_ARCH" apps/desktop/build/darwin/TailAssistApp.swift "$APP_DIR/Contents/MacOS/TailAssist" "${SHELL_FRAMEWORKS[@]}"
+    compile_swift_target "$SWIFT_ARCH" apps/desktop/build/darwin/app "$APP_DIR/Contents/MacOS/TailAssist" "${SHELL_FRAMEWORKS[@]}"
     echo "==> Compiling native macOS CoreGraphics HID injector helper (${SWIFT_ARCH})..."
     compile_swift_target "$SWIFT_ARCH" apps/desktop/build/darwin/TailAssistHID.swift "$APP_DIR/Contents/MacOS/tailassist-hid" "${HID_FRAMEWORKS[@]}"
   fi

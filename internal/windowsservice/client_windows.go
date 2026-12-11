@@ -159,7 +159,11 @@ func verifyServer(conn net.Conn, c config) error {
 		return e
 	}
 	if owner == nil || owner.String() != "S-1-5-18" {
-		return errors.New("untrusted remote unlock server")
+		got := "<nil>"
+		if owner != nil {
+			got = owner.String()
+		}
+		return fmt.Errorf("untrusted remote unlock server (pipe owner %s)", got)
 	}
 
 	pid, e := pipePID(conn, true)
@@ -167,7 +171,7 @@ func verifyServer(conn net.Conn, c config) error {
 		return e
 	}
 	if pid == 0 {
-		return errors.New("untrusted remote unlock server")
+		return errors.New("untrusted remote unlock server (missing server pid)")
 	}
 
 	scm, e := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
@@ -198,7 +202,7 @@ func verifyServer(conn net.Conn, c config) error {
 		return e
 	}
 	if ssp.CurrentState != windows.SERVICE_RUNNING || ssp.ProcessId == 0 || ssp.ProcessId != pid {
-		return errors.New("untrusted remote unlock server")
+		return fmt.Errorf("untrusted remote unlock server (service state=%d svc_pid=%d pipe_pid=%d)", ssp.CurrentState, ssp.ProcessId, pid)
 	}
 
 	binaryPath, e := queryServiceBinaryPath(svcHandle)
@@ -206,7 +210,7 @@ func verifyServer(conn net.Conn, c config) error {
 		return e
 	}
 	if !matchServiceBinaryPath(binaryPath, c.ServicePath) {
-		return errors.New("untrusted remote unlock server")
+		return errors.New("untrusted remote unlock server (service binary mismatch)")
 	}
 
 	h, e := fileHash(c.ServicePath)

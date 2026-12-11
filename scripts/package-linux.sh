@@ -26,7 +26,7 @@ echo "==> Building linux/${ARCH} binaries (version=${VERSION})..."
 CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -tags embedui \
   -ldflags="-s -w -X main.appVersion=${VERSION}" \
   -o "$STAGE/tailassist-desktop" ./apps/desktop
-CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -tags embedui \
+CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -tags slim_agent \
   -ldflags="-s -w -X main.appVersion=${VERSION}" \
   -o "$STAGE/tailassist-agent" ./apps/agent
 CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath \

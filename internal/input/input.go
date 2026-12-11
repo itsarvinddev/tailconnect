@@ -32,6 +32,13 @@ type Prober interface {
 	Probe() (ready bool, hint string)
 }
 
+// UnicodeTextInjector is optionally implemented by OS injectors that can inject
+// arbitrary UTF-8 / dead-key / IME text natively (for example, Windows
+// SendInput KEYEVENTF_UNICODE or macOS CGEventKeyboardSetUnicodeString).
+type UnicodeTextInjector interface {
+	InjectText(ctx context.Context, text string) error
+}
+
 // ProbeInjector returns the backend name, readiness boolean, and an actionable
 // diagnostic hint if OS input injection is unavailable.
 func ProbeInjector(inj Injector) (backend string, ready bool, hint string) {
@@ -220,6 +227,9 @@ func (gi *GuardedInjector) InjectMapped(ctx context.Context, ev protocol.InputEv
 		return gi.injector.ReleaseAll(ctx)
 	}
 	if ev.Kind == protocol.InputTypeText {
+		if ui, ok := gi.injector.(UnicodeTextInjector); ok {
+			return ui.InjectText(ctx, ev.Text)
+		}
 		for _, stroke := range TextToKeyEvents(ev.Text) {
 			if err := gi.injector.Inject(ctx, stroke); err != nil {
 				return err

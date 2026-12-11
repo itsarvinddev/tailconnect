@@ -67,6 +67,13 @@ func countVirtual(s Status) int {
 	}
 	return n
 }
+func displayStableID(d Display) string {
+	if k := strings.TrimSpace(d.stableKey); k != "" {
+		return strings.ToLower(k)
+	}
+	return strings.ToLower(strings.TrimSpace(d.ID))
+}
+
 func addedVDDOutput(before, after Status, base int) (Display, bool) {
 	if countVirtual(before) != base || countVirtual(after) != base+1 {
 		return Display{}, false
@@ -74,7 +81,7 @@ func addedVDDOutput(before, after Status, base int) (Display, bool) {
 	old := map[string]bool{}
 	for _, d := range before.Displays {
 		if d.Virtual {
-			old[strings.ToLower(d.ID)] = false
+			old[displayStableID(d)] = false
 		}
 	}
 	var added Display
@@ -82,7 +89,7 @@ func addedVDDOutput(before, after Status, base int) (Display, bool) {
 		if !d.Virtual {
 			continue
 		}
-		id := strings.ToLower(d.ID)
+		id := displayStableID(d)
 		if _, ok := old[id]; ok {
 			old[id] = true
 		} else {
@@ -123,6 +130,18 @@ func isVDD(name, id string) bool {
 func hasDisplayID(s Status, id string) bool {
 	for _, d := range s.Displays {
 		if strings.EqualFold(d.ID, id) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDisplayStableID(s Status, stableID string) bool {
+	if stableID == "" {
+		return false
+	}
+	for _, d := range s.Displays {
+		if d.Virtual && displayStableID(d) == stableID {
 			return true
 		}
 	}

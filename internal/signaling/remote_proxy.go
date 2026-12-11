@@ -29,11 +29,6 @@ var (
 	proxyLinkLocalV6    = netip.MustParsePrefix("fe80::/10")
 )
 
-func isLoopbackCaller(r *http.Request) bool {
-	ip := net.ParseIP(remoteHost(r.RemoteAddr))
-	return ip != nil && ip.IsLoopback()
-}
-
 // validateRemoteTarget parses and validates target host[:port] for the local
 // Desktop App's same-origin App-to-App proxy, blocking SSRF toward cloud
 // metadata / link-local endpoints and malformed host strings.
@@ -118,25 +113,6 @@ func isBlockedRemoteProxyPath(cleanPath string) bool {
 		cleanPath == "/api/local" ||
 		strings.HasPrefix(cleanPath, "/api/remote/") ||
 		cleanPath == "/api/remote"
-}
-
-func rejectCrossOriginLoopbackRequest(w http.ResponseWriter, r *http.Request) bool {
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
-		writeError(w, http.StatusForbidden, "origin_rejected", "cross-site requests are not allowed on local bridge endpoints")
-		return false
-	}
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		u, err := url.Parse(origin)
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		if err != nil || u.Scheme != scheme || !strings.EqualFold(u.Host, r.Host) || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" {
-			writeError(w, http.StatusForbidden, "origin_rejected", "local bridge endpoints require a same-origin request")
-			return false
-		}
-	}
-	return true
 }
 
 func isFunnelPort(targetHost string) bool {
@@ -726,11 +702,11 @@ func (s *Server) newRemoteProxyTransport(useTsnet bool, dialIP, tlsServerName, h
 // host, dialing directly via embedded tsnet when targeting a tailnet peer so
 // Desktop App <-> Desktop App works even without system Tailscale or DNS.
 func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
-		writeError(w, http.StatusForbidden, "loopback_only", "remote peer proxy is restricted to the local Desktop App")
+	if !requireLoopbackLocal(w, r) {
 		return
 	}
-	if !rejectCrossOriginLoopbackRequest(w, r) {
+	if s.disableRemoteProxy {
+		writeError(w, http.StatusServiceUnavailable, "remote_proxy_disabled", "remote peer proxy is disabled")
 		return
 	}
 
@@ -822,11 +798,11 @@ type remoteProbeResponse struct {
 // local Desktop App (trying HTTPS first, then falling back to HTTP :80 for
 // Tailscale direct-IP peers) and returns the ready-to-use /api/remote/... prefix.
 func (s *Server) handleRemoteProbe(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
-		writeError(w, http.StatusForbidden, "loopback_only", "remote probe is restricted to the local Desktop App")
+	if !requireLoopbackLocal(w, r) {
 		return
 	}
-	if !rejectCrossOriginLoopbackRequest(w, r) {
+	if s.disableRemoteProxy {
+		writeError(w, http.StatusServiceUnavailable, "remote_proxy_disabled", "remote peer proxy is disabled")
 		return
 	}
 

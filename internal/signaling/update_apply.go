@@ -4,10 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
-	"net/url"
-	"strings"
 	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/updater"
@@ -38,21 +35,12 @@ func (s *Server) handleSystemUpdateApply(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET or POST")
 		return
 	}
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		writeError(w, http.StatusUnsupportedMediaType, "json_required", "update installation requires application/json")
+	if !requireJSONContentType(w, r) {
 		return
 	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		parsed, err := url.Parse(origin)
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		if err != nil || parsed.Scheme != scheme || !strings.EqualFold(parsed.Host, r.Host) || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Path != "" {
-			writeError(w, http.StatusForbidden, "origin_not_allowed", "update installation requires the same origin")
-			return
-		}
+	if isCrossSiteFetch(r) || !isSameOriginHeader(r) {
+		writeError(w, http.StatusForbidden, "origin_not_allowed", "update installation requires the same origin")
+		return
 	}
 	if s.updateApplier == nil || s.onUpdateReady == nil {
 		writeError(w, http.StatusServiceUnavailable, "update_install_unavailable", "automatic installation is unavailable; use the package installer")

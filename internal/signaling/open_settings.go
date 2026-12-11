@@ -152,6 +152,12 @@ func triggerDarwinScreenRecordingPrompt() {
 // (e.g. macOS Privacy & Security -> Accessibility or Screen Recording) directly
 // on the host machine. Host-only (never registered on guestMux).
 func (s *Server) handleOpenSystemSettings(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHostAccess(w, r) {
+		return
+	}
+	if isStateChangingMethod(r.Method) && !requireJSONContentType(w, r) {
+		return
+	}
 	var req openSettingsRequest
 	_ = decodeOptionalJSON(r.Body, &req)
 	pane := strings.ToLower(strings.TrimSpace(req.Pane))

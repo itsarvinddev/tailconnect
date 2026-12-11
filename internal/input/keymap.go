@@ -97,6 +97,94 @@ var hidToDarwinKeyCode = map[uint16]uint16{
 	228: 0x3E, 229: 0x3C, 230: 0x3D, 231: 0x36,
 }
 
+// WindowsSet1Scan describes a PS/2 Set-1 hardware scan code and whether the
+// Win32 SendInput KEYEVENTF_EXTENDEDKEY (0xE0 prefix) flag is required.
+type WindowsSet1Scan struct {
+	Scan     uint16
+	Extended bool
+}
+
+// USB HID Usage Page 0x07 -> PS/2 Set-1 hardware make codes for Win32 SendInput
+// KEYEVENTF_SCANCODE. Sending hardware scan codes lets Windows translate keys
+// through the host's active keyboard layout (AZERTY, QWERTZ, Dvorak, JIS, etc.)
+// instead of forcing US-QWERTY virtual keys.
+//
+// Pause (HID 72, E1 1D 45) is intentionally omitted so injector_windows falls
+// back to VK_PAUSE (0x13).
+var hidToWindowsSet1Scan = map[uint16]WindowsSet1Scan{
+	// A-Z
+	4: {0x1E, false}, 5: {0x30, false}, 6: {0x2E, false}, 7: {0x20, false}, 8: {0x12, false},
+	9: {0x21, false}, 10: {0x22, false}, 11: {0x23, false}, 12: {0x17, false}, 13: {0x24, false},
+	14: {0x25, false}, 15: {0x26, false}, 16: {0x32, false}, 17: {0x31, false}, 18: {0x18, false},
+	19: {0x19, false}, 20: {0x10, false}, 21: {0x13, false}, 22: {0x1F, false}, 23: {0x14, false},
+	24: {0x16, false}, 25: {0x2F, false}, 26: {0x11, false}, 27: {0x2D, false}, 28: {0x15, false},
+	29: {0x2C, false},
+	// 1-0
+	30: {0x02, false}, 31: {0x03, false}, 32: {0x04, false}, 33: {0x05, false}, 34: {0x06, false},
+	35: {0x07, false}, 36: {0x08, false}, 37: {0x09, false}, 38: {0x0A, false}, 39: {0x0B, false},
+	// Control & punctuation
+	40: {0x1C, false}, // Enter
+	41: {0x01, false}, // Escape
+	42: {0x0E, false}, // Backspace
+	43: {0x0F, false}, // Tab
+	44: {0x39, false}, // Space
+	45: {0x0C, false}, // Minus
+	46: {0x0D, false}, // Equal
+	47: {0x1A, false}, // LeftBrace
+	48: {0x1B, false}, // RightBrace
+	49: {0x2B, false}, // Backslash
+	50: {0x2B, false}, // NonUSHash (ISO physical key shares 0x2B)
+	51: {0x27, false}, // Semicolon
+	52: {0x28, false}, // Apostrophe
+	53: {0x29, false}, // Grave
+	54: {0x33, false}, // Comma
+	55: {0x34, false}, // Dot
+	56: {0x35, false}, // Slash
+	57: {0x3A, false}, // CapsLock
+	// F1-F12
+	58: {0x3B, false}, 59: {0x3C, false}, 60: {0x3D, false}, 61: {0x3E, false},
+	62: {0x3F, false}, 63: {0x40, false}, 64: {0x41, false}, 65: {0x42, false},
+	66: {0x43, false}, 67: {0x44, false}, 68: {0x57, false}, 69: {0x58, false},
+	// System & navigation
+	70: {0x37, true},  // PrintScreen (E0 37)
+	71: {0x46, false}, // ScrollLock
+	73: {0x52, true},  // Insert
+	74: {0x47, true},  // Home
+	75: {0x49, true},  // PageUp
+	76: {0x53, true},  // Delete
+	77: {0x4F, true},  // End
+	78: {0x51, true},  // PageDown
+	79: {0x4D, true},  // Right
+	80: {0x4B, true},  // Left
+	81: {0x50, true},  // Down
+	82: {0x48, true},  // Up
+	// Numeric keypad
+	83: {0x45, true},  // NumLock (E0 45 in Win32 SendInput)
+	84: {0x35, true},  // KP Slash
+	85: {0x37, false}, // KP Asterisk
+	86: {0x4A, false}, // KP Minus
+	87: {0x4E, false}, // KP Plus
+	88: {0x1C, true},  // KP Enter
+	89: {0x4F, false}, 90: {0x50, false}, 91: {0x51, false},
+	92: {0x4B, false}, 93: {0x4C, false}, 94: {0x4D, false},
+	95: {0x47, false}, 96: {0x48, false}, 97: {0x49, false},
+	98: {0x52, false}, 99: {0x53, false}, // KP 0, KP Dot
+	// International & menu keys
+	100: {0x56, false}, // IntlBackslash (ISO 102nd key)
+	101: {0x5D, true},  // ContextMenu
+	135: {0x73, false}, // IntlRo (JIS/ABNT2)
+	137: {0x7D, false}, // IntlYen (JIS)
+	// Modifiers
+	224: {0x1D, false}, // LeftCtrl
+	225: {0x2A, false}, // LeftShift
+	226: {0x38, false}, // LeftAlt
+	227: {0x5B, true},  // LeftMeta (LWin)
+	228: {0x1D, true},  // RightCtrl
+	229: {0x36, false}, // RightShift
+	230: {0x38, true},  // RightAlt (AltGr)
+	231: {0x5C, true},  // RightMeta (RWin)
+}
+
 // HIDToLinuxEvdev translates a USB HID scancode to a Linux evdev KEY_* code.
 func HIDToLinuxEvdev(hidCode uint16) (uint16, bool) {
 	code, ok := hidToLinuxEvdev[hidCode]
@@ -107,6 +195,16 @@ func HIDToLinuxEvdev(hidCode uint16) (uint16, bool) {
 func HIDToWindowsVK(hidCode uint16) (uint16, bool) {
 	code, ok := hidToWindowsVK[hidCode]
 	return code, ok
+}
+
+// HIDToWindowsSet1ScanCode translates a USB HID scancode to a PS/2 Set-1
+// hardware scan code and extended-key flag for Win32 SendInput KEYEVENTF_SCANCODE.
+func HIDToWindowsSet1ScanCode(hidCode uint16) (scan uint16, extended bool, ok bool) {
+	entry, found := hidToWindowsSet1Scan[hidCode]
+	if !found {
+		return 0, false, false
+	}
+	return entry.Scan, entry.Extended, true
 }
 
 // HIDToDarwinKeyCode translates a USB HID scancode to a macOS CGKeyCode.

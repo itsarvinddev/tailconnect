@@ -1,6 +1,10 @@
 package input
 
-import "github.com/itsarvinddev/tailassist/internal/protocol"
+import (
+	"unicode/utf16"
+
+	"github.com/itsarvinddev/tailassist/internal/protocol"
+)
 
 const hidLeftShift uint16 = 225
 
@@ -81,4 +85,43 @@ func TextToKeyEvents(text string) []protocol.InputEvent {
 		}
 	}
 	return out
+}
+
+// UnicodeKeyStep represents one atomic Win32 SendInput keyboard step produced
+// when injecting arbitrary UTF-8 text (including international dead keys,
+// accents, CJK, and emoji surrogate pairs).
+type UnicodeKeyStep struct {
+	IsScanCode bool
+	Code       uint16 // Set-1 scan code when IsScanCode, otherwise UTF-16 code unit
+}
+
+// TextToWindowsUnicodeSteps converts arbitrary UTF-8 text into Win32 SendInput
+// steps: CR/LF newlines become hardware Enter (Set-1 0x1C), tabs become
+// hardware Tab (Set-1 0x0F), and all other runes become UTF-16 code units for
+// KEYEVENTF_UNICODE (preserving surrogate pairs for non-BMP characters).
+func TextToWindowsUnicodeSteps(text string) []UnicodeKeyStep {
+	runes := []rune(text)
+	steps := make([]UnicodeKeyStep, 0, len(runes))
+	for idx := 0; idx < len(runes); idx++ {
+		r := runes[idx]
+		switch r {
+		case '\r':
+			if idx+1 < len(runes) && runes[idx+1] == '\n' {
+				idx++
+			}
+			steps = append(steps, UnicodeKeyStep{IsScanCode: true, Code: 0x1C})
+		case '\n':
+			steps = append(steps, UnicodeKeyStep{IsScanCode: true, Code: 0x1C})
+		case '\t':
+			steps = append(steps, UnicodeKeyStep{IsScanCode: true, Code: 0x0F})
+		default:
+			if r < 0x20 {
+				continue
+			}
+			for _, u := range utf16.Encode([]rune{r}) {
+				steps = append(steps, UnicodeKeyStep{Code: u})
+			}
+		}
+	}
+	return steps
 }

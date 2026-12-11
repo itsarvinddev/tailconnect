@@ -191,7 +191,7 @@ if ($Uninstall) {
   exit 0
 }
 
-$Files = @('tailassist-windows-service.exe','tailassist-desktop.exe','tailassist-agent.exe','tailassist-updater.exe','tailassist-desktop.exe.manifest','ffmpeg.exe','tailassist.ico','Install-RemoteUnlock.ps1','Install-VirtualDisplay.ps1','LICENSE','README.md')
+$Files = @('tailassist-windows-service.exe','tailassist-desktop.exe','tailassist-agent.exe','tailassist-updater.exe','tailassist-win-capture.exe','tailassist-desktop.exe.manifest','ffmpeg.exe','tailassist.ico','Install-RemoteUnlock.ps1','Install-VirtualDisplay.ps1','LICENSE','README.md')
 $Required = @('tailassist-windows-service.exe','tailassist-desktop.exe','tailassist-agent.exe','Install-RemoteUnlock.ps1','Install-VirtualDisplay.ps1')
 # All package, running-host and file-lock checks precede stopping a working service.
 foreach ($File in $Required) {

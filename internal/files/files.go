@@ -536,3 +536,24 @@ func (m *Manager) SetDeliveryError(id, message string) Transfer {
 	}
 	return Transfer{}
 }
+
+// Close flushes and closes any open staging file handles held by in-progress
+// transfers so OS file locks (notably on Windows) are released cleanly.
+func (m *Manager) Close() error {
+	m.mu.Lock()
+	entries := make([]*transferEntry, 0, len(m.transfers))
+	for _, entry := range m.transfers {
+		entries = append(entries, entry)
+	}
+	m.mu.Unlock()
+
+	var errs []error
+	for _, entry := range entries {
+		entry.ioMu.Lock()
+		if err := closeStageFileLocked(entry); err != nil {
+			errs = append(errs, err)
+		}
+		entry.ioMu.Unlock()
+	}
+	return errors.Join(errs...)
+}

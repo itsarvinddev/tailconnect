@@ -149,7 +149,7 @@ func (b *windowsBackend) createVDD(ctx context.Context, m Mode) (Display, error)
 	// The upstream count command has no per-output ownership token. Never roll
 	// back an unconfirmed result: an external manager may have changed topology.
 	var added Display
-	deadline := time.NewTimer(8 * time.Second)
+	deadline := time.NewTimer(12 * time.Second)
 	defer deadline.Stop()
 	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
@@ -174,11 +174,12 @@ func (b *windowsBackend) createVDD(ctx context.Context, m Mode) (Display, error)
 			}
 			added = candidate
 			b.ownedID = added.ID
+			b.ownedKey = displayStableID(added)
 			b.baseCount = base
 			b.ownedTopology = virtualTopology(after)
 			b.pending = false
 			if e = b.setMode(ctx, added.ID, m); e != nil {
-				rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 8*time.Second)
+				rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 12*time.Second)
 				rbErr := b.removeVDD(rollbackCtx, added.ID)
 				rollbackCancel()
 				if rbErr != nil {
@@ -192,15 +193,23 @@ func (b *windowsBackend) createVDD(ctx context.Context, m Mode) (Display, error)
 	}
 }
 func (b *windowsBackend) removeVDD(ctx context.Context, id string) error {
-	if id == "" || id != b.ownedID {
+	if id == "" || (b.ownedID == "" && b.ownedKey == "") {
 		return ErrNotFound
 	}
 	s, e := b.status(ctx)
 	if e != nil {
 		return e
 	}
-	if !hasDisplayID(s, b.ownedID) {
+	if !strings.EqualFold(id, b.ownedID) {
+		return ErrNotFound
+	}
+	ownedPresent := hasDisplayStableID(s, b.ownedKey)
+	if b.ownedKey == "" {
+		ownedPresent = hasDisplayID(s, b.ownedID)
+	}
+	if !ownedPresent {
 		b.ownedID = ""
+		b.ownedKey = ""
 		b.ownedTopology = ""
 		b.pending = false
 		return nil
@@ -217,7 +226,7 @@ func (b *windowsBackend) removeVDD(ctx context.Context, id string) error {
 	}
 	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
-	timeout := time.NewTimer(8 * time.Second)
+	timeout := time.NewTimer(12 * time.Second)
 	defer timeout.Stop()
 	for {
 		select {
@@ -230,15 +239,17 @@ func (b *windowsBackend) removeVDD(ctx context.Context, id string) error {
 			if e != nil {
 				continue
 			}
-			if !hasDisplayID(after, b.ownedID) {
-				b.ownedID = ""
-				b.ownedTopology = ""
-				b.pending = false
-				return nil
-			}
 			configured, countErr := configuredVDDCount()
-			if countErr == nil && configured == b.baseCount && countVDD(after) == b.baseCount {
+			if countErr != nil || configured != b.baseCount || countVDD(after) != b.baseCount {
+				continue
+			}
+			stillPresent := hasDisplayStableID(after, b.ownedKey)
+			if b.ownedKey == "" {
+				stillPresent = hasDisplayID(after, b.ownedID)
+			}
+			if !stillPresent {
 				b.ownedID = ""
+				b.ownedKey = ""
 				b.ownedTopology = ""
 				b.pending = false
 				return nil
@@ -252,7 +263,7 @@ func virtualTopology(s Status) string {
 	var ids []string
 	for _, d := range s.Displays {
 		if d.Virtual {
-			ids = append(ids, strings.ToLower(d.ID))
+			ids = append(ids, displayStableID(d))
 		}
 	}
 	sort.Strings(ids)

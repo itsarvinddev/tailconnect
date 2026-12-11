@@ -699,7 +699,90 @@ func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string
 	s.inputErrMu.Lock()
 	s.lastInputErr = ""
 	s.inputErrMu.Unlock()
+	switch ev.Kind {
+	case protocol.InputMouseWheel, protocol.InputKeyDown, protocol.InputTypeText:
+		s.scheduleStaticRefinement()
+	case protocol.InputMouseButton:
+		if !ev.Pressed {
+			s.scheduleStaticRefinement()
+		}
+	}
 	return nil
+}
+
+const (
+	defaultStaticRefineDelay    = 450 * time.Millisecond
+	defaultStaticRefineCooldown = 1500 * time.Millisecond
+)
+
+// scheduleStaticRefinement debounces a single on-demand keyframe shortly after
+// scrolling, typing, or drag-release settles so compressed motion frames snap
+// immediately back to crisp text without spamming keyframes during continuous input.
+func (s *Server) scheduleStaticRefinement() {
+	if s.capturer == nil {
+		return
+	}
+	if _, ok := s.capturer.(capture.KeyframeRequester); !ok {
+		return
+	}
+
+	s.staticRefineMu.Lock()
+	if s.staticRefineClosed {
+		s.staticRefineMu.Unlock()
+		return
+	}
+	delay := s.staticRefineDelay
+	if delay <= 0 {
+		delay = defaultStaticRefineDelay
+	}
+	cooldown := s.staticRefineCooldown
+	if cooldown <= 0 {
+		cooldown = defaultStaticRefineCooldown
+	}
+	if s.staticRefineTimer != nil {
+		s.staticRefineTimer.Stop()
+	}
+	s.staticRefineSeq++
+	seq := s.staticRefineSeq
+	s.staticRefineTimer = time.AfterFunc(delay, func() {
+		s.fireStaticRefinement(seq, cooldown)
+	})
+	s.staticRefineMu.Unlock()
+}
+
+func (s *Server) fireStaticRefinement(seq uint64, cooldown time.Duration) {
+	s.staticRefineMu.Lock()
+	if s.staticRefineClosed || seq != s.staticRefineSeq {
+		s.staticRefineMu.Unlock()
+		return
+	}
+	now := time.Now()
+	if !s.lastStaticRefine.IsZero() && now.Sub(s.lastStaticRefine) < cooldown {
+		s.staticRefineTimer = nil
+		s.staticRefineMu.Unlock()
+		return
+	}
+	s.lastStaticRefine = now
+	s.staticRefineTimer = nil
+	s.staticRefineMu.Unlock()
+
+	if s.capturer == nil || !s.capturer.IsRunning() {
+		return
+	}
+	if kr, ok := s.capturer.(capture.KeyframeRequester); ok {
+		_ = kr.RequestKeyframe()
+	}
+}
+
+func (s *Server) stopStaticRefinement() {
+	s.staticRefineMu.Lock()
+	s.staticRefineClosed = true
+	s.staticRefineSeq++
+	if s.staticRefineTimer != nil {
+		s.staticRefineTimer.Stop()
+		s.staticRefineTimer = nil
+	}
+	s.staticRefineMu.Unlock()
 }
 
 func (s *Server) handleRoomStats(w http.ResponseWriter, r *http.Request) {

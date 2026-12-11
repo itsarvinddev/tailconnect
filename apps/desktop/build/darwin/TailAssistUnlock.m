@@ -238,6 +238,23 @@ static NSMutableSet<NSNumber *> *keys, *buttons;
 static NSMutableSet<NSValue *> *authorizedPeers;
 static CGPoint pointerPoint;
 static CGEventFlags modifierFlags;
+static CGEventFlags keyClassificationFlags(CGKeyCode code) {
+    switch (code) {
+    case 0x7B: case 0x7C: case 0x7D: case 0x7E: // Left, Right, Down, Up arrows (Spaces / Mission Control)
+        return kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn;
+    case 0x7A: case 0x78: case 0x63: case 0x76: case 0x60: case 0x61: // F1-F6
+    case 0x62: case 0x64: case 0x65: case 0x6D: case 0x67: case 0x6F: // F7-F12
+    case 0x69: case 0x6B: case 0x71: case 0x6A: case 0x40: case 0x4F: case 0x50: case 0x5A: // F13-F20
+    case 0x72: case 0x73: case 0x74: case 0x75: case 0x77: case 0x79: // Help, Home, PgUp, FwdDel, End, PgDn
+        return kCGEventFlagMaskSecondaryFn;
+    case 0x41: case 0x43: case 0x45: case 0x47: case 0x4B: case 0x4C: case 0x4E: case 0x51:
+    case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57: case 0x58: case 0x59:
+    case 0x5B: case 0x5C: // Numeric keypad
+        return kCGEventFlagMaskNumericPad;
+    default:
+        return 0;
+    }
+}
 static CGEventRef keyboardEvent(CGKeyCode code, bool pressed, CGEventFlags flags) {
     CGEventRef event = CGEventCreateKeyboardEvent(NULL, code, pressed);
     if (!event) return NULL;
@@ -249,7 +266,7 @@ static CGEventRef keyboardEvent(CGKeyCode code, bool pressed, CGEventFlags flags
         break;
     default: break;
     }
-    CGEventSetFlags(event, flags);
+    CGEventSetFlags(event, flags | keyClassificationFlags(code));
     return event;
 }
 static void releaseAll(void) {
@@ -362,6 +379,7 @@ static NSString *inject(NSDictionary *event) {
         return nil;
     }
     CGEventRef ev = NULL;
+    CGEventFlags extraFlags = 0;
     if ([kind isEqual:@"key_down"] || [kind isEqual:@"key_up"]) {
         if (!event[@"keycode"])
             return @"missing macOS keycode";
@@ -373,6 +391,7 @@ static NSString *inject(NSDictionary *event) {
             [keys addObject:@(key)];
         else
             [keys removeObject:@(key)];
+        extraFlags = keyClassificationFlags((CGKeyCode)key);
         ev = keyboardEvent(key, down, 0);
     } else if ([kind isEqual:@"type_text"]) {
         NSString *text = event[@"text"];
@@ -446,7 +465,7 @@ static NSString *inject(NSDictionary *event) {
     if (!ev)
         return @"CoreGraphics could not create the input event";
     modifierFlags = flagsFor([event[@"modifiers"] isKindOfClass:NSArray.class] ? event[@"modifiers"] : @[]);
-    CGEventSetFlags(ev, modifierFlags);
+    CGEventSetFlags(ev, modifierFlags | extraFlags);
     CGEventPost(kCGHIDEventTap, ev);
     CFRelease(ev);
     return nil;
@@ -832,14 +851,25 @@ static int selfTest(void) {
     CGEventRef modifier = keyboardEvent(0x37, true, kCGEventFlagMaskCommand);
     CGEventRef release = keyboardEvent(0x37, false, 0);
     CGEventRef letter = keyboardEvent(0, true, 0);
-    BOOL eventsValid = modifier && release && letter &&
+    CGEventRef spacesLeft = keyboardEvent(0x7B, true, kCGEventFlagMaskControl);
+    CGEventRef fnHome = keyboardEvent(0x73, true, 0);
+    CGEventRef numpad5 = keyboardEvent(0x57, true, 0);
+    CGEventFlags expectedSpaces = kCGEventFlagMaskControl | kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn;
+    BOOL eventsValid = modifier && release && letter && spacesLeft && fnHome && numpad5 &&
         CGEventGetType(modifier) == kCGEventFlagsChanged &&
         CGEventGetFlags(modifier) == kCGEventFlagMaskCommand &&
         CGEventGetType(release) == kCGEventFlagsChanged && CGEventGetFlags(release) == 0 &&
-        CGEventGetType(letter) == kCGEventKeyDown;
+        CGEventGetType(letter) == kCGEventKeyDown &&
+        CGEventGetType(spacesLeft) == kCGEventKeyDown &&
+        (CGEventGetFlags(spacesLeft) & expectedSpaces) == expectedSpaces &&
+        (CGEventGetFlags(fnHome) & kCGEventFlagMaskSecondaryFn) == kCGEventFlagMaskSecondaryFn &&
+        (CGEventGetFlags(numpad5) & kCGEventFlagMaskNumericPad) == kCGEventFlagMaskNumericPad;
     if (modifier) CFRelease(modifier);
     if (release) CFRelease(release);
     if (letter) CFRelease(letter);
+    if (spacesLeft) CFRelease(spacesLeft);
+    if (fnHome) CFRelease(fnHome);
+    if (numpad5) CFRelease(numpad5);
     if (!eventsValid) return 10;
     int owner = 1, other = 2;
     NSString *token = @"01234567890123456789012345678901234567890123";

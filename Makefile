@@ -1,5 +1,5 @@
 SHELL := /usr/bin/env bash
-.PHONY: all dev dev-agent dev-web build build-web build-go test test-go test-web lint lint-go lint-web fmt clean check gen-icons package-linux package-macos package-windows package-all
+.PHONY: all dev dev-agent dev-web build build-web build-go test test-go test-web e2e lint lint-go lint-web fmt clean check gen-icons package-linux package-macos package-windows package-all
 
 BIN_DIR := bin
 DIST_DIR := dist
@@ -39,6 +39,10 @@ test-web:
 	bun run typecheck
 	bun run test:web
 	bun run test:worker
+
+e2e: build
+	bun run bench:cdp
+	bun run test:e2e
 
 lint: lint-go lint-web
 

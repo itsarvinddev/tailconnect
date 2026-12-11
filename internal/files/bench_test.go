@@ -76,6 +76,7 @@ func TestReadChunkRejectsInvalidBounds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
+	defer func() { _ = mgr.Close() }()
 	tr, _ := mgr.CreateOffer(Offer{FileName: "a.txt", SizeBytes: 4})
 	_, _ = mgr.Approve(tr.ID)
 	_, _ = mgr.WriteChunk(tr.ID, 0, []byte("test"))

@@ -224,11 +224,7 @@ type localInputEnvelope struct {
 }
 
 func (s *Server) handleLocalInputWS(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
-		writeError(w, http.StatusForbidden, "loopback_only", "local input bridge is restricted to the local Desktop App")
-		return
-	}
-	if !rejectCrossOriginLoopbackRequest(w, r) {
+	if !requireLoopbackLocal(w, r) {
 		return
 	}
 	if s.injector == nil {
@@ -338,11 +334,7 @@ func (s *Server) injectLocalMemberEvent(ctx context.Context, ev protocol.InputEv
 // handleLocalInputRelease immediately releases all held local virtual keys and
 // mouse buttons (invoked when a sharing member clicks Stop Control or Stop Share).
 func (s *Server) handleLocalInputRelease(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
-		writeError(w, http.StatusForbidden, "loopback_only", "local input release is restricted to the local Desktop App")
-		return
-	}
-	if !rejectCrossOriginLoopbackRequest(w, r) {
+	if !requireLoopbackLocal(w, r) {
 		return
 	}
 	if s.injector != nil {
@@ -361,11 +353,7 @@ func (s *Server) handleLocalInputRelease(w http.ResponseWriter, r *http.Request)
 // BOTH directions (A <-> B).
 
 func (s *Server) handleLocalClipboardRead(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
-		writeError(w, http.StatusForbidden, "loopback_only", "local clipboard bridge is restricted to the local Desktop App")
-		return
-	}
-	if !rejectCrossOriginLoopbackRequest(w, r) {
+	if !requireLoopbackLocal(w, r) {
 		return
 	}
 	if s.clipboardSyncer == nil {
@@ -404,11 +392,7 @@ func (s *Server) handleLocalClipboardRead(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleLocalClipboardWrite(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
-		writeError(w, http.StatusForbidden, "loopback_only", "local clipboard bridge is restricted to the local Desktop App")
-		return
-	}
-	if !rejectCrossOriginLoopbackRequest(w, r) {
+	if !requireLoopbackLocal(w, r) {
 		return
 	}
 	if s.clipboardSyncer == nil {
@@ -481,11 +465,7 @@ func (s *Server) handleLocalClipboardWrite(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleLocalOverlayStatus(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
-		writeError(w, http.StatusForbidden, "loopback_only", "local overlay bridge is restricted to the local Desktop App")
-		return
-	}
-	if !rejectCrossOriginLoopbackRequest(w, r) {
+	if !requireLoopbackLocal(w, r) {
 		return
 	}
 	var hud overlay.HUDState
@@ -501,11 +481,7 @@ func (s *Server) handleLocalOverlayStatus(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleLocalOverlayHUD(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
-		writeError(w, http.StatusForbidden, "loopback_only", "local overlay bridge is restricted to the local Desktop App")
-		return
-	}
-	if !rejectCrossOriginLoopbackRequest(w, r) {
+	if !requireLoopbackLocal(w, r) {
 		return
 	}
 	var req overlay.HUDState
@@ -520,11 +496,7 @@ func (s *Server) handleLocalOverlayHUD(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLocalOverlayAnnotation(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
-		writeError(w, http.StatusForbidden, "loopback_only", "local overlay bridge is restricted to the local Desktop App")
-		return
-	}
-	if !rejectCrossOriginLoopbackRequest(w, r) {
+	if !requireLoopbackLocal(w, r) {
 		return
 	}
 	var ev protocol.AnnotationEvent
@@ -543,11 +515,7 @@ func (s *Server) handleLocalOverlayAnnotation(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleLocalOverlayCursor(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
-		writeError(w, http.StatusForbidden, "loopback_only", "local overlay bridge is restricted to the local Desktop App")
-		return
-	}
-	if !rejectCrossOriginLoopbackRequest(w, r) {
+	if !requireLoopbackLocal(w, r) {
 		return
 	}
 	var ev protocol.RemoteCursorEvent
@@ -562,11 +530,7 @@ func (s *Server) handleLocalOverlayCursor(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleLocalOverlayClear(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
-		writeError(w, http.StatusForbidden, "loopback_only", "local overlay bridge is restricted to the local Desktop App")
-		return
-	}
-	if !rejectCrossOriginLoopbackRequest(w, r) {
+	if !requireLoopbackLocal(w, r) {
 		return
 	}
 	if s.overlay != nil {
@@ -621,22 +585,14 @@ func (s *Server) buildLocalShareStatus(ctx context.Context) localShareStatusResp
 }
 
 func (s *Server) handleLocalShareStatus(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
-		writeError(w, http.StatusForbidden, "loopback_only", "local share status is restricted to the local Desktop App")
-		return
-	}
-	if !rejectCrossOriginLoopbackRequest(w, r) {
+	if !requireLoopbackLocal(w, r) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.buildLocalShareStatus(r.Context()))
 }
 
 func (s *Server) handleLocalShareStop(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
-		writeError(w, http.StatusForbidden, "loopback_only", "local share stop is restricted to the local Desktop App")
-		return
-	}
-	if !rejectCrossOriginLoopbackRequest(w, r) {
+	if !requireLoopbackLocal(w, r) {
 		return
 	}
 	s.localShareOpMu.Lock()
@@ -675,11 +631,7 @@ func parseRemoteProxyPrefix(proxyPrefix, fallbackHost string) (scheme, targetHos
 // the encoded H.264/VP8 + Opus stream directly into a remote TailAssist room's
 // HostMiniSFU under participant_id = "p_share_<participantID>".
 func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
-		writeError(w, http.StatusForbidden, "loopback_only", "local screen publisher is restricted to the local Desktop App")
-		return
-	}
-	if !rejectCrossOriginLoopbackRequest(w, r) {
+	if !requireLoopbackLocal(w, r) {
 		return
 	}
 	if s.capturer == nil {

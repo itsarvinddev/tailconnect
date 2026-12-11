@@ -2,7 +2,6 @@ package signaling
 
 import (
 	"errors"
-	"mime"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -98,12 +97,7 @@ func resolveDefaultBrowserCommand(goos, targetURL string, lookPath func(string) 
 // handleOpenExternalURL opens a verified Tailscale login or admin URL directly
 // in the host user's OS default web browser. Host-only (never on guestMux).
 func (s *Server) handleOpenExternalURL(w http.ResponseWriter, r *http.Request) {
-	if !requireLocalSystemAction(w, r) {
-		return
-	}
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		writeError(w, http.StatusUnsupportedMediaType, "json_required", "open-url requires application/json")
+	if !s.requireLocalAdmin(w, r, true) {
 		return
 	}
 	var req openExternalURLRequest

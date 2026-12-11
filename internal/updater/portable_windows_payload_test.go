@@ -16,7 +16,7 @@ func TestWindowsPortableUpdatesServiceAndInstallerPayloadAsOneUnit(t *testing.T)
 	if err := os.MkdirAll(payload, 0700); err != nil {
 		t.Fatal(err)
 	}
-	wanted := []string{"tailassist-desktop.exe", "tailassist-agent.exe", "tailassist-updater.exe", "tailassist-windows-service.exe", "tailassist-desktop.exe.manifest", "ffmpeg.exe", "Install-RemoteUnlock.ps1", "Install-VirtualDisplay.ps1", "Install-TailAssist.ps1", "tailassist.ico", "LICENSE", "README.md"}
+	wanted := []string{"tailassist-desktop.exe", "tailassist-agent.exe", "tailassist-updater.exe", "tailassist-windows-service.exe", "tailassist-win-capture.exe", "tailassist-desktop.exe.manifest", "ffmpeg.exe", "Install-RemoteUnlock.ps1", "Install-VirtualDisplay.ps1", "Install-TailAssist.ps1", "tailassist.ico", "LICENSE", "README.md"}
 	candidate := map[string][]byte{}
 	for _, name := range wanted {
 		data := []byte("new portable bytes: " + name)

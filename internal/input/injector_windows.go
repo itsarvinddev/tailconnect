@@ -45,23 +45,20 @@ const (
 
 	keyEventFExtendedKey = 0x0001
 	keyEventFKeyUp       = 0x0002
+	keyEventFUnicode     = 0x0004
+	keyEventFScanCode    = 0x0008
 
-	vkLShift   uint16 = 0xA0
-	vkRShift   uint16 = 0xA1
-	vkLControl uint16 = 0xA2
-	vkRControl uint16 = 0xA3
-	vkLMenu    uint16 = 0xA4
-	vkRMenu    uint16 = 0xA5
-	vkLWin     uint16 = 0x5B
-	vkRWin     uint16 = 0x5C
+	hidLeftCtrl   uint16 = 224
+	hidLeftAlt    uint16 = 226
+	hidLeftMeta   uint16 = 227
+	hidRightCtrl  uint16 = 228
+	hidRightShift uint16 = 229
+	hidRightAlt   uint16 = 230
+	hidRightMeta  uint16 = 231
 )
 
-func isWindowsModifierVK(vk uint16) bool {
-	switch vk {
-	case vkLShift, vkRShift, vkLControl, vkRControl, vkLMenu, vkRMenu, vkLWin, vkRWin:
-		return true
-	}
-	return false
+func isWindowsModifierHID(hidCode uint16) bool {
+	return hidCode >= hidLeftCtrl && hidCode <= hidRightMeta
 }
 
 func isExtendedWindowsVK(vk uint16) bool {
@@ -75,6 +72,35 @@ func isExtendedWindowsVK(vk uint16) bool {
 		return true
 	}
 	return false
+}
+
+// buildWinKeyInput builds a Win32 KEYBDINPUT preferring layout-independent
+// PS/2 Set-1 hardware scan codes (KEYEVENTF_SCANCODE), falling back to VK +
+// MapVirtualKeyW for special keys such as Pause (E1 1D 45).
+func buildWinKeyInput(hidCode uint16, keyUp bool) (winKeybdInput, bool) {
+	if scan, extended, ok := HIDToWindowsSet1ScanCode(hidCode); ok {
+		flags := uint32(keyEventFScanCode)
+		if extended {
+			flags |= keyEventFExtendedKey
+		}
+		if keyUp {
+			flags |= keyEventFKeyUp
+		}
+		return winKeybdInput{VK: 0, Scan: scan, Flags: flags}, true
+	}
+	vk, ok := HIDToWindowsVK(hidCode)
+	if !ok {
+		return winKeybdInput{}, false
+	}
+	var flags uint32
+	if isExtendedWindowsVK(vk) {
+		flags |= keyEventFExtendedKey
+	}
+	if keyUp {
+		flags |= keyEventFKeyUp
+	}
+	scan, _, _ := procMapVirtualKey.Call(uintptr(vk), 0)
+	return winKeybdInput{VK: vk, Scan: uint16(scan), Flags: flags}, true
 }
 
 type winMouseInput struct {
@@ -220,41 +246,69 @@ func (i *WindowsInjector) Inject(ctx context.Context, ev protocol.InputEvent) er
 		return nil
 
 	case protocol.InputKeyDown, protocol.InputKeyUp:
-		vk, ok := HIDToWindowsVK(ev.HIDCode)
+		ki, ok := buildWinKeyInput(ev.HIDCode, ev.Kind == protocol.InputKeyUp)
 		if !ok {
 			return nil
 		}
-		isMod := isWindowsModifierVK(vk)
-		var flags uint32
-		if isExtendedWindowsVK(vk) {
-			flags |= keyEventFExtendedKey
-		}
+		isMod := isWindowsModifierHID(ev.HIDCode)
 		if ev.Kind == protocol.InputKeyDown {
 			if !isMod && len(ev.Modifiers) > 0 {
 				if err := i.ensureSyntheticWinModsLocked(ev.Modifiers); err != nil {
 					return err
 				}
 			}
-			scan, _, _ := procMapVirtualKey.Call(uintptr(vk), 0)
-			if err := sendKey(winKeybdInput{VK: vk, Scan: uint16(scan), Flags: flags}); err != nil {
+			if err := sendKey(ki); err != nil {
 				return err
 			}
-			i.pressedKeys[vk] = struct{}{}
-			delete(i.syntheticMods, vk)
+			i.pressedKeys[ev.HIDCode] = struct{}{}
+			delete(i.syntheticMods, ev.HIDCode)
 			return nil
 		}
 
-		flags |= keyEventFKeyUp
-		scan, _, _ := procMapVirtualKey.Call(uintptr(vk), 0)
-		err := sendKey(winKeybdInput{VK: vk, Scan: uint16(scan), Flags: flags})
+		err := sendKey(ki)
 		if err == nil {
-			delete(i.pressedKeys, vk)
-			delete(i.syntheticMods, vk)
+			delete(i.pressedKeys, ev.HIDCode)
+			delete(i.syntheticMods, ev.HIDCode)
 		}
 		if !isMod && len(i.syntheticMods) > 0 {
 			i.releaseSyntheticWinModsLocked(ev.Modifiers)
 		}
 		return err
+
+	case protocol.InputTypeText:
+		return i.injectUnicodeTextLocked(ctx, ev.Text)
+	}
+	return nil
+}
+
+// InjectText implements UnicodeTextInjector for arbitrary UTF-8 / dead-key /
+// IME input via Win32 SendInput KEYEVENTF_UNICODE.
+func (i *WindowsInjector) InjectText(ctx context.Context, text string) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.injectUnicodeTextLocked(ctx, text)
+}
+
+func (i *WindowsInjector) injectUnicodeTextLocked(ctx context.Context, text string) error {
+	for _, step := range TextToWindowsUnicodeSteps(text) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if step.IsScanCode {
+			if err := sendKey(winKeybdInput{VK: 0, Scan: step.Code, Flags: keyEventFScanCode}); err != nil {
+				return err
+			}
+			if err := sendKey(winKeybdInput{VK: 0, Scan: step.Code, Flags: keyEventFScanCode | keyEventFKeyUp}); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := sendKey(winKeybdInput{VK: 0, Scan: step.Code, Flags: keyEventFUnicode}); err != nil {
+			return err
+		}
+		if err := sendKey(winKeybdInput{VK: 0, Scan: step.Code, Flags: keyEventFUnicode | keyEventFKeyUp}); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -277,36 +331,35 @@ func parseWantedWinMods(modifiers []string) (ctrl, shift, alt, meta bool) {
 
 func (i *WindowsInjector) ensureSyntheticWinModsLocked(modifiers []string) error {
 	wantCtrl, wantShift, wantAlt, wantMeta := parseWantedWinMods(modifiers)
-	pressIfMissing := func(want bool, left, right uint16) error {
+	pressIfMissing := func(want bool, leftHID, rightHID uint16) error {
 		if !want {
 			return nil
 		}
-		_, hasL := i.pressedKeys[left]
-		_, hasR := i.pressedKeys[right]
+		_, hasL := i.pressedKeys[leftHID]
+		_, hasR := i.pressedKeys[rightHID]
 		if !hasL && !hasR {
-			var fl uint32
-			if isExtendedWindowsVK(left) {
-				fl |= keyEventFExtendedKey
+			ki, ok := buildWinKeyInput(leftHID, false)
+			if !ok {
+				return nil
 			}
-			scan, _, _ := procMapVirtualKey.Call(uintptr(left), 0)
-			if err := sendKey(winKeybdInput{VK: left, Scan: uint16(scan), Flags: fl}); err != nil {
+			if err := sendKey(ki); err != nil {
 				return err
 			}
-			i.pressedKeys[left] = struct{}{}
-			i.syntheticMods[left] = struct{}{}
+			i.pressedKeys[leftHID] = struct{}{}
+			i.syntheticMods[leftHID] = struct{}{}
 		}
 		return nil
 	}
-	if err := pressIfMissing(wantCtrl, vkLControl, vkRControl); err != nil {
+	if err := pressIfMissing(wantCtrl, hidLeftCtrl, hidRightCtrl); err != nil {
 		return err
 	}
-	if err := pressIfMissing(wantShift, vkLShift, vkRShift); err != nil {
+	if err := pressIfMissing(wantShift, hidLeftShift, hidRightShift); err != nil {
 		return err
 	}
-	if err := pressIfMissing(wantAlt, vkLMenu, vkRMenu); err != nil {
+	if err := pressIfMissing(wantAlt, hidLeftAlt, hidRightAlt); err != nil {
 		return err
 	}
-	if err := pressIfMissing(wantMeta, vkLWin, vkRWin); err != nil {
+	if err := pressIfMissing(wantMeta, hidLeftMeta, hidRightMeta); err != nil {
 		return err
 	}
 	return nil
@@ -314,20 +367,21 @@ func (i *WindowsInjector) ensureSyntheticWinModsLocked(modifiers []string) error
 
 func (i *WindowsInjector) releaseSyntheticWinModsLocked(stillWanted []string) {
 	wantCtrl, wantShift, wantAlt, wantMeta := parseWantedWinMods(stillWanted)
-	for modVK := range i.syntheticMods {
-		keep := (modVK == vkLControl && wantCtrl) ||
-			(modVK == vkLShift && wantShift) ||
-			(modVK == vkLMenu && wantAlt) ||
-			(modVK == vkLWin && wantMeta)
+	for modHID := range i.syntheticMods {
+		keep := (modHID == hidLeftCtrl && wantCtrl) ||
+			(modHID == hidLeftShift && wantShift) ||
+			(modHID == hidLeftAlt && wantAlt) ||
+			(modHID == hidLeftMeta && wantMeta)
 		if !keep {
-			fl := uint32(keyEventFKeyUp)
-			if isExtendedWindowsVK(modVK) {
-				fl |= keyEventFExtendedKey
+			ki, ok := buildWinKeyInput(modHID, true)
+			if !ok {
+				delete(i.syntheticMods, modHID)
+				delete(i.pressedKeys, modHID)
+				continue
 			}
-			scan, _, _ := procMapVirtualKey.Call(uintptr(modVK), 0)
-			if err := sendKey(winKeybdInput{VK: modVK, Scan: uint16(scan), Flags: fl}); err == nil {
-				delete(i.syntheticMods, modVK)
-				delete(i.pressedKeys, modVK)
+			if err := sendKey(ki); err == nil {
+				delete(i.syntheticMods, modHID)
+				delete(i.pressedKeys, modHID)
 			}
 		}
 	}
@@ -350,13 +404,10 @@ func (i *WindowsInjector) ReleaseAll(_ context.Context) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 
-	for vk := range i.pressedKeys {
-		flags := uint32(keyEventFKeyUp)
-		if isExtendedWindowsVK(vk) {
-			flags |= keyEventFExtendedKey
+	for hidCode := range i.pressedKeys {
+		if ki, ok := buildWinKeyInput(hidCode, true); ok {
+			_ = sendKey(ki)
 		}
-		scan, _, _ := procMapVirtualKey.Call(uintptr(vk), 0)
-		_ = sendKey(winKeybdInput{VK: vk, Scan: uint16(scan), Flags: flags})
 	}
 	for btn := range i.pressedButtons {
 		flags, mouseData := winButtonFlags(btn, false)
@@ -501,6 +552,36 @@ func (i *serviceInjector) Inject(ctx context.Context, e protocol.InputEvent) err
 	}
 	return err
 }
+func (i *serviceInjector) InjectText(ctx context.Context, text string) error {
+	active := i.client.Active()
+	if active && windowsservice.NeedsSecureDesktop() {
+		// The privileged secure-desktop broker intentionally accepts only HID
+		// key strokes, not raw type_text payloads.
+		for _, stroke := range TextToKeyEvents(text) {
+			if err := i.Inject(ctx, stroke); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	err := i.native.InjectText(ctx, text)
+	if err != nil && active {
+		for _, stroke := range TextToKeyEvents(text) {
+			if sErr := i.Inject(ctx, stroke); sErr != nil {
+				return sErr
+			}
+		}
+		return nil
+	}
+	if err == nil {
+		if i.getLastBackend() == inputBackendService && active {
+			_ = i.client.Inject(ctx, protocol.InputEvent{Kind: protocol.InputReleaseAll})
+		}
+		i.setLastBackend(inputBackendNative)
+	}
+	return err
+}
+
 func (i *serviceInjector) ReleaseAll(ctx context.Context) error {
 	i.setLastBackend(inputBackendNone)
 	nativeErr := i.native.ReleaseAll(ctx)

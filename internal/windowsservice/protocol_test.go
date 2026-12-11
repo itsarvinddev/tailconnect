@@ -176,7 +176,7 @@ func TestBrokerPipeSDDL(t *testing.T) {
 	if strings.Contains(sddl, "GRGW") {
 		t.Fatalf("broker pipe SDDL must not grant GRGW (includes FILE_CREATE_PIPE_INSTANCE): %s", sddl)
 	}
-	want := "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019b;;;" + sid + ")"
+	want := "O:SYD:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019b;;;" + sid + ")"
 	if sddl != want {
 		t.Fatalf("got SDDL %q, want %q", sddl, want)
 	}

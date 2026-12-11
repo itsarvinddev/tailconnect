@@ -46,7 +46,11 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 	fs := flag.NewFlagSet("tailassist-desktop", flag.ContinueOnError)
 	devLocal := fs.Bool("dev-local", defaultDevLocal, "run local HTTP server without embedded tsnet")
 	addr := fs.String("addr", cfg.Addr, "local HTTP listen address for Host Dashboard bridge")
+	hostname := fs.String("hostname", cfg.Hostname, "TailAssist host display name")
+	enableFunnel := fs.Bool("enable-funnel", cfg.EnableFunnel, "enable on-demand Guest Browser Funnel once tailnet is ready")
+	noTelemetry := fs.Bool("no-telemetry", false, "disable anonymous proof-of-work telemetry for this run")
 	noOpen := fs.Bool("no-open", false, "do not automatically open the Host Dashboard in the default browser")
+	headless := fs.Bool("headless", false, "run in headless agent daemon mode (no browser auto-open, no desktop overlay)")
 	showVersion := fs.Bool("version", false, "print tailassist-desktop version and exit")
 	// Filter out macOS LaunchServices -psn_* process serial number arguments.
 	if err := fs.Parse(filterLaunchArgs(args)); err != nil {
@@ -55,6 +59,9 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 	if *showVersion {
 		fmt.Println(appVersion)
 		return nil
+	}
+	if *headless {
+		*noOpen = true
 	}
 
 	explicitTelemetry := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY")) != ""
@@ -80,16 +87,27 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 			cfg.TelemetryEndpoint = config.DefaultTelemetryEndpoint
 		}
 	}
+	if *noTelemetry {
+		cfg.TelemetryEnabled = false
+	}
 	cfg.Addr = *addr
+	cfg.Hostname = *hostname
+	cfg.EnableFunnel = *enableFunnel
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
 
-	// Single-instance UX: check BEFORE initializing SQLite/tsnet whether an
-	// existing TailAssist desktop instance is already serving cfg.Addr. If so,
-	// bring up its Host Dashboard in the browser and exit cleanly.
-	if existingURL, ok := probeExistingInstance(cfg.Addr); ok {
-		if opts.AutoOpenBrowser && shouldAutoOpenBrowser(*noOpen, os.Getenv) {
-			openBrowserSync(existingURL)
+	// Single-instance UX (GUI desktop launches only): check BEFORE initializing
+	// SQLite/tsnet whether an existing TailAssist desktop instance is already
+	// serving cfg.Addr. Headless agent invocations bind strictly so port
+	// conflicts surface cleanly to systemd/launchd/scripts.
+	if !*headless {
+		if existingURL, ok := probeExistingInstance(cfg.Addr); ok {
+			if opts.AutoOpenBrowser && shouldAutoOpenBrowser(*noOpen, os.Getenv) {
+				openBrowserSync(existingURL)
+			}
+			return nil
 		}
-		return nil
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -97,15 +115,19 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	var app *DesktopApp
-	app = newDesktopApp(cfg, func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if err := updater.RequestNativeShutdown(shutdownCtx); err != nil {
-			logger.Error("native update shutdown failed", "error", err)
-			_ = app.API.CancelPendingUpdate()
-			return
-		}
-		stop()
+	app = newDesktopAppWithOptions(cfg, desktopAppOptions{
+		OnUpdateReady: func() {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := updater.RequestNativeShutdown(shutdownCtx); err != nil {
+				logger.Error("native update shutdown failed", "error", err)
+				_ = app.API.CancelPendingUpdate()
+				return
+			}
+			stop()
+		},
+		DisableTelemetry: *noTelemetry,
+		DisableOverlay:   *headless,
 	})
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
