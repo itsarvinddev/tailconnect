@@ -70,6 +70,40 @@ func TestBuildWinNativeCaptureArgs(t *testing.T) {
 			t.Fatalf("missing %q in %q", want, joined)
 		}
 	}
+
+	hdrArgs := buildWinNativeCaptureArgs(winNativeCaptureSpec{
+		DisplayID:   "display-0",
+		FPS:         60,
+		BitrateKbps: 16000,
+		Codec:       "h265_hdr",
+		HDR:         true,
+		ShowCursor:  true,
+	})
+	hdrJoined := strings.Join(hdrArgs, " ")
+	for _, want := range []string{"--codec h265", "--hdr"} {
+		if !strings.Contains(hdrJoined, want) {
+			t.Fatalf("missing %q in %q", want, hdrJoined)
+		}
+	}
+	if strings.Contains(hdrJoined, "--hide-cursor") {
+		t.Fatalf("unexpected --hide-cursor in %q", hdrJoined)
+	}
+
+	// Verify TAWF HDR flag round-trips as h265_hdr.
+	var hdrBuf bytes.Buffer
+	if err := encodeWinNativeFrame(&hdrBuf, VideoFrame{
+		DisplayID: "display-0",
+		Codec:     "h265_hdr",
+		Data:      []byte{0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xBE},
+		KeyFrame:  true,
+		Duration:  16667 * time.Microsecond,
+	}); err != nil {
+		t.Fatalf("encodeWinNativeFrame(h265_hdr): %v", err)
+	}
+	gotHDR, err := decodeWinNativeFrame(&hdrBuf, "display-0")
+	if err != nil || gotHDR.Codec != "h265_hdr" || !gotHDR.KeyFrame {
+		t.Fatalf("decoded HDR frame mismatch: got (%+v, %v)", gotHDR, err)
+	}
 }
 
 // TestWinNativeBridgeHelperProcess acts as a deterministic mock subprocess for

@@ -220,3 +220,118 @@ test('sends X-Participant-Session header on HTTP room routes without session_tok
     clearRoomParticipantSessions('rm_hdr');
   }
 });
+
+test('privacy screen API calls GET/POST /api/system/privacy-screen with optional room auth headers', async () => {
+  const { clearRoomParticipantSessions, rememberParticipantSession } = await import(
+    './participantSession'
+  );
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{
+    url: string;
+    method: string;
+    headers: Record<string, string>;
+    body?: string;
+  }> = [];
+  rememberParticipantSession({
+    room_id: 'rm_priv',
+    participant: { id: 'p_ctrl' },
+    session_token: 'priv-sess-tok',
+  });
+  try {
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      writable: true,
+      value: (url: string, init?: RequestInit) => {
+        calls.push({
+          url: String(url),
+          method: init?.method ?? 'GET',
+          headers: (init?.headers ?? {}) as Record<string, string>,
+          body: init?.body ? String(init.body) : undefined,
+        });
+        return Promise.resolve(
+          Response.json({
+            supported: true,
+            enabled: init?.method === 'POST',
+            backend: 'macos-cgs',
+          }),
+        );
+      },
+    });
+
+    const hostStatus = await api.getPrivacyScreenStatus();
+    expect(hostStatus.supported).toBe(true);
+    expect(hostStatus.enabled).toBe(false);
+
+    const toggled = await api.setPrivacyScreen(true, {
+      roomId: 'rm_priv',
+      participantId: 'p_ctrl',
+      token: 'room-secret',
+    });
+    expect(toggled.enabled).toBe(true);
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0].url).toBe('/api/system/privacy-screen');
+    expect(calls[0].method).toBe('GET');
+    expect(calls[0].headers['X-Participant-Session']).toBeUndefined();
+
+    expect(calls[1].url).toBe('/api/system/privacy-screen');
+    expect(calls[1].method).toBe('POST');
+    expect(calls[1].body).toBe(JSON.stringify({ enabled: true }));
+    expect(calls[1].headers['X-Room-ID']).toBe('rm_priv');
+    expect(calls[1].headers['X-Room-Token']).toBe('room-secret');
+    expect(calls[1].headers['X-Participant-ID']).toBe('p_ctrl');
+    expect(calls[1].headers['X-Participant-Session']).toBe('priv-sess-tok');
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearRoomParticipantSessions('rm_priv');
+  }
+});
+
+test('direct network API reads and updates passphrase, revocation, and revoke_on_disable options', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; method: string; body?: string }> = [];
+  try {
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      writable: true,
+      value: (url: string, init?: RequestInit) => {
+        calls.push({
+          url: String(url),
+          method: init?.method ?? 'GET',
+          body: init?.body ? String(init.body) : undefined,
+        });
+        return Promise.resolve(
+          Response.json({
+            enabled: true,
+            urls: ['https://192.168.1.5:7444/?token=abc'],
+            has_passphrase: true,
+            revoke_on_disable: false,
+          }),
+        );
+      },
+    });
+
+    const st = await api.getDirectNetworkStatus();
+    expect(st.has_passphrase).toBe(true);
+    expect(st.revoke_on_disable).toBe(false);
+
+    await api.updateDirectNetwork({ passphrase: 'secret-lan' });
+    await api.updateDirectNetwork({ clear_passphrase: true });
+    await api.updateDirectNetwork({ revoke_sessions: true });
+    await api.updateDirectNetwork({ revoke_on_disable: true });
+
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/network/direct',
+      '/api/network/direct',
+      '/api/network/direct',
+      '/api/network/direct',
+      '/api/network/direct',
+    ]);
+    expect(calls[1].body).toBe(JSON.stringify({ passphrase: 'secret-lan' }));
+    expect(calls[2].body).toBe(JSON.stringify({ clear_passphrase: true }));
+    expect(calls[3].body).toBe(JSON.stringify({ revoke_sessions: true }));
+    expect(calls[4].body).toBe(JSON.stringify({ revoke_on_disable: true }));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

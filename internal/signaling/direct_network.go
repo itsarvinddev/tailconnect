@@ -1,6 +1,7 @@
 package signaling
 
 import (
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -39,20 +40,58 @@ func (s *Server) handleDirectNetwork(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
 		var req struct {
-			Enabled     *bool `json:"enabled,omitempty"`
-			RotateToken bool  `json:"rotate_token,omitempty"`
+			Enabled         *bool   `json:"enabled,omitempty"`
+			RotateToken     bool    `json:"rotate_token,omitempty"`
+			RevokeSessions  bool    `json:"revoke_sessions,omitempty"`
+			RevokeOnDisable *bool   `json:"revoke_on_disable,omitempty"`
+			Passphrase      *string `json:"passphrase,omitempty"`
+			ClearPassphrase bool    `json:"clear_passphrase,omitempty"`
 		}
-		if err := decodeStrictJSON(http.MaxBytesReader(w, r.Body, 1024), &req); err != nil {
+		if err := decodeStrictJSON(http.MaxBytesReader(w, r.Body, 4096), &req); err != nil {
 			writeError(w, 400, "invalid_json", err.Error())
 			return
 		}
-		if req.Enabled == nil && !req.RotateToken {
-			writeError(w, 400, "invalid_request", "enabled or rotate_token is required")
+		if req.Enabled == nil && !req.RotateToken && !req.RevokeSessions && req.RevokeOnDisable == nil && req.Passphrase == nil && !req.ClearPassphrase {
+			writeError(w, 400, "invalid_request", "at least one direct network setting or action is required")
 			return
+		}
+		if req.Passphrase != nil && req.ClearPassphrase {
+			writeError(w, 400, "invalid_request", "cannot set and clear passphrase in the same request")
+			return
+		}
+
+		passphraseChanged := false
+		if req.RevokeOnDisable != nil {
+			if _, err := s.directNetwork.SetRevokeOnDisable(*req.RevokeOnDisable); err != nil {
+				writeError(w, 500, "config_failed", err.Error())
+				return
+			}
+		}
+		if req.Passphrase != nil {
+			if _, err := s.directNetwork.SetPassphrase(*req.Passphrase); err != nil {
+				if errors.Is(err, directnet.ErrInvalidPassphrase) {
+					writeError(w, 400, "invalid_passphrase", err.Error())
+					return
+				}
+				writeError(w, 500, "passphrase_failed", err.Error())
+				return
+			}
+			passphraseChanged = true
+		} else if req.ClearPassphrase {
+			if _, err := s.directNetwork.ClearPassphrase(); err != nil {
+				writeError(w, 500, "passphrase_failed", err.Error())
+				return
+			}
+			passphraseChanged = true
 		}
 		if req.RotateToken {
 			if _, err := s.directNetwork.RotateToken(); err != nil {
 				writeError(w, 500, "rotate_failed", err.Error())
+				return
+			}
+		} else if req.RevokeSessions {
+			if _, err := s.directNetwork.RevokeSessions(); err != nil {
+				writeError(w, 500, "revoke_failed", err.Error())
 				return
 			}
 		}
@@ -71,7 +110,7 @@ func (s *Server) handleDirectNetwork(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if req.RotateToken || req.Enabled != nil && !*req.Enabled {
+		if req.RotateToken || req.RevokeSessions || passphraseChanged || (req.Enabled != nil && !*req.Enabled) {
 			s.directCreationGate.Lock()
 			s.closeDirectNetworkRooms(r)
 			s.directCreationGate.Unlock()
@@ -83,6 +122,7 @@ func (s *Server) handleDirectNetwork(w http.ResponseWriter, r *http.Request) {
 // Closing the signaling listener alone leaves encrypted P2P transports alive.
 // Revoke all rooms created for this listener before disabling or rotating it.
 func (s *Server) closeDirectNetworkRooms(r *http.Request) {
+	closedAny := false
 	for _, room := range s.manager.ListRooms() {
 		if room.Closed || room.Mode != protocol.RoomModeDirectNetwork {
 			continue
@@ -90,6 +130,10 @@ func (s *Server) closeDirectNetworkRooms(r *http.Request) {
 		request := r.Clone(r.Context())
 		request.SetPathValue("id", room.ID)
 		s.handleCloseRoom(&discardHTTPResponse{}, request)
+		closedAny = true
+	}
+	if closedAny {
+		s.disablePrivacyScreen()
 	}
 }
 

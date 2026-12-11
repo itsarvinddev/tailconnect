@@ -27,6 +27,10 @@ private final class RemoteSafeHUDPanel: NSPanel {
     }
 }
 
+extension Notification.Name {
+    static let tailAssistOverlayWindowsDidChange = Notification.Name("dev.itsarvind.tailassist.overlayWindowsDidChange")
+}
+
 final class OverlayWindowRegistry {
     static let shared = OverlayWindowRegistry()
     private let lock = NSLock()
@@ -234,7 +238,9 @@ struct OverlayCursorPayload: Decodable {
 }
 
 struct OverlayBridgeCommand: Decodable {
-    let kind: String
+    let kind: String?
+    let cmd: String?
+    let enabled: Bool?
     let nonce: String?
     let action: String?
     let active: Bool?
@@ -244,6 +250,10 @@ struct OverlayBridgeCommand: Decodable {
     let annotation: OverlayAnnotationPayload?
     let cursor: OverlayCursorPayload?
     let display: OverlayDisplayPayload?
+
+    var commandName: String {
+        return kind ?? cmd ?? ""
+    }
 }
 
 private func parseHexNSColor(_ hex: String?, alpha: CGFloat = 1.0) -> NSColor {
@@ -495,14 +505,20 @@ private final class NativeOverlayUIController {
             self.hudElapsedTimer = nil
             self.cursorShapeTimer?.invalidate()
             self.cursorShapeTimer = nil
+            var removedOverlayWindow = false
             if let win = self.canvasWindow {
                 OverlayWindowRegistry.shared.unregister(win.windowNumber)
                 win.orderOut(nil)
+                removedOverlayWindow = true
             }
             if let panel = self.hudPanel {
                 OverlayWindowRegistry.shared.unregister(panel.windowNumber)
                 OverlayWindowRegistry.shared.updateHUD(panel: nil, visible: false)
                 panel.orderOut(nil)
+                removedOverlayWindow = true
+            }
+            if removedOverlayWindow {
+                NotificationCenter.default.post(name: .tailAssistOverlayWindowsDidChange, object: nil)
             }
         }
     }
@@ -530,6 +546,7 @@ private final class NativeOverlayUIController {
         view.autoresizingMask = [.width, .height]
         win.contentView = view
         OverlayWindowRegistry.shared.register(win.windowNumber)
+        NotificationCenter.default.post(name: .tailAssistOverlayWindowsDidChange, object: nil)
         canvasWindow = win
         canvasView = view
         return (win, view)
@@ -687,6 +704,7 @@ private final class NativeOverlayUIController {
 
         panel.contentView = glass
         OverlayWindowRegistry.shared.register(panel.windowNumber)
+        NotificationCenter.default.post(name: .tailAssistOverlayWindowsDidChange, object: nil)
         hudPanel = panel
         hudContainer = glass
         hudDot = dot
@@ -909,7 +927,7 @@ private final class NativeOverlayUIController {
 
     @objc private func clickFocusApp() {
         NSApp.activate(ignoringOtherApps: true)
-        for win in NSApp.windows where win !== hudPanel && win !== canvasWindow {
+        for win in NSApp.windows where win !== hudPanel && win !== canvasWindow && !PrivacyScreenController.shared.isCurtainWindow(win) {
             win.makeKeyAndOrderFront(nil)
         }
         onAction?("focus_app")
@@ -1026,7 +1044,7 @@ private final class NativeOverlayUIController {
     }
 
     private func applyOnMain(_ cmd: OverlayBridgeCommand) {
-        switch cmd.kind {
+        switch cmd.commandName {
         case "hud":
             let wasActive = hudActive
             hudActive = cmd.active ?? false
@@ -1161,6 +1179,7 @@ final class NativeOverlaySocketServer {
     private var listenFD: Int32 = -1
     private var running = false
     private let clientsLock = NSLock()
+    private let writeLock = NSLock()
     // Overlay subscribers that receive broadcast events (never one-shot control/update sockets).
     private var clientFDs = Set<Int32>()
     // All currently accepted sockets; stop() uses shutdown() so handleClient() remains the sole closer.
@@ -1223,6 +1242,9 @@ final class NativeOverlaySocketServer {
         LocalMouseTracker.shared.start { [weak self] in
             self?.broadcastEvent("local_mouse_active")
         }
+        PrivacyScreenController.shared.setStateChangeHandler { [weak self] enabled in
+            self?.broadcastRawJSON("{\"event\":\"privacy_screen_changed\",\"enabled\":\(enabled ? "true" : "false")}")
+        }
 
         listenFD = fd
         clientsLock.lock()
@@ -1249,6 +1271,8 @@ final class NativeOverlaySocketServer {
         }
         clientsLock.unlock()
         LocalMouseTracker.shared.stop()
+        PrivacyScreenController.shared.setStateChangeHandler(nil)
+        PrivacyScreenController.shared.setEnabled(false)
         uiController?.shutdown()
         uiController = nil
         if listenFD >= 0 {
@@ -1262,14 +1286,23 @@ final class NativeOverlaySocketServer {
         broadcastRawJSON("{\"event\":\"\(name)\"}")
     }
 
+    private func sendRawJSON(_ line: String, to fd: Int32) {
+        let data = Data((line + "\n").utf8)
+        writeLock.lock()
+        _ = writeAllFD(fd, data)
+        writeLock.unlock()
+    }
+
     private func broadcastRawJSON(_ line: String) {
         let data = Data((line + "\n").utf8)
         clientsLock.lock()
         let fds = Array(clientFDs)
         clientsLock.unlock()
+        writeLock.lock()
         for cfd in fds {
             _ = writeAllFD(cfd, data)
         }
+        writeLock.unlock()
     }
 
     private func acceptLoop() {
@@ -1296,18 +1329,27 @@ final class NativeOverlaySocketServer {
     }
 
     private func handleClient(_ fd: Int32) {
+        var isOverlayClient = false
         defer {
+            var shouldDisablePrivacyScreen = false
             clientsLock.lock()
             clientFDs.remove(fd)
             activeFDs.remove(fd)
+            if isOverlayClient && clientFDs.isEmpty {
+                shouldDisablePrivacyScreen = true
+            }
             clientsLock.unlock()
             Darwin.close(fd)
+            if shouldDisablePrivacyScreen {
+                DispatchQueue.main.async {
+                    PrivacyScreenController.shared.setEnabled(false)
+                }
+            }
         }
         let maxLineBytes = 1024 * 1024
         let decoder = JSONDecoder()
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 8192)
-        var isOverlayClient = false
         while isRunning() {
             let n = Darwin.read(fd, &chunk, chunk.count)
             if n <= 0 { break }
@@ -1324,14 +1366,15 @@ final class NativeOverlaySocketServer {
                 guard let cmd = try? decoder.decode(OverlayBridgeCommand.self, from: lineData) else {
                     continue
                 }
-                if cmd.kind == "quit_for_update" {
+                let name = cmd.commandName
+                if name == "quit_for_update" {
                     guard !updateNonce.isEmpty, cmd.nonce == updateNonce else { return }
                     DispatchQueue.main.sync { self.onUpdateShutdown?() }
                     let ack = Array("update-shutdown-ready\n".utf8)
                     _ = ack.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
                     return
                 }
-                if cmd.kind == "secure_desktop_setup" {
+                if name == "secure_desktop_setup" {
                     guard !updateNonce.isEmpty, cmd.nonce == updateNonce,
                           let action = cmd.action, ["register", "unregister", "open_settings"].contains(action),
                           let secureSetup else { return }
@@ -1351,6 +1394,28 @@ final class NativeOverlaySocketServer {
                         }
                     }
                     return
+                }
+                if name == "privacy_screen_status" {
+                    let enabled = PrivacyScreenController.shared.isEnabled
+                    sendRawJSON("{\"event\":\"privacy_screen_status\",\"enabled\":\(enabled ? "true" : "false")}", to: fd)
+                    continue
+                }
+                if name == "privacy_screen" {
+                    guard isRunning() else { break }
+                    let desired = cmd.enabled ?? cmd.active ?? false
+                    let changed = PrivacyScreenController.shared.setEnabled(desired)
+                    if desired && !isRunning() {
+                        PrivacyScreenController.shared.setEnabled(false)
+                        break
+                    }
+                    // Persistent overlay clients in clientFDs already received the broadcast
+                    // from onStateChanged when `changed == true`; send directly when unchanged
+                    // or for one-shot control clients (such as internal/privacy/privacy_darwin.go).
+                    if !changed || !isOverlayClient {
+                        let actual = PrivacyScreenController.shared.isEnabled
+                        sendRawJSON("{\"event\":\"privacy_screen_changed\",\"enabled\":\(actual ? "true" : "false")}", to: fd)
+                    }
+                    continue
                 }
                 if !isOverlayClient {
                     isOverlayClient = true

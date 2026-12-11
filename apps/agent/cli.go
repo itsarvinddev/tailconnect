@@ -35,6 +35,8 @@ Usage:
   tailassist-agent wake <peer|mac>      Send a Wake-on-LAN magic packet
   tailassist-agent update [--apply]     Check for an update; --apply installs it and restarts
   tailassist-agent secure-desktop [status|install|remove|settings]
+  tailassist-agent privacy [status|on|off]
+  tailassist-agent direct-network [status|on|off|rotate|revoke-sessions|clear-passphrase]
   tailassist-agent version              Print the agent version
   tailassist-agent help                 Show this help
 
@@ -67,6 +69,10 @@ func runCLI(args []string, addr, version string, stdout, stderr io.Writer) (hand
 		return true, cliUpdate(addr, args[1:], stdout, stderr)
 	case "secure-desktop":
 		return true, cliSecureDesktop(addr, args[1:], stdout, stderr)
+	case "privacy":
+		return true, cliPrivacy(addr, args[1:], stdout, stderr)
+	case "direct-network":
+		return true, cliDirectNetwork(addr, args[1:], stdout, stderr)
 	case "version", "--version", "-version":
 		fmt.Fprintf(stdout, "Version:  %s\n", version)
 		return true, 0
@@ -270,6 +276,118 @@ func cliSecureDesktop(addr string, args []string, stdout, stderr io.Writer) int 
 	fmt.Fprintf(stdout, "Platform: %s\nSupported: %t\nInstalled: %t\nReady: %t\nControl lease: %t\nApproval required: %t\n", result.Platform, result.Supported, result.Installed, result.Ready, result.Active, result.ApprovalRequired)
 	if result.Hint != "" {
 		fmt.Fprintf(stdout, "Hint: %s\n", result.Hint)
+	}
+	return 0
+}
+
+func cliPrivacy(addr string, args []string, stdout, stderr io.Writer) int {
+	action := "status"
+	if len(args) > 0 {
+		action = args[0]
+	}
+	if len(args) > 1 || (action != "status" && action != "on" && action != "off") {
+		fmt.Fprintln(stderr, "Error: privacy expects status, on, or off.")
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	var result privacyDoc
+	var err error
+	switch action {
+	case "status":
+		err = getJSON(ctx, addr, "/api/system/privacy-screen", &result)
+	case "on":
+		err = postJSON(ctx, addr, "/api/system/privacy-screen", map[string]bool{"enabled": true}, &result)
+	case "off":
+		err = postJSON(ctx, addr, "/api/system/privacy-screen", map[string]bool{"enabled": false}, &result)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Backend:   %s\nSupported: %t\nEnabled:   %t\n", result.Backend, result.Supported, result.Enabled)
+	if result.Hint != "" {
+		fmt.Fprintf(stdout, "Hint:      %s\n", result.Hint)
+	}
+	return 0
+}
+
+func cliDirectNetwork(addr string, args []string, stdout, stderr io.Writer) int {
+	action := "status"
+	if len(args) > 0 {
+		action = args[0]
+		args = args[1:]
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	var result directNetworkDoc
+	var err error
+	switch action {
+	case "status":
+		if len(args) != 0 {
+			fmt.Fprintln(stderr, "Error: direct-network status takes no arguments.")
+			return 2
+		}
+		err = getJSON(ctx, addr, "/api/network/direct", &result)
+	case "on":
+		if len(args) != 0 {
+			fmt.Fprintln(stderr, "Error: direct-network on takes no arguments.")
+			return 2
+		}
+		err = postJSON(ctx, addr, "/api/network/direct", map[string]any{"enabled": true}, &result)
+	case "off":
+		if len(args) != 0 {
+			fmt.Fprintln(stderr, "Error: direct-network off takes no arguments.")
+			return 2
+		}
+		err = postJSON(ctx, addr, "/api/network/direct", map[string]any{"enabled": false}, &result)
+	case "rotate":
+		if len(args) != 0 {
+			fmt.Fprintln(stderr, "Error: direct-network rotate takes no arguments.")
+			return 2
+		}
+		err = postJSON(ctx, addr, "/api/network/direct", map[string]any{"rotate_token": true}, &result)
+	case "revoke-sessions":
+		if len(args) != 0 {
+			fmt.Fprintln(stderr, "Error: direct-network revoke-sessions takes no arguments.")
+			return 2
+		}
+		err = postJSON(ctx, addr, "/api/network/direct", map[string]any{"revoke_sessions": true}, &result)
+	case "clear-passphrase":
+		if len(args) != 0 {
+			fmt.Fprintln(stderr, "Error: direct-network clear-passphrase takes no arguments.")
+			return 2
+		}
+		err = postJSON(ctx, addr, "/api/network/direct", map[string]any{"clear_passphrase": true}, &result)
+	case "passphrase":
+		if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
+			fmt.Fprintln(stderr, "Error: direct-network passphrase requires a passphrase value.")
+			return 2
+		}
+		err = postJSON(ctx, addr, "/api/network/direct", map[string]any{"passphrase": args[0]}, &result)
+	case "revoke-on-disable":
+		if len(args) != 1 || (args[0] != "on" && args[0] != "off") {
+			fmt.Fprintln(stderr, "Error: direct-network revoke-on-disable expects on or off.")
+			return 2
+		}
+		err = postJSON(ctx, addr, "/api/network/direct", map[string]any{"revoke_on_disable": args[0] == "on"}, &result)
+	default:
+		fmt.Fprintln(stderr, "Error: direct-network expects status, on, off, rotate, revoke-sessions, passphrase, clear-passphrase, or revoke-on-disable.")
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Enabled:           %t\nPassphrase:        %t\nRevoke on disable: %t\n", result.Enabled, result.HasPassphrase, result.RevokeOnDisable)
+	if result.Address != "" {
+		fmt.Fprintf(stdout, "Address:           %s\n", result.Address)
+	}
+	if result.Fingerprint != "" {
+		fmt.Fprintf(stdout, "Certificate:       %s\n", result.Fingerprint)
+	}
+	for _, u := range result.URLs {
+		fmt.Fprintf(stdout, "URL:               %s\n", u)
 	}
 	return 0
 }
@@ -540,6 +658,22 @@ type secureDesktopDoc struct {
 	Active           bool   `json:"active"`
 	ApprovalRequired bool   `json:"approval_required"`
 	Hint             string `json:"hint"`
+}
+
+type privacyDoc struct {
+	Supported bool   `json:"supported"`
+	Enabled   bool   `json:"enabled"`
+	Backend   string `json:"backend"`
+	Hint      string `json:"hint"`
+}
+
+type directNetworkDoc struct {
+	Enabled         bool     `json:"enabled"`
+	Address         string   `json:"address"`
+	URLs            []string `json:"urls"`
+	Fingerprint     string   `json:"certificate_sha256"`
+	HasPassphrase   bool     `json:"has_passphrase"`
+	RevokeOnDisable bool     `json:"revoke_on_disable"`
 }
 
 // --- helpers ---

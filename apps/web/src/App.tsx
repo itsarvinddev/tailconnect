@@ -17,6 +17,7 @@ import { type JoinModalResult, JoinSessionModal } from './features/home/JoinSess
 import { api } from './lib/api';
 import { clearRoomParticipantSessions } from './lib/participantSession';
 import { setApiBasePath } from './lib/remoteTarget';
+import { isTailnetPeersPollable, reconcilePeerList } from './lib/tailnetPolling';
 import { SignalingSocket } from './lib/ws';
 
 const SessionWorkspace = lazy(() =>
@@ -73,6 +74,7 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [hostSignal, setHostSignal] = useState<{ seq: number; env: SignalEnvelope } | null>(null);
   const hostSignalSeqRef = useRef(0);
+  const tailnetStatusRef = useRef<TailnetStatusResponse | null>(null);
 
   const loadState = useCallback(async () => {
     try {
@@ -82,17 +84,22 @@ export function App() {
         setError(null);
         return;
       }
+      const shouldFetchPeersNow =
+        tailnetStatusRef.current === null || isTailnetPeersPollable(tailnetStatusRef.current);
       const [h, r, ts, p, audit] = await Promise.all([
         api.getHealth(),
         api.listRooms(),
         api.getTailnetStatus(),
-        api.getTailnetPeers(),
+        shouldFetchPeersNow ? api.getTailnetPeers() : Promise.resolve(null),
         api.getAuditLogs(20),
       ]);
+      tailnetStatusRef.current = ts;
+      const pollableNow = isTailnetPeersPollable(ts);
+      const resolvedPeers = pollableNow && p === null ? await api.getTailnetPeers() : p;
       setHealth(h);
       setRooms(r.rooms ?? []);
       setTailnetStatus(ts);
-      setPeers(p.peers ?? []);
+      setPeers((prev) => reconcilePeerList(prev, pollableNow ? (resolvedPeers?.peers ?? []) : []));
       setAuditLogs(audit.logs ?? []);
       setError(null);
     } catch (err) {

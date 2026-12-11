@@ -102,11 +102,13 @@ func resolveWindowsNativeCaptureHelper() string {
 }
 
 type winNativeProbeResult struct {
-	OK   bool `json:"ok"`
-	DXGI bool `json:"dxgi"`
-	MF   bool `json:"mf"`
-	H264 bool `json:"h264"`
-	HEVC bool `json:"hevc"`
+	OK          bool `json:"ok"`
+	DXGI        bool `json:"dxgi"`
+	MF          bool `json:"mf"`
+	GDIFallback bool `json:"gdi_fallback"`
+	H264        bool `json:"h264"`
+	HEVC        bool `json:"hevc"`
+	HEVC10Bit   bool `json:"hevc_10bit"`
 }
 
 func probeWindowsNativeHelper(ctx context.Context, helperPath string) (winNativeProbeResult, bool) {
@@ -122,7 +124,7 @@ func probeWindowsNativeHelper(ctx context.Context, helperPath string) (winNative
 		return winNativeProbeResult{}, false
 	}
 	var res winNativeProbeResult
-	if err := json.Unmarshal(out, &res); err != nil || !res.OK || !res.DXGI || !res.MF {
+	if err := json.Unmarshal(out, &res); err != nil || !res.OK || !res.MF || (!res.DXGI && !res.GDIFallback) {
 		return winNativeProbeResult{}, false
 	}
 	return res, true
@@ -151,6 +153,7 @@ type WindowsCapturer struct {
 	nativeHelper  string
 	nativeH264    bool
 	nativeHEVC    bool
+	nativeHEVC10  bool
 	audioBackend  string
 	audioReady    bool
 }
@@ -165,9 +168,9 @@ func (c *WindowsCapturer) BackendName() string { return "windows-dxgi-mediafound
 func (c *WindowsCapturer) probeRuntime(ctx context.Context, ffmpegPath string) (ddagrab bool, h264Enc string, h265Enc string, h265HDR bool, audioBackend string, audioReady bool) {
 	c.mu.Lock()
 	if !c.probeAt.IsZero() && time.Since(c.probeAt) < winProbeCacheTTL {
-		d, e, e5, ab, ar := c.hasDDAGrab, c.h264Encoder, c.h265Encoder, c.audioBackend, c.audioReady
+		d, e, e5, h10, ab, ar := c.hasDDAGrab, c.h264Encoder, c.h265Encoder, c.nativeHEVC10, c.audioBackend, c.audioReady
 		c.mu.Unlock()
-		return d, e, e5, false, ab, ar
+		return d, e, e5, h10, ab, ar
 	}
 	c.mu.Unlock()
 
@@ -209,11 +212,12 @@ func (c *WindowsCapturer) probeRuntime(ctx context.Context, ffmpegPath string) (
 	c.nativeHelper = nativePath
 	c.nativeH264 = nativeOK && nativeProbe.H264
 	c.nativeHEVC = nativeOK && nativeProbe.HEVC
+	c.nativeHEVC10 = nativeOK && nativeProbe.HEVC10Bit
 	c.audioBackend = audioBackend
 	c.audioReady = audioReady
 	c.probeAt = time.Now()
 	c.mu.Unlock()
-	return ddagrab, h264Enc, h265Enc, false, audioBackend, audioReady
+	return ddagrab, h264Enc, h265Enc, nativeOK && nativeProbe.HEVC10Bit, audioBackend, audioReady
 }
 
 func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
@@ -223,6 +227,7 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 	c.mu.Lock()
 	nativeReady := c.nativeHelper != "" && c.nativeH264
 	nativeHEVC := c.nativeHelper != "" && c.nativeHEVC
+	nativeHEVC10 := c.nativeHelper != "" && c.nativeHEVC10
 	c.mu.Unlock()
 
 	encoders := []string{}
@@ -231,6 +236,9 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 	}
 	if nativeHEVC {
 		encoders = append(encoders, "dxgi_mf_native_hevc")
+	}
+	if nativeHEVC10 {
+		encoders = append(encoders, "dxgi_mf_native_hevc_10bit")
 	}
 	if h264Enc != "" {
 		encoders = append(encoders, h264Enc)
@@ -247,7 +255,7 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 	}
 	hint := ""
 	if !nativeReady && ffmpegErr != nil {
-		hint = "Install the TailAssist Windows package (includes bundled ffmpeg.exe for DXGI capture) or place ffmpeg.exe beside tailassist-desktop.exe."
+		hint = "Install the TailAssist Windows package (includes tailassist-win-capture.exe for DXGI/GDI Media Foundation capture) or place ffmpeg.exe beside tailassist-desktop.exe."
 	}
 	return CaptureCapabilities{
 		Backend:            c.BackendName(),
@@ -259,7 +267,7 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 		ExcludedPID:        os.Getpid(),
 		CaptureReady:       nativeReady || ffmpegErr == nil,
 		HEVCSupported:      nativeHEVC || h265Enc != "",
-		HDRSupported:       false,
+		HDRSupported:       nativeHEVC10,
 		PermissionsHint:    hint,
 	}
 }
@@ -364,16 +372,17 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 	nativeHelper := c.nativeHelper
 	nativeH264 := c.nativeH264
 	nativeHEVC := c.nativeHEVC
+	nativeHEVC10 := c.nativeHEVC10
 	c.mu.Unlock()
 
 	reqCodec := normalizeCaptureCodec(opts.Codec)
 	wantHDR := opts.HDR || reqCodec == "h265_hdr"
-	if wantHDR {
-		return fmt.Errorf("HDR capture is unavailable until DXGI color conversion is verified; use SDR HEVC")
+	if wantHDR && (nativeHelper == "" || !nativeHEVC10) {
+		return fmt.Errorf("10-bit HDR capture requires a Media Foundation HEVC Main 10 encoder on this Windows host; use SDR or Auto dynamic range")
 	}
-	useH265 := reqCodec == "h265"
+	useH265 := reqCodec == "h265" || wantHDR
 	useNativeHelper := nativeHelper != "" && !opts.AllowTestPattern && reqCodec != "vp8" &&
-		((useH265 && nativeHEVC) || (!useH265 && nativeH264))
+		((wantHDR && nativeHEVC10) || (useH265 && !wantHDR && nativeHEVC) || (!useH265 && nativeH264))
 	if !useNativeHelper && ffmpegErr != nil {
 		return ErrNoCaptureTool
 	}
@@ -464,6 +473,7 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 			MaxWidth:    maxW,
 			MaxHeight:   maxH,
 			Codec:       nativeCodec,
+			HDR:         wantHDR,
 			ShowCursor:  showCursor,
 		})
 		nativeSess, err = startWinNativeBridgeSession(runCtx, nativeHelper, nativeArgs, displayID, func(hc *exec.Cmd) {

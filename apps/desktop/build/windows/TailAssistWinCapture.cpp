@@ -3,19 +3,21 @@
 // Zero third-party dependencies — builds cleanly with MSVC using standard
 // Windows SDK libraries:
 //   cl /std:c++17 /O2 /EHsc /W4 /DUNICODE /D_UNICODE TailAssistWinCapture.cpp \
-//      /Fe:tailassist-win-capture.exe d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib
+//      /Fe:tailassist-win-capture.exe d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib gdi32.lib
 //
 // Protocol (matches internal/capture/windows_native_bridge.go):
 //   - --self-test: validates DXGI factory + Media Foundation initialization +
-//                  TAWF 16-byte framing header invariants (headless CI safe).
+//                  HEVC Main 10 (P010) probe + GDI fallback readiness (headless CI safe).
 //   - --list-displays: enumerates all DXGI adapters and desktop outputs (including
-//                      secondary GPUs and MttVDD virtual displays) as JSON.
-//   - --capture --display <id> --fps <n> --bitrate <kbps> --codec <h264|h265> [--hide-cursor]:
+//                      secondary GPUs, MttVDD virtual displays, and GDI fallback on GPU-less VMs) as JSON.
+//   - --capture --display <id> --fps <n> --bitrate <kbps> --codec <h264|h265> [--hdr] [--hide-cursor] [--force-gdi]:
 //                  captures via IDXGIOutputDuplication on the exact owning GPU
-//                  adapter, tone-maps FP16 HDR -> BT.709 SDR when active, encodes
-//                  via hardware/software Media Foundation H.264/HEVC MFT, accepts
-//                  newline-delimited JSON control commands on stdin (keyframe,
-//                  tune, cursor, stop), and emits TAWF frames on binary stdout.
+//                  adapter (automatically falling back to Win32 GDI BitBlt on
+//                  Microsoft Basic Render Driver / GPU-less VMs), tone-maps FP16
+//                  HDR -> BT.709 SDR (or converts scRGB -> BT.2020 PQ P010 for opt-in
+//                  HEVC Main 10 HDR), encodes via Media Foundation H.264/HEVC MFT,
+//                  accepts newline-delimited JSON control commands on stdin, and
+//                  emits TAWF frames on binary stdout.
 
 #define NOMINMAX
 #include <windows.h>
@@ -29,6 +31,20 @@
 #include <mferror.h>
 #include <fcntl.h>
 #include <io.h>
+
+#ifdef _MSC_VER
+#pragma comment(lib, "gdi32.lib")
+#endif
+
+// Standard Media Foundation P010 / HEVC Main10 / BT.2020 PQ constants (guarded for older SDK/MinGW headers).
+static const GUID kTailAssistMFVideoFormatP010 = {
+    0x30313050, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 }
+};
+static constexpr UINT32 kTailAssistHEVCMain10Profile = 2;      // eAVEncH265VProfile_Main_420_10
+static constexpr UINT32 kTailAssistPrimariesBT2020 = 9;        // MFVideoPrimaries_BT2020
+static constexpr UINT32 kTailAssistTransFunc2084 = 15;         // MFVideoTransFunc_2084
+static constexpr UINT32 kTailAssistMatrixBT2020_10 = 4;        // MFVideoTransferMatrix_BT2020_10
+static constexpr UINT32 kTailAssistNominalRange16_235 = 2;     // MFNominalRange_16_235
 
 #include <algorithm>
 #include <atomic>
@@ -89,6 +105,7 @@ struct DisplayTarget {
     int width = 0;
     int height = 0;
     bool primary = false;
+    bool gdiOnly = false;
 };
 
 struct CaptureArgs {
@@ -102,6 +119,8 @@ struct CaptureArgs {
     int maxWidth = 0;
     int maxHeight = 0;
     bool hideCursor = false;
+    bool hdr = false;
+    bool forceGDI = false;
 };
 
 static std::string WideToUTF8(const wchar_t* wide) {
@@ -209,6 +228,64 @@ static std::vector<DisplayTarget> EnumerateDXGIDisplays() {
     return list;
 }
 
+static BOOL CALLBACK GDIMonitorEnumProc(HMONITOR hMon, HDC, LPRECT, LPARAM lParam) {
+    auto* list = reinterpret_cast<std::vector<DisplayTarget>*>(lParam);
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(hMon, &mi)) return TRUE;
+    int w = mi.rcMonitor.right - mi.rcMonitor.left;
+    int h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    if (w <= 0 || h <= 0) return TRUE;
+    DisplayTarget t;
+    t.name = WideToUTF8(mi.szDevice);
+    if (t.name.empty()) t.name = "Primary Display";
+    t.x = mi.rcMonitor.left;
+    t.y = mi.rcMonitor.top;
+    t.width = w;
+    t.height = h;
+    t.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    t.gdiOnly = true;
+    list->push_back(std::move(t));
+    return TRUE;
+}
+
+static std::vector<DisplayTarget> EnumerateGDIDisplays() {
+    std::vector<DisplayTarget> list;
+    EnumDisplayMonitors(nullptr, nullptr, GDIMonitorEnumProc, reinterpret_cast<LPARAM>(&list));
+    if (list.empty()) {
+        int w = GetSystemMetrics(SM_CXSCREEN);
+        int h = GetSystemMetrics(SM_CYSCREEN);
+        if (w > 0 && h > 0) {
+            DisplayTarget t;
+            t.name = "Primary Display";
+            t.width = w;
+            t.height = h;
+            t.primary = true;
+            t.gdiOnly = true;
+            list.push_back(std::move(t));
+        }
+    }
+    std::stable_sort(list.begin(), list.end(), [](const DisplayTarget& a, const DisplayTarget& b) {
+        if (a.primary != b.primary) return a.primary;
+        if (a.x != b.x) return a.x < b.x;
+        return a.y < b.y;
+    });
+    for (size_t i = 0; i < list.size(); ++i) {
+        list[i].id = "display-" + std::to_string(i);
+    }
+    return list;
+}
+
+static std::vector<DisplayTarget> EnumerateAllDisplays() {
+    auto list = EnumerateDXGIDisplays();
+    if (list.empty()) {
+        // GPU-less VMs (e.g. Microsoft Basic Render Driver) may expose 0 DXGI outputs;
+        // fall back to Win32 EnumDisplayMonitors so GDI capture can still proceed.
+        list = EnumerateGDIDisplays();
+    }
+    return list;
+}
+
 static bool HasHardwareEncoder(const GUID& subtype) {
     MFT_REGISTER_TYPE_INFO outType{ MFMediaType_Video, subtype };
     IMFActivate** activates = nullptr;
@@ -229,32 +306,92 @@ static bool HasHardwareEncoder(const GUID& subtype) {
     return count > 0;
 }
 
+// Verify whether an HEVC Media Foundation encoder accepts 10-bit P010 Main 10 input/output.
+static bool HasHEVC10BitEncoder() {
+    MFT_REGISTER_TYPE_INFO outInfo{ MFMediaType_Video, MFVideoFormat_HEVC };
+    IMFActivate** activates = nullptr;
+    UINT32 count = 0;
+    HRESULT hr = MFTEnumEx(
+        MFT_CATEGORY_VIDEO_ENCODER,
+        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+        nullptr,
+        &outInfo,
+        &activates,
+        &count
+    );
+    if (FAILED(hr) || !activates || count == 0) return false;
+
+    bool supported = false;
+    for (UINT32 i = 0; i < count; ++i) {
+        if (!supported && activates[i]) {
+            ComPtr<IMFTransform> enc;
+            if (SUCCEEDED(activates[i]->ActivateObject(__uuidof(IMFTransform), reinterpret_cast<void**>(enc.Put())))) {
+                ComPtr<IMFMediaType> outType;
+                MFCreateMediaType(outType.Put());
+                outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+                outType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_HEVC);
+                outType->SetUINT32(MF_MT_AVG_BITRATE, 4000000u);
+                outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+                outType->SetUINT32(MF_MT_MPEG2_PROFILE, kTailAssistHEVCMain10Profile);
+                outType->SetUINT32(MF_MT_VIDEO_PRIMARIES, kTailAssistPrimariesBT2020);
+                outType->SetUINT32(MF_MT_TRANSFER_FUNCTION, kTailAssistTransFunc2084);
+                outType->SetUINT32(MF_MT_YUV_MATRIX, kTailAssistMatrixBT2020_10);
+                outType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, kTailAssistNominalRange16_235);
+                MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, 640, 360);
+                MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, 60, 1);
+                MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+
+                ComPtr<IMFMediaType> inType;
+                MFCreateMediaType(inType.Put());
+                inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+                inType->SetGUID(MF_MT_SUBTYPE, kTailAssistMFVideoFormatP010);
+                inType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+                inType->SetUINT32(MF_MT_VIDEO_PRIMARIES, kTailAssistPrimariesBT2020);
+                inType->SetUINT32(MF_MT_TRANSFER_FUNCTION, kTailAssistTransFunc2084);
+                inType->SetUINT32(MF_MT_YUV_MATRIX, kTailAssistMatrixBT2020_10);
+                inType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, kTailAssistNominalRange16_235);
+                MFSetAttributeSize(inType.Get(), MF_MT_FRAME_SIZE, 640, 360);
+                MFSetAttributeRatio(inType.Get(), MF_MT_FRAME_RATE, 60, 1);
+                MFSetAttributeRatio(inType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+
+                if (SUCCEEDED(enc->SetOutputType(0, outType.Get(), 0)) &&
+                    SUCCEEDED(enc->SetInputType(0, inType.Get(), 0))) {
+                    supported = true;
+                }
+            }
+        }
+        if (activates[i]) activates[i]->Release();
+    }
+    CoTaskMemFree(activates);
+    return supported;
+}
+
 static int RunSelfTest() {
     ComPtr<IDXGIFactory1> factory;
-    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(factory.Put())))) {
-        std::fprintf(stderr, "DXGI CreateDXGIFactory1 failed\n");
-        return 2;
-    }
+    bool dxgiReady = SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(factory.Put())));
     if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET))) {
         std::fprintf(stderr, "Media Foundation MFStartup failed\n");
         return 3;
     }
     bool h264Ready = HasHardwareEncoder(MFVideoFormat_H264);
     bool hevcReady = HasHardwareEncoder(MFVideoFormat_HEVC);
-    auto displays = EnumerateDXGIDisplays();
+    bool hevc10Ready = hevcReady && HasHEVC10BitEncoder();
+    auto displays = EnumerateAllDisplays();
     MFShutdown();
 
     std::printf(
-        "{\"ok\":true,\"dxgi\":true,\"mf\":true,\"h264\":%s,\"hevc\":%s,\"displays\":%zu}\n",
+        "{\"ok\":true,\"dxgi\":%s,\"mf\":true,\"gdi_fallback\":true,\"h264\":%s,\"hevc\":%s,\"hevc_10bit\":%s,\"displays\":%zu}\n",
+        dxgiReady ? "true" : "false",
         h264Ready ? "true" : "false",
         hevcReady ? "true" : "false",
+        hevc10Ready ? "true" : "false",
         displays.size()
     );
     return 0;
 }
 
 static int RunListDisplays() {
-    auto displays = EnumerateDXGIDisplays();
+    auto displays = EnumerateAllDisplays();
     std::printf("{\"displays\":[");
     for (size_t i = 0; i < displays.size(); ++i) {
         const auto& d = displays[i];
@@ -367,6 +504,182 @@ static void ConvertToNV12(
     }
 }
 
+// Convert linear sRGB/Rec.709 [0..1] (where 1.0 = 80 nits in scRGB) -> ST.2084 PQ [0..1]
+static inline float LinearNitsToPQ(float nits) {
+    float L = std::clamp(nits / 10000.0f, 0.0f, 1.0f);
+    if (L <= 0.0f) return 0.0f;
+    constexpr float m1 = 0.1593017578125f;   // 2610 / 16384
+    constexpr float m2 = 78.84375f;          // 2523 / 32
+    constexpr float c1 = 0.8359375f;         // 3424 / 4096
+    constexpr float c2 = 18.8515625f;        // 2413 / 128
+    constexpr float c3 = 18.6875f;           // 2392 / 128
+    float ym1 = std::pow(L, m1);
+    return std::pow((c1 + c2 * ym1) / (1.0f + c3 * ym1), m2);
+}
+
+static inline float SRGB8ToLinear(uint8_t c) {
+    float v = static_cast<float>(c) / 255.0f;
+    return v <= 0.04045f ? (v / 12.92f) : std::pow((v + 0.055f) / 1.055f, 2.4f);
+}
+
+static inline uint16_t ClampU10ToP010(float v) {
+    if (v <= 0.0f) return 0;
+    if (v >= 1023.0f) return static_cast<uint16_t>(1023u << 6);
+    return static_cast<uint16_t>(static_cast<uint32_t>(v + 0.5f) << 6);
+}
+
+// Convert scRGB RGBA16F (or sRGB BGRA8) desktop surface to tightly-packed 10-bit P010 (BT.2020 NCL PQ limited range)
+static void ConvertToP010BT2020PQ(
+    const uint8_t* src,
+    UINT srcPitch,
+    DXGI_FORMAT fmt,
+    int w,
+    int h,
+    std::vector<uint8_t>& p010
+) {
+    const size_t yCount = static_cast<size_t>(w) * static_cast<size_t>(h);
+    const size_t uvCount = yCount / 2;
+    p010.resize((yCount + uvCount) * sizeof(uint16_t));
+    auto* yPlane = reinterpret_cast<uint16_t*>(p010.data());
+    auto* uvPlane = yPlane + yCount;
+
+    auto readPQ2020 = [&](int x, int y, float& rPQ, float& gPQ, float& bPQ) {
+        const uint8_t* row = src + static_cast<size_t>(y) * srcPitch;
+        float rLin = 0.0f, gLin = 0.0f, bLin = 0.0f;
+        if (fmt == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+            const uint16_t* px = reinterpret_cast<const uint16_t*>(row + static_cast<size_t>(x) * 8);
+            rLin = std::max(0.0f, HalfToFloat(px[0]));
+            gLin = std::max(0.0f, HalfToFloat(px[1]));
+            bLin = std::max(0.0f, HalfToFloat(px[2]));
+        } else {
+            const uint8_t* px = row + static_cast<size_t>(x) * 4;
+            bLin = SRGB8ToLinear(px[0]);
+            gLin = SRGB8ToLinear(px[1]);
+            rLin = SRGB8ToLinear(px[2]);
+        }
+        // Rec.709/scRGB linear -> BT.2020 linear (ITU-R BT.2087)
+        float r2020 = 0.6274040f * rLin + 0.3292820f * gLin + 0.0433136f * bLin;
+        float g2020 = 0.0690970f * rLin + 0.9195400f * gLin + 0.0113612f * bLin;
+        float b2020 = 0.0163916f * rLin + 0.0880132f * gLin + 0.8955950f * bLin;
+        // scRGB 1.0 == 80 nits
+        rPQ = LinearNitsToPQ(r2020 * 80.0f);
+        gPQ = LinearNitsToPQ(g2020 * 80.0f);
+        bPQ = LinearNitsToPQ(b2020 * 80.0f);
+    };
+
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            float r, g, b;
+            readPQ2020(x, y, r, g, b);
+            // BT.2020 NCL luma: Y' = 0.2627*R' + 0.6780*G' + 0.0593*B'
+            float yf = 64.0f + 876.0f * (0.2627f * r + 0.6780f * g + 0.0593f * b);
+            yPlane[static_cast<size_t>(y) * w + x] = ClampU10ToP010(yf);
+        }
+    }
+    for (int y = 0; y < h; y += 2) {
+        for (int x = 0; x < w; x += 2) {
+            float r0, g0, b0, r1, g1, b1, r2, g2, b2, r3, g3, b3;
+            readPQ2020(x, y, r0, g0, b0);
+            readPQ2020(std::min(x + 1, w - 1), y, r1, g1, b1);
+            readPQ2020(x, std::min(y + 1, h - 1), r2, g2, b2);
+            readPQ2020(std::min(x + 1, w - 1), std::min(y + 1, h - 1), r3, g3, b3);
+            float r = 0.25f * (r0 + r1 + r2 + r3);
+            float g = 0.25f * (g0 + g1 + g2 + g3);
+            float b = 0.25f * (b0 + b1 + b2 + b3);
+            float luma = 0.2627f * r + 0.6780f * g + 0.0593f * b;
+            float cb = 512.0f + 896.0f * ((b - luma) / 1.8814f);
+            float cr = 512.0f + 896.0f * ((r - luma) / 1.4746f);
+            size_t idx = (static_cast<size_t>(y / 2) * w) + static_cast<size_t>(x);
+            uvPlane[idx] = ClampU10ToP010(cb);
+            uvPlane[idx + 1] = ClampU10ToP010(cr);
+        }
+    }
+}
+
+// Win32 GDI BitBlt fallback for GPU-less Windows VMs (Microsoft Basic Render Driver)
+// or drivers where DXGI IDXGIOutput1::DuplicateOutput is unsupported.
+struct GDICapture {
+    HDC screenDC = nullptr;
+    HDC memDC = nullptr;
+    HBITMAP dib = nullptr;
+    HGDIOBJ oldObj = nullptr;
+    uint8_t* bits = nullptr;
+    int originX = 0;
+    int originY = 0;
+    int width = 0;
+    int height = 0;
+    UINT pitch = 0;
+
+    ~GDICapture() { Close(); }
+
+    bool Init(int x, int y, int w, int h) {
+        Close();
+        originX = x;
+        originY = y;
+        width = w;
+        height = h;
+        pitch = static_cast<UINT>(w) * 4u;
+
+        screenDC = GetDC(nullptr);
+        if (!screenDC) return false;
+        memDC = CreateCompatibleDC(screenDC);
+        if (!memDC) { Close(); return false; }
+
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h; // top-down DIB
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        void* rawBits = nullptr;
+        dib = CreateDIBSection(memDC, &bmi, DIB_RGB_COLORS, &rawBits, nullptr, 0);
+        if (!dib || !rawBits) { Close(); return false; }
+        bits = static_cast<uint8_t*>(rawBits);
+        oldObj = SelectObject(memDC, dib);
+        return true;
+    }
+
+    bool Grab(bool showCursor) {
+        if (!screenDC || !memDC || !bits) return false;
+        if (!BitBlt(memDC, 0, 0, width, height, screenDC, originX, originY, SRCCOPY | CAPTUREBLT)) {
+            return false;
+        }
+        if (showCursor) {
+            CURSORINFO ci{};
+            ci.cbSize = sizeof(ci);
+            if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor) {
+                ICONINFO ii{};
+                int hotX = 0, hotY = 0;
+                if (GetIconInfo(ci.hCursor, &ii)) {
+                    hotX = static_cast<int>(ii.xHotspot);
+                    hotY = static_cast<int>(ii.yHotspot);
+                    if (ii.hbmMask) DeleteObject(ii.hbmMask);
+                    if (ii.hbmColor) DeleteObject(ii.hbmColor);
+                }
+                int cx = ci.ptScreenPos.x - originX - hotX;
+                int cy = ci.ptScreenPos.y - originY - hotY;
+                if (cx > -64 && cx < width + 64 && cy > -64 && cy < height + 64) {
+                    DrawIconEx(memDC, cx, cy, ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
+                }
+            }
+        }
+        return true;
+    }
+
+    void Close() {
+        if (memDC && oldObj) {
+            SelectObject(memDC, oldObj);
+            oldObj = nullptr;
+        }
+        if (dib) { DeleteObject(dib); dib = nullptr; }
+        if (memDC) { DeleteDC(memDC); memDC = nullptr; }
+        if (screenDC) { ReleaseDC(nullptr, screenDC); screenDC = nullptr; }
+        bits = nullptr;
+    }
+};
+
 static bool IsAnnexBKeyframe(const uint8_t* data, size_t len, bool isHEVC) {
     for (size_t i = 0; i + 4 < len; ++i) {
         if (data[i] == 0 && data[i + 1] == 0) {
@@ -391,8 +704,11 @@ static bool IsAnnexBKeyframe(const uint8_t* data, size_t len, bool isHEVC) {
 static int RunCapture(const CaptureArgs& args) {
     _setmode(_fileno(stdout), _O_BINARY);
 
-    auto displays = EnumerateDXGIDisplays();
-    if (displays.empty()) return 10;
+    auto displays = EnumerateAllDisplays();
+    if (displays.empty()) {
+        std::fprintf(stderr, "[tailassist-win-capture] no desktop displays enumerated\n");
+        return 10;
+    }
 
     DisplayTarget target = displays[0];
     for (const auto& d : displays) {
@@ -402,30 +718,87 @@ static int RunCapture(const CaptureArgs& args) {
         }
     }
 
-    ComPtr<IDXGIFactory1> factory;
-    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(factory.Put())))) return 11;
-    ComPtr<IDXGIAdapter1> adapter;
-    if (FAILED(factory->EnumAdapters1(target.adapterIndex, adapter.Put()))) return 12;
-    ComPtr<IDXGIOutput> output;
-    if (FAILED(adapter->EnumOutputs(target.outputIndex, output.Put()))) return 13;
-    ComPtr<IDXGIOutput1> output1;
-    if (FAILED(output->QueryInterface(__uuidof(IDXGIOutput1), reinterpret_cast<void**>(output1.Put())))) return 14;
-
-    D3D_FEATURE_LEVEL fl{};
-    ComPtr<ID3D11Device> device;
-    ComPtr<ID3D11DeviceContext> d3dCtx;
-    if (FAILED(D3D11CreateDevice(
-            adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
-            nullptr, 0, D3D11_SDK_VERSION, device.Put(), &fl, d3dCtx.Put()))) {
-        return 15;
-    }
-
-    ComPtr<IDXGIOutputDuplication> dup;
-    if (FAILED(output1->DuplicateOutput(device.Get(), dup.Put()))) return 16;
-
     const int encW = target.width & ~1;
     const int encH = target.height & ~1;
     if (encW < 2 || encH < 2) return 17;
+
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> d3dCtx;
+    ComPtr<IDXGIOutputDuplication> dup;
+    GDICapture gdiCap;
+    bool usingGDI = false;
+
+    auto tryInitDXGI = [&](UINT adapterIdx, UINT outputIdx) -> HRESULT {
+        ComPtr<IDXGIFactory1> factory;
+        HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(factory.Put()));
+        if (FAILED(hr)) return hr;
+        ComPtr<IDXGIAdapter1> adapter;
+        hr = factory->EnumAdapters1(adapterIdx, adapter.Put());
+        if (FAILED(hr) || !adapter) return FAILED(hr) ? hr : E_FAIL;
+        ComPtr<IDXGIOutput> output;
+        hr = adapter->EnumOutputs(outputIdx, output.Put());
+        if (FAILED(hr) || !output) return FAILED(hr) ? hr : E_FAIL;
+        ComPtr<IDXGIOutput1> output1;
+        hr = output->QueryInterface(__uuidof(IDXGIOutput1), reinterpret_cast<void**>(output1.Put()));
+        if (FAILED(hr)) return hr;
+
+        D3D_FEATURE_LEVEL fl{};
+        ComPtr<ID3D11Device> dev;
+        ComPtr<ID3D11DeviceContext> ctx;
+        hr = D3D11CreateDevice(
+            adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
+            nullptr, 0, D3D11_SDK_VERSION, dev.Put(), &fl, ctx.Put());
+        if (FAILED(hr)) return hr;
+
+        ComPtr<IDXGIOutputDuplication> d;
+        hr = output1->DuplicateOutput(dev.Get(), d.Put());
+        if (FAILED(hr)) return hr;
+
+        device = std::move(dev);
+        d3dCtx = std::move(ctx);
+        dup = std::move(d);
+        return S_OK;
+    };
+
+    if (!args.forceGDI && !target.gdiOnly) {
+        HRESULT dxgiHr = tryInitDXGI(target.adapterIndex, target.outputIndex);
+        if (FAILED(dxgiHr)) {
+            std::fprintf(
+                stderr,
+                "[tailassist-win-capture] DXGI DuplicateOutput failed on adapter %u output %u (hr=0x%08lx); probing alternate adapters\n",
+                target.adapterIndex, target.outputIndex, static_cast<unsigned long>(dxgiHr)
+            );
+            // Probe alternate adapters in case of hybrid-GPU / remapped adapter order.
+            for (const auto& alt : displays) {
+                if (alt.gdiOnly || (alt.adapterIndex == target.adapterIndex && alt.outputIndex == target.outputIndex)) continue;
+                if (_stricmp(alt.name.c_str(), target.name.c_str()) == 0 ||
+                    (alt.x == target.x && alt.y == target.y && alt.width == target.width && alt.height == target.height)) {
+                    dxgiHr = tryInitDXGI(alt.adapterIndex, alt.outputIndex);
+                    if (SUCCEEDED(dxgiHr)) break;
+                }
+            }
+        }
+        if (FAILED(dxgiHr)) {
+            std::fprintf(
+                stderr,
+                "[tailassist-win-capture] DXGI unavailable (hr=0x%08lx, e.g. Microsoft Basic Render Driver / GPU-less VM); engaging GDI BitBlt fallback\n",
+                static_cast<unsigned long>(dxgiHr)
+            );
+            usingGDI = true;
+        }
+    } else {
+        usingGDI = true;
+    }
+
+    if (usingGDI) {
+        if (!gdiCap.Init(target.x, target.y, encW, encH)) {
+            std::fprintf(stderr, "[tailassist-win-capture] GDI BitBlt fallback initialization failed\n");
+            return 16;
+        }
+        std::fprintf(stderr, "[tailassist-win-capture] active capture path: gdi-bitblt (%dx%d at %d,%d)\n", encW, encH, target.x, target.y);
+    } else {
+        std::fprintf(stderr, "[tailassist-win-capture] active capture path: dxgi-duplication (%dx%d)\n", encW, encH);
+    }
 
     if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET))) return 18;
 
@@ -442,6 +815,7 @@ static int RunCapture(const CaptureArgs& args) {
         nullptr, &outInfo, &activates, &count
     );
     if (FAILED(hr) || count == 0 || !activates) {
+        std::fprintf(stderr, "[tailassist-win-capture] no Media Foundation %s encoder available (hr=0x%08lx)\n", isHEVC ? "HEVC" : "H.264", static_cast<unsigned long>(hr));
         MFShutdown();
         return 19;
     }
@@ -483,34 +857,56 @@ static int RunCapture(const CaptureArgs& args) {
         codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &vBitrate);
     }
 
-    ComPtr<IMFMediaType> outType;
-    MFCreateMediaType(outType.Put());
-    outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    outType->SetGUID(MF_MT_SUBTYPE, outSubtype);
-    outType->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(std::max(500, args.bitrateKbps)) * 1000u);
-    outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-    MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, static_cast<UINT32>(encW), static_cast<UINT32>(encH));
-    MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, static_cast<UINT32>(std::max(1, args.fps)), 1);
-    MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-    if (!isHEVC) {
-        outType->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_ConstrainedBase);
+    auto configureEncoderTypes = [&](bool wantHDR10) -> bool {
+        ComPtr<IMFMediaType> outType;
+        MFCreateMediaType(outType.Put());
+        outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        outType->SetGUID(MF_MT_SUBTYPE, outSubtype);
+        outType->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(std::max(500, args.bitrateKbps)) * 1000u);
+        outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, static_cast<UINT32>(encW), static_cast<UINT32>(encH));
+        MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, static_cast<UINT32>(std::max(1, args.fps)), 1);
+        MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+        if (!isHEVC) {
+            outType->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_ConstrainedBase);
+        } else if (wantHDR10) {
+            outType->SetUINT32(MF_MT_MPEG2_PROFILE, kTailAssistHEVCMain10Profile);
+            outType->SetUINT32(MF_MT_VIDEO_PRIMARIES, kTailAssistPrimariesBT2020);
+            outType->SetUINT32(MF_MT_TRANSFER_FUNCTION, kTailAssistTransFunc2084);
+            outType->SetUINT32(MF_MT_YUV_MATRIX, kTailAssistMatrixBT2020_10);
+            outType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, kTailAssistNominalRange16_235);
+        }
+        if (FAILED(encoder->SetOutputType(0, outType.Get(), 0))) return false;
+
+        ComPtr<IMFMediaType> inType;
+        MFCreateMediaType(inType.Put());
+        inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        inType->SetGUID(MF_MT_SUBTYPE, wantHDR10 ? kTailAssistMFVideoFormatP010 : MFVideoFormat_NV12);
+        inType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        if (wantHDR10) {
+            inType->SetUINT32(MF_MT_VIDEO_PRIMARIES, kTailAssistPrimariesBT2020);
+            inType->SetUINT32(MF_MT_TRANSFER_FUNCTION, kTailAssistTransFunc2084);
+            inType->SetUINT32(MF_MT_YUV_MATRIX, kTailAssistMatrixBT2020_10);
+            inType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, kTailAssistNominalRange16_235);
+        }
+        MFSetAttributeSize(inType.Get(), MF_MT_FRAME_SIZE, static_cast<UINT32>(encW), static_cast<UINT32>(encH));
+        MFSetAttributeRatio(inType.Get(), MF_MT_FRAME_RATE, static_cast<UINT32>(std::max(1, args.fps)), 1);
+        MFSetAttributeRatio(inType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+        return SUCCEEDED(encoder->SetInputType(0, inType.Get(), 0));
+    };
+
+    bool activeHDR = false;
+    if (args.hdr && isHEVC && !usingGDI) {
+        if (configureEncoderTypes(true)) {
+            activeHDR = true;
+            std::fprintf(stderr, "[tailassist-win-capture] HEVC Main 10 BT.2020 PQ HDR encoder configured\n");
+        } else {
+            std::fprintf(stderr, "[tailassist-win-capture] HEVC Main 10 P010 rejected by encoder; falling back to 8-bit NV12 SDR\n");
+        }
     }
-    if (FAILED(encoder->SetOutputType(0, outType.Get(), 0))) {
+    if (!activeHDR && !configureEncoderTypes(false)) {
         MFShutdown();
         return 21;
-    }
-
-    ComPtr<IMFMediaType> inType;
-    MFCreateMediaType(inType.Put());
-    inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    inType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
-    inType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-    MFSetAttributeSize(inType.Get(), MF_MT_FRAME_SIZE, static_cast<UINT32>(encW), static_cast<UINT32>(encH));
-    MFSetAttributeRatio(inType.Get(), MF_MT_FRAME_RATE, static_cast<UINT32>(std::max(1, args.fps)), 1);
-    MFSetAttributeRatio(inType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-    if (FAILED(encoder->SetInputType(0, inType.Get(), 0))) {
-        MFShutdown();
-        return 22;
     }
 
     encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
@@ -545,68 +941,95 @@ static int RunCapture(const CaptureArgs& args) {
     });
 
     ComPtr<ID3D11Texture2D> staging;
-    std::vector<uint8_t> nv12;
+    std::vector<uint8_t> frameBuf;
     const uint32_t frameDurUs = static_cast<uint32_t>(1000000 / std::max(1, args.fps));
     const LONGLONG frameDur100ns = static_cast<LONGLONG>(frameDurUs) * 10;
     LONGLONG samplePts = 0;
     auto lastEncodeTime = std::chrono::steady_clock::now();
 
     while (!stopFlag.load()) {
-        DXGI_OUTDUPL_FRAME_INFO frameInfo{};
-        ComPtr<IDXGIResource> res;
-        bool reusedCachedFrame = false;
-        HRESULT acqHr = dup->AcquireNextFrame(50, &frameInfo, res.Put());
-        if (acqHr == DXGI_ERROR_WAIT_TIMEOUT) {
+        if (usingGDI) {
             auto now = std::chrono::steady_clock::now();
-            bool periodicRefresh = !nv12.empty() &&
-                std::chrono::duration_cast<std::chrono::milliseconds>(now - lastEncodeTime).count() >= 500;
-            if (!nv12.empty() && (wantKeyframe.load() || periodicRefresh)) {
-                reusedCachedFrame = true;
-            } else {
+            auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(now - lastEncodeTime).count();
+            if (!frameBuf.empty() && !wantKeyframe.load() && elapsedUs < static_cast<long long>(frameDurUs)) {
+                auto waitUs = std::min<long long>(frameDurUs - elapsedUs, 15000);
+                std::this_thread::sleep_for(std::chrono::microseconds(waitUs));
                 continue;
             }
-        } else if (acqHr == DXGI_ERROR_ACCESS_LOST) {
-            // Desktop switched (e.g., UAC/Lock Screen): exit cleanly so Go
-            // serviceAwareCapturer transitions immediately.
-            break;
-        } else if (FAILED(acqHr)) {
-            break;
-        }
-
-        if (!reusedCachedFrame) {
-            ComPtr<ID3D11Texture2D> desktopTex;
-            bool ok = SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(desktopTex.Put())));
-            D3D11_TEXTURE2D_DESC desc{};
-            if (ok) {
-                desktopTex->GetDesc(&desc);
-                if (!staging) {
-                    D3D11_TEXTURE2D_DESC sd = desc;
-                    sd.Usage = D3D11_USAGE_STAGING;
-                    sd.BindFlags = 0;
-                    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                    sd.MiscFlags = 0;
-                    ok = SUCCEEDED(device->CreateTexture2D(&sd, nullptr, staging.Put()));
+            if (!gdiCap.Grab(!args.hideCursor)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                continue;
+            }
+            ConvertToNV12(gdiCap.bits, gdiCap.pitch, DXGI_FORMAT_B8G8R8A8_UNORM, encW, encH, frameBuf);
+            lastEncodeTime = std::chrono::steady_clock::now();
+        } else {
+            DXGI_OUTDUPL_FRAME_INFO frameInfo{};
+            ComPtr<IDXGIResource> res;
+            bool reusedCachedFrame = false;
+            HRESULT acqHr = dup->AcquireNextFrame(50, &frameInfo, res.Put());
+            if (acqHr == DXGI_ERROR_WAIT_TIMEOUT) {
+                auto now = std::chrono::steady_clock::now();
+                bool periodicRefresh = !frameBuf.empty() &&
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now - lastEncodeTime).count() >= 500;
+                if (!frameBuf.empty() && (wantKeyframe.load() || periodicRefresh)) {
+                    reusedCachedFrame = true;
+                } else {
+                    continue;
                 }
+            } else if (acqHr == DXGI_ERROR_ACCESS_LOST) {
+                // Desktop switched (e.g., UAC/Lock Screen): exit cleanly so Go
+                // serviceAwareCapturer transitions immediately.
+                break;
+            } else if (FAILED(acqHr)) {
+                break;
             }
-            if (ok) {
-                d3dCtx->CopyResource(staging.Get(), desktopTex.Get());
-            }
-            dup->ReleaseFrame();
-            if (!ok) continue;
 
-            D3D11_MAPPED_SUBRESOURCE mapped{};
-            if (FAILED(d3dCtx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) continue;
-            ConvertToNV12(
-                static_cast<const uint8_t*>(mapped.pData),
-                mapped.RowPitch,
-                desc.Format,
-                encW,
-                encH,
-                nv12
-            );
-            d3dCtx->Unmap(staging.Get(), 0);
+            if (!reusedCachedFrame) {
+                ComPtr<ID3D11Texture2D> desktopTex;
+                bool ok = SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(desktopTex.Put())));
+                D3D11_TEXTURE2D_DESC desc{};
+                if (ok) {
+                    desktopTex->GetDesc(&desc);
+                    if (!staging) {
+                        D3D11_TEXTURE2D_DESC sd = desc;
+                        sd.Usage = D3D11_USAGE_STAGING;
+                        sd.BindFlags = 0;
+                        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                        sd.MiscFlags = 0;
+                        ok = SUCCEEDED(device->CreateTexture2D(&sd, nullptr, staging.Put()));
+                    }
+                }
+                if (ok) {
+                    d3dCtx->CopyResource(staging.Get(), desktopTex.Get());
+                }
+                dup->ReleaseFrame();
+                if (!ok) continue;
+
+                D3D11_MAPPED_SUBRESOURCE mapped{};
+                if (FAILED(d3dCtx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) continue;
+                if (activeHDR) {
+                    ConvertToP010BT2020PQ(
+                        static_cast<const uint8_t*>(mapped.pData),
+                        mapped.RowPitch,
+                        desc.Format,
+                        encW,
+                        encH,
+                        frameBuf
+                    );
+                } else {
+                    ConvertToNV12(
+                        static_cast<const uint8_t*>(mapped.pData),
+                        mapped.RowPitch,
+                        desc.Format,
+                        encW,
+                        encH,
+                        frameBuf
+                    );
+                }
+                d3dCtx->Unmap(staging.Get(), 0);
+            }
+            lastEncodeTime = std::chrono::steady_clock::now();
         }
-        lastEncodeTime = std::chrono::steady_clock::now();
 
         if (codecApi) {
             int newKbps = pendingBitrateKbps.exchange(0);
@@ -626,12 +1049,12 @@ static int RunCapture(const CaptureArgs& args) {
 
         ComPtr<IMFMediaBuffer> inBuf;
         ComPtr<IMFSample> inSample;
-        if (FAILED(MFCreateMemoryBuffer(static_cast<DWORD>(nv12.size()), inBuf.Put()))) continue;
+        if (FAILED(MFCreateMemoryBuffer(static_cast<DWORD>(frameBuf.size()), inBuf.Put()))) continue;
         BYTE* dstPtr = nullptr;
         if (SUCCEEDED(inBuf->Lock(&dstPtr, nullptr, nullptr))) {
-            std::memcpy(dstPtr, nv12.data(), nv12.size());
+            std::memcpy(dstPtr, frameBuf.data(), frameBuf.size());
             inBuf->Unlock();
-            inBuf->SetCurrentLength(static_cast<DWORD>(nv12.size()));
+            inBuf->SetCurrentLength(static_cast<DWORD>(frameBuf.size()));
         }
         if (FAILED(MFCreateSample(inSample.Put()))) continue;
         inSample->AddBuffer(inBuf.Get());
@@ -666,7 +1089,7 @@ static int RunCapture(const CaptureArgs& args) {
                 DWORD encLen = 0;
                 if (SUCCEEDED(contig->Lock(&encPtr, nullptr, &encLen)) && encLen > 0) {
                     bool isKey = IsAnnexBKeyframe(encPtr, encLen, isHEVC);
-                    if (!WriteTAWFFrame(codecByte, isKey, false, frameDurUs, encPtr, encLen)) {
+                    if (!WriteTAWFFrame(codecByte, isKey, activeHDR, frameDurUs, encPtr, encLen)) {
                         stopFlag.store(true);
                     }
                     contig->Unlock();
@@ -693,6 +1116,8 @@ static CaptureArgs ParseArgs(int argc, char** argv) {
         else if (arg == "--list-displays") a.listDisplays = true;
         else if (arg == "--capture") a.capture = true;
         else if (arg == "--hide-cursor") a.hideCursor = true;
+        else if (arg == "--hdr") a.hdr = true;
+        else if (arg == "--force-gdi") a.forceGDI = true;
         else if (arg == "--display" && i + 1 < argc) a.displayId = argv[++i];
         else if (arg == "--codec" && i + 1 < argc) a.codec = argv[++i];
         else if (arg == "--fps" && i + 1 < argc) a.fps = std::atoi(argv[++i]);

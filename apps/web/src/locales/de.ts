@@ -32,6 +32,11 @@ export const de: LocaleDict = {
   'session.inputUnavailable':
     'Die Eingabe des Host-Betriebssystems ist auf diesem Rechner nicht verfügbar',
   'session.zoomReset': 'Zoom zurücksetzen',
+  'session.privacyScreen': 'Blickschutz',
+  'session.privacyScreenOn': 'Blickschutz an',
+  'session.privacyScreenEnable': 'Blickschutz aktivieren (Host-Anzeige abdunkeln)',
+  'session.privacyScreenDisable': 'Blickschutz deaktivieren',
+  'session.privacyScreenError': 'Blickschutz konnte nicht geändert werden',
 
   'touch.cursor.label': 'Fernzeiger',
   'touch.mode.trackpad': 'Trackpad',
@@ -81,6 +86,8 @@ export const de: LocaleDict = {
   'diag.title': 'Verbindungsdiagnose',
   'diag.iceChecking':
     'ICE verhandelt noch — prüfe, ob UDP zwischen diesem Gerät und dem Host erlaubt ist.',
+  'diag.iceUdpFirewallHint':
+    'Die Web-UI ist über TCP (:443 / :7443 / :7444) verbunden, aber Live-Desktop-Medien benötigen ephemeres Peer-to-Peer-UDP (udp:*) zwischen Viewer und Host — prüfe restriktive Tailscale-ACL-Grants oder Host-Firewall-UDP-Regeln.',
   'diag.waitingFrames': 'Peer-Verbindung steht — warte auf das erste Video-Frame.',
   'diag.packetsNoDecode':
     'Pakete treffen ein, aber es wird nichts dekodiert — Keyframe wird angefordert.',

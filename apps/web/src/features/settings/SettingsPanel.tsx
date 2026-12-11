@@ -1,6 +1,7 @@
 import type {
   AudioModelPackStatus,
   AuditLogEntry,
+  CaptureStatusResponse,
   HealthResponse,
   PeerTrustEntry,
   PreferredVideoCodec,
@@ -25,14 +26,16 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { DisplayManagerPanel } from '../../components/capture/DisplayManagerPanel';
 import { HostServicesPanel } from '../../components/capture/HostServicesPanel';
 import { UpdateInstallerPanel } from '../../components/capture/UpdateInstallerPanel';
+import { DirectNetworkSection } from '../../components/network/DirectNetworkSection';
 import { ThemeSwitcher } from '../../components/ThemeSwitcher';
 import { DeviceInvitesPanel } from '../../components/tailnet/DeviceInvitesPanel';
 import { api } from '../../lib/api';
 import { useHostI18n } from '../../lib/i18n';
 import {
+  type DynamicRangeMode,
   loadRemoteControlPrefs,
   type RemoteControlPrefs,
-  saveHDREnabledPref,
+  saveDynamicRangePref,
   saveMapCrossOSModifiersPref,
   saveNativeResolutionPref,
   savePreferredCodecPref,
@@ -81,6 +84,7 @@ export function SettingsPanel({
   const [funnelBusy, setFunnelBusy] = useState(false);
   const [readiness, setReadiness] = useState<SystemReadinessResponse | null>(null);
   const [readinessLoading, setReadinessLoading] = useState(false);
+  const [captureStatus, setCaptureStatus] = useState<CaptureStatusResponse | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [df3Status, setDf3Status] = useState<AudioModelPackStatus | null>(null);
@@ -114,8 +118,12 @@ export function SettingsPanel({
   const loadReadiness = useCallback(async () => {
     setReadinessLoading(true);
     try {
-      const next = await api.getSystemReadiness();
+      const [next, cap] = await Promise.all([
+        api.getSystemReadiness(),
+        api.getCaptureStatus().catch(() => null),
+      ]);
       setReadiness(next);
+      if (cap) setCaptureStatus(cap);
     } catch {
       // Non-fatal: Settings still renders telemetry and tailnet controls.
     } finally {
@@ -545,6 +553,19 @@ export function SettingsPanel({
                       ? 'HDR10 Ready'
                       : 'SDR Display'}
                   </span>
+                  {captureStatus && (
+                    <span
+                      className={`rounded-full border px-2 py-0.5 ${
+                        captureStatus.hdr_supported
+                          ? 'border-live/30 bg-live-soft text-live-text'
+                          : 'border-line-strong bg-surface text-ink-3'
+                      }`}
+                    >
+                      {captureStatus.hdr_supported
+                        ? t('host.dynamicRangeHostSupported')
+                        : t('host.dynamicRangeHostUnsupported')}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -600,35 +621,50 @@ export function SettingsPanel({
                   </select>
                 </div>
 
-                <div className="flex items-center justify-between gap-4 py-3">
-                  <div className="min-w-0">
-                    <p className="text-[13px] font-medium text-ink">
-                      10-bit HDR streaming (HEVC Main10 PQ)
-                    </p>
-                    <p className="mt-0.5 text-xs text-ink-2">
-                      Streams 10-bit BT.2020 PQ HDR when both the remote host and this display
-                      support HEVC Main10. When off or viewing on an SDR monitor, HDR desktops are
-                      automatically tone-mapped to BT.709 SDR.
-                    </p>
+                <div className="space-y-2 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[13px] font-medium text-ink">{t('host.dynamicRange')}</p>
+                      <p className="mt-0.5 text-xs text-ink-2">
+                        {t('host.dynamicRangeDescription')}
+                      </p>
+                    </div>
+                    <fieldset
+                      aria-label={t('host.dynamicRange')}
+                      className="inline-flex shrink-0 rounded-md border border-line-strong bg-inset p-0.5 text-xs"
+                    >
+                      {(
+                        [
+                          { id: 'sdr', label: t('host.dynamicRangeSdr') },
+                          { id: 'auto', label: t('host.dynamicRangeAuto') },
+                          { id: 'hdr', label: t('host.dynamicRangeHdr') },
+                        ] as Array<{ id: DynamicRangeMode; label: string }>
+                      ).map((opt) => {
+                        const selected = remotePrefs.dynamicRange === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => saveDynamicRangePref(opt.id)}
+                            className={`h-6 rounded-[4px] px-2.5 font-medium transition ${
+                              selected ? 'bg-surface-active text-ink' : 'text-ink-2 hover:text-ink'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </fieldset>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={remotePrefs.hdrEnabled}
-                    aria-label="10-bit HDR streaming"
-                    onClick={() => saveHDREnabledPref(!remotePrefs.hdrEnabled)}
-                    className={`relative h-5 w-9 shrink-0 rounded-full border transition ${
-                      remotePrefs.hdrEnabled
-                        ? 'border-accent bg-accent'
-                        : 'border-line-strong bg-surface-hover'
-                    }`}
-                  >
-                    <span
-                      className={`block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
-                        remotePrefs.hdrEnabled ? 'translate-x-4' : 'translate-x-0.5'
-                      }`}
-                    />
-                  </button>
+                  <p className="text-[11.5px] leading-relaxed text-ink-3">
+                    {t('host.dynamicRangeFallbackNote')}{' '}
+                    {captureStatus
+                      ? captureStatus.hdr_supported
+                        ? `(${t('host.dynamicRangeHostSupported')}.)`
+                        : `(${t('host.dynamicRangeHostUnsupported')}.)`
+                      : null}
+                  </p>
                 </div>
               </div>
             </div>
@@ -728,6 +764,8 @@ export function SettingsPanel({
                 <p className="py-4 text-xs text-ink-3">Tailnet status unavailable.</p>
               )}
             </section>
+
+            <DirectNetworkSection />
 
             <DeviceInvitesPanel />
           </div>

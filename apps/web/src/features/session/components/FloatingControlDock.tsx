@@ -3,6 +3,7 @@ import {
   CircleDot,
   Crosshair,
   Expand,
+  EyeOff,
   Focus,
   LayoutGrid,
   Maximize2,
@@ -47,12 +48,17 @@ export interface FloatingControlDockProps {
   recordingSec: number;
   qualityOverride: string;
   canLeaveViewer: boolean;
+  privacyScreenSupported: boolean;
+  privacyScreenEnabled: boolean;
+  privacyScreenBusy: boolean;
+  privacyScreenHint?: string;
   t: I18n['t'];
   onToggleMic: () => void;
   onToggleCam: () => void;
   onToggleShare: () => void;
   onToggleControlAction: () => void;
   onToggleAudioMuted: () => void;
+  onTogglePrivacyScreen: () => void;
   onToggleAnnotationTool: (tool: 'laser' | 'pen') => void;
   onCycleAnnotationColor: () => void;
   onUndoAnnotation: () => void;
@@ -92,12 +98,17 @@ export function FloatingControlDock({
   recordingSec,
   qualityOverride,
   canLeaveViewer,
+  privacyScreenSupported,
+  privacyScreenEnabled,
+  privacyScreenBusy,
+  privacyScreenHint,
   t,
   onToggleMic,
   onToggleCam,
   onToggleShare,
   onToggleControlAction,
   onToggleAudioMuted,
+  onTogglePrivacyScreen,
   onToggleAnnotationTool,
   onCycleAnnotationColor,
   onUndoAnnotation,
@@ -389,6 +400,35 @@ export function FloatingControlDock({
           <option value="low">{t('quality.low')}</option>
           <option value="clarity">{t('quality.clarity')}</option>
         </select>
+      )}
+
+      {privacyScreenSupported && (
+        <button
+          type="button"
+          disabled={privacyScreenBusy}
+          aria-pressed={privacyScreenEnabled}
+          aria-label={
+            privacyScreenEnabled
+              ? t('session.privacyScreenDisable')
+              : t('session.privacyScreenEnable')
+          }
+          title={
+            privacyScreenHint
+              ? `${privacyScreenEnabled ? t('session.privacyScreenDisable') : t('session.privacyScreenEnable')} — ${privacyScreenHint}`
+              : privacyScreenEnabled
+                ? t('session.privacyScreenDisable')
+                : t('session.privacyScreenEnable')
+          }
+          onClick={onTogglePrivacyScreen}
+          className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition disabled:opacity-50 ${
+            privacyScreenEnabled
+              ? 'bg-warn-soft text-warn-text'
+              : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+          }`}
+        >
+          <EyeOff className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">{t('session.privacyScreen')}</span>
+        </button>
       )}
 
       <button

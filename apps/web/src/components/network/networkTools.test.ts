@@ -1,5 +1,21 @@
 import { describe, expect, test } from 'bun:test';
+import { DIRECT_PASSPHRASE_MIN_LENGTH, validateDirectPassphrase } from './DirectNetworkSection';
 import { normalizeWakeMAC } from './NetworkToolsPanel';
+
+describe('validateDirectPassphrase', () => {
+  test('enforces minimum 4 characters after trimming surrounding whitespace', () => {
+    expect(DIRECT_PASSPHRASE_MIN_LENGTH).toBe(4);
+    expect(validateDirectPassphrase('')).toEqual({ valid: false, value: '' });
+    expect(validateDirectPassphrase('   ')).toEqual({ valid: false, value: '' });
+    expect(validateDirectPassphrase('abc')).toEqual({ valid: false, value: 'abc' });
+    expect(validateDirectPassphrase('  ab  ')).toEqual({ valid: false, value: 'ab' });
+    expect(validateDirectPassphrase('abcd')).toEqual({ valid: true, value: 'abcd' });
+    expect(validateDirectPassphrase('  my lan pass  ')).toEqual({
+      valid: true,
+      value: 'my lan pass',
+    });
+  });
+});
 
 describe('normalizeWakeMAC', () => {
   test('normalizes colon, dash, and Cisco dot MAC formats to uppercase colon-separated form', () => {

@@ -1,8 +1,11 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useHostI18n } from '../../lib/i18n';
 import { resolveApiPath } from '../../lib/remoteTarget';
 
-type DirectStatus = { enabled: boolean; urls: string[]; certificate_sha256?: string };
+const DirectNetworkSection = lazy(() =>
+  import('./DirectNetworkSection').then((m) => ({ default: m.DirectNetworkSection })),
+);
+
 type WakeTarget = { id?: string; mac?: string; name: string; online: boolean };
 
 /**
@@ -42,18 +45,12 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
 
 export function NetworkToolsPanel() {
   const { t } = useHostI18n();
-  const [direct, setDirect] = useState<DirectStatus | null>(null);
   const [targets, setTargets] = useState<WakeTarget[]>([]);
   const [target, setTarget] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   useEffect(() => {
     let active = true;
-    void request<DirectStatus>('/api/network/direct')
-      .then((s) => {
-        if (active) setDirect(s);
-      })
-      .catch(() => {});
     void request<{ targets: WakeTarget[] }>('/api/wake/targets')
       .then((s) => {
         if (active) setTargets(s.targets);
@@ -84,72 +81,9 @@ export function NetworkToolsPanel() {
   return (
     <section className="space-y-3 border-t border-line px-6 py-4">
       <h2 className="text-sm font-semibold text-ink">{t('host.networkTools')}</h2>
-      {direct && (
-        <div className="space-y-2">
-          <p className="text-xs text-ink-2">{t('host.directDescription')}</p>
-          <button
-            type="button"
-            disabled={busy}
-            className="rounded border border-line-strong px-3 py-1.5 text-xs disabled:opacity-50"
-            onClick={() => {
-              setBusy(true);
-              setMessage('');
-              void request<DirectStatus>('/api/network/direct', { enabled: !direct.enabled })
-                .then(setDirect)
-                .catch((e) => setMessage(e instanceof Error ? e.message : String(e)))
-                .finally(() => setBusy(false));
-            }}
-          >
-            {direct.enabled ? t('host.disableDirect') : t('host.enableDirect')}
-          </button>
-          {direct.enabled && (
-            <button
-              type="button"
-              disabled={busy}
-              className="ml-2 rounded border border-line-strong px-3 py-1.5 text-xs disabled:opacity-50"
-              onClick={() => {
-                setBusy(true);
-                setMessage('');
-                void request<DirectStatus>('/api/network/direct', { rotate_token: true })
-                  .then((s) => {
-                    setDirect(s);
-                    setMessage(t('host.linksRegenerated'));
-                  })
-                  .catch((e) => setMessage(e instanceof Error ? e.message : String(e)))
-                  .finally(() => setBusy(false));
-              }}
-            >
-              {t('host.regenerateLinks')}
-            </button>
-          )}
-          {direct.enabled && (
-            <>
-              {direct.urls.map((url) => (
-                <div key={url} className="flex items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink-2">
-                    {new URL(url).origin}
-                  </span>
-                  <button
-                    type="button"
-                    className="text-xs text-accent-text"
-                    onClick={() => {
-                      void navigator.clipboard
-                        .writeText(url)
-                        .then(() => setMessage(t('host.privateLinkCopied')))
-                        .catch(() => setMessage(t('host.clipboardDenied')));
-                    }}
-                  >
-                    {t('host.copyPrivateLink')}
-                  </button>
-                </div>
-              ))}
-              <p className="break-all font-mono text-[10px] text-ink-3">
-                {t('host.certificateFingerprint')}: {direct.certificate_sha256}
-              </p>
-            </>
-          )}
-        </div>
-      )}
+      <Suspense fallback={null}>
+        <DirectNetworkSection embedded />
+      </Suspense>
       <form
         className="flex flex-wrap items-center gap-2"
         onSubmit={(e) => {

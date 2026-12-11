@@ -297,6 +297,42 @@ private final class NativeOpusAudioEncoder {
     }
 }
 
+struct VideoToolboxEncoderTier {
+    let label: String
+    let specification: [CFString: Any]?
+    let isSoftwareFallback: Bool
+}
+
+func videoToolboxEncoderTiers(isHEVC: Bool) -> [VideoToolboxEncoderTier] {
+    return [
+        // Tier 1: Hardware acceleration + low-latency rate control (Apple Silicon / modern Intel QuickSync)
+        VideoToolboxEncoderTier(
+            label: "hardware+low-latency",
+            specification: [
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
+                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: isHEVC,
+                kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true
+            ],
+            isSoftwareFallback: false
+        ),
+        // Tier 2: Hardware preferred without low-latency rate control (older Intel Macs)
+        VideoToolboxEncoderTier(
+            label: "hardware-preferred",
+            specification: [
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
+                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: false
+            ],
+            isSoftwareFallback: false
+        ),
+        // Tier 3: Software fallback (Apple's built-in VideoToolbox software encoder for H.264 & HEVC)
+        VideoToolboxEncoderTier(
+            label: "software",
+            specification: nil,
+            isSoftwareFallback: true
+        )
+    ]
+}
+
 private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private let queue = DispatchQueue(label: "dev.itsarvind.tailassist.capture", qos: .userInteractive)
     private let audioQueue = DispatchQueue(label: "dev.itsarvind.tailassist.capture.audio", qos: .userInteractive)
@@ -305,8 +341,8 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     private var fdClosed = false
     private var headerSent = false
     private let targetDisplayID: CGDirectDisplayID
-    let videoCodec: String
-    let isHDR: Bool
+    private(set) var videoCodec: String
+    private(set) var isHDR: Bool
     private var targetFPS: Int
     private var maxWidth: Int
     private var maxHeight: Int
@@ -321,6 +357,8 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     private var streamConfig: SCStreamConfiguration?
     private var compressionSession: VTCompressionSession?
     private var opusEncoder: NativeOpusAudioEncoder?
+    private var overlayWindowsObserver: NSObjectProtocol?
+    private var filterRefreshGen: UInt64 = 0
     private var stopped = false
     private var forceNextKeyframe = true
     private var lastKeyframeUptimeNs: UInt64 = 0
@@ -380,6 +418,12 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         super.init()
     }
 
+    deinit {
+        if let obs = overlayWindowsObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
     private func computeScaledDimensions(srcW: Int, srcH: Int, boundW: Int, boundH: Int) -> (Int, Int) {
         var w = max(srcW, 2)
         var h = max(srcH, 2)
@@ -430,8 +474,8 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
 
             do {
                 try self.setupEncoder(width: w, height: h)
-                let excludedIDs = OverlayWindowRegistry.shared.activeWindowNumbers()
-                let excludedWins = content.windows.filter { excludedIDs.contains(Int($0.windowID)) }
+                let initialExcludedIDs = OverlayWindowRegistry.shared.activeWindowNumbers()
+                let excludedWins = content.windows.filter { initialExcludedIDs.contains(Int($0.windowID)) }
                 let filter = SCContentFilter(display: chosen, excludingWindows: excludedWins)
                 let cfg = SCStreamConfiguration()
                 cfg.width = w
@@ -482,8 +526,13 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                         return
                     }
                     self.queue.async { [weak self] in
-                        self?.forceNextKeyframe = true
-                        self?.startIdleKeepaliveLocked()
+                        guard let self, !self.stopped else { return }
+                        self.forceNextKeyframe = true
+                        self.installOverlayWindowsObserverLocked()
+                        self.startIdleKeepaliveLocked()
+                        if OverlayWindowRegistry.shared.activeWindowNumbers() != initialExcludedIDs {
+                            self.refreshContentFilterLocked(retryIfMissing: true)
+                        }
                     }
                     completion(.success((w, h, self.targetFPS, self.audioActive)))
                 }
@@ -494,88 +543,152 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         }
     }
 
+    private func installOverlayWindowsObserverLocked() {
+        guard overlayWindowsObserver == nil else { return }
+        overlayWindowsObserver = NotificationCenter.default.addObserver(
+            forName: .tailAssistOverlayWindowsDidChange,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.queue.async { [weak self] in
+                self?.refreshContentFilterLocked(retryIfMissing: true)
+            }
+        }
+    }
+
+    private func refreshContentFilterLocked(retryIfMissing: Bool) {
+        guard !stopped, stream != nil else { return }
+        filterRefreshGen &+= 1
+        let gen = filterRefreshGen
+        let displayID = targetDisplayID
+
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, err in
+            guard let self else { return }
+            self.queue.async { [weak self] in
+                guard let self, !self.stopped, let activeStream = self.stream else { return }
+                guard gen == self.filterRefreshGen else { return }
+                guard err == nil, let content else { return }
+                guard let chosen = content.displays.first(where: { $0.displayID == displayID }) else { return }
+
+                let excludedIDs = OverlayWindowRegistry.shared.activeWindowNumbers()
+                let excludedWins = content.windows.filter { excludedIDs.contains(Int($0.windowID)) }
+                let newFilter = SCContentFilter(display: chosen, excludingWindows: excludedWins)
+                activeStream.updateContentFilter(newFilter) { updateErr in
+                    if let updateErr {
+                        let msg = "[tailassist-capture] SCStream updateContentFilter failed: \(updateErr.localizedDescription)\n"
+                        try? FileHandle.standardError.write(contentsOf: Data(msg.utf8))
+                    }
+                }
+
+                // If a newly shown overlay/privacy curtain window has not yet appeared in
+                // WindowServer's on-screen snapshot, perform one brief follow-up refresh.
+                if retryIfMissing && !excludedIDs.isEmpty && excludedWins.count < excludedIDs.count {
+                    self.queue.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
+                        guard let self, !self.stopped, gen == self.filterRefreshGen else { return }
+                        self.refreshContentFilterLocked(retryIfMissing: false)
+                    }
+                }
+            }
+        }
+    }
+
     private func setupEncoder(width: Int, height: Int) throws {
-        var sess: VTCompressionSession?
         let codecType: CMVideoCodecType = isHEVC ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
-        var encoderSpec: [CFString: Any] = [
-            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
-            kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: isHEVC,
-            kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true
-        ]
-        var status = VTCompressionSessionCreate(
-            allocator: nil,
-            width: Int32(width),
-            height: Int32(height),
-            codecType: codecType,
-            encoderSpecification: encoderSpec as CFDictionary,
-            imageBufferAttributes: nil,
-            compressedDataAllocator: nil,
-            outputCallback: nil,
-            refcon: nil,
-            compressionSessionOut: &sess
-        )
-        if status != noErr || sess == nil {
-            // Fallback without EnableLowLatencyRateControl on older Intel Macs.
-            encoderSpec.removeValue(forKey: kVTVideoEncoderSpecification_EnableLowLatencyRateControl)
-            sess = nil
-            status = VTCompressionSessionCreate(
+        let tiers = videoToolboxEncoderTiers(isHEVC: isHEVC)
+        var lastStatus: OSStatus = noErr
+        var lastFailureReason = "VTCompressionSessionCreate failed"
+
+        for tier in tiers {
+            var sess: VTCompressionSession?
+            let specDict: CFDictionary? = tier.specification.map { $0 as CFDictionary }
+            let createStatus = VTCompressionSessionCreate(
                 allocator: nil,
                 width: Int32(width),
                 height: Int32(height),
                 codecType: codecType,
-                encoderSpecification: encoderSpec as CFDictionary,
+                encoderSpecification: specDict,
                 imageBufferAttributes: nil,
                 compressedDataAllocator: nil,
                 outputCallback: nil,
                 refcon: nil,
                 compressionSessionOut: &sess
             )
-        }
-        guard status == noErr, let session = sess else {
-            throw NSError(domain: "TailAssistCapture", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "VTCompressionSessionCreate failed (\(status))"])
+            guard createStatus == noErr, let session = sess else {
+                lastStatus = createStatus
+                lastFailureReason = "VTCompressionSessionCreate failed on \(tier.label) (\(createStatus))"
+                continue
+            }
+
+            // If hardware tiers fail and we fall back to Apple's software VideoToolbox
+            // encoder, gracefully downgrade HDR Main10 to SDR Main so software encode
+            // never rejects Main10/PQ profile properties.
+            let effectiveHDR = self.isHDR && !tier.isSoftwareFallback
+
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+            if effectiveHDR {
+                let profileStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_HEVC_Main10_AutoLevel)
+                if profileStatus != noErr {
+                    VTCompressionSessionInvalidate(session)
+                    lastStatus = profileStatus
+                    lastFailureReason = "Encoder rejected HEVC Main10 HDR on \(tier.label) (\(profileStatus))"
+                    continue
+                }
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_2020)
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ)
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_2020)
+            } else if isHEVC {
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_HEVC_Main_AutoLevel)
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+            } else {
+                // Use a stream decodable by every negotiated Baseline/High receiver;
+                // profile changes require a separate global encoder compatibility check.
+                if VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel) != noErr {
+                    VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Baseline_AutoLevel)
+                }
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+            }
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: targetFPS))
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: min(max(targetFPS, 30), 120)))
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 1.5))
+            let avgBits = bitrateKbps * 1000
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: avgBits))
+            let maxBytesPerSec = Int(Double(avgBits) * 1.5 / 8.0)
+            let dataRateLimits: [NSNumber] = [NSNumber(value: maxBytesPerSec), NSNumber(value: 1)]
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits as CFArray)
+
+            let prepareStatus = VTCompressionSessionPrepareToEncodeFrames(session)
+            guard prepareStatus == noErr else {
+                VTCompressionSessionInvalidate(session)
+                lastStatus = prepareStatus
+                lastFailureReason = "Encoder preparation failed on \(tier.label) (\(prepareStatus))"
+                continue
+            }
+
+            if self.isHDR && !effectiveHDR {
+                self.isHDR = false
+                if self.videoCodec == "h265_hdr" {
+                    self.videoCodec = "h265"
+                }
+            }
+
+            if tier.isSoftwareFallback {
+                let msg = "[tailassist-capture] VideoToolbox using software encoder fallback (codec=\(self.videoCodec), \(width)x\(height))\n"
+                try? FileHandle.standardError.write(contentsOf: Data(msg.utf8))
+            }
+
+            if let prev = compressionSession {
+                VTCompressionSessionInvalidate(prev)
+            }
+            compressionSession = session
+            return
         }
 
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
-        if isHDR {
-            let profileStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_HEVC_Main10_AutoLevel)
-            guard profileStatus == noErr else {
-                VTCompressionSessionInvalidate(session)
-                throw NSError(domain: "TailAssistCapture", code: Int(profileStatus), userInfo: [NSLocalizedDescriptionKey: "Hardware encoder rejected HEVC Main10 HDR"])
-            }
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_2020)
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ)
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_2020)
-        } else if isHEVC {
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_HEVC_Main_AutoLevel)
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
-        } else {
-            // Use a stream decodable by every negotiated Baseline/High receiver;
-            // profile changes require a separate global encoder compatibility check.
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel)
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
-        }
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: targetFPS))
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: min(max(targetFPS, 30), 120)))
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 1.5))
-        let avgBits = bitrateKbps * 1000
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: avgBits))
-        let maxBytesPerSec = Int(Double(avgBits) * 1.5 / 8.0)
-        let dataRateLimits: [NSNumber] = [NSNumber(value: maxBytesPerSec), NSNumber(value: 1)]
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits as CFArray)
-        let prepareStatus = VTCompressionSessionPrepareToEncodeFrames(session)
-        guard prepareStatus == noErr else {
-            VTCompressionSessionInvalidate(session)
-            throw NSError(domain: "TailAssistCapture", code: Int(prepareStatus), userInfo: [NSLocalizedDescriptionKey: "Hardware encoder preparation failed"])
-        }
-        if let prev = compressionSession {
-            VTCompressionSessionInvalidate(prev)
-        }
-        compressionSession = session
+        throw NSError(domain: "TailAssistCapture", code: Int(lastStatus), userInfo: [NSLocalizedDescriptionKey: lastFailureReason])
     }
 
     func requestKeyframe() {
@@ -635,6 +748,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             if resChanged {
                 self.lastPixelBuffer = nil
                 self.forceNextKeyframe = true
+                let wasHDR = self.isHDR
                 do {
                     try self.setupEncoder(width: self.outWidth, height: self.outHeight)
                 } catch {
@@ -649,6 +763,13 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                 if let activeStream = self.stream, let cfg = self.streamConfig {
                     cfg.width = self.outWidth
                     cfg.height = self.outHeight
+                    if wasHDR && !self.isHDR {
+                        cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                        cfg.colorSpaceName = CGColorSpace.itur_709
+                        if #available(macOS 15.0, *) {
+                            cfg.captureDynamicRange = .SDR
+                        }
+                    }
                     cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(clampedFPS))
                     activeStream.updateConfiguration(cfg) { _ in }
                 }
@@ -700,6 +821,10 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     private func stopLocked() {
         guard !stopped else { return }
         stopped = true
+        if let obs = overlayWindowsObserver {
+            NotificationCenter.default.removeObserver(obs)
+            overlayWindowsObserver = nil
+        }
         idleKeepaliveTimer?.cancel()
         idleKeepaliveTimer = nil
         let activeStream = stream

@@ -31,6 +31,11 @@ export const fr: LocaleDict = {
   'session.panicCut': 'L’hôte a déclenché Panic Cut — toute la saisie à distance est révoquée',
   'session.inputUnavailable': 'La saisie de l’OS hôte est indisponible sur cette machine',
   'session.zoomReset': 'Réinitialiser le zoom',
+  'session.privacyScreen': 'Écran de confidentialité',
+  'session.privacyScreenOn': 'Écran de confidentialité activé',
+  'session.privacyScreenEnable': 'Activer l’écran de confidentialité (masquer l’écran hôte)',
+  'session.privacyScreenDisable': 'Désactiver l’écran de confidentialité',
+  'session.privacyScreenError': 'Impossible de modifier l’écran de confidentialité',
 
   'touch.cursor.label': 'Pointeur distant',
   'touch.mode.trackpad': 'Pavé tactile',
@@ -80,6 +85,8 @@ export const fr: LocaleDict = {
   'diag.title': 'Diagnostic de connexion',
   'diag.iceChecking':
     'ICE négocie encore — vérifiez que l’UDP est autorisé entre cet appareil et l’hôte.',
+  'diag.iceUdpFirewallHint':
+    'L’interface web est connectée en TCP (:443 / :7443 / :7444), mais le flux bureau nécessite de l’UDP éphémère pair-à-pair (udp:*) entre le client et l’hôte — vérifiez vos règles ACL Tailscale ou le pare-feu UDP de l’hôte.',
   'diag.waitingFrames':
     'La connexion entre pairs est établie — en attente de la première image vidéo.',
   'diag.packetsNoDecode': 'Des paquets arrivent mais rien n’est décodé — demande d’une image clé.',

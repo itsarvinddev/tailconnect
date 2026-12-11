@@ -24,7 +24,7 @@ import (
 const vddPipe = `\\.\pipe\MTTVirtualDisplayPipe`
 
 func trustedVDDPipe(ctx context.Context) (net.Conn, error) {
-	call, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	call, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
 	defer cancel()
 	c, e := winio.DialPipeContext(call, vddPipe)
 	if e != nil {
@@ -77,14 +77,19 @@ func vddSendCommand(ctx context.Context, command string, reply bool) (sent bool,
 		return n > 0, e
 	}
 	if reply {
+		// MttVDD may emit queued driver log messages over the pipe before
+		// returning PONG (SendLogsThroughPipe=true). Scan boundedly until PONG.
 		var r [512]byte
-		rn, e := c.Read(r[:])
-		if e != nil {
-			return true, e
+		for attempt := 0; attempt < 8; attempt++ {
+			rn, e := c.Read(r[:])
+			if rn > 0 && strings.Contains(string(r[:rn]), "PONG") {
+				return true, nil
+			}
+			if e != nil {
+				return true, e
+			}
 		}
-		if !strings.Contains(string(r[:rn]), "PONG") {
-			return true, errors.New("virtual display driver did not acknowledge")
-		}
+		return true, errors.New("virtual display driver did not acknowledge")
 	}
 	return true, nil
 }

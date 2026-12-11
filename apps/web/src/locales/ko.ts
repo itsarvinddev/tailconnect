@@ -31,6 +31,11 @@ export const ko: LocaleDict = {
   'session.panicCut': '호스트가 Panic Cut을 실행했습니다 — 모든 원격 입력이 취소되었습니다',
   'session.inputUnavailable': '이 컴퓨터에서는 호스트 OS 입력을 사용할 수 없습니다',
   'session.zoomReset': '확대/축소 초기화',
+  'session.privacyScreen': '프라이버시 스크린',
+  'session.privacyScreenOn': '프라이버시 스크린 켜짐',
+  'session.privacyScreenEnable': '프라이버시 스크린 켜기 (호스트 화면 가리기)',
+  'session.privacyScreenDisable': '프라이버시 스크린 끄기',
+  'session.privacyScreenError': '프라이버시 스크린 상태를 변경할 수 없습니다',
 
   'touch.cursor.label': '원격 포인터',
   'touch.mode.trackpad': '트랙패드',
@@ -79,6 +84,8 @@ export const ko: LocaleDict = {
 
   'diag.title': '연결 진단',
   'diag.iceChecking': 'ICE 협상 중입니다 — 이 기기와 호스트 간에 UDP가 허용되는지 확인하세요.',
+  'diag.iceUdpFirewallHint':
+    '웹 UI는 TCP(:443 / :7443 / :7444)로 연결되었지만 실시간 데스크톱 미디어에는 뷰어와 호스트 간 P2P 임시 UDP(udp:*)가 필요합니다 — Tailscale ACL grants 또는 호스트 방화벽 UDP 규칙을 확인하세요.',
   'diag.waitingFrames': '피어 연결이 설정되었습니다 — 첫 영상 프레임을 기다리는 중.',
   'diag.packetsNoDecode': '패킷은 수신되지만 디코딩되지 않습니다 — 키프레임을 요청합니다.',
   'diag.copyForAI': 'AI용 진단 복사',

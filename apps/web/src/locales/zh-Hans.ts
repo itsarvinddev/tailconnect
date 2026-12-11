@@ -31,6 +31,11 @@ export const zhHans: LocaleDict = {
   'session.panicCut': '主机触发了 Panic Cut — 已撤销所有远程输入',
   'session.inputUnavailable': '此设备上无法使用主机系统输入',
   'session.zoomReset': '重置缩放',
+  'session.privacyScreen': '防窥黑屏',
+  'session.privacyScreenOn': '防窥黑屏已开启',
+  'session.privacyScreenEnable': '开启防窥黑屏（隐藏主机显示）',
+  'session.privacyScreenDisable': '关闭防窥黑屏',
+  'session.privacyScreenError': '无法更新防窥黑屏状态',
 
   'touch.cursor.label': '远程指针',
   'touch.mode.trackpad': '触控板',
@@ -79,6 +84,8 @@ export const zhHans: LocaleDict = {
 
   'diag.title': '连接诊断',
   'diag.iceChecking': 'ICE 仍在协商 — 请检查此设备与主机之间是否允许 UDP。',
+  'diag.iceUdpFirewallHint':
+    'Web UI 已通过 TCP（:443 / :7443 / :7444）连接，但实时桌面画面需要查看端与主机之间的点对点临时 UDP（udp:*）— 请检查受限的 Tailscale ACL 授权或主机防火墙 UDP 规则。',
   'diag.waitingFrames': '对等连接已建立 — 等待首个视频帧。',
   'diag.packetsNoDecode': '数据包已到达但无法解码 — 正在请求关键帧。',
   'diag.copyForAI': '复制诊断信息供 AI 使用',

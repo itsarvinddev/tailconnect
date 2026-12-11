@@ -125,7 +125,7 @@ jobs:
           cl /nologo /std:c++17 /O2 /EHsc /W4 /WX- /DUNICODE /D_UNICODE ^
             apps\desktop\build\windows\TailAssistWinCapture.cpp ^
             /Fe:dist\tailassist-win-capture.exe ^
-            d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib
+            d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib gdi32.lib
           dist\tailassist-win-capture.exe --self-test
           dist\tailassist-win-capture.exe --list-displays
 

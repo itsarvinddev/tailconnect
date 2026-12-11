@@ -31,6 +31,11 @@ export const zhHant: LocaleDict = {
   'session.panicCut': '主機觸發了 Panic Cut — 已撤銷所有遠端輸入',
   'session.inputUnavailable': '此裝置無法使用主機系統輸入',
   'session.zoomReset': '重設縮放',
+  'session.privacyScreen': '防窺黑幕',
+  'session.privacyScreenOn': '防窺黑幕已開啟',
+  'session.privacyScreenEnable': '開啟防窺黑幕（隱藏主機顯示）',
+  'session.privacyScreenDisable': '關閉防窺黑幕',
+  'session.privacyScreenError': '無法更新防窺黑幕狀態',
 
   'touch.cursor.label': '遠端游標',
   'touch.mode.trackpad': '觸控板',
@@ -79,6 +84,8 @@ export const zhHant: LocaleDict = {
 
   'diag.title': '連線診斷',
   'diag.iceChecking': 'ICE 仍在協商 — 請檢查此裝置與主機之間是否允許 UDP。',
+  'diag.iceUdpFirewallHint':
+    'Web UI 已透過 TCP（:443 / :7443 / :7444）連線，但即時桌面畫面需要檢視端與主機之間的點對點臨時 UDP（udp:*）— 請檢查受限的 Tailscale ACL 授權或主機防火牆 UDP 規則。',
   'diag.waitingFrames': '對等連線已建立 — 等待首個影片幀。',
   'diag.packetsNoDecode': '封包已送達但無法解碼 — 正在請求關鍵幀。',
   'diag.copyForAI': '複製診斷資訊供 AI 使用',

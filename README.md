@@ -74,6 +74,19 @@ tailassist/
 
 ## Quickstart
 
+### Homebrew (macOS)
+
+Install the signed macOS desktop bundle via the Homebrew cask formula in [`packaging/homebrew/tailassist.rb`](packaging/homebrew/tailassist.rb):
+
+```bash
+# Install directly from a local checkout
+brew install --cask packaging/homebrew/tailassist.rb
+
+# Or via Homebrew tap
+brew tap itsarvinddev/tailassist https://github.com/itsarvinddev/tailassist
+brew install --cask itsarvinddev/tailassist/tailassist
+```
+
 ### Prerequisites
 
 - **Go** (1.24+; tested with Go 1.27)
@@ -114,6 +127,31 @@ make dev-web     # terminal 2 (http://127.0.0.1:5173, proxies /api to :7443)
 ```
 
 Open `http://127.0.0.1:7443` (or `:5173` during frontend HMR) to inspect the TailAssist Host Dashboard, create rooms with 6-digit PINs, simulate guest join requests, and exercise the Host Approval Gate.
+
+## Firewall & Tailscale Grants (TCP + UDP)
+
+TailAssist splits control signaling and live desktop media across TCP and UDP:
+
+- **Signaling & Web UI (TCP):** Private Tailnet HTTPS uses `tcp:443` (with `tcp:80` direct-IP fallback), the local host agent uses `tcp:7443`, opt-in **Direct Network (LAN / VPN TLS)** uses `tcp:7444`, and on-demand Guest Funnel uses `tcp:8443`.
+- **Live Desktop Video, Audio & HID Media (UDP):** WebRTC establishes a peer-to-peer connection over ephemeral **UDP (`udp:*`)** ports between viewer and host. If a restrictive Tailscale ACL or host firewall allows TCP but blocks UDP, the web UI will load normally while live video stays stuck in `connecting` / `ICE: checking`.
+
+### Scoped Tailscale Grants Example
+
+If your tailnet uses least-privilege `grants` instead of permissive default rules, allow both signaling TCP (`tcp:443`, `tcp:7443`) and ephemeral WebRTC `udp:*` from viewers to TailAssist hosts:
+
+```json
+{
+  "grants": [
+    {
+      "src": ["group:remote-viewers"],
+      "dst": ["tag:tailassist-host"],
+      "ip": ["tcp:443", "tcp:7443", "udp:*"]
+    }
+  ]
+}
+```
+
+> **Direct Network (LAN / VPN TLS):** When using Direct Network outside Tailscale, allow inbound `tcp:7444` (HTTPS signaling/UI) and peer-to-peer ephemeral `udp:*` (WebRTC media) on the host firewall (macOS Application Firewall, Windows Defender Firewall, or Linux `ufw`/`nftables`).
 
 ## Privacy-First Telemetry & Proof-of-Work Stats
 

@@ -19,7 +19,7 @@ import { AnnotationCanvas } from '../../components/session/AnnotationCanvas';
 import { ShortcutSheetDialog } from '../../components/session/ShortcutSheetDialog';
 import { RemoteTouchLayer } from '../../components/touch/RemoteTouchLayer';
 import { defaultActorColor } from '../../lib/annotations';
-import { api } from '../../lib/api';
+import { api, type PrivacyScreenStatus } from '../../lib/api';
 import { applyAudioSinkId, loadPreferredDevices } from '../../lib/audio/devices';
 import {
   isNoiseSuppressionSupported,
@@ -70,7 +70,9 @@ import {
   type ControlRequest,
   type DrawerTab,
   formatPinCode,
+  ICE_UDP_HINT_DELAY_MS,
   INITIAL_RTC,
+  isViewerWebRTCStalledState,
   type RoomClosedState,
   resolveActiveCodecLabel,
   type SessionWorkspaceProps,
@@ -118,6 +120,9 @@ export function SessionWorkspace({
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
+  const [privacyStatus, setPrivacyStatus] = useState<PrivacyScreenStatus | null>(null);
+  const [privacyBusy, setPrivacyBusy] = useState(false);
+  const [iceUdpHintVisible, setIceUdpHintVisible] = useState(false);
 
   const [roomStats, setRoomStats] = useState<RoomStatsResponse | null>(null);
   const hostVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -548,6 +553,65 @@ export function SessionWorkspace({
     activeRtcConnected &&
     (activeSharerGrants.includes(myActorId) ||
       (!isHost && activeSharerId === 'p_host' && rtcSnap.inputGranted));
+
+  // Surface actionable UDP firewall / Tailscale ACL Grants diagnostic hint if viewer
+  // WebRTC stays in connecting/checking or failed/disconnected for > 6s without connecting.
+  const viewerRtcStalled =
+    !isHost &&
+    Boolean(viewerRoomId) &&
+    isViewerWebRTCStalledState(rtcSnap.connectionState, rtcSnap.iceState);
+
+  useEffect(() => {
+    if (!viewerRoomId || !viewerRtcStalled) {
+      setIceUdpHintVisible(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setIceUdpHintVisible(true);
+    }, ICE_UDP_HINT_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [viewerRtcStalled, viewerRoomId]);
+
+  const privacyAuth = useMemo(
+    () =>
+      !isHost && viewerRoomId && viewerParticipantId && viewerToken
+        ? { roomId: viewerRoomId, participantId: viewerParticipantId, token: viewerToken }
+        : undefined,
+    [isHost, viewerRoomId, viewerParticipantId, viewerToken],
+  );
+  const canUsePrivacyScreen = isHost || canControl;
+
+  useEffect(() => {
+    if (!activeRoomId || !canUsePrivacyScreen) {
+      setPrivacyStatus(null);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .getPrivacyScreenStatus(privacyAuth)
+      .then((st) => {
+        if (!cancelled) setPrivacyStatus(st);
+      })
+      .catch(() => {
+        if (!cancelled) setPrivacyStatus(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRoomId, canUsePrivacyScreen, privacyAuth]);
+
+  const handleTogglePrivacyScreen = useCallback(async () => {
+    if (!privacyStatus?.supported || privacyBusy) return;
+    setPrivacyBusy(true);
+    try {
+      const updated = await api.setPrivacyScreen(!privacyStatus.enabled, privacyAuth);
+      setPrivacyStatus(updated);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : t('session.privacyScreenError'));
+    } finally {
+      setPrivacyBusy(false);
+    }
+  }, [privacyStatus, privacyBusy, privacyAuth, t]);
 
   const incomingScreenStream = useMemo<MediaStream | null>(() => {
     if (!isSomeoneElseSharing || !activeSharerId) return null;
@@ -1181,6 +1245,7 @@ export function SessionWorkspace({
     try {
       if (isHost) {
         await api.panicRevoke();
+        setPrivacyStatus((prev) => (prev ? { ...prev, enabled: false } : prev));
         await onRoomsChanged?.();
       } else {
         for (const cid of myGrantedControllersRef.current) {
@@ -1464,6 +1529,10 @@ export function SessionWorkspace({
         drawer={drawer}
         shortcutsOpen={shortcutsOpen}
         inspectorTabs={inspectorTabs}
+        privacyScreenSupported={Boolean(privacyStatus?.supported)}
+        privacyScreenEnabled={Boolean(privacyStatus?.enabled)}
+        privacyScreenBusy={privacyBusy}
+        privacyScreenHint={privacyStatus?.hint}
         t={t}
         onCopy={(key, text) => void handleCopy(key, text)}
         onToggleRequirePin={() => void handleToggleRequirePin()}
@@ -1479,6 +1548,7 @@ export function SessionWorkspace({
         onPanicCut={() => void handlePanicCut()}
         onRequestControl={() => handleRequestControlFrom(activeSharerId, activeSharerName)}
         onToggleHud={() => setHudVisible((v) => !v)}
+        onTogglePrivacyScreen={() => void handleTogglePrivacyScreen()}
         onOpenDrawerTab={(tab) => openDrawer(tab)}
         onToggleShortcuts={() => setShortcutsOpen((v) => !v)}
         onToggleInspector={() => setDrawer((curr) => (curr ? null : defaultDrawerTab))}
@@ -1493,6 +1563,10 @@ export function SessionWorkspace({
         incomingFileOffers={incomingFileOffers}
         busyId={busyId}
         bannerNotice={bannerNotice}
+        iceUdpHintVisible={iceUdpHintVisible}
+        connectionState={rtcSnap.connectionState}
+        iceState={rtcSnap.iceState}
+        t={t}
         onApproveGuest={(id, grant) => void handleApprove(id, grant)}
         onRevokeGuest={(id) => void handleRevoke(id)}
         onAllowControlRequest={(id) => void handleToggleControl(id, true)}
@@ -1621,6 +1695,7 @@ export function SessionWorkspace({
                   annotationTool={annotationTool}
                   dualCursorActive={dualCursorActive}
                   remoteVideoReady={remoteVideoReady}
+                  iceUdpHintVisible={iceUdpHintVisible}
                   t={t}
                   onResumeControl={() => setAnnotationTool('off')}
                 />
@@ -1733,6 +1808,10 @@ export function SessionWorkspace({
             recordingSec={recordingSec}
             qualityOverride={rtcSnap.qualityOverride || 'auto'}
             canLeaveViewer={Boolean(onLeaveViewer)}
+            privacyScreenSupported={Boolean(privacyStatus?.supported)}
+            privacyScreenEnabled={Boolean(privacyStatus?.enabled)}
+            privacyScreenBusy={privacyBusy}
+            privacyScreenHint={privacyStatus?.hint}
             t={t}
             onToggleMic={handleToggleMeetMic}
             onToggleCam={handleToggleMeetCam}
@@ -1741,6 +1820,7 @@ export function SessionWorkspace({
             }
             onToggleControlAction={handleToggleControlAction}
             onToggleAudioMuted={() => setAudioMuted((m) => !m)}
+            onTogglePrivacyScreen={() => void handleTogglePrivacyScreen()}
             onToggleAnnotationTool={(tool) => {
               setStageView('screen');
               setAnnotationTool((cur) => (cur === tool ? 'off' : tool));

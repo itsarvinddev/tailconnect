@@ -36,7 +36,8 @@ type winNativeCaptureSpec struct {
 	BitrateKbps int
 	MaxWidth    int
 	MaxHeight   int
-	Codec       string // "h264" or "h265"
+	Codec       string // "h264", "h265", or "h265_hdr"
+	HDR         bool
 	ShowCursor  bool
 }
 
@@ -53,9 +54,11 @@ func buildWinNativeCaptureArgs(spec winNativeCaptureSpec) []string {
 	if bitrate <= 0 {
 		bitrate = 6000
 	}
-	codec := normalizeCaptureCodec(spec.Codec)
-	if codec != "h265" {
-		codec = "h264"
+	normCodec := normalizeCaptureCodec(spec.Codec)
+	wantHDR := spec.HDR || normCodec == "h265_hdr"
+	codec := "h264"
+	if normCodec == "h265" || normCodec == "h265_hdr" || wantHDR {
+		codec = "h265"
 	}
 	args := []string{
 		"--capture",
@@ -63,6 +66,9 @@ func buildWinNativeCaptureArgs(spec winNativeCaptureSpec) []string {
 		"--fps", strconv.Itoa(fps),
 		"--bitrate", strconv.Itoa(bitrate),
 		"--codec", codec,
+	}
+	if wantHDR {
+		args = append(args, "--hdr")
 	}
 	if spec.MaxWidth > 0 && spec.MaxHeight > 0 {
 		args = append(args,
@@ -83,21 +89,20 @@ func encodeWinNativeFrame(w io.Writer, frame VideoFrame) error {
 		return fmt.Errorf("invalid native frame size: %d", len(frame.Data))
 	}
 	var codecByte byte
+	var flags byte
 	switch normalizeCaptureCodec(frame.Codec) {
 	case "h264":
 		codecByte = winNativeCodecH264
 	case "h265":
 		codecByte = winNativeCodecH265
+	case "h265_hdr":
+		codecByte = winNativeCodecH265
+		flags |= winNativeFlagHDR
 	default:
 		return fmt.Errorf("unsupported native frame codec: %q", frame.Codec)
 	}
-	var flags byte
 	if frame.KeyFrame {
 		flags |= winNativeFlagKeyframe
-	}
-	if normalizeCaptureCodec(frame.Codec) == "h265_hdr" {
-		flags |= winNativeFlagHDR
-		codecByte = winNativeCodecH265
 	}
 	durUs := uint32(frame.Duration / time.Microsecond)
 	if durUs == 0 {

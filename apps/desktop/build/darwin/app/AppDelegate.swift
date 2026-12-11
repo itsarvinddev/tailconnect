@@ -96,6 +96,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
     func applicationWillTerminate(_ notification: Notification) {
         isQuitting = true
+        PrivacyScreenController.shared.setEnabled(false)
         if let mon = localKeyMonitor {
             NSEvent.removeMonitor(mon)
             localKeyMonitor = nil
@@ -628,6 +629,8 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.daemonProcess = nil
+                // Always restore local displays if the Go daemon exits or crashes.
+                PrivacyScreenController.shared.setEnabled(false)
                 if self.isQuitting { return }
                 self.statusLineItem?.title = "TailAssist — Engine stopped (code \(terminated.terminationStatus))"
                 if self.consecutiveRestarts < 3 {
@@ -778,6 +781,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     @objc private func restartEngine(_ sender: Any?) {
         consecutiveRestarts = 0
         loadedInitialURL = false
+        PrivacyScreenController.shared.setEnabled(false)
         stopDaemon()
         statusLineItem?.title = "TailAssist — Restarting…"
         startDaemon()

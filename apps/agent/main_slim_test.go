@@ -3,7 +3,12 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -23,5 +28,61 @@ func TestSlimAgentBuildHeadlessDesktopArgs(t *testing.T) {
 	// TAILASSIST_MODE=tailnet suppresses implicit --dev-local=true.
 	if got := buildHeadlessDesktopArgs([]string{"--addr", "127.0.0.1:8443"}, "tailnet"); !reflect.DeepEqual(got, []string{"--headless", "--addr", "127.0.0.1:8443"}) {
 		t.Fatalf("env TAILASSIST_MODE args = %v", got)
+	}
+}
+
+func TestSlimAgentPrivacyAndDirectNetworkCLI(t *testing.T) {
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/system/privacy-screen":
+			enabled := false
+			if r.Method == http.MethodPost {
+				var body map[string]bool
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				enabled = body["enabled"]
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"supported": true,
+				"enabled":   enabled,
+				"backend":   "darwin-curtain",
+			})
+		case "/api/network/direct":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"enabled":           true,
+				"address":           "127.0.0.1:7444",
+				"urls":              []string{"https://127.0.0.1:7444/?token=abc"},
+				"has_passphrase":    true,
+				"revoke_on_disable": true,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var out, errBuf bytes.Buffer
+	if handled, code := runCLI([]string{"privacy", "on"}, srv.URL, "1.0.0", &out, &errBuf); !handled || code != 0 {
+		t.Fatalf("privacy on: handled=%v code=%d stderr=%q", handled, code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Enabled:   true") {
+		t.Fatalf("unexpected privacy output: %q", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if handled, code := runCLI([]string{"privacy", "bad-arg"}, srv.URL, "1.0.0", &out, &errBuf); !handled || code != 2 {
+		t.Fatalf("invalid privacy arg: handled=%v code=%d", handled, code)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if handled, code := runCLI([]string{"direct-network", "revoke-sessions"}, srv.URL, "1.0.0", &out, &errBuf); !handled || code != 0 {
+		t.Fatalf("direct-network revoke-sessions: handled=%v code=%d stderr=%q", handled, code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Passphrase:        true") {
+		t.Fatalf("unexpected direct-network output: %q", out.String())
 	}
 }

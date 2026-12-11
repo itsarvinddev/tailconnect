@@ -3,6 +3,8 @@ import { browserKeyToHID, isMacOSName, isModifierHID, remapCrossOSKey } from './
 import {
   loadRemoteControlPrefs,
   type RemoteControlPrefs,
+  resolveHDREnabled,
+  saveDynamicRangePref,
   saveHDREnabledPref,
   saveMapCrossOSModifiersPref,
   saveNativeResolutionPref,
@@ -23,14 +25,18 @@ describe('remotePrefs', () => {
     }
   });
 
-  function installMockWindow() {
+  function installMockWindow(opts?: { hdrDisplay?: boolean }) {
     const store = new Map<string, string>();
     const listeners = new Map<string, Set<(ev: unknown) => void>>();
+    const hdrDisplay = opts?.hdrDisplay ?? false;
     globalThis.window = {
       localStorage: {
         getItem: (k: string) => store.get(k) ?? null,
         setItem: (k: string, v: string) => store.set(k, v),
       },
+      matchMedia: (query: string) => ({
+        matches: query === '(dynamic-range: high)' ? hdrDisplay : false,
+      }),
       addEventListener: (type: string, fn: (ev: unknown) => void) => {
         if (!listeners.has(type)) listeners.set(type, new Set());
         listeners.get(type)?.add(fn);
@@ -45,15 +51,17 @@ describe('remotePrefs', () => {
         return true;
       },
     } as unknown as Window & typeof globalThis;
+    return store;
   }
 
-  test('defaults to host cursor hidden, cross-OS shortcuts on, native resolution on, auto codec, HDR off', () => {
+  test('defaults to host cursor hidden, cross-OS shortcuts on, native resolution on, auto codec, SDR dynamic range', () => {
     installMockWindow();
     expect(loadRemoteControlPrefs()).toEqual({
       showHostCursor: false,
       mapCrossOSModifiers: true,
       nativeResolution: true,
       preferredCodec: 'auto',
+      dynamicRange: 'sdr',
       hdrEnabled: false,
     });
   });
@@ -70,6 +78,7 @@ describe('remotePrefs', () => {
       mapCrossOSModifiers: true,
       nativeResolution: true,
       preferredCodec: 'auto',
+      dynamicRange: 'sdr',
       hdrEnabled: false,
     });
 
@@ -80,6 +89,7 @@ describe('remotePrefs', () => {
       mapCrossOSModifiers: false,
       nativeResolution: true,
       preferredCodec: 'auto',
+      dynamicRange: 'sdr',
       hdrEnabled: false,
     });
 
@@ -91,10 +101,42 @@ describe('remotePrefs', () => {
       mapCrossOSModifiers: false,
       nativeResolution: false,
       preferredCodec: 'h265',
+      dynamicRange: 'hdr',
       hdrEnabled: true,
     });
 
     unsub();
+  });
+
+  test('maps dynamicRange modes (sdr / auto / hdr) cleanly to hdrEnabled with legacy compatibility', () => {
+    expect(resolveHDREnabled('sdr', true)).toBe(false);
+    expect(resolveHDREnabled('sdr', false)).toBe(false);
+    expect(resolveHDREnabled('hdr', false)).toBe(true);
+    expect(resolveHDREnabled('hdr', true)).toBe(true);
+    expect(resolveHDREnabled('auto', true)).toBe(true);
+    expect(resolveHDREnabled('auto', false)).toBe(false);
+
+    // Legacy storage with only hdrEnabled=true loads as dynamicRange='hdr'
+    const sdrStore = installMockWindow({ hdrDisplay: false });
+    sdrStore.set('tailassist.stream.hdrEnabled', 'true');
+    expect(loadRemoteControlPrefs().dynamicRange).toBe('hdr');
+    expect(loadRemoteControlPrefs().hdrEnabled).toBe(true);
+
+    // Auto mode on SDR display resolves hdrEnabled=false
+    saveDynamicRangePref('auto');
+    expect(loadRemoteControlPrefs().dynamicRange).toBe('auto');
+    expect(loadRemoteControlPrefs().hdrEnabled).toBe(false);
+
+    // Auto mode on HDR display resolves hdrEnabled=true
+    const hdrStore = installMockWindow({ hdrDisplay: true });
+    hdrStore.set('tailassist.stream.dynamicRange', 'auto');
+    expect(loadRemoteControlPrefs().dynamicRange).toBe('auto');
+    expect(loadRemoteControlPrefs().hdrEnabled).toBe(true);
+
+    // Explicit SDR stays false even on an HDR display
+    saveDynamicRangePref('sdr');
+    expect(loadRemoteControlPrefs().dynamicRange).toBe('sdr');
+    expect(loadRemoteControlPrefs().hdrEnabled).toBe(false);
   });
 });
 

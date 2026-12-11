@@ -1,5 +1,6 @@
 import type { Participant, TransferRecord } from '@tailassist/protocol';
-import { FileUp, MousePointer2, UserCheck, UserX, X } from 'lucide-react';
+import { FileUp, MousePointer2, ShieldAlert, UserCheck, UserX, X } from 'lucide-react';
+import type { I18n } from '../../../lib/i18n';
 import { type ControlRequest, formatSize } from '../sessionHelpers';
 
 export interface SessionBannersProps {
@@ -10,6 +11,10 @@ export interface SessionBannersProps {
   incomingFileOffers: TransferRecord[];
   busyId: string | null;
   bannerNotice: string | null;
+  iceUdpHintVisible: boolean;
+  connectionState: string;
+  iceState: string;
+  t: I18n['t'];
   onApproveGuest: (participantId: string, grantInput: boolean) => void;
   onRevokeGuest: (participantId: string) => void;
   onAllowControlRequest: (participantId: string) => void;
@@ -30,6 +35,10 @@ export function SessionBanners({
   incomingFileOffers,
   busyId,
   bannerNotice,
+  iceUdpHintVisible,
+  connectionState,
+  iceState,
+  t,
   onApproveGuest,
   onRevokeGuest,
   onAllowControlRequest,
@@ -148,6 +157,21 @@ export function SessionBanners({
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {iceUdpHintVisible && (
+        <div
+          role="status"
+          className="flex shrink-0 items-start gap-2 border-b border-warn/40 bg-warn-soft/70 px-4 py-2 text-xs text-warn-text"
+        >
+          <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <div className="min-w-0 leading-relaxed">
+            <span className="font-semibold text-ink">
+              {t('diag.title')} ({connectionState} / ICE: {iceState}):
+            </span>{' '}
+            <span>{t('diag.iceUdpFirewallHint')}</span>
+          </div>
         </div>
       )}
 

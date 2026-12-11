@@ -41,6 +41,11 @@ export const en = {
   'session.panicCut': 'Host triggered Panic Cut — all remote input revoked',
   'session.inputUnavailable': 'Host OS input is unavailable on this machine',
   'session.zoomReset': 'Reset zoom',
+  'session.privacyScreen': 'Privacy Screen',
+  'session.privacyScreenOn': 'Privacy Screen On',
+  'session.privacyScreenEnable': 'Enable Privacy Screen (blank host display)',
+  'session.privacyScreenDisable': 'Disable Privacy Screen',
+  'session.privacyScreenError': 'Unable to update Privacy Screen',
 
   // ── Touch / mobile controls ──────────────────────────────────────────────
   'touch.cursor.label': 'Remote pointer',
@@ -93,6 +98,8 @@ export const en = {
   'diag.title': 'Connection diagnostics',
   'diag.iceChecking':
     'ICE is still negotiating — check that UDP is allowed between this device and the host.',
+  'diag.iceUdpFirewallHint':
+    'Web UI connected over TCP (:443 / :7443 / :7444), while live desktop media requires peer-to-peer ephemeral UDP (udp:*) between viewer and host — check restrictive Tailscale ACL grants or host firewall UDP rules.',
   'diag.waitingFrames': 'Peer connection is up — waiting for the first video frame.',
   'diag.packetsNoDecode': 'Packets are arriving but nothing is decoding — requesting a keyframe.',
   'diag.copyForAI': 'Copy diagnostics for AI',
@@ -245,6 +252,30 @@ export const en = {
   'host.certificateFingerprint': 'Certificate SHA-256',
   'host.wakeNamedDevice': 'Wake {name}',
   'host.downloadVerified': 'Download verified package',
+  'host.directTitle': 'Direct Network (LAN / VPN)',
+  'host.directPassphrase': 'Passphrase',
+  'host.directPassphraseActive': 'Passphrase active',
+  'host.directPassphraseNone': 'No passphrase',
+  'host.directPassphrasePlaceholder': 'Optional passphrase (min 4 characters)',
+  'host.directSetPassphrase': 'Set passphrase',
+  'host.directRemovePassphrase': 'Remove passphrase',
+  'host.directPassphraseTooShort': 'Passphrase must be at least 4 characters.',
+  'host.directPassphraseSaved': 'Direct Network passphrase updated.',
+  'host.directPassphraseRemoved': 'Direct Network passphrase removed.',
+  'host.directRevokeSessions': 'Revoke all LAN sessions',
+  'host.directSessionsRevoked': 'All cached LAN sessions have been signed out.',
+  'host.directRevokeOnDisable': 'Revoke cached LAN sessions when Direct Network is disabled',
+  'host.directRotateLink': 'Rotate share link',
+  'host.dynamicRange': 'Dynamic range',
+  'host.dynamicRangeDescription':
+    'Choose SDR tone-mapping, automatic HDR display detection, or 10-bit HEVC Main10 HDR.',
+  'host.dynamicRangeSdr': 'SDR (default)',
+  'host.dynamicRangeAuto': 'Auto',
+  'host.dynamicRangeHdr': 'HDR',
+  'host.dynamicRangeFallbackNote':
+    'Safari and browsers without HEVC Main10 automatically fall back to SDR tone-mapping.',
+  'host.dynamicRangeHostSupported': 'Host HDR supported',
+  'host.dynamicRangeHostUnsupported': 'Host reports SDR only',
 } as const;
 
 export type TranslationKey = keyof typeof en;

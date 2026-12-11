@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  EyeOff,
   Globe,
   Keyboard,
   Link2,
@@ -64,6 +65,10 @@ export interface SessionHeaderProps {
   drawer: DrawerTab;
   shortcutsOpen: boolean;
   inspectorTabs: InspectorTabDef[];
+  privacyScreenSupported: boolean;
+  privacyScreenEnabled: boolean;
+  privacyScreenBusy: boolean;
+  privacyScreenHint?: string;
   t: I18n['t'];
   onCopy: (key: string, text: string) => void;
   onToggleRequirePin: () => void;
@@ -73,6 +78,7 @@ export interface SessionHeaderProps {
   onPanicCut: () => void;
   onRequestControl: () => void;
   onToggleHud: () => void;
+  onTogglePrivacyScreen: () => void;
   onOpenDrawerTab: (tab: Exclude<DrawerTab, null>) => void;
   onToggleShortcuts: () => void;
   onToggleInspector: () => void;
@@ -117,6 +123,10 @@ export function SessionHeader({
   drawer,
   shortcutsOpen,
   inspectorTabs,
+  privacyScreenSupported,
+  privacyScreenEnabled,
+  privacyScreenBusy,
+  privacyScreenHint,
   t,
   onCopy,
   onToggleRequirePin,
@@ -126,6 +136,7 @@ export function SessionHeader({
   onPanicCut,
   onRequestControl,
   onToggleHud,
+  onTogglePrivacyScreen,
   onOpenDrawerTab,
   onToggleShortcuts,
   onToggleInspector,
@@ -353,6 +364,24 @@ export function SessionHeader({
               <Activity className="h-3.5 w-3.5" />
             </button>
           </>
+        )}
+
+        {/* Subtle Privacy Screen Active Status Pill */}
+        {privacyScreenSupported && privacyScreenEnabled && (
+          <button
+            type="button"
+            disabled={privacyScreenBusy}
+            onClick={onTogglePrivacyScreen}
+            title={
+              privacyScreenHint
+                ? `${t('session.privacyScreenDisable')} — ${privacyScreenHint}`
+                : t('session.privacyScreenDisable')
+            }
+            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-2.5 text-[11px] font-medium text-warn-text transition hover:bg-warn/20 disabled:opacity-50"
+          >
+            <EyeOff className="h-3 w-3" />
+            <span>{t('session.privacyScreenOn')}</span>
+          </button>
         )}
 
         <LanguageSwitcher />

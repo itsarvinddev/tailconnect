@@ -2,14 +2,18 @@ package signaling
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/itsarvinddev/tailassist/internal/directnet"
+	"github.com/itsarvinddev/tailassist/internal/privacy"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 )
 
@@ -552,5 +556,341 @@ func TestRoutePolicy_FeatureModuleDisableFlags(t *testing.T) {
 	srv.GuestHandler().ServeHTTP(joinRec, joinReq)
 	if joinRec.Code != http.StatusAccepted {
 		t.Fatalf("core guest join with disabled modules = %d (%s), want 202", joinRec.Code, joinRec.Body.String())
+	}
+}
+
+type stubPrivacyDriver struct {
+	mu        sync.Mutex
+	supported bool
+	enabled   bool
+	backend   string
+	hint      string
+	closed    bool
+}
+
+func (d *stubPrivacyDriver) Status() privacy.Status {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return privacy.Status{
+		Supported: d.supported,
+		Enabled:   d.enabled,
+		Backend:   d.backend,
+		Hint:      d.hint,
+	}
+}
+
+func (d *stubPrivacyDriver) SetEnabled(enabled bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !enabled {
+		d.enabled = false
+		return nil
+	}
+	if !d.supported {
+		return privacy.ErrUnsupported
+	}
+	d.enabled = true
+	return nil
+}
+
+func (d *stubPrivacyDriver) Close() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.enabled = false
+	d.closed = true
+	return nil
+}
+
+func TestRoutePolicy_PrivacyScreenAuthAndSafetyAutoDisable(t *testing.T) {
+	drv := &stubPrivacyDriver{supported: true, backend: "test-curtain"}
+	srv := newRoutePolicyServer(t, ServerConfig{
+		Privacy: privacy.NewManagerWithDriver(drv),
+	})
+
+	// 1. Unauthenticated remote callers are rejected on ServeHTTP, PeerHandler, and GuestHandler.
+	for _, tc := range []struct {
+		name    string
+		handler http.Handler
+		method  string
+		body    string
+	}{
+		{"ServeHTTP GET", srv, http.MethodGet, ""},
+		{"ServeHTTP POST", srv, http.MethodPost, `{"enabled":true}`},
+		{"PeerHandler GET", srv.PeerHandler(srv), http.MethodGet, ""},
+		{"PeerHandler POST", srv.PeerHandler(srv), http.MethodPost, `{"enabled":true}`},
+		{"GuestHandler GET", srv.GuestHandler(), http.MethodGet, ""},
+		{"GuestHandler POST", srv.GuestHandler(), http.MethodPost, `{"enabled":true}`},
+	} {
+		req := httptest.NewRequest(tc.method, "http://127.0.0.1:7443/api/system/privacy-screen", strings.NewReader(tc.body))
+		req.RemoteAddr = "198.51.100.42:12345"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		tc.handler.ServeHTTP(rec, req)
+		assertJSONError(t, tc.name, rec, http.StatusForbidden, "local_only")
+	}
+
+	// 2. Cross-origin & cross-site POSTs and non-JSON POSTs are rejected even from loopback.
+	for _, tc := range []struct {
+		name, origin, sfs, ct string
+		wantStatus            int
+		wantCode              string
+	}{
+		{"cross-origin POST", "https://evil.example", "", "application/json", http.StatusForbidden, "origin_rejected"},
+		{"cross-site POST", "", "cross-site", "application/json", http.StatusForbidden, "origin_rejected"},
+		{"non-json POST", "", "", "text/plain", http.StatusUnsupportedMediaType, "json_required"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/system/privacy-screen", strings.NewReader(`{"enabled":true}`))
+		req.RemoteAddr = "127.0.0.1:12345"
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
+		if tc.sfs != "" {
+			req.Header.Set("Sec-Fetch-Site", tc.sfs)
+		}
+		req.Header.Set("Content-Type", tc.ct)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		assertJSONError(t, tc.name, rec, tc.wantStatus, tc.wantCode)
+	}
+
+	// 3. Create a room and join a guest (view-only first).
+	room, err := srv.manager.CreateRoom(protocol.CreateRoomRequest{
+		Title: "Privacy Policy Room",
+		Mode:  protocol.RoomModeGuestFunnel,
+	})
+	if err != nil {
+		t.Fatalf("CreateRoom: %v", err)
+	}
+	joinBody, _ := json.Marshal(protocol.JoinRoomRequest{
+		Token:       room.Token,
+		PIN:         room.PIN,
+		DisplayName: "Remote Helper",
+	})
+	joinReq := httptest.NewRequest(http.MethodPost, "/api/rooms/"+room.ID+"/join", bytes.NewReader(joinBody))
+	joinReq.RemoteAddr = "198.51.100.42:12345"
+	joinRec := httptest.NewRecorder()
+	srv.GuestHandler().ServeHTTP(joinRec, joinReq)
+	if joinRec.Code != http.StatusAccepted {
+		t.Fatalf("guest join = %d (%s), want 202", joinRec.Code, joinRec.Body.String())
+	}
+	var joined protocol.JoinRoomResponse
+	if err := json.Unmarshal(joinRec.Body.Bytes(), &joined); err != nil {
+		t.Fatalf("decode join: %v", err)
+	}
+
+	// Approve view-only (grant_input: false).
+	appBody, _ := json.Marshal(protocol.ApproveParticipantRequest{
+		ParticipantID: joined.Participant.ID,
+		GrantInput:    false,
+	})
+	appReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/rooms/"+room.ID+"/approve", bytes.NewReader(appBody))
+	appReq.RemoteAddr = "127.0.0.1:12345"
+	appReq.Header.Set("Content-Type", "application/json")
+	appRec := httptest.NewRecorder()
+	srv.ServeHTTP(appRec, appReq)
+	if appRec.Code != http.StatusOK {
+		t.Fatalf("approve view-only = %d (%s)", appRec.Code, appRec.Body.String())
+	}
+
+	makeGuestPrivacyReq := func(method, body, sessToken string) *http.Request {
+		req := httptest.NewRequest(method, "http://127.0.0.1:7443/api/system/privacy-screen", strings.NewReader(body))
+		req.RemoteAddr = "198.51.100.42:12345"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Room-ID", room.ID)
+		req.Header.Set("X-Room-Token", room.Token)
+		req.Header.Set("X-Participant-ID", joined.Participant.ID)
+		if sessToken != "" {
+			req.Header.Set("X-Participant-Session", sessToken)
+		}
+		return req
+	}
+
+	// View-only approved guest MUST be rejected with 403 control_required.
+	rec := httptest.NewRecorder()
+	srv.GuestHandler().ServeHTTP(rec, makeGuestPrivacyReq(http.MethodPost, `{"enabled":true}`, joined.SessionToken))
+	assertJSONError(t, "view-only guest POST", rec, http.StatusForbidden, "control_required")
+
+	// Grant active input control to the guest.
+	grantBody, _ := json.Marshal(protocol.UpdatePermissionRequest{
+		ParticipantID: joined.Participant.ID,
+		GrantInput:    true,
+	})
+	grantReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/rooms/"+room.ID+"/permissions", bytes.NewReader(grantBody))
+	grantReq.RemoteAddr = "127.0.0.1:12345"
+	grantReq.Header.Set("Content-Type", "application/json")
+	grantRec := httptest.NewRecorder()
+	srv.ServeHTTP(grantRec, grantReq)
+	if grantRec.Code != http.StatusOK {
+		t.Fatalf("grant input = %d (%s)", grantRec.Code, grantRec.Body.String())
+	}
+
+	// Missing/wrong session token is rejected even for a granted controller.
+	rec = httptest.NewRecorder()
+	srv.GuestHandler().ServeHTTP(rec, makeGuestPrivacyReq(http.MethodPost, `{"enabled":true}`, "wrong-token"))
+	assertJSONError(t, "bad session token", rec, http.StatusForbidden, "invalid_session_token")
+
+	// Cross-origin POST is rejected even with valid controller credentials.
+	csrfCtrlReq := makeGuestPrivacyReq(http.MethodPost, `{"enabled":true}`, joined.SessionToken)
+	csrfCtrlReq.Header.Set("Origin", "https://evil.example")
+	rec = httptest.NewRecorder()
+	srv.GuestHandler().ServeHTTP(rec, csrfCtrlReq)
+	assertJSONError(t, "cross-origin controller POST", rec, http.StatusForbidden, "origin_rejected")
+
+	// Authenticated controller can enable privacy screen.
+	rec = httptest.NewRecorder()
+	srv.GuestHandler().ServeHTTP(rec, makeGuestPrivacyReq(http.MethodPost, `{"enabled":true}`, joined.SessionToken))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("controller enable privacy = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	var st privacy.Status
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil || !st.Enabled || !st.Supported {
+		t.Fatalf("unexpected enabled status: %+v (err=%v)", st, err)
+	}
+
+	// 4. SAFETY: Panic Cut (POST /api/input/panic) MUST auto-disable privacy screen.
+	panicReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/input/panic", nil)
+	panicReq.RemoteAddr = "127.0.0.1:12345"
+	panicRec := httptest.NewRecorder()
+	srv.ServeHTTP(panicRec, panicReq)
+	if panicRec.Code != http.StatusOK {
+		t.Fatalf("panic cut = %d (%s)", panicRec.Code, panicRec.Body.String())
+	}
+	if srv.privacy.Status().Enabled {
+		t.Fatal("privacy screen remained enabled after POST /api/input/panic")
+	}
+
+	// 5. SAFETY: Direct executePanicRevoke MUST auto-disable privacy screen.
+	if _, err := srv.privacy.SetEnabled(true); err != nil {
+		t.Fatalf("re-enable privacy: %v", err)
+	}
+	if _, _, err := srv.executePanicRevoke(context.Background(), "hotkey_test"); err != nil {
+		t.Fatalf("executePanicRevoke: %v", err)
+	}
+	if srv.privacy.Status().Enabled {
+		t.Fatal("privacy screen remained enabled after executePanicRevoke")
+	}
+
+	// 6. SAFETY: Revoking the last controller's input permission MUST auto-disable privacy screen.
+	grantReq2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/rooms/"+room.ID+"/permissions", bytes.NewReader(grantBody))
+	grantReq2.RemoteAddr = "127.0.0.1:12345"
+	grantReq2.Header.Set("Content-Type", "application/json")
+	srv.ServeHTTP(httptest.NewRecorder(), grantReq2)
+	if _, err := srv.privacy.SetEnabled(true); err != nil {
+		t.Fatalf("re-enable privacy: %v", err)
+	}
+	revokePermBody, _ := json.Marshal(protocol.UpdatePermissionRequest{
+		ParticipantID: joined.Participant.ID,
+		GrantInput:    false,
+	})
+	revokePermReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/rooms/"+room.ID+"/permissions", bytes.NewReader(revokePermBody))
+	revokePermReq.RemoteAddr = "127.0.0.1:12345"
+	revokePermReq.Header.Set("Content-Type", "application/json")
+	srv.ServeHTTP(httptest.NewRecorder(), revokePermReq)
+	if srv.privacy.Status().Enabled {
+		t.Fatal("privacy screen remained enabled after last controller lost control")
+	}
+
+	// 7. SAFETY: Closing the room (DELETE /api/rooms/{id}) MUST auto-disable privacy screen.
+	if _, err := srv.privacy.SetEnabled(true); err != nil {
+		t.Fatalf("re-enable privacy before room close: %v", err)
+	}
+	closeReq := httptest.NewRequest(http.MethodDelete, "http://127.0.0.1:7443/api/rooms/"+room.ID, nil)
+	closeReq.RemoteAddr = "127.0.0.1:12345"
+	closeRec := httptest.NewRecorder()
+	srv.ServeHTTP(closeRec, closeReq)
+	if closeRec.Code != http.StatusOK {
+		t.Fatalf("close room = %d (%s)", closeRec.Code, closeRec.Body.String())
+	}
+	if srv.privacy.Status().Enabled {
+		t.Fatal("privacy screen remained enabled after closing room")
+	}
+
+	// 8. Unsupported host returns 501 on POST /api/system/privacy-screen.
+	unsupSrv := newRoutePolicyServer(t, ServerConfig{
+		Privacy: privacy.NewManagerWithDriver(&stubPrivacyDriver{
+			supported: false,
+			backend:   "unsupported",
+			hint:      "Privacy screen is supported on macOS and Windows desktop hosts.",
+		}),
+	})
+	unsupReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/system/privacy-screen", strings.NewReader(`{"enabled":true}`))
+	unsupReq.RemoteAddr = "127.0.0.1:12345"
+	unsupReq.Header.Set("Content-Type", "application/json")
+	unsupRec := httptest.NewRecorder()
+	unsupSrv.ServeHTTP(unsupRec, unsupReq)
+	assertJSONError(t, "unsupported privacy screen POST", unsupRec, http.StatusNotImplemented, "privacy_unsupported")
+}
+
+func TestRoutePolicy_DirectNetworkPassphraseAndRevokeSessions(t *testing.T) {
+	srv := newRoutePolicyServer(t, ServerConfig{})
+	root := http.NewServeMux()
+	root.Handle("/api/", srv)
+	root.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	if err := srv.ConfigureDirectNetwork(t.TempDir(), root, "127.0.0.1:0"); err != nil {
+		t.Fatalf("ConfigureDirectNetwork: %v", err)
+	}
+
+	postDirect := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/network/direct", strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:12345"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Invalid passphrases rejected with 400.
+	assertJSONError(t, "short passphrase", postDirect(`{"passphrase":"abc"}`), http.StatusBadRequest, "invalid_passphrase")
+	assertJSONError(t, "whitespace passphrase", postDirect(`{"passphrase":"    "}`), http.StatusBadRequest, "invalid_passphrase")
+	assertJSONError(t, "conflicting passphrase ops", postDirect(`{"passphrase":"validpass","clear_passphrase":true}`), http.StatusBadRequest, "invalid_request")
+
+	// Create a Direct Network room and verify passphrase set closes it and updates status.
+	room1, err := srv.manager.CreateRoom(protocol.CreateRoomRequest{Mode: protocol.RoomModeDirectNetwork})
+	if err != nil {
+		t.Fatalf("CreateRoom #1: %v", err)
+	}
+	rec := postDirect(`{"passphrase":"secret-pass"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set passphrase = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var st directnet.Status
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil || !st.HasPassphrase || !st.RevokeOnDisable {
+		t.Fatalf("unexpected direct status after passphrase: %+v (err=%v)", st, err)
+	}
+	if r1, err := srv.manager.GetRoom(room1.ID); err != nil || !r1.Closed {
+		t.Fatal("setting passphrase must close existing Direct Network rooms")
+	}
+
+	// Revoke sessions closes Direct Network rooms while keeping share URL intact.
+	room2, err := srv.manager.CreateRoom(protocol.CreateRoomRequest{Mode: protocol.RoomModeDirectNetwork})
+	if err != nil {
+		t.Fatalf("CreateRoom #2: %v", err)
+	}
+	beforeURL := st.URLs[0]
+	rec = postDirect(`{"revoke_sessions":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("revoke_sessions = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil || st.URLs[0] != beforeURL {
+		t.Fatalf("revoke_sessions changed share URL: %+v", st)
+	}
+	if r2, err := srv.manager.GetRoom(room2.ID); err != nil || !r2.Closed {
+		t.Fatal("revoke_sessions must close existing Direct Network rooms")
+	}
+
+	// Update revoke_on_disable and clear_passphrase.
+	room3, err := srv.manager.CreateRoom(protocol.CreateRoomRequest{Mode: protocol.RoomModeDirectNetwork})
+	if err != nil {
+		t.Fatalf("CreateRoom #3: %v", err)
+	}
+	rec = postDirect(`{"revoke_on_disable":false,"clear_passphrase":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear_passphrase + revoke_on_disable = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil || st.HasPassphrase || st.RevokeOnDisable {
+		t.Fatalf("unexpected direct status after clear: %+v (err=%v)", st, err)
+	}
+	if r3, err := srv.manager.GetRoom(room3.ID); err != nil || !r3.Closed {
+		t.Fatal("clear_passphrase must close existing Direct Network rooms")
 	}
 }

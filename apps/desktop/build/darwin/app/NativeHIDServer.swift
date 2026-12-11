@@ -444,6 +444,7 @@ final class NativeHIDSocketServer {
             if isDarwinModifierKeyCode(keycode) {
                 ev.type = .flagsChanged
             }
+            ev.setIntegerValueField(.eventSourceUserData, value: LocalMouseTracker.injectedEventTag)
             ev.flags = flags
             ev.post(tap: .cghidEventTap)
         }
@@ -523,6 +524,7 @@ final class NativeHIDSocketServer {
                 if isDarwinModifierKeyCode(code) {
                     ev.type = .flagsChanged
                 }
+                ev.setIntegerValueField(.eventSourceUserData, value: LocalMouseTracker.injectedEventTag)
                 ev.flags = []
                 ev.post(tap: .cghidEventTap)
             }
@@ -542,6 +544,7 @@ final class NativeHIDSocketServer {
                 cbtn = .left
             }
             if let ev = CGEvent(mouseEventSource: nil, mouseType: etype, mouseCursorPosition: pt, mouseButton: cbtn) {
+                ev.setIntegerValueField(.eventSourceUserData, value: LocalMouseTracker.injectedEventTag)
                 ev.post(tap: .cghidEventTap)
             }
         }

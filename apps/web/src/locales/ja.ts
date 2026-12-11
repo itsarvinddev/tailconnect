@@ -31,6 +31,11 @@ export const ja: LocaleDict = {
   'session.panicCut': 'ホストが Panic Cut を実行しました — すべてのリモート入力を取り消しました',
   'session.inputUnavailable': 'このマシンではホスト OS の入力を利用できません',
   'session.zoomReset': 'ズームをリセット',
+  'session.privacyScreen': 'プライバシースクリーン',
+  'session.privacyScreenOn': 'プライバシースクリーン オン',
+  'session.privacyScreenEnable': 'プライバシースクリーンを有効化（ホスト画面を暗転）',
+  'session.privacyScreenDisable': 'プライバシースクリーンを無効化',
+  'session.privacyScreenError': 'プライバシースクリーンを更新できませんでした',
 
   'touch.cursor.label': 'リモートポインター',
   'touch.mode.trackpad': 'トラックパッド',
@@ -80,6 +85,8 @@ export const ja: LocaleDict = {
   'diag.title': '接続の診断',
   'diag.iceChecking':
     'ICE のネゴシエーション中です — このデバイスとホストの間で UDP が許可されているか確認してください。',
+  'diag.iceUdpFirewallHint':
+    'Web UI は TCP (:443 / :7443 / :7444) で接続できましたが、リアルタイム映像にはビューアとホスト間の P2P エフェメラル UDP (udp:*) が必要です — Tailscale ACL の grants やホストのファイアウォール UDP ルールを確認してください。',
   'diag.waitingFrames': 'ピア接続は確立済みです — 最初の映像フレームを待機中。',
   'diag.packetsNoDecode':
     'パケットは届いていますがデコードされていません — キーフレームを要求しています。',

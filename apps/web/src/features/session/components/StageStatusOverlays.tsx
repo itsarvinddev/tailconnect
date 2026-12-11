@@ -22,6 +22,7 @@ export interface RemoteScreenIndicatorsProps {
   annotationTool: AnnotationTool;
   dualCursorActive: boolean;
   remoteVideoReady: boolean;
+  iceUdpHintVisible: boolean;
   t: I18n['t'];
   onResumeControl: () => void;
 }
@@ -36,6 +37,7 @@ export function RemoteScreenIndicators({
   annotationTool,
   dualCursorActive,
   remoteVideoReady,
+  iceUdpHintVisible,
   t,
   onResumeControl,
 }: RemoteScreenIndicatorsProps) {
@@ -93,6 +95,11 @@ export function RemoteScreenIndicators({
             Connecting to {activeSharerName}’s screen…
           </p>
           <p className="mt-1 text-xs text-[#8F98A8]">{t('session.videoStartsAutomatically')}</p>
+          {iceUdpHintVisible && (
+            <p className="mt-3 max-w-md rounded-md border border-warn/40 bg-warn-soft/20 px-3 py-2 text-xs leading-relaxed text-warn-text">
+              {t('diag.iceUdpFirewallHint')}
+            </p>
+          )}
         </div>
       )}
     </>

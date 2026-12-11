@@ -31,6 +31,11 @@ export const pt: LocaleDict = {
   'session.panicCut': 'O host acionou o Panic Cut — toda a entrada remota foi revogada',
   'session.inputUnavailable': 'A entrada do SO do host não está disponível nesta máquina',
   'session.zoomReset': 'Redefinir zoom',
+  'session.privacyScreen': 'Tela de privacidade',
+  'session.privacyScreenOn': 'Tela de privacidade ativa',
+  'session.privacyScreenEnable': 'Ativar tela de privacidade (escurecer tela do host)',
+  'session.privacyScreenDisable': 'Desativar tela de privacidade',
+  'session.privacyScreenError': 'Não foi possível atualizar a tela de privacidade',
 
   'touch.cursor.label': 'Ponteiro remoto',
   'touch.mode.trackpad': 'Trackpad',
@@ -80,6 +85,8 @@ export const pt: LocaleDict = {
   'diag.title': 'Diagnóstico de conexão',
   'diag.iceChecking':
     'O ICE ainda está negociando — verifique se o UDP é permitido entre este dispositivo e o host.',
+  'diag.iceUdpFirewallHint':
+    'A interface web conectou via TCP (:443 / :7443 / :7444), mas a mídia ao vivo exige UDP efêmero ponto a ponto (udp:*) entre visualizador e host — verifique permissões ACL do Tailscale ou regras UDP do firewall.',
   'diag.waitingFrames': 'A conexão entre pares está ativa — aguardando o primeiro quadro de vídeo.',
   'diag.packetsNoDecode':
     'Os pacotes estão chegando, mas nada é decodificado — solicitando um quadro-chave.',

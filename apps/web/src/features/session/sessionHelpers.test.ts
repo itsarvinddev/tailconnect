@@ -21,7 +21,9 @@ import {
   formatElapsedClock,
   formatPinCode,
   formatSize,
+  ICE_UDP_HINT_DELAY_MS,
   isInlineImageTransfer,
+  isViewerWebRTCStalledState,
   LONG_PASTE_CHAR_THRESHOLD,
   LONG_PASTE_LINE_THRESHOLD,
   looksLikeMarkdown,
@@ -330,5 +332,19 @@ describe('chat paste, cursor CSS, and formatting helpers', () => {
     expect(resolveActiveCodecLabel('h264', false)).toBe('H.264');
     expect(resolveActiveCodecLabel(undefined, false, 'vp8', false)).toBe('VP8');
     expect(resolveActiveCodecLabel('', false)).toBe('');
+  });
+
+  test('detects stalled WebRTC ICE/connection states for the 6s UDP firewall hint', () => {
+    expect(ICE_UDP_HINT_DELAY_MS).toBe(6000);
+    expect(isViewerWebRTCStalledState('idle', 'new')).toBe(false);
+    expect(isViewerWebRTCStalledState('connected', 'connected')).toBe(false);
+    expect(isViewerWebRTCStalledState('connected', 'completed')).toBe(false);
+    expect(isViewerWebRTCStalledState('connected', 'checking')).toBe(false);
+
+    expect(isViewerWebRTCStalledState('connecting', 'new')).toBe(true);
+    expect(isViewerWebRTCStalledState('connecting', 'checking')).toBe(true);
+    expect(isViewerWebRTCStalledState('new', 'checking')).toBe(true);
+    expect(isViewerWebRTCStalledState('failed', 'failed')).toBe(true);
+    expect(isViewerWebRTCStalledState('disconnected', 'disconnected')).toBe(true);
   });
 });

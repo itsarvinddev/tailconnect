@@ -95,6 +95,37 @@ export interface LocalShareStartRequest {
   audio_enabled?: boolean;
 }
 
+export interface PrivacyScreenStatus {
+  supported: boolean;
+  enabled: boolean;
+  backend: string;
+  hint?: string;
+}
+
+export interface PrivacyScreenRoomAuth {
+  roomId: string;
+  participantId: string;
+  token: string;
+}
+
+export interface DirectNetworkStatus {
+  enabled: boolean;
+  address?: string;
+  urls: string[];
+  certificate_sha256?: string;
+  has_passphrase?: boolean;
+  revoke_on_disable?: boolean;
+}
+
+export interface UpdateDirectNetworkRequest {
+  enabled?: boolean;
+  rotate_token?: boolean;
+  revoke_sessions?: boolean;
+  revoke_on_disable?: boolean;
+  passphrase?: string;
+  clear_passphrase?: boolean;
+}
+
 export class ApiError extends Error {
   status: number;
   code?: string;
@@ -154,6 +185,21 @@ function withRoomAuth(path: string, auth?: RoomAuthParams): string {
     token: auth.token,
   });
   return `${path}?${qs.toString()}`;
+}
+
+function roomCredentialHeaders(auth?: PrivacyScreenRoomAuth): Record<string, string> {
+  if (!auth) return {};
+  const scope = getApiBasePath();
+  const headers: Record<string, string> = {
+    'X-Room-ID': auth.roomId,
+    'X-Room-Token': auth.token,
+    'X-Participant-ID': auth.participantId,
+  };
+  const sessionToken = participantSession(auth.roomId, auth.participantId, scope);
+  if (sessionToken) {
+    headers['X-Participant-Session'] = sessionToken;
+  }
+  return headers;
 }
 
 export const api = {
@@ -430,6 +476,30 @@ export const api = {
 
   getSystemReadiness: (): Promise<SystemReadinessResponse> =>
     requestJSON<SystemReadinessResponse>('/api/system/readiness'),
+
+  getPrivacyScreenStatus: (auth?: PrivacyScreenRoomAuth): Promise<PrivacyScreenStatus> =>
+    requestJSON<PrivacyScreenStatus>('/api/system/privacy-screen', {
+      headers: roomCredentialHeaders(auth),
+    }),
+
+  setPrivacyScreen: (
+    enabled: boolean,
+    auth?: PrivacyScreenRoomAuth,
+  ): Promise<PrivacyScreenStatus> =>
+    requestJSON<PrivacyScreenStatus>('/api/system/privacy-screen', {
+      method: 'POST',
+      headers: roomCredentialHeaders(auth),
+      body: JSON.stringify({ enabled }),
+    }),
+
+  getDirectNetworkStatus: (): Promise<DirectNetworkStatus> =>
+    requestJSON<DirectNetworkStatus>('/api/network/direct'),
+
+  updateDirectNetwork: (req: UpdateDirectNetworkRequest): Promise<DirectNetworkStatus> =>
+    requestJSON<DirectNetworkStatus>('/api/network/direct', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
 
   openSystemSettings: (
     pane: 'accessibility' | 'screen_recording' | 'microphone' | 'camera' | 'privacy',

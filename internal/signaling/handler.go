@@ -21,6 +21,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/notify"
 	"github.com/itsarvinddev/tailassist/internal/overlay"
 	"github.com/itsarvinddev/tailassist/internal/power"
+	"github.com/itsarvinddev/tailassist/internal/privacy"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 	"github.com/itsarvinddev/tailassist/internal/storage"
@@ -77,6 +78,8 @@ type ServerConfig struct {
 	Overlay *overlay.Manager
 	// EnableNativeOverlay creates a platform native overlay driver when Overlay is nil.
 	EnableNativeOverlay bool
+	// Privacy manages the local host Privacy Screen curtain (excluded from remote capture).
+	Privacy *privacy.Manager
 	// DisableB2BRelay disables the ephemeral Browser-to-Browser WebRTC signaling
 	// relay (/api/b2b/*) so no B2B relay state is allocated and B2B routes return
 	// 503 b2b_disabled.
@@ -187,6 +190,7 @@ type Server struct {
 	secureClose        sync.Once
 	audioModels        *audiomodels.Manager
 	overlay            *overlay.Manager
+	privacy            *privacy.Manager
 	rtc                *rtc.Manager
 	setPeerRoom        func(peerID, roomID string)
 	// dataRouter exposes the SCTP DataChannel router built by initRTCBridge so
@@ -256,6 +260,11 @@ func NewServer(cfg ServerConfig) *Server {
 		}
 	}
 
+	privacyMgr := cfg.Privacy
+	if privacyMgr == nil {
+		privacyMgr = privacy.NewManager()
+	}
+
 	var b2b *b2bRelay
 	if !cfg.DisableB2BRelay {
 		b2b = newB2BRelay()
@@ -289,6 +298,7 @@ func NewServer(cfg ServerConfig) *Server {
 		secureDesktop:      secureDesktop,
 		audioModels:        cfg.AudioModels,
 		overlay:            overlayMgr,
+		privacy:            privacyMgr,
 		hub:                NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
 		b2b:                b2b,
 		disableB2BRelay:    cfg.DisableB2BRelay,
@@ -302,9 +312,11 @@ func NewServer(cfg ServerConfig) *Server {
 		mux:                http.NewServeMux(),
 		guestMux:           http.NewServeMux(),
 	}
+	s.injector = wrapPrivacySafetyInjector(s.injector, s)
 	if s.overlay != nil {
 		s.overlay.SetStopControlHandler(func() {
 			ctx := context.Background()
+			s.disablePrivacyScreen()
 			_, _, _ = s.executePanicRevoke(ctx, "floating_hud")
 			for _, rm := range s.manager.ListRooms() {
 				if rm.DirectRemote && !rm.Closed {
@@ -387,7 +399,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/rooms/{id}", s.handleGetRoom)
 	s.mux.HandleFunc("GET /api/rooms/{id}/info", s.handleGetRoomInfo)
 	s.mux.HandleFunc("PATCH /api/rooms/{id}/settings", s.handleUpdateRoomSettings)
-	s.mux.HandleFunc("DELETE /api/rooms/{id}", s.handleCloseRoom)
+	s.mux.HandleFunc("DELETE /api/rooms/{id}", s.handleCloseRoomWithPrivacy)
 	s.mux.HandleFunc("POST /api/rooms/{id}/direct-disconnect", s.handleDirectDisconnect)
 	s.mux.HandleFunc("POST /api/rooms/{id}/leave", s.handleLeaveRoom)
 	s.mux.HandleFunc("POST /api/rooms/{id}/join", s.handleJoinRoom)
@@ -407,7 +419,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/rooms/{id}/transfers/{tid}/chunks", s.handleRoomDownloadTransferChunk)
 	s.mux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/cancel", s.handleRoomCancelTransfer)
 	s.mux.HandleFunc("GET /api/rooms/{id}/ws", s.handleRoomWS)
-	s.mux.HandleFunc("POST /api/input/panic", s.handlePanicRevoke)
+	s.mux.HandleFunc("POST /api/input/panic", s.handlePanicRevokeWithPrivacy)
+	s.mux.HandleFunc("GET /api/system/privacy-screen", s.handlePrivacyScreen)
+	s.mux.HandleFunc("POST /api/system/privacy-screen", s.handlePrivacyScreen)
 	s.mux.HandleFunc("GET /api/capture/status", s.handleCaptureStatus)
 	s.mux.HandleFunc("POST /api/capture/start", s.handleCaptureStart)
 	s.mux.HandleFunc("POST /api/capture/stop", s.handleCaptureStop)
@@ -509,6 +523,8 @@ func (s *Server) registerGuestRoutes() {
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/chunks", s.handleRoomUploadTransferChunk)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/transfers/{tid}/chunks", s.handleRoomDownloadTransferChunk)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/cancel", s.handleRoomCancelTransfer)
+	s.guestMux.HandleFunc("GET /api/system/privacy-screen", s.handlePrivacyScreen)
+	s.guestMux.HandleFunc("POST /api/system/privacy-screen", s.handlePrivacyScreen)
 	s.guestMux.HandleFunc(guestDenyPattern, func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusForbidden, "funnel_forbidden", "host-only endpoint is not exposed on public Funnel")
 	})
@@ -517,6 +533,12 @@ func (s *Server) registerGuestRoutes() {
 // Close releases active WebRTC PeerConnections, stops screen capture, and destroys
 // any open virtual HID devices cleanly.
 func (s *Server) Close() error {
+	var errs []error
+	if s.privacy != nil {
+		if err := s.privacy.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	s.updateAdmissionMu.Lock()
 	if s.updateShutdownTimer != nil {
 		s.updateShutdownTimer.Stop()
@@ -543,7 +565,6 @@ func (s *Server) Close() error {
 	if s.b2b != nil {
 		s.b2b.closeAll()
 	}
-	var errs []error
 	if s.overlay != nil {
 		if err := s.overlay.Close(); err != nil {
 			errs = append(errs, err)

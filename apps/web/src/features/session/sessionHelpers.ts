@@ -82,6 +82,26 @@ export const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MiB chunks (minimal round-trips,
 export const INLINE_SHA256_MAX_BYTES = 16 * 1024 * 1024;
 export const LONG_PASTE_CHAR_THRESHOLD = 1500;
 export const LONG_PASTE_LINE_THRESHOLD = 25;
+export const ICE_UDP_HINT_DELAY_MS = 6000;
+
+/**
+ * Returns true when a viewer WebRTC PeerConnection is actively negotiating or
+ * degraded without having reached `connected`, used to trigger the 6-second
+ * UDP firewall / Tailscale ACL grants diagnostic banner.
+ */
+export function isViewerWebRTCStalledState(connectionState: string, iceState: string): boolean {
+  if (connectionState === 'connected') {
+    return false;
+  }
+  return (
+    connectionState === 'connecting' ||
+    connectionState === 'failed' ||
+    connectionState === 'disconnected' ||
+    iceState === 'checking' ||
+    iceState === 'failed' ||
+    iceState === 'disconnected'
+  );
+}
 
 export function looksLikeMarkdown(text: string): boolean {
   return (

@@ -31,6 +31,11 @@ export const es: LocaleDict = {
   'session.panicCut': 'El host activó Panic Cut — se revocó toda la entrada remota',
   'session.inputUnavailable': 'La entrada del SO del host no está disponible en esta máquina',
   'session.zoomReset': 'Restablecer zoom',
+  'session.privacyScreen': 'Pantalla de privacidad',
+  'session.privacyScreenOn': 'Pantalla de privacidad activa',
+  'session.privacyScreenEnable': 'Activar pantalla de privacidad (oscurecer pantalla del host)',
+  'session.privacyScreenDisable': 'Desactivar pantalla de privacidad',
+  'session.privacyScreenError': 'No se pudo actualizar la pantalla de privacidad',
 
   'touch.cursor.label': 'Puntero remoto',
   'touch.mode.trackpad': 'Trackpad',
@@ -80,6 +85,8 @@ export const es: LocaleDict = {
   'diag.title': 'Diagnóstico de conexión',
   'diag.iceChecking':
     'ICE sigue negociando — comprueba que se permita UDP entre este dispositivo y el host.',
+  'diag.iceUdpFirewallHint':
+    'La interfaz web se conectó por TCP (:443 / :7443 / :7444), pero el vídeo en vivo requiere UDP efímero entre pares (udp:*) entre visor y host — revisa las reglas ACL de Tailscale o el cortafuegos UDP del host.',
   'diag.waitingFrames':
     'La conexión entre pares está activa — esperando el primer fotograma de vídeo.',
   'diag.packetsNoDecode':
