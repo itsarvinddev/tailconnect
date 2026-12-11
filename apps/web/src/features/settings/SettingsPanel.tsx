@@ -22,9 +22,13 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { DisplayManagerPanel } from '../../components/capture/DisplayManagerPanel';
+import { HostServicesPanel } from '../../components/capture/HostServicesPanel';
+import { UpdateInstallerPanel } from '../../components/capture/UpdateInstallerPanel';
 import { ThemeSwitcher } from '../../components/ThemeSwitcher';
 import { DeviceInvitesPanel } from '../../components/tailnet/DeviceInvitesPanel';
 import { api } from '../../lib/api';
+import { useHostI18n } from '../../lib/i18n';
 import {
   loadRemoteControlPrefs,
   type RemoteControlPrefs,
@@ -35,6 +39,7 @@ import {
   saveShowHostCursorPref,
   subscribeRemoteControlPrefs,
 } from '../../lib/remotePrefs';
+import { resolveApiPath } from '../../lib/remoteTarget';
 import { detectViewerVideoCapabilities } from '../../lib/sdp';
 
 interface SettingsPanelProps {
@@ -68,6 +73,7 @@ export function SettingsPanel({
   auditLogs = [],
   onRefreshHost,
 }: SettingsPanelProps) {
+  const { t } = useHostI18n();
   const [activeTab, setActiveTab] = useState<SettingsTab>('readiness');
   const [status, setStatus] = useState<TelemetryStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -330,6 +336,8 @@ export function SettingsPanel({
         {/* TAB 1: HOST READINESS */}
         {activeTab === 'readiness' && (
           <section className="space-y-4">
+            <DisplayManagerPanel />
+            <HostServicesPanel />
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2">
@@ -1076,14 +1084,17 @@ export function SettingsPanel({
                       </div>
                       {updateInfo.download_url && (
                         <a
-                          href={updateInfo.download_url}
+                          href={resolveApiPath('/api/system/update/download')}
                           target="_blank"
                           rel="noreferrer"
                           className="ta-primary-shadow inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink hover:bg-accent-hover"
                         >
                           <Download className="h-3.5 w-3.5" />
-                          Download
+                          {t('host.downloadVerified')}
                         </a>
+                      )}
+                      {updateInfo.latest_version && (
+                        <UpdateInstallerPanel version={updateInfo.latest_version} />
                       )}
                     </div>
                   ) : (

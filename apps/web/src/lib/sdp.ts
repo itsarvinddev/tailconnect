@@ -133,6 +133,38 @@ export function rankReceiveVideoCodecs<T extends { mimeType: string; sdpFmtpLine
 }
 
 /**
+ * Ranks video codecs for Meet webcam tracks to prefer fast, universally
+ * hardware-accelerated codecs across macOS WKWebView/Safari and Linux/Windows
+ * Chromium (H.264 Constrained Baseline -> VP8 -> other H.264), avoiding slow
+ * CPU-only AV1/VP9 encoding or cross-browser H.265 profile mismatches.
+ */
+export function rankMeetCameraCodecs<T extends { mimeType: string; sdpFmtpLine?: string }>(
+  codecs: readonly T[],
+): T[] {
+  const rank = (c: T): number => {
+    const mime = (c.mimeType || '').toLowerCase();
+    const fmtp = (c.sdpFmtpLine || '').toLowerCase();
+    if (mime === 'video/rtx' || mime === 'video/red' || mime === 'video/ulpfec') {
+      return 90;
+    }
+    if (mime === 'video/h264') {
+      if (fmtp.includes('profile-level-id=42e0') && !fmtp.includes('packetization-mode=0')) {
+        return 10;
+      }
+      if (fmtp.includes('profile-level-id=4200') && !fmtp.includes('packetization-mode=0')) {
+        return 15;
+      }
+      return 30;
+    }
+    if (mime === 'video/vp8') {
+      return 20;
+    }
+    return 60;
+  };
+  return [...codecs].sort((a, b) => rank(a) - rank(b));
+}
+
+/**
  * Picks a safe low-latency WebRTC receiver jitter-buffer hint (in seconds).
  * Setting 0 on Safari/WKWebView causes libwebrtc to drop multi-packet H.264
  * frames (crashing framerate to ~15-20 fps with macroblock corruption).

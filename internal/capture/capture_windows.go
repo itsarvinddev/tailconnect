@@ -82,7 +82,9 @@ func resolveWindowsFFmpeg() (string, error) {
 // (`ddagrab` with automatic `gdigrab` fallback) + hardware NVENC/QSV/AMF/MediaFoundation H.264.
 type WindowsCapturer struct {
 	mu           sync.Mutex
+	starting     bool
 	running      bool
+	gen          uint64
 	cancel       context.CancelFunc
 	done         chan struct{}
 	audio        *audioPipeline
@@ -93,14 +95,13 @@ type WindowsCapturer struct {
 	hasDDAGrab   bool
 	h264Encoder  string
 	h265Encoder  string
-	h265HDRReady bool
 	audioBackend string
 	audioReady   bool
 }
 
 // NewPlatformCapturer returns the Windows DXGI / MediaFoundation capturer.
 func NewPlatformCapturer() Capturer {
-	return &WindowsCapturer{showCursor: true}
+	return newServiceAwareCapturer()
 }
 
 func (c *WindowsCapturer) BackendName() string { return "windows-dxgi-mediafoundation" }
@@ -108,9 +109,9 @@ func (c *WindowsCapturer) BackendName() string { return "windows-dxgi-mediafound
 func (c *WindowsCapturer) probeRuntime(ctx context.Context, ffmpegPath string) (ddagrab bool, h264Enc string, h265Enc string, h265HDR bool, audioBackend string, audioReady bool) {
 	c.mu.Lock()
 	if !c.probeAt.IsZero() && time.Since(c.probeAt) < winProbeCacheTTL {
-		d, e, e5, hdr, ab, ar := c.hasDDAGrab, c.h264Encoder, c.h265Encoder, c.h265HDRReady, c.audioBackend, c.audioReady
+		d, e, e5, ab, ar := c.hasDDAGrab, c.h264Encoder, c.h265Encoder, c.audioBackend, c.audioReady
 		c.mu.Unlock()
-		return d, e, e5, hdr, ab, ar
+		return d, e, e5, false, ab, ar
 	}
 	c.mu.Unlock()
 
@@ -132,7 +133,6 @@ func (c *WindowsCapturer) probeRuntime(ctx context.Context, ffmpegPath string) (
 		for _, cand := range selectWindowsHEVCEncoders(encStr) {
 			if verifyHEVCEncoderProfile(ctx, ffmpegPath, cand, false) == nil {
 				h265Enc = cand
-				h265HDR = ddagrab && verifyHEVCEncoderProfile(ctx, ffmpegPath, cand, true) == nil
 				break
 			}
 		}
@@ -145,17 +145,16 @@ func (c *WindowsCapturer) probeRuntime(ctx context.Context, ffmpegPath string) (
 	c.hasDDAGrab = ddagrab
 	c.h264Encoder = h264Enc
 	c.h265Encoder = h265Enc
-	c.h265HDRReady = h265HDR
 	c.audioBackend = audioBackend
 	c.audioReady = audioReady
 	c.probeAt = time.Now()
 	c.mu.Unlock()
-	return ddagrab, h264Enc, h265Enc, h265HDR, audioBackend, audioReady
+	return ddagrab, h264Enc, h265Enc, false, audioBackend, audioReady
 }
 
 func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	ffmpegPath, ffmpegErr := resolveWindowsFFmpeg()
-	ddagrab, h264Enc, h265Enc, h265HDR, audioBackend, audioReady := c.probeRuntime(ctx, ffmpegPath)
+	ddagrab, h264Enc, h265Enc, _, audioBackend, audioReady := c.probeRuntime(ctx, ffmpegPath)
 
 	encoders := []string{}
 	if h264Enc != "" {
@@ -163,9 +162,6 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 	}
 	if h265Enc != "" {
 		encoders = append(encoders, h265Enc)
-		if h265HDR {
-			encoders = append(encoders, h265Enc+"_hdr10")
-		}
 	}
 	if ffmpegErr == nil {
 		encoders = append(encoders, "software-vp8")
@@ -188,7 +184,7 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 		ExcludedPID:        os.Getpid(),
 		CaptureReady:       ffmpegErr == nil,
 		HEVCSupported:      h265Enc != "",
-		HDRSupported:       h265HDR,
+		HDRSupported:       false,
 		PermissionsHint:    hint,
 	}
 }
@@ -214,39 +210,52 @@ func (c *WindowsCapturer) ListDisplays(_ context.Context) ([]DisplayInfo, error)
 	}}, nil
 }
 
+var (
+	winEnumMu     sync.Mutex
+	winEnumOnce   sync.Once
+	winEnumCB     uintptr
+	winEnumResult []DisplayInfo
+)
+
 func enumerateWindowsMonitors() []DisplayInfo {
-	var displays []DisplayInfo
-	cb := syscall.NewCallback(func(hMonitor, _, _, _ uintptr) uintptr {
-		var info winMonitorInfoEx
-		info.Size = uint32(unsafe.Sizeof(info))
-		ok, _, _ := procGetMonitorInfoW.Call(hMonitor, uintptr(unsafe.Pointer(&info)))
-		if ok == 0 {
+	winEnumOnce.Do(func() {
+		winEnumCB = syscall.NewCallback(func(hMonitor, _, _, _ uintptr) uintptr {
+			var info winMonitorInfoEx
+			info.Size = uint32(unsafe.Sizeof(info))
+			ok, _, _ := procGetMonitorInfoW.Call(hMonitor, uintptr(unsafe.Pointer(&info)))
+			if ok == 0 {
+				return 1
+			}
+			w := int(info.Monitor.Right - info.Monitor.Left)
+			h := int(info.Monitor.Bottom - info.Monitor.Top)
+			if w <= 0 || h <= 0 {
+				return 1
+			}
+			idx := len(winEnumResult)
+			name := syscall.UTF16ToString(info.Device[:])
+			if name == "" {
+				name = fmt.Sprintf("Display %d", idx+1)
+			}
+			winEnumResult = append(winEnumResult, DisplayInfo{
+				ID:      fmt.Sprintf("display-%d", idx),
+				Name:    name,
+				X:       int(info.Monitor.Left),
+				Y:       int(info.Monitor.Top),
+				Width:   w,
+				Height:  h,
+				Scale:   1.0,
+				Primary: (info.Flags & monitorInfoPrim) != 0,
+			})
 			return 1
-		}
-		w := int(info.Monitor.Right - info.Monitor.Left)
-		h := int(info.Monitor.Bottom - info.Monitor.Top)
-		if w <= 0 || h <= 0 {
-			return 1
-		}
-		idx := len(displays)
-		name := syscall.UTF16ToString(info.Device[:])
-		if name == "" {
-			name = fmt.Sprintf("Display %d", idx+1)
-		}
-		displays = append(displays, DisplayInfo{
-			ID:      fmt.Sprintf("display-%d", idx),
-			Name:    name,
-			X:       int(info.Monitor.Left),
-			Y:       int(info.Monitor.Top),
-			Width:   w,
-			Height:  h,
-			Scale:   1.0,
-			Primary: (info.Flags & monitorInfoPrim) != 0,
 		})
-		return 1
 	})
-	_, _, _ = procEnumDisplayMonitors.Call(0, 0, cb, 0)
-	return displays
+	winEnumMu.Lock()
+	winEnumResult = nil
+	_, _, _ = procEnumDisplayMonitors.Call(0, 0, winEnumCB, 0)
+	displays := append([]DisplayInfo(nil), winEnumResult...)
+	winEnumResult = nil
+	winEnumMu.Unlock()
+	return orderWindowsDisplays(displays)
 }
 
 // BuildAudioExclusion configures WASAPI AUDIOCLIENT_PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
@@ -259,24 +268,34 @@ func (c *WindowsCapturer) BuildAudioExclusion(_ context.Context, cfg AudioCaptur
 }
 
 func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error {
+	c.mu.Lock()
+	if c.running || c.starting {
+		c.mu.Unlock()
+		return nil
+	}
+	c.starting = true
+	gen := c.gen
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.starting = false
+		c.mu.Unlock()
+	}()
+
 	ffmpegPath, err := resolveWindowsFFmpeg()
 	if err != nil {
 		return ErrNoCaptureTool
 	}
 
-	ddagrab, h264Enc, h265Enc, h265HDR, _, _ := c.probeRuntime(ctx, ffmpegPath)
+	ddagrab, h264Enc, h265Enc, _, _, _ := c.probeRuntime(ctx, ffmpegPath)
 	reqCodec := normalizeCaptureCodec(opts.Codec)
 	wantHDR := opts.HDR || reqCodec == "h265_hdr"
-	useH265 := reqCodec == "h265" || reqCodec == "h265_hdr" || wantHDR
+	if wantHDR {
+		return fmt.Errorf("HDR capture is unavailable until DXGI color conversion is verified; use SDR HEVC")
+	}
+	useH265 := reqCodec == "h265"
 	if useH265 && h265Enc == "" {
 		return fmt.Errorf("HEVC capture requires a working NVENC, QuickSync, AMF, or MediaFoundation hardware encoder")
-	}
-	useHDR := useH265 && wantHDR && h265HDR && ddagrab && !opts.AllowTestPattern
-
-	c.mu.Lock()
-	if c.running {
-		c.mu.Unlock()
-		return nil
 	}
 
 	fps := opts.TargetFPS
@@ -295,11 +314,10 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 		displayID = "display-0"
 	}
 
-	runCtx, cancel := context.WithCancel(context.Background())
 	var target *DisplayInfo
 	if !opts.AllowTestPattern {
 		if displays, lErr := c.ListDisplays(ctx); lErr == nil {
-			if matched, found := FindDisplayByID(displays, displayID); found {
+			if matched, found := findWindowsDisplay(displays, displayID); found {
 				target = &matched
 			}
 		}
@@ -308,7 +326,7 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 	maxW, maxH := opts.EffectiveMaxBounds()
 
 	showCursor := opts.ShowCursorEnabled()
-	args := buildWindowsCaptureArgs(windowsCaptureArgSpec{
+	spec := windowsCaptureArgSpec{
 		DisplayID:        displayID,
 		Target:           target,
 		FPS:              fps,
@@ -317,24 +335,36 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 		BitrateKbps:      bitrateKbps,
 		UseH264:          useH264,
 		UseH265:          useH265,
-		HDR:              useHDR,
 		H265Encoder:      h265Enc,
 		H264Encoder:      h264Enc,
 		UseDDAGrab:       ddagrab && !opts.AllowTestPattern,
 		HideCursor:       !showCursor,
 		AllowTestPattern: opts.AllowTestPattern,
-	})
-
-	cmd := exec.CommandContext(runCtx, ffmpegPath, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		c.mu.Unlock()
-		return err
 	}
-	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
+
+	c.mu.Lock()
+	if c.running || c.gen != gen {
+		c.mu.Unlock()
+		return nil
+	}
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	startFFmpeg := func(curSpec windowsCaptureArgSpec) (*exec.Cmd, io.ReadCloser, error) {
+		cmd := exec.CommandContext(runCtx, ffmpegPath, buildWindowsCaptureArgs(curSpec)...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+		stdout, pipeErr := cmd.StdoutPipe()
+		if pipeErr != nil {
+			return nil, nil, pipeErr
+		}
+		cmd.Stderr = io.Discard
+		if startErr := cmd.Start(); startErr != nil {
+			return nil, nil, startErr
+		}
+		return cmd, stdout, nil
+	}
+
+	cmd, stdout, err := startFFmpeg(spec)
+	if err != nil {
 		cancel()
 		c.mu.Unlock()
 		return err
@@ -352,36 +382,58 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 	c.lastOpts = &optsCopy
 	c.mu.Unlock()
 
-	// Audio starts outside the lock: it shells out and may probe the OS.
-	audioProc, exclusion := startPlatformAudio(ctx, opts)
-	c.mu.Lock()
-	stillRunning := c.running
-	c.audio = audioProc
-	c.exclusion = exclusion
-	c.mu.Unlock()
-	if !stillRunning {
-		audioProc.stop()
-		if exclusion != nil {
-			exclusion.restore(context.Background())
+	// Start audio asynchronously tied to runCtx so Stop() cancels probing
+	// immediately and done is always closed cleanly without stalling.
+	audioDone := make(chan struct{})
+	go func() {
+		defer close(audioDone)
+		audioCtx, audioCancel := context.WithCancel(runCtx)
+		defer audioCancel()
+		stopWatch := context.AfterFunc(ctx, audioCancel)
+		defer stopWatch()
+
+		audioProc, exclusion := startPlatformAudio(audioCtx, opts)
+		if audioProc == nil && exclusion == nil {
+			return
 		}
-		return nil
-	}
-	if exclusion != nil {
-		go keepExclusionApplied(runCtx, exclusion)
-	}
+		c.mu.Lock()
+		active := c.running && c.done == done && runCtx.Err() == nil
+		if active {
+			c.audio = audioProc
+			c.exclusion = exclusion
+		}
+		c.mu.Unlock()
+		if !active {
+			audioProc.stop()
+			if exclusion != nil {
+				exclusion.restore(context.Background())
+			}
+			return
+		}
+		if exclusion != nil {
+			keepExclusionApplied(runCtx, exclusion)
+		}
+	}()
 
 	defaultDur := time.Second / time.Duration(fps)
 	go func() {
 		defer close(done)
 		defer func() {
-			_ = cmd.Wait()
+			cancel()
+			<-audioDone
 			c.mu.Lock()
-			c.running = false
-			c.cancel = nil
-			audioProc := c.audio
-			exclusion := c.exclusion
-			c.audio = nil
-			c.exclusion = nil
+			var (
+				audioProc *audioPipeline
+				exclusion audioExclusion
+			)
+			if c.done == done {
+				c.running = false
+				c.cancel = nil
+				audioProc = c.audio
+				exclusion = c.exclusion
+				c.audio = nil
+				c.exclusion = nil
+			}
 			c.mu.Unlock()
 			audioProc.stop()
 			if exclusion != nil {
@@ -407,54 +459,68 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 			return d
 		}
 
-		if useH264 || useH265 {
-			codec := "h264"
-			if useH265 {
-				codec = "h265"
-				if useHDR {
-					codec = "h265_hdr"
+		runStream := func(curCmd *exec.Cmd, curStdout io.ReadCloser) (framesEmitted int) {
+			defer func() { _ = curCmd.Wait() }()
+			if useH264 || useH265 {
+				codec := "h264"
+				if useH265 {
+					codec = "h265"
+				}
+				reader := newAnnexBFrameReader(curStdout, codec)
+				for {
+					select {
+					case <-runCtx.Done():
+						return framesEmitted
+					case <-ctx.Done():
+						cancel()
+						return framesEmitted
+					default:
+					}
+					frame, fErr := reader.NextFrame(displayID, defaultDur)
+					if fErr != nil {
+						return framesEmitted
+					}
+					frame.Duration = nextDur()
+					framesEmitted++
+					if opts.OnVideoFrame != nil {
+						opts.OnVideoFrame(frame)
+					}
 				}
 			}
-			reader := newAnnexBFrameReader(stdout, codec)
+			reader, rErr := NewIVFReader(curStdout)
+			if rErr != nil {
+				return framesEmitted
+			}
 			for {
 				select {
 				case <-runCtx.Done():
-					return
+					return framesEmitted
 				case <-ctx.Done():
 					cancel()
-					return
+					return framesEmitted
 				default:
 				}
 				frame, fErr := reader.NextFrame(displayID, defaultDur)
 				if fErr != nil {
-					return
+					return framesEmitted
 				}
 				frame.Duration = nextDur()
+				framesEmitted++
 				if opts.OnVideoFrame != nil {
 					opts.OnVideoFrame(frame)
 				}
 			}
 		}
-		reader, rErr := NewIVFReader(stdout)
-		if rErr != nil {
-			return
-		}
-		for {
-			select {
-			case <-runCtx.Done():
-				return
-			case <-ctx.Done():
-				cancel()
-				return
-			default:
-			}
-			frame, fErr := reader.NextFrame(displayID, defaultDur)
-			if fErr != nil {
-				return
-			}
-			frame.Duration = nextDur()
-			if opts.OnVideoFrame != nil {
-				opts.OnVideoFrame(frame)
+
+		frames := runStream(cmd, stdout)
+		// If ddagrab exits immediately with 0 frames (e.g. secondary GPU or
+		// virtual display adapter not on DXGI adapter 0), automatically fall
+		// back to gdigrab bounded to the target monitor's exact desktop rect.
+		if frames == 0 && spec.UseDDAGrab && runCtx.Err() == nil && ctx.Err() == nil {
+			fbSpec := spec
+			fbSpec.UseDDAGrab = false
+			if fbCmd, fbStdout, fbErr := startFFmpeg(fbSpec); fbErr == nil {
+				runStream(fbCmd, fbStdout)
 			}
 		}
 	}()
@@ -463,6 +529,7 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 
 func (c *WindowsCapturer) Stop() error {
 	c.mu.Lock()
+	c.gen++
 	cancel := c.cancel
 	done := c.done
 	audioProc := c.audio

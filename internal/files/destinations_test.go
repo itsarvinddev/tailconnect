@@ -482,3 +482,35 @@ func TestResolveDestinationDirsHonoursAllowList(t *testing.T) {
 		t.Fatalf("only downloads was enabled, got %+v", dirs)
 	}
 }
+
+func TestDeliveryCannotEscapeThroughDestinationSymlink(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Skip(err)
+	}
+	manager, err := NewManager(t.TempDir(), 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.SetDestinationDirs(DestinationDirs{Downloads: root})
+	tr, err := manager.CreateOffer(Offer{FileName: "report.txt", SizeBytes: 3, Destination: DestinationDownloads, RelativePath: "escape/report.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = manager.Approve(tr.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = manager.WriteChunk(tr.ID, 0, []byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = manager.Finalize(tr.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = manager.Deliver(tr.ID); err == nil {
+		t.Fatal("symlink escape succeeded")
+	}
+	if _, err = os.Stat(filepath.Join(outside, "report.txt")); !os.IsNotExist(err) {
+		t.Fatalf("file escaped destination: %v", err)
+	}
+}

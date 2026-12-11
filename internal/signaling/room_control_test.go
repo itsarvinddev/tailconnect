@@ -482,7 +482,7 @@ func TestDirectRemoteAccessAndOverlayHUD(t *testing.T) {
 
 	// Disconnect tears down the direct room and hides the floating HUD.
 	reqDisc := httptest.NewRequest(http.MethodPost,
-		"/api/rooms/"+res.RoomID+"/direct-disconnect?participant_id="+res.Participant.ID+"&token="+res.Token, nil)
+		"/api/rooms/"+res.RoomID+"/direct-disconnect?participant_id="+res.Participant.ID+"&token="+res.Token+"&session_token="+res.SessionToken, nil)
 	recDisc := httptest.NewRecorder()
 	srv.ServeHTTP(recDisc, reqDisc)
 	if recDisc.Code != http.StatusOK {
@@ -700,8 +700,18 @@ func TestLeaveRoomUpdatesMembersAndRevokesInput(t *testing.T) {
 		t.Fatalf("expected 401 for invalid leave token, got %d", badRec.Code)
 	}
 
-	// Host leave via participant leave endpoint is a safe no-op returning left=false.
+	// Impersonating p_host from a non-host remote IP is rejected with 403.
+	spoofHostReq := httptest.NewRequest(http.MethodPost, "/api/rooms/"+room.ID+"/leave?participant_id="+hostParticipantID+"&token="+room.Token, nil)
+	spoofHostReq.RemoteAddr = "198.51.100.99:41000"
+	spoofHostRec := httptest.NewRecorder()
+	srv.GuestHandler().ServeHTTP(spoofHostRec, spoofHostReq)
+	if spoofHostRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when non-host impersonates p_host on leave, got %d: %s", spoofHostRec.Code, spoofHostRec.Body.String())
+	}
+
+	// Host leave via participant leave endpoint (from loopback host) is a safe no-op returning left=false.
 	hostReq := httptest.NewRequest(http.MethodPost, "/api/rooms/"+room.ID+"/leave?participant_id="+hostParticipantID+"&token="+room.Token, nil)
+	hostReq.RemoteAddr = "127.0.0.1:41001"
 	hostRec := httptest.NewRecorder()
 	srv.ServeHTTP(hostRec, hostReq)
 	if hostRec.Code != http.StatusOK || !strings.Contains(hostRec.Body.String(), `"left":false`) {

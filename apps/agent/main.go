@@ -236,7 +236,10 @@ func run(args []string) error {
 		}
 	}
 
-	apiSrv := signaling.NewServer(signaling.ServerConfig{
+	updateChecker := updater.NewChecker(updater.Config{CurrentVersion: appVersion})
+	updateApplier := updater.NewApplier(updater.ApplyConfig{Checker: updateChecker, RestartArgs: os.Args[1:]})
+	var apiSrv *signaling.Server
+	apiSrv = signaling.NewServer(signaling.ServerConfig{
 		Version:              appVersion,
 		Manager:              roomMgr,
 		Node:                 node,
@@ -262,8 +265,20 @@ func run(args []string) error {
 		HostLogins:    cfg.HostLogins,
 		DeviceInvites: inviteClient,
 		Notifier:      notify.NewPlatformNotifier(),
-		Updater:       updater.NewChecker(updater.Config{CurrentVersion: appVersion}),
-		AudioModels:   audiomodels.NewManager(audiomodels.ManagerConfig{RootDir: cfg.AudioModelsDir()}),
+		Updater:       updateChecker,
+		UpdateApplier: updateApplier,
+		OnUpdateReady: func() {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := updater.RequestNativeShutdown(shutdownCtx); err != nil {
+				logger.Error("native update shutdown failed", "error", err)
+				_ = apiSrv.CancelPendingUpdate()
+				return
+			}
+			stop()
+		},
+		EnableSecureDesktop: true,
+		AudioModels:         audiomodels.NewManager(audiomodels.ManagerConfig{RootDir: cfg.AudioModelsDir()}),
 	})
 	defer func() { _ = apiSrv.Close() }()
 	apiSrv.AttachWakeManager(wol.NewManager())
@@ -396,6 +411,9 @@ func run(args []string) error {
 		}
 		close(errCh)
 	}()
+	if err := updater.NotifyReady(); err != nil {
+		logger.Warn("update readiness acknowledgement failed", "error", err)
+	}
 
 	select {
 	case <-ctx.Done():

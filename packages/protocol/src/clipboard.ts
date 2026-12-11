@@ -1,4 +1,5 @@
 export interface ClipboardEvent {
+  room_id?: string;
   event_id: string;
   origin_peer_id: string;
   mime_type: string;

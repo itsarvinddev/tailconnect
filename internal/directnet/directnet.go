@@ -23,12 +23,25 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 type authKey struct{}
 
-func Authenticated(r *http.Request) bool { v, _ := r.Context().Value(authKey{}).(bool); return v }
+type requestAuth struct {
+	manager *Manager
+	epoch   uint64
+}
+
+func IsDirectRequest(r *http.Request) bool {
+	_, ok := r.Context().Value(authKey{}).(requestAuth)
+	return ok
+}
+func Authenticated(r *http.Request) bool {
+	auth, ok := r.Context().Value(authKey{}).(requestAuth)
+	return ok && auth.manager.epoch.Load() == auth.epoch
+}
 
 type Status struct {
 	Enabled     bool     `json:"enabled"`
@@ -38,6 +51,8 @@ type Status struct {
 }
 
 type Manager struct {
+	epoch       atomic.Uint64
+	lifecycle   sync.Mutex
 	mu          sync.Mutex
 	dir         string
 	handler     http.Handler
@@ -54,6 +69,8 @@ func New(dir string, handler http.Handler) *Manager {
 }
 
 func (m *Manager) Start(addr string) (Status, error) {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.server != nil {
@@ -79,6 +96,7 @@ func (m *Manager) Start(addr string) (Status, error) {
 	}
 	ln := tls.NewListener(&trackingListener{Listener: raw, manager: m}, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
 	digest := sha256.Sum256(cert.Certificate[0])
+	m.epoch.Add(1)
 	m.token, m.fingerprint = token, hex.EncodeToString(digest[:])
 	m.listener = ln
 	m.server = &http.Server{Handler: m.protect(m.handler), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
@@ -88,8 +106,11 @@ func (m *Manager) Start(addr string) (Status, error) {
 }
 
 func (m *Manager) Close() error {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
 	m.mu.Lock()
 	srv := m.server
+	m.epoch.Add(1)
 	m.server, m.listener, m.token = nil, nil, ""
 	m.mu.Unlock()
 	if srv == nil {
@@ -158,6 +179,7 @@ func (m *Manager) protect(next http.Handler) http.Handler {
 		}
 		m.mu.Lock()
 		token := m.token
+		epoch := m.epoch.Load()
 		m.mu.Unlock()
 		valid := func(value string) bool {
 			return token != "" && subtle.ConstantTimeCompare([]byte(value), []byte(token)) == 1
@@ -171,7 +193,10 @@ func (m *Manager) protect(next http.Handler) http.Handler {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		supplied := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		supplied := ""
+		if bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+			supplied = strings.TrimSpace(bearer)
+		}
 		if cookie, err := r.Cookie("__Host-tailassist-direct"); err == nil && supplied == "" {
 			supplied = cookie.Value
 		}
@@ -179,7 +204,7 @@ func (m *Manager) protect(next http.Handler) http.Handler {
 			http.Error(w, "open the Direct Network share link from the host dashboard", http.StatusUnauthorized)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authKey{}, true)))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authKey{}, requestAuth{manager: m, epoch: epoch})))
 	})
 }
 
@@ -219,9 +244,17 @@ func loadCertificate(dir string) (tls.Certificate, error) {
 	certPath, keyPath := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
 	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err == nil {
-		return cert, nil
-	}
-	if _, e := os.Stat(certPath); e == nil {
+		_ = os.Chmod(keyPath, 0600)
+		valid := len(cert.Certificate) > 0
+		if valid {
+			if leaf, parseErr := x509.ParseCertificate(cert.Certificate[0]); parseErr != nil || time.Now().Add(24*time.Hour).After(leaf.NotAfter) {
+				valid = false
+			}
+		}
+		if valid {
+			return cert, nil
+		}
+	} else if _, e := os.Stat(certPath); e == nil {
 		return tls.Certificate{}, fmt.Errorf("read Direct Network certificate: %w", err)
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -266,6 +299,14 @@ func loadCertificate(dir string) (tls.Certificate, error) {
 type trackingListener struct {
 	net.Listener
 	manager *Manager
+	closed  bool // protected by manager.connMu
+}
+
+func (l *trackingListener) Close() error {
+	l.manager.connMu.Lock()
+	l.closed = true
+	l.manager.connMu.Unlock()
+	return l.Listener.Close()
 }
 
 func (l *trackingListener) Accept() (net.Conn, error) {
@@ -275,6 +316,11 @@ func (l *trackingListener) Accept() (net.Conn, error) {
 	}
 	t := &trackingConn{Conn: c, manager: l.manager}
 	l.manager.connMu.Lock()
+	if l.closed {
+		l.manager.connMu.Unlock()
+		_ = c.Close()
+		return nil, net.ErrClosed
+	}
 	l.manager.connections[t] = struct{}{}
 	l.manager.connMu.Unlock()
 	return t, nil
@@ -290,4 +336,55 @@ func (c *trackingConn) Close() error {
 	delete(c.manager.connections, c)
 	c.manager.connMu.Unlock()
 	return c.Conn.Close()
+}
+
+// RotateToken revokes shared links, browser cookies and active WebSockets.
+func (m *Manager) RotateToken() (Status, error) {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return Status{}, err
+	}
+	token := hex.EncodeToString(raw)
+	if err := os.MkdirAll(m.dir, 0700); err != nil {
+		return Status{}, err
+	}
+	f, err := os.CreateTemp(m.dir, ".token-*")
+	if err != nil {
+		return Status{}, err
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	_, err = f.WriteString(token + "\n")
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return Status{}, err
+	}
+	if closeErr != nil {
+		return Status{}, closeErr
+	}
+	if err = os.Rename(name, filepath.Join(m.dir, "token")); err != nil {
+		return Status{}, err
+	}
+	m.mu.Lock()
+	if m.server != nil {
+		m.epoch.Add(1)
+		m.token = token
+	}
+	st := m.statusLocked()
+	m.mu.Unlock()
+	m.connMu.Lock()
+	conns := make([]net.Conn, 0, len(m.connections))
+	for c := range m.connections {
+		conns = append(conns, c)
+	}
+	m.connMu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	return st, nil
 }

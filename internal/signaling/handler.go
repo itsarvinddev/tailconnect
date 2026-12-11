@@ -72,7 +72,11 @@ type ServerConfig struct {
 	// Notifier dispatches optional host OS desktop notifications (knocks, file offers, panic cut).
 	Notifier notify.Notifier
 	// Updater checks release update manifests for GET /api/system/update.
-	Updater *updater.Checker
+	Updater       *updater.Checker
+	UpdateApplier *updater.Applier
+	OnUpdateReady func()
+	// EnableSecureDesktop exposes optional, locally approved native helpers.
+	EnableSecureDesktop bool
 	// AudioModels manages optional SHA-256 verified voice enhancement packs (e.g. DeepFilterNet3).
 	AudioModels *audiomodels.Manager
 	// Overlay coordinates native OS floating control HUD, live desktop annotations,
@@ -83,30 +87,53 @@ type ServerConfig struct {
 }
 
 // Server exposes the /api/* HTTP and WebSocket signaling routes.
+type pinRateEntry struct {
+	failures    int
+	lockedUntil time.Time
+}
+
 type Server struct {
-	directMu          sync.Mutex
-	directNetwork     *directnet.Manager
-	displayManager    *display.Manager
-	wakeMu            sync.Mutex
-	version           string
-	manager           *Manager
-	node              tailnet.Node
-	funnel            FunnelController
-	store             storage.Repository
-	telemetry         *telemetry.Client
-	inputGuard        *input.PermissionGuard
-	injector          input.Injector
-	guardedInput      *input.GuardedInjector
-	inputInjected     atomic.Uint64
-	inputErrMu        sync.RWMutex
-	lastInputErr      string
-	capturer          capture.Capturer
-	captureMu         sync.RWMutex
-	activeDisplay     string
-	activeCodec       string
-	activeHDR         bool
-	captureCapsCached capture.CaptureCapabilities
-	captureCapsAt     time.Time
+	updateShutdownTimer  *time.Timer
+	updateShutdownSeq    uint64
+	updateAdmissionMu    sync.RWMutex
+	updateInstalling     bool
+	directCreationGate   sync.RWMutex
+	participantSessionMu sync.RWMutex
+	participantSessions  map[string]participantSession
+	clipboardExportMu    sync.Mutex
+	clipboardExportKeys  map[string]map[string]clipboardFileExportState
+	clipboardDeliveredMu sync.Mutex
+	clipboardDelivered   map[string]time.Time
+	clipboardGuardsMu    sync.Mutex
+	clipboardGuards      map[string]*clipboard.LoopGuard
+	directMu             sync.Mutex
+	directNetwork        *directnet.Manager
+	directListenAddr     string
+	displayManager       *display.Manager
+	displayDriverMu      sync.Mutex
+	wakeMu               sync.Mutex
+	wakeRelayManaged     bool
+	pinAttemptsMu        sync.Mutex
+	pinAttempts          map[string]pinRateEntry
+	version              string
+	manager              *Manager
+	node                 tailnet.Node
+	funnel               FunnelController
+	store                storage.Repository
+	telemetry            *telemetry.Client
+	inputGuard           *input.PermissionGuard
+	injector             input.Injector
+	guardedInput         *input.GuardedInjector
+	inputInjected        atomic.Uint64
+	inputErrMu           sync.RWMutex
+	lastInputErr         string
+	capturer             capture.Capturer
+	captureMu            sync.RWMutex
+	activeDisplay        string
+	activeCodec          string
+	activeHDR            bool
+	captureCapsCached    capture.CaptureCapabilities
+	captureCapsAt        time.Time
 	// Last capture request, replayed when the adaptive ladder reconfigures the encoder.
 	captureReq         protocol.StartCaptureRequest
 	captureAllowTest   bool
@@ -123,6 +150,8 @@ type Server struct {
 	lastCaptureTune    time.Time
 	files              *files.Manager
 	transferPacer      *files.Pacer
+	fileDataMu         sync.Mutex
+	fileDataLastPush   map[string]fileDataPushState
 	// powerInhibitor keeps the machine awake while at least one room is open.
 	powerInhibitor     power.Inhibitor
 	clipboardGuard     *clipboard.LoopGuard
@@ -138,29 +167,43 @@ type Server struct {
 	chatByRoom         map[string][]protocol.ChatMessage
 	roomCtrlMu         sync.RWMutex
 	roomCtrl           map[string]*roomControlState
+	localShareOpMu     sync.Mutex
 	localShareMu       sync.Mutex
 	localShare         *localScreenPublisher
 	hostLogins         []string
 	deviceInvites      tailnet.DeviceInviteClient
 	notifier           notify.Notifier
 	updater            *updater.Checker
+	updateApplier      *updater.Applier
+	onUpdateReady      func()
+	secureDesktop      secureDesktopController
+	secureConfigMu     sync.Mutex
+	secureLeaseMu      sync.Mutex
+	secureTopology     string
+	secureStop         chan struct{}
+	secureDone         chan struct{}
+	secureClose        sync.Once
 	audioModels        *audiomodels.Manager
 	overlay            *overlay.Manager
 	rtc                *rtc.Manager
 	setPeerRoom        func(peerID, roomID string)
 	// dataRouter exposes the SCTP DataChannel router built by initRTCBridge so
 	// inbound frame discrimination (binary HID vs JSON) can be exercised directly.
-	dataRouter       *rtc.DataChannelRouter
-	hub              *Hub
-	b2b              *b2bRelay
-	embeddedUI       bool
-	startedAt        time.Time
-	remotePlainMu    sync.RWMutex
-	remotePlainUntil map[string]time.Time
-	peerProbeMu      sync.Mutex
-	peerProbeCache   map[string]cachedPeerProbe
-	mux              *http.ServeMux
-	guestMux         *http.ServeMux
+	dataRouter         *rtc.DataChannelRouter
+	hub                *Hub
+	b2b                *b2bRelay
+	embeddedUI         bool
+	startedAt          time.Time
+	remotePlainMu      sync.RWMutex
+	remotePlainUntil   map[string]time.Time
+	funnelIPMu         sync.RWMutex
+	funnelIPCache      map[string]cachedFunnelIP
+	remoteTransportsMu sync.Mutex
+	remoteTransports   map[string]*http.Transport
+	peerProbeMu        sync.Mutex
+	peerProbeCache     map[string]cachedPeerProbe
+	mux                *http.ServeMux
+	guestMux           *http.ServeMux
 }
 
 type cachedPeerProbe struct {
@@ -221,6 +264,16 @@ func NewServer(cfg ServerConfig) *Server {
 	if cfg.Capturer == nil && cfg.EnableRTC {
 		cfg.Capturer = capture.NewPlatformCapturer()
 	}
+	var secureDesktop secureDesktopController
+	if cfg.EnableSecureDesktop {
+		secureDesktop = newSecureDesktopController()
+		if secureDesktop != nil {
+			cfg.Injector = secureDesktop.wrapInjector(cfg.Injector)
+			if cfg.Capturer != nil {
+				cfg.Capturer = secureDesktop.wrapCapturer(cfg.Capturer)
+			}
+		}
+	}
 	if cfg.ClipboardGuard == nil {
 		cfg.ClipboardGuard = clipboard.NewLoopGuard(clipboard.LoopGuardConfig{
 			MaxBytes: 2 * 1024 * 1024,
@@ -260,6 +313,9 @@ func NewServer(cfg ServerConfig) *Server {
 		deviceInvites:    cfg.DeviceInvites,
 		notifier:         cfg.Notifier,
 		updater:          cfg.Updater,
+		updateApplier:    cfg.UpdateApplier,
+		onUpdateReady:    cfg.OnUpdateReady,
+		secureDesktop:    secureDesktop,
 		audioModels:      cfg.AudioModels,
 		overlay:          overlayMgr,
 		hub:              NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
@@ -267,6 +323,8 @@ func NewServer(cfg ServerConfig) *Server {
 		embeddedUI:       cfg.EmbeddedUI,
 		startedAt:        cfg.StartedAt,
 		remotePlainUntil: make(map[string]time.Time),
+		funnelIPCache:    make(map[string]cachedFunnelIP),
+		remoteTransports: make(map[string]*http.Transport),
 		peerProbeCache:   make(map[string]cachedPeerProbe),
 		mux:              http.NewServeMux(),
 		guestMux:         http.NewServeMux(),
@@ -354,6 +412,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("POST /api/rooms/{id}/chat", s.handleSendRoomChat)
 	s.mux.HandleFunc("GET /api/rooms/{id}/clipboard", s.handleRoomClipboardGet)
 	s.mux.HandleFunc("POST /api/rooms/{id}/clipboard", s.handleRoomClipboardSync)
+	s.mux.HandleFunc("GET /api/rooms/{id}/transfers/destinations", s.handleRoomTransferDestinations)
 	s.mux.HandleFunc("GET /api/rooms/{id}/transfers", s.handleRoomListTransfers)
 	s.mux.HandleFunc("POST /api/rooms/{id}/transfers", s.handleRoomCreateTransfer)
 	s.mux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/chunks", s.handleRoomUploadTransferChunk)
@@ -389,7 +448,13 @@ func NewServer(cfg ServerConfig) *Server {
 	s.mux.HandleFunc("DELETE /api/peers/{id}", s.handleDeleteStoredPeer)
 	s.mux.HandleFunc("GET /api/system/readiness", s.handleSystemReadiness)
 	s.mux.HandleFunc("POST /api/system/open-settings", s.handleOpenSystemSettings)
+	s.mux.HandleFunc("POST /api/system/open-url", s.handleOpenExternalURL)
 	s.mux.HandleFunc("GET /api/system/update", s.handleSystemUpdateCheck)
+	s.mux.HandleFunc("GET /api/system/update/download", s.handleSystemUpdateDownload)
+	s.mux.HandleFunc("GET /api/system/update/apply", s.handleSystemUpdateApply)
+	s.mux.HandleFunc("POST /api/system/update/apply", s.handleSystemUpdateApply)
+	s.mux.HandleFunc("GET /api/system/secure-desktop", s.handleSecureDesktop)
+	s.mux.HandleFunc("POST /api/system/secure-desktop", s.handleSecureDesktop)
 	s.mux.HandleFunc("GET /api/audio/models/deepfilternet3", s.handleAudioModelStatus)
 	s.mux.HandleFunc("POST /api/audio/models/deepfilternet3/install", s.handleAudioModelInstall)
 	s.mux.HandleFunc("DELETE /api/audio/models/deepfilternet3", s.handleAudioModelRemove)
@@ -451,6 +516,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/chat", s.handleGuestRoomChatPost)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/clipboard", s.handleGuestRoomClipboardGet)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/clipboard", s.handleGuestRoomClipboardSync)
+	s.guestMux.HandleFunc("GET /api/rooms/{id}/transfers/destinations", s.handleRoomTransferDestinations)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/transfers", s.handleRoomListTransfers)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/transfers", s.handleRoomCreateTransfer)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/chunks", s.handleRoomUploadTransferChunk)
@@ -459,6 +525,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.guestMux.HandleFunc(guestDenyPattern, func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusForbidden, "funnel_forbidden", "host-only endpoint is not exposed on public Funnel")
 	})
+	s.startSecureDesktop()
 
 	return s
 }
@@ -466,10 +533,18 @@ func NewServer(cfg ServerConfig) *Server {
 // Close releases active WebRTC PeerConnections, stops screen capture, and destroys
 // any open virtual HID devices cleanly.
 func (s *Server) Close() error {
+	s.updateAdmissionMu.Lock()
+	if s.updateShutdownTimer != nil {
+		s.updateShutdownTimer.Stop()
+	}
+	s.updateAdmissionMu.Unlock()
+	s.closeSecureDesktop()
 	s.directMu.Lock()
 	if s.directNetwork != nil {
 		_ = s.directNetwork.Close()
 	}
+	s.directCreationGate.Lock()
+	s.directCreationGate.Unlock()
 	s.directMu.Unlock()
 	if s.displayManager != nil {
 		_ = s.displayManager.Close()
@@ -479,6 +554,7 @@ func (s *Server) Close() error {
 	s.stopAdaptiveLoop()
 	s.stopClipboardWatcher()
 	s.stopLocalScreenPublisher()
+	s.closeRemoteProxyTransports()
 	if s.b2b != nil {
 		s.b2b.closeAll()
 	}
@@ -511,7 +587,15 @@ func (s *Server) Close() error {
 
 // ServeHTTP dispatches signaling API requests with clean JSON defaults.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if directnet.IsDirectRequest(r) && !directnet.Authenticated(r) {
+		writeError(w, 403, "direct_access_revoked", "the Direct Network session was revoked")
+		return
+	}
+
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if strings.HasPrefix(r.URL.Path, "/api/") && !rejectCrossOriginStateChange(w, r) {
+		return
+	}
 	s.mux.ServeHTTP(w, r)
 }
 
@@ -675,6 +759,14 @@ func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 	if err := decodeOptionalJSON(r.Body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
+	}
+	unlock, ok := s.lockDirectCreation(w, r)
+	if !ok {
+		return
+	}
+	defer unlock()
+	if directnet.Authenticated(r) {
+		req.Mode = protocol.RoomModeDirectNetwork
 	}
 	if strings.TrimSpace(req.HostDisplayName) == "" {
 		req.HostDisplayName = s.resolveHostDisplayName()
@@ -879,6 +971,10 @@ func (s *Server) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
 		writeManagerError(w, err)
 		return
 	}
+	sessionToken, sessionOK := s.prepareParticipantSession(w, r, roomID, participant.ID)
+	if !sessionOK {
+		return
+	}
 
 	// Unattended own-device / trusted tailnet peer auto-approval.
 	// Security invariant: ONLY applies when Tailscale WhoIs cryptographically
@@ -961,10 +1057,66 @@ func (s *Server) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
 	if autoApproved {
 		statusCode = http.StatusOK
 	}
-	writeJSON(w, statusCode, protocol.JoinRoomResponse{
-		RoomID:      roomID,
-		Participant: participant,
+	s.writeParticipantJoinResponse(w, r, statusCode, protocol.JoinRoomResponse{
+		SessionToken: sessionToken,
+		RoomID:       roomID,
+		Participant:  participant,
 	})
+}
+
+func (s *Server) checkJoinByPINRateLimit(remoteIP string) bool {
+	s.pinAttemptsMu.Lock()
+	defer s.pinAttemptsMu.Unlock()
+	now := time.Now()
+	for _, key := range []string{"global", remoteIP} {
+		if entry, ok := s.pinAttempts[key]; ok && !entry.lockedUntil.IsZero() && now.Before(entry.lockedUntil) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) recordJoinByPINFailure(remoteIP string) bool {
+	s.pinAttemptsMu.Lock()
+	defer s.pinAttemptsMu.Unlock()
+	if s.pinAttempts == nil {
+		s.pinAttempts = make(map[string]pinRateEntry)
+	}
+	now := time.Now()
+	if len(s.pinAttempts) > 1024 {
+		for k, v := range s.pinAttempts {
+			if k != "global" && now.After(v.lockedUntil) {
+				delete(s.pinAttempts, k)
+			}
+		}
+	}
+	locked := false
+	for _, item := range []struct {
+		key   string
+		limit int
+	}{
+		{remoteIP, maxFailedPINAttempts},
+		{"global", maxFailedPINAttempts * 4},
+	} {
+		entry := s.pinAttempts[item.key]
+		if !entry.lockedUntil.IsZero() && !now.Before(entry.lockedUntil) {
+			entry = pinRateEntry{}
+		}
+		entry.failures++
+		if entry.failures >= item.limit {
+			entry.lockedUntil = now.Add(pinLockoutWindow)
+			locked = true
+		}
+		s.pinAttempts[item.key] = entry
+	}
+	return locked
+}
+
+func (s *Server) clearJoinByPINFailures(remoteIP string) {
+	s.pinAttemptsMu.Lock()
+	defer s.pinAttemptsMu.Unlock()
+	delete(s.pinAttempts, remoteIP)
+	delete(s.pinAttempts, "global")
 }
 
 // handleJoinByPIN allows TeamViewer-style joining using only a 6-digit Session
@@ -980,15 +1132,14 @@ func (s *Server) handleJoinByPIN(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_pin", "pin must be a 6-digit code")
 		return
 	}
+	remoteIP := remoteHost(r.RemoteAddr)
+	if !s.checkJoinByPINRateLimit(remoteIP) {
+		writeError(w, http.StatusTooManyRequests, "pin_locked", ErrTooManyPINAttempts.Error())
+		return
+	}
 	displayName := strings.TrimSpace(req.DisplayName)
 	if displayName == "" {
 		displayName = "Remote User"
-	}
-
-	room, err := s.manager.FindRoomByPIN(cleanPIN)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "invalid_pin", "no active session matches that 6-digit PIN")
-		return
 	}
 
 	var who tailnet.WhoIsIdentity
@@ -997,6 +1148,22 @@ func (s *Server) handleJoinByPIN(w http.ResponseWriter, r *http.Request) {
 			who = resolved
 		}
 	}
+	// Unauthenticated internet/Funnel callers may only discover guest_funnel rooms
+	// via 6-digit PIN; private_tailnet and DirectRemote rooms are never exposed.
+	isTailnetOrHost, _ := s.isHostRequest(r)
+	if !isTailnetOrHost && who.LoginName != "" {
+		isTailnetOrHost = true
+	}
+	room, err := s.manager.FindRoomByPIN(cleanPIN, !isTailnetOrHost)
+	if err != nil {
+		if s.recordJoinByPINFailure(remoteIP) {
+			writeError(w, http.StatusTooManyRequests, "pin_locked", ErrTooManyPINAttempts.Error())
+			return
+		}
+		writeError(w, http.StatusUnauthorized, "invalid_pin", "no active session matches that 6-digit PIN")
+		return
+	}
+	s.clearJoinByPINFailures(remoteIP)
 
 	role := req.Role
 	if role == "" {
@@ -1017,6 +1184,10 @@ func (s *Server) handleJoinByPIN(w http.ResponseWriter, r *http.Request) {
 		writeManagerError(w, err)
 		return
 	}
+	sessionToken, sessionOK := s.prepareParticipantSession(w, r, room.ID, participant.ID)
+	if !sessionOK {
+		return
+	}
 
 	autoApproved := s.maybeAutoApproveTrustedPeer(r.Context(), room.ID, &participant, who)
 	s.finalizeJoinNotificationAndAudit(r.Context(), room.ID, participant, who, autoApproved)
@@ -1025,11 +1196,12 @@ func (s *Server) handleJoinByPIN(w http.ResponseWriter, r *http.Request) {
 	if autoApproved {
 		statusCode = http.StatusOK
 	}
-	writeJSON(w, statusCode, protocol.JoinRoomResponse{
-		RoomID:      room.ID,
-		Token:       room.Token,
-		PIN:         room.PIN,
-		Participant: participant,
+	s.writeParticipantJoinResponse(w, r, statusCode, protocol.JoinRoomResponse{
+		SessionToken: sessionToken,
+		RoomID:       room.ID,
+		Token:        room.Token,
+		PIN:          room.PIN,
+		Participant:  participant,
 	})
 }
 
@@ -1044,9 +1216,14 @@ func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
+	unlock, ok := s.lockDirectCreation(w, r)
+	if !ok {
+		return
+	}
+	defer unlock()
 
 	var who tailnet.WhoIsIdentity
-	if s.node != nil {
+	if s.node != nil && !directnet.IsDirectRequest(r) {
 		if resolved, wErr := s.node.WhoIs(r.Context(), r.RemoteAddr); wErr == nil {
 			who = resolved
 		}
@@ -1055,7 +1232,7 @@ func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Reque
 	hostIP := net.ParseIP(remoteHost(r.RemoteAddr))
 	isLoopback := hostIP != nil && hostIP.IsLoopback()
 	isSelfIP := hostIP != nil && s.node != nil && s.isSelfTailnetIP(hostIP)
-	if who.LoginName == "" && !isLoopback && !isSelfIP {
+	if who.LoginName == "" && !isLoopback && !isSelfIP && !directnet.Authenticated(r) {
 		writeError(w, http.StatusForbidden, "tailnet_identity_required", "direct connect requires a verified Tailscale tailnet peer; guests must join using a 6-digit PIN")
 		return
 	}
@@ -1073,11 +1250,15 @@ func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
+	mode := protocol.RoomModePrivateTailnet
+	if directnet.Authenticated(r) {
+		mode = protocol.RoomModeDirectNetwork
+	}
 	// Reuse the newest active non-direct room or automatically open a private_tailnet room.
 	rooms := s.manager.ListRooms()
 	var room protocol.Room
 	for _, candidate := range rooms {
-		if !candidate.DirectRemote {
+		if !candidate.DirectRemote && candidate.Mode == mode {
 			room = candidate
 			break
 		}
@@ -1087,7 +1268,7 @@ func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Reque
 		var createErr error
 		room, createErr = s.manager.CreateRoom(protocol.CreateRoomRequest{
 			Title:           hostLabel + " Meeting",
-			Mode:            protocol.RoomModePrivateTailnet,
+			Mode:            mode,
 			HostDisplayName: hostLabel,
 		})
 		if createErr != nil {
@@ -1111,6 +1292,10 @@ func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Reque
 		writeManagerError(w, err)
 		return
 	}
+	sessionToken, sessionOK := s.prepareParticipantSession(w, r, room.ID, participant.ID)
+	if !sessionOK {
+		return
+	}
 
 	autoApproved := s.maybeAutoApproveTrustedPeer(r.Context(), room.ID, &participant, who)
 	s.finalizeJoinNotificationAndAudit(r.Context(), room.ID, participant, who, autoApproved)
@@ -1119,11 +1304,12 @@ func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Reque
 	if autoApproved {
 		statusCode = http.StatusOK
 	}
-	writeJSON(w, statusCode, protocol.JoinRoomResponse{
-		RoomID:      room.ID,
-		Token:       room.Token,
-		PIN:         room.PIN,
-		Participant: participant,
+	s.writeParticipantJoinResponse(w, r, statusCode, protocol.JoinRoomResponse{
+		SessionToken: sessionToken,
+		RoomID:       room.ID,
+		Token:        room.Token,
+		PIN:          room.PIN,
+		Participant:  participant,
 	})
 }
 
@@ -1138,9 +1324,19 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
+	unlock, ok := s.lockDirectCreation(w, r)
+	if !ok {
+		return
+	}
+	creationLocked := true
+	defer func() {
+		if creationLocked {
+			unlock()
+		}
+	}()
 
 	var who tailnet.WhoIsIdentity
-	if s.node != nil {
+	if s.node != nil && !directnet.IsDirectRequest(r) {
 		if resolved, wErr := s.node.WhoIs(r.Context(), r.RemoteAddr); wErr == nil {
 			who = resolved
 		}
@@ -1166,10 +1362,14 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	mode := protocol.RoomModePrivateTailnet
+	if directnet.Authenticated(r) {
+		mode = protocol.RoomModeDirectNetwork
+	}
 	// Reuse an open DirectRemote room or create a fresh one without requiring a PIN.
 	var room protocol.Room
 	for _, existing := range s.manager.ListRooms() {
-		if existing.DirectRemote {
+		if existing.DirectRemote && existing.Mode == mode {
 			room = existing
 			break
 		}
@@ -1180,7 +1380,7 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 		var createErr error
 		room, createErr = s.manager.CreateRoom(protocol.CreateRoomRequest{
 			Title:           hostLabel + " — Direct Remote Access",
-			Mode:            protocol.RoomModePrivateTailnet,
+			Mode:            mode,
 			RequirePIN:      &requirePIN,
 			HostDisplayName: hostLabel,
 			DirectRemote:    true,
@@ -1205,6 +1405,10 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 		writeManagerError(w, err)
 		return
 	}
+	sessionToken, sessionOK := s.prepareParticipantSession(w, r, room.ID, participant.ID)
+	if !sessionOK {
+		return
+	}
 
 	approved, err := s.manager.ApproveParticipant(room.ID, protocol.ApproveParticipantRequest{
 		ParticipantID: participant.ID,
@@ -1216,6 +1420,8 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 	}
 	participant = approved
 	s.inputGuard.Grant(participant.ID)
+	unlock()
+	creationLocked = false
 
 	// Automatically start native screen capture so the controlled display streams immediately.
 	_, inReady, _ := input.ProbeInjector(s.injector)
@@ -1236,6 +1442,17 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	if directnet.IsDirectRequest(r) && !directnet.Authenticated(r) {
+		if s.capturer != nil && s.capturer.IsRunning() && s.manager.ActiveRoomCount() == 0 {
+			_ = s.capturer.Stop()
+		}
+		writeError(w, 403, "direct_access_revoked", "the Direct Network session was revoked")
+		return
+	}
+	if currentRoom, roomErr := s.manager.GetRoom(room.ID); roomErr != nil || currentRoom.Closed {
+		writeError(w, http.StatusGone, "room_closed", "the Direct Remote session was closed")
+		return
+	}
 	s.setRoomScreenShare(r.Context(), room.ID, hostParticipantID, true, inReady)
 	s.syncHostOverlayHUD()
 	s.notifyApprovalChange(room.ID, participant, "")
@@ -1247,7 +1464,8 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 		Key:     "direct_remote:" + room.ID,
 	})
 
-	writeJSON(w, http.StatusOK, protocol.JoinRoomResponse{
+	s.writeParticipantJoinResponse(w, r, http.StatusOK, protocol.JoinRoomResponse{
+		SessionToken: sessionToken,
 		RoomID:       room.ID,
 		Token:        room.Token,
 		PIN:          room.PIN,
@@ -1260,6 +1478,7 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 // control DataChannels and signaling WebSockets right before closing room sockets,
 // so all joined participants transition cleanly with a closing countdown.
 func (s *Server) notifyRoomClosed(ctx context.Context, roomID, reason string) {
+	s.forgetRoomParticipantSessions(roomID)
 	now := time.Now().UTC()
 	if reason == "" {
 		reason = "Host ended the meeting"
@@ -1319,6 +1538,7 @@ func (s *Server) removeDepartedParticipant(ctx context.Context, roomID, particip
 	if !existed {
 		return
 	}
+	s.forgetParticipantSession(roomID, participantID)
 	s.inputGuard.Revoke(participantID)
 	s.releaseInjectorIfIdle(ctx)
 	s.clearSharerIfMatches(ctx, roomID, participantID)
@@ -1934,6 +2154,13 @@ func (s *Server) handleTailnetFunnel(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, http.StatusBadRequest, "funnel_error", err.Error())
 		return
+	}
+	if req.Enabled && s.manager != nil {
+		if roomID := strings.TrimSpace(req.RoomID); roomID != "" {
+			if _, err := s.manager.SetRoomMode(roomID, protocol.RoomModeGuestFunnel); err == nil {
+				s.applyRoomTransportPolicy(roomID)
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, toProtocolTailnetStatus(st))
 }

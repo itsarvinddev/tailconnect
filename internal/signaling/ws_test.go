@@ -97,7 +97,7 @@ func TestWebSocketSignalingApprovalRoutingReconnectAndAudit(t *testing.T) {
 		t.Fatalf("expected host approval_update on guest join, got %+v", pendingNotif)
 	}
 
-	guestWSURL := wsBase + "/api/rooms/" + room.ID + "/ws?participant_id=" + url.QueryEscape(guestID) + "&token=" + url.QueryEscape(room.Token)
+	guestWSURL := wsBase + "/api/rooms/" + room.ID + "/ws?participant_id=" + url.QueryEscape(guestID) + "&token=" + url.QueryEscape(room.Token) + "&session_token=" + url.QueryEscape(joined.SessionToken)
 	guestConn, _, err := websocket.Dial(ctx, guestWSURL, nil)
 	if err != nil {
 		t.Fatalf("guest websocket.Dial failed: %v", err)

@@ -10,6 +10,7 @@ set -euo pipefail
 #   APPLE_NOTARY_PROFILE="tailassist-notary" \
 #   ./scripts/notarize-macos.sh [/Applications/TailAssist.app] [out.dmg]
 APP_PATH="${1:-/Applications/TailAssist.app}"
+APP_PATH="${APP_PATH%/}"
 DMG_OUT="${2:-dist/tailassist_0.2.0_darwin_universal_notarized.dmg}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENTITLEMENTS="${ROOT_DIR}/apps/desktop/build/darwin/entitlements.plist"
@@ -30,15 +31,22 @@ if [ -z "$IDENTITY" ]; then
 fi
 
 echo "==> Signing $APP_PATH with: $IDENTITY"
-for bin in tailassist-desktop tailassist-agent tailassist-hid TailAssist; do
+xattr -cr "$APP_PATH"
+for bin in tailassist-desktop tailassist-agent tailassist-updater tailassist-hid tailassist-display tailassist-unlock-service tailassist-unlock-client TailAssist; do
   if [ -f "$APP_PATH/Contents/MacOS/$bin" ]; then
-    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP_PATH/Contents/MacOS/$bin"
+    sign_identifier="$bin"
+    case "$bin" in
+      tailassist-unlock-service) sign_identifier="dev.itsarvind.tailassist.unlock-service" ;;
+      tailassist-unlock-client) sign_identifier="dev.itsarvind.tailassist.unlock-client" ;;
+      TailAssist) sign_identifier="dev.itsarvind.tailassist" ;;
+    esac
+    codesign --force --options runtime --timestamp --identifier "$sign_identifier" --sign "$IDENTITY" "$APP_PATH/Contents/MacOS/$bin"
   fi
 done
 codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$APP_PATH"
 codesign --verify --deep --strict --verbose=2 "$APP_PATH"
 
-STAGE="$(mktemp -d)"
+STAGE="$(mktemp -d "${TAILASSIST_MAC_TEMP_DIR:-${TMPDIR:-/tmp}}/tailassist-package.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 
 notarize_item() {

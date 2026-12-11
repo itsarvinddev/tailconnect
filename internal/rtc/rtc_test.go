@@ -168,7 +168,7 @@ func TestPionLoopbackNegotiationAndFiveDataChannels(t *testing.T) {
 
 	// Verify live stats & transport summary report connected P2P (non-relayed loopback).
 	stats := hostMgr.StatsForRoom("rm_loopback")
-	if len(stats) != 1 || stats[0].OpenChannels != 5 || stats[0].RelayedViaDERP {
+	if len(stats) != 1 || stats[0].OpenChannels != len(AllDataChannels) || stats[0].RelayedViaDERP {
 		t.Fatalf("unexpected host room stats: %+v", stats)
 	}
 	if stats[0].ICEState != webrtc.ICEConnectionStateConnected.String() &&

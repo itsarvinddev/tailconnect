@@ -45,9 +45,11 @@ func (s *Server) handleICEServers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, protocol.ICEServersResponse{ICEServers: s.iceServers()})
 }
 
-// iceServers mirrors the host's rtc.ICEConfig in the browser-facing shape.
+// iceServers mirrors the host's rtc.ICEConfig in the browser-facing shape and
+// automatically appends the embedded Funnel TURN-over-TLS relay (:10000) when
+// public Funnel is active so remote guests behind Symmetric NAT connect reliably.
 func (s *Server) iceServers() []protocol.ICEServer {
-	servers := make([]protocol.ICEServer, 0, 2)
+	servers := make([]protocol.ICEServer, 0, 3)
 	if len(s.ice.STUNURLs) > 0 {
 		servers = append(servers, protocol.ICEServer{
 			URLs: append([]string(nil), s.ice.STUNURLs...),
@@ -59,6 +61,11 @@ func (s *Server) iceServers() []protocol.ICEServer {
 			Username:   s.ice.TURNUsername,
 			Credential: s.ice.TURNCred,
 		})
+	}
+	if provider, ok := s.funnel.(FunnelICEProvider); ok {
+		if funnelTURN, active := provider.FunnelICEServer(); active {
+			servers = append(servers, funnelTURN)
+		}
 	}
 	return servers
 }

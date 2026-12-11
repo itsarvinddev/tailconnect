@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Destination names the drop zone a completed transfer is delivered to.
@@ -96,6 +97,14 @@ func validateSegment(seg string) error {
 	if len(seg) > MaxSegmentBytes {
 		return fmt.Errorf("%w: segment exceeds %d bytes", ErrUnsafeRelativePath, MaxSegmentBytes)
 	}
+	if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") || strings.ContainsAny(seg, `<>"|?*`) {
+		return fmt.Errorf("%w: reserved filename characters", ErrUnsafeRelativePath)
+	}
+	reserved := strings.ToUpper(strings.SplitN(seg, ".", 2)[0])
+	if reserved == "CON" || reserved == "PRN" || reserved == "AUX" || reserved == "NUL" ||
+		len(reserved) == 4 && (strings.HasPrefix(reserved, "COM") || strings.HasPrefix(reserved, "LPT")) && reserved[3] >= '1' && reserved[3] <= '9' {
+		return fmt.Errorf("%w: reserved device name", ErrUnsafeRelativePath)
+	}
 	if strings.ContainsRune(seg, ':') {
 		return fmt.Errorf("%w: colons are not allowed in path segments", ErrUnsafeRelativePath)
 	}
@@ -170,6 +179,11 @@ func (m *Manager) Deliver(id string) (Transfer, error) {
 	defer entry.ioMu.Unlock()
 
 	m.mu.Lock()
+	if entry.tr.DeliveredPath != "" {
+		snap := entry.tr
+		m.mu.Unlock()
+		return snap, nil
+	}
 	status := entry.tr.Status
 	stagingPath := entry.tr.StagingPath
 	dest := entry.tr.Destination
@@ -192,10 +206,25 @@ func (m *Manager) Deliver(id string) (Transfer, error) {
 	if err != nil {
 		return Transfer{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-		return Transfer{}, fmt.Errorf("create destination directory: %w", err)
+	// Root pins every filesystem operation to the destination even when a
+	// folder is replaced with a symlink concurrently with this transfer.
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return Transfer{}, err
 	}
-	written, err := copyFileExclusive(stagingPath, target)
+	sandbox, err := os.OpenRoot(root)
+	if err != nil {
+		return Transfer{}, err
+	}
+	defer sandbox.Close()
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return Transfer{}, err
+	}
+	if err := sandbox.MkdirAll(filepath.Dir(rel), 0o700); err != nil {
+		return Transfer{}, err
+	}
+	writtenRel, err := copyFileInRoot(sandbox, stagingPath, rel)
+	written := filepath.Join(root, writtenRel)
 	if err != nil {
 		return Transfer{}, err
 	}
@@ -209,7 +238,7 @@ func (m *Manager) Deliver(id string) (Transfer, error) {
 }
 
 // resolveDeliveryPath builds the absolute destination path and guarantees it
-// stays inside root even if a component resolves to a symlink.
+// stays lexically inside root. Deliver uses os.Root to enforce filesystem confinement.
 func resolveDeliveryPath(root, relPath, safeName string) (string, error) {
 	cleanRoot := filepath.Clean(root)
 	name := safeName
@@ -238,55 +267,47 @@ func resolveDeliveryPath(root, relPath, safeName string) (string, error) {
 	return target, nil
 }
 
-// copyFileExclusive copies src to dst without ever overwriting an existing
-// file, retrying with a numeric suffix until a free name is found. It returns
-// the path that was actually written.
-func copyFileExclusive(src, dst string) (string, error) {
-	const maxAttempts = 1000
-
-	dir := filepath.Dir(dst)
-	base := filepath.Base(dst)
-	ext := filepath.Ext(base)
-	stem := strings.TrimSuffix(base, ext)
-
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		candidate := dst
-		if attempt > 0 {
-			candidate = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, attempt, ext))
-		}
-		err := copyOnce(src, candidate)
-		if err == nil {
-			return candidate, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return "", err
-		}
-	}
-	return "", fmt.Errorf("destination %s already has %d conflicting files", dir, maxAttempts)
-}
-
-func copyOnce(src, dst string) error {
+func copyFileInRoot(root *os.Root, src, dst string) (string, error) {
 	in, err := os.Open(src)
 	if err != nil {
-		return fmt.Errorf("open staged file: %w", err)
+		return "", err
 	}
-	defer func() { _ = in.Close() }()
-
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return err
+	defer in.Close()
+	dir, base := filepath.Dir(dst), filepath.Base(dst)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	for attempt := 0; attempt < 1000; attempt++ {
+		candidate := dst
+		if attempt > 0 {
+			suffix := fmt.Sprintf(" (%d)%s", attempt, ext)
+			trimmedStem := stem
+			maxStemBytes := 255 - len(suffix)
+			if maxStemBytes < 1 {
+				maxStemBytes = 1
+			}
+			for len(trimmedStem) > maxStemBytes {
+				_, size := utf8.DecodeLastRuneInString(trimmedStem)
+				trimmedStem = trimmedStem[:len(trimmedStem)-size]
+			}
+			candidate = filepath.Join(dir, trimmedStem+suffix)
 		}
-		return fmt.Errorf("create destination file: %w", err)
+		out, err := root.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		_, copyErr := io.Copy(out, in)
+		if copyErr == nil {
+			copyErr = out.Sync()
+		}
+		closeErr := out.Close()
+		if copyErr != nil || closeErr != nil {
+			_ = root.Remove(candidate)
+			return "", errors.Join(copyErr, closeErr)
+		}
+		return candidate, nil
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		_ = os.Remove(dst)
-		return fmt.Errorf("copy to destination: %w", err)
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(dst)
-		return fmt.Errorf("close destination file: %w", err)
-	}
-	return nil
+	return "", errors.New("too many conflicting destination files")
 }

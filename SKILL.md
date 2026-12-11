@@ -71,6 +71,31 @@ tailassist-agent update                      # report an available release
 
 `wake` accepts a tailnet peer name or a `XX:XX:XX:XX:XX:XX` MAC. When the target is not on a LAN this host can reach, the packet is relayed through an online TailAssist peer that is on that segment.
 
+### Optional services, displays and updates
+
+```sh
+tailassist-agent display list
+tailassist-agent display add --width 1920 --height 1080 --hz 60
+tailassist-agent display mode <id> --width 1920 --height 1080 --hz 60
+tailassist-agent display remove <id>
+tailassist-agent secure-desktop status
+tailassist-agent update --apply
+```
+
+`update --apply` binds installation to the checked version, refuses active rooms,
+verifies the package and restarts with rollback if startup fails. Managed or
+protected installations report that the regular OS installer is required.
+
+`secure-desktop install|remove|settings` and `display install-driver` are optional
+local setup actions for requested lock/UAC access or Windows virtual outputs.
+They require OS approval and never grant remote control by themselves. On macOS,
+run setup against the native app's running host; standalone headless agents report
+that the native app must be opened for Service Management approval. Keep them
+disabled unless the owner wants those capabilities. Report actual readiness and
+approval hints; do not describe compilation as native runtime validation.
+See [Mac helper details](docs/macos-remote-unlock.md) and
+[Windows service details](apps/windows-service/README.md).
+
 ## 5. Troubleshooting
 
 - **Lag or a relay path.** `tailassist-agent status` plus `tailscale status` and `tailscale netcheck`. A `DERP (<region>)` path means media is relayed; the session still works but with added latency.

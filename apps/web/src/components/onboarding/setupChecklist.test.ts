@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'bun:test';
 import type { HealthResponse, TailnetStatusResponse } from '@tailassist/protocol';
-import { computeSetupChecklist, detectHostPlatform } from './setupChecklist';
+import { ApiError } from '../../lib/api';
+import {
+  computeSetupChecklist,
+  detectHostPlatform,
+  openExternalWithFallback,
+} from './setupChecklist';
 
 function baseHealth(overrides: Partial<HealthResponse> = {}): HealthResponse {
   return {
@@ -121,5 +126,70 @@ describe('First-run setup checklist state', () => {
     const aclFunnel = aclSummary.steps.find((s) => s.id === 'funnel');
     expect(aclFunnel?.externalUrl).toBe('https://login.tailscale.com/admin/acls/file');
     expect(aclFunnel?.actionLabel).toBe('Tailscale Access Controls');
+  });
+
+  it('does not fall back to window.open when openExternalURL rejects with HTTP 400', async () => {
+    let openedWindow = '';
+    await expect(
+      openExternalWithFallback('https://evil.example/phish', {
+        hostname: '127.0.0.1',
+        openViaHost: async () => {
+          throw new ApiError('URL host not allowed', 400, 'disallowed_url');
+        },
+        openWindow: (url) => {
+          openedWindow = url;
+        },
+      }),
+    ).rejects.toThrow('URL host not allowed');
+    expect(openedWindow).toBe('');
+  });
+
+  it('blocks non-http(s) external URLs before touching host API or window.open', async () => {
+    let hostCalled = false;
+    let windowCalled = false;
+    await expect(
+      openExternalWithFallback('javascript:alert(1)', {
+        hostname: 'remote.ts.net',
+        openViaHost: async () => {
+          hostCalled = true;
+          return { opened: true };
+        },
+        openWindow: () => {
+          windowCalled = true;
+        },
+      }),
+    ).rejects.toThrow('Blocked unsafe external URL');
+    expect(hostCalled).toBe(false);
+    expect(windowCalled).toBe(false);
+  });
+
+  it('falls back to window.open only when local launcher endpoint is unavailable', async () => {
+    const opened: string[] = [];
+    await openExternalWithFallback('https://login.tailscale.com/admin/dns', {
+      hostname: 'localhost',
+      openViaHost: async () => {
+        throw new ApiError('Not Found', 404);
+      },
+      openWindow: (url) => opened.push(url),
+    });
+    await openExternalWithFallback('https://login.tailscale.com/a/abc', {
+      hostname: 'localhost',
+      openViaHost: async () => {
+        throw new TypeError('Failed to fetch');
+      },
+      openWindow: (url) => opened.push(url),
+    });
+    await openExternalWithFallback('https://login.tailscale.com/admin/acls/file', {
+      hostname: 'macbook.tail.ts.net',
+      openViaHost: async () => {
+        throw new Error('should not call host on non-localhost');
+      },
+      openWindow: (url) => opened.push(url),
+    });
+    expect(opened).toEqual([
+      'https://login.tailscale.com/admin/dns',
+      'https://login.tailscale.com/a/abc',
+      'https://login.tailscale.com/admin/acls/file',
+    ]);
   });
 });

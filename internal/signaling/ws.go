@@ -377,6 +377,10 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if !s.requireParticipantSession(w, r, roomID, participantID) {
+		return
+	}
+
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		OriginPatterns: []string{"127.0.0.1:*", "localhost:*", "*.ts.net", "*.ts.net:*"},
 	})
@@ -594,10 +598,15 @@ func (s *Server) readWSLoop(ctx context.Context, client *wsClient) {
 			}
 		}
 
-		// Only the host may emit approval or permission authority events.
-		if (env.Type == protocol.SignalApprovalUpdate || env.Type == protocol.SignalPermissionUpdate) &&
-			sender.Role != protocol.RoleHost {
-			s.sendWSError(client, "forbidden", "only the host may send approval or permission updates")
+		// Server-authoritative events may never be forged by clients over WS.
+		switch env.Type {
+		case protocol.SignalApprovalUpdate, protocol.SignalPermissionUpdate:
+			if sender.Role != protocol.RoleHost {
+				s.sendWSError(client, "forbidden", "only the host may send approval or permission updates")
+				continue
+			}
+		case protocol.SignalClipboardEvent, protocol.SignalTransferUpdate, protocol.SignalChatMessage:
+			s.sendWSError(client, "forbidden", "server-managed event type cannot be relayed directly over signaling ws")
 			continue
 		}
 
@@ -616,6 +625,14 @@ func (s *Server) readWSLoop(ctx context.Context, client *wsClient) {
 		if env.TargetID != "" {
 			if s.handleHostSignalingEnvelope(ctx, client, env) {
 				continue
+			}
+			targetActor := canonicalActorID(env.TargetID)
+			if targetActor != hostParticipantID {
+				target, ok := findParticipant(room.Participants, targetActor)
+				if !ok || target.ApprovalState != protocol.ApprovalApproved {
+					s.sendWSError(client, "target_not_approved", "target participant is not approved")
+					continue
+				}
 			}
 			if !s.hub.SendTo(client.roomID, env.TargetID, env) {
 				s.sendWSError(client, "target_offline", "target participant is not connected")

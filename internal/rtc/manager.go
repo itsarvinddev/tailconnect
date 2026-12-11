@@ -96,14 +96,11 @@ func (m *Manager) PreferredVideoCodec() string {
 }
 
 // SetPreferredVideoCodec updates the preferred screen codec for native capture
-// and renegotiates existing viewer PeerConnections when the codec changes.
+// and renegotiates any existing viewer PeerConnections whose active track codec
+// differs from the best negotiable codec for their advertised capabilities.
 func (m *Manager) SetPreferredVideoCodec(codec string) {
 	target := normalizeVideoCodec(codec)
 	m.mu.Lock()
-	if m.preferredVideoCodec == target {
-		m.mu.Unlock()
-		return
-	}
 	m.preferredVideoCodec = target
 	type peerRef struct {
 		roomID string
@@ -116,40 +113,16 @@ func (m *Manager) SetPreferredVideoCodec(codec string) {
 			continue
 		}
 		for peerID, sess := range rs.peers {
+			if sess.cfg.PublisherOnly {
+				continue
+			}
 			toUpdate = append(toUpdate, peerRef{roomID: roomID, peerID: peerID, sess: sess})
 		}
 	}
 	m.mu.Unlock()
 
 	for _, ref := range toUpdate {
-		caps := ref.sess.RemoteCodecCaps()
-		effective := target
-		if caps.H264 || caps.H265 || caps.H265Main10 {
-			switch target {
-			case "h265_hdr":
-				if !caps.H265Main10 {
-					if caps.H265 {
-						effective = "h265"
-					} else if caps.H264 {
-						effective = "h264"
-					} else {
-						effective = "vp8"
-					}
-				}
-			case "h265":
-				if !caps.H265 {
-					if caps.H264 {
-						effective = "h264"
-					} else {
-						effective = "vp8"
-					}
-				}
-			case "h264":
-				if !caps.H264 {
-					effective = "vp8"
-				}
-			}
-		}
+		effective := effectivePeerCodec(target, ref.sess.RemoteCodecCaps())
 		if changed, err := ref.sess.SetVideoCodec(effective); err == nil && changed {
 			m.schedulePeerRenegotiation(ref.roomID, ref.peerID)
 		}
@@ -174,6 +147,7 @@ func (m *Manager) CommonViewerCodecCaps() (caps PeerCodecCaps, hasViewers bool) 
 				caps = c
 				hasViewers = true
 			} else {
+				caps.VP8 = caps.VP8 && c.VP8
 				caps.H265Main10 = caps.H265Main10 && c.H265Main10
 				caps.H265 = caps.H265 && c.H265
 				caps.H264High = caps.H264High && c.H264High
@@ -212,8 +186,17 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 			if err != nil {
 				return "", err
 			}
+			if !isHostMeet && !existing.cfg.PublisherOnly {
+				effective := effectivePeerCodec(m.PreferredVideoCodec(), existing.RemoteCodecCaps())
+				if changed, cErr := existing.SetVideoCodec(effective); cErr == nil && changed {
+					needsFollowUp = true
+				}
+			}
 			if needsFollowUp {
 				m.schedulePeerRenegotiation(roomID, peerID)
+			}
+			if !isHostMeet && m.cfg.OnViewerCodecCaps != nil {
+				m.cfg.OnViewerCodecCaps(roomID, peerID, existing.RemoteCodecCaps())
 			}
 			return answerSDP, nil
 		}
@@ -405,6 +388,16 @@ func (m *Manager) SendToPeer(ctx context.Context, roomID, peerID string, label D
 	return sess.SendData(ctx, label, payload)
 }
 
+// SendBinaryToPeer sends raw binary bytes to one peer over the specified
+// DataChannel label with SCTP send-queue backpressure.
+func (m *Manager) SendBinaryToPeer(ctx context.Context, roomID, peerID string, label DataChannelLabel, payload []byte) error {
+	sess := m.getPeer(roomID, peerID)
+	if sess == nil {
+		return ErrPeerNotFound
+	}
+	return sess.SendBinary(ctx, label, payload)
+}
+
 // BroadcastRoom sends payload to every peer in roomID (optionally excluding excludePeerID).
 func (m *Manager) BroadcastRoom(ctx context.Context, roomID, excludePeerID string, label DataChannelLabel, payload []byte) {
 	m.mu.RLock()
@@ -541,6 +534,7 @@ func (m *Manager) relayHostScreenTrack(roomID string, pub *PionPeerSession, remo
 				}
 				return
 			}
+			stripForeignRTPExtensions(pkt)
 			m.BroadcastVideoRTPForRoom(roomID, pkt)
 		}
 
@@ -550,6 +544,7 @@ func (m *Manager) relayHostScreenTrack(roomID string, pub *PionPeerSession, remo
 			if err != nil {
 				return
 			}
+			stripForeignRTPExtensions(pkt)
 			m.BroadcastAudioRTPForRoom(roomID, pkt)
 		}
 	}

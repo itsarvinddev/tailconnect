@@ -67,7 +67,8 @@ type TailnetLoginResponse struct {
 
 // TailnetFunnelRequest is sent to POST /api/tailnet/funnel.
 type TailnetFunnelRequest struct {
-	Enabled bool `json:"enabled"`
+	Enabled bool   `json:"enabled"`
+	RoomID  string `json:"room_id,omitempty"`
 }
 
 // CreateDeviceInviteRequest is sent to POST /api/tailnet/invites.

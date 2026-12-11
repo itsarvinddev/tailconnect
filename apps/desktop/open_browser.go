@@ -42,24 +42,100 @@ func openBrowserCommand(goos, url string) (string, []string) {
 	}
 }
 
+// preferredLinuxChromiumCandidates returns the Chromium-family executable search
+// order for the Linux desktop app window, prioritizing the user's configured
+// default browser when it is Chromium-based.
+func preferredLinuxChromiumCandidates(defaultDesktop string) []string {
+	base := []string{
+		"google-chrome",
+		"google-chrome-stable",
+		"chromium",
+		"chromium-browser",
+		"brave-browser",
+		"brave",
+		"microsoft-edge",
+		"microsoft-edge-stable",
+		"vivaldi",
+		"vivaldi-stable",
+	}
+	d := strings.ToLower(strings.TrimSpace(defaultDesktop))
+	var preferred []string
+	switch {
+	case strings.Contains(d, "brave"):
+		preferred = []string{"brave-browser", "brave"}
+	case strings.Contains(d, "edge"):
+		preferred = []string{"microsoft-edge", "microsoft-edge-stable"}
+	case strings.Contains(d, "vivaldi"):
+		preferred = []string{"vivaldi", "vivaldi-stable"}
+	case strings.Contains(d, "chromium"):
+		preferred = []string{"chromium", "chromium-browser"}
+	case strings.Contains(d, "chrome"):
+		preferred = []string{"google-chrome", "google-chrome-stable"}
+	}
+	if len(preferred) == 0 {
+		return base
+	}
+	seen := make(map[string]struct{}, len(base))
+	out := make([]string, 0, len(base))
+	for _, bin := range preferred {
+		if _, ok := seen[bin]; !ok {
+			seen[bin] = struct{}{}
+			out = append(out, bin)
+		}
+	}
+	for _, bin := range base {
+		if _, ok := seen[bin]; !ok {
+			seen[bin] = struct{}{}
+			out = append(out, bin)
+		}
+	}
+	return out
+}
+
+func detectLinuxDefaultDesktopFile() string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	if bin, err := exec.LookPath("xdg-settings"); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+		out, err := exec.CommandContext(ctx, bin, "get", "default-web-browser").Output()
+		cancel()
+		if err == nil {
+			if desktop := strings.TrimSpace(string(out)); desktop != "" {
+				return desktop
+			}
+		}
+	}
+	if bin, err := exec.LookPath("xdg-mime"); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+		out, err := exec.CommandContext(ctx, bin, "query", "default", "x-scheme-handler/https").Output()
+		cancel()
+		if err == nil {
+			return strings.TrimSpace(string(out))
+		}
+	}
+	return ""
+}
+
 // resolveDesktopWindowCommand prefers launching a dedicated chromeless desktop
 // app window (--app=<url> with isolated profile and TailAssist WM class so it
 // opens like a native desktop app with no URL bar or browser tabs and groups
 // under the TailAssist icon in the Linux dock), falling back cleanly to the OS
 // default opener when no Chromium-family runtime is installed.
 func resolveDesktopWindowCommand(goos, url string, lookPath func(string) (string, error)) (string, []string) {
+	defaultDesktop := ""
+	if goos == "linux" {
+		defaultDesktop = detectLinuxDefaultDesktopFile()
+	}
+	return resolveDesktopWindowCommandForDesktop(goos, url, defaultDesktop, lookPath)
+}
+
+func resolveDesktopWindowCommandForDesktop(goos, url, defaultDesktop string, lookPath func(string) (string, error)) (string, []string) {
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
 	if goos == "linux" {
-		candidates := []string{
-			"google-chrome",
-			"google-chrome-stable",
-			"chromium",
-			"chromium-browser",
-			"brave-browser",
-			"microsoft-edge",
-		}
+		candidates := preferredLinuxChromiumCandidates(defaultDesktop)
 		for _, bin := range candidates {
 			if p, err := lookPath(bin); err == nil {
 				args := []string{
@@ -88,11 +164,17 @@ func resolveDesktopWindowCommand(goos, url string, lookPath func(string) (string
 }
 
 func openBrowserAsync(url string) {
+	if runtime.GOOS == "windows" && openDefaultBrowserNative(url) {
+		return
+	}
 	path, args := resolveDesktopWindowCommand(runtime.GOOS, url, exec.LookPath)
 	if path == "" {
 		return
 	}
 	cmd := exec.Command(path, args...)
+	if attr := browserCmdSysProcAttr(); attr != nil {
+		cmd.SysProcAttr = attr
+	}
 	if err := cmd.Start(); err == nil {
 		go func() { _ = cmd.Wait() }()
 	}
@@ -101,6 +183,9 @@ func openBrowserAsync(url string) {
 // openBrowserSync opens or focuses the standalone TailAssist window before a
 // single-instance launcher process exits.
 func openBrowserSync(url string) {
+	if runtime.GOOS == "windows" && openDefaultBrowserNative(url) {
+		return
+	}
 	path, args := resolveDesktopWindowCommand(runtime.GOOS, url, exec.LookPath)
 	if path == "" {
 		return
@@ -116,5 +201,8 @@ func openBrowserSync(url string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
+	if attr := browserCmdSysProcAttr(); attr != nil {
+		cmd.SysProcAttr = attr
+	}
 	_ = cmd.Run()
 }

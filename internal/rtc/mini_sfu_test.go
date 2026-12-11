@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -190,5 +191,35 @@ func TestHostMiniSFUThreePeerRTPForwarding(t *testing.T) {
 	stats := sfu.Stats()
 	if stats.PeerCount != 2 || stats.ForwardedPackets == 0 {
 		t.Fatalf("unexpected Mini-SFU stats: %+v", stats)
+	}
+}
+
+func TestStripForeignRTPExtensionsPreventsCrossBrowserIDCorruption(t *testing.T) {
+	pkt := &rtp.Packet{
+		Header: rtp.Header{
+			Version:        2,
+			PayloadType:    106,
+			SequenceNumber: 42,
+			Timestamp:      90000,
+			SSRC:           12345,
+		},
+		Payload: []byte{0x65, 0x88, 0x84},
+	}
+	if err := pkt.Header.SetExtension(3, []byte{0x01, 0x02}); err != nil {
+		t.Fatalf("SetExtension(3): %v", err)
+	}
+	if err := pkt.Header.SetExtension(5, []byte{0xAA, 0xBB, 0xCC}); err != nil {
+		t.Fatalf("SetExtension(5): %v", err)
+	}
+
+	stripForeignRTPExtensions(pkt)
+
+	if pkt.Header.Extension || len(pkt.Header.Extensions) != 0 || pkt.Header.ExtensionProfile != 0 {
+		t.Fatalf("expected foreign RTP extensions stripped, got ext=%v profile=%x count=%d",
+			pkt.Header.Extension, pkt.Header.ExtensionProfile, len(pkt.Header.Extensions))
+	}
+	if len(pkt.Payload) != 3 || pkt.Header.SequenceNumber != 42 || pkt.Header.Timestamp != 90000 {
+		t.Fatalf("payload or core RTP header unexpectedly altered: seq=%d ts=%d len=%d",
+			pkt.Header.SequenceNumber, pkt.Header.Timestamp, len(pkt.Payload))
 	}
 }

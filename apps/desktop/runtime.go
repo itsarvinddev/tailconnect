@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/itsarvinddev/tailassist/internal/config"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
+	"github.com/itsarvinddev/tailassist/internal/updater"
 	"github.com/itsarvinddev/tailassist/internal/webui"
 )
 
@@ -93,7 +96,17 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 	defer stop()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	app := NewDesktopApp(cfg)
+	var app *DesktopApp
+	app = newDesktopApp(cfg, func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := updater.RequestNativeShutdown(shutdownCtx); err != nil {
+			logger.Error("native update shutdown failed", "error", err)
+			_ = app.API.CancelPendingUpdate()
+			return
+		}
+		stop()
+	})
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -163,6 +176,12 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 				tsMu.Unlock()
 				go func() { _ = hs.Serve(ipLn) }()
 			}
+
+			if cfg.EnableFunnel && app.Funnel != nil {
+				if _, funnelErr := app.Funnel.SetFunnelEnabled(ctx, true); funnelErr != nil {
+					logger.Warn("desktop auto-enable guest funnel skipped", "error", funnelErr)
+				}
+			}
 		}()
 	}
 
@@ -200,6 +219,9 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 		}
 		close(errCh)
 	}()
+	if err := updater.NotifyReady(); err != nil {
+		logger.Warn("update readiness acknowledgement failed", "error", err)
+	}
 
 	select {
 	case <-ctx.Done():
@@ -253,8 +275,18 @@ func probeExistingInstance(addr string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return "", false
+	}
+	var payload struct {
+		Status  string `json:"status"`
+		Version string `json:"version"`
+		HostOS  string `json:"host_os"`
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, 16*1024)).Decode(&payload)
+	_ = resp.Body.Close()
+	if err != nil || payload.Status != "ok" || (payload.Version == "" && payload.HostOS == "") {
 		return "", false
 	}
 	return baseURL, true

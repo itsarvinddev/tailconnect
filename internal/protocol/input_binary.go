@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 )
 
 // Binary HID input frames replace JSON on the high-frequency mouse, wheel, and
@@ -168,7 +169,12 @@ func EncodeInputBinary(ev InputEvent) ([]byte, error) {
 // buttons and modifier names are canonical, and HID codes are non-zero by
 // construction. target_id and display_id are left empty because the fixed-size
 // frames cannot carry them.
-func DecodeInputBinary(payload []byte) (InputEvent, error) {
+func DecodeInputBinary(payload []byte) (event InputEvent, err error) {
+	defer func() {
+		if err == nil {
+			err = event.Validate()
+		}
+	}()
 	if !IsBinaryInputFrame(payload) {
 		return InputEvent{}, ErrNotBinaryInputFrame
 	}
@@ -242,14 +248,14 @@ func DecodeInputBinary(payload []byte) (InputEvent, error) {
 func EncodeModifiers(modifiers []string) byte {
 	var bits byte
 	for _, m := range modifiers {
-		switch m {
-		case "shift", "Shift":
+		switch strings.ToLower(strings.TrimSpace(m)) {
+		case "shift":
 			bits |= BinModShift
-		case "ctrl", "control", "Ctrl", "Control":
+		case "ctrl", "control":
 			bits |= BinModCtrl
-		case "alt", "option", "Alt", "Option":
+		case "alt", "option":
 			bits |= BinModAlt
-		case "meta", "cmd", "command", "super", "Meta", "Cmd":
+		case "meta", "cmd", "command", "super":
 			bits |= BinModMeta
 		}
 	}

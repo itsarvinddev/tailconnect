@@ -1,6 +1,6 @@
 export const PROTOCOL_VERSION = 1 as const;
 
-export type RoomMode = 'private_tailnet' | 'guest_funnel';
+export type RoomMode = 'private_tailnet' | 'guest_funnel' | 'direct_network';
 
 export type ParticipantRole = 'host' | 'peer' | 'guest';
 
@@ -35,6 +35,14 @@ export interface Room {
   approved_count: number;
 }
 
+export interface LANInterface {
+  interface: string;
+  ip: string;
+  broadcast: string;
+  subnet: string;
+  mac?: string;
+}
+
 export interface HealthResponse {
   status: string;
   version: string;
@@ -59,6 +67,7 @@ export interface HealthResponse {
   embedded_ui: boolean;
   active_rooms: number;
   uptime_sec: number;
+  lan?: LANInterface[];
   timestamp: string;
 }
 
@@ -102,6 +111,7 @@ export interface JoinRoomRequest {
 }
 
 export interface JoinRoomResponse {
+  session_token?: string;
   room_id: string;
   token?: string;
   pin?: string;

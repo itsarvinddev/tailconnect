@@ -9,8 +9,10 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Globe,
   KeyRound,
   Laptop,
+  Lock,
   Monitor,
   MousePointer2,
   Search,
@@ -94,6 +96,15 @@ export function HomeView({
     }
   });
   const [togglingPin, setTogglingPin] = useState(false);
+  const [publicInvitePref, setPublicInvitePref] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('tailassist.public_invite');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [togglingFunnel, setTogglingFunnel] = useState(false);
 
   // TeamViewer-style "Control Remote Computer" inline fields
   const [partnerTarget, setPartnerTarget] = useState('');
@@ -120,7 +131,12 @@ export function HomeView({
   };
 
   const agentReady = health?.status === 'ok';
-  const defaultMode = tailnetStatus?.funnel_active ? 'guest_funnel' : 'private_tailnet';
+  const isTailnetReady = tailnetStatus?.mode === 'tailnet' && Boolean(tailnetStatus.ready);
+  const funnelActive = Boolean(tailnetStatus?.funnel_active);
+  const magicDNSEnabled = Boolean(tailnetStatus?.capabilities?.magic_dns_enabled);
+  const httpsEnabled = Boolean(tailnetStatus?.capabilities?.https_enabled);
+  const funnelCapable = Boolean(tailnetStatus?.capabilities?.funnel_capable);
+  const funnelReadyToEnable = isTailnetReady && magicDNSEnabled && httpsEnabled && funnelCapable;
   const hostName = tailnetStatus?.hostname ?? health?.hostname ?? '';
   const hostDisplayName =
     tailnetStatus?.self_display_name?.trim() ||
@@ -152,14 +168,60 @@ export function HomeView({
     }
   };
 
+  const openExternalInDefaultBrowser = async (url: string) => {
+    const host = window.location.hostname.toLowerCase();
+    const isLocalHost =
+      host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+    if (isLocalHost) {
+      try {
+        const res = await api.openExternalURL(url);
+        if (res.opened) return;
+      } catch {
+        // Fallback to window.open if host default-browser launcher is unavailable.
+      }
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
+  const handleToggleFunnel = async (enabled: boolean) => {
+    if (togglingFunnel) return;
+    setTogglingFunnel(true);
+    setLocalError(null);
+    setPublicInvitePref(enabled);
+    try {
+      window.localStorage.setItem('tailassist.public_invite', String(enabled));
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      await api.setTailnetFunnel({ enabled });
+      await onRefresh();
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Unable to update Public Invite (Funnel) setting.',
+      );
+    } finally {
+      setTogglingFunnel(false);
+    }
+  };
+
   const handleStartMeeting = async () => {
     if (starting) return;
     setStarting(true);
     setLocalError(null);
     try {
+      let usePublicFunnel = funnelActive;
+      if (!usePublicFunnel && funnelReadyToEnable && publicInvitePref) {
+        try {
+          const updated = await api.setTailnetFunnel({ enabled: true });
+          usePublicFunnel = Boolean(updated.funnel_active);
+        } catch {
+          // Keep meeting creation working for same-tailnet devices even if Funnel fails to bind.
+        }
+      }
       const created = await api.createRoom({
         title: `${hostDisplayName} Meeting`,
-        mode: defaultMode,
+        mode: usePublicFunnel ? 'guest_funnel' : 'private_tailnet',
         require_pin: requirePinPref,
         host_display_name: hostDisplayName,
       });
@@ -205,20 +267,25 @@ export function HomeView({
       const parsed = parseJoinTarget(raw);
       if (parsed && parsed.kind === 'desktop_room' && onResolveJoin) {
         let proxyPrefix = buildRemoteProxyPrefix(parsed.scheme, parsed.host);
+        let hostLabel = parsed.host;
         if (agentReady) {
-          try {
-            const probe = await api.probeRemoteHost(`${parsed.scheme}://${parsed.host}`);
-            if (probe.reachable && probe.proxy_prefix) {
-              proxyPrefix = probe.proxy_prefix;
-            }
-          } catch {
-            // fallback to default prefix
+          const probe = await api.probeRemoteHost(`${parsed.scheme}://${parsed.host}`);
+          if (!probe.reachable || !probe.proxy_prefix) {
+            setLocalError(
+              probe.error ||
+                `Could not reach ${parsed.host}. Make sure TailAssist is open on that computer and Public Invite (Funnel) is enabled if connecting across different Tailscale accounts.`,
+            );
+            return;
+          }
+          proxyPrefix = probe.proxy_prefix;
+          if (probe.target) {
+            hostLabel = probe.target;
           }
         }
         onResolveJoin({
           kind: 'desktop_room',
           proxyPrefix,
-          hostLabel: parsed.host,
+          hostLabel,
           roomId: parsed.roomId,
           token: parsed.token,
           pin: parsed.pin ?? (partnerPin.replace(/\D/g, '') || undefined),
@@ -425,6 +492,72 @@ export function HomeView({
               </div>
             </div>
 
+            {/* Cross-Account / External Guest Invite Scope (Tailscale Funnel) */}
+            {isTailnetReady &&
+              (funnelActive ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-live/30 bg-live-soft/35 px-3 py-2 text-[11px]">
+                  <div className="flex min-w-0 items-center gap-2 text-live-text">
+                    <Globe className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate font-medium">
+                      Public invite active — anyone (other Tailscale users &amp; browsers) can join
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={togglingFunnel}
+                    onClick={() => void handleToggleFunnel(false)}
+                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-line-strong bg-surface px-2 text-[10.5px] font-medium text-ink-2 transition hover:bg-surface-hover hover:text-ink disabled:opacity-50"
+                  >
+                    <Lock className="h-2.5 w-2.5" />
+                    {togglingFunnel ? 'Updating…' : 'Tailnet only'}
+                  </button>
+                </div>
+              ) : funnelReadyToEnable ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-inset px-3 py-2 text-[11px]">
+                  <div className="flex min-w-0 items-center gap-2 text-ink-2">
+                    <Lock className="h-3.5 w-3.5 shrink-0 text-ink-3" />
+                    <span className="truncate">
+                      {activeRoom
+                        ? 'Private invite (your Tailscale account only)'
+                        : publicInvitePref
+                          ? 'Public invite (Funnel) will auto-enable when meeting starts'
+                          : 'Private invite (your Tailscale account only)'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={togglingFunnel}
+                    onClick={() => void handleToggleFunnel(true)}
+                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-accent-border bg-accent-soft px-2 text-[10.5px] font-semibold text-accent-text transition hover:bg-accent/20 disabled:opacity-50"
+                  >
+                    <Globe className="h-3 w-3" />
+                    {togglingFunnel ? 'Enabling…' : 'Enable Public Link'}
+                  </button>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warn/30 bg-warn-soft/50 px-3 py-2 text-[11px] text-warn-text">
+                  <span className="min-w-0 flex-1 leading-relaxed">
+                    {!magicDNSEnabled || !httpsEnabled
+                      ? 'Invite links only work on your Tailscale account right now. Enable MagicDNS & HTTPS once in Tailscale Admin to invite other users.'
+                      : 'Invite links only work on your Tailscale account right now. Enable Funnel once in Tailscale Access Controls to invite other users.'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void openExternalInDefaultBrowser(
+                        !magicDNSEnabled || !httpsEnabled
+                          ? 'https://login.tailscale.com/admin/dns'
+                          : 'https://login.tailscale.com/admin/acls/file',
+                      )
+                    }
+                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-warn/50 bg-warn/20 px-2 text-[10.5px] font-semibold text-warn-text transition hover:bg-warn/30"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    {!magicDNSEnabled || !httpsEnabled ? 'Tailscale DNS' : 'Tailscale ACLs'}
+                  </button>
+                </div>
+              ))}
+
             {health && !health.input_ready && health.input_hint && (
               <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-warn/30 bg-warn-soft/60 px-3 py-2 text-[11px] text-warn-text">
                 <span className="min-w-0 flex-1 leading-relaxed">{health.input_hint}</span>
@@ -466,7 +599,11 @@ export function HomeView({
                   ) : (
                     <Copy className="h-3.5 w-3.5 text-ink-3" />
                   )}
-                  {copiedId === 'link' ? 'Copied Invite' : 'Copy Invite Link'}
+                  {copiedId === 'link'
+                    ? 'Copied Invite'
+                    : activeRoom.mode === 'guest_funnel' && funnelActive
+                      ? 'Copy Public Invite'
+                      : 'Copy Invite Link'}
                 </button>
                 <button
                   type="button"

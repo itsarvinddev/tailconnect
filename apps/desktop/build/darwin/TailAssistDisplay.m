@@ -3,6 +3,8 @@
 // runtime and failures are reported explicitly instead of creating fake outputs.
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <string.h>
+#import <unistd.h>
 
 @interface TAVirtualDescriptor : NSObject
 @property(nonatomic,copy) NSString *name;
@@ -34,7 +36,8 @@
 static NSMutableDictionary<NSString *,id> *owned;
 static NSDictionary *ModeInfo(CGDisplayModeRef mode) {
  double scale=(double)CGDisplayModeGetPixelWidth(mode)/MAX(1,CGDisplayModeGetWidth(mode));
- double hz=CGDisplayModeGetRefreshRate(mode);if(hz==0)hz=60;
+ if(!isfinite(scale)||scale<=0)scale=1;
+ double hz=CGDisplayModeGetRefreshRate(mode);if(!isfinite(hz)||hz<=0)hz=60;
  return @{ @"width":@(CGDisplayModeGetWidth(mode)),@"height":@(CGDisplayModeGetHeight(mode)),@"scale":@(scale),@"refresh_hz":@(hz) };
 }
 static NSDictionary *DisplayInfo(CGDirectDisplayID display) {
@@ -43,7 +46,9 @@ static NSDictionary *DisplayInfo(CGDirectDisplayID display) {
  NSMutableArray *modes=[NSMutableArray array];
  CFArrayRef all=CGDisplayCopyAllDisplayModes(display,(__bridge CFDictionaryRef)@{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes:@YES});
  if(all){for(CFIndex i=0;i<CFArrayGetCount(all);i++){
-  NSDictionary *info=ModeInfo((CGDisplayModeRef)CFArrayGetValueAtIndex(all,i));
+  CGDisplayModeRef mode=(CGDisplayModeRef)CFArrayGetValueAtIndex(all,i);
+  if(!CGDisplayModeIsUsableForDesktopGUI(mode))continue;
+  NSDictionary *info=ModeInfo(mode);
   if(![modes containsObject:info])[modes addObject:info];
  }CFRelease(all);}
  NSDictionary *result=@{@"id":key,@"name":[NSString stringWithFormat:@"%@ %u",owned[key]?@"TailAssist virtual display":@"Display",display],@"virtual":@((BOOL)(owned[key]!=nil)),@"current":current?ModeInfo(current):@{},@"modes":modes};
@@ -57,6 +62,29 @@ static NSArray *Displays(void){
  free(ids);return results;
 }
 static BOOL Available(void){return NSClassFromString(@"CGVirtualDisplayDescriptor")&&NSClassFromString(@"CGVirtualDisplay")&&NSClassFromString(@"CGVirtualDisplayMode")&&NSClassFromString(@"CGVirtualDisplaySettings");}
+static BOOL ModeIs(CGDisplayModeRef mode,NSUInteger w,NSUInteger h,NSUInteger scale,double hz) {
+ if(!mode)return NO;NSDictionary *info=ModeInfo(mode);
+ return [info[@"width"] unsignedIntegerValue]==w&&[info[@"height"] unsignedIntegerValue]==h&&fabs([info[@"scale"] doubleValue]-scale)<0.01&&fabs([info[@"refresh_hz"] doubleValue]-hz)<0.1;
+}
+static NSString *ActivateMode(CGDirectDisplayID display,NSUInteger w,NSUInteger h,NSUInteger scale,double hz) {
+ CFArrayRef all=CGDisplayCopyAllDisplayModes(display,(__bridge CFDictionaryRef)@{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes:@YES});
+ if(!all)return @"Display was not found.";
+ CGDisplayModeRef match=NULL;
+ for(CFIndex i=0;i<CFArrayGetCount(all);i++){
+  CGDisplayModeRef candidate=(CGDisplayModeRef)CFArrayGetValueAtIndex(all,i);
+  if(!CGDisplayModeIsUsableForDesktopGUI(candidate))continue;
+  if(ModeIs(candidate,w,h,scale,hz)){match=candidate;break;}
+ }
+ if(!match){CFRelease(all);return @"Requested mode is not advertised by this display.";}
+ CGError err=CGDisplaySetDisplayMode(display,match,NULL);CFRelease(all);
+ if(err!=kCGErrorSuccess)return [NSString stringWithFormat:@"macOS rejected display mode (%d).",err];
+ for(int attempt=0;attempt<20;attempt++){
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.01,false);usleep(100000);
+  CGDisplayModeRef active=CGDisplayCopyDisplayMode(display);BOOL matched=ModeIs(active,w,h,scale,hz);if(active)CGDisplayModeRelease(active);
+  if(matched)return nil;
+ }
+ return @"WindowServer did not activate the requested display mode.";
+}
 static NSString *HandleDisplayRequest(NSDictionary *request,id *data) {
  NSString *action=request[@"action"];NSString *key=request[@"id"];
  if([action isEqual:@"status"]){
@@ -64,8 +92,12 @@ static NSString *HandleDisplayRequest(NSDictionary *request,id *data) {
  }
  if([action isEqual:@"remove"]){if(!owned[key])return @"Only virtual displays created by this TailAssist process can be removed.";[owned removeObjectForKey:key];*data=@{};return nil;}
  NSDictionary *mode=request[@"mode"];
- NSUInteger w=[mode[@"width"] unsignedIntegerValue],h=[mode[@"height"] unsignedIntegerValue],scale=[mode[@"scale"] unsignedIntegerValue];double hz=[mode[@"refresh_hz"] doubleValue];
- if(w<320||h<200||w>8192||h>8192||(scale!=1&&scale!=2)||!isfinite(hz)||hz<24||hz>240||w*h*scale*scale>8192*8192)return @"Invalid display mode.";
+ if(![mode isKindOfClass:[NSDictionary class]])return @"Invalid display mode.";
+ NSUInteger w=[mode[@"width"] unsignedIntegerValue],h=[mode[@"height"] unsignedIntegerValue];
+ double scaleVal=[mode[@"scale"] doubleValue],hz=[mode[@"refresh_hz"] doubleValue];
+ if(w<320||h<200||w>8192||h>8192||!isfinite(scaleVal)||(scaleVal!=1.0&&scaleVal!=2.0)||!isfinite(hz)||hz<24||hz>240)return @"Invalid display mode.";
+ NSUInteger scale=(NSUInteger)scaleVal;
+ if(w*scale>8192||h*scale>8192)return @"Invalid display mode.";
  if([action isEqual:@"create"]){
   if(!Available())return @"Virtual display APIs are unavailable on this macOS version.";
   if(owned.count>=4)return @"At most four TailAssist virtual displays may be active.";
@@ -73,51 +105,75 @@ static NSString *HandleDisplayRequest(NSDictionary *request,id *data) {
   desc.name=@"TailAssist Virtual Display";desc.maxPixelsWide=(unsigned int)(w*scale);desc.maxPixelsHigh=(unsigned int)(h*scale);
   desc.sizeInMillimeters=CGSizeMake(w*25.4/110.0,h*25.4/110.0);
   desc.whitePoint=CGPointMake(0.3127,0.3290);desc.redPrimary=CGPointMake(0.64,0.33);desc.greenPrimary=CGPointMake(0.30,0.60);desc.bluePrimary=CGPointMake(0.15,0.06);
-  desc.vendorID=0x5441;desc.productID=1;desc.serialNum=arc4random_uniform(UINT32_MAX-1)+1;
+  desc.vendorID=0x5441;desc.productID=arc4random_uniform(65534)+1;desc.serialNum=arc4random_uniform(UINT32_MAX-1)+1;
   desc.queue=dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0);
   TAVirtualDisplay *display=(id)[[NSClassFromString(@"CGVirtualDisplay") alloc] initWithDescriptor:desc];
   if(!display)return @"macOS refused to create a virtual display. Check the active console session.";
-  TAVirtualMode *nativeMode=(id)[[NSClassFromString(@"CGVirtualDisplayMode") alloc] initWithWidth:(unsigned int)(w*scale) height:(unsigned int)(h*scale) refreshRate:hz];
+  TAVirtualMode *nativeMode=(id)[[NSClassFromString(@"CGVirtualDisplayMode") alloc] initWithWidth:(unsigned int)w height:(unsigned int)h refreshRate:hz];
   TAVirtualSettings *settings=(id)[[NSClassFromString(@"CGVirtualDisplaySettings") alloc] init];settings.hiDPI=scale==2;settings.modes=@[nativeMode];
   if(![display applySettings:settings])return @"macOS refused the virtual display settings.";
   NSString *newKey=[NSString stringWithFormat:@"%u",display.displayID];owned[newKey]=display;
   // Let WindowServer publish the display before querying its current mode.
   for(int attempt=0;attempt<20;attempt++){
-   CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.1,false);
+   CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.01,false);usleep(100000);
    CGDisplayModeRef active=CGDisplayCopyDisplayMode(display.displayID);if(active){CGDisplayModeRelease(active);break;}
   }
   CGDisplayModeRef active=CGDisplayCopyDisplayMode(display.displayID);
   if(!active){[owned removeObjectForKey:newKey];return @"WindowServer did not activate the virtual display.";}
-  CGDisplayModeRelease(active);
+  BOOL desired=ModeIs(active,w,h,scale,hz);CGDisplayModeRelease(active);
+  if(!desired){NSString *error=ActivateMode(display.displayID,w,h,scale,hz);if(error){[owned removeObjectForKey:newKey];return error;}}
   *data=DisplayInfo(display.displayID);return nil;
  }
  if([action isEqual:@"mode"]){
   NSScanner *scanner=[NSScanner scannerWithString:key?:@""];unsigned long long raw=0;
   if(![scanner scanUnsignedLongLong:&raw]||!scanner.isAtEnd||raw>UINT32_MAX)return @"Invalid display ID.";
   CGDirectDisplayID display=(CGDirectDisplayID)raw;
-  CFArrayRef all=CGDisplayCopyAllDisplayModes(display,(__bridge CFDictionaryRef)@{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes:@YES});
-  if(!all)return @"Display was not found.";
-  CGDisplayModeRef match=NULL;
-  for(CFIndex i=0;i<CFArrayGetCount(all);i++){
-   CGDisplayModeRef candidate=(CGDisplayModeRef)CFArrayGetValueAtIndex(all,i);NSDictionary *info=ModeInfo(candidate);
-   if([info[@"width"] unsignedIntegerValue]==w&&[info[@"height"] unsignedIntegerValue]==h&&fabs([info[@"scale"] doubleValue]-scale)<0.01&&fabs([info[@"refresh_hz"] doubleValue]-hz)<0.1){match=candidate;break;}
-  }
-  if(!match){CFRelease(all);return @"Requested mode is not advertised by this display.";}
-  CGError err=CGDisplaySetDisplayMode(display,match,NULL);CFRelease(all);
-  if(err!=kCGErrorSuccess)return [NSString stringWithFormat:@"macOS rejected display mode (%d).",err];
+  NSString *error=ActivateMode(display,w,h,scale,hz);if(error)return error;
   *data=@{};return nil;
  }
  return @"Unknown display action.";
 }
 int main(void){@autoreleasepool {
- owned=[NSMutableDictionary dictionary];char *line=NULL;size_t capacity=0;
- while(getline(&line,&capacity,stdin)>=0){@autoreleasepool {
-  NSData *input=[[NSString stringWithUTF8String:line] dataUsingEncoding:NSUTF8StringEncoding];
-  id request=[NSJSONSerialization JSONObjectWithData:input options:0 error:nil];id data=@{};NSString *error;
-  @try {error=[request isKindOfClass:[NSDictionary class]]?HandleDisplayRequest(request,&data):@"Invalid request.";}
-  @catch(NSException *exception){error=[NSString stringWithFormat:@"Native display API failed: %@",exception.reason];}
-  NSDictionary *reply=error?@{@"error":error}:@{@"data":data?:@{}};
-  NSData *json=[NSJSONSerialization dataWithJSONObject:reply options:0 error:nil];fwrite(json.bytes,1,json.length,stdout);fputc('\n',stdout);fflush(stdout);
- }}
- free(line);[owned removeAllObjects];return 0;
+ owned=[NSMutableDictionary dictionary];
+ // WindowServer display callbacks require a live main run loop even while
+ // the control client is idle. Read commands serially on a worker so stdin
+ // never blocks delivery of display creation/removal notifications.
+ CFRunLoopRef mainLoop=CFRunLoopGetCurrent();
+ NSPort *keepAlive=[NSMachPort port];
+ [[NSRunLoop currentRunLoop] addPort:keepAlive forMode:NSDefaultRunLoopMode];
+ dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{@autoreleasepool {
+  char *line=NULL;size_t capacity=0;
+  while(getline(&line,&capacity,stdin)>=0){@autoreleasepool {
+   id data=@{};NSString *error=nil;
+   @try {
+    NSString *lineStr=[NSString stringWithUTF8String:line];
+    NSData *input=lineStr?[lineStr dataUsingEncoding:NSUTF8StringEncoding]:nil;
+    id request=input?[NSJSONSerialization JSONObjectWithData:input options:0 error:nil]:nil;
+    for(int attempt=0;attempt<2;attempt++){
+     error=[request isKindOfClass:[NSDictionary class]]?HandleDisplayRequest(request,&data):@"Invalid request.";
+     if(![error isEqual:@"WindowServer did not activate the virtual display."])break;
+     // WindowServer can still be retiring a recently removed virtual output.
+     // A failed creation released its own object, so one bounded retry is safe.
+     if(attempt==0)usleep(250000);
+    }
+   }
+   @catch(NSException *exception){error=[NSString stringWithFormat:@"Native display API failed: %@",exception.reason];}
+   NSData *json=nil;
+   @try {
+    NSDictionary *reply=error?@{@"error":error}:@{@"data":data?:@{}};
+    json=[NSJSONSerialization dataWithJSONObject:reply options:0 error:nil];
+   }
+   @catch(NSException *exception){
+    json=[NSJSONSerialization dataWithJSONObject:@{@"error":@"Failed to serialize display response."} options:0 error:nil];
+   }
+   if(!json){
+    const char *fallback="{\"error\":\"Failed to serialize display response.\"}\n";
+    fwrite(fallback,1,strlen(fallback),stdout);fflush(stdout);
+    continue;
+   }
+   fwrite(json.bytes,1,json.length,stdout);fputc('\n',stdout);fflush(stdout);
+  }}
+  free(line);[owned removeAllObjects];CFRunLoopStop(mainLoop);CFRunLoopWakeUp(mainLoop);
+ }});
+ CFRunLoopRun();return 0;
 }}

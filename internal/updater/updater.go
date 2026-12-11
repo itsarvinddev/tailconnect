@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"runtime"
-	"strconv"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -56,24 +58,29 @@ type CheckResult struct {
 
 // Config configures an update manifest Checker.
 type Config struct {
-	CurrentVersion string
-	ManifestURL    string
-	HTTPClient     *http.Client
-	Disabled       bool
-	CacheTTL       time.Duration
-	GOOS           string
-	GOARCH         string
+	CurrentVersion   string
+	ManifestURL      string
+	HTTPClient       *http.Client
+	Disabled         bool
+	CacheTTL         time.Duration
+	GOOS             string
+	GOARCH           string
+	MaxArtifactBytes int64 // May lower the 512 MiB hard limit for managed deployments.
+	DownloadTimeout  time.Duration
 }
 
 // Checker fetches, validates, and caches TailAssist release update manifests.
 type Checker struct {
-	currentVersion string
-	manifestURL    string
-	client         *http.Client
-	disabled       bool
-	cacheTTL       time.Duration
-	goos           string
-	goarch         string
+	currentVersion   string
+	manifestURL      string
+	client           *http.Client
+	disabled         bool
+	cacheTTL         time.Duration
+	goos             string
+	goarch           string
+	maxArtifactBytes int64
+	downloadTimeout  time.Duration
+	downloadSlot     chan struct{}
 
 	mu     sync.Mutex
 	cached *CheckResult
@@ -102,15 +109,24 @@ func NewChecker(cfg Config) *Checker {
 	if cfg.GOARCH == "" {
 		cfg.GOARCH = runtime.GOARCH
 	}
+	if cfg.MaxArtifactBytes <= 0 || cfg.MaxArtifactBytes > maxArtifactBytes {
+		cfg.MaxArtifactBytes = maxArtifactBytes
+	}
+	if cfg.DownloadTimeout <= 0 {
+		cfg.DownloadTimeout = 5 * time.Minute
+	}
 	disabled := cfg.Disabled || os.Getenv("TAILASSIST_NO_UPDATE_CHECK") == "1"
 	return &Checker{
-		currentVersion: cfg.CurrentVersion,
-		manifestURL:    cfg.ManifestURL,
-		client:         cfg.HTTPClient,
-		disabled:       disabled,
-		cacheTTL:       cfg.CacheTTL,
-		goos:           cfg.GOOS,
-		goarch:         cfg.GOARCH,
+		currentVersion:   cfg.CurrentVersion,
+		manifestURL:      cfg.ManifestURL,
+		client:           cfg.HTTPClient,
+		disabled:         disabled,
+		cacheTTL:         cfg.CacheTTL,
+		goos:             cfg.GOOS,
+		goarch:           cfg.GOARCH,
+		maxArtifactBytes: cfg.MaxArtifactBytes,
+		downloadTimeout:  cfg.DownloadTimeout,
+		downloadSlot:     make(chan struct{}, 1),
 	}
 }
 
@@ -141,11 +157,19 @@ func (c *Checker) Check(ctx context.Context, force bool) CheckResult {
 }
 
 func (c *Checker) fetchOnce(ctx context.Context, now time.Time) CheckResult {
+	return c.fetchArtifact(ctx, now, false)
+}
+
+func (c *Checker) fetchArtifact(ctx context.Context, now time.Time, portable bool) CheckResult {
 	res := CheckResult{
 		CurrentVersion: c.currentVersion,
 		CheckedAt:      now,
 	}
 
+	if err := validateSourceURL(c.manifestURL, c.manifestURL); err != nil {
+		res.Error = err.Error()
+		return res
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.manifestURL, nil)
 	if err != nil {
 		res.Error = err.Error()
@@ -154,7 +178,7 @@ func (c *Checker) fetchOnce(ctx context.Context, now time.Time) CheckResult {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "TailAssist/"+c.currentVersion)
 
-	resp, err := c.client.Do(req)
+	resp, err := c.sourceClient(false).Do(req)
 	if err != nil {
 		res.Error = fmt.Sprintf("update check offline: %v", err)
 		return res
@@ -186,7 +210,16 @@ func (c *Checker) fetchOnce(ctx context.Context, now time.Time) CheckResult {
 	res.PublishedAt = manifest.PublishedAt
 	res.UpdateAvailable = CompareSemver(c.currentVersion, manifest.Version) < 0
 
-	if artName, sha := SelectArtifact(manifest.Artifacts, c.goos, c.goarch); artName != "" {
+	artifacts := manifest.Artifacts
+	if portable {
+		artifacts = make(map[string]ArtifactInfo)
+		for name, info := range manifest.Artifacts {
+			if c.goos == "windows" && strings.HasSuffix(name, ".zip") || c.goos != "windows" && strings.HasSuffix(name, ".tar.gz") {
+				artifacts[name] = info
+			}
+		}
+	}
+	if artName, sha := SelectArtifact(artifacts, c.goos, c.goarch); artName != "" {
 		res.ArtifactName = artName
 		res.ArtifactSHA256 = sha
 		res.DownloadURL = deriveDownloadURL(c.manifestURL, artName)
@@ -203,10 +236,13 @@ func ParseManifest(raw []byte) (Manifest, error) {
 	if m.SchemaVersion != 1 {
 		return Manifest{}, fmt.Errorf("unsupported update manifest schema_version=%d", m.SchemaVersion)
 	}
-	if strings.TrimSpace(m.Version) == "" {
-		return Manifest{}, errors.New("update manifest missing version")
+	if _, valid := parseSemver(m.Version); !valid {
+		return Manifest{}, errors.New("update manifest has invalid semantic version")
 	}
 	for name, info := range m.Artifacts {
+		if !validArtifactName(name) {
+			return Manifest{}, fmt.Errorf("invalid artifact name %q", name)
+		}
 		if !isValidSHA256Hex(info.SHA256) {
 			return Manifest{}, fmt.Errorf("invalid sha256 digest for artifact %q", name)
 		}
@@ -216,25 +252,37 @@ func ParseManifest(raw []byte) (Manifest, error) {
 
 // SelectArtifact chooses the best release artifact for (goos, goarch).
 func SelectArtifact(artifacts map[string]ArtifactInfo, goos, goarch string) (name, sha256 string) {
-	if len(artifacts) == 0 {
-		return "", ""
-	}
-	needle := "_" + goos + "_" + goarch
-	var preferredSuffixes []string
+	var suffixes []string
 	switch goos {
 	case "linux":
-		preferredSuffixes = []string{".deb", ".tar.gz"}
+		suffixes = []string{".deb", ".tar.gz"}
 	case "darwin":
-		preferredSuffixes = []string{".dmg", ".app.tar.gz", ".tar.gz"}
+		suffixes = []string{".dmg", ".app.tar.gz", ".tar.gz"}
 	case "windows":
-		preferredSuffixes = []string{"-setup.exe", ".zip"}
+		suffixes = []string{"-setup.exe", ".zip"}
 	default:
-		preferredSuffixes = []string{".tar.gz", ".zip"}
+		return "", ""
 	}
-	for _, suffix := range preferredSuffixes {
-		for candidate, info := range artifacts {
-			if strings.Contains(candidate, needle) && strings.HasSuffix(candidate, suffix) {
-				return candidate, info.SHA256
+	architectures := []string{goarch}
+	if goos == "darwin" && (goarch == "arm64" || goarch == "amd64") {
+		architectures = append(architectures, "universal")
+	}
+	names := make([]string, 0, len(artifacts))
+	for candidate := range artifacts {
+		if validArtifactName(candidate) {
+			names = append(names, candidate)
+		}
+	}
+	sort.Strings(names)
+	for _, arch := range architectures {
+		needle := "_" + goos + "_" + arch
+		for _, suffix := range suffixes {
+			for _, candidate := range names {
+				// Anchor architecture to the archive suffix rather than matching arm64
+				// inside arm64e or amd64 inside amd64-debug from another release target.
+				if strings.HasSuffix(candidate, needle+suffix) {
+					return candidate, artifacts[candidate].SHA256
+				}
 			}
 		}
 	}
@@ -245,48 +293,126 @@ func SelectArtifact(artifacts map[string]ArtifactInfo, goos, goarch string) (nam
 // prerelease suffix such as "-dev" or "-rc.1"), returning -1 if a < b, 0 if
 // equal, and +1 if a > b.
 func CompareSemver(a, b string) int {
-	pa := parseSemver(a)
-	pb := parseSemver(b)
-	for i := 0; i < 3; i++ {
-		if pa.nums[i] < pb.nums[i] {
-			return -1
-		}
-		if pa.nums[i] > pb.nums[i] {
+	pa, va := parseSemver(a)
+	pb, vb := parseSemver(b)
+	if !va || !vb {
+		if va {
 			return 1
 		}
+		if vb {
+			return -1
+		}
+		return strings.Compare(a, b)
 	}
-	// Release > prerelease for identical major.minor.patch (e.g. 0.5.0 > 0.5.0-dev).
-	switch {
-	case pa.prerelease == "" && pb.prerelease != "":
+	for i := range pa.nums {
+		if result := compareNumericIdentifier(pa.nums[i], pb.nums[i]); result != 0 {
+			return result
+		}
+	}
+	if len(pa.prerelease) == 0 && len(pb.prerelease) > 0 {
 		return 1
-	case pa.prerelease != "" && pb.prerelease == "":
-		return -1
-	default:
-		return strings.Compare(pa.prerelease, pb.prerelease)
 	}
+	if len(pb.prerelease) == 0 && len(pa.prerelease) > 0 {
+		return -1
+	}
+	for i := 0; i < len(pa.prerelease) && i < len(pb.prerelease); i++ {
+		left, right := pa.prerelease[i], pb.prerelease[i]
+		ln, rn := numericIdentifier(left), numericIdentifier(right)
+		result := 0
+		switch {
+		case ln && rn:
+			result = compareNumericIdentifier(left, right)
+		case ln:
+			result = -1
+		case rn:
+			result = 1
+		default:
+			result = strings.Compare(left, right)
+		}
+		if result != 0 {
+			return result
+		}
+	}
+	if len(pa.prerelease) < len(pb.prerelease) {
+		return -1
+	}
+	if len(pa.prerelease) > len(pb.prerelease) {
+		return 1
+	}
+	return 0
 }
 
 type semver struct {
-	nums       [3]int
-	prerelease string
+	nums       [3]string
+	prerelease []string
 }
 
-func parseSemver(raw string) semver {
-	s := strings.TrimPrefix(strings.TrimSpace(raw), "v")
-	if idx := strings.IndexByte(s, '+'); idx >= 0 {
-		s = s[:idx]
+func numericIdentifier(value string) bool {
+	if value == "" {
+		return false
 	}
+	for _, c := range value {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func compareNumericIdentifier(a, b string) int {
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	return strings.Compare(a, b)
+}
+
+func validVersionIdentifiers(value string, rejectLeadingZero bool) bool {
+	for _, part := range strings.Split(value, ".") {
+		if part == "" {
+			return false
+		}
+		for _, c := range part {
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-') {
+				return false
+			}
+		}
+		if rejectLeadingZero && numericIdentifier(part) && len(part) > 1 && part[0] == '0' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseSemver(raw string) (semver, bool) {
 	var out semver
-	if idx := strings.IndexByte(s, '-'); idx >= 0 {
-		out.prerelease = s[idx+1:]
-		s = s[:idx]
+	value := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+	if core, build, ok := strings.Cut(value, "+"); ok {
+		if !validVersionIdentifiers(build, false) {
+			return out, false
+		}
+		value = core
 	}
-	parts := strings.Split(s, ".")
-	for i := 0; i < 3 && i < len(parts); i++ {
-		n, _ := strconv.Atoi(parts[i])
-		out.nums[i] = n
+	if core, prerelease, ok := strings.Cut(value, "-"); ok {
+		if !validVersionIdentifiers(prerelease, true) {
+			return out, false
+		}
+		out.prerelease = strings.Split(prerelease, ".")
+		value = core
 	}
-	return out
+	parts := strings.Split(value, ".")
+	if len(parts) != 3 {
+		return out, false
+	}
+	for i, part := range parts {
+		if !numericIdentifier(part) || (len(part) > 1 && part[0] == '0') {
+			return out, false
+		}
+		out.nums[i] = part
+	}
+	return out, true
 }
 
 func isValidSHA256Hex(s string) bool {
@@ -303,9 +429,14 @@ func isValidSHA256Hex(s string) bool {
 }
 
 func deriveDownloadURL(manifestURL, artifactName string) string {
-	idx := strings.LastIndex(manifestURL, "/")
-	if idx < 0 {
+	if !validArtifactName(artifactName) {
 		return ""
 	}
-	return manifestURL[:idx+1] + artifactName
+	base, err := url.Parse(manifestURL)
+	if err != nil {
+		return ""
+	}
+	base.Path = path.Join(path.Dir(base.Path), artifactName)
+	base.RawPath, base.RawQuery, base.Fragment = "", "", ""
+	return base.String()
 }

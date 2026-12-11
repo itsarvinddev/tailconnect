@@ -37,6 +37,10 @@ type Item struct {
 // NormalizeMIME permits only interoperable data formats. File references and
 // arbitrary application types must never be installed by a remote peer.
 func NormalizeMIME(value string) (string, error) {
+	switch value {
+	case "text/plain", "text/html", "image/png":
+		return value, nil
+	}
 	if strings.TrimSpace(value) == "" {
 		return "text/plain", nil
 	}
@@ -55,7 +59,10 @@ func NormalizeMIME(value string) (string, error) {
 // Fingerprint includes the type, so identical bytes copied as text and HTML
 // remain distinct clipboard changes. Wire digests continue to hash data only.
 func Fingerprint(item Item) string {
-	t, _ := NormalizeMIME(item.MIMEType)
+	t, err := NormalizeMIME(item.MIMEType)
+	if err != nil {
+		t = strings.ToLower(strings.TrimSpace(item.MIMEType))
+	}
 	return t + ":" + ComputeSHA256(item.Data)
 }
 
@@ -80,7 +87,20 @@ type LoopGuard struct {
 	maxBytes int64
 	ttl      time.Duration
 	now      func() time.Time
-	seen     map[string]time.Time
+	seen     map[loopGuardKey]time.Time
+}
+
+type loopGuardKey struct {
+	mimeType string
+	digest   [32]byte
+}
+
+func clipboardLoopKey(item Item) loopGuardKey {
+	m, err := NormalizeMIME(item.MIMEType)
+	if err != nil {
+		m = strings.ToLower(strings.TrimSpace(item.MIMEType))
+	}
+	return loopGuardKey{mimeType: m, digest: sha256.Sum256(item.Data)}
 }
 
 // LoopGuardConfig configures a LoopGuard.
@@ -105,8 +125,24 @@ func NewLoopGuard(cfg LoopGuardConfig) *LoopGuard {
 		maxBytes: cfg.MaxBytes,
 		ttl:      cfg.TTL,
 		now:      cfg.Now,
-		seen:     make(map[string]time.Time),
+		seen:     make(map[loopGuardKey]time.Time),
 	}
+}
+
+// MaxBytes returns the configured maximum payload size in bytes.
+func (g *LoopGuard) MaxBytes() int64 {
+	if g == nil {
+		return 0
+	}
+	return g.maxBytes
+}
+
+// TTL returns the configured loop deduplication window.
+func (g *LoopGuard) TTL() time.Duration {
+	if g == nil {
+		return 0
+	}
+	return g.ttl
 }
 
 // ComputeSHA256 returns the lowercase hex SHA-256 digest of data.
@@ -127,8 +163,8 @@ func (g *LoopGuard) CheckAndRecord(item Item) (string, error) {
 		return "", ErrPayloadTooLarge
 	}
 
-	digest := ComputeSHA256(item.Data)
-	key := Fingerprint(item)
+	key := clipboardLoopKey(item)
+	digest := hex.EncodeToString(key.digest[:])
 	now := g.now()
 
 	g.mu.Lock()
@@ -142,15 +178,17 @@ func (g *LoopGuard) CheckAndRecord(item Item) (string, error) {
 	}
 	if len(g.seen) >= maxLoopGuardEntries {
 		// Evict oldest entry so sustained clipboard churn stays bounded in O(1) memory.
-		var oldestKey string
+		var oldestKey loopGuardKey
+		foundOldest := false
 		var oldestExp time.Time
 		for k, exp := range g.seen {
-			if oldestKey == "" || exp.Before(oldestExp) {
+			if !foundOldest || exp.Before(oldestExp) {
 				oldestKey = k
 				oldestExp = exp
+				foundOldest = true
 			}
 		}
-		if oldestKey != "" {
+		if foundOldest {
 			delete(g.seen, oldestKey)
 		}
 	}
@@ -170,6 +208,6 @@ func (g *LoopGuard) pruneLocked(now time.Time) {
 // must not poison the deduplication window.
 func (g *LoopGuard) Forget(item Item) {
 	g.mu.Lock()
-	delete(g.seen, Fingerprint(item))
+	delete(g.seen, clipboardLoopKey(item))
 	g.mu.Unlock()
 }

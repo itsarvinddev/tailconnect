@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  rankMeetCameraCodecs,
   rankReceiveVideoCodecs,
   recommendedPlayoutDelaySec,
   upgradeOfferH264Level,
@@ -60,6 +61,23 @@ describe('rankReceiveVideoCodecs', () => {
     const ranked = rankReceiveVideoCodecs(sample, { preferredCodec: 'h264', hdrEnabled: false });
     expect(ranked[0].sdpFmtpLine).toContain('640034');
     expect(ranked[1].sdpFmtpLine).toContain('42e034');
+  });
+});
+
+describe('rankMeetCameraCodecs', () => {
+  test('prefers H264 Constrained Baseline and VP8 over slow CPU AV1/VP9 or H265', () => {
+    const sample = [
+      { mimeType: 'video/AV1' },
+      { mimeType: 'video/VP9', sdpFmtpLine: 'profile-id=0' },
+      { mimeType: 'video/H265', sdpFmtpLine: 'profile-id=1' },
+      { mimeType: 'video/VP8' },
+      { mimeType: 'video/H264', sdpFmtpLine: 'packetization-mode=1;profile-level-id=42e01f' },
+      { mimeType: 'video/rtx', sdpFmtpLine: 'apt=96' },
+    ];
+    const ranked = rankMeetCameraCodecs(sample);
+    expect(ranked[0].mimeType).toBe('video/H264');
+    expect(ranked[1].mimeType).toBe('video/VP8');
+    expect(ranked[ranked.length - 1].mimeType).toBe('video/rtx');
   });
 });
 

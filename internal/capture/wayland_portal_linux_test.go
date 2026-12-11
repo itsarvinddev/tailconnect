@@ -84,6 +84,208 @@ func TestWaylandPortalPathAndVariantParsers(t *testing.T) {
 	}
 }
 
+func TestWaylandRawFramePaddingAndPartialPipeWrites(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	// Exercise the runner's layout conversion without requiring a display or
+	// GStreamer: padded NV12 rows must never leak padding into encoded pixels,
+	// and a short pipe write must not truncate a frame.
+	check := `
+import ast, os, sys
+from types import SimpleNamespace
+tree = ast.parse(sys.argv[1])
+functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in ("tightly_packed_nv12", "write_raw_frame")]
+ns = {"os": os, "out_w": 4, "out_h": 2, "expected_nv12_bytes": 12}
+info = SimpleNamespace(width=4, height=2, stride=[8, 8], offset=[0, 16])
+ns["GstVideo"] = SimpleNamespace(VideoInfo=SimpleNamespace(new_from_caps=lambda _: info), buffer_get_video_meta=lambda _: None)
+exec(compile(ast.Module(body=functions, type_ignores=[]), "runner", "exec"), ns)
+sample = SimpleNamespace(get_caps=lambda: None)
+raw = bytes([0,1,2,3,99,99,99,99,4,5,6,7,99,99,99,99,10,11,12,13,99,99,99,99])
+packed = ns["tightly_packed_nv12"](sample, None, raw)
+assert bytes(packed) == bytes([0,1,2,3,4,5,6,7,10,11,12,13]), packed
+written = bytearray()
+def short_write(fd, data):
+    count = min(3, len(data))
+    written.extend(data[:count])
+    return count
+os.write = short_write
+proc = SimpleNamespace(stdin=SimpleNamespace(fileno=lambda: 7))
+ns["write_raw_frame"](proc, packed)
+assert written == packed
+info.offset = [0, 1000]
+try:
+    ns["tightly_packed_nv12"](sample, None, raw)
+except ValueError:
+    pass
+else:
+    raise AssertionError("invalid plane offset was accepted")
+`
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if output, err := exec.CommandContext(ctx, python, "-c", check, linuxVAAPIRunnerScript).CombinedOutput(); err != nil {
+		t.Fatalf("raw frame runner regression: %v\n%s", err, output)
+	}
+}
+
+func TestWaylandVAAPIRunnerFallbackOnLayoutErrorAndCleanKeyframeDrain(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	check := `
+import ast, sys, threading, time
+from types import SimpleNamespace
+
+tree = ast.parse(sys.argv[1])
+funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("run_pipeline", "stop_encoder_locked", "build_ffmpeg_cmd")]
+
+class FakeStdin:
+    def __init__(self):
+        self.flushed = False
+        self.closed = False
+    def flush(self):
+        self.flushed = True
+    def close(self):
+        self.closed = True
+
+class FakeProc:
+    def __init__(self):
+        self.stdin = FakeStdin()
+        self.waited = []
+        self.killed = False
+        self.terminated = False
+    def wait(self, timeout=None):
+        self.waited.append(timeout)
+        return 0
+    def terminate(self):
+        self.terminated = True
+    def kill(self):
+        self.killed = True
+
+class FakeBuf:
+    def map(self, _flags):
+        return True, SimpleNamespace(data=bytes(24))
+    def unmap(self, _mi):
+        pass
+
+class FakeSink:
+    def emit(self, _name, _timeout):
+        return SimpleNamespace(get_buffer=lambda: FakeBuf(), get_caps=lambda: None)
+
+class FakeBus:
+    def pop_filtered(self, _mask):
+        return None
+
+class FakePipe:
+    def __init__(self):
+        self.states = []
+    def get_by_name(self, name):
+        return FakeSink() if name == "sink" else None
+    def get_bus(self):
+        return FakeBus()
+    def set_state(self, st):
+        self.states.append(st)
+        return 1
+
+stop_event = threading.Event()
+proc = FakeProc()
+ns = {
+    "Gst": SimpleNamespace(
+        parse_launch=lambda _d: FakePipe(),
+        State=SimpleNamespace(PLAYING=1, NULL=0),
+        StateChangeReturn=SimpleNamespace(FAILURE=2),
+        MessageType=SimpleNamespace(ERROR=1, EOS=2),
+        MapFlags=SimpleNamespace(READ=1),
+    ),
+    "stop_event": stop_event,
+    "state_lock": threading.Lock(),
+    "active_pipe": [None],
+    "encoder_proc": [proc],
+    "encoder_restart_needed": [False],
+    "expected_nv12_bytes": 12,
+    "out_w": 1920,
+    "out_h": 1080,
+    "ffmpeg_bin": "ffmpeg",
+    "codec_mode": "h265",
+    "tightly_packed_nv12": lambda s, b, d: (_ for _ in ()).throw(ValueError("bad layout")),
+}
+exec(compile(ast.Module(body=funcs, type_ignores=[]), "runner", "exec"), ns)
+
+# 1. ValueError from tightly_packed_nv12 on frame 0 must return 0 cleanly without
+# raising or setting stop_event so fallback_desc runs.
+emitted = ns["run_pipeline"]("primary")
+assert emitted == 0, f"expected 0 emitted frames, got {emitted}"
+assert not stop_event.is_set(), "stop_event must remain unset so fallback_desc runs"
+
+# 2. stop_encoder_locked must flush + close stdin and wait cleanly without killing.
+assert proc.stdin.flushed and proc.stdin.closed, "encoder stdin must be flushed and closed"
+assert proc.waited and proc.waited[0] >= 1.0, f"expected clean drain timeout >= 1.0s, got {proc.waited}"
+assert not proc.killed and not proc.terminated, "clean EOF exit must not kill/terminate ffmpeg"
+
+# 3. Short GOP (-g <= 30) in build_ffmpeg_cmd.
+cmd = ns["build_ffmpeg_cmd"](60, 8000)
+g_idx = cmd.index("-g")
+assert int(cmd[g_idx + 1]) <= 30, f"expected short GOP <= 30, got {cmd[g_idx + 1]}"
+`
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if output, err := exec.CommandContext(ctx, python, "-c", check, linuxVAAPIRunnerScript).CombinedOutput(); err != nil {
+		t.Fatalf("VA-API runner fallback/keyframe regression: %v\n%s", err, output)
+	}
+}
+
+func TestLinuxX11EncoderSelectionFallbacks(t *testing.T) {
+	if got := selectLinuxX11H264Encoder(true, true); got != "h264_vaapi" {
+		t.Fatalf("vaapi+nvenc = %q, want h264_vaapi", got)
+	}
+	if got := selectLinuxX11H264Encoder(false, true); got != "h264_nvenc" {
+		t.Fatalf("nvidia-only (vaapi unusable) = %q, want h264_nvenc", got)
+	}
+	if got := selectLinuxX11H264Encoder(false, false); got != "libx264" {
+		t.Fatalf("software fallback = %q, want libx264", got)
+	}
+	if got := selectLinuxX11HEVCCandidates(false, true); !slices.Equal(got, []string{"hevc_nvenc"}) {
+		t.Fatalf("nvidia HEVC candidates = %v, want [hevc_nvenc]", got)
+	}
+	if got := selectLinuxX11HEVCCandidates(true, true); !slices.Equal(got, []string{"hevc_vaapi", "hevc_nvenc"}) {
+		t.Fatalf("vaapi+nvenc HEVC candidates = %v", got)
+	}
+}
+
+func TestLinuxCapturerRapidStartStopNoStallOrRace(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	c := NewPlatformCapturer()
+	for i := 0; i < 3; i++ {
+		start := time.Now()
+		if err := c.Start(context.Background(), CaptureOptions{
+			DisplayID:        "display-0",
+			TargetFPS:        15,
+			BitrateKbps:      500,
+			AllowTestPattern: true,
+			Audio:            AudioCaptureConfig{Enabled: true, ExcludeSelfAudio: true},
+			OnVideoFrame:     func(VideoFrame) {},
+			OnAudioFrame:     func(AudioFrame) {},
+		}); err != nil {
+			t.Fatalf("iteration %d Start: %v", i, err)
+		}
+		// Immediately stop while audio probing/startup may still be in flight.
+		stopAt := time.Now()
+		if err := c.Stop(); err != nil {
+			t.Fatalf("iteration %d Stop: %v", i, err)
+		}
+		if elapsed := time.Since(stopAt); elapsed >= 1500*time.Millisecond {
+			t.Fatalf("iteration %d Stop stalled for %v", i, elapsed)
+		}
+		if c.IsRunning() {
+			t.Fatalf("iteration %d IsRunning() remained true after Stop (total %v)", i, time.Since(start))
+		}
+	}
+}
+
 func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 	args := buildWaylandGstArgs(88, 3, 240, 3200)
 	if !slices.Contains(args, "fd=3") || !slices.Contains(args, "path=88") {
@@ -135,7 +337,7 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 		"bitrate=1250",
 		"key-int-max=120",
 		"option-string=repeat-headers=1",
-		"video/x-h264,stream-format=byte-stream,alignment=au,profile=high",
+		"video/x-h264,stream-format=byte-stream,alignment=au,profile=constrained-baseline",
 		"sync=false",
 	} {
 		if !slices.Contains(mutterH264, want) {

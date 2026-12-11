@@ -5,6 +5,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/directnet"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -37,8 +38,8 @@ const guestDenyPattern = "/api/"
 // Everything else — other tailnet peers, and any public Funnel caller, whose
 // WhoIs lookup fails — is not the host and must stay on guest-safe routes.
 func (s *Server) isHostRequest(r *http.Request) (bool, string) {
-	if directnet.Authenticated(r) {
-		return true, "host@direct-network"
+	if directnet.IsDirectRequest(r) {
+		return directnet.Authenticated(r), "host@direct-network"
 	}
 	host := remoteHost(r.RemoteAddr)
 	ip := net.ParseIP(host)
@@ -114,12 +115,11 @@ func (s *Server) PeerHandler(next http.Handler) http.Handler {
 			return
 		}
 
-		if r.Method == http.MethodPost && r.URL.Path == "/api/wake" {
-			s.handleWake(w, r)
-			return
-		}
 		allowed, actor := s.isHostRequest(r)
 		if allowed {
+			if !rejectCrossOriginStateChange(w, r) {
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -163,4 +163,48 @@ func remoteHost(remoteAddr string) string {
 		return remoteAddr
 	}
 	return host
+}
+
+// isLoopbackHostHeader reports whether an HTTP Host header names a loopback
+// address or localhost (blocking DNS-rebinding domains pointed at 127.0.0.1).
+func isLoopbackHostHeader(hostHeader string) bool {
+	host := strings.TrimSpace(hostHeader)
+	if host == "" {
+		return false
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else {
+		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// rejectCrossOriginStateChange blocks cross-origin browser CSRF on state-changing
+// API requests (e.g., no-cors text/plain POSTs from untrusted webpages).
+// Requests without Origin/Sec-Fetch-Site headers (CLI, Go clients, curl) pass.
+func rejectCrossOriginStateChange(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+		writeError(w, http.StatusForbidden, "origin_rejected", "cross-site requests are not allowed")
+		return false
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		u, err := url.Parse(origin)
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		if err != nil || u.Scheme != scheme || !strings.EqualFold(u.Host, r.Host) || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			writeError(w, http.StatusForbidden, "origin_rejected", "cross-origin requests are not allowed")
+			return false
+		}
+	}
+	return true
 }

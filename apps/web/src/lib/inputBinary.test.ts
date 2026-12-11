@@ -160,6 +160,11 @@ describe('encodeInputBinary', () => {
       { kind: 'mouse_move', x: 0, y: 0, display_id: 'display-0' },
       { kind: 'mouse_button', x: 0, y: 0, pressed: true },
       { kind: 'key_down', hid_code: 0 },
+      { kind: 'key_down', hid_code: -1 },
+      { kind: 'key_down', hid_code: 4.5 },
+      { kind: 'key_up', hid_code: Number.NaN },
+      { kind: 'key_up', hid_code: Number.POSITIVE_INFINITY },
+      { kind: 'key_down', hid_code: 0x10000 },
     ];
     for (const ev of rejected) {
       expect(canEncodeInputBinary(ev)).toBe(false);
@@ -215,6 +220,8 @@ describe('isBinaryInputFrame', () => {
     }
     expect(isBinaryInputFrame(null)).toBe(false);
     expect(isBinaryInputFrame(undefined)).toBe(false);
+    expect(isBinaryInputFrame(new ArrayBuffer(0))).toBe(false);
+    expect(isBinaryInputFrame(new Uint8Array(0))).toBe(false);
   });
 });
 

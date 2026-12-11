@@ -74,6 +74,7 @@ type CaptureOptions struct {
 	HDR              bool   // true requests 10-bit BT.2020 PQ HDR (HEVC Main10) when supported
 	BitrateKbps      int
 	AllowTestPattern bool  // Allows synthetic VP8 test stream on headless hosts
+	RequireNative    bool  // macOS: fail if the GUI capture bridge cannot start; never fall back to ffmpeg
 	ResetPortalToken bool  // Forces Wayland ScreenCast portal picker to re-open
 	ShowCursor       *bool // nil defaults to true; false hides host OS cursor from captured video
 	Audio            AudioCaptureConfig
@@ -95,7 +96,7 @@ func (o CaptureOptions) EffectiveMaxBounds() (int, int) {
 	if maxH > 4320 {
 		maxH = 4320
 	}
-	return maxW &^ 1, maxH &^ 1
+	return max(2, maxW&^1), max(2, maxH&^1)
 }
 
 // ShowCursorEnabled returns whether the host OS cursor should be captured in video.

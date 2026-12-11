@@ -64,22 +64,23 @@ type DesktopStatus struct {
 // DesktopApp encapsulates the shared Go application state exposed both to
 // Wails v3 native bindings (//go:build wails) and the headless fallback shell.
 type DesktopApp struct {
-	Config    config.Config
-	Node      tailnet.Node
-	TsnetNode *tailnet.TsnetNode
-	Funnel    *signaling.FunnelServer
-	Store     storage.Repository
-	Rooms     *signaling.Manager
-	Input     *input.PermissionGuard
-	Injector  input.Injector
-	Capturer  capture.Capturer
-	Files     *files.Manager
-	Telemetry *telemetry.Client
-	Notifier  notify.Notifier
-	Updater   *updater.Checker
-	API       *signaling.Server
-	RootMux   *http.ServeMux
-	GuestMux  *http.ServeMux
+	Config        config.Config
+	Node          tailnet.Node
+	TsnetNode     *tailnet.TsnetNode
+	Funnel        *signaling.FunnelServer
+	Store         storage.Repository
+	Rooms         *signaling.Manager
+	Input         *input.PermissionGuard
+	Injector      input.Injector
+	Capturer      capture.Capturer
+	Files         *files.Manager
+	Telemetry     *telemetry.Client
+	Notifier      notify.Notifier
+	Updater       *updater.Checker
+	UpdateApplier *updater.Applier
+	API           *signaling.Server
+	RootMux       *http.ServeMux
+	GuestMux      *http.ServeMux
 	// PeerMux wraps RootMux so host-only routes and host WebSocket identities
 	// require loopback or a verified host login on every listener.
 	PeerMux   http.Handler
@@ -89,6 +90,10 @@ type DesktopApp struct {
 // NewDesktopApp wires the TailAssist runtime (either --dev-local or embedded tsnet)
 // for the desktop shell.
 func NewDesktopApp(cfg config.Config) *DesktopApp {
+	return newDesktopApp(cfg, nil)
+}
+
+func newDesktopApp(cfg config.Config, onUpdateReady func()) *DesktopApp {
 	started := time.Now().UTC()
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
@@ -172,6 +177,7 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 
 	notifier := notify.NewPlatformNotifier()
 	updateChecker := updater.NewChecker(updater.Config{CurrentVersion: appVersion})
+	updateApplier := updater.NewApplier(updater.ApplyConfig{Checker: updateChecker, RestartArgs: os.Args[1:]})
 	audioModels := audiomodels.NewManager(audiomodels.ManagerConfig{RootDir: cfg.AudioModelsDir()})
 
 	api := signaling.NewServer(signaling.ServerConfig{
@@ -202,6 +208,9 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 		DeviceInvites:       inviteClient,
 		Notifier:            notifier,
 		Updater:             updateChecker,
+		UpdateApplier:       updateApplier,
+		OnUpdateReady:       onUpdateReady,
+		EnableSecureDesktop: true,
 		AudioModels:         audioModels,
 		EnableNativeOverlay: true,
 	})
@@ -219,24 +228,25 @@ func NewDesktopApp(cfg config.Config) *DesktopApp {
 	}
 
 	return &DesktopApp{
-		Config:    cfg,
-		Node:      node,
-		TsnetNode: tsNode,
-		Funnel:    funnelSrv,
-		Store:     store,
-		Rooms:     rooms,
-		Input:     guard,
-		Injector:  injector,
-		Capturer:  capturer,
-		Files:     fileMgr,
-		Telemetry: telemetryClient,
-		Notifier:  notifier,
-		Updater:   updateChecker,
-		API:       api,
-		RootMux:   mux,
-		GuestMux:  guestMux,
-		PeerMux:   api.PeerHandler(mux),
-		StartedAt: started,
+		Config:        cfg,
+		Node:          node,
+		TsnetNode:     tsNode,
+		Funnel:        funnelSrv,
+		Store:         store,
+		Rooms:         rooms,
+		Input:         guard,
+		Injector:      injector,
+		Capturer:      capturer,
+		Files:         fileMgr,
+		Telemetry:     telemetryClient,
+		Notifier:      notifier,
+		Updater:       updateChecker,
+		UpdateApplier: updateApplier,
+		API:           api,
+		RootMux:       mux,
+		GuestMux:      guestMux,
+		PeerMux:       api.PeerHandler(mux),
+		StartedAt:     started,
 	}
 }
 
@@ -321,6 +331,9 @@ func (a *DesktopApp) ToggleFunnel(ctx context.Context, enabled bool) (tailnet.No
 
 // PanicCut immediately revokes all remote input grants on the host and releases held keys.
 func (a *DesktopApp) PanicCut(ctx context.Context) error {
+	if a.API != nil {
+		return a.API.PanicCut(ctx)
+	}
 	inj := a.Injector
 	if inj == nil {
 		inj = input.NewPlatformInjector()

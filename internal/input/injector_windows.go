@@ -4,6 +4,9 @@ package input
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"github.com/itsarvinddev/tailassist/internal/windowsservice"
 	"math"
 	"sync"
 	"syscall"
@@ -112,6 +115,11 @@ type WindowsInjector struct {
 
 // NewPlatformInjector returns the Windows Win32 SendInput HID injector.
 func NewPlatformInjector() Injector {
+	return &serviceInjector{native: NewNativeInjector(), client: windowsservice.NewClient()}
+}
+
+// NewNativeInjector is used only inside the trusted service worker to avoid recursion.
+func NewNativeInjector() *WindowsInjector {
 	return &WindowsInjector{
 		pressedKeys:    make(map[uint16]struct{}),
 		syntheticMods:  make(map[uint16]struct{}),
@@ -157,40 +165,58 @@ func (i *WindowsInjector) Inject(ctx context.Context, ev protocol.InputEvent) er
 			mi.DY = int32(ev.Y * 65535)
 			mi.Flags |= mouseEventFMove | mouseEventFAbsolute | mouseEventFVirtualDesk
 		}
+		if err := sendMouse(mi); err != nil {
+			return err
+		}
 		if ev.Pressed {
 			i.pressedButtons[ev.Button] = struct{}{}
 		} else {
 			delete(i.pressedButtons, ev.Button)
 		}
-		return sendMouse(mi)
+		return nil
 
 	case protocol.InputMouseWheel:
 		now := time.Now()
+		accumX, accumY := i.wheelAccumX, i.wheelAccumY
 		if !i.lastWheelAt.IsZero() && now.Sub(i.lastWheelAt) > 350*time.Millisecond {
-			i.wheelAccumX = 0
-			i.wheelAccumY = 0
+			accumX = 0
+			accumY = 0
 		}
-		i.lastWheelAt = now
+		nextY := accumY
+		var stepY int32
 		if ev.DeltaY != 0 {
-			i.wheelAccumY += -ev.DeltaY
-			if stepY := int32(math.Trunc(i.wheelAccumY)); stepY != 0 {
-				i.wheelAccumY -= float64(stepY)
-				_ = sendMouse(winMouseInput{
+			nextY += -ev.DeltaY
+			stepY = int32(math.Trunc(nextY))
+			if stepY != 0 {
+				if err := sendMouse(winMouseInput{
 					MouseData: uint32(stepY),
 					Flags:     mouseEventFWheel,
-				})
+				}); err != nil {
+					return err
+				}
+				nextY -= float64(stepY)
 			}
 		}
+		nextX := accumX
 		if ev.DeltaX != 0 {
-			i.wheelAccumX += ev.DeltaX
-			if stepX := int32(math.Trunc(i.wheelAccumX)); stepX != 0 {
-				i.wheelAccumX -= float64(stepX)
-				_ = sendMouse(winMouseInput{
+			nextX += ev.DeltaX
+			if stepX := int32(math.Trunc(nextX)); stepX != 0 {
+				if err := sendMouse(winMouseInput{
 					MouseData: uint32(stepX),
 					Flags:     mouseEventFHWheel,
-				})
+				}); err != nil {
+					if stepY != 0 {
+						i.wheelAccumY = nextY
+						i.lastWheelAt = now
+					}
+					return err
+				}
+				nextX -= float64(stepX)
 			}
 		}
+		i.wheelAccumX = nextX
+		i.wheelAccumY = nextY
+		i.lastWheelAt = now
 		return nil
 
 	case protocol.InputKeyDown, protocol.InputKeyUp:
@@ -205,19 +231,26 @@ func (i *WindowsInjector) Inject(ctx context.Context, ev protocol.InputEvent) er
 		}
 		if ev.Kind == protocol.InputKeyDown {
 			if !isMod && len(ev.Modifiers) > 0 {
-				i.ensureSyntheticWinModsLocked(ev.Modifiers)
+				if err := i.ensureSyntheticWinModsLocked(ev.Modifiers); err != nil {
+					return err
+				}
+			}
+			scan, _, _ := procMapVirtualKey.Call(uintptr(vk), 0)
+			if err := sendKey(winKeybdInput{VK: vk, Scan: uint16(scan), Flags: flags}); err != nil {
+				return err
 			}
 			i.pressedKeys[vk] = struct{}{}
 			delete(i.syntheticMods, vk)
-			scan, _, _ := procMapVirtualKey.Call(uintptr(vk), 0)
-			return sendKey(winKeybdInput{VK: vk, Scan: uint16(scan), Flags: flags})
+			return nil
 		}
 
 		flags |= keyEventFKeyUp
-		delete(i.pressedKeys, vk)
-		delete(i.syntheticMods, vk)
 		scan, _, _ := procMapVirtualKey.Call(uintptr(vk), 0)
 		err := sendKey(winKeybdInput{VK: vk, Scan: uint16(scan), Flags: flags})
+		if err == nil {
+			delete(i.pressedKeys, vk)
+			delete(i.syntheticMods, vk)
+		}
 		if !isMod && len(i.syntheticMods) > 0 {
 			i.releaseSyntheticWinModsLocked(ev.Modifiers)
 		}
@@ -242,29 +275,41 @@ func parseWantedWinMods(modifiers []string) (ctrl, shift, alt, meta bool) {
 	return
 }
 
-func (i *WindowsInjector) ensureSyntheticWinModsLocked(modifiers []string) {
+func (i *WindowsInjector) ensureSyntheticWinModsLocked(modifiers []string) error {
 	wantCtrl, wantShift, wantAlt, wantMeta := parseWantedWinMods(modifiers)
-	pressIfMissing := func(want bool, left, right uint16) {
+	pressIfMissing := func(want bool, left, right uint16) error {
 		if !want {
-			return
+			return nil
 		}
 		_, hasL := i.pressedKeys[left]
 		_, hasR := i.pressedKeys[right]
 		if !hasL && !hasR {
-			i.pressedKeys[left] = struct{}{}
-			i.syntheticMods[left] = struct{}{}
 			var fl uint32
 			if isExtendedWindowsVK(left) {
 				fl |= keyEventFExtendedKey
 			}
 			scan, _, _ := procMapVirtualKey.Call(uintptr(left), 0)
-			_ = sendKey(winKeybdInput{VK: left, Scan: uint16(scan), Flags: fl})
+			if err := sendKey(winKeybdInput{VK: left, Scan: uint16(scan), Flags: fl}); err != nil {
+				return err
+			}
+			i.pressedKeys[left] = struct{}{}
+			i.syntheticMods[left] = struct{}{}
 		}
+		return nil
 	}
-	pressIfMissing(wantCtrl, vkLControl, vkRControl)
-	pressIfMissing(wantShift, vkLShift, vkRShift)
-	pressIfMissing(wantAlt, vkLMenu, vkRMenu)
-	pressIfMissing(wantMeta, vkLWin, vkRWin)
+	if err := pressIfMissing(wantCtrl, vkLControl, vkRControl); err != nil {
+		return err
+	}
+	if err := pressIfMissing(wantShift, vkLShift, vkRShift); err != nil {
+		return err
+	}
+	if err := pressIfMissing(wantAlt, vkLMenu, vkRMenu); err != nil {
+		return err
+	}
+	if err := pressIfMissing(wantMeta, vkLWin, vkRWin); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (i *WindowsInjector) releaseSyntheticWinModsLocked(stillWanted []string) {
@@ -275,16 +320,30 @@ func (i *WindowsInjector) releaseSyntheticWinModsLocked(stillWanted []string) {
 			(modVK == vkLMenu && wantAlt) ||
 			(modVK == vkLWin && wantMeta)
 		if !keep {
-			delete(i.syntheticMods, modVK)
-			delete(i.pressedKeys, modVK)
 			fl := uint32(keyEventFKeyUp)
 			if isExtendedWindowsVK(modVK) {
 				fl |= keyEventFExtendedKey
 			}
 			scan, _, _ := procMapVirtualKey.Call(uintptr(modVK), 0)
-			_ = sendKey(winKeybdInput{VK: modVK, Scan: uint16(scan), Flags: fl})
+			if err := sendKey(winKeybdInput{VK: modVK, Scan: uint16(scan), Flags: fl}); err == nil {
+				delete(i.syntheticMods, modVK)
+				delete(i.pressedKeys, modVK)
+			}
 		}
 	}
+}
+
+func (i *WindowsInjector) drainWheelAccum() (dx, dy float64) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if !i.lastWheelAt.IsZero() && time.Since(i.lastWheelAt) <= 350*time.Millisecond {
+		dx = i.wheelAccumX
+		dy = -i.wheelAccumY
+	}
+	i.wheelAccumX = 0
+	i.wheelAccumY = 0
+	i.lastWheelAt = time.Time{}
+	return dx, dy
 }
 
 func (i *WindowsInjector) ReleaseAll(_ context.Context) error {
@@ -315,7 +374,13 @@ func sendMouse(mi winMouseInput) error {
 	var in winInput
 	in.Type = inputTypeMouse
 	*(*winMouseInput)(unsafe.Pointer(&in.Data[0])) = mi
-	procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	n, _, err := procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	if n != 1 {
+		if err == syscall.Errno(0) {
+			return errors.New("Windows blocked input on this desktop")
+		}
+		return fmt.Errorf("SendInput: %w", err)
+	}
 	return nil
 }
 
@@ -323,7 +388,13 @@ func sendKey(ki winKeybdInput) error {
 	var in winInput
 	in.Type = inputTypeKeyboard
 	*(*winKeybdInput)(unsafe.Pointer(&in.Data[0])) = ki
-	procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	n, _, err := procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	if n != 1 {
+		if err == syscall.Errno(0) {
+			return errors.New("Windows blocked input on this desktop")
+		}
+		return fmt.Errorf("SendInput: %w", err)
+	}
 	return nil
 }
 
@@ -355,4 +426,86 @@ func winButtonFlags(btn protocol.MouseButton, pressed bool) (uint32, uint32) {
 		}
 		return mouseEventFLeftUp, 0
 	}
+}
+
+type inputBackend uint8
+
+const (
+	inputBackendNone inputBackend = iota
+	inputBackendNative
+	inputBackendService
+)
+
+// serviceInjector routes only secure/elevated input through the explicitly installed broker.
+// A rejected privileged command is never retried in a different authorization context.
+type serviceInjector struct {
+	native      *WindowsInjector
+	client      *windowsservice.Client
+	mu          sync.Mutex
+	lastBackend inputBackend
+}
+
+func (i *serviceInjector) BackendName() string   { return i.native.BackendName() }
+func (i *serviceInjector) Probe() (bool, string) { return i.native.Probe() }
+func (i *serviceInjector) getLastBackend() inputBackend {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.lastBackend
+}
+func (i *serviceInjector) setLastBackend(b inputBackend) {
+	i.mu.Lock()
+	i.lastBackend = b
+	i.mu.Unlock()
+}
+func (i *serviceInjector) Inject(ctx context.Context, e protocol.InputEvent) error {
+	if e.Kind == protocol.InputReleaseAll {
+		return i.ReleaseAll(ctx)
+	}
+	active := i.client.Active()
+	prev := i.getLastBackend()
+
+	// Route directly to the service on secure desktops, and keep fractional
+	// wheel events on the service while it is the active backend so sub-unit
+	// scroll deltas are not silently swallowed into the native accumulator.
+	if active && (windowsservice.NeedsSecureDesktop() || (e.Kind == protocol.InputMouseWheel && prev == inputBackendService)) {
+		forwarded := e
+		if prev == inputBackendNative {
+			if e.Kind == protocol.InputMouseWheel {
+				dx, dy := i.native.drainWheelAccum()
+				forwarded.DeltaX += dx
+				forwarded.DeltaY += dy
+			}
+			_ = i.native.ReleaseAll(ctx)
+		}
+		i.setLastBackend(inputBackendService)
+		return i.client.Inject(ctx, forwarded)
+	}
+
+	err := i.native.Inject(ctx, e)
+	if err != nil && active {
+		fallback := e
+		if e.Kind == protocol.InputMouseWheel {
+			dx, dy := i.native.drainWheelAccum()
+			fallback.DeltaX += dx
+			fallback.DeltaY += dy
+		}
+		_ = i.native.ReleaseAll(ctx)
+		i.setLastBackend(inputBackendService)
+		return i.client.Inject(ctx, fallback)
+	}
+	if err == nil {
+		if prev == inputBackendService && active {
+			_ = i.client.Inject(ctx, protocol.InputEvent{Kind: protocol.InputReleaseAll})
+		}
+		i.setLastBackend(inputBackendNative)
+	}
+	return err
+}
+func (i *serviceInjector) ReleaseAll(ctx context.Context) error {
+	i.setLastBackend(inputBackendNone)
+	nativeErr := i.native.ReleaseAll(ctx)
+	if i.client.Active() {
+		return errors.Join(nativeErr, i.client.Inject(ctx, protocol.InputEvent{Kind: protocol.InputReleaseAll}))
+	}
+	return nativeErr
 }

@@ -4,7 +4,6 @@ package clipboard
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"runtime"
 	"syscall"
@@ -37,7 +36,6 @@ var (
 const (
 	cfUnicodeText = 13
 	gmemMoveable  = 0x0002
-	maxClipUTF16  = 2 * 1024 * 1024 // 2M UTF-16 code units safety bound
 )
 
 // SystemSyncer integrates directly with the Win32 clipboard via user32.dll /
@@ -125,10 +123,29 @@ func (s *SystemSyncer) Read(_ context.Context) (Item, error) {
 	}
 	for _, name := range []string{"CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"} {
 		format := registerClipboardFormat(name)
-		value, err := readWinData(format, 4)
-		if err == nil && len(value) == 4 && uint32LE(value, 0) == 0 {
+		if format == 0 {
+			continue
+		}
+		available, _, _ := procIsClipboardFmtAvail.Call(format)
+		if available == 0 {
+			continue
+		}
+		// GlobalSize may be larger than 4 due to heap allocation padding.
+		value, err := readWinData(format, 64)
+		if err != nil || (len(value) >= 4 && uint32LE(value, 0) == 0) {
 			return Item{Sensitive: true}, nil
 		}
+	}
+	if available, _, _ := procIsClipboardFmtAvail.Call(15); available != 0 {
+		data, err := readWinData(15, MaxPlatformBytes)
+		if err != nil {
+			return Item{}, err
+		}
+		paths, err := decodeHDROP(data)
+		if err != nil {
+			return Item{}, err
+		}
+		return fileReferenceItem(paths)
 	}
 	for _, candidate := range []struct {
 		format uintptr
@@ -269,16 +286,7 @@ func (s *SystemSyncer) WriteFiles(_ context.Context, paths []string) error {
 	if err := validateFilePaths(paths); err != nil {
 		return err
 	}
-	// DROPFILES followed by a double-NUL terminated UTF-16 file list.
-	data := make([]byte, 20)
-	binary.LittleEndian.PutUint32(data, 20)
-	binary.LittleEndian.PutUint32(data[16:], 1)
-	for _, path := range paths {
-		for _, unit := range append(utf16.Encode([]rune(path)), 0) {
-			data = append(data, byte(unit), byte(unit>>8))
-		}
-	}
-	data = append(data, 0, 0)
+	data := encodeHDROP(paths)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	owner, err := clipboardOwnerWindow()
@@ -295,6 +303,17 @@ func (s *SystemSyncer) WriteFiles(_ context.Context, paths []string) error {
 		return errors.New("win32 EmptyClipboard failed")
 	}
 	return setWinData(15, data)
+}
+
+func (s *SystemSyncer) ReadFiles(ctx context.Context) ([]string, error) {
+	item, err := s.Read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if item.MIMEType != FileReferenceMIME {
+		return nil, nil
+	}
+	return DecodeFileReferences(item)
 }
 
 func (s *SystemSyncer) Watch(ctx context.Context) (<-chan Item, error) {

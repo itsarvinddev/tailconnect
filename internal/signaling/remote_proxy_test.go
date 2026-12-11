@@ -115,7 +115,7 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 	// 3. POST /api/remote/https/tailassist-1.../api/rooms/rm_1/join should fall
 	// back to WireGuard :80 and preserve the JSON request body intact.
 	payload := `{"pin":"015581","display_name":"Arvind"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/remote/https/tailassist-1.tailabc123.ts.net/api/rooms/rm_1/join", bytes.NewBufferString(payload))
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/remote/https/tailassist-1.tailabc123.ts.net/api/rooms/rm_1/join", bytes.NewBufferString(payload))
 	req.RemoteAddr = "127.0.0.1:51234"
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "http://127.0.0.1:7443")
@@ -133,7 +133,7 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 	}
 
 	// 4. Subsequent request within TTL skips the failing :443 attempt immediately.
-	req2 := httptest.NewRequest(http.MethodGet, "/api/remote/https/tailassist-1.tailabc123.ts.net/api/health", nil)
+	req2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7443/api/remote/https/tailassist-1.tailabc123.ts.net/api/health", nil)
 	req2.RemoteAddr = "127.0.0.1:51235"
 	rec2 := httptest.NewRecorder()
 	srv.ServeHTTP(rec2, req2)
@@ -145,7 +145,7 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 	}
 
 	// 5. Probe with explicit https:// tailnet URL also falls back to http :80.
-	probeReq := httptest.NewRequest(http.MethodGet, "/api/remote/probe?target=https://tailassist-1.tailabc123.ts.net", nil)
+	probeReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7443/api/remote/probe?target=https://tailassist-1.tailabc123.ts.net", nil)
 	probeReq.RemoteAddr = "127.0.0.1:51236"
 	probeRec := httptest.NewRecorder()
 	srv.ServeHTTP(probeRec, probeReq)
@@ -204,24 +204,45 @@ func TestTeamViewerDirectConnectAndJoinByPIN(t *testing.T) {
 		t.Fatalf("unexpected direct connect response: %+v", connResp)
 	}
 
-	// 3. Join-by-PIN works using only the 6-digit PIN without knowing room_id or token.
-	pinBody := `{"pin":"` + connResp.PIN + `","display_name":"iPad"}`
-	pinReq := httptest.NewRequest(http.MethodPost, "/api/rooms/join-by-pin", bytes.NewBufferString(pinBody))
-	pinReq.RemoteAddr = "198.51.100.26:43212"
-	pinRec := httptest.NewRecorder()
-	srv.GuestHandler().ServeHTTP(pinRec, pinReq)
-	if pinRec.Code != http.StatusAccepted {
-		t.Fatalf("expected 202 Accepted on join-by-pin, got %d: %s", pinRec.Code, pinRec.Body.String())
+	// 3a. Anonymous internet caller cannot discover a private_tailnet room via join-by-pin (401).
+	pinBody := `{"pin":"` + connResp.PIN + `","display_name":"Stranger"}`
+	anonReq := httptest.NewRequest(http.MethodPost, "/api/rooms/join-by-pin", bytes.NewBufferString(pinBody))
+	anonReq.RemoteAddr = "198.51.100.26:43212"
+	anonRec := httptest.NewRecorder()
+	srv.GuestHandler().ServeHTTP(anonRec, anonReq)
+	if anonRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for anonymous join-by-pin against private_tailnet room, got %d: %s", anonRec.Code, anonRec.Body.String())
+	}
+
+	// 3b. Loopback / verified tailnet caller CAN join the private_tailnet room by PIN.
+	localPinReq := httptest.NewRequest(http.MethodPost, "/api/rooms/join-by-pin", bytes.NewBufferString(`{"pin":"`+connResp.PIN+`","display_name":"iPad"}`))
+	localPinReq.RemoteAddr = "127.0.0.1:43212"
+	localPinRec := httptest.NewRecorder()
+	srv.GuestHandler().ServeHTTP(localPinRec, localPinReq)
+	if localPinRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted on tailnet/loopback join-by-pin, got %d: %s", localPinRec.Code, localPinRec.Body.String())
 	}
 	var pinResp struct {
 		RoomID string `json:"room_id"`
 		Token  string `json:"token"`
 	}
-	if err := json.Unmarshal(pinRec.Body.Bytes(), &pinResp); err != nil {
+	if err := json.Unmarshal(localPinRec.Body.Bytes(), &pinResp); err != nil {
 		t.Fatalf("decode join-by-pin response: %v", err)
 	}
 	if pinResp.RoomID != connResp.RoomID || pinResp.Token != connResp.Token {
 		t.Fatalf("join-by-pin returned mismatched room/token: %+v vs %+v", pinResp, connResp)
+	}
+
+	// 3c. Once upgraded to guest_funnel, an external internet caller CAN join by PIN.
+	if _, err := mgr.SetRoomMode(connResp.RoomID, "guest_funnel"); err != nil {
+		t.Fatalf("SetRoomMode guest_funnel: %v", err)
+	}
+	funnelPinReq := httptest.NewRequest(http.MethodPost, "/api/rooms/join-by-pin", bytes.NewBufferString(`{"pin":"`+connResp.PIN+`","display_name":"External Guest"}`))
+	funnelPinReq.RemoteAddr = "198.51.100.27:43213"
+	funnelPinRec := httptest.NewRecorder()
+	srv.GuestHandler().ServeHTTP(funnelPinRec, funnelPinReq)
+	if funnelPinRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted for external join-by-pin on guest_funnel room, got %d: %s", funnelPinRec.Code, funnelPinRec.Body.String())
 	}
 }
 
@@ -246,9 +267,17 @@ func TestShouldDialViaTsnetDistinguishesOwnTailnetSharedPeersAndCrossAccountFunn
 		t.Fatal("expected machine on own tailnet suffix to dial via tsnet")
 	}
 
-	// 3. Explicit Funnel port (:8443 or :10000) ALWAYS dials over public HTTPS, never private tsnet.
-	if useTsnet, _, _ := srv.shouldDialViaTsnet(ctx, "tailassist-1.tailabc123.ts.net:8443", "tailassist-1.tailabc123.ts.net"); useTsnet {
-		t.Fatal("expected :8443 Funnel target to bypass private tsnet and use public HTTPS")
+	// 3. Same-tailnet peer on :8443 dials directly over tsnet WireGuard (avoiding
+	// public Funnel cloud detour on LAN/same-tailnet transfers), while foreign
+	// :8443 Funnel hosts and :10000 TURN endpoints stay on public HTTPS/TLS.
+	if useTsnet, dialIP, _ := srv.shouldDialViaTsnet(ctx, "tailassist-1.tailabc123.ts.net:8443", "tailassist-1.tailabc123.ts.net"); !useTsnet || dialIP != "100.64.1.53" {
+		t.Fatalf("expected own-tailnet :8443 peer to stay on direct tsnet IP 100.64.1.53, got useTsnet=%v dialIP=%q", useTsnet, dialIP)
+	}
+	if useTsnet, _, _ := srv.shouldDialViaTsnet(ctx, "friend.tail999abc.ts.net:8443", "friend.tail999abc.ts.net"); useTsnet {
+		t.Fatal("expected foreign :8443 Funnel target to bypass private tsnet and use public HTTPS")
+	}
+	if useTsnet, _, _ := srv.shouldDialViaTsnet(ctx, "tailassist-1.tailabc123.ts.net:10000", "tailassist-1.tailabc123.ts.net"); useTsnet {
+		t.Fatal("expected :10000 TURN target to bypass private tsnet HTTP proxy")
 	}
 	if useTsnet, _, _ := srv.shouldDialViaTsnet(ctx, "friend.tail999abc.ts.net:10000", "friend.tail999abc.ts.net"); useTsnet {
 		t.Fatal("expected :10000 Funnel target to bypass private tsnet and use public HTTPS")
@@ -262,5 +291,47 @@ func TestShouldDialViaTsnetDistinguishesOwnTailnetSharedPeersAndCrossAccountFunn
 	// 5. Direct Tailscale CGNAT IP still dials over tsnet.
 	if useTsnet, dialIP, _ := srv.shouldDialViaTsnet(ctx, "100.64.1.53", "100.64.1.53"); !useTsnet || dialIP != "100.64.1.53" {
 		t.Fatalf("expected Tailscale CGNAT IP to dial via tsnet, got useTsnet=%v dialIP=%q", useTsnet, dialIP)
+	}
+}
+
+func TestFormatRemoteDialErrorAndPublicIPFilter(t *testing.T) {
+	dnsNotFound := &net.DNSError{Err: "no such host", Name: "tailassist.taildef456.ts.net", IsNotFound: true}
+	msg := formatRemoteDialError("https", "tailassist.taildef456.ts.net", "tailassist.taildef456.ts.net", false, dnsNotFound)
+	if !bytes.Contains([]byte(msg), []byte("Public Guest Funnel")) {
+		t.Fatalf("expected actionable Funnel guidance for foreign ts.net NXDOMAIN, got %q", msg)
+	}
+
+	ownMsg := formatRemoteDialError("https", "tailassist-1.tailabc123.ts.net", "tailassist-1.tailabc123.ts.net", true, dnsNotFound)
+	if bytes.Contains([]byte(ownMsg), []byte("different Tailscale account")) {
+		t.Fatalf("same-tailnet error should not claim foreign account, got %q", ownMsg)
+	}
+
+	if !isPublicRoutableIP(net.ParseIP("198.51.100.10")) {
+		t.Fatal("expected public IPv4 to be allowed")
+	}
+	for _, blocked := range []string{"127.0.0.1", "10.0.0.1", "192.168.1.5", "169.254.169.254", "100.64.0.5", "::1", "fe80::1"} {
+		if isPublicRoutableIP(net.ParseIP(blocked)) {
+			t.Fatalf("expected non-public IP %s to be rejected", blocked)
+		}
+	}
+
+	gotIP := selectPublicRoutableIP([]net.IPAddr{
+		{IP: net.ParseIP("127.0.0.1")},
+		{IP: net.ParseIP("2a00:dd80:3e::47e")},
+		{IP: net.ParseIP("176.58.90.46")},
+	})
+	if gotIP != "176.58.90.46" {
+		t.Fatalf("expected IPv4 public Funnel IP preferred, got %q", gotIP)
+	}
+
+	srv := NewServer(ServerConfig{})
+	defer func() { _ = srv.Close() }()
+	srv.setCachedFunnelIP("tailassist.taildef456.ts.net.", "176.58.90.46", 60e9)
+	if ip := srv.getCachedFunnelIP("tailassist.taildef456.ts.net"); ip != "176.58.90.46" {
+		t.Fatalf("expected cached Funnel IP 176.58.90.46, got %q", ip)
+	}
+	srv.evictCachedFunnelIP("tailassist.taildef456.ts.net")
+	if ip := srv.getCachedFunnelIP("tailassist.taildef456.ts.net"); ip != "" {
+		t.Fatalf("expected evicted Funnel IP empty, got %q", ip)
 	}
 }

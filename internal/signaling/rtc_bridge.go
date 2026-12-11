@@ -2,16 +2,17 @@ package signaling
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/capture"
+	"github.com/itsarvinddev/tailassist/internal/clipboard"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/notify"
 	"github.com/itsarvinddev/tailassist/internal/overlay"
@@ -101,8 +102,11 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				}
 			}
 		case "quality_override":
+			granted := peerID == hostParticipantID || s.inputGuard.CanInject(peerID)
+			if !granted {
+				break
+			}
 			applied := s.applyManualQualityOverride(roomID, msg.QualityOverride, time.Now())
-			granted := s.inputGuard.CanInject(peerID)
 			s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
 				Kind:            "quality_override",
 				InputGranted:    &granted,
@@ -151,6 +155,9 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			}
 			return s.handleAndBroadcastAnnotation(ctx, roomID, peerID, *msg.Annotation)
 		case "stream_prefs":
+			if !s.inputGuard.CanInject(peerID) && peerID != hostParticipantID && peerID != rtc.HostMeetPeerID {
+				return nil
+			}
 			if msg.StreamPrefs == nil {
 				return nil
 			}
@@ -225,8 +232,8 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 
 	_ = router.Register(rtc.ChannelClipboard, func(ctx context.Context, peerID string, payload []byte) error {
 		roomID := getPeerRoom(peerID)
-		if !s.hasActiveRemoteControl(roomID) {
-			return nil
+		if !s.canSyncClipboard(roomID, peerID) {
+			return errors.New("active remote control permission is required for clipboard sync")
 		}
 		var ev protocol.ClipboardEvent
 		if err := protocol.DecodeJSON(payload, &ev); err != nil {
@@ -235,12 +242,19 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		if err := ev.Validate(); err != nil {
 			return err
 		}
-		decoded, err := base64.StdEncoding.DecodeString(ev.ContentBase64)
+		decoded, err := decodeClipboardContent(ev.ContentBase64)
 		if err != nil {
 			return err
 		}
-		_, _, _, _ = s.applyClipboardUpdate(ctx, roomID, peerID, ev.MIMEType, decoded, ev.Sensitive)
-		return nil
+		if ev.ByteSize != int64(len(decoded)) || !strings.EqualFold(ev.SHA256, clipboard.ComputeSHA256(decoded)) {
+			return errors.New("clipboard integrity check failed")
+		}
+		_, _, _, applyErr := s.applyClipboardUpdate(ctx, roomID, peerID, ev.MIMEType, decoded, ev.Sensitive)
+		return applyErr
+	})
+
+	_ = router.Register(rtc.ChannelFileData, func(ctx context.Context, peerID string, payload []byte) error {
+		return s.handleRTCFileData(ctx, getPeerRoom(peerID), peerID, payload)
 	})
 
 	s.rtc = rtc.NewManager(rtc.ManagerConfig{
@@ -318,26 +332,31 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 					}
 				}
 			case rtc.ChannelFiles:
-				// Replay current room-scoped transfers so viewers immediately see shared files.
+				// Replay current room-scoped transfers so viewers immediately see shared files,
+				// preserving ClipboardExport recipient authorization boundaries.
 				if s.files != nil {
+					actor := canonicalActorID(peerID)
 					for _, tr := range s.files.ListTransfersForRoom(roomID) {
+						if tr.ClipboardExport && !(actor == hostParticipantID || slices.Contains(tr.ClipboardRecipients, actor) && s.canSyncClipboard(roomID, actor) && s.shouldWriteHostClipboard(roomID, actor)) {
+							continue
+						}
 						if raw, err := json.Marshal(toProtocolTransfer(tr)); err == nil {
 							_ = s.rtc.SendToPeer(context.Background(), roomID, peerID, rtc.ChannelFiles, raw)
 						}
 					}
 				}
+			case rtc.ChannelFileData:
+				s.sendFileDataReady(context.Background(), roomID, peerID)
 			case rtc.ChannelClipboard:
 				// Only auto-replay clipboard when remote control is actively granted.
-				if !s.hasActiveRemoteControl(roomID) {
+				if !s.canSyncClipboard(roomID, peerID) {
 					break
 				}
-				s.clipboardMu.RLock()
 				var latest *protocol.ClipboardEvent
-				if len(s.clipboardHistory) > 0 {
-					ev := s.clipboardHistory[0]
+				if events := s.roomClipboardEvents(roomID, peerID); len(events) > 0 {
+					ev := events[0]
 					latest = &ev
 				}
-				s.clipboardMu.RUnlock()
 				if latest != nil {
 					if raw, err := json.Marshal(latest); err == nil {
 						_ = s.rtc.SendToPeer(context.Background(), roomID, peerID, rtc.ChannelClipboard, raw)
@@ -369,7 +388,11 @@ func (s *Server) applyRoomTransportPolicy(roomID string) {
 	if err != nil {
 		return
 	}
-	s.rtc.SetRoomTailnetOnly(roomID, room.Mode != protocol.RoomModeGuestFunnel)
+	// If public Tailscale Funnel is active on this host, external guests may
+	// join even an already-open room via Funnel (:8443), so keep public/TURN
+	// ICE candidates enabled.
+	funnelActive := s.node != nil && s.node.Status().FunnelActive
+	s.rtc.SetRoomTailnetOnly(roomID, room.Mode == protocol.RoomModePrivateTailnet && !funnelActive)
 }
 
 func (s *Server) handleHostSignalingEnvelope(ctx context.Context, client *wsClient, env protocol.SignalEnvelope) bool {
@@ -516,9 +539,14 @@ func (s *Server) executePanicRevoke(ctx context.Context, source string) (uint64,
 		revokedRoomPeers = grantedBefore
 	}
 
-	if err := s.inputGuard.PanicRevoke(ctx, s.injector); err != nil && !errors.Is(err, input.ErrNotImplemented) {
-		return 0, 0, err
+	// Revoke local input guard and release all held keys FIRST so Panic Cut is
+	// never delayed by native secure-desktop IPC or OS setup prompts.
+	panicCount, panicErr := uint64(0), s.inputGuard.PanicRevoke(ctx, s.injector)
+	s.revokeSecureDesktop()
+	if panicErr != nil && !errors.Is(panicErr, input.ErrNotImplemented) {
+		return 0, 0, panicErr
 	}
+	_ = panicCount
 	s.closeInjectorIfIdle()
 	if s.overlay != nil {
 		s.overlay.SetRemoteControl(false, nil, false)
@@ -554,7 +582,7 @@ func (s *Server) executePanicRevoke(ctx context.Context, source string) (uint64,
 		s.broadcastRoomShareState(ctx, room.ID)
 	}
 
-	panicCount := s.inputGuard.PanicCount()
+	panicCount = s.inputGuard.PanicCount()
 	if s.store != nil {
 		_ = s.store.AppendAuditLog(ctx, storage.AuditLogRecord{
 			ActorID:    "p_host",
@@ -810,6 +838,9 @@ func (s *Server) releaseInjectorIfIdle(ctx context.Context) {
 }
 
 func (s *Server) closeInjectorIfIdle() {
+	if len(s.inputGuard.GrantedPeers()) == 0 {
+		s.revokeSecureDesktop()
+	}
 	if s.injector == nil || len(s.inputGuard.GrantedPeers()) > 0 {
 		return
 	}

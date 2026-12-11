@@ -377,7 +377,7 @@ func TestPhase3ViewerRoomTransfersOverGuestHandler(t *testing.T) {
 	}
 	qs := "?token=" + room.Token + "&participant_id=" + viewer.ID
 
-	// Viewer offers a file via GuestHandler -> Host approves -> Viewer uploads -> downloads back.
+	// Approved viewer creates a file transfer via GuestHandler -> auto-approved immediately -> uploads -> downloads back.
 	data := []byte("viewer-to-host-verified-file")
 	sum := sha256.Sum256(data)
 	offerBody, _ := json.Marshal(protocol.CreateTransferRequest{
@@ -395,8 +395,11 @@ func TestPhase3ViewerRoomTransfersOverGuestHandler(t *testing.T) {
 	if tr.SenderPeerID != viewer.ID {
 		t.Fatalf("expected sender_peer_id=%s, got %q", viewer.ID, tr.SenderPeerID)
 	}
+	if tr.Status != "approved" {
+		t.Fatalf("expected approved room transfer to auto-approve immediately, got %q", tr.Status)
+	}
 
-	// Host approves on Host mux.
+	// Host approve endpoint remains idempotent on already-approved room transfers.
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/transfers/"+tr.ID+"/approve", nil))
 	if rec.Code != http.StatusOK {
@@ -540,7 +543,12 @@ func TestPhase3ViewerRoomChatAndClipboardWithOSSync(t *testing.T) {
 		t.Fatalf("unexpected guest chat history: %+v", hist)
 	}
 
-	// Approved viewer syncs clipboard -> applied to room AND written to Host OS ClipboardSyncer.
+	// Clipboard access additionally requires this viewer's own control grant.
+	if _, err := mgr.SetParticipantInputGrant(room.ID, viewer.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	srv.inputGuard.Grant(viewer.ID)
+	// Controlling viewer syncs clipboard -> applied to room AND written to Host OS ClipboardSyncer.
 	cbBody, _ := json.Marshal(protocol.ClipboardSyncRequest{
 		MIMEType:      "text/plain",
 		ContentBase64: base64.StdEncoding.EncodeToString([]byte("paste-to-host-ok")),

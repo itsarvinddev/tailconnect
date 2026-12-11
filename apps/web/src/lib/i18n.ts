@@ -25,6 +25,22 @@ const DICTS: Record<LocaleCode, LocaleDict> = {
   'zh-Hant': zhHant,
 };
 
+let hostTranslationsLoading: Promise<void> | null = null;
+/** Keep optional host-only strings off the guest landing path. */
+export function loadHostTranslations(): Promise<void> {
+  hostTranslationsLoading ??= import('../locales/hostFeatures')
+    .then(({ hostTranslations }) => {
+      for (const code of Object.keys(hostTranslations) as Array<keyof typeof hostTranslations>) {
+        Object.assign(DICTS[code], hostTranslations[code]);
+      }
+    })
+    .catch((err: unknown) => {
+      hostTranslationsLoading = null;
+      throw err;
+    });
+  return hostTranslationsLoading;
+}
+
 /** Native language names, shown in the language switcher. */
 export const LOCALE_LABELS: Record<LocaleCode, string> = {
   en: 'English',
@@ -157,4 +173,23 @@ export function useI18n(): I18n {
   const change = useCallback((next: LocaleCode) => setLocale(next), []);
 
   return { t, locale, setLocale: change, locales: LOCALE_CODES, labels: LOCALE_LABELS };
+}
+
+/** Host controls progressively load their locale while English remains available. */
+export function useHostI18n(): I18n {
+  const i18n = useI18n();
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    if (i18n.locale === 'en') return;
+    let active = true;
+    void loadHostTranslations()
+      .then(() => {
+        if (active) refresh((value) => value + 1);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [i18n.locale]);
+  return i18n;
 }

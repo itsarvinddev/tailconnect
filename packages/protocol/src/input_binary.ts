@@ -109,7 +109,12 @@ export function canEncodeInputBinary(ev: InputEvent): boolean {
       return true;
     case 'key_down':
     case 'key_up':
-      return typeof ev.hid_code === 'number' && ev.hid_code > 0 && ev.hid_code <= 0xffff;
+      return (
+        typeof ev.hid_code === 'number' &&
+        Number.isInteger(ev.hid_code) &&
+        ev.hid_code > 0 &&
+        ev.hid_code <= 0xffff
+      );
     default:
       return false;
   }
@@ -157,7 +162,9 @@ export function encodeInputBinary(ev: InputEvent): ArrayBuffer | null {
     case 'key_down':
     case 'key_up': {
       const hid = ev.hid_code;
-      if (typeof hid !== 'number' || hid <= 0 || hid > 0xffff) return null;
+      if (typeof hid !== 'number' || !Number.isInteger(hid) || hid <= 0 || hid > 0xffff) {
+        return null;
+      }
       const buf = new ArrayBuffer(5);
       const view = new DataView(buf);
       view.setUint8(0, ev.kind === 'key_down' ? BIN_KEY_DOWN : BIN_KEY_UP);
@@ -173,7 +180,7 @@ export function encodeInputBinary(ev: InputEvent): ArrayBuffer | null {
 
 /** Reports whether `payload` begins with a binary input frame discriminator. */
 export function isBinaryInputFrame(payload: Uint8Array | ArrayBuffer | null | undefined): boolean {
-  if (!payload) return false;
+  if (!payload || payload.byteLength === 0) return false;
   const first = payload instanceof ArrayBuffer ? new Uint8Array(payload, 0, 1)[0] : payload[0];
   return (
     first === BIN_MOUSE_MOVE ||

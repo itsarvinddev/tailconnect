@@ -4,13 +4,16 @@ import {
   type DisplayManagerStatus,
   type DisplayMode,
   displayManager,
+  displayModeKey,
   formatManagedMode,
   matchingDisplayMode,
   viewerDisplayMode,
 } from '../../lib/displayManager';
+import { useHostI18n } from '../../lib/i18n';
 
 /** Host-only controls; API enforces host identity for every display change. */
 export function DisplayManagerPanel() {
+  const { t } = useHostI18n();
   const [status, setStatus] = useState<DisplayManagerStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -18,13 +21,16 @@ export function DisplayManagerPanel() {
   const [height, setHeight] = useState(1080);
   const [scale, setScale] = useState(1);
   const [refreshHz, setRefreshHz] = useState(60);
-  const refresh = useCallback(async () => {
+  const [approveDriver, setApproveDriver] = useState(false);
+  const refresh = useCallback(async (): Promise<boolean> => {
     try {
       setStatus(await displayManager.status());
+      return true;
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Display query failed');
+      setNotice(err instanceof Error ? err.message : t('host.displayQueryFailed'));
+      return false;
     }
-  }, []);
+  }, [t]);
   useEffect(() => {
     void refresh();
   }, [refresh]);
@@ -35,10 +41,12 @@ export function DisplayManagerPanel() {
     setNotice('');
     try {
       await action();
-      await refresh();
-      setNotice(message);
+      const refreshed = await refresh();
+      if (refreshed) {
+        setNotice(message);
+      }
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Display change failed');
+      setNotice(err instanceof Error ? err.message : t('host.displayChangeFailed'));
     } finally {
       setBusy(false);
     }
@@ -54,21 +62,54 @@ export function DisplayManagerPanel() {
       <div className="flex items-center justify-between">
         <span className="flex items-center gap-2 text-xs font-semibold text-ink">
           <Monitor className="h-4 w-4" />
-          Display management
+          {t('host.displayManagement')}
         </span>
         <button
           type="button"
           disabled={busy}
           onClick={() => void refresh()}
           className="text-ink-3 hover:text-ink disabled:opacity-50"
-          aria-label="Refresh display modes"
+          aria-label={t('host.refreshDisplays')}
         >
           <RefreshCw className="h-3.5 w-3.5" />
         </button>
       </div>
       {status?.hint && <p className="text-[11px] text-ink-3">{status.hint}</p>}
+      {status?.can_install_driver && (
+        <div className="space-y-2 rounded border border-line p-3">
+          <label className="flex items-start gap-2 text-[11px] text-ink-2">
+            <input
+              type="checkbox"
+              checked={approveDriver}
+              disabled={busy}
+              onChange={(e) => setApproveDriver(e.target.checked)}
+            />
+            {t('host.driverConsent')}
+          </label>
+          <button
+            type="button"
+            disabled={busy || !approveDriver}
+            className="rounded border border-line-strong px-3 py-1.5 text-xs disabled:opacity-50"
+            onClick={() =>
+              void perform(async () => {
+                await displayManager.installDriver();
+                setApproveDriver(false);
+              }, t('host.ready'))
+            }
+          >
+            {t('host.installDriver')}
+          </button>
+        </div>
+      )}
       {status?.displays.map((d) => {
         const matched = matchingDisplayMode(d.modes, viewer.width, viewer.height, viewer.scale);
+        const seenModeKeys = new Set<string>();
+        const uniqueModes = d.modes.filter((m) => {
+          const key = displayModeKey(m);
+          if (seenModeKeys.has(key)) return false;
+          seenModeKeys.add(key);
+          return true;
+        });
         return (
           <div key={d.id} className="space-y-2 rounded-md border border-line p-3">
             <div className="flex items-center justify-between gap-2 text-xs">
@@ -77,10 +118,10 @@ export function DisplayManagerPanel() {
                 <button
                   type="button"
                   disabled={busy}
-                  aria-label={`Remove ${d.name}`}
+                  aria-label={t('host.removeDisplay', { name: d.name })}
                   className="text-danger-text disabled:opacity-50"
                   onClick={() =>
-                    void perform(() => displayManager.remove(d.id), 'Virtual display removed')
+                    void perform(() => displayManager.remove(d.id), t('host.displayRemoved'))
                   }
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -92,21 +133,25 @@ export function DisplayManagerPanel() {
               <>
                 <select
                   disabled={busy}
-                  aria-label={`Mode for ${d.name}`}
+                  aria-label={t('host.displayModeFor', { name: d.name })}
                   className="h-7 w-full rounded border border-line bg-inset px-2 text-[11px] text-ink"
-                  value={JSON.stringify(d.current)}
+                  value={displayModeKey(d.current)}
                   onChange={(e) => {
-                    const next = JSON.parse(e.target.value) as DisplayMode;
-                    void perform(() => displayManager.setMode(d.id, next), 'Display mode applied');
+                    const next = uniqueModes.find((m) => displayModeKey(m) === e.target.value);
+                    if (next)
+                      void perform(
+                        () => displayManager.setMode(d.id, next),
+                        t('host.displayModeApplied'),
+                      );
                   }}
                 >
-                  {!d.modes.some((m) => JSON.stringify(m) === JSON.stringify(d.current)) && (
-                    <option value={JSON.stringify(d.current)}>
+                  {!uniqueModes.some((m) => displayModeKey(m) === displayModeKey(d.current)) && (
+                    <option value={displayModeKey(d.current)}>
                       {formatManagedMode(d.current)}
                     </option>
                   )}
-                  {d.modes.map((m) => (
-                    <option key={JSON.stringify(m)} value={JSON.stringify(m)}>
+                  {uniqueModes.map((m) => (
+                    <option key={displayModeKey(m)} value={displayModeKey(m)}>
                       {formatManagedMode(m)}
                     </option>
                   ))}
@@ -114,21 +159,21 @@ export function DisplayManagerPanel() {
                 <button
                   type="button"
                   disabled={busy || !matched}
-                  title={
-                    matched
-                      ? formatManagedMode(matched)
-                      : 'This display does not advertise a mode matching your screen.'
-                  }
+                  title={matched ? formatManagedMode(matched) : t('host.noMatchingMode')}
                   className="text-[11px] text-accent-text disabled:text-ink-3 disabled:opacity-60"
                   onClick={() => {
                     if (matched)
                       void perform(
                         () => displayManager.setMode(d.id, matched),
-                        'Display now matches your screen',
+                        t('host.displayMatched'),
                       );
                   }}
                 >
-                  Match my screen ({viewer.width} × {viewer.height}, {viewer.scale}×)
+                  {t('host.matchMyScreen', {
+                    width: viewer.width,
+                    height: viewer.height,
+                    scale: viewer.scale,
+                  })}
                 </button>
               </>
             )}
@@ -137,14 +182,14 @@ export function DisplayManagerPanel() {
       })}
       {status?.can_create && (
         <div className="space-y-2 border-t border-line pt-3">
-          <p className="text-[11px] text-ink-2">Create a virtual display</p>
+          <p className="text-[11px] text-ink-2">{t('host.createVirtualDisplay')}</p>
           <div className="grid grid-cols-2 gap-2">
             <label className="text-[10px] text-ink-3">
-              Width
+              {t('host.width')}
               <input
                 type="number"
                 min={320}
-                max={4096}
+                max={8192 / scale}
                 value={width}
                 disabled={busy}
                 onChange={(e) => setWidth(Number(e.target.value))}
@@ -152,11 +197,11 @@ export function DisplayManagerPanel() {
               />
             </label>
             <label className="text-[10px] text-ink-3">
-              Height
+              {t('host.height')}
               <input
                 type="number"
                 min={200}
-                max={4096}
+                max={8192 / scale}
                 value={height}
                 disabled={busy}
                 onChange={(e) => setHeight(Number(e.target.value))}
@@ -164,7 +209,7 @@ export function DisplayManagerPanel() {
               />
             </label>
             <label className="text-[10px] text-ink-3">
-              Scale
+              {t('host.scale')}
               <select
                 value={scale}
                 disabled={busy}
@@ -176,7 +221,7 @@ export function DisplayManagerPanel() {
               </select>
             </label>
             <label className="text-[10px] text-ink-3">
-              Refresh rate
+              {t('host.refreshRate')}
               <select
                 value={refreshHz}
                 disabled={busy}
@@ -193,25 +238,22 @@ export function DisplayManagerPanel() {
             type="button"
             disabled={busy}
             onClick={() =>
-              void perform(() => displayManager.create(mode), 'Virtual display created')
+              void perform(() => displayManager.create(mode), t('host.displayCreated'))
             }
             className="flex items-center gap-1 text-[11px] text-accent-text disabled:opacity-50"
           >
             <Plus className="h-3 w-3" />
-            Create display
+            {t('host.createDisplay')}
           </button>
           <button
             type="button"
             disabled={busy}
             className="text-[11px] text-accent-text disabled:opacity-50"
             onClick={() =>
-              void perform(
-                () => displayManager.create(viewer),
-                'Virtual display created to match your screen',
-              )
+              void perform(() => displayManager.create(viewer), t('host.displayCreatedMatched'))
             }
           >
-            Create to match my screen
+            {t('host.createDisplayMatched')}
           </button>
         </div>
       )}

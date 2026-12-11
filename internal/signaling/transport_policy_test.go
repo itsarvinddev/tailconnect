@@ -20,6 +20,7 @@ func TestApplyRoomTransportPolicyScopesTailnetEnforcement(t *testing.T) {
 	}{
 		{name: "private tailnet rooms stay on the tunnel", mode: protocol.RoomModePrivateTailnet, want: true},
 		{name: "guest funnel rooms keep public candidates", mode: protocol.RoomModeGuestFunnel, want: false},
+		{name: "direct network rooms retain LAN and VPN candidates", mode: protocol.RoomModeDirectNetwork, want: false},
 	}
 
 	for _, tc := range cases {

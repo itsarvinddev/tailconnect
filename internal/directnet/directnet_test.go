@@ -89,3 +89,108 @@ func TestTokenAndCertificatePersist(t *testing.T) {
 		t.Fatal("certificate changed")
 	}
 }
+
+func TestRotationRevokesOldLinksAndCookies(t *testing.T) {
+	m := New(t.TempDir(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	st, err := m.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}, Jar: jar}
+	resp, err := client.Get(st.URLs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	next, err := m.RotateToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{st.URLs[0], "https://" + st.Address + "/"} {
+		resp, err = client.Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 401 {
+			t.Fatalf("revoked credential accepted: %d", resp.StatusCode)
+		}
+	}
+	resp, err = client.Get(next.URLs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 204 {
+		t.Fatal("new link rejected")
+	}
+}
+
+func TestRotationInvalidatesCapturedRequestAuthority(t *testing.T) {
+	capturedRequests := make(chan *http.Request, 1)
+	m := New(t.TempDir(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { capturedRequests <- r; w.WriteHeader(204) }))
+	st, err := m.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}, Jar: jar}
+	resp, err := client.Get(st.URLs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	captured := <-capturedRequests
+	if captured == nil || !Authenticated(captured) {
+		t.Fatal("authorized request not captured")
+	}
+	if _, err = m.RotateToken(); err != nil {
+		t.Fatal(err)
+	}
+	if Authenticated(captured) || !IsDirectRequest(captured) {
+		t.Fatal("stale request retained authority")
+	}
+}
+
+func TestRotateTokenCreatesMissingDirAndBearerAuthRequiresSpace(t *testing.T) {
+	dir := t.TempDir() + "/nested/direct"
+	m := New(dir, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	if _, err := m.RotateToken(); err != nil {
+		t.Fatalf("RotateToken on uncreated dir failed: %v", err)
+	}
+	st, err := m.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	_, tok, _ := strings.Cut(st.URLs[0], "?token=")
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+
+	// Malformed "Bearer<token>" without space must be rejected.
+	badReq, _ := http.NewRequest("GET", "https://"+st.Address+"/api/health", nil)
+	badReq.Header.Set("Authorization", "Bearer"+tok)
+	badResp, err := client.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != 401 {
+		t.Fatalf("malformed Bearer header status = %d, want 401", badResp.StatusCode)
+	}
+
+	// Well-formed "Bearer <token>" must succeed.
+	goodReq, _ := http.NewRequest("GET", "https://"+st.Address+"/api/health", nil)
+	goodReq.Header.Set("Authorization", "Bearer "+tok)
+	goodResp, err := client.Do(goodReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodResp.Body.Close()
+	if goodResp.StatusCode != 204 {
+		t.Fatalf("valid Bearer header status = %d, want 204", goodResp.StatusCode)
+	}
+}

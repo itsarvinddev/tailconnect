@@ -4,12 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/itsarvinddev/tailassist/internal/display"
+	"github.com/itsarvinddev/tailassist/internal/protocol"
 )
 
 // CLI subcommands. Every one prints plain-text "Key: Value" lines so a human
@@ -20,8 +27,14 @@ Usage:
   tailassist-agent [flags]              Start the host daemon
   tailassist-agent status               Host, displays, sessions, peers and hints
   tailassist-agent url                  Print the shareable host URL
+  tailassist-agent display list         List host displays and available modes
+  tailassist-agent display add --width 1920 --height 1080 [--hidpi] [--hz 60]
+  tailassist-agent display remove <id>  Remove a TailAssist virtual display
+  tailassist-agent display mode <id> --width 1920 --height 1080 [--hidpi] [--hz 60]
+  tailassist-agent display install-driver  Install the optional Windows virtual display driver
   tailassist-agent wake <peer|mac>      Send a Wake-on-LAN magic packet
-  tailassist-agent update               Check for and report an available update
+  tailassist-agent update [--apply]     Check for an update; --apply installs it and restarts
+  tailassist-agent secure-desktop [status|install|remove|settings]
   tailassist-agent version              Print the agent version
   tailassist-agent help                 Show this help
 
@@ -46,10 +59,14 @@ func runCLI(args []string, addr, version string, stdout, stderr io.Writer) (hand
 		return true, cliStatus(addr, stdout, stderr)
 	case "url":
 		return true, cliURL(addr, stdout, stderr)
+	case "display":
+		return true, cliDisplay(addr, args[1:], stdout, stderr)
 	case "wake":
 		return true, cliWake(addr, args[1:], stdout, stderr)
 	case "update":
-		return true, cliUpdate(addr, stdout, stderr)
+		return true, cliUpdate(addr, args[1:], stdout, stderr)
+	case "secure-desktop":
+		return true, cliSecureDesktop(addr, args[1:], stdout, stderr)
 	case "version", "--version", "-version":
 		fmt.Fprintf(stdout, "Version:  %s\n", version)
 		return true, 0
@@ -71,6 +88,8 @@ func cliStatus(addr string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Error: TailAssist is not running on %s. Start it first.\n", addr)
 		return 1
 	}
+
+	enrichHealthTransport(ctx, addr, &health)
 
 	fmt.Fprintf(stdout, "Device:   %s\n", firstNonEmpty(health.MachineName, health.Hostname, "TailAssist"))
 	fmt.Fprintf(stdout, "Version:  %s\n", health.Version)
@@ -108,6 +127,8 @@ func cliStatus(addr string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	printStatusDetails(ctx, addr, stdout)
+
 	printHints(stdout, health)
 	fmt.Fprintf(stdout, "Help:     %s\n", "https://github.com/itsarvinddev/tailassist/blob/main/SKILL.md")
 	return 0
@@ -122,9 +143,10 @@ func cliURL(addr string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Error: TailAssist is not running on %s.\n", addr)
 		return 1
 	}
+	enrichHealthTransport(ctx, addr, &health)
 	url := hostURL(health)
 	if url == "" {
-		fmt.Fprintln(stderr, "Error: no shareable URL is ready yet (Tailscale HTTPS is not enabled).")
+		fmt.Fprintln(stderr, "Error: no shareable URL is ready yet; inspect Tailscale status and connectivity.")
 		return 1
 	}
 	fmt.Fprintln(stdout, url)
@@ -138,13 +160,17 @@ func cliWake(addr string, args []string, stdout, stderr io.Writer) int {
 	}
 	target := args[0]
 
-	broadcast := ""
-	for i := 1; i < len(args); i++ {
-		if args[i] == "--broadcast" && i+1 < len(args) {
-			broadcast = args[i+1]
-			i++
-		}
+	flags := flag.NewFlagSet("wake", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	broadcastFlag := flags.String("broadcast", "", "Broadcast address")
+	if err := flags.Parse(args[1:]); err != nil {
+		return 2
 	}
+	if flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "Error: unexpected wake arguments.")
+		return 2
+	}
+	broadcast := *broadcastFlag
 
 	body := map[string]string{}
 	if looksLikeMAC(target) {
@@ -172,8 +198,18 @@ func cliWake(addr string, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func cliUpdate(addr string, stdout, stderr io.Writer) int {
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+func cliUpdate(addr string, args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("update", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	apply := flags.Bool("apply", false, "Install the reviewed update and restart")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "Error: unexpected update arguments.")
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
 	var res updateDoc
@@ -198,33 +234,258 @@ func cliUpdate(addr string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Artifact: %s\n", res.ArtifactName)
 	fmt.Fprintf(stdout, "SHA-256:  %s\n", res.ArtifactSHA256)
 	fmt.Fprintf(stdout, "Download: %s\n", res.DownloadURL)
+	if *apply {
+		var result updateApplyDoc
+		if err := postJSON(ctx, addr, "/api/system/update/apply", map[string]string{"expected_version": res.LatestVersion}, &result); err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Installation: %s\nRestart required: %t\n", result.State, result.RestartRequired)
+	}
 	return 0
+}
+
+func cliSecureDesktop(addr string, args []string, stdout, stderr io.Writer) int {
+	action := "status"
+	if len(args) > 0 {
+		action = args[0]
+	}
+	if len(args) > 1 || (action != "status" && action != "install" && action != "remove" && action != "settings") {
+		fmt.Fprintln(stderr, "Error: secure-desktop expects status, install, remove, or settings.")
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	var result secureDesktopDoc
+	var err error
+	if action == "status" {
+		err = getJSON(ctx, addr, "/api/system/secure-desktop", &result)
+	} else {
+		err = postJSON(ctx, addr, "/api/system/secure-desktop", map[string]string{"action": action}, &result)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Platform: %s\nSupported: %t\nInstalled: %t\nReady: %t\nControl lease: %t\nApproval required: %t\n", result.Platform, result.Supported, result.Installed, result.Ready, result.Active, result.ApprovalRequired)
+	if result.Hint != "" {
+		fmt.Fprintf(stdout, "Hint: %s\n", result.Hint)
+	}
+	return 0
+}
+
+func cliDisplay(addr string, args []string, stdout, stderr io.Writer) int {
+	action := "list"
+	if len(args) > 0 {
+		action = args[0]
+		args = args[1:]
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	switch action {
+	case "install-driver":
+		if len(args) != 0 {
+			fmt.Fprintln(stderr, "Error: display install-driver takes no arguments.")
+			return 2
+		}
+		installCtx, installCancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer installCancel()
+		if err := postJSON(installCtx, addr, "/api/displays/driver/install", map[string]bool{"approve": true}, nil); err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintln(stdout, "Status: driver setup completed; inspect display list for availability.")
+		return 0
+	case "list":
+		if len(args) != 0 {
+			fmt.Fprintln(stderr, "Error: display list takes no arguments.")
+			return 2
+		}
+		status, err := fetchJSON[display.Status](ctx, addr, "/api/displays/manage")
+		if err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Backend: %s\nVirtual display creation: %t\nMode changes: %t\nDisplays: %d\n", status.Backend, status.CanCreate, status.CanSetMode, len(status.Displays))
+		for _, d := range status.Displays {
+			printDisplay(stdout, d)
+			for _, m := range d.Modes {
+				fmt.Fprintf(stdout, "  Mode: %s\n", formatCLIMode(m))
+			}
+		}
+		if status.Hint != "" {
+			fmt.Fprintf(stdout, "Hint: %s\n", status.Hint)
+		}
+		return 0
+	case "remove":
+		if len(args) != 1 || strings.TrimSpace(args[0]) == "" || strings.HasPrefix(args[0], "-") {
+			fmt.Fprintln(stderr, "Error: display remove requires exactly one display ID.")
+			return 2
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, baseURL(addr)+"/api/displays/virtual/"+url.PathEscape(args[0]), nil)
+		if err == nil {
+			err = doJSON(req, nil)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Removed: %s\n", args[0])
+		return 0
+	case "add", "mode":
+		id := ""
+		if action == "mode" {
+			if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+				fmt.Fprintln(stderr, "Error: display mode requires a display ID before its flags.")
+				return 2
+			}
+			id = args[0]
+			args = args[1:]
+		}
+		flags := flag.NewFlagSet("display "+action, flag.ContinueOnError)
+		flags.SetOutput(stderr)
+		width := flags.Int("width", 0, "Logical display width")
+		height := flags.Int("height", 0, "Logical display height")
+		hidpi := flags.Bool("hidpi", false, "Use 2x backing resolution (macOS)")
+		hz := flags.Float64("hz", 60, "Refresh rate")
+		if err := flags.Parse(args); err != nil {
+			return 2
+		}
+		if flags.NArg() != 0 {
+			fmt.Fprintln(stderr, "Error: unexpected display arguments.")
+			return 2
+		}
+		scale := 1.0
+		if *hidpi {
+			scale = 2
+		}
+		mode := display.Mode{Width: *width, Height: *height, Scale: scale, RefreshHz: *hz}
+		if err := mode.Validate(); err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 2
+		}
+		if action == "add" {
+			var created display.Display
+			if err := postJSON(ctx, addr, "/api/displays/virtual", mode, &created); err != nil {
+				fmt.Fprintf(stderr, "Error: %v\n", err)
+				return 1
+			}
+			printDisplay(stdout, created)
+			return 0
+		}
+		if err := postJSON(ctx, addr, "/api/displays/"+url.PathEscape(id)+"/mode", mode, nil); err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Display: %s\nMode: %s\nStatus: applied\n", id, formatCLIMode(mode))
+		return 0
+	default:
+		fmt.Fprintln(stderr, "Error: display expects list, add, remove, mode, or install-driver.")
+		return 2
+	}
+}
+func formatCLIMode(m display.Mode) string {
+	return fmt.Sprintf("%dx%d @ %.2f Hz, %.0fx", m.Width, m.Height, m.RefreshHz, m.Scale)
+}
+func printDisplay(out io.Writer, d display.Display) {
+	fmt.Fprintf(out, "Display: %s (%s)\nVirtual: %t\nCurrent mode: %s\n", d.ID, d.Name, d.Virtual, formatCLIMode(d.Current))
+}
+
+func enrichHealthTransport(ctx context.Context, addr string, h *healthDoc) {
+	status, err := fetchJSON[protocol.TailnetStatusResponse](ctx, addr, "/api/tailnet/status")
+	if err != nil {
+		// Older agents may include HTTPS=true in health. Otherwise the transport
+		// is unknown: do not invent a cleartext URL after a failed status request.
+		h.TransportKnown = h.Capabilities.HTTPSEnabled
+		return
+	}
+	h.TransportKnown = true
+	h.Capabilities.HTTPSEnabled = status.Capabilities.HTTPSEnabled
+	h.ListenAddr = status.ListenAddr
+	if status.MagicDNSName != "" {
+		h.MagicDNSName = status.MagicDNSName
+	}
+}
+func printStatusDetails(ctx context.Context, addr string, out io.Writer) {
+	var capture protocol.CaptureStatusResponse
+	var peers protocol.TailnetPeersResponse
+	var rooms protocol.ListRoomsResponse
+	var captureErr, peersErr, roomsErr error
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() { defer wg.Done(); captureErr = getJSON(ctx, addr, "/api/capture/status", &capture) }()
+	go func() { defer wg.Done(); peersErr = getJSON(ctx, addr, "/api/tailnet/peers", &peers) }()
+	go func() { defer wg.Done(); roomsErr = getJSON(ctx, addr, "/api/rooms", &rooms) }()
+	wg.Wait()
+	if captureErr == nil {
+		fmt.Fprintf(out, "Displays: %d\n", len(capture.Displays))
+		for _, d := range capture.Displays {
+			fmt.Fprintf(out, "  Display: %s (%s), %dx%d, %.1fx\n", d.ID, d.Name, d.Width, d.Height, d.Scale)
+		}
+		state := "stopped"
+		if capture.Streaming {
+			state = "streaming"
+		}
+		fmt.Fprintf(out, "Capture: %s, %s, display %s, %d frames\n", state, firstNonEmpty(capture.ActiveCodec, "unknown codec"), firstNonEmpty(capture.ActiveDisplayID, "none"), capture.FramesSent)
+	}
+	if peersErr == nil {
+		fmt.Fprintf(out, "Tailnet peers: %d\n", len(peers.Peers))
+		for _, p := range peers.Peers {
+			state := "offline"
+			if p.Online {
+				state = "online"
+			}
+			path := "path unknown"
+			if p.Relay != "" {
+				path = "DERP " + p.Relay
+			} else if p.DirectAddr != "" {
+				path = "direct"
+			}
+			fmt.Fprintf(out, "  Peer: %s (%s, %s)\n", firstNonEmpty(p.MachineName, p.HostName, p.ID), state, path)
+		}
+	}
+	if roomsErr == nil {
+		active := 0
+		for _, r := range rooms.Rooms {
+			if !r.Closed {
+				active++
+			}
+		}
+		fmt.Fprintf(out, "Sessions: %d open rooms\n", active)
+		for _, r := range rooms.Rooms {
+			if r.Closed {
+				continue
+			}
+			fmt.Fprintf(out, "  Session: %s, %d approved, %d pending\n", r.ID, r.ApprovedCount, r.PendingCount)
+		}
+	}
 }
 
 // --- wire shapes (kept local so the CLI never imports the server packages) ---
 
 type healthDoc struct {
-	Status       string   `json:"status"`
-	Version      string   `json:"version"`
-	Mode         string   `json:"mode"`
-	Hostname     string   `json:"hostname"`
-	MachineName  string   `json:"machine_name"`
-	HostOS       string   `json:"host_os"`
-	InputReady   bool     `json:"input_ready"`
-	InputHint    string   `json:"input_hint"`
-	CaptureReady *bool    `json:"capture_ready"`
-	AudioReady   *bool    `json:"audio_ready"`
-	CaptureHint  string   `json:"capture_hint"`
-	TailnetReady bool     `json:"tailnet_ready"`
-	FunnelActive bool     `json:"funnel_active"`
-	FunnelURL    string   `json:"funnel_url"`
-	MagicDNSName string   `json:"magic_dns_name"`
-	TailnetIPs   []string `json:"tailnet_ips"`
-	AuthURL      string   `json:"auth_url"`
-	ActiveRooms  int      `json:"active_rooms"`
-	UptimeSec    int64    `json:"uptime_sec"`
-	HTTPSEnabled bool     `json:"-"`
-	Capabilities struct {
+	Status         string   `json:"status"`
+	Version        string   `json:"version"`
+	Mode           string   `json:"mode"`
+	Hostname       string   `json:"hostname"`
+	MachineName    string   `json:"machine_name"`
+	HostOS         string   `json:"host_os"`
+	InputReady     bool     `json:"input_ready"`
+	InputHint      string   `json:"input_hint"`
+	CaptureReady   *bool    `json:"capture_ready"`
+	AudioReady     *bool    `json:"audio_ready"`
+	CaptureHint    string   `json:"capture_hint"`
+	TailnetReady   bool     `json:"tailnet_ready"`
+	FunnelActive   bool     `json:"funnel_active"`
+	FunnelURL      string   `json:"funnel_url"`
+	MagicDNSName   string   `json:"magic_dns_name"`
+	TailnetIPs     []string `json:"tailnet_ips"`
+	AuthURL        string   `json:"auth_url"`
+	ActiveRooms    int      `json:"active_rooms"`
+	UptimeSec      int64    `json:"uptime_sec"`
+	ListenAddr     string   `json:"-"`
+	TransportKnown bool     `json:"-"`
+	Capabilities   struct {
 		HTTPSEnabled bool `json:"https_enabled"`
 	} `json:"capabilities"`
 }
@@ -267,17 +528,35 @@ type errorDoc struct {
 	Code  string `json:"code"`
 }
 
+type updateApplyDoc struct {
+	State           string `json:"state"`
+	RestartRequired bool   `json:"restart_required"`
+}
+type secureDesktopDoc struct {
+	Platform         string `json:"platform"`
+	Supported        bool   `json:"supported"`
+	Installed        bool   `json:"installed"`
+	Ready            bool   `json:"ready"`
+	Active           bool   `json:"active"`
+	ApprovalRequired bool   `json:"approval_required"`
+	Hint             string `json:"hint"`
+}
+
 // --- helpers ---
 
 func hostURL(h healthDoc) string {
-	if h.MagicDNSName == "" {
+	if h.MagicDNSName == "" || !h.TransportKnown {
 		return ""
 	}
 	scheme := "http"
 	if h.Capabilities.HTTPSEnabled {
 		scheme = "https"
 	}
-	return fmt.Sprintf("%s://%s", scheme, h.MagicDNSName)
+	host := strings.TrimSuffix(h.MagicDNSName, ".")
+	if _, port, err := net.SplitHostPort(h.ListenAddr); err == nil && port != "" && !((scheme == "https" && port == "443") || (scheme == "http" && port == "80")) {
+		host = net.JoinHostPort(host, port)
+	}
+	return fmt.Sprintf("%s://%s", scheme, host)
 }
 
 func readinessLabel(h healthDoc) string {
@@ -310,7 +589,7 @@ func printHints(out io.Writer, h healthDoc) {
 	if !h.TailnetReady && h.Mode != "dev-local" {
 		hints = append(hints, "Connect Tailscale and enable HTTPS certificates in the admin console.")
 	}
-	if h.MagicDNSName != "" && !h.Capabilities.HTTPSEnabled {
+	if h.MagicDNSName != "" && !h.Capabilities.HTTPSEnabled && h.Mode != "dev-local" {
 		hints = append(hints, "Enable HTTPS certificates at https://login.tailscale.com/admin/dns for a trusted https:// URL.")
 	}
 	if len(hints) == 0 {
@@ -337,8 +616,14 @@ func firstNonEmpty(values ...string) string {
 }
 
 func baseURL(addr string) string {
+	addr = strings.TrimSpace(addr)
 	if strings.HasPrefix(addr, "http://") || strings.HasPrefix(addr, "https://") {
 		return strings.TrimSuffix(addr, "/")
+	}
+	if host, port, err := net.SplitHostPort(addr); err == nil && port != "" {
+		if host == "" || host == "0.0.0.0" || host == "::" {
+			return "http://" + net.JoinHostPort("127.0.0.1", port)
+		}
 	}
 	return "http://" + addr
 }

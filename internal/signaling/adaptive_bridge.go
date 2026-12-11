@@ -75,6 +75,7 @@ func (s *Server) evaluateAdaptive() {
 
 	var nativeTarget *rtc.VideoProfile
 	congested := false
+	nativeCapturing := s.capturer != nil && s.capturer.IsRunning()
 
 	for _, roomID := range s.rtc.ActiveRoomIDs() {
 		active[roomID] = struct{}{}
@@ -83,7 +84,8 @@ func (s *Server) evaluateAdaptive() {
 		if len(stats) == 0 {
 			continue
 		}
-		if mediaPathCongested(stats) {
+		roomSharing := nativeCapturing || s.rtc.RoomHasScreenPublisher(roomID)
+		if roomSharing && mediaPathCongested(stats) {
 			congested = true
 		}
 		decision := s.decideAdaptive(roomID, stats, now)
@@ -120,16 +122,13 @@ func (s *Server) evaluateAdaptive() {
 	s.pruneAdaptiveState(active)
 }
 
-// mediaPathCongested reports whether any viewer's transport is currently
-// struggling enough that a bulk file transfer should yield bandwidth. The
-// thresholds mirror the adaptive ladder's downgrade triggers so pacing and
-// encoder quality react to the same conditions.
+// mediaPathCongested reports whether an active screen-share transport is
+// experiencing real congestion (packet loss or high RTT) such that bulk file
+// transfers should yield bandwidth. Idle/low-motion bitrate and healthy relayed
+// paths must NOT throttle file transfers down to a crawl.
 func mediaPathCongested(stats []rtc.QualityStats) bool {
 	for _, st := range stats {
-		if st.RelayedViaDERP || st.RTTMillis >= 120 || st.PacketLossRatio >= 0.03 {
-			return true
-		}
-		if st.BitrateKbps > 0 && st.BitrateKbps < 2500 {
+		if st.RTTMillis >= 200 || st.PacketLossRatio >= 0.04 {
 			return true
 		}
 	}

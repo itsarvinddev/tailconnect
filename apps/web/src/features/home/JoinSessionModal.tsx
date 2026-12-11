@@ -2,12 +2,7 @@ import type { ApprovalState } from '@tailassist/protocol';
 import { ArrowRight, Laptop, Link2, X } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../../lib/api';
-import {
-  buildRemoteProxyPrefix,
-  isSameBrowserOrigin,
-  parseJoinTarget,
-  setApiBasePath,
-} from '../../lib/remoteTarget';
+import { isSameBrowserOrigin, parseJoinTarget, setApiBasePath } from '../../lib/remoteTarget';
 
 export type JoinModalResult = {
   kind: 'desktop_room';
@@ -73,29 +68,28 @@ export function JoinSessionModal({
       setBusy(true);
       try {
         const probe = await api.probeRemoteHost(`${parsed.scheme}://${parsed.host}`);
-        const proxyPrefix =
-          probe.reachable && probe.proxy_prefix
-            ? probe.proxy_prefix
-            : buildRemoteProxyPrefix(parsed.scheme, parsed.host);
+        if (!probe.reachable || !probe.proxy_prefix) {
+          setError(
+            probe.error ||
+              `Could not reach ${parsed.host}. Make sure TailAssist is open on the host and Public Invite (Funnel) is enabled if connecting across different Tailscale accounts.`,
+          );
+          return;
+        }
         onResolved({
           kind: 'desktop_room',
-          proxyPrefix,
-          hostLabel: parsed.host,
+          proxyPrefix: probe.proxy_prefix,
+          hostLabel: probe.target || parsed.host,
           roomId: parsed.roomId,
           token: parsed.token,
           pin: parsed.pin,
           displayName: displayName?.trim() || undefined,
         });
-      } catch {
-        onResolved({
-          kind: 'desktop_room',
-          proxyPrefix: buildRemoteProxyPrefix(parsed.scheme, parsed.host),
-          hostLabel: parsed.host,
-          roomId: parsed.roomId,
-          token: parsed.token,
-          pin: parsed.pin,
-          displayName: displayName?.trim() || undefined,
-        });
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : `Could not reach ${parsed.host}. Make sure TailAssist is running on that computer.`,
+        );
       } finally {
         setBusy(false);
       }

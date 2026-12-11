@@ -221,8 +221,10 @@ func (m *Manager) GetRoom(roomID string) (protocol.Room, error) {
 }
 
 // FindRoomByPIN finds the newest active (non-closed, non-expired) room matching
-// the provided 6-digit PIN using constant-time comparison.
-func (m *Manager) FindRoomByPIN(pin string) (protocol.Room, error) {
+// the provided 6-digit PIN using constant-time comparison. DirectRemote rooms
+// and rooms that do not require a PIN are never discoverable by PIN; when
+// funnelOnly is true, only guest_funnel rooms match.
+func (m *Manager) FindRoomByPIN(pin string, funnelOnly bool) (protocol.Room, error) {
 	cleanPIN := strings.TrimSpace(pin)
 	if len(cleanPIN) != 6 {
 		return protocol.Room{}, ErrInvalidPIN
@@ -233,7 +235,10 @@ func (m *Manager) FindRoomByPIN(pin string) (protocol.Room, error) {
 	now := m.now()
 	var matched *roomRecord
 	for _, rec := range m.rooms {
-		if rec.room.Closed || now.After(rec.room.ExpiresAt) {
+		if rec.room.Closed || now.After(rec.room.ExpiresAt) || rec.room.DirectRemote || !rec.room.RequirePIN {
+			continue
+		}
+		if funnelOnly && rec.room.Mode != protocol.RoomModeGuestFunnel {
 			continue
 		}
 		if subtle.ConstantTimeCompare([]byte(rec.room.PIN), []byte(cleanPIN)) == 1 {
@@ -246,6 +251,22 @@ func (m *Manager) FindRoomByPIN(pin string) (protocol.Room, error) {
 		return protocol.Room{}, ErrInvalidPIN
 	}
 	return m.snapshotLocked(matched), nil
+}
+
+// SetRoomMode updates the room's mode (e.g. upgrading private_tailnet to
+// guest_funnel when the host explicitly enables Public Funnel for that room).
+func (m *Manager) SetRoomMode(roomID string, mode protocol.RoomMode) (protocol.Room, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, err := m.getOpenRoomLocked(roomID)
+	if err != nil {
+		return protocol.Room{}, err
+	}
+	if rec.room.DirectRemote || rec.room.Mode == protocol.RoomModeDirectNetwork {
+		return m.snapshotLocked(rec), nil
+	}
+	rec.room.Mode = mode
+	return m.snapshotLocked(rec), nil
 }
 
 // CloseRoom terminates a room and revokes all non-host participants.
@@ -325,6 +346,16 @@ func (m *Manager) RequestJoin(roomID string, req protocol.JoinRoomRequest, tailn
 		}
 		rec.failedPINCount = 0
 		rec.pinLockedUntil = time.Time{}
+	}
+
+	pendingCount := 0
+	for _, existing := range rec.participants {
+		if existing.ApprovalState == protocol.ApprovalPending {
+			pendingCount++
+		}
+	}
+	if pendingCount >= 64 {
+		return protocol.Participant{}, errors.New("room pending approval queue is full")
 	}
 
 	pid, err := randomPrefixedID("p_", 6)

@@ -117,17 +117,16 @@ var (
 	waylandGLOnce sync.Once
 	waylandGLOK   bool
 
-	waylandVAAPIOnce    sync.Once
-	waylandVAAPIFFmpeg  string
-	waylandVAAPIH264OK  bool
-	waylandVAAPIHEVCOK  bool
-	waylandVAAPIHDR10OK bool
+	waylandVAAPIOnce   sync.Once
+	waylandVAAPIFFmpeg string
+	waylandVAAPIH264OK bool
+	waylandVAAPIHEVCOK bool
 )
 
 // waylandFFmpegVAAPIReady probes once whether /dev/dri/renderD128 and ffmpeg
-// support live hardware VA-API encoding for H.264 High, HEVC Main (8-bit),
-// and HEVC Main10 (10-bit PQ HDR).
-func waylandFFmpegVAAPIReady() (ffmpegPath string, hasH264, hasHEVC, hasHDR10 bool) {
+// support live hardware VA-API encoding for H.264 Constrained Baseline and
+// HEVC Main (8-bit SDR).
+func waylandFFmpegVAAPIReady() (ffmpegPath string, hasH264, hasHEVC bool) {
 	waylandVAAPIOnce.Do(func() {
 		f, err := os.OpenFile("/dev/dri/renderD128", os.O_RDWR, 0)
 		if err != nil {
@@ -141,15 +140,13 @@ func waylandFFmpegVAAPIReady() (ffmpegPath string, hasH264, hasHEVC, hasHDR10 bo
 		ctx := context.Background()
 		h264OK := verifyVAAPIH264Encoder(ctx, ff) == nil
 		hevcOK := verifyHEVCEncoderProfile(ctx, ff, "hevc_vaapi", false) == nil
-		hdrOK := hevcOK && verifyHEVCEncoderProfile(ctx, ff, "hevc_vaapi", true) == nil
 		if h264OK || hevcOK {
 			waylandVAAPIFFmpeg = ff
 			waylandVAAPIH264OK = h264OK
 			waylandVAAPIHEVCOK = hevcOK
-			waylandVAAPIHDR10OK = hdrOK
 		}
 	})
-	return waylandVAAPIFFmpeg, waylandVAAPIH264OK, waylandVAAPIHEVCOK, waylandVAAPIHDR10OK
+	return waylandVAAPIFFmpeg, waylandVAAPIH264OK, waylandVAAPIHEVCOK
 }
 
 func verifyVAAPIH264Encoder(ctx context.Context, ffmpegPath string) error {
@@ -160,7 +157,7 @@ func verifyVAAPIH264Encoder(ctx context.Context, ffmpegPath string) error {
 		"-vaapi_device", "/dev/dri/renderD128",
 		"-f", "lavfi", "-i", "color=size=256x144:rate=1", "-frames:v", "1",
 		"-vf", "format=nv12,hwupload",
-		"-c:v", "h264_vaapi", "-profile:v", "high",
+		"-c:v", "h264_vaapi", "-profile:v", "constrained_baseline",
 		"-f", "null", "-",
 	}
 	if out, err := exec.CommandContext(probeCtx, ffmpegPath, args...).CombinedOutput(); err != nil {
@@ -216,6 +213,24 @@ func waylandPyGstReady() (string, bool) {
 		waylandPyGstOK = true
 	})
 	return waylandPyPath, waylandPyGstOK
+}
+
+var waylandPyGstVideoOnce sync.Once
+var waylandPyGstVideoOK bool
+
+// Raw NV12 may have padded rows; GstVideo supplies the actual plane layout.
+// Keep this optional requirement separate from the established encoded appsink.
+func waylandPyGstVideoReady() bool {
+	waylandPyGstVideoOnce.Do(func() {
+		py, ok := waylandPyGstReady()
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		waylandPyGstVideoOK = exec.CommandContext(ctx, py, "-c", "import gi; gi.require_version('GstVideo', '1.0'); from gi.repository import GstVideo; assert hasattr(GstVideo.VideoInfo, 'new_from_caps')").Run() == nil
+	})
+	return waylandPyGstVideoOK
 }
 
 // linuxGstRunnerScript runs a GStreamer pipeline via gi.repository.Gst, pulling
@@ -436,11 +451,11 @@ finally:
         pass
 `
 
-// linuxVAAPIRunnerScript captures Wayland PipeWire DMABuf frames on the GPU via
+// linuxVAAPIRunnerScript converts Wayland PipeWire frames with GStreamer via
 // GStreamer (glupload -> [glcolorscale] -> glcolorconvert -> NV12 -> gldownload)
 // and pipes tightly packed NV12 frames into hardware ffmpeg VA-API (h264_vaapi
-// High, hevc_vaapi Main BT.709, or hevc_vaapi Main10 10-bit BT.2020 PQ HDR via
-// GPU scale_vaapi=format=p010). Raw Annex-B frames stream directly to fd 1 for
+// Baseline or hevc_vaapi Main BT.709). Frames cross a CPU pipe before upload;
+// this path does not claim zero-copy operation or HDR source preservation. Raw Annex-B frames stream directly to fd 1 for
 // Go's H264Reader/H265Reader while live "tune <fps> <kbps>" updates source-pad
 // pacing immediately and swaps only the lightweight ffmpeg encoder on large
 // bitrate shifts without ever restarting PipeWire.
@@ -448,7 +463,8 @@ const linuxVAAPIRunnerScript = `
 import os, signal, subprocess, sys, threading, time
 import gi
 gi.require_version("Gst", "1.0")
-from gi.repository import Gst
+gi.require_version("GstVideo", "1.0")
+from gi.repository import Gst, GstVideo
 
 out_fd = os.dup(1)
 os.dup2(2, 1)
@@ -458,7 +474,7 @@ Gst.init(None)
 primary_desc = sys.argv[1]
 fallback_desc = sys.argv[2] if len(sys.argv) > 2 else ""
 ffmpeg_bin = sys.argv[3]
-codec_mode = sys.argv[4]   # "h264" | "h265" | "h265_hdr"
+codec_mode = sys.argv[4]   # "h264" | "h265"; source buffers are SDR NV12
 out_w = int(sys.argv[5])
 out_h = int(sys.argv[6])
 initial_fps = max(5, min(120, int(sys.argv[7])))
@@ -474,11 +490,12 @@ target_kbps = [initial_kbps]
 active_kbps = [initial_kbps]
 encoder_proc = [None]
 encoder_restart_needed = [False]
+last_restart_ns = [0]
 
 def build_ffmpeg_cmd(fps, kbps):
     maxrate = int(round(kbps * 1.35))
     bufsize = max(500, kbps // 2)
-    key_int = min(max(fps, 30), 60)
+    key_int = min(max(fps // 2, 15), 30)
     cmd = [
         ffmpeg_bin, "-hide_banner", "-loglevel", "error",
         "-fflags", "nobuffer", "-flags", "low_delay",
@@ -486,15 +503,7 @@ def build_ffmpeg_cmd(fps, kbps):
         "-f", "rawvideo", "-pix_fmt", "nv12",
         "-s", f"{out_w}x{out_h}", "-r", str(fps), "-i", "pipe:0",
     ]
-    if codec_mode == "h265_hdr":
-        cmd += [
-            "-vf", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload,scale_vaapi=format=p010:out_color_matrix=bt2020nc:out_color_primaries=bt2020:out_color_transfer=smpte2084",
-            "-c:v", "hevc_vaapi", "-profile:v", "main10",
-            "-rc_mode", "CBR", "-b:v", f"{kbps}k", "-maxrate", f"{maxrate}k", "-bufsize", f"{bufsize}k",
-            "-g", str(key_int), "-bf", "0", "-idr_interval", "0", "-aud", "1", "-flush_packets", "1",
-            "-f", "hevc", "pipe:1",
-        ]
-    elif codec_mode == "h265":
+    if codec_mode == "h265":
         cmd += [
             "-vf", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload",
             "-c:v", "hevc_vaapi", "-profile:v", "main",
@@ -505,7 +514,7 @@ def build_ffmpeg_cmd(fps, kbps):
     else:
         cmd += [
             "-vf", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload",
-            "-c:v", "h264_vaapi", "-profile:v", "high",
+            "-c:v", "h264_vaapi", "-profile:v", "constrained_baseline",
             "-rc_mode", "CBR", "-b:v", f"{kbps}k", "-maxrate", f"{maxrate}k", "-bufsize", f"{bufsize}k",
             "-g", str(key_int), "-bf", "0", "-idr_interval", "0", "-aud", "1", "-flush_packets", "1",
             "-f", "h264", "pipe:1",
@@ -517,19 +526,27 @@ def stop_encoder_locked():
     encoder_proc[0] = None
     if proc is None:
         return
+    # Flush and close stdin cleanly so ffmpeg drains its current Access Unit
+    # and exits naturally on EOF without truncating an Annex-B NAL mid-packet.
     try:
         if proc.stdin:
+            proc.stdin.flush()
             proc.stdin.close()
     except Exception:
         pass
+    drain_timeout = 0.25 if stop_event.is_set() else 2.0
     try:
-        proc.wait(timeout=0.25)
+        proc.wait(timeout=drain_timeout)
     except Exception:
         try:
-            proc.kill()
-            proc.wait(timeout=0.25)
+            proc.terminate()
+            proc.wait(timeout=0.5)
         except Exception:
-            pass
+            try:
+                proc.kill()
+                proc.wait(timeout=0.5)
+            except Exception:
+                pass
 
 def ensure_encoder_locked():
     proc = encoder_proc[0]
@@ -537,6 +554,7 @@ def ensure_encoder_locked():
         return proc
     stop_encoder_locked()
     encoder_restart_needed[0] = False
+    last_restart_ns[0] = time.monotonic_ns()
     fps = target_fps[0]
     kbps = target_kbps[0]
     active_kbps[0] = kbps
@@ -579,6 +597,13 @@ def stdin_loop():
                     apply_tune(int(parts[1]), int(parts[2]))
                 except Exception:
                     pass
+        elif line == "keyframe":
+            now_ns = time.monotonic_ns()
+            with state_lock:
+                # Rate-limit clean encoder restarts; short GOP (-g <= 30) emits
+                # frequent natural IDRs without restarting ffmpeg on every PLI.
+                if now_ns - last_restart_ns[0] >= 1_000_000_000:
+                    encoder_restart_needed[0] = True
         elif line == "stop":
             break
     stop_event.set()
@@ -590,6 +615,36 @@ signal.signal(signal.SIGTERM, handle_signal)
 signal.signal(signal.SIGINT, handle_signal)
 
 threading.Thread(target=stdin_loop, daemon=True).start()
+
+def write_raw_frame(proc, payload):
+    pending = memoryview(payload)
+    while pending:
+        count = os.write(proc.stdin.fileno(), pending)
+        if count <= 0:
+            raise BrokenPipeError("encoder input closed")
+        pending = pending[count:]
+
+def tightly_packed_nv12(sample, buf, data):
+    info = GstVideo.VideoInfo.new_from_caps(sample.get_caps())
+    if info is None or info.width != out_w or info.height != out_h:
+        raise ValueError("unexpected PipeWire frame dimensions")
+    meta = GstVideo.buffer_get_video_meta(buf)
+    strides = meta.stride if meta is not None else info.stride
+    offsets = meta.offset if meta is not None else info.offset
+    view = memoryview(data)
+    if int(strides[0]) == out_w and int(strides[1]) == out_w and int(offsets[0]) == 0 and int(offsets[1]) == out_w * out_h and len(view) >= expected_nv12_bytes:
+        return view[:expected_nv12_bytes]
+    packed = bytearray(expected_nv12_bytes)
+    dest = 0
+    for plane, rows in ((0, out_h), (1, out_h // 2)):
+        stride, offset = int(strides[plane]), int(offsets[plane])
+        if stride < out_w or offset < 0 or offset + stride * (rows - 1) + out_w > len(view):
+            raise ValueError("invalid NV12 plane layout")
+        for row in range(rows):
+            start = offset + row * stride
+            packed[dest:dest + out_w] = view[start:start + out_w]
+            dest += out_w
+    return packed
 
 def run_pipeline(desc):
     pipe = Gst.parse_launch(desc)
@@ -633,11 +688,16 @@ def run_pipeline(desc):
                 mv = memoryview(mi.data)
                 if len(mv) < expected_nv12_bytes:
                     continue
-                payload = mv[:expected_nv12_bytes]
+                try:
+                    payload = tightly_packed_nv12(sample, buf, mi.data)
+                except ValueError:
+                    if frames == 0:
+                        break
+                    continue
                 with state_lock:
                     proc = ensure_encoder_locked()
                 try:
-                    proc.stdin.write(payload)
+                    write_raw_frame(proc, payload)
                     frames += 1
                 except (BrokenPipeError, OSError):
                     if frames == 0:
@@ -1673,7 +1733,7 @@ func buildWaylandH264GstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKb
 	}
 	args = append(args,
 		"!",
-		"video/x-h264,stream-format=byte-stream,alignment=au,profile=high",
+		"video/x-h264,stream-format=byte-stream,alignment=au,profile=constrained-baseline",
 		"!",
 		"fdsink",
 		"name=sink",

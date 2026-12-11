@@ -19,15 +19,17 @@ const (
 	ChannelClipboard DataChannelLabel = "clipboard"
 	ChannelChat      DataChannelLabel = "chat"
 	ChannelFiles     DataChannelLabel = "files"
+	ChannelFileData  DataChannelLabel = "filedata"
 )
 
-// AllDataChannels lists the 5 canonical SCTP channels negotiated per session.
+// AllDataChannels lists the canonical SCTP channels negotiated per session.
 var AllDataChannels = []DataChannelLabel{
 	ChannelControl,
 	ChannelInput,
 	ChannelClipboard,
 	ChannelChat,
 	ChannelFiles,
+	ChannelFileData,
 }
 
 var (
@@ -68,6 +70,7 @@ type QualityStats struct {
 
 // PeerCodecCaps records which video codecs a remote peer's SDP offer supports.
 type PeerCodecCaps struct {
+	VP8        bool
 	H265Main10 bool
 	H265       bool
 	H264High   bool

@@ -53,6 +53,81 @@ func TestH264ReaderAccessUnitsAndSPSPPSPrepend(t *testing.T) {
 	}
 }
 
+func TestH264ReaderFinalizesBeforeUpdatingSPSPPSAndTracksSeparately(t *testing.T) {
+	spsOld := []byte{0x67, 0x42, 0xe0, 0x1e}
+	ppsOld := []byte{0x68, 0xce, 0x01, 0x02}
+	spsNew := []byte{0x67, 0x42, 0xe0, 0x34}
+	ppsNew := []byte{0x68, 0xce, 0x09, 0x0a}
+
+	writeNAL := func(buf *bytes.Buffer, nal []byte) {
+		buf.Write([]byte{0x00, 0x00, 0x00, 0x01})
+		buf.Write(nal)
+	}
+
+	var stream bytes.Buffer
+	// AU 1: old SPS + old PPS + IDR1
+	writeNAL(&stream, spsOld)
+	writeNAL(&stream, ppsOld)
+	writeNAL(&stream, []byte{0x65, 0x88, 0x11})
+	// AU 2: bare IDR2 (must get old SPS + old PPS even though AU 3 starts with spsNew)
+	writeNAL(&stream, []byte{0x65, 0x88, 0x22})
+	// AU 3: new SPS + new PPS + IDR3
+	writeNAL(&stream, spsNew)
+	writeNAL(&stream, ppsNew)
+	writeNAL(&stream, []byte{0x65, 0x88, 0x33})
+	// AU 4: IDR with inline SPS only -> must still prepend cached ppsNew
+	writeNAL(&stream, spsNew)
+	writeNAL(&stream, []byte{0x65, 0x88, 0x44})
+	// AU 5: IDR with inline PPS only -> must still prepend cached spsNew
+	writeNAL(&stream, ppsNew)
+	writeNAL(&stream, []byte{0x65, 0x88, 0x55})
+
+	r := NewH264Reader(&stream)
+
+	f1, err := r.NextFrame("display-0", 16*time.Millisecond)
+	if err != nil || !f1.KeyFrame {
+		t.Fatalf("AU 1 failed: key=%v err=%v", f1.KeyFrame, err)
+	}
+
+	f2, err := r.NextFrame("display-0", 16*time.Millisecond)
+	if err != nil {
+		t.Fatalf("AU 2 failed: %v", err)
+	}
+	if !bytes.Contains(f2.Data, spsOld) || !bytes.Contains(f2.Data, ppsOld) {
+		t.Fatalf("AU 2 missing old SPS/PPS: %x", f2.Data)
+	}
+	if bytes.Contains(f2.Data, spsNew) || bytes.Contains(f2.Data, ppsNew) {
+		t.Fatalf("AU 2 was contaminated by next frame's SPS/PPS: %x", f2.Data)
+	}
+
+	f3, err := r.NextFrame("display-0", 16*time.Millisecond)
+	if err != nil {
+		t.Fatalf("AU 3 failed: %v", err)
+	}
+	if !bytes.Contains(f3.Data, spsNew) || !bytes.Contains(f3.Data, ppsNew) {
+		t.Fatalf("AU 3 missing new SPS/PPS: %x", f3.Data)
+	}
+
+	f4, err := r.NextFrame("display-0", 16*time.Millisecond)
+	if err != nil {
+		t.Fatalf("AU 4 failed: %v", err)
+	}
+	if !bytes.Contains(f4.Data, spsNew) || !bytes.Contains(f4.Data, ppsNew) {
+		t.Fatalf("AU 4 (inline SPS only) missing prepended PPS: %x", f4.Data)
+	}
+
+	f5, err := r.NextFrame("display-0", 16*time.Millisecond)
+	if err != nil {
+		t.Fatalf("AU 5 failed: %v", err)
+	}
+	if !bytes.Contains(f5.Data, spsNew) || !bytes.Contains(f5.Data, ppsNew) {
+		t.Fatalf("AU 5 (inline PPS only) missing prepended SPS: %x", f5.Data)
+	}
+	if _, err := r.NextFrame("display-0", 16*time.Millisecond); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected EOF after AU 5, got %v", err)
+	}
+}
+
 func TestH264VAAPIOrLibx264LiveSmoke(t *testing.T) {
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {

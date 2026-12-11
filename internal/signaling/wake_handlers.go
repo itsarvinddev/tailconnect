@@ -1,7 +1,6 @@
 package signaling
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"sort"
@@ -91,34 +90,17 @@ func (s *Server) wakeManager() *wol.Manager {
 // wakeCallerAllowed reports whether r may trigger or inspect a wake, and the
 // actor id to record in the audit trail.
 //
-// Wake is a host capability, so a caller must prove it is the host (loopback,
-// the node's own tailnet address, or the node's own login) or be a tailnet
-// peer whose identity WhoIs can verify. The second half is what makes
-// peer-to-peer relay work: the relay hop arrives from another TailAssist host
-// on the same tailnet, which is never the *local* host. A public Funnel guest
-// or a plain internet caller fails WhoIs outright and stays rejected — which
-// is the property that matters, because a wake endpoint reachable from Funnel
-// would let an anonymous visitor power on machines.
+// Wake is strictly a host capability, so a caller must prove it is the host
+// (loopback, the node's own tailnet address, the node's own login, or an
+// operator-configured HostLogins identity). Relay hops from another machine
+// owned by the same tailnet user satisfy isHostRequest via SelfLogin/HostLogins,
+// while unrelated tailnet users and public Funnel callers are rejected.
 func (s *Server) wakeCallerAllowed(r *http.Request) (bool, string) {
-	if allowed, actor := s.isHostRequest(r); allowed {
-		return true, actor
-	}
-	if s.node == nil {
-		return false, remoteHost(r.RemoteAddr)
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), whoisTimeout)
-	defer cancel()
-
-	identity, err := s.node.WhoIs(ctx, r.RemoteAddr)
-	if err != nil || strings.TrimSpace(identity.LoginName) == "" {
-		return false, remoteHost(r.RemoteAddr)
-	}
-	return true, identity.LoginName
+	return s.isHostRequest(r)
 }
 
-// requireWakeCaller rejects a caller that cannot prove it is the host or a
-// verified tailnet peer. It writes the 403 and returns false when unauthorized.
+// requireWakeCaller rejects a caller that cannot prove host identity. It writes
+// the 403 and returns false when unauthorized.
 func (s *Server) requireWakeCaller(w http.ResponseWriter, r *http.Request) (string, bool) {
 	allowed, actor := s.wakeCallerAllowed(r)
 	if allowed {
@@ -144,16 +126,17 @@ func (s *Server) handleWake(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var req wakeRequest
+	if err := decodeOptionalJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+
+	s.refreshWakePeers(r.Context())
 	mgr := s.wakeManager()
 	if mgr == nil {
 		writeError(w, http.StatusServiceUnavailable, "wake_unavailable",
 			"Wake-on-LAN is not configured on this host")
-		return
-	}
-
-	var req wakeRequest
-	if err := decodeOptionalJSON(r.Body, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
 
@@ -184,11 +167,13 @@ func (s *Server) handleWake(w http.ResponseWriter, r *http.Request) {
 // handleListWakeTargets serves host-only GET /api/wake/targets: every peer
 // with a known MAC, plus this host's own wakeable LAN segments.
 func (s *Server) handleListWakeTargets(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireWakeCaller(w, r); !ok {
+	if allowed, _ := s.isHostRequest(r); !allowed {
+		writeError(w, 403, "host_only", "wake target inspection requires host identity")
 		return
 	}
 
-	// Learn (or refresh) peer MAC/subnet data from the machines that own them.
+	// Learn (or refresh) peer MAC/subnet data from the machines that own them
+	// without holding s.wakeMu across network probes.
 	s.refreshWakePeers(r.Context())
 
 	mgr := s.wakeManager()
@@ -223,7 +208,8 @@ func (s *Server) handleListWakeTargets(w http.ResponseWriter, r *http.Request) {
 // handleListLAN serves host-only GET /api/lan: this host's wakeable IPv4
 // segments and nothing else.
 func (s *Server) handleListLAN(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireWakeCaller(w, r); !ok {
+	if allowed, _ := s.isHostRequest(r); !allowed {
+		writeError(w, 403, "host_only", "LAN inspection requires host identity")
 		return
 	}
 

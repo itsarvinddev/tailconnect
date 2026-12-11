@@ -218,3 +218,18 @@ func TestAdaptiveLoopStartStop(t *testing.T) {
 		t.Fatal("adaptive loop should be stopped")
 	}
 }
+
+func TestMediaPathCongestedIgnoresIdleBitrateAndRelayedHealthyLinks(t *testing.T) {
+	if mediaPathCongested([]rtc.QualityStats{{BitrateKbps: 400, RTTMillis: 15, RelayedViaDERP: false}}) {
+		t.Fatal("idle/camera bitrate < 2500 kbps must not trigger file transfer throttling")
+	}
+	if mediaPathCongested([]rtc.QualityStats{{BitrateKbps: 1500, RTTMillis: 80, RelayedViaDERP: true}}) {
+		t.Fatal("healthy relayed path without loss or high RTT must not throttle file transfers")
+	}
+	if !mediaPathCongested([]rtc.QualityStats{{RTTMillis: 240}}) {
+		t.Fatal("high RTT >= 200ms should trigger screen-share congestion pacing")
+	}
+	if !mediaPathCongested([]rtc.QualityStats{{PacketLossRatio: 0.05}}) {
+		t.Fatal("packet loss >= 4% should trigger screen-share congestion pacing")
+	}
+}

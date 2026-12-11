@@ -23,13 +23,87 @@ type windowsCaptureArgSpec struct {
 	AllowTestPattern bool
 }
 
-func parseWindowsDisplayIndex(displayID string) int {
-	if suffix, ok := strings.CutPrefix(strings.TrimSpace(displayID), "display-"); ok {
+func parseWindowsDisplayIndexOK(displayID string) (int, bool) {
+	trimmed := strings.TrimSpace(displayID)
+	if suffix, ok := strings.CutPrefix(trimmed, "display-"); ok {
 		if parsed, err := strconv.Atoi(suffix); err == nil && parsed >= 0 {
-			return parsed
+			return parsed, true
 		}
 	}
+	lower := strings.ToLower(trimmed)
+	if suffix, ok := strings.CutPrefix(lower, `\\.\display`); ok {
+		if parsed, err := strconv.Atoi(suffix); err == nil && parsed >= 1 {
+			return parsed - 1, true
+		}
+	}
+	return 0, false
+}
+
+func parseWindowsDisplayIndex(displayID string) int {
+	if idx, ok := parseWindowsDisplayIndexOK(displayID); ok {
+		return idx
+	}
 	return 0
+}
+
+func resolveWindowsOutputIndex(displayID string, target *DisplayInfo) int {
+	if target != nil {
+		if idx, ok := parseWindowsDisplayIndexOK(target.ID); ok {
+			return idx
+		}
+	}
+	return parseWindowsDisplayIndex(displayID)
+}
+
+// findWindowsDisplay matches either a canonical "display-N" ID or a Win32
+// device name (e.g. `\\.\DISPLAY2`), falling back to the primary display.
+func findWindowsDisplay(displays []DisplayInfo, displayID string) (DisplayInfo, bool) {
+	if len(displays) == 0 {
+		return DisplayInfo{}, false
+	}
+	id := strings.TrimSpace(displayID)
+	if id != "" {
+		for _, d := range displays {
+			if strings.EqualFold(d.ID, id) {
+				return d, true
+			}
+		}
+		for _, d := range displays {
+			if strings.EqualFold(strings.TrimSpace(d.Name), id) {
+				return d, true
+			}
+		}
+	}
+	for _, d := range displays {
+		if d.Primary {
+			return d, true
+		}
+	}
+	return displays[0], true
+}
+
+// orderWindowsDisplays places the primary monitor first so "display-0" aligns
+// with DXGI adapter 0 output 0 while preserving each monitor's Win32 device
+// name and virtual desktop coordinates (including negative offsets).
+func orderWindowsDisplays(displays []DisplayInfo) []DisplayInfo {
+	if len(displays) == 0 {
+		return displays
+	}
+	ordered := make([]DisplayInfo, 0, len(displays))
+	for _, d := range displays {
+		if d.Primary {
+			ordered = append(ordered, d)
+		}
+	}
+	for _, d := range displays {
+		if !d.Primary {
+			ordered = append(ordered, d)
+		}
+	}
+	for i := range ordered {
+		ordered[i].ID = fmt.Sprintf("display-%d", i)
+	}
+	return ordered
 }
 
 // supportsWindowsDDAGrab detects whether the bundled or system ffmpeg supports
@@ -100,33 +174,22 @@ func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 		drawMouse = 0
 	}
 
-	useHDR := spec.UseH265 && spec.HDR
-
+	// Source color conversion must be verified before exposing HDR.
 	switch {
 	case spec.AllowTestPattern:
 		args = append(args, "-re", "-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=1280x720:rate=%d", fps))
 	case spec.UseDDAGrab:
-		idx := parseWindowsDisplayIndex(spec.DisplayID)
-		var filterGraph string
-		if useHDR {
-			// Preserve 10-bit / scRGB HDR desktop output via DXGI output_fmt=auto
-			// and tag BT.2020 + SMPTE ST 2084 PQ into 10-bit p010le for Main10.
-			filterGraph = fmt.Sprintf(
-				"ddagrab=output_idx=%d:framerate=%d:draw_mouse=%d:output_fmt=auto,hwdownload,%s:out_color_matrix=bt2020:out_range=tv,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv,format=p010le",
-				idx, fps, drawMouse, scaleFilter,
-			)
-		} else {
-			// output_fmt=bgra asks Windows DXGI Desktop Duplication to automatically
-			// tone-map HDR desktops into clean SDR BT.709 for SDR viewers.
-			pixFmt := "nv12"
-			if !spec.UseH264 && !spec.UseH265 {
-				pixFmt = "yuv420p"
-			}
-			filterGraph = fmt.Sprintf(
-				"ddagrab=output_idx=%d:framerate=%d:draw_mouse=%d:output_fmt=bgra,hwdownload,format=bgra,%s,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=%s",
-				idx, fps, drawMouse, scaleFilter, pixFmt,
-			)
+		idx := resolveWindowsOutputIndex(spec.DisplayID, spec.Target)
+		// output_fmt=bgra asks Windows DXGI Desktop Duplication to automatically
+		// tone-map HDR desktops into clean SDR BT.709 for SDR viewers.
+		pixFmt := "nv12"
+		if !spec.UseH264 && !spec.UseH265 {
+			pixFmt = "yuv420p"
 		}
+		filterGraph := fmt.Sprintf(
+			"ddagrab=output_idx=%d:framerate=%d:draw_mouse=%d:output_fmt=bgra,hwdownload,format=bgra,%s,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=%s",
+			idx, fps, drawMouse, scaleFilter, pixFmt,
+		)
 		args = append(args,
 			"-init_hw_device", "d3d11va",
 			"-filter_complex", filterGraph,
@@ -175,11 +238,6 @@ func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 		profile := "main"
 		pixFmt := "nv12"
 		colorArgs := []string{"-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"}
-		if useHDR {
-			profile = "main10"
-			pixFmt = "p010le"
-			colorArgs = []string{"-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc"}
-		}
 		args = append(args, "-bf", "0")
 		if encoder != "hevc_mf" {
 			args = append(args, "-profile:v", profile)
@@ -200,7 +258,7 @@ func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 			"-tune", "ull",
 			"-zerolatency", "1",
 			"-bf", "0",
-			"-profile:v", "high",
+			"-profile:v", "baseline",
 			"-pix_fmt", "nv12",
 			"-color_primaries", "bt709",
 			"-color_trc", "bt709",
@@ -217,7 +275,7 @@ func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 			"-c:v", "h264_qsv",
 			"-preset", "veryfast",
 			"-bf", "0",
-			"-profile:v", "high",
+			"-profile:v", "baseline",
 			"-pix_fmt", "nv12",
 			"-color_primaries", "bt709",
 			"-color_trc", "bt709",
@@ -235,7 +293,7 @@ func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 			"-usage", "ultralowlatency",
 			"-quality", "speed",
 			"-bf", "0",
-			"-profile:v", "high",
+			"-profile:v", "constrained_baseline",
 			"-pix_fmt", "nv12",
 			"-color_primaries", "bt709",
 			"-color_trc", "bt709",
@@ -253,7 +311,7 @@ func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 			"-preset", "ultrafast",
 			"-tune", "zerolatency",
 			"-bf", "0",
-			"-profile:v", "high",
+			"-profile:v", "baseline",
 			"-pix_fmt", "yuv420p",
 			"-color_primaries", "bt709",
 			"-color_trc", "bt709",

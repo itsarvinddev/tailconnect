@@ -4,8 +4,11 @@ package power
 
 import (
 	"context"
+	"runtime"
 	"sync"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -14,52 +17,62 @@ const (
 	esSystemRequired  = 0x00000001
 )
 
-// golang.org/x/sys/windows does not wrap SetThreadExecutionState, so resolve it
-// from kernel32 directly. It is always present on Windows 10/11.
-var (
-	modKernel32              = syscall.NewLazyDLL("kernel32.dll")
-	procSetThreadExecutionSt = modKernel32.NewProc("SetThreadExecutionState")
-	errSetThreadExecutionSt  = syscall.Errno(0)
-	_                        = errSetThreadExecutionSt
-)
+var procSetThreadExecutionSt = windows.NewLazySystemDLL("kernel32.dll").NewProc("SetThreadExecutionState")
 
 func setThreadExecutionState(flags uint32) error {
-	ret, _, callErr := procSetThreadExecutionSt.Call(uintptr(flags))
+	ret, _, e := procSetThreadExecutionSt.Call(uintptr(flags))
 	if ret == 0 {
-		if callErr != nil {
-			return callErr
+		if e != syscall.Errno(0) {
+			return e
 		}
 		return syscall.EINVAL
 	}
 	return nil
 }
 
-// executionStateInhibitor keeps the process's execution-state request alive and
-// clears it on release.
+// Execution-state requests belong to a Windows thread. Hold the same OS thread
+// from acquisition through release so Go's scheduler cannot lose the assertion.
 type executionStateInhibitor struct {
 	once sync.Once
+	stop chan struct{}
+	done chan error
+	err  error
 }
 
-func (e *executionStateInhibitor) Backend() string { return "SetThreadExecutionState" }
-
+func (*executionStateInhibitor) Backend() string { return "SetThreadExecutionState" }
 func (e *executionStateInhibitor) Release() error {
-	var err error
-	e.once.Do(func() {
-		// ES_CONTINUOUS alone clears the previous request.
-		err = setThreadExecutionState(esContinuous)
-	})
-	return err
+	if e == nil || e.stop == nil {
+		return nil
+	}
+	e.once.Do(func() { close(e.stop); e.err = <-e.done })
+	return e.err
 }
-
 func platformSupported() bool { return true }
-
 func platformInhibit(_ context.Context, _ string) (Inhibitor, error) {
-	if err := setThreadExecutionState(esContinuous | esDisplayRequired | esSystemRequired); err != nil {
+	e := &executionStateInhibitor{stop: make(chan struct{}), done: make(chan error, 1)}
+	started := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		err := setThreadExecutionState(esContinuous | esDisplayRequired | esSystemRequired)
+		started <- err
+		if err != nil {
+			runtime.UnlockOSThread()
+			return
+		}
+		<-e.stop
+		clearErr := setThreadExecutionState(esContinuous)
+		e.done <- clearErr
+		// Only unlock if the thread's execution state was cleanly cleared;
+		// otherwise leave it locked so Go discards the tainted OS thread on exit.
+		if clearErr == nil {
+			runtime.UnlockOSThread()
+		}
+	}()
+	if err := <-started; err != nil {
 		return nil, err
 	}
-	return &executionStateInhibitor{}, nil
+	return e, nil
 }
-
-func platformWakeDisplay(_ context.Context) error {
+func platformWakeDisplay(context.Context) error {
 	return setThreadExecutionState(esDisplayRequired | esSystemRequired)
 }

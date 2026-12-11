@@ -8,14 +8,18 @@ import (
 
 // ClipboardEvent carries a synchronized clipboard payload over the clipboard DataChannel.
 type ClipboardEvent struct {
-	EventID       string    `json:"event_id"`
-	OriginPeerID  string    `json:"origin_peer_id"`
-	MIMEType      string    `json:"mime_type"`
-	ContentBase64 string    `json:"content_base64"`
-	ByteSize      int64     `json:"byte_size"`
-	SHA256        string    `json:"sha256"`
-	Sensitive     bool      `json:"sensitive"`
-	SentAt        time.Time `json:"sent_at"`
+	// AuthorizedRecipients is the immutable control-pair audience at copy time.
+	// It never leaves the server or comes from a remote clipboard payload.
+	AuthorizedRecipients []string  `json:"-"`
+	RoomID               string    `json:"room_id,omitempty"`
+	EventID              string    `json:"event_id"`
+	OriginPeerID         string    `json:"origin_peer_id"`
+	MIMEType             string    `json:"mime_type"`
+	ContentBase64        string    `json:"content_base64"`
+	ByteSize             int64     `json:"byte_size"`
+	SHA256               string    `json:"sha256"`
+	Sensitive            bool      `json:"sensitive"`
+	SentAt               time.Time `json:"sent_at"`
 }
 
 // Validate checks basic structural invariants for a ClipboardEvent.

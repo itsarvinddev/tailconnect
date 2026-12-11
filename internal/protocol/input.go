@@ -3,6 +3,7 @@ package protocol
 import (
 	"errors"
 	"fmt"
+	"math"
 )
 
 // InputKind identifies a remote HID input event.
@@ -47,6 +48,12 @@ type InputEvent struct {
 
 // Validate verifies coordinate bounds and required fields for an InputEvent.
 func (e InputEvent) Validate() error {
+	for _, value := range []float64{e.X, e.Y, e.DeltaX, e.DeltaY} {
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return errors.New("input coordinates and scroll deltas must be finite")
+		}
+	}
+
 	switch e.Kind {
 	case InputMouseMove:
 		if e.X < 0 || e.X > 1 || e.Y < 0 || e.Y > 1 {

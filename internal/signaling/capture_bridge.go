@@ -245,6 +245,8 @@ func (s *Server) reconcileStreamPreferences() {
 		targetHDR = true
 	case (prefCodec == "" || prefCodec == "auto" || prefCodec == "h265") && caps.HEVCSupported && hasViewers && commonCaps.H265:
 		targetCodec = "h265"
+	case hasViewers && !commonCaps.H264 && commonCaps.VP8:
+		targetCodec = "vp8"
 	default:
 		targetCodec = "h264"
 	}

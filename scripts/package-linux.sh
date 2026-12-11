@@ -29,11 +29,13 @@ CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -tags embedui \
 CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -tags embedui \
   -ldflags="-s -w -X main.appVersion=${VERSION}" \
   -o "$STAGE/tailassist-agent" ./apps/agent
+CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath \
+  -ldflags="-s -w" -o "$STAGE/tailassist-updater" ./apps/updater-helper
 
 # 1. Portable Linux tarball with desktop integration assets
 PORTABLE="$STAGE/portable"
 mkdir -p "$PORTABLE/share"
-cp "$STAGE/tailassist-desktop" "$STAGE/tailassist-agent" "$PORTABLE/"
+cp "$STAGE/tailassist-desktop" "$STAGE/tailassist-agent" "$STAGE/tailassist-updater" "$PORTABLE/"
 cp LICENSE README.md "$PORTABLE/"
 cp apps/desktop/build/linux/tailassist.desktop "$PORTABLE/share/"
 cp apps/desktop/build/linux/99-tailassist-uinput.rules "$PORTABLE/share/"
@@ -60,6 +62,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
 
   install -m 0755 "$STAGE/tailassist-desktop" "$DEB_ROOT/usr/bin/tailassist-desktop"
   install -m 0755 "$STAGE/tailassist-agent" "$DEB_ROOT/usr/bin/tailassist-agent"
+  install -m 0755 "$STAGE/tailassist-updater" "$DEB_ROOT/usr/bin/tailassist-updater"
   install -m 0644 apps/desktop/build/linux/tailassist.desktop "$DEB_ROOT/usr/share/applications/tailassist.desktop"
   install -m 0644 apps/desktop/build/icons/tailassist.svg "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/tailassist.svg"
   install -m 0644 apps/desktop/build/icons/tailassist-256.png "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/tailassist.png"

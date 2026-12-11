@@ -30,7 +30,9 @@ const (
 // fallback when running standalone outside TailAssist.app).
 type DarwinCapturer struct {
 	mu            sync.Mutex
+	starting      bool
 	running       bool
+	gen           uint64
 	cancel        context.CancelFunc
 	streamConn    net.Conn
 	done          chan struct{}
@@ -108,7 +110,8 @@ func (c *DarwinCapturer) cachedAudioProbe(ctx context.Context) (string, bool) {
 func (c *DarwinCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	encoders := []string{"videotoolbox", "hevc_videotoolbox"}
 	nativeReady := darwinCaptureSockPath() != ""
-	if nativeReady {
+	hdrSupported := nativeReady && darwinHDRSourceSupported()
+	if hdrSupported {
 		encoders = append(encoders, "hevc_videotoolbox_hdr10")
 	}
 	_, ffmpegErr := resolveDarwinFFmpeg()
@@ -130,7 +133,7 @@ func (c *DarwinCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 		ExcludedPID:        os.Getpid(),
 		CaptureReady:       nativeReady || ffmpegErr == nil,
 		HEVCSupported:      nativeReady || ffmpegErr == nil,
-		HDRSupported:       nativeReady,
+		HDRSupported:       hdrSupported,
 		PermissionsHint:    "Grant Screen Recording permission in macOS System Settings -> Privacy & Security.",
 	}
 }
@@ -193,6 +196,15 @@ func queryNativeDisplays(sockPath string) ([]DisplayInfo, bool) {
 		return nil, false
 	}
 	return resp.Displays, true
+}
+
+// InvalidateDisplayCache clears the cached display list so the next
+// ListDisplays call queries fresh display topology immediately.
+func (c *DarwinCapturer) InvalidateDisplayCache() {
+	c.mu.Lock()
+	c.displaysAt = time.Time{}
+	c.displays = nil
+	c.mu.Unlock()
 }
 
 func (c *DarwinCapturer) ListDisplays(ctx context.Context) ([]DisplayInfo, error) {
@@ -348,12 +360,47 @@ func (c *DarwinCapturer) TuneWithResolution(fps, bitrateKbps, maxWidth, maxHeigh
 	return err
 }
 
+func (c *DarwinCapturer) startAudioAsync(ctx, runCtx context.Context, done chan struct{}, opts CaptureOptions) chan struct{} {
+	audioDone := make(chan struct{})
+	go func() {
+		defer close(audioDone)
+		audioCtx, audioCancel := context.WithCancel(runCtx)
+		defer audioCancel()
+		stopWatch := context.AfterFunc(ctx, audioCancel)
+		defer stopWatch()
+
+		audioProc, exclusion := startPlatformAudio(audioCtx, opts)
+		if audioProc == nil && exclusion == nil {
+			return
+		}
+		c.mu.Lock()
+		active := c.running && c.done == done && runCtx.Err() == nil
+		if active {
+			c.audio = audioProc
+			c.exclusion = exclusion
+		}
+		c.mu.Unlock()
+		if !active {
+			audioProc.stop()
+			if exclusion != nil {
+				exclusion.restore(context.Background())
+			}
+			return
+		}
+		if exclusion != nil {
+			keepExclusionApplied(runCtx, exclusion)
+		}
+	}()
+	return audioDone
+}
+
 func (c *DarwinCapturer) startNativeScreenKit(
 	ctx context.Context,
 	sockPath string,
 	displayID string,
 	fps int,
 	bitrateKbps int,
+	gen uint64,
 	opts CaptureOptions,
 ) (bool, error) {
 	conn, err := net.DialTimeout("unix", sockPath, 800*time.Millisecond)
@@ -429,6 +476,10 @@ func (c *DarwinCapturer) startNativeScreenKit(
 		_ = conn.Close()
 		return false, fmt.Errorf("native capture helper does not support HEVC; update TailAssist.app")
 	}
+	if wantHDR && (!resp.HDR || activeCodec != "h265_hdr") {
+		_ = conn.Close()
+		return false, fmt.Errorf("native HDR capture requires macOS 15+ and a Main10 hardware encoder")
+	}
 	// Clear handshake deadline for live streaming.
 	_ = conn.SetDeadline(time.Time{})
 
@@ -436,10 +487,18 @@ func (c *DarwinCapturer) startNativeScreenKit(
 	done := make(chan struct{})
 
 	c.mu.Lock()
-	if c.running {
+	if c.running || c.gen != gen {
+		alreadyRunning := c.running
 		c.mu.Unlock()
 		cancel()
 		_ = conn.Close()
+		if !alreadyRunning {
+			if ctrl, err := net.DialTimeout("unix", sockPath, 300*time.Millisecond); err == nil {
+				_ = ctrl.SetDeadline(time.Now().Add(500 * time.Millisecond))
+				_, _ = ctrl.Write([]byte("{\"kind\":\"stop\"}\n"))
+				_ = ctrl.Close()
+			}
+		}
 		return true, nil
 	}
 	c.running = true
@@ -450,39 +509,36 @@ func (c *DarwinCapturer) startNativeScreenKit(
 	c.mu.Unlock()
 
 	// Only fall back to BlackHole/ffmpeg audio if ScreenCaptureKit did not
-	// enable native in-process Opus system audio.
+	// enable native in-process Opus system audio. Launch asynchronously tied
+	// to runCtx so Stop() never stalls on audio probing and done always closes.
+	var audioDone chan struct{}
 	if !resp.Audio && opts.Audio.Enabled {
-		audioProc, exclusion := startPlatformAudio(ctx, opts)
-		c.mu.Lock()
-		stillRunning := c.running
-		c.audio = audioProc
-		c.exclusion = exclusion
-		c.mu.Unlock()
-		if !stillRunning {
-			audioProc.stop()
-			if exclusion != nil {
-				exclusion.restore(context.Background())
-			}
-			return true, nil
-		}
-		if exclusion != nil {
-			go keepExclusionApplied(runCtx, exclusion)
-		}
+		audioDone = c.startAudioAsync(ctx, runCtx, done, opts)
 	}
 
 	go func() {
 		defer close(done)
 		defer func() {
+			cancel()
 			_ = conn.Close()
+			if audioDone != nil {
+				<-audioDone
+			}
 			c.mu.Lock()
-			c.running = false
-			c.usingNative = false
-			c.cancel = nil
-			c.streamConn = nil
-			audioProc := c.audio
-			exclusion := c.exclusion
-			c.audio = nil
-			c.exclusion = nil
+			var (
+				audioProc *audioPipeline
+				exclusion audioExclusion
+			)
+			if c.done == done {
+				c.running = false
+				c.usingNative = false
+				c.cancel = nil
+				c.streamConn = nil
+				audioProc = c.audio
+				exclusion = c.exclusion
+				c.audio = nil
+				c.exclusion = nil
+			}
 			c.mu.Unlock()
 			audioProc.stop()
 			if exclusion != nil {
@@ -547,6 +603,23 @@ func (c *DarwinCapturer) startNativeScreenKit(
 }
 
 func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
+	// Check c.running/c.starting before contacting capture.sock so a duplicate
+	// or re-entrant Start() never sends {"kind":"start"} and destroys the live
+	// native ScreenCaptureKit session.
+	c.mu.Lock()
+	if c.running || c.starting {
+		c.mu.Unlock()
+		return nil
+	}
+	c.starting = true
+	gen := c.gen
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.starting = false
+		c.mu.Unlock()
+	}()
+
 	fps := opts.TargetFPS
 	if fps <= 0 {
 		fps = 60
@@ -573,15 +646,24 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	useH265 := reqCodec == "h265" || reqCodec == "h265_hdr" || wantHDR
 	if (useH264 || useH265) && !opts.AllowTestPattern {
 		if sockPath := darwinCaptureSockPath(); sockPath != "" {
-			started, err := c.startNativeScreenKit(ctx, sockPath, displayID, fps, bitrateKbps, opts)
+			started, err := c.startNativeScreenKit(ctx, sockPath, displayID, fps, bitrateKbps, gen, opts)
 			if started {
 				return err
+			}
+			if opts.RequireNative {
+				if err != nil {
+					return err
+				}
+				return fmt.Errorf("native macOS capture bridge is unavailable")
 			}
 			// If ScreenCaptureKit explicitly returned a Screen Recording TCC
 			// denial (or ffmpeg is unavailable), surface the actionable error
 			// instead of starting a 0-frame fallback stream.
 			if err != nil {
 				lower := strings.ToLower(err.Error())
+				if strings.Contains(lower, "selected display") {
+					return err
+				}
 				if strings.Contains(lower, "tcc") || strings.Contains(lower, "declined") || strings.Contains(lower, "denied") || strings.Contains(lower, "permission") {
 					return fmt.Errorf("Screen Recording permission required for TailAssist in System Settings -> Privacy & Security -> Screen & System Audio Recording (%w)", err)
 				}
@@ -591,14 +673,20 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			}
 		}
 	}
+	if opts.RequireNative {
+		return fmt.Errorf("native macOS capture bridge is required for the requested session")
+	}
 
+	if wantHDR {
+		return fmt.Errorf("HDR capture requires the native macOS 15+ ScreenCaptureKit helper")
+	}
 	ffmpegPath, err := resolveDarwinFFmpeg()
 	if err != nil {
 		return ErrNoCaptureTool
 	}
 
 	c.mu.Lock()
-	if c.running {
+	if c.running || c.gen != gen {
 		c.mu.Unlock()
 		return nil
 	}
@@ -625,12 +713,9 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		)
 	}
 	if useH264 || useH265 {
-		encoder, profile, format, pixFmt := "h264_videotoolbox", "high", "h264", "nv12"
+		encoder, profile, format, pixFmt := "h264_videotoolbox", "baseline", "h264", "nv12"
 		if useH265 {
 			encoder, profile, format = "hevc_videotoolbox", "main", "hevc"
-			if wantHDR {
-				profile, pixFmt = "main10", "p010le"
-			}
 		}
 		maxRate := int(float64(bitrateKbps) * 1.35)
 		bufSize := bitrateKbps / 2
@@ -649,13 +734,9 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			"-maxrate", fmt.Sprintf("%dk", maxRate),
 			"-bufsize", fmt.Sprintf("%dk", bufSize),
 			"-g", strconv.Itoa(fps),
+			"-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+			"-f", format, "pipe:1",
 		)
-		if wantHDR && useH265 {
-			args = append(args, "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc")
-		} else {
-			args = append(args, "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709")
-		}
-		args = append(args, "-f", format, "pipe:1")
 	} else {
 		args = append(args,
 			"-c:v", "libvpx",
@@ -688,36 +769,28 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	c.done = done
 	c.mu.Unlock()
 
-	// Audio starts outside the lock: it shells out and may probe the OS.
-	audioProc, exclusion := startPlatformAudio(ctx, opts)
-	c.mu.Lock()
-	stillRunning := c.running
-	c.audio = audioProc
-	c.exclusion = exclusion
-	c.mu.Unlock()
-	if !stillRunning {
-		audioProc.stop()
-		if exclusion != nil {
-			exclusion.restore(context.Background())
-		}
-		return nil
-	}
-	if exclusion != nil {
-		go keepExclusionApplied(runCtx, exclusion)
-	}
+	audioDone := c.startAudioAsync(ctx, runCtx, done, opts)
 
 	defaultDur := time.Second / time.Duration(fps)
 	go func() {
 		defer close(done)
 		defer func() {
+			cancel()
 			_ = cmd.Wait()
+			<-audioDone
 			c.mu.Lock()
-			c.running = false
-			c.cancel = nil
-			audioProc := c.audio
-			exclusion := c.exclusion
-			c.audio = nil
-			c.exclusion = nil
+			var (
+				audioProc *audioPipeline
+				exclusion audioExclusion
+			)
+			if c.done == done {
+				c.running = false
+				c.cancel = nil
+				audioProc = c.audio
+				exclusion = c.exclusion
+				c.audio = nil
+				c.exclusion = nil
+			}
 			c.mu.Unlock()
 			audioProc.stop()
 			if exclusion != nil {
@@ -747,9 +820,6 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			codec := "h264"
 			if useH265 {
 				codec = "h265"
-				if wantHDR {
-					codec = "h265_hdr"
-				}
 			}
 			reader := newAnnexBFrameReader(stdout, codec)
 			for {
@@ -799,6 +869,7 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 
 func (c *DarwinCapturer) Stop() error {
 	c.mu.Lock()
+	c.gen++
 	cancel := c.cancel
 	conn := c.streamConn
 	usingNative := c.usingNative
@@ -863,4 +934,23 @@ func resolveAVFoundationScreenIndex(ctx context.Context, ffmpegPath, displayID s
 		return screens[0]
 	}
 	return "1"
+}
+
+var darwinHDRProbeOnce sync.Once
+var darwinHDRProbeOK bool
+
+// HDR output was introduced in ScreenCaptureKit on macOS 15. A socket alone
+// does not establish the OS can produce a genuine HDR source buffer.
+func darwinHDRSourceSupported() bool {
+	darwinHDRProbeOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		output, err := exec.CommandContext(ctx, "/usr/bin/sw_vers", "-productVersion").Output()
+		if err != nil {
+			return
+		}
+		major, err := strconv.Atoi(strings.SplitN(strings.TrimSpace(string(output)), ".", 2)[0])
+		darwinHDRProbeOK = err == nil && major >= 15
+	})
+	return darwinHDRProbeOK
 }

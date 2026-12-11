@@ -11,9 +11,13 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../lib/api';
-import { computeSetupChecklist, type SetupChecklistStep } from './setupChecklist';
+import {
+  computeSetupChecklist,
+  openExternalWithFallback,
+  type SetupChecklistStep,
+} from './setupChecklist';
 
 const DISMISS_STORAGE_KEY = 'tailassist.setup_checklist_dismissed.v1';
 
@@ -40,6 +44,16 @@ export function SetupChecklistCard({
     }
   });
 
+  const timersRef = useRef<number[]>([]);
+  useEffect(() => {
+    return () => {
+      for (const id of timersRef.current) {
+        window.clearTimeout(id);
+      }
+      timersRef.current = [];
+    };
+  }, []);
+
   const summary = useMemo(
     () => computeSetupChecklist(health, tailnetStatus),
     [health, tailnetStatus],
@@ -64,30 +78,48 @@ export function SetupChecklistCard({
     }
   };
 
+  const scheduleRefresh = () => {
+    const id = window.setTimeout(() => {
+      timersRef.current = timersRef.current.filter((t) => t !== id);
+      void onRefresh();
+    }, 1800);
+    timersRef.current.push(id);
+  };
+
+  const openInDefaultBrowser = async (url: string) => {
+    await openExternalWithFallback(url, {
+      hostname: window.location.hostname,
+      openViaHost: (target) => api.openExternalURL(target),
+      openWindow: (target) => {
+        window.open(target, '_blank', 'noopener,noreferrer');
+      },
+    });
+  };
+
   const handleStepAction = async (step: SetupChecklistStep) => {
     if (busyStep) return;
     setBusyStep(step.id);
     try {
       switch (step.action) {
         case 'tailscale_login': {
-          if (step.externalUrl) {
-            window.open(step.externalUrl, '_blank', 'noopener,noreferrer');
-          } else {
+          let authUrl = step.externalUrl;
+          if (!authUrl) {
             const res = await api.startTailnetLogin();
-            if (res.auth_url) {
-              window.open(res.auth_url, '_blank', 'noopener,noreferrer');
-            }
+            authUrl = res.auth_url || undefined;
           }
-          window.setTimeout(() => void onRefresh(), 1800);
+          if (authUrl) {
+            await openInDefaultBrowser(authUrl);
+          }
+          scheduleRefresh();
           break;
         }
         case 'open_screen_settings':
           await api.openSystemSettings('screen_recording');
-          window.setTimeout(() => void onRefresh(), 1800);
+          scheduleRefresh();
           break;
         case 'open_accessibility_settings':
           await api.openSystemSettings('accessibility');
-          window.setTimeout(() => void onRefresh(), 1800);
+          scheduleRefresh();
           break;
         case 'toggle_funnel':
           await api.setTailnetFunnel({ enabled: !tailnetStatus?.funnel_active });
@@ -95,7 +127,7 @@ export function SetupChecklistCard({
           break;
         case 'open_tailscale_dns':
           if (step.externalUrl) {
-            window.open(step.externalUrl, '_blank', 'noopener,noreferrer');
+            await openInDefaultBrowser(step.externalUrl);
           }
           break;
         default:

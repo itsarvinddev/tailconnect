@@ -2,6 +2,7 @@ package rtc
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,6 +87,7 @@ type PionPeerSession struct {
 
 	mu                sync.RWMutex
 	channels          map[DataChannelLabel]*webrtc.DataChannel
+	channelLowCh      map[DataChannelLabel]chan struct{}
 	pendingICE        []webrtc.ICECandidateInit
 	remoteDescOK      bool
 	remoteVideoCodecs map[string]bool
@@ -96,6 +98,12 @@ type PionPeerSession struct {
 	// Previous outbound byte counter, used to derive a real send bitrate.
 	prevBytesSent uint64
 	prevStatsAt   time.Time
+}
+
+// NewPionAPI builds a Pion WebRTC API with HEVC/H.265 Main + Main10 HDR,
+// H.264 High + Constrained Baseline Level 5.2, VP8, Opus, and NACK caches.
+func NewPionAPI(tailnetOnly bool) (*webrtc.API, error) {
+	return newPionAPI(tailnetOnly)
 }
 
 // newPionAPI builds a Pion WebRTC API with HEVC/H.265 Main + Main10 HDR
@@ -111,9 +119,39 @@ func newPionAPI(tailnetOnly bool) (*webrtc.API, error) {
 		{Type: "nack", Parameter: ""},
 		{Type: "nack", Parameter: "pli"},
 	}
-	// Register HEVC (Main10 HDR + Main) and Level 5.2 H.264 High/Baseline
-	// BEFORE RegisterDefaultCodecs so they supersede Pion's default Level 3.1
-	// H.264 and parameter-less H.265 entries.
+	// Register default audio codecs explicitly (matching Pion defaults).
+	for _, c := range []webrtc.RTPCodecParameters{
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:    webrtc.MimeTypeOpus,
+				ClockRate:   48000,
+				Channels:    2,
+				SDPFmtpLine: "minptime=10;useinbandfec=1",
+			},
+			PayloadType: 111,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeG722, ClockRate: 8000},
+			PayloadType:        rtp.PayloadTypeG722,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypePCMU, ClockRate: 8000},
+			PayloadType:        rtp.PayloadTypePCMU,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypePCMA, ClockRate: 8000},
+			PayloadType:        rtp.PayloadTypePCMA,
+		},
+	} {
+		if err := m.RegisterCodec(c, webrtc.RTPCodecTypeAudio); err != nil {
+			return nil, err
+		}
+	}
+
+	// Register explicit video codecs (HEVC Main10 HDR + Main, H.264 Level 5.2
+	// with packetization-mode=1 ONLY, VP8, VP9, AV1). Deliberately omit Pion's
+	// default packetization-mode=0 H.264 entries so H264Payloader (which emits
+	// FU-A fragmentation units) can never fall back to mode=0 during Bind().
 	for _, c := range []webrtc.RTPCodecParameters{
 		{
 			RTPCodecCapability: webrtc.RTPCodecCapability{
@@ -173,6 +211,24 @@ func newPionAPI(tailnetOnly bool) (*webrtc.API, error) {
 			RTPCodecCapability: webrtc.RTPCodecCapability{
 				MimeType:     webrtc.MimeTypeH264,
 				ClockRate:    90000,
+				SDPFmtpLine:  "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c34",
+				RTCPFeedback: videoRTCPFeedback,
+			},
+			PayloadType: 114,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeRTX,
+				ClockRate:    90000,
+				SDPFmtpLine:  "apt=114",
+				RTCPFeedback: nil,
+			},
+			PayloadType: 115,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeH264,
+				ClockRate:    90000,
 				SDPFmtpLine:  "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e034",
 				RTCPFeedback: videoRTCPFeedback,
 			},
@@ -205,13 +261,98 @@ func newPionAPI(tailnetOnly bool) (*webrtc.API, error) {
 			},
 			PayloadType: 103,
 		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeH264,
+				ClockRate:    90000,
+				SDPFmtpLine:  "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d0034",
+				RTCPFeedback: videoRTCPFeedback,
+			},
+			PayloadType: 127,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeRTX,
+				ClockRate:    90000,
+				SDPFmtpLine:  "apt=127",
+				RTCPFeedback: nil,
+			},
+			PayloadType: 125,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeVP8,
+				ClockRate:    90000,
+				RTCPFeedback: videoRTCPFeedback,
+			},
+			PayloadType: 96,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeRTX,
+				ClockRate:    90000,
+				SDPFmtpLine:  "apt=96",
+				RTCPFeedback: nil,
+			},
+			PayloadType: 97,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeVP9,
+				ClockRate:    90000,
+				SDPFmtpLine:  "profile-id=0",
+				RTCPFeedback: videoRTCPFeedback,
+			},
+			PayloadType: 98,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeRTX,
+				ClockRate:    90000,
+				SDPFmtpLine:  "apt=98",
+				RTCPFeedback: nil,
+			},
+			PayloadType: 99,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeVP9,
+				ClockRate:    90000,
+				SDPFmtpLine:  "profile-id=2",
+				RTCPFeedback: videoRTCPFeedback,
+			},
+			PayloadType: 100,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeRTX,
+				ClockRate:    90000,
+				SDPFmtpLine:  "apt=100",
+				RTCPFeedback: nil,
+			},
+			PayloadType: 101,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeAV1,
+				ClockRate:    90000,
+				RTCPFeedback: videoRTCPFeedback,
+			},
+			PayloadType: 45,
+		},
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeRTX,
+				ClockRate:    90000,
+				SDPFmtpLine:  "apt=45",
+				RTCPFeedback: nil,
+			},
+			PayloadType: 46,
+		},
 	} {
 		if err := m.RegisterCodec(c, webrtc.RTPCodecTypeVideo); err != nil {
 			return nil, err
 		}
-	}
-	if err := m.RegisterDefaultCodecs(); err != nil {
-		return nil, err
 	}
 	ir := &interceptor.Registry{}
 	if err := webrtc.RegisterDefaultInterceptorsWithOptions(
@@ -223,18 +364,23 @@ func newPionAPI(tailnetOnly bool) (*webrtc.API, error) {
 		return nil, err
 	}
 
-	opts := []func(*webrtc.API){
-		webrtc.WithMediaEngine(m),
-		webrtc.WithInterceptorRegistry(ir),
-	}
+	se := webrtc.SettingEngine{}
+	// Enlarge SCTP receive window (from Pion's 1 MiB default to 16 MiB) and
+	// allow up to 256 KiB messages so direct P2P WebRTC file transfers saturate
+	// LAN and high-BDP WAN links without stalling on window exhaustion.
+	se.SetSCTPMaxReceiveBufferSize(16 * 1024 * 1024)
+	se.SetSCTPMaxMessageSize(256 * 1024)
 	if tailnetOnly {
 		// Keep both directions on the WireGuard tunnel: the host stops
 		// advertising its public/LAN addresses (so its real IP never reaches a
 		// peer) and refuses remote candidates that are not tailnet addresses.
-		se := webrtc.SettingEngine{}
 		se.SetIPFilter(TailnetIPFilter(true))
 		se.SetRemoteIPFilter(TailnetIPFilter(false))
-		opts = append(opts, webrtc.WithSettingEngine(se))
+	}
+	opts := []func(*webrtc.API){
+		webrtc.WithMediaEngine(m),
+		webrtc.WithInterceptorRegistry(ir),
+		webrtc.WithSettingEngine(se),
 	}
 	return webrtc.NewAPI(opts...), nil
 }
@@ -317,6 +463,7 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 		videoPacketizer: videoPacketizer,
 		audioPacketizer: audioPacketizer,
 		channels:        make(map[DataChannelLabel]*webrtc.DataChannel),
+		channelLowCh:    make(map[DataChannelLabel]chan struct{}),
 	}
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
@@ -567,6 +714,53 @@ func (s *PionPeerSession) SendData(_ context.Context, label DataChannelLabel, pa
 	return dc.SendText(string(payload))
 }
 
+const (
+	fileDataBufferedHighWater uint64 = 4 * 1024 * 1024
+	fileDataBufferedLowWater  uint64 = 512 * 1024
+)
+
+// SendBinary transmits raw binary bytes over an open WebRTC DataChannel,
+// applying SCTP BufferedAmount backpressure so large P2P file streams saturate
+// direct links without bloating memory or dropping frames.
+func (s *PionPeerSession) SendBinary(ctx context.Context, label DataChannelLabel, payload []byte) error {
+	s.mu.RLock()
+	dc, ok := s.channels[label]
+	lowCh := s.channelLowCh[label]
+	closed := s.closed
+	s.mu.RUnlock()
+
+	if closed || !ok || dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
+		return fmt.Errorf("%w: %s", ErrChannelNotOpen, label)
+	}
+
+	for dc.BufferedAmount() >= fileDataBufferedHighWater {
+		if dc.ReadyState() != webrtc.DataChannelStateOpen {
+			return fmt.Errorf("%w: %s", ErrChannelNotOpen, label)
+		}
+		if lowCh != nil {
+			timer := time.NewTimer(15 * time.Millisecond)
+			select {
+			case <-lowCh:
+				timer.Stop()
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		} else {
+			timer := time.NewTimer(5 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+
+	return dc.Send(payload)
+}
+
 // RemoteCodecCaps returns the video codecs advertised in this peer's latest SDP.
 func (s *PionPeerSession) RemoteCodecCaps() PeerCodecCaps {
 	s.mu.RLock()
@@ -717,59 +911,103 @@ func normalizeVideoCodec(codec string) string {
 // ignoring rejected sections (port 0) and non-video sections.
 func ParseSDPCodecCaps(rawSDP string) PeerCodecCaps {
 	var caps PeerCodecCaps
-	activeVideo := false
-	payloads := make(map[string]bool)
-	hevcPTs := make(map[string]bool)
-	h264PTs := make(map[string]bool)
-	for _, rawLine := range strings.Split(rawSDP, "\n") {
-		line := strings.TrimSpace(rawLine)
-		if strings.HasPrefix(line, "m=") {
-			parts := strings.Fields(line)
-			activeVideo = len(parts) >= 4 && parts[0] == "m=video" && parts[1] != "0"
-			clear(payloads)
-			clear(hevcPTs)
-			clear(h264PTs)
-			if activeVideo {
-				for _, pt := range parts[3:] {
-					payloads[pt] = true
+	for _, section := range strings.Split(rawSDP, "\nm=") {
+		section = strings.TrimSpace(section)
+		if !strings.HasPrefix(section, "m=") {
+			section = "m=" + section
+		}
+		lines := strings.Split(section, "\n")
+		media := strings.Fields(lines[0])
+		if len(media) < 4 || media[0] != "m=video" || media[1] == "0" {
+			continue
+		}
+		offered := map[string]bool{}
+		for _, pt := range media[3:] {
+			offered[pt] = true
+		}
+		encodings := map[string]string{}
+		formats := map[string]map[string]string{}
+		receive := true
+		for _, raw := range lines[1:] {
+			line := strings.ToLower(strings.TrimSpace(raw))
+			if line == "a=inactive" || line == "a=sendonly" {
+				receive = false
+			}
+			if strings.HasPrefix(line, "a=rtpmap:") {
+				parts := strings.Fields(strings.TrimPrefix(line, "a=rtpmap:"))
+				if len(parts) == 2 && offered[parts[0]] {
+					encodings[parts[0]] = parts[1]
 				}
 			}
-			continue
-		}
-		if !activeVideo {
-			continue
-		}
-		lower := strings.ToLower(line)
-		if strings.HasPrefix(lower, "a=rtpmap:") {
-			parts := strings.Fields(strings.TrimPrefix(lower, "a=rtpmap:"))
-			if len(parts) < 2 || !payloads[parts[0]] {
-				continue
+			if strings.HasPrefix(line, "a=fmtp:") {
+				parts := strings.Fields(strings.TrimPrefix(line, "a=fmtp:"))
+				if len(parts) < 2 || !offered[parts[0]] {
+					continue
+				}
+				params := map[string]string{}
+				for _, item := range strings.Split(strings.Join(parts[1:], ""), ";") {
+					key, value, ok := strings.Cut(item, "=")
+					if ok {
+						params[key] = value
+					}
+				}
+				formats[parts[0]] = params
 			}
-			pt, enc := parts[0], parts[1]
-			switch {
-			case strings.HasPrefix(enc, "h265/90000"), strings.HasPrefix(enc, "hevc/90000"):
-				caps.H265 = true
-				hevcPTs[pt] = true
-			case strings.HasPrefix(enc, "h264/90000"):
+		}
+		if !receive {
+			continue
+		}
+		for pt, encoding := range encodings {
+			params := formats[pt]
+			switch encoding {
+			case "vp8/90000":
+				caps.VP8 = true
+			case "h265/90000":
+				// Main10 is a separate RTP profile, not evidence that Main was offered.
+				// Match MediaEngine's registered parameters (tier-flag=0, tx-mode=SRST).
+				if mode := params["tx-mode"]; mode != "" && mode != "srst" {
+					continue
+				}
+				if tier := params["tier-flag"]; tier != "" && tier != "0" {
+					continue
+				}
+				switch params["profile-id"] {
+				case "", "1":
+					caps.H265 = true
+				case "2":
+					caps.H265Main10 = true
+				}
+			case "h264/90000":
+				// Our packetizer uses FU-A, which requires non-interleaved mode 1,
+				// and Pion's MediaEngine requires a matching non-empty profile-level-id.
+				if params["packetization-mode"] != "1" {
+					continue
+				}
+				profile := params["profile-level-id"]
+				if !isSupportedH264ProfileLevelID(profile) {
+					continue
+				}
 				caps.H264 = true
-				h264PTs[pt] = true
-			}
-		} else if strings.HasPrefix(lower, "a=fmtp:") {
-			rest := strings.TrimPrefix(lower, "a=fmtp:")
-			parts := strings.SplitN(rest, " ", 2)
-			if len(parts) < 2 {
-				continue
-			}
-			pt, params := parts[0], parts[1]
-			if hevcPTs[pt] && strings.Contains(params, "profile-id=2") {
-				caps.H265Main10 = true
-			}
-			if h264PTs[pt] && (strings.Contains(params, "profile-level-id=6400") || strings.Contains(params, "profile-level-id=640c")) {
-				caps.H264High = true
+				caps.H264High = caps.H264High || strings.HasPrefix(profile, "6400") || strings.HasPrefix(profile, "640c")
 			}
 		}
 	}
 	return caps
+}
+
+func isSupportedH264ProfileLevelID(profile string) bool {
+	if len(profile) != 6 {
+		return false
+	}
+	if _, err := hex.DecodeString(profile); err != nil {
+		return false
+	}
+	switch profile[:4] {
+	case "4200", "42e0", "4d00", "6400", "640c":
+		return true
+	default:
+		return false
+	}
 }
 
 func sdpSupportsH264(offerSDP string) bool { return sdpSupportsVideoCodec(offerSDP, "h264") }
@@ -781,42 +1019,22 @@ func SDPAdvertisesVideoCodec(offerSDP, codec string) bool {
 }
 
 func sdpSupportsVideoCodec(offerSDP, codec string) bool {
-	norm := normalizeVideoCodec(codec)
-	if norm == "h265_hdr" {
-		return ParseSDPCodecCaps(offerSDP).H265Main10
+	caps := ParseSDPCodecCaps(offerSDP)
+	switch normalizeVideoCodec(codec) {
+	case "h265_hdr":
+		return caps.H265Main10
+	case "h265":
+		return caps.H265
+	case "h264":
+		return caps.H264
+	case "vp8":
+		return caps.VP8
+	default:
+		return false
 	}
-	if norm == "h265" {
-		return ParseSDPCodecCaps(offerSDP).H265
-	}
-	if norm == "h264" {
-		return ParseSDPCodecCaps(offerSDP).H264
-	}
-	activeVideo := false
-	payloads := map[string]bool{}
-	for _, line := range strings.Split(offerSDP, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "m=") {
-			parts := strings.Fields(line)
-			activeVideo = len(parts) >= 4 && parts[0] == "m=video" && parts[1] != "0"
-			clear(payloads)
-			if activeVideo {
-				for _, pt := range parts[3:] {
-					payloads[pt] = true
-				}
-			}
-		}
-		if activeVideo && strings.HasPrefix(line, "a=rtpmap:") {
-			parts := strings.Fields(strings.TrimPrefix(line, "a=rtpmap:"))
-			if len(parts) == 2 && payloads[parts[0]] && strings.EqualFold(parts[1], norm+"/90000") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
-func pickNegotiableCodecForOffer(preferred, offerSDP string) string {
-	caps := ParseSDPCodecCaps(offerSDP)
+func effectivePeerCodec(preferred string, caps PeerCodecCaps) string {
 	switch normalizeVideoCodec(preferred) {
 	case "h265_hdr":
 		if caps.H265Main10 {
@@ -847,10 +1065,14 @@ func pickNegotiableCodecForOffer(preferred, offerSDP string) string {
 	}
 }
 
+func pickNegotiableCodecForOffer(preferred, offerSDP string) string {
+	return effectivePeerCodec(preferred, ParseSDPCodecCaps(offerSDP))
+}
+
 func (s *PionPeerSession) recordRemoteSDPCodecs(rawSDP string) {
 	caps := ParseSDPCodecCaps(rawSDP)
 	codecsMap := map[string]bool{
-		"vp8":      sdpSupportsVideoCodec(rawSDP, "vp8"),
+		"vp8":      caps.VP8,
 		"h264":     caps.H264,
 		"h265":     caps.H265,
 		"h265_hdr": caps.H265Main10,
@@ -909,14 +1131,13 @@ func NewScreenTrackForCodec(codec, trackID, streamID string) (*webrtc.TrackLocal
 		return track, rtp.NewPacketizer(1140, 116, 0, &codecs.H265Payloader{}, rtp.NewRandomSequencer(), 90000), nil
 
 	case "h264":
-		// Prefer H.264 High Profile Level 5.2 (640034); Pion falls back
-		// automatically to Constrained Baseline (42e034) when a peer does not
-		// offer High Profile.
+		// The shared encoder emits Constrained Baseline so Baseline-only
+		// receivers and High-capable receivers can view the same stream.
 		track, err := webrtc.NewTrackLocalStaticRTP(
 			webrtc.RTPCodecCapability{
 				MimeType:    webrtc.MimeTypeH264,
 				ClockRate:   90000,
-				SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640034",
+				SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e034",
 			},
 			trackID,
 			streamID,
@@ -926,7 +1147,7 @@ func NewScreenTrackForCodec(codec, trackID, streamID string) (*webrtc.TrackLocal
 		}
 		packetizer := rtp.NewPacketizer(
 			1140,
-			112,
+			106,
 			0,
 			&codecs.H264Payloader{},
 			rtp.NewRandomSequencer(),
@@ -1202,6 +1423,7 @@ func (s *PionPeerSession) Close() error {
 	}
 	s.closed = true
 	clear(s.channels)
+	clear(s.channelLowCh)
 	s.mu.Unlock()
 
 	return s.pc.Close()
@@ -1209,6 +1431,17 @@ func (s *PionPeerSession) Close() error {
 
 func (s *PionPeerSession) attachDataChannel(dc *webrtc.DataChannel) {
 	label := DataChannelLabel(dc.Label())
+	var lowCh chan struct{}
+	if label == ChannelFileData {
+		lowCh = make(chan struct{}, 1)
+		dc.SetBufferedAmountLowThreshold(fileDataBufferedLowWater)
+		dc.OnBufferedAmountLow(func() {
+			select {
+			case lowCh <- struct{}{}:
+			default:
+			}
+		})
+	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -1216,6 +1449,9 @@ func (s *PionPeerSession) attachDataChannel(dc *webrtc.DataChannel) {
 		return
 	}
 	s.channels[label] = dc
+	if lowCh != nil {
+		s.channelLowCh[label] = lowCh
+	}
 	s.mu.Unlock()
 
 	dc.OnOpen(func() {

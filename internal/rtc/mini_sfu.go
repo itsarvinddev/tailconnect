@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -52,6 +53,41 @@ type publishedTrack struct {
 	remoteSSRC  uint32
 	local       *webrtc.TrackLocalStaticRTP
 	stopCh      chan struct{}
+	pliMu       sync.Mutex
+	lastPLIAt   time.Time
+}
+
+func (tr *publishedTrack) requestKeyframe(force bool) {
+	if tr == nil || tr.pubPeer == nil || tr.remoteSSRC == 0 {
+		return
+	}
+	tr.pliMu.Lock()
+	if !force && time.Since(tr.lastPLIAt) < 350*time.Millisecond {
+		tr.pliMu.Unlock()
+		return
+	}
+	tr.lastPLIAt = time.Now()
+	tr.pliMu.Unlock()
+	_ = tr.pubPeer.SendPLI(tr.remoteSSRC)
+}
+
+func (tr *publishedTrack) scheduleSubscriberKeyframes() {
+	if tr == nil || tr.kind != webrtc.RTPCodecTypeVideo.String() || tr.pubPeer == nil || tr.remoteSSRC == 0 {
+		return
+	}
+	tr.requestKeyframe(true)
+	go func() {
+		for _, delay := range []time.Duration{220 * time.Millisecond, 750 * time.Millisecond} {
+			timer := time.NewTimer(delay)
+			select {
+			case <-tr.stopCh:
+				timer.Stop()
+				return
+			case <-timer.C:
+				tr.requestKeyframe(true)
+			}
+		}
+	}()
 }
 
 type sfuPeerEntry struct {
@@ -78,7 +114,7 @@ func NewHostMiniSFU(cfg MiniSFUConfig) *HostMiniSFU {
 		cfg.MaxPeers = DefaultMaxMeetPeers
 	}
 	if cfg.PLIInterval <= 0 {
-		cfg.PLIInterval = 3 * time.Second
+		cfg.PLIInterval = 10 * time.Second
 	}
 	return &HostMiniSFU{
 		cfg:    cfg,
@@ -148,12 +184,9 @@ func (s *HostMiniSFU) AddPeer(_ context.Context, peer PeerSession) error {
 			}
 			s.mu.Unlock()
 			if tr.kind == webrtc.RTPCodecTypeVideo.String() && tr.pubPeer != nil && tr.remoteSSRC != 0 {
-				pubSession := tr.pubPeer
-				ssrc := tr.remoteSSRC
-				go drainRTCPWithPLI(sender, func() {
-					_ = pubSession.SendPLI(ssrc)
-				})
-				_ = pubSession.SendPLI(ssrc)
+				track := tr
+				go drainSFURTCP(sender, track)
+				track.scheduleSubscriberKeyframes()
 			} else {
 				go drainRTCP(sender)
 			}
@@ -326,9 +359,8 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 			other.senders[trackID] = sender
 			s.mu.Unlock()
 			if remote.Kind() == webrtc.RTPCodecTypeVideo && remoteSSRC != 0 {
-				go drainRTCPWithPLI(sender, func() {
-					_ = pubPeer.SendPLI(remoteSSRC)
-				})
+				go drainSFURTCP(sender, pub)
+				pub.scheduleSubscriberKeyframes()
 			} else {
 				go drainRTCP(sender)
 			}
@@ -342,10 +374,10 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 		s.cfg.OnTrackPublished(publisherID, trackID, pub.kind)
 	}
 
-	// For video tracks, request an immediate keyframe and send periodic PLI so
-	// subscribers decode crisp screen/camera video immediately.
+	// For video tracks, request an initial keyframe and keep a gentle fallback
+	// PLI cadence (subscriber NACK/PLI handles instant loss recovery in 1 RTT).
 	if remote.Kind() == webrtc.RTPCodecTypeVideo {
-		_ = pubPeer.SendPLI(remoteSSRC)
+		pub.requestKeyframe(true)
 		go func() {
 			ticker := time.NewTicker(s.cfg.PLIInterval)
 			defer ticker.Stop()
@@ -354,16 +386,15 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 				case <-pub.stopCh:
 					return
 				case <-ticker.C:
-					_ = pubPeer.pc.WriteRTCP([]rtcp.Packet{
-						&rtcp.PictureLossIndication{MediaSSRC: remoteSSRC},
-					})
+					pub.requestKeyframe(false)
 				}
 			}
 		}()
 	}
 
-	// Zero-transcode RTP packet forwarding loop. Clean up the published track
-	// and remove its senders from subscribers when the publisher stops or ends.
+	// Zero-transcode RTP packet forwarding loop. Strip publisher-specific RTP
+	// header extensions so Chrome vs Safari/WKWebView extension IDs never
+	// corrupt the subscriber's mid, playout-delay, abs-send-time, or TWCC slots.
 	defer s.removePublishedTrack(publisherID, trackID)
 	for {
 		select {
@@ -378,6 +409,7 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 			}
 			return
 		}
+		stripForeignRTPExtensions(pkt)
 		if writeErr := local.WriteRTP(pkt); writeErr != nil && !errors.Is(writeErr, io.ErrClosedPipe) {
 			return
 		}
@@ -439,6 +471,40 @@ func (s *HostMiniSFU) removePublishedTrack(publisherID, trackID string) {
 			_ = other.session.pc.RemoveTrack(sender)
 			if s.cfg.OnPeerNeedsOffer != nil {
 				s.cfg.OnPeerNeedsOffer(other.session.PeerID())
+			}
+		}
+	}
+}
+
+func stripForeignRTPExtensions(pkt *rtp.Packet) {
+	if pkt == nil {
+		return
+	}
+	pkt.Header.Extension = false
+	pkt.Header.Extensions = nil
+	pkt.Header.ExtensionProfile = 0
+}
+
+func drainSFURTCP(sender *webrtc.RTPSender, tr *publishedTrack) {
+	for {
+		pkts, _, err := sender.ReadRTCP()
+		if err != nil {
+			return
+		}
+		for _, p := range pkts {
+			switch pkt := p.(type) {
+			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+				tr.requestKeyframe(false)
+			case *rtcp.ReceiverEstimatedMaximumBitrate:
+				if tr.pubPeer != nil && tr.remoteSSRC != 0 && pkt.Bitrate > 0 {
+					_ = tr.pubPeer.pc.WriteRTCP([]rtcp.Packet{
+						&rtcp.ReceiverEstimatedMaximumBitrate{
+							SenderSSRC: pkt.SenderSSRC,
+							Bitrate:    pkt.Bitrate,
+							SSRCs:      []uint32{tr.remoteSSRC},
+						},
+					})
+				}
 			}
 		}
 	}

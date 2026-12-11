@@ -70,20 +70,70 @@ export async function readBrowserClipboard(
   clipboard: Pick<Clipboard, 'read' | 'readText'> = navigator.clipboard,
 ): Promise<ClipboardPayload | null> {
   if (clipboard.read) {
-    const entries = await clipboard.read();
-    for (const type of ['image/png', 'text/html', 'text/plain'] as const) {
-      const entry = entries.find((candidate) => candidate.types.includes(type));
-      if (!entry) continue;
-      const blob = await entry.getType(type);
-      if (blob.size > MAX_CLIPBOARD_BYTES) throw new Error('Clipboard payload is too large');
-      return { mimeType: type, data: new Uint8Array(await blob.arrayBuffer()) };
+    let entries: ClipboardItem[] | null = null;
+    try {
+      entries = await clipboard.read();
+    } catch (error) {
+      if (!clipboard.readText) throw error;
     }
-    return null;
+    if (entries !== null) {
+      for (const type of ['image/png', 'text/html', 'text/plain'] as const) {
+        const entry = entries.find((candidate) => candidate.types.includes(type));
+        if (!entry) continue;
+        let blob: Blob;
+        try {
+          blob = await entry.getType(type);
+        } catch {
+          continue;
+        }
+        if (blob.size > MAX_CLIPBOARD_BYTES) throw new Error('Clipboard payload is too large');
+        return { mimeType: type, data: new Uint8Array(await blob.arrayBuffer()) };
+      }
+      return null;
+    }
   }
   if (!clipboard.readText) return null;
   const data = new TextEncoder().encode(await clipboard.readText());
   if (data.byteLength > MAX_CLIPBOARD_BYTES) throw new Error('Clipboard payload is too large');
   return { mimeType: 'text/plain', data };
+}
+
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+};
+
+/**
+ * Inert HTML-to-plain-text fallback used alongside `text/html` clipboard writes
+ * so pasting into plain-text inputs or terminals works without touching the DOM.
+ */
+function htmlToPlainText(html: string): string {
+  const withoutHidden = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(script|style|head|title|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+  const withBreaks = withoutHidden
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|tr|h[1-6]|blockquote|pre)>/gi, '\n')
+    .replace(/<[^>]+>/g, '');
+  return withBreaks
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, entity: string) => {
+      if (entity.startsWith('#x') || entity.startsWith('#X')) {
+        const cp = Number.parseInt(entity.slice(2), 16);
+        return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+      }
+      if (entity.startsWith('#')) {
+        const cp = Number.parseInt(entity.slice(1), 10);
+        return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+      }
+      return NAMED_HTML_ENTITIES[entity.toLowerCase()] ?? match;
+    })
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 // Rich content is installed as typed clipboard bytes, never inserted into the
@@ -101,6 +151,17 @@ export async function writeBrowserClipboard(
   }
   if (!clipboard.write || typeof ClipboardItem === 'undefined') {
     throw new Error('This browser does not support rich clipboard writes');
+  }
+  if (mimeType === 'text/html') {
+    const html = new TextDecoder('utf-8', { fatal: true }).decode(payload.data);
+    const plain = htmlToPlainText(html);
+    await clipboard.write([
+      new ClipboardItem({
+        'text/html': new Blob([payload.data as Uint8Array<ArrayBuffer>], { type: 'text/html' }),
+        'text/plain': new Blob([plain], { type: 'text/plain' }),
+      }),
+    ]);
+    return;
   }
   await clipboard.write([
     new ClipboardItem({

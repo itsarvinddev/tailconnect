@@ -81,38 +81,56 @@ func (s *SystemSyncer) Read(ctx context.Context) (Item, error) {
 }
 
 func readWaylandClipboard(ctx context.Context, wlPaste string) (Item, error) {
-	// Check offered MIME types for KDE/GNOME password manager secret hint.
-	selected := "text/plain"
-	if typesOut, tErr := limitedOutput(ctx, wlPaste, "--list-types"); tErr == nil {
-		if sensitiveTypes(string(typesOut)) {
-			return Item{MIMEType: "text/plain", Sensitive: true}, nil
+	// Fail closed if offered MIME types cannot be inspected so password-manager
+	// sensitivity markers are never bypassed.
+	typesOut, tErr := limitedOutput(ctx, wlPaste, "--list-types")
+	if tErr != nil {
+		return Item{}, tErr
+	}
+	if sensitiveTypes(string(typesOut)) {
+		return Item{MIMEType: "text/plain", Sensitive: true}, nil
+	}
+	if files, ok := fileMIME(string(typesOut)); ok {
+		data, err := limitedOutput(ctx, wlPaste, "--no-newline", "--type", files)
+		if err != nil {
+			return Item{}, err
 		}
-		var ok bool
-		selected, ok = preferredMIME(string(typesOut))
-		if !ok {
-			return Item{}, ErrUnsupportedMIME
-		}
+		return nativeFileReferenceItem(data, files)
+	}
+	selected, ok := preferredMIME(string(typesOut))
+	if !ok {
+		return Item{}, ErrUnsupportedMIME
 	}
 	out, err := limitedOutput(ctx, wlPaste, "--no-newline", "--type", selected)
 	if err != nil {
 		return Item{}, err
 	}
-	m, _ := NormalizeMIME(selected)
+	m, err := NormalizeMIME(selected)
+	if err != nil {
+		m = "text/plain"
+	}
 	item := Item{MIMEType: m, Data: out}
 	return item, ValidateItem(item)
 }
 
 func readX11Clipboard(ctx context.Context, xclip string) (Item, error) {
-	selected := "UTF8_STRING"
-	if typesOut, err := limitedOutput(ctx, xclip, "-o", "-selection", "clipboard", "-target", "TARGETS"); err == nil {
-		if sensitiveTypes(string(typesOut)) {
-			return Item{Sensitive: true}, nil
+	typesOut, err := limitedOutput(ctx, xclip, "-o", "-selection", "clipboard", "-target", "TARGETS")
+	if err != nil {
+		return Item{}, err
+	}
+	if sensitiveTypes(string(typesOut)) {
+		return Item{MIMEType: "text/plain", Sensitive: true}, nil
+	}
+	if files, ok := fileMIME(string(typesOut)); ok {
+		data, err := limitedOutput(ctx, xclip, "-o", "-selection", "clipboard", "-target", files)
+		if err != nil {
+			return Item{}, err
 		}
-		var ok bool
-		selected, ok = preferredMIME(string(typesOut))
-		if !ok {
-			return Item{}, ErrUnsupportedMIME
-		}
+		return nativeFileReferenceItem(data, files)
+	}
+	selected, ok := preferredMIME(string(typesOut))
+	if !ok {
+		return Item{}, ErrUnsupportedMIME
 	}
 	out, err := limitedOutput(ctx, xclip, "-o", "-selection", "clipboard", "-target", selected)
 	if err != nil {
@@ -139,7 +157,13 @@ func (s *SystemSyncer) Write(ctx context.Context, item Item) error {
 		}
 	}
 	if xclip, err := s.findBin("xclip"); err == nil {
-		cmd := exec.CommandContext(ctx, xclip, "-i", "-selection", "clipboard", "-target", m)
+		args := []string{"-i", "-selection", "clipboard"}
+		if m != "text/plain" {
+			// For plain text, omit -target so xclip advertises UTF8_STRING/STRING/TEXT
+			// across terminals, GTK, and Qt apps; specify explicit target for HTML/PNG.
+			args = append(args, "-target", m)
+		}
+		cmd := exec.CommandContext(ctx, xclip, args...)
 		cmd.Stdin = bytes.NewReader(item.Data)
 		return cmd.Run()
 	}
@@ -169,6 +193,17 @@ func (s *SystemSyncer) WriteFiles(ctx context.Context, paths []string) error {
 		return cmd.Run()
 	}
 	return errors.New("no Linux clipboard utility supports file references")
+}
+
+func (s *SystemSyncer) ReadFiles(ctx context.Context) ([]string, error) {
+	item, err := s.Read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if item.MIMEType != FileReferenceMIME {
+		return nil, nil
+	}
+	return DecodeFileReferences(item)
 }
 
 func (s *SystemSyncer) Watch(ctx context.Context) (<-chan Item, error) {
@@ -202,7 +237,10 @@ func (s *SystemSyncer) Watch(ctx context.Context) (<-chan Item, error) {
 					continue
 				}
 				h := Fingerprint(item)
-				if item.Sensitive || h != lastHash {
+				if item.Sensitive {
+					h = "sensitive"
+				}
+				if h != lastHash {
 					lastHash = h
 					select {
 					case ch <- item:

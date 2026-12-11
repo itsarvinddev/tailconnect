@@ -29,6 +29,13 @@ CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH" go build -trimpath -tags embedui \
 CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH" go build -trimpath -tags embedui \
   -ldflags="-s -w -X main.appVersion=${VERSION}" \
   -o "$STAGE/tailassist-agent.exe" ./apps/agent
+CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH" go build -trimpath \
+  -ldflags="-s -w" -o "$STAGE/tailassist-updater.exe" ./apps/updater-helper
+
+CGO_ENABLED=0 GOOS=windows GOARCH="$ARCH" go build -trimpath \
+  -ldflags="-s -w" -o "$STAGE/tailassist-windows-service.exe" ./apps/windows-service
+cp apps/desktop/build/windows/Install-RemoteUnlock.ps1 "$STAGE/Install-RemoteUnlock.ps1"
+cp apps/desktop/build/windows/Install-VirtualDisplay.ps1 "$STAGE/Install-VirtualDisplay.ps1"
 
 cp apps/desktop/build/windows/tailassist.manifest "$STAGE/tailassist-desktop.exe.manifest"
 cp apps/desktop/build/icons/tailassist.ico "$STAGE/tailassist.ico"

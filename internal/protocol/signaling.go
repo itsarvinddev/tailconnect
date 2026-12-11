@@ -20,6 +20,7 @@ type RoomMode string
 const (
 	RoomModePrivateTailnet RoomMode = "private_tailnet"
 	RoomModeGuestFunnel    RoomMode = "guest_funnel"
+	RoomModeDirectNetwork  RoomMode = "direct_network"
 )
 
 // ParticipantRole identifies a participant's trust tier inside a room.
@@ -143,7 +144,7 @@ type RoomInfoResponse struct {
 
 // Validate validates a CreateRoomRequest.
 func (r CreateRoomRequest) Validate() error {
-	if r.Mode != "" && r.Mode != RoomModePrivateTailnet && r.Mode != RoomModeGuestFunnel {
+	if r.Mode != "" && r.Mode != RoomModePrivateTailnet && r.Mode != RoomModeGuestFunnel && r.Mode != RoomModeDirectNetwork {
 		return fmt.Errorf("invalid room mode %q", r.Mode)
 	}
 	if r.TTLMinutes < 0 || r.TTLMinutes > 24*60 {
@@ -190,6 +191,7 @@ func (r JoinRoomRequest) Validate() error {
 
 // JoinRoomResponse is returned by POST /api/rooms/{id}/join.
 type JoinRoomResponse struct {
+	SessionToken string      `json:"session_token,omitempty"`
 	RoomID       string      `json:"room_id"`
 	Token        string      `json:"token,omitempty"`
 	PIN          string      `json:"pin,omitempty"`

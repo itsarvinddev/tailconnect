@@ -602,7 +602,7 @@ func TestBlackBoxReliableHIDAndInstantWSPushSession(t *testing.T) {
 
 	select {
 	case got := <-hostTransferCh:
-		if got.RoomID != room.ID || got.SafeFileName != "fix.sh" || got.Status != "offered" {
+		if got.RoomID != room.ID || got.SafeFileName != "fix.sh" || got.Status != "approved" {
 			t.Fatalf("unexpected host WS transfer push: %+v", got)
 		}
 	case <-time.After(3 * time.Second):

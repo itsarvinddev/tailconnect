@@ -33,7 +33,7 @@ func (m Mode) Validate() error {
 	if math.IsNaN(m.RefreshHz) || math.IsInf(m.RefreshHz, 0) || m.RefreshHz < 24 || m.RefreshHz > 240 {
 		return fmt.Errorf("%w: refresh rate must be between 24 and 240 Hz", ErrInvalid)
 	}
-	if m.Width*m.Height*int(m.Scale*m.Scale) > 8192*8192 {
+	if float64(m.Width)*m.Scale > 8192 || float64(m.Height)*m.Scale > 8192 {
 		return fmt.Errorf("%w: backing resolution is too large", ErrInvalid)
 	}
 	return nil
@@ -48,11 +48,13 @@ type Display struct {
 }
 
 type Status struct {
-	Backend    string    `json:"backend"`
-	CanCreate  bool      `json:"can_create"`
-	CanSetMode bool      `json:"can_set_mode"`
-	Hint       string    `json:"hint,omitempty"`
-	Displays   []Display `json:"displays"`
+	CanInstallDriver bool      `json:"can_install_driver,omitempty"`
+	DriverInstalled  bool      `json:"driver_installed,omitempty"`
+	Backend          string    `json:"backend"`
+	CanCreate        bool      `json:"can_create"`
+	CanSetMode       bool      `json:"can_set_mode"`
+	Hint             string    `json:"hint,omitempty"`
+	Displays         []Display `json:"displays"`
 }
 
 type backend interface {

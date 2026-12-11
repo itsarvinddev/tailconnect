@@ -3,10 +3,12 @@
 package clipboard
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -154,5 +156,60 @@ func TestLinuxCanPollInBackgroundDisabledOnWayland(t *testing.T) {
 	}
 	if !x11Syncer.CanPollInBackground() {
 		t.Fatal("expected CanPollInBackground=true on X11")
+	}
+}
+
+func TestLinuxTypedClipboardPNGAndCopiedFiles(t *testing.T) {
+	tmp := t.TempDir()
+	dataPath := filepath.Join(tmp, "data")
+	typesPath := filepath.Join(tmp, "types")
+	logPath := filepath.Join(tmp, "calls")
+	bin := filepath.Join(tmp, "wl-paste")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + logPath + "'\nif [ \"$1\" = \"--list-types\" ]; then cat '" + typesPath + "'; else cat '" + dataPath + "'; fi\n"
+	if err := os.WriteFile(bin, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	png := testPNG(t)
+	if err := os.WriteFile(dataPath, png, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(typesPath, []byte("text/plain\nimage/png\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	item, err := readWaylandClipboard(context.Background(), bin)
+	if err != nil || item.MIMEType != "image/png" || !bytes.Equal(item.Data, png) {
+		t.Fatalf("typed PNG read: %s %v", item.MIMEType, err)
+	}
+	log, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), "--no-newline --type image/png") {
+		t.Fatalf("PNG MIME was not requested explicitly: %s", log)
+	}
+	file := filepath.Join(tmp, "copied #日本語.txt")
+	if err := os.WriteFile(file, []byte("copied"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dataPath, fileURIs([]string{file}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(typesPath, []byte("text/plain\ntext/uri-list\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	item, err = readWaylandClipboard(context.Background(), bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := DecodeFileReferences(item)
+	if err != nil || len(paths) != 1 || paths[0] != file {
+		t.Fatalf("explicit file clipboard: %v %v", paths, err)
+	}
+	if err := os.WriteFile(typesPath, []byte("text/uri-list\nx-kde-passwordManagerHint\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	item, err = readWaylandClipboard(context.Background(), bin)
+	if err != nil || !item.Sensitive || len(item.Data) != 0 {
+		t.Fatalf("secret-marked file list escaped: %v", err)
 	}
 }

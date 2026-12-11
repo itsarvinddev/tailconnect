@@ -1,4 +1,39 @@
 import type { HealthResponse, TailnetStatusResponse } from '@tailassist/protocol';
+import { ApiError } from '../../lib/api';
+
+const SAFE_EXTERNAL_URL_RE = /^https?:\/\//i;
+
+export async function openExternalWithFallback(
+  url: string,
+  opts: {
+    hostname: string;
+    openViaHost: (target: string) => Promise<{ opened: boolean }>;
+    openWindow: (target: string) => void;
+  },
+): Promise<void> {
+  if (!SAFE_EXTERNAL_URL_RE.test(url)) {
+    throw new Error('Blocked unsafe external URL.');
+  }
+  const host = opts.hostname.toLowerCase();
+  const isLocalHost =
+    host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  if (isLocalHost) {
+    try {
+      const res = await opts.openViaHost(url);
+      if (res.opened) {
+        return;
+      }
+      return;
+    } catch (err) {
+      // Never bypass a security/policy rejection (e.g. HTTP 400) with window.open.
+      if (err instanceof ApiError && err.status !== 404 && err.status !== 501) {
+        throw err;
+      }
+      // Fall back to window.open only when the local launcher endpoint is unavailable.
+    }
+  }
+  opts.openWindow(url);
+}
 
 export type SetupStepId = 'tailscale' | 'screen' | 'control' | 'funnel';
 

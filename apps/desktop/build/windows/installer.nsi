@@ -28,6 +28,10 @@ Section "Install"
   SetOutPath "$INSTDIR"
   File "${STAGE_DIR}\tailassist-desktop.exe"
   File "${STAGE_DIR}\tailassist-agent.exe"
+  File "${STAGE_DIR}\tailassist-updater.exe"
+  File "${STAGE_DIR}\tailassist-windows-service.exe"
+  File "${STAGE_DIR}\Install-RemoteUnlock.ps1"
+  File "${STAGE_DIR}\Install-VirtualDisplay.ps1"
   File "${STAGE_DIR}\tailassist-desktop.exe.manifest"
   File /nonfatal "${STAGE_DIR}\ffmpeg.exe"
   File "${STAGE_DIR}\tailassist.ico"
@@ -54,11 +58,34 @@ Section "Uninstall"
   RMDir /r "$SMPROGRAMS\${APP_NAME}"
   Delete "$INSTDIR\tailassist-desktop.exe"
   Delete "$INSTDIR\tailassist-agent.exe"
+  Delete "$INSTDIR\tailassist-updater.exe"
+  Delete "$INSTDIR\tailassist-windows-service.exe"
+  Delete "$INSTDIR\Install-RemoteUnlock.ps1"
+  Delete "$INSTDIR\Install-VirtualDisplay.ps1"
   Delete "$INSTDIR\tailassist-desktop.exe.manifest"
   Delete "$INSTDIR\ffmpeg.exe"
   Delete "$INSTDIR\tailassist.ico"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\README.md"
+  Delete "$INSTDIR\.tailassist-update-lock"
+  Delete "$INSTDIR\.tailassist-update-status.json"
+  ClearErrors
+  FindFirst $0 $1 "$INSTDIR\.tailassist-update-*"
+  loop_update_cleanup:
+    IfErrors done_update_cleanup
+    StrCmp $1 "" done_update_cleanup
+    IfFileExists "$INSTDIR\$1\*.*" is_update_dir is_update_file
+  is_update_dir:
+    RMDir /r "$INSTDIR\$1"
+    Goto next_update_cleanup
+  is_update_file:
+    Delete "$INSTDIR\$1"
+  next_update_cleanup:
+    ClearErrors
+    FindNext $0 $1
+    Goto loop_update_cleanup
+  done_update_cleanup:
+  FindClose $0
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}"

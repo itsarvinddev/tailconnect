@@ -1,0 +1,171 @@
+package updater
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+const testArtifact = "tailassist_v2.0.0_linux_amd64.deb"
+
+func downloadTestChecker(t *testing.T, data []byte, digest string, maxBytes int64, chunked bool) *Checker {
+	t.Helper()
+	if digest == "" {
+		sum := sha256.Sum256(data)
+		digest = hex.EncodeToString(sum[:])
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "manifest.json") {
+			_ = json.NewEncoder(w).Encode(Manifest{SchemaVersion: 1, Version: "v2.0.0", Artifacts: map[string]ArtifactInfo{testArtifact: {SHA256: digest}}})
+			return
+		}
+		if chunked {
+			w.(http.Flusher).Flush()
+		}
+		_, _ = w.Write(data)
+	}))
+	t.Cleanup(server.Close)
+	return NewChecker(Config{CurrentVersion: "1.0.0", ManifestURL: server.URL + "/manifest.json", GOOS: "linux", GOARCH: "amd64", MaxArtifactBytes: maxBytes})
+}
+
+func TestVerifiedDownloadNeverReleasesCorruptOrOversizeBytes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		data    []byte
+		digest  string
+		cap     int64
+		chunked bool
+		want    error
+	}{
+		{"valid", []byte("verified package"), "", 64, false, nil},
+		{"wrong_digest", []byte("CORRUPTED executable"), strings.Repeat("a", 64), 64, false, ErrDigestMismatch},
+		{"content_length_limit", bytes.Repeat([]byte("a"), 65), "", 64, false, ErrArtifactTooLarge},
+		{"chunked_limit", bytes.Repeat([]byte("b"), 65), "", 64, true, ErrArtifactTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checker := downloadTestChecker(t, tc.data, tc.digest, tc.cap, tc.chunked)
+			var received bytes.Buffer
+			result, err := checker.Download(context.Background(), &received)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("download error %v, want %v", err, tc.want)
+			}
+			if err != nil && received.Len() != 0 {
+				t.Fatalf("released %d unverified bytes", received.Len())
+			}
+			if err == nil && (!bytes.Equal(received.Bytes(), tc.data) || result.ArtifactName != testArtifact) {
+				t.Fatalf("wrong verified download: %+v %q", result, received.Bytes())
+			}
+		})
+	}
+}
+
+func TestVerifiedArtifactCleanupAndDownloadCancellation(t *testing.T) {
+	checker := downloadTestChecker(t, []byte("valid"), "", 64, false)
+	artifact, err := checker.PrepareDownload(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := artifact.File.Name()
+	if stat, err := os.Stat(path); err != nil || stat.Mode().Perm() != 0600 {
+		t.Fatalf("temporary file permissions: %v %v", stat, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if _, err := checker.PrepareDownload(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("concurrent download did not obey cancellation: %v", err)
+	}
+	if err := artifact.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("verified temporary file was not removed: %v", err)
+	}
+	if _, err := checker.Download(context.Background(), &bytes.Buffer{}); err != nil {
+		t.Fatalf("download slot not released: %v", err)
+	}
+}
+
+func TestUpdateSourcePolicyAndRedirectDowngrade(t *testing.T) {
+	for _, raw := range []string{"http://example.com/manifest.json", "file:///etc/passwd", "https://user:pass@example.com/manifest.json", "https://example.com/manifest.json#secret"} {
+		if err := validateSourceURL(raw, raw); err == nil {
+			t.Fatalf("unsafe source accepted: %s", raw)
+		}
+	}
+	for _, tc := range []struct{ raw, source string }{
+		{"https://example.com/artifact", DefaultManifestURL},
+		{"http://127.0.0.1:123/artifact", "http://127.0.0.1:123/manifest.json"},
+	} {
+		if err := validateSourceURL(tc.raw, tc.source); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checker := NewChecker(Config{ManifestURL: DefaultManifestURL})
+	client := checker.sourceClient(true)
+	request, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:123/payload", nil)
+	if err := client.CheckRedirect(request, nil); err == nil {
+		t.Fatal("HTTPS download accepted a cleartext redirect")
+	}
+	request, _ = http.NewRequest(http.MethodGet, "https://objects.githubusercontent.com/payload", nil)
+	if err := client.CheckRedirect(request, nil); err != nil {
+		t.Fatalf("GitHub CDN redirect rejected: %v", err)
+	}
+}
+
+func TestManifestRejectsArtifactPathInjectionAndInvalidVersion(t *testing.T) {
+	for _, name := range []string{"../payload.deb", "https://evil.example/payload.deb", "payload%2fnext.deb", "payload?redirect.deb", ".hidden.deb"} {
+		data, _ := json.Marshal(Manifest{SchemaVersion: 1, Version: "1.0.0", Artifacts: map[string]ArtifactInfo{name: {SHA256: strings.Repeat("a", 64)}}})
+		if _, err := ParseManifest(data); err == nil {
+			t.Fatalf("unsafe artifact name accepted: %q", name)
+		}
+	}
+	if _, err := ParseManifest([]byte(`{"schema_version":1,"version":"not-a-version"}`)); err == nil {
+		t.Fatal("invalid version accepted")
+	}
+}
+
+func TestUniversalArtifactFallbackAndDeterministicSelection(t *testing.T) {
+	artifacts := map[string]ArtifactInfo{
+		"tailassist_v2_darwin_universal.dmg": {SHA256: "universal"},
+		"tailassist_a_linux_amd64.deb":       {SHA256: "first"},
+		"tailassist_z_linux_amd64.deb":       {SHA256: "last"},
+		"tailassist_v2_linux_amd64e.deb":     {SHA256: "wrong arch"},
+	}
+	for i := 0; i < 20; i++ {
+		if _, digest := SelectArtifact(artifacts, "linux", "amd64"); digest != "first" {
+			t.Fatal("artifact selection is not deterministic")
+		}
+	}
+	for _, arch := range []string{"arm64", "amd64"} {
+		if _, digest := SelectArtifact(artifacts, "darwin", arch); digest != "universal" {
+			t.Fatalf("no universal fallback for %s", arch)
+		}
+	}
+}
+
+func TestSemanticVersionNumericPrereleaseOrdering(t *testing.T) {
+	ordered := []string{"1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0"}
+	for i := 1; i < len(ordered); i++ {
+		if CompareSemver(ordered[i-1], ordered[i]) != -1 {
+			t.Fatalf("semver order broken: %s", fmt.Sprint(ordered[i-1:i+1]))
+		}
+	}
+	if CompareSemver("1.0.0-rc.9", "1.0.0-rc.10") != -1 {
+		t.Fatal("numeric rc ordering is lexicographic")
+	}
+	if CompareSemver("1.0.0+build.1", "v1.0.0+build.2") != 0 {
+		t.Fatal("build metadata affected precedence")
+	}
+	if CompareSemver("999999999999999999999.0.0", "2.0.0") != 1 {
+		t.Fatal("large major version overflowed")
+	}
+}

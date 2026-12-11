@@ -31,6 +31,7 @@ import {
   FileText,
   FileUp,
   Focus,
+  Globe,
   Image as ImageIcon,
   Keyboard,
   LayoutGrid,
@@ -80,7 +81,7 @@ import {
   type AnnotationTool,
   defaultActorColor,
 } from '../../lib/annotations';
-import { api, type LocalShareStatusResponse } from '../../lib/api';
+import { ApiError, api, type LocalShareStatusResponse } from '../../lib/api';
 import { applyAudioSinkId, loadPreferredDevices } from '../../lib/audio/devices';
 import {
   isNoiseSuppressionSupported,
@@ -90,6 +91,18 @@ import {
   saveIncomingDenoiseEnabled,
 } from '../../lib/audio/noiseSuppression';
 import { loadPttEnabled, savePttEnabled, shouldHandlePttKey } from '../../lib/audio/ptt';
+import {
+  type ClipboardMIME,
+  type ClipboardPayload,
+  clipboardMIME,
+  clipboardSHA256,
+  createClipboardEvent,
+  decodeClipboardBase64,
+  decodeClipboardEvent,
+  encodeClipboardBase64,
+  readBrowserClipboard,
+  writeBrowserClipboard,
+} from '../../lib/clipboard';
 import { collectDroppedFiles, type DroppedFile } from '../../lib/dropEntries';
 import {
   browserButtonToProtocol,
@@ -105,6 +118,10 @@ import {
 import { useI18n } from '../../lib/i18n';
 import { participantInitials, resolveParticipantLabel } from '../../lib/meet';
 import type { MeetStageParticipant, StageViewMode } from '../../lib/meetLayout';
+import {
+  clearParticipantSession,
+  clearRoomParticipantSessions,
+} from '../../lib/participantSession';
 import { generateQRMatrix, qrMatrixToSVG } from '../../lib/qrcode';
 import {
   formatRecordingDuration,
@@ -189,7 +206,8 @@ const INITIAL_RTC: WebRTCSessionSnapshot = {
   error: null,
 };
 
-const CHUNK_SIZE = 256 * 1024;
+const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MiB chunks (minimal round-trips, well inside 16 MiB server cap)
+const INLINE_SHA256_MAX_BYTES = 16 * 1024 * 1024;
 const LONG_PASTE_CHAR_THRESHOLD = 1500;
 const LONG_PASTE_LINE_THRESHOLD = 25;
 
@@ -261,23 +279,6 @@ function resolveDynamicCursorCSS(shape: CursorShapeEvent | null): string {
   return fallback;
 }
 
-function encodeUTF8Base64(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let binary = '';
-  for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary);
-}
-
-function decodeUTF8Base64(b64: string): string {
-  try {
-    const binary = atob(b64);
-    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-    return new TextDecoder().decode(bytes);
-  } catch {
-    return '';
-  }
-}
-
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -292,20 +293,9 @@ function formatTime(iso?: string): string {
 }
 
 async function computeSHA256(file: File): Promise<string | undefined> {
-  if (!window.crypto?.subtle) return undefined;
+  if (!window.crypto?.subtle || file.size > INLINE_SHA256_MAX_BYTES) return undefined;
   const buf = await file.arrayBuffer();
   const digest = await window.crypto.subtle.digest('SHA-256', buf);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-async function computeTextSHA256(text: string): Promise<string> {
-  if (!window.crypto?.subtle) {
-    return `len_${text.length}_${text.slice(0, 24)}`;
-  }
-  const bytes = new TextEncoder().encode(text);
-  const digest = await window.crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
@@ -322,6 +312,55 @@ function upsertTransfer(list: TransferRecord[], item: TransferRecord): TransferR
 function upsertChat(list: ChatMessage[], msg: ChatMessage): ChatMessage[] {
   if (list.some((m) => m.message_id === msg.message_id)) return list;
   return [...list, msg];
+}
+
+function RoomTransferImagePreview({
+  roomId,
+  transferId,
+  token,
+  participantId,
+  alt,
+}: {
+  roomId: string;
+  transferId: string;
+  token: string;
+  participantId: string;
+  alt: string;
+}) {
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let objectUrl: string | null = null;
+    void api
+      .fetchRoomTransferBlob(roomId, transferId, token, participantId, controller.signal)
+      .then((blob) => {
+        if (controller.signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        setBlobUrl(objectUrl);
+      })
+      .catch(() => {
+        // Preview failed or aborted; Save button remains available.
+      });
+    return () => {
+      controller.abort();
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [roomId, transferId, token, participantId]);
+
+  if (!blobUrl) return null;
+  return (
+    <a
+      href={blobUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="block overflow-hidden rounded-md border border-line bg-inset"
+    >
+      <img src={blobUrl} alt={alt} loading="lazy" className="max-h-44 w-full object-contain" />
+    </a>
+  );
 }
 
 export function SessionWorkspace({
@@ -348,6 +387,7 @@ export function SessionWorkspace({
 
   const [unreadActivity, setUnreadActivity] = useState(0);
   const [togglingPin, setTogglingPin] = useState(false);
+  const [enablingFunnel, setEnablingFunnel] = useState(false);
   const [inAppHudHidden, setInAppHudHidden] = useState(false);
   const [inAppHudSec, setInAppHudSec] = useState(0);
   const [dualCursorActive, setDualCursorActive] = useState(false);
@@ -370,22 +410,36 @@ export function SessionWorkspace({
   const [qrOpen, setQrOpen] = useState(false);
   const [qrMode, setQrMode] = useState<'dns' | 'ip'>('dns');
   const [dragOver, setDragOver] = useState(false);
+  const [downloadingTransferId, setDownloadingTransferId] = useState<string | null>(null);
+  const downloadCleanupRef = useRef<Array<{ timer: number; url: string }>>([]);
+  useEffect(() => {
+    return () => {
+      for (const entry of downloadCleanupRef.current) {
+        window.clearTimeout(entry.timer);
+        URL.revokeObjectURL(entry.url);
+      }
+      downloadCleanupRef.current = [];
+    };
+  }, []);
   // Drop zones the controlled host actually offers. Empty until probed, and
   // empty means "stage only" — the viewer then hides the dock entirely.
   const [transferDestinations, setTransferDestinations] = useState<string[]>([]);
   const [dropDestination, setDropDestination] = useState<string>('downloads');
 
-  // Ask the controlled host which drop zones it offers. A host that has not
-  // enabled delivery (or a public guest that cannot reach the host-only route)
-  // simply answers with an error, and the dock stays hidden.
+  // Ask the controlled host which drop zones it offers. Host-originated drops
+  // share files with viewers rather than delivering back onto the host itself,
+  // so only joined viewers probe and display host-side drop zones.
   useEffect(() => {
-    if (!activeRoomId) {
+    if (isHost || !activeRoomId || !viewerSession) {
       setTransferDestinations([]);
       return;
     }
     let cancelled = false;
     void api
-      .getTransferDestinations()
+      .getTransferDestinations(viewerSession.roomId, {
+        participantId: viewerSession.participantId,
+        token: viewerSession.token,
+      })
       .then((res) => {
         if (cancelled) return;
         const list = res?.destinations ?? [];
@@ -398,7 +452,7 @@ export function SessionWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [activeRoomId]);
+  }, [isHost, activeRoomId, viewerSession]);
 
   // Host screen share state: supports BOTH Native OS Capture (PipeWire/AVFoundation/DXGI)
   // AND browser getDisplayMedia fallback.
@@ -463,6 +517,7 @@ export function SessionWorkspace({
   const pendingViewerFilesRef = useRef<Map<string, File>>(new Map());
   const activeUploadsRef = useRef<Set<string>>(new Set());
   const lastClipboardHashRef = useRef<string>('');
+  const incomingClipboardQueueRef = useRef<Promise<void>>(Promise.resolve());
   const autoClipboardActiveRef = useRef<boolean>(false);
 
   const openDrawer = (tab: DrawerTab) => {
@@ -817,35 +872,102 @@ export function SessionWorkspace({
       setUploadingName(file.name);
       try {
         let offset = tr.bytes_transferred;
-        if (file.size === 0) {
-          const upd = await api.uploadRoomTransferChunk(
-            viewerRoomId,
-            tr.id,
-            viewerParticipantId,
-            viewerToken,
-            0,
-            new Blob([]),
-          );
-          setTransfers((prev) => upsertTransfer(prev, upd));
-        } else {
-          while (offset < file.size) {
-            const slice = file.slice(offset, Math.min(offset + CHUNK_SIZE, file.size));
+        let usedDirectP2P = false;
+
+        // Fast path: stream directly over the peer-to-peer WebRTC SCTP
+        // `filedata` DataChannel (bypassing Tailscale Funnel cloud relays for
+        // cross-account LAN/WAN transfers). Falls back seamlessly to HTTP.
+        if (rtcRef.current) {
+          const direct = await rtcRef.current.uploadFileDirect(tr.id, file, offset, (bytes) => {
+            setTransfers((prev) =>
+              prev.map((item) =>
+                item.id === tr.id && item.status !== 'completed'
+                  ? {
+                      ...item,
+                      status: 'in_progress',
+                      bytes_transferred: Math.max(item.bytes_transferred, bytes),
+                    }
+                  : item,
+              ),
+            );
+          });
+          if (direct.completed) {
+            usedDirectP2P = true;
+            setTransfers((prev) =>
+              prev.map((item) =>
+                item.id === tr.id
+                  ? {
+                      ...item,
+                      status: 'completed',
+                      bytes_transferred: file.size,
+                    }
+                  : item,
+              ),
+            );
+            offset = file.size;
+          } else if (direct.error && !direct.fallbackToHttp) {
+            if (direct.status === 'cancelled' || direct.status === 'rejected') {
+              return;
+            }
+            throw new Error(direct.error);
+          } else {
+            offset = Math.max(offset, direct.bytes);
+            if (offset > tr.bytes_transferred && offset < file.size) {
+              // Confirm exact server-committed offset before resuming over HTTP.
+              const list = await api
+                .listRoomTransfers(viewerRoomId, viewerParticipantId, viewerToken)
+                .catch(() => null);
+              const latest = list?.transfers?.find((item) => item.id === tr.id);
+              if (latest) {
+                setTransfers((prev) => upsertTransfer(prev, latest));
+                if (latest.status === 'completed') {
+                  usedDirectP2P = true;
+                  offset = file.size;
+                } else if (latest.status === 'cancelled' || latest.status === 'rejected') {
+                  return;
+                } else {
+                  offset = latest.bytes_transferred;
+                }
+              }
+            }
+          }
+        }
+
+        if (!usedDirectP2P) {
+          if (file.size === 0) {
             const upd = await api.uploadRoomTransferChunk(
               viewerRoomId,
               tr.id,
               viewerParticipantId,
               viewerToken,
-              offset,
-              slice,
+              0,
+              new Blob([]),
             );
-            offset = upd.bytes_transferred;
             setTransfers((prev) => upsertTransfer(prev, upd));
-            if (upd.status === 'cancelled' || upd.status === 'rejected') {
-              break;
+          } else {
+            while (offset < file.size) {
+              const slice = file.slice(offset, Math.min(offset + CHUNK_SIZE, file.size));
+              const upd = await api.uploadRoomTransferChunk(
+                viewerRoomId,
+                tr.id,
+                viewerParticipantId,
+                viewerToken,
+                offset,
+                slice,
+              );
+              offset = upd.bytes_transferred;
+              setTransfers((prev) => upsertTransfer(prev, upd));
+              if (upd.status === 'cancelled' || upd.status === 'rejected') {
+                return;
+              }
             }
           }
         }
-        setNotice(`Sent "${tr.safe_file_name}" (SHA-256 verified).`);
+        setNotice(
+          usedDirectP2P
+            ? `Sent "${tr.safe_file_name}" (Direct P2P · SHA-256 verified).`
+            : `Sent "${tr.safe_file_name}" (SHA-256 verified).`,
+        );
       } catch (err) {
         setNotice(err instanceof Error ? err.message : 'File upload failed');
       } finally {
@@ -1012,6 +1134,7 @@ export function SessionWorkspace({
       onPeerScreenStream: handleIncomingPeerScreenStream,
       onRoomState: setRoomState,
       onRoomClosed: (reason) => {
+        clearRoomParticipantSessions(hostRoomId);
         setRoomClosedState((prev) => prev ?? { reason, secondsLeft: 3 });
       },
       onPeerControlRequest: handleIncomingControlRequest,
@@ -1690,39 +1813,55 @@ export function SessionWorkspace({
   // False on Linux Wayland where out-of-window wl-paste/wl-copy calls spawn
   // transient GNOME dock windows; we use the focused window's Web Clipboard API there instead.
   const localClipboardPollSafeRef = useRef<boolean | null>(null);
+  // Suppress Chromium PNG/HTML re-encoding echoes right after browser clipboard writes.
+  const recentBrowserWriteRef = useRef<{ mimeType: ClipboardMIME; until: number } | null>(null);
 
   // Automatic silent OS clipboard sync when remote control is active (AnyDesk / TeamViewer style).
   // Never pollutes Chat; disabled automatically whenever no remote control is active.
   const handleIncomingAutoClipboard = useCallback(
-    async (ev: ClipboardEvent) => {
-      if (!autoClipboardActiveRef.current) return;
-      if (ev.origin_peer_id === myActorId || ev.sensitive) return;
-      const decoded = decodeUTF8Base64(ev.content_base64);
-      if (!decoded) return;
-      const hash = ev.sha256 || (await computeTextSHA256(decoded));
-      if (hash === lastClipboardHashRef.current) return;
-      lastClipboardHashRef.current = hash;
-      try {
-        // Prefer the window's native Web Clipboard API first (zero subprocesses / zero dock icons).
-        if (document.hasFocus() && navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(decoded);
+    (ev: ClipboardEvent) => {
+      const apply = async () => {
+        if (!autoClipboardActiveRef.current || ev.origin_peer_id === myActorId || ev.sensitive)
           return;
-        }
-      } catch {
-        // Fall through to local daemon write on platforms where background CLI writes are safe.
-      }
-      try {
+        const payload = await decodeClipboardEvent(ev);
+        const identity = `${payload.mimeType}:${ev.sha256}`;
+        if (identity === lastClipboardHashRef.current) return;
+        let written = false;
+        // Prefer the local daemon when available so raw unmodified bytes hit the OS
+        // clipboard with identical SHA-256 (avoiding Chromium PNG/HTML re-encoding echoes
+        // and browser focus/gesture errors).
         if (hasLocalDaemonRef.current && localClipboardPollSafeRef.current !== false) {
-          const res = await api.writeLocalClipboard(decoded, ev.mime_type || 'text/plain');
-          if (res.poll_safe === false) {
-            localClipboardPollSafeRef.current = false;
+          try {
+            const res = await api.writeLocalClipboardPayload(
+              encodeClipboardBase64(payload.data),
+              payload.mimeType,
+            );
+            if (res.poll_safe === false) localClipboardPollSafeRef.current = false;
+            written = res.written;
+          } catch {
+            /* Browser clipboard fallback below */
           }
-        } else if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(decoded);
         }
-      } catch {
-        // Ignore silently when unfocused or denied.
-      }
+        if (!written && document.hasFocus()) {
+          try {
+            await writeBrowserClipboard(payload);
+            written = true;
+            if (payload.mimeType !== 'text/plain') {
+              recentBrowserWriteRef.current = {
+                mimeType: payload.mimeType,
+                until: Date.now() + 2500,
+              };
+            }
+          } catch {
+            /* Clipboard permissions may require a user gesture */
+          }
+        }
+        if (written) lastClipboardHashRef.current = identity;
+      };
+      incomingClipboardQueueRef.current = incomingClipboardQueueRef.current
+        .then(apply)
+        .catch(() => {});
+      return incomingClipboardQueueRef.current;
     },
     [myActorId],
   );
@@ -1730,7 +1869,7 @@ export function SessionWorkspace({
   // Watch joined user's OS clipboard while remote control is active and push changes automatically.
   // On macOS / Windows / Linux X11, polls the local daemon safely; on Linux Wayland, avoids
   // background `wl-paste` polling completely (preventing GNOME dock flicker & lag) and syncs
-  // cleanly via the focused window's `navigator.clipboard.readText()` on focus & Ctrl+V/Cmd+V.
+  // cleanly via the focused window's `navigator.clipboard.read()` on focus & Ctrl+V/Cmd+V.
   useEffect(() => {
     if (isHost || !autoClipboardActive || !viewerRoomId || !viewerParticipantId || !viewerToken) {
       return;
@@ -1738,76 +1877,134 @@ export function SessionWorkspace({
     let cancelled = false;
     let pollTimer: number | null = null;
 
-    const pushIfChanged = async (text: string, knownHash?: string) => {
-      if (!text || cancelled) return;
-      const hash = knownHash || (await computeTextSHA256(text));
-      if (hash === lastClipboardHashRef.current || cancelled) return;
-      lastClipboardHashRef.current = hash;
-      const sent = await rtcRef.current?.sendClipboard(text);
-      if (!sent && !cancelled) {
-        await api
-          .syncRoomClipboard(
+    let syncing = false;
+    let lastFailedIdentity = '';
+    let lastFailedUntil = 0;
+
+    const runClipboardSync = async (fn: () => Promise<void>) => {
+      if (syncing || cancelled) return;
+      syncing = true;
+      try {
+        await fn();
+      } finally {
+        syncing = false;
+      }
+    };
+
+    const pushIfChanged = async (payload: ClipboardPayload) => {
+      if (cancelled || !payload.data.byteLength) return;
+      const hash = await clipboardSHA256(payload.data);
+      const identity = `${payload.mimeType}:${hash}`;
+      if (identity === lastClipboardHashRef.current || cancelled) return;
+      const recentWrite = recentBrowserWriteRef.current;
+      if (recentWrite) {
+        if (Date.now() < recentWrite.until && recentWrite.mimeType === payload.mimeType) {
+          lastClipboardHashRef.current = identity;
+          return;
+        }
+        if (Date.now() >= recentWrite.until) {
+          recentBrowserWriteRef.current = null;
+        }
+      }
+      if (identity === lastFailedIdentity && Date.now() < lastFailedUntil) {
+        return;
+      }
+      try {
+        const sent = await rtcRef.current?.sendClipboard(payload);
+        if (!sent && !cancelled) {
+          const event = await createClipboardEvent(payload, viewerParticipantId);
+          await api.syncRoomClipboard(
             viewerRoomId,
             {
               room_id: viewerRoomId,
               origin_peer_id: viewerParticipantId,
-              mime_type: 'text/plain',
-              content_base64: encodeUTF8Base64(text),
+              mime_type: event.mime_type,
+              content_base64: event.content_base64,
               sensitive: false,
             },
             { participantId: viewerParticipantId, token: viewerToken },
-          )
-          .catch(() => {});
+          );
+        }
+        if (!cancelled) {
+          lastClipboardHashRef.current = identity;
+          if (lastFailedIdentity === identity) {
+            lastFailedIdentity = '';
+            lastFailedUntil = 0;
+          }
+        }
+      } catch (err) {
+        // Back off persistent sync errors (e.g. 422/413/403) so the 1.2s poll loop
+        // never hammers the server for the same clipboard payload.
+        const backoffMs =
+          err instanceof ApiError && err.status >= 400 && err.status < 500 ? 30_000 : 10_000;
+        lastFailedIdentity = identity;
+        lastFailedUntil = Date.now() + backoffMs;
       }
     };
-
     const syncFromBrowserClipboard = async () => {
-      if (cancelled || !document.hasFocus() || !navigator.clipboard?.readText) return;
+      if (cancelled || !document.hasFocus() || !navigator.clipboard) return;
       try {
-        const txt = await navigator.clipboard.readText();
-        if (txt) await pushIfChanged(txt);
+        const payload = await readBrowserClipboard();
+        if (payload) await pushIfChanged(payload);
       } catch {
-        // Browser denied clipboard read; ignore silently.
+        /* Clipboard permissions require a gesture in some browsers. */
       }
     };
 
-    const pollDaemonClipboard = async () => {
+    const pollDaemonClipboardOnce = async () => {
       if (cancelled) return;
-      if (hasLocalDaemonRef.current && localClipboardPollSafeRef.current !== false) {
+      if (hasLocalDaemon && localClipboardPollSafeRef.current !== false) {
+        let res: Awaited<ReturnType<typeof api.readLocalClipboard>>;
         try {
-          const res = await api.readLocalClipboard();
-          if (res.poll_safe === false) {
-            localClipboardPollSafeRef.current = false;
-            if (pollTimer !== null) {
-              window.clearInterval(pollTimer);
-              pollTimer = null;
-            }
-            await syncFromBrowserClipboard();
+          res = await api.readLocalClipboard();
+        } catch {
+          // Local daemon clipboard read failed — fall through to browser clipboard if focused.
+          await syncFromBrowserClipboard();
+          return;
+        }
+        if (cancelled) return;
+        if (res.poll_safe === false) {
+          localClipboardPollSafeRef.current = false;
+          if (pollTimer !== null) {
+            window.clearInterval(pollTimer);
+            pollTimer = null;
+          }
+          await syncFromBrowserClipboard();
+          return;
+        }
+        localClipboardPollSafeRef.current = true;
+        if (res.available && !res.sensitive) {
+          let payload: ClipboardPayload;
+          try {
+            const mimeType = clipboardMIME(res.mime_type || 'text/plain');
+            const data =
+              res.content_base64 !== undefined
+                ? decodeClipboardBase64(res.content_base64)
+                : new TextEncoder().encode(res.text || '');
+            payload = { mimeType, data };
+          } catch {
             return;
           }
-          localClipboardPollSafeRef.current = true;
-          if (res.available && !res.sensitive && res.text) {
-            await pushIfChanged(res.text, res.sha256);
-          }
-          return;
-        } catch {
-          // Fall through to browser clipboard check if focused.
+          await pushIfChanged(payload);
         }
+        return;
       }
       await syncFromBrowserClipboard();
     };
 
+    const pollDaemonClipboard = () => runClipboardSync(pollDaemonClipboardOnce);
+
     const onWindowFocus = () => {
-      void syncFromBrowserClipboard();
+      void runClipboardSync(syncFromBrowserClipboard);
     };
     const onKeyDownSync = (ev: KeyboardEvent) => {
       if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'v') {
-        void syncFromBrowserClipboard();
+        void runClipboardSync(syncFromBrowserClipboard);
       }
     };
 
     void pollDaemonClipboard().then(() => {
-      if (!cancelled && hasLocalDaemonRef.current && localClipboardPollSafeRef.current === true) {
+      if (!cancelled && hasLocalDaemon && localClipboardPollSafeRef.current === true) {
         pollTimer = window.setInterval(() => void pollDaemonClipboard(), 1200);
       }
     });
@@ -1819,7 +2016,7 @@ export function SessionWorkspace({
       window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('keydown', onKeyDownSync, true);
     };
-  }, [isHost, autoClipboardActive, viewerRoomId, viewerParticipantId, viewerToken]);
+  }, [isHost, autoClipboardActive, hasLocalDaemon, viewerRoomId, viewerParticipantId, viewerToken]);
 
   // Viewer WebRTC + initial HTTP history sync (Chat & Files)
   useEffect(() => {
@@ -1828,22 +2025,69 @@ export function SessionWorkspace({
     const auth = { participantId: viewerParticipantId, token: viewerToken };
 
     // Hydrate existing room chat and files immediately via room-scoped REST.
-    void Promise.all([
-      api
-        .getRoomChat(viewerRoomId, auth)
-        .then((res) => setMessages(res.messages ?? []))
-        .catch(() => {}),
-      api
-        .listRoomTransfers(viewerRoomId, viewerParticipantId, viewerToken)
-        .then((res) => setTransfers(res.transfers ?? []))
-        .catch(() => {}),
-    ]);
+    const syncViewerHistory = () => {
+      void Promise.all([
+        api
+          .getRoomChat(viewerRoomId, auth)
+          .then((res) => setMessages(res.messages ?? []))
+          .catch(() => {}),
+        api
+          .listRoomTransfers(viewerRoomId, viewerParticipantId, viewerToken)
+          .then((res) => {
+            const list = res.transfers ?? [];
+            setTransfers(list);
+            for (const tr of list) {
+              if (tr.status === 'approved' && pendingViewerFilesRef.current.has(tr.id)) {
+                void streamViewerApprovedFile(tr);
+              } else if (
+                (tr.status === 'rejected' || tr.status === 'cancelled') &&
+                pendingViewerFilesRef.current.has(tr.id)
+              ) {
+                pendingViewerFilesRef.current.delete(tr.id);
+              }
+            }
+          })
+          .catch(() => {}),
+      ]);
+    };
+    syncViewerHistory();
 
+    // Resilient fallback while this viewer has pending file offers awaiting host
+    // approval: if a WS/DataChannel approval event is dropped during reconnect,
+    // polling recovers within 2s and starts uploading automatically.
+    const pendingPollTimer = window.setInterval(() => {
+      if (pendingViewerFilesRef.current.size === 0) return;
+      void api
+        .listRoomTransfers(viewerRoomId, viewerParticipantId, viewerToken)
+        .then((res) => {
+          const list = res.transfers ?? [];
+          setTransfers(list);
+          for (const tr of list) {
+            if (tr.status === 'approved' && pendingViewerFilesRef.current.has(tr.id)) {
+              void streamViewerApprovedFile(tr);
+            } else if (
+              (tr.status === 'rejected' || tr.status === 'cancelled') &&
+              pendingViewerFilesRef.current.has(tr.id)
+            ) {
+              pendingViewerFilesRef.current.delete(tr.id);
+            }
+          }
+        })
+        .catch(() => {});
+    }, 2000);
+
+    let lastWsState = '';
     const client = new TailAssistWebRTC({
       roomId: viewerRoomId,
       participantId: viewerParticipantId,
       token: viewerToken,
-      onSnapshot: setRtcSnap,
+      onSnapshot: (snap) => {
+        setRtcSnap(snap);
+        if (snap.wsState === 'connected' && lastWsState && lastWsState !== 'connected') {
+          syncViewerHistory();
+        }
+        lastWsState = snap.wsState;
+      },
       onMeetStreams: setMeetPeers,
       onMeetLocalChange: setMeetLocal,
       onRemoteStream: (stream) => {
@@ -1852,6 +2096,7 @@ export function SessionWorkspace({
       onPeerScreenStream: handleIncomingPeerScreenStream,
       onRoomState: setRoomState,
       onRoomClosed: (reason) => {
+        clearRoomParticipantSessions(viewerRoomId);
         setRoomClosedState((prev) => prev ?? { reason, secondsLeft: 3 });
       },
       onPeerControlRequest: handleIncomingControlRequest,
@@ -1888,6 +2133,7 @@ export function SessionWorkspace({
     rtcRef.current = client;
     client.connect();
     return () => {
+      window.clearInterval(pendingPollTimer);
       client.disconnect();
       rtcRef.current = null;
       setHostRemoteStream(null);
@@ -1906,6 +2152,28 @@ export function SessionWorkspace({
     handleIncomingPeerInput,
   ]);
 
+  // Surface native macOS WKWebView download completion/failure notices in the UI.
+  useEffect(() => {
+    const onSaved = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ name?: string }>).detail;
+      if (detail?.name) {
+        setNotice(`Saved "${detail.name}" to Downloads.`);
+      }
+    };
+    const onFailed = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ name?: string; error?: string }>).detail;
+      if (detail?.name) {
+        setNotice(`Download failed for "${detail.name}": ${detail.error || 'unknown error'}`);
+      }
+    };
+    window.addEventListener('tailassist:download-saved', onSaved);
+    window.addEventListener('tailassist:download-failed', onFailed);
+    return () => {
+      window.removeEventListener('tailassist:download-saved', onSaved);
+      window.removeEventListener('tailassist:download-failed', onFailed);
+    };
+  }, []);
+
   // Animated 3-second countdown & auto-exit when the Host closes the meeting or session.
   useEffect(() => {
     if (!roomClosedState) return;
@@ -1913,6 +2181,9 @@ export function SessionWorkspace({
       stopPeerScreenShare(false);
     }
     if (roomClosedState.secondsLeft <= 0) {
+      if (viewerRoomId) {
+        clearRoomParticipantSessions(viewerRoomId);
+      }
       if (onLeaveViewer) {
         onLeaveViewer();
       } else {
@@ -1926,7 +2197,7 @@ export function SessionWorkspace({
       );
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [roomClosedState, onLeaveViewer, onBackHome, stopPeerScreenShare]);
+  }, [roomClosedState, viewerRoomId, onLeaveViewer, onBackHome, stopPeerScreenShare]);
 
   // Notify the room server cleanly if a joined member closes the browser tab or Desktop App window.
   useEffect(() => {
@@ -1938,6 +2209,7 @@ export function SessionWorkspace({
       } else {
         void api.leaveRoom(viewerRoomId, auth).catch(() => {});
       }
+      clearParticipantSession(viewerRoomId, viewerParticipantId);
     };
     window.addEventListener('pagehide', onPageHide);
     return () => window.removeEventListener('pagehide', onPageHide);
@@ -2171,6 +2443,7 @@ export function SessionWorkspace({
     stopHostScreenShare(true);
     try {
       await api.closeRoom(hostRoom.id);
+      clearRoomParticipantSessions(hostRoom.id);
       await onRoomsChanged?.();
       onBackHome?.();
     } catch (err) {
@@ -2189,6 +2462,7 @@ export function SessionWorkspace({
       } else {
         void api.leaveRoom(viewerRoomId, auth).catch(() => {});
       }
+      clearParticipantSession(viewerRoomId, viewerParticipantId);
     }
     onLeaveViewer?.();
   };
@@ -2386,7 +2660,9 @@ export function SessionWorkspace({
       (entry) => (entry instanceof File ? { file: entry, relativePath: '' } : entry),
     );
     const dest =
-      destination && transferDestinations.includes(destination) ? destination : undefined;
+      !isHost && destination && transferDestinations.includes(destination)
+        ? destination
+        : undefined;
 
     for (const { file, relativePath } of dropped) {
       setUploadingName(relativePath || file.name);
@@ -2401,7 +2677,6 @@ export function SessionWorkspace({
             size_bytes: file.size,
             mime_type: file.type || 'application/octet-stream',
             expected_sha256: hash,
-            ...(dest ? { destination: dest as TransferDestination } : {}),
             ...(relativePath ? { relative_path: relativePath } : {}),
           });
           setTransfers((prev) => upsertTransfer(prev, created));
@@ -2438,7 +2713,11 @@ export function SessionWorkspace({
           );
           pendingViewerFilesRef.current.set(offered.id, file);
           setTransfers((prev) => upsertTransfer(prev, offered));
-          setNotice(`Offered "${offered.safe_file_name}" — waiting for host to accept.`);
+          if (offered.status === 'approved') {
+            void streamViewerApprovedFile(offered);
+          } else {
+            setNotice(`Offered "${offered.safe_file_name}" — waiting for host to accept.`);
+          }
         }
       } catch (err) {
         setNotice(err instanceof Error ? err.message : 'File upload failed');
@@ -2471,6 +2750,55 @@ export function SessionWorkspace({
     }
   };
 
+  const handleDownloadRoomTransfer = async (tr: TransferRecord) => {
+    if (!viewerRoomId || !viewerParticipantId || !viewerToken || downloadingTransferId === tr.id) {
+      return;
+    }
+    setDownloadingTransferId(tr.id);
+    setNotice(`Downloading "${tr.safe_file_name}"…`);
+    try {
+      let blob: Blob | null = null;
+      if (rtcRef.current) {
+        blob = await rtcRef.current.downloadFileDirect(
+          tr.id,
+          tr.size_bytes,
+          tr.mime_type,
+          (bytes) => {
+            if (tr.size_bytes > 0) {
+              const pct = Math.min(100, Math.round((bytes / tr.size_bytes) * 100));
+              setNotice(`Downloading "${tr.safe_file_name}" (${pct}% · Direct P2P)…`);
+            }
+          },
+        );
+      }
+      if (!blob) {
+        blob = await api.fetchRoomTransferBlob(
+          viewerRoomId,
+          tr.id,
+          viewerToken,
+          viewerParticipantId,
+        );
+      }
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = tr.safe_file_name;
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      const timer = window.setTimeout(() => {
+        URL.revokeObjectURL(objectUrl);
+        downloadCleanupRef.current = downloadCleanupRef.current.filter((e) => e.url !== objectUrl);
+      }, 10_000);
+      downloadCleanupRef.current.push({ timer, url: objectUrl });
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Unable to download file');
+    } finally {
+      setDownloadingTransferId((curr) => (curr === tr.id ? null : curr));
+    }
+  };
+
   // Drag-and-drop handlers for Stage & Files drawer
   const handleStageDragOver = (e: React.DragEvent) => {
     if (e.dataTransfer.types.includes('Files')) {
@@ -2481,21 +2809,31 @@ export function SessionWorkspace({
   };
 
   const handleStageDragLeave = (e: React.DragEvent) => {
-    if (e.currentTarget === e.target) {
+    const nextTarget = e.relatedTarget as Node | null;
+    if (!nextTarget || !e.currentTarget.contains(nextTarget)) {
       setDragOver(false);
     }
   };
 
-  const handleStageDrop = (e: React.DragEvent) => {
+  const handleDropFiles = (e: React.DragEvent, destination?: string) => {
     e.preventDefault();
+    e.stopPropagation();
     setDragOver(false);
     if (!e.dataTransfer.types.includes('Files')) return;
     setDrawer('activity');
     setUnreadActivity(0);
-    const destination = dropDestination;
-    void collectDroppedFiles(e.dataTransfer).then((dropped) => {
-      if (dropped.length > 0) void handleFileUpload(dropped, destination);
-    });
+    const effectiveDest = isHost ? undefined : (destination ?? dropDestination);
+    void collectDroppedFiles(e.dataTransfer)
+      .then((dropped) => {
+        if (dropped.length > 0) void handleFileUpload(dropped, effectiveDest);
+      })
+      .catch((err) =>
+        setNotice(err instanceof Error ? err.message : 'Unable to read dropped files'),
+      );
+  };
+
+  const handleStageDrop = (e: React.DragEvent) => {
+    handleDropFiles(e);
   };
 
   // Bidirectional HID sender: targets whichever member is currently sharing
@@ -2848,6 +3186,31 @@ export function SessionWorkspace({
   );
   const shareUrl = hostRoom ? api.shareURL(hostRoom, tailnetStatus) : '';
   const shareIpUrl = hostRoom ? api.shareIPURL(hostRoom, tailnetStatus) : null;
+  const isPublicFunnelRoom =
+    hostRoom?.mode === 'guest_funnel' && Boolean(tailnetStatus?.funnel_active);
+  const canEnablePublicFunnel =
+    isHost &&
+    !isDirectRemote &&
+    hostRoom !== null &&
+    hostRoom.mode !== 'direct_network' &&
+    tailnetStatus?.mode === 'tailnet' &&
+    Boolean(tailnetStatus.ready) &&
+    (!tailnetStatus.funnel_active || hostRoom.mode === 'private_tailnet') &&
+    Boolean(tailnetStatus.capabilities?.funnel_capable) &&
+    Boolean(tailnetStatus.capabilities?.https_enabled);
+
+  const handleEnablePublicFunnel = async () => {
+    if (enablingFunnel) return;
+    setEnablingFunnel(true);
+    try {
+      await api.setTailnetFunnel({ enabled: true, room_id: hostRoom?.id });
+      await onRoomsChanged?.();
+    } catch {
+      // Errors surface via host status refresh or Home checklist
+    } finally {
+      setEnablingFunnel(false);
+    }
+  };
 
   const activeQrUrl = qrMode === 'ip' && shareIpUrl ? shareIpUrl : shareUrl;
   const qrSvg = useMemo(() => {
@@ -3025,16 +3388,41 @@ export function SessionWorkspace({
               <button
                 type="button"
                 onClick={() => void handleCopy('link', shareUrl)}
-                title="Copy meeting invite link"
+                title={
+                  isPublicFunnelRoom
+                    ? 'Copy public meeting invite link (works for anyone & other Tailscale accounts)'
+                    : 'Copy meeting invite link (your Tailscale account only until Public Link is enabled)'
+                }
                 className="ta-control-shadow inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-surface px-2.5 text-[11.5px] font-medium text-ink transition hover:border-accent hover:bg-surface-hover"
               >
                 {copiedKey === 'link' ? (
                   <Check className="h-3 w-3 text-live-text" />
+                ) : isPublicFunnelRoom ? (
+                  <Globe className="h-3.5 w-3.5 text-live-text" />
                 ) : (
                   <Link2 className="h-3.5 w-3.5 text-accent-text" />
                 )}
-                <span>{copiedKey === 'link' ? 'Copied Link' : 'Copy Link'}</span>
+                <span>
+                  {copiedKey === 'link'
+                    ? 'Copied Link'
+                    : isPublicFunnelRoom
+                      ? 'Copy Public Link'
+                      : 'Copy Link'}
+                </span>
               </button>
+
+              {canEnablePublicFunnel && (
+                <button
+                  type="button"
+                  disabled={enablingFunnel}
+                  onClick={() => void handleEnablePublicFunnel()}
+                  title="Enable Public Tailscale Funnel (:8443) so users on other Tailscale accounts or browsers can join"
+                  className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-accent-border bg-accent-soft px-2 text-[11px] font-medium text-accent-text transition hover:bg-accent/20 disabled:opacity-50"
+                >
+                  <Globe className="h-3 w-3" />
+                  <span>{enablingFunnel ? 'Enabling…' : 'Make Public'}</span>
+                </button>
+              )}
 
               {shareIpUrl && (
                 <button
@@ -3747,7 +4135,7 @@ export function SessionWorkspace({
           )}
 
           {dragOver && (
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-4 bg-black/75 backdrop-blur-xs">
+            <div className="pointer-events-none absolute inset-0 z-40 flex flex-col items-center justify-center gap-4 bg-black/75 backdrop-blur-xs">
               <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-accent bg-accent-soft px-8 py-6 text-center">
                 <FileUp className="h-7 w-7 text-[#B8C8FF]" />
                 <p className="text-sm font-semibold text-white">Drop files or folders to share</p>
@@ -3755,7 +4143,7 @@ export function SessionWorkspace({
                   Resumable HTTPS · SHA-256 verified
                 </p>
               </div>
-              {transferDestinations.length > 0 && (
+              {!isHost && transferDestinations.length > 0 && (
                 <fieldset
                   aria-label="Drop destination"
                   className="pointer-events-auto flex items-center gap-2 rounded-full border border-line bg-surface/90 px-2 py-1.5"
@@ -3766,6 +4154,12 @@ export function SessionWorkspace({
                       type="button"
                       aria-pressed={dropDestination === dest}
                       onClick={() => setDropDestination(dest)}
+                      onDragEnter={(e) => {
+                        e.preventDefault();
+                        setDropDestination(dest);
+                      }}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={(e) => handleDropFiles(e, dest)}
                       className={`rounded-full px-3 py-1 text-xs font-medium transition ${
                         dropDestination === dest
                           ? 'bg-accent text-white'
@@ -4522,14 +4916,7 @@ export function SessionWorkspace({
                           : tr.status === 'completed'
                             ? 100
                             : 0;
-                      const downloadHref = isHost
-                        ? api.downloadTransferURL(tr.id)
-                        : api.downloadRoomTransferURL(
-                            viewerRoomId,
-                            tr.id,
-                            viewerParticipantId,
-                            viewerToken,
-                          );
+                      const hostDownloadHref = isHost ? api.downloadTransferURL(tr.id) : '';
                       const isInlineImage =
                         tr.status === 'completed' &&
                         /^image\/(png|jpe?g|gif|webp|avif)$/i.test(tr.mime_type || '');
@@ -4544,21 +4931,34 @@ export function SessionWorkspace({
                           key={item.id}
                           className="space-y-2 rounded-lg border border-line-strong bg-surface p-2.5 text-xs"
                         >
-                          {isInlineImage && (
-                            <a
-                              href={downloadHref}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="block overflow-hidden rounded-md border border-line bg-inset"
-                            >
-                              <img
-                                src={downloadHref}
-                                alt={tr.safe_file_name}
-                                loading="lazy"
-                                className="max-h-44 w-full object-contain"
-                              />
-                            </a>
-                          )}
+                          {isInlineImage &&
+                            (isHost ? (
+                              <a
+                                href={hostDownloadHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="block overflow-hidden rounded-md border border-line bg-inset"
+                              >
+                                <img
+                                  src={hostDownloadHref}
+                                  alt={tr.safe_file_name}
+                                  loading="lazy"
+                                  className="max-h-44 w-full object-contain"
+                                />
+                              </a>
+                            ) : (
+                              viewerRoomId &&
+                              viewerParticipantId &&
+                              viewerToken && (
+                                <RoomTransferImagePreview
+                                  roomId={viewerRoomId}
+                                  transferId={tr.id}
+                                  token={viewerToken}
+                                  participantId={viewerParticipantId}
+                                  alt={tr.safe_file_name}
+                                />
+                              )
+                            ))}
 
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
@@ -4592,16 +4992,28 @@ export function SessionWorkspace({
                               </p>
                             </div>
                             <div className="flex shrink-0 items-center gap-1">
-                              {tr.status === 'completed' && (
-                                <a
-                                  href={downloadHref}
-                                  download={tr.safe_file_name}
-                                  className="ta-control-shadow inline-flex h-6 items-center gap-1 rounded border border-line-strong bg-canvas px-2 text-[11px] font-medium text-ink hover:bg-surface-hover"
-                                >
-                                  <Download className="h-3 w-3" />
-                                  Save
-                                </a>
-                              )}
+                              {tr.status === 'completed' &&
+                                (isHost ? (
+                                  <a
+                                    href={hostDownloadHref}
+                                    download={tr.safe_file_name}
+                                    onClick={() => setNotice(`Downloading "${tr.safe_file_name}"…`)}
+                                    className="ta-control-shadow inline-flex h-6 items-center gap-1 rounded border border-line-strong bg-canvas px-2 text-[11px] font-medium text-ink hover:bg-surface-hover"
+                                  >
+                                    <Download className="h-3 w-3" />
+                                    Save
+                                  </a>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={downloadingTransferId === tr.id}
+                                    onClick={() => void handleDownloadRoomTransfer(tr)}
+                                    className="ta-control-shadow inline-flex h-6 items-center gap-1 rounded border border-line-strong bg-canvas px-2 text-[11px] font-medium text-ink hover:bg-surface-hover disabled:opacity-50"
+                                  >
+                                    <Download className="h-3 w-3" />
+                                    {downloadingTransferId === tr.id ? 'Saving…' : 'Save'}
+                                  </button>
+                                ))}
                               {canCancel && (
                                 <button
                                   type="button"
@@ -4615,6 +5027,11 @@ export function SessionWorkspace({
                             </div>
                           </div>
 
+                          {tr.delivery_error && (
+                            <p role="status" className="text-[11px] text-warn-text">
+                              {tr.delivery_error}
+                            </p>
+                          )}
                           {(tr.status === 'in_progress' || tr.status === 'approved') && (
                             <div className="h-1 w-full overflow-hidden rounded-full bg-surface-active">
                               <div
@@ -5000,6 +5417,9 @@ export function SessionWorkspace({
             <button
               type="button"
               onClick={() => {
+                if (viewerRoomId) {
+                  clearRoomParticipantSessions(viewerRoomId);
+                }
                 if (onLeaveViewer) {
                   onLeaveViewer();
                 } else {

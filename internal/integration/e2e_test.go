@@ -137,7 +137,7 @@ func dialApprovedRTCPeer(
 
 	// Open WebSocket over GuestHandler URL.
 	wsURL := "ws" + strings.TrimPrefix(guestURL, "http") +
-		"/api/rooms/" + room.ID + "/ws?participant_id=" + joined.Participant.ID + "&token=" + room.Token
+		"/api/rooms/" + room.ID + "/ws?participant_id=" + joined.Participant.ID + "&token=" + room.Token + "&session_token=" + joined.SessionToken
 	wsConn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
 		t.Fatalf("ws dial %s: %v", displayName, err)
@@ -518,6 +518,19 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 	if evCount, _ := spyInj.counts(); evCount < 1 {
 		t.Fatalf("expected spyInjector to receive >=1 granted input event, got %d", evCount)
 	}
+
+	// Bob's view-only approval does not expose Alice's clipboard. Grant his own
+	// control permission before asserting clipboard synchronization to him.
+	bobGrantBody, _ := json.Marshal(protocol.UpdatePermissionRequest{ParticipantID: bob.participant.ID, GrantInput: true})
+	bobGrantResp, err := http.Post(hostSrv.URL+"/api/rooms/"+room.ID+"/permissions", "application/json", bytes.NewReader(bobGrantBody))
+	if err != nil {
+		t.Fatalf("grant Bob input: %v", err)
+	}
+	_ = bobGrantResp.Body.Close()
+	if bobGrantResp.StatusCode != http.StatusOK {
+		t.Fatalf("grant Bob input = %d", bobGrantResp.StatusCode)
+	}
+	waitForControlKind(t, bob.controlMsgs, "permission_update")
 
 	// 7. Clipboard LoopGuard over DataChannel while remote control is active:
 	// sensitive dropped, valid stamped & forwarded, echo suppressed.

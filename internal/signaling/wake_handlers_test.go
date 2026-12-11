@@ -318,26 +318,38 @@ func TestHandleWakeRejectsNonHostCaller(t *testing.T) {
 	}
 }
 
-func TestHandleWakeAllowsVerifiedTailnetPeerForRelay(t *testing.T) {
+func TestHandleWakeAllowsOnlyHostIdentityOnTailnetForRelay(t *testing.T) {
 	sender, _ := wakeTestSender(t)
 	mgr := &wol.Manager{Sender: sender, Cache: wol.NewPeerCache()}
 
-	// A tailnet peer whose login is not the host's: PeerHandler would already
-	// have rejected it in production, but the relay hop must still be able to
-	// reach a host that deliberately exposes the route.
-	peer := &wakeNode{
+	// Unrelated tailnet login on a shared tailnet must be rejected (403).
+	otherPeer := &wakeNode{
 		LocalDevNode: tailnet.NewLocalDevNode("wake-host", "127.0.0.1:7443"),
 		status:       tailnet.NodeStatus{Mode: "tailnet", SelfLogin: "owner@example.com"},
 		whoisFn: func(context.Context, string) (tailnet.WhoIsIdentity, error) {
-			return tailnet.WhoIsIdentity{LoginName: "relay@example.com"}, nil
+			return tailnet.WhoIsIdentity{LoginName: "coworker@example.com"}, nil
 		},
 	}
-	srv, _ := newWakeServer(t, peer, mgr)
-
-	rec := callWakeRoute(t, srv, http.MethodPost, "/api/wake", "100.64.0.9:44321",
+	otherSrv, _ := newWakeServer(t, otherPeer, mgr)
+	otherRec := callWakeRoute(t, otherSrv, http.MethodPost, "/api/wake", "100.64.0.9:44321",
 		`{"mac":"aa:bb:cc:dd:ee:ff"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/wake from a verified tailnet peer = %d (%s), want 200", rec.Code, rec.Body.String())
+	if otherRec.Code != http.StatusForbidden {
+		t.Fatalf("POST /api/wake from unrelated tailnet login = %d (%s), want 403", otherRec.Code, otherRec.Body.String())
+	}
+
+	// A relay peer belonging to the host owner's own login is allowed (200).
+	ownerPeer := &wakeNode{
+		LocalDevNode: tailnet.NewLocalDevNode("wake-host", "127.0.0.1:7443"),
+		status:       tailnet.NodeStatus{Mode: "tailnet", SelfLogin: "owner@example.com"},
+		whoisFn: func(context.Context, string) (tailnet.WhoIsIdentity, error) {
+			return tailnet.WhoIsIdentity{LoginName: "owner@example.com"}, nil
+		},
+	}
+	ownerSrv, _ := newWakeServer(t, ownerPeer, mgr)
+	ownerRec := callWakeRoute(t, ownerSrv, http.MethodPost, "/api/wake", "100.64.0.10:44321",
+		`{"mac":"aa:bb:cc:dd:ee:ff"}`)
+	if ownerRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/wake from owner tailnet relay peer = %d (%s), want 200", ownerRec.Code, ownerRec.Body.String())
 	}
 }
 

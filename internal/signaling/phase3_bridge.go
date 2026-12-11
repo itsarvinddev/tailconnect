@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +22,7 @@ import (
 )
 
 const (
-	maxChunkUploadBytes = 8 * 1024 * 1024 // 8 MiB per HTTP chunk
+	maxChunkUploadBytes = 16 * 1024 * 1024 // 16 MiB per HTTP chunk
 	maxChatHistory      = 200
 	maxClipboardHistory = 20
 )
@@ -170,14 +171,28 @@ func (s *Server) handleUploadTransferChunk(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "invalid_offset", err.Error())
 		return
 	}
+	existing, err := s.files.GetTransfer(id)
+	if err != nil {
+		writeTransferError(w, err)
+		return
+	}
+	if existing.Status != files.StatusApproved && existing.Status != files.StatusInProgress {
+		writeTransferError(w, files.ErrTransferNotAllowed)
+		return
+	}
+	if r.ContentLength > maxChunkUploadBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "chunk_too_large", "chunk exceeds 16 MiB limit")
+		return
+	}
 
 	// Bulk uploads share the uplink with the live screen stream, so yield when
-	// the congestion controller has flagged the media path.
-	if s.transferPacer != nil {
-		if declared := r.ContentLength; declared > 0 {
-			if err := s.transferPacer.Wait(r.Context(), int(declared)); err != nil {
-				return
-			}
+	// the congestion controller has flagged the media path. Only pace validated,
+	// bounded requests so forged Content-Length headers cannot poison the bucket.
+	pacedDeclared := false
+	if s.transferPacer != nil && r.ContentLength > 0 {
+		pacedDeclared = true
+		if err := s.transferPacer.Wait(r.Context(), int(r.ContentLength)); err != nil {
+			return
 		}
 	}
 
@@ -187,8 +202,13 @@ func (s *Server) handleUploadTransferChunk(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if len(data) > maxChunkUploadBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "chunk_too_large", "chunk exceeds 8 MiB limit")
+		writeError(w, http.StatusRequestEntityTooLarge, "chunk_too_large", "chunk exceeds 16 MiB limit")
 		return
+	}
+	if s.transferPacer != nil && !pacedDeclared && len(data) > 0 {
+		if err := s.transferPacer.Wait(r.Context(), len(data)); err != nil {
+			return
+		}
 	}
 
 	tr, err := s.files.WriteChunk(id, offset, data)
@@ -207,9 +227,7 @@ func (s *Server) handleUploadTransferChunk(w http.ResponseWriter, r *http.Reques
 		tr = done
 		// Best-effort delivery into the requested drop zone; the staged copy
 		// stays downloadable either way.
-		if delivered, dErr := s.files.Deliver(id); dErr == nil {
-			tr = delivered
-		}
+		tr = s.deliverTransfer(r.Context(), tr)
 		s.recordAudit(r.Context(), tr.RoomID, tr.SenderPeerID, "file.completed", map[string]any{
 			"transfer_id": tr.ID,
 			"file_name":   tr.SafeFileName,
@@ -234,9 +252,7 @@ func (s *Server) handleFinalizeTransfer(w http.ResponseWriter, r *http.Request) 
 	}
 	// Delivery is best-effort: a finalized transfer is always downloadable from
 	// staging even when the drop zone is unavailable.
-	if delivered, dErr := s.files.Deliver(id); dErr == nil {
-		tr = delivered
-	}
+	tr = s.deliverTransfer(r.Context(), tr)
 	s.recordAudit(r.Context(), tr.RoomID, tr.SenderPeerID, "file.completed", map[string]any{
 		"transfer_id": tr.ID,
 		"file_name":   tr.SafeFileName,
@@ -246,7 +262,8 @@ func (s *Server) handleFinalizeTransfer(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, toProtocolTransfer(tr))
 }
 
-// handleDownloadTransferChunk serves resumable downloads with HTTP Range support.
+// handleDownloadTransferChunk serves full file downloads (streaming directly
+// from disk with no 8 MiB cap) and resumable HTTP Range slices cleanly.
 func (s *Server) handleDownloadTransferChunk(w http.ResponseWriter, r *http.Request) {
 	if s.files == nil {
 		writeError(w, http.StatusServiceUnavailable, "files_unavailable", "file transfer manager is not initialized")
@@ -258,7 +275,7 @@ func (s *Server) handleDownloadTransferChunk(w http.ResponseWriter, r *http.Requ
 		writeTransferError(w, err)
 		return
 	}
-	if tr.Status != files.StatusCompleted && tr.Status != files.StatusInProgress {
+	if tr.Status != files.StatusCompleted {
 		writeTransferError(w, files.ErrTransferNotAllowed)
 		return
 	}
@@ -295,31 +312,62 @@ func (s *Server) handleDownloadTransferChunk(w http.ResponseWriter, r *http.Requ
 		isPartial = true
 	}
 
-	if chunkLen > maxChunkUploadBytes {
-		chunkLen = maxChunkUploadBytes
-		isPartial = true
-	}
-
-	chunk, err := s.files.ReadChunk(id, offset, int(chunkLen))
+	f, _, err := s.files.OpenStagedFile(id)
 	if err != nil {
 		writeTransferError(w, err)
 		return
+	}
+	defer func() { _ = f.Close() }()
+
+	if offset > 0 {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			writeTransferError(w, err)
+			return
+		}
 	}
 
 	w.Header().Set("Content-Type", tr.MIMEType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, tr.SafeFileName))
 	w.Header().Set("Content-Security-Policy", "sandbox")
 	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Content-Length", strconv.FormatInt(chunkLen, 10))
 	if tr.ComputedSHA256 != "" {
 		w.Header().Set("X-TailAssist-SHA256", tr.ComputedSHA256)
 	}
-	if isPartial && len(chunk) > 0 {
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, offset+int64(len(chunk))-1, tr.BytesTransferred))
+	if isPartial && chunkLen > 0 {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, offset+chunkLen-1, tr.BytesTransferred))
 		w.WriteHeader(http.StatusPartialContent)
 	} else {
 		w.WriteHeader(http.StatusOK)
 	}
-	_, _ = w.Write(chunk)
+	if chunkLen > 0 {
+		if s.transferPacer != nil && s.transferPacer.Throttled() {
+			buf := make([]byte, 256*1024)
+			remaining := chunkLen
+			for remaining > 0 {
+				want := int64(len(buf))
+				if want > remaining {
+					want = remaining
+				}
+				n, readErr := f.Read(buf[:want])
+				if n > 0 {
+					if err := s.transferPacer.Wait(r.Context(), n); err != nil {
+						return
+					}
+					if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+						return
+					}
+					remaining -= int64(n)
+				}
+				if readErr != nil {
+					return
+				}
+			}
+		} else {
+			buf := make([]byte, 256*1024)
+			_, _ = io.CopyBuffer(w, io.LimitReader(f, chunkLen), buf)
+		}
+	}
 }
 
 func (s *Server) handleGetClipboardStatus(w http.ResponseWriter, _ *http.Request) {
@@ -328,9 +376,18 @@ func (s *Server) handleGetClipboardStatus(w http.ResponseWriter, _ *http.Request
 
 func (s *Server) writeClipboardStatus(w http.ResponseWriter) {
 	s.clipboardMu.RLock()
-	events := append([]protocol.ClipboardEvent(nil), s.clipboardHistory...)
-	lastHash := s.lastClipboardHash
+	history := append([]protocol.ClipboardEvent(nil), s.clipboardHistory...)
 	s.clipboardMu.RUnlock()
+	events := make([]protocol.ClipboardEvent, 0)
+	for _, event := range history {
+		if s.clipboardEventAllowed(event, hostParticipantID) {
+			events = append(events, event)
+		}
+	}
+	lastHash := ""
+	if len(events) > 0 {
+		lastHash = events[0].SHA256
+	}
 
 	writeJSON(w, http.StatusOK, protocol.ClipboardStatusResponse{
 		LastSHA256:       lastHash,
@@ -344,6 +401,29 @@ func (s *Server) writeClipboardStatus(w http.ResponseWriter) {
 // records it, writes remote clipboard updates to the host OS clipboard (if a
 // platform syncer is configured), and broadcasts instantaneously over both
 // WebRTC DataChannels and room signaling WebSockets.
+func (s *Server) scopedClipboardGuard(roomID string, audience []string) *clipboard.LoopGuard {
+	key := roomID + "\x00" + strings.Join(audience, ",")
+	s.clipboardGuardsMu.Lock()
+	defer s.clipboardGuardsMu.Unlock()
+	if s.clipboardGuards == nil {
+		s.clipboardGuards = make(map[string]*clipboard.LoopGuard)
+	}
+	g, ok := s.clipboardGuards[key]
+	if !ok {
+		if len(s.clipboardGuards) >= 256 {
+			s.clipboardGuards = make(map[string]*clipboard.LoopGuard)
+		}
+		cfg := clipboard.LoopGuardConfig{TTL: 10 * time.Second}
+		if s.clipboardGuard != nil {
+			cfg.MaxBytes = s.clipboardGuard.MaxBytes()
+			cfg.TTL = s.clipboardGuard.TTL()
+		}
+		g = clipboard.NewLoopGuard(cfg)
+		s.clipboardGuards[key] = g
+	}
+	return g
+}
+
 func (s *Server) applyClipboardUpdate(
 	ctx context.Context,
 	roomID string,
@@ -352,6 +432,16 @@ func (s *Server) applyClipboardUpdate(
 	rawData []byte,
 	sensitive bool,
 ) (protocol.ClipboardEvent, protocol.ClipboardSyncResponse, int, error) {
+	// Authorize the caller BEFORE validating/decoding PNG payloads so unapproved
+	// or view-only peers cannot trigger expensive image decode allocations.
+	origin = strings.TrimSpace(origin)
+	if origin == "" {
+		origin = "p_host"
+	}
+	origin = canonicalActorID(origin)
+	if roomID != "" && !s.canSyncClipboard(roomID, origin) {
+		return protocol.ClipboardEvent{}, protocol.ClipboardSyncResponse{}, http.StatusForbidden, errors.New("active remote control permission is required for clipboard sync")
+	}
 	var mimeErr error
 	mime, mimeErr = clipboard.NormalizeMIME(mime)
 	if mimeErr != nil {
@@ -365,27 +455,14 @@ func (s *Server) applyClipboardUpdate(
 		}
 		return protocol.ClipboardEvent{}, protocol.ClipboardSyncResponse{}, status, err
 	}
-	origin = strings.TrimSpace(origin)
-	if origin == "" {
-		origin = "p_host"
-	}
 
-	var (
-		digest   string
-		guardErr error
-	)
-	if s.clipboardGuard != nil {
-		digest, guardErr = s.clipboardGuard.CheckAndRecord(clipboard.Item{
-			MIMEType:  mime,
-			Data:      rawData,
-			Sensitive: sensitive,
-		})
-	} else {
-		digest = clipboard.ComputeSHA256(rawData)
-		if sensitive {
-			guardErr = clipboard.ErrSensitiveContent
-		}
-	}
+	audience := s.clipboardAudience(roomID, origin)
+	scopedGuard := s.scopedClipboardGuard(roomID, audience)
+	digest, guardErr := scopedGuard.CheckAndRecord(clipboard.Item{
+		MIMEType:  mime,
+		Data:      rawData,
+		Sensitive: sensitive,
+	})
 	if guardErr != nil {
 		switch {
 		case errors.Is(guardErr, clipboard.ErrSensitiveContent):
@@ -409,32 +486,36 @@ func (s *Server) applyClipboardUpdate(
 	}
 
 	ev := protocol.ClipboardEvent{
-		EventID:       fmt.Sprintf("cb_%d", time.Now().UTC().UnixNano()),
-		OriginPeerID:  origin,
-		MIMEType:      mime,
-		ContentBase64: base64.StdEncoding.EncodeToString(rawData),
-		ByteSize:      int64(len(rawData)),
-		SHA256:        digest,
-		Sensitive:     false,
-		SentAt:        time.Now().UTC(),
+		AuthorizedRecipients: audience,
+		RoomID:               roomID,
+		EventID:              fmt.Sprintf("cb_%d", time.Now().UTC().UnixNano()),
+		OriginPeerID:         origin,
+		MIMEType:             mime,
+		ContentBase64:        base64.StdEncoding.EncodeToString(rawData),
+		ByteSize:             int64(len(rawData)),
+		SHA256:               digest,
+		Sensitive:            false,
+		SentAt:               time.Now().UTC(),
 	}
 
 	// Serialize OS writes with history updates so a slower image helper cannot
 	// overwrite a newer clipboard event after it has already been acknowledged.
 	s.clipboardMu.Lock()
-	if s.clipboardSyncer != nil && origin != "p_host" {
+	if s.clipboardSyncer != nil && origin != hostParticipantID && s.clipboardEventAllowed(ev, hostParticipantID) {
 		wCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		err := s.clipboardSyncer.Write(wCtx, item)
 		cancel()
 		if err != nil {
 			s.clipboardMu.Unlock()
-			if s.clipboardGuard != nil {
-				s.clipboardGuard.Forget(item)
-			}
+			scopedGuard.Forget(item)
 			return protocol.ClipboardEvent{}, protocol.ClipboardSyncResponse{}, http.StatusBadGateway, fmt.Errorf("OS clipboard write: %w", err)
 		}
+		if s.clipboardGuard != nil {
+			// Record on host-OS echo guard so the watcher does not echo this
+			// remote write back into other active rooms.
+			_, _ = s.clipboardGuard.CheckAndRecord(item)
+		}
 	}
-	s.lastClipboardHash = digest
 	s.clipboardHistory = append([]protocol.ClipboardEvent{ev}, s.clipboardHistory...)
 	if len(s.clipboardHistory) > maxClipboardHistory {
 		s.clipboardHistory = s.clipboardHistory[:maxClipboardHistory]
@@ -442,19 +523,7 @@ func (s *Server) applyClipboardUpdate(
 	s.clipboardMu.Unlock()
 
 	if roomID != "" {
-		if payload, err := json.Marshal(ev); err == nil {
-			if s.rtc != nil {
-				s.rtc.BroadcastRoom(ctx, roomID, origin, rtc.ChannelClipboard, payload)
-			}
-			s.hub.BroadcastRoom(roomID, "", protocol.SignalEnvelope{
-				Version:  protocol.Version,
-				Type:     protocol.SignalClipboardEvent,
-				RoomID:   roomID,
-				SenderID: origin,
-				SentAt:   ev.SentAt,
-				Payload:  payload,
-			})
-		}
+		s.broadcastClipboardEvent(ctx, roomID, origin, ev)
 	}
 
 	return ev, protocol.ClipboardSyncResponse{
@@ -487,6 +556,10 @@ func (s *Server) startClipboardWatcher() {
 				if !ok {
 					return
 				}
+				if item.MIMEType == clipboard.FileReferenceMIME {
+					go s.exportClipboardFiles(watchCtx, item)
+					continue
+				}
 				if !item.Sensitive && len(item.Data) == 0 {
 					continue
 				}
@@ -494,31 +567,27 @@ func (s *Server) startClipboardWatcher() {
 				if len(activeRooms) == 0 {
 					continue
 				}
-				ev, resp, _, applyErr := s.applyClipboardUpdate(
-					watchCtx,
-					activeRooms[0],
-					"p_host",
-					item.MIMEType,
-					item.Data,
-					item.Sensitive,
-				)
-				if applyErr != nil || !resp.Applied || len(activeRooms) <= 1 {
-					continue
-				}
-				if payload, err := json.Marshal(ev); err == nil {
-					for _, roomID := range activeRooms[1:] {
-						if s.rtc != nil {
-							s.rtc.BroadcastRoom(watchCtx, roomID, "p_host", rtc.ChannelClipboard, payload)
+				// Suppress host OS echoes of payloads we ourselves wrote from a
+				// remote controller so they never leak into other active rooms.
+				if s.clipboardGuard != nil {
+					if _, gErr := s.clipboardGuard.CheckAndRecord(item); gErr != nil {
+						if errors.Is(gErr, clipboard.ErrSensitiveContent) {
+							s.clipboardSensitive.Add(1)
+						} else if errors.Is(gErr, clipboard.ErrLoopSuppressed) {
+							s.clipboardLoops.Add(1)
 						}
-						s.hub.BroadcastRoom(roomID, "", protocol.SignalEnvelope{
-							Version:  protocol.Version,
-							Type:     protocol.SignalClipboardEvent,
-							RoomID:   roomID,
-							SenderID: "p_host",
-							SentAt:   ev.SentAt,
-							Payload:  payload,
-						})
+						continue
 					}
+				}
+				for _, roomID := range activeRooms {
+					_, _, _, _ = s.applyClipboardUpdate(
+						watchCtx,
+						roomID,
+						"p_host",
+						item.MIMEType,
+						item.Data,
+						item.Sensitive,
+					)
 				}
 			}
 		}
@@ -555,8 +624,13 @@ func (s *Server) activeRemoteControlRoomIDs() []string {
 	rooms := s.manager.ListRooms()
 	out := make([]string, 0, len(rooms))
 	for _, r := range rooms {
-		if !r.Closed && s.hasActiveRemoteControl(r.ID) {
-			out = append(out, r.ID)
+		if !r.Closed {
+			for _, p := range r.Participants {
+				if s.shouldWriteHostClipboard(r.ID, p.ID) {
+					out = append(out, r.ID)
+					break
+				}
+			}
 		}
 	}
 	return out
@@ -564,11 +638,11 @@ func (s *Server) activeRemoteControlRoomIDs() []string {
 
 func (s *Server) handleSyncClipboard(w http.ResponseWriter, r *http.Request) {
 	var req protocol.ClipboardSyncRequest
-	if err := decodeStrictJSON(r.Body, &req); err != nil {
+	if err := decodeClipboardJSON(r.Body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	rawData, err := base64.StdEncoding.DecodeString(req.ContentBase64)
+	rawData, err := decodeClipboardContent(req.ContentBase64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_base64", err.Error())
 		return
@@ -594,10 +668,17 @@ func (s *Server) handleSyncClipboard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRoomClipboardGet(w http.ResponseWriter, r *http.Request) {
+	actor := hostParticipantID
 	if hasRoomAuthParams(r) {
-		if _, _, ok := s.requireApprovedRoomParticipant(w, r); !ok {
+		room, participant, ok := s.requireApprovedRoomParticipant(w, r)
+		if !ok {
 			return
 		}
+		if !s.canSyncClipboard(room.ID, participant.ID) {
+			writeError(w, http.StatusForbidden, "control_required", "active remote control permission is required for clipboard sync")
+			return
+		}
+		actor = participant.ID
 	} else {
 		roomID := r.PathValue("id")
 		if _, err := s.manager.GetRoom(roomID); err != nil {
@@ -605,14 +686,19 @@ func (s *Server) handleRoomClipboardGet(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	s.writeClipboardStatus(w)
+	s.writeRoomClipboardStatus(w, r.PathValue("id"), actor)
 }
 
 func (s *Server) handleGuestRoomClipboardGet(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := s.requireApprovedRoomParticipant(w, r); !ok {
+	room, participant, ok := s.requireApprovedRoomParticipant(w, r)
+	if !ok {
 		return
 	}
-	s.writeClipboardStatus(w)
+	if !s.canSyncClipboard(room.ID, participant.ID) {
+		writeError(w, http.StatusForbidden, "control_required", "active remote control permission is required for clipboard sync")
+		return
+	}
+	s.writeRoomClipboardStatus(w, room.ID, participant.ID)
 }
 
 func (s *Server) handleRoomClipboardSync(w http.ResponseWriter, r *http.Request) {
@@ -639,16 +725,20 @@ func (s *Server) handleGuestRoomClipboardSync(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
+	if !s.canSyncClipboard(room.ID, participant.ID) {
+		writeError(w, http.StatusForbidden, "control_required", "active remote control permission is required for clipboard sync")
+		return
+	}
 	s.syncRoomClipboardBody(w, r, room.ID, participant.ID)
 }
 
 func (s *Server) syncRoomClipboardBody(w http.ResponseWriter, r *http.Request, roomID, origin string) {
 	var req protocol.ClipboardSyncRequest
-	if err := decodeStrictJSON(r.Body, &req); err != nil {
+	if err := decodeClipboardJSON(r.Body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	rawData, err := base64.StdEncoding.DecodeString(req.ContentBase64)
+	rawData, err := decodeClipboardContent(req.ContentBase64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_base64", err.Error())
 		return
@@ -899,6 +989,11 @@ func parseUploadOffset(r *http.Request) (int64, error) {
 }
 
 func (s *Server) broadcastTransferUpdate(ctx context.Context, tr files.Transfer) {
+	if tr.ClipboardExport {
+		s.broadcastClipboardFileTransfer(ctx, tr)
+		return
+	}
+
 	payload, err := json.Marshal(toProtocolTransfer(tr))
 	if err != nil {
 		return
@@ -963,11 +1058,20 @@ func (s *Server) requireApprovedRoomParticipant(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusForbidden, "not_approved", "approved room participant required")
 		return protocol.Room{}, protocol.Participant{}, false
 	}
+	if canonicalActorID(pid) == hostParticipantID || participant.Role == protocol.RoleHost {
+		if !s.requireHostIdentity(w, r, pid) {
+			return protocol.Room{}, protocol.Participant{}, false
+		}
+		return room, participant, true
+	}
+	if !s.requireParticipantSession(w, r, roomID, pid) {
+		return protocol.Room{}, protocol.Participant{}, false
+	}
 	return room, participant, true
 }
 
 func (s *Server) handleRoomListTransfers(w http.ResponseWriter, r *http.Request) {
-	room, _, ok := s.requireApprovedRoomParticipant(w, r)
+	room, participant, ok := s.requireApprovedRoomParticipant(w, r)
 	if !ok {
 		return
 	}
@@ -978,6 +1082,9 @@ func (s *Server) handleRoomListTransfers(w http.ResponseWriter, r *http.Request)
 	list := s.files.ListTransfersForRoom(room.ID)
 	out := make([]protocol.TransferRecord, 0, len(list))
 	for _, tr := range list {
+		if tr.ClipboardExport && !(participant.ID == hostParticipantID || slices.Contains(tr.ClipboardRecipients, participant.ID) && s.canSyncClipboard(room.ID, participant.ID) && s.shouldWriteHostClipboard(room.ID, participant.ID)) {
+			continue
+		}
 		out = append(out, toProtocolTransfer(tr))
 	}
 	writeJSON(w, http.StatusOK, protocol.ListTransfersResponse{Transfers: out})
@@ -1020,20 +1127,19 @@ func (s *Server) handleRoomCreateTransfer(w http.ResponseWriter, r *http.Request
 		writeTransferError(w, err)
 		return
 	}
+	// Approved room participants can share files directly into the room without
+	// blocking on a manual "Accept File" click from the host.
+	approved, approveErr := s.files.Approve(tr.ID)
+	if approveErr == nil {
+		tr = approved
+	}
 	s.recordAudit(r.Context(), room.ID, participant.ID, "file.offered", map[string]any{
 		"transfer_id": tr.ID,
 		"file_name":   tr.SafeFileName,
 		"size_bytes":  tr.SizeBytes,
+		"auto_approved": approveErr == nil,
 	})
 	s.broadcastTransferUpdate(r.Context(), tr)
-	if participant.ID != "p_host" {
-		s.sendHostNotification(notify.Message{
-			Title:   "TailAssist — Incoming File Offer",
-			Body:    fmt.Sprintf("%s wants to send %s (%d bytes).", participant.DisplayName, tr.SafeFileName, tr.SizeBytes),
-			Urgency: notify.UrgencyNormal,
-			Key:     "file:" + tr.ID,
-		})
-	}
 	writeJSON(w, http.StatusCreated, toProtocolTransfer(tr))
 }
 
@@ -1052,7 +1158,7 @@ func (s *Server) handleRoomUploadTransferChunk(w http.ResponseWriter, r *http.Re
 		writeTransferError(w, err)
 		return
 	}
-	if tr.RoomID != "" && tr.RoomID != room.ID {
+	if tr.RoomID != room.ID {
 		writeTransferError(w, files.ErrTransferNotFound)
 		return
 	}
@@ -1066,7 +1172,7 @@ func (s *Server) handleRoomUploadTransferChunk(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) handleRoomDownloadTransferChunk(w http.ResponseWriter, r *http.Request) {
-	room, _, ok := s.requireApprovedRoomParticipant(w, r)
+	room, participant, ok := s.requireApprovedRoomParticipant(w, r)
 	if !ok {
 		return
 	}
@@ -1080,7 +1186,11 @@ func (s *Server) handleRoomDownloadTransferChunk(w http.ResponseWriter, r *http.
 		writeTransferError(w, err)
 		return
 	}
-	if tr.RoomID != "" && tr.RoomID != room.ID {
+	if tr.RoomID != room.ID {
+		writeTransferError(w, files.ErrTransferNotFound)
+		return
+	}
+	if tr.ClipboardExport && !(participant.ID == hostParticipantID || slices.Contains(tr.ClipboardRecipients, participant.ID) && s.canSyncClipboard(room.ID, participant.ID) && s.shouldWriteHostClipboard(room.ID, participant.ID)) {
 		writeTransferError(w, files.ErrTransferNotFound)
 		return
 	}
@@ -1104,7 +1214,7 @@ func (s *Server) handleRoomCancelTransfer(w http.ResponseWriter, r *http.Request
 		writeTransferError(w, err)
 		return
 	}
-	if existing.RoomID != "" && existing.RoomID != room.ID {
+	if existing.RoomID != room.ID {
 		writeTransferError(w, files.ErrTransferNotFound)
 		return
 	}
@@ -1140,7 +1250,7 @@ func toProtocolTransfer(tr files.Transfer) protocol.TransferRecord {
 		Status:           string(tr.Status),
 		Destination:      tr.Destination,
 		RelativePath:     tr.RelativePath,
-		DeliveredPath:    tr.DeliveredPath,
+		DeliveryError:    tr.DeliveryError,
 		CreatedAt:        tr.CreatedAt,
 		UpdatedAt:        tr.UpdatedAt,
 	}
@@ -1177,6 +1287,11 @@ func (s *Server) handleListTransferDestinations(w http.ResponseWriter, _ *http.R
 			files.DestinationDesktop,
 			files.DestinationClipboard,
 		} {
+			if dest == files.DestinationClipboard {
+				if _, ok := s.clipboardSyncer.(clipboard.FileSyncer); !ok {
+					continue
+				}
+			}
 			if dirs.Dir(dest) != "" {
 				resp.Destinations = append(resp.Destinations, string(dest))
 			}

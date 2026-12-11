@@ -27,6 +27,56 @@ func newFakeAgent(t *testing.T, routes map[string]any) *httptest.Server {
 	return srv
 }
 
+func TestCLIUpdateApplyUsesReviewedVersionAndReportsFailure(t *testing.T) {
+	for _, succeed := range []bool{true, false} {
+		calls := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/api/system/update" {
+				_, _ = w.Write([]byte(`{"current_version":"1.0.0","latest_version":"2.0.0","update_available":true}`))
+				return
+			}
+			if r.URL.Path != "/api/system/update/apply" || r.Method != "POST" {
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(404)
+				return
+			}
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["expected_version"] != "2.0.0" || len(body) != 1 {
+				t.Errorf("unbound update request: %v %v", body, err)
+			}
+			calls++
+			if !succeed {
+				w.WriteHeader(409)
+				_, _ = w.Write([]byte(`{"error":"close active rooms"}`))
+				return
+			}
+			w.WriteHeader(202)
+			_, _ = w.Write([]byte(`{"state":"scheduled","restart_required":true}`))
+		}))
+		var out, errOut bytes.Buffer
+		_, code := runCLI([]string{"update", "--apply"}, server.URL, "test", &out, &errOut)
+		server.Close()
+		if calls != 1 || (code == 0) != succeed {
+			t.Fatalf("apply=%t code=%d calls=%d stderr=%s", succeed, code, calls, errOut.String())
+		}
+		if !succeed && strings.Contains(out.String(), "Installation:") {
+			t.Fatal("failed update claimed installation")
+		}
+	}
+}
+
+func TestCLIServiceAndDriverInvalidArgumentsNeverReachAgent(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Errorf("invalid command sent %s", r.URL.Path) }))
+	defer server.Close()
+	for _, args := range [][]string{{"update", "--unknown"}, {"update", "unexpected"}, {"secure-desktop", "arbitrary"}, {"secure-desktop", "install", "extra"}, {"display", "install-driver", "extra"}} {
+		var out, errOut bytes.Buffer
+		if _, code := runCLI(args, server.URL, "test", &out, &errOut); code != 2 {
+			t.Fatalf("invalid command %v exited %d", args, code)
+		}
+	}
+}
+
 func TestRunCLIDispatchesOnlyKnownSubcommands(t *testing.T) {
 	var out, errBuf bytes.Buffer
 
@@ -266,6 +316,199 @@ func TestLooksLikeMAC(t *testing.T) {
 	for _, in := range []string{"", "workshop-pc", "AA-BB-CC-DD-EE-FF", "AA:BB:CC:DD:EE"} {
 		if looksLikeMAC(in) {
 			t.Fatalf("%q should not look like a MAC", in)
+		}
+	}
+}
+
+func TestCLIURLUsesActualTailnetStatusCapabilities(t *testing.T) {
+	srv := newFakeAgent(t, map[string]any{
+		"/api/health":         map[string]any{"status": "ok", "magic_dns_name": "studio.example.ts.net", "tailnet_ready": true, "input_ready": true, "mode": "tailnet"},
+		"/api/tailnet/status": map[string]any{"magic_dns_name": "studio.example.ts.net", "listen_addr": ":443", "capabilities": map[string]bool{"https_enabled": true}},
+	})
+	var out, errBuf bytes.Buffer
+	if _, code := runCLI([]string{"url"}, srv.URL, "test", &out, &errBuf); code != 0 {
+		t.Fatalf("exit %d: %s", code, errBuf.String())
+	}
+	if strings.TrimSpace(out.String()) != "https://studio.example.ts.net" {
+		t.Fatalf("URL %q", out.String())
+	}
+	out.Reset()
+	if _, code := runCLI([]string{"status"}, srv.URL, "test", &out, &errBuf); code != 0 {
+		t.Fatalf("exit %d: %s", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), "Enable HTTPS certificates") {
+		t.Fatalf("incorrect HTTPS hint: %s", out.String())
+	}
+}
+func TestCLIURLIncludesNonDefaultListenerPort(t *testing.T) {
+	srv := newFakeAgent(t, map[string]any{
+		"/api/health":         map[string]any{"magic_dns_name": "host.example.ts.net"},
+		"/api/tailnet/status": map[string]any{"magic_dns_name": "host.example.ts.net.", "listen_addr": ":7443", "capabilities": map[string]bool{"https_enabled": true}},
+	})
+	var out, errBuf bytes.Buffer
+	if _, code := runCLI([]string{"url"}, srv.URL, "test", &out, &errBuf); code != 0 {
+		t.Fatal(errBuf.String())
+	}
+	if strings.TrimSpace(out.String()) != "https://host.example.ts.net:7443" {
+		t.Fatal(out.String())
+	}
+}
+func TestCLIDisplayCommandsUseValidatedAPIRequests(t *testing.T) {
+	type request struct {
+		method, path string
+		body         map[string]any
+	}
+	var got []request
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/displays/", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if r.Method == http.MethodPost {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+		}
+		got = append(got, request{r.Method, r.URL.Path, body})
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost && r.URL.Path == "/api/displays/virtual" {
+			_, _ = w.Write([]byte(`{"id":"45","name":"TailAssist Virtual Display","virtual":true,"current":{"width":1920,"height":1080,"scale":2,"refresh_hz":120},"modes":[]}`))
+		} else {
+			_, _ = w.Write([]byte(`{"removed":true,"applied":true}`))
+		}
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	var out, errBuf bytes.Buffer
+	for _, args := range [][]string{{"display", "add", "--width", "1920", "--height", "1080", "--hidpi", "--hz", "120"}, {"display", "mode", "45", "--width", "1280", "--height", "720"}, {"display", "remove", "45"}} {
+		if handled, code := runCLI(args, srv.URL, "test", &out, &errBuf); !handled || code != 0 {
+			t.Fatalf("%v: handled %v, code %d: %s", args, handled, code, errBuf.String())
+		}
+	}
+	if len(got) != 3 {
+		t.Fatalf("requests: %+v", got)
+	}
+	if got[0].path != "/api/displays/virtual" || got[0].body["scale"] != float64(2) || got[0].body["refresh_hz"] != float64(120) {
+		t.Fatalf("add: %+v", got[0])
+	}
+	if got[1].path != "/api/displays/45/mode" || got[1].body["scale"] != float64(1) || got[1].body["width"] != float64(1280) {
+		t.Fatalf("mode: %+v", got[1])
+	}
+	if got[2].method != http.MethodDelete || got[2].path != "/api/displays/virtual/45" {
+		t.Fatalf("remove: %+v", got[2])
+	}
+	if !strings.Contains(out.String(), "Current mode: 1920x1080 @ 120.00 Hz, 2x") {
+		t.Fatalf("output: %s", out.String())
+	}
+}
+func TestCLIDisplayInvalidRequestsNeverReachAgent(t *testing.T) {
+	count := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { count++ }))
+	defer srv.Close()
+	cases := [][]string{
+		{"display", "add"}, {"display", "add", "--width", "1920", "--height", "1080", "--unknown"},
+		{"display", "add", "--width", "5000", "--height", "500", "--hidpi"},
+		{"display", "add", "--width", "1920", "--height", "1080", "--hz", "NaN"},
+		{"display", "add", "--width", "1920", "--height", "1080", "extra"},
+		{"display", "mode", "--width", "1920"}, {"display", "remove"}, {"display", "remove", "45", "46"}, {"display", "list", "extra"},
+	}
+	for _, args := range cases {
+		var out, errBuf bytes.Buffer
+		if _, code := runCLI(args, srv.URL, "test", &out, &errBuf); code != 2 {
+			t.Fatalf("%v exit %d: %s", args, code, errBuf.String())
+		}
+	}
+	if count != 0 {
+		t.Fatalf("invalid commands made %d requests", count)
+	}
+}
+func TestCLIDisplayFailureDoesNotClaimSuccess(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotImplemented)
+		_, _ = w.Write([]byte(`{"error":"Virtual display driver is unavailable"}`))
+	}))
+	defer srv.Close()
+	var out, errBuf bytes.Buffer
+	if _, code := runCLI([]string{"display", "add", "--width", "1920", "--height", "1080"}, srv.URL, "test", &out, &errBuf); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if out.Len() != 0 || !strings.Contains(errBuf.String(), "driver is unavailable") {
+		t.Fatalf("out %q stderr %q", out.String(), errBuf.String())
+	}
+}
+
+func TestCLIDisplayListPrintsActualCapabilitiesAndModes(t *testing.T) {
+	srv := newFakeAgent(t, map[string]any{"/api/displays/manage": map[string]any{
+		"backend": "coregraphics", "can_create": true, "can_set_mode": true,
+		"displays": []map[string]any{{"id": "45", "name": "Virtual Monitor", "virtual": true, "current": map[string]any{"width": 1920, "height": 1080, "scale": 2, "refresh_hz": 60}, "modes": []map[string]any{{"width": 1920, "height": 1080, "scale": 2, "refresh_hz": 60}}}},
+	}})
+	var out, errBuf bytes.Buffer
+	if _, code := runCLI([]string{"display", "list"}, srv.URL, "test", &out, &errBuf); code != 0 {
+		t.Fatalf("%d: %s", code, errBuf.String())
+	}
+	for _, want := range []string{"Backend: coregraphics", "Virtual display creation: true", "Display: 45 (Virtual Monitor)", "Current mode: 1920x1080 @ 60.00 Hz, 2x"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q: %s", want, out.String())
+		}
+	}
+}
+
+func TestCLIStatusReportsDisplaysSessionsAndActualPeerPaths(t *testing.T) {
+	srv := newFakeAgent(t, map[string]any{
+		"/api/health":         map[string]any{"status": "ok", "mode": "dev-local", "input_ready": true},
+		"/api/capture/status": map[string]any{"streaming": true, "active_codec": "h265", "active_display_id": "d1", "frames_sent": 120, "displays": []map[string]any{{"id": "d1", "name": "Main", "width": 1920, "height": 1080, "scale": 2}}},
+		"/api/tailnet/peers":  map[string]any{"peers": []map[string]any{{"id": "p1", "machine_name": "Studio", "online": true, "direct_addr": "192.0.2.1:1234"}, {"id": "p2", "machine_name": "Workshop", "online": true, "relay": "blr"}}},
+		"/api/rooms":          map[string]any{"rooms": []map[string]any{{"id": "r1", "approved_count": 2, "pending_count": 0}, {"id": "r2", "closed": true}}},
+	})
+	var out, errBuf bytes.Buffer
+	if _, code := runCLI([]string{"status"}, srv.URL, "test", &out, &errBuf); code != 0 {
+		t.Fatalf("%d: %s", code, errBuf.String())
+	}
+	for _, want := range []string{"Displays: 1", "Display: d1 (Main), 1920x1080, 2.0x", "Capture: streaming, h265", "Studio (online, direct)", "Workshop (online, DERP blr)", "Sessions: 1 open rooms", "Session: r1, 2 approved, 0 pending"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q: %s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "Session: r2") {
+		t.Fatalf("closed room listed as active: %s", out.String())
+	}
+}
+func TestCLIWakeUnknownFlagsNeverSendPacket(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ }))
+	defer srv.Close()
+	for _, args := range [][]string{{"wake", "workstation", "--brodcast", "192.0.2.255"}, {"wake", "workstation", "unexpected"}} {
+		var out, errBuf bytes.Buffer
+		if _, code := runCLI(args, srv.URL, "test", &out, &errBuf); code != 2 {
+			t.Fatalf("%v exit %d", args, code)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("invalid wake command sent %d requests", calls)
+	}
+}
+
+func TestCLIURLDoesNotInventHTTPWhenTransportStatusFails(t *testing.T) {
+	srv := newFakeAgent(t, map[string]any{"/api/health": map[string]any{"magic_dns_name": "host.example.ts.net", "tailnet_ready": true}})
+	var out, errBuf bytes.Buffer
+	if _, code := runCLI([]string{"url"}, srv.URL, "test", &out, &errBuf); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("invented URL: %s", out.String())
+	}
+}
+
+func TestCLIBaseURLNormalizesWildcardBindAddrs(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{":7443", "http://127.0.0.1:7443"},
+		{"0.0.0.0:7443", "http://127.0.0.1:7443"},
+		{"[::]:7443", "http://127.0.0.1:7443"},
+		{"127.0.0.1:9000", "http://127.0.0.1:9000"},
+	} {
+		if got := baseURL(tc.in); got != tc.want {
+			t.Fatalf("baseURL(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }

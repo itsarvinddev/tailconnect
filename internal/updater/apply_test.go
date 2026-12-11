@@ -1,0 +1,518 @@
+package updater
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The package's native test executable also acts as a real detached helper and
+// successor. This exercises process inheritance and readiness without touching
+// an actual TailAssist installation or downloading any external executable.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "--plan" {
+		if os.Getenv("TAILASSIST_UPDATER_TEST_HANG_HELPER") == "1" {
+			time.Sleep(time.Hour)
+			os.Exit(0)
+		}
+		set := flag.NewFlagSet("test-updater", flag.ContinueOnError)
+		plan := set.String("plan", "", "")
+		digest := set.String("sha256", "", "")
+		if err := set.Parse(os.Args[1:]); err != nil {
+			os.Exit(2)
+		}
+		if err := RunHelper(context.Background(), *plan, *digest, os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestUpdateSuccessorProcess(t *testing.T) {
+	if os.Getenv("TAILASSIST_UPDATER_TEST_SUCCESSOR") != "1" {
+		t.Skip("subprocess only")
+	}
+	if os.Getenv("TAILASSIST_UPDATER_TEST_FAIL") == "1" {
+		os.Exit(7)
+	}
+	if err := NotifyReady(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+}
+
+func TestReplaceFilesRestoresAllTargetsOnMidwayFailure(t *testing.T) {
+	install := t.TempDir()
+	transaction := filepath.Join(install, "transaction")
+	if err := os.MkdirAll(filepath.Join(transaction, "payload"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"tailassist-agent", "tailassist-desktop"} {
+		if err := os.WriteFile(filepath.Join(install, name), []byte("old-"+name), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(transaction, "payload", name), []byte("new-"+name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(install, "unrelated"), []byte("untouched"), 0600)
+	failed := false
+	rename := func(src, dst string) error {
+		if !failed && filepath.Base(src) == "tailassist-desktop" && strings.Contains(src, "payload") {
+			failed = true
+			return errors.New("simulated disk failure")
+		}
+		return os.Rename(src, dst)
+	}
+	_, err := replaceFiles(applyPlan{InstallDir: install, Targets: []string{"tailassist-agent", "tailassist-desktop"}}, transaction, rename)
+	if err == nil {
+		t.Fatal("injected replacement failure ignored")
+	}
+	for _, name := range []string{"tailassist-agent", "tailassist-desktop"} {
+		raw, err := os.ReadFile(filepath.Join(install, name))
+		if err != nil || string(raw) != "old-"+name {
+			t.Fatalf("rollback lost %s: %q %v", name, raw, err)
+		}
+	}
+	if raw, _ := os.ReadFile(filepath.Join(install, "unrelated")); string(raw) != "untouched" {
+		t.Fatal("unrelated file changed")
+	}
+}
+
+func TestReplaceFilesRollbackRemovesNewTargets(t *testing.T) {
+	install := t.TempDir()
+	transaction := filepath.Join(install, "transaction")
+	_ = os.MkdirAll(filepath.Join(transaction, "payload"), 0700)
+	_ = os.WriteFile(filepath.Join(install, "tailassist-agent"), []byte("old"), 0755)
+	for _, name := range []string{"tailassist-agent", "tailassist-updater"} {
+		_ = os.WriteFile(filepath.Join(transaction, "payload", name), []byte("new"), 0755)
+	}
+	rollback, err := replaceFiles(applyPlan{InstallDir: install, Targets: []string{"tailassist-agent", "tailassist-updater"}}, transaction, os.Rename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(install, "tailassist-agent")); string(raw) != "old" {
+		t.Fatal("old bytes not restored")
+	}
+	if _, err := os.Stat(filepath.Join(install, "tailassist-updater")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("newly introduced target retained after rollback")
+	}
+}
+
+func TestAutomaticUpdateHelperWaitsAndInstallsVerifiedArchive(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("portable Linux user-install integration")
+	}
+	t.Setenv("TAILASSIST_UPDATER_TEST_SUCCESSOR", "1")
+	install, checker := prepareTestInstall(t)
+	a := NewApplier(ApplyConfig{Checker: checker, ExecutablePath: filepath.Join(install, "tailassist-agent"), RestartArgs: []string{"-test.run=^TestUpdateSuccessorProcess$"}})
+	if !a.Status().Available {
+		t.Fatalf("applier unavailable: %+v", a.Status())
+	}
+	status, err := a.StageAndSchedule(context.Background(), "2.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.State != "scheduled" || !status.RestartRequired {
+		t.Fatalf("unexpected schedule: %+v", status)
+	}
+	// An active parent lifetime pipe must block all live replacement.
+	if raw, _ := os.ReadFile(filepath.Join(install, "tailassist-agent")); string(raw) != "old-agent" {
+		t.Fatal("live executable changed before parent exit")
+	}
+	if _, err := a.StageAndSchedule(context.Background(), "2.0.0"); !errors.Is(err, ErrApplyBusy) {
+		t.Fatalf("concurrent update accepted: %v", err)
+	}
+	if err := a.parentLifetime.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = a.installLock.Close() // Simulate all of the exiting parent's handles closing.
+	final := waitApplyStatus(t, install, "applied")
+	if final.TargetVersion != "2.0.0" {
+		t.Fatalf("wrong applied version: %+v", final)
+	}
+	if err := validateExecutable(filepath.Join(install, "tailassist-agent"), runtime.GOOS, runtime.GOARCH); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAutomaticUpdateHelperCancellationAndStartupRollback(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("portable Linux user-install integration")
+	}
+	for _, mode := range []string{"cancel", "startup failure", "staged corruption"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("TAILASSIST_UPDATER_TEST_SUCCESSOR", "1")
+			if mode == "startup failure" {
+				t.Setenv("TAILASSIST_UPDATER_TEST_FAIL", "1")
+			}
+			install, checker := prepareTestInstall(t)
+			a := NewApplier(ApplyConfig{Checker: checker, ExecutablePath: filepath.Join(install, "tailassist-agent"), RestartArgs: []string{"-test.run=^TestUpdateSuccessorProcess$"}})
+			if _, err := a.StageAndSchedule(context.Background(), "2.0.0"); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "cancel" {
+				if err := a.CancelScheduled(); err != nil {
+					t.Fatal(err)
+				}
+				waitApplyStatus(t, install, "failed")
+			} else if mode == "staged corruption" {
+				entries, _ := os.ReadDir(install)
+				for _, entry := range entries {
+					if entry.IsDir() && strings.HasPrefix(entry.Name(), ".tailassist-update-") {
+						if err := os.WriteFile(filepath.Join(install, entry.Name(), "payload", "tailassist-agent"), []byte("corruption after helper acknowledgement"), 0755); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				_ = a.parentLifetime.Close()
+				_ = a.installLock.Close()
+				waitApplyStatus(t, install, "failed")
+			} else {
+				_ = a.parentLifetime.Close()
+				_ = a.installLock.Close()
+				waitApplyStatus(t, install, "rolled_back")
+			}
+			if raw, _ := os.ReadFile(filepath.Join(install, "tailassist-agent")); string(raw) != "old-agent" {
+				t.Fatalf("old executable lost on %s", mode)
+			}
+		})
+	}
+}
+
+func prepareTestInstall(t *testing.T) (string, *Checker) {
+	t.Helper()
+	install := t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(install, "tailassist-agent"), []byte("old-agent"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(install, "tailassist-desktop"), []byte("old-desktop"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyRegular(self, filepath.Join(install, "tailassist-updater"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	archive := testTar(t, testEntry{name: "tailassist-agent", body: string(binary)}, testEntry{name: "tailassist-desktop", body: string(binary)}, testEntry{name: "tailassist-updater", body: string(binary)})
+	digest := sha256.Sum256(archive)
+	name := "tailassist_v2.0.0_linux_" + runtime.GOARCH + ".tar.gz"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "manifest.json") {
+			_ = json.NewEncoder(w).Encode(Manifest{SchemaVersion: 1, Version: "2.0.0", Artifacts: map[string]ArtifactInfo{name: {SHA256: hex.EncodeToString(digest[:])}, "tailassist_v2.0.0_linux_" + runtime.GOARCH + ".deb": {SHA256: strings.Repeat("f", 64)}}})
+			return
+		}
+		if !strings.HasSuffix(r.URL.Path, name) {
+			t.Errorf("automatic installer selected nonportable artifact: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.Copy(w, bytes.NewReader(archive))
+	}))
+	t.Cleanup(server.Close)
+	return install, NewChecker(Config{CurrentVersion: "1.0.0", ManifestURL: server.URL + "/manifest.json"})
+}
+
+func waitApplyStatus(t *testing.T, install, state string) ApplyStatus {
+	t.Helper()
+	deadline := time.After(15 * time.Second)
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	var status ApplyStatus
+	for {
+		select {
+		case <-ticker.C:
+			raw, _ := os.ReadFile(filepath.Join(install, ".tailassist-update-status.json"))
+			if json.Unmarshal(raw, &status) == nil && status.State == state {
+				return status
+			}
+		case <-deadline:
+			entries, _ := os.ReadDir(install)
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), ".tailassist-update-") {
+					raw, _ := os.ReadFile(filepath.Join(install, entry.Name(), "helper.log"))
+					t.Log(string(raw))
+				}
+			}
+			t.Fatalf("timed out waiting for %s; status=%+v", state, status)
+			return status
+		}
+	}
+}
+
+func TestNotifyReadyRejectsUnboundOutputPaths(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "arbitrary-output")
+	t.Setenv("TAILASSIST_UPDATE_READY_PATH", file)
+	t.Setenv("TAILASSIST_UPDATE_READY_NONCE", strings.Repeat("a", 64))
+	if err := NotifyReady(); err == nil {
+		t.Fatal("arbitrary handshake output accepted")
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("arbitrary output was written")
+	}
+}
+
+func TestBundledRestartPreservesOriginalProcessAndArguments(t *testing.T) {
+	for _, test := range []struct {
+		name, main string
+		native     bool
+		args       []string
+		executable string
+		wantArgs   []string
+	}{
+		{name: "agent arguments", main: "tailassist-agent", args: []string{"--dev-local", "--addr", "127.0.0.1:9912"}, executable: "tailassist-agent", wantArgs: []string{"--dev-local", "--addr", "127.0.0.1:9912"}},
+		{name: "direct desktop arguments", main: "tailassist-desktop", args: []string{"--no-open", "--addr", "127.0.0.1:9913"}, executable: "tailassist-desktop", wantArgs: []string{"--no-open", "--addr", "127.0.0.1:9913"}},
+		{name: "native desktop shell", main: "tailassist-desktop", native: true, args: []string{"--no-open"}, executable: "TailAssist"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			install := t.TempDir()
+			cmd := restartCommand(applyPlan{Bundle: true, NativeShell: test.native, InstallDir: install, MainName: test.main, RestartArgs: test.args})
+			wantPath := filepath.Join(install, "TailAssist.app", "Contents", "MacOS", test.executable)
+			if cmd.Path != wantPath || !reflect.DeepEqual(cmd.Args[1:], append([]string{}, test.wantArgs...)) {
+				t.Fatalf("restart lost original process/arguments: %s %q", cmd.Path, cmd.Args)
+			}
+		})
+	}
+}
+
+func prepareLightTestInstall(t *testing.T, version string) (string, *Checker) {
+	t.Helper()
+	install := t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(install, "tailassist-agent"), []byte("old-agent"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyRegular(self, filepath.Join(install, "tailassist-updater"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	name := "tailassist_v" + version + "_linux_" + runtime.GOARCH + ".tar.gz"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "manifest.json") {
+			_ = json.NewEncoder(w).Encode(Manifest{
+				SchemaVersion: 1,
+				Version:       version,
+				Artifacts:     map[string]ArtifactInfo{name: {SHA256: strings.Repeat("a", 64)}},
+			})
+			return
+		}
+		http.Error(w, "unexpected artifact fetch", http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+	return install, NewChecker(Config{CurrentVersion: "1.0.0", ManifestURL: server.URL + "/manifest.json"})
+}
+
+func TestApplierStatusRefreshesFromDiskAfterStartup(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("portable Linux user-install fixture")
+	}
+	install, checker := prepareLightTestInstall(t, "2.0.0")
+	a := NewApplier(ApplyConfig{Checker: checker, ExecutablePath: filepath.Join(install, "tailassist-agent")})
+	if st := a.Status(); !st.Available || st.State != "idle" {
+		t.Fatalf("unexpected initial status: %+v", st)
+	}
+
+	// Simulate RunHelper persisting "applied" after NotifyReady() in a freshly started app.
+	if err := persistApplyStatus(install, ApplyStatus{Available: true, State: "applied", TargetVersion: "2.0.0"}); err != nil {
+		t.Fatal(err)
+	}
+	st := a.Status()
+	if st.State != "applied" || st.TargetVersion != "2.0.0" || !st.Available {
+		t.Fatalf("Status() returned stale cached state instead of refreshed disk status: %+v", st)
+	}
+
+	// An in-process failure in StageAndSchedule must not be overwritten by the untouched old disk status.
+	_, err := a.StageAndSchedule(context.Background(), "9.9.9")
+	if !errors.Is(err, ErrVersionChanged) {
+		t.Fatalf("expected ErrVersionChanged, got %v", err)
+	}
+	if st = a.Status(); st.State != "failed" || st.TargetVersion != "9.9.9" {
+		t.Fatalf("stale disk status clobbered fresh in-process failure: %+v", st)
+	}
+}
+
+func TestStageAndScheduleChecksVersionBeforeDownloadingArtifact(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("portable Linux user-install fixture")
+	}
+	install := t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(install, "tailassist-agent"), []byte("old-agent"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyRegular(self, filepath.Join(install, "tailassist-updater"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	artifactDownloads := 0
+	name := "tailassist_v2.1.0_linux_" + runtime.GOARCH + ".tar.gz"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "manifest.json") {
+			_ = json.NewEncoder(w).Encode(Manifest{
+				SchemaVersion: 1,
+				Version:       "2.1.0",
+				Artifacts:     map[string]ArtifactInfo{name: {SHA256: strings.Repeat("a", 64)}},
+			})
+			return
+		}
+		artifactDownloads++
+		t.Errorf("artifact URL requested despite version mismatch: %s", r.URL.Path)
+		http.Error(w, "should not download", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	checker := NewChecker(Config{CurrentVersion: "1.0.0", ManifestURL: server.URL + "/manifest.json"})
+	a := NewApplier(ApplyConfig{Checker: checker, ExecutablePath: filepath.Join(install, "tailassist-agent")})
+	if _, err := a.StageAndSchedule(context.Background(), "2.0.0"); !errors.Is(err, ErrVersionChanged) {
+		t.Fatalf("expected ErrVersionChanged, got %v", err)
+	}
+	if artifactDownloads != 0 {
+		t.Fatalf("downloaded artifact %d times on mismatched version", artifactDownloads)
+	}
+}
+
+func TestStageAndScheduleCleansUpStaleTransactionDirs(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("portable Linux user-install fixture")
+	}
+	install, checker := prepareLightTestInstall(t, "2.0.0")
+	staleDir := filepath.Join(install, ".tailassist-update-stale-leftover")
+	if err := os.MkdirAll(staleDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staleDir, "helper.log"), []byte("stale"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	unrelated := filepath.Join(install, "unrelated.txt")
+	if err := os.WriteFile(unrelated, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	a := NewApplier(ApplyConfig{Checker: checker, ExecutablePath: filepath.Join(install, "tailassist-agent")})
+	_, _ = a.StageAndSchedule(context.Background(), "9.9.9")
+
+	if _, err := os.Stat(staleDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale transaction dir was not garbage collected: %v", err)
+	}
+	if raw, err := os.ReadFile(unrelated); err != nil || string(raw) != "keep" {
+		t.Fatalf("unrelated file disturbed: %q %v", raw, err)
+	}
+}
+
+type panicRoundTripper struct{}
+
+func (panicRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	panic("simulated transport panic")
+}
+
+func TestStageAndSchedulePanicTransitionsStateToFailed(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("portable Linux user-install fixture")
+	}
+	install, _ := prepareLightTestInstall(t, "2.0.0")
+	checker := NewChecker(Config{
+		CurrentVersion: "1.0.0",
+		ManifestURL:    "https://example.invalid/manifest.json",
+		HTTPClient:     &http.Client{Transport: panicRoundTripper{}},
+	})
+	a := NewApplier(ApplyConfig{Checker: checker, ExecutablePath: filepath.Join(install, "tailassist-agent")})
+
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		_, _ = a.StageAndSchedule(context.Background(), "2.0.0")
+	}()
+	if recovered == nil {
+		t.Fatal("expected transport panic to propagate")
+	}
+	st := a.Status()
+	if st.State != "failed" || st.Error == "" {
+		t.Fatalf("applier stayed wedged after panic: %+v", st)
+	}
+	// Verify the OS install lock was also released on panic.
+	lease, err := acquireInstallLock(install)
+	if err != nil {
+		t.Fatalf("install lock remained held after panic: %v", err)
+	}
+	_ = lease.Close()
+}
+
+func TestStageAndScheduleHelperReadinessCancellation(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("portable Linux user-install fixture")
+	}
+	t.Setenv("TAILASSIST_UPDATER_TEST_HANG_HELPER", "1")
+	install, checker := prepareTestInstall(t)
+	a := NewApplier(ApplyConfig{Checker: checker, ExecutablePath: filepath.Join(install, "tailassist-agent")})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err := a.StageAndSchedule(ctx, "2.0.0")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded when helper hangs, got %v", err)
+	}
+	if st := a.Status(); st.State != "failed" {
+		t.Fatalf("unexpected state after helper cancel: %+v", st)
+	}
+}
+
+func TestCleanUpdateEnvironmentAndNativeShellRollbackEnv(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		"TAILASSIST_ADDR=127.0.0.1:7443",
+		"TAILASSIST_UPDATE_READY_PATH=/tmp/ready",
+		"TAILASSIST_UPDATE_READY_NONCE=abc",
+		"TAILASSIST_NATIVE_UPDATE_NONCE=secret",
+		"TAILASSIST_DARWIN_HID_SOCK=/tmp/hid.sock",
+		"TAILASSIST_DARWIN_CAPTURE_SOCK=/tmp/cap.sock",
+		"TAILASSIST_DARWIN_OVERLAY_SOCK=/tmp/ov.sock",
+		"TAILASSIST_UPDATE_WAIT_SIBLINGS=1",
+		"TAILASSIST_VERIFY_PATHS=/tmp/a.exe",
+	}
+	cleaned := cleanUpdateEnvironment(base)
+	wantCleaned := []string{"PATH=/usr/bin", "TAILASSIST_ADDR=127.0.0.1:7443"}
+	if !reflect.DeepEqual(cleaned, wantCleaned) {
+		t.Fatalf("cleanUpdateEnvironment=%v want=%v", cleaned, wantCleaned)
+	}
+
+	nativeEnv := rollbackRestartEnv(applyPlan{NativeShell: true}, base)
+	wantNative := []string{"PATH=/usr/bin", "TAILASSIST_ADDR=127.0.0.1:7443", "TAILASSIST_UPDATE_WAIT_SIBLINGS=1"}
+	if !reflect.DeepEqual(nativeEnv, wantNative) {
+		t.Fatalf("native rollback env=%v want=%v", nativeEnv, wantNative)
+	}
+
+	nonNativeEnv := rollbackRestartEnv(applyPlan{NativeShell: false}, base)
+	if !reflect.DeepEqual(nonNativeEnv, wantCleaned) {
+		t.Fatalf("non-native rollback env=%v want=%v", nonNativeEnv, wantCleaned)
+	}
+}

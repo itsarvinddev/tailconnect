@@ -3,11 +3,15 @@
 package clipboard
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"os/exec"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -27,16 +31,24 @@ func (s *SystemSyncer) Read(ctx context.Context) (Item, error) {
 	if err != nil {
 		return Item{}, err
 	}
+	return decodePasteboardItem(out)
+}
+
+func decodePasteboardItem(out []byte) (Item, error) {
 	var result struct {
-		MIME      string `json:"mime"`
-		Data      string `json:"data"`
-		Sensitive bool   `json:"sensitive"`
+		MIME      string   `json:"mime"`
+		Data      string   `json:"data"`
+		Sensitive bool     `json:"sensitive"`
+		Files     []string `json:"files"`
 	}
 	if err := json.Unmarshal(out, &result); err != nil {
 		return Item{}, err
 	}
 	if result.Sensitive {
 		return Item{Sensitive: true}, nil
+	}
+	if len(result.Files) > 0 {
+		return fileReferenceItem(result.Files)
 	}
 	data, err := base64.StdEncoding.DecodeString(result.Data)
 	if err != nil {
@@ -73,33 +85,65 @@ func (s *SystemSyncer) WriteFiles(ctx context.Context, paths []string) error {
 	return cmd.Run()
 }
 
+func (s *SystemSyncer) ReadFiles(ctx context.Context) ([]string, error) {
+	item, err := s.Read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if item.MIMEType != FileReferenceMIME {
+		return nil, nil
+	}
+	return DecodeFileReferences(item)
+}
+
 func (s *SystemSyncer) Watch(ctx context.Context) (<-chan Item, error) {
 	interval := s.PollInterval
 	if interval <= 0 {
 		interval = 750 * time.Millisecond
 	}
+	return watchPasteboard(ctx, pasteboardWatchScript(interval))
+}
+
+func pasteboardWatchScript(interval time.Duration) string {
+	// One persistent system bridge observes changeCount. Launching AppKit via
+	// osascript every poll would add repeated startup cost to idle sessions.
+	snapshot := strings.Replace(readPasteboardScript, "JSON.stringify(result);", "return result;", 1)
+	return "ObjC.import('AppKit'); function snapshot(){" + snapshot + "}\n" +
+		"var pb=$.NSPasteboard.generalPasteboard; var last=-1; var output=$.NSFileHandle.fileHandleWithStandardOutput;\n" +
+		"for (;;) { var change=Number(pb.changeCount); if(change!==last){ last=change; try { output.writeData($(JSON.stringify(snapshot())+'\\n').dataUsingEncoding($.NSUTF8StringEncoding)); } catch(error) {} } $.NSThread.sleepForTimeInterval(" + strconv.FormatFloat(interval.Seconds(), 'f', 3, 64) + "); }"
+}
+
+func watchPasteboard(ctx context.Context, script string) (<-chan Item, error) {
+	cmd := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", script)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
 	ch := make(chan Item, 4)
 	go func() {
 		defer close(ch)
+		defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
 		var lastHash string
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 4096), MaxPlatformBytes*2)
+		for scanner.Scan() {
+			if ctx.Err() != nil {
 				return
-			case <-ticker.C:
-				item, err := s.Read(ctx)
-				if err != nil {
-					continue
-				}
-				h := Fingerprint(item)
-				if item.Sensitive || h != lastHash {
-					lastHash = h
-					select {
-					case ch <- item:
-					default:
-					}
+			}
+			item, err := decodePasteboardItem(scanner.Bytes())
+			if err != nil {
+				continue
+			}
+			h := Fingerprint(item)
+			if item.Sensitive || h != lastHash {
+				lastHash = h
+				select {
+				case ch <- item:
+				default:
 				}
 			}
 		}
@@ -113,11 +157,36 @@ var types = ObjC.deepUnwrap(pb.types) || [];
 var secret = types.some(function(t) { return /concealed|passwordmanagerhint|keepass2-password/i.test(t); });
 var result = {mime:'text/plain',data:'',sensitive:secret};
 if (!secret) {
-  var candidates = [['public.png','image/png'],['public.html','text/html'],['public.utf8-plain-text','text/plain']];
+  if (types.indexOf('public.file-url') >= 0) {
+    var objects = pb.pasteboardItems;
+    var files = [];
+    if (objects && !objects.isNil()) {
+      if (Number(objects.count) > 512) throw new Error('too many clipboard file references');
+      for (var n=0;n<Number(objects.count);n++) {
+        var value = objects.objectAtIndex(n).stringForType('public.file-url');
+        if (!value || value.isNil()) continue;
+        var url = $.NSURL.URLWithString(value);
+        if (!url || url.isNil() || ObjC.unwrap(url.scheme) !== 'file') continue;
+        var host = ObjC.unwrap(url.host) || '';
+        if (host !== '' && host !== 'localhost') continue;
+        files.push(ObjC.unwrap(url.path));
+      }
+    }
+    if (files.length) { result.files=files; result.mime='text/uri-list'; }
+  }
+  var candidates = [['public.png','image/png'],['public.tiff','image/png'],['public.html','text/html'],['public.utf8-plain-text','text/plain']];
   for (var i=0;i<candidates.length;i++) {
+    if (result.files) break;
     if (types.indexOf(candidates[i][0]) < 0) continue;
     var data = pb.dataForType(candidates[i][0]);
     if (data && !data.isNil()) {
+      if (candidates[i][0] === 'public.tiff') {
+        if (Number(data.length) > 67108864) throw new Error('clipboard bitmap is too large');
+        var bitmap = $.NSBitmapImageRep.imageRepWithData(data);
+        if (!bitmap || bitmap.isNil() || Number(bitmap.pixelsWide)*Number(bitmap.pixelsHigh) > 16777216) throw new Error('invalid clipboard bitmap');
+        data = bitmap.representationUsingTypeProperties($.NSPNGFileType, $({}));
+        if (!data || data.isNil()) throw new Error('clipboard PNG conversion failed');
+      }
       if (Number(data.length) > 2097152) throw new Error('clipboard payload exceeds maximum allowed bytes');
       result.mime = candidates[i][1]; result.data = ObjC.unwrap(data.base64EncodedStringWithOptions(0)); break;
     }

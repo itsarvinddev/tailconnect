@@ -39,15 +39,24 @@ type b2bSignalMsg struct {
 }
 
 type b2bWSConn struct {
-	peerID string
-	isHost bool
-	conn   *websocket.Conn
-	send   chan b2bSignalMsg
-	once   sync.Once
+	peerID        string
+	isHost        bool
+	conn          *websocket.Conn
+	send          chan b2bSignalMsg
+	closed        chan struct{}
+	closeSendOnce sync.Once
+	once          sync.Once
 }
 
 func (c *b2bWSConn) enqueue(msg b2bSignalMsg) bool {
 	select {
+	case <-c.closed:
+		return false
+	default:
+	}
+	select {
+	case <-c.closed:
+		return false
 	case c.send <- msg:
 		return true
 	default:
@@ -55,7 +64,14 @@ func (c *b2bWSConn) enqueue(msg b2bSignalMsg) bool {
 	}
 }
 
+func (c *b2bWSConn) closeSend() {
+	c.closeSendOnce.Do(func() {
+		close(c.closed)
+	})
+}
+
 func (c *b2bWSConn) close(code websocket.StatusCode, reason string) {
+	c.closeSend()
 	c.once.Do(func() {
 		_ = c.conn.Close(code, reason)
 	})
@@ -182,6 +198,11 @@ func (s *Server) handleB2BCreateRoom(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now().UTC()
+	unlock, ok := s.lockDirectCreation(w, r)
+	if !ok {
+		return
+	}
+	defer unlock()
 	s.b2b.mu.Lock()
 	s.b2b.pruneExpiredLocked(now)
 	if len(s.b2b.rooms) >= b2bMaxRooms {
@@ -343,6 +364,17 @@ func (s *Server) handleB2BWS(w http.ResponseWriter, r *http.Request) {
 	}
 	s.b2b.mu.Unlock()
 
+	admissionUnlock, admitted := s.lockDirectCreation(w, r)
+	if !admitted {
+		return
+	}
+	admissionHeld := true
+	defer func() {
+		if admissionHeld {
+			admissionUnlock()
+		}
+	}()
+
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		InsecureSkipVerify: true, // Allow cross-origin static web clients signaling via this relay.
 	})
@@ -356,6 +388,7 @@ func (s *Server) handleB2BWS(w http.ResponseWriter, r *http.Request) {
 		isHost: isHost,
 		conn:   conn,
 		send:   make(chan b2bSignalMsg, b2bWSSendQueueSize),
+		closed: make(chan struct{}),
 	}
 
 	// Register socket and replay pending knocks if host reconnected.
@@ -410,6 +443,8 @@ func (s *Server) handleB2BWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.b2b.mu.Unlock()
+	admissionUnlock()
+	admissionHeld = false
 
 	for _, knock := range pendingKnocks {
 		client.enqueue(knock)
@@ -427,13 +462,18 @@ func (s *Server) handleB2BWS(w http.ResponseWriter, r *http.Request) {
 	writeDone := make(chan struct{})
 	go func() {
 		defer close(writeDone)
-		for msg := range client.send {
-			wCtx, cancel := context.WithTimeout(context.Background(), b2bWSWriteTimeout)
-			err := wsjson.Write(wCtx, client.conn, msg)
-			cancel()
-			if err != nil {
-				client.close(websocket.StatusGoingAway, "write failed")
+		for {
+			select {
+			case <-client.closed:
 				return
+			case msg := <-client.send:
+				wCtx, cancel := context.WithTimeout(context.Background(), b2bWSWriteTimeout)
+				err := wsjson.Write(wCtx, client.conn, msg)
+				cancel()
+				if err != nil {
+					client.close(websocket.StatusGoingAway, "write failed")
+					return
+				}
 			}
 		}
 	}()
@@ -467,7 +507,7 @@ func (s *Server) handleB2BWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		s.b2b.mu.Unlock()
-		close(client.send)
+		client.closeSend()
 		<-writeDone
 		client.close(websocket.StatusNormalClosure, "closed")
 	}()

@@ -110,7 +110,7 @@ func TestEndToEndWebRTCPermissionGuardAndPanicCut(t *testing.T) {
 	_ = appRes.Body.Close()
 
 	// 2. Guest opens live signaling WebSocket and creates a real Pion WebRTC client.
-	wsURL := wsBase + "/api/rooms/" + room.ID + "/ws?participant_id=" + url.QueryEscape(guestID) + "&token=" + url.QueryEscape(room.Token)
+	wsURL := wsBase + "/api/rooms/" + room.ID + "/ws?participant_id=" + url.QueryEscape(guestID) + "&token=" + url.QueryEscape(room.Token) + "&session_token=" + url.QueryEscape(joined.SessionToken)
 	wsConn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
 		t.Fatalf("guest ws dial failed: %v", err)

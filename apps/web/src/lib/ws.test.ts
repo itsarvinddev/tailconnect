@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { participantSession, rememberParticipantSession } from './participantSession';
 import { RECONNECT_WINDOW_MS, SignalingSocket, type SignalingSocketState } from './ws';
 
 type CloseHandler = (event: { code: number }) => void;
@@ -103,19 +104,26 @@ describe('SignalingSocket reconnect policy', () => {
   beforeEach(installGlobals);
   afterEach(restoreGlobals);
 
-  test('does not reconnect after a terminal close code', () => {
-    const states: SignalingSocketState[] = [];
-    const socket = makeSocket(states);
-    socket.connect();
-
-    const ws = FakeWebSocket.instances[0];
-    ws.open();
+  test('does not reconnect after a terminal close code and clears participant session', () => {
     for (const code of [1001, 1008]) {
-      ws.serverClose(code);
-    }
+      FakeWebSocket.instances = [];
+      rememberParticipantSession({
+        room_id: 'rm_test',
+        participant: { id: 'p_test' },
+        session_token: `secret-${code}`,
+      });
+      const states: SignalingSocketState[] = [];
+      const socket = makeSocket(states);
+      socket.connect();
 
-    expect(states.at(-1)).toBe('closed');
-    expect(FakeWebSocket.instances).toHaveLength(1);
+      const ws = FakeWebSocket.instances[0];
+      ws.open();
+      ws.serverClose(code);
+
+      expect(states.at(-1)).toBe('closed');
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      expect(participantSession('rm_test', 'p_test')).toBe('');
+    }
   });
 
   test('reconnects after a transient close and reports the episode budget', async () => {

@@ -26,7 +26,9 @@ const linuxMaxFramedBytes = 8 * 1024 * 1024
 // so TailAssist's own Meet playback never echoes into desktop audio.
 type LinuxCapturer struct {
 	mu            sync.Mutex
+	starting      bool
 	running       bool
+	gen           uint64
 	cancel        context.CancelFunc
 	cmd           *exec.Cmd
 	done          chan struct{}
@@ -70,23 +72,19 @@ func (c *LinuxCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	}
 
 	var encoders []string
-	_, hasH264VAAPI, hasHEVCVAAPI, hasHDR10VAAPI := waylandFFmpegVAAPIReady()
+	_, hasH264VAAPI, hasHEVCVAAPI := waylandFFmpegVAAPIReady()
+	hasH264NVENC, hasHEVCNVENC := linuxFFmpegNVENCReady()
 	if hasH264VAAPI {
 		encoders = append(encoders, "h264_vaapi")
 	}
 	if hasHEVCVAAPI {
 		encoders = append(encoders, "hevc_vaapi")
 	}
-	if hasHDR10VAAPI {
-		encoders = append(encoders, "hevc_vaapi_hdr10")
+	if hasH264NVENC {
+		encoders = append(encoders, "h264_nvenc")
 	}
-	if len(encoders) == 0 {
-		if _, err := os.Stat("/dev/dri/renderD128"); err == nil {
-			encoders = append(encoders, "vaapi")
-		}
-	}
-	if _, err := os.Stat("/dev/nvidia0"); err == nil {
-		encoders = append(encoders, "nvenc")
+	if hasHEVCNVENC {
+		encoders = append(encoders, "hevc_nvenc")
 	}
 	_, ffmpegErr := exec.LookPath("ffmpeg")
 	_, waylandReady := waylandPipeWireReady()
@@ -120,8 +118,8 @@ func (c *LinuxCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 		AudioExclusionMode: "pipewire-node-exclude",
 		ExcludedPID:        os.Getpid(),
 		CaptureReady:       captureReady,
-		HEVCSupported:      hasHEVCVAAPI,
-		HDRSupported:       hasHDR10VAAPI,
+		HEVCSupported:      (hasHEVCVAAPI && (displayServer != "wayland" || waylandPyGstVideoReady())) || (hasHEVCNVENC && displayServer != "wayland"),
+		HDRSupported:       false,
 		PermissionsHint:    hint,
 	}
 }
@@ -194,10 +192,12 @@ func (c *LinuxCapturer) BuildAudioExclusion(ctx context.Context, cfg AudioCaptur
 //     VP8 diagnostic signal.
 func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	c.mu.Lock()
-	if c.running {
+	if c.running || c.starting {
 		c.mu.Unlock()
 		return nil
 	}
+	c.starting = true
+	gen := c.gen
 	prevRestoreToken := c.restoreToken
 	if prevRestoreToken == "" {
 		prevRestoreToken = loadWaylandRestoreToken()
@@ -205,6 +205,11 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	prevDisplayID := c.lastDisplayID
 	showCursor := opts.ShowCursorEnabled()
 	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.starting = false
+		c.mu.Unlock()
+	}()
 
 	fps := opts.TargetFPS
 	if fps <= 0 {
@@ -244,15 +249,18 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	maxW, maxH := opts.EffectiveMaxBounds()
 	reqCodec := normalizeCaptureCodec(opts.Codec)
 	wantHDR := opts.HDR || reqCodec == "h265_hdr"
+	if wantHDR {
+		return errors.New("HDR capture requires a verified 10-bit source and color transform; use SDR HEVC on Linux")
+	}
 	if waylandDisplay != "" && !opts.AllowTestPattern {
 		gstPath, ok := waylandPipeWireReady()
 		if !ok {
 			return errors.New("Wayland capture requires gst-launch-1.0 with pipewiresrc, vp8enc, and avmux_ivf (or use Share Screen in the browser)")
 		}
 		pyPath, pyOK := waylandPyGstReady()
-		ffVAAPI, hasH264VAAPI, hasHEVCVAAPI, hasHDR10VAAPI := waylandFFmpegVAAPIReady()
-		if (reqCodec == "h265" || reqCodec == "h265_hdr" || wantHDR) && (!pyOK || !hasHEVCVAAPI) {
-			return errors.New("Wayland HEVC/HDR capture requires Python GStreamer bindings and a working VA-API HEVC GPU (/dev/dri/renderD128)")
+		ffVAAPI, _, hasHEVCVAAPI := waylandFFmpegVAAPIReady()
+		if reqCodec == "h265" && (!pyOK || !waylandPyGstVideoReady() || !hasHEVCVAAPI) {
+			return errors.New("Wayland HEVC capture requires Python GStreamer/GstVideo bindings and a working VA-API HEVC GPU (/dev/dri/renderD128)")
 		}
 		var (
 			ps   *waylandPortalSession
@@ -285,17 +293,11 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			extraFiles = []*os.File{ps.pwFile}
 		}
 
-		// Primary Wayland path: zero-copy GPU PipeWire DMABuf -> NV12 -> hardware
-		// ffmpeg VA-API (hevc_vaapi Main10 HDR, hevc_vaapi Main BT.709, or
-		// h264_vaapi High BT.709) at full native 3440x1440 / 4K with <5% CPU.
+		// Primary Wayland HEVC path: GStreamer PipeWire -> NV12 -> hardware
+		// ffmpeg VA-API (hevc_vaapi Main BT.709).
 		wantVAAPICodec := ""
-		switch {
-		case wantHDR && pyOK && hasHDR10VAAPI:
-			wantVAAPICodec = "h265_hdr"
-		case (reqCodec == "h265" || wantHDR) && pyOK && hasHEVCVAAPI:
+		if reqCodec == "h265" && pyOK && hasHEVCVAAPI {
 			wantVAAPICodec = "h265"
-		case (reqCodec == "h264" || reqCodec == "" || reqCodec == "auto") && pyOK && hasH264VAAPI:
-			wantVAAPICodec = "h264"
 		}
 
 		if wantVAAPICodec != "" {
@@ -364,29 +366,30 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 				}
 			}
 		}
-		hwEnc := detectLinuxH264FFmpegEncoder()
-		if reqCodec == "h265" || reqCodec == "h265_hdr" || wantHDR {
-			encoder := "hevc_nvenc"
-			if hwEnc == "h264_vaapi" {
-				encoder = "hevc_vaapi"
-			}
-			hdrOK := wantHDR
-			if hdrOK {
-				if err := verifyHEVCEncoderProfile(ctx, ffmpegPath, encoder, true); err != nil {
-					hdrOK = false
+		_, hasH264VAAPI, hasHEVCVAAPI := waylandFFmpegVAAPIReady()
+		hasH264NVENC, hasHEVCNVENC := linuxFFmpegNVENCReady()
+		hwEnc := selectLinuxX11H264Encoder(hasH264VAAPI, hasH264NVENC)
+		if reqCodec == "h265" {
+			var (
+				encoder string
+				lastErr error
+			)
+			for _, cand := range selectLinuxX11HEVCCandidates(hasHEVCVAAPI, hasHEVCNVENC) {
+				if vErr := verifyHEVCEncoderProfile(ctx, ffmpegPath, cand, false); vErr == nil {
+					encoder = cand
+					break
+				} else {
+					lastErr = vErr
 				}
 			}
-			if !hdrOK {
-				if err := verifyHEVCEncoderProfile(ctx, ffmpegPath, encoder, false); err != nil {
-					return err
+			if encoder == "" {
+				if lastErr != nil {
+					return lastErr
 				}
+				return errors.New("HEVC capture requires a working VA-API or NVENC hardware encoder")
 			}
-			if hdrOK {
-				activeCodec = "h265_hdr"
-			} else {
-				activeCodec = "h265"
-			}
-			args = buildLinuxHEVCFFmpegArgs(x11Display, targetDisplay, fps, bitrateKbps, maxW, maxH, encoder, hdrOK, opts.AllowTestPattern, showCursor)
+			activeCodec = "h265"
+			args = buildLinuxHEVCFFmpegArgs(x11Display, targetDisplay, fps, bitrateKbps, maxW, maxH, encoder, opts.AllowTestPattern, showCursor)
 		} else if reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && !opts.AllowTestPattern && (hwEnc == "h264_vaapi" || hwEnc == "h264_nvenc")) {
 			if hwEnc == "" {
 				hwEnc = "libx264"
@@ -401,7 +404,7 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	}
 
 	c.mu.Lock()
-	if c.running {
+	if c.running || c.gen != gen {
 		c.mu.Unlock()
 		portalSession.Close()
 		return nil
@@ -476,43 +479,68 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	c.stdinMu.Unlock()
 	c.mu.Unlock()
 
-	// Audio starts outside the lock: it shells out and may probe the OS.
-	audioProc, exclusion := startPlatformAudio(ctx, opts)
-	c.mu.Lock()
-	stillRunning := c.running
-	c.audio = audioProc
-	c.exclusion = exclusion
-	c.mu.Unlock()
-	if !stillRunning {
-		audioProc.stop()
-		if exclusion != nil {
-			exclusion.restore(context.Background())
+	// Start audio asynchronously tied to runCtx so Stop() cancels probing
+	// immediately and done is always closed cleanly without stalling.
+	audioDone := make(chan struct{})
+	go func() {
+		defer close(audioDone)
+		audioCtx, audioCancel := context.WithCancel(runCtx)
+		defer audioCancel()
+		stopWatch := context.AfterFunc(ctx, audioCancel)
+		defer stopWatch()
+
+		audioProc, exclusion := startPlatformAudio(audioCtx, opts)
+		if audioProc == nil && exclusion == nil {
+			return
 		}
-		return nil
-	}
-	if exclusion != nil {
-		go keepExclusionApplied(runCtx, exclusion)
-	}
+		c.mu.Lock()
+		active := c.running && c.done == done && runCtx.Err() == nil
+		if active {
+			c.audio = audioProc
+			c.exclusion = exclusion
+		}
+		c.mu.Unlock()
+		if !active {
+			audioProc.stop()
+			if exclusion != nil {
+				exclusion.restore(context.Background())
+			}
+			return
+		}
+		if exclusion != nil {
+			keepExclusionApplied(runCtx, exclusion)
+		}
+	}()
 
 	frameDuration := time.Second / time.Duration(fps)
 	go func() {
 		defer close(done)
 		defer func() {
+			cancel()
 			_ = cmd.Wait()
+			<-audioDone
 			c.mu.Lock()
-			c.running = false
-			c.cancel = nil
-			c.cmd = nil
-			portal := c.portal
-			audioProc := c.audio
-			exclusion := c.exclusion
-			c.portal = nil
-			c.audio = nil
-			c.exclusion = nil
-			c.stdinMu.Lock()
-			sp := c.stdinPipe
-			c.stdinPipe = nil
-			c.stdinMu.Unlock()
+			var (
+				portal    *waylandPortalSession
+				audioProc *audioPipeline
+				exclusion audioExclusion
+				sp        io.WriteCloser
+			)
+			if c.done == done {
+				c.running = false
+				c.cancel = nil
+				c.cmd = nil
+				portal = c.portal
+				audioProc = c.audio
+				exclusion = c.exclusion
+				c.portal = nil
+				c.audio = nil
+				c.exclusion = nil
+				c.stdinMu.Lock()
+				sp = c.stdinPipe
+				c.stdinPipe = nil
+				c.stdinMu.Unlock()
+			}
 			c.mu.Unlock()
 			if sp != nil {
 				_ = sp.Close()
@@ -619,6 +647,7 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 // entire process group so ffmpeg can never linger in the background.
 func (c *LinuxCapturer) Stop() error {
 	c.mu.Lock()
+	c.gen++
 	cancel := c.cancel
 	cmd := c.cmd
 	done := c.done
@@ -789,15 +818,71 @@ func buildLinuxFFmpegArgs(x11Display string, target *DisplayInfo, fps, bitrateKb
 	return args
 }
 
-func detectLinuxH264FFmpegEncoder() string {
-	if f, err := os.OpenFile("/dev/dri/renderD128", os.O_RDWR, 0); err == nil {
-		_ = f.Close()
+var (
+	linuxNVENCOne    sync.Once
+	linuxNVENCH264OK bool
+	linuxNVENCHEVCOK bool
+)
+
+// linuxFFmpegNVENCReady probes once whether /dev/nvidia0 and ffmpeg support
+// live NVENC H.264 and HEVC encoding.
+func linuxFFmpegNVENCReady() (hasH264, hasHEVC bool) {
+	linuxNVENCOne.Do(func() {
+		if _, err := os.Stat("/dev/nvidia0"); err != nil {
+			return
+		}
+		ff, err := exec.LookPath("ffmpeg")
+		if err != nil {
+			return
+		}
+		ctx := context.Background()
+		linuxNVENCH264OK = verifyNVENCH264Encoder(ctx, ff) == nil
+		linuxNVENCHEVCOK = verifyHEVCEncoderProfile(ctx, ff, "hevc_nvenc", false) == nil
+	})
+	return linuxNVENCH264OK, linuxNVENCHEVCOK
+}
+
+func verifyNVENCH264Encoder(ctx context.Context, ffmpegPath string) error {
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	args := []string{
+		"-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=size=256x144:rate=1", "-frames:v", "1",
+		"-pix_fmt", "nv12",
+		"-c:v", "h264_nvenc", "-profile:v", "baseline",
+		"-f", "null", "-",
+	}
+	if out, err := exec.CommandContext(probeCtx, ffmpegPath, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("h264_nvenc unavailable: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+	return nil
+}
+
+func selectLinuxX11H264Encoder(hasH264VAAPI, hasH264NVENC bool) string {
+	if hasH264VAAPI {
 		return "h264_vaapi"
 	}
-	if _, err := os.Stat("/dev/nvidia0"); err == nil {
+	if hasH264NVENC {
 		return "h264_nvenc"
 	}
 	return "libx264"
+}
+
+func selectLinuxX11HEVCCandidates(hasHEVCVAAPI, hasHEVCNVENC bool) []string {
+	var cands []string
+	if hasHEVCVAAPI {
+		cands = append(cands, "hevc_vaapi")
+	}
+	if hasHEVCNVENC {
+		cands = append(cands, "hevc_nvenc")
+	}
+	return cands
+}
+
+func detectLinuxH264FFmpegEncoder() string {
+	_, hasH264VAAPI, _ := waylandFFmpegVAAPIReady()
+	hasH264NVENC, _ := linuxFFmpegNVENCReady()
+	return selectLinuxX11H264Encoder(hasH264VAAPI, hasH264NVENC)
 }
 
 func buildLinuxH264FFmpegArgs(x11Display string, target *DisplayInfo, fps, bitrateKbps, maxW, maxH int, encoder string, allowTestPattern, showCursor bool) []string {
@@ -837,7 +922,7 @@ func buildLinuxH264FFmpegArgs(x11Display string, target *DisplayInfo, fps, bitra
 		args = append(args,
 			"-vf", scaleExpr+",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload",
 			"-c:v", "h264_vaapi",
-			"-profile:v", "high",
+			"-profile:v", "constrained_baseline",
 			"-rc_mode", "CBR",
 			"-bf", "0",
 			"-idr_interval", "0",
@@ -850,7 +935,7 @@ func buildLinuxH264FFmpegArgs(x11Display string, target *DisplayInfo, fps, bitra
 			"-tune", "ull",
 			"-zerolatency", "1",
 			"-bf", "0",
-			"-profile:v", "high",
+			"-profile:v", "baseline",
 			"-pix_fmt", "nv12",
 		)
 	default:
@@ -860,7 +945,7 @@ func buildLinuxH264FFmpegArgs(x11Display string, target *DisplayInfo, fps, bitra
 			"-preset", "ultrafast",
 			"-tune", "zerolatency",
 			"-bf", "0",
-			"-profile:v", "high",
+			"-profile:v", "baseline",
 			"-pix_fmt", "yuv420p",
 			"-x264-params", "sliced-threads=0:repeat-headers=1:qpmax=28",
 		)
@@ -924,9 +1009,9 @@ func probeDRMDisplays() []DisplayInfo {
 	return out
 }
 
-// buildLinuxHEVCFFmpegArgs builds hardware HEVC Main (BT.709) or 10-bit HEVC
-// Main10 HDR (BT.2020 + SMPTE ST 2084 PQ) ffmpeg arguments for Linux X11.
-func buildLinuxHEVCFFmpegArgs(x11Display string, target *DisplayInfo, fps, bitrateKbps, maxW, maxH int, encoder string, hdr, allowTestPattern, showCursor bool) []string {
+// buildLinuxHEVCFFmpegArgs builds hardware HEVC Main (BT.709) ffmpeg arguments
+// for Linux X11.
+func buildLinuxHEVCFFmpegArgs(x11Display string, target *DisplayInfo, fps, bitrateKbps, maxW, maxH int, encoder string, allowTestPattern, showCursor bool) []string {
 	if maxW <= 0 || maxH <= 0 {
 		maxW, maxH = 3840, 2160
 	}
@@ -958,40 +1043,26 @@ func buildLinuxHEVCFFmpegArgs(x11Display string, target *DisplayInfo, fps, bitra
 	}
 
 	scaleExpr := fmt.Sprintf("scale=min(%d\\,iw):min(%d\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2", maxW, maxH)
-	profile := "main"
-	if hdr {
-		profile = "main10"
-	}
 	if encoder == "hevc_vaapi" {
-		if hdr {
-			args = append(args, "-vf", scaleExpr+",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload,scale_vaapi=format=p010:out_color_matrix=bt2020nc:out_color_primaries=bt2020:out_color_transfer=smpte2084")
-		} else {
-			args = append(args, "-vf", scaleExpr+",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload")
-		}
 		args = append(args,
+			"-vf", scaleExpr+",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload",
 			"-c:v", "hevc_vaapi",
-			"-profile:v", profile,
+			"-profile:v", "main",
 			"-rc_mode", "CBR",
 			"-bf", "0",
 			"-idr_interval", "0",
 			"-aud", "1",
 		)
 	} else {
-		pixFmt := "nv12"
-		if hdr {
-			pixFmt = "p010le"
-			args = append(args, "-vf", scaleExpr+",setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv")
-		} else {
-			args = append(args, "-vf", scaleExpr+",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv")
-		}
 		args = append(args,
+			"-vf", scaleExpr+",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
 			"-c:v", encoder,
 			"-preset", "p1",
 			"-tune", "ull",
 			"-zerolatency", "1",
 			"-bf", "0",
-			"-profile:v", profile,
-			"-pix_fmt", pixFmt,
+			"-profile:v", "main",
+			"-pix_fmt", "nv12",
 		)
 	}
 	maxRate := int(float64(bitrateKbps) * 1.35)

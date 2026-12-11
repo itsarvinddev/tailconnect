@@ -38,28 +38,29 @@ type TsnetConfig struct {
 type TsnetNode struct {
 	cfg TsnetConfig
 
-	mu                sync.RWMutex
-	srv               *tsnet.Server
-	lc                *local.Client
-	started           bool
-	closed            bool
-	readyOnce         sync.Once
-	readyCh           chan struct{}
-	backendState      string
-	authURL           string
-	tailnetName       string
-	selfLogin         string
-	selfDisplayName   string
-	selfDeviceID      string
-	magicDNSName      string
-	tailnetIPs        []string
-	capabilities      Capabilities
-	peers             []PeerInfo
-	listenAddr        string
-	loopbackProxyAddr string
-	tlsListener       net.Listener
-	funnelListener    net.Listener
-	funnelURL         string
+	mu                   sync.RWMutex
+	srv                  *tsnet.Server
+	lc                   *local.Client
+	started              bool
+	closed               bool
+	readyOnce            sync.Once
+	readyCh              chan struct{}
+	backendState         string
+	authURL              string
+	tailnetName          string
+	selfLogin            string
+	selfDisplayName      string
+	selfDeviceID         string
+	magicDNSName         string
+	tailnetIPs           []string
+	capabilities         Capabilities
+	peers                []PeerInfo
+	listenAddr           string
+	loopbackProxyAddr    string
+	tlsListener          net.Listener
+	funnelListener       net.Listener
+	extraFunnelListeners []net.Listener
+	funnelURL            string
 
 	watchCtx    context.Context
 	watchCancel context.CancelFunc
@@ -176,9 +177,11 @@ func (n *TsnetNode) Close() error {
 	cancel := n.watchCancel
 	tlsLn := n.tlsListener
 	funnelLn := n.funnelListener
+	extraFunnelLns := n.extraFunnelListeners
 	srv := n.srv
 	n.tlsListener = nil
 	n.funnelListener = nil
+	n.extraFunnelListeners = nil
 	n.funnelURL = ""
 	n.mu.Unlock()
 
@@ -187,6 +190,13 @@ func (n *TsnetNode) Close() error {
 	}
 
 	var errs []error
+	for _, eln := range extraFunnelLns {
+		if eln != nil {
+			if err := eln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+				errs = append(errs, err)
+			}
+		}
+	}
 	if funnelLn != nil {
 		if err := funnelLn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			errs = append(errs, err)
@@ -337,21 +347,73 @@ func (n *TsnetNode) ListenFunnel(cfg FunnelConfig) (net.Listener, error) {
 	return ln, nil
 }
 
+// ListenFunnelExtra opens a secondary Tailscale Funnel TLS listener (such as
+// :10000 for embedded TURN-over-TLS media relay) tracked alongside the primary
+// Funnel listener so StopFunnel and Close tear down both cleanly.
+func (n *TsnetNode) ListenFunnelExtra(cfg FunnelConfig) (net.Listener, error) {
+	n.mu.Lock()
+	srv := n.srv
+	ready := n.backendState == "Running"
+	caps := n.capabilities
+	n.mu.Unlock()
+
+	if srv == nil || !ready {
+		return nil, ErrNodeNotReady
+	}
+	if !caps.FunnelCapable {
+		return nil, errors.New("tailscale funnel capability is not enabled for this node in tailnet ACLs")
+	}
+	if !caps.HTTPSEnabled {
+		return nil, errors.New("tailscale HTTPS certificates must be enabled on your tailnet before starting Funnel")
+	}
+
+	addr := cfg.Addr
+	if addr == "" {
+		addr = DefaultFunnelTURNAddr
+	}
+	var opts []tsnet.FunnelOption
+	if cfg.FunnelOnly {
+		opts = append(opts, tsnet.FunnelOnly())
+	}
+	ln, err := srv.ListenFunnel("tcp", addr, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("tsnet ListenFunnel %s: %w", addr, err)
+	}
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		_ = ln.Close()
+		return nil, errors.New("tsnet node is closed")
+	}
+	n.extraFunnelListeners = append(n.extraFunnelListeners, ln)
+	n.mu.Unlock()
+	return ln, nil
+}
+
 // StopFunnel closes the active on-demand Funnel listener if one is running.
 func (n *TsnetNode) StopFunnel() error {
 	n.mu.Lock()
 	ln := n.funnelListener
+	extra := n.extraFunnelListeners
 	n.funnelListener = nil
+	n.extraFunnelListeners = nil
 	n.funnelURL = ""
 	n.mu.Unlock()
 
-	if ln == nil {
-		return nil
+	var errs []error
+	for _, eln := range extra {
+		if eln != nil {
+			if err := eln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+				errs = append(errs, err)
+			}
+		}
 	}
-	if err := ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-		return err
+	if ln != nil {
+		if err := ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			errs = append(errs, err)
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // DialContext dials a peer over the embedded tsnet WireGuard/DERP network.

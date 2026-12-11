@@ -15,6 +15,7 @@ export const MAX_RELATIVE_PATH_DEPTH = 32;
 export const MAX_RELATIVE_PATH_BYTES = 1024;
 /** Mirrors files.MaxSegmentBytes on the host. */
 export const MAX_SEGMENT_BYTES = 255;
+export const MAX_DROP_ENTRIES = 10_000;
 
 export interface DroppedFile {
   file: File;
@@ -62,7 +63,14 @@ function isFileEntry(entry: EntryLike): entry is FileEntryLike {
  */
 export function validateSegment(segment: string): string | null {
   if (!segment || segment === '.' || segment === '..') return 'invalid path segment';
-  if (segment.length > MAX_SEGMENT_BYTES) return 'path segment is too long';
+  if (new TextEncoder().encode(segment).byteLength > MAX_SEGMENT_BYTES)
+    return 'path segment is too long';
+  if (
+    /[<>"|?*]/.test(segment) ||
+    /[. ]$/.test(segment) ||
+    /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(segment)
+  )
+    return 'reserved file name';
   if (segment.includes(':')) return 'colons are not allowed in file names';
   for (let i = 0; i < segment.length; i++) {
     const code = segment.charCodeAt(i);
@@ -74,7 +82,8 @@ export function validateSegment(segment: string): string | null {
 /** Returns null when the whole relative path is acceptable to the host. */
 export function validateRelativePath(path: string): string | null {
   if (!path) return 'path is empty';
-  if (path.length > MAX_RELATIVE_PATH_BYTES) return 'path is too long';
+  if (new TextEncoder().encode(path).byteLength > MAX_RELATIVE_PATH_BYTES)
+    return 'path is too long';
   if (path.includes('\\')) return 'backslashes are not allowed';
   if (path.startsWith('/') || path.endsWith('/')) return 'path must be relative';
   const segments = path.split('/');
@@ -115,6 +124,10 @@ function readAllEntries(reader: DirectoryReaderLike): Promise<EntryLike[]> {
               return;
             }
             all.push(...batch);
+            if (all.length > MAX_DROP_ENTRIES) {
+              resolve(all.slice(0, MAX_DROP_ENTRIES));
+              return;
+            }
             readBatch();
           },
           () => resolve(all),
@@ -133,7 +146,7 @@ async function walk(
   depth: number,
   out: DroppedFile[],
 ): Promise<void> {
-  if (depth > MAX_RELATIVE_PATH_DEPTH) return;
+  if (depth > MAX_RELATIVE_PATH_DEPTH || out.length >= MAX_DROP_ENTRIES) return;
 
   if (isFileEntry(entry)) {
     const relativePath = prefix ? `${prefix}/${entry.name}` : '';
@@ -176,7 +189,7 @@ export async function collectDroppedFiles(dataTransfer: DataTransfer): Promise<D
     for (const entry of entries) {
       await walk(entry, '', 0, out);
     }
-    if (out.length > 0) return out;
+    return out;
   }
 
   for (const file of Array.from(dataTransfer.files ?? [])) {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -36,7 +37,12 @@ type devMode struct {
 	LogPixels                                                                                                                                   uint16
 	BitsPerPel, Width, Height, Flags, Frequency, ICMMethod, ICMIntent, MediaType, DitherType, Reserved1, Reserved2, PanningWidth, PanningHeight uint32
 }
-type windowsBackend struct{}
+type windowsBackend struct {
+	ownedID       string
+	baseCount     int
+	ownedTopology string
+	pending       bool
+}
 
 func newBackend() backend { return &windowsBackend{} }
 func modeFromWin(dm devMode) Mode {
@@ -47,8 +53,12 @@ func winMode(name *uint16, index uint32) (devMode, bool) {
 	ok, _, _ := enumSettings.Call(uintptr(unsafe.Pointer(name)), uintptr(index), uintptr(unsafe.Pointer(&dm)))
 	return dm, ok != 0
 }
-func (*windowsBackend) status(ctx context.Context) (Status, error) {
-	s := Status{Backend: "win32", CanSetMode: true, Hint: "Select an existing Windows display mode. Virtual output creation requires a separately installed signed virtual display driver.", Displays: []Display{}}
+func (b *windowsBackend) status(ctx context.Context) (Status, error) {
+	installed := vddCommand(ctx, "PING", true) == nil
+	s := Status{Backend: "win32", CanSetMode: true, CanInstallDriver: !installed, DriverInstalled: installed, CanCreate: installed && b.ownedID == "", Hint: "Virtual output creation requires the optional signed Virtual Display Driver. Installation asks for Windows administrator consent.", Displays: []Display{}}
+	if installed {
+		s.Hint = "Signed virtual driver available. TailAssist manages one output and restores the original driver output count when it closes."
+	}
 	for i := uint32(0); i < 64; i++ {
 		if err := ctx.Err(); err != nil {
 			return Status{}, err
@@ -57,6 +67,9 @@ func (*windowsBackend) status(ctx context.Context) (Status, error) {
 		ok, _, _ := enumDevices.Call(0, uintptr(i), uintptr(unsafe.Pointer(&d)), 0)
 		if ok == 0 {
 			break
+		}
+		if isVDD(windows.UTF16ToString(d.Description[:]), windows.UTF16ToString(d.ID[:])) {
+			s.DriverInstalled = true
 		}
 		if d.Flags&1 == 0 {
 			continue
@@ -70,7 +83,7 @@ func (*windowsBackend) status(ctx context.Context) (Status, error) {
 		if !modeOK {
 			continue
 		}
-		entry := Display{ID: name, Name: windows.UTF16ToString(d.Description[:]), Current: modeFromWin(dm), Modes: []Mode{}}
+		entry := Display{ID: name, Name: windows.UTF16ToString(d.Description[:]), Virtual: isVDD(windows.UTF16ToString(d.Description[:]), windows.UTF16ToString(d.ID[:])), Current: modeFromWin(dm), Modes: []Mode{}}
 		for j := uint32(0); j < 2048; j++ {
 			dm, ok := winMode(namePtr, j)
 			if !ok {
@@ -93,13 +106,28 @@ func (*windowsBackend) status(ctx context.Context) (Status, error) {
 		}
 		s.Displays = append(s.Displays, entry)
 	}
+	s.CanInstallDriver = !s.DriverInstalled
+	configured, configErr := configuredVDDCount()
+	s.CanCreate = installed && b.ownedID == "" && !b.pending && configErr == nil && safeVDDBase(configured, s)
+	if installed && !s.CanCreate && b.ownedID == "" {
+		s.Hint = "Driver output ownership cannot be verified. Use its official manager to inspect disabled outputs/configuration before creating another display."
+	}
+	if b.pending {
+		s.Hint = "Driver output creation was not confirmed. Inspect the output count in its official manager; TailAssist preserved the unknown topology."
+	}
+	if s.DriverInstalled && !installed {
+		s.Hint = "Virtual Display Driver is installed but its trusted control pipe is unavailable. Restart Windows or repair it through the official driver manager."
+	}
 	return s, nil
 }
-func (*windowsBackend) create(context.Context, Mode) (Display, error) {
-	return Display{}, ErrUnsupported
+func (b *windowsBackend) create(ctx context.Context, m Mode) (Display, error) {
+	return b.createVDD(ctx, m)
 }
-func (*windowsBackend) remove(context.Context, string) error { return ErrUnsupported }
+func (b *windowsBackend) remove(ctx context.Context, id string) error { return b.removeVDD(ctx, id) }
 func (b *windowsBackend) setMode(ctx context.Context, id string, m Mode) error {
+	if m.Scale != 1 {
+		return ErrUnsupported
+	}
 	s, err := b.status(ctx)
 	if err != nil {
 		return err
@@ -144,4 +172,11 @@ func (b *windowsBackend) setMode(ctx context.Context, id string, m Mode) error {
 	}
 	return ErrNotFound
 }
-func (*windowsBackend) close() error { return nil }
+func (b *windowsBackend) close() error {
+	if b.ownedID == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	return b.removeVDD(ctx, b.ownedID)
+}

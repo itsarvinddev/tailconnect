@@ -34,7 +34,7 @@ type Pacer struct {
 // completely when the desktop session is struggling.
 const (
 	pacerInitialCapBytesPerSec = 32 * 1024 * 1024 // 32 MiB/s — effectively unthrottled
-	pacerMinCapBytesPerSec     = 512 * 1024       // 512 KiB/s floor
+	pacerMinCapBytesPerSec     = 2 * 1024 * 1024  // 2 MiB/s floor (keeps congested transfers brisk)
 	pacerMaxCapBytesPerSec     = 32 * 1024 * 1024
 	pacerDecreaseCooldown      = 500 * time.Millisecond
 	pacerRecoveryDelay         = 2 * time.Second
@@ -94,7 +94,11 @@ func (p *Pacer) NoteClear() {
 	defer p.mu.Unlock()
 
 	now := p.now()
-	p.congested = false
+	if p.congested {
+		p.congested = false
+		p.lastChange = now
+		return
+	}
 	p.recoverLocked(now)
 }
 
@@ -154,6 +158,16 @@ func (p *Pacer) Wait(ctx context.Context, n int) error {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			// Refund the unconsumed charge so aborted/forged requests cannot
+			// poison the shared token bucket for other transfers.
+			p.mu.Lock()
+			p.refillLocked(p.now())
+			p.tokens += float64(n)
+			burst := p.capBytesPerSec * pacerMaxBurst.Seconds()
+			if p.tokens > burst {
+				p.tokens = burst
+			}
+			p.mu.Unlock()
 			return ctx.Err()
 		case <-timer.C:
 		}

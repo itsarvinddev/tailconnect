@@ -27,6 +27,20 @@ No central relay account, no port forwarding, no terminal commands for end users
   1. **Private Tailnet:** Embedded `tsnet.ListenTLS` with automatic `WhoIs` verification, direct-IP `:80` fallback + `127.0.0.1` loopback proxy to bypass broken OS DNS (e.g. NextDNS), and optional Tailscale REST API v2 `device-invites` for one-click cross-tailnet sharing.
   2. **Guest Browser Meet / Support:** On-demand temporary `tsnet.ListenFunnel` serving signaling + web UI behind a random room token, 6-digit PIN, and Host Approval Gate popup, then upgrading to direct WebRTC P2P.
 
+## Feature audit
+
+See the [feature audit and remaining release gates](docs/feature-audit-2026-12-11.md) and
+[reproducible benchmark results](docs/benchmarks/2026-12-11/report.md).
+
+Added capabilities include opt-in LAN/VPN HTTPS access, private-link rotation,
+macOS virtual displays and mode matching, hardware HEVC negotiation, rich clipboard
+and copied-file downloads, three file drop destinations, compact input, Wake-on-LAN,
+display CLI commands, optional Mac/Windows secure-desktop services, verified Windows
+virtual-driver setup, and verified in-place updates with startup rollback. New host
+controls are translated across all nine locales. Services and driver setup require
+explicit local OS approval. Native Windows testing and signed/notarized release
+validation remain open; see the audit before treating these paths as release-verified.
+
 ## Monorepo Layout
 
 ```text
@@ -48,7 +62,7 @@ tailassist/
 │   ├── clipboard/     # Two-way OS clipboard syncers & SHA-256 LoopGuard
 │   ├── files/         # Transfer offer/approval manager + resumable SHA-256 transfers
 │   ├── notify/        # Cross-platform OS desktop notifications (D-Bus, osascript, WinRT toast)
-│   ├── updater/       # Verified SHA-256 release update-manifest checker
+│   ├── updater/       # Verified release download, update transaction and rollback
 │   ├── storage/       # SQLite repository & schema.sql
 │   ├── telemetry/     # Privacy-first proof-of-work telemetry (zero PII, monthly rotating hash)
 │   └── webui/         # Dual-mode embed (!embedui fallback, embedui embeds dist/)

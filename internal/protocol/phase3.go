@@ -33,6 +33,7 @@ type TransferRecord struct {
 	Destination      string    `json:"destination,omitempty"`
 	RelativePath     string    `json:"relative_path,omitempty"`
 	DeliveredPath    string    `json:"delivered_path,omitempty"`
+	DeliveryError    string    `json:"delivery_error,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
 }

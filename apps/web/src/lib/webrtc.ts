@@ -23,11 +23,13 @@ import {
   type NoiseSuppressionMode,
   saveNoiseSuppressionMode,
 } from './audio/noiseSuppression';
+import { type ClipboardPayload, createClipboardEvent } from './clipboard';
 import { decodeDataChannelText } from './dataChannel';
 import { parseMeetStreamPeerId, parseScreenStreamPeerId } from './meet';
 import { loadRemoteControlPrefs, type RemoteControlPrefs } from './remotePrefs';
 import {
   detectViewerVideoCapabilities,
+  rankMeetCameraCodecs,
   rankReceiveVideoCodecs,
   recommendedPlayoutDelaySec,
   upgradeOfferVideoLevels,
@@ -35,8 +37,105 @@ import {
 import { SignalingSocket, type SignalingSocketState } from './ws';
 
 export { decodeDataChannelText };
-export const DATA_CHANNEL_LABELS = ['control', 'input', 'clipboard', 'chat', 'files'] as const;
+export const DATA_CHANNEL_LABELS = [
+  'control',
+  'input',
+  'clipboard',
+  'chat',
+  'files',
+  'filedata',
+] as const;
 export type DataChannelName = (typeof DATA_CHANNEL_LABELS)[number];
+
+const FILE_DATA_OP_UPLOAD_CHUNK = 0x01;
+const FILE_DATA_OP_DOWNLOAD_CHUNK = 0x02;
+const FILE_DATA_DEFAULT_CHUNK_BYTES = 64 * 1024;
+const FILE_DATA_READ_BLOCK_BYTES = 1024 * 1024;
+const FILE_DATA_HIGH_WATER_BYTES = 4 * 1024 * 1024;
+const FILE_DATA_LOW_WATER_BYTES = 512 * 1024;
+const FILE_DATA_MAX_BLOB_BYTES = 512 * 1024 * 1024;
+
+interface FileDataControlMsg {
+  kind?: string;
+  v?: number;
+  max_chunk?: number;
+  id?: string;
+  offset?: number;
+  bytes?: number;
+  size?: number;
+  status?: string;
+  code?: string;
+  error?: string;
+}
+
+interface ActiveFileUpload {
+  ackedBytes: number;
+  status: string;
+  error: string | null;
+  code: string | null;
+  done: boolean;
+  onAck?: (bytes: number, status: string) => void;
+  resolveDone: () => void;
+}
+
+interface ActiveFileDownload {
+  expectedSize: number;
+  mimeType: string;
+  received: number;
+  chunks: BlobPart[];
+  lastProgressAt: number;
+  onProgress?: (bytes: number) => void;
+  idleTimer: number | null;
+  resolve: (blob: Blob | null) => void;
+}
+
+const fileDataTextEncoder = new TextEncoder();
+const fileDataTextDecoder = new TextDecoder();
+
+function encodeFileDataUploadFrame(
+  transferIdBytes: Uint8Array,
+  offset: number,
+  chunk: Uint8Array,
+): Uint8Array {
+  const idLen = transferIdBytes.byteLength;
+  const headerLen = 2 + idLen + 8;
+  const frame = new Uint8Array(headerLen + chunk.byteLength);
+  frame[0] = FILE_DATA_OP_UPLOAD_CHUNK;
+  frame[1] = idLen;
+  frame.set(transferIdBytes, 2);
+  const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+  const hi = Math.floor(offset / 0x100000000);
+  const lo = offset >>> 0;
+  view.setUint32(2 + idLen, hi, false);
+  view.setUint32(6 + idLen, lo, false);
+  frame.set(chunk, headerLen);
+  return frame;
+}
+
+function decodeFileDataBinaryFrame(buf: ArrayBuffer): {
+  op: number;
+  transferId: string;
+  offset: number;
+  chunk: Uint8Array;
+} | null {
+  if (buf.byteLength < 11) return null;
+  const bytes = new Uint8Array(buf);
+  const op = bytes[0] ?? 0;
+  const idLen = bytes[1] ?? 0;
+  const headerLen = 2 + idLen + 8;
+  if (idLen === 0 || idLen > 64 || buf.byteLength < headerLen) return null;
+  const transferId = fileDataTextDecoder.decode(bytes.subarray(2, 2 + idLen));
+  const view = new DataView(buf);
+  const hi = view.getUint32(2 + idLen, false);
+  const lo = view.getUint32(6 + idLen, false);
+  const offset = hi * 0x100000000 + lo;
+  return {
+    op,
+    transferId,
+    offset,
+    chunk: bytes.subarray(headerLen),
+  };
+}
 
 export const HOST_PEER_ID = 'p_host';
 export const HOST_SCREEN_PUBLISHER_ID = 'p_host_share';
@@ -195,6 +294,11 @@ export class TailAssistWebRTC {
     mic: MediaStreamTrack | null;
     cam: MediaStreamTrack | null;
   } | null = null;
+  private hostFileDataReady = false;
+  private hostFileDataMaxChunk = FILE_DATA_DEFAULT_CHUNK_BYTES;
+  private fileDataLowWaiters: Array<() => void> = [];
+  private activeFileUploads = new Map<string, ActiveFileUpload>();
+  private activeFileDownloads = new Map<string, ActiveFileDownload>();
 
   private snap: WebRTCSessionSnapshot = {
     wsState: 'closed',
@@ -415,32 +519,460 @@ export class TailAssistWebRTC {
     return true;
   }
 
-  async sendClipboard(text: string): Promise<boolean> {
+  /**
+   * Reports whether this peer has an open, direct P2P WebRTC `filedata`
+   * DataChannel supported by the host (bypassing Tailscale Funnel HTTP relays).
+   */
+  async canUseDirectFileData(): Promise<boolean> {
+    const dc = this.channels.get('filedata');
+    if (dc?.readyState !== 'open' || !this.hostFileDataReady) {
+      return false;
+    }
+    if (!this.snap.localCandidateType && this.pc) {
+      await this.pollLocalStats();
+    }
+    if (this.channels.get('filedata')?.readyState !== 'open') {
+      return false;
+    }
+    return !this.snap.relayed;
+  }
+
+  /**
+   * Streams an approved file upload directly over the P2P WebRTC SCTP
+   * `filedata` DataChannel. Returns `completed: false` with the last
+   * host-acknowledged offset if the channel drops so the caller can resume
+   * seamlessly over HTTP chunks.
+   */
+  async uploadFileDirect(
+    transferId: string,
+    file: File,
+    startOffset: number,
+    onProgress?: (bytes: number) => void,
+  ): Promise<{
+    completed: boolean;
+    bytes: number;
+    status?: string;
+    error?: string;
+    fallbackToHttp?: boolean;
+  }> {
+    if (!(await this.canUseDirectFileData())) {
+      return { completed: false, bytes: startOffset, fallbackToHttp: true };
+    }
+    const dc = this.channels.get('filedata');
+    if (dc?.readyState !== 'open') {
+      return { completed: false, bytes: startOffset, fallbackToHttp: true };
+    }
+
+    const idBytes = fileDataTextEncoder.encode(transferId);
+    if (idBytes.byteLength === 0 || idBytes.byteLength > 64) {
+      return { completed: false, bytes: startOffset, fallbackToHttp: true };
+    }
+
+    const sctpLimit = this.pc?.sctp?.maxMessageSize;
+    const maxFramePayload = Math.max(
+      16 * 1024,
+      Math.min(
+        this.hostFileDataMaxChunk,
+        FILE_DATA_DEFAULT_CHUNK_BYTES,
+        sctpLimit && sctpLimit > 1024
+          ? sctpLimit - (2 + idBytes.byteLength + 8 + 64)
+          : FILE_DATA_DEFAULT_CHUNK_BYTES,
+      ),
+    );
+
+    let resolveDone!: () => void;
+    const donePromise = new Promise<void>((res) => {
+      resolveDone = res;
+    });
+    const tracker: ActiveFileUpload = {
+      ackedBytes: startOffset,
+      status: 'in_progress',
+      error: null,
+      code: null,
+      done: false,
+      onAck: (bytes, status) => {
+        if (onProgress) onProgress(bytes);
+        if (status === 'completed') {
+          tracker.done = true;
+          tracker.resolveDone();
+        }
+      },
+      resolveDone,
+    };
+    this.activeFileUploads.set(transferId, tracker);
+
+    try {
+      let offset = startOffset;
+      let lastReportAt = 0;
+
+      if (file.size === 0) {
+        const frame = encodeFileDataUploadFrame(idBytes, 0, new Uint8Array(0));
+        dc.send(frame as unknown as ArrayBuffer);
+      } else {
+        while (offset < file.size) {
+          if (tracker.done || tracker.error || dc.readyState !== 'open') {
+            break;
+          }
+          const blockEnd = Math.min(offset + FILE_DATA_READ_BLOCK_BYTES, file.size);
+          const blockBuf = await file.slice(offset, blockEnd).arrayBuffer();
+          const block = new Uint8Array(blockBuf);
+          let pos = 0;
+
+          while (pos < block.byteLength) {
+            if (tracker.done || tracker.error || dc.readyState !== 'open') {
+              break;
+            }
+            if (dc.bufferedAmount >= FILE_DATA_HIGH_WATER_BYTES) {
+              const ok = await this.waitForFileDataDrain(dc, tracker);
+              if (!ok) break;
+            }
+            const sliceEnd = Math.min(pos + maxFramePayload, block.byteLength);
+            const frame = encodeFileDataUploadFrame(idBytes, offset, block.subarray(pos, sliceEnd));
+            try {
+              dc.send(frame as unknown as ArrayBuffer);
+            } catch {
+              return {
+                completed: false,
+                bytes: tracker.ackedBytes,
+                fallbackToHttp: true,
+              };
+            }
+            const step = sliceEnd - pos;
+            offset += step;
+            pos = sliceEnd;
+
+            const now = performance.now();
+            if (onProgress && now - lastReportAt >= 120) {
+              lastReportAt = now;
+              const estDelivered = Math.max(
+                tracker.ackedBytes,
+                Math.min(file.size - 1, Math.max(0, offset - dc.bufferedAmount)),
+              );
+              onProgress(estDelivered);
+            }
+          }
+        }
+      }
+
+      if (tracker.error) {
+        const terminal =
+          tracker.status === 'cancelled' ||
+          tracker.status === 'rejected' ||
+          tracker.code === 'sha256_mismatch';
+        return {
+          completed: false,
+          bytes: tracker.ackedBytes,
+          status: tracker.status,
+          error: tracker.error,
+          fallbackToHttp: !terminal,
+        };
+      }
+
+      if (offset < file.size || dc.readyState !== 'open') {
+        return {
+          completed: false,
+          bytes: tracker.ackedBytes,
+          fallbackToHttp: true,
+        };
+      }
+
+      // Wait for host SHA-256 finalization ack (extend while SCTP queue drains).
+      if (!tracker.done) {
+        await new Promise<void>((res) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            window.clearInterval(poll);
+            res();
+          };
+          let idleMs = 0;
+          let lastBuffered = dc.bufferedAmount;
+          const poll = window.setInterval(() => {
+            if (tracker.done || tracker.error || dc.readyState !== 'open') {
+              finish();
+              return;
+            }
+            const cur = dc.bufferedAmount;
+            if (onProgress && file.size > 0) {
+              const est = Math.max(
+                tracker.ackedBytes,
+                Math.min(file.size - 1, Math.max(0, file.size - cur)),
+              );
+              onProgress(est);
+            }
+            if (cur < lastBuffered) {
+              lastBuffered = cur;
+              idleMs = 0;
+            } else {
+              idleMs += 200;
+              if (idleMs >= 30_000) {
+                finish();
+              }
+            }
+          }, 200);
+          void donePromise.then(finish);
+        });
+      }
+
+      if (tracker.done && tracker.status === 'completed') {
+        if (onProgress) onProgress(file.size);
+        return { completed: true, bytes: file.size, status: 'completed' };
+      }
+
+      if (tracker.error) {
+        const terminal =
+          tracker.status === 'cancelled' ||
+          tracker.status === 'rejected' ||
+          tracker.code === 'sha256_mismatch';
+        return {
+          completed: false,
+          bytes: tracker.ackedBytes,
+          status: tracker.status,
+          error: tracker.error,
+          fallbackToHttp: !terminal,
+        };
+      }
+
+      return {
+        completed: false,
+        bytes: tracker.ackedBytes,
+        fallbackToHttp: true,
+      };
+    } finally {
+      this.activeFileUploads.delete(transferId);
+    }
+  }
+
+  /**
+   * Downloads a completed room file directly over the P2P WebRTC SCTP
+   * `filedata` DataChannel. Returns `null` if direct P2P is unavailable or
+   * interrupted so the caller falls back cleanly to HTTP streaming.
+   */
+  async downloadFileDirect(
+    transferId: string,
+    expectedSize: number,
+    mimeType: string,
+    onProgress?: (bytes: number) => void,
+  ): Promise<Blob | null> {
+    if (expectedSize < 0 || expectedSize > FILE_DATA_MAX_BLOB_BYTES) {
+      return null;
+    }
+    if (!(await this.canUseDirectFileData())) {
+      return null;
+    }
+    const dc = this.channels.get('filedata');
+    if (dc?.readyState !== 'open') {
+      return null;
+    }
+    if (this.activeFileDownloads.has(transferId)) {
+      return null;
+    }
+
+    return await new Promise<Blob | null>((resolve) => {
+      const dl: ActiveFileDownload = {
+        expectedSize,
+        mimeType: mimeType || 'application/octet-stream',
+        received: 0,
+        chunks: [],
+        lastProgressAt: 0,
+        onProgress,
+        idleTimer: null,
+        resolve: (blob) => {
+          if (dl.idleTimer !== null) {
+            window.clearTimeout(dl.idleTimer);
+            dl.idleTimer = null;
+          }
+          this.activeFileDownloads.delete(transferId);
+          resolve(blob);
+        },
+      };
+      const resetWatchdog = () => {
+        if (dl.idleTimer !== null) window.clearTimeout(dl.idleTimer);
+        dl.idleTimer = window.setTimeout(() => {
+          dl.resolve(null);
+        }, 20_000);
+      };
+      resetWatchdog();
+      this.activeFileDownloads.set(transferId, dl);
+
+      try {
+        dc.send(JSON.stringify({ kind: 'download_req', id: transferId, offset: 0 }));
+      } catch {
+        dl.resolve(null);
+      }
+    });
+  }
+
+  private waitForFileDataDrain(dc: RTCDataChannel, tracker: ActiveFileUpload): Promise<boolean> {
+    if (dc.readyState !== 'open' || tracker.done || tracker.error) {
+      return Promise.resolve(false);
+    }
+    if (dc.bufferedAmount < FILE_DATA_HIGH_WATER_BYTES) {
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const wake = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        const idx = this.fileDataLowWaiters.indexOf(wake);
+        if (idx >= 0) this.fileDataLowWaiters.splice(idx, 1);
+        resolve(dc.readyState === 'open' && !tracker.done && !tracker.error);
+      };
+      const timer = window.setTimeout(wake, 250);
+      this.fileDataLowWaiters.push(wake);
+    });
+  }
+
+  private wakeFileDataWaiters(): void {
+    const list = this.fileDataLowWaiters.splice(0, this.fileDataLowWaiters.length);
+    for (const fn of list) {
+      fn();
+    }
+  }
+
+  private abortActiveFileDataTransfers(): void {
+    this.hostFileDataReady = false;
+    this.wakeFileDataWaiters();
+    for (const up of this.activeFileUploads.values()) {
+      up.resolveDone();
+    }
+    this.activeFileUploads.clear();
+    for (const dl of Array.from(this.activeFileDownloads.values())) {
+      dl.resolve(null);
+    }
+    this.activeFileDownloads.clear();
+  }
+
+  private handleFileDataMessage(raw: unknown): void {
+    if (typeof raw === 'string') {
+      this.handleFileDataControlJSON(raw);
+      return;
+    }
+    if (raw instanceof ArrayBuffer) {
+      this.handleFileDataBuffer(raw);
+      return;
+    }
+    if (typeof Blob !== 'undefined' && raw instanceof Blob) {
+      void raw
+        .arrayBuffer()
+        .then((buf) => this.handleFileDataBuffer(buf))
+        .catch(() => {});
+    }
+  }
+
+  private handleFileDataBuffer(buf: ArrayBuffer): void {
+    if (buf.byteLength === 0) return;
+    const first = new Uint8Array(buf, 0, 1)[0];
+    if (first === 0x7b /* '{' */) {
+      this.handleFileDataControlJSON(fileDataTextDecoder.decode(buf));
+      return;
+    }
+    const decoded = decodeFileDataBinaryFrame(buf);
+    if (!decoded || decoded.op !== FILE_DATA_OP_DOWNLOAD_CHUNK) return;
+    const dl = this.activeFileDownloads.get(decoded.transferId);
+    if (!dl) return;
+    if (decoded.offset !== dl.received) {
+      dl.resolve(null);
+      return;
+    }
+    if (dl.idleTimer !== null) window.clearTimeout(dl.idleTimer);
+    dl.idleTimer = window.setTimeout(() => {
+      dl.resolve(null);
+    }, 20_000);
+    // Copy chunk bytes so ArrayBuffer views don't pin oversized buffers.
+    const copy = new Uint8Array(decoded.chunk.byteLength);
+    copy.set(decoded.chunk);
+    dl.chunks.push(copy);
+    dl.received += copy.byteLength;
+    const now = performance.now();
+    if (dl.onProgress && (now - dl.lastProgressAt >= 120 || dl.received >= dl.expectedSize)) {
+      dl.lastProgressAt = now;
+      dl.onProgress(dl.received);
+    }
+  }
+
+  private handleFileDataControlJSON(raw: string): void {
+    try {
+      const msg = JSON.parse(raw) as FileDataControlMsg;
+      switch (msg.kind) {
+        case 'ready':
+          this.hostFileDataReady = true;
+          if (typeof msg.max_chunk === 'number' && msg.max_chunk >= 16 * 1024) {
+            this.hostFileDataMaxChunk = msg.max_chunk;
+          }
+          break;
+        case 'ack':
+          if (msg.id) {
+            const up = this.activeFileUploads.get(msg.id);
+            if (up) {
+              if (typeof msg.bytes === 'number') up.ackedBytes = msg.bytes;
+              if (msg.status) up.status = msg.status;
+              up.onAck?.(up.ackedBytes, up.status);
+            }
+          }
+          break;
+        case 'err':
+          if (msg.id) {
+            const up = this.activeFileUploads.get(msg.id);
+            if (up) {
+              if (typeof msg.bytes === 'number') up.ackedBytes = msg.bytes;
+              if (msg.status) up.status = msg.status;
+              up.code = msg.code || 'transfer_error';
+              up.error = msg.error || 'Direct P2P file transfer failed';
+              up.resolveDone();
+              this.wakeFileDataWaiters();
+            }
+          }
+          break;
+        case 'download_done':
+          if (msg.id) {
+            const dl = this.activeFileDownloads.get(msg.id);
+            if (dl) {
+              const expected = typeof msg.size === 'number' ? msg.size : dl.expectedSize;
+              if (dl.received === expected) {
+                dl.onProgress?.(dl.received);
+                dl.resolve(new Blob(dl.chunks, { type: dl.mimeType }));
+              } else {
+                dl.resolve(null);
+              }
+            }
+          }
+          break;
+        case 'download_err':
+          if (msg.id) {
+            const dl = this.activeFileDownloads.get(msg.id);
+            if (dl) dl.resolve(null);
+          }
+          break;
+      }
+    } catch {
+      // ignore malformed filedata control message
+    }
+  }
+
+  async sendClipboard(content: string | ClipboardPayload): Promise<boolean> {
     const ch = this.channels.get('clipboard');
     if (ch?.readyState !== 'open') return false;
-    const bytes = new TextEncoder().encode(text);
-    let binary = '';
-    for (const b of bytes) binary += String.fromCharCode(b);
-    const contentBase64 = btoa(binary);
-    let digest = '0'.repeat(64);
-    if (window.crypto?.subtle) {
-      const hashBuf = await window.crypto.subtle.digest('SHA-256', bytes);
-      digest = Array.from(new Uint8Array(hashBuf))
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
+    const payload =
+      typeof content === 'string'
+        ? { mimeType: 'text/plain' as const, data: new TextEncoder().encode(content) }
+        : content;
+    const ev = await createClipboardEvent(payload, this.opts.participantId);
+    const raw = JSON.stringify(ev);
+    // SCTP peers have different message limits. Larger payloads use the
+    // authenticated resumable HTTP path through the caller's fallback.
+    const limit = Math.min(60_000, this.pc?.sctp?.maxMessageSize || 60_000);
+    if (new TextEncoder().encode(raw).byteLength > limit || ch.bufferedAmount > 256_000)
+      return false;
+    try {
+      ch.send(raw);
+      return true;
+    } catch {
+      return false;
     }
-    const ev: ClipboardEvent = {
-      event_id: `cb_${Date.now()}`,
-      origin_peer_id: this.opts.participantId,
-      mime_type: 'text/plain',
-      content_base64: contentBase64,
-      byte_size: bytes.byteLength,
-      sha256: digest,
-      sensitive: false,
-      sent_at: new Date().toISOString(),
-    };
-    ch.send(JSON.stringify(ev));
-    return true;
   }
 
   requestQualityOverride(profile: string): void {
@@ -597,6 +1129,7 @@ export class TailAssistWebRTC {
       };
 
       this.localCamSender = this.pc.addTrack(track, this.localMeetStream);
+      await this.configureCameraSender(this.pc, this.localCamSender);
       await this.renegotiateLocalOffer();
       this.updateMeetLocal({
         joined: true,
@@ -621,7 +1154,7 @@ export class TailAssistWebRTC {
     const baseVideo: MediaTrackConstraints = {
       width: { ideal: 640, max: 1280 },
       height: { ideal: 360, max: 720 },
-      frameRate: { ideal: 24, max: 30 },
+      frameRate: { ideal: 30, max: 30 },
     };
     let captured: MediaStream;
     try {
@@ -913,6 +1446,7 @@ export class TailAssistWebRTC {
 
   /** Closes the PeerConnection and DataChannels without touching signaling or Meet state. */
   private closeTransport(): void {
+    this.abortActiveFileDataTransfers();
     for (const ch of this.channels.values()) {
       try {
         ch.close();
@@ -1041,7 +1575,10 @@ export class TailAssistWebRTC {
       const reattach = this.pendingLocalTracks;
       if (reattach && this.localMeetStream) {
         if (reattach.mic) this.localMicSender = pc.addTrack(reattach.mic, this.localMeetStream);
-        if (reattach.cam) this.localCamSender = pc.addTrack(reattach.cam, this.localMeetStream);
+        if (reattach.cam) {
+          this.localCamSender = pc.addTrack(reattach.cam, this.localMeetStream);
+          await this.configureCameraSender(pc, this.localCamSender);
+        }
       }
 
       pc.ontrack = (event) => {
@@ -1049,13 +1586,18 @@ export class TailAssistWebRTC {
         const screenPeerId = parseScreenStreamPeerId(streamId);
         if (screenPeerId) {
           if (event.track.kind === 'video' && event.receiver) {
+            // Keep playout latency ultra-low without forcing 0ms (which causes
+            // Safari/WKWebView libwebrtc to discard multi-packet H.264 frames).
             const rx = event.receiver as RTCRtpReceiver & {
               playoutDelayHint?: number;
               jitterBufferTarget?: number;
             };
+            const hintSec = recommendedPlayoutDelaySec(
+              typeof navigator !== 'undefined' ? navigator.userAgent : '',
+            );
             try {
-              if ('playoutDelayHint' in rx) rx.playoutDelayHint = 0;
-              if ('jitterBufferTarget' in rx) rx.jitterBufferTarget = 0;
+              if ('playoutDelayHint' in rx) rx.playoutDelayHint = hintSec;
+              if ('jitterBufferTarget' in rx) rx.jitterBufferTarget = Math.round(hintSec * 1000);
             } catch {
               // Ignore browser-specific receiver hint restrictions.
             }
@@ -1088,26 +1630,40 @@ export class TailAssistWebRTC {
 
         const meetPeerId = parseMeetStreamPeerId(streamId);
         if (meetPeerId) {
-          let peerStream = this.meetStreams.get(meetPeerId);
-          if (!peerStream) {
-            peerStream = new MediaStream();
-            this.meetStreams.set(meetPeerId, peerStream);
-          }
-          // Replace any stale ended/muted track of the same kind on re-enable.
-          for (const existing of peerStream.getTracks()) {
-            if (existing.kind === event.track.kind && existing !== event.track) {
-              peerStream.removeTrack(existing);
+          if (event.track.kind === 'video' && event.receiver) {
+            const rx = event.receiver as RTCRtpReceiver & {
+              playoutDelayHint?: number;
+              jitterBufferTarget?: number;
+            };
+            const hintSec = recommendedPlayoutDelaySec(
+              typeof navigator !== 'undefined' ? navigator.userAgent : '',
+            );
+            try {
+              if ('playoutDelayHint' in rx) rx.playoutDelayHint = hintSec;
+              if ('jitterBufferTarget' in rx) rx.jitterBufferTarget = Math.round(hintSec * 1000);
+            } catch {
+              // Ignore browser-specific receiver hint restrictions.
             }
           }
-          if (!peerStream.getTracks().includes(event.track)) {
-            peerStream.addTrack(event.track);
-          }
+          const prevStream = this.meetStreams.get(meetPeerId);
+          // Replace any stale ended/muted track of the same kind on re-enable
+          // and allocate a fresh MediaStream reference so React <audio>/<video>
+          // elements re-bind and resume playback cleanly (critical on WKWebView/Safari).
+          const keptTracks = (prevStream?.getTracks() ?? []).filter(
+            (existing) => existing.kind !== event.track.kind && existing.readyState === 'live',
+          );
+          const peerStream = new MediaStream([...keptTracks, event.track]);
+          this.meetStreams.set(meetPeerId, peerStream);
           const cleanupTrack = () => {
             const current = this.meetStreams.get(meetPeerId);
             if (!current) return;
-            current.removeTrack(event.track);
-            if (current.getTracks().length === 0) {
+            const remaining = current
+              .getTracks()
+              .filter((t) => t !== event.track && t.readyState === 'live');
+            if (remaining.length === 0) {
               this.meetStreams.delete(meetPeerId);
+            } else {
+              this.meetStreams.set(meetPeerId, new MediaStream(remaining));
             }
             this.emitMeetStreams();
           };
@@ -1158,16 +1714,22 @@ export class TailAssistWebRTC {
       };
 
       pc.onconnectionstatechange = () => {
-        this.update({ connectionState: pc.connectionState });
         if (pc.connectionState === 'connected') {
+          this.update({ connectionState: pc.connectionState, error: null });
           this.startStatsPolling();
           this.resetPeerRebuild();
           return;
         }
         if (pc.connectionState === 'failed') {
+          this.update({
+            connectionState: pc.connectionState,
+            error:
+              'Voice, camera, and screen-share could not connect directly (NAT/firewall blocked UDP) — retrying. Make sure the host is running the updated TailAssist build with Public Funnel TURN relay active.',
+          });
           this.schedulePeerRebuild(PEER_REBUILD_BASE_MS);
           return;
         }
+        this.update({ connectionState: pc.connectionState });
         if (pc.connectionState === 'disconnected') {
           // 'disconnected' is often a transient Wi-Fi/tunnel blip that ICE heals
           // on its own, so give it a grace period before tearing the transport down.
@@ -1176,14 +1738,29 @@ export class TailAssistWebRTC {
       };
 
       pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'failed') {
+          this.update({
+            iceState: pc.iceConnectionState,
+            error:
+              'Voice, camera, and screen-share could not traverse NAT — retrying. Make sure the host is running the updated TailAssist build with Public Funnel TURN relay active.',
+          });
+          return;
+        }
         this.update({ iceState: pc.iceConnectionState });
       };
 
-      // Open the 5 canonical SCTP DataChannels matching docs/protocol.md.
+      // Open the canonical SCTP DataChannels (control, input, clipboard, chat, files, filedata).
       for (const label of DATA_CHANNEL_LABELS) {
         const init: RTCDataChannelInit =
           label === 'input' ? { ordered: false, maxRetransmits: 0 } : { ordered: true };
         const dc = pc.createDataChannel(label, init);
+        if (label === 'filedata') {
+          dc.binaryType = 'arraybuffer';
+          dc.bufferedAmountLowThreshold = FILE_DATA_LOW_WATER_BYTES;
+          dc.onbufferedamountlow = () => {
+            this.wakeFileDataWaiters();
+          };
+        }
         this.channels.set(label, dc);
 
         if (label === 'input') {
@@ -1204,8 +1781,17 @@ export class TailAssistWebRTC {
             this.sendMediaState(this.meetLocal.micOn, this.meetLocal.camOn);
           }
         };
-        dc.onclose = () => this.syncOpenChannels();
+        dc.onclose = () => {
+          if (label === 'filedata') {
+            this.abortActiveFileDataTransfers();
+          }
+          this.syncOpenChannels();
+        };
         dc.onmessage = (event) => {
+          if (label === 'filedata') {
+            this.handleFileDataMessage(event.data);
+            return;
+          }
           const text = decodeDataChannelText(event.data);
           if (text === null) return;
           if (label === 'input') {
@@ -1297,7 +1883,18 @@ export class TailAssistWebRTC {
             }
             this.pendingICE = [];
             const answer = await this.pc.createAnswer();
-            await this.pc.setLocalDescription(answer);
+            const upgradedAnswerSdp = answer.sdp ? upgradeOfferVideoLevels(answer.sdp) : answer.sdp;
+            let finalAnswer: RTCSessionDescriptionInit = answer;
+            if (upgradedAnswerSdp && upgradedAnswerSdp !== answer.sdp) {
+              try {
+                await this.pc.setLocalDescription({ type: answer.type, sdp: upgradedAnswerSdp });
+                finalAnswer = { type: answer.type, sdp: upgradedAnswerSdp };
+              } catch {
+                await this.pc.setLocalDescription(answer);
+              }
+            } else {
+              await this.pc.setLocalDescription(answer);
+            }
             this.socket?.send({
               version: PROTOCOL_VERSION,
               type: 'sdp_answer',
@@ -1305,7 +1902,7 @@ export class TailAssistWebRTC {
               sender_id: this.opts.participantId,
               target_id: 'p_host',
               sent_at: new Date().toISOString(),
-              payload: { sdp: answer.sdp },
+              payload: { sdp: finalAnswer.sdp },
             });
           })
           .catch((err) => {
@@ -1714,12 +2311,58 @@ export class TailAssistWebRTC {
     this.update({ openChannels: open });
   }
 
+  /**
+   * Configures a Meet webcam sender for smooth, low-latency 30fps cross-OS
+   * streaming between macOS WKWebView/Safari and Linux/Windows Chromium.
+   */
+  private async configureCameraSender(pc: RTCPeerConnection, sender: RTCRtpSender): Promise<void> {
+    try {
+      const transceiver = pc.getTransceivers?.().find((tr) => tr.sender === sender);
+      if (
+        transceiver &&
+        typeof transceiver.setCodecPreferences === 'function' &&
+        typeof RTCRtpSender !== 'undefined' &&
+        typeof RTCRtpSender.getCapabilities === 'function'
+      ) {
+        const caps = RTCRtpSender.getCapabilities('video');
+        if (caps?.codecs?.length) {
+          transceiver.setCodecPreferences(rankMeetCameraCodecs(caps.codecs));
+        }
+      }
+    } catch {
+      // Browser rejected custom camera codec preference list; continue with defaults.
+    }
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      params.encodings[0].maxBitrate = 1_800_000;
+      params.encodings[0].maxFramerate = 30;
+      params.degradationPreference = 'maintain-framerate';
+      await sender.setParameters(params);
+    } catch {
+      // Ignore browsers that reject pre-negotiation setParameters.
+    }
+  }
+
   private async renegotiateLocalOffer(): Promise<void> {
     this.sigChain = this.sigChain
       .then(async () => {
         if (!this.pc || !this.socket) return;
         const offer = await this.pc.createOffer();
-        await this.pc.setLocalDescription(offer);
+        const upgradedSdp = offer.sdp ? upgradeOfferVideoLevels(offer.sdp) : offer.sdp;
+        let finalOffer: RTCSessionDescriptionInit = offer;
+        if (upgradedSdp && upgradedSdp !== offer.sdp) {
+          try {
+            await this.pc.setLocalDescription({ type: offer.type, sdp: upgradedSdp });
+            finalOffer = { type: offer.type, sdp: upgradedSdp };
+          } catch {
+            await this.pc.setLocalDescription(offer);
+          }
+        } else {
+          await this.pc.setLocalDescription(offer);
+        }
         this.socket.send({
           version: PROTOCOL_VERSION,
           type: 'sdp_offer',
@@ -1727,7 +2370,7 @@ export class TailAssistWebRTC {
           sender_id: this.opts.participantId,
           target_id: 'p_host',
           sent_at: new Date().toISOString(),
-          payload: { sdp: offer.sdp },
+          payload: { sdp: finalOffer.sdp },
         });
       })
       .catch((err) => {
@@ -1747,7 +2390,9 @@ export class TailAssistWebRTC {
       list.push({
         peerId,
         stream,
-        hasVideo: tracks.some((t) => t.kind === 'video' && !t.muted && t.enabled),
+        // Rely on track lifecycle + authoritative room_state.cam_on rather than
+        // transient track.muted jitter so brief packet gaps never unmount <video>.
+        hasVideo: tracks.some((t) => t.kind === 'video' && t.enabled),
         hasAudio: tracks.some((t) => t.kind === 'audio' && t.enabled),
       });
     }

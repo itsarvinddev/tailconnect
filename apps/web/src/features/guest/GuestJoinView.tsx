@@ -4,7 +4,11 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { TailAssistLogo } from '../../components/BrandLogo';
 import { LanguageSwitcher } from '../../components/LanguageSwitcher';
 import { ThemeSwitcher } from '../../components/ThemeSwitcher';
-import { api } from '../../lib/api';
+import { ApiError, api } from '../../lib/api';
+import {
+  clearParticipantSession,
+  clearRoomParticipantSessions,
+} from '../../lib/participantSession';
 import { SignalingSocket } from '../../lib/ws';
 
 const SessionWorkspace = lazy(() =>
@@ -76,8 +80,17 @@ export function GuestJoinView({
           setDisplayName((prev) => prev.trim() || info.caller_display_name || '');
         }
       })
-      .catch(() => {
-        // Fallback cleanly to standard form if older host doesn't expose /info.
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        // Surface host-unreachable proxy errors (e.g. missing cross-account Funnel)
+        // immediately instead of letting the user type a 6-digit PIN into a dead host.
+        if (
+          err instanceof ApiError &&
+          (err.code === 'remote_unreachable' || err.status === 502 || err.status === 504)
+        ) {
+          setError(err.message);
+        }
+        // Fallback cleanly to standard form if an older host doesn't expose /info (404/405).
       })
       .finally(() => {
         if (!cancelled) setLoadingInfo(false);
@@ -141,6 +154,9 @@ export function GuestJoinView({
             | { participant?: { approval_state?: ApprovalState } }
             | undefined;
           if (payload?.participant?.approval_state) {
+            if (payload.participant.approval_state === 'revoked') {
+              clearParticipantSession(roomId, participantId);
+            }
             setApprovalState(payload.participant.approval_state);
           }
         }
@@ -235,6 +251,11 @@ export function GuestJoinView({
     remoteHostOS,
   ]);
 
+  const handleExitGuestMode = useCallback(() => {
+    clearRoomParticipantSessions(roomId);
+    onExitGuestMode();
+  }, [roomId, onExitGuestMode]);
+
   if (viewerSession) {
     return (
       <div className="flex h-dvh w-screen flex-col overflow-hidden bg-canvas text-ink">
@@ -245,7 +266,7 @@ export function GuestJoinView({
             </div>
           }
         >
-          <SessionWorkspace viewerSession={viewerSession} onLeaveViewer={onExitGuestMode} />
+          <SessionWorkspace viewerSession={viewerSession} onLeaveViewer={handleExitGuestMode} />
         </Suspense>
       </div>
     );
@@ -260,7 +281,7 @@ export function GuestJoinView({
             <>
               <button
                 type="button"
-                onClick={onExitGuestMode}
+                onClick={handleExitGuestMode}
                 className="inline-flex h-7 items-center rounded-md border border-line-strong bg-surface px-2.5 text-xs font-medium text-ink-2 transition hover:bg-surface-hover hover:text-ink"
               >
                 ← Back to Devices

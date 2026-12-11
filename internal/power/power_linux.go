@@ -4,19 +4,22 @@ package power
 
 import (
 	"context"
+	"errors"
+	"os"
 	"os/exec"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/godbus/dbus/v5"
 )
 
-// dbusInhibitor holds the file descriptor returned by logind's Inhibit method.
-// logind releases the inhibit as soon as the descriptor closes, so the
-// descriptor's lifetime is the inhibit's lifetime.
+// dbusInhibitor holds the pipe file descriptor returned by logind's Inhibit
+// method. logind releases the inhibit as soon as the pipe closes, so the file's
+// lifetime is the inhibit's lifetime (the D-Bus connection is closed right
+// after acquiring the descriptor).
 type dbusInhibitor struct {
-	conn   *dbus.Conn
-	fd     dbus.UnixFD
+	file   *os.File
 	once   sync.Once
 	reason string
 }
@@ -24,17 +27,22 @@ type dbusInhibitor struct {
 func (d *dbusInhibitor) Backend() string { return "logind-inhibit" }
 
 func (d *dbusInhibitor) Release() error {
+	if d == nil {
+		return nil
+	}
 	var err error
 	d.once.Do(func() {
-		if d.conn != nil {
-			err = d.conn.Close()
+		if d.file != nil {
+			err = d.file.Close()
+			d.file = nil
 		}
 	})
 	return err
 }
 
-// systemdInhibitor keeps the child process alive; killing it releases the
-// inhibit. Used when logind is not reachable over D-Bus.
+// systemdInhibitor keeps the child process alive; killing its process group
+// releases the inhibit without orphaning `sleep infinity`. Used when logind is
+// not reachable over D-Bus.
 type systemdInhibitor struct {
 	cmd  *exec.Cmd
 	once sync.Once
@@ -43,15 +51,33 @@ type systemdInhibitor struct {
 func (s *systemdInhibitor) Backend() string { return "systemd-inhibit" }
 
 func (s *systemdInhibitor) Release() error {
+	if s == nil {
+		return nil
+	}
 	var err error
 	s.once.Do(func() {
 		if s.cmd == nil || s.cmd.Process == nil {
 			return
 		}
-		if killErr := s.cmd.Process.Kill(); killErr != nil {
-			err = killErr
+		pid := s.cmd.Process.Pid
+		waitDone := make(chan error, 1)
+		go func() {
+			waitDone <- s.cmd.Wait()
+		}()
+		if termErr := syscall.Kill(-pid, syscall.SIGTERM); termErr != nil && !errors.Is(termErr, syscall.ESRCH) {
+			err = termErr
 		}
-		_ = s.cmd.Wait()
+		select {
+		case <-waitDone:
+			// Also SIGKILL the process group in case a child (e.g. sleep infinity)
+			// outlived the leader on SIGTERM.
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		case <-time.After(500 * time.Millisecond):
+			if killErr := syscall.Kill(-pid, syscall.SIGKILL); killErr != nil && !errors.Is(killErr, syscall.ESRCH) && err == nil {
+				err = killErr
+			}
+			<-waitDone
+		}
 	})
 	return err
 }
@@ -67,11 +93,12 @@ func platformInhibit(ctx context.Context, reason string) (Inhibitor, error) {
 	// idle and suspend and does not need a child process.
 	conn, err := dbus.SystemBusPrivate()
 	if err == nil {
+		var inhibitFile *os.File
 		if authErr := conn.Auth(nil); authErr == nil {
 			if helloErr := conn.Hello(); helloErr == nil {
 				obj := conn.Object("org.freedesktop.login1", dbus.ObjectPath("/org/freedesktop/login1"))
 				var fd dbus.UnixFD
-				call := obj.Call(
+				call := obj.CallWithContext(ctx,
 					"org.freedesktop.login1.Manager.Inhibit",
 					0,
 					"idle:sleep",
@@ -81,16 +108,22 @@ func platformInhibit(ctx context.Context, reason string) (Inhibitor, error) {
 				)
 				if call.Err == nil {
 					if storeErr := call.Store(&fd); storeErr == nil {
-						return &dbusInhibitor{conn: conn, fd: fd, reason: reason}, nil
+						inhibitFile = os.NewFile(uintptr(fd), "logind-inhibit")
 					}
 				}
 			}
 		}
+		// logind holds the inhibit lock on the pipe FD alone; close the private
+		// system D-Bus connection immediately.
 		_ = conn.Close()
+		if inhibitFile != nil {
+			return &dbusInhibitor{file: inhibitFile, reason: reason}, nil
+		}
 	}
 
 	// Fallback: the systemd-inhibit wrapper, which blocks for as long as the
-	// child runs.
+	// child runs. Place it in its own process group so Release kills both
+	// systemd-inhibit and its child `sleep infinity`.
 	bin, lookErr := exec.LookPath("systemd-inhibit")
 	if lookErr != nil {
 		return nil, ErrUnsupported
@@ -103,6 +136,7 @@ func platformInhibit(ctx context.Context, reason string) (Inhibitor, error) {
 		"--mode=block",
 		"sleep", "infinity",
 	)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if startErr := cmd.Start(); startErr != nil {
 		return nil, startErr
 	}
@@ -121,7 +155,7 @@ func platformWakeDisplay(ctx context.Context) error {
 					{"org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"},
 				} {
 					obj := conn.Object(target.name, dbus.ObjectPath(target.path))
-					if call := obj.Call(target.name+".SimulateUserActivity", 0); call.Err == nil {
+					if call := obj.CallWithContext(ctx, target.name+".SimulateUserActivity", 0); call.Err == nil {
 						return nil
 					}
 				}

@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"math"
 	"testing"
@@ -340,5 +341,16 @@ func assertSameModifiers(t *testing.T, got []string, wantBits byte) {
 	t.Helper()
 	if EncodeModifiers(got) != wantBits {
 		t.Fatalf("modifiers %v decode to %d, want %d", got, EncodeModifiers(got), wantBits)
+	}
+}
+
+func TestBinaryWheelRejectsNonFiniteInput(t *testing.T) {
+	for _, bits := range []uint32{0x7f800000, 0xff800000, 0x7fc00000} {
+		frame := make([]byte, 10)
+		frame[0] = BinWheel
+		binary.LittleEndian.PutUint32(frame[2:6], bits)
+		if _, err := DecodeInputBinary(frame); err == nil {
+			t.Fatal("non-finite wheel delta accepted")
+		}
 	}
 }

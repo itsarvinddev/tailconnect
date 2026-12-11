@@ -78,21 +78,33 @@ func darwinHIDSockPath() string {
 	return ""
 }
 
-func probeUnixHIDSocket(sockPath string) (trusted bool, ok bool) {
+type darwinHIDProbeResp struct {
+	Trusted   bool   `json:"trusted"`
+	AX        bool   `json:"ax"`
+	PostEvent bool   `json:"post_event"`
+	Signed    bool   `json:"signed"`
+	Adhoc     bool   `json:"adhoc"`
+	TeamID    string `json:"team_id"`
+}
+
+func probeUnixHIDSocket(sockPath string) (resp darwinHIDProbeResp, ok bool) {
 	conn, err := net.DialTimeout("unix", sockPath, 600*time.Millisecond)
 	if err != nil {
-		return false, false
+		return darwinHIDProbeResp{}, false
 	}
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(1 * time.Second))
 	if _, err := conn.Write([]byte("{\"kind\":\"probe\"}\n")); err != nil {
-		return false, false
+		return darwinHIDProbeResp{}, false
 	}
 	line, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil {
-		return false, false
+		return darwinHIDProbeResp{}, false
 	}
-	return strings.Contains(line, `"trusted":true`), true
+	if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &resp); err == nil {
+		return resp, true
+	}
+	return darwinHIDProbeResp{Trusted: strings.Contains(line, `"trusted":true`)}, true
 }
 
 func (i *DarwinInjector) resolveHelperLocked() string {
@@ -122,20 +134,28 @@ func (i *DarwinInjector) Probe() (bool, string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 
-	if time.Since(i.probeCachedAt) < 1*time.Second && !i.probeCachedAt.IsZero() {
+	cacheTTL := 1 * time.Second
+	if !i.probeReady {
+		cacheTTL = 400 * time.Millisecond
+	}
+	if time.Since(i.probeCachedAt) < cacheTTL && !i.probeCachedAt.IsZero() {
 		return i.probeReady, i.probeHint
 	}
 
 	if sockPath := darwinHIDSockPath(); sockPath != "" {
-		if trusted, ok := probeUnixHIDSocket(sockPath); ok {
+		if resp, ok := probeUnixHIDSocket(sockPath); ok {
 			i.probeCachedAt = time.Now()
-			if trusted {
+			if resp.Trusted {
 				i.probeReady = true
 				i.probeHint = ""
 				return true, ""
 			}
 			i.probeReady = false
-			i.probeHint = "Enable Accessibility for TailAssist in System Settings -> Privacy & Security -> Accessibility (if already enabled after an update, remove it with '-' and re-add TailAssist.app)."
+			if resp.Adhoc {
+				i.probeHint = "Enable Accessibility for TailAssist in System Settings -> Privacy & Security -> Accessibility. Click Open Accessibility Settings to refresh the entry automatically."
+			} else {
+				i.probeHint = "Enable Accessibility for TailAssist in System Settings -> Privacy & Security -> Accessibility. If it was enabled on an older unsigned build, click Open Accessibility Settings once to refresh it automatically."
+			}
 			return false, i.probeHint
 		}
 	}

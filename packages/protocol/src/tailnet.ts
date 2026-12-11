@@ -58,6 +58,7 @@ export interface TailnetLoginResponse {
 
 export interface TailnetFunnelRequest {
   enabled: boolean;
+  room_id?: string;
 }
 
 export interface CreateDeviceInviteRequest {

@@ -15,6 +15,7 @@ import { GuestJoinView } from './features/guest/GuestJoinView';
 import { HomeView } from './features/home/HomeView';
 import { type JoinModalResult, JoinSessionModal } from './features/home/JoinSessionModal';
 import { api } from './lib/api';
+import { clearRoomParticipantSessions } from './lib/participantSession';
 import { setApiBasePath } from './lib/remoteTarget';
 import { SignalingSocket } from './lib/ws';
 
@@ -417,6 +418,9 @@ export function App() {
         remoteHostLabel={guestLink.remoteHostLabel}
         remoteHostOS={guestLink.remoteHostOS}
         onExitGuestMode={() => {
+          if (guestLink) {
+            clearRoomParticipantSessions(guestLink.roomId);
+          }
           setApiBasePath('');
           window.history.replaceState({}, '', '/');
           setGuestLink(null);

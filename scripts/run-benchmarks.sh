@@ -21,6 +21,7 @@ go test \
   -benchmem \
   -count="${COUNT}" \
   -benchtime="${BENCHTIME}" \
+  ./internal/protocol \
   ./internal/capture \
   ./internal/rtc \
   ./internal/input \

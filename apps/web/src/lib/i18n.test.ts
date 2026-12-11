@@ -8,7 +8,9 @@ import { ko } from '../locales/ko';
 import { pt } from '../locales/pt';
 import { zhHans } from '../locales/zh-Hans';
 import { zhHant } from '../locales/zh-Hant';
-import { normalizeLocale, t } from './i18n';
+import { loadHostTranslations, normalizeLocale, t } from './i18n';
+
+await loadHostTranslations();
 
 describe('normalizeLocale', () => {
   test('maps base languages onto supported locales', () => {
@@ -69,6 +71,21 @@ describe('locale tables', () => {
     for (const [name, dict] of Object.entries(tables)) {
       for (const [key, value] of Object.entries(dict)) {
         expect(value?.trim().length, `${name}.${key}`).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  test('host settings translations preserve every interpolation parameter', () => {
+    const keys = (Object.keys(en) as Array<keyof typeof en>).filter((key) =>
+      key.startsWith('host.'),
+    );
+    const placeholders = (value: string) =>
+      (value.match(/\{[A-Za-z][A-Za-z0-9_]*\}/g) ?? []).sort();
+    for (const [name, dict] of Object.entries(tables)) {
+      for (const key of keys) {
+        expect(placeholders(dict[key] ?? ''), `${name}.${key} placeholders`).toEqual(
+          placeholders(en[key]),
+        );
       }
     }
   });

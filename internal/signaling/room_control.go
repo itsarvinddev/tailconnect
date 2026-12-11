@@ -236,6 +236,11 @@ func (s *Server) setRoomScreenShare(ctx context.Context, roomID, actorID string,
 	if roomID == "" || actorID == "" {
 		return
 	}
+	if sharing && s.manager != nil {
+		if rm, err := s.manager.GetRoom(roomID); err != nil || rm.Closed {
+			return
+		}
+	}
 
 	var (
 		revokedHost   bool
@@ -329,6 +334,7 @@ func (s *Server) hasActiveRemoteControl(roomID string) bool {
 // syncHostOverlayHUD updates this machine's native floating Remote Control
 // indicator pill whenever host remote input grants change.
 func (s *Server) syncHostOverlayHUD() {
+	s.refreshSecureDesktopLease()
 	if s.overlay == nil {
 		return
 	}

@@ -52,7 +52,12 @@ import type {
   UpsertTrustedPeerRequest,
 } from '@tailassist/protocol';
 
-import { resolveApiPath } from './remoteTarget';
+import {
+  participantSession,
+  participantSessionHeaders,
+  rememberParticipantSession,
+} from './participantSession';
+import { getApiBasePath, resolveApiPath } from './remoteTarget';
 
 export interface RemoteProbeResponse {
   reachable: boolean;
@@ -107,11 +112,14 @@ async function requestJSON<T>(
   init?: RequestInit,
   options?: { localOnly?: boolean },
 ): Promise<T> {
-  const url = options?.localOnly ? path : resolveApiPath(path);
+  const scope = options?.localOnly ? '' : getApiBasePath();
+  const url = scope ? `${scope}${path}` : path;
+  const authHeaders = options?.localOnly ? {} : participantSessionHeaders(path, scope);
   const res = await fetch(url, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
+      ...authHeaders,
       ...(init?.headers ?? {}),
     },
   });
@@ -129,7 +137,9 @@ async function requestJSON<T>(
     throw new ApiError(errMsg, res.status, errCode);
   }
 
-  return (await res.json()) as T;
+  const result = await res.json();
+  rememberParticipantSession(result, scope);
+  return result as T;
 }
 
 export interface RoomAuthParams {
@@ -168,7 +178,14 @@ export const api = {
       '/api/local/share/start',
       {
         method: 'POST',
-        body: JSON.stringify(req),
+        body: JSON.stringify({
+          ...req,
+          session_token: participantSession(
+            req.room_id,
+            req.participant_id,
+            req.proxy_prefix ?? getApiBasePath(),
+          ),
+        }),
       },
       { localOnly: true },
     ),
@@ -198,21 +215,23 @@ export const api = {
     sensitive?: boolean;
     mime_type?: string;
     text?: string;
+    content_base64?: string;
+    byte_size?: number;
     sha256?: string;
   }> =>
     requestJSON('/api/local/clipboard/read', undefined, {
       localOnly: true,
     }),
 
-  writeLocalClipboard: (
-    text: string,
-    mimeType = 'text/plain',
+  writeLocalClipboardPayload: (
+    contentBase64: string,
+    mimeType: string,
   ): Promise<{ written: boolean; poll_safe?: boolean; sha256?: string; error?: string }> =>
     requestJSON(
       '/api/local/clipboard/write',
       {
         method: 'POST',
-        body: JSON.stringify({ text, mime_type: mimeType }),
+        body: JSON.stringify({ content_base64: contentBase64, mime_type: mimeType }),
       },
       { localOnly: true },
     ),
@@ -424,6 +443,16 @@ export const api = {
       { localOnly: true },
     ),
 
+  openExternalURL: (url: string): Promise<{ opened: boolean; url: string }> =>
+    requestJSON<{ opened: boolean; url: string }>(
+      '/api/system/open-url',
+      {
+        method: 'POST',
+        body: JSON.stringify({ url }),
+      },
+      { localOnly: true },
+    ),
+
   checkForUpdates: (force = false): Promise<UpdateCheckResponse> =>
     requestJSON<UpdateCheckResponse>(force ? '/api/system/update?force=1' : '/api/system/update'),
 
@@ -511,8 +540,15 @@ export const api = {
       roomId ? `/api/transfers?room_id=${encodeURIComponent(roomId)}` : '/api/transfers',
     ),
 
-  getTransferDestinations: (): Promise<TransferDestinationsResponse> =>
-    requestJSON<TransferDestinationsResponse>('/api/transfers/destinations'),
+  getTransferDestinations: (
+    roomId?: string,
+    auth?: RoomAuthParams,
+  ): Promise<TransferDestinationsResponse> =>
+    requestJSON<TransferDestinationsResponse>(
+      roomId && auth
+        ? withRoomAuth(`/api/rooms/${encodeURIComponent(roomId)}/transfers/destinations`, auth)
+        : '/api/transfers/destinations',
+    ),
 
   createTransfer: (req: CreateTransferRequest): Promise<TransferRecord> =>
     requestJSON<TransferRecord>('/api/transfers', {
@@ -571,7 +607,10 @@ export const api = {
     participantId: string,
     token: string,
   ): Promise<ListTransfersResponse> => {
-    const qs = new URLSearchParams({ participant_id: participantId, token });
+    const qs = new URLSearchParams({
+      participant_id: participantId,
+      token,
+    });
     return requestJSON<ListTransfersResponse>(
       `/api/rooms/${encodeURIComponent(roomId)}/transfers?${qs.toString()}`,
     );
@@ -583,7 +622,10 @@ export const api = {
     token: string,
     req: CreateTransferRequest,
   ): Promise<TransferRecord> => {
-    const qs = new URLSearchParams({ participant_id: participantId, token });
+    const qs = new URLSearchParams({
+      participant_id: participantId,
+      token,
+    });
     return requestJSON<TransferRecord>(
       `/api/rooms/${encodeURIComponent(roomId)}/transfers?${qs.toString()}`,
       {
@@ -601,20 +643,21 @@ export const api = {
     offset: number,
     chunk: Blob | ArrayBuffer,
   ): Promise<TransferRecord> => {
-    const qs = new URLSearchParams({ participant_id: participantId, token });
-    const res = await fetch(
-      resolveApiPath(
-        `/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(transferId)}/chunks?${qs.toString()}`,
-      ),
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'X-Chunk-Offset': String(offset),
-        },
-        body: chunk,
+    const qs = new URLSearchParams({
+      participant_id: participantId,
+      token,
+    });
+    const scope = getApiBasePath();
+    const path = `/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(transferId)}/chunks?${qs.toString()}`;
+    const res = await fetch(scope ? `${scope}${path}` : path, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Chunk-Offset': String(offset),
+        ...participantSessionHeaders(path, scope),
       },
-    );
+      body: chunk,
+    });
     if (!res.ok) {
       let errMsg = `HTTP ${res.status}`;
       let errCode: string | undefined;
@@ -630,16 +673,42 @@ export const api = {
     return (await res.json()) as TransferRecord;
   },
 
-  downloadRoomTransferURL: (
+  fetchRoomTransferBlob: async (
     roomId: string,
     transferId: string,
-    participantId: string,
     token: string,
-  ): string => {
-    const qs = new URLSearchParams({ participant_id: participantId, token });
-    return resolveApiPath(
-      `/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(transferId)}/chunks?${qs.toString()}`,
-    );
+    participantId: string,
+    signal?: AbortSignal,
+  ): Promise<Blob> => {
+    const scope = getApiBasePath();
+    const path = `/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(transferId)}/chunks`;
+    const url = scope ? `${scope}${path}` : path;
+    const sessionToken = participantSession(roomId, participantId, scope);
+    const headers: Record<string, string> = {
+      'X-Room-Token': token,
+      'X-Participant-ID': participantId,
+    };
+    if (sessionToken) {
+      headers['X-Participant-Session'] = sessionToken;
+    }
+    const res = await fetch(url, {
+      headers,
+      cache: 'no-store',
+      signal,
+    });
+    if (!res.ok) {
+      let errMsg = `HTTP ${res.status}`;
+      let errCode: string | undefined;
+      try {
+        const body = (await res.json()) as ErrorResponse;
+        if (body.error) errMsg = body.error;
+        errCode = body.code;
+      } catch {
+        // Non-JSON error body
+      }
+      throw new ApiError(errMsg, res.status, errCode);
+    }
+    return await res.blob();
   },
 
   cancelRoomTransfer: (
@@ -648,7 +717,10 @@ export const api = {
     participantId: string,
     token: string,
   ): Promise<TransferRecord> => {
-    const qs = new URLSearchParams({ participant_id: participantId, token });
+    const qs = new URLSearchParams({
+      participant_id: participantId,
+      token,
+    });
     return requestJSON<TransferRecord>(
       `/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(transferId)}/cancel?${qs.toString()}`,
       { method: 'POST' },
@@ -661,6 +733,10 @@ export const api = {
       participant_id: participantId,
       token,
     });
+    const sessionToken = participantSession(roomId, participantId);
+    if (sessionToken) {
+      qs.set('session_token', sessionToken);
+    }
     const path = resolveApiPath(`/api/rooms/${encodeURIComponent(roomId)}/ws?${qs.toString()}`);
     return `${proto}//${window.location.host}${path}`;
   },
@@ -670,7 +746,7 @@ export const api = {
       return `${tailnetStatus.funnel_url}${room.share_path}`;
     }
     if (
-      room.mode === 'private_tailnet' &&
+      room.mode !== 'direct_network' &&
       tailnetStatus?.mode === 'tailnet' &&
       tailnetStatus.ready &&
       tailnetStatus.magic_dns_name
@@ -682,6 +758,9 @@ export const api = {
   },
 
   shareIPURL: (room: Room, tailnetStatus?: TailnetStatusResponse | null): string | null => {
+    if (room.mode === 'direct_network') {
+      return null;
+    }
     const ipv4 = tailnetStatus?.tailnet_ips?.find((ip) => !ip.includes(':'));
     if (!ipv4 || tailnetStatus?.mode !== 'tailnet' || !tailnetStatus.ready) {
       return null;

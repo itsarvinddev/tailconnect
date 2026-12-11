@@ -2,9 +2,11 @@ package signaling
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -31,6 +33,7 @@ type localShareStartRequest struct {
 	ProxyPrefix   string `json:"proxy_prefix,omitempty"`
 	RoomID        string `json:"room_id"`
 	ParticipantID string `json:"participant_id"`
+	SessionToken  string `json:"session_token,omitempty"`
 	Token         string `json:"token"`
 	DisplayID     string `json:"display_id,omitempty"`
 	TargetFPS     int    `json:"target_fps,omitempty"`
@@ -221,8 +224,11 @@ type localInputEnvelope struct {
 }
 
 func (s *Server) handleLocalInputWS(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) {
+	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
 		writeError(w, http.StatusForbidden, "loopback_only", "local input bridge is restricted to the local Desktop App")
+		return
+	}
+	if !rejectCrossOriginLoopbackRequest(w, r) {
 		return
 	}
 	if s.injector == nil {
@@ -231,7 +237,7 @@ func (s *Server) handleLocalInputWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		OriginPatterns: []string{"127.0.0.1:*", "localhost:*"},
+		OriginPatterns: []string{"127.0.0.1:*", "localhost:*", "[::1]:*"},
 	})
 	if err != nil {
 		return
@@ -332,8 +338,11 @@ func (s *Server) injectLocalMemberEvent(ctx context.Context, ev protocol.InputEv
 // handleLocalInputRelease immediately releases all held local virtual keys and
 // mouse buttons (invoked when a sharing member clicks Stop Control or Stop Share).
 func (s *Server) handleLocalInputRelease(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) {
+	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
 		writeError(w, http.StatusForbidden, "loopback_only", "local input release is restricted to the local Desktop App")
+		return
+	}
+	if !rejectCrossOriginLoopbackRequest(w, r) {
 		return
 	}
 	if s.injector != nil {
@@ -352,8 +361,11 @@ func (s *Server) handleLocalInputRelease(w http.ResponseWriter, r *http.Request)
 // BOTH directions (A <-> B).
 
 func (s *Server) handleLocalClipboardRead(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) {
+	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
 		writeError(w, http.StatusForbidden, "loopback_only", "local clipboard bridge is restricted to the local Desktop App")
+		return
+	}
+	if !rejectCrossOriginLoopbackRequest(w, r) {
 		return
 	}
 	if s.clipboardSyncer == nil {
@@ -371,18 +383,32 @@ func (s *Server) handleLocalClipboardRead(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusOK, map[string]any{"available": true, "poll_safe": true, "sensitive": item.Sensitive, "text": "", "sha256": ""})
 		return
 	}
+	if err := clipboard.ValidateItem(item); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"available": false, "poll_safe": true, "error": err.Error()})
+		return
+	}
+	mime, _ := clipboard.NormalizeMIME(item.MIMEType)
+	text := ""
+	if mime == "text/plain" || mime == "text/html" {
+		text = string(item.Data)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"available": true,
-		"poll_safe": true,
-		"mime_type": item.MIMEType,
-		"text":      string(item.Data),
-		"sha256":    clipboard.ComputeSHA256(item.Data),
+		"available":      true,
+		"poll_safe":      true,
+		"mime_type":      mime,
+		"text":           text,
+		"content_base64": base64.StdEncoding.EncodeToString(item.Data),
+		"byte_size":      len(item.Data),
+		"sha256":         clipboard.ComputeSHA256(item.Data),
 	})
 }
 
 func (s *Server) handleLocalClipboardWrite(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) {
+	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
 		writeError(w, http.StatusForbidden, "loopback_only", "local clipboard bridge is restricted to the local Desktop App")
+		return
+	}
+	if !rejectCrossOriginLoopbackRequest(w, r) {
 		return
 	}
 	if s.clipboardSyncer == nil {
@@ -394,24 +420,57 @@ func (s *Server) handleLocalClipboardWrite(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var req struct {
-		Text     string `json:"text"`
-		MIMEType string `json:"mime_type,omitempty"`
+		Text          *string `json:"text,omitempty"`
+		MIMEType      string  `json:"mime_type,omitempty"`
+		ContentBase64 *string `json:"content_base64,omitempty"`
 	}
-	if err := decodeStrictJSON(r.Body, &req); err != nil {
+	if err := decodeClipboardJSON(r.Body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	mime := strings.TrimSpace(req.MIMEType)
-	if mime == "" {
-		mime = "text/plain"
+	if req.Text != nil && req.ContentBase64 != nil {
+		writeError(w, http.StatusBadRequest, "ambiguous_clipboard", "provide text or content_base64")
+		return
+	}
+	mime, err := clipboard.NormalizeMIME(req.MIMEType)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_mime", err.Error())
+		return
 	}
 	writeCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	data := []byte(req.Text)
-	if s.clipboardGuard != nil {
-		_, _ = s.clipboardGuard.CheckAndRecord(clipboard.Item{MIMEType: mime, Data: data})
+	var data []byte
+	if req.ContentBase64 != nil {
+		data, err = decodeClipboardContent(*req.ContentBase64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_base64", err.Error())
+			return
+		}
+	} else if req.Text != nil {
+		data = []byte(*req.Text)
 	}
-	if err := s.clipboardSyncer.Write(writeCtx, clipboard.Item{MIMEType: mime, Data: data}); err != nil {
+	item := clipboard.Item{MIMEType: mime, Data: data}
+	if err := clipboard.ValidateItem(item); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, clipboard.ErrPayloadTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		writeError(w, status, "invalid_clipboard", err.Error())
+		return
+	}
+	if s.clipboardGuard != nil {
+		if _, err := s.clipboardGuard.CheckAndRecord(item); err != nil && !errors.Is(err, clipboard.ErrLoopSuppressed) {
+			writeError(w, http.StatusBadRequest, "invalid_clipboard", err.Error())
+			return
+		}
+	}
+	s.clipboardMu.Lock()
+	err = s.clipboardSyncer.Write(writeCtx, item)
+	s.clipboardMu.Unlock()
+	if err != nil {
+		if s.clipboardGuard != nil {
+			s.clipboardGuard.Forget(item)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"written": false, "error": err.Error()})
 		return
 	}
@@ -422,8 +481,11 @@ func (s *Server) handleLocalClipboardWrite(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleLocalOverlayStatus(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) {
+	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
 		writeError(w, http.StatusForbidden, "loopback_only", "local overlay bridge is restricted to the local Desktop App")
+		return
+	}
+	if !rejectCrossOriginLoopbackRequest(w, r) {
 		return
 	}
 	var hud overlay.HUDState
@@ -439,8 +501,11 @@ func (s *Server) handleLocalOverlayStatus(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleLocalOverlayHUD(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) {
+	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
 		writeError(w, http.StatusForbidden, "loopback_only", "local overlay bridge is restricted to the local Desktop App")
+		return
+	}
+	if !rejectCrossOriginLoopbackRequest(w, r) {
 		return
 	}
 	var req overlay.HUDState
@@ -455,8 +520,11 @@ func (s *Server) handleLocalOverlayHUD(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLocalOverlayAnnotation(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) {
+	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
 		writeError(w, http.StatusForbidden, "loopback_only", "local overlay bridge is restricted to the local Desktop App")
+		return
+	}
+	if !rejectCrossOriginLoopbackRequest(w, r) {
 		return
 	}
 	var ev protocol.AnnotationEvent
@@ -475,8 +543,11 @@ func (s *Server) handleLocalOverlayAnnotation(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleLocalOverlayCursor(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) {
+	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
 		writeError(w, http.StatusForbidden, "loopback_only", "local overlay bridge is restricted to the local Desktop App")
+		return
+	}
+	if !rejectCrossOriginLoopbackRequest(w, r) {
 		return
 	}
 	var ev protocol.RemoteCursorEvent
@@ -491,8 +562,11 @@ func (s *Server) handleLocalOverlayCursor(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleLocalOverlayClear(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) {
+	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
 		writeError(w, http.StatusForbidden, "loopback_only", "local overlay bridge is restricted to the local Desktop App")
+		return
+	}
+	if !rejectCrossOriginLoopbackRequest(w, r) {
 		return
 	}
 	if s.overlay != nil {
@@ -547,18 +621,26 @@ func (s *Server) buildLocalShareStatus(ctx context.Context) localShareStatusResp
 }
 
 func (s *Server) handleLocalShareStatus(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) {
+	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
 		writeError(w, http.StatusForbidden, "loopback_only", "local share status is restricted to the local Desktop App")
+		return
+	}
+	if !rejectCrossOriginLoopbackRequest(w, r) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.buildLocalShareStatus(r.Context()))
 }
 
 func (s *Server) handleLocalShareStop(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) {
+	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
 		writeError(w, http.StatusForbidden, "loopback_only", "local share stop is restricted to the local Desktop App")
 		return
 	}
+	if !rejectCrossOriginLoopbackRequest(w, r) {
+		return
+	}
+	s.localShareOpMu.Lock()
+	defer s.localShareOpMu.Unlock()
 	s.stopLocalScreenPublisher()
 	if s.injector != nil {
 		_ = s.injector.ReleaseAll(r.Context())
@@ -593,8 +675,11 @@ func parseRemoteProxyPrefix(proxyPrefix, fallbackHost string) (scheme, targetHos
 // the encoded H.264/VP8 + Opus stream directly into a remote TailAssist room's
 // HostMiniSFU under participant_id = "p_share_<participantID>".
 func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackCaller(r) {
+	if !isLoopbackCaller(r) || !isLoopbackHostHeader(r.Host) {
 		writeError(w, http.StatusForbidden, "loopback_only", "local screen publisher is restricted to the local Desktop App")
+		return
+	}
+	if !rejectCrossOriginLoopbackRequest(w, r) {
 		return
 	}
 	if s.capturer == nil {
@@ -620,6 +705,11 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_remote_target", err.Error())
 		return
 	}
+
+	// Serialize share lifecycle operations so concurrent starts cannot
+	// interleave capturer/PeerConnection creation and orphan resources.
+	s.localShareOpMu.Lock()
+	defer s.localShareOpMu.Unlock()
 
 	// Stop any previous local share cleanly before starting a new one.
 	s.stopLocalScreenPublisher()
@@ -735,8 +825,16 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 	}
 	pub.codec = detectedCodec
 
-	// Create Pion WebRTC PeerConnection and attach sendonly screen video + audio tracks.
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
+	// Create Pion WebRTC PeerConnection using TailAssist's full MediaEngine
+	// (H.264 High/Baseline Level 5.2, H.265/HEVC, VP8, Opus) so native member
+	// screen-share matches host capture codecs across Linux, macOS, and Windows.
+	pionAPI, err := rtc.NewPionAPI(false)
+	if err != nil {
+		pub.close(s.capturer)
+		writeError(w, http.StatusInternalServerError, "rtc_init_failed", err.Error())
+		return
+	}
+	pc, err := pionAPI.NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
 	if err != nil {
 		pub.close(s.capturer)
 		writeError(w, http.StatusInternalServerError, "rtc_init_failed", err.Error())
@@ -823,7 +921,7 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 
 	// Dial the remote room's signaling WebSocket as p_share_<participantID>.
 	pubPeerID := rtc.PeerScreenPublisherPrefix + req.ParticipantID
-	wsConn, dialErr := s.dialRemoteShareWS(r.Context(), httpClient, scheme, targetHost, hostOnly, useTsnet, req.RoomID, pubPeerID, req.Token)
+	wsConn, dialErr := s.dialRemoteShareWS(r.Context(), httpClient, scheme, targetHost, hostOnly, useTsnet, req.RoomID, pubPeerID, req.Token, req.SessionToken)
 	if dialErr != nil {
 		pub.close(s.capturer)
 		writeError(w, http.StatusBadGateway, "remote_ws_failed", fmt.Sprintf("unable to connect screen publisher to room: %v", dialErr))
@@ -1020,7 +1118,7 @@ func (s *Server) dialRemoteShareWS(
 	client *http.Client,
 	scheme, targetHost, hostOnly string,
 	useTsnet bool,
-	roomID, pubPeerID, token string,
+	roomID, pubPeerID, token, sessionToken string,
 ) (*websocket.Conn, error) {
 	dialOne := func(sScheme, host string) (*websocket.Conn, error) {
 		wsScheme := "ws"
@@ -1029,6 +1127,9 @@ func (s *Server) dialRemoteShareWS(
 		}
 		q := url.Values{}
 		q.Set("participant_id", pubPeerID)
+		if sessionToken != "" {
+			q.Set("session_token", sessionToken)
+		}
 		q.Set("token", token)
 		wsURL := fmt.Sprintf("%s://%s/api/rooms/%s/ws?%s", wsScheme, host, url.PathEscape(roomID), q.Encode())
 
@@ -1060,5 +1161,8 @@ func (s *Server) dialRemoteShareWS(
 }
 
 func stripPort443(host string) string {
-	return strings.TrimSuffix(host, ":443")
+	if h, port, err := net.SplitHostPort(host); err == nil && port == "443" {
+		return formatHostWithoutPort(h)
+	}
+	return host
 }

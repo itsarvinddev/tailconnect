@@ -29,6 +29,10 @@ New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
 $Files = @(
   "tailassist-desktop.exe",
   "tailassist-agent.exe",
+  "tailassist-updater.exe",
+  "tailassist-windows-service.exe",
+  "Install-RemoteUnlock.ps1",
+  "Install-VirtualDisplay.ps1",
   "tailassist-desktop.exe.manifest",
   "ffmpeg.exe",
   "tailassist.ico",

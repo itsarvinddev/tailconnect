@@ -54,7 +54,7 @@ func TestBuildWindowsCaptureArgs_GDIGrabFallback(t *testing.T) {
 		UseDDAGrab:  false,
 	})
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"-f gdigrab", "-offset_x 1920", "-video_size 2560x1440", "-c:v libx264", "-profile:v high", "-tune zerolatency", "sliced-threads=0:repeat-headers=1:qpmax=28", "-color_primaries bt709", "-g 30"} {
+	for _, want := range []string{"-f gdigrab", "-offset_x 1920", "-video_size 2560x1440", "-c:v libx264", "-profile:v baseline", "-tune zerolatency", "sliced-threads=0:repeat-headers=1:qpmax=28", "-color_primaries bt709", "-g 30"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected args %q to contain %q", joined, want)
 		}
@@ -71,10 +71,14 @@ func TestBuildWindowsCaptureArgs_GDIGrabFallback(t *testing.T) {
 		H265Encoder: "hevc_nvenc",
 		UseDDAGrab:  true,
 	}), " ")
-	for _, want := range []string{"ddagrab=output_idx=0:framerate=60:draw_mouse=1:output_fmt=auto", "min(3840\\,iw):min(2160\\,ih)", "format=p010le", "-c:v hevc_nvenc", "-profile:v main10", "-color_primaries bt2020", "-color_trc smpte2084", "-f hevc"} {
+	for _, want := range []string{"ddagrab=output_idx=0:framerate=60:draw_mouse=1:output_fmt=bgra", "min(3840\\,iw):min(2160\\,ih)", "format=nv12", "-c:v hevc_nvenc", "-profile:v main", "-color_primaries bt709", "-color_trc bt709", "-f hevc"} {
 		if !strings.Contains(hdrArgs, want) {
 			t.Fatalf("expected HDR Windows args %q to contain %q", hdrArgs, want)
 		}
+	}
+
+	if strings.Contains(hdrArgs, "smpte2084") || strings.Contains(hdrArgs, "main10") {
+		t.Fatal("unverified source must not be labelled HDR")
 	}
 
 	defaultBitrate := strings.Join(buildWindowsCaptureArgs(windowsCaptureArgSpec{
@@ -126,5 +130,82 @@ func TestBuildWindowsCaptureArgs_GDIGrabFallback(t *testing.T) {
 	}), " ")
 	if !strings.Contains(hiddenGDI, "-draw_mouse 0") {
 		t.Fatalf("expected gdigrab HideCursor args to contain -draw_mouse 0, got %q", hiddenGDI)
+	}
+}
+
+func TestBuildWindowsCaptureArgs_H264AMFConstrainedBaseline(t *testing.T) {
+	args := buildWindowsCaptureArgs(windowsCaptureArgSpec{
+		DisplayID:   "display-0",
+		FPS:         60,
+		BitrateKbps: 8000,
+		UseH264:     true,
+		H264Encoder: "h264_amf",
+		UseDDAGrab:  true,
+	})
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"-c:v h264_amf", "-usage ultralowlatency", "-quality speed", "-bf 0", "-profile:v constrained_baseline", "-pix_fmt nv12", "-f h264"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected h264_amf args %q to contain %q", joined, want)
+		}
+	}
+	if strings.Contains(joined, "-profile:v baseline") {
+		t.Fatalf("h264_amf must use constrained_baseline, not baseline: %q", joined)
+	}
+}
+
+func TestWindowsDisplayMatchingOrderingAndNegativeGDICoords(t *testing.T) {
+	raw := []DisplayInfo{
+		{ID: "display-0", Name: `\\.\DISPLAY5`, X: -1920, Y: -200, Width: 1920, Height: 1080, Primary: false},
+		{ID: "display-1", Name: `\\.\DISPLAY1`, X: 0, Y: 0, Width: 2560, Height: 1440, Primary: true},
+	}
+	ordered := orderWindowsDisplays(raw)
+	if len(ordered) != 2 || ordered[0].ID != "display-0" || !ordered[0].Primary || ordered[0].Name != `\\.\DISPLAY1` {
+		t.Fatalf("primary monitor must be ordered first as display-0: %+v", ordered)
+	}
+	if ordered[1].ID != "display-1" || ordered[1].Name != `\\.\DISPLAY5` || ordered[1].X != -1920 || ordered[1].Y != -200 {
+		t.Fatalf("secondary monitor coordinates/name must be preserved: %+v", ordered)
+	}
+
+	// Match by Win32 device name (case-insensitive) and by display-N ID.
+	byDevice, ok := findWindowsDisplay(ordered, `\\.\display5`)
+	if !ok || byDevice.ID != "display-1" || byDevice.X != -1920 || byDevice.Y != -200 {
+		t.Fatalf("findWindowsDisplay by Win32 device name = (%+v, %v)", byDevice, ok)
+	}
+	byID, ok := findWindowsDisplay(ordered, "display-1")
+	if !ok || byID.Name != `\\.\DISPLAY5` {
+		t.Fatalf("findWindowsDisplay by display-N = (%+v, %v)", byID, ok)
+	}
+
+	// ddagrab output_idx uses the resolved Target.ID index even when DisplayID is a Win32 name.
+	ddaArgs := strings.Join(buildWindowsCaptureArgs(windowsCaptureArgSpec{
+		DisplayID:   `\\.\DISPLAY5`,
+		Target:      &byDevice,
+		FPS:         60,
+		BitrateKbps: 6000,
+		UseH264:     true,
+		H264Encoder: "h264_nvenc",
+		UseDDAGrab:  true,
+	}), " ")
+	if !strings.Contains(ddaArgs, "ddagrab=output_idx=1:") {
+		t.Fatalf("expected ddagrab output_idx=1 for matched Win32 display, got %q", ddaArgs)
+	}
+	if got := parseWindowsDisplayIndex(`\\.\DISPLAY2`); got != 1 {
+		t.Fatalf("parseWindowsDisplayIndex(\\\\.\\DISPLAY2) = %d, want 1", got)
+	}
+
+	// gdigrab fallback preserves negative virtual-desktop offsets and exact monitor bounds.
+	gdiArgs := strings.Join(buildWindowsCaptureArgs(windowsCaptureArgSpec{
+		DisplayID:   `\\.\DISPLAY5`,
+		Target:      &byDevice,
+		FPS:         60,
+		BitrateKbps: 6000,
+		UseH264:     true,
+		H264Encoder: "h264_amf",
+		UseDDAGrab:  false,
+	}), " ")
+	for _, want := range []string{"-f gdigrab", "-offset_x -1920", "-offset_y -200", "-video_size 1920x1080", "-profile:v constrained_baseline"} {
+		if !strings.Contains(gdiArgs, want) {
+			t.Fatalf("expected negative-offset gdigrab args %q to contain %q", gdiArgs, want)
+		}
 	}
 }

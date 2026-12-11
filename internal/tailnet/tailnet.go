@@ -29,6 +29,15 @@ var (
 // collides with the Private Tailnet ListenTLS listener on :443.
 const DefaultFunnelAddr = ":8443"
 
+// DefaultFunnelTURNAddr uses Tailscale Funnel's port 10000 for the embedded
+// self-hosted TURN-over-TLS relay (`turns:<magicDNS>:10000?transport=tcp`),
+// allowing WebRTC voice, camera, and screen-share to traverse double Symmetric
+// NAT / CGNAT with zero third-party TURN servers.
+const (
+	DefaultFunnelTURNPort = 10000
+	DefaultFunnelTURNAddr = ":10000"
+)
+
 // WhoIsIdentity captures verified Tailscale peer identity resolved via LocalClient.WhoIs.
 type WhoIsIdentity struct {
 	NodeStableID string   `json:"node_stable_id"`
@@ -122,6 +131,13 @@ type Node interface {
 	Peers(ctx context.Context) ([]PeerInfo, error)
 	StartLogin(ctx context.Context) (string, error)
 	Status() NodeStatus
+}
+
+// ExtraFunnelNode is optionally implemented by tailnet nodes that support
+// opening secondary Tailscale Funnel ports (e.g. :10000 for embedded TURN-over-TLS)
+// alongside the primary HTTPS guest signaling port (:8443).
+type ExtraFunnelNode interface {
+	ListenFunnelExtra(cfg FunnelConfig) (net.Listener, error)
 }
 
 // DeviceInviteRequest models Tailscale REST API v2 POST /api/v2/device/{deviceId}/device-invites.

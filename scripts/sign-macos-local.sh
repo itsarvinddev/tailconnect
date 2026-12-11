@@ -8,6 +8,7 @@ set -euo pipefail
 #
 # Usage: ./scripts/sign-macos-local.sh [/Applications/TailAssist.app] [identity]
 APP_PATH="${1:-/Applications/TailAssist.app}"
+APP_PATH="${APP_PATH%/}"
 IDENTITY="${2:-}"
 
 if [ "$(uname -s)" != "Darwin" ]; then
@@ -21,7 +22,10 @@ if [ ! -d "$APP_PATH" ]; then
 fi
 
 if [ -z "$IDENTITY" ]; then
-  IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Developer ID Application|Apple Development/ { print $2; exit }')"
+  IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Developer ID Application/ { print $2; exit }')"
+fi
+if [ -z "$IDENTITY" ]; then
+  IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ { print $2; exit }')"
 fi
 
 if [ -z "$IDENTITY" ]; then
@@ -30,9 +34,16 @@ if [ -z "$IDENTITY" ]; then
 fi
 
 echo "==> Signing $APP_PATH with: $IDENTITY"
-for bin in tailassist-desktop tailassist-agent tailassist-hid TailAssist; do
+xattr -cr "$APP_PATH"
+for bin in tailassist-desktop tailassist-agent tailassist-updater tailassist-hid tailassist-display tailassist-unlock-service tailassist-unlock-client TailAssist; do
   if [ -f "$APP_PATH/Contents/MacOS/$bin" ]; then
-    codesign --force --sign "$IDENTITY" "$APP_PATH/Contents/MacOS/$bin"
+    sign_identifier="$bin"
+    case "$bin" in
+      tailassist-unlock-service) sign_identifier="dev.itsarvind.tailassist.unlock-service" ;;
+      tailassist-unlock-client) sign_identifier="dev.itsarvind.tailassist.unlock-client" ;;
+      TailAssist) sign_identifier="dev.itsarvind.tailassist" ;;
+    esac
+    codesign --force --identifier "$sign_identifier" --sign "$IDENTITY" "$APP_PATH/Contents/MacOS/$bin"
   fi
 done
 codesign --force --sign "$IDENTITY" "$APP_PATH"

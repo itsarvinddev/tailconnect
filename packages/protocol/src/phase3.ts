@@ -40,6 +40,7 @@ export interface TransferRecord {
   destination?: TransferDestination;
   relative_path?: string;
   delivered_path?: string;
+  delivery_error?: string;
   created_at: string;
   updated_at: string;
 }

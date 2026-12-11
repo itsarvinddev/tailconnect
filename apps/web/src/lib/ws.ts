@@ -1,5 +1,6 @@
 import type { SignalEnvelope } from '@tailassist/protocol';
 import { api } from './api';
+import { clearParticipantSession, clearRoomParticipantSessions } from './participantSession';
 
 export type SignalingSocketState = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
@@ -84,6 +85,11 @@ export class SignalingSocket {
       if (event.code === 1001 || event.code === 1008) {
         this.disposed = true;
         this.detachListeners();
+        if (event.code === 1001) {
+          clearRoomParticipantSessions(this.opts.roomId);
+        } else {
+          clearParticipantSession(this.opts.roomId, this.opts.participantId);
+        }
         this.opts.onStateChange?.('closed');
         return;
       }

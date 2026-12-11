@@ -14,6 +14,8 @@ export interface ManagedDisplay {
   modes: DisplayMode[];
 }
 export interface DisplayManagerStatus {
+  can_install_driver?: boolean;
+  driver_installed?: boolean;
   backend: string;
   can_create: boolean;
   can_set_mode: boolean;
@@ -21,7 +23,11 @@ export interface DisplayManagerStatus {
   displays: ManagedDisplay[];
 }
 
-async function displayRequest<T>(path: string, method = 'GET', mode?: DisplayMode): Promise<T> {
+async function displayRequest<T>(
+  path: string,
+  method = 'GET',
+  mode?: DisplayMode | { approve: boolean },
+): Promise<T> {
   const res = await fetch(resolveApiPath(path), {
     method,
     headers: { 'Content-Type': 'application/json' },
@@ -34,6 +40,8 @@ async function displayRequest<T>(path: string, method = 'GET', mode?: DisplayMod
   return res.json();
 }
 export const displayManager = {
+  installDriver: () =>
+    displayRequest<DisplayManagerStatus>('/api/displays/driver/install', 'POST', { approve: true }),
   status: () => displayRequest<DisplayManagerStatus>('/api/displays/manage'),
   create: (mode: DisplayMode) =>
     displayRequest<ManagedDisplay>('/api/displays/virtual', 'POST', mode),
@@ -58,12 +66,16 @@ export function matchingDisplayMode(
 }
 export function viewerDisplayMode(width: number, height: number, scale: number): DisplayMode {
   return {
-    width: Math.max(320, Math.min(4096, Math.round(width))),
-    height: Math.max(200, Math.min(4096, Math.round(height))),
+    width: Number.isFinite(width) ? Math.round(width) : 0,
+    height: Number.isFinite(height) ? Math.round(height) : 0,
     scale: scale >= 1.5 ? 2 : 1,
     refresh_hz: 60,
   };
 }
 export function formatManagedMode(m: DisplayMode): string {
   return `${m.width} × ${m.height} · ${m.scale}× · ${Math.round(m.refresh_hz)} Hz`;
+}
+
+export function displayModeKey(m: DisplayMode): string {
+  return [m.width, m.height, m.scale, m.refresh_hz].join(':');
 }

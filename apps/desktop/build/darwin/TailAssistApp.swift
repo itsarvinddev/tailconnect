@@ -7,8 +7,45 @@ import CoreVideo
 import Darwin
 import Foundation
 import ScreenCaptureKit
+import Security
+import ServiceManagement
 import VideoToolbox
 import WebKit
+
+private struct NativeRuntimeConfiguration {
+    let dashboardURL: URL
+    let bridgeDirectory: URL
+    let logsDirectory: URL
+
+    init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+        var dashboard = URL(string: "http://127.0.0.1:7443")!
+        if let address = environment["TAILASSIST_ADDR"],
+           var components = URLComponents(string: "http://" + address),
+           let port = components.port, (1...65535).contains(port),
+           components.user == nil, components.password == nil,
+           components.path.isEmpty, components.query == nil, components.fragment == nil {
+            let host = (components.host ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+            if ["127.0.0.1", "localhost", "::1", "0.0.0.0", "::"].contains(host) {
+                if host == "0.0.0.0" { components.host = "127.0.0.1" }
+                if host == "::" { components.host = "[::1]" }
+                if let url = components.url { dashboard = url }
+            }
+        }
+        dashboardURL = dashboard
+        if let dataDir = environment["TAILASSIST_DATA_DIR"], !dataDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let root = URL(fileURLWithPath: (dataDir as NSString).expandingTildeInPath, isDirectory: true)
+            bridgeDirectory = root.appendingPathComponent("native", isDirectory: true)
+            logsDirectory = root.appendingPathComponent("logs", isDirectory: true)
+        } else {
+            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches")
+            bridgeDirectory = caches.appendingPathComponent("TailAssist", isDirectory: true)
+            let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library")
+            logsDirectory = library.appendingPathComponent("Logs/TailAssist", isDirectory: true)
+        }
+    }
+}
 
 private struct HealthPayload: Decodable {
     let status: String?
@@ -23,8 +60,9 @@ private struct HealthPayload: Decodable {
 }
 
 final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
-    private let dashboardURL = URL(string: "http://127.0.0.1:7443")!
-    private let healthURL = URL(string: "http://127.0.0.1:7443/api/health")!
+    private let runtime = NativeRuntimeConfiguration()
+    private var dashboardURL: URL { runtime.dashboardURL }
+    private var healthURL: URL { dashboardURL.appendingPathComponent("api/health") }
 
     private var mainWindow: NSWindow?
     private var webView: WKWebView?
@@ -44,8 +82,10 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     private var overlayServer: NativeOverlaySocketServer?
     private var overlaySocketPath: String?
     private var isQuitting = false
+    private let updateShutdownNonce = UUID().uuidString + UUID().uuidString
     private var loadedInitialURL = false
     private var consecutiveRestarts = 0
+    private var activeDownloads: [ObjectIdentifier: URL] = [:]
     private var remoteKeyboardActive = false
     private var localKeyMonitor: Any?
     private var lastMonitoredModifiers: NSEvent.ModifierFlags = []
@@ -53,9 +93,39 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Single-instance check: activate existing TailAssist window instead of spawning a second instance.
         if let bundleID = Bundle.main.bundleIdentifier {
+            let env = ProcessInfo.processInfo.environment
+            let isIsolatedInstance =
+                !(env["TAILASSIST_DATA_DIR"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                !(env["TAILASSIST_ADDR"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let ownBundleURL = Bundle.main.bundleURL.standardizedFileURL
             let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-                .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
-            if let existing = others.first {
+                .filter { app in
+                    guard app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return false }
+                    if isIsolatedInstance {
+                        return app.bundleURL?.standardizedFileURL == ownBundleURL
+                    }
+                    return true
+                }
+            let waitForSiblings = env["TAILASSIST_UPDATE_WAIT_SIBLINGS"] == "1"
+            let updateStart = waitForSiblings ||
+                (!(env["TAILASSIST_UPDATE_READY_PATH"] ?? "").isEmpty &&
+                    (env["TAILASSIST_UPDATE_READY_NONCE"] ?? "").count == 64)
+            if updateStart && !others.isEmpty {
+                // The updater waits for the engine's exact lifetime pipe. Its
+                // enclosing native UI may still be releasing capture/HID sockets.
+                // Wait for those specific applications to exit before touching
+                // bridge paths or applying the normal single-instance behavior.
+                let deadline = Date().addingTimeInterval(25)
+                while others.contains(where: { !$0.isTerminated }) && Date() < deadline {
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+                }
+                if others.contains(where: { !$0.isTerminated }) {
+                    NSLog("TailAssist update startup: previous application has not exited")
+                    NSApp.terminate(nil)
+                    return
+                }
+            }
+            if !updateStart, let existing = others.first {
                 existing.activate(options: [.activateIgnoringOtherApps])
                 NSApp.terminate(nil)
                 return
@@ -99,9 +169,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     }
 
     private func startNativeBridges() {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches")
-        let dir = caches.appendingPathComponent("TailAssist", isDirectory: true)
+        let dir = runtime.bridgeDirectory
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
 
         let hidPath = dir.appendingPathComponent("hid.sock").path
@@ -119,7 +187,17 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         }
 
         let ovPath = dir.appendingPathComponent("overlay.sock").path
-        let ovSrv = NativeOverlaySocketServer(socketPath: ovPath)
+        let ovSrv = NativeOverlaySocketServer(socketPath: ovPath, updateNonce: updateShutdownNonce, secureSetup: { [weak self] action, completion in
+            guard let self else { completion(false, "Native application is closing"); return }
+            self.configureSecureDesktop(action, completion: completion)
+        }) { [weak self] in
+            // This is an intentional whole-bundle update. Disable crash restart
+            // before the Go engine exits and before the helper replaces the app.
+            self?.isQuitting = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                NSApp.terminate(nil)
+            }
+        }
         if ovSrv.start() {
             overlayServer = ovSrv
             overlaySocketPath = ovPath
@@ -294,6 +372,12 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
     // MARK: - WKNavigationDelegate & WKDownloadDelegate
 
+    private func isLoopbackHost(_ host: String?) -> Bool {
+        guard let host else { return false }
+        let normalized = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+        return normalized == "127.0.0.1" || normalized == "localhost" || normalized == "::1"
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else {
             decisionHandler(.allow)
@@ -301,7 +385,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         }
         // Keep local TailAssist UI inside the native window; open external links
         // (e.g. Tailscale SSO login) in the system browser.
-        if url.scheme == "about" || url.host == "127.0.0.1" || url.host == "localhost" {
+        if url.scheme == "about" || isLoopbackHost(url.host) {
             if navigationAction.shouldPerformDownload {
                 decisionHandler(.download)
             } else {
@@ -352,18 +436,40 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             dest = downloadsDir.appendingPathComponent(candidate)
             counter += 1
         }
+        activeDownloads[ObjectIdentifier(download)] = dest
         completionHandler(dest)
     }
 
     func downloadDidFinish(_ download: WKDownload) {
-        // File saved cleanly to ~/Downloads.
+        let key = ObjectIdentifier(download)
+        let dest = activeDownloads.removeValue(forKey: key)
+        if let name = dest?.lastPathComponent,
+           let encoded = try? JSONSerialization.data(withJSONObject: ["name": name, "path": dest?.path ?? ""]),
+           let json = String(data: encoded, encoding: .utf8) {
+            let js = "window.dispatchEvent(new CustomEvent('tailassist:download-saved',{detail:\(json)}));"
+            webView?.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        let key = ObjectIdentifier(download)
+        let dest = activeDownloads.removeValue(forKey: key)
+        let payload: [String: String] = [
+            "name": dest?.lastPathComponent ?? "file",
+            "error": error.localizedDescription,
+        ]
+        if let encoded = try? JSONSerialization.data(withJSONObject: payload),
+           let json = String(data: encoded, encoding: .utf8) {
+            let js = "window.dispatchEvent(new CustomEvent('tailassist:download-failed',{detail:\(json)}));"
+            webView?.evaluateJavaScript(js, completionHandler: nil)
+        }
     }
 
     // MARK: - WKUIDelegate (WebRTC mic/cam, native file picker, external popups)
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = navigationAction.request.url {
-            if url.host == "127.0.0.1" || url.host == "localhost" {
+            if isLoopbackHost(url.host) {
                 webView.load(URLRequest(url: url))
             } else {
                 NSWorkspace.shared.open(url)
@@ -389,7 +495,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
     @available(macOS 12.0, *)
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType, decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-        if origin.host == "127.0.0.1" || origin.host == "localhost" {
+        if isLoopbackHost(origin.host) {
             decisionHandler(.grant)
         } else {
             decisionHandler(.prompt)
@@ -520,9 +626,38 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     }
 
     private func logsDirectoryURL() -> URL {
-        let base = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library")
-        return base.appendingPathComponent("Logs/TailAssist", isDirectory: true)
+        return runtime.logsDirectory
+    }
+
+    private func configureSecureDesktop(_ action: String, completion: @escaping (Bool, String?) -> Void) {
+        let service = SMAppService.daemon(plistName: "dev.itsarvind.tailassist.unlock.plist")
+        let failure: (Error) -> Void = { error in
+            let detail = error as NSError
+            completion(false, "\(detail.localizedDescription) (\(detail.domain):\(detail.code))")
+        }
+        switch action {
+        case "register":
+            do { try service.register(); completion(true, nil) }
+            catch {
+                // A daemon registration can return EPERM while successfully
+                // recording a pending OS approval. Keep that reviewable state.
+                if service.status == .requiresApproval { completion(true, nil) }
+                else { failure(error) }
+            }
+        case "unregister":
+            if service.status == .notRegistered || service.status == .notFound {
+                completion(true, nil)
+                return
+            }
+            Task { @MainActor in
+                do { try await service.unregister(); completion(true, nil) } catch { failure(error) }
+            }
+        case "open_settings":
+            SMAppService.openSystemSettingsLoginItems()
+            completion(true, nil)
+        default:
+            completion(false, "Unsupported native setup action")
+        }
     }
 
     private func openLogHandle() -> FileHandle? {
@@ -551,15 +686,24 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         } else {
             env["PATH"] = extraPath
         }
-        if let sockPath = hidSocketPath {
+        if hidServer != nil, let sockPath = hidSocketPath {
             env["TAILASSIST_DARWIN_HID_SOCK"] = sockPath
+        } else {
+            env.removeValue(forKey: "TAILASSIST_DARWIN_HID_SOCK")
         }
-        if let capPath = captureSocketPath {
+        if captureServer != nil, let capPath = captureSocketPath {
             env["TAILASSIST_DARWIN_CAPTURE_SOCK"] = capPath
+        } else {
+            env.removeValue(forKey: "TAILASSIST_DARWIN_CAPTURE_SOCK")
         }
-        if let ovPath = overlaySocketPath {
+        if overlayServer != nil, let ovPath = overlaySocketPath {
             env["TAILASSIST_DARWIN_OVERLAY_SOCK"] = ovPath
+            env["TAILASSIST_NATIVE_UPDATE_NONCE"] = updateShutdownNonce
+        } else {
+            env.removeValue(forKey: "TAILASSIST_DARWIN_OVERLAY_SOCK")
+            env.removeValue(forKey: "TAILASSIST_NATIVE_UPDATE_NONCE")
         }
+        env.removeValue(forKey: "TAILASSIST_UPDATE_WAIT_SIBLINGS")
         proc.environment = env
 
         if let fh = openLogHandle() {
@@ -700,10 +844,19 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     }
 
     @objc private func promptAccessibility(_ sender: Any?) {
-        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(opts)
-        if let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(settingsURL)
+        DispatchQueue.global(qos: .userInitiated).async {
+            if !AXIsProcessTrusted() && !CGPreflightPostEventAccess() {
+                resetOwnStaleTCCEntry(service: "Accessibility")
+                Thread.sleep(forTimeInterval: 0.12)
+            }
+            DispatchQueue.main.async {
+                let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                _ = AXIsProcessTrustedWithOptions(opts)
+                _ = CGRequestPostEventAccess()
+                if let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                    NSWorkspace.shared.open(settingsURL)
+                }
+            }
         }
     }
 
@@ -781,12 +934,66 @@ private func isDarwinModifierKeyCode(_ keyCode: UInt16) -> Bool {
     return darwinModifierFlag(for: keyCode) != nil
 }
 
+// MARK: - Code Signature Inspection & Stale TCC Recovery
+
+private struct SelfCodeSignatureInfo {
+    let signed: Bool
+    let adhoc: Bool
+    let teamID: String
+}
+
+private let cachedSelfCodeSignature: SelfCodeSignatureInfo = {
+    var code: SecCode?
+    guard SecCodeCopySelf([], &code) == errSecSuccess, let selfCode = code else {
+        return SelfCodeSignatureInfo(signed: false, adhoc: true, teamID: "")
+    }
+    var staticCode: SecStaticCode?
+    guard SecCodeCopyStaticCode(selfCode, [], &staticCode) == errSecSuccess, let sc = staticCode else {
+        return SelfCodeSignatureInfo(signed: false, adhoc: true, teamID: "")
+    }
+    var infoCF: CFDictionary?
+    let flags = SecCSFlags(rawValue: kSecCSSigningInformation)
+    guard SecCodeCopySigningInformation(sc, flags, &infoCF) == errSecSuccess,
+          let info = infoCF as? [String: Any] else {
+        return SelfCodeSignatureInfo(signed: false, adhoc: true, teamID: "")
+    }
+    let teamID = (info[kSecCodeInfoTeamIdentifier as String] as? String) ?? ""
+    let csFlags = (info[kSecCodeInfoFlags as String] as? UInt32) ?? 0
+    let isAdhoc = ((csFlags & SecCodeSignatureFlags.adhoc.rawValue) != 0) || teamID.isEmpty
+    return SelfCodeSignatureInfo(signed: !isAdhoc, adhoc: isAdhoc, teamID: teamID)
+}()
+
+/// Clears a stale/mismatched TCC entry ONLY for this app's own bundle ID when
+/// macOS currently reports the permission as NOT granted, so upgrading from an
+/// older unsigned/ad-hoc build never forces the user to manually click '-' and
+/// '+' in System Settings.
+private func resetOwnStaleTCCEntry(service: String) {
+    guard let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty else { return }
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+    proc.arguments = ["reset", service, bundleID]
+    proc.standardOutput = FileHandle.nullDevice
+    proc.standardError = FileHandle.nullDevice
+    do {
+        try proc.run()
+        let deadline = Date().addingTimeInterval(2.0)
+        while proc.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        if proc.isRunning {
+            proc.terminate()
+        }
+    } catch {
+        // Ignore if tccutil is unavailable; AX/Screen prompt still runs next.
+    }
+}
+
 private final class NativeHIDSocketServer {
     private let socketPath: String
     private var listenFD: Int32 = -1
     private var running = false
     private let stateLock = NSLock()
-    private let eventSource = CGEventSource(stateID: .hidSystemState)
+    private var cachedEventSource: CGEventSource?
     private var lastX: Double = 0.5
     private var lastY: Double = 0.5
     private var pressedButtons = Set<String>()
@@ -794,6 +1001,19 @@ private final class NativeHIDSocketServer {
 
     init(socketPath: String) {
         self.socketPath = socketPath
+    }
+
+    private func activeEventSource() -> CGEventSource? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let src = cachedEventSource {
+            return src
+        }
+        let src = CGEventSource(stateID: .hidSystemState)
+        if AXIsProcessTrusted() || CGPreflightPostEventAccess() {
+            cachedEventSource = src
+        }
+        return src
     }
 
     func start() -> Bool {
@@ -906,8 +1126,19 @@ private final class NativeHIDSocketServer {
             let ax = AXIsProcessTrusted()
             let post = CGPreflightPostEventAccess()
             let trusted = ax || post
-            return "{\"trusted\":\(trusted ? "true" : "false"),\"ax\":\(ax ? "true" : "false"),\"post_event\":\(post ? "true" : "false")}"
+            let sig = cachedSelfCodeSignature
+            let safeTeam = sig.teamID.replacingOccurrences(of: "\"", with: "")
+            return "{\"trusted\":\(trusted ? "true" : "false"),\"ax\":\(ax ? "true" : "false"),\"post_event\":\(post ? "true" : "false"),\"signed\":\(sig.signed ? "true" : "false"),\"adhoc\":\(sig.adhoc ? "true" : "false"),\"team_id\":\"\(safeTeam)\"}"
         case "prompt":
+            if AXIsProcessTrusted() || CGPreflightPostEventAccess() {
+                return "{\"trusted\":true}"
+            }
+            // Clear any stale/mismatched TCC entry (e.g. from an older ad-hoc
+            // build) for our own bundle ID before prompting, so System Settings
+            // registers the currently running TailAssist.app cleanly with zero
+            // manual '-' / '+' removal.
+            resetOwnStaleTCCEntry(service: "Accessibility")
+            Thread.sleep(forTimeInterval: 0.12)
             var trusted = false
             let sem = DispatchSemaphore(value: 0)
             DispatchQueue.main.async {
@@ -920,7 +1151,7 @@ private final class NativeHIDSocketServer {
                 trusted = ax || post
                 sem.signal()
             }
-            _ = sem.wait(timeout: .now() + 1.5)
+            _ = sem.wait(timeout: .now() + 2.0)
             return trusted ? "{\"trusted\":true}" : "{\"trusted\":false}"
         case "mouse_move":
             postMouseMove(cmd.x, cmd.y, cmd.modifiers)
@@ -1011,7 +1242,7 @@ private final class NativeHIDSocketServer {
             return
         }
 
-        if let ev = CGEvent(mouseEventSource: eventSource, mouseType: etype, mouseCursorPosition: pt, mouseButton: cbtn) {
+        if let ev = CGEvent(mouseEventSource: activeEventSource(), mouseType: etype, mouseCursorPosition: pt, mouseButton: cbtn) {
             ev.setIntegerValueField(.eventSourceUserData, value: LocalMouseTracker.injectedEventTag)
             ev.flags = flags
             LocalMouseTracker.shared.recordInjectedMouse(pt)
@@ -1048,7 +1279,7 @@ private final class NativeHIDSocketServer {
             etype = pressed ? .leftMouseDown : .leftMouseUp
             cbtn = .left
         }
-        if let ev = CGEvent(mouseEventSource: eventSource, mouseType: etype, mouseCursorPosition: pt, mouseButton: cbtn) {
+        if let ev = CGEvent(mouseEventSource: activeEventSource(), mouseType: etype, mouseCursorPosition: pt, mouseButton: cbtn) {
             // Never let remote-injected clicks hit the local-only Floating HUD
             // (which is excluded from ScreenCaptureKit capture): temporarily pass
             // mouse events straight through the HUD to the window underneath.
@@ -1082,7 +1313,7 @@ private final class NativeHIDSocketServer {
         let flags = buildFlagsLocked(modifiers)
         stateLock.unlock()
 
-        if let ev = CGEvent(keyboardEventSource: eventSource, virtualKey: CGKeyCode(keycode), keyDown: pressed) {
+        if let ev = CGEvent(keyboardEventSource: activeEventSource(), virtualKey: CGKeyCode(keycode), keyDown: pressed) {
             // macOS requires .flagsChanged for standalone modifier virtual keys
             // and requires ALWAYS setting ev.flags (even empty) so stale system
             // modifier state never leaks into subsequent keystrokes.
@@ -1104,7 +1335,7 @@ private final class NativeHIDSocketServer {
         stateLock.unlock()
 
         for code in keys {
-            if let ev = CGEvent(keyboardEventSource: eventSource, virtualKey: CGKeyCode(code), keyDown: false) {
+            if let ev = CGEvent(keyboardEventSource: activeEventSource(), virtualKey: CGKeyCode(code), keyDown: false) {
                 if isDarwinModifierKeyCode(code) {
                     ev.type = .flagsChanged
                 }
@@ -1547,9 +1778,8 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                 completion(.failure(NSError(domain: "TailAssistCapture", code: 1, userInfo: [NSLocalizedDescriptionKey: "ScreenCaptureKit returned empty shareable content"])))
                 return
             }
-            let display = content.displays.first(where: { $0.displayID == self.targetDisplayID }) ?? content.displays.first
-            guard let chosen = display else {
-                completion(.failure(NSError(domain: "TailAssistCapture", code: 2, userInfo: [NSLocalizedDescriptionKey: "No active display available for ScreenCaptureKit"])))
+            guard let chosen = content.displays.first(where: { $0.displayID == self.targetDisplayID }) else {
+                completion(.failure(NSError(domain: "TailAssistCapture", code: 2, userInfo: [NSLocalizedDescriptionKey: "Selected display is unavailable for ScreenCaptureKit"])))
                 return
             }
 
@@ -1583,7 +1813,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                     cfg.pixelFormat = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
                     cfg.colorSpaceName = CGColorSpace.itur_2100_PQ
                     if #available(macOS 15.0, *) {
-                        cfg.captureDynamicRange = .hdrLocalDisplay
+                        cfg.captureDynamicRange = .hdrCanonicalDisplay
                     }
                 } else {
                     cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
@@ -1681,7 +1911,11 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         if isHDR {
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_HEVC_Main10_AutoLevel)
+            let profileStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_HEVC_Main10_AutoLevel)
+            guard profileStatus == noErr else {
+                VTCompressionSessionInvalidate(session)
+                throw NSError(domain: "TailAssistCapture", code: Int(profileStatus), userInfo: [NSLocalizedDescriptionKey: "Hardware encoder rejected HEVC Main10 HDR"])
+            }
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_2020)
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ)
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_2020)
@@ -1691,12 +1925,9 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
         } else {
-            // H.264 High Profile (CABAC + 8x8 DCT) for sharper text and 25-35% better efficiency;
-            // fall back cleanly to Constrained Baseline if the device rejects High.
-            let profStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
-            if profStatus != noErr {
-                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel)
-            }
+            // Use a stream decodable by every negotiated Baseline/High receiver;
+            // profile changes require a separate global encoder compatibility check.
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel)
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
@@ -1709,7 +1940,11 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         let maxBytesPerSec = Int(Double(avgBits) * 1.5 / 8.0)
         let dataRateLimits: [NSNumber] = [NSNumber(value: maxBytesPerSec), NSNumber(value: 1)]
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits as CFArray)
-        VTCompressionSessionPrepareToEncodeFrames(session)
+        let prepareStatus = VTCompressionSessionPrepareToEncodeFrames(session)
+        guard prepareStatus == noErr else {
+            VTCompressionSessionInvalidate(session)
+            throw NSError(domain: "TailAssistCapture", code: Int(prepareStatus), userInfo: [NSLocalizedDescriptionKey: "Hardware encoder preparation failed"])
+        }
         if let prev = compressionSession {
             VTCompressionSessionInvalidate(prev)
         }
@@ -1752,6 +1987,10 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             self.targetFPS = clampedFPS
             self.bitrateKbps = clampedKbps
 
+            let previousWidth = self.outWidth
+            let previousHeight = self.outHeight
+            let previousMaxWidth = self.maxWidth
+            let previousMaxHeight = self.maxHeight
             var resChanged = false
             if let mw = maxWidth, let mh = maxHeight, mw > 0, mh > 0 {
                 let boundW = max(640, min(mw, 7680))
@@ -1769,7 +2008,17 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             if resChanged {
                 self.lastPixelBuffer = nil
                 self.forceNextKeyframe = true
-                try? self.setupEncoder(width: self.outWidth, height: self.outHeight)
+                do {
+                    try self.setupEncoder(width: self.outWidth, height: self.outHeight)
+                } catch {
+                    // setupEncoder retains the previous session until the new
+                    // encoder is fully prepared; keep its capture dimensions.
+                    self.outWidth = previousWidth
+                    self.outHeight = previousHeight
+                    self.maxWidth = previousMaxWidth
+                    self.maxHeight = previousMaxHeight
+                    return
+                }
                 if let activeStream = self.stream, let cfg = self.streamConfig {
                     cfg.width = self.outWidth
                     cfg.height = self.outHeight
@@ -2173,6 +2422,8 @@ private final class NativeCaptureSocketServer {
         case "request_screen":
             var ready = CGPreflightScreenCaptureAccess()
             if !ready {
+                resetOwnStaleTCCEntry(service: "ScreenCapture")
+                Thread.sleep(forTimeInterval: 0.12)
                 let sem = DispatchSemaphore(value: 0)
                 DispatchQueue.main.async {
                     // ScreenCaptureKit content query reliably registers TailAssist.app
@@ -2181,7 +2432,7 @@ private final class NativeCaptureSocketServer {
                     ready = CGRequestScreenCaptureAccess()
                     sem.signal()
                 }
-                _ = sem.wait(timeout: .now() + 1.5)
+                _ = sem.wait(timeout: .now() + 2.0)
             }
             sendJSONLine(fd, ready ? "{\"screen_ready\":true}" : "{\"screen_ready\":false}")
             Darwin.close(fd)
@@ -2236,12 +2487,14 @@ private final class NativeCaptureSocketServer {
             Darwin.close(fd)
 
         case "start":
-            stopActiveSession()
             let allDisplays = enumerateBridgeDisplays()
-            let requested = cmd.display_id ?? "display-0"
-            let targetCGID = allDisplays.first(where: { $0.0.id == requested })?.1
-                ?? allDisplays.first?.1
-                ?? CGMainDisplayID()
+            let requested = cmd.display_id == "primary" ? "display-0" : (cmd.display_id ?? "display-0")
+            guard let targetCGID = allDisplays.first(where: { $0.0.id == requested })?.1 else {
+                sendJSONLine(fd, "{\"ok\":false,\"error\":\"Selected display is no longer active\"}")
+                Darwin.close(fd)
+                return
+            }
+            stopActiveSession()
             let fps = cmd.fps ?? 60
             let maxW = cmd.max_width ?? 3840
             let maxH = cmd.max_height ?? 2160
@@ -2532,6 +2785,8 @@ private struct OverlayCursorPayload: Decodable {
 
 private struct OverlayBridgeCommand: Decodable {
     let kind: String
+    let nonce: String?
+    let action: String?
     let active: Bool?
     let paused: Bool?
     let controllers: [String]?
@@ -3438,14 +3693,35 @@ private final class NativeOverlayUIController {
 
 private final class NativeOverlaySocketServer {
     private let socketPath: String
+    private let updateNonce: String
+    private let onUpdateShutdown: (() -> Void)?
+    private let secureSetup: ((String, @escaping (Bool, String?) -> Void) -> Void)?
+
+    private final class SetupReply {
+        let lock = NSLock()
+        var data: Data?
+        func store(ok: Bool, error: String?) {
+            var response: [String: Any] = ["ok": ok]
+            if let error { response["error"] = error }
+            let encoded = try? JSONSerialization.data(withJSONObject: response)
+            lock.lock(); data = encoded; lock.unlock()
+        }
+        func read() -> Data? { lock.lock(); defer { lock.unlock() }; return data }
+    }
     private var listenFD: Int32 = -1
     private var running = false
     private let clientsLock = NSLock()
+    // Overlay subscribers that receive broadcast events (never one-shot control/update sockets).
     private var clientFDs = Set<Int32>()
+    // All currently accepted sockets; stop() uses shutdown() so handleClient() remains the sole closer.
+    private var activeFDs = Set<Int32>()
     private var uiController: NativeOverlayUIController?
 
-    init(socketPath: String) {
+    init(socketPath: String, updateNonce: String = "", secureSetup: ((String, @escaping (Bool, String?) -> Void) -> Void)? = nil, onUpdateShutdown: (() -> Void)? = nil) {
         self.socketPath = socketPath
+        self.updateNonce = updateNonce
+        self.onUpdateShutdown = onUpdateShutdown
+        self.secureSetup = secureSetup
     }
 
     func start() -> Bool {
@@ -3499,28 +3775,35 @@ private final class NativeOverlaySocketServer {
         }
 
         listenFD = fd
+        clientsLock.lock()
         running = true
+        clientsLock.unlock()
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             self?.acceptLoop()
         }
         return true
     }
 
+    private func isRunning() -> Bool {
+        clientsLock.lock()
+        defer { clientsLock.unlock() }
+        return running
+    }
+
     func stop() {
+        clientsLock.lock()
         running = false
+        clientFDs.removeAll()
+        for cfd in activeFDs {
+            Darwin.shutdown(cfd, SHUT_RDWR)
+        }
+        clientsLock.unlock()
         LocalMouseTracker.shared.stop()
         uiController?.shutdown()
         uiController = nil
         if listenFD >= 0 {
             Darwin.close(listenFD)
             listenFD = -1
-        }
-        clientsLock.lock()
-        let fds = clientFDs
-        clientFDs.removeAll()
-        clientsLock.unlock()
-        for cfd in fds {
-            Darwin.close(cfd)
         }
         unlink(socketPath)
     }
@@ -3540,16 +3823,21 @@ private final class NativeOverlaySocketServer {
     }
 
     private func acceptLoop() {
-        while running && listenFD >= 0 {
+        while isRunning() && listenFD >= 0 {
             let clientFD = Darwin.accept(listenFD, nil, nil)
             if clientFD < 0 {
-                if !running { break }
+                if !isRunning() { break }
                 continue
             }
             var noSigPipe: Int32 = 1
             setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
             clientsLock.lock()
-            clientFDs.insert(clientFD)
+            if !running {
+                clientsLock.unlock()
+                Darwin.close(clientFD)
+                break
+            }
+            activeFDs.insert(clientFD)
             clientsLock.unlock()
             DispatchQueue.global(qos: .userInteractive).async { [weak self] in
                 self?.handleClient(clientFD)
@@ -3561,31 +3849,93 @@ private final class NativeOverlaySocketServer {
         defer {
             clientsLock.lock()
             clientFDs.remove(fd)
+            activeFDs.remove(fd)
             clientsLock.unlock()
             Darwin.close(fd)
         }
+        let maxLineBytes = 1024 * 1024
         let decoder = JSONDecoder()
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 8192)
-        while running {
+        var isOverlayClient = false
+        while isRunning() {
             let n = Darwin.read(fd, &chunk, chunk.count)
             if n <= 0 { break }
             buffer.append(chunk, count: n)
+            var exceededLimit = false
             while let nlIndex = buffer.firstIndex(of: 0x0A) {
+                if nlIndex > maxLineBytes {
+                    exceededLimit = true
+                    break
+                }
                 let lineData = buffer.subdata(in: 0..<nlIndex)
                 buffer.removeSubrange(0...nlIndex)
                 if lineData.isEmpty { continue }
                 guard let cmd = try? decoder.decode(OverlayBridgeCommand.self, from: lineData) else {
                     continue
                 }
+                if cmd.kind == "quit_for_update" {
+                    guard !updateNonce.isEmpty, cmd.nonce == updateNonce else { return }
+                    DispatchQueue.main.sync { self.onUpdateShutdown?() }
+                    let ack = Array("update-shutdown-ready\n".utf8)
+                    _ = ack.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+                    return
+                }
+                if cmd.kind == "secure_desktop_setup" {
+                    guard !updateNonce.isEmpty, cmd.nonce == updateNonce,
+                          let action = cmd.action, ["register", "unregister", "open_settings"].contains(action),
+                          let secureSetup else { return }
+                    let done = DispatchSemaphore(value: 0)
+                    let reply = SetupReply()
+                    DispatchQueue.main.async {
+                        secureSetup(action) { ok, error in reply.store(ok: ok, error: error); done.signal() }
+                    }
+                    guard done.wait(timeout: .now() + 120) == .success, var data = reply.read() else { return }
+                    data.append(0x0A)
+                    data.withUnsafeBytes { bytes in
+                        var offset = 0
+                        while offset < bytes.count {
+                            let count = Darwin.write(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
+                            if count <= 0 { break }
+                            offset += count
+                        }
+                    }
+                    return
+                }
+                if !isOverlayClient {
+                    isOverlayClient = true
+                    clientsLock.lock()
+                    if running {
+                        clientFDs.insert(fd)
+                    }
+                    clientsLock.unlock()
+                }
                 uiController?.apply(cmd)
+            }
+            if exceededLimit || buffer.count > maxLineBytes {
+                break
             }
         }
     }
 }
 
+#if TAILASSIST_RUNTIME_TEST
+private let defaults = NativeRuntimeConfiguration(environment: [:])
+precondition(defaults.dashboardURL.absoluteString == "http://127.0.0.1:7443")
+for (address, expected) in [("127.0.0.1:17543", "http://127.0.0.1:17543"), ("0.0.0.0:17543", "http://127.0.0.1:17543"), ("[::1]:17543", "http://[::1]:17543"), ("[::]:17543", "http://[::1]:17543")] {
+    let value = NativeRuntimeConfiguration(environment: ["TAILASSIST_ADDR": address, "TAILASSIST_DATA_DIR": "/tmp/tailassist-config-test"])
+    precondition(value.dashboardURL.absoluteString == expected)
+    precondition(value.bridgeDirectory.path == "/tmp/tailassist-config-test/native")
+    precondition(value.logsDirectory.path == "/tmp/tailassist-config-test/logs")
+}
+for invalid in ["evil.example:7443", "127.0.0.1:0", "user@localhost:7443", "localhost:7443/unsafe"] {
+    precondition(NativeRuntimeConfiguration(environment: ["TAILASSIST_ADDR": invalid]).dashboardURL == defaults.dashboardURL)
+}
+print("native runtime configuration tests passed")
+#else
 let app = NSApplication.shared
 let delegate = TailAssistAppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.regular)
 app.run()
+#endif

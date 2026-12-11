@@ -6,7 +6,7 @@
  * native WebSocket against Chrome DevTools Protocol). Verifies three live
  * production browser invariants against the built Vite bundle:
  *
- *   1. Initial bundle split budget: landing page loads < 400 kB JS and does NOT
+ *   1. Initial bundle split budget: landing page loads < 420 KiB JS and does NOT
  *      eagerly fetch lazy SessionWorkspace / SettingsPanel chunks.
  *   2. 120 Hz synthetic pointermove burst over SessionWorkspace's live <video>
  *      stage: asserts CDP Performance.getMetrics() LayoutCount delta <= 5
@@ -19,6 +19,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -89,6 +90,7 @@ function buildMockRoom() {
   return {
     id: 'rm_cdp_bench',
     name: 'CDP Perf Bench Session',
+    direct_remote: true,
     mode: 'guest_funnel',
     token: 'tok_cdp_bench',
     pin: '123456',
@@ -217,9 +219,21 @@ window.__benchReady = true;
     if (pathname === '/api/rooms') {
       return sendJSON({ rooms: [room] });
     }
+    if (pathname === '/api/rooms/rm_cdp_bench/info') {
+      return sendJSON({
+        room_id: room.id,
+        title: 'CDP Perf Bench Session',
+        host_name: 'bench-host',
+        require_pin: true,
+        caller_known: false,
+        direct_remote: true,
+      });
+    }
     if (pathname === '/api/rooms/rm_cdp_bench/join' && req.method === 'POST') {
       return sendJSON({
         room,
+        room_id: room.id,
+        direct_remote: true,
         participant: room.participants[1],
       });
     }
@@ -233,7 +247,17 @@ window.__benchReady = true;
       return sendJSON({ transfers: [] });
     }
     if (pathname === '/api/rooms/rm_cdp_bench/meet') {
-      return sendJSON({ max_peers: 6, peer_ids: [], active_tracks: 0 });
+      return sendJSON({
+        max_peers: 6,
+        peer_ids: [],
+        active_tracks: 0,
+        share_control: {
+          active_sharer_id: 'p_host',
+          active_sharer_name: 'Host',
+          active_sharer_can_control: true,
+          controllers: ['p_guest_bench'],
+        },
+      });
     }
     if (pathname === '/api/ice') {
       return sendJSON({ ice_servers: [] });
@@ -280,6 +304,48 @@ window.__benchReady = true;
     const ext = extname(filePath);
     res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream' });
     res.end(readFileSync(filePath));
+  });
+
+  // Exercise the actual session DOM with a deterministic host-sharing state.
+  // This fixture does not emulate decoded video or measure WebRTC latency.
+  server.on('upgrade', (req, socket) => {
+    if (!req.url?.startsWith('/api/rooms/rm_cdp_bench/ws?')) {
+      socket.destroy();
+      return;
+    }
+    const accept = createHash('sha1')
+      .update(`${String(req.headers['sec-websocket-key'])}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    const payload = Buffer.from(
+      JSON.stringify({
+        version: 1,
+        type: 'permission_update',
+        room_id: room.id,
+        sender_id: 'p_host',
+        sent_at: new Date().toISOString(),
+        payload: {
+          input_granted: true,
+          room_state: {
+            direct_remote: true,
+            active_sharer_id: 'p_host',
+            active_sharer_name: 'Host',
+            active_sharer_can_control: true,
+            control_grants: { p_host: ['p_guest_bench'] },
+            members: room.participants,
+          },
+        },
+      }),
+    );
+    const header = Buffer.alloc(4);
+    header[0] = 0x81;
+    header[1] = 126;
+    header.writeUInt16BE(payload.length, 2);
+    socket.write(Buffer.concat([header, payload]));
+    socket.on('error', () => {});
+    socket.on('data', () => {});
   });
 
   return new Promise((resolvePromise) => {
@@ -501,6 +567,7 @@ async function main() {
     const landingJSTotalBytes = landingJS.reduce((acc, r) => acc + r.bytes, 0);
     const eagerlyLoadedSession = landingJS.some((r) => r.url.includes('SessionWorkspace'));
     const eagerlyLoadedSettings = landingJS.some((r) => r.url.includes('SettingsPanel'));
+    const eagerlyLoadedHostTranslations = landingJS.some((r) => /hostFeatures-/.test(r.url));
 
     // 2. Enter guest display name + 6-digit PIN and submit to mount SessionWorkspace.
     await cdp.evalJS(`
@@ -515,10 +582,16 @@ async function main() {
         setVal(inputs[0], 'CDP Bench Viewer');
         const digits = ['1', '2', '3', '4', '5', '6'];
         for (let i = 0; i < 6; i++) setVal(inputs[i + 1], digits[i]);
-        const btn = [...document.querySelectorAll('button')].find((b) => b.type === 'submit');
-        if (btn) btn.click();
+
       })()
     `);
+
+    await waitUntil(
+      () => cdp.evalJS(`Boolean(document.querySelector('button[type="submit"]:not(:disabled)'))`),
+      5000,
+      'enabled guest join button',
+    );
+    await cdp.evalJS(`document.querySelector('button[type="submit"]').click()`);
 
     // Wait for lazy SessionWorkspace chunk & live <video> stage to mount.
     const stageRect = await waitUntil(
@@ -535,7 +608,10 @@ async function main() {
         `),
       10000,
       'SessionWorkspace <video> stage',
-    );
+    ).catch(async (err) => {
+      const body = await cdp.evalJS(`document.body.innerText.slice(0,2500)`);
+      throw new Error(`${err.message}; page: ${body}`);
+    });
     await new Promise((r) => setTimeout(r, 300));
 
     // 3. Dispatch 240 synthetic pointermove events at ~120 Hz over the <video> stage.
@@ -594,6 +670,7 @@ async function main() {
         landingJSTotalKB: Number((landingJSTotalBytes / 1024).toFixed(2)),
         eagerlyLoadedSession,
         eagerlyLoadedSettings,
+        eagerlyLoadedHostTranslations,
       },
       pointerBurst120Hz: {
         eventsDispatched: burstCount,
@@ -616,6 +693,8 @@ async function main() {
     const failures = [];
     if (eagerlyLoadedSession) failures.push('SessionWorkspace chunk was eagerly loaded on landing');
     if (eagerlyLoadedSettings) failures.push('SettingsPanel chunk was eagerly loaded on landing');
+    if (eagerlyLoadedHostTranslations)
+      failures.push('Host translations were eagerly loaded on guest landing');
     if (landingJSTotalBytes > 420 * 1024) {
       failures.push(
         `Landing JS payload ${(landingJSTotalBytes / 1024).toFixed(1)} kB > 420 kB budget`,

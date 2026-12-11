@@ -33,8 +33,11 @@ func ValidateItem(item Item) error {
 		if err != nil {
 			return errors.New("invalid clipboard PNG")
 		}
-		if cfg.Width > 16384 || cfg.Height > 16384 || int64(cfg.Width)*int64(cfg.Height) > 32*1024*1024 {
+		if cfg.Width > 16384 || cfg.Height > 16384 || int64(cfg.Width)*int64(cfg.Height) > 16*1024*1024 {
 			return ErrPayloadTooLarge
+		}
+		if _, err := png.Decode(bytes.NewReader(item.Data)); err != nil {
+			return errors.New("invalid clipboard PNG")
 		}
 	} else if !utf8.Valid(item.Data) {
 		return errors.New("clipboard text is not valid UTF-8")

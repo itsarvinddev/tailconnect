@@ -26,7 +26,9 @@ func NewH265ReaderWithCodec(r io.Reader, codec string) *H265Reader {
 	if codec != "h265_hdr" {
 		codec = "h265"
 	}
-	return &H265Reader{nals: NewH264Reader(r), codecLabel: codec}
+	nals := NewH264Reader(r)
+	nals.maxNALBytes = h265MaxAccessUnitBytes
+	return &H265Reader{nals: nals, codecLabel: codec}
 }
 
 func (h *H265Reader) NextFrame(displayID string, duration time.Duration) (VideoFrame, error) {
@@ -40,6 +42,9 @@ func (h *H265Reader) NextFrame(displayID string, duration time.Duration) (VideoF
 				break
 			}
 			return VideoFrame{}, err
+		}
+		if len(nal) == 0 {
+			continue
 		}
 		if len(nal) < 2 || nal[0]&0x80 != 0 || nal[1]&7 == 0 {
 			return VideoFrame{}, errors.New("invalid HEVC NAL header")

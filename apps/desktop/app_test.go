@@ -108,6 +108,24 @@ func TestDesktopBrowserAutoOpenDecisionAndCommands(t *testing.T) {
 	if bin, args := openBrowserCommand("linux", "http://127.0.0.1:7443"); bin != "xdg-open" || len(args) != 1 {
 		t.Fatalf("unexpected linux open command: %s %v", bin, args)
 	}
+
+	braveOrder := preferredLinuxChromiumCandidates("brave-browser.desktop")
+	if len(braveOrder) == 0 || braveOrder[0] != "brave-browser" {
+		t.Fatalf("expected brave-browser prioritized for brave default, got %v", braveOrder)
+	}
+	edgeOrder := preferredLinuxChromiumCandidates("com.microsoft.Edge.desktop")
+	if len(edgeOrder) == 0 || edgeOrder[0] != "microsoft-edge" {
+		t.Fatalf("expected microsoft-edge prioritized for edge default, got %v", edgeOrder)
+	}
+	bin, _ := resolveDesktopWindowCommandForDesktop("linux", "http://127.0.0.1:7443", "brave-browser.desktop", func(name string) (string, error) {
+		if name == "google-chrome" || name == "brave-browser" {
+			return "/usr/bin/" + name, nil
+		}
+		return "", http.ErrMissingFile
+	})
+	if bin != "/usr/bin/brave-browser" {
+		t.Fatalf("expected default Chromium browser /usr/bin/brave-browser, got %q", bin)
+	}
 }
 
 func TestDesktopFilterLaunchArgsAndSingleInstanceProbe(t *testing.T) {
@@ -120,10 +138,23 @@ func TestDesktopFilterLaunchArgsAndSingleInstanceProbe(t *testing.T) {
 		t.Fatal("ephemeral port :0 should not report an existing instance")
 	}
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/health" {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer foreign.Close()
+	if _, ok := probeExistingInstance(strings.TrimPrefix(foreign.URL, "http://")); ok {
+		t.Fatal("unrelated service returning generic /api/health must not be treated as TailAssist")
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/health" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok","version":"0.2.0","host_os":"linux"}`))
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
