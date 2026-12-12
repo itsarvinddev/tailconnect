@@ -88,11 +88,12 @@ type DesktopApp struct {
 }
 
 type desktopAppOptions struct {
-	OnUpdateReady    func()
-	DisableTelemetry bool
-	DisableOverlay   bool
-	EnableTailcat    bool
-	TailcatDERPMap   string
+	OnUpdateReady     func()
+	DisableTelemetry  bool
+	DisableOverlay    bool
+	EnableTailcat     bool
+	TailcatUnattended bool
+	TailcatDERPMap    string
 }
 
 // NewDesktopApp wires the TailAssist runtime (either --dev-local or embedded tsnet)
@@ -246,15 +247,23 @@ func newDesktopAppWithOptions(cfg config.Config, opts desktopAppOptions) *Deskto
 	mux.Handle("/api/", api)
 	mux.Handle("/", webui.Handler())
 
+	peerMux := api.PeerHandler(mux)
+
 	if err := api.ConfigureDirectNetwork(cfg.DataDir, mux, os.Getenv("TAILASSIST_DIRECT_ADDR")); err != nil {
 		logger.Warn("Direct Network unavailable", "error", err)
 	}
-	if err := api.ConfigureTailcat(mux, opts.EnableTailcat, opts.TailcatDERPMap); err != nil {
+	var tailcatRequireApproval *bool
+	if opts.TailcatUnattended {
+		reqApp := false
+		tailcatRequireApproval = &reqApp
+	}
+	if err := api.ConfigureTailcat(cfg.DataDir, peerMux, opts.EnableTailcat, opts.TailcatDERPMap, tailcatRequireApproval); err != nil {
 		logger.Warn("Tailcat P2P unavailable", "error", err)
 	} else if tcSt := api.TailcatStatus(); tcSt.Enabled {
 		logger.Info("Tailcat zero-account P2P active",
 			"address", tcSt.Address,
 			"region", tcSt.DERPRegion,
+			"require_approval", tcSt.RequireApproval,
 			"connect_cmd", tcSt.CLICommand,
 		)
 	}
@@ -277,7 +286,7 @@ func newDesktopAppWithOptions(cfg config.Config, opts desktopAppOptions) *Deskto
 		API:           api,
 		RootMux:       mux,
 		GuestMux:      guestMux,
-		PeerMux:       api.PeerHandler(mux),
+		PeerMux:       peerMux,
 		StartedAt:     started,
 	}
 }

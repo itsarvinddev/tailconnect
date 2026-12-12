@@ -59,12 +59,14 @@ func TestSlimAgentPrivacyAndDirectNetworkCLI(t *testing.T) {
 			})
 		case "/api/network/tailcat":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"enabled":         true,
-				"address":         "tcSampleAddr123",
-				"derp_region":     "New York (nyc)",
-				"connected_peers": 1,
-				"turn_active":     true,
-				"cli_command":     "tailassist-agent connect tcSampleAddr123",
+				"enabled":          true,
+				"address":          "tcSampleAddr123",
+				"derp_region":      "New York (nyc)",
+				"require_approval": true,
+				"persist_key":      false,
+				"connected_peers":  1,
+				"turn_active":      true,
+				"cli_command":      "tailassist-agent connect tcSampleAddr123",
 				"peers": []map[string]any{
 					{"node_key": "nodekey:1234", "path": "direct", "direct_addr": "192.0.2.1:41641"},
 				},

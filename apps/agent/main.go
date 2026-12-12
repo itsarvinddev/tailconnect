@@ -77,6 +77,7 @@ func run(args []string) error {
 	hostname := fs.String("hostname", cfg.Hostname, "TailAssist host display name")
 	enableFunnel := fs.Bool("enable-funnel", cfg.EnableFunnel, "enable on-demand Guest Browser Funnel once tailnet is ready")
 	enableTailcat := fs.Bool("tailcat", envBoolTrue("TAILASSIST_TAILCAT"), "enable opt-in zero-account Tailcat P2P sharing at startup")
+	tailcatUnattended := fs.Bool("tailcat-unattended", envBoolTrue("TAILASSIST_TAILCAT_UNATTENDED"), "allow unattended self-machine control over Tailcat P2P (skip host approval gate)")
 	tailcatDERPMap := fs.String("tailcat-derp-map", strings.TrimSpace(os.Getenv("TAILASSIST_TAILCAT_DERP_MAP")), "custom DERP map URL or JSON file path for Tailcat P2P")
 	noTelemetry := fs.Bool("no-telemetry", false, "disable anonymous proof-of-work telemetry for this run")
 	showVersion := fs.Bool("version", false, "print tailassist-agent version and exit")
@@ -310,20 +311,27 @@ func run(args []string) error {
 	if err := apiSrv.ConfigureDirectNetwork(cfg.DataDir, rootMux, os.Getenv("TAILASSIST_DIRECT_ADDR")); err != nil {
 		return fmt.Errorf("Direct Network: %w", err)
 	}
-	if err := apiSrv.ConfigureTailcat(rootMux, *enableTailcat, *tailcatDERPMap); err != nil {
+
+	// Every listener that a peer can reach is wrapped so host-only routes and
+	// host WebSocket identities require loopback or a verified host login.
+	peerMux := apiSrv.PeerHandler(rootMux)
+
+	var tailcatRequireApproval *bool
+	if *tailcatUnattended {
+		reqApp := false
+		tailcatRequireApproval = &reqApp
+	}
+	if err := apiSrv.ConfigureTailcat(cfg.DataDir, peerMux, *enableTailcat, *tailcatDERPMap, tailcatRequireApproval); err != nil {
 		return fmt.Errorf("Tailcat P2P: %w", err)
 	}
 	if tcSt := apiSrv.TailcatStatus(); tcSt.Enabled {
 		logger.Info("Tailcat zero-account P2P active",
 			"address", tcSt.Address,
 			"region", tcSt.DERPRegion,
+			"require_approval", tcSt.RequireApproval,
 			"connect_cmd", tcSt.CLICommand,
 		)
 	}
-
-	// Every listener that a peer can reach is wrapped so host-only routes and
-	// host WebSocket identities require loopback or a verified host login.
-	peerMux := apiSrv.PeerHandler(rootMux)
 
 	// Always bind the local Host Dashboard listener immediately so users can
 	// complete zero-CLI Tailscale SSO login right in the browser UI.

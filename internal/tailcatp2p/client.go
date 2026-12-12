@@ -37,6 +37,7 @@ type ClientStatus struct {
 	Active        bool   `json:"active"`
 	TargetAddress string `json:"target_address,omitempty"`
 	LocalURL      string `json:"local_url,omitempty"`
+	ProxyPrefix   string `json:"proxy_prefix,omitempty"`
 	TURNPort      int    `json:"turn_port,omitempty"`
 	Path          string `json:"path,omitempty"` // "direct" | "relay" | "connecting"
 	DirectAddr    string `json:"direct_addr,omitempty"`
@@ -55,6 +56,7 @@ type ClientTunnel struct {
 	httpLn     net.Listener
 	turnLn     *trackedListener
 	httpSrv    *http.Server
+	proxy      *httputil.ReverseProxy
 	localURL   string
 	turnPort   int
 
@@ -185,6 +187,7 @@ func Connect(ctx context.Context, opts ConnectOptions) (*ClientTunnel, error) {
 		httpLn:     httpLn,
 		turnLn:     trackedTurnLn,
 		httpSrv:    httpSrv,
+		proxy:      proxy,
 		localURL:   localURL,
 		turnPort:   turnPort,
 		cancel:     cancel,
@@ -276,6 +279,20 @@ func (t *ClientTunnel) TURNPort() int {
 	return t.turnPort
 }
 
+// ServeProxyHTTP proxies an HTTP or WebSocket request straight through this
+// tunnel's Tailcat WireGuard connection to upstreamPath on the remote host
+// (preserving same-origin loopback Host and injecting TURNPortHeader).
+func (t *ClientTunnel) ServeProxyHTTP(w http.ResponseWriter, r *http.Request, upstreamPath string) {
+	if !strings.HasPrefix(upstreamPath, "/") {
+		upstreamPath = "/" + upstreamPath
+	}
+	clone := r.Clone(r.Context())
+	clone.URL.Path = upstreamPath
+	clone.URL.RawPath = ""
+	clone.RequestURI = ""
+	t.proxy.ServeHTTP(w, clone)
+}
+
 // Status returns a live snapshot of this tunnel's transport path and latency.
 func (t *ClientTunnel) Status() ClientStatus {
 	t.mu.RLock()
@@ -287,6 +304,7 @@ func (t *ClientTunnel) Status() ClientStatus {
 		Active:        true,
 		TargetAddress: t.targetAddr,
 		LocalURL:      t.localURL,
+		ProxyPrefix:   "/api/tailcat/proxy",
 		TURNPort:      t.turnPort,
 		Path:          t.path,
 		DirectAddr:    t.directAddr,
@@ -376,6 +394,19 @@ func (m *ClientManager) Disconnect() error {
 		return prev.Close()
 	}
 	return nil
+}
+
+// ServeProxyHTTP forwards a local Desktop App same-origin request through the
+// currently active Tailcat client tunnel. Returns false when no tunnel is open.
+func (m *ClientManager) ServeProxyHTTP(w http.ResponseWriter, r *http.Request, upstreamPath string) bool {
+	m.mu.Lock()
+	active := m.active
+	m.mu.Unlock()
+	if active == nil {
+		return false
+	}
+	active.ServeProxyHTTP(w, r, upstreamPath)
+	return true
 }
 
 // Status returns the current outbound tunnel status.

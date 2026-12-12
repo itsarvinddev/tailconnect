@@ -157,19 +157,23 @@ If your tailnet uses least-privilege `grants` instead of permissive default rule
 
 For peer-to-peer remote access across home/office NATs **without a Tailscale account, Tailscale Funnel, or router port forwarding**, TailAssist includes opt-in [`tailscale/tailcat`](https://github.com/tailscale/tailcat) transport (WireGuard + `magicsock` NAT hole-punching + DERP bootstrap + embedded host-restricted TURN relay):
 
-```bash
-# On the host (or toggle "Zero-Account P2P (Tailcat)" in Settings -> Network / Network Tools)
-tailassist-agent tailcat on
-# Rotate the ephemeral WireGuard + 256-bit PSK address at any time (disconnects old peers & closes Tailcat rooms)
-tailassist-agent tailcat rotate
+- **Safe for anyone / strangers (default — `Approval required`):** Click **Share P2P Code** on the Home screen (or run `tailassist-agent tailcat on`). Anyone who pastes your `tc…` code into TailAssist's **Join** box knocks in `pending_approval` mode — you click **Allow Control** (1-click approve + auto screen share) or **Admit (View Only)**, and Panic Cut revokes everything instantly.
+- **Unattended self-machines (no Tailscale account needed):** Switch Tailcat to **Unattended (My devices)** (or `tailassist-agent tailcat unattended` / `--tailcat-unattended`). TailAssist persists the machine's WireGuard keypair across restarts so its `tc…` address stays stable, and automatically bookmarks it in **Saved P2P Computers** for 1-click **Remote Access** next time.
 
-# On the remote viewer (or paste the tc... address inside TailAssist Desktop's Network Tools panel)
+```bash
+# On the host
+tailassist-agent tailcat on            # Safe default: guests knock for Host Approval
+tailassist-agent tailcat unattended    # Optional: instant 1-click access for your own machines (persists tc... address)
+tailassist-agent tailcat approval      # Switch back to Approval Required (immediately closes unattended rooms)
+tailassist-agent tailcat rotate        # Rotate WireGuard + 256-bit PSK address and revoke prior peers
+
+# On the remote viewer (or just paste tc... into TailAssist Desktop's main Join box — no CLI needed!)
 tailassist-agent connect tc<share-address> --open
 ```
 
 - **Custom DERP relays:** Pass `--derp-map <https-url-or-json-file>` (or `TAILASSIST_TAILCAT_DERP_MAP`) to bootstrap through your own `derper` instead of the default public `tailcat.dev` DERP map.
-- **Startup flag:** Launch either daemon with `--tailcat` (or `TAILASSIST_TAILCAT=1`) to expose Tailcat P2P immediately at boot.
-- **Note:** Because regular web browsers cannot dial WireGuard UDP natively, Tailcat mode is for **TailAssist-to-TailAssist** (`tailassist-agent connect` or Desktop UI) — use **Guest Browser Funnel** or **Direct Network** for zero-install browser guests.
+- **Startup flags:** Launch either daemon with `--tailcat` (or `TAILASSIST_TAILCAT=1`), plus optional `--tailcat-unattended` (`TAILASSIST_TAILCAT_UNATTENDED=1`).
+- **Note:** Because regular web browsers cannot dial WireGuard UDP natively, Tailcat mode is for **TailAssist-to-TailAssist** (Desktop UI or `tailassist-agent connect`) — use **Guest Browser Funnel** or **Direct Network** for zero-install browser guests.
 
 ## Privacy-First Telemetry & Proof-of-Work Stats
 

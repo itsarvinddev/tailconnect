@@ -46,7 +46,14 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
   return data as T;
 }
 
-export function NetworkToolsPanel() {
+export interface NetworkToolsPanelProps {
+  onConnectTailcat?: (
+    address: string,
+    opts?: { pin?: string; roomId?: string; token?: string; label?: string },
+  ) => Promise<void>;
+}
+
+export function NetworkToolsPanel({ onConnectTailcat }: NetworkToolsPanelProps = {}) {
   const { t } = useHostI18n();
   const [targets, setTargets] = useState<WakeTarget[]>([]);
   const [target, setTarget] = useState('');
@@ -88,7 +95,7 @@ export function NetworkToolsPanel() {
         <DirectNetworkSection embedded />
       </Suspense>
       <Suspense fallback={null}>
-        <TailcatSection embedded />
+        <TailcatSection embedded onConnectInApp={onConnectTailcat} />
       </Suspense>
       <form
         className="flex flex-wrap items-center gap-2"

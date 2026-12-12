@@ -63,6 +63,7 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 	hostname := fs.String("hostname", cfg.Hostname, "TailAssist host display name")
 	enableFunnel := fs.Bool("enable-funnel", cfg.EnableFunnel, "enable on-demand Guest Browser Funnel once tailnet is ready")
 	enableTailcat := fs.Bool("tailcat", envBoolTrue("TAILASSIST_TAILCAT"), "enable opt-in zero-account Tailcat P2P sharing at startup")
+	tailcatUnattended := fs.Bool("tailcat-unattended", envBoolTrue("TAILASSIST_TAILCAT_UNATTENDED"), "allow unattended self-machine control over Tailcat P2P (skip host approval gate)")
 	tailcatDERPMap := fs.String("tailcat-derp-map", strings.TrimSpace(os.Getenv("TAILASSIST_TAILCAT_DERP_MAP")), "custom DERP map URL or JSON file path for Tailcat P2P")
 	noTelemetry := fs.Bool("no-telemetry", false, "disable anonymous proof-of-work telemetry for this run")
 	noOpen := fs.Bool("no-open", false, "do not automatically open the Host Dashboard in the default browser")
@@ -142,10 +143,11 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 			}
 			stop()
 		},
-		DisableTelemetry: *noTelemetry,
-		DisableOverlay:   *headless,
-		EnableTailcat:    *enableTailcat,
-		TailcatDERPMap:   *tailcatDERPMap,
+		DisableTelemetry:  *noTelemetry,
+		DisableOverlay:    *headless,
+		EnableTailcat:     *enableTailcat,
+		TailcatUnattended: *tailcatUnattended,
+		TailcatDERPMap:    *tailcatDERPMap,
 	})
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

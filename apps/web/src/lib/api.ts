@@ -138,6 +138,8 @@ export interface TailcatHostStatus {
   address?: string;
   derp_map_url?: string;
   derp_region?: string;
+  require_approval: boolean;
+  persist_key: boolean;
   connected_peers: number;
   peers: TailcatPeerStatus[];
   turn_active: boolean;
@@ -148,12 +150,15 @@ export interface UpdateTailcatRequest {
   enabled?: boolean;
   rotate_address?: boolean;
   derp_map_url?: string;
+  require_approval?: boolean;
+  persist_key?: boolean;
 }
 
 export interface TailcatClientStatus {
   active: boolean;
   target_address?: string;
   local_url?: string;
+  proxy_prefix?: string;
   turn_port?: number;
   path?: 'direct' | 'relay' | 'connecting' | string;
   direct_addr?: string;

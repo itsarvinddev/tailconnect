@@ -106,13 +106,17 @@ func isBlockedRemoteProxyPath(cleanPath string) bool {
 		"/api/system/update/apply",
 		"/api/system/open-url",
 		"/api/displays/driver/install",
-		"/api/network/direct":
+		"/api/network/direct",
+		"/api/network/tailcat",
+		"/api/network/tailcat/connect":
 		return true
 	}
 	return strings.HasPrefix(cleanPath, "/api/local/") ||
 		cleanPath == "/api/local" ||
 		strings.HasPrefix(cleanPath, "/api/remote/") ||
-		cleanPath == "/api/remote"
+		cleanPath == "/api/remote" ||
+		strings.HasPrefix(cleanPath, "/api/tailcat/proxy/") ||
+		cleanPath == "/api/tailcat/proxy"
 }
 
 func isFunnelPort(targetHost string) bool {

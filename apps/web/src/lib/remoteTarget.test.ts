@@ -62,4 +62,25 @@ describe('remoteTarget cross-topology routing & invite parser', () => {
       target: '100.64.2.76',
     });
   });
+
+  it('parses bare tc... Tailcat addresses, deep links, and pasted connect CLI commands', () => {
+    const tcAddr = 'tcSampleAddress1234567890_ABCDEF';
+    expect(parseJoinTarget(tcAddr)).toEqual({
+      kind: 'tailcat',
+      address: tcAddr,
+    });
+    expect(parseJoinTarget(`tailassist-agent connect ${tcAddr} --open`)).toEqual({
+      kind: 'tailcat',
+      address: tcAddr,
+    });
+    expect(
+      parseJoinTarget(`tailassist://tailcat?addr=${tcAddr}&room=rm_7&token=tok_9&pin=654321`),
+    ).toEqual({
+      kind: 'tailcat',
+      address: tcAddr,
+      roomId: 'rm_7',
+      token: 'tok_9',
+      pin: '654321',
+    });
+  });
 });

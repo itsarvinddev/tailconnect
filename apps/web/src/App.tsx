@@ -11,15 +11,28 @@ import { Monitor, Radio, Settings, UserCheck, UserX } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { TailAssistLogo } from './components/BrandLogo';
 import { ThemeSwitcher } from './components/ThemeSwitcher';
-import { GuestJoinView } from './features/guest/GuestJoinView';
-import { HomeView } from './features/home/HomeView';
-import { type JoinModalResult, JoinSessionModal } from './features/home/JoinSessionModal';
+import type { JoinModalResult } from './features/home/JoinSessionModal';
 import { api } from './lib/api';
 import { clearRoomParticipantSessions } from './lib/participantSession';
-import { setApiBasePath } from './lib/remoteTarget';
+import { parseJoinTarget, setApiBasePath } from './lib/remoteTarget';
+import {
+  loadSavedTailcatHosts,
+  removeSavedTailcatHost,
+  type SavedTailcatHost,
+  upsertSavedTailcatHost,
+} from './lib/savedTailcat';
 import { isTailnetPeersPollable, reconcilePeerList } from './lib/tailnetPolling';
 import { SignalingSocket } from './lib/ws';
 
+const GuestJoinView = lazy(() =>
+  import('./features/guest/GuestJoinView').then((m) => ({ default: m.GuestJoinView })),
+);
+const HomeView = lazy(() =>
+  import('./features/home/HomeView').then((m) => ({ default: m.HomeView })),
+);
+const JoinSessionModal = lazy(() =>
+  import('./features/home/JoinSessionModal').then((m) => ({ default: m.JoinSessionModal })),
+);
 const SessionWorkspace = lazy(() =>
   import('./features/session/SessionWorkspace').then((m) => ({ default: m.SessionWorkspace })),
 );
@@ -69,6 +82,9 @@ export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [tailnetStatus, setTailnetStatus] = useState<TailnetStatusResponse | null>(null);
   const [peers, setPeers] = useState<TailnetPeer[]>([]);
+  const [savedTailcatHosts, setSavedTailcatHosts] = useState<SavedTailcatHost[]>(() =>
+    loadSavedTailcatHosts(),
+  );
   const [rooms, setRooms] = useState<Room[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -248,14 +264,108 @@ export function App() {
     [hasKnownLocalIdentity, localDisplayName],
   );
 
-  // TeamViewer-style direct in-app connection to any Tailnet machine or Host+PIN.
+  // Zero-account seamless in-app Tailcat P2P connect:
+  // Connects over WireGuard + loopback TURN proxy and automatically picks:
+  //  - 1-click unattended remote access (when the remote host enabled unattended self-machine mode), or
+  //  - Safe Guest Approval knock / PIN join (default when connecting with strangers).
+  const handleConnectTailcat = useCallback(
+    async (
+      address: string,
+      opts?: { pin?: string; roomId?: string; token?: string; label?: string },
+    ) => {
+      const cleanAddr = address.trim();
+      if (!cleanAddr) {
+        throw new Error('Enter a valid tc… Tailcat P2P address.');
+      }
+      const tunnel = await api.connectTailcat({ address: cleanAddr });
+      const proxyPrefix = tunnel.proxy_prefix || '/api/tailcat/proxy';
+      const myName = localDisplayName();
+      const cleanPin = (opts?.pin ?? '').replace(/\D/g, '');
+      setApiBasePath(proxyPrefix);
+      try {
+        const remoteHealth = await api.getHealth();
+        const remoteLabel =
+          opts?.label?.trim() ||
+          remoteHealth.machine_name?.trim() ||
+          remoteHealth.hostname?.trim() ||
+          'Tailcat Computer';
+        const isUnattended = remoteHealth.mode === 'tailcat_direct';
+
+        if (opts?.roomId && opts?.token) {
+          setGuestLink({
+            roomId: opts.roomId,
+            token: opts.token,
+            initialPin: cleanPin.length === 6 ? cleanPin : undefined,
+            initialDisplayName: myName,
+            knownIdentity: true,
+            proxyPrefix,
+            remoteHostLabel: remoteLabel,
+            remoteHostOS: remoteHealth.host_os,
+          });
+          return;
+        }
+
+        const resp = isUnattended
+          ? await api.directRemoteAccess({ display_name: myName, direct_remote: true })
+          : cleanPin.length === 6
+            ? await api.joinByPIN({ pin: cleanPin, display_name: myName })
+            : await api.directConnect({ display_name: myName });
+
+        if (!resp.room_id || !resp.token) {
+          throw new Error('Remote Tailcat host returned an incomplete session response.');
+        }
+
+        // Automatically bookmark unattended self-machines for 1-click reconnect next time.
+        if (isUnattended) {
+          setSavedTailcatHosts(
+            upsertSavedTailcatHost({
+              address: cleanAddr,
+              label: remoteLabel,
+              hostOS: remoteHealth.host_os,
+              unattended: true,
+            }),
+          );
+        }
+
+        setGuestLink({
+          roomId: resp.room_id,
+          token: resp.token,
+          initialPin: resp.pin ?? (cleanPin.length === 6 ? cleanPin : undefined),
+          initialParticipantId: resp.participant.id,
+          initialApprovalState: resp.participant.approval_state,
+          initialDisplayName: resp.participant.display_name || myName,
+          knownIdentity: true,
+          directRemote: Boolean(resp.direct_remote || isUnattended),
+          proxyPrefix,
+          remoteHostLabel: remoteLabel,
+          remoteHostOS: remoteHealth.host_os,
+        });
+      } catch (err) {
+        setApiBasePath('');
+        void api.connectTailcat({ disconnect: true }).catch(() => {});
+        throw err;
+      }
+    },
+    [localDisplayName],
+  );
+
+  // TeamViewer-style direct in-app connection to any Tailnet machine, Host+PIN, or Tailcat tc... code.
   // Never opens an external browser tab — connects straight inside TailAssist via
-  // the local WireGuard tsnet proxy (/api/remote/{scheme}/{target}/api/...).
+  // the local WireGuard proxy (/api/remote/... or /api/tailcat/proxy/...).
   const handleConnectTarget = useCallback(
     async (target: string, pin?: string) => {
       const cleanTarget = target.trim();
       if (!cleanTarget) {
-        throw new Error('Enter a partner Tailscale address, IP, or invite link.');
+        throw new Error('Enter a partner tc… code, Tailscale address, IP, or invite link.');
+      }
+      const parsed = parseJoinTarget(cleanTarget);
+      if (parsed && parsed.kind === 'tailcat') {
+        await handleConnectTailcat(parsed.address, {
+          pin: parsed.pin ?? pin,
+          roomId: parsed.roomId,
+          token: parsed.token,
+        });
+        return;
       }
       const probe = await api.probeRemoteHost(cleanTarget);
       if (!probe.reachable || !probe.proxy_prefix) {
@@ -302,7 +412,7 @@ export function App() {
         throw err;
       }
     },
-    [localDisplayName],
+    [handleConnectTailcat, localDisplayName],
   );
 
   // One-click Direct Remote Access to any of your OWN Tailscale devices:
@@ -375,7 +485,7 @@ export function App() {
         });
         await loadState();
         setActiveRoomId(roomId);
-        setAutoStartShare(false);
+        setAutoStartShare(grantInput);
         setView('session');
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to approve incoming request');
@@ -413,26 +523,32 @@ export function App() {
   // Guest browser links & in-app Desktop-to-Desktop connections enter the unified Meet + Remote Control studio.
   if (guestLink) {
     return (
-      <GuestJoinView
-        roomId={guestLink.roomId}
-        token={guestLink.token}
-        initialPin={guestLink.initialPin}
-        initialParticipantId={guestLink.initialParticipantId}
-        initialApprovalState={guestLink.initialApprovalState}
-        initialDisplayName={guestLink.initialDisplayName}
-        knownIdentity={guestLink.knownIdentity}
-        directRemote={guestLink.directRemote}
-        remoteHostLabel={guestLink.remoteHostLabel}
-        remoteHostOS={guestLink.remoteHostOS}
-        onExitGuestMode={() => {
-          if (guestLink) {
-            clearRoomParticipantSessions(guestLink.roomId);
-          }
-          setApiBasePath('');
-          window.history.replaceState({}, '', '/');
-          setGuestLink(null);
-        }}
-      />
+      <Suspense fallback={<ViewLoadingFallback />}>
+        <GuestJoinView
+          roomId={guestLink.roomId}
+          token={guestLink.token}
+          initialPin={guestLink.initialPin}
+          initialParticipantId={guestLink.initialParticipantId}
+          initialApprovalState={guestLink.initialApprovalState}
+          initialDisplayName={guestLink.initialDisplayName}
+          knownIdentity={guestLink.knownIdentity}
+          directRemote={guestLink.directRemote}
+          remoteHostLabel={guestLink.remoteHostLabel}
+          remoteHostOS={guestLink.remoteHostOS}
+          onExitGuestMode={() => {
+            const wasTailcat = guestLink?.proxyPrefix === '/api/tailcat/proxy';
+            if (guestLink) {
+              clearRoomParticipantSessions(guestLink.roomId);
+            }
+            setApiBasePath('');
+            if (wasTailcat) {
+              void api.connectTailcat({ disconnect: true }).catch(() => {});
+            }
+            window.history.replaceState({}, '', '/');
+            setGuestLink(null);
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -645,11 +761,19 @@ export function App() {
                   <button
                     type="button"
                     disabled={approvingId === participant.id}
-                    onClick={() => void handleQuickApprove(room.id, participant.id, false)}
+                    onClick={() => void handleQuickApprove(room.id, participant.id, true)}
                     className="ta-primary-shadow inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50"
                   >
                     <UserCheck className="h-3.5 w-3.5" />
-                    Admit to Meeting
+                    Allow Control
+                  </button>
+                  <button
+                    type="button"
+                    disabled={approvingId === participant.id}
+                    onClick={() => void handleQuickApprove(room.id, participant.id, false)}
+                    className="ta-control-shadow inline-flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
+                  >
+                    Admit (View Only)
                   </button>
                   <button
                     type="button"
@@ -676,34 +800,45 @@ export function App() {
             />
           </Suspense>
         ) : (
-          <HomeView
-            health={health}
-            tailnetStatus={tailnetStatus}
-            peers={peers}
-            rooms={rooms}
-            error={error}
-            onRefresh={loadState}
-            onOpenSession={(roomId, shouldAutoShare) => {
-              setActiveRoomId(roomId);
-              setAutoStartShare(Boolean(shouldAutoShare));
-              setView('session');
-            }}
-            onOpenJoinModal={() => setJoinModalOpen(true)}
-            onConnectPeer={handleConnectPeer}
-            onDirectRemotePeer={handleDirectRemoteAccessPeer}
-            onConnectTarget={handleConnectTarget}
-            onResolveJoin={handleJoinResolved}
-          />
+          <Suspense fallback={<ViewLoadingFallback />}>
+            <HomeView
+              health={health}
+              tailnetStatus={tailnetStatus}
+              peers={peers}
+              savedTailcatHosts={savedTailcatHosts}
+              rooms={rooms}
+              error={error}
+              onRefresh={loadState}
+              onOpenSession={(roomId, shouldAutoShare) => {
+                setActiveRoomId(roomId);
+                setAutoStartShare(Boolean(shouldAutoShare));
+                setView('session');
+              }}
+              onOpenJoinModal={() => setJoinModalOpen(true)}
+              onConnectPeer={handleConnectPeer}
+              onDirectRemotePeer={handleDirectRemoteAccessPeer}
+              onConnectTarget={handleConnectTarget}
+              onConnectTailcat={handleConnectTailcat}
+              onRemoveSavedTailcat={(addr) => setSavedTailcatHosts(removeSavedTailcatHost(addr))}
+              onResolveJoin={handleJoinResolved}
+            />
+          </Suspense>
         )}
       </main>
 
       {joinModalOpen && (
-        <JoinSessionModal
-          hasLocalAgent={!isOffline}
-          displayName={localDisplayName()}
-          onClose={() => setJoinModalOpen(false)}
-          onResolved={handleJoinResolved}
-        />
+        <Suspense fallback={null}>
+          <JoinSessionModal
+            hasLocalAgent={!isOffline}
+            displayName={localDisplayName()}
+            onClose={() => setJoinModalOpen(false)}
+            onResolved={handleJoinResolved}
+            onConnectTailcat={async (addr, opts) => {
+              setJoinModalOpen(false);
+              await handleConnectTailcat(addr, opts);
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

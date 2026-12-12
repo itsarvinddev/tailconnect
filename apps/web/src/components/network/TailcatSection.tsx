@@ -1,4 +1,4 @@
-import { Copy, ExternalLink, Link2, Radio, RefreshCw, Unplug } from 'lucide-react';
+import { Copy, ExternalLink, Link2, Radio, RefreshCw, ShieldCheck, Unplug } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
   api,
@@ -27,9 +27,14 @@ export function validateTailcatAddress(raw: string): {
 export interface TailcatSectionProps {
   /** When true, omits the outer section heading/border for embedding inside NetworkToolsPanel. */
   embedded?: boolean;
+  /** Optional in-app connect callback (launches straight inside the current TailAssist window). */
+  onConnectInApp?: (
+    address: string,
+    opts?: { pin?: string; roomId?: string; token?: string; label?: string },
+  ) => Promise<void>;
 }
 
-export function TailcatSection({ embedded = false }: TailcatSectionProps) {
+export function TailcatSection({ embedded = false, onConnectInApp }: TailcatSectionProps) {
   const { t } = useHostI18n();
   const [host, setHost] = useState<TailcatHostStatus | null>(null);
   const [client, setClient] = useState<TailcatClientStatus | null>(null);
@@ -129,6 +134,11 @@ export function TailcatSection({ embedded = false }: TailcatSectionProps) {
     setMessage('');
     setErrorMsg('');
     try {
+      if (onConnectInApp && !derpInput.trim()) {
+        await onConnectInApp(parsed.value);
+        setTargetInput('');
+        return;
+      }
       const st = await api.connectTailcat({
         address: parsed.value,
         derp_map_url: derpInput.trim() || undefined,
@@ -162,6 +172,7 @@ export function TailcatSection({ embedded = false }: TailcatSectionProps) {
   if (!host) return null;
 
   const targetCheck = validateTailcatAddress(targetInput);
+  const requireApproval = host.require_approval ?? true;
 
   const content = (
     <div className="space-y-3">
@@ -188,6 +199,40 @@ export function TailcatSection({ embedded = false }: TailcatSectionProps) {
               : t('host.tailcatActive')
             : t('host.tailcatInactive')}
         </span>
+      </div>
+
+      {/* Access Mode: Guest Approval (safe for strangers) vs Unattended (own devices) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-inset/60 px-3 py-2">
+        <div className="flex items-center gap-2 text-xs text-ink-2">
+          <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-accent-text" aria-hidden="true" />
+          <span>
+            {requireApproval
+              ? t('host.tailcatModeApprovalHint')
+              : t('host.tailcatModeUnattendedHint')}
+          </span>
+        </div>
+        <div className="inline-flex rounded-md border border-line-strong bg-surface p-0.5 text-[11px]">
+          <button
+            type="button"
+            disabled={busyHost}
+            onClick={() => void applyHostUpdate({ require_approval: true })}
+            className={`rounded px-2 py-1 font-medium transition ${
+              requireApproval ? 'bg-accent text-accent-ink' : 'text-ink-2 hover:text-ink'
+            }`}
+          >
+            {t('host.tailcatModeApproval')}
+          </button>
+          <button
+            type="button"
+            disabled={busyHost}
+            onClick={() => void applyHostUpdate({ require_approval: false, persist_key: true })}
+            className={`rounded px-2 py-1 font-medium transition ${
+              !requireApproval ? 'bg-accent text-accent-ink' : 'text-ink-2 hover:text-ink'
+            }`}
+          >
+            {t('host.tailcatModeUnattended')}
+          </button>
+        </div>
       </div>
 
       {/* Host sharing actions */}
@@ -227,6 +272,18 @@ export function TailcatSection({ embedded = false }: TailcatSectionProps) {
           className="h-8 min-w-44 flex-1 rounded-md border border-line bg-surface px-2.5 text-xs text-ink placeholder:text-ink-3"
         />
       </div>
+
+      {/* Persist WireGuard address across restarts for unattended self-machines */}
+      <label className="flex cursor-pointer items-center gap-2 text-xs text-ink-2">
+        <input
+          type="checkbox"
+          checked={Boolean(host.persist_key)}
+          disabled={busyHost}
+          onChange={(e) => void applyHostUpdate({ persist_key: e.target.checked })}
+          className="h-3.5 w-3.5 rounded border-line-strong accent-accent"
+        />
+        <span>{t('host.tailcatPersistKey')}</span>
+      </label>
 
       {/* Active Tailcat share code + CLI command + peer path telemetry */}
       {host.enabled && host.address && (

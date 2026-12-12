@@ -54,6 +54,21 @@ func Authenticated(r *http.Request) bool {
 	return ok && auth.manager != nil && auth.manager.epoch.Load() == auth.epoch
 }
 
+// RequireApproval reports whether the host's Tailcat P2P listener requires
+// explicit Host Approval Gate confirmation (safe default for strangers).
+// Returns false only when the host explicitly enabled Unattended Self-Machine
+// mode.
+func RequireApproval(r *http.Request) bool {
+	if r == nil {
+		return true
+	}
+	auth, ok := r.Context().Value(authKey{}).(requestAuth)
+	if !ok || auth.manager == nil {
+		return true
+	}
+	return auth.manager.requireApproval.Load()
+}
+
 // PeerKey returns the authenticated WireGuard peer node key string associated
 // with a Tailcat request, or empty string if unavailable.
 func PeerKey(r *http.Request) string {

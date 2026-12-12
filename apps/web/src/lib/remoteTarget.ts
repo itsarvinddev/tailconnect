@@ -14,9 +14,19 @@ export type ParsedJoinTarget =
       pin?: string;
     }
   | {
+      kind: 'tailcat';
+      address: string;
+      roomId?: string;
+      token?: string;
+      pin?: string;
+    }
+  | {
       kind: 'direct_host';
       target: string;
     };
+
+const TAILCAT_ADDR_RE = /^tc[A-Za-z0-9_-]{20,}$/;
+const TAILCAT_EMBEDDED_RE = /\b(tc[A-Za-z0-9_-]{20,})\b/;
 
 let activeApiBasePath = '';
 
@@ -62,13 +72,19 @@ export function parseJoinTarget(rawInput: string): ParsedJoinTarget | null {
   const raw = rawInput.trim();
   if (!raw) return null;
 
-  // 1. Custom desktop deep link: tailassist://join?host=...&room=...&token=...
+  // 1. Custom desktop deep link:
+  //    - tailassist://tailcat?addr=tc...&room=...&token=...&pin=...
+  //    - tailassist://join?host=...&room=...&token=...
   if (raw.startsWith('tailassist://')) {
     try {
       const u = new URL(raw);
-      const token = u.searchParams.get('token')?.trim();
+      const token = u.searchParams.get('token')?.trim() || undefined;
       const pin = u.searchParams.get('pin')?.trim() || undefined;
-      const roomId = u.searchParams.get('room')?.trim();
+      const roomId = u.searchParams.get('room')?.trim() || undefined;
+      const tcAddr = u.searchParams.get('addr')?.trim();
+      if (tcAddr && TAILCAT_ADDR_RE.test(tcAddr)) {
+        return { kind: 'tailcat', address: tcAddr, roomId, token, pin };
+      }
       const host = u.searchParams.get('host')?.trim();
       const scheme = u.searchParams.get('scheme') === 'http' ? 'http' : 'https';
       if (host && roomId && token) {
@@ -82,7 +98,17 @@ export function parseJoinTarget(rawInput: string): ParsedJoinTarget | null {
     }
   }
 
-  // 2. Standard http:// or https:// URLs (Desktop/Agent invite link or host URL).
+  // 2. Direct Tailcat zero-account P2P address (`tc...`) or pasted CLI command
+  //    (`tailassist-agent connect tc...`).
+  if (TAILCAT_ADDR_RE.test(raw)) {
+    return { kind: 'tailcat', address: raw };
+  }
+  const embeddedTailcat = raw.match(TAILCAT_EMBEDDED_RE);
+  if (embeddedTailcat && /\bconnect\b/i.test(raw)) {
+    return { kind: 'tailcat', address: embeddedTailcat[1] };
+  }
+
+  // 3. Standard http:// or https:// URLs (Desktop/Agent invite link or host URL).
   if (/^https?:\/\//i.test(raw)) {
     try {
       const u = new URL(raw);

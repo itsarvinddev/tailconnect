@@ -299,6 +299,13 @@ export const en = {
   'host.tailcatDisconnected': 'Tailcat tunnel disconnected.',
   'host.tailcatOpenRemote': 'Open remote host',
   'host.tailcatDisconnect': 'Disconnect',
+  'host.tailcatModeApproval': 'Approval required',
+  'host.tailcatModeUnattended': 'Unattended (My devices)',
+  'host.tailcatModeApprovalHint':
+    'Safe for anyone — callers must knock and be approved before viewing or controlling.',
+  'host.tailcatModeUnattendedHint':
+    'For your own machines — instant 1-click remote control without prompts.',
+  'host.tailcatPersistKey': 'Keep the same P2P address across restarts (for 1-click reconnect)',
 } as const;
 
 export type TranslationKey = keyof typeof en;

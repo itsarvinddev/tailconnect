@@ -356,11 +356,16 @@ func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Reque
 		})
 	}
 
+	role := protocol.RolePeer
+	if tailcatp2p.IsTailcatRequest(r) && tailcatp2p.RequireApproval(r) {
+		role = protocol.RoleGuest
+	}
+
 	participant, err := s.manager.RequestJoin(room.ID, protocol.JoinRoomRequest{
 		Token:       room.Token,
 		PIN:         room.PIN,
 		DisplayName: displayName,
-		Role:        protocol.RolePeer,
+		Role:        role,
 	}, who.LoginName)
 	if err != nil {
 		writeManagerError(w, err)
@@ -420,7 +425,12 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 	isLoopback := hostIP != nil && hostIP.IsLoopback()
 	isSelfIP := hostIP != nil && s.node != nil && s.isSelfTailnetIP(hostIP)
 	isOwnLogin := who.LoginName != "" && s.isAllowedHostLogin(who.LoginName)
-	if !isOwnLogin && !isLoopback && !isSelfIP && !directnet.Authenticated(r) && !tailcatp2p.Authenticated(r) {
+	tailcatUnattended := tailcatp2p.Authenticated(r) && !tailcatp2p.RequireApproval(r)
+	if tailcatp2p.IsTailcatRequest(r) && tailcatp2p.RequireApproval(r) {
+		writeError(w, http.StatusForbidden, "approval_required", "this Tailcat host requires approval; send a connection request instead")
+		return
+	}
+	if !isOwnLogin && !isLoopback && !isSelfIP && !directnet.Authenticated(r) && !tailcatUnattended {
 		writeError(w, http.StatusForbidden, "own_device_required", "direct remote access is restricted to your own Tailscale account devices")
 		return
 	}
@@ -471,11 +481,16 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 		})
 	}
 
+	role := protocol.RolePeer
+	if tailcatp2p.IsTailcatRequest(r) && tailcatp2p.RequireApproval(r) {
+		role = protocol.RoleGuest
+	}
+
 	participant, err := s.manager.RequestJoin(room.ID, protocol.JoinRoomRequest{
 		Token:       room.Token,
 		PIN:         room.PIN,
 		DisplayName: displayName,
-		Role:        protocol.RolePeer,
+		Role:        role,
 	}, who.LoginName)
 	if err != nil {
 		writeManagerError(w, err)

@@ -15,6 +15,7 @@ import {
   Lock,
   Monitor,
   MousePointer2,
+  Radio,
   Search,
   Server,
   ShieldCheck,
@@ -27,12 +28,14 @@ import { NetworkToolsPanel } from '../../components/network/NetworkToolsPanel';
 import { SetupChecklistCard } from '../../components/onboarding/SetupChecklistCard';
 import { api } from '../../lib/api';
 import { buildRemoteProxyPrefix, parseJoinTarget } from '../../lib/remoteTarget';
+import type { SavedTailcatHost } from '../../lib/savedTailcat';
 import type { JoinModalResult } from './JoinSessionModal';
 
 interface HomeViewProps {
   health: HealthResponse | null;
   tailnetStatus: TailnetStatusResponse | null;
   peers: TailnetPeer[];
+  savedTailcatHosts?: SavedTailcatHost[];
   rooms: Room[];
   error: string | null;
   onRefresh: () => Promise<void>;
@@ -41,6 +44,11 @@ interface HomeViewProps {
   onConnectPeer: (peer: TailnetPeer) => Promise<void>;
   onDirectRemotePeer?: (peer: TailnetPeer) => Promise<void>;
   onConnectTarget?: (target: string, pin?: string) => Promise<void>;
+  onConnectTailcat?: (
+    address: string,
+    opts?: { pin?: string; roomId?: string; token?: string; label?: string },
+  ) => Promise<void>;
+  onRemoveSavedTailcat?: (address: string) => void;
   onResolveJoin?: (result: JoinModalResult) => void;
 }
 
@@ -69,6 +77,7 @@ export function HomeView({
   health,
   tailnetStatus,
   peers,
+  savedTailcatHosts = [],
   rooms,
   error,
   onRefresh,
@@ -77,9 +86,14 @@ export function HomeView({
   onConnectPeer,
   onDirectRemotePeer,
   onConnectTarget,
+  onConnectTailcat,
+  onRemoveSavedTailcat,
   onResolveJoin,
 }: HomeViewProps) {
   const [starting, setStarting] = useState(false);
+  const [sharingP2P, setSharingP2P] = useState(false);
+  const [p2pNotice, setP2PNotice] = useState<string | null>(null);
+  const [connectingSavedAddr, setConnectingSavedAddr] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [connectingPeerId, setConnectingPeerId] = useState<string | null>(null);
   const [directRemotePeerId, setDirectRemotePeerId] = useState<string | null>(null);
@@ -254,6 +268,34 @@ export function HomeView({
       window.setTimeout(() => setCopiedId((curr) => (curr === key ? null : curr)), 1600);
     } catch {
       // Ignore clipboard write rejection
+    }
+  };
+
+  const handleQuickShareP2P = async () => {
+    if (sharingP2P) return;
+    setSharingP2P(true);
+    setLocalError(null);
+    setP2PNotice(null);
+    try {
+      let status = await api.getTailcatStatus();
+      if (!status.enabled || !status.address) {
+        status = await api.updateTailcat({ enabled: true });
+      }
+      if (!status.address) {
+        throw new Error('Unable to generate a P2P share code.');
+      }
+      await handleCopy('p2p-code', status.address);
+      setP2PNotice(
+        status.require_approval
+          ? 'P2P code copied — anyone who connects will knock for your approval.'
+          : 'Unattended P2P code copied — keep private for your own devices.',
+      );
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Unable to start zero-account P2P sharing',
+      );
+    } finally {
+      setSharingP2P(false);
     }
   };
 
@@ -630,7 +672,28 @@ export function HomeView({
                 </button>
               )
             )}
+            {agentReady && (
+              <button
+                type="button"
+                disabled={sharingP2P}
+                onClick={() => void handleQuickShareP2P()}
+                title="Share a zero-account Tailcat P2P code anyone can paste to connect across NATs"
+                className="ta-control-shadow inline-flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
+              >
+                {copiedId === 'p2p-code' ? (
+                  <Check className="h-3.5 w-3.5 text-live-text" />
+                ) : (
+                  <Radio className="h-3.5 w-3.5 text-accent-text" />
+                )}
+                {sharingP2P
+                  ? 'Starting P2P…'
+                  : copiedId === 'p2p-code'
+                    ? 'P2P Code Copied'
+                    : 'Share P2P Code'}
+              </button>
+            )}
           </div>
+          {p2pNotice && <p className="mt-2 text-[11px] text-live-text">{p2pNotice}</p>}
         </div>
 
         {/* Right Card: Join a Meeting */}
@@ -642,8 +705,8 @@ export function HomeView({
                   Join a Meeting
                 </h2>
                 <p className="mt-0.5 text-xs text-ink-2">
-                  Enter a partner’s computer ID, Tailscale IP, or invite link to join their meeting
-                  directly inside this app.
+                  Paste any tc… P2P code, Tailscale host/IP, or invite link to connect directly
+                  inside this app — works with strangers or your own machines.
                 </p>
               </div>
               <ShieldCheck className="h-4 w-4 shrink-0 text-accent-text" />
@@ -656,14 +719,14 @@ export function HomeView({
                     htmlFor="partner-target-input"
                     className="block text-[11px] font-medium text-ink-2"
                   >
-                    Partner ID / Tailscale Host / Invite Link
+                    P2P Code (tc…) / Tailscale Host / Invite Link
                   </label>
                   <input
                     id="partner-target-input"
                     type="text"
                     value={partnerTarget}
                     onChange={(e) => setPartnerTarget(e.target.value)}
-                    placeholder="tailassist-1.tailabc123.ts.net or 100.x.y.z"
+                    placeholder="tc… P2P code, host.ts.net, 100.x.y.z, or link"
                     className="mt-1 h-8 w-full rounded-md border border-line-strong bg-inset px-2.5 font-mono text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
                   />
                 </div>
@@ -959,7 +1022,85 @@ export function HomeView({
         )}
       </section>
 
-      <NetworkToolsPanel />
+      {savedTailcatHosts.length > 0 && agentReady && onConnectTailcat && (
+        <section className="border-t border-line px-6 py-4">
+          <div className="mb-2.5 flex items-baseline justify-between gap-2">
+            <h2 className="text-[13px] font-semibold text-ink">Saved P2P Computers (Tailcat)</h2>
+            <span className="font-mono text-[11px] text-ink-3">
+              {savedTailcatHosts.length} saved · 1-click reconnect
+            </span>
+          </div>
+          <div className="divide-y divide-line rounded-lg border border-line bg-rail">
+            {savedTailcatHosts.map((item) => (
+              <div
+                key={item.address}
+                className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-ink-2">
+                    <PeerOsIcon os={item.hostOS} />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate font-medium text-ink">{item.label}</span>
+                      {item.unattended && (
+                        <span className="rounded border border-accent-border/60 bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent-text">
+                          Unattended
+                        </span>
+                      )}
+                    </div>
+                    <p className="truncate font-mono text-[11px] text-ink-3">
+                      {item.address.slice(0, 22)}…
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={connectingSavedAddr === item.address}
+                    onClick={async () => {
+                      setConnectingSavedAddr(item.address);
+                      setLocalError(null);
+                      try {
+                        await onConnectTailcat(item.address, { label: item.label });
+                      } catch (err) {
+                        setLocalError(
+                          err instanceof Error
+                            ? err.message
+                            : `Unable to reconnect to ${item.label}`,
+                        );
+                      } finally {
+                        setConnectingSavedAddr(null);
+                      }
+                    }}
+                    className="ta-primary-shadow inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-2.5 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50"
+                  >
+                    <MousePointer2 className="h-3 w-3" />
+                    {connectingSavedAddr === item.address
+                      ? 'Connecting…'
+                      : item.unattended
+                        ? 'Remote Access'
+                        : 'Connect'}
+                  </button>
+                  {onRemoveSavedTailcat && (
+                    <button
+                      type="button"
+                      title="Remove saved computer"
+                      aria-label={`Remove ${item.label}`}
+                      onClick={() => onRemoveSavedTailcat(item.address)}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-3 transition hover:bg-danger-soft hover:text-danger-text"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <NetworkToolsPanel onConnectTailcat={onConnectTailcat} />
 
       {/* Quiet Workbench Footer */}
       <footer className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-line bg-rail px-6 py-2.5 text-[11.5px] text-ink-3">

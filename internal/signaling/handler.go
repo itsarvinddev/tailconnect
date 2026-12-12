@@ -477,6 +477,7 @@ func (s *Server) registerRoutes() {
 	// Loopback-only same-origin App-to-App remote host proxy (dials tailnet peers via tsnet).
 	s.mux.HandleFunc("GET /api/remote/probe", s.withLoopbackLocal(s.withRemoteProxyEnabled(s.handleRemoteProbe)))
 	s.mux.HandleFunc("/api/remote/{scheme}/{target}/{rest...}", s.withLoopbackLocal(s.withRemoteProxyEnabled(s.handleRemoteProxy)))
+	s.mux.HandleFunc("/api/tailcat/proxy/{rest...}", s.withLoopbackLocal(s.handleTailcatProxy))
 
 	// Loopback-only local Desktop App bridge allowing a joined room member to
 	// publish their native OS display, sync OS clipboard during remote control,

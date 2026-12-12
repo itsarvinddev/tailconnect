@@ -43,11 +43,14 @@ func (s *Server) isHostRequest(r *http.Request) (bool, string) {
 		return directnet.Authenticated(r), "host@direct-network"
 	}
 	if tailcatp2p.IsTailcatRequest(r) {
+		if !tailcatp2p.Authenticated(r) || tailcatp2p.RequireApproval(r) {
+			return false, "guest@tailcat"
+		}
 		actor := "host@tailcat"
 		if pk := tailcatp2p.PeerKey(r); pk != "" {
 			actor = "host@tailcat:" + pk
 		}
-		return tailcatp2p.Authenticated(r), actor
+		return true, actor
 	}
 	host := remoteHost(r.RemoteAddr)
 	ip := net.ParseIP(host)

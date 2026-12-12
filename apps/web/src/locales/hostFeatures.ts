@@ -116,6 +116,13 @@ export const hostTranslations = {
     'host.tailcatDisconnected': 'Tailcat-Tunnel getrennt.',
     'host.tailcatOpenRemote': 'Remote-Host öffnen',
     'host.tailcatDisconnect': 'Trennen',
+    'host.tailcatModeApproval': 'Freigabe erforderlich',
+    'host.tailcatModeUnattended': 'Unbeaufsichtigt (Eigene Geräte)',
+    'host.tailcatModeApprovalHint':
+      'Sicher für Fremde — Besucher müssen anklopfen und freigegeben werden.',
+    'host.tailcatModeUnattendedHint':
+      'Für eigene Geräte — sofortige 1-Klick-Fernsteuerung ohne Rückfrage.',
+    'host.tailcatPersistKey': 'Gleiche P2P-Adresse nach Neustart behalten (für 1-Klick-Verbindung)',
   },
   es: {
     'host.secureDesktop': 'Pantalla de bloqueo y solicitudes de administrador',
@@ -229,6 +236,14 @@ export const hostTranslations = {
     'host.tailcatDisconnected': 'Túnel Tailcat desconectado.',
     'host.tailcatOpenRemote': 'Abrir host remoto',
     'host.tailcatDisconnect': 'Desconectar',
+    'host.tailcatModeApproval': 'Requiere aprobación',
+    'host.tailcatModeUnattended': 'Desatendido (Mis equipos)',
+    'host.tailcatModeApprovalHint':
+      'Seguro para cualquiera — deben llamar y ser aprobados antes de ver o controlar.',
+    'host.tailcatModeUnattendedHint':
+      'Para tus propios equipos — control remoto en 1 clic sin avisos.',
+    'host.tailcatPersistKey':
+      'Mantener la misma dirección P2P al reiniciar (para reconectar en 1 clic)',
   },
   fr: {
     'host.secureDesktop': 'Écran de verrouillage et demandes administrateur',
@@ -344,6 +359,14 @@ export const hostTranslations = {
     'host.tailcatDisconnected': 'Tunnel Tailcat déconnecté.',
     'host.tailcatOpenRemote': 'Ouvrir l’hôte distant',
     'host.tailcatDisconnect': 'Déconnecter',
+    'host.tailcatModeApproval': 'Approbation requise',
+    'host.tailcatModeUnattended': 'Sans surveillance (Mes appareils)',
+    'host.tailcatModeApprovalHint':
+      'Sûr pour tous — chaque visiteur doit frapper et être approuvé.',
+    'host.tailcatModeUnattendedHint':
+      'Pour vos propres machines — contrôle instantané en 1 clic sans confirmation.',
+    'host.tailcatPersistKey':
+      'Conserver la même adresse P2P après redémarrage (reconnexion en 1 clic)',
   },
   ja: {
     'host.secureDesktop': 'ロック画面と管理者権限の確認',
@@ -457,6 +480,12 @@ export const hostTranslations = {
     'host.tailcatDisconnected': 'Tailcat トンネルを切断しました。',
     'host.tailcatOpenRemote': 'リモートホストを開く',
     'host.tailcatDisconnect': '切断',
+    'host.tailcatModeApproval': '承認が必要',
+    'host.tailcatModeUnattended': '無人アクセス（自分の端末）',
+    'host.tailcatModeApprovalHint': '誰でも安全 — 接続にはホスト側の承認が必要です。',
+    'host.tailcatModeUnattendedHint':
+      '自分のPC向け — 確認なしで1クリックのリモート操作が可能です。',
+    'host.tailcatPersistKey': '再起動後も同じP2Pアドレスを保持（1クリック再接続用）',
   },
   ko: {
     'host.secureDesktop': '잠금 화면 및 관리자 승인 요청',
@@ -569,6 +598,11 @@ export const hostTranslations = {
     'host.tailcatDisconnected': 'Tailcat 터널 연결이 해제되었습니다.',
     'host.tailcatOpenRemote': '원격 호스트 열기',
     'host.tailcatDisconnect': '연결 해제',
+    'host.tailcatModeApproval': '승인 필요',
+    'host.tailcatModeUnattended': '무인 접속 (내 기기)',
+    'host.tailcatModeApprovalHint': '누구나 안전 — 보기 또는 제어 전에 호스트 승인이 필요합니다.',
+    'host.tailcatModeUnattendedHint': '내 컴퓨터용 — 확인 창 없이 원클릭 원격 제어가 가능합니다.',
+    'host.tailcatPersistKey': '재시작 후에도 같은 P2P 주소 유지 (원클릭 재연결용)',
   },
   pt: {
     'host.secureDesktop': 'Tela de bloqueio e solicitações de administrador',
@@ -682,6 +716,13 @@ export const hostTranslations = {
     'host.tailcatDisconnected': 'Túnel Tailcat desconectado.',
     'host.tailcatOpenRemote': 'Abrir host remoto',
     'host.tailcatDisconnect': 'Desconectar',
+    'host.tailcatModeApproval': 'Aprovação necessária',
+    'host.tailcatModeUnattended': 'Sem supervisão (Meus dispositivos)',
+    'host.tailcatModeApprovalHint':
+      'Seguro para qualquer pessoa — exige aprovação antes de ver ou controlar.',
+    'host.tailcatModeUnattendedHint':
+      'Para seus próprios PCs — controle remoto em 1 clique sem confirmações.',
+    'host.tailcatPersistKey': 'Manter o mesmo endereço P2P após reiniciar (reconexão em 1 clique)',
   },
   'zh-Hans': {
     'host.secureDesktop': '锁屏与管理员提示',
@@ -788,6 +829,11 @@ export const hostTranslations = {
     'host.tailcatDisconnected': 'Tailcat 隧道已断开。',
     'host.tailcatOpenRemote': '打开远程主机',
     'host.tailcatDisconnect': '断开',
+    'host.tailcatModeApproval': '需要审批',
+    'host.tailcatModeUnattended': '无人值守（我的设备）',
+    'host.tailcatModeApprovalHint': '对陌生人安全 — 对方必须发起请求并经主机批准后才能查看或控制。',
+    'host.tailcatModeUnattendedHint': '适用于自己的电脑 — 无需确认即可一键远程控制。',
+    'host.tailcatPersistKey': '重启后保留相同 P2P 地址（支持一键重连）',
   },
   'zh-Hant': {
     'host.secureDesktop': '鎖定畫面與管理員提示',
@@ -896,5 +942,11 @@ export const hostTranslations = {
     'host.tailcatDisconnected': 'Tailcat 通道已中斷。',
     'host.tailcatOpenRemote': '開啟遠端主機',
     'host.tailcatDisconnect': '中斷連線',
+    'host.tailcatModeApproval': '需要核准',
+    'host.tailcatModeUnattended': '無人值守（我的裝置）',
+    'host.tailcatModeApprovalHint':
+      '對陌生人安全 — 對方須發出連線請求並經主機核准後才可檢視或控制。',
+    'host.tailcatModeUnattendedHint': '適用於自己的電腦 — 無須確認即可一鍵遠端控制。',
+    'host.tailcatPersistKey': '重新啟動後保留相同 P2P 位址（支援一鍵重連）',
   },
 } satisfies Partial<Record<LocaleCode, LocaleDict>>;

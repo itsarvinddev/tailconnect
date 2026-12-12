@@ -19,6 +19,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/notify"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/storage"
+	"github.com/itsarvinddev/tailassist/internal/tailcatp2p"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
 	"github.com/itsarvinddev/tailassist/internal/telemetry"
 	"github.com/itsarvinddev/tailassist/internal/updater"
@@ -97,10 +98,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	mode := status.Mode
+	if tailcatp2p.IsTailcatRequest(r) {
+		mode = "tailcat_direct"
+	}
+
 	resp := protocol.HealthResponse{
 		Status:               "ok",
 		Version:              s.version,
-		Mode:                 status.Mode,
+		Mode:                 mode,
 		Hostname:             status.Hostname,
 		MachineName:          resolveLocalMachineName(),
 		HostOS:               runtime.GOOS + "/" + runtime.GOARCH,
@@ -127,15 +133,20 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) handleGuestHealth(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleGuestHealth(w http.ResponseWriter, r *http.Request) {
 	status := s.currentNodeStatus()
 	_, inReady, _ := input.ProbeInjector(s.injector)
 
-	// Intentionally omit auth_url, tailnet_ips, and internal active_rooms count on public Funnel.
+	mode := "guest_funnel"
+	if tailcatp2p.IsTailcatRequest(r) {
+		mode = "tailcat_guest"
+	}
+
+	// Intentionally omit auth_url, tailnet_ips, and internal active_rooms count on guest routes.
 	resp := protocol.HealthResponse{
 		Status:       "ok",
 		Version:      s.version,
-		Mode:         "guest_funnel",
+		Mode:         mode,
 		Hostname:     status.Hostname,
 		MachineName:  resolveLocalMachineName(),
 		HostOS:       runtime.GOOS + "/" + runtime.GOARCH,

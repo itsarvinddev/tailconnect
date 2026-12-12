@@ -3,6 +3,8 @@ package signaling
 import (
 	"context"
 	"net/http"
+	"path"
+	"path/filepath"
 	"strings"
 
 	"tailscale.com/tailcfg"
@@ -13,26 +15,40 @@ import (
 
 // ConfigureTailcat wires the opt-in zero-account Tailcat P2P host listener and
 // local outbound client tunnel manager after the embedded UI mux exists.
-// Its management APIs are strictly restricted to the local host dashboard.
-func (s *Server) ConfigureTailcat(handler http.Handler, autoEnable bool, derpMapURL string) error {
-	return s.configureTailcat(handler, autoEnable, tailcatp2p.StartOptions{
-		DERPMapURL: strings.TrimSpace(derpMapURL),
+// Pass PeerHandler(rootMux) as handler so Guest Approval Mode (default)
+// enforces the strict guest-safe route surface while Unattended Self-Machine
+// Mode unlocks host remote-control routes.
+func (s *Server) ConfigureTailcat(dataDir string, handler http.Handler, autoEnable bool, derpMapURL string, requireApproval *bool) error {
+	dir := ""
+	if strings.TrimSpace(dataDir) != "" {
+		dir = filepath.Join(dataDir, "tailcat")
+	}
+	return s.configureTailcat(dir, handler, autoEnable, tailcatp2p.StartOptions{
+		DERPMapURL:      strings.TrimSpace(derpMapURL),
+		RequireApproval: requireApproval,
 	})
 }
 
-func (s *Server) configureTailcat(handler http.Handler, autoEnable bool, opts tailcatp2p.StartOptions) error {
+func (s *Server) configureTailcat(dir string, handler http.Handler, autoEnable bool, opts tailcatp2p.StartOptions) error {
 	s.tailcatMu.Lock()
 	defer s.tailcatMu.Unlock()
 	if s.tailcatHost != nil {
 		return nil
 	}
-	s.tailcatHost = tailcatp2p.NewHostManager(handler)
+	s.tailcatHost = tailcatp2p.NewHostManager(dir, handler)
 	s.tailcatClient = tailcatp2p.NewClientManager()
-	s.tailcatDERPURL = strings.TrimSpace(opts.DERPMapURL)
+	if strings.TrimSpace(opts.DERPMapURL) != "" {
+		s.tailcatDERPURL = strings.TrimSpace(opts.DERPMapURL)
+	} else {
+		s.tailcatDERPURL = s.tailcatHost.Status().DERPMapURL
+	}
 	s.tailcatTestReg = opts.Region
 	if autoEnable {
 		_, err := s.tailcatHost.Start(context.Background(), opts)
 		return err
+	}
+	if opts.RequireApproval != nil {
+		_, _ = s.tailcatHost.SetRequireApproval(*opts.RequireApproval)
 	}
 	return nil
 }
@@ -44,7 +60,7 @@ func (s *Server) TailcatStatus() tailcatp2p.HostStatus {
 	host := s.tailcatHost
 	s.tailcatMu.Unlock()
 	if host == nil {
-		return tailcatp2p.HostStatus{Peers: []tailcatp2p.PeerStatus{}}
+		return tailcatp2p.HostStatus{RequireApproval: true, Peers: []tailcatp2p.PeerStatus{}}
 	}
 	return host.Status()
 }
@@ -69,20 +85,43 @@ func (s *Server) handleTailcat(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == http.MethodPost {
 		var req struct {
-			Enabled       *bool   `json:"enabled,omitempty"`
-			RotateAddress bool    `json:"rotate_address,omitempty"`
-			DERPMapURL    *string `json:"derp_map_url,omitempty"`
+			Enabled         *bool   `json:"enabled,omitempty"`
+			RotateAddress   bool    `json:"rotate_address,omitempty"`
+			DERPMapURL      *string `json:"derp_map_url,omitempty"`
+			RequireApproval *bool   `json:"require_approval,omitempty"`
+			PersistKey      *bool   `json:"persist_key,omitempty"`
 		}
 		if err := decodeStrictJSON(http.MaxBytesReader(w, r.Body, 4096), &req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 			return
 		}
-		if req.Enabled == nil && !req.RotateAddress && req.DERPMapURL == nil {
+		if req.Enabled == nil && !req.RotateAddress && req.DERPMapURL == nil && req.RequireApproval == nil && req.PersistKey == nil {
 			writeError(w, http.StatusBadRequest, "invalid_request", "at least one Tailcat setting or action is required")
 			return
 		}
+
+		prevRequireApproval := s.tailcatHost.Status().RequireApproval
 		if req.DERPMapURL != nil {
 			s.tailcatDERPURL = strings.TrimSpace(*req.DERPMapURL)
+		}
+		if req.RequireApproval != nil {
+			if _, err := s.tailcatHost.SetRequireApproval(*req.RequireApproval); err != nil {
+				writeError(w, http.StatusInternalServerError, "config_failed", err.Error())
+				return
+			}
+			// Tightening from unattended -> approval mode immediately closes any
+			// existing unattended Tailcat rooms.
+			if !prevRequireApproval && *req.RequireApproval {
+				s.tailcatCreationGate.Lock()
+				s.closeTailcatRooms(r)
+				s.tailcatCreationGate.Unlock()
+			}
+		}
+		if req.PersistKey != nil {
+			if _, err := s.tailcatHost.SetPersistKey(*req.PersistKey); err != nil {
+				writeError(w, http.StatusInternalServerError, "config_failed", err.Error())
+				return
+			}
 		}
 
 		if req.Enabled != nil && !*req.Enabled {
@@ -111,8 +150,10 @@ func (s *Server) handleTailcat(w http.ResponseWriter, r *http.Request) {
 
 		if (req.Enabled != nil && *req.Enabled) || (req.DERPMapURL != nil && s.tailcatHost.Status().Enabled) {
 			status, err := s.tailcatHost.Start(r.Context(), tailcatp2p.StartOptions{
-				DERPMapURL: s.tailcatDERPURL,
-				Region:     s.tailcatTestReg,
+				DERPMapURL:      s.tailcatDERPURL,
+				RequireApproval: req.RequireApproval,
+				PersistKey:      req.PersistKey,
+				Region:          s.tailcatTestReg,
 			})
 			if err != nil {
 				writeError(w, http.StatusServiceUnavailable, "tailcat_start_failed", err.Error())
@@ -174,6 +215,29 @@ func (s *Server) handleTailcatConnect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, clientMgr.Status())
+}
+
+// handleTailcatProxy forwards same-origin local Desktop App API and WebSocket
+// requests (/api/tailcat/proxy/api/...) directly through the active outbound
+// Tailcat P2P WireGuard tunnel so users connect to any remote tc... host
+// inside the same app window with zero extra tabs or terminal steps.
+func (s *Server) handleTailcatProxy(w http.ResponseWriter, r *http.Request) {
+	s.tailcatMu.Lock()
+	clientMgr := s.tailcatClient
+	s.tailcatMu.Unlock()
+	if clientMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "Tailcat P2P client is not configured")
+		return
+	}
+	rest := strings.TrimPrefix(r.PathValue("rest"), "/")
+	cleanPath := path.Clean("/" + rest)
+	if !strings.HasPrefix(cleanPath, "/api/") || isBlockedRemoteProxyPath(cleanPath) {
+		writeError(w, http.StatusForbidden, "proxy_path_blocked", "this endpoint cannot be accessed through the Tailcat proxy")
+		return
+	}
+	if !clientMgr.ServeProxyHTTP(w, r, cleanPath) {
+		writeError(w, http.StatusServiceUnavailable, "tailcat_not_connected", "no active Tailcat P2P connection")
+	}
 }
 
 func (s *Server) closeTailcatRooms(r *http.Request) {

@@ -115,7 +115,7 @@ func TestTailcatHostAndClientEndToEndHTTPWebSocketAndTURN(t *testing.T) {
 		_ = conn.Close(websocket.StatusNormalClosure, "done")
 	})
 
-	hostMgr := NewHostManager(mux)
+	hostMgr := NewHostManager("", mux)
 	defer func() { _ = hostMgr.Close() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

@@ -22,6 +22,10 @@ interface JoinSessionModalProps {
   displayName?: string;
   onClose: () => void;
   onResolved: (result: JoinModalResult) => void;
+  onConnectTailcat?: (
+    address: string,
+    opts?: { pin?: string; roomId?: string; token?: string },
+  ) => Promise<void>;
 }
 
 export function JoinSessionModal({
@@ -29,6 +33,7 @@ export function JoinSessionModal({
   displayName,
   onClose,
   onResolved,
+  onConnectTailcat,
 }: JoinSessionModalProps) {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -39,7 +44,27 @@ export function JoinSessionModal({
     setError(null);
     const parsed = parseJoinTarget(input);
     if (!parsed) {
-      setError('Paste a TailAssist meeting invite link or Tailscale hostname/IP.');
+      setError('Paste a tc… P2P code, TailAssist invite link, or Tailscale hostname/IP.');
+      return;
+    }
+
+    if (parsed.kind === 'tailcat') {
+      if (!hasLocalAgent || !onConnectTailcat) {
+        setError('Tailcat P2P codes require the local TailAssist desktop app or agent.');
+        return;
+      }
+      setBusy(true);
+      try {
+        await onConnectTailcat(parsed.address, {
+          pin: parsed.pin,
+          roomId: parsed.roomId,
+          token: parsed.token,
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to connect via Tailcat P2P.');
+      } finally {
+        setBusy(false);
+      }
       return;
     }
 

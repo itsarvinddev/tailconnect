@@ -37,7 +37,7 @@ Usage:
   tailassist-agent secure-desktop [status|install|remove|settings]
   tailassist-agent privacy [status|on|off]
   tailassist-agent direct-network [status|on|off|rotate|revoke-sessions|clear-passphrase]
-  tailassist-agent tailcat [status|on|off|rotate] [--derp-map <url|file>]
+  tailassist-agent tailcat [status|on|off|rotate|approval|unattended] [--derp-map <url|file>]
   tailassist-agent connect <tc-address> [--addr 127.0.0.1:0] [--derp-map <url>] [--open]
   tailassist-agent version              Print the agent version
   tailassist-agent help                 Show this help
@@ -419,14 +419,16 @@ func cliTailcat(addr string, args []string, stdout, stderr io.Writer) int {
 	defer cancel()
 
 	var result struct {
-		Enabled        bool   `json:"enabled"`
-		Address        string `json:"address"`
-		DERPMapURL     string `json:"derp_map_url"`
-		DERPRegion     string `json:"derp_region"`
-		ConnectedPeers int    `json:"connected_peers"`
-		TURNActive     bool   `json:"turn_active"`
-		CLICommand     string `json:"cli_command"`
-		Peers          []struct {
+		Enabled         bool   `json:"enabled"`
+		Address         string `json:"address"`
+		DERPMapURL      string `json:"derp_map_url"`
+		DERPRegion      string `json:"derp_region"`
+		RequireApproval bool   `json:"require_approval"`
+		PersistKey      bool   `json:"persist_key"`
+		ConnectedPeers  int    `json:"connected_peers"`
+		TURNActive      bool   `json:"turn_active"`
+		CLICommand      string `json:"cli_command"`
+		Peers           []struct {
 			NodeKey    string `json:"node_key"`
 			Path       string `json:"path"`
 			DirectAddr string `json:"direct_addr"`
@@ -448,8 +450,12 @@ func cliTailcat(addr string, args []string, stdout, stderr io.Writer) int {
 		err = postJSON(ctx, addr, "/api/network/tailcat", map[string]any{"enabled": false}, &result)
 	case "rotate":
 		err = postJSON(ctx, addr, "/api/network/tailcat", map[string]any{"rotate_address": true}, &result)
+	case "approval":
+		err = postJSON(ctx, addr, "/api/network/tailcat", map[string]any{"require_approval": true}, &result)
+	case "unattended":
+		err = postJSON(ctx, addr, "/api/network/tailcat", map[string]any{"require_approval": false, "persist_key": true}, &result)
 	default:
-		fmt.Fprintln(stderr, "Error: usage: tailassist-agent tailcat [status|on|off|rotate] [--derp-map <url|file>]")
+		fmt.Fprintln(stderr, "Error: usage: tailassist-agent tailcat [status|on|off|rotate|approval|unattended] [--derp-map <url|file>]")
 		return 2
 	}
 	if err != nil {
@@ -457,7 +463,13 @@ func cliTailcat(addr string, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	accessMode := "approval-required (guest safe)"
+	if !result.RequireApproval {
+		accessMode = "unattended (self-machine)"
+	}
 	fmt.Fprintf(stdout, "Enabled:   %t\n", result.Enabled)
+	fmt.Fprintf(stdout, "Access:    %s\n", accessMode)
+	fmt.Fprintf(stdout, "Persist:   %t\n", result.PersistKey)
 	if result.Address != "" {
 		fmt.Fprintf(stdout, "Address:   %s\n", result.Address)
 	}
