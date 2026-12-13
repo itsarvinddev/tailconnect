@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 )
@@ -120,8 +121,15 @@ func (i *serviceInjector) InjectForAuthorizedPeer(ctx context.Context, guard *Pe
 		return i.client.Inject(ctx, stroke)
 	}
 	if ev.Kind == protocol.InputTypeText {
-		for _, stroke := range TextToKeyEvents(ev.Text) {
+		for n, stroke := range TextToKeyEvents(ev.Text) {
 			if err := send(stroke); err != nil {
+				if n > 0 {
+					// The text stopped part-way, possibly between a
+					// modifier going down and coming up. Leave no key held.
+					releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+					_ = i.client.Inject(releaseCtx, protocol.InputEvent{Kind: protocol.InputReleaseAll})
+					cancel()
+				}
 				return false, err
 			}
 		}

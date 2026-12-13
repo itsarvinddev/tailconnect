@@ -788,6 +788,42 @@ func TestUnacknowledgedCaptureClearIsRetried(t *testing.T) {
 	}
 }
 
+// When the lease ends, the renew loop that would repeat a failed clear ends
+// with it. A clear the bridge did not acknowledge must still be repeated, or
+// ordinary screen sharing stays black until the next locked lease.
+func TestCaptureClearFailedAtLeaseEndIsRepeatedUntilAcknowledged(t *testing.T) {
+	old := lockedCaptureReclear
+	lockedCaptureReclear = 10 * time.Millisecond
+	t.Cleanup(func() { lockedCaptureReclear = old })
+	b := &fakeBridge{status: lockedStatus()}
+	lc := &orderedCapture{b: b}
+	m := newTestManager(b)
+	m.lcSetter = lc
+	t.Cleanup(func() { _ = m.Close() })
+	if err := m.AcquireMode(t.Context(), ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	if !m.allowVideoFrame() {
+		t.Fatal("fixture: frames should flow under the live full lease")
+	}
+	lc.mu.Lock()
+	lc.fail = 2
+	lc.mu.Unlock()
+	_ = m.Revoke(t.Context())
+	if m.allowVideoFrame() {
+		t.Fatal("frames flowed while the clear was unacknowledged")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !m.allowVideoFrame() {
+		if time.Now().After(deadline) {
+			lc.mu.Lock()
+			defer lc.mu.Unlock()
+			t.Fatalf("video stayed withheld after the lease ended; capture calls %v", lc.seen)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestFreshDeviceCannotReviveExpiredGrants(t *testing.T) {
 	for _, disconnect := range []bool{false, true} {
 		m, _, _ := newFullManager(t)

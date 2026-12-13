@@ -473,7 +473,9 @@ func (s *Server) handleRevokeParticipant(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if hadControl {
-		s.releaseInjectorIfIdle(r.Context())
+		// The release must finish even if the caller hangs up right after
+		// sending the revoke.
+		s.releaseInjectorIfIdle(context.WithoutCancel(r.Context()))
 	}
 	if s.rtc != nil {
 		s.rtc.RemovePeer(roomID, participant.ID)

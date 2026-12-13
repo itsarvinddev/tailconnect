@@ -43,6 +43,10 @@ var lockedCaptureEvery = 5 * time.Second
 // wire before the second clear.
 var lockedCaptureReclear = 2 * time.Second
 
+// lockedCaptureReclearMax caps the wait between repeats of an unacknowledged
+// clear while the capture bridge stays unreachable.
+const lockedCaptureReclearMax = 15 * time.Second
+
 // CGEventFlags bits accepted by the helper in a full lease.
 const (
 	cgFlagShift   = 0x20000
@@ -582,20 +586,30 @@ func (m *Manager) sendLockedCapture(ctx context.Context, gen uint64) {
 		// ordinary frames can flow again.
 		m.lcSent = m.lcDoubt
 		again, m.lcDoubt = m.lcDoubt, false
+	} else {
+		// The clear was not acknowledged, so frames stay withheld. The
+		// renew loop may already be gone (the lease just ended), and nothing
+		// else would ever repeat the clear: without this, ordinary screen
+		// sharing would stay black until the next locked lease.
+		again = true
 	}
 	m.mu.Unlock()
 	if again {
 		// A grant that timed out here can still reach the bridge after this
 		// clear. Clear once more when it can no longer be in flight.
-		time.AfterFunc(lockedCaptureReclear, func() { m.reclearLockedCapture(setter, gen) })
+		time.AfterFunc(lockedCaptureReclear, func() { m.reclearLockedCapture(setter, gen, lockedCaptureReclear) })
 	}
 }
 
-func (m *Manager) reclearLockedCapture(setter LockedCaptureSetter, gen uint64) {
+// reclearLockedCapture repeats the clear of decision gen until the bridge
+// acknowledges it or a newer decision replaces it. It first runs no sooner
+// than lockedCaptureReclear after the failed or doubtful call, so a grant that
+// was still in flight has landed and one acknowledged clear settles it.
+func (m *Manager) reclearLockedCapture(setter LockedCaptureSetter, gen uint64, wait time.Duration) {
 	m.lcMu.Lock()
 	defer m.lcMu.Unlock()
 	m.mu.Lock()
-	stale := gen != m.lcGen || m.lcWant
+	stale := gen != m.lcGen || m.lcWant || m.closed
 	m.mu.Unlock()
 	if stale {
 		return
@@ -606,9 +620,13 @@ func (m *Manager) reclearLockedCapture(setter LockedCaptureSetter, gen uint64) {
 		m.mu.Lock()
 		if gen == m.lcGen && !m.lcWant {
 			m.lcSent = false
+			m.lcDoubt = false
 		}
 		m.mu.Unlock()
+		return
 	}
+	next := min(2*wait, lockedCaptureReclearMax)
+	time.AfterFunc(next, func() { m.reclearLockedCapture(setter, gen, next) })
 }
 
 func (m *Manager) renewLockedCapture(ctx context.Context, every time.Duration) {
