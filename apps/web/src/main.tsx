@@ -4,6 +4,8 @@ import { App } from './App';
 import { initLocale } from './lib/i18n';
 import { initShell } from './lib/shell';
 import { initTheme } from './lib/theme';
+import '@fontsource-variable/inter/wght.css';
+import '@fontsource-variable/montserrat/wght.css';
 import './index.css';
 
 // Resolve theme and locale before first paint so there is zero flash.

@@ -10,7 +10,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:7443',
+        target: process.env.TAILASSIST_DEV_API ?? 'http://127.0.0.1:7443',
         changeOrigin: true,
         ws: true,
       },
