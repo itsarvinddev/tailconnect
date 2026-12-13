@@ -28,41 +28,62 @@ function Get-SasPolicyTarget($Current) {
   return 1
 }
 
+# Parses a policy record and checks its shape. Returns a normalized record, or
+# $null for anything this script would not have written.
+function ConvertTo-SasRecord([string]$Json) {
+  try { $Raw = ConvertFrom-Json -InputObject $Json } catch { return $null }
+  if ($Raw -isnot [Management.Automation.PSCustomObject]) { return $null }
+  $Names = @($Raw.PSObject.Properties | ForEach-Object { $_.Name })
+  foreach ($Name in $Names) { if (@('present','value','set') -notcontains $Name) { return $null } }
+  foreach ($Name in @('present','value','set')) { if ($Names -notcontains $Name) { return $null } }
+  if ($Raw.present -isnot [bool]) { return $null }
+  if (!(($Raw.set -is [int]) -or ($Raw.set -is [long])) -or !($Raw.set -eq 1 -or $Raw.set -eq 3)) { return $null }
+  if (!$Raw.present) {
+    if ($null -ne $Raw.value) { return $null }
+    return @{ present = $false; value = $null; set = [int]$Raw.set }
+  }
+  if ($Raw.value -isnot [int]) { return $null }
+  return @{ present = $true; value = $Raw.value; set = [int]$Raw.set }
+}
+
+# Writes Record as a new file. It never opens an existing file: a planted file,
+# hardlink or open handle cannot carry over.
+function Write-SasRecord([string]$Path,$Record) {
+  if (Test-Path -LiteralPath $Path -PathType Leaf) { [IO.File]::Delete($Path) }
+  $Bytes = (New-Object Text.UTF8Encoding($false)).GetBytes((ConvertTo-Json -InputObject $Record -Compress))
+  $Stream = New-Object IO.FileStream($Path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  try { $Stream.Write($Bytes,0,$Bytes.Length) } finally { $Stream.Dispose() }
+}
+
 # Allows services to send SAS if needed. Writes the record before the value so a
-# failure can never lose the original. An existing record (reinstall) is kept.
-function Enable-SasPolicy([string]$Key,[string]$RecordPath) {
+# failure can never lose the original. $Record is the trusted, validated record
+# of an earlier setup (reinstall), whose original value is kept, or $null.
+function Enable-SasPolicy([string]$Key,[string]$RecordPath,$Record) {
   $Current = Get-SasPolicy $Key
   $Target = Get-SasPolicyTarget $Current
   if ($null -eq $Target) { return $false }
-  if (!(Test-Path -LiteralPath $RecordPath -PathType Leaf)) {
+  if ($null -eq $Record) {
     $Record = @{ present = $Current.Present; value = $Current.Value; set = $Target }
-    [IO.File]::WriteAllText($RecordPath,($Record | ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false)))
   } else {
-    $Record = [IO.File]::ReadAllText($RecordPath) | ConvertFrom-Json
-    $Record.set = $Target
-    [IO.File]::WriteAllText($RecordPath,($Record | ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false)))
+    $Record = @{ present = $Record.present; value = $Record.value; set = $Target }
   }
+  Write-SasRecord $RecordPath $Record
   if (!(Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null }
   New-ItemProperty -LiteralPath $Key -Name $SasPolicyName -PropertyType DWord -Value $Target -Force | Out-Null
   return $true
 }
 
-# Restores the recorded value unless an administrator changed it since setup.
-function Restore-SasPolicy([string]$Key,[string]$RecordPath) {
-  if (!(Test-Path -LiteralPath $RecordPath -PathType Leaf)) { return 'none' }
-  $Record = [IO.File]::ReadAllText($RecordPath) | ConvertFrom-Json
+# Restores the value a validated record replaced unless an administrator
+# changed it since setup. The caller removes the record.
+function Restore-SasPolicy([string]$Key,$Record) {
   $Current = Get-SasPolicy $Key
-  $Result = 'kept'
-  if ($Current.Present -and $Current.Value -eq $Record.set) {
-    if ($Record.present) {
-      New-ItemProperty -LiteralPath $Key -Name $SasPolicyName -PropertyType DWord -Value ([int]$Record.value) -Force | Out-Null
-    } else {
-      Remove-ItemProperty -LiteralPath $Key -Name $SasPolicyName
-    }
-    $Result = 'restored'
+  if (!($Current.Present -and $Current.Value -eq $Record.set)) { return 'kept' }
+  if ($Record.present) {
+    New-ItemProperty -LiteralPath $Key -Name $SasPolicyName -PropertyType DWord -Value ([int]$Record.value) -Force | Out-Null
+  } else {
+    Remove-ItemProperty -LiteralPath $Key -Name $SasPolicyName
   }
-  [IO.File]::Delete($RecordPath)
-  return $Result
+  return 'restored'
 }
 if ($PolicyFunctionsOnly) { return }
 $ServiceName = 'TailAssistRemoteUnlock'
@@ -237,6 +258,16 @@ function Invoke-Sc([string[]]$Arguments) {
   }
 }
 
+# Returns the validated policy record from an earlier setup, or $null. Only a
+# record in a directory that SYSTEM or Administrators already owned before this
+# run, itself owned by them, counts: anyone can create the ProgramData folders
+# before the first setup.
+function Read-TrustedSasRecord([string]$Path,[string]$Dir) {
+  if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+  if (!((Test-TrustedOwner $Dir) -and (Test-TrustedOwner $Path))) { return $null }
+  return ConvertTo-SasRecord ([IO.File]::ReadAllText($Path))
+}
+
 $Existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 $SasRecord = Join-Path $ConfigDir 'sas-policy.json'
 if ($Uninstall) {
@@ -248,10 +279,13 @@ if ($Uninstall) {
   }
   if (Test-Path -LiteralPath $SasRecord -PathType Leaf) {
     Assert-NoReparse $SasRecord
-    if ((Test-TrustedOwner $ConfigDir) -and (Test-TrustedOwner $SasRecord)) {
-      $SasResult = Restore-SasPolicy $SasPolicyKey $SasRecord
+    $Record = Read-TrustedSasRecord $SasRecord $ConfigDir
+    if ($null -eq $Record) {
+      Write-Warning 'The Ctrl+Alt+Del policy record was not written by this setup or cannot be read; SoftwareSASGeneration has been left as it is.'
+    } else {
+      $SasResult = Restore-SasPolicy $SasPolicyKey $Record
       if ($SasResult -eq 'restored') { Write-Host 'Restored the previous Ctrl+Alt+Del (SoftwareSASGeneration) policy.' }
-      elseif ($SasResult -eq 'kept') { Write-Host 'The Ctrl+Alt+Del policy was changed after setup and has been left as it is.' }
+      else { Write-Host 'The Ctrl+Alt+Del policy was changed after setup and has been left as it is.' }
     }
   }
   if (Test-Path -LiteralPath $ConfigDir) { Remove-DirectorySafely $ConfigDir }
@@ -310,6 +344,14 @@ if ($Existing -and (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
       $OldConfig = $null
     }
   }
+}
+# Read before any directory is protected: protecting it would make a record
+# planted there look trusted.
+$SasRecordBefore = $null
+if (Test-Path -LiteralPath $SasRecord) {
+  Assert-NoReparse $SasRecord
+  $SasRecordBefore = Read-TrustedSasRecord $SasRecord $ConfigDir
+  if ($null -eq $SasRecordBefore) { Write-Warning 'Replacing a Ctrl+Alt+Del policy record that this setup did not write.' }
 }
 Protect-Directory $DataRoot
 $Stage = Join-Path $DataRoot ('RemoteUnlock-Setup-'+[Guid]::NewGuid().ToString('N'))
@@ -388,9 +430,11 @@ try {
   }
   $null = Invoke-Sc @('failure',$ServiceName,'reset=','86400','actions=','restart/5000/restart/15000')
   Assert-NoReparse $SasRecord
-  $SasRecordExisted = Test-Path -LiteralPath $SasRecord -PathType Leaf
+  # A record this setup did not write is never edited, kept or protected.
+  if ($null -eq $SasRecordBefore -and (Test-Path -LiteralPath $SasRecord)) { Remove-DirectorySafely $SasRecord }
+  $SasRecordExisted = $null -ne $SasRecordBefore
   $SasBefore = Get-SasPolicy $SasPolicyKey
-  $SasChanged = Enable-SasPolicy $SasPolicyKey $SasRecord
+  $SasChanged = Enable-SasPolicy $SasPolicyKey $SasRecord $SasRecordBefore
   if (Test-Path -LiteralPath $SasRecord -PathType Leaf) { Protect-File $SasRecord }
   if ($SasChanged) { Write-Host 'Allowed the remote unlock service to send Ctrl+Alt+Del (SoftwareSASGeneration); uninstall restores the previous value.' }
   Start-Service -Name $ServiceName
@@ -415,7 +459,8 @@ try {
     }
     if ($SasChanged) {
       if (!$SasRecordExisted) {
-        $null = Restore-SasPolicy $SasPolicyKey $SasRecord
+        $null = Restore-SasPolicy $SasPolicyKey (Read-TrustedSasRecord $SasRecord $ConfigDir)
+        [IO.File]::Delete($SasRecord)
       } elseif ($SasBefore.Present) {
         New-ItemProperty -LiteralPath $SasPolicyKey -Name $SasPolicyName -PropertyType DWord -Value ([int]$SasBefore.Value) -Force | Out-Null
       } else {
