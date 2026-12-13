@@ -530,6 +530,15 @@ func (m *Manager) lockedCaptureSetter() LockedCaptureSetter {
 	return nil
 }
 
+// While the GUI may still hold a locked-capture window, forward frames
+// only under the corresponding live authority. After an acknowledged
+// clear the GUI enforces its ordinary desktop policy again.
+func (m *Manager) allowVideoFrame() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return !m.lcSent || (m.lcWant && !m.lcBlocked && m.activeLocked() && m.leaseMode == ModeFull)
+}
+
 // sendLockedCapture sends the state of decision gen to the GUI capture bridge
 // unless a newer decision has been made since.
 func (m *Manager) sendLockedCapture(ctx context.Context, gen uint64) {
@@ -545,16 +554,22 @@ func (m *Manager) sendLockedCapture(ctx context.Context, gen uint64) {
 		return
 	}
 	want := m.lcWant
+	ttl := 0
 	if want {
+		if !m.activeLocked() || m.leaseMode != ModeFull {
+			m.mu.Unlock()
+			return
+		}
+		ttl = min(lockedCaptureTTLMS, int(time.Until(m.expires).Milliseconds()))
+		if ttl <= 0 {
+			m.mu.Unlock()
+			return
+		}
 		// The bridge applies a grant before it replies, so a grant whose
 		// reply is lost may still be in force. Owe it a clear from now on.
 		m.lcSent = true
 	}
 	m.mu.Unlock()
-	ttl := 0
-	if want {
-		ttl = lockedCaptureTTLMS
-	}
 	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	err := setter.SetLockedCapture(callCtx, ttl)
 	cancel()
@@ -563,7 +578,9 @@ func (m *Manager) sendLockedCapture(ctx context.Context, gen uint64) {
 	if want {
 		m.lcDoubt = m.lcDoubt || err != nil
 	} else if err == nil {
-		m.lcSent = false
+		// A delayed grant needs a second acknowledged clear before
+		// ordinary frames can flow again.
+		m.lcSent = m.lcDoubt
 		again, m.lcDoubt = m.lcDoubt, false
 	}
 	m.mu.Unlock()
@@ -585,7 +602,13 @@ func (m *Manager) reclearLockedCapture(setter LockedCaptureSetter, gen uint64) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	_ = setter.SetLockedCapture(ctx, 0)
+	if setter.SetLockedCapture(ctx, 0) == nil {
+		m.mu.Lock()
+		if gen == m.lcGen && !m.lcWant {
+			m.lcSent = false
+		}
+		m.mu.Unlock()
+	}
 }
 
 func (m *Manager) renewLockedCapture(ctx context.Context, every time.Duration) {

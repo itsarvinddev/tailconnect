@@ -16,7 +16,7 @@ const guiCaptureRecoveryTimeout = 5 * time.Second
 // privileged helper handles input only: a launch daemon has no WindowServer
 // session and must not replace the application's ScreenCaptureKit stream.
 func (m *Manager) WrapCapturer(base capture.Capturer) capture.Capturer {
-	gui := &guiCapturer{base: base}
+	gui := &guiCapturer{base: base, manager: m}
 	m.mu.Lock()
 	m.gui = gui
 	m.mu.Unlock()
@@ -56,6 +56,7 @@ type guiCapturer struct {
 	opMu    sync.Mutex
 	mu      sync.Mutex
 	base    capture.Capturer
+	manager *Manager
 	opts    capture.CaptureOptions
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -89,6 +90,13 @@ func (c *guiCapturer) IsRunning() bool {
 	return c.HasSession() && c.base.IsRunning()
 }
 func (c *guiCapturer) Start(ctx context.Context, opts capture.CaptureOptions) error {
+	if deliver := opts.OnVideoFrame; deliver != nil {
+		opts.OnVideoFrame = func(frame capture.VideoFrame) {
+			if c.manager.allowVideoFrame() {
+				deliver(frame)
+			}
+		}
+	}
 	if !opts.AllowTestPattern {
 		id, err := c.ResolveDisplayID(ctx, opts.DisplayID)
 		if err != nil {

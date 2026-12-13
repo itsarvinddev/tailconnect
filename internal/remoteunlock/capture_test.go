@@ -350,3 +350,64 @@ func TestUnlockedInputAlwaysUsesExistingInjector(t *testing.T) {
 		t.Fatalf("unlocked input moved to privileged helper: %s", got)
 	}
 }
+
+func TestVideoWaitsForAcknowledgedClear(t *testing.T) {
+	b := &fakeBridge{status: lockedStatus()}
+	m := newTestManager(b)
+	defer m.Close()
+	lc := &orderedCapture{b: b}
+	m.lcSetter = lc
+	base := &fakeCapturer{}
+	wrapped := m.WrapCapturer(base)
+	defer wrapped.Stop()
+	var delivered atomic.Int32
+	if err := wrapped.Start(t.Context(), capture.CaptureOptions{DisplayID: "42", OnVideoFrame: func(capture.VideoFrame) { delivered.Add(1) }}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.AcquireMode(t.Context(), ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	send := base.starts[0].OnVideoFrame
+	send(capture.VideoFrame{})
+	lc.mu.Lock()
+	lc.fail = 1
+	lc.mu.Unlock()
+	m.SetLockedCaptureBlocked(t.Context(), true)
+	send(capture.VideoFrame{})
+	if delivered.Load() != 1 || !m.Active() {
+		t.Fatal("failed clear did not stop video independently of input")
+	}
+	m.mu.Lock()
+	gen := m.lcGen
+	m.mu.Unlock()
+	m.sendLockedCapture(t.Context(), gen)
+	send(capture.VideoFrame{})
+	if delivered.Load() != 2 {
+		t.Fatal("ordinary video failed to resume after acknowledged clear")
+	}
+}
+
+func TestCaptureWindowBoundedByHelperExpiry(t *testing.T) {
+	m, _, lc := newFullManager(t)
+	m.mu.Lock()
+	m.expires = time.Now().Add(3 * time.Second)
+	gen := m.lcGen
+	m.mu.Unlock()
+	m.sendLockedCapture(t.Context(), gen)
+	calls := lc.calls()
+	if ttl := calls[len(calls)-1]; ttl <= 0 || ttl > 3000 {
+		t.Fatal("capture window exceeded remaining helper lifetime")
+	}
+	m.mu.Lock()
+	m.expires = time.Now().Add(-time.Second)
+	m.mu.Unlock()
+	if m.allowVideoFrame() {
+		t.Fatal("video allowed after native expiry")
+	}
+	m.sendLockedCapture(t.Context(), gen)
+	for _, ttl := range lc.calls()[len(calls):] {
+		if ttl > 0 {
+			t.Fatal("renewed expired capture window")
+		}
+	}
+}
