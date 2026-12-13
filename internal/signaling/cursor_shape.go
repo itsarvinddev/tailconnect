@@ -102,7 +102,7 @@ func (s *Server) publishCursorShape(ctx context.Context, ev protocol.CursorShape
 // sendCursorShapeOnJoin gives a newly connected approved viewer the current
 // host cursor shape once.
 func (s *Server) sendCursorShapeOnJoin(ctx context.Context, roomID, peerID string) {
-	if s.overlay == nil || !s.manager.isApproved(roomID, peerID) || !s.desktopCursorAllowed(ctx) {
+	if s.overlay == nil || !s.manager.isApproved(roomID, peerID) || !s.desktopCursorAllowed(ctx) || !s.hasActiveRemoteControl(roomID) {
 		return
 	}
 	ev := s.overlay.LastCursorShape()

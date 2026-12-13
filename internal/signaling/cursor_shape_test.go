@@ -145,7 +145,9 @@ func TestCursorShapeNotSentWithoutActiveControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	approvedClipboardPeer(t, h.s, room, "Viewer", false)
+	viewer := approvedClipboardPeer(t, h.s, room, "Viewer", false)
+	h.driver.report(protocol.CursorShapeEvent{Shape: "pointer"})
+	h.s.sendCursorShapeOnJoin(t.Context(), room.ID, viewer.ID)
 	h.s.publishCursorShape(t.Context(), protocol.CursorShapeEvent{Shape: "text"})
 	if sent := h.take(); len(sent) != 0 {
 		t.Fatalf("shape sent while nobody controls the host: %v", sent)
