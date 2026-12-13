@@ -34,12 +34,6 @@ type scopedInjector interface {
 	InjectForAuthorizedPeer(context.Context, *PermissionGuard, string, protocol.InputEvent, protocol.InputEvent) (lockedMove bool, err error)
 }
 
-// peerGate lets a backend refuse one peer's event before it is expanded or
-// injected, when the event's destination depends on who sent it.
-type peerGate interface {
-	AllowPeerEvent(guard *PermissionGuard, peerID string, ev protocol.InputEvent) bool
-}
-
 // SecureDesktopEventAllowed is the per-peer rule for a privileged desktop
 // (Windows lock screen, UAC): anyone in control may move the pointer, scroll
 // and release; keys, text and button presses need an unlock-capable grant.
@@ -457,9 +451,6 @@ func (gi *GuardedInjector) InjectForPeerWithResult(ctx context.Context, peerID s
 			return false, err
 		}
 		return scoped.InjectForAuthorizedPeer(ctx, gi.guard, peerID, gi.MapEvent(ev), ev)
-	}
-	if gate, ok := gi.injector.(peerGate); ok && !gate.AllowPeerEvent(gi.guard, peerID, ev) {
-		return false, ErrPermissionDenied
 	}
 	return false, gi.InjectMapped(ctx, ev)
 }

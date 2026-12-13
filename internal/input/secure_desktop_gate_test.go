@@ -2,30 +2,56 @@ package input
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"testing"
 
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 )
 
-type gatedInjector struct {
-	secure   bool
-	injected int
+type fakeNative struct {
+	recordingInjector
+	fail     bool
+	onInject func()
 }
 
-func (g *gatedInjector) Inject(context.Context, protocol.InputEvent) error { g.injected++; return nil }
-func (g *gatedInjector) ReleaseAll(context.Context) error                  { return nil }
-func (g *gatedInjector) BackendName() string                               { return "gated" }
-func (g *gatedInjector) AllowPeerEvent(guard *PermissionGuard, peerID string, ev protocol.InputEvent) bool {
-	return !g.secure || SecureDesktopEventAllowed(guard.HoldsUnlockGrant(peerID), ev)
+func (n *fakeNative) Probe() (bool, string)               { return true, "" }
+func (n *fakeNative) drainWheelAccum() (float64, float64) { return 0, 0 }
+func (n *fakeNative) Inject(ctx context.Context, e protocol.InputEvent) error {
+	if n.onInject != nil {
+		n.onInject()
+	}
+	if n.fail {
+		return errors.New("native injection refused")
+	}
+	return n.recordingInjector.Inject(ctx, e)
+}
+func (n *fakeNative) InjectText(ctx context.Context, _ string) error {
+	return n.Inject(ctx, protocol.InputEvent{Kind: protocol.InputTypeText})
+}
+
+type fakeService struct {
+	active   bool
+	injected int
+	onInject func()
+}
+
+func (s *fakeService) Active() bool { return s.active }
+func (s *fakeService) Inject(context.Context, protocol.InputEvent) error {
+	s.injected++
+	if s.onInject != nil {
+		s.onInject()
+	}
+	return nil
 }
 
 func TestSecureDesktopInputIsDecidedPerPeer(t *testing.T) {
 	guard := NewPermissionGuard()
 	guard.Grant("owner-approved")
 	guard.GrantDesktopOnly("automatic")
-	inj := &gatedInjector{secure: true}
-	gi := NewGuardedInjector(guard, inj)
+	secure := true
+	inj := &fakeService{active: true}
+	gi := NewGuardedInjector(guard, &serviceInjector{native: &fakeNative{}, client: inj, secure: func() bool { return secure }})
 	ctx := context.Background()
 	move := protocol.InputEvent{Kind: protocol.InputMouseMove, X: 0.5, Y: 0.5}
 	press := protocol.InputEvent{Kind: protocol.InputMouseButton, Button: protocol.MouseLeft, Pressed: true}
@@ -47,8 +73,42 @@ func TestSecureDesktopInputIsDecidedPerPeer(t *testing.T) {
 		}
 	}
 	// On the ordinary desktop both controllers work as before.
-	inj.secure = false
+	secure = false
 	if err := gi.InjectForPeer(ctx, "automatic", key); err != nil {
 		t.Fatalf("automatic controller refused on the ordinary desktop: %v", err)
+	}
+}
+
+func TestWindowsServiceFallbackRequiresSendingPeer(t *testing.T) {
+	for _, ev := range []protocol.InputEvent{
+		{Kind: protocol.InputMouseButton, Button: protocol.MouseLeft, Pressed: true},
+		{Kind: protocol.InputKeyDown, HIDCode: DefaultPanicHotkey().HIDCode},
+		{Kind: protocol.InputTypeText, Text: rand.Text()},
+	} {
+		for _, transition := range []bool{false, true} {
+			g := NewPermissionGuard()
+			g.Grant("full")
+			g.GrantDesktopOnly("ordinary")
+			client := &fakeService{active: !transition}
+			secure := false
+			native := &fakeNative{fail: true, onInject: func() { secure = transition; client.active = true }}
+			gi := NewGuardedInjector(g, &serviceInjector{native: native, client: client, secure: func() bool { return secure }})
+			if err := gi.InjectForPeer(t.Context(), "ordinary", ev); !errors.Is(err, ErrPermissionDenied) || client.injected != 0 {
+				t.Fatal("desktop-only grant borrowed the service lease")
+			}
+			if err := gi.InjectForPeer(t.Context(), "full", ev); err != nil || client.injected == 0 {
+				t.Fatal("authorized privileged dispatch failed")
+			}
+		}
+	}
+}
+
+func TestWindowsServiceRechecksEachStroke(t *testing.T) {
+	g := NewPermissionGuard()
+	g.Grant("full")
+	client := &fakeService{active: true, onInject: func() { g.Revoke("full"); g.Grant("full") }}
+	gi := NewGuardedInjector(g, &serviceInjector{native: &fakeNative{}, client: client, secure: func() bool { return true }})
+	if err := gi.InjectForPeer(t.Context(), "full", protocol.InputEvent{Kind: protocol.InputTypeText, Text: rand.Text()}); !errors.Is(err, ErrPermissionDenied) || client.injected != 1 {
+		t.Fatal("text continued under a replacement grant")
 	}
 }
