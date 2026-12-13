@@ -409,6 +409,12 @@ func (gi *GuardedInjector) InjectMapped(ctx context.Context, ev protocol.InputEv
 	if ev.Kind == protocol.InputSecureAttention {
 		return ErrPermissionDenied
 	}
+	if scoped, ok := gi.injector.(scopedInjector); ok {
+		// Joined members have no host grant. Keep text and releases scoped
+		// too, before any Unicode fast path or expansion into key strokes.
+		_, err := scoped.InjectForAuthorizedPeer(ctx, nil, "", gi.MapEvent(ev), ev)
+		return err
+	}
 	if ev.Kind == protocol.InputReleaseAll {
 		return gi.injector.ReleaseAll(ctx)
 	}
@@ -422,11 +428,6 @@ func (gi *GuardedInjector) InjectMapped(ctx context.Context, ev protocol.InputEv
 			}
 		}
 		return nil
-	}
-	if scoped, ok := gi.injector.(scopedInjector); ok {
-		// Joined members have no authority over a locked desktop.
-		_, err := scoped.InjectForAuthorizedPeer(ctx, nil, "", gi.MapEvent(ev), ev)
-		return err
 	}
 	return gi.injector.Inject(ctx, gi.MapEvent(ev))
 }

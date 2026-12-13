@@ -112,3 +112,45 @@ func TestWindowsServiceRechecksEachStroke(t *testing.T) {
 		t.Fatal("text continued under a replacement grant")
 	}
 }
+
+type scopedTextProbe struct {
+	fakeNative
+	scoped int
+}
+
+func (p *scopedTextProbe) InjectForAuthorizedPeer(_ context.Context, g *PermissionGuard, id string, e, _ protocol.InputEvent) (bool, error) {
+	if g == nil && id == "" && e.Kind == protocol.InputTypeText {
+		p.scoped++
+	}
+	return false, ErrPermissionDenied
+}
+
+func TestJoinedTextUsesScopedRouteBeforeExpansion(t *testing.T) {
+	p := &scopedTextProbe{}
+	gi := NewGuardedInjector(NewPermissionGuard(), p)
+	if err := gi.InjectMapped(t.Context(), protocol.InputEvent{Kind: protocol.InputTypeText, Text: rand.Text()}); !errors.Is(err, ErrPermissionDenied) || p.scoped != 1 || len(p.events) != 0 {
+		t.Fatal("joined text bypassed the scoped backend")
+	}
+}
+
+func TestJoinedInputNeverUsesWindowsService(t *testing.T) {
+	for _, locked := range []bool{false, true} {
+		client := &fakeService{active: true}
+		native := &fakeNative{fail: true}
+		g := NewPermissionGuard()
+		g.Grant("unrelated")
+		gi := NewGuardedInjector(g, &serviceInjector{native: native, client: client, secure: func() bool { return locked }})
+		for _, ev := range []protocol.InputEvent{
+			{Kind: protocol.InputMouseMove},
+			{Kind: protocol.InputMouseButton, Button: protocol.MouseLeft, Pressed: true},
+			{Kind: protocol.InputKeyDown, HIDCode: DefaultPanicHotkey().HIDCode},
+			{Kind: protocol.InputTypeText, Text: rand.Text()},
+			{Kind: protocol.InputReleaseAll},
+		} {
+			err := gi.InjectMapped(t.Context(), ev)
+			if (ev.Kind != protocol.InputReleaseAll && !errors.Is(err, ErrPermissionDenied)) || client.injected != 0 {
+				t.Fatal("joined member reached the privileged backend")
+			}
+		}
+	}
+}

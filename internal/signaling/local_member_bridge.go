@@ -252,7 +252,7 @@ func (s *Server) handleLocalInputWS(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(wsMaxReadBytes)
 	defer func() {
-		_ = s.injector.ReleaseAll(context.Background())
+		_ = s.injectLocalMemberEvent(context.Background(), protocol.InputEvent{Kind: protocol.InputReleaseAll})
 		s.closeInjectorIfIdle()
 		if s.overlay != nil {
 			s.overlay.ClearCursors()
@@ -355,7 +355,7 @@ func (s *Server) handleLocalInputRelease(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if s.injector != nil {
-		_ = s.injector.ReleaseAll(r.Context())
+		_ = s.injectLocalMemberEvent(r.Context(), protocol.InputEvent{Kind: protocol.InputReleaseAll})
 		s.closeInjectorIfIdle()
 	}
 	if s.overlay != nil {
@@ -626,7 +626,7 @@ func (s *Server) handleLocalShareStop(w http.ResponseWriter, r *http.Request) {
 	defer s.localShareOpMu.Unlock()
 	s.stopLocalScreenPublisher()
 	if s.injector != nil {
-		_ = s.injector.ReleaseAll(r.Context())
+		_ = s.injectLocalMemberEvent(r.Context(), protocol.InputEvent{Kind: protocol.InputReleaseAll})
 		s.closeInjectorIfIdle()
 	}
 	if s.overlay != nil {
