@@ -722,6 +722,7 @@ func TestRoutePolicy_PrivacyScreenAuthAndSafetyAutoDisable(t *testing.T) {
 		GrantInput:    true,
 	})
 	grantReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/rooms/"+room.ID+"/permissions", bytes.NewReader(grantBody))
+	grantReq = ownerFixture(grantReq)
 	grantReq.RemoteAddr = "127.0.0.1:12345"
 	grantReq.Header.Set("Content-Type", "application/json")
 	grantRec := httptest.NewRecorder()
@@ -778,6 +779,7 @@ func TestRoutePolicy_PrivacyScreenAuthAndSafetyAutoDisable(t *testing.T) {
 
 	// 6. SAFETY: Revoking the last controller's input permission MUST auto-disable privacy screen.
 	grantReq2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/rooms/"+room.ID+"/permissions", bytes.NewReader(grantBody))
+	grantReq2 = ownerFixture(grantReq2)
 	grantReq2.RemoteAddr = "127.0.0.1:12345"
 	grantReq2.Header.Set("Content-Type", "application/json")
 	srv.ServeHTTP(httptest.NewRecorder(), grantReq2)

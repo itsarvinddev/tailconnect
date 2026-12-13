@@ -40,7 +40,9 @@ func TestWebSocketSignalingApprovalRoutingReconnectAndAudit(t *testing.T) {
 		WSPingTimeout:  1 * time.Second,
 	})
 
-	httpSrv := httptest.NewServer(srv)
+	httpSrv := httptest.NewUnstartedServer(srv)
+	httpSrv.Config.ConnContext = withLoopbackOwner(nil)
+	httpSrv.Start()
 	defer httpSrv.Close()
 
 	wsBase := "ws" + strings.TrimPrefix(httpSrv.URL, "http")

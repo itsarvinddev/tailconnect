@@ -70,7 +70,9 @@ func TestEndToEndWebRTCPermissionGuardAndPanicCut(t *testing.T) {
 	})
 	defer func() { _ = srv.Close() }()
 
-	httpSrv := httptest.NewServer(srv)
+	httpSrv := httptest.NewUnstartedServer(srv)
+	httpSrv.Config.ConnContext = withLoopbackOwner(nil)
+	httpSrv.Start()
 	defer httpSrv.Close()
 	wsBase := "ws" + strings.TrimPrefix(httpSrv.URL, "http")
 

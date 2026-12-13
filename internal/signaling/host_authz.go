@@ -113,7 +113,23 @@ func (s *Server) isOwnerRequest(r *http.Request) bool {
 	if !allowed || directnet.IsDirectRequest(r) || tailcatp2p.IsTailcatRequest(r) {
 		return false
 	}
-	return actor == "host@loopback" || actor == "host@self" || s.isSelfLogin(actor)
+	if isLoopbackCaller(r) {
+		return loopbackOwner(r)
+	}
+	return actor == "host@self" || s.isSelfLogin(actor)
+}
+
+// Local host access alone does not authorize granting control. Remote
+// administrators retain their existing non-unlock approval policy.
+func (s *Server) inputApprover(w http.ResponseWriter, r *http.Request, grant bool) (owner, allowed bool) {
+	if !grant {
+		return false, true
+	}
+	if isLoopbackCaller(r) && !directnet.IsDirectRequest(r) && !tailcatp2p.IsTailcatRequest(r) {
+		ok := requireLoopbackOwner(w, r)
+		return ok, ok
+	}
+	return s.isOwnerRequest(r), true
 }
 
 // Observe any downgrade under the same roster lock as the change.

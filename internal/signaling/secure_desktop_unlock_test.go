@@ -21,6 +21,7 @@ import (
 func postSecureDesktop(t *testing.T, s *Server, action string) (int, secureDesktopStatus) {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodPost, "http://localhost:7443/api/system/secure-desktop", strings.NewReader(`{"action":"`+action+`"}`))
+	r = ownerFixture(r)
 	r.RemoteAddr = "127.0.0.1:3000"
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Origin", "http://localhost:7443")
@@ -326,6 +327,9 @@ func TestExplicitApprovalUnlocksOnlyWhenTheOwnerApproves(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "http://localhost:7443/api/rooms/"+room.ID+"/permissions",
 				strings.NewReader(`{"participant_id":"`+peer+`","grant_input":true}`))
 			req.RemoteAddr = tc.remote
+			if isLoopbackCaller(req) {
+				req = ownerFixture(req)
+			}
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Origin", "http://localhost:7443")
 			rec := httptest.NewRecorder()

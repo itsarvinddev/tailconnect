@@ -392,7 +392,10 @@ func (s *Server) handleApproveParticipant(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	owner := req.GrantInput && s.isOwnerRequest(r)
+	owner, allowed := s.inputApprover(w, r, req.GrantInput)
+	if !allowed {
+		return
+	}
 	var demoted bool
 	participant, err := s.manager.approveParticipant(roomID, req, s.explicitControlChange(req.GrantInput, owner, &demoted))
 	if err != nil {

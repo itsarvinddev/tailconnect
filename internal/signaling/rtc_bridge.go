@@ -472,7 +472,10 @@ func (s *Server) handleUpdatePermissions(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	owner := req.GrantInput && s.isOwnerRequest(r)
+	owner, allowed := s.inputApprover(w, r, req.GrantInput)
+	if !allowed {
+		return
+	}
 	var demoted bool
 	participant, err := s.manager.setParticipantInputGrant(roomID, req.ParticipantID, req.GrantInput, s.explicitControlChange(req.GrantInput, owner, &demoted))
 	if err != nil {

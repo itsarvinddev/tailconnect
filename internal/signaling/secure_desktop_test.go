@@ -88,6 +88,7 @@ func TestSecureDesktopInstallationRequiresLocalJSONAndOrigin(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "http://"+tc.host+"/api/system/secure-desktop", strings.NewReader(tc.body))
+			r = ownerFixture(r)
 			r.RemoteAddr = tc.remote
 			r.Header.Set("Content-Type", tc.contentType)
 			r.Header.Set("Origin", tc.origin)

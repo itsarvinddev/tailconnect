@@ -78,6 +78,9 @@ func (s *Server) handleSecureDesktop(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_action", "action must be install, remove, settings, unlock_on, or unlock_off")
 			return
 		}
+		if !requireLoopbackOwner(w, r) {
+			return
+		}
 		if s.secureDesktop == nil {
 			writeError(w, http.StatusNotImplemented, "secure_desktop_unsupported", "secure desktop services are unavailable on this platform")
 			return

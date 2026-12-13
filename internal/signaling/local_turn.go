@@ -25,6 +25,7 @@ type localTURNKey struct{}
 // forwarded TCP port. Only this loopback listener can advertise the relay.
 // Other listeners can share the same handler without inheriting that ability.
 func (s *Server) ServeDashboard(srv *http.Server, ln net.Listener, mode config.Mode) error {
+	srv.ConnContext = withLoopbackOwner(srv.ConnContext)
 	addr, tcp := ln.Addr().(*net.TCPAddr)
 	if mode != config.ModeDevLocal || s.rtc == nil || !tcp || !addr.IP.IsLoopback() || len(s.ice.TURNURLs) > 0 {
 		return srv.Serve(ln)
