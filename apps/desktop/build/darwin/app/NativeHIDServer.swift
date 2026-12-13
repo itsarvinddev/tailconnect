@@ -435,11 +435,26 @@ final class NativeHIDSocketServer {
             // (which is excluded from ScreenCaptureKit capture): temporarily pass
             // mouse events straight through the HUD to the window underneath.
             OverlayWindowRegistry.shared.passThroughHUDIfNeeded(atCGPoint: pt)
+            // The HUD call can wait on the main thread. If the Mac locked or
+            // the user switched meanwhile, this click must not be posted.
+            guard stillOrdinarySession() else { return }
             ev.setIntegerValueField(.eventSourceUserData, value: LocalMouseTracker.injectedEventTag)
             ev.flags = flags
             LocalMouseTracker.shared.recordInjectedMouse(pt)
             ev.post(tap: .cghidEventTap)
         }
+    }
+
+    /// Rechecks the console session right before posting. On a lock or user
+    /// switch it forgets held keys and buttons, so nothing is replayed into
+    /// the other session later, and tells the caller to stop.
+    private func stillOrdinarySession() -> Bool {
+        if ordinarySessionAvailable() { return true }
+        stateLock.lock()
+        pressedKeys.removeAll()
+        pressedButtons.removeAll()
+        stateLock.unlock()
+        return false
     }
 
     private func postScroll(_ dx: Double, _ dy: Double) {
@@ -448,6 +463,7 @@ final class NativeHIDSocketServer {
         if let curPos = CGEvent(source: nil)?.location {
             OverlayWindowRegistry.shared.passThroughHUDIfNeeded(atCGPoint: curPos)
         }
+        guard stillOrdinarySession() else { return }
         if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: wy, wheel2: wx, wheel3: 0) {
             ev.setIntegerValueField(.eventSourceUserData, value: LocalMouseTracker.injectedEventTag)
             ev.post(tap: .cghidEventTap)
@@ -482,11 +498,17 @@ final class NativeHIDSocketServer {
         let src = activeEventSource()
         var pending: [UniChar] = []
 
-        func flushPending() {
-            guard !pending.isEmpty else { return }
+        // Returns false when the session is no longer the ordinary desktop.
+        // The caller then abandons the whole text, including any Return or
+        // Tab that would have followed.
+        func flushPending() -> Bool {
+            guard !pending.isEmpty else { return stillOrdinarySession() }
             var offset = 0
             while offset < pending.count {
-                guard ordinarySessionAvailable() else { return }
+                guard stillOrdinarySession() else {
+                    pending.removeAll(keepingCapacity: false)
+                    return false
+                }
                 let end = min(offset + 20, pending.count)
                 var chunk = Array(pending[offset..<end])
                 if let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
@@ -507,6 +529,7 @@ final class NativeHIDSocketServer {
                 offset = end
             }
             pending.removeAll(keepingCapacity: true)
+            return true
         }
 
         let scalars = Array(text.unicodeScalars)
@@ -517,15 +540,15 @@ final class NativeHIDSocketServer {
                 if idx + 1 < scalars.count && scalars[idx + 1] == "\n" {
                     idx += 1
                 }
-                flushPending()
+                guard flushPending() else { return }
                 postKey(0x24, true, nil)
                 postKey(0x24, false, nil)
             } else if s == "\n" {
-                flushPending()
+                guard flushPending() else { return }
                 postKey(0x24, true, nil)
                 postKey(0x24, false, nil)
             } else if s == "\t" {
-                flushPending()
+                guard flushPending() else { return }
                 postKey(0x30, true, nil)
                 postKey(0x30, false, nil)
             } else if s.value >= 0x20 {
@@ -535,7 +558,7 @@ final class NativeHIDSocketServer {
             }
             idx += 1
         }
-        flushPending()
+        _ = flushPending()
     }
 
     private func releaseAll() {

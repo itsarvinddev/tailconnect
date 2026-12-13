@@ -52,6 +52,8 @@ private final class CaptureSessionPolicy {
     private let now: () -> UInt64
     private var deadline: UInt64?
     private var lastSeq: Int64 = -1
+    private var lastDesktopCheck: UInt64?
+    private var lastDesktopOK = false
 
     init(now: @escaping () -> UInt64 = { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) }) {
         self.now = now
@@ -100,15 +102,24 @@ private final class CaptureSessionPolicy {
         return nil
     }
 
-    // Don't send buffered audio or video past expiry while waiting for the
-    // next periodic session check. Resume ordinary checks after an unlock.
+    // Decides, per packet, whether buffered audio or video may leave. Inside
+    // a locked-capture window the grant covers it. Otherwise the console must
+    // be the owner's ordinary desktop right now: the periodic session check
+    // runs only twice a second, and packets captured before a lock or user
+    // switch must not be sent after it. The session is asked at most every
+    // 50 ms, so the answer is never older than that.
     func canWritePacket(desktop: @autoclosure () -> Bool) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard let deadline, now() >= deadline else { return true }
-        guard desktop() else { return false }
-        self.deadline = nil
-        return true
+        let t = now()
+        if let deadline, t < deadline { return true }
+        if deadline == nil, let last = lastDesktopCheck, t &- last < 50_000_000 {
+            return lastDesktopOK
+        }
+        lastDesktopOK = desktop()
+        lastDesktopCheck = t
+        if lastDesktopOK { deadline = nil }
+        return lastDesktopOK
     }
 }
 
@@ -155,6 +166,14 @@ func testLockedCapturePolicy() {
     precondition(allowed(true) && set("0") && !allowed(true))
     precondition(!policy.canWritePacket(desktop: false) && policy.canWritePacket(desktop: true))
     precondition(policy.allows(.desktop))
+    // With no locked-capture window every packet needs the ordinary desktop.
+    // A lock is noticed within 50 ms, not at the next half-second check.
+    time += 50_000_000
+    precondition(!policy.canWritePacket(desktop: false))
+    precondition(!policy.canWritePacket(desktop: true))
+    time += 50_000_000
+    precondition(policy.canWritePacket(desktop: true))
+    time += 50_000_000
     // Numbered commands: a late grant never overtakes a newer clear.
     func setSeq(_ ttl: Int, _ seq: String) -> Bool {
         policy.setLockedCapture(Data("{\"kind\":\"locked_capture\",\"ttl_ms\":\(ttl),\"seq\":\(seq)}".utf8))
