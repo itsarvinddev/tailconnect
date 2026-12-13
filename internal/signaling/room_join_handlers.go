@@ -506,6 +506,7 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 		!directnet.IsDirectRequest(r) && !tailcatp2p.IsTailcatRequest(r)
 	grant := s.inputGuard.GrantDesktopOnly
 	if ownDevice {
+		s.prepareUnlockAuthorization()
 		grant = s.inputGuard.GrantOwnDevice
 	}
 	approved, err := s.manager.approveParticipant(room.ID, protocol.ApproveParticipantRequest{

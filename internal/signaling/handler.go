@@ -276,6 +276,9 @@ func NewServer(cfg ServerConfig) *Server {
 	if cfg.EnableSecureDesktop {
 		secureDesktop = newSecureDesktopController()
 		if secureDesktop != nil {
+			if binder, ok := secureDesktop.(interface{ bindGuard(*input.PermissionGuard) }); ok {
+				binder.bindGuard(cfg.InputGuard)
+			}
 			cfg.Injector = secureDesktop.wrapInjector(cfg.Injector)
 			if cfg.Capturer != nil {
 				cfg.Capturer = secureDesktop.wrapCapturer(cfg.Capturer)

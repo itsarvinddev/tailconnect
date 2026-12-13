@@ -121,6 +121,7 @@ type Manager struct {
 	statusAt      time.Time
 	idlePoll      chan struct{}
 	leaseLost     bool
+	guard         *input.PermissionGuard
 	lastStatus    Status
 	requested     bool
 	requestEpoch  uint64
@@ -173,9 +174,19 @@ func (m *Manager) handleBridgeDisconnect() {
 	m.statusAt = time.Now()
 }
 
+// BindGuard ties the lifetime of locked grants to this helper connection.
+func (m *Manager) BindGuard(guard *input.PermissionGuard) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.guard = guard
+}
+
 // Initial setup may be retried, but the periodic poll cannot recreate a lost
 // lease. Revoke must end this authorization before the next host decision.
 func (m *Manager) loseLeaseLocked() {
+	if !m.leaseLost && m.guard != nil {
+		m.guard.DropLockedGrants()
+	}
 	m.leaseLost = true
 	m.token = ""
 	m.leaseMode = ""
@@ -731,6 +742,7 @@ func (m *Manager) Revoke(ctx context.Context) error {
 		return nil
 	}
 	m.mu.Lock()
+	m.activeLocked() // observe an expiry even if a mode change beats the next poll
 	m.requested = false
 	m.leaseLost = false
 	if m.requestCancel != nil {

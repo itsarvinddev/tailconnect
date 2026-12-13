@@ -764,3 +764,38 @@ func TestUnacknowledgedCaptureClearIsRetried(t *testing.T) {
 		t.Fatalf("capture calls %v", seen)
 	}
 }
+
+func TestFreshDeviceCannotReviveExpiredGrants(t *testing.T) {
+	for _, disconnect := range []bool{false, true} {
+		m, _, _ := newFullManager(t)
+		g := ownDeviceGuard("first", true)
+		g.Grant("explicit")
+		m.BindGuard(g)
+		if disconnect {
+			m.handleBridgeDisconnect()
+		} else {
+			m.mu.Lock()
+			m.expires = time.Now().Add(-time.Second)
+			m.mu.Unlock()
+		}
+		if !m.Lost() {
+			t.Fatal("loss not observed")
+		}
+		if err := m.Revoke(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		g.GrantOwnDevice("second")
+		if err := m.AcquireMode(t.Context(), ModeFull); err != nil {
+			t.Fatal(err)
+		}
+		if !g.CanUnlock("second") {
+			t.Fatal("fresh authorization failed")
+		}
+		g.Revoke("second")
+		for _, id := range []string{"first", "explicit"} {
+			if g.CanInjectLocked(id) || !g.CanInject(id) {
+				t.Fatal("fresh lease revived expired authority or interrupted ordinary access")
+			}
+		}
+	}
+}

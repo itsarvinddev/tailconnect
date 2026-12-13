@@ -354,13 +354,23 @@ func (s *Server) refreshSecureDesktopLease() {
 	}
 }
 
-// A fresh, verified own-device admission is a new authorization. Unlike the
-// periodic refresh it may replace a lease that ended on its own, and it
-// wakes a sleeping display so capture can start.
-func (s *Server) renewUnlockAuthorization() {
-	if lost, ok := s.secureDesktop.(interface{ leaseLost() bool }); ok && lost.leaseLost() {
-		s.revokeSecureDesktop()
+// Observe expiry before installing a fresh grant. The loss callback
+// withdraws all grants belonging to the old authorization.
+func (s *Server) prepareUnlockAuthorization() {
+	lost, ok := s.secureDesktop.(interface{ leaseLost() bool })
+	if !ok {
+		return
 	}
+	s.secureLeaseMu.Lock()
+	defer s.secureLeaseMu.Unlock()
+	if lost.leaseLost() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = s.secureDesktop.revoke(ctx)
+	}
+}
+
+func (s *Server) renewUnlockAuthorization() {
 	s.refreshSecureDesktopLease()
 	if waker, ok := s.secureDesktop.(interface{ wake(context.Context) }); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

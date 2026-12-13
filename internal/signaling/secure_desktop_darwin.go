@@ -82,8 +82,9 @@ func (d *darwinSecureDesktop) revoke(ctx context.Context) error { return d.manag
 func (d *darwinSecureDesktop) blockLockedCapture(ctx context.Context, blocked bool) {
 	d.manager.SetLockedCaptureBlocked(ctx, blocked)
 }
-func (d *darwinSecureDesktop) leaseLost() bool          { return d.manager.Lost() }
-func (d *darwinSecureDesktop) wake(ctx context.Context) { d.manager.Wake(ctx) }
+func (d *darwinSecureDesktop) bindGuard(g *input.PermissionGuard) { d.manager.BindGuard(g) }
+func (d *darwinSecureDesktop) leaseLost() bool                    { return d.manager.Lost() }
+func (d *darwinSecureDesktop) wake(ctx context.Context)           { d.manager.Wake(ctx) }
 func (d *darwinSecureDesktop) wrapInjector(i input.Injector) input.Injector {
 	return d.manager.WrapInjector(i)
 }

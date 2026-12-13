@@ -224,6 +224,18 @@ func (g *PermissionGuard) GrantOwnDevice(peerID string) {
 	g.mu.Unlock()
 }
 
+// DropLockedGrants ends the locked portion of every grant associated
+// with a lost helper lease without interrupting ordinary desktop access.
+func (g *PermissionGuard) DropLockedGrants() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for id, grant := range g.granted {
+		if grant.explicit || grant.ownDevice {
+			g.replaceLocked(id, controlGrant{})
+		}
+	}
+}
+
 // DropLockedGrant is used during the brief signaling reconnect grace period.
 // Do not recreate an ordinary grant that was revoked concurrently.
 func (g *PermissionGuard) DropLockedGrant(peerID string) bool {
