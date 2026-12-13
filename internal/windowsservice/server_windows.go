@@ -238,15 +238,13 @@ func (b *broker) handle(conn net.Conn) {
 	}
 	if r.Command == "grant" {
 		b.workerMu.Lock()
-		var previous string
-		previous, e = b.lease.grant(pid, session, time.Now(), r.Mode, birth)
+		var epoch uint64
+		epoch, e = b.lease.grant(pid, session, time.Now(), r.Mode, birth)
 		if e == nil {
-			e = b.ensureWorkerLocked(session)
-			if e != nil {
+			// A worker that failed to start or to release its input must not
+			// stay under an active lease.
+			if e = b.prepareWorkerLocked(session, epoch, r.Mode); e != nil {
 				b.lease.revoke(pid, birth)
-			} else if previous == ModeFull && r.Mode != ModeFull {
-				// A downgraded lease must not keep keys held down.
-				e = b.releaseWorkerInputLocked()
 			}
 		}
 		b.workerMu.Unlock()
@@ -260,7 +258,7 @@ func (b *broker) handle(conn net.Conn) {
 		writeResult(conn, nil)
 		return
 	}
-	mode, ok := b.lease.heldMode(pid, session, time.Now(), birth)
+	mode, _, ok := b.lease.heldMode(pid, session, time.Now(), birth)
 	if !ok {
 		writeResult(conn, ErrLease)
 		return
@@ -298,6 +296,7 @@ type workerProcess struct {
 	in      io.WriteCloser
 	out     io.ReadCloser
 	session uint32
+	owner   inputOwner
 }
 
 func enablePrivilege(name string) error {
@@ -314,10 +313,27 @@ func enablePrivilege(name string) error {
 	p.Privileges[0] = windows.LUIDAndAttributes{Luid: luid, Attributes: windows.SE_PRIVILEGE_ENABLED}
 	return windows.AdjustTokenPrivileges(tok, false, &p, 0, nil, nil)
 }
-func (b *broker) ensureWorkerLocked(session uint32) error {
-	if b.worker != nil && b.worker.session == session {
+
+// prepareWorkerLocked gives lease epoch a worker in session that holds no
+// input from an earlier lease, nor more than mode allows. A reused worker
+// whose release fails is stopped: closing its input makes it release
+// everything on exit.
+func (b *broker) prepareWorkerLocked(session uint32, epoch uint64, mode string) error {
+	if w := b.worker; w != nil && w.session == session {
+		owner, e := reuseWorker(w.owner, epoch, mode, b.releaseWorkerInputLocked)
+		if e != nil {
+			b.stopWorkerLocked()
+			return e
+		}
+		w.owner = owner
 		return nil
 	}
+	return b.ensureWorkerLocked(session, inputOwner{epoch: epoch, mode: mode})
+}
+
+// ensureWorkerLocked starts a fresh worker in session for owner, replacing
+// any worker in another session.
+func (b *broker) ensureWorkerLocked(session uint32, owner inputOwner) error {
 	if b.worker != nil {
 		b.stopWorkerLocked()
 	}
@@ -345,6 +361,7 @@ func (b *broker) ensureWorkerLocked(session uint32) error {
 	if e != nil {
 		return e
 	}
+	w.owner = owner
 	b.worker = w
 	return nil
 }
@@ -359,7 +376,7 @@ var procSendSAS = sasDLL.NewProc("SendSAS")
 func (b *broker) sendSAS(pid, session uint32, birth uint64) error {
 	b.workerMu.Lock()
 	defer b.workerMu.Unlock()
-	mode, ok := b.lease.heldMode(pid, session, time.Now(), birth)
+	mode, _, ok := b.lease.heldMode(pid, session, time.Now(), birth)
 	if !ok {
 		return ErrLease
 	}
@@ -392,7 +409,7 @@ func (b *broker) releaseWorkerInputLocked() error {
 func (b *broker) workerCall(pid, session uint32, birth uint64, r request) (response, Frame, error) {
 	b.workerMu.Lock()
 	defer b.workerMu.Unlock()
-	mode, ok := b.lease.heldMode(pid, session, time.Now(), birth)
+	mode, epoch, ok := b.lease.heldMode(pid, session, time.Now(), birth)
 	if !ok {
 		return response{}, Frame{}, ErrLease
 	}
@@ -400,10 +417,8 @@ func (b *broker) workerCall(pid, session uint32, birth uint64, r request) (respo
 	if e := leaseAllows(mode, r); e != nil {
 		return response{}, Frame{}, e
 	}
-	if b.worker == nil || b.worker.session != session {
-		if e := b.ensureWorkerLocked(session); e != nil {
-			return response{}, Frame{}, e
-		}
+	if e := b.prepareWorkerLocked(session, epoch, mode); e != nil {
+		return response{}, Frame{}, e
 	}
 	return b.workerExchangeLocked(r)
 }

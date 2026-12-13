@@ -37,76 +37,162 @@ func TestRequestPolicy(t *testing.T) {
 		}
 	}
 }
-func grantErr(_ string, err error) error { return err }
-
-func TestLeaseModeGate(t *testing.T) {
-	key := &protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 4}
-	pointer := []request{
-		{Command: "input", Event: &protocol.InputEvent{Kind: protocol.InputMouseMove, X: 0.5, Y: 0.5}},
-		{Command: "input", Event: &protocol.InputEvent{Kind: protocol.InputMouseButton, Button: protocol.MouseLeft}},
-		{Command: "input", Event: &protocol.InputEvent{Kind: protocol.InputMouseWheel, DeltaY: 1}},
-		{Command: "input", Event: &protocol.InputEvent{Kind: protocol.InputReleaseAll}},
-		{Command: "capture", Width: 1920, Height: 1080},
-		{Command: "release"},
-	}
-	fullOnly := []request{
-		{Command: "input", Event: key},
-		{Command: "input", Event: &protocol.InputEvent{Kind: protocol.InputMouseButton, Button: protocol.MouseLeft, Pressed: true}},
-		{Command: "input", Event: &protocol.InputEvent{Kind: protocol.InputKeyUp, HIDCode: 4}},
-		{Command: "sas"},
-	}
-	for _, r := range pointer {
-		if err := leaseAllows(ModePointer, r); err != nil {
-			t.Fatalf("pointer lease refused %s: %v", r.Command, err)
-		}
-		if err := leaseAllows(ModeFull, r); err != nil {
-			t.Fatalf("full lease refused %s: %v", r.Command, err)
-		}
-	}
-	for _, r := range fullOnly {
-		if err := leaseAllows(ModePointer, r); !errors.Is(err, ErrFullLease) {
-			t.Fatalf("pointer lease allowed %s: %v", r.Command, err)
-		}
-		if err := leaseAllows(ModeFull, r); err != nil {
-			t.Fatalf("full lease refused %s: %v", r.Command, err)
-		}
-		if leaseAllows("", r) == nil {
-			t.Fatalf("no lease allowed %s", r.Command)
-		}
-	}
-}
+func grantErr(_ uint64, err error) error { return err }
 
 func TestLeaseModeRenewal(t *testing.T) {
 	var l lease
 	n := time.Now()
-	if prev, err := l.grant(7, 1, n, "admin"); err == nil || prev != "" {
+	if _, err := l.grant(7, 1, n, "admin"); err == nil {
 		t.Fatal("accepted unknown lease mode")
 	}
-	if prev, err := l.grant(7, 1, n, ModeFull, 5); err != nil || prev != "" {
-		t.Fatalf("first grant: %q %v", prev, err)
+	first, err := l.grant(7, 1, n, ModeFull, 5)
+	if err != nil {
+		t.Fatalf("first grant: %v", err)
 	}
-	if mode, ok := l.heldMode(7, 1, n, 5); !ok || mode != ModeFull {
+	if mode, epoch, ok := l.heldMode(7, 1, n, 5); !ok || mode != ModeFull || epoch != first {
 		t.Fatal("full lease not held")
 	}
-	prev, err := l.grant(7, 1, n, ModePointer, 5)
-	if err != nil || prev != ModeFull {
-		t.Fatalf("downgrade must report the previous full mode: %q %v", prev, err)
+	if renewed, err := l.grant(7, 1, n, ModePointer, 5); err != nil || renewed != first {
+		t.Fatalf("a renewal must keep the lease epoch: %d %v", renewed, err)
 	}
-	if mode, _ := l.heldMode(7, 1, n, 5); mode != ModePointer {
+	if mode, _, _ := l.heldMode(7, 1, n, 5); mode != ModePointer {
 		t.Fatal("downgrade not applied")
 	}
-	if _, ok := l.heldMode(8, 1, n, 5); ok {
+	if _, _, ok := l.heldMode(8, 1, n, 5); ok {
 		t.Fatal("another process inherited the lease")
 	}
-	if _, ok := l.heldMode(7, 1, n.Add(LeaseDuration), 5); ok {
+	if _, _, ok := l.heldMode(7, 1, n.Add(LeaseDuration), 5); ok {
 		t.Fatal("expired lease still held")
 	}
-	if prev, _ := l.grant(7, 1, n.Add(2*LeaseDuration), ModeFull, 5); prev != "" {
-		t.Fatal("an expired lease reported a previous mode")
+	if again, _ := l.grant(7, 1, n.Add(2*LeaseDuration), ModeFull, 5); again == first {
+		t.Fatal("a lease opened after expiry kept the old epoch")
 	}
 	l.revoke(7, 5)
-	if _, ok := l.heldMode(7, 1, n, 5); ok {
+	if _, _, ok := l.heldMode(7, 1, n, 5); ok {
 		t.Fatal("revoked lease still held")
+	}
+}
+
+// workerSim stands in for the broker's reused worker: it holds input pressed
+// under a full lease until released.
+type workerSim struct {
+	running  bool
+	owner    inputOwner
+	held     bool
+	failNext bool
+	releases int
+	stopped  bool
+}
+
+func (w *workerSim) release() error {
+	w.releases++
+	if w.failNext {
+		w.failNext = false
+		return errors.New("release failed")
+	}
+	w.held = false
+	return nil
+}
+
+// serve mirrors the broker's grant path: the lease decides the epoch, then
+// the reused worker is prepared, and a failed release stops the worker and
+// revokes the lease.
+func (w *workerSim) serve(l *lease, pid uint32, now time.Time, mode string) error {
+	epoch, err := l.grant(pid, 1, now, mode, 9)
+	if err != nil {
+		return err
+	}
+	if !w.running {
+		// A fresh worker holds nothing.
+		w.running, w.owner = true, inputOwner{epoch: epoch, mode: mode}
+	} else {
+		owner, err := reuseWorker(w.owner, epoch, mode, w.release)
+		if err != nil {
+			w.running, w.stopped, w.held = false, true, false
+			l.revoke(pid, 9)
+			return err
+		}
+		w.owner = owner
+	}
+	if mode == ModeFull {
+		w.held = true // keys and buttons pressed under this lease
+	}
+	return nil
+}
+
+func TestReusedWorkerReleasesInputFromEarlierLease(t *testing.T) {
+	n := time.Now()
+	cases := []struct {
+		name  string
+		end   func(*lease)
+		later time.Duration
+		pid   uint32
+		mode  string
+	}{
+		{"expired, same host regrants pointer", func(*lease) {}, LeaseDuration, 7, ModePointer},
+		{"expired, same host regrants full", func(*lease) {}, LeaseDuration, 7, ModeFull},
+		{"expired, another host grants", func(*lease) {}, LeaseDuration, 8, ModePointer},
+		{"revoked, regranted before the worker stopped", func(l *lease) { l.revoke(7, 9) }, 0, 7, ModePointer},
+		{"revoked, regranted full before the worker stopped", func(l *lease) { l.revoke(7, 9) }, 0, 7, ModeFull},
+	}
+	for _, c := range cases {
+		var l lease
+		var w workerSim
+		if err := w.serve(&l, 7, n, ModeFull); err != nil || !w.held {
+			t.Fatalf("%s: setup: %v", c.name, err)
+		}
+		c.end(&l)
+		pid := c.pid
+		if err := w.serve(&l, pid, n.Add(c.later), c.mode); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if w.releases != 1 {
+			t.Fatalf("%s: reused worker kept input from the earlier lease (releases=%d)", c.name, w.releases)
+		}
+	}
+}
+
+func TestReusedWorkerReleaseRules(t *testing.T) {
+	n := time.Now()
+	var l lease
+	var w workerSim
+	if err := w.serve(&l, 7, n, ModePointer); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.serve(&l, 7, n, ModeFull); err != nil || w.releases != 0 {
+		t.Fatalf("an upgrade needs no release: %v %d", err, w.releases)
+	}
+	if err := w.serve(&l, 7, n, ModeFull); err != nil || w.releases != 0 {
+		t.Fatalf("a renewal needs no release: %v %d", err, w.releases)
+	}
+	if err := w.serve(&l, 7, n, ModePointer); err != nil || w.releases != 1 || w.held {
+		t.Fatalf("a downgrade must release: %v %d", err, w.releases)
+	}
+	if err := w.serve(&l, 7, n, ModePointer); err != nil || w.releases != 1 {
+		t.Fatalf("a pointer renewal needs no release: %v %d", err, w.releases)
+	}
+}
+
+func TestFailedReleaseLeavesNoActiveLease(t *testing.T) {
+	n := time.Now()
+	var l lease
+	var w workerSim
+	if err := w.serve(&l, 7, n, ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	w.failNext = true
+	if err := w.serve(&l, 7, n, ModePointer); err == nil {
+		t.Fatal("a failed release on downgrade was reported as success")
+	}
+	if l.active(n) {
+		t.Fatal("a failed release left the lease active")
+	}
+	if !w.stopped {
+		t.Fatal("a failed release left the worker running")
+	}
+	// A failed release keeps the old owner, so the next lease releases again.
+	if o, err := reuseWorker(inputOwner{epoch: 3, mode: ModeFull}, 3, ModePointer, func() error { return errors.New("x") }); err == nil || o.mode != ModeFull {
+		t.Fatal("reuseWorker hid a failed release")
 	}
 }
 

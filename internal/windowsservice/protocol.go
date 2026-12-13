@@ -224,38 +224,40 @@ type lease struct {
 	birth        uint64
 	until        time.Time
 	mode         string
+	// epoch numbers each new lease; renewals by the live holder keep it.
+	epoch uint64
 }
 
-// grant opens or renews the lease. The holder may renew it in either mode;
-// the returned previous mode lets the broker release held keys on a downgrade.
-func (l *lease) grant(pid, session uint32, now time.Time, mode string, processBirth ...uint64) (string, error) {
+// grant opens or renews the lease and returns its epoch. The holder may renew
+// it in either mode. A lease opened after the previous one expired or was
+// revoked gets a new epoch, even for the same process.
+func (l *lease) grant(pid, session uint32, now time.Time, mode string, processBirth ...uint64) (uint64, error) {
 	birth := uint64(0)
 	if len(processBirth) > 0 {
 		birth = processBirth[0]
 	}
 	if mode != ModePointer && mode != ModeFull {
-		return "", errors.New("invalid lease mode")
+		return 0, errors.New("invalid lease mode")
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	live := l.pid != 0 && now.Before(l.until)
 	if live && (l.pid != pid || l.birth != birth) {
-		return "", fmt.Errorf("another host process owns remote unlock")
+		return 0, fmt.Errorf("another host process owns remote unlock")
 	}
-	previous := ""
-	if live && l.session == session {
-		previous = l.mode
+	if !live || l.session != session {
+		l.epoch++
 	}
 	l.pid = pid
 	l.session = session
 	l.birth = birth
 	l.until = now.Add(LeaseDuration)
 	l.mode = mode
-	return previous, nil
+	return l.epoch, nil
 }
 
-// heldMode returns the mode of a live lease held by this exact process.
-func (l *lease) heldMode(pid, session uint32, now time.Time, processBirth ...uint64) (string, bool) {
+// heldMode returns the mode and epoch of a live lease held by this exact process.
+func (l *lease) heldMode(pid, session uint32, now time.Time, processBirth ...uint64) (string, uint64, bool) {
 	birth := uint64(0)
 	if len(processBirth) > 0 {
 		birth = processBirth[0]
@@ -263,9 +265,37 @@ func (l *lease) heldMode(pid, session uint32, now time.Time, processBirth ...uin
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.pid == pid && l.session == session && l.birth == birth && now.Before(l.until) {
-		return l.mode, true
+		return l.mode, l.epoch, true
 	}
-	return "", false
+	return "", 0, false
+}
+
+// inputOwner names the lease a worker last served input under. The worker
+// may still hold keys and buttons pressed under that lease.
+type inputOwner struct {
+	epoch uint64
+	mode  string
+}
+
+// mustRelease reports whether a reused worker has to release everything it
+// holds before serving lease epoch in mode: it may hold input for an earlier
+// lease that expired or was revoked before the worker stopped, or more than
+// a downgraded lease allows. The lease and the worker have separate locks,
+// so the lease's own history cannot answer this.
+func (o inputOwner) mustRelease(epoch uint64, mode string) bool {
+	return o.epoch != epoch || (o.mode == ModeFull && mode != ModeFull)
+}
+
+// reuseWorker returns the owner a reused worker serves next, releasing its
+// held input first when needed. After an error the worker's state is
+// unknown: the caller must stop it and must not leave the lease active.
+func reuseWorker(o inputOwner, epoch uint64, mode string, release func() error) (inputOwner, error) {
+	if o.mustRelease(epoch, mode) {
+		if e := release(); e != nil {
+			return o, e
+		}
+	}
+	return inputOwner{epoch: epoch, mode: mode}, nil
 }
 func (l *lease) valid(pid, session uint32, now time.Time, processBirth ...uint64) bool {
 	birth := uint64(0)
