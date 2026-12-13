@@ -953,6 +953,11 @@ func (s *Server) handleAndBroadcastAnnotation(ctx context.Context, roomID, sende
 // releaseInjectorIfIdle releases all held virtual keys/buttons and destroys the
 // virtual HID device (e.g. /dev/uinput) whenever zero remote peers hold input permission.
 func (s *Server) releaseInjectorIfIdle(ctx context.Context) {
+	// Windows must shed the full service lease before a potentially
+	// blocking input release or notification, even with other viewers.
+	if _, windows := s.secureDesktop.(secureAttentionSender); windows {
+		s.refreshSecureDesktopLease()
+	}
 	if s.injector == nil {
 		return
 	}

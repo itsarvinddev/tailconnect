@@ -430,11 +430,15 @@ func (s *Server) handleSecureAttention(ctx context.Context, roomID, peerID strin
 	err := errSecureAttentionUnavailable
 	if ok {
 		err = input.ErrPermissionDenied
-		if s.inputGuard.CanInject(peerID) && s.inputGuard.HoldsUnlockGrant(peerID) {
+		if grant := s.inputGuard.GrantDone(peerID); grant != nil && s.inputGuard.HoldsUnlockGrant(peerID) {
 			// A grant made just now has not reached the service lease yet.
 			s.refreshSecureDesktopLease()
 			s.secureLeaseMu.Lock()
-			err = sender.sendSecureAttention(ctx)
+			// A refresh can block on IPC. Recheck both records and reject
+			// even a revoke followed by a new grant for the same peer.
+			if ctx.Err() == nil && s.canDispatchInput(roomID, peerID) && s.inputGuard.HoldsUnlockGrant(peerID) && s.inputGuard.GrantDone(peerID) == grant {
+				err = sender.sendSecureAttention(ctx)
+			}
 			s.secureLeaseMu.Unlock()
 		}
 	}

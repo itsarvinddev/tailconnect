@@ -174,3 +174,79 @@ func TestRoomStateAdvertisesSecureAttentionOnlyForReadyWindowsService(t *testing
 		t.Fatalf("service status queried %d times; want a cached answer", calls)
 	}
 }
+
+type changeDuringAcquire struct {
+	windowsDesktopFixture
+	change func()
+}
+
+func (f *changeDuringAcquire) acquire(ctx context.Context, mode string) error {
+	if err := f.windowsDesktopFixture.acquire(ctx, mode); err != nil {
+		return err
+	}
+	f.change()
+	return nil
+}
+func TestSecureAttentionRechecksAfterRefresh(t *testing.T) {
+	for _, change := range []string{"room", "guard", "regrant"} {
+		s := NewServer(ServerConfig{Injector: noopTestInjector{}})
+		defer s.Close()
+		rid, id := approvedSASController(t, s)
+		_, other := approvedSASController(t, s)
+		s.inputGuard.Grant(id)
+		s.inputGuard.Grant(other)
+		f := &changeDuringAcquire{change: func() {
+			switch change {
+			case "room":
+				if _, err := s.manager.SetParticipantInputGrant(rid, id, false); err != nil {
+					t.Fatal(err)
+				}
+			case "guard":
+				s.inputGuard.Revoke(id)
+			case "regrant":
+				s.inputGuard.Revoke(id)
+				s.inputGuard.Grant(id)
+			}
+		}}
+		s.secureDesktop = f
+		if err := s.handleSecureAttention(t.Context(), rid, id, protocol.InputEvent{Kind: protocol.InputSecureAttention}); !errors.Is(err, input.ErrPermissionDenied) || f.sent() != 0 {
+			t.Fatal("stale secure attention reached the service")
+		}
+	}
+}
+
+type observeRelease struct {
+	noopTestInjector
+	check func()
+}
+
+func (o observeRelease) ReleaseAll(context.Context) error { o.check(); return nil }
+
+func TestWindowsPartialRevokeDowngradesBeforeRelease(t *testing.T) {
+	f := &windowsDesktopFixture{}
+	checked := false
+	s := NewServer(ServerConfig{Injector: observeRelease{check: func() {
+		if !checked {
+			if active, mode := f.state(); !active || mode != lockModePointer {
+				t.Fatal("full lease survived until input release")
+			}
+			checked = true
+		}
+	}}})
+	defer s.Close()
+	s.secureDesktop = f
+	rid, id := approvedSASController(t, s)
+	_, other := approvedSASController(t, s)
+	s.inputGuard.Grant(id)
+	s.inputGuard.GrantDesktopOnly(other)
+	s.refreshSecureDesktopLease()
+	if _, mode := f.state(); mode != lockModeFull {
+		t.Fatal("missing initial full lease")
+	}
+	if err := s.setPeerControlGrant(t.Context(), rid, hostParticipantID, id, false); err != nil {
+		t.Fatal(err)
+	}
+	if !checked {
+		t.Fatal("missing input release")
+	}
+}
