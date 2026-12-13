@@ -140,7 +140,10 @@ function Restore-SasPolicy([string]$Key,$Record) {
 if ($PolicyFunctionsOnly) { return }
 $ServiceName = 'TailAssistRemoteUnlock'
 $Source = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Destination = Join-Path $env:ProgramFiles 'TailAssist'
+# ProgramW6432 is the 64-bit Program Files for every process on 64-bit Windows.
+# Prefer it, so a 32-bit parent (the uninstaller) cannot point this at the x86 folder.
+$ProgramFilesNative = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+$Destination = Join-Path $ProgramFilesNative 'TailAssist'
 $DataRoot = Join-Path $env:ProgramData 'TailAssist'
 $ConfigDir = Join-Path $DataRoot 'RemoteUnlock'
 $Identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -507,27 +510,39 @@ try {
 } catch {
   $Failure = $_
   if (!$MutationStarted) { throw "Remote unlock package preparation failed; the existing service was not stopped: $Failure" }
+  # Each recovery step stands alone. A file an attacker holds open must not
+  # stop the steps after it: above all the service registration is always
+  # removed or put back, whatever happened to the files.
+  $Recovery = @()
   try {
     $Current = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
     if ($Current -and $Current.Status -ne 'Stopped') {
       Stop-Service -Name $ServiceName -Force
       $Current.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(15))
     }
-    $Owner = $OldOwner
+  } catch { $Recovery += "stop service: $_" }
+  $Owner = $OldOwner
+  try {
     if ($Touched.Count) { Protect-Directory $Destination }
-    foreach ($File in $Touched) {
+  } catch { $Recovery += "protect program folder: $_" }
+  foreach ($File in $Touched) {
+    try {
       $To = Join-Path $Destination $File
       Assert-NoReparse $To
       if (Test-Path -LiteralPath $To) { Remove-DirectorySafely $To }
       if ($BackedUp.ContainsKey($File)) { Copy-FreshFile (Join-Path $Backup $File) $To }
-    }
-    # Value first, then the record, both as this run found them. A record
-    # this setup did not write is not put back.
-    if ($SasValueWritten) {
+    } catch { $Recovery += "restore ${File}: $_" }
+  }
+  # Value first, then the record, both as this run found them. A record
+  # this setup did not write is not put back.
+  if ($SasValueWritten) {
+    try {
       Set-SasPolicyState $SasPolicyKey $SasBefore
       $SasValueWritten = $false
-    }
-    if ($SasRecordTouched) {
+    } catch { $Recovery += "restore Ctrl+Alt+Del policy: $_" }
+  }
+  if ($SasRecordTouched) {
+    try {
       if (Test-Path -LiteralPath $SasRecord) { Remove-DirectorySafely $SasRecord }
       if ($null -ne $SasRecordBefore) {
         Protect-Directory $ConfigDir
@@ -535,17 +550,21 @@ try {
         Protect-File $SasRecord
       }
       $SasRecordTouched = $false
-    }
-    if ($ConfigTouched) {
+    } catch { $Recovery += "restore policy record: $_" }
+  }
+  if ($ConfigTouched) {
+    try {
       if (Test-Path -LiteralPath $ConfigPath) { Remove-DirectorySafely $ConfigPath }
       if ($null -ne $OldConfig) {
         Protect-Directory $ConfigDir
         [IO.File]::WriteAllBytes($ConfigPath,$OldConfig)
         Protect-File $ConfigPath
       }
-    }
+    } catch { $Recovery += "restore service settings: $_" }
+  }
+  try {
     if ($CreatedService) {
-      $null = Invoke-Sc @('delete',$ServiceName)
+      if ((Invoke-Sc @('delete',$ServiceName)) -ne 0) { throw 'sc delete failed' }
     } elseif ($Existing) {
       $Start = 'demand'
       if ($PreviousService.StartMode -eq 'Auto') { $Start = 'auto' } elseif ($PreviousService.StartMode -eq 'Disabled') { $Start = 'disabled' }
@@ -556,11 +575,13 @@ try {
       if ((Invoke-Sc @('config',$ServiceName,'binPath=',$RestorePath,'start=',$Start)) -ne 0) {
         throw 'Could not restore previous service registration.'
       }
-      if ($WasRunning) { Start-Service -Name $ServiceName }
+      # Start the previous service only if its files and settings are back.
+      if ($WasRunning -and $Recovery.Count -eq 0) { Start-Service -Name $ServiceName }
     }
-  } catch {
+  } catch { $Recovery += "service registration: $_" }
+  if ($Recovery.Count) {
     $KeepStage = $true
-    throw "Setup failed: $Failure. Recovery also failed: $_. Protected backups retained at $Stage"
+    throw "Setup failed: $Failure. Recovery was incomplete: $($Recovery -join '; '). Protected backups retained at $Stage"
   }
   throw "Remote unlock setup failed and the previous installation was restored: $Failure"
 } finally {
