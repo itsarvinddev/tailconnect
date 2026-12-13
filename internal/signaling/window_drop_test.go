@@ -395,6 +395,22 @@ func TestWindowDropInjectsNothingWhenStagingFails(t *testing.T) {
 	}
 }
 
+func TestWindowDropDoesNotWriteAfterControlLossDuringProbe(t *testing.T) {
+	f := newWindowDropFixture(t)
+	controller := approvedClipboardPeer(t, f.s, f.room, "Controller", true)
+	file := f.stageWindowFile(t, controller.ID, "one.txt")
+	f.s.windowDrop.console = func(context.Context) bool {
+		if len(f.prober.points) > 0 {
+			f.s.inputGuard.Revoke(controller.ID)
+		}
+		return true
+	}
+	w := f.post(t, f.s.handleRoomWindowDrop, controller.ID, dropBody(.5, .5, file.ID))
+	if w.Code != http.StatusForbidden || len(f.log.snapshot()) != 0 {
+		t.Fatal("revoked drop changed the clipboard or injected input")
+	}
+}
+
 func TestWindowDropStopsWhenControlEndsBeforePaste(t *testing.T) {
 	f := newWindowDropFixture(t)
 	controller := approvedClipboardPeer(t, f.s, f.room, "Controller", true)

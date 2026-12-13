@@ -235,6 +235,7 @@ func (s *Server) pasteIntoWindow(ctx context.Context, roomID, actor string, req 
 	d.dropMu.Lock()
 	defer d.dropMu.Unlock()
 
+	grant := s.inputGuard.GrantDone(actor)
 	paths := make([]string, 0, len(req.TransferIDs))
 	seen := make(map[string]bool, len(req.TransferIDs))
 	for _, id := range req.TransferIDs {
@@ -258,6 +259,11 @@ func (s *Server) pasteIntoWindow(ctx context.Context, roomID, actor string, req 
 	if !ok {
 		return 0, errWindowDropStaging
 	}
+	// Staging and the window/console probes can block. Do not replace
+	// the clipboard on the authority of a grant that ended meanwhile.
+	if grant == nil || !s.windowDropAllowed(ctx, roomID, actor) || s.inputGuard.GrantDone(actor) != grant {
+		return 0, errWindowDropControl
+	}
 	// Mark BEFORE writing so the clipboard watcher never echoes these files.
 	for _, p := range paths {
 		s.markDeliveredClipboardPath(p)
@@ -269,7 +275,7 @@ func (s *Server) pasteIntoWindow(ctx context.Context, roomID, actor string, req 
 		return 0, err
 	}
 
-	if !s.windowDropAllowed(ctx, roomID, actor) {
+	if !s.windowDropAllowed(ctx, roomID, actor) || s.inputGuard.GrantDone(actor) != grant {
 		return 0, errWindowDropControl
 	}
 	for _, ev := range []protocol.InputEvent{
@@ -285,7 +291,7 @@ func (s *Server) pasteIntoWindow(ctx context.Context, roomID, actor string, req 
 	if err := d.sleep(ctx, windowDropPasteDelay); err != nil {
 		return 0, err
 	}
-	if !s.windowDropAllowed(ctx, roomID, actor) {
+	if !s.windowDropAllowed(ctx, roomID, actor) || s.inputGuard.GrantDone(actor) != grant {
 		return 0, errWindowDropControl
 	}
 	mods := []string{d.pasteMod}
