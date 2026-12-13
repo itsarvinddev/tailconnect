@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/itsarvinddev/tailassist/internal/localowner"
 )
 
 // DialPeerTLS dials a remote TailAssist peer directly by Tailscale IP over
@@ -138,6 +140,9 @@ func (p *LoopbackProxy) Start() (string, error) {
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
+		// This proxy speaks to peers as the owner's tailnet node, so only the
+		// account running TailAssist may use it (see handlePeerProxy).
+		ConnContext: localowner.ConnContext(nil),
 	}
 	p.listener = ln
 	p.server = srv
@@ -174,6 +179,10 @@ func (p *LoopbackProxy) Close(ctx context.Context) error {
 
 func (p *LoopbackProxy) handlePeerProxy(transport *http.Transport) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !localowner.Verified(r) {
+			http.Error(w, "this proxy is only available to the account running TailAssist", http.StatusForbidden)
+			return
+		}
 		// Path format: /peer/<host[:port]>/<rest...>
 		trimmed := strings.TrimPrefix(r.URL.Path, "/peer/")
 		targetHost, restPath, hasSlash := strings.Cut(trimmed, "/")

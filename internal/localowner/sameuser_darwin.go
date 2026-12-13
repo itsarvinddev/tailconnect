@@ -1,4 +1,4 @@
-package signaling
+package localowner
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func sameLoopbackUser(client, server netip.AddrPort) bool {
+func sameUser(client, server netip.AddrPort) bool {
 	// Use the system socket inspector's field format rather than assuming
 	// a private XNU PCB layout. Only the client -> server direction counts.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -34,7 +34,20 @@ func sameLoopbackUser(client, server netip.AddrPort) bool {
 		case 'u':
 			matchUser = field[1:] == uid
 		case 'n':
-			if matchUser && field[1:] == client.String()+"->"+server.String() {
+			if !matchUser {
+				continue
+			}
+			// lsof prints an IPv4 peer reached over an IPv6 socket in its
+			// mapped form; compare addresses, not spellings.
+			from, to, ok := strings.Cut(field[1:], "->")
+			if !ok {
+				continue
+			}
+			a, errA := netip.ParseAddrPort(from)
+			b, errB := netip.ParseAddrPort(to)
+			if errA == nil && errB == nil &&
+				netip.AddrPortFrom(a.Addr().Unmap(), a.Port()) == client &&
+				netip.AddrPortFrom(b.Addr().Unmap(), b.Port()) == server {
 				return true
 			}
 		}

@@ -86,6 +86,7 @@ func doLocalAdmin(s *Server, method, path, body string) *httptest.ResponseRecord
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	req = ownerFixture(req)
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, req)
 	return rec

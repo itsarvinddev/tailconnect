@@ -48,6 +48,18 @@ type secureDesktopController interface {
 // Only platforms with a separately protected locked-session path opt in.
 type explicitControlController interface{ requiresExplicitControl() }
 
+// dropLockedGrantOnTransportEnd ends locked-screen authority when the
+// participant's signaling socket is replaced or removed. That rule belongs to
+// controllers whose locked control is explicit (the macOS helper). Elsewhere
+// the owner's approval survives a reconnect and the waiting-room handoff, as it
+// always has: nobody may be at the computer to approve again.
+func (s *Server) dropLockedGrantOnTransportEnd(participantID string) bool {
+	if _, protected := s.secureDesktop.(explicitControlController); !protected {
+		return false
+	}
+	return s.inputGuard.DropLockedGrant(participantID)
+}
+
 // An explicit locked-session grant never authorizes the desktop overlay.
 func (s *Server) desktopCursorAllowed(ctx context.Context) bool {
 	if _, protected := s.secureDesktop.(explicitControlController); !protected {

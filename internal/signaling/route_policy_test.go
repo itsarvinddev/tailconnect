@@ -521,6 +521,7 @@ func TestRoutePolicy_FeatureModuleDisableFlags(t *testing.T) {
 	for _, rt := range remoteRoutes {
 		req := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 		req.RemoteAddr = "127.0.0.1:12345"
+		req = ownerFixture(req)
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
 		assertJSONError(t, "loopback disabled remote "+rt.path, rec, http.StatusServiceUnavailable, "remote_proxy_disabled")

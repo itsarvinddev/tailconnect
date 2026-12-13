@@ -358,7 +358,7 @@ func NewServer(cfg ServerConfig) *Server {
 		mux:                http.NewServeMux(),
 		guestMux:           http.NewServeMux(),
 	}
-	s.hub.dropLockedGrant = s.inputGuard.DropLockedGrant
+	s.hub.dropLockedGrant = s.dropLockedGrantOnTransportEnd
 	s.hub.refreshLease = s.refreshSecureDesktopLease
 	if cfg.MacViewer != nil {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -514,9 +514,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/settings/telemetry", s.handleUpdateTelemetrySettings)
 
 	// Loopback-only same-origin App-to-App remote host proxy (dials tailnet peers via tsnet).
-	s.mux.HandleFunc("GET /api/remote/probe", s.withLoopbackLocal(s.withRemoteProxyEnabled(s.handleRemoteProbe)))
-	s.mux.HandleFunc("/api/remote/{scheme}/{target}/{rest...}", s.withLoopbackLocal(s.withRemoteProxyEnabled(s.handleRemoteProxy)))
-	s.mux.HandleFunc("/api/tailcat/proxy/{rest...}", s.withLoopbackLocal(s.handleTailcatProxy))
+	s.mux.HandleFunc("GET /api/remote/probe", s.withLocalOwner(s.withRemoteProxyEnabled(s.handleRemoteProbe)))
+	s.mux.HandleFunc("/api/remote/{scheme}/{target}/{rest...}", s.withLocalOwner(s.withRemoteProxyEnabled(s.handleRemoteProxy)))
+	s.mux.HandleFunc("/api/tailcat/proxy/{rest...}", s.withLocalOwner(s.handleTailcatProxy))
 
 	// Loopback-only local Desktop App bridge allowing a joined room member to
 	// publish their native OS display, sync OS clipboard during remote control,

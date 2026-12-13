@@ -122,6 +122,7 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:51234"
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "http://127.0.0.1:7443")
+	req = ownerFixture(req)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 
@@ -138,6 +139,7 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 	// 4. Subsequent request within TTL skips the failing :443 attempt immediately.
 	req2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7443/api/remote/https/tailassist-1.tailabc123.ts.net/api/health", nil)
 	req2.RemoteAddr = "127.0.0.1:51235"
+	req2 = ownerFixture(req2)
 	rec2 := httptest.NewRecorder()
 	srv.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusOK {
@@ -150,6 +152,7 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 	// 5. Probe with explicit https:// tailnet URL also falls back to http :80.
 	probeReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7443/api/remote/probe?target=https://tailassist-1.tailabc123.ts.net", nil)
 	probeReq.RemoteAddr = "127.0.0.1:51236"
+	probeReq = ownerFixture(probeReq)
 	probeRec := httptest.NewRecorder()
 	srv.ServeHTTP(probeRec, probeReq)
 	if probeRec.Code != http.StatusOK {
@@ -186,6 +189,7 @@ func TestTeamViewerDirectConnectAndJoinByPIN(t *testing.T) {
 	// a private_tailnet room and enqueues a pending approval request for the host.
 	connReq := httptest.NewRequest(http.MethodPost, "/api/connect-request", bytes.NewBufferString(`{"display_name":"MacBook"}`))
 	connReq.RemoteAddr = "127.0.0.1:43211"
+	connReq = ownerFixture(connReq)
 	connRec := httptest.NewRecorder()
 	srv.ServeHTTP(connRec, connReq)
 	if connRec.Code != http.StatusAccepted {
@@ -220,6 +224,7 @@ func TestTeamViewerDirectConnectAndJoinByPIN(t *testing.T) {
 	// 3b. Loopback / verified tailnet caller CAN join the private_tailnet room by PIN.
 	localPinReq := httptest.NewRequest(http.MethodPost, "/api/rooms/join-by-pin", bytes.NewBufferString(`{"pin":"`+connResp.PIN+`","display_name":"iPad"}`))
 	localPinReq.RemoteAddr = "127.0.0.1:43212"
+	localPinReq = ownerFixture(localPinReq)
 	localPinRec := httptest.NewRecorder()
 	srv.GuestHandler().ServeHTTP(localPinRec, localPinReq)
 	if localPinRec.Code != http.StatusAccepted {

@@ -158,6 +158,7 @@ func TestAuditCritical_DNSRebindingCrossOriginAndRemoteProxyHardening(t *testing
 	// 3. Self-proxy blocked (127.0.0.1:7443 -> localhost:7443) -> 403.
 	selfReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7443/api/remote/http/localhost:7443/api/health", nil)
 	selfReq.RemoteAddr = "127.0.0.1:45003"
+	selfReq = ownerFixture(selfReq)
 	selfRec := httptest.NewRecorder()
 	srv.ServeHTTP(selfRec, selfReq)
 	if selfRec.Code != http.StatusForbidden || !strings.Contains(selfRec.Body.String(), "self_proxy_blocked") {
@@ -186,6 +187,7 @@ func TestAuditCritical_DNSRebindingCrossOriginAndRemoteProxyHardening(t *testing
 	// 5. Cookie / Authorization / X-Forwarded-For / Set-Cookie stripped on proxied request.
 	proxyReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7443/api/remote/http/"+upURL.Host+"/api/health", nil)
 	proxyReq.RemoteAddr = "127.0.0.1:45005"
+	proxyReq = ownerFixture(proxyReq)
 	proxyReq.Header.Set("Cookie", "tailassist_direct=secret")
 	proxyReq.Header.Set("Authorization", "Bearer topsecret")
 	proxyReq.Header.Set("X-Forwarded-For", "10.0.0.1")

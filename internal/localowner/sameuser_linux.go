@@ -1,4 +1,4 @@
-package signaling
+package localowner
 
 import (
 	"bufio"
@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-func sameLoopbackUser(client, server netip.AddrPort) bool {
+func sameUser(client, server netip.AddrPort) bool {
 	for _, ipv6 := range []bool{false, true} {
 		file := "/proc/net/tcp"
 		if ipv6 {

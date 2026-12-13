@@ -201,6 +201,33 @@ func TestTransportHandoffDropsLockedGrant(t *testing.T) {
 	}
 }
 
+// A guest approved with control on the waiting screen swaps sockets when the
+// session view opens. Without explicit locked control (Windows, Linux) that
+// swap must not take away what the owner just approved.
+func TestTransportHandoffKeepsApprovalWithoutExplicitLockedControl(t *testing.T) {
+	for _, replaceFirst := range []bool{true, false} {
+		s := NewServer(ServerConfig{})
+		defer s.Close()
+		rid, id := approvedController(t, s)
+		old, next := newWSClient(rid, id, nil, nil), newWSClient(rid, id, nil, nil)
+		s.hub.register(old)
+		s.inputGuard.Grant(id)
+		if !s.inputGuard.HoldsUnlockGrant(id) {
+			t.Fatal("fixture: the owner's approval was not recorded")
+		}
+		if replaceFirst {
+			s.hub.register(next)
+			s.hub.unregister(old)
+		} else {
+			s.hub.unregister(old)
+			s.hub.register(next)
+		}
+		if !s.inputGuard.HoldsUnlockGrant(id) || !s.inputGuard.CanInject(id) {
+			t.Fatalf("handoff (replace first: %v) dropped the owner's approval", replaceFirst)
+		}
+	}
+}
+
 func TestRemoteUnlockReconnectGraceAndPanicCut(t *testing.T) {
 	s := NewServer(ServerConfig{})
 	f := &protectedDesktopFixture{}

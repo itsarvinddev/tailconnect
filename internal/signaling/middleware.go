@@ -92,6 +92,19 @@ func (s *Server) withLoopbackLocal(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// withLocalOwner guards the routes that lend out this computer's identity:
+// the remote proxy reaches other computers as the owner's tailnet node (and
+// could reach this engine as itself), so a loopback address is not enough. The
+// caller must be the OS account that runs TailAssist.
+func (s *Server) withLocalOwner(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !requireLoopbackLocal(w, r) || !requireLoopbackOwner(w, r) {
+			return
+		}
+		next(w, r)
+	}
+}
+
 // requireLocalSystemAction enforces that native installation/OS approval
 // endpoints are only invoked from the local host dashboard — never from remote
 // tailnet hosts, Direct Network links, DNS-rebinding domains, or cross-origin

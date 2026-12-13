@@ -32,7 +32,9 @@ func TestRemoteProxy_AppToAppHTTPAndWSAndSecurityGuards(t *testing.T) {
 	// Local TailAssist Desktop App server (simulating Peer A's Desktop App).
 	localSrv := NewServer(ServerConfig{Version: "local-1.0"})
 	defer func() { _ = localSrv.Close() }()
-	localHTTP := httptest.NewServer(localSrv.PeerHandler(localSrv))
+	localHTTP := httptest.NewUnstartedServer(localSrv.PeerHandler(localSrv))
+	localHTTP.Config.ConnContext = withLoopbackOwner(nil)
+	localHTTP.Start()
 	defer localHTTP.Close()
 
 	// 1. /api/remote/probe detects remote health and returns ready-to-use proxy prefix.

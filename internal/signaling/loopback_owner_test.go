@@ -1,16 +1,17 @@
 package signaling
 
 import (
-	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/itsarvinddev/tailassist/internal/localowner"
 )
 
 func ownerFixture(r *http.Request) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), loopbackOwnerKey{}, func() bool { return true }))
+	return r.WithContext(localowner.Assume(r.Context(), true))
 }
 
 func TestLoopbackSameUser(t *testing.T) {
@@ -84,5 +85,35 @@ func TestUnverifiedLoopbackIsHostOnly(t *testing.T) {
 	_, p, _ := s.manager.lookupRoomMember(rid, id)
 	if p.InputGranted || s.inputGuard.CanInject(id) || s.inputGuard.RemoteUnlockEnabled() {
 		t.Fatal("unverified request changed control")
+	}
+}
+
+// Another account on this computer reaches the same loopback port. It must not
+// be able to borrow this computer's identity through the forwarding routes:
+// the remote proxy can reach this engine as itself (and peers as the owner's
+// tailnet node), which would turn any local caller into the owner.
+func TestForwardingRoutesRefuseOtherLocalAccounts(t *testing.T) {
+	s := NewServer(ServerConfig{})
+	defer s.Close()
+	for _, path := range []string{
+		"/api/remote/probe?target=http://127.0.0.1:9",
+		"/api/remote/http/127.0.0.1:7443/api/rooms/rm_1/approve",
+		"/api/remote/http/100.64.0.1/api/rooms/rm_1/approve",
+		"/api/tailcat/proxy/api/health",
+	} {
+		method := http.MethodPost
+		if strings.Contains(path, "probe") || strings.Contains(path, "health") {
+			method = http.MethodGet
+		}
+		req := httptest.NewRequest(method, "http://localhost"+path, strings.NewReader(`{}`))
+		req.RemoteAddr = "127.0.0.1:50000"
+		req.Header.Set("Content-Type", "application/json")
+		for _, r := range []*http.Request{req, req.WithContext(localowner.Assume(req.Context(), false))} {
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, r)
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "local_owner_required") {
+				t.Fatalf("%s from another account = %d %s, want 403 local_owner_required", path, rec.Code, rec.Body.String())
+			}
+		}
 	}
 }
