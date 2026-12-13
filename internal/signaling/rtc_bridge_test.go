@@ -314,3 +314,50 @@ func waitUntil(t *testing.T, timeout time.Duration, fn func() bool, failMsg stri
 	}
 	t.Fatal(failMsg)
 }
+
+func TestNonOwnerHostMediaRetiresBeforeCaptureResumes(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		s := NewServer(ServerConfig{EnableRTC: true})
+		defer s.Close()
+		rid, _ := approvedController(t, s)
+		admin := newWSClient(rid, hostParticipantID, nil, nil)
+		admin.nonOwnerHost = true
+		s.hub.register(admin)
+		viewer, err := rtc.NewPionPeerSession(rtc.PionPeerConfig{PeerID: "viewer"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer viewer.Close()
+		offer, err := viewer.CreateOffer(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, _ := json.Marshal(sdpPayload{SDP: offer})
+		env := protocol.SignalEnvelope{Type: protocol.SignalSDPOffer, TargetID: hostParticipantID, Payload: payload}
+		s.handleHostSignalingEnvelope(t.Context(), admin, env)
+		if _, ok := s.rtc.StatsForPeer(rid, hostParticipantID); !ok {
+			t.Fatal("missing receiving peer")
+		}
+		remove := s.hub.removeHostPeer
+		s.hub.removeHostPeer = func(room, id string) {
+			if !s.hub.nonOwnerHostConnected() {
+				t.Fatal("capture resumed before peer retirement")
+			}
+			remove(room, id)
+		}
+		if replace {
+			s.hub.register(newWSClient(rid, hostParticipantID, nil, nil))
+		}
+		s.hub.unregister(admin)
+		if s.hub.nonOwnerHostConnected() {
+			t.Fatal("retired host still counted")
+		}
+		if _, ok := s.rtc.StatsForPeer(rid, hostParticipantID); ok {
+			t.Fatal("retired host still receives media")
+		}
+		s.handleHostSignalingEnvelope(t.Context(), admin, env)
+		if _, ok := s.rtc.StatsForPeer(rid, hostParticipantID); ok {
+			t.Fatal("late offer recreated a retired peer")
+		}
+	}
+}

@@ -115,6 +115,10 @@ func (c *wsClient) closeNow() {
 
 // Hub manages live WebSocket signaling connections grouped by room ID.
 type Hub struct {
+	// Serialize host offers with retirement of the socket that owns them.
+	// Removing a peer may call back into the hub, so never hold mu for it.
+	hostMediaMu     sync.Mutex
+	removeHostPeer  func(string, string)
 	manager         *Manager
 	dropLockedGrant func(string) bool
 	refreshLease    func()
@@ -140,7 +144,20 @@ func NewHub(manager *Manager, pingInterval, pingTimeout time.Duration) *Hub {
 	}
 }
 
+func (h *Hub) current(client *wsClient) *wsClient {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.rooms[client.roomID][client.participantID]
+}
+
 func (h *Hub) register(client *wsClient) (replaced *wsClient) {
+	if client.participantID == hostParticipantID {
+		h.hostMediaMu.Lock()
+		defer h.hostMediaMu.Unlock()
+		if old := h.current(client); old != nil && old.nonOwnerHost && h.removeHostPeer != nil {
+			h.removeHostPeer(old.roomID, old.participantID)
+		}
+	}
 	h.mu.Lock()
 	members, ok := h.rooms[client.roomID]
 	if !ok {
@@ -160,6 +177,14 @@ func (h *Hub) register(client *wsClient) (replaced *wsClient) {
 }
 
 func (h *Hub) unregister(client *wsClient) bool {
+	if client.participantID == hostParticipantID {
+		h.hostMediaMu.Lock()
+		defer h.hostMediaMu.Unlock()
+		if client.nonOwnerHost && h.current(client) == client && h.removeHostPeer != nil {
+			// Keep withholding capture until the receiving peer is gone.
+			h.removeHostPeer(client.roomID, client.participantID)
+		}
+	}
 	h.mu.Lock()
 	dropped := false
 	defer func() {

@@ -365,6 +365,7 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		},
 	})
 
+	s.hub.removeHostPeer = s.rtc.RemovePeer
 	s.startAdaptiveLoop()
 }
 
@@ -397,6 +398,13 @@ func (s *Server) handleHostSignalingEnvelope(ctx context.Context, client *wsClie
 		return false
 	}
 
+	if client.participantID == hostParticipantID {
+		s.hub.hostMediaMu.Lock()
+		defer s.hub.hostMediaMu.Unlock()
+		if s.hub.current(client) != client {
+			return true
+		}
+	}
 	switch env.Type {
 	case protocol.SignalSDPOffer:
 		var offer sdpPayload
