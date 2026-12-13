@@ -47,3 +47,19 @@ func openViewerWindow(_ context.Context, url, _ string) error {
 	go func() { _ = cmd.Wait() }()
 	return nil
 }
+
+// openAppWindowNative opens the dashboard as a chromeless app window in an
+// installed Chrome, Edge or Brave. False means none was found or it did not
+// start, and the caller falls back to the default browser.
+func openAppWindowNative(url string) bool {
+	path := resolveWindowsViewerBrowser(os.Getenv, windowsFileExists, windowsAppPath)
+	if path == "" {
+		return false
+	}
+	cmd := exec.Command(path, windowsDashboardWindowArgs(url)...)
+	if err := cmd.Start(); err != nil {
+		return false
+	}
+	go func() { _ = cmd.Wait() }()
+	return true
+}

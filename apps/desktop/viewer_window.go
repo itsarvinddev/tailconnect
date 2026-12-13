@@ -19,7 +19,7 @@ func resolveViewerWindowCommandForDesktop(url, defaultDesktop string, lookPath f
 			continue
 		}
 		args := []string{
-			"--app=" + url,
+			"--app=" + withShellParam(url, "linux"),
 			"--class=tailassist-viewer",
 			"--window-size=1440,900",
 			"--new-window",
@@ -68,5 +68,11 @@ func resolveWindowsViewerBrowser(getenv func(string) string, exists func(string)
 }
 
 func windowsViewerWindowArgs(url string) []string {
-	return []string{"--app=" + url, "--window-size=1440,900"}
+	return []string{"--app=" + withShellParam(url, "windows"), "--window-size=1440,900"}
+}
+
+// windowsDashboardWindowArgs opens the dashboard as a chromeless app window
+// (no tabs, no address bar) in an installed Chrome, Edge or Brave.
+func windowsDashboardWindowArgs(url string) []string {
+	return []string{"--app=" + withShellParam(url, "windows"), "--window-size=1280,820", "--no-first-run", "--no-default-browser-check"}
 }

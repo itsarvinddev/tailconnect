@@ -134,6 +134,31 @@ body,
   outline-offset: 2px;
 }
 
+/* Desktop shell windows (lib/shell.ts sets data-shell): behave like an app,
+   not a page. Labels and chrome are not selectable, nothing rubber-bands, and
+   images and links do not lift off as drag ghosts. Fields and text marked
+   data-selectable keep normal selection. */
+html[data-shell],
+html[data-shell] body {
+  overscroll-behavior: none;
+}
+html[data-shell] body {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  cursor: default;
+}
+html[data-shell] :is(input, textarea, [contenteditable], [data-selectable], [data-selectable] *) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+html[data-shell] :is([data-selectable], [data-selectable] *):not(button, a) {
+  cursor: text;
+}
+html[data-shell] :is(img, a, svg) {
+  -webkit-user-drag: none;
+}
+
 /* Subtle precision scrollbars matching the active theme */
 * {
   scrollbar-width: thin;

@@ -18,7 +18,7 @@ func TestResolveViewerWindowCommandLinux(t *testing.T) {
 		t.Fatalf("viewer browser = %q, want the default Chromium browser", bin)
 	}
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"--app=" + u, "--class=tailassist-viewer", "--window-size=1440,900"} {
+	for _, want := range []string{"--app=" + withShellParam(u, "linux"), "--class=tailassist-viewer", "--window-size=1440,900"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("viewer args %v missing %q", args, want)
 		}
@@ -92,7 +92,25 @@ func TestResolveWindowsViewerBrowser(t *testing.T) {
 	}
 
 	args := windowsViewerWindowArgs("http://127.0.0.1:7443/?viewer=abc")
-	if len(args) == 0 || args[0] != "--app=http://127.0.0.1:7443/?viewer=abc" {
+	if len(args) == 0 || args[0] != "--app=http://127.0.0.1:7443/?shell=windows&viewer=abc" {
 		t.Fatalf("windows viewer args = %v", args)
+	}
+}
+
+func TestWithShellParam(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://127.0.0.1:7443":              "http://127.0.0.1:7443/?shell=linux",
+		"http://127.0.0.1:7443/":             "http://127.0.0.1:7443/?shell=linux",
+		"http://127.0.0.1:7443/?viewer=abc":  "http://127.0.0.1:7443/?shell=linux&viewer=abc",
+		"http://127.0.0.1:7443/?shell=mac#x": "http://127.0.0.1:7443/?shell=linux#x",
+		"not a url":                          "not a url",
+	} {
+		if got := withShellParam(in, "linux"); got != want {
+			t.Errorf("withShellParam(%q) = %q, want %q", in, got, want)
+		}
+	}
+	dash := windowsDashboardWindowArgs("http://127.0.0.1:7443")
+	if len(dash) == 0 || dash[0] != "--app=http://127.0.0.1:7443/?shell=windows" {
+		t.Fatalf("windows dashboard args = %v", dash)
 	}
 }

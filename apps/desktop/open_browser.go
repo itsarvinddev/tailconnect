@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -122,12 +123,12 @@ func detectLinuxDefaultDesktopFile() string {
 // opens like a native desktop app with no URL bar or browser tabs and groups
 // under the TailAssist icon in the Linux dock), falling back cleanly to the OS
 // default opener when no Chromium-family runtime is installed.
-func resolveDesktopWindowCommand(goos, url string, lookPath func(string) (string, error)) (string, []string) {
+func resolveDesktopWindowCommand(goos, target string, lookPath func(string) (string, error)) (string, []string) {
 	defaultDesktop := ""
 	if goos == "linux" {
 		defaultDesktop = detectLinuxDefaultDesktopFile()
 	}
-	return resolveDesktopWindowCommandForDesktop(goos, url, defaultDesktop, lookPath)
+	return resolveDesktopWindowCommandForDesktop(goos, target, defaultDesktop, lookPath)
 }
 
 // appWindowProfileDir returns the isolated Chromium profile shared by the
@@ -142,7 +143,25 @@ func appWindowProfileDir() string {
 	return profileDir
 }
 
-func resolveDesktopWindowCommandForDesktop(goos, url, defaultDesktop string, lookPath func(string) (string, error)) (string, []string) {
+// withShellParam marks url as opened by a desktop shell window of the given
+// kind ("linux", "windows", "mac"), so the web UI behaves like an app there:
+// no text selection on labels, no browser menu or shortcuts. A URL that does
+// not parse is returned unchanged.
+func withShellParam(rawURL, kind string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return rawURL
+	}
+	q := u.Query()
+	q.Set("shell", kind)
+	u.RawQuery = q.Encode()
+	if u.Path == "" {
+		u.Path = "/"
+	}
+	return u.String()
+}
+
+func resolveDesktopWindowCommandForDesktop(goos, target, defaultDesktop string, lookPath func(string) (string, error)) (string, []string) {
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
@@ -151,7 +170,7 @@ func resolveDesktopWindowCommandForDesktop(goos, url, defaultDesktop string, loo
 		for _, bin := range candidates {
 			if p, err := lookPath(bin); err == nil {
 				args := []string{
-					"--app=" + url,
+					"--app=" + withShellParam(target, "linux"),
 					"--class=tailassist",
 					"--name=TailAssist",
 					"--window-size=1280,820",
@@ -166,18 +185,18 @@ func resolveDesktopWindowCommandForDesktop(goos, url, defaultDesktop string, loo
 			}
 		}
 	}
-	bin, args := openBrowserCommand(goos, url)
+	bin, args := openBrowserCommand(goos, target)
 	if p, err := lookPath(bin); err == nil {
 		return p, args
 	}
 	return "", nil
 }
 
-func openBrowserAsync(url string) {
-	if runtime.GOOS == "windows" && openDefaultBrowserNative(url) {
+func openBrowserAsync(target string) {
+	if runtime.GOOS == "windows" && (openAppWindowNative(target) || openDefaultBrowserNative(target)) {
 		return
 	}
-	path, args := resolveDesktopWindowCommand(runtime.GOOS, url, exec.LookPath)
+	path, args := resolveDesktopWindowCommand(runtime.GOOS, target, exec.LookPath)
 	if path == "" {
 		return
 	}
@@ -192,11 +211,11 @@ func openBrowserAsync(url string) {
 
 // openBrowserSync opens or focuses the standalone TailAssist window before a
 // single-instance launcher process exits.
-func openBrowserSync(url string) {
-	if runtime.GOOS == "windows" && openDefaultBrowserNative(url) {
+func openBrowserSync(target string) {
+	if runtime.GOOS == "windows" && (openAppWindowNative(target) || openDefaultBrowserNative(target)) {
 		return
 	}
-	path, args := resolveDesktopWindowCommand(runtime.GOOS, url, exec.LookPath)
+	path, args := resolveDesktopWindowCommand(runtime.GOOS, target, exec.LookPath)
 	if path == "" {
 		return
 	}
