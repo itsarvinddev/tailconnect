@@ -64,9 +64,20 @@ approved host process in the active console session. The event is audited as
 (services) or 3 (services and Ease of Access). The installer leaves 1 and 3
 alone, changes a missing value or 0 to 1, and 2 to 3, and says so in its
 output and in the setup consent text. It records the previous value (or its
-absence) in the protected `ProgramData\TailAssist\RemoteUnlock\sas-policy.json`
-before writing. `-Uninstall` restores it, unless an administrator changed the
-value after setup, in which case it is left as it is.
+absence) and its registry type in the protected
+`ProgramData\TailAssist\RemoteUnlock\sas-policy.json` before writing, always
+as a new file. A record there counts only if its folder was already owned by
+SYSTEM or Administrators before setup ran, the file is too, and its fields are
+the ones setup writes; anything else is replaced, since any user can create
+that folder before the first setup. A reinstall keeps the record while its
+change is still in effect; if someone changed the value since, the current
+value becomes the one to restore. A failed setup puts back both the value and
+the record as it found them. `-Uninstall` restores the recorded value before
+it removes the service, unless the value was changed after setup, in which
+case it is left as it is. A value of another registry type than DWORD, QWORD
+or a string is left alone, and remote Ctrl+Alt+Del then stays unavailable.
+Uninstalling TailAssist with its uninstaller also runs `-Uninstall` when the
+service or a record is present; Windows asks for administrator approval.
 
 ## Video
 

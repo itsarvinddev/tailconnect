@@ -11,6 +11,9 @@
   !define OUT_FILE "TailAssist-Setup.exe"
 !endif
 
+!include "LogicLib.nsh"
+!include "x64.nsh"
+
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\${APP_NAME}"
@@ -54,7 +57,48 @@ Section "Install"
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "NoRepair" 1
 SectionEnd
 
+; Remote unlock is a machine-wide LocalSystem service, set up separately with
+; administrator approval, that can also change the Ctrl+Alt+Del policy
+; (SoftwareSASGeneration). Its own script removes it and puts the policy back;
+; the script asks Windows for that approval. Runs before the script is deleted.
+Function un.RemoveRemoteUnlock
+  StrCpy $R0 ""
+  ClearErrors
+  ReadRegStr $R1 HKLM "SYSTEM\CurrentControlSet\Services\TailAssistRemoteUnlock" "ImagePath"
+  ${IfNot} ${Errors}
+    StrCpy $R0 "1"
+  ${EndIf}
+  SetShellVarContext all
+  ${If} ${FileExists} "$APPDATA\TailAssist\RemoteUnlock\sas-policy.json"
+    StrCpy $R0 "1"
+  ${EndIf}
+  SetShellVarContext current
+  ${If} $R0 == ""
+    Return
+  ${EndIf}
+  ; Prefer the administrator-protected copy that set the service up.
+  StrCpy $R2 "$PROGRAMFILES64\${APP_NAME}\Install-RemoteUnlock.ps1"
+  ${IfNot} ${FileExists} $R2
+    StrCpy $R2 "$INSTDIR\Install-RemoteUnlock.ps1"
+  ${EndIf}
+  ${IfNot} ${FileExists} $R2
+    StrCpy $R3 "missing script"
+  ${Else}
+    DetailPrint "Removing remote unlock (needs administrator approval)..."
+    ; 64-bit PowerShell, so the policy is written outside the 32-bit registry view.
+    ${DisableX64FSRedirection}
+    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$R2" -Uninstall'
+    Pop $R3
+    ${EnableX64FSRedirection}
+  ${EndIf}
+  ${If} $R3 != "0"
+    DetailPrint "Remote unlock was not removed ($R3)."
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Remote unlock, the TailAssist Windows service, was not removed. To remove it and restore the Ctrl+Alt+Del policy, run Install-RemoteUnlock.ps1 -Uninstall from $PROGRAMFILES64\${APP_NAME} in PowerShell as administrator." /SD IDOK
+  ${EndIf}
+FunctionEnd
+
 Section "Uninstall"
+  Call un.RemoveRemoteUnlock
   Delete "$DESKTOP\${APP_NAME}.lnk"
   RMDir /r "$SMPROGRAMS\${APP_NAME}"
   Delete "$INSTDIR\tailassist-desktop.exe"

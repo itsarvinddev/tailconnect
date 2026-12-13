@@ -5,7 +5,8 @@
   This action copies a trusted host to Program Files; restart that copy afterwards.
   So that a remote owner can send Ctrl+Alt+Del, it also lets services generate the
   secure attention sequence (SoftwareSASGeneration) when Windows does not already
-  allow it. The previous value is recorded and restored by -Uninstall.
+  allow it. The previous value (or its absence) is recorded and -Uninstall puts
+  it back, unless someone changed the value after setup.
 #>
 param([switch]$Uninstall,[switch]$Elevated,[string]$OwnerSID,[switch]$PolicyFunctionsOnly)
 $ErrorActionPreference = 'Stop'
@@ -14,75 +15,126 @@ $ErrorActionPreference = 'Stop'
 # SendSAS from the LocalSystem service needs 1 or 3.
 $SasPolicyKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 $SasPolicyName = 'SoftwareSASGeneration'
+# Value types the record can store and put back exactly.
+$SasRecordKinds = @('DWord','QWord','String','ExpandString')
 
+# Reads the value and its registry type, without expanding environment strings.
 function Get-SasPolicy([string]$Key) {
-  $Item = Get-ItemProperty -LiteralPath $Key -Name $SasPolicyName -ErrorAction SilentlyContinue
-  if ($null -eq $Item) { return [pscustomobject]@{ Present = $false; Value = $null } }
-  return [pscustomobject]@{ Present = $true; Value = $Item.$SasPolicyName }
+  $Absent = [pscustomobject]@{ Present = $false; Kind = $null; Value = $null }
+  if (!(Test-Path -LiteralPath $Key)) { return $Absent }
+  $Item = Get-Item -LiteralPath $Key
+  try {
+    if (@($Item.GetValueNames()) -notcontains $SasPolicyName) { return $Absent }
+    $Kind = $Item.GetValueKind($SasPolicyName).ToString()
+    $Value = $Item.GetValue($SasPolicyName,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+  } finally {
+    $Item.Close()
+  }
+  return [pscustomobject]@{ Present = $true; Kind = $Kind; Value = $Value }
 }
 
-# Returns the value to write, or $null when services are already allowed.
+# Returns the value to write, or $null to leave the policy alone: services are
+# already allowed, or the value has a type the record cannot put back.
 function Get-SasPolicyTarget($Current) {
-  if ($Current.Present -and ($Current.Value -is [int]) -and ($Current.Value -eq 1 -or $Current.Value -eq 3)) { return $null }
-  if ($Current.Present -and ($Current.Value -is [int]) -and $Current.Value -eq 2) { return 3 }
-  return 1
+  if (!$Current.Present) { return 1 }
+  if ($Current.Kind -eq 'DWord') {
+    if ($Current.Value -eq 1 -or $Current.Value -eq 3) { return $null }
+    if ($Current.Value -eq 2) { return 3 }
+    return 1
+  }
+  if ($SasRecordKinds -contains $Current.Kind) { return 1 }
+  return $null
+}
+
+# Returns a value as the .NET type New-ItemProperty writes for Kind, or $null
+# when it does not fit that type.
+function ConvertTo-SasRegistryValue([string]$Kind,$Value) {
+  $IsInteger = ($Value -is [int]) -or ($Value -is [long])
+  switch ($Kind) {
+    'DWord' {
+      if ($Value -is [int]) { return $Value }
+      if ($IsInteger -and $Value -ge 0 -and $Value -le [uint32]::MaxValue) { return [BitConverter]::ToInt32([BitConverter]::GetBytes([uint32]$Value),0) }
+      return $null
+    }
+    'QWord' { if ($IsInteger) { return [long]$Value }; return $null }
+    'String' { if ($Value -is [string]) { return $Value }; return $null }
+    'ExpandString' { if ($Value -is [string]) { return $Value }; return $null }
+  }
+  return $null
 }
 
 # Parses a policy record and checks its shape. Returns a normalized record, or
-# $null for anything this script would not have written.
+# $null for anything this script would not have written. A record from before
+# the value type was saved has no kind: a number was a DWord, text a String.
 function ConvertTo-SasRecord([string]$Json) {
   try { $Raw = ConvertFrom-Json -InputObject $Json } catch { return $null }
   if ($Raw -isnot [Management.Automation.PSCustomObject]) { return $null }
   $Names = @($Raw.PSObject.Properties | ForEach-Object { $_.Name })
-  foreach ($Name in $Names) { if (@('present','value','set') -notcontains $Name) { return $null } }
+  foreach ($Name in $Names) { if (@('present','kind','value','set') -notcontains $Name) { return $null } }
   foreach ($Name in @('present','value','set')) { if ($Names -notcontains $Name) { return $null } }
   if ($Raw.present -isnot [bool]) { return $null }
   if (!(($Raw.set -is [int]) -or ($Raw.set -is [long])) -or !($Raw.set -eq 1 -or $Raw.set -eq 3)) { return $null }
   if (!$Raw.present) {
-    if ($null -ne $Raw.value) { return $null }
-    return @{ present = $false; value = $null; set = [int]$Raw.set }
+    if ($null -ne $Raw.value -or $null -ne $Raw.kind) { return $null }
+    return @{ present = $false; kind = $null; value = $null; set = [int]$Raw.set }
   }
-  if ($Raw.value -isnot [int]) { return $null }
-  return @{ present = $true; value = $Raw.value; set = [int]$Raw.set }
+  $Kind = $Raw.kind
+  if ($null -eq $Kind) {
+    if (($Raw.value -is [int]) -or ($Raw.value -is [long])) { $Kind = 'DWord' }
+    elseif ($Raw.value -is [string]) { $Kind = 'String' }
+    else { return $null }
+  }
+  if ($Kind -isnot [string] -or $SasRecordKinds -notcontains $Kind) { return $null }
+  $Value = ConvertTo-SasRegistryValue $Kind $Raw.value
+  if ($null -eq $Value) { return $null }
+  return @{ present = $true; kind = $Kind; value = $Value; set = [int]$Raw.set }
+}
+
+# Decides what setup does. $Record is the trusted, validated record from an
+# earlier setup, or $null. Returns the record to keep (or $null for none) and
+# the value to write (or $null to leave the policy alone).
+# - The recorded change is still in effect: keep the record, write nothing.
+# - No record, or someone changed the value since: the current value is the
+#   one uninstall must put back.
+function Get-SasPolicyPlan($Current,$Record) {
+  if ($null -ne $Record -and $Current.Present -and $Current.Kind -eq 'DWord' -and $Current.Value -eq $Record.set) {
+    return @{ Record = $Record; Target = $null }
+  }
+  $Target = Get-SasPolicyTarget $Current
+  if ($null -eq $Target) { return @{ Record = $null; Target = $null } }
+  $Original = @{ present = $false; kind = $null; value = $null; set = $Target }
+  if ($Current.Present) { $Original = @{ present = $true; kind = $Current.Kind; value = $Current.Value; set = $Target } }
+  return @{ Record = $Original; Target = $Target }
+}
+
+# Makes the registry match State (Present, Kind, Value). Writes only on a difference.
+function Set-SasPolicyState([string]$Key,$State) {
+  $Current = Get-SasPolicy $Key
+  if ($State.Present) {
+    if ($Current.Present -and $Current.Kind -eq $State.Kind -and $Current.Value -ceq $State.Value) { return }
+    if (!(Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null }
+    New-ItemProperty -LiteralPath $Key -Name $SasPolicyName -PropertyType $State.Kind -Value $State.Value -Force | Out-Null
+  } elseif ($Current.Present) {
+    Remove-ItemProperty -LiteralPath $Key -Name $SasPolicyName
+  }
 }
 
 # Writes Record as a new file. It never opens an existing file: a planted file,
-# hardlink or open handle cannot carry over.
+# hardlink or open handle cannot carry over. $null leaves no record.
 function Write-SasRecord([string]$Path,$Record) {
   if (Test-Path -LiteralPath $Path -PathType Leaf) { [IO.File]::Delete($Path) }
+  if ($null -eq $Record) { return }
   $Bytes = (New-Object Text.UTF8Encoding($false)).GetBytes((ConvertTo-Json -InputObject $Record -Compress))
   $Stream = New-Object IO.FileStream($Path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
   try { $Stream.Write($Bytes,0,$Bytes.Length) } finally { $Stream.Dispose() }
 }
 
-# Allows services to send SAS if needed. Writes the record before the value so a
-# failure can never lose the original. $Record is the trusted, validated record
-# of an earlier setup (reinstall), whose original value is kept, or $null.
-function Enable-SasPolicy([string]$Key,[string]$RecordPath,$Record) {
-  $Current = Get-SasPolicy $Key
-  $Target = Get-SasPolicyTarget $Current
-  if ($null -eq $Target) { return $false }
-  if ($null -eq $Record) {
-    $Record = @{ present = $Current.Present; value = $Current.Value; set = $Target }
-  } else {
-    $Record = @{ present = $Record.present; value = $Record.value; set = $Target }
-  }
-  Write-SasRecord $RecordPath $Record
-  if (!(Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null }
-  New-ItemProperty -LiteralPath $Key -Name $SasPolicyName -PropertyType DWord -Value $Target -Force | Out-Null
-  return $true
-}
-
-# Restores the value a validated record replaced unless an administrator
-# changed it since setup. The caller removes the record.
+# Puts back the value a validated record replaced, unless someone changed it
+# since setup. Returns 'restored' or 'kept'. The caller removes the record.
 function Restore-SasPolicy([string]$Key,$Record) {
   $Current = Get-SasPolicy $Key
-  if (!($Current.Present -and $Current.Value -eq $Record.set)) { return 'kept' }
-  if ($Record.present) {
-    New-ItemProperty -LiteralPath $Key -Name $SasPolicyName -PropertyType DWord -Value ([int]$Record.value) -Force | Out-Null
-  } else {
-    Remove-ItemProperty -LiteralPath $Key -Name $SasPolicyName
-  }
+  if (!($Current.Present -and $Current.Kind -eq 'DWord' -and $Current.Value -eq $Record.set)) { return 'kept' }
+  Set-SasPolicyState $Key ([pscustomobject]@{ Present = $Record.present; Kind = $Record.kind; Value = $Record.value })
   return 'restored'
 }
 if ($PolicyFunctionsOnly) { return }
@@ -272,12 +324,9 @@ $Existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 $SasRecord = Join-Path $ConfigDir 'sas-policy.json'
 if ($Uninstall) {
   $MutationStarted = $true
-  if ($Existing) {
-    Stop-Service -Name $ServiceName -Force
-    $Existing.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(15))
-    if ((Invoke-Sc @('delete',$ServiceName)) -ne 0) { throw 'Could not unregister remote unlock.' }
-  }
-  if (Test-Path -LiteralPath $SasRecord -PathType Leaf) {
+  # The policy goes back first. If that fails, the service and the record stay
+  # and uninstall can run again.
+  if (Test-Path -LiteralPath $SasRecord) {
     Assert-NoReparse $SasRecord
     $Record = Read-TrustedSasRecord $SasRecord $ConfigDir
     if ($null -eq $Record) {
@@ -287,6 +336,12 @@ if ($Uninstall) {
       if ($SasResult -eq 'restored') { Write-Host 'Restored the previous Ctrl+Alt+Del (SoftwareSASGeneration) policy.' }
       else { Write-Host 'The Ctrl+Alt+Del policy was changed after setup and has been left as it is.' }
     }
+    Remove-DirectorySafely $SasRecord
+  }
+  if ($Existing) {
+    Stop-Service -Name $ServiceName -Force
+    $Existing.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(15))
+    if ((Invoke-Sc @('delete',$ServiceName)) -ne 0) { throw 'Could not unregister remote unlock.' }
   }
   if (Test-Path -LiteralPath $ConfigDir) { Remove-DirectorySafely $ConfigDir }
   # The broker binary is useless without its registration; the protected host copy stays.
@@ -364,7 +419,8 @@ $BackedUp = @{}
 $Touched = @()
 $ConfigTouched = $false
 $CreatedService = $false
-$SasChanged = $false
+$SasRecordTouched = $false
+$SasValueWritten = $false
 $KeepStage = $false
 $MutationStarted = $false
 try {
@@ -429,14 +485,22 @@ try {
     throw "Protected service binary path verification failed: $($RegisteredService.PathName)"
   }
   $null = Invoke-Sc @('failure',$ServiceName,'reset=','86400','actions=','restart/5000/restart/15000')
+  # The record is always written fresh, and before the value, so a failure
+  # cannot lose the original. The rollback below puts back both as they were.
   Assert-NoReparse $SasRecord
-  # A record this setup did not write is never edited, kept or protected.
-  if ($null -eq $SasRecordBefore -and (Test-Path -LiteralPath $SasRecord)) { Remove-DirectorySafely $SasRecord }
-  $SasRecordExisted = $null -ne $SasRecordBefore
   $SasBefore = Get-SasPolicy $SasPolicyKey
-  $SasChanged = Enable-SasPolicy $SasPolicyKey $SasRecord $SasRecordBefore
-  if (Test-Path -LiteralPath $SasRecord -PathType Leaf) { Protect-File $SasRecord }
-  if ($SasChanged) { Write-Host 'Allowed the remote unlock service to send Ctrl+Alt+Del (SoftwareSASGeneration); uninstall restores the previous value.' }
+  $SasPlan = Get-SasPolicyPlan $SasBefore $SasRecordBefore
+  $SasRecordTouched = $true
+  if (Test-Path -LiteralPath $SasRecord) { Remove-DirectorySafely $SasRecord }
+  Write-SasRecord $SasRecord $SasPlan.Record
+  if ($null -ne $SasPlan.Record) { Protect-File $SasRecord }
+  if ($null -ne $SasPlan.Target) {
+    $SasValueWritten = $true
+    Set-SasPolicyState $SasPolicyKey ([pscustomobject]@{ Present = $true; Kind = 'DWord'; Value = [int]$SasPlan.Target })
+    Write-Host 'Allowed the remote unlock service to send Ctrl+Alt+Del (SoftwareSASGeneration); uninstall restores the previous value.'
+  } elseif (!($SasBefore.Present -and $SasBefore.Kind -eq 'DWord' -and ($SasBefore.Value -eq 1 -or $SasBefore.Value -eq 3))) {
+    Write-Warning 'SoftwareSASGeneration has a registry type this setup cannot restore, so it was left as it is; remote Ctrl+Alt+Del needs it to be the DWORD 1 or 3.'
+  }
   Start-Service -Name $ServiceName
   (Get-Service -Name $ServiceName).WaitForStatus('Running',[TimeSpan]::FromSeconds(15))
   Write-Host "Remote unlock installed. Restart TailAssist from $Destination\tailassist-desktop.exe."
@@ -457,16 +521,20 @@ try {
       if (Test-Path -LiteralPath $To) { Remove-DirectorySafely $To }
       if ($BackedUp.ContainsKey($File)) { Copy-FreshFile (Join-Path $Backup $File) $To }
     }
-    if ($SasChanged) {
-      if (!$SasRecordExisted) {
-        $null = Restore-SasPolicy $SasPolicyKey (Read-TrustedSasRecord $SasRecord $ConfigDir)
-        [IO.File]::Delete($SasRecord)
-      } elseif ($SasBefore.Present) {
-        New-ItemProperty -LiteralPath $SasPolicyKey -Name $SasPolicyName -PropertyType DWord -Value ([int]$SasBefore.Value) -Force | Out-Null
-      } else {
-        Remove-ItemProperty -LiteralPath $SasPolicyKey -Name $SasPolicyName
+    # Value first, then the record, both as this run found them. A record
+    # this setup did not write is not put back.
+    if ($SasValueWritten) {
+      Set-SasPolicyState $SasPolicyKey $SasBefore
+      $SasValueWritten = $false
+    }
+    if ($SasRecordTouched) {
+      if (Test-Path -LiteralPath $SasRecord) { Remove-DirectorySafely $SasRecord }
+      if ($null -ne $SasRecordBefore) {
+        Protect-Directory $ConfigDir
+        Write-SasRecord $SasRecord $SasRecordBefore
+        Protect-File $SasRecord
       }
-      $SasChanged = $false
+      $SasRecordTouched = $false
     }
     if ($ConfigTouched) {
       if (Test-Path -LiteralPath $ConfigPath) { Remove-DirectorySafely $ConfigPath }
