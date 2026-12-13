@@ -355,6 +355,8 @@ func NewServer(cfg ServerConfig) *Server {
 		mux:                http.NewServeMux(),
 		guestMux:           http.NewServeMux(),
 	}
+	s.hub.dropLockedGrant = s.inputGuard.DropLockedGrant
+	s.hub.refreshLease = s.refreshSecureDesktopLease
 	if cfg.MacViewer != nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		s.macViewer = &macOwnerViewer{viewer: cfg.MacViewer, ctx: ctx, cancel: cancel}

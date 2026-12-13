@@ -115,11 +115,13 @@ func (c *wsClient) closeNow() {
 
 // Hub manages live WebSocket signaling connections grouped by room ID.
 type Hub struct {
-	manager      *Manager
-	mu           sync.RWMutex
-	rooms        map[string]map[string]*wsClient // roomID -> participantID -> client
-	pingInterval time.Duration
-	pingTimeout  time.Duration
+	manager         *Manager
+	dropLockedGrant func(string) bool
+	refreshLease    func()
+	mu              sync.RWMutex
+	rooms           map[string]map[string]*wsClient // roomID -> participantID -> client
+	pingInterval    time.Duration
+	pingTimeout     time.Duration
 }
 
 // NewHub creates a signaling WebSocket room hub.
@@ -146,20 +148,36 @@ func (h *Hub) register(client *wsClient) (replaced *wsClient) {
 		h.rooms[client.roomID] = members
 	}
 	replaced = members[client.participantID]
+	// End locked authority before exposing a replacement, even if the
+	// old reader will later find that it is no longer the current socket.
+	dropped := replaced != nil && h.dropLockedGrant != nil && h.dropLockedGrant(client.participantID)
 	members[client.participantID] = client
 	h.mu.Unlock()
+	if dropped {
+		h.refreshLease()
+	}
 	return replaced
 }
 
 func (h *Hub) unregister(client *wsClient) bool {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	dropped := false
+	defer func() {
+		h.mu.Unlock()
+		if dropped {
+			h.refreshLease()
+		}
+	}()
 	members, ok := h.rooms[client.roomID]
 	if !ok {
 		return false
 	}
 	if current, exists := members[client.participantID]; !exists || current != client {
 		return false
+	}
+	// A direct reconnect can win the later leaveIfDisconnected check.
+	if h.dropLockedGrant != nil {
+		dropped = h.dropLockedGrant(client.participantID)
 	}
 	delete(members, client.participantID)
 	if len(members) == 0 {
@@ -528,12 +546,6 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 		if room.DirectRemote && participantID != hostParticipantID {
 			s.removeDepartedParticipant(context.Background(), roomID, participantID, "disconnected")
 			return
-		}
-		// A signaling disconnect ends locked control immediately. The normal
-		// desktop grant can survive session handoff, but cannot regain a
-		// helper lease without a new explicit host action.
-		if _, protected := s.secureDesktop.(explicitControlController); protected && s.inputGuard.DropLockedGrant(participantID) {
-			s.refreshSecureDesktopLease()
 		}
 		// Flush any held mouse buttons/keys on transient WS disconnect without
 		// dropping the host's explicit approval grant (prevents stuck clicks

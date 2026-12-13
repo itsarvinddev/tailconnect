@@ -172,6 +172,34 @@ func TestRemoteUnlockLeaseModeAndGrantKinds(t *testing.T) {
 	}
 }
 
+func TestTransportHandoffDropsLockedGrant(t *testing.T) {
+	for _, replaceFirst := range []bool{true, false} {
+		s := NewServer(ServerConfig{})
+		defer s.Close()
+		s.secureDesktop = &protectedDesktopFixture{}
+		s.inputGuard.SetRemoteUnlock(true)
+		rid, id := approvedController(t, s)
+		old, next := newWSClient(rid, id, nil, nil), newWSClient(rid, id, nil, nil)
+		s.hub.register(old)
+		s.inputGuard.GrantOwnDevice(id)
+		if replaceFirst {
+			s.hub.register(next)
+			if s.hub.unregister(old) {
+				t.Fatal("old cleanup removed the replacement")
+			}
+		} else {
+			s.hub.unregister(old)
+			s.hub.register(next)
+			if _, removed := s.hub.leaveIfDisconnected(rid, id); removed {
+				t.Fatal("reconnect lost membership")
+			}
+		}
+		if s.inputGuard.CanUnlock(id) || !s.inputGuard.CanInject(id) {
+			t.Fatal("handoff must retain only desktop control")
+		}
+	}
+}
+
 func TestRemoteUnlockReconnectGraceAndPanicCut(t *testing.T) {
 	s := NewServer(ServerConfig{})
 	f := &protectedDesktopFixture{}
