@@ -624,10 +624,10 @@ func TestEventIsBoundToTheCheckedLeaseMode(t *testing.T) {
 	m, b, _ := newFullManager(t)
 	before := len(b.inputs())
 	move := protocol.InputEvent{Kind: protocol.InputMouseMove, X: 0.5, Y: 0.5}
-	if err := m.injectAs(t.Context(), move, ModePointer); !errors.Is(err, ErrNoLease) || len(b.inputs()) != before {
+	if err := m.injectAs(t.Context(), move, ModePointer, nil); !errors.Is(err, ErrNoLease) || len(b.inputs()) != before {
 		t.Fatalf("a pointer-only decision used the full lease: %v", err)
 	}
-	if err := m.injectAs(t.Context(), move, ModeFull); err != nil || len(b.inputs()) != before+1 {
+	if err := m.injectAs(t.Context(), move, ModeFull, nil); err != nil || len(b.inputs()) != before+1 {
 		t.Fatalf("matching mode refused: %v", err)
 	}
 }

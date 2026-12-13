@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/capture"
+	"github.com/itsarvinddev/tailassist/internal/input"
 )
 
 // processBridge transports bounded JSON records to the bundled signed XPC
@@ -180,6 +181,8 @@ func (p *processBridge) teardownCmd(activeCmd *exec.Cmd, pending map[uint64]chan
 func (p *processBridge) Call(ctx context.Context, r request) (response, error) {
 	p.gateOnce.Do(func() { p.gate = make(chan struct{}, 1); p.gate <- struct{}{} })
 	select {
+	case <-r.withdrawn:
+		return response{}, input.ErrPermissionDenied
 	case <-p.gate:
 		defer func() { p.gate <- struct{}{} }()
 	case <-ctx.Done():
@@ -198,6 +201,8 @@ func (p *processBridge) Call(ctx context.Context, r request) (response, error) {
 	p.mu.Unlock()
 	if prevDone != nil {
 		select {
+		case <-r.withdrawn:
+			return response{}, input.ErrPermissionDenied
 		case <-prevDone:
 		case <-ctx.Done():
 			return response{}, ctx.Err()
@@ -234,7 +239,21 @@ func (p *processBridge) Call(ctx context.Context, r request) (response, error) {
 	data, err := json.Marshal(r)
 	if err == nil {
 		data = append(data, '\n')
-		_, err = in.Write(data)
+		// Either side of the gate can be ready simultaneously. Check
+		// the original grant again at the serialized write, including
+		// after process startup and encoding. No command was sent yet,
+		// so do not tear down the shared bridge on withdrawal.
+		select {
+		case <-r.withdrawn:
+			close(writeDone)
+			stopWriteCancel()
+			p.mu.Lock()
+			delete(pending, r.ID)
+			p.mu.Unlock()
+			return response{}, input.ErrPermissionDenied
+		default:
+			_, err = in.Write(data)
+		}
 	}
 	close(writeDone)
 	stopWriteCancel()

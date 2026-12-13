@@ -78,13 +78,14 @@ type Status struct {
 }
 
 type request struct {
-	ID        uint64         `json:"id"`
-	Operation string         `json:"operation"`
-	DisplayID string         `json:"display_id,omitempty"`
-	Token     string         `json:"token,omitempty"`
-	TTLMS     int            `json:"ttl_ms,omitempty"`
-	Mode      string         `json:"mode,omitempty"`
-	Event     map[string]any `json:"event,omitempty"`
+	withdrawn <-chan struct{} // local only, never sent to the helper
+	ID        uint64          `json:"id"`
+	Operation string          `json:"operation"`
+	DisplayID string          `json:"display_id,omitempty"`
+	Token     string          `json:"token,omitempty"`
+	TTLMS     int             `json:"ttl_ms,omitempty"`
+	Mode      string          `json:"mode,omitempty"`
+	Event     map[string]any  `json:"event,omitempty"`
 }
 type response struct {
 	ID     uint64 `json:"id"`
@@ -833,13 +834,13 @@ func (m *Manager) lockedDisplay(status Status) string {
 // helper's event shapes. Bulk text is split by the caller, which re-checks
 // the peer between strokes.
 func (m *Manager) Inject(ctx context.Context, ev protocol.InputEvent) error {
-	return m.injectAs(ctx, ev, "")
+	return m.injectAs(ctx, ev, "", nil)
 }
 
 // injectAs is Inject for a caller that checked the peer against one lease
 // mode. The event is refused if the lease has a different mode by now, so a
 // pointer-only permission can never ride a full lease acquired in between.
-func (m *Manager) injectAs(ctx context.Context, ev protocol.InputEvent, only string) error {
+func (m *Manager) injectAs(ctx context.Context, ev protocol.InputEvent, only string, withdrawn <-chan struct{}) error {
 	if err := ev.Validate(); err != nil {
 		return err
 	}
@@ -852,7 +853,7 @@ func (m *Manager) injectAs(ctx context.Context, ev protocol.InputEvent, only str
 		m.mu.Unlock()
 		return ErrNoLease
 	}
-	r := request{Operation: "input", Token: m.token}
+	r := request{Operation: "input", Token: m.token, withdrawn: withdrawn}
 	status, at, mode := m.lastStatus, m.statusAt, m.leaseMode
 	m.mu.Unlock()
 	if ev.Kind == protocol.InputReleaseAll {
@@ -1045,16 +1046,28 @@ func (i *leasedInjector) InjectForAuthorizedPeer(ctx context.Context, guard *inp
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	var withdrawn <-chan struct{}
+	if guard != nil {
+		withdrawn = guard.GrantDone(peerID)
+		if withdrawn == nil {
+			return false, input.ErrPermissionDenied
+		}
+	}
 	i.m.refreshIdleConsole(ctx, false)
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	return i.dispatchLocked(ctx, guard, peerID, ev, original)
+	select {
+	case <-withdrawn:
+		return false, input.ErrPermissionDenied
+	default:
+	}
+	return i.dispatchLocked(ctx, guard, peerID, ev, original, withdrawn)
 }
 
-func (i *leasedInjector) dispatchLocked(ctx context.Context, guard *input.PermissionGuard, peerID string, ev, original protocol.InputEvent) (lockedMove bool, err error) {
+func (i *leasedInjector) dispatchLocked(ctx context.Context, guard *input.PermissionGuard, peerID string, ev, original protocol.InputEvent, withdrawn <-chan struct{}) (lockedMove bool, err error) {
 	helper, err := i.m.inputRoute()
 	if err != nil {
 		return false, err
@@ -1087,7 +1100,7 @@ func (i *leasedInjector) dispatchLocked(ctx context.Context, guard *input.Permis
 					err = input.ErrPermissionDenied
 				}
 				if err == nil {
-					err = i.m.injectAs(ctx, stroke, mode)
+					err = i.m.injectAs(ctx, stroke, mode, withdrawn)
 				}
 				if err != nil {
 					// The text may have left a shift key down.
@@ -1103,7 +1116,7 @@ func (i *leasedInjector) dispatchLocked(ctx context.Context, guard *input.Permis
 		}
 		// Only the host chooses the display. Both the helper and GUI use
 		// coordinates local to that display, even after a layout change.
-		err := i.m.injectAs(ctx, original, mode)
+		err := i.m.injectAs(ctx, original, mode, withdrawn)
 		// A release that did not reach the helper (refused there, or
 		// refused here because its display went away) must not leave the
 		// key or button down. Other failed events hold nothing new, and a

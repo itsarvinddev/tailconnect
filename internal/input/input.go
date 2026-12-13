@@ -91,7 +91,8 @@ type PermissionGuard struct {
 }
 
 type controlGrant struct {
-	explicit bool
+	withdrawn chan struct{}
+	explicit  bool
 	// ownDevice marks a peer admitted by a fresh, WhoIs-verified direct
 	// remote access request from the host's own login. It authorizes a
 	// locked desktop only while the Remote unlock switch is on.
@@ -109,7 +110,15 @@ func (g *PermissionGuard) lockedAllowedLocked(grant controlGrant) bool {
 }
 
 // SetRemoteUnlock records the host's Remote unlock switch.
-func (g *PermissionGuard) SetRemoteUnlock(enabled bool) { g.remoteUnlock.Store(enabled) }
+func (g *PermissionGuard) SetRemoteUnlock(enabled bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.remoteUnlock.Swap(enabled) && !enabled {
+		for id, grant := range g.granted {
+			g.replaceLocked(id, grant)
+		}
+	}
+}
 
 // RemoteUnlockEnabled reports the host's Remote unlock switch.
 func (g *PermissionGuard) RemoteUnlockEnabled() bool { return g.remoteUnlock.Load() }
@@ -135,13 +144,29 @@ func NewPermissionGuard() *PermissionGuard {
 	}
 }
 
+// GrantDone identifies one continuous grant. Regranting the same peer
+// never reopens the channel of a previously authorized command.
+func (g *PermissionGuard) GrantDone(peerID string) <-chan struct{} {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.granted[peerID].withdrawn
+}
+
+func (g *PermissionGuard) replaceLocked(peerID string, grant controlGrant) {
+	if old := g.granted[peerID].withdrawn; old != nil {
+		close(old)
+	}
+	grant.withdrawn = make(chan struct{})
+	g.granted[peerID] = grant
+}
+
 // Grant records explicit control approval by the host for this peer.
 func (g *PermissionGuard) Grant(peerID string) {
 	if peerID == "" {
 		return
 	}
 	g.mu.Lock()
-	g.granted[peerID] = controlGrant{explicit: true}
+	g.replaceLocked(peerID, controlGrant{explicit: true})
 	g.mu.Unlock()
 }
 
@@ -153,7 +178,7 @@ func (g *PermissionGuard) GrantRemoteApproved(peerID string) {
 		return
 	}
 	g.mu.Lock()
-	g.granted[peerID] = controlGrant{explicit: true, noUnlock: true}
+	g.replaceLocked(peerID, controlGrant{explicit: true, noUnlock: true})
 	g.mu.Unlock()
 }
 
@@ -183,7 +208,7 @@ func (g *PermissionGuard) GrantDesktopOnly(peerID string) {
 		return
 	}
 	g.mu.Lock()
-	g.granted[peerID] = controlGrant{}
+	g.replaceLocked(peerID, controlGrant{})
 	g.mu.Unlock()
 }
 
@@ -195,7 +220,7 @@ func (g *PermissionGuard) GrantOwnDevice(peerID string) {
 		return
 	}
 	g.mu.Lock()
-	g.granted[peerID] = controlGrant{ownDevice: true}
+	g.replaceLocked(peerID, controlGrant{ownDevice: true})
 	g.mu.Unlock()
 }
 
@@ -208,7 +233,7 @@ func (g *PermissionGuard) DropLockedGrant(peerID string) bool {
 	if !ok || (!grant.explicit && !grant.ownDevice) {
 		return false
 	}
-	g.granted[peerID] = controlGrant{}
+	g.replaceLocked(peerID, controlGrant{})
 	return true
 }
 
@@ -225,6 +250,9 @@ func (g *PermissionGuard) CanInjectLocked(peerID string) bool {
 // Revoke removes remote input control for peerID.
 func (g *PermissionGuard) Revoke(peerID string) {
 	g.mu.Lock()
+	if old := g.granted[peerID].withdrawn; old != nil {
+		close(old)
+	}
 	delete(g.granted, peerID)
 	g.mu.Unlock()
 }
@@ -253,6 +281,9 @@ func (g *PermissionGuard) GrantedPeers() []string {
 // so no remote modifier or mouse button remains stuck.
 func (g *PermissionGuard) PanicRevoke(ctx context.Context, injector Injector) error {
 	g.mu.Lock()
+	for _, grant := range g.granted {
+		close(grant.withdrawn)
+	}
 	clear(g.granted)
 	g.panics++
 	g.mu.Unlock()
