@@ -369,3 +369,22 @@ func TestMatchServiceBinaryPath(t *testing.T) {
 		}
 	}
 }
+
+func TestSendSASRechecksConsoleAfterRelease(t *testing.T) {
+	active := uint32(2)
+	sent := 0
+	send := func() { sent++ }
+	// The console switches to another session while held input is released.
+	err := sendSASToSession(2, func() uint32 { return active }, func() { active = 3 }, send)
+	if !errors.Is(err, errNotConsole) || sent != 0 {
+		t.Fatalf("sent to a console that changed during release: %v sent=%d", err, sent)
+	}
+	active = 3
+	if err := sendSASToSession(2, func() uint32 { return active }, func() {}, send); !errors.Is(err, errNotConsole) || sent != 0 {
+		t.Fatalf("sent to another session's console: %v", err)
+	}
+	active = 2
+	if err := sendSASToSession(2, func() uint32 { return active }, func() {}, send); err != nil || sent != 1 {
+		t.Fatalf("refused the active console: %v sent=%d", err, sent)
+	}
+}

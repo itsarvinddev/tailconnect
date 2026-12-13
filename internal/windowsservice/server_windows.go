@@ -383,18 +383,13 @@ func (b *broker) sendSAS(pid, session uint32, birth uint64) error {
 	if mode != ModeFull {
 		return ErrFullLease
 	}
-	if session != windows.WTSGetActiveConsoleSessionId() {
-		return errors.New("host must be in the active console session")
-	}
 	if e := procSendSAS.Find(); e != nil {
 		return errors.New("secure attention sequence unavailable on this Windows edition")
 	}
-	// Keys held by the worker would combine with the sequence.
-	if b.worker != nil {
-		_ = b.releaseWorkerInputLocked()
-	}
-	procSendSAS.Call(0)
-	return nil
+	return sendSASToSession(session, windows.WTSGetActiveConsoleSessionId,
+		// Keys held by the worker would combine with the sequence.
+		func() { _ = b.releaseWorkerInputLocked() },
+		func() { procSendSAS.Call(0) })
 }
 
 // releaseWorkerInputLocked releases everything the worker holds down.

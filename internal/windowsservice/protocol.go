@@ -345,6 +345,23 @@ func (l *lease) expire(now time.Time) bool {
 	return true
 }
 
+var errNotConsole = errors.New("host must be in the active console session")
+
+// sendSASToSession releases held input, then sends the secure attention
+// sequence only if session still owns the console. SendSAS acts on whichever
+// session is active when it runs, and the release can take over a second.
+func sendSASToSession(session uint32, activeSession func() uint32, release func(), send func()) error {
+	if session != activeSession() {
+		return errNotConsole
+	}
+	release()
+	if session != activeSession() {
+		return errNotConsole
+	}
+	send()
+	return nil
+}
+
 // brokerPipeSDDL builds the broker named-pipe security descriptor: explicit
 // LocalSystem owner (O:SY — LocalSystem's default token owner on Windows is
 // BUILTIN\Administrators), deny network logons (NU), grant full control to
