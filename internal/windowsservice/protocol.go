@@ -186,6 +186,19 @@ func readMessage(r io.Reader, v any) error {
 	return nil
 }
 
+// readBounded reads all of r, refusing more than max bytes without reading
+// past max+1.
+func readBounded(r io.Reader, max int) ([]byte, error) {
+	b, e := io.ReadAll(io.LimitReader(r, int64(max)+1))
+	if e != nil {
+		return nil, e
+	}
+	if len(b) > max {
+		return nil, errors.New("file too large")
+	}
+	return b, nil
+}
+
 // remoteError distinguishes a cleanly framed protocol-level error returned by
 // the peer/worker from pipe I/O, framing, or timeout failures.
 type remoteError string

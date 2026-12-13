@@ -33,16 +33,27 @@ type config struct {
 	Clients     map[string]string `json:"clients"`
 }
 
+// configPath is empty, so nothing opens, when ProgramData is unset or relative.
 func configPath() string {
-	return filepath.Join(os.Getenv("ProgramData"), "TailAssist", "RemoteUnlock", "config.json")
+	root := os.Getenv("ProgramData")
+	if !filepath.IsAbs(root) {
+		return ""
+	}
+	return filepath.Join(root, "TailAssist", "RemoteUnlock", "config.json")
 }
 func readConfig() (config, error) {
 	var c config
-	b, e := os.ReadFile(configPath())
+	path := configPath()
+	if path == "" {
+		return c, errors.New("ProgramData folder unknown")
+	}
+	f, e := os.Open(path)
 	if e != nil {
 		return c, e
 	}
-	if len(b) > MaxMessage {
+	b, e := readBounded(f, MaxMessage)
+	f.Close()
+	if e != nil {
 		return c, errors.New("invalid broker configuration")
 	}
 	e = json.Unmarshal(b, &c)
@@ -292,7 +303,10 @@ func (c *Client) call(ctx context.Context, r request) (response, Frame, error) {
 func (c *Client) Status(ctx context.Context) (Status, error) {
 	p, _, e := c.call(ctx, request{Command: "status"})
 	if e != nil {
-		_, ce := os.Stat(configPath())
+		ce := errors.New("no configuration")
+		if path := configPath(); path != "" {
+			_, ce = os.Stat(path)
+		}
 		return Status{Installed: ce == nil, Hint: e.Error()}, nil
 	}
 	if p.Status == nil {
@@ -356,7 +370,11 @@ func elevatedSetup(ctx context.Context, uninstall bool) error {
 	if uninstall {
 		args = append(args, "-Uninstall")
 	}
-	cmd := exec.CommandContext(ctx, filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), args...)
+	system, e := windows.GetSystemDirectory()
+	if e != nil {
+		return e
+	}
+	cmd := exec.CommandContext(ctx, filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe"), args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, e := cmd.CombinedOutput()
 	if e != nil {

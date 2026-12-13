@@ -388,3 +388,28 @@ func TestSendSASRechecksConsoleAfterRelease(t *testing.T) {
 		t.Fatalf("refused the active console: %v sent=%d", err, sent)
 	}
 }
+
+// countingReader reports how much was read and never ends.
+type countingReader struct{ n int }
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	r.n += len(p)
+	return len(p), nil
+}
+
+func TestReadBoundedStopsAtLimit(t *testing.T) {
+	r := &countingReader{}
+	if _, err := readBounded(r, MaxMessage); err == nil {
+		t.Fatal("accepted an oversized file")
+	}
+	if r.n > 2*MaxMessage {
+		t.Fatalf("read %d bytes past a %d byte limit", r.n, MaxMessage)
+	}
+	b, err := readBounded(strings.NewReader("{}"), MaxMessage)
+	if err != nil || string(b) != "{}" {
+		t.Fatalf("refused a small file: %q %v", b, err)
+	}
+	if _, err := readBounded(strings.NewReader(strings.Repeat("x", 8)), 8); err != nil {
+		t.Fatalf("refused a file at the limit: %v", err)
+	}
+}
