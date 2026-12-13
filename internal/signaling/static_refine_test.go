@@ -42,16 +42,15 @@ func (c *keyframeCountingCapturer) RequestKeyframe() error {
 
 type noopTestInjector struct{}
 
-func (noopTestInjector) BackendName() string                              { return "noop" }
+func (noopTestInjector) BackendName() string                               { return "noop" }
 func (noopTestInjector) Inject(context.Context, protocol.InputEvent) error { return nil }
-func (noopTestInjector) ReleaseAll(context.Context) error                 { return nil }
+func (noopTestInjector) ReleaseAll(context.Context) error                  { return nil }
 
 func TestPostScrollStaticFrameRefinementDebounceAndCooldown(t *testing.T) {
 	capMock := &keyframeCountingCapturer{}
 	capMock.running.Store(true)
 
 	guard := input.NewPermissionGuard()
-	guard.Grant("p_guest")
 
 	srv := NewServer(ServerConfig{
 		Manager:    NewManager(ManagerConfig{}),
@@ -61,6 +60,8 @@ func TestPostScrollStaticFrameRefinementDebounceAndCooldown(t *testing.T) {
 	})
 	defer func() { _ = srv.Close() }()
 
+	rid, id := approvedController(t, srv)
+	guard.Grant(id)
 	srv.staticRefineDelay = 45 * time.Millisecond
 	srv.staticRefineCooldown = 140 * time.Millisecond
 
@@ -68,7 +69,7 @@ func TestPostScrollStaticFrameRefinementDebounceAndCooldown(t *testing.T) {
 
 	// Continuous scroll burst should debounce and emit 0 keyframes during motion.
 	for range 5 {
-		if err := srv.handlePeerInputEvent(ctx, "rm_1", "p_guest", protocol.InputEvent{
+		if err := srv.handlePeerInputEvent(ctx, rid, id, protocol.InputEvent{
 			Kind:   protocol.InputMouseWheel,
 			DeltaY: -120,
 		}); err != nil {
@@ -87,7 +88,7 @@ func TestPostScrollStaticFrameRefinementDebounceAndCooldown(t *testing.T) {
 	}
 
 	// Triggering again inside the cooldown window must not spam another keyframe.
-	if err := srv.handlePeerInputEvent(ctx, "rm_1", "p_guest", protocol.InputEvent{
+	if err := srv.handlePeerInputEvent(ctx, rid, id, protocol.InputEvent{
 		Kind:    protocol.InputKeyDown,
 		HIDCode: 4,
 	}); err != nil {
@@ -100,7 +101,7 @@ func TestPostScrollStaticFrameRefinementDebounceAndCooldown(t *testing.T) {
 
 	// After cooldown elapses, a new scroll settle emits a second refinement keyframe.
 	time.Sleep(100 * time.Millisecond)
-	if err := srv.handlePeerInputEvent(ctx, "rm_1", "p_guest", protocol.InputEvent{
+	if err := srv.handlePeerInputEvent(ctx, rid, id, protocol.InputEvent{
 		Kind:    protocol.InputMouseButton,
 		Button:  protocol.MouseLeft,
 		Pressed: false,
@@ -117,7 +118,7 @@ func TestPostScrollStaticFrameRefinementDebounceAndCooldown(t *testing.T) {
 	// Stopping capture suppresses refinement keyframes cleanly.
 	capMock.running.Store(false)
 	time.Sleep(150 * time.Millisecond)
-	if err := srv.handlePeerInputEvent(ctx, "rm_1", "p_guest", protocol.InputEvent{
+	if err := srv.handlePeerInputEvent(ctx, rid, id, protocol.InputEvent{
 		Kind:   protocol.InputMouseWheel,
 		DeltaY: 60,
 	}); err != nil {

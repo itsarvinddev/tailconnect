@@ -393,15 +393,10 @@ func (s *Server) handleApproveParticipant(w http.ResponseWriter, r *http.Request
 	}
 
 	owner := req.GrantInput && s.isOwnerRequest(r)
-	participant, err := s.manager.ApproveParticipant(roomID, req)
+	participant, err := s.manager.approveParticipant(roomID, req, s.explicitControlChange(req.GrantInput, owner))
 	if err != nil {
 		writeManagerError(w, err)
 		return
-	}
-	if req.GrantInput {
-		s.grantExplicitControl(owner, participant.ID)
-	} else {
-		s.inputGuard.Revoke(participant.ID)
 	}
 	s.notifyApprovalChange(roomID, participant, "")
 	s.syncHostOverlayHUD()
@@ -461,12 +456,18 @@ func (s *Server) handleRevokeParticipant(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	participant, wasApproved, err := s.manager.revokeParticipant(roomID, req)
+	var hadControl bool
+	participant, wasApproved, err := s.manager.revokeParticipant(roomID, req, func(id string) {
+		hadControl = s.inputGuard.CanInject(id)
+		s.inputGuard.Revoke(id)
+	})
 	if err != nil {
 		writeManagerError(w, err)
 		return
 	}
-	s.revokeParticipantInput(r.Context(), participant.ID)
+	if hadControl {
+		s.releaseInjectorIfIdle(r.Context())
+	}
 	if s.rtc != nil {
 		s.rtc.RemovePeer(roomID, participant.ID)
 		s.rtc.RemovePeer(roomID, rtc.PeerScreenPublisherPrefix+participant.ID)

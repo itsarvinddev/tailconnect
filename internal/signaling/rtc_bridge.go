@@ -464,16 +464,13 @@ func (s *Server) handleUpdatePermissions(w http.ResponseWriter, r *http.Request)
 	}
 
 	owner := req.GrantInput && s.isOwnerRequest(r)
-	participant, err := s.manager.SetParticipantInputGrant(roomID, req.ParticipantID, req.GrantInput)
+	participant, err := s.manager.setParticipantInputGrant(roomID, req.ParticipantID, req.GrantInput, s.explicitControlChange(req.GrantInput, owner))
 	if err != nil {
 		writeManagerError(w, err)
 		return
 	}
 
-	if req.GrantInput {
-		s.grantExplicitControl(owner, participant.ID)
-	} else {
-		s.inputGuard.Revoke(participant.ID)
+	if !req.GrantInput {
 		s.releaseInjectorIfIdle(r.Context())
 	}
 
@@ -532,20 +529,25 @@ func (s *Server) handlePanicRevoke(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) executePanicRevoke(ctx context.Context, source string) (uint64, int, error) {
-	revokedRoomPeers := s.manager.RevokeAllInputGrants()
-	grantedBefore := len(s.inputGuard.GrantedPeers())
+	var grantedBefore int
+	revokedRoomPeers := s.manager.revokeAllInputGrants(func() {
+		grantedBefore = len(s.inputGuard.GrantedPeers())
+		_ = s.inputGuard.PanicRevoke(ctx, nil)
+	})
 	if grantedBefore > revokedRoomPeers {
 		revokedRoomPeers = grantedBefore
 	}
 
 	// Revoke local input guard and release all held keys FIRST so Panic Cut is
 	// never delayed by native secure-desktop IPC or OS setup prompts.
-	panicCount, panicErr := uint64(0), s.inputGuard.PanicRevoke(ctx, s.injector)
+	var panicErr error
+	if s.injector != nil {
+		panicErr = s.injector.ReleaseAll(ctx)
+	}
 	s.revokeSecureDesktop()
 	if panicErr != nil && !errors.Is(panicErr, input.ErrNotImplemented) {
 		return 0, 0, panicErr
 	}
-	_ = panicCount
 	s.closeInjectorIfIdle()
 	if s.overlay != nil {
 		s.overlay.SetRemoteControl(false, nil, false)
@@ -581,7 +583,7 @@ func (s *Server) executePanicRevoke(ctx context.Context, source string) (uint64,
 		s.broadcastRoomShareState(ctx, room.ID)
 	}
 
-	panicCount = s.inputGuard.PanicCount()
+	panicCount := s.inputGuard.PanicCount()
 	if s.store != nil {
 		_ = s.store.AppendAuditLog(ctx, storage.AuditLogRecord{
 			ActorID:    "p_host",
@@ -635,6 +637,11 @@ func (s *Server) updateDesktopPointer(ctx context.Context, roomID, peerID string
 	}
 }
 
+func (s *Server) canDispatchInput(roomID, peerID string) bool {
+	_, p, err := s.manager.lookupRoomMember(roomID, peerID)
+	return err == nil && p.ApprovalState == protocol.ApprovalApproved && p.InputGranted && s.inputGuard.CanInject(peerID)
+}
+
 func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string, ev protocol.InputEvent) error {
 	if s.macViewer != nil {
 		if !s.macViewer.gate.TryRLock() {
@@ -654,7 +661,7 @@ func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string
 		})
 		return input.ErrPermissionDenied
 	}
-	if !s.inputGuard.CanInject(peerID) {
+	if !s.canDispatchInput(roomID, peerID) {
 		granted := false
 		s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
 			Kind:         "input_denied",
@@ -674,7 +681,7 @@ func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string
 	if s.overlay != nil && (ev.Kind == protocol.InputMouseMove || ev.Kind == protocol.InputMouseButton) && ev.Validate() == nil {
 		desktop := s.desktopCursorAllowed(ctx)
 		// A status refresh may have overlapped a revocation or a pause.
-		if !s.inputGuard.CanInject(peerID) {
+		if !s.canDispatchInput(roomID, peerID) {
 			return input.ErrPermissionDenied
 		}
 		if s.overlay.IsPaused() {
@@ -691,6 +698,9 @@ func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string
 		}
 	}
 
+	if !s.canDispatchInput(roomID, peerID) {
+		return input.ErrPermissionDenied
+	}
 	lockedMove, err := s.guardedInput.InjectForPeerWithResult(ctx, peerID, ev)
 	if err != nil {
 		s.inputErrMu.Lock()

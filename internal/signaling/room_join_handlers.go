@@ -56,15 +56,12 @@ func (s *Server) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
 	if who.LoginName != "" {
 		existingStored, hasStored = s.findStoredPeerByLogin(r.Context(), who.LoginName)
 		if hasStored && existingStored.Trusted && participant.Role != protocol.RoleGuest {
-			if approved, appErr := s.manager.ApproveParticipant(roomID, protocol.ApproveParticipantRequest{
+			if approved, appErr := s.manager.approveParticipant(roomID, protocol.ApproveParticipantRequest{
 				ParticipantID: participant.ID,
 				GrantInput:    existingStored.AllowInputDefault,
-			}); appErr == nil {
+			}, s.automaticControlChange(existingStored.AllowInputDefault)); appErr == nil {
 				participant = approved
 				autoApproved = true
-				if existingStored.AllowInputDefault {
-					s.inputGuard.GrantDesktopOnly(participant.ID)
-				}
 			}
 		}
 	}
@@ -502,25 +499,24 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	approved, err := s.manager.ApproveParticipant(room.ID, protocol.ApproveParticipantRequest{
-		ParticipantID: participant.ID,
-		GrantInput:    true,
-	})
-	if err != nil {
-		writeManagerError(w, err)
-		return
-	}
-	participant = approved
 	// Only a fresh WhoIs-verified request from the host's own login is an
 	// "own device". Loopback, the node's own address, Direct Network and
 	// Tailcat admissions keep ordinary desktop control only.
 	ownDevice := isOwnLogin && s.isSelfLogin(who.LoginName) && !isLoopback && !isSelfIP &&
 		!directnet.IsDirectRequest(r) && !tailcatp2p.IsTailcatRequest(r)
+	grant := s.inputGuard.GrantDesktopOnly
 	if ownDevice {
-		s.inputGuard.GrantOwnDevice(participant.ID)
-	} else {
-		s.inputGuard.GrantDesktopOnly(participant.ID)
+		grant = s.inputGuard.GrantOwnDevice
 	}
+	approved, err := s.manager.approveParticipant(room.ID, protocol.ApproveParticipantRequest{
+		ParticipantID: participant.ID,
+		GrantInput:    true,
+	}, grant)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	participant = approved
 	unlock()
 	creationLocked = false
 
@@ -683,17 +679,15 @@ func (s *Server) maybeAutoApproveTrustedPeer(ctx context.Context, roomID string,
 	if !hasStored || !existingStored.Trusted {
 		return false
 	}
-	approved, err := s.manager.ApproveParticipant(roomID, protocol.ApproveParticipantRequest{
+	approved, err := s.manager.approveParticipant(roomID, protocol.ApproveParticipantRequest{
 		ParticipantID: participant.ID,
 		GrantInput:    existingStored.AllowInputDefault,
-	})
+	}, s.automaticControlChange(existingStored.AllowInputDefault))
 	if err != nil {
 		return false
 	}
 	*participant = approved
-	if existingStored.AllowInputDefault {
-		s.inputGuard.GrantDesktopOnly(participant.ID)
-	}
+
 	return true
 }
 

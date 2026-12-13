@@ -464,8 +464,7 @@ func (s *Server) revokeHostGrantsInRoom(ctx context.Context, roomID string) {
 		if p.Role == protocol.RoleHost || !p.InputGranted {
 			continue
 		}
-		if _, err := s.manager.SetParticipantInputGrant(roomID, p.ID, false); err == nil {
-			s.inputGuard.Revoke(p.ID)
+		if _, err := s.manager.setParticipantInputGrant(roomID, p.ID, false, s.inputGuard.Revoke); err == nil {
 			granted := false
 			s.sendControlToPeer(ctx, roomID, p.ID, protocol.ControlMessage{
 				Kind:         "permission_update",
@@ -531,14 +530,10 @@ func (s *Server) setPeerControlGrant(ctx context.Context, roomID, sharerPeerID, 
 
 	// Host grants flow through the authoritative host inputGuard + manager state.
 	if sharerID == hostParticipantID {
-		if _, err := s.manager.SetParticipantInputGrant(roomID, controllerID, granted); err != nil {
+		if _, err := s.manager.setParticipantInputGrant(roomID, controllerID, granted, s.explicitControlChange(granted, false)); err != nil {
 			return err
 		}
-		if granted {
-			// A data-channel grant carries no verified owner request.
-			s.inputGuard.GrantRemoteApproved(controllerID)
-		} else {
-			s.inputGuard.Revoke(controllerID)
+		if !granted {
 			s.releaseInjectorIfIdle(ctx)
 		}
 		s.sendControlToPeer(ctx, roomID, controllerID, protocol.ControlMessage{

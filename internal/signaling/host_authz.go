@@ -116,17 +116,22 @@ func (s *Server) isOwnerRequest(r *http.Request) bool {
 	return actor == "host@loopback" || actor == "host@self" || s.isSelfLogin(actor)
 }
 
-// grantExplicitControl records the host's explicit control approval. Only
-// the owner's own approval can later authorize Remote unlock. Callers work
-// out owner (isOwnerRequest, which can wait on the network) before they
-// change the room, so the grant follows the room change without a gap that
-// a concurrent revocation could fall into.
-func (s *Server) grantExplicitControl(owner bool, participantID string) {
-	if owner {
-		s.inputGuard.Grant(participantID)
-		return
+// Resolve owner identity before taking the room lock.
+func (s *Server) explicitControlChange(grant, owner bool) func(string) {
+	if !grant {
+		return s.inputGuard.Revoke
 	}
-	s.inputGuard.GrantRemoteApproved(participantID)
+	if owner {
+		return s.inputGuard.Grant
+	}
+	return s.inputGuard.GrantRemoteApproved
+}
+
+func (s *Server) automaticControlChange(grant bool) func(string) {
+	if !grant {
+		return s.inputGuard.Revoke
+	}
+	return s.inputGuard.GrantDesktopOnly
 }
 
 // isAllowedHostLogin compares a WhoIs login against the node's own login and

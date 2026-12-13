@@ -37,6 +37,61 @@ func (d *cursorDriver) Send(c overlay.Command) {
 	}
 }
 
+type revokeOnProbe struct {
+	protectedDesktopFixture
+	onProbe func()
+}
+
+func (f *revokeOnProbe) desktopCursorAllowed(context.Context) bool {
+	f.onProbe()
+	return true
+}
+
+func TestDispatchRechecksRoomAfterBlockingProbe(t *testing.T) {
+	inj := &recordingLocalInjector{}
+	s := NewServer(ServerConfig{Injector: inj})
+	defer s.Close()
+	rid, id := approvedController(t, s)
+	s.inputGuard.Grant(id)
+	s.secureDesktop = &revokeOnProbe{onProbe: func() {
+		// Recreate a revoked room record with a stale full guard.
+		if _, err := s.manager.SetParticipantInputGrant(rid, id, false); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if err := s.handlePeerInputEvent(t.Context(), rid, id, protocol.InputEvent{Kind: protocol.InputMouseMove}); !errors.Is(err, input.ErrPermissionDenied) {
+		t.Fatal("dispatched after room permission was withdrawn")
+	}
+	if events, _ := inj.snapshot(); len(events) != 0 {
+		t.Fatal("revoked input reached the injector")
+	}
+}
+
+func TestGuardMutationUnderRoomLock(t *testing.T) {
+	s := NewServer(ServerConfig{})
+	defer s.Close()
+	rid, id := approvedController(t, s)
+	apply := func(peer string) {
+		if s.manager.mu.TryLock() {
+			s.manager.mu.Unlock()
+			t.Fatal("a revoke can overtake the guard update")
+		}
+		s.inputGuard.Grant(peer)
+	}
+	if _, err := s.manager.approveParticipant(rid, protocol.ApproveParticipantRequest{ParticipantID: id, GrantInput: true}, apply); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.manager.setParticipantInputGrant(rid, id, true, apply); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.manager.setParticipantInputGrant(rid, id, false, s.inputGuard.Revoke); err != nil {
+		t.Fatal(err)
+	}
+	if s.inputGuard.CanInject(id) {
+		t.Fatal("grant survived revocation")
+	}
+}
+
 func TestSecureDesktopCursorIsolation(t *testing.T) {
 	ctx := t.Context()
 	drv := &cursorDriver{}
@@ -47,7 +102,8 @@ func TestSecureDesktopCursorIsolation(t *testing.T) {
 	defer s.Close()
 	session := &cursorSessionFixture{}
 	s.secureDesktop = session
-	s.inputGuard.Grant("peer")
+	rid, id := approvedController(t, s)
+	s.inputGuard.Grant(id)
 	ov.SetRemoteControl(true, []string{"peer"}, false)
 	ov.UpdateHUDBounds(overlay.HUDRect{Width: 1, Height: 1, Visible: true})
 	move := protocol.InputEvent{Kind: protocol.InputMouseMove, X: .2, Y: .3}
@@ -56,7 +112,7 @@ func TestSecureDesktopCursorIsolation(t *testing.T) {
 	// Only the guarded sink can decide on non-desktop input. The fixture
 	// records dispatches to this boundary without sending any native input.
 	for _, ev := range []protocol.InputEvent{move, click} {
-		if err := s.handlePeerInputEvent(ctx, "room", "peer", ev); err != nil {
+		if err := s.handlePeerInputEvent(ctx, rid, id, ev); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -64,7 +120,7 @@ func TestSecureDesktopCursorIsolation(t *testing.T) {
 		t.Fatalf("guarded dispatches=%d, overlay effects=%d", len(events), drv.effects.Load())
 	}
 	ov.NotifyLocalMouseActivity()
-	if err := s.handlePeerInputEvent(ctx, "room", "peer", move); err != nil {
+	if err := s.handlePeerInputEvent(ctx, rid, id, move); err != nil {
 		t.Fatal(err)
 	}
 	if events, _ := inj.snapshot(); len(events) != 2 || drv.effects.Load() != 0 {
@@ -79,7 +135,7 @@ func TestSecureDesktopCursorIsolation(t *testing.T) {
 		t.Fatal("loopback cursor reached the locked desktop")
 	}
 	session.desktop = true
-	if err := s.handlePeerInputEvent(ctx, "room", "peer", move); err != nil || drv.effects.Load() != 1 {
+	if err := s.handlePeerInputEvent(ctx, rid, id, move); err != nil || drv.effects.Load() != 1 {
 		t.Fatalf("desktop dual cursor did not resume: %v", err)
 	}
 	if events, _ := inj.snapshot(); len(events) != 2 {

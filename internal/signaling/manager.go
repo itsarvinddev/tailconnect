@@ -495,13 +495,17 @@ func (m *Manager) RequestJoin(roomID string, req protocol.JoinRoomRequest, tailn
 
 // ApproveParticipant transitions a participant to approved in the Host Approval Gate.
 func (m *Manager) ApproveParticipant(roomID string, req protocol.ApproveParticipantRequest) (protocol.Participant, error) {
+	return m.approveParticipant(roomID, req, nil)
+}
+
+// Apply guard mutations under the roster lock. The callback may only
+// update in-memory permissions, never do IPC or reenter the manager.
+func (m *Manager) approveParticipant(roomID string, req protocol.ApproveParticipantRequest, apply func(string)) (protocol.Participant, error) {
 	if err := req.Validate(); err != nil {
 		return protocol.Participant{}, err
 	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	rec, err := m.getOpenRoomLocked(roomID)
 	if err != nil {
 		return protocol.Participant{}, err
@@ -512,6 +516,9 @@ func (m *Manager) ApproveParticipant(roomID string, req protocol.ApproveParticip
 	}
 	p.ApprovalState = protocol.ApprovalApproved
 	p.InputGranted = req.GrantInput
+	if apply != nil {
+		apply(p.ID)
+	}
 	p.UpdatedAt = m.now()
 	approved := 0
 	for _, member := range rec.participants {
@@ -527,13 +534,13 @@ func (m *Manager) ApproveParticipant(roomID string, req protocol.ApproveParticip
 
 // RevokeParticipant denies or kicks a participant and immediately revokes input.
 func (m *Manager) RevokeParticipant(roomID string, req protocol.RevokeParticipantRequest) (protocol.Participant, error) {
-	p, _, err := m.revokeParticipant(roomID, req)
+	p, _, err := m.revokeParticipant(roomID, req, nil)
 	return p, err
 }
 
 // Observe prior membership atomically so a denied join never generates
 // a room-wide departure notification.
-func (m *Manager) revokeParticipant(roomID string, req protocol.RevokeParticipantRequest) (protocol.Participant, bool, error) {
+func (m *Manager) revokeParticipant(roomID string, req protocol.RevokeParticipantRequest, apply func(string)) (protocol.Participant, bool, error) {
 	if err := req.Validate(); err != nil {
 		return protocol.Participant{}, false, err
 	}
@@ -552,6 +559,9 @@ func (m *Manager) revokeParticipant(roomID string, req protocol.RevokeParticipan
 	wasApproved := p.ApprovalState == protocol.ApprovalApproved
 	p.ApprovalState = protocol.ApprovalRevoked
 	p.InputGranted = false
+	if apply != nil {
+		apply(p.ID)
+	}
 	p.UpdatedAt = m.now()
 	return *p, wasApproved, nil
 }
@@ -559,6 +569,10 @@ func (m *Manager) revokeParticipant(roomID string, req protocol.RevokeParticipan
 // SetParticipantInputGrant updates an approved participant's remote input control
 // permission live without disconnecting their session.
 func (m *Manager) SetParticipantInputGrant(roomID, participantID string, grant bool) (protocol.Participant, error) {
+	return m.setParticipantInputGrant(roomID, participantID, grant, nil)
+}
+
+func (m *Manager) setParticipantInputGrant(roomID, participantID string, grant bool, apply func(string)) (protocol.Participant, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -574,6 +588,9 @@ func (m *Manager) SetParticipantInputGrant(roomID, participantID string, grant b
 		return protocol.Participant{}, errors.New("cannot grant input to unapproved participant")
 	}
 	p.InputGranted = grant
+	if apply != nil {
+		apply(p.ID)
+	}
 	p.UpdatedAt = m.now()
 	return *p, nil
 }
@@ -600,6 +617,10 @@ func (m *Manager) LeaveParticipant(roomID, participantID string) (protocol.Parti
 // RevokeAllInputGrants clears remote input control for all non-host participants
 // across every room and returns how many active grants were cleared.
 func (m *Manager) RevokeAllInputGrants() int {
+	return m.revokeAllInputGrants(nil)
+}
+
+func (m *Manager) revokeAllInputGrants(clearGuard func()) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -613,6 +634,9 @@ func (m *Manager) RevokeAllInputGrants() int {
 				revoked++
 			}
 		}
+	}
+	if clearGuard != nil {
+		clearGuard()
 	}
 	return revoked
 }
