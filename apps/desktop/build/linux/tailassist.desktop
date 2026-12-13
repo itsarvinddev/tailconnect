@@ -8,5 +8,6 @@ Icon=tailassist
 Terminal=false
 Categories=Network;RemoteAccess;AudioVideo;
 StartupNotify=false
-StartupWMClass=tailassist
+# Chromium names an app window after its address, and on Wayland ignores --class.
+StartupWMClass=chrome-127.0.0.1__-Default
 Keywords=remote;desktop;tailscale;webrtc;meet;screen-share;

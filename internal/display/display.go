@@ -10,6 +10,12 @@ import (
 	"sync"
 )
 
+// StateActiveWhenShared marks a virtual display that the compositor creates
+// only while a capture of it is running.
+const StateActiveWhenShared = "active_when_shared"
+
+const maxVirtualDisplays = 4
+
 var (
 	ErrUnsupported = errors.New("display operation is unavailable on this host")
 	ErrInvalid     = errors.New("invalid display request")
@@ -41,14 +47,19 @@ func (m Mode) Validate() error {
 
 type Display struct {
 	ID        string `json:"id"`
+	CaptureID string `json:"capture_id,omitempty"` // Nonmirrored, process-owned macOS display identity.
 	Name      string `json:"name"`
 	Virtual   bool   `json:"virtual"`
+	State     string `json:"state,omitempty"` // StateActiveWhenShared for GNOME virtual displays.
 	Current   Mode   `json:"current"`
 	Modes     []Mode `json:"modes"`
 	stableKey string // OS-persistent output identity (e.g. Win32 DISPLAY_DEVICE.DeviceKey) across GDI renumbering
 }
 
 type Status struct {
+	CanPrepare       bool      `json:"can_prepare,omitempty"`
+	CanRecover       bool      `json:"can_recover,omitempty"`
+	CaptureHint      string    `json:"capture_hint,omitempty"`
 	CanInstallDriver bool      `json:"can_install_driver,omitempty"`
 	DriverInstalled  bool      `json:"driver_installed,omitempty"`
 	Backend          string    `json:"backend"`
@@ -69,6 +80,8 @@ type backend interface {
 type Manager struct {
 	mu      sync.Mutex
 	backend backend
+	specs   *virtualSpecStore // nil until RestoreVirtualDisplays enables persistence
+	closed  bool
 }
 
 func NewManager() *Manager { return &Manager{backend: newBackend()} }
@@ -83,7 +96,11 @@ func (m *Manager) Create(ctx context.Context, mode Mode) (Display, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.backend.create(ctx, mode)
+	d, err := m.backend.create(ctx, mode)
+	if err == nil {
+		m.rememberCreated(ctx, d, mode)
+	}
+	return d, err
 }
 func (m *Manager) Remove(ctx context.Context, id string) error {
 	if id == "" || len(id) > 256 {
@@ -91,7 +108,11 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.backend.remove(ctx, id)
+	err := m.backend.remove(ctx, id)
+	if err == nil || errors.Is(err, ErrNotFound) {
+		m.forgetRemoved(id)
+	}
+	return err
 }
 func (m *Manager) SetMode(ctx context.Context, id string, mode Mode) error {
 	if id == "" || len(id) > 256 {
@@ -102,9 +123,21 @@ func (m *Manager) SetMode(ctx context.Context, id string, mode Mode) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.backend.setMode(ctx, id, mode)
+	err := m.backend.setMode(ctx, id, mode)
+	if err == nil {
+		m.rememberMode(id, mode)
+	}
+	return err
 }
-func (m *Manager) Close() error { m.mu.Lock(); defer m.mu.Unlock(); return m.backend.close() }
+
+// Close releases process-owned displays. Persisted specs are kept so the
+// displays come back on the next start.
+func (m *Manager) Close() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.closed = true
+	return m.backend.close()
+}
 
 func modeMatches(a, b Mode) bool {
 	return a.Width == b.Width && a.Height == b.Height && a.Scale == b.Scale && math.Abs(a.RefreshHz-b.RefreshHz) < 0.1

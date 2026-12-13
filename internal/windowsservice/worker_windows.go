@@ -40,6 +40,12 @@ var getUserObjectInformation = user.NewProc("GetUserObjectInformationW")
 var getThreadDesktop = user.NewProc("GetThreadDesktop")
 var getCurrentThreadID = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetCurrentThreadId")
 
+// workerDesktopAccess is what the worker needs on the input desktop:
+// DESKTOP_READOBJECTS (0x01) and DESKTOP_WRITEOBJECTS (0x80) for GDI capture,
+// DESKTOP_JOURNALPLAYBACK (0x20) without which SendInput fails with access
+// denied, and DESKTOP_SWITCHDESKTOP (0x100). It never switches desktops.
+const workerDesktopAccess = 0x01 | 0x20 | 0x80 | 0x100
+
 // RunWorker has no network listener or window. Its private SYSTEM-only local pipe
 // is bound to the exact broker PID and approved image in both directions.
 func RunWorker(inject Injector, pipe string, parentPID uint32) error {
@@ -97,7 +103,7 @@ func RunWorker(inject Injector, pipe string, parentPID uint32) error {
 		}
 		// OpenInputDesktop follows Default/Winlogon/UAC in this interactive session.
 		// No desktop switch, credential access, or secure-attention bypass is performed.
-		desktop, _, callErr := openInputDesktop.Call(0, 0, 0x01|0x80|0x100) // read/write objects, switch permission required by API, enumerate/create menu
+		desktop, _, callErr := openInputDesktop.Call(0, 0, workerDesktopAccess)
 		if desktop == 0 {
 			writeResult(conn, callErr)
 			continue

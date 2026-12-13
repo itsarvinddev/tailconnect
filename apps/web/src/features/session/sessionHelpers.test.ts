@@ -247,6 +247,13 @@ describe('transfer state and unified activity feed helpers', () => {
   test('identifies inline image previews and cancellable transfers accurately', () => {
     expect(isInlineImageTransfer({ status: 'completed', mime_type: 'image/png' })).toBe(true);
     expect(isInlineImageTransfer({ status: 'completed', mime_type: 'image/WEBP' })).toBe(true);
+    expect(
+      isInlineImageTransfer({
+        status: 'completed',
+        mime_type: 'image/png',
+        size_bytes: 8 * 1024 * 1024 + 1,
+      }),
+    ).toBe(false);
     expect(isInlineImageTransfer({ status: 'in_progress', mime_type: 'image/png' })).toBe(false);
     expect(isInlineImageTransfer({ status: 'completed', mime_type: 'image/svg+xml' })).toBe(false);
     expect(isInlineImageTransfer({ status: 'completed', mime_type: 'application/pdf' })).toBe(

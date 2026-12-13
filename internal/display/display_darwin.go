@@ -198,6 +198,14 @@ func (b *darwinBackend) pruneExited() {
 		}
 	}
 }
+func (b *darwinBackend) ownedVirtualIDs() []string {
+	b.pruneExited()
+	ids := make([]string, 0, len(b.owned))
+	for id := range b.owned {
+		ids = append(ids, id)
+	}
+	return ids
+}
 func (b *darwinBackend) status(ctx context.Context) (Status, error) {
 	b.pruneExited()
 	inspector := &darwinProcess{path: b.path}

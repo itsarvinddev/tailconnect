@@ -24,6 +24,7 @@ go test \
   ./internal/protocol \
   ./internal/capture \
   ./internal/rtc \
+  ./internal/signaling \
   ./internal/input \
   ./internal/files \
   ./internal/storage \

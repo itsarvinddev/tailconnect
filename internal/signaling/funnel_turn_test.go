@@ -132,7 +132,7 @@ func TestFunnelTURNRelaysWebRTCAcrossForcedRelay(t *testing.T) {
 	connectedCh := make(chan struct{}, 1)
 	chatRecvCh := make(chan string, 1)
 	router := rtc.NewDataChannelRouter()
-	_ = router.Register(rtc.ChannelChat, func(_ context.Context, _ string, payload []byte) error {
+	_ = router.Register(rtc.ChannelChat, func(_ context.Context, _, _ string, payload []byte) error {
 		select {
 		case chatRecvCh <- string(payload):
 		default:

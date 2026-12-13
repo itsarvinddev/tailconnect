@@ -3,9 +3,68 @@
   Optional administrator-approved local service for TailAssist Windows lock/UAC access.
   The ordinary TailAssist installer and desktop manifest remain per-user/asInvoker.
   This action copies a trusted host to Program Files; restart that copy afterwards.
+  So that a remote owner can send Ctrl+Alt+Del, it also lets services generate the
+  secure attention sequence (SoftwareSASGeneration) when Windows does not already
+  allow it. The previous value is recorded and restored by -Uninstall.
 #>
-param([switch]$Uninstall,[switch]$Elevated,[string]$OwnerSID)
+param([switch]$Uninstall,[switch]$Elevated,[string]$OwnerSID,[switch]$PolicyFunctionsOnly)
 $ErrorActionPreference = 'Stop'
+
+# SoftwareSASGeneration: 0 none, 1 services, 2 Ease of Access apps, 3 both.
+# SendSAS from the LocalSystem service needs 1 or 3.
+$SasPolicyKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+$SasPolicyName = 'SoftwareSASGeneration'
+
+function Get-SasPolicy([string]$Key) {
+  $Item = Get-ItemProperty -LiteralPath $Key -Name $SasPolicyName -ErrorAction SilentlyContinue
+  if ($null -eq $Item) { return [pscustomobject]@{ Present = $false; Value = $null } }
+  return [pscustomobject]@{ Present = $true; Value = $Item.$SasPolicyName }
+}
+
+# Returns the value to write, or $null when services are already allowed.
+function Get-SasPolicyTarget($Current) {
+  if ($Current.Present -and ($Current.Value -is [int]) -and ($Current.Value -eq 1 -or $Current.Value -eq 3)) { return $null }
+  if ($Current.Present -and ($Current.Value -is [int]) -and $Current.Value -eq 2) { return 3 }
+  return 1
+}
+
+# Allows services to send SAS if needed. Writes the record before the value so a
+# failure can never lose the original. An existing record (reinstall) is kept.
+function Enable-SasPolicy([string]$Key,[string]$RecordPath) {
+  $Current = Get-SasPolicy $Key
+  $Target = Get-SasPolicyTarget $Current
+  if ($null -eq $Target) { return $false }
+  if (!(Test-Path -LiteralPath $RecordPath -PathType Leaf)) {
+    $Record = @{ present = $Current.Present; value = $Current.Value; set = $Target }
+    [IO.File]::WriteAllText($RecordPath,($Record | ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false)))
+  } else {
+    $Record = [IO.File]::ReadAllText($RecordPath) | ConvertFrom-Json
+    $Record.set = $Target
+    [IO.File]::WriteAllText($RecordPath,($Record | ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false)))
+  }
+  if (!(Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null }
+  New-ItemProperty -LiteralPath $Key -Name $SasPolicyName -PropertyType DWord -Value $Target -Force | Out-Null
+  return $true
+}
+
+# Restores the recorded value unless an administrator changed it since setup.
+function Restore-SasPolicy([string]$Key,[string]$RecordPath) {
+  if (!(Test-Path -LiteralPath $RecordPath -PathType Leaf)) { return 'none' }
+  $Record = [IO.File]::ReadAllText($RecordPath) | ConvertFrom-Json
+  $Current = Get-SasPolicy $Key
+  $Result = 'kept'
+  if ($Current.Present -and $Current.Value -eq $Record.set) {
+    if ($Record.present) {
+      New-ItemProperty -LiteralPath $Key -Name $SasPolicyName -PropertyType DWord -Value ([int]$Record.value) -Force | Out-Null
+    } else {
+      Remove-ItemProperty -LiteralPath $Key -Name $SasPolicyName
+    }
+    $Result = 'restored'
+  }
+  [IO.File]::Delete($RecordPath)
+  return $Result
+}
+if ($PolicyFunctionsOnly) { return }
 $ServiceName = 'TailAssistRemoteUnlock'
 $Source = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Destination = Join-Path $env:ProgramFiles 'TailAssist'
@@ -179,6 +238,7 @@ function Invoke-Sc([string[]]$Arguments) {
 }
 
 $Existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+$SasRecord = Join-Path $ConfigDir 'sas-policy.json'
 if ($Uninstall) {
   $MutationStarted = $true
   if ($Existing) {
@@ -186,7 +246,18 @@ if ($Uninstall) {
     $Existing.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(15))
     if ((Invoke-Sc @('delete',$ServiceName)) -ne 0) { throw 'Could not unregister remote unlock.' }
   }
+  if (Test-Path -LiteralPath $SasRecord -PathType Leaf) {
+    Assert-NoReparse $SasRecord
+    if ((Test-TrustedOwner $ConfigDir) -and (Test-TrustedOwner $SasRecord)) {
+      $SasResult = Restore-SasPolicy $SasPolicyKey $SasRecord
+      if ($SasResult -eq 'restored') { Write-Host 'Restored the previous Ctrl+Alt+Del (SoftwareSASGeneration) policy.' }
+      elseif ($SasResult -eq 'kept') { Write-Host 'The Ctrl+Alt+Del policy was changed after setup and has been left as it is.' }
+    }
+  }
   if (Test-Path -LiteralPath $ConfigDir) { Remove-DirectorySafely $ConfigDir }
+  # The broker binary is useless without its registration; the protected host copy stays.
+  $InstalledService = Join-Path $Destination 'tailassist-windows-service.exe'
+  if (Test-Path -LiteralPath $InstalledService -PathType Leaf) { Remove-DirectorySafely $InstalledService }
   Write-Host 'Remote unlock removed. TailAssist remains installed.'
   exit 0
 }
@@ -251,6 +322,7 @@ $BackedUp = @{}
 $Touched = @()
 $ConfigTouched = $false
 $CreatedService = $false
+$SasChanged = $false
 $KeepStage = $false
 $MutationStarted = $false
 try {
@@ -315,6 +387,12 @@ try {
     throw "Protected service binary path verification failed: $($RegisteredService.PathName)"
   }
   $null = Invoke-Sc @('failure',$ServiceName,'reset=','86400','actions=','restart/5000/restart/15000')
+  Assert-NoReparse $SasRecord
+  $SasRecordExisted = Test-Path -LiteralPath $SasRecord -PathType Leaf
+  $SasBefore = Get-SasPolicy $SasPolicyKey
+  $SasChanged = Enable-SasPolicy $SasPolicyKey $SasRecord
+  if (Test-Path -LiteralPath $SasRecord -PathType Leaf) { Protect-File $SasRecord }
+  if ($SasChanged) { Write-Host 'Allowed the remote unlock service to send Ctrl+Alt+Del (SoftwareSASGeneration); uninstall restores the previous value.' }
   Start-Service -Name $ServiceName
   (Get-Service -Name $ServiceName).WaitForStatus('Running',[TimeSpan]::FromSeconds(15))
   Write-Host "Remote unlock installed. Restart TailAssist from $Destination\tailassist-desktop.exe."
@@ -334,6 +412,16 @@ try {
       Assert-NoReparse $To
       if (Test-Path -LiteralPath $To) { Remove-DirectorySafely $To }
       if ($BackedUp.ContainsKey($File)) { Copy-FreshFile (Join-Path $Backup $File) $To }
+    }
+    if ($SasChanged) {
+      if (!$SasRecordExisted) {
+        $null = Restore-SasPolicy $SasPolicyKey $SasRecord
+      } elseif ($SasBefore.Present) {
+        New-ItemProperty -LiteralPath $SasPolicyKey -Name $SasPolicyName -PropertyType DWord -Value ([int]$SasBefore.Value) -Force | Out-Null
+      } else {
+        Remove-ItemProperty -LiteralPath $SasPolicyKey -Name $SasPolicyName
+      }
+      $SasChanged = $false
     }
     if ($ConfigTouched) {
       if (Test-Path -LiteralPath $ConfigPath) { Remove-DirectorySafely $ConfigPath }

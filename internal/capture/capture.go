@@ -33,6 +33,8 @@ type DisplayInfo struct {
 // CaptureCapabilities summarizes detected display server, encoders, and
 // per-app audio echo exclusion configuration on the current host.
 type CaptureCapabilities struct {
+	// MacDisplayState is private to host-side display management.
+	MacDisplayState    string   `json:"-"`
 	Backend            string   `json:"backend"`
 	DisplayServer      string   `json:"display_server"`
 	HardwareEncoders   []string `json:"hardware_encoders"`
@@ -200,4 +202,24 @@ func normalizeCaptureCodec(codec string) string {
 	default:
 		return strings.ToLower(strings.TrimSpace(codec))
 	}
+}
+
+// ResolveDisplayID binds legacy primary aliases to a concrete display before
+// a capture request is retained for reconnection or encoder changes.
+func ResolveDisplayID(ctx context.Context, c Capturer, id string) (string, error) {
+	if impl, ok := c.(interface {
+		ResolveDisplayID(context.Context, string) (string, error)
+	}); ok {
+		return impl.ResolveDisplayID(ctx, id)
+	}
+	return id, nil
+}
+
+// HasSession includes GUI capture waiting to reconnect to its selected display.
+// Stop must cancel this work even while IsRunning correctly reports no stream.
+func HasSession(c Capturer) bool {
+	if impl, ok := c.(interface{ HasSession() bool }); ok {
+		return impl.HasSession()
+	}
+	return c != nil && c.IsRunning()
 }

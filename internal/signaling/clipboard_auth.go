@@ -5,91 +5,113 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
-	"sort"
-	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 )
 
-// clipboardAudience identifies the source's exact current control relationship.
-// A grant to control one computer never exposes a different computer's clipboard.
-func (s *Server) clipboardAudience(roomID, origin string) []string {
-	origin = canonicalActorID(origin)
+// clipboardAccess is a per-operation snapshot, never cached across requests.
+// Host control and control of another sharer are separate relationships.
+type clipboardAccess struct {
+	host, peer map[string]bool
+}
+
+func (s *Server) clipboardAccess(roomID string) clipboardAccess {
 	if roomID == "" {
-		if origin == hostParticipantID {
-			return []string{hostParticipantID}
-		}
-		return nil
+		return clipboardAccess{host: map[string]bool{hostParticipantID: true}}
 	}
-	room, err := s.manager.GetRoom(roomID)
-	if err != nil || room.Closed || time.Now().UTC().After(room.ExpiresAt) {
-		return nil
+	approved := s.manager.approvedGrants(roomID)
+	if approved == nil {
+		return clipboardAccess{}
 	}
-	approved := make(map[string]bool, len(room.Participants))
-	hostGroup := map[string]bool{hostParticipantID: true}
-	for _, p := range room.Participants {
-		if p.ApprovalState != protocol.ApprovalApproved {
-			continue
-		}
-		approved[p.ID] = true
-		if p.ID != hostParticipantID && p.InputGranted && s.inputGuard.CanInject(p.ID) {
-			hostGroup[p.ID] = true
-		}
-	}
-	approved[hostParticipantID] = true
-	peerGroup := make(map[string]bool)
+	var peer map[string]bool
 	s.roomCtrlMu.RLock()
-	if st := s.roomCtrl[roomID]; st != nil && st.activeSharerID != "" && st.activeSharerID != hostParticipantID && approved[st.activeSharerID] {
-		for controller, granted := range st.peerGrants[st.activeSharerID] {
-			if granted && approved[controller] {
-				peerGroup[controller] = true
+	if st := s.roomCtrl[roomID]; st != nil && st.activeSharerID != "" && st.activeSharerID != hostParticipantID {
+		if _, ok := approved[st.activeSharerID]; ok {
+			for controller, granted := range st.peerGrants[st.activeSharerID] {
+				if _, ok := approved[controller]; granted && ok {
+					if peer == nil {
+						peer = map[string]bool{st.activeSharerID: true}
+					}
+					peer[controller] = true
+				}
 			}
-		}
-		if len(peerGroup) > 0 {
-			peerGroup[st.activeSharerID] = true
 		}
 	}
 	s.roomCtrlMu.RUnlock()
-	var audience map[string]bool
+	// Reuse the private snapshot for the host's group, retaining only live
+	// grants. A room approval by itself never authorizes clipboard access.
+	for id, granted := range approved {
+		if id != hostParticipantID && (!granted || !s.inputGuard.CanInject(id)) {
+			delete(approved, id)
+		}
+	}
+	return clipboardAccess{host: approved, peer: peer}
+}
+
+func (a clipboardAccess) allows(origin, actor string) bool {
 	switch {
 	case origin == hostParticipantID:
-		audience = hostGroup
-		// Host OS clipboard participates in peer control only when the host is
-		// itself a controller of that peer, rather than merely hosting the room.
-		if peerGroup[hostParticipantID] {
-			for actor := range peerGroup {
-				audience[actor] = true
-			}
-		}
-	case peerGroup[origin]:
-		audience = peerGroup
-	case hostGroup[origin]:
-		audience = hostGroup
+		return a.host[actor] || (a.peer[hostParticipantID] && a.peer[actor])
+	case a.peer[origin]:
+		return a.peer[actor]
 	default:
-		return nil
+		return a.host[origin] && a.host[actor]
 	}
-	out := make([]string, 0, len(audience))
-	for actor := range audience {
-		out = append(out, actor)
+}
+
+// clipboardAudience returns a sorted, duplicate-free copy-time audience, used
+// both as a loop guard key and for binary search when filtering history.
+func (s *Server) clipboardAudience(roomID, origin string) []string {
+	origin = canonicalActorID(origin)
+	access := s.clipboardAccess(roomID)
+	var out []string
+	for id := range access.host {
+		if access.allows(origin, id) {
+			out = append(out, id)
+		}
 	}
-	sort.Strings(out)
+	for id := range access.peer {
+		if !access.host[id] && access.allows(origin, id) {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
 	return out
 }
 
 func (s *Server) canSyncClipboard(roomID, peerID string) bool {
-	return slices.Contains(s.clipboardAudience(roomID, peerID), canonicalActorID(peerID))
+	actor := canonicalActorID(peerID)
+	return s.clipboardAccess(roomID).allows(actor, actor)
 }
 
 func (s *Server) shouldWriteHostClipboard(roomID, peerID string) bool {
-	return canonicalActorID(peerID) != hostParticipantID && slices.Contains(s.clipboardAudience(roomID, peerID), hostParticipantID)
+	actor := canonicalActorID(peerID)
+	if actor == hostParticipantID || roomID == "" {
+		return false
+	}
+	// Most transfers have no guest screen share. Rechecking a host grant
+	// on every frame should not rebuild the entire room's audience.
+	s.roomCtrlMu.RLock()
+	st := s.roomCtrl[roomID]
+	peerShare := st != nil && st.activeSharerID != "" && st.activeSharerID != hostParticipantID
+	s.roomCtrlMu.RUnlock()
+	if peerShare {
+		return s.clipboardAccess(roomID).allows(actor, hostParticipantID)
+	}
+	_, p, err := s.manager.lookupRoomMember(roomID, actor)
+	return err == nil && p.ApprovalState == protocol.ApprovalApproved && p.InputGranted && s.inputGuard.CanInject(actor)
 }
 
-// A recipient must belong both to the copy-time audience and to the same
-// source's current control relationship. Future grants cannot reveal old data.
+// A later grant must not reveal old data, and a revoked grant must not
+// continue to expose events from its original audience.
+func (a clipboardAccess) allowsEvent(event protocol.ClipboardEvent, actor string) bool {
+	_, included := slices.BinarySearch(event.AuthorizedRecipients, actor)
+	return included && a.allows(event.OriginPeerID, actor)
+}
+
 func (s *Server) clipboardEventAllowed(event protocol.ClipboardEvent, peerID string) bool {
-	actor := canonicalActorID(peerID)
-	return slices.Contains(event.AuthorizedRecipients, actor) && slices.Contains(s.clipboardAudience(event.RoomID, event.OriginPeerID), actor)
+	return s.clipboardAccess(event.RoomID).allowsEvent(event, canonicalActorID(peerID))
 }
 
 func (s *Server) roomClipboardEvents(roomID string, peerIDs ...string) []protocol.ClipboardEvent {
@@ -98,15 +120,20 @@ func (s *Server) roomClipboardEvents(roomID string, peerIDs ...string) []protoco
 		actor = canonicalActorID(peerIDs[0])
 	}
 	s.clipboardMu.RLock()
-	history := append([]protocol.ClipboardEvent(nil), s.clipboardHistory...)
-	s.clipboardMu.RUnlock()
-	events := make([]protocol.ClipboardEvent, 0)
-	for _, event := range history {
-		if event.RoomID == roomID && s.clipboardEventAllowed(event, actor) {
+	events := make([]protocol.ClipboardEvent, 0, len(s.clipboardHistory))
+	for _, event := range s.clipboardHistory {
+		if event.RoomID == roomID {
 			events = append(events, event)
 		}
 	}
-	return events
+	s.clipboardMu.RUnlock()
+	if len(events) == 0 {
+		return events
+	}
+	access := s.clipboardAccess(roomID)
+	return slices.DeleteFunc(events, func(event protocol.ClipboardEvent) bool {
+		return !access.allowsEvent(event, actor)
+	})
 }
 
 func (s *Server) writeRoomClipboardStatus(w http.ResponseWriter, roomID string, peerIDs ...string) {
@@ -126,8 +153,9 @@ func (s *Server) broadcastClipboardEvent(ctx context.Context, roomID, origin str
 	if err != nil {
 		return
 	}
+	access := s.clipboardAccess(roomID)
 	for _, actor := range event.AuthorizedRecipients {
-		if !s.clipboardEventAllowed(event, actor) {
+		if !access.allows(event.OriginPeerID, actor) {
 			continue
 		}
 		if s.rtc != nil && actor != canonicalActorID(origin) {

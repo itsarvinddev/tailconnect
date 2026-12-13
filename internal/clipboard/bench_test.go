@@ -1,10 +1,32 @@
 package clipboard
 
 import (
+	"encoding/binary"
 	"fmt"
 	"testing"
 	"time"
 )
+
+// Exercise eviction at capacity. The repeated-item benchmark only measures hits.
+func BenchmarkLoopGuard_UniqueAtCapacity(b *testing.B) {
+	now := time.Now()
+	guard := NewLoopGuard(LoopGuardConfig{Now: func() time.Time { return now }})
+	item := Item{MIMEType: "text/plain", Data: make([]byte, 8)}
+	record := func(i int) {
+		binary.LittleEndian.PutUint64(item.Data, uint64(i))
+		if _, err := guard.CheckAndRecord(item); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for i := range maxLoopGuardEntries {
+		record(i)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		record(i + maxLoopGuardEntries)
+	}
+}
 
 func TestLoopGuardBoundsMemoryUnderBurst(t *testing.T) {
 	now := time.Now().UTC()

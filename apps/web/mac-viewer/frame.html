@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en" data-dashboard="__DASHBOARD_ORIGIN__">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TailAssist · Mac screen</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { margin: 0; background: #07080a; color: #f3f5f9; font: 14px system-ui, sans-serif; }
+      #screen { position: fixed; inset: 0; }
+      #screen canvas:focus { outline: none; }
+      #connection, #noVNC_credentials_dlg.noVNC_open {
+        position: fixed; inset: 0; display: grid; place-items: center; overflow: auto; padding: 12px;
+        background: #0a0b0d; color: #b4bccb;
+      }
+      #connection[hidden], #noVNC_credentials_dlg, .noVNC_hidden { display: none; }
+      form {
+        width: min(100%, 340px); background: #15181e; border-radius: 14px; padding: 26px;
+        border: 1px solid #ffffff24; box-shadow: 0 12px 32px #0005;
+      }
+      .noVNC_heading { color: #f3f5f9; font-size: 19px; font-weight: 600; letter-spacing: -0.025em; }
+      label { display: block; margin: 18px 0 6px; font-size: 13px; }
+      input {
+        font: inherit; width: 100%; padding: 10px 12px; border-radius: 7px; background: #08090b;
+        color: #f3f5f9; border: 1px solid #ffffff24;
+      }
+      input:focus-visible { outline: 2px solid #8daaff; outline-offset: 2px; }
+      input[type="submit"] { background: #3a5ede; margin-top: 22px; font-weight: 600; cursor: pointer; }
+      input[type="submit"]:hover { background: #476af0; }
+    </style>
+    <script type="module" src="/viewer.js"></script>
+  </head>
+  <body>
+    <main id="screen"></main>
+    <div id="connection" role="status">Connecting to Screen Sharing…</div>
+    <!-- noVNC panel -->
+  </body>
+</html>

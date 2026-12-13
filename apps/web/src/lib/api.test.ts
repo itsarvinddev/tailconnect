@@ -185,7 +185,12 @@ test('sends X-Participant-Session header on HTTP room routes without session_tok
           headers: (init?.headers ?? {}) as Record<string, string>,
         });
         if (String(url).endsWith('/chunks')) {
-          return Promise.resolve(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+          return Promise.resolve(
+            new Response(new Uint8Array([1, 2, 3]), {
+              status: 200,
+              headers: { 'Content-Type': 'image/png' },
+            }),
+          );
         }
         return Promise.resolve(Response.json({ messages: [], transfers: [], id: 'tr_1' }));
       },
@@ -389,5 +394,67 @@ test('shareIPURL returns null for tailcat rooms and tailcat API endpoints round-
     ]);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('Mac discovery and approval stay local and never send a target address or room credentials', async () => {
+  const { getApiBasePath, setApiBasePath } = await import('./remoteTarget');
+  const originalFetch = globalThis.fetch;
+  const previous = getApiBasePath();
+  const calls: { path: string; init: RequestInit }[] = [];
+  const inventory = {
+    devices: [{ id: 'stable-owner-device', name: 'My Mac', ip: '100.100.10.20' }],
+    viewer_available: true,
+  };
+  const launch = {
+    launched: true,
+    viewer_origin: 'http://127.0.0.1:43210',
+    ticket: 'a'.repeat(43),
+  };
+  try {
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      writable: true,
+      value: async (path: string, init: RequestInit) => {
+        calls.push({ path, init });
+        if (path.endsWith('/session')) return Response.json({ active: init.method !== 'POST' });
+        return Response.json(init.method === 'POST' ? launch : inventory);
+      },
+    });
+    setApiBasePath('/api/remote/https/other-computer');
+    const controller = new AbortController();
+    expect(await api.getMacUnlockDevices(controller.signal)).toEqual(inventory);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init.method ?? 'GET').toBe('GET');
+    expect(calls[0].init.body).toBeUndefined();
+    expect(calls[0].init.signal).toBe(controller.signal);
+    expect(calls[0].init.cache).toBe('no-store');
+
+    setApiBasePath('/api/tailcat/proxy/other-computer');
+    expect(await api.launchMacViewer(inventory.devices[0].id, controller.signal)).toEqual(launch);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].init.method).toBe('POST');
+    expect(calls[1].init.cache).toBe('no-store');
+    expect(calls[1].init.signal).toBe(controller.signal);
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({
+      device_id: 'stable-owner-device',
+      approve: true,
+    });
+    expect(await api.getMacViewerSession(controller.signal)).toEqual({ active: true });
+    expect(calls[2].init.method ?? 'GET').toBe('GET');
+    expect(calls[2].init.cache).toBe('no-store');
+    expect(calls[2].init.body).toBeUndefined();
+    expect(await api.disconnectMacViewer(controller.signal)).toEqual({ active: false });
+    expect(calls[3].init.method).toBe('POST');
+    expect(JSON.parse(String(calls[3].init.body))).toEqual({ disconnect: true });
+    expect(calls).toHaveLength(4);
+    for (const [index, { path, init }] of calls.entries()) {
+      expect(path).toBe(index < 2 ? '/api/local/mac-unlock' : '/api/local/mac-unlock/session');
+      expect(init.redirect).toBe('error');
+      expect(init.headers).toEqual({ 'Content-Type': 'application/json' });
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    setApiBasePath(previous);
   }
 });

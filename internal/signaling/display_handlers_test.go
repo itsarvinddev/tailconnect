@@ -18,7 +18,7 @@ func displayTestServer(t *testing.T) *Server {
 }
 func TestDisplayManagementRejectsUnverifiedPeers(t *testing.T) {
 	s := displayTestServer(t)
-	for _, tc := range []struct{ method, path string }{{"GET", "/api/displays/manage"}, {"POST", "/api/displays/virtual"}, {"DELETE", "/api/displays/virtual/123"}, {"POST", "/api/displays/123/mode"}} {
+	for _, tc := range []struct{ method, path string }{{"GET", "/api/displays/manage"}, {"POST", "/api/displays/recover"}, {"POST", "/api/displays/prepare"}, {"POST", "/api/displays/virtual"}, {"DELETE", "/api/displays/virtual/123"}, {"POST", "/api/displays/123/mode"}} {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{"width":1920,"height":1080,"scale":1,"refresh_hz":60}`))
 		req.RemoteAddr = "203.0.113.23:12345"
 		rec := httptest.NewRecorder()
@@ -57,11 +57,12 @@ func TestDisplayMutationRejectsMalformedOrOversizedRequests(t *testing.T) {
 func TestDisplayRoutesAbsentOnPublicGuestHandler(t *testing.T) {
 	s := NewServer(ServerConfig{Version: "test", Manager: NewManager(ManagerConfig{HostName: "display-test"})})
 	t.Cleanup(func() { _ = s.Close() })
-	req := httptest.NewRequest("GET", "/api/displays/manage", nil)
-	req.RemoteAddr = "127.0.0.1:12345"
-	rec := httptest.NewRecorder()
-	s.GuestHandler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("guest endpoint exposed: %d %s", rec.Code, rec.Body.String())
+	for _, req := range []*http.Request{httptest.NewRequest("GET", "/api/displays/manage", nil), httptest.NewRequest("POST", "/api/displays/recover", strings.NewReader(approveDisplay)), httptest.NewRequest("POST", "/api/displays/prepare", strings.NewReader(approveDisplay))} {
+		req.RemoteAddr = "127.0.0.1:12345"
+		rec := httptest.NewRecorder()
+		s.GuestHandler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("guest endpoint exposed: %d %s", rec.Code, rec.Body.String())
+		}
 	}
 }

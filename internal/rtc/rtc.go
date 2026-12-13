@@ -53,19 +53,21 @@ type ICEConfig struct {
 
 // QualityStats summarizes live ICE/RTCP metrics used for DERP/bandwidth adaptation.
 type QualityStats struct {
-	PeerID          string  `json:"peer_id"`
-	ICEState        string  `json:"ice_state,omitempty"`
-	CandidateType   string  `json:"candidate_type,omitempty"`
-	RTTMillis       float64 `json:"rtt_ms"`
-	PacketLossRatio float64 `json:"packet_loss_ratio"`
-	BitrateKbps     int     `json:"bitrate_kbps"`
-	SendBitrateKbps int     `json:"send_bitrate_kbps,omitempty"`
-	RelayedViaDERP  bool    `json:"relayed_via_derp"`
-	QualityProfile  string  `json:"quality_profile,omitempty"`
-	TargetFPS       int     `json:"target_fps,omitempty"`
-	ActiveCodec     string  `json:"active_codec,omitempty"`
-	ActiveHDR       bool    `json:"active_hdr,omitempty"`
-	OpenChannels    int     `json:"open_channels,omitempty"`
+	PeerID              string  `json:"peer_id"`
+	ICEState            string  `json:"ice_state,omitempty"`
+	CandidateType       string  `json:"candidate_type,omitempty"`
+	RTTMillis           float64 `json:"rtt_ms"`
+	PacketLossRatio     float64 `json:"packet_loss_ratio"`
+	BitrateKbps         int     `json:"bitrate_kbps"`
+	SendBitrateKbps     int     `json:"send_bitrate_kbps,omitempty"`
+	RelayedViaDERP      bool    `json:"relayed_via_derp"`
+	QualityProfile      string  `json:"quality_profile,omitempty"`
+	TargetFPS           int     `json:"target_fps,omitempty"`
+	ActiveCodec         string  `json:"active_codec,omitempty"`
+	ActiveHDR           bool    `json:"active_hdr,omitempty"`
+	OpenChannels        int     `json:"open_channels,omitempty"`
+	VideoQueueOverflows uint64  `json:"video_queue_overflows,omitempty"`
+	VideoBackpressured  bool    `json:"video_backpressured,omitempty"`
 }
 
 // PeerCodecCaps records which video codecs a remote peer's SDP offer supports.
@@ -96,8 +98,9 @@ type MiniSFU interface {
 	Close() error
 }
 
-// DataChannelHandler processes inbound messages for a specific DataChannel label.
-type DataChannelHandler func(ctx context.Context, peerID string, payload []byte) error
+// DataChannelHandler processes inbound messages with the room and peer identity
+// bound to the connection. Neither identifier comes from the payload.
+type DataChannelHandler func(ctx context.Context, roomID, peerID string, payload []byte) error
 
 // DataChannelRouter dispatches inbound SCTP messages to subsystem handlers.
 type DataChannelRouter struct {
@@ -127,14 +130,17 @@ func (r *DataChannelRouter) Register(label DataChannelLabel, fn DataChannelHandl
 }
 
 // Route delivers a payload to the registered handler for label.
-func (r *DataChannelRouter) Route(ctx context.Context, peerID string, label DataChannelLabel, payload []byte) error {
+func (r *DataChannelRouter) Route(ctx context.Context, roomID, peerID string, label DataChannelLabel, payload []byte) error {
 	r.mu.RLock()
 	fn, ok := r.handlers[label]
 	r.mu.RUnlock()
 	if !ok {
 		return fmt.Errorf("%w: %s", ErrChannelUnhandled, label)
 	}
-	return fn(ctx, peerID, payload)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return fn(ctx, roomID, peerID, payload)
 }
 
 // RegisteredChannels lists currently registered DataChannel labels.

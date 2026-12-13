@@ -443,8 +443,8 @@ func TestParseDestinationAllowList(t *testing.T) {
 	t.Parallel()
 
 	all := parseDestinationAllowList("", false)
-	if len(all) != 3 {
-		t.Fatalf("an unset variable must enable all three zones, got %v", all)
+	if len(all) != 4 || !all[DestinationWindow] {
+		t.Fatalf("an unset variable must enable every zone, got %v", all)
 	}
 
 	for _, raw := range []string{"", "none", "NONE", "  none  "} {
@@ -478,8 +478,29 @@ func TestResolveDestinationDirsHonoursAllowList(t *testing.T) {
 	if dirs.Downloads == "" {
 		t.Fatal("downloads should resolve when explicitly enabled")
 	}
-	if dirs.Desktop != "" || dirs.Clipboard != "" {
+	if dirs.Desktop != "" || dirs.Clipboard != "" || dirs.Window != "" {
 		t.Fatalf("only downloads was enabled, got %+v", dirs)
+	}
+}
+
+func TestWindowZoneRequiresClipboardZone(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	t.Setenv(DestinationEnvVar, "window")
+	if dirs := ResolveDestinationDirs(); dirs.Window != "" || dirs.Clipboard != "" {
+		t.Fatalf("window without clipboard must stay disabled, got %+v", dirs)
+	}
+	t.Setenv(DestinationEnvVar, "clipboard")
+	if dirs := ResolveDestinationDirs(); dirs.Window != "" || dirs.Clipboard == "" {
+		t.Fatalf("clipboard alone must not enable window, got %+v", dirs)
+	}
+	t.Setenv(DestinationEnvVar, "clipboard,window")
+	dirs := ResolveDestinationDirs()
+	if dirs.Window == "" || dirs.Window != dirs.Clipboard || dirs.Dir(DestinationWindow) != dirs.Clipboard {
+		t.Fatalf("window must share the clipboard staging folder, got %+v", dirs)
+	}
+	if dest, err := ParseDestination(" Window "); err != nil || dest != DestinationWindow {
+		t.Fatalf("ParseDestination(window) = %q, %v", dest, err)
 	}
 }
 

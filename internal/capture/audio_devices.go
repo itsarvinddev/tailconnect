@@ -56,7 +56,7 @@ func parseAVFoundationAudioDevice(output string) (index string, name string) {
 // parseDShowAudioDevice scans `ffmpeg -f dshow -list_devices true` output for an
 // audio device whose name looks like a loopback driver. Device names are quoted
 // and listed under a "DirectShow audio devices" section; "Alternative name"
-// lines are skipped.
+// lines are skipped. Newer versions mark each input with a trailing "(audio)".
 func parseDShowAudioDevice(output string) string {
 	inAudio := false
 	for _, line := range strings.Split(output, "\n") {
@@ -69,14 +69,15 @@ func parseDShowAudioDevice(output string) string {
 			inAudio = false
 			continue
 		}
-		if !inAudio || strings.Contains(trimmed, "Alternative name") {
+		if strings.Contains(trimmed, "Alternative name") || strings.HasSuffix(trimmed, "(video)") ||
+			(!inAudio && !strings.HasSuffix(trimmed, "(audio)")) {
 			continue
 		}
 		match := dshowDeviceName.FindStringSubmatch(trimmed)
 		if match == nil {
 			continue
 		}
-		if matchesAnyHint(match[1], dshowLoopbackHints) {
+		if !strings.Contains(strings.ToLower(match[1]), "microphone") && matchesAnyHint(match[1], dshowLoopbackHints) {
 			return match[1]
 		}
 	}

@@ -1,4 +1,5 @@
 import type { InputEvent, MouseButton } from '@tailassist/protocol';
+import { ACCEL_DRAG_MAX_GAIN, fingerSpeed, trackpadGain } from './pointerAccel';
 import { type Point, toNormalizedPoint } from './zoom';
 
 /**
@@ -41,6 +42,8 @@ export interface TouchControllerOptions {
   onCursor: (cursor: TouchCursorState) => void;
   /** Latched modifiers from the on-screen key bar. */
   getModifiers: () => string[];
+  /** Host display size in pixels, used to scale trackpad acceleration. */
+  getHostSize?: () => { width: number; height: number } | null;
   mode?: TouchMode;
   displayId?: string;
 }
@@ -86,6 +89,8 @@ export class TouchController {
   private startTime = 0;
   private startPoint: Point = { x: 0, y: 0 };
   private lastPoint: Point = { x: 0, y: 0 };
+  private lastMoveTime = 0;
+  private speed = 0;
   private maxTravel = 0;
   private longPressTimer: ReturnType<typeof setTimeout> | null = null;
   private twoFingerStart = 0;
@@ -128,6 +133,8 @@ export class TouchController {
       this.startTime = now();
       this.startPoint = point;
       this.lastPoint = point;
+      this.lastMoveTime = event.timeStamp;
+      this.speed = 0;
       this.maxTravel = 0;
       this.scheduleLongPress();
       return;
@@ -169,6 +176,13 @@ export class TouchController {
         this.clearLongPress();
         this.gesture = 'move';
       }
+
+      this.speed = fingerSpeed(
+        Math.hypot(point.x - this.lastPoint.x, point.y - this.lastPoint.y),
+        event.timeStamp - this.lastMoveTime,
+        this.speed,
+      );
+      if (event.timeStamp > this.lastMoveTime) this.lastMoveTime = event.timeStamp;
 
       if (this.gesture === 'move' || this.gesture === 'drag') {
         this.moveCursorTo(point);
@@ -315,8 +329,9 @@ export class TouchController {
       const next = toNormalizedPoint(point, rect);
       this.cursor = { ...this.cursor, x: next.x, y: next.y };
     } else {
-      const dx = (point.x - this.lastPoint.x) / rect.width;
-      const dy = (point.y - this.lastPoint.y) / rect.height;
+      const gain = this.accelGain(rect);
+      const dx = ((point.x - this.lastPoint.x) * gain) / rect.width;
+      const dy = ((point.y - this.lastPoint.y) * gain) / rect.height;
       this.cursor = {
         ...this.cursor,
         x: clamp01(this.cursor.x + dx),
@@ -330,6 +345,15 @@ export class TouchController {
       display_id: this.opts.displayId ?? 'display-0',
       x: round4(this.cursor.x),
       y: round4(this.cursor.y),
+    });
+  }
+
+  private accelGain(rect: DOMRect): number {
+    const host = this.opts.getHostSize?.();
+    const stageRatio = host && host.width > 0 ? host.width / rect.width : 1;
+    return trackpadGain(this.speed, {
+      stageRatio,
+      cap: this.gesture === 'drag' ? ACCEL_DRAG_MAX_GAIN : undefined,
     });
   }
 

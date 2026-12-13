@@ -2,6 +2,11 @@ name: Benchmarks & Performance Audits
 
 on:
   workflow_dispatch:
+    inputs:
+      run_soak:
+        description: Run a two-hour four-viewer and file transfer soak
+        type: boolean
+        default: false
   schedule:
     - cron: "0 4 * * 1"
   pull_request:
@@ -9,6 +14,8 @@ on:
     paths:
       - "internal/capture/**"
       - "internal/rtc/**"
+      - "internal/signaling/**"
+      - "internal/protocol/**"
       - "internal/input/**"
       - "internal/files/**"
       - "internal/storage/**"
@@ -16,6 +23,8 @@ on:
       - "apps/web/src/**"
       - "apps/web/vite.config.ts"
       - "scripts/bench-frontend-cdp.mjs"
+      - "scripts/soak.sh"
+      - ".github/workflows/benchmarks.yml"
 
 permissions:
   contents: read
@@ -44,12 +53,25 @@ jobs:
             -run='TestSQLiteQueryPlanAudit|TestSQLiteWALConcurrentReadWriteContention|TestFileTransfer_8WayContentionOutOfOrderAndListLatency|TestLinuxUinput_AtomicBatchAndLatencyUnderLoad|TestPionLoopback_4K60MultiViewerRTPLatencyHistogram' \
             ./internal/storage ./internal/files ./internal/input ./internal/rtc
 
+      - name: Verify delayed media recovery and four virtual hours of transfers and video
+        env:
+          TAILASSIST_RTC_WAN_STRESS: "1"
+          TAILASSIST_RTC_RECOVERY_MATRIX: "1"
+          TAILASSIST_LINK_LOOPBACK: "1"
+          TAILASSIST_RTC_VIRTUAL_SOAK: "1"
+        run: |
+          go test -v -count=1 -race -timeout=3m \
+            -run='^Test(AsymmetricLinkLoopback|PionLoopbackWAN|PionLoopbackHighBitrateRecovery|PionLoopbackRecoveryMatrix|StagingSoakVirtualFourHours|VideoSoakVirtualFourHours|StalledViewerIsolatedAndRecoversOnKeyframe)$' \
+            ./internal/rtc ./internal/files
+
       - name: Run Go Benchmarks (benchstat format)
         run: |
           mkdir -p .bench-results
           go test -run='^$' -bench='.' -benchmem -count=3 -benchtime=500ms \
             ./internal/capture \
             ./internal/rtc \
+            ./internal/signaling \
+            ./internal/protocol \
             ./internal/input \
             ./internal/files \
             ./internal/storage \
@@ -68,6 +90,31 @@ jobs:
         with:
           name: go-benchmarks
           path: .bench-results/go-bench.txt
+
+  soak:
+    name: Two-hour media and staging soak
+    if: github.event_name == 'workflow_dispatch' && inputs.run_soak
+    timeout-minutes: 145
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Stream minute samples from both soak workloads
+        shell: bash
+        env:
+          TAILASSIST_SOAK_JSON: "1"
+        run: |
+          set -o pipefail
+          mkdir -p .bench-results
+          bash scripts/soak.sh 2h | tee .bench-results/soak.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soak-results
+          path: .bench-results/soak.jsonl
 
   browser-cdp-profiler:
     name: Headless Chromium CDP Frame-Budget & AudioContext Profiler

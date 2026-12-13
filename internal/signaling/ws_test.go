@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailassist/internal/rtc"
 	"github.com/itsarvinddev/tailassist/internal/storage"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
 )
@@ -239,4 +240,147 @@ func readSignal(t *testing.T, ctx context.Context, conn *websocket.Conn) protoco
 		t.Fatalf("wsjson.Read failed: %v", err)
 	}
 	return env
+}
+
+func TestWebSocketDeliveryRequiresLiveApproval(t *testing.T) {
+	s := NewServer(ServerConfig{Manager: NewManager(ManagerConfig{})})
+	t.Cleanup(func() { _ = s.Close() })
+	room, err := s.manager.CreateRoom(protocol.CreateRoomRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.manager.RequestJoin(room.ID, protocol.JoinRoomRequest{
+		Token: room.Token, PIN: room.PIN, DisplayName: "Waiting",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := captureClipboardClient(t, s, room.ID, hostParticipantID)
+	waiting := captureClipboardClient(t, s, room.ID, p.ID)
+	approved := approvedClipboardPeer(t, s, room, "Member", false)
+	viewer := captureClipboardClient(t, s, room.ID, approved.ID)
+	s.notifyApprovalChange(room.ID, p, "")
+	if len(host.send) == 0 || len(viewer.send) != 0 {
+		t.Error("a pending join request must only be shown to the host")
+	}
+	for len(waiting.send) != 0 {
+		<-waiting.send
+	}
+	private := protocol.SignalEnvelope{Type: protocol.SignalChatMessage, RoomID: room.ID}
+	s.hub.BroadcastRoom(room.ID, hostParticipantID, private)
+	if s.hub.SendTo(room.ID, p.ID, private) || len(waiting.send) != 0 {
+		t.Fatal("waiting participant received room traffic")
+	}
+	if len(viewer.send) != 1 {
+		t.Fatal("approved viewer missed a room broadcast")
+	}
+	p, err = s.manager.ApproveParticipant(room.ID, protocol.ApproveParticipantRequest{ParticipantID: p.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.notifyApprovalChange(room.ID, p, "")
+	if len(waiting.send) == 0 || (<-waiting.send).env.Type != protocol.SignalApprovalUpdate {
+		t.Fatal("newly approved participant missed their approval update")
+	}
+	s.hub.BroadcastRoom(room.ID, "", private)
+	if len(waiting.send) != 1 {
+		t.Fatal("newly approved participant missed room traffic")
+	}
+	if _, err := s.manager.RevokeParticipant(room.ID, protocol.RevokeParticipantRequest{ParticipantID: p.ID}); err != nil {
+		t.Fatal(err)
+	}
+	s.hub.BroadcastRoom(room.ID, "", private)
+	if len(waiting.send) != 1 {
+		t.Fatal("revoked participant received traffic before disconnect")
+	}
+}
+
+func TestPendingDepartureIsPrivateAndDoesNotReleaseInput(t *testing.T) {
+	for _, action := range []string{"disconnected", "denied"} {
+		t.Run(action, func(t *testing.T) {
+			inj := &recordingLocalInjector{}
+			s := NewServer(ServerConfig{Injector: inj})
+			t.Cleanup(func() { _ = s.Close() })
+			room, err := s.manager.CreateRoom(protocol.CreateRoomRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			controller := approvedClipboardPeer(t, s, room, "Controller", true)
+			host := captureClipboardClient(t, s, room.ID, hostParticipantID)
+			viewer := captureClipboardClient(t, s, room.ID, controller.ID)
+			p, err := s.manager.RequestJoin(room.ID, protocol.JoinRoomRequest{
+				Token: room.Token, PIN: room.PIN, DisplayName: "Waiting",
+			}, "waiting@example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if action == "denied" {
+				body, _ := json.Marshal(protocol.RevokeParticipantRequest{ParticipantID: p.ID})
+				req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+				req.SetPathValue("id", room.ID)
+				rec := httptest.NewRecorder()
+				s.handleRevokeParticipant(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Fatal(rec.Body.String())
+				}
+			} else {
+				s.removeDepartedParticipant(t.Context(), room.ID, p.ID, "disconnected")
+			}
+			if len(host.send) == 0 || (<-host.send).env.Type != protocol.SignalPeerLeft {
+				t.Fatal("host missed waiting list change")
+			}
+			for len(viewer.send) > 0 {
+				env := (<-viewer.send).env
+				if env.Type == protocol.SignalPeerLeft || bytes.Contains(env.Payload, []byte(p.ID)) {
+					t.Fatal("viewer learned about pending departure")
+				}
+			}
+			if _, releases := inj.snapshot(); releases != 0 || !s.inputGuard.CanInject(controller.ID) {
+				t.Fatal("pending departure interrupted the controller")
+			}
+		})
+	}
+}
+
+func TestDirectRemoteDeparturePreservesOtherDevices(t *testing.T) {
+	s := NewServer(ServerConfig{Injector: &recordingLocalInjector{}})
+	t.Cleanup(func() { _ = s.Close() })
+	room, err := s.manager.CreateRoom(protocol.CreateRoomRequest{DirectRemote: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := approvedClipboardPeer(t, s, room, "A", true)
+	b := approvedClipboardPeer(t, s, room, "B", true)
+	alias := captureClipboardClient(t, s, room.ID, rtc.PeerScreenPublisherPrefix+a.ID)
+	// The grace timer for an old socket must not evict a replacement.
+	replacement := captureClipboardClient(t, s, room.ID, a.ID)
+	s.removeDepartedParticipant(t.Context(), room.ID, a.ID, "disconnected")
+	if !s.manager.isApproved(room.ID, a.ID) {
+		t.Fatal("old socket removed a reconnected device")
+	}
+	s.hub.unregister(replacement)
+	s.removeDepartedParticipant(t.Context(), room.ID, a.ID, "disconnected")
+	if s.manager.isApproved(room.ID, a.ID) || s.inputGuard.CanInject(a.ID) ||
+		len(alias.send) == 0 || !(<-alias.send).disconnect {
+		t.Fatal("departing device kept its membership, input grant or screen publisher")
+	}
+	if !s.manager.isApproved(room.ID, b.ID) || !s.inputGuard.CanInject(b.ID) {
+		t.Fatal("other device lost access")
+	}
+
+	// A newly joined device may still be binding its session credential.
+	c, err := s.manager.RequestJoin(room.ID, protocol.JoinRoomRequest{
+		Token: room.Token, PIN: room.PIN, DisplayName: "C",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.removeDepartedParticipant(t.Context(), room.ID, b.ID, "direct_disconnect")
+	if _, err := s.manager.ApproveParticipant(room.ID, protocol.ApproveParticipantRequest{ParticipantID: c.ID}); err != nil {
+		t.Fatalf("in-flight join lost its room: %v", err)
+	}
+	s.removeDepartedParticipant(t.Context(), room.ID, c.ID, "direct_disconnect")
+	if current, err := s.manager.GetRoom(room.ID); err != nil || !current.Closed {
+		t.Fatal("last device left a direct room running")
+	}
 }

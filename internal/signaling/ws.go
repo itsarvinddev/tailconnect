@@ -40,6 +40,10 @@ type wsClient struct {
 	closeOnce     sync.Once
 	closed        chan struct{}
 	cancel        context.CancelFunc
+	// nonOwnerHost marks a host-identity socket opened by an administrator
+	// who is not the owner (Direct Network, Tailcat or an extra login). It
+	// receives the shared screen like any viewer.
+	nonOwnerHost bool
 }
 
 func newWSClient(roomID, participantID string, conn *websocket.Conn, cancel context.CancelFunc) *wsClient {
@@ -111,6 +115,7 @@ func (c *wsClient) closeNow() {
 
 // Hub manages live WebSocket signaling connections grouped by room ID.
 type Hub struct {
+	manager      *Manager
 	mu           sync.RWMutex
 	rooms        map[string]map[string]*wsClient // roomID -> participantID -> client
 	pingInterval time.Duration
@@ -118,7 +123,7 @@ type Hub struct {
 }
 
 // NewHub creates a signaling WebSocket room hub.
-func NewHub(pingInterval, pingTimeout time.Duration) *Hub {
+func NewHub(manager *Manager, pingInterval, pingTimeout time.Duration) *Hub {
 	if pingInterval <= 0 {
 		pingInterval = defaultWSPingInterval
 	}
@@ -126,6 +131,7 @@ func NewHub(pingInterval, pingTimeout time.Duration) *Hub {
 		pingTimeout = defaultWSPingTimeout
 	}
 	return &Hub{
+		manager:      manager,
 		rooms:        make(map[string]map[string]*wsClient),
 		pingInterval: pingInterval,
 		pingTimeout:  pingTimeout,
@@ -170,27 +176,29 @@ func (h *Hub) SendTo(roomID, participantID string, env protocol.SignalEnvelope) 
 		target = members[participantID]
 	}
 	h.mu.RUnlock()
-	if target == nil {
+	if target == nil || !h.manager.isApproved(roomID, participantID) {
 		return false
 	}
 	return target.enqueue(env)
 }
 
-// BroadcastRoom sends an envelope to every connected participant in roomID except excludeID.
+// BroadcastRoom sends server events only to approved room members. Joining
+// clients have a socket while waiting for approval and must not receive them.
 func (h *Hub) BroadcastRoom(roomID, excludeID string, env protocol.SignalEnvelope) {
+	h.broadcast(roomID, excludeID, env, true)
+}
+
+func (h *Hub) broadcast(roomID, excludeID string, env protocol.SignalEnvelope, includeVirtual bool) {
 	h.mu.RLock()
-	members := h.rooms[roomID]
-	targets := make([]*wsClient, 0, len(members))
-	for pid, client := range members {
-		if pid == excludeID {
+	defer h.mu.RUnlock()
+	for pid, client := range h.rooms[roomID] {
+		if pid == excludeID || (!includeVirtual && pid != canonicalActorID(pid)) {
 			continue
 		}
-		targets = append(targets, client)
-	}
-	h.mu.RUnlock()
-
-	for _, c := range targets {
-		c.enqueue(env)
+		if h.manager.isApproved(roomID, pid) {
+			// enqueue is non-blocking and never takes the hub lock.
+			client.enqueue(env)
+		}
 	}
 }
 
@@ -247,6 +255,21 @@ func (h *Hub) CloseRoomWithEnvelope(roomID string, finalEnv *protocol.SignalEnve
 	}
 }
 
+// nonOwnerHostConnected reports whether any room has a host-identity socket
+// that does not belong to the owner.
+func (h *Hub) nonOwnerHostConnected() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, members := range h.rooms {
+		for _, c := range members {
+			if c.nonOwnerHost {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // HasParticipant reports whether participantID currently holds an active
 // WebSocket connection in roomID.
 func (h *Hub) HasParticipant(roomID, participantID string) bool {
@@ -258,6 +281,17 @@ func (h *Hub) HasParticipant(roomID, participantID string) bool {
 	}
 	_, exists := members[participantID]
 	return exists
+}
+
+// Serialize the last reconnect check and membership removal with register.
+// A later registration rechecks membership after joining the hub.
+func (h *Hub) leaveIfDisconnected(roomID, participantID string) (protocol.Participant, bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.rooms[roomID][participantID] != nil {
+		return protocol.Participant{}, false
+	}
+	return h.manager.LeaveParticipant(roomID, participantID)
 }
 
 // ConnectedCount returns the number of live WebSocket connections in roomID.
@@ -273,17 +307,12 @@ func (h *Hub) ConnectedCount(roomID string) int {
 //   - token: 128-bit room token (validated in constant time)
 func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 	roomID := r.PathValue("id")
-	room, err := s.manager.GetRoom(roomID)
+	query := r.URL.Query()
+	participantID := strings.TrimSpace(query.Get("participant_id"))
+	actorID := canonicalActorID(participantID)
+	room, participant, err := s.manager.lookupRoomMember(roomID, actorID)
 	if err != nil {
 		writeManagerError(w, err)
-		return
-	}
-	if room.Closed {
-		writeManagerError(w, ErrRoomClosed)
-		return
-	}
-	if time.Now().UTC().After(room.ExpiresAt) {
-		writeManagerError(w, ErrRoomExpired)
 		return
 	}
 
@@ -296,13 +325,12 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	token := strings.TrimSpace(query.Get("token"))
 	if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(room.Token)) != 1 {
 		writeError(w, http.StatusUnauthorized, "invalid_token", ErrInvalidToken.Error())
 		return
 	}
 
-	participantID := strings.TrimSpace(r.URL.Query().Get("participant_id"))
 	if participantID == "" {
 		writeError(w, http.StatusBadRequest, "missing_participant_id", "participant_id query parameter is required")
 		return
@@ -310,71 +338,32 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 
 	// The host participant, screen publisher, and host Meet peer are host
 	// credentials: holding the room token is not enough to speak with host authority.
+	nonOwnerHost := false
 	if participantID == hostParticipantID || participantID == rtc.HostScreenPublisherID || participantID == rtc.HostMeetPeerID {
 		if !s.requireHostIdentity(w, r, participantID) {
 			return
 		}
+		nonOwnerHost = !s.isOwnerRequest(r)
 	}
 
 	isPeerScreenPub := rtc.IsPeerScreenPublisher(participantID)
 	isHostVirtualPeer := participantID == rtc.HostScreenPublisherID || participantID == rtc.HostMeetPeerID
 	isVirtualPeer := isHostVirtualPeer || isPeerScreenPub
-	var participant protocol.Participant
-	if participantID == rtc.HostScreenPublisherID {
-		participant = protocol.Participant{
-			ID:            rtc.HostScreenPublisherID,
-			DisplayName:   room.HostName + " (Screen Publisher)",
-			Role:          protocol.RoleHost,
-			ApprovalState: protocol.ApprovalApproved,
-			InputGranted:  false,
-			JoinedAt:      room.CreatedAt,
-			UpdatedAt:     time.Now().UTC(),
-		}
-	} else if participantID == rtc.HostMeetPeerID {
-		participant = protocol.Participant{
-			ID:            rtc.HostMeetPeerID,
-			DisplayName:   room.HostName,
-			Role:          protocol.RoleHost,
-			ApprovalState: protocol.ApprovalApproved,
-			InputGranted:  false,
-			JoinedAt:      room.CreatedAt,
-			UpdatedAt:     time.Now().UTC(),
-		}
-	} else if isPeerScreenPub {
-		ownerID := rtc.PeerScreenPublisherOwner(participantID)
-		if ownerID == hostParticipantID || ownerID == rtc.HostMeetPeerID || ownerID == rtc.HostScreenPublisherID {
-			writeError(w, http.StatusForbidden, "forbidden", "invalid screen publisher owner")
-			return
-		}
-		owner, ok := findParticipant(room.Participants, ownerID)
-		if !ok {
-			writeError(w, http.StatusNotFound, "not_found", ErrParticipantNotFound.Error())
-			return
-		}
-		if owner.ApprovalState != protocol.ApprovalApproved {
-			writeError(w, http.StatusForbidden, "not_approved", "only approved participants may publish their screen")
-			return
-		}
-		participant = protocol.Participant{
-			ID:            participantID,
-			DisplayName:   owner.DisplayName + " (Screen Publisher)",
-			Role:          owner.Role,
-			ApprovalState: protocol.ApprovalApproved,
-			InputGranted:  false,
-			JoinedAt:      owner.JoinedAt,
-			UpdatedAt:     time.Now().UTC(),
-		}
-	} else {
-		var ok bool
-		participant, ok = findParticipant(room.Participants, participantID)
-		if !ok {
-			writeError(w, http.StatusNotFound, "not_found", ErrParticipantNotFound.Error())
-			return
-		}
-		if participant.ApprovalState == protocol.ApprovalRevoked {
-			writeError(w, http.StatusForbidden, "participant_revoked", "participant has been revoked from this room")
-			return
-		}
+	if isPeerScreenPub && (actorID == hostParticipantID || actorID == rtc.HostMeetPeerID || actorID == rtc.HostScreenPublisherID) {
+		writeError(w, http.StatusForbidden, "forbidden", "invalid screen publisher owner")
+		return
+	}
+	if participant.ID == "" {
+		writeError(w, http.StatusNotFound, "not_found", ErrParticipantNotFound.Error())
+		return
+	}
+	if participant.ApprovalState == protocol.ApprovalRevoked {
+		writeError(w, http.StatusForbidden, "participant_revoked", "participant has been revoked from this room")
+		return
+	}
+	if isPeerScreenPub && participant.ApprovalState != protocol.ApprovalApproved {
+		writeError(w, http.StatusForbidden, "not_approved", "only approved participants may publish their screen")
+		return
 	}
 
 	if !s.requireParticipantSession(w, r, roomID, participantID) {
@@ -389,12 +378,35 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(wsMaxReadBytes)
 
-	connCtx, cancel := context.WithCancel(context.Background())
+	connCtx, cancel := context.WithTimeout(context.Background(), room.ExpiresAt.Sub(s.manager.now()))
 	defer cancel()
 
 	client := newWSClient(roomID, participantID, conn, cancel)
+	client.nonOwnerHost = nonOwnerHost
 	if replaced := s.hub.register(client); replaced != nil {
 		replaced.closeNow()
+	}
+	if nonOwnerHost {
+		// Withhold the lock screen before this socket can negotiate video.
+		s.refreshSecureDesktopLease()
+	}
+
+	// The HTTP upgrade can overlap a revoke, room close or approval. Refresh
+	// after registration so a revoke cannot miss a newly installed socket.
+	_, participant, err = s.manager.lookupRoomMember(roomID, actorID)
+	if err != nil || participant.ID == "" || participant.ApprovalState == protocol.ApprovalRevoked ||
+		(isVirtualPeer && participant.ApprovalState != protocol.ApprovalApproved) {
+		s.hub.unregister(client)
+		client.closeNow()
+		return
+	}
+	if isVirtualPeer {
+		participant.ID = participantID
+		participant.InputGranted = false
+		participant.UpdatedAt = time.Now().UTC()
+		if participantID != rtc.HostMeetPeerID {
+			participant.DisplayName += " (Screen Publisher)"
+		}
 	}
 
 	// Send initial approval/presence + authoritative room_state immediately upon connect.
@@ -424,7 +436,7 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 
 	// A viewer just connected: turn the controlled display back on and make
 	// sure the machine will not idle-sleep while the session is live.
-	if !isVirtualPeer {
+	if !isVirtualPeer && participant.ApprovalState == protocol.ApprovalApproved {
 		s.wakeHostDisplay(r.Context())
 	}
 	s.syncPowerInhibit()
@@ -484,6 +496,13 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 
 	// Reader loop (runs on handler goroutine).
 	s.readWSLoop(connCtx, client)
+	if connCtx.Err() == context.DeadlineExceeded {
+		// A single deadline can wake every socket in the room. Leave the
+		// scan for other expired rooms to the periodic cleanup.
+		if _, _, err := s.manager.lookupRoomMember(roomID, ""); err == ErrRoomExpired {
+			_, _ = s.closeRoom(context.Background(), roomID, "Room expired")
+		}
+	}
 
 	client.closeNow()
 	wg.Wait()
@@ -506,37 +525,35 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 			s.clearSharerIfMatches(context.Background(), roomID, ownerID)
 			return
 		}
+		if room.DirectRemote && participantID != hostParticipantID {
+			s.removeDepartedParticipant(context.Background(), roomID, participantID, "disconnected")
+			return
+		}
+		// A signaling disconnect ends locked control immediately. The normal
+		// desktop grant can survive session handoff, but cannot regain a
+		// helper lease without a new explicit host action.
+		if _, protected := s.secureDesktop.(explicitControlController); protected && s.inputGuard.DropLockedGrant(participantID) {
+			s.refreshSecureDesktopLease()
+		}
 		// Flush any held mouse buttons/keys on transient WS disconnect without
 		// dropping the host's explicit approval grant (prevents stuck clicks
 		// while preserving GuestJoinView -> SessionWorkspace handoff).
-		if client.participantID != "p_host" && s.injector != nil {
+		if client.participantID != hostParticipantID && s.injector != nil && s.inputGuard.CanInject(participantID) {
 			_ = s.injector.ReleaseAll(context.Background())
 		}
-		if client.participantID != "p_host" {
+		if client.participantID != hostParticipantID {
 			s.clearSharerIfMatches(context.Background(), roomID, client.participantID)
 		}
-		if currentRoom, err := s.manager.GetRoom(roomID); err == nil {
-			if p, exists := findParticipant(currentRoom.Participants, participantID); exists {
+		if _, p, err := s.manager.lookupRoomMember(roomID, participantID); err == nil {
+			if p.ApprovalState == protocol.ApprovalApproved {
 				s.broadcastPeerPresence(roomID, protocol.SignalPeerLeft, p)
 			}
-			// If this was a Direct Remote Access session and the controlling
-			// own-device disconnected, cleanly release control, stop capture,
-			// and hide the floating Remote Control HUD.
-			if currentRoom.DirectRemote && client.participantID != hostParticipantID {
-				if s.hub.ConnectedNonHostCount(roomID) == 0 {
-					s.cleanupDirectRemoteRoom(context.Background(), roomID)
-				}
-			} else if client.participantID != hostParticipantID {
+			if client.participantID != hostParticipantID {
 				// Grace period (3.5s) preserves GuestJoinView -> SessionWorkspace
 				// WebSocket handoff, while automatically removing members who closed
 				// their browser/app or dropped offline so member lists & avatars stay accurate.
-				pid := client.participantID
-				rid := roomID
 				time.AfterFunc(3500*time.Millisecond, func() {
-					if s.hub.HasParticipant(rid, pid) {
-						return
-					}
-					s.removeDepartedParticipant(context.Background(), rid, pid, "disconnected")
+					s.removeDepartedParticipant(context.Background(), roomID, participantID, "disconnected")
 				})
 			}
 		}
@@ -564,38 +581,13 @@ func (s *Server) readWSLoop(ctx context.Context, client *wsClient) {
 		}
 
 		// Re-check participant approval state on every message (enforces instant revokes).
-		room, err := s.manager.GetRoom(client.roomID)
-		if err != nil || room.Closed || time.Now().UTC().After(room.ExpiresAt) {
+		_, sender, err := s.manager.lookupRoomMember(client.roomID, canonicalActorID(client.participantID))
+		if err != nil || sender.ID == "" || sender.ApprovalState == protocol.ApprovalRevoked {
 			return
 		}
-		var sender protocol.Participant
-		if client.participantID == rtc.HostScreenPublisherID || client.participantID == rtc.HostMeetPeerID {
-			sender = protocol.Participant{
-				ID:            client.participantID,
-				Role:          protocol.RoleHost,
-				ApprovalState: protocol.ApprovalApproved,
-			}
-		} else if rtc.IsPeerScreenPublisher(client.participantID) {
-			ownerID := rtc.PeerScreenPublisherOwner(client.participantID)
-			owner, exists := findParticipant(room.Participants, ownerID)
-			if !exists || owner.ApprovalState != protocol.ApprovalApproved {
-				return
-			}
-			sender = protocol.Participant{
-				ID:            client.participantID,
-				Role:          owner.Role,
-				ApprovalState: protocol.ApprovalApproved,
-			}
-		} else {
-			var exists bool
-			sender, exists = findParticipant(room.Participants, client.participantID)
-			if !exists || sender.ApprovalState == protocol.ApprovalRevoked {
-				return
-			}
-			if sender.ApprovalState != protocol.ApprovalApproved {
-				s.sendWSError(client, "not_approved", "waiting for host approval before exchanging signaling messages")
-				continue
-			}
+		if sender.ApprovalState != protocol.ApprovalApproved {
+			s.sendWSError(client, "not_approved", "waiting for host approval before exchanging signaling messages")
+			continue
 		}
 
 		// Server-authoritative events may never be forged by clients over WS.
@@ -605,7 +597,8 @@ func (s *Server) readWSLoop(ctx context.Context, client *wsClient) {
 				s.sendWSError(client, "forbidden", "only the host may send approval or permission updates")
 				continue
 			}
-		case protocol.SignalClipboardEvent, protocol.SignalTransferUpdate, protocol.SignalChatMessage:
+		case protocol.SignalSDPOffer, protocol.SignalSDPAnswer, protocol.SignalICECandidate, protocol.SignalAnnotation:
+		default:
 			s.sendWSError(client, "forbidden", "server-managed event type cannot be relayed directly over signaling ws")
 			continue
 		}
@@ -626,13 +619,9 @@ func (s *Server) readWSLoop(ctx context.Context, client *wsClient) {
 			if s.handleHostSignalingEnvelope(ctx, client, env) {
 				continue
 			}
-			targetActor := canonicalActorID(env.TargetID)
-			if targetActor != hostParticipantID {
-				target, ok := findParticipant(room.Participants, targetActor)
-				if !ok || target.ApprovalState != protocol.ApprovalApproved {
-					s.sendWSError(client, "target_not_approved", "target participant is not approved")
-					continue
-				}
+			if !s.manager.isApproved(client.roomID, env.TargetID) {
+				s.sendWSError(client, "target_not_approved", "target participant is not approved")
+				continue
 			}
 			if !s.hub.SendTo(client.roomID, env.TargetID, env) {
 				s.sendWSError(client, "target_offline", "target participant is not connected")
@@ -640,13 +629,7 @@ func (s *Server) readWSLoop(ctx context.Context, client *wsClient) {
 			continue
 		}
 
-		// Broadcast to all other approved participants connected to this room.
-		for _, member := range room.Participants {
-			if member.ID == client.participantID || member.ApprovalState != protocol.ApprovalApproved {
-				continue
-			}
-			s.hub.SendTo(client.roomID, member.ID, env)
-		}
+		s.hub.broadcast(client.roomID, client.participantID, env, false)
 	}
 }
 
@@ -681,7 +664,28 @@ func (s *Server) broadcastPeerPresence(roomID string, kind protocol.SignalType, 
 	})
 }
 
+func (s *Server) notifyParticipantLeft(roomID string, p protocol.Participant, wasApproved bool) {
+	if wasApproved {
+		s.broadcastPeerPresence(roomID, protocol.SignalPeerLeft, p)
+		return
+	}
+	// Only the host has a waiting list to refresh.
+	s.hub.SendTo(roomID, hostParticipantID, protocol.SignalEnvelope{
+		Version:  protocol.Version,
+		Type:     protocol.SignalPeerLeft,
+		RoomID:   roomID,
+		SenderID: p.ID,
+		TargetID: hostParticipantID,
+		SentAt:   time.Now().UTC(),
+	})
+}
+
 func (s *Server) notifyApprovalChange(roomID string, p protocol.Participant, reason string) {
+	if p.ApprovalState == protocol.ApprovalApproved {
+		// Decide whether the lock screen may still be shown before the
+		// newly approved participant learns that it may connect.
+		s.refreshSecureDesktopLease()
+	}
 	payloadObj := map[string]any{"participant": p}
 	if reason != "" {
 		payloadObj["reason"] = reason
@@ -700,9 +704,13 @@ func (s *Server) notifyApprovalChange(roomID string, p protocol.Participant, rea
 		Payload:  payload,
 	}
 
+	if p.ApprovalState == protocol.ApprovalPending {
+		s.hub.SendTo(roomID, hostParticipantID, env)
+		return
+	}
 	if p.ApprovalState == protocol.ApprovalRevoked {
+		s.hub.DisconnectParticipant(roomID, rtc.PeerScreenPublisherPrefix+p.ID, nil, "participant revoked")
 		s.hub.DisconnectParticipant(roomID, p.ID, &env, "participant revoked")
-		s.broadcastPeerPresence(roomID, protocol.SignalPeerLeft, p)
 		return
 	}
 

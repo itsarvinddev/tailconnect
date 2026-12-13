@@ -100,7 +100,7 @@ func platformAudioSpec(ctx context.Context, cfg AudioCaptureConfig) (audioComman
 					exclusion = applyPulseSelfExclusion(ctx, pactl, pids)
 				} else if pwDump, dErr := exec.LookPath("pw-dump"); dErr == nil {
 					if pwLink, lErr := exec.LookPath("pw-link"); lErr == nil && sink.ID > 0 {
-						exclusion = applyPipeWireSelfExclusion(ctx, pwDump, pwLink, sink.ID, pids)
+						exclusion = applyPipeWireSelfExclusion(ctx, pwDump, pwLink, sink, pids)
 					}
 				}
 			}
@@ -185,11 +185,8 @@ func resolvePipeWireDefaultSink(ctx context.Context) (pipewireSinkInfo, bool) {
 		}
 	}
 	if pwDump, err := exec.LookPath("pw-dump"); err == nil {
-		if out, runErr := runCmdTimeout(ctx, pwDump); runErr == nil {
-			graph := parsePwDumpGraph([]byte(out))
-			if graph.defaultSink.targetObject() != "" {
-				return graph.defaultSink, true
-			}
+		if graph, ok := readPipeWireGraph(ctx, pwDump); ok && graph.defaultSink.targetObject() != "" {
+			return graph.defaultSink, true
 		}
 	}
 	return pipewireSinkInfo{}, false
@@ -215,6 +212,10 @@ func parseWpctlSinkInspect(output string) (pipewireSinkInfo, bool) {
 			key = strings.TrimSpace(key)
 			val = strings.Trim(strings.TrimSpace(val), `"`)
 			switch key {
+			case "media.class":
+				if val != "Audio/Sink" {
+					return pipewireSinkInfo{}, false
+				}
 			case "node.name":
 				sink.NodeName = val
 			case "object.serial":
@@ -236,6 +237,10 @@ type pwDumpNode struct {
 	PID        int
 }
 
+func (n pwDumpNode) excludedPlayback(pids []int) bool {
+	return n.MediaClass == "Stream/Output/Audio" && containsPID(pids, n.PID)
+}
+
 type pwDumpLink struct {
 	ID           int
 	OutputNodeID int
@@ -248,6 +253,18 @@ type pwDumpGraph struct {
 	defaultSink pipewireSinkInfo
 	nodes       []pwDumpNode
 	links       []pwDumpLink
+	portSerials map[int]string
+}
+
+func readPipeWireGraph(ctx context.Context, pwDump string) (pwDumpGraph, bool) {
+	cmdCtx, cancel := context.WithTimeout(ctx, pactlTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(cmdCtx, pwDump).Output()
+	if err != nil {
+		return pwDumpGraph{}, false
+	}
+	graph := parsePwDumpGraph(out)
+	return graph, graph.nodes != nil
 }
 
 // parsePwDumpGraph extracts the default audio sink, audio nodes (with PIDs),
@@ -279,6 +296,20 @@ func parsePwDumpGraph(raw []byte) pwDumpGraph {
 		firstSink       pipewireSinkInfo
 	)
 
+	// Native streams often identify only their owning client. Clients can
+	// appear after their nodes in pw-dump, so index them before resolving PIDs.
+	clientPIDs := make(map[int]int)
+	for _, obj := range objs {
+		if obj.Type != "PipeWire:Interface:Client" || obj.Info == nil || obj.ID <= 0 {
+			continue
+		}
+		pid := propInt(obj.Info.Props, "pipewire.sec.pid")
+		if pid <= 0 {
+			pid = propInt(obj.Info.Props, "application.process.id")
+		}
+		clientPIDs[obj.ID] = pid
+	}
+	graph.portSerials = make(map[int]string)
 	for _, obj := range objs {
 		switch obj.Type {
 		case "PipeWire:Interface:Metadata":
@@ -310,9 +341,18 @@ func parsePwDumpGraph(raw []byte) pwDumpGraph {
 				MediaClass: propString(obj.Info.Props, "media.class"),
 				PID:        propInt(obj.Info.Props, "application.process.id"),
 			}
+			// A proxy such as pipewire-pulse can serve many applications.
+			// Prefer the stream's own process ID when it supplies one.
+			if n.PID <= 0 {
+				n.PID = clientPIDs[propInt(obj.Info.Props, "client.id")]
+			}
 			graph.nodes = append(graph.nodes, n)
 			if n.MediaClass == "Audio/Sink" && firstSink.ID == 0 {
 				firstSink = pipewireSinkInfo{ID: n.ID, NodeName: n.NodeName, Serial: n.Serial}
+			}
+		case "PipeWire:Interface:Port":
+			if obj.Info != nil {
+				graph.portSerials[obj.ID] = propString(obj.Info.Props, "object.serial")
 			}
 		case "PipeWire:Interface:Link":
 			if obj.Info == nil {
@@ -330,13 +370,12 @@ func parsePwDumpGraph(raw []byte) pwDumpGraph {
 
 	if defaultSinkName != "" {
 		for _, n := range graph.nodes {
-			if n.NodeName == defaultSinkName {
+			if n.MediaClass == "Audio/Sink" && n.NodeName == defaultSinkName {
 				graph.defaultSink = pipewireSinkInfo{ID: n.ID, NodeName: n.NodeName, Serial: n.Serial}
 				break
 			}
 		}
-	}
-	if graph.defaultSink.ID == 0 && firstSink.ID != 0 {
+	} else if firstSink.ID != 0 {
 		graph.defaultSink = firstSink
 	}
 	return graph
@@ -379,7 +418,7 @@ func findExcludedPipeWireLinks(graph pwDumpGraph, sinkNodeID int, excludedPIDs [
 	}
 	excludedNodes := make(map[int]struct{})
 	for _, n := range graph.nodes {
-		if containsPID(excludedPIDs, n.PID) && strings.HasPrefix(n.MediaClass, "Stream/Output") {
+		if n.excludedPlayback(excludedPIDs) {
 			excludedNodes[n.ID] = struct{}{}
 		}
 	}
@@ -401,53 +440,81 @@ func findExcludedPipeWireLinks(graph pwDumpGraph, sinkNodeID int, excludedPIDs [
 // pipewireExclusion disconnects native PipeWire links from excluded PIDs into
 // the captured sink via `pw-link -d` and restores them cleanly on stop.
 type pipewireExclusion struct {
-	pwDump     string
-	pwLink     string
-	sinkNodeID int
-	pids       []int
-	removed    map[string][2]int // "outPort:inPort" -> {outPortID, inPortID}
+	pwDump  string
+	pwLink  string
+	sink    pipewireSinkInfo
+	pids    []int
+	removed map[[2]int][2]string // output/input port IDs -> original object serials
 }
 
-func applyPipeWireSelfExclusion(ctx context.Context, pwDump, pwLink string, sinkNodeID int, pids []int) *pipewireExclusion {
-	if len(pids) == 0 || sinkNodeID <= 0 {
+func applyPipeWireSelfExclusion(ctx context.Context, pwDump, pwLink string, sink pipewireSinkInfo, pids []int) *pipewireExclusion {
+	if len(pids) == 0 || sink.ID <= 0 {
 		return nil
 	}
 	e := &pipewireExclusion{
-		pwDump:     pwDump,
-		pwLink:     pwLink,
-		sinkNodeID: sinkNodeID,
-		pids:       pids,
-		removed:    map[string][2]int{},
+		pwDump:  pwDump,
+		pwLink:  pwLink,
+		sink:    sink,
+		pids:    pids,
+		removed: make(map[[2]int][2]string),
 	}
 	e.reapply(ctx)
 	return e
+}
+
+// PipeWire reuses numeric IDs as soon as a stream or device disappears.
+// Never reconnect a replacement application's ports on capture shutdown.
+func (e *pipewireExclusion) validateGraph(graph pwDumpGraph) bool {
+	if graph.portSerials == nil {
+		return false
+	}
+	for pair, serials := range e.removed {
+		if graph.portSerials[pair[0]] != serials[0] || graph.portSerials[pair[1]] != serials[1] {
+			delete(e.removed, pair)
+		}
+	}
+	for _, node := range graph.nodes {
+		if node.ID == e.sink.ID && node.MediaClass == "Audio/Sink" {
+			if e.sink.Serial != "" {
+				return e.sink.Serial == node.Serial
+			}
+			return e.sink.NodeName != "" && e.sink.NodeName == node.NodeName
+		}
+	}
+	return false
 }
 
 func (e *pipewireExclusion) reapply(ctx context.Context) {
 	if e == nil {
 		return
 	}
-	out, err := runCmdTimeout(ctx, e.pwDump)
-	if err != nil {
+	graph, ok := readPipeWireGraph(ctx, e.pwDump)
+	if !ok || !e.validateGraph(graph) {
 		return
 	}
-	graph := parsePwDumpGraph([]byte(out))
-	for _, link := range findExcludedPipeWireLinks(graph, e.sinkNodeID, e.pids) {
-		if _, err := runCmdTimeout(ctx, e.pwLink, "-d", strconv.Itoa(link.ID)); err == nil {
-			key := fmt.Sprintf("%d:%d", link.OutputPortID, link.InputPortID)
-			e.removed[key] = [2]int{link.OutputPortID, link.InputPortID}
+	for _, link := range findExcludedPipeWireLinks(graph, e.sink.ID, e.pids) {
+		pair := [2]int{link.OutputPortID, link.InputPortID}
+		serials := [2]string{graph.portSerials[pair[0]], graph.portSerials[pair[1]]}
+		if serials[0] == "" || serials[1] == "" {
+			continue
+		}
+		if _, err := runCmdTimeout(ctx, e.pwLink, "-d", strconv.Itoa(pair[0]), strconv.Itoa(pair[1])); err == nil {
+			e.removed[pair] = serials
 		}
 	}
 }
 
 func (e *pipewireExclusion) restore(ctx context.Context) {
-	if e == nil {
+	if e == nil || len(e.removed) == 0 {
 		return
 	}
-	for _, pair := range e.removed {
+	if graph, ok := readPipeWireGraph(ctx, e.pwDump); !ok || !e.validateGraph(graph) {
+		return
+	}
+	for pair := range e.removed {
 		_, _ = runCmdTimeout(ctx, e.pwLink, strconv.Itoa(pair[0]), strconv.Itoa(pair[1]))
 	}
-	e.removed = map[string][2]int{}
+	clear(e.removed)
 }
 
 // pulseExclusion tracks the null sink and moved sink-inputs created so

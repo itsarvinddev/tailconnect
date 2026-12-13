@@ -3,6 +3,7 @@ package remoteunlock
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,7 +16,38 @@ const guiCaptureRecoveryTimeout = 5 * time.Second
 // privileged helper handles input only: a launch daemon has no WindowServer
 // session and must not replace the application's ScreenCaptureKit stream.
 func (m *Manager) WrapCapturer(base capture.Capturer) capture.Capturer {
-	return &guiCapturer{base: base}
+	gui := &guiCapturer{base: base}
+	m.mu.Lock()
+	m.gui = gui
+	m.mu.Unlock()
+	return gui
+}
+
+// A previously granted peer must not control a different desktop while the
+// selected display is missing. The separately scoped locked pointer route
+// uses the signed helper's own session policy.
+func (m *Manager) waitingForDisplay() bool {
+	m.mu.Lock()
+	gui := m.gui
+	m.mu.Unlock()
+	return gui != nil && gui.HasSession() && !gui.base.IsRunning()
+}
+
+// Keep the original selection during recovery. Never trust a peer-provided
+// display ID or silently replace the selection with a newly promoted main.
+func (m *Manager) selectedDisplayID() string {
+	m.mu.Lock()
+	gui := m.gui
+	m.mu.Unlock()
+	if gui == nil {
+		return ""
+	}
+	gui.mu.Lock()
+	defer gui.mu.Unlock()
+	if !gui.running || gui.ctx == nil || gui.ctx.Err() != nil || gui.opts.AllowTestPattern || !strings.HasPrefix(gui.opts.DisplayID, "cg-") {
+		return ""
+	}
+	return gui.opts.DisplayID
 }
 
 type guiCapturer struct {
@@ -40,13 +72,30 @@ func (c *guiCapturer) ListDisplays(ctx context.Context) ([]capture.DisplayInfo, 
 func (c *guiCapturer) BuildAudioExclusion(ctx context.Context, cfg capture.AudioCaptureConfig) capture.AudioExclusionPlan {
 	return c.base.BuildAudioExclusion(ctx, cfg)
 }
-func (c *guiCapturer) IsRunning() bool {
+func (c *guiCapturer) InvalidateDisplayCache() {
+	if impl, ok := c.base.(interface{ InvalidateDisplayCache() }); ok {
+		impl.InvalidateDisplayCache()
+	}
+}
+func (c *guiCapturer) ResolveDisplayID(ctx context.Context, id string) (string, error) {
+	return capture.ResolveDisplayID(ctx, c.base, id)
+}
+func (c *guiCapturer) HasSession() bool {
 	c.mu.Lock()
-	running := c.running && c.ctx != nil && c.ctx.Err() == nil
-	c.mu.Unlock()
-	return running && c.base.IsRunning()
+	defer c.mu.Unlock()
+	return c.running && c.ctx != nil && c.ctx.Err() == nil
+}
+func (c *guiCapturer) IsRunning() bool {
+	return c.HasSession() && c.base.IsRunning()
 }
 func (c *guiCapturer) Start(ctx context.Context, opts capture.CaptureOptions) error {
+	if !opts.AllowTestPattern {
+		id, err := c.ResolveDisplayID(ctx, opts.DisplayID)
+		if err != nil {
+			return err
+		}
+		opts.DisplayID = id
+	}
 	c.opMu.Lock()
 	defer c.opMu.Unlock()
 	c.mu.Lock()

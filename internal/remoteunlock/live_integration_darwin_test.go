@@ -110,6 +110,9 @@ func TestLiveSignedHelperIntegration(t *testing.T) {
 		t.Fatal("display backend did not identify the created output as owned and virtual")
 	}
 	target := liveHelperDisplayID(t, ctx, ownedID)
+	if target != owned.CaptureID {
+		t.Fatal("virtual output no longer matches the nonmirrored display created by this process")
+	}
 
 	m := NewManager()
 	t.Cleanup(func() { _ = m.Close() })
@@ -160,8 +163,7 @@ func TestLiveSignedHelperIntegration(t *testing.T) {
 	frames, bytes := 0, 0
 	startCapture := func() {
 		t.Helper()
-		// Re-resolve immediately before capture: indexed display IDs can change
-		// after unrelated hot-plug events. Never fall back to the primary output.
+		// Confirm the exact virtual output is still active and secondary.
 		if resolved := liveHelperDisplayID(t, ctx, ownedID); resolved != target {
 			t.Fatal("display topology changed during the isolated native test")
 		}
@@ -410,8 +412,8 @@ func liveHelperAwaitInactive(t *testing.T, ctx context.Context, observer *Manage
 	}
 }
 
-// Resolve exactly the daemon's active/main-first/numeric ordering, using only
-// display metadata. The owned numeric display ID must be present and secondary.
+// Resolve the GUI bridge ID with the native number and serial. Verify the
+// caller's virtual display is still present and secondary.
 func liveHelperDisplayID(t *testing.T, ctx context.Context, owned string) string {
 	t.Helper()
 	const script = `import ctypes, json, sys
@@ -429,11 +431,13 @@ ids = (ctypes.c_uint32 * 128)()
 if cg.CGGetOnlineDisplayList(128, ids, ctypes.byref(count)) != 0:
     raise RuntimeError('display topology enumeration failed')
 main = cg.CGMainDisplayID()
-active = sorted((int(d) for d in ids[:count.value] if cg.CGDisplayIsActive(d) or d == main), key=lambda d: (d != main, d))
+cg.CGDisplaySerialNumber.argtypes = [ctypes.c_uint32]
+cg.CGDisplaySerialNumber.restype = ctypes.c_uint32
+active = {int(d) for d in ids[:count.value] if cg.CGDisplayIsActive(d)}
 owned = int(sys.argv[1])
 if owned == main or owned not in active:
     raise RuntimeError('owned virtual output is not a secondary active display')
-print(json.dumps({'id': 'display-' + str(active.index(owned))}))
+print(json.dumps({'id': f'cg-{owned}-{cg.CGDisplaySerialNumber(owned)}'}))
 `
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -443,7 +447,7 @@ print(json.dumps({'id': 'display-' + str(active.index(owned))}))
 			var result struct {
 				ID string `json:"id"`
 			}
-			if err := json.Unmarshal(out, &result); err != nil || !strings.HasPrefix(result.ID, "display-") || result.ID == "display-0" {
+			if err := json.Unmarshal(out, &result); err != nil || !capture.MacDisplayMatches(result.ID, owned) {
 				t.Fatal("invalid owned virtual display topology metadata")
 			}
 			return result.ID

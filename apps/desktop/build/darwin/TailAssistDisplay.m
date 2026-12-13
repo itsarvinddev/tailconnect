@@ -55,8 +55,8 @@ static NSDictionary *DisplayInfo(CGDirectDisplayID display) {
  if(current)CGDisplayModeRelease(current);return result;
 }
 static NSArray *Displays(void){
- uint32_t count=0;CGError err=CGGetOnlineDisplayList(0,NULL,&count);if(err!=kCGErrorSuccess)return @[];
- CGDirectDisplayID *ids=calloc(MAX(1,count),sizeof(CGDirectDisplayID));
+ uint32_t count=0;CGError err=CGGetOnlineDisplayList(0,NULL,&count);if(err!=kCGErrorSuccess||count==0||count>128)return @[];
+ CGDirectDisplayID *ids=calloc(count,sizeof(CGDirectDisplayID));if(!ids)return @[];
  err=CGGetOnlineDisplayList(count,ids,&count);NSMutableArray *results=[NSMutableArray array];
  if(err==kCGErrorSuccess){for(uint32_t i=0;i<count;i++){[results addObject:DisplayInfo(ids[i])];}}
  free(ids);return results;
@@ -122,7 +122,13 @@ static NSString *HandleDisplayRequest(NSDictionary *request,id *data) {
   if(!active){[owned removeObjectForKey:newKey];return @"WindowServer did not activate the virtual display.";}
   BOOL desired=ModeIs(active,w,h,scale,hz);CGDisplayModeRelease(active);
   if(!desired){NSString *error=ActivateMode(display.displayID,w,h,scale,hz);if(error){[owned removeObjectForKey:newKey];return error;}}
-  *data=DisplayInfo(display.displayID);return nil;
+  // Never identify a mirrored output as a private recovery target. Pin the
+  // serial here so a reused WindowServer number cannot pass verification.
+  NSMutableDictionary *info=[DisplayInfo(display.displayID) mutableCopy];
+  uint32_t serial=CGDisplaySerialNumber(display.displayID);
+  if(serial && !CGDisplayIsInMirrorSet(display.displayID))
+   info[@"capture_id"]=[NSString stringWithFormat:@"cg-%u-%u",display.displayID,serial];
+  *data=info;return nil;
  }
  if([action isEqual:@"mode"]){
   NSScanner *scanner=[NSScanner scannerWithString:key?:@""];unsigned long long raw=0;

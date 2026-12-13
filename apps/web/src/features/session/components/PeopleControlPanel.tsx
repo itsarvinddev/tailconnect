@@ -1,7 +1,9 @@
 import type { MeetParticipant, Room, RoomStatsResponse } from '@tailassist/protocol';
 import { Lock, LockOpen, Mic, MicOff, MousePointer2, UserX, Video, VideoOff } from 'lucide-react';
+import { MacControlLimit } from '../../../components/capture/MacControlLimit';
 import { defaultActorColor } from '../../../lib/annotations';
 import { api, type LocalShareStatusResponse } from '../../../lib/api';
+import { isMacControlRestricted, macControlLimit } from '../../../lib/hostServices';
 import { participantInitials } from '../../../lib/meet';
 import type { MeetLocalState } from '../../../lib/webrtc';
 
@@ -78,6 +80,9 @@ export function PeopleControlPanel({
   onRequestControl,
   onRevoke,
 }: PeopleControlPanelProps) {
+  const controlLimit = macControlLimit(inputBackend, localInputReady);
+  // Remote unlock keeps full keyboard and mouse control on the lock screen.
+  const fullControl = localInputReady && !isMacControlRestricted(controlLimit);
   return (
     <div className="flex-1 space-y-4 overflow-y-auto p-3.5">
       <div className="flex items-center justify-between">
@@ -112,7 +117,7 @@ export function PeopleControlPanel({
         </div>
         <p className="text-[11px] leading-relaxed text-ink-3">
           {isMeSharing
-            ? 'Grant or revoke mouse & keyboard control to any member below, or click Stop Share anytime.'
+            ? 'Grant or revoke control below, or click Stop Share anytime.'
             : 'Any member can share their screen and allow remote control in either direction without rejoining.'}
         </p>
       </div>
@@ -124,29 +129,35 @@ export function PeopleControlPanel({
             <span className="font-medium text-ink">This Computer’s Control Engine</span>
             <span
               className={`inline-flex items-center gap-1.5 font-mono text-[10.5px] ${
-                localInputReady ? 'text-live-text' : 'text-warn-text'
+                fullControl ? 'text-live-text' : 'text-warn-text'
               }`}
             >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${localInputReady ? 'bg-live' : 'bg-warn'}`}
-              />
-              {localInputReady ? 'Ready' : 'Setup Needed'}
+              <span className={`h-1.5 w-1.5 rounded-full ${fullControl ? 'bg-live' : 'bg-warn'}`} />
+              {controlLimit ? (
+                <MacControlLimit limit={controlLimit} />
+              ) : localInputReady ? (
+                'Ready'
+              ) : (
+                'Setup Needed'
+              )}
             </span>
           </div>
           <p className="mt-1 font-mono text-[10.5px] text-ink-3">
             {inputBackend || 'native'}
             {isHost && roomStats?.injected_events ? ` · ${roomStats.injected_events} events` : ''}
           </p>
-          {!localInputReady && inputHint && (
+          {!fullControl && inputHint && (
             <div className="mt-1.5 space-y-1.5">
               <p className="text-warn-text">{inputHint}</p>
-              <button
-                type="button"
-                onClick={() => void api.openSystemSettings('accessibility').catch(() => {})}
-                className="inline-flex h-6 items-center gap-1 rounded border border-warn/40 bg-warn-soft px-2 text-[10.5px] font-medium text-warn-text transition hover:bg-warn/25"
-              >
-                Open Accessibility Settings
-              </button>
+              {!localInputReady && !controlLimit && (
+                <button
+                  type="button"
+                  onClick={() => void api.openSystemSettings('accessibility').catch(() => {})}
+                  className="inline-flex h-6 items-center gap-1 rounded border border-warn/40 bg-warn-soft px-2 text-[10.5px] font-medium text-warn-text transition hover:bg-warn/25"
+                >
+                  Open Accessibility Settings
+                </button>
+              )}
             </div>
           )}
           {isHost && roomStats?.last_input_error && (

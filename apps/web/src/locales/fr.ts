@@ -19,7 +19,14 @@ export const fr: LocaleDict = {
   'session.videoStartsAutomatically': 'La vidéo démarre dès que l’hôte choisit un écran.',
   'session.dropFilesHint': 'Déposez des fichiers ici à tout moment pour les envoyer à l’hôte.',
   'session.viewOnly': 'Affichage seul',
-  'session.controlOn': 'Contrôle activé',
+  'session.controlOn': 'Contrôle autorisé',
+  'session.lockedPointerMoved':
+    'macOS a accepté un déplacement du pointeur sur l’écran verrouillé. Sa visibilité sur le Mac reste à confirmer.',
+  'session.remoteUnlockNotice':
+    'Ce Mac est verrouillé. Saisissez son mot de passe pour le déverrouiller.',
+  'session.windowDropPaste': 'Coller dans {app}',
+  'session.windowDropPasteHere': 'Coller ici',
+  'session.windowDropDesktop': 'Bureau',
   'session.direct': 'Direct',
   'session.relay': 'Relais',
   'session.fitToScreen': 'Ajuster à l’écran',
@@ -34,6 +41,22 @@ export const fr: LocaleDict = {
   'session.privacyScreen': 'Écran de confidentialité',
   'session.privacyScreenOn': 'Écran de confidentialité activé',
   'session.privacyScreenEnable': 'Activer l’écran de confidentialité (masquer l’écran hôte)',
+  'session.matchScreen': 'Adapter à mon écran',
+  'session.ctrlAltDel': 'Envoyer Ctrl+Alt+Suppr à l’hôte',
+  'session.restoreScreen': 'Restaurer l’affichage de l’hôte',
+  'session.displayRestored': 'Affichage de l’hôte restauré',
+  'session.displayNothingToRestore': 'Aucun affichage adapté à restaurer.',
+  'session.displayChangedElsewhere':
+    'L’affichage de l’hôte a été modifié après l’adaptation ; il a donc été laissé tel quel.',
+  'session.displayMatchUnsupported': 'Cet hôte ne peut pas changer son mode d’affichage.',
+  'session.displayMatchRefused':
+    'Seule la personne qui contrôle l’écran de l’hôte peut changer son affichage.',
+  'session.displayMatchInvalid':
+    'La taille de votre écran ne peut pas servir de mode d’affichage pour l’hôte.',
+  'session.displayBusy': 'Un autre changement d’affichage est en cours. Réessayez dans un instant.',
+  'session.displayMatchFailed': 'Impossible de modifier l’affichage de l’hôte.',
+  'session.displayMatchNoReply':
+    'L’hôte n’a pas répondu. Une mise à jour est peut-être nécessaire.',
   'session.privacyScreenDisable': 'Désactiver l’écran de confidentialité',
   'session.privacyScreenError': 'Impossible de modifier l’écran de confidentialité',
 
@@ -60,6 +83,11 @@ export const fr: LocaleDict = {
   'touch.hint.twoFingerTap': 'Toucher à deux doigts pour un clic droit',
   'touch.hint.pinch': 'Pincer pour zoomer, deux doigts pour défiler',
   'touch.hint.title': 'Commandes tactiles',
+  'clipboardOffer.single': 'Copié sur {host} : {name} ({size})',
+  'clipboardOffer.multiple': 'Copié sur {host} : {count} fichiers ({size})',
+  'clipboardOffer.download': 'Télécharger',
+  'clipboardOffer.dismiss': 'Ignorer',
+  'clipboardOffer.unknownHost': 'l’hôte',
 
   'hud.title': 'Statistiques du flux',
   'hud.codec': 'Codec',
@@ -147,6 +175,7 @@ export const fr: LocaleDict = {
   'quality.high': 'Nette (4K/60)',
   'quality.balanced': 'Équilibrée (1080p)',
   'quality.low': 'Basse (720p/15)',
+  'quality.saver': 'Économie de données (30fps)',
   'quality.clarity': 'Netteté texte (5fps)',
   'shot.capture': 'Enregistrer capture PNG',
   'shot.saved': 'Capture enregistrée ({width}×{height})',

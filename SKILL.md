@@ -48,7 +48,7 @@ Supported hosts: Linux (Wayland PipeWire + X11), macOS, Windows.
 | `TAILASSIST_TURN_URLS` / `_USERNAME` / `_CREDENTIAL` | TURN relay for hard NAT                                           |
 | `TAILASSIST_FORCE_RELAY`                             | Force TURN relay                                                  |
 | `TAILASSIST_HOST_LOGINS`                             | Extra tailnet logins allowed to use host-only routes              |
-| `TAILASSIST_TRANSFER_DESTINATIONS`                   | `downloads,desktop,clipboard` (default) or `none`                 |
+| `TAILASSIST_TRANSFER_DESTINATIONS`                   | `downloads,desktop,clipboard,window` (default) or `none`          |
 | `TAILASSIST_NO_TELEMETRY` / `DO_NOT_TRACK`           | Unconditionally disable telemetry                                 |
 
 ## 3. Handoff (never stop at "installed")

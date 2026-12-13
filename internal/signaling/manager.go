@@ -63,6 +63,7 @@ type Manager struct {
 	defaultTTL time.Duration
 	now        func() time.Time
 	rooms      map[string]*roomRecord
+	open       map[string]*roomRecord // omits closed history from periodic scans
 }
 
 // NewManager constructs a ready-to-use signaling Manager.
@@ -81,6 +82,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		defaultTTL: cfg.DefaultTTL,
 		now:        cfg.Now,
 		rooms:      make(map[string]*roomRecord),
+		open:       make(map[string]*roomRecord),
 	}
 }
 
@@ -160,6 +162,7 @@ func (m *Manager) CreateRoom(req protocol.CreateRoomRequest) (protocol.Room, err
 
 	m.mu.Lock()
 	m.rooms[roomID] = rec
+	m.open[roomID] = rec
 	snap := m.snapshotLocked(rec)
 	m.mu.Unlock()
 
@@ -169,16 +172,15 @@ func (m *Manager) CreateRoom(req protocol.CreateRoomRequest) (protocol.Room, err
 // ListRooms returns all active (non-closed, non-expired) rooms ordered newest first.
 func (m *Manager) ListRooms() []protocol.Room {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-
 	now := m.now()
-	out := make([]protocol.Room, 0, len(m.rooms))
-	for _, rec := range m.rooms {
-		if rec.room.Closed || now.After(rec.room.ExpiresAt) {
+	out := make([]protocol.Room, 0, len(m.open))
+	for _, rec := range m.open {
+		if rec.room.Closed || !now.Before(rec.room.ExpiresAt) {
 			continue
 		}
 		out = append(out, m.snapshotLocked(rec))
 	}
+	m.mu.RUnlock()
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].CreatedAt.After(out[j].CreatedAt)
 	})
@@ -187,7 +189,43 @@ func (m *Manager) ListRooms() []protocol.Room {
 
 // ActiveRoomCount returns the count of active rooms.
 func (m *Manager) ActiveRoomCount() int {
-	return len(m.ListRooms())
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	now := m.now()
+	n := 0
+	for _, rec := range m.open {
+		if !rec.room.Closed && now.Before(rec.room.ExpiresAt) {
+			n++
+		}
+	}
+	return n
+}
+
+// activeRoomIDs skips roster construction for background work.
+func (m *Manager) activeRoomIDs() []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	now := m.now()
+	ids := make([]string, 0, len(m.open))
+	for id, rec := range m.open {
+		if now.Before(rec.room.ExpiresAt) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func (m *Manager) expiredRoomIDs() []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	now := m.now()
+	var expired []string
+	for id, rec := range m.open {
+		if !now.Before(rec.room.ExpiresAt) {
+			expired = append(expired, id)
+		}
+	}
+	return expired
 }
 
 // SetRoomRequirePIN toggles whether new participants must enter the 6-digit
@@ -220,6 +258,51 @@ func (m *Manager) GetRoom(roomID string) (protocol.Room, error) {
 	return m.snapshotLocked(rec), nil
 }
 
+// lookupRoomMember copies open-room metadata (no roster or counts) and one
+// member under the same lock. A missing member has an empty ID so callers can
+// authenticate the room token before revealing whether the member exists.
+func (m *Manager) lookupRoomMember(roomID, participantID string) (protocol.Room, protocol.Participant, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rec, err := m.getOpenRoomLocked(roomID)
+	if err != nil {
+		return protocol.Room{}, protocol.Participant{}, err
+	}
+	if p := rec.participants[participantID]; p != nil {
+		return rec.room, *p, nil
+	}
+	return rec.room, protocol.Participant{}, nil
+}
+
+func (m *Manager) isApproved(roomID, peerID string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rec, err := m.getOpenRoomLocked(roomID)
+	if err != nil {
+		return false
+	}
+	p := rec.participants[canonicalActorID(peerID)]
+	return p != nil && p.ApprovalState == protocol.ApprovalApproved
+}
+
+// approvedGrants returns only approved actor IDs and their host input grants.
+// Absence and a view-only grant are distinct.
+func (m *Manager) approvedGrants(roomID string) map[string]bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rec, err := m.getOpenRoomLocked(roomID)
+	if err != nil {
+		return nil
+	}
+	grants := make(map[string]bool, len(rec.participants))
+	for id, p := range rec.participants {
+		if p.ApprovalState == protocol.ApprovalApproved {
+			grants[id] = p.InputGranted
+		}
+	}
+	return grants
+}
+
 // FindRoomByPIN finds the newest active (non-closed, non-expired) room matching
 // the provided 6-digit PIN using constant-time comparison. DirectRemote rooms
 // and rooms that do not require a PIN are never discoverable by PIN; when
@@ -234,8 +317,8 @@ func (m *Manager) FindRoomByPIN(pin string, funnelOnly bool) (protocol.Room, err
 
 	now := m.now()
 	var matched *roomRecord
-	for _, rec := range m.rooms {
-		if rec.room.Closed || now.After(rec.room.ExpiresAt) || rec.room.DirectRemote || !rec.room.RequirePIN {
+	for _, rec := range m.open {
+		if rec.room.Closed || !now.Before(rec.room.ExpiresAt) || rec.room.DirectRemote || !rec.room.RequirePIN {
 			continue
 		}
 		if funnelOnly && rec.room.Mode != protocol.RoomModeGuestFunnel {
@@ -285,6 +368,29 @@ func (m *Manager) CloseRoomWithSummary(roomID string) (protocol.Room, RoomCloseS
 	if !ok {
 		return protocol.Room{}, RoomCloseSummary{}, ErrRoomNotFound
 	}
+	room, summary := m.closeRoomLocked(rec)
+	return room, summary, nil
+}
+
+// A direct room can be shared by several own-device sessions. Check and
+// close under the RequestJoin lock, counting a join still awaiting approval.
+func (m *Manager) closeDirectRoomIfEmpty(roomID string) (protocol.Room, RoomCloseSummary, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.open[roomID]
+	if rec == nil || !rec.room.DirectRemote {
+		return protocol.Room{}, RoomCloseSummary{}, false
+	}
+	for _, p := range rec.participants {
+		if p.Role != protocol.RoleHost && p.ApprovalState != protocol.ApprovalRevoked {
+			return protocol.Room{}, RoomCloseSummary{}, false
+		}
+	}
+	room, summary := m.closeRoomLocked(rec)
+	return room, summary, true
+}
+
+func (m *Manager) closeRoomLocked(rec *roomRecord) (protocol.Room, RoomCloseSummary) {
 	now := m.now()
 	summary := RoomCloseSummary{
 		AlreadyClosed: rec.room.Closed,
@@ -296,6 +402,7 @@ func (m *Manager) CloseRoomWithSummary(roomID string) (protocol.Room, RoomCloseS
 		summary.Duration = 0
 	}
 	rec.room.Closed = true
+	delete(m.open, rec.room.ID)
 	for _, p := range rec.participants {
 		if p.Role != protocol.RoleHost {
 			p.ApprovalState = protocol.ApprovalRevoked
@@ -303,7 +410,7 @@ func (m *Manager) CloseRoomWithSummary(roomID string) (protocol.Room, RoomCloseS
 			p.UpdatedAt = now
 		}
 	}
-	return m.snapshotLocked(rec), summary, nil
+	return m.snapshotLocked(rec), summary
 }
 
 // RequestJoin validates the room token and 6-digit PIN and enters a participant
@@ -420,8 +527,15 @@ func (m *Manager) ApproveParticipant(roomID string, req protocol.ApproveParticip
 
 // RevokeParticipant denies or kicks a participant and immediately revokes input.
 func (m *Manager) RevokeParticipant(roomID string, req protocol.RevokeParticipantRequest) (protocol.Participant, error) {
+	p, _, err := m.revokeParticipant(roomID, req)
+	return p, err
+}
+
+// Observe prior membership atomically so a denied join never generates
+// a room-wide departure notification.
+func (m *Manager) revokeParticipant(roomID string, req protocol.RevokeParticipantRequest) (protocol.Participant, bool, error) {
 	if err := req.Validate(); err != nil {
-		return protocol.Participant{}, err
+		return protocol.Participant{}, false, err
 	}
 
 	m.mu.Lock()
@@ -429,16 +543,17 @@ func (m *Manager) RevokeParticipant(roomID string, req protocol.RevokeParticipan
 
 	rec, ok := m.rooms[roomID]
 	if !ok {
-		return protocol.Participant{}, ErrRoomNotFound
+		return protocol.Participant{}, false, ErrRoomNotFound
 	}
 	p, ok := rec.participants[req.ParticipantID]
 	if !ok {
-		return protocol.Participant{}, ErrParticipantNotFound
+		return protocol.Participant{}, false, ErrParticipantNotFound
 	}
+	wasApproved := p.ApprovalState == protocol.ApprovalApproved
 	p.ApprovalState = protocol.ApprovalRevoked
 	p.InputGranted = false
 	p.UpdatedAt = m.now()
-	return *p, nil
+	return *p, wasApproved, nil
 }
 
 // SetParticipantInputGrant updates an approved participant's remote input control
@@ -490,7 +605,7 @@ func (m *Manager) RevokeAllInputGrants() int {
 
 	now := m.now()
 	revoked := 0
-	for _, rec := range m.rooms {
+	for _, rec := range m.open {
 		for _, p := range rec.participants {
 			if p.Role != protocol.RoleHost && p.InputGranted {
 				p.InputGranted = false
@@ -510,7 +625,7 @@ func (m *Manager) getOpenRoomLocked(roomID string) (*roomRecord, error) {
 	if rec.room.Closed {
 		return nil, ErrRoomClosed
 	}
-	if m.now().After(rec.room.ExpiresAt) {
+	if !m.now().Before(rec.room.ExpiresAt) {
 		return nil, ErrRoomExpired
 	}
 	return rec, nil
@@ -531,11 +646,11 @@ func (m *Manager) snapshotLocked(rec *roomRecord) protocol.Room {
 		}
 	}
 	sort.Slice(participants, func(i, j int) bool {
-		if participants[i].Role == protocol.RoleHost {
-			return true
+		if (participants[i].Role == protocol.RoleHost) != (participants[j].Role == protocol.RoleHost) {
+			return participants[i].Role == protocol.RoleHost
 		}
-		if participants[j].Role == protocol.RoleHost {
-			return false
+		if participants[i].JoinedAt.Equal(participants[j].JoinedAt) {
+			return participants[i].ID < participants[j].ID
 		}
 		return participants[i].JoinedAt.Before(participants[j].JoinedAt)
 	})

@@ -29,7 +29,13 @@ export const en = {
   'session.videoStartsAutomatically': 'Video starts the moment the host picks a display.',
   'session.dropFilesHint': 'Drop files here anytime to send them to the host.',
   'session.viewOnly': 'View Only',
-  'session.controlOn': 'Control On',
+  'session.controlOn': 'Control granted',
+  'session.lockedPointerMoved':
+    'macOS accepted a pointer move while locked. Visibility on the Mac is unconfirmed.',
+  'session.remoteUnlockNotice': 'This Mac is locked. Type its password to unlock it.',
+  'session.windowDropPaste': 'Paste into {app}',
+  'session.windowDropPasteHere': 'Paste here',
+  'session.windowDropDesktop': 'Desktop',
   'session.direct': 'Direct',
   'session.relay': 'Relay',
   'session.fitToScreen': 'Fit to screen',
@@ -44,6 +50,19 @@ export const en = {
   'session.privacyScreen': 'Privacy Screen',
   'session.privacyScreenOn': 'Privacy Screen On',
   'session.privacyScreenEnable': 'Enable Privacy Screen (blank host display)',
+  'session.matchScreen': 'Match my screen',
+  'session.ctrlAltDel': 'Send Ctrl+Alt+Del to the host',
+  'session.restoreScreen': 'Restore host display',
+  'session.displayRestored': 'Host display restored',
+  'session.displayNothingToRestore': 'There is no matched display to restore.',
+  'session.displayChangedElsewhere':
+    'The host display was changed after the match, so it was left as it is.',
+  'session.displayMatchUnsupported': 'This host cannot change its display mode.',
+  'session.displayMatchRefused': 'Only someone controlling the host screen can change its display.',
+  'session.displayMatchInvalid': 'Your screen size cannot be used as a host display mode.',
+  'session.displayBusy': 'Another display change is in progress. Try again shortly.',
+  'session.displayMatchFailed': 'The host display could not be changed.',
+  'session.displayMatchNoReply': 'The host did not answer. It may need an update.',
   'session.privacyScreenDisable': 'Disable Privacy Screen',
   'session.privacyScreenError': 'Unable to update Privacy Screen',
 
@@ -71,6 +90,11 @@ export const en = {
   'touch.hint.twoFingerTap': 'Two-finger tap for right click',
   'touch.hint.pinch': 'Pinch to zoom, two fingers to scroll',
   'touch.hint.title': 'Touch controls',
+  'clipboardOffer.single': 'Copied on {host}: {name} ({size})',
+  'clipboardOffer.multiple': 'Copied on {host}: {count} files ({size})',
+  'clipboardOffer.download': 'Download',
+  'clipboardOffer.dismiss': 'Dismiss',
+  'clipboardOffer.unknownHost': 'the host',
 
   // ── Stream statistics HUD ────────────────────────────────────────────────
   'hud.title': 'Stream stats',
@@ -167,6 +191,7 @@ export const en = {
   'quality.ultra': 'Ultra (120fps)',
   'quality.high': 'Crisp (4K/60)',
   'quality.balanced': 'Balanced (1080p)',
+  'quality.saver': 'Data saver (30fps)',
   'quality.low': 'Low (720p/15)',
   'quality.clarity': 'Text clarity (5fps)',
   'shot.capture': 'Save PNG screenshot',
@@ -191,6 +216,45 @@ export const en = {
   'shortcuts.escape': 'Exit tool or close dialog',
   'shortcuts.note':
     'Shortcuts pause automatically while typing or during active remote keyboard control.',
+  'host.macUnlock': 'Unlock Mac',
+  'host.macUnlockChoose': 'Choose an online Mac by its system Tailscale IP',
+  'host.macUnlockSetup':
+    'Enable Screen Sharing on the Mac for your account only. Leave the separate VNC password option off.',
+  'host.macUnlockPrivacy':
+    'Stop other screen sharing and recording before you sign in. Use your Mac account in the embedded sign-in window.',
+  'host.macUnlockOpen': 'Start Mac session',
+  'host.macViewerOpen': 'Mac session open',
+  'host.macUnlockLaunched': 'Mac sign-in',
+  'host.macViewerRelock': 'Disconnecting may lock the Mac again.',
+  'host.macViewerElsewhere':
+    'A Mac session is active outside this tab. You can disconnect it here.',
+  'host.macViewerDisconnect': 'Disconnect',
+  'host.macViewerClosed': 'Session ended. The Mac may have locked again.',
+  'host.macViewerSignInFailed':
+    'The session ended before sign-in. Check that your Mac account has Screen Sharing access and try again.',
+  'host.macViewerStatusFailed':
+    'Could not check the session status. Check the local TailAssist app.',
+  'host.macViewerDisconnectFailed': 'Could not confirm disconnection. Try again.',
+  'host.macUnlockEmpty':
+    'No online Macs found. Sign in to the system Tailscale app on both devices with the same account.',
+  'host.macUnlockUnavailable': 'Check that the system Tailscale app is connected on this computer.',
+  'host.macUnlockBusy': 'End active rooms, stop sharing and close any open viewer.',
+  'host.macUnlockIdentity':
+    'The Mac’s identity could not be verified. Refresh the list and check your account.',
+  'host.macUnlockViewer': 'This TailAssist installation cannot open the built-in Mac viewer.',
+  'host.macUnlockUnreachable':
+    'Cannot reach Screen Sharing. Check the Mac is awake, sharing is enabled and your tailnet allows this connection.',
+  'host.macUnlockUnsupported': 'This service must require Mac account authentication.',
+  'host.macUnlockFailed': 'Could not start the connection. Check your local desktop and retry.',
+  'host.macLock': 'Mac lock screen',
+  'host.macLockDescription':
+    'When locked, the optional helper accepts only pointer movement requests approved by the host. The pointer may stay hidden. It cannot click, type or sign in. Panic Cut revokes access.',
+  'host.controlUnavailable': 'Control unavailable',
+  'host.pointerActive': 'Pointer requests only',
+  'host.remoteUnlock': 'Remote unlock',
+  'host.remoteUnlockDescription':
+    'Your own devices and people you approve for control can see the lock screen and type on it. They still need the Mac password; TailAssist does not store it.',
+  'host.remoteUnlockActive': 'Locked · Remote unlock on',
   'host.secureDesktop': 'Lock screen and administrator prompts',
   'host.refresh': 'Refresh',
   'host.secureDescription':
@@ -201,6 +265,8 @@ export const en = {
   'host.notInstalled': 'Not installed',
   'host.serviceConsent':
     'Allow TailAssist to install its system service on this device. The operating system will request approval.',
+  'host.serviceConsentWindows':
+    'Allow TailAssist to install its system service on this device. Windows will request approval. So that people you allow to unlock this computer can send Ctrl+Alt+Del, setup also lets services send it (SoftwareSASGeneration) if Windows does not already allow this; removing the service restores the previous setting.',
   'host.installService': 'Install system service',
   'host.openSettings': 'Open system settings',
   'host.removeService': 'Remove system service',
@@ -211,6 +277,14 @@ export const en = {
     'Install this verified version and restart TailAssist. Close all active rooms first.',
   'host.preparingUpdate': 'Verifying and preparing…',
   'host.installUpdate': 'Install {version} and restart',
+  'host.prepareDisplay': 'Prepare for closed lid',
+  'host.closedLidHint':
+    'Before closing the lid, connect power, an external display, a keyboard and a mouse. Locking or sleeping pauses sharing.',
+  'host.displayRecoveryConsent':
+    'Create a temporary, unmirrored 1280 × 720 display and select it for the next share. macOS may move windows onto it.',
+  'host.displayRecovered': 'Selected {name}. Check its contents and start sharing when ready.',
+  'host.displayUnverified':
+    'Could not confirm the new display selection. Refresh and check the selected display before sharing.',
   'host.driverConsent':
     'Allow installation of the verified virtual display driver. Windows will request administrator approval.',
   'host.installDriver': 'Install virtual display driver',
@@ -219,6 +293,7 @@ export const en = {
   'host.displayManagement': 'Display management',
   'host.refreshDisplays': 'Refresh display modes',
   'host.displayRemoved': 'Virtual display removed',
+  'host.displayStartsWhenShared': 'Starts when you share this display',
   'host.displayModeApplied': 'Display mode applied',
   'host.noMatchingMode': 'This display does not advertise a mode matching your screen.',
   'host.displayMatched': 'Display now matches your screen',

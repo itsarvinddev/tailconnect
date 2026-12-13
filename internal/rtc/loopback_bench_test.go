@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"runtime"
 	"slices"
@@ -119,35 +118,41 @@ func setupLoopbackH264Rig(tb testing.TB, viewerCount int, targetFramesPerViewer 
 	tb.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 
-	var (
-		mu      sync.Mutex
-		viewers = make(map[string]*loopbackViewer, viewerCount)
-	)
-
-	hostMgr := NewManager(ManagerConfig{
-		OnICECandidate: func(_, peerID, candidateJSON string) {
-			mu.Lock()
-			v := viewers[peerID]
-			mu.Unlock()
-			if v == nil {
-				return
-			}
-			// Parse JSON candidate from Manager and trickle to viewer PC.
-			var init webrtc.ICECandidateInit
-			if err := jsonUnmarshalCandidate(candidateJSON, &init); err == nil && init.Candidate != "" {
-				_ = v.pc.AddICECandidate(init)
-			}
-		},
-	})
+	hostMgr := NewManager(ManagerConfig{})
 	hostMgr.SetPreferredVideoCodec("h264")
-
 	list := make([]*loopbackViewer, 0, viewerCount)
+	cleanup := func() {
+		cancel()
+		for _, v := range list {
+			_ = v.pc.Close()
+		}
+		_ = hostMgr.Close()
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			cleanup()
+		}
+	}()
+
+	// This measures streaming, not setup. Exchanging complete descriptions
+	// avoids losing trickled candidates before the other end has a session
+	// or a remote description. Both sides finish before the timer starts.
+	gather := func(pc *webrtc.PeerConnection) webrtc.SessionDescription {
+		tb.Helper()
+		select {
+		case <-webrtc.GatheringCompletePromise(pc):
+			return *pc.LocalDescription()
+		case <-ctx.Done():
+			tb.Fatal("timed out gathering loopback ICE candidates")
+			return webrtc.SessionDescription{}
+		}
+	}
+
 	for i := 0; i < viewerCount; i++ {
 		pid := fmt.Sprintf("p_viewer_%d", i)
 		pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
 		if err != nil {
-			cancel()
-			_ = hostMgr.Close()
 			tb.Fatalf("viewer NewPeerConnection: %v", err)
 		}
 
@@ -155,23 +160,17 @@ func setupLoopbackH264Rig(tb testing.TB, viewerCount int, targetFramesPerViewer 
 		if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
 			Direction: webrtc.RTPTransceiverDirectionRecvonly,
 		}); err != nil {
-			cancel()
 			_ = pc.Close()
-			_ = hostMgr.Close()
 			tb.Fatalf("viewer AddTransceiverFromKind(video): %v", err)
 		}
 		if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{
 			Direction: webrtc.RTPTransceiverDirectionRecvonly,
 		}); err != nil {
-			cancel()
 			_ = pc.Close()
-			_ = hostMgr.Close()
 			tb.Fatalf("viewer AddTransceiverFromKind(audio): %v", err)
 		}
 		if _, err := pc.CreateDataChannel(string(ChannelControl), nil); err != nil {
-			cancel()
 			_ = pc.Close()
-			_ = hostMgr.Close()
 			tb.Fatalf("viewer CreateDataChannel: %v", err)
 		}
 
@@ -191,19 +190,13 @@ func setupLoopbackH264Rig(tb testing.TB, viewerCount int, targetFramesPerViewer 
 			}
 		})
 
-		pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-			if c == nil {
-				return
-			}
-			_ = hostMgr.HandleICECandidate(ctx, "rm_loopback_bench", pid, c.ToJSON().Candidate)
-		})
-
 		pc.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 			if remote.Kind() != webrtc.RTPCodecTypeVideo {
 				return
 			}
 			trackOnce.Do(func() { close(v.trackReady) })
 			var pendingSendNs int64 = -1
+			var pendingTimestamp uint32
 			for {
 				pkt, _, err := remote.ReadRTP()
 				if err != nil {
@@ -212,8 +205,9 @@ func setupLoopbackH264Rig(tb testing.TB, viewerCount int, targetFramesPerViewer 
 				v.rtpPackets.Add(1)
 				if ts, ok := extractSEISendOffsetNs(pkt.Payload); ok {
 					pendingSendNs = ts
+					pendingTimestamp = pkt.Timestamp
 				}
-				if pkt.Marker && pendingSendNs >= 0 {
+				if pkt.Marker && pendingSendNs >= 0 && pkt.Timestamp == pendingTimestamp {
 					lat := time.Since(epoch) - time.Duration(pendingSendNs)
 					if lat < 0 {
 						lat = 0
@@ -230,31 +224,24 @@ func setupLoopbackH264Rig(tb testing.TB, viewerCount int, targetFramesPerViewer 
 			}
 		})
 
-		mu.Lock()
-		viewers[pid] = v
-		mu.Unlock()
 		list = append(list, v)
 
 		offer, err := pc.CreateOffer(nil)
 		if err != nil {
-			cancel()
 			tb.Fatalf("viewer CreateOffer: %v", err)
 		}
 		if err := pc.SetLocalDescription(offer); err != nil {
-			cancel()
 			tb.Fatalf("viewer SetLocalDescription: %v", err)
 		}
-		answerSDP, err := hostMgr.HandleOffer(ctx, "rm_loopback_bench", pid, offer.SDP)
-		if err != nil {
-			cancel()
+		if _, err := hostMgr.HandleOffer(ctx, "rm_loopback_bench", pid, gather(pc).SDP); err != nil {
 			tb.Fatalf("host HandleOffer(%s): %v", pid, err)
 		}
-		if err := pc.SetRemoteDescription(webrtc.SessionDescription{
-			Type: webrtc.SDPTypeAnswer,
-			SDP:  answerSDP,
-		}); err != nil {
-			cancel()
-			tb.Fatalf("viewer SetRemoteDescription(%s): %v", pid, err)
+		hostPeer := hostMgr.getPeer("rm_loopback_bench", pid)
+		if hostPeer == nil {
+			tb.Fatalf("missing host session for %s", pid)
+		}
+		if err := pc.SetRemoteDescription(gather(hostPeer.pc)); err != nil {
+			tb.Fatalf("viewer SetRemoteDescription: %v", err)
 		}
 	}
 
@@ -263,7 +250,6 @@ func setupLoopbackH264Rig(tb testing.TB, viewerCount int, targetFramesPerViewer 
 		select {
 		case <-v.connected:
 		case <-ctx.Done():
-			cancel()
 			tb.Fatalf("timed out waiting for viewer %s to connect", v.peerID)
 		}
 	}
@@ -282,7 +268,7 @@ func setupLoopbackH264Rig(tb testing.TB, viewerCount int, targetFramesPerViewer 
 			case <-warmupStop:
 				return
 			case <-ticker.C:
-				hostMgr.BroadcastVideoFrame("h264", warmupFrame, 16*time.Millisecond)
+				hostMgr.BroadcastVideoFrame("h264", warmupFrame, 16*time.Millisecond, true)
 			}
 		}
 	}()
@@ -292,37 +278,19 @@ func setupLoopbackH264Rig(tb testing.TB, viewerCount int, targetFramesPerViewer 
 		case <-v.trackReady:
 		case <-ctx.Done():
 			close(warmupStop)
-			cancel()
 			tb.Fatalf("timed out waiting for OnTrack on viewer %s", v.peerID)
 		}
 	}
 	close(warmupStop)
 
-	cleanup := func() {
-		cancel()
-		for _, v := range list {
-			_ = v.pc.Close()
-		}
-		_ = hostMgr.Close()
-	}
+	ready = true
 	return hostMgr, list, cleanup
-}
-
-func jsonUnmarshalCandidate(raw string, out *webrtc.ICECandidateInit) error {
-	if len(raw) == 0 {
-		return nil
-	}
-	if raw[0] != '{' {
-		out.Candidate = raw
-		return nil
-	}
-	return json.Unmarshal([]byte(raw), out)
 }
 
 // TestPionLoopback_4K60MultiViewerRTPLatencyHistogram spins up 4 real in-process
 // Pion WebRTC PeerConnections over SRTP/UDP loopback, broadcasts 60 synthetic
 // 4K H.264 Annex-B frames carrying monotonic SEI timestamps, and verifies
-// glass-to-glass p50/p95/p99 frame latency, packet delivery, and GC overhead.
+// sender-to-RTP-marker p50/p95/p99 frame latency, packet delivery, and GC overhead.
 func TestPionLoopback_4K60MultiViewerRTPLatencyHistogram(t *testing.T) {
 	const (
 		viewerCount = 4
@@ -344,16 +312,17 @@ func TestPionLoopback_4K60MultiViewerRTPLatencyHistogram(t *testing.T) {
 			sz = keySize
 		}
 		au := buildSynthetic4KH264Frame(time.Since(epoch).Nanoseconds(), isKey, sz)
-		hostMgr.BroadcastVideoFrame("h264", au, 16667*time.Microsecond)
+		hostMgr.BroadcastVideoFrame("h264", au, 16667*time.Microsecond, isKey)
 		// Pace at ~300 Hz so loopback UDP buffers never overflow while exercising rapid bursts.
 		time.Sleep(3 * time.Millisecond)
 	}
 
-	deadline := time.After(5 * time.Second)
+	drain, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	for _, v := range viewers {
 		select {
 		case <-v.framesReady:
-		case <-deadline:
+		case <-drain.Done():
 		}
 	}
 
@@ -390,18 +359,24 @@ func TestPionLoopback_4K60MultiViewerRTPLatencyHistogram(t *testing.T) {
 	)
 
 	if p99 > 50*time.Millisecond {
-		t.Fatalf("glass-to-glass 4-viewer RTP p99=%s exceeded 50ms budget", p99)
+		t.Fatalf("sender-to-RTP-marker 4-viewer RTP p99=%s exceeded 50ms budget", p99)
 	}
 }
 
 // BenchmarkPionLoopback_H264_4Viewers benchmarks end-to-end H.264 Annex-B
 // packetization + SRTP fan-out across 4 real connected Pion viewers and reports
-// glass-to-glass p50_us, p95_us, p99_us, and gc_pause_us/op for benchstat.
+// sender-to-RTP-marker p50_us, p95_us, p99_us, and gc_pause_us/op for benchstat.
 func BenchmarkPionLoopback_H264_4Viewers(b *testing.B) {
-	const (
-		viewerCount = 4
-		frameSize   = 12 * 1024 // 12 KiB representative 4K60 P-frame (~5.8 Mbps)
-	)
+	benchmarkH264Loopback(b, 12<<10, false)
+}
+
+// Include the paced path. The smaller P-frame workload never hits it.
+func BenchmarkPionLoopback_H264_LargeIDR(b *testing.B) {
+	benchmarkH264Loopback(b, 256<<10, true)
+}
+
+func benchmarkH264Loopback(b *testing.B, frameSize int, allKeyframes bool) {
+	const viewerCount = 4
 	epoch := time.Now()
 	hostMgr, viewers, cleanup := setupLoopbackH264Rig(b, viewerCount, 0, epoch)
 	defer cleanup()
@@ -414,13 +389,15 @@ func BenchmarkPionLoopback_H264_4Viewers(b *testing.B) {
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		au := buildSynthetic4KH264Frame(time.Since(epoch).Nanoseconds(), i%60 == 0, frameSize)
-		hostMgr.BroadcastVideoFrame("h264", au, 16667*time.Microsecond)
+		au := buildSynthetic4KH264Frame(time.Since(epoch).Nanoseconds(), allKeyframes || i%60 == 0, frameSize)
+		hostMgr.BroadcastVideoFrame("h264", au, 16667*time.Microsecond, allKeyframes || i%60 == 0)
+		waitNativeWriters(hostMgr)
 	}
 
 	b.StopTimer()
-	// Brief drain window so final SRTP packets reach local readers before histogram readback.
-	time.Sleep(15 * time.Millisecond)
+	// Allow final packets to clear busy receivers. Large frames can take more
+	// than 15 ms to reach the last marker under CPU contention.
+	time.Sleep(100 * time.Millisecond)
 	runtime.ReadMemStats(&memAfter)
 
 	var allLats []time.Duration
@@ -429,11 +406,13 @@ func BenchmarkPionLoopback_H264_4Viewers(b *testing.B) {
 		allLats = append(allLats, v.latencies...)
 		v.mu.Unlock()
 	}
-	if len(allLats) > 0 {
-		b.ReportMetric(float64(rtcPercentile(allLats, 0.50).Nanoseconds())/1000.0, "p50_us")
-		b.ReportMetric(float64(rtcPercentile(allLats, 0.95).Nanoseconds())/1000.0, "p95_us")
-		b.ReportMetric(float64(rtcPercentile(allLats, 0.99).Nanoseconds())/1000.0, "p99_us")
+	if len(allLats) == 0 {
+		b.Fatal("no frame markers delivered")
 	}
+	b.ReportMetric(float64(len(allLats))*100/float64(b.N*viewerCount), "marker_pct")
+	b.ReportMetric(float64(rtcPercentile(allLats, 0.50).Nanoseconds())/1000.0, "p50_us")
+	b.ReportMetric(float64(rtcPercentile(allLats, 0.95).Nanoseconds())/1000.0, "p95_us")
+	b.ReportMetric(float64(rtcPercentile(allLats, 0.99).Nanoseconds())/1000.0, "p99_us")
 	if b.N > 0 {
 		gcUs := float64(memAfter.PauseTotalNs-memBefore.PauseTotalNs) / 1000.0 / float64(b.N)
 		b.ReportMetric(gcUs, "gc_pause_us/op")

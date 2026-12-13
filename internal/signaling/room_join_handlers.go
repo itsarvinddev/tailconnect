@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/directnet"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/notify"
@@ -62,7 +63,7 @@ func (s *Server) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
 				participant = approved
 				autoApproved = true
 				if existingStored.AllowInputDefault {
-					s.inputGuard.Grant(participant.ID)
+					s.inputGuard.GrantDesktopOnly(participant.ID)
 				}
 			}
 		}
@@ -510,38 +511,66 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 		return
 	}
 	participant = approved
-	s.inputGuard.Grant(participant.ID)
+	// Only a fresh WhoIs-verified request from the host's own login is an
+	// "own device". Loopback, the node's own address, Direct Network and
+	// Tailcat admissions keep ordinary desktop control only.
+	ownDevice := isOwnLogin && s.isSelfLogin(who.LoginName) && !isLoopback && !isSelfIP &&
+		!directnet.IsDirectRequest(r) && !tailcatp2p.IsTailcatRequest(r)
+	if ownDevice {
+		s.inputGuard.GrantOwnDevice(participant.ID)
+	} else {
+		s.inputGuard.GrantDesktopOnly(participant.ID)
+	}
 	unlock()
 	creationLocked = false
 
+	// With Remote unlock on, take the full lease now rather than on the next
+	// tick: it also allows the GUI bridge to capture an already locked
+	// session before the capture readiness check below.
+	unlocking := ownDevice && s.inputGuard.RemoteUnlockEnabled() && s.leaseMode() == lockModeFull
+	if unlocking {
+		s.renewUnlockAuthorization()
+		s.invalidateCapturerDisplayCache()
+	}
+	// An admission whose viewer never connects must not stay on the roster:
+	// it would keep its control grant, and it would count as someone
+	// watching. A connected viewer is removed when its connection ends.
+	abandonedRoom, abandonedPeer := room.ID, participant.ID
+	time.AfterFunc(unlockConnectGrace, func() {
+		s.removeDepartedParticipant(context.Background(), abandonedRoom, abandonedPeer, "disconnected")
+		s.refreshSecureDesktopLease()
+	})
+
 	// Automatically start native screen capture so the controlled display streams immediately.
 	_, inReady, _ := input.ProbeInjector(s.injector)
+	retrying := false
 	if s.capturer != nil && !s.capturer.IsRunning() {
-		caps := s.capturer.Capabilities(r.Context())
-		if caps.CaptureReady || caps.DisplayServer == "headless" {
-			audioEnabled := true
-			excludeSelf := true
-			_ = s.startCapture(protocol.StartCaptureRequest{
-				DisplayID:        "display-0",
-				TargetFPS:        60,
-				BitrateKbps:      20000,
-				Codec:            "auto",
-				AudioEnabled:     &audioEnabled,
-				ExcludeSelfAudio: &excludeSelf,
-				AllowTestPattern: caps.DisplayServer == "headless",
-			}, caps.DisplayServer == "headless")
+		started := s.startDirectCapture(r.Context())
+		// A locked Mac usually has a sleeping display. The lease above woke
+		// it; give it a moment to come back before deciding there is
+		// nothing to capture, or the viewer gets a session with no screen.
+		deadline := time.Now().Add(unlockDisplayWait)
+		for unlocking && !started && time.Now().Before(deadline) && r.Context().Err() == nil {
+			time.Sleep(unlockDisplayPoll)
+			s.invalidateCapturerDisplayCache()
+			started = s.startDirectCapture(r.Context())
+		}
+		if unlocking && !started && !capture.HasSession(s.capturer) {
+			// Answer now and keep trying: the display can take longer.
+			retrying = true
+			go s.retryUnlockCapture(room.ID, participant.ID)
 		}
 	}
 
 	if directnet.IsDirectRequest(r) && !directnet.Authenticated(r) {
-		if s.capturer != nil && s.capturer.IsRunning() && s.manager.ActiveRoomCount() == 0 {
+		if capture.HasSession(s.capturer) && s.manager.ActiveRoomCount() == 0 {
 			_ = s.capturer.Stop()
 		}
 		writeError(w, 403, "direct_access_revoked", "the Direct Network session was revoked")
 		return
 	}
 	if tailcatp2p.IsTailcatRequest(r) && !tailcatp2p.Authenticated(r) {
-		if s.capturer != nil && s.capturer.IsRunning() && s.manager.ActiveRoomCount() == 0 {
+		if capture.HasSession(s.capturer) && s.manager.ActiveRoomCount() == 0 {
 			_ = s.capturer.Stop()
 		}
 		writeError(w, 403, "tailcat_access_revoked", "the Tailcat P2P session was revoked or rotated")
@@ -551,7 +580,13 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusGone, "room_closed", "the Direct Remote session was closed")
 		return
 	}
-	s.setRoomScreenShare(r.Context(), room.ID, hostParticipantID, true, inReady)
+	// A stream that is recovering (a display waking up, a locked session)
+	// is still this room's share. Reporting it as stopped would take every
+	// controller's grant away.
+	streaming := capture.HasSession(s.capturer)
+	if streaming || !retrying {
+		s.setRoomScreenShare(r.Context(), room.ID, hostParticipantID, streaming, streaming && inReady)
+	}
 	s.syncHostOverlayHUD()
 	s.notifyApprovalChange(room.ID, participant, "")
 
@@ -572,6 +607,74 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// How long a Remote unlock admission waits for a sleeping display before it
+// answers, how long it keeps trying afterwards, and how long any direct
+// admission may stay unconnected before it is removed.
+var (
+	unlockDisplayWait  = 6 * time.Second
+	unlockDisplayPoll  = 300 * time.Millisecond
+	unlockCaptureRetry = 30 * time.Second
+	unlockConnectGrace = 45 * time.Second
+)
+
+// startDirectCapture starts the automatic share of a direct remote session
+// if the display can be captured now.
+func (s *Server) startDirectCapture(ctx context.Context) bool {
+	caps := s.capturer.Capabilities(ctx)
+	if !caps.CaptureReady && caps.DisplayServer != "headless" {
+		return false
+	}
+	audioEnabled := true
+	excludeSelf := true
+	displayID := "display-0"
+	if caps.MacDisplayState != "" {
+		s.captureMu.RLock()
+		if s.activeDisplay != "" {
+			displayID = s.activeDisplay
+		}
+		s.captureMu.RUnlock()
+	}
+	return s.startCapture(protocol.StartCaptureRequest{
+		DisplayID:        displayID,
+		TargetFPS:        60,
+		BitrateKbps:      20000,
+		Codec:            "auto",
+		AudioEnabled:     &audioEnabled,
+		ExcludeSelfAudio: &excludeSelf,
+		AllowTestPattern: caps.DisplayServer == "headless",
+	}, caps.DisplayServer == "headless") == nil
+}
+
+// retryUnlockCapture keeps trying to start the share for a Remote unlock
+// admission whose display was still asleep when the admission was answered.
+// It stops as soon as the peer may no longer unlock or the room is gone.
+func (s *Server) retryUnlockCapture(roomID, peerID string) {
+	deadline := time.Now().Add(unlockCaptureRetry)
+	for time.Now().Before(deadline) {
+		time.Sleep(unlockDisplayPoll)
+		room, err := s.manager.GetRoom(roomID)
+		if err != nil || room.Closed || s.capturer == nil || !s.inputGuard.CanUnlock(peerID) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		started := capture.HasSession(s.capturer)
+		if !started {
+			if waker, ok := s.secureDesktop.(interface{ wake(context.Context) }); ok {
+				waker.wake(ctx)
+			}
+			s.invalidateCapturerDisplayCache()
+			started = s.startDirectCapture(ctx)
+		}
+		if started {
+			_, inReady, _ := input.ProbeInjector(s.injector)
+			s.setRoomScreenShare(ctx, roomID, hostParticipantID, true, inReady)
+			cancel()
+			return
+		}
+		cancel()
+	}
+}
+
 func (s *Server) maybeAutoApproveTrustedPeer(ctx context.Context, roomID string, participant *protocol.Participant, who tailnet.WhoIsIdentity) bool {
 	if who.LoginName == "" || participant.Role == protocol.RoleGuest {
 		return false
@@ -589,7 +692,7 @@ func (s *Server) maybeAutoApproveTrustedPeer(ctx context.Context, roomID string,
 	}
 	*participant = approved
 	if existingStored.AllowInputDefault {
-		s.inputGuard.Grant(participant.ID)
+		s.inputGuard.GrantDesktopOnly(participant.ID)
 	}
 	return true
 }

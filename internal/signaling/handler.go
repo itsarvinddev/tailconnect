@@ -1,6 +1,7 @@
 package signaling
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/display"
 	"github.com/itsarvinddev/tailassist/internal/files"
 	"github.com/itsarvinddev/tailassist/internal/input"
+	"github.com/itsarvinddev/tailassist/internal/macunlock"
 	"github.com/itsarvinddev/tailassist/internal/notify"
 	"github.com/itsarvinddev/tailassist/internal/overlay"
 	"github.com/itsarvinddev/tailassist/internal/power"
@@ -29,6 +31,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
 	"github.com/itsarvinddev/tailassist/internal/telemetry"
 	"github.com/itsarvinddev/tailassist/internal/updater"
+	"golang.org/x/sync/semaphore"
 	"tailscale.com/tailcfg"
 )
 
@@ -73,6 +76,11 @@ type ServerConfig struct {
 	OnUpdateReady func()
 	// EnableSecureDesktop exposes optional, locally approved native helpers.
 	EnableSecureDesktop bool
+	// SettingsDir holds persisted host settings such as the Remote unlock
+	// switch. Empty keeps them in memory only (default off).
+	SettingsDir string
+	// MacViewer is provided only by an interactive Linux desktop.
+	MacViewer macunlock.Viewer
 	// AudioModels manages optional SHA-256 verified voice enhancement packs (e.g. DeepFilterNet3).
 	AudioModels *audiomodels.Manager
 	// Overlay coordinates native OS floating control HUD, live desktop annotations,
@@ -89,10 +97,15 @@ type ServerConfig struct {
 	// DisableRemoteProxy disables the loopback-only App-to-App remote peer proxy
 	// (/api/remote/* and /api/remote/probe), returning 503 remote_proxy_disabled.
 	DisableRemoteProxy bool
+	// OpenViewerWindow is provided by a desktop shell that can open a separate
+	// viewer window for a local dashboard URL. It returns
+	// ErrViewerWindowUnsupported when no such window can be opened here.
+	OpenViewerWindow func(ctx context.Context, url, title string) error
 }
 
 // Server exposes the /api/* HTTP and WebSocket signaling routes.
 type Server struct {
+	macViewer            *macOwnerViewer
 	updateShutdownTimer  *time.Timer
 	updateShutdownSeq    uint64
 	updateAdmissionMu    sync.RWMutex
@@ -100,6 +113,7 @@ type Server struct {
 	directCreationGate   sync.RWMutex
 	participantSessionMu sync.RWMutex
 	participantSessions  map[string]participantSession
+	browserTickets       map[[32]byte]browserDownloadTicket // protected by participantSessionMu
 	clipboardExportMu    sync.Mutex
 	clipboardExportKeys  map[string]map[string]clipboardFileExportState
 	clipboardDeliveredMu sync.Mutex
@@ -115,8 +129,10 @@ type Server struct {
 	tailcatClient        *tailcatp2p.ClientManager
 	tailcatDERPURL       string
 	tailcatTestReg       *tailcfg.DERPRegion
-	displayManager       *display.Manager
-	displayDriverMu      sync.Mutex
+	displayManager       managedDisplays
+	displayDriverMu      sync.RWMutex
+	displayMatchMu       sync.Mutex
+	displayMatches       map[string]*displayMatchRecord // by display-manager ID
 	wakeMu               sync.Mutex
 	wakeRelayManaged     bool
 	pinAttemptsMu        sync.Mutex
@@ -153,7 +169,11 @@ type Server struct {
 	adaptiveMu           sync.Mutex
 	adaptive             map[string]*adaptiveRoomState
 	adaptiveStop         chan struct{}
+	adaptiveDone         chan struct{}
 	lastCaptureTune      time.Time
+	hostRefreshMu        sync.Mutex
+	hostRefreshHz        int
+	hostRefreshAt        time.Time
 	staticRefineMu       sync.Mutex
 	staticRefineTimer    *time.Timer
 	staticRefineSeq      uint64
@@ -163,8 +183,12 @@ type Server struct {
 	staticRefineCooldown time.Duration
 	files                *files.Manager
 	transferPacer        *files.Pacer
+	uploadBudget         *semaphore.Weighted
+	fileDataDownloads    map[fileDownloadKey]*rtcFileDownload
+	fileHTTPDownloads    map[fileDownloadKey]int
 	fileDataMu           sync.Mutex
 	fileDataLastPush     map[string]fileDataPushState
+	fileDataLastSweep    time.Time
 	// powerInhibitor keeps the machine awake while at least one room is open.
 	powerInhibitor     power.Inhibitor
 	clipboardGuard     *clipboard.LoopGuard
@@ -183,27 +207,33 @@ type Server struct {
 	localShareOpMu     sync.Mutex
 	localShareMu       sync.Mutex
 	localShare         *localScreenPublisher
+	// localShareCount counts publications of this computer's screen into
+	// another host's room, from before capture starts until it has ended.
+	localShareCount    atomic.Int32
 	hostLogins         []string
 	deviceInvites      tailnet.DeviceInviteClient
 	notifier           notify.Notifier
 	updater            *updater.Checker
 	updateApplier      *updater.Applier
 	onUpdateReady      func()
+	openViewerWindow   func(ctx context.Context, url, title string) error
+	viewerTickets      *viewerTicketStore
 	secureDesktop      secureDesktopController
 	secureConfigMu     sync.Mutex
 	secureLeaseMu      sync.Mutex
 	secureTopology     string
+	secureAttention    secureAttentionCache
 	secureStop         chan struct{}
 	secureDone         chan struct{}
 	secureClose        sync.Once
+	settingsDir        string
+	remoteUnlockMu     sync.Mutex
 	audioModels        *audiomodels.Manager
 	overlay            *overlay.Manager
+	cursorShapes       cursorShapeTracker
+	windowDrop         windowDropState
 	privacy            *privacy.Manager
 	rtc                *rtc.Manager
-	setPeerRoom        func(peerID, roomID string)
-	// dataRouter exposes the SCTP DataChannel router built by initRTCBridge so
-	// inbound frame discrimination (binary HID vs JSON) can be exercised directly.
-	dataRouter         *rtc.DataChannelRouter
 	hub                *Hub
 	b2b                *b2bRelay
 	disableB2BRelay    bool
@@ -278,9 +308,10 @@ func NewServer(cfg ServerConfig) *Server {
 		b2b = newB2BRelay()
 	}
 
+	displays := display.NewManager()
 	s := &Server{
 		version:            cfg.Version,
-		displayManager:     display.NewManager(),
+		displayManager:     displays,
 		manager:            cfg.Manager,
 		node:               cfg.Node,
 		funnel:             cfg.Funnel,
@@ -293,6 +324,7 @@ func NewServer(cfg ServerConfig) *Server {
 		ice:                cfg.ICE,
 		files:              cfg.Files,
 		transferPacer:      files.NewPacer(),
+		uploadBudget:       semaphore.NewWeighted(4 * maxChunkUploadBytes),
 		clipboardGuard:     cfg.ClipboardGuard,
 		clipboardSyncer:    cfg.ClipboardSyncer,
 		chatByRoom:         make(map[string][]protocol.ChatMessage),
@@ -303,11 +335,14 @@ func NewServer(cfg ServerConfig) *Server {
 		updater:            cfg.Updater,
 		updateApplier:      cfg.UpdateApplier,
 		onUpdateReady:      cfg.OnUpdateReady,
+		openViewerWindow:   cfg.OpenViewerWindow,
+		viewerTickets:      newViewerTicketStore(nil),
 		secureDesktop:      secureDesktop,
+		settingsDir:        cfg.SettingsDir,
 		audioModels:        cfg.AudioModels,
 		overlay:            overlayMgr,
 		privacy:            privacyMgr,
-		hub:                NewHub(cfg.WSPingInterval, cfg.WSPingTimeout),
+		hub:                NewHub(cfg.Manager, cfg.WSPingInterval, cfg.WSPingTimeout),
 		b2b:                b2b,
 		disableB2BRelay:    cfg.DisableB2BRelay,
 		disableRemoteProxy: cfg.DisableRemoteProxy,
@@ -320,7 +355,13 @@ func NewServer(cfg ServerConfig) *Server {
 		mux:                http.NewServeMux(),
 		guestMux:           http.NewServeMux(),
 	}
+	if cfg.MacViewer != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		s.macViewer = &macOwnerViewer{viewer: cfg.MacViewer, ctx: ctx, cancel: cancel}
+	}
 	s.injector = wrapPrivacySafetyInjector(s.injector, s)
+	s.loadRemoteUnlockSetting()
+	go displays.RestoreVirtualDisplays(context.Background(), cfg.SettingsDir)
 	if s.overlay != nil {
 		s.overlay.SetStopControlHandler(func() {
 			ctx := context.Background()
@@ -352,24 +393,7 @@ func NewServer(cfg ServerConfig) *Server {
 			}
 		})
 		s.overlay.SetCursorShapeHandler(func(shape protocol.CursorShapeEvent) {
-			if s.rtc == nil || strings.TrimSpace(shape.Shape) == "" {
-				return
-			}
-			raw, err := json.Marshal(protocol.ControlMessage{
-				Kind:        "cursor_shape",
-				CursorShape: &shape,
-				SentAt:      time.Now().UTC(),
-			})
-			if err != nil {
-				return
-			}
-			ctx := context.Background()
-			for _, rm := range s.manager.ListRooms() {
-				if rm.Closed || !s.hasActiveRemoteControl(rm.ID) {
-					continue
-				}
-				s.rtc.BroadcastRoom(ctx, rm.ID, "", rtc.ChannelControl, raw)
-			}
+			s.publishCursorShape(context.Background(), shape)
 		})
 	}
 	if cfg.EnableRTC {
@@ -387,6 +411,10 @@ func NewServer(cfg ServerConfig) *Server {
 }
 
 func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("GET /api/local/mac-unlock/session", s.withLoopbackLocal(s.handleMacViewerSession))
+	s.mux.HandleFunc("POST /api/local/mac-unlock/session", s.withLoopbackLocal(s.handleMacViewerSession))
+	s.mux.HandleFunc("GET /api/local/mac-unlock", s.withLoopbackLocal(s.handleMacUnlock))
+	s.mux.HandleFunc("POST /api/local/mac-unlock", s.withLoopbackLocal(s.handleMacUnlock))
 	s.registerDisplayRoutes()
 
 	// Local-admin routes: strictly loopback + loopback Host + same-origin + JSON on writes.
@@ -397,6 +425,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/network/tailcat/connect", s.withLocalAdmin(true, s.handleTailcatConnect))
 	s.mux.HandleFunc("POST /api/network/tailcat/connect", s.withLocalAdmin(true, s.handleTailcatConnect))
 	s.mux.HandleFunc("POST /api/system/open-url", s.withLocalAdmin(true, s.handleOpenExternalURL))
+	s.mux.HandleFunc("POST /api/system/viewer-window", s.withLocalAdmin(true, s.handleViewerWindow))
+	s.mux.HandleFunc("POST /api/system/viewer-ticket", s.withLocalAdmin(true, s.handleViewerTicket))
 	s.mux.HandleFunc("GET /api/system/secure-desktop", s.withLocalAdmin(true, s.handleSecureDesktop))
 	s.mux.HandleFunc("POST /api/system/secure-desktop", s.withLocalAdmin(true, s.handleSecureDesktop))
 
@@ -429,7 +459,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/rooms/{id}/transfers", s.handleRoomCreateTransfer)
 	s.mux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/chunks", s.handleRoomUploadTransferChunk)
 	s.mux.HandleFunc("GET /api/rooms/{id}/transfers/{tid}/chunks", s.handleRoomDownloadTransferChunk)
+	s.mux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/ticket", s.handleBrowserDownloadTicket)
+	s.mux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/download", s.handleBrowserDownload)
 	s.mux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/cancel", s.handleRoomCancelTransfer)
+	s.mux.HandleFunc("POST /api/rooms/{id}/window-drop/probe", s.handleRoomWindowProbe)
+	s.mux.HandleFunc("POST /api/rooms/{id}/window-drop", s.handleRoomWindowDrop)
 	s.mux.HandleFunc("GET /api/rooms/{id}/ws", s.handleRoomWS)
 	s.mux.HandleFunc("POST /api/input/panic", s.handlePanicRevokeWithPrivacy)
 	s.mux.HandleFunc("GET /api/system/privacy-screen", s.handlePrivacyScreen)
@@ -535,7 +569,11 @@ func (s *Server) registerGuestRoutes() {
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/transfers", s.handleRoomCreateTransfer)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/chunks", s.handleRoomUploadTransferChunk)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/transfers/{tid}/chunks", s.handleRoomDownloadTransferChunk)
+	s.guestMux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/ticket", s.handleBrowserDownloadTicket)
+	s.guestMux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/download", s.handleBrowserDownload)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/transfers/{tid}/cancel", s.handleRoomCancelTransfer)
+	s.guestMux.HandleFunc("POST /api/rooms/{id}/window-drop/probe", s.handleRoomWindowProbe)
+	s.guestMux.HandleFunc("POST /api/rooms/{id}/window-drop", s.handleRoomWindowDrop)
 	s.guestMux.HandleFunc("GET /api/system/privacy-screen", s.handlePrivacyScreen)
 	s.guestMux.HandleFunc("POST /api/system/privacy-screen", s.handlePrivacyScreen)
 	s.guestMux.HandleFunc(guestDenyPattern, func(w http.ResponseWriter, _ *http.Request) {
@@ -547,6 +585,12 @@ func (s *Server) registerGuestRoutes() {
 // any open virtual HID devices cleanly.
 func (s *Server) Close() error {
 	var errs []error
+	if s.macViewer != nil {
+		if err := s.macViewer.close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	s.stopAdaptiveLoop()
 	if s.privacy != nil {
 		if err := s.privacy.Close(); err != nil {
 			errs = append(errs, err)
@@ -575,13 +619,13 @@ func (s *Server) Close() error {
 	s.tailcatCreationGate.Lock()
 	s.tailcatCreationGate.Unlock()
 	s.tailcatMu.Unlock()
+	s.stopDisplayMatchTimers()
 	if s.displayManager != nil {
 		_ = s.displayManager.Close()
 	}
 	s.DetachWakeManager()
 	s.releasePowerInhibit()
 	s.stopStaticRefinement()
-	s.stopAdaptiveLoop()
 	s.stopClipboardWatcher()
 	s.stopLocalScreenPublisher()
 	s.closeRemoteProxyTransports()
@@ -601,7 +645,7 @@ func (s *Server) Close() error {
 			}
 		}
 	}
-	if s.capturer != nil && s.capturer.IsRunning() {
+	if capture.HasSession(s.capturer) {
 		if err := s.capturer.Stop(); err != nil {
 			errs = append(errs, err)
 		}
@@ -648,22 +692,26 @@ func (s *Server) GuestHandler() http.Handler {
 }
 
 func decodeOptionalJSON(body io.Reader, dst any) error {
-	raw, err := io.ReadAll(io.LimitReader(body, 1<<20))
-	if err != nil {
-		return err
-	}
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		return nil
-	}
-	return protocol.DecodeJSON(raw, dst)
+	return decodeJSONBody(body, dst, true)
 }
 
 func decodeStrictJSON(body io.Reader, dst any) error {
-	raw, err := io.ReadAll(io.LimitReader(body, 1<<20))
+	return decodeJSONBody(body, dst, false)
+}
+
+func decodeJSONBody(body io.Reader, dst any, optional bool) error {
+	const maxBody = 1 << 20
+	raw, err := io.ReadAll(io.LimitReader(body, maxBody+1))
 	if err != nil {
 		return err
 	}
-	if len(strings.TrimSpace(string(raw))) == 0 {
+	if len(raw) > maxBody {
+		return errors.New("request body exceeds 1 MiB limit")
+	}
+	if len(bytes.Trim(raw, " \t\r\n")) == 0 {
+		if optional {
+			return nil
+		}
 		return errors.New("request body is required")
 	}
 	return protocol.DecodeJSON(raw, dst)

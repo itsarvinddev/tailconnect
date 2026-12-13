@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,9 +154,58 @@ func TestLinuxCanPollInBackgroundDisabledOnWayland(t *testing.T) {
 			}
 			return ""
 		},
+		waylandSocket: func() bool { return false },
 	}
 	if !x11Syncer.CanPollInBackground() {
 		t.Fatal("expected CanPollInBackground=true on X11")
+	}
+}
+
+// A process started outside the desktop session has no session variables.
+// It must still recognise a Wayland desktop, or it polls `wl-paste` and the
+// GNOME dock flickers.
+func TestLinuxWaylandIsRecognisedWithoutSessionVariables(t *testing.T) {
+	stripped := &SystemSyncer{
+		getenv:        func(string) string { return "" },
+		waylandSocket: func() bool { return true },
+	}
+	if stripped.CanPollInBackground() {
+		t.Fatal("polling allowed on a Wayland desktop started without session variables")
+	}
+
+	declaredX11 := &SystemSyncer{
+		getenv: func(k string) string {
+			if k == "XDG_SESSION_TYPE" {
+				return "x11"
+			}
+			return ""
+		},
+		waylandSocket: func() bool { return true },
+	}
+	if !declaredX11.CanPollInBackground() {
+		t.Fatal("an explicit X11 session must keep polling")
+	}
+}
+
+func TestHasWaylandSocketReadsTheRuntimeDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if hasWaylandSocket(dir) {
+		t.Fatal("empty directory reported a compositor socket")
+	}
+	// A regular file with the socket's name is not a socket.
+	if err := os.WriteFile(filepath.Join(dir, "wayland-0"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if hasWaylandSocket(dir) {
+		t.Fatal("a regular file was taken for a compositor socket")
+	}
+	listener, err := net.Listen("unix", filepath.Join(dir, "wayland-1"))
+	if err != nil {
+		t.Skipf("cannot create a unix socket here: %v", err)
+	}
+	defer listener.Close()
+	if !hasWaylandSocket(dir) {
+		t.Fatal("compositor socket not found")
 	}
 }
 

@@ -19,7 +19,14 @@ export const de: LocaleDict = {
   'session.videoStartsAutomatically': 'Das Video startet, sobald der Host eine Anzeige auswählt.',
   'session.dropFilesHint': 'Dateien hier ablegen, um sie jederzeit an den Host zu senden.',
   'session.viewOnly': 'Nur ansehen',
-  'session.controlOn': 'Steuerung an',
+  'session.controlOn': 'Steuerung erlaubt',
+  'session.lockedPointerMoved':
+    'macOS hat bei gesperrtem Bildschirm eine Zeigerbewegung angenommen. Ob sie auf dem Mac sichtbar war, ist unklar.',
+  'session.remoteUnlockNotice':
+    'Dieser Mac ist gesperrt. Gib sein Passwort ein, um ihn zu entsperren.',
+  'session.windowDropPaste': 'In {app} einfügen',
+  'session.windowDropPasteHere': 'Hier einfügen',
+  'session.windowDropDesktop': 'Desktop',
   'session.direct': 'Direkt',
   'session.relay': 'Relay',
   'session.fitToScreen': 'An Bildschirm anpassen',
@@ -35,6 +42,22 @@ export const de: LocaleDict = {
   'session.privacyScreen': 'Blickschutz',
   'session.privacyScreenOn': 'Blickschutz an',
   'session.privacyScreenEnable': 'Blickschutz aktivieren (Host-Anzeige abdunkeln)',
+  'session.matchScreen': 'An meinen Bildschirm anpassen',
+  'session.ctrlAltDel': 'Strg+Alt+Entf an den Host senden',
+  'session.restoreScreen': 'Host-Anzeige wiederherstellen',
+  'session.displayRestored': 'Host-Anzeige wiederhergestellt',
+  'session.displayNothingToRestore': 'Es gibt keine angepasste Anzeige zum Wiederherstellen.',
+  'session.displayChangedElsewhere':
+    'Die Host-Anzeige wurde nach der Anpassung geändert und bleibt daher unverändert.',
+  'session.displayMatchUnsupported': 'Dieser Host kann den Anzeigemodus nicht ändern.',
+  'session.displayMatchRefused': 'Nur wer den Host-Bildschirm steuert, kann die Anzeige ändern.',
+  'session.displayMatchInvalid':
+    'Deine Bildschirmgröße kann nicht als Anzeigemodus des Hosts verwendet werden.',
+  'session.displayBusy':
+    'Eine andere Anzeigeänderung läuft gerade. Versuche es gleich noch einmal.',
+  'session.displayMatchFailed': 'Die Host-Anzeige konnte nicht geändert werden.',
+  'session.displayMatchNoReply':
+    'Der Host hat nicht geantwortet. Möglicherweise ist ein Update nötig.',
   'session.privacyScreenDisable': 'Blickschutz deaktivieren',
   'session.privacyScreenError': 'Blickschutz konnte nicht geändert werden',
 
@@ -61,6 +84,11 @@ export const de: LocaleDict = {
   'touch.hint.twoFingerTap': 'Zwei-Finger-Tippen für Rechtsklick',
   'touch.hint.pinch': 'Spreizen zum Zoomen, zwei Finger zum Scrollen',
   'touch.hint.title': 'Touch-Steuerung',
+  'clipboardOffer.single': 'Kopiert auf {host}: {name} ({size})',
+  'clipboardOffer.multiple': 'Kopiert auf {host}: {count} Dateien ({size})',
+  'clipboardOffer.download': 'Herunterladen',
+  'clipboardOffer.dismiss': 'Schließen',
+  'clipboardOffer.unknownHost': 'dem Host',
 
   'hud.title': 'Stream-Statistiken',
   'hud.codec': 'Codec',
@@ -147,6 +175,7 @@ export const de: LocaleDict = {
   'quality.high': 'Scharf (4K/60)',
   'quality.balanced': 'Ausgewogen (1080p)',
   'quality.low': 'Niedrig (720p/15)',
+  'quality.saver': 'Datensparmodus (30fps)',
   'quality.clarity': 'Textklarheit (5fps)',
   'shot.capture': 'PNG-Screenshot speichern',
   'shot.saved': 'Screenshot gespeichert ({width}×{height})',

@@ -19,7 +19,14 @@ export const ja: LocaleDict = {
   'session.videoStartsAutomatically': 'ホストがディスプレイを選択するとすぐに映像が開始されます。',
   'session.dropFilesHint': 'ここにファイルをドロップすると、いつでもホストに送信されます。',
   'session.viewOnly': '表示のみ',
-  'session.controlOn': '制御オン',
+  'session.controlOn': '操作を許可済み',
+  'session.lockedPointerMoved':
+    'ロック中に macOS がポインタの移動を受け付けました。Mac の画面に表示されたかどうかは未確認です。',
+  'session.remoteUnlockNotice':
+    'この Mac はロックされています。パスワードを入力するとロックが解除されます。',
+  'session.windowDropPaste': '{app} にペースト',
+  'session.windowDropPasteHere': 'ここにペースト',
+  'session.windowDropDesktop': 'デスクトップ',
   'session.direct': '直接',
   'session.relay': 'リレー',
   'session.fitToScreen': '画面に合わせる',
@@ -34,6 +41,22 @@ export const ja: LocaleDict = {
   'session.privacyScreen': 'プライバシースクリーン',
   'session.privacyScreenOn': 'プライバシースクリーン オン',
   'session.privacyScreenEnable': 'プライバシースクリーンを有効化（ホスト画面を暗転）',
+  'session.matchScreen': '自分の画面に合わせる',
+  'session.ctrlAltDel': 'ホストに Ctrl+Alt+Del を送信',
+  'session.restoreScreen': 'ホストのディスプレイを元に戻す',
+  'session.displayRestored': 'ホストのディスプレイを元に戻しました',
+  'session.displayNothingToRestore': '元に戻すディスプレイ設定はありません。',
+  'session.displayChangedElsewhere':
+    '合わせた後にホストのディスプレイが変更されたため、そのままにしました。',
+  'session.displayMatchUnsupported': 'このホストはディスプレイモードを変更できません。',
+  'session.displayMatchRefused': 'ホストの画面を操作している人だけがディスプレイを変更できます。',
+  'session.displayMatchInvalid':
+    'お使いの画面サイズはホストのディスプレイモードとして使用できません。',
+  'session.displayBusy':
+    '別のディスプレイ変更を処理中です。しばらくしてからもう一度お試しください。',
+  'session.displayMatchFailed': 'ホストのディスプレイを変更できませんでした。',
+  'session.displayMatchNoReply':
+    'ホストから応答がありません。アップデートが必要な可能性があります。',
   'session.privacyScreenDisable': 'プライバシースクリーンを無効化',
   'session.privacyScreenError': 'プライバシースクリーンを更新できませんでした',
 
@@ -60,6 +83,11 @@ export const ja: LocaleDict = {
   'touch.hint.twoFingerTap': '2本指タップで右クリック',
   'touch.hint.pinch': 'ピンチでズーム、2本指でスクロール',
   'touch.hint.title': 'タッチ操作',
+  'clipboardOffer.single': '{host} でコピー: {name}（{size}）',
+  'clipboardOffer.multiple': '{host} でコピー: {count} 個のファイル（{size}）',
+  'clipboardOffer.download': 'ダウンロード',
+  'clipboardOffer.dismiss': '閉じる',
+  'clipboardOffer.unknownHost': 'ホスト',
 
   'hud.title': 'ストリーム統計',
   'hud.codec': 'コーデック',
@@ -146,6 +174,7 @@ export const ja: LocaleDict = {
   'quality.high': '高精細 (4K/60)',
   'quality.balanced': 'バランス (1080p)',
   'quality.low': '省帯域 (720p/15)',
+  'quality.saver': 'データ節約 (30fps)',
   'quality.clarity': '文字優先 (5fps)',
   'shot.capture': 'PNG スクリーンショット保存',
   'shot.saved': 'スクリーンショットを保存しました ({width}×{height})',

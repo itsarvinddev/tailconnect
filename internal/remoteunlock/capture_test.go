@@ -310,7 +310,7 @@ func TestCaptureRecoveryStartupIsBounded(t *testing.T) {
 	}
 }
 
-func TestUnknownLockStatePreservesOrdinaryCaptureAndInput(t *testing.T) {
+func TestUnknownLockStateKeepsCaptureSeparateAndBlocksInput(t *testing.T) {
 	b := &fakeBridge{status: Status{Supported: true, Locked: true, LockStateKnown: false, Connected: true}}
 	m := newTestManager(b)
 	defer m.Close()
@@ -328,11 +328,8 @@ func TestUnknownLockStatePreservesOrdinaryCaptureAndInput(t *testing.T) {
 		t.Fatal("unknown helper state disabled GUI capture")
 	}
 	injector := &fakeInjector{}
-	if err := m.WrapInjector(injector).Inject(context.Background(), protocol.InputEvent{Kind: protocol.InputMouseMove, X: 0.5, Y: 0.5}); err != nil {
-		t.Fatal(err)
-	}
-	if injector.events != 1 {
-		t.Fatal("unknown lock-state input did not use ordinary injector")
+	if err := m.WrapInjector(injector).Inject(context.Background(), protocol.InputEvent{Kind: protocol.InputMouseMove, X: 0.5, Y: 0.5}); !errors.Is(err, ErrNoLease) || injector.events != 0 {
+		t.Fatal("unknown lock state allowed ordinary input")
 	}
 	for _, op := range b.ops() {
 		if op == "capture_start" || op == "input" {
@@ -342,7 +339,7 @@ func TestUnknownLockStatePreservesOrdinaryCaptureAndInput(t *testing.T) {
 }
 
 func TestUnlockedInputAlwaysUsesExistingInjector(t *testing.T) {
-	b := &fakeBridge{status: Status{LockStateKnown: true, Locked: false, InputReady: true, Connected: true}}
+	b := &fakeBridge{status: Status{ConsoleSession: "desktop", LockStateKnown: true, Locked: false, InputReady: true, Connected: true}}
 	m := newTestManager(b)
 	defer m.Close()
 	if err := m.Acquire(context.Background()); err != nil {

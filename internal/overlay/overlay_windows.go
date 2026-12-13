@@ -910,11 +910,8 @@ func (d *windowsDriver) onPollTick() {
 	if !d.hudPaused {
 		var ci winCursorInfo
 		ci.Size = uint32(unsafe.Sizeof(ci))
-		if r, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); r != 0 && ci.HCursor != 0 {
-			css := d.stdCursors[ci.HCursor]
-			if css == "" {
-				css = "default"
-			}
+		if r, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); r != 0 {
+			css := windowsCursorShape(d.stdCursors, ci.Flags, ci.HCursor)
 			if css != d.lastCursorShape {
 				d.lastCursorShape = css
 				d.mu.Lock()

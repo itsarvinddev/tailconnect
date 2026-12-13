@@ -15,6 +15,32 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
+func TestWaylandReadinessNeedsGStreamer(t *testing.T) {
+	// Tool probes are cached for the process. Give this test its own PATH
+	// and cache without resetting live sync.Once values in the parent.
+	if os.Getenv("TAILASSIST_TEST_WAYLAND_NO_GST") == "1" {
+		c := NewPlatformCapturer()
+		caps := c.Capabilities(t.Context())
+		if caps.CaptureReady || caps.HEVCSupported || !strings.Contains(caps.PermissionsHint, "pipewiresrc") {
+			t.Fatalf("FFmpeg alone cannot capture a Wayland desktop: %+v", caps)
+		}
+		err := c.Start(t.Context(), CaptureOptions{Codec: "h264"})
+		if err == nil || err.Error() != caps.PermissionsHint {
+			t.Fatalf("capture error %v differs from readiness hint %q", err, caps.PermissionsHint)
+		}
+		return
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWaylandReadinessNeedsGStreamer$")
+	cmd.Env = append(os.Environ(), "PATH="+dir, "WAYLAND_DISPLAY=wayland-0", "TAILASSIST_TEST_WAYLAND_NO_GST=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("readiness check: %v\n%s", err, out)
+	}
+}
+
 func TestWaylandPortalPathAndVariantParsers(t *testing.T) {
 	gotPath := portalRequestPath(":1.245", "ta_cs_1")
 	wantPath := dbus.ObjectPath("/org/freedesktop/portal/desktop/request/1_245/ta_cs_1")
@@ -33,18 +59,25 @@ func TestWaylandPortalPathAndVariantParsers(t *testing.T) {
 		t.Fatal("expected error for missing session_handle")
 	}
 
-	nodeID, restoreTok, err := extractPortalStream(map[string]dbus.Variant{
+	stream, err := extractPortalStream(map[string]dbus.Variant{
 		"restore_token": dbus.MakeVariant("tok-persist-123"),
 		"streams": dbus.MakeVariant([][]any{
-			{uint32(77), map[string]dbus.Variant{"source_type": dbus.MakeVariant(uint32(1))}},
+			{uint32(77), map[string]dbus.Variant{"size": dbus.MakeVariant([]any{int32(1280), int32(720)})}},
 		}),
 	})
-	if err != nil || nodeID != 77 || restoreTok != "tok-persist-123" {
-		t.Fatalf("extractPortalStream = (%d, %q, %v), want (77, tok-persist-123, nil)", nodeID, restoreTok, err)
+	if err != nil || stream.nodeID != 77 || stream.restoreToken != "tok-persist-123" || stream.width != 1280 || stream.height != 720 {
+		t.Fatalf("expected portal node 77, saved token and size 1280x720, got %+v, %v", stream, err)
 	}
-
-	if _, _, err := extractPortalStream(map[string]dbus.Variant{}); err == nil {
+	if _, err := extractPortalStream(map[string]dbus.Variant{}); err == nil {
 		t.Fatal("expected error for missing streams")
+	}
+	for _, size := range [][]any{nil, {int32(1)}, {int32(-1), int32(720)}, {"1280", int32(720)}} {
+		stream, err := extractPortalStream(map[string]dbus.Variant{
+			"streams": dbus.MakeVariant([][]any{{uint32(42), map[string]dbus.Variant{"size": dbus.MakeVariant(size)}}}),
+		})
+		if err != nil || stream.nodeID != 42 || stream.width != 0 || stream.height != 0 {
+			t.Fatalf("unexpected result for optional size %v: %+v, %v", size, stream, err)
+		}
 	}
 
 	// Verify full-screen Monitor-only default, hidden vs embedded cursor mode, and persisted restore token.
@@ -97,7 +130,7 @@ import ast, os, sys
 from types import SimpleNamespace
 tree = ast.parse(sys.argv[1])
 functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in ("tightly_packed_nv12", "write_raw_frame")]
-ns = {"os": os, "out_w": 4, "out_h": 2, "expected_nv12_bytes": 12}
+ns = {"os": os, "out_w": 4, "out_h": 2, "expected_nv12_bytes": 12, "packed_scratch": None}
 info = SimpleNamespace(width=4, height=2, stride=[8, 8], offset=[0, 16])
 ns["GstVideo"] = SimpleNamespace(VideoInfo=SimpleNamespace(new_from_caps=lambda _: info), buffer_get_video_meta=lambda _: None)
 exec(compile(ast.Module(body=functions, type_ignores=[]), "runner", "exec"), ns)
@@ -114,6 +147,13 @@ os.write = short_write
 proc = SimpleNamespace(stdin=SimpleNamespace(fileno=lambda: 7))
 ns["write_raw_frame"](proc, packed)
 assert written == packed
+scratch = packed.obj
+packed.release()
+with ns["tightly_packed_nv12"](sample, None, bytes([8] * len(raw))) as reused:
+    assert reused.obj is scratch and bytes(reused) == bytes([8] * 12)
+info.stride, info.offset = [4, 4], [0, 8]
+with ns["tightly_packed_nv12"](sample, None, raw) as contiguous:
+    assert contiguous.obj is raw and contiguous == raw[:12]
 info.offset = [0, 1000]
 try:
     ns["tightly_packed_nv12"](sample, None, raw)
@@ -129,6 +169,59 @@ else:
 	}
 }
 
+func TestWaylandRunnersRecoverMissingGLAndWriteCompleteFrames(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	check := `
+import ast, sys
+from types import SimpleNamespace
+def missing_gl(desc):
+    raise RuntimeError("missing plugin")
+for script in sys.argv[1:]:
+    funcs = [f for f in ast.parse(script).body if isinstance(f, ast.FunctionDef) and f.name in ("write_frame", "run_pipeline", "configure_pacing")]
+    ns = {"Gst": SimpleNamespace(parse_launch=missing_gl), "GLib": SimpleNamespace(Error=RuntimeError)}
+    exec(compile(ast.Module(body=funcs, type_ignores=[]), "runner", "exec"), ns)
+    assert ns["run_pipeline"]("primary") == 0
+    # Reproduce fractional frame-rate conversion without sleeping or requiring a GPU.
+    ns["Gst"].PadProbeReturn = SimpleNamespace(OK=1, DROP=0)
+    ns["Gst"].PadProbeType = SimpleNamespace(BUFFER=1)
+    ns["target_fps"] = [15]
+    ns["time"] = SimpleNamespace(monotonic_ns=lambda: now)
+    callbacks = []
+    pad = SimpleNamespace(add_probe=lambda kind, cb: callbacks.append(cb))
+    src = SimpleNamespace(get_property=lambda name: -1, get_static_pad=lambda name: pad)
+    ns["configure_pacing"](SimpleNamespace(get_by_name=lambda name: src))
+    tick = callbacks[0]
+    passed = 0
+    for i in range(240):
+        now = i * 1_000_000_000 // 24
+        passed += tick(None, None)
+    assert passed == 150, f"24 Hz to 15 fps: got {passed} frames in 10 seconds"
+    now += 30_000_000_000
+    assert tick(None, None) and not tick(None, None), "burst after idle"
+    if "write_frame" not in ns:
+        continue
+    header, frame = bytes(range(13)), bytes(range(77))
+    for size in (1, 10, 13, 16, 100):
+        out = bytearray()
+        def short_write(fd, parts):
+            assert parts[-1].obj is frame
+            chunk = b"".join(parts)[:size]
+            out.extend(chunk)
+            return len(chunk)
+        ns["os"] = SimpleNamespace(writev=short_write)
+        ns["write_frame"](7, header, memoryview(frame))
+        assert out == header + frame
+`
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if output, err := exec.CommandContext(ctx, python, "-c", check, linuxGstRunnerScript, linuxVAAPIRunnerScript).CombinedOutput(); err != nil {
+		t.Fatalf("GStreamer runner regression: %v\n%s", err, output)
+	}
+}
+
 func TestWaylandVAAPIRunnerFallbackOnLayoutErrorAndCleanKeyframeDrain(t *testing.T) {
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -139,7 +232,7 @@ import ast, sys, threading, time
 from types import SimpleNamespace
 
 tree = ast.parse(sys.argv[1])
-funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("run_pipeline", "stop_encoder_locked", "build_ffmpeg_cmd")]
+funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("run_pipeline", "configure_pacing", "stop_encoder_locked", "build_ffmpeg_cmd")]
 
 class FakeStdin:
     def __init__(self):
@@ -181,11 +274,17 @@ class FakeBus:
 class FakePipe:
     def __init__(self):
         self.states = []
+        self.clock = "default"
     def get_by_name(self, name):
+        if name == "src":
+            return SimpleNamespace(get_property=lambda n: 3, get_static_pad=lambda n: None)
         return FakeSink() if name == "sink" else None
+    def use_clock(self, clock):
+        self.clock = clock
     def get_bus(self):
         return FakeBus()
     def set_state(self, st):
+        assert self.clock is None, "portal capture must not wait on absolute PipeWire timestamps"
         self.states.append(st)
         return 1
 
@@ -226,6 +325,8 @@ assert not proc.killed and not proc.terminated, "clean EOF exit must not kill/te
 
 # 3. Short GOP (-g <= 30) in build_ffmpeg_cmd.
 cmd = ns["build_ffmpeg_cmd"](60, 8000)
+assert "nobuffer" not in cmd, "the rawvideo probe must retain the first recovery frame"
+assert cmd[cmd.index("-async_depth") + 1] == "1"
 g_idx = cmd.index("-g")
 assert int(cmd[g_idx + 1]) <= 30, f"expected short GOP <= 30, got {cmd[g_idx + 1]}"
 `
@@ -286,13 +387,42 @@ func TestLinuxCapturerRapidStartStopNoStallOrRace(t *testing.T) {
 	}
 }
 
+func TestWaylandHardwareH264InputAndGOP(t *testing.T) {
+	for _, tc := range []struct{ encoder, gop string }{
+		{"vah264enc", "key-int-max=60"},
+		{"vaapih264enc", "keyframe-period=60"},
+		{"nvh264enc", "gop-size=60"},
+	} {
+		for _, gl := range []bool{false, true} {
+			args := buildWaylandH264GstArgsWithGL(92, -1, 60, 2000, tc.encoder, gl, false, 1280, 720, 640, 360)
+			caps := "video/x-raw,format=NV12"
+			if gl {
+				caps = "video/x-raw(memory:GLMemory),format=NV12,width=640,height=360"
+			}
+			for _, want := range []string{tc.encoder, tc.gop, caps, "bitrate=2000"} {
+				if !slices.Contains(args, want) {
+					t.Fatalf("%s missing %q in %v", tc.encoder, want, args)
+				}
+			}
+			if tc.encoder == "vaapih264enc" && (slices.Contains(args, "key-int-max=60") || !slices.Contains(args, "rate-control=cbr")) {
+				t.Fatalf("invalid legacy VA-API arguments: %v", args)
+			}
+		}
+	}
+}
+
 func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 	args := buildWaylandGstArgs(88, 3, 240, 3200)
 	if !slices.Contains(args, "fd=3") || !slices.Contains(args, "path=88") {
 		t.Fatalf("expected fd=3 and path=88 in gst args: %v", args)
 	}
-	if !slices.Contains(args, "max-rate=120") || !slices.Contains(args, "video/x-raw,format=I420") {
-		t.Fatalf("expected fps clamped to 120 on videorate and unlocked capsfilter in gst args: %v", args)
+	for _, want := range []string{
+		"video/x-raw(ANY),framerate=120/1", "stream-properties=props,stream.is-live=(boolean)false",
+		"video/x-raw,format=I420,width=(int)[2,3840,2],height=(int)[2,2160,2],pixel-aspect-ratio=1/1",
+	} {
+		if !slices.Contains(args, want) {
+			t.Fatalf("missing %q in portal gst args: %v", want, args)
+		}
 	}
 	if w, h := clampWaylandCaptureSize(3440, 1440, 1920, 1080); w != 1920 || h != 804 {
 		t.Fatalf("clampWaylandCaptureSize(3440,1440) = (%d,%d), want (1920,804)", w, h)
@@ -314,7 +444,7 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 	if !slices.Contains(mutterArgs, "path=92") {
 		t.Fatalf("expected path=92 in Mutter gst args: %v", mutterArgs)
 	}
-	mutterH264 := buildWaylandH264GstArgsWithGL(92, -1, 120, 0, "x264enc", true, 3440, 1440)
+	mutterH264 := buildWaylandH264GstArgsWithGL(92, -1, 120, 0, "x264enc", true, false, 3440, 1440)
 	for _, a := range mutterH264 {
 		if strings.HasPrefix(a, "fd=") && a != "fd=1" {
 			t.Fatalf("unexpected pipewiresrc fd arg in Mutter H.264 pipeline: %v", mutterH264)
@@ -325,16 +455,17 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 		"keepalive-time=8",
 		"leaky=downstream",
 		"videorate",
-		"drop-only=true",
-		"max-rate=120",
+		"skip-to-first=true",
+		"max-duplication-time=100000000",
+		"video/x-raw(ANY),framerate=120/1",
 		"glupload",
 		"glcolorscale",
 		"glcolorconvert",
 		"video/x-raw(memory:GLMemory),format=I420,width=3440,height=1440",
 		"gldownload",
-		"sliced-threads=false",
+		"sliced-threads=true",
 		"qp-max=28",
-		"bitrate=1250",
+		"bitrate=6000",
 		"key-int-max=120",
 		"option-string=repeat-headers=1",
 		"video/x-h264,stream-format=byte-stream,alignment=au,profile=constrained-baseline",
@@ -345,7 +476,7 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 		}
 	}
 	// Verify Balanced 1080p cap scales 3440x1440 down to 1920x804 cleanly.
-	mutter1080 := buildWaylandH264GstArgsWithGL(92, -1, 30, 6000, "x264enc", true, 3440, 1440, 1920, 1080)
+	mutter1080 := buildWaylandH264GstArgsWithGL(92, -1, 30, 6000, "x264enc", true, false, 3440, 1440, 1920, 1080)
 	if !slices.Contains(mutter1080, "video/x-raw(memory:GLMemory),format=I420,width=1920,height=804") {
 		t.Fatalf("expected 1920x804 cap when maxBounds=1920x1080: %v", mutter1080)
 	}
@@ -360,7 +491,16 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 	if !strings.Contains(vaFallback, "format=NV12") {
 		t.Fatalf("expected NV12 CPU fallback pipeline: %s", vaFallback)
 	}
-	appsinkStr := buildWaylandAppsinkPipelineString(mutterH264)
+	portal, retry, _, _ := buildWaylandVAAPICapturePipelines(92, 3, 30, 1280, 720, 640, 360)
+	if !strings.Contains(portal, "fd=3") || !strings.Contains(portal, "width=640,height=360") || !strings.Contains(portal, "format=NV12") ||
+		strings.Contains(portal, "glupload") || retry != "" {
+		t.Fatalf("invalid single-use PipeWire portal: %s, retry=%q", portal, retry)
+	}
+	dynamic := buildWaylandH264GstArgsWithGL(92, 3, 120, 6000, "x264enc", false, true, 3440, 1440)
+	appsinkStr := buildWaylandAppsinkPipelineString(dynamic)
+	if !slices.Contains(dynamic, "bitrate=1250") || strings.Contains(appsinkStr, "stream.is-live") || strings.Contains(appsinkStr, "framerate=") {
+		t.Fatalf("unexpected clock, rate or bitrate in dynamic pipeline: %s", appsinkStr)
+	}
 	if !strings.Contains(appsinkStr, "appsink name=sink sync=false max-buffers=1 drop=true") || strings.Contains(appsinkStr, "fdsink") || strings.Contains(appsinkStr, "videorate") {
 		t.Fatalf("unexpected appsink conversion: %s", appsinkStr)
 	}
@@ -412,9 +552,11 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	smokeArgs := strings.Fields(
-		"-q videotestsrc num-buffers=6 is-live=false ! video/x-raw,width=320,height=180,framerate=15/1 ! videoconvert ! vp8enc deadline=1 cpu-used=12 threads=2 lag-in-frames=0 error-resilient=1 target-bitrate=500000 keyframe-max-dist=30 ! avmux_ivf ! fdsink fd=1",
-	)
+	// Simulate a portal that supplied no dimensions. The 16:10 input must
+	// fit the 320x180 cap without stretching to 16:9.
+	smokeArgs := strings.Fields("-q videotestsrc num-buffers=6 is-live=false ! video/x-raw,width=640,height=400,framerate=15/1 !")
+	smokeArgs = appendWaylandScaleConvert(smokeArgs, false, "I420", 0, 0, 320, 180)
+	smokeArgs = append(smokeArgs, strings.Fields("vp8enc deadline=1 cpu-used=12 threads=2 lag-in-frames=0 error-resilient=1 target-bitrate=500000 keyframe-max-dist=30 ! avmux_ivf ! fdsink fd=1")...)
 	cmd := exec.CommandContext(ctx, gstPath, smokeArgs...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -429,7 +571,7 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewIVFReader from gst-launch-1.0 avmux_ivf failed: %v", err)
 	}
-	if reader.Header.Width != 320 || reader.Header.Height != 180 {
+	if reader.Header.Width != 288 || reader.Header.Height != 180 {
 		t.Fatalf("unexpected IVF header dimensions %dx%d", reader.Header.Width, reader.Header.Height)
 	}
 

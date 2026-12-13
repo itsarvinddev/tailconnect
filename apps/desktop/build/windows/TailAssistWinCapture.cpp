@@ -8,8 +8,12 @@
 // Protocol (matches internal/capture/windows_native_bridge.go):
 //   - --self-test: validates DXGI factory + Media Foundation initialization +
 //                  HEVC Main 10 (P010) probe + GDI fallback readiness (headless CI safe).
+//   - --probe-audio: initialize WASAPI process loopback without reading samples.
+//   - --audio-loopback <excluded-pid>: write 48 kHz stereo signed 16-bit PCM.
 //   - --list-displays: enumerates all DXGI adapters and desktop outputs (including
 //                      secondary GPUs, MttVDD virtual displays, and GDI fallback on GPU-less VMs) as JSON.
+//   - --synthetic or --synthetic-gpu: use a private D3D11 test texture on
+//                  WARP or a hardware device. Never open a desktop source.
 //   - --capture --display <id> --fps <n> --bitrate <kbps> --codec <h264|h265> [--hdr] [--hide-cursor] [--force-gdi]:
 //                  captures via IDXGIOutputDuplication on the exact owning GPU
 //                  adapter (automatically falling back to Win32 GDI BitBlt on
@@ -52,8 +56,10 @@ static constexpr UINT32 kTailAssistNominalRange16_235 = 2;     // MFNominalRange
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -95,6 +101,8 @@ private:
     T* ptr_ = nullptr;
 };
 
+#include "WindowsAudioLoopback.h"
+
 struct DisplayTarget {
     std::string id;
     std::string name;
@@ -112,6 +120,8 @@ struct CaptureArgs {
     bool selfTest = false;
     bool listDisplays = false;
     bool capture = false;
+    bool synthetic = false;
+    bool syntheticGPU = false;
     std::string displayId = "display-0";
     std::string codec = "h264";
     int fps = 60;
@@ -701,20 +711,56 @@ static bool IsAnnexBKeyframe(const uint8_t* data, size_t len, bool isHEVC) {
     return false;
 }
 
+struct CaptureControl {
+    std::atomic<bool> stop{ false };
+    std::atomic<bool> wantKeyframe{ true };
+    std::atomic<int> pendingBitrateKbps{ 0 };
+    std::atomic<int> targetFPS{ 60 };
+
+    void Apply(const std::string& line) {
+        if (line.find("\"stop\"") != std::string::npos) {
+            stop.store(true);
+            return;
+        }
+        if (line.find("\"keyframe\"") != std::string::npos) {
+            wantKeyframe.store(true);
+        }
+        auto applyInt = [&](const char* field, int low, int high, std::atomic<int>& target) {
+            auto pos = line.find(field);
+            if (pos == std::string::npos) return;
+            auto colon = line.find(':', pos);
+            if (colon == std::string::npos) return;
+            char* end = nullptr;
+            long value = std::strtol(line.c_str() + colon + 1, &end, 10);
+            if (value >= low && value <= high && (*end == ',' || *end == '}')) {
+                target.store(static_cast<int>(value));
+            }
+        };
+        applyInt("\"bitrate_kbps\"", 500, 80000, pendingBitrateKbps);
+        applyInt("\"target_fps\"", 1, 120, targetFPS);
+    }
+};
+
 static int RunCapture(const CaptureArgs& args) {
     _setmode(_fileno(stdout), _O_BINARY);
 
-    auto displays = EnumerateAllDisplays();
-    if (displays.empty()) {
-        std::fprintf(stderr, "[tailassist-win-capture] no desktop displays enumerated\n");
-        return 10;
-    }
-
-    DisplayTarget target = displays[0];
-    for (const auto& d : displays) {
-        if (d.id == args.displayId || _stricmp(d.name.c_str(), args.displayId.c_str()) == 0) {
-            target = d;
-            break;
+    std::vector<DisplayTarget> displays;
+    DisplayTarget target;
+    if (args.synthetic) {
+        target.width = 640;
+        target.height = 360;
+    } else {
+        displays = EnumerateAllDisplays();
+        if (displays.empty()) {
+            std::fprintf(stderr, "[tailassist-win-capture] no desktop displays enumerated\n");
+            return 10;
+        }
+        target = displays[0];
+        for (const auto& d : displays) {
+            if (d.id == args.displayId || _stricmp(d.name.c_str(), args.displayId.c_str()) == 0) {
+                target = d;
+                break;
+            }
         }
     }
 
@@ -725,6 +771,8 @@ static int RunCapture(const CaptureArgs& args) {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> d3dCtx;
     ComPtr<IDXGIOutputDuplication> dup;
+    ComPtr<ID3D11Texture2D> syntheticTexture;
+    ComPtr<ID3D11RenderTargetView> syntheticView;
     GDICapture gdiCap;
     bool usingGDI = false;
 
@@ -760,7 +808,23 @@ static int RunCapture(const CaptureArgs& args) {
         return S_OK;
     };
 
-    if (!args.forceGDI && !target.gdiOnly) {
+    if (args.synthetic) {
+        const auto driver = args.syntheticGPU ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
+        HRESULT hr = D3D11CreateDevice(nullptr, driver, nullptr, 0, nullptr, 0,
+            D3D11_SDK_VERSION, device.Put(), nullptr, d3dCtx.Put());
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = static_cast<UINT>(encW);
+        desc.Height = static_cast<UINT>(encH);
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        if (SUCCEEDED(hr)) hr = device->CreateTexture2D(&desc, nullptr, syntheticTexture.Put());
+        if (SUCCEEDED(hr)) hr = device->CreateRenderTargetView(syntheticTexture.Get(), nullptr, syntheticView.Put());
+        if (FAILED(hr)) {
+            std::fprintf(stderr, "D3D11 synthetic texture initialization failed (hr=0x%08lx)\n", static_cast<unsigned long>(hr));
+            return 22;
+        }
+    } else if (!args.forceGDI && !target.gdiOnly) {
         HRESULT dxgiHr = tryInitDXGI(target.adapterIndex, target.outputIndex);
         if (FAILED(dxgiHr)) {
             std::fprintf(
@@ -796,7 +860,7 @@ static int RunCapture(const CaptureArgs& args) {
             return 16;
         }
         std::fprintf(stderr, "[tailassist-win-capture] active capture path: gdi-bitblt (%dx%d at %d,%d)\n", encW, encH, target.x, target.y);
-    } else {
+    } else if (!args.synthetic) {
         std::fprintf(stderr, "[tailassist-win-capture] active capture path: dxgi-duplication (%dx%d)\n", encW, encH);
     }
 
@@ -912,66 +976,61 @@ static int RunCapture(const CaptureArgs& args) {
     encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
 
-    std::atomic<bool> stopFlag{ false };
-    std::atomic<bool> wantKeyframe{ true };
-    std::atomic<int> pendingBitrateKbps{ 0 };
-
-    std::thread controlThread([&]() {
+    // The stdin reader can still be blocked when the capture loop exits.
+    // Its state must remain alive until the reader returns.
+    auto control = std::make_shared<CaptureControl>();
+    control->targetFPS.store(std::clamp(args.fps, 1, 120));
+    std::thread controlThread([control]() {
         std::string line;
-        while (std::getline(std::cin, line)) {
-            if (line.find("\"stop\"") != std::string::npos) {
-                stopFlag.store(true);
-                break;
-            }
-            if (line.find("\"keyframe\"") != std::string::npos) {
-                wantKeyframe.store(true);
-            }
-            if (line.find("\"bitrate_kbps\"") != std::string::npos) {
-                auto pos = line.find("\"bitrate_kbps\"");
-                auto colon = line.find(':', pos);
-                if (colon != std::string::npos) {
-                    int kbps = std::atoi(line.c_str() + colon + 1);
-                    if (kbps >= 500 && kbps <= 80000) {
-                        pendingBitrateKbps.store(kbps);
-                    }
-                }
-            }
+        while (!control->stop.load() && std::getline(std::cin, line)) {
+            control->Apply(line);
         }
-        stopFlag.store(true);
+        control->stop.store(true);
     });
 
     ComPtr<ID3D11Texture2D> staging;
     std::vector<uint8_t> frameBuf;
-    const uint32_t frameDurUs = static_cast<uint32_t>(1000000 / std::max(1, args.fps));
-    const LONGLONG frameDur100ns = static_cast<LONGLONG>(frameDurUs) * 10;
     LONGLONG samplePts = 0;
     auto lastEncodeTime = std::chrono::steady_clock::now();
 
-    while (!stopFlag.load()) {
+    while (!control->stop.load()) {
+        // Pace before either source acquires pixels. In particular, a 144 Hz
+        // desktop must not force 144 GPU readbacks for a 30 fps stream.
+        const uint32_t frameDurUs = static_cast<uint32_t>(1000000 / control->targetFPS.load());
+        const LONGLONG frameDur100ns = static_cast<LONGLONG>(frameDurUs) * 10;
+        auto frameStart = std::chrono::steady_clock::now();
+        auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(frameStart - lastEncodeTime).count();
+        if (!frameBuf.empty() && !control->wantKeyframe.load() && elapsedUs < static_cast<long long>(frameDurUs)) {
+            auto waitUs = std::min<long long>(frameDurUs - elapsedUs, 15000);
+            std::this_thread::sleep_for(std::chrono::microseconds(waitUs));
+            continue;
+        }
         if (usingGDI) {
-            auto now = std::chrono::steady_clock::now();
-            auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(now - lastEncodeTime).count();
-            if (!frameBuf.empty() && !wantKeyframe.load() && elapsedUs < static_cast<long long>(frameDurUs)) {
-                auto waitUs = std::min<long long>(frameDurUs - elapsedUs, 15000);
-                std::this_thread::sleep_for(std::chrono::microseconds(waitUs));
-                continue;
-            }
             if (!gdiCap.Grab(!args.hideCursor)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(16));
                 continue;
             }
             ConvertToNV12(gdiCap.bits, gdiCap.pitch, DXGI_FORMAT_B8G8R8A8_UNORM, encW, encH, frameBuf);
-            lastEncodeTime = std::chrono::steady_clock::now();
         } else {
             DXGI_OUTDUPL_FRAME_INFO frameInfo{};
             ComPtr<IDXGIResource> res;
             bool reusedCachedFrame = false;
-            HRESULT acqHr = dup->AcquireNextFrame(50, &frameInfo, res.Put());
+            HRESULT acqHr;
+            // Changing private pixels exercise GPU copy, readback, conversion
+            // and encoding without touching any desktop, cursor or display.
+            const bool bright = (samplePts / 1000000) % 2 == 0;
+            if (args.synthetic) {
+                const float color[] = { bright ? 1.0f : 0.0f, 0.5f, 0.0f, 1.0f };
+                d3dCtx->ClearRenderTargetView(syntheticView.Get(), color);
+                acqHr = syntheticTexture->QueryInterface(__uuidof(IDXGIResource), reinterpret_cast<void**>(res.Put()));
+            } else {
+                acqHr = dup->AcquireNextFrame(50, &frameInfo, res.Put());
+            }
+            frameStart = std::chrono::steady_clock::now();
             if (acqHr == DXGI_ERROR_WAIT_TIMEOUT) {
-                auto now = std::chrono::steady_clock::now();
                 bool periodicRefresh = !frameBuf.empty() &&
-                    std::chrono::duration_cast<std::chrono::milliseconds>(now - lastEncodeTime).count() >= 500;
-                if (!frameBuf.empty() && (wantKeyframe.load() || periodicRefresh)) {
+                    std::chrono::duration_cast<std::chrono::milliseconds>(frameStart - lastEncodeTime).count() >= 500;
+                if (!frameBuf.empty() && (control->wantKeyframe.load() || periodicRefresh)) {
                     reusedCachedFrame = true;
                 } else {
                     continue;
@@ -1002,11 +1061,16 @@ static int RunCapture(const CaptureArgs& args) {
                 if (ok) {
                     d3dCtx->CopyResource(staging.Get(), desktopTex.Get());
                 }
-                dup->ReleaseFrame();
+                if (dup) dup->ReleaseFrame();
                 if (!ok) continue;
 
                 D3D11_MAPPED_SUBRESOURCE mapped{};
                 if (FAILED(d3dCtx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) continue;
+                if (args.synthetic && static_cast<const uint8_t*>(mapped.pData)[2] != (bright ? 255 : 0)) {
+                    d3dCtx->Unmap(staging.Get(), 0);
+                    std::fprintf(stderr, "D3D11 synthetic readback mismatch\n");
+                    break;
+                }
                 if (activeHDR) {
                     ConvertToP010BT2020PQ(
                         static_cast<const uint8_t*>(mapped.pData),
@@ -1028,18 +1092,19 @@ static int RunCapture(const CaptureArgs& args) {
                 }
                 d3dCtx->Unmap(staging.Get(), 0);
             }
-            lastEncodeTime = std::chrono::steady_clock::now();
         }
 
+        lastEncodeTime = frameStart;
+        bool forceKeyframe = control->wantKeyframe.exchange(false);
         if (codecApi) {
-            int newKbps = pendingBitrateKbps.exchange(0);
+            int newKbps = control->pendingBitrateKbps.exchange(0);
             if (newKbps > 0) {
                 VARIANT vb{};
                 vb.vt = VT_UI4;
                 vb.ulVal = static_cast<ULONG>(newKbps) * 1000u;
                 codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &vb);
             }
-            if (wantKeyframe.exchange(false)) {
+            if (forceKeyframe) {
                 VARIANT vk{};
                 vk.vt = VT_UI4;
                 vk.ulVal = 1;
@@ -1090,7 +1155,7 @@ static int RunCapture(const CaptureArgs& args) {
                 if (SUCCEEDED(contig->Lock(&encPtr, nullptr, &encLen)) && encLen > 0) {
                     bool isKey = IsAnnexBKeyframe(encPtr, encLen, isHEVC);
                     if (!WriteTAWFFrame(codecByte, isKey, activeHDR, frameDurUs, encPtr, encLen)) {
-                        stopFlag.store(true);
+                        control->stop.store(true);
                     }
                     contig->Unlock();
                 }
@@ -1102,7 +1167,7 @@ static int RunCapture(const CaptureArgs& args) {
         }
     }
 
-    stopFlag.store(true);
+    control->stop.store(true);
     if (controlThread.joinable()) controlThread.detach();
     MFShutdown();
     return 0;
@@ -1114,6 +1179,10 @@ static CaptureArgs ParseArgs(int argc, char** argv) {
         std::string arg = argv[i];
         if (arg == "--self-test") a.selfTest = true;
         else if (arg == "--list-displays") a.listDisplays = true;
+        else if (arg == "--synthetic" || arg == "--synthetic-gpu") {
+            a.synthetic = true;
+            a.syntheticGPU = arg == "--synthetic-gpu";
+        }
         else if (arg == "--capture") a.capture = true;
         else if (arg == "--hide-cursor") a.hideCursor = true;
         else if (arg == "--hdr") a.hdr = true;
@@ -1130,16 +1199,35 @@ static CaptureArgs ParseArgs(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool probeAudio = argc == 2 && std::strcmp(argv[1], "--probe-audio") == 0;
+    if (probeAudio || (argc == 3 && std::strcmp(argv[1], "--audio-loopback") == 0)) {
+        DWORD pid = 0;
+        if (!probeAudio) {
+            char* end = nullptr;
+            auto value = std::strtoull(argv[2], &end, 10);
+            if (end == argv[2] || *end != 0 || value > MAXDWORD) {
+                CoUninitialize();
+                return 1;
+            }
+            pid = static_cast<DWORD>(value);
+        }
+        HRESULT hr = win_audio::Run(probeAudio, pid);
+        if (FAILED(hr)) std::fprintf(stderr, "WASAPI loopback failed (hr=0x%08lx)\n", static_cast<unsigned long>(hr));
+        CoUninitialize();
+        return FAILED(hr) ? 1 : 0;
+    }
     CaptureArgs args = ParseArgs(argc, argv);
     int rc = 1;
-    if (args.selfTest) {
+    if (args.synthetic && (args.listDisplays || args.selfTest || args.capture || args.forceGDI)) {
+        std::fprintf(stderr, "Synthetic testing requires a standalone mode\n");
+    } else if (args.selfTest) {
         rc = RunSelfTest();
     } else if (args.listDisplays) {
         rc = RunListDisplays();
-    } else if (args.capture) {
+    } else if (args.capture || args.synthetic) {
         rc = RunCapture(args);
     } else {
-        std::fprintf(stderr, "Usage: tailassist-win-capture [--self-test | --list-displays | --capture ...]\n");
+        std::fprintf(stderr, "Usage: tailassist-win-capture [--self-test | --list-displays | --synthetic | --synthetic-gpu | --capture ...]\n");
     }
     CoUninitialize();
     return rc;

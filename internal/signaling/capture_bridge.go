@@ -30,10 +30,6 @@ func (s *Server) handleCaptureStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	displayID := req.DisplayID
-	if displayID == "" {
-		displayID = "display-0"
-	}
 	fps := req.TargetFPS
 	if fps <= 0 {
 		fps = 30
@@ -51,6 +47,9 @@ func (s *Server) handleCaptureStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.captureMu.RLock()
+	displayID := s.activeDisplay
+	s.captureMu.RUnlock()
 	s.recordAudit(r.Context(), "", "p_host", "capture.started", map[string]any{
 		"display_id":         displayID,
 		"target_fps":         fps,
@@ -66,10 +65,15 @@ func (s *Server) handleCaptureStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCaptureStop(w http.ResponseWriter, r *http.Request) {
-	if s.capturer != nil && s.capturer.IsRunning() {
+	if capture.HasSession(s.capturer) {
 		_ = s.capturer.Stop()
 		s.recordAudit(r.Context(), "", "p_host", "capture.stopped", nil)
 	}
+	s.clearHostShare(r.Context())
+	writeJSON(w, http.StatusOK, s.buildCaptureStatus(r.Context()))
+}
+
+func (s *Server) clearHostShare(ctx context.Context) {
 	if s.guardedInput != nil {
 		s.guardedInput.ClearDisplayMapping()
 	}
@@ -77,10 +81,11 @@ func (s *Server) handleCaptureStop(w http.ResponseWriter, r *http.Request) {
 		s.overlay.ApplyAnnotation(protocol.AnnotationEvent{Kind: protocol.AnnotationClear})
 		s.overlay.ClearCursors()
 	}
-	for _, rm := range s.manager.ListRooms() {
-		s.setRoomScreenShare(r.Context(), rm.ID, hostParticipantID, false, false)
+	if s.manager != nil {
+		for _, rm := range s.manager.ListRooms() {
+			s.setRoomScreenShare(ctx, rm.ID, hostParticipantID, false, false)
+		}
 	}
-	writeJSON(w, http.StatusOK, s.buildCaptureStatus(r.Context()))
 }
 
 func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusResponse {
@@ -89,6 +94,7 @@ func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusR
 			Backend:          "disabled",
 			DisplayServer:    "none",
 			HardwareEncoders: []string{},
+			CursorShape:      s.currentCursorShapeName(),
 			Displays:         []protocol.DisplayInfo{},
 		}
 	}
@@ -117,9 +123,12 @@ func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusR
 	activeHDR := s.activeHDR
 	s.captureMu.RUnlock()
 	if activeDisp == "" && len(protoDisplays) > 0 {
-		activeDisp = protoDisplays[0].ID
+		if caps.MacDisplayState == "" || protoDisplays[0].Primary {
+			activeDisp = protoDisplays[0].ID
+		}
 	}
 
+	streaming := s.capturer.IsRunning()
 	return protocol.CaptureStatusResponse{
 		Backend:            caps.Backend,
 		DisplayServer:      caps.DisplayServer,
@@ -129,7 +138,8 @@ func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusR
 		AudioExclusionMode: caps.AudioExclusionMode,
 		ExcludedPID:        caps.ExcludedPID,
 		CaptureReady:       caps.CaptureReady,
-		Streaming:          s.capturer.IsRunning(),
+		Streaming:          streaming,
+		Recovering:         !streaming && capture.HasSession(s.capturer),
 		ActiveDisplayID:    activeDisp,
 		ActiveCodec:        activeCodec,
 		ActiveHDR:          activeHDR,
@@ -137,6 +147,7 @@ func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusR
 		HDRSupported:       caps.HDRSupported,
 		FramesSent:         s.captureFrames.Load(),
 		PermissionsHint:    caps.PermissionsHint,
+		CursorShape:        s.currentCursorShapeName(),
 		Displays:           protoDisplays,
 		AudioExclusion: protocol.AudioExclusionPlan{
 			Mode:            plan.Mode,
@@ -294,6 +305,20 @@ func (s *Server) reconcileStreamPreferences() {
 	}
 }
 
+// An omitted selection must not silently switch a prepared or previously
+// selected Mac share to whichever screen became primary during a lid change.
+func (s *Server) selectedCaptureDisplay(requested string) string {
+	if requested != "" {
+		return requested
+	}
+	s.captureMu.RLock()
+	defer s.captureMu.RUnlock()
+	if strings.HasPrefix(s.activeDisplay, "cg-") {
+		return s.activeDisplay
+	}
+	return "display-0"
+}
+
 // startCapture (re)starts native capture with the given request. It is shared by
 // POST /api/capture/start and the adaptive ladder, which restarts the encoder
 // when the selected rung changes.
@@ -301,11 +326,15 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 	if s.capturer == nil {
 		return errors.New("capture subsystem is not initialized")
 	}
-
-	displayID := req.DisplayID
-	if displayID == "" {
-		displayID = "display-0"
+	if !s.displayDriverMu.TryRLock() {
+		return errors.New("display operation in progress, retry capture shortly")
 	}
+	defer s.displayDriverMu.RUnlock()
+	if s.macViewerBusy() {
+		return errors.New("close the Mac sign-in viewer before sharing")
+	}
+
+	displayID := s.selectedCaptureDisplay(req.DisplayID)
 	fps := req.TargetFPS
 	if fps <= 0 {
 		fps = 30
@@ -319,8 +348,18 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 		excludeSelf = *req.ExcludeSelfAudio
 	}
 
-	// Stop existing stream first if switching displays/settings.
-	if s.capturer.IsRunning() {
+	// Pin the caller's selection before stopping a working stream. A
+	// reconnect or adaptive restart must never follow a newly promoted main.
+	if !allowTest {
+		id, err := capture.ResolveDisplayID(context.Background(), s.capturer, displayID)
+		if err != nil {
+			return err
+		}
+		if id != displayID || strings.HasPrefix(id, "cg-") {
+			displayID, req.DisplayID = id, id
+		}
+	}
+	if capture.HasSession(s.capturer) {
 		_ = s.capturer.Stop()
 	}
 
@@ -367,7 +406,7 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 				if codecChanged {
 					s.rtc.SetPreferredVideoCodec(frameCodec)
 				}
-				s.rtc.BroadcastVideoFrame(frameCodec, frame.Data, frame.Duration)
+				s.rtc.BroadcastVideoFrame(frameCodec, frame.Data, frame.Duration, frame.KeyFrame)
 			}
 		},
 		OnAudioFrame: func(frame capture.AudioFrame) {
@@ -412,13 +451,15 @@ func (s *Server) updateInputDisplayMapping(ctx context.Context, displayID string
 		return
 	}
 	displays, err := s.capturer.ListDisplays(ctx)
-	if err != nil || len(displays) == 0 {
-		s.guardedInput.ClearDisplayMapping()
+	target, ok := capture.FindDisplayByID(displays, displayID)
+	// A disconnected or locked Mac must never retarget the pointer to the
+	// newly promoted primary display or to the whole virtual desktop.
+	if strings.HasPrefix(displayID, "cg-") && (err != nil || !ok || target.ID != displayID) {
 		return
 	}
-	target, ok := capture.FindDisplayByID(displays, displayID)
-	if !ok {
-		target = displays[0]
+	if err != nil || !ok {
+		s.guardedInput.ClearDisplayMapping()
+		return
 	}
 	if s.overlay != nil && target.Width > 0 && target.Height > 0 {
 		s.overlay.SetDisplayBounds(overlay.DisplayRect{

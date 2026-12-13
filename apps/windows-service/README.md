@@ -34,7 +34,41 @@ checks is the worker's only control channel. Cross-session handle inheritance is
 disabled. A dedicated OS
 thread follows the current Windows input desktop, releasing held keys when the
 desktop changes or the worker exits. It uses SendInput and GDI, with no windows,
-hooks, secure-attention bypass, credential reading, or token theft.
+hooks, credential reading, or token theft.
+
+## Lease modes
+
+Each grant names a mode. A **pointer** lease allows pointer moves, the wheel,
+held-input release and capture on the secure desktop. Keys, button presses and
+Ctrl+Alt+Del need a **full** lease; the broker refuses them under a pointer
+lease, because a click can accept a UAC prompt. The engine also applies this
+rule to each viewer separately, so a viewer who may not unlock cannot type or
+click on the secure desktop while another viewer's full lease is held. Text
+injection is refused in both modes (keys only). The engine asks
+for a full lease only while a controlling participant holds an unlock-capable
+grant (the owner's own approval at the host, or a verified own device);
+automatic approvals and approvals by someone other than the owner keep a
+pointer lease. A downgrade releases any keys the worker holds.
+
+## Ctrl+Alt+Del
+
+A viewer whose grant is unlock-capable sees a Ctrl+Alt+Del action in the
+session controls while it controls a Windows host whose service is ready. The
+engine checks the grant, and the broker sends the secure attention sequence
+with `SendSAS` from LocalSystem only under a live full lease held by the
+approved host process in the active console session. The event is audited as
+`input.secure_attention` with no other detail.
+
+`SendSAS` from a service works only when the `SoftwareSASGeneration` policy
+(`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`) is 1
+(services) or 3 (services and Ease of Access). The installer leaves 1 and 3
+alone, changes a missing value or 0 to 1, and 2 to 3, and says so in its
+output and in the setup consent text. It records the previous value (or its
+absence) in the protected `ProgramData\TailAssist\RemoteUnlock\sas-policy.json`
+before writing. `-Uninstall` restores it, unless an administrator changed the
+value after setup, in which case it is left as it is.
+
+## Video
 
 Normal sessions retain DXGI and their original encoder settings. Only lock/UAC
 video switches to the service's selected-monitor BGRA capture, capped at 1920x1080
@@ -43,12 +77,60 @@ Secure capture does not capture audio and requires a live controller lease. The
 owner app must already run in its interactive console session; this broker does
 not provide boot-time pre-login or signed-out access.
 
+The 1920x1080 cap is kept on purpose. Every frame is copied twice through named
+pipes (worker to broker to host) and drawn by GDI. On the test VM a frame cost
+about 31 ms fixed per call plus about 4.4 ms per MB of pixels (46 ms for
+1728x1080, 21-25 fps). At 3840x2160 (33 MB) that is about 175 ms, roughly 5-6
+fps, with a 33 MB allocation per frame.
+
+## What was run on a Windows 11 VM (2026-12-14)
+
+Windows 11 Pro 26200 in KVM (no GPU; QEMU 1280x800 display plus an MTT virtual
+display), local administrator signed in on the console. The service and the
+installer script were the product's own. The host side was a test-only probe
+installed in the approved client slots, using the product's
+`windowsservice.Client` and the guarded input path a viewer's events take; the
+full engine with a remote viewer was **not** run.
+
+- Install with `Install-RemoteUnlock.ps1`: service `AUTO_START`, `LocalSystem`,
+  running in session 0; on a grant its worker ran as SYSTEM in console
+  session 1. It also started on its own after a restart.
+- No lease, expired lease (renewal stopped, 7 s) and revoked lease: input,
+  capture and Ctrl+Alt+Del refused; the worker exited on expiry.
+- Pointer lease: pointer moves accepted, keys and Ctrl+Alt+Del refused. Clicks
+  were accepted under a pointer lease when this ran; button presses were moved
+  to the full lease afterwards, and that change is covered by unit tests only.
+- Lock (`LockWorkStation`): secure desktop detected, 121 frames in 5 s from the
+  Winlogon desktop (22179 distinct sampled colours), keys and clicks accepted.
+  A key lifted the curtain and the account password, sent as `type_text`
+  through the viewer path, plus Enter unlocked the session (WTS state
+  `unlocked`, input desktop back to Default).
+- Ctrl+Alt+Del under a full lease brought up the Winlogon security screen; Esc
+  dismissed it. Refused under a pointer lease and with no lease.
+- UAC (enabled for the test, then disabled again as found): the consent prompt
+  was detected and captured; clicking Yes and Alt+Y each ran the elevated
+  process (marker file written); clicking No cancelled it ("canceled by the
+  user", no marker).
+- Uninstall with `-Uninstall`: service removed, its configuration and service
+  binary removed, `SoftwareSASGeneration` back to absent.
+- The policy save/restore functions passed 20 checks against a scratch HKCU key
+  (absent, 0, 1, 2, 3, value changed after setup, reinstall).
+- The Windows `protocol`, `windowsservice`, `input` and `signaling` test
+  binaries passed, except `TestRemoteUnlockSwitchPersistsAuditsAndReports`,
+  which checks a Unix file mode (0600) that Windows does not report.
+
+Live testing found that the worker opened the input desktop without
+`DESKTOP_JOURNALPLAYBACK`, so every service `SendInput` failed with access
+denied; that is fixed. Not run: the full engine with a real remote viewer,
+Ctrl+Alt+Del from the web viewer button, ARM64, a physical machine or GPU,
+multiple monitors on the secure desktop beyond the primary, fast user
+switching, and the elevated (`-Elevated`) relaunch path of the installer (the
+install ran from an already elevated shell). Driver installation is covered
+separately below.
+
 Pure Go tests cover bounded framing, malformed/oversized frames, command allowlist,
-lease identity/expiry/revocation, pinned driver metadata/archive confinement, and
-real FFmpeg encoding of service-shaped BGRA frames into valid H264. Both Windows
-AMD64 and ARM64 crossbuild. **Native Windows SCM, lock/UAC transitions, input,
-installer elevation, and driver installation have not been run on this Linux
-host. They require a Windows machine before a production release can be verified.**
+lease identity/expiry/revocation/modes, pinned driver metadata/archive confinement, and
+real FFmpeg encoding of service-shaped BGRA frames into valid H264.
 
 # Optional virtual display driver
 

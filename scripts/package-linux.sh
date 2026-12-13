@@ -39,6 +39,7 @@ PORTABLE="$STAGE/portable"
 mkdir -p "$PORTABLE/share"
 cp "$STAGE/tailassist-desktop" "$STAGE/tailassist-agent" "$STAGE/tailassist-updater" "$PORTABLE/"
 cp LICENSE README.md "$PORTABLE/"
+cp internal/macunlock/dist/noVNC-NOTICE.txt "$PORTABLE/"
 cp apps/desktop/build/linux/tailassist.desktop "$PORTABLE/share/"
 cp apps/desktop/build/linux/99-tailassist-uinput.rules "$PORTABLE/share/"
 cp apps/desktop/build/linux/tailassist-agent.service "$PORTABLE/share/"
@@ -71,6 +72,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   install -m 0644 apps/desktop/build/linux/99-tailassist-uinput.rules "$DEB_ROOT/usr/lib/udev/rules.d/99-tailassist-uinput.rules"
   install -m 0644 apps/desktop/build/linux/tailassist-agent.service "$DEB_ROOT/usr/lib/systemd/user/tailassist-agent.service"
   install -m 0644 LICENSE "$DEB_ROOT/usr/share/doc/tailassist/copyright"
+  install -m 0644 internal/macunlock/dist/noVNC-NOTICE.txt "$DEB_ROOT/usr/share/doc/tailassist/noVNC-NOTICE.txt"
 
   cat > "$DEB_ROOT/DEBIAN/control" <<EOF
 Package: tailassist
@@ -79,7 +81,7 @@ Section: net
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: TailAssist Maintainers <maintainers@tailassist.dev>
-Recommends: gstreamer1.0-pipewire, gstreamer1.0-plugins-good, gstreamer1.0-libav, wireplumber, wl-clipboard
+Recommends: gstreamer1.0-tools, gstreamer1.0-pipewire, gstreamer1.0-plugins-good, gstreamer1.0-libav, python3-gi, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, ffmpeg, wireplumber, wl-clipboard
 Description: Serverless, zero-CLI remote desktop and Meet over Tailscale + WebRTC
  TailAssist embeds Tailscale (tsnet) and Pion WebRTC into a single binary for
  private tailnet and guest Funnel remote desktop support, group voice/video

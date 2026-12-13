@@ -23,6 +23,9 @@ const (
 	// DestinationClipboard drops into a short-lived clipboard staging folder so
 	// the host can hand the file to the OS pasteboard.
 	DestinationClipboard Destination = "clipboard"
+	// DestinationWindow stages files like DestinationClipboard; the host then
+	// pastes them into the window under the viewer's drop point.
+	DestinationWindow Destination = "window"
 )
 
 // ErrUnknownDestination is returned for a destination outside the allow-list.
@@ -50,6 +53,8 @@ func ParseDestination(name string) (Destination, error) {
 		return DestinationDesktop, nil
 	case DestinationClipboard:
 		return DestinationClipboard, nil
+	case DestinationWindow:
+		return DestinationWindow, nil
 	default:
 		return "", fmt.Errorf("%w: %q", ErrUnknownDestination, name)
 	}
@@ -121,6 +126,9 @@ type DestinationDirs struct {
 	Downloads string
 	Desktop   string
 	Clipboard string
+	// Window is the clipboard staging folder, set only when both the window
+	// and clipboard zones are enabled.
+	Window string
 }
 
 // Dir returns the root directory for dest, or "" when it is not configured.
@@ -132,6 +140,8 @@ func (d DestinationDirs) Dir(dest Destination) string {
 		return d.Desktop
 	case DestinationClipboard:
 		return d.Clipboard
+	case DestinationWindow:
+		return d.Window
 	default:
 		return ""
 	}
@@ -153,8 +163,8 @@ func (m *Manager) SetDestinationDirs(dirs DestinationDirs) {
 
 // DestinationDirs returns the currently configured drop zones.
 func (m *Manager) DestinationDirs() DestinationDirs {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	return m.destinationDirs
 }
 
@@ -167,42 +177,32 @@ func (m *Manager) DestinationDirs() DestinationDirs {
 // Deliver is a no-op when no drop zone is configured for the transfer's
 // destination, which keeps hosts that never opt in behaving exactly as before.
 func (m *Manager) Deliver(id string) (Transfer, error) {
-	m.mu.Lock()
-	entry, ok := m.transfers[id]
-	if !ok {
-		m.mu.Unlock()
-		return Transfer{}, ErrTransferNotFound
+	m.lifecycle.RLock()
+	defer m.lifecycle.RUnlock()
+	entry, err := m.lookup(id)
+	if err != nil {
+		return Transfer{}, err
 	}
-	m.mu.Unlock()
-
 	entry.ioMu.Lock()
 	defer entry.ioMu.Unlock()
 
-	m.mu.Lock()
-	if entry.tr.DeliveredPath != "" {
-		snap := entry.tr
-		m.mu.Unlock()
-		return snap, nil
-	}
-	status := entry.tr.Status
-	stagingPath := entry.tr.StagingPath
-	dest := entry.tr.Destination
-	relPath := entry.tr.RelativePath
-	safeName := entry.tr.SafeFileName
-	root := m.destinationDirs.Dir(Destination(dest))
-	m.mu.Unlock()
-
-	if status != StatusCompleted {
+	m.mu.RLock()
+	tr := cloneTransfer(entry.tr)
+	root := m.destinationDirs.Dir(Destination(tr.Destination))
+	m.mu.RUnlock()
+	if tr.Status != StatusCompleted {
 		return Transfer{}, ErrTransferNotAllowed
 	}
-	if root == "" {
-		m.mu.Lock()
-		snap := entry.tr
-		m.mu.Unlock()
-		return snap, nil
+	if tr.DeliveredPath != "" || root == "" {
+		return tr, nil
 	}
+	in, _, err := m.OpenStagedFile(id)
+	if err != nil {
+		return Transfer{}, err
+	}
+	defer in.Close()
 
-	target, err := resolveDeliveryPath(root, relPath, safeName)
+	target, err := resolveDeliveryPath(root, tr.RelativePath, tr.SafeFileName)
 	if err != nil {
 		return Transfer{}, err
 	}
@@ -223,16 +223,24 @@ func (m *Manager) Deliver(id string) (Transfer, error) {
 	if err := sandbox.MkdirAll(filepath.Dir(rel), 0o700); err != nil {
 		return Transfer{}, err
 	}
-	writtenRel, err := copyFileInRoot(sandbox, stagingPath, rel)
-	written := filepath.Join(root, writtenRel)
+	writtenRel, identity, err := copyFileInRoot(sandbox, in.File, tr.SizeBytes, rel)
 	if err != nil {
 		return Transfer{}, err
 	}
 
+	return m.commitDelivery(entry, sandbox, writtenRel, identity)
+}
+
+func (m *Manager) commitDelivery(entry *transferEntry, root *os.Root, rel string, identity os.FileInfo) (Transfer, error) {
 	m.mu.Lock()
-	entry.tr.DeliveredPath = written
+	if entry.tr.Status != StatusCompleted {
+		m.mu.Unlock()
+		removeDestinationCopy(root, rel, identity)
+		return Transfer{}, ErrTransferNotAllowed
+	}
+	entry.tr.DeliveredPath = filepath.Join(root.Name(), rel)
 	entry.tr.UpdatedAt = time.Now().UTC()
-	snap := entry.tr
+	snap := cloneTransfer(entry.tr)
 	m.mu.Unlock()
 	return snap, nil
 }
@@ -267,12 +275,7 @@ func resolveDeliveryPath(root, relPath, safeName string) (string, error) {
 	return target, nil
 }
 
-func copyFileInRoot(root *os.Root, src, dst string) (string, error) {
-	in, err := os.Open(src)
-	if err != nil {
-		return "", err
-	}
-	defer in.Close()
+func copyFileInRoot(root *os.Root, in *os.File, size int64, dst string) (string, os.FileInfo, error) {
 	dir, base := filepath.Dir(dst), filepath.Base(dst)
 	ext := filepath.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
@@ -296,18 +299,27 @@ func copyFileInRoot(root *os.Root, src, dst string) (string, error) {
 			continue
 		}
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
-		_, copyErr := io.Copy(out, in)
+		identity, copyErr := out.Stat()
+		if copyErr == nil {
+			_, copyErr = io.CopyN(out, in, size)
+		}
 		if copyErr == nil {
 			copyErr = out.Sync()
 		}
 		closeErr := out.Close()
 		if copyErr != nil || closeErr != nil {
-			_ = root.Remove(candidate)
-			return "", errors.Join(copyErr, closeErr)
+			removeDestinationCopy(root, candidate, identity)
+			return "", nil, errors.Join(copyErr, closeErr)
 		}
-		return candidate, nil
+		return candidate, identity, nil
 	}
-	return "", errors.New("too many conflicting destination files")
+	return "", nil, errors.New("too many conflicting destination files")
+}
+
+func removeDestinationCopy(root *os.Root, rel string, identity os.FileInfo) {
+	if info, err := root.Lstat(rel); err == nil && identity != nil && os.SameFile(identity, info) {
+		_ = root.Remove(rel)
+	}
 }

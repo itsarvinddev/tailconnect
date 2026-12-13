@@ -10,13 +10,15 @@ enum SecureDesktopSetup {
         }
         switch action {
         case "register":
-            do { try service.register(); completion(true, nil) }
+            do { try service.register() }
             catch {
                 // A daemon registration can return EPERM while successfully
                 // recording a pending OS approval. Keep that reviewable state.
-                if service.status == .requiresApproval { completion(true, nil) }
-                else { failure(error) }
+                guard service.status == .requiresApproval else { failure(error); return }
             }
+            // Take the owner straight to the one switch macOS needs.
+            if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+            completion(true, nil)
         case "unregister":
             if service.status == .notRegistered || service.status == .notFound {
                 completion(true, nil)

@@ -10,13 +10,14 @@ import type {
   TransferRecord,
 } from '@tailassist/protocol';
 import { MessageSquare, Monitor, Users, Video } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NativeCapturePanel } from '../../components/capture/NativeCapturePanel';
 import { StatsHud } from '../../components/hud/StatsHud';
 import { MeetStageGrid } from '../../components/meet/MeetStageGrid';
 import { MeetAudioRenderer, MeetStatusPanel } from '../../components/meet/MeetStatusPanel';
 import { AnnotationCanvas } from '../../components/session/AnnotationCanvas';
 import { ShortcutSheetDialog } from '../../components/session/ShortcutSheetDialog';
+import { hostPlatformFromOS } from '../../components/touch/keyLabels';
 import { RemoteTouchLayer } from '../../components/touch/RemoteTouchLayer';
 import { defaultActorColor } from '../../lib/annotations';
 import { api, type PrivacyScreenStatus } from '../../lib/api';
@@ -29,6 +30,7 @@ import {
   saveIncomingDenoiseEnabled,
 } from '../../lib/audio/noiseSuppression';
 import { loadPttEnabled, savePttEnabled } from '../../lib/audio/ptt';
+import { type DisplayMode, displayManager, viewerMatchMode } from '../../lib/displayManager';
 import { useI18n } from '../../lib/i18n';
 import { resolveParticipantLabel } from '../../lib/meet';
 import type { MeetStageParticipant, StageViewMode } from '../../lib/meetLayout';
@@ -44,7 +46,10 @@ import {
   TailAssistWebRTC,
   type WebRTCSessionSnapshot,
 } from '../../lib/webrtc';
+import type { ClipboardOffer } from './clipboardOffer';
 import { ChatSidebar } from './components/ChatSidebar';
+import { ClipboardDownloadPill } from './components/ClipboardDownloadPill';
+import { DisplayMatchNotice, displayMatchMessage } from './components/DisplayMatchNotice';
 import { FloatingControlDock } from './components/FloatingControlDock';
 import { PeopleControlPanel } from './components/PeopleControlPanel';
 import { QrInviteDialog } from './components/QrInviteDialog';
@@ -59,12 +64,15 @@ import {
 } from './components/StageStatusOverlays';
 import { useAnnotations } from './hooks/useAnnotations';
 import { useChatComposer } from './hooks/useChatComposer';
+import { useClipboardOffer } from './hooks/useClipboardOffer';
 import { useClipboardSync } from './hooks/useClipboardSync';
 import { useFileTransfers } from './hooks/useFileTransfers';
 import { useRemoteInput } from './hooks/useRemoteInput';
 import { useScreenShare } from './hooks/useScreenShare';
 import { useSessionRecording } from './hooks/useSessionRecording';
 import { useSessionShortcuts } from './hooks/useSessionShortcuts';
+import { useViewerHostLock } from './hooks/useViewerHostLock';
+import { useWindowDrop } from './hooks/useWindowDrop';
 import {
   buildUnifiedFeed,
   type ControlRequest,
@@ -76,6 +84,7 @@ import {
   type RoomClosedState,
   resolveActiveCodecLabel,
   type SessionWorkspaceProps,
+  shouldClearDragOver,
   upsertTransfer,
 } from './sessionHelpers';
 
@@ -172,7 +181,7 @@ export function SessionWorkspace({
     setTransfers,
     uploadingName,
     dragOver,
-    downloadingTransferId,
+    downloadingTransferIds,
     transferDestinations,
     dropDestination,
     setDropDestination,
@@ -188,6 +197,7 @@ export function SessionWorkspace({
     handleStageDragLeave,
     handleDropFiles,
     handleStageDrop,
+    handleWindowDrop,
   } = useFileTransfers({
     isHost,
     activeRoomId,
@@ -199,6 +209,21 @@ export function SessionWorkspace({
     setNotice,
     onOpenActivityDrawer: openActivityDrawer,
   });
+  const { clipboardOffer, offerTransfer, dismissOffer } = useClipboardOffer();
+  const downloadClipboardOffer = useCallback(
+    (offer: ClipboardOffer) => {
+      dismissOffer();
+      // One click can open one save dialog, and four downloads run at a time.
+      // Past either limit the files are listed for the user to pick from.
+      const savePicker = 'showSaveFilePicker' in window;
+      if (offer.transfers.length > (savePicker ? 1 : 4)) {
+        openActivityDrawer();
+        return;
+      }
+      for (const tr of offer.transfers) void handleDownloadRoomTransfer(tr);
+    },
+    [dismissOffer, handleDownloadRoomTransfer, openActivityDrawer],
+  );
 
   const {
     chatDraft,
@@ -646,6 +671,7 @@ export function SessionWorkspace({
   useEffect(() => {
     const prev = prevActiveSharerRef.current;
     prevActiveSharerRef.current = activeSharerId;
+    if (activeSharerId !== prev) setRemoteCursorShape(null);
     if (activeSharerId && activeSharerId !== prev) {
       setStageView('screen');
       setControlReqSent(false);
@@ -821,6 +847,78 @@ export function SessionWorkspace({
     rtcRef.current?.requestQualityOverride(profile);
   }, []);
 
+  const [displayMatch, setDisplayMatch] = useState<{
+    busy: boolean;
+    restorable: boolean;
+    message: string | null;
+    virtualMode: DisplayMode | null;
+  }>({ busy: false, restorable: false, message: null, virtualMode: null });
+
+  useEffect(() => {
+    if (!activeRoomId) return;
+    setDisplayMatch({ busy: false, restorable: false, message: null, virtualMode: null });
+  }, [activeRoomId]);
+
+  const viewerHostOS = viewerSession?.remoteHostOS;
+  const handleMatchScreen = useCallback(async () => {
+    const client = rtcRef.current;
+    if (!client) return;
+    setDisplayMatch((cur) => ({ ...cur, busy: true, message: null, virtualMode: null }));
+    const hostOS = viewerHostOS || (await api.getHealth().catch(() => null))?.host_os || 'darwin';
+    const mode = viewerMatchMode(
+      hostOS,
+      window.screen.width,
+      window.screen.height,
+      window.devicePixelRatio || 1,
+    );
+    const result = await client.requestDisplayMatch({
+      width: mode.width,
+      height: mode.height,
+      scale: mode.scale,
+    });
+    setDisplayMatch((cur) => ({
+      busy: false,
+      restorable: result?.restorable ?? cur.restorable,
+      message: displayMatchMessage(result, t),
+      virtualMode: result?.status === 'no_exact_mode' && result.can_create_virtual ? mode : null,
+    }));
+  }, [viewerHostOS, t]);
+
+  const handleRestoreScreen = useCallback(async () => {
+    const client = rtcRef.current;
+    if (!client) return;
+    setDisplayMatch((cur) => ({ ...cur, busy: true, message: null, virtualMode: null }));
+    const result = await client.requestDisplayRestore();
+    setDisplayMatch((cur) => ({
+      busy: false,
+      restorable: result ? result.status === 'busy' || result.status === 'failed' : cur.restorable,
+      message: displayMatchMessage(result, t),
+      virtualMode: null,
+    }));
+  }, [t]);
+
+  const handleCreateMatchedVirtual = useCallback(async () => {
+    const mode = displayMatch.virtualMode;
+    if (!mode) return;
+    setDisplayMatch((cur) => ({ ...cur, busy: true }));
+    try {
+      await displayManager.create(mode);
+      setDisplayMatch((cur) => ({
+        ...cur,
+        busy: false,
+        message: t('host.displayCreatedMatched'),
+        virtualMode: null,
+      }));
+    } catch (err) {
+      setDisplayMatch((cur) => ({
+        ...cur,
+        busy: false,
+        message: err instanceof Error ? err.message : t('session.displayMatchFailed'),
+        virtualMode: null,
+      }));
+    }
+  }, [displayMatch.virtualMode, t]);
+
   // Reset default stage view & room streams when switching rooms.
   useEffect(() => {
     if (!activeRoomId) return;
@@ -964,6 +1062,7 @@ export function SessionWorkspace({
       },
       onFileTransfer: (tr) => {
         handleIncomingViewerTransfer(tr);
+        offerTransfer(tr);
         if (
           drawerRef.current !== 'activity' &&
           tr.sender_peer_id !== viewerParticipantId &&
@@ -996,6 +1095,7 @@ export function SessionWorkspace({
     handleIncomingPeerScreenStream,
     handleIncomingControlRequest,
     handleIncomingPeerInput,
+    offerTransfer,
   ]);
 
   // Surface native macOS WKWebView download completion/failure notices in the UI.
@@ -1334,27 +1434,83 @@ export function SessionWorkspace({
     }
   };
 
+  // Lock state of the host Mac this viewer controls ('unlock' = Remote unlock on).
+  const viewerHostLimit = useViewerHostLock(!isHost && canControl && activeSharerId === 'p_host');
+
   // Bidirectional remote HID input (pointer, wheel, full keyboard capture, dynamic cursor CSS)
-  const { sendHID, handlePointerMove, handlePointerButton, handleWheel, activeRemoteCursorCSS } =
-    useRemoteInput({
-      isHost,
-      canControl,
-      isSomeoneElseSharing,
-      activeSharerId,
-      activeRtcClient,
-      activeRtcConnected,
-      stageView,
-      annotationTool,
-      fitMode,
-      shortcutsOpen,
-      qrOpen,
-      roomClosed: Boolean(roomClosedState),
-      viewerRemoteHostOS: viewerSession?.remoteHostOS,
-      remoteCursorShape,
-      setRemoteCursorShape,
-      stageRef,
-      remoteVideoRef,
-    });
+  const {
+    sendHID,
+    handlePointerMove,
+    handlePointerButton,
+    handleWheel,
+    activeRemoteCursorCSS,
+    remoteHostOS,
+  } = useRemoteInput({
+    isHost,
+    canControl,
+    isSomeoneElseSharing,
+    activeSharerId,
+    activeRtcClient,
+    activeRtcConnected,
+    stageView,
+    annotationTool,
+    fitMode,
+    shortcutsOpen,
+    qrOpen,
+    roomClosed: Boolean(roomClosedState),
+    hostControlLimit: viewerHostLimit,
+    viewerRemoteHostOS: viewerSession?.remoteHostOS,
+    remoteCursorShape,
+    setRemoteCursorShape,
+    stageRef,
+    remoteVideoRef,
+  });
+
+  // Files dragged over the host screen can be dropped into the window under
+  // the pointer. The zone pills keep priority: they stop the drop event.
+  const windowDropEnabled =
+    !isHost &&
+    canControl &&
+    activeSharerId === 'p_host' &&
+    stageView === 'screen' &&
+    annotationTool === 'off' &&
+    viewerHostLimit === undefined &&
+    transferDestinations.includes('window') &&
+    Boolean(viewerRoomId && viewerParticipantId && viewerToken);
+  const windowDrop = useWindowDrop({
+    enabled: windowDropEnabled,
+    roomId: viewerRoomId,
+    participantId: viewerParticipantId,
+    token: viewerToken,
+    fitMode,
+    stageRef,
+    remoteVideoRef,
+    sendHID,
+  });
+  const onStageDragOver = (e: DragEvent<HTMLDivElement>) => {
+    handleStageDragOver(e);
+    windowDrop.onDragOver(e);
+  };
+  const onStageDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    handleStageDragLeave(e);
+    if (shouldClearDragOver(e.currentTarget, e.relatedTarget)) windowDrop.reset();
+  };
+  const onStageDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (!windowDropEnabled) {
+      windowDrop.reset();
+      handleStageDrop(e);
+      return;
+    }
+    const { clientX, clientY } = e;
+    handleWindowDrop(e, () => windowDrop.resolveDrop(clientX, clientY));
+  };
+  const windowBadgeText = !windowDrop.badge
+    ? ''
+    : windowDrop.badge.kind === 'desktop'
+      ? t('session.windowDropDesktop')
+      : windowDrop.badge.label
+        ? t('session.windowDropPaste', { app: windowDrop.badge.label })
+        : t('session.windowDropPasteHere');
 
   const handleFullscreen = async () => {
     if (!stageRef.current) return;
@@ -1584,9 +1740,9 @@ export function SessionWorkspace({
           ref={stageRef}
           role="application"
           aria-label="Meeting and remote screen stage"
-          onDragOver={handleStageDragOver}
-          onDragLeave={handleStageDragLeave}
-          onDrop={handleStageDrop}
+          onDragOver={onStageDragOver}
+          onDragLeave={onStageDragLeave}
+          onDrop={onStageDrop}
           onPointerMove={handlePointerMove}
           onPointerDown={(e) => handlePointerButton(e, true)}
           onPointerUp={(e) => handlePointerButton(e, false)}
@@ -1615,6 +1771,35 @@ export function SessionWorkspace({
                 : ''
           }`}
         >
+          {!isHost &&
+            rtcSnap.recentLockedPointerMove &&
+            (!activeSharerId || activeSharerId === 'p_host') && (
+              <div
+                role="status"
+                className="pointer-events-none absolute bottom-20 z-20 mx-3 max-w-md rounded-lg border border-line-strong bg-dock px-3 py-2 text-center text-xs text-ink shadow-md"
+              >
+                {t('session.lockedPointerMoved')}
+              </div>
+            )}
+
+          {viewerHostLimit === 'unlock' && stageView === 'screen' && (
+            <div
+              role="status"
+              className="pointer-events-none absolute bottom-20 z-20 mx-3 max-w-md rounded-lg border border-line-strong bg-dock px-3 py-1.5 text-center text-xs text-ink shadow-md"
+            >
+              {t('session.remoteUnlockNotice')}
+            </div>
+          )}
+
+          {!isHost && (
+            <ClipboardDownloadPill
+              offer={clipboardOffer}
+              t={t}
+              onDownload={downloadClipboardOffer}
+              onDismiss={dismissOffer}
+            />
+          )}
+
           {/* Incoming remote screen video (used whenever ANOTHER member A or B is sharing) */}
           <video
             ref={remoteVideoRef}
@@ -1671,6 +1856,8 @@ export function SessionWorkspace({
                   enabled={canControl && annotationTool === 'off'}
                   send={sendHID}
                   fitMode={fitMode}
+                  platform={hostPlatformFromOS(remoteHostOS)}
+                  cursorShape={remoteCursorShape?.shape}
                 />
                 <AnnotationCanvas
                   stageRef={stageRef}
@@ -1786,7 +1973,23 @@ export function SessionWorkspace({
             dropDestination={dropDestination}
             onSelectDestination={setDropDestination}
             onDropFiles={handleDropFiles}
+            windowDropActive={windowDropEnabled}
+            windowBadge={windowDrop.badge}
+            windowBadgeText={windowBadgeText}
           />
+
+          {displayMatch.message && (
+            <DisplayMatchNotice
+              message={displayMatch.message}
+              offerVirtual={Boolean(displayMatch.virtualMode)}
+              busy={displayMatch.busy}
+              t={t}
+              onCreateVirtual={() => void handleCreateMatchedVirtual()}
+              onDismiss={() =>
+                setDisplayMatch((cur) => ({ ...cur, message: null, virtualMode: null }))
+              }
+            />
+          )}
 
           {/* Unified Floating Meet Actions Dock (Host A AND Joined Member B!) */}
           <FloatingControlDock
@@ -1808,6 +2011,20 @@ export function SessionWorkspace({
             isRecording={isRecording}
             recordingSec={recordingSec}
             qualityOverride={rtcSnap.qualityOverride || 'auto'}
+            displayMatchAvailable={!isHost && activeSharerId === 'p_host' && canControl}
+            displayMatchBusy={displayMatch.busy}
+            displayMatchRestorable={displayMatch.restorable}
+            onMatchScreen={() => void handleMatchScreen()}
+            onRestoreScreen={() => void handleRestoreScreen()}
+            secureAttentionAvailable={
+              !isHost &&
+              activeSharerId === 'p_host' &&
+              canControl &&
+              Boolean(roomState?.secure_attention)
+            }
+            onSecureAttention={() => {
+              rtcRef.current?.sendInput({ kind: 'secure_attention' });
+            }}
             canLeaveViewer={Boolean(onLeaveViewer)}
             privacyScreenSupported={Boolean(privacyStatus?.supported)}
             privacyScreenEnabled={Boolean(privacyStatus?.enabled)}
@@ -1929,7 +2146,7 @@ export function SessionWorkspace({
                 pendingAttachments={pendingAttachments}
                 chatSending={chatSending}
                 uploadingName={uploadingName}
-                downloadingTransferId={downloadingTransferId}
+                downloadingTransferIds={downloadingTransferIds}
                 fileInputRef={fileInputRef}
                 chatInputRef={chatInputRef}
                 chatEndRef={chatEndRef}

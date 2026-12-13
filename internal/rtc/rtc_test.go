@@ -18,7 +18,7 @@ func TestDataChannelRouterDispatch(t *testing.T) {
 
 	var gotPeer string
 	var gotPayload string
-	if err := router.Register(ChannelChat, func(_ context.Context, peerID string, payload []byte) error {
+	if err := router.Register(ChannelChat, func(_ context.Context, _, peerID string, payload []byte) error {
 		gotPeer = peerID
 		gotPayload = string(payload)
 		return nil
@@ -26,14 +26,14 @@ func TestDataChannelRouterDispatch(t *testing.T) {
 		t.Fatalf("Register failed: %v", err)
 	}
 
-	if err := router.Route(context.Background(), "p_1", ChannelChat, []byte("hello")); err != nil {
+	if err := router.Route(context.Background(), "room", "p_1", ChannelChat, []byte("hello")); err != nil {
 		t.Fatalf("Route failed: %v", err)
 	}
 	if gotPeer != "p_1" || gotPayload != "hello" {
 		t.Fatalf("unexpected dispatch: peer=%q payload=%q", gotPeer, gotPayload)
 	}
 
-	if err := router.Route(context.Background(), "p_1", ChannelFiles, []byte("{}")); !errors.Is(err, ErrChannelUnhandled) {
+	if err := router.Route(context.Background(), "room", "p_1", ChannelFiles, []byte("{}")); !errors.Is(err, ErrChannelUnhandled) {
 		t.Fatalf("expected ErrChannelUnhandled, got %v", err)
 	}
 }
@@ -59,8 +59,10 @@ func TestPionLoopbackNegotiationAndFiveDataChannels(t *testing.T) {
 
 	hostRouter := NewDataChannelRouter()
 	inputReceived := make(chan string, 1)
-	if err := hostRouter.Register(ChannelInput, func(_ context.Context, peerID string, payload []byte) error {
-		inputReceived <- peerID + ":" + string(payload)
+	inputContext := make(chan context.Context, 1)
+	if err := hostRouter.Register(ChannelInput, func(ctx context.Context, roomID, peerID string, payload []byte) error {
+		inputContext <- ctx
+		inputReceived <- roomID + ":" + peerID + ":" + string(payload)
 		return nil
 	}); err != nil {
 		t.Fatalf("register input handler: %v", err)
@@ -68,7 +70,7 @@ func TestPionLoopbackNegotiationAndFiveDataChannels(t *testing.T) {
 
 	guestRouter := NewDataChannelRouter()
 	controlReceived := make(chan string, 1)
-	if err := guestRouter.Register(ChannelControl, func(_ context.Context, peerID string, payload []byte) error {
+	if err := guestRouter.Register(ChannelControl, func(_ context.Context, _, peerID string, payload []byte) error {
 		controlReceived <- peerID + ":" + string(payload)
 		return nil
 	}); err != nil {
@@ -147,7 +149,7 @@ func TestPionLoopbackNegotiationAndFiveDataChannels(t *testing.T) {
 	}
 	select {
 	case got := <-inputReceived:
-		if got != `p_guest_1:{"kind":"mouse_move","x":0.5,"y":0.5}` {
+		if got != `rm_loopback:p_guest_1:{"kind":"mouse_move","x":0.5,"y":0.5}` {
 			t.Fatalf("unexpected host input payload: %q", got)
 		}
 	case <-ctx.Done():
@@ -179,6 +181,19 @@ func TestPionLoopbackNegotiationAndFiveDataChannels(t *testing.T) {
 	}
 	if stats[0].QualityProfile == "" || stats[0].TargetFPS <= 0 {
 		t.Fatalf("expected populated adaptive profile in stats: %+v", stats[0])
+	}
+
+	// A replaced channel may take an unbounded time to acknowledge the
+	// SCTP reset. Stop any handlers before the replacement becomes usable.
+	previous := <-inputContext
+	host := hostMgr.getPeer("rm_loopback", "p_guest_1")
+	replacement, err := host.pc.CreateDataChannel(string(ChannelInput), DataChannelOptions(ChannelInput))
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.attachDataChannel(replacement)
+	if previous.Err() != context.Canceled {
+		t.Fatal("replacing a data channel left its previous handler active")
 	}
 }
 

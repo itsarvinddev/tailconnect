@@ -13,6 +13,18 @@ trap 'printf "macOS packaging failed at line %s (exit %s)\n" "$LINENO" "$?" >&2'
 #   APPLE_NOTARY_PROFILE  Keychain profile created with `xcrun notarytool store-credentials`
 #   (or APPLE_ID + APPLE_TEAM_ID + APPLE_APP_PASSWORD)
 #   TAILASSIST_MAC_PREBUILT_DIR  Optional cross-built Go binaries, grouped by arm64/amd64.
+#   TAILASSIST_MAC_TEST_APP=1   Native, local-only test bundle with isolated state and permissions.
+TEST_APP="${TAILASSIST_MAC_TEST_APP:-0}"
+BUNDLE_ID="dev.itsarvind.tailassist"
+if [ "$TEST_APP" = "1" ]; then
+  # The native shell enforces the test configuration. Never ship the fallback
+  # shell with a test identity and production defaults.
+  if [ "$(uname -s)" != "Darwin" ] || ! command -v swiftc >/dev/null 2>&1; then
+    echo "TAILASSIST_MAC_TEST_APP=1 requires macOS and swiftc for the native test shell" >&2
+    exit 1
+  fi
+  BUNDLE_ID="dev.itsarvind.tailassist.test"
+fi
 VERSION="${1:-0.1.0}"
 ARCH="${2:-arm64}"
 OUT_DIR="${3:-dist}"
@@ -87,16 +99,23 @@ TS_BUILD_TAGS="$(tr -d '\r\n' < scripts/ts-build-tags.txt)"
 
 echo "==> Building darwin/${ARCH} binaries (version=${VERSION})..."
 build_go_bin ./apps/desktop "$APP_DIR/Contents/MacOS/tailassist-desktop" "embedui,${TS_BUILD_TAGS}"
-build_go_bin ./apps/agent "$APP_DIR/Contents/MacOS/tailassist-agent" slim_agent
-build_go_bin ./apps/updater-helper "$APP_DIR/Contents/MacOS/tailassist-updater" ""
+if [ "$TEST_APP" != "1" ]; then
+  build_go_bin ./apps/agent "$APP_DIR/Contents/MacOS/tailassist-agent" slim_agent
+  build_go_bin ./apps/updater-helper "$APP_DIR/Contents/MacOS/tailassist-updater" ""
+fi
 
 sed -e "s|<string>0.1.0</string>|<string>${SHORT_VERSION}</string>|g" \
   apps/desktop/build/darwin/Info.plist > "$APP_DIR/Contents/Info.plist"
+if [ "$TEST_APP" = "1" ]; then
+  plutil -replace CFBundleName -string "TailAssist Test" "$APP_DIR/Contents/Info.plist"
+  plutil -replace CFBundleDisplayName -string "TailAssist Test" "$APP_DIR/Contents/Info.plist"
+  plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP_DIR/Contents/Info.plist"
+fi
 cp apps/desktop/build/icons/tailassist.icns "$APP_DIR/Contents/Resources/tailassist.icns"
 if [ -f "apps/desktop/build/icons/tailassist-mark-1024.png" ]; then
   cp apps/desktop/build/icons/tailassist-mark-1024.png "$APP_DIR/Contents/Resources/tailassist-mark.png"
 fi
-if [ -f "scripts/sign-macos-local.sh" ]; then
+if [ "$TEST_APP" != "1" ] && [ -f "scripts/sign-macos-local.sh" ]; then
   cp scripts/sign-macos-local.sh "$APP_DIR/Contents/Resources/sign-macos-local.sh"
   chmod 0755 "$APP_DIR/Contents/Resources/sign-macos-local.sh"
 fi
@@ -161,22 +180,25 @@ if [ "$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then
     -framework AudioToolbox -framework ScreenCaptureKit -framework VideoToolbox
     -framework Security -framework ServiceManagement
   )
-  HID_FRAMEWORKS=(-framework ApplicationServices -framework CoreGraphics)
-  mkdir -p "$APP_DIR/Contents/Library/LaunchDaemons"
-  cp apps/desktop/build/darwin/dev.itsarvind.tailassist.unlock.plist "$APP_DIR/Contents/Library/LaunchDaemons/"
-  for role in service client; do
-    if [ "$ARCH" = "universal" ]; then
-      compile_unlock_target arm64 "$role" "$STAGE/tailassist-unlock-$role.arm64"
-      compile_unlock_target x86_64 "$role" "$STAGE/tailassist-unlock-$role.x86_64"
-      lipo -create -output "$APP_DIR/Contents/MacOS/tailassist-unlock-$role" \
-        "$STAGE/tailassist-unlock-$role.arm64" "$STAGE/tailassist-unlock-$role.x86_64"
-      rm -f "$STAGE/tailassist-unlock-$role.arm64" "$STAGE/tailassist-unlock-$role.x86_64"
-    else
-      native_arch=arm64
-      if [ "$ARCH" = "amd64" ]; then native_arch=x86_64; fi
-      compile_unlock_target "$native_arch" "$role" "$APP_DIR/Contents/MacOS/tailassist-unlock-$role"
-    fi
-  done
+  HID_FRAMEWORKS=(-framework ApplicationServices -framework CoreGraphics -framework IOKit apps/desktop/build/darwin/app/ConsoleSession.swift)
+  # The unlock service uses a system-wide launchd label shared by installations.
+  if [ "$TEST_APP" != "1" ]; then
+    mkdir -p "$APP_DIR/Contents/Library/LaunchDaemons"
+    cp apps/desktop/build/darwin/dev.itsarvind.tailassist.unlock.plist "$APP_DIR/Contents/Library/LaunchDaemons/"
+    for role in service client; do
+      if [ "$ARCH" = "universal" ]; then
+        compile_unlock_target arm64 "$role" "$STAGE/tailassist-unlock-$role.arm64"
+        compile_unlock_target x86_64 "$role" "$STAGE/tailassist-unlock-$role.x86_64"
+        lipo -create -output "$APP_DIR/Contents/MacOS/tailassist-unlock-$role" \
+          "$STAGE/tailassist-unlock-$role.arm64" "$STAGE/tailassist-unlock-$role.x86_64"
+        rm -f "$STAGE/tailassist-unlock-$role.arm64" "$STAGE/tailassist-unlock-$role.x86_64"
+      else
+        native_arch=arm64
+        if [ "$ARCH" = "amd64" ]; then native_arch=x86_64; fi
+        compile_unlock_target "$native_arch" "$role" "$APP_DIR/Contents/MacOS/tailassist-unlock-$role"
+      fi
+    done
+  fi
 
 
   if [ "$ARCH" = "universal" ]; then
@@ -271,7 +293,7 @@ if [ "$(uname -s)" = "Darwin" ] && [ -n "$SIGN_IDENTITY" ]; then
       case "$bin" in
         tailassist-unlock-service) sign_identifier="dev.itsarvind.tailassist.unlock-service" ;;
         tailassist-unlock-client) sign_identifier="dev.itsarvind.tailassist.unlock-client" ;;
-        TailAssist) sign_identifier="dev.itsarvind.tailassist" ;;
+        TailAssist) sign_identifier="$BUNDLE_ID" ;;
       esac
       if [ "$IS_DEVELOPER_ID" = "1" ]; then
         codesign --force --options runtime --timestamp \
@@ -287,11 +309,11 @@ if [ "$(uname -s)" = "Darwin" ] && [ -n "$SIGN_IDENTITY" ]; then
   if [ "$IS_DEVELOPER_ID" = "1" ]; then
     codesign --force --options runtime --timestamp \
       --entitlements apps/desktop/build/darwin/entitlements.plist \
-      --sign "$SIGN_IDENTITY" \
+      --identifier "$BUNDLE_ID" --sign "$SIGN_IDENTITY" \
       "$APP_DIR"
   else
     codesign --force --timestamp \
-      --sign "$SIGN_IDENTITY" \
+      --identifier "$BUNDLE_ID" --sign "$SIGN_IDENTITY" \
       "$APP_DIR"
   fi
   codesign --verify --deep --strict --verbose=2 "$APP_DIR"
@@ -313,13 +335,13 @@ elif [ "$(uname -s)" = "Darwin" ] && command -v codesign >/dev/null 2>&1; then
       case "$bin" in
         tailassist-unlock-service) sign_identifier="dev.itsarvind.tailassist.unlock-service" ;;
         tailassist-unlock-client) sign_identifier="dev.itsarvind.tailassist.unlock-client" ;;
-        TailAssist) sign_identifier="dev.itsarvind.tailassist" ;;
+        TailAssist) sign_identifier="$BUNDLE_ID" ;;
       esac
       codesign --force --identifier "$sign_identifier" --sign - \
         "$APP_DIR/Contents/MacOS/$bin"
     fi
   done
-  codesign --force --sign - "$APP_DIR"
+  codesign --force --identifier "$BUNDLE_ID" --sign - "$APP_DIR"
   codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 fi
 
@@ -330,7 +352,12 @@ echo "==> Wrote ${OUT_DIR}/${ARCHIVE_BASE}.app.tar.gz"
 if [ "$(uname -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1; then
   DMG_STAGE="$STAGE/dmg"
   mkdir -p "$DMG_STAGE"
-  cp -R "$APP_DIR" "$DMG_STAGE/"
+  # Dragging the test app from the DMG must not replace a regular install.
+  if [ "$TEST_APP" = "1" ]; then
+    cp -R "$APP_DIR" "$DMG_STAGE/TailAssist Test.app"
+  else
+    cp -R "$APP_DIR" "$DMG_STAGE/"
+  fi
   ln -s /Applications "$DMG_STAGE/Applications"
   DMG_OUT="${OUT_DIR}/${ARCHIVE_BASE}.dmg"
   hdiutil create -volname "TailAssist ${VERSION}" -srcfolder "$DMG_STAGE" \

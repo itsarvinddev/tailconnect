@@ -1,9 +1,12 @@
 package capture
 
 import (
+	"context"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWindowsDDAGrabAndEncoderSelection(t *testing.T) {
@@ -15,11 +18,54 @@ func TestWindowsDDAGrabAndEncoderSelection(t *testing.T) {
 	}
 
 	encList := " V..... h264_mf              H264 via MediaFoundation\n V..... h264_nvenc           NVIDIA NVENC H.264 encoder\n V..... libx264              libx264 H.264\n"
-	if got := selectWindowsH264Encoder(encList); got != "h264_nvenc" {
-		t.Fatalf("selectWindowsH264Encoder = %q, want h264_nvenc", got)
+	encList += " V..... hevc_qsv Intel HEVC\r\n V..... hevc_amf AMD HEVC\n V..... fake h264_qsv in description only\n"
+	if h264, hevc := selectWindowsEncoders(encList, func(string) bool { return true }); h264 != "h264_nvenc" || hevc != "hevc_qsv" {
+		t.Fatalf("unexpected encoder preference: %q, %q", h264, hevc)
 	}
-	if got := selectWindowsH264Encoder(" V..... h264_mf H264\n"); got != "h264_mf" {
-		t.Fatalf("selectWindowsH264Encoder fallback = %q, want h264_mf", got)
+	var tried []string
+	h264, hevc := selectWindowsEncoders(encList, func(name string) bool {
+		tried = append(tried, name)
+		return name == "h264_mf" || name == "hevc_amf"
+	})
+	if h264 != "h264_mf" || hevc != "hevc_amf" || !slices.Equal(tried, []string{"h264_nvenc", "h264_mf", "hevc_qsv", "hevc_amf"}) {
+		t.Fatalf("fallback selected %q, %q after %v", h264, hevc, tried)
+	}
+	if h264, hevc := selectWindowsEncoders(encList, func(name string) bool { return name == "libx264" }); h264 != "libx264" || hevc != "" {
+		t.Fatalf("software only: %q, %q", h264, hevc)
+	}
+	if h264, hevc := selectWindowsEncoders(encList, func(string) bool { return false }); h264 != "" || hevc != "" {
+		t.Fatalf("unavailable hardware advertised: %q, %q", h264, hevc)
+	}
+}
+
+func TestWindowsEncoderProbeUsesLiveOptionsAndSyntheticVideo(t *testing.T) {
+	for _, name := range []string{"h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264", "hevc_mf", "hevc_qsv", "hevc_nvenc", "hevc_amf"} {
+		args := windowsEncoderProbeArgs(name)
+		joined := strings.Join(args, " ")
+		if !strings.Contains(joined, "-f lavfi -i color=") || !strings.Contains(joined, "-frames:v 1 -c:v "+name+" ") || strings.Contains(joined, "grab") {
+			t.Fatalf("unexpected probe: %v", args)
+		}
+		hevc := strings.HasPrefix(name, "hevc")
+		live := buildWindowsCaptureArgs(windowsCaptureArgSpec{FPS: 30, UseDDAGrab: true, UseH264: !hevc, UseH265: hevc, H264Encoder: name, H265Encoder: name})
+		if !slices.Equal(args[slices.Index(args, "-c:v"):], live[slices.Index(live, "-c:v"):]) {
+			t.Fatalf("%s probe diverged from live encoder options", name)
+		}
+	}
+	ff, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, ff, windowsEncoderProbeArgs("libx264")...).Output()
+	if e, ok := err.(*exec.ExitError); ok {
+		if strings.Contains(string(e.Stderr), "Unknown encoder") {
+			t.Skip("libx264 unavailable")
+		}
+		t.Fatalf("failed to encode synthetic frame: %s", e.Stderr)
+	}
+	if err != nil || len(out) == 0 {
+		t.Fatalf("probe output size %d: %v", len(out), err)
 	}
 }
 

@@ -137,6 +137,31 @@ type RemoteCursorEvent struct {
 	SentAt    time.Time `json:"sent_at,omitempty"`
 }
 
+// CursorShapeNames lists the CSS cursor keywords a host may report in a
+// CursorShapeEvent. Any other name is sent and accepted as "default".
+var CursorShapeNames = []string{
+	"default", "text", "pointer", "grab", "grabbing", "crosshair", "not-allowed",
+	"ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "col-resize", "row-resize",
+	"move", "wait", "progress", "help", "context-menu", "copy", "alias", "zoom-in", "zoom-out",
+}
+
+var cursorShapeNameSet = func() map[string]struct{} {
+	set := make(map[string]struct{}, len(CursorShapeNames))
+	for _, name := range CursorShapeNames {
+		set[name] = struct{}{}
+	}
+	return set
+}()
+
+// NormalizeCursorShape returns name when it is in CursorShapeNames and
+// "default" otherwise.
+func NormalizeCursorShape(name string) string {
+	if _, ok := cursorShapeNameSet[name]; ok {
+		return name
+	}
+	return "default"
+}
+
 // CursorShapeEvent conveys the host OS's active pointer shape (I-beam, hand,
 // resize arrows, wait, custom image, etc.) so remote controllers get native
 // TeamViewer / AnyDesk-style dynamic cursor feedback instead of a static crosshair.
@@ -160,6 +185,9 @@ type RoomShareControlState struct {
 	DirectRemote           bool                `json:"direct_remote,omitempty"`
 	ControlGrants          map[string][]string `json:"control_grants,omitempty"`
 	Members                []MeetParticipant   `json:"members,omitempty"`
+	// SecureAttention is true while the host's own screen is shared from a
+	// Windows host whose remote unlock service is ready for Ctrl+Alt+Del.
+	SecureAttention bool `json:"secure_attention,omitempty"`
 }
 
 // StreamPreferences communicates viewer display capabilities and stream quality
@@ -175,6 +203,29 @@ type StreamPreferences struct {
 	ActiveHDR          *bool  `json:"active_hdr,omitempty"`
 	HostSupportsHEVC   *bool  `json:"host_supports_hevc,omitempty"`
 	HostSupportsHDR    *bool  `json:"host_supports_hdr,omitempty"`
+	// ViewerRefreshHz is the viewer display's refresh bucket (60, 90 or 120).
+	ViewerRefreshHz int `json:"viewer_refresh_hz,omitempty"`
+}
+
+// DisplayMatchRequest asks the host to set its shared display to the viewer's
+// screen size. Width and height are in the host display backend's units.
+type DisplayMatchRequest struct {
+	Width  int     `json:"width"`
+	Height int     `json:"height"`
+	Scale  float64 `json:"scale"`
+}
+
+// DisplayMatchResult reports the outcome of a display_match or display_restore
+// request back to the requesting viewer.
+type DisplayMatchResult struct {
+	Status           string  `json:"status"`
+	Width            int     `json:"width,omitempty"`
+	Height           int     `json:"height,omitempty"`
+	Scale            float64 `json:"scale,omitempty"`
+	RefreshHz        float64 `json:"refresh_hz,omitempty"`
+	CanCreateVirtual bool    `json:"can_create_virtual,omitempty"`
+	Restorable       bool    `json:"restorable,omitempty"`
+	Message          string  `json:"message,omitempty"`
 }
 
 // ControlMessage is exchanged over the reliable "control" WebRTC DataChannel.
@@ -200,6 +251,8 @@ type ControlMessage struct {
 	Annotation       *AnnotationEvent       `json:"annotation,omitempty"`
 	Cursor           *RemoteCursorEvent     `json:"cursor,omitempty"`
 	CursorShape      *CursorShapeEvent      `json:"cursor_shape,omitempty"`
+	DisplayMatch     *DisplayMatchRequest   `json:"display_match,omitempty"`
+	DisplayResult    *DisplayMatchResult    `json:"display_match_result,omitempty"`
 	SentAt           time.Time              `json:"sent_at,omitempty"`
 }
 

@@ -75,6 +75,9 @@ func TestXrandrUnknownOutputAndModesNeverChangeDisplay(t *testing.T) {
 func TestWaylandNeverChangesXwaylandDisplay(t *testing.T) {
 	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
 	t.Setenv("DISPLAY", ":0")
+	t.Setenv("XDG_CURRENT_DESKTOP", "KDE")
+	t.Setenv("HYPRLAND_INSTANCE_SIGNATURE", "")
+	t.Setenv("SWAYSOCK", "")
 	b := newBackend()
 	s, err := b.status(context.Background())
 	if err != nil {

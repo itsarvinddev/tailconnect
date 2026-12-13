@@ -132,14 +132,10 @@ func TestOggReaderRejectsNonOggStream(t *testing.T) {
 
 func TestOggReaderReportsTruncatedPage(t *testing.T) {
 	page := buildPage(1, 0x02, [][]byte{[]byte("audio")})
-	reader, err := NewOggReader(bytes.NewReader(page[:len(page)-3]))
-	if err == nil {
-		if _, err = reader.NextPacket(); err == nil {
-			t.Fatal("expected an error for a truncated page")
+	for _, length := range []int{1, oggHeaderLen, oggHeaderLen + 1, len(page) - 1} {
+		if _, err := NewOggReader(bytes.NewReader(page[:length])); err != io.ErrUnexpectedEOF {
+			t.Errorf("truncated after %d bytes: got %v, want unexpected EOF", length, err)
 		}
-	}
-	if err != io.ErrUnexpectedEOF && err != io.EOF {
-		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
@@ -177,6 +173,41 @@ func TestOpusPacketDuration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := OpusPacketDuration(tc.pkt); got != tc.want {
 				t.Fatalf("OpusPacketDuration = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOggPacketOwnershipAndBounds(t *testing.T) {
+	first := buildPage(0, 2, [][]byte{[]byte("one"), []byte("two")})
+	next := buildPage(0, 0, [][]byte{[]byte("three")})
+	r, err := NewOggReader(bytes.NewReader(append(first, next...)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := r.NextPacket()
+	b, _ := r.NextPacket()
+	c, _ := r.NextPacket()
+	if string(a) != "one" || string(b) != "two" || string(c) != "three" || cap(a) != len(a) {
+		t.Fatalf("page reuse or aliasing: %q %q %q (cap %d)", a, b, c, cap(a))
+	}
+	partial := buildRawPage(0, 0, []byte{255}, make([]byte, 255))
+	for _, tc := range []struct {
+		name string
+		tail []byte
+	}{
+		{"truncated", nil},
+		{"missing continuation flag", next},
+		{"serial change", buildRawPage(1, oggFlagContinued, []byte{1}, []byte{42})},
+		{"unbounded", bytes.Repeat(buildRawPage(0, oggFlagContinued, bytes.Repeat([]byte{255}, 255), make([]byte, 255*255)), maxOggPacketBytes/(255*255)+1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := NewOggReader(io.MultiReader(bytes.NewReader(partial), bytes.NewReader(tc.tail)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.NextPacket(); err == nil || err == io.EOF {
+				t.Fatalf("expected malformed packet error, got %v", err)
 			}
 		})
 	}

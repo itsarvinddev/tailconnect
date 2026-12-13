@@ -23,6 +23,7 @@ import {
   normalizeWheelDelta,
   remapCrossOSKey,
 } from '../../../lib/hid';
+import { type MacControlLimit, shouldSendRemoteInput } from '../../../lib/hostServices';
 import type { StageViewMode } from '../../../lib/meetLayout';
 import {
   loadRemoteControlPrefs,
@@ -45,6 +46,8 @@ export interface UseRemoteInputOptions {
   shortcutsOpen: boolean;
   qrOpen: boolean;
   roomClosed: boolean;
+  /** Lock state of the host Mac being controlled; undefined when unknown or unlocked. */
+  hostControlLimit?: MacControlLimit;
   viewerRemoteHostOS?: string;
   remoteCursorShape: CursorShapeEvent | null;
   setRemoteCursorShape: Dispatch<SetStateAction<CursorShapeEvent | null>>;
@@ -70,6 +73,7 @@ export function useRemoteInput({
   shortcutsOpen,
   qrOpen,
   roomClosed,
+  hostControlLimit,
   viewerRemoteHostOS,
   remoteCursorShape,
   setRemoteCursorShape,
@@ -83,13 +87,21 @@ export function useRemoteInput({
   const lastMoveRef = useRef(0);
   const pressedRemoteKeysRef = useRef<Set<number>>(new Set());
   const remoteRectRef = useRef<DOMRect | null>(null);
+  // Read through a ref so a lock change never re-binds the keyboard listeners.
+  const hostControlLimitRef = useRef(hostControlLimit);
+  hostControlLimitRef.current = hostControlLimit;
 
   // Bidirectional HID sender: targets whichever member is currently sharing
-  // their screen ("p_host" OR another Desktop App member "p_xxx").
+  // their screen ("p_host" OR another Desktop App member "p_xxx"). Keys are
+  // withheld while a locked Mac takes pointer moves only; with Remote unlock
+  // they go through like on an unlocked desktop. Returns whether the event
+  // was handed to the connection.
   const sendHID = useCallback(
-    (ev: InputEvent) => {
-      if (!canControl || !activeSharerId || !activeRtcClient) return;
+    (ev: InputEvent): boolean => {
+      if (!canControl || !activeSharerId || !activeRtcClient) return false;
+      if (!shouldSendRemoteInput(ev.kind, hostControlLimitRef.current)) return false;
       activeRtcClient.sendPeerInput(activeSharerId, ev);
+      return true;
     },
     [canControl, activeSharerId, activeRtcClient],
   );
@@ -164,11 +176,16 @@ export function useRemoteInput({
       if (!rawHid) return;
       const { hid, modifiers } = remapCrossOSKey(rawHid, rawMods, shouldSwapCtrlCmd);
       if (pressed) {
-        pressedRemoteKeysRef.current.add(hid);
-        sendHID({ kind: 'key_down', hid_code: hid, modifiers });
+        // Only a press that was sent is remembered. The release of a press
+        // that was withheld (a locked host that takes no keys) stays here
+        // too: sent alone it would still tell the host which key was typed.
+        if (sendHID({ kind: 'key_down', hid_code: hid, modifiers })) {
+          pressedRemoteKeysRef.current.add(hid);
+        }
       } else {
-        pressedRemoteKeysRef.current.delete(hid);
-        sendHID({ kind: 'key_up', hid_code: hid, modifiers });
+        if (pressedRemoteKeysRef.current.delete(hid)) {
+          sendHID({ kind: 'key_up', hid_code: hid, modifiers });
+        }
         // macOS browsers omit keyup for regular keys pressed while Command (Meta)
         // was held; release any lingering non-modifier keys when Meta lifts.
         if (rawHid === 227 || rawHid === 231) {
@@ -457,5 +474,6 @@ export function useRemoteInput({
     handlePointerButton,
     handleWheel,
     activeRemoteCursorCSS,
+    remoteHostOS: effectiveRemoteOS,
   };
 }

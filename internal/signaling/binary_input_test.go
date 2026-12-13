@@ -47,19 +47,11 @@ func newBinaryInputTestServer(t *testing.T) (*Server, protocol.Room, protocol.Pa
 	}
 	srv.inputGuard.Grant(peer.ID)
 
-	if srv.dataRouter == nil {
-		t.Fatal("expected initRTCBridge to expose the DataChannel router")
-	}
-	if srv.setPeerRoom == nil {
-		t.Fatal("expected initRTCBridge to expose setPeerRoom")
-	}
-	srv.setPeerRoom(peer.ID, room.ID)
-
 	return srv, room, peer, inj
 }
 
 func TestBinaryInputFramesRouteThroughBothDataChannels(t *testing.T) {
-	srv, _, peer, inj := newBinaryInputTestServer(t)
+	srv, room, peer, inj := newBinaryInputTestServer(t)
 	ctx := context.Background()
 
 	cases := []struct {
@@ -105,7 +97,7 @@ func TestBinaryInputFramesRouteThroughBothDataChannels(t *testing.T) {
 			}
 
 			before, _ := inj.snapshot()
-			if err := srv.dataRouter.Route(ctx, peer.ID, tc.label, raw); err != nil {
+			if err := srv.rtc.Router().Route(ctx, room.ID, peer.ID, tc.label, raw); err != nil {
 				t.Fatalf("Route failed: %v", err)
 			}
 			after, _ := inj.snapshot()
@@ -124,7 +116,7 @@ func TestBinaryInputFramesRouteThroughBothDataChannels(t *testing.T) {
 }
 
 func TestJSONInputStillRoutesAlongsideBinaryFrames(t *testing.T) {
-	srv, _, peer, inj := newBinaryInputTestServer(t)
+	srv, room, peer, inj := newBinaryInputTestServer(t)
 	ctx := context.Background()
 
 	// Bare JSON InputEvent on the unordered channel.
@@ -132,7 +124,7 @@ func TestJSONInputStillRoutesAlongsideBinaryFrames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if err := srv.dataRouter.Route(ctx, peer.ID, rtc.ChannelInput, bare); err != nil {
+	if err := srv.rtc.Router().Route(ctx, room.ID, peer.ID, rtc.ChannelInput, bare); err != nil {
 		t.Fatalf("Route bare JSON failed: %v", err)
 	}
 
@@ -144,7 +136,7 @@ func TestJSONInputStillRoutesAlongsideBinaryFrames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if err := srv.dataRouter.Route(ctx, peer.ID, rtc.ChannelControl, wrapped); err != nil {
+	if err := srv.rtc.Router().Route(ctx, room.ID, peer.ID, rtc.ChannelControl, wrapped); err != nil {
 		t.Fatalf("Route wrapped JSON failed: %v", err)
 	}
 
@@ -158,7 +150,7 @@ func TestJSONInputStillRoutesAlongsideBinaryFrames(t *testing.T) {
 }
 
 func TestBinaryInputFramesHonorPermissionGuard(t *testing.T) {
-	srv, _, peer, inj := newBinaryInputTestServer(t)
+	srv, room, peer, inj := newBinaryInputTestServer(t)
 	ctx := context.Background()
 
 	srv.inputGuard.Revoke(peer.ID)
@@ -167,7 +159,7 @@ func TestBinaryInputFramesHonorPermissionGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeInputBinary: %v", err)
 	}
-	if err := srv.dataRouter.Route(ctx, peer.ID, rtc.ChannelControl, raw); err == nil {
+	if err := srv.rtc.Router().Route(ctx, room.ID, peer.ID, rtc.ChannelControl, raw); err == nil {
 		t.Fatal("expected a permission error for a revoked peer")
 	}
 	events, _ := inj.snapshot()
@@ -177,7 +169,7 @@ func TestBinaryInputFramesHonorPermissionGuard(t *testing.T) {
 }
 
 func TestMalformedBinaryInputFramesAreRejected(t *testing.T) {
-	srv, _, peer, inj := newBinaryInputTestServer(t)
+	srv, room, peer, inj := newBinaryInputTestServer(t)
 	ctx := context.Background()
 
 	payloads := [][]byte{
@@ -186,12 +178,55 @@ func TestMalformedBinaryInputFramesAreRejected(t *testing.T) {
 		{0x05, 0, 0, 0, 0},        // zero HID code
 	}
 	for _, payload := range payloads {
-		if err := srv.dataRouter.Route(ctx, peer.ID, rtc.ChannelControl, payload); err == nil {
+		if err := srv.rtc.Router().Route(ctx, room.ID, peer.ID, rtc.ChannelControl, payload); err == nil {
 			t.Fatalf("expected %x to be rejected", payload)
 		}
 	}
 	events, _ := inj.snapshot()
 	if len(events) != 0 {
 		t.Fatalf("malformed frames injected %d events, want 0", len(events))
+	}
+}
+
+func TestDataChannelBoundToRoomAndLiveMembership(t *testing.T) {
+	s, first, peer, _ := newBinaryInputTestServer(t)
+	second, err := s.manager.CreateRoom(protocol.CreateRoomRequest{HostDisplayName: "Other host"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := s.rtc.Router()
+	chat := []byte(`{"room_id":"spoofed","sender_id":"spoofed","sender_name":"spoofed","body":"hello"}`)
+	for _, room := range []protocol.Room{first, second, first} {
+		if err := router.Route(t.Context(), room.ID, rtc.HostMeetPeerID, rtc.ChannelChat, chat); err != nil {
+			t.Fatal(err)
+		}
+		history := s.chatByRoom[room.ID]
+		got := history[len(history)-1]
+		if got.RoomID != room.ID || got.SenderID != hostParticipantID || got.SenderName != room.HostName {
+			t.Fatalf("incorrect chat identity in %s: %+v", room.ID, got)
+		}
+	}
+	if len(s.chatByRoom[first.ID]) != 2 || len(s.chatByRoom[second.ID]) != 1 {
+		t.Fatal("messages crossed rooms")
+	}
+	if err := router.Route(t.Context(), second.ID, peer.ID, rtc.ChannelChat, chat); err == nil {
+		t.Fatal("guest accepted in unrelated room")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := router.Route(ctx, first.ID, peer.ID, rtc.ChannelChat, chat); err == nil {
+		t.Fatal("closed session accepted")
+	}
+	if _, err := s.manager.RevokeParticipant(first.ID, protocol.RevokeParticipantRequest{ParticipantID: peer.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := router.Route(t.Context(), first.ID, peer.ID, rtc.ChannelChat, chat); err == nil {
+		t.Fatal("revoked guest accepted on open channel")
+	}
+	if _, err := s.manager.CloseRoom(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := router.Route(t.Context(), second.ID, rtc.HostMeetPeerID, rtc.ChannelChat, chat); err == nil {
+		t.Fatal("host peer accepted after room close")
 	}
 }

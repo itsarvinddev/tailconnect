@@ -67,11 +67,17 @@ func TestActiveRoomIDsListsOnlyRoomsWithViewers(t *testing.T) {
 		sfu:       NewHostMiniSFU(MiniSFUConfig{}),
 	}
 	mgr.rooms["room-publisher-only"] = &roomRTCState{
-		peers:     map[string]*PionPeerSession{},
+		peers:     map[string]*PionPeerSession{HostMeetPeerID: newTestSession(t, HostMeetPeerID, true)},
 		screenPub: publisher,
 		sfu:       NewHostMiniSFU(MiniSFUConfig{}),
 	}
 
+	for _, rs := range mgr.rooms {
+		rs.rebuildPeerSnapLocked()
+	}
+	if len(mgr.roomPeers("room-publisher-only")) != 1 || len(mgr.ViewerStatsForRoom("room-publisher-only")) != 0 {
+		t.Fatal("host Meet must receive control but never participate in viewer quality decisions")
+	}
 	ids := mgr.ActiveRoomIDs()
 	if len(ids) != 1 || ids[0] != "room-with-viewer" {
 		t.Fatalf("ActiveRoomIDs() = %v, want [room-with-viewer]", ids)

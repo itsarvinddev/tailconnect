@@ -165,6 +165,11 @@ private func postKey(_ keycode: UInt16, _ pressed: Bool, _ modifiers: [String]?)
 }
 
 private func releaseAll() {
+    guard ordinarySessionAvailable() else {
+        pressedKeys.removeAll()
+        pressedButtons.removeAll()
+        return
+    }
     for code in pressedKeys {
         if let ev = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: false) {
             ev.post(tap: .cghidEventTap)
@@ -177,41 +182,51 @@ private func releaseAll() {
     pressedButtons.removeAll()
 }
 
-let args = CommandLine.arguments
-if args.contains("--probe") {
-    let trusted = AXIsProcessTrusted()
-    print(trusted ? "{\"trusted\":true}" : "{\"trusted\":false}")
-    exit(0)
-}
-if args.contains("--prompt") {
-    let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-    let trusted = AXIsProcessTrustedWithOptions(opts)
-    print(trusted ? "{\"trusted\":true}" : "{\"trusted\":false}")
-    exit(0)
-}
+@main
+private struct HIDMain {
+    static func main() {
+        let args = CommandLine.arguments
+        if args.contains("--probe") {
+            let trusted = AXIsProcessTrusted()
+            print(trusted ? "{\"trusted\":true}" : "{\"trusted\":false}")
+            exit(0)
+        }
+        if args.contains("--prompt") {
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            let trusted = AXIsProcessTrustedWithOptions(opts)
+            print(trusted ? "{\"trusted\":true}" : "{\"trusted\":false}")
+            exit(0)
+        }
 
-let decoder = JSONDecoder()
-while let line = readLine(strippingNewline: true) {
-    if line.isEmpty { continue }
-    guard let data = line.data(using: .utf8),
-          let cmd = try? decoder.decode(HIDCommand.self, from: data) else {
-        continue
-    }
-    switch cmd.kind {
-    case "mouse_move":
-        postMouseMove(cmd.x ?? lastX, cmd.y ?? lastY, cmd.modifiers)
-    case "mouse_button":
-        postMouseButton(cmd.x, cmd.y, cmd.button ?? "left", cmd.pressed ?? false, cmd.modifiers)
-    case "mouse_wheel":
-        postScroll(cmd.delta_x ?? 0, cmd.delta_y ?? 0)
-    case "key_down":
-        if let kc = cmd.keycode { postKey(kc, true, cmd.modifiers) }
-    case "key_up":
-        if let kc = cmd.keycode { postKey(kc, false, cmd.modifiers) }
-    case "release_all":
+        let decoder = JSONDecoder()
+        while let line = readLine(strippingNewline: true) {
+            if line.isEmpty { continue }
+            guard let data = line.data(using: .utf8),
+                  let cmd = try? decoder.decode(HIDCommand.self, from: data) else {
+                continue
+            }
+            guard ordinarySessionAvailable() else {
+                pressedKeys.removeAll()
+                pressedButtons.removeAll()
+                continue
+            }
+            switch cmd.kind {
+            case "mouse_move":
+                postMouseMove(cmd.x ?? lastX, cmd.y ?? lastY, cmd.modifiers)
+            case "mouse_button":
+                postMouseButton(cmd.x, cmd.y, cmd.button ?? "left", cmd.pressed ?? false, cmd.modifiers)
+            case "mouse_wheel":
+                postScroll(cmd.delta_x ?? 0, cmd.delta_y ?? 0)
+            case "key_down":
+                if let kc = cmd.keycode { postKey(kc, true, cmd.modifiers) }
+            case "key_up":
+                if let kc = cmd.keycode { postKey(kc, false, cmd.modifiers) }
+            case "release_all":
+                releaseAll()
+            default:
+                break
+            }
+        }
         releaseAll()
-    default:
-        break
     }
 }
-releaseAll()

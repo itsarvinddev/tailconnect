@@ -83,9 +83,8 @@ func resolveSystemSettingsCommand(goos, pane string, lookPath func(string) (stri
 	}
 }
 
-// triggerDarwinAccessibilityPrompt asks TailAssist.app itself (over its Unix
-// HID socket so macOS registers dev.itsarvind.tailassist in TCC Accessibility)
-// to show the native prompt before opening System Settings.
+// triggerDarwinAccessibilityPrompt asks the running app over its HID socket
+// to request Accessibility for its own bundle before opening System Settings.
 func triggerDarwinAccessibilityPrompt() {
 	if runtime.GOOS != "darwin" {
 		return
@@ -121,9 +120,8 @@ func triggerDarwinAccessibilityPrompt() {
 	_ = exec.CommandContext(ctx, helper, "--prompt").Start()
 }
 
-// triggerDarwinScreenRecordingPrompt asks TailAssist.app itself (over capture.sock)
-// to call SCShareableContent + CGRequestScreenCaptureAccess so macOS registers
-// dev.itsarvind.tailassist under Screen & System Audio Recording reliably.
+// triggerDarwinScreenRecordingPrompt asks the running app over capture.sock
+// to call CGRequestScreenCaptureAccess for its own bundle if needed.
 func triggerDarwinScreenRecordingPrompt() {
 	if runtime.GOOS != "darwin" {
 		return

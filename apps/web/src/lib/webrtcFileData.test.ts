@@ -1,0 +1,365 @@
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+
+// Bun has no Vite URL loader or Web Audio runtime. Keep the real peer code.
+const audioNode = globalThis.AudioWorkletNode;
+globalThis.AudioWorkletNode ??= class {} as typeof AudioWorkletNode;
+for (const asset of [
+  'gtcrn.wasm?url',
+  'gtcrnWorklet.js?url',
+  'noiseGateWorklet.js?url&no-inline',
+  'rnnoise.wasm?url',
+  'rnnoise_simd.wasm?url',
+  'rnnoiseWorklet.js?url',
+]) {
+  mock.module(`@sapphi-red/web-noise-suppressor/${asset}`, () => ({
+    default: `/assets/${asset.split('?')[0]}`,
+  }));
+}
+const { TailAssistWebRTC } = await import('./webrtc');
+globalThis.AudioWorkletNode = audioNode;
+
+const originalWindow = (globalThis as { window?: unknown }).window;
+beforeEach(() => {
+  (globalThis as { window: unknown }).window = {
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  };
+});
+afterEach(() => {
+  (globalThis as { window?: unknown }).window = originalWindow;
+});
+
+describe('private locked-pointer receipts', () => {
+  function controller() {
+    const onSnapshot = mock(() => {});
+    const rtc = new TailAssistWebRTC({
+      roomId: 'room',
+      participantId: 'viewer',
+      token: 'token',
+      onSnapshot,
+    });
+    const peer = rtc as unknown as {
+      snap: import('./webrtc').WebRTCSessionSnapshot;
+      update(patch: Partial<import('./webrtc').WebRTCSessionSnapshot>): void;
+      handleControlMessage(raw: string): void;
+    };
+    peer.update({ wsState: 'connected', connectionState: 'connected', openChannels: ['control'] });
+    const receive = (kind: string, more = {}) =>
+      peer.handleControlMessage(
+        JSON.stringify({ kind, sent_at: new Date().toISOString(), ...more }),
+      );
+    const grant = () => receive('permission_update', { input_granted: true });
+    return { peer, receive, grant, rtc, onSnapshot };
+  }
+
+  test('feedback never grants input and clears immediately on revoke or Panic Cut', () => {
+    const { peer, receive, grant } = controller();
+    receive('locked_pointer_moved', { input_granted: true });
+    receive('locked_pointer_moved');
+    expect(peer.snap.inputGranted).toBe(false);
+    expect(peer.snap.recentLockedPointerMove).toBe(false);
+    grant();
+    receive('locked_pointer_moved', { cursor: { x: 0.1, y: 0.9 } });
+    expect(peer.snap.recentLockedPointerMove).toBe(false);
+    receive('locked_pointer_moved');
+    expect(peer.snap.recentLockedPointerMove).toBe(true);
+    receive('permission_update', { input_granted: false });
+    expect(peer.snap.recentLockedPointerMove).toBe(false);
+    grant();
+    receive('locked_pointer_moved');
+    receive('panic_cut');
+    receive('locked_pointer_moved');
+    expect(peer.snap.recentLockedPointerMove).toBe(false);
+    expect(peer.snap.inputGranted).toBe(false);
+  });
+
+  test('repeated receipts only extend the notice and expiration preserves the grant', () => {
+    const { peer, receive, grant, onSnapshot } = controller();
+    const timers = new Map<number, () => void>();
+    let next = 0;
+    window.setTimeout = ((fn: () => void, duration: number) => {
+      expect(duration).toBe(4000);
+      timers.set(++next, fn);
+      return next;
+    }) as typeof window.setTimeout;
+    window.clearTimeout = (id) => timers.delete(Number(id));
+    grant();
+    const before = peer.snap;
+    receive('locked_pointer_moved');
+    const count = onSnapshot.mock.calls.length;
+    receive('locked_pointer_moved');
+    expect(onSnapshot).toHaveBeenCalledTimes(count);
+    expect([...timers.keys()]).toEqual([2]);
+    expect(peer.snap).toEqual({ ...before, recentLockedPointerMove: true });
+    timers.get(2)?.();
+    expect(peer.snap).toEqual(before);
+  });
+
+  test('losing signaling, the control channel or the connection clears and suppresses feedback', () => {
+    for (const patch of [
+      { wsState: 'reconnecting' },
+      { connectionState: 'disconnected' },
+      { openChannels: [] },
+    ] as const) {
+      const { peer, receive, grant, rtc } = controller();
+      grant();
+      receive('locked_pointer_moved');
+      expect(peer.snap.recentLockedPointerMove).toBe(true);
+      peer.update(patch);
+      receive('locked_pointer_moved');
+      expect(peer.snap.recentLockedPointerMove).toBe(false);
+      rtc.disconnect();
+      expect(peer.snap.inputGranted).toBe(false);
+    }
+  });
+});
+
+function directPeer() {
+  const rtc = new TailAssistWebRTC({
+    roomId: 'room',
+    participantId: 'peer',
+    token: 'token',
+    onSnapshot() {},
+  });
+  const dc = { readyState: 'open', bufferedAmount: 0, send: mock((_raw: unknown) => {}) };
+  const peer = rtc as unknown as {
+    channels: Map<string, typeof dc>;
+    handleFileDataMessage(raw: unknown): void;
+    wakeFileDataWaiters(): void;
+    abortActiveFileDataTransfers(): void;
+  };
+  peer.channels.set('filedata', dc);
+  const control = (msg: object) =>
+    peer.handleFileDataMessage(JSON.stringify({ id: 'test', ...msg }));
+  control({ kind: 'ready', max_chunk: 65536 });
+  const chunk = (offset: number, data: Uint8Array) => {
+    const frame = new Uint8Array(14 + data.length);
+    frame.set([2, 4, ...new TextEncoder().encode('test')]);
+    new DataView(frame.buffer).setBigUint64(6, BigInt(offset));
+    frame.set(data, 14);
+    peer.handleFileDataMessage(frame.buffer);
+  };
+  return { rtc, peer, dc, control, chunk };
+}
+
+describe('direct WebRTC file downloads', () => {
+  test('a multi-gigabyte download can stream its first frame and cancel without a Blob', async () => {
+    const { rtc, dc, chunk } = directPeer();
+    const reader = rtc.openFileDownloadDirect('test', 4 * 1024 ** 3).getReader();
+    await Promise.resolve();
+    const request = JSON.parse(String(dc.send.mock.calls[0][0]));
+    expect(request.kind).toBe('download_req');
+    chunk(0, new Uint8Array([7]));
+    expect((await reader.read()).value).toEqual(new Uint8Array([7]));
+    await reader.cancel();
+    expect(JSON.parse(String(dc.send.mock.calls[1][0]))).toEqual({
+      kind: 'download_cancel',
+      id: 'test',
+      request_id: request.request_id,
+    });
+  });
+
+  test('stream completion waits for the matching host acknowledgment', async () => {
+    const { rtc, dc, chunk, control } = directPeer();
+    const reader = rtc.openFileDownloadDirect('test', 1).getReader();
+    await Promise.resolve();
+    const request = JSON.parse(String(dc.send.mock.calls[0][0]));
+    chunk(0, new Uint8Array([9]));
+    expect((await reader.read()).value).toEqual(new Uint8Array([9]));
+    control({ kind: 'download_done', request_id: request.request_id, size: 1 });
+    expect((await reader.read()).done).toBe(true);
+    expect(dc.send).toHaveBeenCalledTimes(1);
+  });
+
+  test('a slow disk cancels the producer before more than 64 frames queue', async () => {
+    const { rtc, dc, chunk } = directPeer();
+    const stream = rtc.openFileDownloadDirect('test', 100);
+    await Promise.resolve();
+    for (let i = 0; i < 64; i++) chunk(i, new Uint8Array([1]));
+    expect(dc.send).toHaveBeenCalledTimes(1);
+    chunk(64, new Uint8Array([1]));
+    expect(JSON.parse(String(dc.send.mock.calls[1][0])).kind).toBe('download_cancel');
+    await Promise.resolve();
+    await Promise.resolve();
+    await expect(stream.getReader().read()).rejects.toThrow('interrupted');
+  });
+
+  test('cancels only the failed attempt and ignores its delayed completion', async () => {
+    const { rtc, dc, chunk, control } = directPeer();
+    const first = rtc.openFileDownloadDirect('test', 1).getReader();
+    await Promise.resolve();
+    const request = JSON.parse(String(dc.send.mock.calls[0][0]));
+    expect(request.request_id).toBeTruthy();
+    chunk(1, new Uint8Array([7]));
+    await expect(first.read()).rejects.toThrow('interrupted');
+    expect(JSON.parse(String(dc.send.mock.calls[1][0]))).toEqual({
+      kind: 'download_cancel',
+      id: 'test',
+      request_id: request.request_id,
+    });
+    const retry = rtc.openFileDownloadDirect('test', 1).getReader();
+    await Promise.resolve();
+    const next = JSON.parse(String(dc.send.mock.calls[2][0]));
+    expect(next.request_id).not.toEqual(request.request_id);
+    control({ kind: 'download_done', request_id: request.request_id, size: 1 });
+    control({ kind: 'download_err', request_id: request.request_id });
+    chunk(0, new Uint8Array([9]));
+    control({ kind: 'download_done', request_id: next.request_id, size: 1 });
+    expect((await retry.read()).value).toEqual(new Uint8Array([9]));
+    expect((await retry.read()).done).toBe(true);
+  });
+
+  test('assembles only payload views, in order, with exact completion size', async () => {
+    const { rtc, chunk, control } = directPeer();
+    const result = rtc.openFileDownloadDirect('test', 65538).getReader();
+    await Promise.resolve();
+    chunk(0, new Uint8Array(65536).fill(7));
+    chunk(65536, new Uint8Array([5, 8]));
+    control({ kind: 'download_done', size: 65538 });
+    const part = (await result.read()).value;
+    expect(part?.length).toBe(65536);
+    expect(part?.at(-1)).toBe(7);
+    expect((await result.read()).value).toEqual(new Uint8Array([5, 8]));
+    expect((await result.read()).done).toBe(true);
+    const empty = rtc.openFileDownloadDirect('test', 0).getReader();
+    await Promise.resolve();
+    control({ kind: 'download_done' });
+    expect((await empty.read()).done).toBe(true);
+  });
+
+  test('rejects malformed frames and inconsistent completion sizes', async () => {
+    for (const [size, offset, len, done] of [
+      [4, 0, 2, 2],
+      [4, 0, 5, 5],
+      [4, 0, 4, 3],
+      [4, 0, 4, undefined],
+      [4, 1, 4, 4],
+      [4, 0, 0, 0],
+      [65537, 0, 65537, 65537],
+    ] as const) {
+      const { rtc, chunk, control } = directPeer();
+      const result = rtc.openFileDownloadDirect('test', size);
+      await Promise.resolve();
+      chunk(offset, new Uint8Array(len));
+      control({ kind: 'download_done', size: done });
+      await expect(result.pipeTo(new WritableStream())).rejects.toThrow('interrupted');
+    }
+  });
+
+  test('rejects invalid sizes and releases active streams on disconnect', async () => {
+    const { rtc, dc, peer } = directPeer();
+    for (const size of [NaN, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(rtc.openFileDownloadDirect('test', size).getReader().read()).rejects.toThrow(
+        'interrupted',
+      );
+    }
+    expect(dc.send).not.toHaveBeenCalled();
+    const large = rtc.openFileDownloadDirect('large', 4 * 1024 ** 3);
+    await Promise.resolve();
+    expect(dc.send).toHaveBeenCalledTimes(1);
+    peer.abortActiveFileDataTransfers();
+    await expect(large.getReader().read()).rejects.toThrow('interrupted');
+  });
+
+  test('limits concurrent requests and extends one idle timer as data arrives', async () => {
+    const { rtc, dc, peer, chunk } = directPeer();
+    const schedule = spyOn(window, 'setTimeout').mockReturnValue(1);
+    const clock = spyOn(performance, 'now').mockReturnValue(0);
+    try {
+      const pending = ['test', 'b', 'c', 'd'].map((id) => rtc.openFileDownloadDirect(id, 2));
+      await expect(rtc.openFileDownloadDirect('e', 2).getReader().read()).rejects.toThrow(
+        'interrupted',
+      );
+      expect(dc.send).toHaveBeenCalledTimes(4);
+      const checkIdle = schedule.mock.calls[0][0] as () => void;
+      clock.mockReturnValue(10_000);
+      chunk(0, new Uint8Array([42]));
+      expect(schedule).toHaveBeenCalledTimes(4);
+      clock.mockReturnValue(20_000);
+      checkIdle();
+      expect(schedule.mock.calls[4][1]).toEqual(10_000);
+      clock.mockReturnValue(30_000);
+      checkIdle();
+      await expect(pending[0].pipeTo(new WritableStream())).rejects.toThrow('interrupted');
+      expect(JSON.parse(String(dc.send.mock.calls[4][0])).kind).toBe('download_cancel');
+    } finally {
+      peer.abortActiveFileDataTransfers();
+      schedule.mockRestore();
+      clock.mockRestore();
+    }
+  });
+});
+
+describe('direct WebRTC file uploads', () => {
+  test('reuses one frame and sends exact offsets and final partial payload', async () => {
+    const { rtc, dc, control } = directPeer();
+    const buffers = new Set<ArrayBuffer>();
+    const frames: Uint8Array[] = [];
+    dc.send.mockImplementation((raw) => {
+      const frame = raw as Uint8Array<ArrayBuffer>;
+      buffers.add(frame.buffer);
+      frames.push(frame.slice());
+      if (frames.length === 2)
+        queueMicrotask(() => control({ kind: 'ack', status: 'completed', bytes: 65538 }));
+    });
+    const file = new File([new Uint8Array(65537), new Uint8Array([99])], 'test');
+    expect((await rtc.uploadFileDirect('test', file, 1)).completed).toBe(true);
+    expect(buffers.size).toBe(1);
+    expect(frames.map((f) => new DataView(f.buffer).getBigUint64(6))).toEqual([1n, 65537n]);
+    expect(frames[1].slice(14)).toEqual(new Uint8Array([99]));
+  });
+
+  test('requires valid, monotonic, sent byte counts and a full completion ack', async () => {
+    for (const bytes of [-1, 0.5, 2, 3, 5, undefined]) {
+      const { rtc, dc, control } = directPeer();
+      dc.send.mockImplementation(() =>
+        queueMicrotask(() => {
+          control({ kind: 'ack', status: 'in_progress', bytes: 3 });
+          control({ kind: 'ack', status: 'completed', bytes });
+        }),
+      );
+      const result = await rtc.uploadFileDirect('test', new File(['data'], 'test'), 0);
+      expect(result).toMatchObject({ completed: false, bytes: 3, checkServerOffset: true });
+    }
+    const { rtc, dc, control } = directPeer();
+    dc.send.mockImplementation(() =>
+      queueMicrotask(() => control({ kind: 'ack', status: 'completed' })),
+    );
+    expect((await rtc.uploadFileDirect('test', new File([], 'test'), 0)).completed).toBe(true);
+  });
+
+  test('server storage limits do not trigger another upload over HTTP', async () => {
+    for (const code of ['staging_quota', 'transfer_limit']) {
+      const { rtc, dc, control } = directPeer();
+      dc.send.mockImplementation(() =>
+        queueMicrotask(() => control({ kind: 'err', code, error: 'Storage full' })),
+      );
+      expect(await rtc.uploadFileDirect('test', new File(['data'], 'test'), 0)).toMatchObject({
+        completed: false,
+        error: 'Storage full',
+        fallbackToHttp: false,
+      });
+    }
+  });
+
+  test('a stalled queue stays bounded until the idle timeout triggers fallback', async () => {
+    const { rtc, peer, dc } = directPeer();
+    const clock = spyOn(performance, 'now').mockReturnValue(0);
+    try {
+      dc.bufferedAmount = 4 * 1024 * 1024;
+      const result = rtc.uploadFileDirect('test', new File(['data'], 'test'), 0);
+      await Bun.sleep(0);
+      peer.wakeFileDataWaiters();
+      await Bun.sleep(0);
+      expect(dc.send).not.toHaveBeenCalled();
+      clock.mockReturnValue(30_001);
+      peer.wakeFileDataWaiters();
+      expect(await result).toMatchObject({ completed: false, bytes: 0, fallbackToHttp: true });
+      expect(dc.send).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});

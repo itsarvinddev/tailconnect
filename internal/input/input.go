@@ -8,6 +8,8 @@ import (
 	"errors"
 	"sort"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 )
@@ -24,6 +26,31 @@ type Injector interface {
 	BackendName() string
 	Inject(ctx context.Context, ev protocol.InputEvent) error
 	ReleaseAll(ctx context.Context) error
+}
+
+// Retain both coordinate spaces so a scoped backend can choose between
+// the virtual desktop and the captured display at dispatch time.
+type scopedInjector interface {
+	InjectForAuthorizedPeer(context.Context, *PermissionGuard, string, protocol.InputEvent, protocol.InputEvent) (lockedMove bool, err error)
+}
+
+// peerGate lets a backend refuse one peer's event before it is expanded or
+// injected, when the event's destination depends on who sent it.
+type peerGate interface {
+	AllowPeerEvent(guard *PermissionGuard, peerID string, ev protocol.InputEvent) bool
+}
+
+// SecureDesktopEventAllowed is the per-peer rule for a privileged desktop
+// (Windows lock screen, UAC): anyone in control may move the pointer, scroll
+// and release; keys, text and button presses need an unlock-capable grant.
+func SecureDesktopEventAllowed(holdsUnlockGrant bool, ev protocol.InputEvent) bool {
+	switch ev.Kind {
+	case protocol.InputMouseMove, protocol.InputMouseWheel, protocol.InputReleaseAll:
+		return true
+	case protocol.InputMouseButton:
+		return !ev.Pressed || holdsUnlockGrant
+	}
+	return holdsUnlockGrant
 }
 
 // Prober is optionally implemented by OS injectors to report live readiness
@@ -56,25 +83,143 @@ func ProbeInjector(inj Injector) (backend string, ready bool, hint string) {
 // PermissionGuard enforces view-only default access and instant panic cut.
 type PermissionGuard struct {
 	mu      sync.RWMutex
-	granted map[string]struct{}
+	granted map[string]controlGrant
 	panics  uint64
+	// remoteUnlock is the host's Remote unlock switch. It is read at every
+	// locked-session decision so turning it off takes effect immediately.
+	remoteUnlock atomic.Bool
+}
+
+type controlGrant struct {
+	explicit bool
+	// ownDevice marks a peer admitted by a fresh, WhoIs-verified direct
+	// remote access request from the host's own login. It authorizes a
+	// locked desktop only while the Remote unlock switch is on.
+	ownDevice bool
+	// noUnlock marks an explicit approval that was not made by the owner at
+	// the host or from the owner's own login (a Direct Network or Tailcat
+	// administrator, an extra configured login, a data-channel grant). It
+	// keeps the pointer-only locked grant but never unlocks.
+	noUnlock         bool
+	lastLockedNotice time.Time
+}
+
+func (g *PermissionGuard) lockedAllowedLocked(grant controlGrant) bool {
+	return grant.explicit || (grant.ownDevice && g.remoteUnlock.Load())
+}
+
+// SetRemoteUnlock records the host's Remote unlock switch.
+func (g *PermissionGuard) SetRemoteUnlock(enabled bool) { g.remoteUnlock.Store(enabled) }
+
+// RemoteUnlockEnabled reports the host's Remote unlock switch.
+func (g *PermissionGuard) RemoteUnlockEnabled() bool { return g.remoteUnlock.Load() }
+
+// AllowLockedMoveNotice limits reliable feedback to one notification per
+// second per explicit grant, with no history retained after revocation.
+func (g *PermissionGuard) AllowLockedMoveNotice(peerID string, now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	grant, ok := g.granted[peerID]
+	if !ok || !g.lockedAllowedLocked(grant) || (!grant.lastLockedNotice.IsZero() && now.Sub(grant.lastLockedNotice) < time.Second) {
+		return false
+	}
+	grant.lastLockedNotice = now
+	g.granted[peerID] = grant
+	return true
 }
 
 // NewPermissionGuard creates a guard where no remote peers have input control.
 func NewPermissionGuard() *PermissionGuard {
 	return &PermissionGuard{
-		granted: make(map[string]struct{}),
+		granted: make(map[string]controlGrant),
 	}
 }
 
-// Grant enables remote input control for peerID.
+// Grant records explicit control approval by the host for this peer.
 func (g *PermissionGuard) Grant(peerID string) {
 	if peerID == "" {
 		return
 	}
 	g.mu.Lock()
-	g.granted[peerID] = struct{}{}
+	g.granted[peerID] = controlGrant{explicit: true}
 	g.mu.Unlock()
+}
+
+// GrantRemoteApproved records an explicit approval made by someone other
+// than the owner at the host. It behaves like Grant except that it never
+// authorizes Remote unlock.
+func (g *PermissionGuard) GrantRemoteApproved(peerID string) {
+	if peerID == "" {
+		return
+	}
+	g.mu.Lock()
+	g.granted[peerID] = controlGrant{explicit: true, noUnlock: true}
+	g.mu.Unlock()
+}
+
+// CanUnlock reports whether peerID may send keys and clicks to a locked
+// desktop now. It needs the Remote unlock switch and either the owner's own
+// explicit approval or a verified own device.
+func (g *PermissionGuard) CanUnlock(peerID string) bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	grant, ok := g.granted[peerID]
+	return ok && g.remoteUnlock.Load() && ((grant.explicit && !grant.noUnlock) || grant.ownDevice)
+}
+
+// HoldsUnlockGrant reports whether peerID holds a grant that authorizes
+// Remote unlock whenever the switch is on, whatever the switch says now.
+func (g *PermissionGuard) HoldsUnlockGrant(peerID string) bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	grant, ok := g.granted[peerID]
+	return ok && ((grant.explicit && !grant.noUnlock) || grant.ownDevice)
+}
+
+// GrantDesktopOnly preserves ordinary trusted-device/automatic session access.
+// Automatic approvals must never authorize a locked desktop.
+func (g *PermissionGuard) GrantDesktopOnly(peerID string) {
+	if peerID == "" {
+		return
+	}
+	g.mu.Lock()
+	g.granted[peerID] = controlGrant{}
+	g.mu.Unlock()
+}
+
+// GrantOwnDevice records ordinary desktop control for a peer admitted by a
+// fresh WhoIs-verified direct remote access request from the host's own
+// login. It can control a locked desktop only while Remote unlock is on.
+func (g *PermissionGuard) GrantOwnDevice(peerID string) {
+	if peerID == "" {
+		return
+	}
+	g.mu.Lock()
+	g.granted[peerID] = controlGrant{ownDevice: true}
+	g.mu.Unlock()
+}
+
+// DropLockedGrant is used during the brief signaling reconnect grace period.
+// Do not recreate an ordinary grant that was revoked concurrently.
+func (g *PermissionGuard) DropLockedGrant(peerID string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	grant, ok := g.granted[peerID]
+	if !ok || (!grant.explicit && !grant.ownDevice) {
+		return false
+	}
+	g.granted[peerID] = controlGrant{}
+	return true
+}
+
+// CanInjectLocked reports whether peerID may control a locked desktop now:
+// an explicit host approval, or a verified own device while Remote unlock
+// is on.
+func (g *PermissionGuard) CanInjectLocked(peerID string) bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	grant, ok := g.granted[peerID]
+	return ok && g.lockedAllowedLocked(grant)
 }
 
 // Revoke removes remote input control for peerID.
@@ -223,6 +368,10 @@ func (gi *GuardedInjector) InjectMapped(ctx context.Context, ev protocol.InputEv
 	if err := ev.Validate(); err != nil {
 		return err
 	}
+	// Ctrl+Alt+Del is sent only by the host's secure-desktop service.
+	if ev.Kind == protocol.InputSecureAttention {
+		return ErrPermissionDenied
+	}
 	if ev.Kind == protocol.InputReleaseAll {
 		return gi.injector.ReleaseAll(ctx)
 	}
@@ -237,14 +386,37 @@ func (gi *GuardedInjector) InjectMapped(ctx context.Context, ev protocol.InputEv
 		}
 		return nil
 	}
+	if scoped, ok := gi.injector.(scopedInjector); ok {
+		// Joined members have no authority over a locked desktop.
+		_, err := scoped.InjectForAuthorizedPeer(ctx, nil, "", gi.MapEvent(ev), ev)
+		return err
+	}
 	return gi.injector.Inject(ctx, gi.MapEvent(ev))
 }
 
 // InjectForPeer validates the event, applies active display coordinate mapping,
 // and verifies host permission before injecting.
 func (gi *GuardedInjector) InjectForPeer(ctx context.Context, peerID string, ev protocol.InputEvent) error {
-	if !gi.guard.CanInject(peerID) {
-		return ErrPermissionDenied
+	_, err := gi.InjectForPeerWithResult(ctx, peerID, ev)
+	return err
+}
+
+// InjectForPeerWithResult reports the route of this specific successful
+// movement. A separate backend probe could race a session change.
+func (gi *GuardedInjector) InjectForPeerWithResult(ctx context.Context, peerID string, ev protocol.InputEvent) (lockedMove bool, err error) {
+	if !gi.guard.CanInject(peerID) || ev.Kind == protocol.InputSecureAttention {
+		return false, ErrPermissionDenied
 	}
-	return gi.InjectMapped(ctx, ev)
+	// A locked-session backend must verify this particular peer at dispatch.
+	// Do not expand bulk text into key strokes before that decision.
+	if scoped, ok := gi.injector.(scopedInjector); ok {
+		if err := ev.Validate(); err != nil {
+			return false, err
+		}
+		return scoped.InjectForAuthorizedPeer(ctx, gi.guard, peerID, gi.MapEvent(ev), ev)
+	}
+	if gate, ok := gi.injector.(peerGate); ok && !gate.AllowPeerEvent(gi.guard, peerID, ev) {
+		return false, ErrPermissionDenied
+	}
+	return false, gi.InjectMapped(ctx, ev)
 }

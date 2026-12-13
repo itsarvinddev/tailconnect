@@ -4,7 +4,6 @@ import (
 	"crypto/subtle"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 )
@@ -24,25 +23,22 @@ func (s *Server) handleICEServers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	room, err := s.manager.GetRoom(roomID)
+	room, _, err := s.manager.lookupRoomMember(roomID, "")
 	if err != nil {
 		writeManagerError(w, err)
 		return
 	}
-	if room.Closed {
-		writeManagerError(w, ErrRoomClosed)
-		return
-	}
-	if time.Now().UTC().After(room.ExpiresAt) {
-		writeManagerError(w, ErrRoomExpired)
-		return
-	}
+
 	if subtle.ConstantTimeCompare([]byte(token), []byte(room.Token)) != 1 {
 		writeError(w, http.StatusUnauthorized, "invalid_token", ErrInvalidToken.Error())
 		return
 	}
 
+	w.Header().Set("Cache-Control", "no-store")
 	servers := s.iceServers()
+	if local, ok := s.localICEServer(r, roomID); ok {
+		servers = append(servers, local)
+	}
 	if tcTURN, ok := s.tailcatICEServerForRequest(r); ok {
 		servers = append(servers, tcTURN)
 	}

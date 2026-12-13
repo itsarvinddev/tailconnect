@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/itsarvinddev/tailassist/internal/files"
 )
 
 // Mode controls which network transport TailAssist runs under.
@@ -53,6 +55,7 @@ type Config struct {
 	RoomTTL             time.Duration
 	MaxClipboardBytes   int64
 	MaxFileBytes        int64
+	Staging             files.StagingPolicy
 	TailscaleAPIKey     string
 	TailscaleTailnet    string
 	TailscaleAuthKey    string
@@ -144,6 +147,9 @@ func LoadFromEnv() (Config, error) {
 			return Config{}, fmt.Errorf("invalid TAILASSIST_MAX_FILE_BYTES: %w", err)
 		}
 		cfg.MaxFileBytes = n
+	}
+	if err := loadStagingPolicy(&cfg.Staging); err != nil {
+		return Config{}, err
 	}
 	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TS_API_KEY")); v != "" {
 		cfg.TailscaleAPIKey = v
@@ -360,6 +366,37 @@ func validateICEURLs(name string, urls []string) error {
 		if !strings.HasPrefix(u, "stun:") && !strings.HasPrefix(u, "stuns:") &&
 			!strings.HasPrefix(u, "turn:") && !strings.HasPrefix(u, "turns:") {
 			return fmt.Errorf("%s entry %q must start with stun:, stuns:, turn: or turns:", name, raw)
+		}
+	}
+	return nil
+}
+
+func loadStagingPolicy(p *files.StagingPolicy) error {
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_STAGING_MAX_BYTES")); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 1 {
+			return errors.New("TAILASSIST_STAGING_MAX_BYTES must be a positive integer")
+		}
+		p.MaxBytes = n
+	}
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_STAGING_MAX_TRANSFERS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return errors.New("TAILASSIST_STAGING_MAX_TRANSFERS must be a positive integer")
+		}
+		p.MaxTransfers = n
+	}
+	for key, target := range map[string]*time.Duration{
+		"TAILASSIST_STAGING_IDLE_TTL":         &p.IdleTTL,
+		"TAILASSIST_STAGING_COMPLETED_TTL":    &p.CompletedTTL,
+		"TAILASSIST_STAGING_CLEANUP_INTERVAL": &p.CleanupInterval,
+	} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil || d < time.Second {
+				return fmt.Errorf("%s must be a duration of at least one second", key)
+			}
+			*target = d
 		}
 	}
 	return nil

@@ -130,6 +130,18 @@ func resolveDesktopWindowCommand(goos, url string, lookPath func(string) (string
 	return resolveDesktopWindowCommandForDesktop(goos, url, defaultDesktop, lookPath)
 }
 
+// appWindowProfileDir returns the isolated Chromium profile shared by the
+// dashboard and viewer app windows, creating it when needed.
+func appWindowProfileDir() string {
+	cfgDir, err := os.UserConfigDir()
+	if err != nil || cfgDir == "" {
+		return ""
+	}
+	profileDir := filepath.Join(cfgDir, "tailassist", "app-window")
+	_ = os.MkdirAll(profileDir, 0o700)
+	return profileDir
+}
+
 func resolveDesktopWindowCommandForDesktop(goos, url, defaultDesktop string, lookPath func(string) (string, error)) (string, []string) {
 	if lookPath == nil {
 		lookPath = exec.LookPath
@@ -147,9 +159,7 @@ func resolveDesktopWindowCommandForDesktop(goos, url, defaultDesktop string, loo
 					"--no-first-run",
 					"--no-default-browser-check",
 				}
-				if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
-					profileDir := filepath.Join(cfgDir, "tailassist", "app-window")
-					_ = os.MkdirAll(profileDir, 0o700)
+				if profileDir := appWindowProfileDir(); profileDir != "" {
 					args = append(args, "--user-data-dir="+profileDir)
 				}
 				return p, args

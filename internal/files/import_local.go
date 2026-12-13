@@ -10,6 +10,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -58,18 +59,34 @@ func (m *Manager) ImportLocalFile(ctx context.Context, roomID, senderName, path 
 		return Transfer{}, err
 	}
 	name := SanitizeFileName(filepath.Base(path))
-	stagePath := filepath.Join(m.stagingDir, id+"-"+name)
-	staged, err := os.OpenFile(stagePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return Transfer{}, fmt.Errorf("create clipboard staging file: %w", err)
+	stagePath := filepath.Join(m.stagingDir, id+stageSuffix)
+	m.lifecycle.RLock()
+	defer m.lifecycle.RUnlock()
+	m.mu.Lock()
+	if err := m.admitLocked(); err != nil {
+		m.mu.Unlock()
+		return Transfer{}, err
 	}
+	if err := m.reserveLocked(before.Size()); err != nil {
+		m.mu.Unlock()
+		return Transfer{}, err
+	}
+	m.imports++
+	m.mu.Unlock()
+	staged, identity, err := m.createStage(stagePath)
 	committed := false
 	defer func() {
-		_ = staged.Close()
-		if !committed {
-			_ = os.Remove(stagePath)
+		if committed {
+			return
 		}
+		if staged != nil {
+			_ = staged.Close()
+		}
+		m.dropImport(unusedImport{path: stagePath, identity: identity, size: before.Size()})
 	}()
+	if err != nil {
+		return Transfer{}, err
+	}
 	digest := sha256.New()
 	buf := make([]byte, 128*1024)
 	remaining := before.Size()
@@ -117,20 +134,24 @@ func (m *Manager) ImportLocalFile(ctx context.Context, roomID, senderName, path 
 	if err := staged.Close(); err != nil {
 		return Transfer{}, err
 	}
+	stageInfo, err := m.ownedStageInfo(stagePath, identity)
+	if err != nil || stageInfo.Size() != before.Size() {
+		return Transfer{}, ErrStageChanged
+	}
 	sha := hex.EncodeToString(digest.Sum(nil))
 	mimeType := mime.TypeByExtension(filepath.Ext(name))
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
-	now := time.Now().UTC()
 	transfer := Transfer{
 		ID: id, RoomID: strings.TrimSpace(roomID), SenderPeerID: "p_host", SenderName: strings.TrimSpace(senderName),
 		SafeFileName: name, SizeBytes: before.Size(), MIMEType: mimeType, ExpectedSHA256: sha, ComputedSHA256: sha,
 		BytesTransferred: before.Size(), Status: StatusCompleted, StagingPath: stagePath,
-		ClipboardExport: true, CreatedAt: now, UpdatedAt: now,
+		ClipboardExport: true,
 	}
 	m.mu.Lock()
-	m.transfers[id] = &transferEntry{tr: transfer}
+	m.imports--
+	transfer = m.registerLocked(&transferEntry{tr: transfer, stageInfo: stageInfo, reserved: true})
 	m.mu.Unlock()
 	committed = true
 	return transfer, nil
@@ -154,6 +175,7 @@ func (m *Manager) SetClipboardRecipients(id string, recipients []string) (Transf
 			audience = append(audience, peerID)
 		}
 	}
+	slices.Sort(audience)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	entry, ok := m.transfers[id]
@@ -165,9 +187,7 @@ func (m *Manager) SetClipboardRecipients(id string, recipients []string) (Transf
 	}
 	entry.tr.ClipboardRecipients = audience
 	entry.tr.UpdatedAt = time.Now().UTC()
-	snapshot := entry.tr
-	snapshot.ClipboardRecipients = append([]string(nil), audience...)
-	return snapshot, nil
+	return cloneTransfer(entry.tr), nil
 }
 
 func sameImportSource(a, b os.FileInfo) bool {

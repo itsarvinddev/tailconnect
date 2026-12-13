@@ -12,12 +12,12 @@
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-const REPO_ROOT = resolve(import.meta.dir, '..');
+const REPO_ROOT = resolve(import.meta.dir ?? import.meta.dirname, '..');
 const AGENT_BIN = process.env.TAILASSIST_E2E_BIN || join(REPO_ROOT, 'bin', 'tailassist-agent');
 
 function findChromeBinary() {
@@ -50,10 +50,11 @@ function reservePort() {
   });
 }
 
-async function waitUntil(fn, timeoutMs = 15000, label = 'condition') {
+async function waitUntil(fn, timeoutMs = 15000, label = 'condition', signal) {
   const deadline = Date.now() + timeoutMs;
   let lastErr;
   while (Date.now() < deadline) {
+    signal?.throwIfAborted();
     try {
       const val = await fn();
       if (val) return val;
@@ -115,11 +116,12 @@ class CDPClient {
     });
   }
 
-  async evalJS(expression) {
+  async evalJS(expression, userGesture = false) {
     const res = await this.send('Runtime.evaluate', {
       expression,
       awaitPromise: true,
       returnByValue: true,
+      userGesture,
     });
     if (res.exceptionDetails) {
       throw new Error(
@@ -154,7 +156,444 @@ function assert(cond, msg) {
   if (!cond) throw new Error(`Assertion failed: ${msg}`);
 }
 
+async function joinViewOnlyGuest(cdp, baseURL, room, signal) {
+  const wait = (fn, timeout, label) => waitUntil(fn, timeout, label, signal);
+  const options = () =>
+    signal
+      ? { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]) }
+      : {};
+  const roomURL = `${baseURL}/api/rooms/${room.id}`;
+  const before = await (await fetch(roomURL, options())).json();
+  const known = new Set(before.room.participants.map((p) => p.id));
+  await wait(
+    () => cdp.evalJS(`Boolean(document.querySelector('input[aria-label="Code digit 1"]'))`),
+    5000,
+    'guest PIN form',
+  );
+  const manualJoin = await cdp.evalJS(`Boolean(document.querySelector('#guest-name'))`);
+  if (manualJoin) {
+    await cdp.evalJS(`document.querySelector('#guest-name').focus()`);
+    await cdp.send('Input.insertText', { text: 'E2E Download Viewer' });
+  }
+  await cdp.evalJS(`document.querySelector('input[aria-label="Code digit 1"]').focus()`);
+  await cdp.send('Input.insertText', { text: room.pin });
+  if (manualJoin) {
+    const submit = `document.querySelector('button[type="submit"]:not(:disabled)')`;
+    await wait(() => cdp.evalJS(`Boolean(${submit})`), 5000, 'guest join button');
+    await cdp.evalJS(`${submit}.click()`, true);
+  }
+
+  const viewer = await wait(
+    async () => {
+      const res = await fetch(roomURL, options());
+      const { room: current } = await res.json();
+      return current.participants.find((p) => !known.has(p.id));
+    },
+    5000,
+    'download viewer join request',
+  );
+  if (viewer.approval_state === 'pending_approval') {
+    await wait(
+      () => cdp.evalJS(`document.body.innerText.includes("Waiting for host approval")`),
+      5000,
+      'pending guest',
+    );
+    const approve = await fetch(`${roomURL}/approve`, {
+      ...options(),
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ participant_id: viewer.id, grant_input: false }),
+    });
+    assert(approve.ok, `download viewer approval status = ${approve.status}`);
+  }
+  return viewer;
+}
+
+async function verifyBrowserFileSave(cdp, baseURL, room, expectedHash, downloadPath) {
+  // The prior peer joined by API. Enter as a second, view-only guest through
+  // the UI so session auth, history sync and the actual Save button are tested.
+  await joinViewOnlyGuest(cdp, baseURL, room);
+  const save = `document.querySelector('button[aria-label="Save e2e-check.txt"]')`;
+  const cancel = `document.querySelector('button[aria-label="Cancel download of e2e-check.txt"]')`;
+  await waitUntil(() => cdp.evalJS(`Boolean(${save})`), 15000, 'verified file in activity feed');
+
+  // Substitute the native dialog with a real file in the disposable Chromium
+  // profile. Pause the first write so the Cancel click cannot race a fast LAN.
+  await cdp.evalJS(`(async () => {
+    const dir = await navigator.storage.getDirectory();
+    const handle = await dir.getFileHandle('e2e-stream.txt', { create: true });
+    const initial = await handle.createWritable();
+    await initial.write('untouched');
+    await initial.close();
+    const state = window.__diskSave = { handle, picks: 0, aborted: false };
+    window.showSaveFilePicker = async ({ suggestedName }) => {
+      if (!navigator.userActivation.isActive || suggestedName !== 'e2e-check.txt') {
+        throw new Error('Expected a user-initiated Save with the transfer filename');
+      }
+      if (++state.picks > 1) return handle;
+      return {
+        async createWritable() {
+          const out = await handle.createWritable();
+          return {
+            async write(bytes) {
+              await out.write(bytes);
+              await new Promise(resolve => { state.resume = resolve; });
+            },
+            seek: offset => out.seek(offset),
+            close: () => out.close(),
+            async abort() {
+              await out.abort();
+              state.aborted = true;
+            },
+          };
+        },
+      };
+    };
+  })()`);
+  await cdp.evalJS(`${save}.click()`, true);
+  await waitUntil(
+    () => cdp.evalJS(`Boolean(window.__diskSave.resume && ${cancel})`),
+    15000,
+    'first streaming write and Cancel button',
+  );
+  await cdp.evalJS(`${cancel}.click(); window.__diskSave.resume()`, true);
+  await waitUntil(
+    () => cdp.evalJS(`Boolean(window.__diskSave.aborted && ${save})`),
+    5000,
+    'cancelled file writer',
+  );
+  const original = await cdp.evalJS(`window.__diskSave.handle.getFile().then(f => f.text())`);
+  assert(original === 'untouched', 'cancelled save modified the original file');
+
+  await cdp.evalJS(`${save}.click()`, true);
+  await waitUntil(
+    () => cdp.evalJS(`Boolean(window.__diskSave.picks === 2 && ${save})`),
+    15000,
+    'second streaming save',
+  );
+  const hash = await cdp.evalJS(`(async () => {
+    const file = await window.__diskSave.handle.getFile();
+    const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+    return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+  })()`);
+  assert(hash === expectedHash, 'saved browser file digest mismatch');
+  // Disable the picker and exercise a real attachment navigation. The file
+  // must arrive in the download manager without replacing the guest session.
+  await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+  await cdp.evalJS(`window.showSaveFilePicker = undefined`);
+  await cdp.evalJS(`${save}.click()`, true);
+  const saved = join(downloadPath, 'e2e-check.txt');
+  await waitUntil(() => existsSync(saved), 15000, 'native browser download');
+  const nativeHash = createHash('sha256').update(readFileSync(saved)).digest('hex');
+  assert(nativeHash === expectedHash, 'native browser file digest mismatch');
+  assert(await cdp.evalJS(`Boolean(${save})`), 'download navigated away from the guest session');
+  return { cancelledWithoutOverwrite: true, retrySha256Verified: true, nativeSha256Verified: true };
+}
+
+// Opt in only with a dedicated, prestarted --dev-local agent and disposable data directory.
+// TAILASSIST_E2E_EXISTING_PORT=8765 TAILASSIST_E2E_EXPECT_VERSION=dev bun scripts/e2e-live-session.mjs
+// Set CHROME_BIN if needed, and TAILASSIST_E2E_REQUIRE_RELAY=1 to restrict the browser to TURN.
+async function testIsolatedHost() {
+  const port = process.env.TAILASSIST_E2E_EXISTING_PORT;
+  const version = process.env.TAILASSIST_E2E_EXPECT_VERSION;
+  const relay = process.env.TAILASSIST_E2E_REQUIRE_RELAY === '1';
+  assert(
+    /^[1-9][0-9]{0,4}$/.test(port) && Number(port) <= 65535 && version,
+    'expected TAILASSIST_E2E_EXISTING_PORT and TAILASSIST_E2E_EXPECT_VERSION',
+  );
+  const base = `http://127.0.0.1:${port}`;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const cancel = () => controller.abort();
+  const watchdog = setTimeout(cancel, 90000);
+  process.on('SIGINT', cancel);
+  process.on('SIGTERM', cancel);
+  let cleaning = false;
+  const request = async (path, options = {}) => {
+    if (!cleaning) signal.throwIfAborted();
+    const res = await fetch(base + path, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+      ...options,
+    });
+    assert(res.ok, `HTTP ${res.status}`);
+    return res;
+  };
+  const post = async (path, data) =>
+    request(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  const result = { relay, stage: 'isolated host checks', success: false };
+  let chrome, guest, profile, roomPath, captureStarted;
+  try {
+    const health = await (await request('/api/health')).json();
+    assert(
+      health.status === 'ok' &&
+        health.version === version &&
+        health.mode === 'dev-local' &&
+        health.active_rooms === 0 &&
+        health.funnel_active === false &&
+        health.embedded_ui === true,
+      'unsafe host',
+    );
+    const initial = await (await request('/api/capture/status')).json();
+    assert(initial.streaming === false, 'capture already active');
+
+    result.stage = 'Chromium startup';
+    profile = mkdtempSync(join(tmpdir(), 'tailassist-viewer-'));
+    chrome = spawn(
+      findChromeBinary(),
+      [
+        '--headless=new',
+        '--disable-gpu',
+        '--disable-dev-shm-usage',
+        '--no-first-run',
+        '--remote-debugging-port=0',
+        `--user-data-dir=${profile}`,
+        '--window-size=1280,800',
+        'about:blank',
+      ],
+      { stdio: ['ignore', 'ignore', 'pipe'] },
+    );
+    const logs = [];
+    chrome.stderr.on('data', (c) => logs.push(c.toString()));
+    const cdpPort = new URL(await waitForCDPPort(chrome, logs)).port;
+    const targets = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json();
+    guest = new CDPClient(targets.find((t) => t.type === 'page').webSocketDebuggerUrl);
+    await guest.connect();
+    guest.ws.addEventListener('close', () => {
+      for (const { reject } of guest.pending.values()) reject(new Error('Chromium closed'));
+      guest.pending.clear();
+    });
+    signal.addEventListener('abort', () => guest.close(), { once: true });
+    await guest.send('Page.enable');
+    await guest.send('Runtime.enable');
+    await guest.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `window.__taPeers = [];
+        window.RTCPeerConnection = class extends window.RTCPeerConnection {
+          constructor(config, ...rest) {
+            super(${relay ? '{ ...config, iceTransportPolicy: "relay" }' : 'config'}, ...rest);
+            window.__taPeers.push(this);
+          }
+        };`,
+    });
+
+    result.stage = 'create PIN room';
+    const { room } = await (
+      await post('/api/rooms', {
+        title: 'Isolated video check',
+        mode: 'guest_funnel',
+        require_pin: true,
+      })
+    ).json();
+    roomPath = `/api/rooms/${room.id}`;
+    assert(room.pin?.length === 6 && room.token, 'missing PIN');
+    result.stage = 'VP8 test pattern';
+    captureStarted = true;
+    await post('/api/capture/start', {
+      allow_test_pattern: true,
+      codec: 'vp8',
+      audio_enabled: false,
+      target_fps: 12,
+      bitrate_kbps: 1400,
+    });
+    await waitUntil(
+      async () => {
+        const state = await (await request('/api/capture/status')).json();
+        return state.streaming && state.active_codec === 'vp8' && state.frames_sent >= 3;
+      },
+      15000,
+      'synthetic capture',
+      signal,
+    );
+
+    result.stage = 'guest PIN and approval';
+    await guest.send('Page.navigate', { url: `${base}/?room=${room.id}&token=${room.token}` });
+    const viewer = await joinViewOnlyGuest(guest, base, room, signal);
+    const approvedAt = performance.now();
+    assert(viewer.approval_state === 'pending_approval', 'expected host approval');
+    const approved = (await (await request(roomPath)).json()).room.participants.find(
+      (p) => p.id === viewer.id,
+    );
+    assert(
+      approved?.approval_state === 'approved' && approved.input_granted === false,
+      'expected view only',
+    );
+    result.viewOnly = true;
+    result.stage = 'first decoded frame';
+    const sample = async () => {
+      signal.throwIfAborted();
+      result.video = await guest.evalJS(`(${readVideoStats.toString()})()`);
+      return result.video;
+    };
+    const ready = await waitUntil(
+      async () => {
+        const v = await sample();
+        return v.connected && v.decoded && v.width && v.currentTime > 0 && v;
+      },
+      30000,
+      'video',
+      signal,
+    );
+    result.approvalToPlaybackMs = Math.round(performance.now() - approvedAt);
+    result.lostAtPlayback = ready.lost;
+
+    result.stage = 'authenticated transfer';
+    const key = `tailassist.participant.${JSON.stringify(['', room.id, viewer.id])}`;
+    const session = await waitUntil(
+      () => guest.evalJS(`sessionStorage.getItem(${JSON.stringify(key)})`),
+      5000,
+      'guest session',
+      signal,
+    );
+    const headers = {
+      'X-Room-Token': room.token,
+      'X-Participant-ID': viewer.id,
+      'X-Participant-Session': session,
+    };
+    const bytes = Buffer.alloc(512 * 1024);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+    const digest = (data) => createHash('sha256').update(data).digest('hex');
+    const transfer = await (
+      await request(`${roomPath}/transfers`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          file_name: 'ta-check.bin',
+          size_bytes: bytes.length,
+          expected_sha256: digest(bytes),
+        }),
+      })
+    ).json();
+    const chunks = `${roomPath}/transfers/${transfer.id}/chunks`;
+    const uploaded = await (
+      await request(chunks, {
+        method: 'POST',
+        body: bytes,
+        headers: { ...headers, 'Content-Type': 'application/octet-stream', 'X-Chunk-Offset': '0' },
+      })
+    ).json();
+    assert(uploaded.status === 'completed', 'upload failed');
+    const full = await request(chunks, { headers });
+    assert(digest(Buffer.from(await full.arrayBuffer())) === digest(bytes), 'SHA-256 mismatch');
+    const part = await request(chunks, { headers: { ...headers, Range: 'bytes=23-399999' } });
+    assert(
+      part.status === 206 &&
+        part.headers.get('content-range') === `bytes 23-399999/${bytes.length}` &&
+        Buffer.from(await part.arrayBuffer()).equals(bytes.subarray(23, 400000)),
+      'range mismatch',
+    );
+    result.transferVerified = true;
+
+    const first = await sample();
+    result.stage = 'sustained playback';
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 5000));
+    const last = await sample();
+    result.decodedDelta = last.decoded - first.decoded;
+    result.lossDelta = last.lost - first.lost;
+    result.playbackSeconds = last.currentTime - first.currentTime;
+    assert(
+      last.connected &&
+        last.width &&
+        last.codec === 'video/VP8' &&
+        last.frames > first.frames &&
+        result.decodedDelta >= 5 &&
+        result.playbackSeconds > 1,
+      'playback stalled',
+    );
+    assert(
+      !relay || (last.local === 'relay' && ['tcp', 'tls'].includes(last.relayProtocol)),
+      'missing TCP relay',
+    );
+    result.stage = 'complete';
+    result.success = true;
+  } catch {
+    // Never forward browser errors, invitation URLs, credentials or raw ICE stats.
+    throw new Error(`Isolated check failed at ${result.stage}`);
+  } finally {
+    cleaning = true;
+    clearTimeout(watchdog);
+    const stopped =
+      !captureStarted ||
+      (await post('/api/capture/stop', {}).then(
+        () => true,
+        () => false,
+      ));
+    const closed =
+      !roomPath ||
+      (await request(roomPath, { method: 'DELETE' }).then(
+        () => true,
+        () => false,
+      ));
+    result.cleanup = stopped && closed;
+    guest?.close();
+    if (chrome && chrome.exitCode === null) {
+      chrome.kill();
+      await Promise.race([
+        new Promise((done) => chrome.once('exit', done)),
+        new Promise((done) => setTimeout(done, 1500)),
+      ]);
+    }
+    try {
+      if (profile) rmSync(profile, { recursive: true, force: true, maxRetries: 4 });
+    } catch {
+      result.cleanup = false;
+    }
+    process.off('SIGINT', cancel);
+    process.off('SIGTERM', cancel);
+    result.success &&= result.cleanup && !signal.aborted;
+    console.log(JSON.stringify(result));
+    assert(result.cleanup, 'isolated test cleanup failed');
+    assert(!signal.aborted, 'isolated test interrupted or timed out');
+  }
+}
+
+// Runs in Chromium. Return only aggregate stats and candidate types, never SDP or addresses.
+async function readVideoStats() {
+  const peers = window.__taPeers || [];
+  const pc = peers.findLast((p) => p.connectionState !== 'closed');
+  const stats = pc ? await pc.getStats() : new Map();
+  const all = Array.from(stats.values());
+  const inbound = all.find((s) => s.type === 'inbound-rtp' && s.kind === 'video');
+  const pair =
+    stats.get(
+      all.find((s) => s.type === 'transport' && s.selectedCandidatePairId)?.selectedCandidatePairId,
+    ) || all.find((s) => s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded');
+  const local = stats.get(pair?.localCandidateId);
+  const remote = stats.get(pair?.remoteCandidateId);
+  const video = Array.from(document.querySelectorAll('video')).sort(
+    (a, b) => b.videoWidth - a.videoWidth,
+  )[0];
+  return {
+    peers: peers.length,
+    connected: pc?.connectionState === 'connected',
+    ice: pc?.iceConnectionState,
+    gathering: pc?.iceGatheringState,
+    local: local?.candidateType,
+    remote: remote?.candidateType,
+    protocol: local?.protocol,
+    relayProtocol: local?.relayProtocol,
+    candidates: all.filter((s) => s.type === 'local-candidate').map((s) => s.candidateType),
+    codec: stats.get(inbound?.codecId)?.mimeType,
+    decoded: inbound?.framesDecoded || 0,
+    lost: inbound?.packetsLost,
+    frames: video?.getVideoPlaybackQuality().totalVideoFrames,
+    width: video?.videoWidth,
+    height: video?.videoHeight,
+    currentTime: video?.currentTime || 0,
+  };
+}
+
 async function main() {
+  if (
+    process.env.TAILASSIST_E2E_EXISTING_PORT !== undefined ||
+    process.env.TAILASSIST_E2E_EXPECT_VERSION !== undefined ||
+    process.env.TAILASSIST_E2E_REQUIRE_RELAY !== undefined
+  ) {
+    return testIsolatedHost();
+  }
   if (!existsSync(AGENT_BIN)) {
     throw new Error(`Compiled agent binary not found at ${AGENT_BIN}. Run "make build" first.`);
   }
@@ -474,7 +913,10 @@ async function main() {
     );
 
     // 9. Live File Transfer round-trip (offer -> upload -> auto-finalize SHA-256 -> download)
-    const fileBytes = Buffer.from('TailAssist Live E2E Verified File Content\n'.repeat(64), 'utf8');
+    const fileBytes = Buffer.from(
+      'TailAssist Live E2E Verified File Content\n'.repeat(32768),
+      'utf8',
+    );
     const fileHash = createHash('sha256').update(fileBytes).digest('hex');
     const offerRes = await fetch(`${baseURL}/api/rooms/${room.id}/transfers`, {
       method: 'POST',
@@ -566,6 +1008,9 @@ async function main() {
       `text/plain POST /api/system/open-url expected 415, got ${openUrlTextRes.status}`,
     );
 
+    // 12. Cancel an in-flight save, then retry to a real browser file.
+    const browserSave = await verifyBrowserFileSave(guestCDP, baseURL, room, fileHash, chromeDir);
+
     // Close room cleanly
     const closeRes = await fetch(`${baseURL}/api/rooms/${room.id}`, { method: 'DELETE' });
     assert(closeRes.status === 200, `close room status = ${closeRes.status}`);
@@ -576,7 +1021,7 @@ async function main() {
       roomId: room.id,
       webrtc: rtcResult,
       clipboardSync: { applied: true, sensitiveBlocked: 422, revokedAfterPanicCut: 403 },
-      fileTransfer: { bytes: fileBytes.length, sha256Verified: true },
+      fileTransfer: { bytes: fileBytes.length, sha256Verified: true, browserSave },
       security: { crossOriginBlocked: 403, nonJsonOpenUrlBlocked: 415 },
       pageErrors: { host: hostExceptions.length, guest: guestExceptions.length },
     };

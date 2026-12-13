@@ -17,6 +17,9 @@ const (
 	InputKeyUp       InputKind = "key_up"
 	InputTypeText    InputKind = "type_text"
 	InputReleaseAll  InputKind = "release_all"
+	// InputSecureAttention asks a Windows host to send the secure attention
+	// sequence (Ctrl+Alt+Del). It carries no coordinates, keys or text.
+	InputSecureAttention InputKind = "secure_attention"
 )
 
 // MouseButton enumerates pointer buttons.
@@ -83,6 +86,10 @@ func (e InputEvent) Validate() error {
 		}
 	case InputReleaseAll:
 		// Always valid.
+	case InputSecureAttention:
+		if e.X != 0 || e.Y != 0 || e.DeltaX != 0 || e.DeltaY != 0 || e.HIDCode != 0 || e.Button != "" || e.Pressed || len(e.Modifiers) != 0 || e.Text != "" {
+			return errors.New("secure_attention carries no input fields")
+		}
 	default:
 		return fmt.Errorf("unsupported input kind %q", e.Kind)
 	}

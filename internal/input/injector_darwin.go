@@ -20,14 +20,16 @@ import (
 )
 
 type darwinHIDCmd struct {
-	Kind      string   `json:"kind"`
-	X         float64  `json:"x,omitempty"`
-	Y         float64  `json:"y,omitempty"`
-	Button    string   `json:"button,omitempty"`
-	Pressed   bool     `json:"pressed,omitempty"`
-	DeltaX    float64  `json:"delta_x,omitempty"`
-	DeltaY    float64  `json:"delta_y,omitempty"`
-	Keycode   uint16   `json:"keycode,omitempty"`
+	Kind      string  `json:"kind"`
+	DisplayID string  `json:"capture_id,omitempty"`
+	X         float64 `json:"x"`
+	Y         float64 `json:"y"`
+	Button    string  `json:"button,omitempty"`
+	Pressed   bool    `json:"pressed,omitempty"`
+	DeltaX    float64 `json:"delta_x,omitempty"`
+	DeltaY    float64 `json:"delta_y,omitempty"`
+	// A pointer: virtual key code 0 is the A key and must not be omitted.
+	Keycode   *uint16  `json:"keycode,omitempty"`
 	Modifiers []string `json:"modifiers,omitempty"`
 	Text      string   `json:"text,omitempty"`
 }
@@ -152,10 +154,9 @@ func (i *DarwinInjector) Probe() (bool, string) {
 				return true, ""
 			}
 			i.probeReady = false
+			i.probeHint = "In System Settings > Privacy & Security > Accessibility, enable the copy of TailAssist you are using."
 			if resp.Adhoc {
-				i.probeHint = "Enable Accessibility for TailAssist in System Settings -> Privacy & Security -> Accessibility. Click Open Accessibility Settings to refresh the entry automatically."
-			} else {
-				i.probeHint = "Enable Accessibility for TailAssist in System Settings -> Privacy & Security -> Accessibility. If it was enabled on an older unsigned build, click Open Accessibility Settings once to refresh it automatically."
+				i.probeHint += " If an older build is listed, use the + button to select the current app, then reopen it."
 			}
 			return false, i.probeHint
 		}
@@ -261,6 +262,11 @@ func (i *DarwinInjector) writeCmdLocked(c darwinHIDCmd) error {
 		}
 	}
 
+	// The standalone helper only knows the primary display. Never reroute
+	// a pinned GUI request after the application socket disappears.
+	if c.DisplayID != "" {
+		return ErrPermissionDenied
+	}
 	if err := i.ensureHelperLocked(); err != nil {
 		return err
 	}
@@ -289,6 +295,12 @@ func (i *DarwinInjector) closeHelperLocked() {
 }
 
 func (i *DarwinInjector) Inject(ctx context.Context, ev protocol.InputEvent) error {
+	return i.InjectOnDisplay(ctx, ev, "")
+}
+
+// InjectOnDisplay takes an identity from the host's capture session. The
+// display_id on a network InputEvent never selects the operating system target.
+func (i *DarwinInjector) InjectOnDisplay(ctx context.Context, ev protocol.InputEvent, displayID string) error {
 	if ev.Kind == protocol.InputReleaseAll {
 		return i.ReleaseAll(ctx)
 	}
@@ -299,6 +311,7 @@ func (i *DarwinInjector) Inject(ctx context.Context, ev protocol.InputEvent) err
 	case protocol.InputMouseMove:
 		return i.writeCmdLocked(darwinHIDCmd{
 			Kind:      "mouse_move",
+			DisplayID: displayID,
 			X:         ev.X,
 			Y:         ev.Y,
 			Modifiers: ev.Modifiers,
@@ -311,6 +324,7 @@ func (i *DarwinInjector) Inject(ctx context.Context, ev protocol.InputEvent) err
 		}
 		return i.writeCmdLocked(darwinHIDCmd{
 			Kind:      "mouse_button",
+			DisplayID: displayID,
 			X:         ev.X,
 			Y:         ev.Y,
 			Button:    string(ev.Button),
@@ -319,9 +333,10 @@ func (i *DarwinInjector) Inject(ctx context.Context, ev protocol.InputEvent) err
 		})
 	case protocol.InputMouseWheel:
 		return i.writeCmdLocked(darwinHIDCmd{
-			Kind:   "mouse_wheel",
-			DeltaX: ev.DeltaX,
-			DeltaY: ev.DeltaY,
+			Kind:      "mouse_wheel",
+			DisplayID: displayID,
+			DeltaX:    ev.DeltaX,
+			DeltaY:    ev.DeltaY,
 		})
 	case protocol.InputKeyDown, protocol.InputKeyUp:
 		code, ok := HIDToDarwinKeyCode(ev.HIDCode)
@@ -335,7 +350,7 @@ func (i *DarwinInjector) Inject(ctx context.Context, ev protocol.InputEvent) err
 		}
 		return i.writeCmdLocked(darwinHIDCmd{
 			Kind:      string(ev.Kind),
-			Keycode:   code,
+			Keycode:   &code,
 			Modifiers: ev.Modifiers,
 		})
 	case protocol.InputTypeText:

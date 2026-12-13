@@ -6,9 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/capture"
@@ -30,21 +28,18 @@ type sdpPayload struct {
 func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 	router := rtc.NewDataChannelRouter()
 
-	var peerRoomMu sync.RWMutex
-	peerRooms := make(map[string]string)
-
-	setPeerRoom := func(peerID, roomID string) {
-		peerRoomMu.Lock()
-		peerRooms[peerID] = roomID
-		peerRoomMu.Unlock()
-	}
-	getPeerRoom := func(peerID string) string {
-		peerRoomMu.RLock()
-		defer peerRoomMu.RUnlock()
-		return peerRooms[peerID]
+	// Host and publisher IDs can be reused in multiple rooms. The connection
+	// supplies both IDs, and a previously opened channel is never a grant.
+	register := func(label rtc.DataChannelLabel, handle rtc.DataChannelHandler) {
+		_ = router.Register(label, func(ctx context.Context, roomID, peerID string, payload []byte) error {
+			if !s.manager.isApproved(roomID, peerID) {
+				return errors.New("approved room participant required")
+			}
+			return handle(ctx, roomID, peerID, payload)
+		})
 	}
 
-	_ = router.Register(rtc.ChannelInput, func(ctx context.Context, peerID string, payload []byte) error {
+	register(rtc.ChannelInput, func(ctx context.Context, roomID, peerID string, payload []byte) error {
 		// Compact binary frames carry no routing metadata, so they always target
 		// the room host. JSON stays supported for peer-targeted input and for
 		// events without a binary encoding (type_text, release_all).
@@ -53,16 +48,16 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			if err != nil {
 				return err
 			}
-			return s.handleBidirectionalInput(ctx, getPeerRoom(peerID), peerID, ev, false)
+			return s.handleBidirectionalInput(ctx, roomID, peerID, ev, false)
 		}
 		var ev protocol.InputEvent
 		if err := protocol.DecodeJSON(payload, &ev); err != nil {
 			return err
 		}
-		return s.handleBidirectionalInput(ctx, getPeerRoom(peerID), peerID, ev, false)
+		return s.handleBidirectionalInput(ctx, roomID, peerID, ev, false)
 	})
 
-	_ = router.Register(rtc.ChannelControl, func(ctx context.Context, peerID string, payload []byte) error {
+	register(rtc.ChannelControl, func(ctx context.Context, roomID, peerID string, payload []byte) error {
 		// Reliable binary HID frames (clicks, wheel, keys) share the ordered
 		// 'control' channel with JSON control messages; the leading byte
 		// discriminates the two without any out-of-band negotiation.
@@ -71,14 +66,13 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			if err != nil {
 				return err
 			}
-			return s.handleBidirectionalInput(ctx, getPeerRoom(peerID), peerID, ev, true)
+			return s.handleBidirectionalInput(ctx, roomID, peerID, ev, true)
 		}
 		var msg protocol.ControlMessage
 		if err := protocol.DecodeJSON(payload, &msg); err != nil {
 			return err
 		}
-		roomID := getPeerRoom(peerID)
-		if roomID == "" || s.rtc == nil {
+		if s.rtc == nil {
 			return nil
 		}
 		switch msg.Kind {
@@ -88,18 +82,15 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			}
 			return s.handleBidirectionalInput(ctx, roomID, peerID, *msg.Input, true)
 		case "quality_request":
-			for _, st := range s.rtc.StatsForRoom(roomID) {
-				if st.PeerID == peerID {
-					ps := toProtocolPeerStats(st)
-					granted := s.inputGuard.CanInject(peerID)
-					s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
-						Kind:         "quality_stats",
-						InputGranted: &granted,
-						Stats:        &ps,
-						SentAt:       time.Now().UTC(),
-					})
-					break
-				}
+			if st, ok := s.rtc.StatsForPeer(roomID, peerID); ok {
+				ps := toProtocolPeerStats(st)
+				granted := s.inputGuard.CanInject(peerID)
+				s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
+					Kind:         "quality_stats",
+					InputGranted: &granted,
+					Stats:        &ps,
+					SentAt:       time.Now().UTC(),
+				})
 			}
 		case "quality_override":
 			granted := peerID == hostParticipantID || s.inputGuard.CanInject(peerID)
@@ -131,11 +122,12 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				cur := *msg.Cursor
 				senderActor := canonicalActorID(peerID)
 				reportedActor := canonicalActorID(strings.TrimSpace(cur.ActorID))
-				if reportedActor != "" && s.canControlPeer(roomID, senderActor, reportedActor) {
-					cur.ActorID = reportedActor
-				} else {
-					cur.ActorID = senderActor
+				// Only the current member sharer may relay its approved
+				// controller's cursor. Host cursors originate on the server.
+				if !s.desktopCursorAllowed(ctx) || !s.canControlPeer(roomID, senderActor, reportedActor) {
+					return input.ErrPermissionDenied
 				}
+				cur.ActorID = reportedActor
 				cur.ActorName = s.resolveParticipantDisplayName(roomID, cur.ActorID)
 				if cur.Color == "" {
 					cur.Color = overlay.ColorForActor(cur.ActorID)
@@ -155,13 +147,22 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			}
 			return s.handleAndBroadcastAnnotation(ctx, roomID, peerID, *msg.Annotation)
 		case "stream_prefs":
-			if !s.inputGuard.CanInject(peerID) && peerID != hostParticipantID && peerID != rtc.HostMeetPeerID {
-				return nil
-			}
 			if msg.StreamPrefs == nil {
 				return nil
 			}
 			prefs := msg.StreamPrefs
+			// The refresh bucket is a display capability, like the codec list in
+			// SDP, so view-only viewers report it too. It can only lower the
+			// room's ceiling below what the host and other viewers allow.
+			if prefs.ViewerRefreshHz != 0 {
+				s.noteViewerRefresh(roomID, peerID, prefs.ViewerRefreshHz)
+				if prefs.NativeResolution == nil && prefs.PreferredCodec == "" && prefs.HDR == nil {
+					return nil
+				}
+			}
+			if !s.inputGuard.CanInject(peerID) && peerID != hostParticipantID && peerID != rtc.HostMeetPeerID {
+				return nil
+			}
 			s.captureMu.Lock()
 			if prefs.NativeResolution != nil {
 				v := *prefs.NativeResolution
@@ -175,6 +176,23 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			}
 			s.captureMu.Unlock()
 			go s.reconcileStreamPreferences()
+		case "display_match":
+			if msg.DisplayMatch == nil {
+				return nil
+			}
+			result := s.matchHostDisplay(ctx, roomID, peerID, *msg.DisplayMatch)
+			s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
+				Kind:          "display_match_result",
+				DisplayResult: &result,
+				SentAt:        time.Now().UTC(),
+			})
+		case "display_restore":
+			result := s.restoreHostDisplayForRoom(ctx, roomID, peerID)
+			s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
+				Kind:          "display_match_result",
+				DisplayResult: &result,
+				SentAt:        time.Now().UTC(),
+			})
 		case "cursor_visibility":
 			if msg.ShowCursor == nil {
 				return nil
@@ -198,30 +216,17 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		return nil
 	})
 
-	_ = router.Register(rtc.ChannelChat, func(ctx context.Context, peerID string, payload []byte) error {
+	register(rtc.ChannelChat, func(ctx context.Context, roomID, peerID string, payload []byte) error {
 		var msg protocol.ChatMessage
 		if err := protocol.DecodeJSON(payload, &msg); err != nil {
 			return err
 		}
-		roomID := getPeerRoom(peerID)
-		if roomID == "" {
-			return nil
-		}
-		// Stamp authoritative room, sender ID, and verified participant name so
-		// peers cannot spoof Host or Tailscale WhoIs identities over DataChannels.
 		msg.RoomID = roomID
-		msg.SenderID = peerID
+		msg.SenderID = canonicalActorID(peerID)
+		msg.SenderName = s.resolveParticipantDisplayName(roomID, msg.SenderID)
 		msg.SentAt = time.Now().UTC()
 		if msg.MessageID == "" {
 			msg.MessageID = "msg_" + peerID + "_" + msg.SentAt.Format("150405.000000")
-		}
-		if room, err := s.manager.GetRoom(roomID); err == nil {
-			if p, ok := findParticipant(room.Participants, peerID); ok && p.DisplayName != "" {
-				msg.SenderName = p.DisplayName
-			}
-		}
-		if msg.SenderName == "" {
-			msg.SenderName = peerID
 		}
 		if err := msg.Validate(); err != nil {
 			return err
@@ -230,8 +235,7 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		return nil
 	})
 
-	_ = router.Register(rtc.ChannelClipboard, func(ctx context.Context, peerID string, payload []byte) error {
-		roomID := getPeerRoom(peerID)
+	register(rtc.ChannelClipboard, func(ctx context.Context, roomID, peerID string, payload []byte) error {
 		if !s.canSyncClipboard(roomID, peerID) {
 			return errors.New("active remote control permission is required for clipboard sync")
 		}
@@ -253,8 +257,8 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		return applyErr
 	})
 
-	_ = router.Register(rtc.ChannelFileData, func(ctx context.Context, peerID string, payload []byte) error {
-		return s.handleRTCFileData(ctx, getPeerRoom(peerID), peerID, payload)
+	register(rtc.ChannelFileData, func(ctx context.Context, roomID, peerID string, payload []byte) error {
+		return s.handleRTCFileData(ctx, roomID, peerID, payload)
 	})
 
 	s.rtc = rtc.NewManager(rtc.ManagerConfig{
@@ -295,7 +299,9 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			go s.reconcileStreamPreferences()
 		},
 		OnChannelOpen: func(roomID, peerID string, label rtc.DataChannelLabel) {
-			setPeerRoom(peerID, roomID)
+			if !s.manager.isApproved(roomID, peerID) {
+				return
+			}
 			switch label {
 			case rtc.ChannelControl:
 				granted := s.inputGuard.CanInject(peerID)
@@ -310,15 +316,7 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 					ShowCursor: &showCur,
 					SentAt:     time.Now().UTC(),
 				})
-				if s.overlay != nil {
-					if shape := s.overlay.LastCursorShape(); shape.Shape != "" {
-						s.sendControlToPeer(context.Background(), roomID, peerID, protocol.ControlMessage{
-							Kind:        "cursor_shape",
-							CursorShape: &shape,
-							SentAt:      time.Now().UTC(),
-						})
-					}
-				}
+				s.sendCursorShapeOnJoin(context.Background(), roomID, peerID)
 				s.sendControlToPeer(context.Background(), roomID, peerID, s.currentStreamPrefsMessage(context.Background()))
 				s.sendRoomShareStateToPeer(context.Background(), roomID, peerID)
 			case rtc.ChannelChat:
@@ -337,7 +335,7 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				if s.files != nil {
 					actor := canonicalActorID(peerID)
 					for _, tr := range s.files.ListTransfersForRoom(roomID) {
-						if tr.ClipboardExport && !(actor == hostParticipantID || slices.Contains(tr.ClipboardRecipients, actor) && s.canSyncClipboard(roomID, actor) && s.shouldWriteHostClipboard(roomID, actor)) {
+						if !s.canReadTransfer(tr, actor) {
 							continue
 						}
 						if raw, err := json.Marshal(toProtocolTransfer(tr)); err == nil {
@@ -367,8 +365,6 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 	})
 
 	s.startAdaptiveLoop()
-	s.setPeerRoom = setPeerRoom
-	s.dataRouter = router
 }
 
 // handleHostSignalingEnvelope intercepts SDP offers and trickle ICE candidates
@@ -384,7 +380,7 @@ func (s *Server) applyRoomTransportPolicy(roomID string) {
 	if s.rtc == nil || roomID == "" {
 		return
 	}
-	room, err := s.manager.GetRoom(roomID)
+	room, _, err := s.manager.lookupRoomMember(roomID, "")
 	if err != nil {
 		return
 	}
@@ -407,13 +403,15 @@ func (s *Server) handleHostSignalingEnvelope(ctx context.Context, client *wsClie
 			s.sendWSError(client, "invalid_sdp", "sdp_offer payload must contain non-empty sdp")
 			return true
 		}
-		if s.setPeerRoom != nil {
-			s.setPeerRoom(client.participantID, client.roomID)
-		}
 		s.applyRoomTransportPolicy(client.roomID)
 		answerSDP, err := s.rtc.HandleOffer(ctx, client.roomID, client.participantID, offer.SDP)
 		if err != nil {
 			s.sendWSError(client, "rtc_offer_failed", err.Error())
+			return true
+		}
+		// An offer can be in progress while the host revokes access.
+		if !s.manager.isApproved(client.roomID, client.participantID) {
+			s.rtc.RemovePeer(client.roomID, client.participantID)
 			return true
 		}
 		answerBytes, _ := json.Marshal(sdpPayload{SDP: answerSDP})
@@ -465,6 +463,7 @@ func (s *Server) handleUpdatePermissions(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	owner := req.GrantInput && s.isOwnerRequest(r)
 	participant, err := s.manager.SetParticipantInputGrant(roomID, req.ParticipantID, req.GrantInput)
 	if err != nil {
 		writeManagerError(w, err)
@@ -472,7 +471,7 @@ func (s *Server) handleUpdatePermissions(w http.ResponseWriter, r *http.Request)
 	}
 
 	if req.GrantInput {
-		s.inputGuard.Grant(participant.ID)
+		s.grantExplicitControl(owner, participant.ID)
 	} else {
 		s.inputGuard.Revoke(participant.ID)
 		s.releaseInjectorIfIdle(r.Context())
@@ -601,7 +600,48 @@ func (s *Server) executePanicRevoke(ctx context.Context, source string) (uint64,
 	return panicCount, revokedRoomPeers, nil
 }
 
+// updateDesktopPointer handles only validated events on an ordinary desktop.
+// Locked pointer requests go through the guarded injector without publishing
+// coordinates, updating the virtual cursor or making the HUD click-through.
+func (s *Server) updateDesktopPointer(ctx context.Context, roomID, peerID string, ev protocol.InputEvent, dualMode bool) {
+	hasPosition := ev.Kind == protocol.InputMouseMove || ev.X > 0 || ev.Y > 0
+	if dualMode {
+		if hasPosition {
+			s.overlay.UpdateCursor(protocol.RemoteCursorEvent{
+				ActorID:   peerID,
+				ActorName: s.resolveParticipantDisplayName(roomID, peerID),
+				Color:     overlay.ColorForActor(peerID),
+				X:         ev.X,
+				Y:         ev.Y,
+				Clicking:  ev.Kind == protocol.InputMouseButton && ev.Pressed,
+				DualMode:  true,
+				Visible:   true,
+				SentAt:    time.Now().UTC(),
+			})
+			s.broadcastRemoteCursor(ctx, roomID, peerID, ev, true)
+		}
+		if ev.Kind == protocol.InputMouseMove {
+			return
+		}
+	} else if s.overlay.HideCursorIfActive(peerID) {
+		s.broadcastHideRemoteCursor(ctx, roomID, peerID)
+	}
+
+	if hasPosition {
+		s.overlay.RecordRemotePointer(ev.X, ev.Y)
+	}
+	if ev.Kind == protocol.InputMouseButton && s.overlay.PrepareRemoteClick(ev.X, ev.Y) {
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
 func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string, ev protocol.InputEvent) error {
+	if s.macViewer != nil {
+		if !s.macViewer.gate.TryRLock() {
+			return input.ErrPermissionDenied
+		}
+		defer s.macViewer.gate.RUnlock()
+	}
 	// Never inject WebRTC HID events from the host's own local browser preview
 	// (prevents cursor warping and click feedback loops when testing on localhost).
 	if peerID == "p_host" || peerID == rtc.HostScreenPublisherID || peerID == rtc.HostMeetPeerID {
@@ -627,52 +667,32 @@ func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string
 	if s.overlay != nil && s.overlay.IsPaused() {
 		return nil
 	}
+	if ev.Kind == protocol.InputSecureAttention {
+		return s.handleSecureAttention(ctx, roomID, peerID, ev)
+	}
 
-	// Simultaneous dual-cursor handling:
-	// - When ONLY the remote user controls the mouse (dualMode == false), move the
-	//   real hardware OS cursor directly and keep the virtual cursor hidden.
-	// - When BOTH the main user and remote user move their mice at the same time
-	//   (dualMode == true), keep the main user's hardware cursor undisturbed and
-	//   display the remote user's named virtual cursor on both screens.
-	dualMode := s.overlay != nil && s.overlay.IsLocalMouseActive()
-	if ev.Kind == protocol.InputMouseMove || ev.Kind == protocol.InputMouseButton {
-		if err := ev.Validate(); err == nil {
-			if dualMode {
-				if s.overlay != nil && (ev.Kind == protocol.InputMouseMove || ev.X > 0 || ev.Y > 0) {
-					s.overlay.UpdateCursor(protocol.RemoteCursorEvent{
-						ActorID:   peerID,
-						ActorName: s.resolveParticipantDisplayName(roomID, peerID),
-						Color:     overlay.ColorForActor(peerID),
-						X:         ev.X,
-						Y:         ev.Y,
-						Clicking:  ev.Kind == protocol.InputMouseButton && ev.Pressed,
-						DualMode:  true,
-						Visible:   true,
-						SentAt:    time.Now().UTC(),
-					})
-				}
-				s.broadcastRemoteCursor(ctx, roomID, peerID, ev, true)
-				if ev.Kind == protocol.InputMouseMove {
-					return nil
-				}
-			} else if s.overlay != nil && s.overlay.HideCursorIfActive(peerID) {
-				s.broadcastHideRemoteCursor(ctx, roomID, peerID)
-			}
+	if s.overlay != nil && (ev.Kind == protocol.InputMouseMove || ev.Kind == protocol.InputMouseButton) && ev.Validate() == nil {
+		desktop := s.desktopCursorAllowed(ctx)
+		// A status refresh may have overlapped a revocation or a pause.
+		if !s.inputGuard.CanInject(peerID) {
+			return input.ErrPermissionDenied
+		}
+		if s.overlay.IsPaused() {
+			return nil
+		}
+		dualMode := s.overlay.IsLocalMouseActive()
+		if desktop {
+			s.updateDesktopPointer(ctx, roomID, peerID, ev, dualMode)
+		}
+		// The local user retains the hardware cursor even when the virtual
+		// cursor is unavailable. Never queue a move for later replay.
+		if dualMode && ev.Kind == protocol.InputMouseMove {
+			return nil
 		}
 	}
 
-	if ev.Kind == protocol.InputMouseMove || ev.Kind == protocol.InputMouseButton {
-		if s.overlay != nil && (ev.X > 0 || ev.Y > 0 || ev.Kind == protocol.InputMouseMove) {
-			s.overlay.RecordRemotePointer(ev.X, ev.Y)
-		}
-	}
-	if ev.Kind == protocol.InputMouseButton && s.overlay != nil {
-		if s.overlay.PrepareRemoteClick(ev.X, ev.Y) {
-			time.Sleep(15 * time.Millisecond)
-		}
-	}
-
-	if err := s.guardedInput.InjectForPeer(ctx, peerID, ev); err != nil {
+	lockedMove, err := s.guardedInput.InjectForPeerWithResult(ctx, peerID, ev)
+	if err != nil {
 		s.inputErrMu.Lock()
 		s.lastInputErr = err.Error()
 		s.inputErrMu.Unlock()
@@ -699,6 +719,16 @@ func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string
 	s.inputErrMu.Lock()
 	s.lastInputErr = ""
 	s.inputErrMu.Unlock()
+	if lockedMove && ctx.Err() == nil {
+		now := time.Now()
+		if s.inputGuard.AllowLockedMoveNotice(peerID, now) {
+			// Only this controller gets a receipt. No coordinates, screen
+			// identity or assertion of physical cursor visibility.
+			s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
+				Kind: "locked_pointer_moved", SentAt: now.UTC(),
+			})
+		}
+	}
 	switch ev.Kind {
 	case protocol.InputMouseWheel, protocol.InputKeyDown, protocol.InputTypeText:
 		s.scheduleStaticRefinement()
@@ -835,43 +865,25 @@ func (s *Server) handleAndBroadcastAnnotation(ctx context.Context, roomID, sende
 	if err := ev.Validate(); err != nil {
 		return err
 	}
-	room, err := s.manager.GetRoom(roomID)
-	if err != nil || room.Closed || time.Now().UTC().After(room.ExpiresAt) {
+	actorID := canonicalActorID(senderPeerID)
+	members := s.manager.approvedGrants(roomID)
+	if members == nil {
 		return nil
 	}
-
-	actorID := senderPeerID
-	if actorID == rtc.HostMeetPeerID || actorID == rtc.HostScreenPublisherID {
-		actorID = hostParticipantID
+	if _, approved := members[actorID]; !approved {
+		return errors.New("only approved participants may annotate")
 	}
-
-	actorName := actorID
-	if actorID == hostParticipantID {
-		if p, ok := findParticipant(room.Participants, hostParticipantID); ok && p.DisplayName != "" {
-			actorName = p.DisplayName
-		} else if room.HostName != "" {
-			actorName = room.HostName
-		}
-	} else {
-		p, ok := findParticipant(room.Participants, actorID)
-		if !ok || p.ApprovalState != protocol.ApprovalApproved {
-			return errors.New("only approved participants may annotate")
-		}
-		if p.DisplayName != "" {
-			actorName = p.DisplayName
-		}
-	}
-
 	now := time.Now().UTC()
 	ev.ActorID = actorID
-	ev.ActorName = actorName
+	ev.ActorName = s.resolveParticipantDisplayName(roomID, actorID)
 	ev.SentAt = now
 
-	// Render live laser pointers & freehand drawings directly onto the Host's
-	// physical screen overlay whenever the Host is actively sharing their screen.
 	if s.overlay != nil {
-		snap := s.snapshotRoomShareState(roomID)
-		if snap != nil && (snap.ActiveSharerID == hostParticipantID || snap.ActiveSharerID == "") {
+		s.roomCtrlMu.RLock()
+		st := s.roomCtrl[roomID]
+		hostSharing := st == nil || st.activeSharerID == "" || st.activeSharerID == hostParticipantID
+		s.roomCtrlMu.RUnlock()
+		if hostSharing {
 			s.overlay.ApplyAnnotation(ev)
 		}
 	}
@@ -897,15 +909,15 @@ func (s *Server) handleAndBroadcastAnnotation(ctx context.Context, roomID, sende
 		Payload:  payloadRaw,
 	}
 
-	for _, member := range room.Participants {
-		if member.ID == actorID || member.ID == senderPeerID || member.ApprovalState != protocol.ApprovalApproved {
+	for id := range members {
+		if id == actorID {
 			continue
 		}
-		rtcTarget := rtcPeerIDForActor(member.ID)
+		rtcTarget := rtcPeerIDForActor(id)
 		if s.rtc != nil && s.rtc.SendToPeer(ctx, roomID, rtcTarget, rtc.ChannelControl, controlRaw) == nil {
 			continue
 		}
-		s.hub.SendTo(roomID, member.ID, wsEnv)
+		s.hub.SendTo(roomID, id, wsEnv)
 	}
 	return nil
 }

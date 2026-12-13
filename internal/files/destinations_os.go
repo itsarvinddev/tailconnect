@@ -36,21 +36,25 @@ func ResolveDestinationDirs() DestinationDirs {
 	if enabled[DestinationClipboard] {
 		if dir := clipboardStagingDir(); dir != "" {
 			dirs.Clipboard = dir
+			if enabled[DestinationWindow] {
+				dirs.Window = dir
+			}
 		}
 	}
 	return dirs
 }
 
 // parseDestinationAllowList returns the set of enabled destinations. An unset
-// variable enables all three zones; an explicitly empty value or "none"
-// disables delivery entirely.
+// variable enables every zone; an explicitly empty value or "none" disables
+// delivery entirely.
 func parseDestinationAllowList(raw string, present bool) map[Destination]bool {
-	out := make(map[Destination]bool, 3)
+	out := make(map[Destination]bool, 4)
 	if !present {
 		return map[Destination]bool{
 			DestinationDownloads: true,
 			DestinationDesktop:   true,
 			DestinationClipboard: true,
+			DestinationWindow:    true,
 		}
 	}
 	trimmed := strings.TrimSpace(raw)

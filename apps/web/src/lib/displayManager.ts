@@ -8,12 +8,18 @@ export interface DisplayMode {
 }
 export interface ManagedDisplay {
   id: string;
+  capture_id?: string;
   name: string;
   virtual: boolean;
+  /** `active_when_shared`: GNOME creates the display only while it is shared. */
+  state?: string;
   current: DisplayMode;
   modes: DisplayMode[];
 }
 export interface DisplayManagerStatus {
+  can_prepare?: boolean;
+  can_recover?: boolean;
+  capture_hint?: string;
   can_install_driver?: boolean;
   driver_installed?: boolean;
   backend: string;
@@ -30,6 +36,7 @@ async function displayRequest<T>(
 ): Promise<T> {
   const res = await fetch(resolveApiPath(path), {
     method,
+    cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
     body: mode ? JSON.stringify(mode) : undefined,
   });
@@ -40,6 +47,8 @@ async function displayRequest<T>(
   return res.json();
 }
 export const displayManager = {
+  prepare: () => displayRequest<ManagedDisplay>('/api/displays/prepare', 'POST', { approve: true }),
+  recover: () => displayRequest<ManagedDisplay>('/api/displays/recover', 'POST', { approve: true }),
   installDriver: () =>
     displayRequest<DisplayManagerStatus>('/api/displays/driver/install', 'POST', { approve: true }),
   status: () => displayRequest<DisplayManagerStatus>('/api/displays/manage'),
@@ -71,6 +80,24 @@ export function viewerDisplayMode(width: number, height: number, scale: number):
     scale: scale >= 1.5 ? 2 : 1,
     refresh_hz: 60,
   };
+}
+/**
+ * The host display mode that matches the viewer's screen. macOS modes are in
+ * points with a HiDPI flag, so they use CSS pixels at 2× when
+ * devicePixelRatio >= 1.5. Windows and Linux backends advertise physical
+ * pixels at 1×, so they get screen × devicePixelRatio.
+ */
+export function viewerMatchMode(
+  hostOS: string,
+  width: number,
+  height: number,
+  devicePixelRatio: number,
+): DisplayMode {
+  const os = hostOS.trim().toLowerCase();
+  const physical = os.startsWith('win') || os.startsWith('linux');
+  if (!physical) return viewerDisplayMode(width, height, devicePixelRatio);
+  const ratio = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  return viewerDisplayMode(width * ratio, height * ratio, 1);
 }
 export function formatManagedMode(m: DisplayMode): string {
   return `${m.width} × ${m.height} · ${m.scale}× · ${Math.round(m.refresh_hz)} Hz`;

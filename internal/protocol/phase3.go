@@ -11,11 +11,16 @@ type CreateTransferRequest struct {
 	SizeBytes      int64  `json:"size_bytes"`
 	MIMEType       string `json:"mime_type,omitempty"`
 	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
-	// Destination selects the drop zone ("downloads", "desktop", "clipboard").
+	// Destination selects the drop zone ("downloads", "desktop", "clipboard",
+	// or "window", which is staged for a later WindowDropRequest).
 	Destination string `json:"destination,omitempty"`
 	// RelativePath preserves the folder structure of a recursive drag-and-drop.
 	RelativePath string `json:"relative_path,omitempty"`
 }
+
+// TransferOriginClipboard marks a transfer the host staged because a file was
+// copied to its clipboard, as opposed to one a participant sent.
+const TransferOriginClipboard = "clipboard"
 
 // TransferRecord mirrors files.Transfer over HTTP.
 type TransferRecord struct {
@@ -34,6 +39,7 @@ type TransferRecord struct {
 	RelativePath     string    `json:"relative_path,omitempty"`
 	DeliveredPath    string    `json:"delivered_path,omitempty"`
 	DeliveryError    string    `json:"delivery_error,omitempty"`
+	Origin           string    `json:"origin,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
 }
@@ -41,6 +47,37 @@ type TransferRecord struct {
 // TransferDestinationsResponse is returned by GET /api/transfers/destinations.
 type TransferDestinationsResponse struct {
 	Destinations []string `json:"destinations"`
+}
+
+// WindowProbeRequest is sent to POST /api/rooms/{id}/window-drop/probe while
+// a controlling viewer drags files over the host screen. X, Y and DisplayID
+// are in the same normalized coordinates pointer input uses.
+type WindowProbeRequest struct {
+	X         float64 `json:"x"`
+	Y         float64 `json:"y"`
+	DisplayID string  `json:"display_id,omitempty"`
+}
+
+// WindowProbeResponse names what a drop at the probed point would land on.
+// Kind is "app", "desktop" or "none"; Label is the application name for "app".
+type WindowProbeResponse struct {
+	Kind  string `json:"kind"`
+	Label string `json:"label"`
+}
+
+// WindowDropRequest is sent to POST /api/rooms/{id}/window-drop once every
+// file was uploaded with destination "window". The host pastes them all into
+// the window at the drop point in one paste.
+type WindowDropRequest struct {
+	TransferIDs []string `json:"transfer_ids"`
+	X           float64  `json:"x"`
+	Y           float64  `json:"y"`
+	DisplayID   string   `json:"display_id,omitempty"`
+}
+
+// WindowDropResponse reports a completed window drop.
+type WindowDropResponse struct {
+	Pasted int `json:"pasted"`
 }
 
 // ListTransfersResponse is returned by GET /api/transfers.

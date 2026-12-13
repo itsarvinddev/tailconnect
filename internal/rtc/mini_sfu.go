@@ -51,10 +51,41 @@ type publishedTrack struct {
 	isScreen    bool
 	pubPeer     *PionPeerSession
 	remoteSSRC  uint32
+	remote      *webrtc.TrackRemote
 	local       *webrtc.TrackLocalStaticRTP
 	stopCh      chan struct{}
 	pliMu       sync.Mutex
 	lastPLIAt   time.Time
+	subscribers map[*sfuPeerEntry]sfuSubscription // protected by HostMiniSFU.mu
+	writers     atomic.Pointer[[]*videoQueue]
+}
+
+type sfuSubscription struct {
+	sender *webrtc.RTPSender
+	queue  *videoQueue // video only
+}
+
+// Refresh the immutable fan-out snapshot only on membership changes.
+func (tr *publishedTrack) refreshWritersLocked() {
+	if tr.kind != webrtc.RTPCodecTypeVideo.String() {
+		return
+	}
+	writers := make([]*videoQueue, 0, len(tr.subscribers))
+	for _, sub := range tr.subscribers {
+		writers = append(writers, sub.queue)
+	}
+	tr.writers.Store(&writers)
+}
+
+func (tr *publishedTrack) stopLocked() {
+	close(tr.stopCh)
+	if tr.remote != nil {
+		_ = tr.remote.SetReadDeadline(time.Now())
+	}
+	tr.writers.Store(nil)
+	for _, sub := range tr.subscribers {
+		sub.queue.close()
+	}
 }
 
 func (tr *publishedTrack) requestKeyframe(force bool) {
@@ -93,7 +124,6 @@ func (tr *publishedTrack) scheduleSubscriberKeyframes() {
 type sfuPeerEntry struct {
 	session     *PionPeerSession
 	isScreenPub bool
-	senders     map[string]*webrtc.RTPSender // trackID -> sender on this peer's PC
 }
 
 // HostMiniSFU implements zero-transcode RTP packet forwarding for 3–6 Meet
@@ -131,11 +161,20 @@ func (s *HostMiniSFU) AddPeer(_ context.Context, peer PeerSession) error {
 	if !ok || pionPeer == nil {
 		return ErrInvalidPeerSession
 	}
+	return s.addPeerIfCurrent(pionPeer, nil)
+}
 
+func (s *HostMiniSFU) addPeerIfCurrent(pionPeer *PionPeerSession, current func() bool) error {
 	peerID := pionPeer.PeerID()
 	isScreenPub := IsPeerScreenPublisher(peerID)
 
 	s.mu.Lock()
+	// Check ownership inside the SFU critical section. Otherwise an old
+	// offer can resume after its replacement has already joined the SFU.
+	if current != nil && !current() {
+		s.mu.Unlock()
+		return ErrPeerNotFound
+	}
 	if s.closed {
 		s.mu.Unlock()
 		return errors.New("mini-sfu is closed")
@@ -155,10 +194,18 @@ func (s *HostMiniSFU) AddPeer(_ context.Context, peer PeerSession) error {
 		}
 	}
 
+	var removed []detachedSender
 	entry := &sfuPeerEntry{
 		session:     pionPeer,
 		isScreenPub: isScreenPub,
-		senders:     make(map[string]*webrtc.RTPSender),
+	}
+	if prev := s.peers[peerID]; prev != nil {
+		if prev.session == pionPeer {
+			s.mu.Unlock()
+			return nil
+		}
+		// A reconnect may race the old session's final OnTrack callback.
+		s.removePeerLocked(peerID, prev, &removed)
 	}
 	s.peers[peerID] = entry
 
@@ -175,25 +222,14 @@ func (s *HostMiniSFU) AddPeer(_ context.Context, peer PeerSession) error {
 	}
 	s.mu.Unlock()
 
+	s.detach(removed)
 	attachedAny := false
 	for _, tr := range existing {
-		if sender, err := pionPeer.pc.AddTrack(tr.local); err == nil {
-			s.mu.Lock()
-			if cur, stillThere := s.peers[peerID]; stillThere && cur == entry {
-				cur.senders[tr.trackID] = sender
-			}
-			s.mu.Unlock()
-			if tr.kind == webrtc.RTPCodecTypeVideo.String() && tr.pubPeer != nil && tr.remoteSSRC != 0 {
-				track := tr
-				go drainSFURTCP(sender, track)
-				track.scheduleSubscriberKeyframes()
-			} else {
-				go drainRTCP(sender)
-			}
+		if s.subscribe(entry, tr) {
 			attachedAny = true
 		}
 	}
-	if attachedAny && s.cfg.OnPeerNeedsOffer != nil {
+	if attachedAny && s.cfg.OnPeerNeedsOffer != nil && (current == nil || current()) {
 		s.cfg.OnPeerNeedsOffer(peerID)
 	}
 
@@ -205,46 +241,90 @@ func (s *HostMiniSFU) AddPeer(_ context.Context, peer PeerSession) error {
 	return nil
 }
 
-// RemovePeer unsubscribes peerID, stops forwarding tracks published by peerID,
-// and cleans up senders on remaining peers.
-func (s *HostMiniSFU) RemovePeer(peerID string) error {
+// Video needs a distinct track per viewer. A shared Pion track writes its
+// bindings serially, so one blocked binding would stall every other viewer.
+func (s *HostMiniSFU) subscribe(entry *sfuPeerEntry, tr *publishedTrack) bool {
+	local := tr.local
+	var q *videoQueue
+	if tr.kind == webrtc.RTPCodecTypeVideo.String() {
+		var err error
+		local, err = webrtc.NewTrackLocalStaticRTP(tr.local.Codec(), tr.trackID, tr.local.StreamID())
+		if err != nil {
+			return false
+		}
+		q = newVideoQueue(local, local.Codec().MimeType, func() { tr.requestKeyframe(false) })
+	}
+	sender, err := entry.session.pc.AddTrack(local)
+	if err != nil {
+		return false
+	}
 	s.mu.Lock()
-	delete(s.peers, peerID)
-
-	var removedTracks []*publishedTrack
-	for key, tr := range s.tracks {
-		if tr.publisherID == peerID {
-			removedTracks = append(removedTracks, tr)
-			delete(s.tracks, key)
-		}
+	_, duplicate := tr.subscribers[entry]
+	if s.closed || duplicate || s.peers[entry.session.PeerID()] != entry || s.tracks[tr.publisherID+":"+tr.trackID] != tr {
+		s.mu.Unlock()
+		_ = entry.session.pc.RemoveTrack(sender)
+		return false
 	}
-
-	remaining := make([]*sfuPeerEntry, 0, len(s.peers))
-	for _, p := range s.peers {
-		remaining = append(remaining, p)
-	}
+	tr.subscribers[entry] = sfuSubscription{sender, q}
+	tr.refreshWritersLocked()
 	s.mu.Unlock()
+	if q != nil {
+		go drainSFURTCP(sender, tr)
+		tr.scheduleSubscriberKeyframes()
+	} else {
+		go drainRTCP(sender)
+	}
+	return true
+}
 
-	for _, tr := range removedTracks {
-		select {
-		case <-tr.stopCh:
-		default:
-			close(tr.stopCh)
-		}
-		for _, other := range remaining {
-			s.mu.Lock()
-			sender := other.senders[tr.trackID]
-			delete(other.senders, tr.trackID)
-			s.mu.Unlock()
-			if sender != nil {
-				_ = other.session.pc.RemoveTrack(sender)
-				if s.cfg.OnPeerNeedsOffer != nil {
-					s.cfg.OnPeerNeedsOffer(other.session.PeerID())
-				}
+type detachedSender struct {
+	peer   *sfuPeerEntry
+	sender *webrtc.RTPSender
+}
+
+func (s *HostMiniSFU) detach(removed []detachedSender) {
+	for _, sub := range removed {
+		_ = sub.peer.session.pc.RemoveTrack(sub.sender)
+		if s.cfg.OnPeerNeedsOffer != nil {
+			id := sub.peer.session.PeerID()
+			s.mu.RLock()
+			active := s.peers[id] == sub.peer
+			s.mu.RUnlock()
+			if active {
+				s.cfg.OnPeerNeedsOffer(id)
 			}
 		}
 	}
+}
+
+func (s *HostMiniSFU) removePeerLocked(peerID string, entry *sfuPeerEntry, removed *[]detachedSender) {
+	delete(s.peers, peerID)
+	for _, tr := range s.tracks {
+		if tr.publisherID == peerID {
+			*removed = append(*removed, s.unpublishLocked(tr)...)
+		} else if sub, ok := tr.subscribers[entry]; ok {
+			sub.queue.close()
+			*removed = append(*removed, detachedSender{entry, sub.sender})
+			delete(tr.subscribers, entry)
+			tr.refreshWritersLocked()
+		}
+	}
+}
+
+// RemovePeer unsubscribes peerID and removes all of its published tracks.
+func (s *HostMiniSFU) RemovePeer(peerID string) error {
+	s.removePeerIfCurrent(peerID, nil)
 	return nil
+}
+
+func (s *HostMiniSFU) removePeerIfCurrent(peerID string, expected *PionPeerSession) {
+	var removed []detachedSender
+	s.mu.Lock()
+	if entry := s.peers[peerID]; expected == nil || (entry != nil && entry.session == expected) {
+		s.removePeerLocked(peerID, entry, &removed)
+	}
+	s.mu.Unlock()
+	s.detach(removed)
 }
 
 // PeerCount returns the current number of participants attached to the Mini-SFU
@@ -290,18 +370,13 @@ func (s *HostMiniSFU) Close() error {
 		return nil
 	}
 	s.closed = true
-	tracks := s.tracks
-	s.tracks = make(map[string]*publishedTrack)
-	s.peers = make(map[string]*sfuPeerEntry)
-	s.mu.Unlock()
-
-	for _, tr := range tracks {
-		select {
-		case <-tr.stopCh:
-		default:
-			close(tr.stopCh)
-		}
+	var removed []detachedSender
+	for _, tr := range s.tracks {
+		removed = append(removed, s.unpublishLocked(tr)...)
 	}
+	clear(s.peers)
+	s.mu.Unlock()
+	s.detach(removed)
 	return nil
 }
 
@@ -330,16 +405,24 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 		isScreen:    isScreen,
 		pubPeer:     pubPeer,
 		remoteSSRC:  remoteSSRC,
+		remote:      remote,
 		local:       local,
 		stopCh:      make(chan struct{}),
+		subscribers: make(map[*sfuPeerEntry]sfuSubscription),
 	}
 
 	s.mu.Lock()
-	if s.closed {
+	entry := s.peers[publisherID]
+	if s.closed || entry == nil || entry.session != pubPeer {
 		s.mu.Unlock()
 		return
 	}
-	s.tracks[publisherID+":"+trackID] = pub
+	key := publisherID + ":" + trackID
+	var removed []detachedSender
+	if old := s.tracks[key]; old != nil {
+		removed = s.unpublishLocked(old)
+	}
+	s.tracks[key] = pub
 
 	others := make([]*sfuPeerEntry, 0, len(s.peers))
 	for id, entry := range s.peers {
@@ -353,20 +436,10 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 	}
 	s.mu.Unlock()
 
+	s.detach(removed)
 	for _, other := range others {
-		if sender, addErr := other.session.pc.AddTrack(local); addErr == nil {
-			s.mu.Lock()
-			other.senders[trackID] = sender
-			s.mu.Unlock()
-			if remote.Kind() == webrtc.RTPCodecTypeVideo && remoteSSRC != 0 {
-				go drainSFURTCP(sender, pub)
-				pub.scheduleSubscriberKeyframes()
-			} else {
-				go drainRTCP(sender)
-			}
-			if s.cfg.OnPeerNeedsOffer != nil {
-				s.cfg.OnPeerNeedsOffer(other.session.PeerID())
-			}
+		if s.subscribe(other, pub) && s.cfg.OnPeerNeedsOffer != nil {
+			s.cfg.OnPeerNeedsOffer(other.session.PeerID())
 		}
 	}
 
@@ -376,7 +449,8 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 
 	// For video tracks, request an initial keyframe and keep a gentle fallback
 	// PLI cadence (subscriber NACK/PLI handles instant loss recovery in 1 RTT).
-	if remote.Kind() == webrtc.RTPCodecTypeVideo {
+	video := remote.Kind() == webrtc.RTPCodecTypeVideo
+	if video {
 		pub.requestKeyframe(true)
 		go func() {
 			ticker := time.NewTicker(s.cfg.PLIInterval)
@@ -395,22 +469,40 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 	// Zero-transcode RTP packet forwarding loop. Strip publisher-specific RTP
 	// header extensions so Chrome vs Safari/WKWebView extension IDs never
 	// corrupt the subscriber's mid, playout-delay, abs-send-time, or TWCC slots.
-	defer s.removePublishedTrack(publisherID, trackID)
+	defer s.removePublishedTrack(pub)
+	var audio *audioRTPReader
+	if !video {
+		audio = &audioRTPReader{}
+	}
 	for {
 		select {
 		case <-pub.stopCh:
 			return
 		default:
 		}
-		pkt, _, readErr := remote.ReadRTP()
-		if readErr != nil {
-			if !errors.Is(readErr, io.EOF) {
-				_ = readErr
-			}
+		var pkt *rtp.Packet
+		if video {
+			// Asynchronous writers need to own their packet after the next read.
+			pkt, _, err = remote.ReadRTP()
+		} else {
+			pkt, err = audio.read(remote.Read)
+		}
+		if err != nil {
 			return
 		}
+		select {
+		case <-pub.stopCh:
+			return
+		default:
+		}
 		stripForeignRTPExtensions(pkt)
-		if writeErr := local.WriteRTP(pkt); writeErr != nil && !errors.Is(writeErr, io.ErrClosedPipe) {
+		if video {
+			if writers := pub.writers.Load(); writers != nil {
+				for _, q := range *writers {
+					q.push(videoBatch{packet: pkt, bytes: len(pkt.Payload)})
+				}
+			}
+		} else if writeErr := local.WriteRTP(pkt); writeErr != nil && !errors.Is(writeErr, io.ErrClosedPipe) {
 			return
 		}
 		s.forwarded.Add(1)
@@ -426,54 +518,39 @@ func (s *HostMiniSFU) UnpublishKind(peerID, kind string) {
 		return
 	}
 	s.mu.RLock()
-	var matching []string
+	var matching []*publishedTrack
 	for _, tr := range s.tracks {
 		if tr.publisherID == peerID && !tr.isScreen && tr.kind == kind {
-			matching = append(matching, tr.trackID)
+			matching = append(matching, tr)
 		}
 	}
 	s.mu.RUnlock()
 
-	for _, tid := range matching {
-		s.removePublishedTrack(peerID, tid)
+	for _, tr := range matching {
+		s.removePublishedTrack(tr)
 	}
 }
 
-func (s *HostMiniSFU) removePublishedTrack(publisherID, trackID string) {
-	key := publisherID + ":" + trackID
-	s.mu.Lock()
-	pub, exists := s.tracks[key]
-	if !exists {
-		s.mu.Unlock()
-		return
+func (s *HostMiniSFU) unpublishLocked(tr *publishedTrack) []detachedSender {
+	key := tr.publisherID + ":" + tr.trackID
+	if s.tracks[key] != tr {
+		return nil
 	}
 	delete(s.tracks, key)
-	others := make([]*sfuPeerEntry, 0, len(s.peers))
-	for id, entry := range s.peers {
-		if id != publisherID {
-			others = append(others, entry)
-		}
+	tr.stopLocked()
+	removed := make([]detachedSender, 0, len(tr.subscribers))
+	for peer, sub := range tr.subscribers {
+		removed = append(removed, detachedSender{peer, sub.sender})
 	}
+	clear(tr.subscribers)
+	return removed
+}
+
+func (s *HostMiniSFU) removePublishedTrack(tr *publishedTrack) {
+	s.mu.Lock()
+	removed := s.unpublishLocked(tr)
 	s.mu.Unlock()
-
-	select {
-	case <-pub.stopCh:
-	default:
-		close(pub.stopCh)
-	}
-
-	for _, other := range others {
-		s.mu.Lock()
-		sender := other.senders[trackID]
-		delete(other.senders, trackID)
-		s.mu.Unlock()
-		if sender != nil {
-			_ = other.session.pc.RemoveTrack(sender)
-			if s.cfg.OnPeerNeedsOffer != nil {
-				s.cfg.OnPeerNeedsOffer(other.session.PeerID())
-			}
-		}
-	}
+	s.detach(removed)
 }
 
 func stripForeignRTPExtensions(pkt *rtp.Packet) {

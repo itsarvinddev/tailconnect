@@ -2,7 +2,6 @@ import type { CaptureStatusResponse, MeetParticipant } from '@tailassist/protoco
 import {
   Eye,
   EyeOff,
-  Keyboard,
   LayoutGrid,
   Monitor,
   MonitorOff,
@@ -55,12 +54,9 @@ export function RemoteScreenIndicators({
           <span>{activeSharerName}’s screen</span>
         </div>
         {canControl && annotationTool === 'off' && (
-          <div
-            title="Full keyboard and mouse control active — type directly as if seated at the remote computer (click Fullscreen to capture OS shortcuts too)"
-            className="hidden items-center gap-1.5 rounded-full border border-live/35 bg-dock px-2.5 py-1 text-[11px] font-medium text-live-text backdrop-blur-md sm:flex"
-          >
-            <Keyboard className="h-3 w-3" />
-            <span>Full Keyboard</span>
+          <div className="hidden items-center gap-1.5 rounded-full border border-live/35 bg-dock px-2.5 py-1 text-[11px] font-medium text-live-text backdrop-blur-md sm:flex">
+            <MousePointer2 className="h-3 w-3" />
+            <span>{t('session.controlOn')}</span>
           </div>
         )}
         {canControl && annotationTool !== 'off' && (

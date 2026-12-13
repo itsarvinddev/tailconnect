@@ -38,17 +38,164 @@ private struct BridgeDisplayInfo: Encodable {
     let primary: Bool
 }
 
-private func enumerateBridgeDisplays() -> [(BridgeDisplayInfo, CGDirectDisplayID)] {
+// A desktop display is useful only when the current app session can share
+// it. A sleeping built-in panel may still be online and even be the CG main.
+private struct BridgeDisplaySnapshot: Encodable {
+    let state: String
+    var displays: [BridgeDisplayInfo] = []
+}
+
+// The socket handlers, ScreenCaptureKit and the encoder callbacks run on
+// different queues. Keep the opt-in window local to this capture server.
+private final class CaptureSessionPolicy {
+    private let lock = NSLock()
+    private let now: () -> UInt64
+    private var deadline: UInt64?
+    private var lastSeq: Int64 = -1
+
+    init(now: @escaping () -> UInt64 = { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) }) {
+        self.now = now
+    }
+
+    func setLockedCapture(_ line: Data) -> Bool {
+        // Decode separately so malformed TTLs also get an explicit refusal.
+        guard let command = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+              let ttl = command["ttl_ms"] as? NSNumber,
+              CFGetTypeID(ttl) == CFNumberGetTypeID(), !CFNumberIsFloatType(ttl),
+              (0...15_000).contains(ttl.int64Value) else { return false }
+        var seq: Int64?
+        if let raw = command["seq"] {
+            guard let number = raw as? NSNumber, CFGetTypeID(number) == CFNumberGetTypeID(),
+                  !CFNumberIsFloatType(number), number.int64Value >= 0 else { return false }
+            seq = number.int64Value
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        if let seq {
+            // The sender numbers its commands. A grant that arrives behind a
+            // newer command is refused, so it cannot reopen capture after a
+            // later clear. A clear is always applied.
+            if ttl.int64Value != 0, seq <= lastSeq { return false }
+            lastSeq = max(lastSeq, seq)
+        }
+        deadline = ttl.int64Value == 0 ? 0 : now() + ttl.uint64Value * 1_000_000
+        return true
+    }
+
+    func allows(_ state: ConsoleSessionState) -> Bool {
+        switch state {
+        case .desktop: return true
+        case .unavailable: return false
+        case .locked:
+            lock.lock()
+            defer { lock.unlock() }
+            guard let deadline else { return false }
+            return now() < deadline
+        }
+    }
+
+    func displayCaptureBlocker() -> String? {
+        guard allows(currentConsoleSessionState()) else { return "session_unavailable" }
+        guard CGPreflightScreenCaptureAccess() else { return "permission_required" }
+        return nil
+    }
+
+    // Don't send buffered audio or video past expiry while waiting for the
+    // next periodic session check. Resume ordinary checks after an unlock.
+    func canWritePacket(desktop: @autoclosure () -> Bool) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let deadline, now() >= deadline else { return true }
+        guard desktop() else { return false }
+        self.deadline = nil
+        return true
+    }
+}
+
+#if TAILASSIST_RUNTIME_TEST
+func testLockedCapturePolicy() {
+    var time: UInt64 = 1_000_000
+    let policy = CaptureSessionPolicy(now: { time })
+    func set(_ ttl: String) -> Bool {
+        policy.setLockedCapture(Data("{\"kind\":\"locked_capture\",\"ttl_ms\":\(ttl)}".utf8))
+    }
+    var session: [String: Any] = [
+        kCGSessionUserIDKey as String: 501, kCGSessionOnConsoleKey as String: true,
+        kCGSessionLoginDoneKey as String: true
+    ]
+    func allowed(_ registry: Any?, uid: uid_t = 501) -> Bool {
+        policy.allows(consoleSessionState(session, uid: uid, registryLock: registry))
+    }
+    precondition(allowed(false) && !allowed(true))
+    for ttl in ["-1", "15001", "true", "null", "1.5", "\"1\""] {
+        precondition(!set(ttl) && !allowed(true))
+    }
+    precondition(!policy.setLockedCapture(Data("{}".utf8)))
+    precondition(set("15000") && allowed(true) && allowed(false))
+    precondition(!allowed(nil) && !allowed(true, uid: 502) && !allowed(true, uid: 0))
+    precondition(!policy.allows(consoleSessionState(nil, uid: 501, registryLock: true)))
+    session["CGSSessionScreenIsLocked"] = true
+    precondition(allowed(nil) && allowed(true) && !allowed(false) && !allowed(1))
+    precondition(!ordinarySessionAllowed(session, uid: 501, registryLock: true))
+    for key in [kCGSessionOnConsoleKey as String, kCGSessionLoginDoneKey as String] {
+        session[key] = false
+        precondition(!allowed(true))
+        session[key] = true
+    }
+    session["CGSSessionScreenIsLocked"] = 1
+    precondition(!allowed(true))
+    session["CGSSessionScreenIsLocked"] = true
+    time += 14_999_999_999
+    precondition(allowed(true) && policy.canWritePacket(desktop: false))
+    time += 1
+    precondition(!allowed(true) && !policy.canWritePacket(desktop: false))
+    precondition(set("1") && allowed(true))
+    precondition(set("15000"))
+    time += 1_000_000
+    precondition(allowed(true) && set("0") && !allowed(true))
+    precondition(!policy.canWritePacket(desktop: false) && policy.canWritePacket(desktop: true))
+    precondition(policy.allows(.desktop))
+    // Numbered commands: a late grant never overtakes a newer clear.
+    func setSeq(_ ttl: Int, _ seq: String) -> Bool {
+        policy.setLockedCapture(Data("{\"kind\":\"locked_capture\",\"ttl_ms\":\(ttl),\"seq\":\(seq)}".utf8))
+    }
+    for seq in ["-1", "1.5", "true", "\"7\"", "null"] {
+        precondition(!setSeq(15000, seq) && !allowed(true))
+    }
+    precondition(setSeq(15000, "1840000000000010") && allowed(true))
+    precondition(setSeq(0, "1840000000000012") && !allowed(true))
+    precondition(!setSeq(15000, "1840000000000011") && !allowed(true))
+    precondition(!setSeq(15000, "1840000000000012") && !allowed(true))
+    precondition(setSeq(15000, "1840000000000013") && allowed(true))
+    // A clear is applied whatever its number, and does not lower the mark.
+    precondition(setSeq(0, "5") && !allowed(true))
+    precondition(!setSeq(15000, "1840000000000013") && !allowed(true))
+    precondition(setSeq(15000, "1840000000000014") && allowed(true) && set("0") && !allowed(true))
+    NativeCaptureSocketServer(socketPath: "").testLockedCaptureCommand()
+}
+#endif
+
+private func captureDisplayID(_ id: CGDirectDisplayID) -> String {
+    // Keep selection stable when WindowServer changes the primary display.
+    "cg-\(id)-\(CGDisplaySerialNumber(id))"
+}
+
+private func displayUsable(_ id: CGDirectDisplayID) -> Bool {
+    guard id != 0, CGDisplayIsActive(id) != 0, CGDisplayIsAsleep(id) == 0,
+          !CGDisplayBounds(id).isEmpty else { return false }
+    // TailAssistDisplay.m marks its temporary outputs with vendor ID TA.
+    // A mirrored virtual output could share the physical desktop.
+    return CGDisplayVendorNumber(id) != 0x5441 || CGDisplayIsInMirrorSet(id) == 0
+}
+
+private func enumerateBridgeDisplays() -> [(BridgeDisplayInfo, CGDirectDisplayID)]? {
     let mainID = CGMainDisplayID()
     var activeCount: UInt32 = 0
-    CGGetOnlineDisplayList(0, nil, &activeCount)
-    var ids = [CGDirectDisplayID](repeating: 0, count: Int(max(activeCount, 1)))
-    if activeCount > 0 {
-        CGGetOnlineDisplayList(activeCount, &ids, &activeCount)
-    } else {
-        ids = [mainID]
-        activeCount = 1
-    }
+    guard CGGetActiveDisplayList(0, nil, &activeCount) == .success, activeCount <= 128 else { return nil }
+    if activeCount == 0 { return [] }
+    var ids = [CGDirectDisplayID](repeating: 0, count: Int(activeCount))
+    guard CGGetActiveDisplayList(activeCount, &ids, &activeCount) == .success,
+          activeCount <= ids.count else { return nil }
 
     // Build NSScreen lookup map on main thread safely if needed, or read screen info directly.
     var screenNames: [CGDirectDisplayID: (String, Double)] = [:]
@@ -70,13 +217,11 @@ private func enumerateBridgeDisplays() -> [(BridgeDisplayInfo, CGDirectDisplayID
     var rawList: [(CGDirectDisplayID, Bool)] = []
     for idx in 0..<Int(activeCount) {
         let did = ids[idx]
-        if CGDisplayIsActive(did) == 0 && did != mainID { continue }
+        guard displayUsable(did) else { continue }
         rawList.append((did, did == mainID))
     }
-    if rawList.isEmpty {
-        rawList.append((mainID, true))
-    }
-    // Primary display always comes first as display-0.
+    // Index zero is a legacy primary alias. Never promote an unrelated
+    // secondary display when the system main display is unavailable.
     rawList.sort { a, b in
         if a.1 != b.1 { return a.1 }
         return a.0 < b.0
@@ -91,7 +236,7 @@ private func enumerateBridgeDisplays() -> [(BridgeDisplayInfo, CGDirectDisplayID
         let name = infoPair?.0 ?? (isPrimary ? "Main Display" : "Display \(idx + 1)")
         let scale = infoPair?.1 ?? 1.0
         let info = BridgeDisplayInfo(
-            id: "display-\(idx)",
+            id: captureDisplayID(did),
             name: name,
             x: Int(bounds.origin.x.rounded()),
             y: Int(bounds.origin.y.rounded()),
@@ -109,12 +254,13 @@ private func enumerateBridgeDisplays() -> [(BridgeDisplayInfo, CGDirectDisplayID
 // into 20ms (960-sample) Opus frames using macOS built-in AudioToolbox (zero
 // external drivers like BlackHole and zero ffmpeg required).
 private final class NativeOpusAudioEncoder {
-    private final class FeedBox {
-        var ptr: UnsafeMutableRawPointer?
-        var byteSize: UInt32 = 0
-        var fed = false
+    // Lives on the stack for one synchronous AudioConverter call.
+    private struct Feed {
+        var ptr: UnsafeMutableRawPointer
+        var remaining: UInt32
     }
-
+    private static let needMorePCM: OSStatus = 0x70636D3F // 'pcm?'
+    private let inputBuffers: UnsafeMutableAudioBufferListPointer
     private var converter: AudioConverterRef?
     private var pcmRing: [Float] = []
     private var outBuf = [UInt8](repeating: 0, count: 4096)
@@ -147,6 +293,7 @@ private final class NativeOpusAudioEncoder {
         var conv: AudioConverterRef?
         let st = AudioConverterNew(&inDesc, &outDesc, &conv)
         guard st == noErr, let c = conv else { return nil }
+        inputBuffers = AudioBufferList.allocate(maximumBuffers: 2)
         var bitrate: UInt32 = 96_000
         _ = AudioConverterSetProperty(c, kAudioConverterEncodeBitRate, UInt32(MemoryLayout<UInt32>.size), &bitrate)
         converter = c
@@ -155,6 +302,7 @@ private final class NativeOpusAudioEncoder {
 
     deinit {
         dispose()
+        free(inputBuffers.unsafeMutablePointer)
     }
 
     func dispose() {
@@ -173,129 +321,145 @@ private final class NativeOpusAudioEncoder {
         }
         let asbd = asbdPtr.pointee
         let numFrames = CMSampleBufferGetNumSamples(sampleBuffer)
-        guard numFrames > 0, asbd.mFormatID == kAudioFormatLinearPCM, (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0 else {
+        let planar = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+        let count = Int(asbd.mChannelsPerFrame)
+        guard (1...2).contains(count), (1...framesPerPacket * 10).contains(numFrames),
+              asbd.mFormatID == kAudioFormatLinearPCM, asbd.mSampleRate == 48000,
+              asbd.mBitsPerChannel == 32, asbd.mBytesPerFrame == (planar ? 4 : 4 * asbd.mChannelsPerFrame),
+              (asbd.mFormatFlags & (kAudioFormatFlagIsFloat | kAudioFormatFlagIsBigEndian)) == kAudioFormatFlagIsFloat else {
             return
         }
 
-        // Allocate sufficient space for up to 2 AudioBuffers (planar stereo or interleaved).
-        let maxBuffers = max(Int(asbd.mChannelsPerFrame), 2)
-        let listSize = MemoryLayout<AudioBufferList>.size + max(0, maxBuffers - 1) * MemoryLayout<AudioBuffer>.size
-        let rawList = UnsafeMutableRawPointer.allocate(byteCount: listSize, alignment: MemoryLayout<AudioBufferList>.alignment)
-        defer { rawList.deallocate() }
-        let ablPtr = rawList.bindMemory(to: AudioBufferList.self, capacity: 1)
-
+        // Core Media expects the exact size for this layout. Passing the
+        // two-plane capacity for interleaved PCM can return ArrayTooSmall.
+        let listSize = MemoryLayout<AudioBufferList>.size + (planar && count == 2 ? MemoryLayout<AudioBuffer>.stride : 0)
         var blockBuf: CMBlockBuffer?
         let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
             sampleBuffer,
             bufferListSizeNeededOut: nil,
-            bufferListOut: ablPtr,
+            bufferListOut: inputBuffers.unsafeMutablePointer,
             bufferListSize: listSize,
             blockBufferAllocator: nil,
             blockBufferMemoryAllocator: nil,
             flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
             blockBufferOut: &blockBuf
         )
-        guard status == noErr else { return }
-
-        let buffers = UnsafeMutableAudioBufferListPointer(ablPtr)
-        let isNonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
-        if isNonInterleaved {
-            guard let buf0 = buffers.first, let raw0 = buf0.mData else { return }
-            let left = raw0.bindMemory(to: Float.self, capacity: numFrames)
-            let right: UnsafeMutablePointer<Float>
-            if buffers.count >= 2, let raw1 = buffers[1].mData {
-                right = raw1.bindMemory(to: Float.self, capacity: numFrames)
+        guard status == noErr, let blockBuf else { return }
+        // The AudioBuffer pointers borrow their backing storage from blockBuf.
+        withExtendedLifetime(blockBuf) {
+            let buffers = inputBuffers
+            let expectedChannels = planar ? 1 : count
+            let bytes = numFrames * Int(asbd.mBytesPerFrame)
+            guard buffers.count == (planar ? count : 1),
+                  buffers.allSatisfy({ $0.mData != nil && $0.mNumberChannels == expectedChannels && Int($0.mDataByteSize) >= bytes }) else { return }
+            let left = buffers[0].mData!.assumingMemoryBound(to: Float.self)
+            if !planar && count == 2 {
+                pcmRing.append(contentsOf: UnsafeBufferPointer(start: left, count: numFrames * 2))
             } else {
-                right = left
-            }
-            for i in 0..<numFrames {
-                pcmRing.append(left[i])
-                pcmRing.append(right[i])
-            }
-        } else {
-            guard let buf0 = buffers.first, let raw0 = buf0.mData else { return }
-            let ch = max(Int(asbd.mChannelsPerFrame), 1)
-            let floats = raw0.bindMemory(to: Float.self, capacity: numFrames * ch)
-            if ch >= 2 {
+                let right = count == 2 ? buffers[1].mData!.assumingMemoryBound(to: Float.self) : left
                 for i in 0..<numFrames {
-                    pcmRing.append(floats[i * ch])
-                    pcmRing.append(floats[i * ch + 1])
-                }
-            } else {
-                for i in 0..<numFrames {
-                    let v = floats[i]
-                    pcmRing.append(v)
-                    pcmRing.append(v)
+                    pcmRing.append(left[i])
+                    pcmRing.append(right[i])
                 }
             }
         }
-
-        let neededFloats = framesPerPacket * channels
-        // Cap ring backlog at ~200ms so audio never drifts behind live video.
-        if pcmRing.count > neededFloats * 10 {
-            pcmRing.removeFirst(pcmRing.count - neededFloats * 2)
-        }
-
-        while pcmRing.count >= neededFloats {
-            let chunk = Array(pcmRing.prefix(neededFloats))
-            pcmRing.removeFirst(neededFloats)
-            if let opus = encodeChunk(chunk) {
-                onPacket(opus)
-            }
-        }
+        drainPCM(onPacket: onPacket)
     }
 
-    private func encodeChunk(_ chunk: [Float]) -> Data? {
-        guard let conv = converter else { return nil }
-        var local = chunk
-        let box = FeedBox()
-        var outDesc = AudioStreamPacketDescription()
-        var outPackets: UInt32 = 1
-        let byteLen = local.count * MemoryLayout<Float>.size
-
-        let st: OSStatus = local.withUnsafeMutableBytes { inRaw in
-            box.ptr = inRaw.baseAddress
-            box.byteSize = UInt32(byteLen)
-            box.fed = false
-            let userData = Unmanaged.passUnretained(box).toOpaque()
-
-            return outBuf.withUnsafeMutableBytes { outRaw in
-                var outABL = AudioBufferList(
-                    mNumberBuffers: 1,
-                    mBuffers: AudioBuffer(
-                        mNumberChannels: 2,
-                        mDataByteSize: UInt32(outRaw.count),
-                        mData: outRaw.baseAddress
-                    )
-                )
-                let proc: AudioConverterComplexInputDataProc = { _, ioNumberDataPackets, ioData, _, inUserData in
-                    guard let inUserData else {
-                        ioNumberDataPackets.pointee = 0
-                        return noErr
-                    }
-                    let fb = Unmanaged<FeedBox>.fromOpaque(inUserData).takeUnretainedValue()
-                    if fb.fed || fb.ptr == nil {
-                        ioNumberDataPackets.pointee = 0
-                        return noErr
-                    }
-                    fb.fed = true
-                    ioNumberDataPackets.pointee = 960
-                    ioData.pointee.mNumberBuffers = 1
-                    ioData.pointee.mBuffers.mNumberChannels = 2
-                    ioData.pointee.mBuffers.mDataByteSize = fb.byteSize
-                    ioData.pointee.mBuffers.mData = fb.ptr
-                    return noErr
+    private func drainPCM(onPacket: (Data) -> Void) {
+        guard let conv = converter else { return }
+        let needed = framesPerPacket * channels
+        guard pcmRing.count >= needed else { return }
+        // Bound queued PCM to 200 ms, even if the converter stalls.
+        var offset = pcmRing.count > needed * 10 ? pcmRing.count - needed * 2 : 0
+        while pcmRing.count - offset >= needed {
+            var desc = AudioStreamPacketDescription()
+            var packets: UInt32 = 1
+            let before = offset
+            let status: OSStatus = pcmRing.withUnsafeMutableBufferPointer { input in
+                var feed = Feed(ptr: UnsafeMutableRawPointer(input.baseAddress! + offset), remaining: UInt32(framesPerPacket))
+                let result = outBuf.withUnsafeMutableBytes { raw in
+                    var output = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                        mNumberChannels: 2, mDataByteSize: UInt32(raw.count), mData: raw.baseAddress
+                    ))
+                    return AudioConverterFillComplexBuffer(conv, Self.supplyPCM, &feed, &packets, &output, &desc)
                 }
-                return AudioConverterFillComplexBuffer(conv, proc, userData, &outPackets, &outABL, &outDesc)
+                offset += (framesPerPacket - Int(feed.remaining)) * channels
+                return result
             }
+            let start = Int(desc.mStartOffset)
+            let size = Int(desc.mDataByteSize)
+            if (status == noErr || status == Self.needMorePCM), packets == 1,
+               start >= 0, start <= outBuf.count, size > 0, size <= outBuf.count - start {
+                onPacket(Data(outBuf[start..<(start + size)]))
+            }
+            if offset == before || (status != noErr && status != Self.needMorePCM) { break }
         }
-        guard st == noErr, outPackets > 0, outDesc.mDataByteSize > 0 else { return nil }
-        let start = Int(outDesc.mStartOffset)
-        let size = Int(outDesc.mDataByteSize)
-        guard start >= 0, start + size <= outBuf.count else { return nil }
-        return Data(outBuf[start..<(start + size)])
+        // Retain partial frames. Compact only once per input buffer.
+        pcmRing.removeFirst(offset)
+    }
+
+    private static let supplyPCM: AudioConverterComplexInputDataProc = { _, requested, data, _, context in
+        guard let context else { return kAudio_ParamError }
+        let feed = context.assumingMemoryBound(to: Feed.self)
+        let frames = min(requested.pointee, feed.pointee.remaining)
+        requested.pointee = frames
+        // Zero packets with noErr means permanent EOF to AudioToolbox.
+        guard frames > 0 else { return NativeOpusAudioEncoder.needMorePCM }
+        let bytes = frames * 8
+        data.pointee = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+            mNumberChannels: 2, mDataByteSize: bytes, mData: feed.pointee.ptr
+        ))
+        feed.pointee.ptr = feed.pointee.ptr.advanced(by: Int(bytes))
+        feed.pointee.remaining -= frames
+        return noErr
     }
 }
+
+#if TAILASSIST_RUNTIME_TEST
+// Exercise AudioToolbox without a desktop or any capture permissions.
+func testNativeOpusAudioEncoder() {
+    for (channels, planar) in [(1, false), (2, false), (2, true)] {
+        guard let encoder = NativeOpusAudioEncoder() else { preconditionFailure("Opus unavailable") }
+        let width = UInt32(planar ? 4 : 4 * channels)
+        var format = AudioStreamBasicDescription(
+            mSampleRate: 48000, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | (planar ? kAudioFormatFlagIsNonInterleaved : 0),
+            mBytesPerPacket: width, mFramesPerPacket: 1, mBytesPerFrame: width,
+            mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 32, mReserved: 0
+        )
+        var desc: CMAudioFormatDescription?
+        precondition(CMAudioFormatDescriptionCreate(allocator: nil, asbd: &format, layoutSize: 0, layout: nil,
+            magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &desc) == noErr)
+        let planes = planar ? channels : 1
+        let buffers = AudioBufferList.allocate(maximumBuffers: planes)
+        defer { free(buffers.unsafeMutablePointer) }
+        var received = 0
+        let frames = 512 // crosses 960-frame packet boundaries
+        var pcm = (0..<frames * channels).map { Float(sin(Double($0) * 0.1) * 0.1) }
+        pcm.withUnsafeMutableBytes { raw in
+            for i in 0..<planes {
+                buffers[i] = AudioBuffer(mNumberChannels: UInt32(channels / planes), mDataByteSize: UInt32(frames) * width,
+                                         mData: raw.baseAddress! + i * frames * Int(width))
+            }
+            var sample: CMSampleBuffer?
+            precondition(CMAudioSampleBufferCreateWithPacketDescriptions(allocator: nil, dataBuffer: nil, dataReady: false,
+                makeDataReadyCallback: nil, refcon: nil, formatDescription: desc!, sampleCount: frames,
+                presentationTimeStamp: .zero, packetDescriptions: nil, sampleBufferOut: &sample) == noErr)
+            precondition(CMSampleBufferSetDataBufferFromAudioBufferList(sample!, blockBufferAllocator: nil,
+                blockBufferMemoryAllocator: nil, flags: 0, bufferList: buffers.unsafePointer) == noErr)
+            precondition(CMSampleBufferSetDataReady(sample!) == noErr)
+            for _ in 0..<90 {
+                encoder.appendSampleBuffer(sample!) { packet in
+                    precondition(!packet.isEmpty && packet.count <= 1275)
+                    received += 1
+                }
+            }
+        }
+        precondition(received == 48, "expected 48 Opus packets, got \(received)")
+    }
+}
+#endif
 
 struct VideoToolboxEncoderTier {
     let label: String
@@ -337,10 +501,12 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     private let queue = DispatchQueue(label: "dev.itsarvind.tailassist.capture", qos: .userInteractive)
     private let audioQueue = DispatchQueue(label: "dev.itsarvind.tailassist.capture.audio", qos: .userInteractive)
     private let writeLock = NSLock()
+    private let policy: CaptureSessionPolicy
     private let clientFD: Int32
     private var fdClosed = false
     private var headerSent = false
     private let targetDisplayID: CGDirectDisplayID
+    private let targetIdentity: String
     private(set) var videoCodec: String
     private(set) var isHDR: Bool
     private var targetFPS: Int
@@ -375,8 +541,10 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     }
 
     init(
+        policy: CaptureSessionPolicy,
         clientFD: Int32,
         displayID: CGDirectDisplayID,
+        displayIdentity: String,
         fps: Int,
         maxWidth: Int,
         maxHeight: Int,
@@ -388,8 +556,10 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         showCursor: Bool,
         onStopped: @escaping () -> Void
     ) {
+        self.policy = policy
         self.clientFD = clientFD
         self.targetDisplayID = displayID
+        self.targetIdentity = displayIdentity
         let normCodec = codec.lowercased()
         let wantHDR = hdr || normCodec == "h265_hdr" || normCodec == "hevc_hdr"
         if wantHDR {
@@ -440,106 +610,122 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
 
     func start(completion: @escaping (Result<(Int, Int, Int, Bool), Error>) -> Void) {
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, err in
-            guard let self else { return }
-            if let err {
-                completion(.failure(err))
-                return
+            self?.queue.async { [weak self] in
+                guard let self, !self.stopped else { return }
+                self.configureCapture(content, err, completion: completion)
             }
-            guard let content else {
-                completion(.failure(NSError(domain: "TailAssistCapture", code: 1, userInfo: [NSLocalizedDescriptionKey: "ScreenCaptureKit returned empty shareable content"])))
-                return
+        }
+    }
+
+    private func configureCapture(_ content: SCShareableContent?, _ err: Error?,
+                                  completion: @escaping (Result<(Int, Int, Int, Bool), Error>) -> Void) {
+        if let err {
+            completion(.failure(err))
+            return
+        }
+        guard let content else {
+            completion(.failure(NSError(domain: "TailAssistCapture", code: 1, userInfo: [NSLocalizedDescriptionKey: "ScreenCaptureKit returned empty shareable content"])))
+            return
+        }
+        guard self.policy.displayCaptureBlocker() == nil, captureDisplayID(targetDisplayID) == targetIdentity,
+              displayUsable(targetDisplayID),
+              let chosen = content.displays.first(where: { $0.displayID == self.targetDisplayID }) else {
+            completion(.failure(NSError(domain: "TailAssistCapture", code: 2, userInfo: [NSLocalizedDescriptionKey: "Selected display is unavailable for ScreenCaptureKit"])))
+            return
+        }
+
+        // Capture up to native Retina pixel dimensions bounded by maxWidth x maxHeight
+        // (default 3840x2160), preserving aspect ratio and even pixel alignment.
+        var srcW = max(chosen.width, 2)
+        var srcH = max(chosen.height, 2)
+        if let mode = CGDisplayCopyDisplayMode(chosen.displayID) {
+            let pw = mode.pixelWidth
+            let ph = mode.pixelHeight
+            if pw > 0 && ph > 0 {
+                srcW = pw
+                srcH = ph
             }
-            guard let chosen = content.displays.first(where: { $0.displayID == self.targetDisplayID }) else {
-                completion(.failure(NSError(domain: "TailAssistCapture", code: 2, userInfo: [NSLocalizedDescriptionKey: "Selected display is unavailable for ScreenCaptureKit"])))
-                return
+        }
+        self.nativeWidth = srcW
+        self.nativeHeight = srcH
+        let (w, h) = self.computeScaledDimensions(srcW: srcW, srcH: srcH, boundW: self.maxWidth, boundH: self.maxHeight)
+        self.outWidth = w
+        self.outHeight = h
+
+        do {
+            try self.setupEncoder(width: w, height: h)
+            let initialExcludedIDs = OverlayWindowRegistry.shared.activeWindowNumbers()
+            let excludedWins = content.windows.filter { initialExcludedIDs.contains(Int($0.windowID)) }
+            let filter = SCContentFilter(display: chosen, excludingWindows: excludedWins)
+            let cfg = SCStreamConfiguration()
+            cfg.width = w
+            cfg.height = h
+            if self.isHDR {
+                cfg.pixelFormat = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                cfg.colorSpaceName = CGColorSpace.itur_2100_PQ
+                if #available(macOS 15.0, *) {
+                    cfg.captureDynamicRange = .hdrCanonicalDisplay
+                }
+            } else {
+                cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                cfg.colorSpaceName = CGColorSpace.itur_709
+                if #available(macOS 15.0, *) {
+                    // Hardware HDR->SDR tone-mapping when streaming an XDR display to SDR viewers.
+                    cfg.captureDynamicRange = .SDR
+                }
+            }
+            cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(self.targetFPS))
+            cfg.queueDepth = 3
+            cfg.showsCursor = self.showCursor
+            if #available(macOS 14.0, *) {
+                cfg.scalesToFit = true
+            }
+            if self.captureAudio {
+                if let opus = NativeOpusAudioEncoder() {
+                    self.opusEncoder = opus
+                    cfg.capturesAudio = true
+                    cfg.excludesCurrentProcessAudio = self.excludeSelfAudio
+                    cfg.sampleRate = 48000
+                    cfg.channelCount = 2
+                    self.audioActive = true
+                }
             }
 
-            // Capture up to native Retina pixel dimensions bounded by maxWidth x maxHeight
-            // (default 3840x2160), preserving aspect ratio and even pixel alignment.
-            var srcW = max(chosen.width, 2)
-            var srcH = max(chosen.height, 2)
-            if let mode = CGDisplayCopyDisplayMode(chosen.displayID) {
-                let pw = mode.pixelWidth
-                let ph = mode.pixelHeight
-                if pw > 0 && ph > 0 {
-                    srcW = pw
-                    srcH = ph
-                }
+            self.streamConfig = cfg
+            let scStream = SCStream(filter: filter, configuration: cfg, delegate: self)
+            try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.queue)
+            if self.audioActive {
+                try scStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.audioQueue)
             }
-            self.nativeWidth = srcW
-            self.nativeHeight = srcH
-            let (w, h) = self.computeScaledDimensions(srcW: srcW, srcH: srcH, boundW: self.maxWidth, boundH: self.maxHeight)
-            self.outWidth = w
-            self.outHeight = h
-
-            do {
-                try self.setupEncoder(width: w, height: h)
-                let initialExcludedIDs = OverlayWindowRegistry.shared.activeWindowNumbers()
-                let excludedWins = content.windows.filter { initialExcludedIDs.contains(Int($0.windowID)) }
-                let filter = SCContentFilter(display: chosen, excludingWindows: excludedWins)
-                let cfg = SCStreamConfiguration()
-                cfg.width = w
-                cfg.height = h
-                if self.isHDR {
-                    cfg.pixelFormat = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-                    cfg.colorSpaceName = CGColorSpace.itur_2100_PQ
-                    if #available(macOS 15.0, *) {
-                        cfg.captureDynamicRange = .hdrCanonicalDisplay
-                    }
-                } else {
-                    cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-                    cfg.colorSpaceName = CGColorSpace.itur_709
-                    if #available(macOS 15.0, *) {
-                        // Hardware HDR->SDR tone-mapping when streaming an XDR display to SDR viewers.
-                        cfg.captureDynamicRange = .SDR
-                    }
-                }
-                cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(self.targetFPS))
-                cfg.queueDepth = 3
-                cfg.showsCursor = self.showCursor
-                if #available(macOS 14.0, *) {
-                    cfg.scalesToFit = true
-                }
-                if self.captureAudio {
-                    if let opus = NativeOpusAudioEncoder() {
-                        self.opusEncoder = opus
-                        cfg.capturesAudio = true
-                        cfg.excludesCurrentProcessAudio = self.excludeSelfAudio
-                        cfg.sampleRate = 48000
-                        cfg.channelCount = 2
-                        self.audioActive = true
-                    }
-                }
-
-                self.streamConfig = cfg
-                let scStream = SCStream(filter: filter, configuration: cfg, delegate: self)
-                try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.queue)
-                if self.audioActive {
-                    try scStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.audioQueue)
-                }
-                self.stream = scStream
-                scStream.startCapture { [weak self] startErr in
-                    guard let self else { return }
+            self.stream = scStream
+            scStream.startCapture { [weak self] startErr in
+                guard let self else { return }
+                self.queue.async { [weak self] in
+                    guard let self, !self.stopped else { return }
                     if let startErr {
-                        self.stop()
                         completion(.failure(startErr))
+                        self.stopLocked()
                         return
                     }
-                    self.queue.async { [weak self] in
-                        guard let self, !self.stopped else { return }
-                        self.forceNextKeyframe = true
-                        self.installOverlayWindowsObserverLocked()
-                        self.startIdleKeepaliveLocked()
-                        if OverlayWindowRegistry.shared.activeWindowNumbers() != initialExcludedIDs {
-                            self.refreshContentFilterLocked(retryIfMissing: true)
-                        }
+                    // The deadline can pass during asynchronous stream startup.
+                    if let blocker = self.policy.displayCaptureBlocker() {
+                        completion(.failure(NSError(domain: "TailAssistCapture", code: 2,
+                            userInfo: [NSLocalizedDescriptionKey: blocker])))
+                        self.stopLocked()
+                        return
+                    }
+                    self.forceNextKeyframe = true
+                    self.installOverlayWindowsObserverLocked()
+                    self.startIdleKeepaliveLocked()
+                    if OverlayWindowRegistry.shared.activeWindowNumbers() != initialExcludedIDs {
+                        self.refreshContentFilterLocked(retryIfMissing: true)
                     }
                     completion(.success((w, h, self.targetFPS, self.audioActive)))
                 }
-            } catch {
-                self.stop()
-                completion(.failure(error))
             }
+        } catch {
+            self.stop()
+            completion(.failure(error))
         }
     }
 
@@ -798,9 +984,25 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         idleKeepaliveTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + .milliseconds(33), repeating: .milliseconds(33))
+        let startedAt = DispatchTime.now().uptimeNanoseconds
+        var lastCheck: UInt64 = 0
         timer.setEventHandler { [weak self] in
-            guard let self, !self.stopped, let buf = self.lastPixelBuffer else { return }
+            guard let self, !self.stopped else { return }
             let nowNs = DispatchTime.now().uptimeNanoseconds
+            // ScreenCaptureKit can stop producing frames without an error
+            // when the lid closes. Never sustain a disconnected output by
+            // repeating its final frame. Avoid probing TCC on every frame.
+            if nowNs - lastCheck >= 500_000_000 {
+                lastCheck = nowNs
+                guard self.policy.displayCaptureBlocker() == nil,
+                      displayUsable(self.targetDisplayID),
+                      captureDisplayID(self.targetDisplayID) == self.targetIdentity,
+                      self.lastEncodeUptimeNs > 0 || nowNs - startedAt < 5_000_000_000 else {
+                    self.stopLocked()
+                    return
+                }
+            }
+            guard let buf = self.lastPixelBuffer else { return }
             let floorFPS = max(5, min(self.targetFPS, 30))
             let idleGapNs = UInt64(1_000_000_000 / floorFPS)
             if self.lastEncodeUptimeNs > 0 && nowNs > self.lastEncodeUptimeNs && (nowNs - self.lastEncodeUptimeNs) >= idleGapNs {
@@ -881,6 +1083,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         defer { writeLock.unlock() }
         if fdClosed { return false }
         if !headerSent { return true }
+        guard policy.canWritePacket(desktop: ordinarySessionAvailable()) else { return false }
         return writeAllFD(clientFD, packet)
     }
 
@@ -891,7 +1094,8 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard !stopped else { return }
+        // Audio callbacks and encoder teardown share audioQueue. Only the
+        // video queue owns stopped and the compression session.
         if type == .audio {
             guard let opus = opusEncoder else { return }
             opus.appendSampleBuffer(sampleBuffer) { [weak self] opusPacket in
@@ -899,11 +1103,14 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             }
             return
         }
-        guard type == .screen else { return }
+        guard type == .screen, !stopped else { return }
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
            let statusRaw = attachments.first?[.status] as? Int,
            let status = SCFrameStatus(rawValue: statusRaw),
            status != .complete {
+            if status == .blank || status == .suspended || status == .stopped {
+                stopLocked()
+            }
             return
         }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
@@ -1050,6 +1257,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
 }
 
 final class NativeCaptureSocketServer {
+    private let policy = CaptureSessionPolicy()
     private let socketPath: String
     private var listenFD: Int32 = -1
     private var running = false
@@ -1158,6 +1366,25 @@ final class NativeCaptureSocketServer {
         _ = writeAllFD(fd, Data((text + "\n").utf8))
     }
 
+    #if TAILASSIST_RUNTIME_TEST
+    fileprivate func testLockedCaptureCommand() {
+        // Exercise the actual line parser, reply and EOF with no listener.
+        for (ttl, ok) in [("15000", true), ("15001", false), ("true", false), ("0", true)] {
+            var pair = [Int32](repeating: -1, count: 2)
+            precondition(Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+            defer { Darwin.close(pair[0]) }
+            let line = "{\"kind\":\"locked_capture\",\"ttl_ms\":\(ttl)}\n"
+            precondition(writeAllFD(pair[0], Data(line.utf8)))
+            handleClient(pair[1])
+            var bytes = [UInt8](repeating: 0, count: 64)
+            let count = Darwin.recv(pair[0], &bytes, bytes.count, MSG_DONTWAIT)
+            precondition(count > 0 && String(decoding: bytes.prefix(count), as: UTF8.self) == "{\"ok\":\(ok)}\n")
+            precondition(Darwin.recv(pair[0], &bytes, bytes.count, MSG_DONTWAIT) == 0)
+            precondition(policy.allows(.locked) == (ttl != "0"))
+        }
+    }
+    #endif
+
     private func handleClient(_ fd: Int32) {
         guard let line = readCommandLine(fd),
               let cmd = try? JSONDecoder().decode(CaptureBridgeCommand.self, from: line) else {
@@ -1172,32 +1399,46 @@ final class NativeCaptureSocketServer {
             Darwin.close(fd)
 
         case "request_screen":
-            var ready = CGPreflightScreenCaptureAccess()
-            if !ready {
-                resetOwnStaleTCCEntry(service: "ScreenCapture")
-                Thread.sleep(forTimeInterval: 0.12)
-                let sem = DispatchSemaphore(value: 0)
-                DispatchQueue.main.async {
-                    // ScreenCaptureKit content query reliably registers TailAssist.app
-                    // in System Settings -> Screen & System Audio Recording on macOS 15+.
-                    SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { _, _ in }
-                    ready = CGRequestScreenCaptureAccess()
-                    sem.signal()
-                }
-                _ = sem.wait(timeout: .now() + 2.0)
-            }
+            let ready = HostPermission.screenRecording.requestFromBridge()
             sendJSONLine(fd, ready ? "{\"screen_ready\":true}" : "{\"screen_ready\":false}")
             Darwin.close(fd)
 
         case "list_displays":
-            let displays = enumerateBridgeDisplays().map { $0.0 }
-            let payload: [String: [BridgeDisplayInfo]] = ["displays": displays]
-            if let encoded = try? JSONEncoder().encode(payload),
-               let str = String(data: encoded, encoding: .utf8) {
-                sendJSONLine(fd, str)
-            } else {
-                sendJSONLine(fd, "{\"displays\":[]}")
+            func reply(_ snapshot: BridgeDisplaySnapshot) {
+                defer { Darwin.close(fd) }
+                if let data = try? JSONEncoder().encode(snapshot) {
+                    self.sendJSONLine(fd, String(decoding: data, as: UTF8.self))
+                }
             }
+            if let blocker = self.policy.displayCaptureBlocker() {
+                reply(BridgeDisplaySnapshot(state: blocker))
+                return
+            }
+            guard let active = enumerateBridgeDisplays() else {
+                reply(BridgeDisplaySnapshot(state: "probe_failed"))
+                return
+            }
+            if active.isEmpty {
+                reply(BridgeDisplaySnapshot(state: "no_display"))
+                return
+            }
+            SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, error in
+                if let blocker = self.policy.displayCaptureBlocker() {
+                    reply(BridgeDisplaySnapshot(state: blocker))
+                    return
+                }
+                guard error == nil, let content else {
+                    reply(BridgeDisplaySnapshot(state: "probe_failed"))
+                    return
+                }
+                let visible = Set(content.displays.map { $0.displayID })
+                let displays = active.filter { visible.contains($0.1) }.map { $0.0 }
+                reply(BridgeDisplaySnapshot(state: displays.isEmpty ? "no_display" : "ready", displays: displays))
+            }
+
+        case "locked_capture":
+            let ok = policy.setLockedCapture(line)
+            sendJSONLine(fd, ok ? "{\"ok\":true}" : "{\"ok\":false}")
             Darwin.close(fd)
 
         case "keyframe":
@@ -1239,9 +1480,14 @@ final class NativeCaptureSocketServer {
             Darwin.close(fd)
 
         case "start":
-            let allDisplays = enumerateBridgeDisplays()
-            let requested = cmd.display_id == "primary" ? "display-0" : (cmd.display_id ?? "display-0")
-            guard let targetCGID = allDisplays.first(where: { $0.0.id == requested })?.1 else {
+            guard self.policy.displayCaptureBlocker() == nil, let allDisplays = enumerateBridgeDisplays() else {
+                sendJSONLine(fd, "{\"ok\":false,\"error\":\"Selected display requires an active user session and Screen Recording permission\"}")
+                Darwin.close(fd)
+                return
+            }
+            let requested = cmd.display_id ?? "primary"
+            let wantsMain = requested == "primary" || requested == "display-0"
+            guard let target = allDisplays.first(where: { wantsMain ? $0.0.primary : $0.0.id == requested }) else {
                 sendJSONLine(fd, "{\"ok\":false,\"error\":\"Selected display is no longer active\"}")
                 Darwin.close(fd)
                 return
@@ -1258,8 +1504,10 @@ final class NativeCaptureSocketServer {
 
             var sessionRef: ScreenKitVideoSession?
             let session = ScreenKitVideoSession(
+                policy: policy,
                 clientFD: fd,
-                displayID: targetCGID,
+                displayID: target.1,
+                displayIdentity: target.0.id,
                 fps: fps,
                 maxWidth: maxW,
                 maxHeight: maxH,

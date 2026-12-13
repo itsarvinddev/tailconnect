@@ -187,6 +187,7 @@ type winNativeBridgeSession struct {
 
 func startWinNativeBridgeSession(ctx context.Context, helperPath string, args []string, displayID string, configure func(*exec.Cmd)) (*winNativeBridgeSession, error) {
 	cmd := exec.CommandContext(ctx, helperPath, args...)
+	cmd.Stderr = io.Discard
 	if configure != nil {
 		configure(cmd)
 	}
@@ -199,7 +200,6 @@ func startWinNativeBridgeSession(ctx context.Context, helperPath string, args []
 		_ = stdin.Close()
 		return nil, err
 	}
-	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()

@@ -5,9 +5,11 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/directnet"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
@@ -79,19 +81,12 @@ func (s *Server) handleGetRoom(w http.ResponseWriter, r *http.Request) {
 // skip redundant name prompts and open meetings skip the 6-digit code screen.
 func (s *Server) handleGetRoomInfo(w http.ResponseWriter, r *http.Request) {
 	roomID := r.PathValue("id")
-	room, err := s.manager.GetRoom(roomID)
+	room, _, err := s.manager.lookupRoomMember(roomID, "")
 	if err != nil {
 		writeManagerError(w, err)
 		return
 	}
-	if room.Closed {
-		writeManagerError(w, ErrRoomClosed)
-		return
-	}
-	if time.Now().UTC().After(room.ExpiresAt) {
-		writeManagerError(w, ErrRoomExpired)
-		return
-	}
+
 	token := strings.TrimSpace(r.URL.Query().Get("token"))
 	if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(room.Token)) != 1 {
 		writeError(w, http.StatusUnauthorized, "invalid_token", ErrInvalidToken.Error())
@@ -162,39 +157,89 @@ func (s *Server) handleUpdateRoomSettings(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleCloseRoom(w http.ResponseWriter, r *http.Request) {
-	roomID := r.PathValue("id")
-	var rtcConnected, rtcRelayed bool
-	if s.rtc != nil {
-		rtcConnected, rtcRelayed = s.rtc.RoomTransportSummary(roomID)
-	}
-
-	room, summary, err := s.manager.CloseRoomWithSummary(roomID)
+	room, err := s.closeRoom(r.Context(), r.PathValue("id"), "Host ended the meeting")
 	if err != nil {
 		writeManagerError(w, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, protocol.CreateRoomResponse{Room: room})
+}
+
+// expireRooms also tears down idle sessions. Approval checks reject new
+// messages at the deadline, independent of the periodic cleanup interval.
+func (s *Server) expireRooms(ctx context.Context) {
+	for _, id := range s.manager.expiredRoomIDs() {
+		_, _ = s.closeRoom(ctx, id, "Room expired")
+	}
+}
+
+func (s *Server) closeRoom(ctx context.Context, roomID, reason string) (protocol.Room, error) {
+	room, summary, err := s.manager.CloseRoomWithSummary(roomID)
+	if err != nil || summary.AlreadyClosed {
+		return room, err
+	}
+	s.finishRoomClose(ctx, room, summary, reason)
+	return room, nil
+}
+
+func (s *Server) finishRoomClose(ctx context.Context, room protocol.Room, summary RoomCloseSummary, reason string) {
+	roomID := room.ID
+	hadControl := false
 	for _, p := range room.Participants {
 		if p.Role != protocol.RoleHost {
+			hadControl = hadControl || s.inputGuard.CanInject(p.ID)
 			s.inputGuard.Revoke(p.ID)
 		}
 	}
-	s.releaseInjectorIfIdle(r.Context())
-	s.notifyRoomClosed(r.Context(), roomID, "Host ended the meeting")
+	if hadControl {
+		s.releaseInjectorIfIdle(ctx)
+	}
+	s.notifyRoomClosed(ctx, roomID, reason)
 	s.deleteRoomControlState(roomID)
-	s.syncHostOverlayHUD()
+	s.scheduleDisplayMatchRestore(roomID)
+	var rtcConnected, rtcRelayed bool
 	if s.rtc != nil {
+		if s.telemetry != nil && !room.DirectRemote && summary.PeakApproved >= 2 {
+			rtcConnected, rtcRelayed = s.rtc.RoomTransportSummary(roomID)
+		}
 		s.rtc.CloseRoom(roomID)
 	}
-	if s.capturer != nil && s.capturer.IsRunning() && s.manager.ActiveRoomCount() == 0 {
-		_ = s.capturer.Stop()
+	s.chatMu.Lock()
+	delete(s.chatByRoom, roomID)
+	s.chatMu.Unlock()
+	s.clipboardMu.Lock()
+	s.clipboardHistory = slices.DeleteFunc(s.clipboardHistory, func(ev protocol.ClipboardEvent) bool {
+		return ev.RoomID == roomID
+	})
+	s.clipboardMu.Unlock()
+	s.clipboardGuardsMu.Lock()
+	for key := range s.clipboardGuards {
+		if strings.HasPrefix(key, roomID+"\x00") {
+			delete(s.clipboardGuards, key)
+		}
 	}
-	if s.overlay != nil && s.manager.ActiveRoomCount() == 0 {
-		s.overlay.ApplyAnnotation(protocol.AnnotationEvent{Kind: protocol.AnnotationClear})
-		s.overlay.ClearCursors()
+	s.clipboardGuardsMu.Unlock()
+	s.syncHostOverlayHUD()
+	s.syncPowerInhibit()
+	if s.manager.ActiveRoomCount() == 0 {
+		s.disablePrivacyScreen()
+		if capture.HasSession(s.capturer) {
+			_ = s.capturer.Stop()
+		}
+		if s.guardedInput != nil {
+			s.guardedInput.ClearDisplayMapping()
+		}
+		if s.overlay != nil {
+			s.overlay.ApplyAnnotation(protocol.AnnotationEvent{Kind: protocol.AnnotationClear})
+			s.overlay.ClearCursors()
+		}
 	}
-	if s.store != nil && !summary.AlreadyClosed {
+	if room.DirectRemote {
+		return
+	}
+	if s.store != nil {
 		ended := time.Now().UTC()
-		_ = s.store.SaveSession(r.Context(), storage.SessionRecord{
+		_ = s.store.SaveSession(ctx, storage.SessionRecord{
 			ID:               room.ID,
 			RoomID:           room.ID,
 			Mode:             string(room.Mode),
@@ -203,11 +248,11 @@ func (s *Server) handleCloseRoom(w http.ResponseWriter, r *http.Request) {
 			EndedAt:          &ended,
 			ParticipantCount: summary.PeakApproved,
 		})
-		s.recordAudit(r.Context(), room.ID, "p_host", "room.closed", map[string]any{
+		s.recordAudit(ctx, room.ID, "p_host", "room.closed", map[string]any{
 			"peak_approved": summary.PeakApproved,
 		})
 	}
-	if s.telemetry != nil && !summary.AlreadyClosed && summary.PeakApproved >= 2 {
+	if s.telemetry != nil && summary.PeakApproved >= 2 {
 		telSummary := telemetrySummaryFromRoom(summary)
 		if rtcConnected {
 			if rtcRelayed {
@@ -218,7 +263,6 @@ func (s *Server) handleCloseRoom(w http.ResponseWriter, r *http.Request) {
 		}
 		s.telemetry.RecordSessionEnd(telSummary)
 	}
-	writeJSON(w, http.StatusOK, protocol.CreateRoomResponse{Room: room})
 }
 
 // notifyRoomClosed broadcasts a room_closed notification over both WebRTC
@@ -277,29 +321,49 @@ func (s *Server) removeDepartedParticipant(ctx context.Context, roomID, particip
 	if roomID == "" || participantID == "" || participantID == hostParticipantID {
 		return
 	}
-	room, err := s.manager.GetRoom(roomID)
-	if err != nil || room.Closed {
+	if _, _, err := s.manager.lookupRoomMember(roomID, participantID); err != nil {
 		return
 	}
-	left, existed := s.manager.LeaveParticipant(roomID, participantID)
+	leave := s.manager.LeaveParticipant
+	if reason == "disconnected" {
+		leave = s.hub.leaveIfDisconnected
+	}
+	left, existed := leave(roomID, participantID)
 	if !existed {
 		return
 	}
 	s.forgetParticipantSession(roomID, participantID)
-	s.inputGuard.Revoke(participantID)
-	s.releaseInjectorIfIdle(ctx)
+	s.revokeParticipantInput(ctx, participantID)
 	s.clearSharerIfMatches(ctx, roomID, participantID)
 	if s.rtc != nil {
 		s.rtc.RemovePeer(roomID, participantID)
 		s.rtc.RemovePeer(roomID, rtc.PeerScreenPublisherPrefix+participantID)
 	}
 	s.hub.DisconnectParticipant(roomID, participantID, nil, reason)
-	s.broadcastPeerPresence(roomID, protocol.SignalPeerLeft, left)
-	s.syncHostOverlayHUD()
-	s.broadcastRoomShareState(ctx, roomID)
+	s.hub.DisconnectParticipant(roomID, rtc.PeerScreenPublisherPrefix+participantID, nil, reason)
+	s.finishParticipantDeparture(ctx, roomID, left, left.ApprovalState == protocol.ApprovalApproved)
+}
 
-	if room.DirectRemote {
-		s.cleanupDirectRemoteRoom(ctx, roomID)
+func (s *Server) finishParticipantDeparture(ctx context.Context, roomID string, p protocol.Participant, wasApproved bool) {
+	s.notifyParticipantLeft(roomID, p, wasApproved)
+	s.scheduleDisplayMatchRestore(roomID)
+	if closed, summary, ok := s.manager.closeDirectRoomIfEmpty(roomID); ok {
+		s.finishRoomClose(ctx, closed, summary, "Direct remote session ended")
+		return
+	}
+	if wasApproved {
+		s.syncHostOverlayHUD()
+		s.broadcastRoomShareState(ctx, roomID)
+	}
+}
+
+// ReleaseAll is machine-wide. A pending or view-only disconnect must not
+// release keys held by a controller elsewhere.
+func (s *Server) revokeParticipantInput(ctx context.Context, participantID string) {
+	hadControl := s.inputGuard.CanInject(participantID)
+	s.inputGuard.Revoke(participantID)
+	if hadControl {
+		s.releaseInjectorIfIdle(ctx)
 	}
 }
 
@@ -317,34 +381,7 @@ func (s *Server) cleanupDirectRemoteRoom(ctx context.Context, roomID string) {
 	if err != nil || !room.DirectRemote {
 		return
 	}
-	for _, p := range room.Participants {
-		if p.Role != protocol.RoleHost {
-			s.inputGuard.Revoke(p.ID)
-		}
-	}
-	_, _ = s.manager.CloseRoom(roomID)
-	s.releaseInjectorIfIdle(ctx)
-	s.notifyRoomClosed(ctx, roomID, "Direct remote session ended")
-	s.deleteRoomControlState(roomID)
-	if s.rtc != nil {
-		s.rtc.CloseRoom(roomID)
-	}
-	if s.capturer != nil && s.capturer.IsRunning() && s.manager.ActiveRoomCount() == 0 {
-		_ = s.capturer.Stop()
-	}
-	if s.overlay != nil && s.manager.ActiveRoomCount() == 0 {
-		s.overlay.ApplyAnnotation(protocol.AnnotationEvent{Kind: protocol.AnnotationClear})
-		s.overlay.ClearCursors()
-	}
-	// Stop native capture if no other open rooms exist.
-	if s.capturer != nil && s.capturer.IsRunning() && s.manager.ActiveRoomCount() == 0 {
-		_ = s.capturer.Stop()
-	}
-	if s.overlay != nil {
-		s.overlay.ApplyAnnotation(protocol.AnnotationEvent{Kind: protocol.AnnotationClear})
-		s.overlay.ClearCursors()
-	}
-	s.syncHostOverlayHUD()
+	_, _ = s.closeRoom(ctx, roomID, "Direct remote session ended")
 }
 
 func (s *Server) handleApproveParticipant(w http.ResponseWriter, r *http.Request) {
@@ -355,13 +392,14 @@ func (s *Server) handleApproveParticipant(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	owner := req.GrantInput && s.isOwnerRequest(r)
 	participant, err := s.manager.ApproveParticipant(roomID, req)
 	if err != nil {
 		writeManagerError(w, err)
 		return
 	}
 	if req.GrantInput {
-		s.inputGuard.Grant(participant.ID)
+		s.grantExplicitControl(owner, participant.ID)
 	} else {
 		s.inputGuard.Revoke(participant.ID)
 	}
@@ -423,21 +461,19 @@ func (s *Server) handleRevokeParticipant(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	participant, err := s.manager.RevokeParticipant(roomID, req)
+	participant, wasApproved, err := s.manager.revokeParticipant(roomID, req)
 	if err != nil {
 		writeManagerError(w, err)
 		return
 	}
-	s.inputGuard.Revoke(participant.ID)
-	s.releaseInjectorIfIdle(r.Context())
+	s.revokeParticipantInput(r.Context(), participant.ID)
 	if s.rtc != nil {
 		s.rtc.RemovePeer(roomID, participant.ID)
 		s.rtc.RemovePeer(roomID, rtc.PeerScreenPublisherPrefix+participant.ID)
 	}
 	s.clearSharerIfMatches(r.Context(), roomID, participant.ID)
 	s.notifyApprovalChange(roomID, participant, req.Reason)
-	s.syncHostOverlayHUD()
-	s.broadcastRoomShareState(r.Context(), roomID)
+	s.finishParticipantDeparture(r.Context(), roomID, participant, wasApproved)
 	if s.store != nil {
 		s.recordAudit(r.Context(), roomID, "p_host", "room.participant_revoked", map[string]any{
 			"participant_id": participant.ID,

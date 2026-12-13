@@ -60,3 +60,33 @@ func TestLoopGuardDedupeSensitiveAndSizeCap(t *testing.T) {
 		t.Fatalf("expected payload allowed after TTL, got %v", err)
 	}
 }
+
+func TestLoopGuardFIFOForgetAndExpiryAtCapacity(t *testing.T) {
+	now := time.Now()
+	g := NewLoopGuard(LoopGuardConfig{Now: func() time.Time { return now }, TTL: time.Second})
+	item := func(i int) Item { return Item{Data: []byte{byte(i), byte(i >> 8)}} }
+	record := func(i int, want error) {
+		t.Helper()
+		if _, err := g.CheckAndRecord(item(i)); !errors.Is(err, want) {
+			t.Fatalf("entry %d got %v, want %v", i, err, want)
+		}
+	}
+	for i := range maxLoopGuardEntries {
+		record(i, nil)
+	}
+	g.Forget(item(1))
+	g.Forget(item(1))
+	record(1, nil)
+	now = now.Add(time.Millisecond)
+	record(0, ErrLoopSuppressed) // hits must not refresh TTL or eviction order
+	record(maxLoopGuardEntries, nil)
+	record(1, ErrLoopSuppressed)
+	record(0, nil)
+	record(2, nil)
+	now = now.Add(time.Second - time.Millisecond)
+	record(1, nil)
+	record(0, ErrLoopSuppressed)
+	if len(g.seen) != maxLoopGuardEntries || g.order.Len() != len(g.seen) {
+		t.Fatalf("inconsistent bounded history: map=%d order=%d", len(g.seen), g.order.Len())
+	}
+}

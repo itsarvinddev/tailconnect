@@ -4,9 +4,34 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"sync"
 	"testing"
 )
+
+func BenchmarkListTransfersForRoom(b *testing.B) {
+	const perRoom = 32
+	for _, rooms := range []int{1, 128} {
+		b.Run(fmt.Sprintf("%d_rooms", rooms), func(b *testing.B) {
+			m, err := NewManager(b.TempDir(), 0)
+			if err != nil {
+				b.Fatal(err)
+			}
+			for i := range rooms * perRoom {
+				if _, err := m.CreateOffer(Offer{RoomID: fmt.Sprintf("rm_%d", i%rooms), FileName: "data.bin"}); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if got := m.ListTransfersForRoom("rm_0"); len(got) != perRoom {
+					b.Fatalf("got %d transfers", len(got))
+				}
+			}
+		})
+	}
+}
 
 func TestConcurrentTransfersDoNotBlockEachOtherAndVerifyIncrementalSHA256(t *testing.T) {
 	mgr, err := NewManager(t.TempDir(), 64*1024*1024)
@@ -128,5 +153,34 @@ func BenchmarkFileTransfer_WriteAndFinalize_4MB(b *testing.B) {
 		}
 		// Clean up staged file to keep tempfs tidy across iterations.
 		_, _ = mgr.Cancel(tr.ID)
+	}
+}
+
+// Exercise the short final chunk when the caller asks for a normal-sized block.
+func BenchmarkReadChunkShortTail(b *testing.B) {
+	m, err := NewManager(b.TempDir(), 0)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = m.Close() })
+	tr, err := m.CreateOffer(Offer{FileName: "tail", SizeBytes: 4})
+	if err != nil {
+		b.Fatal(err)
+	}
+	if _, err := m.Approve(tr.ID); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := m.WriteChunk(tr.ID, 0, []byte("tail")); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := m.Finalize(tr.ID); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if data, err := m.ReadChunk(tr.ID, 0, 256*1024); err != nil || string(data) != "tail" {
+			b.Fatalf("read %q: %v", data, err)
+		}
 	}
 }

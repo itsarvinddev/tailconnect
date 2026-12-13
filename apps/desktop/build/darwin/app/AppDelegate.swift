@@ -15,7 +15,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     private var statusItem: NSStatusItem?
     private var statusLineItem: NSMenuItem?
     private var signInMenuItem: NSMenuItem?
-    private var accessibilityMenuItem: NSMenuItem?
     private var currentAuthURL: URL?
 
     private var daemonProcess: Process?
@@ -33,6 +32,9 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     private var consecutiveRestarts = 0
     private var activeDownloads: [ObjectIdentifier: URL] = [:]
     private var remoteKeyboardActive = false
+    // The web view that last enabled remote keyboard capture (main or a viewer window).
+    private weak var remoteKeyboardWebView: WKWebView?
+    private var viewerWindows: [ObjectIdentifier: (window: NSWindow, webView: WKWebView)] = [:]
     private var localKeyMonitor: Any?
     private var lastMonitoredModifiers: NSEvent.ModifierFlags = []
 
@@ -81,6 +83,16 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         setupMainMenu()
         setupMenuBar()
         startNativeBridges()
+        // A missing socket would let the engine discover the regular app's
+        // bridge in ~/Library/Caches/TailAssist instead.
+        if runtime.isTestApp && (hidServer == nil || captureServer == nil || overlayServer == nil) {
+            let alert = NSAlert()
+            alert.messageText = "TailAssist Test could not start its local connections"
+            alert.informativeText = "Check that the folder is writable and the socket paths are short enough.\n\(runtime.bridgeDirectory.path)"
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
         setupMainWindow()
         ensureDaemonRunningAndLoadWindow()
 
@@ -135,8 +147,14 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
         let ovPath = dir.appendingPathComponent("overlay.sock").path
         let ovSrv = NativeOverlaySocketServer(socketPath: ovPath, updateNonce: updateShutdownNonce, secureSetup: { [weak self] action, completion in
-            guard self != nil else { completion(false, "Native application is closing"); return }
+            guard let self else { completion(false, "Native application is closing"); return }
+            guard !self.runtime.isTestApp else {
+                completion(false, "Secure Desktop setup is unavailable in TailAssist Test.")
+                return
+            }
             SecureDesktopSetup.configure(action, completion: completion)
+        }, openViewer: { [weak self] url, title in
+            self?.openViewerWindow(url: url, title: title) ?? false
         }) { [weak self] in
             // This is an intentional whole-bundle update. Disable crash restart
             // before the Go engine exits and before the helper replaces the app.
@@ -160,6 +178,8 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "TailAssist")
         appMenu.addItem(withTitle: "Open TailAssist", action: #selector(showMainWindow(_:)), keyEquivalent: "o")
+        appMenu.addItem(NSMenuItem.separator())
+        addPermissionItems(to: appMenu)
         appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "Hide TailAssist", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(NSMenuItem.separator())
@@ -252,24 +272,32 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "remoteKeyboard" else { return }
         if let dict = message.body as? [String: Any], let active = dict["active"] as? Bool {
-            remoteKeyboardActive = active
-            if !active {
+            if active {
+                remoteKeyboardWebView = message.webView
+                remoteKeyboardActive = true
+            } else if remoteKeyboardWebView == nil || message.webView === remoteKeyboardWebView {
+                remoteKeyboardWebView = nil
+                remoteKeyboardActive = false
                 lastMonitoredModifiers = []
             }
         }
     }
 
+    private var remoteKeyboardTarget: WKWebView? { remoteKeyboardWebView ?? webView }
+
     func windowDidResignKey(_ notification: Notification) {
+        guard let target = remoteKeyboardTarget, (notification.object as? NSWindow) === target.window else { return }
         if remoteKeyboardActive {
             lastMonitoredModifiers = []
-            webView?.evaluateJavaScript("window.__tailassistNativeBlur&&window.__tailassistNativeBlur()", completionHandler: nil)
+            target.evaluateJavaScript("window.__tailassistNativeBlur&&window.__tailassistNativeBlur()", completionHandler: nil)
         }
     }
 
     private func installRemoteKeyboardMonitor() {
         guard localKeyMonitor == nil else { return }
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
-            guard let self, self.remoteKeyboardActive, let win = self.mainWindow, event.window === win, win.isKeyWindow else {
+            guard let self, self.remoteKeyboardActive, let target = self.remoteKeyboardTarget,
+                  let win = target.window, event.window === win, win.isKeyWindow else {
                 return event
             }
             let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -306,15 +334,82 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             if flags.contains(.command) { mods.append("\"meta\"") }
             let modsJSON = "[" + mods.joined(separator: ",") + "]"
             let js = "window.__tailassistNativeKey&&window.__tailassistNativeKey(\(hid),\(pressed ? "true" : "false"),\(modsJSON))"
-            self.webView?.evaluateJavaScript(js, completionHandler: nil)
+            target.evaluateJavaScript(js, completionHandler: nil)
             return nil
         }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if viewerWindows[ObjectIdentifier(sender)] != nil {
+            return true
+        }
         // Hide to Menu Bar on red close button so active sessions stay alive.
         sender.orderOut(nil)
         return false
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              let entry = viewerWindows.removeValue(forKey: ObjectIdentifier(window)) else { return }
+        let wv = entry.webView
+        if remoteKeyboardWebView === wv {
+            remoteKeyboardWebView = nil
+            remoteKeyboardActive = false
+            lastMonitoredModifiers = []
+        }
+        wv.configuration.userContentController.removeScriptMessageHandler(forName: "remoteKeyboard")
+        wv.stopLoading()
+        wv.navigationDelegate = nil
+        wv.uiDelegate = nil
+        // Unload the page (pagehide ends the session) before the view is released.
+        wv.loadHTMLString("", baseURL: nil)
+        window.contentView = nil
+    }
+
+    // MARK: - Session Viewer Windows
+
+    /// Opens a separate window for one remote session. Only loopback dashboard URLs are accepted.
+    private func openViewerWindow(url: URL, title: String) -> Bool {
+        guard url.scheme == "http" || url.scheme == "https", isLoopbackHost(url.host),
+              url.user == nil, url.password == nil else { return false }
+
+        // Every WKWebView shares one process pool on macOS 12+; share the data store explicitly.
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = webView?.configuration.websiteDataStore ?? .default()
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.userContentController.add(self, name: "remoteKeyboard")
+
+        let wv = WKWebView(frame: .zero, configuration: config)
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        wv.allowsBackForwardNavigationGestures = false
+        wv.setValue(false, forKey: "drawsBackground")
+
+        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900), styleMask: style, backing: .buffered, defer: false)
+        window.title = title.isEmpty ? "TailAssist" : title
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isRestorable = false
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 640, height: 400)
+        window.backgroundColor = NSColor(calibratedRed: 0.055, green: 0.063, blue: 0.082, alpha: 1.0)
+        window.delegate = self
+        window.contentView = wv
+        window.center()
+
+        viewerWindows[ObjectIdentifier(window)] = (window, wv)
+        wv.load(URLRequest(url: url))
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        return true
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        // window.close() from a viewer page closes its window; the dashboard window ignores it.
+        guard let window = webView.window, viewerWindows[ObjectIdentifier(window)] != nil else { return }
+        window.close()
     }
 
     // MARK: - WKNavigationDelegate & WKDownloadDelegate
@@ -424,7 +519,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         panel.canChooseFiles = true
         panel.canChooseDirectories = parameters.allowsDirectories
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
-        if let win = mainWindow {
+        if let win = webView.window ?? mainWindow {
             panel.beginSheetModal(for: win) { response in
                 completionHandler(response == .OK ? panel.urls : nil)
             }
@@ -469,12 +564,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         menu.addItem(signIn)
         signInMenuItem = signIn
 
-        let axItem = NSMenuItem(title: "Enable Remote Control (Accessibility)…", action: #selector(promptAccessibility(_:)), keyEquivalent: "")
-        axItem.target = self
-        axItem.isHidden = true
-        menu.addItem(axItem)
-        accessibilityMenuItem = axItem
-
+        addPermissionItems(to: menu)
         menu.addItem(NSMenuItem.separator())
 
         let openItem = NSMenuItem(title: "Open TailAssist Window", action: #selector(showMainWindow(_:)), keyEquivalent: "o")
@@ -589,7 +679,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         proc.executableURL = binURL
         proc.arguments = ["--no-open"]
 
-        var env = ProcessInfo.processInfo.environment
+        var env = runtime.daemonEnvironment
         let extraPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         if let existing = env["PATH"], !existing.isEmpty {
             env["PATH"] = existing + ":" + extraPath
@@ -700,7 +790,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
     private func updateMenu(with payload: HealthPayload) {
         let ver = payload.version.map { "v\($0)" } ?? ""
-        accessibilityMenuItem?.isHidden = (payload.input_ready == true)
 
         if let authStr = payload.auth_url, !authStr.isEmpty, let url = URL(string: authStr) {
             currentAuthURL = url
@@ -755,21 +844,19 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         }
     }
 
-    @objc private func promptAccessibility(_ sender: Any?) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            if !AXIsProcessTrusted() && !CGPreflightPostEventAccess() {
-                resetOwnStaleTCCEntry(service: "Accessibility")
-                Thread.sleep(forTimeInterval: 0.12)
-            }
-            DispatchQueue.main.async {
-                let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-                _ = AXIsProcessTrustedWithOptions(opts)
-                _ = CGRequestPostEventAccess()
-                if let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                    NSWorkspace.shared.open(settingsURL)
-                }
-            }
+    private func addPermissionItems(to menu: NSMenu) {
+        for permission in HostPermission.allCases {
+            let item = NSMenuItem(title: permission.title, action: #selector(openPermissionSettings(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = permission
+            menu.addItem(item)
         }
+    }
+
+    @objc private func openPermissionSettings(_ sender: NSMenuItem) {
+        guard let permission = sender.representedObject as? HostPermission else { return }
+        permission.requestIfNeeded()
+        NSWorkspace.shared.open(permission.settingsURL)
     }
 
     @objc private func openLogsFolder(_ sender: Any?) {

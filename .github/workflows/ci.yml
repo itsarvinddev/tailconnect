@@ -33,6 +33,13 @@ jobs:
         run: go vet ./...
       - name: Go Tests (-race)
         run: go test -count=1 -race ./...
+      - name: Verify standalone private monitor build and dependency boundary
+        run: |
+          set -euo pipefail
+          make server-tools
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go list -tags "$(cat scripts/ts-build-tags.txt)" -deps ./apps/server-monitor |
+            sed -n 's|^github.com/itsarvinddev/tailassist/||p' | sort > "$RUNNER_TEMP/monitor-imports"
+          printf '%s\n' apps/server-monitor internal/serveraccess internal/serverhealth | diff -u - "$RUNNER_TEMP/monitor-imports"
 
   web-and-worker:
     name: Biome, Typecheck, Web/Worker Tests & Build
@@ -130,6 +137,12 @@ jobs:
             d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib gdi32.lib
           dist\tailassist-win-capture.exe --self-test
           dist\tailassist-win-capture.exe --list-displays
+      - name: Exercise synthetic D3D11 readback, Media Foundation recovery and secure encoder input
+        shell: pwsh
+        run: |
+          $env:TAILASSIST_WIN_CAPTURE_SMOKE = 'warp'
+          $env:TAILASSIST_WIN_CAPTURE_BIN = (Resolve-Path 'dist/tailassist-win-capture.exe').Path
+          go test -v -count=1 -timeout=90s -run '^Test(WindowsSyntheticCapture|WindowsSecureSyntheticEncoder|SecureDesktopSoftwareEncoding)$' ./internal/capture
 
   macos-native:
     name: Native macOS Tests, Modular Swift/ObjC Build & Self-Tests
@@ -146,7 +159,9 @@ jobs:
           go vet ./...
           go test -count=1 -race ./...
       - name: Validate macOS Packaging Scripts Syntax
-        run: bash -n scripts/package-macos.sh scripts/notarize-macos.sh scripts/sign-macos-local.sh
+        run: |
+          for script in scripts/{package-macos,notarize-macos,sign-macos-local}.sh; do bash -n "$script"; done
+          plutil -lint packaging/macos/dev.itsarvind.tailassist.monitor.plist
       - name: Compile Modular Swift Shell (Universal 2), ObjC Helpers & Run Native Self-Tests
         run: |
           set -euo pipefail
@@ -167,20 +182,22 @@ jobs:
               -framework CoreVideo -framework AudioToolbox -framework ServiceManagement \
               -o "dist/mac-native/TailAssist.${arch}"
             swiftc -O -target "${arch}-apple-macos13.0" \
-              apps/desktop/build/darwin/TailAssistHID.swift \
-              -framework ApplicationServices -framework CoreGraphics \
+              apps/desktop/build/darwin/TailAssistHID.swift apps/desktop/build/darwin/app/ConsoleSession.swift \
+              -framework ApplicationServices -framework CoreGraphics -framework IOKit \
               -o "dist/mac-native/tailassist-hid.${arch}"
             clang -O2 -fobjc-arc -arch "$arch" -mmacosx-version-min=13.0 \
               apps/desktop/build/darwin/TailAssistDisplay.m \
               -framework Foundation -framework CoreGraphics \
               -o "dist/mac-native/tailassist-display.${arch}"
-            clang -O2 -fobjc-arc -arch "$arch" -mmacosx-version-min=13.0 -DTAILASSIST_UNLOCK_SERVICE=1 \
+            clang -O2 -fobjc-arc -arch "$arch" -mmacosx-version-min=13.0 -DTAILASSIST_UNLOCK_SERVICE=1 -DTAILASSIST_RUNTIME_TEST=1 \
               apps/desktop/build/darwin/TailAssistUnlock.m \
               -framework Foundation -framework CoreGraphics -framework IOKit -framework Security \
+              -framework ApplicationServices -framework SystemConfiguration -framework ServiceManagement \
               -o "dist/mac-native/tailassist-unlock-service.${arch}"
             clang -O2 -fobjc-arc -arch "$arch" -mmacosx-version-min=13.0 -DTAILASSIST_UNLOCK_SERVICE=0 \
               apps/desktop/build/darwin/TailAssistUnlock.m \
               -framework Foundation -framework CoreGraphics -framework IOKit -framework Security \
+              -framework ApplicationServices -framework SystemConfiguration -framework ServiceManagement \
               -o "dist/mac-native/tailassist-unlock-client.${arch}"
           done
           dist/mac-native/tailassist-unlock-service.arm64 --self-test

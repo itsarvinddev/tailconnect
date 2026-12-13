@@ -13,6 +13,7 @@
       "name": "@tailassist/web",
       "version": "0.1.0",
       "dependencies": {
+        "@noble/hashes": "2.5.0",
         "@sapphi-red/web-noise-suppressor": "^0.4.2",
         "@tailassist/protocol": "workspace:*",
         "lucide-react": "^0.511.0",
@@ -20,6 +21,7 @@
         "react-dom": "^19.1.0",
       },
       "devDependencies": {
+        "@novnc/novnc": "https://codeload.github.com/novnc/noVNC/tar.gz/refs/tags/v1.7.0",
         "@tailwindcss/vite": "^4.1.0",
         "@types/node": "^22.15.0",
         "@types/react": "^19.1.0",
@@ -167,6 +169,10 @@
     "@jridgewell/sourcemap-codec": ["@jridgewell/sourcemap-codec@1.6.0", "", {}, "sha512-T7jf+5zgsZHwNJ4lvQ7/aezbyk0nNX+zJVWpmHA7VYsEx7a7qr5Rg5IbtJFqkgze5Y2sruq1RUY8Q837Od7iFw=="],
 
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
+
+    "@noble/hashes": ["@noble/hashes@2.5.0", "", {}, "sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA=="],
+
+    "@novnc/novnc": ["@novnc/novnc@https://codeload.github.com/novnc/noVNC/tar.gz/refs/tags/v1.7.0", {}, "sha512-Yz7+54PVTmZFBjHAuo9b3YR6rTmpdGDwKtz+mzZzUy5j8zLGQAmLvlVxfn26F3nbMWHfTpfBQxEuC7pdk7YrFA=="],
 
     "@rolldown/pluginutils": ["@rolldown/pluginutils@1.0.0-beta.27", "", {}, "sha512-+d0F4MKMCbeVUJwG96uQ4SgAznZNSq93I3V+9NHA4OpvqG8mRCpGdKmK8l/dl02h2CCDHwW2FqilnTyDcAnqjA=="],
 

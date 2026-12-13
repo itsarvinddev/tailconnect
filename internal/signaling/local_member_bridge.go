@@ -42,6 +42,7 @@ type localShareStartRequest struct {
 }
 
 type localShareStatusResponse struct {
+	DisplayServer string                 `json:"display_server,omitempty"`
 	Active        bool                   `json:"active"`
 	RoomID        string                 `json:"room_id,omitempty"`
 	ParticipantID string                 `json:"participant_id,omitempty"`
@@ -90,6 +91,7 @@ type localScreenPublisher struct {
 	iceState   string
 	lastErr    string
 	closeOnce  sync.Once
+	onClose    func()
 }
 
 func (p *localScreenPublisher) setICEState(state string) {
@@ -179,7 +181,7 @@ func (p *localScreenPublisher) close(capturer capture.Capturer) {
 		if p.cancel != nil {
 			p.cancel()
 		}
-		if capturer != nil && capturer.IsRunning() {
+		if capture.HasSession(capturer) {
 			_ = capturer.Stop()
 		}
 		if p.pc != nil {
@@ -190,6 +192,9 @@ func (p *localScreenPublisher) close(capturer capture.Capturer) {
 		}
 		if p.transport != nil {
 			p.transport.CloseIdleConnections()
+		}
+		if p.onClose != nil {
+			p.onClose()
 		}
 		if p.done != nil {
 			close(p.done)
@@ -232,6 +237,13 @@ func (s *Server) handleLocalInputWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.macViewer != nil {
+		if !s.macViewer.gate.TryRLock() {
+			writeError(w, 409, "desktop_busy", "The desktop is temporarily unavailable.")
+			return
+		}
+		defer s.macViewer.gate.RUnlock()
+	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		OriginPatterns: []string{"127.0.0.1:*", "localhost:*", "[::1]:*"},
 	})
@@ -259,6 +271,11 @@ func (s *Server) handleLocalInputWS(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if s.overlay != nil && s.overlay.IsPaused() {
+			continue
+		}
+		// Joined members cannot borrow the host's locked control grant, even
+		// for a virtual cursor returned to the browser for retransmission.
+		if (ev.Kind == protocol.InputMouseMove || ev.Kind == protocol.InputMouseButton) && !s.desktopCursorAllowed(ctx) {
 			continue
 		}
 		dualMode := s.overlay != nil && s.overlay.IsLocalMouseActive()
@@ -472,7 +489,7 @@ func (s *Server) handleLocalOverlayStatus(w http.ResponseWriter, r *http.Request
 	localActive := false
 	if s.overlay != nil {
 		hud = s.overlay.HUD()
-		localActive = s.overlay.IsLocalMouseActive()
+		localActive = s.overlay.IsLocalMouseActive() && s.desktopCursorAllowed(r.Context())
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"hud":                hud,
@@ -523,6 +540,10 @@ func (s *Server) handleLocalOverlayCursor(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
+	if !s.desktopCursorAllowed(r.Context()) {
+		writeError(w, http.StatusForbidden, "desktop_unavailable", "desktop cursor unavailable")
+		return
+	}
 	if s.overlay != nil {
 		s.overlay.UpdateCursor(ev)
 	}
@@ -550,6 +571,12 @@ func (s *Server) buildLocalShareStatus(ctx context.Context) localShareStatusResp
 	if s.capturer != nil {
 		if caps, ok := s.cachedCaptureCapabilities(ctx); ok {
 			resp.CaptureReady = caps.CaptureReady
+			resp.DisplayServer = caps.DisplayServer
+			if caps.MacDisplayState != "" {
+				s.captureMu.RLock()
+				resp.DisplayID = s.activeDisplay
+				s.captureMu.RUnlock()
+			}
 		}
 		if displays, err := s.capturer.ListDisplays(ctx); err == nil {
 			for _, d := range displays {
@@ -660,16 +687,25 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 
 	// Serialize share lifecycle operations so concurrent starts cannot
 	// interleave capturer/PeerConnection creation and orphan resources.
+	if !s.displayDriverMu.TryRLock() {
+		writeError(w, http.StatusConflict, "display_busy", "Display operation in progress. Retry sharing shortly.")
+		return
+	}
+	defer s.displayDriverMu.RUnlock()
+	if s.macViewerBusy() {
+		writeError(w, 409, "desktop_busy", "Close the Mac sign-in viewer before sharing.")
+		return
+	}
 	s.localShareOpMu.Lock()
 	defer s.localShareOpMu.Unlock()
 
-	// Stop any previous local share cleanly before starting a new one.
-	s.stopLocalScreenPublisher()
-
-	displayID := strings.TrimSpace(req.DisplayID)
-	if displayID == "" {
-		displayID = "display-0"
+	displayID := s.selectedCaptureDisplay(strings.TrimSpace(req.DisplayID))
+	displayID, err = capture.ResolveDisplayID(r.Context(), s.capturer, displayID)
+	if err != nil {
+		writeError(w, http.StatusConflict, "display_unavailable", err.Error())
+		return
 	}
+	s.stopLocalScreenPublisher()
 	fps := req.TargetFPS
 	if fps <= 0 {
 		fps = 30
@@ -719,6 +755,12 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 
 	caps := s.capturer.Capabilities(r.Context())
 	allowTest := caps.DisplayServer == "headless"
+
+	// The people in that room are not on this host's roster. While this
+	// publication exists the lock screen is not captured for anyone.
+	s.localShareCount.Add(1)
+	pub.onClose = func() { s.localShareCount.Add(-1) }
+	s.refreshSecureDesktopLease()
 
 	capErr := s.capturer.Start(context.Background(), capture.CaptureOptions{
 		DisplayID:        displayID,

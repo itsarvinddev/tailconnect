@@ -10,9 +10,11 @@ import type {
 import { Monitor, Radio, Settings, UserCheck, UserX } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { TailAssistLogo } from './components/BrandLogo';
+import { MacControlLimit } from './components/capture/MacControlLimit';
 import { ThemeSwitcher } from './components/ThemeSwitcher';
 import type { JoinModalResult } from './features/home/JoinSessionModal';
-import { api } from './lib/api';
+import { ApiError, api } from './lib/api';
+import { macControlLimit } from './lib/hostServices';
 import { clearRoomParticipantSessions } from './lib/participantSession';
 import { parseJoinTarget, setApiBasePath } from './lib/remoteTarget';
 import {
@@ -22,6 +24,15 @@ import {
   upsertSavedTailcatHost,
 } from './lib/savedTailcat';
 import { isTailnetPeersPollable, reconcilePeerList } from './lib/tailnetPolling';
+import {
+  chooseRemoteAccessMode,
+  findViewerPeer,
+  isLoopbackOrigin,
+  readViewerTicket,
+  stripViewerParam,
+  VIEWER_PARAM,
+  viewerDocumentTitle,
+} from './lib/viewerWindow';
 import { SignalingSocket } from './lib/ws';
 
 const GuestJoinView = lazy(() =>
@@ -50,6 +61,41 @@ function ViewLoadingFallback() {
 
 type ViewKey = 'home' | 'session' | 'settings';
 
+// Read once at start-up and removed from the address bar straight away, so the
+// one-time ticket never lingers in history or survives a reload.
+function takeStartupViewerTicket(): string | null {
+  if (typeof window === 'undefined') return null;
+  if (!new URLSearchParams(window.location.search).has(VIEWER_PARAM)) return null;
+  const ticket = readViewerTicket(window.location.search);
+  window.history.replaceState(window.history.state, '', stripViewerParam(window.location.href));
+  return ticket && isLoopbackOrigin(window.location) ? ticket : null;
+}
+
+const startupViewerTicket = takeStartupViewerTicket();
+
+type ViewerWindowState =
+  | { phase: 'connecting'; label: string }
+  | { phase: 'error'; label: string; message: string }
+  | { phase: 'session'; label: string }
+  | { phase: 'closing'; label: string };
+
+function localNameFromStatus(
+  status: Partial<Pick<TailnetStatusResponse, 'self_display_name' | 'self_login' | 'hostname'>>,
+  healthHostname?: string,
+): string {
+  const display = status.self_display_name?.trim();
+  if (display) return display;
+  const login = status.self_login?.trim();
+  if (login) {
+    const localPart = login.split('@')[0]?.trim();
+    if (localPart) return localPart;
+    return login;
+  }
+  const host = status.hostname?.trim() || healthHostname?.trim() || '';
+  if (host && host.toLowerCase() !== 'tailassist') return host;
+  return 'Remote Peer';
+}
+
 interface ActiveGuestLink {
   roomId: string;
   token: string;
@@ -74,6 +120,10 @@ export function App() {
   });
 
   const [joinModalOpen, setJoinModalOpen] = useState(false);
+  const [viewerWindow, setViewerWindow] = useState<ViewerWindowState | null>(() =>
+    startupViewerTicket ? { phase: 'connecting', label: '' } : null,
+  );
+  const viewerStartedRef = useRef(false);
 
   const [view, setView] = useState<ViewKey>('home');
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
@@ -154,8 +204,10 @@ export function App() {
   // Single non-colliding presence WebSocket for p_host so knock notifications arrive instantly.
   const primaryRoomId = activeRoom?.id ?? '';
   const primaryRoomToken = activeRoom?.token ?? '';
+  // A viewer window never shows the host dashboard, so it must not hold the host presence socket.
+  const inViewerWindow = viewerWindow !== null;
   useEffect(() => {
-    if (guestLink || !primaryRoomId || !primaryRoomToken) return;
+    if (guestLink || inViewerWindow || !primaryRoomId || !primaryRoomToken) return;
     const sock = new SignalingSocket({
       roomId: primaryRoomId,
       participantId: 'p_host',
@@ -185,13 +237,14 @@ export function App() {
     });
     sock.connect();
     return () => sock.close();
-  }, [guestLink, primaryRoomId, primaryRoomToken, loadState]);
+  }, [guestLink, inViewerWindow, primaryRoomId, primaryRoomToken, loadState]);
 
   const pendingTotal = rooms.reduce((sum, room) => sum + room.pending_count, 0);
   const controllablePeers = peers.filter((p) => !p.is_current_machine && Boolean(p.is_tailassist));
   const onlinePeerCount = controllablePeers.filter((p) => p.online).length;
 
   const isOffline = health?.status !== 'ok';
+  const controlLimit = macControlLimit(health?.input_backend, health?.input_ready);
   const needsLogin = tailnetStatus?.mode === 'tailnet' && !tailnetStatus.ready;
 
   const nodeLabel = isOffline
@@ -223,24 +276,17 @@ export function App() {
     tailnetStatus?.self_display_name?.trim() || tailnetStatus?.self_login?.trim(),
   );
 
-  const localDisplayName = useCallback(() => {
-    const display = tailnetStatus?.self_display_name?.trim();
-    if (display) return display;
-    const login = tailnetStatus?.self_login?.trim();
-    if (login) {
-      const localPart = login.split('@')[0]?.trim();
-      if (localPart) return localPart;
-      return login;
-    }
-    const host = tailnetStatus?.hostname?.trim() || health?.hostname?.trim() || '';
-    if (host && host.toLowerCase() !== 'tailassist') return host;
-    return 'Remote Peer';
-  }, [
-    tailnetStatus?.self_display_name,
-    tailnetStatus?.self_login,
-    tailnetStatus?.hostname,
-    health?.hostname,
-  ]);
+  const selfDisplayName = tailnetStatus?.self_display_name;
+  const selfLogin = tailnetStatus?.self_login;
+  const selfHostname = tailnetStatus?.hostname;
+  const localDisplayName = useCallback(
+    () =>
+      localNameFromStatus(
+        { self_display_name: selfDisplayName, self_login: selfLogin, hostname: selfHostname },
+        health?.hostname,
+      ),
+    [selfDisplayName, selfLogin, selfHostname, health?.hostname],
+  );
 
   const handleJoinResolved = useCallback(
     (result: JoinModalResult) => {
@@ -418,50 +464,111 @@ export function App() {
   // One-click Direct Remote Access to any of your OWN Tailscale devices:
   // skips meeting lobby, skips PIN, skips approval prompt, starts screen share
   // & remote control immediately, and shows the floating hideable HUD on the controlled screen.
+  const runDirectRemoteAccess = useCallback(async (peer: TailnetPeer, myName: string) => {
+    const target = peer.dns_name || peer.tailnet_ips?.[0];
+    if (!target) {
+      throw new Error(`No reachable Tailscale address for ${peer.hostname}.`);
+    }
+    const probe = await api.probeRemoteHost(target);
+    if (!probe.reachable || !probe.proxy_prefix) {
+      throw new Error(
+        probe.error
+          ? `Could not reach ${peer.hostname} (${probe.error}). Make sure TailAssist is open on that computer.`
+          : `TailAssist is not running on ${peer.hostname}. Open TailAssist on that computer first.`,
+      );
+    }
+    setApiBasePath(probe.proxy_prefix);
+    try {
+      const resp = await api.directRemoteAccess({
+        display_name: myName,
+        direct_remote: true,
+      });
+      if (!resp.room_id || !resp.token) {
+        throw new Error('Remote device returned an incomplete session response.');
+      }
+      setGuestLink({
+        roomId: resp.room_id,
+        token: resp.token,
+        initialPin: resp.pin,
+        initialParticipantId: resp.participant.id,
+        initialApprovalState: resp.participant.approval_state,
+        initialDisplayName: resp.participant.display_name || myName,
+        knownIdentity: true,
+        directRemote: true,
+        proxyPrefix: probe.proxy_prefix,
+        remoteHostLabel: peer.machine_name || peer.hostname || probe.target || target,
+        remoteHostOS: probe.health?.host_os || peer.os,
+      });
+    } catch (err) {
+      setApiBasePath('');
+      throw err;
+    }
+  }, []);
+
+  // On the local dashboard, first ask the desktop shell to run the session in
+  // its own window; anything short of `opened: true` keeps today's in-window flow.
   const handleDirectRemoteAccessPeer = useCallback(
-    async (peer: TailnetPeer) => {
+    async (peer: TailnetPeer): Promise<string | undefined> => {
       const target = peer.dns_name || peer.tailnet_ips?.[0];
-      if (!target) {
-        throw new Error(`No reachable Tailscale address for ${peer.hostname}.`);
-      }
-      const probe = await api.probeRemoteHost(target);
-      if (!probe.reachable || !probe.proxy_prefix) {
-        throw new Error(
-          probe.error
-            ? `Could not reach ${peer.hostname} (${probe.error}). Make sure TailAssist is open on that computer.`
-            : `TailAssist is not running on ${peer.hostname}. Open TailAssist on that computer first.`,
-        );
-      }
-      const myName = localDisplayName();
-      setApiBasePath(probe.proxy_prefix);
-      try {
-        const resp = await api.directRemoteAccess({
-          display_name: myName,
-          direct_remote: true,
-        });
-        if (!resp.room_id || !resp.token) {
-          throw new Error('Remote device returned an incomplete session response.');
+      if (target && isLoopbackOrigin(window.location)) {
+        const label = peer.machine_name || peer.hostname || target;
+        const reply = await api.openViewerWindow({ target, label }).catch(() => null);
+        if (chooseRemoteAccessMode(true, reply) === 'new-window') {
+          return `Opened ${label} in a new window`;
         }
-        setGuestLink({
-          roomId: resp.room_id,
-          token: resp.token,
-          initialPin: resp.pin,
-          initialParticipantId: resp.participant.id,
-          initialApprovalState: resp.participant.approval_state,
-          initialDisplayName: resp.participant.display_name || myName,
-          knownIdentity: true,
-          directRemote: true,
-          proxyPrefix: probe.proxy_prefix,
-          remoteHostLabel: peer.machine_name || peer.hostname || probe.target || target,
-          remoteHostOS: probe.health?.host_os || peer.os,
-        });
-      } catch (err) {
-        setApiBasePath('');
-        throw err;
       }
+      await runDirectRemoteAccess(peer, localDisplayName());
+      return undefined;
     },
-    [localDisplayName],
+    [runDirectRemoteAccess, localDisplayName],
   );
+
+  const closeViewerWindow = useCallback(() => {
+    setViewerWindow((curr) => (curr ? { phase: 'closing', label: curr.label } : null));
+    window.close();
+    // Some browsers refuse to close a window; fall back to the normal dashboard.
+    window.setTimeout(() => setViewerWindow(null), 300);
+  }, []);
+
+  useEffect(() => {
+    if (!startupViewerTicket || viewerStartedRef.current) return;
+    viewerStartedRef.current = true;
+    let label = '';
+    void (async () => {
+      try {
+        const ticket = await api.exchangeViewerTicket(startupViewerTicket);
+        label = ticket.label || ticket.target;
+        setViewerWindow({ phase: 'connecting', label });
+        const [peerList, status] = await Promise.all([
+          api.getTailnetPeers(),
+          api.getTailnetStatus(),
+        ]);
+        const peer = findViewerPeer(peerList.peers ?? [], ticket.target);
+        if (!peer) {
+          throw new Error(`${label} is no longer one of your tailnet devices.`);
+        }
+        await runDirectRemoteAccess(peer, localNameFromStatus(status));
+        setViewerWindow({ phase: 'session', label });
+      } catch (err) {
+        const message =
+          err instanceof ApiError && err.status === 404
+            ? 'This window link has expired. Close it and choose Remote Access again.'
+            : err instanceof Error
+              ? err.message
+              : 'Unable to start remote access.';
+        setViewerWindow({ phase: 'error', label, message });
+      }
+    })();
+  }, [runDirectRemoteAccess]);
+
+  useEffect(() => {
+    if (!viewerWindow?.label) return;
+    const previous = document.title;
+    document.title = viewerDocumentTitle(viewerWindow.label);
+    return () => {
+      document.title = previous;
+    };
+  }, [viewerWindow?.label]);
 
   const handleConnectPeer = useCallback(
     async (peer: TailnetPeer) => {
@@ -520,6 +627,29 @@ export function App() {
       .map((participant) => ({ room, participant })),
   );
 
+  if (viewerWindow && viewerWindow.phase !== 'session') {
+    return (
+      <div className="flex h-dvh w-screen flex-col items-center justify-center gap-4 bg-canvas p-8 text-center text-ink">
+        {viewerWindow.phase === 'error' ? (
+          <>
+            <p className="max-w-md text-sm text-danger-text">{viewerWindow.message}</p>
+            <button
+              type="button"
+              onClick={closeViewerWindow}
+              className="ta-control-shadow inline-flex h-8 items-center rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover"
+            >
+              Close
+            </button>
+          </>
+        ) : viewerWindow.phase === 'connecting' ? (
+          <p className="text-sm text-ink-2">
+            {viewerWindow.label ? `Connecting to ${viewerWindow.label}…` : 'Connecting…'}
+          </p>
+        ) : null}
+      </div>
+    );
+  }
+
   // Guest browser links & in-app Desktop-to-Desktop connections enter the unified Meet + Remote Control studio.
   if (guestLink) {
     return (
@@ -546,6 +676,9 @@ export function App() {
             }
             window.history.replaceState({}, '', '/');
             setGuestLink(null);
+            if (viewerWindow) {
+              closeViewerWindow();
+            }
           }}
         />
       </Suspense>
@@ -704,14 +837,22 @@ export function App() {
               <span className="flex items-center gap-2">
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
-                    isOffline ? 'bg-danger' : health?.input_ready === false ? 'bg-warn' : 'bg-live'
+                    isOffline
+                      ? 'bg-danger'
+                      : controlLimit || health?.input_ready === false
+                        ? 'bg-warn'
+                        : 'bg-live'
                   }`}
                 />
-                {isOffline
-                  ? 'Unreachable'
-                  : health?.input_ready === false
-                    ? 'Setup needed'
-                    : 'Host ready'}
+                {isOffline ? (
+                  'Unreachable'
+                ) : controlLimit ? (
+                  <MacControlLimit limit={controlLimit} />
+                ) : health?.input_ready === false ? (
+                  'Setup needed'
+                ) : (
+                  'Host ready'
+                )}
               </span>
               {health?.host_os && (
                 <span className="font-mono text-[10.5px] text-ink-3">{health.host_os}</span>

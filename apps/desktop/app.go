@@ -15,6 +15,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/config"
 	"github.com/itsarvinddev/tailassist/internal/files"
 	"github.com/itsarvinddev/tailassist/internal/input"
+	"github.com/itsarvinddev/tailassist/internal/macunlock"
 	"github.com/itsarvinddev/tailassist/internal/notify"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
@@ -89,6 +90,7 @@ type DesktopApp struct {
 
 type desktopAppOptions struct {
 	OnUpdateReady     func()
+	OpenViewerWindow  func(ctx context.Context, url, title string) error
 	DisableTelemetry  bool
 	DisableOverlay    bool
 	EnableTailcat     bool
@@ -187,8 +189,10 @@ func newDesktopAppWithOptions(cfg config.Config, opts desktopAppOptions) *Deskto
 		funnelSrv = signaling.NewFunnelServer(node, guestMux, tailnet.DefaultFunnelAddr, logger)
 	}
 
-	fileMgr, _ := files.NewManager(cfg.TransfersDir(), cfg.MaxFileBytes)
-	if fileMgr != nil {
+	fileMgr, fileErr := files.NewManagerWithPolicy(cfg.TransfersDir(), cfg.MaxFileBytes, cfg.Staging)
+	if fileErr != nil {
+		logger.Warn("file transfer staging disabled", "error", fileErr)
+	} else {
 		fileMgr.SetDestinationDirs(files.ResolveDestinationDirs())
 	}
 
@@ -204,7 +208,12 @@ func newDesktopAppWithOptions(cfg config.Config, opts desktopAppOptions) *Deskto
 	updateApplier := updater.NewApplier(updater.ApplyConfig{Checker: updateChecker, RestartArgs: os.Args[1:]})
 	audioModels := audiomodels.NewManager(audiomodels.ManagerConfig{RootDir: cfg.AudioModelsDir()})
 
+	var macViewer macunlock.Viewer
+	if !opts.DisableOverlay {
+		macViewer = macunlock.New()
+	}
 	api := signaling.NewServer(signaling.ServerConfig{
+		MacViewer:            macViewer,
 		Version:              appVersion,
 		Manager:              rooms,
 		Node:                 node,
@@ -234,11 +243,15 @@ func newDesktopAppWithOptions(cfg config.Config, opts desktopAppOptions) *Deskto
 		Updater:             updateChecker,
 		UpdateApplier:       updateApplier,
 		OnUpdateReady:       opts.OnUpdateReady,
+		OpenViewerWindow:    opts.OpenViewerWindow,
 		EnableSecureDesktop: true,
+		SettingsDir:         cfg.DataDir,
 		AudioModels:         audioModels,
 		EnableNativeOverlay: !opts.DisableOverlay,
 	})
-	api.AttachWakeManager(wol.NewManager())
+	wakeMgr := wol.NewManager()
+	wakeMgr.Cache = wol.OpenPeerCache(wol.PeerCachePath(cfg.DataDir))
+	api.AttachWakeManager(wakeMgr)
 
 	guestMux.Handle("/api/", api.GuestHandler())
 	guestMux.Handle("/", webui.Handler())

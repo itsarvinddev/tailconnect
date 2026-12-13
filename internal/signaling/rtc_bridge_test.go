@@ -119,7 +119,7 @@ func TestEndToEndWebRTCPermissionGuardAndPanicCut(t *testing.T) {
 
 	controlCh := make(chan protocol.ControlMessage, 16)
 	guestRouter := rtc.NewDataChannelRouter()
-	_ = guestRouter.Register(rtc.ChannelControl, func(_ context.Context, _ string, payload []byte) error {
+	_ = guestRouter.Register(rtc.ChannelControl, func(_ context.Context, _, _ string, payload []byte) error {
 		var msg protocol.ControlMessage
 		if err := json.Unmarshal(payload, &msg); err == nil {
 			controlCh <- msg

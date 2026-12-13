@@ -1,6 +1,70 @@
 import { describe, expect, test } from 'bun:test';
 import type { DisplayInfo } from '@tailassist/protocol';
-import { computeMonitorLayout, formatDisplaySummary } from './displays';
+import {
+  computeMonitorLayout,
+  formatDisplaySummary,
+  localShareDisplay,
+  nextDisplaySelection,
+} from './displays';
+
+describe('Mac display selection', () => {
+  const panel = {
+    id: 'cg-1-0',
+    name: 'Built-in',
+    width: 1728,
+    height: 1117,
+    scale: 2,
+    primary: true,
+  };
+  const prepared = {
+    id: 'cg-7-912',
+    name: 'Virtual',
+    width: 1280,
+    height: 720,
+    scale: 1,
+    primary: false,
+  };
+  const status = {
+    display_server: 'quartz',
+    displays: [panel, prepared],
+    active_display_id: prepared.id,
+    streaming: false,
+  };
+  test('adopts preparation while the physical panel remains connected', () => {
+    expect(nextDisplaySelection(panel.id, panel.id, status)).toBe(prepared.id);
+    expect(nextDisplaySelection('display-0', undefined, status)).toBe(prepared.id);
+    // The next manual selection survives ordinary polls until the user shares.
+    expect(nextDisplaySelection(panel.id, prepared.id, status)).toBe(panel.id);
+    expect(nextDisplaySelection(panel.id, prepared.id, { ...status, streaming: true })).toBe(
+      prepared.id,
+    );
+  });
+  test('retains the original identity across lock and display renumbering', () => {
+    expect(nextDisplaySelection(prepared.id, prepared.id, { ...status, displays: [] })).toBe(
+      prepared.id,
+    );
+    expect(
+      nextDisplaySelection(panel.id, prepared.id, {
+        ...status,
+        recovering: true,
+        displays: [panel],
+      }),
+    ).toBe(prepared.id);
+    const member = { ...status, display_id: prepared.id };
+    expect(localShareDisplay(member)).toBe(prepared.id);
+    expect(
+      localShareDisplay({ ...member, displays: [panel, { ...prepared, id: 'cg-7-913' }] }),
+    ).toBeUndefined();
+    expect(localShareDisplay({ ...member, displays: [] })).toBeUndefined();
+  });
+  test('preserves primary defaults outside Mac display selection', () => {
+    expect(localShareDisplay(status)).toBe(panel.id);
+    expect(
+      localShareDisplay({ ...status, display_server: 'wayland', display_id: prepared.id }),
+    ).toBe(panel.id);
+    expect(localShareDisplay({ displays: [] })).toBe('display-0');
+  });
+});
 
 describe('computeMonitorLayout', () => {
   test('lays out a single ultrawide monitor filling 100% of the canvas', () => {

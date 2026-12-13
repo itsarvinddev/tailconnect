@@ -142,11 +142,10 @@ type WindowsCapturer struct {
 	cancel        context.CancelFunc
 	done          chan struct{}
 	nativeSession *winNativeBridgeSession
-	audio         *audioPipeline
-	exclusion     audioExclusion
 	showCursor    bool
 	lastOpts      *CaptureOptions
 	probeAt       time.Time
+	probePath     string
 	hasDDAGrab    bool
 	h264Encoder   string
 	h265Encoder   string
@@ -167,7 +166,7 @@ func (c *WindowsCapturer) BackendName() string { return "windows-dxgi-mediafound
 
 func (c *WindowsCapturer) probeRuntime(ctx context.Context, ffmpegPath string) (ddagrab bool, h264Enc string, h265Enc string, h265HDR bool, audioBackend string, audioReady bool) {
 	c.mu.Lock()
-	if !c.probeAt.IsZero() && time.Since(c.probeAt) < winProbeCacheTTL {
+	if c.probePath == ffmpegPath && !c.probeAt.IsZero() && time.Since(c.probeAt) < winProbeCacheTTL {
 		d, e, e5, h10, ab, ar := c.hasDDAGrab, c.h264Encoder, c.h265Encoder, c.nativeHEVC10, c.audioBackend, c.audioReady
 		c.mu.Unlock()
 		return d, e, e5, h10, ab, ar
@@ -187,22 +186,22 @@ func (c *WindowsCapturer) probeRuntime(ctx context.Context, ffmpegPath string) (
 		eCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 		encOut, _ := eCmd.CombinedOutput()
 		eCancel()
-		encStr := string(encOut)
-		h264Enc = selectWindowsH264Encoder(encStr)
-		for _, cand := range selectWindowsHEVCEncoders(encStr) {
-			if verifyHEVCEncoderProfile(ctx, ffmpegPath, cand, false) == nil {
-				h265Enc = cand
-				break
-			}
-		}
-	} else {
-		h264Enc = "h264_mf"
+		h264Enc, h265Enc = selectWindowsEncoders(string(encOut), func(encoder string) bool {
+			probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(probeCtx, ffmpegPath, windowsEncoderProbeArgs(encoder)...)
+			cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+			return cmd.Run() == nil
+		})
 	}
 	audioBackend, audioReady = probePlatformAudio(ctx)
 	nativePath := resolveWindowsNativeCaptureHelper()
 	nativeProbe, nativeOK := probeWindowsNativeHelper(ctx, nativePath)
 	if !nativeOK {
 		nativePath = ""
+	}
+	if ctx.Err() != nil {
+		return ddagrab, h264Enc, h265Enc, false, audioBackend, audioReady
 	}
 
 	c.mu.Lock()
@@ -215,6 +214,7 @@ func (c *WindowsCapturer) probeRuntime(ctx context.Context, ffmpegPath string) (
 	c.nativeHEVC10 = nativeOK && nativeProbe.HEVC10Bit
 	c.audioBackend = audioBackend
 	c.audioReady = audioReady
+	c.probePath = ffmpegPath
 	c.probeAt = time.Now()
 	c.mu.Unlock()
 	return ddagrab, h264Enc, h265Enc, nativeOK && nativeProbe.HEVC10Bit, audioBackend, audioReady
@@ -257,14 +257,19 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 	if !nativeReady && ffmpegErr != nil {
 		hint = "Install the TailAssist Windows package (includes tailassist-win-capture.exe for DXGI/GDI Media Foundation capture) or place ffmpeg.exe beside tailassist-desktop.exe."
 	}
+	var exclusionMode string
+	var excludedPID int
+	if audioReady && audioBackend == winLoopbackBackend {
+		exclusionMode, excludedPID = winLoopbackMode, os.Getpid()
+	}
 	return CaptureCapabilities{
 		Backend:            c.BackendName(),
 		DisplayServer:      displayServer,
 		HardwareEncoders:   encoders,
 		AudioBackend:       audioBackend,
 		AudioReady:         audioReady,
-		AudioExclusionMode: "wasapi-exclude-process-tree",
-		ExcludedPID:        os.Getpid(),
+		AudioExclusionMode: exclusionMode,
+		ExcludedPID:        excludedPID,
 		CaptureReady:       nativeReady || ffmpegErr == nil,
 		HEVCSupported:      nativeHEVC || h265Enc != "",
 		HDRSupported:       nativeHEVC10,
@@ -341,11 +346,11 @@ func enumerateWindowsMonitors() []DisplayInfo {
 	return orderWindowsDisplays(displays)
 }
 
-// BuildAudioExclusion configures WASAPI AUDIOCLIENT_PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
-// targeting TailAssist's own PID so Meet voice audio never echoes into desktop capture.
+// BuildAudioExclusion describes the requested process loopback policy. The
+// capabilities probe reports whether the active backend can enforce it.
 func (c *WindowsCapturer) BuildAudioExclusion(_ context.Context, cfg AudioCaptureConfig) AudioExclusionPlan {
 	return AudioExclusionPlan{
-		Mode:         "wasapi-exclude-process-tree",
+		Mode:         winLoopbackMode,
 		ExcludedPIDs: NormalizedExcludedPIDs(cfg),
 	}
 }
@@ -367,6 +372,9 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 
 	ffmpegPath, ffmpegErr := resolveWindowsFFmpeg()
 	ddagrab, h264Enc, h265Enc, _, _, _ := c.probeRuntime(ctx, ffmpegPath)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	c.mu.Lock()
 	nativeHelper := c.nativeHelper
@@ -414,7 +422,7 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 			}
 		}
 	}
-	useH264 := reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && !opts.AllowTestPattern)
+	useH264 := reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && !opts.AllowTestPattern && h264Enc != "")
 	maxW, maxH := opts.EffectiveMaxBounds()
 
 	showCursor := opts.ShowCursorEnabled()
@@ -442,6 +450,15 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	startFFmpeg := func(curSpec windowsCaptureArgSpec) (*exec.Cmd, io.ReadCloser, error) {
+		if wantHDR {
+			return nil, nil, fmt.Errorf("HDR capture requires the native Windows capture helper")
+		}
+		if useH265 && h265Enc == "" {
+			return nil, nil, fmt.Errorf("HEVC encoder unavailable")
+		}
+		if useH264 && h264Enc == "" {
+			return nil, nil, fmt.Errorf("H.264 encoder unavailable")
+		}
 		cmd := exec.CommandContext(runCtx, ffmpegPath, buildWindowsCaptureArgs(curSpec)...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 		stdout, pipeErr := cmd.StdoutPipe()
@@ -510,38 +527,7 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 	c.lastOpts = &optsCopy
 	c.mu.Unlock()
 
-	// Start audio asynchronously tied to runCtx so Stop() cancels probing
-	// immediately and done is always closed cleanly without stalling.
-	audioDone := make(chan struct{})
-	go func() {
-		defer close(audioDone)
-		audioCtx, audioCancel := context.WithCancel(runCtx)
-		defer audioCancel()
-		stopWatch := context.AfterFunc(ctx, audioCancel)
-		defer stopWatch()
-
-		audioProc, exclusion := startPlatformAudio(audioCtx, opts)
-		if audioProc == nil && exclusion == nil {
-			return
-		}
-		c.mu.Lock()
-		active := c.running && c.done == done && runCtx.Err() == nil
-		if active {
-			c.audio = audioProc
-			c.exclusion = exclusion
-		}
-		c.mu.Unlock()
-		if !active {
-			audioProc.stop()
-			if exclusion != nil {
-				exclusion.restore(context.Background())
-			}
-			return
-		}
-		if exclusion != nil {
-			keepExclusionApplied(runCtx, exclusion)
-		}
-	}()
+	audioDone := startCaptureAudio(ctx, runCtx, opts)
 
 	defaultDur := time.Second / time.Duration(fps)
 	go func() {
@@ -550,24 +536,12 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 			cancel()
 			<-audioDone
 			c.mu.Lock()
-			var (
-				audioProc *audioPipeline
-				exclusion audioExclusion
-			)
 			if c.done == done {
 				c.running = false
 				c.cancel = nil
 				c.nativeSession = nil
-				audioProc = c.audio
-				exclusion = c.exclusion
-				c.audio = nil
-				c.exclusion = nil
 			}
 			c.mu.Unlock()
-			audioProc.stop()
-			if exclusion != nil {
-				exclusion.restore(context.Background())
-			}
 		}()
 
 		var lastFrameAt time.Time
@@ -589,7 +563,12 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 		}
 
 		runStream := func(curCmd *exec.Cmd, curStdout io.ReadCloser) (framesEmitted int) {
-			defer func() { _ = curCmd.Wait() }()
+			// A malformed access unit can stop the reader while FFmpeg is
+			// still writing. Terminate before Wait so fallback cannot block.
+			defer func() {
+				_ = curCmd.Process.Kill()
+				_ = curCmd.Wait()
+			}()
 			if useH264 || useH265 {
 				codec := "h264"
 				if useH265 {
@@ -702,11 +681,7 @@ func (c *WindowsCapturer) Stop() error {
 	cancel := c.cancel
 	done := c.done
 	nativeSess := c.nativeSession
-	audioProc := c.audio
-	exclusion := c.exclusion
 	c.nativeSession = nil
-	c.audio = nil
-	c.exclusion = nil
 	c.mu.Unlock()
 	if nativeSess != nil {
 		_ = nativeSess.sendControl(winNativeControlCommand{Kind: "stop"})
@@ -721,10 +696,6 @@ func (c *WindowsCapturer) Stop() error {
 		}
 	}
 
-	audioProc.stop()
-	if exclusion != nil {
-		exclusion.restore(context.Background())
-	}
 	return nil
 }
 
@@ -755,6 +726,31 @@ func (c *WindowsCapturer) TuneCapture(bitrateKbps, targetFPS int) error {
 		return nil
 	}
 	return sess.Tune(bitrateKbps, targetFPS)
+}
+
+// Tune implements LiveTuner while the native DXGI/MediaFoundation helper is
+// running. The ffmpeg fallback cannot retune in place and reports
+// ErrNotImplemented so the caller can decide whether to restart it.
+func (c *WindowsCapturer) Tune(fps, bitrateKbps int) error {
+	c.mu.Lock()
+	sess := c.nativeSession
+	c.mu.Unlock()
+	if sess == nil {
+		return ErrNotImplemented
+	}
+	if fps <= 0 {
+		fps = 60
+	}
+	if fps > 120 {
+		fps = 120
+	}
+	if bitrateKbps <= 0 {
+		bitrateKbps = 6000
+	}
+	if bitrateKbps > 40000 {
+		bitrateKbps = 40000
+	}
+	return sess.Tune(bitrateKbps, fps)
 }
 
 // SetShowCursor updates whether the Windows host OS cursor is drawn into the

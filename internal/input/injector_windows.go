@@ -496,6 +496,17 @@ type serviceInjector struct {
 	lastBackend inputBackend
 }
 
+// AllowPeerEvent applies the secure-desktop rule to the peer that sent ev.
+// The service lease is shared by everyone in control, so without this a
+// viewer who may not unlock could type while another viewer's full lease is
+// held.
+func (i *serviceInjector) AllowPeerEvent(guard *PermissionGuard, peerID string, ev protocol.InputEvent) bool {
+	if !i.client.Active() || !windowsservice.NeedsSecureDesktop() {
+		return true
+	}
+	return SecureDesktopEventAllowed(guard != nil && guard.HoldsUnlockGrant(peerID), ev)
+}
+
 func (i *serviceInjector) BackendName() string   { return i.native.BackendName() }
 func (i *serviceInjector) Probe() (bool, string) { return i.native.Probe() }
 func (i *serviceInjector) getLastBackend() inputBackend {

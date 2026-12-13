@@ -16,13 +16,20 @@ import (
 type secureDesktopFixture struct {
 	mu         sync.Mutex
 	active     bool
+	mode       string
+	acquires   int
+	revokes    int
 	configured int
 }
 
 func (f *secureDesktopFixture) status(context.Context) secureDesktopStatus {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return secureDesktopStatus{Supported: true, Active: f.active}
+	control := "none"
+	if f.active {
+		control = f.mode
+	}
+	return secureDesktopStatus{Supported: true, Active: f.active, LockedControl: control}
 }
 func (f *secureDesktopFixture) configure(context.Context, string) error {
 	f.mu.Lock()
@@ -30,17 +37,33 @@ func (f *secureDesktopFixture) configure(context.Context, string) error {
 	f.configured++
 	return nil
 }
-func (f *secureDesktopFixture) acquire(context.Context) error {
+func (f *secureDesktopFixture) acquire(_ context.Context, mode string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.active = true
+	// Like the helper, a lease cannot change mode.
+	if f.active && f.mode != mode {
+		f.active = false
+		f.revokes++
+	}
+	if !f.active {
+		f.acquires++
+	}
+	f.active, f.mode = true, mode
 	return nil
 }
 func (f *secureDesktopFixture) revoke(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.active {
+		f.revokes++
+	}
 	f.active = false
 	return nil
+}
+func (f *secureDesktopFixture) state() (bool, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.active, f.mode
 }
 func (*secureDesktopFixture) wrapInjector(i input.Injector) input.Injector     { return i }
 func (*secureDesktopFixture) wrapCapturer(c capture.Capturer) capture.Capturer { return c }
@@ -130,5 +153,60 @@ func TestSecureDesktopLeaseFollowsApprovedHostGrantAndPanic(t *testing.T) {
 		if p.Role != protocol.RoleHost && p.InputGranted {
 			t.Fatal("Panic Cut retained manager grant")
 		}
+	}
+}
+
+type protectedDesktopFixture struct {
+	secureDesktopFixture
+	captureBlocked bool
+}
+
+func (f *protectedDesktopFixture) blockLockedCapture(_ context.Context, blocked bool) {
+	f.mu.Lock()
+	f.captureBlocked = blocked
+	f.mu.Unlock()
+}
+
+func (*protectedDesktopFixture) requiresExplicitControl() {}
+
+func TestLockedLeaseExcludesAutomaticControlAndDisconnectedPeers(t *testing.T) {
+	s := NewServer(ServerConfig{})
+	f := &protectedDesktopFixture{}
+	s.secureDesktop = f
+	defer s.Close()
+	room, err := s.manager.CreateRoom(protocol.CreateRoomRequest{Mode: protocol.RoomModeGuestFunnel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := joinCredentialFixture(t, s, room, "Controller").Participant.ID
+	if _, err = s.manager.ApproveParticipant(room.ID, protocol.ApproveParticipantRequest{ParticipantID: peer, GrantInput: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.inputGuard.GrantDesktopOnly(peer)
+	s.refreshSecureDesktopLease()
+	if f.active || !s.inputGuard.CanInject(peer) {
+		t.Fatal("automatic control did not stay on the ordinary desktop")
+	}
+	s.inputGuard.Grant(peer)
+	s.refreshSecureDesktopLease()
+	if !f.active {
+		t.Fatal("explicit approved control failed to acquire lease")
+	}
+	if !s.inputGuard.DropLockedGrant(peer) {
+		t.Fatal("missing locked grant")
+	}
+	s.refreshSecureDesktopLease()
+	if f.active || !s.inputGuard.CanInject(peer) {
+		t.Fatal("reconnect grace retained locked control or lost ordinary grant")
+	}
+	s.inputGuard.Grant(peer)
+	s.refreshSecureDesktopLease()
+	if !f.active {
+		t.Fatal("fresh approval did not reactivate the lease")
+	}
+	s.removeDepartedParticipant(t.Context(), room.ID, peer, "direct_disconnect")
+	s.refreshSecureDesktopLease()
+	if f.active || s.inputGuard.CanInject(peer) || s.inputGuard.DropLockedGrant(peer) {
+		t.Fatal("departed peer retained control")
 	}
 }

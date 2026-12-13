@@ -246,3 +246,34 @@ func unsetEnv(t *testing.T, key string) {
 		_ = os.Unsetenv(key)
 	})
 }
+
+func TestStagingEnvironment(t *testing.T) {
+	values := map[string]string{
+		"TAILASSIST_STAGING_MAX_BYTES":        "8388608",
+		"TAILASSIST_STAGING_MAX_TRANSFERS":    "50",
+		"TAILASSIST_STAGING_IDLE_TTL":         "20m",
+		"TAILASSIST_STAGING_COMPLETED_TTL":    "2h",
+		"TAILASSIST_STAGING_CLEANUP_INTERVAL": "30s",
+	}
+	for k, v := range values {
+		t.Setenv(k, v)
+	}
+	cfg, err := LoadFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cfg.Staging
+	if p.MaxBytes != 8<<20 || p.MaxTransfers != 50 || p.IdleTTL != 20*time.Minute || p.CompletedTTL != 2*time.Hour || p.CleanupInterval != 30*time.Second {
+		t.Fatalf("policy = %+v", p)
+	}
+	for key := range values {
+		t.Run(key, func(t *testing.T) {
+			for _, v := range []string{"0", "-1", "100ns", "invalid"} {
+				t.Setenv(key, v)
+				if _, err := LoadFromEnv(); err == nil {
+					t.Errorf("accepted %s=%q", key, v)
+				}
+			}
+		})
+	}
+}

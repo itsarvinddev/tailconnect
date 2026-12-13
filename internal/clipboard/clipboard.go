@@ -7,6 +7,7 @@
 package clipboard
 
 import (
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -87,7 +88,13 @@ type LoopGuard struct {
 	maxBytes int64
 	ttl      time.Duration
 	now      func() time.Time
-	seen     map[loopGuardKey]time.Time
+	seen     map[loopGuardKey]*list.Element
+	order    list.List // oldest first, including entries with identical deadlines
+}
+
+type guardEntry struct {
+	key     loopGuardKey
+	expires time.Time
 }
 
 type loopGuardKey struct {
@@ -119,13 +126,13 @@ func NewLoopGuard(cfg LoopGuardConfig) *LoopGuard {
 		cfg.TTL = 10 * time.Second
 	}
 	if cfg.Now == nil {
-		cfg.Now = func() time.Time { return time.Now().UTC() }
+		cfg.Now = time.Now
 	}
 	return &LoopGuard{
 		maxBytes: cfg.MaxBytes,
 		ttl:      cfg.TTL,
 		now:      cfg.Now,
-		seen:     make(map[loopGuardKey]time.Time),
+		seen:     make(map[loopGuardKey]*list.Element),
 	}
 }
 
@@ -165,49 +172,43 @@ func (g *LoopGuard) CheckAndRecord(item Item) (string, error) {
 
 	key := clipboardLoopKey(item)
 	digest := hex.EncodeToString(key.digest[:])
-	now := g.now()
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
-
-	if exp, ok := g.seen[key]; ok && now.Before(exp) {
+	now := g.now()
+	elem := g.seen[key]
+	if elem != nil && now.Before(elem.Value.(*guardEntry).expires) {
 		return digest, ErrLoopSuppressed
 	}
-	if len(g.seen) >= 32 {
-		g.pruneLocked(now)
-	}
-	if len(g.seen) >= maxLoopGuardEntries {
-		// Evict oldest entry so sustained clipboard churn stays bounded in O(1) memory.
-		var oldestKey loopGuardKey
-		foundOldest := false
-		var oldestExp time.Time
-		for k, exp := range g.seen {
-			if !foundOldest || exp.Before(oldestExp) {
-				oldestKey = k
-				oldestExp = exp
-				foundOldest = true
-			}
-		}
-		if foundOldest {
-			delete(g.seen, oldestKey)
-		}
-	}
-	g.seen[key] = now.Add(g.ttl)
-	return digest, nil
-}
 
-func (g *LoopGuard) pruneLocked(now time.Time) {
-	for k, exp := range g.seen {
-		if !now.Before(exp) {
-			delete(g.seen, k)
+	// All entries have the same TTL. Reuse an expired slot or the oldest
+	// slot at capacity. A lookup always checks its own deadline, so there
+	// is no need to scan the other keys, even after a long idle period.
+	if elem == nil {
+		oldest := g.order.Front()
+		if oldest != nil && (len(g.seen) == maxLoopGuardEntries || !now.Before(oldest.Value.(*guardEntry).expires)) {
+			elem = oldest
 		}
 	}
+	if elem == nil {
+		elem = g.order.PushBack(&guardEntry{})
+	} else {
+		delete(g.seen, elem.Value.(*guardEntry).key)
+		g.order.MoveToBack(elem)
+	}
+	*elem.Value.(*guardEntry) = guardEntry{key: key, expires: now.Add(g.ttl)}
+	g.seen[key] = elem
+	return digest, nil
 }
 
 // Forget permits a retry after an OS clipboard write failed. Failed writes
 // must not poison the deduplication window.
 func (g *LoopGuard) Forget(item Item) {
+	key := clipboardLoopKey(item)
 	g.mu.Lock()
-	delete(g.seen, clipboardLoopKey(item))
+	if elem := g.seen[key]; elem != nil {
+		delete(g.seen, key)
+		g.order.Remove(elem)
+	}
 	g.mu.Unlock()
 }

@@ -1,6 +1,7 @@
 package signaling
 
 import (
+	"context"
 	"encoding/json"
 	"time"
 
@@ -15,11 +16,16 @@ const (
 	// adaptiveCaptureTuneInterval rate-limits native encoder restarts, which
 	// briefly interrupt the stream.
 	adaptiveCaptureTuneInterval = 10 * time.Second
+	// hostRefreshCacheTTL bounds how often the display backend is queried for
+	// the shared display's refresh rate.
+	hostRefreshCacheTTL = 30 * time.Second
 )
 
-// adaptiveRoomState holds one room's ladder hysteresis plus its last applied rung.
+// adaptiveRoomState holds one room's ladder hysteresis plus its last applied
+// rung and the display refresh bucket each viewer reported.
 type adaptiveRoomState struct {
-	state rtc.AdaptiveState
+	state         rtc.AdaptiveState
+	viewerRefresh map[string]int
 }
 
 // startAdaptiveLoop begins periodic evaluation of the bandwidth ladder. It is a
@@ -34,13 +40,16 @@ func (s *Server) startAdaptiveLoop() {
 		return
 	}
 	stop := make(chan struct{})
+	done := make(chan struct{})
 	s.adaptiveStop = stop
+	s.adaptiveDone = done
 	if s.adaptive == nil {
 		s.adaptive = make(map[string]*adaptiveRoomState)
 	}
 	s.adaptiveMu.Unlock()
 
 	go func() {
+		defer close(done)
 		ticker := time.NewTicker(adaptiveTick)
 		defer ticker.Stop()
 		for {
@@ -48,6 +57,7 @@ func (s *Server) startAdaptiveLoop() {
 			case <-stop:
 				return
 			case <-ticker.C:
+				s.expireRooms(context.Background())
 				s.evaluateAdaptive()
 			}
 		}
@@ -60,7 +70,16 @@ func (s *Server) stopAdaptiveLoop() {
 		close(s.adaptiveStop)
 		s.adaptiveStop = nil
 	}
-	s.adaptive = nil
+	done := s.adaptiveDone
+	s.adaptiveMu.Unlock()
+	if done != nil {
+		<-done
+	}
+	s.adaptiveMu.Lock()
+	if s.adaptiveDone == done {
+		s.adaptiveDone = nil
+		s.adaptive = nil
+	}
 	s.adaptiveMu.Unlock()
 }
 
@@ -80,26 +99,30 @@ func (s *Server) evaluateAdaptive() {
 	for _, roomID := range s.rtc.ActiveRoomIDs() {
 		active[roomID] = struct{}{}
 
-		stats := s.rtc.StatsForRoom(roomID)
+		stats := s.rtc.ViewerStatsForRoom(roomID)
 		if len(stats) == 0 {
 			continue
 		}
-		roomSharing := nativeCapturing || s.rtc.RoomHasScreenPublisher(roomID)
-		if roomSharing && mediaPathCongested(stats) {
+		publisher := s.rtc.RoomHasScreenPublisher(roomID)
+		if (nativeCapturing || publisher) && mediaPathCongested(stats) {
 			congested = true
 		}
-		decision := s.decideAdaptive(roomID, stats, now)
-		if !decision.Changed {
+		// A browser publisher captures at most 30 fps, so a higher rung would
+		// only raise its bitrate ceiling.
+		refresh := rtc.RefreshHz60
+		if !publisher {
+			refresh = s.roomRefreshCeiling(roomID, stats, now)
+		}
+		decision := s.decideAdaptiveWithRefresh(roomID, stats, refresh, now)
+		if publisher {
+			if decision.Changed {
+				s.sendPublisherQualityOverride(roomID, decision.Profile, now)
+			}
 			continue
 		}
 
-		if s.rtc.RoomHasScreenPublisher(roomID) {
-			s.sendPublisherQualityOverride(roomID, decision.Profile, now)
-			continue
-		}
-
-		// Native capture is one encoder shared by every room, so the most
-		// constrained room wins.
+		// A steady slow room still constrains the shared encoder. Recomputing
+		// every tick also retries a rate-limited tune and handles departures.
 		if nativeTarget == nil || rtc.ProfileRank(decision.Profile) < rtc.ProfileRank(*nativeTarget) {
 			profile := decision.Profile
 			nativeTarget = &profile
@@ -128,7 +151,7 @@ func (s *Server) evaluateAdaptive() {
 // paths must NOT throttle file transfers down to a crawl.
 func mediaPathCongested(stats []rtc.QualityStats) bool {
 	for _, st := range stats {
-		if st.RTTMillis >= 200 || st.PacketLossRatio >= 0.04 {
+		if st.VideoBackpressured || st.RTTMillis >= 200 || st.PacketLossRatio >= 0.04 {
 			return true
 		}
 	}
@@ -136,8 +159,16 @@ func mediaPathCongested(stats []rtc.QualityStats) bool {
 }
 
 func (s *Server) decideAdaptive(roomID string, stats []rtc.QualityStats, now time.Time) rtc.AdaptiveDecision {
+	return s.decideAdaptiveWithRefresh(roomID, stats, rtc.RefreshHz60, now)
+}
+
+func (s *Server) decideAdaptiveWithRefresh(roomID string, stats []rtc.QualityStats, refreshHz int, now time.Time) rtc.AdaptiveDecision {
 	s.adaptiveMu.Lock()
 	defer s.adaptiveMu.Unlock()
+	return s.adaptiveRoomLocked(roomID).state.DecideWithRefresh(stats, refreshHz, now)
+}
+
+func (s *Server) adaptiveRoomLocked(roomID string) *adaptiveRoomState {
 	if s.adaptive == nil {
 		s.adaptive = make(map[string]*adaptiveRoomState)
 	}
@@ -146,7 +177,81 @@ func (s *Server) decideAdaptive(roomID string, stats []rtc.QualityStats, now tim
 		state = &adaptiveRoomState{}
 		s.adaptive[roomID] = state
 	}
-	return state.state.Decide(stats, now)
+	return state
+}
+
+// noteViewerRefresh records the display refresh bucket a viewer reported.
+// Only exact 60, 90 or 120 values are accepted; anything else is ignored.
+func (s *Server) noteViewerRefresh(roomID, peerID string, hz int) {
+	if roomID == "" || peerID == "" || !rtc.ValidViewerRefreshHz(hz) {
+		return
+	}
+	s.adaptiveMu.Lock()
+	defer s.adaptiveMu.Unlock()
+	state := s.adaptiveRoomLocked(roomID)
+	if state.viewerRefresh == nil {
+		state.viewerRefresh = make(map[string]int)
+	}
+	state.viewerRefresh[peerID] = hz
+}
+
+// roomRefreshCeiling is the lower of the host display refresh and the slowest
+// connected viewer's reported refresh. Viewers that reported nothing count as
+// 60 Hz, so rooms with older viewers keep the 60 fps top rung.
+func (s *Server) roomRefreshCeiling(roomID string, stats []rtc.QualityStats, now time.Time) int {
+	if len(stats) == 0 {
+		return rtc.RefreshHz60
+	}
+	viewer := rtc.RefreshHz120
+	s.adaptiveMu.Lock()
+	state := s.adaptive[roomID]
+	for _, st := range stats {
+		hz := 0
+		if state != nil {
+			hz = state.viewerRefresh[st.PeerID]
+		}
+		if hz == 0 {
+			hz = rtc.RefreshHz60
+		}
+		viewer = min(viewer, hz)
+	}
+	s.adaptiveMu.Unlock()
+	if viewer <= rtc.RefreshHz60 {
+		return rtc.RefreshHz60
+	}
+	return min(viewer, s.hostDisplayRefreshHz(now))
+}
+
+// hostDisplayRefreshHz returns the shared host display's refresh bucket,
+// treating an unknown rate as 60 Hz.
+func (s *Server) hostDisplayRefreshHz(now time.Time) int {
+	s.hostRefreshMu.Lock()
+	if !s.hostRefreshAt.IsZero() && now.Sub(s.hostRefreshAt) < hostRefreshCacheTTL {
+		hz := s.hostRefreshHz
+		s.hostRefreshMu.Unlock()
+		return hz
+	}
+	s.hostRefreshMu.Unlock()
+
+	hz := rtc.RefreshHz60
+	if s.displayManager != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if d, err := s.sharedManagedDisplay(ctx); err == nil {
+			hz = rtc.BucketRefreshHz(d.Current.RefreshHz)
+		}
+		cancel()
+	}
+	s.hostRefreshMu.Lock()
+	s.hostRefreshHz = hz
+	s.hostRefreshAt = now
+	s.hostRefreshMu.Unlock()
+	return hz
+}
+
+func (s *Server) invalidateHostRefresh() {
+	s.hostRefreshMu.Lock()
+	s.hostRefreshAt = time.Time{}
+	s.hostRefreshMu.Unlock()
 }
 
 func (s *Server) pruneAdaptiveState(active map[string]struct{}) {
@@ -187,8 +292,8 @@ func (s *Server) hasAnyActiveRemoteControl() bool {
 	if s.manager == nil {
 		return false
 	}
-	for _, rm := range s.manager.ListRooms() {
-		if !rm.Closed && s.hasActiveRemoteControl(rm.ID) {
+	for _, roomID := range s.manager.activeRoomIDs() {
+		if s.hasActiveRemoteControl(roomID) {
 			return true
 		}
 	}
@@ -210,29 +315,36 @@ func (s *Server) tuneNativeCapture(profile rtc.VideoProfile, now time.Time, manu
 	req := s.captureReq
 	allowTest := s.captureAllowTest
 	s.captureMu.RUnlock()
+	// Keep an explicitly requested calibration stream at the requested rate.
+	// An automatic rung change would restart ffmpeg and skew the sample.
+	// Implicit headless fallback and manual overrides still use the ladder.
+	if req.AllowTestPattern && !manual {
+		return
+	}
 	if req.DisplayID == "" && req.TargetFPS == 0 && req.BitrateKbps == 0 {
 		// Capture was never started through the API; nothing to replay.
 		return
-	}
-
-	if !manual {
-		s.adaptiveMu.Lock()
-		if !s.lastCaptureTune.IsZero() && now.Sub(s.lastCaptureTune) < adaptiveCaptureTuneInterval {
-			s.adaptiveMu.Unlock()
-			return
-		}
-		s.lastCaptureTune = now
-		s.adaptiveMu.Unlock()
-	} else {
-		s.adaptiveMu.Lock()
-		s.lastCaptureTune = now
-		s.adaptiveMu.Unlock()
 	}
 
 	targetMaxW, targetMaxH := profile.MaxWidth, profile.MaxHeight
 	if !s.desiredNativeResolution() && (targetMaxW > 1920 || targetMaxH > 1080) {
 		targetMaxW, targetMaxH = 1920, 1080
 	}
+	resUnchanged := (targetMaxW == req.MaxWidth && targetMaxH == req.MaxHeight) || (req.MaxWidth == 0 && targetMaxW == 3840)
+	_, live := s.capturer.(capture.LiveTuner)
+	_, resTuner := s.capturer.(capture.ResolutionTuner)
+	if !manual && profile.TargetFPS == req.TargetFPS && profile.BitrateKbps == req.BitrateKbps &&
+		(resUnchanged || (live && !resTuner)) {
+		return
+	}
+
+	s.adaptiveMu.Lock()
+	if !manual && !s.lastCaptureTune.IsZero() && now.Sub(s.lastCaptureTune) < adaptiveCaptureTuneInterval {
+		s.adaptiveMu.Unlock()
+		return
+	}
+	s.lastCaptureTune = now
+	s.adaptiveMu.Unlock()
 
 	if rt, ok := s.capturer.(capture.ResolutionTuner); ok {
 		if err := rt.TuneWithResolution(profile.TargetFPS, profile.BitrateKbps, targetMaxW, targetMaxH); err == nil {
@@ -246,7 +358,6 @@ func (s *Server) tuneNativeCapture(profile rtc.VideoProfile, now time.Time, manu
 		}
 	}
 
-	resUnchanged := (targetMaxW == req.MaxWidth && targetMaxH == req.MaxHeight) || (req.MaxWidth == 0 && targetMaxW == 3840)
 	if tuner, ok := s.capturer.(capture.LiveTuner); ok && (resUnchanged || !manual) {
 		if err := tuner.Tune(profile.TargetFPS, profile.BitrateKbps); err == nil {
 			s.captureMu.Lock()
@@ -283,19 +394,11 @@ func (s *Server) adaptiveSnapshot(roomID string) (rtc.VideoProfile, bool) {
 }
 
 // applyManualQualityOverride applies a viewer's explicit quality preference
-// ("auto", "high", "balanced", "low", "clarity") to the room's adaptive state
+// ("auto", "ultra", "high", "balanced", "saver", "low", "clarity") to the room's adaptive state
 // and immediately updates the active browser publisher or native capturer.
 func (s *Server) applyManualQualityOverride(roomID, requested string, now time.Time) string {
 	s.adaptiveMu.Lock()
-	if s.adaptive == nil {
-		s.adaptive = make(map[string]*adaptiveRoomState)
-	}
-	state, ok := s.adaptive[roomID]
-	if !ok {
-		state = &adaptiveRoomState{}
-		s.adaptive[roomID] = state
-	}
-	decision, applied := state.state.SetOverride(requested, now)
+	decision, applied := s.adaptiveRoomLocked(roomID).state.SetOverride(requested, now)
 	s.adaptiveMu.Unlock()
 
 	if decision.Changed && s.rtc != nil {

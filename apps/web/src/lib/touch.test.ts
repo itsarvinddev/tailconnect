@@ -18,11 +18,12 @@ function rect(left: number, top: number, width: number, height: number): DOMRect
 }
 
 /** Minimal TouchEvent stand-in — the controller only reads `touches`. */
-function touchEvent(points: Array<[number, number]>): TouchEvent {
+function touchEvent(points: Array<[number, number]>, timeStamp?: number): TouchEvent {
   const touches = points.map(([x, y], identifier) => ({ identifier, clientX: x, clientY: y }));
   return {
     touches: touches as unknown as TouchList,
     changedTouches: touches as unknown as TouchList,
+    timeStamp,
   } as unknown as TouchEvent;
 }
 
@@ -282,5 +283,45 @@ describe('TouchController — three fingers and teardown', () => {
     direct.controller.handleTouchStart(touchEvent([[500, 500]]));
     direct.controller.handleTouchMove(touchEvent([[30, 500]]));
     expect(direct.pans).toHaveLength(0);
+  });
+});
+
+describe('TouchController — trackpad acceleration', () => {
+  function swipe(mode: 'trackpad' | 'direct', stepPx: number, stepMs: number): number {
+    const { controller, sent } = harness(mode);
+    controller.handleTouchStart(touchEvent([[100, 500]], 1000));
+    let x = 100;
+    let t = 1000;
+    for (let i = 0; i < 10; i += 1) {
+      x += stepPx;
+      t += stepMs;
+      controller.handleTouchMove(touchEvent([[x, 500]], t));
+    }
+    const all = moves(sent);
+    return (all[all.length - 1] as { x: number }).x;
+  }
+
+  test('slow movement stays 1:1', () => {
+    // 2 px per 16 ms is well under the acceleration threshold; the first
+    // 10 px are the tap slop and never move the cursor.
+    expect(swipe('trackpad', 2, 16)).toBeCloseTo(0.5 + 10 / 1000, 4);
+  });
+
+  test('a fast swipe travels further than the finger', () => {
+    // 300 px of finger travel on a 1000 px stage.
+    const travelled = swipe('trackpad', 30, 8) - 0.5;
+    expect(travelled).toBeGreaterThan(0.45);
+  });
+
+  test('direct mode is never accelerated', () => {
+    expect(swipe('direct', 30, 8)).toBeCloseTo(400 / 1000, 4);
+  });
+
+  test('identical timestamps do not produce a jump', () => {
+    const { controller, sent } = harness();
+    controller.handleTouchStart(touchEvent([[100, 500]], 1000));
+    controller.handleTouchMove(touchEvent([[130, 500]], 1000));
+    const all = moves(sent);
+    expect((all[all.length - 1] as { x: number }).x).toBeCloseTo(0.53, 4);
   });
 });

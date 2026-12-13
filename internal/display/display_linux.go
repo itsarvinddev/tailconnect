@@ -4,6 +4,7 @@ package display
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,17 +17,90 @@ import (
 type xrandrBackend struct{ path string }
 
 func newBackend() backend {
-	if os.Getenv("WAYLAND_DISPLAY") != "" {
-		return &unsupportedBackend{"wayland", "Display mode changes are managed by your Wayland compositor. Use its display settings; virtual display creation is unavailable."}
+	return newLinuxBackend(os.Getenv, runCommand, exec.LookPath, gnomeVirtuals)
+}
+
+// linuxBackend picks the compositor-specific backend on every call, because
+// the engine can outlive the graphical session it started in.
+type linuxBackend struct {
+	getenv   func(string) string
+	lookPath func(string) (string, error)
+	hypr     *outputBackend
+	sway     *outputBackend
+	gnome    *gnomeBackend
+}
+
+func newLinuxBackend(getenv func(string) string, run commandRunner, lookPath func(string) (string, error), reg *virtualRegistry) *linuxBackend {
+	return &linuxBackend{
+		getenv:   getenv,
+		lookPath: lookPath,
+		hypr:     newOutputBackend("hyprland", hyprctlTool{run}),
+		sway:     newOutputBackend("sway", swaymsgTool{run}),
+		gnome:    &gnomeBackend{reg: reg},
 	}
-	if os.Getenv("DISPLAY") == "" {
-		return &unsupportedBackend{"headless", "No X11 session is active. Start a real or virtual display server before changing display modes."}
+}
+
+func (b *linuxBackend) active() (backend, desktop) {
+	d := detectDesktop(b.getenv)
+	switch d.kind {
+	case desktopHyprland:
+		return b.hypr, d
+	case desktopSway:
+		return b.sway, d
+	case desktopGNOME:
+		return b.gnome, d
+	case desktopOtherWayland:
+		return &unsupportedBackend{"wayland", fmt.Sprintf("Display mode changes are managed by your Wayland compositor (%s). Use its display settings; TailAssist cannot create virtual displays on %s.", d.name, d.name)}, d
+	case desktopX11:
+		path, err := b.lookPath("xrandr")
+		if err != nil {
+			return &unsupportedBackend{"x11", "Install xrandr to select existing display modes."}, d
+		}
+		return &xrandrBackend{path: path}, d
+	default:
+		return &unsupportedBackend{"headless", "No X11 session is active. Start a real or virtual display server before changing display modes."}, d
 	}
-	path, err := exec.LookPath("xrandr")
-	if err != nil {
-		return &unsupportedBackend{"x11", "Install xrandr to select existing display modes."}
+}
+
+func (b *linuxBackend) status(ctx context.Context) (Status, error) {
+	active, _ := b.active()
+	return active.status(ctx)
+}
+
+func (b *linuxBackend) create(ctx context.Context, m Mode) (Display, error) {
+	active, d := b.active()
+	if !d.canCreate() {
+		return Display{}, fmt.Errorf("%w: TailAssist cannot create virtual displays on %s", ErrUnsupported, d.name)
 	}
-	return &xrandrBackend{path: path}
+	if len(b.ownedVirtualIDs()) >= maxVirtualDisplays {
+		return Display{}, fmt.Errorf("at most four TailAssist virtual displays may be active")
+	}
+	return active.create(ctx, m)
+}
+
+func (b *linuxBackend) remove(ctx context.Context, id string) error {
+	active, _ := b.active()
+	return active.remove(ctx, id)
+}
+
+func (b *linuxBackend) setMode(ctx context.Context, id string, m Mode) error {
+	active, _ := b.active()
+	return active.setMode(ctx, id, m)
+}
+
+func (b *linuxBackend) close() error {
+	return errors.Join(b.hypr.close(), b.sway.close(), b.gnome.close())
+}
+
+func (b *linuxBackend) ownedVirtualIDs() []string {
+	ids := b.hypr.ownedVirtualIDs()
+	ids = append(ids, b.sway.ownedVirtualIDs()...)
+	return append(ids, b.gnome.ownedVirtualIDs()...)
+}
+
+func (b *linuxBackend) canRestoreVirtual() bool {
+	_, d := b.active()
+	return d.canCreate()
 }
 
 var resolutionPattern = regexp.MustCompile(`^([0-9]+)x([0-9]+)$`)

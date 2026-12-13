@@ -5,6 +5,7 @@ import {
   Expand,
   EyeOff,
   Focus,
+  KeyRound,
   LayoutGrid,
   Maximize2,
   Mic,
@@ -14,6 +15,8 @@ import {
   MonitorUp,
   MousePointer2,
   PenTool,
+  RotateCcw,
+  Scaling,
   Square,
   Trash2,
   Undo2,
@@ -47,6 +50,12 @@ export interface FloatingControlDockProps {
   isRecording: boolean;
   recordingSec: number;
   qualityOverride: string;
+  /** Shows "Match my screen" (the host still authorizes every request). */
+  displayMatchAvailable?: boolean;
+  displayMatchBusy?: boolean;
+  displayMatchRestorable?: boolean;
+  /** Shows Ctrl+Alt+Del (Windows host with its remote unlock service ready). */
+  secureAttentionAvailable?: boolean;
   canLeaveViewer: boolean;
   privacyScreenSupported: boolean;
   privacyScreenEnabled: boolean;
@@ -68,6 +77,9 @@ export interface FloatingControlDockProps {
   onToggleRecording: () => void;
   onTakeScreenshot: () => void;
   onQualityOverrideChange: (profile: string) => void;
+  onMatchScreen?: () => void;
+  onRestoreScreen?: () => void;
+  onSecureAttention?: () => void;
   onFullscreen: () => void;
   onEndSession: () => void;
   onLeaveSession: () => void;
@@ -97,6 +109,10 @@ export function FloatingControlDock({
   isRecording,
   recordingSec,
   qualityOverride,
+  displayMatchAvailable = false,
+  displayMatchBusy = false,
+  displayMatchRestorable = false,
+  secureAttentionAvailable = false,
   canLeaveViewer,
   privacyScreenSupported,
   privacyScreenEnabled,
@@ -118,6 +134,9 @@ export function FloatingControlDock({
   onToggleRecording,
   onTakeScreenshot,
   onQualityOverrideChange,
+  onMatchScreen,
+  onRestoreScreen,
+  onSecureAttention,
   onFullscreen,
   onEndSession,
   onLeaveSession,
@@ -397,9 +416,49 @@ export function FloatingControlDock({
           <option value="ultra">{t('quality.ultra')}</option>
           <option value="high">{t('quality.high')}</option>
           <option value="balanced">{t('quality.balanced')}</option>
+          <option value="saver">{t('quality.saver')}</option>
           <option value="low">{t('quality.low')}</option>
           <option value="clarity">{t('quality.clarity')}</option>
         </select>
+      )}
+
+      {displayMatchAvailable && onMatchScreen && (
+        <button
+          type="button"
+          disabled={displayMatchBusy}
+          aria-label={t('session.matchScreen')}
+          title={t('session.matchScreen')}
+          onClick={onMatchScreen}
+          className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink disabled:opacity-50"
+        >
+          <Scaling className="h-3.5 w-3.5" />
+        </button>
+      )}
+
+      {displayMatchAvailable && displayMatchRestorable && onRestoreScreen && (
+        <button
+          type="button"
+          disabled={displayMatchBusy}
+          aria-label={t('session.restoreScreen')}
+          title={t('session.restoreScreen')}
+          onClick={onRestoreScreen}
+          className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink disabled:opacity-50"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+        </button>
+      )}
+
+      {secureAttentionAvailable && onSecureAttention && (
+        <button
+          type="button"
+          aria-label={t('session.ctrlAltDel')}
+          title={t('session.ctrlAltDel')}
+          onClick={onSecureAttention}
+          className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[11px] font-medium text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+        >
+          <KeyRound className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">Ctrl+Alt+Del</span>
+        </button>
       )}
 
       {privacyScreenSupported && (

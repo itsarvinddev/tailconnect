@@ -54,6 +54,39 @@ describe('First-run setup checklist state', () => {
     expect(detectHostPlatform('')).toBe('unknown');
   });
 
+  it('reports a locked pointer lease separately from full mouse and keyboard readiness', () => {
+    const summary = computeSetupChecklist(
+      baseHealth({
+        input_backend: 'darwin-locked-pointer',
+        input_ready: true,
+        input_hint: 'A pointer request can leave the cursor hidden.',
+        screen_recording_ready: true,
+      }),
+      baseTailnet({ ready: true }),
+    );
+    const control = summary.steps.find((s) => s.id === 'control');
+    expect(control?.done).toBe(false);
+    expect(control?.action).toBe('none');
+    expect(control?.description).toContain('hidden');
+    expect(summary.allRequiredReady).toBe(false);
+  });
+
+  it('treats a Remote unlock lease as working control, not a setup problem', () => {
+    const summary = computeSetupChecklist(
+      baseHealth({
+        input_backend: 'darwin-locked-full',
+        input_ready: true,
+        input_hint: '',
+        screen_recording_ready: true,
+      }),
+      baseTailnet({ ready: true }),
+    );
+    const control = summary.steps.find((s) => s.id === 'control');
+    expect(control?.done).toBe(true);
+    expect(control?.action).toBe('none');
+    expect(control?.description).toContain('password');
+  });
+
   it('guides brand-new macOS user through Tailscale, Screen Recording, Accessibility, and Funnel', () => {
     const summary = computeSetupChecklist(
       baseHealth(),

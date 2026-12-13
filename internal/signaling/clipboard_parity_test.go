@@ -209,11 +209,10 @@ func TestClipboardRequiresOwnControlAndScopesRoomHistory(t *testing.T) {
 func TestClipboardDataChannelHonorsOwnPermissionAndIntegrity(t *testing.T) {
 	s, room, controller, _ := newBinaryInputTestServer(t)
 	observer := approvedClipboardPeer(t, s, room, "Observer", false)
-	s.setPeerRoom(observer.ID, room.ID)
 	data := []byte("RTC clipboard")
 	ev := protocol.ClipboardEvent{RoomID: "spoofed-room", EventID: "cb_test", OriginPeerID: hostParticipantID, MIMEType: "text/plain", ContentBase64: base64.StdEncoding.EncodeToString(data), ByteSize: int64(len(data)), SHA256: clipboard.ComputeSHA256(data)}
 	raw, _ := json.Marshal(ev)
-	if err := s.dataRouter.Route(context.Background(), observer.ID, rtc.ChannelClipboard, raw); err == nil {
+	if err := s.rtc.Router().Route(context.Background(), room.ID, observer.ID, rtc.ChannelClipboard, raw); err == nil {
 		t.Fatal("view-only data channel may write clipboard")
 	}
 	if len(s.roomClipboardEvents(room.ID)) != 0 {
@@ -221,16 +220,16 @@ func TestClipboardDataChannelHonorsOwnPermissionAndIntegrity(t *testing.T) {
 	}
 	ev.ByteSize++
 	bad, _ := json.Marshal(ev)
-	if err := s.dataRouter.Route(context.Background(), controller.ID, rtc.ChannelClipboard, bad); err == nil {
+	if err := s.rtc.Router().Route(context.Background(), room.ID, controller.ID, rtc.ChannelClipboard, bad); err == nil {
 		t.Fatal("invalid byte_size accepted")
 	}
 	ev.ByteSize--
 	ev.SHA256 = strings.Repeat("0", 64)
 	bad, _ = json.Marshal(ev)
-	if err := s.dataRouter.Route(context.Background(), controller.ID, rtc.ChannelClipboard, bad); err == nil {
+	if err := s.rtc.Router().Route(context.Background(), room.ID, controller.ID, rtc.ChannelClipboard, bad); err == nil {
 		t.Fatal("invalid SHA256 accepted")
 	}
-	if err := s.dataRouter.Route(context.Background(), controller.ID, rtc.ChannelClipboard, raw); err != nil {
+	if err := s.rtc.Router().Route(context.Background(), room.ID, controller.ID, rtc.ChannelClipboard, raw); err != nil {
 		t.Fatal(err)
 	}
 	events := s.roomClipboardEvents(room.ID)
@@ -238,7 +237,7 @@ func TestClipboardDataChannelHonorsOwnPermissionAndIntegrity(t *testing.T) {
 		t.Fatalf("RTC identity/room spoofing: %+v", events)
 	}
 	s.inputGuard.Revoke(controller.ID)
-	if err := s.dataRouter.Route(context.Background(), controller.ID, rtc.ChannelClipboard, raw); err == nil {
+	if err := s.rtc.Router().Route(context.Background(), room.ID, controller.ID, rtc.ChannelClipboard, raw); err == nil {
 		t.Fatal("revoked data channel retains clipboard access")
 	}
 }

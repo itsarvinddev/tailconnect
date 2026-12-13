@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/interceptor"
@@ -51,6 +53,7 @@ func PeerScreenPublisherOwner(peerID string) string {
 
 // PionPeerConfig configures a production Pion WebRTC PeerConnection session.
 type PionPeerConfig struct {
+	RoomID            string
 	PeerID            string
 	ICE               ICEConfig
 	Router            *DataChannelRouter
@@ -74,6 +77,7 @@ type PionPeerSession struct {
 	videoCodec  string
 	videoTrack  *webrtc.TrackLocalStaticRTP
 	videoSender *webrtc.RTPSender
+	videoOut    atomic.Pointer[videoQueue]
 	audioTrack  *webrtc.TrackLocalStaticRTP
 
 	sampleMu          sync.Mutex
@@ -87,8 +91,10 @@ type PionPeerSession struct {
 
 	mu                sync.RWMutex
 	channels          map[DataChannelLabel]*webrtc.DataChannel
+	channelCancel     map[DataChannelLabel]context.CancelFunc
 	channelLowCh      map[DataChannelLabel]chan struct{}
 	pendingICE        []webrtc.ICECandidateInit
+	localICEAddresses map[netip.AddrPort]struct{}
 	remoteDescOK      bool
 	remoteVideoCodecs map[string]bool
 	remoteCodecCaps   PeerCodecCaps
@@ -109,8 +115,9 @@ func NewPionAPI(tailnetOnly bool) (*webrtc.API, error) {
 // newPionAPI builds a Pion WebRTC API with HEVC/H.265 Main + Main10 HDR
 // (level-id=156, 4K@120fps) and H.264 High + Constrained Baseline Level 5.2
 // (640034 / 42e034 / 420034 supporting 4K@60fps and 1080p@120fps on Safari,
-// WKWebView, and Chrome) plus a 2048-packet NACK retransmission responder cache
-// (~600ms at 6 Mbps) so single UDP drops during fast dragging heal in 1 RTT.
+// WKWebView, and Chrome). Keep 1024 packets per sending track for retransmission.
+// At 1126 bytes per packet this covers about 330 ms at 28 Mbit/s. Keyframe
+// bursts can exhaust that history sooner. Keep Pion's owned copies for RTX.
 func newPionAPI(tailnetOnly bool) (*webrtc.API, error) {
 	m := &webrtc.MediaEngine{}
 	videoRTCPFeedback := []webrtc.RTCPFeedback{
@@ -358,13 +365,18 @@ func newPionAPI(tailnetOnly bool) (*webrtc.API, error) {
 	if err := webrtc.RegisterDefaultInterceptorsWithOptions(
 		m,
 		ir,
-		webrtc.WithNackResponderOptions(nack.ResponderSize(2048)),
-		webrtc.WithNackGeneratorOptions(nack.GeneratorSize(512)),
+		webrtc.WithNackResponderOptions(nack.ResponderSize(1024)),
+		// Ask for missing media while it is still in the sender's history.
+		// On a static desktop the sequence window may stop advancing, so
+		// limit repeated requests for each missing packet to two retries.
+		webrtc.WithNackGeneratorOptions(nack.GeneratorSize(512),
+			nack.GeneratorInterval(50*time.Millisecond), nack.GeneratorMaxNacksPerPacket(3)),
 	); err != nil {
 		return nil, err
 	}
 
 	se := webrtc.SettingEngine{}
+	se.SetReceiveMTU(rtpReceiveMTU)
 	// Enlarge SCTP receive window (from Pion's 1 MiB default to 16 MiB) and
 	// allow up to 256 KiB messages so direct P2P WebRTC file transfers saturate
 	// LAN and high-BDP WAN links without stalling on window exhaustion.
@@ -421,12 +433,6 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 			_ = pc.Close()
 			return nil, fmt.Errorf("add screen video track: %w", err)
 		}
-		go drainRTCPWithPLI(videoSender, func() {
-			if cfg.OnKeyframeRequest != nil {
-				cfg.OnKeyframeRequest(cfg.PeerID)
-			}
-		})
-
 		audioTrack, err = webrtc.NewTrackLocalStaticRTP(
 			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
 			"screen-audio",
@@ -463,11 +469,28 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 		videoPacketizer: videoPacketizer,
 		audioPacketizer: audioPacketizer,
 		channels:        make(map[DataChannelLabel]*webrtc.DataChannel),
+		channelCancel:   make(map[DataChannelLabel]context.CancelFunc),
 		channelLowCh:    make(map[DataChannelLabel]chan struct{}),
 	}
 
+	if videoTrack != nil {
+		sess.installVideoQueue(videoTrack, videoCodec, nil)
+	}
+
+	pc.OnICEGatheringStateChange(func(state webrtc.ICEGatheringState) {
+		if state == webrtc.ICEGatheringStateGathering {
+			// In-place ICE restarts release the previous candidate sockets.
+			sess.mu.Lock()
+			sess.localICEAddresses = nil
+			sess.mu.Unlock()
+		}
+	})
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c == nil || cfg.OnICECandidate == nil {
+		if c == nil {
+			return
+		}
+		sess.rememberLocalICEAddress(c)
+		if cfg.OnICECandidate == nil {
 			return
 		}
 		raw, err := json.Marshal(c.ToJSON())
@@ -499,6 +522,28 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 	})
 
 	return sess, nil
+}
+
+// Register only candidates gathered by this PeerConnection. Remote trickle
+// candidates and SDP are supplied by the guest and must never grant access.
+func (s *PionPeerSession) rememberLocalICEAddress(c *webrtc.ICECandidate) {
+	if c.Typ != webrtc.ICECandidateTypeHost || c.Protocol != webrtc.ICEProtocolUDP || c.Port == 0 {
+		return
+	}
+	ip, err := netip.ParseAddr(c.Address)
+	ip = ip.Unmap()
+	if err != nil || ip.IsUnspecified() || ip.IsMulticast() {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	if s.localICEAddresses == nil {
+		s.localICEAddresses = make(map[netip.AddrPort]struct{})
+	}
+	s.localICEAddresses[netip.AddrPortFrom(ip, c.Port)] = struct{}{}
 }
 
 // PeerID returns the signaling participant ID for this session.
@@ -702,7 +747,10 @@ func (s *PionPeerSession) AddICECandidate(_ context.Context, candidate string) e
 
 // SendData transmits a UTF-8 JSON payload as an SCTP text frame over the open
 // labeled WebRTC DataChannel so browser clients receive string event.data.
-func (s *PionPeerSession) SendData(_ context.Context, label DataChannelLabel, payload []byte) error {
+func (s *PionPeerSession) SendData(ctx context.Context, label DataChannelLabel, payload []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.RLock()
 	dc, ok := s.channels[label]
 	closed := s.closed
@@ -719,10 +767,16 @@ const (
 	fileDataBufferedLowWater  uint64 = 512 * 1024
 )
 
+var errSendPermissionRevoked = errors.New("data channel send permission revoked")
+
 // SendBinary transmits raw binary bytes over an open WebRTC DataChannel,
 // applying SCTP BufferedAmount backpressure so large P2P file streams saturate
 // direct links without bloating memory or dropping frames.
 func (s *PionPeerSession) SendBinary(ctx context.Context, label DataChannelLabel, payload []byte) error {
+	return s.sendBinaryIf(ctx, label, payload, nil)
+}
+
+func (s *PionPeerSession) sendBinaryIf(ctx context.Context, label DataChannelLabel, payload []byte, allowed func() bool) error {
 	s.mu.RLock()
 	dc, ok := s.channels[label]
 	lowCh := s.channelLowCh[label]
@@ -733,32 +787,50 @@ func (s *PionPeerSession) SendBinary(ctx context.Context, label DataChannelLabel
 		return fmt.Errorf("%w: %s", ErrChannelNotOpen, label)
 	}
 
+	if dc.BufferedAmount() >= fileDataBufferedHighWater {
+		if err := waitForDataChannelDrain(ctx, dc, label, lowCh, allowed); err != nil {
+			return err
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if allowed != nil && !allowed() {
+		return errSendPermissionRevoked
+	}
+	return dc.Send(payload)
+}
+
+type dataChannelBuffer interface {
+	ReadyState() webrtc.DataChannelState
+	BufferedAmount() uint64
+}
+
+// The low-water notification is shared by concurrent downloads. Poll as a
+// fallback and stop promptly on revocation even if SCTP never drains.
+func waitForDataChannelDrain(ctx context.Context, dc dataChannelBuffer, label DataChannelLabel, lowCh <-chan struct{}, allowed func() bool) error {
+	interval := 15 * time.Millisecond
+	if lowCh == nil {
+		interval = 5 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
 	for dc.BufferedAmount() >= fileDataBufferedHighWater {
 		if dc.ReadyState() != webrtc.DataChannelStateOpen {
 			return fmt.Errorf("%w: %s", ErrChannelNotOpen, label)
 		}
-		if lowCh != nil {
-			timer := time.NewTimer(15 * time.Millisecond)
-			select {
-			case <-lowCh:
-				timer.Stop()
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
-			}
-		} else {
-			timer := time.NewTimer(5 * time.Millisecond)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
-			}
+		if allowed != nil && !allowed() {
+			return errSendPermissionRevoked
+		}
+		select {
+		case <-lowCh:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
 		}
 	}
-
-	return dc.Send(payload)
+	return nil
 }
 
 // RemoteCodecCaps returns the video codecs advertised in this peer's latest SDP.
@@ -775,14 +847,34 @@ func (s *PionPeerSession) VideoCodec() string {
 	return s.videoCodec
 }
 
-// SetVideoCodec switches the outbound screen track between VP8 and H.264.
-// When changed is true, the caller must trigger a host-initiated SDP
-// renegotiation so the remote peer binds the new RTP sender.
-func (s *PionPeerSession) SetVideoCodec(codec string) (changed bool, err error) {
-	target := normalizeVideoCodec(codec)
-	s.sampleMu.Lock()
-	defer s.sampleMu.Unlock()
-	if s.cfg.PublisherOnly || s.videoCodec == target {
+func (s *PionPeerSession) installVideoQueue(track *webrtc.TrackLocalStaticRTP, codec string, publisher *PionPeerSession) {
+	q := newVideoQueue(track, codec, func() {
+		if s.cfg.OnKeyframeRequest != nil {
+			s.cfg.OnKeyframeRequest(s.peerID)
+		}
+	})
+	q.publisher = publisher
+	if s.videoSender != nil {
+		if enc := s.videoSender.GetParameters().Encodings; len(enc) == 1 {
+			q.ssrc = enc[0].SSRC
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.videoOut.Swap(q).close()
+		if s.videoSender != nil {
+			go q.drainFeedback(s.videoSender)
+		}
+	}
+}
+
+// Every new source needs its own SSRC, even for VP8 to VP8 switches.
+// Independent publishers can use overlapping sequence and timestamp ranges.
+// The caller holds sampleMu and renegotiates if the sender changed.
+func (s *PionPeerSession) setScreenSourceLocked(target string, publisher *PionPeerSession) (bool, error) {
+	q := s.videoOut.Load()
+	if s.cfg.PublisherOnly || (q != nil && q.codec == target && q.matchesPublisher(publisher)) {
 		return false, nil
 	}
 	s.mu.RLock()
@@ -796,23 +888,23 @@ func (s *PionPeerSession) SetVideoCodec(codec string) (changed bool, err error) 
 	if err != nil {
 		return false, err
 	}
+	q.close()
 	if s.videoSender != nil {
-		_ = s.pc.RemoveTrack(s.videoSender)
+		if err = s.pc.RemoveTrack(s.videoSender); err != nil {
+			return false, err
+		}
+		s.videoSender = nil
 	}
 	sender, err := s.pc.AddTrack(newTrack)
 	if err != nil {
 		return false, err
 	}
-	go drainRTCPWithPLI(sender, func() {
-		if s.cfg.OnKeyframeRequest != nil {
-			s.cfg.OnKeyframeRequest(s.cfg.PeerID)
-		}
-	})
 	s.videoCodec = target
 	s.videoTrack = newTrack
 	s.videoSender = sender
 	s.videoPacketizer = newPacketizer
 	s.lastVideoSampleAt = time.Time{}
+	s.installVideoQueue(newTrack, target, publisher)
 	return true, nil
 }
 
@@ -827,6 +919,28 @@ func (s *PionPeerSession) WriteVideoRTP(pkt *rtp.Packet) error {
 	}
 	pktCopy := *pkt
 	return track.WriteRTP(&pktCopy)
+}
+
+// Match Pion's default and configure it explicitly for both read paths.
+const rtpReceiveMTU = 1500
+
+// Audio forwarding is synchronous. The packet and payload remain valid until
+// the next read on this track. Never enqueue this packet for asynchronous use.
+type audioRTPReader struct {
+	buf    [rtpReceiveMTU]byte
+	packet rtp.Packet
+}
+
+func (r *audioRTPReader) read(read func([]byte) (int, interceptor.Attributes, error)) (*rtp.Packet, error) {
+	n, _, err := read(r.buf[:])
+	if err != nil {
+		return nil, err
+	}
+	r.packet = rtp.Packet{}
+	if err := r.packet.Unmarshal(r.buf[:n]); err != nil {
+		return nil, err
+	}
+	return &r.packet, nil
 }
 
 // WriteAudioRTP forwards a raw Opus RTP packet directly to the outbound track.
@@ -860,37 +974,24 @@ func (s *PionPeerSession) WriteVideoSampleForCodec(codec string, data []byte, du
 		s.sampleMu.Unlock()
 		return nil
 	}
-	now := time.Now()
-	effectiveDur := duration
-	if !s.lastVideoSampleAt.IsZero() {
-		elapsed := now.Sub(s.lastVideoSampleAt)
-		if elapsed < time.Millisecond {
-			elapsed = time.Millisecond
-		} else if elapsed > 500*time.Millisecond {
-			elapsed = 500 * time.Millisecond
-		}
-		effectiveDur = elapsed
-	}
-	s.lastVideoSampleAt = now
-	samples := uint32(effectiveDur.Seconds() * 90000)
-	if samples == 0 {
-		samples = 90 // 1ms minimum step at 90kHz
-	}
-	packets := s.videoPacketizer.Packetize(data, samples)
+	packets := packetizeVideo(s.videoPacketizer, &s.lastVideoSampleAt, data, duration)
 	track := s.videoTrack
 	s.sampleMu.Unlock()
-	// Only micro-pace giant keyframes (>40 KB) so 60/120fps P-frames transmit
-	// with zero artificial sleep on low-RTT LAN links.
-	paceGiantKey := len(packets) > 36
-	for idx, pkt := range packets {
-		if paceGiantKey && idx > 0 && idx%16 == 0 {
-			time.Sleep(80 * time.Microsecond)
-		}
-		if err := track.WriteRTP(pkt); err != nil {
-			return err
-		}
+	return writePacedVideo(track, packets, videoPace, nil)
+}
+
+func packetizeVideo(packetizer rtp.Packetizer, last *time.Time, data []byte, duration time.Duration) []*rtp.Packet {
+	now := time.Now()
+	if !last.IsZero() {
+		duration = now.Sub(*last)
 	}
-	return nil
+	*last = now
+	duration = min(max(duration, time.Millisecond), 500*time.Millisecond)
+	// Pion advances its clock after assigning the packet timestamps. Apply
+	// the elapsed interval before this frame so a sparse stream does not
+	// report each pause one frame late. Round 1/60 s to exactly 1500 ticks.
+	packetizer.SkipSamples(uint32((duration*90000 + time.Second/2) / time.Second))
+	return packetizer.Packetize(data, 0)
 }
 
 func normalizeVideoCodec(codec string) string {
@@ -1099,80 +1200,55 @@ func newScreenVideoTrack(codec string) (*webrtc.TrackLocalStaticRTP, rtp.Packeti
 // NewScreenTrackForCodec creates a Pion RTP video track and matching packetizer
 // for HEVC Main10 HDR, HEVC Main, H.264 High/Baseline Annex-B, or VP8 frames.
 func NewScreenTrackForCodec(codec, trackID, streamID string) (*webrtc.TrackLocalStaticRTP, rtp.Packetizer, error) {
-	switch normalizeVideoCodec(codec) {
+	codec = normalizeVideoCodec(codec)
+	var capability webrtc.RTPCodecCapability
+	switch codec {
 	case "h265_hdr":
-		track, err := webrtc.NewTrackLocalStaticRTP(
-			webrtc.RTPCodecCapability{
-				MimeType:    webrtc.MimeTypeH265,
-				ClockRate:   90000,
-				SDPFmtpLine: "level-id=156;profile-id=2;tier-flag=0;tx-mode=SRST",
-			},
-			trackID,
-			streamID,
-		)
-		if err != nil {
-			return nil, nil, err
+		capability = webrtc.RTPCodecCapability{
+			MimeType: webrtc.MimeTypeH265, ClockRate: 90000,
+			SDPFmtpLine: "level-id=156;profile-id=2;tier-flag=0;tx-mode=SRST",
 		}
-		return track, rtp.NewPacketizer(1140, 118, 0, &codecs.H265Payloader{}, rtp.NewRandomSequencer(), 90000), nil
-
 	case "h265":
-		track, err := webrtc.NewTrackLocalStaticRTP(
-			webrtc.RTPCodecCapability{
-				MimeType:    webrtc.MimeTypeH265,
-				ClockRate:   90000,
-				SDPFmtpLine: "level-id=156;profile-id=1;tier-flag=0;tx-mode=SRST",
-			},
-			trackID,
-			streamID,
-		)
-		if err != nil {
-			return nil, nil, err
+		capability = webrtc.RTPCodecCapability{
+			MimeType: webrtc.MimeTypeH265, ClockRate: 90000,
+			SDPFmtpLine: "level-id=156;profile-id=1;tier-flag=0;tx-mode=SRST",
 		}
-		return track, rtp.NewPacketizer(1140, 116, 0, &codecs.H265Payloader{}, rtp.NewRandomSequencer(), 90000), nil
-
 	case "h264":
-		// The shared encoder emits Constrained Baseline so Baseline-only
-		// receivers and High-capable receivers can view the same stream.
-		track, err := webrtc.NewTrackLocalStaticRTP(
-			webrtc.RTPCodecCapability{
-				MimeType:    webrtc.MimeTypeH264,
-				ClockRate:   90000,
-				SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e034",
-			},
-			trackID,
-			streamID,
-		)
-		if err != nil {
-			return nil, nil, err
+		// Constrained Baseline is decodable by Baseline and High receivers.
+		capability = webrtc.RTPCodecCapability{
+			MimeType: webrtc.MimeTypeH264, ClockRate: 90000,
+			SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e034",
 		}
-		packetizer := rtp.NewPacketizer(
-			1140,
-			106,
-			0,
-			&codecs.H264Payloader{},
-			rtp.NewRandomSequencer(),
-			90000,
-		)
-		return track, packetizer, nil
+	default:
+		capability = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8}
 	}
-
-	track, err := webrtc.NewTrackLocalStaticRTP(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8},
-		trackID,
-		streamID,
-	)
+	track, err := webrtc.NewTrackLocalStaticRTP(capability, trackID, streamID)
 	if err != nil {
 		return nil, nil, err
 	}
-	packetizer := rtp.NewPacketizer(
-		1140,
-		96,
-		0,
-		&codecs.VP8Payloader{EnablePictureID: true},
-		rtp.NewRandomSequencer(),
-		90000,
-	)
-	return track, packetizer, nil
+	return track, newVideoPacketizer(codec), nil
+}
+
+const videoMTU = 1140
+
+func newVideoPacketizer(codec string) rtp.Packetizer {
+	return videoPacketizerWithSequencer(codec, rtp.NewRandomSequencer())
+}
+
+func videoPacketizerWithSequencer(codec string, seq rtp.Sequencer) rtp.Packetizer {
+	var payloadType uint8
+	var payloader rtp.Payloader
+	switch codec {
+	case "h265_hdr":
+		payloadType, payloader = 118, &codecs.H265Payloader{}
+	case "h265":
+		payloadType, payloader = 116, &codecs.H265Payloader{}
+	case "h264":
+		payloadType, payloader = 106, &h264Payloader{}
+	default:
+		payloadType, payloader = 96, &codecs.VP8Payloader{EnablePictureID: true}
+	}
+	return rtp.NewPacketizer(videoMTU, payloadType, 0, payloader, seq, 90000)
 }
 
 // WriteAudioSample packetizes an encoded Opus frame and writes its RTP packets
@@ -1196,22 +1272,44 @@ func (s *PionPeerSession) WriteAudioSample(data []byte, duration time.Duration) 
 	return nil
 }
 
-func drainRTCPWithPLI(sender *webrtc.RTPSender, onPLI func()) {
+func (q *videoQueue) drainFeedback(sender *webrtc.RTPSender) {
 	for {
 		pkts, _, err := sender.ReadRTCP()
-		if err != nil {
+		if err != nil || q.closed.Load() {
 			return
 		}
-		if onPLI == nil {
-			continue
-		}
-		for _, p := range pkts {
-			switch p.(type) {
-			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
-				onPLI()
-			}
+		for _, pkt := range pkts {
+			q.feedback(pkt)
 		}
 	}
+}
+
+func (q *videoQueue) feedback(packet rtcp.Packet) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	switch p := packet.(type) {
+	case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+		q.requestLocked()
+	case *rtcp.ReceiverReport:
+		q.recordLossLocked(p.Reports)
+	case *rtcp.SenderReport:
+		q.recordLossLocked(p.Reports)
+	case *rtcp.ReceiverEstimatedMaximumBitrate:
+		if p.Bitrate > 0 && p.Bitrate <= 1e10 {
+			q.bitrateKbps, q.bitrateAt = max(1, int(p.Bitrate/1000)), time.Now()
+		}
+	}
+}
+
+func (q *videoQueue) recordLossLocked(reports []rtcp.ReceptionReport) {
+	// A compound report may include audio, RTX and camera blocks.
+	for _, report := range reports {
+		if report.SSRC == uint32(q.ssrc) {
+			q.loss, q.lossAt = float64(report.FractionLost)/256, time.Now()
+			break
+		}
+	}
+
 }
 
 // SendPLI sends a Picture Loss Indication RTCP packet to request an immediate
@@ -1277,61 +1375,29 @@ func (s *PionPeerSession) Stats() QualityStats {
 		return st
 	}
 
+	q := s.videoOut.Load()
 	report := s.pc.GetStats()
-	candidates := make(map[string]webrtc.ICECandidateStats)
-	for _, entry := range report {
-		if cs, ok := entry.(webrtc.ICECandidateStats); ok {
-			candidates[cs.ID] = cs
-		}
-	}
-
-	for _, entry := range report {
-		pair, ok := entry.(webrtc.ICECandidatePairStats)
-		if !ok {
-			continue
-		}
-		if !pair.Nominated && pair.State != webrtc.StatsICECandidatePairStateSucceeded {
-			continue
-		}
-		if pair.CurrentRoundTripTime > 0 {
-			st.RTTMillis = pair.CurrentRoundTripTime * 1000
-		}
-		if pair.AvailableOutgoingBitrate > 0 {
-			st.BitrateKbps = int(pair.AvailableOutgoingBitrate / 1000)
-		}
-		localCand := candidates[pair.LocalCandidateID]
-		remoteCand := candidates[pair.RemoteCandidateID]
-		var candType string
-		if localCand.CandidateType != webrtc.ICECandidateTypeUnknown {
-			candType = localCand.CandidateType.String()
-		} else if remoteCand.CandidateType != webrtc.ICECandidateTypeUnknown {
-			candType = remoteCand.CandidateType.String()
-		}
-		st.CandidateType = candType
-		if localCand.CandidateType == webrtc.ICECandidateTypeRelay ||
-			remoteCand.CandidateType == webrtc.ICECandidateTypeRelay {
-			st.RelayedViaDERP = true
-		}
-		if pair.Nominated {
-			break
-		}
+	// A succeeded check can be an unused fallback. Only the selected
+	// pair describes the active path and may influence the encoder.
+	if pair, ok := s.pc.SCTP().Transport().ICETransport().GetSelectedCandidatePairStats(); ok {
+		applySelectedPair(&st, report, pair)
 	}
 
 	// RTCP receiver reports describe what the viewer actually received on our
 	// outbound video: real loss and a per-stream RTT, which the candidate pair
 	// alone cannot provide.
 	var (
-		rrLoss      float64
-		rrRTT       float64
-		bytesSent   uint64
-		sampledAt   = time.Now()
-		haveRemote  bool
-		haveOutboud bool
+		rrLoss       float64
+		rrRTT        float64
+		bytesSent    uint64
+		sampledAt    = time.Now()
+		haveRemote   bool
+		haveOutbound bool
 	)
 	for _, entry := range report {
 		switch stat := entry.(type) {
 		case webrtc.RemoteInboundRTPStreamStats:
-			if stat.Kind != "video" {
+			if stat.Kind != "video" || (q != nil && q.ssrc != 0 && stat.SSRC != q.ssrc) {
 				continue
 			}
 			haveRemote = true
@@ -1344,9 +1410,9 @@ func (s *PionPeerSession) Stats() QualityStats {
 				rrRTT = stat.RoundTripTime * 1000
 			}
 		case webrtc.OutboundRTPStreamStats:
-			if stat.Kind == "video" {
+			if stat.Kind == "video" && (q == nil || q.ssrc == 0 || stat.SSRC == q.ssrc) {
 				bytesSent = stat.BytesSent
-				haveOutboud = true
+				haveOutbound = true
 			}
 		}
 	}
@@ -1359,7 +1425,7 @@ func (s *PionPeerSession) Stats() QualityStats {
 			st.RTTMillis = rrRTT
 		}
 	}
-	if haveOutboud {
+	if haveOutbound {
 		if prevBytes > 0 && !prevAt.IsZero() && bytesSent >= prevBytes {
 			if elapsed := sampledAt.Sub(prevAt).Seconds(); elapsed > 0 {
 				// Record actual outbound throughput separately so a quiet/static
@@ -1374,6 +1440,9 @@ func (s *PionPeerSession) Stats() QualityStats {
 		s.mu.Unlock()
 	}
 
+	if q != nil {
+		q.observe(&st)
+	}
 	profile := SelectVideoProfile(st)
 	st.QualityProfile = profile.Name
 	st.TargetFPS = profile.TargetFPS
@@ -1381,6 +1450,21 @@ func (s *PionPeerSession) Stats() QualityStats {
 		st.BitrateKbps = profile.BitrateKbps
 	}
 	return st
+}
+
+func applySelectedPair(st *QualityStats, report webrtc.StatsReport, pair webrtc.ICECandidatePairStats) {
+	st.RTTMillis = pair.CurrentRoundTripTime * 1000
+	st.BitrateKbps = int(pair.AvailableOutgoingBitrate / 1000)
+	// StatsReport already indexes both candidates by ID.
+	local, _ := report[pair.LocalCandidateID].(webrtc.ICECandidateStats)
+	remote, _ := report[pair.RemoteCandidateID].(webrtc.ICECandidateStats)
+	st.RelayedViaDERP = local.CandidateType == webrtc.ICECandidateTypeRelay ||
+		remote.CandidateType == webrtc.ICECandidateTypeRelay
+	if local.CandidateType != webrtc.ICECandidateTypeUnknown {
+		st.CandidateType = local.CandidateType.String()
+	} else if remote.CandidateType != webrtc.ICECandidateTypeUnknown {
+		st.CandidateType = remote.CandidateType.String()
+	}
 }
 
 // WasRelayed returns true if this session ever negotiated a relayed candidate path.
@@ -1422,7 +1506,13 @@ func (s *PionPeerSession) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.localICEAddresses = nil
+	s.videoOut.Swap(nil).close()
+	for _, cancel := range s.channelCancel {
+		cancel()
+	}
 	clear(s.channels)
+	clear(s.channelCancel)
 	clear(s.channelLowCh)
 	s.mu.Unlock()
 
@@ -1431,9 +1521,28 @@ func (s *PionPeerSession) Close() error {
 
 func (s *PionPeerSession) attachDataChannel(dc *webrtc.DataChannel) {
 	label := DataChannelLabel(dc.Label())
-	var lowCh chan struct{}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = dc.Close()
+		return
+	}
+	prev := s.channels[label]
+	if prev == dc {
+		s.mu.Unlock()
+		return
+	}
+	// Close stops writes, but Pion can keep delivering reads until the
+	// remote SCTP reset arrives. Cancel old work before publishing dc.
+	if stop := s.channelCancel[label]; stop != nil {
+		stop()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.channelCancel[label] = cancel
+	s.channels[label] = dc
 	if label == ChannelFileData {
-		lowCh = make(chan struct{}, 1)
+		lowCh := make(chan struct{}, 1)
+		s.channelLowCh[label] = lowCh
 		dc.SetBufferedAmountLowThreshold(fileDataBufferedLowWater)
 		dc.OnBufferedAmountLow(func() {
 			select {
@@ -1442,29 +1551,31 @@ func (s *PionPeerSession) attachDataChannel(dc *webrtc.DataChannel) {
 			}
 		})
 	}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		_ = dc.Close()
-		return
-	}
-	s.channels[label] = dc
-	if lowCh != nil {
-		s.channelLowCh[label] = lowCh
-	}
 	s.mu.Unlock()
 
+	if prev != nil {
+		_ = prev.Close()
+	}
+	dc.OnClose(func() {
+		cancel()
+		s.mu.Lock()
+		if s.channels[label] == dc {
+			delete(s.channels, label)
+			delete(s.channelCancel, label)
+			delete(s.channelLowCh, label)
+		}
+		s.mu.Unlock()
+	})
 	dc.OnOpen(func() {
-		if s.cfg.OnDataChannelOpen != nil {
+		if s.cfg.OnDataChannelOpen != nil && ctx.Err() == nil {
 			s.cfg.OnDataChannelOpen(s.peerID, label)
 		}
 	})
 
 	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-		if s.cfg.Router == nil {
-			return
+		if s.cfg.Router != nil {
+			_ = s.cfg.Router.Route(ctx, s.cfg.RoomID, s.peerID, label, msg.Data)
 		}
-		_ = s.cfg.Router.Route(context.Background(), s.peerID, label, msg.Data)
 	})
 }
 

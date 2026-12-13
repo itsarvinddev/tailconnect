@@ -92,6 +92,9 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"status":"ok","version":"0.2.0"}`))
 		case "/api/rooms/rm_1/join":
+			if !rejectCrossOriginStateChange(w, r) {
+				return
+			}
 			body, _ := io.ReadAll(r.Body)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(body)
@@ -115,7 +118,7 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 	// 3. POST /api/remote/https/tailassist-1.../api/rooms/rm_1/join should fall
 	// back to WireGuard :80 and preserve the JSON request body intact.
 	payload := `{"pin":"015581","display_name":"Arvind"}`
-	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/remote/https/tailassist-1.tailabc123.ts.net/api/rooms/rm_1/join", bytes.NewBufferString(payload))
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/remote/https/tailassist-1.tailabc123.ts.net:443/api/rooms/rm_1/join", bytes.NewBufferString(payload))
 	req.RemoteAddr = "127.0.0.1:51234"
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "http://127.0.0.1:7443")

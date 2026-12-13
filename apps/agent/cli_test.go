@@ -451,6 +451,22 @@ func TestCLIDisplayListPrintsActualCapabilitiesAndModes(t *testing.T) {
 	}
 }
 
+func TestCLIDisplayListShowsDisplaysThatStartWhenShared(t *testing.T) {
+	srv := newFakeAgent(t, map[string]any{"/api/displays/manage": map[string]any{
+		"backend": "gnome", "can_create": true, "can_set_mode": false,
+		"displays": []map[string]any{{"id": "gnome-virtual-1", "name": "TailAssist virtual display 1", "virtual": true, "state": "active_when_shared", "current": map[string]any{"width": 2560, "height": 1440, "scale": 1, "refresh_hz": 60}, "modes": []map[string]any{}}},
+	}})
+	var out, errBuf bytes.Buffer
+	if _, code := runCLI([]string{"display", "list"}, srv.URL, "test", &out, &errBuf); code != 0 {
+		t.Fatalf("%d: %s", code, errBuf.String())
+	}
+	for _, want := range []string{"Backend: gnome", "Display: gnome-virtual-1 (TailAssist virtual display 1)", "State: starts when shared"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q: %s", want, out.String())
+		}
+	}
+}
+
 func TestCLIStatusReportsDisplaysSessionsAndActualPeerPaths(t *testing.T) {
 	srv := newFakeAgent(t, map[string]any{
 		"/api/health":         map[string]any{"status": "ok", "mode": "dev-local", "input_ready": true},
@@ -509,6 +525,112 @@ func TestCLIBaseURLNormalizesWildcardBindAddrs(t *testing.T) {
 	} {
 		if got := baseURL(tc.in); got != tc.want {
 			t.Fatalf("baseURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestCLISessionsPrintsOneBlockPerOpenRoom(t *testing.T) {
+	srv := newFakeAgent(t, map[string]any{
+		"/api/health": map[string]any{"status": "ok"},
+		"/api/rooms": map[string]any{
+			"rooms": []map[string]any{
+				{"id": "room-a", "title": "Support call", "approved_count": 2, "pending_count": 1},
+				{"id": "room-b", "approved_count": 0, "pending_count": 0},
+				{"id": "room-closed", "closed": true, "approved_count": 5},
+			},
+		},
+		"/api/capture/status": map[string]any{"streaming": true, "active_codec": "h264"},
+	})
+
+	var out, errBuf bytes.Buffer
+	handled, code := runCLI([]string{"sessions"}, srv.URL, "1.2.3", &out, &errBuf)
+	if !handled || code != 0 {
+		t.Fatalf("sessions handled=%v code=%d stderr=%q", handled, code, errBuf.String())
+	}
+	got := out.String()
+	for _, want := range []string{
+		"Sessions: 2 open",
+		"Session:  room-a\nName:     Support call\nApproved: 2\nPending:  1\nCapture:  streaming, h264\n",
+		"Session:  room-b\nApproved: 0\nPending:  0\nCapture:  streaming, h264\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("sessions output missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "room-closed") {
+		t.Fatalf("closed rooms must not be listed:\n%s", got)
+	}
+}
+
+func TestCLISessionsOmitsCaptureWhenUnavailable(t *testing.T) {
+	srv := newFakeAgent(t, map[string]any{
+		"/api/health": map[string]any{"status": "ok"},
+		"/api/rooms":  map[string]any{"rooms": []map[string]any{{"id": "room-a", "approved_count": 1}}},
+	})
+	var out, errBuf bytes.Buffer
+	if _, code := runCLI([]string{"sessions"}, srv.URL, "1.2.3", &out, &errBuf); code != 0 {
+		t.Fatalf("sessions exit=%d stderr=%q", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), "Capture:") {
+		t.Fatalf("capture line printed without capture status:\n%s", out.String())
+	}
+}
+
+func TestCLIPeersPrintsOneLinePerPeer(t *testing.T) {
+	srv := newFakeAgent(t, map[string]any{
+		"/api/health": map[string]any{"status": "ok"},
+		"/api/tailnet/peers": map[string]any{
+			"peers": []map[string]any{
+				{"id": "n1", "hostname": "studio", "machine_name": "Studio Mac", "os": "macOS", "online": true, "direct_addr": "192.168.1.4:41641", "relay": "fra"},
+				{"id": "n2", "hostname": "workshop", "dns_name": "workshop.tail.ts.net.", "os": "windows", "online": false, "relay": "fra"},
+				{"id": "n3", "hostname": "phone", "online": true},
+			},
+		},
+		"/api/wake/targets": map[string]any{
+			"targets": []map[string]any{
+				{"id": "other-id", "dns": "workshop.tail.ts.net", "name": "workshop", "mac": "AA:BB:CC:DD:EE:FF"},
+			},
+		},
+	})
+
+	var out, errBuf bytes.Buffer
+	handled, code := runCLI([]string{"peers"}, srv.URL, "1.2.3", &out, &errBuf)
+	if !handled || code != 0 {
+		t.Fatalf("peers handled=%v code=%d stderr=%q", handled, code, errBuf.String())
+	}
+	got := out.String()
+	for _, want := range []string{
+		"Peers: 3\n",
+		"Peer: Studio Mac (macOS, online, direct, not wakeable)\n",
+		"Peer: workshop (windows, offline, relayed via DERP fra, wakeable)\n",
+		"Peer: phone (online, not wakeable)\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("peers output missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestCLISessionsAndPeersFailWhenAgentIsDown(t *testing.T) {
+	for _, cmd := range []string{"sessions", "peers"} {
+		var out, errBuf bytes.Buffer
+		handled, code := runCLI([]string{cmd}, "127.0.0.1:1", "1.2.3", &out, &errBuf)
+		if !handled || code != 1 {
+			t.Fatalf("%s handled=%v code=%d", cmd, handled, code)
+		}
+		if !strings.Contains(errBuf.String(), "not running") {
+			t.Fatalf("%s: expected a not-running error, got %q", cmd, errBuf.String())
+		}
+	}
+}
+
+func TestCLISessionsAndPeersRejectArguments(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Errorf("invalid command sent %s", r.URL.Path) }))
+	defer server.Close()
+	for _, args := range [][]string{{"sessions", "extra"}, {"peers", "--all"}} {
+		var out, errOut bytes.Buffer
+		if _, code := runCLI(args, server.URL, "test", &out, &errOut); code != 2 {
+			t.Fatalf("invalid command %v exited %d", args, code)
 		}
 	}
 }

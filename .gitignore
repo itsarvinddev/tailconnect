@@ -2,6 +2,7 @@
 /bin/
 /dist/
 /internal/webui/dist/
+/internal/macunlock/dist/
 /apps/web/dist/
 /apps/desktop/build/bin/
 

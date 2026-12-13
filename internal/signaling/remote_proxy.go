@@ -105,6 +105,8 @@ func isBlockedRemoteProxyPath(cleanPath string) bool {
 	case "/api/system/secure-desktop",
 		"/api/system/update/apply",
 		"/api/system/open-url",
+		"/api/system/viewer-window",
+		"/api/system/viewer-ticket",
 		"/api/displays/driver/install",
 		"/api/network/direct",
 		"/api/network/tailcat",
@@ -264,8 +266,8 @@ func rewriteRequestToPlainWireGuard(req *http.Request) *http.Request {
 	if h, port, err := net.SplitHostPort(clone.Host); err == nil && port == "443" {
 		clone.Host = formatHostWithoutPort(h)
 	}
-	if origin := clone.Header.Get("Origin"); strings.HasPrefix(origin, "https://") {
-		clone.Header.Set("Origin", "http://"+strings.TrimPrefix(origin, "https://"))
+	if strings.EqualFold(clone.Header.Get("Origin"), "https://"+req.Host) {
+		clone.Header.Set("Origin", "http://"+clone.Host)
 	}
 	return clone
 }

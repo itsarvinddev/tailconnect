@@ -24,12 +24,15 @@ import {
   Video,
 } from 'lucide-react';
 import { useCallback, useMemo, useState } from 'react';
+import { MacControlLimit } from '../../components/capture/MacControlLimit';
 import { NetworkToolsPanel } from '../../components/network/NetworkToolsPanel';
 import { SetupChecklistCard } from '../../components/onboarding/SetupChecklistCard';
 import { api } from '../../lib/api';
-import { buildRemoteProxyPrefix, parseJoinTarget } from '../../lib/remoteTarget';
+import { macControlLimit } from '../../lib/hostServices';
+import { buildRemoteProxyPrefix, getApiBasePath, parseJoinTarget } from '../../lib/remoteTarget';
 import type { SavedTailcatHost } from '../../lib/savedTailcat';
 import type { JoinModalResult } from './JoinSessionModal';
+import { canShowMacUnlock, MacUnlockAction } from './MacUnlockAction';
 
 interface HomeViewProps {
   health: HealthResponse | null;
@@ -42,7 +45,8 @@ interface HomeViewProps {
   onOpenSession: (roomId: string, autoShare?: boolean) => void;
   onOpenJoinModal: () => void;
   onConnectPeer: (peer: TailnetPeer) => Promise<void>;
-  onDirectRemotePeer?: (peer: TailnetPeer) => Promise<void>;
+  /** Resolves with a short notice when the session opened somewhere other than this window. */
+  onDirectRemotePeer?: (peer: TailnetPeer) => Promise<string | undefined>;
   onConnectTarget?: (target: string, pin?: string) => Promise<void>;
   onConnectTailcat?: (
     address: string,
@@ -99,6 +103,7 @@ export function HomeView({
   const [directRemotePeerId, setDirectRemotePeerId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [deviceNotice, setDeviceNotice] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [showAllDevices, setShowAllDevices] = useState(false);
   const [requirePinPref, setRequirePinPref] = useState<boolean>(() => {
@@ -127,6 +132,7 @@ export function HomeView({
   const [openingSettings, setOpeningSettings] = useState(false);
 
   const isMacHost = (health?.host_os ?? '').toLowerCase().includes('darwin');
+  const controlLimit = macControlLimit(health?.input_backend, health?.input_ready);
 
   const handleOpenInputSettings = async () => {
     if (openingSettings) return;
@@ -420,6 +426,11 @@ export function HomeView({
           </div>
         )
       )}
+      {deviceNotice && (
+        <div className="border-b border-line bg-live-soft px-6 py-2.5 text-xs text-live-text">
+          {deviceNotice}
+        </div>
+      )}
 
       {/* Unified Dual Workbench: Start a Meeting | Join a Meeting */}
       <section className="grid gap-4 border-b border-line p-6 lg:grid-cols-2">
@@ -436,7 +447,11 @@ export function HomeView({
                   control in either direction.
                 </p>
               </div>
-              {health?.input_ready ? (
+              {controlLimit ? (
+                <span className="rounded-full border border-warn/40 bg-warn-soft px-2 py-0.5 text-[10.5px] text-warn-text">
+                  <MacControlLimit limit={controlLimit} />
+                </span>
+              ) : health?.input_ready ? (
                 <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-live/30 bg-live-soft px-2 py-0.5 font-mono text-[10.5px] text-live-text">
                   <span className="h-1.5 w-1.5 rounded-full bg-live" />
                   Control Ready
@@ -600,22 +615,24 @@ export function HomeView({
                 </div>
               ))}
 
-            {health && !health.input_ready && health.input_hint && (
+            {health && (controlLimit || !health.input_ready) && health.input_hint && (
               <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-warn/30 bg-warn-soft/60 px-3 py-2 text-[11px] text-warn-text">
                 <span className="min-w-0 flex-1 leading-relaxed">{health.input_hint}</span>
-                <button
-                  type="button"
-                  disabled={openingSettings}
-                  onClick={() => void handleOpenInputSettings()}
-                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-warn/50 bg-warn/20 px-2.5 text-[11px] font-semibold text-warn-text transition hover:bg-warn/30 disabled:opacity-60"
-                >
-                  <ExternalLink className="h-3 w-3" />
-                  {openingSettings
-                    ? 'Opening…'
-                    : isMacHost
-                      ? 'Open Accessibility Settings'
-                      : 'Open System Settings'}
-                </button>
+                {!controlLimit && (
+                  <button
+                    type="button"
+                    disabled={openingSettings}
+                    onClick={() => void handleOpenInputSettings()}
+                    className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-warn/50 bg-warn/20 px-2.5 text-[11px] font-semibold text-warn-text transition hover:bg-warn/30 disabled:opacity-60"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    {openingSettings
+                      ? 'Opening…'
+                      : isMacHost
+                        ? 'Open Accessibility Settings'
+                        : 'Open System Settings'}
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -769,13 +786,19 @@ export function HomeView({
       {/* Tailnet Machines Table — 1-Click Direct In-App Connect */}
       <section className="flex flex-1 flex-col">
         <div className="flex flex-wrap items-center justify-between gap-3 px-6 pt-4 pb-2.5">
-          <div className="flex items-baseline gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-[13px] font-semibold text-ink">
               {showAllDevices ? 'All Tailnet Computers' : 'Your TailAssist Computers'}
             </h2>
             <span className="font-mono text-[11.5px] text-ink-3">
               {onlineVisiblePeers.length} online / {visibleBasePeers.length}
             </span>
+            {agentReady &&
+              canShowMacUnlock(health.host_os, window.location.hostname, getApiBasePath()) && (
+                <MacUnlockAction
+                  busy={health.active_rooms > 0 || rooms.some((room) => !room.closed)}
+                />
+              )}
           </div>
 
           {peers.length > 0 && (
@@ -949,7 +972,17 @@ export function HomeView({
                                     setDirectRemotePeerId(peer.id);
                                     setLocalError(null);
                                     try {
-                                      await onDirectRemotePeer(peer);
+                                      const notice = await onDirectRemotePeer(peer);
+                                      if (notice) {
+                                        setDeviceNotice(notice);
+                                        window.setTimeout(
+                                          () =>
+                                            setDeviceNotice((curr) =>
+                                              curr === notice ? null : curr,
+                                            ),
+                                          3000,
+                                        );
+                                      }
                                     } catch (err) {
                                       setLocalError(
                                         err instanceof Error

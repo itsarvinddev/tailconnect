@@ -92,3 +92,33 @@ func TestClipboardChatAndFileValidation(t *testing.T) {
 		t.Fatalf("valid FileTransferEvent rejected: %v", err)
 	}
 }
+
+func TestNormalizeCursorShape(t *testing.T) {
+	for _, name := range CursorShapeNames {
+		if got := NormalizeCursorShape(name); got != name {
+			t.Fatalf("NormalizeCursorShape(%q) = %q, want unchanged", name, got)
+		}
+	}
+	for _, name := range []string{"", "vertical-text", "Pointer", " text", "url(x)", "evil;url(x)", "cell"} {
+		if got := NormalizeCursorShape(name); got != "default" {
+			t.Fatalf("NormalizeCursorShape(%q) = %q, want default", name, got)
+		}
+	}
+}
+
+func TestSecureAttentionCarriesNoInputFields(t *testing.T) {
+	if err := (InputEvent{Kind: InputSecureAttention}).Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range []InputEvent{
+		{Kind: InputSecureAttention, HIDCode: 4},
+		{Kind: InputSecureAttention, X: 0.5},
+		{Kind: InputSecureAttention, Modifiers: []string{"ctrl"}},
+		{Kind: InputSecureAttention, Pressed: true},
+		{Kind: InputSecureAttention, Text: "x"},
+	} {
+		if ev.Validate() == nil {
+			t.Fatalf("accepted %+v", ev)
+		}
+	}
+}

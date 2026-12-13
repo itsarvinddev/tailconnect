@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/capture"
@@ -26,7 +27,17 @@ type fakeBridge struct {
 	status      Status
 	ttl         int
 	rejectRenew bool
+	rejectInput bool
 	handler     func(capture.VideoFrame)
+	// inputErr, when set, is the helper's refusal text for input; onInput
+	// runs with the lock held before the reply (e.g. to model an unlock).
+	inputErr string
+	onInput  func(*fakeBridge)
+	mode     string
+	// granted is the mode of the last lease; renewMode, when set, replaces
+	// it in renew replies.
+	granted   string
+	renewMode *string
 }
 
 func (b *fakeBridge) Call(ctx context.Context, r request) (response, error) {
@@ -40,6 +51,30 @@ func (b *fakeBridge) Call(ctx context.Context, r request) (response, error) {
 		if out.TTLMS == 0 {
 			out.TTLMS = 15000
 		}
+		out.Mode = r.Mode
+		if b.mode != "" {
+			out.Mode = b.mode
+		}
+		b.granted = out.Mode
+	}
+	if r.Operation == "renew" {
+		out.TTLMS = b.ttl
+		if out.TTLMS == 0 {
+			out.TTLMS = 15000
+		}
+		out.Mode = b.granted
+		if b.renewMode != nil {
+			out.Mode = *b.renewMode
+		}
+	}
+	if r.Operation == "input" && b.onInput != nil {
+		b.onInput(b)
+	}
+	if r.Operation == "input" && b.inputErr != "" {
+		return response{Error: b.inputErr}, nil
+	}
+	if r.Operation == "input" && b.rejectInput {
+		return response{Error: "move rejected"}, nil
 	}
 	if r.Operation == "renew" && b.rejectRenew {
 		return response{}, errors.New("connection lost")
@@ -62,12 +97,16 @@ func (b *fakeBridge) ops() []string {
 	return out
 }
 func newTestManager(b *fakeBridge) *Manager { return &Manager{rpc: b} }
+func lockedStatus() Status {
+	return Status{Displays: []capture.DisplayInfo{{ID: "cg-1-0", Width: 1440, Height: 900}}, ConsoleSession: "locked", Locked: true, LockStateKnown: true, LeaseActive: true, InputReady: true, Signed: true, Connected: true}
+}
+
 func TestControlRequiresLeaseAndRevokeDropsAuthority(t *testing.T) {
-	b := &fakeBridge{}
+	b := &fakeBridge{status: lockedStatus()}
 	m := newTestManager(b)
 	defer m.Close()
 	ctx := context.Background()
-	event := protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 0x04}
+	event := protocol.InputEvent{Kind: protocol.InputMouseMove, X: .2, Y: .4}
 	if err := m.Inject(ctx, event); !errors.Is(err, ErrNoLease) {
 		t.Fatalf("unleased event: %v", err)
 	}
@@ -77,14 +116,15 @@ func TestControlRequiresLeaseAndRevokeDropsAuthority(t *testing.T) {
 	if err := m.Acquire(ctx); err != nil {
 		t.Fatal(err)
 	}
+	m.Status(ctx)
 	if err := m.Inject(ctx, event); err != nil {
 		t.Fatal(err)
 	}
 	b.mu.Lock()
 	sent := b.requests[len(b.requests)-1]
 	b.mu.Unlock()
-	if sent.Event["keycode"] != uint16(0) || sent.Token == "" {
-		t.Fatalf("wrong key translation/authority: %#v", sent)
+	if sent.Event["x"] != event.X || sent.Event["y"] != event.Y || sent.Token == "" || len(sent.Event) != 3 {
+		t.Fatal("wrong pointer event or missing authority")
 	}
 	if err := m.Revoke(ctx); err != nil {
 		t.Fatal(err)
@@ -95,7 +135,7 @@ func TestControlRequiresLeaseAndRevokeDropsAuthority(t *testing.T) {
 	if err := m.Inject(ctx, event); !errors.Is(err, ErrNoLease) {
 		t.Fatalf("event after revoke: %v", err)
 	}
-	if got := b.ops(); !reflect.DeepEqual(got, []string{"acquire", "input", "revoke"}) {
+	if got := b.ops(); !reflect.DeepEqual(got, []string{"acquire", "status", "input", "revoke"}) {
 		t.Fatalf("unexpected RPC: %v", got)
 	}
 }
@@ -162,7 +202,7 @@ func (i *fakeInjector) ReleaseAll(context.Context) error {
 	return nil
 }
 func TestInjectorPreservesOrdinaryPath(t *testing.T) {
-	b := &fakeBridge{status: Status{LockStateKnown: true, InputReady: true, Locked: true}}
+	b := &fakeBridge{status: Status{ConsoleSession: "desktop", LockStateKnown: true}}
 	m := newTestManager(b)
 	defer m.Close()
 	base := &fakeInjector{}
@@ -175,11 +215,15 @@ func TestInjectorPreservesOrdinaryPath(t *testing.T) {
 	if wrapped.BackendName() != "base" {
 		t.Fatal("base backend changed")
 	}
+	b.status = lockedStatus()
 	if err := m.Acquire(ctx); err != nil {
 		t.Fatal(err)
 	}
 	m.Status(ctx)
-	if err := wrapped.Inject(ctx, ev); err != nil {
+	guard := input.NewPermissionGuard()
+	guard.Grant("owner")
+	guarded := input.NewGuardedInjector(guard, wrapped)
+	if err := guarded.InjectForPeer(ctx, "owner", ev); err != nil {
 		t.Fatal(err)
 	}
 	if err := wrapped.ReleaseAll(ctx); err != nil {
@@ -195,11 +239,121 @@ func TestInjectorPreservesOrdinaryPath(t *testing.T) {
 	if err := m.Revoke(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := wrapped.Inject(ctx, ev); err != nil {
+	if err := wrapped.Inject(ctx, ev); !errors.Is(err, ErrNoLease) || base.events != 1 {
+		t.Fatal("revoked locked-session input was routed to the ordinary injector")
+	}
+}
+
+func TestIdleReadinessAndOrdinaryEventsRefreshOnlyStaleStatus(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		desktop := Status{ConsoleSession: "desktop", LockStateKnown: true, Registration: "not_registered"}
+		b := &fakeBridge{status: desktop}
+		m := newTestManager(b)
+		defer m.Close()
+		base := &fakeInjector{}
+		wrapped := m.WrapInjector(base)
+		m.Status(t.Context())
+		time.Sleep(3500 * time.Millisecond)
+		for range 25 {
+			if backend, ready, _ := input.ProbeInjector(wrapped); backend != "base" || !ready {
+				t.Fatalf("idle readiness dropped: %s %v", backend, ready)
+			}
+		}
+		if !reflect.DeepEqual(b.ops(), []string{"status", "status"}) {
+			t.Fatal("readiness did not share the refreshed status")
+		}
+		time.Sleep(3500 * time.Millisecond)
+		move := protocol.InputEvent{Kind: protocol.InputMouseMove, X: .25, Y: .4}
+		for range 100 {
+			if err := wrapped.Inject(t.Context(), move); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if base.events != 100 || !reflect.DeepEqual(b.ops(), []string{"status", "status", "status"}) {
+			t.Fatal("local member input lost, polled per event or granted a lease")
+		}
+		b.status = lockedStatus()
+		time.Sleep(3500 * time.Millisecond)
+		if err := wrapped.Inject(t.Context(), move); !errors.Is(err, ErrNoLease) || base.events != 100 {
+			t.Fatal("stale desktop input crossed into a locked session")
+		}
+		if _, ready, _ := input.ProbeInjector(wrapped); ready || m.Active() {
+			t.Fatal("unapproved locked session reported ready")
+		}
+		b.status = desktop
+		time.Sleep(3500 * time.Millisecond)
+		if backend, ready, _ := input.ProbeInjector(wrapped); !ready || backend != "base" {
+			t.Fatal("ordinary desktop did not recover")
+		}
+	})
+}
+
+type idleProbeBridge struct {
+	*fakeBridge
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *idleProbeBridge) Call(ctx context.Context, r request) (response, error) {
+	out, err := b.fakeBridge.Call(ctx, r)
+	if r.Operation == "status" {
+		b.entered <- struct{}{}
+		select {
+		case <-ctx.Done():
+			return response{}, ctx.Err()
+		case <-b.release:
+		}
+	}
+	return out, err
+}
+
+func TestConcurrentColdProbesBoundedAndFailClosed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &idleProbeBridge{fakeBridge: &fakeBridge{status: lockedStatus()}, entered: make(chan struct{}, 16)}
+		m := &Manager{rpc: b}
+		defer m.Close()
+		wrapped := m.WrapInjector(&fakeInjector{})
+		var wg sync.WaitGroup
+		start := time.Now()
+		for range 16 {
+			wg.Go(func() {
+				if _, ready, _ := input.ProbeInjector(wrapped); ready {
+					t.Error("timed-out probe reported ready")
+				}
+			})
+		}
+		wg.Wait()
+		if time.Since(start) > time.Second || !reflect.DeepEqual(b.ops(), []string{"status"}) {
+			t.Fatal("idle probes were not bounded and coalesced")
+		}
+	})
+}
+
+func TestIdlePollCannotAuthorizeLaterGrant(t *testing.T) {
+	b := &idleProbeBridge{fakeBridge: &fakeBridge{status: lockedStatus()}, entered: make(chan struct{}, 1), release: make(chan struct{})}
+	m := &Manager{rpc: b}
+	defer m.Close()
+	base := &fakeInjector{}
+	wrapped := m.WrapInjector(base)
+	ready := make(chan bool, 1)
+	go func() {
+		_, ok, _ := input.ProbeInjector(wrapped)
+		ready <- ok
+	}()
+	<-b.entered
+	if err := m.Acquire(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if base.events != 2 {
-		t.Fatal("normal path failed after revoke")
+	close(b.release)
+	if <-ready {
+		t.Fatal("a stale idle poll claimed the new lease was ready")
+	}
+	g := input.NewPermissionGuard()
+	g.Grant("peer")
+	move := protocol.InputEvent{Kind: protocol.InputMouseMove, X: .25, Y: .4}
+	if err := input.NewGuardedInjector(g, wrapped).InjectForPeer(t.Context(), "peer", move); !errors.Is(err, ErrNoLease) ||
+		base.events != 0 || !reflect.DeepEqual(b.ops(), []string{"status", "acquire"}) {
+		t.Fatal("a stale idle poll allowed an event under a new lease")
 	}
 }
 
@@ -232,7 +386,7 @@ func TestMain(m *testing.M) {
 				fmt.Printf(`{"id":%d,"ok":true,"status":{"lease_active":0}}`+"\n", r.ID)
 				continue
 			}
-			_ = json.NewEncoder(os.Stdout).Encode(response{ID: r.ID, OK: true, Status: Status{Supported: true, Hint: fmt.Sprintf("pid=%d", os.Getpid())}})
+			_ = json.NewEncoder(os.Stdout).Encode(response{ID: r.ID, OK: true, Status: Status{Supported: true, ConsoleSession: "desktop", LockStateKnown: true, Signed: true, Connected: true, InputReady: true, LeaseActive: true, Hint: fmt.Sprintf("pid=%d", os.Getpid())}})
 		}
 		os.Exit(0)
 	}
@@ -392,61 +546,164 @@ func makeTestBridgeBinary(t *testing.T) string {
 }
 
 func TestLeasedInjectorReleasesHeldKeysOnLockTransitions(t *testing.T) {
-	b := &fakeBridge{status: Status{LockStateKnown: true, InputReady: true, Locked: false}}
+	b := &fakeBridge{status: Status{ConsoleSession: "desktop", LockStateKnown: true, Signed: true, Connected: true, InputReady: true, LeaseActive: true}}
 	m := newTestManager(b)
 	defer m.Close()
 	base := &fakeInjector{}
-	wrapped := m.WrapInjector(base)
-	ctx := context.Background()
-	keyDown := protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 0x04}
-
+	guard := input.NewPermissionGuard()
+	guard.Grant("owner")
+	wrapped := input.NewGuardedInjector(guard, m.WrapInjector(base))
+	ctx := t.Context()
+	key := protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 0x04}
 	if err := m.Acquire(ctx); err != nil {
 		t.Fatal(err)
 	}
 	m.Status(ctx)
-
-	// Start unlocked -> base injector handles key_down.
-	if err := wrapped.Inject(ctx, keyDown); err != nil {
+	if err := wrapped.InjectForPeer(ctx, "owner", key); err != nil {
 		t.Fatal(err)
 	}
-	if base.events != 1 || base.releases != 0 {
-		t.Fatalf("unexpected base counts before lock: %+v", base)
-	}
-
-	// Transition unlocked -> locked: outgoing base injector must release held keys.
-	b.mu.Lock()
-	b.status.Locked = true
-	b.mu.Unlock()
+	b.status = lockedStatus()
 	m.Status(ctx)
-	if err := wrapped.Inject(ctx, keyDown); err != nil {
+	if err := wrapped.InjectForPeer(ctx, "owner", key); !errors.Is(err, input.ErrPermissionDenied) {
+		t.Fatalf("unexpected locked keyboard result: %v", err)
+	}
+	if err := wrapped.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputMouseMove}); err != nil {
 		t.Fatal(err)
 	}
-	if base.releases != 1 {
-		t.Fatalf("base injector did not release keys on lock transition: releases=%d", base.releases)
+	if base.events != 1 || base.releases != 1 {
+		t.Fatal("ordinary injector did not clear its held state")
 	}
-
-	// Transition locked -> unlocked (with lease still active): outgoing helper must receive release_all.
-	b.mu.Lock()
-	b.status.Locked = false
-	b.mu.Unlock()
+	b.status = Status{ConsoleSession: "desktop", LockStateKnown: true, Signed: true, Connected: true, InputReady: true, LeaseActive: true}
 	m.Status(ctx)
-	if err := wrapped.Inject(ctx, keyDown); err != nil {
+	if err := wrapped.InjectForPeer(ctx, "owner", key); err != nil {
 		t.Fatal(err)
 	}
-	b.mu.Lock()
-	var helperInputKinds []any
-	for _, r := range b.requests {
-		if r.Operation == "input" {
-			helperInputKinds = append(helperInputKinds, r.Event["kind"])
+	if base.events != 2 || !reflect.DeepEqual(b.ops(), []string{"acquire", "status", "status", "input", "status"}) {
+		t.Fatal("lock transitions leaked events between dispatch paths")
+	}
+}
+
+func TestLockedInputRequiresPeerApprovalAndFreshVerifiedConsole(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		block func(*Manager, *fakeBridge, *input.PermissionGuard)
+	}{
+		{"denied", func(_ *Manager, _ *fakeBridge, g *input.PermissionGuard) { g.Revoke("peer") }},
+		{"automatic", func(_ *Manager, _ *fakeBridge, g *input.PermissionGuard) { g.GrantDesktopOnly("peer") }},
+		{"disconnected peer", func(_ *Manager, _ *fakeBridge, g *input.PermissionGuard) { g.DropLockedGrant("peer") }},
+		{"revoked", func(m *Manager, _ *fakeBridge, _ *input.PermissionGuard) { _ = m.Revoke(t.Context()) }},
+		{"expired", func(m *Manager, _ *fakeBridge, _ *input.PermissionGuard) {
+			m.mu.Lock()
+			m.expires = time.Now()
+			m.mu.Unlock()
+		}},
+		{"disconnected helper", func(m *Manager, _ *fakeBridge, _ *input.PermissionGuard) { m.handleBridgeDisconnect() }},
+		{"stale status", func(m *Manager, _ *fakeBridge, _ *input.PermissionGuard) {
+			m.mu.Lock()
+			m.statusAt = time.Now().Add(-5 * time.Second)
+			m.mu.Unlock()
+		}},
+		{"loginwindow", func(m *Manager, b *fakeBridge, _ *input.PermissionGuard) {
+			b.status.ConsoleSession = "login_window"
+			m.Status(t.Context())
+		}},
+		{"no owner", func(m *Manager, b *fakeBridge, _ *input.PermissionGuard) {
+			b.status.ConsoleSession = "no_console_user"
+			m.Status(t.Context())
+		}},
+		{"unknown", func(m *Manager, b *fakeBridge, _ *input.PermissionGuard) {
+			b.status.LockStateKnown = false
+			m.Status(t.Context())
+		}},
+		{"switched user", func(m *Manager, b *fakeBridge, _ *input.PermissionGuard) {
+			b.status.ConsoleSession = "other_user"
+			m.Status(t.Context())
+		}},
+		{"unsigned", func(m *Manager, b *fakeBridge, _ *input.PermissionGuard) {
+			b.status.Signed = false
+			m.Status(t.Context())
+		}},
+		{"missing accessibility", func(m *Manager, b *fakeBridge, _ *input.PermissionGuard) {
+			b.status.InputReady = false
+			m.Status(t.Context())
+		}},
+		{"native expired", func(m *Manager, b *fakeBridge, _ *input.PermissionGuard) {
+			b.status.LeaseActive = false
+			m.Status(t.Context())
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &fakeBridge{status: lockedStatus()}
+			m := newTestManager(b)
+			defer m.Close()
+			ctx := t.Context()
+			base := &fakeInjector{}
+			guard := input.NewPermissionGuard()
+			guard.Grant("peer")
+			guard.Grant("other")
+			wrapped := m.WrapInjector(base)
+			guarded := input.NewGuardedInjector(guard, wrapped)
+			if err := m.Acquire(ctx); err != nil {
+				t.Fatal(err)
+			}
+			move := protocol.InputEvent{Kind: protocol.InputMouseMove, X: .4, Y: .6}
+			if err := guarded.InjectForPeer(ctx, "peer", move); !errors.Is(err, ErrNoLease) {
+				t.Fatal("input accepted before first verified status")
+			}
+			m.Status(ctx)
+			if err := wrapped.Inject(ctx, move); err == nil {
+				t.Fatal("unscoped call borrowed another peer's lease")
+			}
+			tc.block(m, b, guard)
+			if err := guarded.InjectForPeer(ctx, "peer", move); err == nil {
+				t.Fatal("blocked input accepted")
+			}
+			if base.events != 0 || strings.Contains(strings.Join(b.ops(), ","), "input") {
+				t.Fatal("blocked event leaked to an injector")
+			}
+			if tc.name == "expired" || tc.name == "disconnected helper" {
+				if err := m.Acquire(ctx); !errors.Is(err, ErrNoLease) {
+					t.Fatal("periodic poll recreated lost authority")
+				}
+				if err := m.Revoke(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := m.Acquire(ctx); err != nil {
+					t.Fatal("new approval failed", err)
+				}
+			}
+		})
+	}
+}
+
+func TestLockedPointerOnlyRejectsKeyboardClicksAndPaste(t *testing.T) {
+	b := &fakeBridge{status: lockedStatus()}
+	m := newTestManager(b)
+	defer m.Close()
+	ctx := t.Context()
+	guard := input.NewPermissionGuard()
+	guard.Grant("peer")
+	base := &fakeInjector{}
+	guarded := input.NewGuardedInjector(guard, m.WrapInjector(base))
+	if err := m.Acquire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m.Status(ctx)
+	for _, ev := range []protocol.InputEvent{
+		{Kind: protocol.InputTypeText, Text: "fixture"},
+		{Kind: protocol.InputKeyDown, HIDCode: 4},
+		{Kind: protocol.InputKeyUp, HIDCode: 4},
+		{Kind: protocol.InputMouseButton, Button: protocol.MouseLeft, Pressed: true},
+		{Kind: protocol.InputMouseWheel, DeltaY: 1},
+		{Kind: protocol.InputMouseMove, Modifiers: []string{"shift"}},
+		{Kind: protocol.InputMouseMove, Text: "fixture"},
+	} {
+		if err := guarded.InjectForPeer(ctx, "peer", ev); err == nil {
+			t.Fatalf("accepted locked %s", ev.Kind)
 		}
 	}
-	b.mu.Unlock()
-	wantKinds := []any{string(protocol.InputKeyDown), string(protocol.InputReleaseAll)}
-	if !reflect.DeepEqual(helperInputKinds, wantKinds) {
-		t.Fatalf("helper did not receive release_all on unlock transition: got=%v want=%v", helperInputKinds, wantKinds)
-	}
-	if base.events != 2 {
-		t.Fatalf("unlocked event did not route to base: events=%d", base.events)
+	if base.events != 0 || !reflect.DeepEqual(b.ops(), []string{"acquire", "status"}) {
+		t.Fatal("rejected event leaked into a dispatch path")
 	}
 }
 
@@ -526,5 +783,146 @@ func TestBridgeDisconnectImmediatelyClearsManagerToken(t *testing.T) {
 	}
 	if m.Active() {
 		t.Fatal("stale lease token was not cleared promptly after bridge disconnect")
+	}
+}
+
+func TestLockedPointerBoundToLocalSelection(t *testing.T) {
+	b := &fakeBridge{status: lockedStatus()}
+	m := newTestManager(b)
+	defer m.Close()
+	ctx := t.Context()
+	base := &fixtureMacCapture{primary: "cg-7-52"}
+	gui := m.WrapCapturer(base)
+	defer gui.Stop()
+	g := input.NewPermissionGuard()
+	g.Grant("owner")
+	wrapped := m.WrapInjector(&fakeInjector{})
+	guarded := input.NewGuardedInjector(g, wrapped)
+	guarded.SetDisplayMapping(input.DisplayMapping{VirtualW: 3000, VirtualH: 1400, TargetX: 1440, TargetW: 1280, TargetH: 720})
+	if err := m.Acquire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	move := protocol.InputEvent{Kind: protocol.InputMouseMove, X: .25, Y: .75, DisplayID: "cg-1-0"}
+	b.status.Displays = append(b.status.Displays, capture.DisplayInfo{ID: "cg-7-52", Width: 1280, Height: 720})
+	m.Status(ctx)
+	if _, ready, _ := input.ProbeInjector(wrapped); ready {
+		t.Fatal("ambiguous locked desktop reported ready")
+	}
+	if err := guarded.InjectForPeer(ctx, "owner", move); !errors.Is(err, input.ErrPermissionDenied) {
+		t.Fatal("ambiguous target accepted", err)
+	}
+	if err := gui.Start(ctx, capture.CaptureOptions{DisplayID: "cg-7-52"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := guarded.InjectForPeer(ctx, "owner", move); err != nil {
+		t.Fatal(err)
+	}
+	sent := b.requests[len(b.requests)-1]
+	if sent.DisplayID != "cg-7-52" || sent.Event["x"] != move.X || sent.Event["y"] != move.Y || len(sent.Event) != 3 {
+		t.Fatal("locked injection followed peer target or stale layout")
+	}
+	_ = base.Stop()
+	for _, displays := range [][]capture.DisplayInfo{nil, {{ID: "cg-1-0", Width: 1440, Height: 900}}, {{ID: "cg-7-53", Width: 1280, Height: 720}}} {
+		b.status.Displays = displays
+		m.Status(ctx)
+		before := len(b.ops())
+		if err := guarded.InjectForPeer(ctx, "owner", move); !errors.Is(err, input.ErrPermissionDenied) || before != len(b.ops()) {
+			t.Fatal("missing target rerouted")
+		}
+	}
+}
+
+func TestDesktopCursorRequiresKnownSessionAndAvailableDisplay(t *testing.T) {
+	ctx := t.Context()
+	desktop := Status{ConsoleSession: "desktop", LockStateKnown: true}
+	b := &fakeBridge{status: desktop}
+	m := newTestManager(b)
+	defer m.Close()
+	for range 100 {
+		if !m.DesktopCursorAllowed(ctx) {
+			t.Fatal("ordinary desktop without an installed helper lost its cursor")
+		}
+	}
+	if ops := b.ops(); !reflect.DeepEqual(ops, []string{"status"}) {
+		t.Fatalf("expected one shared read-only probe, got %v", ops)
+	}
+	m.gui = &guiCapturer{running: true, ctx: ctx, base: &fakeCapturer{}}
+	if m.DesktopCursorAllowed(ctx) {
+		t.Fatal("published cursor while waiting for the selected display")
+	}
+	m.gui = nil
+	if err := m.Acquire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if m.DesktopCursorAllowed(ctx) {
+		t.Fatal("reused desktop evidence from before the grant")
+	}
+	for _, status := range []Status{
+		lockedStatus(), {ConsoleSession: "desktop", Locked: true, LockStateKnown: true},
+		{ConsoleSession: "desktop"}, {ConsoleSession: "other_user", LockStateKnown: true},
+		{ConsoleSession: "login_window"}, {ConsoleSession: "no_console_user"}, {},
+	} {
+		b.status = status
+		m.Status(ctx)
+		if m.DesktopCursorAllowed(ctx) {
+			t.Fatalf("allowed cursor in unavailable session %q", status.ConsoleSession)
+		}
+	}
+	b.status = desktop
+	m.Status(ctx)
+	if !m.DesktopCursorAllowed(ctx) {
+		t.Fatal("ordinary desktop did not recover")
+	}
+	m.mu.Lock()
+	m.statusAt = time.Now().Add(-2 * consoleStatusTTL)
+	m.mu.Unlock()
+	if m.DesktopCursorAllowed(ctx) {
+		t.Fatal("stale desktop evidence authorized cursor publication")
+	}
+}
+
+func TestLockedMoveResultTracksActualDispatch(t *testing.T) {
+	b := &fakeBridge{status: lockedStatus()}
+	m := newTestManager(b)
+	defer m.Close()
+	guard := input.NewPermissionGuard()
+	base := &fakeInjector{}
+	gi := input.NewGuardedInjector(guard, m.WrapInjector(base))
+	ctx := t.Context()
+	if err := m.Acquire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m.Status(ctx)
+	move := protocol.InputEvent{Kind: protocol.InputMouseMove, X: 0.3, Y: 0.4}
+	check := func(ev protocol.InputEvent, success, locked bool) {
+		t.Helper()
+		got, err := gi.InjectForPeerWithResult(ctx, "peer", ev)
+		if got != locked || (err == nil) != success {
+			t.Fatalf("locked move=%v error=%v", got, err)
+		}
+	}
+	guard.GrantDesktopOnly("peer")
+	check(move, false, false)
+	guard.Grant("peer")
+	check(move, true, true)
+	check(protocol.InputEvent{Kind: protocol.InputReleaseAll}, true, false)
+	b.mu.Lock()
+	b.rejectInput = true
+	b.mu.Unlock()
+	check(move, false, false)
+	guard.Revoke("peer")
+	check(move, false, false)
+	if base.events != 0 {
+		t.Fatal("unexpected ordinary dispatch")
+	}
+	guard.Grant("peer")
+	b.mu.Lock()
+	b.status.ConsoleSession = "desktop"
+	b.status.Locked = false
+	b.mu.Unlock()
+	m.Status(ctx)
+	check(move, true, false)
+	if base.events != 1 {
+		t.Fatal("desktop dispatch missing")
 	}
 }

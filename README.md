@@ -27,10 +27,38 @@ No central relay account, no port forwarding, no terminal commands for end users
   1. **Private Tailnet:** Embedded `tsnet.ListenTLS` with automatic `WhoIs` verification, direct-IP `:80` fallback + `127.0.0.1` loopback proxy to bypass broken OS DNS (e.g. NextDNS), and optional Tailscale REST API v2 `device-invites` for one-click cross-tailnet sharing.
   2. **Guest Browser Meet / Support:** On-demand temporary `tsnet.ListenFunnel` serving signaling + web UI behind a random room token, 6-digit PIN, and Host Approval Gate popup, then upgrading to direct WebRTC P2P.
 
+## Temporary file storage
+
+The agent and desktop app reserve the full offered size when an upload starts.
+By default, staging allows 8,192 records and 16 GiB of payload or the configured
+single-file maximum, whichever is larger. Idle uploads expire after one hour.
+Completed temporary copies expire after 24 hours. Active readers keep their
+files open, and expiry leaves files delivered to user folders intact.
+Restarting the host ends the transfer history and clears verified orphan stages.
+Keep a separate data directory per running host. A second process using the
+same directory disables file transfers and logs a warning.
+
+See [the environment settings](.env.example) to adjust these limits. The
+[storage and recovery notes](docs/benchmarks/2026-12-13/scaling.md#storage-and-recovery)
+cover filesystems without hard links and existing installations.
+
+## Saving shared files
+
+When the browser offers a file picker, Save streams to your chosen file and
+supports cancellation in the session. Otherwise the browser download manager
+handles the file. Use the browser to check progress or cancel. If that transfer
+fails, click Save again for a new one-use authorization. This path requires a
+host with download ticket support.
+
 ## Feature audit
 
-See the [feature audit and remaining release gates](docs/feature-audit-2026-12-11.md) and
-[reproducible benchmark results](docs/benchmarks/2026-12-11/report.md).
+See the [feature audit and remaining release gates](docs/feature-audit-2026-12-11.md),
+[hardware measurements](docs/benchmarks/2026-12-11/report.md),
+[critical-path benchmarks and complexity analysis](docs/benchmarks/2026-12-13/report.md),
+[viewer queues, transfer limits and stress tests](docs/benchmarks/2026-12-13/scaling.md),
+[recovery, browser saves and platform results](docs/benchmarks/2026-12-13/recovery.md),
+[video memory, keyframe latency and transfer pacing](docs/benchmarks/2026-12-13/memory.md),
+and [two-hour soak, recovery and concurrent downloads](docs/benchmarks/2026-12-13/endurance.md).
 
 Added capabilities include opt-in LAN/VPN HTTPS access, private-link rotation,
 macOS virtual displays and mode matching, hardware HEVC negotiation, rich clipboard
@@ -187,6 +215,15 @@ See [Telemetry & Public Stats Specification](docs/telemetry.md) for the exact wi
 
 ## Documentation & Governance
 
+- [Optional private Mac server monitoring and owner recovery](docs/private-server-monitor.md)
+- [Closed-lid display recovery and operator checks](docs/mac-closed-display.md)
+- [Remote unlock: type the Mac password on its lock screen, no Screen Sharing](docs/macos-remote-unlock.md)
+- [Unlock your Mac inside TailAssist on Linux with Apple Screen Sharing](docs/mac-remote-unlock.md)
+- [Locked-session pointer control and its limits](docs/mac-locked-session.md)
+- [Private server and signed Mac validation results](docs/benchmarks/2026-12-13/server-and-mac.md)
+- [TailAssist 0.2.4 installed on Linux, macOS and Windows](docs/benchmarks/2026-12-13/installed-024.md)
+- [Mac 0.2.5 display and locked-pointer retest](docs/benchmarks/2026-12-13/mac-025.md)
+- [Monitor-free closed-lid test and Mac 0.2.6 pointer results](docs/benchmarks/2026-12-13/mac-026.md)
 - [Architecture Blueprint](docs/architecture.md)
 - [Wire Protocol Specification](docs/protocol.md)
 - [Security Threat Model & Audit Summary](docs/security-threat-model.md)

@@ -68,7 +68,45 @@ export interface RemoteCursorEvent {
   sent_at?: string;
 }
 
+/** CSS cursor keywords a host may report; anything else is treated as `default`. */
+export const CURSOR_SHAPE_NAMES = [
+  'default',
+  'text',
+  'pointer',
+  'grab',
+  'grabbing',
+  'crosshair',
+  'not-allowed',
+  'ew-resize',
+  'ns-resize',
+  'nesw-resize',
+  'nwse-resize',
+  'col-resize',
+  'row-resize',
+  'move',
+  'wait',
+  'progress',
+  'help',
+  'context-menu',
+  'copy',
+  'alias',
+  'zoom-in',
+  'zoom-out',
+] as const;
+
+export type CursorShapeName = (typeof CURSOR_SHAPE_NAMES)[number];
+
+const CURSOR_SHAPE_NAME_SET: ReadonlySet<string> = new Set(CURSOR_SHAPE_NAMES);
+
+/** Returns `name` when it is a known cursor shape, otherwise `default`. */
+export function normalizeCursorShape(name: unknown): CursorShapeName {
+  return typeof name === 'string' && CURSOR_SHAPE_NAME_SET.has(name)
+    ? (name as CursorShapeName)
+    : 'default';
+}
+
 export interface CursorShapeEvent {
+  /** One of {@link CURSOR_SHAPE_NAMES}; receivers must normalize it. */
   shape: string;
   image_png?: string;
   hotspot_x?: number;
@@ -85,6 +123,8 @@ export interface RoomShareControlState {
   direct_remote?: boolean;
   control_grants?: Record<string, string[]>;
   members?: MeetParticipant[];
+  /** The host's own screen is shared from a Windows host that can send Ctrl+Alt+Del. */
+  secure_attention?: boolean;
 }
 
 export type PreferredVideoCodec = 'auto' | 'h265' | 'h264';
@@ -99,6 +139,39 @@ export interface StreamPreferences {
   active_hdr?: boolean;
   host_supports_hevc?: boolean;
   host_supports_hdr?: boolean;
+  /** Viewer display refresh bucket: 60, 90 or 120. */
+  viewer_refresh_hz?: number;
+}
+
+/** Asks the host to set its shared display to this size (host backend units). */
+export interface DisplayMatchRequest {
+  width: number;
+  height: number;
+  scale: number;
+}
+
+export type DisplayMatchStatus =
+  | 'applied'
+  | 'already_matched'
+  | 'restored'
+  | 'nothing_to_restore'
+  | 'changed_elsewhere'
+  | 'no_exact_mode'
+  | 'unsupported'
+  | 'refused'
+  | 'invalid'
+  | 'busy'
+  | 'failed';
+
+export interface DisplayMatchResult {
+  status: DisplayMatchStatus;
+  width?: number;
+  height?: number;
+  scale?: number;
+  refresh_hz?: number;
+  can_create_virtual?: boolean;
+  restorable?: boolean;
+  message?: string;
 }
 
 export type ControlMessageKind =
@@ -107,6 +180,7 @@ export type ControlMessageKind =
   | 'panic_cut'
   | 'input_denied'
   | 'input_ack'
+  | 'locked_pointer_moved'
   | 'input_reliable'
   | 'quality_request'
   | 'quality_stats'
@@ -122,6 +196,9 @@ export type ControlMessageKind =
   | 'remote_cursor'
   | 'cursor_shape'
   | 'cursor_visibility'
+  | 'display_match'
+  | 'display_restore'
+  | 'display_match_result'
   | 'room_closed';
 
 export interface ControlMessage {
@@ -146,6 +223,8 @@ export interface ControlMessage {
   annotation?: AnnotationEvent;
   cursor?: RemoteCursorEvent;
   cursor_shape?: CursorShapeEvent;
+  display_match?: DisplayMatchRequest;
+  display_match_result?: DisplayMatchResult;
   sent_at?: string;
 }
 

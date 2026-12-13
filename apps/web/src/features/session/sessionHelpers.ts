@@ -8,6 +8,7 @@ import type {
   TransferRecord,
 } from '@tailassist/protocol';
 import type { DroppedFile } from '../../lib/dropEntries';
+import { isPreviewImage } from '../../lib/transferPreview';
 import type { WebRTCSessionSnapshot } from '../../lib/webrtc';
 
 export type DrawerTab = 'activity' | 'people' | 'capture' | 'meet' | null;
@@ -67,6 +68,7 @@ export const INITIAL_RTC: WebRTCSessionSnapshot = {
   iceState: 'new',
   openChannels: [],
   inputGranted: false,
+  recentLockedPointerMove: false,
   inputSentCount: 0,
   inputDeniedCount: 0,
   qualityOverride: 'auto',
@@ -258,10 +260,12 @@ export function computeTransferProgressPct(
   return tr.status === 'completed' ? 100 : 0;
 }
 
-export function isInlineImageTransfer(tr: Pick<TransferRecord, 'status' | 'mime_type'>): boolean {
-  return (
-    tr.status === 'completed' && /^image\/(png|jpe?g|gif|webp|avif)$/i.test(tr.mime_type || '')
-  );
+// The thumbnail path materializes a Blob even in streaming-capable browsers.
+// Large images should only be fetched after the user explicitly chooses Save.
+export function isInlineImageTransfer(
+  tr: Pick<TransferRecord, 'status' | 'mime_type'> & { size_bytes?: number },
+): boolean {
+  return tr.status === 'completed' && isPreviewImage(tr.mime_type || '', tr.size_bytes);
 }
 
 export function canCancelTransfer(

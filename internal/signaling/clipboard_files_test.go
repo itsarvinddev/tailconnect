@@ -74,6 +74,10 @@ func TestClipboardFileExportScopesNotificationsAndHTTPAccess(t *testing.T) {
 		if msg.env == nil || msg.env.Type != protocol.SignalTransferUpdate || msg.env.SenderID != hostParticipantID || bytes.Contains(msg.env.Payload, []byte(source)) {
 			t.Fatalf("invalid completed file notification: %+v", msg.env)
 		}
+		var record protocol.TransferRecord
+		if err := json.Unmarshal(msg.env.Payload, &record); err != nil || record.Origin != protocol.TransferOriginClipboard {
+			t.Fatalf("clipboard export notification lacks clipboard origin: %s", msg.env.Payload)
+		}
 	default:
 		t.Fatal("controller did not receive download notification")
 	}
@@ -250,5 +254,39 @@ func TestClipboardFileHistoryExcludesFutureControllersAndUnassignedImports(t *te
 		}
 	default:
 		t.Fatal("original audience missed cancellation")
+	}
+}
+
+func TestOrdinaryTransfersCarryNoClipboardOrigin(t *testing.T) {
+	root := t.TempDir()
+	transfers, err := files.NewManager(filepath.Join(root, "staging"), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary, err := transfers.CreateOffer(files.Offer{
+		RoomID: "room", SenderPeerID: "peer", SenderName: "Viewer",
+		FileName: "notes.txt", SizeBytes: 4, MIMEType: "text/plain",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(toProtocolTransfer(ordinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(encoded, []byte(`"origin"`)) {
+		t.Fatalf("ordinary transfer carries an origin: %s", encoded)
+	}
+
+	source := filepath.Join(root, "copied.txt")
+	if err := os.WriteFile(source, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	imported, err := transfers.ImportLocalFile(context.Background(), "room", "Host", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toProtocolTransfer(imported).Origin; got != protocol.TransferOriginClipboard {
+		t.Fatalf("clipboard import origin = %q", got)
 	}
 }

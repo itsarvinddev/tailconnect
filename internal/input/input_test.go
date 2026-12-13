@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 )
@@ -312,5 +313,35 @@ func TestWindowsSet1ScanCodesAndUnicodeTextSteps(t *testing.T) {
 	}
 	if len(uni.events) != 0 {
 		t.Fatalf("expected no ASCII HID fallback strokes when UnicodeTextInjector is implemented, got %d", len(uni.events))
+	}
+}
+
+func TestLockedMoveNoticeIsPerExplicitGrant(t *testing.T) {
+	guard := NewPermissionGuard()
+	now := time.Now()
+	if guard.AllowLockedMoveNotice("peer", now) {
+		t.Fatal("unknown peer")
+	}
+	guard.GrantDesktopOnly("peer")
+	if guard.AllowLockedMoveNotice("peer", now) {
+		t.Fatal("automatic grant")
+	}
+	guard.Grant("peer")
+	guard.Grant("other")
+	if !guard.AllowLockedMoveNotice("peer", now) || guard.AllowLockedMoveNotice("peer", now.Add(999*time.Millisecond)) ||
+		!guard.AllowLockedMoveNotice("other", now) || !guard.AllowLockedMoveNotice("peer", now.Add(time.Second)) {
+		t.Fatal("incorrect per-controller rate limit")
+	}
+	guard.DropLockedGrant("peer")
+	guard.Revoke("other")
+	if guard.AllowLockedMoveNotice("peer", now.Add(time.Minute)) || guard.AllowLockedMoveNotice("other", now.Add(time.Minute)) {
+		t.Fatal("receipt survived grant loss")
+	}
+	guard.Grant("peer")
+	if !guard.AllowLockedMoveNotice("peer", now.Add(time.Second)) {
+		t.Fatal("new grant inherited throttle")
+	}
+	if err := guard.PanicRevoke(t.Context(), nil); err != nil || guard.AllowLockedMoveNotice("peer", now.Add(time.Minute)) {
+		t.Fatal("receipt after panic cut")
 	}
 }

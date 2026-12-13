@@ -15,7 +15,7 @@ export interface TransferItemCardProps {
   viewerRoomId: string;
   viewerParticipantId: string;
   viewerToken: string;
-  downloadingTransferId: string | null;
+  isDownloading: boolean;
   onHostDownloadNotice: (fileName: string) => void;
   onDownloadRoomTransfer: (tr: TransferRecord) => void;
   onCancelTransfer: (transferId: string) => void;
@@ -28,7 +28,7 @@ export function TransferItemCard({
   viewerRoomId,
   viewerParticipantId,
   viewerToken,
-  downloadingTransferId,
+  isDownloading,
   onHostDownloadNotice,
   onDownloadRoomTransfer,
   onCancelTransfer,
@@ -112,12 +112,16 @@ export function TransferItemCard({
             ) : (
               <button
                 type="button"
-                disabled={downloadingTransferId === tr.id}
+                aria-label={
+                  isDownloading
+                    ? `Cancel download of ${tr.safe_file_name}`
+                    : `Save ${tr.safe_file_name}`
+                }
                 onClick={() => onDownloadRoomTransfer(tr)}
                 className="ta-control-shadow inline-flex h-6 items-center gap-1 rounded border border-line-strong bg-canvas px-2 text-[11px] font-medium text-ink hover:bg-surface-hover disabled:opacity-50"
               >
-                <Download className="h-3 w-3" />
-                {downloadingTransferId === tr.id ? 'Saving…' : 'Save'}
+                {isDownloading ? <X className="h-3 w-3" /> : <Download className="h-3 w-3" />}
+                {isDownloading ? 'Cancel' : 'Save'}
               </button>
             ))}
           {canCancel && (

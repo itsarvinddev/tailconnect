@@ -31,6 +31,7 @@ type CaptureStatusResponse struct {
 	AudioExclusionMode string             `json:"audio_exclusion_mode"`
 	ExcludedPID        int                `json:"excluded_pid"`
 	CaptureReady       bool               `json:"capture_ready"`
+	Recovering         bool               `json:"recovering,omitempty"`
 	Streaming          bool               `json:"streaming"`
 	ActiveDisplayID    string             `json:"active_display_id,omitempty"`
 	ActiveCodec        string             `json:"active_codec,omitempty"`
@@ -39,6 +40,7 @@ type CaptureStatusResponse struct {
 	HDRSupported       bool               `json:"hdr_supported,omitempty"`
 	FramesSent         uint64             `json:"frames_sent"`
 	PermissionsHint    string             `json:"permissions_hint,omitempty"`
+	CursorShape        string             `json:"cursor_shape"`
 	Displays           []DisplayInfo      `json:"displays"`
 	AudioExclusion     AudioExclusionPlan `json:"audio_exclusion"`
 }

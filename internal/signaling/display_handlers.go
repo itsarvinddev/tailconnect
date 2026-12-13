@@ -8,15 +8,39 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/display"
 )
 
+type managedDisplays interface {
+	Status(context.Context) (display.Status, error)
+	Create(context.Context, display.Mode) (display.Display, error)
+	Remove(context.Context, string) error
+	SetMode(context.Context, string, display.Mode) error
+	Close() error
+}
+
 func (s *Server) registerDisplayRoutes() {
+	s.mux.HandleFunc("POST /api/displays/recover", s.withHostJSON(s.temporaryDisplayHandler(recoverDisplay)))
+	s.mux.HandleFunc("POST /api/displays/prepare", s.withHostJSON(s.temporaryDisplayHandler(prepareDisplay)))
 	s.mux.HandleFunc("GET /api/displays/manage", s.withHost(s.handleManagedDisplays))
-	s.mux.HandleFunc("POST /api/displays/virtual", s.withHost(s.handleCreateVirtualDisplay))
-	s.mux.HandleFunc("DELETE /api/displays/virtual/{display_id}", s.withHost(s.handleRemoveVirtualDisplay))
-	s.mux.HandleFunc("POST /api/displays/{display_id}/mode", s.withHost(s.handleSetDisplayMode))
+	s.mux.HandleFunc("POST /api/displays/virtual", s.withHost(s.withDisplayChange(s.handleCreateVirtualDisplay)))
+	s.mux.HandleFunc("DELETE /api/displays/virtual/{display_id}", s.withHost(s.withDisplayChange(s.handleRemoveVirtualDisplay)))
+	s.mux.HandleFunc("POST /api/displays/{display_id}/mode", s.withHost(s.withDisplayChange(s.handleSetDisplayMode)))
 	s.mux.HandleFunc("POST /api/displays/driver/install", s.withLocalAdmin(true, s.handleInstallDisplayDriver))
+}
+
+// Recovery verifies ownership across multiple calls to the display manager.
+// Exclude concurrent changes and capture startups until verification finishes.
+func (s *Server) withDisplayChange(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.displayDriverMu.TryRLock() {
+			writeError(w, http.StatusConflict, "display_busy", "Another display operation is in progress.")
+			return
+		}
+		defer s.displayDriverMu.RUnlock()
+		next(w, r)
+	}
 }
 
 func (s *Server) handleInstallDisplayDriver(w http.ResponseWriter, r *http.Request) {
@@ -101,13 +125,43 @@ func (s *Server) handleManagedDisplays(w http.ResponseWriter, r *http.Request) {
 	if !s.requireDisplayHost(w, r) {
 		return
 	}
-	status, err := s.displayManager.Status(r.Context())
+	status, err := s.managedDisplayStatus(r.Context(), false)
 	if err != nil {
 		writeDisplayError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, status)
 }
+
+// The normal "extend desktop" endpoint must not provide a second way to
+// recover a missing display without consent and output verification.
+func (s *Server) managedDisplayStatus(ctx context.Context, refresh bool) (display.Status, error) {
+	status, err := s.displayManager.Status(ctx)
+	if err != nil || status.Backend != "coregraphics" {
+		return status, err
+	}
+	supported := status.CanCreate
+	status.CanCreate, status.CanRecover, status.CanPrepare = false, false, false
+	if s.capturer == nil {
+		return status, nil
+	}
+	if refresh {
+		s.invalidateCapturerDisplayCache()
+	}
+	caps := s.capturer.Capabilities(ctx)
+	status.CaptureHint = caps.PermissionsHint
+	status.CanRecover = supported && caps.MacDisplayState == capture.MacNoDisplay && !caps.CaptureReady && !s.capturer.IsRunning()
+	status.CanCreate = supported && caps.MacDisplayState == "ready" && caps.CaptureReady
+	status.CanPrepare = status.CanCreate && !capture.HasSession(s.capturer)
+	for _, d := range status.Displays {
+		if d.Virtual {
+			status.CanPrepare = false
+			break
+		}
+	}
+	return status, nil
+}
+
 func (s *Server) handleCreateVirtualDisplay(w http.ResponseWriter, r *http.Request) {
 	if !s.requireDisplayHost(w, r) {
 		return
@@ -115,6 +169,15 @@ func (s *Server) handleCreateVirtualDisplay(w http.ResponseWriter, r *http.Reque
 	mode, err := decodeDisplayMode(w, r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_display", err.Error())
+		return
+	}
+	status, err := s.managedDisplayStatus(r.Context(), true)
+	if err != nil {
+		writeDisplayError(w, err)
+		return
+	}
+	if status.Backend == "coregraphics" && !status.CanCreate {
+		writeError(w, http.StatusConflict, "display_unavailable", "Refresh display settings and approve recovery if no display is available.")
 		return
 	}
 	created, err := s.displayManager.Create(r.Context(), mode)
@@ -159,6 +222,10 @@ func (s *Server) handleSetDisplayMode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) invalidateCapturerDisplayCache() {
+	s.invalidateHostRefresh()
+	s.captureMu.Lock()
+	s.captureCapsAt = time.Time{}
+	s.captureMu.Unlock()
 	if c, ok := s.capturer.(interface{ InvalidateDisplayCache() }); ok {
 		c.InvalidateDisplayCache()
 	}

@@ -31,6 +31,8 @@ export interface RemoteTouchLayerProps {
   fitMode: 'fit' | 'native';
   /** Host OS, used for modifier glyphs and shortcut labels. */
   platform?: HostPlatform;
+  /** Host cursor shape name reported by the host, if any. */
+  cursorShape?: string | null;
 }
 
 const TOUCH_PREF_KEY = 'tailassist.touch';
@@ -89,6 +91,7 @@ export function RemoteTouchLayer({
   send,
   fitMode,
   platform = 'unknown',
+  cursorShape = null,
 }: RemoteTouchLayerProps) {
   const [isTouch, setIsTouch] = useState<boolean>(() => detectTouchDevice());
 
@@ -208,6 +211,10 @@ export function RemoteTouchLayer({
         syncCursorPx();
       },
       getModifiers: () => modifiersRef.current,
+      getHostSize: () => {
+        const video = videoRef.current;
+        return video ? { width: video.videoWidth, height: video.videoHeight } : null;
+      },
       mode: modeRef.current,
     });
     controllerRef.current = controller;
@@ -377,6 +384,7 @@ export function RemoteTouchLayer({
         size={cursorSize}
         pressed={cursor.pressed}
         visible={enabled && cursorVisible}
+        shape={cursorShape}
       />
 
       <div data-touch-ui="true" className="absolute top-3 right-3 z-30 flex items-center gap-1.5">

@@ -16,6 +16,9 @@ import (
 // is clear again, so a transfer never permanently caps itself.
 type Pacer struct {
 	mu sync.Mutex
+	// Only the next throttled payload may borrow from the bucket. Otherwise
+	// each later arrival increases the debt all earlier callers wait for.
+	turn chan struct{}
 
 	now func() time.Time
 
@@ -54,6 +57,7 @@ func newPacerWithClock(now func() time.Time) *Pacer {
 	start := now()
 	return &Pacer{
 		now:            now,
+		turn:           make(chan struct{}, 1),
 		capBytesPerSec: pacerInitialCapBytesPerSec,
 		lastChange:     start,
 		// Zero so the very first congestion signal always applies; a host that
@@ -77,11 +81,13 @@ func (p *Pacer) NoteCongestion() {
 	if now.Sub(p.lastDecrease) < pacerDecreaseCooldown {
 		return
 	}
+	p.refillLocked(now)
 	next := p.capBytesPerSec * pacerCongestionFactor
 	if next < pacerMinCapBytesPerSec {
 		next = pacerMinCapBytesPerSec
 	}
 	p.capBytesPerSec = next
+	p.tokens = min(p.tokens, next*pacerMaxBurst.Seconds())
 	p.lastDecrease = now
 	p.lastChange = now
 }
@@ -126,6 +132,9 @@ func (p *Pacer) Throttled() bool {
 // duration. Sleeping is sliced so a cancelled context is honoured promptly even
 // for a multi-gigabyte charge.
 func (p *Pacer) Wait(ctx context.Context, n int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if n <= 0 {
 		return nil
 	}
@@ -135,9 +144,22 @@ func (p *Pacer) Wait(ctx context.Context, n int) error {
 		return nil
 	}
 
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case p.turn <- struct{}{}:
+		defer func() { <-p.turn }()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	p.mu.Lock()
 	now := p.now()
 	p.recoverLocked(now)
+	if p.capBytesPerSec >= pacerMaxCapBytesPerSec {
+		p.mu.Unlock()
+		return nil
+	}
 	p.refillLocked(now)
 	p.tokens -= float64(n)
 	p.mu.Unlock()

@@ -23,9 +23,15 @@ func (s *Server) writeClipboardStatus(w http.ResponseWriter) {
 	s.clipboardMu.RLock()
 	history := append([]protocol.ClipboardEvent(nil), s.clipboardHistory...)
 	s.clipboardMu.RUnlock()
-	events := make([]protocol.ClipboardEvent, 0)
+	events := make([]protocol.ClipboardEvent, 0, len(history))
+	byRoom := make(map[string]clipboardAccess)
 	for _, event := range history {
-		if s.clipboardEventAllowed(event, hostParticipantID) {
+		access, ok := byRoom[event.RoomID]
+		if !ok {
+			access = s.clipboardAccess(event.RoomID)
+			byRoom[event.RoomID] = access
+		}
+		if access.allowsEvent(event, hostParticipantID) {
 			events = append(events, event)
 		}
 	}
@@ -102,6 +108,9 @@ func (s *Server) applyClipboardUpdate(
 	}
 
 	audience := s.clipboardAudience(roomID, origin)
+	if len(audience) == 0 {
+		return protocol.ClipboardEvent{}, protocol.ClipboardSyncResponse{}, http.StatusForbidden, errors.New("clipboard permission expired")
+	}
 	scopedGuard := s.scopedClipboardGuard(roomID, audience)
 	digest, guardErr := scopedGuard.CheckAndRecord(clipboard.Item{
 		MIMEType:  mime,
@@ -266,16 +275,11 @@ func (s *Server) activeRoomIDs() []string {
 // currently granted so OS clipboard auto-sync runs automatically only during
 // active remote control sessions (AnyDesk/TeamViewer behavior).
 func (s *Server) activeRemoteControlRoomIDs() []string {
-	rooms := s.manager.ListRooms()
-	out := make([]string, 0, len(rooms))
-	for _, r := range rooms {
-		if !r.Closed {
-			for _, p := range r.Participants {
-				if s.shouldWriteHostClipboard(r.ID, p.ID) {
-					out = append(out, r.ID)
-					break
-				}
-			}
+	rooms := s.manager.activeRoomIDs()
+	out := rooms[:0]
+	for _, id := range rooms {
+		if len(s.clipboardFileExportRecipients(id)) != 0 {
+			out = append(out, id)
 		}
 	}
 	return out

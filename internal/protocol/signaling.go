@@ -312,9 +312,15 @@ func EncodeJSON(v any) ([]byte, error) {
 	return json.Marshal(v)
 }
 
-// DecodeJSON strictly unmarshals JSON bytes into target, rejecting unknown fields.
+// DecodeJSON accepts exactly one JSON value and rejects unknown fields.
 func DecodeJSON(data []byte, target any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	return dec.Decode(target)
+	if err := dec.Decode(target); err != nil {
+		return err
+	}
+	if len(bytes.Trim(data[dec.InputOffset():], " \t\r\n")) != 0 {
+		return errors.New("unexpected trailing data after JSON value")
+	}
+	return nil
 }

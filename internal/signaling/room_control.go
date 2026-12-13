@@ -181,6 +181,7 @@ func (s *Server) snapshotRoomShareState(roomID string) *protocol.RoomShareContro
 		DirectRemote:           room.DirectRemote,
 		ControlGrants:          grantsCopy,
 		Members:                members,
+		SecureAttention:        sharerID == hostParticipantID && s.secureAttentionReady(),
 	}
 }
 
@@ -534,7 +535,8 @@ func (s *Server) setPeerControlGrant(ctx context.Context, roomID, sharerPeerID, 
 			return err
 		}
 		if granted {
-			s.inputGuard.Grant(controllerID)
+			// A data-channel grant carries no verified owner request.
+			s.inputGuard.GrantRemoteApproved(controllerID)
 		} else {
 			s.inputGuard.Revoke(controllerID)
 			s.releaseInjectorIfIdle(ctx)
@@ -600,6 +602,10 @@ func (s *Server) handleBidirectionalInput(ctx context.Context, roomID, senderPee
 	if err := ev.Validate(); err != nil {
 		return err
 	}
+	// Ctrl+Alt+Del is a host-service action; it is never relayed to a member.
+	if ev.Kind == protocol.InputSecureAttention {
+		return input.ErrPermissionDenied
+	}
 	canonicalSender := canonicalActorID(senderPeerID)
 	if canonicalSender == targetID {
 		return input.ErrPermissionDenied
@@ -643,8 +649,8 @@ func (s *Server) handleBidirectionalInput(ctx context.Context, roomID, senderPee
 
 func (s *Server) resolveParticipantDisplayName(roomID, actorID string) string {
 	actorID = canonicalActorID(actorID)
-	if room, err := s.manager.GetRoom(roomID); err == nil {
-		if p, ok := findParticipant(room.Participants, actorID); ok && strings.TrimSpace(p.DisplayName) != "" {
+	if room, p, err := s.manager.lookupRoomMember(roomID, actorID); err == nil {
+		if strings.TrimSpace(p.DisplayName) != "" {
 			return p.DisplayName
 		}
 		if actorID == hostParticipantID && strings.TrimSpace(room.HostName) != "" {
@@ -730,15 +736,7 @@ func (s *Server) handleBidirectionalControlRequest(ctx context.Context, roomID, 
 		return
 	}
 
-	displayName := canonicalSender
-	if room, err := s.manager.GetRoom(roomID); err == nil {
-		if p, ok := findParticipant(room.Participants, canonicalSender); ok && p.DisplayName != "" {
-			displayName = p.DisplayName
-		} else if canonicalSender == hostParticipantID && room.HostName != "" {
-			displayName = room.HostName
-		}
-	}
-
+	displayName := s.resolveParticipantDisplayName(roomID, canonicalSender)
 	if targetID == hostParticipantID {
 		if payload, err := json.Marshal(map[string]any{
 			"control_requested": true,

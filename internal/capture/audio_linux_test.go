@@ -93,6 +93,64 @@ func TestParseWpctlSinkInspect(t *testing.T) {
 	}
 }
 
+func TestPipeWireRejectsNonSinkTargets(t *testing.T) {
+	if _, ok := parseWpctlSinkInspect("media.class = \"Audio/Source\"\nnode.name = \"mic\""); ok {
+		t.Fatal("wpctl source accepted as an output monitor")
+	}
+	graph := parsePwDumpGraph([]byte(`[
+		{"id":1,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},
+			"metadata":[{"key":"default.audio.sink","value":{"name":"mic"}}]},
+		{"id":2,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Source","node.name":"mic"}}},
+		{"id":3,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Sink","node.name":"other"}}}
+	]`))
+	if graph.defaultSink.targetObject() != "" {
+		t.Fatalf("invalid default selected a different audio device: %+v", graph.defaultSink)
+	}
+}
+
+func TestPipeWireClientPlaybackPID(t *testing.T) {
+	graph := parsePwDumpGraph([]byte(`[
+		{"id":48,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio","client.id":47}}},
+		{"id":49,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio","client.id":47,"application.process.id":777}}},
+		{"id":50,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Input/Audio","client.id":47}}},
+		{"id":51,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio","client.id":"52"}}},
+		{"id":47,"type":"PipeWire:Interface:Client","info":{"props":{"pipewire.sec.pid":123,"application.process.id":456}}},
+		{"id":52,"type":"PipeWire:Interface:Client","info":{"props":{"application.process.id":"123"}}}
+	]`))
+	var ids []int
+	for _, n := range graph.nodes {
+		if n.excludedPlayback([]int{123}) {
+			ids = append(ids, n.ID)
+		}
+	}
+	if !slices.Equal(ids, []int{48, 51}) {
+		t.Fatalf("native playback IDs = %v, want [48 51]", ids)
+	}
+}
+
+func TestPipeWireRestoreRejectsReusedIDs(t *testing.T) {
+	graph := parsePwDumpGraph([]byte(`[
+		{"id":32,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Sink","object.serial":32}}},
+		{"id":43,"type":"PipeWire:Interface:Port","info":{"props":{"object.serial":44}}},
+		{"id":49,"type":"PipeWire:Interface:Port","info":{"props":{"object.serial":53}}}
+	]`))
+	e := pipewireExclusion{
+		sink:    pipewireSinkInfo{ID: 32, Serial: "32"},
+		removed: map[[2]int][2]string{{49, 43}: {"53", "44"}, {50, 43}: {"54", "44"}},
+	}
+	if !e.validateGraph(graph) || len(e.removed) != 1 {
+		t.Fatalf("expected only the surviving port pair, got %v", e.removed)
+	}
+	graph.portSerials[49] = "75"
+	if !e.validateGraph(graph) || len(e.removed) != 0 {
+		t.Fatalf("would reconnect a replacement port: %v", e.removed)
+	}
+	graph.nodes[0].Serial = "80"
+	if e.validateGraph(graph) {
+		t.Fatal("would change links on a replacement sink")
+	}
+}
+
 func TestParsePwDumpGraphAndExcludedLinks(t *testing.T) {
 	raw := []byte(`[
 		{

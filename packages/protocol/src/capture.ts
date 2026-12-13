@@ -26,6 +26,7 @@ export interface CaptureStatusResponse {
   excluded_pid: number;
   capture_ready: boolean;
   streaming: boolean;
+  recovering?: boolean;
   active_display_id?: string;
   active_codec?: string;
   active_hdr?: boolean;
@@ -33,6 +34,8 @@ export interface CaptureStatusResponse {
   hdr_supported?: boolean;
   frames_sent: number;
   permissions_hint?: string;
+  /** Last host cursor shape reported to viewers; empty when none. */
+  cursor_shape?: string;
   displays: DisplayInfo[];
   audio_exclusion: AudioExclusionPlan;
 }

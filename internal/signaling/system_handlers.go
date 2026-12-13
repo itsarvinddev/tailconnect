@@ -60,7 +60,9 @@ func (s *Server) cachedCaptureCapabilities(ctx context.Context) (capture.Capture
 		return capture.CaptureCapabilities{}, false
 	}
 	s.captureMu.RLock()
-	if !s.captureCapsAt.IsZero() && time.Since(s.captureCapsAt) < 20*time.Second {
+	// Native macOS snapshots already coalesce queries for one second.
+	// A longer cache would hide lid changes and permission revocation.
+	if s.captureCapsCached.MacDisplayState == "" && !s.captureCapsAt.IsZero() && time.Since(s.captureCapsAt) < 20*time.Second {
 		caps := s.captureCapsCached
 		s.captureMu.RUnlock()
 		return caps, true

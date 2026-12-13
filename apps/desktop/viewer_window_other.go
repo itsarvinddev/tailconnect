@@ -1,0 +1,30 @@
+//go:build !darwin && !windows
+
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"strings"
+
+	"github.com/itsarvinddev/tailassist/internal/signaling"
+)
+
+// openViewerWindow opens a session viewer in a Chromium-family app window.
+func openViewerWindow(_ context.Context, url, _ string) error {
+	if strings.TrimSpace(os.Getenv("DISPLAY")) == "" && strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) == "" {
+		return signaling.ErrViewerWindowUnsupported
+	}
+	path, args := resolveViewerWindowCommandForDesktop(url, detectLinuxDefaultDesktopFile(), exec.LookPath)
+	if path == "" {
+		return signaling.ErrViewerWindowUnsupported
+	}
+	cmd := exec.Command(path, args...)
+	if err := cmd.Start(); err != nil {
+		return errors.New("could not start the viewer window browser")
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}

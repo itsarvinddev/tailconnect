@@ -121,14 +121,8 @@ func resolveOwnedBridgeDisplayID(t *testing.T, ctx context.Context, c Capturer, 
 		list, err := c.ListDisplays(ctx)
 		if err == nil {
 			for _, d := range list {
-				if !d.Primary && d.Width == owned.Current.Width && d.Height == owned.Current.Height {
+				if d.ID == owned.CaptureID && MacDisplayMatches(d.ID, owned.ID) && !d.Primary && d.Width == owned.Current.Width && d.Height == owned.Current.Height {
 					return d.ID
-				}
-			}
-			// Fallback: if multiple displays exist, pick the last non-primary one matching bounds.
-			for i := len(list) - 1; i >= 0; i-- {
-				if !list[i].Primary {
-					return list[i].ID
 				}
 			}
 		}
@@ -147,15 +141,15 @@ func runSingleDarwinCaptureProfile(
 ) darwinBenchRow {
 	t.Helper()
 	var (
-		mu              sync.Mutex
-		totalFrames     int
-		totalBytes      int64
-		keyframes       int
-		keyframeBytes   int64
-		firstKFAt       time.Time
-		pendingKFReqAt  time.Time
-		kfLatenciesMs   []float64
-		kfNotify        = make(chan struct{}, 32)
+		mu             sync.Mutex
+		totalFrames    int
+		totalBytes     int64
+		keyframes      int
+		keyframeBytes  int64
+		firstKFAt      time.Time
+		pendingKFReqAt time.Time
+		kfLatenciesMs  []float64
+		kfNotify       = make(chan struct{}, 32)
 	)
 	showCursor := false
 	startAt := time.Now()

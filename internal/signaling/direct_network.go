@@ -148,6 +148,11 @@ func (*discardHTTPResponse) WriteHeader(int)             {}
 // request epochs first, then drains creators before its final room sweep.
 func (s *Server) lockDirectCreation(w http.ResponseWriter, r *http.Request) (func(), bool) {
 	s.updateAdmissionMu.RLock()
+	if s.macViewerBusy() {
+		s.updateAdmissionMu.RUnlock()
+		writeError(w, http.StatusServiceUnavailable, "desktop_busy", "The desktop is temporarily unavailable.")
+		return nil, false
+	}
 	if s.updateInstalling {
 		s.updateAdmissionMu.RUnlock()
 		writeError(w, http.StatusServiceUnavailable, "update_restarting", "TailAssist is restarting to install an update; reconnect shortly")

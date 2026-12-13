@@ -5,6 +5,8 @@ package signaling
 import (
 	"context"
 	"encoding/json"
+	"time"
+
 	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/remoteunlock"
@@ -12,22 +14,55 @@ import (
 
 type darwinSecureDesktop struct{ manager *remoteunlock.Manager }
 
+func (*darwinSecureDesktop) requiresExplicitControl() {}
+
+func (d *darwinSecureDesktop) desktopCursorAllowed(ctx context.Context) bool {
+	return d.manager.DesktopCursorAllowed(ctx)
+}
+
 func (d *darwinSecureDesktop) topology(ctx context.Context) string {
 	s := d.manager.Status(ctx)
 	data, _ := json.Marshal(struct {
-		Locked   bool
+		Session  string
 		Displays []capture.DisplayInfo
-	}{s.Locked, s.Displays})
+	}{s.ConsoleSession, s.Displays})
 	return string(data)
 }
 
 func newSecureDesktopController() secureDesktopController {
-	return &darwinSecureDesktop{remoteunlock.NewManager()}
+	d := &darwinSecureDesktop{remoteunlock.NewManager()}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		d.manager.RepairStaleHelper(ctx)
+	}()
+	return d
 }
 func (d *darwinSecureDesktop) status(ctx context.Context) secureDesktopStatus {
-	s := d.manager.Status(ctx)
+	return macHelperStatus(d.manager.Status(ctx))
+}
+
+func macHelperStatus(s remoteunlock.Status) secureDesktopStatus {
 	installed := s.Registration == "enabled" || s.Registration == "requires_approval"
-	return secureDesktopStatus{Platform: "darwin", Supported: s.Supported, Installed: installed, Ready: s.Signed && s.Connected && s.LockStateKnown && s.InputReady && s.CaptureReady, Active: s.LeaseActive, ApprovalRequired: s.Registration == "requires_approval", Hint: s.Hint}
+	owned := s.ConsoleSession == "locked" && s.Locked || s.ConsoleSession == "desktop" && !s.Locked
+	ready := s.Registration == "enabled" && s.Signed && s.Connected && s.LockStateKnown && owned && s.InputReady
+	// The lease outlives an unlock; it controls the lock screen only while
+	// the console is locked.
+	lockedControl := remoteunlock.ModeNone
+	if ready && s.LeaseActive && s.Locked {
+		lockedControl = remoteunlock.ModePointer
+		if s.LeaseMode == remoteunlock.ModeFull {
+			lockedControl = remoteunlock.ModeFull
+		}
+	}
+	return secureDesktopStatus{
+		Platform: "darwin", Supported: s.Supported, Installed: installed,
+		ConsoleSession: s.ConsoleSession, Active: ready && s.LeaseActive,
+		LockedControl:     lockedControl,
+		LockedPointerOnly: ready && s.Locked && s.LeaseActive && lockedControl == remoteunlock.ModePointer,
+		// This service is input-only. Screen recording is reported by the GUI.
+		Ready: ready && !s.Locked, ApprovalRequired: s.Registration == "requires_approval", Hint: s.Hint,
+	}
 }
 func (d *darwinSecureDesktop) configure(ctx context.Context, action string) error {
 	switch action {
@@ -40,8 +75,15 @@ func (d *darwinSecureDesktop) configure(ctx context.Context, action string) erro
 	}
 	return errUnsupportedSecureAction
 }
-func (d *darwinSecureDesktop) acquire(ctx context.Context) error { return d.manager.Acquire(ctx) }
-func (d *darwinSecureDesktop) revoke(ctx context.Context) error  { return d.manager.Revoke(ctx) }
+func (d *darwinSecureDesktop) acquire(ctx context.Context, mode string) error {
+	return d.manager.AcquireMode(ctx, mode)
+}
+func (d *darwinSecureDesktop) revoke(ctx context.Context) error { return d.manager.Revoke(ctx) }
+func (d *darwinSecureDesktop) blockLockedCapture(ctx context.Context, blocked bool) {
+	d.manager.SetLockedCaptureBlocked(ctx, blocked)
+}
+func (d *darwinSecureDesktop) leaseLost() bool          { return d.manager.Lost() }
+func (d *darwinSecureDesktop) wake(ctx context.Context) { d.manager.Wake(ctx) }
 func (d *darwinSecureDesktop) wrapInjector(i input.Injector) input.Injector {
 	return d.manager.WrapInjector(i)
 }

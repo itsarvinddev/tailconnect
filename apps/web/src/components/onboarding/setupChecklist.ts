@@ -1,5 +1,6 @@
 import type { HealthResponse, TailnetStatusResponse } from '@tailassist/protocol';
 import { ApiError } from '../../lib/api';
+import { isMacControlRestricted, macControlLimit } from '../../lib/hostServices';
 
 const SAFE_EXTERNAL_URL_RE = /^https?:\/\//i;
 
@@ -85,7 +86,8 @@ export function computeSetupChecklist(
       ? health?.screen_recording_ready === true
       : health?.capture_ready !== false;
 
-  const controlDone = health?.input_ready === true;
+  const controlLimit = macControlLimit(health?.input_backend, health?.input_ready);
+  const controlDone = health?.input_ready === true && !isMacControlRestricted(controlLimit);
   const funnelActive = Boolean(tailnetStatus?.funnel_active);
   const funnelCapable = Boolean(tailnetStatus?.capabilities?.funnel_capable);
   const magicDNSEnabled = Boolean(tailnetStatus?.capabilities?.magic_dns_enabled);
@@ -135,7 +137,13 @@ export function computeSetupChecklist(
   };
 
   let controlDesc = 'Remote mouse & keyboard input is enabled.';
-  if (!controlDone) {
+  if (controlLimit === 'unlock') {
+    controlDesc =
+      health?.input_hint ||
+      'The Mac is locked. Remote unlock is on: type the Mac password to unlock it.';
+  } else if (controlLimit) {
+    controlDesc = health?.input_hint || 'Unlock the Mac locally to resume full control.';
+  } else if (!controlDone) {
     controlDesc =
       health?.input_hint ||
       (hostPlatform === 'darwin'
@@ -150,16 +158,17 @@ export function computeSetupChecklist(
     done: controlDone,
     optional: false,
     action:
-      !controlDone && (hostPlatform === 'darwin' || hostPlatform === 'linux')
+      !controlDone && !controlLimit && (hostPlatform === 'darwin' || hostPlatform === 'linux')
         ? 'open_accessibility_settings'
         : 'none',
-    actionLabel: !controlDone
-      ? hostPlatform === 'darwin'
-        ? 'Open Accessibility Settings'
-        : hostPlatform === 'linux'
-          ? 'Open System Settings'
-          : undefined
-      : undefined,
+    actionLabel:
+      !controlDone && !controlLimit
+        ? hostPlatform === 'darwin'
+          ? 'Open Accessibility Settings'
+          : hostPlatform === 'linux'
+            ? 'Open System Settings'
+            : undefined
+        : undefined,
   };
 
   let funnelAction: SetupStepAction = 'none';

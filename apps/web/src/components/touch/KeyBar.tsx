@@ -1,9 +1,8 @@
 import { Keyboard, X } from 'lucide-react';
 import { t } from '../../lib/i18n';
+import { combosFor, type HostPlatform, type ModifierId, modifierLabel } from './keyLabels';
 
-export type ModifierId = 'ctrl' | 'alt' | 'shift' | 'meta';
-
-export type HostPlatform = 'darwin' | 'windows' | 'linux' | 'unknown';
+export type { HostPlatform, ModifierId } from './keyLabels';
 
 export interface KeyBarProps {
   /** Currently latched modifiers. */
@@ -25,46 +24,6 @@ const MODIFIER_CODE: Record<ModifierId, string> = {
   shift: 'ShiftLeft',
   meta: 'MetaLeft',
 };
-
-function modifierLabel(mod: ModifierId, platform: HostPlatform): string {
-  if (platform === 'darwin') {
-    switch (mod) {
-      case 'ctrl':
-        return '⌃';
-      case 'alt':
-        return '⌥';
-      case 'shift':
-        return '⇧';
-      case 'meta':
-        return '⌘';
-    }
-  }
-  if (platform === 'windows' && mod === 'meta') return 'Win';
-  return t(`touch.modifiers.${mod}`);
-}
-
-interface Combo {
-  label: string;
-  code: string;
-  mods: ModifierId[];
-}
-
-function combosFor(platform: HostPlatform): Combo[] {
-  if (platform === 'darwin') {
-    return [
-      { label: '⌘C', code: 'KeyC', mods: ['meta'] },
-      { label: '⌘V', code: 'KeyV', mods: ['meta'] },
-      { label: '⌘Z', code: 'KeyZ', mods: ['meta'] },
-      { label: '⌘␣', code: 'Space', mods: ['meta'] },
-    ];
-  }
-  return [
-    { label: 'Ctrl+C', code: 'KeyC', mods: ['ctrl'] },
-    { label: 'Ctrl+V', code: 'KeyV', mods: ['ctrl'] },
-    { label: 'Ctrl+Z', code: 'KeyZ', mods: ['ctrl'] },
-    { label: 'Alt+Tab', code: 'Tab', mods: ['alt'] },
-  ];
-}
 
 const KEY_BUTTONS: Array<{ label: string; code: string; title?: string }> = [
   { label: 'Esc', code: 'Escape', title: 'touch.keys.escape' },

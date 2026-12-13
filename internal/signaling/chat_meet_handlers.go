@@ -152,22 +152,11 @@ func (s *Server) appendChatMessage(roomID string, msg protocol.ChatMessage) {
 }
 
 func (s *Server) handleGetMeetStatus(w http.ResponseWriter, r *http.Request) {
-	var room protocol.Room
 	if hasRoomAuthParams(r) {
-		var ok bool
-		room, _, ok = s.requireApprovedRoomParticipant(w, r)
-		if !ok {
-			return
-		}
-	} else {
-		var err error
-		room, err = s.manager.GetRoom(r.PathValue("id"))
-		if err != nil {
-			writeManagerError(w, err)
-			return
-		}
+		s.handleGuestMeetStatus(w, r)
+		return
 	}
-	s.writeMeetStatus(w, room)
+	s.writeMeetStatus(w, r.PathValue("id"))
 }
 
 func (s *Server) handleGuestMeetStatus(w http.ResponseWriter, r *http.Request) {
@@ -175,10 +164,15 @@ func (s *Server) handleGuestMeetStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.writeMeetStatus(w, room)
+	s.writeMeetStatus(w, room.ID)
 }
 
-func (s *Server) writeMeetStatus(w http.ResponseWriter, room protocol.Room) {
+func (s *Server) writeMeetStatus(w http.ResponseWriter, roomID string) {
+	room, err := s.manager.GetRoom(roomID)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
 	stats := rtc.MiniSFUStats{MaxPeers: rtc.DefaultMaxMeetPeers, PeerIDs: []string{}}
 	if s.rtc != nil {
 		stats = s.rtc.MeetStats(room.ID)
@@ -211,30 +205,28 @@ func (s *Server) writeMeetStatus(w http.ResponseWriter, room protocol.Room) {
 }
 
 func hasRoomAuthParams(r *http.Request) bool {
-	return strings.TrimSpace(r.URL.Query().Get("token")) != "" ||
+	query := r.URL.Query()
+	return strings.TrimSpace(query.Get("token")) != "" ||
 		strings.TrimSpace(r.Header.Get("X-Room-Token")) != "" ||
-		strings.TrimSpace(r.URL.Query().Get("participant_id")) != "" ||
+		strings.TrimSpace(query.Get("participant_id")) != "" ||
 		strings.TrimSpace(r.Header.Get("X-Participant-ID")) != ""
 }
 
-// requireApprovedRoomParticipant validates constant-time room token + approved
-// participant identity for guest-accessible room-scoped routes.
+// requireApprovedRoomParticipant validates the token and identity, returning
+// room metadata without a roster. Only the Meet status route needs a roster.
 func (s *Server) requireApprovedRoomParticipant(w http.ResponseWriter, r *http.Request) (protocol.Room, protocol.Participant, bool) {
 	roomID := r.PathValue("id")
-	room, err := s.manager.GetRoom(roomID)
+	query := r.URL.Query()
+	pid := strings.TrimSpace(query.Get("participant_id"))
+	if pid == "" {
+		pid = strings.TrimSpace(r.Header.Get("X-Participant-ID"))
+	}
+	room, participant, err := s.manager.lookupRoomMember(roomID, pid)
 	if err != nil {
 		writeManagerError(w, err)
 		return protocol.Room{}, protocol.Participant{}, false
 	}
-	if room.Closed {
-		writeManagerError(w, ErrRoomClosed)
-		return protocol.Room{}, protocol.Participant{}, false
-	}
-	if time.Now().UTC().After(room.ExpiresAt) {
-		writeManagerError(w, ErrRoomExpired)
-		return protocol.Room{}, protocol.Participant{}, false
-	}
-	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	token := strings.TrimSpace(query.Get("token"))
 	if token == "" {
 		token = strings.TrimSpace(r.Header.Get("X-Room-Token"))
 	}
@@ -242,12 +234,7 @@ func (s *Server) requireApprovedRoomParticipant(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusUnauthorized, "invalid_token", ErrInvalidToken.Error())
 		return protocol.Room{}, protocol.Participant{}, false
 	}
-	pid := strings.TrimSpace(r.URL.Query().Get("participant_id"))
-	if pid == "" {
-		pid = strings.TrimSpace(r.Header.Get("X-Participant-ID"))
-	}
-	participant, ok := findParticipant(room.Participants, pid)
-	if !ok || participant.ApprovalState != protocol.ApprovalApproved {
+	if participant.ApprovalState != protocol.ApprovalApproved {
 		writeError(w, http.StatusForbidden, "not_approved", "approved room participant required")
 		return protocol.Room{}, protocol.Participant{}, false
 	}

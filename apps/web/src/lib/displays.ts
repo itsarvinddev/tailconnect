@@ -1,4 +1,35 @@
-import type { DisplayInfo } from '@tailassist/protocol';
+import type { CaptureStatusResponse, DisplayInfo } from '@tailassist/protocol';
+
+// A host preparation changes the server's selection even when the old display
+// is still connected. Leave a local, unshared choice alone on ordinary polls.
+export function nextDisplaySelection(
+  selected: string,
+  previousActive: string | undefined,
+  next: Pick<
+    CaptureStatusResponse,
+    'display_server' | 'active_display_id' | 'displays' | 'streaming' | 'recovering'
+  >,
+): string {
+  const active = next.active_display_id;
+  if (next.streaming && active) return active;
+  const mac = next.display_server === 'quartz';
+  if (mac && (next.recovering || active !== previousActive)) return active || '';
+  if (next.displays.some((d) => d.id === selected)) return selected;
+  // Keep a temporarily unavailable Mac selection pinned across sleep and lock.
+  if (mac) return selected === 'display-0' ? active || '' : selected;
+  return active || next.displays[0]?.id || selected;
+}
+
+export function localShareDisplay(status: {
+  display_server?: string;
+  display_id?: string;
+  displays?: DisplayInfo[];
+}): string | undefined {
+  const primary = status.displays?.find((d) => d.primary)?.id;
+  if (status.display_server !== 'quartz') return primary || 'display-0';
+  const selected = status.display_id || primary;
+  return status.displays?.find((d) => d.id === selected)?.id;
+}
 
 export interface MonitorTileLayout {
   display: DisplayInfo;

@@ -17,6 +17,8 @@ const (
 	oggMagic         = "OggS"
 	oggHeaderLen     = 27
 	oggFlagContinued = 0x01
+	// Bound packets spanning arbitrarily many pages, allowing for Opus tags.
+	maxOggPacketBytes = 4 << 20
 )
 
 var (
@@ -28,12 +30,14 @@ var (
 // page boundaries. It is deliberately codec-agnostic: the caller decides what a
 // packet means (TailAssist forwards Opus packets straight to RTP).
 type OggReader struct {
-	br      *bufio.Reader
-	serial  uint32
-	pending []byte
-	queue   [][]byte
-	qHead   int
-	pageBuf []byte
+	br         *bufio.Reader
+	serial     uint32
+	pending    []byte
+	queue      [][]byte
+	qHead      int
+	header     [oggHeaderLen]byte
+	segments   [255]byte
+	haveSerial bool
 	// HeaderType of the most recently read page, exposed for callers that want
 	// to detect end-of-stream.
 	lastHeaderType byte
@@ -41,10 +45,7 @@ type OggReader struct {
 
 // NewOggReader wraps r and reads the first page header to validate the stream.
 func NewOggReader(r io.Reader) (*OggReader, error) {
-	o := &OggReader{
-		br:      bufio.NewReaderSize(r, 64*1024),
-		pageBuf: make([]byte, 0, 8*1024),
-	}
+	o := &OggReader{br: bufio.NewReader(r)}
 	if err := o.readPage(); err != nil {
 		return nil, err
 	}
@@ -77,8 +78,11 @@ func (o *OggReader) NextPacket() ([]byte, error) {
 }
 
 func (o *OggReader) readPage() error {
-	var hdr [oggHeaderLen]byte
-	if _, err := io.ReadFull(o.br, hdr[:]); err != nil {
+	hdr := o.header[:]
+	if _, err := io.ReadFull(o.br, hdr); err != nil {
+		if err == io.EOF && len(o.pending) != 0 {
+			return io.ErrUnexpectedEOF
+		}
 		return err
 	}
 	if string(hdr[0:4]) != oggMagic {
@@ -90,14 +94,16 @@ func (o *OggReader) readPage() error {
 
 	headerType := hdr[5]
 	o.lastHeaderType = headerType
-	if serial := binary.LittleEndian.Uint32(hdr[14:18]); o.serial == 0 {
-		o.serial = serial
+	serial := binary.LittleEndian.Uint32(hdr[14:18])
+	if o.haveSerial && o.serial != serial {
+		return errors.New("ogg: unexpected logical stream")
 	}
-
-	segCount := int(hdr[26])
-	var segArr [255]byte
-	segTable := segArr[:segCount]
-	if _, err := io.ReadFull(o.br, segTable); err != nil {
+	o.serial, o.haveSerial = serial, true
+	if continued := headerType&oggFlagContinued != 0; continued != (len(o.pending) > 0) {
+		return errors.New("ogg: inconsistent packet continuation")
+	}
+	segTable := o.segments[:hdr[26]]
+	if err := o.readPageBytes(segTable); err != nil {
 		return err
 	}
 
@@ -105,45 +111,44 @@ func (o *OggReader) readPage() error {
 	for _, seg := range segTable {
 		total += int(seg)
 	}
-	if cap(o.pageBuf) < total {
-		o.pageBuf = make([]byte, total)
-	} else {
-		o.pageBuf = o.pageBuf[:total]
-	}
-	if _, err := io.ReadFull(o.br, o.pageBuf); err != nil {
+	// A page holds at most 255*255 bytes. Hand out capacity-limited views
+	// into a new page so packets stay valid after subsequent reads. Only
+	// packets crossing page boundaries need reassembly.
+	page := make([]byte, total)
+	if err := o.readPageBytes(page); err != nil {
 		return err
 	}
-
-	var current []byte
-	if headerType&oggFlagContinued != 0 && len(o.pending) > 0 {
-		current = o.pending
-	}
-	o.pending = nil
-
-	offset := 0
+	start, end := 0, 0
 	for _, seg := range segTable {
-		segLen := int(seg)
-		// Fast path for single-segment packets (common for 20ms Opus frames ~40-160B):
-		// allocate exact packet size once instead of growing via repeated appends.
-		if current == nil && seg < 255 {
-			pkt := make([]byte, segLen)
-			copy(pkt, o.pageBuf[offset:offset+segLen])
-			o.queue = append(o.queue, pkt)
-			offset += segLen
+		end += int(seg)
+		if len(o.pending)+end-start > maxOggPacketBytes {
+			return errors.New("ogg: packet exceeds safety limit")
+		}
+		if seg == 255 {
 			continue
 		}
-		current = append(current, o.pageBuf[offset:offset+segLen]...)
-		offset += segLen
-		if seg < 255 {
-			o.queue = append(o.queue, current)
-			current = nil
+		packet := page[start:end:end]
+		if len(o.pending) != 0 {
+			packet = append(o.pending, packet...)
+			o.pending = nil
 		}
+		o.queue = append(o.queue, packet)
+		start = end
 	}
-	// A packet whose last segment was exactly 255 bytes continues on the next page.
-	if len(current) > 0 {
-		o.pending = current
+	if start < end {
+		o.pending = append(o.pending, page[start:end]...)
 	}
 	return nil
+}
+
+// Once the page header has been consumed, an absent segment table or body
+// is a truncated stream even when no bytes of that field were readable.
+func (o *OggReader) readPageBytes(dst []byte) error {
+	_, err := io.ReadFull(o.br, dst)
+	if err == io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 // IsOpusHeaderPacket reports whether pkt is an OpusHead or OpusTags packet,

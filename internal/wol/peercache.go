@@ -25,11 +25,12 @@ type PeerInfo struct {
 //
 // A tailnet peer list never carries MAC addresses — Tailscale has no reason to
 // know them — so the MAC has to come from somewhere the operator controls.
-// The cache is that somewhere, and it is in-memory on purpose: a MAC address
-// is a device identifier that should not be persisted to disk by default.
+// NewPeerCache keeps it in memory only; OpenPeerCache additionally persists it
+// so a machine that went to sleep before a restart can still be woken.
 type PeerCache struct {
 	mu    sync.RWMutex
 	peers map[string]PeerInfo
+	store *peerStore
 }
 
 // NewPeerCache returns an empty cache.
@@ -53,16 +54,23 @@ func (c *PeerCache) Upsert(p PeerInfo) {
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.peers == nil {
 		c.peers = make(map[string]PeerInfo)
 	}
 	// Merge rather than clobber: an update that only refreshes liveness must
 	// not erase the MAC the operator configured earlier.
-	if existing, ok := c.peers[key]; ok {
+	existing, had := c.peers[key]
+	if had {
 		p = mergePeer(existing, p)
 	}
 	c.peers[key] = p
+	evicted := c.enforceLimitsLocked(time.Now().UTC())
+	changed := !had || evicted || persistedFieldsChanged(existing, p)
+	c.mu.Unlock()
+
+	if changed {
+		c.store.schedule(c)
+	}
 }
 
 // Get returns the entry stored under an exact peer id, case-insensitively.

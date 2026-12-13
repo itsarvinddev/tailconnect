@@ -70,9 +70,6 @@ func (s *Server) exportClipboardFiles(ctx context.Context, item clipboard.Item) 
 	}
 	referenceHash := clipboard.ComputeSHA256(item.Data)
 	for _, roomID := range rooms {
-		if len(s.clipboardFileExportRecipients(roomID)) == 0 {
-			continue
-		}
 		seen := s.clipboardExportKeys[roomID]
 		if seen == nil {
 			seen = make(map[string]clipboardFileExportState)
@@ -100,7 +97,7 @@ func (s *Server) exportClipboardFiles(ctx context.Context, item clipboard.Item) 
 				if transfer, err := s.files.GetTransfer(prior.TransferID); err == nil && transfer.Status == files.StatusCompleted {
 					allCovered := true
 					for _, peerID := range audienceBefore {
-						if !slices.Contains(transfer.ClipboardRecipients, peerID) {
+						if _, ok := slices.BinarySearch(transfer.ClipboardRecipients, peerID); !ok {
 							allCovered = false
 							break
 						}
@@ -117,7 +114,7 @@ func (s *Server) exportClipboardFiles(ctx context.Context, item clipboard.Item) 
 			audienceAfter := s.clipboardFileExportRecipients(roomID)
 			audience := make([]string, 0, len(audienceBefore))
 			for _, peerID := range audienceBefore {
-				if slices.Contains(audienceAfter, peerID) {
+				if _, ok := slices.BinarySearch(audienceAfter, peerID); ok {
 					audience = append(audience, peerID)
 				}
 			}
@@ -143,16 +140,21 @@ func sameClipboardFileSource(a, b os.FileInfo) bool {
 // Host file references are shared only across a current control relationship
 // involving this host. A separate peer-to-peer control grant is insufficient.
 func (s *Server) clipboardFileExportRecipients(roomID string) []string {
-	room, err := s.manager.GetRoom(roomID)
-	if err != nil || room.Closed || time.Now().UTC().After(room.ExpiresAt) {
-		return nil
-	}
+	access := s.clipboardAccess(roomID)
 	var recipients []string
-	for _, participant := range room.Participants {
-		if participant.ApprovalState == protocol.ApprovalApproved && s.canSyncClipboard(roomID, participant.ID) && s.shouldWriteHostClipboard(roomID, participant.ID) {
-			recipients = append(recipients, participant.ID)
+	for id := range access.host {
+		if id != hostParticipantID && access.allows(id, hostParticipantID) {
+			recipients = append(recipients, id)
 		}
 	}
+	if access.peer[hostParticipantID] {
+		for id := range access.peer {
+			if !access.host[id] {
+				recipients = append(recipients, id)
+			}
+		}
+	}
+	slices.Sort(recipients)
 	return recipients
 }
 
@@ -162,7 +164,7 @@ func (s *Server) broadcastClipboardFileTransfer(ctx context.Context, transfer fi
 		return
 	}
 	for _, peerID := range s.clipboardFileExportRecipients(transfer.RoomID) {
-		if !slices.Contains(transfer.ClipboardRecipients, peerID) {
+		if _, ok := slices.BinarySearch(transfer.ClipboardRecipients, peerID); !ok {
 			continue
 		}
 		if s.rtc != nil {

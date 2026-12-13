@@ -28,18 +28,15 @@ func participantSessionKey(roomID, participantID string) string {
 // joined. Shared room tokens and publicly visible participant IDs are not
 // sufficient to impersonate that participant afterward.
 func (s *Server) issueParticipantSession(roomID, participantID string) (string, error) {
-	room, err := s.manager.GetRoom(roomID)
+	actor := canonicalActorID(participantID)
+	room, member, err := s.manager.lookupRoomMember(roomID, actor)
 	if err != nil {
 		return "", err
 	}
-	if room.Closed {
-		return "", ErrRoomClosed
-	}
-	actor := canonicalActorID(participantID)
 	if actor == "" || actor == hostParticipantID {
 		return "", errors.New("session credentials require a non-host participant")
 	}
-	if _, ok := findParticipant(room.Participants, actor); !ok {
+	if member.ID == "" {
 		return "", ErrParticipantNotFound
 	}
 	var random [32]byte
@@ -80,7 +77,12 @@ func (s *Server) requireParticipantSession(w http.ResponseWriter, r *http.Reques
 		return true
 	}
 	if trusted, _ := s.isHostRequest(r); trusted {
-		return true
+		// A host administrator needs no participant credential, except to
+		// act as a participant who may unlock this computer: that takes the
+		// participant's own credential or the owner.
+		if !s.inputGuard.HoldsUnlockGrant(canonicalActorID(participantID)) || s.isOwnerRequest(r) {
+			return true
+		}
 	}
 	token := strings.TrimSpace(r.URL.Query().Get("session_token"))
 	if token == "" {

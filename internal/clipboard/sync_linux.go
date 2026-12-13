@@ -10,8 +10,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/itsarvinddev/tailassist/internal/sessionenv"
 )
 
 // SystemSyncer integrates with Linux Wayland (wl-clipboard) or X11 (xclip/xsel)
@@ -27,6 +30,9 @@ type SystemSyncer struct {
 	PollInterval time.Duration
 	getenv       func(string) string
 	lookPath     func(string) (string, error)
+	// waylandSocket reports a compositor socket in the runtime directory.
+	// Tests replace it; nil means look at the real directory.
+	waylandSocket func() bool
 }
 
 // NewPlatformSyncer returns the Linux OS clipboard syncer.
@@ -48,11 +54,43 @@ func (s *SystemSyncer) findBin(name string) (string, error) {
 	return exec.LookPath(name)
 }
 
+// isWayland must not depend on the environment alone. A process started
+// outside the desktop session (a service manager, a remote shell) has no
+// WAYLAND_DISPLAY, yet `wl-paste` still reaches the compositor through its
+// default socket, so a wrong "not Wayland" answer turns on the periodic
+// polling that makes the GNOME dock flicker.
 func (s *SystemSyncer) isWayland() bool {
 	if strings.TrimSpace(s.getEnv("WAYLAND_DISPLAY")) != "" {
 		return true
 	}
-	return strings.EqualFold(strings.TrimSpace(s.getEnv("XDG_SESSION_TYPE")), "wayland")
+	switch strings.ToLower(strings.TrimSpace(s.getEnv("XDG_SESSION_TYPE"))) {
+	case "wayland":
+		return true
+	case "x11":
+		return false
+	}
+	if s.waylandSocket != nil {
+		return s.waylandSocket()
+	}
+	return hasWaylandSocket(strings.TrimSpace(s.getEnv("XDG_RUNTIME_DIR")))
+}
+
+// hasWaylandSocket reports whether the user's runtime directory holds a
+// compositor socket such as "wayland-0".
+func hasWaylandSocket(runtimeDir string) bool {
+	if runtimeDir == "" {
+		runtimeDir = "/run/user/" + strconv.Itoa(os.Getuid())
+	}
+	entries, err := os.ReadDir(runtimeDir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.Type()&os.ModeSocket != 0 && sessionenv.IsWaylandSocketName(entry.Name()) {
+			return true
+		}
+	}
+	return false
 }
 
 // CanPollInBackground reports false on Wayland because periodic `wl-paste` /

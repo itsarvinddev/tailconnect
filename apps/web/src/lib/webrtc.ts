@@ -4,6 +4,8 @@ import {
   type ClipboardEvent,
   type ControlMessage,
   type CursorShapeEvent,
+  type DisplayMatchRequest,
+  type DisplayMatchResult,
   encodeInputBinary,
   type InputEvent,
   type PeerQualityStats,
@@ -25,6 +27,7 @@ import {
 } from './audio/noiseSuppression';
 import { type ClipboardPayload, createClipboardEvent } from './clipboard';
 import { decodeDataChannelText } from './dataChannel';
+import { measuredViewerRefresh, measureViewerRefreshOnce } from './displayRefresh';
 import { parseMeetStreamPeerId, parseScreenStreamPeerId } from './meet';
 import { loadRemoteControlPrefs, type RemoteControlPrefs } from './remotePrefs';
 import {
@@ -53,13 +56,20 @@ const FILE_DATA_DEFAULT_CHUNK_BYTES = 64 * 1024;
 const FILE_DATA_READ_BLOCK_BYTES = 1024 * 1024;
 const FILE_DATA_HIGH_WATER_BYTES = 4 * 1024 * 1024;
 const FILE_DATA_LOW_WATER_BYTES = 512 * 1024;
-const FILE_DATA_MAX_BLOB_BYTES = 512 * 1024 * 1024;
+const FILE_DATA_MAX_DOWNLOADS = 4;
+// A DataChannel does not support pausing incoming messages. Stop the direct
+// attempt if a slow disk falls behind by 64 frames (at most 4 MiB).
+const FILE_DATA_MAX_QUEUED_FRAMES = 64;
+const FILE_DATA_MIN_CHUNK_BYTES = 16 * 1024;
+const FILE_DATA_UPLOAD_IDLE_MS = 30_000;
+const FILE_DATA_DOWNLOAD_IDLE_MS = 20_000;
 
 interface FileDataControlMsg {
   kind?: string;
   v?: number;
   max_chunk?: number;
   id?: string;
+  request_id?: string;
   offset?: number;
   bytes?: number;
   size?: number;
@@ -69,6 +79,8 @@ interface FileDataControlMsg {
 }
 
 interface ActiveFileUpload {
+  size: number;
+  sentBytes: number;
   ackedBytes: number;
   status: string;
   error: string | null;
@@ -79,44 +91,43 @@ interface ActiveFileUpload {
 }
 
 interface ActiveFileDownload {
+  requestId: string;
   expectedSize: number;
-  mimeType: string;
   received: number;
-  chunks: BlobPart[];
-  lastProgressAt: number;
-  onProgress?: (bytes: number) => void;
+  receive: (chunk: Uint8Array<ArrayBuffer>) => boolean;
   idleTimer: number | null;
-  resolve: (blob: Blob | null) => void;
+  expiresAt: number;
+  resolve: (complete: boolean) => void;
 }
 
 const fileDataTextEncoder = new TextEncoder();
 const fileDataTextDecoder = new TextDecoder();
 
-function encodeFileDataUploadFrame(
-  transferIdBytes: Uint8Array,
-  offset: number,
-  chunk: Uint8Array,
-): Uint8Array {
+// RTCDataChannel.send snapshots the bytes synchronously. Keep one frame per
+// upload and rewrite only the offset and payload for subsequent messages.
+function createUploadEncoder(transferIdBytes: Uint8Array, maxPayload: number) {
   const idLen = transferIdBytes.byteLength;
   const headerLen = 2 + idLen + 8;
-  const frame = new Uint8Array(headerLen + chunk.byteLength);
+  const frame = new Uint8Array(headerLen + maxPayload);
   frame[0] = FILE_DATA_OP_UPLOAD_CHUNK;
   frame[1] = idLen;
   frame.set(transferIdBytes, 2);
   const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
-  const hi = Math.floor(offset / 0x100000000);
-  const lo = offset >>> 0;
-  view.setUint32(2 + idLen, hi, false);
-  view.setUint32(6 + idLen, lo, false);
-  frame.set(chunk, headerLen);
-  return frame;
+  return (offset: number, chunk: Uint8Array) => {
+    view.setUint32(2 + idLen, Math.floor(offset / 0x100000000), false);
+    view.setUint32(6 + idLen, offset >>> 0, false);
+    frame.set(chunk, headerLen);
+    return chunk.byteLength === maxPayload
+      ? frame
+      : frame.subarray(0, headerLen + chunk.byteLength);
+  };
 }
 
 function decodeFileDataBinaryFrame(buf: ArrayBuffer): {
   op: number;
   transferId: string;
   offset: number;
-  chunk: Uint8Array;
+  chunk: Uint8Array<ArrayBuffer>;
 } | null {
   if (buf.byteLength < 11) return null;
   const bytes = new Uint8Array(buf);
@@ -191,9 +202,13 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:193
  * deliberately returns an empty list, which is honoured. The built-in default
  * is only used when the host predates `GET /api/ice` or the request fails.
  */
-async function resolveICEServers(roomId: string, token: string): Promise<RTCIceServer[]> {
+async function resolveICEServers(
+  roomId: string,
+  token: string,
+  participantId?: string,
+): Promise<RTCIceServer[]> {
   try {
-    const res = await api.getICEServers(roomId, token);
+    const res = await api.getICEServers(roomId, token, participantId);
     return (res.ice_servers ?? [])
       .filter((server) => Array.isArray(server.urls) && server.urls.length > 0)
       .map((server) => ({
@@ -212,6 +227,8 @@ export interface WebRTCSessionSnapshot {
   iceState: RTCIceConnectionState | 'new';
   openChannels: DataChannelName[];
   inputGranted: boolean;
+  /** A short-lived receipt, never a permission or a live lock-state signal. */
+  recentLockedPointerMove: boolean;
   inputSentCount: number;
   inputDeniedCount: number;
   qualityOverride: string;
@@ -271,6 +288,7 @@ export class TailAssistWebRTC {
   private pendingICE: RTCIceCandidateInit[] = [];
   private remoteDescSet = false;
   private statsTimer: number | null = null;
+  private lockedPointerTimer: number | null = null;
   private offerStarted = false;
   private remoteStream: MediaStream | null = null;
   private peerScreenStreams = new Map<string, MediaStream>();
@@ -282,6 +300,7 @@ export class TailAssistWebRTC {
   private meetLocal: MeetLocalState = { ...INITIAL_MEET_LOCAL };
   private sigChain: Promise<void> = Promise.resolve();
   private roomClosedFired = false;
+  private displayMatchWaiter: ((result: DisplayMatchResult | null) => void) | null = null;
   /** Latest pointer position held back while the unordered input channel is congested. */
   private pendingMove: InputEvent | null = null;
   /** True once disconnect() has run; suppresses any late rebuild timers. */
@@ -296,7 +315,7 @@ export class TailAssistWebRTC {
   } | null = null;
   private hostFileDataReady = false;
   private hostFileDataMaxChunk = FILE_DATA_DEFAULT_CHUNK_BYTES;
-  private fileDataLowWaiters: Array<() => void> = [];
+  private fileDataLowWaiters = new Set<() => void>();
   private activeFileUploads = new Map<string, ActiveFileUpload>();
   private activeFileDownloads = new Map<string, ActiveFileDownload>();
 
@@ -306,6 +325,7 @@ export class TailAssistWebRTC {
     iceState: 'new',
     openChannels: [],
     inputGranted: false,
+    recentLockedPointerMove: false,
     inputSentCount: 0,
     inputDeniedCount: 0,
     qualityOverride: 'auto',
@@ -531,7 +551,11 @@ export class TailAssistWebRTC {
     if (!this.snap.localCandidateType && this.pc) {
       await this.pollLocalStats();
     }
-    if (this.channels.get('filedata')?.readyState !== 'open') {
+    if (
+      this.channels.get('filedata') !== dc ||
+      dc.readyState !== 'open' ||
+      !this.hostFileDataReady
+    ) {
       return false;
     }
     return !this.snap.relayed;
@@ -554,13 +578,20 @@ export class TailAssistWebRTC {
     status?: string;
     error?: string;
     fallbackToHttp?: boolean;
+    checkServerOffset?: boolean;
   }> {
+    if (!Number.isSafeInteger(startOffset) || startOffset < 0 || startOffset > file.size) {
+      return { completed: false, bytes: 0, error: 'Invalid file upload offset' };
+    }
     if (!(await this.canUseDirectFileData())) {
       return { completed: false, bytes: startOffset, fallbackToHttp: true };
     }
     const dc = this.channels.get('filedata');
     if (dc?.readyState !== 'open') {
       return { completed: false, bytes: startOffset, fallbackToHttp: true };
+    }
+    if (this.activeFileUploads.has(transferId)) {
+      return { completed: false, bytes: startOffset, error: 'File already uploading' };
     }
 
     const idBytes = fileDataTextEncoder.encode(transferId);
@@ -569,33 +600,43 @@ export class TailAssistWebRTC {
     }
 
     const sctpLimit = this.pc?.sctp?.maxMessageSize;
-    const maxFramePayload = Math.max(
-      16 * 1024,
-      Math.min(
-        this.hostFileDataMaxChunk,
-        FILE_DATA_DEFAULT_CHUNK_BYTES,
-        sctpLimit && sctpLimit > 1024
-          ? sctpLimit - (2 + idBytes.byteLength + 8 + 64)
-          : FILE_DATA_DEFAULT_CHUNK_BYTES,
-      ),
+    const maxFramePayload = Math.min(
+      this.hostFileDataMaxChunk,
+      FILE_DATA_DEFAULT_CHUNK_BYTES,
+      sctpLimit && sctpLimit > 0
+        ? Math.floor(sctpLimit) - (2 + idBytes.byteLength + 8)
+        : FILE_DATA_DEFAULT_CHUNK_BYTES,
     );
+    if (
+      maxFramePayload < FILE_DATA_MIN_CHUNK_BYTES ||
+      (file.size > 0 && startOffset === file.size)
+    ) {
+      return {
+        completed: false,
+        bytes: startOffset,
+        fallbackToHttp: true,
+        checkServerOffset: startOffset === file.size,
+      };
+    }
 
     let resolveDone!: () => void;
     const donePromise = new Promise<void>((res) => {
       resolveDone = res;
     });
     const tracker: ActiveFileUpload = {
+      size: file.size,
+      sentBytes: startOffset,
       ackedBytes: startOffset,
       status: 'in_progress',
       error: null,
       code: null,
       done: false,
       onAck: (bytes, status) => {
-        if (onProgress) onProgress(bytes);
         if (status === 'completed') {
           tracker.done = true;
           tracker.resolveDone();
         }
+        onProgress?.(bytes);
       },
       resolveDone,
     };
@@ -605,16 +646,21 @@ export class TailAssistWebRTC {
       let offset = startOffset;
       let lastReportAt = 0;
 
-      if (file.size === 0) {
-        const frame = encodeFileDataUploadFrame(idBytes, 0, new Uint8Array(0));
-        dc.send(frame as unknown as ArrayBuffer);
-      } else {
-        while (offset < file.size) {
+      try {
+        const encode = createUploadEncoder(
+          idBytes,
+          Math.min(maxFramePayload, file.size - startOffset),
+        );
+        if (file.size === 0) {
+          dc.send(encode(0, new Uint8Array(0)));
+        }
+        sending: while (offset < file.size) {
           if (tracker.done || tracker.error || dc.readyState !== 'open') {
             break;
           }
           const blockEnd = Math.min(offset + FILE_DATA_READ_BLOCK_BYTES, file.size);
           const blockBuf = await file.slice(offset, blockEnd).arrayBuffer();
+          if (blockBuf.byteLength !== blockEnd - offset) break;
           const block = new Uint8Array(blockBuf);
           let pos = 0;
 
@@ -624,21 +670,15 @@ export class TailAssistWebRTC {
             }
             if (dc.bufferedAmount >= FILE_DATA_HIGH_WATER_BYTES) {
               const ok = await this.waitForFileDataDrain(dc, tracker);
-              if (!ok) break;
+              if (!ok) break sending;
+              continue;
             }
             const sliceEnd = Math.min(pos + maxFramePayload, block.byteLength);
-            const frame = encodeFileDataUploadFrame(idBytes, offset, block.subarray(pos, sliceEnd));
-            try {
-              dc.send(frame as unknown as ArrayBuffer);
-            } catch {
-              return {
-                completed: false,
-                bytes: tracker.ackedBytes,
-                fallbackToHttp: true,
-              };
-            }
+            const frame = encode(offset, block.subarray(pos, sliceEnd));
+            dc.send(frame);
             const step = sliceEnd - pos;
             offset += step;
+            tracker.sentBytes = offset;
             pos = sliceEnd;
 
             const now = performance.now();
@@ -652,32 +692,12 @@ export class TailAssistWebRTC {
             }
           }
         }
-      }
-
-      if (tracker.error) {
-        const terminal =
-          tracker.status === 'cancelled' ||
-          tracker.status === 'rejected' ||
-          tracker.code === 'sha256_mismatch';
-        return {
-          completed: false,
-          bytes: tracker.ackedBytes,
-          status: tracker.status,
-          error: tracker.error,
-          fallbackToHttp: !terminal,
-        };
-      }
-
-      if (offset < file.size || dc.readyState !== 'open') {
-        return {
-          completed: false,
-          bytes: tracker.ackedBytes,
-          fallbackToHttp: true,
-        };
+      } catch {
+        tracker.error = 'Direct P2P upload interrupted';
       }
 
       // Wait for host SHA-256 finalization ack (extend while SCTP queue drains).
-      if (!tracker.done) {
+      if (offset === file.size && !tracker.done && !tracker.error && dc.readyState === 'open') {
         await new Promise<void>((res) => {
           let settled = false;
           const finish = () => {
@@ -706,7 +726,7 @@ export class TailAssistWebRTC {
               idleMs = 0;
             } else {
               idleMs += 200;
-              if (idleMs >= 30_000) {
+              if (idleMs >= FILE_DATA_UPLOAD_IDLE_MS) {
                 finish();
               }
             }
@@ -720,128 +740,186 @@ export class TailAssistWebRTC {
         return { completed: true, bytes: file.size, status: 'completed' };
       }
 
-      if (tracker.error) {
-        const terminal =
-          tracker.status === 'cancelled' ||
-          tracker.status === 'rejected' ||
-          tracker.code === 'sha256_mismatch';
-        return {
-          completed: false,
-          bytes: tracker.ackedBytes,
-          status: tracker.status,
-          error: tracker.error,
-          fallbackToHttp: !terminal,
-        };
-      }
-
+      const terminal =
+        tracker.status === 'cancelled' ||
+        tracker.status === 'rejected' ||
+        tracker.code === 'staging_quota' ||
+        tracker.code === 'transfer_limit' ||
+        tracker.code === 'sha256_mismatch';
       return {
         completed: false,
         bytes: tracker.ackedBytes,
-        fallbackToHttp: true,
+        status: tracker.status,
+        error: tracker.error ?? undefined,
+        fallbackToHttp: !terminal,
+        checkServerOffset: true,
       };
     } finally {
-      this.activeFileUploads.delete(transferId);
+      if (this.activeFileUploads.get(transferId) === tracker) {
+        this.activeFileUploads.delete(transferId);
+      }
     }
   }
 
-  /**
-   * Downloads a completed room file directly over the P2P WebRTC SCTP
-   * `filedata` DataChannel. Returns `null` if direct P2P is unavailable or
-   * interrupted so the caller falls back cleanly to HTTP streaming.
-   */
-  async downloadFileDirect(
+  // The reader can resume over HTTP from the last byte actually written.
+  // Never retain a whole file here, even for multi-gigabyte transfers.
+  openFileDownloadDirect(
     transferId: string,
     expectedSize: number,
-    mimeType: string,
-    onProgress?: (bytes: number) => void,
-  ): Promise<Blob | null> {
-    if (expectedSize < 0 || expectedSize > FILE_DATA_MAX_BLOB_BYTES) {
-      return null;
+  ): ReadableStream<Uint8Array<ArrayBuffer>> {
+    const attempt = new AbortController();
+    return new ReadableStream<Uint8Array<ArrayBuffer>>(
+      {
+        start: (controller) => {
+          void this.receiveDirectFile(
+            transferId,
+            expectedSize,
+            (chunk) => {
+              if ((controller.desiredSize ?? 0) <= 0) return false;
+              controller.enqueue(chunk);
+              return true;
+            },
+            attempt.signal,
+          ).then(
+            (complete) => {
+              if (attempt.signal.aborted) return;
+              if (complete) controller.close();
+              else controller.error(new Error('Direct download interrupted'));
+            },
+            (err) => controller.error(err),
+          );
+        },
+        cancel: () => attempt.abort(),
+      },
+      { highWaterMark: FILE_DATA_MAX_QUEUED_FRAMES },
+    );
+  }
+
+  private async receiveDirectFile(
+    transferId: string,
+    expectedSize: number,
+    receive: ActiveFileDownload['receive'],
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (
+      !Number.isSafeInteger(expectedSize) ||
+      expectedSize < 0 ||
+      signal.aborted ||
+      !transferId ||
+      fileDataTextEncoder.encode(transferId).length > 64
+    ) {
+      return false;
     }
-    if (!(await this.canUseDirectFileData())) {
-      return null;
+    if (!(await this.canUseDirectFileData()) || signal.aborted) {
+      return false;
     }
     const dc = this.channels.get('filedata');
     if (dc?.readyState !== 'open') {
-      return null;
+      return false;
     }
-    if (this.activeFileDownloads.has(transferId)) {
-      return null;
+    if (
+      this.activeFileDownloads.has(transferId) ||
+      this.activeFileDownloads.size >= FILE_DATA_MAX_DOWNLOADS
+    ) {
+      return false;
     }
-
-    return await new Promise<Blob | null>((resolve) => {
+    return await new Promise<boolean>((resolve) => {
+      const requestId = crypto.getRandomValues(new Uint32Array(4)).join('-');
       const dl: ActiveFileDownload = {
+        requestId,
         expectedSize,
-        mimeType: mimeType || 'application/octet-stream',
+        receive,
         received: 0,
-        chunks: [],
-        lastProgressAt: 0,
-        onProgress,
         idleTimer: null,
-        resolve: (blob) => {
+        expiresAt: performance.now() + FILE_DATA_DOWNLOAD_IDLE_MS,
+        resolve: (complete) => {
+          if (this.activeFileDownloads.get(transferId) !== dl) return;
           if (dl.idleTimer !== null) {
             window.clearTimeout(dl.idleTimer);
             dl.idleTimer = null;
           }
           this.activeFileDownloads.delete(transferId);
-          resolve(blob);
+          signal.removeEventListener('abort', cancel);
+          if (!complete && dc.readyState === 'open') {
+            try {
+              dc.send(
+                JSON.stringify({ kind: 'download_cancel', id: transferId, request_id: requestId }),
+              );
+            } catch {
+              // A closed or saturated channel also has a server-side idle timeout.
+            }
+          }
+          resolve(complete);
         },
       };
-      const resetWatchdog = () => {
-        if (dl.idleTimer !== null) window.clearTimeout(dl.idleTimer);
-        dl.idleTimer = window.setTimeout(() => {
-          dl.resolve(null);
-        }, 20_000);
+      const cancel = () => dl.resolve(false);
+      signal.addEventListener('abort', cancel, { once: true });
+      // Extend the deadline on receipt without allocating a timer per frame.
+      const checkIdle = () => {
+        const remaining = dl.expiresAt - performance.now();
+        if (remaining <= 0) dl.resolve(false);
+        else dl.idleTimer = window.setTimeout(checkIdle, remaining);
       };
-      resetWatchdog();
+      dl.idleTimer = window.setTimeout(checkIdle, FILE_DATA_DOWNLOAD_IDLE_MS);
       this.activeFileDownloads.set(transferId, dl);
 
       try {
-        dc.send(JSON.stringify({ kind: 'download_req', id: transferId, offset: 0 }));
+        dc.send(
+          JSON.stringify({
+            kind: 'download_req',
+            id: transferId,
+            offset: 0,
+            request_id: requestId,
+          }),
+        );
       } catch {
-        dl.resolve(null);
+        dl.resolve(false);
       }
     });
   }
 
-  private waitForFileDataDrain(dc: RTCDataChannel, tracker: ActiveFileUpload): Promise<boolean> {
-    if (dc.readyState !== 'open' || tracker.done || tracker.error) {
-      return Promise.resolve(false);
+  private async waitForFileDataDrain(
+    dc: RTCDataChannel,
+    tracker: ActiveFileUpload,
+  ): Promise<boolean> {
+    let lastBuffered = dc.bufferedAmount;
+    let lastProgress = performance.now();
+    while (dc.readyState === 'open' && !tracker.done && !tracker.error) {
+      const buffered = dc.bufferedAmount;
+      if (buffered < FILE_DATA_HIGH_WATER_BYTES) return true;
+      if (buffered < lastBuffered) lastProgress = performance.now();
+      if (performance.now() - lastProgress >= FILE_DATA_UPLOAD_IDLE_MS) return false;
+      lastBuffered = buffered;
+      // Wakeups are only hints. A timeout or a competing sender can leave
+      // the queue above its high-water mark.
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          window.clearTimeout(timer);
+          this.fileDataLowWaiters.delete(wake);
+          resolve();
+        };
+        const timer = window.setTimeout(wake, 250);
+        this.fileDataLowWaiters.add(wake);
+      });
     }
-    if (dc.bufferedAmount < FILE_DATA_HIGH_WATER_BYTES) {
-      return Promise.resolve(true);
-    }
-    return new Promise<boolean>((resolve) => {
-      let settled = false;
-      const wake = () => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timer);
-        const idx = this.fileDataLowWaiters.indexOf(wake);
-        if (idx >= 0) this.fileDataLowWaiters.splice(idx, 1);
-        resolve(dc.readyState === 'open' && !tracker.done && !tracker.error);
-      };
-      const timer = window.setTimeout(wake, 250);
-      this.fileDataLowWaiters.push(wake);
-    });
+    return false;
   }
 
   private wakeFileDataWaiters(): void {
-    const list = this.fileDataLowWaiters.splice(0, this.fileDataLowWaiters.length);
-    for (const fn of list) {
-      fn();
-    }
+    for (const wake of this.fileDataLowWaiters) wake();
   }
 
   private abortActiveFileDataTransfers(): void {
     this.hostFileDataReady = false;
-    this.wakeFileDataWaiters();
+    this.hostFileDataMaxChunk = FILE_DATA_DEFAULT_CHUNK_BYTES;
     for (const up of this.activeFileUploads.values()) {
+      if (!up.done) up.error ??= 'Direct P2P connection closed';
       up.resolveDone();
     }
+    this.wakeFileDataWaiters();
     this.activeFileUploads.clear();
     for (const dl of Array.from(this.activeFileDownloads.values())) {
-      dl.resolve(null);
+      dl.resolve(false);
     }
     this.activeFileDownloads.clear();
   }
@@ -856,9 +934,12 @@ export class TailAssistWebRTC {
       return;
     }
     if (typeof Blob !== 'undefined' && raw instanceof Blob) {
+      const dc = this.channels.get('filedata');
       void raw
         .arrayBuffer()
-        .then((buf) => this.handleFileDataBuffer(buf))
+        .then((buf) => {
+          if (dc === this.channels.get('filedata')) this.handleFileDataBuffer(buf);
+        })
         .catch(() => {});
     }
   }
@@ -874,24 +955,19 @@ export class TailAssistWebRTC {
     if (!decoded || decoded.op !== FILE_DATA_OP_DOWNLOAD_CHUNK) return;
     const dl = this.activeFileDownloads.get(decoded.transferId);
     if (!dl) return;
-    if (decoded.offset !== dl.received) {
-      dl.resolve(null);
+    const length = decoded.chunk.byteLength;
+    if (
+      decoded.offset !== dl.received ||
+      length === 0 ||
+      length > FILE_DATA_DEFAULT_CHUNK_BYTES ||
+      length > dl.expectedSize - dl.received ||
+      !dl.receive(decoded.chunk)
+    ) {
+      dl.resolve(false);
       return;
     }
-    if (dl.idleTimer !== null) window.clearTimeout(dl.idleTimer);
-    dl.idleTimer = window.setTimeout(() => {
-      dl.resolve(null);
-    }, 20_000);
-    // Copy chunk bytes so ArrayBuffer views don't pin oversized buffers.
-    const copy = new Uint8Array(decoded.chunk.byteLength);
-    copy.set(decoded.chunk);
-    dl.chunks.push(copy);
-    dl.received += copy.byteLength;
-    const now = performance.now();
-    if (dl.onProgress && (now - dl.lastProgressAt >= 120 || dl.received >= dl.expectedSize)) {
-      dl.lastProgressAt = now;
-      dl.onProgress(dl.received);
-    }
+    dl.received += length;
+    dl.expiresAt = performance.now() + FILE_DATA_DOWNLOAD_IDLE_MS;
   }
 
   private handleFileDataControlJSON(raw: string): void {
@@ -900,43 +976,58 @@ export class TailAssistWebRTC {
       switch (msg.kind) {
         case 'ready':
           this.hostFileDataReady = true;
-          if (typeof msg.max_chunk === 'number' && msg.max_chunk >= 16 * 1024) {
+          if (
+            typeof msg.max_chunk === 'number' &&
+            Number.isSafeInteger(msg.max_chunk) &&
+            msg.max_chunk > 0
+          ) {
             this.hostFileDataMaxChunk = msg.max_chunk;
           }
           break;
         case 'ack':
-          if (msg.id) {
-            const up = this.activeFileUploads.get(msg.id);
-            if (up) {
-              if (typeof msg.bytes === 'number') up.ackedBytes = msg.bytes;
-              if (msg.status) up.status = msg.status;
-              up.onAck?.(up.ackedBytes, up.status);
-            }
-          }
-          break;
         case 'err':
           if (msg.id) {
             const up = this.activeFileUploads.get(msg.id);
-            if (up) {
-              if (typeof msg.bytes === 'number') up.ackedBytes = msg.bytes;
-              if (msg.status) up.status = msg.status;
-              up.code = msg.code || 'transfer_error';
-              up.error = msg.error || 'Direct P2P file transfer failed';
-              up.resolveDone();
-              this.wakeFileDataWaiters();
+            if (!up || up.done || up.error) break;
+            // Go omits zero byte counts. A completion must confirm every
+            // byte, including any previously acknowledged resume prefix.
+            const bytes = msg.bytes === undefined ? 0 : msg.bytes;
+            const validBytes =
+              Number.isSafeInteger(bytes) && bytes >= up.ackedBytes && bytes <= up.sentBytes;
+            if (msg.kind === 'ack') {
+              if (
+                validBytes &&
+                ((msg.status === 'completed' && bytes === up.size) ||
+                  (msg.status === 'in_progress' && bytes > 0 && bytes < up.size))
+              ) {
+                up.ackedBytes = bytes;
+                up.status = msg.status;
+                up.onAck?.(bytes, up.status);
+                break;
+              }
+              up.error = 'Invalid direct upload acknowledgment';
+            } else {
+              if (validBytes) up.ackedBytes = bytes;
+              if (msg.status === 'cancelled' || msg.status === 'rejected') up.status = msg.status;
+              up.code = typeof msg.code === 'string' ? msg.code : 'transfer_error';
+              up.error =
+                typeof msg.error === 'string' && msg.error
+                  ? msg.error
+                  : 'Direct P2P file transfer failed';
             }
+            up.resolveDone();
+            this.wakeFileDataWaiters();
           }
           break;
         case 'download_done':
           if (msg.id) {
             const dl = this.activeFileDownloads.get(msg.id);
-            if (dl) {
-              const expected = typeof msg.size === 'number' ? msg.size : dl.expectedSize;
-              if (dl.received === expected) {
-                dl.onProgress?.(dl.received);
-                dl.resolve(new Blob(dl.chunks, { type: dl.mimeType }));
+            if (dl && (!msg.request_id || msg.request_id === dl.requestId)) {
+              const size = msg.size === undefined ? 0 : msg.size;
+              if (dl.received === dl.expectedSize && size === dl.expectedSize) {
+                dl.resolve(true);
               } else {
-                dl.resolve(null);
+                dl.resolve(false);
               }
             }
           }
@@ -944,7 +1035,7 @@ export class TailAssistWebRTC {
         case 'download_err':
           if (msg.id) {
             const dl = this.activeFileDownloads.get(msg.id);
-            if (dl) dl.resolve(null);
+            if (dl && (!msg.request_id || msg.request_id === dl.requestId)) dl.resolve(false);
           }
           break;
       }
@@ -978,6 +1069,45 @@ export class TailAssistWebRTC {
   requestQualityOverride(profile: string): void {
     this.update({ qualityOverride: profile });
     this.sendControl({ kind: 'quality_override', quality_override: profile });
+  }
+
+  /** Asks the host to set its shared display to this mode. Resolves null on timeout or old hosts. */
+  requestDisplayMatch(mode: DisplayMatchRequest): Promise<DisplayMatchResult | null> {
+    return this.awaitDisplayMatchResult({ kind: 'display_match', display_match: mode });
+  }
+
+  /** Asks the host to restore the display mode it had before "Match my screen". */
+  requestDisplayRestore(): Promise<DisplayMatchResult | null> {
+    return this.awaitDisplayMatchResult({ kind: 'display_restore' });
+  }
+
+  private awaitDisplayMatchResult(msg: ControlMessage): Promise<DisplayMatchResult | null> {
+    this.displayMatchWaiter?.(null);
+    this.displayMatchWaiter = null;
+    return new Promise((resolve) => {
+      const done = (result: DisplayMatchResult | null) => {
+        window.clearTimeout(timer);
+        if (this.displayMatchWaiter === done) this.displayMatchWaiter = null;
+        resolve(result);
+      };
+      const timer = window.setTimeout(() => done(null), 20_000);
+      this.displayMatchWaiter = done;
+      if (!this.sendControl(msg)) done(null);
+    });
+  }
+
+  /** Reports this display's refresh bucket to the host, measuring it first if needed. */
+  private reportViewerRefresh(): void {
+    const send = (hz: number) =>
+      this.sendControl({ kind: 'stream_prefs', stream_prefs: { viewer_refresh_hz: hz } });
+    const known = measuredViewerRefresh();
+    if (known) {
+      send(known);
+      return;
+    }
+    void measureViewerRefreshOnce().then((hz) => {
+      if (hz) send(hz);
+    });
   }
 
   /**
@@ -1437,6 +1567,8 @@ export class TailAssistWebRTC {
 
     this.update({
       wsState: 'closed',
+      inputGranted: false,
+      lastControlNotice: null,
       connectionState: 'idle',
       iceState: 'new',
       openChannels: [],
@@ -1526,7 +1658,12 @@ export class TailAssistWebRTC {
     this.peerScreenStreams.clear();
     this.meetStreams.clear();
     this.emitMeetStreams();
-    this.update({ connectionState: 'idle', iceState: 'new', openChannels: [] });
+    this.update({
+      connectionState: 'idle',
+      iceState: 'new',
+      openChannels: [],
+      inputGranted: false,
+    });
 
     if (this.snap.wsState !== 'connected') {
       // Signaling is still down; its reconnect handler drives a fresh negotiation.
@@ -1543,7 +1680,11 @@ export class TailAssistWebRTC {
   private async startPeerNegotiation(): Promise<void> {
     this.offerStarted = true;
     try {
-      const iceServers = await resolveICEServers(this.opts.roomId, this.opts.token);
+      const iceServers = await resolveICEServers(
+        this.opts.roomId,
+        this.opts.token,
+        this.opts.participantId,
+      );
       const pc = new RTCPeerConnection({ iceServers });
       this.pc = pc;
       this.remoteDescSet = false;
@@ -1778,16 +1919,18 @@ export class TailAssistWebRTC {
           if (label === 'control') {
             this.sendControl({ kind: 'quality_request' });
             this.sendStreamPreferences(loadRemoteControlPrefs());
+            this.reportViewerRefresh();
             this.sendMediaState(this.meetLocal.micOn, this.meetLocal.camOn);
           }
         };
         dc.onclose = () => {
-          if (label === 'filedata') {
+          if (label === 'filedata' && this.channels.get(label) === dc) {
             this.abortActiveFileDataTransfers();
           }
           this.syncOpenChannels();
         };
         dc.onmessage = (event) => {
+          if (this.channels.get(label) !== dc) return;
           if (label === 'filedata') {
             this.handleFileDataMessage(event.data);
             return;
@@ -2075,10 +2218,36 @@ export class TailAssistWebRTC {
     }
   }
 
+  private canShowLockedPointerReceipt(): boolean {
+    return (
+      !this.disposed &&
+      !this.roomClosedFired &&
+      this.snap.inputGranted &&
+      this.snap.wsState === 'connected' &&
+      this.snap.connectionState === 'connected' &&
+      this.snap.openChannels.includes('control')
+    );
+  }
+
   private handleControlMessage(raw: string): void {
     try {
       const msg = JSON.parse(raw) as ControlMessage;
       switch (msg.kind) {
+        case 'locked_pointer_moved':
+          // Only the host sends this private receipt. It carries no coordinates
+          // and cannot grant control or change which input events are allowed.
+          if (
+            !this.canShowLockedPointerReceipt() ||
+            Object.keys(msg).some((key) => key !== 'kind' && key !== 'sent_at')
+          )
+            return;
+          if (this.lockedPointerTimer !== null) window.clearTimeout(this.lockedPointerTimer);
+          this.lockedPointerTimer = window.setTimeout(() => {
+            this.lockedPointerTimer = null;
+            this.update({ recentLockedPointerMove: false });
+          }, 4000);
+          if (!this.snap.recentLockedPointerMove) this.update({ recentLockedPointerMove: true });
+          break;
         case 'permission_update':
           this.update({
             inputGranted: Boolean(msg.input_granted),
@@ -2183,6 +2352,11 @@ export class TailAssistWebRTC {
             this.opts.onCursorVisibility?.(msg.show_cursor);
           }
           break;
+        case 'display_match_result':
+          if (msg.display_match_result && this.displayMatchWaiter) {
+            this.displayMatchWaiter(msg.display_match_result);
+          }
+          break;
         case 'room_closed':
           this.triggerRoomClosed(msg.reason || 'Host ended the meeting');
           break;
@@ -2215,6 +2389,7 @@ export class TailAssistWebRTC {
   private triggerRoomClosed(reason: string): void {
     if (this.roomClosedFired) return;
     this.roomClosedFired = true;
+    this.update({ inputGranted: false });
     this.socket?.close();
     this.opts.onRoomClosed?.(reason);
   }
@@ -2406,6 +2581,17 @@ export class TailAssistWebRTC {
 
   private update(patch: Partial<WebRTCSessionSnapshot>): void {
     this.snap = { ...this.snap, ...patch };
+    if (
+      patch.inputGranted === false &&
+      (!this.pendingMove?.target_id || this.pendingMove.target_id === HOST_PEER_ID)
+    ) {
+      this.pendingMove = null;
+    }
+    if (this.snap.recentLockedPointerMove && !this.canShowLockedPointerReceipt()) {
+      if (this.lockedPointerTimer !== null) window.clearTimeout(this.lockedPointerTimer);
+      this.lockedPointerTimer = null;
+      this.snap.recentLockedPointerMove = false;
+    }
     this.opts.onSnapshot(this.snap);
   }
 }
@@ -2552,7 +2738,11 @@ export class TailAssistHostSharer {
   private async negotiate(stream: MediaStream): Promise<void> {
     this.offerStarted = true;
     try {
-      const iceServers = await resolveICEServers(this.opts.roomId, this.opts.token);
+      const iceServers = await resolveICEServers(
+        this.opts.roomId,
+        this.opts.token,
+        this.opts.publisherId,
+      );
       const pc = new RTCPeerConnection({ iceServers });
       this.pc = pc;
       this.remoteDescSet = false;

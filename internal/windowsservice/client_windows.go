@@ -244,13 +244,25 @@ func queryServiceBinaryPath(svcHandle windows.Handle) (string, error) {
 	}
 }
 
-type Client struct{ active atomic.Bool }
+type Client struct {
+	active atomic.Bool
+	mode   atomic.Value // string: the mode of the last successful grant
+}
 
 var defaultClient = &Client{}
 
 // NewClient shares process-local lease state with the Windows input/capture backends.
 func NewClient() *Client       { return defaultClient }
 func (c *Client) Active() bool { return c.active.Load() }
+
+// Mode reports the lease mode last granted while the lease is active.
+func (c *Client) Mode() string {
+	if !c.active.Load() {
+		return ""
+	}
+	m, _ := c.mode.Load().(string)
+	return m
+}
 func (c *Client) call(ctx context.Context, r request) (response, Frame, error) {
 	var p response
 	if e := r.validate(); e != nil {
@@ -288,9 +300,21 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	}
 	return *p.Status, nil
 }
-func (c *Client) Grant(ctx context.Context) error {
-	_, _, e := c.call(ctx, request{Command: "grant"})
+
+// Grant opens or renews the service lease in mode ModePointer or ModeFull.
+func (c *Client) Grant(ctx context.Context, mode string) error {
+	_, _, e := c.call(ctx, request{Command: "grant", Mode: mode})
+	if e == nil {
+		c.mode.Store(mode)
+	}
 	c.active.Store(e == nil)
+	return e
+}
+
+// SendSecureAttention asks the service to send Ctrl+Alt+Del. The service
+// requires a live full lease held by this process.
+func (c *Client) SendSecureAttention(ctx context.Context) error {
+	_, _, e := c.call(ctx, request{Command: "sas"})
 	return e
 }
 func (c *Client) Revoke(ctx context.Context) error {

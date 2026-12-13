@@ -86,7 +86,7 @@ final class OverlayWindowRegistry {
             return
         }
         let apply = { [weak self, weak panel] in
-            guard let panel else { return }
+            guard let panel, ordinarySessionAvailable() else { return }
             panel.ignoresMouseEvents = true
             self?.restoreWorkItem?.cancel()
             let item = DispatchWorkItem { [weak panel] in
@@ -250,6 +250,11 @@ struct OverlayBridgeCommand: Decodable {
     let annotation: OverlayAnnotationPayload?
     let cursor: OverlayCursorPayload?
     let display: OverlayDisplayPayload?
+    let viewer_url: String?
+    let viewer_title: String?
+    let x: Double?
+    let y: Double?
+    let capture_id: String?
 
     var commandName: String {
         return kind ?? cmd ?? ""
@@ -479,6 +484,7 @@ private final class NativeOverlayUIController {
     private var cursorSeedCache: [Int32: String] = [:]
     private var cursorJSONCache: [UInt64: String] = [:]
     private var standardCursorShapes: [UInt64: String]?
+    private var reportedLockedCursor = false
     private var animTimer: Timer?
     private var onAction: ((String) -> Void)?
     private var onRawEvent: ((String) -> Void)?
@@ -762,6 +768,7 @@ private final class NativeOverlayUIController {
             lastCursorSeed = -1
             lastCursorHash = 0
             cursorSeedCache.removeAll()
+            reportedLockedCursor = false
         }
     }
 
@@ -848,6 +855,26 @@ private final class NativeOverlayUIController {
 
     private func pollSystemCursorShape(force: Bool = false) {
         guard hudActive, !hudPaused else { return }
+
+        // The Go policy may have been evaluated before a lock or user switch.
+        // Recheck before sampling the cursor or replaying cached shape data.
+        guard ordinarySessionAvailable() else {
+            lastCursorSeed = -1
+            lastCursorHash = 0
+            cursorSeedCache.removeAll()
+            cursorJSONCache.removeAll()
+            if canvasView?.cursors.isEmpty == false {
+                canvasView?.cursors.removeAll()
+                updateCanvasVisibility()
+            }
+            // Viewers fall back to the arrow; the locked cursor is never read.
+            if !reportedLockedCursor {
+                reportedLockedCursor = true
+                onRawEvent?("{\"event\":\"cursor_shape\",\"shape\":\"default\"}")
+            }
+            return
+        }
+        reportedLockedCursor = false
 
         // Fast zero-allocation WindowServer check: CGSCurrentCursorSeed() returns
         // a 32-bit integer that increments ONLY when the active OS cursor changes.
@@ -1126,7 +1153,7 @@ private final class NativeOverlayUIController {
         case "cursor":
             guard let c = cmd.cursor else { return }
             let (_, view) = ensureCanvasWindow()
-            if c.visible == false || c.dual_mode != true {
+            if c.visible == false || c.dual_mode != true || !ordinarySessionAvailable() {
                 view.cursors.removeValue(forKey: c.actor_id)
             } else {
                 view.cursors[c.actor_id] = ScreenOverlayCanvasView.VirtualCursor(
@@ -1164,6 +1191,7 @@ final class NativeOverlaySocketServer {
     private let updateNonce: String
     private let onUpdateShutdown: (() -> Void)?
     private let secureSetup: ((String, @escaping (Bool, String?) -> Void) -> Void)?
+    private let openViewer: ((URL, String) -> Bool)?
 
     private final class SetupReply {
         let lock = NSLock()
@@ -1186,11 +1214,12 @@ final class NativeOverlaySocketServer {
     private var activeFDs = Set<Int32>()
     private var uiController: NativeOverlayUIController?
 
-    init(socketPath: String, updateNonce: String = "", secureSetup: ((String, @escaping (Bool, String?) -> Void) -> Void)? = nil, onUpdateShutdown: (() -> Void)? = nil) {
+    init(socketPath: String, updateNonce: String = "", secureSetup: ((String, @escaping (Bool, String?) -> Void) -> Void)? = nil, openViewer: ((URL, String) -> Bool)? = nil, onUpdateShutdown: (() -> Void)? = nil) {
         self.socketPath = socketPath
         self.updateNonce = updateNonce
         self.onUpdateShutdown = onUpdateShutdown
         self.secureSetup = secureSetup
+        self.openViewer = openViewer
     }
 
     func start() -> Bool {
@@ -1393,6 +1422,26 @@ final class NativeOverlaySocketServer {
                             offset += count
                         }
                     }
+                    return
+                }
+                if name == "open_viewer_window" {
+                    guard !updateNonce.isEmpty, cmd.nonce == updateNonce,
+                          let raw = cmd.viewer_url, let url = URL(string: raw),
+                          let openViewer else { return }
+                    let title = String((cmd.viewer_title ?? "").prefix(128))
+                    var opened = false
+                    DispatchQueue.main.sync { opened = openViewer(url, title) }
+                    let reply = SetupReply()
+                    reply.store(ok: opened, error: opened ? nil : "viewer window refused")
+                    if var data = reply.read() {
+                        data.append(0x0A)
+                        _ = writeAllFD(fd, data)
+                    }
+                    return
+                }
+                if name == "window_probe" {
+                    guard !updateNonce.isEmpty, cmd.nonce == updateNonce else { return }
+                    _ = writeAllFD(fd, WindowProbe.reply(x: cmd.x, y: cmd.y, captureID: cmd.capture_id))
                     return
                 }
                 if name == "privacy_screen_status" {

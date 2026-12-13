@@ -16,7 +16,9 @@ func (*Client) Status(context.Context) (Status, error) {
 }
 func (*Client) Install(context.Context) error                     { return ErrUnavailable }
 func (*Client) Uninstall(context.Context) error                   { return ErrUnavailable }
-func (*Client) Grant(context.Context) error                       { return ErrUnavailable }
+func (*Client) Grant(context.Context, string) error               { return ErrUnavailable }
+func (*Client) SendSecureAttention(context.Context) error         { return ErrUnavailable }
+func (*Client) Mode() string                                      { return "" }
 func (*Client) Revoke(context.Context) error                      { return nil }
 func (*Client) Inject(context.Context, protocol.InputEvent) error { return ErrUnavailable }
 func (*Client) Capture(context.Context, int, int, ...int) (Frame, error) {

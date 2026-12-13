@@ -1,5 +1,6 @@
 import { Monitor, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { api } from '../../lib/api';
 import {
   type DisplayManagerStatus,
   type DisplayMode,
@@ -21,12 +22,17 @@ export function DisplayManagerPanel() {
   const [height, setHeight] = useState(1080);
   const [scale, setScale] = useState(1);
   const [refreshHz, setRefreshHz] = useState(60);
+  const [approved, setApproved] = useState<'prepare' | 'recover' | null>(null);
+  const action = status?.can_recover ? 'recover' : status?.can_prepare ? 'prepare' : null;
   const [approveDriver, setApproveDriver] = useState(false);
   const refresh = useCallback(async (): Promise<boolean> => {
     try {
+      setApproved(null);
+      setNotice('');
       setStatus(await displayManager.status());
       return true;
     } catch (err) {
+      setStatus(null);
       setNotice(err instanceof Error ? err.message : t('host.displayQueryFailed'));
       return false;
     }
@@ -45,6 +51,35 @@ export function DisplayManagerPanel() {
       if (refreshed) {
         setNotice(message);
       }
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : t('host.displayChangeFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createForSharing = async () => {
+    if (busy || !action || approved !== action) return;
+    setApproved(null);
+    setBusy(true);
+    setNotice('');
+    try {
+      const created = await displayManager[action]();
+      const [refreshed, capture] = await Promise.all([
+        refresh(),
+        api.getCaptureStatus().catch(() => null),
+      ]);
+      if (!refreshed) return;
+      const id = created.capture_id;
+      const verified =
+        created.virtual &&
+        id &&
+        capture?.capture_ready &&
+        capture.active_display_id === id &&
+        capture.displays.some((d) => d.id === id);
+      setNotice(
+        verified ? t('host.displayRecovered', { name: created.name }) : t('host.displayUnverified'),
+      );
     } catch (err) {
       setNotice(err instanceof Error ? err.message : t('host.displayChangeFailed'));
     } finally {
@@ -75,6 +110,36 @@ export function DisplayManagerPanel() {
         </button>
       </div>
       {status?.hint && <p className="text-[11px] text-ink-3">{status.hint}</p>}
+      {status?.capture_hint && <p className="text-[11px] text-warn-text">{status.capture_hint}</p>}
+      {notice && (
+        <p role="status" className="text-[11px] text-ink-2">
+          {notice}
+        </p>
+      )}
+      {action && (
+        <div className="space-y-2 rounded border border-line p-3">
+          {action === 'prepare' && (
+            <p className="text-[11px] text-ink-2">{t('host.closedLidHint')}</p>
+          )}
+          <label className="flex items-start gap-2 text-[11px] text-ink-2">
+            <input
+              type="checkbox"
+              checked={approved === action}
+              disabled={busy}
+              onChange={(e) => setApproved(e.target.checked ? action : null)}
+            />
+            {t('host.displayRecoveryConsent')}
+          </label>
+          <button
+            type="button"
+            disabled={busy || approved !== action}
+            className="rounded border border-line-strong px-3 py-1.5 text-xs disabled:opacity-50"
+            onClick={() => void createForSharing()}
+          >
+            {t(action === 'prepare' ? 'host.prepareDisplay' : 'host.createVirtualDisplay')}
+          </button>
+        </div>
+      )}
       {status?.can_install_driver && (
         <div className="space-y-2 rounded border border-line p-3">
           <label className="flex items-start gap-2 text-[11px] text-ink-2">
@@ -101,7 +166,7 @@ export function DisplayManagerPanel() {
           </button>
         </div>
       )}
-      {status?.displays.map((d) => {
+      {status?.displays?.map((d) => {
         const matched = matchingDisplayMode(d.modes, viewer.width, viewer.height, viewer.scale);
         const seenModeKeys = new Set<string>();
         const uniqueModes = d.modes.filter((m) => {
@@ -129,6 +194,9 @@ export function DisplayManagerPanel() {
               )}
             </div>
             <p className="font-mono text-[10px] text-ink-3">{formatManagedMode(d.current)}</p>
+            {d.state === 'active_when_shared' && (
+              <p className="text-[11px] text-ink-3">{t('host.displayStartsWhenShared')}</p>
+            )}
             {status.can_set_mode && (
               <>
                 <select
@@ -180,7 +248,7 @@ export function DisplayManagerPanel() {
           </div>
         );
       })}
-      {status?.can_create && (
+      {status?.can_create && !status.can_recover && (
         <div className="space-y-2 border-t border-line pt-3">
           <p className="text-[11px] text-ink-2">{t('host.createVirtualDisplay')}</p>
           <div className="grid grid-cols-2 gap-2">
@@ -256,11 +324,6 @@ export function DisplayManagerPanel() {
             {t('host.createDisplayMatched')}
           </button>
         </div>
-      )}
-      {notice && (
-        <p role="status" className="text-[11px] text-ink-2">
-          {notice}
-        </p>
       )}
     </div>
   );

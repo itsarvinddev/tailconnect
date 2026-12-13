@@ -31,7 +31,7 @@ func (s *Server) hasUpdateSessions() bool {
 func (s *Server) beginUpdateShutdown() (uint64, bool) {
 	s.updateAdmissionMu.Lock()
 	defer s.updateAdmissionMu.Unlock()
-	if s.updateInstalling || s.hasUpdateSessions() {
+	if s.updateInstalling || s.macViewerBusy() || s.hasUpdateSessions() {
 		return 0, false
 	}
 	s.updateShutdownSeq++

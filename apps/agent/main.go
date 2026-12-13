@@ -26,6 +26,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/notify"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
+	"github.com/itsarvinddev/tailassist/internal/sessionenv"
 	"github.com/itsarvinddev/tailassist/internal/signaling"
 	"github.com/itsarvinddev/tailassist/internal/storage"
 	"github.com/itsarvinddev/tailassist/internal/tailcatp2p"
@@ -62,6 +63,10 @@ func run(args []string) error {
 			os.Exit(code)
 		}
 		return nil
+	}
+
+	if adopted := sessionenv.Repair(); len(adopted) > 0 {
+		slog.Info("adopted the desktop session environment", "variables", adopted)
 	}
 
 	// Standalone Tailcat P2P client tunnel (`tailassist-agent connect tc...`).
@@ -236,7 +241,7 @@ func run(args []string) error {
 		funnelSrv = signaling.NewFunnelServer(node, guestMux, tailnet.DefaultFunnelAddr, logger)
 	}
 
-	fileMgr, fileErr := files.NewManager(cfg.TransfersDir(), cfg.MaxFileBytes)
+	fileMgr, fileErr := files.NewManagerWithPolicy(cfg.TransfersDir(), cfg.MaxFileBytes, cfg.Staging)
 	if fileErr != nil {
 		logger.Warn("file transfer staging disabled", "error", fileErr)
 	} else {
@@ -296,10 +301,14 @@ func run(args []string) error {
 			stop()
 		},
 		EnableSecureDesktop: true,
+		SettingsDir:         cfg.DataDir,
 		AudioModels:         audiomodels.NewManager(audiomodels.ManagerConfig{RootDir: cfg.AudioModelsDir()}),
 	})
 	defer func() { _ = apiSrv.Close() }()
-	apiSrv.AttachWakeManager(wol.NewManager())
+	wakeMgr := wol.NewManager()
+	wakeMgr.Cache = wol.OpenPeerCache(wol.PeerCachePath(cfg.DataDir))
+	apiSrv.AttachWakeManager(wakeMgr)
+	defer func() { _ = wakeMgr.Cache.Flush() }()
 
 	guestMux.Handle("/api/", apiSrv.GuestHandler())
 	guestMux.Handle("/", webui.Handler())
@@ -441,7 +450,7 @@ func run(args []string) error {
 			"url", "http://"+localLn.Addr().String(),
 			"embedded_ui", webui.IsEmbedded(),
 		)
-		if serveErr := localSrv.Serve(localLn); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		if serveErr := apiSrv.ServeDashboard(localSrv, localLn, cfg.Mode); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			errCh <- serveErr
 		}
 		close(errCh)

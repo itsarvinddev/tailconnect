@@ -4,6 +4,48 @@ import type { LocaleDict } from './en';
 // Loaded only when translated host controls mount; guest viewers do not need it.
 export const hostTranslations = {
   de: {
+    'host.macUnlock': 'Mac entsperren',
+    'host.macUnlockChoose': 'Online-Mac anhand seiner Tailscale-System-IP auswählen',
+    'host.macUnlockSetup':
+      'Aktiviere die Bildschirmfreigabe auf dem Mac nur für dein Konto. Lass das separate VNC-Passwort deaktiviert.',
+    'host.macUnlockPrivacy':
+      'Beende vor der Anmeldung alle anderen Bildschirmfreigaben und Aufnahmen. Melde dich im eingebetteten Fenster mit deinem Mac-Konto an.',
+    'host.macUnlockOpen': 'Mac-Sitzung starten',
+    'host.macViewerOpen': 'Mac-Sitzung geöffnet',
+    'host.macUnlockLaunched': 'Mac-Anmeldung',
+    'host.macViewerRelock': 'Beim Trennen kann der Mac erneut gesperrt werden.',
+    'host.macViewerElsewhere':
+      'Eine Mac-Sitzung ist außerhalb dieses Tabs aktiv. Du kannst sie hier trennen.',
+    'host.macViewerDisconnect': 'Trennen',
+    'host.macViewerClosed': 'Sitzung beendet. Der Mac ist möglicherweise wieder gesperrt.',
+    'host.macViewerSignInFailed':
+      'Die Sitzung endete vor der Anmeldung. Prüfe, ob dein Mac-Konto die Bildschirmfreigabe nutzen darf, und versuche es erneut.',
+    'host.macViewerStatusFailed':
+      'Sitzungsstatus nicht verfügbar. Prüfe die lokale TailAssist-App.',
+    'host.macViewerDisconnectFailed': 'Trennung nicht bestätigt. Versuche es erneut.',
+    'host.macUnlockEmpty':
+      'Keine Macs online. Melde dich auf beiden Geräten in der Tailscale-System-App mit demselben Konto an.',
+    'host.macUnlockUnavailable':
+      'Prüfe, ob die Tailscale-System-App auf diesem Computer verbunden ist.',
+    'host.macUnlockBusy': 'Beende aktive Räume und Freigaben und schließe offene Viewer.',
+    'host.macUnlockIdentity':
+      'Der Mac konnte nicht verifiziert werden. Aktualisiere die Liste und prüfe dein Konto.',
+    'host.macUnlockViewer':
+      'Diese TailAssist-Installation kann den integrierten Mac-Viewer nicht öffnen.',
+    'host.macUnlockUnreachable':
+      'Bildschirmfreigabe nicht erreichbar. Prüfe, ob der Mac wach ist, die Freigabe aktiv ist und dein Tailnet die Verbindung erlaubt.',
+    'host.macUnlockUnsupported': 'Dieser Dienst muss die Anmeldung mit dem Mac-Konto voraussetzen.',
+    'host.macUnlockFailed':
+      'Verbindung fehlgeschlagen. Prüfe deinen lokalen Desktop und versuche es erneut.',
+    'host.macLock': 'Mac-Sperrbildschirm',
+    'host.macLockDescription':
+      'Bei gesperrtem Mac nimmt der optionale Dienst nur ausdrücklich genehmigte Anfragen für Zeigerbewegungen an. Der Zeiger kann unsichtbar bleiben. Klicken, Tippen und Anmelden sind gesperrt. Panic Cut beendet den Zugriff.',
+    'host.controlUnavailable': 'Steuerung nicht verfügbar',
+    'host.pointerActive': 'Nur Zeigeranfragen',
+    'host.remoteUnlock': 'Fernentsperrung',
+    'host.remoteUnlockDescription':
+      'Deine eigenen Geräte und Personen, denen du die Steuerung erlaubst, sehen den Sperrbildschirm und können darauf tippen. Sie brauchen trotzdem das Mac-Passwort; TailAssist speichert es nicht.',
+    'host.remoteUnlockActive': 'Gesperrt · Fernentsperrung an',
     'host.secureDesktop': 'Sperrbildschirm und Administratorabfragen',
     'host.refresh': 'Aktualisieren',
     'host.secureDescription':
@@ -14,6 +56,8 @@ export const hostTranslations = {
     'host.notInstalled': 'Nicht installiert',
     'host.serviceConsent':
       'TailAssist darf seinen Systemdienst auf diesem Gerät installieren. Das Betriebssystem bittet um Freigabe.',
+    'host.serviceConsentWindows':
+      'TailAssist darf seinen Systemdienst auf diesem Gerät installieren. Windows bittet um Freigabe. Damit Personen, denen du das Entsperren erlaubst, Strg+Alt+Entf senden können, erlaubt die Einrichtung Diensten dies auch (SoftwareSASGeneration), falls Windows es noch nicht erlaubt; das Entfernen des Dienstes stellt die vorherige Einstellung wieder her.',
     'host.installService': 'Systemdienst installieren',
     'host.openSettings': 'Systemeinstellungen öffnen',
     'host.removeService': 'Systemdienst entfernen',
@@ -24,6 +68,14 @@ export const hostTranslations = {
       'Diese verifizierte Version installieren und TailAssist neu starten. Schließe zuerst alle aktiven Räume.',
     'host.preparingUpdate': 'Wird geprüft und vorbereitet…',
     'host.installUpdate': '{version} installieren und neu starten',
+    'host.prepareDisplay': 'Zuklappen vorbereiten',
+    'host.closedLidHint':
+      'Schließe vor dem Zuklappen das Netzteil, einen externen Bildschirm, eine Tastatur und eine Maus an. Bei Sperre oder Ruhezustand pausiert die Freigabe.',
+    'host.displayRecoveryConsent':
+      'Einen temporären, nicht gespiegelten Bildschirm mit 1280 × 720 erstellen und für die nächste Freigabe auswählen. macOS kann Fenster dorthin verschieben.',
+    'host.displayRecovered': '{name} ausgewählt. Prüfe den Inhalt, bevor du die Freigabe startest.',
+    'host.displayUnverified':
+      'Die Auswahl konnte nicht bestätigt werden. Aktualisiere die Liste und prüfe vor der Freigabe den ausgewählten Bildschirm.',
     'host.driverConsent':
       'Die Installation des verifizierten virtuellen Bildschirmtreibers erlauben. Windows fragt nach Administratorrechten.',
     'host.installDriver': 'Virtuellen Bildschirmtreiber installieren',
@@ -32,6 +84,7 @@ export const hostTranslations = {
     'host.displayManagement': 'Bildschirmverwaltung',
     'host.refreshDisplays': 'Bildschirmmodi aktualisieren',
     'host.displayRemoved': 'Virtueller Bildschirm entfernt',
+    'host.displayStartsWhenShared': 'Startet, wenn Sie diesen Bildschirm freigeben',
     'host.displayModeApplied': 'Bildschirmmodus angewendet',
     'host.noMatchingMode':
       'Dieser Bildschirm bietet keinen Modus, der deinem Bildschirm entspricht.',
@@ -125,6 +178,48 @@ export const hostTranslations = {
     'host.tailcatPersistKey': 'Gleiche P2P-Adresse nach Neustart behalten (für 1-Klick-Verbindung)',
   },
   es: {
+    'host.macUnlock': 'Desbloquear Mac',
+    'host.macUnlockChoose': 'Elige un Mac en línea por su IP de Tailscale del sistema',
+    'host.macUnlockSetup':
+      'En el Mac, activa Compartir pantalla solo para tu cuenta. Deja desactivada la contraseña VNC independiente.',
+    'host.macUnlockPrivacy':
+      'Antes de iniciar sesión, detén las demás grabaciones y transmisiones de pantalla. Usa tu cuenta del Mac en la ventana integrada.',
+    'host.macUnlockOpen': 'Iniciar sesión en el Mac',
+    'host.macViewerOpen': 'Sesión del Mac abierta',
+    'host.macUnlockLaunched': 'Acceso al Mac',
+    'host.macViewerRelock': 'Al desconectar, el Mac puede volver a bloquearse.',
+    'host.macViewerElsewhere':
+      'Hay una sesión del Mac activa fuera de esta pestaña. Puedes desconectarla aquí.',
+    'host.macViewerDisconnect': 'Desconectar',
+    'host.macViewerClosed': 'Sesión finalizada. Es posible que el Mac se haya bloqueado de nuevo.',
+    'host.macViewerSignInFailed':
+      'La sesión terminó antes de iniciar sesión. Comprueba que tu cuenta del Mac tenga acceso a Compartir pantalla y vuelve a intentarlo.',
+    'host.macViewerStatusFailed':
+      'No se pudo comprobar el estado de la sesión. Revisa la aplicación local de TailAssist.',
+    'host.macViewerDisconnectFailed': 'No se pudo confirmar la desconexión. Inténtalo de nuevo.',
+    'host.macUnlockEmpty':
+      'No hay Mac en línea. Usa la misma cuenta en la aplicación de Tailscale del sistema en ambos dispositivos.',
+    'host.macUnlockUnavailable':
+      'Comprueba la conexión de la aplicación de Tailscale del sistema en este equipo.',
+    'host.macUnlockBusy': 'Cierra las salas activas, deja de compartir pantalla y cierra el visor.',
+    'host.macUnlockIdentity':
+      'No se pudo verificar la identidad del Mac. Actualiza la lista y comprueba tu cuenta.',
+    'host.macUnlockViewer':
+      'Esta instalación de TailAssist no puede abrir el visor de Mac integrado.',
+    'host.macUnlockUnreachable':
+      'No se puede acceder a Compartir pantalla. Comprueba que el Mac esté activo, que comparta la pantalla y que tu red Tailscale permita la conexión.',
+    'host.macUnlockUnsupported': 'Este servicio debe exigir autenticación con la cuenta del Mac.',
+    'host.macUnlockFailed':
+      'No se pudo iniciar la conexión. Comprueba el escritorio local y vuelve a intentarlo.',
+    'host.macLock': 'Bloqueo del Mac',
+    'host.macLockDescription':
+      'Con el Mac bloqueado, el servicio opcional solo acepta solicitudes de movimiento del puntero aprobadas expresamente por el anfitrión. El puntero puede permanecer oculto. No permite hacer clic, escribir ni iniciar sesión. Panic Cut revoca el acceso.',
+    'host.controlUnavailable': 'Control no disponible',
+    'host.pointerActive': 'Solo solicitudes de movimiento',
+    'host.remoteUnlock': 'Desbloqueo remoto',
+    'host.remoteUnlockDescription':
+      'Tus propios dispositivos y las personas a las que apruebes para controlar pueden ver la pantalla de bloqueo y escribir en ella. Aun así necesitan la contraseña del Mac; TailAssist no la guarda.',
+    'host.remoteUnlockActive': 'Bloqueado · Desbloqueo remoto activado',
     'host.secureDesktop': 'Pantalla de bloqueo y solicitudes de administrador',
     'host.refresh': 'Actualizar',
     'host.secureDescription':
@@ -135,6 +230,8 @@ export const hostTranslations = {
     'host.notInstalled': 'No instalado',
     'host.serviceConsent':
       'Permitir que TailAssist instale su servicio del sistema en este dispositivo. El sistema operativo solicitará autorización.',
+    'host.serviceConsentWindows':
+      'Permitir que TailAssist instale su servicio del sistema en este dispositivo. Windows pedirá aprobación. Para que las personas a las que permites desbloquear este equipo puedan enviar Ctrl+Alt+Supr, la instalación también permite que los servicios lo envíen (SoftwareSASGeneration) si Windows aún no lo permite; al quitar el servicio se restaura la configuración anterior.',
     'host.installService': 'Instalar servicio del sistema',
     'host.openSettings': 'Abrir ajustes del sistema',
     'host.removeService': 'Eliminar servicio del sistema',
@@ -145,6 +242,15 @@ export const hostTranslations = {
       'Instalar esta versión verificada y reiniciar TailAssist. Cierra primero todas las salas activas.',
     'host.preparingUpdate': 'Verificando y preparando…',
     'host.installUpdate': 'Instalar {version} y reiniciar',
+    'host.prepareDisplay': 'Preparar para cerrar la tapa',
+    'host.closedLidHint':
+      'Antes de cerrar la tapa, conecta la alimentación, una pantalla externa, un teclado y un ratón. El bloqueo o reposo del Mac pausa el uso compartido.',
+    'host.displayRecoveryConsent':
+      'Crear una pantalla temporal de 1280 × 720 sin duplicación y seleccionarla para la próxima sesión. macOS podría mover ventanas a ella.',
+    'host.displayRecovered':
+      'Se seleccionó {name}. Comprueba el contenido antes de empezar a compartir.',
+    'host.displayUnverified':
+      'No se pudo confirmar la selección. Actualiza la lista y comprueba la pantalla antes de compartir.',
     'host.driverConsent':
       'Permitir la instalación del controlador de pantalla virtual verificado. Windows solicitará autorización de administrador.',
     'host.installDriver': 'Instalar controlador de pantalla virtual',
@@ -153,6 +259,7 @@ export const hostTranslations = {
     'host.displayManagement': 'Administración de pantallas',
     'host.refreshDisplays': 'Actualizar modos de pantalla',
     'host.displayRemoved': 'Pantalla virtual eliminada',
+    'host.displayStartsWhenShared': 'Se inicia cuando compartes esta pantalla',
     'host.displayModeApplied': 'Modo de pantalla aplicado',
     'host.noMatchingMode': 'Esta pantalla no ofrece un modo que coincida con tu pantalla.',
     'host.displayMatched': 'La pantalla ahora coincide con la tuya',
@@ -246,6 +353,48 @@ export const hostTranslations = {
       'Mantener la misma dirección P2P al reiniciar (para reconectar en 1 clic)',
   },
   fr: {
+    'host.macUnlock': 'Déverrouiller le Mac',
+    'host.macUnlockChoose': 'Choisissez un Mac en ligne par son IP Tailscale système',
+    'host.macUnlockSetup':
+      'Sur le Mac, activez le partage d’écran pour votre compte uniquement. Laissez le mot de passe VNC distinct désactivé.',
+    'host.macUnlockPrivacy':
+      'Arrêtez tout autre partage et enregistrement d’écran avant de vous connecter. Utilisez votre compte Mac dans la fenêtre intégrée.',
+    'host.macUnlockOpen': 'Ouvrir une session Mac',
+    'host.macViewerOpen': 'Session Mac ouverte',
+    'host.macUnlockLaunched': 'Connexion au Mac',
+    'host.macViewerRelock': 'La déconnexion peut verrouiller à nouveau le Mac.',
+    'host.macViewerElsewhere':
+      'Une session Mac est active en dehors de cet onglet. Vous pouvez la déconnecter ici.',
+    'host.macViewerDisconnect': 'Déconnecter',
+    'host.macViewerClosed': 'Session terminée. Le Mac est peut-être à nouveau verrouillé.',
+    'host.macViewerSignInFailed':
+      'La session a pris fin avant la connexion. Vérifiez que votre compte Mac a accès au partage d’écran et réessayez.',
+    'host.macViewerStatusFailed':
+      'État de la session indisponible. Vérifiez l’application TailAssist locale.',
+    'host.macViewerDisconnectFailed': 'Déconnexion non confirmée. Réessayez.',
+    'host.macUnlockEmpty':
+      'Aucun Mac en ligne. Utilisez le même compte dans l’app Tailscale du système sur les deux appareils.',
+    'host.macUnlockUnavailable':
+      'Vérifiez la connexion de l’app Tailscale du système sur cet ordinateur.',
+    'host.macUnlockBusy': 'Fermez les salles actives, arrêtez le partage et fermez la visionneuse.',
+    'host.macUnlockIdentity':
+      'Impossible de vérifier l’identité du Mac. Actualisez la liste et vérifiez votre compte.',
+    'host.macUnlockViewer':
+      'Cette installation de TailAssist ne peut pas ouvrir la visionneuse Mac intégrée.',
+    'host.macUnlockUnreachable':
+      'Partage d’écran inaccessible. Vérifiez que le Mac est éveillé, que le partage est activé et que votre tailnet autorise la connexion.',
+    'host.macUnlockUnsupported':
+      'Ce service doit exiger une authentification avec le compte du Mac.',
+    'host.macUnlockFailed': 'Connexion impossible. Vérifiez votre bureau local et réessayez.',
+    'host.macLock': 'Écran verrouillé du Mac',
+    'host.macLockDescription':
+      'Quand le Mac est verrouillé, le service facultatif accepte uniquement les demandes de déplacement du pointeur expressément approuvées par l’hôte. Le pointeur peut rester masqué. Clics, saisie et connexion sont bloqués. Panic Cut révoque l’accès.',
+    'host.controlUnavailable': 'Contrôle indisponible',
+    'host.pointerActive': 'Demandes de déplacement seules',
+    'host.remoteUnlock': 'Déverrouillage à distance',
+    'host.remoteUnlockDescription':
+      'Vos propres appareils et les personnes que vous autorisez à prendre le contrôle peuvent voir l’écran verrouillé et y taper. Il leur faut toujours le mot de passe du Mac ; TailAssist ne le conserve pas.',
+    'host.remoteUnlockActive': 'Verrouillé · Déverrouillage à distance activé',
     'host.secureDesktop': 'Écran de verrouillage et demandes administrateur',
     'host.refresh': 'Actualiser',
     'host.secureDescription':
@@ -256,6 +405,8 @@ export const hostTranslations = {
     'host.notInstalled': 'Non installé',
     'host.serviceConsent':
       'Autoriser TailAssist à installer son service système sur cet appareil. Le système d’exploitation demandera votre autorisation.',
+    'host.serviceConsentWindows':
+      'Autoriser TailAssist à installer son service système sur cet appareil. Windows demandera une autorisation. Pour que les personnes autorisées à déverrouiller cet ordinateur puissent envoyer Ctrl+Alt+Suppr, l’installation permet aussi aux services de l’envoyer (SoftwareSASGeneration) si Windows ne le permet pas déjà ; la suppression du service rétablit le réglage précédent.',
     'host.installService': 'Installer le service système',
     'host.openSettings': 'Ouvrir les réglages système',
     'host.removeService': 'Supprimer le service système',
@@ -266,6 +417,15 @@ export const hostTranslations = {
       'Installer cette version vérifiée et redémarrer TailAssist. Fermez d’abord toutes les salles actives.',
     'host.preparingUpdate': 'Vérification et préparation…',
     'host.installUpdate': 'Installer {version} et redémarrer',
+    'host.prepareDisplay': 'Préparer la fermeture du capot',
+    'host.closedLidHint':
+      'Avant de fermer le capot, branchez l’alimentation, un écran externe, un clavier et une souris. Le verrouillage ou la mise en veille suspend le partage.',
+    'host.displayRecoveryConsent':
+      'Créer un écran temporaire de 1280 × 720 sans recopie vidéo et le sélectionner pour le prochain partage. macOS peut y déplacer des fenêtres.',
+    'host.displayRecovered':
+      'Vous avez sélectionné {name}. Vérifiez son contenu avant de lancer le partage.',
+    'host.displayUnverified':
+      'Impossible de confirmer la sélection. Actualisez la liste et vérifiez l’écran avant de le partager.',
     'host.driverConsent':
       'Autoriser l’installation du pilote d’écran virtuel vérifié. Windows demandera une autorisation administrateur.',
     'host.installDriver': 'Installer le pilote d’écran virtuel',
@@ -274,6 +434,7 @@ export const hostTranslations = {
     'host.displayManagement': 'Gestion des écrans',
     'host.refreshDisplays': 'Actualiser les modes d’affichage',
     'host.displayRemoved': 'Écran virtuel supprimé',
+    'host.displayStartsWhenShared': 'Démarre lorsque vous partagez cet écran',
     'host.displayModeApplied': 'Mode d’affichage appliqué',
     'host.noMatchingMode': 'Cet écran ne propose aucun mode correspondant à votre écran.',
     'host.displayMatched': 'L’affichage correspond maintenant à votre écran',
@@ -369,6 +530,48 @@ export const hostTranslations = {
       'Conserver la même adresse P2P après redémarrage (reconnexion en 1 clic)',
   },
   ja: {
+    'host.macUnlock': 'Mac のロックを解除',
+    'host.macUnlockChoose': 'システムの Tailscale IP でオンラインの Mac を選択',
+    'host.macUnlockSetup':
+      'Mac の「画面共有」を自分のアカウントにのみ許可します。VNC 用の別パスワードは無効のままにしてください。',
+    'host.macUnlockPrivacy':
+      'サインインする前にほかの画面共有や録画を停止し、埋め込みウィンドウで Mac のアカウントを使ってください。',
+    'host.macUnlockOpen': 'Mac セッションを開始',
+    'host.macViewerOpen': 'Mac セッション中',
+    'host.macUnlockLaunched': 'Mac にサインイン',
+    'host.macViewerRelock': '切断すると Mac が再びロックされる場合があります。',
+    'host.macViewerElsewhere':
+      'このタブの外で Mac セッションが開いています。ここから切断できます。',
+    'host.macViewerDisconnect': '切断',
+    'host.macViewerClosed': 'セッションが終了しました。Mac が再びロックされた可能性があります。',
+    'host.macViewerSignInFailed':
+      'サインイン前にセッションが終了しました。Mac のアカウントで画面共有が許可されているか確認し、もう一度お試しください。',
+    'host.macViewerStatusFailed':
+      'セッションの状態を確認できません。このコンピュータの TailAssist を確認してください。',
+    'host.macViewerDisconnectFailed': '切断を確認できません。もう一度お試しください。',
+    'host.macUnlockEmpty':
+      'オンラインの Mac がありません。両方のデバイスで同じアカウントを使ってシステムの Tailscale アプリにサインインしてください。',
+    'host.macUnlockUnavailable':
+      'このコンピュータのシステムの Tailscale アプリが接続中か確認してください。',
+    'host.macUnlockBusy':
+      '使用中のルームを終了し、画面共有を停止して、開いているビューアを閉じてください。',
+    'host.macUnlockIdentity':
+      'Mac の識別情報を確認できませんでした。一覧を更新してアカウントを確認してください。',
+    'host.macUnlockViewer': 'この TailAssist では内蔵の Mac ビューアを開けません。',
+    'host.macUnlockUnreachable':
+      '画面共有に接続できません。Mac がスリープ中でないこと、共有が有効なこと、tailnet が接続を許可していることを確認してください。',
+    'host.macUnlockUnsupported': 'このサービスでは Mac アカウントによる認証が必須です。',
+    'host.macUnlockFailed':
+      '接続を開始できませんでした。ローカルデスクトップを確認して再試行してください。',
+    'host.macLock': 'Mac のロック画面',
+    'host.macLockDescription':
+      'Mac のロック中は、ホストが明示的に承認したポインタの移動要求のみをヘルパーが受け付けます。ポインタは表示されない場合があります。クリック、文字入力、ログインはできません。Panic Cut でアクセスを解除できます。',
+    'host.controlUnavailable': '操作不可',
+    'host.pointerActive': 'ポインタの移動要求のみ',
+    'host.remoteUnlock': 'リモートロック解除',
+    'host.remoteUnlockDescription':
+      '自分のデバイスと、操作を許可した相手は、ロック画面を表示して入力できます。それでも Mac のパスワードが必要です。TailAssist はパスワードを保存しません。',
+    'host.remoteUnlockActive': 'ロック中・リモートロック解除オン',
     'host.secureDesktop': 'ロック画面と管理者権限の確認',
     'host.refresh': '更新',
     'host.secureDescription':
@@ -379,6 +582,8 @@ export const hostTranslations = {
     'host.notInstalled': '未インストール',
     'host.serviceConsent':
       'このデバイスにTailAssistのシステムサービスをインストールすることを許可します。OSが承認を求めます。',
+    'host.serviceConsentWindows':
+      'このデバイスに TailAssist のシステムサービスをインストールすることを許可します。Windows が承認を求めます。このコンピューターのロック解除を許可した人が Ctrl+Alt+Del を送信できるように、Windows がまだ許可していない場合はサービスからの送信も許可します (SoftwareSASGeneration)。サービスを削除すると以前の設定に戻ります。',
     'host.installService': 'システムサービスをインストール',
     'host.openSettings': 'システム設定を開く',
     'host.removeService': 'システムサービスを削除',
@@ -389,6 +594,14 @@ export const hostTranslations = {
       '検証済みのこのバージョンをインストールしてTailAssistを再起動します。先にすべてのアクティブなルームを閉じてください。',
     'host.preparingUpdate': '検証して準備中…',
     'host.installUpdate': '{version}をインストールして再起動',
+    'host.prepareDisplay': '画面を閉じる準備',
+    'host.closedLidHint':
+      '画面を閉じる前に電源、外部ディスプレイ、キーボード、マウスを接続してください。ロック中やスリープ中は共有が一時停止します。',
+    'host.displayRecoveryConsent':
+      'ミラーリングしない一時的な 1280 × 720 ディスプレイを作成し、次回の共有先に選択します。macOS がウインドウを移動する場合があります。',
+    'host.displayRecovered': '{name} を選択しました。内容を確認してから共有を開始してください。',
+    'host.displayUnverified':
+      '新しいディスプレイの選択を確認できませんでした。リストを更新し、共有前に選択を確認してください。',
     'host.driverConsent':
       '検証済み仮想ディスプレイドライバーのインストールを許可します。Windowsが管理者の承認を求めます。',
     'host.installDriver': '仮想ディスプレイドライバーをインストール',
@@ -397,6 +610,7 @@ export const hostTranslations = {
     'host.displayManagement': 'ディスプレイ管理',
     'host.refreshDisplays': '表示モードを更新',
     'host.displayRemoved': '仮想ディスプレイを削除しました',
+    'host.displayStartsWhenShared': 'このディスプレイを共有すると開始します',
     'host.displayModeApplied': '表示モードを適用しました',
     'host.noMatchingMode': 'このディスプレイには、お使いの画面に一致するモードがありません。',
     'host.displayMatched': 'お使いの画面に合わせました',
@@ -488,6 +702,46 @@ export const hostTranslations = {
     'host.tailcatPersistKey': '再起動後も同じP2Pアドレスを保持（1クリック再接続用）',
   },
   ko: {
+    'host.macUnlock': 'Mac 잠금 해제',
+    'host.macUnlockChoose': '시스템 Tailscale IP로 온라인 Mac 선택',
+    'host.macUnlockSetup':
+      'Mac에서 본인 계정에만 화면 공유를 허용하세요. 별도의 VNC 암호 옵션은 꺼 두세요.',
+    'host.macUnlockPrivacy':
+      '로그인하기 전에 다른 화면 공유와 녹화를 중지하세요. 내장 로그인 창에서 Mac 계정을 사용하세요.',
+    'host.macUnlockOpen': 'Mac 세션 시작',
+    'host.macViewerOpen': 'Mac 세션 열림',
+    'host.macUnlockLaunched': 'Mac 로그인',
+    'host.macViewerRelock': '연결을 끊으면 Mac이 다시 잠길 수 있습니다.',
+    'host.macViewerElsewhere':
+      '이 탭 밖에서 Mac 세션이 실행 중입니다. 여기에서 연결을 끊을 수 있습니다.',
+    'host.macViewerDisconnect': '연결 끊기',
+    'host.macViewerClosed': '세션이 종료되었습니다. Mac이 다시 잠겼을 수 있습니다.',
+    'host.macViewerSignInFailed':
+      '로그인 전에 세션이 종료되었습니다. Mac 계정에 화면 공유 권한이 있는지 확인하고 다시 시도하세요.',
+    'host.macViewerStatusFailed':
+      '세션 상태를 확인할 수 없습니다. 이 컴퓨터의 TailAssist 앱을 확인하세요.',
+    'host.macViewerDisconnectFailed': '연결 종료를 확인할 수 없습니다. 다시 시도하세요.',
+    'host.macUnlockEmpty':
+      '온라인 Mac이 없습니다. 두 기기의 시스템 Tailscale 앱에 같은 계정으로 로그인하세요.',
+    'host.macUnlockUnavailable': '이 컴퓨터의 시스템 Tailscale 앱이 연결되어 있는지 확인하세요.',
+    'host.macUnlockBusy':
+      '사용 중인 방을 종료하고 화면 공유를 중지한 후 열려 있는 뷰어를 닫으세요.',
+    'host.macUnlockIdentity':
+      'Mac의 신원을 확인할 수 없습니다. 목록을 새로 고치고 계정을 확인하세요.',
+    'host.macUnlockViewer': '설치된 TailAssist에서 내장 Mac 뷰어를 열 수 없습니다.',
+    'host.macUnlockUnreachable':
+      '화면 공유에 연결할 수 없습니다. Mac이 깨어 있고 공유가 켜져 있으며 tailnet이 연결을 허용하는지 확인하세요.',
+    'host.macUnlockUnsupported': '이 서비스는 Mac 계정 인증을 요구해야 합니다.',
+    'host.macUnlockFailed': '연결을 시작할 수 없습니다. 로컬 데스크톱을 확인하고 다시 시도하세요.',
+    'host.macLock': 'Mac 잠금 화면',
+    'host.macLockDescription':
+      'Mac이 잠기면 선택적 도우미는 호스트가 명시적으로 승인한 포인터 이동 요청만 수락합니다. 포인터가 계속 숨겨질 수 있습니다. 클릭, 입력, 로그인은 할 수 없습니다. Panic Cut으로 접근을 취소할 수 있습니다.',
+    'host.controlUnavailable': '제어 불가',
+    'host.pointerActive': '포인터 이동 요청만 허용',
+    'host.remoteUnlock': '원격 잠금 해제',
+    'host.remoteUnlockDescription':
+      '내 기기와 제어를 승인한 사람은 잠금 화면을 보고 입력할 수 있습니다. 그래도 Mac 암호가 필요하며, TailAssist는 암호를 저장하지 않습니다.',
+    'host.remoteUnlockActive': '잠김 · 원격 잠금 해제 켜짐',
     'host.secureDesktop': '잠금 화면 및 관리자 승인 요청',
     'host.refresh': '새로 고침',
     'host.secureDescription':
@@ -498,6 +752,8 @@ export const hostTranslations = {
     'host.notInstalled': '설치되지 않음',
     'host.serviceConsent':
       'TailAssist가 이 기기에 시스템 서비스를 설치하도록 허용합니다. 운영체제에서 승인을 요청합니다.',
+    'host.serviceConsentWindows':
+      'TailAssist가 이 기기에 시스템 서비스를 설치하도록 허용합니다. Windows에서 승인을 요청합니다. 이 컴퓨터의 잠금 해제를 허용한 사람이 Ctrl+Alt+Del을 보낼 수 있도록, Windows에서 아직 허용하지 않은 경우 서비스가 이를 보내는 것도 허용합니다(SoftwareSASGeneration). 서비스를 제거하면 이전 설정이 복원됩니다.',
     'host.installService': '시스템 서비스 설치',
     'host.openSettings': '시스템 설정 열기',
     'host.removeService': '시스템 서비스 제거',
@@ -508,6 +764,14 @@ export const hostTranslations = {
       '검증된 이 버전을 설치하고 TailAssist를 다시 시작합니다. 먼저 활성화된 방을 모두 닫으세요.',
     'host.preparingUpdate': '검증 및 준비 중…',
     'host.installUpdate': '{version} 설치 후 다시 시작',
+    'host.prepareDisplay': '덮개 닫기 준비',
+    'host.closedLidHint':
+      '덮개를 닫기 전에 전원, 외장 디스플레이, 키보드와 마우스를 연결하세요. Mac이 잠기거나 잠자기 상태가 되면 공유가 일시 정지됩니다.',
+    'host.displayRecoveryConsent':
+      '미러링하지 않는 임시 1280 × 720 디스플레이를 만들어 다음 공유에 사용합니다. macOS가 창을 이 디스플레이로 옮길 수 있습니다.',
+    'host.displayRecovered': '{name} 디스플레이를 선택했습니다. 내용을 확인하고 공유를 시작하세요.',
+    'host.displayUnverified':
+      '새 디스플레이 선택을 확인할 수 없습니다. 목록을 새로 고치고 공유 전에 선택한 디스플레이를 확인하세요.',
     'host.driverConsent':
       '검증된 가상 디스플레이 드라이버의 설치를 허용합니다. Windows에서 관리자 승인을 요청합니다.',
     'host.installDriver': '가상 디스플레이 드라이버 설치',
@@ -516,6 +780,7 @@ export const hostTranslations = {
     'host.displayManagement': '디스플레이 관리',
     'host.refreshDisplays': '디스플레이 모드 새로 고침',
     'host.displayRemoved': '가상 디스플레이가 제거되었습니다',
+    'host.displayStartsWhenShared': '이 디스플레이를 공유하면 시작됩니다',
     'host.displayModeApplied': '디스플레이 모드가 적용되었습니다',
     'host.noMatchingMode': '이 디스플레이에는 내 화면과 일치하는 모드가 없습니다.',
     'host.displayMatched': '디스플레이가 내 화면에 맞춰졌습니다',
@@ -605,6 +870,48 @@ export const hostTranslations = {
     'host.tailcatPersistKey': '재시작 후에도 같은 P2P 주소 유지 (원클릭 재연결용)',
   },
   pt: {
+    'host.macUnlock': 'Desbloquear Mac',
+    'host.macUnlockChoose': 'Escolha um Mac online pelo IP do Tailscale do sistema',
+    'host.macUnlockSetup':
+      'No Mac, ative o Compartilhamento de Tela apenas para sua conta. Deixe a opção de senha VNC separada desativada.',
+    'host.macUnlockPrivacy':
+      'Interrompa outros compartilhamentos e gravações de tela antes de entrar. Use sua conta do Mac na janela integrada.',
+    'host.macUnlockOpen': 'Iniciar sessão do Mac',
+    'host.macViewerOpen': 'Sessão do Mac aberta',
+    'host.macUnlockLaunched': 'Acesso ao Mac',
+    'host.macViewerRelock': 'Ao desconectar, o Mac pode ser bloqueado novamente.',
+    'host.macViewerElsewhere':
+      'Há uma sessão do Mac ativa fora desta aba. Você pode desconectá-la aqui.',
+    'host.macViewerDisconnect': 'Desconectar',
+    'host.macViewerClosed': 'Sessão encerrada. O Mac pode ter sido bloqueado novamente.',
+    'host.macViewerSignInFailed':
+      'A sessão terminou antes de você entrar. Verifique se sua conta do Mac tem acesso ao Compartilhamento de Tela e tente novamente.',
+    'host.macViewerStatusFailed':
+      'Não foi possível verificar o estado da sessão. Confira o aplicativo local do TailAssist.',
+    'host.macViewerDisconnectFailed': 'Não foi possível confirmar a desconexão. Tente novamente.',
+    'host.macUnlockEmpty':
+      'Nenhum Mac online. Use a mesma conta no aplicativo Tailscale do sistema nos dois dispositivos.',
+    'host.macUnlockUnavailable':
+      'Verifique se o aplicativo Tailscale do sistema está conectado neste computador.',
+    'host.macUnlockBusy': 'Encerre as salas ativas, pare de compartilhar e feche o visualizador.',
+    'host.macUnlockIdentity':
+      'Não foi possível verificar a identidade do Mac. Atualize a lista e confira sua conta.',
+    'host.macUnlockViewer':
+      'Esta instalação do TailAssist não consegue abrir o visualizador de Mac integrado.',
+    'host.macUnlockUnreachable':
+      'Não foi possível acessar o Compartilhamento de Tela. Confira se o Mac está ativo, se o compartilhamento está habilitado e se a tailnet permite a conexão.',
+    'host.macUnlockUnsupported': 'Este serviço deve exigir autenticação com a conta do Mac.',
+    'host.macUnlockFailed':
+      'Não foi possível iniciar a conexão. Verifique o desktop local e tente de novo.',
+    'host.macLock': 'Tela de bloqueio do Mac',
+    'host.macLockDescription':
+      'Com o Mac bloqueado, o serviço opcional aceita apenas solicitações de movimento do ponteiro aprovadas explicitamente pelo anfitrião. O ponteiro pode continuar oculto. Não permite clicar, digitar ou iniciar sessão. Panic Cut revoga o acesso.',
+    'host.controlUnavailable': 'Controle indisponível',
+    'host.pointerActive': 'Apenas solicitações de movimento',
+    'host.remoteUnlock': 'Desbloqueio remoto',
+    'host.remoteUnlockDescription':
+      'Seus próprios dispositivos e as pessoas que você aprovar para controle podem ver a tela de bloqueio e digitar nela. Ainda assim precisam da senha do Mac; o TailAssist não a armazena.',
+    'host.remoteUnlockActive': 'Bloqueado · Desbloqueio remoto ativado',
     'host.secureDesktop': 'Tela de bloqueio e solicitações de administrador',
     'host.refresh': 'Atualizar',
     'host.secureDescription':
@@ -615,6 +922,8 @@ export const hostTranslations = {
     'host.notInstalled': 'Não instalado',
     'host.serviceConsent':
       'Permitir que o TailAssist instale seu serviço do sistema neste dispositivo. O sistema operacional solicitará aprovação.',
+    'host.serviceConsentWindows':
+      'Permitir que o TailAssist instale o serviço do sistema neste dispositivo. O Windows pedirá aprovação. Para que as pessoas que você autoriza a desbloquear este computador possam enviar Ctrl+Alt+Del, a instalação também permite que serviços o enviem (SoftwareSASGeneration) se o Windows ainda não permitir; remover o serviço restaura a configuração anterior.',
     'host.installService': 'Instalar serviço do sistema',
     'host.openSettings': 'Abrir configurações do sistema',
     'host.removeService': 'Remover serviço do sistema',
@@ -625,6 +934,15 @@ export const hostTranslations = {
       'Instalar esta versão verificada e reiniciar o TailAssist. Feche todas as salas ativas primeiro.',
     'host.preparingUpdate': 'Verificando e preparando…',
     'host.installUpdate': 'Instalar {version} e reiniciar',
+    'host.prepareDisplay': 'Preparar para fechar a tampa',
+    'host.closedLidHint':
+      'Antes de fechar a tampa, conecte o Mac à energia e use uma tela externa, um teclado e um mouse. O bloqueio ou repouso pausa o compartilhamento.',
+    'host.displayRecoveryConsent':
+      'Criar uma tela temporária de 1280 × 720 sem espelhamento e selecioná-la para o próximo compartilhamento. O macOS pode mover janelas para ela.',
+    'host.displayRecovered':
+      '{name} selecionada. Confira o conteúdo antes de começar a compartilhar.',
+    'host.displayUnverified':
+      'Não foi possível confirmar a seleção. Atualize a lista e confira a tela antes de compartilhar.',
     'host.driverConsent':
       'Permitir a instalação do driver de tela virtual verificado. O Windows solicitará aprovação de administrador.',
     'host.installDriver': 'Instalar driver de tela virtual',
@@ -633,6 +951,7 @@ export const hostTranslations = {
     'host.displayManagement': 'Gerenciamento de telas',
     'host.refreshDisplays': 'Atualizar modos de exibição',
     'host.displayRemoved': 'Tela virtual removida',
+    'host.displayStartsWhenShared': 'Inicia quando você compartilha esta tela',
     'host.displayModeApplied': 'Modo de exibição aplicado',
     'host.noMatchingMode': 'Esta tela não oferece um modo compatível com a sua tela.',
     'host.displayMatched': 'A tela agora corresponde à sua',
@@ -725,6 +1044,41 @@ export const hostTranslations = {
     'host.tailcatPersistKey': 'Manter o mesmo endereço P2P após reiniciar (reconexão em 1 clique)',
   },
   'zh-Hans': {
+    'host.macUnlock': '解锁 Mac',
+    'host.macUnlockChoose': '按系统 Tailscale IP 选择在线 Mac',
+    'host.macUnlockSetup':
+      '在 Mac 上仅允许自己的账户使用“屏幕共享”。请保持单独的 VNC 密码选项关闭。',
+    'host.macUnlockPrivacy':
+      '登录前请停止其他屏幕共享和录制。请在内嵌登录窗口中使用你的 Mac 账户。',
+    'host.macUnlockOpen': '开始 Mac 会话',
+    'host.macViewerOpen': 'Mac 会话已打开',
+    'host.macUnlockLaunched': '登录 Mac',
+    'host.macViewerRelock': '断开连接后，Mac 可能会再次锁定。',
+    'host.macViewerElsewhere': '此标签页之外有正在进行的 Mac 会话。你可以在此断开连接。',
+    'host.macViewerDisconnect': '断开连接',
+    'host.macViewerClosed': '会话已结束。Mac 可能已再次锁定。',
+    'host.macViewerSignInFailed':
+      '会话在登录前已结束。请确认你的 Mac 账户有屏幕共享权限，然后重试。',
+    'host.macViewerStatusFailed': '无法检查会话状态。请检查本机的 TailAssist 应用。',
+    'host.macViewerDisconnectFailed': '无法确认是否已断开连接。请重试。',
+    'host.macUnlockEmpty': '未找到在线 Mac。请在两台设备的系统 Tailscale 应用中登录同一账户。',
+    'host.macUnlockUnavailable': '请检查此电脑的系统 Tailscale 应用是否已连接。',
+    'host.macUnlockBusy': '请结束活动房间、停止屏幕共享并关闭已打开的查看器。',
+    'host.macUnlockIdentity': '无法验证 Mac 的身份。请刷新列表并检查账户。',
+    'host.macUnlockViewer': '当前安装的 TailAssist 无法打开内置 Mac 查看器。',
+    'host.macUnlockUnreachable':
+      '无法连接到“屏幕共享”。请确认 Mac 已唤醒、已开启屏幕共享，且 tailnet 允许此连接。',
+    'host.macUnlockUnsupported': '此服务必须要求使用 Mac 账户认证。',
+    'host.macUnlockFailed': '无法发起连接。请检查本地桌面后重试。',
+    'host.macLock': 'Mac 锁定屏幕',
+    'host.macLockDescription':
+      'Mac 锁定时，可选辅助服务只接受主机明确批准的指针移动请求。指针可能仍然隐藏。无法点击、输入或登录。使用 Panic Cut 可撤销访问权限。',
+    'host.controlUnavailable': '控制不可用',
+    'host.pointerActive': '仅允许指针移动请求',
+    'host.remoteUnlock': '远程解锁',
+    'host.remoteUnlockDescription':
+      '你自己的设备以及你批准控制的人可以看到锁定屏幕并在上面输入。他们仍需要 Mac 密码；TailAssist 不会保存密码。',
+    'host.remoteUnlockActive': '已锁定 · 远程解锁已开启',
     'host.secureDesktop': '锁屏与管理员提示',
     'host.refresh': '刷新',
     'host.secureDescription':
@@ -734,6 +1088,8 @@ export const hostTranslations = {
     'host.notReady': '已安装；需要操作',
     'host.notInstalled': '未安装',
     'host.serviceConsent': '允许 TailAssist 在此设备上安装系统服务。操作系统将请求批准。',
+    'host.serviceConsentWindows':
+      '允许 TailAssist 在此设备上安装系统服务。Windows 将请求批准。为了让你允许解锁这台电脑的人能够发送 Ctrl+Alt+Del，如果 Windows 尚未允许，安装还会允许服务发送它 (SoftwareSASGeneration)；移除服务会恢复之前的设置。',
     'host.installService': '安装系统服务',
     'host.openSettings': '打开系统设置',
     'host.removeService': '移除系统服务',
@@ -742,6 +1098,13 @@ export const hostTranslations = {
     'host.updateConsent': '安装此已验证的版本并重启 TailAssist。请先关闭所有活动房间。',
     'host.preparingUpdate': '正在验证并准备…',
     'host.installUpdate': '安装 {version} 并重启',
+    'host.prepareDisplay': '准备合盖',
+    'host.closedLidHint':
+      '合盖前，请连接电源、外接显示器、键盘和鼠标。Mac 锁定或睡眠时会暂停共享。',
+    'host.displayRecoveryConsent':
+      '创建一个临时的非镜像 1280 × 720 显示器并选作下次共享的屏幕。macOS 可能会将窗口移到此显示器上。',
+    'host.displayRecovered': '已选择 {name}。请确认屏幕内容后再开始共享。',
+    'host.displayUnverified': '无法确认新显示器的选择。请刷新列表并在共享前确认所选显示器。',
     'host.driverConsent': '允许安装已验证的虚拟显示器驱动程序。Windows 将请求管理员批准。',
     'host.installDriver': '安装虚拟显示器驱动程序',
     'host.displayQueryFailed': '查询显示器失败',
@@ -749,6 +1112,7 @@ export const hostTranslations = {
     'host.displayManagement': '显示器管理',
     'host.refreshDisplays': '刷新显示模式',
     'host.displayRemoved': '已移除虚拟显示器',
+    'host.displayStartsWhenShared': '共享此显示器时启动',
     'host.displayModeApplied': '已应用显示模式',
     'host.noMatchingMode': '此显示器没有提供与您的屏幕匹配的模式。',
     'host.displayMatched': '显示器现已匹配您的屏幕',
@@ -836,6 +1200,42 @@ export const hostTranslations = {
     'host.tailcatPersistKey': '重启后保留相同 P2P 地址（支持一键重连）',
   },
   'zh-Hant': {
+    'host.macUnlock': '解鎖 Mac',
+    'host.macUnlockChoose': '依系統 Tailscale IP 選取上線的 Mac',
+    'host.macUnlockSetup':
+      '在 Mac 上僅允許自己的帳號使用「螢幕共享」。請保持獨立的 VNC 密碼選項關閉。',
+    'host.macUnlockPrivacy':
+      '登入前請停止其他螢幕共享和錄製。請在內嵌登入視窗中使用你的 Mac 帳號。',
+    'host.macUnlockOpen': '開始 Mac 工作階段',
+    'host.macViewerOpen': 'Mac 工作階段已開啟',
+    'host.macUnlockLaunched': '登入 Mac',
+    'host.macViewerRelock': '中斷連線後，Mac 可能會再次鎖定。',
+    'host.macViewerElsewhere': '此分頁之外有使用中的 Mac 工作階段。你可以在此中斷連線。',
+    'host.macViewerDisconnect': '中斷連線',
+    'host.macViewerClosed': '工作階段已結束。Mac 可能已再次鎖定。',
+    'host.macViewerSignInFailed':
+      '工作階段在登入前已結束。請確認你的 Mac 帳號有螢幕共享權限，然後再試一次。',
+    'host.macViewerStatusFailed': '無法檢查工作階段狀態。請檢查本機的 TailAssist 應用程式。',
+    'host.macViewerDisconnectFailed': '無法確認是否已中斷連線。請再試一次。',
+    'host.macUnlockEmpty':
+      '找不到上線的 Mac。請在兩部裝置的系統 Tailscale 應用程式中登入同一帳號。',
+    'host.macUnlockUnavailable': '請檢查此電腦的系統 Tailscale 應用程式是否已連線。',
+    'host.macUnlockBusy': '請結束使用中的房間、停止螢幕共享並關閉已開啟的檢視器。',
+    'host.macUnlockIdentity': '無法驗證 Mac 的身分。請重新整理列表並檢查帳號。',
+    'host.macUnlockViewer': '目前安裝的 TailAssist 無法開啟內建 Mac 檢視器。',
+    'host.macUnlockUnreachable':
+      '無法連線到「螢幕共享」。請確認 Mac 已喚醒、已開啟螢幕共享，且 tailnet 允許此連線。',
+    'host.macUnlockUnsupported': '此服務必須要求使用 Mac 帳號認證。',
+    'host.macUnlockFailed': '無法建立連線。請檢查本機桌面後再試。',
+    'host.macLock': 'Mac 鎖定畫面',
+    'host.macLockDescription':
+      'Mac 鎖定時，選用的輔助服務僅接受主機明確核准的指標移動要求。指標可能仍然隱藏。無法點按、輸入或登入。使用 Panic Cut 可撤銷存取權限。',
+    'host.controlUnavailable': '無法控制',
+    'host.pointerActive': '僅允許指標移動要求',
+    'host.remoteUnlock': '遠端解鎖',
+    'host.remoteUnlockDescription':
+      '你自己的裝置以及你核准控制的人可以看到鎖定畫面並在上面輸入。他們仍需要 Mac 密碼；TailAssist 不會儲存密碼。',
+    'host.remoteUnlockActive': '已鎖定 · 遠端解鎖已開啟',
     'host.secureDesktop': '鎖定畫面與管理員提示',
     'host.refresh': '重新整理',
     'host.secureDescription':
@@ -845,6 +1245,8 @@ export const hostTranslations = {
     'host.notReady': '已安裝；需要採取動作',
     'host.notInstalled': '尚未安裝',
     'host.serviceConsent': '允許 TailAssist 在此裝置上安裝系統服務。作業系統將要求核准。',
+    'host.serviceConsentWindows':
+      '允許 TailAssist 在此裝置上安裝系統服務。Windows 將要求核准。為了讓你允許解鎖這台電腦的人能傳送 Ctrl+Alt+Del，若 Windows 尚未允許，安裝也會允許服務傳送它 (SoftwareSASGeneration)；移除服務會還原先前的設定。',
     'host.installService': '安裝系統服務',
     'host.openSettings': '開啟系統設定',
     'host.removeService': '移除系統服務',
@@ -854,6 +1256,14 @@ export const hostTranslations = {
     'host.updateConsent': '安裝此已驗證的版本並重新啟動 TailAssist。請先關閉所有使用中的房間。',
     'host.preparingUpdate': '正在驗證並準備…',
     'host.installUpdate': '安裝 {version} 並重新啟動',
+    'host.prepareDisplay': '準備闔上螢幕',
+    'host.closedLidHint':
+      '闔上螢幕前，請連接電源、外接顯示器、鍵盤和滑鼠。Mac 鎖定或睡眠時會暫停分享。',
+    'host.displayRecoveryConsent':
+      '建立一個暫時的非鏡像 1280 × 720 顯示器，並選取它用於下次分享。macOS 可能會將視窗移至此顯示器。',
+    'host.displayRecovered': '已選取 {name}。請確認螢幕內容後再開始分享。',
+    'host.displayUnverified':
+      '無法確認新顯示器的選取狀態。請重新整理列表並在分享前確認所選顯示器。',
     'host.driverConsent': '允許安裝已驗證的虛擬顯示器驅動程式。Windows 將要求管理員核准。',
     'host.installDriver': '安裝虛擬顯示器驅動程式',
     'host.displayQueryFailed': '查詢顯示器失敗',
@@ -861,6 +1271,7 @@ export const hostTranslations = {
     'host.displayManagement': '顯示器管理',
     'host.refreshDisplays': '重新整理顯示模式',
     'host.displayRemoved': '已移除虛擬顯示器',
+    'host.displayStartsWhenShared': '分享此顯示器時啟動',
     'host.displayModeApplied': '已套用顯示模式',
     'host.noMatchingMode': '此顯示器未提供與您的螢幕相符的模式。',
     'host.displayMatched': '顯示器現已與您的螢幕相符',

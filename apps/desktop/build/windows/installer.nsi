@@ -21,7 +21,7 @@ UninstallIcon "${STAGE_DIR}\tailassist.ico"
 
 Page directory
 Page instfiles
-UninstPage confirm
+UninstPage uninstConfirm
 UninstPage instfiles
 
 Section "Install"

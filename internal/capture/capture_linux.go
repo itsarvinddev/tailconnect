@@ -12,11 +12,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/itsarvinddev/tailassist/internal/display"
 )
 
 const linuxMaxFramedBytes = 8 * 1024 * 1024
@@ -37,8 +40,6 @@ type LinuxCapturer struct {
 	lastDisplayID string
 	showCursor    bool
 	lastOpts      *CaptureOptions
-	audio         *audioPipeline
-	exclusion     audioExclusion
 
 	stdinMu    sync.Mutex
 	stdinPipe  io.WriteCloser
@@ -93,14 +94,20 @@ func (c *LinuxCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	}
 
 	captureReady := ffmpegErr == nil
+	hevcReady := hasHEVCVAAPI || hasHEVCNVENC
 	hint := ""
 	switch {
-	case displayServer == "wayland" && waylandReady:
-		captureReady = true
-		hint = "Wayland ScreenCast Portal + PipeWire capture ready."
-	case displayServer == "wayland" && !waylandReady:
-		captureReady = ffmpegErr == nil
-		hint = "Install gstreamer1.0-pipewire, gstreamer1.0-plugins-good, and gstreamer1.0-libav for native Wayland capture (or use browser Share Screen)."
+	case displayServer == "wayland":
+		// Start never falls back to x11grab on a Wayland desktop. An
+		// FFmpeg binary alone can only serve the diagnostic test pattern.
+		captureReady = waylandReady
+		hevcReady = waylandReady && hasHEVCVAAPI && waylandPyGstVideoReady()
+		hint = "Wayland ScreenCast + PipeWire capture ready."
+		if !waylandReady {
+			hint = waylandCaptureHint
+		} else if hasHEVCVAAPI && !hevcReady {
+			hint += " " + waylandHEVCBindingsHint
+		}
 	case ffmpegErr != nil:
 		hint = "Install ffmpeg (and PipeWire/VAAPI drivers) to enable live Linux screen capture."
 	case displayServer == "headless":
@@ -118,16 +125,29 @@ func (c *LinuxCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 		AudioExclusionMode: "pipewire-node-exclude",
 		ExcludedPID:        os.Getpid(),
 		CaptureReady:       captureReady,
-		HEVCSupported:      (hasHEVCVAAPI && (displayServer != "wayland" || waylandPyGstVideoReady())) || (hasHEVCNVENC && displayServer != "wayland"),
+		HEVCSupported:      hevcReady,
 		HDRSupported:       false,
 		PermissionsHint:    hint,
 	}
 }
 
+const (
+	waylandCaptureHint      = "Native Wayland capture needs gst-launch-1.0, pipewiresrc, vp8enc and avmux_ivf. On Debian/Ubuntu install gstreamer1.0-tools, gstreamer1.0-pipewire, gstreamer1.0-plugins-good and gstreamer1.0-libav."
+	waylandHEVCBindingsHint = "Wayland HEVC needs Python GStreamer and GstVideo bindings. On Debian/Ubuntu install python3-gi, gir1.2-gstreamer-1.0 and gir1.2-gst-plugins-base-1.0."
+)
+
 // ListDisplays enumerates active displays via GNOME Mutter DisplayConfig (on
 // Wayland), xrandr, or DRM sysfs, falling back cleanly to a virtual 1080p
 // display on headless Linux servers.
 func (c *LinuxCapturer) ListDisplays(ctx context.Context) ([]DisplayInfo, error) {
+	displays, err := c.listHostDisplays(ctx)
+	if err == nil && strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) != "" {
+		displays = append(displays, pendingVirtualDisplayInfos(display.PendingVirtualDisplays())...)
+	}
+	return displays, err
+}
+
+func (c *LinuxCapturer) listHostDisplays(ctx context.Context) ([]DisplayInfo, error) {
 	if strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) != "" {
 		if displays, err := listMutterDisplays(ctx); err == nil && len(displays) > 0 {
 			return displays, nil
@@ -170,6 +190,16 @@ func (c *LinuxCapturer) BuildAudioExclusion(ctx context.Context, cfg AudioCaptur
 	}
 	if len(pids) == 0 {
 		return plan
+	}
+	if pwDump, err := exec.LookPath("pw-dump"); err == nil {
+		if graph, ok := readPipeWireGraph(ctx, pwDump); ok {
+			for _, node := range graph.nodes {
+				if node.excludedPlayback(pids) {
+					plan.ExcludedNodeIDs = append(plan.ExcludedNodeIDs, strconv.Itoa(node.ID))
+				}
+			}
+			return plan
+		}
 	}
 	if pwCli, err := exec.LookPath("pw-cli"); err == nil {
 		cmdCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -226,10 +256,20 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	if displayID == "" {
 		displayID = "display-0"
 	}
+	waylandReq, err := resolveWaylandCaptureRequest(displayID, display.LookupPendingVirtualDisplay)
+	if err != nil {
+		return err
+	}
 	if opts.ResetPortalToken || (prevDisplayID != "" && prevDisplayID != displayID) {
 		prevRestoreToken = ""
 		if opts.ResetPortalToken {
-			saveWaylandRestoreToken("")
+			saveWaylandRestoreTokenFor(waylandReq.tokenKey, "")
+		}
+	}
+	if waylandReq.virtual() {
+		prevRestoreToken = ""
+		if !opts.ResetPortalToken {
+			prevRestoreToken = loadWaylandRestoreTokenFor(waylandTokenVirtual)
 		}
 	}
 
@@ -239,6 +279,7 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	var (
 		binPath          string
 		args             []string
+		x11Fallback      []string
 		extraFiles       []*os.File
 		portalSession    *waylandPortalSession
 		activeCodec      = "vp8"
@@ -255,12 +296,19 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	if waylandDisplay != "" && !opts.AllowTestPattern {
 		gstPath, ok := waylandPipeWireReady()
 		if !ok {
-			return errors.New("Wayland capture requires gst-launch-1.0 with pipewiresrc, vp8enc, and avmux_ivf (or use Share Screen in the browser)")
+			return errors.New(waylandCaptureHint)
 		}
 		pyPath, pyOK := waylandPyGstReady()
-		ffVAAPI, _, hasHEVCVAAPI := waylandFFmpegVAAPIReady()
-		if reqCodec == "h265" && (!pyOK || !waylandPyGstVideoReady() || !hasHEVCVAAPI) {
-			return errors.New("Wayland HEVC capture requires Python GStreamer/GstVideo bindings and a working VA-API HEVC GPU (/dev/dri/renderD128)")
+		var ffVAAPI string
+		if reqCodec == "h265" {
+			var hasHEVCVAAPI bool
+			ffVAAPI, _, hasHEVCVAAPI = waylandFFmpegVAAPIReady()
+			if !hasHEVCVAAPI {
+				return errors.New("Wayland HEVC requires ffmpeg and a working VA-API HEVC GPU (/dev/dri/renderD128)")
+			}
+			if !pyOK || !waylandPyGstVideoReady() {
+				return errors.New(waylandHEVCBindingsHint)
+			}
 		}
 		var (
 			ps   *waylandPortalSession
@@ -270,19 +318,23 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		// direct remote access shares full screen immediately without popping up
 		// the Wayland "Share Screen" chooser. Fall back to XDG Desktop Portal on
 		// non-GNOME compositors (KDE, Sway, Hyprland) or restricted sandboxes.
-		if !opts.ResetPortalToken {
+		// A virtual monitor exists only through the portal's VIRTUAL source.
+		if !opts.ResetPortalToken && !waylandReq.virtual() {
 			ps, pErr = openMutterScreenCast(ctx, displayID, showCursor)
 		}
 		if ps == nil {
-			ps, pErr = openWaylandScreenCastPortal(ctx, prevRestoreToken, showCursor)
-			if pErr != nil && prevRestoreToken != "" && !strings.Contains(strings.ToLower(pErr.Error()), "cancelled") {
+			ps, pErr = openWaylandScreenCastPortal(ctx, waylandReq.sourceType, prevRestoreToken, showCursor)
+			if pErr != nil && prevRestoreToken != "" && !errors.Is(pErr, errPortalNoVirtual) && !strings.Contains(strings.ToLower(pErr.Error()), "cancelled") {
 				// Saved restore token became invalid (e.g. monitor layout changed); clear and retry once cleanly.
-				saveWaylandRestoreToken("")
-				ps, pErr = openWaylandScreenCastPortal(ctx, "", showCursor)
+				saveWaylandRestoreTokenFor(waylandReq.tokenKey, "")
+				ps, pErr = openWaylandScreenCastPortal(ctx, waylandReq.sourceType, "", showCursor)
 			}
 		}
 		if pErr != nil {
 			return pErr
+		}
+		if waylandReq.virtual() {
+			ps.width, ps.height = waylandReq.width, waylandReq.height
 		}
 		portalSession = ps
 		binPath = gstPath
@@ -295,13 +347,8 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 
 		// Primary Wayland HEVC path: GStreamer PipeWire -> NV12 -> hardware
 		// ffmpeg VA-API (hevc_vaapi Main BT.709).
-		wantVAAPICodec := ""
-		if reqCodec == "h265" && pyOK && hasHEVCVAAPI {
-			wantVAAPICodec = "h265"
-		}
-
-		if wantVAAPICodec != "" {
-			activeCodec = wantVAAPICodec
+		if reqCodec == "h265" {
+			activeCodec = reqCodec
 			srcW, srcH := ps.width, ps.height
 			if srcW <= 0 || srcH <= 0 {
 				if displays, lErr := c.ListDisplays(ctx); lErr == nil {
@@ -311,6 +358,8 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 				}
 			}
 			primaryPipe, fallbackPipe, outW, outH := buildWaylandVAAPICapturePipelines(ps.nodeID, pipewireFD, fps, srcW, srcH, maxW, maxH)
+			primaryPipe = insertWaylandSourceCapsPipeline(primaryPipe, waylandReq.sourceCaps)
+			fallbackPipe = insertWaylandSourceCapsPipeline(fallbackPipe, waylandReq.sourceCaps)
 			binPath = pyPath
 			args = []string{
 				"-u", "-c", linuxVAAPIRunnerScript,
@@ -322,21 +371,31 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			useCtrlStdin = true
 			useFramedPackets = false
 		} else {
-			// Fallback Wayland path: GStreamer DMABuf OpenGL scaling -> x264enc High / vp8enc.
-			useGL := waylandGLReady() && ps.width > 0 && ps.height > 0
+			// Wayland VP8 or H.264, with optional GStreamer GL scaling.
+			// Only direct Mutter streams can reconnect for a CPU fallback
+			// after failed GL negotiation on the first PipeWire connection.
+			useGL := pipewireFD < 0 && ps.width > 0 && ps.height > 0 && waylandGLReady()
 			var fallbackArgs []string
-			if gstH264, _ := waylandH264GstEncoder(); gstH264 != "" && (reqCodec == "h264" || reqCodec == "" || reqCodec == "auto") {
+			var gstH264 string
+			if reqCodec == "h264" || reqCodec == "" || reqCodec == "auto" {
+				gstH264, _ = waylandH264GstEncoder()
+			}
+			if gstH264 != "" {
 				activeCodec = "h264"
-				args = buildWaylandH264GstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, gstH264, useGL, ps.width, ps.height, maxW, maxH)
-				if useGL {
-					fallbackArgs = buildWaylandH264GstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, gstH264, false, ps.width, ps.height, maxW, maxH)
+				args = buildWaylandH264GstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, gstH264, useGL, pyOK, ps.width, ps.height, maxW, maxH)
+				if pyOK && useGL {
+					fallbackArgs = buildWaylandH264GstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, gstH264, false, pyOK, ps.width, ps.height, maxW, maxH)
 				}
 			} else {
 				activeCodec = "vp8"
-				args = buildWaylandGstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, useGL, ps.width, ps.height, maxW, maxH)
-				if useGL {
-					fallbackArgs = buildWaylandGstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, false, ps.width, ps.height, maxW, maxH)
+				args = buildWaylandGstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, useGL, pyOK, ps.width, ps.height, maxW, maxH)
+				if pyOK && useGL {
+					fallbackArgs = buildWaylandGstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, false, pyOK, ps.width, ps.height, maxW, maxH)
 				}
+			}
+			args = insertWaylandSourceCaps(args, waylandReq.sourceCaps)
+			if len(fallbackArgs) > 0 {
+				fallbackArgs = insertWaylandSourceCaps(fallbackArgs, waylandReq.sourceCaps)
 			}
 			if pyOK {
 				binPath = pyPath
@@ -366,8 +425,11 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 				}
 			}
 		}
-		_, hasH264VAAPI, hasHEVCVAAPI := waylandFFmpegVAAPIReady()
-		hasH264NVENC, hasHEVCNVENC := linuxFFmpegNVENCReady()
+		var hasH264VAAPI, hasHEVCVAAPI, hasH264NVENC, hasHEVCNVENC bool
+		if reqCodec == "h264" || reqCodec == "h265" || (!opts.AllowTestPattern && (reqCodec == "" || reqCodec == "auto")) {
+			_, hasH264VAAPI, hasHEVCVAAPI = waylandFFmpegVAAPIReady()
+			hasH264NVENC, hasHEVCNVENC = linuxFFmpegNVENCReady()
+		}
 		hwEnc := selectLinuxX11H264Encoder(hasH264VAAPI, hasH264NVENC)
 		if reqCodec == "h265" {
 			var (
@@ -400,6 +462,7 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			activeCodec = "vp8"
 			args = buildLinuxFFmpegArgs(x11Display, targetDisplay, fps, bitrateKbps, opts.AllowTestPattern, showCursor)
 		}
+		args, x11Fallback = linuxX11VAAPIArgs(args, maxW, maxH)
 		binPath = ffmpegPath
 	}
 
@@ -454,7 +517,9 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			_ = portalSession.pwFile.Close()
 			portalSession.pwFile = nil
 		}
-		if portalSession.restoreToken != "" {
+		if portalSession.restoreToken != "" && waylandReq.virtual() {
+			saveWaylandRestoreTokenFor(waylandTokenVirtual, portalSession.restoreToken)
+		} else if portalSession.restoreToken != "" {
 			c.restoreToken = portalSession.restoreToken
 			saveWaylandRestoreToken(portalSession.restoreToken)
 		}
@@ -479,38 +544,7 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	c.stdinMu.Unlock()
 	c.mu.Unlock()
 
-	// Start audio asynchronously tied to runCtx so Stop() cancels probing
-	// immediately and done is always closed cleanly without stalling.
-	audioDone := make(chan struct{})
-	go func() {
-		defer close(audioDone)
-		audioCtx, audioCancel := context.WithCancel(runCtx)
-		defer audioCancel()
-		stopWatch := context.AfterFunc(ctx, audioCancel)
-		defer stopWatch()
-
-		audioProc, exclusion := startPlatformAudio(audioCtx, opts)
-		if audioProc == nil && exclusion == nil {
-			return
-		}
-		c.mu.Lock()
-		active := c.running && c.done == done && runCtx.Err() == nil
-		if active {
-			c.audio = audioProc
-			c.exclusion = exclusion
-		}
-		c.mu.Unlock()
-		if !active {
-			audioProc.stop()
-			if exclusion != nil {
-				exclusion.restore(context.Background())
-			}
-			return
-		}
-		if exclusion != nil {
-			keepExclusionApplied(runCtx, exclusion)
-		}
-	}()
+	audioDone := startCaptureAudio(ctx, runCtx, opts)
 
 	frameDuration := time.Second / time.Duration(fps)
 	go func() {
@@ -521,21 +555,15 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			<-audioDone
 			c.mu.Lock()
 			var (
-				portal    *waylandPortalSession
-				audioProc *audioPipeline
-				exclusion audioExclusion
-				sp        io.WriteCloser
+				portal *waylandPortalSession
+				sp     io.WriteCloser
 			)
 			if c.done == done {
 				c.running = false
 				c.cancel = nil
 				c.cmd = nil
 				portal = c.portal
-				audioProc = c.audio
-				exclusion = c.exclusion
 				c.portal = nil
-				c.audio = nil
-				c.exclusion = nil
 				c.stdinMu.Lock()
 				sp = c.stdinPipe
 				c.stdinPipe = nil
@@ -546,10 +574,6 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 				_ = sp.Close()
 			}
 			portal.Close()
-			audioProc.stop()
-			if exclusion != nil {
-				exclusion.restore(context.Background())
-			}
 		}()
 
 		if useFramedPackets {
@@ -608,6 +632,21 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 				default:
 				}
 				frame, fErr := reader.NextFrame(displayID, frameDuration)
+				// Some VA-API drivers encode NV12 but cannot import and scale
+				// BGR0. Retry only before delivering the first access unit.
+				if fErr != nil && len(x11Fallback) > 0 && ctx.Err() == nil {
+					next, pipe := c.retryX11(runCtx, gen, binPath, x11Fallback)
+					if next == nil {
+						return
+					}
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					cmd = next
+					reader = newAnnexBFrameReader(pipe, activeCodec)
+					x11Fallback = nil
+					continue
+				}
+				x11Fallback = nil
 				if fErr != nil {
 					return
 				}
@@ -643,6 +682,27 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	return nil
 }
 
+// retryX11 replaces the child under the same lock used by Stop. A delayed
+// failure from a stopped stream must never start another desktop capture.
+func (c *LinuxCapturer) retryX11(ctx context.Context, gen uint64, binPath string, args []string) (*exec.Cmd, io.ReadCloser) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.running || c.gen != gen || ctx.Err() != nil {
+		return nil, nil
+	}
+	cmd := exec.CommandContext(ctx, binPath, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, nil
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, nil
+	}
+	c.cmd = cmd
+	return cmd, pipe
+}
+
 // Stop terminates any running screen capture subprocess cleanly, including its
 // entire process group so ffmpeg can never linger in the background.
 func (c *LinuxCapturer) Stop() error {
@@ -652,11 +712,7 @@ func (c *LinuxCapturer) Stop() error {
 	cmd := c.cmd
 	done := c.done
 	portal := c.portal
-	audioProc := c.audio
-	exclusion := c.exclusion
 	c.portal = nil
-	c.audio = nil
-	c.exclusion = nil
 	c.stdinMu.Lock()
 	sp := c.stdinPipe
 	c.stdinPipe = nil
@@ -681,10 +737,6 @@ func (c *LinuxCapturer) Stop() error {
 	}
 
 	portal.Close()
-	audioProc.stop()
-	if exclusion != nil {
-		exclusion.restore(context.Background())
-	}
 	return nil
 }
 
@@ -792,30 +844,15 @@ func buildLinuxFFmpegArgs(x11Display string, target *DisplayInfo, fps, bitrateKb
 		}
 		args = append(args, "-i", inputSpec)
 	} else if allowTestPattern {
-		patternFPS := fps
-		if patternFPS > 15 {
-			patternFPS = 15
-		}
+		fps = min(fps, 15)
 		args = append(args,
 			"-hide_banner", "-loglevel", "error",
 			"-re",
 			"-f", "lavfi",
-			"-i", fmt.Sprintf("smptebars=size=960x540:rate=%d", patternFPS),
+			"-i", fmt.Sprintf("smptebars=size=960x540:rate=%d", fps),
 		)
 	}
-	args = append(args,
-		"-c:v", "libvpx",
-		"-threads", "2",
-		"-deadline", "realtime",
-		"-cpu-used", "12",
-		"-lag-in-frames", "0",
-		"-error-resilient", "1",
-		"-b:v", fmt.Sprintf("%dk", bitrateKbps),
-		"-g", strconv.Itoa(fps*2),
-		"-f", "ivf",
-		"pipe:1",
-	)
-	return args
+	return appendVP8Output(append(args, "-threads", "2"), fps, bitrateKbps, 12)
 }
 
 var (
@@ -883,6 +920,23 @@ func detectLinuxH264FFmpegEncoder() string {
 	_, hasH264VAAPI, _ := waylandFFmpegVAAPIReady()
 	hasH264NVENC, _ := linuxFFmpegNVENCReady()
 	return selectLinuxX11H264Encoder(hasH264VAAPI, hasH264NVENC)
+}
+
+// linuxX11VAAPIArgs keeps X11's native BGR0 pixels on the GPU after a
+// single upload. The fallback keeps the hardware encoder and does the
+// format conversion and scaling in software, as on older VA-API stacks.
+func linuxX11VAAPIArgs(args []string, maxW, maxH int) (primary, fallback []string) {
+	vf, codec := slices.Index(args, "-vf"), slices.Index(args, "-c:v")
+	if vf < 0 || vf+1 >= len(args) || codec < 0 || codec+1 >= len(args) ||
+		(args[codec+1] != "h264_vaapi" && args[codec+1] != "hevc_vaapi") || !slices.Contains(args, "x11grab") {
+		return args, nil
+	}
+	if maxW <= 0 || maxH <= 0 {
+		maxW, maxH = 3840, 2160
+	}
+	primary = slices.Clone(args)
+	primary[vf+1] = fmt.Sprintf(`format=bgr0,hwupload,scale_vaapi=w=min(%d\,iw):h=min(%d\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12:out_color_matrix=bt709:out_color_primaries=bt709:out_color_transfer=bt709:out_range=tv`, maxW, maxH)
+	return primary, args
 }
 
 func buildLinuxH264FFmpegArgs(x11Display string, target *DisplayInfo, fps, bitrateKbps, maxW, maxH int, encoder string, allowTestPattern, showCursor bool) []string {

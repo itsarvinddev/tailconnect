@@ -21,7 +21,7 @@ export interface ChatSidebarProps {
   pendingAttachments: PendingChatAttachment[];
   chatSending: boolean;
   uploadingName: string | null;
-  downloadingTransferId: string | null;
+  downloadingTransferIds: ReadonlySet<string>;
   fileInputRef: RefObject<HTMLInputElement | null>;
   chatInputRef: RefObject<HTMLTextAreaElement | null>;
   chatEndRef: RefObject<HTMLDivElement | null>;
@@ -55,7 +55,7 @@ export function ChatSidebar({
   pendingAttachments,
   chatSending,
   uploadingName,
-  downloadingTransferId,
+  downloadingTransferIds,
   fileInputRef,
   chatInputRef,
   chatEndRef,
@@ -152,7 +152,7 @@ export function ChatSidebar({
                 viewerRoomId={viewerRoomId}
                 viewerParticipantId={viewerParticipantId}
                 viewerToken={viewerToken}
-                downloadingTransferId={downloadingTransferId}
+                isDownloading={downloadingTransferIds.has(item.tr.id)}
                 onHostDownloadNotice={onHostDownloadNotice}
                 onDownloadRoomTransfer={onDownloadRoomTransfer}
                 onCancelTransfer={onCancelTransfer}

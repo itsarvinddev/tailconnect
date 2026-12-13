@@ -3,8 +3,35 @@
 package input
 
 /*
-#cgo LDFLAGS: -framework ApplicationServices
+#cgo LDFLAGS: -framework ApplicationServices -framework IOKit
 #include <ApplicationServices/ApplicationServices.h>
+#include <IOKit/IOKitLib.h>
+#include <unistd.h>
+
+// Match the standalone Swift HID shim. Check the foreground console and its
+// lock state at dispatch, including release events on a user switch.
+static int ta_ordinary_session(void) {
+	CFDictionaryRef s = CGSessionCopyCurrentDictionary();
+	if (!s) return 0;
+	CFNumberRef owner = CFDictionaryGetValue(s, kCGSessionUserIDKey);
+	int uid = 0;
+	const void *locked = CFDictionaryGetValue(s, CFSTR("CGSSessionScreenIsLocked"));
+	io_registry_entry_t root = IORegistryGetRootEntry(kIOMainPortDefault);
+	CFTypeRef registry = NULL;
+	if (root) {
+		registry = IORegistryEntryCreateCFProperty(root, CFSTR("IOConsoleLocked"), kCFAllocatorDefault, 0);
+		IOObjectRelease(root);
+	}
+	int ok = owner && CFGetTypeID(owner) == CFNumberGetTypeID() &&
+		CFNumberGetValue(owner, kCFNumberIntType, &uid) && uid > 0 && (uid_t)uid == getuid() &&
+		CFDictionaryGetValue(s, kCGSessionOnConsoleKey) == kCFBooleanTrue &&
+		CFDictionaryGetValue(s, kCGSessionLoginDoneKey) == kCFBooleanTrue &&
+		(locked || registry) && (!locked || locked == kCFBooleanFalse) &&
+		(!registry || registry == kCFBooleanFalse);
+	if (registry) CFRelease(registry);
+	CFRelease(s);
+	return ok;
+}
 
 static int ta_is_accessibility_trusted(void) {
 	return AXIsProcessTrusted() ? 1 : 0;
@@ -174,6 +201,11 @@ func (i *DarwinInjector) Inject(ctx context.Context, ev protocol.InputEvent) err
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	if C.ta_ordinary_session() == 0 {
+		clear(i.pressedKeys)
+		clear(i.pressedButtons)
+		return ErrPermissionDenied
+	}
 
 	switch ev.Kind {
 	case protocol.InputMouseMove:
@@ -219,6 +251,11 @@ func (i *DarwinInjector) Inject(ctx context.Context, ev protocol.InputEvent) err
 func (i *DarwinInjector) ReleaseAll(_ context.Context) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	if C.ta_ordinary_session() == 0 {
+		clear(i.pressedKeys)
+		clear(i.pressedButtons)
+		return nil
+	}
 	for code := range i.pressedKeys {
 		C.ta_key_event(C.uint16_t(code), 0, 0)
 	}

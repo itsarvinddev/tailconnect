@@ -25,6 +25,16 @@ var (
 		BitrateKbps:             28000,
 		PrioritizeAudioAndInput: false,
 	}
+	// ProfileSmooth90 is the automatic top rung for 90 Hz host and viewer
+	// displays; its ceiling sits between the 60 and 120 fps rungs.
+	ProfileSmooth90 = VideoProfile{
+		Name:                    "smooth_90",
+		MaxWidth:                3840,
+		MaxHeight:               2160,
+		TargetFPS:               90,
+		BitrateKbps:             24000,
+		PrioritizeAudioAndInput: false,
+	}
 	Profile4K60 = VideoProfile{
 		Name:                    "4k_60",
 		MaxWidth:                3840,
@@ -40,6 +50,17 @@ var (
 		TargetFPS:               30,
 		BitrateKbps:             6000,
 		PrioritizeAudioAndInput: false,
+	}
+	// ProfileDataSaver is only reachable through the manual "Data saver" choice.
+	// It keeps the top rung's size bound so backends that can only retune frame
+	// rate and bitrate in place still switch to it without a capture restart.
+	ProfileDataSaver = VideoProfile{
+		Name:                    "data_saver",
+		MaxWidth:                3840,
+		MaxHeight:               2160,
+		TargetFPS:               30,
+		BitrateKbps:             3000,
+		PrioritizeAudioAndInput: true,
 	}
 	Profile720p15 = VideoProfile{
 		Name:                    "720p_15",
@@ -74,11 +95,56 @@ func SelectVideoProfile(stats QualityStats) VideoProfile {
 		(stats.BitrateKbps > 0 && stats.BitrateKbps < 2500) {
 		return Profile720p15
 	}
-	if stats.RTTMillis >= 45 || stats.PacketLossRatio >= 0.01 ||
+	if stats.VideoBackpressured || stats.RTTMillis >= 45 || stats.PacketLossRatio >= 0.01 ||
 		(stats.BitrateKbps > 0 && stats.BitrateKbps < 8000) {
 		return Profile1080p30
 	}
 	return Profile4K60
+}
+
+// Refresh buckets a host or viewer display can report. Anything else is
+// treated as 60 Hz.
+const (
+	RefreshHz60  = 60
+	RefreshHz90  = 90
+	RefreshHz120 = 120
+)
+
+// BucketRefreshHz maps a measured refresh rate onto the 60/90/120 buckets the
+// ladder understands. Unknown or non-positive rates count as 60 Hz.
+func BucketRefreshHz(hz float64) int {
+	switch {
+	case hz >= 110:
+		return RefreshHz120
+	case hz >= 82:
+		return RefreshHz90
+	default:
+		return RefreshHz60
+	}
+}
+
+// ValidViewerRefreshHz reports whether a viewer-reported refresh bucket is one
+// of the accepted values. Viewers must send a bucket, not a raw measurement.
+func ValidViewerRefreshHz(hz int) bool {
+	return hz == RefreshHz60 || hz == RefreshHz90 || hz == RefreshHz120
+}
+
+// SelectVideoProfileForRefresh is SelectVideoProfile with a refresh ceiling:
+// when the network qualifies for the 60 fps top rung and the path is direct,
+// a 90 or 120 Hz ceiling lifts the top rung to the matching frame rate.
+func SelectVideoProfileForRefresh(stats QualityStats, refreshHz int) VideoProfile {
+	base := SelectVideoProfile(stats)
+	if base.Name != Profile4K60.Name || stats.RelayedViaDERP {
+		return base
+	}
+	switch refreshHz {
+	case RefreshHz120:
+		return ProfileUltra120
+	case RefreshHz90:
+		return ProfileSmooth90
+	default:
+		return base
+	}
 }
 
 // ProfileRank orders the ladder from most constrained (0) to most demanding.
@@ -86,14 +152,16 @@ func ProfileRank(p VideoProfile) int {
 	switch p.Name {
 	case ProfileStaticClarity.Name:
 		return 0
-	case Profile720p15.Name:
+	case Profile720p15.Name, ProfileDataSaver.Name:
 		return 1
 	case Profile1080p30.Name:
 		return 2
 	case Profile4K60.Name:
 		return 3
-	case ProfileUltra120.Name:
+	case ProfileSmooth90.Name:
 		return 4
+	case ProfileUltra120.Name:
+		return 5
 	default:
 		return 1
 	}
@@ -125,6 +193,8 @@ func LookupVideoProfile(override string) (VideoProfile, string, bool) {
 		return Profile4K60, "high", true
 	case "balanced", "medium", "1080p_30":
 		return Profile1080p30, "balanced", true
+	case "saver", "data_saver":
+		return ProfileDataSaver, "saver", true
 	case "low", "720p_15":
 		return Profile720p15, "low", true
 	case "clarity", "static_clarity":
@@ -193,8 +263,15 @@ func (a *AdaptiveState) Current() VideoProfile {
 	return a.current
 }
 
-// Decide evaluates the worst viewer in stats and returns the rung to apply.
+// Decide evaluates the worst viewer in stats and returns the rung to apply,
+// with a 60 Hz refresh ceiling.
 func (a *AdaptiveState) Decide(stats []QualityStats, now time.Time) AdaptiveDecision {
+	return a.DecideWithRefresh(stats, RefreshHz60, now)
+}
+
+// DecideWithRefresh is Decide with the room's refresh ceiling (the lower of
+// the host display and the slowest viewer display, bucketed to 60/90/120).
+func (a *AdaptiveState) DecideWithRefresh(stats []QualityStats, refreshHz int, now time.Time) AdaptiveDecision {
 	if a.manualOverride != nil {
 		return AdaptiveDecision{Profile: *a.manualOverride, Changed: false, Reason: "manual_override"}
 	}
@@ -203,7 +280,7 @@ func (a *AdaptiveState) Decide(stats []QualityStats, now time.Time) AdaptiveDeci
 	}
 
 	worst := worstStats(stats)
-	target := SelectVideoProfile(worst)
+	target := SelectVideoProfileForRefresh(worst, refreshHz)
 
 	if !a.initialized {
 		a.initialized = true
@@ -256,6 +333,7 @@ func worstStats(stats []QualityStats) QualityStats {
 		if st.PacketLossRatio > worst.PacketLossRatio {
 			worst.PacketLossRatio = st.PacketLossRatio
 		}
+		worst.VideoBackpressured = worst.VideoBackpressured || st.VideoBackpressured
 		if st.RelayedViaDERP {
 			worst.RelayedViaDERP = true
 		}

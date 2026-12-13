@@ -124,17 +124,13 @@ func (s *Server) authorizePrivacyScreen(w http.ResponseWriter, r *http.Request) 
 		return "", "", false
 	}
 
-	room, err := s.manager.GetRoom(rid)
+	pid := strings.TrimSpace(r.URL.Query().Get("participant_id"))
+	if pid == "" {
+		pid = strings.TrimSpace(r.Header.Get("X-Participant-ID"))
+	}
+	room, participant, err := s.manager.lookupRoomMember(rid, pid)
 	if err != nil {
 		writeManagerError(w, err)
-		return "", "", false
-	}
-	if room.Closed {
-		writeManagerError(w, ErrRoomClosed)
-		return "", "", false
-	}
-	if time.Now().UTC().After(room.ExpiresAt) {
-		writeManagerError(w, ErrRoomExpired)
 		return "", "", false
 	}
 
@@ -147,12 +143,7 @@ func (s *Server) authorizePrivacyScreen(w http.ResponseWriter, r *http.Request) 
 		return "", "", false
 	}
 
-	pid := strings.TrimSpace(r.URL.Query().Get("participant_id"))
-	if pid == "" {
-		pid = strings.TrimSpace(r.Header.Get("X-Participant-ID"))
-	}
-	participant, found := findParticipant(room.Participants, pid)
-	if !found || participant.ApprovalState != protocol.ApprovalApproved {
+	if participant.ApprovalState != protocol.ApprovalApproved {
 		writeError(w, http.StatusForbidden, "not_approved", "approved room participant required")
 		return "", "", false
 	}

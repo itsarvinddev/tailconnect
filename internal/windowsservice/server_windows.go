@@ -238,11 +238,15 @@ func (b *broker) handle(conn net.Conn) {
 	}
 	if r.Command == "grant" {
 		b.workerMu.Lock()
-		e = b.lease.grant(pid, session, time.Now(), birth)
+		var previous string
+		previous, e = b.lease.grant(pid, session, time.Now(), r.Mode, birth)
 		if e == nil {
 			e = b.ensureWorkerLocked(session)
 			if e != nil {
 				b.lease.revoke(pid, birth)
+			} else if previous == ModeFull && r.Mode != ModeFull {
+				// A downgraded lease must not keep keys held down.
+				e = b.releaseWorkerInputLocked()
 			}
 		}
 		b.workerMu.Unlock()
@@ -256,8 +260,17 @@ func (b *broker) handle(conn net.Conn) {
 		writeResult(conn, nil)
 		return
 	}
-	if !b.lease.valid(pid, session, time.Now(), birth) {
+	mode, ok := b.lease.heldMode(pid, session, time.Now(), birth)
+	if !ok {
 		writeResult(conn, ErrLease)
+		return
+	}
+	if e = leaseAllows(mode, r); e != nil {
+		writeResult(conn, e)
+		return
+	}
+	if r.Command == "sas" {
+		writeResult(conn, b.sendSAS(pid, session, birth))
 		return
 	}
 	p, f, e := b.workerCall(pid, session, birth, r)
@@ -335,18 +348,71 @@ func (b *broker) ensureWorkerLocked(session uint32) error {
 	b.worker = w
 	return nil
 }
+
+var sasDLL = windows.NewLazySystemDLL("sas.dll")
+var procSendSAS = sasDLL.NewProc("SendSAS")
+
+// sendSAS asks Winlogon for the secure attention sequence. SendSAS needs
+// LocalSystem and the SoftwareSASGeneration policy to allow services, which
+// the installer sets with the administrator's consent. It returns no status,
+// so callers confirm the effect from the input desktop.
+func (b *broker) sendSAS(pid, session uint32, birth uint64) error {
+	b.workerMu.Lock()
+	defer b.workerMu.Unlock()
+	mode, ok := b.lease.heldMode(pid, session, time.Now(), birth)
+	if !ok {
+		return ErrLease
+	}
+	if mode != ModeFull {
+		return ErrFullLease
+	}
+	if session != windows.WTSGetActiveConsoleSessionId() {
+		return errors.New("host must be in the active console session")
+	}
+	if e := procSendSAS.Find(); e != nil {
+		return errors.New("secure attention sequence unavailable on this Windows edition")
+	}
+	// Keys held by the worker would combine with the sequence.
+	if b.worker != nil {
+		_ = b.releaseWorkerInputLocked()
+	}
+	procSendSAS.Call(0)
+	return nil
+}
+
+// releaseWorkerInputLocked releases everything the worker holds down.
+func (b *broker) releaseWorkerInputLocked() error {
+	if b.worker == nil {
+		return nil
+	}
+	_, _, e := b.workerExchangeLocked(request{Command: "release"})
+	return e
+}
+
 func (b *broker) workerCall(pid, session uint32, birth uint64, r request) (response, Frame, error) {
 	b.workerMu.Lock()
 	defer b.workerMu.Unlock()
-	if !b.lease.valid(pid, session, time.Now(), birth) {
+	mode, ok := b.lease.heldMode(pid, session, time.Now(), birth)
+	if !ok {
 		return response{}, Frame{}, ErrLease
+	}
+	// The lease may have been downgraded since the caller checked it.
+	if e := leaseAllows(mode, r); e != nil {
+		return response{}, Frame{}, e
 	}
 	if b.worker == nil || b.worker.session != session {
 		if e := b.ensureWorkerLocked(session); e != nil {
 			return response{}, Frame{}, e
 		}
 	}
+	return b.workerExchangeLocked(r)
+}
+
+func (b *broker) workerExchangeLocked(r request) (response, Frame, error) {
 	w := b.worker
+	if w == nil {
+		return response{}, Frame{}, errors.New("secure desktop worker unavailable")
+	}
 	// A wedged desktop/API must not block lease revocation or the SCM indefinitely.
 	type result struct {
 		p response

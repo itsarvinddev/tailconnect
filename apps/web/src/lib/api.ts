@@ -50,14 +50,18 @@ import type {
   UpdateRoomSettingsRequest,
   UpdateTelemetryRequest,
   UpsertTrustedPeerRequest,
+  WindowDropRequest,
+  WindowDropResponse,
+  WindowProbeRequest,
+  WindowProbeResponse,
 } from '@tailassist/protocol';
-
 import {
   participantSession,
   participantSessionHeaders,
   rememberParticipantSession,
 } from './participantSession';
 import { getApiBasePath, resolveApiPath } from './remoteTarget';
+import { readTransferPreview } from './transferPreview';
 
 export interface RemoteProbeResponse {
   reachable: boolean;
@@ -70,6 +74,7 @@ export interface RemoteProbeResponse {
 
 export interface LocalShareStatusResponse {
   active: boolean;
+  display_server?: string;
   room_id?: string;
   participant_id?: string;
   display_id?: string;
@@ -248,6 +253,17 @@ function roomCredentialHeaders(auth?: PrivacyScreenRoomAuth): Record<string, str
   return headers;
 }
 
+export interface MacUnlockDevices {
+  devices: Array<{ id: string; name: string; ip: string }>;
+  viewer_available: boolean;
+}
+
+export interface MacViewerLaunch {
+  launched: boolean;
+  viewer_origin: string;
+  ticket: string;
+}
+
 export const api = {
   getHealth: (): Promise<HealthResponse> => requestJSON<HealthResponse>('/api/health'),
 
@@ -260,6 +276,40 @@ export const api = {
     ),
 
   /** Local Desktop App bridge (always hits 127.0.0.1 even when connected to a remote room). */
+  getMacUnlockDevices: (signal?: AbortSignal) =>
+    requestJSON<MacUnlockDevices>(
+      '/api/local/mac-unlock',
+      { signal, cache: 'no-store', redirect: 'error' },
+      { localOnly: true },
+    ),
+
+  launchMacViewer: (deviceId: string, signal?: AbortSignal) =>
+    requestJSON<MacViewerLaunch>(
+      '/api/local/mac-unlock',
+      {
+        method: 'POST',
+        signal,
+        cache: 'no-store',
+        body: JSON.stringify({ device_id: deviceId, approve: true }),
+        redirect: 'error',
+      },
+      { localOnly: true },
+    ),
+
+  getMacViewerSession: (signal?: AbortSignal) =>
+    requestJSON<{ active: boolean }>(
+      '/api/local/mac-unlock/session',
+      { signal, cache: 'no-store', redirect: 'error' },
+      { localOnly: true },
+    ),
+
+  disconnectMacViewer: (signal?: AbortSignal) =>
+    requestJSON<{ active: boolean }>(
+      '/api/local/mac-unlock/session',
+      { signal, method: 'POST', body: JSON.stringify({ disconnect: true }), redirect: 'error' },
+      { localOnly: true },
+    ),
+
   getLocalShareStatus: (): Promise<LocalShareStatusResponse> =>
     requestJSON<LocalShareStatusResponse>('/api/local/share/status', undefined, {
       localOnly: true,
@@ -366,9 +416,15 @@ export const api = {
     requestJSON('/api/local/overlay/clear', { method: 'POST' }, { localOnly: true }),
 
   /** STUN/TURN servers for the browser PeerConnection (requires a valid room token). */
-  getICEServers: (roomId: string, token: string): Promise<ICEServersResponse> => {
+  getICEServers: (
+    roomId: string,
+    token: string,
+    participantId?: string,
+  ): Promise<ICEServersResponse> => {
     const qs = new URLSearchParams({ room: roomId, token });
-    return requestJSON<ICEServersResponse>(`/api/ice?${qs.toString()}`);
+    return requestJSON<ICEServersResponse>(`/api/ice?${qs.toString()}`, {
+      headers: participantId ? roomCredentialHeaders({ roomId, participantId, token }) : {},
+    });
   },
 
   listRooms: (): Promise<ListRoomsResponse> => requestJSON<ListRoomsResponse>('/api/rooms'),
@@ -587,6 +643,31 @@ export const api = {
       { localOnly: true },
     ),
 
+  /** Asks the local desktop shell to open a session viewer window for one of this machine's peers. */
+  openViewerWindow: (req: {
+    target: string;
+    label: string;
+  }): Promise<{ opened: boolean; reason?: 'unsupported' | 'failed' }> =>
+    requestJSON<{ opened: boolean; reason?: 'unsupported' | 'failed' }>(
+      '/api/system/viewer-window',
+      {
+        method: 'POST',
+        body: JSON.stringify(req),
+      },
+      { localOnly: true },
+    ),
+
+  /** Exchanges a one-time viewer window ticket for the peer it was issued for. */
+  exchangeViewerTicket: (ticket: string): Promise<{ target: string; label: string }> =>
+    requestJSON<{ target: string; label: string }>(
+      '/api/system/viewer-ticket',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ticket }),
+      },
+      { localOnly: true },
+    ),
+
   checkForUpdates: (force = false): Promise<UpdateCheckResponse> =>
     requestJSON<UpdateCheckResponse>(force ? '/api/system/update?force=1' : '/api/system/update'),
 
@@ -682,6 +763,27 @@ export const api = {
       roomId && auth
         ? withRoomAuth(`/api/rooms/${encodeURIComponent(roomId)}/transfers/destinations`, auth)
         : '/api/transfers/destinations',
+    ),
+
+  probeRoomWindow: (
+    roomId: string,
+    auth: RoomAuthParams,
+    req: WindowProbeRequest,
+    signal?: AbortSignal,
+  ): Promise<WindowProbeResponse> =>
+    requestJSON<WindowProbeResponse>(
+      withRoomAuth(`/api/rooms/${encodeURIComponent(roomId)}/window-drop/probe`, auth),
+      { method: 'POST', body: JSON.stringify(req), signal },
+    ),
+
+  dropIntoRoomWindow: (
+    roomId: string,
+    auth: RoomAuthParams,
+    req: WindowDropRequest,
+  ): Promise<WindowDropResponse> =>
+    requestJSON<WindowDropResponse>(
+      withRoomAuth(`/api/rooms/${encodeURIComponent(roomId)}/window-drop`, auth),
+      { method: 'POST', body: JSON.stringify(req) },
     ),
 
   createTransfer: (req: CreateTransferRequest): Promise<TransferRecord> =>
@@ -807,13 +909,36 @@ export const api = {
     return (await res.json()) as TransferRecord;
   },
 
-  fetchRoomTransferBlob: async (
+  requestDownloadTicket: (
+    roomId: string,
+    transferId: string,
+    token: string,
+    participantId: string,
+    size: number,
+    digest: string | undefined,
+    signal: AbortSignal,
+  ) =>
+    requestJSON<{ ticket: string }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(transferId)}/ticket`,
+      {
+        method: 'POST',
+        headers: roomCredentialHeaders({ roomId, participantId, token }),
+        body: JSON.stringify({ size_bytes: size, sha256: digest }),
+        signal,
+        cache: 'no-store',
+        referrerPolicy: 'strict-origin',
+        redirect: 'error',
+      },
+    ),
+
+  fetchRoomTransfer: async (
     roomId: string,
     transferId: string,
     token: string,
     participantId: string,
     signal?: AbortSignal,
-  ): Promise<Blob> => {
+    offset = 0,
+  ): Promise<Response> => {
     const scope = getApiBasePath();
     const path = `/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(transferId)}/chunks`;
     const url = scope ? `${scope}${path}` : path;
@@ -825,9 +950,11 @@ export const api = {
     if (sessionToken) {
       headers['X-Participant-Session'] = sessionToken;
     }
+    if (offset > 0) headers.Range = `bytes=${offset}-`;
     const res = await fetch(url, {
       headers,
       cache: 'no-store',
+      redirect: 'error',
       signal,
     });
     if (!res.ok) {
@@ -842,7 +969,18 @@ export const api = {
       }
       throw new ApiError(errMsg, res.status, errCode);
     }
-    return await res.blob();
+    return res;
+  },
+
+  fetchRoomTransferBlob: async (
+    roomId: string,
+    transferId: string,
+    token: string,
+    participantId: string,
+    signal?: AbortSignal,
+  ): Promise<Blob> => {
+    const response = await api.fetchRoomTransfer(roomId, transferId, token, participantId, signal);
+    return readTransferPreview(response);
   },
 
   cancelRoomTransfer: (

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/itsarvinddev/tailassist/internal/config"
+	"github.com/itsarvinddev/tailassist/internal/sessionenv"
 	"github.com/itsarvinddev/tailassist/internal/tailcatp2p"
 	"github.com/itsarvinddev/tailassist/internal/tailnet"
 	"github.com/itsarvinddev/tailassist/internal/updater"
@@ -39,6 +40,12 @@ func envBoolTrue(name string) bool {
 // Tailscale IPv4 :80 fallback, and local Host Dashboard server) for both the
 // fallback browser shell (!wails) and the Wails v3 desktop runtime (wails).
 func runDesktopShell(args []string, opts desktopShellOptions) error {
+	// Started outside the desktop session (a service manager, a remote shell),
+	// the process has no display variables; adopt the session's before any
+	// backend reads them.
+	if adopted := sessionenv.Repair(); len(adopted) > 0 {
+		slog.Info("adopted the desktop session environment", "variables", adopted)
+	}
 	filteredArgs := filterLaunchArgs(args)
 	// Standalone Tailcat P2P client tunnel mode (invoked directly or via slim tailassist-agent connect).
 	if len(filteredArgs) > 0 && (filteredArgs[0] == "--tailcat-connect" || filteredArgs[0] == "-tailcat-connect") {
@@ -131,8 +138,13 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 	defer stop()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	var viewerWindowHook func(context.Context, string, string) error
+	if !*headless {
+		viewerWindowHook = openViewerWindow
+	}
 	var app *DesktopApp
 	app = newDesktopAppWithOptions(cfg, desktopAppOptions{
+		OpenViewerWindow: viewerWindowHook,
 		OnUpdateReady: func() {
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
@@ -256,7 +268,7 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 				openBrowserAsync(dashboardURL)
 			}()
 		}
-		if serveErr := srv.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		if serveErr := app.API.ServeDashboard(srv, ln, cfg.Mode); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			errCh <- serveErr
 		}
 		close(errCh)

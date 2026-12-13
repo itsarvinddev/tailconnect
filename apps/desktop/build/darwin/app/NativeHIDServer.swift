@@ -6,12 +6,12 @@ import Foundation
 import Security
 
 // MARK: - In-Process CoreGraphics HID Unix Socket Bridge
-// Runs AXIsProcessTrusted() and CGEventPost() directly inside TailAssist.app
-// (bundle ID dev.itsarvind.tailassist) so macOS Accessibility TCC trust applies
-// immediately with zero helper-binary identifier mismatch.
+// Check Accessibility trust and post events inside the same app bundle
+// that the user authorized in System Settings.
 
 private struct HIDBridgeCommand: Decodable {
     let kind: String
+    let capture_id: String?
     let x: Double?
     let y: Double?
     let button: String?
@@ -22,6 +22,41 @@ private struct HIDBridgeCommand: Decodable {
     let modifiers: [String]?
     let text: String?
 }
+
+// Local bridge identities are pinned by the capture session. A layout change
+// can move a display or promote it to primary without changing its identity.
+func pointerBounds(_ identity: String?) -> CGRect? {
+    guard let identity else { return CGDisplayBounds(CGMainDisplayID()) }
+    let parts = identity.split(separator: "-")
+    guard parts.count == 3, let id = UInt32(parts[1]), id != 0,
+          CGDisplayIsActive(id) != 0, CGDisplayIsAsleep(id) == 0,
+          CGDisplayVendorNumber(id) != 0x5441 || CGDisplayIsInMirrorSet(id) == 0,
+          identity == "cg-\(id)-\(CGDisplaySerialNumber(id))" else { return nil }
+    let bounds = CGDisplayBounds(id)
+    return bounds.isEmpty ? nil : bounds
+}
+
+func pointerPoint(_ x: Double, _ y: Double, in bounds: CGRect) -> CGPoint? {
+    guard !bounds.isEmpty, x.isFinite, y.isFinite else { return nil }
+    // Display bounds are in logical points. The far edge is exclusive and
+    // may be the first point of the adjacent display.
+    return CGPoint(
+        x: bounds.minX + min(max(x, 0) * bounds.width, bounds.width - 1),
+        y: bounds.minY + min(max(y, 0) * bounds.height, bounds.height - 1)
+    )
+}
+
+#if TAILASSIST_RUNTIME_TEST
+func testNativePointerMapping() {
+    let extended = CGRect(x: -1280, y: -200, width: 1280, height: 720)
+    precondition(pointerPoint(0, 0, in: extended) == CGPoint(x: -1280, y: -200))
+    precondition(pointerPoint(0.5, 0.5, in: extended) == CGPoint(x: -640, y: 160))
+    precondition(pointerPoint(1, 1, in: extended) == CGPoint(x: -1, y: 519))
+    precondition(pointerPoint(0.5, 0.5, in: CGRect(x: 0, y: 0, width: 1280, height: 720)) == CGPoint(x: 640, y: 360))
+    precondition(pointerPoint(0.5, 0.5, in: .zero) == nil)
+    precondition(pointerBounds("cg-0-99") == nil && pointerBounds("primary") == nil)
+}
+#endif
 
 private let darwinKeyCodeToHIDMap: [UInt16: UInt16] = [
     0x00: 4, 0x0B: 5, 0x08: 6, 0x02: 7, 0x0E: 8, 0x03: 9, 0x05: 10, 0x04: 11, 0x22: 12, 0x26: 13,
@@ -80,7 +115,7 @@ func darwinKeyClassificationFlags(for keyCode: UInt16) -> CGEventFlags {
     }
 }
 
-// MARK: - Code Signature Inspection & Stale TCC Recovery
+// MARK: - Code Signature Inspection
 
 private struct SelfCodeSignatureInfo {
     let signed: Bool
@@ -117,6 +152,7 @@ final class NativeHIDSocketServer {
     private var cachedEventSource: CGEventSource?
     private var lastX: Double = 0.5
     private var lastY: Double = 0.5
+    private var lastPointerDisplay: String?
     private var pressedButtons = Set<String>()
     private var pressedKeys = Set<UInt16>()
 
@@ -242,6 +278,14 @@ final class NativeHIDSocketServer {
     }
 
     private func execute(_ cmd: HIDBridgeCommand) -> String? {
+        if cmd.kind != "probe" && cmd.kind != "prompt" && !ordinarySessionAvailable() {
+            // Never replay held GUI state into another session.
+            stateLock.lock()
+            pressedKeys.removeAll()
+            pressedButtons.removeAll()
+            stateLock.unlock()
+            return nil
+        }
         switch cmd.kind {
         case "probe":
             let ax = AXIsProcessTrusted()
@@ -251,36 +295,19 @@ final class NativeHIDSocketServer {
             let safeTeam = sig.teamID.replacingOccurrences(of: "\"", with: "")
             return "{\"trusted\":\(trusted ? "true" : "false"),\"ax\":\(ax ? "true" : "false"),\"post_event\":\(post ? "true" : "false"),\"signed\":\(sig.signed ? "true" : "false"),\"adhoc\":\(sig.adhoc ? "true" : "false"),\"team_id\":\"\(safeTeam)\"}"
         case "prompt":
-            if AXIsProcessTrusted() || CGPreflightPostEventAccess() {
-                return "{\"trusted\":true}"
-            }
-            // Clear any stale/mismatched TCC entry (e.g. from an older ad-hoc
-            // build) for our own bundle ID before prompting, so System Settings
-            // registers the currently running TailAssist.app cleanly with zero
-            // manual '-' / '+' removal.
-            resetOwnStaleTCCEntry(service: "Accessibility")
-            Thread.sleep(forTimeInterval: 0.12)
-            var trusted = false
-            let sem = DispatchSemaphore(value: 0)
-            DispatchQueue.main.async {
-                let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-                let ax = AXIsProcessTrustedWithOptions(opts)
-                var post = ax || CGPreflightPostEventAccess()
-                if !post {
-                    post = CGRequestPostEventAccess()
-                }
-                trusted = ax || post
-                sem.signal()
-            }
-            _ = sem.wait(timeout: .now() + 2.0)
+            let trusted = HostPermission.accessibility.requestFromBridge()
             return trusted ? "{\"trusted\":true}" : "{\"trusted\":false}"
         case "mouse_move":
-            postMouseMove(cmd.x, cmd.y, cmd.modifiers)
+            postMouseMove(cmd.x, cmd.y, cmd.modifiers, cmd.capture_id)
             return nil
         case "mouse_button":
-            postMouseButton(cmd.x, cmd.y, cmd.button ?? "left", cmd.pressed ?? false, cmd.modifiers)
+            postMouseButton(cmd.x, cmd.y, cmd.button ?? "left", cmd.pressed ?? false, cmd.modifiers, cmd.capture_id)
             return nil
         case "mouse_wheel":
+            if let id = cmd.capture_id {
+                guard let bounds = pointerBounds(id), let position = CGEvent(source: nil)?.location,
+                      bounds.contains(position) else { return nil }
+            }
             postScroll(cmd.delta_x ?? 0, cmd.delta_y ?? 0)
             return nil
         case "key_down":
@@ -298,16 +325,6 @@ final class NativeHIDSocketServer {
         default:
             return nil
         }
-    }
-
-    private func displayPoint(_ nx: Double, _ ny: Double) -> CGPoint {
-        let bounds = CGDisplayBounds(CGMainDisplayID())
-        let cx = min(max(nx, 0.0), 1.0)
-        let cy = min(max(ny, 0.0), 1.0)
-        return CGPoint(
-            x: bounds.origin.x + cx * bounds.size.width,
-            y: bounds.origin.y + cy * bounds.size.height
-        )
     }
 
     private func buildFlagsLocked(_ modifiers: [String]?) -> CGEventFlags {
@@ -335,11 +352,16 @@ final class NativeHIDSocketServer {
         return flags
     }
 
-    private func postMouseMove(_ nx: Double?, _ ny: Double?, _ modifiers: [String]?) {
+    private func postMouseMove(_ nx: Double?, _ ny: Double?, _ modifiers: [String]?, _ identity: String?) {
+        guard let bounds = pointerBounds(identity) else { return }
         stateLock.lock()
+        lastPointerDisplay = identity
         if let nx { lastX = nx }
         if let ny { lastY = ny }
-        let pt = displayPoint(lastX, lastY)
+        guard let pt = pointerPoint(lastX, lastY, in: bounds) else {
+            stateLock.unlock()
+            return
+        }
         let etype: CGEventType
         let cbtn: CGMouseButton
         if pressedButtons.contains("left") {
@@ -374,13 +396,18 @@ final class NativeHIDSocketServer {
         }
     }
 
-    private func postMouseButton(_ nx: Double?, _ ny: Double?, _ button: String, _ pressed: Bool, _ modifiers: [String]?) {
+    private func postMouseButton(_ nx: Double?, _ ny: Double?, _ button: String, _ pressed: Bool, _ modifiers: [String]?, _ identity: String?) {
+        guard let bounds = pointerBounds(identity) else { return }
         stateLock.lock()
+        lastPointerDisplay = identity
         if let nx, let ny, (nx > 0 || ny > 0) {
             lastX = nx
             lastY = ny
         }
-        let pt = displayPoint(lastX, lastY)
+        guard let pt = pointerPoint(lastX, lastY, in: bounds) else {
+            stateLock.unlock()
+            return
+        }
         let norm = button.isEmpty ? "left" : button.lowercased()
         if pressed {
             pressedButtons.insert(norm)
@@ -459,6 +486,7 @@ final class NativeHIDSocketServer {
             guard !pending.isEmpty else { return }
             var offset = 0
             while offset < pending.count {
+                guard ordinarySessionAvailable() else { return }
                 let end = min(offset + 20, pending.count)
                 var chunk = Array(pending[offset..<end])
                 if let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
@@ -514,11 +542,13 @@ final class NativeHIDSocketServer {
         stateLock.lock()
         let keys = Array(pressedKeys)
         let buttons = Array(pressedButtons)
-        let pt = displayPoint(lastX, lastY)
+        let identity = lastPointerDisplay
+        let x = lastX, y = lastY
         pressedKeys.removeAll()
         pressedButtons.removeAll()
         stateLock.unlock()
 
+        guard ordinarySessionAvailable() else { return }
         for code in keys {
             if let ev = CGEvent(keyboardEventSource: activeEventSource(), virtualKey: CGKeyCode(code), keyDown: false) {
                 if isDarwinModifierKeyCode(code) {
@@ -529,6 +559,8 @@ final class NativeHIDSocketServer {
                 ev.post(tap: .cghidEventTap)
             }
         }
+        guard !buttons.isEmpty, let bounds = pointerBounds(identity),
+              let pt = pointerPoint(x, y, in: bounds) else { return }
         for btn in buttons {
             let etype: CGEventType
             let cbtn: CGMouseButton

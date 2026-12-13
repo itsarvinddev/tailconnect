@@ -10,9 +10,11 @@ import {
   useRef,
   useState,
 } from 'react';
-import { api } from '../../../lib/api';
+import { ApiError, api } from '../../../lib/api';
 import { collectDroppedFiles, type DroppedFile } from '../../../lib/dropEntries';
+import { downloadRoomTransfer } from '../../../lib/transferDownload';
 import type { TailAssistWebRTC } from '../../../lib/webrtc';
+import type { WindowDropChoice } from '../../../lib/windowDrop';
 import {
   CHUNK_SIZE,
   computeSHA256,
@@ -21,6 +23,9 @@ import {
   shouldClearDragOver,
   upsertTransfer,
 } from '../sessionHelpers';
+
+// The host pastes at most this many files into a window at once.
+const WINDOW_DROP_MAX_FILES = 64;
 
 export interface UseFileTransfersOptions {
   isHost: boolean;
@@ -34,10 +39,85 @@ export interface UseFileTransfersOptions {
   onOpenActivityDrawer: () => void;
 }
 
+// WebRTC can close between a committed write and its first or final ack.
+// Reconcile only attempted direct uploads, including zero-byte transfers.
+export async function uploadRoomFileChunks(
+  initial: TransferRecord,
+  file: File,
+  roomId: string,
+  participantId: string,
+  token: string,
+  checkServerOffset: boolean,
+  onUpdate: (record: TransferRecord) => void,
+): Promise<TransferRecord> {
+  const refresh = async () => {
+    const list = await api.listRoomTransfers(roomId, participantId, token);
+    const latest = list.transfers.find((item) => item.id === initial.id);
+    if (!latest) throw new Error('File transfer is no longer available');
+    return latest;
+  };
+
+  let current = checkServerOffset ? await refresh() : initial;
+  let retries = checkServerOffset ? 2 : 0;
+  while (true) {
+    const offset = current.bytes_transferred;
+    if (
+      current.id !== initial.id ||
+      current.size_bytes !== file.size ||
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      offset > file.size
+    ) {
+      throw new Error('Invalid file transfer progress');
+    }
+    const stopped = current.status === 'cancelled' || current.status === 'rejected';
+    const completed = current.status === 'completed' && offset === file.size;
+    const resumable =
+      (current.status === 'approved' || current.status === 'in_progress') &&
+      (file.size === 0 || offset < file.size);
+    if (!stopped && !completed && !resumable) {
+      throw new Error('File upload completion could not be confirmed');
+    }
+    if (current !== initial) onUpdate(current);
+    if (stopped || completed) return current;
+
+    const chunk = file.slice(offset, Math.min(offset + CHUNK_SIZE, file.size));
+    try {
+      current = await api.uploadRoomTransferChunk(
+        roomId,
+        initial.id,
+        participantId,
+        token,
+        offset,
+        chunk,
+      );
+      if (
+        current.status !== 'cancelled' &&
+        current.status !== 'rejected' &&
+        (current.bytes_transferred !== offset + chunk.size ||
+          (file.size === 0 && current.status !== 'completed'))
+      ) {
+        throw new Error('Unexpected file upload acknowledgment');
+      }
+    } catch (err) {
+      // A final SCTP frame may have landed after the status query.
+      if (
+        !(err instanceof ApiError) ||
+        retries === 0 ||
+        (err.code !== 'offset_mismatch' && err.code !== 'transfer_not_approved')
+      ) {
+        throw err;
+      }
+      retries--;
+      current = await refresh();
+    }
+  }
+}
+
 /**
  * Manages room-scoped file transfers: drag-and-drop stage/drawer handlers, recursive
  * folder drops, host drop-zone probing, P2P DataChannel fast-path + chunked HTTPS
- * upload/resume, host approve/reject/cancel actions, and authenticated Blob downloads.
+ * upload/resume, host approve/reject/cancel actions, and authenticated downloads.
  */
 export function useFileTransfers({
   isHost,
@@ -53,7 +133,10 @@ export function useFileTransfers({
   const [transfers, setTransfers] = useState<TransferRecord[]>([]);
   const [uploadingName, setUploadingName] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
-  const [downloadingTransferId, setDownloadingTransferId] = useState<string | null>(null);
+  const activeDownloads = useRef(new Map<string, AbortController>());
+  const [downloadingTransferIds, setDownloadingTransferIds] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
   // Drop zones the controlled host actually offers. Empty until probed, and
   // empty means "stage only" — the viewer then hides the dock entirely.
   const [transferDestinations, setTransferDestinations] = useState<string[]>([]);
@@ -61,17 +144,21 @@ export function useFileTransfers({
 
   const pendingViewerFilesRef = useRef<Map<string, File>>(new Map());
   const activeUploadsRef = useRef<Set<string>>(new Set());
-  const downloadCleanupRef = useRef<Array<{ timer: number; url: string }>>([]);
+  // In-flight uploads by transfer ID, so a second caller can wait for one.
+  const uploadRunsRef = useRef<Map<string, Promise<boolean>>>(new Map());
 
+  // A transfer may survive closing the activity panel, but never a change of
+  // viewer identity or room. Abort local saves without cancelling shared files.
   useEffect(() => {
+    if (!viewerRoomId || viewerRoomId !== activeRoomId || !viewerParticipantId || !viewerToken)
+      return;
+    const downloads = activeDownloads.current;
+    setDownloadingTransferIds((previous) => (previous.size ? new Set() : previous));
     return () => {
-      for (const entry of downloadCleanupRef.current) {
-        window.clearTimeout(entry.timer);
-        URL.revokeObjectURL(entry.url);
-      }
-      downloadCleanupRef.current = [];
+      for (const controller of downloads.values()) controller.abort();
+      downloads.clear();
     };
-  }, []);
+  }, [activeRoomId, viewerRoomId, viewerParticipantId, viewerToken]);
 
   // Ask the controlled host which drop zones it offers. Host-originated drops
   // share files with viewers rather than delivering back onto the host itself,
@@ -102,34 +189,49 @@ export function useFileTransfers({
   }, [isHost, activeRoomId, viewerRoomId, viewerParticipantId, viewerToken]);
 
   const streamViewerApprovedFile = useCallback(
-    async (tr: TransferRecord) => {
-      if (activeUploadsRef.current.has(tr.id)) return;
+    async (tr: TransferRecord): Promise<boolean> => {
+      const running = uploadRunsRef.current.get(tr.id);
+      if (running) return running;
+      if (activeUploadsRef.current.has(tr.id)) return false;
       const file = pendingViewerFilesRef.current.get(tr.id);
-      if (!file || !viewerRoomId || !viewerParticipantId || !viewerToken) return;
+      if (!file || !viewerRoomId || !viewerParticipantId || !viewerToken) return false;
       activeUploadsRef.current.add(tr.id);
       pendingViewerFilesRef.current.delete(tr.id);
+      let settle: (ok: boolean) => void = () => {};
+      uploadRunsRef.current.set(
+        tr.id,
+        new Promise<boolean>((resolve) => {
+          settle = resolve;
+        }),
+      );
+      let ok = false;
       setUploadingName(file.name);
       try {
-        let offset = tr.bytes_transferred;
+        let checkServerOffset = false;
         let usedDirectP2P = false;
 
         // Fast path: stream directly over the peer-to-peer WebRTC SCTP
         // `filedata` DataChannel (bypassing Tailscale Funnel cloud relays for
         // cross-account LAN/WAN transfers). Falls back seamlessly to HTTP.
         if (rtcRef.current) {
-          const direct = await rtcRef.current.uploadFileDirect(tr.id, file, offset, (bytes) => {
-            setTransfers((prev) =>
-              prev.map((item) =>
-                item.id === tr.id && item.status !== 'completed'
-                  ? {
-                      ...item,
-                      status: 'in_progress',
-                      bytes_transferred: Math.max(item.bytes_transferred, bytes),
-                    }
-                  : item,
-              ),
-            );
-          });
+          const direct = await rtcRef.current.uploadFileDirect(
+            tr.id,
+            file,
+            tr.bytes_transferred,
+            (bytes) => {
+              setTransfers((prev) =>
+                prev.map((item) =>
+                  item.id === tr.id && item.status !== 'completed'
+                    ? {
+                        ...item,
+                        status: 'in_progress',
+                        bytes_transferred: Math.max(item.bytes_transferred, bytes),
+                      }
+                    : item,
+                ),
+              );
+            },
+          );
           if (direct.completed) {
             usedDirectP2P = true;
             setTransfers((prev) =>
@@ -143,65 +245,29 @@ export function useFileTransfers({
                   : item,
               ),
             );
-            offset = file.size;
           } else if (direct.error && !direct.fallbackToHttp) {
             if (direct.status === 'cancelled' || direct.status === 'rejected') {
-              return;
+              return false;
             }
             throw new Error(direct.error);
           } else {
-            offset = Math.max(offset, direct.bytes);
-            if (offset > tr.bytes_transferred && offset < file.size) {
-              // Confirm exact server-committed offset before resuming over HTTP.
-              const list = await api
-                .listRoomTransfers(viewerRoomId, viewerParticipantId, viewerToken)
-                .catch(() => null);
-              const latest = list?.transfers?.find((item) => item.id === tr.id);
-              if (latest) {
-                setTransfers((prev) => upsertTransfer(prev, latest));
-                if (latest.status === 'completed') {
-                  usedDirectP2P = true;
-                  offset = file.size;
-                } else if (latest.status === 'cancelled' || latest.status === 'rejected') {
-                  return;
-                } else {
-                  offset = latest.bytes_transferred;
-                }
-              }
-            }
+            checkServerOffset = direct.checkServerOffset === true;
           }
         }
 
         if (!usedDirectP2P) {
-          if (file.size === 0) {
-            const upd = await api.uploadRoomTransferChunk(
-              viewerRoomId,
-              tr.id,
-              viewerParticipantId,
-              viewerToken,
-              0,
-              new Blob([]),
-            );
-            setTransfers((prev) => upsertTransfer(prev, upd));
-          } else {
-            while (offset < file.size) {
-              const slice = file.slice(offset, Math.min(offset + CHUNK_SIZE, file.size));
-              const upd = await api.uploadRoomTransferChunk(
-                viewerRoomId,
-                tr.id,
-                viewerParticipantId,
-                viewerToken,
-                offset,
-                slice,
-              );
-              offset = upd.bytes_transferred;
-              setTransfers((prev) => upsertTransfer(prev, upd));
-              if (upd.status === 'cancelled' || upd.status === 'rejected') {
-                return;
-              }
-            }
-          }
+          const final = await uploadRoomFileChunks(
+            tr,
+            file,
+            viewerRoomId,
+            viewerParticipantId,
+            viewerToken,
+            checkServerOffset,
+            (upd) => setTransfers((prev) => upsertTransfer(prev, upd)),
+          );
+          if (final.status !== 'completed') return false;
         }
+        ok = true;
         setNotice(
           usedDirectP2P
             ? `Sent "${tr.safe_file_name}" (Direct P2P · SHA-256 verified).`
@@ -211,8 +277,11 @@ export function useFileTransfers({
         setNotice(err instanceof Error ? err.message : 'File upload failed');
       } finally {
         activeUploadsRef.current.delete(tr.id);
+        uploadRunsRef.current.delete(tr.id);
+        settle(ok);
         setUploadingName(null);
       }
+      return ok;
     },
     [viewerRoomId, viewerParticipantId, viewerToken, rtcRef, setNotice],
   );
@@ -330,6 +399,67 @@ export function useFileTransfers({
     ],
   );
 
+  // Uploads every file with the window destination, then asks the host to
+  // paste them all into the window at the drop point in a single paste.
+  const uploadToWindow = useCallback(
+    async (dropped: DroppedFile[], choice: WindowDropChoice) => {
+      if (!viewerRoomId || !viewerParticipantId || !viewerToken) return;
+      const ids: string[] = [];
+      for (const { file, relativePath } of dropped) {
+        setUploadingName(relativePath || file.name);
+        try {
+          const hash = await computeSHA256(file);
+          const offered = await api.createRoomTransfer(
+            viewerRoomId,
+            viewerParticipantId,
+            viewerToken,
+            {
+              file_name: file.name,
+              size_bytes: file.size,
+              mime_type: file.type || 'application/octet-stream',
+              expected_sha256: hash,
+              destination: 'window',
+              ...(relativePath ? { relative_path: relativePath } : {}),
+            },
+          );
+          pendingViewerFilesRef.current.set(offered.id, file);
+          setTransfers((prev) => upsertTransfer(prev, offered));
+          if (offered.status !== 'approved') {
+            setNotice(`Offered "${offered.safe_file_name}" — waiting for host to accept.`);
+            return;
+          }
+          if (!(await streamViewerApprovedFile(offered))) return;
+          ids.push(offered.id);
+        } catch (err) {
+          setNotice(err instanceof Error ? err.message : 'File upload failed');
+          return;
+        } finally {
+          setUploadingName(null);
+        }
+      }
+      const auth = { participantId: viewerParticipantId, token: viewerToken };
+      const req = { transfer_ids: ids, x: choice.x, y: choice.y, display_id: 'display-0' };
+      try {
+        let res: Awaited<ReturnType<typeof api.dropIntoRoomWindow>>;
+        try {
+          res = await api.dropIntoRoomWindow(viewerRoomId, auth, req);
+        } catch (err) {
+          // Delivery can finish just after the final upload acknowledgment.
+          if (!(err instanceof ApiError) || err.code !== 'transfer_not_ready') throw err;
+          await new Promise((resolve) => window.setTimeout(resolve, 250));
+          res = await api.dropIntoRoomWindow(viewerRoomId, auth, req);
+        }
+        const what = res.pasted === 1 ? '1 file' : `${res.pasted} files`;
+        setNotice(choice.label ? `Pasted ${what} into ${choice.label}.` : `Pasted ${what}.`);
+      } catch (err) {
+        setNotice(
+          `Could not paste into the window (${err instanceof Error ? err.message : 'failed'}). The files are in the activity list.`,
+        );
+      }
+    },
+    [viewerRoomId, viewerParticipantId, viewerToken, streamViewerApprovedFile, setNotice],
+  );
+
   const handleHostTransferDecision = useCallback(
     async (transferId: string, accept: boolean) => {
       try {
@@ -366,61 +496,62 @@ export function useFileTransfers({
 
   const handleDownloadRoomTransfer = useCallback(
     async (tr: TransferRecord) => {
-      if (
-        !viewerRoomId ||
-        !viewerParticipantId ||
-        !viewerToken ||
-        downloadingTransferId === tr.id
-      ) {
+      if (!viewerRoomId || viewerRoomId !== activeRoomId || !viewerParticipantId || !viewerToken)
+        return;
+      const downloads = activeDownloads.current;
+      const pending = downloads.get(tr.id);
+      if (pending) {
+        pending.abort();
         return;
       }
-      setDownloadingTransferId(tr.id);
+      if (downloads.size >= 4) {
+        setNotice('Wait for one of the four active downloads to finish.');
+        return;
+      }
+      const controller = new AbortController();
+      downloads.set(tr.id, controller);
+      setDownloadingTransferIds(new Set(downloads.keys()));
       setNotice(`Downloading "${tr.safe_file_name}"…`);
       try {
-        let blob: Blob | null = null;
-        if (rtcRef.current) {
-          blob = await rtcRef.current.downloadFileDirect(
-            tr.id,
-            tr.size_bytes,
-            tr.mime_type,
-            (bytes) => {
-              if (tr.size_bytes > 0) {
-                const pct = Math.min(100, Math.round((bytes / tr.size_bytes) * 100));
-                setNotice(`Downloading "${tr.safe_file_name}" (${pct}% · Direct P2P)…`);
-              }
-            },
-          );
-        }
-        if (!blob) {
-          blob = await api.fetchRoomTransferBlob(
-            viewerRoomId,
-            tr.id,
-            viewerToken,
-            viewerParticipantId,
-          );
-        }
-        const objectUrl = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = objectUrl;
-        link.download = tr.safe_file_name;
-        link.rel = 'noopener noreferrer';
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        const timer = window.setTimeout(() => {
-          URL.revokeObjectURL(objectUrl);
-          downloadCleanupRef.current = downloadCleanupRef.current.filter(
-            (e) => e.url !== objectUrl,
-          );
-        }, 10_000);
-        downloadCleanupRef.current.push({ timer, url: objectUrl });
+        const result = await downloadRoomTransfer({
+          transfer: tr,
+          roomId: viewerRoomId,
+          participantId: viewerParticipantId,
+          token: viewerToken,
+          rtc: rtcRef.current,
+          signal: controller.signal,
+          onProgress: (bytes, direct) => {
+            if (tr.size_bytes <= 0 || controller.signal.aborted) return;
+            const pct = Math.min(100, Math.round((bytes / tr.size_bytes) * 100));
+            setNotice(
+              `Downloading "${tr.safe_file_name}" (${pct}%${direct ? ' · Direct P2P' : ''})…`,
+            );
+          },
+        });
+        if (controller.signal.aborted) return;
+        setNotice(
+          result === 'saved'
+            ? `Saved "${tr.safe_file_name}".`
+            : `Check your browser's downloads for "${tr.safe_file_name}".`,
+        );
       } catch (err) {
-        setNotice(err instanceof Error ? err.message : 'Unable to download file');
+        if (downloads.get(tr.id) !== controller) return;
+        if (
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
+          setNotice('Download cancelled.');
+        } else {
+          setNotice(err instanceof Error ? err.message : 'Unable to download file');
+        }
       } finally {
-        setDownloadingTransferId((curr) => (curr === tr.id ? null : curr));
+        if (downloads.get(tr.id) === controller) {
+          downloads.delete(tr.id);
+          setDownloadingTransferIds(new Set(downloads.keys()));
+        }
       }
     },
-    [viewerRoomId, viewerParticipantId, viewerToken, downloadingTransferId, rtcRef, setNotice],
+    [activeRoomId, viewerRoomId, viewerParticipantId, viewerToken, rtcRef, setNotice],
   );
 
   // Drag-and-drop handlers for Stage & Files drawer
@@ -457,6 +588,43 @@ export function useFileTransfers({
     [isHost, dropDestination, handleFileUpload, onOpenActivityDrawer, setNotice],
   );
 
+  // A stage drop outside the zone pills while window drops are available:
+  // `resolve` decides between the window, the Desktop zone and the default.
+  const handleWindowDrop = useCallback(
+    (e: React.DragEvent, resolve: () => Promise<WindowDropChoice>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setDragOver(false);
+      if (!e.dataTransfer.types.includes('Files')) return;
+      onOpenActivityDrawer();
+      // Read the drop synchronously: its entries are gone once the event ends.
+      const files = collectDroppedFiles(e.dataTransfer);
+      void Promise.all([files, resolve()])
+        .then(([dropped, choice]) => {
+          if (dropped.length === 0) return;
+          if (choice.decision === 'window' && dropped.length <= WINDOW_DROP_MAX_FILES) {
+            return uploadToWindow(dropped, choice);
+          }
+          const dest =
+            choice.decision === 'desktop' && transferDestinations.includes('desktop')
+              ? 'desktop'
+              : dropDestination;
+          return handleFileUpload(dropped, dest);
+        })
+        .catch((err) =>
+          setNotice(err instanceof Error ? err.message : 'Unable to read dropped files'),
+        );
+    },
+    [
+      dropDestination,
+      transferDestinations,
+      handleFileUpload,
+      uploadToWindow,
+      onOpenActivityDrawer,
+      setNotice,
+    ],
+  );
+
   const handleStageDrop = useCallback(
     (e: React.DragEvent) => {
       handleDropFiles(e);
@@ -474,7 +642,7 @@ export function useFileTransfers({
     setTransfers,
     uploadingName,
     dragOver,
-    downloadingTransferId,
+    downloadingTransferIds,
     transferDestinations,
     dropDestination,
     setDropDestination,
@@ -491,5 +659,6 @@ export function useFileTransfers({
     handleStageDragLeave,
     handleDropFiles,
     handleStageDrop,
+    handleWindowDrop,
   };
 }

@@ -27,6 +27,8 @@ Usage:
   tailassist-agent [flags]              Start the host daemon
   tailassist-agent status               Host, displays, sessions, peers and hints
   tailassist-agent url                  Print the shareable host URL
+  tailassist-agent sessions             Open rooms, their participants and capture state
+  tailassist-agent peers                Tailnet peers: OS, online, path and wakeability
   tailassist-agent display list         List host displays and available modes
   tailassist-agent display add --width 1920 --height 1080 [--hidpi] [--hz 60]
   tailassist-agent display remove <id>  Remove a TailAssist virtual display
@@ -63,6 +65,10 @@ func runCLI(args []string, addr, version string, stdout, stderr io.Writer) (hand
 		return true, cliStatus(addr, stdout, stderr)
 	case "url":
 		return true, cliURL(addr, stdout, stderr)
+	case "sessions":
+		return true, cliSessions(addr, args[1:], stdout, stderr)
+	case "peers":
+		return true, cliPeers(addr, args[1:], stdout, stderr)
 	case "display":
 		return true, cliDisplay(addr, args[1:], stdout, stderr)
 	case "wake":
@@ -161,6 +167,138 @@ func cliURL(addr string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout, url)
 	return 0
+}
+
+func cliSessions(addr string, args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "Error: sessions takes no arguments.")
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if _, err := fetchJSON[healthDoc](ctx, addr, "/api/health"); err != nil {
+		fmt.Fprintf(stderr, "Error: TailAssist is not running on %s. Start it first.\n", addr)
+		return 1
+	}
+
+	var rooms protocol.ListRoomsResponse
+	var capture protocol.CaptureStatusResponse
+	var roomsErr, captureErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); roomsErr = getJSON(ctx, addr, "/api/rooms", &rooms) }()
+	go func() { defer wg.Done(); captureErr = getJSON(ctx, addr, "/api/capture/status", &capture) }()
+	wg.Wait()
+	if roomsErr != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", roomsErr)
+		return 1
+	}
+
+	captureLine := ""
+	if captureErr == nil {
+		captureLine = "stopped"
+		if capture.Streaming {
+			captureLine = "streaming"
+			if capture.ActiveCodec != "" {
+				captureLine += ", " + capture.ActiveCodec
+			}
+		}
+	}
+
+	open := make([]protocol.Room, 0, len(rooms.Rooms))
+	for _, r := range rooms.Rooms {
+		if !r.Closed {
+			open = append(open, r)
+		}
+	}
+	fmt.Fprintf(stdout, "Sessions: %d open\n", len(open))
+	for _, r := range open {
+		fmt.Fprintln(stdout)
+		fmt.Fprintf(stdout, "Session:  %s\n", r.ID)
+		if title := strings.TrimSpace(r.Title); title != "" {
+			fmt.Fprintf(stdout, "Name:     %s\n", title)
+		}
+		fmt.Fprintf(stdout, "Approved: %d\n", r.ApprovedCount)
+		fmt.Fprintf(stdout, "Pending:  %d\n", r.PendingCount)
+		if captureLine != "" {
+			fmt.Fprintf(stdout, "Capture:  %s\n", captureLine)
+		}
+	}
+	return 0
+}
+
+func cliPeers(addr string, args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "Error: peers takes no arguments.")
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if _, err := fetchJSON[healthDoc](ctx, addr, "/api/health"); err != nil {
+		fmt.Fprintf(stderr, "Error: TailAssist is not running on %s. Start it first.\n", addr)
+		return 1
+	}
+
+	var peers protocol.TailnetPeersResponse
+	var targets wakeTargetsDoc
+	var peersErr, targetsErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); peersErr = getJSON(ctx, addr, "/api/tailnet/peers", &peers) }()
+	go func() { defer wg.Done(); targetsErr = getJSON(ctx, addr, "/api/wake/targets", &targets) }()
+	wg.Wait()
+	if peersErr != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", peersErr)
+		return 1
+	}
+
+	wakeable := make(map[string]bool)
+	if targetsErr == nil {
+		for _, t := range targets.Targets {
+			if strings.TrimSpace(t.MAC) == "" {
+				continue
+			}
+			for _, key := range []string{t.ID, t.DNS} {
+				if k := peerMatchKey(key); k != "" {
+					wakeable[k] = true
+				}
+			}
+		}
+	}
+
+	fmt.Fprintf(stdout, "Peers: %d\n", len(peers.Peers))
+	for _, p := range peers.Peers {
+		fields := make([]string, 0, 4)
+		if os := strings.TrimSpace(p.OS); os != "" {
+			fields = append(fields, os)
+		}
+		if p.Online {
+			fields = append(fields, "online")
+		} else {
+			fields = append(fields, "offline")
+		}
+		switch {
+		case p.DirectAddr != "":
+			fields = append(fields, "direct")
+		case p.Relay != "":
+			fields = append(fields, "relayed via DERP "+p.Relay)
+		}
+		if targetsErr == nil {
+			if wakeable[peerMatchKey(p.ID)] || wakeable[peerMatchKey(p.DNSName)] {
+				fields = append(fields, "wakeable")
+			} else {
+				fields = append(fields, "not wakeable")
+			}
+		}
+		fmt.Fprintf(stdout, "Peer: %s (%s)\n", firstNonEmpty(p.MachineName, p.HostName, p.DisplayName, p.ID), strings.Join(fields, ", "))
+	}
+	return 0
+}
+
+func peerMatchKey(v string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(v), "."))
 }
 
 func cliWake(addr string, args []string, stdout, stderr io.Writer) int {
@@ -611,6 +749,9 @@ func formatCLIMode(m display.Mode) string {
 }
 func printDisplay(out io.Writer, d display.Display) {
 	fmt.Fprintf(out, "Display: %s (%s)\nVirtual: %t\nCurrent mode: %s\n", d.ID, d.Name, d.Virtual, formatCLIMode(d.Current))
+	if d.State == display.StateActiveWhenShared {
+		fmt.Fprintln(out, "State: starts when shared")
+	}
 }
 
 func enrichHealthTransport(ctx context.Context, addr string, h *healthDoc) {
@@ -720,6 +861,7 @@ type wakeTargetsDoc struct {
 	Targets []struct {
 		ID        string `json:"id"`
 		Name      string `json:"name"`
+		DNS       string `json:"dns"`
 		MAC       string `json:"mac"`
 		Subnet    string `json:"subnet"`
 		Online    bool   `json:"online"`

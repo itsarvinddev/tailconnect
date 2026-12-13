@@ -20,11 +20,27 @@ import (
 const ServiceName = "TailAssistRemoteUnlock"
 const PipeName = `\\.\pipe\TailAssist.RemoteUnlock.v1`
 const MaxMessage = 64 << 10
-const MaxPixels = 1920 * 1080
+
+// Secure-desktop capture bounds. Frames travel outside the 64 KiB JSON
+// message limit, so these bound only per-frame memory and GDI work.
+const (
+	MaxCaptureWidth  = 1920
+	MaxCaptureHeight = 1080
+	MaxPixels        = MaxCaptureWidth * MaxCaptureHeight
+)
 const LeaseDuration = 5 * time.Second
+
+// Lease modes. A pointer lease moves, clicks and scrolls on the secure
+// desktop. Only a full lease may also send keys or the secure attention
+// sequence (Ctrl+Alt+Del), which together can unlock the console.
+const (
+	ModePointer = "pointer"
+	ModeFull    = "full"
+)
 
 var ErrUnavailable = errors.New("Windows remote unlock service unavailable")
 var ErrLease = errors.New("remote control lease is missing or expired")
+var ErrFullLease = errors.New("this action on the secure desktop requires a full remote unlock lease")
 
 type Status struct {
 	Installed   bool   `json:"installed"`
@@ -41,6 +57,7 @@ type Frame struct {
 type request struct {
 	MonitorIndex int                  `json:"monitor_index,omitempty"`
 	Command      string               `json:"command"`
+	Mode         string               `json:"mode,omitempty"`
 	Event        *protocol.InputEvent `json:"event,omitempty"`
 	Width        int                  `json:"width,omitempty"`
 	Height       int                  `json:"height,omitempty"`
@@ -54,10 +71,16 @@ type response struct {
 }
 
 func (r request) validate() error {
+	if r.Command != "grant" && r.Mode != "" {
+		return errors.New("unexpected command fields")
+	}
 	switch r.Command {
-	case "status", "grant", "revoke", "release":
+	case "status", "grant", "revoke", "release", "sas":
 		if r.Event != nil || r.Width != 0 || r.Height != 0 || r.MonitorIndex != 0 {
 			return errors.New("unexpected command fields")
+		}
+		if r.Command == "grant" && r.Mode != ModePointer && r.Mode != ModeFull {
+			return errors.New("grant requires a pointer or full lease mode")
 		}
 	case "input":
 		if r.Event == nil {
@@ -69,13 +92,49 @@ func (r request) validate() error {
 		if r.Event.Kind == protocol.InputTypeText {
 			return errors.New("text injection unavailable on secure desktop; use HID keys")
 		}
+		if r.Event.Kind == protocol.InputSecureAttention {
+			return errors.New("secure attention is a separate service command")
+		}
 		return r.Event.Validate()
 	case "capture":
-		if r.MonitorIndex < 0 || r.MonitorIndex > 15 || r.Event != nil || r.Width < 320 || r.Height < 200 || r.Width > 1920 || r.Height > 1080 || r.Width*r.Height > MaxPixels {
+		if r.MonitorIndex < 0 || r.MonitorIndex > 15 || r.Event != nil || r.Width < 320 || r.Height < 200 || r.Width > MaxCaptureWidth || r.Height > MaxCaptureHeight || r.Width*r.Height > MaxPixels {
 			return errors.New("capture bounds exceeded")
 		}
 	default:
 		return errors.New("unknown service command")
+	}
+	return nil
+}
+
+// leaseAllows is the broker's mode gate for a validated request under a live
+// lease. Keys, button presses and the secure attention sequence need a full
+// lease: a click can accept a UAC prompt or sign in from the on-screen
+// keyboard. A pointer lease keeps pointer moves, the wheel, releases and
+// capture.
+func leaseAllows(mode string, r request) error {
+	switch r.Command {
+	case "sas":
+		if mode != ModeFull {
+			return ErrFullLease
+		}
+	case "input":
+		if r.Event == nil {
+			return errors.New("missing input")
+		}
+		switch r.Event.Kind {
+		case protocol.InputMouseMove, protocol.InputMouseWheel, protocol.InputReleaseAll:
+		case protocol.InputMouseButton:
+			if r.Event.Pressed && mode != ModeFull {
+				return ErrFullLease
+			}
+		default:
+			if mode != ModeFull {
+				return ErrFullLease
+			}
+		}
+	}
+	if mode != ModePointer && mode != ModeFull {
+		return ErrLease
 	}
 	return nil
 }
@@ -150,7 +209,7 @@ func readResponse(r io.Reader) (response, Frame, error) {
 		}
 		return p, Frame{}, nil
 	}
-	if p.Width < 320 || p.Height < 200 || p.Width > 1920 || p.Height > 1080 || p.Width*p.Height > MaxPixels || p.Bytes != p.Width*p.Height*4 {
+	if p.Width < 320 || p.Height < 200 || p.Width > MaxCaptureWidth || p.Height > MaxCaptureHeight || p.Width*p.Height > MaxPixels || p.Bytes != p.Width*p.Height*4 {
 		return p, Frame{}, errors.New("invalid frame size")
 	}
 	f := Frame{Width: p.Width, Height: p.Height, Pixels: make([]byte, p.Bytes)}
@@ -164,23 +223,49 @@ type lease struct {
 	pid, session uint32
 	birth        uint64
 	until        time.Time
+	mode         string
 }
 
-func (l *lease) grant(pid, session uint32, now time.Time, processBirth ...uint64) error {
+// grant opens or renews the lease. The holder may renew it in either mode;
+// the returned previous mode lets the broker release held keys on a downgrade.
+func (l *lease) grant(pid, session uint32, now time.Time, mode string, processBirth ...uint64) (string, error) {
+	birth := uint64(0)
+	if len(processBirth) > 0 {
+		birth = processBirth[0]
+	}
+	if mode != ModePointer && mode != ModeFull {
+		return "", errors.New("invalid lease mode")
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	live := l.pid != 0 && now.Before(l.until)
+	if live && (l.pid != pid || l.birth != birth) {
+		return "", fmt.Errorf("another host process owns remote unlock")
+	}
+	previous := ""
+	if live && l.session == session {
+		previous = l.mode
+	}
+	l.pid = pid
+	l.session = session
+	l.birth = birth
+	l.until = now.Add(LeaseDuration)
+	l.mode = mode
+	return previous, nil
+}
+
+// heldMode returns the mode of a live lease held by this exact process.
+func (l *lease) heldMode(pid, session uint32, now time.Time, processBirth ...uint64) (string, bool) {
 	birth := uint64(0)
 	if len(processBirth) > 0 {
 		birth = processBirth[0]
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.pid != 0 && now.Before(l.until) && (l.pid != pid || l.birth != birth) {
-		return fmt.Errorf("another host process owns remote unlock")
+	if l.pid == pid && l.session == session && l.birth == birth && now.Before(l.until) {
+		return l.mode, true
 	}
-	l.pid = pid
-	l.session = session
-	l.birth = birth
-	l.until = now.Add(LeaseDuration)
-	return nil
+	return "", false
 }
 func (l *lease) valid(pid, session uint32, now time.Time, processBirth ...uint64) bool {
 	birth := uint64(0)
@@ -203,6 +288,7 @@ func (l *lease) revoke(pid uint32, processBirth ...uint64) bool {
 	}
 	l.pid = 0
 	l.until = time.Time{}
+	l.mode = ""
 	return true
 }
 func (l *lease) active(now time.Time) bool {
@@ -225,6 +311,7 @@ func (l *lease) expire(now time.Time) bool {
 	}
 	l.pid = 0
 	l.until = time.Time{}
+	l.mode = ""
 	return true
 }
 

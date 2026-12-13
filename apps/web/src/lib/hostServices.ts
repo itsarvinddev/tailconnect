@@ -1,4 +1,51 @@
+import type { InputEvent } from '@tailassist/protocol';
 import { resolveApiPath } from './remoteTarget';
+
+/**
+ * What a locked Mac lets a remote controller do:
+ * - 'pointer': pointer moves only (darwin-locked-pointer).
+ * - 'unlock': Remote unlock is on; keyboard, clicks and scrolling reach the lock
+ *   screen so the owner can type the Mac password (darwin-locked-full).
+ * - 'unavailable': no remote input at all.
+ */
+export type MacControlLimit = 'pointer' | 'unlock' | 'unavailable';
+
+// An unavailable console or missing display isn't an Accessibility failure.
+export function macControlLimit(backend?: string, ready?: boolean): MacControlLimit | undefined {
+  if (backend === 'darwin-locked-pointer' || backend === 'darwin-unlock-cgevent') {
+    return ready ? 'pointer' : 'unavailable';
+  }
+  if (backend === 'darwin-locked-full') return ready ? 'unlock' : 'unavailable';
+  if (backend === 'darwin-control-unavailable') return 'unavailable';
+  return undefined;
+}
+
+/** Remote unlock still gives full control, so it is not a setup problem. */
+export function isMacControlRestricted(limit: MacControlLimit | null | undefined): boolean {
+  return limit === 'pointer' || limit === 'unavailable';
+}
+
+// A key release is never withheld: the limit can change between a key going
+// down and coming up, and a swallowed release would leave the key held on the
+// host. The host decides what a release may do.
+const WITHHELD_KEYBOARD_KINDS = new Set<InputEvent['kind']>(['key_down', 'type_text']);
+
+/**
+ * Whether the viewer sends this input event to a host in the given lock state.
+ * Key presses and text are withheld while the locked Mac accepts only pointer
+ * moves (or nothing): the host would drop them anyway, and on a lock screen they
+ * may be a password. With Remote unlock ('unlock') and on an unlocked desktop
+ * everything is sent.
+ */
+export function shouldSendRemoteInput(
+  kind: InputEvent['kind'],
+  limit: MacControlLimit | null | undefined,
+): boolean {
+  if (!isMacControlRestricted(limit)) return true;
+  return !WITHHELD_KEYBOARD_KINDS.has(kind);
+}
+
+export type LockedControl = 'none' | 'pointer' | 'full';
 
 export interface SecureDesktopStatus {
   platform: string;
@@ -7,7 +54,49 @@ export interface SecureDesktopStatus {
   ready: boolean;
   active: boolean;
   approval_required: boolean;
+  locked_pointer_only?: boolean;
+  /** Host switch for Remote unlock; absent on engines that predate it. */
+  remote_unlock_enabled?: boolean;
+  /** Mode of the active locked-screen lease. */
+  locked_control?: LockedControl;
   hint?: string;
+}
+
+export type SecureDesktopAction = 'install' | 'remove' | 'settings' | 'unlock_on' | 'unlock_off';
+
+/** The panel shows the Remote unlock switch only for a Mac whose engine reports it. */
+export function showRemoteUnlockSwitch(status: SecureDesktopStatus | null): boolean {
+  return (
+    status?.platform === 'darwin' &&
+    status.supported &&
+    typeof status.remote_unlock_enabled === 'boolean'
+  );
+}
+
+/**
+ * Everything the Remote unlock switch does when clicked. Turning it on also
+ * installs the system service when it is missing, so one switch is the whole
+ * setup; macOS then asks the owner to allow it once.
+ */
+export function remoteUnlockSwitchActions(
+  status: Pick<SecureDesktopStatus, 'installed' | 'remote_unlock_enabled'>,
+): SecureDesktopAction[] {
+  if (status.remote_unlock_enabled === true) return ['unlock_off'];
+  return status.installed ? ['unlock_on'] : ['install', 'unlock_on'];
+}
+
+/** The action that flips the Remote unlock switch from its current state. */
+export function remoteUnlockToggleAction(enabled: boolean): 'unlock_on' | 'unlock_off' {
+  return enabled ? 'unlock_off' : 'unlock_on';
+}
+
+/** The locked-screen lease the host reports, falling back to the older pointer flag. */
+export function activeLockedControl(status: SecureDesktopStatus): LockedControl {
+  if (status.locked_control === 'full' || status.locked_control === 'pointer') {
+    return status.locked_control;
+  }
+  if (status.locked_control === 'none') return 'none';
+  return status.locked_pointer_only ? 'pointer' : 'none';
 }
 
 export interface UpdateApplyStatus {
@@ -34,7 +123,7 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
 
 export const hostServices = {
   secureStatus: () => request<SecureDesktopStatus>('/api/system/secure-desktop'),
-  configureSecureDesktop: (action: 'install' | 'remove' | 'settings') =>
+  configureSecureDesktop: (action: SecureDesktopAction) =>
     request<SecureDesktopStatus>('/api/system/secure-desktop', { action }),
   updateStatus: () => request<UpdateApplyStatus>('/api/system/update/apply'),
   installUpdate: (version: string) =>

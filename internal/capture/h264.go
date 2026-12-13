@@ -1,7 +1,6 @@
 package capture
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"io"
@@ -35,21 +34,21 @@ var (
 //   - Zero-copy NAL views into the pending buffer, copying only once into the
 //     returned Access Unit buffer.
 type H264Reader struct {
-	br          *bufio.Reader
+	r           io.Reader
+	readErr     error
 	buf         []byte // backing buffer; valid unread bytes are buf[off:end]
 	off         int
 	end         int
 	eof         bool
 	sps         []byte
 	pps         []byte
-	savedNAL    []byte
 	maxNALBytes int
 }
 
 // NewH264Reader wraps r in a buffered Annex-B H.264 Access Unit reader.
 func NewH264Reader(r io.Reader) *H264Reader {
 	return &H264Reader{
-		br:          bufio.NewReaderSize(r, 64*1024),
+		r:           r,
 		buf:         make([]byte, h264InitialBufCap),
 		maxNALBytes: h264MaxAccessUnitBytes,
 	}
@@ -68,12 +67,16 @@ func (h *H264Reader) NextFrame(displayID string, frameDuration time.Duration) (V
 		hasInlinePPS bool
 	)
 
-	appendNAL := func(nal []byte) {
-		au.Write(annexBStartCode4)
-		au.Write(nal)
-	}
-
 	for {
+		if hasVCL {
+			header, err := h.peekNextHeader(2)
+			if err != nil {
+				return VideoFrame{}, err
+			}
+			if len(header) == 0 || startsH264Frame(header) {
+				break
+			}
+		}
 		nal, err := h.nextNAL()
 		if err != nil {
 			if errors.Is(err, io.EOF) && hasVCL {
@@ -86,56 +89,39 @@ func (h *H264Reader) NextFrame(displayID string, frameDuration time.Duration) (V
 		}
 
 		nalType := nal[0] & 0x1F
-		switch nalType {
-		case 7: // SPS
-			if hasVCL {
-				h.savedNAL = append(h.savedNAL[:0], nal...)
-				return h.finalizeFrame(displayID, frameDuration, au.Bytes(), isKeyFrame, hasInlineSPS, hasInlinePPS), nil
-			}
-			h.sps = append(h.sps[:0], nal...)
-			appendNAL(nal)
-			hasInlineSPS = true
-		case 8: // PPS
-			if hasVCL {
-				h.savedNAL = append(h.savedNAL[:0], nal...)
-				return h.finalizeFrame(displayID, frameDuration, au.Bytes(), isKeyFrame, hasInlineSPS, hasInlinePPS), nil
-			}
-			h.pps = append(h.pps[:0], nal...)
-			appendNAL(nal)
-			hasInlinePPS = true
-		case 9: // Access Unit Delimiter (AUD)
-			if hasVCL {
-				return h.finalizeFrame(displayID, frameDuration, au.Bytes(), isKeyFrame, hasInlineSPS, hasInlinePPS), nil
-			}
-		case 6: // SEI
-			if hasVCL {
-				h.savedNAL = append(h.savedNAL[:0], nal...)
-				return h.finalizeFrame(displayID, frameDuration, au.Bytes(), isKeyFrame, hasInlineSPS, hasInlinePPS), nil
-			}
-			appendNAL(nal)
-		case 5, 1: // IDR slice (5) or non-IDR VCL slice (1)
-			isFirstSlice := len(nal) > 1 && (nal[1]&0x80) != 0
-			if hasVCL && isFirstSlice {
-				h.savedNAL = append(h.savedNAL[:0], nal...)
-				return h.finalizeFrame(displayID, frameDuration, au.Bytes(), isKeyFrame, hasInlineSPS, hasInlinePPS), nil
-			}
-			if nalType == 5 {
-				isKeyFrame = true
-			}
-			hasVCL = true
-			appendNAL(nal)
-		default:
-			if au.Len()+len(nal)+4 <= h264MaxAccessUnitBytes {
-				appendNAL(nal)
-			}
+		if nalType == 9 { // Access Unit Delimiter
+			continue
 		}
-
-		if au.Len() > h264MaxAccessUnitBytes {
+		if au.Len()+len(nal)+4 > h264MaxAccessUnitBytes {
 			return VideoFrame{}, errors.New("h264 access unit exceeds safety limit")
 		}
+		switch nalType {
+		case 7: // SPS
+			h.sps = append(h.sps[:0], nal...)
+			hasInlineSPS = true
+		case 8: // PPS
+			h.pps = append(h.pps[:0], nal...)
+			hasInlinePPS = true
+		case 5, 1: // IDR or non-IDR slice
+			isKeyFrame = isKeyFrame || nalType == 5
+			hasVCL = true
+		}
+		au.Grow(len(nal) + 4)
+		au.Write(annexBStartCode4)
+		au.Write(nal)
 	}
 
-	return h.finalizeFrame(displayID, frameDuration, au.Bytes(), isKeyFrame, hasInlineSPS, hasInlinePPS), nil
+	return h.finalizeFrame(displayID, frameDuration, au.Bytes(), isKeyFrame, hasInlineSPS, hasInlinePPS)
+}
+
+func startsH264Frame(header []byte) bool {
+	switch header[0] & 0x1F {
+	case 6, 7, 8, 9: // SEI, SPS, PPS, AUD
+		return true
+	case 5, 1:
+		return len(header) > 1 && header[1]&0x80 != 0 // first_mb_in_slice == 0
+	}
+	return false
 }
 
 func (h *H264Reader) finalizeFrame(
@@ -145,7 +131,7 @@ func (h *H264Reader) finalizeFrame(
 	isKeyFrame bool,
 	hasInlineSPS bool,
 	hasInlinePPS bool,
-) VideoFrame {
+) (VideoFrame, error) {
 	var out []byte
 	needSPS := isKeyFrame && !hasInlineSPS && len(h.sps) > 0
 	needPPS := isKeyFrame && !hasInlinePPS && len(h.pps) > 0
@@ -156,6 +142,9 @@ func (h *H264Reader) finalizeFrame(
 		}
 		if needPPS {
 			capLen += len(h.pps) + 4
+		}
+		if capLen > h264MaxAccessUnitBytes {
+			return VideoFrame{}, errors.New("h264 access unit exceeds safety limit")
 		}
 		out = make([]byte, 0, capLen)
 		if needSPS {
@@ -179,18 +168,29 @@ func (h *H264Reader) finalizeFrame(
 		KeyFrame:  isKeyFrame,
 		Codec:     "h264",
 		Data:      out,
+	}, nil
+}
+
+// After nextNAL, off points at a complete start code or the end of the stream.
+// Peek only far enough to classify the next slice. Waiting for its entire
+// payload would delay this frame by one more frame interval on a live pipe.
+func (h *H264Reader) peekNextHeader(size int) ([]byte, error) {
+	if h.off == h.end {
+		return nil, nil
 	}
+	_, scLen := findAnnexBStartCode(h.buf[h.off:h.end])
+	for h.end-h.off < scLen+size && !h.eof {
+		if err := h.fillMore(); err != nil {
+			return nil, err
+		}
+	}
+	start := h.off + scLen
+	return h.buf[start:min(start+size, h.end)], nil
 }
 
 // nextNAL returns a zero-copy view of the next NAL payload (valid until the
 // next call to nextNAL). Callers must copy it before invoking nextNAL again.
 func (h *H264Reader) nextNAL() ([]byte, error) {
-	if len(h.savedNAL) > 0 {
-		out := h.savedNAL
-		h.savedNAL = h.savedNAL[:0]
-		return out, nil
-	}
-
 	// Ensure buffer begins right after a start code.
 	for {
 		avail := h.buf[h.off:h.end]
@@ -207,10 +207,6 @@ func (h *H264Reader) nextNAL() ([]byte, error) {
 			h.off = h.end - 3
 		}
 		if err := h.fillMore(); err != nil {
-			if errors.Is(err, io.EOF) {
-				h.eof = true
-				continue
-			}
 			return nil, err
 		}
 	}
@@ -243,15 +239,14 @@ func (h *H264Reader) nextNAL() ([]byte, error) {
 			return nal, nil
 		}
 
-		if err := h.fillMore(); err != nil {
-			if errors.Is(err, io.EOF) {
-				h.eof = true
-				continue
-			}
-			return nil, err
+		// Four bytes of the access-unit budget are the normalized prefix.
+		// Allow the next start code to occupy that space before enforcing
+		// the limit, even when a read also contains the following slice.
+		if len(avail) >= h.maxNALBytes {
+			return nil, errors.New("Annex-B NAL exceeds safety limit")
 		}
-		if h.end-h.off > h.maxNALBytes {
-			return nil, errors.New("h264 NAL exceeds safety limit")
+		if err := h.fillMore(); err != nil {
+			return nil, err
 		}
 	}
 }
@@ -267,26 +262,32 @@ func (h *H264Reader) fillMore() error {
 		h.end = n
 	}
 
-	// Grow backing buffer if free tail space is smaller than one read chunk.
-	if len(h.buf)-h.end < h264ReadChunkBytes {
-		needed := h.end + h264ReadChunkBytes
-		newCap := len(h.buf) * 2
-		if newCap < needed {
-			newCap = needed
-		}
-		grown := make([]byte, newCap)
-		copy(grown, h.buf[h.off:h.end])
-		h.end -= h.off
-		h.off = 0
+	if len(h.buf)-h.end < h264ReadChunkBytes && len(h.buf) < h.maxNALBytes {
+		// Leave room for a full read after the doubled payload. Otherwise a
+		// start code just beyond the payload can force another doubling.
+		grown := make([]byte, min(2*len(h.buf)+h264ReadChunkBytes, h.maxNALBytes))
+		copy(grown, h.buf[:h.end])
 		h.buf = grown
 	}
 
-	n, err := h.br.Read(h.buf[h.end:])
-	if n > 0 {
-		h.end += n
-		return nil
+	// Readers may return bytes and an error together. Consume those bytes
+	// before reporting the error, and stop if a broken reader stalls.
+	for range 100 {
+		if h.readErr != nil {
+			if errors.Is(h.readErr, io.EOF) {
+				h.eof = true
+				return nil
+			}
+			return h.readErr
+		}
+		var n int
+		n, h.readErr = h.r.Read(h.buf[h.end:])
+		if n > 0 {
+			h.end += n
+			return nil
+		}
 	}
-	return err
+	return io.ErrNoProgress
 }
 
 // findAnnexBStartCode returns the offset and byte length (3 or 4) of the first

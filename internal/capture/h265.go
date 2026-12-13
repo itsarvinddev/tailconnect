@@ -36,6 +36,15 @@ func (h *H265Reader) NextFrame(displayID string, duration time.Duration) (VideoF
 	var vcl, key bool
 	var inline [3]bool
 	for {
+		if vcl {
+			header, err := h.nals.peekNextHeader(3)
+			if err != nil {
+				return VideoFrame{}, err
+			}
+			if len(header) == 0 || startsH265Frame(header) {
+				break
+			}
+		}
 		nal, err := h.nals.nextNAL()
 		if err != nil {
 			if errors.Is(err, io.EOF) && vcl {
@@ -54,10 +63,8 @@ func (h *H265Reader) NextFrame(displayID string, duration time.Duration) (VideoF
 		if isVCL && len(nal) < 3 {
 			return VideoFrame{}, errors.New("truncated HEVC slice")
 		}
-		// Parameter sets, prefix SEI and AUD belong to the next access unit.
-		if vcl && ((isVCL && nal[2]&0x80 != 0) || (typ >= 32 && typ <= 35) || typ == 39) {
-			h.nals.savedNAL = append(h.nals.savedNAL[:0], nal...)
-			break
+		if au.Len()+len(nal)+4 > h265MaxAccessUnitBytes {
+			return VideoFrame{}, errors.New("HEVC access unit exceeds safety limit")
 		}
 		if typ >= 32 && typ <= 34 {
 			i := typ - 32
@@ -68,9 +75,7 @@ func (h *H265Reader) NextFrame(displayID string, duration time.Duration) (VideoF
 			vcl = true
 			key = key || (typ >= 16 && typ <= 23) // IRAP, including IDR and CRA
 		}
-		if au.Len()+len(nal)+4 > h265MaxAccessUnitBytes {
-			return VideoFrame{}, errors.New("HEVC access unit exceeds safety limit")
-		}
+		au.Grow(len(nal) + 4)
 		au.Write(annexBStartCode4)
 		au.Write(nal)
 	}
@@ -79,6 +84,9 @@ func (h *H265Reader) NextFrame(displayID string, duration time.Duration) (VideoF
 		var prefix bytes.Buffer
 		for i, set := range h.sets {
 			if !inline[i] && len(set) > 0 {
+				if prefix.Len()+4+len(set)+len(data) > h265MaxAccessUnitBytes {
+					return VideoFrame{}, errors.New("HEVC access unit exceeds safety limit")
+				}
 				prefix.Write(annexBStartCode4)
 				prefix.Write(set)
 			}
@@ -93,6 +101,14 @@ func (h *H265Reader) NextFrame(displayID string, duration time.Duration) (VideoF
 		label = "h265"
 	}
 	return VideoFrame{DisplayID: displayID, Timestamp: time.Now(), Duration: duration, KeyFrame: key, Codec: label, Data: data}, nil
+}
+
+// HEVC parameter sets, AUD, prefix SEI and first_slice_segment_in_pic_flag
+// mark the next access unit. Continuation slices stay in this frame.
+func startsH265Frame(header []byte) bool {
+	typ := (header[0] >> 1) & 0x3f
+	return (typ <= 31 && len(header) >= 3 && header[2]&0x80 != 0) ||
+		(typ >= 32 && typ <= 35) || typ == 39
 }
 
 type encodedFrameReader interface {

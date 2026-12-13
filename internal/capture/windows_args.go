@@ -2,6 +2,7 @@ package capture
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -112,33 +113,39 @@ func supportsWindowsDDAGrab(filtersOutput string) bool {
 	return strings.Contains(strings.ToLower(filtersOutput), "ddagrab")
 }
 
-// selectWindowsH264Encoder picks the fastest available Windows H.264 encoder
-// from `ffmpeg -hide_banner -encoders` output.
-func selectWindowsH264Encoder(encodersOutput string) string {
-	lower := strings.ToLower(encodersOutput)
-	for _, enc := range []string{"h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"} {
-		if strings.Contains(lower, " "+enc+" ") || strings.Contains(lower, " "+enc+"\n") || strings.Contains(lower, " "+enc+"\r") {
-			return enc
+// FFmpeg lists every encoder compiled into its binary, including those
+// missing a device or runtime driver. Only select encoders that emit a frame.
+func selectWindowsEncoders(output string, verify func(string) bool) (h264, hevc string) {
+	available := make(map[string]bool)
+	for line := range strings.SplitSeq(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && strings.HasPrefix(fields[0], "V") {
+			available[fields[1]] = true
 		}
 	}
-	return "h264_mf"
-}
-
-// selectWindowsHEVCEncoders returns hardware candidates; availability is checked
-// by actually encoding one frame before starting a live HEVC stream.
-func selectWindowsHEVCEncoders(output string) []string {
-	var found []string
-	lower := strings.ToLower(output)
-	for _, encoder := range []string{"hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf"} {
-		for _, line := range strings.Split(lower, "\n") {
-			fields := strings.Fields(line)
-			if len(fields) >= 2 && fields[1] == encoder {
-				found = append(found, encoder)
-				break
+	firstWorking := func(candidates ...string) string {
+		for _, candidate := range candidates {
+			if available[candidate] && verify(candidate) {
+				return candidate
 			}
 		}
+		return ""
 	}
-	return found
+	return firstWorking("h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"),
+		firstWorking("hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf")
+}
+
+func windowsEncoderProbeArgs(encoder string) []string {
+	hevc := strings.HasPrefix(encoder, "hevc_")
+	// Use the live profile, low-latency and output options on a synthetic
+	// source. Some drivers initialize but reject the requested profile.
+	live := buildWindowsCaptureArgs(windowsCaptureArgSpec{
+		FPS: 30, AllowTestPattern: true, UseH264: !hevc, UseH265: hevc,
+		H264Encoder: encoder, H265Encoder: encoder,
+	})
+	args := []string{"-hide_banner", "-nostdin", "-loglevel", "error", "-abort_on", "empty_output",
+		"-f", "lavfi", "-i", "color=size=640x360:rate=30,format=nv12", "-frames:v", "1"}
+	return append(args, live[slices.Index(live, "-c:v"):]...)
 }
 
 func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
@@ -211,15 +218,7 @@ func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 	}
 
 	if !spec.UseH264 && !spec.UseH265 {
-		args = append(args,
-			"-c:v", "libvpx",
-			"-deadline", "realtime",
-			"-cpu-used", "8",
-			"-b:v", fmt.Sprintf("%dk", bitrate),
-			"-f", "ivf",
-			"pipe:1",
-		)
-		return args
+		return appendVP8Output(args, fps, bitrate, 8)
 	}
 
 	if spec.UseH265 {

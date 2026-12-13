@@ -1,13 +1,11 @@
 package signaling
 
 import (
-	"bytes"
 	"encoding/base64"
-	"encoding/json"
-	"errors"
 	"io"
 
 	"github.com/itsarvinddev/tailassist/internal/clipboard"
+	"github.com/itsarvinddev/tailassist/internal/protocol"
 )
 
 const maxClipboardJSONBytes = (clipboard.MaxPlatformBytes+2)/3*4 + 4096
@@ -22,19 +20,7 @@ func decodeClipboardJSON(body io.Reader, target any) error {
 	if len(raw) > maxClipboardJSONBytes {
 		return clipboard.ErrPayloadTooLarge
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(target); err != nil {
-		return err
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-		if err != nil {
-			return err
-		}
-		return errors.New("clipboard request must contain one JSON value")
-	}
-	return nil
+	return protocol.DecodeJSON(raw, target)
 }
 
 func decodeClipboardContent(value string) ([]byte, error) {

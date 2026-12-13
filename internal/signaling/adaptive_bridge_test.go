@@ -233,3 +233,116 @@ func TestMediaPathCongestedIgnoresIdleBitrateAndRelayedHealthyLinks(t *testing.T
 		t.Fatal("packet loss >= 4% should trigger screen-share congestion pacing")
 	}
 }
+
+func TestExpiredRoomRejectsMessagesAndReleasesOnlyItsResources(t *testing.T) {
+	now := time.Now().UTC()
+	m := NewManager(ManagerConfig{Now: func() time.Time { return now }})
+	capturer := &fakeCapturer{running: true}
+	s := NewServer(ServerConfig{Manager: m, Capturer: capturer, EnableRTC: true, Injector: &recordingLocalInjector{}})
+	t.Cleanup(func() { _ = s.Close() })
+	s.stopAdaptiveLoop() // advance the manager clock deterministically
+	a, err := m.CreateRoom(protocol.CreateRoomRequest{TTLMinutes: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.CreateRoom(protocol.CreateRoomRequest{TTLMinutes: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pa := approvedClipboardPeer(t, s, a, "A", true)
+	pb := approvedClipboardPeer(t, s, b, "B", true)
+	client := captureClipboardClient(t, s, a.ID, pa.ID)
+	if _, err := s.issueParticipantSession(a.ID, pa.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.appendChatMessage(a.ID, protocol.ChatMessage{RoomID: a.ID, Body: "private"})
+	s.clipboardHistory = []protocol.ClipboardEvent{{RoomID: a.ID}, {RoomID: b.ID}}
+	now = a.ExpiresAt
+	if m.ActiveRoomCount() != 1 || len(m.ListRooms()) != 1 || m.isApproved(a.ID, pa.ID) {
+		t.Fatal("room was still active at its exact deadline")
+	}
+	if err := s.rtc.Router().Route(t.Context(), a.ID, pa.ID, rtc.ChannelChat, []byte(`{"body":"late"}`)); err == nil {
+		t.Fatal("expired room accepted a message before periodic cleanup")
+	}
+	s.expireRooms(t.Context())
+	s.expireRooms(t.Context())
+	if s.inputGuard.CanInject(pa.ID) || !s.inputGuard.CanInject(pb.ID) || !capturer.IsRunning() {
+		t.Fatal("expiry did not isolate the two rooms' live resources")
+	}
+	if len(client.send) != 1 || !(<-client.send).disconnect || len(s.participantSessions) != 0 || len(s.chatByRoom[a.ID]) != 0 {
+		t.Fatal("expired socket, session or chat history retained")
+	}
+	if len(s.clipboardHistory) != 1 || s.clipboardHistory[0].RoomID != b.ID {
+		t.Fatal("incorrect clipboard history after expiry")
+	}
+	now = b.ExpiresAt
+	s.expireRooms(t.Context())
+	if capturer.IsRunning() || s.inputGuard.CanInject(pb.ID) || len(m.expiredRoomIDs()) != 0 {
+		t.Fatal("last room did not release resources")
+	}
+}
+
+func TestAdaptiveSharedCaptureIncludesSteadyRoomAndRecoversOnLeave(t *testing.T) {
+	s, capturer := newAdaptiveServer(t)
+	s.stopAdaptiveLoop()
+	for _, roomID := range []string{"constrained", "fast"} {
+		peer, err := rtc.NewPionPeerSession(rtc.PionPeerConfig{PeerID: roomID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = peer.Close() })
+		offer, err := peer.CreateOffer(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.rtc.HandleOffer(t.Context(), roomID, roomID, offer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.applyManualQualityOverride("constrained", "low", time.Now())
+	if err := s.startCapture(protocol.StartCaptureRequest{DisplayID: "display-0", TargetFPS: 30}, true); err != nil {
+		t.Fatal(err)
+	}
+	s.evaluateAdaptive()
+	if got, _ := capturer.lastStart(); got.TargetFPS != rtc.Profile720p15.TargetFPS {
+		t.Fatalf("steady low profile was ignored: %+v", got)
+	}
+	s.rtc.RemovePeer("constrained", "constrained")
+	s.evaluateAdaptive()
+	if got, _ := capturer.lastStart(); got.TargetFPS != rtc.Profile720p15.TargetFPS {
+		t.Fatal("cooldown bypassed")
+	}
+	elapse := func() {
+		s.adaptiveMu.Lock()
+		s.lastCaptureTune = time.Now().Add(-2 * adaptiveCaptureTuneInterval)
+		s.adaptiveMu.Unlock()
+	}
+	elapse()
+	s.evaluateAdaptive()
+	if got, _ := capturer.lastStart(); got.TargetFPS != rtc.Profile4K60.TargetFPS {
+		t.Fatalf("remaining room did not recover after cooldown: %+v", got)
+	}
+	starts := len(capturer.starts)
+	elapse()
+	s.evaluateAdaptive()
+	if len(capturer.starts) != starts {
+		t.Fatal("steady encoder restarted unnecessarily")
+	}
+}
+
+func TestExplicitPatternMaintainsRequestedRate(t *testing.T) {
+	s, capturer := newAdaptiveServer(t)
+	s.stopAdaptiveLoop()
+	req := protocol.StartCaptureRequest{AllowTestPattern: true, TargetFPS: 12, BitrateKbps: 1400}
+	if err := s.startCapture(req, true); err != nil {
+		t.Fatal(err)
+	}
+	s.tuneNativeCapture(rtc.Profile4K60, time.Now(), false)
+	if got, ok := capturer.lastStart(); !ok || len(capturer.starts) != 1 || got.TargetFPS != 12 || got.BitrateKbps != 1400 {
+		t.Fatal("automatic quality switch restarted the calibration stream")
+	}
+	s.tuneNativeCapture(rtc.Profile720p15, time.Now(), true)
+	if got, ok := capturer.lastStart(); !ok || got.TargetFPS != rtc.Profile720p15.TargetFPS || !got.AllowTestPattern {
+		t.Fatal("manual override must preserve synthetic input")
+	}
+}

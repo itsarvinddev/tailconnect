@@ -92,6 +92,43 @@ func (s *Server) isSelfTailnetIP(ip net.IP) bool {
 	return false
 }
 
+// isSelfLogin reports whether login is the embedded node's own login. The
+// operator-configured allowlist does not count: Remote unlock is for the
+// owner's own account only.
+func (s *Server) isSelfLogin(login string) bool {
+	candidate := strings.ToLower(strings.TrimSpace(login))
+	if candidate == "" || s.node == nil {
+		return false
+	}
+	self := strings.ToLower(strings.TrimSpace(s.node.Status().SelfLogin))
+	return self != "" && candidate == self
+}
+
+// isOwnerRequest reports whether a host request comes from the owner at the
+// host itself or from a device signed in to the owner's own login. A Direct
+// Network or Tailcat administrator and an extra configured login are hosts,
+// but not the owner.
+func (s *Server) isOwnerRequest(r *http.Request) bool {
+	allowed, actor := s.isHostRequest(r)
+	if !allowed || directnet.IsDirectRequest(r) || tailcatp2p.IsTailcatRequest(r) {
+		return false
+	}
+	return actor == "host@loopback" || actor == "host@self" || s.isSelfLogin(actor)
+}
+
+// grantExplicitControl records the host's explicit control approval. Only
+// the owner's own approval can later authorize Remote unlock. Callers work
+// out owner (isOwnerRequest, which can wait on the network) before they
+// change the room, so the grant follows the room change without a gap that
+// a concurrent revocation could fall into.
+func (s *Server) grantExplicitControl(owner bool, participantID string) {
+	if owner {
+		s.inputGuard.Grant(participantID)
+		return
+	}
+	s.inputGuard.GrantRemoteApproved(participantID)
+}
+
 // isAllowedHostLogin compares a WhoIs login against the node's own login and
 // the operator-configured allowlist, case-insensitively.
 func (s *Server) isAllowedHostLogin(login string) bool {

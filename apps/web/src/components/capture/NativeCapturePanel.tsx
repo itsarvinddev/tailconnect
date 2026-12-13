@@ -2,7 +2,11 @@ import type { CaptureStatusResponse } from '@tailassist/protocol';
 import { Monitor, Play, RefreshCw, Square, Volume2, VolumeX } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../../lib/api';
-import { computeMonitorLayout, formatDisplaySummary } from '../../lib/displays';
+import {
+  computeMonitorLayout,
+  formatDisplaySummary,
+  nextDisplaySelection,
+} from '../../lib/displays';
 
 const FPS_OPTIONS = [15, 30, 60];
 const CODEC_OPTIONS: Array<{ value: 'auto' | 'h264' | 'vp8'; label: string }> = [
@@ -17,8 +21,10 @@ const CODEC_OPTIONS: Array<{ value: 'auto' | 'h264' | 'vp8'; label: string }> = 
  * multi-monitor selection and desktop audio loopback + echo exclusion controls.
  */
 export function NativeCapturePanel() {
-  const [status, setStatus] = useState<CaptureStatusResponse | null>(null);
-  const [displayId, setDisplayId] = useState('display-0');
+  const [{ status, displayId }, setCapture] = useState<{
+    status: CaptureStatusResponse | null;
+    displayId: string;
+  }>({ status: null, displayId: 'display-0' });
   const [fps, setFps] = useState(30);
   const [codec, setCodec] = useState<'auto' | 'h264' | 'vp8'>('auto');
   const [audioEnabled, setAudioEnabled] = useState(true);
@@ -29,12 +35,10 @@ export function NativeCapturePanel() {
   const refresh = useCallback(async () => {
     try {
       const next = await api.getCaptureStatus();
-      setStatus(next);
-      setDisplayId((current) => {
-        if (next.streaming && next.active_display_id) return next.active_display_id;
-        if (next.displays.some((d) => d.id === current)) return current;
-        return next.active_display_id || next.displays[0]?.id || current;
-      });
+      setCapture((prev) => ({
+        status: next,
+        displayId: nextDisplaySelection(prev.displayId, prev.status?.active_display_id, next),
+      }));
     } catch {
       // Transient failure; the next poll retries.
     }
@@ -66,8 +70,7 @@ export function NativeCapturePanel() {
           allow_test_pattern: status?.display_server === 'headless',
           reset_portal_token: opts?.resetPortalToken ?? false,
         });
-        setStatus(next);
-        setDisplayId(next.active_display_id ?? targetDisplayId);
+        setCapture({ status: next, displayId: next.active_display_id ?? targetDisplayId });
         const picked = next.displays.find(
           (d) => d.id === (next.active_display_id ?? targetDisplayId),
         );
@@ -91,7 +94,7 @@ export function NativeCapturePanel() {
     setNotice(null);
     try {
       const next = await api.stopCapture();
-      setStatus(next);
+      setCapture((prev) => ({ ...prev, status: next }));
       setNotice('Native capture stopped');
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Capture stop failed');
@@ -101,12 +104,17 @@ export function NativeCapturePanel() {
   }, [busy]);
 
   const streaming = status?.streaming ?? false;
+  const recovering = status?.recovering ?? false;
+  const canStop = streaming || recovering;
   const isWayland = status?.display_server === 'wayland';
   const displays = status?.displays ?? [];
+  const selectedAvailable =
+    !!displayId &&
+    (status?.display_server !== 'quartz' || displays.some((d) => d.id === displayId));
   const layout = useMemo(() => computeMonitorLayout(displays), [displays]);
 
   const handleTileClick = (id: string) => {
-    setDisplayId(id);
+    setCapture((prev) => ({ ...prev, displayId: id }));
     if (streaming && id !== status?.active_display_id) {
       void startWith(id, { resetPortalToken: isWayland });
     }
@@ -125,7 +133,9 @@ export function NativeCapturePanel() {
               ? displays.length > 1
                 ? 'Click display to switch'
                 : 'Live capture'
-              : 'Select target'}
+              : recovering
+                ? 'Waiting for the selected display'
+                : 'Select target'}
           </span>
         </div>
 
@@ -203,7 +213,9 @@ export function NativeCapturePanel() {
           </div>
         ) : (
           <div className="rounded-md border border-line bg-inset px-3 py-4 text-center text-[11px] text-ink-3">
-            Detecting host displays...
+            {status?.display_server === 'quartz'
+              ? 'No shareable displays'
+              : 'Detecting host displays...'}
           </div>
         )}
       </div>
@@ -329,15 +341,15 @@ export function NativeCapturePanel() {
       <div className="space-y-2">
         <button
           type="button"
-          disabled={busy || (status !== null && !status.capture_ready && !streaming)}
-          onClick={() => void (streaming ? stop() : startWith(displayId))}
+          disabled={busy || (!canStop && (!status?.capture_ready || !selectedAvailable))}
+          onClick={() => void (canStop ? stop() : startWith(displayId))}
           className={`flex h-8 w-full items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition disabled:opacity-50 ${
-            streaming
+            canStop
               ? 'bg-danger-soft text-danger-text hover:bg-danger hover:text-white'
               : 'ta-primary-shadow bg-accent text-accent-ink hover:bg-accent-hover'
           }`}
         >
-          {streaming ? (
+          {canStop ? (
             <>
               <Square className="h-3 w-3" />
               Stop Native Capture

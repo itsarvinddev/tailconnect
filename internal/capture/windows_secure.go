@@ -316,7 +316,10 @@ func (c *serviceAwareCapturer) startSecure(ctx context.Context, gen uint64, opts
 		return fmt.Errorf("secure desktop capture supports SDR only")
 	}
 	useHEVC := codec == "h265"
-	useH264 := codec == "h264" || codec == "" || codec == "auto"
+	useH264 := codec == "h264" || ((codec == "" || codec == "auto") && h264 != "")
+	if useH264 && h264 == "" {
+		return fmt.Errorf("H.264 encoder unavailable")
+	}
 	if useHEVC && h265 == "" {
 		return fmt.Errorf("HEVC encoder unavailable")
 	}
