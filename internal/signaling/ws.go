@@ -366,7 +366,7 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.requireParticipantSession(w, r, roomID, participantID) {
+	if actorID != hostParticipantID && !s.requireParticipantSession(w, r, roomID, participantID) {
 		return
 	}
 

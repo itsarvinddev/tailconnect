@@ -13,6 +13,29 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 )
 
+func sessionQuery(t *testing.T, s *Server, roomID, participantID string) string {
+	t.Helper()
+	token, err := s.issueParticipantSession(roomID, participantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "&session_token=" + token
+}
+
+func TestUnboundParticipantCannotOpenTransport(t *testing.T) {
+	s, _ := newAuthzServer(t, nodeReturning(""))
+	roomID, peer := approvedController(t, s)
+	s.forgetParticipantSession(roomID, peer)
+	room, _ := s.manager.GetRoom(roomID)
+	r := participantRequest(room, peer, "")
+	r.Header.Set("Upgrade", "websocket")
+	w := httptest.NewRecorder()
+	s.handleRoomWS(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Fatal("transport accepted an unbound identity")
+	}
+}
+
 func joinCredentialFixture(t *testing.T, s *Server, room protocol.Room, name string) protocol.JoinRoomResponse {
 	t.Helper()
 	body, _ := json.Marshal(protocol.JoinRoomRequest{Token: room.Token, PIN: room.PIN, DisplayName: name, Role: protocol.RoleGuest})

@@ -331,13 +331,13 @@ func TestAuditHigh_WSBlocksClientForgedServerAuthorityEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	aliceConn, _, err := websocket.Dial(ctx, wsBase+"/api/rooms/"+room.ID+"/ws?participant_id="+alice.ID+"&token="+room.Token, nil)
+	aliceConn, _, err := websocket.Dial(ctx, wsBase+"/api/rooms/"+room.ID+"/ws?participant_id="+alice.ID+"&token="+room.Token+sessionQuery(t, srv, room.ID, alice.ID), nil)
 	if err != nil {
 		t.Fatalf("dial alice: %v", err)
 	}
 	defer func() { _ = aliceConn.Close(websocket.StatusNormalClosure, "done") }()
 
-	bobConn, _, err := websocket.Dial(ctx, wsBase+"/api/rooms/"+room.ID+"/ws?participant_id="+bob.ID+"&token="+room.Token, nil)
+	bobConn, _, err := websocket.Dial(ctx, wsBase+"/api/rooms/"+room.ID+"/ws?participant_id="+bob.ID+"&token="+room.Token+sessionQuery(t, srv, room.ID, bob.ID), nil)
 	if err != nil {
 		t.Fatalf("dial bob: %v", err)
 	}

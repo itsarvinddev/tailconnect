@@ -85,7 +85,8 @@ func TestRemoteProxy_AppToAppHTTPAndWSAndSecurityGuards(t *testing.T) {
 		t.Fatalf("proxied join status = %d, want 200 or 202", jResp.StatusCode)
 	}
 	var joined struct {
-		Participant struct {
+		SessionToken string `json:"session_token"`
+		Participant  struct {
 			ID string `json:"id"`
 		} `json:"participant"`
 	}
@@ -97,7 +98,7 @@ func TestRemoteProxy_AppToAppHTTPAndWSAndSecurityGuards(t *testing.T) {
 	}
 
 	wsURL := strings.Replace(localHTTP.URL, "http://", "ws://", 1) +
-		probe.ProxyPrefix + "/api/rooms/" + room.ID + "/ws?participant_id=" + joined.Participant.ID + "&token=" + room.Token
+		probe.ProxyPrefix + "/api/rooms/" + room.ID + "/ws?participant_id=" + joined.Participant.ID + "&token=" + room.Token + "&session_token=" + joined.SessionToken
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	wsConn, _, err := websocket.Dial(ctx, wsURL, nil)

@@ -88,7 +88,7 @@ func TestAnnotationValidationAndAntiSpoofingBroadcast(t *testing.T) {
 	}
 	defer func() { _ = hostConn.Close(websocket.StatusNormalClosure, "") }()
 
-	guestConn, _, err := websocket.Dial(ctx, wsBase+"/api/rooms/"+room.ID+"/ws?participant_id="+guest.ID+"&token="+room.Token, nil)
+	guestConn, _, err := websocket.Dial(ctx, wsBase+"/api/rooms/"+room.ID+"/ws?participant_id="+guest.ID+"&token="+room.Token+sessionQuery(t, srv, room.ID, guest.ID), nil)
 	if err != nil {
 		t.Fatalf("dial guest ws: %v", err)
 	}

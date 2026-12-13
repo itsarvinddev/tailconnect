@@ -67,21 +67,29 @@ func (s *Server) issueParticipantSession(roomID, participantID string) (string, 
 }
 
 func (s *Server) requireParticipantSession(w http.ResponseWriter, r *http.Request, roomID, participantID string) bool {
+	return s.checkParticipantSession(w, r, roomID, participantID, true)
+}
+
+// Non-host transports can outlive the approval they connected under. Even
+// host callers must prove the identity that may receive a later grant.
+func (s *Server) checkParticipantSession(w http.ResponseWriter, r *http.Request, roomID, participantID string, transport bool) bool {
 	s.participantSessionMu.RLock()
 	entry, issued := s.participantSessions[participantSessionKey(roomID, participantID)]
 	s.participantSessionMu.RUnlock()
 	// Internal Manager-only participants have no HTTP-issued credential. This
 	// preserves trusted local integrations and fixtures; every HTTP join binds
 	// its participant before the caller receives a successful response.
-	if !issued {
+	if !transport && !issued {
 		return true
 	}
-	if trusted, _ := s.isHostRequest(r); trusted {
-		// A host administrator needs no participant credential, except to
-		// act as a participant who may unlock this computer: that takes the
-		// participant's own credential or the owner.
-		if !s.inputGuard.HoldsUnlockGrant(canonicalActorID(participantID)) || s.isOwnerRequest(r) {
-			return true
+	if !transport {
+		if trusted, _ := s.isHostRequest(r); trusted {
+			// A host administrator needs no participant credential, except to
+			// act as a participant who may unlock this computer: that takes the
+			// participant's own credential or the owner.
+			if !s.inputGuard.HoldsUnlockGrant(canonicalActorID(participantID)) || s.isOwnerRequest(r) {
+				return true
+			}
 		}
 	}
 	token := strings.TrimSpace(r.URL.Query().Get("session_token"))

@@ -244,7 +244,7 @@ func (s *Server) requireApprovedRoomParticipant(w http.ResponseWriter, r *http.R
 		}
 		return room, participant, true
 	}
-	if !s.requireParticipantSession(w, r, roomID, pid) {
+	if !s.checkParticipantSession(w, r, roomID, pid, false) {
 		return protocol.Room{}, protocol.Participant{}, false
 	}
 	return room, participant, true

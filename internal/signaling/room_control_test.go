@@ -302,7 +302,7 @@ func TestPeerScreenPublisherWebSocketAuthz(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ApproveParticipant failed: %v", err)
 	}
-	conn, _, err := websocket.Dial(ctx, wsBase+"/api/rooms/"+room.ID+"/ws?participant_id="+rtc.PeerScreenPublisherPrefix+pending.ID+"&token="+room.Token, &websocket.DialOptions{
+	conn, _, err := websocket.Dial(ctx, wsBase+"/api/rooms/"+room.ID+"/ws?participant_id="+rtc.PeerScreenPublisherPrefix+pending.ID+"&token="+room.Token+sessionQuery(t, srv, room.ID, pending.ID), &websocket.DialOptions{
 		HTTPHeader: http.Header{"Origin": {ts.URL}},
 	})
 	if err != nil {
@@ -774,7 +774,7 @@ func TestHostCloseRoomDeliversRoomClosedEnvelope(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(ctx, wsBase+"/api/rooms/"+room.ID+"/ws?participant_id="+peer.ID+"&token="+room.Token, &websocket.DialOptions{
+	conn, _, err := websocket.Dial(ctx, wsBase+"/api/rooms/"+room.ID+"/ws?participant_id="+peer.ID+"&token="+room.Token+sessionQuery(t, srv, room.ID, peer.ID), &websocket.DialOptions{
 		HTTPHeader: http.Header{"Origin": {ts.URL}},
 	})
 	if err != nil {

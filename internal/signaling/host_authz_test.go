@@ -281,6 +281,13 @@ func wsRequest(t *testing.T, srv *Server, room protocol.Room, participantID, rem
 	req := httptest.NewRequest(http.MethodGet,
 		"/api/rooms/"+room.ID+"/ws?participant_id="+participantID+"&token="+room.Token, nil)
 	req.RemoteAddr = remote
+	if canonicalActorID(participantID) != hostParticipantID {
+		token, err := srv.issueParticipantSession(room.ID, participantID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Participant-Session", token)
+	}
 	req.Header.Set("Upgrade", "websocket")
 	req.Header.Set("Connection", "Upgrade")
 	rec := httptest.NewRecorder()

@@ -475,9 +475,7 @@ func TestApprovalBlocksLockScreenCapture(t *testing.T) {
 	}
 }
 
-// A host administrator needs the participant's own credential to act as a
-// participant who may unlock. The owner, and ordinary participants, are
-// unaffected.
+// A later grant must never elevate an impersonating transport.
 func TestAdministratorCannotStandInForUnlockParticipant(t *testing.T) {
 	for _, tc := range []struct {
 		name, login string
@@ -485,8 +483,8 @@ func TestAdministratorCannotStandInForUnlockParticipant(t *testing.T) {
 		allowed     bool
 	}{
 		{"administrator, unlock participant", malloryLogin, true, false},
-		{"administrator, ordinary participant", malloryLogin, false, true},
-		{"owner, unlock participant", ownerLogin, true, true},
+		{"administrator, ordinary participant", malloryLogin, false, false},
+		{"owner, unlock participant", ownerLogin, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := newAuthzServer(t, nodeReturning(tc.login), malloryLogin)
