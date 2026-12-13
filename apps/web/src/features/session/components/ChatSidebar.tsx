@@ -11,6 +11,7 @@ import {
 import { TransferItemCard } from './TransferItemCard';
 
 export interface ChatSidebarProps {
+  filesOnly: boolean;
   isHost: boolean;
   viewerRoomId: string;
   viewerParticipantId: string;

@@ -11,7 +11,17 @@ import type { DroppedFile } from '../../lib/dropEntries';
 import { isPreviewImage } from '../../lib/transferPreview';
 import type { WebRTCSessionSnapshot } from '../../lib/webrtc';
 
-export type DrawerTab = 'activity' | 'people' | 'capture' | 'meet' | null;
+export type DrawerTab =
+  | 'activity'
+  | 'people'
+  | 'files'
+  | 'capture'
+  | 'displays'
+  | 'services'
+  | 'meet'
+  | 'stats'
+  | 'more'
+  | null;
 
 export type UnifiedActivityItem =
   | { kind: 'chat'; id: string; sortTs: number; msg: ChatMessage }

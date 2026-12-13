@@ -2,12 +2,16 @@ import {
   Camera,
   CircleDot,
   Crosshair,
+  Ellipsis,
   Expand,
   EyeOff,
   Focus,
+  Folder,
   KeyRound,
   LayoutGrid,
+  type LucideIcon,
   Maximize2,
+  MessageSquare,
   Mic,
   MicOff,
   Minimize2,
@@ -16,21 +20,27 @@ import {
   MonitorUp,
   MousePointer2,
   PenTool,
+  PhoneOff,
   RotateCcw,
   Scaling,
   Square,
   Trash2,
   Undo2,
+  Users,
   Video,
   VideoOff,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { type ReactNode, useLayoutEffect, useRef } from 'react';
+import { Button } from '../../../components/ui/Button';
 import type { AnnotationTool } from '../../../lib/annotations';
 import type { I18n } from '../../../lib/i18n';
 import type { StageViewMode } from '../../../lib/meetLayout';
-import { formatRecordingDuration, isSessionRecordingSupported } from '../../../lib/recorder';
+import { isSessionRecordingSupported } from '../../../lib/recorder';
 import type { MeetLocalState } from '../../../lib/webrtc';
+import type { DrawerTab } from '../sessionHelpers';
+import { SessionPanel } from './SessionPanel';
 
 export interface FloatingControlDockProps {
   isHost: boolean;
@@ -49,7 +59,13 @@ export interface FloatingControlDockProps {
   fitMode: 'fit' | 'native';
   stageView: StageViewMode;
   isRecording: boolean;
-  recordingSec: number;
+  drawer: DrawerTab;
+  onOpen: (tab: DrawerTab) => void;
+  moreActions: ReactNode;
+  isDirectRemote: boolean;
+  activityBadge: number;
+  peopleBadge: number;
+  filesBadge: number;
   qualityOverride: string;
   /** Shows "Match my screen" (the host still authorizes every request). */
   displayMatchAvailable?: boolean;
@@ -109,7 +125,13 @@ export function FloatingControlDock({
   fitMode,
   stageView,
   isRecording,
-  recordingSec,
+  drawer,
+  onOpen,
+  moreActions,
+  isDirectRemote,
+  activityBadge,
+  peopleBadge,
+  filesBadge,
   qualityOverride,
   displayMatchAvailable = false,
   displayMatchBusy = false,
@@ -144,395 +166,360 @@ export function FloatingControlDock({
   onEndSession,
   onLeaveSession,
 }: FloatingControlDockProps) {
+  // Measure the current set of translated actions, including late font loads.
+  const toolbar = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const row = toolbar.current;
+    const actions = row?.firstElementChild;
+    if (!row || !actions) return;
+    const fit = () => {
+      row.removeAttribute('data-compact');
+      if (actions.scrollWidth > actions.clientWidth) row.setAttribute('data-compact', '');
+    };
+    fit();
+    const observer = new MutationObserver(fit);
+    observer.observe(row, { childList: true, subtree: true, characterData: true });
+    window.addEventListener('resize', fit);
+    document.fonts?.addEventListener('loadingdone', fit);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', fit);
+      document.fonts?.removeEventListener('loadingdone', fit);
+    };
+  }, []);
+  const mic = {
+    icon: meetLocal.micOn ? Mic : MicOff,
+    label: t('meet.mic'),
+    hint: t(meetLocal.micOn ? 'call.mute' : 'call.unmute'),
+    active: meetLocal.micOn,
+    onClick: onToggleMic,
+  };
+  const cam = {
+    icon: meetLocal.camOn ? Video : VideoOff,
+    label: t('meet.cam'),
+    hint: t(meetLocal.camOn ? 'call.camOff' : 'call.camOn'),
+    active: meetLocal.camOn,
+    onClick: onToggleCam,
+  };
+  const privacyLabel = t(
+    privacyScreenEnabled ? 'session.privacyScreenDisable' : 'session.privacyScreenEnable',
+  );
+  const privacyHint = privacyScreenBusy
+    ? t('common.loading')
+    : privacyScreenHint
+      ? `${privacyLabel} — ${privacyScreenHint}`
+      : privacyLabel;
+  const close = () => onOpen(null);
+  const act = (fn: () => void) => () => {
+    fn();
+    close();
+  };
   return (
-    <div
-      data-touch-ui="true"
-      role="toolbar"
-      aria-label="Meeting controls"
-      onPointerDown={(e) => e.stopPropagation()}
-      onPointerMove={(e) => e.stopPropagation()}
-      onPointerUp={(e) => e.stopPropagation()}
-      className="ta-dock-shadow absolute bottom-3.5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-[10px] border border-line-strong bg-dock p-1 backdrop-blur-md"
-    >
-      <button
-        type="button"
-        aria-label={meetLocal.micOn ? 'Mute microphone' : 'Unmute microphone'}
-        title={meetLocal.micOn ? 'Mute mic' : 'Unmute mic'}
-        onClick={onToggleMic}
-        className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-          meetLocal.micOn
-            ? 'bg-accent-soft text-accent-text'
-            : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-        }`}
+    <>
+      <div
+        data-touch-ui
+        data-chrome
+        ref={toolbar}
+        role="toolbar"
+        aria-label={t('call.controls')}
+        className="absolute bottom-[var(--dock-offset)] left-1/2 z-30 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-2"
       >
-        {meetLocal.micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
-      </button>
-
-      <button
-        type="button"
-        aria-label={meetLocal.camOn ? 'Turn camera off' : 'Turn camera on'}
-        title={meetLocal.camOn ? 'Turn camera off' : 'Turn camera on'}
-        onClick={onToggleCam}
-        className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-          meetLocal.camOn
-            ? 'bg-accent-soft text-accent-text'
-            : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-        }`}
-      >
-        {meetLocal.camOn ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
-      </button>
-
-      <button
-        type="button"
-        disabled={shareStarting}
-        onClick={onToggleShare}
-        className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition disabled:opacity-50 ${
-          isMeSharing
-            ? 'bg-live-soft text-live-text hover:bg-surface-hover'
-            : 'ta-primary-shadow bg-accent text-accent-ink hover:bg-accent-hover'
-        }`}
-      >
-        {isMeSharing ? (
-          <>
-            <MonitorOff className="h-3.5 w-3.5" />
-            Stop Share
-          </>
-        ) : (
-          <>
-            <MonitorUp className="h-3.5 w-3.5" />
-            {shareStarting ? 'Starting…' : 'Share Screen'}
-          </>
-        )}
-      </button>
-
-      {isMeSharing && otherMembersCount > 0 && myCanBeControlled && (
-        <button
-          type="button"
-          onClick={onToggleControlAction}
-          className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition ${
-            anyControlGranted
-              ? 'bg-warn text-black hover:brightness-110'
-              : 'border border-line-strong bg-surface text-ink hover:bg-surface-hover'
-          }`}
-        >
-          <MousePointer2 className="h-3.5 w-3.5" />
-          {anyControlGranted ? 'Stop Control' : 'Allow Control'}
-        </button>
-      )}
-
-      <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
-
-      {isSomeoneElseSharing && (
-        <button
-          type="button"
-          aria-label={audioMuted ? 'Unmute shared audio' : 'Mute shared audio'}
-          title={audioMuted ? 'Unmute shared audio' : 'Mute shared audio'}
-          onClick={onToggleAudioMuted}
-          className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-            audioMuted
-              ? 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-              : 'bg-accent-soft text-accent-text'
-          }`}
-        >
-          {audioMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-        </button>
-      )}
-
-      {Boolean(activeSharerId) && (
-        <>
-          <button
-            type="button"
-            aria-label={t('annotate.laser')}
-            title={t('annotate.laser')}
-            onClick={() => onToggleAnnotationTool('laser')}
-            className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-              annotationTool === 'laser'
-                ? 'bg-accent-soft text-accent-text'
-                : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-            }`}
-          >
-            <Crosshair className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            aria-label={t('annotate.draw')}
-            title={t('annotate.draw')}
-            onClick={() => onToggleAnnotationTool('pen')}
-            className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-              annotationTool === 'pen'
-                ? 'bg-accent-soft text-accent-text'
-                : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-            }`}
-          >
-            <PenTool className="h-3.5 w-3.5" />
-          </button>
-        </>
-      )}
-
-      {(annotationTool !== 'off' || hasAnnotationContent) && (
-        <>
-          <button
-            type="button"
-            aria-label="Cycle annotation color"
-            title="Cycle annotation color"
-            onClick={onCycleAnnotationColor}
-            className="inline-flex h-8 w-7 items-center justify-center rounded-md transition hover:bg-surface-hover"
-          >
-            <span
-              className="h-3 w-3 rounded-full ring-1 ring-white/40"
-              style={{ backgroundColor: annotationColor }}
-            />
-          </button>
-          <button
-            type="button"
-            aria-label={t('annotate.undo')}
-            title={t('annotate.undo')}
-            onClick={onUndoAnnotation}
-            className="inline-flex h-8 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
-          >
-            <Undo2 className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            aria-label={t('annotate.clear')}
-            title={t('annotate.clear')}
-            onClick={onClearAnnotations}
-            className="inline-flex h-8 w-7 items-center justify-center rounded-md text-ink-2 transition hover:bg-danger-soft hover:text-danger-text"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
-        </>
-      )}
-
-      {isSomeoneElseSharing && (
-        <button
-          type="button"
-          aria-label="Toggle fit mode"
-          title={fitMode === 'fit' ? t('session.nativePixels') : t('session.fitToScreen')}
-          onClick={onToggleFitMode}
-          className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-            fitMode === 'native'
-              ? 'bg-accent-soft text-accent-text'
-              : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-          }`}
-        >
-          <Expand className="h-3.5 w-3.5" />
-        </button>
-      )}
-
-      <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
-
-      <button
-        type="button"
-        aria-label={t('stage.grid')}
-        aria-pressed={stageView === 'grid'}
-        title={t('stage.grid')}
-        onClick={() => onSelectStageView('grid')}
-        className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-          stageView === 'grid'
-            ? 'bg-accent-soft text-accent-text'
-            : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-        }`}
-      >
-        <LayoutGrid className="h-3.5 w-3.5" />
-      </button>
-
-      <button
-        type="button"
-        aria-label={t('stage.spotlight')}
-        aria-pressed={stageView === 'spotlight'}
-        title={t('stage.spotlight')}
-        onClick={() => onSelectStageView('spotlight')}
-        className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-          stageView === 'spotlight'
-            ? 'bg-accent-soft text-accent-text'
-            : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-        }`}
-      >
-        <Focus className="h-3.5 w-3.5" />
-      </button>
-
-      {Boolean(activeSharerId) && (
-        <button
-          type="button"
-          aria-label={t('stage.screen')}
-          aria-pressed={stageView === 'screen'}
-          title={t('stage.screen')}
-          onClick={() => onSelectStageView('screen')}
-          className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-            stageView === 'screen'
-              ? 'bg-accent-soft text-accent-text'
-              : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-          }`}
-        >
-          <Monitor className="h-3.5 w-3.5" />
-        </button>
-      )}
-
-      {Boolean(activeSharerId) && isSessionRecordingSupported() && (
-        <button
-          type="button"
-          aria-label={isRecording ? t('record.stop') : t('record.start')}
-          title={isRecording ? t('record.stop') : t('record.start')}
-          onClick={onToggleRecording}
-          className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition ${
-            isRecording
-              ? 'bg-danger-soft text-danger-text'
-              : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-          }`}
-        >
-          {isRecording ? (
+        <div className="ta-glass flex min-w-0 items-center gap-0.5 overflow-x-auto overscroll-contain rounded-full p-2 [scrollbar-width:none]">
+          {!isDirectRemote && (
             <>
-              <Square className="h-3 w-3 fill-current" />
-              <span className="font-mono tabular-nums">
-                {formatRecordingDuration(recordingSec)}
-              </span>
+              <Action {...mic} />
+              <Action {...cam} />
             </>
-          ) : (
-            <CircleDot className="h-3.5 w-3.5" />
           )}
-        </button>
-      )}
-
-      {Boolean(activeSharerId) && (
-        <button
-          type="button"
-          aria-label={t('shot.capture')}
-          title={t('shot.capture')}
-          onClick={onTakeScreenshot}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
-        >
-          <Camera className="h-3.5 w-3.5" />
-        </button>
-      )}
-
-      {!isHost && isSomeoneElseSharing && activeSharerId === 'p_host' && (
-        <select
-          aria-label={t('quality.label')}
-          title={t('quality.label')}
-          value={qualityOverride || 'auto'}
-          onChange={(e) => onQualityOverrideChange(e.target.value)}
-          className="h-7 rounded border border-line-strong bg-surface px-1.5 text-[11px] font-medium text-ink-2 focus:border-accent focus:outline-none"
-        >
-          <option value="auto">{t('quality.auto')}</option>
-          <option value="ultra">{t('quality.ultra')}</option>
-          <option value="high">{t('quality.high')}</option>
-          <option value="balanced">{t('quality.balanced')}</option>
-          <option value="saver">{t('quality.saver')}</option>
-          <option value="low">{t('quality.low')}</option>
-          <option value="clarity">{t('quality.clarity')}</option>
-        </select>
-      )}
-
-      {displayMatchAvailable && onMatchScreen && (
-        <button
-          type="button"
-          disabled={displayMatchBusy}
-          aria-label={t('session.matchScreen')}
-          title={t('session.matchScreen')}
-          onClick={onMatchScreen}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink disabled:opacity-50"
-        >
-          <Scaling className="h-3.5 w-3.5" />
-        </button>
-      )}
-
-      {displayMatchAvailable && displayMatchRestorable && onRestoreScreen && (
-        <button
-          type="button"
-          disabled={displayMatchBusy}
-          aria-label={t('session.restoreScreen')}
-          title={t('session.restoreScreen')}
-          onClick={onRestoreScreen}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink disabled:opacity-50"
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-        </button>
-      )}
-
-      {secureAttentionAvailable && onSecureAttention && (
-        <button
-          type="button"
-          aria-label={t('session.ctrlAltDel')}
-          title={t('session.ctrlAltDel')}
-          onClick={onSecureAttention}
-          className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[11px] font-medium text-ink-2 transition hover:bg-surface-hover hover:text-ink"
-        >
-          <KeyRound className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Ctrl+Alt+Del</span>
-        </button>
-      )}
-
-      {privacyScreenSupported && (
-        <button
-          type="button"
-          disabled={privacyScreenBusy}
-          aria-pressed={privacyScreenEnabled}
-          aria-label={
-            privacyScreenEnabled
-              ? t('session.privacyScreenDisable')
-              : t('session.privacyScreenEnable')
-          }
-          title={
-            privacyScreenHint
-              ? `${privacyScreenEnabled ? t('session.privacyScreenDisable') : t('session.privacyScreenEnable')} — ${privacyScreenHint}`
-              : privacyScreenEnabled
-                ? t('session.privacyScreenDisable')
-                : t('session.privacyScreenEnable')
-          }
-          onClick={onTogglePrivacyScreen}
-          className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition disabled:opacity-50 ${
-            privacyScreenEnabled
-              ? 'bg-warn-soft text-warn-text'
-              : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-          }`}
-        >
-          <EyeOff className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">{t('session.privacyScreen')}</span>
-        </button>
-      )}
-
-      <button
-        type="button"
-        aria-label={t(fullscreenActive ? 'session.exitFullscreen' : 'session.fullscreen')}
-        aria-pressed={fullscreenActive}
-        title={t(fullscreenActive ? 'session.exitFullscreen' : 'session.fullscreen')}
-        onClick={onFullscreen}
-        className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
-          fullscreenActive
-            ? 'bg-accent-soft text-accent'
-            : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-        }`}
-      >
-        {fullscreenActive ? (
-          <Minimize2 className="h-3.5 w-3.5" />
-        ) : (
-          <Maximize2 className="h-3.5 w-3.5" />
+          <Action
+            icon={isMeSharing ? MonitorOff : MonitorUp}
+            label={t(
+              shareStarting ? 'call.starting' : isMeSharing ? 'call.stopShare' : 'call.share',
+            )}
+            active={isMeSharing}
+            disabled={shareStarting}
+            onClick={onToggleShare}
+          />
+          {isMeSharing && otherMembersCount > 0 && myCanBeControlled && (
+            <Action
+              icon={MousePointer2}
+              label={t(anyControlGranted ? 'call.stopControl' : 'call.allow')}
+              active={anyControlGranted}
+              onClick={onToggleControlAction}
+            />
+          )}
+          {privacyScreenSupported && (
+            <Action
+              icon={EyeOff}
+              label={t('session.privacyScreen')}
+              hint={privacyHint}
+              active={privacyScreenEnabled}
+              disabled={privacyScreenBusy}
+              onClick={onTogglePrivacyScreen}
+            />
+          )}
+          <Action
+            icon={fullscreenActive ? Minimize2 : Maximize2}
+            label={t('session.fullscreen')}
+            hint={t(fullscreenActive ? 'session.exitFullscreen' : 'session.fullscreen')}
+            active={fullscreenActive}
+            onClick={onFullscreen}
+          />
+          <Action
+            icon={MessageSquare}
+            label={t('call.chat')}
+            badge={activityBadge}
+            active={drawer === 'activity'}
+            onClick={() => onOpen('activity')}
+          />
+          <Action
+            icon={Users}
+            label={t('call.people')}
+            badge={peopleBadge}
+            active={drawer === 'people'}
+            onClick={() => onOpen('people')}
+          />
+          <Action
+            icon={Folder}
+            label={t('call.files')}
+            badge={filesBadge}
+            active={drawer === 'files'}
+            onClick={() => onOpen('files')}
+          />
+          <Action
+            icon={Ellipsis}
+            label={t('call.more')}
+            active={drawer === 'more'}
+            onClick={() => onOpen('more')}
+          />
+        </div>
+        {(isHost || canLeaveViewer) && (
+          <Action
+            end
+            icon={PhoneOff}
+            label={t(isHost ? 'call.end' : 'session.leave')}
+            onClick={isHost ? onEndSession : onLeaveSession}
+          />
         )}
-      </button>
-
-      <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />
-
-      {isHost ? (
-        <button
-          type="button"
-          onClick={onEndSession}
-          className="inline-flex h-8 items-center justify-center rounded-md bg-danger px-3 text-xs font-semibold text-white transition hover:brightness-110"
-        >
-          End
-        </button>
-      ) : (
-        canLeaveViewer && (
-          <button
-            type="button"
-            onClick={onLeaveSession}
-            className="inline-flex h-8 items-center justify-center rounded-md bg-danger px-3 text-xs font-semibold text-white transition hover:brightness-110"
-          >
-            {t('session.leave')}
-          </button>
-        )
+      </div>
+      {drawer === 'more' && (
+        <SessionPanel title={t('call.more')} onClose={close}>
+          <div className="min-h-0 overflow-y-auto px-4 pb-4">
+            {moreActions}
+            <div className="space-y-1 border-t border-line pt-2">
+              {isDirectRemote && (
+                <>
+                  <Action menu {...mic} label={mic.hint} />
+                  <Action menu {...cam} label={cam.hint} />
+                </>
+              )}
+              {isSomeoneElseSharing && (
+                <Action
+                  menu
+                  icon={audioMuted ? VolumeX : Volume2}
+                  label={t(audioMuted ? 'call.audioOn' : 'call.audioOff')}
+                  active={!audioMuted}
+                  onClick={onToggleAudioMuted}
+                />
+              )}
+              {!isHost && isSomeoneElseSharing && activeSharerId === 'p_host' && (
+                <label className="flex flex-wrap items-center justify-between gap-2 px-4 py-1 text-ink-2">
+                  {t('quality.label')}
+                  <select
+                    aria-label={t('quality.label')}
+                    value={qualityOverride || 'auto'}
+                    onChange={(e) => onQualityOverrideChange(e.target.value)}
+                    className="rounded-full bg-inset px-3 text-sm text-ink"
+                  >
+                    {(
+                      ['auto', 'ultra', 'high', 'balanced', 'saver', 'low', 'clarity'] as const
+                    ).map((q) => (
+                      <option key={q} value={q}>
+                        {t(`quality.${q}`)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {isSomeoneElseSharing && (
+                <Action
+                  menu
+                  icon={Expand}
+                  label={t(fitMode === 'fit' ? 'session.nativePixels' : 'session.fitToScreen')}
+                  active={fitMode === 'native'}
+                  onClick={act(onToggleFitMode)}
+                />
+              )}
+              {displayMatchAvailable && onMatchScreen && (
+                <Action
+                  menu
+                  icon={Scaling}
+                  label={t('session.matchScreen')}
+                  disabled={displayMatchBusy}
+                  hint={displayMatchBusy ? t('session.displayBusy') : undefined}
+                  onClick={act(onMatchScreen)}
+                />
+              )}
+              {displayMatchAvailable && displayMatchRestorable && onRestoreScreen && (
+                <Action
+                  menu
+                  icon={RotateCcw}
+                  label={t('session.restoreScreen')}
+                  disabled={displayMatchBusy}
+                  hint={displayMatchBusy ? t('session.displayBusy') : undefined}
+                  onClick={act(onRestoreScreen)}
+                />
+              )}
+              {secureAttentionAvailable && onSecureAttention && (
+                <Action
+                  menu
+                  icon={KeyRound}
+                  label={t('session.ctrlAltDel')}
+                  onClick={act(onSecureAttention)}
+                />
+              )}
+              {activeSharerId && (
+                <>
+                  <Action
+                    menu
+                    icon={Crosshair}
+                    label={t('annotate.laser')}
+                    active={annotationTool === 'laser'}
+                    onClick={act(() => onToggleAnnotationTool('laser'))}
+                  />
+                  <Action
+                    menu
+                    icon={PenTool}
+                    label={t('annotate.draw')}
+                    active={annotationTool === 'pen'}
+                    onClick={act(() => onToggleAnnotationTool('pen'))}
+                  />
+                </>
+              )}
+              {(annotationTool !== 'off' || hasAnnotationContent) && (
+                <>
+                  <Button
+                    block
+                    variant="ghost"
+                    className="justify-start!"
+                    onClick={onCycleAnnotationColor}
+                  >
+                    <span
+                      className="size-4 rounded-full"
+                      style={{ backgroundColor: annotationColor }}
+                    />
+                    {t('call.color')}
+                  </Button>
+                  <Action menu icon={Undo2} label={t('annotate.undo')} onClick={onUndoAnnotation} />
+                  <Action
+                    menu
+                    icon={Trash2}
+                    label={t('annotate.clear')}
+                    onClick={onClearAnnotations}
+                  />
+                </>
+              )}
+              {activeSharerId && isSessionRecordingSupported() && (
+                <Action
+                  menu
+                  icon={isRecording ? Square : CircleDot}
+                  active={isRecording}
+                  label={t(isRecording ? 'record.stop' : 'record.start')}
+                  onClick={act(onToggleRecording)}
+                />
+              )}
+              {activeSharerId && (
+                <Action
+                  menu
+                  icon={Camera}
+                  label={t('shot.capture')}
+                  onClick={act(onTakeScreenshot)}
+                />
+              )}
+              <Action
+                menu
+                icon={LayoutGrid}
+                label={t('stage.grid')}
+                active={stageView === 'grid'}
+                onClick={act(() => onSelectStageView('grid'))}
+              />
+              <Action
+                menu
+                icon={Focus}
+                label={t('stage.spotlight')}
+                active={stageView === 'spotlight'}
+                onClick={act(() => onSelectStageView('spotlight'))}
+              />
+              {activeSharerId && (
+                <Action
+                  menu
+                  icon={Monitor}
+                  label={t('stage.screen')}
+                  active={stageView === 'screen'}
+                  onClick={act(() => onSelectStageView('screen'))}
+                />
+              )}
+            </div>
+          </div>
+        </SessionPanel>
       )}
-    </div>
+    </>
+  );
+}
+
+interface ActionProps {
+  icon: LucideIcon;
+  label: string;
+  hint?: string;
+  onClick: () => void;
+  active?: boolean;
+  disabled?: boolean;
+  menu?: boolean;
+  end?: boolean;
+  selectable?: boolean;
+  badge?: number;
+}
+
+export function Action({
+  icon: Icon,
+  label,
+  hint = label,
+  onClick,
+  active,
+  disabled,
+  menu,
+  end,
+  badge,
+  selectable,
+}: ActionProps) {
+  return (
+    <Button
+      variant={end ? 'danger' : 'ghost'}
+      aria-pressed={active}
+      title={hint}
+      aria-label={hint}
+      onClick={onClick}
+      disabled={disabled}
+      className={`relative ${menu ? 'w-full justify-start! text-left whitespace-normal! h-auto! min-h-10 py-2' : 'dock-action'} ${end ? 'dock-end' : active ? 'bg-accent-soft text-accent-text!' : 'text-ink!'}`}
+    >
+      <Icon size={menu ? 18 : 20} strokeWidth={menu ? 2 : 1.75} />
+      <span
+        data-selectable={selectable || undefined}
+        className={menu ? 'tabular-nums' : 'dock-label'}
+      >
+        {label}
+      </span>
+      {Boolean(badge) && (
+        <span
+          className={
+            menu
+              ? 'ml-auto tabular-nums'
+              : 'absolute top-0.5 right-1.5 min-w-5 rounded-full bg-accent px-1 text-[13px] tabular-nums text-accent-ink'
+          }
+        >
+          {badge}
+        </span>
+      )}
+    </Button>
   );
 }

@@ -9,8 +9,10 @@ import type {
   RoomStatsResponse,
   TransferRecord,
 } from '@tailassist/protocol';
-import { MessageSquare, Monitor, Users, Video } from 'lucide-react';
+import './session.css';
 import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DisplayManagerPanel } from '../../components/capture/DisplayManagerPanel';
+import { HostServicesPanel } from '../../components/capture/HostServicesPanel';
 import { NativeCapturePanel } from '../../components/capture/NativeCapturePanel';
 import { StatsHud } from '../../components/hud/StatsHud';
 import { MeetStageGrid } from '../../components/meet/MeetStageGrid';
@@ -55,7 +57,9 @@ import { PeopleControlPanel } from './components/PeopleControlPanel';
 import { QrInviteDialog } from './components/QrInviteDialog';
 import { RoomClosedDialog } from './components/RoomClosedDialog';
 import { SessionBanners } from './components/SessionBanners';
-import { type InspectorTabDef, SessionHeader } from './components/SessionHeader';
+import { SessionHeader } from './components/SessionHeader';
+import { SessionOptions } from './components/SessionOptions';
+import { SessionPanel } from './components/SessionPanel';
 import { StageDragOverlay } from './components/StageDragOverlay';
 import {
   EmptyScreenStage,
@@ -88,6 +92,7 @@ import {
   shouldClearDragOver,
   upsertTransfer,
 } from './sessionHelpers';
+import { useSessionChrome } from './useSessionChrome';
 
 export function SessionWorkspace({
   hostRoom = null,
@@ -113,7 +118,7 @@ export function SessionWorkspace({
   // Subscribes the whole session subtree to locale changes.
   const { t } = useI18n();
 
-  const [drawer, setDrawer] = useState<DrawerTab>(() => (isDirectRemote ? null : 'activity'));
+  const [drawer, setDrawer] = useState<DrawerTab>(null);
   const drawerRef = useRef<DrawerTab>(drawer);
   drawerRef.current = drawer;
 
@@ -153,7 +158,12 @@ export function SessionWorkspace({
   const [remoteVideoReady, setRemoteVideoReady] = useState(false);
   const [audioMuted, setAudioMuted] = useState(true);
   const [fitMode, setFitMode] = useState<'fit' | 'native'>('fit');
-  const [hudVisible, setHudVisible] = useState(false);
+  const setHudVisible = useCallback((value: boolean | ((prev: boolean) => boolean)) => {
+    setDrawer((current) => {
+      const visible = typeof value === 'function' ? value(current === 'stats') : value;
+      return visible ? 'stats' : current === 'stats' ? null : current;
+    });
+  }, []);
   const rtcRef = useRef<TailAssistWebRTC | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -1581,40 +1591,6 @@ export function SessionWorkspace({
     : (localDaemonStatus?.input_hint ?? '');
   const formattedPin = formatPinCode(hostRoom?.pin);
 
-  const inspectorTabs: InspectorTabDef[] = [
-    {
-      id: 'activity',
-      label: 'Chat & Files',
-      badge:
-        isHost && incomingFileOffers.length > 0
-          ? incomingFileOffers.length
-          : unreadActivity > 0
-            ? unreadActivity
-            : undefined,
-      icon: MessageSquare,
-    },
-    {
-      id: 'people',
-      label: 'People & Control',
-      badge:
-        (isHost ? pendingGuests.length : 0) + controlRequests.length > 0
-          ? (isHost ? pendingGuests.length : 0) + controlRequests.length
-          : roomMembers.length > 1
-            ? roomMembers.length
-            : undefined,
-      icon: Users,
-    },
-    ...(isHost ? [{ id: 'capture' as const, label: 'Display', icon: Monitor }] : []),
-    {
-      id: 'meet',
-      label: 'Meet Audio & Video',
-      badge: meetPeers.length > 0 ? meetPeers.length : undefined,
-      icon: Video,
-    },
-  ];
-
-  const defaultDrawerTab: Exclude<DrawerTab, null> = 'activity';
-
   const handleToggleControlAction = () => {
     if (anyControlGranted) {
       void handlePanicCut();
@@ -1632,233 +1608,226 @@ export function SessionWorkspace({
     }
   };
 
+  // Steady-state permissions are already visible in the pill. Keep explicit
+  // revocations, approvals and input errors in the notification area.
+  const controlNotice = activeSnap.lastControlNotice;
+  const waitingForApproval = controlNotice === 'Waiting for host approval...';
+  const permissionNotice =
+    controlNotice === 'View-only mode' ||
+    controlNotice === 'Remote control is active' ||
+    waitingForApproval
+      ? null
+      : controlNotice;
+
   const bannerNotice =
     shareState.error ||
     peerBrowserShareState.error ||
     localDaemonStatus?.error ||
     activeSnap.error ||
     notice ||
-    activeSnap.lastControlNotice ||
+    permissionNotice ||
     null;
 
+  const closePanel = useCallback(() => setDrawer(null), []);
+  const modalOpen = Boolean(qrOpen || shortcutsOpen || roomClosedState);
+  useSessionChrome(
+    stageRef,
+    !drawer && !modalOpen && !dragOver && annotationTool === 'off',
+    drawer && !modalOpen ? closePanel : null,
+  );
+  const panelLabels = {
+    activity: t('call.activity'),
+    files: t('call.files'),
+    people: t('call.people'),
+    capture: t('call.capture'),
+    displays: t('call.displays'),
+    services: t('call.services'),
+    meet: t('meet.devices'),
+    stats: t('hud.title'),
+  };
+  const link =
+    activeRtcConnected && (activeSnap.localCandidateType || activeSnap.relayed)
+      ? t(activeSnap.relayed ? 'hud.relay' : 'call.direct')
+      : '';
+  const connecting = !isHost && !activeRtcConnected;
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-canvas text-ink">
-      {/* Slim 44px Studio Title Bar */}
+    <div
+      ref={stageRef}
+      className={`session-stage flex min-h-0 flex-1 overflow-hidden bg-stage text-ink ${stageFullscreen.immersive ? 'fixed inset-0 z-[70]' : 'relative'}`}
+    >
       <SessionHeader
-        isHost={isHost}
-        isDirectRemote={isDirectRemote}
-        hostRoom={hostRoom}
-        viewerSession={viewerSession}
-        onBackHome={onBackHome}
-        activeSharerId={activeSharerId}
-        activeSharerName={activeSharerName}
-        activeSharerCanControl={activeSharerCanControl}
-        isMeSharing={isMeSharing}
-        isSomeoneElseSharing={isSomeoneElseSharing}
-        activeRtcConnected={activeRtcConnected}
-        connectionState={activeSnap.connectionState}
-        relayed={activeSnap.relayed}
-        activeCodecLabel={activeCodecLabel}
-        activeStreamResLabel={activeStreamResLabel}
-        rttMs={rttMs}
-        roomMembers={roomMembers}
-        otherMembers={otherMembers}
-        myCanBeControlled={myCanBeControlled}
-        anyControlGranted={anyControlGranted}
-        canControl={canControl}
-        controlReqSent={controlReqSent}
-        hudVisible={hudVisible}
-        requirePin={requirePin}
-        togglingPin={togglingPin}
-        formattedPin={formattedPin}
-        copiedKey={copiedKey}
-        shareUrl={shareUrl}
-        shareIpUrl={shareIpUrl}
-        isPublicFunnelRoom={isPublicFunnelRoom}
-        canEnablePublicFunnel={canEnablePublicFunnel}
-        enablingFunnel={enablingFunnel}
-        drawer={drawer}
-        shortcutsOpen={shortcutsOpen}
-        inspectorTabs={inspectorTabs}
-        privacyScreenSupported={Boolean(privacyStatus?.supported)}
-        privacyScreenEnabled={Boolean(privacyStatus?.enabled)}
-        privacyScreenBusy={privacyBusy}
-        privacyScreenHint={privacyStatus?.hint}
-        t={t}
-        onCopy={(key, text) => void handleCopy(key, text)}
-        onToggleRequirePin={() => void handleToggleRequirePin()}
-        onEnablePublicFunnel={() => void handleEnablePublicFunnel()}
-        onOpenQr={() => setQrOpen(true)}
-        onAllowControlQuick={() => {
-          if (otherMembers.length === 1) {
-            void handleToggleControl(otherMembers[0].id, true);
-          } else {
-            setDrawer('people');
-          }
-        }}
-        onPanicCut={() => void handlePanicCut()}
-        onRequestControl={() => handleRequestControlFrom(activeSharerId, activeSharerName)}
-        onToggleHud={() => setHudVisible((v) => !v)}
-        onTogglePrivacyScreen={() => void handleTogglePrivacyScreen()}
-        onOpenDrawerTab={(tab) => openDrawer(tab)}
-        onToggleShortcuts={() => setShortcutsOpen((v) => !v)}
-        onToggleInspector={() => setDrawer((curr) => (curr ? null : defaultDrawerTab))}
-      />
-
-      {/* Inline Hairline Notification Strips */}
-      <SessionBanners
-        isHost={isHost}
-        isMeSharing={isMeSharing}
-        pendingGuests={pendingGuests}
-        controlRequests={controlRequests}
-        incomingFileOffers={incomingFileOffers}
-        busyId={busyId}
-        bannerNotice={bannerNotice}
-        iceUdpHintVisible={iceUdpHintVisible}
-        connectionState={rtcSnap.connectionState}
-        iceState={rtcSnap.iceState}
-        t={t}
-        onApproveGuest={(id, grant) => void handleApprove(id, grant)}
-        onRevokeGuest={(id) => void handleRevoke(id)}
-        onAllowControlRequest={(id) => void handleToggleControl(id, true)}
-        onDismissControlRequest={(id) =>
-          setControlRequests((prev) => prev.filter((r) => r.participantId !== id))
+        name={(activeSharerId === 'p_host' && viewerSession?.remoteHostLabel) || activeSharerName}
+        waiting={waitingForApproval}
+        meeting={hostRoom?.title || t('call.meeting')}
+        sharing={isMeSharing}
+        viewing={isSomeoneElseSharing}
+        connecting={connecting || (isSomeoneElseSharing && !remoteVideoReady)}
+        reconnecting={connecting && ['failed', 'disconnected'].includes(activeSnap.connectionState)}
+        controlling={canControl && annotationTool === 'off'}
+        link={link}
+        requirePin={isHost && hostRoom && !isDirectRemote ? requirePin : undefined}
+        recordingSec={isRecording ? recordingSec : null}
+        requestControl={
+          isSomeoneElseSharing && activeRtcConnected && !canControl && activeSharerCanControl
+            ? () => handleRequestControlFrom(activeSharerId, activeSharerName)
+            : undefined
         }
-        onHostTransferDecision={(id, accept) => void handleHostTransferDecision(id, accept)}
-        onDismissNotice={() => setNotice(null)}
+        requested={controlReqSent}
+        t={t}
       />
+      <div
+        data-touch-ui
+        className="absolute top-20 max-sm:top-32 left-1/2 z-30 max-h-[45%] w-[min(520px,94vw)] -translate-x-1/2 space-y-2 overflow-y-auto rounded-card empty:hidden"
+      >
+        <SessionBanners
+          isHost={isHost}
+          isMeSharing={isMeSharing}
+          pendingGuests={pendingGuests}
+          controlRequests={controlRequests}
+          incomingFileOffers={incomingFileOffers}
+          busyId={busyId}
+          bannerNotice={bannerNotice}
+          iceUdpHintVisible={iceUdpHintVisible}
+          connectionState={rtcSnap.connectionState}
+          iceState={rtcSnap.iceState}
+          t={t}
+          onApproveGuest={(id, grant) => void handleApprove(id, grant)}
+          onRevokeGuest={(id) => void handleRevoke(id)}
+          onAllowControlRequest={(id) => void handleToggleControl(id, true)}
+          onDismissControlRequest={(id) =>
+            setControlRequests((prev) => prev.filter((r) => r.participantId !== id))
+          }
+          onHostTransferDecision={(id, accept) => void handleHostTransferDecision(id, accept)}
+          onDismissNotice={() => setNotice(null)}
+        />
 
-      {/* Unified Meet-First + Bidirectional Screen Share Stage + Collapsible Right Inspector Rail */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
-        <div
-          ref={stageRef}
-          role="application"
-          aria-label="Meeting and remote screen stage"
-          onDragOver={onStageDragOver}
-          onDragLeave={onStageDragLeave}
-          onDrop={onStageDrop}
-          onPointerMove={handlePointerMove}
-          onPointerDown={(e) => handlePointerButton(e, true)}
-          onPointerUp={(e) => handlePointerButton(e, false)}
-          onPointerCancel={() => {
-            if (canControl && annotationTool === 'off') sendHID({ kind: 'release_all' });
-          }}
-          onContextMenu={(e) => {
-            if (
-              stageView === 'screen' &&
-              isSomeoneElseSharing &&
-              (canControl || annotationTool !== 'off')
-            ) {
-              e.preventDefault();
-            }
-          }}
-          onWheel={handleWheel}
-          style={activeRemoteCursorCSS ? { cursor: activeRemoteCursorCSS } : undefined}
-          className={`flex min-h-0 flex-1 select-none items-center justify-center overflow-hidden bg-stage pb-16 transition ${
-            stageFullscreen.immersive ? 'fixed inset-0 z-[70]' : 'relative'
-          } ${
-            dragOver
-              ? 'ring-2 ring-inset ring-accent'
-              : canControl &&
-                  stageView === 'screen' &&
-                  isSomeoneElseSharing &&
-                  annotationTool === 'off'
-                ? 'ring-1 ring-inset ring-warn/60'
-                : ''
-          }`}
-        >
-          {!isHost &&
-            rtcSnap.recentLockedPointerMove &&
-            (!activeSharerId || activeSharerId === 'p_host') && (
-              <div
-                role="status"
-                className="pointer-events-none absolute bottom-20 z-20 mx-3 max-w-md rounded-lg border border-line-strong bg-dock px-3 py-2 text-center text-xs text-ink shadow-md"
-              >
-                {t('session.lockedPointerMoved')}
-              </div>
-            )}
-
-          {viewerHostLimit === 'unlock' && stageView === 'screen' && (
+        {!isHost &&
+          rtcSnap.recentLockedPointerMove &&
+          (!activeSharerId || activeSharerId === 'p_host') && (
             <div
               role="status"
-              className="pointer-events-none absolute bottom-20 z-20 mx-3 max-w-md rounded-lg border border-line-strong bg-dock px-3 py-1.5 text-center text-xs text-ink shadow-md"
+              className="ta-glass rounded-card px-4 py-3 text-center text-sm text-ink"
             >
-              {t('session.remoteUnlockNotice')}
+              {t('session.lockedPointerMoved')}
             </div>
           )}
 
-          {!isHost && (
-            <ClipboardDownloadPill
-              offer={clipboardOffer}
-              t={t}
-              onDownload={downloadClipboardOffer}
-              onDismiss={dismissOffer}
+        {viewerHostLimit === 'unlock' && stageView === 'screen' && (
+          <div
+            role="status"
+            className="ta-glass rounded-card px-4 py-3 text-center text-sm text-ink"
+          >
+            {t('session.remoteUnlockNotice')}
+          </div>
+        )}
+
+        {!isHost && (
+          <ClipboardDownloadPill
+            offer={clipboardOffer}
+            t={t}
+            onDownload={downloadClipboardOffer}
+            onDismiss={dismissOffer}
+          />
+        )}
+      </div>
+      {/* Only this surface forwards pointer input. Floating controls are siblings inside fullscreen. */}
+      <div
+        role="application"
+        aria-label={t('call.stage')}
+        onDragOver={onStageDragOver}
+        onDragLeave={onStageDragLeave}
+        onDrop={onStageDrop}
+        onPointerMove={handlePointerMove}
+        onPointerDown={(e) => handlePointerButton(e, true)}
+        onPointerUp={(e) => handlePointerButton(e, false)}
+        onPointerCancel={() => {
+          if (canControl && annotationTool === 'off') sendHID({ kind: 'release_all' });
+        }}
+        onContextMenu={(e) => {
+          if (
+            stageView === 'screen' &&
+            isSomeoneElseSharing &&
+            (canControl || annotationTool !== 'off')
+          ) {
+            e.preventDefault();
+          }
+        }}
+        onWheel={handleWheel}
+        style={activeRemoteCursorCSS ? { cursor: activeRemoteCursorCSS } : undefined}
+        className={`relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden bg-stage select-none ${dragOver ? 'ring-2 ring-accent ring-inset' : ''}`}
+      >
+        {/* Incoming remote screen video (used whenever ANOTHER member A or B is sharing) */}
+        <video
+          ref={remoteVideoRef}
+          autoPlay
+          playsInline
+          muted={audioMuted}
+          style={activeRemoteCursorCSS ? { cursor: activeRemoteCursorCSS } : undefined}
+          onLoadedMetadata={(e) => {
+            const vid = e.currentTarget;
+            if (vid.videoWidth > 0) setRemoteVideoReady(true);
+            void vid.play().catch(() => {});
+          }}
+          onCanPlay={(e) => {
+            const vid = e.currentTarget;
+            if (vid.videoWidth > 0) setRemoteVideoReady(true);
+            void vid.play().catch(() => {});
+          }}
+          onPlaying={(e) => {
+            if (e.currentTarget.videoWidth > 0) setRemoteVideoReady(true);
+          }}
+          onResize={(e) => {
+            if (e.currentTarget.videoWidth > 0) setRemoteVideoReady(true);
+          }}
+          className={`h-full w-full transition-opacity ${
+            fitMode === 'fit' ? 'object-contain' : 'object-none'
+          } ${
+            stageView !== 'screen' || !isSomeoneElseSharing
+              ? 'hidden'
+              : remoteVideoReady
+                ? 'opacity-100'
+                : 'opacity-0'
+          }`}
+        />
+
+        {/* Local browser screen-share preview (only when using browser getDisplayMedia) */}
+        <video
+          ref={hostVideoRef}
+          autoPlay
+          muted
+          playsInline
+          className={`h-full w-full object-contain transition-opacity ${
+            stageView !== 'screen' || !isMeSharing || !localSharePreviewStream
+              ? 'hidden'
+              : 'opacity-100'
+          }`}
+        />
+
+        {stageView === 'screen' ? (
+          isSomeoneElseSharing ? (
+            <AnnotationCanvas
+              stageRef={stageRef}
+              videoRef={remoteVideoRef}
+              fitMode={fitMode}
+              store={annotationStoreRef.current}
+              revision={annotationRevision}
+              tool={annotationTool}
+              color={annotationColor}
+              selfActorId={myActorId || 'member'}
+              selfActorName={
+                isHost ? (hostRoom?.host_name ?? 'Host') : viewerSession?.displayName || 'Member'
+              }
+              remoteCursors={remoteCursorsRef.current}
+              redrawRef={canvasRedrawRef}
+              onEmit={handleEmitAnnotation}
             />
-          )}
-
-          {/* Incoming remote screen video (used whenever ANOTHER member A or B is sharing) */}
-          <video
-            ref={remoteVideoRef}
-            autoPlay
-            playsInline
-            muted={audioMuted}
-            style={activeRemoteCursorCSS ? { cursor: activeRemoteCursorCSS } : undefined}
-            onLoadedMetadata={(e) => {
-              const vid = e.currentTarget;
-              if (vid.videoWidth > 0) setRemoteVideoReady(true);
-              void vid.play().catch(() => {});
-            }}
-            onCanPlay={(e) => {
-              const vid = e.currentTarget;
-              if (vid.videoWidth > 0) setRemoteVideoReady(true);
-              void vid.play().catch(() => {});
-            }}
-            onPlaying={(e) => {
-              if (e.currentTarget.videoWidth > 0) setRemoteVideoReady(true);
-            }}
-            onResize={(e) => {
-              if (e.currentTarget.videoWidth > 0) setRemoteVideoReady(true);
-            }}
-            className={`h-full w-full transition-opacity ${
-              fitMode === 'fit' ? 'object-contain' : 'object-none'
-            } ${
-              stageView !== 'screen' || !isSomeoneElseSharing
-                ? 'hidden'
-                : remoteVideoReady
-                  ? 'opacity-100'
-                  : 'opacity-0'
-            }`}
-          />
-
-          {/* Local browser screen-share preview (only when using browser getDisplayMedia) */}
-          <video
-            ref={hostVideoRef}
-            autoPlay
-            muted
-            playsInline
-            className={`h-full w-full object-contain transition-opacity ${
-              stageView !== 'screen' || !isMeSharing || !localSharePreviewStream
-                ? 'hidden'
-                : 'opacity-100'
-            }`}
-          />
-
-          {stageView === 'screen' ? (
-            isSomeoneElseSharing ? (
-              <>
-                <RemoteTouchLayer
-                  stageRef={stageRef}
-                  videoRef={remoteVideoRef}
-                  enabled={canControl && annotationTool === 'off'}
-                  send={sendHID}
-                  fitMode={fitMode}
-                  platform={hostPlatformFromOS(remoteHostOS)}
-                  cursorShape={remoteCursorShape?.shape}
-                />
+          ) : isMeSharing ? (
+            <>
+              {localSharePreviewStream && (
                 <AnnotationCanvas
                   stageRef={stageRef}
-                  videoRef={remoteVideoRef}
-                  fitMode={fitMode}
+                  videoRef={hostVideoRef}
+                  fitMode="fit"
                   store={annotationStoreRef.current}
                   revision={annotationRevision}
                   tool={annotationTool}
@@ -1873,351 +1842,339 @@ export function SessionWorkspace({
                   redrawRef={canvasRedrawRef}
                   onEmit={handleEmitAnnotation}
                 />
-                <RemoteScreenIndicators
-                  activeSharerName={activeSharerName}
-                  canControl={canControl}
-                  annotationTool={annotationTool}
-                  dualCursorActive={dualCursorActive}
-                  remoteVideoReady={remoteVideoReady}
-                  iceUdpHintVisible={iceUdpHintVisible}
-                  t={t}
-                  onResumeControl={() => setAnnotationTool('off')}
-                />
-              </>
-            ) : isMeSharing ? (
-              <>
-                {localSharePreviewStream && (
-                  <AnnotationCanvas
-                    stageRef={stageRef}
-                    videoRef={hostVideoRef}
-                    fitMode="fit"
-                    store={annotationStoreRef.current}
-                    revision={annotationRevision}
-                    tool={annotationTool}
-                    color={annotationColor}
-                    selfActorId={myActorId || 'member'}
-                    selfActorName={
-                      isHost
-                        ? (hostRoom?.host_name ?? 'Host')
-                        : viewerSession?.displayName || 'Member'
-                    }
-                    remoteCursors={remoteCursorsRef.current}
-                    redrawRef={canvasRedrawRef}
-                    onEmit={handleEmitAnnotation}
-                  />
-                )}
-                <LocalShareStageOverlay
-                  isHost={isHost}
-                  isDirectRemote={isDirectRemote}
-                  anyControlGranted={anyControlGranted}
-                  inAppHudHidden={inAppHudHidden}
-                  inAppHudSec={inAppHudSec}
-                  myGrantedControllers={myGrantedControllers}
-                  roomMembers={roomMembers}
-                  otherMembersCount={otherMembers.length}
-                  myCanBeControlled={myCanBeControlled}
-                  hasLocalPreviewStream={Boolean(localSharePreviewStream)}
-                  nativeCapture={nativeCapture}
-                  localDaemonStatus={localDaemonStatus}
-                  onSetHudHidden={setInAppHudHidden}
-                  onClearAnnotations={handleClearAnnotations}
-                  onPanicCut={() => void handlePanicCut()}
-                  onToggleControlAction={handleToggleControlAction}
-                  onSwitchDisplay={() => setDrawer('capture')}
-                  onStopShare={() => handleStopMyScreenShare(true)}
-                />
-              </>
-            ) : (
-              <EmptyScreenStage
-                shareStarting={shareStarting}
-                onStartShare={() => void handleStartMyScreenShare()}
-                onBackToGrid={() => setStageView('grid')}
-              />
-            )
-          ) : (
-            <MeetStageGrid
-              mode={stageView}
-              participants={stageParticipants}
-              pinnedId={pinnedMeetId}
-              onTogglePin={handleTogglePin}
-              onJoinMic={handleToggleMeetMic}
-              onJoinCam={handleToggleMeetCam}
-            />
-          )}
-
-          {hudVisible && isSomeoneElseSharing && (
-            <div
-              data-touch-ui="true"
-              onPointerDown={(e) => e.stopPropagation()}
-              onPointerMove={(e) => e.stopPropagation()}
-              onPointerUp={(e) => e.stopPropagation()}
-              onWheel={(e) => e.stopPropagation()}
-              className="absolute top-12 left-3 z-30 max-w-[92%]"
-            >
-              <StatsHud
-                getPc={() => activeRtcClient?.getPeerConnection() ?? null}
-                hostStats={activeSnap.hostStats}
-                visible={hudVisible}
-              />
-            </div>
-          )}
-
-          <StageDragOverlay
-            visible={dragOver}
-            isHost={isHost}
-            transferDestinations={transferDestinations}
-            dropDestination={dropDestination}
-            onSelectDestination={setDropDestination}
-            onDropFiles={handleDropFiles}
-            windowDropActive={windowDropEnabled}
-            windowBadge={windowDrop.badge}
-            windowBadgeText={windowBadgeText}
-          />
-
-          {displayMatch.message && (
-            <DisplayMatchNotice
-              message={displayMatch.message}
-              offerVirtual={Boolean(displayMatch.virtualMode)}
-              busy={displayMatch.busy}
-              t={t}
-              onCreateVirtual={() => void handleCreateMatchedVirtual()}
-              onDismiss={() =>
-                setDisplayMatch((cur) => ({ ...cur, message: null, virtualMode: null }))
-              }
-            />
-          )}
-
-          {/* Unified Floating Meet Actions Dock (Host A AND Joined Member B!) */}
-          <FloatingControlDock
-            isHost={isHost}
-            meetLocal={meetLocal}
-            shareStarting={shareStarting}
-            isMeSharing={isMeSharing}
-            isSomeoneElseSharing={isSomeoneElseSharing}
-            activeSharerId={activeSharerId}
-            otherMembersCount={otherMembers.length}
-            myCanBeControlled={myCanBeControlled}
-            anyControlGranted={anyControlGranted}
-            audioMuted={audioMuted}
-            annotationTool={annotationTool}
-            hasAnnotationContent={annotationStoreRef.current.hasContent()}
-            annotationColor={annotationColor}
-            fitMode={fitMode}
-            stageView={stageView}
-            isRecording={isRecording}
-            recordingSec={recordingSec}
-            qualityOverride={rtcSnap.qualityOverride || 'auto'}
-            displayMatchAvailable={!isHost && activeSharerId === 'p_host' && canControl}
-            displayMatchBusy={displayMatch.busy}
-            displayMatchRestorable={displayMatch.restorable}
-            onMatchScreen={() => void handleMatchScreen()}
-            onRestoreScreen={() => void handleRestoreScreen()}
-            secureAttentionAvailable={
-              !isHost &&
-              activeSharerId === 'p_host' &&
-              canControl &&
-              Boolean(roomState?.secure_attention)
-            }
-            onSecureAttention={() => {
-              rtcRef.current?.sendInput({ kind: 'secure_attention' });
-            }}
-            canLeaveViewer={Boolean(onLeaveViewer)}
-            privacyScreenSupported={Boolean(privacyStatus?.supported)}
-            privacyScreenEnabled={Boolean(privacyStatus?.enabled)}
-            privacyScreenBusy={privacyBusy}
-            privacyScreenHint={privacyStatus?.hint}
-            t={t}
-            onToggleMic={handleToggleMeetMic}
-            onToggleCam={handleToggleMeetCam}
-            onToggleShare={() =>
-              isMeSharing ? handleStopMyScreenShare(true) : void handleStartMyScreenShare()
-            }
-            onToggleControlAction={handleToggleControlAction}
-            onToggleAudioMuted={() => setAudioMuted((m) => !m)}
-            onTogglePrivacyScreen={() => void handleTogglePrivacyScreen()}
-            onToggleAnnotationTool={(tool) => {
-              setStageView('screen');
-              setAnnotationTool((cur) => (cur === tool ? 'off' : tool));
-            }}
-            onCycleAnnotationColor={cycleAnnotationColor}
-            onUndoAnnotation={handleUndoAnnotation}
-            onClearAnnotations={handleClearAnnotations}
-            onToggleFitMode={() => setFitMode((m) => (m === 'fit' ? 'native' : 'fit'))}
-            onSelectStageView={setStageView}
-            onToggleRecording={() => void handleToggleRecording()}
-            onTakeScreenshot={() => void handleTakeScreenshot()}
-            onQualityOverrideChange={handleQualityOverrideChange}
-            fullscreenActive={stageFullscreen.active}
-            onFullscreen={stageFullscreen.toggle}
-            onEndSession={() => void handleEndSession()}
-            onLeaveSession={handleLeaveSession}
-          />
-        </div>
-
-        {/* Collapsible Hairline Right Inspector Rail */}
-        {drawer && (
-          <aside className="flex h-[44%] min-h-0 w-full shrink-0 flex-col overflow-hidden border-t border-line bg-rail lg:h-full lg:w-[320px] lg:border-t-0 lg:border-l">
-            {/* Segmented Inspector Icon Bar */}
-            <div
-              role="tablist"
-              aria-label="Session inspector"
-              className="grid shrink-0 gap-1 border-b border-line p-1.5"
-              style={{ gridTemplateColumns: `repeat(${inspectorTabs.length}, minmax(0, 1fr))` }}
-            >
-              {inspectorTabs.map((tab) => {
-                const Icon = tab.icon;
-                const active = drawer === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    aria-label={tab.label}
-                    title={tab.label}
-                    onClick={() => {
-                      setDrawer(tab.id);
-                      if (tab.id === 'activity') setUnreadActivity(0);
-                    }}
-                    className={`relative inline-flex h-8 items-center justify-center rounded-md transition ${
-                      active
-                        ? 'bg-surface-active text-ink'
-                        : 'text-ink-3 hover:bg-surface hover:text-ink'
-                    }`}
-                  >
-                    <Icon className="h-4 w-4" />
-                    {tab.badge && (
-                      <span className="absolute top-1.5 right-2 h-1.5 w-1.5 rounded-full bg-warn" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            {drawer === 'people' && (
-              <PeopleControlPanel
+              )}
+              <LocalShareStageOverlay
                 isHost={isHost}
-                isDirectRemote={isDirectRemote}
-                hostRoom={hostRoom}
-                roomMembers={roomMembers}
-                myActorId={myActorId}
-                activeSharerId={activeSharerId}
-                activeSharerName={activeSharerName}
-                activeSharerCanControl={activeSharerCanControl}
-                activeSharerGrants={activeSharerGrants}
+                anyControlGranted={anyControlGranted}
+                inAppHudHidden={inAppHudHidden}
+                inAppHudSec={inAppHudSec}
                 myGrantedControllers={myGrantedControllers}
-                isMeSharing={isMeSharing}
-                isSomeoneElseSharing={isSomeoneElseSharing}
-                shareStarting={shareStarting}
-                localDaemonStatus={localDaemonStatus}
-                localInputReady={localInputReady}
-                inputBackend={inputBackend}
-                inputHint={inputHint}
-                roomStats={roomStats}
-                requirePin={requirePin}
-                togglingPin={togglingPin}
-                formattedPin={formattedPin}
-                meetLocal={meetLocal}
+                roomMembers={roomMembers}
+                otherMembersCount={otherMembers.length}
                 myCanBeControlled={myCanBeControlled}
-                canControl={canControl}
-                busyId={busyId}
-                controlReqSent={controlReqSent}
-                onStartShare={() => void handleStartMyScreenShare()}
+                hasLocalPreviewStream={Boolean(localSharePreviewStream)}
+                nativeCapture={nativeCapture}
+                localDaemonStatus={localDaemonStatus}
+                onSetHudHidden={setInAppHudHidden}
+                onClearAnnotations={handleClearAnnotations}
+                onPanicCut={() => void handlePanicCut()}
+                onToggleControlAction={handleToggleControlAction}
+                onSwitchDisplay={() => setDrawer('capture')}
                 onStopShare={() => handleStopMyScreenShare(true)}
-                onToggleRequirePin={() => void handleToggleRequirePin()}
-                onToggleControl={(id, nextGrant) => void handleToggleControl(id, nextGrant)}
-                onRequestControl={handleRequestControlFrom}
-                onRevoke={(id) => void handleRevoke(id)}
               />
-            )}
-
-            {drawer === 'activity' && (
-              <ChatSidebar
-                isHost={isHost}
-                viewerRoomId={viewerRoomId}
-                viewerParticipantId={viewerParticipantId}
-                viewerToken={viewerToken}
-                autoClipboardActive={autoClipboardActive}
-                unifiedFeed={unifiedFeed}
-                chatDraft={chatDraft}
-                pendingAttachments={pendingAttachments}
-                chatSending={chatSending}
-                uploadingName={uploadingName}
-                downloadingTransferIds={downloadingTransferIds}
-                fileInputRef={fileInputRef}
-                chatInputRef={chatInputRef}
-                chatEndRef={chatEndRef}
-                onDragOver={handleStageDragOver}
-                onDragLeave={handleStageDragLeave}
-                onDrop={handleStageDrop}
-                onAddPendingFiles={addPendingFiles}
-                onRemovePendingAttachment={removePendingAttachment}
-                onKeepConvertedPasteAsInlineText={keepConvertedPasteAsInlineText}
-                onChatDraftChange={(val, target) => {
-                  setChatDraft(val);
-                  resizeChatInput(target);
-                }}
-                onChatPaste={handleChatPaste}
-                onSendChat={(e) => void handleSendChat(e)}
-                onHostDownloadNotice={(fileName) => setNotice(`Downloading "${fileName}"…`)}
-                onDownloadRoomTransfer={(tr) => void handleDownloadRoomTransfer(tr)}
-                onCancelTransfer={(id) => void handleCancelTransfer(id)}
-                onHostTransferDecision={(id, accept) => void handleHostTransferDecision(id, accept)}
-              />
-            )}
-
-            {drawer === 'capture' && isHost && (
-              <div className="flex-1 overflow-y-auto p-3.5">
-                <NativeCapturePanel />
-              </div>
-            )}
-
-            {drawer === 'meet' && (
-              <div className="flex-1 overflow-y-auto p-3.5">
-                <div className="mb-3 flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-ink">Meet Call</h3>
-                  <span className="font-mono text-[10.5px] text-ink-3">Mini-SFU</span>
-                </div>
-                <MeetStatusPanel
-                  roomId={activeRoomId}
-                  auth={
-                    !isHost && viewerParticipantId && viewerToken
-                      ? { participantId: viewerParticipantId, token: viewerToken }
-                      : undefined
-                  }
-                  selfLabel={
-                    isHost
-                      ? (hostRoom?.host_name ?? 'Host')
-                      : viewerSession?.displayName || 'Viewer'
-                  }
-                  localMeet={meetLocal}
-                  remotePeers={meetPeers}
-                  onToggleMic={handleToggleMeetMic}
-                  onToggleCam={handleToggleMeetCam}
-                  onLeaveMeet={handleLeaveMeet}
-                  noiseMode={noiseMode}
-                  noiseSupported={isNoiseSuppressionSupported()}
-                  onNoiseModeChange={handleNoiseModeChange}
-                  cleanIncoming={cleanIncomingVoice}
-                  onToggleCleanIncoming={handleToggleCleanIncoming}
-                  isHost={isHost}
-                  onMicDeviceChange={handleMicDeviceChange}
-                  onCamDeviceChange={handleCamDeviceChange}
-                  speakerDeviceId={speakerDeviceId}
-                  onSpeakerDeviceChange={setSpeakerDeviceId}
-                  pttEnabled={pttEnabled}
-                  pttActive={pttActive}
-                  onTogglePtt={handleTogglePtt}
-                  onPttPressChange={handlePttPressChange}
-                />
-              </div>
-            )}
-
-            {/* Clipboard is merged into the unified 'activity' section above */}
-          </aside>
+            </>
+          ) : (
+            <EmptyScreenStage
+              shareStarting={shareStarting}
+              onStartShare={() => void handleStartMyScreenShare()}
+              onBackToGrid={() => setStageView('grid')}
+            />
+          )
+        ) : (
+          <MeetStageGrid
+            mode={stageView}
+            participants={stageParticipants}
+            pinnedId={pinnedMeetId}
+            onTogglePin={handleTogglePin}
+            onJoinMic={handleToggleMeetMic}
+            onJoinCam={handleToggleMeetCam}
+          />
         )}
-      </div>
 
+        <StageDragOverlay
+          visible={dragOver}
+          isHost={isHost}
+          transferDestinations={transferDestinations}
+          dropDestination={dropDestination}
+          onSelectDestination={setDropDestination}
+          onDropFiles={handleDropFiles}
+          windowDropActive={windowDropEnabled}
+          windowBadge={windowDrop.badge}
+          windowBadgeText={windowBadgeText}
+        />
+      </div>
+      {stageView === 'screen' && isSomeoneElseSharing && (
+        <>
+          <RemoteTouchLayer
+            stageRef={stageRef}
+            videoRef={remoteVideoRef}
+            enabled={canControl && annotationTool === 'off'}
+            send={sendHID}
+            fitMode={fitMode}
+            platform={hostPlatformFromOS(remoteHostOS)}
+            cursorShape={remoteCursorShape?.shape}
+          />
+          <RemoteScreenIndicators
+            canControl={canControl}
+            annotationTool={annotationTool}
+            dualCursorActive={dualCursorActive}
+            remoteVideoReady={remoteVideoReady}
+            iceUdpHintVisible={iceUdpHintVisible}
+            t={t}
+            onResumeControl={() => setAnnotationTool('off')}
+          />
+        </>
+      )}
+      {displayMatch.message && (
+        <DisplayMatchNotice
+          message={displayMatch.message}
+          offerVirtual={Boolean(displayMatch.virtualMode)}
+          busy={displayMatch.busy}
+          t={t}
+          onCreateVirtual={() => void handleCreateMatchedVirtual()}
+          onDismiss={() => setDisplayMatch((cur) => ({ ...cur, message: null, virtualMode: null }))}
+        />
+      )}
+
+      {/* Unified Floating Meet Actions Dock (Host A AND Joined Member B!) */}
+      <FloatingControlDock
+        isHost={isHost}
+        meetLocal={meetLocal}
+        shareStarting={shareStarting}
+        isMeSharing={isMeSharing}
+        isSomeoneElseSharing={isSomeoneElseSharing}
+        activeSharerId={activeSharerId}
+        otherMembersCount={otherMembers.length}
+        myCanBeControlled={myCanBeControlled}
+        anyControlGranted={anyControlGranted}
+        audioMuted={audioMuted}
+        annotationTool={annotationTool}
+        hasAnnotationContent={annotationStoreRef.current.hasContent()}
+        annotationColor={annotationColor}
+        fitMode={fitMode}
+        stageView={stageView}
+        isRecording={isRecording}
+        drawer={drawer}
+        onOpen={openDrawer}
+        isDirectRemote={isDirectRemote}
+        activityBadge={unreadActivity}
+        filesBadge={isHost ? incomingFileOffers.length : 0}
+        peopleBadge={
+          (isHost ? pendingGuests.length : 0) + controlRequests.length ||
+          (roomMembers.length > 1 ? roomMembers.length : 0)
+        }
+        moreActions={
+          <SessionOptions
+            isHost={isHost}
+            isDirectRemote={isDirectRemote}
+            hostRoom={hostRoom}
+            isSomeoneElseSharing={isSomeoneElseSharing}
+            onBackHome={onBackHome}
+            requirePin={requirePin}
+            togglingPin={togglingPin}
+            formattedPin={formattedPin}
+            copiedKey={copiedKey}
+            shareUrl={shareUrl}
+            shareIpUrl={shareIpUrl}
+            isPublicFunnelRoom={isPublicFunnelRoom}
+            canEnablePublicFunnel={canEnablePublicFunnel}
+            enablingFunnel={enablingFunnel}
+            meetCount={meetPeers.length}
+            onCopy={(key, text) => void handleCopy(key, text)}
+            onToggleRequirePin={() => void handleToggleRequirePin()}
+            onEnablePublicFunnel={() => void handleEnablePublicFunnel()}
+            onOpenQr={() => setQrOpen(true)}
+            onOpen={openDrawer}
+            onToggleShortcuts={() => setShortcutsOpen((v) => !v)}
+            onToggleInspector={openActivityDrawer}
+          />
+        }
+        qualityOverride={rtcSnap.qualityOverride || 'auto'}
+        displayMatchAvailable={!isHost && activeSharerId === 'p_host' && canControl}
+        displayMatchBusy={displayMatch.busy}
+        displayMatchRestorable={displayMatch.restorable}
+        onMatchScreen={() => void handleMatchScreen()}
+        onRestoreScreen={() => void handleRestoreScreen()}
+        secureAttentionAvailable={
+          !isHost &&
+          activeSharerId === 'p_host' &&
+          canControl &&
+          Boolean(roomState?.secure_attention)
+        }
+        onSecureAttention={() => {
+          rtcRef.current?.sendInput({ kind: 'secure_attention' });
+        }}
+        canLeaveViewer={Boolean(onLeaveViewer)}
+        privacyScreenSupported={Boolean(privacyStatus?.supported)}
+        privacyScreenEnabled={Boolean(privacyStatus?.enabled)}
+        privacyScreenBusy={privacyBusy}
+        privacyScreenHint={privacyStatus?.hint}
+        t={t}
+        onToggleMic={handleToggleMeetMic}
+        onToggleCam={handleToggleMeetCam}
+        onToggleShare={() =>
+          isMeSharing ? handleStopMyScreenShare(true) : void handleStartMyScreenShare()
+        }
+        onToggleControlAction={handleToggleControlAction}
+        onToggleAudioMuted={() => setAudioMuted((m) => !m)}
+        onTogglePrivacyScreen={() => void handleTogglePrivacyScreen()}
+        onToggleAnnotationTool={(tool) => {
+          setStageView('screen');
+          setAnnotationTool((cur) => (cur === tool ? 'off' : tool));
+        }}
+        onCycleAnnotationColor={cycleAnnotationColor}
+        onUndoAnnotation={handleUndoAnnotation}
+        onClearAnnotations={handleClearAnnotations}
+        onToggleFitMode={() => setFitMode((m) => (m === 'fit' ? 'native' : 'fit'))}
+        onSelectStageView={setStageView}
+        onToggleRecording={() => void handleToggleRecording()}
+        onTakeScreenshot={() => void handleTakeScreenshot()}
+        onQualityOverrideChange={handleQualityOverrideChange}
+        fullscreenActive={stageFullscreen.active}
+        onFullscreen={stageFullscreen.toggle}
+        onEndSession={() => void handleEndSession()}
+        onLeaveSession={handleLeaveSession}
+      />
+
+      {drawer && drawer !== 'more' && (
+        <SessionPanel key={drawer} title={panelLabels[drawer]} onClose={closePanel}>
+          {drawer === 'stats' && (
+            <div className="min-h-0 overflow-y-auto px-5 pb-5">
+              <p data-selectable className="mb-3 text-sm tabular-nums text-ink-2">
+                {[activeCodecLabel, activeStreamResLabel, rttMs !== null ? `${rttMs} ms` : '']
+                  .filter(Boolean)
+                  .join(' · ')}
+              </p>
+              {isSomeoneElseSharing ? (
+                <StatsHud
+                  getPc={() => activeRtcClient?.getPeerConnection() ?? null}
+                  hostStats={activeSnap.hostStats}
+                  visible
+                />
+              ) : (
+                t('hud.noData')
+              )}
+            </div>
+          )}
+          {drawer === 'services' && isHost && (
+            <div className="min-h-0 overflow-y-auto px-5 pb-5">
+              <HostServicesPanel />
+            </div>
+          )}
+          {drawer === 'displays' && isHost && (
+            <div className="min-h-0 overflow-y-auto px-5 pb-5">
+              <DisplayManagerPanel />
+            </div>
+          )}
+          {drawer === 'people' && (
+            <PeopleControlPanel
+              isHost={isHost}
+              isDirectRemote={isDirectRemote}
+              hostRoom={hostRoom}
+              roomMembers={roomMembers}
+              myActorId={myActorId}
+              activeSharerId={activeSharerId}
+              activeSharerName={activeSharerName}
+              activeSharerCanControl={activeSharerCanControl}
+              activeSharerGrants={activeSharerGrants}
+              myGrantedControllers={myGrantedControllers}
+              isMeSharing={isMeSharing}
+              isSomeoneElseSharing={isSomeoneElseSharing}
+              shareStarting={shareStarting}
+              localDaemonStatus={localDaemonStatus}
+              localInputReady={localInputReady}
+              inputBackend={inputBackend}
+              inputHint={inputHint}
+              roomStats={roomStats}
+              requirePin={requirePin}
+              togglingPin={togglingPin}
+              formattedPin={formattedPin}
+              meetLocal={meetLocal}
+              myCanBeControlled={myCanBeControlled}
+              canControl={canControl}
+              busyId={busyId}
+              controlReqSent={controlReqSent}
+              onStartShare={() => void handleStartMyScreenShare()}
+              onStopShare={() => handleStopMyScreenShare(true)}
+              onToggleRequirePin={() => void handleToggleRequirePin()}
+              onToggleControl={(id, nextGrant) => void handleToggleControl(id, nextGrant)}
+              onRequestControl={handleRequestControlFrom}
+              onRevoke={(id) => void handleRevoke(id)}
+            />
+          )}
+
+          {(drawer === 'activity' || drawer === 'files') && (
+            <ChatSidebar
+              isHost={isHost}
+              viewerRoomId={viewerRoomId}
+              viewerParticipantId={viewerParticipantId}
+              viewerToken={viewerToken}
+              autoClipboardActive={autoClipboardActive}
+              filesOnly={drawer === 'files'}
+              unifiedFeed={
+                drawer === 'files'
+                  ? unifiedFeed.filter((item) => item.kind === 'file')
+                  : unifiedFeed
+              }
+              chatDraft={chatDraft}
+              pendingAttachments={pendingAttachments}
+              chatSending={chatSending}
+              uploadingName={uploadingName}
+              downloadingTransferIds={downloadingTransferIds}
+              fileInputRef={fileInputRef}
+              chatInputRef={chatInputRef}
+              chatEndRef={chatEndRef}
+              onDragOver={handleStageDragOver}
+              onDragLeave={handleStageDragLeave}
+              onDrop={handleStageDrop}
+              onAddPendingFiles={addPendingFiles}
+              onRemovePendingAttachment={removePendingAttachment}
+              onKeepConvertedPasteAsInlineText={keepConvertedPasteAsInlineText}
+              onChatDraftChange={(val, target) => {
+                setChatDraft(val);
+                resizeChatInput(target);
+              }}
+              onChatPaste={handleChatPaste}
+              onSendChat={(e) => void handleSendChat(e)}
+              onHostDownloadNotice={(fileName) => setNotice(`Downloading "${fileName}"…`)}
+              onDownloadRoomTransfer={(tr) => void handleDownloadRoomTransfer(tr)}
+              onCancelTransfer={(id) => void handleCancelTransfer(id)}
+              onHostTransferDecision={(id, accept) => void handleHostTransferDecision(id, accept)}
+            />
+          )}
+
+          {drawer === 'capture' && isHost && (
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">
+              <NativeCapturePanel />
+            </div>
+          )}
+
+          {drawer === 'meet' && (
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">
+              <MeetStatusPanel
+                roomId={activeRoomId}
+                auth={
+                  !isHost && viewerParticipantId && viewerToken
+                    ? { participantId: viewerParticipantId, token: viewerToken }
+                    : undefined
+                }
+                selfLabel={
+                  isHost ? (hostRoom?.host_name ?? 'Host') : viewerSession?.displayName || 'Viewer'
+                }
+                localMeet={meetLocal}
+                remotePeers={meetPeers}
+                onToggleMic={handleToggleMeetMic}
+                onToggleCam={handleToggleMeetCam}
+                onLeaveMeet={handleLeaveMeet}
+                noiseMode={noiseMode}
+                noiseSupported={isNoiseSuppressionSupported()}
+                onNoiseModeChange={handleNoiseModeChange}
+                cleanIncoming={cleanIncomingVoice}
+                onToggleCleanIncoming={handleToggleCleanIncoming}
+                isHost={isHost}
+                onMicDeviceChange={handleMicDeviceChange}
+                onCamDeviceChange={handleCamDeviceChange}
+                speakerDeviceId={speakerDeviceId}
+                onSpeakerDeviceChange={setSpeakerDeviceId}
+                pttEnabled={pttEnabled}
+                pttActive={pttActive}
+                onTogglePtt={handleTogglePtt}
+                onPttPressChange={handlePttPressChange}
+              />
+            </div>
+          )}
+        </SessionPanel>
+      )}
       {/* Persistent hidden audio playback for remote Meet voice streams even when drawer is closed */}
       <MeetAudioRenderer
         peers={meetPeers}
