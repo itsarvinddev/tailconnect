@@ -224,7 +224,7 @@ func TestBlackBoxMultiPeerMeetRenegotiationAndRTPForwarding(t *testing.T) {
 	})
 	defer func() { _ = srv.Close() }()
 
-	hostSrv := httptest.NewServer(srv)
+	hostSrv := startDashboard(t, srv)
 	defer hostSrv.Close()
 	guestSrv := httptest.NewServer(srv.GuestHandler())
 	defer guestSrv.Close()
@@ -237,7 +237,7 @@ func TestBlackBoxMultiPeerMeetRenegotiationAndRTPForwarding(t *testing.T) {
 		t.Fatalf("CreateRoom: %v", err)
 	}
 
-	joinAndApprove := func(name string) protocol.Participant {
+	joinAndApprove := func(name string) protocol.JoinRoomResponse {
 		jb, _ := json.Marshal(protocol.JoinRoomRequest{
 			Token:       room.Token,
 			PIN:         room.PIN,
@@ -258,16 +258,17 @@ func TestBlackBoxMultiPeerMeetRenegotiationAndRTPForwarding(t *testing.T) {
 			t.Fatalf("approve %s failed: err=%v resp=%v", name, err, aResp)
 		}
 		_ = aResp.Body.Close()
-		return joined.Participant
+		return joined
 	}
 
-	aliceP := joinAndApprove("Alice")
-	bobP := joinAndApprove("Bob")
+	aliceJoin := joinAndApprove("Alice")
+	bobJoin := joinAndApprove("Bob")
+	aliceP, bobP := aliceJoin.Participant, bobJoin.Participant
 
 	guestWSBase := "ws" + strings.TrimPrefix(guestSrv.URL, "http") + "/api/rooms/" + room.ID + "/ws"
-	alice := dialMeetPeer(t, ctx, guestWSBase+"?participant_id="+aliceP.ID+"&token="+room.Token, room.ID, aliceP.ID, true)
+	alice := dialMeetPeer(t, ctx, guestWSBase+"?participant_id="+aliceP.ID+"&token="+room.Token+"&session_token="+aliceJoin.SessionToken, room.ID, aliceP.ID, true)
 	defer alice.Close()
-	bob := dialMeetPeer(t, ctx, guestWSBase+"?participant_id="+bobP.ID+"&token="+room.Token, room.ID, bobP.ID, true)
+	bob := dialMeetPeer(t, ctx, guestWSBase+"?participant_id="+bobP.ID+"&token="+room.Token+"&session_token="+bobJoin.SessionToken, room.ID, bobP.ID, true)
 	defer bob.Close()
 
 	// 1. Alice dynamically adds camera (VP8) + mic (Opus) mid-session and performs
@@ -501,7 +502,7 @@ func TestHostOSClipboardWatcherAutoSyncAndSensitiveFilter(t *testing.T) {
 	})
 	defer func() { _ = srv.Close() }()
 
-	hostSrv := httptest.NewServer(srv)
+	hostSrv := startDashboard(t, srv)
 	defer hostSrv.Close()
 	guestSrv := httptest.NewServer(srv.GuestHandler())
 	defer guestSrv.Close()
@@ -510,21 +511,31 @@ func TestHostOSClipboardWatcherAutoSyncAndSensitiveFilter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateRoom: %v", err)
 	}
-	viewer, err := mgr.RequestJoin(room.ID, protocol.JoinRoomRequest{
+	// Join over HTTP like a real viewer: only that response carries the
+	// credential the participant's own socket must present.
+	joinBody, _ := json.Marshal(protocol.JoinRoomRequest{
 		Token:       room.Token,
 		PIN:         room.PIN,
 		DisplayName: "Viewer",
 		Role:        protocol.RoleGuest,
-	}, "")
-	if err != nil {
-		t.Fatalf("RequestJoin: %v", err)
+	})
+	joinResp, err := http.Post(guestSrv.URL+"/api/rooms/"+room.ID+"/join", "application/json", bytes.NewReader(joinBody))
+	if err != nil || joinResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("join failed: err=%v resp=%v", err, joinResp)
 	}
+	var joined protocol.JoinRoomResponse
+	if err := json.NewDecoder(joinResp.Body).Decode(&joined); err != nil {
+		t.Fatalf("decode join: %v", err)
+	}
+	_ = joinResp.Body.Close()
+	viewer := joined.Participant
 	if _, err := mgr.ApproveParticipant(room.ID, protocol.ApproveParticipantRequest{ParticipantID: viewer.ID}); err != nil {
 		t.Fatalf("ApproveParticipant: %v", err)
 	}
 
 	wsURL := "ws" + strings.TrimPrefix(guestSrv.URL, "http") +
-		"/api/rooms/" + room.ID + "/ws?participant_id=" + viewer.ID + "&token=" + room.Token
+		"/api/rooms/" + room.ID + "/ws?participant_id=" + viewer.ID + "&token=" + room.Token +
+		"&session_token=" + joined.SessionToken
 	wsConn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
 		t.Fatalf("ws dial: %v", err)

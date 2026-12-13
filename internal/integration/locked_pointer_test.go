@@ -38,7 +38,7 @@ func TestLockedPointerReceiptPrivateToController(t *testing.T) {
 		EnableRTC: true,
 	})
 	defer srv.Close()
-	host := httptest.NewServer(srv)
+	host := startDashboard(t, srv)
 	defer host.Close()
 	guest := httptest.NewServer(srv.GuestHandler())
 	defer guest.Close()

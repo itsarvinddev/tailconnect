@@ -70,13 +70,14 @@ func (r *spyReporter) Report(_ context.Context, ev telemetry.Event) error {
 }
 
 type rtcPeerHarness struct {
-	participant protocol.Participant
-	ws          *websocket.Conn
-	pc          *webrtc.PeerConnection
-	controlCh   *webrtc.DataChannel
-	inputCh     *webrtc.DataChannel
-	chatCh      *webrtc.DataChannel
-	clipCh      *webrtc.DataChannel
+	participant  protocol.Participant
+	sessionToken string
+	ws           *websocket.Conn
+	pc           *webrtc.PeerConnection
+	controlCh    *webrtc.DataChannel
+	inputCh      *webrtc.DataChannel
+	chatCh       *webrtc.DataChannel
+	clipCh       *webrtc.DataChannel
 
 	controlMsgs chan protocol.ControlMessage
 	chatMsgs    chan protocol.ChatMessage
@@ -161,12 +162,13 @@ func dialApprovedRTCPeer(
 	}
 
 	h := &rtcPeerHarness{
-		participant: joined.Participant,
-		ws:          wsConn,
-		pc:          pc,
-		controlMsgs: make(chan protocol.ControlMessage, 16),
-		chatMsgs:    make(chan protocol.ChatMessage, 16),
-		clipMsgs:    make(chan protocol.ClipboardEvent, 16),
+		participant:  joined.Participant,
+		sessionToken: joined.SessionToken,
+		ws:           wsConn,
+		pc:           pc,
+		controlMsgs:  make(chan protocol.ControlMessage, 16),
+		chatMsgs:     make(chan protocol.ChatMessage, 16),
+		clipMsgs:     make(chan protocol.ClipboardEvent, 16),
 	}
 
 	openWg := sync.WaitGroup{}
@@ -351,7 +353,7 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 	})
 	defer func() { _ = srv.Close() }()
 
-	hostSrv := httptest.NewServer(srv)
+	hostSrv := startDashboard(t, srv)
 	defer hostSrv.Close()
 	guestSrv := httptest.NewServer(srv.GuestHandler())
 	defer guestSrv.Close()

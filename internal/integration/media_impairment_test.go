@@ -218,7 +218,7 @@ func TestBlackBoxZeroCopyLargeKeyframeRelayAndPLIRecovery(t *testing.T) {
 	})
 	defer func() { _ = srv.Close() }()
 
-	hostSrv := httptest.NewServer(srv)
+	hostSrv := startDashboard(t, srv)
 	defer hostSrv.Close()
 	guestSrv := httptest.NewServer(srv.GuestHandler())
 	defer guestSrv.Close()
@@ -454,7 +454,7 @@ func TestBlackBoxReliableHIDAndInstantWSPushSession(t *testing.T) {
 	})
 	defer func() { _ = srv.Close() }()
 
-	hostSrv := httptest.NewServer(srv)
+	hostSrv := startDashboard(t, srv)
 	defer hostSrv.Close()
 	guestSrv := httptest.NewServer(srv.GuestHandler())
 	defer guestSrv.Close()
@@ -507,7 +507,7 @@ func TestBlackBoxReliableHIDAndInstantWSPushSession(t *testing.T) {
 
 	viewer := dialApprovedRTCPeer(t, ctx, hostSrv.URL, guestSrv.URL, room, "Remote Tech")
 	defer viewer.Close()
-	qs := "?token=" + room.Token + "&participant_id=" + viewer.participant.ID
+	qs := "?token=" + room.Token + "&participant_id=" + viewer.participant.ID + "&session_token=" + viewer.sessionToken
 
 	// 1. Grant input -> send reliable click + type_text over ordered 'control' DataChannel.
 	grantBody, _ := json.Marshal(protocol.UpdatePermissionRequest{
