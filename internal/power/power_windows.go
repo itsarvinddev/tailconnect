@@ -96,17 +96,34 @@ func platformInhibit(_ context.Context, _ string) (Inhibitor, error) {
 // platformWakeDisplay resets the idle timer, then actively powers a monitor
 // that is already off: resetting the timer alone does not turn it back on.
 // Every step runs even if an earlier one fails.
-func platformWakeDisplay(context.Context) error {
+func platformWakeDisplay(ctx context.Context) error {
 	return errors.Join(
 		setThreadExecutionState(esDisplayRequired|esSystemRequired),
-		requestMonitorPowerOn(),
+		requestMonitorPowerOn(ctx),
 		nudgePointer(),
 	)
 }
 
-// requestMonitorPowerOn broadcasts SC_MONITORPOWER(on). SendMessageTimeoutW
+// requestMonitorPowerOn waits for the broadcast no longer than ctx allows. The
+// timeout applies to each top-level window in turn, so one broadcast can take
+// far longer than monitorWakeWaitMs; it finishes in the background.
+func requestMonitorPowerOn(ctx context.Context) error {
+	if e := ctx.Err(); e != nil {
+		return e
+	}
+	done := make(chan error, 1)
+	go func() { done <- broadcastMonitorPowerOn() }()
+	select {
+	case e := <-done:
+		return e
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// broadcastMonitorPowerOn broadcasts SC_MONITORPOWER(on). SendMessageTimeoutW
 // with SMTO_ABORTIFHUNG keeps a hung top-level window from blocking the wake.
-func requestMonitorPowerOn() error {
+func broadcastMonitorPowerOn() error {
 	var result uintptr
 	ret, _, e := procSendMessageTimeoutW.Call(
 		hwndBroadcast,
@@ -135,19 +152,27 @@ type mouseInput struct {
 	ExtraInfo uintptr
 }
 
-// winInput mirrors the Win32 INPUT struct (type tag plus the union).
+// winInput mirrors the Win32 INPUT struct: the type tag, then the union,
+// whose largest member is MOUSEINPUT. Go aligns it as C does, so the size is
+// 40 bytes on 64-bit Windows and 28 on 32-bit, as SendInput requires.
 type winInput struct {
-	Type uint32
-	_    uint32
-	Data [32]byte
+	Type  uint32
+	Mouse mouseInput
 }
+
+// Compile-time check that winInput is sizeof(INPUT): 16 bytes of fixed fields
+// plus three pointer-sized slots (ULONG_PTR and the padding around it).
+const winInputSize = 16 + 3*unsafe.Sizeof(uintptr(0))
+
+var (
+	_ [unsafe.Sizeof(winInput{}) - winInputSize]struct{}
+	_ [winInputSize - unsafe.Sizeof(winInput{})]struct{}
+)
 
 // nudgePointer injects a zero-distance relative mouse move, which counts as
 // user input and wakes displays that ignore SC_MONITORPOWER.
 func nudgePointer() error {
-	var in winInput
-	in.Type = inputTypeMouse
-	*(*mouseInput)(unsafe.Pointer(&in.Data[0])) = mouseInput{Flags: mouseEventMove}
+	in := winInput{Type: inputTypeMouse, Mouse: mouseInput{Flags: mouseEventMove}}
 	n, _, e := procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 	if n != 1 {
 		if e != syscall.Errno(0) {
