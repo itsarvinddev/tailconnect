@@ -1136,16 +1136,9 @@ func (i *leasedInjector) dispatchLocked(ctx context.Context, guard *input.Permis
 		release := full && (original.Kind == protocol.InputKeyUp ||
 			(original.Kind == protocol.InputMouseButton && !original.Pressed))
 		if isLockedControlRefusal(err) {
-			// The console left the locked state (usually the unlock that
-			// this peer just typed). The helper releases what it pressed.
-			// Refresh at once and continue on the ordinary route without
-			// touching the peer's grant or the lease.
+			// Refresh the route for subsequent events only. Replaying a
+			// refused command could send private input to an unlocked app.
 			i.m.Status(ctx)
-			if helperNow, routeErr := i.m.inputRoute(); routeErr == nil && !helperNow {
-				i.m.clearHeldMods()
-				return i.ordinaryLocked(ctx, guard, peerID, ev, original)
-			}
-			// Still locked (a display change, for example).
 			if release {
 				i.releaseHelper(ctx)
 			}

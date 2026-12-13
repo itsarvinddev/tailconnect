@@ -397,7 +397,7 @@ func TestPointerLeaseStillRefusesFullEvents(t *testing.T) {
 	}
 }
 
-func TestUnlockTransitionContinuesOnDesktop(t *testing.T) {
+func TestUnlockTransitionDropsRefusedEvent(t *testing.T) {
 	m, b, _ := newFullManager(t)
 	guard := ownDeviceGuard("owner", true)
 	base := &fakeInjector{}
@@ -405,19 +405,18 @@ func TestUnlockTransitionContinuesOnDesktop(t *testing.T) {
 	guarded := input.NewGuardedInjector(guard, wrapped)
 	ctx := t.Context()
 	desktop := Status{ConsoleSession: "desktop", LockStateKnown: true, Signed: true, Connected: true, InputReady: true, LeaseActive: true}
-	// Return is pressed: macOS unlocks while the key is still down and the
-	// cached status still says locked.
+	// The desktop changes while the helper decides the event.
 	b.mu.Lock()
 	b.onInput = func(b *fakeBridge) {
 		b.status = desktop
 		b.inputErr = lockedControlUnavailable
 	}
 	b.mu.Unlock()
-	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 0x28}); err != nil {
-		t.Fatalf("first event across the unlock failed: %v", err)
+	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 0x28}); !errors.Is(err, input.ErrPermissionDenied) {
+		t.Fatal("refused event was accepted")
 	}
-	if base.events != 1 {
-		t.Fatal("refused event did not continue on the ordinary route")
+	if base.events != 0 {
+		t.Fatal("refused event reached the ordinary route")
 	}
 	b.mu.Lock()
 	b.onInput = nil
@@ -426,7 +425,7 @@ func TestUnlockTransitionContinuesOnDesktop(t *testing.T) {
 	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyUp, HIDCode: 0x28}); err != nil {
 		t.Fatal(err)
 	}
-	if base.events != 2 || len(b.inputs()) != before {
+	if base.events != 1 || len(b.inputs()) != before {
 		t.Fatal("route stuck on the helper after unlock")
 	}
 	if !guard.CanInject("owner") || !m.Active() || wrapped.BackendName() != "base" {
