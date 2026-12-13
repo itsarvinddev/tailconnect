@@ -28,10 +28,16 @@ const DICTS: Record<LocaleCode, LocaleDict> = {
 let hostTranslationsLoading: Promise<void> | null = null;
 /** Keep optional host-only strings off the guest landing path. */
 export function loadHostTranslations(): Promise<void> {
-  hostTranslationsLoading ??= import('../locales/hostFeatures')
-    .then(({ hostTranslations }) => {
+  hostTranslationsLoading ??= Promise.all([
+    import('../locales/hostFeatures'),
+    import('../locales/homeTranslations'),
+  ])
+    .then(([{ hostTranslations }, { homeTranslations }]) => {
       for (const code of Object.keys(hostTranslations) as Array<keyof typeof hostTranslations>) {
         Object.assign(DICTS[code], hostTranslations[code]);
+      }
+      for (const code of Object.keys(homeTranslations) as Array<keyof typeof homeTranslations>) {
+        Object.assign(DICTS[code], homeTranslations[code]);
       }
     })
     .catch((err: unknown) => {
