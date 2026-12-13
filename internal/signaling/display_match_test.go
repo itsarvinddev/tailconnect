@@ -370,3 +370,156 @@ func TestLiveTunerAppliesRefreshRungsAndDataSaverWithoutRestart(t *testing.T) {
 		t.Fatalf("tunes = %v, want %v", capturer.tunes, want)
 	}
 }
+
+// secondRoom opens another room on the same host and returns a controller in it.
+func (f *matchFixture) secondRoom(t *testing.T, name string) (protocol.Room, protocol.Participant) {
+	t.Helper()
+	room, err := f.srv.manager.CreateRoom(protocol.CreateRoomRequest{Title: "Second", Mode: protocol.RoomModePrivateTailnet})
+	if err != nil {
+		t.Fatalf("CreateRoom: %v", err)
+	}
+	p, err := f.srv.manager.RequestJoin(room.ID, protocol.JoinRoomRequest{
+		Token:       room.Token,
+		PIN:         room.PIN,
+		DisplayName: name,
+		Role:        protocol.RolePeer,
+	}, name+"@example.com")
+	if err != nil {
+		t.Fatalf("RequestJoin: %v", err)
+	}
+	if _, err := f.srv.manager.ApproveParticipant(room.ID, protocol.ApproveParticipantRequest{ParticipantID: p.ID, GrantInput: true}); err != nil {
+		t.Fatalf("ApproveParticipant: %v", err)
+	}
+	f.srv.inputGuard.Grant(p.ID)
+	return room, p
+}
+
+func (f *matchFixture) matchIn(t *testing.T, roomID, peerID string) protocol.DisplayMatchResult {
+	t.Helper()
+	return f.srv.matchHostDisplay(context.Background(), roomID, peerID, protocol.DisplayMatchRequest{
+		Width: matchViewer.Width, Height: matchViewer.Height, Scale: matchViewer.Scale,
+	})
+}
+
+func assertDisplayStays(t *testing.T, d *fakeDisplays, want display.Mode, why string) {
+	t.Helper()
+	time.Sleep(4 * displayMatchRestoreDelay)
+	if cur, _ := d.snapshot(); !sameDisplayMode(cur, want) {
+		t.Fatalf("%s: display mode = %+v, want %+v", why, cur, want)
+	}
+}
+
+// The engine stopping must not leave the host's monitor in a viewer's mode.
+func TestMatchHostDisplayRestoredWhenEngineStops(t *testing.T) {
+	f := newMatchFixture(t)
+	ctrl := f.join(t, "ctrl", true)
+	if res := f.match(t, ctrl.ID); res.Status != "applied" {
+		t.Fatalf("match: %+v", res)
+	}
+	if err := f.srv.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if cur, _ := f.displays.snapshot(); !sameDisplayMode(cur, matchOriginal) {
+		t.Fatalf("display left at %+v after the engine stopped, want %+v", cur, matchOriginal)
+	}
+}
+
+// A restore that was still waiting out its delay must run at shutdown.
+func TestMatchHostDisplayPendingRestoreRunsWhenEngineStops(t *testing.T) {
+	prev := displayMatchRestoreDelay
+	f := newMatchFixture(t)
+	displayMatchRestoreDelay = time.Hour
+	t.Cleanup(func() { displayMatchRestoreDelay = prev })
+
+	ctrl := f.join(t, "ctrl", true)
+	if res := f.match(t, ctrl.ID); res.Status != "applied" {
+		t.Fatalf("match: %+v", res)
+	}
+	f.srv.removeDepartedParticipant(context.Background(), f.room.ID, ctrl.ID, "left")
+	if cur, _ := f.displays.snapshot(); !sameDisplayMode(cur, matchViewer) {
+		t.Fatalf("restore ran before its delay: %+v", cur)
+	}
+	if err := f.srv.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if cur, _ := f.displays.snapshot(); !sameDisplayMode(cur, matchOriginal) {
+		t.Fatalf("pending restore lost at shutdown: display at %+v", cur)
+	}
+}
+
+// Shutdown leaves a mode the user chose by other means alone.
+func TestMatchHostDisplayShutdownKeepsModeChangedElsewhere(t *testing.T) {
+	f := newMatchFixture(t)
+	ctrl := f.join(t, "ctrl", true)
+	if res := f.match(t, ctrl.ID); res.Status != "applied" {
+		t.Fatalf("match: %+v", res)
+	}
+	f.displays.setElsewhere(matchOther)
+	if err := f.srv.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if cur, _ := f.displays.snapshot(); !sameDisplayMode(cur, matchOther) {
+		t.Fatalf("shutdown touched a display changed elsewhere: %+v", cur)
+	}
+}
+
+// A second room asking for the mode already applied must not take the restore
+// away from the room that changed the display.
+func TestMatchHostDisplaySecondRoomKeepsFirstRoomsRestore(t *testing.T) {
+	f := newMatchFixture(t)
+	first := f.join(t, "first", true)
+	if res := f.match(t, first.ID); res.Status != "applied" {
+		t.Fatalf("match: %+v", res)
+	}
+	roomB, second := f.secondRoom(t, "second")
+	if res := f.matchIn(t, roomB.ID, second.ID); res.Status != "already_matched" || !res.Restorable {
+		t.Fatalf("second room match: %+v", res)
+	}
+
+	// The first room empties: the second still relies on the mode.
+	f.srv.removeDepartedParticipant(context.Background(), f.room.ID, first.ID, "left")
+	assertDisplayStays(t, f.displays, matchViewer, "second room still has a viewer")
+
+	// The second room empties: nobody is left, so the display goes back.
+	f.srv.removeDepartedParticipant(context.Background(), roomB.ID, second.ID, "left")
+	waitForDisplayMode(t, f.displays, matchOriginal)
+}
+
+// The reverse order: the room that only joined the mode leaves first, and the
+// room that changed the display keeps it until its own viewer leaves.
+func TestMatchHostDisplaySecondRoomLeavingFirstRestoresNothing(t *testing.T) {
+	f := newMatchFixture(t)
+	first := f.join(t, "first", true)
+	if res := f.match(t, first.ID); res.Status != "applied" {
+		t.Fatalf("match: %+v", res)
+	}
+	roomB, second := f.secondRoom(t, "second")
+	if res := f.matchIn(t, roomB.ID, second.ID); res.Status != "already_matched" {
+		t.Fatalf("second room match: %+v", res)
+	}
+
+	f.srv.removeDepartedParticipant(context.Background(), roomB.ID, second.ID, "left")
+	assertDisplayStays(t, f.displays, matchViewer, "first room still has a viewer")
+
+	f.srv.removeDepartedParticipant(context.Background(), f.room.ID, first.ID, "left")
+	waitForDisplayMode(t, f.displays, matchOriginal)
+}
+
+// Either room that holds the mode may put the display back by hand.
+func TestMatchHostDisplayManualRestoreFromEitherRoom(t *testing.T) {
+	f := newMatchFixture(t)
+	first := f.join(t, "first", true)
+	if res := f.match(t, first.ID); res.Status != "applied" {
+		t.Fatalf("match: %+v", res)
+	}
+	roomB, second := f.secondRoom(t, "second")
+	if res := f.matchIn(t, roomB.ID, second.ID); res.Status != "already_matched" {
+		t.Fatalf("second room match: %+v", res)
+	}
+	if res := f.srv.restoreHostDisplayForRoom(context.Background(), f.room.ID, first.ID); res.Status != "restored" {
+		t.Fatalf("restore from the first room: %+v", res)
+	}
+	if cur, _ := f.displays.snapshot(); !sameDisplayMode(cur, matchOriginal) {
+		t.Fatalf("display at %+v after a manual restore", cur)
+	}
+}

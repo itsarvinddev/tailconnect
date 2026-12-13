@@ -19,15 +19,35 @@ const displayMatchTimeout = 10 * time.Second
 
 var errSharedDisplayAmbiguous = errors.New("shared display is ambiguous")
 
+// displayMatchShutdownTimeout bounds the restore that runs while the engine
+// stops, so a stuck display driver cannot hold the exit.
+const displayMatchShutdownTimeout = 5 * time.Second
+
 // displayMatchRecord remembers the mode a display had before the first
-// "Match my screen" in a room, and the mode that match applied.
+// "Match my screen", and the mode that match applied. Every room that asked
+// for the applied mode holds the record: the display goes back only when the
+// last of them has no viewers left, or when one of them restores it by hand.
 type displayMatchRecord struct {
 	displayID string
-	roomID    string
-	original  display.Mode
-	applied   display.Mode
-	gen       uint64
-	timer     *time.Timer
+	// roomID is the room that last changed the mode; it labels the audit entry.
+	roomID   string
+	rooms    map[string]struct{}
+	original display.Mode
+	applied  display.Mode
+	gen      uint64
+	timer    *time.Timer
+}
+
+func (r *displayMatchRecord) holds(roomID string) bool {
+	_, ok := r.rooms[roomID]
+	return ok
+}
+
+func (r *displayMatchRecord) hold(roomID string) {
+	if r.rooms == nil {
+		r.rooms = make(map[string]struct{})
+	}
+	r.rooms[roomID] = struct{}{}
 }
 
 // canMatchHostDisplay limits "Match my screen" to a remote participant who
@@ -195,7 +215,9 @@ func (s *Server) matchHostDisplay(ctx context.Context, roomID, peerID string, re
 	}
 	if sameDisplayMode(d.Current, mode) {
 		if rec != nil {
-			rec.roomID = roomID
+			// This room now relies on the mode too. The room that changed the
+			// display keeps its own hold, so either can still restore it.
+			rec.hold(roomID)
 		}
 		res := displayMatchResult("already_matched", mode, "")
 		res.Restorable = rec != nil
@@ -212,6 +234,7 @@ func (s *Server) matchHostDisplay(ctx context.Context, roomID, peerID string, re
 		s.displayMatches[d.ID] = rec
 	}
 	rec.roomID = roomID
+	rec.hold(roomID)
 	rec.applied = mode
 	s.invalidateCapturerDisplayCache()
 	s.recordAudit(ctx, roomID, canonicalActorID(peerID), "display.matched", map[string]any{"display_id": d.ID, "mode": mode})
@@ -240,7 +263,7 @@ func (s *Server) restoreHostDisplayForRoom(ctx context.Context, roomID, peerID s
 	defer s.displayMatchMu.Unlock()
 	result := protocol.DisplayMatchResult{Status: "nothing_to_restore"}
 	for _, rec := range s.displayMatches {
-		if rec.roomID != roomID {
+		if !rec.holds(roomID) {
 			continue
 		}
 		switch outcome := s.restoreDisplayMatchLocked(ctx, rec, canonicalActorID(peerID)); outcome {
@@ -313,6 +336,8 @@ func (s *Server) roomHasApprovedViewers(roomID string) bool {
 
 // scheduleDisplayMatchRestore arms a delayed restore for displays matched from
 // roomID once the room has no viewers left. Each call supersedes earlier timers.
+// The timer decides: a room keeps its hold until the delay has passed, so a
+// viewer who drops and rejoins within it keeps the matched mode.
 func (s *Server) scheduleDisplayMatchRestore(roomID string) {
 	if roomID == "" || s.roomHasApprovedViewers(roomID) {
 		return
@@ -320,7 +345,7 @@ func (s *Server) scheduleDisplayMatchRestore(roomID string) {
 	s.displayMatchMu.Lock()
 	defer s.displayMatchMu.Unlock()
 	for id, rec := range s.displayMatches {
-		if rec.roomID != roomID {
+		if !rec.holds(roomID) {
 			continue
 		}
 		rec.gen++
@@ -352,8 +377,16 @@ func (s *Server) fireDisplayMatchRestore(displayID string, gen uint64) {
 		return
 	}
 	rec.timer = nil
-	if s.roomHasApprovedViewers(rec.roomID) {
-		// A viewer rejoined; the next departure arms a new timer.
+	// Rooms whose viewers have all left give up their hold. The display goes
+	// back only when no room is left that still relies on the matched mode.
+	for roomID := range rec.rooms {
+		if !s.roomHasApprovedViewers(roomID) {
+			delete(rec.rooms, roomID)
+		}
+	}
+	if len(rec.rooms) > 0 {
+		// A viewer rejoined, or another room still uses the mode; the next
+		// departure arms a new timer.
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), displayMatchTimeout)
@@ -361,15 +394,35 @@ func (s *Server) fireDisplayMatchRestore(displayID string, gen uint64) {
 	s.restoreDisplayMatchLocked(ctx, rec, "host")
 }
 
-// stopDisplayMatchTimers drops pending delayed restores during shutdown.
-func (s *Server) stopDisplayMatchTimers() {
+// restoreDisplayMatchesOnShutdown puts every matched display back before the
+// engine stops. A pending delayed restore would otherwise be lost with the
+// process and leave the host's monitor in a viewer's mode. It runs before the
+// display manager closes and never waits longer than its own timeout.
+func (s *Server) restoreDisplayMatchesOnShutdown() {
 	s.displayMatchMu.Lock()
 	defer s.displayMatchMu.Unlock()
+	if len(s.displayMatches) == 0 {
+		return
+	}
+	pending := make([]*displayMatchRecord, 0, len(s.displayMatches))
 	for _, rec := range s.displayMatches {
-		rec.gen++
-		if rec.timer != nil {
-			rec.timer.Stop()
-			rec.timer = nil
+		pending = append(pending, rec)
+	}
+	if s.displayManager == nil {
+		for _, rec := range pending {
+			rec.gen++
+			if rec.timer != nil {
+				rec.timer.Stop()
+				rec.timer = nil
+			}
 		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), displayMatchShutdownTimeout)
+	defer cancel()
+	for _, rec := range pending {
+		// Stops the record's timer, drops the record, and leaves a mode the
+		// user changed by other means alone.
+		s.restoreDisplayMatchLocked(ctx, rec, "host")
 	}
 }

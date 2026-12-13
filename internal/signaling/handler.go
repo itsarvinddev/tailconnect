@@ -619,7 +619,7 @@ func (s *Server) Close() error {
 	s.tailcatCreationGate.Lock()
 	s.tailcatCreationGate.Unlock()
 	s.tailcatMu.Unlock()
-	s.stopDisplayMatchTimers()
+	s.restoreDisplayMatchesOnShutdown()
 	if s.displayManager != nil {
 		_ = s.displayManager.Close()
 	}
