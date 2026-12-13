@@ -1,8 +1,11 @@
 import type { ApprovalState } from '@tailassist/protocol';
-import { ArrowRight, Laptop, Link2, X } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import { useState } from 'react';
+import { Dialog } from '../../components/home/Dialog';
+import { Button } from '../../components/ui/Button';
 import { api } from '../../lib/api';
-import { isSameBrowserOrigin, parseJoinTarget, setApiBasePath } from '../../lib/remoteTarget';
+import { useHostI18n } from '../../lib/i18n';
+import { isSameBrowserOrigin, parseJoinTarget } from '../../lib/remoteTarget';
 
 export type JoinModalResult = {
   kind: 'desktop_room';
@@ -22,6 +25,7 @@ interface JoinSessionModalProps {
   displayName?: string;
   onClose: () => void;
   onResolved: (result: JoinModalResult) => void;
+  onConnectTarget: (target: string, pin?: string) => Promise<void>;
   onConnectTailcat?: (
     address: string,
     opts?: { pin?: string; roomId?: string; token?: string },
@@ -33,224 +37,123 @@ export function JoinSessionModal({
   displayName,
   onClose,
   onResolved,
+  onConnectTarget,
   onConnectTailcat,
 }: JoinSessionModalProps) {
+  const { t } = useHostI18n();
   const [input, setInput] = useState('');
+  const [pin, setPin] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
+  const [error, setError] = useState('');
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
     const parsed = parseJoinTarget(input);
-    if (!parsed) {
-      setError('Paste a tc… P2P code, TailAssist invite link, or Tailscale hostname/IP.');
-      return;
-    }
-
-    if (parsed.kind === 'tailcat') {
-      if (!hasLocalAgent || !onConnectTailcat) {
-        setError('Tailcat P2P codes require the local TailAssist desktop app or agent.');
-        return;
-      }
-      setBusy(true);
-      try {
+    if (!parsed) return setError(t('home.targetHint'));
+    const digits = pin.replace(/\D/g, '');
+    if (digits && digits.length !== 6) return setError(t('home.invalidPin'));
+    setError('');
+    setBusy(true);
+    try {
+      if (parsed.kind === 'tailcat') {
+        if (!hasLocalAgent || !onConnectTailcat) return setError(t('home.agentRequired'));
         await onConnectTailcat(parsed.address, {
-          pin: parsed.pin,
+          pin: parsed.pin || digits || undefined,
           roomId: parsed.roomId,
           token: parsed.token,
         });
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to connect via Tailcat P2P.');
-      } finally {
-        setBusy(false);
-      }
-      return;
-    }
-
-    if (parsed.kind === 'desktop_room') {
-      if (isSameBrowserOrigin(parsed.scheme, parsed.host)) {
-        onResolved({
-          kind: 'desktop_room',
-          proxyPrefix: '',
-          hostLabel: parsed.host,
-          roomId: parsed.roomId,
-          token: parsed.token,
-          pin: parsed.pin,
-          displayName: displayName?.trim() || undefined,
-        });
         return;
       }
-      if (!hasLocalAgent) {
-        // Standalone browser without local Desktop App proxy -> navigate directly to remote host URL.
-        const dest = new URL(`${parsed.scheme}://${parsed.host}/`);
-        dest.searchParams.set('room', parsed.roomId);
-        dest.searchParams.set('token', parsed.token);
-        window.location.href = dest.toString();
-        return;
-      }
-      // Desktop App -> Desktop App via same-origin tsnet-aware /api/remote/{scheme}/{host} proxy!
-      setBusy(true);
-      try {
-        const probe = await api.probeRemoteHost(`${parsed.scheme}://${parsed.host}`);
-        if (!probe.reachable || !probe.proxy_prefix) {
-          setError(
-            probe.error ||
-              `Could not reach ${parsed.host}. Make sure TailAssist is open on the host and Public Invite (Funnel) is enabled if connecting across different Tailscale accounts.`,
-          );
+      if (parsed.kind === 'direct_host') {
+        if (!hasLocalAgent) {
+          const url = /^https?:\/\//i.test(parsed.target)
+            ? parsed.target
+            : `https://${parsed.target}`;
+          window.open(url, '_blank', 'noopener,noreferrer');
+          onClose();
           return;
         }
-        onResolved({
-          kind: 'desktop_room',
-          proxyPrefix: probe.proxy_prefix,
-          hostLabel: probe.target || parsed.host,
-          roomId: parsed.roomId,
-          token: parsed.token,
-          pin: parsed.pin,
-          displayName: displayName?.trim() || undefined,
-        });
-      } catch (err) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : `Could not reach ${parsed.host}. Make sure TailAssist is running on that computer.`,
-        );
-      } finally {
-        setBusy(false);
-      }
-      return;
-    }
-
-    // Bare Tailscale hostname / IP (App-to-App direct in-app connect)
-    if (parsed.kind === 'direct_host') {
-      if (!hasLocalAgent) {
-        const url = /^https?:\/\//i.test(parsed.target)
-          ? parsed.target
-          : `https://${parsed.target}`;
-        window.open(url, '_blank', 'noopener,noreferrer');
-        onClose();
+        await onConnectTarget(parsed.target, digits);
         return;
       }
-      setBusy(true);
-      try {
-        const probe = await api.probeRemoteHost(parsed.target);
-        if (!probe.reachable || !probe.proxy_prefix) {
-          setError(
-            probe.error
-              ? `Could not reach ${parsed.target} (${probe.error}). Make sure TailAssist is running on that computer.`
-              : `Could not reach TailAssist on ${parsed.target}. Make sure TailAssist is running there.`,
-          );
+      const { scheme, host, roomId, token } = parsed;
+      let hostLabel = host;
+      let proxyPrefix = '';
+      if (!isSameBrowserOrigin(scheme, host)) {
+        if (!hasLocalAgent) {
+          const dest = new URL(`${scheme}://${host}/`);
+          dest.searchParams.set('room', roomId);
+          dest.searchParams.set('token', token);
+          if (parsed.pin || digits) dest.searchParams.set('pin', parsed.pin || digits);
+          window.location.href = dest.toString();
           return;
         }
-        setApiBasePath(probe.proxy_prefix);
-        try {
-          const resp = await api.directConnect({
-            display_name: displayName?.trim() || 'Remote Peer',
-          });
-          if (!resp.room_id || !resp.token) {
-            throw new Error('Remote host returned an incomplete session response.');
-          }
-          onResolved({
-            kind: 'desktop_room',
-            proxyPrefix: probe.proxy_prefix,
-            hostLabel: probe.target || parsed.target,
-            roomId: resp.room_id,
-            token: resp.token,
-            pin: resp.pin,
-            participantId: resp.participant.id,
-            approvalState: resp.participant.approval_state,
-            displayName: resp.participant.display_name,
-          });
-        } catch (connErr) {
-          setApiBasePath('');
-          throw connErr;
+        const probe = await api.probeRemoteHost(`${scheme}://${host}`);
+        if (!probe.reachable || !probe.proxy_prefix) {
+          setError(probe.error || t('home.unreachable', { name: host }));
+          return;
         }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : `Unable to reach ${parsed.target}`);
-      } finally {
-        setBusy(false);
+        proxyPrefix = probe.proxy_prefix;
+        hostLabel = probe.target || host;
       }
+      onResolved({
+        kind: 'desktop_room',
+        proxyPrefix,
+        hostLabel,
+        roomId,
+        token,
+        pin: parsed.pin || digits || undefined,
+        displayName: displayName?.trim() || undefined,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('home.tryAgain'));
+    } finally {
+      setBusy(false);
     }
   };
-
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Join Meeting"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
-    >
-      <div className="w-full max-w-lg rounded-xl border border-line-strong bg-surface p-5 shadow-2xl">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-[15px] font-semibold tracking-tight text-ink">Join a Meeting</h2>
-            <p className="mt-0.5 text-xs text-ink-2">
-              Join any TailAssist meeting room over WireGuard or Tailscale Funnel — share screens
-              and exchange remote control either way.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close join dialog"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-3 transition hover:bg-surface-hover hover:text-ink"
-          >
-            <X className="h-4 w-4" />
-          </button>
+    <Dialog title={t('home.joinCode')} onClose={onClose}>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <p className="text-ink-2">{t('home.targetHint')}</p>
+        <label className="block font-medium">
+          {t('home.target')}
+          <input
+            id="join-target-input"
+            data-selectable
+            value={input}
+            onChange={(event) => setInput(event.target.value)}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            className="mt-2 h-12 w-full rounded-xl bg-inset px-4 text-base"
+          />
+        </label>
+        <label className="block font-medium">
+          {t('home.optionalPin')}
+          <input
+            id="partner-pin-input"
+            data-selectable
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            value={pin}
+            onChange={(event) => setPin(event.target.value.replace(/[^0-9 ]/g, ''))}
+            maxLength={7}
+            className="mt-2 h-12 w-full rounded-xl bg-inset px-4 text-base tabular-nums"
+          />
+        </label>
+        {error && (
+          <p role="alert" data-selectable className="text-danger-text">
+            {error}
+          </p>
+        )}
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
+          <Button onClick={onClose}>{t('common.cancel')}</Button>
+          <Button type="submit" variant="primary" disabled={busy || !input.trim()}>
+            {t(busy ? 'home.connecting' : 'home.join')}
+            <ArrowRight size={16} />
+          </Button>
         </div>
-
-        <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3">
-          <div>
-            <label htmlFor="join-target-input" className="block text-xs font-medium text-ink-2">
-              Meeting invite link or Tailscale computer address
-            </label>
-            <div className="relative mt-1">
-              <Link2 className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" />
-              <input
-                id="join-target-input"
-                type="text"
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder="https://host.ts.net/?room=...&token=... or 100.x.y.z"
-                className="h-9 w-full rounded-md border border-line-strong bg-inset pr-3 pl-9 font-mono text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {error && (
-            <div className="rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger-text">
-              {error}
-            </div>
-          )}
-
-          <div className="flex items-start gap-2 rounded-lg border border-line bg-rail p-2.5 text-[11px] text-ink-2">
-            <Laptop className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-text" />
-            <span>
-              <strong className="text-ink">Unified Meeting Rooms:</strong> Paste a meeting link or
-              Tailscale host address. Once inside, any member can share their screen and allow
-              remote control anytime.
-            </span>
-          </div>
-
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="inline-flex h-8 items-center rounded-md border border-line-strong bg-canvas px-3 text-xs font-medium text-ink-2 hover:bg-surface-hover hover:text-ink"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={busy || !input.trim()}
-              className="ta-primary-shadow inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3.5 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50"
-            >
-              {busy ? 'Connecting…' : 'Join Meeting'}
-              <ArrowRight className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+      </form>
+    </Dialog>
   );
 }

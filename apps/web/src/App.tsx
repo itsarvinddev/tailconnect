@@ -7,14 +7,13 @@ import type {
   TailnetPeer,
   TailnetStatusResponse,
 } from '@tailassist/protocol';
-import { Monitor, Radio, Settings, UserCheck, UserX } from 'lucide-react';
+import { UserCheck, UserX } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { TailAssistLogo } from './components/BrandLogo';
-import { MacControlLimit } from './components/capture/MacControlLimit';
-import { ThemeSwitcher } from './components/ThemeSwitcher';
+import type { Page } from './components/shell/AppShell';
+import { Button } from './components/ui/Button';
 import type { JoinModalResult } from './features/home/JoinSessionModal';
 import { ApiError, api } from './lib/api';
-import { macControlLimit } from './lib/hostServices';
+import { useHostI18n } from './lib/i18n';
 import { clearRoomParticipantSessions } from './lib/participantSession';
 import { parseJoinTarget, setApiBasePath } from './lib/remoteTarget';
 import {
@@ -52,14 +51,15 @@ const SettingsPanel = lazy(() =>
 );
 
 function ViewLoadingFallback() {
+  const { t } = useHostI18n();
   return (
-    <div className="flex flex-1 items-center justify-center bg-canvas p-8 text-xs text-ink-3">
-      Loading workspace…
+    <div className="flex flex-1 items-center justify-center bg-canvas p-8 text-sm text-ink-3">
+      {t('common.loading')}
     </div>
   );
 }
 
-type ViewKey = 'home' | 'session' | 'settings';
+type ViewKey = Page | 'session';
 
 // Read once at start-up and removed from the address bar straight away, so the
 // one-time ticket never lingers in history or survives a reload.
@@ -111,6 +111,7 @@ interface ActiveGuestLink {
 }
 
 export function App() {
+  const { t } = useHostI18n();
   const [guestLink, setGuestLink] = useState<ActiveGuestLink | null>(() => {
     const params = new URLSearchParams(window.location.search);
     const roomId = params.get('room')?.trim();
@@ -169,13 +170,9 @@ export function App() {
       setAuditLogs(audit.logs ?? []);
       setError(null);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? `TailAssist agent unreachable (${err.message}).`
-          : 'TailAssist agent unreachable.',
-      );
+      setError([t('home.agentOffline'), err instanceof Error ? err.message : ''].join(' ').trim());
     }
-  }, [guestLink]);
+  }, [guestLink, t]);
 
   useEffect(() => {
     void loadState();
@@ -199,7 +196,7 @@ export function App() {
   }, [loadState, guestLink]);
 
   const activeRoom =
-    rooms.find((r) => r.id === activeRoomId) ?? (rooms.length > 0 ? rooms[0] : null);
+    rooms.find((r) => r.id === activeRoomId && !r.closed) ?? rooms.find((r) => !r.closed);
 
   // Single non-colliding presence WebSocket for p_host so knock notifications arrive instantly.
   const primaryRoomId = activeRoom?.id ?? '';
@@ -240,28 +237,7 @@ export function App() {
   }, [guestLink, inViewerWindow, primaryRoomId, primaryRoomToken, loadState]);
 
   const pendingTotal = rooms.reduce((sum, room) => sum + room.pending_count, 0);
-  const controllablePeers = peers.filter((p) => !p.is_current_machine && Boolean(p.is_tailassist));
-  const onlinePeerCount = controllablePeers.filter((p) => p.online).length;
-
   const isOffline = health?.status !== 'ok';
-  const controlLimit = macControlLimit(health?.input_backend, health?.input_ready);
-  const needsLogin = tailnetStatus?.mode === 'tailnet' && !tailnetStatus.ready;
-
-  const nodeLabel = isOffline
-    ? 'Agent offline'
-    : needsLogin
-      ? 'Sign in needed'
-      : tailnetStatus?.magic_dns_name || tailnetStatus?.hostname || 'Local mode';
-
-  const nodeSub = isOffline
-    ? 'Reconnect host daemon'
-    : tailnetStatus?.tailnet_ips?.[0]
-      ? `${tailnetStatus.tailnet_ips[0]} · ${tailnetStatus.funnel_active ? 'Funnel' : 'P2P'}`
-      : tailnetStatus?.mode === 'dev-local'
-        ? '127.0.0.1 · Local'
-        : (health?.host_os ?? 'host');
-
-  const dotTone = isOffline ? 'bg-danger' : needsLogin ? 'bg-warn' : 'bg-live';
 
   useEffect(() => {
     setApiBasePath(guestLink?.proxyPrefix ?? '');
@@ -321,7 +297,7 @@ export function App() {
     ) => {
       const cleanAddr = address.trim();
       if (!cleanAddr) {
-        throw new Error('Enter a valid tc… Tailcat P2P address.');
+        throw new Error(t('host.tailcatInvalidAddress'));
       }
       const tunnel = await api.connectTailcat({ address: cleanAddr });
       const proxyPrefix = tunnel.proxy_prefix || '/api/tailcat/proxy';
@@ -334,7 +310,7 @@ export function App() {
           opts?.label?.trim() ||
           remoteHealth.machine_name?.trim() ||
           remoteHealth.hostname?.trim() ||
-          'Tailcat Computer';
+          t('home.tailcat');
         const isUnattended = remoteHealth.mode === 'tailcat_direct';
 
         if (opts?.roomId && opts?.token) {
@@ -358,7 +334,7 @@ export function App() {
             : await api.directConnect({ display_name: myName });
 
         if (!resp.room_id || !resp.token) {
-          throw new Error('Remote Tailcat host returned an incomplete session response.');
+          throw new Error(t('home.incomplete'));
         }
 
         // Automatically bookmark unattended self-machines for 1-click reconnect next time.
@@ -392,7 +368,7 @@ export function App() {
         throw err;
       }
     },
-    [localDisplayName],
+    [localDisplayName, t],
   );
 
   // TeamViewer-style direct in-app connection to any Tailnet machine, Host+PIN, or Tailcat tc... code.
@@ -402,7 +378,7 @@ export function App() {
     async (target: string, pin?: string) => {
       const cleanTarget = target.trim();
       if (!cleanTarget) {
-        throw new Error('Enter a partner tc… code, Tailscale address, IP, or invite link.');
+        throw new Error(t('home.targetHint'));
       }
       const parsed = parseJoinTarget(cleanTarget);
       if (parsed && parsed.kind === 'tailcat') {
@@ -416,9 +392,7 @@ export function App() {
       const probe = await api.probeRemoteHost(cleanTarget);
       if (!probe.reachable || !probe.proxy_prefix) {
         throw new Error(
-          probe.error
-            ? `Could not reach ${cleanTarget} (${probe.error}). Make sure TailAssist is open on that computer.`
-            : `TailAssist is not running on ${cleanTarget}. Open TailAssist on that computer first.`,
+          [t('home.unreachable', { name: cleanTarget }), probe.error].filter(Boolean).join(' '),
         );
       }
 
@@ -427,9 +401,7 @@ export function App() {
       const remoteMode =
         probe.health && typeof probe.health.mode === 'string' ? probe.health.mode : '';
       if (remoteMode === 'guest_funnel' && cleanPin.length !== 6) {
-        throw new Error(
-          'This remote computer is reachable via public Tailscale Funnel. Enter its 6-digit Session PIN or paste the full invite link to join.',
-        );
+        throw new Error(t('home.funnelPin'));
       }
       setApiBasePath(probe.proxy_prefix);
       try {
@@ -438,7 +410,7 @@ export function App() {
             ? await api.joinByPIN({ pin: cleanPin, display_name: myName })
             : await api.directConnect({ display_name: myName });
         if (!resp.room_id || !resp.token) {
-          throw new Error('Remote host returned an incomplete session response.');
+          throw new Error(t('home.incomplete'));
         }
         setGuestLink({
           roomId: resp.room_id,
@@ -458,52 +430,53 @@ export function App() {
         throw err;
       }
     },
-    [handleConnectTailcat, localDisplayName],
+    [handleConnectTailcat, localDisplayName, t],
   );
 
   // One-click Direct Remote Access to any of your OWN Tailscale devices:
   // skips meeting lobby, skips PIN, skips approval prompt, starts screen share
   // & remote control immediately, and shows the floating hideable HUD on the controlled screen.
-  const runDirectRemoteAccess = useCallback(async (peer: TailnetPeer, myName: string) => {
-    const target = peer.dns_name || peer.tailnet_ips?.[0];
-    if (!target) {
-      throw new Error(`No reachable Tailscale address for ${peer.hostname}.`);
-    }
-    const probe = await api.probeRemoteHost(target);
-    if (!probe.reachable || !probe.proxy_prefix) {
-      throw new Error(
-        probe.error
-          ? `Could not reach ${peer.hostname} (${probe.error}). Make sure TailAssist is open on that computer.`
-          : `TailAssist is not running on ${peer.hostname}. Open TailAssist on that computer first.`,
-      );
-    }
-    setApiBasePath(probe.proxy_prefix);
-    try {
-      const resp = await api.directRemoteAccess({
-        display_name: myName,
-        direct_remote: true,
-      });
-      if (!resp.room_id || !resp.token) {
-        throw new Error('Remote device returned an incomplete session response.');
+  const runDirectRemoteAccess = useCallback(
+    async (peer: TailnetPeer, myName: string) => {
+      const target = peer.dns_name || peer.tailnet_ips?.[0];
+      if (!target) {
+        throw new Error(t('home.noAddress', { name: peer.hostname }));
       }
-      setGuestLink({
-        roomId: resp.room_id,
-        token: resp.token,
-        initialPin: resp.pin,
-        initialParticipantId: resp.participant.id,
-        initialApprovalState: resp.participant.approval_state,
-        initialDisplayName: resp.participant.display_name || myName,
-        knownIdentity: true,
-        directRemote: true,
-        proxyPrefix: probe.proxy_prefix,
-        remoteHostLabel: peer.machine_name || peer.hostname || probe.target || target,
-        remoteHostOS: probe.health?.host_os || peer.os,
-      });
-    } catch (err) {
-      setApiBasePath('');
-      throw err;
-    }
-  }, []);
+      const probe = await api.probeRemoteHost(target);
+      if (!probe.reachable || !probe.proxy_prefix) {
+        throw new Error(
+          [t('home.unreachable', { name: peer.hostname }), probe.error].filter(Boolean).join(' '),
+        );
+      }
+      setApiBasePath(probe.proxy_prefix);
+      try {
+        const resp = await api.directRemoteAccess({
+          display_name: myName,
+          direct_remote: true,
+        });
+        if (!resp.room_id || !resp.token) {
+          throw new Error(t('home.incomplete'));
+        }
+        setGuestLink({
+          roomId: resp.room_id,
+          token: resp.token,
+          initialPin: resp.pin,
+          initialParticipantId: resp.participant.id,
+          initialApprovalState: resp.participant.approval_state,
+          initialDisplayName: resp.participant.display_name || myName,
+          knownIdentity: true,
+          directRemote: true,
+          proxyPrefix: probe.proxy_prefix,
+          remoteHostLabel: peer.machine_name || peer.hostname || probe.target || target,
+          remoteHostOS: probe.health?.host_os || peer.os,
+        });
+      } catch (err) {
+        setApiBasePath('');
+        throw err;
+      }
+    },
+    [t],
+  );
 
   // On the local dashboard, first ask the desktop shell to run the session in
   // its own window; anything short of `opened: true` keeps today's in-window flow.
@@ -514,13 +487,13 @@ export function App() {
         const label = peer.machine_name || peer.hostname || target;
         const reply = await api.openViewerWindow({ target, label }).catch(() => null);
         if (chooseRemoteAccessMode(true, reply) === 'new-window') {
-          return `Opened ${label} in a new window`;
+          return t('home.opened', { name: label });
         }
       }
       await runDirectRemoteAccess(peer, localDisplayName());
       return undefined;
     },
-    [runDirectRemoteAccess, localDisplayName],
+    [runDirectRemoteAccess, localDisplayName, t],
   );
 
   const closeViewerWindow = useCallback(() => {
@@ -545,21 +518,21 @@ export function App() {
         ]);
         const peer = findViewerPeer(peerList.peers ?? [], ticket.target);
         if (!peer) {
-          throw new Error(`${label} is no longer one of your tailnet devices.`);
+          throw new Error(t('home.missing', { name: label }));
         }
         await runDirectRemoteAccess(peer, localNameFromStatus(status));
         setViewerWindow({ phase: 'session', label });
       } catch (err) {
         const message =
           err instanceof ApiError && err.status === 404
-            ? 'This window link has expired. Close it and choose Remote Access again.'
+            ? t('home.expired')
             : err instanceof Error
               ? err.message
-              : 'Unable to start remote access.';
+              : t('home.tryAgain');
         setViewerWindow({ phase: 'error', label, message });
       }
     })();
-  }, [runDirectRemoteAccess]);
+  }, [runDirectRemoteAccess, t]);
 
   useEffect(() => {
     if (!viewerWindow?.label) return;
@@ -574,11 +547,11 @@ export function App() {
     async (peer: TailnetPeer) => {
       const target = peer.dns_name || peer.tailnet_ips?.[0];
       if (!target) {
-        throw new Error(`No reachable Tailscale address for ${peer.hostname}.`);
+        throw new Error(t('home.noAddress', { name: peer.hostname }));
       }
       await handleConnectTarget(target);
     },
-    [handleConnectTarget],
+    [handleConnectTarget, t],
   );
 
   const [approvingId, setApprovingId] = useState<string | null>(null);
@@ -595,12 +568,12 @@ export function App() {
         setAutoStartShare(grantInput);
         setView('session');
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to approve incoming request');
+        setError(err instanceof Error ? err.message : t('home.tryAgain'));
       } finally {
         setApprovingId(null);
       }
     },
-    [loadState],
+    [loadState, t],
   );
 
   const handleQuickDecline = useCallback(
@@ -609,16 +582,16 @@ export function App() {
       try {
         await api.revokeParticipant(roomId, {
           participant_id: participantId,
-          reason: 'Declined by host',
+          reason: t('home.declined'),
         });
         await loadState();
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to decline request');
+        setError(err instanceof Error ? err.message : t('home.tryAgain'));
       } finally {
         setApprovingId(null);
       }
     },
-    [loadState],
+    [loadState, t],
   );
 
   const pendingRequests = rooms.flatMap((room) =>
@@ -632,18 +605,16 @@ export function App() {
       <div className="flex h-dvh w-screen flex-col items-center justify-center gap-4 bg-canvas p-8 text-center text-ink">
         {viewerWindow.phase === 'error' ? (
           <>
-            <p className="max-w-md text-sm text-danger-text">{viewerWindow.message}</p>
-            <button
-              type="button"
-              onClick={closeViewerWindow}
-              className="ta-control-shadow inline-flex h-8 items-center rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover"
-            >
-              Close
-            </button>
+            <p data-selectable className="max-w-md break-all text-sm text-danger-text">
+              {viewerWindow.message}
+            </p>
+            <Button onClick={closeViewerWindow}>{t('common.close')}</Button>
           </>
         ) : viewerWindow.phase === 'connecting' ? (
           <p className="text-sm text-ink-2">
-            {viewerWindow.label ? `Connecting to ${viewerWindow.label}…` : 'Connecting…'}
+            {viewerWindow.label
+              ? t('home.connectingTo', { name: viewerWindow.label })
+              : t('home.connecting')}
           </p>
         ) : null}
       </div>
@@ -705,233 +676,55 @@ export function App() {
     );
   }
 
-  return (
-    <div className="flex h-dvh w-screen flex-col overflow-hidden bg-canvas text-ink md:grid md:grid-cols-[224px_minmax(0,1fr)]">
-      {/* Mobile Top Bar */}
-      <header className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-line bg-rail px-3.5 py-2.5 md:hidden">
-        <div className="flex min-w-0 items-center gap-2">
-          <TailAssistLogo size={24} className="shrink-0" />
-          <span className="text-sm font-semibold tracking-tight text-ink">TailAssist</span>
-          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotTone}`} />
-        </div>
-
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setView('home')}
-            className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition ${
-              view === 'home' ? 'bg-surface-active text-ink' : 'text-ink-2 hover:bg-surface'
-            }`}
-          >
-            <Monitor className="h-3.5 w-3.5" />
-            Devices
-          </button>
-          {activeRoom && (
-            <button
-              type="button"
-              onClick={() => setView('session')}
-              className="inline-flex h-7 items-center gap-1.5 rounded-md bg-accent-soft px-2.5 text-xs font-medium text-accent-text"
-            >
-              <Radio className="h-3.5 w-3.5" />
-              Live
-              {pendingTotal > 0 && (
-                <span className="rounded-full bg-warn px-1.5 text-[10px] font-bold text-black">
-                  {pendingTotal}
-                </span>
-              )}
-            </button>
-          )}
-          <button
-            type="button"
-            aria-label="Settings"
-            onClick={() => setView('settings')}
-            className={`inline-flex h-7 items-center justify-center rounded-md px-2 text-xs font-medium transition ${
-              view === 'settings' ? 'bg-surface-active text-ink' : 'text-ink-2 hover:bg-surface'
-            }`}
-          >
-            <Settings className="h-3.5 w-3.5" />
-          </button>
-          <ThemeSwitcher compact />
-        </div>
-      </header>
-
-      {/* Desktop Left Navigation Rail */}
-      <aside className="hidden h-full overflow-y-auto border-r border-line bg-rail md:flex md:flex-col md:justify-between md:p-3">
-        <div className="space-y-4">
-          <div className="flex items-center justify-between px-2 pt-1">
-            <div className="flex items-center gap-2.5">
-              <TailAssistLogo size={24} className="shrink-0" />
-              <span className="text-[14px] font-semibold tracking-tight text-ink">TailAssist</span>
-            </div>
-            {health?.version && (
-              <span className="font-mono text-[10.5px] text-ink-3">{health.version}</span>
-            )}
-          </div>
-
-          <nav className="space-y-0.5" aria-label="Primary navigation">
-            <button
-              type="button"
-              onClick={() => setView('home')}
-              className={`flex h-8 w-full items-center justify-between rounded-md px-2.5 text-[13px] font-medium transition ${
-                view === 'home'
-                  ? 'bg-surface-active text-ink'
-                  : 'text-ink-2 hover:bg-surface hover:text-ink'
-              }`}
-            >
-              <span className="flex items-center gap-2.5">
-                <Monitor
-                  className={`h-4 w-4 ${view === 'home' ? 'text-accent-text' : 'text-ink-3'}`}
-                />
-                Devices
-              </span>
-              <span className="font-mono text-[11px] text-ink-3">
-                {peers.length > 0 ? peers.length : onlinePeerCount}
-              </span>
-            </button>
-
-            {activeRoom && (
-              <button
-                type="button"
-                onClick={() => setView('session')}
-                className="flex h-8 w-full items-center justify-between rounded-md px-2.5 text-[13px] font-medium text-ink-2 transition hover:bg-surface hover:text-ink"
-              >
-                <span className="flex items-center gap-2.5">
-                  <Radio className="h-4 w-4 text-live" />
-                  Live Meeting
-                </span>
-                {pendingTotal > 0 ? (
-                  <span className="rounded-full bg-warn-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-warn-text">
-                    {pendingTotal}
-                  </span>
-                ) : (
-                  <span className="h-1.5 w-1.5 rounded-full bg-live" />
-                )}
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setView('settings')}
-              className={`flex h-8 w-full items-center justify-between rounded-md px-2.5 text-[13px] font-medium transition ${
-                view === 'settings'
-                  ? 'bg-surface-active text-ink'
-                  : 'text-ink-2 hover:bg-surface hover:text-ink'
-              }`}
-            >
-              <span className="flex items-center gap-2.5">
-                <Settings
-                  className={`h-4 w-4 ${view === 'settings' ? 'text-accent-text' : 'text-ink-3'}`}
-                />
-                Settings
-              </span>
-            </button>
-          </nav>
-
-          <div className="border-t border-line pt-3">
-            <p className="px-2.5 pb-1.5 text-[11px] font-medium text-ink-3">Host Health</p>
-            <button
-              type="button"
-              onClick={() => setView('settings')}
-              className="flex h-8 w-full items-center justify-between rounded-md px-2.5 text-[12.5px] font-medium text-ink-2 transition hover:bg-surface hover:text-ink"
-            >
-              <span className="flex items-center gap-2">
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    isOffline
-                      ? 'bg-danger'
-                      : controlLimit || health?.input_ready === false
-                        ? 'bg-warn'
-                        : 'bg-live'
-                  }`}
-                />
-                {isOffline ? (
-                  'Unreachable'
-                ) : controlLimit ? (
-                  <MacControlLimit limit={controlLimit} />
-                ) : health?.input_ready === false ? (
-                  'Setup needed'
-                ) : (
-                  'Host ready'
-                )}
-              </span>
-              {health?.host_os && (
-                <span className="font-mono text-[10.5px] text-ink-3">{health.host_os}</span>
-              )}
-            </button>
-          </div>
-        </div>
-
-        <div className="space-y-3 border-t border-line pt-3">
-          <div className="px-1">
-            <ThemeSwitcher className="w-full justify-between" />
-          </div>
-
-          <div className="space-y-0.5 px-1.5">
-            <div className="flex items-center gap-2 text-xs font-medium text-ink">
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotTone}`} />
-              <span className="truncate">{nodeLabel}</span>
-            </div>
-            <p className="truncate pl-3.5 font-mono text-[11px] text-ink-3">{nodeSub}</p>
-          </div>
-        </div>
-      </aside>
-
-      {/* Main Workbench Pane */}
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-canvas">
-        {/* Global Incoming Meeting Join Request Banner */}
-        {pendingRequests.length > 0 && (
-          <div className="divide-y divide-line border-b border-warn/40 bg-warn-soft/80">
-            {pendingRequests.map(({ room, participant }) => (
-              <div
-                key={participant.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-6 py-3 text-xs"
-              >
-                <div className="flex items-center gap-2.5">
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-warn" />
-                  <div>
-                    <span className="font-semibold text-ink">{participant.display_name}</span>{' '}
-                    <span className="text-ink-2">wants to join your meeting</span>
-                    {participant.tailnet_login && (
-                      <span className="ml-1.5 font-mono text-[11px] text-ink-3">
-                        ({participant.tailnet_login})
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={approvingId === participant.id}
-                    onClick={() => void handleQuickApprove(room.id, participant.id, true)}
-                    className="ta-primary-shadow inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-50"
-                  >
-                    <UserCheck className="h-3.5 w-3.5" />
-                    Allow Control
-                  </button>
-                  <button
-                    type="button"
-                    disabled={approvingId === participant.id}
-                    onClick={() => void handleQuickApprove(room.id, participant.id, false)}
-                    className="ta-control-shadow inline-flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-xs font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
-                  >
-                    Admit (View Only)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={approvingId === participant.id}
-                    onClick={() => void handleQuickDecline(room.id, participant.id)}
-                    className="inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-xs font-medium text-danger-text transition hover:bg-danger-soft disabled:opacity-50"
-                  >
-                    <UserX className="h-3.5 w-3.5" />
-                    Decline
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+  const requests = pendingRequests.map(({ room, participant }) => (
+    <section
+      key={participant.id}
+      className="flex flex-wrap items-center justify-between gap-3 bg-warn-soft px-5 py-3 text-sm"
+    >
+      <div className="min-w-0 flex-1 basis-56 [overflow-wrap:anywhere]">
+        <p className="font-medium">{t('home.request', { name: participant.display_name })}</p>
+        {participant.tailnet_login && (
+          <p data-selectable className="text-ink-2">
+            {participant.tailnet_login}
+          </p>
         )}
-
-        {view === 'settings' ? (
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          variant="primary"
+          disabled={!!approvingId}
+          icon={<UserCheck size={16} />}
+          onClick={() => void handleQuickApprove(room.id, participant.id, true)}
+        >
+          {t('home.allow')}
+        </Button>
+        <Button
+          disabled={!!approvingId}
+          onClick={() => void handleQuickApprove(room.id, participant.id, false)}
+        >
+          {t('home.admit')}
+        </Button>
+        <Button
+          variant="ghost"
+          disabled={!!approvingId}
+          className="text-danger-text!"
+          icon={<UserX size={16} />}
+          onClick={() => void handleQuickDecline(room.id, participant.id)}
+        >
+          {t('home.decline')}
+        </Button>
+      </div>
+    </section>
+  ));
+  return (
+    <Suspense fallback={<ViewLoadingFallback />}>
+      <HomeView
+        page={view === 'session' ? 'home' : view}
+        onNavigate={setView}
+        requests={requests}
+        activeRoom={activeRoom}
+        pendingTotal={pendingTotal}
+        settings={
           <Suspense fallback={<ViewLoadingFallback />}>
             <SettingsPanel
               health={health}
@@ -940,49 +733,45 @@ export function App() {
               onRefreshHost={loadState}
             />
           </Suspense>
-        ) : (
-          <Suspense fallback={<ViewLoadingFallback />}>
-            <HomeView
-              health={health}
-              tailnetStatus={tailnetStatus}
-              peers={peers}
-              savedTailcatHosts={savedTailcatHosts}
-              rooms={rooms}
-              error={error}
-              onRefresh={loadState}
-              onOpenSession={(roomId, shouldAutoShare) => {
-                setActiveRoomId(roomId);
-                setAutoStartShare(Boolean(shouldAutoShare));
-                setView('session');
+        }
+        health={health}
+        tailnetStatus={tailnetStatus}
+        peers={peers}
+        savedTailcatHosts={savedTailcatHosts}
+        rooms={rooms}
+        error={error}
+        onRefresh={loadState}
+        onOpenSession={(roomId, shouldAutoShare) => {
+          setActiveRoomId(roomId);
+          setAutoStartShare(Boolean(shouldAutoShare));
+          setView('session');
+        }}
+        onOpenJoinModal={() => setJoinModalOpen(true)}
+        onConnectPeer={handleConnectPeer}
+        onDirectRemotePeer={handleDirectRemoteAccessPeer}
+        onConnectTailcat={handleConnectTailcat}
+        onRemoveSavedTailcat={(addr) => setSavedTailcatHosts(removeSavedTailcatHost(addr))}
+      >
+        {joinModalOpen && (
+          <Suspense fallback={null}>
+            <JoinSessionModal
+              hasLocalAgent={!isOffline}
+              displayName={localDisplayName()}
+              onClose={() => setJoinModalOpen(false)}
+              onResolved={handleJoinResolved}
+              onConnectTarget={async (target, pin) => {
+                await handleConnectTarget(target, pin);
+                setJoinModalOpen(false);
               }}
-              onOpenJoinModal={() => setJoinModalOpen(true)}
-              onConnectPeer={handleConnectPeer}
-              onDirectRemotePeer={handleDirectRemoteAccessPeer}
-              onConnectTarget={handleConnectTarget}
-              onConnectTailcat={handleConnectTailcat}
-              onRemoveSavedTailcat={(addr) => setSavedTailcatHosts(removeSavedTailcatHost(addr))}
-              onResolveJoin={handleJoinResolved}
+              onConnectTailcat={async (addr, opts) => {
+                await handleConnectTailcat(addr, opts);
+                setJoinModalOpen(false);
+              }}
             />
           </Suspense>
         )}
-      </main>
-
-      {joinModalOpen && (
-        <Suspense fallback={null}>
-          <JoinSessionModal
-            hasLocalAgent={!isOffline}
-            displayName={localDisplayName()}
-            onClose={() => setJoinModalOpen(false)}
-            onResolved={handleJoinResolved}
-            onConnectTailcat={async (addr, opts) => {
-              setJoinModalOpen(false);
-              await handleConnectTailcat(addr, opts);
-            }}
-          />
-        </Suspense>
-      )}
-    </div>
+      </HomeView>
+    </Suspense>
   );
 }
-
 export default App;
