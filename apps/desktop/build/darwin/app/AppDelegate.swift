@@ -226,6 +226,8 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        // Without this WebKit has no element fullscreen, and the session's fullscreen control does nothing.
+        config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(self, name: "remoteKeyboard")
 
@@ -377,6 +379,8 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         let config = WKWebViewConfiguration()
         config.websiteDataStore = webView?.configuration.websiteDataStore ?? .default()
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        // Without this WebKit has no element fullscreen, and the session's fullscreen control does nothing.
+        config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(self, name: "remoteKeyboard")
 

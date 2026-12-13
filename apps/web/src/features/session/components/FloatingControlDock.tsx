@@ -10,6 +10,7 @@ import {
   Maximize2,
   Mic,
   MicOff,
+  Minimize2,
   Monitor,
   MonitorOff,
   MonitorUp,
@@ -80,6 +81,7 @@ export interface FloatingControlDockProps {
   onMatchScreen?: () => void;
   onRestoreScreen?: () => void;
   onSecureAttention?: () => void;
+  fullscreenActive: boolean;
   onFullscreen: () => void;
   onEndSession: () => void;
   onLeaveSession: () => void;
@@ -137,6 +139,7 @@ export function FloatingControlDock({
   onMatchScreen,
   onRestoreScreen,
   onSecureAttention,
+  fullscreenActive,
   onFullscreen,
   onEndSession,
   onLeaveSession,
@@ -492,12 +495,21 @@ export function FloatingControlDock({
 
       <button
         type="button"
-        aria-label="Toggle fullscreen"
-        title={t('session.fullscreen')}
+        aria-label={t(fullscreenActive ? 'session.exitFullscreen' : 'session.fullscreen')}
+        aria-pressed={fullscreenActive}
+        title={t(fullscreenActive ? 'session.exitFullscreen' : 'session.fullscreen')}
         onClick={onFullscreen}
-        className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+        className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition ${
+          fullscreenActive
+            ? 'bg-accent-soft text-accent'
+            : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+        }`}
       >
-        <Maximize2 className="h-3.5 w-3.5" />
+        {fullscreenActive ? (
+          <Minimize2 className="h-3.5 w-3.5" />
+        ) : (
+          <Maximize2 className="h-3.5 w-3.5" />
+        )}
       </button>
 
       <span className="mx-0.5 h-4 w-px bg-line-strong" aria-hidden="true" />

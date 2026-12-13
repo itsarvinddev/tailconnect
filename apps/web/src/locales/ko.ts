@@ -31,6 +31,7 @@ export const ko: LocaleDict = {
   'session.fitToScreen': '화면에 맞춤',
   'session.nativePixels': '1:1 기본 해상도',
   'session.fullscreen': '전체 화면',
+  'session.exitFullscreen': '전체 화면 종료',
   'session.leave': '나가기',
   'session.controlGranted': '호스트가 원격 입력 제어를 허용했습니다',
   'session.controlRevoked': '호스트가 세션을 보기 전용으로 전환했습니다',

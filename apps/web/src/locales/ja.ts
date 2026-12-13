@@ -32,6 +32,7 @@ export const ja: LocaleDict = {
   'session.fitToScreen': '画面に合わせる',
   'session.nativePixels': '1:1 ネイティブピクセル',
   'session.fullscreen': '全画面',
+  'session.exitFullscreen': '全画面表示を終了',
   'session.leave': '退出',
   'session.controlGranted': 'ホストがリモート入力の制御を許可しました',
   'session.controlRevoked': 'ホストがセッションを表示のみに切り替えました',

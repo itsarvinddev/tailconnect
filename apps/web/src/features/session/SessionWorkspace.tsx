@@ -71,6 +71,7 @@ import { useRemoteInput } from './hooks/useRemoteInput';
 import { useScreenShare } from './hooks/useScreenShare';
 import { useSessionRecording } from './hooks/useSessionRecording';
 import { useSessionShortcuts } from './hooks/useSessionShortcuts';
+import { useStageFullscreen } from './hooks/useStageFullscreen';
 import { useViewerHostLock } from './hooks/useViewerHostLock';
 import { useWindowDrop } from './hooks/useWindowDrop';
 import {
@@ -1362,6 +1363,8 @@ export function SessionWorkspace({
 
   // Safe session keyboard shortcuts, Spacebar Push-to-Talk, and Ctrl+Alt+Shift+Backspace panic cut
   const remoteControlKeyCapture = canControl && stageView === 'screen' && annotationTool === 'off';
+  const stageFullscreen = useStageFullscreen(stageRef);
+
   useSessionShortcuts({
     isHost,
     isMeSharing,
@@ -1372,7 +1375,7 @@ export function SessionWorkspace({
     annotationTool,
     hostMeetRef,
     rtcRef,
-    stageRef,
+    toggleFullscreen: stageFullscreen.toggle,
     setStageView,
     setAnnotationTool,
     setHudVisible,
@@ -1511,15 +1514,6 @@ export function SessionWorkspace({
       : windowDrop.badge.label
         ? t('session.windowDropPaste', { app: windowDrop.badge.label })
         : t('session.windowDropPasteHere');
-
-  const handleFullscreen = async () => {
-    if (!stageRef.current) return;
-    if (document.fullscreenElement) {
-      await document.exitFullscreen();
-    } else {
-      await stageRef.current.requestFullscreen();
-    }
-  };
 
   const shareUrl = hostRoom ? api.shareURL(hostRoom, tailnetStatus) : '';
   const shareIpUrl = hostRoom ? api.shareIPURL(hostRoom, tailnetStatus) : null;
@@ -1760,7 +1754,9 @@ export function SessionWorkspace({
           }}
           onWheel={handleWheel}
           style={activeRemoteCursorCSS ? { cursor: activeRemoteCursorCSS } : undefined}
-          className={`relative flex min-h-0 flex-1 select-none items-center justify-center overflow-hidden bg-stage pb-16 transition ${
+          className={`flex min-h-0 flex-1 select-none items-center justify-center overflow-hidden bg-stage pb-16 transition ${
+            stageFullscreen.immersive ? 'fixed inset-0 z-[70]' : 'relative'
+          } ${
             dragOver
               ? 'ring-2 ring-inset ring-accent'
               : canControl &&
@@ -2051,7 +2047,8 @@ export function SessionWorkspace({
             onToggleRecording={() => void handleToggleRecording()}
             onTakeScreenshot={() => void handleTakeScreenshot()}
             onQualityOverrideChange={handleQualityOverrideChange}
-            onFullscreen={() => void handleFullscreen()}
+            fullscreenActive={stageFullscreen.active}
+            onFullscreen={stageFullscreen.toggle}
             onEndSession={() => void handleEndSession()}
             onLeaveSession={handleLeaveSession}
           />

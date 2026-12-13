@@ -32,6 +32,7 @@ export const es: LocaleDict = {
   'session.fitToScreen': 'Ajustar a la pantalla',
   'session.nativePixels': 'Píxeles nativos 1:1',
   'session.fullscreen': 'Pantalla completa',
+  'session.exitFullscreen': 'Salir de pantalla completa',
   'session.leave': 'Salir',
   'session.controlGranted': 'El host concedió el control de entrada remoto',
   'session.controlRevoked': 'El host cambió la sesión a solo visualización',

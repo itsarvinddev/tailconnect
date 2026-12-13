@@ -15,7 +15,7 @@ export interface UseSessionShortcutsOptions {
   annotationTool: AnnotationTool;
   hostMeetRef: RefObject<TailAssistWebRTC | null>;
   rtcRef: RefObject<TailAssistWebRTC | null>;
-  stageRef: RefObject<HTMLDivElement | null>;
+  toggleFullscreen: () => void;
   setStageView: Dispatch<SetStateAction<StageViewMode>>;
   setAnnotationTool: Dispatch<SetStateAction<AnnotationTool>>;
   setHudVisible: Dispatch<SetStateAction<boolean>>;
@@ -41,7 +41,7 @@ export function useSessionShortcuts({
   annotationTool,
   hostMeetRef,
   rtcRef,
-  stageRef,
+  toggleFullscreen,
   setStageView,
   setAnnotationTool,
   setHudVisible,
@@ -114,16 +114,9 @@ export function useSessionShortcuts({
         case 'toggle_hud':
           if (!isHost) setHudVisible((v) => !v);
           break;
-        case 'toggle_fullscreen': {
-          const el = stageRef.current;
-          if (!el) break;
-          if (document.fullscreenElement) {
-            void document.exitFullscreen().catch(() => {});
-          } else {
-            void el.requestFullscreen?.().catch(() => {});
-          }
+        case 'toggle_fullscreen':
+          toggleFullscreen();
           break;
-        }
         case 'toggle_help':
           setShortcutsOpen((v) => !v);
           break;
@@ -171,7 +164,7 @@ export function useSessionShortcuts({
     annotationTool,
     hostMeetRef,
     rtcRef,
-    stageRef,
+    toggleFullscreen,
     setStageView,
     setAnnotationTool,
     setHudVisible,

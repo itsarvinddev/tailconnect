@@ -32,6 +32,7 @@ export const de: LocaleDict = {
   'session.fitToScreen': 'An Bildschirm anpassen',
   'session.nativePixels': '1:1 native Pixel',
   'session.fullscreen': 'Vollbild',
+  'session.exitFullscreen': 'Vollbild beenden',
   'session.leave': 'Verlassen',
   'session.controlGranted': 'Host hat die Fernsteuerung freigegeben',
   'session.controlRevoked': 'Host hat die Sitzung auf „Nur ansehen“ gesetzt',

@@ -31,6 +31,7 @@ export const zhHans: LocaleDict = {
   'session.fitToScreen': '适应屏幕',
   'session.nativePixels': '1:1 原生像素',
   'session.fullscreen': '全屏',
+  'session.exitFullscreen': '退出全屏',
   'session.leave': '离开',
   'session.controlGranted': '主机已授予远程输入控制',
   'session.controlRevoked': '主机已将会话切换为仅查看',

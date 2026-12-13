@@ -41,6 +41,7 @@ export const en = {
   'session.fitToScreen': 'Fit to screen',
   'session.nativePixels': '1:1 native pixels',
   'session.fullscreen': 'Fullscreen',
+  'session.exitFullscreen': 'Exit fullscreen',
   'session.leave': 'Leave',
   'session.controlGranted': 'Host granted remote input control',
   'session.controlRevoked': 'Host switched the session to View-Only',

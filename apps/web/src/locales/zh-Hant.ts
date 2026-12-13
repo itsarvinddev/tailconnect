@@ -31,6 +31,7 @@ export const zhHant: LocaleDict = {
   'session.fitToScreen': '配合螢幕',
   'session.nativePixels': '1:1 原生像素',
   'session.fullscreen': '全螢幕',
+  'session.exitFullscreen': '結束全螢幕',
   'session.leave': '離開',
   'session.controlGranted': '主機已授予遠端輸入控制',
   'session.controlRevoked': '主機已將工作階段切換為僅檢視',
