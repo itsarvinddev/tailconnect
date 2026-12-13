@@ -1,5 +1,6 @@
 import { LockKeyhole, Monitor, Unplug } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Button } from '../../components/ui/Button';
 import { ApiError, api, type MacUnlockDevices } from '../../lib/api';
 import { type TranslationKey, useHostI18n } from '../../lib/i18n';
 import { getApiBasePath } from '../../lib/remoteTarget';
@@ -75,7 +76,9 @@ export function MacSessionPane({
           <h3 className="truncate text-sm font-semibold text-ink">
             <bdi>{session.name}</bdi>
           </h3>
-          <span className="font-mono text-[11px] text-ink-2">{session.ip}</span>
+          <span data-selectable className="font-mono text-[13px] text-ink-2">
+            {session.ip}
+          </span>
         </div>
         <span role="status" className="hidden items-center gap-1.5 sm:inline-flex">
           <span
@@ -84,14 +87,10 @@ export function MacSessionPane({
           />
           {t(connected ? 'session.connected' : 'host.macUnlockLaunched')}
         </span>
-        <button
-          type="button"
-          onClick={onDisconnect}
-          className="ta-control-shadow inline-flex min-h-9 shrink-0 items-center gap-2 rounded-md border border-danger/40 bg-danger-soft px-3 font-medium text-danger-text hover:border-danger"
-        >
+        <Button type="button" onClick={onDisconnect} variant="danger">
           <Unplug className="size-4" aria-hidden="true" />
           {t('host.macViewerDisconnect')}
-        </button>
+        </Button>
       </header>
       <iframe
         ref={frame}
@@ -102,9 +101,9 @@ export function MacSessionPane({
         referrerPolicy="no-referrer"
         className="min-h-0 w-full flex-1 border-0 bg-stage"
       />
-      <footer className="shrink-0 border-t border-line px-3 py-2 text-center text-xs text-ink-2">
+      <footer className="shrink-0 border-t border-line px-3 py-2 text-center text-sm text-ink-2">
         {warning && (
-          <p role="alert" className="text-warn-text">
+          <p role="alert" data-selectable className="text-warn-text">
             {t(warning)}
           </p>
         )}
@@ -221,13 +220,13 @@ export function MacUnlockAction({ busy }: { busy: boolean }) {
   const warning = busy ? 'host.macUnlockBusy' : problem;
   return (
     <>
-      <button
+      <Button
         type="button"
         aria-haspopup="dialog"
         disabled={blocked}
         title={blocked ? t('host.macUnlockBusy') : undefined}
         onClick={() => void discover()}
-        className="ta-control-shadow inline-flex h-7 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-2.5 text-xs font-medium text-ink-2 transition hover:bg-surface-hover hover:text-ink disabled:opacity-50"
+        variant="quiet"
       >
         {active ? (
           <span
@@ -235,15 +234,15 @@ export function MacUnlockAction({ busy }: { busy: boolean }) {
             className={`h-2 w-2 rounded-full ${statusWarning ? 'bg-warn' : 'bg-live'}`}
           />
         ) : (
-          <LockKeyhole className="h-3.5 w-3.5" aria-hidden="true" />
+          <LockKeyhole className="size-4" aria-hidden="true" />
         )}
         {title}
-      </button>
-      {blocked && <span className="text-xs text-ink-3">{t('host.macUnlockBusy')}</span>}
+      </Button>
+      {blocked && <span className="text-sm text-ink-3">{t('host.macUnlockBusy')}</span>}
       <dialog
         ref={dialog}
         aria-label={title}
-        className={`ta-dock-shadow m-auto rounded-xl border border-line-strong bg-rail text-xs text-ink-2 backdrop:bg-black/70 ${
+        className={`shadow-dock m-auto rounded-card bg-surface text-sm text-ink-2 backdrop:bg-stage/60 ${
           session
             ? 'h-[calc(100dvh-1rem)] max-h-none w-[calc(100vw-1rem)] max-w-none flex-col overflow-hidden open:flex'
             : 'w-[calc(100%-2rem)] max-w-md space-y-4 p-5'
@@ -268,11 +267,11 @@ export function MacUnlockAction({ busy }: { busy: boolean }) {
           />
         ) : (
           <>
-            <h3 className="text-sm font-semibold text-ink">{title}</h3>
+            <h3 className="font-display text-xl font-bold text-ink">{title}</h3>
             {active ? (
               <>
                 {sessionWarning ? (
-                  <p role="alert" className="text-warn-text">
+                  <p role="alert" data-selectable className="text-warn-text">
                     {t(sessionWarning)}
                   </p>
                 ) : (
@@ -283,7 +282,7 @@ export function MacUnlockAction({ busy }: { busy: boolean }) {
                 <p>{t('host.macViewerRelock')}</p>
               </>
             ) : warning ? (
-              <p role="alert" className="text-warn-text">
+              <p role="alert" data-selectable className="text-warn-text">
                 {t(warning)}
                 {warning === 'host.macUnlockUnsupported' && ` ${t('host.macUnlockSetup')}`}
               </p>
@@ -299,7 +298,7 @@ export function MacUnlockAction({ busy }: { busy: boolean }) {
                     {devices.map((device) => (
                       <label
                         key={device.id}
-                        className="flex cursor-pointer items-center gap-3 rounded-md border border-line bg-surface px-3 py-2 hover:bg-surface-hover has-checked:border-accent"
+                        className="flex cursor-pointer items-center gap-3 rounded-xl bg-inset px-3 py-2 hover:bg-surface-hover has-checked:bg-accent-soft"
                       >
                         <input
                           type="radio"
@@ -309,7 +308,9 @@ export function MacUnlockAction({ busy }: { busy: boolean }) {
                         />
                         <span className="min-w-0">
                           <bdi className="block break-all font-medium text-ink">{device.name}</bdi>
-                          <span className="break-all font-mono">{device.ip}</span>
+                          <span data-selectable className="break-all font-mono">
+                            {device.ip}
+                          </span>
                         </span>
                       </label>
                     ))}
@@ -320,36 +321,31 @@ export function MacUnlockAction({ busy }: { busy: boolean }) {
               </>
             )}
             <div className="flex flex-wrap justify-end gap-2">
-              <button
+              <Button
                 type="button"
                 disabled={pending}
                 onClick={() => dialog.current?.close()}
-                className="h-8 rounded-md border border-line-strong bg-surface px-3 hover:bg-surface-hover disabled:opacity-50"
+                variant="quiet"
               >
                 {t('common.close')}
-              </button>
+              </Button>
               {active && (
-                <button
-                  type="button"
-                  disabled={pending}
-                  onClick={disconnect}
-                  className="h-8 rounded-md border border-danger/40 bg-danger-soft px-3 font-medium text-danger-text hover:border-danger disabled:opacity-50"
-                >
+                <Button type="button" disabled={pending} onClick={disconnect} variant="danger">
                   {t(pending ? 'common.loading' : 'host.macViewerDisconnect')}
-                </button>
+                </Button>
               )}
               {!busy && !active && (problem || devices) && (
-                <button
+                <Button
                   type="button"
                   disabled={launching || (!problem && !selected)}
                   onClick={() => void (problem ? discover() : launch())}
-                  className="ta-primary-shadow inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3 font-medium text-accent-ink hover:bg-accent-hover disabled:opacity-50"
+                  variant="primary"
                 >
-                  {!problem && <Monitor className="h-3.5 w-3.5" aria-hidden="true" />}
+                  {!problem && <Monitor className="size-4" aria-hidden="true" />}
                   {t(
                     problem ? 'common.retry' : launching ? 'common.loading' : 'host.macUnlockOpen',
                   )}
-                </button>
+                </Button>
               )}
             </div>
           </>
