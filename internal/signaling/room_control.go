@@ -530,11 +530,12 @@ func (s *Server) setPeerControlGrant(ctx context.Context, roomID, sharerPeerID, 
 
 	// Host grants flow through the authoritative host inputGuard + manager state.
 	if sharerID == hostParticipantID {
-		if _, err := s.manager.setParticipantInputGrant(roomID, controllerID, granted, s.explicitControlChange(granted, false)); err != nil {
+		var demoted bool
+		if _, err := s.manager.setParticipantInputGrant(roomID, controllerID, granted, s.explicitControlChange(granted, false, &demoted)); err != nil {
 			return err
 		}
-		if !granted {
-			s.releaseInjectorIfIdle(ctx)
+		if demoted {
+			s.releaseInjectorIfIdle(context.WithoutCancel(ctx))
 		}
 		s.sendControlToPeer(ctx, roomID, controllerID, protocol.ControlMessage{
 			Kind:         "permission_update",

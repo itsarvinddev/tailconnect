@@ -217,3 +217,39 @@ func TestSecureDesktopCursorBlocksJoinedMemberOverlay(t *testing.T) {
 		}
 	}
 }
+
+func TestReleaseOnChannelLossAndViewOnlyApproval(t *testing.T) {
+	inj := &recordingLocalInjector{}
+	s := NewServer(ServerConfig{Injector: inj})
+	defer s.Close()
+	rid, id := approvedController(t, s)
+	_, other := approvedController(t, s)
+	s.inputGuard.Grant(id)
+	s.inputGuard.Grant(other)
+	if err := s.setPeerControlGrant(t.Context(), rid, hostParticipantID, id, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, count := inj.snapshot(); count != 1 || s.inputGuard.HoldsUnlockGrant(id) {
+		t.Fatal("downgrade to ordinary approval left held input")
+	}
+	s.releaseChannelInput(rid, id, rtc.ChannelInput)
+	s.releaseChannelInput(rid, id, rtc.ChannelControl)
+	s.releaseChannelInput(rid, id, rtc.ChannelChat)
+	if _, count := inj.snapshot(); count != 3 {
+		t.Fatal("release must follow loss of either HID channel only")
+	}
+	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"participant_id":"`+id+`"}`))
+	r.SetPathValue("id", rid)
+	w := httptest.NewRecorder()
+	s.handleApproveParticipant(w, r)
+	if w.Code != http.StatusOK || s.inputGuard.CanInject(id) || !s.inputGuard.CanInject(other) {
+		t.Fatal("incorrect demotion")
+	}
+	if _, count := inj.snapshot(); count != 4 {
+		t.Fatal("demotion failed to release held input")
+	}
+	s.releaseChannelInput(rid, id, rtc.ChannelControl)
+	if _, count := inj.snapshot(); count != 4 {
+		t.Fatal("view-only disconnect interrupted another controller")
+	}
+}

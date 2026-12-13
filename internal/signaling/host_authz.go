@@ -116,15 +116,21 @@ func (s *Server) isOwnerRequest(r *http.Request) bool {
 	return actor == "host@loopback" || actor == "host@self" || s.isSelfLogin(actor)
 }
 
-// Resolve owner identity before taking the room lock.
-func (s *Server) explicitControlChange(grant, owner bool) func(string) {
-	if !grant {
-		return s.inputGuard.Revoke
+// Observe any downgrade under the same roster lock as the change.
+// Release held input afterwards, outside the lock.
+func (s *Server) explicitControlChange(grant, owner bool, demoted *bool) func(string) {
+	return func(id string) {
+		switch {
+		case !grant:
+			*demoted = s.inputGuard.CanInject(id)
+			s.inputGuard.Revoke(id)
+		case owner:
+			s.inputGuard.Grant(id)
+		default:
+			*demoted = s.inputGuard.HoldsUnlockGrant(id)
+			s.inputGuard.GrantRemoteApproved(id)
+		}
 	}
-	if owner {
-		return s.inputGuard.Grant
-	}
-	return s.inputGuard.GrantRemoteApproved
 }
 
 func (s *Server) automaticControlChange(grant bool) func(string) {

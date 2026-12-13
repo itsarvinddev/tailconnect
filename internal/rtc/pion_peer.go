@@ -53,18 +53,19 @@ func PeerScreenPublisherOwner(peerID string) string {
 
 // PionPeerConfig configures a production Pion WebRTC PeerConnection session.
 type PionPeerConfig struct {
-	RoomID            string
-	PeerID            string
-	ICE               ICEConfig
-	Router            *DataChannelRouter
-	PublisherOnly     bool
-	VideoCodec        string // "vp8" (default), "h264", "h265", or "h265_hdr"
-	TailnetOnly       bool   // restrict ICE candidates to Tailscale ranges
-	OnICECandidate    func(peerID string, candidateJSON string)
-	OnStateChange     func(peerID string, state webrtc.PeerConnectionState, stats QualityStats)
-	OnDataChannelOpen func(peerID string, label DataChannelLabel)
-	OnTrack           func(peerID string, track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver)
-	OnKeyframeRequest func(peerID string)
+	RoomID             string
+	PeerID             string
+	ICE                ICEConfig
+	Router             *DataChannelRouter
+	PublisherOnly      bool
+	VideoCodec         string // "vp8" (default), "h264", "h265", or "h265_hdr"
+	TailnetOnly        bool   // restrict ICE candidates to Tailscale ranges
+	OnICECandidate     func(peerID string, candidateJSON string)
+	OnStateChange      func(peerID string, state webrtc.PeerConnectionState, stats QualityStats)
+	OnDataChannelOpen  func(peerID string, label DataChannelLabel)
+	OnDataChannelClose func(peerID string, label DataChannelLabel)
+	OnTrack            func(peerID string, track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver)
+	OnKeyframeRequest  func(peerID string)
 }
 
 // PionPeerSession wraps a github.com/pion/webrtc/v4 PeerConnection with
@@ -1511,12 +1512,22 @@ func (s *PionPeerSession) Close() error {
 	for _, cancel := range s.channelCancel {
 		cancel()
 	}
-	clear(s.channels)
+	closedChannels := s.channels
+	s.channels = nil
 	clear(s.channelCancel)
 	clear(s.channelLowCh)
 	s.mu.Unlock()
 
+	for label := range closedChannels {
+		s.channelClosed(label)
+	}
 	return s.pc.Close()
+}
+
+func (s *PionPeerSession) channelClosed(label DataChannelLabel) {
+	if s.cfg.OnDataChannelClose != nil {
+		s.cfg.OnDataChannelClose(s.peerID, label)
+	}
 }
 
 func (s *PionPeerSession) attachDataChannel(dc *webrtc.DataChannel) {
@@ -1554,17 +1565,22 @@ func (s *PionPeerSession) attachDataChannel(dc *webrtc.DataChannel) {
 	s.mu.Unlock()
 
 	if prev != nil {
+		s.channelClosed(label)
 		_ = prev.Close()
 	}
 	dc.OnClose(func() {
 		cancel()
 		s.mu.Lock()
-		if s.channels[label] == dc {
+		current := s.channels[label] == dc
+		if current {
 			delete(s.channels, label)
 			delete(s.channelCancel, label)
 			delete(s.channelLowCh, label)
 		}
 		s.mu.Unlock()
+		if current {
+			s.channelClosed(label)
+		}
 	})
 	dc.OnOpen(func() {
 		if s.cfg.OnDataChannelOpen != nil && ctx.Err() == nil {
@@ -1573,7 +1589,7 @@ func (s *PionPeerSession) attachDataChannel(dc *webrtc.DataChannel) {
 	})
 
 	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-		if s.cfg.Router != nil {
+		if s.cfg.Router != nil && ctx.Err() == nil {
 			_ = s.cfg.Router.Route(ctx, s.cfg.RoomID, s.peerID, label, msg.Data)
 		}
 	})

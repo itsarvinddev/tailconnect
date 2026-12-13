@@ -298,6 +298,7 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		OnViewerCodecCaps: func(_, _ string, _ rtc.PeerCodecCaps) {
 			go s.reconcileStreamPreferences()
 		},
+		OnChannelClose: s.releaseChannelInput,
 		OnChannelOpen: func(roomID, peerID string, label rtc.DataChannelLabel) {
 			if !s.manager.isApproved(roomID, peerID) {
 				return
@@ -464,14 +465,15 @@ func (s *Server) handleUpdatePermissions(w http.ResponseWriter, r *http.Request)
 	}
 
 	owner := req.GrantInput && s.isOwnerRequest(r)
-	participant, err := s.manager.setParticipantInputGrant(roomID, req.ParticipantID, req.GrantInput, s.explicitControlChange(req.GrantInput, owner))
+	var demoted bool
+	participant, err := s.manager.setParticipantInputGrant(roomID, req.ParticipantID, req.GrantInput, s.explicitControlChange(req.GrantInput, owner, &demoted))
 	if err != nil {
 		writeManagerError(w, err)
 		return
 	}
 
-	if !req.GrantInput {
-		s.releaseInjectorIfIdle(r.Context())
+	if demoted {
+		s.releaseInjectorIfIdle(context.WithoutCancel(r.Context()))
 	}
 
 	granted := req.GrantInput
@@ -637,6 +639,14 @@ func (s *Server) updateDesktopPointer(ctx context.Context, roomID, peerID string
 	}
 }
 
+// Both unreliable input and ordered control carry HID events. A reset
+// can strand a held button even while signaling and the lease stay up.
+func (s *Server) releaseChannelInput(roomID, peerID string, label rtc.DataChannelLabel) {
+	if (label == rtc.ChannelInput || label == rtc.ChannelControl) && s.injector != nil && s.canDispatchInput(roomID, peerID) {
+		_ = s.injector.ReleaseAll(context.Background())
+	}
+}
+
 func (s *Server) canDispatchInput(roomID, peerID string) bool {
 	_, p, err := s.manager.lookupRoomMember(roomID, peerID)
 	return err == nil && p.ApprovalState == protocol.ApprovalApproved && p.InputGranted && s.inputGuard.CanInject(peerID)
@@ -698,7 +708,7 @@ func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string
 		}
 	}
 
-	if !s.canDispatchInput(roomID, peerID) {
+	if ctx.Err() != nil || !s.canDispatchInput(roomID, peerID) {
 		return input.ErrPermissionDenied
 	}
 	lockedMove, err := s.guardedInput.InjectForPeerWithResult(ctx, peerID, ev)

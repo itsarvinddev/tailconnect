@@ -393,10 +393,14 @@ func (s *Server) handleApproveParticipant(w http.ResponseWriter, r *http.Request
 	}
 
 	owner := req.GrantInput && s.isOwnerRequest(r)
-	participant, err := s.manager.approveParticipant(roomID, req, s.explicitControlChange(req.GrantInput, owner))
+	var demoted bool
+	participant, err := s.manager.approveParticipant(roomID, req, s.explicitControlChange(req.GrantInput, owner, &demoted))
 	if err != nil {
 		writeManagerError(w, err)
 		return
+	}
+	if demoted {
+		s.releaseInjectorIfIdle(context.WithoutCancel(r.Context()))
 	}
 	s.notifyApprovalChange(roomID, participant, "")
 	s.syncHostOverlayHUD()

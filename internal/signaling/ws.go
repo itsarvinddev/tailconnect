@@ -403,6 +403,10 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 	client.nonOwnerHost = nonOwnerHost
 	if replaced := s.hub.register(client); replaced != nil {
 		replaced.closeNow()
+		// The retired reader no longer owns cleanup for this ID.
+		if s.injector != nil && s.canDispatchInput(roomID, participantID) {
+			_ = s.injector.ReleaseAll(context.Background())
+		}
 	}
 	if nonOwnerHost {
 		// Withhold the lock screen before this socket can negotiate video.

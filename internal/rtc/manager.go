@@ -22,6 +22,7 @@ type ManagerConfig struct {
 	OnICECandidate          func(roomID, peerID, candidateJSON string)
 	OnStateChange           func(roomID, peerID string, state webrtc.PeerConnectionState, stats QualityStats)
 	OnChannelOpen           func(roomID, peerID string, label DataChannelLabel)
+	OnChannelClose          func(roomID, peerID string, label DataChannelLabel)
 	OnRenegotiateOffer      func(roomID, peerID, offerSDP string)
 	OnNativeKeyframeRequest func()
 	OnViewerCodecCaps       func(roomID, peerID string, caps PeerCodecCaps)
@@ -307,6 +308,11 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 			}
 			if m.cfg.OnStateChange != nil {
 				m.cfg.OnStateChange(roomID, pid, state, stats)
+			}
+		},
+		OnDataChannelClose: func(pid string, label DataChannelLabel) {
+			if m.cfg.OnChannelClose != nil {
+				m.cfg.OnChannelClose(roomID, pid, label)
 			}
 		},
 		OnDataChannelOpen: func(pid string, label DataChannelLabel) {

@@ -60,6 +60,7 @@ func TestPionLoopbackNegotiationAndFiveDataChannels(t *testing.T) {
 	hostRouter := NewDataChannelRouter()
 	inputReceived := make(chan string, 1)
 	inputContext := make(chan context.Context, 1)
+	inputClosed := make(chan struct{}, 4)
 	if err := hostRouter.Register(ChannelInput, func(ctx context.Context, roomID, peerID string, payload []byte) error {
 		inputContext <- ctx
 		inputReceived <- roomID + ":" + peerID + ":" + string(payload)
@@ -88,6 +89,11 @@ func TestPionLoopbackNegotiationAndFiveDataChannels(t *testing.T) {
 
 	hostMgr = NewManager(ManagerConfig{
 		Router: hostRouter,
+		OnChannelClose: func(_, _ string, label DataChannelLabel) {
+			if label == ChannelInput {
+				inputClosed <- struct{}{}
+			}
+		},
 		OnICECandidate: func(_, _, candidateJSON string) {
 			mu.Lock()
 			gp := guestPeer
@@ -192,6 +198,19 @@ func TestPionLoopbackNegotiationAndFiveDataChannels(t *testing.T) {
 		t.Fatal(err)
 	}
 	host.attachDataChannel(replacement)
+	select {
+	case <-inputClosed:
+	default:
+		t.Fatal("replacement did not notify the input owner")
+	}
+	if err := replacement.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-inputClosed:
+	case <-ctx.Done():
+		t.Fatal("channel loss did not notify the input owner")
+	}
 	if previous.Err() != context.Canceled {
 		t.Fatal("replacing a data channel left its previous handler active")
 	}
