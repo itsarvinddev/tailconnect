@@ -103,7 +103,7 @@ func TestSecureAttentionNeedsUnlockCapableGrantAndFullLease(t *testing.T) {
 	if f.sent() != 1 {
 		t.Fatalf("sent %d times", f.sent())
 	}
-	if err := s.handleSecureAttention(t.Context(), roomID, peer, protocol.InputEvent{Kind: protocol.InputSecureAttention, HIDCode: 4}); err == nil {
+	if err := s.handleSecureAttention(t.Context(), roomID, peer, protocol.InputEvent{Kind: protocol.InputSecureAttention, HIDCode: input.DefaultPanicHotkey().HIDCode}); err == nil {
 		t.Fatal("accepted secure attention with key fields")
 	}
 	// It is never relayed to another member.

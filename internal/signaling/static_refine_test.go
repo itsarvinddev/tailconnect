@@ -90,7 +90,7 @@ func TestPostScrollStaticFrameRefinementDebounceAndCooldown(t *testing.T) {
 	// Triggering again inside the cooldown window must not spam another keyframe.
 	if err := srv.handlePeerInputEvent(ctx, rid, id, protocol.InputEvent{
 		Kind:    protocol.InputKeyDown,
-		HIDCode: 4,
+		HIDCode: input.DefaultPanicHotkey().HIDCode,
 	}); err != nil {
 		t.Fatalf("handlePeerInputEvent key failed: %v", err)
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 )
@@ -81,7 +82,7 @@ func TestBinaryInputFramesRouteThroughBothDataChannels(t *testing.T) {
 		{
 			name:    "ordered control channel carries key press",
 			label:   rtc.ChannelControl,
-			event:   protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 4, Modifiers: []string{"ctrl"}},
+			event:   protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: input.DefaultPanicHotkey().HIDCode, Modifiers: protocol.DecodeModifiers(protocol.BinModCtrl)},
 			wantLen: 5,
 		},
 	}
@@ -131,7 +132,7 @@ func TestJSONInputStillRoutesAlongsideBinaryFrames(t *testing.T) {
 	// Wrapped reliable JSON control message on the ordered channel.
 	wrapped, err := json.Marshal(protocol.ControlMessage{
 		Kind:  "input_reliable",
-		Input: &protocol.InputEvent{Kind: protocol.InputKeyUp, HIDCode: 4},
+		Input: &protocol.InputEvent{Kind: protocol.InputKeyUp, HIDCode: input.DefaultPanicHotkey().HIDCode},
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -145,7 +146,7 @@ func TestJSONInputStillRoutesAlongsideBinaryFrames(t *testing.T) {
 		t.Fatalf("injected %d events, want 2", len(events))
 	}
 	if events[0].Kind != protocol.InputMouseMove || events[1].Kind != protocol.InputKeyUp {
-		t.Fatalf("unexpected events: %+v", events)
+		t.Fatal("unexpected event sequence")
 	}
 }
 
@@ -155,7 +156,7 @@ func TestBinaryInputFramesHonorPermissionGuard(t *testing.T) {
 
 	srv.inputGuard.Revoke(peer.ID)
 
-	raw, err := protocol.EncodeInputBinary(protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 4})
+	raw, err := protocol.EncodeInputBinary(protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: input.DefaultPanicHotkey().HIDCode})
 	if err != nil {
 		t.Fatalf("EncodeInputBinary: %v", err)
 	}
@@ -179,7 +180,7 @@ func TestMalformedBinaryInputFramesAreRejected(t *testing.T) {
 	}
 	for _, payload := range payloads {
 		if err := srv.rtc.Router().Route(ctx, room.ID, peer.ID, rtc.ChannelControl, payload); err == nil {
-			t.Fatalf("expected %x to be rejected", payload)
+			t.Fatal("accepted malformed binary input")
 		}
 	}
 	events, _ := inj.snapshot()

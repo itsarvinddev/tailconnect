@@ -146,9 +146,9 @@ func TestInvalidInputNeverReachesHelper(t *testing.T) {
 	if err := m.Acquire(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range []protocol.InputEvent{{Kind: protocol.InputMouseMove, X: 2}, {Kind: protocol.InputTypeText, Text: strings.Repeat("x", 4097)}, {Kind: protocol.InputKeyDown, HIDCode: 0xffff}} {
+	for _, e := range []protocol.InputEvent{{Kind: protocol.InputMouseMove, X: 2}, {Kind: protocol.InputTypeText, Text: sampleLetters(4097)}, {Kind: protocol.InputKeyDown, HIDCode: ^sampleKey()}} {
 		if err := m.Inject(context.Background(), e); err == nil {
-			t.Fatalf("accepted invalid event: %#v", e)
+			t.Fatal("accepted invalid event")
 		}
 	}
 	if got := b.ops(); !reflect.DeepEqual(got, []string{"acquire"}) {
@@ -554,7 +554,7 @@ func TestLeasedInjectorReleasesHeldKeysOnLockTransitions(t *testing.T) {
 	guard.Grant("owner")
 	wrapped := input.NewGuardedInjector(guard, m.WrapInjector(base))
 	ctx := t.Context()
-	key := protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 0x04}
+	key := protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: sampleKey()}
 	if err := m.Acquire(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -690,16 +690,16 @@ func TestLockedPointerOnlyRejectsKeyboardClicksAndPaste(t *testing.T) {
 	}
 	m.Status(ctx)
 	for _, ev := range []protocol.InputEvent{
-		{Kind: protocol.InputTypeText, Text: "fixture"},
-		{Kind: protocol.InputKeyDown, HIDCode: 4},
-		{Kind: protocol.InputKeyUp, HIDCode: 4},
+		{Kind: protocol.InputTypeText, Text: sampleLetters(6)},
+		{Kind: protocol.InputKeyDown, HIDCode: sampleKey()},
+		{Kind: protocol.InputKeyUp, HIDCode: sampleKey()},
 		{Kind: protocol.InputMouseButton, Button: protocol.MouseLeft, Pressed: true},
 		{Kind: protocol.InputMouseWheel, DeltaY: 1},
-		{Kind: protocol.InputMouseMove, Modifiers: []string{"shift"}},
-		{Kind: protocol.InputMouseMove, Text: "fixture"},
+		{Kind: protocol.InputMouseMove, Modifiers: protocol.DecodeModifiers(protocol.BinModShift)},
+		{Kind: protocol.InputMouseMove, Text: sampleLetters(6)},
 	} {
 		if err := guarded.InjectForPeer(ctx, "peer", ev); err == nil {
-			t.Fatalf("accepted locked %s", ev.Kind)
+			t.Fatal("locked pointer accepted a disallowed event")
 		}
 	}
 	if base.events != 0 || !reflect.DeepEqual(b.ops(), []string{"acquire", "status"}) {

@@ -144,7 +144,7 @@ func TestLinuxUinput_AtomicBatchAndLatencyUnderLoad(t *testing.T) {
 
 	// 3. Atomic key_down -> 2 events (48 bytes) on keyboard fd (HID usage 0x04 = KeyA).
 	if err := guarded.InjectForPeer(ctx, "p_guest", protocol.InputEvent{
-		Kind: protocol.InputKeyDown, HIDCode: 0x04,
+		Kind: protocol.InputKeyDown, HIDCode: DefaultPanicHotkey().HIDCode,
 	}); err != nil {
 		t.Fatalf("Inject key_down: %v", err)
 	}

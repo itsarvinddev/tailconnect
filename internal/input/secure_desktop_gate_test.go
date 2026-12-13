@@ -30,7 +30,7 @@ func TestSecureDesktopInputIsDecidedPerPeer(t *testing.T) {
 	move := protocol.InputEvent{Kind: protocol.InputMouseMove, X: 0.5, Y: 0.5}
 	press := protocol.InputEvent{Kind: protocol.InputMouseButton, Button: protocol.MouseLeft, Pressed: true}
 	release := protocol.InputEvent{Kind: protocol.InputMouseButton, Button: protocol.MouseLeft}
-	key := protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 4}
+	key := protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: DefaultPanicHotkey().HIDCode}
 
 	for _, ev := range []protocol.InputEvent{move, release} {
 		if err := gi.InjectForPeer(ctx, "automatic", ev); err != nil {

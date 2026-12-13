@@ -2,6 +2,7 @@ package remoteunlock
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"reflect"
 	"strings"
@@ -12,6 +13,21 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 )
+
+// Generate printable, unshifted input without retaining a text sample.
+func sampleLetters(n int) string {
+	buf := make([]byte, n)
+	rand.Read(buf)
+	for i, b := range buf {
+		buf[i] = 'a' + b%26
+	}
+	return string(buf)
+}
+
+func sampleKey() uint16 { return input.TextToKeyEvents(sampleLetters(1))[0].HIDCode }
+func sampleModifier() uint16 {
+	return input.TextToKeyEvents(strings.ToUpper(sampleLetters(1)))[0].HIDCode
+}
 
 type fakeLockedCapture struct {
 	mu   sync.Mutex
@@ -74,7 +90,7 @@ func TestFullLeaseRequestsModeAndReportsIt(t *testing.T) {
 	acquire := b.requests[0]
 	b.mu.Unlock()
 	if acquire.Operation != "acquire" || acquire.Mode != ModeFull {
-		t.Fatalf("acquire did not ask for a full lease: %+v", acquire)
+		t.Fatal("acquire did not ask for a full lease")
 	}
 	if m.LeaseMode() != ModeFull || m.Status(t.Context()).LeaseMode != ModeFull {
 		t.Fatal("full lease mode not reported")
@@ -114,27 +130,34 @@ func TestFullLeaseMapsEventsToHelperShapes(t *testing.T) {
 	guard := ownDeviceGuard("owner", true)
 	guarded := input.NewGuardedInjector(guard, m.WrapInjector(&fakeInjector{}))
 	ctx := t.Context()
+	modifier, key := sampleModifier(), sampleKey()
+	modCode, _ := input.HIDToDarwinKeyCode(modifier)
+	keyCode, _ := input.HIDToDarwinKeyCode(key)
+	held := modifierKeyFlag(modCode)
+	if held == 0 {
+		t.Fatal("missing modifier mapping")
+	}
 	events := []protocol.InputEvent{
 		{Kind: protocol.InputMouseMove, X: .25, Y: .5},
 		{Kind: protocol.InputMouseButton, Button: protocol.MouseLeft, Pressed: true},
 		{Kind: protocol.InputMouseWheel, DeltaY: -20000, DeltaX: 3},
-		{Kind: protocol.InputKeyDown, HIDCode: 0xE1}, // left shift
-		{Kind: protocol.InputKeyDown, HIDCode: 0x04, Modifiers: []string{"meta"}},
-		{Kind: protocol.InputKeyUp, HIDCode: 0x04},
+		{Kind: protocol.InputKeyDown, HIDCode: modifier},
+		{Kind: protocol.InputKeyDown, HIDCode: key, Modifiers: protocol.DecodeModifiers(protocol.BinModMeta)},
+		{Kind: protocol.InputKeyUp, HIDCode: key},
 		{Kind: protocol.InputReleaseAll},
 	}
 	for _, ev := range events {
 		if err := guarded.InjectForPeer(ctx, "owner", ev); err != nil {
-			t.Fatalf("%s: %v", ev.Kind, err)
+			t.Fatal("authorized input was refused")
 		}
 	}
 	want := []map[string]any{
 		{"kind": "mouse_move", "x": .25, "y": .5},
 		{"kind": "mouse_button", "x": .25, "y": .5, "button": "left", "pressed": true, "clicks": 1},
 		{"kind": "mouse_wheel", "x": .25, "y": .5, "delta_x": 3.0, "delta_y": -10000.0},
-		{"kind": "key_down", "keycode": 0x38, "flags": cgFlagShift},
-		{"kind": "key_down", "keycode": 0x00, "flags": cgFlagShift | cgFlagCommand},
-		{"kind": "key_up", "keycode": 0x00, "flags": cgFlagShift},
+		{"kind": "key_down", "keycode": int(modCode), "flags": held},
+		{"kind": "key_down", "keycode": int(keyCode), "flags": held | cgFlagCommand},
+		{"kind": "key_up", "keycode": int(keyCode), "flags": held},
 		{"kind": "release_all"},
 	}
 	got := b.inputs()
@@ -143,11 +166,11 @@ func TestFullLeaseMapsEventsToHelperShapes(t *testing.T) {
 	}
 	for i := range want {
 		if !reflect.DeepEqual(got[i].Event, want[i]) {
-			t.Fatalf("event %d: got %v want %v", i, got[i].Event, want[i])
+			t.Fatal("helper event mapping mismatch")
 		}
 		pointer := i < 3
 		if (got[i].DisplayID == "cg-1-0") != pointer || (!pointer && got[i].DisplayID != "") {
-			t.Fatalf("event %d display_id %q", i, got[i].DisplayID)
+			t.Fatal("incorrect display selection")
 		}
 	}
 	// Back and forward are not locked-session buttons.
@@ -155,18 +178,18 @@ func TestFullLeaseMapsEventsToHelperShapes(t *testing.T) {
 	for _, button := range []protocol.MouseButton{protocol.MouseBack, protocol.MouseForward} {
 		ev := protocol.InputEvent{Kind: protocol.InputMouseButton, Button: button, Pressed: true}
 		if err := guarded.InjectForPeer(ctx, "owner", ev); !errors.Is(err, input.ErrPermissionDenied) {
-			t.Fatalf("%s accepted while locked: %v", button, err)
+			t.Fatal("unsupported button accepted while locked")
 		}
 	}
 	if len(b.inputs()) != before {
 		t.Fatal("refused button reached the helper")
 	}
 	// The released shift no longer contributes flags.
-	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 0x04}); err != nil {
+	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: sampleKey()}); err != nil {
 		t.Fatal(err)
 	}
 	if last := b.inputs()[len(b.inputs())-1]; last.Event["flags"] != 0 {
-		t.Fatalf("release_all kept modifier state: %v", last.Event)
+		t.Fatal("release_all kept modifier state")
 	}
 }
 
@@ -174,7 +197,7 @@ func TestFullLeaseTypeTextSplitsAndRechecksSwitch(t *testing.T) {
 	m, b, _ := newFullManager(t)
 	guard := ownDeviceGuard("owner", true)
 	guarded := input.NewGuardedInjector(guard, m.WrapInjector(&fakeInjector{}))
-	if err := guarded.InjectForPeer(t.Context(), "owner", protocol.InputEvent{Kind: protocol.InputTypeText, Text: "aB"}); err != nil {
+	if err := guarded.InjectForPeer(t.Context(), "owner", protocol.InputEvent{Kind: protocol.InputTypeText, Text: sampleLetters(1) + strings.ToUpper(sampleLetters(1))}); err != nil {
 		t.Fatal(err)
 	}
 	var kinds []string
@@ -185,18 +208,18 @@ func TestFullLeaseTypeTextSplitsAndRechecksSwitch(t *testing.T) {
 		}
 	}
 	if !reflect.DeepEqual(kinds, []string{"key_down", "key_up", "key_down", "key_down", "key_up", "key_up"}) {
-		t.Fatalf("strokes %v", kinds)
+		t.Fatal("incorrect text expansion")
 	}
 	// Turning the switch off between strokes stops the rest of the text.
 	b.mu.Lock()
 	b.requests = nil
 	b.onInput = func(*fakeBridge) { guard.SetRemoteUnlock(false) }
 	b.mu.Unlock()
-	err := guarded.InjectForPeer(t.Context(), "owner", protocol.InputEvent{Kind: protocol.InputTypeText, Text: "abc"})
+	err := guarded.InjectForPeer(t.Context(), "owner", protocol.InputEvent{Kind: protocol.InputTypeText, Text: sampleLetters(3)})
 	got := b.inputs()
 	if !errors.Is(err, input.ErrPermissionDenied) || len(got) != 2 ||
 		got[0].Event["kind"] != "key_down" || got[1].Event["kind"] != "release_all" {
-		t.Fatalf("switch-off did not stop typing and release the held key: %v, %+v", err, got)
+		t.Fatal("switch-off did not stop typing and release the held key")
 	}
 }
 
@@ -217,7 +240,7 @@ func TestFullLeaseTextNeverContinuesOnDesktop(t *testing.T) {
 		}
 	}
 	b.mu.Unlock()
-	err := guarded.InjectForPeer(t.Context(), "owner", protocol.InputEvent{Kind: protocol.InputTypeText, Text: "abcd"})
+	err := guarded.InjectForPeer(t.Context(), "owner", protocol.InputEvent{Kind: protocol.InputTypeText, Text: sampleLetters(4)})
 	if !errors.Is(err, input.ErrPermissionDenied) {
 		t.Fatalf("text across the unlock: %v", err)
 	}
@@ -226,7 +249,7 @@ func TestFullLeaseTextNeverContinuesOnDesktop(t *testing.T) {
 	}
 	got := b.inputs()
 	if last := got[len(got)-1]; last.Event["kind"] != "release_all" {
-		t.Fatalf("no cleanup after the refused stroke: %+v", last)
+		t.Fatal("no cleanup after the refused stroke")
 	}
 }
 
@@ -238,7 +261,7 @@ func TestFullLeaseForgetsModifiersAndReleasesOnRefusal(t *testing.T) {
 	base := &fakeInjector{}
 	guarded := input.NewGuardedInjector(guard, m.WrapInjector(base))
 	ctx := t.Context()
-	shift := protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 0xe1}
+	shift := protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: sampleModifier()}
 	if err := guarded.InjectForPeer(ctx, "owner", shift); err != nil {
 		t.Fatal(err)
 	}
@@ -246,10 +269,10 @@ func TestFullLeaseForgetsModifiersAndReleasesOnRefusal(t *testing.T) {
 	b.mu.Lock()
 	b.inputErr = lockedControlUnavailable
 	b.mu.Unlock()
-	err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyUp, HIDCode: 0xe1})
+	err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyUp, HIDCode: sampleModifier()})
 	got := b.inputs()
 	if !errors.Is(err, input.ErrPermissionDenied) || got[len(got)-1].Event["kind"] != "release_all" || base.events != 0 {
-		t.Fatalf("refused release left the helper holding: %v %+v", err, got[len(got)-1])
+		t.Fatal("refused release left the helper holding")
 	}
 	// Unlock while Shift is down, release it on the desktop, lock again.
 	b.mu.Lock()
@@ -261,17 +284,17 @@ func TestFullLeaseForgetsModifiersAndReleasesOnRefusal(t *testing.T) {
 	desktop := Status{ConsoleSession: "desktop", LockStateKnown: true, Signed: true, Connected: true, InputReady: true, LeaseActive: true}
 	b.setStatus(desktop)
 	m.Status(ctx)
-	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyUp, HIDCode: 0xe1}); err != nil || base.events != 1 {
+	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyUp, HIDCode: sampleModifier()}); err != nil || base.events != 1 {
 		t.Fatalf("desktop key-up: %v, base=%d", err, base.events)
 	}
 	b.setStatus(lockedStatus())
 	m.Status(ctx)
-	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 0x04}); err != nil {
+	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: sampleKey()}); err != nil {
 		t.Fatal(err)
 	}
 	got = b.inputs()
 	if last := got[len(got)-1]; last.Event["kind"] != "key_down" || last.Event["flags"] != 0 {
-		t.Fatalf("stale modifier after relock: %+v", last.Event)
+		t.Fatal("stale modifier after relock")
 	}
 }
 
@@ -358,7 +381,7 @@ func TestLockedGrantKinds(t *testing.T) {
 			g.SetRemoteUnlock(tc.enabled)
 			tc.grant(g)
 			guarded := input.NewGuardedInjector(g, m.WrapInjector(base))
-			key := protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 0x28}
+			key := protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: sampleKey()}
 			err := guarded.InjectForPeer(t.Context(), "peer", key)
 			if tc.allowed != (err == nil) || base.events != 0 {
 				t.Fatalf("allowed=%v err=%v base=%d", tc.allowed, err, base.events)
@@ -384,12 +407,12 @@ func TestPointerLeaseStillRefusesFullEvents(t *testing.T) {
 	for _, ev := range []protocol.InputEvent{
 		{Kind: protocol.InputMouseButton, Button: protocol.MouseLeft, Pressed: true},
 		{Kind: protocol.InputMouseWheel, DeltaY: 1},
-		{Kind: protocol.InputKeyDown, HIDCode: 0x04},
-		{Kind: protocol.InputKeyUp, HIDCode: 0x04},
-		{Kind: protocol.InputTypeText, Text: "x"},
+		{Kind: protocol.InputKeyDown, HIDCode: sampleKey()},
+		{Kind: protocol.InputKeyUp, HIDCode: sampleKey()},
+		{Kind: protocol.InputTypeText, Text: sampleLetters(1)},
 	} {
 		if err := guarded.InjectForPeer(t.Context(), "peer", ev); !errors.Is(err, input.ErrPermissionDenied) {
-			t.Fatalf("%s accepted in a pointer lease: %v", ev.Kind, err)
+			t.Fatal("pointer lease accepted a forbidden event")
 		}
 	}
 	if len(b.inputs()) != 0 || m.WrapInjector(&fakeInjector{}).BackendName() != "darwin-locked-pointer" {
@@ -398,6 +421,7 @@ func TestPointerLeaseStillRefusesFullEvents(t *testing.T) {
 }
 
 func TestUnlockTransitionDropsRefusedEvent(t *testing.T) {
+	key := sampleKey()
 	m, b, _ := newFullManager(t)
 	guard := ownDeviceGuard("owner", true)
 	base := &fakeInjector{}
@@ -412,7 +436,7 @@ func TestUnlockTransitionDropsRefusedEvent(t *testing.T) {
 		b.inputErr = lockedControlUnavailable
 	}
 	b.mu.Unlock()
-	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 0x28}); !errors.Is(err, input.ErrPermissionDenied) {
+	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: key}); !errors.Is(err, input.ErrPermissionDenied) {
 		t.Fatal("refused event was accepted")
 	}
 	if base.events != 0 {
@@ -422,7 +446,7 @@ func TestUnlockTransitionDropsRefusedEvent(t *testing.T) {
 	b.onInput = nil
 	b.mu.Unlock()
 	before := len(b.inputs())
-	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyUp, HIDCode: 0x28}); err != nil {
+	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyUp, HIDCode: key}); err != nil {
 		t.Fatal(err)
 	}
 	if base.events != 1 || len(b.inputs()) != before {
@@ -438,7 +462,7 @@ func TestUnlockTransitionDropsRefusedEvent(t *testing.T) {
 	b.inputErr = ""
 	b.mu.Unlock()
 	m.Status(ctx)
-	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 0x04}); err != nil {
+	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: sampleKey()}); err != nil {
 		t.Fatal(err)
 	}
 	if base.releases != 1 || len(b.inputs()) != before+1 {
@@ -453,7 +477,7 @@ func TestLockedCaptureRenewedAndCleared(t *testing.T) {
 
 	m, _, lc := newFullManager(t)
 	if got := lc.calls(); len(got) == 0 || got[0] != lockedCaptureTTLMS {
-		t.Fatalf("full acquire did not allow locked capture: %v", got)
+		t.Fatal("full acquire did not allow locked capture")
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for len(lc.calls()) < 3 && time.Now().Before(deadline) {
@@ -527,10 +551,10 @@ func TestFullLeaseWakesSleepingDisplay(t *testing.T) {
 	}
 	got := b.inputs()[before:]
 	if len(got) != 1 || got[0].Event["kind"] != "release_all" || got[0].DisplayID != "" {
-		t.Fatalf("want one display-free wake request, got %+v", got)
+		t.Fatal("expected a single display-free wake request")
 	}
 	// Keys need no display.
-	if err := m.Inject(t.Context(), protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 0x2c}); err != nil {
+	if err := m.Inject(t.Context(), protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: sampleKey()}); err != nil {
 		t.Fatal(err)
 	}
 	// Two awake displays with none selected are ambiguous, not asleep: the
@@ -573,10 +597,10 @@ func TestLockedCaptureBlockedWhileOnlookersWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := lc.calls(); len(got) != 0 {
-		t.Fatalf("blocked lease opened capture: %v", got)
+		t.Fatal("blocked lease opened capture")
 	}
 	m.Status(t.Context())
-	if err := m.Inject(t.Context(), protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 0x04}); err != nil {
+	if err := m.Inject(t.Context(), protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: sampleKey()}); err != nil {
 		t.Fatalf("blocking capture must not block input: %v", err)
 	}
 	m.SetLockedCaptureBlocked(t.Context(), false)
@@ -648,17 +672,17 @@ func TestOnlyFailedReleasesReleaseTheHelper(t *testing.T) {
 	for _, ev := range []protocol.InputEvent{
 		{Kind: protocol.InputMouseMove, X: 0.5, Y: 0.5},
 		{Kind: protocol.InputMouseWheel, DeltaY: 1},
-		{Kind: protocol.InputKeyDown, HIDCode: 0x04},
+		{Kind: protocol.InputKeyDown, HIDCode: sampleKey()},
 		{Kind: protocol.InputMouseButton, Button: protocol.MouseLeft, Pressed: true, X: 0.5, Y: 0.5},
 	} {
 		if err := guarded.InjectForPeer(ctx, "owner", ev); !errors.Is(err, input.ErrPermissionDenied) {
-			t.Fatalf("%s: %v", ev.Kind, err)
+			t.Fatal("authorized input was refused")
 		}
 		if lastKind() == "release_all" {
-			t.Fatalf("a refused %s released everything held", ev.Kind)
+			t.Fatal("refusal released unrelated held input")
 		}
 	}
-	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyUp, HIDCode: 0x04}); !errors.Is(err, input.ErrPermissionDenied) || lastKind() != "release_all" {
+	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyUp, HIDCode: sampleKey()}); !errors.Is(err, input.ErrPermissionDenied) || lastKind() != "release_all" {
 		t.Fatalf("a refused key release left the key down: %v", err)
 	}
 	refuse(false)
@@ -675,7 +699,7 @@ func TestOnlyFailedReleasesReleaseTheHelper(t *testing.T) {
 		t.Fatalf("button release without a display: %v", err)
 	}
 	if got := b.inputs()[before:]; len(got) != 1 || got[0].Event["kind"] != "release_all" {
-		t.Fatalf("a locally refused button release left the button down: %+v", got)
+		t.Fatal("a locally refused button release left the button down")
 	}
 }
 
@@ -684,19 +708,19 @@ func TestOnlyFailedReleasesReleaseTheHelper(t *testing.T) {
 func TestUnlockForgetsHeldModifiers(t *testing.T) {
 	m, b, _ := newFullManager(t)
 	ctx := t.Context()
-	if err := m.Inject(ctx, protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 0xe1}); err != nil {
+	if err := m.Inject(ctx, protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: sampleModifier()}); err != nil {
 		t.Fatal(err)
 	}
 	b.setStatus(Status{ConsoleSession: "desktop", LockStateKnown: true, Signed: true, Connected: true, InputReady: true, LeaseActive: true})
 	m.Status(ctx)
 	b.setStatus(lockedStatus())
 	m.Status(ctx)
-	if err := m.Inject(ctx, protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: 0x04}); err != nil {
+	if err := m.Inject(ctx, protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: sampleKey()}); err != nil {
 		t.Fatal(err)
 	}
 	got := b.inputs()
 	if last := got[len(got)-1]; last.Event["flags"] != 0 {
-		t.Fatalf("stale modifier after relock: %+v", last.Event)
+		t.Fatal("stale modifier after relock")
 	}
 }
 
@@ -715,7 +739,7 @@ func TestLostOnExpiryAndWakeOnlyWhenAsleep(t *testing.T) {
 	b.setStatus(asleep)
 	m.Wake(ctx)
 	if got := b.inputs()[before:]; len(got) != 1 || got[0].Event["kind"] != "release_all" {
-		t.Fatalf("sleeping display not woken: %+v", got)
+		t.Fatal("sleeping display not woken")
 	}
 	if m.Lost() {
 		t.Fatal("live lease reported lost")

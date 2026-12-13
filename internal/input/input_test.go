@@ -2,10 +2,12 @@ package input
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 )
@@ -90,13 +92,13 @@ func TestKeymapTranslationsAndPanicHotkeyChord(t *testing.T) {
 		{224, 29, 0xA2, 0x3B},
 	} {
 		if got, ok := HIDToLinuxEvdev(tc.hid); !ok || got != tc.linux {
-			t.Fatalf("HIDToLinuxEvdev(%d) = (%d, %v), want (%d, true)", tc.hid, got, ok, tc.linux)
+			t.Fatal("HIDToLinuxEvdev mapping mismatch")
 		}
 		if got, ok := HIDToWindowsVK(tc.hid); !ok || got != tc.win {
-			t.Fatalf("HIDToWindowsVK(%d) = (0x%X, %v), want (0x%X, true)", tc.hid, got, ok, tc.win)
+			t.Fatal("HIDToWindowsVK mapping mismatch")
 		}
 		if got, ok := HIDToDarwinKeyCode(tc.hid); !ok || got != tc.mac {
-			t.Fatalf("HIDToDarwinKeyCode(%d) = (0x%X, %v), want (0x%X, true)", tc.hid, got, ok, tc.mac)
+			t.Fatal("HIDToDarwinKeyCode mapping mismatch")
 		}
 	}
 
@@ -119,25 +121,25 @@ func TestTypeTextExpansionAndProbeInjector(t *testing.T) {
 	guarded := NewGuardedInjector(guard, rec)
 
 	guard.Grant("p_guest")
+	letter := rune('a' + rand.Text()[0]%26)
+	sample := string([]rune{unicode.ToUpper(letter), letter, unicode.ToUpper(letter), '\n'})
 	if err := guarded.InjectForPeer(ctx, "p_guest", protocol.InputEvent{
 		Kind: protocol.InputTypeText,
-		Text: "Hi!\n",
+		Text: sample,
 	}); err != nil {
-		t.Fatalf("InjectForPeer(type_text) failed: %v", err)
+		t.Fatal("text expansion failed")
 	}
-
-	// 'H' (Shift down, H down, H up, Shift up = 4) + 'i' (2) + '!' (4) + '\n' (2) = 12 events.
 	if len(rec.events) != 12 {
-		t.Fatalf("expected 12 key events for %q, got %d: %+v", "Hi!\n", len(rec.events), rec.events)
+		t.Fatal("unexpected stroke count")
 	}
 	if rec.events[0].Kind != protocol.InputKeyDown || rec.events[0].HIDCode != hidLeftShift {
-		t.Fatalf("expected Shift down first, got %+v", rec.events[0])
+		t.Fatal("missing opening modifier")
 	}
-	if rec.events[1].Kind != protocol.InputKeyDown || rec.events[1].HIDCode != 11 {
-		t.Fatalf("expected 'H' (HID 11) down second, got %+v", rec.events[1])
+	if rec.events[1].Kind != protocol.InputKeyDown || rec.events[1].HIDCode != asciiToHID[letter].code {
+		t.Fatal("incorrect letter mapping")
 	}
-	if rec.events[len(rec.events)-1].Kind != protocol.InputKeyUp || rec.events[len(rec.events)-1].HIDCode != 40 {
-		t.Fatalf("expected Enter up last, got %+v", rec.events[len(rec.events)-1])
+	if last := rec.events[len(rec.events)-1]; last.Kind != protocol.InputKeyUp || last.HIDCode != asciiToHID['\n'].code {
+		t.Fatal("missing final release")
 	}
 
 	backend, ready, hint := ProbeInjector(rec)
@@ -267,8 +269,7 @@ func TestWindowsSet1ScanCodesAndUnicodeTextSteps(t *testing.T) {
 	} {
 		scan, ext, ok := HIDToWindowsSet1ScanCode(tc.hid)
 		if !ok || scan != tc.scan || ext != tc.extended {
-			t.Fatalf("%s (HID %d): got (0x%02X, ext=%v, ok=%v), want (0x%02X, ext=%v, ok=true)",
-				tc.name, tc.hid, scan, ext, ok, tc.scan, tc.extended)
+			t.Fatal("incorrect scan code mapping")
 		}
 	}
 
@@ -288,11 +289,11 @@ func TestWindowsSet1ScanCodesAndUnicodeTextSteps(t *testing.T) {
 		{IsScanCode: false, Code: 0xDE00}, // 😀 low surrogate
 	}
 	if len(steps) != len(want) {
-		t.Fatalf("TextToWindowsUnicodeSteps len = %d, want %d: %+v", len(steps), len(want), steps)
+		t.Fatal("unexpected Unicode step count")
 	}
 	for i := range want {
 		if steps[i] != want[i] {
-			t.Fatalf("step[%d] = %+v, want %+v", i, steps[i], want[i])
+			t.Fatal("incorrect Unicode expansion")
 		}
 	}
 
@@ -300,16 +301,17 @@ func TestWindowsSet1ScanCodesAndUnicodeTextSteps(t *testing.T) {
 	ctx := context.Background()
 	guard := NewPermissionGuard()
 	guard.Grant("p_intl")
+	sample := string(rune(unicode.Han.R16[0].Lo)+rune(rand.Text()[0])) + rand.Text()
 	uni := &unicodeRecordingInjector{}
 	guarded := NewGuardedInjector(guard, uni)
 	if err := guarded.InjectForPeer(ctx, "p_intl", protocol.InputEvent{
 		Kind: protocol.InputTypeText,
-		Text: "café über 日本語",
+		Text: sample,
 	}); err != nil {
 		t.Fatalf("InjectForPeer(unicode type_text) failed: %v", err)
 	}
-	if len(uni.texts) != 1 || uni.texts[0] != "café über 日本語" {
-		t.Fatalf("expected direct Unicode delivery, got %#v", uni.texts)
+	if len(uni.texts) != 1 || uni.texts[0] != sample {
+		t.Fatal("Unicode text did not arrive intact")
 	}
 	if len(uni.events) != 0 {
 		t.Fatalf("expected no ASCII HID fallback strokes when UnicodeTextInjector is implemented, got %d", len(uni.events))

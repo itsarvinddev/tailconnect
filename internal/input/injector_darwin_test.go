@@ -56,10 +56,9 @@ func TestGuardedDarwinPointerBridge(t *testing.T) {
 	}
 }
 
-// Virtual key code 0 is the A key. An omitted keycode is ignored by the GUI
-// bridge, so the key would never be typed.
+// A valid zero-valued key must survive serialization.
 func TestKeyCommandCarriesKeycodeZero(t *testing.T) {
-	code := uint16(0)
+	var code uint16
 	raw, err := json.Marshal(darwinHIDCmd{Kind: "key_down", Keycode: &code})
 	if err != nil {
 		t.Fatal(err)
@@ -69,12 +68,12 @@ func TestKeyCommandCarriesKeycodeZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, ok := decoded["keycode"]; !ok || got != float64(0) {
-		t.Fatalf("key command lost keycode 0: %s", raw)
+		t.Fatal("key command omitted the zero-valued field")
 	}
 	raw, _ = json.Marshal(darwinHIDCmd{Kind: "mouse_move"})
 	decoded = nil
 	_ = json.Unmarshal(raw, &decoded)
 	if _, ok := decoded["keycode"]; ok {
-		t.Fatalf("pointer command carries a keycode: %s", raw)
+		t.Fatal("pointer command included a keyboard field")
 	}
 }
