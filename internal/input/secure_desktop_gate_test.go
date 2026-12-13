@@ -33,11 +33,17 @@ func (n *fakeNative) InjectText(ctx context.Context, _ string) error {
 type fakeService struct {
 	active   bool
 	injected int
+	released int
 	onInject func()
 }
 
 func (s *fakeService) Active() bool { return s.active }
-func (s *fakeService) Inject(context.Context, protocol.InputEvent) error {
+func (s *fakeService) Inject(_ context.Context, ev protocol.InputEvent) error {
+	if ev.Kind == protocol.InputReleaseAll {
+		// Releasing keys carries no authority and is counted apart.
+		s.released++
+		return nil
+	}
 	s.injected++
 	if s.onInject != nil {
 		s.onInject()
@@ -110,6 +116,10 @@ func TestWindowsServiceRechecksEachStroke(t *testing.T) {
 	gi := NewGuardedInjector(g, &serviceInjector{native: &fakeNative{}, client: client, secure: func() bool { return true }})
 	if err := gi.InjectForPeer(t.Context(), "full", protocol.InputEvent{Kind: protocol.InputTypeText, Text: rand.Text()}); !errors.Is(err, ErrPermissionDenied) || client.injected != 1 {
 		t.Fatal("text continued under a replacement grant")
+	}
+	// The text stopped part-way, so no key may be left held.
+	if client.released != 1 {
+		t.Fatalf("interrupted text released keys %d times, want 1", client.released)
 	}
 }
 
