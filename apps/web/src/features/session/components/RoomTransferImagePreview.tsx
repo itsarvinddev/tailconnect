@@ -81,7 +81,7 @@ export function RoomTransferImagePreview({
   // Keep the slot stable during eviction so scrolling cannot oscillate
   // between fetching a visible image and hiding it again.
   return (
-    <div ref={target} className="h-44 overflow-hidden rounded-md border border-line bg-inset">
+    <div ref={target} className="h-44 overflow-hidden rounded-media bg-inset">
       {blobUrl && (
         <a href={blobUrl} target="_blank" rel="noopener noreferrer" className="block h-full">
           <img src={blobUrl} alt={alt} className="h-full w-full object-contain" />

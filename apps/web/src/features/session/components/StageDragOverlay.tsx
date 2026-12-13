@@ -1,5 +1,7 @@
 import { FileUp } from 'lucide-react';
 import type React from 'react';
+import { Button } from '../../../components/ui/Button';
+import { t } from '../../../lib/i18n';
 import type { WindowDropBadge } from '../hooks/useWindowDrop';
 
 export interface StageDragOverlayProps {
@@ -18,9 +20,9 @@ export interface StageDragOverlayProps {
 const ZONE_PILLS = new Set(['downloads', 'desktop', 'clipboard']);
 
 export function formatDropDestinationLabel(dest: string): string {
-  if (dest === 'downloads') return 'Downloads';
-  if (dest === 'desktop') return 'Desktop';
-  return 'Clipboard';
+  if (dest === 'downloads') return t('call.downloads');
+  if (dest === 'desktop') return t('session.windowDropDesktop');
+  return t('call.clipboard');
 }
 
 /**
@@ -44,25 +46,22 @@ export function StageDragOverlay({
   return (
     <div
       className={`pointer-events-none absolute inset-0 z-40 flex flex-col items-center gap-4 ${
-        windowDropActive
-          ? 'justify-start bg-black/20 pt-6'
-          : 'justify-center bg-black/75 backdrop-blur-xs'
+        windowDropActive ? 'justify-start bg-stage/20 pt-6' : 'justify-center bg-stage/75'
       }`}
     >
-      <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-accent bg-accent-soft px-8 py-6 text-center">
-        <FileUp className="h-7 w-7 text-[#B8C8FF]" />
-        <p className="text-sm font-semibold text-white">Drop files or folders to share</p>
-        <p className="font-mono text-[11px] text-[#B4BCCB]">Resumable HTTPS · SHA-256 verified</p>
+      <div className="flex flex-col items-center gap-2 rounded-card bg-surface shadow-dock px-8 py-6 text-center">
+        <FileUp className="size-5 text-accent-text" />
+        <p className="text-sm font-semibold text-ink">{t('call.drop')}</p>
+        <p className="tabular-nums text-[13px] text-ink-2">HTTPS · SHA-256</p>
       </div>
       {!isHost && pills.length > 0 && (
         <fieldset
-          aria-label="Drop destination"
-          className="pointer-events-auto flex items-center gap-2 rounded-full border border-line bg-surface/90 px-2 py-1.5"
+          aria-label={t('call.destination')}
+          className="pointer-events-auto ta-glass flex max-w-full flex-wrap items-center justify-center gap-2 rounded-card px-2 py-1.5"
         >
           {pills.map((dest) => (
-            <button
+            <Button
               key={dest}
-              type="button"
               aria-pressed={dropDestination === dest}
               onClick={() => onSelectDestination(dest)}
               onDragEnter={(e) => {
@@ -71,19 +70,17 @@ export function StageDragOverlay({
               }}
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => onDropFiles(e, dest)}
-              className={`rounded-full px-3 py-1 text-xs font-medium transition ${
-                dropDestination === dest ? 'bg-accent text-white' : 'text-ink-2 hover:bg-surface-2'
-              }`}
+              variant={dropDestination === dest ? 'primary' : 'ghost'}
             >
               {formatDropDestinationLabel(dest)}
-            </button>
+            </Button>
           ))}
         </fieldset>
       )}
       {windowBadge && windowBadgeText && (
         <div
           role="status"
-          className="absolute max-w-[16rem] truncate rounded-md border border-accent bg-surface/95 px-2 py-1 text-xs font-medium text-ink shadow-md"
+          className="absolute max-w-[16rem] truncate ta-glass rounded-full px-3 py-2 text-sm font-medium text-ink"
           style={{ left: windowBadge.left + 14, top: windowBadge.top + 18 }}
         >
           {windowBadgeText}

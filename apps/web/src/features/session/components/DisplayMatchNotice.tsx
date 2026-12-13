@@ -1,5 +1,6 @@
 import type { DisplayMatchResult } from '@tailassist/protocol';
 import { X } from 'lucide-react';
+import { Button } from '../../../components/ui/Button';
 import type { I18n, TranslationKey } from '../../../lib/i18n';
 
 const STATUS_KEYS: Partial<Record<DisplayMatchResult['status'], TranslationKey>> = {
@@ -46,28 +47,25 @@ export function DisplayMatchNotice({
       data-touch-ui="true"
       role="status"
       onPointerDown={(e) => e.stopPropagation()}
-      className="ta-dock-shadow absolute bottom-16 left-1/2 z-20 flex max-w-[min(92vw,520px)] -translate-x-1/2 items-center gap-2 rounded-[10px] border border-line-strong bg-dock px-3 py-2 text-xs text-ink backdrop-blur-md"
+      className="ta-glass absolute bottom-36 left-1/2 z-30 flex w-[min(92vw,520px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-card p-3 text-sm text-ink"
     >
-      <span className="min-w-0 flex-1">{message}</span>
+      <span data-selectable className="min-w-0 flex-[1_1_160px] [overflow-wrap:anywhere]">
+        {message}
+      </span>
       {offerVirtual && (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onCreateVirtual}
-          className="inline-flex h-7 shrink-0 items-center rounded-md border border-line-strong bg-surface px-2 text-[11px] font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
-        >
+        <Button disabled={busy} onClick={onCreateVirtual} variant="primary">
           {t('host.createDisplayMatched')}
-        </button>
+        </Button>
       )}
-      <button
-        type="button"
+      <Button
         aria-label={t('common.close')}
         title={t('common.close')}
         onClick={onDismiss}
-        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+        iconOnly
+        variant="ghost"
       >
-        <X className="h-3.5 w-3.5" />
-      </button>
+        <X className="size-4" />
+      </Button>
     </div>
   );
 }

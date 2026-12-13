@@ -1,6 +1,9 @@
-import { Check, Copy, X } from 'lucide-react';
+import { Check, Copy } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { Button } from '../../../components/ui/Button';
+import { t } from '../../../lib/i18n';
 import { generateQRMatrix, qrMatrixToSVG } from '../../../lib/qrcode';
+import { SessionDialog } from './SessionPanel';
 
 export interface QrInviteDialogProps {
   open: boolean;
@@ -53,119 +56,70 @@ export function QrInviteDialog({
   if (!open) return null;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Session QR Code"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-    >
-      <button
-        type="button"
-        aria-label="Close QR dialog"
-        onClick={onClose}
-        className="absolute inset-0 bg-black/70 backdrop-blur-xs"
-      />
-      <div className="ta-dock-shadow relative z-10 w-full max-w-sm space-y-4 rounded-xl border border-line-strong bg-rail p-5">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-ink">Scan to Join Session</h3>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded p-1 text-ink-3 hover:bg-surface hover:text-ink"
+    <SessionDialog title={t('share.qrTitle')} onClose={onClose}>
+      {shareIpUrl && (
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button
+            aria-pressed={qrMode === 'dns'}
+            variant={qrMode === 'dns' ? 'primary' : 'quiet'}
+            onClick={() => setQrMode('dns')}
           >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {shareIpUrl && (
-          <div className="grid grid-cols-2 gap-1 rounded-md border border-line bg-inset p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setQrMode('dns')}
-              className={`h-7 rounded-[4px] font-medium transition ${
-                qrMode === 'dns' ? 'bg-surface-active text-ink' : 'text-ink-2 hover:text-ink'
-              }`}
-            >
-              MagicDNS (HTTPS)
-            </button>
-            <button
-              type="button"
-              onClick={() => setQrMode('ip')}
-              className={`h-7 rounded-[4px] font-medium transition ${
-                qrMode === 'ip' ? 'bg-surface-active text-ink' : 'text-ink-2 hover:text-ink'
-              }`}
-            >
-              Direct IP
-            </button>
-          </div>
-        )}
-
-        <div className="flex justify-center rounded-lg border border-line bg-white p-4">
-          {qrSvg ? (
-            <svg
-              viewBox={`0 0 ${qrSvg.viewBoxSize} ${qrSvg.viewBoxSize}`}
-              className="h-52 w-52"
-              shapeRendering="crispEdges"
-              role="img"
-              aria-label="Session invite QR code"
-            >
-              <rect width={qrSvg.viewBoxSize} height={qrSvg.viewBoxSize} fill="#ffffff" />
-              <path d={qrSvg.path} fill="#0a0b0d" />
-            </svg>
-          ) : (
-            <p className="py-12 text-xs text-ink-3">URL too long for QR code</p>
-          )}
-        </div>
-
-        {requirePin ? (
-          <div className="flex items-center justify-between border-y border-line py-2 text-xs">
-            <span className="text-ink-2">Join Code</span>
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-base font-semibold tracking-widest text-ink">
-                {formattedPin}
-              </span>
-              <button
-                type="button"
-                onClick={() => onCopy('qr-pin', rawPin)}
-                className="inline-flex h-6 items-center gap-1 rounded border border-line-strong bg-surface px-2 text-[11px] font-medium text-ink-2 hover:text-ink"
-              >
-                {copiedKey === 'qr-pin' ? (
-                  <Check className="h-3 w-3 text-live-text" />
-                ) : (
-                  <Copy className="h-3 w-3" />
-                )}
-                {copiedKey === 'qr-pin' ? 'Copied' : 'Copy Code'}
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="flex items-center justify-between border-y border-line py-2 text-xs">
-            <span className="text-ink-2">Join Code</span>
-            <span className="font-medium text-warn-text">Not required (link only)</span>
-          </div>
-        )}
-
-        <div className="flex items-center gap-2">
-          <input
-            type="text"
-            readOnly
-            value={activeQrUrl}
-            className="h-8 flex-1 truncate rounded-md border border-line-strong bg-inset px-2.5 font-mono text-[11px] text-ink-2"
-          />
-          <button
-            type="button"
-            onClick={() => onCopy('qr-url', activeQrUrl)}
-            className="ta-primary-shadow inline-flex h-8 items-center gap-1 rounded-md bg-accent px-3 text-xs font-medium text-accent-ink hover:bg-accent-hover"
+            MagicDNS (HTTPS)
+          </Button>
+          <Button
+            aria-pressed={qrMode === 'ip'}
+            variant={qrMode === 'ip' ? 'primary' : 'quiet'}
+            onClick={() => setQrMode('ip')}
           >
-            {copiedKey === 'qr-url' ? (
-              <Check className="h-3.5 w-3.5" />
-            ) : (
-              <Copy className="h-3.5 w-3.5" />
-            )}
-            {copiedKey === 'qr-url' ? 'Copied' : 'Copy'}
-          </button>
+            {t('share.ipLink')}
+          </Button>
         </div>
+      )}
+      {qrSvg ? (
+        <svg
+          viewBox={`0 0 ${qrSvg.viewBoxSize} ${qrSvg.viewBoxSize}`}
+          data-theme="light"
+          className="mx-auto size-52 max-w-full rounded-media bg-surface p-2"
+          shapeRendering="crispEdges"
+          role="img"
+          aria-label={t('share.qr')}
+        >
+          <path d={qrSvg.path} className="fill-stage" />
+        </svg>
+      ) : (
+        <p className="text-warn-text">{t('call.qrError')}</p>
+      )}
+      <p className="text-center text-ink-2">{t('share.qrHint')}</p>
+      {requirePin ? (
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <span data-selectable className="font-display text-4xl font-bold tabular-nums">
+            {formattedPin}
+          </span>
+          <Button
+            iconOnly
+            aria-label={t('common.copy')}
+            title={t('common.copy')}
+            onClick={() => onCopy('qr-pin', rawPin)}
+          >
+            {copiedKey === 'qr-pin' ? <Check size={16} /> : <Copy size={16} />}
+          </Button>
+        </div>
+      ) : (
+        <p className="text-center text-ink-2">{t('call.noCode')}</p>
+      )}
+      <div className="flex items-center gap-2">
+        <input
+          type="text"
+          readOnly
+          data-selectable
+          aria-label={t('share.copyLink')}
+          value={activeQrUrl}
+          className="h-11 min-w-0 flex-1 rounded-xl bg-inset px-3 text-ink-2"
+        />
+        <Button variant="primary" onClick={() => onCopy('qr-url', activeQrUrl)}>
+          {t(copiedKey === 'qr-url' ? 'common.copied' : 'common.copy')}
+        </Button>
       </div>
-    </div>
+    </SessionDialog>
   );
 }

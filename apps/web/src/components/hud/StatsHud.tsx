@@ -5,6 +5,7 @@ import { buildDiagnosticsReport } from '../../lib/diagnostics';
 import { t } from '../../lib/i18n';
 import type { StreamStats } from '../../lib/rtcStats';
 import { sampleStreamStats } from '../../lib/rtcStats';
+import { Button } from '../ui/Button';
 
 export interface StatsHudProps {
   /** Live peer connection, when the caller already has one. May stay null forever. */
@@ -180,37 +181,37 @@ export function StatsHud({
             key: 'codec',
             label: t('hud.codec'),
             value: stats.codec || '—',
-            className: 'font-mono text-ink',
+            className: 'tabular-nums text-ink',
           },
           {
             key: 'resolution',
             label: t('hud.resolution'),
             value: `${stats.width}×${stats.height}`,
-            className: 'font-mono text-ink',
+            className: 'tabular-nums text-ink',
           },
           {
             key: 'fps',
             label: t('hud.fps'),
             value: `${formatFixed(stats.fps, 0)} fps`,
-            className: 'font-mono text-ink',
+            className: 'tabular-nums text-ink',
           },
           {
             key: 'bitrate',
             label: t('hud.bitrate'),
             value: `${formatFixed(stats.bitrateKbps / 1000, 1)} Mbps`,
-            className: 'font-mono text-ink',
+            className: 'tabular-nums text-ink',
           },
           {
             key: 'rtt',
             label: t('hud.rtt'),
             value: `${formatFixed(rttMs, 0)} ms`,
-            className: `font-mono ${TONE_CLASS[quality]}`,
+            className: `tabular-nums ${TONE_CLASS[quality]}`,
           },
           {
             key: 'loss',
             label: t('hud.loss'),
             value: `${formatFixed(lossPct, 1)} %`,
-            className: `font-mono ${TONE_CLASS[quality]}`,
+            className: `tabular-nums ${TONE_CLASS[quality]}`,
           },
         ]
       : [];
@@ -220,100 +221,84 @@ export function StatsHud({
       role="status"
       aria-live="polite"
       aria-label={t('hud.title')}
-      className={`ta-dock-shadow rounded-lg border border-line-strong bg-dock px-2.5 py-1.5 text-xs text-ink-2 backdrop-blur-md ${className}`}
+      className={`space-y-4 text-sm text-ink-2 ${className}`}
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        {cells.length > 0 && stats ? (
-          <>
-            <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] font-medium text-ink">
-              <span className={`h-1.5 w-1.5 rounded-full ${stats.relay ? 'bg-warn' : 'bg-live'}`} />
-              {stats.relay ? t('hud.relay') : t('hud.direct')}
-            </span>
-            {cells.map((cell, index) => (
-              <span key={cell.key} className="inline-flex items-center gap-2">
-                {index > 0 && (
-                  <span aria-hidden="true" className="text-ink-3">
-                    ·
-                  </span>
-                )}
-                <span className={cell.className}>
-                  <span className="sr-only">{cell.label}: </span>
-                  {cell.value}
-                </span>
-              </span>
-            ))}
-          </>
-        ) : (
-          <span className="text-ink-3">{t('hud.noData')}</span>
-        )}
-
-        <button
-          type="button"
-          aria-pressed={expanded}
-          aria-label={t('diag.title')}
-          title={t('diag.title')}
-          onClick={() => setExpanded((value) => !value)}
-          className="ml-auto rounded p-1 text-ink-3 transition hover:bg-surface hover:text-ink"
-        >
-          {expanded ? (
-            <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-          ) : (
-            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-          )}
-        </button>
-      </div>
-
+      {cells.length && stats ? (
+        <dl data-selectable className="space-y-3">
+          <div className="flex items-center justify-between gap-4">
+            <dt>{t('hud.path')}</dt>
+            <dd className="flex items-center gap-2 text-ink">
+              <span className={`size-2 rounded-full ${stats.relay ? 'bg-warn' : 'bg-live'}`} />
+              {t(stats.relay ? 'hud.relay' : 'hud.direct')}
+            </dd>
+          </div>
+          {cells.map((cell) => (
+            <div key={cell.key} className="flex items-center justify-between gap-4">
+              <dt>{cell.label}</dt>
+              <dd className={cell.className}>{cell.value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        <p>{t('hud.noData')}</p>
+      )}
+      <Button
+        block
+        variant="ghost"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+        className="justify-between!"
+      >
+        {t('diag.title')}
+        {expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+      </Button>
       {expanded && (
-        <div className="mt-1.5 space-y-1.5 border-t border-line pt-1.5">
-          <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] sm:grid-cols-4">
+        <div className="space-y-4">
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-sm">
             <div>
               <dt className="text-ink-3">{t('hud.frames')}</dt>
-              <dd className="font-mono text-ink">{stats ? stats.framesDecoded : '—'}</dd>
+              <dd className="tabular-nums text-ink">{stats ? stats.framesDecoded : '—'}</dd>
             </div>
             <div>
               <dt className="text-ink-3">{t('hud.dropped')}</dt>
-              <dd className="font-mono text-ink">{stats ? stats.framesDropped : '—'}</dd>
+              <dd className="tabular-nums text-ink">{stats ? stats.framesDropped : '—'}</dd>
             </div>
             <div>
               <dt className="text-ink-3">{t('hud.jitter')}</dt>
-              <dd className="font-mono text-ink">{`${formatFixed(stats?.jitterMs, 1)} ms`}</dd>
+              <dd className="tabular-nums text-ink">{`${formatFixed(stats?.jitterMs, 1)} ms`}</dd>
             </div>
             <div>
               <dt className="text-ink-3">{t('hud.path')}</dt>
-              <dd className="font-mono text-ink">{stats?.candidateType || '—'}</dd>
+              <dd className="tabular-nums text-ink">{stats?.candidateType || '—'}</dd>
             </div>
           </dl>
 
           <div className="flex flex-wrap items-center gap-1.5">
             {onRequestKeyframe && (
-              <button
+              <Button
                 type="button"
                 onClick={() => {
                   onRequestKeyframe();
                   setKeyframeAsked(true);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-surface px-2 py-1 text-[11px] text-ink-2 transition hover:bg-surface-hover hover:text-ink"
+                variant="quiet"
               >
-                <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                <RefreshCw className="size-4" aria-hidden="true" />
                 {keyframeAsked ? t('hud.keyframeRequested') : t('hud.requestKeyframe')}
-              </button>
+              </Button>
             )}
-            <button
-              type="button"
-              onClick={() => void handleCopy()}
-              className="inline-flex items-center gap-1.5 rounded-md border border-accent-border bg-accent-soft px-2 py-1 text-[11px] font-medium text-accent-text transition hover:bg-accent hover:text-accent-ink"
-            >
+            <Button type="button" onClick={() => void handleCopy()} variant="quiet">
               {copied ? (
-                <Check className="h-3 w-3 text-live-text" aria-hidden="true" />
+                <Check className="size-4 text-live-text" aria-hidden="true" />
               ) : (
-                <Copy className="h-3 w-3" aria-hidden="true" />
+                <Copy className="size-4" aria-hidden="true" />
               )}
               {copied ? t('common.copied') : t('diag.copyForAI')}
-            </button>
+            </Button>
           </div>
 
-          <p className="text-[11px] text-ink-3">{t('diag.redacted')}</p>
-          {copied && <p className="text-[11px] text-live-text">{t('diag.copied')}</p>}
+          <p className="text-[13px] text-ink-3">{t('diag.redacted')}</p>
+          {copied && <p className="text-[13px] text-live-text">{t('diag.copied')}</p>}
         </div>
       )}
     </div>

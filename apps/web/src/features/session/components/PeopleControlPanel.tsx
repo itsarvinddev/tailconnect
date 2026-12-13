@@ -1,9 +1,10 @@
 import type { MeetParticipant, Room, RoomStatsResponse } from '@tailassist/protocol';
 import { Lock, LockOpen, Mic, MicOff, MousePointer2, UserX, Video, VideoOff } from 'lucide-react';
 import { MacControlLimit } from '../../../components/capture/MacControlLimit';
-import { defaultActorColor } from '../../../lib/annotations';
+import { Button } from '../../../components/ui/Button';
 import { api, type LocalShareStatusResponse } from '../../../lib/api';
 import { isMacControlRestricted, macControlLimit } from '../../../lib/hostServices';
+import { t } from '../../../lib/i18n';
 import { participantInitials } from '../../../lib/meet';
 import type { MeetLocalState } from '../../../lib/webrtc';
 
@@ -84,51 +85,34 @@ export function PeopleControlPanel({
   // Remote unlock keeps full keyboard and mouse control on the lock screen.
   const fullControl = localInputReady && !isMacControlRestricted(controlLimit);
   return (
-    <div className="flex-1 space-y-4 overflow-y-auto p-3.5">
-      <div className="flex items-center justify-between">
-        <h3 className="text-xs font-semibold text-ink">People &amp; Remote Control</h3>
-        <span className="font-mono text-[11px] text-ink-3">
-          {roomMembers.length} {roomMembers.length === 1 ? 'member' : 'members'}
-        </span>
-      </div>
-
+    <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 pb-5">
       {/* Screen Share & Control Status Summary */}
-      <div className="space-y-2 rounded-lg border border-line bg-inset p-2.5 text-[11.5px]">
-        <div className="flex items-center justify-between gap-2">
+      <div className="space-y-2 text-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-medium text-ink">
             {isMeSharing
-              ? 'You are sharing your screen'
+              ? t('call.sharing')
               : isSomeoneElseSharing
-                ? `${activeSharerName} is sharing`
-                : 'No screen shared'}
+                ? t('call.viewing', { name: activeSharerName })
+                : t('call.noShare')}
           </span>
-          <button
-            type="button"
+          <Button
             disabled={shareStarting}
             onClick={() => (isMeSharing ? onStopShare() : onStartShare())}
-            className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium transition disabled:opacity-50 ${
-              isMeSharing
-                ? 'bg-danger-soft text-danger-text hover:bg-danger/20'
-                : 'bg-accent text-accent-ink hover:bg-accent-hover'
-            }`}
+            variant="primary"
           >
-            {isMeSharing ? 'Stop Share' : 'Share Screen'}
-          </button>
+            {t(shareStarting ? 'call.starting' : isMeSharing ? 'call.stopShare' : 'call.share')}
+          </Button>
         </div>
-        <p className="text-[11px] leading-relaxed text-ink-3">
-          {isMeSharing
-            ? 'Grant or revoke control below, or click Stop Share anytime.'
-            : 'Any member can share their screen and allow remote control in either direction without rejoining.'}
-        </p>
       </div>
 
       {/* Local Computer's Remote Input Engine Status (Host A OR Desktop Member B) */}
       {(isHost || localDaemonStatus !== null) && (
-        <div className="border-y border-line py-2.5 text-[11.5px]">
-          <div className="flex items-center justify-between">
-            <span className="font-medium text-ink">This Computer’s Control Engine</span>
+        <div className="border-y border-line py-2.5 text-[13px]">
+          <div className="flex flex-wrap items-center justify-between">
+            <span className="font-medium text-ink">{t('call.localInput')}</span>
             <span
-              className={`inline-flex items-center gap-1.5 font-mono text-[10.5px] ${
+              className={`inline-flex items-center gap-1.5 tabular-nums text-[13px] ${
                 fullControl ? 'text-live-text' : 'text-warn-text'
               }`}
             >
@@ -136,79 +120,72 @@ export function PeopleControlPanel({
               {controlLimit ? (
                 <MacControlLimit limit={controlLimit} />
               ) : localInputReady ? (
-                'Ready'
+                t('host.ready')
               ) : (
-                'Setup Needed'
+                t('call.setup')
               )}
             </span>
           </div>
-          <p className="mt-1 font-mono text-[10.5px] text-ink-3">
-            {inputBackend || 'native'}
-            {isHost && roomStats?.injected_events ? ` · ${roomStats.injected_events} events` : ''}
+          <p className="mt-1 tabular-nums text-[13px] text-ink-3">
+            {inputBackend || '—'}
+            {isHost && roomStats?.injected_events
+              ? ` · ${t('call.events')} ${roomStats.injected_events}`
+              : ''}
           </p>
           {!fullControl && inputHint && (
             <div className="mt-1.5 space-y-1.5">
-              <p className="text-warn-text">{inputHint}</p>
+              <p data-selectable className="text-warn-text">
+                {inputHint}
+              </p>
               {!localInputReady && !controlLimit && (
-                <button
-                  type="button"
+                <Button
                   onClick={() => void api.openSystemSettings('accessibility').catch(() => {})}
-                  className="inline-flex h-6 items-center gap-1 rounded border border-warn/40 bg-warn-soft px-2 text-[10.5px] font-medium text-warn-text transition hover:bg-warn/25"
+                  variant="quiet"
                 >
-                  Open Accessibility Settings
-                </button>
+                  {t('host.openSettings')}
+                </Button>
               )}
             </div>
           )}
           {isHost && roomStats?.last_input_error && (
-            <p className="mt-1 text-danger-text">Last error: {roomStats.last_input_error}</p>
+            <p data-selectable className="mt-1 text-danger-text">
+              {roomStats.last_input_error}
+            </p>
           )}
         </div>
       )}
 
       {/* Host Meeting Join Code Setting (toggleable live inside the room) */}
       {isHost && hostRoom && !isDirectRemote && (
-        <div className="space-y-2 rounded-lg border border-line bg-inset p-2.5 text-[11.5px]">
-          <div className="flex items-center justify-between gap-2">
+        <div className="space-y-2 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               {requirePin ? (
-                <Lock className="h-3.5 w-3.5 text-live-text" />
+                <Lock className="size-4 text-live-text" />
               ) : (
-                <LockOpen className="h-3.5 w-3.5 text-warn-text" />
+                <LockOpen className="size-4 text-warn-text" />
               )}
-              <span className="font-medium text-ink">Require Join Code</span>
+              <span className="font-medium text-ink">{t('call.requireCode')}</span>
             </div>
-            <button
-              type="button"
+            <Button
               role="switch"
+              aria-label={t('call.requireCode')}
               aria-checked={requirePin}
               disabled={togglingPin}
               onClick={onToggleRequirePin}
-              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition disabled:opacity-50 ${
-                requirePin ? 'border-accent bg-accent' : 'border-line-strong bg-surface-active'
-              }`}
+              variant={requirePin ? 'primary' : 'quiet'}
             >
-              <span
-                className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
-                  requirePin ? 'translate-x-4' : 'translate-x-0.5'
-                }`}
-              />
-            </button>
+              {t(requirePin ? 'common.on' : 'common.off')}
+            </Button>
           </div>
-          <p className="text-[10.5px] leading-relaxed text-ink-3">
-            {requirePin
-              ? `Guests must enter code ${formattedPin} (or use your invite link) before waiting for your approval.`
-              : 'Join code is off — anyone with your invite link can knock without typing a 6-digit code.'}
+          <p data-selectable className="text-sm tabular-nums text-ink-2">
+            {t(requirePin ? 'call.pinOn' : 'call.pinOff', { code: formattedPin })}
           </p>
         </div>
       )}
 
       {roomMembers.length <= 1 ? (
-        <p className="text-xs text-ink-3">
-          {isHost
-            ? 'Copy the invite link or QR code above to bring others into this meeting.'
-            : 'Connected to the meeting.'}
-        </p>
+        <p className="text-sm text-ink-3">{isHost ? t('call.waiting') : t('session.connected')}</p>
       ) : (
         <div className="space-y-2">
           {roomMembers.map((member) => {
@@ -220,23 +197,12 @@ export function PeopleControlPanel({
               Boolean(activeSharerId) && activeSharerGrants.includes(member.id);
             const micOn = isSelf ? meetLocal.micOn : Boolean(member.mic_on);
             const camOn = isSelf ? meetLocal.camOn : Boolean(member.cam_on);
-            const avatarColor = defaultActorColor(member.id);
 
             return (
-              <div
-                key={member.id}
-                className="space-y-2.5 rounded-lg border border-line bg-surface/65 p-2.5 text-xs transition hover:border-line-strong"
-              >
-                <div className="flex items-center justify-between gap-2.5">
+              <div key={member.id} className="space-y-2 border-t border-line pt-4 pb-2 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <div className="flex min-w-0 items-center gap-2.5">
-                    <div
-                      className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold tracking-tight text-white"
-                      style={{
-                        backgroundColor: `${avatarColor}28`,
-                        borderColor: `${avatarColor}88`,
-                        color: avatarColor,
-                      }}
-                    >
+                    <div className="relative flex size-10 shrink-0 items-center justify-center rounded-full bg-accent-soft font-semibold text-accent-text">
                       {participantInitials(member.display_name)}
                       <span
                         className={`absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-rail ${
@@ -250,40 +216,43 @@ export function PeopleControlPanel({
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <span className="truncate font-semibold text-ink">
+                        <span
+                          title={member.display_name}
+                          className="truncate font-semibold text-ink"
+                        >
                           {member.display_name}
                         </span>
                         {isSelf && (
-                          <span className="shrink-0 text-[10.5px] font-normal text-ink-3">
-                            (You)
+                          <span className="shrink-0 text-[13px] font-normal text-ink-3">
+                            ({t('call.you')})
                           </span>
                         )}
                         {isMemberHost && (
-                          <span className="shrink-0 rounded-full border border-accent-border bg-accent-soft px-1.5 py-0.2 text-[9.5px] font-semibold text-accent-text">
-                            Host
+                          <span className="shrink-0 rounded-full border border-accent-border bg-accent-soft px-1.5 py-0.2 text-[13px] font-semibold text-accent-text">
+                            {t('call.host')}
                           </span>
                         )}
                       </div>
-                      <div className="mt-0.5 flex items-center gap-2 text-[10.5px] text-ink-3">
+                      <div className="mt-0.5 flex items-center gap-2 text-[13px] text-ink-3">
                         <span className="inline-flex items-center gap-1">
                           {isMemberSharing
-                            ? 'Sharing screen'
+                            ? t('call.presenting')
                             : isControllingActive
-                              ? 'Controlling screen'
-                              : 'In Call'}
+                              ? t('call.controllingScreen')
+                              : t('call.inCall')}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span
-                          title={micOn ? 'Microphone on' : 'Microphone muted'}
+                          title={`${t('meet.mic')} · ${t(micOn ? 'common.on' : 'common.off')}`}
                           className={micOn ? 'text-live-text' : 'text-ink-3'}
                         >
-                          {micOn ? <Mic className="h-3 w-3" /> : <MicOff className="h-3 w-3" />}
+                          {micOn ? <Mic className="size-4" /> : <MicOff className="size-4" />}
                         </span>
                         <span
-                          title={camOn ? 'Camera on' : 'Camera off'}
+                          title={`${t('meet.cam')} · ${t(camOn ? 'common.on' : 'common.off')}`}
                           className={camOn ? 'text-live-text' : 'text-ink-3'}
                         >
-                          {camOn ? <Video className="h-3 w-3" /> : <VideoOff className="h-3 w-3" />}
+                          {camOn ? <Video className="size-4" /> : <VideoOff className="size-4" />}
                         </span>
                       </div>
                     </div>
@@ -291,45 +260,38 @@ export function PeopleControlPanel({
                 </div>
 
                 {!isSelf && (
-                  <div className="flex flex-wrap items-center gap-1.5 border-t border-line/70 pt-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {isMeSharing && myCanBeControlled && (
-                      <button
-                        type="button"
+                      <Button
                         disabled={busyId === member.id}
                         onClick={() => onToggleControl(member.id, !hasControlOfMyScreen)}
-                        className={`inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition ${
-                          hasControlOfMyScreen
-                            ? 'border-warn/40 bg-warn-soft text-warn-text hover:brightness-105'
-                            : 'ta-control-shadow border-line-strong bg-canvas text-ink hover:bg-surface-hover'
-                        }`}
+                        variant={hasControlOfMyScreen ? 'primary' : 'quiet'}
                       >
-                        <MousePointer2 className="h-3 w-3" />
-                        {hasControlOfMyScreen ? 'Stop Control' : 'Allow Control'}
-                      </button>
+                        <MousePointer2 className="size-4" />
+                        {t(hasControlOfMyScreen ? 'call.stopControl' : 'call.allow')}
+                      </Button>
                     )}
 
                     {isMemberSharing && activeSharerCanControl && !canControl && (
-                      <button
-                        type="button"
+                      <Button
                         disabled={controlReqSent}
                         onClick={() => onRequestControl(member.id, member.display_name)}
-                        className="ta-primary-shadow inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md bg-accent px-2 text-[11px] font-medium text-accent-ink transition hover:bg-accent-hover disabled:opacity-60"
+                        variant="primary"
                       >
-                        <MousePointer2 className="h-3 w-3" />
-                        {controlReqSent ? 'Requested…' : 'Request Control'}
-                      </button>
+                        <MousePointer2 className="size-4" />
+                        {t(controlReqSent ? 'call.requested' : 'call.request')}
+                      </Button>
                     )}
 
                     {isHost && !isMemberHost && (
-                      <button
-                        type="button"
+                      <Button
                         disabled={busyId === member.id}
                         onClick={() => onRevoke(member.id)}
-                        className="inline-flex h-7 items-center gap-1 rounded-md border border-danger/25 bg-danger-soft/50 px-2.5 text-[11px] font-medium text-danger-text transition hover:bg-danger-soft disabled:opacity-50"
+                        variant="ghost"
                       >
-                        <UserX className="h-3 w-3" />
-                        Remove
-                      </button>
+                        <UserX className="size-4" />
+                        {t('call.remove')}
+                      </Button>
                     )}
                   </div>
                 )}

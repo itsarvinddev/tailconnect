@@ -2,6 +2,8 @@ import type { TransferRecord } from '@tailassist/protocol';
 import { FileText, FileUp, Plus, Send, X } from 'lucide-react';
 import type React from 'react';
 import type { RefObject } from 'react';
+import { Button } from '../../../components/ui/Button';
+import { t } from '../../../lib/i18n';
 import {
   formatSize,
   formatTime,
@@ -46,6 +48,7 @@ export interface ChatSidebarProps {
  * inline image previews, drag-and-drop, and WhatsApp-style multi-line composer.
  */
 export function ChatSidebar({
+  filesOnly,
   isHost,
   viewerRoomId,
   viewerParticipantId,
@@ -76,27 +79,15 @@ export function ChatSidebar({
 }: ChatSidebarProps) {
   return (
     <section
-      aria-label="Chat and files panel"
+      aria-label={t(filesOnly ? 'call.files' : 'call.activity')}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
       className="flex min-h-0 flex-1 flex-col overflow-hidden"
     >
-      <div className="flex shrink-0 items-center justify-between border-b border-line px-3.5 py-2.5">
-        <h3 className="text-xs font-semibold text-ink">Chat &amp; Files</h3>
-        {autoClipboardActive ? (
-          <span
-            title="OS clipboard automatically syncs both ways while remote control is active"
-            className="inline-flex items-center gap-1 rounded-full border border-live/30 bg-live-soft px-2 py-0.5 font-mono text-[9.5px] font-medium text-live-text"
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-live" />
-            Auto-Clipboard
-          </span>
-        ) : (
-          <span className="font-mono text-[10px] text-ink-3">E2EE · SHA-256</span>
-        )}
-      </div>
-
+      {autoClipboardActive && (
+        <p className="mx-5 mb-2 text-[13px] text-live-text">{t('call.sync')}</p>
+      )}
       <input
         ref={fileInputRef}
         type="file"
@@ -112,14 +103,11 @@ export function ChatSidebar({
       />
 
       {/* Unified Chronological Feed: Chat Messages + Shared Files & Inline Media */}
-      <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3.5 py-3">
+      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-3">
         {unifiedFeed.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-line-strong bg-inset/60 px-4 py-6 text-center text-xs text-ink-3">
-            <p className="font-medium text-ink-2">Chat, paste images/text, or drop files here</p>
-            <p className="mt-1 text-[11px]">
-              Press Ctrl+V / Cmd+V in the box below to send copied text or screenshots.
-            </p>
-          </div>
+          <p className="px-4 py-10 text-center text-sm text-ink-2">
+            {t(filesOnly ? 'call.emptyFiles' : 'call.emptyChat')}
+          </p>
         ) : (
           unifiedFeed.map((item) => {
             if (item.kind === 'chat') {
@@ -128,17 +116,17 @@ export function ChatSidebar({
                 ? m.sender_id === 'p_host'
                 : m.sender_id === viewerParticipantId;
               return (
-                <div key={item.id} className="space-y-0.5 text-xs">
+                <div data-selectable key={item.id} className="space-y-0.5 text-sm">
                   <div className="flex items-baseline justify-between gap-2">
                     <span className={`font-semibold ${isSelf ? 'text-accent-text' : 'text-ink'}`}>
                       {m.sender_name}
-                      {isSelf ? ' (You)' : ''}
+                      {isSelf ? ` (${t('call.you')})` : ''}
                     </span>
-                    <span className="font-mono text-[10px] text-ink-3">
+                    <span className="tabular-nums text-[13px] text-ink-3">
                       {formatTime(m.sent_at)}
                     </span>
                   </div>
-                  <p className="whitespace-pre-wrap break-words leading-relaxed text-ink-2">
+                  <p className="whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed text-ink-2">
                     {m.body}
                   </p>
                 </div>
@@ -168,61 +156,61 @@ export function ChatSidebar({
       {/* WhatsApp-Style Multi-Line Chat Composer with Built-In Media Attach & Long-Text File Auto-Conversion */}
       <form
         onSubmit={(e) => onSendChat(e)}
-        className="shrink-0 space-y-2 border-t border-line bg-rail/95 px-2.5 pt-2 pb-2.5"
+        className="max-h-[48%] shrink-0 space-y-2 overflow-y-auto px-4 pt-2 pb-4"
       >
         {pendingAttachments.length > 0 && (
           <div className="flex flex-col gap-1.5">
             {pendingAttachments.map((att) => (
               <div
                 key={att.id}
-                className="flex items-center justify-between gap-2 rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-[11px] shadow-xs"
+                className="flex items-center justify-between gap-2 rounded-media bg-inset p-2 text-[13px]"
               >
                 <div className="flex min-w-0 items-center gap-2">
                   {att.previewUrl ? (
                     <img
                       src={att.previewUrl}
                       alt={att.file.name}
-                      className="h-9 w-9 shrink-0 rounded-lg border border-line object-cover"
+                      className="h-9 w-9 shrink-0 rounded-media border border-line object-cover"
                     />
                   ) : att.convertedFromPaste ? (
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-accent-border/60 bg-accent-soft text-accent-text">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-media border border-accent-border/60 bg-accent-soft text-accent-text">
                       <FileText className="h-4 w-4" />
                     </div>
                   ) : (
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-inset text-accent-text">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-media border border-line bg-inset text-accent-text">
                       <FileUp className="h-4 w-4" />
                     </div>
                   )}
                   <div className="min-w-0">
-                    <p className="truncate font-mono text-[11px] font-semibold text-ink">
+                    <p
+                      title={att.file.name}
+                      className="truncate tabular-nums text-[13px] font-semibold text-ink"
+                    >
                       {att.file.name}
                     </p>
-                    <p className="text-[10px] text-ink-3">
+                    <p className="text-[13px] text-ink-3">
                       {formatSize(att.file.size)}
                       {att.convertedFromPaste && att.lineCount
-                        ? ` · ${att.lineCount} lines (auto-converted)`
+                        ? ` · ${t('call.lines', { count: att.lineCount })}`
                         : ''}
                     </p>
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   {att.convertedFromPaste && att.rawText && (
-                    <button
-                      type="button"
-                      onClick={() => onKeepConvertedPasteAsInlineText(att)}
-                      className="rounded-md border border-line-strong bg-canvas px-1.5 py-0.5 text-[10px] font-medium text-ink-2 transition hover:bg-surface-hover hover:text-ink"
-                    >
-                      As text
-                    </button>
+                    <Button onClick={() => onKeepConvertedPasteAsInlineText(att)} size="sm">
+                      {t('call.asText')}
+                    </Button>
                   )}
-                  <button
-                    type="button"
-                    aria-label={`Remove ${att.file.name}`}
+                  <Button
+                    aria-label={`${t('call.remove')} ${att.file.name}`}
                     onClick={() => onRemovePendingAttachment(att.id)}
-                    className="rounded-full p-1 text-ink-3 transition hover:bg-danger-soft hover:text-danger-text"
+                    variant="ghost"
+                    iconOnly
+                    size="sm"
                   >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+                    <X className="size-4" />
+                  </Button>
                 </div>
               </div>
             ))}
@@ -230,22 +218,22 @@ export function ChatSidebar({
         )}
 
         {uploadingName && (
-          <p className="truncate px-1 font-mono text-[10.5px] text-accent-text">
-            Sending {uploadingName}…
+          <p className="truncate px-1 tabular-nums text-[13px] text-accent-text">
+            {t('call.sending', { name: uploadingName })}
           </p>
         )}
 
-        <div className="flex items-end gap-1.5 rounded-2xl border border-line-strong bg-surface px-2 py-1.5 shadow-xs transition focus-within:border-accent/80 focus-within:ring-2 focus-within:ring-accent/15">
-          <button
-            type="button"
+        <div className="flex items-end gap-1 rounded-card bg-inset p-1.5 focus-within:ring-2 focus-within:ring-accent">
+          <Button
             disabled={Boolean(uploadingName)}
             onClick={() => fileInputRef.current?.click()}
-            aria-label="Attach photos, videos, or files"
-            title="Attach photos, videos, or files"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-2 transition hover:bg-surface-hover hover:text-ink disabled:opacity-45"
+            aria-label={t('call.attach')}
+            title={t('call.attach')}
+            variant="ghost"
+            iconOnly
           >
             <Plus className="h-4 w-4" />
-          </button>
+          </Button>
 
           <textarea
             ref={chatInputRef}
@@ -259,23 +247,25 @@ export function ChatSidebar({
                 onSendChat();
               }
             }}
-            placeholder="Type a message…"
-            className="max-h-32 min-h-[34px] flex-1 resize-none bg-transparent py-1.5 text-[12.5px] leading-snug text-ink placeholder:text-ink-3 focus:outline-none"
+            aria-label={t('call.message')}
+            placeholder={t('call.message')}
+            className="max-h-32 min-h-10 min-w-0 flex-1 resize-none bg-transparent py-2 text-sm leading-snug text-ink placeholder:text-ink-3 focus:outline-none"
           />
 
-          <button
+          <Button
             type="submit"
             disabled={
               chatSending ||
               Boolean(uploadingName) ||
               (!chatDraft.trim() && pendingAttachments.length === 0)
             }
-            aria-label="Send message"
-            title="Send (Enter)"
-            className="ta-primary-shadow inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-accent-ink transition hover:scale-[1.03] hover:bg-accent-hover disabled:scale-100 disabled:opacity-40"
+            aria-label={t('call.send')}
+            title={t('call.send')}
+            variant="primary"
+            iconOnly
           >
-            <Send className="h-3.5 w-3.5" />
-          </button>
+            <Send className="size-4" />
+          </Button>
         </div>
       </form>
     </section>

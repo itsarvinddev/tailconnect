@@ -1,5 +1,7 @@
 import type { Participant, TransferRecord } from '@tailassist/protocol';
-import { FileUp, MousePointer2, ShieldAlert, UserCheck, UserX, X } from 'lucide-react';
+import { ShieldAlert, X } from 'lucide-react';
+import { useState } from 'react';
+import { Button } from '../../../components/ui/Button';
 import type { I18n } from '../../../lib/i18n';
 import { type ControlRequest, formatSize } from '../sessionHelpers';
 
@@ -24,7 +26,7 @@ export interface SessionBannersProps {
 }
 
 /**
- * Inline hairline notification strips below the session header:
+ * Floating session requests and notices for
  * guest knock approvals, remote control requests, incoming file offers, and notices/errors.
  */
 export function SessionBanners({
@@ -46,143 +48,119 @@ export function SessionBanners({
   onHostTransferDecision,
   onDismissNotice,
 }: SessionBannersProps) {
+  const request = (
+    id: string,
+    text: string,
+    allow: string,
+    decline: string,
+    accept: () => void,
+    reject: () => void,
+    approving = false,
+    rejecting = false,
+  ) => (
+    <div
+      key={id}
+      className="flex flex-wrap items-center justify-between gap-3 rounded-card bg-surface p-4 text-sm"
+    >
+      <p data-selectable className="min-w-0 flex-[1_1_200px] [overflow-wrap:anywhere]">
+        {text}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="primary" disabled={approving} onClick={accept}>
+          {allow}
+        </Button>
+        <Button disabled={rejecting} onClick={reject}>
+          {decline}
+        </Button>
+      </div>
+    </div>
+  );
   return (
     <>
-      {/* Inline Knock / Approval Hairline Strips (Host only) */}
-      {isHost && pendingGuests.length > 0 && (
-        <div className="shrink-0 divide-y divide-line border-b border-line">
-          {pendingGuests.map((guest) => (
-            <div
-              key={guest.id}
-              className="flex flex-wrap items-center justify-between gap-3 bg-warn-soft/60 px-4 py-2 text-xs"
-            >
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 animate-pulse rounded-full bg-warn" />
-                <span className="font-semibold text-ink">{guest.display_name}</span>
-                <span className="text-ink-2">wants to join this meeting</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={busyId === guest.id}
-                  onClick={() => onApproveGuest(guest.id, false)}
-                  className="ta-primary-shadow inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2.5 font-medium text-accent-ink transition hover:bg-accent-hover"
-                >
-                  <UserCheck className="h-3.5 w-3.5" />
-                  Admit to Meeting
-                </button>
-                <button
-                  type="button"
-                  disabled={busyId === guest.id}
-                  onClick={() => onRevokeGuest(guest.id)}
-                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-danger-text transition hover:bg-danger-soft"
-                >
-                  <UserX className="h-3.5 w-3.5" />
-                  Decline
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Inline Remote Control Request Strip (shown to whoever is currently sharing: Host A OR Member B!) */}
-      {isMeSharing && controlRequests.length > 0 && (
-        <div className="shrink-0 divide-y divide-line border-b border-line">
-          {controlRequests.map((req) => (
-            <div
-              key={req.participantId}
-              className="flex flex-wrap items-center justify-between gap-3 bg-warn-soft/75 px-4 py-2 text-xs"
-            >
-              <div className="flex items-center gap-2">
-                <MousePointer2 className="h-3.5 w-3.5 text-warn-text" />
-                <span className="font-semibold text-ink">{req.displayName}</span>
-                <span className="text-ink-2">
-                  is requesting remote mouse &amp; keyboard control of your screen
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={busyId === req.participantId}
-                  onClick={() => onAllowControlRequest(req.participantId)}
-                  className="ta-primary-shadow inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2.5 font-medium text-accent-ink transition hover:bg-accent-hover"
-                >
-                  <MousePointer2 className="h-3.5 w-3.5" />
-                  Allow Remote Control
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onDismissControlRequest(req.participantId)}
-                  className="inline-flex h-7 items-center rounded-md px-2 text-ink-2 transition hover:bg-surface hover:text-ink"
-                >
-                  Dismiss
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Inline Incoming File Offer Strip (Host only) */}
-      {isHost && incomingFileOffers.length > 0 && (
-        <div className="shrink-0 divide-y divide-line border-b border-line">
-          {incomingFileOffers.map((tr) => (
-            <div
-              key={tr.id}
-              className="flex flex-wrap items-center justify-between gap-3 bg-live-soft/50 px-4 py-2 text-xs"
-            >
-              <div className="flex items-center gap-2">
-                <FileUp className="h-3.5 w-3.5 text-live-text" />
-                <span className="font-semibold text-ink">{tr.sender_name || 'Viewer'}</span>
-                <span className="text-ink-2">wants to send</span>
-                <span className="font-mono text-ink">{tr.safe_file_name}</span>
-                <span className="text-ink-3">({formatSize(tr.size_bytes)})</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => onHostTransferDecision(tr.id, true)}
-                  className="ta-primary-shadow h-7 rounded-md bg-accent px-2.5 font-medium text-accent-ink hover:bg-accent-hover"
-                >
-                  Accept File
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onHostTransferDecision(tr.id, false)}
-                  className="h-7 rounded-md px-2 text-danger-text hover:bg-danger-soft"
-                >
-                  Decline
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
+      {isHost &&
+        pendingGuests.map((guest) =>
+          request(
+            guest.id,
+            t('call.joinRequest', { name: guest.display_name }),
+            t('call.admit'),
+            t('call.decline'),
+            () => onApproveGuest(guest.id, false),
+            () => onRevokeGuest(guest.id),
+            busyId === guest.id,
+            busyId === guest.id,
+          ),
+        )}
+      {isMeSharing &&
+        controlRequests.map((req) =>
+          request(
+            req.participantId,
+            t('call.controlRequest', { name: req.displayName }),
+            t('call.allow'),
+            t('clipboardOffer.dismiss'),
+            () => onAllowControlRequest(req.participantId),
+            () => onDismissControlRequest(req.participantId),
+            busyId === req.participantId,
+          ),
+        )}
+      {isHost &&
+        incomingFileOffers.map((tr) =>
+          request(
+            tr.id,
+            t('call.offer', {
+              name: tr.sender_name || t('call.member'),
+              file: tr.safe_file_name,
+              size: formatSize(tr.size_bytes),
+            }),
+            t('call.accept'),
+            t('call.decline'),
+            () => onHostTransferDecision(tr.id, true),
+            () => onHostTransferDecision(tr.id, false),
+          ),
+        )}
       {iceUdpHintVisible && (
         <div
           role="status"
-          className="flex shrink-0 items-start gap-2 border-b border-warn/40 bg-warn-soft/70 px-4 py-2 text-xs text-warn-text"
+          className="flex items-start gap-2 rounded-card bg-surface p-4 text-sm text-warn-text"
         >
-          <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <div className="min-w-0 leading-relaxed">
-            <span className="font-semibold text-ink">
-              {t('diag.title')} ({connectionState} / ICE: {iceState}):
-            </span>{' '}
-            <span>{t('diag.iceUdpFirewallHint')}</span>
-          </div>
+          <ShieldAlert size={18} className="mt-1 shrink-0" />
+          <details data-selectable>
+            <summary className="cursor-pointer font-semibold">
+              {t('diag.title')} ({connectionState} / ICE {iceState})
+            </summary>
+            <p className="mt-2">{t('diag.iceUdpFirewallHint')}</p>
+          </details>
         </div>
       )}
-
       {bannerNotice && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-4 py-1.5 text-xs text-ink-2">
-          <span>{bannerNotice}</span>
-          <button type="button" onClick={onDismissNotice} className="text-ink-3 hover:text-ink">
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        <Notice key={bannerNotice} text={bannerNotice} onDismiss={onDismissNotice} t={t} />
       )}
     </>
+  );
+}
+
+function Notice({ text, onDismiss, t }: { text: string; onDismiss: () => void; t: I18n['t'] }) {
+  const [dismissed, setDismissed] = useState(false);
+  if (dismissed) return null;
+  return (
+    <div
+      role="status"
+      className="flex items-center justify-between gap-2 rounded-card bg-surface py-2 pr-2 pl-5 text-sm text-ink"
+    >
+      <span data-selectable className="min-w-0 [overflow-wrap:anywhere]">
+        {text}
+      </span>
+      <Button
+        variant="ghost"
+        iconOnly
+        aria-label={t('common.close')}
+        title={t('common.close')}
+        onClick={() => {
+          setDismissed(true);
+          onDismiss();
+        }}
+      >
+        <X size={18} />
+      </Button>
+    </div>
   );
 }
