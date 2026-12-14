@@ -120,6 +120,8 @@ export const ko: LocaleDict = {
   'call.excluded': '오디오 제외',
   'call.hardware': '하드웨어 인코더',
   'call.nativeHint': '브라우저에서 이미 공유 중인 방은 기본 캡처에서 제외됩니다.',
+  'call.left': '왼쪽',
+  'call.right': '오른쪽',
   'common.copy': '복사',
   'common.copied': '복사됨!',
   'common.close': '닫기',

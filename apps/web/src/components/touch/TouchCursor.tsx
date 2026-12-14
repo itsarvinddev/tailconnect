@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef } from 'react';
+import { t } from '../../lib/i18n';
 import {
   TOUCH_CURSOR_VIEWBOX,
   type TouchCursorDrawing,
@@ -19,10 +20,10 @@ export interface TouchCursorProps {
 }
 
 const VIEWBOX = TOUCH_CURSOR_VIEWBOX;
-const INK = '#0f172a';
-const PAPER = '#ffffff';
+const INK = 'var(--accent-ink)';
+const PAPER = 'var(--accent)';
 
-/** Filled outline: white body, dark edge. */
+/** Filled outline: accent body, contrasting edge. */
 function Solid({ d, transform }: { d: string; transform?: string }) {
   return (
     <path
@@ -36,7 +37,7 @@ function Solid({ d, transform }: { d: string; transform?: string }) {
   );
 }
 
-/** Stroked line with a white halo so it reads on any background. */
+/** Stroked line with a contrasting outline so it reads on any background. */
 function Line({ d }: { d: string }) {
   return (
     <>
@@ -129,7 +130,7 @@ export function TouchCursor({ left, top, size, pressed, visible, shape }: TouchC
     >
       <span
         ref={ringRef}
-        className="absolute top-0 left-0 block rounded-full border-2 border-accent transition-[opacity,transform] duration-100"
+        className="absolute top-0 left-0 block rounded-full border-2 border-accent transition-[opacity,transform] duration-150 ease-out"
         style={{
           left: -offsetX,
           top: -offsetY,
@@ -139,13 +140,8 @@ export function TouchCursor({ left, top, size, pressed, visible, shape }: TouchC
           transform: 'translate(-50%, -50%) scale(0.6)',
         }}
       />
-      <svg
-        width={size}
-        height={size}
-        viewBox={`0 0 ${VIEWBOX} ${VIEWBOX}`}
-        className="block drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]"
-      >
-        <title>Remote pointer</title>
+      <svg width={size} height={size} viewBox={`0 0 ${VIEWBOX} ${VIEWBOX}`} className="block">
+        <title>{t('touch.cursor.label')}</title>
         {drawing(drawingId)}
       </svg>
     </div>

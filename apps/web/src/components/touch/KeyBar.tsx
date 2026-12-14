@@ -1,5 +1,15 @@
-import { Keyboard, X } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  CornerDownLeft,
+  Delete,
+  Keyboard,
+  X,
+} from 'lucide-react';
 import { t } from '../../lib/i18n';
+import { Button } from '../ui/Button';
 import { combosFor, type HostPlatform, type ModifierId, modifierLabel } from './keyLabels';
 
 export type { HostPlatform, ModifierId } from './keyLabels';
@@ -25,15 +35,15 @@ const MODIFIER_CODE: Record<ModifierId, string> = {
   meta: 'MetaLeft',
 };
 
-const KEY_BUTTONS: Array<{ label: string; code: string; title?: string }> = [
+const KEY_BUTTONS = [
   { label: 'Esc', code: 'Escape', title: 'touch.keys.escape' },
   { label: 'Tab', code: 'Tab', title: 'touch.keys.tab' },
-  { label: '↑', code: 'ArrowUp' },
-  { label: '↓', code: 'ArrowDown' },
-  { label: '←', code: 'ArrowLeft' },
-  { label: '→', code: 'ArrowRight' },
-  { label: '⏎', code: 'Enter', title: 'touch.keys.enter' },
-  { label: '⌫', code: 'Backspace', title: 'touch.keys.backspace' },
+  { label: '↑', code: 'ArrowUp', icon: ArrowUp },
+  { label: '↓', code: 'ArrowDown', icon: ArrowDown },
+  { label: '←', code: 'ArrowLeft', icon: ArrowLeft },
+  { label: '→', code: 'ArrowRight', icon: ArrowRight },
+  { label: '⏎', code: 'Enter', title: 'touch.keys.enter', icon: CornerDownLeft },
+  { label: '⌫', code: 'Backspace', title: 'touch.keys.backspace', icon: Delete },
 ];
 
 export function KeyBar({
@@ -49,21 +59,22 @@ export function KeyBar({
   return (
     <div
       data-touch-ui="true"
-      className="ta-dock-shadow absolute bottom-24 left-1/2 z-30 flex max-w-[92%] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-lg border border-line-strong bg-dock px-2 py-1.5 backdrop-blur-md"
+      data-chrome
+      className="ta-glass absolute bottom-[calc(var(--dock-offset)+9rem)] left-1/2 z-30 flex max-w-[94%] -translate-x-1/2 items-center gap-1 overflow-x-auto overscroll-contain rounded-full p-2 [scrollbar-width:none]"
     >
       {KEY_BUTTONS.map((key) => (
-        <button
+        <Button
           key={key.code}
-          type="button"
           aria-label={key.title ? t(key.title) : key.label}
           onPointerDown={(event) => {
             event.preventDefault();
             onKeyTap(key.code, modifiers);
           }}
-          className="shrink-0 rounded-md border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-xs font-medium text-ink active:border-accent active:bg-accent-soft"
+          variant="ghost"
+          className="min-h-11 min-w-11 px-2!"
         >
-          {key.label}
-        </button>
+          {key.icon ? <key.icon size={18} /> : key.title ? t(key.title) : key.label}
+        </Button>
       ))}
 
       <span className="mx-0.5 h-5 w-px shrink-0 bg-line-strong" />
@@ -71,66 +82,64 @@ export function KeyBar({
       {MODIFIER_ORDER.map((mod) => {
         const latched = modifiers.includes(mod);
         return (
-          <button
+          <Button
             key={mod}
-            type="button"
             aria-pressed={latched}
             aria-label={t(`touch.modifiers.${mod}`)}
             onPointerDown={(event) => {
               event.preventDefault();
               onToggleModifier(mod);
             }}
-            className={`shrink-0 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition ${
-              latched
-                ? 'border-accent bg-accent text-accent-ink'
-                : 'border-line-strong bg-surface text-ink-2'
-            }`}
+            variant="ghost"
+            className={`min-h-11 min-w-11 px-2! ${latched ? 'bg-accent-soft text-accent-text!' : ''}`}
           >
             {modifierLabel(mod, platform)}
-          </button>
+          </Button>
         );
       })}
 
       <span className="mx-0.5 h-5 w-px shrink-0 bg-line-strong" />
 
       {combos.map((combo) => (
-        <button
+        <Button
           key={combo.label}
-          type="button"
           onPointerDown={(event) => {
             event.preventDefault();
             onKeyTap(combo.code, combo.mods);
           }}
-          className="shrink-0 rounded-md border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-xs font-medium text-ink active:border-accent active:bg-accent-soft"
+          variant="ghost"
+          className="min-h-11 min-w-11 px-2!"
         >
           {combo.label}
-        </button>
+        </Button>
       ))}
 
       <span className="mx-0.5 h-5 w-px shrink-0 bg-line-strong" />
 
-      <button
-        type="button"
+      <Button
         aria-label={t('touch.keys.keyboard')}
         onPointerDown={(event) => {
           event.preventDefault();
           onShowKeyboard();
         }}
-        className="inline-flex shrink-0 items-center justify-center rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-ink active:border-accent active:bg-accent-soft"
+        variant="quiet"
+        iconOnly
+        className="size-11!"
       >
-        <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
+        <Keyboard className="size-4" aria-hidden="true" />
+      </Button>
+      <Button
         aria-label={t('touch.keys.hide')}
         onPointerDown={(event) => {
           event.preventDefault();
           onHide();
         }}
-        className="inline-flex shrink-0 items-center justify-center rounded-md border border-line-strong bg-surface px-2 py-1.5 text-ink-3 active:text-ink"
+        variant="ghost"
+        iconOnly
+        className="size-11!"
       >
-        <X className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
+        <X className="size-4" aria-hidden="true" />
+      </Button>
     </div>
   );
 }

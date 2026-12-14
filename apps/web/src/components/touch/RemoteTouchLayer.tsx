@@ -14,6 +14,7 @@ import {
   type ZoomState,
   zoomAt,
 } from '../../lib/zoom';
+import { Button } from '../ui/Button';
 import { type HostPlatform, KeyBar, MODIFIER_CODE, type ModifierId } from './KeyBar';
 import { MouseDock } from './MouseDock';
 import { TouchCursor } from './TouchCursor';
@@ -387,21 +388,23 @@ export function RemoteTouchLayer({
         shape={cursorShape}
       />
 
-      <div data-touch-ui="true" className="absolute top-3 right-3 z-30 flex items-center gap-1.5">
+      <div
+        data-touch-ui
+        data-chrome
+        className="absolute top-4 right-4 z-30 flex max-w-[94%] flex-wrap justify-end gap-1.5 max-lg:top-[4.25rem] max-lg:right-3"
+      >
         {isZoomed(zoom) && (
-          <button
-            type="button"
+          <Button
             onPointerDown={(event) => {
               event.preventDefault();
               commitZoom(IDENTITY_ZOOM);
             }}
-            className="ta-dock-shadow rounded-md border border-line-strong bg-dock px-2.5 py-1.5 text-[11px] font-medium text-ink backdrop-blur-md"
+            className="ta-glass min-h-11 tabular-nums"
           >
             {Math.round(zoom.scale * 100)}% · {t('session.zoomReset')}
-          </button>
+          </Button>
         )}
-        <button
-          type="button"
+        <Button
           aria-label={t('touch.mode.toggle')}
           onPointerDown={(event) => {
             event.preventDefault();
@@ -411,10 +414,10 @@ export function RemoteTouchLayer({
               return next;
             });
           }}
-          className="ta-dock-shadow rounded-md border border-line-strong bg-dock px-2.5 py-1.5 text-[11px] font-medium text-ink backdrop-blur-md"
+          className="ta-glass min-h-11"
         >
           {mode === 'trackpad' ? t('touch.mode.trackpad') : t('touch.mode.direct')}
-        </button>
+        </Button>
       </div>
 
       {enabled && keysVisible && (
@@ -444,18 +447,19 @@ export function RemoteTouchLayer({
       )}
 
       {enabled && !keysVisible && (
-        <button
-          type="button"
+        <Button
           data-touch-ui="true"
           aria-label={t('touch.keys.keyboard')}
           onPointerDown={(event) => {
             event.preventDefault();
             setKeysVisible(true);
           }}
-          className="ta-dock-shadow absolute bottom-3 left-3 z-30 inline-flex items-center justify-center rounded-md border border-line-strong bg-dock p-2 text-ink backdrop-blur-md"
+          iconOnly
+          data-chrome
+          className="ta-glass absolute bottom-[calc(var(--dock-offset)+5rem)] left-3 z-30 size-11!"
         >
           <Keyboard className="h-4 w-4" aria-hidden="true" />
-        </button>
+        </Button>
       )}
 
       <textarea

@@ -120,6 +120,8 @@ export const zhHans: LocaleDict = {
   'call.excluded': '音频排除',
   'call.hardware': '硬件编码器',
   'call.nativeHint': '原生捕获会跳过已通过浏览器共享的房间。',
+  'call.left': '左',
+  'call.right': '右',
   'common.copy': '复制',
   'common.copied': '已复制！',
   'common.close': '关闭',

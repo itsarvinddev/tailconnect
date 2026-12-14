@@ -120,6 +120,8 @@ export const ja: LocaleDict = {
   'call.excluded': '音声除外',
   'call.hardware': 'ハードウェアエンコーダー',
   'call.nativeHint': 'ブラウザーで共有中のルームはキャプチャ対象外です。',
+  'call.left': '左',
+  'call.right': '右',
   'common.copy': 'コピー',
   'common.copied': 'コピーしました！',
   'common.close': '閉じる',

@@ -120,6 +120,8 @@ export const zhHant: LocaleDict = {
   'call.excluded': '音訊排除',
   'call.hardware': '硬體編碼器',
   'call.nativeHint': '原生擷取會略過已透過瀏覽器分享的房間。',
+  'call.left': '左',
+  'call.right': '右',
   'common.copy': '複製',
   'common.copied': '已複製！',
   'common.close': '關閉',

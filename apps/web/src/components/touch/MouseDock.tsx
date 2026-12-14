@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { t } from '../../lib/i18n';
+import { Button } from '../ui/Button';
 
 export interface MouseDockProps {
   onPress: (button: 'left' | 'right', pressed: boolean) => void;
@@ -128,16 +129,17 @@ export function MouseDock({ onPress, onScroll, onMiddleClick }: MouseDockProps) 
   return (
     <div
       data-touch-ui="true"
-      className="ta-dock-shadow absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-end gap-2 rounded-lg border border-line-strong bg-dock px-2.5 py-2 backdrop-blur-md"
+      data-chrome
+      className="ta-glass absolute bottom-[calc(var(--dock-offset)+4.5rem)] left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 rounded-full p-1.5"
     >
-      <button
-        type="button"
+      <Button
         aria-label={t('touch.dock.left')}
-        className="flex h-12 w-12 items-center justify-center rounded-md border border-line-strong bg-surface text-xs font-semibold text-ink active:border-accent active:bg-accent-soft"
+        iconOnly
+        className="size-12! active:bg-accent-soft"
         {...bindButton('left')}
       >
-        L
-      </button>
+        {t('call.left')}
+      </Button>
 
       <div
         ref={wheelRef}
@@ -153,19 +155,19 @@ export function MouseDock({ onPress, onScroll, onMiddleClick }: MouseDockProps) 
         onPointerCancel={() => {
           dragRef.current = null;
         }}
-        className="flex h-16 w-9 touch-none items-center justify-center rounded-md border border-line-strong bg-surface"
+        className="flex size-12 touch-none items-center justify-center rounded-full bg-inset"
       >
-        <span className="h-9 w-1.5 rounded-full bg-ink-3" />
+        <span className="h-6 w-1.5 rounded-full bg-ink-3" />
       </div>
 
-      <button
-        type="button"
+      <Button
         aria-label={t('touch.dock.right')}
-        className="flex h-12 w-12 items-center justify-center rounded-md border border-line-strong bg-surface text-xs font-semibold text-ink active:border-accent active:bg-accent-soft"
+        iconOnly
+        className="size-12! active:bg-accent-soft"
         {...bindButton('right')}
       >
-        R
-      </button>
+        {t('call.right')}
+      </Button>
     </div>
   );
 }

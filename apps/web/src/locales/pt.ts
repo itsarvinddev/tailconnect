@@ -120,6 +120,8 @@ export const pt: LocaleDict = {
   'call.excluded': 'Exclusão de áudio',
   'call.hardware': 'Codificadores de hardware',
   'call.nativeHint': 'A captura nativa ignora salas que já compartilham pelo navegador.',
+  'call.left': 'E',
+  'call.right': 'D',
   'common.copy': 'Copiar',
   'common.copied': 'Copiado!',
   'common.close': 'Fechar',

@@ -134,6 +134,8 @@ export const en = {
   'call.excluded': 'Audio exclusion',
   'call.hardware': 'Hardware encoders',
   'call.nativeHint': 'Native capture skips rooms already sharing from a browser.',
+  'call.left': 'L',
+  'call.right': 'R',
   'common.copy': 'Copy',
   'common.copied': 'Copied!',
   'common.close': 'Close',

@@ -120,6 +120,8 @@ export const de: LocaleDict = {
   'call.excluded': 'Audioausschluss',
   'call.hardware': 'Hardware-Encoder',
   'call.nativeHint': 'Die Systemaufnahme überspringt Räume mit laufender Browserfreigabe.',
+  'call.left': 'L',
+  'call.right': 'R',
   'common.copy': 'Kopieren',
   'common.copied': 'Kopiert!',
   'common.close': 'Schließen',
