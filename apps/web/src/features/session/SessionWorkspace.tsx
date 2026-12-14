@@ -71,6 +71,7 @@ import { useChatComposer } from './hooks/useChatComposer';
 import { useClipboardOffer } from './hooks/useClipboardOffer';
 import { useClipboardSync } from './hooks/useClipboardSync';
 import { useFileTransfers } from './hooks/useFileTransfers';
+import { useLastSeenFrame } from './hooks/useLastSeenFrame';
 import { useRemoteInput } from './hooks/useRemoteInput';
 import { useScreenShare } from './hooks/useScreenShare';
 import { useSessionRecording } from './hooks/useSessionRecording';
@@ -1449,6 +1450,25 @@ export function SessionWorkspace({
 
   // Lock state of the host Mac this viewer controls ('unlock' = Remote unlock on).
   const viewerHostLimit = useViewerHostLock(!isHost && canControl && activeSharerId === 'p_host');
+
+  useLastSeenFrame({
+    roomId: viewerRoomId,
+    closed: Boolean(roomClosedState),
+    viewer: !isHost && Boolean(viewerSession),
+    directRemote: isDirectRemote,
+    hostName:
+      roomState?.active_sharer_name ||
+      roomMembers.find((member) => member.id === 'p_host')?.display_name ||
+      viewerSession?.remoteHostLabel ||
+      '',
+    sharerId: activeSharerId,
+    sharingLocally: isMeSharing,
+    showingScreen: stageView === 'screen' && isSomeoneElseSharing && !viewerHostLimit,
+    privacy: privacyBusy || Boolean(privacyStatus?.enabled) || (canControl && !privacyStatus),
+    ready: remoteVideoReady,
+    stream: hostRemoteStream,
+    videoRef: remoteVideoRef,
+  });
 
   // Bidirectional remote HID input (pointer, wheel, full keyboard capture, dynamic cursor CSS)
   const {
