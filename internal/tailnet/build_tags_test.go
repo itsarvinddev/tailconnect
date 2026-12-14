@@ -16,6 +16,11 @@ import (
 // relies on across embedded tsnet, MagicDNS HTTPS/ACME, Guest Funnel, direct
 // P2P NAT traversal, enterprise proxies, and Tailnet Lock. Everything else is
 // stripped via scripts/ts-build-tags.txt to shrink release binaries.
+//
+// peerapiserver must stay: Tailscale's public Funnel ingress hands each guest
+// connection to the node through its PeerAPI (POST /v0/ingress). Without it
+// ListenFunnel still succeeds and the public DNS name still resolves, but every
+// public connection is dropped during the TLS handshake.
 var keptTailscaleFeatures = []featuretags.FeatureTag{
 	"netstack",
 	"udptransport",
@@ -25,6 +30,7 @@ var keptTailscaleFeatures = []featuretags.FeatureTag{
 	"acme",
 	"bakedroots",
 	"serve",
+	"peerapiserver",
 	"ipnbus",
 	"cachenetmap",
 	"health",
@@ -55,7 +61,7 @@ func TestTailscaleBuildTagsInSync(t *testing.T) {
 	sort.Strings(wantTags)
 	want := strings.Join(wantTags, ",")
 	if got != want {
-		t.Fatalf("scripts/ts-build-tags.txt is out of sync with tailscale.com/feature/featuretags.\nRegenerate with:\n  go run tailscale.com/cmd/featuretags --min --tsnet --add=udptransport,nattraversal,portmapper,gro,acme,bakedroots,serve,ipnbus,cachenetmap,health,useproxy,dns,tailnetlock,oauthkey,listenrawdisco > scripts/ts-build-tags.txt\ngot:  %s\nwant: %s", got, want)
+		t.Fatalf("scripts/ts-build-tags.txt is out of sync with tailscale.com/feature/featuretags.\nRegenerate with:\n  go run tailscale.com/cmd/featuretags --min --tsnet --add=udptransport,nattraversal,portmapper,gro,acme,bakedroots,serve,peerapiserver,ipnbus,cachenetmap,health,useproxy,dns,tailnetlock,oauthkey,listenrawdisco > scripts/ts-build-tags.txt\ngot:  %s\nwant: %s", got, want)
 	}
 }
 
@@ -69,6 +75,7 @@ func TestRequiredTailscaleBuildFeaturesEnabled(t *testing.T) {
 		{"nattraversal", buildfeatures.HasNATTraversal},
 		{"acme", buildfeatures.HasACME},
 		{"serve", buildfeatures.HasServe},
+		{"peerapiserver (Funnel ingress)", buildfeatures.HasPeerAPIServer},
 		{"ipnbus", buildfeatures.HasIPNBus},
 		{"dns", buildfeatures.HasDNS},
 		{"health", buildfeatures.HasHealth},
