@@ -193,7 +193,7 @@ func resolveDesktopWindowCommandForDesktop(goos, target, defaultDesktop string, 
 }
 
 func openBrowserAsync(target string) {
-	if runtime.GOOS == "windows" && (openAppWindowNative(target) || openDefaultBrowserNative(target)) {
+	if runtime.GOOS == "windows" && openAppWindowNative(target) {
 		return
 	}
 	path, args := resolveDesktopWindowCommand(runtime.GOOS, target, exec.LookPath)
@@ -212,7 +212,7 @@ func openBrowserAsync(target string) {
 // openBrowserSync opens or focuses the standalone TailAssist window before a
 // single-instance launcher process exits.
 func openBrowserSync(target string) {
-	if runtime.GOOS == "windows" && (openAppWindowNative(target) || openDefaultBrowserNative(target)) {
+	if runtime.GOOS == "windows" && openAppWindowNative(target) {
 		return
 	}
 	path, args := resolveDesktopWindowCommand(runtime.GOOS, target, exec.LookPath)

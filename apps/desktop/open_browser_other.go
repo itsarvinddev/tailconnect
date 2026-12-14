@@ -15,3 +15,7 @@ func openAppWindowNative(string) bool {
 func browserCmdSysProcAttr() *syscall.SysProcAttr {
 	return nil
 }
+
+func runWindowChild([]string) (bool, error) {
+	return false, nil
+}

@@ -4,7 +4,7 @@ package main
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -34,29 +34,29 @@ func windowsFileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// openViewerWindow opens a session viewer as a Chrome, Edge or Brave app window.
 func openViewerWindow(_ context.Context, url, _ string) error {
-	path := resolveWindowsViewerBrowser(os.Getenv, windowsFileExists, windowsAppPath)
-	if path == "" {
+	if !openWindowsWindow(viewerWindow, url) {
 		return signaling.ErrViewerWindowUnsupported
 	}
-	cmd := exec.Command(path, windowsViewerWindowArgs(url)...)
-	if err := cmd.Start(); err != nil {
-		return errors.New("could not start the viewer window browser")
-	}
-	go func() { _ = cmd.Wait() }()
 	return nil
 }
 
-// openAppWindowNative opens the dashboard as a chromeless app window in an
-// installed Chrome, Edge or Brave. False means none was found or it did not
-// start, and the caller falls back to the default browser.
 func openAppWindowNative(url string) bool {
+	return openWindowsWindow(dashboardWindow, url)
+}
+
+func openWindowsWindow(kind windowKind, target string) bool {
+	return launchWindow(kind, target, startWindowChild, startChromiumWindow, openDefaultBrowserNative, func() {
+		fmt.Fprintln(os.Stderr, "TailAssist WebView2 window unavailable, falling back to the browser")
+	})
+}
+
+func startChromiumWindow(args []string) bool {
 	path := resolveWindowsViewerBrowser(os.Getenv, windowsFileExists, windowsAppPath)
 	if path == "" {
 		return false
 	}
-	cmd := exec.Command(path, windowsDashboardWindowArgs(url)...)
+	cmd := exec.Command(path, args...)
 	if err := cmd.Start(); err != nil {
 		return false
 	}

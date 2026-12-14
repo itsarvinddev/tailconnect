@@ -40,6 +40,9 @@ func envBoolTrue(name string) bool {
 // Tailscale IPv4 :80 fallback, and local Host Dashboard server) for both the
 // fallback browser shell (!wails) and the Wails v3 desktop runtime (wails).
 func runDesktopShell(args []string, opts desktopShellOptions) error {
+	if handled, err := runWindowChild(args); handled {
+		return err
+	}
 	// Started outside the desktop session (a service manager, a remote shell),
 	// the process has no display variables; adopt the session's before any
 	// backend reads them.
