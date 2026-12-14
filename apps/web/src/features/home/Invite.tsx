@@ -117,7 +117,7 @@ interface OptionsProps extends Pick<InviteProps, 'status' | 'room' | 'address' |
   requirePin: boolean;
   setRequirePin: (value: boolean) => void;
   publicInvite: boolean;
-  setPublicInvite: (value: boolean) => void;
+  onSetPublic: (value: boolean) => Promise<void>;
   funnelReady: boolean;
   onRefresh: () => Promise<void>;
   onClose: () => void;
@@ -133,7 +133,7 @@ export function InviteOptions({
   requirePin,
   setRequirePin,
   publicInvite,
-  setPublicInvite,
+  onSetPublic,
   funnelReady,
   onRefresh,
   onClose,
@@ -163,12 +163,6 @@ export function InviteOptions({
     if (room) await api.updateRoomSettings(room.id, { require_pin: next });
     setRequirePin(next);
     if (room) await onRefresh();
-  };
-  const togglePublic = async (next: boolean) => {
-    if (!automatic)
-      await api.setTailnetFunnel({ enabled: next, room_id: next ? room?.id : undefined });
-    setPublicInvite(next);
-    await onRefresh();
   };
   const openAdmin = () =>
     openExternalWithFallback(
@@ -242,7 +236,7 @@ export function InviteOptions({
                   className="size-5 accent-accent"
                   type="checkbox"
                   checked={funnel || automatic}
-                  onChange={(event) => void run(() => togglePublic(event.target.checked))}
+                  onChange={(event) => void run(() => onSetPublic(event.target.checked))}
                 />
                 {t('home.public')}
               </label>

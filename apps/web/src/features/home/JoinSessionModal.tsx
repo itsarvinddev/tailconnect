@@ -48,6 +48,12 @@ export function JoinSessionModal({
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (busy) return;
+    // A meeting PIN alone cannot identify a remote host.
+    if (/^\d{3}\s?\d{3}$/.test(input.trim())) {
+      setPin(input.trim());
+      setInput('');
+      return setError(t('home.needAddress'));
+    }
     const parsed = parseJoinTarget(input);
     if (!parsed) return setError(t('home.targetHint'));
     const digits = pin.replace(/\D/g, '');
@@ -84,13 +90,13 @@ export function JoinSessionModal({
           const dest = new URL(`${scheme}://${host}/`);
           dest.searchParams.set('room', roomId);
           dest.searchParams.set('token', token);
-          if (parsed.pin || digits) dest.searchParams.set('pin', parsed.pin || digits);
+          // Keep manually entered PINs out of browser history. The remote page asks for its PIN.
           window.location.href = dest.toString();
           return;
         }
         const probe = await api.probeRemoteHost(`${scheme}://${host}`);
         if (!probe.reachable || !probe.proxy_prefix) {
-          setError(probe.error || t('home.unreachable', { name: host }));
+          setError([t('home.unreachable', { name: host }), probe.error].filter(Boolean).join(' '));
           return;
         }
         proxyPrefix = probe.proxy_prefix;
@@ -121,7 +127,10 @@ export function JoinSessionModal({
             id="join-target-input"
             data-selectable
             value={input}
-            onChange={(event) => setInput(event.target.value)}
+            onChange={(event) => {
+              setInput(event.target.value);
+              setError('');
+            }}
             autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}

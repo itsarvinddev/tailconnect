@@ -6,15 +6,12 @@ import type {
 } from '@tailassist/protocol';
 import { Network, Wrench, X } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
-import { CopyButton } from '../../components/home/CopyButton';
 import { Dialog } from '../../components/home/Dialog';
 import { NetworkToolsPanel } from '../../components/network/NetworkToolsPanel';
-import { SetupChecklistCard } from '../../components/onboarding/SetupChecklistCard';
 import { computeSetupChecklist } from '../../components/onboarding/setupChecklist';
 import { AppShell, type Page } from '../../components/shell/AppShell';
 import { Button } from '../../components/ui/Button';
 import { api } from '../../lib/api';
-import { macControlLimit } from '../../lib/hostServices';
 import { useHostI18n } from '../../lib/i18n';
 import { getApiBasePath } from '../../lib/remoteTarget';
 import type { SavedTailcatHost } from '../../lib/savedTailcat';
@@ -23,6 +20,7 @@ import { DeviceInvites } from './DeviceInvites';
 import { Invite, InviteOptions, QrInvite, usePreference } from './Invite';
 import { canShowMacUnlock, MacUnlockAction } from './MacUnlockAction';
 import { Meetings } from './Meetings';
+import { ThisComputer } from './ThisComputer';
 import './home.css';
 
 export interface HomeViewProps {
@@ -70,8 +68,6 @@ export function HomeView(props: HomeViewProps) {
   const [panel, setPanel] = useState<Panel>();
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState('');
-  const [opening, setOpening] = useState(false);
-  const [hostError, setHostError] = useState('');
   const [requirePin, setRequirePin] = usePreference('tailassist.require_pin');
   const [publicInvite, setPublicInvite] = usePreference('tailassist.public_invite');
   const ready = health?.status === 'ok';
@@ -96,8 +92,15 @@ export function HomeView(props: HomeViewProps) {
   const setup = computeSetupChecklist(health, status);
   const close = () => setPanel(undefined);
   const openHost = () => {
-    setHostError('');
     setPanel('host');
+  };
+  const updatePublicInvite = async (enabled: boolean) => {
+    // Switching off the future meeting default needs no network change.
+    if (enabled || status?.funnel_active) {
+      await api.setTailnetFunnel({ enabled, room_id: enabled ? room?.id : undefined });
+    }
+    setPublicInvite(enabled);
+    await onRefresh();
   };
   const start = async () => {
     if (starting || !ready) return;
@@ -124,18 +127,6 @@ export function HomeView(props: HomeViewProps) {
       setProblem(err instanceof Error ? err.message : t('home.tryAgain'));
     } finally {
       setStarting(false);
-    }
-  };
-  const openInput = async () => {
-    setOpening(true);
-    setHostError('');
-    try {
-      await api.openSystemSettings('accessibility');
-      window.setTimeout(() => void onRefresh(), 2000);
-    } catch (err) {
-      setHostError(err instanceof Error ? err.message : t('home.tryAgain'));
-    } finally {
-      setOpening(false);
     }
   };
   const actions = (meetings = false) => {
@@ -200,6 +191,7 @@ export function HomeView(props: HomeViewProps) {
       onComputer={openHost}
       onResume={activeRoom ? () => onOpenSession(activeRoom.id, false) : undefined}
       pendingTotal={props.pendingTotal}
+      remote={activeRoom?.direct_remote}
       health={health}
       tailnetStatus={status}
       invite={invite}
@@ -259,7 +251,7 @@ export function HomeView(props: HomeViewProps) {
           requirePin={requirePin}
           setRequirePin={setRequirePin}
           publicInvite={publicInvite}
-          setPublicInvite={setPublicInvite}
+          onSetPublic={updatePublicInvite}
           funnelReady={funnelReady}
           onRefresh={onRefresh}
           onClose={close}
@@ -276,64 +268,13 @@ export function HomeView(props: HomeViewProps) {
         </Dialog>
       )}
       {panel === 'host' && (
-        <Dialog wide title={t('home.thisComputer')} onClose={close}>
-          {ready && (
-            <>
-              <div className="flex flex-wrap items-center gap-2">
-                <p data-selectable className="min-w-0 flex-1 break-all tabular-nums">
-                  {address}
-                </p>
-                <CopyButton value={address} />
-              </div>
-              <p data-selectable className="text-ink-2 tabular-nums">
-                {[
-                  health.host_os,
-                  health.version,
-                  status?.tailnet_ips?.join(' · '),
-                  status?.mode,
-                  status?.funnel_active ? 'Funnel' : 'P2P',
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </p>
-              <SetupChecklistCard
-                health={health}
-                tailnetStatus={status}
-                onRefresh={onRefresh}
-                onError={setHostError}
-              />
-              {(!health.input_ready ||
-                macControlLimit(health.input_backend, health.input_ready)) && (
-                <div className="space-y-2">
-                  <p data-selectable className="text-warn-text">
-                    {health.input_hint}
-                  </p>
-                  {!macControlLimit(health.input_backend, health.input_ready) && (
-                    <Button disabled={opening} onClick={() => void openInput()}>
-                      {t(opening ? 'common.loading' : 'host.openSettings')}
-                    </Button>
-                  )}
-                </div>
-              )}
-              <p>
-                {t('shortcuts.panicCut')} · <kbd>Ctrl + Alt + Shift + ⌫</kbd>
-              </p>
-            </>
-          )}
-          {(hostError || error) && (
-            <p role="alert" data-selectable className="text-danger-text">
-              {hostError || error}
-            </p>
-          )}
-          <Button
-            onClick={() => {
-              close();
-              props.onNavigate('settings');
-            }}
-          >
-            {t('home.settings')}
-          </Button>
-        </Dialog>
+        <ThisComputer
+          {...props}
+          setup={setup}
+          address={address}
+          onClose={close}
+          onSetPublic={updatePublicInvite}
+        />
       )}
       {props.children}
     </AppShell>

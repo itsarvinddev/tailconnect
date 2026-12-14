@@ -20,6 +20,7 @@ interface ShellProps {
   onResume?: () => void;
   onComputer: () => void;
   pendingTotal: number;
+  remote?: boolean;
   health: HealthResponse | null;
   tailnetStatus: TailnetStatusResponse | null;
   invite: ReactNode;
@@ -42,12 +43,14 @@ export function AppShell({
   onResume,
   onComputer,
   pendingTotal,
+  remote,
   health,
   tailnetStatus,
   invite,
   children,
 }: ShellProps) {
   const { t } = useHostI18n();
+  const title = t(pages.find((item) => item.key === page)?.label ?? 'home.computers');
   const offline = health?.status !== 'ok';
   const login = tailnetStatus?.mode === 'tailnet' && !tailnetStatus.ready;
   const limit = macControlLimit(health?.input_backend, health?.input_ready);
@@ -88,15 +91,18 @@ export function AppShell({
       ))}
     </nav>
   );
+  const liveLabel = t(remote ? 'session.remoteSession' : 'home.live');
   const resume = onResume && (
     <Button
       onClick={onResume}
+      aria-label={liveLabel}
       variant="ghost"
       className="max-w-[50%] gap-2! md:max-w-full px-2! text-live-text! md:w-full md:justify-start! md:px-5!"
       icon={<Radio className="shrink-0" size={18} />}
     >
-      <span className="truncate" title={t('home.live')}>
-        {t('home.live')}
+      <span className="truncate md:hidden">{t('home.liveShort')}</span>
+      <span className="hidden truncate md:inline" title={liveLabel}>
+        {liveLabel}
       </span>
       {pendingTotal > 0 && (
         <span className="rounded-full bg-warn-soft px-2 text-warn-text tabular-nums">
@@ -152,11 +158,8 @@ export function AppShell({
             <TailAssistLogo size={32} />
             <span className={`absolute right-0.5 bottom-1 size-2 rounded-full ${dot}`} />
           </Button>
-          <h1
-            title={t(pages.find((item) => item.key === page)?.label ?? 'home.computers')}
-            className="min-w-0 flex-1 truncate font-display text-[22px] font-bold"
-          >
-            {t(pages.find((item) => item.key === page)?.label ?? 'home.computers')}
+          <h1 title={title} className="min-w-0 flex-1 truncate font-display text-[22px] font-bold">
+            {title}
           </h1>
           {resume}
         </div>

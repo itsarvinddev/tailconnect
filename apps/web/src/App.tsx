@@ -13,7 +13,7 @@ import type { Page } from './components/shell/AppShell';
 import { Button } from './components/ui/Button';
 import type { JoinModalResult } from './features/home/JoinSessionModal';
 import { ApiError, api } from './lib/api';
-import { useHostI18n } from './lib/i18n';
+import { t as translate, useHostI18n } from './lib/i18n';
 import { clearRoomParticipantSessions } from './lib/participantSession';
 import { parseJoinTarget, setApiBasePath } from './lib/remoteTarget';
 import {
@@ -93,7 +93,7 @@ function localNameFromStatus(
   }
   const host = status.hostname?.trim() || healthHostname?.trim() || '';
   if (host && host.toLowerCase() !== 'tailassist') return host;
-  return 'Remote Peer';
+  return translate('home.peer');
 }
 
 interface ActiveGuestLink {
@@ -236,7 +236,7 @@ export function App() {
     return () => sock.close();
   }, [guestLink, inViewerWindow, primaryRoomId, primaryRoomToken, loadState]);
 
-  const pendingTotal = rooms.reduce((sum, room) => sum + room.pending_count, 0);
+  const pendingTotal = rooms.reduce((sum, room) => sum + (room.closed ? 0 : room.pending_count), 0);
   const isOffline = health?.status !== 'ok';
 
   useEffect(() => {
@@ -555,8 +555,10 @@ export function App() {
   );
 
   const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [requestError, setRequestError] = useState('');
   const handleQuickApprove = useCallback(
     async (roomId: string, participantId: string, grantInput: boolean) => {
+      setRequestError('');
       setApprovingId(participantId);
       try {
         await api.approveParticipant(roomId, {
@@ -568,7 +570,7 @@ export function App() {
         setAutoStartShare(grantInput);
         setView('session');
       } catch (err) {
-        setError(err instanceof Error ? err.message : t('home.tryAgain'));
+        setRequestError(err instanceof Error ? err.message : t('home.tryAgain'));
       } finally {
         setApprovingId(null);
       }
@@ -578,6 +580,7 @@ export function App() {
 
   const handleQuickDecline = useCallback(
     async (roomId: string, participantId: string) => {
+      setRequestError('');
       setApprovingId(participantId);
       try {
         await api.revokeParticipant(roomId, {
@@ -586,7 +589,7 @@ export function App() {
         });
         await loadState();
       } catch (err) {
-        setError(err instanceof Error ? err.message : t('home.tryAgain'));
+        setRequestError(err instanceof Error ? err.message : t('home.tryAgain'));
       } finally {
         setApprovingId(null);
       }
@@ -594,11 +597,13 @@ export function App() {
     [loadState, t],
   );
 
-  const pendingRequests = rooms.flatMap((room) =>
-    room.participants
-      .filter((p) => p.approval_state === 'pending_approval')
-      .map((participant) => ({ room, participant })),
-  );
+  const pendingRequests = rooms
+    .filter((room) => !room.closed)
+    .flatMap((room) =>
+      room.participants
+        .filter((p) => p.approval_state === 'pending_approval')
+        .map((participant) => ({ room, participant })),
+    );
 
   if (viewerWindow && viewerWindow.phase !== 'session') {
     return (
@@ -721,7 +726,22 @@ export function App() {
       <HomeView
         page={view === 'session' ? 'home' : view}
         onNavigate={setView}
-        requests={requests}
+        requests={
+          <>
+            {requests}
+            {requestError && (
+              <div
+                role="alert"
+                className="flex items-center gap-3 bg-danger-soft px-5 py-2 text-danger-text"
+              >
+                <p data-selectable className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                  {requestError}
+                </p>
+                <Button onClick={() => setRequestError('')}>{t('common.close')}</Button>
+              </div>
+            )}
+          </>
+        }
         activeRoom={activeRoom}
         pendingTotal={pendingTotal}
         settings={
