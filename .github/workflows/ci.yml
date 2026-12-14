@@ -83,8 +83,13 @@ jobs:
           go build -tags "embedui,${TS_BUILD_TAGS}" -o bin/tailassist-agent ./apps/agent
       - name: Enforce CDP frontend bundle (<420 KiB), layout-thrash & AudioContext budgets
         run: bun scripts/bench-frontend-cdp.mjs
+      - name: Install a clipboard tool and a virtual display for the clipboard check
+        # The daemon writes a guest's clipboard text to the OS clipboard and
+        # reports an error when it cannot. A bare runner has neither a display
+        # nor a clipboard tool, so give it both.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xclip xvfb
       - name: Run Live Headless Chrome <-> Real Daemon WebRTC/Clipboard/Transfer/Security E2E
-        run: bun scripts/e2e-live-session.mjs
+        run: xvfb-run -a bun scripts/e2e-live-session.mjs
 
   windows-native:
     name: Native Windows Tests, PowerShell Validation & DXGI Helper Build

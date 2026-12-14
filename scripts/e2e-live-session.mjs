@@ -166,7 +166,7 @@ async function joinViewOnlyGuest(cdp, baseURL, room, signal) {
   const before = await (await fetch(roomURL, options())).json();
   const known = new Set(before.room.participants.map((p) => p.id));
   await wait(
-    () => cdp.evalJS(`Boolean(document.querySelector('input[aria-label="Code digit 1"]'))`),
+    () => cdp.evalJS(`Boolean(document.querySelector('input[aria-label="Digit 1 of 6"]'))`),
     5000,
     'guest PIN form',
   );
@@ -175,7 +175,7 @@ async function joinViewOnlyGuest(cdp, baseURL, room, signal) {
     await cdp.evalJS(`document.querySelector('#guest-name').focus()`);
     await cdp.send('Input.insertText', { text: 'E2E Download Viewer' });
   }
-  await cdp.evalJS(`document.querySelector('input[aria-label="Code digit 1"]').focus()`);
+  await cdp.evalJS(`document.querySelector('input[aria-label="Digit 1 of 6"]').focus()`);
   await cdp.send('Input.insertText', { text: room.pin });
   if (manualJoin) {
     const submit = `document.querySelector('button[type="submit"]:not(:disabled)')`;
@@ -194,7 +194,7 @@ async function joinViewOnlyGuest(cdp, baseURL, room, signal) {
   );
   if (viewer.approval_state === 'pending_approval') {
     await wait(
-      () => cdp.evalJS(`document.body.innerText.includes("Waiting for host approval")`),
+      () => cdp.evalJS(`document.body.innerText.includes("Waiting for the host to let you in")`),
       5000,
       'pending guest',
     );
@@ -214,7 +214,12 @@ async function verifyBrowserFileSave(cdp, baseURL, room, expectedHash, downloadP
   // the UI so session auth, history sync and the actual Save button are tested.
   await joinViewOnlyGuest(cdp, baseURL, room);
   const save = `document.querySelector('button[aria-label="Save e2e-check.txt"]')`;
-  const cancel = `document.querySelector('button[aria-label="Cancel download of e2e-check.txt"]')`;
+  const cancel = `document.querySelector('button[aria-label="Cancel e2e-check.txt"]')`;
+  // The session opens with its side panels closed; files are listed in the
+  // Files panel, opened from the control dock.
+  const filesButton = `document.querySelector('button[aria-label="Files"]')`;
+  await waitUntil(() => cdp.evalJS(`Boolean(${filesButton})`), 15000, 'Files button in the dock');
+  await cdp.evalJS(`${filesButton}.click()`, true);
   await waitUntil(() => cdp.evalJS(`Boolean(${save})`), 15000, 'verified file in activity feed');
 
   // Substitute the native dialog with a real file in the disposable Chromium
