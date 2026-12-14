@@ -1,14 +1,19 @@
 import type { ApprovalState, RoomInfoResponse } from '@tailassist/protocol';
-import { Clock, Lock, ShieldAlert, UserCheck } from 'lucide-react';
+import { ArrowLeft, Clock, Lock, ShieldAlert, UserCheck } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import glassLaptop from '../../assets/plates/glass-laptop.webp';
+import glassMonitor from '../../assets/plates/glass-monitor.webp';
 import { TailAssistLogo } from '../../components/BrandLogo';
 import { LanguageSwitcher } from '../../components/LanguageSwitcher';
 import { ThemeSwitcher } from '../../components/ThemeSwitcher';
+import { Button } from '../../components/ui/Button';
 import { ApiError, api } from '../../lib/api';
+import { useI18n } from '../../lib/i18n';
 import {
   clearParticipantSession,
   clearRoomParticipantSessions,
 } from '../../lib/participantSession';
+import { useTheme } from '../../lib/theme';
 import { SignalingSocket } from '../../lib/ws';
 
 const SessionWorkspace = lazy(() =>
@@ -44,6 +49,8 @@ export function GuestJoinView({
   remoteHostOS,
   onExitGuestMode,
 }: GuestJoinViewProps) {
+  const { t } = useI18n();
+  const { palette } = useTheme();
   const [displayName, setDisplayName] = useState(initialDisplayName ?? '');
   const [pinDigits, setPinDigits] = useState<string[]>(() => {
     const cleaned = (initialPin ?? '').replace(/\D/g, '').slice(0, 6);
@@ -122,12 +129,12 @@ export function GuestJoinView({
         setParticipantId(resp.participant.id);
         setApprovalState(resp.participant.approval_state);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to join meeting');
+        setError(err instanceof Error ? err.message : t('join.error'));
       } finally {
         setSubmitting(false);
       }
     },
-    [roomId, token, roomInfo?.caller_known, knownIdentity],
+    [roomId, token, roomInfo?.caller_known, knownIdentity, t],
   );
 
   // Auto-join immediately with zero extra clicks when user identity is already
@@ -261,8 +268,8 @@ export function GuestJoinView({
       <div className="flex h-dvh w-screen flex-col overflow-hidden bg-canvas text-ink">
         <Suspense
           fallback={
-            <div className="flex flex-1 items-center justify-center bg-canvas p-8 text-xs text-ink-3">
-              Connecting session workspace…
+            <div className="flex flex-1 items-center justify-center bg-stage p-8 text-sm text-ink-2">
+              {t('join.opening')}
             </div>
           }
         >
@@ -272,165 +279,167 @@ export function GuestJoinView({
     );
   }
 
+  const host = roomInfo?.host_name || remoteHostLabel || t('join.theHost');
+  const digitClass =
+    'h-14 w-full rounded-2xl border border-line-strong bg-inset text-center font-display text-2xl font-semibold text-ink tabular-nums';
+  const digit = (slot: number) => (
+    <input
+      key={slot}
+      ref={(el) => {
+        otpRefs.current[slot] = el;
+      }}
+      type="text"
+      inputMode="numeric"
+      autoComplete={slot === 0 ? 'one-time-code' : 'off'}
+      maxLength={6}
+      value={pinDigits[slot]}
+      onChange={(e) => handleDigitChange(slot, e.target.value)}
+      onKeyDown={(e) => handleDigitKeyDown(slot, e)}
+      onPaste={handleDigitPaste}
+      aria-label={t('join.digit', { n: slot + 1 })}
+      className={digitClass}
+    />
+  );
+
   return (
     <div className="flex h-dvh w-screen flex-col overflow-y-auto bg-canvas text-ink">
-      {/* Quiet Corner Controls */}
-      <div className="flex shrink-0 items-center justify-between gap-2 px-5 py-4">
-        <div className="flex items-center gap-2">
-          {remoteHostLabel && (
-            <>
-              <button
-                type="button"
-                onClick={handleExitGuestMode}
-                className="inline-flex h-7 items-center rounded-md border border-line-strong bg-surface px-2.5 text-xs font-medium text-ink-2 transition hover:bg-surface-hover hover:text-ink"
-              >
-                ← Back to Devices
-              </button>
-              <span className="rounded border border-line bg-surface px-2 py-0.5 font-mono text-[10.5px] text-ink-2">
-                App ↔ {remoteHostLabel}
-              </span>
-            </>
-          )}
+      <header className="flex shrink-0 items-center justify-between gap-3 px-5 py-4 md:px-8">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <TailAssistLogo size={32} className="shrink-0" />
+          <span className="font-display text-lg font-semibold">TailAssist</span>
         </div>
         <div className="flex items-center gap-2">
           <LanguageSwitcher />
           <ThemeSwitcher compact />
         </div>
-      </div>
+      </header>
 
-      {/* Open-Surface Centered Entry */}
-      <main className="mx-auto flex w-full max-w-[360px] flex-1 flex-col items-center justify-center px-6 pb-16 text-center">
-        <TailAssistLogo size={44} className="shrink-0" />
-
-        <h1 className="mt-4 text-[20px] font-semibold tracking-tight text-ink">
-          {roomInfo?.title || 'Join Meeting'}
-        </h1>
-        <p className="mt-1 text-[13px] text-ink-2">
-          {requirePin
-            ? hasKnownName
-              ? `Enter the 6-digit code shared by ${roomInfo?.host_name || 'the host'}.`
-              : `Enter your name and the 6-digit code shared by ${roomInfo?.host_name || 'the host'}.`
-            : hasKnownName
-              ? `Connecting to ${roomInfo?.host_name || 'the host'}…`
-              : `Enter your name to join ${roomInfo?.host_name || 'the host'}’s meeting.`}
-        </p>
-
-        {approvalState === 'pending_approval' ? (
-          <div className="mt-7 w-full space-y-2.5 rounded-lg border border-line bg-rail p-6 text-center">
-            <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-full bg-warn-soft text-warn-text">
-              <Clock className="h-4.5 w-4.5 animate-pulse" />
-            </div>
-            <p className="text-sm font-semibold text-ink">Waiting for host approval</p>
-            <p className="text-xs leading-relaxed text-ink-2">
-              You will join the meeting automatically as soon as the host admits your request.
-            </p>
-          </div>
-        ) : approvalState === 'revoked' ? (
-          <div className="mt-7 w-full space-y-2.5 rounded-lg border border-line bg-danger-soft p-6 text-center">
-            <ShieldAlert className="mx-auto h-6 w-6 text-danger-text" />
-            <p className="text-sm font-semibold text-ink">Session declined or ended</p>
-            <p className="text-xs text-ink-2">Ask the host for a fresh invite link.</p>
-          </div>
-        ) : loadingInfo ? (
-          <div className="mt-7 w-full rounded-lg border border-line bg-rail p-6 text-center text-xs text-ink-2">
-            Checking meeting settings…
-          </div>
-        ) : (
-          <form onSubmit={(e) => void handleJoin(e)} className="mt-7 w-full space-y-4 text-left">
-            {hasKnownName ? (
-              <div className="flex items-center gap-2 rounded-lg border border-line bg-rail px-3 py-2 text-xs">
-                <UserCheck className="h-3.5 w-3.5 shrink-0 text-live-text" />
-                <span className="text-ink-2">Joining as</span>
-                <span className="truncate font-semibold text-ink">{resolvedName}</span>
-              </div>
-            ) : (
-              <div>
-                <label htmlFor="guest-name" className="block text-xs font-medium text-ink-2">
-                  Your name
-                </label>
-                <input
-                  id="guest-name"
-                  type="text"
-                  required
-                  autoComplete="name"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="e.g. Maya"
-                  className="mt-1.5 h-9 w-full rounded-md border border-line-strong bg-inset px-3 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
-                />
-              </div>
-            )}
-
-            {requirePin && (
-              <div>
-                <span className="block text-xs font-medium text-ink-2">Join Code (6 digits)</span>
-                <div className="mt-1.5 grid grid-cols-[repeat(3,minmax(0,1fr))_12px_repeat(3,minmax(0,1fr))] items-center gap-1.5">
-                  {PIN_SLOTS.slice(0, 3).map((slot) => (
-                    <input
-                      key={slot}
-                      ref={(el) => {
-                        otpRefs.current[slot] = el;
-                      }}
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      maxLength={6}
-                      value={pinDigits[slot]}
-                      onChange={(e) => handleDigitChange(slot, e.target.value)}
-                      onKeyDown={(e) => handleDigitKeyDown(slot, e)}
-                      onPaste={handleDigitPaste}
-                      aria-label={`Code digit ${slot + 1}`}
-                      className="h-11 w-full rounded-md border border-line-strong bg-inset text-center font-mono text-lg font-semibold text-ink focus:border-accent focus:outline-none"
-                    />
-                  ))}
-                  <span aria-hidden="true" className="text-center font-mono text-xs text-ink-3">
-                    –
-                  </span>
-                  {PIN_SLOTS.slice(3, 6).map((slot) => (
-                    <input
-                      key={slot}
-                      ref={(el) => {
-                        otpRefs.current[slot] = el;
-                      }}
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      value={pinDigits[slot]}
-                      onChange={(e) => handleDigitChange(slot, e.target.value)}
-                      onKeyDown={(e) => handleDigitKeyDown(slot, e)}
-                      onPaste={handleDigitPaste}
-                      aria-label={`Code digit ${slot + 1}`}
-                      className="h-11 w-full rounded-md border border-line-strong bg-inset text-center font-mono text-lg font-semibold text-ink focus:border-accent focus:outline-none"
-                    />
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {error && (
-              <div className="rounded-md bg-danger-soft px-3 py-2 text-xs text-danger-text">
-                {error}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={
-                submitting ||
-                (requirePin && pin.length !== 6) ||
-                (!hasKnownName && !displayName.trim())
-              }
-              className="ta-primary-shadow inline-flex h-9 w-full items-center justify-center rounded-md bg-accent px-4 text-[13px] font-medium text-accent-ink transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-45"
+      <main className="mx-auto grid w-full max-w-[1080px] flex-1 items-center gap-12 px-6 pt-4 pb-12 md:px-8 lg:grid-cols-[minmax(0,400px)_minmax(0,1fr)]">
+        <div className="mx-auto w-full max-w-[400px]">
+          {remoteHostLabel && (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<ArrowLeft size={16} aria-hidden="true" />}
+              onClick={handleExitGuestMode}
+              className="mb-6 -ml-3"
             >
-              {submitting ? 'Joining…' : 'Join Meeting'}
-            </button>
-          </form>
-        )}
+              {t('join.back')}
+            </Button>
+          )}
+          <h1 className="font-display text-[32px] leading-[1.15] font-semibold text-balance">
+            {roomInfo?.title || t('join.title')}
+          </h1>
+          <p className="mt-3 text-[15px] leading-relaxed text-ink-2">
+            {t(
+              requirePin
+                ? hasKnownName
+                  ? 'join.codeKnown'
+                  : 'join.codeAndName'
+                : hasKnownName
+                  ? 'join.connecting'
+                  : 'join.nameOnly',
+              { host },
+            )}
+          </p>
 
-        <p className="mt-6 inline-flex items-center gap-1.5 text-[11.5px] text-ink-3">
-          <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
-          Direct WebRTC · Share screen &amp; remote control either way
-        </p>
+          {approvalState === 'pending_approval' ? (
+            <div role="status" className="mt-8 flex gap-4 rounded-card bg-surface p-5">
+              <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-warn-soft text-warn-text">
+                <Clock size={20} aria-hidden="true" className="motion-safe:animate-pulse" />
+              </span>
+              <div className="min-w-0">
+                <p className="font-semibold">{t('join.waitingTitle')}</p>
+                <p className="mt-1 text-sm leading-relaxed text-ink-2">{t('join.waitingBody')}</p>
+              </div>
+            </div>
+          ) : approvalState === 'revoked' ? (
+            <div role="alert" className="mt-8 flex gap-4 rounded-card bg-danger-soft p-5">
+              <ShieldAlert
+                size={22}
+                aria-hidden="true"
+                className="mt-0.5 shrink-0 text-danger-text"
+              />
+              <div className="min-w-0">
+                <p className="font-semibold">{t('join.declinedTitle')}</p>
+                <p className="mt-1 text-sm leading-relaxed text-ink-2">{t('join.declinedBody')}</p>
+              </div>
+            </div>
+          ) : loadingInfo ? (
+            <p role="status" className="mt-8 text-sm text-ink-2">
+              {t('join.checking')}
+            </p>
+          ) : (
+            <form onSubmit={(e) => void handleJoin(e)} className="mt-8 space-y-5">
+              {hasKnownName ? (
+                <p className="flex items-center gap-2.5 text-[15px] text-ink-2">
+                  <UserCheck size={18} aria-hidden="true" className="shrink-0 text-live-text" />
+                  <span className="min-w-0 truncate">
+                    {t('join.joiningAs', { name: resolvedName })}
+                  </span>
+                </p>
+              ) : (
+                <label className="block text-sm font-medium">
+                  {t('join.name')}
+                  <input
+                    id="guest-name"
+                    type="text"
+                    required
+                    autoComplete="name"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    className="mt-2 h-12 w-full rounded-xl border border-line-strong bg-inset px-4 text-base font-normal"
+                  />
+                </label>
+              )}
+
+              {requirePin && (
+                <fieldset>
+                  <legend className="text-sm font-medium">{t('join.code')}</legend>
+                  <div className="mt-2 grid grid-cols-[repeat(3,minmax(0,1fr))_8px_repeat(3,minmax(0,1fr))] items-center gap-2">
+                    {PIN_SLOTS.slice(0, 3).map(digit)}
+                    <span aria-hidden="true" />
+                    {PIN_SLOTS.slice(3, 6).map(digit)}
+                  </div>
+                </fieldset>
+              )}
+
+              {error && (
+                <p
+                  role="alert"
+                  className="rounded-xl bg-danger-soft px-4 py-3 text-sm text-danger-text"
+                >
+                  {error}
+                </p>
+              )}
+
+              <Button
+                type="submit"
+                variant="primary"
+                size="lg"
+                block
+                disabled={
+                  submitting ||
+                  (requirePin && pin.length !== 6) ||
+                  (!hasKnownName && !displayName.trim())
+                }
+              >
+                {submitting ? t('join.joining') : t('join.submit')}
+              </Button>
+            </form>
+          )}
+
+          <p className="mt-8 flex items-center gap-2 text-[13px] text-ink-2">
+            <Lock size={14} aria-hidden="true" className="shrink-0" />
+            {t('join.footer')}
+          </p>
+        </div>
+
+        <img
+          src={palette === 'dusk' || palette === 'ribbon' ? glassLaptop : glassMonitor}
+          alt=""
+          className="hidden aspect-[4/3] w-full rounded-[32px] object-cover lg:block"
+        />
       </main>
     </div>
   );
