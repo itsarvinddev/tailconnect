@@ -225,7 +225,11 @@ func TestBlackBoxZeroCopyLargeKeyframeRelayAndPLIRecovery(t *testing.T) {
 
 	room, err := mgr.CreateRoom(protocol.CreateRoomRequest{
 		Title: "Ultrawide Relay Stress",
-		Mode:  protocol.RoomModePrivateTailnet,
+		// A private-tailnet room only connects over tailnet addresses, which a
+		// machine without Tailscale (a CI runner) does not have. This test is
+		// about relaying large keyframes, so it uses the mode that connects on
+		// any network; the tailnet-only rule has its own tests in internal/rtc.
+		Mode: protocol.RoomModeGuestFunnel,
 	})
 	if err != nil {
 		t.Fatalf("CreateRoom: %v", err)

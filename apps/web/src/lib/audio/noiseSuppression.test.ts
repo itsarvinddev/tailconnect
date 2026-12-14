@@ -145,6 +145,7 @@ function installAudioMocks() {
   const store = new Map<string, string>();
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
+    writable: true,
     value: {
       localStorage: {
         getItem: (k: string) => store.get(k) ?? null,
@@ -157,12 +158,14 @@ function installAudioMocks() {
   });
   Object.defineProperty(globalThis, 'AudioContext', {
     configurable: true,
+    writable: true,
     value: function MockAudioContext() {
       return fakeContext;
     },
   });
   Object.defineProperty(globalThis, 'navigator', {
     configurable: true,
+    writable: true,
     value: {
       mediaDevices: {
         getUserMedia: async (constraints: MediaStreamConstraints) => {
@@ -187,10 +190,19 @@ function installAudioMocks() {
     isRawTrackStopped: () => rawTrackStopped,
     isContextClosed: () => contextClosed,
     restore() {
-      Object.defineProperty(globalThis, 'window', { configurable: true, value: prevWindow });
-      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: prevNavigator });
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: prevWindow,
+      });
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        writable: true,
+        value: prevNavigator,
+      });
       Object.defineProperty(globalThis, 'AudioContext', {
         configurable: true,
+        writable: true,
         value: prevAudioContext,
       });
     },

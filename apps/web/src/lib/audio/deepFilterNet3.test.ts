@@ -59,7 +59,11 @@ const origWebAssemblyCompile = WebAssembly.compile;
 const origAudioWorkletNode = (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode;
 
 afterEach(() => {
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: origWindow });
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: origWindow,
+  });
   globalThis.fetch = origFetch;
   WebAssembly.compile = origWebAssemblyCompile;
   (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = origAudioWorkletNode;
@@ -79,6 +83,7 @@ describe('DeepFilterNet3 Ultra lazy loader', () => {
 
     Object.defineProperty(globalThis, 'window', {
       configurable: true,
+      writable: true,
       value: {
         caches: {
           open: async (name: string) => {
@@ -114,7 +119,7 @@ describe('DeepFilterNet3 Ultra lazy loader', () => {
     const modelPayload = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad]);
     const workletSrc = 'registerProcessor("workadventure-deepfilternet", class {});';
 
-    Object.defineProperty(globalThis, 'window', { configurable: true, value: {} });
+    Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: {} });
     globalThis.fetch = (async (url: string) => {
       if (url.endsWith('.js')) return new Response(workletSrc, { status: 200 });
       if (url.endsWith('.wasm')) return new Response(wasmPayload, { status: 200 });
