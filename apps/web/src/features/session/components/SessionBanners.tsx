@@ -2,8 +2,29 @@ import type { Participant, TransferRecord } from '@tailassist/protocol';
 import { ShieldAlert, X } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '../../../components/ui/Button';
-import type { I18n } from '../../../lib/i18n';
+import { type I18n, t } from '../../../lib/i18n';
 import { type ControlRequest, formatSize } from '../sessionHelpers';
+
+// The RTC client emits these existing English messages. Keep its protocol and
+// unrecognized diagnostics untouched, and avoid repeating the pill's status.
+export function controlStatusMessage(message: string): string | null {
+  switch (message) {
+    case 'View-only mode':
+    case 'Remote control is active':
+    case 'Waiting for host approval...':
+      return null;
+    case 'Host granted remote input control':
+      return t('session.controlGranted');
+    case 'Host switched session to View-Only':
+      return t('session.controlRevoked');
+    case 'Host triggered Panic Cut — all remote input revoked':
+      return t('session.panicCut');
+    case 'Host revoked all remote control':
+      return t('call.revoked');
+    default:
+      return message;
+  }
+}
 
 export interface SessionBannersProps {
   isHost: boolean;

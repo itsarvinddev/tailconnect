@@ -55,7 +55,7 @@ import { FloatingControlDock } from './components/FloatingControlDock';
 import { PeopleControlPanel } from './components/PeopleControlPanel';
 import { QrInviteDialog } from './components/QrInviteDialog';
 import { RoomClosedDialog } from './components/RoomClosedDialog';
-import { SessionBanners } from './components/SessionBanners';
+import { controlStatusMessage, SessionBanners } from './components/SessionBanners';
 import { SessionHeader } from './components/SessionHeader';
 import { SessionOptions } from './components/SessionOptions';
 import { SessionPanel } from './components/SessionPanel';
@@ -1116,13 +1116,15 @@ export function SessionWorkspace({
     const onSaved = (ev: Event) => {
       const detail = (ev as CustomEvent<{ name?: string }>).detail;
       if (detail?.name) {
-        setNotice(`Saved "${detail.name}" to Downloads.`);
+        setNotice(t('call.saved', { name: detail.name }));
       }
     };
     const onFailed = (ev: Event) => {
       const detail = (ev as CustomEvent<{ name?: string; error?: string }>).detail;
       if (detail?.name) {
-        setNotice(`Download failed for "${detail.name}": ${detail.error || 'unknown error'}`);
+        setNotice(
+          [t('call.downloadFailed', { name: detail.name }), detail.error].filter(Boolean).join(' '),
+        );
       }
     };
     window.addEventListener('tailassist:download-saved', onSaved);
@@ -1131,7 +1133,7 @@ export function SessionWorkspace({
       window.removeEventListener('tailassist:download-saved', onSaved);
       window.removeEventListener('tailassist:download-failed', onFailed);
     };
-  }, []);
+  }, [t]);
 
   // Animated 3-second countdown & auto-exit when the Host closes the meeting or session.
   useEffect(() => {
@@ -1309,7 +1311,7 @@ export function SessionWorkspace({
       });
       await onRoomsChanged?.();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Approval failed');
+      setNotice(err instanceof Error ? err.message : t('call.approvalError'));
     } finally {
       setBusyId(null);
     }
@@ -1332,7 +1334,7 @@ export function SessionWorkspace({
       }
       setControlRequests((prev) => prev.filter((r) => r.participantId !== participantId));
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Permission update failed');
+      setNotice(err instanceof Error ? err.message : t('call.permissionError'));
     } finally {
       setBusyId(null);
     }
@@ -1348,7 +1350,7 @@ export function SessionWorkspace({
       });
       await onRoomsChanged?.();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Remove failed');
+      setNotice(err instanceof Error ? err.message : t('call.removeError'));
     } finally {
       setBusyId(null);
     }
@@ -1367,11 +1369,11 @@ export function SessionWorkspace({
         await api.releaseLocalInput().catch(() => {});
       }
       setControlRequests([]);
-      setNotice('All remote input control immediately revoked.');
+      setNotice(t('call.revoked'));
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Panic cut failed');
+      setNotice(err instanceof Error ? err.message : t('call.revokeError'));
     }
-  }, [isHost, onRoomsChanged]);
+  }, [isHost, onRoomsChanged, t]);
 
   // Safe session keyboard shortcuts, Spacebar Push-to-Talk, and Ctrl+Alt+Shift+Backspace panic cut
   const remoteControlKeyCapture = canControl && stageView === 'screen' && annotationTool === 'off';
@@ -1408,7 +1410,7 @@ export function SessionWorkspace({
       await onRoomsChanged?.();
       onBackHome?.();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Unable to end session');
+      setNotice(err instanceof Error ? err.message : t('call.endError'));
     }
   };
 
@@ -1437,13 +1439,9 @@ export function SessionWorkspace({
       const next = !requirePin;
       await api.updateRoomSettings(hostRoom.id, { require_pin: next });
       await onRoomsChanged?.();
-      setNotice(
-        next
-          ? 'Join code (6-digit PIN) is now required to join this meeting.'
-          : 'Join code disabled — anyone with your invite link can request to join without a code.',
-      );
+      setNotice(next ? t('call.codeRequired') : t('call.pinOff'));
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Unable to update meeting join code setting');
+      setNotice(err instanceof Error ? err.message : t('call.codeError'));
     } finally {
       setTogglingPin(false);
     }
@@ -1625,7 +1623,7 @@ export function SessionWorkspace({
   const handleRequestControlFrom = (targetId: string, targetName: string) => {
     if (activeRtcClient?.requestControl(targetId)) {
       setControlReqSent(true);
-      setNotice(`Asked ${targetName} for remote mouse & keyboard control.`);
+      setNotice(t('call.requestSent', { name: targetName }));
     }
   };
 
@@ -1633,12 +1631,7 @@ export function SessionWorkspace({
   // revocations, approvals and input errors in the notification area.
   const controlNotice = activeSnap.lastControlNotice;
   const waitingForApproval = controlNotice === 'Waiting for host approval...';
-  const permissionNotice =
-    controlNotice === 'View-only mode' ||
-    controlNotice === 'Remote control is active' ||
-    waitingForApproval
-      ? null
-      : controlNotice;
+  const permissionNotice = controlNotice ? controlStatusMessage(controlNotice) : null;
 
   const bannerNotice =
     shareState.error ||
@@ -2154,7 +2147,9 @@ export function SessionWorkspace({
               }}
               onChatPaste={handleChatPaste}
               onSendChat={(e) => void handleSendChat(e)}
-              onHostDownloadNotice={(fileName) => setNotice(`Downloading "${fileName}"…`)}
+              onHostDownloadNotice={(fileName) =>
+                setNotice(t('call.downloading', { name: fileName }))
+              }
               onDownloadRoomTransfer={(tr) => void handleDownloadRoomTransfer(tr)}
               onCancelTransfer={(id) => void handleCancelTransfer(id)}
               onHostTransferDecision={(id, accept) => void handleHostTransferDecision(id, accept)}
