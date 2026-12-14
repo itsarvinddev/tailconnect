@@ -1,16 +1,157 @@
 import type { LocaleCode } from '../lib/i18n';
 import type { settingsEn } from './settingsEn';
 
-type SettingsDict = Partial<Record<keyof typeof settingsEn, string>>;
+type SettingsDict = Record<keyof typeof settingsEn, string>;
 
-// Loaded with the other host-only strings.
 export const settingsTranslations = {
-  de: { 'settings.title': 'Einstellungen' },
-  es: { 'settings.title': 'Ajustes' },
-  fr: { 'settings.title': 'Réglages' },
-  ja: { 'settings.title': '設定' },
-  ko: { 'settings.title': '설정' },
-  pt: { 'settings.title': 'Ajustes' },
-  'zh-Hans': { 'settings.title': '设置' },
-  'zh-Hant': { 'settings.title': '設定' },
-} satisfies Partial<Record<LocaleCode, SettingsDict>>;
+  de: {
+    'settings.title': 'Einstellungen',
+    'settings.appearance': 'Erscheinungsbild',
+    'settings.mode': 'Modus',
+    'settings.system': 'System',
+    'settings.light': 'Hell',
+    'settings.dark': 'Dunkel',
+    'settings.colour': 'Farbthema',
+    'settings.pictures': 'Letzte Bildschirmbilder',
+    'settings.pictureHint':
+      'Nach dem Verbinden speichert nur dieses Gerät pro Computer ein kleines Bildschirmbild für die Kachel und löscht alle Bilder beim Ausschalten dieser Option.',
+    'settings.saved': 'Gespeicherte Bilder: {count}',
+    'settings.deletePictures': 'Gespeicherte Bilder löschen',
+    'settings.confirm': 'Alle gespeicherten Bilder löschen?',
+    'settings.delete': 'Löschen',
+    'settings.cleared': 'Gespeicherte Bilder gelöscht.',
+    'settings.pictureError':
+      'Bilder konnten nicht aktualisiert werden. Prüfe den Speicherzugriff und versuche es erneut.',
+  },
+  es: {
+    'settings.title': 'Ajustes',
+    'settings.appearance': 'Apariencia',
+    'settings.mode': 'Modo',
+    'settings.system': 'Sistema',
+    'settings.light': 'Claro',
+    'settings.dark': 'Oscuro',
+    'settings.colour': 'Tema de color',
+    'settings.pictures': 'Últimas capturas',
+    'settings.pictureHint':
+      'Al conectarte, se guarda solo en este dispositivo una miniatura de la pantalla de cada equipo para su ficha y se borra al desactivar esta opción.',
+    'settings.saved': 'Capturas guardadas: {count}',
+    'settings.deletePictures': 'Eliminar capturas guardadas',
+    'settings.confirm': '¿Eliminar todas las capturas guardadas?',
+    'settings.delete': 'Eliminar',
+    'settings.cleared': 'Se eliminaron las capturas guardadas.',
+    'settings.pictureError':
+      'No se pudieron actualizar las capturas. Revisa los permisos de almacenamiento e inténtalo de nuevo.',
+  },
+  fr: {
+    'settings.title': 'Réglages',
+    'settings.appearance': 'Apparence',
+    'settings.mode': 'Mode',
+    'settings.system': 'Système',
+    'settings.light': 'Clair',
+    'settings.dark': 'Sombre',
+    'settings.colour': 'Thème de couleurs',
+    'settings.pictures': 'Dernières captures',
+    'settings.pictureHint':
+      'Après la connexion, cet appareil conserve en local une miniature de l’écran de chaque ordinateur pour sa vignette et l’efface si vous désactivez cette option.',
+    'settings.saved': 'Captures enregistrées : {count}',
+    'settings.deletePictures': 'Effacer les captures enregistrées',
+    'settings.confirm': 'Effacer toutes les captures enregistrées ?',
+    'settings.delete': 'Effacer',
+    'settings.cleared': 'Captures enregistrées effacées.',
+    'settings.pictureError':
+      'Impossible de mettre à jour les captures. Vérifiez les autorisations de stockage et réessayez.',
+  },
+  ja: {
+    'settings.title': '設定',
+    'settings.appearance': '外観',
+    'settings.mode': 'モード',
+    'settings.system': 'システム',
+    'settings.light': 'ライト',
+    'settings.dark': 'ダーク',
+    'settings.colour': 'カラーテーマ',
+    'settings.pictures': '前回の画面',
+    'settings.pictureHint':
+      '接続後、各パソコンのタイル用に画面の縮小画像を1枚ずつこの端末にのみ保存し、オフにするとすべて削除します。',
+    'settings.saved': '保存済みの画像：{count} 枚',
+    'settings.deletePictures': '保存した画像を削除',
+    'settings.confirm': '保存した画像をすべて削除しますか？',
+    'settings.delete': '削除',
+    'settings.cleared': '保存した画像を削除しました。',
+    'settings.pictureError':
+      '画像を更新できませんでした。ストレージの権限を確認して、もう一度お試しください。',
+  },
+  ko: {
+    'settings.title': '설정',
+    'settings.appearance': '화면 모양',
+    'settings.mode': '모드',
+    'settings.system': '시스템',
+    'settings.light': '라이트',
+    'settings.dark': '다크',
+    'settings.colour': '색상 테마',
+    'settings.pictures': '최근 화면 사진',
+    'settings.pictureHint':
+      '연결 후 컴퓨터마다 타일에 표시할 작은 화면 사진 한 장을 이 기기에만 저장하며, 이 옵션을 끄면 모두 삭제합니다.',
+    'settings.saved': '저장된 사진 {count}장',
+    'settings.deletePictures': '저장된 사진 삭제',
+    'settings.confirm': '저장된 사진을 모두 삭제할까요?',
+    'settings.delete': '삭제',
+    'settings.cleared': '저장된 사진을 삭제했습니다.',
+    'settings.pictureError':
+      '사진을 업데이트하지 못했습니다. 저장소 권한을 확인하고 다시 시도하세요.',
+  },
+  pt: {
+    'settings.title': 'Ajustes',
+    'settings.appearance': 'Aparência',
+    'settings.mode': 'Modo',
+    'settings.system': 'Sistema',
+    'settings.light': 'Claro',
+    'settings.dark': 'Escuro',
+    'settings.colour': 'Tema de cores',
+    'settings.pictures': 'Últimas capturas',
+    'settings.pictureHint':
+      'Após a conexão, uma miniatura da tela de cada computador fica salva apenas neste dispositivo para aparecer no cartão e é apagada ao desativar esta opção.',
+    'settings.saved': 'Capturas salvas: {count}',
+    'settings.deletePictures': 'Excluir capturas salvas',
+    'settings.confirm': 'Excluir todas as capturas salvas?',
+    'settings.delete': 'Excluir',
+    'settings.cleared': 'Capturas salvas excluídas.',
+    'settings.pictureError':
+      'Não foi possível atualizar as capturas. Confira as permissões de armazenamento e tente de novo.',
+  },
+  'zh-Hans': {
+    'settings.title': '设置',
+    'settings.appearance': '外观',
+    'settings.mode': '模式',
+    'settings.system': '跟随系统',
+    'settings.light': '浅色',
+    'settings.dark': '深色',
+    'settings.colour': '配色主题',
+    'settings.pictures': '上次连接的画面',
+    'settings.pictureHint':
+      '连接后，仅在本设备上为每台电脑保存一张屏幕缩略图，用于显示在电脑卡片上，关闭此选项会删除所有缩略图。',
+    'settings.saved': '已保存 {count} 张图片',
+    'settings.deletePictures': '删除已保存的图片',
+    'settings.confirm': '要删除所有已保存的图片吗？',
+    'settings.delete': '删除',
+    'settings.cleared': '已删除保存的图片。',
+    'settings.pictureError': '无法更新图片。请检查存储权限后重试。',
+  },
+  'zh-Hant': {
+    'settings.title': '設定',
+    'settings.appearance': '外觀',
+    'settings.mode': '模式',
+    'settings.system': '跟隨系統',
+    'settings.light': '淺色',
+    'settings.dark': '深色',
+    'settings.colour': '色彩主題',
+    'settings.pictures': '上次連線的畫面',
+    'settings.pictureHint':
+      '連線後，只在這部裝置上為每部電腦儲存一張螢幕縮圖，顯示在電腦卡片上，關閉此選項會刪除所有縮圖。',
+    'settings.saved': '已儲存 {count} 張圖片',
+    'settings.deletePictures': '刪除已儲存的圖片',
+    'settings.confirm': '要刪除所有已儲存的圖片嗎？',
+    'settings.delete': '刪除',
+    'settings.cleared': '已刪除儲存的圖片。',
+    'settings.pictureError': '無法更新圖片。請檢查儲存權限後再試。',
+  },
+} satisfies Record<Exclude<LocaleCode, 'en'>, SettingsDict>;

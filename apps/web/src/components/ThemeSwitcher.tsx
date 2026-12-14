@@ -1,11 +1,7 @@
 import { Monitor, Moon, Sun } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 import { type ThemePreference, useTheme } from '../lib/theme';
-
-const OPTIONS: Array<{ id: ThemePreference; label: string; icon: typeof Moon }> = [
-  { id: 'dark', label: 'Dark', icon: Moon },
-  { id: 'light', label: 'Light', icon: Sun },
-  { id: 'system', label: 'System', icon: Monitor },
-];
+import { Segmented } from './ui/Segmented';
 
 export interface ThemeSwitcherProps {
   compact?: boolean;
@@ -13,31 +9,24 @@ export interface ThemeSwitcherProps {
 }
 
 export function ThemeSwitcher({ compact = false, className = '' }: ThemeSwitcherProps) {
+  const { t } = useI18n();
   const { preference, setPreference } = useTheme();
-
+  // Guests only load the base dictionary, which has no light/dark labels.
+  const screen = t('stage.screen');
   return (
-    <fieldset
-      aria-label="Theme appearance"
-      className={`inline-flex items-center gap-0.5 rounded-[7px] border border-line bg-inset p-0.5 ${className}`}
-    >
-      {OPTIONS.map(({ id, label, icon: Icon }) => {
-        const active = preference === id;
-        return (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={active}
-            title={`${label} theme`}
-            onClick={() => setPreference(id)}
-            className={`inline-flex items-center justify-center gap-1 rounded-[5px] text-[11px] font-medium transition ${
-              compact ? 'h-6 w-6' : 'h-6 px-2'
-            } ${active ? 'bg-surface-active text-ink shadow-xs' : 'text-ink-3 hover:text-ink'}`}
-          >
-            <Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
-            {!compact && <span>{label}</span>}
-          </button>
-        );
-      })}
-    </fieldset>
+    <div className={`inline-flex min-w-0 flex-wrap items-center gap-2 ${className}`}>
+      {!compact && <span className="text-sm font-semibold">{screen}</span>}
+      <Segmented<ThemePreference>
+        label={screen}
+        compact
+        value={preference}
+        onChange={setPreference}
+        options={[
+          { id: 'system', label: t('meet.deviceDefault'), icon: <Monitor aria-hidden size={16} /> },
+          { id: 'light', label: `${screen} ☀︎`, icon: <Sun aria-hidden size={16} /> },
+          { id: 'dark', label: `${screen} ☾`, icon: <Moon aria-hidden size={16} /> },
+        ]}
+      />
+    </div>
   );
 }
