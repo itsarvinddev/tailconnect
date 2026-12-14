@@ -42,11 +42,10 @@ func parseWindowRequest(args []string) (windowRequest, bool) {
 	default:
 		return windowRequest{}, false
 	}
-	origin := windowOrigin(u)
 	if !strings.EqualFold(u.Host, net.JoinHostPort(u.Hostname(), u.Port())) {
 		return windowRequest{}, false
 	}
-	return windowRequest{kind, withShellParam(raw, "windows"), origin}, true
+	return windowRequest{kind, withShellParam(raw, "windows"), windowOrigin(u)}, true
 }
 
 func windowHTTPURL(raw string) *url.URL {
@@ -66,7 +65,10 @@ func windowOrigin(u *url.URL) string {
 	port := u.Port()
 	if port == "" {
 		port = "80"
-	} // Only HTTP can match a host window.
+		if u.Scheme == "https" {
+			port = "443"
+		}
+	}
 	return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), strings.TrimLeft(port, "0"))
 }
 
@@ -133,9 +135,11 @@ func launchWindow(kind windowKind, target string, host, chromium func([]string) 
 		return true
 	}
 	fallback()
-	appArgs := windowsDashboardWindowArgs(target)
+	var appArgs []string
 	if kind == viewerWindow {
 		appArgs = windowsViewerWindowArgs(target)
+	} else {
+		appArgs = windowsDashboardWindowArgs(target)
 	}
 	return chromium(appArgs) || browser(target)
 }

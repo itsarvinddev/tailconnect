@@ -1,17 +1,21 @@
 //go:build !wails
 
-// Command tailassist-desktop runs the desktop shell fallback when compiled
-// without the Wails v3 native WebView tag (`-tags wails`).
+// Command tailassist-desktop runs the desktop launcher and its window children.
 package main
 
 import (
 	"fmt"
 	"os"
+	"runtime"
 )
 
 func main() {
+	shell := "browser-fallback"
+	if runtime.GOOS == "windows" {
+		shell = "windows"
+	}
 	if err := runDesktopShell(os.Args[1:], desktopShellOptions{
-		ShellName:       "browser-fallback",
+		ShellName:       shell,
 		AutoOpenBrowser: true,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "tailassist-desktop: %v\n", err)

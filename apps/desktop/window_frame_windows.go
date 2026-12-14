@@ -205,6 +205,15 @@ func (h *hostWindow) show() {
 		cmd = windows.SW_SHOWMAXIMIZED
 	}
 	showWindow.Call(h.hwnd, cmd)
+	// STARTF_USESHOWWINDOW can override the first ShowWindow with SW_HIDE.
+	visible := user32.NewProc("IsWindowVisible")
+	if shown, _, _ := visible.Call(h.hwnd); shown == 0 {
+		showWindow.Call(h.hwnd, cmd)
+		if shown, _, _ := visible.Call(h.hwnd); shown == 0 {
+			h.requestClose()
+			return
+		}
+	}
 	setForegroundWindow.Call(h.hwnd)
 	h.focusWebView()
 	h.ready = true
@@ -235,8 +244,8 @@ func (h *hostWindow) windowProc(hwnd uintptr, msg uint32, w, l uintptr) uintptr 
 		return 0
 	case 0x03: // WM_MOVE
 		if h.controller != nil {
-			h.controller.call(23)
-		} // NotifyParentWindowPositionChanged
+			h.controller.call(23) // NotifyParentWindowPositionChanged
+		}
 	case 0x07: // WM_SETFOCUS
 		h.focusWebView()
 		return 0

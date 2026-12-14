@@ -183,14 +183,20 @@ func (h *hostWindow) onNavigate(args *webObject) {
 	if dest == currentWindow {
 		return
 	}
-	args.call(8, 1) // Cancel
+	if !args.call(8, 1) { // Cancel
+		h.requestClose()
+		return
+	}
 	if dest == systemBrowser {
 		go openDefaultBrowserNative(target)
 	}
 }
 
 func (h *hostWindow) onPopup(args *webObject) {
-	args.call(6, 1) // Handled, including refused schemes
+	if !args.call(6, 1) { // Handled, including refused schemes
+		h.requestClose()
+		return
+	}
 	dest, target := windowRoute(h.request.Origin, args.stringAt(3), true)
 	switch dest {
 	case newViewer:
@@ -258,9 +264,9 @@ func (h *hostWindow) resizeWebView(minimized bool) {
 		return
 	}
 	if minimized {
-		c.call(4, 0)
+		c.call(4, 0) // IsVisible
 		return
-	} // IsVisible
+	}
 	var bounds windowRect
 	getClientRect.Call(h.hwnd, uintptr(unsafe.Pointer(&bounds)))
 	// put_Bounds takes RECT by value. Windows ARM64 passes 16 bytes in
@@ -276,8 +282,8 @@ func (h *hostWindow) resizeWebView(minimized bool) {
 
 func (h *hostWindow) focusWebView() {
 	if h.controller != nil {
-		h.controller.call(12, 0)
-	} // MoveFocus(PROGRAMMATIC)
+		h.controller.call(12, 0) // MoveFocus(PROGRAMMATIC)
+	}
 }
 
 func (h *hostWindow) closeWebView() {
