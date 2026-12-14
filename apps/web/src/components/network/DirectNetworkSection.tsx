@@ -26,7 +26,7 @@ export function validateDirectPassphrase(raw: string): {
 }
 
 export interface DirectNetworkSectionProps {
-  /** When true, omits the outer section heading/border for embedding inside NetworkToolsPanel. */
+  /** Use a flat group inside the network tools dialog. */
   embedded?: boolean;
 }
 

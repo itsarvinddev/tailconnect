@@ -2,8 +2,9 @@ import type { ReactNode } from 'react';
 
 export const fieldClass =
   'h-10 pointer-coarse:min-h-11 min-w-0 max-w-full rounded-full bg-inset border border-line-strong px-4 text-sm text-ink placeholder:text-ink-3';
-export const panelClass =
-  '@container min-w-0 rounded-card bg-surface px-5 py-5 sm:px-7 sm:py-6 shadow-card text-sm text-ink [overflow-wrap:anywhere] [&_button]:max-w-full [&_button]:whitespace-normal [&_button]:h-auto [&_button]:min-h-10 pointer-coarse:[&_button]:min-h-11 motion-reduce:[&_button]:transition-none';
+export const settingsContentClass =
+  '@container min-w-0 text-sm text-ink [overflow-wrap:anywhere] [&_button]:max-w-full [&_button]:whitespace-normal [&_button]:h-auto [&_button]:min-h-10 pointer-coarse:[&_button]:min-h-11 motion-reduce:[&_button]:transition-none [&_button:disabled:not([role=switch])]:opacity-100 [&_button:disabled:not([role=switch])]:bg-inset [&_button:disabled:not([role=switch])]:text-ink-3';
+export const panelClass = `${settingsContentClass} rounded-card bg-surface px-5 py-5 sm:px-7 sm:py-6 shadow-card`;
 export const panelTitleClass = 'font-display text-[22px] font-bold leading-tight text-ink';
 
 export function SettingsGroup({
@@ -19,7 +20,9 @@ export function SettingsGroup({
 }) {
   const Heading = embedded ? 'h3' : 'h2';
   return (
-    <section className={embedded ? 'border-t border-line pt-5' : panelClass}>
+    <section
+      className={embedded ? 'not-first:border-t not-first:border-line not-first:pt-5' : panelClass}
+    >
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <Heading className={embedded ? 'font-display text-lg font-bold' : panelTitleClass}>
           {title}

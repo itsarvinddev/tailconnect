@@ -169,6 +169,7 @@ export const settingsTranslations = {
     'settings.pending': 'Ausstehend',
     'settings.revokeInvite': 'Einladung widerrufen',
     'settings.copyError': 'Link konnte nicht kopiert werden. Markiere und kopiere ihn manuell.',
+    'settings.installUpdate': 'Update installieren',
   },
   es: {
     'settings.title': 'Ajustes',
@@ -333,6 +334,7 @@ export const settingsTranslations = {
     'settings.pending': 'Pendiente',
     'settings.revokeInvite': 'Anular invitación',
     'settings.copyError': 'No se pudo copiar el enlace. Selecciónalo y cópialo manualmente.',
+    'settings.installUpdate': 'Instalar actualización',
   },
   fr: {
     'settings.title': 'Réglages',
@@ -496,6 +498,7 @@ export const settingsTranslations = {
     'settings.pending': 'En attente',
     'settings.revokeInvite': 'Révoquer l’invitation',
     'settings.copyError': 'Copie impossible. Sélectionnez le lien et copiez-le manuellement.',
+    'settings.installUpdate': 'Installer la mise à jour',
   },
   ja: {
     'settings.title': '設定',
@@ -652,6 +655,7 @@ export const settingsTranslations = {
     'settings.pending': '保留中',
     'settings.revokeInvite': '招待を取り消す',
     'settings.copyError': 'リンクをコピーできませんでした。手動で選択してコピーしてください。',
+    'settings.installUpdate': 'アップデートをインストール',
   },
   ko: {
     'settings.title': '설정',
@@ -808,6 +812,7 @@ export const settingsTranslations = {
     'settings.pending': '대기 중',
     'settings.revokeInvite': '초대 취소',
     'settings.copyError': '링크를 복사하지 못했습니다. 직접 선택하여 복사하세요.',
+    'settings.installUpdate': '업데이트 설치',
   },
   pt: {
     'settings.title': 'Ajustes',
@@ -973,6 +978,7 @@ export const settingsTranslations = {
     'settings.pending': 'Pendente',
     'settings.revokeInvite': 'Revogar convite',
     'settings.copyError': 'Não foi possível copiar o link. Selecione e copie manualmente.',
+    'settings.installUpdate': 'Instalar atualização',
   },
   'zh-Hans': {
     'settings.title': '设置',
@@ -1116,6 +1122,7 @@ export const settingsTranslations = {
     'settings.pending': '待接受',
     'settings.revokeInvite': '撤销邀请',
     'settings.copyError': '无法复制链接。请手动选中并复制。',
+    'settings.installUpdate': '安装更新',
   },
   'zh-Hant': {
     'settings.title': '設定',
@@ -1262,5 +1269,6 @@ export const settingsTranslations = {
     'settings.pending': '待接受',
     'settings.revokeInvite': '撤銷邀請',
     'settings.copyError': '無法複製連結。請手動選取並複製。',
+    'settings.installUpdate': '安裝更新',
   },
 } satisfies Record<Exclude<LocaleCode, 'en'>, SettingsDict>;

@@ -1,5 +1,5 @@
 import { Monitor, Moon, Sun, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { LanguageSwitcher } from '../../components/LanguageSwitcher';
 import { PalettePicker } from '../../components/PalettePicker';
 import { Button } from '../../components/ui/Button';
@@ -24,6 +24,15 @@ export function Appearance() {
   const count = useLastSeenPictures().size;
   const [state, setState] = useState<'idle' | 'confirm' | 'working' | 'cleared' | 'error'>('idle');
   const busy = state === 'working';
+  const controls = useRef<HTMLDivElement>(null);
+  const previous = useRef(state);
+  useEffect(() => {
+    if (state === 'confirm' || (state === 'idle' && previous.current === 'confirm')) {
+      controls.current?.querySelector('button')?.focus();
+    }
+    previous.current = state;
+  }, [state]);
+
   async function changePictures(next?: boolean) {
     setState('working');
     try {
@@ -67,11 +76,11 @@ export function Appearance() {
           busy={busy}
         />
       </SettingRow>
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div ref={controls} className="flex flex-wrap items-center justify-between gap-2">
         <span className="tabular-nums text-ink-2">{t('settings.saved', { count })}</span>
         {state === 'confirm' ? (
           <div className="flex flex-wrap items-center gap-2">
-            <p>{t('settings.confirm')}</p>
+            <p role="status">{t('settings.confirm')}</p>
             <Button onClick={() => setState('idle')}>{t('common.cancel')}</Button>
             <Button variant="danger" onClick={() => void changePictures()}>
               {t('settings.delete')}

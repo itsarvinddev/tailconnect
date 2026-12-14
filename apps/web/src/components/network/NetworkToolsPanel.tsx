@@ -3,7 +3,7 @@ import { useHostI18n } from '../../lib/i18n';
 import { resolveApiPath } from '../../lib/remoteTarget';
 import { ActionError } from '../ui/ActionError';
 import { Button } from '../ui/Button';
-import { fieldClass, panelTitleClass } from '../ui/SettingRow';
+import { fieldClass, panelTitleClass, settingsContentClass } from '../ui/SettingRow';
 import { useSettingsData } from '../ui/useSettingsData';
 
 const DirectNetworkSection = lazy(() =>
@@ -96,7 +96,7 @@ export function NetworkToolsPanel({
   };
 
   return (
-    <section className="@container min-w-0 space-y-5 text-sm text-ink [overflow-wrap:anywhere] [&_button]:max-w-full [&_button]:whitespace-normal [&_button]:h-auto [&_button]:min-h-10 pointer-coarse:[&_button]:min-h-11 motion-reduce:[&_button]:transition-none">
+    <section className={`${settingsContentClass} space-y-5`}>
       {showTitle && <h2 className={panelTitleClass}>{t('host.networkTools')}</h2>}
       <Suspense fallback={<p role="status">{t('common.loading')}</p>}>
         <DirectNetworkSection embedded />

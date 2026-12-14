@@ -26,7 +26,7 @@ export function validateTailcatAddress(raw: string): {
 }
 
 export interface TailcatSectionProps {
-  /** When true, omits the outer section heading/border for embedding inside NetworkToolsPanel. */
+  /** Use a flat group inside the network tools dialog. */
   embedded?: boolean;
   /** Optional in-app connect callback (launches straight inside the current TailAssist window). */
   onConnectInApp?: (

@@ -83,7 +83,7 @@ export function RemoteSettings({
       </SettingRow>
       <SettingRow title={t('settings.codec')} description={t('settings.codecHint')}>
         <select
-          className={fieldClass}
+          className={`${fieldClass} pr-3`}
           aria-label={t('settings.codec')}
           value={remotePrefs.preferredCodec}
           onChange={(e) => savePreferredCodecPref(e.target.value as PreferredVideoCodec)}

@@ -30,6 +30,7 @@ export function PeopleAndPrivacy({
     refresh: loadTrustedPeers,
     loading,
     failed,
+    error: loadError,
   } = useSettingsData(readPeers);
   const [peerBusyId, setPeerBusyId] = useState<string | null>(null);
   const [newPeerLogin, setNewPeerLogin] = useState('');
@@ -133,7 +134,13 @@ export function PeopleAndPrivacy({
               </Button>
             </form>
             {error !== null && <ActionError message={t('settings.changeError')} detail={error} />}
-            {failed && <ActionError message={t('settings.loadError')} retry={loadTrustedPeers} />}
+            {failed && (
+              <ActionError
+                message={t('settings.loadError')}
+                detail={loadError}
+                retry={loadTrustedPeers}
+              />
+            )}
             {loading ? (
               <p role="status">{t('common.loading')}</p>
             ) : (
@@ -244,6 +251,7 @@ function Statistics({ active, dev }: { active: boolean; dev: boolean }) {
     refresh: loadSettings,
     loading,
     failed,
+    error: loadError,
   } = useSettingsData(api.getTelemetrySettings);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -288,7 +296,9 @@ function Statistics({ active, dev }: { active: boolean; dev: boolean }) {
         </Button>
       }
     >
-      {failed && <ActionError message={t('settings.loadError')} retry={loadSettings} />}
+      {failed && (
+        <ActionError message={t('settings.loadError')} detail={loadError} retry={loadSettings} />
+      )}
       {error !== null && <ActionError message={t('settings.changeError')} detail={error} />}
       <SettingRow title={t('settings.share')} description={t('settings.shareHint')}>
         <Switch

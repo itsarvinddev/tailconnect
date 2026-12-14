@@ -155,4 +155,5 @@ export const settingsEn = {
   'settings.pending': 'Pending',
   'settings.revokeInvite': 'Revoke invitation',
   'settings.copyError': 'Couldn’t copy the link. Select and copy it manually.',
+  'settings.installUpdate': 'Install update',
 } as const;

@@ -21,10 +21,11 @@ import { DisplayManagerPanel } from '../../components/capture/DisplayManagerPane
 import { HostServicesPanel } from '../../components/capture/HostServicesPanel';
 import { ActionError } from '../../components/ui/ActionError';
 import { Button } from '../../components/ui/Button';
-import { panelClass, SettingRow, SettingsGroup } from '../../components/ui/SettingRow';
+import { SettingRow, SettingsGroup } from '../../components/ui/SettingRow';
 import { api } from '../../lib/api';
 import { useHostI18n } from '../../lib/i18n';
 import { Appearance } from './Appearance';
+import { CapturePanel } from './CapturePanel';
 import { NetworkSettings } from './NetworkSettings';
 import { PeopleAndPrivacy } from './PeopleAndPrivacy';
 import { RemoteSettings } from './RemoteSettings';
@@ -60,13 +61,13 @@ export function SettingsPanel({
   const [readiness, setReadiness] = useState<SystemReadinessResponse | null>(null);
   const [readinessLoading, setReadinessLoading] = useState(true);
   const [captureStatus, setCaptureStatus] = useState<CaptureStatusResponse | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<unknown>(null);
   const [opening, setOpening] = useState('');
   const [openError, setOpenError] = useState<unknown>();
 
   const loadReadiness = useCallback(async () => {
     setReadinessLoading(true);
-    setFailed(false);
+    setFailed(null);
     setOpenError(undefined);
     try {
       const [next, cap] = await Promise.all([
@@ -75,8 +76,8 @@ export function SettingsPanel({
       ]);
       setReadiness(next);
       if (cap) setCaptureStatus(cap);
-    } catch {
-      setFailed(true);
+    } catch (err) {
+      setFailed(err ?? true);
     } finally {
       setReadinessLoading(false);
     }
@@ -89,7 +90,10 @@ export function SettingsPanel({
     setOpening(id);
     setOpenError(undefined);
     try {
-      await api.openSystemSettings(id === 'remote_input' ? 'accessibility' : 'screen_recording');
+      const result = await api.openSystemSettings(
+        id === 'remote_input' ? 'accessibility' : 'screen_recording',
+      );
+      if (!result.opened) setOpenError(true);
     } catch (err) {
       setOpenError(err ?? true);
     } finally {
@@ -149,7 +153,13 @@ export function SettingsPanel({
                   </Button>
                 }
               >
-                {failed && <ActionError message={t('settings.loadError')} retry={loadReadiness} />}
+                {failed !== null && (
+                  <ActionError
+                    message={t('settings.loadError')}
+                    detail={failed}
+                    retry={loadReadiness}
+                  />
+                )}
                 {openError !== undefined && (
                   <ActionError message={t('settings.openError')} detail={openError} />
                 )}
@@ -210,12 +220,12 @@ export function SettingsPanel({
                   !failed && <p className="text-ink-2">{t('settings.noChecks')}</p>
                 )}
               </SettingsGroup>
-              <div className={panelClass}>
+              <CapturePanel>
                 <DisplayManagerPanel />
-              </div>
-              <div className={panelClass}>
+              </CapturePanel>
+              <CapturePanel>
                 <HostServicesPanel />
-              </div>
+              </CapturePanel>
             </>
           )}
           <RemoteSettings active={active} readiness={readiness} captureStatus={captureStatus} />

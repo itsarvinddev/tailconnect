@@ -4,11 +4,13 @@ import { useEffect, useState } from 'react';
 import { UpdateInstallerPanel } from '../../components/capture/UpdateInstallerPanel';
 import { ActionError } from '../../components/ui/ActionError';
 import { Button, buttonClass } from '../../components/ui/Button';
-import { panelClass, SettingRow, SettingsGroup } from '../../components/ui/SettingRow';
+import { SettingRow, SettingsGroup } from '../../components/ui/SettingRow';
 import { useSettingsData } from '../../components/ui/useSettingsData';
 import { api } from '../../lib/api';
 import { useHostI18n } from '../../lib/i18n';
 import { resolveApiPath } from '../../lib/remoteTarget';
+
+import { CapturePanel } from './CapturePanel';
 
 export function Updates({ active, health }: { active: boolean; health: HealthResponse | null }) {
   const { t, locale } = useHostI18n();
@@ -157,9 +159,9 @@ export function Updates({ active, health }: { active: boolean; health: HealthRes
           ))}
       </SettingsGroup>
       {available && updateInfo.latest_version && (
-        <div className={panelClass}>
+        <CapturePanel title={t('settings.installUpdate')}>
           <UpdateInstallerPanel version={updateInfo.latest_version} />
-        </div>
+        </CapturePanel>
       )}
       <SettingsGroup title={t('settings.voice')}>
         {failed && <ActionError message={t('settings.loadError')} retry={loadDf3} />}
