@@ -122,4 +122,37 @@ export const settingsEn = {
     'Optional noise reduction for guest audio at 48 kHz. Guests download the pack from this computer.',
   'settings.installed': 'Installed',
   'settings.installing': 'Installing… {progress}%',
+  'settings.direct': 'Local network or VPN',
+  'settings.localLink': 'Private links',
+  'settings.noLinks': 'No private links available.',
+  'settings.newLink': 'Replace share link',
+  'settings.revoke': 'Sign out local sessions when private links are off',
+  'settings.tailcat': 'Tailcat',
+  'settings.tailcatShare': 'Share this computer',
+  'settings.tailcatHint':
+    'Connect with a Tailcat address over WireGuard without a Tailscale account or port forwarding.',
+  'settings.access': 'Connection approval',
+  'settings.askHint':
+    'You must approve each request before anyone can view or control this computer.',
+  'settings.autoHint':
+    'Anyone with the address can take control without asking. Use this only for your own devices.',
+  'settings.ask': 'Ask every time',
+  'settings.ownDevices': 'Allow automatically',
+  'settings.persist': 'Keep the same address after restarting',
+  'settings.latency': ' · {ms} ms',
+  'settings.noWake': 'No offline computers available to wake.',
+  'settings.wakeError':
+    'Couldn’t send the wake request. Check the name or MAC address and try again.',
+  'settings.invites': 'Device invitations',
+  'settings.inviteHint': 'Invite someone on another Tailscale network to connect to this computer.',
+  'settings.invitesUnavailable':
+    'Invitations are unavailable. Check TAILASSIST_TS_API_KEY and restart TailAssist.',
+  'settings.multi': 'Allow multiple uses',
+  'settings.email': 'Guest email (optional)',
+  'settings.create': 'Create invitation',
+  'settings.noInvites': 'No invitations yet.',
+  'settings.accepted': 'Accepted',
+  'settings.pending': 'Pending',
+  'settings.revokeInvite': 'Revoke invitation',
+  'settings.copyError': 'Couldn’t copy the link. Select and copy it manually.',
 } as const;

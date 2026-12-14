@@ -1,6 +1,10 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { useHostI18n } from '../../lib/i18n';
 import { resolveApiPath } from '../../lib/remoteTarget';
+import { ActionError } from '../ui/ActionError';
+import { Button } from '../ui/Button';
+import { fieldClass, panelTitleClass } from '../ui/SettingRow';
+import { useSettingsData } from '../ui/useSettingsData';
 
 const DirectNetworkSection = lazy(() =>
   import('./DirectNetworkSection').then((m) => ({ default: m.DirectNetworkSection })),
@@ -41,40 +45,42 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
         },
   );
   const data = (await res.json().catch(() => null)) as { error?: string } | null;
-  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-  if (data === null) throw new Error(`Invalid JSON response (HTTP ${res.status})`);
+  if (!res.ok || data === null) throw new Error(data?.error || String(res.status));
   return data as T;
 }
 
+async function readWakeTargets() {
+  const { targets } = await request<{ targets: WakeTarget[] }>('/api/wake/targets');
+  return (targets ?? []).filter(
+    (target) => !target.online && (target.id || target.mac || target.name),
+  );
+}
+
 export interface NetworkToolsPanelProps {
+  showTitle?: boolean;
   onConnectTailcat?: (
     address: string,
     opts?: { pin?: string; roomId?: string; token?: string; label?: string },
   ) => Promise<void>;
 }
 
-export function NetworkToolsPanel({ onConnectTailcat }: NetworkToolsPanelProps = {}) {
+export function NetworkToolsPanel({
+  onConnectTailcat,
+  showTitle = true,
+}: NetworkToolsPanelProps = {}) {
   const { t } = useHostI18n();
-  const [targets, setTargets] = useState<WakeTarget[]>([]);
+  const { value: targets = [], loading, failed, refresh } = useSettingsData(readWakeTargets);
+  const [error, setError] = useState<unknown>(null);
   const [target, setTarget] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  useEffect(() => {
-    let active = true;
-    void request<{ targets: WakeTarget[] }>('/api/wake/targets')
-      .then((s) => {
-        if (active) setTargets(s.targets);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
+
   const wake = async (peer: string) => {
     const trimmed = peer.trim();
     if (!trimmed || busy) return;
     setBusy(true);
     setMessage('');
+    setError(null);
     try {
       const normalizedMac = normalizeWakeMAC(trimmed);
       const res = await request<{ via: string }>(
@@ -83,64 +89,63 @@ export function NetworkToolsPanel({ onConnectTailcat }: NetworkToolsPanelProps =
       );
       setMessage(t('host.wakeSent', { via: res.via }));
     } catch (e) {
-      setMessage(e instanceof Error ? e.message : t('host.wakeFailed'));
+      setError(e ?? true);
     } finally {
       setBusy(false);
     }
   };
+
   return (
-    <section className="space-y-3 border-t border-line px-6 py-4">
-      <h2 className="text-sm font-semibold text-ink">{t('host.networkTools')}</h2>
-      <Suspense fallback={null}>
+    <section className="@container min-w-0 space-y-5 text-sm text-ink [overflow-wrap:anywhere] [&_button]:max-w-full [&_button]:whitespace-normal [&_button]:h-auto [&_button]:min-h-10 pointer-coarse:[&_button]:min-h-11 motion-reduce:[&_button]:transition-none">
+      {showTitle && <h2 className={panelTitleClass}>{t('host.networkTools')}</h2>}
+      <Suspense fallback={<p role="status">{t('common.loading')}</p>}>
         <DirectNetworkSection embedded />
       </Suspense>
-      <Suspense fallback={null}>
+      <Suspense fallback={<p role="status">{t('common.loading')}</p>}>
         <TailcatSection embedded onConnectInApp={onConnectTailcat} />
       </Suspense>
       <form
-        className="flex flex-wrap items-center gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
+        className="flex flex-wrap items-center gap-2 border-t border-line pt-5"
+        onSubmit={(event) => {
+          event.preventDefault();
           void wake(target);
         }}
       >
-        <label htmlFor="wake-target" className="text-xs text-ink-2">
+        <label htmlFor="wake-target" className="mb-1 w-full font-display text-lg font-bold">
           {t('host.wakeDevice')}
         </label>
         <input
           id="wake-target"
           value={target}
-          onChange={(e) => setTarget(e.target.value)}
+          onChange={(event) => setTarget(event.target.value)}
           placeholder={t('host.wakePlaceholder')}
-          className="min-w-48 flex-1 rounded border border-line bg-surface px-2 py-1.5 text-xs"
+          className={`${fieldClass} flex-[1_1_14rem] tabular-nums`}
         />
-        <button
-          type="submit"
-          disabled={busy || !target.trim()}
-          className="rounded border border-line-strong px-3 py-1.5 text-xs disabled:opacity-50"
-        >
-          {t('host.sendWakePacket')}
-        </button>
+        <Button type="submit" disabled={busy || !target.trim()}>
+          {busy ? t('common.loading') : t('host.sendWakePacket')}
+        </Button>
       </form>
-      {targets
-        .filter((p) => !p.online)
-        .map((p, idx) => {
-          const wakeTarget = p.id || p.mac || p.name;
-          if (!wakeTarget) return null;
-          return (
-            <button
-              key={p.id || p.mac || `${p.name}-${idx}`}
-              type="button"
-              disabled={busy}
-              className="mr-2 text-xs text-accent-text"
-              onClick={() => void wake(wakeTarget)}
-            >
-              {t('host.wakeNamedDevice', { name: p.name || wakeTarget })}
-            </button>
-          );
-        })}
+      {failed ? (
+        <ActionError message={t('settings.loadError')} retry={refresh} />
+      ) : loading ? (
+        <p role="status">{t('common.loading')}</p>
+      ) : targets.length === 0 ? (
+        <p className="text-ink-2">{t('settings.noWake')}</p>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {targets.map((p) => {
+            const wakeTarget = p.id || p.mac || p.name;
+            return (
+              <Button key={wakeTarget} disabled={busy} onClick={() => wake(wakeTarget)}>
+                {t('host.wakeNamedDevice', { name: p.name || wakeTarget })}
+              </Button>
+            );
+          })}
+        </div>
+      )}
+      {error !== null && <ActionError message={t('settings.wakeError')} detail={error} />}
       {message && (
-        <p role="status" className="text-xs text-ink-2">
+        <p role="status" className="text-live-text">
           {message}
         </p>
       )}
