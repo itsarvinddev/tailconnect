@@ -8,9 +8,21 @@ import { ko } from '../locales/ko';
 import { pt } from '../locales/pt';
 import { zhHans } from '../locales/zh-Hans';
 import { zhHant } from '../locales/zh-Hant';
-import { loadHostTranslations, normalizeLocale, t } from './i18n';
+import {
+  getLocale,
+  LOCALE_CODES,
+  loadHostTranslations,
+  loadLocale,
+  normalizeLocale,
+  onLocaleChange,
+  setLocale,
+  t,
+} from './i18n';
 
+// Host strings first, then each language: the order a host page can see when a
+// language arrives late. The checks below need every table complete.
 await loadHostTranslations();
+await Promise.all(LOCALE_CODES.map((code) => loadLocale(code)));
 
 describe('normalizeLocale', () => {
   test('maps base languages onto supported locales', () => {
@@ -95,5 +107,41 @@ describe('locale tables', () => {
     expect(ja['common.copy']).toBe('コピー');
     expect(zhHans['common.copy']).toBe('复制');
     expect(zhHant['common.copy']).toBe('複製');
+  });
+});
+
+describe('languages load on demand', () => {
+  test('host strings that arrived before a language are kept when it loads', () => {
+    // `settings.title` is host-only: it is not in the guest table on disk, so it
+    // can only be here if the earlier host load survived the language load.
+    expect(Object.keys(de)).toContain('settings.title');
+    expect(Object.keys(de)).toContain('join.title');
+  });
+
+  test('a language switch applies once its strings are available and notifies listeners', async () => {
+    setLocale('en');
+    const seen: string[] = [];
+    const stop = onLocaleChange((locale) => seen.push(locale));
+    try {
+      setLocale('ko');
+      await loadLocale('ko');
+      await Promise.resolve();
+      expect(getLocale()).toBe('ko');
+      expect(seen).toEqual(['ko']);
+      expect(t('join.title')).toBe(ko['join.title'] as string);
+    } finally {
+      stop();
+      setLocale('en');
+    }
+  });
+
+  test('the latest choice wins over one still downloading', async () => {
+    setLocale('en');
+    setLocale('fr');
+    setLocale('en');
+    await loadLocale('fr');
+    await Promise.resolve();
+    expect(getLocale()).toBe('en');
+    expect(t('join.title')).toBe(en['join.title']);
   });
 });

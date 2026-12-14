@@ -1,7 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
-import { initLocale } from './lib/i18n';
+import { initLocale, localeReady } from './lib/i18n';
 import { initShell } from './lib/shell';
 import { initTheme } from './lib/theme';
 import '@fontsource-variable/inter/wght.css';
@@ -19,8 +19,13 @@ if (!rootEl) {
   throw new Error('Root element #root not found');
 }
 
-createRoot(rootEl).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+const root = createRoot(rootEl);
+// Only the language in use is downloaded. Wait for it (briefly) so the first
+// paint is already in that language; English needs no wait.
+void localeReady().then(() => {
+  root.render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+});

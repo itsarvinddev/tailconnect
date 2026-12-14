@@ -13,7 +13,7 @@ import type { Page } from './components/shell/AppShell';
 import { Button } from './components/ui/Button';
 import type { JoinModalResult } from './features/home/JoinSessionModal';
 import { ApiError, api } from './lib/api';
-import { t as translate, useHostI18n } from './lib/i18n';
+import { t as translate, useHostI18n, useI18n } from './lib/i18n';
 import { clearRoomParticipantSessions } from './lib/participantSession';
 import { parseJoinTarget, setApiBasePath } from './lib/remoteTarget';
 import {
@@ -51,7 +51,8 @@ const SettingsPanel = lazy(() =>
 );
 
 function ViewLoadingFallback() {
-  const { t } = useHostI18n();
+  // `common.loading` is a guest string; this fallback also shows on guest pages.
+  const { t } = useI18n();
   return (
     <div className="flex flex-1 items-center justify-center bg-canvas p-8 text-sm text-ink-3">
       {t('common.loading')}
@@ -111,7 +112,6 @@ interface ActiveGuestLink {
 }
 
 export function App() {
-  const { t } = useHostI18n();
   const [guestLink, setGuestLink] = useState<ActiveGuestLink | null>(() => {
     const params = new URLSearchParams(window.location.search);
     const roomId = params.get('room')?.trim();
@@ -119,6 +119,9 @@ export function App() {
     const initialPin = params.get('pin')?.trim() || undefined;
     return roomId && token ? { roomId, token, initialPin } : null;
   });
+  // A guest who opened an invite link sees no host screens, so the host-only
+  // translation tables stay off their page.
+  const { t } = useHostI18n(guestLink === null);
 
   const [joinModalOpen, setJoinModalOpen] = useState(false);
   const [viewerWindow, setViewerWindow] = useState<ViewerWindowState | null>(() =>
