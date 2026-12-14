@@ -7,7 +7,14 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!**/dist", "!**/bin", "!**/node_modules", "!internal/webui/dist"]
+    "includes": [
+      "**",
+      "!**/dist",
+      "!**/bin",
+      "!**/node_modules",
+      "!internal/webui/dist",
+      "!DESIGN.md"
+    ]
   },
   "formatter": {
     "enabled": true,

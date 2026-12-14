@@ -303,7 +303,7 @@ export function GuestJoinView({
 
   return (
     <div className="flex h-dvh w-screen flex-col overflow-y-auto bg-canvas text-ink">
-      <header className="flex shrink-0 items-center justify-between gap-3 px-5 py-4 md:px-8">
+      <header className="flex shrink-0 items-center justify-between gap-3 px-5 py-4 md:px-8 [html[data-shell=mac]_&]:pt-9">
         <div className="flex min-w-0 items-center gap-2.5">
           <TailAssistLogo size={32} className="shrink-0" />
           <span className="font-display text-lg font-semibold">TailAssist</span>

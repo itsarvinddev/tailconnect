@@ -143,3 +143,20 @@
     animation: none;
   }
 }
+
+/* Mac app windows draw the page under a transparent title bar whose top 28
+   points drag the window and take no clicks. Keep the session below that
+   strip so the top of a remote screen stays reachable, and give the strip the
+   stage colour. Element fullscreen has no title bar. */
+html[data-shell="mac"] .session-stage {
+  margin-top: 28px;
+  box-shadow: 0 -28px 0 var(--bg-stage);
+}
+html[data-shell="mac"] .session-stage:fullscreen {
+  margin-top: 0;
+  box-shadow: none;
+}
+html[data-shell="mac"] .session-stage:-webkit-full-screen {
+  margin-top: 0;
+  box-shadow: none;
+}
