@@ -11,6 +11,7 @@ import {
   viewerDisplayMode,
 } from '../../lib/displayManager';
 import { useHostI18n } from '../../lib/i18n';
+import { Button } from '../ui/Button';
 
 /** Host-only controls; API enforces host identity for every display change. */
 export function DisplayManagerPanel() {
@@ -94,34 +95,47 @@ export function DisplayManagerPanel() {
   );
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between">
-        <span className="flex items-center gap-2 text-xs font-semibold text-ink">
+      <div className="flex flex-wrap items-center justify-between">
+        <span className="flex items-center gap-2 text-sm font-semibold text-ink">
           <Monitor className="h-4 w-4" />
           {t('host.displayManagement')}
         </span>
-        <button
-          type="button"
+        <Button
           disabled={busy}
           onClick={() => void refresh()}
-          className="text-ink-3 hover:text-ink disabled:opacity-50"
+          iconOnly
+          variant="ghost"
+          title={t('host.refreshDisplays')}
           aria-label={t('host.refreshDisplays')}
         >
-          <RefreshCw className="h-3.5 w-3.5" />
-        </button>
+          <RefreshCw className="size-4" />
+        </Button>
       </div>
-      {status?.hint && <p className="text-[11px] text-ink-3">{status.hint}</p>}
-      {status?.capture_hint && <p className="text-[11px] text-warn-text">{status.capture_hint}</p>}
+      {!status && !notice && <p className="text-sm text-ink-3">{t('common.loading')}</p>}
+      {status && !status.displays?.length && !status.hint && (
+        <p className="text-sm text-ink-3">{t('call.noDisplay')}</p>
+      )}
+      {status?.hint && (
+        <p data-selectable className="text-[13px] text-ink-3">
+          {status.hint}
+        </p>
+      )}
+      {status?.capture_hint && (
+        <p data-selectable className="text-[13px] text-warn-text">
+          {status.capture_hint}
+        </p>
+      )}
       {notice && (
-        <p role="status" className="text-[11px] text-ink-2">
+        <p role="status" data-selectable className="text-[13px] text-ink-2">
           {notice}
         </p>
       )}
       {action && (
-        <div className="space-y-2 rounded border border-line p-3">
+        <div className="space-y-3 border-t border-line pt-3">
           {action === 'prepare' && (
-            <p className="text-[11px] text-ink-2">{t('host.closedLidHint')}</p>
+            <p className="text-[13px] text-ink-2">{t('host.closedLidHint')}</p>
           )}
-          <label className="flex items-start gap-2 text-[11px] text-ink-2">
+          <label className="flex min-h-11 items-start gap-2 text-sm text-ink-2 [&_input]:mt-1 [&_input]:size-4 [&_input]:shrink-0 [&_input]:accent-accent">
             <input
               type="checkbox"
               checked={approved === action}
@@ -130,19 +144,18 @@ export function DisplayManagerPanel() {
             />
             {t('host.displayRecoveryConsent')}
           </label>
-          <button
-            type="button"
+          <Button
             disabled={busy || approved !== action}
-            className="rounded border border-line-strong px-3 py-1.5 text-xs disabled:opacity-50"
+            variant="primary"
             onClick={() => void createForSharing()}
           >
             {t(action === 'prepare' ? 'host.prepareDisplay' : 'host.createVirtualDisplay')}
-          </button>
+          </Button>
         </div>
       )}
       {status?.can_install_driver && (
-        <div className="space-y-2 rounded border border-line p-3">
-          <label className="flex items-start gap-2 text-[11px] text-ink-2">
+        <div className="space-y-3 border-t border-line pt-3">
+          <label className="flex min-h-11 items-start gap-2 text-sm text-ink-2 [&_input]:mt-1 [&_input]:size-4 [&_input]:shrink-0 [&_input]:accent-accent">
             <input
               type="checkbox"
               checked={approveDriver}
@@ -151,10 +164,9 @@ export function DisplayManagerPanel() {
             />
             {t('host.driverConsent')}
           </label>
-          <button
-            type="button"
+          <Button
             disabled={busy || !approveDriver}
-            className="rounded border border-line-strong px-3 py-1.5 text-xs disabled:opacity-50"
+            variant="primary"
             onClick={() =>
               void perform(async () => {
                 await displayManager.installDriver();
@@ -163,7 +175,7 @@ export function DisplayManagerPanel() {
             }
           >
             {t('host.installDriver')}
-          </button>
+          </Button>
         </div>
       )}
       {status?.displays?.map((d) => {
@@ -176,33 +188,36 @@ export function DisplayManagerPanel() {
           return true;
         });
         return (
-          <div key={d.id} className="space-y-2 rounded-md border border-line p-3">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="truncate text-ink">{d.name}</span>
+          <div key={d.id} className="space-y-3 border-t border-line pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span title={d.name} data-selectable className="truncate text-ink">
+                {d.name}
+              </span>
               {d.virtual && (
-                <button
-                  type="button"
+                <Button
                   disabled={busy}
                   aria-label={t('host.removeDisplay', { name: d.name })}
-                  className="text-danger-text disabled:opacity-50"
+                  iconOnly
+                  variant="ghost"
+                  title={t('host.removeDisplay', { name: d.name })}
                   onClick={() =>
                     void perform(() => displayManager.remove(d.id), t('host.displayRemoved'))
                   }
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                  <Trash2 className="size-4" />
+                </Button>
               )}
             </div>
-            <p className="font-mono text-[10px] text-ink-3">{formatManagedMode(d.current)}</p>
+            <p className="tabular-nums text-[13px] text-ink-3">{formatManagedMode(d.current)}</p>
             {d.state === 'active_when_shared' && (
-              <p className="text-[11px] text-ink-3">{t('host.displayStartsWhenShared')}</p>
+              <p className="text-[13px] text-ink-3">{t('host.displayStartsWhenShared')}</p>
             )}
             {status.can_set_mode && (
               <>
                 <select
                   disabled={busy}
                   aria-label={t('host.displayModeFor', { name: d.name })}
-                  className="h-7 w-full rounded border border-line bg-inset px-2 text-[11px] text-ink"
+                  className="h-10 w-full rounded-full bg-inset px-3 text-[13px] text-ink"
                   value={displayModeKey(d.current)}
                   onChange={(e) => {
                     const next = uniqueModes.find((m) => displayModeKey(m) === e.target.value);
@@ -224,11 +239,10 @@ export function DisplayManagerPanel() {
                     </option>
                   ))}
                 </select>
-                <button
-                  type="button"
+                <Button
                   disabled={busy || !matched}
                   title={matched ? formatManagedMode(matched) : t('host.noMatchingMode')}
-                  className="text-[11px] text-accent-text disabled:text-ink-3 disabled:opacity-60"
+                  variant="quiet"
                   onClick={() => {
                     if (matched)
                       void perform(
@@ -242,7 +256,7 @@ export function DisplayManagerPanel() {
                     height: viewer.height,
                     scale: viewer.scale,
                   })}
-                </button>
+                </Button>
               </>
             )}
           </div>
@@ -250,9 +264,9 @@ export function DisplayManagerPanel() {
       })}
       {status?.can_create && !status.can_recover && (
         <div className="space-y-2 border-t border-line pt-3">
-          <p className="text-[11px] text-ink-2">{t('host.createVirtualDisplay')}</p>
+          <p className="text-[13px] text-ink-2">{t('host.createVirtualDisplay')}</p>
           <div className="grid grid-cols-2 gap-2">
-            <label className="text-[10px] text-ink-3">
+            <label className="text-[13px] text-ink-3">
               {t('host.width')}
               <input
                 type="number"
@@ -261,10 +275,10 @@ export function DisplayManagerPanel() {
                 value={width}
                 disabled={busy}
                 onChange={(e) => setWidth(Number(e.target.value))}
-                className="mt-1 h-7 w-full rounded border border-line bg-inset px-2 text-xs text-ink"
+                className="mt-1 h-10 w-full rounded-full bg-inset px-3 text-sm text-ink"
               />
             </label>
-            <label className="text-[10px] text-ink-3">
+            <label className="text-[13px] text-ink-3">
               {t('host.height')}
               <input
                 type="number"
@@ -273,28 +287,28 @@ export function DisplayManagerPanel() {
                 value={height}
                 disabled={busy}
                 onChange={(e) => setHeight(Number(e.target.value))}
-                className="mt-1 h-7 w-full rounded border border-line bg-inset px-2 text-xs text-ink"
+                className="mt-1 h-10 w-full rounded-full bg-inset px-3 text-sm text-ink"
               />
             </label>
-            <label className="text-[10px] text-ink-3">
+            <label className="text-[13px] text-ink-3">
               {t('host.scale')}
               <select
                 value={scale}
                 disabled={busy}
                 onChange={(e) => setScale(Number(e.target.value))}
-                className="mt-1 h-7 w-full rounded border border-line bg-inset px-2 text-xs text-ink"
+                className="mt-1 h-10 w-full rounded-full bg-inset px-3 text-sm text-ink"
               >
                 <option value={1}>1×</option>
                 <option value={2}>2× HiDPI</option>
               </select>
             </label>
-            <label className="text-[10px] text-ink-3">
+            <label className="text-[13px] text-ink-3">
               {t('host.refreshRate')}
               <select
                 value={refreshHz}
                 disabled={busy}
                 onChange={(e) => setRefreshHz(Number(e.target.value))}
-                className="mt-1 h-7 w-full rounded border border-line bg-inset px-2 text-xs text-ink"
+                className="mt-1 h-10 w-full rounded-full bg-inset px-3 text-sm text-ink"
               >
                 <option value={30}>30 Hz</option>
                 <option value={60}>60 Hz</option>
@@ -302,27 +316,25 @@ export function DisplayManagerPanel() {
               </select>
             </label>
           </div>
-          <button
-            type="button"
+          <Button
             disabled={busy}
             onClick={() =>
               void perform(() => displayManager.create(mode), t('host.displayCreated'))
             }
-            className="flex items-center gap-1 text-[11px] text-accent-text disabled:opacity-50"
+            variant="primary"
           >
-            <Plus className="h-3 w-3" />
+            <Plus className="size-4" />
             {t('host.createDisplay')}
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
             disabled={busy}
-            className="text-[11px] text-accent-text disabled:opacity-50"
+            variant="quiet"
             onClick={() =>
               void perform(() => displayManager.create(viewer), t('host.displayCreatedMatched'))
             }
           >
             {t('host.createDisplayMatched')}
-          </button>
+          </Button>
         </div>
       )}
     </div>

@@ -8,6 +8,7 @@ import {
   showRemoteUnlockSwitch,
 } from '../../lib/hostServices';
 import { useHostI18n } from '../../lib/i18n';
+import { Button } from '../ui/Button';
 
 export function HostServicesPanel() {
   const { t } = useHostI18n();
@@ -59,22 +60,18 @@ export function HostServicesPanel() {
   };
   const switchOwnsSetup = showRemoteUnlockSwitch(status);
   return (
-    <section className="space-y-3 rounded-md border border-line p-3">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-semibold text-ink">
+    <section className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-base font-semibold text-ink">
           {t(mac ? 'host.macLock' : 'host.secureDesktop')}
         </h3>
-        <button
-          type="button"
-          disabled={busy}
-          className="text-xs text-accent-text disabled:opacity-50"
-          onClick={() => void refresh()}
-        >
+        <Button disabled={busy} variant="ghost" onClick={() => void refresh()}>
           {t('host.refresh')}
-        </button>
+        </Button>
       </div>
+      {!status && !message && <p className="text-ink-3">{t('common.loading')}</p>}
       {status && (
-        <p className="text-[11px] text-ink-2">
+        <p className="text-[13px] text-ink-2">
           {t(
             mac
               ? unlockEnabled
@@ -86,7 +83,7 @@ export function HostServicesPanel() {
       )}
       {status && (
         <>
-          <p className="text-xs text-ink">
+          <p className="text-sm text-ink">
             {mac && activeLockedControl(status) === 'full'
               ? t('host.remoteUnlockActive')
               : mac && activeLockedControl(status) === 'pointer'
@@ -99,42 +96,37 @@ export function HostServicesPanel() {
                       ? t('host.notReady')
                       : t('host.notInstalled')}
           </p>
-          {status.hint && <p className="text-[11px] text-ink-3">{status.hint}</p>}
+          {status.hint && (
+            <p data-selectable className="text-[13px] text-ink-3">
+              {status.hint}
+            </p>
+          )}
           {showRemoteUnlockSwitch(status) && (
             <div className="space-y-1 border-t border-line pt-3">
-              <div className="flex items-center justify-between gap-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
                 <span className="font-medium text-ink">{t('host.remoteUnlock')}</span>
-                <button
-                  type="button"
+                <Button
                   role="switch"
                   aria-checked={unlockEnabled}
                   aria-label={t('host.remoteUnlock')}
                   disabled={busy}
                   onClick={() => void toggleUnlock()}
-                  className={`relative h-[18px] w-8 shrink-0 rounded-full border transition disabled:opacity-45 ${
-                    unlockEnabled
-                      ? 'border-accent bg-accent'
-                      : 'border-line-strong bg-surface-active'
-                  }`}
+                  variant={unlockEnabled ? 'primary' : 'quiet'}
                 >
-                  <span
-                    className={`block h-3 w-3 rounded-full bg-white transition-transform ${
-                      unlockEnabled ? 'translate-x-3.5' : 'translate-x-0.5'
-                    }`}
-                  />
-                </button>
+                  {t(unlockEnabled ? 'common.on' : 'common.off')}
+                </Button>
               </div>
               {!unlockEnabled && (
-                <p className="text-[11px] text-ink-2">{t('host.remoteUnlockDescription')}</p>
+                <p className="text-[13px] text-ink-2">{t('host.remoteUnlockDescription')}</p>
               )}
               {!unlockEnabled && !status.installed && (
-                <p className="text-[11px] text-ink-3">{t('host.serviceConsent')}</p>
+                <p className="text-[13px] text-ink-3">{t('host.serviceConsent')}</p>
               )}
             </div>
           )}
           {status.supported && !status.installed && !switchOwnsSetup && (
             <>
-              <label className="flex items-start gap-2 text-[11px] text-ink-2">
+              <label className="flex min-h-11 items-start gap-2 text-sm text-ink-2 [&_input]:mt-1 [&_input]:size-4 [&_input]:shrink-0 [&_input]:accent-accent">
                 <input
                   type="checkbox"
                   checked={approved}
@@ -147,42 +139,31 @@ export function HostServicesPanel() {
                     : 'host.serviceConsent',
                 )}
               </label>
-              <button
-                type="button"
+              <Button
                 disabled={busy || !approved}
                 onClick={() => void configure('install')}
-                className="rounded border border-line-strong px-3 py-1.5 text-xs disabled:opacity-50"
+                variant="primary"
               >
                 {t('host.installService')}
-              </button>
+              </Button>
             </>
           )}
           {status.installed && (
             <div className="flex flex-wrap gap-3">
               {status.platform === 'darwin' && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void configure('settings')}
-                  className="text-xs text-accent-text disabled:opacity-50"
-                >
+                <Button disabled={busy} onClick={() => void configure('settings')} variant="ghost">
                   {t('host.openSettings')}
-                </button>
+                </Button>
               )}
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void configure('remove')}
-                className="text-xs text-danger-text disabled:opacity-50"
-              >
+              <Button disabled={busy} onClick={() => void configure('remove')} variant="quiet">
                 {t('host.removeService')}
-              </button>
+              </Button>
             </div>
           )}
         </>
       )}
       {message && (
-        <p role="status" className="text-xs text-ink-2">
+        <p role="status" data-selectable className="text-sm text-ink-2">
           {message}
         </p>
       )}

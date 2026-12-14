@@ -31,6 +31,7 @@ import { useSpeakingIndicator } from '../../lib/audio/speakingMonitor';
 import { t } from '../../lib/i18n';
 import { participantInitials, resolveParticipantLabel } from '../../lib/meet';
 import type { MeetLocalState, MeetPeerStream } from '../../lib/webrtc';
+import { Button } from '../ui/Button';
 
 export interface MeetStatusPanelProps {
   roomId: string;
@@ -185,8 +186,8 @@ function ParticipantTile({
 
   return (
     <div
-      className={`relative flex aspect-video items-center justify-center overflow-hidden rounded-md border bg-inset transition ${
-        speaking ? 'border-accent ring-1 ring-accent' : 'border-line'
+      className={`relative flex aspect-video items-center justify-center overflow-hidden rounded-media bg-inset ${
+        speaking ? 'ring-2 ring-accent' : ''
       }`}
     >
       {hasVideo ? (
@@ -199,7 +200,7 @@ function ParticipantTile({
         />
       ) : (
         <div
-          className={`flex h-10 w-10 items-center justify-center rounded-full text-xs font-semibold ${
+          className={`flex h-10 w-10 items-center justify-center rounded-full text-sm font-semibold ${
             speaking
               ? 'bg-accent-soft text-accent-text ring-1 ring-accent'
               : 'bg-surface-active text-ink'
@@ -209,16 +210,16 @@ function ParticipantTile({
         </div>
       )}
 
-      <div className="absolute right-1.5 bottom-1.5 left-1.5 flex items-center justify-between gap-1 rounded bg-dock px-2 py-0.5 text-[10.5px] backdrop-blur-xs">
-        <span className="truncate font-medium text-ink">
-          {label}
-          {isSelf ? ' (You)' : ''}
-        </span>
+      <div className="ta-chip-glass absolute bottom-3 left-3 flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-full px-3 py-2 text-sm">
         {hasAudio ? (
-          <Mic className={`h-3 w-3 shrink-0 ${speaking ? 'text-accent-text' : 'text-ink-3'}`} />
+          <Mic size={16} className="shrink-0" />
         ) : (
-          <MicOff className="h-3 w-3 shrink-0 text-danger-text" />
+          <MicOff size={16} className="shrink-0" />
         )}
+        <span className="truncate font-medium" title={label}>
+          {label}
+          {isSelf ? ` (${t('call.you')})` : ''}
+        </span>
       </div>
     </div>
   );
@@ -351,7 +352,7 @@ export function MeetStatusPanel({
     } catch (err) {
       await tester.dispose().catch(() => {});
       testerRef.current = null;
-      setError(err instanceof Error ? err.message : 'Unable to start microphone test');
+      setError(err instanceof Error ? err.message : t('call.testError'));
     }
   };
 
@@ -407,7 +408,7 @@ export function MeetStatusPanel({
       setStatus(await api.getMeetStatus(roomId, reqAuth));
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to read Meet status');
+      setError(err instanceof Error ? err.message : t('call.meetError'));
     }
   }, [roomId, authParticipantId, authToken]);
 
@@ -445,7 +446,7 @@ export function MeetStatusPanel({
         setError(next.error);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to install DeepFilterNet3 pack');
+      setError(err instanceof Error ? err.message : t('call.installError'));
     } finally {
       setDf3Busy(false);
     }
@@ -460,71 +461,57 @@ export function MeetStatusPanel({
   return (
     <div className="space-y-3.5">
       {/* Voice / Video Call Controls */}
-      <div className="flex items-center gap-1.5">
-        <button
-          type="button"
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button
           onClick={onToggleMic}
-          className={`flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md border text-xs font-medium transition ${
-            localMeet.micOn
-              ? 'border-accent-border bg-accent-soft text-accent-text'
-              : 'ta-control-shadow border-line-strong bg-surface text-ink hover:bg-surface-hover'
-          }`}
+          aria-pressed={localMeet.micOn}
+          title={t(localMeet.micOn ? 'call.mute' : 'call.unmute')}
+          className={`flex-1 ${localMeet.micOn ? 'bg-accent-soft! text-accent-text!' : ''}`}
         >
-          {localMeet.micOn ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
-          {localMeet.micOn ? 'Mic On' : 'Mic Off'}
-        </button>
+          {localMeet.micOn ? <Mic className="size-4" /> : <MicOff className="size-4" />}
+          {t('meet.mic')}
+        </Button>
 
-        <button
-          type="button"
+        <Button
           onClick={onToggleCam}
-          className={`flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md border text-xs font-medium transition ${
-            localMeet.camOn
-              ? 'border-accent-border bg-accent-soft text-accent-text'
-              : 'ta-control-shadow border-line-strong bg-surface text-ink hover:bg-surface-hover'
-          }`}
+          aria-pressed={localMeet.camOn}
+          title={t(localMeet.camOn ? 'call.camOff' : 'call.camOn')}
+          className={`flex-1 ${localMeet.camOn ? 'bg-accent-soft! text-accent-text!' : ''}`}
         >
-          {localMeet.camOn ? (
-            <Video className="h-3.5 w-3.5" />
-          ) : (
-            <VideoOff className="h-3.5 w-3.5" />
-          )}
-          {localMeet.camOn ? 'Cam On' : 'Cam Off'}
-        </button>
+          {localMeet.camOn ? <Video className="size-4" /> : <VideoOff className="size-4" />}
+          {t('meet.cam')}
+        </Button>
 
         {inCall && (
-          <button
-            type="button"
-            aria-label="Leave voice and video"
-            title="Stop mic & camera"
+          <Button
+            aria-label={t('call.leaveMedia')}
+            title={t('call.leaveMedia')}
             onClick={onLeaveMeet}
-            className="flex h-8 w-8 items-center justify-center rounded-md bg-danger-soft text-danger-text transition hover:bg-danger hover:text-white"
+            iconOnly
+            variant="ghost"
           >
-            <PhoneOff className="h-3.5 w-3.5" />
-          </button>
+            <PhoneOff className="size-4" />
+          </Button>
         )}
       </div>
 
       {pttEnabled && onPttPressChange && (
-        <button
-          type="button"
+        <Button
           onPointerDown={() => onPttPressChange(true)}
           onPointerUp={() => onPttPressChange(false)}
           onPointerLeave={() => onPttPressChange(false)}
           onPointerCancel={() => onPttPressChange(false)}
-          className={`flex h-9 w-full select-none items-center justify-center gap-2 rounded-md border text-xs font-medium transition ${
-            pttActive || localMeet.micOn
-              ? 'border-accent bg-accent text-accent-ink'
-              : 'ta-control-shadow border-line-strong bg-surface text-ink hover:bg-surface-hover'
-          }`}
+          block
+          variant={pttActive || localMeet.micOn ? 'primary' : 'quiet'}
         >
-          <Mic className="h-3.5 w-3.5" />
+          <Mic className="size-4" />
           {pttActive || localMeet.micOn ? t('meet.pttLive') : t('meet.pttHold')}
-        </button>
+        </Button>
       )}
 
       {onNoiseModeChange && noiseMode && (
         <div className="space-y-2">
-          <label className="flex items-center justify-between gap-2 text-[11px] text-ink-3">
+          <label className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-ink-3">
             <span>{t('meet.noiseSuppression')}</span>
             <select
               value={noiseMode}
@@ -539,7 +526,7 @@ export function MeetStatusPanel({
                 }
                 onNoiseModeChange(chosen);
               }}
-              className="rounded border border-line-strong bg-surface px-2 py-1 text-[11px] text-ink focus:border-accent focus:outline-none disabled:opacity-50"
+              className="min-h-10 rounded-full bg-inset px-3 py-1 text-[13px] text-ink  disabled:opacity-50"
             >
               <option value="off">{t('meet.noise.off')}</option>
               <option value="rnnoise">{t('meet.noise.rnnoise')}</option>
@@ -553,25 +540,21 @@ export function MeetStatusPanel({
           </label>
 
           {isHost && df3Status && !df3Status.installed && (
-            <div className="space-y-1.5 border-t border-line pt-2 text-[11px]">
-              <div className="flex items-center justify-between gap-2">
+            <div className="space-y-1.5 border-t border-line pt-2 text-[13px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-ink-3">DeepFilterNet3 Ultra · SHA-256</span>
-                <button
-                  type="button"
+                <Button
                   disabled={df3Busy || df3Status.installing}
                   onClick={() => void handleInstallUltra()}
-                  className="ta-control-shadow inline-flex h-6 items-center gap-1 rounded border border-line-strong bg-surface px-2 text-[10.5px] font-medium text-ink transition hover:bg-surface-hover disabled:opacity-50"
+                  variant="quiet"
                 >
-                  <Download className="h-3 w-3 text-accent-text" />
+                  <Download className="size-4 text-accent-text" />
                   {df3Busy || df3Status.installing ? `${df3Pct}%` : t('meet.noise.ultraInstall')}
-                </button>
+                </Button>
               </div>
               {(df3Busy || df3Status.installing) && (
                 <div className="h-1 w-full overflow-hidden rounded-full bg-surface-active">
-                  <div
-                    className="h-full bg-accent transition-all"
-                    style={{ width: `${Math.max(4, df3Pct)}%` }}
-                  />
+                  <div className="h-full bg-accent " style={{ width: `${Math.max(4, df3Pct)}%` }} />
                 </div>
               )}
             </div>
@@ -580,86 +563,71 @@ export function MeetStatusPanel({
       )}
 
       {onNoiseModeChange && noiseMode && noiseMode !== 'off' && (
-        <p className="text-[10.5px] text-ink-3">
+        <p className="text-[13px] text-ink-3">
           {noiseSupported ? t('meet.noise.hint') : t('meet.noise.unsupported')}
         </p>
       )}
 
       {onToggleCleanIncoming && (
-        <div className="flex items-center justify-between gap-2 border-t border-line pt-2.5 text-[11.5px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 text-[13px]">
           <span className="text-ink-2">{t('meet.cleanIncoming')}</span>
-          <button
-            type="button"
+          <Button
             role="switch"
             aria-checked={cleanIncoming}
             aria-label={t('meet.cleanIncoming')}
             disabled={!noiseSupported}
             onClick={onToggleCleanIncoming}
-            className={`relative h-[18px] w-8 shrink-0 rounded-full border transition disabled:opacity-45 ${
-              cleanIncoming ? 'border-accent bg-accent' : 'border-line-strong bg-surface-active'
-            }`}
+            variant={cleanIncoming ? 'primary' : 'quiet'}
           >
-            <span
-              className={`block h-3 w-3 rounded-full bg-white transition-transform ${
-                cleanIncoming ? 'translate-x-3.5' : 'translate-x-0.5'
-              }`}
-            />
-          </button>
+            {t(cleanIncoming ? 'common.on' : 'common.off')}
+          </Button>
         </div>
       )}
 
       {onTogglePtt && (
-        <div className="flex items-center justify-between gap-2 border-t border-line pt-2.5 text-[11.5px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 text-[13px]">
           <span className="text-ink-2">{t('meet.ptt')}</span>
-          <button
-            type="button"
+          <Button
             role="switch"
             aria-checked={pttEnabled}
             aria-label={t('meet.ptt')}
             onClick={onTogglePtt}
-            className={`relative h-[18px] w-8 shrink-0 rounded-full border transition ${
-              pttEnabled ? 'border-accent bg-accent' : 'border-line-strong bg-surface-active'
-            }`}
+            variant={pttEnabled ? 'primary' : 'quiet'}
           >
-            <span
-              className={`block h-3 w-3 rounded-full bg-white transition-transform ${
-                pttEnabled ? 'translate-x-3.5' : 'translate-x-0.5'
-              }`}
-            />
-          </button>
+            {t(pttEnabled ? 'common.on' : 'common.off')}
+          </Button>
         </div>
       )}
 
       {/* Collapsible Audio & Video Hardware Devices + Live AI Voice Test */}
       <div className="border-t border-line pt-2.5">
-        <button
-          type="button"
+        <Button
           onClick={() => {
             setDevicesOpen((v) => !v);
             void refreshDevices();
           }}
           aria-expanded={devicesOpen}
-          className="flex w-full items-center justify-between text-[11.5px] font-medium text-ink-2 transition hover:text-ink"
+          block
+          variant="ghost"
+          className="justify-between!"
         >
           <span className="inline-flex items-center gap-1.5">
-            <SlidersHorizontal className="h-3.5 w-3.5 text-ink-3" />
+            <SlidersHorizontal className="size-4 text-ink-3" />
             {t('meet.devices')}
           </span>
           <ChevronDown
-            className={`h-3.5 w-3.5 text-ink-3 transition-transform ${
-              devicesOpen ? 'rotate-180' : ''
-            }`}
+            className={`size-4 text-ink-3 transition-transform ${devicesOpen ? 'rotate-180' : ''}`}
           />
-        </button>
+        </Button>
 
         {devicesOpen && (
-          <div className="mt-2.5 space-y-2.5 text-[11px]">
+          <div className="mt-2.5 space-y-2.5 text-[13px]">
             <label className="block space-y-1">
               <span className="text-ink-3">{t('meet.mic')}</span>
               <select
                 value={micDeviceId}
                 onChange={(e) => handleSelectMic(e.target.value)}
-                className="w-full rounded border border-line-strong bg-surface px-2 py-1 text-[11px] text-ink focus:border-accent focus:outline-none"
+                className="w-full min-h-10 rounded-full bg-inset px-3 py-1 text-[13px] text-ink "
               >
                 <option value="">{t('meet.deviceDefault')}</option>
                 {devices.mics.map((d) => (
@@ -675,7 +643,7 @@ export function MeetStatusPanel({
               <select
                 value={camDeviceId}
                 onChange={(e) => handleSelectCam(e.target.value)}
-                className="w-full rounded border border-line-strong bg-surface px-2 py-1 text-[11px] text-ink focus:border-accent focus:outline-none"
+                className="w-full min-h-10 rounded-full bg-inset px-3 py-1 text-[13px] text-ink "
               >
                 <option value="">{t('meet.deviceDefault')}</option>
                 {devices.cams.map((d) => (
@@ -692,7 +660,7 @@ export function MeetStatusPanel({
                 <select
                   value={activeSpeakerId}
                   onChange={(e) => handleSelectSpeaker(e.target.value)}
-                  className="w-full rounded border border-line-strong bg-surface px-2 py-1 text-[11px] text-ink focus:border-accent focus:outline-none"
+                  className="w-full min-h-10 rounded-full bg-inset px-3 py-1 text-[13px] text-ink "
                 >
                   <option value="">{t('meet.deviceDefault')}</option>
                   {devices.speakers.map((d) => (
@@ -707,21 +675,16 @@ export function MeetStatusPanel({
             {/* Self-test mic with live AI noise-suppression loopback + RMS level bar */}
             {!localMeet.micOn && (
               <div className="space-y-1.5 border-t border-line pt-2">
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Button
                     onClick={() => void handleToggleMicTest()}
-                    className={`ta-control-shadow inline-flex h-6 items-center gap-1 rounded border px-2 text-[10.5px] font-medium transition ${
-                      testingMic
-                        ? 'border-accent-border bg-accent-soft text-accent-text'
-                        : 'border-line-strong bg-surface text-ink hover:bg-surface-hover'
-                    }`}
+                    variant={testingMic ? 'primary' : 'quiet'}
                   >
-                    <Headphones className="h-3 w-3" />
+                    <Headphones className="size-4" />
                     {testingMic ? t('meet.stopTest') : t('meet.testMic')}
-                  </button>
+                  </Button>
 
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[10.5px] text-ink-3">
+                  <label className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 text-[13px] text-ink-3">
                     <input
                       type="checkbox"
                       checked={hearSelf}
@@ -732,7 +695,7 @@ export function MeetStatusPanel({
                           void testerRef.current.setMonitorAudio(checked);
                         }
                       }}
-                      className="h-3 w-3 accent-accent"
+                      className="size-4 accent-accent"
                     />
                     {t('meet.hearSelf')}
                   </label>
@@ -740,11 +703,11 @@ export function MeetStatusPanel({
 
                 {testingMic && (
                   <div
-                    title="Microphone input level"
+                    title={t('call.micLevel')}
                     className="h-1.5 w-full overflow-hidden rounded-full bg-surface-active"
                   >
                     <div
-                      className="h-full bg-live transition-[width] duration-75"
+                      className="h-full bg-live "
                       style={{ width: `${Math.max(3, Math.round(micLevel * 100))}%` }}
                     />
                   </div>
@@ -756,7 +719,10 @@ export function MeetStatusPanel({
       </div>
 
       {localMeet.error && (
-        <p className="rounded-md bg-warn-soft px-3 py-2 text-[11px] text-warn-text">
+        <p
+          data-selectable
+          className="rounded-media bg-warn-soft px-3 py-2 text-[13px] text-warn-text"
+        >
           {localMeet.error}
         </p>
       )}
@@ -784,40 +750,37 @@ export function MeetStatusPanel({
         ))}
 
         {!inCall && remotePeers.length === 0 && (
-          <div className="rounded-md border border-dashed border-line-strong bg-inset px-3 py-6 text-center">
+          <div className="px-3 py-6 text-center">
             <Users className="mx-auto h-4.5 w-4.5 text-ink-3" />
-            <p className="mt-2 text-xs font-medium text-ink">No active voice or video</p>
-            <p className="mt-1 text-[11px] text-ink-3">
-              Turn on Mic or Cam above to join the Mini-SFU call (up to {status?.max_peers ?? 6}{' '}
-              peers).
-            </p>
+            <p className="mt-2 text-sm font-medium text-ink">{t('stage.meetEmptyTitle')}</p>
+            <p className="mt-1 text-[13px] text-ink-3">{t('stage.meetEmptyHint')}</p>
           </div>
         )}
       </div>
 
       {/* Hairline Mini-SFU Telemetry */}
-      <div className="divide-y divide-line border-t border-line text-[11.5px]">
-        <div className="flex items-center justify-between py-1.5">
-          <span className="text-ink-3">Mini-SFU peers</span>
-          <span className="font-mono text-ink">
+      <div className="divide-y divide-line border-t border-line text-[13px]">
+        <div className="flex flex-wrap items-center justify-between py-1.5">
+          <span className="text-ink-3">{t('call.people')} · Mini-SFU</span>
+          <span className="tabular-nums text-ink">
             {status?.peer_count ?? 0} / {status?.max_peers ?? 6}
           </span>
         </div>
-        <div className="flex items-center justify-between py-1.5">
-          <span className="text-ink-3">Active tracks</span>
-          <span className="font-mono text-ink">{status?.active_track_count ?? 0}</span>
+        <div className="flex flex-wrap items-center justify-between py-1.5">
+          <span className="text-ink-3">{t('call.tracks')}</span>
+          <span className="tabular-nums text-ink">{status?.active_track_count ?? 0}</span>
         </div>
-        <div className="flex items-center justify-between py-1.5">
-          <span className="text-ink-3">Forwarded RTP</span>
-          <span className="font-mono text-ink">
+        <div className="flex flex-wrap items-center justify-between py-1.5">
+          <span className="text-ink-3">{t('call.packets')}</span>
+          <span className="tabular-nums text-ink">
             {(status?.forwarded_packets ?? 0).toLocaleString()}
           </span>
         </div>
       </div>
 
       {error && (
-        <p className="flex items-center gap-1.5 text-[11px] text-warn-text">
-          <Activity className="h-3 w-3" />
+        <p data-selectable className="flex items-center gap-1.5 text-[13px] text-warn-text">
+          <Activity className="size-4" />
           {error}
         </p>
       )}

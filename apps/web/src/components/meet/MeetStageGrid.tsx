@@ -8,6 +8,7 @@ import {
   type MeetStageParticipant,
   resolveSpotlight,
 } from '../../lib/meetLayout';
+import { Button } from '../ui/Button';
 
 export interface MeetStageGridProps {
   mode: 'grid' | 'spotlight';
@@ -52,15 +53,7 @@ function StageTile({
 
   return (
     <div
-      className={`group relative flex items-center justify-center overflow-hidden rounded-xl border bg-surface transition ${
-        large ? 'min-h-0 flex-1' : 'aspect-video min-h-0 max-h-full w-full'
-      } ${
-        speaking
-          ? 'border-accent ring-2 ring-accent/70'
-          : participant.isSharing
-            ? 'border-live/60 ring-1 ring-live/40'
-            : 'border-line-strong'
-      }`}
+      className={`group relative flex min-w-0 items-center justify-center overflow-hidden rounded-media bg-surface ${large ? 'min-h-0 flex-1' : 'aspect-video min-h-0 max-h-full w-full'} ${speaking ? 'ring-2 ring-accent' : participant.isSharing ? 'ring-2 ring-live' : ''}`}
     >
       {participant.hasVideo ? (
         <video
@@ -73,13 +66,9 @@ function StageTile({
       ) : (
         <div className="flex flex-col items-center justify-center gap-3 p-4">
           <div
-            className={`flex items-center justify-center rounded-full font-semibold tracking-wide transition ${
+            className={`flex items-center justify-center rounded-full font-display font-bold transition-colors duration-150 ease-out ${
               large ? 'h-24 w-24 text-2xl' : 'h-16 w-16 text-lg'
-            } ${
-              speaking
-                ? 'bg-accent text-accent-ink ring-4 ring-accent/35'
-                : 'border border-line-strong bg-surface-active text-ink'
-            }`}
+            } ${speaking ? 'bg-accent text-accent-ink' : 'bg-accent-soft text-accent-text'}`}
           >
             {participantInitials(participant.label)}
           </div>
@@ -87,45 +76,36 @@ function StageTile({
       )}
 
       {participant.isSharing && (
-        <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 rounded-full border border-live/40 bg-dock px-2 py-0.5 text-[10.5px] font-medium text-live-text backdrop-blur-xs">
-          <MonitorUp className="h-3 w-3" />
-          Sharing
+        <span className="ta-chip-glass absolute top-3 left-3 inline-flex max-w-[calc(100%-5rem)] items-center gap-2 rounded-full px-3 py-2 text-[13px]">
+          <MonitorUp size={16} />
+          <span className="truncate" title={t('call.presenting')}>
+            {t('call.presenting')}
+          </span>
         </span>
       )}
-
-      <button
-        type="button"
+      <Button
+        data-touch-ui
+        data-chrome
+        iconOnly
         onClick={onTogglePin}
-        aria-label={pinned ? t('stage.unpin') : t('stage.pin')}
-        title={pinned ? t('stage.unpin') : t('stage.pin')}
-        className={`absolute top-2.5 right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-md border border-line-strong bg-dock text-ink-2 backdrop-blur-xs transition hover:text-ink ${
-          pinned
-            ? 'opacity-100 text-accent-text'
-            : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-        }`}
+        aria-pressed={pinned}
+        title={t(pinned ? 'stage.unpin' : 'stage.pin')}
+        aria-label={t(pinned ? 'stage.unpin' : 'stage.pin')}
+        className={`absolute top-3 right-3 ${pinned ? 'bg-accent-soft! text-accent-text!' : 'opacity-0 group-hover:opacity-100 focus:opacity-100 pointer-coarse:opacity-100'}`}
       >
-        {pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
-      </button>
-
-      <div className="absolute right-2.5 bottom-2.5 left-2.5 flex items-center justify-between gap-2 rounded-lg bg-dock px-2.5 py-1.5 text-xs backdrop-blur-xs">
-        <span className="flex min-w-0 items-center gap-1.5 truncate font-medium text-ink">
-          <span className="truncate">
-            {participant.label}
-            {participant.isSelf ? ' (You)' : ''}
-          </span>
-          {participant.isHost && (
-            <span className="shrink-0 rounded border border-line-strong bg-surface px-1.5 py-0.2 text-[9.5px] font-medium text-ink-2">
-              Host
-            </span>
-          )}
-        </span>
+        {pinned ? <PinOff size={18} /> : <Pin size={18} />}
+      </Button>
+      <div className="ta-chip-glass absolute bottom-3 left-3 flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-full px-3 py-2 text-sm font-medium">
         {participant.hasAudio ? (
-          <Mic
-            className={`h-3.5 w-3.5 shrink-0 ${speaking ? 'text-accent-text' : 'text-live-text'}`}
-          />
+          <Mic size={16} className="shrink-0" />
         ) : (
-          <MicOff className="h-3.5 w-3.5 shrink-0 text-ink-3" />
+          <MicOff size={16} className="shrink-0" />
         )}
+        <span className="truncate" title={participant.label}>
+          {participant.label}
+          {participant.isSelf ? ` (${t('call.you')})` : ''}
+        </span>
+        {participant.isHost && <span className="shrink-0 text-[13px]">· {t('call.host')}</span>}
       </div>
     </div>
   );
@@ -147,36 +127,20 @@ export function MeetStageGrid({
 
   if (participants.length === 0) {
     return (
-      <div className="flex h-full w-full flex-col items-center justify-center p-6 text-center">
-        <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-[#B8C8FF]">
-          <Users className="h-5 w-5" />
-        </div>
-        <h2 className="mt-4 text-[15px] font-semibold tracking-tight text-white">
-          {t('stage.meetEmptyTitle')}
-        </h2>
-        <p className="mt-1 max-w-sm text-xs leading-relaxed text-[#9EA6B4]">
-          {t('stage.meetEmptyHint')}
-        </p>
-        <div className="mt-5 flex items-center gap-2">
+      <div className="mx-4 flex max-w-sm flex-col items-center gap-3 rounded-card bg-surface p-6 text-center">
+        <Users size={20} className="text-accent-text" />
+        <h2 className="font-display text-xl font-bold">{t('stage.meetEmptyTitle')}</h2>
+        <p className="text-sm text-ink-2">{t('stage.meetEmptyHint')}</p>
+        <div className="flex flex-wrap justify-center gap-2">
           {onJoinMic && (
-            <button
-              type="button"
-              onClick={onJoinMic}
-              className="ta-primary-shadow inline-flex h-9 items-center gap-1.5 rounded-md bg-accent px-3.5 text-xs font-medium text-accent-ink transition hover:bg-accent-hover"
-            >
-              <Mic className="h-3.5 w-3.5" />
-              Mic On
-            </button>
+            <Button variant="primary" icon={<Mic size={16} />} onClick={onJoinMic}>
+              {t('call.unmute')}
+            </Button>
           )}
           {onJoinCam && (
-            <button
-              type="button"
-              onClick={onJoinCam}
-              className="ta-control-shadow inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3.5 text-xs font-medium text-ink transition hover:bg-surface-hover"
-            >
-              <Video className="h-3.5 w-3.5" />
-              Cam On
-            </button>
+            <Button icon={<Video size={16} />} onClick={onJoinCam}>
+              {t('call.camOn')}
+            </Button>
           )}
         </div>
       </div>
@@ -192,7 +156,7 @@ export function MeetStageGrid({
   if (mode === 'spotlight') {
     const { primary, strip } = resolveSpotlight(participants, pinnedId, activeSpeakerId);
     return (
-      <div className="flex h-full min-h-0 w-full flex-col gap-3 overflow-hidden p-4 pb-20">
+      <div className="flex h-full min-h-0 w-full flex-col gap-3 overflow-hidden px-4 pt-20 pb-24 lg:pb-36">
         {primary && (
           <StageTile
             participant={primary}
@@ -203,7 +167,7 @@ export function MeetStageGrid({
           />
         )}
         {strip.length > 0 && (
-          <div className="grid shrink-0 grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+          <div className="grid max-h-[38%] shrink-0 grid-cols-2 gap-2.5 overflow-y-auto p-1 sm:grid-cols-3 lg:grid-cols-5">
             {strip.map((peer) => (
               <StageTile
                 key={peer.id}
@@ -228,7 +192,7 @@ export function MeetStageGrid({
         : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 max-w-6xl';
 
   return (
-    <div className="flex h-full min-h-0 w-full items-center justify-center overflow-y-auto p-4 pb-20">
+    <div className="flex h-full min-h-0 w-full items-center-safe justify-center overflow-y-auto px-4 pt-20 pb-24 lg:pb-36">
       <div className={`grid w-full gap-3 ${gridColsClass}`}>
         {participants.map((peer) => (
           <StageTile
