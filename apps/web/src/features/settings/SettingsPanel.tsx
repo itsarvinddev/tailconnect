@@ -106,7 +106,7 @@ export function SettingsPanel({
       ref={top}
       className="w-full max-w-[1300px] shrink-0 px-4 py-5 text-ink [overflow-wrap:anywhere] sm:px-7 sm:py-7 xl:px-9"
     >
-      <h1 className="mb-5 font-display text-[40px] font-bold leading-tight tracking-tight sm:mb-7">
+      <h1 className="mb-7 hidden font-display text-[40px] font-bold leading-tight tracking-tight md:block">
         {t('settings.title')}
       </h1>
       <div className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-6 xl:grid-cols-[15rem_minmax(0,1fr)] xl:gap-9">

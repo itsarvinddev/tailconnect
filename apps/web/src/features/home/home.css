@@ -23,31 +23,3 @@
     transform: none;
   }
 }
-
-/* The shared network tools also appear, unchanged, in the settings screen. */
-.ta-network > section {
-  padding: 0;
-  border: 0;
-}
-.ta-network > section > h2 {
-  display: none;
-}
-.ta-network :is(button, a, input:not([type="checkbox"])) {
-  height: auto;
-  min-height: 44px;
-  padding: 0.5rem 0.875rem;
-}
-.ta-network :is(button, a) {
-  border-radius: var(--radius-control);
-  white-space: normal;
-}
-.ta-network :is(input:not([type="checkbox"]), div[class*="rounded"]) {
-  border-radius: 0.75rem;
-}
-.ta-network :is([class*="text-["], .text-xs) {
-  font-size: 14px;
-}
-.ta-network svg {
-  width: 16px;
-  height: 16px;
-}

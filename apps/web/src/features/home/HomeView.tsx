@@ -262,9 +262,7 @@ export function HomeView(props: HomeViewProps) {
       {panel === 'device' && <DeviceInvites onClose={close} />}
       {panel === 'network' && (
         <Dialog wide title={t('host.networkTools')} onClose={close}>
-          <div className="ta-network">
-            <NetworkToolsPanel onConnectTailcat={props.onConnectTailcat} />
-          </div>
+          <NetworkToolsPanel showTitle={false} onConnectTailcat={props.onConnectTailcat} />
         </Dialog>
       )}
       {panel === 'host' && (
