@@ -222,7 +222,7 @@ export function HomeView(props: HomeViewProps) {
       {page === 'settings' ? (
         <div className="ta-settings">{props.settings}</div>
       ) : (
-        <div className="mx-auto w-full max-w-[608px] space-y-5 px-4 py-4 md:px-6 md:py-6 min-[1100px]:max-w-[1048px] min-[1540px]:max-w-[1768px] min-[1960px]:max-w-[2348px]">
+        <div className="mx-auto w-full max-w-[608px] space-y-5 px-4 py-4 md:px-5 md:py-6 min-[1100px]:max-w-[1200px] min-[1540px]:max-w-[1768px] min-[1960px]:max-w-[2348px]">
           {page === 'home' ? (
             <>
               <div className="md:hidden">{invite}</div>

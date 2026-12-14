@@ -80,7 +80,7 @@ export function AppShell({
           variant="ghost"
           block
           aria-current={page === key ? 'page' : undefined}
-          className={`h-auto! min-h-14 min-w-0 flex-col gap-1! px-1! py-1 text-[13px]! md:flex-row md:justify-start! md:gap-4! md:px-5! md:text-[19px]! ${page === key ? 'bg-accent-soft text-accent-text!' : 'text-ink!'}`}
+          className={`h-auto! min-h-14 min-w-0 flex-col gap-1! px-1! py-1 text-[13px]! md:flex-row md:justify-start! md:gap-4! md:px-5! md:text-[19px]! ${page === key ? 'bg-accent text-accent-ink! hover:bg-accent-hover! hover:text-accent-ink!' : 'text-ink!'}`}
           onClick={() => onNavigate(key)}
         >
           <Icon size={20} strokeWidth={1.75} className="shrink-0" aria-hidden />
@@ -112,7 +112,7 @@ export function AppShell({
     </Button>
   );
   return (
-    <div className="ta-home flex h-dvh flex-col overflow-hidden bg-canvas text-[15px] text-ink md:grid md:grid-cols-[288px_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)]">
+    <div className="ta-home flex h-dvh flex-col overflow-hidden bg-canvas text-[15px] text-ink md:grid md:grid-cols-[288px_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] xl:grid-cols-[324px_minmax(0,1fr)]">
       <aside className="hidden min-h-0 flex-col bg-rail md:flex">
         <MacDragStrip />
         <div className="flex min-h-0 flex-1 flex-col justify-between gap-8 overflow-y-auto px-4 pt-6 pb-7 [html[data-shell=mac]_&]:pt-2">
@@ -132,12 +132,12 @@ export function AppShell({
             aria-haspopup="dialog"
             className="h-auto! min-w-0 justify-start! gap-3! px-3! py-2 text-left"
           >
-            <Monitor size={20} strokeWidth={1.75} className="shrink-0" />
+            <Monitor size={24} strokeWidth={1.75} className="shrink-0" />
             <span className="min-w-0">
-              <span className="block truncate text-base text-ink" title={name}>
+              <span className="block truncate text-lg text-ink" title={name}>
                 {name}
               </span>
-              <span className="flex items-center gap-2 text-sm font-normal">
+              <span className="flex items-center gap-2 text-[15px] font-normal">
                 <span className={`size-2.5 shrink-0 rounded-full ${dot}`} />
                 <span className="truncate">{status}</span>
               </span>

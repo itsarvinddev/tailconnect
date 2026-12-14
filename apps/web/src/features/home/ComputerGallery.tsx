@@ -43,7 +43,7 @@ function ComputerTile({ name, picture, offline, description, details, children }
   const illustration = illustrationFor(name) === 'laptop' ? laptop : monitor;
   return (
     <article className="min-w-0 rounded-card bg-surface shadow-card">
-      <div className="relative aspect-[16/10]">
+      <div className="relative aspect-[7/4]">
         <img
           className={`size-full rounded-media object-cover ${offline ? 'brightness-90' : ''}`}
           src={picture?.url ?? illustration}
@@ -189,7 +189,7 @@ export function ComputerGallery({
   const connectLabel = (id: string, label: string) => (busy === id ? t('home.connecting') : label);
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 md:pb-2">
         <h1 className="hidden font-display text-[40px] leading-[48px] font-bold md:block">
           {t('home.computers')}
         </h1>
