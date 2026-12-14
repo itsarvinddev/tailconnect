@@ -172,6 +172,7 @@ export function PeopleControlPanel({
               aria-label={t('call.requireCode')}
               aria-checked={requirePin}
               disabled={togglingPin}
+              title={togglingPin ? t('common.loading') : undefined}
               onClick={onToggleRequirePin}
               variant={requirePin ? 'primary' : 'quiet'}
             >
@@ -264,6 +265,7 @@ export function PeopleControlPanel({
                     {isMeSharing && myCanBeControlled && (
                       <Button
                         disabled={busyId === member.id}
+                        title={busyId === member.id ? t('common.loading') : undefined}
                         onClick={() => onToggleControl(member.id, !hasControlOfMyScreen)}
                         variant={hasControlOfMyScreen ? 'primary' : 'quiet'}
                       >
@@ -275,6 +277,7 @@ export function PeopleControlPanel({
                     {isMemberSharing && activeSharerCanControl && !canControl && (
                       <Button
                         disabled={controlReqSent}
+                        title={controlReqSent ? t('call.requested') : undefined}
                         onClick={() => onRequestControl(member.id, member.display_name)}
                         variant="primary"
                       >
@@ -286,6 +289,7 @@ export function PeopleControlPanel({
                     {isHost && !isMemberHost && (
                       <Button
                         disabled={busyId === member.id}
+                        title={busyId === member.id ? t('common.loading') : undefined}
                         onClick={() => onRevoke(member.id)}
                         variant="ghost"
                       >

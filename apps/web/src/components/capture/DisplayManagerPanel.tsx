@@ -126,9 +126,21 @@ export function DisplayManagerPanel() {
         </p>
       )}
       {notice && (
-        <p role="status" data-selectable className="text-[13px] text-ink-2">
-          {notice}
-        </p>
+        <div role="status" className="space-y-2 text-sm text-ink-2">
+          {!status && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{t('host.displayQueryFailed')}</span>
+              <Button disabled={busy} onClick={() => void refresh()}>
+                {t('common.retry')}
+              </Button>
+            </div>
+          )}
+          {(status || notice !== t('host.displayQueryFailed')) && (
+            <p data-selectable className="text-[13px]">
+              {notice}
+            </p>
+          )}
+        </div>
       )}
       {action && (
         <div className="space-y-3 border-t border-line pt-3">

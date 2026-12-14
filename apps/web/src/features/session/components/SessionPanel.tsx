@@ -33,7 +33,7 @@ export function SessionPanel({ title, onClose, children }: PanelProps) {
       className="absolute inset-0 z-40 flex min-h-0 flex-col overflow-hidden bg-surface text-sm text-ink shadow-dock [overflow-wrap:anywhere] sm:inset-auto sm:top-4 sm:right-4 sm:bottom-32 sm:w-[360px] sm:rounded-card"
     >
       <div className="flex shrink-0 items-center justify-between gap-2 px-5 py-3">
-        <h2 className="font-display text-xl font-bold">{title}</h2>
+        <h2 className="font-display text-xl font-bold tabular-nums">{title}</h2>
         <Button
           variant="ghost"
           iconOnly
@@ -75,7 +75,7 @@ export function SessionDialog({
       className="m-auto max-h-[95dvh] w-[min(420px,92vw)] space-y-4 overflow-y-auto rounded-card bg-surface p-6 text-sm text-ink shadow-dock backdrop:bg-stage/70"
     >
       <div className="flex items-center justify-between gap-2">
-        <h2 className="font-display text-xl font-bold">{title}</h2>
+        <h2 className="font-display text-xl font-bold tabular-nums">{title}</h2>
         <Button
           variant="ghost"
           iconOnly

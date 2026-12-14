@@ -51,6 +51,11 @@
   padding-inline: 12px;
 }
 
+.session-stage [data-compact] .dock-end {
+  width: 64px;
+  height: 64px;
+}
+
 .session-stage [data-compact] .dock-label {
   display: none;
 }
@@ -123,14 +128,14 @@
 }
 
 @media (pointer: coarse) {
-  .session-stage :is(button, select):enabled,
-  .session-stage :is(button, select):disabled {
+  .session-stage :is(button, select, input[type="number"], a[download]) {
     min-height: 44px;
     min-width: 44px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .session-stage [data-chrome],
   .session-stage *,
   .session-stage *::before,
   .session-stage *::after {

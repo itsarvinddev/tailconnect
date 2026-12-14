@@ -183,6 +183,7 @@ export function ChatSidebar({
                   )}
                   <div className="min-w-0">
                     <p
+                      data-selectable
                       title={att.file.name}
                       className="truncate tabular-nums text-[13px] font-semibold text-ink"
                     >

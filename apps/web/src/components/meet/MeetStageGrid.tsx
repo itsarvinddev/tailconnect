@@ -167,7 +167,7 @@ export function MeetStageGrid({
           />
         )}
         {strip.length > 0 && (
-          <div className="grid max-h-[38%] shrink-0 grid-cols-2 gap-2.5 overflow-y-auto p-1 sm:grid-cols-3 lg:grid-cols-5">
+          <div className="grid max-h-[38%] shrink-0 grid-cols-[repeat(auto-fit,minmax(min(100%,17rem),1fr))] justify-items-center gap-2.5 overflow-y-auto p-1 [&>*]:max-w-72">
             {strip.map((peer) => (
               <StageTile
                 key={peer.id}

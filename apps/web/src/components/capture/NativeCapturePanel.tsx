@@ -339,6 +339,15 @@ export function NativeCapturePanel() {
       <div className="space-y-2">
         <Button
           disabled={busy || (!canStop && (!status?.capture_ready || !selectedAvailable))}
+          title={
+            busy
+              ? t('common.loading')
+              : !canStop && !status?.capture_ready
+                ? t('call.noCapture')
+                : !canStop && !selectedAvailable
+                  ? t('call.select')
+                  : undefined
+          }
           onClick={() => void (canStop ? stop() : startWith(displayId))}
           variant="primary"
           block

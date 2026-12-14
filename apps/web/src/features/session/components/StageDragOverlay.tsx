@@ -81,6 +81,7 @@ export function StageDragOverlay({
         <div
           role="status"
           className="absolute max-w-[16rem] truncate ta-glass rounded-full px-3 py-2 text-sm font-medium text-ink"
+          title={windowBadgeText}
           style={{ left: windowBadge.left + 14, top: windowBadge.top + 18 }}
         >
           {windowBadgeText}

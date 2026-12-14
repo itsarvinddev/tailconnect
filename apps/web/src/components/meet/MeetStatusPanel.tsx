@@ -534,7 +534,7 @@ export function MeetStatusPanel({
               <option value="gtcrn">{t('meet.noise.gtcrn')}</option>
               <option value="ultra" disabled={!isHost && !df3Status?.installed}>
                 {t('meet.noise.ultra')}
-                {!df3Status?.installed ? (isHost ? ' (+22 MB)' : ' (Host)') : ''}
+                {!df3Status?.installed ? (isHost ? ' (+22 MB)' : ` (${t('call.host')})`) : ''}
               </option>
             </select>
           </label>

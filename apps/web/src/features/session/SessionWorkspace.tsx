@@ -1652,7 +1652,7 @@ export function SessionWorkspace({
   const panelLabels = {
     activity: t('call.activity'),
     files: t('call.files'),
-    people: t('call.people'),
+    people: `${t('call.people')} (${roomMembers.length})`,
     capture: t('call.capture'),
     displays: t('call.displays'),
     services: t('call.services'),
@@ -1672,7 +1672,11 @@ export function SessionWorkspace({
       <SessionHeader
         name={(activeSharerId === 'p_host' && viewerSession?.remoteHostLabel) || activeSharerName}
         waiting={waitingForApproval}
-        meeting={hostRoom?.title || t('call.meeting')}
+        meeting={
+          isDirectRemote && !activeSharerId && stageView === 'screen'
+            ? t(isHost ? 'session.remoteSession' : 'session.waitingForHost')
+            : hostRoom?.title || t('call.meeting')
+        }
         sharing={isMeSharing}
         viewing={stageView === 'screen' && isSomeoneElseSharing}
         connecting={
@@ -2172,7 +2176,9 @@ export function SessionWorkspace({
                     : undefined
                 }
                 selfLabel={
-                  isHost ? (hostRoom?.host_name ?? 'Host') : viewerSession?.displayName || 'Viewer'
+                  isHost
+                    ? (hostRoom?.host_name ?? t('call.host'))
+                    : viewerSession?.displayName || t('call.you')
                 }
                 localMeet={meetLocal}
                 remotePeers={meetPeers}
