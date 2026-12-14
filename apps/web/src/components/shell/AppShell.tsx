@@ -164,7 +164,11 @@ export function AppShell({
           {resume}
         </div>
       </header>
-      <main key={page} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+      {/* In the Mac window the top 28px belong to the title bar, which drags the window. */}
+      <main
+        key={page}
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto md:[html[data-shell=mac]_&]:pt-2"
+      >
         {children}
       </main>
       <div className="shrink-0 bg-rail px-2 pt-1 pb-[max(4px,env(safe-area-inset-bottom))] md:hidden">
