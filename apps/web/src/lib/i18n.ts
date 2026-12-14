@@ -31,13 +31,19 @@ export function loadHostTranslations(): Promise<void> {
   hostTranslationsLoading ??= Promise.all([
     import('../locales/hostFeatures'),
     import('../locales/homeTranslations'),
+    import('../locales/settingsTranslations'),
   ])
-    .then(([{ hostTranslations }, { homeTranslations }]) => {
+    .then(([{ hostTranslations }, { homeTranslations }, { settingsTranslations }]) => {
       for (const code of Object.keys(hostTranslations) as Array<keyof typeof hostTranslations>) {
         Object.assign(DICTS[code], hostTranslations[code]);
       }
       for (const code of Object.keys(homeTranslations) as Array<keyof typeof homeTranslations>) {
         Object.assign(DICTS[code], homeTranslations[code]);
+      }
+      for (const code of Object.keys(settingsTranslations) as Array<
+        keyof typeof settingsTranslations
+      >) {
+        Object.assign(DICTS[code], settingsTranslations[code]);
       }
     })
     .catch((err: unknown) => {

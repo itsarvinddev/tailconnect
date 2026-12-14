@@ -9,9 +9,11 @@
  * Placeholders use `{name}` syntax and are substituted by `t(key, vars)`.
  */
 import { homeEn } from './homeEn';
+import { settingsEn } from './settingsEn';
 
 export const en = {
   ...homeEn,
+  ...settingsEn,
   // ── Shared chrome ────────────────────────────────────────────────────────
   'common.copy': 'Copy',
   'common.copied': 'Copied!',
