@@ -22,7 +22,8 @@
 }
 
 .session-stage .dock-end {
-  padding-inline: 10px;
+  padding-inline: 4px;
+  width: 88px;
   min-width: 88px;
   height: 88px;
 }
@@ -67,6 +68,7 @@
 
   .session-stage [role="toolbar"] .dock-end {
     min-width: 58px;
+    width: 58px;
     height: 58px;
   }
 
@@ -74,12 +76,46 @@
     display: none;
   }
 
+  .session-stage [role="toolbar"] .dock-badge {
+    top: -1px;
+    right: 0;
+    min-width: 17px;
+    padding-inline: 2px;
+    line-height: 17px;
+  }
+
   .session-stage aside {
     bottom: 84px;
   }
 }
 
+@media (min-width: 640px) and (max-width: 1023px) {
+  .session-stage:has(.touch-mode) .session-notices {
+    top: 8rem;
+  }
+}
+
 @media (max-width: 639px) {
+  .session-stage [role="toolbar"] {
+    max-width: calc(100% - 12px);
+    gap: 6px;
+  }
+
+  .session-stage [role="toolbar"] > div {
+    padding: 4px;
+    gap: 0;
+  }
+
+  .session-stage [role="toolbar"] .dock-end {
+    width: 52px;
+    min-width: 52px;
+    height: 52px;
+  }
+
+  .session-stage:has(.touch-mode > button + button) .session-notices {
+    top: 11rem;
+  }
+
   .session-stage aside {
     bottom: 0;
     padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);

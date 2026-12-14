@@ -18,7 +18,6 @@ import { StatsHud } from '../../components/hud/StatsHud';
 import { MeetStageGrid } from '../../components/meet/MeetStageGrid';
 import { MeetAudioRenderer, MeetStatusPanel } from '../../components/meet/MeetStatusPanel';
 import { AnnotationCanvas } from '../../components/session/AnnotationCanvas';
-import { ShortcutSheetDialog } from '../../components/session/ShortcutSheetDialog';
 import { hostPlatformFromOS } from '../../components/touch/keyLabels';
 import { RemoteTouchLayer } from '../../components/touch/RemoteTouchLayer';
 import { defaultActorColor } from '../../lib/annotations';
@@ -60,9 +59,11 @@ import { SessionBanners } from './components/SessionBanners';
 import { SessionHeader } from './components/SessionHeader';
 import { SessionOptions } from './components/SessionOptions';
 import { SessionPanel } from './components/SessionPanel';
+import { ShortcutSheetDialog } from './components/ShortcutSheetDialog';
 import { StageDragOverlay } from './components/StageDragOverlay';
 import {
   EmptyScreenStage,
+  LocalControlHud,
   LocalShareStageOverlay,
   RemoteScreenIndicators,
 } from './components/StageStatusOverlays';
@@ -1680,10 +1681,12 @@ export function SessionWorkspace({
         waiting={waitingForApproval}
         meeting={hostRoom?.title || t('call.meeting')}
         sharing={isMeSharing}
-        viewing={isSomeoneElseSharing}
-        connecting={connecting || (isSomeoneElseSharing && !remoteVideoReady)}
+        viewing={stageView === 'screen' && isSomeoneElseSharing}
+        connecting={
+          connecting || (stageView === 'screen' && isSomeoneElseSharing && !remoteVideoReady)
+        }
         reconnecting={connecting && ['failed', 'disconnected'].includes(activeSnap.connectionState)}
-        controlling={canControl && annotationTool === 'off'}
+        controlling={remoteControlKeyCapture}
         link={link}
         requirePin={isHost && hostRoom && !isDirectRemote ? requirePin : undefined}
         recordingSec={isRecording ? recordingSec : null}
@@ -1697,8 +1700,20 @@ export function SessionWorkspace({
       />
       <div
         data-touch-ui
-        className="absolute top-20 max-sm:top-32 left-1/2 z-30 max-h-[45%] w-[min(520px,94vw)] -translate-x-1/2 space-y-2 overflow-y-auto rounded-card empty:hidden"
+        className="session-notices absolute top-20 max-sm:top-32 left-1/2 z-30 max-h-[45%] w-[min(520px,94vw)] -translate-x-1/2 space-y-2 overflow-y-auto rounded-card empty:hidden"
       >
+        {stageView === 'screen' && isMeSharing && !isSomeoneElseSharing && anyControlGranted && (
+          <LocalControlHud
+            isDirectRemote={isDirectRemote}
+            inAppHudHidden={inAppHudHidden}
+            inAppHudSec={inAppHudSec}
+            myGrantedControllers={myGrantedControllers}
+            roomMembers={roomMembers}
+            onSetHudHidden={setInAppHudHidden}
+            onClearAnnotations={handleClearAnnotations}
+            onPanicCut={() => void handlePanicCut()}
+          />
+        )}
         <SessionBanners
           isHost={isHost}
           isMeSharing={isMeSharing}
@@ -1866,18 +1881,11 @@ export function SessionWorkspace({
               <LocalShareStageOverlay
                 isHost={isHost}
                 anyControlGranted={anyControlGranted}
-                inAppHudHidden={inAppHudHidden}
-                inAppHudSec={inAppHudSec}
-                myGrantedControllers={myGrantedControllers}
-                roomMembers={roomMembers}
                 otherMembersCount={otherMembers.length}
                 myCanBeControlled={myCanBeControlled}
                 hasLocalPreviewStream={Boolean(localSharePreviewStream)}
                 nativeCapture={nativeCapture}
                 localDaemonStatus={localDaemonStatus}
-                onSetHudHidden={setInAppHudHidden}
-                onClearAnnotations={handleClearAnnotations}
-                onPanicCut={() => void handlePanicCut()}
                 onToggleControlAction={handleToggleControlAction}
                 onSwitchDisplay={() => setDrawer('capture')}
                 onStopShare={() => handleStopMyScreenShare(true)}

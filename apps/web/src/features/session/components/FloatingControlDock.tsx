@@ -240,7 +240,7 @@ export function FloatingControlDock({
             disabled={shareStarting}
             onClick={onToggleShare}
           />
-          {isMeSharing && otherMembersCount > 0 && myCanBeControlled && (
+          {isMeSharing && (anyControlGranted || (otherMembersCount > 0 && myCanBeControlled)) && (
             <Action
               icon={MousePointer2}
               label={t(anyControlGranted ? 'call.stopControl' : 'call.allow')}
@@ -498,6 +498,7 @@ export function Action({
       aria-pressed={active}
       title={hint}
       aria-label={hint}
+      aria-description={badge ? String(badge) : undefined}
       onClick={onClick}
       disabled={disabled}
       className={`relative ${menu ? 'w-full justify-start! text-left whitespace-normal! h-auto! min-h-10 py-2' : 'dock-action'} ${end ? 'dock-end' : active ? 'bg-accent-soft text-accent-text!' : 'text-ink!'}`}
@@ -514,7 +515,7 @@ export function Action({
           className={
             menu
               ? 'ml-auto tabular-nums'
-              : 'absolute top-0.5 right-1.5 min-w-5 rounded-full bg-accent px-1 text-[13px] tabular-nums text-accent-ink'
+              : 'dock-badge absolute top-0.5 right-1.5 min-w-5 rounded-full bg-accent px-1 text-[13px] tabular-nums text-accent-ink'
           }
         >
           {badge}

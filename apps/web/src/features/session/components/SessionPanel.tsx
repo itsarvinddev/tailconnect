@@ -50,7 +50,12 @@ export function SessionPanel({ title, onClose, children }: PanelProps) {
 }
 
 // Native modal focus containment also works inside the browser fullscreen element.
-export function SessionDialog({ title, onClose, children }: PanelProps) {
+export function SessionDialog({
+  title,
+  onClose,
+  children,
+  lightDismiss = false,
+}: PanelProps & { lightDismiss?: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const el = dialog.current;
@@ -61,6 +66,7 @@ export function SessionDialog({ title, onClose, children }: PanelProps) {
     <dialog
       data-touch-ui
       ref={dialog}
+      closedby={lightDismiss ? 'any' : 'closerequest'}
       aria-label={title}
       onCancel={(event) => {
         event.preventDefault();

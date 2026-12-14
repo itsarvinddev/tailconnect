@@ -391,7 +391,7 @@ export function RemoteTouchLayer({
       <div
         data-touch-ui
         data-chrome
-        className="absolute top-4 right-4 z-30 flex max-w-[94%] flex-wrap justify-end gap-1.5 max-lg:top-[4.25rem] max-lg:right-3"
+        className="touch-mode absolute top-4 right-4 z-30 flex max-w-[94%] flex-wrap justify-end gap-1.5 max-lg:top-[4.25rem] max-lg:right-3 max-sm:max-w-[38vw] max-sm:flex-col-reverse max-sm:items-end"
       >
         {isZoomed(zoom) && (
           <Button
@@ -399,7 +399,7 @@ export function RemoteTouchLayer({
               event.preventDefault();
               commitZoom(IDENTITY_ZOOM);
             }}
-            className="ta-glass min-h-11 tabular-nums"
+            className="ta-glass min-h-11 max-sm:max-w-full max-sm:h-auto! max-sm:px-3 max-sm:whitespace-normal! tabular-nums"
           >
             {Math.round(zoom.scale * 100)}% · {t('session.zoomReset')}
           </Button>
@@ -414,7 +414,7 @@ export function RemoteTouchLayer({
               return next;
             });
           }}
-          className="ta-glass min-h-11"
+          className="ta-glass min-h-11 max-sm:max-w-full max-sm:h-auto! max-sm:px-3 max-sm:whitespace-normal!"
         >
           {mode === 'trackpad' ? t('touch.mode.trackpad') : t('touch.mode.direct')}
         </Button>

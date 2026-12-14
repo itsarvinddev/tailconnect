@@ -137,7 +137,9 @@ export function NativeCapturePanel() {
                 : t('call.presenting')
               : recovering
                 ? t('call.displayWaiting')
-                : t('call.select')}
+                : displays.length
+                  ? t('call.select')
+                  : null}
           </span>
         </div>
 
@@ -214,7 +216,7 @@ export function NativeCapturePanel() {
           </>
         ) : (
           <div className="py-4 text-center text-[13px] text-ink-3">
-            {status?.display_server === 'quartz' ? t('call.noDisplay') : t('common.loading')}
+            {status ? t('call.noDisplay') : t('common.loading')}
           </div>
         )}
       </div>

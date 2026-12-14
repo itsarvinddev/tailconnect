@@ -56,7 +56,7 @@ export function QrInviteDialog({
   if (!open) return null;
 
   return (
-    <SessionDialog title={t('share.qrTitle')} onClose={onClose}>
+    <SessionDialog lightDismiss title={t('share.qrTitle')} onClose={onClose}>
       {shareIpUrl && (
         <div className="flex flex-wrap justify-center gap-2">
           <Button

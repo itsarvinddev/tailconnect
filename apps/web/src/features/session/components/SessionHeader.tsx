@@ -53,7 +53,7 @@ export function SessionHeader({
     <header
       data-touch-ui
       data-chrome
-      className="absolute top-4 left-5 z-30 flex max-w-[calc(100%-2.5rem)] flex-wrap items-center gap-2 max-sm:top-3 max-sm:left-3 max-sm:max-w-[calc(100%-1.5rem)]"
+      className="absolute top-4 left-5 z-30 flex max-w-[calc(100%-2.5rem)] items-center gap-2 max-sm:top-3 max-sm:left-3 max-sm:max-w-[calc(100%-1.5rem)]"
     >
       <div className="ta-glass inline-flex min-h-12 min-w-0 max-w-full items-center gap-2.5 rounded-full px-5 text-base font-medium text-ink max-sm:gap-2 max-sm:px-3 max-sm:text-sm">
         <TailAssistLogo size={28} className="shrink-0" />
@@ -88,6 +88,7 @@ export function SessionHeader({
       {requestControl && (
         <Button
           variant="primary"
+          className="max-sm:absolute max-sm:top-14 max-sm:left-0 max-sm:max-w-[53vw] max-sm:h-auto! max-sm:min-h-11 max-sm:px-3 max-sm:whitespace-normal!"
           disabled={requested}
           title={requested ? t('call.requested') : t('call.request')}
           onClick={requestControl}

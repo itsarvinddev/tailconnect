@@ -66,52 +66,111 @@ export function RemoteScreenIndicators({
   );
 }
 
-export interface LocalShareStageOverlayProps {
-  isHost: boolean;
-  anyControlGranted: boolean;
+interface LocalControlHudProps {
+  isDirectRemote: boolean;
   inAppHudHidden: boolean;
   inAppHudSec: number;
   myGrantedControllers: string[];
   roomMembers: MeetParticipant[];
+  onSetHudHidden: (hidden: boolean) => void;
+  onClearAnnotations: () => void;
+  onPanicCut: () => void;
+}
+
+export function LocalControlHud({
+  isDirectRemote,
+  inAppHudHidden,
+  inAppHudSec,
+  myGrantedControllers,
+  roomMembers,
+  onSetHudHidden,
+  onClearAnnotations,
+  onPanicCut,
+}: LocalControlHudProps) {
+  const controllers = myGrantedControllers
+    .map((id) => resolveParticipantLabel(id, roomMembers))
+    .join(', ');
+  return (
+    <div
+      data-touch-ui
+      className="ta-glass mx-auto flex w-fit max-w-full flex-wrap items-center justify-center gap-2 rounded-card p-2 text-sm"
+    >
+      {inAppHudHidden ? (
+        <Button
+          variant="ghost"
+          onClick={() => onSetHudHidden(false)}
+          title={t('call.show')}
+          aria-label={t('call.show')}
+          icon={<Eye size={16} />}
+        >
+          {formatElapsedClock(inAppHudSec)}
+        </Button>
+      ) : (
+        <>
+          <span className="ml-2 size-2 rounded-full bg-warn" />
+          <span className="text-ink-2">
+            {t(isDirectRemote ? 'session.direct' : 'session.remoteSession')}
+          </span>
+          <span data-selectable className="max-w-44 truncate" title={controllers}>
+            {controllers}
+          </span>
+          <span className="tabular-nums text-ink-2">{formatElapsedClock(inAppHudSec)}</span>
+          <Button
+            variant="ghost"
+            iconOnly
+            aria-label={t('annotate.clear')}
+            title={t('annotate.clear')}
+            onClick={onClearAnnotations}
+          >
+            <PenTool size={16} />
+          </Button>
+          <Button
+            variant="ghost"
+            iconOnly
+            aria-label={t('call.hide')}
+            title={t('call.hide')}
+            onClick={() => onSetHudHidden(true)}
+          >
+            <EyeOff size={16} />
+          </Button>
+          <Button variant="primary" title={t('call.panic')} onClick={onPanicCut}>
+            {t('call.stopControl')}
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
+export interface LocalShareStageOverlayProps {
+  isHost: boolean;
+  anyControlGranted: boolean;
   otherMembersCount: number;
   myCanBeControlled: boolean;
   hasLocalPreviewStream: boolean;
   nativeCapture: CaptureStatusResponse | null;
   localDaemonStatus: LocalShareStatusResponse | null;
-  onSetHudHidden: (hidden: boolean) => void;
-  onClearAnnotations: () => void;
-  onPanicCut: () => void;
   onToggleControlAction: () => void;
   onSwitchDisplay: () => void;
   onStopShare: () => void;
 }
 
 /**
- * In-app hideable Remote Control HUD + local native screen share status card
+ * Local native screen share status card
  * rendered on the stage when this participant is sharing their screen.
  */
 export function LocalShareStageOverlay({
   isHost,
   anyControlGranted,
-  inAppHudHidden,
-  inAppHudSec,
-  myGrantedControllers,
-  roomMembers,
   otherMembersCount,
   myCanBeControlled,
   hasLocalPreviewStream,
   nativeCapture,
   localDaemonStatus,
-  onSetHudHidden,
-  onClearAnnotations,
-  onPanicCut,
   onToggleControlAction,
   onSwitchDisplay,
   onStopShare,
 }: LocalShareStageOverlayProps) {
-  const controllers = myGrantedControllers
-    .map((id) => resolveParticipantLabel(id, roomMembers))
-    .join(', ');
   const display = isHost
     ? (nativeCapture?.displays.find((d) => d.id === nativeCapture.active_display_id)?.name ??
       nativeCapture?.active_display_id)
@@ -127,53 +186,6 @@ export function LocalShareStageOverlay({
   const frames = isHost ? nativeCapture?.frames_sent : localDaemonStatus?.frames_sent;
   return (
     <>
-      {anyControlGranted && (
-        <div
-          data-touch-ui
-          className="ta-glass absolute top-20 left-1/2 z-20 flex w-max max-w-[94%] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-card p-2 text-sm"
-        >
-          {inAppHudHidden ? (
-            <Button
-              variant="ghost"
-              onClick={() => onSetHudHidden(false)}
-              title={t('call.show')}
-              aria-label={t('call.show')}
-              icon={<Eye size={16} />}
-            >
-              {formatElapsedClock(inAppHudSec)}
-            </Button>
-          ) : (
-            <>
-              <span className="ml-2 size-2 rounded-full bg-warn" />
-              <span className="max-w-44 truncate" title={controllers}>
-                {controllers}
-              </span>
-              <span className="tabular-nums text-ink-2">{formatElapsedClock(inAppHudSec)}</span>
-              <Button
-                variant="ghost"
-                iconOnly
-                aria-label={t('annotate.clear')}
-                title={t('annotate.clear')}
-                onClick={onClearAnnotations}
-              >
-                <PenTool size={16} />
-              </Button>
-              <Button
-                variant="ghost"
-                iconOnly
-                aria-label={t('call.hide')}
-                title={t('call.hide')}
-                onClick={() => onSetHudHidden(true)}
-              >
-                <EyeOff size={16} />
-              </Button>
-              <Button variant="primary" title={t('call.panic')} onClick={onPanicCut}>
-                {t('call.stopControl')}
-              </Button>
-            </>
-          )}
-        </div>
-      )}
       {!hasLocalPreviewStream && (
         <div className="mx-4 max-h-[60%] max-w-sm space-y-3 overflow-auto rounded-card bg-surface p-6 text-center text-sm shadow-card">
           <MonitorUp size={20} className="mx-auto text-accent-text" />
