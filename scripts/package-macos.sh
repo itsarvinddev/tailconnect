@@ -9,6 +9,7 @@ trap 'printf "macOS packaging failed at line %s (exit %s)\n" "$LINENO" "$?" >&2'
 #
 # Usage: scripts/package-macos.sh <version> <arch: arm64|amd64|universal> [out_dir]
 # Optional signing/notarization env vars (macOS only):
+#   TAILCONNECT_REQUIRE_SIGNING=1  Require Developer ID signing and Apple notarization.
 #   APPLE_SIGN_IDENTITY   e.g. "Developer ID Application: Your Name (TEAMID)"
 #   APPLE_NOTARY_PROFILE  Keychain profile created with `xcrun notarytool store-credentials`
 #   (or APPLE_ID + APPLE_TEAM_ID + APPLE_APP_PASSWORD)
@@ -33,6 +34,12 @@ SHORT_VERSION="${CLEAN_VERSION%%[-+]*}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
+source "$ROOT_DIR/scripts/macos-signing.sh"
+macos_configure_signing "${TAILCONNECT_REQUIRE_SIGNING:-0}"
+if [ "${TAILCONNECT_REQUIRE_SIGNING:-0}" = 1 ] && ! command -v swiftc >/dev/null; then
+  echo "A signed release requires the native Swift app shell." >&2
+  exit 1
+fi
 
 if [ ! -f "apps/desktop/build/icons/tailassist.icns" ]; then
   node scripts/gen-desktop-icons.mjs
@@ -244,113 +251,21 @@ EOF
 fi
 cp LICENSE README.md "$STAGE/"
 
-notarize_path() {
-  local target="$1"
-  if [ -n "${APPLE_NOTARY_PROFILE:-}" ]; then
-    xcrun notarytool submit "$target" --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
-  elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; then
-    xcrun notarytool submit "$target" \
-      --apple-id "$APPLE_ID" \
-      --team-id "$APPLE_TEAM_ID" \
-      --password "$APPLE_APP_PASSWORD" \
-      --wait
-  else
-    return 1
-  fi
-}
-
-SHOULD_NOTARIZE=0
-if [ -n "${APPLE_NOTARY_PROFILE:-}" ] || { [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; }; then
-  SHOULD_NOTARIZE=1
-fi
-
-SIGN_IDENTITY="${APPLE_SIGN_IDENTITY:-}"
-if [ "$(uname -s)" = "Darwin" ] && [ -z "$SIGN_IDENTITY" ] && [ "${TAILASSIST_MAC_ADHOC:-0}" != "1" ]; then
-  # Auto-detect a stable Apple code-signing certificate when the keychain is
-  # unlocked so macOS TCC Accessibility & Screen Recording permissions persist
-  # automatically across every update (ad-hoc builds change CDHash every build).
-  if security show-keychain-info "$HOME/Library/Keychains/login.keychain-db" >/dev/null 2>&1; then
-    SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application/ { print $2; exit }')"
-    if [ -z "$SIGN_IDENTITY" ]; then
-      SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/ { print $2; exit }')"
-    fi
-  else
-    echo "==> Notice: macOS login keychain is locked in this session; unlock it (security unlock-keychain) or run locally on macOS to sign with your persistent Apple certificate." >&2
-  fi
-fi
-
-if [ "$(uname -s)" = "Darwin" ] && [ -n "$SIGN_IDENTITY" ]; then
-  IS_DEVELOPER_ID=0
-  case "$SIGN_IDENTITY" in
-    "Developer ID Application:"*) IS_DEVELOPER_ID=1 ;;
-  esac
-  if [ "$IS_DEVELOPER_ID" = "1" ]; then
-    echo "==> Signing TailConnect.app inner binaries + bundle with Developer ID hardened runtime ($SIGN_IDENTITY)..."
-  else
-    echo "==> Signing TailConnect.app inner binaries + bundle with stable Apple certificate ($SIGN_IDENTITY)..."
-  fi
-  xattr -cr "$APP_DIR"
-  for bin in tailassist-desktop tailassist-agent tailassist-updater tailassist-hid tailassist-display tailassist-unlock-service tailassist-unlock-client TailAssist; do
-    if [ -f "$APP_DIR/Contents/MacOS/$bin" ]; then
-      sign_identifier="$bin"
-      case "$bin" in
-        tailassist-unlock-service) sign_identifier="dev.itsarvind.tailassist.unlock-service" ;;
-        tailassist-unlock-client) sign_identifier="dev.itsarvind.tailassist.unlock-client" ;;
-        TailAssist) sign_identifier="$BUNDLE_ID" ;;
-      esac
-      if [ "$IS_DEVELOPER_ID" = "1" ]; then
-        codesign --force --options runtime --timestamp \
-          --identifier "$sign_identifier" --sign "$SIGN_IDENTITY" \
-          "$APP_DIR/Contents/MacOS/$bin"
-      else
-        codesign --force --timestamp \
-          --identifier "$sign_identifier" --sign "$SIGN_IDENTITY" \
-          "$APP_DIR/Contents/MacOS/$bin"
-      fi
-    fi
-  done
-  if [ "$IS_DEVELOPER_ID" = "1" ]; then
-    codesign --force --options runtime --timestamp \
-      --entitlements apps/desktop/build/darwin/entitlements.plist \
-      --identifier "$BUNDLE_ID" --sign "$SIGN_IDENTITY" \
-      "$APP_DIR"
-  else
-    codesign --force --timestamp \
-      --identifier "$BUNDLE_ID" --sign "$SIGN_IDENTITY" \
-      "$APP_DIR"
-  fi
-  codesign --verify --deep --strict --verbose=2 "$APP_DIR"
-
-  if [ "$SHOULD_NOTARIZE" = "1" ] && [ "$IS_DEVELOPER_ID" = "1" ]; then
-    echo "==> Submitting TailConnect.app to Apple Notarization service..."
-    APP_ZIP="$STAGE/TailConnect-notarize.zip"
-    ditto -c -k --keepParent "$APP_DIR" "$APP_ZIP"
-    notarize_path "$APP_ZIP"
-    rm -f "$APP_ZIP"
-    xcrun stapler staple "$APP_DIR"
-    spctl --assess --type execute --verbose=2 "$APP_DIR"
-  fi
-elif [ "$(uname -s)" = "Darwin" ] && command -v codesign >/dev/null 2>&1; then
-  echo "==> Ad-hoc signing TailConnect.app inner binaries + bundle (no Apple signing identity available; set APPLE_SIGN_IDENTITY for persistent TCC permissions across updates)..."
-  for bin in tailassist-desktop tailassist-agent tailassist-updater tailassist-hid tailassist-display tailassist-unlock-service tailassist-unlock-client TailAssist; do
-    if [ -f "$APP_DIR/Contents/MacOS/$bin" ]; then
-      sign_identifier="$bin"
-      case "$bin" in
-        tailassist-unlock-service) sign_identifier="dev.itsarvind.tailassist.unlock-service" ;;
-        tailassist-unlock-client) sign_identifier="dev.itsarvind.tailassist.unlock-client" ;;
-        TailAssist) sign_identifier="$BUNDLE_ID" ;;
-      esac
-      codesign --force --identifier "$sign_identifier" --sign - \
-        "$APP_DIR/Contents/MacOS/$bin"
-    fi
-  done
-  codesign --force --identifier "$BUNDLE_ID" --sign - "$APP_DIR"
-  codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+if [ "$(uname -s)" = Darwin ]; then
+  macos_sign_app "$APP_DIR" "$BUNDLE_ID" "$STAGE"
 fi
 
 ARCHIVE_BASE="tailassist_${VERSION}_darwin_${ARCH}"
-COPYFILE_DISABLE=1 tar -C "$STAGE" -czf "${OUT_DIR}/${ARCHIVE_BASE}.app.tar.gz" TailAssist.app LICENSE README.md
-echo "==> Wrote ${OUT_DIR}/${ARCHIVE_BASE}.app.tar.gz"
+ARCHIVE="$STAGE/TailConnect.app.tar.gz"
+COPYFILE_DISABLE=1 tar -C "$STAGE" -czf "$ARCHIVE" TailAssist.app LICENSE README.md
+if [ "$(uname -s)" = Darwin ] && [ "$MAC_NOTARIZE" = 1 ]; then
+  # The updater extracts this tarball without AppleDouble metadata. Verify
+  # the exported bundle carries its signature and offline ticket intact.
+  mkdir "$STAGE/unpacked"
+  tar -xzf "$ARCHIVE" -C "$STAGE/unpacked"
+  codesign --verify --deep --strict "$STAGE/unpacked/TailAssist.app"
+  xcrun stapler validate "$STAGE/unpacked/TailAssist.app"
+fi
 
 if [ "$(uname -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1; then
   DMG_STAGE="$STAGE/dmg"
@@ -364,14 +279,10 @@ if [ "$(uname -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1; then
   ln -s /Applications "$DMG_STAGE/Applications"
   DMG_OUT="${OUT_DIR}/${ARCHIVE_BASE}.dmg"
   hdiutil create -volname "TailConnect ${VERSION}" -srcfolder "$DMG_STAGE" \
-    -ov -format UDZO "$DMG_OUT" >/dev/null
-  if [ -n "$SIGN_IDENTITY" ]; then
-    codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_OUT"
-    if [ "$SHOULD_NOTARIZE" = "1" ] && [ "$IS_DEVELOPER_ID" = "1" ]; then
-      echo "==> Notarizing and stapling ${DMG_OUT}..."
-      notarize_path "$DMG_OUT"
-      xcrun stapler staple "$DMG_OUT"
-    fi
-  fi
+    -ov -format UDZO "$STAGE/TailConnect.dmg" >/dev/null
+  macos_sign_dmg "$STAGE/TailConnect.dmg"
+  mv -f "$STAGE/TailConnect.dmg" "$DMG_OUT"
   echo "==> Wrote ${DMG_OUT}"
 fi
+mv -f "$ARCHIVE" "${OUT_DIR}/${ARCHIVE_BASE}.app.tar.gz"
+echo "==> Wrote ${OUT_DIR}/${ARCHIVE_BASE}.app.tar.gz"

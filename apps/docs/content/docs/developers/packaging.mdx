@@ -75,6 +75,34 @@ sha256sum -c SHA256SUMS.txt
 
 Each listed file should report `OK`. The check detects changed bytes. A manifest from the same untrusted source cannot establish who produced a build.
 
+## Verify signed releases
+
+Yuktiv signs the release checksums and the updater manifest separately. The checksum signature covers the exact bytes of the list, including line endings. The app verifies the signature on `update-manifest.json` against its built-in key before it uses any package URL or digest. A custom feed must serve `update-manifest.json.asc` beside the manifest.
+
+For manual verification on Linux, place your package, `tailconnect-release.asc`, `SHA256SUMS.txt` and `SHA256SUMS.txt.asc` together in an empty directory. Check the key against a trusted copy of the Yuktiv fingerprint obtained independently.
+
+```text
+5A30 74A4 E880 12C1 48CE 9AC4 3608 19D7 9500 ADBC
+```
+
+In Bash, run the following from that directory. The temporary keyring isolates the check from other keys on your computer.
+
+```bash
+(
+  set -euo pipefail
+  home=$(mktemp -d)
+  trap 'rm -rf "$home"' EXIT
+  fingerprint=$(gpg --no-options --homedir "$home" --batch --with-colons --show-keys tailconnect-release.asc |
+    awk -F: '$1=="pub"{primary=1} $1=="fpr" && primary{print $10; primary=0}')
+  test "$fingerprint" = 5A3074A4E88012C148CE9AC4360819D79500ADBC
+  gpg --no-options --homedir "$home" --batch --dearmor --output "$home/release.gpg" tailconnect-release.asc
+  gpgv --homedir "$home" --keyring "$home/release.gpg" SHA256SUMS.txt.asc SHA256SUMS.txt
+  sha256sum --strict --check --ignore-missing SHA256SUMS.txt
+)
+```
+
+Look for a good signature and an `OK` line for your exact package. Stop if any step fails or the package is missing from the results. On macOS and Windows, also check the system's publisher and trust prompts.
+
 ## License and source downloads
 
 The desktop app, embedded server and browser client use the [GNU General Public License, version 3 only](https://spdx.org/licenses/GPL-3.0-only.html) (`GPL-3.0-only`). Keep the license and required third-party notices in each package. Earlier builds may carry different terms.
@@ -87,7 +115,7 @@ The standalone signaling and statistics workers use [AGPL version 3 only](https:
 
 The production website build leaves installers out by default. Setting `TAILASSIST_DOWNLOAD_VERSION` selects a matching directory under `dist/` at the repository root. The local development server can discover a complete version automatically.
 
-A complete distribution set has ten artifacts, including the Universal Mac disk image and archive, and two formats for each Linux and Windows architecture. The site checks the expected filenames and hashes against `SHA256SUMS.txt` before including the selected version.
+A complete distribution set has ten artifacts, including the Universal Mac disk image and archive, and two formats for each Linux and Windows architecture. The production build needs `gpg` and `gpgv`. It verifies the signature on `SHA256SUMS.txt` and checks the expected filenames and hashes before including the selected version.
 
 Set `VITE_TAILASSIST_SOURCE_URL` to a public HTTPS link to the reviewed source for the selected version. The site displays the link alongside the installers. It does not create or upload a source archive.
 

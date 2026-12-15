@@ -82,7 +82,15 @@ function Demo({ computer }: { computer: Computer }) {
   );
 }
 
-function Downloads({ version, sourceUrl }: { version: string; sourceUrl?: string }) {
+function Downloads({
+  version,
+  sourceUrl,
+  signedChecksums,
+}: {
+  version: string;
+  sourceUrl?: string;
+  signedChecksums?: boolean;
+}) {
   const href = (suffix: string) => `/downloads/${filename(version, suffix)}`;
   if (sourceUrl) {
     const url = new URL(sourceUrl);
@@ -145,6 +153,16 @@ function Downloads({ version, sourceUrl }: { version: string; sourceUrl?: string
           <a href="/downloads/SHA256SUMS.txt" download>
             SHA-256 checksums
           </a>
+          {signedChecksums && (
+            <>
+              <a href="/downloads/SHA256SUMS.txt.asc" download>
+                Checksum signature
+              </a>
+              <a href="/downloads/tailconnect-release.asc" download>
+                Yuktiv OpenPGP public key
+              </a>
+            </>
+          )}
         </div>
       </details>
     </>
@@ -154,12 +172,14 @@ function Downloads({ version, sourceUrl }: { version: string; sourceUrl?: string
 interface SiteProps {
   releaseUrl?: string;
   downloadVersion?: string;
+  signedChecksums?: boolean;
   sourceUrl?: string;
 }
 
 function Closing({
   releaseUrl,
   downloadVersion,
+  signedChecksums,
   sourceUrl,
   onDemo,
 }: SiteProps & { onDemo: () => void }) {
@@ -168,7 +188,11 @@ function Closing({
       <section className="closing" id="get" aria-labelledby="get-heading">
         <img loading="lazy" src="/twilight.webp" alt="" />
         {downloadVersion ? (
-          <Downloads version={downloadVersion} sourceUrl={sourceUrl} />
+          <Downloads
+            version={downloadVersion}
+            sourceUrl={sourceUrl}
+            signedChecksums={signedChecksums}
+          />
         ) : (
           <>
             <h2 id="get-heading">
@@ -205,7 +229,7 @@ function Closing({
   );
 }
 
-export function App({ releaseUrl, downloadVersion, sourceUrl }: SiteProps) {
+export function App({ releaseUrl, downloadVersion, sourceUrl, signedChecksums }: SiteProps) {
   const [demo, setDemo] = useState({ computer: 'Home PC' as Computer, visit: 0 });
   function launch(computer: Computer) {
     setDemo((prev) => ({ computer, visit: prev.visit + 1 }));
@@ -235,6 +259,7 @@ export function App({ releaseUrl, downloadVersion, sourceUrl }: SiteProps) {
       </main>
       <Closing
         downloadVersion={downloadVersion}
+        signedChecksums={signedChecksums}
         releaseUrl={releaseUrl}
         sourceUrl={sourceUrl}
         onDemo={() => launch('Home PC')}

@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/itsarvinddev/tailconnect/internal/testutil/releasefeed"
 )
 
 // The package's native test executable also acts as a real detached helper and
@@ -223,7 +224,7 @@ func prepareTestInstall(t *testing.T) (string, *Checker) {
 	archive := testTar(t, testEntry{name: "tailassist-agent", body: string(binary)}, testEntry{name: "tailassist-desktop", body: string(binary)}, testEntry{name: "tailassist-updater", body: string(binary)})
 	digest := sha256.Sum256(archive)
 	name := "tailassist_v2.0.0_linux_" + runtime.GOARCH + ".tar.gz"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := releasefeed.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "manifest.json") {
 			_ = json.NewEncoder(w).Encode(Manifest{SchemaVersion: 1, Version: "2.0.0", Artifacts: map[string]ArtifactInfo{name: {SHA256: hex.EncodeToString(digest[:])}, "tailassist_v2.0.0_linux_" + runtime.GOARCH + ".deb": {SHA256: strings.Repeat("f", 64)}}})
 			return
@@ -236,7 +237,7 @@ func prepareTestInstall(t *testing.T) (string, *Checker) {
 		_, _ = io.Copy(w, bytes.NewReader(archive))
 	}))
 	t.Cleanup(server.Close)
-	return install, NewChecker(Config{CurrentVersion: "1.0.0", ManifestURL: server.URL + "/manifest.json"})
+	return install, NewChecker(Config{CurrentVersion: "1.0.0", ManifestPublicKey: server.PublicKey, ManifestURL: server.URL + "/manifest.json"})
 }
 
 func waitApplyStatus(t *testing.T, install, state string) ApplyStatus {
@@ -364,7 +365,7 @@ func prepareLightTestInstall(t *testing.T, version string) (string, *Checker) {
 		t.Fatal(err)
 	}
 	name := "tailassist_v" + version + "_linux_" + runtime.GOARCH + ".tar.gz"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := releasefeed.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "manifest.json") {
 			_ = json.NewEncoder(w).Encode(Manifest{
 				SchemaVersion: 1,
@@ -376,7 +377,7 @@ func prepareLightTestInstall(t *testing.T, version string) (string, *Checker) {
 		http.Error(w, "unexpected artifact fetch", http.StatusInternalServerError)
 	}))
 	t.Cleanup(server.Close)
-	return install, NewChecker(Config{CurrentVersion: "1.0.0", ManifestURL: server.URL + "/manifest.json"})
+	return install, NewChecker(Config{CurrentVersion: "1.0.0", ManifestPublicKey: server.PublicKey, ManifestURL: server.URL + "/manifest.json"})
 }
 
 func TestApplierStatusRefreshesFromDiskAfterStartup(t *testing.T) {
@@ -425,7 +426,7 @@ func TestStageAndScheduleChecksVersionBeforeDownloadingArtifact(t *testing.T) {
 	}
 	artifactDownloads := 0
 	name := "tailassist_v2.1.0_linux_" + runtime.GOARCH + ".tar.gz"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := releasefeed.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "manifest.json") {
 			_ = json.NewEncoder(w).Encode(Manifest{
 				SchemaVersion: 1,
@@ -440,7 +441,7 @@ func TestStageAndScheduleChecksVersionBeforeDownloadingArtifact(t *testing.T) {
 	}))
 	defer server.Close()
 
-	checker := NewChecker(Config{CurrentVersion: "1.0.0", ManifestURL: server.URL + "/manifest.json"})
+	checker := NewChecker(Config{CurrentVersion: "1.0.0", ManifestPublicKey: server.PublicKey, ManifestURL: server.URL + "/manifest.json"})
 	a := NewApplier(ApplyConfig{Checker: checker, ExecutablePath: filepath.Join(install, "tailassist-agent")})
 	if _, err := a.StageAndSchedule(context.Background(), "2.0.0"); !errors.Is(err, ErrVersionChanged) {
 		t.Fatalf("expected ErrVersionChanged, got %v", err)

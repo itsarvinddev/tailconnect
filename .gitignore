@@ -46,3 +46,14 @@ Thumbs.db
 # Design working files (pictures, references, gate state); DESIGN.md is the record
 /.impeccable/
 /apps/web/.impeccable/
+
+# Private signing material. The public OpenPGP key lives in internal/releasesign.
+*.p12
+*.pfx
+*.keychain-db
+*.p8
+*.rev
+*.key
+*.gpg
+*.asc
+!internal/releasesign/tailconnect-release.asc

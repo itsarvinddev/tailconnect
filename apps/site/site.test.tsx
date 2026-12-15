@@ -52,6 +52,7 @@ test('every desktop build has an architecture-specific installer and portable al
   expect(html).toContain('Try interactive demo');
   expect(html).not.toContain('private preview');
   expect(html).toContain('href="/downloads/SHA256SUMS.txt"');
+  expect(html).not.toContain('.asc"');
   expect(html.match(/aria-label="Download TailConnect for /g)).toHaveLength(5);
   const packages = Array.from(
     html.matchAll(/href="\/downloads\/tailassist_0\.2\.17_([^"]+)"/g),
@@ -69,4 +70,11 @@ test('every desktop build has an architecture-specific installer and portable al
       ]),
     ].sort(),
   );
+});
+
+test('signed releases offer a public key and matching checksum signature', () => {
+  const page = renderToStaticMarkup(<App downloadVersion="0.2.20" signedChecksums />);
+  expect(page).toContain('href="/downloads/SHA256SUMS.txt.asc"');
+  expect(page).toContain('href="/downloads/tailconnect-release.asc"');
+  expect(renderToStaticMarkup(<App signedChecksums />)).not.toContain('/downloads/');
 });

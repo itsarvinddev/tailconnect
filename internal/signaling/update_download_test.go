@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/itsarvinddev/tailconnect/internal/testutil/releasefeed"
 	"github.com/itsarvinddev/tailconnect/internal/updater"
 )
 
@@ -19,7 +20,7 @@ func TestUpdateDownloadAuthenticatesAndVerifiesBeforeResponse(t *testing.T) {
 	digest := sha256.Sum256([]byte(packageData))
 	var hits atomic.Int32
 	var corrupt atomic.Bool
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := releasefeed.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		if strings.HasSuffix(r.URL.Path, "manifest.json") {
 			_ = json.NewEncoder(w).Encode(updater.Manifest{SchemaVersion: 1, Version: "2.0.0", Artifacts: map[string]updater.ArtifactInfo{artifactName: {SHA256: hex.EncodeToString(digest[:])}}})
@@ -32,7 +33,7 @@ func TestUpdateDownloadAuthenticatesAndVerifiesBeforeResponse(t *testing.T) {
 		_, _ = w.Write([]byte(packageData))
 	}))
 	defer upstream.Close()
-	s := &Server{updater: updater.NewChecker(updater.Config{CurrentVersion: "1.0.0", ManifestURL: upstream.URL + "/manifest.json", GOOS: "linux", GOARCH: "amd64"})}
+	s := &Server{updater: updater.NewChecker(updater.Config{CurrentVersion: "1.0.0", ManifestPublicKey: upstream.PublicKey, ManifestURL: upstream.URL + "/manifest.json", GOOS: "linux", GOARCH: "amd64"})}
 	request := func(remote string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "/api/system/update/download", nil)
 		r.RemoteAddr = remote

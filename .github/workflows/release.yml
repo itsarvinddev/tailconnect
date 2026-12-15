@@ -23,11 +23,14 @@ jobs:
       - name: Resolve release version
         id: version
         shell: bash
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="${GITHUB_REF_NAME}"
+          set -euo pipefail
+          TAG="${REQUESTED_TAG:-$GITHUB_REF_NAME}"
+          if ! [[ "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]; then
+            echo "Invalid release version" >&2
+            exit 1
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
@@ -146,9 +149,10 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
           rm -f "$CERT_PATH"
 
-      - name: Package macOS Universal 2 (.dmg + .app.tar.gz) with signing & notarization
+      - name: Package macOS Universal 2 (require notarization when a certificate is configured)
         env:
           TAG: ${{ needs.resolve-tag.outputs.tag }}
+          TAILCONNECT_REQUIRE_SIGNING: ${{ env.HAS_APPLE_CERT == 'true' && '1' || '0' }}
           APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -172,46 +176,26 @@ jobs:
           path: release-artifacts/*
 
   publish-release:
-    name: Publish Draft Multi-Platform Release
+    name: Prepare private draft for signing
     needs: [resolve-tag, build-linux-windows, build-macos-universal]
     runs-on: ubuntu-latest
     steps:
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: downloaded
 
-      - name: Assemble checksums & update manifest
-        env:
-          TAG: ${{ needs.resolve-tag.outputs.tag }}
+      # These digests cover intermediate builds. The offline signing command
+      # creates the update feed only after the platform signatures are final.
+      - name: Assemble candidates and record build digests
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p release-artifacts
           cp downloaded/linux-windows-artifacts/* release-artifacts/
           cp downloaded/macos-artifacts/* release-artifacts/
-          (cd release-artifacts && sha256sum tailassist_* > SHA256SUMS.txt)
-          bun -e '
-            import { readFileSync, writeFileSync } from "node:fs";
-            const tag = process.env.TAG;
-            const lines = readFileSync("release-artifacts/SHA256SUMS.txt", "utf8").trim().split("\n");
-            const artifacts = Object.fromEntries(
-              lines.map((line) => {
-                const [sha256, file] = line.trim().split(/\s+/);
-                return [file, { sha256 }];
-              }),
-            );
-            const manifest = {
-              schema_version: 1,
-              version: tag,
-              published_at: new Date().toISOString(),
-              artifacts,
-            };
-            writeFileSync("release-artifacts/update-manifest.json", JSON.stringify(manifest, null, 2) + "\n");
-          '
+          (cd release-artifacts && sha256sum tailassist_* > BUILD-SHA256SUMS.txt)
+          cat release-artifacts/BUILD-SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Draft GitHub Release
         env:
@@ -222,4 +206,5 @@ jobs:
           gh release create "$TAG" release-artifacts/* \
             --draft \
             --generate-notes \
-            --title "TailConnect ${TAG}"
+            --notes "Private build candidates. Complete platform signing and follow docs/release-signing.md before publication." \
+            --title "TailConnect ${TAG} (pending signing)"

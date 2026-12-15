@@ -10,6 +10,8 @@ VERSION="${1:-0.1.0}"
 ARCH="${2:-amd64}"
 OUT_DIR="${3:-dist}"
 DEB_VERSION="${VERSION#v}"
+# Debian sorts prereleases before their final release with a tilde.
+DEB_VERSION="${DEB_VERSION/-/\~}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -80,7 +82,7 @@ Version: ${DEB_VERSION}
 Section: net
 Priority: optional
 Architecture: ${ARCH}
-Maintainer: TailConnect Maintainers <maintainers@tailassist.dev>
+Maintainer: Yuktiv <maintainers@tailassist.dev>
 Recommends: gstreamer1.0-tools, gstreamer1.0-pipewire, gstreamer1.0-plugins-good, gstreamer1.0-libav, python3-gi, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, ffmpeg, wireplumber, wl-clipboard
 Description: TailConnect remote desktop and meetings over Tailscale and WebRTC
  TailConnect embeds Tailscale (tsnet) and Pion WebRTC into a single binary for

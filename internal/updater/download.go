@@ -27,8 +27,7 @@ var (
 
 // VerifiedArtifact owns a private temporary file containing only verified
 // release bytes. Close removes it and releases the checker's download slot.
-// The SHA-256 is authenticated by the configured HTTPS manifest source; the
-// manifest is not a detached release signature.
+// The digest comes from the publisher-signed update manifest.
 type VerifiedArtifact struct {
 	File    *os.File
 	Name    string

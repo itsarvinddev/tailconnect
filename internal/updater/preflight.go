@@ -254,7 +254,7 @@ func validateWindowsPublisher(ctx context.Context, installed, candidate, mainNam
 		return nil
 	}
 	// A signed installation must retain its Authenticode publisher. Unsigned
-	// portable releases rely on the HTTPS manifest SHA-256 and remain supported;
+	// portable builds rely on the signed manifest and per-package digest.
 	// the updater never requests UAC or touches the elevated service install.
 	pairs, paths, err := collectWindowsVerificationTargets(installed, candidate, mainName, targets)
 	if err != nil || len(pairs) == 0 {

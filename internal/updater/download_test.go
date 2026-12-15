@@ -9,12 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/itsarvinddev/tailconnect/internal/testutil/releasefeed"
 )
 
 const testArtifact = "tailassist_v2.0.0_linux_amd64.deb"
@@ -25,7 +26,7 @@ func downloadTestChecker(t *testing.T, data []byte, digest string, maxBytes int6
 		sum := sha256.Sum256(data)
 		digest = hex.EncodeToString(sum[:])
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := releasefeed.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "manifest.json") {
 			_ = json.NewEncoder(w).Encode(Manifest{SchemaVersion: 1, Version: "v2.0.0", Artifacts: map[string]ArtifactInfo{testArtifact: {SHA256: digest}}})
 			return
@@ -36,7 +37,7 @@ func downloadTestChecker(t *testing.T, data []byte, digest string, maxBytes int6
 		_, _ = w.Write(data)
 	}))
 	t.Cleanup(server.Close)
-	return NewChecker(Config{CurrentVersion: "1.0.0", ManifestURL: server.URL + "/manifest.json", GOOS: "linux", GOARCH: "amd64", MaxArtifactBytes: maxBytes})
+	return NewChecker(Config{CurrentVersion: "1.0.0", ManifestPublicKey: server.PublicKey, ManifestURL: server.URL + "/manifest.json", GOOS: "linux", GOARCH: "amd64", MaxArtifactBytes: maxBytes})
 }
 
 func TestVerifiedDownloadNeverReleasesCorruptOrOversizeBytes(t *testing.T) {

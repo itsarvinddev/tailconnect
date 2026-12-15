@@ -11,6 +11,7 @@ if (root) {
     <App
       releaseUrl={import.meta.env.VITE_TAILASSIST_URL}
       downloadVersion={import.meta.env.TAILASSIST_DOWNLOAD_VERSION}
+      signedChecksums={import.meta.env.TAILASSIST_SIGNED_CHECKSUMS}
       sourceUrl={import.meta.env.VITE_TAILASSIST_SOURCE_URL}
     />
   );

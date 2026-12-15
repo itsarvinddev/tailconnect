@@ -6,6 +6,8 @@ set -euo pipefail
 # plus an NSIS Setup.exe installer when makensis is available.
 #
 # Usage: scripts/package-windows.sh <version> <arch: amd64|arm64> [out_dir]
+# Signing: Git Bash on Windows with WINDOWS_SIGN_THUMBPRINT and the Windows SDK.
+# Alternatively, send the intermediate ZIP and trusted SHA-256 to sign-windows.ps1.
 VERSION="${1:-0.1.0}"
 ARCH="${2:-amd64}"
 OUT_DIR="${3:-dist}"
@@ -13,6 +15,25 @@ CLEAN_VERSION="${VERSION#v}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
+
+SIGN_WINDOWS="${TAILCONNECT_REQUIRE_SIGNING:-0}"
+case "$SIGN_WINDOWS" in
+  0|1) ;;
+  *) echo "TAILCONNECT_REQUIRE_SIGNING must be 0 or 1" >&2; exit 1 ;;
+esac
+if [ -n "${WINDOWS_SIGN_THUMBPRINT:-}" ]; then SIGN_WINDOWS=1; fi
+if [ "$SIGN_WINDOWS" = 1 ]; then
+  if ! [[ "${WINDOWS_SIGN_THUMBPRINT:-}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+    echo "Set WINDOWS_SIGN_THUMBPRINT to the 40-hex certificate thumbprint." >&2
+    exit 1
+  fi
+  for tool in cygpath powershell.exe signtool.exe makensis.exe; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      echo "Missing $tool. Sign in Git Bash on Windows, or run scripts/sign-windows.ps1 on an intermediate ZIP." >&2
+      exit 1
+    fi
+  done
+fi
 
 if [ ! -f "apps/desktop/build/icons/tailassist.ico" ]; then
   node scripts/gen-desktop-icons.mjs
@@ -75,6 +96,13 @@ fi
 
 ARCHIVE_BASE="tailassist_${VERSION}_windows_${ARCH}"
 ABS_OUT="$(cd "$OUT_DIR" && pwd)"
+
+if [ "$SIGN_WINDOWS" = 1 ]; then
+  powershell.exe -NoProfile -NonInteractive -File "$(cygpath -aw scripts/sign-windows.ps1)" \
+    -StageDirectory "$(cygpath -aw "$STAGE")" -PackageName "$ARCHIVE_BASE" \
+    -OutputDirectory "$(cygpath -aw "$ABS_OUT")"
+  exit 0
+fi
 
 if command -v zip >/dev/null 2>&1; then
   (cd "$STAGE" && zip -q -r "${ABS_OUT}/${ARCHIVE_BASE}.zip" .)

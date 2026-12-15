@@ -1,5 +1,5 @@
 // Package updater verifies TailConnect release update manifests
-// (update-manifest.json produced by .github/workflows/release.yml) and picks
+// (update-manifest.json signed by apps/release-sign) and picks
 // the matching OS/architecture package + SHA-256 digest without auto-executing
 // unverified code.
 package updater
@@ -19,14 +19,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/itsarvinddev/tailconnect/internal/releasesign"
 )
 
 // DefaultManifestURL points at the latest GitHub Release update manifest.
 const DefaultManifestURL = "https://github.com/itsarvinddev/tailconnect/releases/latest/download/update-manifest.json"
 
 const (
-	maxManifestBytes = 256 * 1024
-	defaultCacheTTL  = 15 * time.Minute
+	maxSignatureBytes = 16 * 1024
+	maxManifestBytes  = 256 * 1024
+	defaultCacheTTL   = 15 * time.Minute
 )
 
 // ArtifactInfo holds the verified SHA-256 digest for one release artifact.
@@ -34,7 +37,7 @@ type ArtifactInfo struct {
 	SHA256 string `json:"sha256"`
 }
 
-// Manifest mirrors the update-manifest.json schema produced by release.yml.
+// Manifest mirrors the update-manifest.json schema produced by apps/release-sign.
 type Manifest struct {
 	SchemaVersion int                     `json:"schema_version"`
 	Version       string                  `json:"version"`
@@ -58,29 +61,31 @@ type CheckResult struct {
 
 // Config configures an update manifest Checker.
 type Config struct {
-	CurrentVersion   string
-	ManifestURL      string
-	HTTPClient       *http.Client
-	Disabled         bool
-	CacheTTL         time.Duration
-	GOOS             string
-	GOARCH           string
-	MaxArtifactBytes int64 // May lower the 512 MiB hard limit for managed deployments.
-	DownloadTimeout  time.Duration
+	CurrentVersion    string
+	ManifestURL       string
+	ManifestPublicKey string // Compiled trust anchor. Empty selects the embedded publisher key.
+	HTTPClient        *http.Client
+	Disabled          bool
+	CacheTTL          time.Duration
+	GOOS              string
+	GOARCH            string
+	MaxArtifactBytes  int64 // May lower the 512 MiB hard limit for managed deployments.
+	DownloadTimeout   time.Duration
 }
 
 // Checker fetches, validates, and caches TailConnect release update manifests.
 type Checker struct {
-	currentVersion   string
-	manifestURL      string
-	client           *http.Client
-	disabled         bool
-	cacheTTL         time.Duration
-	goos             string
-	goarch           string
-	maxArtifactBytes int64
-	downloadTimeout  time.Duration
-	downloadSlot     chan struct{}
+	currentVersion    string
+	manifestURL       string
+	manifestPublicKey string
+	client            *http.Client
+	disabled          bool
+	cacheTTL          time.Duration
+	goos              string
+	goarch            string
+	maxArtifactBytes  int64
+	downloadTimeout   time.Duration
+	downloadSlot      chan struct{}
 
 	mu     sync.Mutex
 	cached *CheckResult
@@ -96,6 +101,9 @@ func NewChecker(cfg Config) *Checker {
 		if cfg.ManifestURL == "" {
 			cfg.ManifestURL = DefaultManifestURL
 		}
+	}
+	if cfg.ManifestPublicKey == "" {
+		cfg.ManifestPublicKey = releasesign.PublicKey
 	}
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 4 * time.Second}
@@ -117,16 +125,17 @@ func NewChecker(cfg Config) *Checker {
 	}
 	disabled := cfg.Disabled || os.Getenv("TAILASSIST_NO_UPDATE_CHECK") == "1"
 	return &Checker{
-		currentVersion:   cfg.CurrentVersion,
-		manifestURL:      cfg.ManifestURL,
-		client:           cfg.HTTPClient,
-		disabled:         disabled,
-		cacheTTL:         cfg.CacheTTL,
-		goos:             cfg.GOOS,
-		goarch:           cfg.GOARCH,
-		maxArtifactBytes: cfg.MaxArtifactBytes,
-		downloadTimeout:  cfg.DownloadTimeout,
-		downloadSlot:     make(chan struct{}, 1),
+		currentVersion:    cfg.CurrentVersion,
+		manifestURL:       cfg.ManifestURL,
+		manifestPublicKey: cfg.ManifestPublicKey,
+		client:            cfg.HTTPClient,
+		disabled:          disabled,
+		cacheTTL:          cfg.CacheTTL,
+		goos:              cfg.GOOS,
+		goarch:            cfg.GOARCH,
+		maxArtifactBytes:  cfg.MaxArtifactBytes,
+		downloadTimeout:   cfg.DownloadTimeout,
+		downloadSlot:      make(chan struct{}, 1),
 	}
 }
 
@@ -170,33 +179,21 @@ func (c *Checker) fetchArtifact(ctx context.Context, now time.Time, portable boo
 		res.Error = err.Error()
 		return res
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.manifestURL, nil)
+	body, err := c.readMetadata(ctx, c.manifestURL, "manifest", "application/json", maxManifestBytes)
 	if err != nil {
 		res.Error = err.Error()
 		return res
 	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "TailConnect/"+c.currentVersion)
-
-	resp, err := c.sourceClient(false).Do(req)
-	if err != nil {
-		res.Error = fmt.Sprintf("update check offline: %v", err)
-		return res
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		res.Error = fmt.Sprintf("update manifest returned HTTP %d", resp.StatusCode)
-		return res
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxManifestBytes+1))
+	sigURL, _ := url.Parse(c.manifestURL) // validated above
+	sigURL.Path += ".asc"
+	sigURL.RawPath = ""
+	signature, err := c.readMetadata(ctx, sigURL.String(), "signature", "application/octet-stream", maxSignatureBytes)
 	if err != nil {
 		res.Error = err.Error()
 		return res
 	}
-	if len(body) > maxManifestBytes {
-		res.Error = "update manifest exceeds size limit"
+	if err := releasesign.Verify(c.manifestPublicKey, body, signature); err != nil {
+		res.Error = "update manifest signature verification failed"
 		return res
 	}
 
@@ -225,6 +222,31 @@ func (c *Checker) fetchArtifact(ctx context.Context, now time.Time, portable boo
 		res.DownloadURL = deriveDownloadURL(c.manifestURL, artName)
 	}
 	return res
+}
+
+func (c *Checker) readMetadata(ctx context.Context, source, kind, accept string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", accept)
+	req.Header.Set("User-Agent", "TailConnect/"+c.currentVersion)
+	resp, err := c.sourceClient(false).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("update check offline: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("update %s returned HTTP %d", kind, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("update %s exceeds size limit", kind)
+	}
+	return body, nil
 }
 
 // ParseManifest decodes and strictly validates an update-manifest.json payload.

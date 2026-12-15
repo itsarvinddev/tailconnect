@@ -29,6 +29,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Check Apple and Windows signing scripts with test identities
+        run: |
+          bash scripts/macos-signing.test.sh
+          pwsh -NoProfile -File scripts/windows-signing.test.ps1
       - name: Go Vet
         run: go vet ./...
       - name: Go Tests (-race)

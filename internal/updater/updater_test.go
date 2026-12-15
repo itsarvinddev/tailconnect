@@ -3,11 +3,12 @@ package updater
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/itsarvinddev/tailconnect/internal/testutil/releasefeed"
 )
 
 func TestCompareSemver(t *testing.T) {
@@ -31,7 +32,7 @@ func TestCompareSemver(t *testing.T) {
 func TestCheckerFetchesValidatesCachesAndSelectsArtifact(t *testing.T) {
 	var hits atomic.Int32
 	sha := strings.Repeat("a", 64)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := releasefeed.New(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
@@ -49,12 +50,12 @@ func TestCheckerFetchesValidatesCachesAndSelectsArtifact(t *testing.T) {
 	defer srv.Close()
 
 	checker := NewChecker(Config{
-		CurrentVersion: "0.1.0-dev",
-		ManifestURL:    srv.URL + "/releases/latest/download/update-manifest.json",
-		HTTPClient:     srv.Client(),
-		CacheTTL:       time.Minute,
-		GOOS:           "linux",
-		GOARCH:         "amd64",
+		CurrentVersion:    "0.1.0-dev",
+		ManifestPublicKey: srv.PublicKey, ManifestURL: srv.URL + "/releases/latest/download/update-manifest.json",
+		HTTPClient: srv.Client(),
+		CacheTTL:   time.Minute,
+		GOOS:       "linux",
+		GOARCH:     "amd64",
 	})
 
 	res := checker.Check(context.Background(), false)

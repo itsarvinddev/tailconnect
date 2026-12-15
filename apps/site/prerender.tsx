@@ -1,4 +1,5 @@
 // Generate the content from the same components used by the interactive page.
+import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { renderToString } from 'react-dom/server';
 import { loadEnv } from 'vite';
@@ -17,6 +18,7 @@ const markup = renderToString(
   <App
     releaseUrl={VITE_TAILASSIST_URL}
     downloadVersion={TAILASSIST_DOWNLOAD_VERSION}
+    signedChecksums={existsSync('dist/downloads/SHA256SUMS.txt.asc')}
     sourceUrl={VITE_TAILASSIST_SOURCE_URL}
   />,
 );

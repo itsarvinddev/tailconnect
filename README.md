@@ -89,7 +89,13 @@ bun run test:docs
 
 The combined build assembles the Vite home page, Next.js documentation, search index, social images, sitemap and Markdown into `apps/site/dist/`. A docs-only build with `bun run build:docs` writes to `apps/docs/out/`. Keep the [server configuration](apps/site/nginx.conf) and generated `.docs-csp.conf` with the tested website. Pushing a commit does not deploy it.
 
-The development site can discover complete package sets under `dist/<version>/`. A production build only includes installers when `TAILASSIST_DOWNLOAD_VERSION` selects a complete set. It checks all ten artifacts against `SHA256SUMS.txt`. For GPL releases, set `VITE_TAILASSIST_SOURCE_URL` to the HTTPS download for that version's reviewed source. Without a selected version the build shows preview availability or a configured public `VITE_TAILASSIST_URL`.
+The development site can discover complete package sets under `dist/<version>/`. A production build only includes installers when `TAILASSIST_DOWNLOAD_VERSION` selects a complete set. It verifies the Yuktiv signature on `SHA256SUMS.txt` and checks all ten artifacts against those hashes. For GPL releases, set `VITE_TAILASSIST_SOURCE_URL` to the HTTPS download for that version's reviewed source. Without a selected version the build shows preview availability or a configured public `VITE_TAILASSIST_URL`.
+
+### Release signing
+
+The [release signing guide](docs/release-signing.md) covers Linux package verification, Apple notarization and Windows Authenticode. The updater requires a detached signature for `update-manifest.json`, including on custom feeds. Sign the final packages after platform signing. Development builds and draft releases are for testing.
+
+Yuktiv’s [OpenPGP release key](internal/releasesign/tailconnect-release.asc) has fingerprint `5A30 74A4 E880 12C1 48CE 9AC4 3608 19D7 9500 ADBC`.
 
 ### Markdown for AI assistants
 

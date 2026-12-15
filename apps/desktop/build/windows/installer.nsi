@@ -26,6 +26,12 @@ RequestExecutionLevel user
 Icon "${STAGE_DIR}\tailassist.ico"
 UninstallIcon "${STAGE_DIR}\tailassist.ico"
 
+; NSIS creates the uninstaller before embedding it in Setup. Require the
+; signing and verification subprocess to succeed before it can be embedded.
+!ifdef TAILCONNECT_SIGN_SCRIPT
+  !uninstfinalize 'powershell.exe -NoProfile -NonInteractive -File "${TAILCONNECT_SIGN_SCRIPT}" -Uninstaller "%1"' = 0
+!endif
+
 Page directory
 Page instfiles
 UninstPage uninstConfirm
@@ -86,6 +92,7 @@ Section "Install"
   RMDir "$SMPROGRAMS\${APP_DIR}"
 
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "DisplayName" "${APP_NAME}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "Publisher" "Yuktiv"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "DisplayIcon" "$INSTDIR\tailassist.ico"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "InstallLocation" "$INSTDIR"

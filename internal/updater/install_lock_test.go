@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/itsarvinddev/tailconnect/internal/testutil/releasefeed"
 )
 
 func TestInstallLockExcludesConcurrentOwnersAndSurvivesStaleFile(t *testing.T) {
@@ -77,7 +78,7 @@ func TestUpdateDownloadCrashProcess(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		install = filepath.Join(install, "TailAssist.app", "Contents", "MacOS")
 	}
-	a := NewApplier(ApplyConfig{Checker: NewChecker(Config{CurrentVersion: "1.0.0", ManifestURL: manifest}), ExecutablePath: filepath.Join(install, name)})
+	a := NewApplier(ApplyConfig{Checker: NewChecker(Config{CurrentVersion: "1.0.0", ManifestPublicKey: os.Getenv("TAILASSIST_TEST_RELEASE_KEY"), ManifestURL: manifest}), ExecutablePath: filepath.Join(install, name)})
 	if !a.Status().Available {
 		t.Fatalf("subprocess applier unavailable: %+v", a.Status())
 	}
@@ -135,7 +136,7 @@ func TestUpdateLockReleasedWhenProcessDiesDuringDownload(t *testing.T) {
 	started := make(chan struct{})
 	var once sync.Once
 	var retry atomic.Bool
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := releasefeed.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "manifest.json") {
 			_ = json.NewEncoder(w).Encode(Manifest{SchemaVersion: 1, Version: "2.0.0", Artifacts: map[string]ArtifactInfo{artifactName: {SHA256: hex.EncodeToString(digest[:])}}})
 			return
@@ -149,7 +150,7 @@ func TestUpdateLockReleasedWhenProcessDiesDuringDownload(t *testing.T) {
 	}))
 	defer upstream.Close()
 	command := exec.Command(self, "-test.run=^TestUpdateDownloadCrashProcess$")
-	command.Env = append(os.Environ(), "TAILASSIST_UPDATER_CRASH_INSTALL="+install, "TAILASSIST_UPDATER_CRASH_MANIFEST="+upstream.URL+"/manifest.json")
+	command.Env = append(os.Environ(), "TAILASSIST_UPDATER_CRASH_INSTALL="+install, "TAILASSIST_UPDATER_CRASH_MANIFEST="+upstream.URL+"/manifest.json", "TAILASSIST_TEST_RELEASE_KEY="+upstream.PublicKey)
 	var output bytes.Buffer
 	command.Stdout = &output
 	command.Stderr = &output
@@ -176,7 +177,7 @@ func TestUpdateLockReleasedWhenProcessDiesDuringDownload(t *testing.T) {
 		t.Fatal("crash fixture did not retain the lock file")
 	}
 	retry.Store(true)
-	a := NewApplier(ApplyConfig{Checker: NewChecker(Config{CurrentVersion: "1.0.0", ManifestURL: upstream.URL + "/manifest.json"}), ExecutablePath: filepath.Join(binaries, "tailassist-agent"+extension)})
+	a := NewApplier(ApplyConfig{Checker: NewChecker(Config{CurrentVersion: "1.0.0", ManifestPublicKey: upstream.PublicKey, ManifestURL: upstream.URL + "/manifest.json"}), ExecutablePath: filepath.Join(binaries, "tailassist-agent"+extension)})
 	_, err = a.StageAndSchedule(context.Background(), "2.0.0")
 	if errors.Is(err, ErrApplyBusy) || err == nil {
 		t.Fatalf("retry did not reclaim stale lock safely: %v; child output=%s", err, output.String())
