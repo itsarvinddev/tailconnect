@@ -112,9 +112,8 @@ using illustrations and a sample file. It runs independently of the Go agent.
 The artwork responds to scrolling and pointer movement and respects the
 visitor’s reduced motion setting.
 
-Run `bun run build:site` to generate the static website in `apps/site/dist/`.
-Serve this directory at the root of a domain. The build includes pre-rendered
-HTML and local fonts and images.
+Run `bun run build:site` to generate pre-rendered HTML, scripts, fonts and
+images in `apps/site/dist/`. Serve this directory at the root of a domain.
 
 The development site automatically finds the latest complete set of installers
 and archives under `dist/<version>/` at startup. It checks all ten packages
