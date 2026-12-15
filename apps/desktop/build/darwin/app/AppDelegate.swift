@@ -250,12 +250,11 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.minSize = NSSize(width: 920, height: 600)
-        // Sea Glass grounds, so the window never flashes another colour
-        // before the page paints.
+        // Match the Pointer T canvas before the page paints.
         window.backgroundColor = NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor(srgbRed: 0.051, green: 0.133, blue: 0.153, alpha: 1.0)
-                : NSColor(srgbRed: 0.945, green: 0.969, blue: 0.965, alpha: 1.0)
+                ? NSColor(srgbRed: 8.0 / 255, green: 24.0 / 255, blue: 49.0 / 255, alpha: 1.0)
+                : NSColor(srgbRed: 245.0 / 255, green: 248.0 / 255, blue: 1.0, alpha: 1.0)
         }
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -267,13 +266,13 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         <!doctype html>
         <html><head><meta charset="utf-8"><style>
         body{margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;
-        background:#0D2227;color:#F4FAF7;font-family:-apple-system,BlinkMacSystemFont,sans-serif;}
-        .spin{width:28px;height:28px;border:2.5px solid rgba(244,250,247,.16);border-top-color:#A8E9D3;
+        background:#081831;color:#F1F9FF;font-family:-apple-system,BlinkMacSystemFont,sans-serif;}
+        .spin{width:28px;height:28px;border:2.5px solid rgba(241,249,255,.16);border-top-color:#3AF9CE;
         border-radius:50%;animation:s .8s linear infinite;margin-bottom:14px;}
         @keyframes s{to{transform:rotate(360deg)}}
-        p{margin:0;font-size:13px;color:#BCD3CE;}
-        @media (prefers-color-scheme: light){body{background:#F1F7F6;color:#0C2A2B}
-        .spin{border-color:rgba(12,42,43,.14);border-top-color:#07685E}p{color:#375655}}
+        p{margin:0;font-size:13px;color:#C0D2EE;}
+        @media (prefers-color-scheme: light){body{background:#F5F8FF;color:#051935}
+        .spin{border-color:rgba(5,25,53,.14);border-top-color:#124FF5}p{color:#405578}}
         @media (prefers-reduced-motion: reduce){.spin{animation-duration:2.4s}}
         </style></head><body><div class="spin"></div><p>Starting TailAssist…</p></body></html>
         """
@@ -415,7 +414,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         window.isRestorable = false
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 640, height: 400)
-        window.backgroundColor = NSColor(calibratedRed: 0.055, green: 0.063, blue: 0.082, alpha: 1.0)
+        window.backgroundColor = NSColor(srgbRed: 3.0 / 255, green: 10.0 / 255, blue: 23.0 / 255, alpha: 1.0)
         window.delegate = self
         window.contentView = wv
         window.center()

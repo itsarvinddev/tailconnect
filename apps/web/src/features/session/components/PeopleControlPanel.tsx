@@ -7,6 +7,7 @@ import { isMacControlRestricted, macControlLimit } from '../../../lib/hostServic
 import { t } from '../../../lib/i18n';
 import { participantInitials } from '../../../lib/meet';
 import type { MeetLocalState } from '../../../lib/webrtc';
+import type { SessionStatus } from '../sessionHelpers';
 
 export interface PeopleControlPanelProps {
   isHost: boolean;
@@ -15,12 +16,12 @@ export interface PeopleControlPanelProps {
   roomMembers: MeetParticipant[];
   myActorId: string;
   activeSharerId: string;
-  activeSharerName: string;
-  activeSharerCanControl: boolean;
+  target: string;
+  statusKey: SessionStatus;
+  canRequestControl: boolean;
   activeSharerGrants: string[];
   myGrantedControllers: string[];
   isMeSharing: boolean;
-  isSomeoneElseSharing: boolean;
   shareStarting: boolean;
   localDaemonStatus: LocalShareStatusResponse | null;
   localInputReady: boolean;
@@ -32,7 +33,6 @@ export interface PeopleControlPanelProps {
   formattedPin: string;
   meetLocal: MeetLocalState;
   myCanBeControlled: boolean;
-  canControl: boolean;
   busyId: string | null;
   controlReqSent: boolean;
   onStartShare: () => void;
@@ -54,12 +54,12 @@ export function PeopleControlPanel({
   roomMembers,
   myActorId,
   activeSharerId,
-  activeSharerName,
-  activeSharerCanControl,
+  target,
+  statusKey,
+  canRequestControl,
   activeSharerGrants,
   myGrantedControllers,
   isMeSharing,
-  isSomeoneElseSharing,
   shareStarting,
   localDaemonStatus,
   localInputReady,
@@ -71,7 +71,6 @@ export function PeopleControlPanel({
   formattedPin,
   meetLocal,
   myCanBeControlled,
-  canControl,
   busyId,
   controlReqSent,
   onStartShare,
@@ -86,28 +85,22 @@ export function PeopleControlPanel({
   const fullControl = localInputReady && !isMacControlRestricted(controlLimit);
   return (
     <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 pb-5">
-      {/* Screen Share & Control Status Summary */}
-      <div className="space-y-2 text-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-medium text-ink">
-            {isMeSharing
-              ? t('call.sharing')
-              : isSomeoneElseSharing
-                ? t('call.viewing', { name: activeSharerName })
-                : t('call.noShare')}
-          </span>
-          <Button
-            disabled={shareStarting}
-            onClick={() => (isMeSharing ? onStopShare() : onStartShare())}
-            variant="primary"
-          >
-            {t(shareStarting ? 'call.starting' : isMeSharing ? 'call.stopShare' : 'call.share')}
-          </Button>
+      <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+        <div className="min-w-0 flex-1 basis-32 [overflow-wrap:anywhere]">
+          <p className="font-semibold">{target}</p>
+          <p className="mt-1 text-[13px] text-ink-2">{t(statusKey)}</p>
         </div>
+        <Button
+          disabled={shareStarting}
+          onClick={() => (isMeSharing ? onStopShare() : onStartShare())}
+          variant="primary"
+        >
+          {t(shareStarting ? 'call.starting' : isMeSharing ? 'call.stopShare' : 'call.share')}
+        </Button>
       </div>
 
       {/* Local Computer's Remote Input Engine Status (Host A OR Desktop Member B) */}
-      {(isHost || localDaemonStatus !== null) && (
+      {(isHost || (isMeSharing && localDaemonStatus !== null)) && (
         <div className="border-y border-line py-2.5 text-[13px]">
           <div className="flex flex-wrap items-center justify-between">
             <span className="font-medium text-ink">{t('call.localInput')}</span>
@@ -185,17 +178,16 @@ export function PeopleControlPanel({
         </div>
       )}
 
-      {roomMembers.length <= 1 ? (
-        <p className="text-sm text-ink-3">{isHost ? t('call.waiting') : t('session.connected')}</p>
-      ) : (
+      {roomMembers.length > 0 && (
         <div className="space-y-2">
           {roomMembers.map((member) => {
             const isSelf = member.id === myActorId;
             const isMemberHost = member.id === 'p_host' || member.role === 'host';
             const isMemberSharing = activeSharerId === member.id;
             const hasControlOfMyScreen = isMeSharing && myGrantedControllers.includes(member.id);
-            const isControllingActive =
-              Boolean(activeSharerId) && activeSharerGrants.includes(member.id);
+            const controlGranted = isSelf
+              ? statusKey === 'session.controlOn' || statusKey === 'session.controlPaused'
+              : Boolean(activeSharerId) && activeSharerGrants.includes(member.id);
             const micOn = isSelf ? meetLocal.micOn : Boolean(member.mic_on);
             const camOn = isSelf ? meetLocal.camOn : Boolean(member.cam_on);
 
@@ -207,11 +199,7 @@ export function PeopleControlPanel({
                       {participantInitials(member.display_name)}
                       <span
                         className={`absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-rail ${
-                          isMemberSharing
-                            ? 'bg-accent'
-                            : isControllingActive
-                              ? 'bg-warn'
-                              : 'bg-live'
+                          isMemberSharing ? 'bg-accent' : controlGranted ? 'bg-warn' : 'bg-live'
                         }`}
                       />
                     </div>
@@ -238,9 +226,11 @@ export function PeopleControlPanel({
                         <span className="inline-flex items-center gap-1">
                           {isMemberSharing
                             ? t('call.presenting')
-                            : isControllingActive
-                              ? t('call.controllingScreen')
-                              : t('call.inCall')}
+                            : isSelf
+                              ? t(statusKey)
+                              : controlGranted
+                                ? t('session.controlOn')
+                                : t('call.inCall')}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span
@@ -274,7 +264,7 @@ export function PeopleControlPanel({
                       </Button>
                     )}
 
-                    {isMemberSharing && activeSharerCanControl && !canControl && (
+                    {isMemberSharing && canRequestControl && (
                       <Button
                         disabled={controlReqSent}
                         title={controlReqSent ? t('call.requested') : undefined}

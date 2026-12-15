@@ -46,8 +46,35 @@ export interface RoomClosedState {
   secondsLeft: number;
 }
 
+// Use the same access state in the stage and people drawer. A control grant
+// can survive a dropped connection or a switch to annotation mode.
+export function sessionStatus(state: {
+  waiting: boolean;
+  reconnecting: boolean;
+  connecting: boolean;
+  sharing: boolean;
+  controlling: boolean;
+  canControl: boolean;
+  viewing: boolean;
+  waitingForShare: boolean;
+  people: number;
+}) {
+  if (state.waiting) return 'call.requested';
+  if (state.reconnecting) return 'call.reconnecting';
+  if (state.connecting) return 'call.connecting';
+  if (state.sharing) return 'call.sharing';
+  if (state.controlling) return 'session.controlOn';
+  if (state.canControl) return 'session.controlPaused';
+  if (state.viewing) return 'session.viewOnly';
+  if (state.waitingForShare) return 'session.waitingForHost';
+  return state.people <= 1 ? 'call.waiting' : 'call.inCall';
+}
+
+export type SessionStatus = ReturnType<typeof sessionStatus>;
+
 export interface ViewerSessionInfo {
   roomId: string;
+  title?: string;
   participantId: string;
   token: string;
   displayName?: string;

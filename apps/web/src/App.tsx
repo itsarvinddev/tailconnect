@@ -240,7 +240,7 @@ export function App() {
   }, [guestLink, inViewerWindow, primaryRoomId, primaryRoomToken, loadState]);
 
   const pendingTotal = rooms.reduce((sum, room) => sum + (room.closed ? 0 : room.pending_count), 0);
-  const isOffline = health?.status !== 'ok';
+  const isOffline = Boolean(error) || health?.status !== 'ok';
 
   useEffect(() => {
     setApiBasePath(guestLink?.proxyPrefix ?? '');
@@ -684,46 +684,49 @@ export function App() {
     );
   }
 
-  const requests = pendingRequests.map(({ room, participant }) => (
-    <section
-      key={participant.id}
-      className="flex flex-wrap items-center justify-between gap-3 bg-warn-soft px-5 py-3 text-sm"
-    >
-      <div className="min-w-0 flex-1 basis-56 [overflow-wrap:anywhere]">
-        <p className="font-medium">{t('home.request', { name: participant.display_name })}</p>
-        {participant.tailnet_login && (
-          <p data-selectable className="text-ink-2">
-            {participant.tailnet_login}
-          </p>
-        )}
-      </div>
-      <div className="flex flex-wrap gap-2">
-        <Button
-          variant="primary"
-          disabled={!!approvingId}
-          icon={<UserCheck size={16} />}
-          onClick={() => void handleQuickApprove(room.id, participant.id, true)}
-        >
-          {t('home.allow')}
-        </Button>
-        <Button
-          disabled={!!approvingId}
-          onClick={() => void handleQuickApprove(room.id, participant.id, false)}
-        >
-          {t('home.admit')}
-        </Button>
-        <Button
-          variant="ghost"
-          disabled={!!approvingId}
-          className="text-danger-text!"
-          icon={<UserX size={16} />}
-          onClick={() => void handleQuickDecline(room.id, participant.id)}
-        >
-          {t('home.decline')}
-        </Button>
-      </div>
-    </section>
-  ));
+  const requests =
+    !isOffline &&
+    pendingRequests.map(({ room, participant }) => (
+      <section
+        key={participant.id}
+        className="flex flex-wrap items-center justify-between gap-3 bg-warn-soft px-5 py-3 text-sm"
+      >
+        <div className="min-w-0 flex-1 basis-56 [overflow-wrap:anywhere]">
+          <p className="font-semibold">{t('home.request', { name: participant.display_name })}</p>
+          <p className="text-ink-2">{room.title || room.host_name}</p>
+          {participant.tailnet_login && (
+            <p data-selectable className="text-ink-2">
+              {participant.tailnet_login}
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="primary"
+            disabled={!!approvingId}
+            icon={<UserCheck size={16} />}
+            onClick={() => void handleQuickApprove(room.id, participant.id, false)}
+          >
+            {t('home.admit')}
+          </Button>
+          <Button
+            disabled={!!approvingId}
+            onClick={() => void handleQuickApprove(room.id, participant.id, true)}
+          >
+            {t('home.allow')}
+          </Button>
+          <Button
+            variant="ghost"
+            disabled={!!approvingId}
+            className="text-danger-text!"
+            icon={<UserX size={16} />}
+            onClick={() => void handleQuickDecline(room.id, participant.id)}
+          >
+            {t('home.decline')}
+          </Button>
+        </div>
+      </section>
+    ));
   return (
     <Suspense fallback={<ViewLoadingFallback />}>
       <HomeView
@@ -750,8 +753,8 @@ export function App() {
         settings={
           <Suspense fallback={<ViewLoadingFallback />}>
             <SettingsPanel
-              health={health}
-              tailnetStatus={tailnetStatus}
+              health={error ? null : health}
+              tailnetStatus={error ? null : tailnetStatus}
               auditLogs={auditLogs}
               onRefreshHost={loadState}
             />

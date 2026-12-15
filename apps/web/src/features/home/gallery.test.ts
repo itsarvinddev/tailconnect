@@ -7,11 +7,12 @@ import type {
 } from '@tailassist/protocol';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { AppShell } from '../../components/shell/AppShell';
 import { setLocale } from '../../lib/i18n';
 import { homeEn } from '../../locales/homeEn';
 import { homeTranslations } from '../../locales/homeTranslations';
 import { ComputerGallery } from './ComputerGallery';
-import { Invite } from './Invite';
+import { Invite, inviteScope } from './Invite';
 import { Meetings } from './Meetings';
 
 const health = { status: 'ok' } as HealthResponse;
@@ -88,14 +89,14 @@ test('a meeting PIN and invite URL are only offered when the room supplies them'
       createElement(Invite, {
         room: active,
         status,
-        address: 'studio.test',
         actions: null,
         ready: true,
         onOptions() {},
         onQr() {},
       }),
     );
-  expect(invite()).toContain('studio.test');
+  expect(invite()).not.toContain('studio.test');
+  expect(invite()).toContain('Tailnet only');
   expect(invite()).not.toContain('Copy link');
   expect(invite(room)).toContain('887 103');
   expect(invite(room)).toContain('QR code');
@@ -133,4 +134,118 @@ test('every home translation preserves the English substitutions', () => {
       expect(params(dict[key]), `${language}: ${key}`).toEqual(params(homeEn[key]));
     }
   }
+});
+
+test('the computer summary excludes this computer and devices outside the current scope', () => {
+  const html = gallery(
+    { ...peer, tailnet_ips: ['fd::1', '100.64.0.1'], os: 'Linux', direct_addr: 'direct' },
+    { ...peer, id: 'tablet', is_tailassist: false },
+    { ...peer, id: 'me', is_current_machine: true },
+    { ...peer, id: 'away', online: false },
+  );
+  expect(html).toContain('1 of 2 online');
+  expect(html).toContain('Show all devices (3)');
+  expect(html).toContain('Linux · Your device');
+  expect(html).toContain('Direct link');
+  expect(html).toContain('100.64.0.1');
+  expect(html).not.toContain('fd::1');
+  expect(gallery({ ...peer, dns_name: undefined })).toContain('No Tailscale address for Den Linux');
+});
+
+test('host identity owns its address and never reports ready during setup or after a failed refresh', () => {
+  const shell = (setupReady: boolean, error: string | null) =>
+    renderToStaticMarkup(
+      createElement(
+        AppShell,
+        {
+          page: 'home',
+          health,
+          tailnetStatus: status,
+          setupReady,
+          error,
+          onNavigate() {},
+          onComputer() {},
+          pendingTotal: 0,
+          invite: null,
+        },
+        null,
+      ),
+    );
+  expect(shell(true, null)).toContain('studio.test');
+  expect(shell(true, null)).toContain('Ready');
+  expect(shell(false, null)).toContain('Setup needed');
+  expect(shell(false, null)).not.toContain('>Ready<');
+  expect(shell(true, 'offline')).toContain('Offline');
+  expect(shell(true, 'offline')).not.toContain('studio.test');
+});
+
+test('a public invitation requires an active public URL, and local meetings stay local', () => {
+  const publicRoom = { ...room, mode: 'guest_funnel' } as Room;
+  const funnel = { ...status, funnel_active: true, funnel_url: 'https://example.test' };
+  expect(inviteScope(publicRoom, funnel)).toBe('home.public');
+  expect(inviteScope(publicRoom, { ...funnel, funnel_url: undefined })).toBe('home.privateLink');
+  expect(inviteScope(publicRoom, { ...funnel, funnel_active: false })).toBe('home.privateLink');
+  expect(inviteScope({ ...room, mode: 'private_tailnet' }, funnel)).toBe('home.privateLink');
+  expect(inviteScope({ ...room, mode: 'direct_network' }, funnel)).toBe('home.local');
+  expect(inviteScope(publicRoom, null)).toBe('home.unknown');
+});
+
+test('saved computers show their connection history without publishing the address or guessing presence', () => {
+  setLocale('en');
+  const html = renderToStaticMarkup(
+    createElement(ComputerGallery, {
+      health,
+      tailnetStatus: status,
+      peers: [],
+      error: null,
+      tools: null,
+      onInvite() {},
+      onConnectPeer: async () => {},
+      savedTailcatHosts: [
+        {
+          label: 'Workshop',
+          address: 'tc-example-private-address',
+          unattended: true,
+          lastConnectedAt: '2026-01-01T15:00:00Z',
+        },
+      ],
+    }),
+  );
+  expect(html).toContain('Workshop');
+  expect(html).toContain('Last connected');
+  expect(html).toContain('Unattended access');
+  expect(html).not.toContain('tc-example-private-address');
+  expect(html).not.toContain('>Online<');
+  expect(html).not.toContain('>Offline<');
+});
+
+test('a failed refresh suppresses stale availability and meeting actions', () => {
+  const html = renderToStaticMarkup(
+    createElement(ComputerGallery, {
+      health,
+      tailnetStatus: status,
+      peers: [peer],
+      error: 'not available',
+      tools: null,
+      onInvite() {},
+      onConnectPeer: async () => {},
+    }),
+  );
+  expect(html).not.toContain('1 of 1 online');
+  expect(html).not.toContain('>Join<');
+  expect(html).not.toContain('Den Linux');
+  const meetings = renderToStaticMarkup(
+    createElement(Meetings, {
+      health,
+      tailnetStatus: status,
+      rooms: [room],
+      error: 'not available',
+      actions: null,
+      onOpenSession() {},
+      onRefresh: async () => {},
+    }),
+  );
+  expect(meetings).not.toContain('>Open<');
+  expect(meetings).not.toContain('End meeting');
+  expect(meetings).not.toContain('887 103');
 });

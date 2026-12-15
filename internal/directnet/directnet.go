@@ -477,15 +477,27 @@ func serveUnlockPage(w http.ResponseWriter, status int, errMsg string) {
 <title>TailAssist Direct Network Unlock</title>
 <style>
   :root { color-scheme: dark; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0b0e14; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-  main { width: min(360px, calc(100vw - 32px)); padding: 28px; border-radius: 12px; background: #131924; border: 1px solid #263042; box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #081831; color: #f1f9ff; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  main { width: min(360px, calc(100vw - 32px)); padding: 28px; border-radius: 12px; background: #102442; border: 1px solid #2a4263; box-sizing: border-box; }
   h1 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
-  p { margin: 0 0 18px; font-size: 13px; color: #9aa7b8; line-height: 1.45; }
-  label { display: block; margin-bottom: 6px; font-size: 12px; color: #cbd5e1; }
-  input { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; background: #0b0e14; color: #f8fafc; font-size: 14px; box-sizing: border-box; }
-  button { margin-top: 14px; width: 100%; padding: 10px 14px; border: 0; border-radius: 8px; background: #3b82f6; color: #ffffff; font-size: 14px; font-weight: 600; cursor: pointer; }
-  button:hover { background: #2563eb; }
+  p { margin: 0 0 18px; font-size: 13px; color: #c0d2ee; line-height: 1.45; }
+  label { display: block; margin-bottom: 6px; font-size: 12px; color: #c0d2ee; }
+  input { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #738aab; background: #081831; color: #f1f9ff; font-size: 14px; box-sizing: border-box; }
+  button { margin-top: 14px; width: 100%; padding: 10px 14px; border: 0; border-radius: 8px; background: #3af9ce; color: #051935; font-size: 14px; font-weight: 600; cursor: pointer; }
+  button:hover { background: #a0ffe5; }
+  :focus-visible { outline: 2px solid #3af9ce; outline-offset: 2px; }
   .err { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; background: #3b1219; border: 1px solid #7f1d1d; color: #fecaca; font-size: 13px; }
+  @media (prefers-color-scheme: light) {
+    :root { color-scheme: light; }
+    body { background: #f5f8ff; color: #051935; }
+    main { background: #ffffff; border-color: #d3e0ee; }
+    p, label { color: #405578; }
+    input { background: #edf3ff; color: #051935; border-color: #738aab; }
+    button { background: #124ff5; color: #ffffff; }
+    button:hover { background: #1630cd; }
+    :focus-visible { outline-color: #124ff5; }
+    .err { background: #f9eaf0; border-color: #ffbac7; color: #a6193a; }
+  }
 </style>
 </head>
 <body>

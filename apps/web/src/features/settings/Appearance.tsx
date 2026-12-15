@@ -52,6 +52,7 @@ export function Appearance() {
     <SettingsGroup title={t('settings.appearance')}>
       <SettingRow title={t('settings.mode')}>
         <Segmented<ThemePreference>
+          className="@max-[18rem]:[&_svg]:hidden"
           label={t('settings.mode')}
           value={preference}
           onChange={setPreference}

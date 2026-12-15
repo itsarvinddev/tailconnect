@@ -3,16 +3,16 @@ import type { LocaleDict } from './en';
 export const de: LocaleDict = {
   'join.title': 'Besprechung beitreten',
   'join.back': 'Zurück zu den Computern',
-  'join.codeKnown': 'Gib den sechsstelligen Code von {host} ein.',
-  'join.codeAndName': 'Gib deinen Namen und den sechsstelligen Code von {host} ein.',
-  'join.connecting': 'Verbindung zu {host} wird hergestellt…',
-  'join.nameOnly': 'Gib deinen Namen ein, um {host} beizutreten.',
-  'join.theHost': 'dem Gastgeber',
+  'join.codeHelp': 'Falls dir der Code fehlt, frage den Gastgeber.',
+  'join.invalid': 'Diese Einladung ist nicht mehr gültig',
+  'join.unreachable': 'Gastgeber nicht erreichbar',
+  'join.retryHint': 'Prüfe deine Verbindung und ob der Gastgeber online ist.',
+  'join.locked': 'Zu viele Versuche. Warte ein paar Minuten und versuche es erneut.',
   'join.waitingTitle': 'Warten auf Einlass durch den Gastgeber',
   'join.waitingBody': 'Du trittst automatisch bei, sobald der Gastgeber dich einlässt.',
   'join.declinedTitle': 'Der Gastgeber hat abgelehnt oder die Sitzung beendet',
   'join.declinedBody': 'Bitte den Gastgeber um einen neuen Einladungslink.',
-  'join.checking': 'Besprechung wird geprüft…',
+  'join.checking': 'Einladung wird geprüft…',
   'join.joiningAs': 'Beitritt als {name}',
   'join.name': 'Dein Name',
   'join.code': 'Sechsstelliger Code',
@@ -183,6 +183,7 @@ export const de: LocaleDict = {
   'session.dropFilesHint': 'Dateien hier ablegen, um sie jederzeit an den Host zu senden.',
   'session.viewOnly': 'Nur ansehen',
   'session.controlOn': 'Steuerung erlaubt',
+  'session.controlPaused': 'Steuerung pausiert',
   'session.lockedPointerMoved':
     'macOS hat bei gesperrtem Bildschirm eine Zeigerbewegung angenommen. Ob sie auf dem Mac sichtbar war, ist unklar.',
   'session.remoteUnlockNotice':
@@ -280,7 +281,7 @@ export const de: LocaleDict = {
     'ICE verhandelt noch — prüfe, ob UDP zwischen diesem Gerät und dem Host erlaubt ist.',
   'diag.iceUdpFirewallHint':
     'Die Web-UI ist über TCP (:443 / :7443 / :7444) verbunden, aber Live-Desktop-Medien benötigen ephemeres Peer-to-Peer-UDP (udp:*) zwischen Viewer und Host — prüfe restriktive Tailscale-ACL-Grants oder Host-Firewall-UDP-Regeln.',
-  'diag.waitingFrames': 'Peer-Verbindung steht — warte auf das erste Video-Frame.',
+  'diag.waitingFrames': 'Warten auf die Bildschirmfreigabe…',
   'diag.packetsNoDecode':
     'Pakete treffen ein, aber es wird nichts dekodiert — Keyframe wird angefordert.',
   'diag.copyForAI': 'Diagnose für KI kopieren',

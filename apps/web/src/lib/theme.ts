@@ -6,33 +6,10 @@ export type ResolvedTheme = 'dark' | 'light';
 export const THEME_STORAGE_KEY = 'tailassist.theme';
 
 /** Colour themes. Each one has its own dark and light mode in index.css. */
-export const PALETTES = ['sea-glass', 'dusk', 'paper-crane', 'ribbon'] as const;
+export const PALETTES = ['pointer-t', 'sea-glass', 'dusk', 'paper-crane', 'ribbon'] as const;
 export type Palette = (typeof PALETTES)[number];
-export const DEFAULT_PALETTE: Palette = 'sea-glass';
+export const DEFAULT_PALETTE: Palette = 'pointer-t';
 export const PALETTE_STORAGE_KEY = 'tailassist.palette';
-
-/** Swatch colours for the picker: page ground and accent of each mode. */
-export const PALETTE_SWATCHES: Record<
-  Palette,
-  Record<ResolvedTheme, { ground: string; accent: string }>
-> = {
-  'sea-glass': {
-    dark: { ground: '#0D2227', accent: '#A8E9D3' },
-    light: { ground: '#F1F7F6', accent: '#07685E' },
-  },
-  dusk: {
-    dark: { ground: '#1A1424', accent: '#FFB59E' },
-    light: { ground: '#FAF4F4', accent: '#A33A26' },
-  },
-  'paper-crane': {
-    dark: { ground: '#0E1A30', accent: '#FFD566' },
-    light: { ground: '#FAF7EE', accent: '#1E3A7B' },
-  },
-  ribbon: {
-    dark: { ground: '#0C1424', accent: '#9DBBFF' },
-    light: { ground: '#F3F6FC', accent: '#2B59D5' },
-  },
-};
 
 export function parsePalette(raw: unknown): Palette {
   return (PALETTES as readonly unknown[]).includes(raw) ? (raw as Palette) : DEFAULT_PALETTE;
@@ -101,7 +78,8 @@ function applyResolvedTheme(resolved: ResolvedTheme): void {
       typeof getComputedStyle === 'function'
         ? getComputedStyle(root).getPropertyValue('--theme-color').trim()
         : '';
-    meta.setAttribute('content', rail || PALETTE_SWATCHES[currentPalette][resolved].ground);
+    // Keep the initial colour from index.html until the stylesheet is available.
+    if (rail) meta.setAttribute('content', rail);
   }
 }
 

@@ -1,5 +1,13 @@
 import type { Room, TailnetStatusResponse } from '@tailassist/protocol';
-import { ExternalLink, Link2, QrCode, Radio, SlidersHorizontal } from 'lucide-react';
+import {
+  ExternalLink,
+  Globe,
+  Link2,
+  LockKeyhole,
+  QrCode,
+  Radio,
+  SlidersHorizontal,
+} from 'lucide-react';
 import { type ReactNode, useMemo, useState } from 'react';
 import { CopyButton } from '../../components/home/CopyButton';
 import { Dialog } from '../../components/home/Dialog';
@@ -37,22 +45,60 @@ export function usePreference(key: string) {
 interface InviteProps {
   room?: Room;
   status: TailnetStatusResponse | null;
-  address: string;
   actions: ReactNode;
   ready: boolean;
+  publicDefault?: boolean;
+  requirePin?: boolean;
   onOptions: (anchor: HTMLElement) => void;
   onQr: () => void;
 }
-export function Invite({ room, status, address, actions, ready, onOptions, onQr }: InviteProps) {
+
+// Match the link the share action actually produces, including private fallback.
+export function inviteScope(room: Room, status: TailnetStatusResponse | null) {
+  if (room.mode === 'tailcat') return 'home.tailcat';
+  if (room.mode === 'direct_network' || status?.mode === 'dev-local') return 'home.local';
+  if (room.mode === 'guest_funnel' && status?.funnel_active && status.funnel_url)
+    return 'home.public';
+  if (status?.mode === 'tailnet' && status.ready && status.magic_dns_name)
+    return 'home.privateLink';
+  return 'home.unknown';
+}
+
+export function Invite({
+  room,
+  status,
+  actions,
+  ready,
+  onOptions,
+  onQr,
+  publicDefault,
+  requirePin,
+}: InviteProps) {
   const { t } = useHostI18n();
-  const pin = room?.require_pin !== false && room?.pin;
+  const needsPin = room ? room.require_pin !== false : requirePin;
+  const pin = needsPin && room?.pin;
+  const scope = room
+    ? inviteScope(room, status)
+    : publicDefault
+      ? 'home.public'
+      : status?.mode === 'dev-local'
+        ? 'home.local'
+        : status?.ready
+          ? 'home.privateLink'
+          : 'home.unknown';
+  const Icon = scope === 'home.public' ? Globe : LockKeyhole;
   return (
-    <section className="rounded-card bg-surface p-4 shadow-card md:bg-transparent md:p-0 md:shadow-none">
-      <div className="flex items-center justify-between gap-2 md:pl-2">
-        <h2 className="text-lg font-semibold md:text-xl">{t('home.invite')}</h2>
+    <section className="relative min-w-0 md:px-1 md:pt-2">
+      <div className="flex items-center justify-between gap-2">
+        <h2
+          className={`text-base font-semibold md:text-lg ${ready && !room ? 'max-md:sr-only' : ''}`}
+        >
+          {t('home.invite')}
+        </h2>
         <Button
           variant="ghost"
           iconOnly
+          className={ready && !room ? 'max-md:absolute max-md:top-0 max-md:right-0' : undefined}
           aria-label={t('home.options')}
           title={t('home.options')}
           aria-haspopup="dialog"
@@ -62,57 +108,62 @@ export function Invite({ room, status, address, actions, ready, onOptions, onQr 
         </Button>
       </div>
       {ready && (
-        <>
-          {pin ? (
-            <p
-              data-selectable
-              className="break-all font-display text-[42px] font-bold leading-[1.2] text-accent-text tabular-nums md:mt-1 md:pl-2 md:text-[52px]"
-            >
-              {formatPin(pin)}
-            </p>
-          ) : room ? (
-            <p className="py-2 text-ink-2 md:pl-2">{t('home.noPin')}</p>
+        <div className="space-y-2 text-sm text-ink-2">
+          {room ? (
+            <p className="break-words font-medium text-ink">{room.title || t('home.live')}</p>
           ) : (
-            <div className="mt-1 md:pl-2">
-              <div className="flex flex-wrap items-center gap-1">
-                <p
-                  data-selectable
-                  title={address}
-                  className="min-w-0 flex-1 truncate font-display text-xl font-bold text-accent-text tabular-nums"
-                >
-                  {address}
-                </p>
-                <CopyButton value={address} />
-              </div>
-              <p className="mt-1 text-sm text-ink-2">{t('home.startForLink')}</p>
+            <p className="hidden md:block">{t('home.startForLink')}</p>
+          )}
+          <p
+            className={`flex items-start gap-2 text-[13px] ${!room ? 'max-md:min-h-11 max-md:items-center max-md:pr-12' : ''} ${scope === 'home.public' ? 'text-accent-text' : ''}`}
+          >
+            <Icon aria-hidden size={15} className="mt-0.5 shrink-0" />
+            <span>
+              {t(scope)} · {t(needsPin ? 'home.pinOn' : 'home.noPin')}
+            </span>
+          </p>
+          {pin && (
+            <div className="flex flex-wrap items-center gap-x-3">
+              <span
+                data-selectable
+                className="font-display text-[28px] font-bold text-ink tabular-nums"
+              >
+                {formatPin(pin)}
+              </span>
+              <CopyButton value={pin} />
             </div>
           )}
           {room?.share_path && (
-            <div className="mt-3 grid grid-cols-2 gap-2 md:mt-5">
+            <div className="grid grid-cols-2 gap-2 pt-1">
               <CopyButton
                 label={t('home.copyLink')}
                 value={api.shareURL(room, status)}
-                className="h-auto! min-h-11 whitespace-normal! px-2! py-2"
-                icon={<Link2 className="shrink-0" size={18} />}
+                className="h-auto! min-h-11 whitespace-normal! rounded-xl! px-2! py-2"
+                icon={<Link2 className="shrink-0" size={16} />}
               />
               <Button
                 onClick={onQr}
                 aria-haspopup="dialog"
-                className="h-auto! min-h-11 whitespace-normal! px-2! py-2"
-                icon={<QrCode className="shrink-0" size={18} />}
+                className="h-auto! min-h-11 whitespace-normal! rounded-xl! px-2! py-2"
+                icon={<QrCode className="shrink-0" size={16} />}
               >
                 {t('home.qr')}
               </Button>
             </div>
           )}
-        </>
+        </div>
       )}
-      <div className="mt-4 grid grid-cols-2 gap-2 md:mt-7 md:grid-cols-1 md:gap-3">{actions}</div>
+      {actions && (
+        <div className="mt-1 grid grid-cols-2 gap-2 md:mt-4 md:grid-cols-1 md:gap-2.5">
+          {actions}
+        </div>
+      )}
     </section>
   );
 }
 
-interface OptionsProps extends Pick<InviteProps, 'status' | 'room' | 'address' | 'ready'> {
+interface OptionsProps extends Pick<InviteProps, 'status' | 'room' | 'ready'> {
+  address: string;
   anchor: HTMLElement;
   requirePin: boolean;
   setRequirePin: (value: boolean) => void;
@@ -191,7 +242,7 @@ export function InviteOptions({
   };
   return (
     <Dialog title={t('home.options')} anchor={anchor} onClose={onClose}>
-      {ready && (
+      {ready && address && (
         <div>
           <p className="font-semibold">{t('home.id')}</p>
           <div className="flex flex-wrap items-center gap-2">

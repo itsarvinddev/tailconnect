@@ -3,6 +3,7 @@ import {
   Eye,
   EyeOff,
   LayoutGrid,
+  Loader2,
   Monitor,
   MonitorOff,
   MonitorUp,
@@ -57,7 +58,15 @@ export function RemoteScreenIndicators({
       )}
       {!remoteVideoReady && !iceUdpHintVisible && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6">
-          <p className="rounded-card bg-surface p-5 text-center text-sm text-ink-2">
+          <p
+            role="status"
+            className="flex items-center gap-3 rounded-2xl bg-surface px-5 py-4 text-center text-sm text-ink-2"
+          >
+            <Loader2
+              size={18}
+              aria-hidden
+              className="shrink-0 text-accent-text motion-safe:animate-spin"
+            />
             {t('diag.waitingFrames')}
           </p>
         </div>

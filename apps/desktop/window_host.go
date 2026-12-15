@@ -151,9 +151,9 @@ type windowTheme struct {
 
 func initialTheme(dark bool) windowTheme {
 	if dark {
-		return windowTheme{true, 0x0D2227}
+		return windowTheme{true, 0x081831}
 	}
-	return windowTheme{false, 0xF1F7F6}
+	return windowTheme{false, 0xF5F8FF}
 }
 
 func parseWindowTheme(raw string) (windowTheme, bool) {

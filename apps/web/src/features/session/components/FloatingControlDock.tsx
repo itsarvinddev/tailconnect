@@ -497,7 +497,7 @@ export function Action({
       variant={end ? 'danger' : 'ghost'}
       aria-pressed={active}
       title={hint}
-      aria-label={hint}
+      aria-label={hint.includes(label) ? hint : `${label} · ${hint}`}
       aria-description={badge ? String(badge) : undefined}
       onClick={onClick}
       disabled={disabled}
@@ -512,14 +512,14 @@ export function Action({
       </span>
       {Boolean(badge) && (
         <span
+          aria-hidden
+          data-count={badge}
           className={
             menu
-              ? 'ml-auto tabular-nums'
-              : 'dock-badge absolute top-0.5 right-1.5 min-w-5 rounded-full bg-accent px-1 text-[13px] tabular-nums text-accent-ink'
+              ? 'ml-auto tabular-nums after:content-[attr(data-count)]'
+              : 'dock-badge absolute top-0.5 right-1.5 min-w-5 rounded-full bg-accent px-1 text-[13px] tabular-nums text-accent-ink after:content-[attr(data-count)]'
           }
-        >
-          {badge}
-        </span>
+        />
       )}
     </Button>
   );

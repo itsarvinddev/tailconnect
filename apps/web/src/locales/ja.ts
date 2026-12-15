@@ -3,16 +3,16 @@ import type { LocaleDict } from './en';
 export const ja: LocaleDict = {
   'join.title': 'ミーティングに参加',
   'join.back': 'コンピューター一覧に戻る',
-  'join.codeKnown': '{host} から受け取った6桁のコードを入力してください。',
-  'join.codeAndName': '名前と、{host} から受け取った6桁のコードを入力してください。',
-  'join.connecting': '{host} に接続しています…',
-  'join.nameOnly': '名前を入力して {host} に参加します。',
-  'join.theHost': 'ホスト',
+  'join.codeHelp': 'コードがない場合はホストにお尋ねください。',
+  'join.invalid': 'この招待は無効です',
+  'join.unreachable': 'ホストに接続できません',
+  'join.retryHint': 'ネットワーク接続と、ホストがオンラインであることを確認してください。',
+  'join.locked': '試行回数が上限に達しました。数分待ってから再試行してください。',
   'join.waitingTitle': 'ホストの承認を待っています',
   'join.waitingBody': 'ホストが承認すると自動的に参加します。',
   'join.declinedTitle': 'ホストが参加を拒否したか、セッションを終了しました',
   'join.declinedBody': 'ホストに新しい招待リンクを依頼してください。',
-  'join.checking': 'ミーティングを確認しています…',
+  'join.checking': '招待を確認中…',
   'join.joiningAs': '{name} として参加',
   'join.name': '名前',
   'join.code': '6桁のコード',
@@ -183,6 +183,7 @@ export const ja: LocaleDict = {
   'session.dropFilesHint': 'ここにファイルをドロップすると、いつでもホストに送信されます。',
   'session.viewOnly': '表示のみ',
   'session.controlOn': '操作を許可済み',
+  'session.controlPaused': '操作を一時停止中',
   'session.lockedPointerMoved':
     'ロック中に macOS がポインタの移動を受け付けました。Mac の画面に表示されたかどうかは未確認です。',
   'session.remoteUnlockNotice':
@@ -279,7 +280,7 @@ export const ja: LocaleDict = {
     'ICE のネゴシエーション中です — このデバイスとホストの間で UDP が許可されているか確認してください。',
   'diag.iceUdpFirewallHint':
     'Web UI は TCP (:443 / :7443 / :7444) で接続できましたが、リアルタイム映像にはビューアとホスト間の P2P エフェメラル UDP (udp:*) が必要です — Tailscale ACL の grants やホストのファイアウォール UDP ルールを確認してください。',
-  'diag.waitingFrames': 'ピア接続は確立済みです — 最初の映像フレームを待機中。',
+  'diag.waitingFrames': '画面共有を待っています…',
   'diag.packetsNoDecode':
     'パケットは届いていますがデコードされていません — キーフレームを要求しています。',
   'diag.copyForAI': 'AI 用に診断をコピー',

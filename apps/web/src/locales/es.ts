@@ -3,16 +3,16 @@ import type { LocaleDict } from './en';
 export const es: LocaleDict = {
   'join.title': 'Unirse a la reunión',
   'join.back': 'Volver a los equipos',
-  'join.codeKnown': 'Introduce el código de seis dígitos de {host}.',
-  'join.codeAndName': 'Introduce tu nombre y el código de seis dígitos de {host}.',
-  'join.connecting': 'Conectando con {host}…',
-  'join.nameOnly': 'Introduce tu nombre para unirte a {host}.',
-  'join.theHost': 'el anfitrión',
+  'join.codeHelp': 'Si no tienes el código, pídeselo al anfitrión.',
+  'join.invalid': 'Esta invitación ya no es válida',
+  'join.unreachable': 'No se puede contactar con el anfitrión',
+  'join.retryHint': 'Comprueba tu conexión y asegúrate de que el anfitrión esté en línea.',
+  'join.locked': 'Demasiados intentos. Espera unos minutos antes de volver a intentarlo.',
   'join.waitingTitle': 'Esperando a que el anfitrión te admita',
   'join.waitingBody': 'Entrarás automáticamente cuando el anfitrión te admita.',
   'join.declinedTitle': 'El anfitrión rechazó o terminó esta sesión',
   'join.declinedBody': 'Pide al anfitrión un nuevo enlace de invitación.',
-  'join.checking': 'Comprobando la reunión…',
+  'join.checking': 'Comprobando la invitación…',
   'join.joiningAs': 'Entrarás como {name}',
   'join.name': 'Tu nombre',
   'join.code': 'Código de seis dígitos',
@@ -183,6 +183,7 @@ export const es: LocaleDict = {
   'session.dropFilesHint': 'Suelta archivos aquí cuando quieras para enviarlos al host.',
   'session.viewOnly': 'Solo visualización',
   'session.controlOn': 'Control concedido',
+  'session.controlPaused': 'Control en pausa',
   'session.lockedPointerMoved':
     'macOS aceptó un movimiento del puntero con la pantalla bloqueada. No se ha confirmado si se vio en el Mac.',
   'session.remoteUnlockNotice':
@@ -277,8 +278,7 @@ export const es: LocaleDict = {
     'ICE sigue negociando — comprueba que se permita UDP entre este dispositivo y el host.',
   'diag.iceUdpFirewallHint':
     'La interfaz web se conectó por TCP (:443 / :7443 / :7444), pero el vídeo en vivo requiere UDP efímero entre pares (udp:*) entre visor y host — revisa las reglas ACL de Tailscale o el cortafuegos UDP del host.',
-  'diag.waitingFrames':
-    'La conexión entre pares está activa — esperando el primer fotograma de vídeo.',
+  'diag.waitingFrames': 'Esperando la pantalla compartida…',
   'diag.packetsNoDecode':
     'Llegan paquetes pero no se decodifica nada — solicitando un fotograma clave.',
   'diag.copyForAI': 'Copiar diagnóstico para IA',

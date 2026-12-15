@@ -5,7 +5,7 @@
 }
 
 /* Colour themes. Each has a dark and a light mode; lib/theme.ts sets
-   data-theme (mode) and data-palette (colour theme) on <html>. Sea Glass is
+   data-theme (mode) and data-palette (colour theme) on <html>. Pointer T is
    the default, so it needs no data-palette attribute. Every text pair here is
    checked at 4.5:1 or better on canvas, rail, surface and inset. */
 :root {
@@ -14,9 +14,85 @@
   --radius-control: 999px;
 }
 
-/* sea-glass */
+/* Pointer T. The cobalt T and navy pointer switch to ice white and mint on dark surfaces. */
 :root,
 [data-theme="dark"] {
+  --bg-canvas: #081831;
+  --bg-rail: #051329;
+  --bg-surface: #102442;
+  --bg-surface-hover: #193458;
+  --bg-surface-active: #224269;
+  --bg-inset: #07162d;
+  --bg-stage: #030a17;
+  --bg-dock: rgba(13, 34, 65, 0.9);
+  --bg-glass: rgba(5, 19, 41, 0.72);
+  --border-subtle: rgba(206, 222, 255, 0.13);
+  --border-strong: rgba(206, 222, 255, 0.26);
+  --ink-primary: #f1f9ff;
+  --ink-secondary: #c0d2ee;
+  --ink-muted: #9eb3d5;
+  --accent: #3af9ce;
+  --accent-hover: #a0ffe5;
+  --accent-ink: #051935;
+  --accent-soft: rgba(58, 249, 206, 0.13);
+  --accent-border: rgba(58, 249, 206, 0.52);
+  --accent-text: #86ffdf;
+  --status-live: #63e297;
+  --status-live-soft: rgba(99, 226, 151, 0.14);
+  --status-live-text: #83eeb1;
+  --status-warn: #ffc060;
+  --status-warn-soft: rgba(255, 192, 96, 0.14);
+  --status-warn-text: #ffd28f;
+  --status-danger: #ff7d88;
+  --status-danger-soft: rgba(255, 125, 136, 0.14);
+  --status-danger-text: #ffa4ad;
+  --status-danger-ink: #380b1a;
+  --control-shadow: 0 1px 2px rgba(3, 10, 23, 0.32);
+  --card-shadow: 0 18px 42px -22px rgba(3, 10, 23, 0.85), 0 2px 6px rgba(3, 10, 23, 0.24);
+  --dock-shadow: 0 18px 44px -12px rgba(3, 10, 23, 0.8), 0 2px 8px rgba(3, 10, 23, 0.28);
+  --theme-color: #051329;
+}
+
+[data-theme="light"] {
+  --bg-canvas: #f5f8ff;
+  --bg-rail: #eaf1ff;
+  --bg-surface: #ffffff;
+  --bg-surface-hover: #edf3ff;
+  --bg-surface-active: #dae7ff;
+  --bg-inset: #edf3ff;
+  --bg-stage: #030a17;
+  --bg-dock: rgba(250, 252, 255, 0.9);
+  --bg-glass: rgba(5, 25, 53, 0.66);
+  --border-subtle: rgba(21, 49, 100, 0.12);
+  --border-strong: rgba(21, 49, 100, 0.24);
+  --ink-primary: #051935;
+  --ink-secondary: #405578;
+  --ink-muted: #506589;
+  --accent: #124ff5;
+  --accent-hover: #1630cd;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(18, 79, 245, 0.11);
+  --accent-border: rgba(18, 79, 245, 0.48);
+  --accent-text: #103fcd;
+  --status-live: #07865b;
+  --status-live-soft: rgba(7, 134, 91, 0.1);
+  --status-live-text: #086643;
+  --status-warn: #ad6300;
+  --status-warn-soft: rgba(201, 123, 4, 0.12);
+  --status-warn-text: #824900;
+  --status-danger: #c72c49;
+  --status-danger-soft: rgba(199, 44, 73, 0.1);
+  --status-danger-text: #a6193a;
+  --status-danger-ink: #ffffff;
+  --control-shadow: 0 1px 2px rgba(5, 25, 53, 0.14);
+  --card-shadow: 0 18px 42px -22px rgba(21, 49, 100, 0.26), 0 2px 6px rgba(21, 49, 100, 0.05);
+  --dock-shadow: 0 18px 44px -12px rgba(5, 25, 53, 0.32), 0 2px 8px rgba(5, 25, 53, 0.08);
+  --theme-color: #eaf1ff;
+}
+
+/* sea-glass */
+[data-palette="sea-glass"],
+[data-palette="sea-glass"][data-theme="dark"] {
   --bg-canvas: #0d2227;
   --bg-rail: #0a1b1f;
   --bg-surface: #173238;
@@ -53,7 +129,7 @@
   --theme-color: #0a1b1f;
 }
 
-[data-theme="light"] {
+[data-palette="sea-glass"][data-theme="light"] {
   --bg-canvas: #f1f7f6;
   --bg-rail: #dfeeeb;
   --bg-surface: #ffffff;

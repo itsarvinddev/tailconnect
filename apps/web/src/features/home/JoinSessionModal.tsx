@@ -1,6 +1,6 @@
 import type { ApprovalState } from '@tailassist/protocol';
 import { ArrowRight } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Dialog } from '../../components/home/Dialog';
 import { Button } from '../../components/ui/Button';
 import { api } from '../../lib/api';
@@ -45,6 +45,18 @@ export function JoinSessionModal({
   const [pin, setPin] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const targetField = useRef<HTMLInputElement>(null);
+  const pinField = useRef<HTMLInputElement>(null);
+  const [invalid, setInvalid] = useState<'target' | 'pin'>();
+  const report = (field: 'target' | 'pin', text: string) => {
+    setError(text);
+    setInvalid(field);
+    (field === 'target' ? targetField : pinField).current?.focus();
+  };
+  const clearError = () => {
+    setInvalid(undefined);
+    setError('');
+  };
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (busy) return;
@@ -52,13 +64,13 @@ export function JoinSessionModal({
     if (/^\d{3}\s?\d{3}$/.test(input.trim())) {
       setPin(input.trim());
       setInput('');
-      return setError(t('home.needAddress'));
+      return report('target', t('home.needAddress'));
     }
     const parsed = parseJoinTarget(input);
-    if (!parsed) return setError(t('home.targetHint'));
+    if (!parsed) return report('target', t('home.targetHint'));
     const digits = pin.replace(/\D/g, '');
-    if (digits && digits.length !== 6) return setError(t('home.invalidPin'));
-    setError('');
+    if (digits && digits.length !== 6) return report('pin', t('home.invalidPin'));
+    clearError();
     setBusy(true);
     try {
       if (parsed.kind === 'tailcat') {
@@ -120,38 +132,54 @@ export function JoinSessionModal({
   return (
     <Dialog title={t('home.joinCode')} onClose={onClose}>
       <form onSubmit={handleSubmit} className="space-y-4">
-        <p className="text-ink-2">{t('home.targetHint')}</p>
+        <p id="join-target-help" className="text-ink-2">
+          {t('home.targetHint')}
+        </p>
         <label className="block font-medium">
           {t('home.target')}
           <input
+            ref={targetField}
             id="join-target-input"
+            aria-invalid={invalid === 'target'}
+            aria-describedby={invalid === 'target' ? 'join-error' : 'join-target-help'}
             data-selectable
             value={input}
             onChange={(event) => {
               setInput(event.target.value);
-              setError('');
+              if (invalid !== 'pin') clearError();
             }}
             autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}
-            className="mt-2 h-12 w-full rounded-xl bg-inset px-4 text-base"
+            className="mt-2 h-12 w-full rounded-xl bg-inset px-4 text-base aria-invalid:ring-2 aria-invalid:ring-danger"
           />
         </label>
         <label className="block font-medium">
           {t('home.optionalPin')}
           <input
+            ref={pinField}
             id="partner-pin-input"
+            aria-invalid={invalid === 'pin'}
+            aria-describedby={invalid === 'pin' ? 'join-error' : undefined}
             data-selectable
             inputMode="numeric"
             autoComplete="one-time-code"
             value={pin}
-            onChange={(event) => setPin(event.target.value.replace(/[^0-9 ]/g, ''))}
+            onChange={(event) => {
+              const value = event.target.value.replace(/[^0-9 ]/g, '');
+              setPin(value);
+              if (
+                !invalid ||
+                (invalid === 'pin' && (!value.trim() || value.replace(/\D/g, '').length === 6))
+              )
+                clearError();
+            }}
             maxLength={7}
-            className="mt-2 h-12 w-full rounded-xl bg-inset px-4 text-base tabular-nums"
+            className="mt-2 h-12 w-full rounded-xl bg-inset px-4 text-base aria-invalid:ring-2 aria-invalid:ring-danger tabular-nums"
           />
         </label>
         {error && (
-          <p role="alert" data-selectable className="text-danger-text">
+          <p id="join-error" role="alert" data-selectable className="text-danger-text">
             {error}
           </p>
         )}

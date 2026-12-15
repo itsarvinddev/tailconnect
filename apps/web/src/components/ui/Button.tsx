@@ -1,7 +1,7 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 
 /**
- * The one button of the Sea Glass design. Every action in the app is one of
+ * Shared button for all TailAssist themes. Every action in the app is one of
  * four kinds, so a screen never invents its own button colours:
  *   primary  the single main action of a view or card (filled accent)
  *   quiet    a secondary action beside it (tinted surface)

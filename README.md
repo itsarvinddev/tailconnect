@@ -105,7 +105,7 @@ tailassist/
 
 Run `bun install` and `bun run dev:site` at the repository root, then open
 [the site](http://127.0.0.1:5174/). Select either computer in the landscape
-to try the Sea Glass session controls. The demo simulates sessions locally
+to try the session controls in the default Pointer T theme. The demo simulates sessions locally
 using illustrations and a sample file. It runs independently of the Go agent.
 The artwork responds to scrolling and pointer movement and respects the
 visitor’s reduced motion setting.

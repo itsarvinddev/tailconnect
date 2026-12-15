@@ -3,16 +3,16 @@ import type { LocaleDict } from './en';
 export const fr: LocaleDict = {
   'join.title': 'Rejoindre la réunion',
   'join.back': 'Retour aux ordinateurs',
-  'join.codeKnown': 'Saisissez le code à six chiffres fourni par {host}.',
-  'join.codeAndName': 'Saisissez votre nom et le code à six chiffres fourni par {host}.',
-  'join.connecting': 'Connexion à {host}…',
-  'join.nameOnly': 'Saisissez votre nom pour rejoindre {host}.',
-  'join.theHost': 'l’hôte',
+  'join.codeHelp': 'Si vous n’avez pas le code, demandez-le à l’hôte.',
+  'join.invalid': 'Cette invitation n’est plus valide',
+  'join.unreachable': 'L’hôte est injoignable',
+  'join.retryHint': 'Vérifiez votre connexion et assurez-vous que l’hôte est en ligne.',
+  'join.locked': 'Trop de tentatives. Attendez quelques minutes avant de réessayer.',
   'join.waitingTitle': 'En attente de l’accord de l’hôte',
   'join.waitingBody': 'Vous entrerez automatiquement dès que l’hôte vous aura admis.',
   'join.declinedTitle': 'L’hôte a refusé ou terminé cette session',
   'join.declinedBody': 'Demandez un nouveau lien d’invitation à l’hôte.',
-  'join.checking': 'Vérification de la réunion…',
+  'join.checking': 'Vérification de l’invitation…',
   'join.joiningAs': 'Vous rejoignez en tant que {name}',
   'join.name': 'Votre nom',
   'join.code': 'Code à six chiffres',
@@ -184,6 +184,7 @@ export const fr: LocaleDict = {
   'session.dropFilesHint': 'Déposez des fichiers ici à tout moment pour les envoyer à l’hôte.',
   'session.viewOnly': 'Affichage seul',
   'session.controlOn': 'Contrôle autorisé',
+  'session.controlPaused': 'Contrôle en pause',
   'session.lockedPointerMoved':
     'macOS a accepté un déplacement du pointeur sur l’écran verrouillé. Sa visibilité sur le Mac reste à confirmer.',
   'session.remoteUnlockNotice':
@@ -280,8 +281,7 @@ export const fr: LocaleDict = {
     'ICE négocie encore — vérifiez que l’UDP est autorisé entre cet appareil et l’hôte.',
   'diag.iceUdpFirewallHint':
     'L’interface web est connectée en TCP (:443 / :7443 / :7444), mais le flux bureau nécessite de l’UDP éphémère pair-à-pair (udp:*) entre le client et l’hôte — vérifiez vos règles ACL Tailscale ou le pare-feu UDP de l’hôte.',
-  'diag.waitingFrames':
-    'La connexion entre pairs est établie — en attente de la première image vidéo.',
+  'diag.waitingFrames': 'En attente du partage d’écran…',
   'diag.packetsNoDecode': 'Des paquets arrivent mais rien n’est décodé — demande d’une image clé.',
   'diag.copyForAI': 'Copier le diagnostic pour l’IA',
   'diag.copied': 'Diagnostic copié — collez-le dans votre assistant.',

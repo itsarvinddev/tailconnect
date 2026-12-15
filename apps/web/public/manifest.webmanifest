@@ -7,8 +7,8 @@
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0b1220",
-  "theme_color": "#0b1220",
+  "background_color": "#081831",
+  "theme_color": "#051329",
   "launch_handler": {
     "client_mode": "focus-existing"
   },

@@ -1,25 +1,301 @@
 /* Keep controls readable with long translations and coarse pointers. */
-.ta-home button:not(.ta-settings *) {
+:where(.ta-home) button:where(:not(.ta-settings *)) {
   max-width: 100%;
   transition-property: color, background-color, transform, opacity;
 }
-.ta-home button:not(.ta-settings *):disabled {
+:where(.ta-home) button:where(:not(.ta-settings *):disabled) {
   opacity: 1;
   color: var(--ink-muted);
   background: var(--bg-inset);
   box-shadow: none;
 }
 @media (pointer: coarse) {
-  .ta-home button:not(.ta-settings *) {
+  :where(.ta-home) button:where(:not(.ta-settings *)) {
     min-height: 44px;
   }
-  .ta-home button:not(.ta-settings *).w-10 {
+  :where(.ta-home) button:where(:not(.ta-settings *)).w-10 {
     min-width: 44px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ta-home button:not(.ta-settings *) {
+  :where(.ta-home) button:where(:not(.ta-settings *)) {
     transition: none;
     transform: none;
+  }
+}
+
+/* Measure the directory itself. A desktop window can be as narrow as a phone
+   once the navigation rail and the host's window controls are accounted for. */
+.ta-directory {
+  container-type: inline-size;
+}
+.ta-directory-tools,
+.ta-directory-switches {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.ta-directory-tools > :first-child {
+  max-width: 560px;
+}
+.ta-presence {
+  flex: 1;
+}
+.ta-presence > button {
+  min-width: 78px;
+}
+.ta-device-list,
+.ta-device-grid article {
+  overflow: clip;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+}
+.ta-device-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr) minmax(128px, 0.85fr) clamp(
+      210px,
+      22cqi,
+      260px
+    );
+  align-items: center;
+  gap: 16px;
+  padding: 14px 52px 14px 20px;
+}
+.ta-device-list :where(article + article, .ta-device-labels + article) {
+  border-top: 1px solid var(--border-subtle);
+}
+.ta-device-labels {
+  padding-block: 12px;
+  background: color-mix(in srgb, var(--bg-inset) 55%, var(--bg-surface));
+}
+.ta-device-button {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.ta-device-name button {
+  min-height: 0;
+}
+.ta-device-name button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.ta-device-address,
+.ta-device-actions {
+  position: relative;
+}
+.ta-device-name {
+  font-size: clamp(17px, 1.8cqi, 21px);
+}
+.ta-device-image[data-offline] {
+  --image-saturation: 0.25;
+  opacity: 0.75;
+  filter: saturate(var(--image-saturation));
+}
+/* Only the decorative plates take on the palette. Saved screens keep their original colours. */
+[data-palette="pointer-t"] [data-illustration="monitor"] {
+  filter: hue-rotate(49deg) saturate(var(--image-saturation, 1.32));
+}
+[data-palette="pointer-t"] [data-illustration="laptop"] {
+  filter: hue-rotate(-22deg) saturate(var(--image-saturation, 1.18));
+}
+.ta-device-image {
+  flex: none;
+  width: clamp(84px, 11cqi, 132px);
+  aspect-ratio: 1.6;
+}
+.ta-device-chevron {
+  position: absolute;
+  inset: 0 4px 0 auto;
+  width: 44px;
+  height: 100%;
+  padding-inline: 12px;
+  margin-block: auto;
+}
+.ta-device-status {
+  display: grid;
+  gap: 3px;
+}
+.ta-device-actions {
+  grid-column: 4;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ta-device-actions button:not(.w-10) {
+  min-width: min(45%, 120px);
+  height: auto;
+  min-height: 40px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border-radius: 12px;
+}
+.ta-device-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  gap: 18px;
+}
+.ta-device-grid article {
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  grid-template-rows: auto 1fr auto;
+  align-items: start;
+  padding: 0 16px 16px;
+}
+.ta-device-grid .ta-identity,
+.ta-device-grid .ta-device-actions {
+  grid-column: 1 / -1;
+}
+.ta-device-grid .ta-device-button {
+  display: block;
+  position: relative;
+}
+.ta-device-grid .ta-device-button > div {
+  padding-right: 32px;
+}
+.ta-device-grid .ta-device-image {
+  width: calc(100% + 32px);
+  max-width: none;
+  aspect-ratio: 2;
+  margin: 0 -16px 14px;
+  border-radius: 0;
+}
+.ta-device-grid .ta-device-chevron {
+  height: 44px;
+  inset: auto -12px 0 auto;
+}
+.ta-device-grid .ta-device-address {
+  max-width: 140px;
+  font-size: 14px;
+}
+.ta-device-grid .ta-device-actions {
+  grid-row: 3;
+}
+.ta-device-actions:empty {
+  display: none;
+}
+@container (min-width: 1050px) {
+  .ta-device-status,
+  .ta-device-labels,
+  .ta-device-actions button {
+    font-size: 15px;
+  }
+  .ta-device-line {
+    padding-block: 16px;
+  }
+  .ta-device-labels {
+    padding-block: 12px;
+  }
+  .ta-presence > button {
+    min-width: 90px;
+  }
+}
+@container (max-width: 920px) {
+  .ta-device-list .ta-device-line {
+    grid-template-columns: minmax(0, 1.5fr) minmax(120px, 1fr) 204px;
+    gap: 3px 12px;
+    padding: 14px 40px 14px 14px;
+  }
+  .ta-device-labels span:last-child {
+    display: none;
+  }
+  .ta-device-list .ta-identity,
+  .ta-device-list .ta-device-actions {
+    grid-row: 1 / 3;
+  }
+  .ta-device-list .ta-device-actions {
+    grid-column: 3;
+  }
+  .ta-device-list .ta-device-address {
+    grid-column: 2;
+    align-self: start;
+    font-size: 14px;
+    color: var(--ink-secondary);
+  }
+  .ta-device-list .ta-device-status {
+    grid-column: 2;
+    align-self: end;
+  }
+  .ta-device-list .ta-device-image {
+    width: 72px;
+  }
+  .ta-device-list .ta-device-button {
+    gap: 10px;
+  }
+}
+@container (max-width: 690px) {
+  .ta-directory-tools {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .ta-directory-tools > :first-child {
+    max-width: none;
+    width: 100%;
+  }
+  .ta-directory-switches {
+    gap: 8px;
+  }
+  .ta-presence > button {
+    min-width: 0;
+    flex-basis: auto;
+    padding-inline: 4px;
+  }
+  .ta-device-list .ta-device-labels {
+    display: none;
+  }
+  .ta-device-list article.ta-device-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 14px;
+  }
+  .ta-device-list .ta-identity {
+    width: 100%;
+    padding-right: 26px;
+  }
+  .ta-device-list .ta-device-chevron {
+    inset: 14px 2px auto auto;
+    height: 46px;
+  }
+  .ta-device-list .ta-device-status {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    flex: 1 1 48%;
+    align-self: start;
+  }
+  .ta-device-list .ta-device-address {
+    max-width: 48%;
+  }
+  .ta-device-list .ta-device-actions {
+    width: 100%;
+  }
+  .ta-device-actions > button:not(.w-10) {
+    flex: 1;
+  }
+}
+@container (max-width: 340px) {
+  .ta-presence > button {
+    font-size: 13px;
+  }
+}
+@media (pointer: coarse) {
+  .ta-device-actions button:not(.w-10) {
+    min-height: 44px;
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .ta-device-image,
+  .ta-device-chevron {
+    transition: transform 150ms ease-out;
+  }
+  .ta-device-list .ta-device-button:hover img {
+    transform: translateY(-2px);
+  }
+  .ta-device-button:hover .ta-device-chevron {
+    transform: translateX(2px);
   }
 }

@@ -405,7 +405,7 @@ export function RemoteTouchLayer({
           </Button>
         )}
         <Button
-          aria-label={t('touch.mode.toggle')}
+          aria-label={`${t(mode === 'trackpad' ? 'touch.mode.trackpad' : 'touch.mode.direct')} · ${t('touch.mode.toggle')}`}
           onPointerDown={(event) => {
             event.preventDefault();
             setMode((current) => {

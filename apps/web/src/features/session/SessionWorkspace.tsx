@@ -91,6 +91,7 @@ import {
   type RoomClosedState,
   resolveActiveCodecLabel,
   type SessionWorkspaceProps,
+  sessionStatus,
   shouldClearDragOver,
   upsertTransfer,
 } from './sessionHelpers';
@@ -1663,32 +1664,43 @@ export function SessionWorkspace({
     activeRtcConnected && (activeSnap.localCandidateType || activeSnap.relayed)
       ? t(activeSnap.relayed ? 'hud.relay' : 'call.direct')
       : '';
-  const connecting = !isHost && !activeRtcConnected;
+  const connecting = (!isHost || isSomeoneElseSharing) && !activeRtcConnected;
+  const remoteName = viewerSession?.remoteHostLabel;
+  const statusKey = sessionStatus({
+    waiting: waitingForApproval,
+    reconnecting: connecting && ['failed', 'disconnected'].includes(activeSnap.connectionState),
+    connecting,
+    sharing: isMeSharing,
+    controlling: remoteControlKeyCapture,
+    canControl,
+    viewing: isSomeoneElseSharing,
+    waitingForShare: isDirectRemote && !activeSharerId && !isHost,
+    people: roomMembers.length,
+  });
+  const canRequestControl =
+    isSomeoneElseSharing && activeRtcConnected && !canControl && activeSharerCanControl;
+  const sessionTarget = isSomeoneElseSharing
+    ? (activeSharerId === 'p_host' && remoteName) || activeSharerName
+    : isDirectRemote
+      ? remoteName || hostRoom?.host_name || t('session.remoteSession')
+      : hostRoom?.title || viewerSession?.title || remoteName || t('call.meeting');
   return (
     <div
       ref={stageRef}
       className={`session-stage flex min-h-0 flex-1 overflow-hidden bg-stage text-ink ${stageFullscreen.immersive ? 'fixed inset-0 z-[70]' : 'relative'}`}
     >
       <SessionHeader
-        name={(activeSharerId === 'p_host' && viewerSession?.remoteHostLabel) || activeSharerName}
-        waiting={waitingForApproval}
-        meeting={
-          isDirectRemote && !activeSharerId && stageView === 'screen'
-            ? t(isHost ? 'session.remoteSession' : 'session.waitingForHost')
-            : hostRoom?.title || t('call.meeting')
-        }
-        sharing={isMeSharing}
-        viewing={stageView === 'screen' && isSomeoneElseSharing}
-        connecting={
-          connecting || (stageView === 'screen' && isSomeoneElseSharing && !remoteVideoReady)
-        }
-        reconnecting={connecting && ['failed', 'disconnected'].includes(activeSnap.connectionState)}
-        controlling={remoteControlKeyCapture}
+        target={sessionTarget}
+        statusKey={statusKey}
         link={link}
+        rttMs={activeRtcConnected ? rttMs : null}
+        people={roomMembers.length}
+        drawer={drawer}
+        onOpen={openDrawer}
         requirePin={isHost && hostRoom && !isDirectRemote ? requirePin : undefined}
         recordingSec={isRecording ? recordingSec : null}
         requestControl={
-          isSomeoneElseSharing && activeRtcConnected && !canControl && activeSharerCanControl
+          canRequestControl
             ? () => handleRequestControlFrom(activeSharerId, activeSharerName)
             : undefined
         }
@@ -1974,10 +1986,7 @@ export function SessionWorkspace({
         isDirectRemote={isDirectRemote}
         activityBadge={unreadActivity}
         filesBadge={isHost ? incomingFileOffers.length : 0}
-        peopleBadge={
-          (isHost ? pendingGuests.length : 0) + controlRequests.length ||
-          (roomMembers.length > 1 ? roomMembers.length : 0)
-        }
+        peopleBadge={(isHost ? pendingGuests.length : 0) + controlRequests.length}
         moreActions={
           <SessionOptions
             isHost={isHost}
@@ -2054,12 +2063,21 @@ export function SessionWorkspace({
       {drawer && drawer !== 'more' && (
         <SessionPanel key={drawer} title={panelLabels[drawer]} onClose={closePanel}>
           {drawer === 'stats' && (
-            <div className="min-h-0 overflow-y-auto px-5 pb-5">
-              <p data-selectable className="mb-3 text-sm tabular-nums text-ink-2">
-                {[activeCodecLabel, activeStreamResLabel, rttMs !== null ? `${rttMs} ms` : '']
-                  .filter(Boolean)
-                  .join(' · ')}
-              </p>
+            <div className="min-h-0 space-y-4 overflow-y-auto px-5 pb-5">
+              <div data-selectable className="border-b border-line pb-4">
+                <p className="font-semibold [overflow-wrap:anywhere]">{sessionTarget}</p>
+                <p className="mt-1 text-[13px] tabular-nums text-ink-2">
+                  {[
+                    t(statusKey),
+                    link,
+                    activeRtcConnected && rttMs !== null && `${rttMs} ms`,
+                    isSomeoneElseSharing && activeCodecLabel,
+                    isSomeoneElseSharing && activeStreamResLabel,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              </div>
               {isSomeoneElseSharing ? (
                 <StatsHud
                   getPc={() => activeRtcClient?.getPeerConnection() ?? null}
@@ -2067,8 +2085,27 @@ export function SessionWorkspace({
                   visible
                 />
               ) : (
-                t('hud.noData')
+                !isMeSharing && <p className="text-ink-2">{t('call.noShare')}</p>
               )}
+              {isHost &&
+                !isSomeoneElseSharing &&
+                roomStats?.peers?.map((peer) => (
+                  <div key={peer.peer_id} data-selectable className="space-y-1">
+                    <p className="font-medium [overflow-wrap:anywhere]">
+                      {resolveParticipantLabel(peer.peer_id, roomMembers)}
+                    </p>
+                    <p className="text-[13px] tabular-nums text-ink-2">
+                      {[
+                        resolveActiveCodecLabel(peer.active_codec, peer.active_hdr),
+                        peer.rtt_ms > 0 && `${Math.round(peer.rtt_ms)} ms`,
+                        peer.bitrate_kbps > 0 && `${(peer.bitrate_kbps / 1000).toFixed(1)} Mbps`,
+                        peer.relayed_via_derp && t('hud.relay'),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  </div>
+                ))}
             </div>
           )}
           {drawer === 'services' && isHost && (
@@ -2089,12 +2126,12 @@ export function SessionWorkspace({
               roomMembers={roomMembers}
               myActorId={myActorId}
               activeSharerId={activeSharerId}
-              activeSharerName={activeSharerName}
-              activeSharerCanControl={activeSharerCanControl}
+              target={sessionTarget}
+              statusKey={statusKey}
+              canRequestControl={canRequestControl}
               activeSharerGrants={activeSharerGrants}
               myGrantedControllers={myGrantedControllers}
               isMeSharing={isMeSharing}
-              isSomeoneElseSharing={isSomeoneElseSharing}
               shareStarting={shareStarting}
               localDaemonStatus={localDaemonStatus}
               localInputReady={localInputReady}
@@ -2106,7 +2143,6 @@ export function SessionWorkspace({
               formattedPin={formattedPin}
               meetLocal={meetLocal}
               myCanBeControlled={myCanBeControlled}
-              canControl={canControl}
               busyId={busyId}
               controlReqSent={controlReqSent}
               onStartShare={() => void handleStartMyScreenShare()}

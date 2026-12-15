@@ -1,15 +1,15 @@
 .session-preview {
-  --sp-glass: rgb(9 26 30 / 88%);
-  --sp-ink: #f4faf7;
-  --sp-soft: #bcd3ce;
-  --sp-tint: #a8e9d3;
-  --sp-dark: #07302b;
-  --sp-surface: #173238;
-  --sp-rise: #234850;
-  --sp-live: #5ee0a0;
-  --sp-danger: #f26d6d;
-  --sp-danger-ink: #3b0a0a;
-  --sp-shadow: 0 5px 20px rgb(5 13 15 / 25%);
+  --sp-glass: rgb(13 34 65 / 90%);
+  --sp-ink: #f1f9ff;
+  --sp-soft: #c0d2ee;
+  --sp-tint: #3af9ce;
+  --sp-dark: #051935;
+  --sp-surface: #102442;
+  --sp-rise: #224269;
+  --sp-live: #63e297;
+  --sp-danger: #ff7d88;
+  --sp-danger-ink: #380b1a;
+  --sp-shadow: 0 5px 20px rgb(3 10 23 / 25%);
   position: relative;
   isolation: isolate;
   container-type: inline-size;

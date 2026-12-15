@@ -118,16 +118,16 @@ func TestLaunchWindowFallback(t *testing.T) {
 
 func TestWindowTheme(t *testing.T) {
 	for raw, want := range map[string]windowTheme{
-		`{"theme":"dark","color":"#0a1B1f"}`:  {true, 0x0a1b1f},
-		`{"theme":"light","color":"#DFEEEB"}`: {false, 0xdfeeeb},
-		`{"theme":"light"}`:                   {false, 0xf1f7f6},
-		`{"theme":"dark","color":""}`:         {true, 0x0d2227},
+		`{"theme":"dark","color":"#051329"}`:  {true, 0x051329},
+		`{"theme":"light","color":"#eAf1Ff"}`: {false, 0xeaf1ff},
+		`{"theme":"light"}`:                   {false, 0xf5f8ff},
+		`{"theme":"dark","color":""}`:         {true, 0x081831},
 	} {
 		if got, ok := parseWindowTheme(raw); !ok || got != want {
 			t.Errorf("%s = %+v, %t", raw, got, ok)
 		}
 	}
-	if initialTheme(true).colorRef() != 0x27220d {
+	if initialTheme(true).colorRef() != 0x311808 {
 		t.Fatal("COLORREF byte order")
 	}
 	for _, raw := range []string{"", "{}", `{"theme":"system"}`, `{"theme":"dark","color":"#123"}`, `{"theme":"light","color":"#gg0000"}`, strings.Repeat(" ", 300) + `{"theme":"dark"}`} {

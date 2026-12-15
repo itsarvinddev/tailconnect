@@ -95,9 +95,9 @@ export function DisplayManagerPanel() {
   );
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between">
-        <span className="flex items-center gap-2 text-sm font-semibold text-ink">
-          <Monitor className="h-4 w-4" />
+      <div className="flex items-center justify-between gap-3">
+        <span className="flex min-w-0 items-center gap-2 text-sm font-semibold text-ink [overflow-wrap:anywhere]">
+          <Monitor className="h-4 w-4 shrink-0" />
           {t('host.displayManagement')}
         </span>
         <Button

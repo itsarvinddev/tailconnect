@@ -2,57 +2,137 @@
 name: TailAssist
 description: Remote desktop and meetings for your own devices and the people you help.
 colors:
-  canvas: "#0d2227"
-  rail: "#0a1b1f"
-  surface: "#173238"
-  surface-hover: "#1d3d44"
-  surface-active: "#234850"
-  inset: "#091a1e"
-  stage: "#050d0f"
-  ink: "#f4faf7"
-  ink-2: "#bcd3ce"
-  ink-3: "#9cb8b3"
-  accent: "#a8e9d3"
-  accent-hover: "#bdf1df"
-  accent-ink: "#07302b"
-  live: "#5ee0a0"
-  warn: "#f3b94f"
-  danger: "#f26d6d"
-  danger-ink: "#3b0a0a"
-  light-canvas: "#f1f7f6"
+  canvas: "#081831"
+  rail: "#051329"
+  surface: "#102442"
+  surface-hover: "#193458"
+  surface-active: "#224269"
+  inset: "#07162d"
+  stage: "#030a17"
+  ink: "#f1f9ff"
+  ink-2: "#c0d2ee"
+  ink-3: "#9eb3d5"
+  accent: "#3af9ce"
+  accent-hover: "#a0ffe5"
+  accent-ink: "#051935"
+  accent-soft: "rgba(58, 249, 206, 0.13)"
+  accent-text: "#86ffdf"
+  live: "#63e297"
+  warn: "#ffc060"
+  danger: "#ff7d88"
+  danger-ink: "#380b1a"
+  light-canvas: "#f5f8ff"
+  light-rail: "#eaf1ff"
   light-surface: "#ffffff"
-  light-ink: "#0c2a2b"
-  light-accent: "#07685e"
+  light-surface-hover: "#edf3ff"
+  light-surface-active: "#dae7ff"
+  light-inset: "#edf3ff"
+  light-stage: "#030a17"
+  light-ink: "#051935"
+  light-ink-2: "#405578"
+  light-ink-3: "#506589"
+  light-accent: "#124ff5"
+  light-accent-hover: "#1630cd"
+  light-accent-ink: "#ffffff"
+  light-accent-soft: "rgba(18, 79, 245, 0.11)"
+  light-accent-text: "#103fcd"
+  light-live: "#07865b"
+  light-warn: "#ad6300"
+  light-danger: "#c72c49"
+  light-danger-ink: "#ffffff"
 typography:
+  display-wide:
+    fontFamily: "Montserrat Variable, Montserrat, system-ui, sans-serif"
+    fontSize: "36px"
+    fontWeight: 700
+    lineHeight: 1.25
+    letterSpacing: "-0.01em"
   display:
-    fontFamily: "Montserrat, system-ui, sans-serif"
+    fontFamily: "Montserrat Variable, Montserrat, system-ui, sans-serif"
     fontSize: "32px"
+    fontWeight: 700
+    lineHeight: 1.25
+    letterSpacing: "-0.01em"
+  guest-title:
+    fontFamily: "Montserrat Variable, Montserrat, system-ui, sans-serif"
+    fontSize: "28px"
     fontWeight: 600
-    lineHeight: 1.15
+    lineHeight: 1.25
+    letterSpacing: "-0.01em"
+  brand:
+    fontFamily: "Inter Variable, Inter, system-ui, sans-serif"
+    fontSize: "25px"
+    fontWeight: 700
+    letterSpacing: "-0.025em"
+  code:
+    fontFamily: "Montserrat Variable, Montserrat, system-ui, sans-serif"
+    fontSize: "24px"
+    fontWeight: 600
+    letterSpacing: "-0.01em"
+  dialog-title:
+    fontFamily: "Montserrat Variable, Montserrat, system-ui, sans-serif"
+    fontSize: "22px"
+    fontWeight: 700
+    lineHeight: 1.25
+    letterSpacing: "-0.01em"
+  device-name:
+    fontFamily: "Montserrat Variable, Montserrat, system-ui, sans-serif"
+    fontSize: "clamp(17px, 1.8cqi, 21px)"
+    fontWeight: 700
+    lineHeight: 1.25
+    letterSpacing: "-0.01em"
   title:
-    fontFamily: "Montserrat, system-ui, sans-serif"
+    fontFamily: "Montserrat Variable, Montserrat, system-ui, sans-serif"
     fontSize: "20px"
+    fontWeight: 700
+    lineHeight: 1.4
+    letterSpacing: "-0.01em"
+  navigation:
+    fontFamily: "Inter Variable, Inter, system-ui, sans-serif"
+    fontSize: "17px"
     fontWeight: 600
-    lineHeight: 1.3
+  input:
+    fontFamily: "Inter Variable, Inter, system-ui, sans-serif"
+    fontSize: "16px"
+    fontWeight: 400
+    lineHeight: 1.5
   body:
-    fontFamily: "Inter, system-ui, sans-serif"
+    fontFamily: "Inter Variable, Inter, system-ui, sans-serif"
     fontSize: "15px"
     fontWeight: 400
-    lineHeight: 1.6
+    lineHeight: 1.5
+  detail:
+    fontFamily: "Inter Variable, Inter, system-ui, sans-serif"
+    fontSize: "14px"
+    fontWeight: 400
+  button:
+    fontFamily: "Inter Variable, Inter, system-ui, sans-serif"
+    fontSize: "14px"
+    fontWeight: 600
   label:
-    fontFamily: "Inter, system-ui, sans-serif"
+    fontFamily: "Inter Variable, Inter, system-ui, sans-serif"
     fontSize: "13px"
     fontWeight: 600
-    lineHeight: 1.3
 rounded:
   control: "999px"
+  thumbnail: "10px"
   field: "12px"
+  group: "16px"
   media: "17px"
   card: "24px"
+spacing:
+  xs: "4px"
+  sm: "8px"
+  md: "12px"
+  lg: "16px"
+  xl: "20px"
+  2xl: "24px"
+  3xl: "32px"
 components:
   button-primary:
     backgroundColor: "{colors.accent}"
     textColor: "{colors.accent-ink}"
+    typography: "{typography.button}"
     rounded: "{rounded.control}"
     height: "40px"
     padding: "0 16px"
@@ -63,10 +143,35 @@ components:
     textColor: "{colors.ink}"
     rounded: "{rounded.control}"
     height: "40px"
+    padding: "0 16px"
+    typography: "{typography.button}"
+  button-ghost:
+    textColor: "{colors.ink-2}"
+    rounded: "{rounded.control}"
+    height: "40px"
+    padding: "0 16px"
+    typography: "{typography.button}"
   button-danger:
     backgroundColor: "{colors.danger}"
     textColor: "{colors.danger-ink}"
     rounded: "{rounded.control}"
+    height: "40px"
+    padding: "0 16px"
+    typography: "{typography.button}"
+  navigation-current:
+    backgroundColor: "{colors.accent-soft}"
+    textColor: "{colors.accent-text}"
+    rounded: "{rounded.control}"
+    typography: "{typography.navigation}"
+  filter-selected:
+    backgroundColor: "{colors.accent}"
+    textColor: "{colors.accent-ink}"
+    rounded: "{rounded.control}"
+    typography: "{typography.button}"
+  group:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.group}"
   card:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.ink}"
@@ -76,109 +181,144 @@ components:
     textColor: "{colors.ink}"
     rounded: "{rounded.field}"
     height: "48px"
+    typography: "{typography.input}"
+    padding: "0 16px"
+  search:
+    backgroundColor: "{colors.inset}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.control}"
+    height: "44px"
+    typography: "{typography.input}"
+    padding: "0 16px 0 44px"
 ---
 
 # Design System: TailAssist
 
 ## Overview
 
-**Creative North Star: "Sea Glass"**
+**Creative North Star: "Pointer T"**
 
-TailAssist looks like a calm native app, not a web page. Surfaces are soft and rounded, the
-background is a deep teal, and one pale mint accent marks the single most important action on
-each screen. The remote screen is the content: during a session every control floats over it and
-fades when the pointer rests.
+TailAssist feels like a calm native app. A tinted navigation rail and fine dividers organise
+computers, meetings and settings. During a session the remote screen fills the window. Floating
+controls identify the connection and show who can view or control the screen.
 
 The logo and app icon use **Pointer T**. On light surfaces the tilted T is cobalt and the
 cursor is navy. On dark surfaces the T is white and the cursor is mint, as on the blue app
-icon. These colours stay the same across all four palettes. The favicon uses the compact
+icon. These colours stay the same across all five palettes. The favicon uses the compact
 cut with a wider gap between the shapes.
 
 **Key Characteristics:**
 
-- One accent, used for the primary action and the current page only.
-- Large rounded cards (24px) on a tinted canvas; no outlines doing the work of structure.
-- Montserrat for names and headings, Inter for everything else.
-- Session controls sit in one centred pill dock with a label under each icon; ending the session
-  is a separate round red button.
-- Four colour themes, each in dark and light. Sea Glass is the default.
+- One accent marks actions, selections and keyboard focus.
+- Shared surfaces group related rows with a single outer edge.
+- Montserrat names the computer or task. Inter carries controls, status and data.
+- A centred pill dock keeps the round red End or Leave button separate.
+- Pointer T is the default palette. Each of the five palettes has light and dark modes.
 
 ## Colors
 
-Colours are CSS variables in `apps/web/src/index.css`, switched by `data-palette` and `data-theme`
-on `<html>`. The frontmatter lists Sea Glass dark, plus the light values that differ most. The
-other three themes (Dusk, Paper Crane, Ribbon) define the same variables with their own values.
+Pointer T takes its colours from `apps/web/src/components/pointer-t.json`. In light mode,
+the cobalt letter supplies the action colour and the navy pointer supplies the ink. In dark
+mode, the mint pointer marks actions and the ice-white letter supplies the ink.
 
-- **Canvas, rail, surface, inset** build depth by tone: rail is darker than canvas, surface is
-  lighter, inset (fields, wells) is darkest.
+The tokens above show Pointer T dark and its `light-` counterparts. The app reads
+`data-palette` and `data-theme` in `apps/web/src/index.css`. Follow system mode by default
+and honour saved choices of Sea Glass, Dusk, Paper Crane or Ribbon.
+
+- **Canvas, rail, surface, inset** distinguish the workspace, navigation, grouped content and fields.
 - **Stage** is near-black in every theme, so a remote screen always sits on a neutral ground.
-- **Accent** is for the primary action and the active page. Never use it for decoration.
-- **Live / warn / danger** carry status only. Each has a `-soft` fill and a `-text` shade that
-  passes 4.5:1 on its fill.
+- **Accent** fills primary actions and the selected availability filter. Use the soft tint for
+  the current page, selected layout and active session tools. Pair that tint with `accent-text`.
+- **Live / warn / danger** indicate availability, pending attention and errors. Danger also
+  identifies recording and destructive actions. Use the matching text shade on soft fills.
 - Text uses `ink`, `ink-2` and `ink-3`. All three pass 4.5:1 on canvas and surface.
+
+**The Status Rule.** Pair colour with words and a dot or icon wherever people decide whether
+to connect, admit someone or grant control.
 
 Use the Tailwind names (`bg-canvas`, `bg-surface`, `text-ink-2`, `bg-accent`, `text-danger-text`).
 Never write a raw colour in a component.
 
 ## Typography
 
-- `font-display` (Montserrat 600): computer names, page titles, dialog titles, the code digits.
-- Default (Inter): body text 15px, secondary text 13–14px, button labels 600.
-- Nothing below 13px. No all-caps labels above headings.
-- Numbers that change (timers, sizes, codes) use `tabular-nums`.
+- Montserrat Bold names pages, dialogs and computers. Page headings grow from 32px to 36px
+  at 1280px. The phone header uses 20px. Computer names scale with directory width.
+- Montserrat Semibold sets guest titles and PIN digits. Use tabular numbers for codes, addresses,
+  timers and counts.
+- Inter carries the wordmark, navigation, body text, controls and smaller details. Use sentence
+  case and let translated labels wrap. Reserve monospace for technical output.
 
 ## Layout
 
-- Desktop: a 324px sidebar (navigation, invite, this computer) and one content column, max
-  1200px. On the Mac shell a 28px strip at the top stays empty for the window buttons.
-- Phone: top bar and bottom navigation; the content column is full width with 20–24px padding.
-- The computer gallery is a grid of tiles (2 columns, 3 from 1920px), each with a 7:4 picture.
-- Session: the screen fills the window. Status pill top-left, dock bottom-centre, one 360px panel
-  floating at the right (full screen on phones).
-- Dialogs are centred, 448px wide (672px for the wide kind), and never nest a card inside a card.
+- From 768px, the rail holds navigation, session resume, network tools, guest invitations and
+  this computer. Its width steps through 248, 268, 288 and 316px at 768, 1024, 1280 and 1536px.
+  Rail and main content scroll independently. Keep the Mac window's 28px drag strip clear.
+- Below 768px, host and network controls move to the header. Put the three destinations in
+  bottom navigation above the safe area and show meeting actions above the computer list.
+- Computers and Meetings share a centred column (1496px maximum). Settings uses 1240px, with
+  sticky section navigation from 1024px and a native selector below. Side padding steps from
+  16px to 24px at 768px and 32px at 1280px.
+- The directory defaults to a list. Align identity, status, address and actions. At a **directory
+  width** of 920px or less, stack status over address. At 690px or less, stack search above
+  filters and place actions below each computer's details. Grid view remembers the local choice
+  and fits as many 320px columns as space permits, shrinking to one on narrow screens.
+- Sessions fill the window. Place the connection summary top left, the dock bottom centre and
+  one panel at the right (360px wide, full screen below 640px).
 
 ## Elevation & Depth
 
-Depth is mostly tonal. Three shadows exist and each has one job:
+Use a subtle border and hairline dividers for flat directory, meeting and settings groups.
+`shadow-control` lifts filled buttons, `shadow-card` lifts standalone surfaces such as guest
+entry, and `shadow-dock` separates dialogs, session panels and controls from their backdrop.
 
-- `shadow-control` — a hairline lift under filled buttons.
-- `shadow-card` — cards.
-- `shadow-dock` — dialogs, session panels and floating session controls.
-
-`.ta-glass` (blurred translucent fill) is only for controls that float over a live screen: the
-status pill, the dock, session notices and touch controls. Do not use it on ordinary pages.
+**The Glass Rule.** Reserve translucent, blurred surfaces for legibility over video or imagery.
+Keep ordinary lists and settings opaque.
 
 ## Shapes
 
-- Buttons, chips and the dock are full pills.
-- Fields are 12px; code digits 16px.
-- Cards and dialogs are 24px; pictures inside a card are 17px so the corners stay concentric.
-- Icons come from `lucide-react` only, 16–24px, stroke weight unchanged.
+- Use pills for navigation, search, availability filters, standard buttons and the dock.
+  Use 12px corners for fields, PIN slots and actions in dense rows.
+- Groups, guest entry and the session summary use 16px corners. Dialogs and floating panels
+  use 24px corners. Media inside panels uses 17px corners.
+- List thumbnails have 10px corners and an 8∶5 crop. Grid pictures span the top edge of
+  their group with a 2∶1 crop.
+- Use Lucide icons, typically 16–24px. Keep the Pointer T artwork intact.
 
 ## Components
 
-- **Button** (`components/ui/Button.tsx`): `primary`, `quiet`, `ghost`, `danger`; sizes `sm`
-  (32px), `md` (40px), `lg` (48px). One primary and at most one danger button per view.
-- **Computer tile** (`features/home/ComputerGallery.tsx`): picture, name, state, one primary
-  action. The picture is the last-seen frame when the person allows it, otherwise the glass
-  illustration. Last-seen frames stay on the viewing device.
-- **Dialog** (`components/home/Dialog.tsx`): native `<dialog>`, focus returns to the opener,
-  Escape closes.
-- **Session dock** (`features/session/components/FloatingControlDock.tsx`): icon above label,
-  less-used actions under More, Leave or End as a separate round red button.
-- **Session panel** (`features/session/components/SessionPanel.tsx`): chat, people, files,
-  displays, stats. One panel at a time.
-- **Status panels**: a soft fill (`bg-surface`, `bg-warn-soft`, `bg-danger-soft`) with an icon,
-  one bold line and one explaining line.
+- **Buttons.** Use primary for the main action in a row or form, quiet for the alternative,
+  ghost for supporting tools and danger for destructive actions. Standard heights are 32px,
+  40px and 48px. Keyboard focus uses a 2px accent outline with a 2px offset.
+- **Computers.** Keep search, availability filters and the list/grid switch distinct. The name
+  and chevron open details. Pair Connect with View only when direct control is available.
+  Otherwise show Join for a reachable peer or Wake for a configured offline target. Use the
+  glass computer illustration unless an allowed last-seen frame exists on the viewing device.
+  Apply the Pointer T tint only to stock monitor and laptop artwork.
+- **Meetings.** Keep invitation scope and PIN requirements beside sharing tools. Show the
+  current meeting first and ended meetings last. Confirm before ending for everyone.
+- **Settings.** Lead with the host and required checks that need attention. Put the remedy
+  beside the check. Keep passing checks expandable.
+- **Appearance.** Preview each palette in the current mode with a miniature rail, content row
+  and action button. Mark the selected palette with an accent ring and a check.
+- **Guest entry.** Centre one group in a column up to 528px wide. Keep the meeting and host
+  above the name and optional six-digit PIN, grouped in threes. Show waiting, refusal or retry
+  in the same place. On the host, separate Admit for viewing from Allow control and Decline.
+- **Dialogs.** Centre native home dialogs (448px maximum, 672px wide variant). Invite options
+  can anchor beside their trigger on desktop. Escape closes and focus returns to the opener.
+- **Session.** Show the target above the access or connection state, beside People and
+  connection statistics. Offer Request control when eligible. Use People to manage access.
+  Keep pending requests visible through counts and notices.
+- **Dock.** Put labels under icons when space permits. Compact and touch layouts retain
+  accessible names and scroll horizontally. Keep More inside the dock and End or Leave
+  outside it. Idle controls fade over video unless focused or reduced motion is active.
 
 ## Do's and Don'ts
 
-- Do keep one primary action per screen.
-- Do write every visible string through the language files; guests see `locales/*.ts`, hosts
-  also load `homeTranslations` and `settingsTranslations`.
-- Do respect `prefers-reduced-motion`; the session controls stay visible when it is set.
+- Do give each independent row or form one clear primary action.
+- Do localise visible strings through the guest and host language files.
+- Do keep session controls visible with reduced motion enabled.
 - Do keep touch targets at 44px or more on phones.
 - Don't change the logo or app icon, or recolour them per theme.
 - Don't use gradient text, decorative glass, nested cards or small all-caps labels.
-- Don't show key codes, typed text or clipboard contents anywhere in the interface or logs.
-- Don't add a second icon set or a third typeface.
+- Don't expose key codes, typed text or clipboard contents in logs, telemetry or errors.
+- Don't introduce extra icon sets or decorative typefaces.

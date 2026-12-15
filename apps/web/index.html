@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="referrer" content="strict-origin" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#0A1B1F" />
+    <meta name="theme-color" content="#051329" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -26,13 +26,14 @@
           document.documentElement.classList.toggle('dark', dark);
           document.documentElement.style.colorScheme = theme;
           const palettes = {
+            'pointer-t': ['#051329', '#EAF1FF'],
             'sea-glass': ['#0A1B1F', '#DFEEEB'],
             dusk: ['#140F1C', '#F1E3E6'],
             'paper-crane': ['#0A1425', '#F0EAD8'],
             ribbon: ['#090F1C', '#E4EBF7'],
           };
           const stored = localStorage.getItem('tailassist.palette');
-          const palette = Object.hasOwn(palettes, stored) ? stored : 'sea-glass';
+          const palette = Object.hasOwn(palettes, stored) ? stored : 'pointer-t';
           document.documentElement.setAttribute('data-palette', palette);
           const meta = document.querySelector('meta[name="theme-color"]');
           if (meta) meta.setAttribute('content', palettes[palette][dark ? 0 : 1]);

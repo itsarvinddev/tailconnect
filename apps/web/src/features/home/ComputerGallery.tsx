@@ -1,5 +1,15 @@
 import type { TailnetPeer } from '@tailassist/protocol';
-import { Power, Search, Trash2, X } from 'lucide-react';
+import {
+  ChevronRight,
+  LayoutGrid,
+  List,
+  Plus,
+  Power,
+  RefreshCw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import laptop from '../../assets/plates/glass-laptop.webp';
 import monitor from '../../assets/plates/glass-monitor.webp';
@@ -24,6 +34,7 @@ type GalleryProps = Pick<
   | 'savedTailcatHosts'
   | 'error'
 > & {
+  onRefresh?: HomeViewProps['onRefresh'];
   onInvite: () => void;
   tools: ReactNode;
 };
@@ -32,51 +43,76 @@ interface TileProps {
   name: string;
   picture?: LastSeenPicture;
   offline?: boolean;
-  description: ReactNode;
+  description: string;
+  status: ReactNode;
+  address?: string;
   details: ReactNode;
   children: ReactNode;
 }
 
-function ComputerTile({ name, picture, offline, description, details, children }: TileProps) {
+function ComputerTile({
+  name,
+  picture,
+  offline,
+  description,
+  status,
+  address,
+  details,
+  children,
+}: TileProps) {
   const { t, locale } = useHostI18n();
   const [showDetails, setShowDetails] = useState(false);
-  const illustration = illustrationFor(name) === 'laptop' ? laptop : monitor;
+  const kind = illustrationFor(name);
+  const illustration = kind === 'laptop' ? laptop : monitor;
   return (
-    <article className="min-w-0 rounded-card bg-surface shadow-card">
-      <div className="relative aspect-[7/4]">
+    <article className="ta-device-line relative min-w-0 bg-surface">
+      <div className="ta-identity ta-device-button min-w-0">
         <img
-          className={`size-full rounded-media object-cover ${offline ? 'brightness-90' : ''}`}
+          className="ta-device-image rounded-[10px] object-cover"
+          data-offline={offline || undefined}
+          data-illustration={picture ? undefined : kind}
           src={picture?.url ?? illustration}
           alt=""
         />
-        {picture && (
-          <span className="ta-chip-glass absolute top-4 left-4 rounded-full px-3 py-1.5 text-[15px] font-medium leading-5 tabular-nums">
-            {t('home.lastSeen', { time: lastSeenTime(picture.at, locale) })}
-          </span>
-        )}
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-3 px-4 pt-2.5 pb-3.5 sm:px-5">
-        <div className="min-w-0 flex-[1_1_13rem]">
-          <h2 className="font-display text-[22px] font-bold leading-tight sm:text-2xl">
-            <Button
-              variant="ghost"
-              title={name}
+        <div className="min-w-0">
+          <h2 className="ta-device-name font-display font-bold leading-tight">
+            <button
+              type="button"
               aria-haspopup="dialog"
+              title={name}
+              className="block w-full text-left hover:text-accent-text"
               onClick={() => setShowDetails(true)}
-              className="-mx-1.5 -my-1.5 w-full justify-start! px-1.5! text-left text-[length:inherit]! font-bold! text-ink! hover:text-accent-text!"
             >
-              <bdi className="truncate">{name}</bdi>
-            </Button>
+              <bdi className="block truncate">{name}</bdi>
+              <ChevronRight aria-hidden className="ta-device-chevron" size={20} />
+            </button>
           </h2>
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[15px] leading-5 text-ink-2 [overflow-wrap:anywhere]">
-            {description}
-          </div>
+          {description && (
+            <p className="mt-1 text-sm leading-snug text-ink-2 [overflow-wrap:anywhere]">
+              {description}
+            </p>
+          )}
+          {picture && (
+            <p className="text-[13px] text-ink-2 tabular-nums">
+              {t('home.lastSeen', { time: lastSeenTime(picture.at, locale) })}
+            </p>
+          )}
         </div>
-        {children}
       </div>
+      <div className="ta-device-status text-sm leading-snug [overflow-wrap:anywhere]">{status}</div>
+      {address && (
+        <bdi data-selectable title={address} className="ta-device-address truncate tabular-nums">
+          {address}
+        </bdi>
+      )}
+      <div className="ta-device-actions">{children}</div>
       {showDetails && (
         <Dialog title={name} onClose={() => setShowDetails(false)}>
-          {details}
+          <div className="space-y-2">
+            <p className="text-ink-2 [overflow-wrap:anywhere]">{description}</p>
+            {status}
+            {details}
+          </div>
         </Dialog>
       )}
     </article>
@@ -97,23 +133,34 @@ function Address({ value }: { value: string }) {
 function ComputerStatus({ peer }: { peer: TailnetPeer }) {
   const { t, locale } = useHostI18n();
   const day = !peer.online && offlineSince(peer.last_seen, locale);
+  const route = peer.direct_addr ? t('home.direct') : peer.relay ? t('session.relay') : '';
   return (
     <>
-      {peer.os && <span>{peer.os} ·</span>}
-      <span className="inline-flex items-center gap-1.5">
+      <span className={`flex items-center gap-2 ${peer.online ? 'font-semibold' : 'text-ink-2'}`}>
         <span
           className={`size-2.5 shrink-0 rounded-full ${peer.online ? 'bg-live' : 'bg-ink-3'}`}
         />
         {peer.online ? t('home.online') : day ? t('home.offlineSince', { day }) : t('home.offline')}
       </span>
-      {peer.online && peer.direct_addr && <span>· {t('home.direct')}</span>}
-      {!peer.is_tailassist && <span>· {t('home.noApp')}</span>}
+      {!peer.is_tailassist ? (
+        <span className="text-ink-2">{t('home.noApp')}</span>
+      ) : (
+        peer.online && route && <span className="ta-route text-ink-2">{route}</span>
+      )}
     </>
   );
 }
 
-const grid =
-  'grid grid-cols-1 items-start gap-5 min-[1100px]:grid-cols-2 min-[1540px]:grid-cols-3 min-[1960px]:grid-cols-4';
+const layoutKey = 'tailassist.computerView';
+function initialGrid() {
+  try {
+    return localStorage.getItem(layoutKey) === 'grid';
+  } catch {
+    return false;
+  }
+}
+
+const filters = ['all', 'online', 'offline'] as const;
 
 export function ComputerGallery({
   health,
@@ -125,16 +172,28 @@ export function ComputerGallery({
   onConnectTailcat,
   onRemoveSavedTailcat,
   onInvite,
+  onRefresh,
   tools,
   error,
 }: GalleryProps) {
-  const { t } = useHostI18n();
+  const { t, locale } = useHostI18n();
+  const [filter, setFilter] = useState<(typeof filters)[number]>('all');
+  const [grid, setGrid] = useState(initialGrid);
+  const [refreshing, setRefreshing] = useState(false);
+  const changeView = (showGrid: boolean) => {
+    setGrid(showGrid);
+    try {
+      localStorage.setItem(layoutKey, showGrid ? 'grid' : 'list');
+    } catch {
+      // Keep the choice for this view when storage is unavailable.
+    }
+  };
   const [search, setSearch] = useState('');
   const [all, setAll] = useState(false);
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState<{ text: string; error?: boolean }>();
   const pictures = useLastSeenPictures();
-  const ready = health?.status === 'ok';
+  const ready = !error && health?.status === 'ok';
   const others = peers.filter((peer) => !isSelf(peer, tailnetStatus));
   const offlineIds = ready
     ? others
@@ -145,23 +204,37 @@ export function ComputerGallery({
     : '';
   const { targets, failed, retry } = useWakeTargets(offlineIds);
   const query = search.trim().toLowerCase();
-  const visible = others
+  const eligible = others.filter((peer) => peer.is_tailassist || findWakeTarget(peer, targets));
+  const scoped = all ? others : eligible;
+  const online = scoped.filter((peer) => peer.online).length;
+  const visible = scoped
     .filter(
       (peer) =>
-        (all || peer.is_tailassist || findWakeTarget(peer, targets)) &&
+        (filter === 'all' || (filter === 'online') === peer.online) &&
         [
           peer.hostname,
           peer.machine_name,
           peer.display_name,
+          peer.login_name,
           peer.os,
           peer.dns_name,
           ...(peer.tailnet_ips ?? []),
         ].some((value) => value?.toLowerCase().includes(query)),
     )
     .sort((a, b) => Number(b.online) - Number(a.online));
-  const saved = savedTailcatHosts.filter((host) =>
-    [host.label, host.address, host.hostOS].some((value) => value?.toLowerCase().includes(query)),
-  );
+  // Saved hosts have no presence feed, so never infer their online state.
+  const saved =
+    filter === 'all'
+      ? savedTailcatHosts.filter((host) =>
+          [host.label, host.address, host.hostOS].some((value) =>
+            value?.toLowerCase().includes(query),
+          ),
+        )
+      : [];
+  const hasDevices = scoped.length > 0 || savedTailcatHosts.length > 0;
+  const canFilter = scoped.length > 0 || filter !== 'all';
+  const canSearch = hasDevices || !!search;
+  const layout = grid ? 'ta-device-grid' : 'ta-device-list';
   const run = async (
     id: string,
     action: () => Promise<string | undefined> | Promise<void>,
@@ -188,27 +261,111 @@ export function ComputerGallery({
   };
   const connectLabel = (id: string, label: string) => (busy === id ? t('home.connecting') : label);
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 md:pb-2">
-        <h1 className="hidden font-display text-[40px] leading-[48px] font-bold md:block">
-          {t('home.computers')}
-        </h1>
-        <div className="relative w-full md:max-w-80">
-          <Search
-            size={20}
-            strokeWidth={1.75}
-            className="pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-ink-2"
-          />
-          <input
-            type="search"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder={t('home.search')}
-            aria-label={t('home.search')}
-            className="h-12 w-full rounded-full border border-line-strong bg-inset pr-4 pl-12 text-base placeholder:text-ink-2 md:text-[17px] focus:border-accent-border"
-          />
+    <div className="ta-directory space-y-4 md:space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h1 className="hidden font-display text-[32px] leading-tight font-bold md:block xl:text-[36px]">
+            {t('home.computers')}
+          </h1>
+          {ready && scoped.length > 0 && (
+            <p className="flex items-center gap-2 text-sm tabular-nums md:mt-1 md:text-base">
+              <span
+                className={`size-2.5 shrink-0 rounded-full ${online ? 'bg-live' : 'bg-ink-3'}`}
+              />
+              {t('home.onlineCount', { online, total: scoped.length })}
+            </p>
+          )}
         </div>
+        {ready && (
+          <div className="flex max-w-full items-center gap-2 md:gap-3">
+            {onRefresh && (
+              <Button
+                variant="ghost"
+                iconOnly
+                className="rounded-xl! border border-line-strong text-ink!"
+                aria-label={t('host.refresh')}
+                title={t('host.refresh')}
+                disabled={refreshing}
+                onClick={async () => {
+                  setRefreshing(true);
+                  try {
+                    await onRefresh();
+                  } finally {
+                    setRefreshing(false);
+                  }
+                }}
+              >
+                <RefreshCw size={18} className={refreshing ? 'motion-safe:animate-spin' : ''} />
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              aria-haspopup="dialog"
+              className="h-auto! min-h-10 min-w-0 shrink! rounded-xl! border border-accent-text px-3! py-1.5 whitespace-normal! text-accent-text! md:px-4! md:text-[15px]!"
+              icon={<Plus className="shrink-0" size={18} />}
+              onClick={onInvite}
+            >
+              {t('home.inviteDevice')}
+            </Button>
+          </div>
+        )}
       </div>
+      {ready && canSearch && (
+        <div className="ta-directory-tools">
+          <div className="relative min-w-0 flex-1">
+            <Search
+              size={20}
+              strokeWidth={1.75}
+              className="pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-ink-2"
+            />
+            <input
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder={t('home.search')}
+              aria-label={t('home.search')}
+              className="h-11 w-full rounded-full border border-line-strong bg-inset pr-4 pl-11 text-base placeholder:text-ink-2 focus:border-accent-border"
+            />
+          </div>
+          <div className="ta-directory-switches">
+            {canFilter && (
+              <div className="ta-presence flex rounded-full border border-line-strong bg-inset p-0.5">
+                {filters.map((value) => (
+                  <Button
+                    key={value}
+                    aria-pressed={filter === value}
+                    variant={filter === value ? 'primary' : 'ghost'}
+                    className="h-auto! min-h-9 min-w-0 shrink! grow px-3 py-1 whitespace-normal! [overflow-wrap:anywhere]"
+                    onClick={() => setFilter(value)}
+                  >
+                    {t(`home.${value}`)}
+                  </Button>
+                ))}
+              </div>
+            )}
+            <div className="ml-auto flex rounded-xl border border-line bg-surface p-0.5">
+              {[List, LayoutGrid].map((Icon, index) => {
+                const selected = grid === Boolean(index);
+                const label = t(index ? 'home.grid' : 'home.list');
+                return (
+                  <Button
+                    key={label}
+                    aria-label={label}
+                    title={label}
+                    aria-pressed={selected}
+                    iconOnly
+                    variant="ghost"
+                    className={`h-9! rounded-[9px]! ${selected ? 'bg-accent-soft text-accent-text!' : ''}`}
+                    onClick={() => changeView(Boolean(index))}
+                  >
+                    <Icon size={19} />
+                  </Button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
       {message && (
         <div
           role={message.error ? 'alert' : 'status'}
@@ -227,43 +384,58 @@ export function ComputerGallery({
           </Button>
         </div>
       )}
-      {!health && !error ? (
-        <p role="status">{t('common.loading')}</p>
-      ) : (
+      {!health && !error && <p role="status">{t('common.loading')}</p>}
+      {ready &&
         visible.length === 0 &&
         saved.length === 0 &&
-        (query ? (
+        (query || filter !== 'all' ? (
           <div className="flex flex-wrap items-center gap-4">
-            <p>{t('home.noMatches')}</p>
-            <Button onClick={() => setSearch('')}>{t('home.clear')}</Button>
+            <p role="status">{t(query ? 'home.noMatches' : 'home.noFiltered')}</p>
+            <Button
+              onClick={() => {
+                setSearch('');
+                setFilter('all');
+              }}
+            >
+              {t(filter === 'all' ? 'home.clear' : 'home.reset')}
+            </Button>
           </div>
         ) : (
-          ready && (
-            <div className="max-w-lg space-y-4">
-              <img src={monitor} className="w-full rounded-media" alt="" />
-              <p className="text-ink-2">
-                {t(tailnetStatus?.mode === 'dev-local' ? 'home.localEmpty' : 'home.empty')}
-              </p>
-              <Button variant="primary" onClick={onInvite}>
-                {t('home.inviteDevice')}
-              </Button>
+          <div className="mx-auto max-w-sm space-y-4 py-8 text-center">
+            <img
+              data-illustration="monitor"
+              src={monitor}
+              className="mx-auto w-44 rounded-2xl"
+              alt=""
+            />
+            <p className="text-ink-2">
+              {t(tailnetStatus?.mode === 'dev-local' ? 'home.localEmpty' : 'home.empty')}
+            </p>
+          </div>
+        ))}
+      {ready && visible.length > 0 && (
+        <div className={layout}>
+          {!grid && (
+            <div
+              aria-hidden
+              className="ta-device-line ta-device-labels bg-inset text-sm font-semibold text-ink-2"
+            >
+              <span>{t('home.computer')}</span>
+              <span>{t('home.status')}</span>
+              <span>{t('home.address')}</span>
             </div>
-          )
-        ))
-      )}
-      {visible.length > 0 && (
-        <div className={grid}>
+          )}
           {visible.map((peer) => {
             const name = peer.machine_name?.trim() || peer.hostname || peer.display_name || peer.id;
             const own =
               !!tailnetStatus?.self_login &&
               peer.login_name?.toLowerCase() === tailnetStatus.self_login.toLowerCase();
+            const address =
+              peer.tailnet_ips?.find((ip) => !ip.includes(':')) ||
+              peer.dns_name ||
+              peer.tailnet_ips?.[0];
             const target = findWakeTarget(peer, targets);
-            const connectable =
-              ready &&
-              peer.online &&
-              peer.is_tailassist &&
-              (peer.dns_name || peer.tailnet_ips?.length);
+            const connectable = ready && peer.online && peer.is_tailassist && address;
             const direct = own && peer.can_remote_control !== false && onDirectRemotePeer;
             const picture =
               pictures.get(lastSeenKey(peer.hostname)) ??
@@ -278,13 +450,14 @@ export function ComputerGallery({
                 name={name}
                 picture={picture}
                 offline={!peer.online}
-                description={<ComputerStatus peer={peer} />}
+                description={[peer.os, own ? t('home.own') : peer.display_name || peer.login_name]
+                  .filter(Boolean)
+                  .join(' · ')}
+                status={<ComputerStatus peer={peer} />}
+                address={address}
                 details={
                   <div className="space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <ComputerStatus peer={peer} />
-                      {own && <>· {t('home.own')}</>}
-                    </div>
+                    {peer.login_name && <p className="break-all">{peer.login_name}</p>}
                     {peer.hostname !== name && <Address value={peer.hostname} />}
                     {peer.dns_name && <Address value={peer.dns_name} />}
                     {peer.tailnet_ips?.map((ip) => (
@@ -293,8 +466,13 @@ export function ComputerGallery({
                   </div>
                 }
               >
+                {peer.online && peer.is_tailassist && !address && (
+                  <span className="text-sm text-warn-text [overflow-wrap:anywhere]">
+                    {t('home.noAddress', { name })}
+                  </span>
+                )}
                 {connectable && (
-                  <div className="flex flex-wrap gap-2 [&>button]:text-[15px]">
+                  <>
                     {direct && (
                       <Button
                         variant="primary"
@@ -311,7 +489,7 @@ export function ComputerGallery({
                     >
                       {connectLabel(viewId, t(direct ? 'home.view' : 'home.join'))}
                     </Button>
-                  </div>
+                  </>
                 )}
                 {ready && target && (
                   <Button
@@ -333,21 +511,28 @@ export function ComputerGallery({
           })}
         </div>
       )}
-      {saved.length > 0 && (
+      {ready && saved.length > 0 && (
         <section className="space-y-4 pt-3">
           <h2 className="font-display text-2xl font-bold">{t('home.saved')}</h2>
-          <div className={grid}>
+          <div className={layout}>
             {saved.map((host) => (
               <ComputerTile
                 key={host.address}
                 name={host.label}
                 picture={pictures.get(lastSeenKey(host.label))}
-                description={
+                description={[host.hostOS, t('home.tailcat')].filter(Boolean).join(' · ')}
+                status={
                   <>
-                    {host.hostOS && <span>{host.hostOS} ·</span>}
                     <span>
                       {host.unattended ? t('home.unattended') : t('host.tailcatModeApproval')}
                     </span>
+                    {Number.isFinite(Date.parse(host.lastConnectedAt)) && (
+                      <p className="text-ink-2">
+                        {t('home.lastConnected', {
+                          time: lastSeenTime(Date.parse(host.lastConnectedAt), locale),
+                        })}
+                      </p>
+                    )}
                   </>
                 }
                 details={<Address value={host.address} />}
@@ -385,7 +570,7 @@ export function ComputerGallery({
           </div>
         </section>
       )}
-      {failed && (
+      {ready && failed && (
         <div className="flex flex-wrap items-center gap-3 text-warn-text">
           <p role="alert" data-selectable>
             {t('home.wakeError')}
@@ -394,8 +579,13 @@ export function ComputerGallery({
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        {others.some((peer) => !peer.is_tailassist) && (
-          <Button aria-pressed={all} onClick={() => setAll(!all)}>
+        {ready && (all || eligible.length < others.length) && (
+          <Button
+            variant="ghost"
+            className="px-2! text-accent-text! underline underline-offset-4"
+            aria-pressed={all}
+            onClick={() => setAll(!all)}
+          >
             {all ? t('home.appOnly') : t('home.showAll', { count: others.length })}
           </Button>
         )}

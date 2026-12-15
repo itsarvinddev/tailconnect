@@ -45,3 +45,4 @@ Thumbs.db
 
 # Design working files (pictures, references, gate state); DESIGN.md is the record
 /.impeccable/
+/apps/web/.impeccable/

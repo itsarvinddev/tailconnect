@@ -29,6 +29,8 @@ export const settingsTranslations = {
     'settings.privacy': 'Personen und Datenschutz',
     'settings.updates': 'Updates',
     'settings.permissions': 'Berechtigungen',
+    'settings.checks': 'Einrichtung',
+    'settings.progress': '{done} von {total} erforderlichen Prüfungen bestanden',
     'settings.loadError':
       'Einstellungen konnten nicht geladen werden. Prüfe die Verbindung und versuche es erneut.',
     'settings.changeError':
@@ -196,6 +198,8 @@ export const settingsTranslations = {
     'settings.privacy': 'Personas y privacidad',
     'settings.updates': 'Actualizaciones',
     'settings.permissions': 'Permisos',
+    'settings.checks': 'Comprobaciones de configuración',
+    'settings.progress': '{done} de {total} comprobaciones necesarias superadas',
     'settings.loadError':
       'No se pudieron cargar estos ajustes. Comprueba la conexión e inténtalo de nuevo.',
     'settings.changeError':
@@ -361,6 +365,8 @@ export const settingsTranslations = {
     'settings.privacy': 'Personnes et confidentialité',
     'settings.updates': 'Mises à jour',
     'settings.permissions': 'Autorisations',
+    'settings.checks': 'Vérifications de configuration',
+    'settings.progress': '{done} vérifications requises sur {total} réussies',
     'settings.loadError': 'Impossible de charger ces réglages. Vérifiez la connexion et réessayez.',
     'settings.changeError': 'Modification impossible. Vérifiez vos réglages et réessayez.',
     'settings.openError':
@@ -525,6 +531,8 @@ export const settingsTranslations = {
     'settings.privacy': 'ユーザーとプライバシー',
     'settings.updates': 'アップデート',
     'settings.permissions': '権限',
+    'settings.checks': '設定の確認',
+    'settings.progress': '必須項目 {total} 件中 {done} 件をクリア',
     'settings.loadError': '設定を読み込めませんでした。接続を確認してもう一度お試しください。',
     'settings.changeError': '変更できませんでした。設定を確認してもう一度お試しください。',
     'settings.openError': 'システム設定を開けませんでした。手動で開いて権限を許可してください。',
@@ -682,6 +690,8 @@ export const settingsTranslations = {
     'settings.privacy': '사용자 및 개인정보 보호',
     'settings.updates': '업데이트',
     'settings.permissions': '권한',
+    'settings.checks': '설정 확인',
+    'settings.progress': '필수 검사 {total}개 중 {done}개 통과',
     'settings.loadError': '설정을 불러오지 못했습니다. 연결을 확인한 후 다시 시도하세요.',
     'settings.changeError': '변경하지 못했습니다. 설정을 확인한 후 다시 시도하세요.',
     'settings.openError': '시스템 설정을 열지 못했습니다. 직접 열어 권한을 허용하세요.',
@@ -839,6 +849,8 @@ export const settingsTranslations = {
     'settings.privacy': 'Pessoas e privacidade',
     'settings.updates': 'Atualizações',
     'settings.permissions': 'Permissões',
+    'settings.checks': 'Verificações de configuração',
+    'settings.progress': '{done} de {total} verificações obrigatórias concluídas',
     'settings.loadError':
       'Não foi possível carregar os ajustes. Verifique a conexão e tente de novo.',
     'settings.changeError':
@@ -1004,6 +1016,8 @@ export const settingsTranslations = {
     'settings.privacy': '用户与隐私',
     'settings.updates': '更新',
     'settings.permissions': '权限',
+    'settings.checks': '设置检查',
+    'settings.progress': '已通过 {done}/{total} 项必要检查',
     'settings.loadError': '无法加载设置。请检查连接后重试。',
     'settings.changeError': '无法完成更改。请检查设置后重试。',
     'settings.openError': '无法打开系统设置。请手动打开并授予权限。',
@@ -1148,6 +1162,8 @@ export const settingsTranslations = {
     'settings.privacy': '使用者與隱私權',
     'settings.updates': '更新',
     'settings.permissions': '權限',
+    'settings.checks': '設定檢查',
+    'settings.progress': '已通過 {done}/{total} 項必要檢查',
     'settings.loadError': '無法載入設定。請檢查連線後再試。',
     'settings.changeError': '無法完成變更。請檢查設定後再試。',
     'settings.openError': '無法開啟系統設定。請手動開啟並授予權限。',

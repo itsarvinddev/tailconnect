@@ -52,7 +52,7 @@ const groups = [
   {
     title: 'Appearance and languages',
     icon: Languages,
-    copy: 'Choose Sea Glass, Dusk, Paper Crane or Ribbon in light, dark or system mode. The app speaks English, French, German, Japanese, Korean, Portuguese, Spanish, and Simplified and Traditional Chinese.',
+    copy: 'Choose Pointer T, Sea Glass, Dusk, Paper Crane or Ribbon in light, dark or system mode. The app speaks English, French, German, Japanese, Korean, Portuguese, Spanish, and Simplified and Traditional Chinese.',
   },
   {
     title: 'Host tools and updates',

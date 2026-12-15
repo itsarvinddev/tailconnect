@@ -4,7 +4,7 @@ import type {
   TailnetPeer,
   TailnetStatusResponse,
 } from '@tailassist/protocol';
-import { Network, Wrench, X } from 'lucide-react';
+import { LogIn, Video, Wrench, X } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { Dialog } from '../../components/home/Dialog';
 import { NetworkToolsPanel } from '../../components/network/NetworkToolsPanel';
@@ -70,9 +70,9 @@ export function HomeView(props: HomeViewProps) {
   const [problem, setProblem] = useState('');
   const [requirePin, setRequirePin] = usePreference('tailassist.require_pin');
   const [publicInvite, setPublicInvite] = usePreference('tailassist.public_invite');
-  const ready = health?.status === 'ok';
+  const ready = !error && health?.status === 'ok';
   const hostName = status?.hostname || health?.hostname || '';
-  const address = status?.magic_dns_name || status?.tailnet_ips?.[0] || hostName || '127.0.0.1';
+  const address = status?.magic_dns_name || status?.tailnet_ips?.[0] || hostName;
   const hostDisplayName =
     status?.self_display_name?.trim() ||
     status?.self_login?.split('@')[0]?.trim() ||
@@ -129,67 +129,59 @@ export function HomeView(props: HomeViewProps) {
       setStarting(false);
     }
   };
-  const actions = (meetings = false) => {
-    const join = (
+  const actions = (
+    <>
       <Button
-        size="lg"
-        className="h-auto! min-h-12 whitespace-normal! px-3! py-2 md:text-base!"
-        variant={meetings ? 'quiet' : 'primary'}
-        onClick={onOpenJoinModal}
-      >
-        {t('home.joinCode')}
-      </Button>
-    );
-    const create = (
-      <Button
-        size="lg"
-        className="h-auto! min-h-12 whitespace-normal! px-3! py-2 md:text-base!"
-        variant={meetings ? 'primary' : 'quiet'}
+        className="h-auto! min-h-11 whitespace-normal! rounded-xl! px-3! py-2 md:text-[15px]!"
+        variant="primary"
+        icon={<Video className="shrink-0" size={18} />}
         disabled={!ready || starting}
         onClick={() => void start()}
       >
         {t(starting ? 'home.starting' : 'home.start')}
       </Button>
+      <Button
+        className="h-auto! min-h-11 whitespace-normal! rounded-xl! bg-surface! px-3! py-2 hover:bg-surface-active! md:text-[15px]!"
+        icon={<LogIn className="shrink-0" size={18} />}
+        onClick={onOpenJoinModal}
+        aria-haspopup="dialog"
+      >
+        {t('home.joinCode')}
+      </Button>
+    </>
+  );
+  const missing = setup.steps
+    .filter((step) => !step.done && !step.optional)
+    .map((step) =>
+      t(
+        step.id === 'screen'
+          ? 'home.screen'
+          : step.id === 'control'
+            ? 'home.control'
+            : 'home.signIn',
+      ),
     );
-    return meetings ? (
-      <>
-        {create}
-        {join}
-      </>
-    ) : (
-      <>
-        {join}
-        {create}
-      </>
-    );
-  };
   const invite = (
     <Invite
       room={room}
       status={status}
-      address={address}
       ready={ready}
-      actions={actions()}
+      actions={page === 'meetings' ? null : actions}
+      publicDefault={Boolean(status?.funnel_active || (publicInvite && funnelReady))}
+      requirePin={requirePin}
       onOptions={(options) => setPanel({ options })}
       onQr={() => setPanel('qr')}
     />
-  );
-  const tools = ready && (
-    <>
-      <Button variant="ghost" icon={<Network size={16} />} onClick={() => setPanel('network')}>
-        {t('host.networkTools')}
-      </Button>
-      {canShowMacUnlock(health.host_os, window.location.hostname, getApiBasePath()) && (
-        <MacUnlockAction busy={health.active_rooms > 0 || rooms.some((item) => !item.closed)} />
-      )}
-    </>
   );
   return (
     <AppShell
       page={page}
       onNavigate={props.onNavigate}
       onComputer={openHost}
-      onResume={activeRoom ? () => onOpenSession(activeRoom.id, false) : undefined}
+      onNetwork={ready ? () => setPanel('network') : undefined}
+      setupReady={setup.allRequiredReady}
+      error={error}
+      onResume={activeRoom && ready ? () => onOpenSession(activeRoom.id, false) : undefined}
       pendingTotal={props.pendingTotal}
       remote={activeRoom?.direct_remote}
       health={health}
@@ -206,7 +198,7 @@ export function HomeView(props: HomeViewProps) {
             {problem || error}
           </p>
           {error && <Button onClick={() => void onRefresh()}>{t('common.retry')}</Button>}
-          {!ready && <Button onClick={onOpenJoinModal}>{t('home.joinCode')}</Button>}
+
           {problem && (
             <Button
               iconOnly
@@ -222,22 +214,44 @@ export function HomeView(props: HomeViewProps) {
       {page === 'settings' ? (
         <div className="ta-settings">{props.settings}</div>
       ) : (
-        <div className="mx-auto w-full max-w-[608px] space-y-5 px-4 py-4 md:px-5 md:py-6 min-[1100px]:max-w-[1200px] min-[1540px]:max-w-[1768px] min-[1960px]:max-w-[2348px]">
+        <div className="mx-auto w-full max-w-[1496px] space-y-4 px-4 py-4 md:space-y-6 md:px-6 md:py-7 xl:px-8">
+          {ready && !setup.allRequiredReady && (
+            <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-warn-soft px-4 py-3 text-warn-text">
+              <Wrench size={19} aria-hidden />
+              <div className="min-w-0 flex-1 basis-44 text-sm">
+                <p className="font-semibold">{t('home.setup')}</p>
+                <p>{missing.join(' · ')}</p>
+              </div>
+              <Button className="rounded-xl!" onClick={openHost} aria-haspopup="dialog">
+                {t('home.thisComputer')}
+              </Button>
+            </div>
+          )}
           {page === 'home' ? (
             <>
               <div className="md:hidden">{invite}</div>
-              {ready && !setup.allRequiredReady && (
-                <div className="flex flex-wrap items-center gap-3 rounded-card bg-warn-soft p-3 text-warn-text">
-                  <span className="flex-1 px-2">{t('home.setup')}</span>
-                  <Button icon={<Wrench size={16} />} onClick={openHost}>
-                    {t('home.thisComputer')}
-                  </Button>
-                </div>
-              )}
-              <ComputerGallery {...props} onInvite={() => setPanel('device')} tools={tools} />
+              <ComputerGallery
+                {...props}
+                onInvite={() => setPanel('device')}
+                tools={
+                  ready &&
+                  canShowMacUnlock(health.host_os, window.location.hostname, getApiBasePath()) && (
+                    <MacUnlockAction
+                      busy={health.active_rooms > 0 || rooms.some((item) => !item.closed)}
+                    />
+                  )
+                }
+              />
             </>
           ) : (
-            <Meetings {...props} actions={actions(true)} />
+            <Meetings
+              {...props}
+              actions={actions}
+              mobileInvite={room ? null : invite}
+              inviteRoomId={room?.id}
+              onOptions={(options) => setPanel({ options })}
+              onQr={() => setPanel('qr')}
+            />
           )}
         </div>
       )}

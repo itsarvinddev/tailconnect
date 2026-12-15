@@ -24,6 +24,8 @@ export const settingsEn = {
   'settings.privacy': 'People and privacy',
   'settings.updates': 'Updates',
   'settings.permissions': 'Permissions',
+  'settings.checks': 'Setup checks',
+  'settings.progress': '{done} of {total} required checks passed',
   'settings.loadError': 'Couldn’t load these settings. Check the connection and try again.',
   'settings.changeError': 'Couldn’t complete the change. Check your settings and try again.',
   'settings.openError': 'Couldn’t open system settings. Open them manually to grant permission.',
