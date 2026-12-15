@@ -66,6 +66,18 @@ article h2 {
   font-weight: 530;
   color: var(--color-fd-muted-foreground);
 }
+/* Fumadocs reserves the rest of this row for optional icon links. */
+#nd-sidebar div:has(> [data-theme-toggle]:only-child) {
+  align-self: flex-start;
+  padding: 0;
+  background: transparent;
+}
+#nd-sidebar [data-theme-toggle]:only-child {
+  gap: 0.125rem;
+  padding: 0.1875rem;
+  border: 0;
+  border-radius: inherit;
+}
 .guide-cover {
   display: flex;
   flex-direction: column;
