@@ -45,6 +45,11 @@ export const hostTranslations = {
     'host.remoteUnlock': 'Fernentsperrung',
     'host.remoteUnlockDescription':
       'Deine eigenen Geräte und Personen, denen du die Steuerung erlaubst, sehen den Sperrbildschirm und können darauf tippen. Sie brauchen trotzdem das Mac-Passwort; TailAssist speichert es nicht.',
+    'host.linuxLock': 'Linux-Sperrbildschirm',
+    'host.linuxUnlockDescription':
+      'In einer Sitzung zu zweit kannst du von deinem eigenen Gerät aus den Linux-Sperrbildschirm bedienen. Das gilt auch für Personen, denen du die Steuerung erlaubst. Wayland kann die Freigabe anhalten. Tippe erst, wenn du die Anmeldeaufforderung live siehst.',
+    'host.windowsUnlockDescription':
+      'Mit installiertem Systemdienst und aktiver Fernentsperrung können sich deine eigenen Geräte und Personen, denen du die Steuerung erlaubst, in einer Sitzung zu zweit bei Windows anmelden. Windows prüft weiterhin deine Identität.',
     'host.remoteUnlockActive': 'Gesperrt · Fernentsperrung an',
     'host.secureDesktop': 'Sperrbildschirm und Administratorabfragen',
     'host.refresh': 'Aktualisieren',
@@ -219,6 +224,11 @@ export const hostTranslations = {
     'host.remoteUnlock': 'Desbloqueo remoto',
     'host.remoteUnlockDescription':
       'Tus propios dispositivos y las personas a las que apruebes para controlar pueden ver la pantalla de bloqueo y escribir en ella. Aun así necesitan la contraseña del Mac; TailAssist no la guarda.',
+    'host.linuxLock': 'Pantalla de bloqueo de Linux',
+    'host.linuxUnlockDescription':
+      'En una sesión individual, tus dispositivos y las personas a las que concedas el control pueden usar la pantalla de bloqueo de Linux. Wayland puede pausar la pantalla compartida. Escribe solo cuando veas el inicio de sesión en directo.',
+    'host.windowsUnlockDescription':
+      'Con el servicio del sistema instalado y el desbloqueo remoto activo, tus dispositivos y las personas a las que concedas el control pueden iniciar sesión en Windows en una sesión individual. Windows seguirá verificando tu identidad.',
     'host.remoteUnlockActive': 'Bloqueado · Desbloqueo remoto activado',
     'host.secureDesktop': 'Pantalla de bloqueo y solicitudes de administrador',
     'host.refresh': 'Actualizar',
@@ -394,6 +404,11 @@ export const hostTranslations = {
     'host.remoteUnlock': 'Déverrouillage à distance',
     'host.remoteUnlockDescription':
       'Vos propres appareils et les personnes que vous autorisez à prendre le contrôle peuvent voir l’écran verrouillé et y taper. Il leur faut toujours le mot de passe du Mac ; TailAssist ne le conserve pas.',
+    'host.linuxLock': 'Écran de verrouillage Linux',
+    'host.linuxUnlockDescription':
+      'Lors d’une session à deux, vos appareils et les personnes que vous autorisez à prendre le contrôle peuvent utiliser l’écran de verrouillage Linux. Wayland peut suspendre le partage. Attendez de voir l’invite de connexion en direct avant de saisir du texte.',
+    'host.windowsUnlockDescription':
+      'Une fois le service système installé et le déverrouillage à distance activé, vos appareils et les personnes que vous autorisez à prendre le contrôle peuvent accéder à Windows lors d’une session à deux. Windows vérifie toujours votre identité.',
     'host.remoteUnlockActive': 'Verrouillé · Déverrouillage à distance activé',
     'host.secureDesktop': 'Écran de verrouillage et demandes administrateur',
     'host.refresh': 'Actualiser',
@@ -571,6 +586,11 @@ export const hostTranslations = {
     'host.remoteUnlock': 'リモートロック解除',
     'host.remoteUnlockDescription':
       '自分のデバイスと、操作を許可した相手は、ロック画面を表示して入力できます。それでも Mac のパスワードが必要です。TailAssist はパスワードを保存しません。',
+    'host.linuxLock': 'Linux のロック画面',
+    'host.linuxUnlockDescription':
+      '1 対 1 のセッションでは、自分のデバイスや操作を許可したユーザーが Linux のロック画面を操作できます。Wayland では共有が一時停止することがあります。サインイン画面がリアルタイムで表示されてから入力してください。',
+    'host.windowsUnlockDescription':
+      'システムサービスをインストールし、リモートロック解除をオンにすると、1 対 1 のセッションで自分のデバイスや操作を許可したユーザーが Windows にサインインできます。Windows での認証は引き続き必要です。',
     'host.remoteUnlockActive': 'ロック中・リモートロック解除オン',
     'host.secureDesktop': 'ロック画面と管理者権限の確認',
     'host.refresh': '更新',
@@ -741,6 +761,11 @@ export const hostTranslations = {
     'host.remoteUnlock': '원격 잠금 해제',
     'host.remoteUnlockDescription':
       '내 기기와 제어를 승인한 사람은 잠금 화면을 보고 입력할 수 있습니다. 그래도 Mac 암호가 필요하며, TailAssist는 암호를 저장하지 않습니다.',
+    'host.linuxLock': 'Linux 잠금 화면',
+    'host.linuxUnlockDescription':
+      '일대일 세션에서는 본인 기기와 제어를 허용한 사용자가 Linux 잠금 화면을 사용할 수 있습니다. Wayland에서는 공유가 일시 중지될 수 있습니다. 로그인 화면이 실시간으로 표시될 때만 입력하세요.',
+    'host.windowsUnlockDescription':
+      '시스템 서비스를 설치하고 원격 잠금 해제를 켜면 일대일 세션에서 본인 기기와 제어를 허용한 사용자가 Windows에 로그인할 수 있습니다. Windows 인증은 계속 필요합니다.',
     'host.remoteUnlockActive': '잠김 · 원격 잠금 해제 켜짐',
     'host.secureDesktop': '잠금 화면 및 관리자 승인 요청',
     'host.refresh': '새로 고침',
@@ -911,6 +936,11 @@ export const hostTranslations = {
     'host.remoteUnlock': 'Desbloqueio remoto',
     'host.remoteUnlockDescription':
       'Seus próprios dispositivos e as pessoas que você aprovar para controle podem ver a tela de bloqueio e digitar nela. Ainda assim precisam da senha do Mac; o TailAssist não a armazena.',
+    'host.linuxLock': 'Tela de bloqueio do Linux',
+    'host.linuxUnlockDescription':
+      'Em uma sessão individual, seus dispositivos e as pessoas que você autorizar a controlar o computador podem usar a tela de bloqueio do Linux. O Wayland pode pausar o compartilhamento. Só digite quando a tela de login aparecer em tempo real.',
+    'host.windowsUnlockDescription':
+      'Com o serviço do sistema instalado e o desbloqueio remoto ativado, seus dispositivos e as pessoas que você autorizar a controlar o computador podem entrar no Windows em uma sessão individual. O Windows continuará verificando sua identidade.',
     'host.remoteUnlockActive': 'Bloqueado · Desbloqueio remoto ativado',
     'host.secureDesktop': 'Tela de bloqueio e solicitações de administrador',
     'host.refresh': 'Atualizar',
@@ -1078,6 +1108,11 @@ export const hostTranslations = {
     'host.remoteUnlock': '远程解锁',
     'host.remoteUnlockDescription':
       '你自己的设备以及你批准控制的人可以看到锁定屏幕并在上面输入。他们仍需要 Mac 密码；TailAssist 不会保存密码。',
+    'host.linuxLock': 'Linux 锁屏',
+    'host.linuxUnlockDescription':
+      '在一对一会话中，您自己的设备和您授权控制的人员可以操作 Linux 锁屏界面。Wayland 可能会暂停共享。请仅在看到实时登录提示时输入。',
+    'host.windowsUnlockDescription':
+      '安装系统服务并开启远程解锁后，您自己的设备和您授权控制的人员可以在一对一会话中登录 Windows。Windows 仍会验证您的身份。',
     'host.remoteUnlockActive': '已锁定 · 远程解锁已开启',
     'host.secureDesktop': '锁屏与管理员提示',
     'host.refresh': '刷新',
@@ -1235,6 +1270,11 @@ export const hostTranslations = {
     'host.remoteUnlock': '遠端解鎖',
     'host.remoteUnlockDescription':
       '你自己的裝置以及你核准控制的人可以看到鎖定畫面並在上面輸入。他們仍需要 Mac 密碼；TailAssist 不會儲存密碼。',
+    'host.linuxLock': 'Linux 鎖定畫面',
+    'host.linuxUnlockDescription':
+      '在一對一工作階段中，您自己的裝置和您授權控制的人員可以操作 Linux 鎖定畫面。Wayland 可能會暫停共享。請只在看見即時登入提示時輸入。',
+    'host.windowsUnlockDescription':
+      '安裝系統服務並開啟遠端解鎖後，您自己的裝置和您授權控制的人員可以在一對一工作階段中登入 Windows。Windows 仍會驗證您的身分。',
     'host.remoteUnlockActive': '已鎖定 · 遠端解鎖已開啟',
     'host.secureDesktop': '鎖定畫面與管理員提示',
     'host.refresh': '重新整理',

@@ -394,7 +394,7 @@ func TestWaylandHardwareH264InputAndGOP(t *testing.T) {
 		{"nvh264enc", "gop-size=60"},
 	} {
 		for _, gl := range []bool{false, true} {
-			args := buildWaylandH264GstArgsWithGL(92, -1, 60, 2000, tc.encoder, gl, false, 1280, 720, 640, 360)
+			args := buildWaylandH264GstArgsWithGL(92, -1, 60, 2000, tc.encoder, waylandPipelineOptions{useGL: gl}, 1280, 720, 640, 360)
 			caps := "video/x-raw,format=NV12"
 			if gl {
 				caps = "video/x-raw(memory:GLMemory),format=NV12,width=640,height=360"
@@ -444,7 +444,7 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 	if !slices.Contains(mutterArgs, "path=92") {
 		t.Fatalf("expected path=92 in Mutter gst args: %v", mutterArgs)
 	}
-	mutterH264 := buildWaylandH264GstArgsWithGL(92, -1, 120, 0, "x264enc", true, false, 3440, 1440)
+	mutterH264 := buildWaylandH264GstArgsWithGL(92, -1, 120, 0, "x264enc", waylandPipelineOptions{useGL: true}, 3440, 1440)
 	for _, a := range mutterH264 {
 		if strings.HasPrefix(a, "fd=") && a != "fd=1" {
 			t.Fatalf("unexpected pipewiresrc fd arg in Mutter H.264 pipeline: %v", mutterH264)
@@ -476,12 +476,12 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 		}
 	}
 	// Verify Balanced 1080p cap scales 3440x1440 down to 1920x804 cleanly.
-	mutter1080 := buildWaylandH264GstArgsWithGL(92, -1, 30, 6000, "x264enc", true, false, 3440, 1440, 1920, 1080)
+	mutter1080 := buildWaylandH264GstArgsWithGL(92, -1, 30, 6000, "x264enc", waylandPipelineOptions{useGL: true}, 3440, 1440, 1920, 1080)
 	if !slices.Contains(mutter1080, "video/x-raw(memory:GLMemory),format=I420,width=1920,height=804") {
 		t.Fatalf("expected 1920x804 cap when maxBounds=1920x1080: %v", mutter1080)
 	}
 	// Verify native VA-API pipeline skips glcolorscale at 1:1 3440x1440.
-	vaPrimary, vaFallback, vaW, vaH := buildWaylandVAAPICapturePipelines(92, -1, 120, 3440, 1440, 3840, 2160)
+	vaPrimary, vaFallback, vaW, vaH := buildWaylandVAAPICapturePipelines(92, -1, 120, 3440, 1440, 3840, 2160, false)
 	if vaW != 3440 || vaH != 1440 {
 		t.Fatalf("expected native 3440x1440 VA-API capture dims, got %dx%d", vaW, vaH)
 	}
@@ -491,12 +491,12 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 	if !strings.Contains(vaFallback, "format=NV12") {
 		t.Fatalf("expected NV12 CPU fallback pipeline: %s", vaFallback)
 	}
-	portal, retry, _, _ := buildWaylandVAAPICapturePipelines(92, 3, 30, 1280, 720, 640, 360)
+	portal, retry, _, _ := buildWaylandVAAPICapturePipelines(92, 3, 30, 1280, 720, 640, 360, false)
 	if !strings.Contains(portal, "fd=3") || !strings.Contains(portal, "width=640,height=360") || !strings.Contains(portal, "format=NV12") ||
 		strings.Contains(portal, "glupload") || retry != "" {
 		t.Fatalf("invalid single-use PipeWire portal: %s, retry=%q", portal, retry)
 	}
-	dynamic := buildWaylandH264GstArgsWithGL(92, 3, 120, 6000, "x264enc", false, true, 3440, 1440)
+	dynamic := buildWaylandH264GstArgsWithGL(92, 3, 120, 6000, "x264enc", waylandPipelineOptions{appsink: true}, 3440, 1440)
 	appsinkStr := buildWaylandAppsinkPipelineString(dynamic)
 	if !slices.Contains(dynamic, "bitrate=1250") || strings.Contains(appsinkStr, "stream.is-live") || strings.Contains(appsinkStr, "framerate=") {
 		t.Fatalf("unexpected clock, rate or bitrate in dynamic pipeline: %s", appsinkStr)
@@ -706,5 +706,25 @@ func TestMutterScreenCastLiveSmoke(t *testing.T) {
 				t.Fatalf("timed out waiting for first %s frame", tc.name)
 			}
 		})
+	}
+}
+
+func TestWaylandSignInDisablesSyntheticFrames(t *testing.T) {
+	for _, appsink := range []bool{false, true} {
+		opts := waylandPipelineOptions{appsink: appsink, fresh: true}
+		for _, args := range [][]string{
+			buildWaylandH264GstArgsWithGL(42, -1, 60, 6000, "x264enc", opts),
+			buildWaylandGstArgsWithGL(42, 3, 60, 6000, opts),
+		} {
+			if !slices.Contains(args, "keepalive-time=0") || (!appsink && !slices.Contains(args, "drop-only=true")) {
+				t.Fatalf("repeating pipeline: %v", args)
+			}
+		}
+	}
+	primary, fallback, _, _ := buildWaylandVAAPICapturePipelines(42, -1, 60, 1280, 720, 1920, 1080, true)
+	for _, pipeline := range []string{primary, fallback} {
+		if !strings.Contains(pipeline, "keepalive-time=0") {
+			t.Fatalf("repeating VAAPI pipeline: %s", pipeline)
+		}
 	}
 }

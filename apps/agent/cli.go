@@ -415,7 +415,17 @@ func cliSecureDesktop(addr string, args []string, stdout, stderr io.Writer) int 
 		fmt.Fprintf(stderr, "Error: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Platform: %s\nSupported: %t\nInstalled: %t\nReady: %t\nControl lease: %t\nApproval required: %t\n", result.Platform, result.Supported, result.Installed, result.Ready, result.Active, result.ApprovalRequired)
+	fmt.Fprintf(stdout, "Platform: %s\nSupported: %t\n", result.Platform, result.Supported)
+	if result.Platform != "linux" {
+		fmt.Fprintf(stdout, "Installed: %t\nApproval required: %t\n", result.Installed, result.ApprovalRequired)
+	}
+	fmt.Fprintf(stdout, "Ready: %t\nControl lease: %t\n", result.Ready, result.Active)
+	if result.RemoteUnlockSupported {
+		fmt.Fprintf(stdout, "Remote unlock: %t\nLocked control: %s\n", result.RemoteUnlockEnabled, result.LockedControl)
+		if result.ConsoleSession != "" {
+			fmt.Fprintf(stdout, "Console: %s\n", result.ConsoleSession)
+		}
+	}
 	if result.Hint != "" {
 		fmt.Fprintf(stdout, "Hint: %s\n", result.Hint)
 	}
@@ -897,13 +907,17 @@ type updateApplyDoc struct {
 	RestartRequired bool   `json:"restart_required"`
 }
 type secureDesktopDoc struct {
-	Platform         string `json:"platform"`
-	Supported        bool   `json:"supported"`
-	Installed        bool   `json:"installed"`
-	Ready            bool   `json:"ready"`
-	Active           bool   `json:"active"`
-	ApprovalRequired bool   `json:"approval_required"`
-	Hint             string `json:"hint"`
+	RemoteUnlockSupported bool   `json:"remote_unlock_supported"`
+	RemoteUnlockEnabled   bool   `json:"remote_unlock_enabled"`
+	LockedControl         string `json:"locked_control"`
+	ConsoleSession        string `json:"console_session"`
+	Platform              string `json:"platform"`
+	Supported             bool   `json:"supported"`
+	Installed             bool   `json:"installed"`
+	Ready                 bool   `json:"ready"`
+	Active                bool   `json:"active"`
+	ApprovalRequired      bool   `json:"approval_required"`
+	Hint                  string `json:"hint"`
 }
 
 type privacyDoc struct {

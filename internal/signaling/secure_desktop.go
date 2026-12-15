@@ -19,7 +19,8 @@ import (
 type secureDesktopStatus struct {
 	LockedPointerOnly bool `json:"locked_pointer_only,omitempty"`
 	// RemoteUnlockEnabled is the host's Remote unlock switch.
-	RemoteUnlockEnabled bool `json:"remote_unlock_enabled"`
+	RemoteUnlockSupported bool `json:"remote_unlock_supported"`
+	RemoteUnlockEnabled   bool `json:"remote_unlock_enabled"`
 	// LockedControl is the active locked-session lease mode:
 	// "none", "pointer" or "full".
 	LockedControl    string `json:"locked_control"`
@@ -50,7 +51,7 @@ type explicitControlController interface{ requiresExplicitControl() }
 
 // dropLockedGrantOnTransportEnd ends locked-screen authority when the
 // participant's signaling socket is replaced or removed. That rule belongs to
-// controllers whose locked control is explicit (the macOS helper). Elsewhere
+// controllers whose locked control is explicit. Elsewhere
 // the owner's approval survives a reconnect and the waiting-room handoff, as it
 // always has: nobody may be at the computer to approve again.
 func (s *Server) dropLockedGrantOnTransportEnd(participantID string) bool {
@@ -99,8 +100,26 @@ func (s *Server) handleSecureDesktop(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Action == "unlock_on" || req.Action == "unlock_off" {
 			if _, protected := s.secureDesktop.(explicitControlController); !protected {
-				writeError(w, http.StatusNotImplemented, "remote_unlock_unsupported", "remote unlock is available only on macOS hosts")
+				writeError(w, http.StatusNotImplemented, "remote_unlock_unsupported", "remote unlock is not available on this host")
 				return
+			}
+			if req.Action == "unlock_on" {
+				if _, native := s.secureDesktop.(nativeSignIn); native {
+					// Serialize enable with service removal. Disabling and
+					// Panic Cut never wait for an installer.
+					if !s.secureConfigMu.TryLock() {
+						writeError(w, http.StatusConflict, "setup_in_progress", "Finish system service setup first.")
+						return
+					}
+					defer s.secureConfigMu.Unlock()
+					checkCtx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+					st := s.secureDesktop.status(checkCtx)
+					cancel()
+					if !st.Ready || (st.Platform == "windows" && !st.Installed) || st.ConsoleSession != consoleDesktop {
+						writeError(w, http.StatusConflict, "remote_unlock_not_ready", "Check input permissions and enable Remote unlock from the unlocked local desktop.")
+						return
+					}
+				}
 			}
 			auditCtx := context.WithoutCancel(r.Context())
 			if err := s.setRemoteUnlock(req.Action == "unlock_on"); err != nil {
@@ -113,6 +132,7 @@ func (s *Server) handleSecureDesktop(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.recordAudit(auditCtx, "", "host@loopback", "secure_desktop."+req.Action, nil)
+			s.notifySecureDesktopChange(r.Context())
 			s.writeSecureDesktopStatus(w, r)
 			return
 		}
@@ -121,8 +141,15 @@ func (s *Server) handleSecureDesktop(w http.ResponseWriter, r *http.Request) {
 		// Use secureConfigMu (not secureLeaseMu) so a 2-minute OS setup/UAC wait
 		// never blocks Panic Cut, permission revocation, or lease refresh.
 		s.secureConfigMu.Lock()
-		err := s.secureDesktop.configure(ctx, req.Action)
+		var err error
+		if _, windows := s.secureDesktop.(secureAttentionSender); windows && req.Action == "remove" && s.inputGuard.RemoteUnlockEnabled() {
+			err = s.setRemoteUnlock(false)
+		}
+		if err == nil {
+			err = s.secureDesktop.configure(ctx, req.Action)
+		}
 		s.secureConfigMu.Unlock()
+		s.notifySecureDesktopChange(r.Context())
 		if err != nil {
 			writeError(w, http.StatusConflict, "secure_desktop_setup_failed", err.Error())
 			return
@@ -139,7 +166,16 @@ func (s *Server) writeSecureDesktopStatus(w http.ResponseWriter, r *http.Request
 		defer cancel()
 		status = s.secureDesktop.status(ctx)
 	}
+	_, status.RemoteUnlockSupported = s.secureDesktop.(explicitControlController)
 	status.RemoteUnlockEnabled = s.inputGuard.RemoteUnlockEnabled()
+	if s.signIn != nil && status.ConsoleSession == consoleLocked && status.LockedControl == lockModeFull {
+		_, peer := s.privateViewer()
+		if !s.signIn.live(s.inputGuard.GrantDone(peer)) {
+			status.Ready = false
+			status.LockedControl = "none"
+			status.Hint = "Waiting for live sign-in video. Keyboard input is paused."
+		}
+	}
 	switch status.LockedControl {
 	case lockModePointer, lockModeFull:
 	default:
@@ -273,6 +309,22 @@ func (s *Server) refreshSecureDesktopLease() {
 		}
 	}
 	_, explicitOnly := s.secureDesktop.(explicitControlController)
+	if _, native := s.secureDesktop.(nativeSignIn); native {
+		// Neither Windows nor Linux has a safe pointer-only capture mode.
+		// A switch, a single authorized viewer and a current lease are all required.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if s.signIn != nil {
+			s.signIn.invalidateFrame(true)
+		}
+		if _, peer := s.privateViewer(); peer != "" {
+			if err := s.secureDesktop.acquire(ctx, lockModeFull); err == nil {
+				return
+			}
+		}
+		s.withdrawSignIn(ctx)
+		return
+	}
 	mode := s.leaseMode()
 	allowed, controlling, onlookers := false, false, false
 	for _, room := range s.manager.ListRooms() {
@@ -294,14 +346,8 @@ func (s *Server) refreshSecureDesktopLease() {
 			if p.Role != protocol.RoleHost && p.ApprovalState == protocol.ApprovalApproved && p.InputGranted && s.inputGuard.CanInject(p.ID) {
 				controlling = true
 				if !explicitOnly {
-					// Without a Remote unlock switch (Windows), any
-					// controller keeps a pointer lease; keys and Ctrl+Alt+Del
-					// need a full lease, held only while a controller holds
-					// an unlock-capable grant.
+					// Controllers without a host switch never get full access.
 					allowed = true
-					if s.inputGuard.HoldsUnlockGrant(p.ID) {
-						mode = lockModeFull
-					}
 					continue
 				}
 				// A full lease also opens lock-screen capture, so it is
@@ -394,6 +440,13 @@ func (s *Server) renewUnlockAuthorization() {
 	}
 }
 
+func (s *Server) withdrawSignIn(ctx context.Context) {
+	_ = s.secureDesktop.revoke(ctx)
+	if s.signIn != nil {
+		s.signIn.clearFrame()
+	}
+}
+
 func (s *Server) revokeSecureDesktop() {
 	if s.secureDesktop == nil {
 		return
@@ -402,7 +455,7 @@ func (s *Server) revokeSecureDesktop() {
 	defer s.secureLeaseMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_ = s.secureDesktop.revoke(ctx)
+	s.withdrawSignIn(ctx)
 }
 
 func (s *Server) closeSecureDesktop() {
@@ -445,13 +498,20 @@ func (s *Server) handleSecureAttention(ctx context.Context, roomID, peerID strin
 	err := errSecureAttentionUnavailable
 	if ok {
 		err = input.ErrPermissionDenied
-		if grant := s.inputGuard.GrantDone(peerID); grant != nil && s.inputGuard.HoldsUnlockGrant(peerID) {
+		if grant := s.inputGuard.GrantDone(peerID); grant != nil && s.inputGuard.CanUnlock(peerID) {
 			// A grant made just now has not reached the service lease yet.
 			s.refreshSecureDesktopLease()
 			s.secureLeaseMu.Lock()
 			// A refresh can block on IPC. Recheck both records and reject
 			// even a revoke followed by a new grant for the same peer.
-			if ctx.Err() == nil && s.canDispatchInput(roomID, peerID) && s.inputGuard.HoldsUnlockGrant(peerID) && s.inputGuard.GrantDone(peerID) == grant {
+			visible := true
+			if s.signIn != nil && s.signIn.controller.consoleState(ctx, true) != consoleDesktop {
+				visible = s.signIn.controller.fullLease() && s.signIn.live(grant) &&
+					roomID == s.hostCaptureRoom() && s.hostCaptureFor(roomID)
+			}
+			room, viewer := s.privateViewer()
+			if visible && room == roomID && viewer == peerID && ctx.Err() == nil &&
+				s.canDispatchInput(roomID, peerID) && s.inputGuard.CanUnlock(peerID) && s.inputGuard.GrantDone(peerID) == grant {
 				err = sender.sendSecureAttention(ctx)
 			}
 			s.secureLeaseMu.Unlock()
@@ -481,8 +541,23 @@ type secureAttentionCache struct {
 
 const secureAttentionCacheTTL = 10 * time.Second
 
-func (s *Server) secureAttentionReady() bool {
+func (s *Server) notifySecureDesktopChange(ctx context.Context) {
 	if _, ok := s.secureDesktop.(secureAttentionSender); !ok {
+		return
+	}
+	s.secureAttention.mu.Lock()
+	s.secureAttention.at = time.Time{}
+	s.secureAttention.mu.Unlock()
+	for _, room := range s.manager.ListRooms() {
+		s.broadcastRoomShareState(ctx, room.ID)
+	}
+}
+
+func (s *Server) secureAttentionReady(roomID string) bool {
+	if _, ok := s.secureDesktop.(secureAttentionSender); !ok || !s.inputGuard.RemoteUnlockEnabled() {
+		return false
+	}
+	if room, peer := s.privateViewer(); peer == "" || room != roomID {
 		return false
 	}
 	c := &s.secureAttention

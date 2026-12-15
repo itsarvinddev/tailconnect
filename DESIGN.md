@@ -212,7 +212,7 @@ website and packaged launcher icons keep the original **Pointer T** colours.
 - One accent marks actions, selections and keyboard focus.
 - Shared surfaces group related rows with a single outer edge.
 - Montserrat names the computer or task. Inter carries controls, status and data.
-- A centred pill dock keeps the round red End or Leave button separate.
+- A compact pill dock keeps the round red End or Leave button separate.
 - Pointer T is the default palette. Each of the five palettes has light and dark modes.
 
 ## Colors
@@ -262,8 +262,11 @@ Never write a raw colour in a component.
   width** of 920px or less, stack status over address. At 690px or less, stack search above
   filters and place actions below each computer's details. Grid view remembers the local choice
   and fits as many 320px columns as space permits, shrinking to one on narrow screens.
-- Sessions fill the window. Place the connection summary top left, the dock bottom centre and
-  one panel at the right (360px wide, full screen below 640px).
+- Sessions fill the window. Keep the connection summary at the top left. During a meeting
+  or when presenting, centre the dock at the bottom. When viewing another screen, put the
+  local dock beside the summary or just below it on narrow screens. Keep the bottom of the
+  shared picture available for the presenter's controls. Open one panel at the right
+  (360px wide, full screen below 640px).
 
 ## Elevation & Depth
 
@@ -308,9 +311,12 @@ Keep ordinary lists and settings opaque.
 - **Session.** Show the target above the access or connection state, beside People and
   connection statistics. Offer Request control when eligible. Use People to manage access.
   Keep pending requests visible through counts and notices.
-- **Dock.** Put labels under icons when space permits. Compact and touch layouts retain
-  accessible names and scroll horizontally. Keep More inside the dock and End or Leave
-  outside it. Idle controls fade over video unless focused or reduced motion is active.
+- **Dock.** Use 36px icon buttons with tooltips and accessible names, or 44px targets
+  for touch. Put End or Leave at the far right with at least 32px of clear space from the
+  dock. Ask for confirmation before disconnecting. Below 580px, move Chat, People, Files
+  and privacy into More and show pending counts on More. Fit the shared picture
+  below the viewer's controls. At native resolution and in fullscreen, reveal controls at
+  the edges without shifting the picture.
 
 ## Do's and Don'ts
 

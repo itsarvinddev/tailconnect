@@ -100,6 +100,7 @@ export function useStageFullscreen(stageRef: RefObject<HTMLElement | null>): Sta
   useEffect(() => {
     if (mode !== 'immersive') return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.target instanceof Element && event.target.closest('dialog')) return;
       if (event.key === 'Escape' && !event.defaultPrevented && !macWindow('toggleFullscreen'))
         apply('off');
     };

@@ -68,20 +68,21 @@ type AudioCaptureConfig struct {
 
 // CaptureOptions configures a capture session.
 type CaptureOptions struct {
-	DisplayID        string
-	TargetFPS        int
-	MaxWidth         int    // 0 defaults to native display resolution up to 3840x2160
-	MaxHeight        int    // 0 defaults to native display resolution up to 3840x2160
-	Codec            string // e.g. "auto", "h265_hdr", "h265", "h264", "vp8"
-	HDR              bool   // true requests 10-bit BT.2020 PQ HDR (HEVC Main10) when supported
-	BitrateKbps      int
-	AllowTestPattern bool  // Allows synthetic VP8 test stream on headless hosts
-	RequireNative    bool  // macOS: fail if the GUI capture bridge cannot start; never fall back to ffmpeg
-	ResetPortalToken bool  // Forces Wayland ScreenCast portal picker to re-open
-	ShowCursor       *bool // nil defaults to true; false hides host OS cursor from captured video
-	Audio            AudioCaptureConfig
-	OnVideoFrame     func(VideoFrame)
-	OnAudioFrame     func(AudioFrame)
+	DisplayID          string
+	TargetFPS          int
+	MaxWidth           int    // 0 defaults to native display resolution up to 3840x2160
+	MaxHeight          int    // 0 defaults to native display resolution up to 3840x2160
+	Codec              string // e.g. "auto", "h265_hdr", "h265", "h264", "vp8"
+	HDR                bool   // true requests 10-bit BT.2020 PQ HDR (HEVC Main10) when supported
+	BitrateKbps        int
+	AllowTestPattern   bool  // Allows synthetic VP8 test stream on headless hosts
+	RequireNative      bool  // macOS: fail if the GUI capture bridge cannot start; never fall back to ffmpeg
+	RequireFreshFrames bool  // Disable synthetic frame repetition on Wayland for sign-in
+	ResetPortalToken   bool  // Forces Wayland ScreenCast portal picker to re-open
+	ShowCursor         *bool // nil defaults to true; false hides host OS cursor from captured video
+	Audio              AudioCaptureConfig
+	OnVideoFrame       func(VideoFrame)
+	OnAudioFrame       func(AudioFrame)
 }
 
 // EffectiveMaxBounds returns the maximum output width/height ceiling for a
@@ -109,14 +110,26 @@ func (o CaptureOptions) ShowCursorEnabled() bool {
 	return *o.ShowCursor
 }
 
+// SignInSource identifies the few capture paths usable during OS sign-in.
+// The default (including test patterns and repeating sources) is ineligible.
+type SignInSource uint8
+
+const (
+	OrdinarySource SignInSource = iota
+	X11Console
+	WaylandLive
+	WindowsSecureDesktop
+)
+
 // VideoFrame represents an encoded captured video frame ready for WebRTC RTP packetization.
 type VideoFrame struct {
-	DisplayID string
-	Timestamp time.Time
-	Duration  time.Duration
-	KeyFrame  bool
-	Codec     string
-	Data      []byte
+	SignInSource SignInSource
+	DisplayID    string
+	Timestamp    time.Time
+	Duration     time.Duration
+	KeyFrame     bool
+	Codec        string
+	Data         []byte
 }
 
 // AudioFrame represents captured desktop audio PCM/Opus samples.

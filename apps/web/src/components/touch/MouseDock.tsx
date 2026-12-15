@@ -127,15 +127,11 @@ export function MouseDock({ onPress, onScroll, onMiddleClick }: MouseDockProps) 
   });
 
   return (
-    <div
-      data-touch-ui="true"
-      data-chrome
-      className="ta-glass absolute bottom-[calc(var(--dock-offset)+4.5rem)] left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 rounded-full p-1.5"
-    >
+    <div data-touch-ui="true" className="ta-glass flex items-center gap-0.5 rounded-full p-1">
       <Button
         aria-label={t('touch.dock.left')}
         iconOnly
-        className="size-12! active:bg-accent-soft"
+        className="size-11! active:bg-accent-soft"
         {...bindButton('left')}
       >
         {t('call.left')}
@@ -155,7 +151,7 @@ export function MouseDock({ onPress, onScroll, onMiddleClick }: MouseDockProps) 
         onPointerCancel={() => {
           dragRef.current = null;
         }}
-        className="flex size-12 touch-none items-center justify-center rounded-full bg-inset"
+        className="flex size-11 touch-none items-center justify-center rounded-full bg-inset"
       >
         <span className="h-6 w-1.5 rounded-full bg-ink-3" />
       </div>
@@ -163,7 +159,7 @@ export function MouseDock({ onPress, onScroll, onMiddleClick }: MouseDockProps) 
       <Button
         aria-label={t('touch.dock.right')}
         iconOnly
-        className="size-12! active:bg-accent-soft"
+        className="size-11! active:bg-accent-soft"
         {...bindButton('right')}
       >
         {t('call.right')}

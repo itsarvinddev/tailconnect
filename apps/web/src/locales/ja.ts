@@ -50,6 +50,8 @@ export const ja: LocaleDict = {
   'call.files': 'ファイル',
   'call.more': 'その他',
   'call.end': '終了',
+  'call.confirmEnd': '全員のセッションを終了しますか？',
+  'call.confirmLeave': 'このセッションから退出しますか？',
   'call.color': '描画色を変更',
   'call.back': 'デバイスに戻る',
   'call.copyCode': 'コード {code} をコピー',
@@ -186,6 +188,12 @@ export const ja: LocaleDict = {
   'session.controlPaused': '操作を一時停止中',
   'session.lockedPointerMoved':
     'ロック中に macOS がポインタの移動を受け付けました。Mac の画面に表示されたかどうかは未確認です。',
+  'session.systemUnlockNotice':
+    '共有画面でサインインしてください。サインイン画面がリアルタイムで表示されていることを確認してから入力してください。',
+  'session.systemUnlockUnavailable':
+    'リモートでサインインできません。ホストのリモートロック解除と画面共有を確認してください。',
+  'session.systemUnlockWaiting':
+    'サインイン画面のライブ映像を待っています。キーボード入力を一時停止しています。',
   'session.remoteUnlockNotice':
     'この Mac はロックされています。パスワードを入力するとロックが解除されます。',
   'session.windowDropPaste': '{app} にペースト',

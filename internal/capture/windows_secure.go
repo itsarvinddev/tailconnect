@@ -416,6 +416,7 @@ func (c *serviceAwareCapturer) startSecure(ctx context.Context, gen uint64, opts
 					return
 				}
 				if opts.OnVideoFrame != nil {
+					f.SignInSource = WindowsSecureDesktop
 					opts.OnVideoFrame(f)
 				}
 			}
@@ -430,6 +431,7 @@ func (c *serviceAwareCapturer) startSecure(ctx context.Context, gen uint64, opts
 				return
 			}
 			if opts.OnVideoFrame != nil {
+				f.SignInSource = WindowsSecureDesktop
 				opts.OnVideoFrame(f)
 			}
 		}

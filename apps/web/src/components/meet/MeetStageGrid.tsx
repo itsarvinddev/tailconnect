@@ -156,7 +156,7 @@ export function MeetStageGrid({
   if (mode === 'spotlight') {
     const { primary, strip } = resolveSpotlight(participants, pinnedId, activeSpeakerId);
     return (
-      <div className="flex h-full min-h-0 w-full flex-col gap-3 overflow-hidden px-4 pt-20 pb-24 lg:pb-36">
+      <div className="flex h-full min-h-0 w-full flex-col gap-3 overflow-hidden px-4 pt-20 pb-[var(--dock-clearance)]">
         {primary && (
           <StageTile
             participant={primary}
@@ -192,7 +192,7 @@ export function MeetStageGrid({
         : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 max-w-6xl';
 
   return (
-    <div className="flex h-full min-h-0 w-full items-center-safe justify-center overflow-y-auto px-4 pt-20 pb-24 lg:pb-36">
+    <div className="flex h-full min-h-0 w-full items-center-safe justify-center overflow-y-auto px-4 pt-20 pb-[var(--dock-clearance)]">
       <div className={`grid w-full gap-3 ${gridColsClass}`}>
         {participants.map((peer) => (
           <StageTile

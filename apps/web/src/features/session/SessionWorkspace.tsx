@@ -20,6 +20,7 @@ import { MeetAudioRenderer, MeetStatusPanel } from '../../components/meet/MeetSt
 import { AnnotationCanvas } from '../../components/session/AnnotationCanvas';
 import { hostPlatformFromOS } from '../../components/touch/keyLabels';
 import { RemoteTouchLayer } from '../../components/touch/RemoteTouchLayer';
+import { Button } from '../../components/ui/Button';
 import { defaultActorColor } from '../../lib/annotations';
 import { ApiError, api, type PrivacyScreenStatus } from '../../lib/api';
 import { applyAudioSinkId, loadPreferredDevices } from '../../lib/audio/devices';
@@ -59,7 +60,7 @@ import { RoomClosedDialog } from './components/RoomClosedDialog';
 import { controlStatusMessage, SessionBanners } from './components/SessionBanners';
 import { SessionHeader } from './components/SessionHeader';
 import { SessionOptions } from './components/SessionOptions';
-import { SessionPanel } from './components/SessionPanel';
+import { SessionDialog, SessionPanel } from './components/SessionPanel';
 import { ShortcutSheetDialog } from './components/ShortcutSheetDialog';
 import { StageDragOverlay } from './components/StageDragOverlay';
 import {
@@ -454,6 +455,9 @@ export function SessionWorkspace({
   const [pttEnabled, setPttEnabled] = useState<boolean>(() => loadPttEnabled());
   const [pttActive, setPttActive] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [exitRoomId, setExitRoomId] = useState<string | null>(null);
+  const confirmingExit = exitRoomId === activeRoomId && !roomClosedState;
+  const modalOpen = Boolean(qrOpen || shortcutsOpen || roomClosedState || confirmingExit);
 
   const handleTogglePtt = useCallback(() => {
     setPttEnabled((prev) => {
@@ -1014,8 +1018,29 @@ export function SessionWorkspace({
     void target?.leaveMeetMedia();
   };
 
+  // Probe a direct host even while its display is unavailable. A compositor
+  // may suspend sharing when locked, leaving no active sharer to poll.
+  const watchHost =
+    !isHost &&
+    !roomClosedState &&
+    ((canControl && activeSharerId === 'p_host') ||
+      (isDirectRemote && (!activeSharerId || activeSharerId === 'p_host')));
+  const {
+    limit: viewerHostLimit,
+    signIn,
+    allowInput,
+    signInPaused,
+    canSaveFrame,
+  } = useViewerHostLock(
+    watchHost ? viewerRoomId : '',
+    viewerParticipantId,
+    viewerToken,
+    remoteVideoRef,
+    canControl && stageView === 'screen' && remoteVideoReady ? hostRemoteStream : null,
+    isDirectRemote && /^(linux|windows)(\/|$)/i.test(viewerHostOS ?? ''),
+  );
   const anyControlGranted = myGrantedControllers.length > 0;
-  const autoClipboardActive = canControl || anyControlGranted;
+  const autoClipboardActive = (canControl || anyControlGranted) && !signIn && !signInPaused;
   const hasLocalDaemon = !isHost && localDaemonStatus !== null;
 
   const { handleIncomingAutoClipboard } = useClipboardSync({
@@ -1485,9 +1510,6 @@ export function SessionWorkspace({
     }
   };
 
-  // Lock state of the host Mac this viewer controls ('unlock' = Remote unlock on).
-  const viewerHostLimit = useViewerHostLock(!isHost && canControl && activeSharerId === 'p_host');
-
   useLastSeenFrame({
     roomId: viewerRoomId,
     closed: Boolean(roomClosedState),
@@ -1500,7 +1522,7 @@ export function SessionWorkspace({
       '',
     sharerId: activeSharerId,
     sharingLocally: isMeSharing,
-    showingScreen: stageView === 'screen' && isSomeoneElseSharing && !viewerHostLimit,
+    showingScreen: stageView === 'screen' && isSomeoneElseSharing && canSaveFrame,
     privacy: privacyBusy || Boolean(privacyStatus?.enabled) || (canControl && !privacyStatus),
     ready: remoteVideoReady,
     stream: hostRemoteStream,
@@ -1525,10 +1547,10 @@ export function SessionWorkspace({
     stageView,
     annotationTool,
     fitMode,
-    shortcutsOpen,
-    qrOpen,
-    roomClosed: Boolean(roomClosedState),
+    modalOpen,
     hostControlLimit: viewerHostLimit,
+    allowInput,
+    signInPaused,
     viewerRemoteHostOS: viewerSession?.remoteHostOS,
     remoteCursorShape,
     setRemoteCursorShape,
@@ -1689,17 +1711,21 @@ export function SessionWorkspace({
     null;
 
   const closePanel = useCallback(() => setDrawer(null), []);
-  const modalOpen = Boolean(qrOpen || shortcutsOpen || roomClosedState);
   const presenterCamera = stageParticipants.find((p) => p.isSharing && p.hasVideo && p.stream);
   const needsDecision =
     pendingGuests.length > 0 || incomingFileOffers.length > 0 || controlRequests.length > 0;
+  const viewingScreen = stageView === 'screen' && isSomeoneElseSharing;
+  // Keep fitted video below a stable row. Fullscreen and native pixels use
+  // the entire surface, including while their top controls fade in and out.
+  const overlayControls = stageFullscreen.active || (viewingScreen && fitMode === 'native');
+  const pinControls = viewingScreen && !overlayControls;
   const chromeEnabled =
     !drawer && !modalOpen && !dragOver && annotationTool === 'off' && !needsDecision;
   const chrome = useSessionChrome(
     stageRef,
     chromeEnabled,
     drawer && !modalOpen ? closePanel : null,
-    stageFullscreen.active,
+    overlayControls,
     canControl,
   );
   useEffect(() => {
@@ -1748,9 +1774,10 @@ export function SessionWorkspace({
     <div
       ref={stageRef}
       data-fullscreen={stageFullscreen.active || undefined}
+      data-viewing={viewingScreen ? (pinControls ? 'docked' : 'overlay') : undefined}
       className={`session-stage flex min-h-0 flex-1 overflow-hidden bg-stage text-ink ${stageFullscreen.immersive ? 'fixed inset-0 z-[70]' : 'relative'}`}
     >
-      {stageFullscreen.active && (
+      {overlayControls && (
         <button
           type="button"
           data-touch-ui
@@ -1760,7 +1787,8 @@ export function SessionWorkspace({
         />
       )}
       <SessionHeader
-        onHideControls={stageFullscreen.active && chromeEnabled ? chrome.hide : undefined}
+        pinned={pinControls}
+        onHideControls={overlayControls && chromeEnabled ? chrome.hide : undefined}
         target={sessionTarget}
         statusKey={statusKey}
         link={link}
@@ -1781,9 +1809,10 @@ export function SessionWorkspace({
       <div
         data-touch-ui
         data-chrome={
-          stageFullscreen.active &&
+          overlayControls &&
           !needsDecision &&
           !anyControlGranted &&
+          !signInPaused &&
           !iceUdpHintVisible &&
           !playback.blocked
             ? ''
@@ -1845,7 +1874,21 @@ export function SessionWorkspace({
             </div>
           )}
 
-        {viewerHostLimit === 'unlock' && stageView === 'screen' && (
+        {signIn && (stageView === 'screen' || !activeSharerId) && (
+          <div
+            role="status"
+            className="ta-glass rounded-card px-4 py-3 text-center text-sm text-ink"
+          >
+            {t(
+              signIn === 'ready'
+                ? 'session.systemUnlockNotice'
+                : signIn === 'waiting'
+                  ? 'session.systemUnlockWaiting'
+                  : 'session.systemUnlockUnavailable',
+            )}
+          </div>
+        )}
+        {!signIn && viewerHostLimit === 'unlock' && stageView === 'screen' && (
           <div
             role="status"
             className="ta-glass rounded-card px-4 py-3 text-center text-sm text-ink"
@@ -2017,12 +2060,12 @@ export function SessionWorkspace({
           windowBadgeText={windowBadgeText}
         />
       </div>
-      {stageView === 'screen' && isSomeoneElseSharing && (
+      {viewingScreen && (
         <>
           <RemoteTouchLayer
             stageRef={stageRef}
             videoRef={remoteVideoRef}
-            enabled={canControl && annotationTool === 'off'}
+            enabled={canControl && annotationTool === 'off' && !signInPaused}
             send={sendHID}
             fitMode={fitMode}
             platform={hostPlatformFromOS(remoteHostOS)}
@@ -2057,8 +2100,8 @@ export function SessionWorkspace({
         />
       )}
 
-      {/* Unified Floating Meet Actions Dock (Host A AND Joined Member B!) */}
       <FloatingControlDock
+        pinned={pinControls}
         isHost={isHost}
         meetLocal={meetLocal}
         shareStarting={shareStarting}
@@ -2134,10 +2177,12 @@ export function SessionWorkspace({
           !isHost &&
           activeSharerId === 'p_host' &&
           canControl &&
+          !signInPaused &&
           Boolean(roomState?.secure_attention)
         }
         onSecureAttention={() => {
-          rtcRef.current?.sendInput({ kind: 'secure_attention' });
+          if (allowInput('secure_attention'))
+            rtcRef.current?.sendInput({ kind: 'secure_attention' });
         }}
         canLeaveViewer={Boolean(onLeaveViewer)}
         privacyScreenSupported={Boolean(privacyStatus?.supported)}
@@ -2167,8 +2212,7 @@ export function SessionWorkspace({
         onQualityOverrideChange={handleQualityOverrideChange}
         fullscreenActive={stageFullscreen.active}
         onFullscreen={toggleStageFullscreen}
-        onEndSession={() => void handleEndSession()}
-        onLeaveSession={handleLeaveSession}
+        onRequestExit={() => setExitRoomId(activeRoomId)}
       />
 
       {drawer && drawer !== 'more' && (
@@ -2383,6 +2427,27 @@ export function SessionWorkspace({
         cleanIncoming={cleanIncomingVoice}
         speakerDeviceId={speakerDeviceId}
       />
+
+      {confirmingExit && (
+        <SessionDialog
+          title={t(isHost ? 'call.confirmEnd' : 'call.confirmLeave')}
+          onClose={() => setExitRoomId(null)}
+        >
+          <div className="flex flex-wrap justify-end gap-3">
+            <Button onClick={() => setExitRoomId(null)}>{t('common.cancel')}</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setExitRoomId(null);
+                if (isHost) void handleEndSession();
+                else handleLeaveSession();
+              }}
+            >
+              {t(isHost ? 'call.end' : 'session.leave')}
+            </Button>
+          </div>
+        </SessionDialog>
+      )}
 
       {/* Keyboard Shortcuts Reference Modal (`?`) */}
       <ShortcutSheetDialog

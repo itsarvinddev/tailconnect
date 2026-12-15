@@ -64,6 +64,8 @@ export const en = {
   'call.files': 'Files',
   'call.more': 'More',
   'call.end': 'End',
+  'call.confirmEnd': 'End this session for everyone?',
+  'call.confirmLeave': 'Leave this session?',
   'call.color': 'Change drawing color',
   'call.back': 'Back to devices',
   'call.copyCode': 'Copy code {code}',
@@ -194,6 +196,11 @@ export const en = {
   'session.controlPaused': 'Control paused',
   'session.lockedPointerMoved':
     'macOS accepted a pointer move while locked. Visibility on the Mac is unconfirmed.',
+  'session.systemUnlockNotice':
+    'Use the sign-in screen on the shared display. Only type when you can see the live prompt.',
+  'session.systemUnlockUnavailable':
+    'Remote sign-in unavailable. Check Remote unlock and screen sharing on the host.',
+  'session.systemUnlockWaiting': 'Waiting for a live sign-in screen. Keyboard input is paused.',
   'session.remoteUnlockNotice': 'This Mac is locked. Type its password to unlock it.',
   'session.windowDropPaste': 'Paste into {app}',
   'session.windowDropPasteHere': 'Paste here',
@@ -451,6 +458,11 @@ export const en = {
   'host.remoteUnlock': 'Remote unlock',
   'host.remoteUnlockDescription':
     'Your own devices and people you approve for control can see the lock screen and type on it. They still need the Mac password; TailAssist does not store it.',
+  'host.linuxLock': 'Linux lock screen',
+  'host.linuxUnlockDescription':
+    'In a one-on-one session, your own device or someone you approve for control can use the Linux lock screen. Wayland may pause sharing. Only type when you see the live sign-in prompt.',
+  'host.windowsUnlockDescription':
+    'With the system service and Remote unlock enabled, your own device or someone you approve for control can sign in to Windows in a one-on-one session. Windows still verifies your identity.',
   'host.remoteUnlockActive': 'Locked · Remote unlock on',
   'host.secureDesktop': 'Lock screen and administrator prompts',
   'host.refresh': 'Refresh',

@@ -93,7 +93,7 @@ func TestWaylandSourceCapsFollowPipewiresrc(t *testing.T) {
 	if strings.Index(pipeline, caps) > strings.Index(pipeline, "queue") {
 		t.Fatalf("caps after queue: %s", pipeline)
 	}
-	primary, _, _, _ := buildWaylandVAAPICapturePipelines(42, 3, 60, 1280, 720, 1920, 1080)
+	primary, _, _, _ := buildWaylandVAAPICapturePipelines(42, 3, 60, 1280, 720, 1920, 1080, false)
 	got := insertWaylandSourceCapsPipeline(primary, caps)
 	if !strings.HasPrefix(got, "pipewiresrc ") || !strings.Contains(got, "path=42 do-timestamp=true keepalive-time=") || !strings.Contains(got, " ! "+caps+" ! queue ") {
 		t.Fatalf("vaapi pipeline: %s", got)

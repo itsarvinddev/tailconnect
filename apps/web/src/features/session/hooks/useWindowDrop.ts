@@ -125,12 +125,11 @@ export function useWindowDrop({
       const now = performance.now();
       if (takeMoveSlot(tracker, now)) {
         sendHID({ kind: 'mouse_move', display_id: 'display-0', x: point.x, y: point.y });
-        const stage = stageRef.current?.getBoundingClientRect();
-        if (stage) {
-          const pos = { left: e.clientX - stage.left, top: e.clientY - stage.top };
-          posRef.current = pos;
-          setBadge((prev) => (prev ? { ...prev, ...pos } : prev));
-        }
+        // The badge lives inside the video surface, below any pinned controls.
+        const surface = e.currentTarget.getBoundingClientRect();
+        const pos = { left: e.clientX - surface.left, top: e.clientY - surface.top };
+        posRef.current = pos;
+        setBadge((prev) => (prev ? { ...prev, ...pos } : prev));
       }
       if (takeProbeSlot(tracker, now, e.clientX, e.clientY)) {
         void runProbe(point).then(() => {
@@ -144,7 +143,7 @@ export function useWindowDrop({
         });
       }
     },
-    [enabled, hostPoint, sendHID, runProbe, stageRef],
+    [enabled, hostPoint, sendHID, runProbe],
   );
 
   /**

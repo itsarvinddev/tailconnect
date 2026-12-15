@@ -54,7 +54,10 @@ export interface SecureDesktopStatus {
   ready: boolean;
   active: boolean;
   approval_required: boolean;
+  console_session?: 'desktop' | 'locked' | 'unknown';
   locked_pointer_only?: boolean;
+  /** Distinguishes the host switch from earlier engines with service setup only. */
+  remote_unlock_supported?: boolean;
   /** Host switch for Remote unlock; absent on engines that predate it. */
   remote_unlock_enabled?: boolean;
   /** Mode of the active locked-screen lease. */
@@ -64,25 +67,29 @@ export interface SecureDesktopStatus {
 
 export type SecureDesktopAction = 'install' | 'remove' | 'settings' | 'unlock_on' | 'unlock_off';
 
-/** The panel shows the Remote unlock switch only for a Mac whose engine reports it. */
+/** Older Macs offered the switch before the explicit capability was added. */
 export function showRemoteUnlockSwitch(status: SecureDesktopStatus | null): boolean {
+  if (!status || typeof status.remote_unlock_enabled !== 'boolean') return false;
+  if (!(status.remote_unlock_supported ?? status.platform === 'darwin')) return false;
+  // Let the owner turn off an existing setting even after a service disappears.
   return (
-    status?.platform === 'darwin' &&
-    status.supported &&
-    typeof status.remote_unlock_enabled === 'boolean'
+    status.remote_unlock_enabled ||
+    (status.supported && (status.platform !== 'windows' || status.installed))
   );
 }
 
-/**
- * Everything the Remote unlock switch does when clicked. Turning it on also
- * installs the system service when it is missing, so one switch is the whole
- * setup; macOS then asks the owner to allow it once.
- */
-export function remoteUnlockSwitchActions(
-  status: Pick<SecureDesktopStatus, 'installed' | 'remote_unlock_enabled'>,
-): SecureDesktopAction[] {
-  if (status.remote_unlock_enabled === true) return ['unlock_off'];
-  return status.installed ? ['unlock_on'] : ['install', 'unlock_on'];
+/** Windows setup needs separate consent. Linux has no service to install. */
+export function remoteUnlockSwitchActions(status: SecureDesktopStatus): SecureDesktopAction[] {
+  if (!showRemoteUnlockSwitch(status)) return [];
+  if (status.remote_unlock_enabled) return ['unlock_off'];
+  if (
+    status.platform !== 'darwin' &&
+    (!status.ready || (status.console_session && status.console_session !== 'desktop'))
+  )
+    return [];
+  return status.platform === 'darwin' && !status.installed
+    ? ['install', 'unlock_on']
+    : ['unlock_on'];
 }
 
 /** The action that flips the Remote unlock switch from its current state. */

@@ -50,6 +50,8 @@ export const es: LocaleDict = {
   'call.files': 'Archivos',
   'call.more': 'Más',
   'call.end': 'Finalizar',
+  'call.confirmEnd': '¿Finalizar esta sesión para todos?',
+  'call.confirmLeave': '¿Salir de esta sesión?',
   'call.color': 'Cambiar color del trazo',
   'call.back': 'Volver a dispositivos',
   'call.copyCode': 'Copiar código {code}',
@@ -186,6 +188,12 @@ export const es: LocaleDict = {
   'session.controlPaused': 'Control en pausa',
   'session.lockedPointerMoved':
     'macOS aceptó un movimiento del puntero con la pantalla bloqueada. No se ha confirmado si se vio en el Mac.',
+  'session.systemUnlockNotice':
+    'Usa la pantalla de inicio de sesión compartida. Escribe solo cuando veas el aviso de inicio de sesión en directo.',
+  'session.systemUnlockUnavailable':
+    'Inicio de sesión remoto no disponible. Comprueba el desbloqueo remoto y la pantalla compartida en el equipo anfitrión.',
+  'session.systemUnlockWaiting':
+    'Esperando la pantalla de inicio de sesión en directo. La entrada del teclado está en pausa.',
   'session.remoteUnlockNotice':
     'Este Mac está bloqueado. Escribe su contraseña para desbloquearlo.',
   'session.windowDropPaste': 'Pegar en {app}',

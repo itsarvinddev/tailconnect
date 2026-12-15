@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import type { InputEvent } from '@tailassist/protocol';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { HostServiceControls } from '../components/capture/HostServicesPanel';
 import {
   activeLockedControl,
   hostServices,
@@ -11,6 +14,7 @@ import {
   shouldSendRemoteInput,
   showRemoteUnlockSwitch,
 } from './hostServices';
+import { setLocale } from './i18n';
 
 test('a locked Mac can be pointer-only or unavailable, regardless of app permissions', () => {
   for (const backend of ['darwin-locked-pointer', 'darwin-unlock-cgevent']) {
@@ -78,28 +82,104 @@ describe('Remote unlock switch', () => {
     locked_control: 'none',
   };
 
-  test('is shown only for a supported Mac whose engine reports the setting', () => {
+  const linux: SecureDesktopStatus = {
+    ...mac,
+    platform: 'linux',
+    installed: false,
+    remote_unlock_supported: true,
+  };
+  const windows: SecureDesktopStatus = {
+    ...mac,
+    platform: 'windows',
+    remote_unlock_supported: true,
+  };
+
+  function controls(status: SecureDesktopStatus) {
+    setLocale('en');
+    return renderToStaticMarkup(
+      createElement(HostServiceControls, { status, busy: false, onConfigure() {} }),
+    );
+  }
+
+  test('legacy engines only offer the switch on a supported Mac that reports the setting', () => {
     expect(showRemoteUnlockSwitch(mac)).toBe(true);
     expect(showRemoteUnlockSwitch({ ...mac, remote_unlock_enabled: true })).toBe(true);
     expect(showRemoteUnlockSwitch({ ...mac, remote_unlock_enabled: undefined })).toBe(false);
+    expect(showRemoteUnlockSwitch({ ...mac, remote_unlock_supported: false })).toBe(false);
     expect(showRemoteUnlockSwitch({ ...mac, supported: false })).toBe(false);
     expect(showRemoteUnlockSwitch({ ...mac, platform: 'windows' })).toBe(false);
+    expect(showRemoteUnlockSwitch({ ...mac, platform: 'linux' })).toBe(false);
     expect(showRemoteUnlockSwitch(null)).toBe(false);
   });
 
-  test('posts the action that flips the current state', () => {
-    expect(remoteUnlockSwitchActions({ installed: false, remote_unlock_enabled: false })).toEqual([
-      'install',
-      'unlock_on',
-    ]);
-    expect(remoteUnlockSwitchActions({ installed: true, remote_unlock_enabled: false })).toEqual([
-      'unlock_on',
-    ]);
-    expect(remoteUnlockSwitchActions({ installed: false, remote_unlock_enabled: true })).toEqual([
+  test('Mac setup installs the helper with the switch and keeps the approval notice', () => {
+    const missing = { ...mac, installed: false, ready: false };
+    expect(remoteUnlockSwitchActions(missing)).toEqual(['install', 'unlock_on']);
+    expect(controls(missing)).toContain('operating system will request approval');
+    expect(remoteUnlockSwitchActions(mac)).toEqual(['unlock_on']);
+    expect(remoteUnlockSwitchActions({ ...missing, remote_unlock_enabled: true })).toEqual([
       'unlock_off',
     ]);
     expect(remoteUnlockToggleAction(false)).toBe('unlock_on');
     expect(remoteUnlockToggleAction(true)).toBe('unlock_off');
+  });
+
+  test('Windows requires separate installation consent before offering the switch', () => {
+    const missing = { ...windows, installed: false, ready: false };
+    expect(remoteUnlockSwitchActions(missing)).toEqual([]);
+    const setup = controls(missing);
+    expect(setup).toContain('type="checkbox"');
+    expect(setup).toContain('Windows will request approval');
+    expect(setup).toMatch(/<button[^>]*disabled=""[^>]*>Install system service/);
+    expect(setup).not.toContain('role="switch"');
+    expect(remoteUnlockSwitchActions(windows)).toEqual(['unlock_on']);
+    const configured = controls(windows);
+    expect(configured).toContain('role="switch"');
+    expect(configured).toContain('Remove system service');
+    expect(configured).not.toContain('Mac password');
+    const lost = { ...missing, remote_unlock_enabled: true };
+    expect(remoteUnlockSwitchActions(lost)).toEqual(['unlock_off']);
+    expect(controls(lost)).toContain('aria-checked="true"');
+  });
+
+  test('Linux controls have no installer and distinguish readiness from the saved switch', () => {
+    expect(remoteUnlockSwitchActions(linux)).toEqual(['unlock_on']);
+    const unavailable = {
+      ...linux,
+      installed: true,
+      ready: false,
+      hint: 'Sharing paused',
+      remote_unlock_enabled: true,
+    };
+    expect(remoteUnlockSwitchActions(unavailable)).toEqual(['unlock_off']);
+    const html = controls(unavailable);
+    expect(html).toContain('Wayland');
+    expect(html).toContain('Control unavailable');
+    expect(html).toContain('Sharing paused');
+    expect(html).toContain('aria-checked="true"');
+    for (const state of [linux, unavailable]) {
+      expect(controls(state)).not.toMatch(/system service|Mac password|Not installed/);
+    }
+    const unsupported = { ...linux, supported: false, ready: false };
+    expect(remoteUnlockSwitchActions(unsupported)).toEqual([]);
+    expect(controls(unsupported)).not.toContain('role="switch"');
+  });
+
+  test('a missing or locked console can only be switched off', () => {
+    for (const host of [linux, windows]) {
+      for (const missing of [
+        { ...host, ready: false },
+        { ...host, console_session: 'locked' as const },
+      ]) {
+        expect(remoteUnlockSwitchActions(missing)).toEqual([]);
+        expect(controls(missing)).toMatch(
+          /<button[^>]*role="switch"[^>]*disabled=""|<button[^>]*disabled=""[^>]*role="switch"/,
+        );
+        expect(remoteUnlockSwitchActions({ ...missing, remote_unlock_enabled: true })).toEqual([
+          'unlock_off',
+        ]);
+      }
+    }
   });
 
   test('sends unlock_on and unlock_off to the secure desktop endpoint', async () => {

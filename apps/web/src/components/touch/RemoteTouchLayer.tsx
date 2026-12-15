@@ -130,6 +130,7 @@ export function RemoteTouchLayer({
   const fitModeRef = useRef(fitMode);
   const previousFitModeRef = useRef(fitMode);
   const imeRef = useRef<HTMLTextAreaElement | null>(null);
+  const controlsRef = useRef<HTMLDivElement | null>(null);
 
   enabledRef.current = enabled;
   sendRef.current = send;
@@ -168,8 +169,8 @@ export function RemoteTouchLayer({
 
   const commitZoom = useCallback(
     (next: ZoomState) => {
-      const stage = stageRef.current;
       const video = videoRef.current;
+      const stage = video?.parentElement;
       const base = baseRectRef.current;
       if (!stage || !video || !base) return;
       const clamped = clampPan(next, stage.getBoundingClientRect(), base);
@@ -179,13 +180,30 @@ export function RemoteTouchLayer({
       setZoom(clamped);
       syncCursorPx();
     },
-    [stageRef, videoRef, syncCursorPx],
+    [videoRef, syncCursorPx],
   );
 
-  // Attach gesture listeners to the stage.
+  // The modifier bar and translated zoom controls can add rows. Keep
+  // actionable notices below the actual touch controls, even after rotation.
+  useEffect(() => {
+    const controls = controlsRef.current;
+    const stage = stageRef.current;
+    if (!isTouch || !stage || !controls) return;
+    const observer = new ResizeObserver(() => {
+      stage.style.setProperty('--touch-tools-height', `${controls.offsetHeight}px`);
+    });
+    observer.observe(controls);
+    return () => {
+      observer.disconnect();
+      stage.style.removeProperty('--touch-tools-height');
+    };
+  }, [isTouch, stageRef]);
+
+  // Only the video surface accepts remote gestures. Its parent session can
+  // also contain a fixed local toolbar and the empty space around it.
   useEffect(() => {
     if (!isTouch) return;
-    const stage = stageRef.current;
+    const stage = videoRef.current?.parentElement;
     if (!stage) return;
 
     refreshBaseRect();
@@ -274,6 +292,8 @@ export function RemoteTouchLayer({
 
     const video = videoRef.current;
     video?.addEventListener('resize', onResize);
+    const observer = new ResizeObserver(onResize);
+    observer.observe(stage);
 
     return () => {
       controller.dispose();
@@ -292,6 +312,7 @@ export function RemoteTouchLayer({
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
       video?.removeEventListener('resize', onResize);
+      observer.disconnect();
 
       const el = videoRef.current;
       if (el) {
@@ -301,7 +322,7 @@ export function RemoteTouchLayer({
       zoomRef.current = IDENTITY_ZOOM;
       setZoom(IDENTITY_ZOOM);
     };
-  }, [isTouch, stageRef, videoRef, emit, commitZoom, refreshBaseRect, syncCursorPx]);
+  }, [isTouch, videoRef, emit, commitZoom, refreshBaseRect, syncCursorPx]);
 
   useEffect(() => {
     controllerRef.current?.setMode(mode);
@@ -389,79 +410,80 @@ export function RemoteTouchLayer({
       />
 
       <div
+        ref={controlsRef}
         data-touch-ui
         data-chrome
-        className="touch-mode absolute top-4 right-4 z-30 flex max-w-[94%] flex-wrap justify-end gap-1.5 max-lg:top-[4.25rem] max-lg:right-3 max-sm:max-w-[38vw] max-sm:flex-col-reverse max-sm:items-end"
+        className="touch-mode pointer-events-none absolute inset-x-2 z-30 flex flex-wrap items-start gap-1.5 [&>*]:pointer-events-auto"
       >
-        {isZoomed(zoom) && (
+        {enabled && (
+          <MouseDock
+            onPress={(button, pressed) => controllerRef.current?.press(button, pressed)}
+            onScroll={(dx, dy) => controllerRef.current?.scroll(dx, dy)}
+            onMiddleClick={() => controllerRef.current?.click('middle')}
+          />
+        )}
+
+        {enabled && !keysVisible && (
           <Button
+            data-touch-ui="true"
+            aria-label={t('touch.keys.keyboard')}
             onPointerDown={(event) => {
               event.preventDefault();
-              commitZoom(IDENTITY_ZOOM);
+              setKeysVisible(true);
             }}
-            className="ta-glass min-h-11 max-sm:max-w-full max-sm:h-auto! max-sm:px-3 max-sm:whitespace-normal! tabular-nums"
+            iconOnly
+            className="ta-glass mt-1 size-11!"
           >
-            {Math.round(zoom.scale * 100)}% · {t('session.zoomReset')}
+            <Keyboard className="h-4 w-4" aria-hidden="true" />
           </Button>
         )}
-        <Button
-          aria-label={`${t(mode === 'trackpad' ? 'touch.mode.trackpad' : 'touch.mode.direct')} · ${t('touch.mode.toggle')}`}
-          onPointerDown={(event) => {
-            event.preventDefault();
-            setMode((current) => {
-              const next: TouchMode = current === 'trackpad' ? 'direct' : 'trackpad';
-              writePref(MODE_PREF_KEY, next);
-              return next;
-            });
-          }}
-          className="ta-glass min-h-11 max-sm:max-w-full max-sm:h-auto! max-sm:px-3 max-sm:whitespace-normal!"
-        >
-          {mode === 'trackpad' ? t('touch.mode.trackpad') : t('touch.mode.direct')}
-        </Button>
+
+        <div className="ml-auto flex min-w-0 max-w-full flex-wrap justify-end gap-1.5">
+          {isZoomed(zoom) && (
+            <Button
+              onPointerDown={(event) => {
+                event.preventDefault();
+                commitZoom(IDENTITY_ZOOM);
+              }}
+              className="ta-glass min-h-11 max-w-full h-auto! px-2! py-1 whitespace-normal! [overflow-wrap:anywhere] tabular-nums"
+            >
+              {Math.round(zoom.scale * 100)}% · {t('session.zoomReset')}
+            </Button>
+          )}
+          <Button
+            aria-label={`${t(mode === 'trackpad' ? 'touch.mode.trackpad' : 'touch.mode.direct')} · ${t('touch.mode.toggle')}`}
+            onPointerDown={(event) => {
+              event.preventDefault();
+              setMode((current) => {
+                const next: TouchMode = current === 'trackpad' ? 'direct' : 'trackpad';
+                writePref(MODE_PREF_KEY, next);
+                return next;
+              });
+            }}
+            className="ta-glass min-h-11 max-w-full h-auto! px-2! py-1 whitespace-normal! [overflow-wrap:anywhere]"
+          >
+            {mode === 'trackpad' ? t('touch.mode.trackpad') : t('touch.mode.direct')}
+          </Button>
+        </div>
+
+        {enabled && keysVisible && (
+          <KeyBar
+            modifiers={modifiers}
+            onToggleModifier={(mod) =>
+              setModifiers((current) =>
+                current.includes(mod) ? current.filter((m) => m !== mod) : [...current, mod],
+              )
+            }
+            onKeyTap={tapKey}
+            onShowKeyboard={() => imeRef.current?.focus({ preventScroll: true })}
+            onHide={() => {
+              setKeysVisible(false);
+              imeRef.current?.blur();
+            }}
+            platform={platform}
+          />
+        )}
       </div>
-
-      {enabled && keysVisible && (
-        <KeyBar
-          modifiers={modifiers}
-          onToggleModifier={(mod) =>
-            setModifiers((current) =>
-              current.includes(mod) ? current.filter((m) => m !== mod) : [...current, mod],
-            )
-          }
-          onKeyTap={tapKey}
-          onShowKeyboard={() => imeRef.current?.focus({ preventScroll: true })}
-          onHide={() => {
-            setKeysVisible(false);
-            imeRef.current?.blur();
-          }}
-          platform={platform}
-        />
-      )}
-
-      {enabled && (
-        <MouseDock
-          onPress={(button, pressed) => controllerRef.current?.press(button, pressed)}
-          onScroll={(dx, dy) => controllerRef.current?.scroll(dx, dy)}
-          onMiddleClick={() => controllerRef.current?.click('middle')}
-        />
-      )}
-
-      {enabled && !keysVisible && (
-        <Button
-          data-touch-ui="true"
-          aria-label={t('touch.keys.keyboard')}
-          onPointerDown={(event) => {
-            event.preventDefault();
-            setKeysVisible(true);
-          }}
-          iconOnly
-          data-chrome
-          className="ta-glass absolute bottom-[calc(var(--dock-offset)+5rem)] left-3 z-30 size-11!"
-        >
-          <Keyboard className="h-4 w-4" aria-hidden="true" />
-        </Button>
-      )}
-
       <textarea
         ref={imeRef}
         data-touch-ui="true"

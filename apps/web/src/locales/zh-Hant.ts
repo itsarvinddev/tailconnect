@@ -50,6 +50,8 @@ export const zhHant: LocaleDict = {
   'call.files': '檔案',
   'call.more': '更多',
   'call.end': '結束',
+  'call.confirmEnd': '要為所有人結束工作階段嗎？',
+  'call.confirmLeave': '要離開此工作階段嗎？',
   'call.color': '變更畫筆顏色',
   'call.back': '返回裝置列表',
   'call.copyCode': '複製代碼 {code}',
@@ -186,6 +188,9 @@ export const zhHant: LocaleDict = {
   'session.controlPaused': '控制已暫停',
   'session.lockedPointerMoved':
     'macOS 在鎖定螢幕時接受了指標移動要求。尚未確認 Mac 螢幕上是否顯示了這次移動。',
+  'session.systemUnlockNotice': '請在共享畫面上登入。只有在看見即時登入提示時才輸入。',
+  'session.systemUnlockUnavailable': '無法遠端登入。請檢查主機的遠端解鎖和螢幕共享設定。',
+  'session.systemUnlockWaiting': '正在等候即時登入畫面。鍵盤輸入已暫停。',
   'session.remoteUnlockNotice': '這台 Mac 已鎖定。輸入它的密碼即可解鎖。',
   'session.windowDropPaste': '貼到 {app}',
   'session.windowDropPasteHere': '貼到這裡',

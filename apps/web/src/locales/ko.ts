@@ -50,6 +50,8 @@ export const ko: LocaleDict = {
   'call.files': '파일',
   'call.more': '더 보기',
   'call.end': '종료',
+  'call.confirmEnd': '모든 참가자의 세션을 종료할까요?',
+  'call.confirmLeave': '이 세션에서 나갈까요?',
   'call.color': '그리기 색 변경',
   'call.back': '기기로 돌아가기',
   'call.copyCode': '코드 {code} 복사',
@@ -186,6 +188,12 @@ export const ko: LocaleDict = {
   'session.controlPaused': '제어 일시 중지',
   'session.lockedPointerMoved':
     '잠금 상태에서 macOS가 포인터 이동을 수락했습니다. Mac 화면에 표시되었는지는 확인되지 않았습니다.',
+  'session.systemUnlockNotice':
+    '공유된 화면에서 로그인하세요. 로그인 화면이 실시간으로 표시될 때만 입력하세요.',
+  'session.systemUnlockUnavailable':
+    '원격 로그인 불가. 호스트의 원격 잠금 해제와 화면 공유 설정을 확인하세요.',
+  'session.systemUnlockWaiting':
+    '실시간 로그인 화면을 기다리는 중입니다. 키보드 입력이 일시 중지되었습니다.',
   'session.remoteUnlockNotice': '이 Mac은 잠겨 있습니다. 암호를 입력하면 잠금이 해제됩니다.',
   'session.windowDropPaste': '{app}에 붙여넣기',
   'session.windowDropPasteHere': '여기에 붙여넣기',

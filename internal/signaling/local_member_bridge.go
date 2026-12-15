@@ -865,6 +865,9 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 			ExcludeSelfAudio: true,
 		},
 		OnVideoFrame: func(frame capture.VideoFrame) {
+			if !s.signIn.allowFrame("", allowTest, frame.SignInSource) {
+				return
+			}
 			codec := frame.Codec
 			if codec == "" {
 				codec = "vp8"

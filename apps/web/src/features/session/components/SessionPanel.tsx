@@ -30,7 +30,7 @@ export function SessionPanel({ title, onClose, children }: PanelProps) {
       ref={panel}
       data-touch-ui
       aria-label={title}
-      className="absolute inset-0 z-40 flex min-h-0 flex-col overflow-hidden bg-surface text-sm text-ink shadow-dock [overflow-wrap:anywhere] sm:inset-auto sm:top-4 sm:right-4 sm:bottom-32 sm:w-[360px] sm:rounded-card"
+      className="absolute inset-0 z-40 flex min-h-0 flex-col overflow-hidden bg-surface text-sm text-ink shadow-dock [overflow-wrap:anywhere] sm:inset-auto sm:top-4 sm:right-4 sm:w-[360px] sm:rounded-card"
     >
       <div className="flex shrink-0 items-center justify-between gap-2 px-5 py-3">
         <h2 className="font-display text-xl font-bold tabular-nums">{title}</h2>

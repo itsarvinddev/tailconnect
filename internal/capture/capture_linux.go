@@ -357,7 +357,7 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 					}
 				}
 			}
-			primaryPipe, fallbackPipe, outW, outH := buildWaylandVAAPICapturePipelines(ps.nodeID, pipewireFD, fps, srcW, srcH, maxW, maxH)
+			primaryPipe, fallbackPipe, outW, outH := buildWaylandVAAPICapturePipelines(ps.nodeID, pipewireFD, fps, srcW, srcH, maxW, maxH, opts.RequireFreshFrames)
 			primaryPipe = insertWaylandSourceCapsPipeline(primaryPipe, waylandReq.sourceCaps)
 			fallbackPipe = insertWaylandSourceCapsPipeline(fallbackPipe, waylandReq.sourceCaps)
 			binPath = pyPath
@@ -375,6 +375,8 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			// Only direct Mutter streams can reconnect for a CPU fallback
 			// after failed GL negotiation on the first PipeWire connection.
 			useGL := pipewireFD < 0 && ps.width > 0 && ps.height > 0 && waylandGLReady()
+			pipeline := waylandPipelineOptions{useGL: useGL, appsink: pyOK, fresh: opts.RequireFreshFrames}
+			cpu := waylandPipelineOptions{appsink: pyOK, fresh: opts.RequireFreshFrames}
 			var fallbackArgs []string
 			var gstH264 string
 			if reqCodec == "h264" || reqCodec == "" || reqCodec == "auto" {
@@ -382,15 +384,15 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			}
 			if gstH264 != "" {
 				activeCodec = "h264"
-				args = buildWaylandH264GstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, gstH264, useGL, pyOK, ps.width, ps.height, maxW, maxH)
+				args = buildWaylandH264GstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, gstH264, pipeline, ps.width, ps.height, maxW, maxH)
 				if pyOK && useGL {
-					fallbackArgs = buildWaylandH264GstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, gstH264, false, pyOK, ps.width, ps.height, maxW, maxH)
+					fallbackArgs = buildWaylandH264GstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, gstH264, cpu, ps.width, ps.height, maxW, maxH)
 				}
 			} else {
 				activeCodec = "vp8"
-				args = buildWaylandGstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, useGL, pyOK, ps.width, ps.height, maxW, maxH)
+				args = buildWaylandGstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, pipeline, ps.width, ps.height, maxW, maxH)
 				if pyOK && useGL {
-					fallbackArgs = buildWaylandGstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, false, pyOK, ps.width, ps.height, maxW, maxH)
+					fallbackArgs = buildWaylandGstArgsWithGL(ps.nodeID, pipewireFD, fps, bitrateKbps, cpu, ps.width, ps.height, maxW, maxH)
 				}
 			}
 			args = insertWaylandSourceCaps(args, waylandReq.sourceCaps)
@@ -545,6 +547,20 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	c.mu.Unlock()
 
 	audioDone := startCaptureAudio(ctx, runCtx, opts)
+	source := OrdinarySource
+	if !opts.AllowTestPattern {
+		if portalSession == nil {
+			source = X11Console
+		} else if opts.RequireFreshFrames && !waylandReq.virtual() {
+			source = WaylandLive
+		}
+	}
+	deliver := func(frame VideoFrame) {
+		if opts.OnVideoFrame != nil {
+			frame.SignInSource = source
+			opts.OnVideoFrame(frame)
+		}
+	}
 
 	frameDuration := time.Second / time.Duration(fps)
 	go func() {
@@ -607,16 +623,14 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 				if dur <= 0 {
 					dur = frameDuration
 				}
-				if opts.OnVideoFrame != nil {
-					opts.OnVideoFrame(VideoFrame{
-						DisplayID: displayID,
-						Timestamp: time.Now(),
-						Duration:  dur,
-						KeyFrame:  (flags & 0x01) != 0,
-						Codec:     activeCodec,
-						Data:      payload,
-					})
-				}
+				deliver(VideoFrame{
+					DisplayID: displayID,
+					Timestamp: time.Now(),
+					Duration:  dur,
+					KeyFrame:  (flags & 0x01) != 0,
+					Codec:     activeCodec,
+					Data:      payload,
+				})
 			}
 		}
 
@@ -650,9 +664,7 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 				if fErr != nil {
 					return
 				}
-				if opts.OnVideoFrame != nil {
-					opts.OnVideoFrame(frame)
-				}
+				deliver(frame)
 			}
 		}
 
@@ -673,9 +685,7 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			if fErr != nil {
 				return
 			}
-			if opts.OnVideoFrame != nil {
-				opts.OnVideoFrame(frame)
-			}
+			deliver(frame)
 		}
 	}()
 

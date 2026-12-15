@@ -50,6 +50,8 @@ export const de: LocaleDict = {
   'call.files': 'Dateien',
   'call.more': 'Mehr',
   'call.end': 'Beenden',
+  'call.confirmEnd': 'Sitzung für alle beenden?',
+  'call.confirmLeave': 'Sitzung verlassen?',
   'call.color': 'Zeichenfarbe ändern',
   'call.back': 'Zurück zu den Geräten',
   'call.copyCode': 'Code {code} kopieren',
@@ -186,6 +188,12 @@ export const de: LocaleDict = {
   'session.controlPaused': 'Steuerung pausiert',
   'session.lockedPointerMoved':
     'macOS hat bei gesperrtem Bildschirm eine Zeigerbewegung angenommen. Ob sie auf dem Mac sichtbar war, ist unklar.',
+  'session.systemUnlockNotice':
+    'Melde dich über den freigegebenen Bildschirm an. Tippe erst, wenn du die Anmeldeaufforderung live siehst.',
+  'session.systemUnlockUnavailable':
+    'Fernanmeldung nicht verfügbar. Prüfe die Fernentsperrung und die Bildschirmfreigabe auf dem Host.',
+  'session.systemUnlockWaiting':
+    'Warten auf den Live-Anmeldebildschirm. Tastatureingaben sind pausiert.',
   'session.remoteUnlockNotice':
     'Dieser Mac ist gesperrt. Gib sein Passwort ein, um ihn zu entsperren.',
   'session.windowDropPaste': 'In {app} einfügen',

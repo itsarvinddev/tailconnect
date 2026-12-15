@@ -284,6 +284,173 @@ async function verifyDiagnostics(cdp) {
   await cdp.evalJS(`document.querySelector('aside button[aria-label="Close"]').click()`, true);
 }
 
+// The presenter can be sharing the TailAssist window itself. Check both
+// rendered toolbars and hit-test where the presenter controls would appear.
+async function verifySharedControls(presenter, viewer) {
+  const dock = 'document.querySelector("[role=toolbar]")';
+  const stage = 'document.querySelector(".session-stage")';
+  const video = 'document.querySelector("[role=application] video")';
+  const wait = (expr, label) => waitUntil(() => viewer.evalJS(`Boolean(${expr})`), 5000, label);
+  const click = (label) =>
+    viewer.evalJS(`${dock}.querySelector('button[aria-label="${label}"]').click()`, true);
+  const verifyExit = async (page, host) => {
+    const title = host ? 'End this session for everyone?' : 'Leave this session?';
+    const dialog = `document.querySelector('dialog[open][aria-label="${title}"]')`;
+    const exit = `document.querySelector('button[aria-label="${host ? 'End' : 'Leave'}"]')`;
+    assert(
+      await page.evalJS(`(() => {
+      const action = ${exit};
+      const r = action.getBoundingClientRect();
+      const group = ${dock}.getBoundingClientRect();
+      return !${dock}.contains(action) && r.left - group.right >= 32 &&
+        r.right >= innerWidth - 20 && r.right <= innerWidth &&
+        document.elementFromPoint(r.left + r.width/2, r.top + r.height/2)?.closest('button') === action;
+    })()`),
+      'end or leave is reachable and separated from the main controls',
+    );
+    await page.evalJS(`${exit}.click()`, true);
+    await waitUntil(() => page.evalJS(`Boolean(${dialog})`), 5000, title);
+    assert(
+      await page.evalJS(`document.activeElement?.textContent !== '${host ? 'End' : 'Leave'}'`),
+      'confirmation never focuses the destructive action',
+    );
+    if (host) {
+      await page.evalJS(
+        `Array.from(${dialog}.querySelectorAll('button')).find(b=>b.textContent==='Cancel').click()`,
+      );
+    } else {
+      await page.send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'Escape',
+        code: 'Escape',
+        windowsVirtualKeyCode: 27,
+      });
+      await page.send('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: 'Escape',
+        code: 'Escape',
+        windowsVirtualKeyCode: 27,
+      });
+    }
+    await waitUntil(
+      () => page.evalJS(`!${dialog} && !!${exit}`),
+      5000,
+      'cancel keeps session open',
+    );
+  };
+  const fitted = async () => {
+    const ok = await viewer.evalJS(`(() => {
+      const toolbar = ${dock}.getBoundingClientRect();
+      const header = document.querySelector('header[data-touch-ui]').getBoundingClientRect();
+      const picture = ${video}.getBoundingClientRect();
+      const drawnHeight = Math.min(picture.height, picture.width * ${video}.videoHeight / ${video}.videoWidth);
+      const x = picture.left + picture.width / 2;
+      const y = picture.top + picture.height / 2 + drawnHeight * 0.45;
+      return toolbar.bottom <= picture.top && toolbar.height <= 54 &&
+        (header.right <= toolbar.left || header.bottom <= toolbar.top) &&
+        document.elementFromPoint(x, y)?.closest('[role=application]') != null &&
+        Array.from(${dock}.querySelectorAll('button')).every(b => {
+          const r = b.getBoundingClientRect();
+          return b.title && r.left >= 0 && r.right <= innerWidth &&
+            document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('button') === b;
+        });
+    })()`);
+    assert(ok, 'fitted screen and local controls have distinct, reachable targets');
+  };
+  assert(
+    await presenter.evalJS(`(() => {
+      const r = ${dock}.getBoundingClientRect();
+      return r.height <= 46 && r.top > innerHeight / 2 && r.bottom <= innerHeight;
+    })()`),
+    'presenter has compact bottom controls',
+  );
+  await verifyExit(presenter, true);
+  await verifyExit(viewer, false);
+  await fitted();
+  await click('Fullscreen');
+  await wait(
+    `${stage}.hasAttribute('data-idle') && ${video}.clientHeight === ${stage}.clientHeight`,
+    'fullscreen picture',
+  );
+  await viewer.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 150, y: 1 });
+  await wait(`!${stage}.hasAttribute('data-idle')`, 'reveal viewer controls');
+  assert(
+    await viewer.evalJS(`${dock}.getBoundingClientRect().bottom < innerHeight / 2 &&
+      ${video}.clientHeight === ${stage}.clientHeight`),
+    'revealing local controls keeps the fullscreen picture stable and bottom clear',
+  );
+  await click('Exit fullscreen');
+  await wait(`${stage}.dataset.viewing === 'docked'`, 'restore fitted view');
+  const switchScale = async (label) => {
+    await click('More');
+    const item = `Array.from(document.querySelectorAll('aside button')).find(b => b.textContent.includes('${label}'))`;
+    await wait(item, label);
+    await viewer.evalJS(`${item}.click()`, true);
+  };
+  await switchScale('1:1 native pixels');
+  await wait(
+    `${stage}.hasAttribute('data-idle') && ${video}.clientHeight === ${stage}.clientHeight`,
+    'native resolution uses the entire window',
+  );
+  await viewer.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 640, y: 250 });
+  assert(
+    await viewer.evalJS(`${stage}.hasAttribute('data-idle')`),
+    'native pixels preserve remote menu access',
+  );
+  await viewer.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 200, y: 1 });
+  await wait(`!${stage}.hasAttribute('data-idle')`, 'native pixels edge reveal');
+  await switchScale('Fit to screen');
+  await wait(`${stage}.dataset.viewing === 'docked'`, 'return from native resolution');
+  try {
+    await viewer.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    await viewer.send('Emulation.setDeviceMetricsOverride', {
+      width: 320,
+      height: 640,
+      screenWidth: 320,
+      screenHeight: 700,
+      deviceScaleFactor: 1,
+      mobile: true,
+    });
+    await wait(
+      `innerWidth === 320 && ${stage}.dataset.viewing === 'docked' && !${dock}.querySelector('button[aria-label="Files"]') &&
+      ${dock}.querySelector('button').clientWidth >= 44`,
+      'touch controls on a narrow screen',
+    );
+    await fitted();
+    await verifyExit(viewer, false);
+    await click('Fullscreen');
+    await wait(`${stage}.hasAttribute('data-idle')`, 'phone fullscreen hides controls');
+    assert(
+      await viewer.evalJS(
+        `document.elementFromPoint(innerWidth/2, innerHeight-12)?.closest('[role=application]') != null`,
+      ),
+      'touch reveal leaves the bottom center available to the remote',
+    );
+    const touch = await viewer.evalJS(`(() => {
+      const reveal = document.querySelector('.show-session-controls');
+      const r = reveal.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      return document.elementFromPoint(x, y) === reveal ? {x, y} : null;
+    })()`);
+    assert(touch, 'the touch reveal target is reachable');
+    await viewer.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [touch] });
+    await viewer.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await wait(`!${stage}.hasAttribute('data-idle')`, 'touch reveal restores local controls');
+    await click('Exit fullscreen');
+    await wait(`${stage}.dataset.viewing === 'docked'`, 'restore fitted touch view');
+    await click('More');
+    await wait(
+      `document.querySelector('aside button[aria-label="Files"]')`,
+      'mobile Files under More',
+    );
+    await viewer.evalJS(`document.querySelector('aside button[aria-label="Close"]').click()`);
+  } finally {
+    await viewer.send('Emulation.clearDeviceMetricsOverride');
+    await viewer.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  }
+  await wait(`${dock}.querySelector('button[aria-label="Files"]')`, 'restore desktop actions');
+}
+
 // Use synthetic media only. The ticket response stands in for the native
 // launcher. The dashboard, media connections, signaling, and guest are real.
 async function verifyPresenter(cdpPort, dashboard, viewer, baseURL, room) {
@@ -326,6 +493,7 @@ async function verifyPresenter(cdpPort, dashboard, viewer, baseURL, room) {
       `${camera}?.videoWidth && ${camera}.muted && Array.from(document.querySelectorAll('video')).some(v => v.videoWidth && !v.muted && v.srcObject?.getAudioTracks()?.length)`,
       'camera with a separate audible presentation',
     );
+    await verifySharedControls(presenter, viewer);
     await viewer.evalJS(
       `document.querySelector('button[aria-label="Hide floating camera"]').click()`,
     );
@@ -358,6 +526,16 @@ async function verifyPresenter(cdpPort, dashboard, viewer, baseURL, room) {
     await click('Turn camera off');
     await wait(viewer, `!${camera}`, 'camera off removes last frame');
     await verifyDiagnostics(presenter);
+    await viewer.evalJS(`document.querySelector('button[aria-label="Leave"]').click()`, true);
+    const confirmLeave = `Array.from(document.querySelectorAll('dialog[open] button')).find(b => b.textContent === 'Leave')`;
+    await wait(viewer, confirmLeave, 'confirm leaving the session');
+    await viewer.evalJS(`${confirmLeave}.click()`, true);
+    await wait(
+      viewer,
+      `!document.querySelector('.session-stage')`,
+      'confirmed leave closes guest session',
+    );
+    assert(await dashboard.evalJS(`Boolean(${banner})`), 'leaving does not end the host session');
     await presenter.send('Page.close');
     await wait(dashboard, `!${banner}`, 'closing a session removes its indicator');
   } finally {
@@ -976,6 +1154,28 @@ async function main() {
     });
     assert(approveRes.status === 200, `approve status = ${approveRes.status}`);
 
+    const inputStatus = (session) =>
+      fetch(`${baseURL}/api/rooms/${room.id}/input-status`, {
+        headers: {
+          'X-Room-Token': room.token,
+          'X-Participant-ID': guestId,
+          'X-Participant-Session': session,
+        },
+      });
+    assert((await inputStatus('')).status === 403, 'input status needs a private session');
+    const controlRes = await inputStatus(guestSessionToken);
+    assert(
+      controlRes.ok && controlRes.headers.get('cache-control') === 'no-store',
+      'controller input status unavailable or cacheable',
+    );
+    const control = await controlRes.json();
+    assert(
+      Object.keys(control).length === 2 &&
+        typeof control.input_backend === 'string' &&
+        typeof control.input_ready === 'boolean',
+      'unexpected controller status fields',
+    );
+
     // 7. Establish a REAL WebRTC PeerConnection from Chrome -> Go Pion host over live WS signaling
     const rtcResult = await guestCDP.evalJS(`(async () => {
       const wsURL = location.origin.replace(/^http/, 'ws')
@@ -1090,7 +1290,21 @@ async function main() {
       `input DataChannel did not open: ${JSON.stringify(rtcResult)}`,
     );
 
-    // 8. Live bidirectional Clipboard sync (with header-based session auth + sensitive skip)
+    // 8. Xvfb on a headless runner has no signed-in user on seat0. An
+    // unverified console must refuse both normal and sensitive writes.
+    const consoleRes = await fetch(`${baseURL}/api/system/secure-desktop`);
+    assert(consoleRes.ok, 'cannot verify console state');
+    const consoleStatus = await consoleRes.json();
+    const noConsole =
+      consoleStatus.platform === 'linux' && consoleStatus.console_session === 'unknown';
+    if (noConsole) {
+      assert(
+        health.input_backend === 'linux-control-unavailable' && !health.input_ready,
+        'unverified Linux console reported ready',
+      );
+    }
+    const clipboardStatus = noConsole ? 403 : 200;
+    const sensitiveStatus = noConsole ? 403 : 422;
     const clipPayload = Buffer.from('hello-from-e2e-guest', 'utf8').toString('base64');
     const clipSyncRes = await fetch(`${baseURL}/api/rooms/${room.id}/clipboard`, {
       method: 'POST',
@@ -1102,10 +1316,12 @@ async function main() {
       },
       body: JSON.stringify({ mime_type: 'text/plain', content_base64: clipPayload }),
     });
-    assert(clipSyncRes.status === 200, `clipboard sync status = ${clipSyncRes.status}`);
+    assert(clipSyncRes.status === clipboardStatus, `clipboard sync status = ${clipSyncRes.status}`);
     const clipSyncBody = await clipSyncRes.json();
     assert(
-      clipSyncBody.applied === true,
+      noConsole
+        ? clipSyncBody.error === 'clipboard sync is paused during sign-in'
+        : clipSyncBody.applied === true,
       `clipboard sync not applied: ${JSON.stringify(clipSyncBody)}`,
     );
 
@@ -1124,8 +1340,8 @@ async function main() {
       }),
     });
     assert(
-      clipSensRes.status === 422,
-      `sensitive clipboard expected 422, got ${clipSensRes.status}`,
+      clipSensRes.status === sensitiveStatus,
+      `sensitive clipboard expected ${sensitiveStatus}, got ${clipSensRes.status}`,
     );
 
     // 9. Live File Transfer round-trip (offer -> upload -> auto-finalize SHA-256 -> download)
@@ -1184,6 +1400,10 @@ async function main() {
       headers: { 'Content-Type': 'application/json' },
     });
     assert(panicRes.status === 200, `panic-revoke status = ${panicRes.status}`);
+    assert(
+      (await inputStatus(guestSessionToken)).status === 403,
+      'input status survived Panic Cut',
+    );
 
     const postPanicClip = await fetch(`${baseURL}/api/rooms/${room.id}/clipboard`, {
       method: 'POST',
@@ -1238,7 +1458,11 @@ async function main() {
       hostRenderedTitle: hostRendered,
       roomId: room.id,
       webrtc: rtcResult,
-      clipboardSync: { applied: true, sensitiveBlocked: 422, revokedAfterPanicCut: 403 },
+      clipboardSync: {
+        applied: !noConsole,
+        sensitiveBlocked: sensitiveStatus,
+        revokedAfterPanicCut: 403,
+      },
       fileTransfer: { bytes: fileBytes.length, sha256Verified: true, browserSave },
       security: { crossOriginBlocked: 403, nonJsonOpenUrlBlocked: 415 },
       pageErrors: { host: hostExceptions.length, guest: guestExceptions.length },

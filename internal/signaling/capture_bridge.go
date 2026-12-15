@@ -511,21 +511,25 @@ func (s *Server) startCaptureLocked(req protocol.StartCaptureRequest, allowTest 
 	req.MaxWidth = maxW
 	req.MaxHeight = maxH
 	err := s.capturer.Start(context.Background(), capture.CaptureOptions{
-		DisplayID:        displayID,
-		TargetFPS:        fps,
-		MaxWidth:         maxW,
-		MaxHeight:        maxH,
-		Codec:            req.Codec,
-		HDR:              req.HDR,
-		BitrateKbps:      req.BitrateKbps,
-		AllowTestPattern: allowTest,
-		ResetPortalToken: req.ResetPortalToken,
-		ShowCursor:       &showCursor,
+		DisplayID:          displayID,
+		TargetFPS:          fps,
+		MaxWidth:           maxW,
+		MaxHeight:          maxH,
+		Codec:              req.Codec,
+		HDR:                req.HDR,
+		BitrateKbps:        req.BitrateKbps,
+		AllowTestPattern:   allowTest,
+		RequireFreshFrames: s.signIn != nil && s.inputGuard.RemoteUnlockEnabled(),
+		ResetPortalToken:   req.ResetPortalToken,
+		ShowCursor:         &showCursor,
 		Audio: capture.AudioCaptureConfig{
 			Enabled:          audioEnabled,
 			ExcludeSelfAudio: excludeSelf,
 		},
 		OnVideoFrame: func(frame capture.VideoFrame) {
+			if !s.signIn.allowFrame(req.RoomID, allowTest, frame.SignInSource) {
+				return
+			}
 			s.captureFrames.Add(1)
 			frameCodec := frame.Codec
 			if frameCodec == "" {

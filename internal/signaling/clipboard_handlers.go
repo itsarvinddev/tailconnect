@@ -93,6 +93,9 @@ func (s *Server) applyClipboardUpdate(
 	if roomID != "" && !s.canSyncClipboard(roomID, origin) {
 		return protocol.ClipboardEvent{}, protocol.ClipboardSyncResponse{}, http.StatusForbidden, errors.New("active remote control permission is required for clipboard sync")
 	}
+	if s.signIn != nil && s.signIn.controller.consoleState(ctx, true) != consoleDesktop {
+		return protocol.ClipboardEvent{}, protocol.ClipboardSyncResponse{}, http.StatusForbidden, errors.New("clipboard sync is paused during sign-in")
+	}
 	var mimeErr error
 	mime, mimeErr = clipboard.NormalizeMIME(mime)
 	if mimeErr != nil {
@@ -209,6 +212,9 @@ func (s *Server) startClipboardWatcher() {
 			case item, ok := <-ch:
 				if !ok {
 					return
+				}
+				if s.signIn != nil && s.signIn.controller.consoleState(watchCtx, true) != consoleDesktop {
+					continue
 				}
 				if item.MIMEType == clipboard.FileReferenceMIME {
 					go s.exportClipboardFiles(watchCtx, item)

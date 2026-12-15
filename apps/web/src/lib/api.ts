@@ -288,6 +288,26 @@ export interface MacViewerLaunch {
 export const api = {
   getHealth: (): Promise<HealthResponse> => requestJSON<HealthResponse>('/api/health'),
 
+  getRoomInputStatus: async (
+    auth: PrivacyScreenRoomAuth,
+  ): Promise<Pick<HealthResponse, 'input_backend' | 'input_ready'>> => {
+    try {
+      return await requestJSON<Pick<HealthResponse, 'input_backend' | 'input_ready'>>(
+        `/api/rooms/${encodeURIComponent(auth.roomId)}/input-status`,
+        { headers: roomCredentialHeaders(auth), cache: 'no-store' },
+      );
+    } catch (err) {
+      // Engines predating this route report the backend on owner health.
+      if (
+        err instanceof ApiError &&
+        (err.status === 404 || err.status === 405 || err.code === 'funnel_forbidden')
+      ) {
+        return requestJSON<HealthResponse>('/api/health', { cache: 'no-store' });
+      }
+      throw err;
+    }
+  },
+
   /** Probes a remote TailAssist host via the local Desktop App's tsnet-aware proxy. */
   probeRemoteHost: (target: string): Promise<RemoteProbeResponse> =>
     requestJSON<RemoteProbeResponse>(

@@ -5,15 +5,25 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/itsarvinddev/tailassist/internal/capture"
 	"github.com/itsarvinddev/tailassist/internal/input"
 	"github.com/itsarvinddev/tailassist/internal/protocol"
 )
 
-// windowsDesktopFixture models the Windows service: no Remote unlock switch,
-// lease modes chosen by the server, and a secure attention sender.
+// windowsDesktopFixture models the installed Windows service with an explicit switch.
 type windowsDesktopFixture struct {
 	secureDesktopFixture
 	sas int
+}
+
+func (*windowsDesktopFixture) acceptsSource(source capture.SignInSource) bool {
+	return source == capture.WindowsSecureDesktop
+}
+func (*windowsDesktopFixture) requiresExplicitControl()                  {}
+func (*windowsDesktopFixture) consoleState(context.Context, bool) string { return consoleDesktop }
+func (f *windowsDesktopFixture) fullLease() bool {
+	active, mode := f.state()
+	return active && mode == lockModeFull
 }
 
 func (f *windowsDesktopFixture) sendSecureAttention(context.Context) error {
@@ -51,19 +61,25 @@ func TestWindowsLeaseModeFollowsUnlockCapableGrant(t *testing.T) {
 	s.secureDesktop = f
 	defer s.Close()
 	_, peer := approvedSASController(t, s)
+	s.inputGuard.GrantOwnDevice(peer)
+	s.refreshSecureDesktopLease()
+	if active, _ := f.state(); active {
+		t.Fatal("service installation alone authorized the lock screen")
+	}
+	s.inputGuard.SetRemoteUnlock(true)
 	for _, tc := range []struct {
 		name  string
 		grant func(string)
 		want  string
 	}{
-		{"automatic approval", s.inputGuard.GrantDesktopOnly, lockModePointer},
-		{"approval by a non-owner", s.inputGuard.GrantRemoteApproved, lockModePointer},
+		{"automatic approval", s.inputGuard.GrantDesktopOnly, ""},
+		{"approval by a non-owner", s.inputGuard.GrantRemoteApproved, ""},
 		{"owner approval", s.inputGuard.Grant, lockModeFull},
 		{"own device", s.inputGuard.GrantOwnDevice, lockModeFull},
 	} {
 		tc.grant(peer)
 		s.refreshSecureDesktopLease()
-		if active, mode := f.state(); !active || mode != tc.want {
+		if active, mode := f.state(); active != (tc.want != "") || mode != tc.want {
 			t.Fatalf("%s: lease active=%v mode=%q, want %q", tc.name, active, mode, tc.want)
 		}
 	}
@@ -85,6 +101,11 @@ func TestSecureAttentionNeedsUnlockCapableGrantAndFullLease(t *testing.T) {
 	if err := s.handleSecureAttention(t.Context(), roomID, peer, sas); !errors.Is(err, input.ErrPermissionDenied) {
 		t.Fatalf("peer without a grant: %v", err)
 	}
+	s.inputGuard.Grant(peer)
+	if err := s.handleSecureAttention(t.Context(), roomID, peer, sas); !errors.Is(err, input.ErrPermissionDenied) {
+		t.Fatal("secure attention allowed while disabled")
+	}
+	s.inputGuard.SetRemoteUnlock(true)
 	s.inputGuard.GrantDesktopOnly(peer)
 	if err := s.handleSecureAttention(t.Context(), roomID, peer, sas); !errors.Is(err, input.ErrPermissionDenied) {
 		t.Fatalf("pointer-only controller sent Ctrl+Alt+Del: %v", err)
@@ -146,7 +167,7 @@ func (f *readyWindowsDesktopFixture) status(context.Context) secureDesktopStatus
 func TestRoomStateAdvertisesSecureAttentionOnlyForReadyWindowsService(t *testing.T) {
 	s := NewServer(ServerConfig{})
 	s.secureDesktop = &secureDesktopFixture{}
-	if s.secureAttentionReady() {
+	if s.secureAttentionReady("room") {
 		t.Fatal("a host without the Windows service advertised Ctrl+Alt+Del")
 	}
 	s.Close()
@@ -155,13 +176,21 @@ func TestRoomStateAdvertisesSecureAttentionOnlyForReadyWindowsService(t *testing
 	defer s.Close()
 	f := &readyWindowsDesktopFixture{}
 	s.secureDesktop = f
-	roomID, _ := approvedSASController(t, s)
+	roomID, peer := approvedSASController(t, s)
 	if snap := s.snapshotRoomShareState(roomID); snap == nil || snap.SecureAttention {
 		t.Fatal("advertised Ctrl+Alt+Del while the host screen is not shared")
 	}
 	s.roomCtrlMu.Lock()
 	s.getOrCreateRoomCtrlLocked(roomID).activeSharerID = hostParticipantID
 	s.roomCtrlMu.Unlock()
+	if snap := s.snapshotRoomShareState(roomID); snap == nil || snap.SecureAttention {
+		t.Fatal("advertised Ctrl+Alt+Del with Remote unlock off")
+	}
+	s.inputGuard.SetRemoteUnlock(true)
+	if snap := s.snapshotRoomShareState(roomID); snap == nil || snap.SecureAttention {
+		t.Fatal("advertised Ctrl+Alt+Del before owner approval")
+	}
+	s.inputGuard.Grant(peer)
 	snap := s.snapshotRoomShareState(roomID)
 	if snap == nil || snap.ActiveSharerID != hostParticipantID || !snap.SecureAttention {
 		t.Fatalf("ready Windows host not advertised: %+v", snap)
@@ -172,6 +201,10 @@ func TestRoomStateAdvertisesSecureAttentionOnlyForReadyWindowsService(t *testing
 	f.mu.Unlock()
 	if calls != 1 {
 		t.Fatalf("service status queried %d times; want a cached answer", calls)
+	}
+	approvedSASController(t, s)
+	if snap := s.snapshotRoomShareState(roomID); snap == nil || snap.SecureAttention {
+		t.Fatal("cached service readiness survived a change of audience")
 	}
 }
 
@@ -192,9 +225,8 @@ func TestSecureAttentionRechecksAfterRefresh(t *testing.T) {
 		s := NewServer(ServerConfig{Injector: noopTestInjector{}})
 		defer s.Close()
 		rid, id := approvedSASController(t, s)
-		_, other := approvedSASController(t, s)
+		s.inputGuard.SetRemoteUnlock(true)
 		s.inputGuard.Grant(id)
-		s.inputGuard.Grant(other)
 		f := &changeDuringAcquire{change: func() {
 			switch change {
 			case "room":
@@ -222,12 +254,12 @@ type observeRelease struct {
 
 func (o observeRelease) ReleaseAll(context.Context) error { o.check(); return nil }
 
-func TestWindowsPartialRevokeDowngradesBeforeRelease(t *testing.T) {
+func TestWindowsRevokeWithdrawsBeforeRelease(t *testing.T) {
 	f := &windowsDesktopFixture{}
 	checked := false
 	s := NewServer(ServerConfig{Injector: observeRelease{check: func() {
 		if !checked {
-			if active, mode := f.state(); !active || mode != lockModePointer {
+			if active, _ := f.state(); active {
 				t.Fatal("full lease survived until input release")
 			}
 			checked = true
@@ -236,9 +268,8 @@ func TestWindowsPartialRevokeDowngradesBeforeRelease(t *testing.T) {
 	defer s.Close()
 	s.secureDesktop = f
 	rid, id := approvedSASController(t, s)
-	_, other := approvedSASController(t, s)
+	s.inputGuard.SetRemoteUnlock(true)
 	s.inputGuard.Grant(id)
-	s.inputGuard.GrantDesktopOnly(other)
 	s.refreshSecureDesktopLease()
 	if _, mode := f.state(); mode != lockModeFull {
 		t.Fatal("missing initial full lease")
@@ -248,5 +279,32 @@ func TestWindowsPartialRevokeDowngradesBeforeRelease(t *testing.T) {
 	}
 	if !checked {
 		t.Fatal("missing input release")
+	}
+}
+
+func TestWindowsSecondViewerStopsPrivateSignIn(t *testing.T) {
+	s := NewServer(ServerConfig{})
+	defer s.Close()
+	f := &windowsDesktopFixture{}
+	s.secureDesktop = f
+	room, peer := approvedSASController(t, s)
+	s.inputGuard.SetRemoteUnlock(true)
+	s.inputGuard.GrantOwnDevice(peer)
+	s.refreshSecureDesktopLease()
+	if !f.fullLease() {
+		t.Fatal("missing private lease")
+	}
+	_, other := approvedSASController(t, s)
+	s.inputGuard.GrantDesktopOnly(other)
+	s.refreshSecureDesktopLease()
+	if active, _ := f.state(); active {
+		t.Fatal("shared lock screen while another viewer connected")
+	}
+	s.inputGuard.Grant(other)
+	if err := s.handleSecureAttention(t.Context(), room, peer, protocol.InputEvent{Kind: protocol.InputSecureAttention}); !errors.Is(err, input.ErrPermissionDenied) || f.sent() != 0 {
+		t.Fatal("secure attention allowed with two controllers")
+	}
+	if !s.inputGuard.CanInject(peer) || !s.inputGuard.CanInject(other) {
+		t.Fatal("ordinary room permissions changed")
 	}
 }

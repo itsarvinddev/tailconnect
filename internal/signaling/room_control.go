@@ -181,7 +181,7 @@ func (s *Server) snapshotRoomShareState(roomID string) *protocol.RoomShareContro
 		DirectRemote:           room.DirectRemote,
 		ControlGrants:          grantsCopy,
 		Members:                members,
-		SecureAttention:        sharerID == hostParticipantID && s.secureAttentionReady(),
+		SecureAttention:        sharerID == hostParticipantID && s.secureAttentionReady(roomID),
 	}
 }
 

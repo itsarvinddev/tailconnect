@@ -80,6 +80,7 @@ func (s *Server) cachedCaptureCapabilities(ctx context.Context) (capture.Capture
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	status := s.currentNodeStatus()
 	inBackend, inReady, inHint := input.ProbeInjector(s.injector)
+	inBackend, inReady, inHint = s.signIn.health(r.Context(), inBackend, inReady, inHint)
 
 	var (
 		captureReady         *bool
@@ -133,6 +134,28 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Timestamp:            time.Now().UTC(),
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// A guest's public health response deliberately omits lock state. Scope
+// this minimal status to the controller's private participant session.
+func (s *Server) handleRoomInputStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	room, peer, ok := s.requireApprovedRoomParticipant(w, r)
+	if !ok || !s.requireParticipantSession(w, r, room.ID, peer.ID) {
+		return
+	}
+	grant := s.inputGuard.GrantDone(peer.ID)
+	if grant == nil || !s.canDispatchInput(room.ID, peer.ID) {
+		writeError(w, http.StatusForbidden, "control_required", "active control required")
+		return
+	}
+	backend, ready, hint := input.ProbeInjector(s.injector)
+	backend, ready, _ = s.signIn.health(r.Context(), backend, ready, hint)
+	if s.inputGuard.GrantDone(peer.ID) != grant || !s.canDispatchInput(room.ID, peer.ID) {
+		writeError(w, http.StatusForbidden, "control_required", "active control required")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"input_backend": backend, "input_ready": ready})
 }
 
 func (s *Server) handleGuestHealth(w http.ResponseWriter, r *http.Request) {

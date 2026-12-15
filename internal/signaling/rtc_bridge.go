@@ -873,6 +873,7 @@ func (s *Server) handleRoomStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	inBackend, inReady, inHint := input.ProbeInjector(s.injector)
+	inBackend, inReady, inHint = s.signIn.health(r.Context(), inBackend, inReady, inHint)
 	s.inputErrMu.RLock()
 	lastErr := s.lastInputErr
 	s.inputErrMu.RUnlock()

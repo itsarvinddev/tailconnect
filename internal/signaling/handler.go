@@ -222,6 +222,7 @@ type Server struct {
 	openViewerWindow   func(ctx context.Context, url, title string) error
 	viewerTickets      *viewerTicketStore
 	secureDesktop      secureDesktopController
+	signIn             *signInGate
 	secureConfigMu     sync.Mutex
 	secureLeaseMu      sync.Mutex
 	secureTopology     string
@@ -361,6 +362,10 @@ func NewServer(cfg ServerConfig) *Server {
 		mux:                http.NewServeMux(),
 		guestMux:           http.NewServeMux(),
 	}
+	if controller, ok := s.secureDesktop.(nativeSignIn); ok {
+		s.signIn = &signInGate{Injector: cfg.Injector, controller: controller, server: s}
+		s.guardedInput = input.NewGuardedInjector(cfg.InputGuard, s.signIn)
+	}
 	s.hub.dropLockedGrant = s.dropLockedGrantOnTransportEnd
 	s.hub.refreshLease = s.refreshSecureDesktopLease
 	if cfg.MacViewer != nil {
@@ -440,6 +445,7 @@ func (s *Server) registerRoutes() {
 
 	// Core signaling, rooms, media capture, transfers, clipboard, and system routes.
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/rooms/{id}/input-status", s.handleRoomInputStatus)
 	s.mux.HandleFunc("GET /api/ice", s.handleICEServers)
 	s.mux.HandleFunc("GET /api/rooms", s.handleListRooms)
 	s.mux.HandleFunc("POST /api/rooms", s.handleCreateRoom)
@@ -554,6 +560,7 @@ func (s *Server) registerRoutes() {
 func (s *Server) registerGuestRoutes() {
 	// Guest-only Funnel mux: strictly isolates public Funnel traffic from host-only controls.
 	s.guestMux.HandleFunc("GET /api/health", s.handleGuestHealth)
+	s.guestMux.HandleFunc("GET /api/rooms/{id}/input-status", s.handleRoomInputStatus)
 	s.guestMux.HandleFunc("GET /api/ice", s.handleICEServers)
 	s.guestMux.HandleFunc("OPTIONS /api/b2b/{rest...}", s.withB2BEnabled(s.handleB2BOptions))
 	s.guestMux.HandleFunc("POST /api/b2b/rooms", s.withB2BEnabled(s.handleB2BCreateRoom))

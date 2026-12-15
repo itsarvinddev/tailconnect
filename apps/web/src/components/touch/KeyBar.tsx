@@ -59,8 +59,7 @@ export function KeyBar({
   return (
     <div
       data-touch-ui="true"
-      data-chrome
-      className="ta-glass absolute bottom-[calc(var(--dock-offset)+9rem)] left-1/2 z-30 flex max-w-[94%] -translate-x-1/2 items-center gap-1 overflow-x-auto overscroll-contain rounded-full p-2 [scrollbar-width:none]"
+      className="ta-glass flex max-w-full basis-full items-center gap-1 overflow-x-auto overscroll-contain rounded-full p-1 [scrollbar-width:none]"
     >
       {KEY_BUTTONS.map((key) => (
         <Button

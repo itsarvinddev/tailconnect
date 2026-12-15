@@ -72,7 +72,7 @@ func (i *serviceInjector) InjectForAuthorizedPeer(ctx context.Context, guard *Pe
 	// All privileged routes, including native failures on an elevated window,
 	// must authorize the original event under the same continuous grant.
 	allowed := func() bool {
-		return guard != nil && SecureDesktopEventAllowed(guard.HoldsUnlockGrant(peerID), ev) && guard.GrantDone(peerID) == done
+		return guard != nil && SecureDesktopEventAllowed(guard.CanUnlock(peerID), ev) && guard.GrantDone(peerID) == done
 	}
 	if ev.Kind == protocol.InputReleaseAll {
 		if guard == nil {

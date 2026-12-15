@@ -30,7 +30,7 @@ type Injector interface {
 
 // Retain both coordinate spaces so a scoped backend can choose between
 // the virtual desktop and the captured display at dispatch time.
-type scopedInjector interface {
+type ScopedInjector interface {
 	InjectForAuthorizedPeer(context.Context, *PermissionGuard, string, protocol.InputEvent, protocol.InputEvent) (lockedMove bool, err error)
 }
 
@@ -409,7 +409,7 @@ func (gi *GuardedInjector) InjectMapped(ctx context.Context, ev protocol.InputEv
 	if ev.Kind == protocol.InputSecureAttention {
 		return ErrPermissionDenied
 	}
-	if scoped, ok := gi.injector.(scopedInjector); ok {
+	if scoped, ok := gi.injector.(ScopedInjector); ok {
 		// Joined members have no host grant. Keep text and releases scoped
 		// too, before any Unicode fast path or expansion into key strokes.
 		_, err := scoped.InjectForAuthorizedPeer(ctx, nil, "", gi.MapEvent(ev), ev)
@@ -447,7 +447,7 @@ func (gi *GuardedInjector) InjectForPeerWithResult(ctx context.Context, peerID s
 	}
 	// A locked-session backend must verify this particular peer at dispatch.
 	// Do not expand bulk text into key strokes before that decision.
-	if scoped, ok := gi.injector.(scopedInjector); ok {
+	if scoped, ok := gi.injector.(ScopedInjector); ok {
 		if err := ev.Validate(); err != nil {
 			return false, err
 		}

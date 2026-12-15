@@ -32,7 +32,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { type ReactNode, useLayoutEffect, useRef } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { Button } from '../../../components/ui/Button';
 import type { AnnotationTool } from '../../../lib/annotations';
 import type { I18n } from '../../../lib/i18n';
@@ -43,6 +43,7 @@ import type { DrawerTab } from '../sessionHelpers';
 import { SessionPanel } from './SessionPanel';
 
 export interface FloatingControlDockProps {
+  pinned?: boolean;
   isHost: boolean;
   meetLocal: MeetLocalState;
   shareStarting: boolean;
@@ -101,16 +102,30 @@ export interface FloatingControlDockProps {
   onSecureAttention?: () => void;
   fullscreenActive: boolean;
   onFullscreen: () => void;
-  onEndSession: () => void;
-  onLeaveSession: () => void;
+  onRequestExit: () => void;
 }
 
-/**
- * Unified floating bottom action toolbar (Host A and Joined Member B):
- * Meet media, Screen Share, Remote Control, Annotation tools, Stage layout,
- * Recording, Screenshot, Quality selector, Fullscreen, and End/Leave.
- */
+// On a phone, move secondary actions into More. Never scroll the call
+// controls out of reach or reduce touch targets to squeeze in another icon.
+const NARROW_DOCK = '(max-width: 579px)';
+
+function useNarrowDock() {
+  const [narrow, setNarrow] = useState(
+    () => typeof window !== 'undefined' && Boolean(window.matchMedia?.(NARROW_DOCK).matches),
+  );
+  useEffect(() => {
+    const query = window.matchMedia?.(NARROW_DOCK);
+    if (!query) return;
+    const sync = () => setNarrow(query.matches);
+    sync();
+    query.addEventListener('change', sync);
+    return () => query.removeEventListener('change', sync);
+  }, []);
+  return narrow;
+}
+
 export function FloatingControlDock({
+  pinned,
   isHost,
   meetLocal,
   shareStarting,
@@ -167,30 +182,9 @@ export function FloatingControlDock({
   onSecureAttention,
   fullscreenActive,
   onFullscreen,
-  onEndSession,
-  onLeaveSession,
+  onRequestExit,
 }: FloatingControlDockProps) {
-  // Measure the current set of translated actions, including late font loads.
-  const toolbar = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const row = toolbar.current;
-    const actions = row?.firstElementChild;
-    if (!row || !actions) return;
-    const fit = () => {
-      row.removeAttribute('data-compact');
-      if (actions.scrollWidth > actions.clientWidth) row.setAttribute('data-compact', '');
-    };
-    fit();
-    const observer = new MutationObserver(fit);
-    observer.observe(row, { childList: true, subtree: true, characterData: true });
-    window.addEventListener('resize', fit);
-    document.fonts?.addEventListener('loadingdone', fit);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('resize', fit);
-      document.fonts?.removeEventListener('loadingdone', fit);
-    };
-  }, []);
+  const narrow = useNarrowDock();
   const mic = {
     icon: meetLocal.micOn ? Mic : MicOff,
     label: t('meet.mic'),
@@ -218,17 +212,69 @@ export function FloatingControlDock({
     fn();
     close();
   };
+  const showControl =
+    isMeSharing && (anyControlGranted || (otherMembersCount > 0 && myCanBeControlled));
+  const fullscreenInMenu = narrow && showControl;
+  const fullscreen = (
+    <Action
+      menu={fullscreenInMenu}
+      icon={fullscreenActive ? Minimize2 : Maximize2}
+      label={t(fullscreenActive ? 'session.exitFullscreen' : 'session.fullscreen')}
+      active={fullscreenActive}
+      onClick={fullscreenInMenu ? act(onFullscreen) : onFullscreen}
+    />
+  );
+  const secondaryActions = (
+    <>
+      <Action
+        menu={narrow}
+        icon={MessageSquare}
+        label={t('call.chat')}
+        badge={activityBadge}
+        active={drawer === 'activity'}
+        onClick={() => onOpen('activity')}
+      />
+      <Action
+        menu={narrow}
+        icon={Users}
+        label={t('call.people')}
+        badge={peopleBadge}
+        active={drawer === 'people'}
+        onClick={() => onOpen('people')}
+      />
+      <Action
+        menu={narrow}
+        icon={Folder}
+        label={t('call.files')}
+        badge={filesBadge}
+        active={drawer === 'files'}
+        onClick={() => onOpen('files')}
+      />
+    </>
+  );
+  const privacy = privacyScreenSupported && (
+    <Action
+      menu={narrow}
+      icon={EyeOff}
+      label={t('session.privacyScreen')}
+      hint={privacyHint}
+      active={privacyScreenEnabled}
+      disabled={privacyScreenBusy}
+      onClick={onTogglePrivacyScreen}
+    />
+  );
   return (
     <>
       <div
         data-touch-ui
-        data-chrome
-        ref={toolbar}
-        role="toolbar"
-        aria-label={t('call.controls')}
-        className="absolute bottom-[var(--dock-offset)] left-1/2 z-30 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-2"
+        data-chrome={pinned ? undefined : ''}
+        className="session-dock pointer-events-none z-30 grid min-w-0 items-center [&>*]:pointer-events-auto"
       >
-        <div className="ta-glass flex min-w-0 items-center gap-0.5 overflow-x-auto overscroll-contain rounded-full p-2 [scrollbar-width:none]">
+        <div
+          role="toolbar"
+          aria-label={t('call.controls')}
+          className="dock-group ta-glass flex min-w-0 items-center gap-0.5 rounded-full p-1 max-[320px]:overflow-x-auto max-[320px]:overscroll-contain [scrollbar-width:none]"
+        >
           {!isDirectRemote && (
             <>
               <Action {...mic} />
@@ -244,7 +290,7 @@ export function FloatingControlDock({
             disabled={shareStarting}
             onClick={onToggleShare}
           />
-          {isMeSharing && (anyControlGranted || (otherMembersCount > 0 && myCanBeControlled)) && (
+          {showControl && (
             <Action
               icon={MousePointer2}
               label={t(anyControlGranted ? 'call.stopControl' : 'call.allow')}
@@ -252,47 +298,13 @@ export function FloatingControlDock({
               onClick={onToggleControlAction}
             />
           )}
-          {privacyScreenSupported && (
-            <Action
-              icon={EyeOff}
-              label={t('session.privacyScreen')}
-              hint={privacyHint}
-              active={privacyScreenEnabled}
-              disabled={privacyScreenBusy}
-              onClick={onTogglePrivacyScreen}
-            />
-          )}
-          <Action
-            icon={fullscreenActive ? Minimize2 : Maximize2}
-            label={t(fullscreenActive ? 'session.exitFullscreen' : 'session.fullscreen')}
-            hint={t(fullscreenActive ? 'session.exitFullscreen' : 'session.fullscreen')}
-            active={fullscreenActive}
-            onClick={onFullscreen}
-          />
-          <Action
-            icon={MessageSquare}
-            label={t('call.chat')}
-            badge={activityBadge}
-            active={drawer === 'activity'}
-            onClick={() => onOpen('activity')}
-          />
-          <Action
-            icon={Users}
-            label={t('call.people')}
-            badge={peopleBadge}
-            active={drawer === 'people'}
-            onClick={() => onOpen('people')}
-          />
-          <Action
-            icon={Folder}
-            label={t('call.files')}
-            badge={filesBadge}
-            active={drawer === 'files'}
-            onClick={() => onOpen('files')}
-          />
+          {!narrow && privacy}
+          {!fullscreenInMenu && fullscreen}
+          {!narrow && secondaryActions}
           <Action
             icon={Ellipsis}
             label={t('call.more')}
+            badge={narrow ? activityBadge + peopleBadge + filesBadge : 0}
             active={drawer === 'more'}
             onClick={() => onOpen('more')}
           />
@@ -302,13 +314,20 @@ export function FloatingControlDock({
             end
             icon={PhoneOff}
             label={t(isHost ? 'call.end' : 'session.leave')}
-            onClick={isHost ? onEndSession : onLeaveSession}
+            onClick={onRequestExit}
           />
         )}
       </div>
       {drawer === 'more' && (
         <SessionPanel title={t('call.more')} onClose={close}>
           <div className="min-h-0 overflow-y-auto px-4 pb-4">
+            {narrow && (
+              <div className="mb-2 space-y-1 border-b border-line pb-2">
+                {fullscreenInMenu && fullscreen}
+                {secondaryActions}
+                {privacy}
+              </div>
+            )}
             {moreActions}
             <div className="space-y-1 border-t border-line pt-2">
               {isDirectRemote && (
@@ -507,7 +526,9 @@ export function Action({
   return (
     <Button
       variant={end ? 'danger' : 'ghost'}
+      iconOnly={!menu}
       aria-pressed={active}
+      aria-haspopup={end ? 'dialog' : undefined}
       title={hint}
       aria-label={hint.includes(label) ? hint : `${label} · ${hint}`}
       aria-description={badge ? String(badge) : undefined}
@@ -515,13 +536,12 @@ export function Action({
       disabled={disabled}
       className={`relative ${menu ? 'w-full justify-start! text-left whitespace-normal! h-auto! min-h-10 py-2' : 'dock-action'} ${end ? 'dock-end' : active ? 'bg-accent-soft text-accent-text!' : 'text-ink!'}`}
     >
-      <Icon size={menu ? 18 : 20} strokeWidth={menu ? 2 : 1.75} />
-      <span
-        data-selectable={selectable || undefined}
-        className={menu ? 'tabular-nums' : 'dock-label'}
-      >
-        {label}
-      </span>
+      <Icon size={18} strokeWidth={2} aria-hidden />
+      {menu && (
+        <span data-selectable={selectable || undefined} className="tabular-nums">
+          {label}
+        </span>
+      )}
       {Boolean(badge) && (
         <span
           aria-hidden
@@ -529,7 +549,7 @@ export function Action({
           className={
             menu
               ? 'ml-auto tabular-nums after:content-[attr(data-count)]'
-              : 'dock-badge absolute top-0.5 right-1.5 min-w-5 rounded-full bg-accent px-1 text-[13px] tabular-nums text-accent-ink after:content-[attr(data-count)]'
+              : 'pointer-events-none absolute -top-0.5 right-0 min-w-4 rounded-full bg-accent px-0.5 text-[11px] leading-4 tabular-nums text-accent-ink after:content-[attr(data-count)]'
           }
         />
       )}

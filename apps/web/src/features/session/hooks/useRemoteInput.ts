@@ -43,11 +43,11 @@ export interface UseRemoteInputOptions {
   stageView: StageViewMode;
   annotationTool: AnnotationTool;
   fitMode: 'fit' | 'native';
-  shortcutsOpen: boolean;
-  qrOpen: boolean;
-  roomClosed: boolean;
-  /** Lock state of the host Mac being controlled; undefined when unknown or unlocked. */
+  modalOpen: boolean;
+  /** Input restrictions reported by the host. */
   hostControlLimit?: MacControlLimit;
+  allowInput: (kind: InputEvent['kind']) => boolean;
+  signInPaused: boolean;
   viewerRemoteHostOS?: string;
   remoteCursorShape: CursorShapeEvent | null;
   setRemoteCursorShape: Dispatch<SetStateAction<CursorShapeEvent | null>>;
@@ -70,10 +70,10 @@ export function useRemoteInput({
   stageView,
   annotationTool,
   fitMode,
-  shortcutsOpen,
-  qrOpen,
-  roomClosed,
+  modalOpen,
   hostControlLimit,
+  allowInput,
+  signInPaused,
   viewerRemoteHostOS,
   remoteCursorShape,
   setRemoteCursorShape,
@@ -90,21 +90,29 @@ export function useRemoteInput({
   // Read through a ref so a lock change never re-binds the keyboard listeners.
   const hostControlLimitRef = useRef(hostControlLimit);
   hostControlLimitRef.current = hostControlLimit;
+  const allowInputRef = useRef(allowInput);
+  allowInputRef.current = allowInput;
 
   // Bidirectional HID sender: targets whichever member is currently sharing
-  // their screen ("p_host" OR another Desktop App member "p_xxx"). Keys are
-  // withheld while a locked Mac takes pointer moves only; with Remote unlock
-  // they go through like on an unlocked desktop. Returns whether the event
-  // was handed to the connection.
+  // their screen ("p_host" OR another Desktop App member "p_xxx"). Check
+  // live video before every sign-in event, including touch and native keys.
   const sendHID = useCallback(
     (ev: InputEvent): boolean => {
       if (!canControl || !activeSharerId || !activeRtcClient) return false;
+      if (ev.kind !== 'release_all' && !allowInputRef.current(ev.kind)) return false;
       if (!shouldSendRemoteInput(ev.kind, hostControlLimitRef.current)) return false;
-      activeRtcClient.sendPeerInput(activeSharerId, ev);
-      return true;
+      return activeRtcClient.sendPeerInput(activeSharerId, ev);
     },
     [canControl, activeSharerId, activeRtcClient],
   );
+
+  // Clear held inputs on a stalled picture without forwarding any individual
+  // key identities into an unverified screen.
+  useEffect(() => {
+    if (!signInPaused) return;
+    pressedRemoteKeysRef.current.clear();
+    sendHID({ kind: 'release_all' });
+  }, [signInPaused, sendHID]);
 
   // Release held remote inputs whenever the controlling window loses focus.
   useEffect(() => {
@@ -164,12 +172,7 @@ export function useRemoteInput({
   // directly at the window capture phase (plus native macOS WKWebView bridge so
   // AppKit menus never hijack Cmd+C/V/X/A/Z/R/W/H/M).
   const fullKeyboardActive =
-    canControl &&
-    stageView === 'screen' &&
-    annotationTool === 'off' &&
-    !shortcutsOpen &&
-    !qrOpen &&
-    !roomClosed;
+    canControl && stageView === 'screen' && annotationTool === 'off' && !modalOpen;
 
   const dispatchRemoteKey = useCallback(
     (rawHid: number, pressed: boolean, rawMods: string[]) => {

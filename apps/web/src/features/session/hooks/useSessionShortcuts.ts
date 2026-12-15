@@ -57,6 +57,8 @@ export function useSessionShortcuts({
   useEffect(() => {
     const modalOpen = shortcutsOpen || qrOpen;
     const onKeyDown = (event: KeyboardEvent) => {
+      // Native dialogs own Escape and activation keys while they are open.
+      if (event.target instanceof Element && event.target.closest('dialog')) return;
       if (
         shouldHandlePttKey(event, 'down', {
           pttEnabled,

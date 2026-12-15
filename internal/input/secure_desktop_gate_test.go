@@ -53,6 +53,7 @@ func (s *fakeService) Inject(_ context.Context, ev protocol.InputEvent) error {
 
 func TestSecureDesktopInputIsDecidedPerPeer(t *testing.T) {
 	guard := NewPermissionGuard()
+	guard.SetRemoteUnlock(true)
 	guard.Grant("owner-approved")
 	guard.GrantDesktopOnly("automatic")
 	secure := true
@@ -78,6 +79,10 @@ func TestSecureDesktopInputIsDecidedPerPeer(t *testing.T) {
 			t.Fatalf("owner-approved controller refused: %v", err)
 		}
 	}
+	guard.SetRemoteUnlock(false)
+	if err := gi.InjectForPeer(ctx, "owner-approved", key); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatal("secure service accepted keys after Remote unlock was turned off")
+	}
 	// On the ordinary desktop both controllers work as before.
 	secure = false
 	if err := gi.InjectForPeer(ctx, "automatic", key); err != nil {
@@ -94,6 +99,7 @@ func TestWindowsServiceFallbackRequiresSendingPeer(t *testing.T) {
 		for _, transition := range []bool{false, true} {
 			g := NewPermissionGuard()
 			g.Grant("full")
+			g.SetRemoteUnlock(true)
 			g.GrantDesktopOnly("ordinary")
 			client := &fakeService{active: !transition}
 			secure := false
@@ -112,6 +118,7 @@ func TestWindowsServiceFallbackRequiresSendingPeer(t *testing.T) {
 func TestWindowsServiceRechecksEachStroke(t *testing.T) {
 	g := NewPermissionGuard()
 	g.Grant("full")
+	g.SetRemoteUnlock(true)
 	client := &fakeService{active: true, onInject: func() { g.Revoke("full"); g.Grant("full") }}
 	gi := NewGuardedInjector(g, &serviceInjector{native: &fakeNative{}, client: client, secure: func() bool { return true }})
 	if err := gi.InjectForPeer(t.Context(), "full", protocol.InputEvent{Kind: protocol.InputTypeText, Text: rand.Text()}); !errors.Is(err, ErrPermissionDenied) || client.injected != 1 {

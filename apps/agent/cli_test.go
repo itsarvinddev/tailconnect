@@ -634,3 +634,12 @@ func TestCLISessionsAndPeersRejectArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestCLILinuxSignInStatus(t *testing.T) {
+	srv := newFakeAgent(t, map[string]any{"/api/system/secure-desktop": secureDesktopDoc{Platform: "linux", Supported: true, RemoteUnlockSupported: true, RemoteUnlockEnabled: true, ConsoleSession: "locked", LockedControl: "none"}})
+	var out, errs bytes.Buffer
+	_, code := runCLI([]string{"secure-desktop", "status"}, srv.URL, "test", &out, &errs)
+	if code != 0 || strings.Contains(out.String(), "Installed") || !strings.Contains(out.String(), "Remote unlock: true\nLocked control: none\nConsole: locked") {
+		t.Fatalf("status %q %q", out.String(), errs.String())
+	}
+}

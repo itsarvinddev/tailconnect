@@ -261,6 +261,7 @@ See [Telemetry & Public Stats Specification](docs/telemetry.md) for the exact wi
 
 - [Optional private Mac server monitoring and owner recovery](docs/private-server-monitor.md)
 - [Closed-lid display recovery and operator checks](docs/mac-closed-display.md)
+- [Remote unlock on Linux and Windows](docs/linux-windows-remote-unlock.md)
 - [Remote unlock: type the Mac password on its lock screen, no Screen Sharing](docs/macos-remote-unlock.md)
 - [Unlock your Mac inside TailAssist on Linux with Apple Screen Sharing](docs/mac-remote-unlock.md)
 - [Locked-session pointer control and its limits](docs/mac-locked-session.md)

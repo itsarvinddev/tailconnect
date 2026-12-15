@@ -50,6 +50,8 @@ export const zhHans: LocaleDict = {
   'call.files': '文件',
   'call.more': '更多',
   'call.end': '结束',
+  'call.confirmEnd': '要为所有人结束会话吗？',
+  'call.confirmLeave': '要离开此会话吗？',
   'call.color': '更改画笔颜色',
   'call.back': '返回设备列表',
   'call.copyCode': '复制代码 {code}',
@@ -186,6 +188,9 @@ export const zhHans: LocaleDict = {
   'session.controlPaused': '控制已暂停',
   'session.lockedPointerMoved':
     'macOS 在锁屏时接受了指针移动请求。尚未确认 Mac 屏幕上是否显示了该移动。',
+  'session.systemUnlockNotice': '请在共享屏幕上登录。仅当您看到实时登录提示时才输入。',
+  'session.systemUnlockUnavailable': '无法远程登录。请检查主机的远程解锁和屏幕共享设置。',
+  'session.systemUnlockWaiting': '正在等待实时登录画面。键盘输入已暂停。',
   'session.remoteUnlockNotice': '这台 Mac 已锁定。输入它的密码即可解锁。',
   'session.windowDropPaste': '粘贴到 {app}',
   'session.windowDropPasteHere': '粘贴到此处',

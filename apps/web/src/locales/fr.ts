@@ -50,6 +50,8 @@ export const fr: LocaleDict = {
   'call.files': 'Fichiers',
   'call.more': 'Plus',
   'call.end': 'Terminer',
+  'call.confirmEnd': 'Mettre fin à la session pour tout le monde ?',
+  'call.confirmLeave': 'Quitter cette session ?',
   'call.color': 'Changer la couleur du trait',
   'call.back': 'Retour aux appareils',
   'call.copyCode': 'Copier le code {code}',
@@ -187,6 +189,12 @@ export const fr: LocaleDict = {
   'session.controlPaused': 'Contrôle en pause',
   'session.lockedPointerMoved':
     'macOS a accepté un déplacement du pointeur sur l’écran verrouillé. Sa visibilité sur le Mac reste à confirmer.',
+  'session.systemUnlockNotice':
+    'Utilisez l’écran de connexion partagé. Ne saisissez rien avant de voir l’invite de connexion en direct.',
+  'session.systemUnlockUnavailable':
+    'Connexion à distance indisponible. Vérifiez le déverrouillage à distance et le partage d’écran sur l’hôte.',
+  'session.systemUnlockWaiting':
+    'En attente de l’écran de connexion en direct. La saisie au clavier est suspendue.',
   'session.remoteUnlockNotice':
     'Ce Mac est verrouillé. Saisissez son mot de passe pour le déverrouiller.',
   'session.windowDropPaste': 'Coller dans {app}',

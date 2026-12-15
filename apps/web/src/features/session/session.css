@@ -1,6 +1,14 @@
 .session-stage {
   isolation: isolate;
-  --dock-offset: max(2rem, env(safe-area-inset-bottom));
+  --dock-button: 36px;
+  --exit-gap: clamp(32px, 5vw, 72px);
+  --dock-left: max(8px, env(safe-area-inset-left, 0px));
+  --dock-right: max(8px, env(safe-area-inset-right, 0px));
+  --dock-height: calc(var(--dock-button) + 10px);
+  --dock-offset: max(12px, env(safe-area-inset-bottom, 0px));
+  --dock-clearance: calc(var(--dock-height) + var(--dock-offset) + 12px);
+  --tools-top: max(6px, env(safe-area-inset-top, 0px));
+  --tools-height: calc(var(--tools-top) + var(--dock-height) + 6px);
 }
 
 .session-stage [data-chrome] {
@@ -15,20 +23,30 @@
 .session-stage[data-idle] [data-chrome] * {
   pointer-events: none;
 }
+
+.session-dock {
+  position: absolute;
+  bottom: var(--dock-offset);
+  inset-inline: var(--dock-left) var(--dock-right);
+  /* Centre the main group until the separate exit action needs its space. */
+  grid-template-columns: minmax(0, 1fr) auto minmax(min-content, 1fr);
+}
+
+.session-dock .dock-group {
+  grid-column: 2;
+}
+
 .session-stage .dock-action {
-  height: 76px;
-  min-width: 96px;
-  padding-inline: 20px;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 15px;
+  width: var(--dock-button);
+  height: var(--dock-button);
 }
 
 .session-stage .dock-end {
-  padding-inline: 4px;
-  width: 88px;
-  min-width: 88px;
-  height: 88px;
+  grid-column: 3;
+  justify-self: end;
+  margin-left: var(--exit-gap);
+  width: calc(var(--dock-button) + 6px);
+  height: calc(var(--dock-button) + 6px);
 }
 
 .session-stage :where(aside, dialog) button:not([aria-label]) {
@@ -37,6 +55,144 @@
   min-height: 40px;
   max-width: 100%;
   padding-block: 8px;
+}
+
+.session-stage .camera-area {
+  contain: layout;
+}
+
+.session-stage:not([data-viewing]) .camera-area {
+  bottom: var(--dock-clearance);
+}
+
+/* A remote picture can contain the presenter's own bottom dock. Put the
+   viewer's controls in the same top row as their connection summary. */
+.session-stage[data-viewing] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: var(--tools-height) minmax(0, 1fr);
+}
+
+.session-stage[data-viewing] > [role="application"] {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+/* Revealing either toolbar must never shift the remote pointer's target. */
+.session-stage[data-viewing="overlay"] > [role="application"] {
+  grid-row: 1 / -1;
+}
+
+.session-stage[data-viewing] > :is(header, .session-dock) {
+  position: relative;
+  inset: auto;
+  grid-row: 1;
+  align-self: start;
+  margin-top: var(--tools-top);
+  min-width: 0;
+  max-width: none;
+}
+
+.session-stage[data-viewing] > header {
+  grid-column: 1;
+  justify-self: start;
+  margin-inline: var(--dock-left) 8px;
+}
+
+.session-stage[data-viewing] .session-summary {
+  height: var(--dock-height);
+  padding: 0 4px 0 12px;
+  gap: 8px;
+}
+
+.session-stage[data-viewing] .session-summary button {
+  height: var(--dock-button);
+  min-height: var(--dock-button);
+  min-width: var(--dock-button);
+}
+
+.session-stage[data-viewing] .request-control {
+  position: static;
+  min-width: var(--dock-button);
+}
+
+.session-stage[data-viewing] > .session-dock {
+  grid-column: 2;
+  justify-self: end;
+  margin-right: var(--dock-right);
+}
+
+.session-stage[data-viewing] .session-notices,
+.session-stage[data-viewing] .camera-area,
+.session-stage[data-viewing] .touch-mode {
+  top: calc(var(--tools-height) + 6px);
+}
+
+.session-stage[data-viewing]:has(.touch-mode) .session-notices {
+  top: calc(var(--tools-height) + var(--touch-tools-height, 54px) + 12px);
+}
+
+@media (max-width: 1099px) {
+  .session-stage[data-viewing] .request-control {
+    width: var(--dock-button);
+    min-height: var(--dock-button);
+    padding: 0;
+  }
+  .session-stage[data-viewing] .request-control span,
+  .session-stage[data-viewing] .session-summary button span {
+    display: none;
+  }
+}
+
+@media (min-width: 840px) {
+  .session-stage[data-viewing] > .session-dock {
+    grid-template-columns: 0 auto auto;
+  }
+}
+
+/* Stack the two compact groups on phones and narrow desktop windows. */
+@media (max-width: 839px) {
+  .session-stage[data-viewing] {
+    --tools-height: calc(var(--tools-top) + 2 * var(--dock-height) + 10px);
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .session-stage[data-viewing] > .session-dock {
+    grid-column: 1;
+    align-self: end;
+    justify-self: stretch;
+    margin: 0 var(--dock-right) 6px var(--dock-left);
+  }
+  .session-stage[data-viewing] > header {
+    justify-self: stretch;
+  }
+  .session-stage[data-viewing] .session-summary {
+    flex: 1;
+  }
+  .session-stage[data-viewing] .session-summary [role="status"] {
+    flex: 1;
+    max-width: none;
+  }
+}
+
+@media (max-width: 359px) {
+  .session-stage .dock-group {
+    gap: 0;
+    padding-inline: 2px;
+  }
+  .session-stage .dock-end {
+    width: var(--dock-button);
+    height: var(--dock-button);
+  }
+}
+
+@media (min-width: 640px) {
+  .session-stage aside {
+    bottom: var(--dock-clearance);
+  }
+  .session-stage[data-viewing] aside {
+    top: calc(var(--tools-height) + 6px);
+    bottom: 16px;
+  }
 }
 
 .session-stage select {
@@ -48,89 +204,16 @@
   flex-shrink: 0;
 }
 
-.session-stage [data-compact] .dock-action {
-  min-width: 54px;
-  height: 54px;
-  padding-inline: 12px;
-}
-
-.session-stage [data-compact] .dock-end {
-  width: 64px;
-  height: 64px;
-}
-
-.session-stage [data-compact] .dock-label {
-  display: none;
-}
-
-@media (max-width: 850px), (pointer: coarse), (max-height: 540px) {
-  .session-stage {
-    --dock-offset: max(12px, env(safe-area-inset-bottom));
-  }
-
-  .session-stage [role="toolbar"] .dock-action {
-    height: 44px;
-    min-width: 44px;
-    padding-inline: 12px;
-  }
-
-  .session-stage [role="toolbar"] .dock-end {
-    min-width: 58px;
-    width: 58px;
-    height: 58px;
-  }
-
-  .session-stage .dock-label {
-    display: none;
-  }
-
-  .session-stage [role="toolbar"] .dock-badge {
-    top: -1px;
-    right: 0;
-    min-width: 17px;
-    padding-inline: 2px;
-    line-height: 17px;
-  }
-
-  .session-stage aside {
-    bottom: 84px;
-  }
-}
-
-@media (min-width: 640px) and (max-width: 1023px) {
-  .session-stage:has(.touch-mode) .session-notices {
-    top: 8rem;
-  }
-}
-
 @media (max-width: 639px) {
-  .session-stage [role="toolbar"] {
-    max-width: calc(100% - 12px);
-    gap: 6px;
-  }
-
-  .session-stage [role="toolbar"] > div {
-    padding: 4px;
-    gap: 0;
-  }
-
-  .session-stage [role="toolbar"] .dock-end {
-    width: 52px;
-    min-width: 52px;
-    height: 52px;
-  }
-
-  .session-stage:has(.touch-mode > button + button) .session-notices {
-    top: 11rem;
-  }
-
   .session-stage aside {
-    bottom: 0;
     padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
   }
 }
 
 @media (pointer: coarse) {
+  .session-stage {
+    --dock-button: 44px;
+  }
   .session-stage :is(button, select, input[type="number"], a[download]) {
     min-height: 44px;
     min-width: 44px;
@@ -154,9 +237,6 @@
 .session-stage .presenter-camera[data-large] {
   width: min(480px, 65%, 68dvh);
 }
-.session-stage .camera-area {
-  contain: layout;
-}
 .session-stage .show-session-controls {
   display: none;
 }
@@ -166,9 +246,9 @@
   .session-stage[data-idle] .show-session-controls {
     display: block;
     position: absolute;
-    bottom: env(safe-area-inset-bottom, 0px);
-    left: 40%;
-    width: 20%;
+    top: var(--tools-top);
+    left: calc(50% - 22px);
+    width: 44px;
     height: 44px;
     z-index: 25;
     opacity: 0;

@@ -209,7 +209,15 @@ test('sends X-Participant-Session header on HTTP room routes without session_tok
     const blob = await api.fetchRoomTransferBlob('rm_hdr', 'tr_1', 'room-tok', 'p_viewer');
     expect(blob.size).toBe(3);
 
-    expect(calls).toHaveLength(4);
+    await api.getRoomInputStatus({
+      roomId: 'rm_hdr',
+      participantId: 'p_viewer',
+      token: 'room-tok',
+    });
+    expect(calls).toHaveLength(5);
+    expect(calls[4].url).toBe('/api/rooms/rm_hdr/input-status');
+    expect(calls[4].headers['X-Room-Token']).toBe('room-tok');
+    expect(calls[4].headers['X-Participant-ID']).toBe('p_viewer');
     for (const call of calls) {
       expect(call.url).not.toContain('session_token');
       expect(call.url).not.toContain('secret-header-token');

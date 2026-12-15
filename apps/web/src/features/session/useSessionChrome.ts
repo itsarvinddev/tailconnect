@@ -6,12 +6,12 @@ export function nearControls(y: number, height: number, controlling = false) {
 }
 
 // Hovering the remote desktop must not keep the controls over the picture.
-// Only the edges reveal them in fullscreen. Keep pointer motion out of React.
+// Use edge reveal in fullscreen and at native resolution. Keep pointer motion out of React.
 export function useSessionChrome(
   stage: RefObject<HTMLElement | null>,
   enabled: boolean,
   dismiss: (() => void) | null,
-  fullscreen: boolean,
+  edgeReveal: boolean,
   controlling = false,
 ) {
   const revealRef = useRef<() => void>(() => {});
@@ -49,7 +49,7 @@ export function useSessionChrome(
           )
             hide();
         },
-        fullscreen ? 2400 : 3200,
+        edgeReveal ? 2400 : 3200,
       );
     };
     const show = () => {
@@ -67,7 +67,7 @@ export function useSessionChrome(
         show();
         return;
       }
-      if (!fullscreen) {
+      if (!edgeReveal) {
         if (e.target instanceof HTMLVideoElement) revealBriefly();
         else show();
         return;
@@ -84,18 +84,18 @@ export function useSessionChrome(
         e.target.closest('[data-touch-ui]')
       )
         return;
-      if (!fullscreen && !(e.target instanceof HTMLVideoElement)) return;
+      if (!edgeReveal && !(e.target instanceof HTMLVideoElement)) return;
       if (root.hasAttribute('data-idle')) revealBriefly();
       else hide();
     };
     const leave = () => {
-      if (fullscreen) schedule();
+      if (edgeReveal) schedule();
       else show();
     };
     const focus = (event: FocusEvent) => {
       if (event.target instanceof Element && event.target.closest('[data-chrome]')) revealBriefly();
     };
-    if (fullscreen) {
+    if (edgeReveal) {
       if (root.querySelector('[data-chrome] :focus-visible')) schedule();
       else hide();
     }
@@ -111,7 +111,7 @@ export function useSessionChrome(
       root.removeEventListener('pointerleave', leave);
       root.removeEventListener('focusin', focus);
     };
-  }, [stage, enabled, fullscreen, controlling, hide]);
+  }, [stage, enabled, edgeReveal, controlling, hide]);
   useEffect(() => {
     if (!dismiss) return;
     const key = (e: KeyboardEvent) => {

@@ -363,7 +363,8 @@ def apply_tune(fps, kbps):
     src = pipe.get_by_name("src")
     if src is not None:
         try:
-            src.set_property("keepalive-time", max(8, min(200, 1000 // fps)))
+            if src.get_property("keepalive-time") != 0:
+                src.set_property("keepalive-time", max(8, min(200, 1000 // fps)))
         except Exception:
             pass
     rate = pipe.get_by_name("rate")
@@ -626,7 +627,8 @@ def apply_tune(fps, kbps):
         src = pipe.get_by_name("src")
         if src is not None:
             try:
-                src.set_property("keepalive-time", max(8, min(200, 1000 // fps)))
+                if src.get_property("keepalive-time") != 0:
+                    src.set_property("keepalive-time", max(8, min(200, 1000 // fps)))
             except Exception:
                 pass
 
@@ -771,7 +773,7 @@ finally:
 
 // buildWaylandVAAPICapturePipelines builds GL or CPU conversion pipelines that feed
 // tightly packed NV12 frames into hardware ffmpeg VA-API encoding.
-func buildWaylandVAAPICapturePipelines(nodeID uint32, pipewireFD, fps, srcW, srcH, maxW, maxH int) (primary, fallback string, outW, outH int) {
+func buildWaylandVAAPICapturePipelines(nodeID uint32, pipewireFD, fps, srcW, srcH, maxW, maxH int, fresh bool) (primary, fallback string, outW, outH int) {
 	if fps <= 0 {
 		fps = 60
 	}
@@ -788,17 +790,7 @@ func buildWaylandVAAPICapturePipelines(nodeID uint32, pipewireFD, fps, srcW, src
 	if outW <= 0 || outH <= 0 {
 		outW, outH = 1920, 1080
 	}
-	srcTokens := []string{"pipewiresrc", "name=src"}
-	if pipewireFD >= 0 {
-		srcTokens = append(srcTokens, fmt.Sprintf("fd=%d", pipewireFD))
-	}
-	srcTokens = append(srcTokens,
-		fmt.Sprintf("path=%d", nodeID),
-		"do-timestamp=true",
-		fmt.Sprintf("keepalive-time=%d", waylandKeepaliveMs(fps)),
-		"!", "queue", "max-size-buffers=1", "leaky=downstream", "!",
-	)
-	prefix := strings.Join(srcTokens, " ")
+	prefix := buildWaylandGstPipelineString(waylandSourceArgs(nodeID, pipewireFD, fps, true, fresh))
 	sinkSuffix := "appsink name=sink sync=false max-buffers=1 drop=true"
 	fallback = fmt.Sprintf(
 		"%s videoscale method=0 n-threads=6 ! video/x-raw,width=%d,height=%d ! videoconvert n-threads=6 ! video/x-raw,format=NV12 ! %s",
@@ -1618,7 +1610,11 @@ func appendWaylandScaleConvert(args []string, useGL bool, format string, srcW, s
 	)
 }
 
-func waylandSourceArgs(nodeID uint32, pipewireFD, fps int, appsink bool) []string {
+type waylandPipelineOptions struct {
+	useGL, appsink, fresh bool
+}
+
+func waylandSourceArgs(nodeID uint32, pipewireFD, fps int, appsink, fresh bool) []string {
 	args := []string{"-q", "pipewiresrc", "name=src"}
 	if pipewireFD >= 0 {
 		args = append(args, fmt.Sprintf("fd=%d", pipewireFD))
@@ -1628,24 +1624,33 @@ func waylandSourceArgs(nodeID uint32, pipewireFD, fps int, appsink bool) []strin
 			args = append(args, "stream-properties=props,stream.is-live=(boolean)false")
 		}
 	}
+	// A suspended compositor must stop producing frames. The ordinary
+	// stream repeats idle frames for fast joins and keyframe recovery.
+	keepalive := waylandKeepaliveMs(fps)
+	if fresh {
+		keepalive = 0
+	}
 	args = append(args, fmt.Sprintf("path=%d", nodeID), "do-timestamp=true",
-		fmt.Sprintf("keepalive-time=%d", waylandKeepaliveMs(fps)),
+		fmt.Sprintf("keepalive-time=%d", keepalive),
 		"!", "queue", "max-size-buffers=1", "leaky=downstream", "!")
 	if !appsink {
 		// A max-rate alone leaves variable-rate streams uncapped. Preserve
 		// DMA-BUF negotiation and bound duplication across timestamp jumps.
-		args = append(args, "videorate", "skip-to-first=true", "max-duplication-time=100000000",
-			"!", fmt.Sprintf("video/x-raw(ANY),framerate=%d/1", fps), "!")
+		args = append(args, "videorate", "skip-to-first=true", "max-duplication-time=100000000")
+		if fresh {
+			args = append(args, "drop-only=true")
+		}
+		args = append(args, "!", fmt.Sprintf("video/x-raw(ANY),framerate=%d/1", fps), "!")
 	}
 	return args
 }
 
 // buildWaylandGstArgs constructs a standalone PipeWire to VP8 IVF pipeline.
 func buildWaylandGstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int, dims ...int) []string {
-	return buildWaylandGstArgsWithGL(nodeID, pipewireFD, fps, bitrateKbps, false, false, dims...)
+	return buildWaylandGstArgsWithGL(nodeID, pipewireFD, fps, bitrateKbps, waylandPipelineOptions{}, dims...)
 }
 
-func buildWaylandGstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKbps int, useGL, appsink bool, dims ...int) []string {
+func buildWaylandGstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKbps int, opts waylandPipelineOptions, dims ...int) []string {
 	if fps <= 0 {
 		fps = 60
 	}
@@ -1659,8 +1664,8 @@ func buildWaylandGstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKbps i
 	targetBitrate := bitrateKbps * 1000
 	keyframeDist := min(max(fps, 30), 120)
 
-	args := waylandSourceArgs(nodeID, pipewireFD, fps, appsink)
-	args = appendWaylandScaleConvert(args, useGL, "I420", srcW, srcH, maxW, maxH)
+	args := waylandSourceArgs(nodeID, pipewireFD, fps, opts.appsink, opts.fresh)
+	args = appendWaylandScaleConvert(args, opts.useGL, "I420", srcW, srcH, maxW, maxH)
 	args = append(args,
 		"vp8enc",
 		"name=enc",
@@ -1733,10 +1738,10 @@ func waylandH264Format(name string) string {
 // pipeline from a PipeWire screencast node, supporting up to 120fps via
 // dynamic videorate pacing and x264enc / hardware VAAPI/NVENC.
 func buildWaylandH264GstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int, encName string, dims ...int) []string {
-	return buildWaylandH264GstArgsWithGL(nodeID, pipewireFD, fps, bitrateKbps, encName, false, false, dims...)
+	return buildWaylandH264GstArgsWithGL(nodeID, pipewireFD, fps, bitrateKbps, encName, waylandPipelineOptions{}, dims...)
 }
 
-func buildWaylandH264GstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKbps int, encName string, useGL, appsink bool, dims ...int) []string {
+func buildWaylandH264GstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKbps int, encName string, opts waylandPipelineOptions, dims ...int) []string {
 	if fps <= 0 {
 		fps = 60
 	}
@@ -1747,9 +1752,9 @@ func buildWaylandH264GstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKb
 		bitrateKbps = 6000
 	}
 	srcW, srcH, maxW, maxH := resolveWaylandDims(dims)
-	args := waylandSourceArgs(nodeID, pipewireFD, fps, appsink)
-	args = appendWaylandScaleConvert(args, useGL, waylandH264Format(encName), srcW, srcH, maxW, maxH)
-	if appsink && encName == "x264enc" {
+	args := waylandSourceArgs(nodeID, pipewireFD, fps, opts.appsink, opts.fresh)
+	args = appendWaylandScaleConvert(args, opts.useGL, waylandH264Format(encName), srcW, srcH, maxW, maxH)
+	if opts.appsink && encName == "x264enc" {
 		bitrateKbps = x264ScaledKbps(bitrateKbps, fps)
 	}
 	return appendWaylandH264Encoder(args, encName, fps, bitrateKbps)
