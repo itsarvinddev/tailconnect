@@ -1,104 +1,47 @@
-import { useId } from 'react';
+import { type CSSProperties, useId } from 'react';
+import mark from './pointer-t.json';
 
 interface TailAssistLogoProps {
   size?: number | string;
   className?: string;
 }
 
-const RIBBON =
-  'M136 131H376A38 38 0 0 1 414 169V181A38 38 0 0 1 376 219H329A25 25 0 0 0 304 244V340A42 42 0 0 1 262 382H250A42 42 0 0 1 208 340V244A25 25 0 0 0 183 219H136A38 38 0 0 1 98 181V169A38 38 0 0 1 136 131Z';
-const FACE =
-  'M136 131H376A38 38 0 0 1 414 169V181A38 38 0 0 1 376 219H329C273 219 254 302 208 338V244A25 25 0 0 0 183 219H136A38 38 0 0 1 98 181V169A38 38 0 0 1 136 131Z';
-
-/** Standalone folded-ribbon mark matching the desktop logo SVG. */
+/** Pointer T uses the same paths and gradients as the packaged application icons. */
 export function TailAssistLogo({ size = 32, className }: TailAssistLogoProps) {
   const id = useId();
-  const ref = (name: string) => `url(#${id}-${name})`;
+  const stops = (part: 'letter' | 'pointer') =>
+    mark.light[part].map((color, index, colors) => (
+      <stop
+        key={color}
+        offset={index / (colors.length - 1)}
+        stopColor={color}
+        style={{ '--ta-logo-on-dark': mark.dark[part][index] } as CSSProperties}
+      />
+    ));
 
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
       width={size}
       height={size}
-      viewBox="76 75 360 360"
-      fill="none"
+      viewBox="0 0 100 100"
       role="img"
-      aria-labelledby={`${id}-title`}
+      aria-label="TailAssist"
       focusable="false"
       className={className}
+      data-pointer-t=""
     >
-      <title id={`${id}-title`}>TailAssist</title>
       <defs>
-        <linearGradient
-          id={`${id}-depth`}
-          x1={127}
-          y1={128}
-          x2={344}
-          y2={391}
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop stopColor="#A1CFFF" />
-          <stop offset={1} stopColor="#4166CE" />
+        <linearGradient id={`${id}-letter`} x1="0.25" y1="0" x2="0.5" y2="1">
+          {stops('letter')}
         </linearGradient>
-        <linearGradient
-          id={`${id}-face`}
-          x1={132}
-          y1={137}
-          x2={295}
-          y2={350}
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop stopColor="#92CBFF" />
-          <stop offset={1} stopColor="#4365DB" />
+        <linearGradient id={`${id}-pointer`} x1="0.12" y1="0" x2="0.85" y2="1">
+          {stops('pointer')}
         </linearGradient>
-        <linearGradient
-          id={`${id}-fold`}
-          x1={204}
-          y1={229}
-          x2={298}
-          y2={383}
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop stopColor="#3658BF" />
-          <stop offset={1} stopColor="#6F91F3" />
-        </linearGradient>
-        <linearGradient
-          id={`${id}-rim`}
-          x1={136}
-          y1={135}
-          x2={336}
-          y2={357}
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop stopColor="#fff" stopOpacity={0.78} />
-          <stop offset={0.55} stopColor="#fff" stopOpacity={0.17} />
-          <stop offset={1} stopColor="#fff" stopOpacity={0.58} />
-        </linearGradient>
-        <clipPath id={`${id}-silhouette`}>
-          <path d={RIBBON} />
-        </clipPath>
-        <filter id={`${id}-crease`} x="-35%" y="-25%" width="180%" height="160%">
-          <feGaussianBlur stdDeviation={6} />
-        </filter>
       </defs>
-      <g transform="rotate(-6 256 256)">
-        <path d={RIBBON} transform="translate(3 11)" fill={ref('depth')} />
-        <path d={RIBBON} fill={ref('fold')} />
-        <path
-          d="M329 219C273 219 254 302 208 338"
-          clipPath={ref('silhouette')}
-          filter={ref('crease')}
-          stroke="#172F7B"
-          strokeWidth={14}
-          opacity={0.63}
-        />
-        <path
-          d={FACE}
-          fill={ref('face')}
-          stroke={ref('rim')}
-          strokeWidth={2}
-          strokeLinejoin="round"
-        />
+      <g transform={`rotate(${mark.angle} 46 45)`}>
+        <path fill={`url(#${id}-letter)`} d={mark.letter} />
+        <path fill={`url(#${id}-pointer)`} d={mark.pointer} />
       </g>
     </svg>
   );

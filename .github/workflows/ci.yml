@@ -57,10 +57,16 @@ jobs:
         run: bun run typecheck
       - name: Web Unit Tests
         run: bun run test:web
+      - name: Product website tests
+        run: bun run test:site
+      - name: Check packaged app and website icons
+        run: node --test scripts/gen-icons.test.mjs
       - name: Stats Worker Unit Tests
         run: bun run test:worker
       - name: Build Embedded Web Bundle
         run: bun run build:web
+      - name: Build product website
+        run: bun run build:site
 
   e2e-and-cdp-budget:
     name: Live Browser <-> Daemon E2E & CDP Budget Gate

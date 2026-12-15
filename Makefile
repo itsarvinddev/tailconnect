@@ -46,6 +46,8 @@ test-go:
 test-web:
 	bun run typecheck
 	bun run test:web
+	bun run test:site
+	node --test scripts/gen-icons.test.mjs
 	bun run test:worker
 
 e2e: build
@@ -69,6 +71,7 @@ check:
 
 gen-icons:
 	node scripts/gen-desktop-icons.mjs
+	node scripts/gen-pwa-icons.mjs
 
 package-linux: build-web
 	./scripts/package-linux.sh $(VERSION) amd64 $(DIST_DIR)

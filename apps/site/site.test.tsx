@@ -1,0 +1,27 @@
+import { expect, test } from 'bun:test';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { App } from './src/App';
+
+test('visitors can find availability and try the demo before release', () => {
+  const html = renderToStaticMarkup(<App />);
+  expect(html).toContain('href="#get"');
+  expect(html).toContain('id="get"');
+  expect(html).toContain('Public downloads aren’t available yet');
+  expect(html).not.toContain('Get TailAssist');
+  expect(html.match(/Try interactive demo/g)).toHaveLength(2);
+});
+
+test('both release links use the configured destination and the demo stays available', () => {
+  const url = 'https://example.com/early-access';
+  const html = renderToStaticMarkup(<App releaseUrl={url} />);
+  expect(html.split(`href="${url}"`)).toHaveLength(3);
+  expect(html).not.toContain('private preview');
+  expect(html).toContain('Try interactive demo');
+});
+
+test('the pre-rendered page includes every in-page navigation target', () => {
+  const html = renderToStaticMarkup(<App />);
+  for (const [, id] of html.matchAll(/href="#([^"]+)"/g)) {
+    expect(html).toContain(`id="${id}"`);
+  }
+});

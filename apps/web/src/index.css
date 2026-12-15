@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+[data-theme="dark"] [data-pointer-t] stop {
+  stop-color: var(--ta-logo-on-dark);
+}
+
 /* Colour themes. Each has a dark and a light mode; lib/theme.ts sets
    data-theme (mode) and data-palette (colour theme) on <html>. Sea Glass is
    the default, so it needs no data-palette attribute. Every text pair here is

@@ -1,258 +1,122 @@
 #!/usr/bin/env node
 /**
- * Deterministic TailAssist artwork. Zero dependencies: Node built-ins only.
- * The folded ribbon uses an analytic outline, rounded glass edges, and 4×4
- * supersampling. Every appearance shares the same geometry.
+ * Deterministic Pointer T artwork using only Node built-ins.
  * Usage: node scripts/gen-desktop-icons.mjs [outDir]
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 
-const clamp = (value) => Math.min(1, Math.max(0, value));
-const square = (value) => value * value;
-const bell = (value, width) => Math.exp(-0.5 * square(value / width));
-const mix = (a, b, t) => [
-  a[0] + (b[0] - a[0]) * t,
-  a[1] + (b[1] - a[1]) * t,
-  a[2] + (b[2] - a[2]) * t,
-];
-
+const mark = JSON.parse(
+  readFileSync(new URL('../apps/web/src/components/pointer-t.json', import.meta.url), 'utf8'),
+);
+const TILE =
+  'M50 1C69 1 81 1 89.5 9.7C98 18.4 99 31 99 50C99 69 99 81 90.3 89.5C81.6 98 69 99 50 99C31 99 19 99 10.5 90.3C2 81.6 1 69 1 50C1 31 1 19 9.7 10.5C18.4 2 31 1 50 1Z';
+// Open the gap beside the cursor at favicon and tray sizes.
+const COMPACT_T =
+  'M16 8H79C96 8 96 33 79 33H46Q31 33 35 48L46.5 85C36 89 26 85 26 72V41Q26 33 19 33H16C-1 33 -1 8 16 8Z';
 const APPEARANCES = {
-  standard: {
-    tile: ['#68B9FF', '#2B59D5'],
-    face: ['#FFFFFF', '#C2D3FA'],
-    fold: ['#7299EB', '#BED4FF'],
-    depth: ['#BCD7FF', '#6592ED'],
-    shade: '#234A9D',
-  },
-  light: {
-    tile: ['#FCFDFF', '#E3EAF8'],
-    face: ['#92CBFF', '#4365DB'],
-    fold: ['#3658BF', '#6F91F3'],
-    depth: ['#A1CFFF', '#4166CE'],
-    shade: '#172F7B',
-  },
-  dark: {
-    tile: ['#27304E', '#090D1D'],
-    face: ['#C8E9FF', '#6385FC'],
-    fold: ['#4464D3', '#8FACFF'],
-    depth: ['#A1BFFF', '#454DB4'],
-    shade: '#050919',
-  },
+  standard: { tile: ['#2B8BFF', '#1254FC', '#202DCE'], ...mark.dark },
+  light: { tile: ['#FCFDFF', '#E3EAF8'], ...mark.light },
+  dark: { tile: ['#253D75', '#091A40'], ...mark.dark },
   tinted: {
     tile: ['#404040', '#202020'],
-    face: ['#FFFFFF', '#C8C8C8'],
-    fold: ['#8A8A8A', '#D6D6D6'],
-    depth: ['#D5D5D5', '#8F8F8F'],
-    shade: '#0A0A0A',
+    letter: ['#FFFFFF', '#EAEAEA'],
+    pointer: ['#CFCFCF', '#ACACAC'],
   },
 };
+const vertical = [0.25, 0.5];
+const diagonal = [0.12, 0.85];
 
-const WHITE = [255, 255, 255];
-const ICON_VIEW = [0, 0, 512];
-const MARK_VIEW = [76, 75, 360];
-const TILE =
-  'M256 20C344 20 417 20 454.5 57.5C492 95 492 168 492 256C492 344 492 417 454.5 454.5C417 492 344 492 256 492C168 492 95 492 57.5 454.5C20 417 20 344 20 256C20 168 20 95 57.5 57.5C95 20 168 20 256 20Z';
-const HEAD = 'M136 131H376A38 38 0 0 1 414 169V181A38 38 0 0 1 376 219H329';
-const LEFT = 'V244A25 25 0 0 0 183 219H136A38 38 0 0 1 98 181V169A38 38 0 0 1 136 131Z';
-const SILHOUETTE = `${HEAD}A25 25 0 0 0 304 244V340A42 42 0 0 1 262 382H250A42 42 0 0 1 208 340${LEFT}`;
-const FOLD_CURVE = [
-  [329, 219],
-  [273, 219],
-  [254, 302],
-  [208, 338],
-];
-const FOLD_EDGE = `M${FOLD_CURVE[0].join(' ')}C${FOLD_CURVE.slice(1).flat().join(' ')}`;
-const FRONT_FACE = `${HEAD}${FOLD_EDGE.slice(FOLD_EDGE.indexOf('C'))}${LEFT}`;
-const TILT = -6;
-const angle = (TILT * Math.PI) / 180;
-const cos = Math.cos(angle);
-const sin = Math.sin(angle);
-
-const lerp = (a, b, t) => a + (b - a) * t;
-const rgb = (hex) => [1, 3, 5].map((index) => Number.parseInt(hex.slice(index, index + 2), 16));
-const selectAppearance = (appearance) => {
-  if (!Object.hasOwn(APPEARANCES, appearance))
+// The foreground of a maskable icon must stay inside a circle with radius 40.
+function artwork({
+  logo = false,
+  appearance = logo ? 'light' : 'standard',
+  compact = false,
+  fullBleed = false,
+} = {}) {
+  if (!Object.hasOwn(APPEARANCES, appearance)) {
     throw new RangeError(`Unknown appearance: ${appearance}`);
-  return APPEARANCES[appearance];
-};
-
-function cubic(t, a, b, c, d) {
-  const u = 1 - t;
-  return u ** 3 * a + 3 * u ** 2 * t * b + 3 * u * t ** 2 * c + t ** 3 * d;
-}
-
-// Invert the vector fold curve at quarter-unit intervals so the contour can be
-// sampled cheaply in the same coordinates as the analytic silhouette.
-const foldColumns = (() => {
-  const [right, , , left] = FOLD_CURVE;
-  const columns = new Float64Array((right[0] - left[0]) * 4 + 1);
-  const xs = FOLD_CURVE.map(([x]) => x);
-  const ys = FOLD_CURVE.map(([, y]) => y);
-  for (let i = 0; i < columns.length; i += 1) {
-    const x = left[0] + i * 0.25;
-    let lo = 0;
-    let hi = 1;
-    for (let step = 0; step < 21; step += 1) {
-      const mid = (lo + hi) * 0.5;
-      if (cubic(mid, ...xs) > x) lo = mid;
-      else hi = mid;
-    }
-    columns[i] = cubic((lo + hi) * 0.5, ...ys);
   }
-  return columns;
-})();
-
-function foldDistance(x, y) {
-  const [right, , , left] = FOLD_CURVE;
-  if (x >= right[0]) return y - right[1];
-  const column = (x - left[0]) * 4;
-  const index = Math.max(0, Math.floor(column));
-  const start = foldColumns[index];
-  const end = foldColumns[index + 1];
-  return (y - lerp(start, end, column - index)) / Math.sqrt(1 + square((end - start) * 4));
-}
-
-// Exact signed distance to the mirrored outline's segments and circular arcs.
-// Endpoints of arcs are already covered by the adjacent straight segments.
-function markDistance(x, y) {
-  const u = Math.abs(x - 256);
-  const capX = u - 120;
-  const capTop = y - 169;
-  const capBottom = y - 181;
-  const shoulderX = u - 73;
-  const shoulderY = y - 244;
-  const stemX = u - 6;
-  const stemY = y - 340;
-  let distance = Math.min(
-    square(y - 131) + square(Math.max(0, capX)),
-    square(u - 158) + square(Math.max(0, -capTop, capBottom)),
-    square(y - 219) + square(Math.max(0, -shoulderX, capX)),
-    square(u - 48) + square(Math.max(0, -shoulderY, stemY)),
-    square(y - 382) + square(Math.max(0, stemX)),
+  const small = compact && !logo && !fullBleed && appearance === 'standard';
+  const colors = small
+    ? { tile: ['#154FF4'], letter: ['#FFFFFF'], pointer: ['#77FFE1'] }
+    : APPEARANCES[appearance];
+  const layers = [];
+  if (!logo) {
+    if (fullBleed) {
+      layers.push({ name: 'tile', path: 'M0 0H100V100H0V0Z', colors: colors.tile, axis: diagonal });
+    } else {
+      // The rounded tile has a half-unit rim on each side of its contour.
+      if (!small) {
+        layers.push({
+          name: 'rim',
+          path: TILE,
+          colors: ['#86C9FF', '#204EEA'],
+          axis: vertical,
+          scale: 99 / 98,
+        });
+      }
+      layers.push({
+        name: 'tile',
+        path: TILE,
+        colors: colors.tile,
+        axis: diagonal,
+        scale: small ? 1 : 97 / 98,
+      });
+    }
+  }
+  const scale = logo ? 1 : small ? 0.86 : fullBleed ? 0.67 : 0.735;
+  const placement = { scale, angle: mark.angle, dy: logo || small || fullBleed ? 0 : -0.25 };
+  layers.push(
+    {
+      name: 'letter',
+      path: small ? COMPACT_T : mark.letter,
+      colors: colors.letter,
+      axis: vertical,
+      ...placement,
+    },
+    { name: 'pointer', path: mark.pointer, colors: colors.pointer, axis: diagonal, ...placement },
   );
-  let width = 158;
-  if (y < 169) {
-    const radius = Math.sqrt(square(capX) + square(capTop));
-    if (capX > 0) distance = Math.min(distance, square(radius - 38));
-    width = 120 + Math.sqrt(Math.max(0, 38 * 38 - square(capTop)));
-  }
-  if (capX > 0 && capBottom > 0) {
-    distance = Math.min(distance, square(Math.sqrt(square(capX) + square(capBottom)) - 38));
-  }
-  if (shoulderX < 0 && shoulderY < 0) {
-    distance = Math.min(distance, square(Math.sqrt(square(shoulderX) + square(shoulderY)) - 25));
-  }
-  if (stemX > 0 && stemY > 0) {
-    distance = Math.min(distance, square(Math.sqrt(square(stemX) + square(stemY)) - 42));
-  }
-  if (y > 181 && y < 219) width = 120 + Math.sqrt(38 * 38 - square(capBottom));
-  if (y >= 219 && y < 244) width = 73 - Math.sqrt(25 * 25 - square(shoulderY));
-  if (y >= 244) width = 48;
-  if (y > 340) width = 6 + Math.sqrt(Math.max(0, 42 * 42 - square(stemY)));
-  return (y >= 131 && y <= 382 && u <= width ? -1 : 1) * Math.sqrt(distance);
+  return layers;
 }
 
-function sample(x, y, palette, fullBleed, logo) {
-  const dx = x - 256;
-  const dy = y - 256;
-  const edge = 236 - Math.sqrt(Math.sqrt(dx ** 4 + dy ** 4));
-  if (!logo && !fullBleed && edge < 0) return [0, 0, 0, 0];
-
-  const u = 256 + dx * cos + dy * sin;
-  const v = 256 - dx * sin + dy * cos;
-  let fill = mix(palette.tile[0], palette.tile[1], clamp((x * 0.64 + y * 0.85 - 49) / 665));
-  if (!logo && !fullBleed && edge < 3) fill = mix(fill, WHITE, bell(edge - 0.8, 0.55) * 0.16);
-
-  if (u < 62 || u > 461 || v < 101 || v > 440) return logo ? [0, 0, 0, 0] : [...fill, 255];
-
-  const outline = markDistance(u, v);
-  // A translucent glass thickness follows the silhouette just below the face.
-  const side = markDistance(u - 3, v - 11);
-  if (!logo && side > 0 && outline > 0) {
-    const penumbra = markDistance(u - 6, v - 16);
-    const shadow = bell(Math.max(0, penumbra), 11) * 0.21 + bell(side, 3.2) * 0.13;
-    fill = mix(fill, palette.shade, shadow);
-  }
-  if (side <= 0) {
-    fill = mix(palette.depth[0], palette.depth[1], clamp((u * 0.42 + v - 120) / 385));
-    fill = mix(fill, WHITE, bell(side + 1, 1) * 0.11);
-  }
-  if (outline > 0) return logo && side > 0 ? [0, 0, 0, 0] : [...fill, 255];
-
-  const fold = foldDistance(u, v);
-  if (fold > 0) {
-    const tuck = 1 - Math.exp(-fold / 17);
-    fill = mix(palette.fold[0], palette.fold[1], clamp(0.55 * tuck + (v - 219) / 349));
-    fill = mix(fill, palette.shade, Math.exp(-fold / 10) * 0.39);
-  } else {
-    const face = clamp((v - 134) / 310 + (u - 160) / 1350);
-    fill = mix(palette.face[0], palette.face[1], face);
-    const softbox = bell(v - 144 - (u - 110) * 0.12, 18);
-    const rolledLip = bell(fold + 2, 1.9);
-    fill = mix(fill, WHITE, 0.15 * softbox + 0.28 * rolledLip);
-  }
-
-  if (outline > -8) {
-    const nx = markDistance(u + 0.45, v) - markDistance(u - 0.45, v);
-    const ny = markDistance(u, v + 0.45) - markDistance(u, v - 0.45);
-    const key = clamp(-0.53 * nx - 0.85 * ny);
-    const bounce = clamp(0.24 * nx + 0.72 * ny);
-    const glint = bell(outline + 2.2, 1.65) * (0.53 * key + 0.18 * bounce);
-    fill = mix(fill, WHITE, glint);
-    fill = mix(fill, palette.depth[1], bell(outline, 1.15) * 0.3 * bounce);
-  }
-  return [...fill, 255];
+function transform({ scale = 1, angle = 0, dy = 0 }) {
+  const x = 50 * (1 - scale);
+  return { x, y: x + dy, scale, angle };
 }
 
-/** The same folded contour in a scalable icon or a background-free mark. */
-export function renderSvg({ logo = false, appearance = logo ? 'light' : 'standard' } = {}) {
-  const { tile, depth, face, fold, shade } = selectAppearance(appearance);
-  const [x, y, extent] = logo ? MARK_VIEW : ICON_VIEW;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${x} ${y} ${extent} ${extent}" fill="none" role="img" aria-labelledby="title">
-  <title id="title">TailAssist</title>
-  <defs>
-    ${
-      logo
-        ? ''
-        : `<linearGradient id="tile" x1="54" y1="26" x2="456" y2="487" gradientUnits="userSpaceOnUse">
-      <stop stop-color="${tile[0]}"/><stop offset="1" stop-color="${tile[1]}"/>
-    </linearGradient>`
-    }
-    <linearGradient id="depth" x1="127" y1="128" x2="344" y2="391" gradientUnits="userSpaceOnUse">
-      <stop stop-color="${depth[0]}"/><stop offset="1" stop-color="${depth[1]}"/>
-    </linearGradient>
-    <linearGradient id="face" x1="132" y1="137" x2="295" y2="350" gradientUnits="userSpaceOnUse">
-      <stop stop-color="${face[0]}"/><stop offset="1" stop-color="${face[1]}"/>
-    </linearGradient>
-    <linearGradient id="fold" x1="204" y1="229" x2="298" y2="383" gradientUnits="userSpaceOnUse">
-      <stop stop-color="${fold[0]}"/><stop offset="1" stop-color="${fold[1]}"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="136" y1="135" x2="336" y2="357" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#fff" stop-opacity=".78"/><stop offset=".55" stop-color="#fff" stop-opacity=".17"/><stop offset="1" stop-color="#fff" stop-opacity=".58"/>
-    </linearGradient>
-    <clipPath id="silhouette"><path d="${SILHOUETTE}"/></clipPath>
-    <filter id="crease" x="-35%" y="-25%" width="180%" height="160%">
-      <feGaussianBlur stdDeviation="6"/>
-    </filter>
-    ${
-      logo
-        ? ''
-        : `<filter id="shadow" x="-24%" y="-24%" width="160%" height="170%" color-interpolation-filters="sRGB">
-      <feDropShadow dx="4" dy="12" stdDeviation="11" flood-color="${shade}" flood-opacity=".45"/>
-    </filter>`
-    }
-  </defs>${logo ? '' : `\n  <path d="${TILE}" fill="url(#tile)"/>`}
-  <g transform="rotate(${TILT} 256 256)"${logo ? '' : ' filter="url(#shadow)"'}>
-    <path d="${SILHOUETTE}" transform="translate(3 11)" fill="url(#depth)"/>
-    <path d="${SILHOUETTE}" fill="url(#fold)"/>
-    <path d="${FOLD_EDGE}" clip-path="url(#silhouette)" filter="url(#crease)" stroke="${shade}" stroke-width="14" opacity=".63"/>
-    <path d="${FRONT_FACE}" fill="url(#face)" stroke="url(#rim)" stroke-width="2" stroke-linejoin="round"/>
-  </g>
+export function renderSvg(options) {
+  const layers = artwork(options);
+  const gradients = layers
+    .filter(({ colors }) => colors.length > 1)
+    .map(({ name, colors, axis }) => {
+      const stops = colors
+        .map(
+          (color, index) =>
+            `      <stop offset="${index / (colors.length - 1)}" stop-color="${color}"/>`,
+        )
+        .join('\n');
+      return `    <linearGradient id="${name}" x1="${axis[0]}" y1="0" x2="${axis[1]}" y2="1">\n${stops}\n    </linearGradient>`;
+    });
+  const number = (value) => Number(value.toFixed(6));
+  const paths = layers.map((layer) => {
+    const { x, y, scale, angle } = transform(layer);
+    const fill = layer.colors.length === 1 ? layer.colors[0] : `url(#${layer.name})`;
+    const matrix = [
+      scale !== 1 && `translate(${number(x)} ${number(y)}) scale(${number(scale)})`,
+      angle && `rotate(${angle} 46 45)`,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    return `  <path fill="${fill}"${matrix ? ` transform="${matrix}"` : ''} d="${layer.path}"/>`;
+  });
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="TailAssist">
+  <title>TailAssist · Pointer T</title>${gradients.length ? `\n  <defs>\n${gradients.join('\n')}\n  </defs>` : ''}
+${paths.join('\n')}
 </svg>
-`.replaceAll(/^[\t ]+$/gm, '');
+`;
 }
 
 const CRC_TABLE = (() => {
@@ -300,56 +164,120 @@ function encodePng(width, height, rgba) {
   ]);
 }
 
-export function renderPng(
-  size,
-  { fullBleed = false, logo = false, appearance = logo ? 'light' : 'standard' } = {},
-) {
+// All artwork consists of closed, absolute paths. Flatten only their straight,
+// quadratic and cubic segments before filling the same outlines as the SVG.
+function contour(path) {
+  const points = [];
+  for (const [, op, args] of path.matchAll(/([A-Z])([^A-Z]*)/g)) {
+    const v = args.trim().split(/\s+/).map(Number);
+    const [x, y] = points.at(-1) ?? [0, 0];
+    if (op === 'M' || op === 'L') points.push(v);
+    else if (op === 'H') points.push([v[0], y]);
+    else if (op === 'V') points.push([x, v[0]]);
+    else if (op === 'Z') points.push(points[0]);
+    else if (op === 'Q' || op === 'C') {
+      for (let i = 1; i <= 48; i++) {
+        const t = i / 48,
+          u = 1 - t;
+        const coord = (a, j) =>
+          op === 'Q'
+            ? u * u * a + 2 * u * t * v[j] + t * t * v[j + 2]
+            : u ** 3 * a + 3 * u * u * t * v[j] + 3 * u * t * t * v[j + 2] + t ** 3 * v[j + 4];
+        points.push([coord(x, 0), coord(y, 1)]);
+      }
+    } else throw new Error(`Unexpected icon command ${op}`);
+  }
+  return points;
+}
+
+// Map each scanline to pairs of edge crossings. A sample stores which layer
+// covers it, including the transparent background at index zero.
+function paint(layer, id, buffer, width) {
+  const points = contour(layer.path);
+  const { x, y, angle, scale } = transform(layer);
+  const cos = Math.cos((angle * Math.PI) / 180),
+    sin = Math.sin((angle * Math.PI) / 180);
+  const vertices = points.map(([u, v]) => [
+    ((x + scale * (46 + (u - 46) * cos - (v - 45) * sin)) * width) / 100,
+    ((y + scale * (45 + (u - 46) * sin + (v - 45) * cos)) * width) / 100,
+  ]);
+  const rows = Array.from({ length: width }, () => []);
+  for (let i = 1; i < vertices.length; i++) {
+    const [x0, y0] = vertices[i - 1],
+      [x1, y1] = vertices[i];
+    const start = Math.ceil(Math.min(y0, y1) - 0.5);
+    const end = Math.ceil(Math.max(y0, y1) - 0.5);
+    for (let row = start; row < end; row++) {
+      rows[row].push(Math.ceil(x0 + ((row + 0.5 - y0) * (x1 - x0)) / (y1 - y0) - 0.5));
+    }
+  }
+  for (const [row, edges] of rows.entries()) {
+    edges.sort((a, b) => a - b);
+    for (let i = 0; i < edges.length; i += 2)
+      buffer.fill(id, row * width + edges[i], row * width + edges[i + 1]);
+  }
+
+  // SVG gradients use the path's pre-rotation bounding box.
+  const xs = points.map((p) => p[0]),
+    ys = points.map((p) => p[1]);
+  const left = Math.min(...xs),
+    top = Math.min(...ys);
+  const w = Math.max(...xs) - left,
+    h = Math.max(...ys) - top;
+  const [from, to] = layer.axis,
+    slope = to - from;
+  const stops = layer.colors.map((hex) =>
+    [1, 3, 5].map((index) => Number.parseInt(hex.slice(index, index + 2), 16)),
+  );
+  return (px, py) => {
+    if (stops.length === 1) return stops[0];
+    const u = (px - x) / scale - 46,
+      v = (py - y) / scale - 45;
+    const a = (46 + u * cos + v * sin - left) / w,
+      b = (45 - u * sin + v * cos - top) / h;
+    const t =
+      Math.max(0, Math.min(1, ((a - from) * slope + b) / (slope * slope + 1))) * (stops.length - 1);
+    const i = Math.min(stops.length - 2, Math.floor(t));
+    return stops[i].map((start, j) => start + (stops[i + 1][j] - start) * (t - i));
+  };
+}
+
+export function renderPng(size, options = {}) {
   if (!Number.isInteger(size) || size < 1 || size > 2048) {
     throw new RangeError('Icon size must be an integer from 1 to 2048.');
   }
-  const colors = selectAppearance(appearance);
-  const palette = {
-    tile: colors.tile.map(rgb),
-    face: colors.face.map(rgb),
-    fold: colors.fold.map(rgb),
-    depth: colors.depth.map(rgb),
-    shade: rgb(colors.shade),
-  };
-  const [originX, originY, extent] = logo ? MARK_VIEW : ICON_VIEW;
-  const pixelScale = extent / size;
+  const ss = 4,
+    width = size * ss;
+  const cover = new Uint8Array(width * width);
+  const layers = artwork({ compact: size <= 20, ...options });
+  const shades = layers.map((layer, i) => paint(layer, i + 1, cover, width));
   const rgba = Buffer.alloc(size * size * 4);
-  const SS = 4;
-  for (let y = 0; y < size; y += 1) {
-    for (let x = 0; x < size; x += 1) {
-      let r = 0;
-      let g = 0;
-      let b = 0;
-      let a = 0;
-      for (let sy = 0; sy < SS; sy += 1) {
-        for (let sx = 0; sx < SS; sx += 1) {
-          const [cr, cg, cb, ca] = sample(
-            originX + (x + (sx + 0.5) / SS) * pixelScale,
-            originY + (y + (sy + 0.5) / SS) * pixelScale,
-            palette,
-            fullBleed,
-            logo,
-          );
-          r += cr * (ca / 255);
-          g += cg * (ca / 255);
-          b += cb * (ca / 255);
-          a += ca;
-        }
+  const counts = new Uint8Array(layers.length + 1);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      counts.fill(0);
+      for (let sy = 0; sy < ss; sy++) {
+        const start = (y * ss + sy) * width + x * ss;
+        for (let sx = 0; sx < ss; sx++) counts[cover[start + sx]]++;
       }
-      const n = SS * SS;
-      const alpha = a / n;
+      const samples = ss * ss - counts[0];
+      if (!samples) continue;
       const offset = (y * size + x) * 4;
-      if (alpha > 0.5) {
-        const scale = 255 / alpha;
-        rgba[offset] = Math.min(255, Math.round((r / n) * scale));
-        rgba[offset + 1] = Math.min(255, Math.round((g / n) * scale));
-        rgba[offset + 2] = Math.min(255, Math.round((b / n) * scale));
-        rgba[offset + 3] = Math.min(255, Math.round(alpha));
+      let r = 0,
+        g = 0,
+        b = 0;
+      for (let i = 0; i < layers.length; i++) {
+        const count = counts[i + 1];
+        if (!count) continue;
+        const color = shades[i](((x + 0.5) * 100) / size, ((y + 0.5) * 100) / size);
+        r += color[0] * count;
+        g += color[1] * count;
+        b += color[2] * count;
       }
+      rgba[offset] = Math.round(r / samples);
+      rgba[offset + 1] = Math.round(g / samples);
+      rgba[offset + 2] = Math.round(b / samples);
+      rgba[offset + 3] = Math.round((255 * samples) / (ss * ss));
     }
   }
   return encodePng(size, size, rgba);
@@ -406,6 +334,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const OUT_DIR = resolve(process.argv[2] ?? 'apps/desktop/build/icons');
   mkdirSync(OUT_DIR, { recursive: true });
 
+  const png16 = renderPng(16);
   const png32 = renderPng(32);
   const png64 = renderPng(64);
   const png128 = renderPng(128);
@@ -417,15 +346,20 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   writeFileSync(
     resolve(OUT_DIR, 'tailassist.icns'),
     encodeIcns([
+      ['icp4', png16],
+      ['icp5', png32],
       ['ic07', png128],
       ['ic08', png256],
       ['ic09', png512],
+      ['ic10', renderPng(1024)],
     ]),
   );
   writeFileSync(
     resolve(OUT_DIR, 'tailassist.ico'),
     encodeIco([
+      [16, png16],
       [32, png32],
+      [48, renderPng(48)],
       [64, png64],
       [256, png256],
     ]),

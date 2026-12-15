@@ -4,7 +4,9 @@ This directory contains platform metadata, icons, and installer definitions used
 
 ## Desktop App Icons (`icons/`)
 
-Regenerate deterministic vector + raster icons (`tailassist.svg`, `tailassist-256.png`, `tailassist-512.png`, `tailassist.icns`, `tailassist.ico`) with zero external dependencies:
+The website, app and icon generator share the [Pointer T artwork](../../web/src/components/pointer-t.json).
+Run this command from the repository root to regenerate the desktop, PWA and website icons
+using only Node built-ins.
 
 ```bash
 make gen-icons

@@ -89,7 +89,10 @@ background is a deep teal, and one pale mint accent marks the single most import
 each screen. The remote screen is the content: during a session every control floats over it and
 fades when the pointer rests.
 
-The logo and app icon are fixed. Everything else follows the colour theme the person picks.
+The logo and app icon use **Pointer T**. On light surfaces the tilted T is cobalt and the
+cursor is navy. On dark surfaces the T is white and the cursor is mint, as on the blue app
+icon. These colours stay the same across all four palettes. The favicon uses the compact
+cut with a wider gap between the shapes.
 
 **Key Characteristics:**
 

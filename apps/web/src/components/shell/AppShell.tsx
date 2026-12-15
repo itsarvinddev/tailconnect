@@ -156,7 +156,7 @@ export function AppShell({
             onClick={onComputer}
           >
             <TailAssistLogo size={32} />
-            <span className={`absolute right-0.5 bottom-1 size-2 rounded-full ${dot}`} />
+            <span className={`absolute right-0 bottom-0 size-2 rounded-full ${dot}`} />
           </Button>
           <h1 title={title} className="min-w-0 flex-1 truncate font-display text-[22px] font-bold">
             {title}

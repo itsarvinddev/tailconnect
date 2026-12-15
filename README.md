@@ -76,6 +76,7 @@ tailassist/
 ├── apps/
 │   ├── agent/         # Headless Go daemon/CLI (--dev-local works out of the box)
 │   ├── desktop/       # Wails v3 desktop shell (//go:build wails + clean fallback)
+│   ├── site/          # Public product website and interactive demo
 │   └── web/           # React + TypeScript + Tailwind CSS v4 + Vite UI
 ├── packages/
 │   └── protocol/      # @tailassist/protocol shared TypeScript wire types
@@ -99,6 +100,24 @@ tailassist/
 ├── docs/              # Architecture, protocol, telemetry specification, and MVP roadmap
 └── scripts/           # Full verification scripts
 ```
+
+## Product website
+
+Run `bun install` and `bun run dev:site` at the repository root, then open
+[the site](http://127.0.0.1:5174/). Select either computer in the landscape
+to try the Sea Glass session controls. The demo simulates sessions locally
+using illustrations and a sample file. It runs independently of the Go agent.
+The artwork responds to scrolling and pointer movement and respects the
+visitor’s reduced motion setting.
+
+Run `bun run build:site` to generate the static website in `apps/site/dist/`.
+Serve this directory at the root of a domain. The build includes pre-rendered
+HTML and local fonts and images.
+
+Until a public release is ready, the header links to preview availability.
+Set `VITE_TAILASSIST_URL` to the public HTTPS download or signup URL in
+`apps/site/.env.local` or the build environment and rebuild to activate both
+**Get TailAssist** links. This URL is visible in the public website.
 
 ## Quickstart
 

@@ -4,15 +4,21 @@
   "private": true,
   "description": "Serverless, zero-CLI remote desktop and Meet application built on embedded Tailscale (tsnet) and WebRTC",
   "workspaces": [
+    "apps/site",
     "apps/web",
     "packages/*",
     "services/*"
   ],
   "scripts": {
+    "dev": "bun run dev:site",
+    "build": "bun run build:site",
+    "dev:site": "bun --filter @tailassist/site dev",
+    "build:site": "bun --filter @tailassist/site build",
     "dev:web": "bun --filter @tailassist/web dev",
     "build:web": "bun --filter @tailassist/web build",
-    "typecheck": "bun --filter @tailassist/protocol typecheck && bun --filter @tailassist/web typecheck && bun --filter @tailassist/stats-worker typecheck && bun --filter @tailassist/signal-worker typecheck",
+    "typecheck": "bun --filter @tailassist/protocol typecheck && bun --filter @tailassist/web typecheck && bun --filter @tailassist/stats-worker typecheck && bun --filter @tailassist/signal-worker typecheck && bun --filter @tailassist/site typecheck",
     "test:web": "bun --filter @tailassist/web test",
+    "test:site": "bun --filter @tailassist/site test",
     "test:worker": "bun --filter @tailassist/stats-worker test && bun --filter @tailassist/signal-worker test",
     "test:e2e": "bun scripts/e2e-live-session.mjs",
     "lint": "biome check .",
