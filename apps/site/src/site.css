@@ -416,6 +416,9 @@ tbody tr:last-child :nth-child(2) {
   margin-bottom: 30px;
   text-wrap: balance;
 }
+.release-source {
+  text-decoration: underline;
+}
 footer {
   display: flex;
   align-items: center;

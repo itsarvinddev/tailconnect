@@ -11,7 +11,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { FlowFigure } from '@/components/flow';
 import { getMDXComponents } from '@/components/mdx';
-import { getPageImageUrl, siteUrl } from '@/lib/shared';
+import { docsLicense, getPageImageUrl, siteUrl } from '@/lib/shared';
 import { source } from '@/lib/source';
 
 export default async function Page(props: PageProps<'/docs/[[...slug]]'>) {
@@ -51,6 +51,12 @@ export default async function Page(props: PageProps<'/docs/[[...slug]]'>) {
           })}
         />
       </DocsBody>
+      <p className="mt-6 text-sm text-fd-muted-foreground">
+        {docsLicense.attribution} ·{' '}
+        <a href={docsLicense.url} rel="license" className="underline underline-offset-4">
+          {docsLicense.name}
+        </a>
+      </p>
     </DocsPage>
   );
 }

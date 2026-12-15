@@ -1,4 +1,4 @@
-; TailConnect NSIS Installer (Per-User, Zero-UAC, Apache-2.0)
+; TailConnect NSIS Installer (Per-User, Zero-UAC, GPL-3.0-only)
 !define APP_NAME "TailConnect"
 ; Existing installs, the protected service and updater share these paths.
 !define APP_DIR "TailAssist"

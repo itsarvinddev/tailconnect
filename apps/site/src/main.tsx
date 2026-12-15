@@ -11,6 +11,7 @@ if (root) {
     <App
       releaseUrl={import.meta.env.VITE_TAILASSIST_URL}
       downloadVersion={import.meta.env.TAILASSIST_DOWNLOAD_VERSION}
+      sourceUrl={import.meta.env.VITE_TAILASSIST_SOURCE_URL}
     />
   );
   if (root.hasChildNodes()) hydrateRoot(root, site);

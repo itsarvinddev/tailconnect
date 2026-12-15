@@ -114,6 +114,7 @@ if [ "$TEST_APP" = "1" ]; then
   plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP_DIR/Contents/Info.plist"
 fi
 cp apps/desktop/build/icons/tailassist.icns "$APP_DIR/Contents/Resources/tailassist.icns"
+cp LICENSE "$APP_DIR/Contents/Resources/LICENSE"
 if [ -f "apps/desktop/build/icons/tailassist-mark-1024.png" ]; then
   cp apps/desktop/build/icons/tailassist-mark-1024.png "$APP_DIR/Contents/Resources/tailassist-mark.png"
 fi

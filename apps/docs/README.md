@@ -2,6 +2,8 @@
 
 This workspace serves the public [TailConnect guide](https://tailconnect.com/docs) using Fumadocs MDX, Next.js static export and local search. The Go application's dashboard and the public website have separate builds. No running host or meeting is needed to edit these pages.
 
+The original prose and diagrams in the guides and Markdown exports use [CC BY 4.0](../../LICENSES/CC-BY-4.0.txt). This includes the diagram descriptions in [flows.ts](lib/flows.ts). The documentation software uses [GPL-3.0-only](../../LICENSE). See the [licensing overview](../../README.md#licensing) for examples, third-party material and branding.
+
 ## Working locally
 
 Use Node.js 24 and Bun 1.4 from the repository root.

@@ -13,4 +13,4 @@
 - [ ] No host-only routes exposed on `Server.GuestHandler()` (public Funnel)
 - [ ] No PII added to `internal/telemetry`, `services/stats-worker`, or logs
 - [ ] Wire changes stay synced between `internal/protocol` and `packages/protocol`
-- [ ] Clean-room Apache-2.0 contribution (no copyleft code copied)
+- [ ] I have the right to contribute each change under its component's license and have kept required third-party notices.

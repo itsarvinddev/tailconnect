@@ -1,6 +1,7 @@
 {
   "name": "@tailconnect/docs",
   "private": true,
+  "license": "GPL-3.0-only",
   "scripts": {
     "dev": "next dev -H 127.0.0.1 -p 3001",
     "build": "next build",

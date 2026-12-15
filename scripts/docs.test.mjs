@@ -61,10 +61,14 @@ test('guide links, headings, previews, local assets, sitemap and search index re
 test('LLM index, topic bundles and complete manual contain the same Markdown and diagrams', () => {
   const index = file('/llms.txt');
   const full = file('/llms-full.txt');
+  const license = 'https://creativecommons.org/licenses/by/4.0/';
+  const attribution = 'Text and diagrams © TailConnect contributors';
+  assert.ok(index.includes(`${attribution} · [CC BY 4.0](${license})`));
   let diagrams = 0;
   let questions = 0;
   for (const page of pages) {
     const text = file(markdown(page)).trim();
+    assert.ok(text.endsWith(`${attribution} · [CC BY 4.0](${license})`), page);
     assert.match(text, /^# .+\n/);
     assert.ok(text.includes(`[Read in TailConnect Docs](${base}${page})`), page);
     assert.ok(index.includes(`(${base}${markdown(page)})`), page);
@@ -76,6 +80,7 @@ test('LLM index, topic bundles and complete manual contain the same Markdown and
     }
     if (page.startsWith('/docs/faq/')) questions += (text.match(/^### .*\? /gm) ?? []).length;
     const html = file(logicalFile(page));
+    assert.ok(html.includes(attribution) && html.includes(`href="${license}" rel="license"`), page);
     if (html.includes('class="flow-figure"')) {
       diagrams++;
       assert.match(text, /1\. \*\*.+\n2\. \*\*.+\n3\. \*\*.+/);

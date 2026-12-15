@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { buildShieldsBadge } from './badges';
 import { queryPublicStats, recordHeartbeat, recordSessionEnd } from './db';
 import { type FetchLike, syncGitHubStats } from './github';

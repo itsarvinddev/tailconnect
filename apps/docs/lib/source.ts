@@ -2,7 +2,7 @@ import { llms, loader } from 'fumadocs-core/source';
 import { metaSchema, pageSchema } from 'fumadocs-core/source/schema';
 import { defineDocs } from 'fumadocs-mdx/macro';
 import { describeFlow } from './flows';
-import { docsRoute, siteUrl } from './shared';
+import { docsRoute, markdownLicense, siteUrl } from './shared';
 
 const docs = defineDocs({
   dir: 'content/docs',
@@ -31,6 +31,7 @@ export const docsLlms = llms(source, {
       `[Read in TailConnect Docs](${siteUrl}${page.url})`,
       describeFlow(page.url),
       body.trim().replace(/\]\(\/(?!\/)/g, `](${siteUrl}/`),
+      markdownLicense,
     ]
       .filter(Boolean)
       .join('\n\n');

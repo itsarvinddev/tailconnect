@@ -75,7 +75,12 @@ Check that the new guide appears in navigation, search and the [Markdown index](
 - Keep public browser routes within `Server.GuestHandler()`. Preserve input permission checks, explicit approval where required, filename validation and file integrity checks. Cover refusals and cancellation as well as success.
 - Preserve closed-schema validation and opt-out tests for usage reports. Exclude addresses, hostnames, account names, credentials, invitations, filenames and clipboard contents. Review the [report specification](docs/telemetry.md) for changes to the collector.
 - Keep compatibility with installed profiles and update packages. Check migration behavior before renaming any `tailassist` identifiers.
-- Contributions use the [Apache License 2.0](LICENSE). Write original implementations and retain required notices for third-party material. Do not copy or port GPL or AGPL implementations.
+
+## Contribution licenses
+
+Submit each change under the [license of the component](README.md#licensing) you change. The default for code is GPL-3.0-only. The two standalone workers use AGPL-3.0-only. Documentation prose and original diagrams use CC BY 4.0. A pull request that changes several components can involve several licenses.
+
+You retain your copyright. A contribution alone grants no separate right to distribute your work under proprietary terms. Identify the source and terms of third-party material, check compatibility and retain required notices. For the name and Pointer T artwork, read the [trademark policy](TRADEMARKS.md).
 
 ## Before opening a pull request
 

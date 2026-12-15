@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 /**
  * TailConnect Ephemeral Browser-to-Browser WebRTC Signaling Worker
  *

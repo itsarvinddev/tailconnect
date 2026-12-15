@@ -89,7 +89,7 @@ bun run test:docs
 
 The combined build assembles the Vite home page, Next.js documentation, search index, social images, sitemap and Markdown into `apps/site/dist/`. A docs-only build with `bun run build:docs` writes to `apps/docs/out/`. Keep the [server configuration](apps/site/nginx.conf) and generated `.docs-csp.conf` with the tested website. Pushing a commit does not deploy it.
 
-The development site can discover complete package sets under `dist/<version>/`. A production build only includes installers when `TAILASSIST_DOWNLOAD_VERSION` selects a complete set. It checks all ten artifacts against `SHA256SUMS.txt`. Without a selected version the build shows preview availability or a configured public `VITE_TAILASSIST_URL`.
+The development site can discover complete package sets under `dist/<version>/`. A production build only includes installers when `TAILASSIST_DOWNLOAD_VERSION` selects a complete set. It checks all ten artifacts against `SHA256SUMS.txt`. For GPL releases, set `VITE_TAILASSIST_SOURCE_URL` to the HTTPS download for that version's reviewed source. Without a selected version the build shows preview availability or a configured public `VITE_TAILASSIST_URL`.
 
 ### Markdown for AI assistants
 
@@ -129,4 +129,17 @@ Use the build, device pair and test conditions in each report when interpreting 
 
 The [repository notes](docs) also cover platform-specific behavior, including [closed-display recovery](docs/mac-closed-display.md), [Mac locked sessions](docs/mac-locked-session.md), [native Mac support](docs/macos-remote-unlock.md), [Apple Screen Sharing compatibility](docs/mac-remote-unlock.md) and [Linux and Windows session limits](docs/linux-windows-remote-unlock.md). [Optional server monitoring](docs/private-server-monitor.md) is separate from the desktop installers.
 
-[Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Apache 2.0 license](LICENSE)
+[Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md)
+
+## Licensing
+
+Copyright 2026 TailAssist Contributors (now TailConnect).
+
+| Material                                                                                                                    | License                                                                                                                                           |
+| --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Desktop apps, embedded host, browser client, shared protocol, site and docs software, and other first-party code by default | [GNU GPL version 3 only](LICENSE) (`GPL-3.0-only`)                                                                                                |
+| Standalone [signaling](services/signal-worker) and [statistics](services/stats-worker) workers                              | [GNU AGPL version 3 only](services/LICENSE) (`AGPL-3.0-only`)                                                                                     |
+| Original documentation prose and diagrams, including this README, the guides and their Markdown exports                     | [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/) (`CC-BY-4.0`, [full text](LICENSES/CC-BY-4.0.txt)) |
+| TailConnect name, Pointer T logo and official icons                                                                         | [Trademark and artwork policy](TRADEMARKS.md)                                                                                                     |
+
+Code examples follow the license of the component they illustrate. Third-party materials retain their own terms and notices. A release's own license files describe that version. See [contributing](CONTRIBUTING.md#contribution-licenses) for how these terms apply to new work.

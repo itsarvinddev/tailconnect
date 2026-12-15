@@ -23,6 +23,20 @@ test('both release links use the configured destination and the demo stays avail
   expect(html).toContain('Try interactive demo');
 });
 
+test('a configured source link accompanies downloads and stays off the preview page', () => {
+  const url = 'https://example.com/source/v1.0.0.tar.gz';
+  const preview = renderToStaticMarkup(<App sourceUrl={url} />);
+  expect(preview).not.toContain(url);
+  const html = renderToStaticMarkup(<App downloadVersion="1.0.0" sourceUrl={url} />);
+  expect(html).toContain(`href="${url}"`);
+  expect(html).toContain('Source code');
+  for (const invalid of ['http://example.com/files', 'https://user:pass@example.com/files']) {
+    expect(() => renderToStaticMarkup(<App downloadVersion="1.0.0" sourceUrl={invalid} />)).toThrow(
+      'VITE_TAILASSIST_SOURCE_URL',
+    );
+  }
+});
+
 test('the pre-rendered page includes every in-page navigation target', () => {
   const html = renderToStaticMarkup(<App />);
   for (const [, id] of html.matchAll(/href="#([^"]+)"/g)) {

@@ -82,12 +82,29 @@ function Demo({ computer }: { computer: Computer }) {
   );
 }
 
-function Downloads({ version }: { version: string }) {
+function Downloads({ version, sourceUrl }: { version: string; sourceUrl?: string }) {
   const href = (suffix: string) => `/downloads/${filename(version, suffix)}`;
+  if (sourceUrl) {
+    const url = new URL(sourceUrl);
+    if (url.protocol !== 'https:' || url.username || url.password)
+      throw new Error('VITE_TAILASSIST_SOURCE_URL must be an HTTPS URL without credentials.');
+  }
   return (
     <>
       <h2 id="get-heading">Download TailConnect</h2>
-      <p>Version {version} · Install on your computer. Guests can join from a browser.</p>
+      <p>
+        Version {version}
+        {sourceUrl && (
+          <>
+            {' · '}
+            <a href={sourceUrl} className="release-source">
+              Source code
+            </a>
+          </>
+        )}
+        <br />
+        Install on your computer. Guests can join from a browser.
+      </p>
       <div className="downloads">
         {platforms.map(({ name, details, files }) => {
           const Icon = name === 'macOS' ? Laptop : name === 'Windows' ? AppWindow : TerminalSquare;
@@ -137,15 +154,21 @@ function Downloads({ version }: { version: string }) {
 interface SiteProps {
   releaseUrl?: string;
   downloadVersion?: string;
+  sourceUrl?: string;
 }
 
-function Closing({ releaseUrl, downloadVersion, onDemo }: SiteProps & { onDemo: () => void }) {
+function Closing({
+  releaseUrl,
+  downloadVersion,
+  sourceUrl,
+  onDemo,
+}: SiteProps & { onDemo: () => void }) {
   return (
     <>
       <section className="closing" id="get" aria-labelledby="get-heading">
         <img loading="lazy" src="/twilight.webp" alt="" />
         {downloadVersion ? (
-          <Downloads version={downloadVersion} />
+          <Downloads version={downloadVersion} sourceUrl={sourceUrl} />
         ) : (
           <>
             <h2 id="get-heading">
@@ -182,7 +205,7 @@ function Closing({ releaseUrl, downloadVersion, onDemo }: SiteProps & { onDemo: 
   );
 }
 
-export function App({ releaseUrl, downloadVersion }: SiteProps) {
+export function App({ releaseUrl, downloadVersion, sourceUrl }: SiteProps) {
   const [demo, setDemo] = useState({ computer: 'Home PC' as Computer, visit: 0 });
   function launch(computer: Computer) {
     setDemo((prev) => ({ computer, visit: prev.visit + 1 }));
@@ -213,6 +236,7 @@ export function App({ releaseUrl, downloadVersion }: SiteProps) {
       <Closing
         downloadVersion={downloadVersion}
         releaseUrl={releaseUrl}
+        sourceUrl={sourceUrl}
         onDemo={() => launch('Home PC')}
       />
     </>

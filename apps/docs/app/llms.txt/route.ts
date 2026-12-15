@@ -1,4 +1,4 @@
-import { siteUrl } from '@/lib/shared';
+import { markdownLicense, siteUrl } from '@/lib/shared';
 import { docsLlms } from '@/lib/source';
 
 export const revalidate = false;
@@ -15,6 +15,7 @@ export async function GET() {
       ...topics,
       '## Complete documentation',
       `- [All TailConnect guides](${siteUrl}/llms-full.txt)\n- [Browse the website](${siteUrl}/docs)`,
+      markdownLicense,
     ].join('\n\n'),
     { headers: index.headers },
   );
