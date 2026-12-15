@@ -1,9 +1,5 @@
 @import "tailwindcss";
 
-[data-theme="dark"] [data-pointer-t] stop {
-  stop-color: var(--ta-logo-on-dark);
-}
-
 /* Colour themes. Each has a dark and a light mode; lib/theme.ts sets
    data-theme (mode) and data-palette (colour theme) on <html>. Pointer T is
    the default, so it needs no data-palette attribute. Every text pair here is
@@ -51,6 +47,11 @@
   --card-shadow: 0 18px 42px -22px rgba(3, 10, 23, 0.85), 0 2px 6px rgba(3, 10, 23, 0.24);
   --dock-shadow: 0 18px 44px -12px rgba(3, 10, 23, 0.8), 0 2px 8px rgba(3, 10, 23, 0.28);
   --theme-color: #051329;
+  --logo-letter-start: #ffffff;
+  --logo-letter: var(--ink-primary);
+  --logo-letter-end: #cedeff;
+  --logo-pointer-start: var(--accent-hover);
+  --logo-pointer: var(--accent);
 }
 
 [data-theme="light"] {
@@ -88,6 +89,21 @@
   --card-shadow: 0 18px 42px -22px rgba(21, 49, 100, 0.26), 0 2px 6px rgba(21, 49, 100, 0.05);
   --dock-shadow: 0 18px 44px -12px rgba(5, 25, 53, 0.32), 0 2px 8px rgba(5, 25, 53, 0.08);
   --theme-color: #eaf1ff;
+  --logo-letter-start: #2275ff;
+  --logo-letter: var(--accent);
+  --logo-letter-end: var(--accent-hover);
+  --logo-pointer-start: #153164;
+  --logo-pointer: var(--ink-primary);
+}
+
+/* Resolve each mark within its own palette, including the miniature previews. */
+[data-palette]:not([data-palette="pointer-t"])[data-theme="light"] {
+  --logo-letter-start: color-mix(in srgb, var(--accent) 82%, white);
+  --logo-pointer-start: color-mix(in srgb, var(--ink-primary), var(--ink-secondary));
+}
+
+[data-palette]:not([data-palette="pointer-t"])[data-theme="dark"] {
+  --logo-letter-end: color-mix(in srgb, var(--ink-primary) 45%, var(--accent));
 }
 
 /* sea-glass */

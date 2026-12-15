@@ -1,4 +1,4 @@
-import { type CSSProperties, useId } from 'react';
+import { useId } from 'react';
 import mark from './pointer-t.json';
 
 interface TailAssistLogoProps {
@@ -6,19 +6,9 @@ interface TailAssistLogoProps {
   className?: string;
 }
 
-/** Pointer T uses the same paths and gradients as the packaged application icons. */
+/** The app and its palette previews supply the colours. The public site uses the original mark. */
 export function TailAssistLogo({ size = 32, className }: TailAssistLogoProps) {
   const id = useId();
-  const stops = (part: 'letter' | 'pointer') =>
-    mark.light[part].map((color, index, colors) => (
-      <stop
-        key={color}
-        offset={index / (colors.length - 1)}
-        stopColor={color}
-        style={{ '--ta-logo-on-dark': mark.dark[part][index] } as CSSProperties}
-      />
-    ));
-
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -33,10 +23,13 @@ export function TailAssistLogo({ size = 32, className }: TailAssistLogoProps) {
     >
       <defs>
         <linearGradient id={`${id}-letter`} x1="0.25" y1="0" x2="0.5" y2="1">
-          {stops('letter')}
+          <stop offset="0" stopColor={`var(--logo-letter-start, ${mark.light.letter[0]})`} />
+          <stop offset="0.5" stopColor={`var(--logo-letter, ${mark.light.letter[1]})`} />
+          <stop offset="1" stopColor={`var(--logo-letter-end, ${mark.light.letter[2]})`} />
         </linearGradient>
         <linearGradient id={`${id}-pointer`} x1="0.12" y1="0" x2="0.85" y2="1">
-          {stops('pointer')}
+          <stop offset="0" stopColor={`var(--logo-pointer-start, ${mark.light.pointer[0]})`} />
+          <stop offset="1" stopColor={`var(--logo-pointer, ${mark.light.pointer[1]})`} />
         </linearGradient>
       </defs>
       <g transform={`rotate(${mark.angle} 46 45)`}>

@@ -202,10 +202,10 @@ TailAssist feels like a calm native app. A tinted navigation rail and fine divid
 computers, meetings and settings. During a session the remote screen fills the window. Floating
 controls identify the connection and show who can view or control the screen.
 
-The logo and app icon use **Pointer T**. On light surfaces the tilted T is cobalt and the
-cursor is navy. On dark surfaces the T is white and the cursor is mint, as on the blue app
-icon. These colours stay the same across all five palettes. The favicon uses the compact
-cut with a wider gap between the shapes.
+The app logo and browser tab icon follow the active palette. In light mode the T uses
+the accent colour and the cursor uses the primary text colour. In dark mode they swap
+roles. The tab icon uses the compact cut with a wider gap between the shapes. The
+website and packaged launcher icons keep the original **Pointer T** colours.
 
 **Key Characteristics:**
 
@@ -298,8 +298,8 @@ Keep ordinary lists and settings opaque.
   current meeting first and ended meetings last. Confirm before ending for everyone.
 - **Settings.** Lead with the host and required checks that need attention. Put the remedy
   beside the check. Keep passing checks expandable.
-- **Appearance.** Preview each palette in the current mode with a miniature rail, content row
-  and action button. Mark the selected palette with an accent ring and a check.
+- **Appearance.** Preview each palette in the current mode with its own logo, miniature rail,
+  content row and action button. Mark the selected palette with an accent ring and a check.
 - **Guest entry.** Centre one group in a column up to 528px wide. Keep the meeting and host
   above the name and optional six-digit PIN, grouped in threes. Show waiting, refusal or retry
   in the same place. On the host, separate Admit for viewing from Allow control and Decline.
@@ -318,7 +318,7 @@ Keep ordinary lists and settings opaque.
 - Do localise visible strings through the guest and host language files.
 - Do keep session controls visible with reduced motion enabled.
 - Do keep touch targets at 44px or more on phones.
-- Don't change the logo or app icon, or recolour them per theme.
+- Don't reshape Pointer T or apply a single tint to both the letter and the cursor.
 - Don't use gradient text, decorative glass, nested cards or small all-caps labels.
 - Don't expose key codes, typed text or clipboard contents in logs, telemetry or errors.
 - Don't introduce extra icon sets or decorative typefaces.

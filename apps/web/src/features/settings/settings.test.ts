@@ -3,12 +3,28 @@ import type { HealthResponse, ReadinessCheck, TailnetStatusResponse } from '@tai
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { computeSetupChecklist } from '../../components/onboarding/setupChecklist';
+import { PalettePicker } from '../../components/PalettePicker';
 import { setLocale } from '../../lib/i18n';
+import { PALETTES } from '../../lib/theme';
 import { settingsEn } from '../../locales/settingsEn';
 import { settingsTranslations } from '../../locales/settingsTranslations';
 import { ThisComputer } from '../home/ThisComputer';
 import { TailnetOverview } from './NetworkSettings';
 import { ReadinessPanel } from './ReadinessPanel';
+
+test('each palette preview has its own Pointer T gradients', () => {
+  setLocale('en');
+  const html = renderToStaticMarkup(createElement(PalettePicker));
+  const previews = html.match(/<label\b.*?<\/label>/g) ?? [];
+  expect(previews).toHaveLength(PALETTES.length);
+  for (const [index, preview] of previews.entries()) {
+    expect(preview).toContain(`data-palette="${PALETTES[index]}"`);
+    expect(preview).toContain('var(--logo-letter,');
+    expect(preview).toContain('var(--logo-pointer,');
+  }
+  const ids = [...html.matchAll(/<linearGradient id="([^"]+)"/g)].map((match) => match[1]);
+  expect(new Set(ids).size).toBe(PALETTES.length * 2);
+});
 
 const health = {
   status: 'ok',

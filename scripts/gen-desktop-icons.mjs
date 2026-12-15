@@ -11,11 +11,6 @@ import { deflateSync } from 'node:zlib';
 const mark = JSON.parse(
   readFileSync(new URL('../apps/web/src/components/pointer-t.json', import.meta.url), 'utf8'),
 );
-const TILE =
-  'M50 1C69 1 81 1 89.5 9.7C98 18.4 99 31 99 50C99 69 99 81 90.3 89.5C81.6 98 69 99 50 99C31 99 19 99 10.5 90.3C2 81.6 1 69 1 50C1 31 1 19 9.7 10.5C18.4 2 31 1 50 1Z';
-// Open the gap beside the cursor at favicon and tray sizes.
-const COMPACT_T =
-  'M16 8H79C96 8 96 33 79 33H46Q31 33 35 48L46.5 85C36 89 26 85 26 72V41Q26 33 19 33H16C-1 33 -1 8 16 8Z';
 const APPEARANCES = {
   standard: { tile: ['#2B8BFF', '#1254FC', '#202DCE'], ...mark.dark },
   light: { tile: ['#FCFDFF', '#E3EAF8'], ...mark.light },
@@ -52,7 +47,7 @@ function artwork({
       if (!small) {
         layers.push({
           name: 'rim',
-          path: TILE,
+          path: mark.tile,
           colors: ['#86C9FF', '#204EEA'],
           axis: vertical,
           scale: 99 / 98,
@@ -60,7 +55,7 @@ function artwork({
       }
       layers.push({
         name: 'tile',
-        path: TILE,
+        path: mark.tile,
         colors: colors.tile,
         axis: diagonal,
         scale: small ? 1 : 97 / 98,
@@ -72,7 +67,7 @@ function artwork({
   layers.push(
     {
       name: 'letter',
-      path: small ? COMPACT_T : mark.letter,
+      path: small ? mark.compactLetter : mark.letter,
       colors: colors.letter,
       axis: vertical,
       ...placement,

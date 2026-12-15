@@ -53,12 +53,30 @@ describe('colour themes', () => {
   test('the default uses the Pointer T artwork colours', async () => {
     const light = await tokens(DEFAULT_PALETTE, 'light');
     const dark = await tokens(DEFAULT_PALETTE, 'dark');
+    expect(light['logo-letter-start']).toBe(mark.light.letter[0]);
     expect(light.accent).toBe(mark.light.letter[1]);
     expect(light['accent-hover']).toBe(mark.light.letter[2]);
+    expect(light['logo-pointer-start']).toBe(mark.light.pointer[0]);
     expect(light['ink-primary']).toBe(mark.light.pointer[1]);
+    expect(dark['logo-letter-start']).toBe(mark.dark.letter[0]);
     expect(dark['ink-primary']).toBe(mark.dark.letter[1]);
+    expect(dark['logo-letter-end']).toBe(mark.dark.letter[2]);
     expect(dark.accent).toBe(mark.dark.pointer[1]);
     expect(dark['accent-hover']).toBe(mark.dark.pointer[0]);
+  });
+
+  test('the letter and cursor stay visible on every palette rail', async () => {
+    for (const palette of PALETTES) {
+      for (const mode of ['light', 'dark'] as const) {
+        const colors = await tokens(palette, mode);
+        for (const role of ['accent', 'ink-primary']) {
+          expect(
+            contrast(colors[role], colors['bg-rail']),
+            `${palette} ${mode} ${role}`,
+          ).toBeGreaterThanOrEqual(3);
+        }
+      }
+    }
   });
 
   test('every preview has both modes and matches the startup window colours', async () => {
@@ -82,9 +100,7 @@ describe('colour themes', () => {
     for (const mode of ['light', 'dark'] as const) {
       const colors = await tokens(DEFAULT_PALETTE, mode);
       function check(text: string, background: string) {
-        const a = luminance(colors[text]);
-        const b = luminance(colors[background]);
-        const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        const ratio = contrast(colors[text], colors[background]);
         expect(ratio, `${mode} ${text} on ${background}`).toBeGreaterThanOrEqual(4.5);
       }
       for (const bg of ['bg-canvas', 'bg-rail', 'bg-surface', 'bg-inset']) {
@@ -106,6 +122,12 @@ describe('colour themes', () => {
     }
   });
 });
+
+function contrast(foreground: string, background: string) {
+  const a = luminance(foreground);
+  const b = luminance(background);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
 
 function luminance(hex: string) {
   const linear = (offset: number) => {

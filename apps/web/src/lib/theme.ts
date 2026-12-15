@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import mark from '../components/pointer-t.json';
 
 export type ThemePreference = 'system' | 'dark' | 'light';
 export type ResolvedTheme = 'dark' | 'light';
@@ -71,15 +72,25 @@ function applyResolvedTheme(resolved: ResolvedTheme): void {
   root.setAttribute('data-palette', currentPalette);
   root.classList.toggle('dark', resolved === 'dark');
   root.style.colorScheme = resolved;
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) {
-    // The window chrome takes the sidebar colour of the active theme.
-    const rail =
-      typeof getComputedStyle === 'function'
-        ? getComputedStyle(root).getPropertyValue('--theme-color').trim()
-        : '';
-    // Keep the initial colour from index.html until the stylesheet is available.
-    if (rail) meta.setAttribute('content', rail);
+  if (typeof getComputedStyle !== 'function') return;
+  const style = getComputedStyle(root);
+  const rail = style.getPropertyValue('--theme-color').trim();
+  if (!rail) return; // Keep the first-paint defaults until the stylesheet loads.
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', rail);
+
+  // A tab icon cannot inherit page colours. Use the compact cut for the small gap at 16px.
+  const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  const letter = style.getPropertyValue('--logo-letter').trim();
+  const pointer = style.getPropertyValue('--logo-pointer').trim();
+  if (icon && letter && pointer) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <path fill="${rail}" d="${mark.tile}"/>
+      <g transform="translate(7 7) scale(0.86) rotate(${mark.angle} 46 45)">
+        <path fill="${letter}" d="${mark.compactLetter}"/>
+        <path fill="${pointer}" d="${mark.pointer}"/>
+      </g>
+    </svg>`;
+    icon.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
   }
 }
 
