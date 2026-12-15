@@ -9,17 +9,15 @@
  */
 
 import type { StreamStats } from './rtcStats';
+import { type SessionSample, safeCodec, safePath } from './sessionDiagnostics';
 
 export interface DiagnosticsInput {
-  url: string; // current page URL (may contain ?room=&token=)
   userAgent: string;
   appVersion?: string;
   connectionState: string; // RTCPeerConnectionState
   iceState: string; // RTCIceConnectionState
   stats: StreamStats | null; // from rtcStats.ts
-  hostStats?: unknown; // opaque host-reported stats JSON, if any
-  prefs?: Record<string, string | number | boolean>; // viewer prefs (fps, bitrate, codec…)
-  notes?: string; // free-text user note
+  samples?: SessionSample[];
 }
 
 export type SlowConnectPhase = 'ok' | 'ice-negotiating' | 'waiting-frames' | 'packets-no-decode';
@@ -141,38 +139,39 @@ export function buildDiagnosticsReport(input: DiagnosticsInput): string {
   const lines: string[] = [];
 
   lines.push(`Generated: ${new Date().toISOString()}`);
-  lines.push(`URL: ${oneLine(String(input.url ?? ''))}`);
   lines.push(`UserAgent: ${oneLine(String(input.userAgent ?? ''))}`);
   if (input.appVersion) lines.push(`AppVersion: ${oneLine(String(input.appVersion))}`);
   lines.push(`Connection: ${oneLine(String(input.connectionState ?? ''))}`);
   lines.push(`ICE: ${oneLine(String(input.iceState ?? ''))}`);
 
   if (stats) {
-    const path = stats.relay ? 'Relayed' : 'Direct P2P';
-    lines.push(`Codec: ${stats.codec || 'unknown'}`);
+    const candidate = safePath(stats.candidateType);
+    const path = stats.relay ? 'Relayed' : candidate ? 'Direct P2P' : 'unknown';
+    lines.push(`Codec: ${safeCodec(stats.codec) || 'unknown'}`);
     lines.push(`Resolution: ${stats.width}x${stats.height}`);
     lines.push(`FPS: ${formatNumber(stats.fps, 1)}`);
     lines.push(`BitrateKbps: ${formatNumber(stats.bitrateKbps, 1)}`);
     lines.push(`RTTMs: ${formatNumber(stats.rttMs, 1)}`);
     lines.push(`PacketLossPct: ${formatNumber(stats.packetLossPct, 2)}`);
     lines.push(`JitterMs: ${formatNumber(stats.jitterMs, 1)}`);
-    lines.push(`Path: ${path}${stats.candidateType ? ` (${stats.candidateType})` : ''}`);
+    lines.push(`Path: ${path}${candidate ? ` (${candidate})` : ''}`);
     lines.push(`FramesDecoded: ${stats.framesDecoded}`);
     lines.push(`FramesDropped: ${stats.framesDropped}`);
     lines.push(`PacketsReceived: ${stats.packetsReceived}`);
     lines.push(`BytesReceived: ${stats.bytesReceived}`);
+    if (stats.sent) {
+      const { width, height, frames, fps, bitrateKbps, codec } = stats.sent;
+      lines.push(
+        `Sending: ${safeCodec(codec) ?? 'unknown'} ${width}x${height} ${formatNumber(fps, 1)} fps, ${formatNumber(bitrateKbps, 1)} kbps, ${frames} frames encoded`,
+      );
+    }
   } else {
     lines.push('Stats: none (no inbound video stream yet)');
   }
 
-  if (input.prefs && Object.keys(input.prefs).length > 0) {
-    lines.push(`Prefs: ${oneLine(safeJson(input.prefs))}`);
-  }
-  if (input.hostStats !== undefined && input.hostStats !== null) {
-    lines.push(`HostStats: ${oneLine(safeJson(input.hostStats))}`);
-  }
-  if (input.notes?.trim()) {
-    lines.push(`Notes: ${oneLine(input.notes)}`);
+  if (input.samples?.length) {
+    lines.push('Recent session measurements (UTC)');
+    for (const sample of input.samples) lines.push(oneLine(safeJson(sample)));
   }
 
   const header =

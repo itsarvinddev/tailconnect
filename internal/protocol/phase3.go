@@ -128,8 +128,8 @@ type MeetParticipant struct {
 	DisplayName  string `json:"display_name"`
 	Role         string `json:"role"`
 	TailnetLogin string `json:"tailnet_login,omitempty"`
-	MicOn        bool   `json:"mic_on,omitempty"`
-	CamOn        bool   `json:"cam_on,omitempty"`
+	MicOn        bool   `json:"mic_on"`
+	CamOn        bool   `json:"cam_on"`
 }
 
 // MeetStatusResponse is returned by GET /api/rooms/{id}/meet.

@@ -9,6 +9,8 @@ import (
 
 // PeerQualityStats mirrors rtc.QualityStats for GET /api/rooms/{id}/stats.
 type PeerQualityStats struct {
+	// CameraAudience describes the downstream bottleneck for a host webcam.
+	CameraAudience  string  `json:"camera_audience,omitempty"`
 	PeerID          string  `json:"peer_id"`
 	ICEState        string  `json:"ice_state,omitempty"`
 	CandidateType   string  `json:"candidate_type,omitempty"`
@@ -21,6 +23,11 @@ type PeerQualityStats struct {
 	ActiveCodec     string  `json:"active_codec,omitempty"`
 	ActiveHDR       bool    `json:"active_hdr,omitempty"`
 	OpenChannels    int     `json:"open_channels,omitempty"`
+	// QualityOverride is the room's preset ("auto" or a manual choice) and
+	// QualityBounded reports a preset held below its rung by a relay or a
+	// congested path. Both are only set on viewer-facing quality_stats.
+	QualityOverride string `json:"quality_override,omitempty"`
+	QualityBounded  bool   `json:"quality_bounded,omitempty"`
 }
 
 // RoomStatsResponse is returned by GET /api/rooms/{id}/stats.

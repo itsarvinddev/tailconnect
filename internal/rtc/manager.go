@@ -186,10 +186,16 @@ func (rs *roomRTCState) setScreenPublisher(pub *PionPeerSession) {
 // CommonViewerCodecCaps returns the intersection of SDP video codec support
 // across all connected non-publisher viewers across active rooms.
 func (m *Manager) CommonViewerCodecCaps() (caps PeerCodecCaps, hasViewers bool) {
+	return m.CommonViewerCodecCapsForRoom("")
+}
+
+// CommonViewerCodecCapsForRoom considers only the audience of this native
+// capture. An empty owner preserves legacy unscoped capture.
+func (m *Manager) CommonViewerCodecCapsForRoom(owner string) (caps PeerCodecCaps, hasViewers bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	for _, rs := range m.rooms {
-		if rs.screenPub != nil {
+	for roomID, rs := range m.rooms {
+		if (owner != "" && roomID != owner) || rs.screenPub != nil {
 			continue
 		}
 		for _, sess := range rs.peers {
@@ -660,10 +666,14 @@ func (m *Manager) relayHostScreenTrack(roomID string, pub *PionPeerSession, remo
 // ClearScreenPublisher detaches any browser getDisplayMedia publisher across
 // rooms so native OS capture frames flow immediately to all connected viewers.
 func (m *Manager) ClearScreenPublisher() {
+	m.ClearScreenPublisherForRoom("")
+}
+
+func (m *Manager) ClearScreenPublisherForRoom(owner string) {
 	m.mu.Lock()
 	stale := make(map[string]*PionPeerSession)
 	for roomID, rs := range m.rooms {
-		if rs.screenPub != nil {
+		if rs.screenPub != nil && (owner == "" || roomID == owner) {
 			stale[roomID] = rs.screenPub
 			rs.setScreenPublisher(nil)
 		}
@@ -685,6 +695,12 @@ func (m *Manager) BroadcastVideoSample(data []byte, duration time.Duration) {
 // BroadcastVideoFrame packetizes once and hands immutable batches to independent
 // viewer queues. The capturer knows whether an access unit can restart decoding.
 func (m *Manager) BroadcastVideoFrame(codec string, data []byte, duration time.Duration, keyFrame bool) {
+	m.BroadcastVideoFrameForRoom("", codec, data, duration, keyFrame)
+}
+
+// BroadcastVideoFrameForRoom keeps a window's captured frames in its room. An
+// empty room preserves the legacy, explicitly global capture API.
+func (m *Manager) BroadcastVideoFrameForRoom(roomID, codec string, data []byte, duration time.Duration, keyFrame bool) {
 	if len(data) == 0 {
 		return
 	}
@@ -694,6 +710,9 @@ func (m *Manager) BroadcastVideoFrame(codec string, data []byte, duration time.D
 	var batch videoBatch
 	targets := m.nativeSampleTargets()
 	for _, p := range targets {
+		if !p.receivesNativeShare(roomID) {
+			continue
+		}
 		q := p.videoOut.Load()
 		if q == nil || q.codec != codec || q.closed.Load() {
 			continue
@@ -716,7 +735,7 @@ func (m *Manager) BroadcastVideoFrame(codec string, data []byte, duration time.D
 			// live track consumes none of this codec's burst budget.
 			if len(packets) > videoPaceThreshold && len(targets) > 1 {
 				for _, target := range targets {
-					if out := target.videoOut.Load(); out != nil && out.codec == codec && !out.closed.Load() {
+					if out := target.videoOut.Load(); target.receivesNativeShare(roomID) && out != nil && out.codec == codec && !out.closed.Load() {
 						batch.minPace += videoPace
 						if batch.minPace == 8*videoPace {
 							break
@@ -734,7 +753,18 @@ func (m *Manager) BroadcastVideoFrame(codec string, data []byte, duration time.D
 // peer's outbound system audio track, skipping publisher-fed rooms for the same
 // reason as BroadcastVideoSample.
 func (m *Manager) BroadcastAudioSample(data []byte, duration time.Duration) {
+	m.BroadcastAudioSampleForRoom("", data, duration)
+}
+
+func (p *PionPeerSession) receivesNativeShare(roomID string) bool {
+	return roomID == "" || roomID == p.cfg.RoomID
+}
+
+func (m *Manager) BroadcastAudioSampleForRoom(roomID string, data []byte, duration time.Duration) {
 	for _, p := range m.nativeSampleTargets() {
+		if !p.receivesNativeShare(roomID) {
+			continue
+		}
 		_ = p.WriteAudioSample(data, duration)
 	}
 }

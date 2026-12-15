@@ -209,10 +209,216 @@ async function joinViewOnlyGuest(cdp, baseURL, room, signal) {
   return viewer;
 }
 
+// Run against the same disposable view-only guest as the transfer check.
+// A browser fullscreen transition must leave a route back to the dock.
+async function verifyCallControls(cdp) {
+  const stage = "document.querySelector('.session-stage')";
+  const toolbar = "document.querySelector('.session-stage [role=toolbar]')";
+  const enter = 'document.querySelector(\'button[aria-label="Fullscreen"]\')';
+  const leave = 'document.querySelector(\'button[aria-label="Exit fullscreen"]\')';
+  const wait = (expr, label) => waitUntil(() => cdp.evalJS(`Boolean(${expr})`), 8000, label);
+  await wait(enter, 'fullscreen control');
+  await cdp.evalJS(`${enter}.click()`, true);
+  await wait(
+    `${stage}.hasAttribute('data-idle') && ${leave} && getComputedStyle(${toolbar}).pointerEvents==='none'`,
+    'fullscreen hides the dock',
+  );
+  await cdp.evalJS(
+    `(()=>{const tab=new KeyboardEvent('keydown',{key:'Tab',cancelable:true});tab.preventDefault();window.dispatchEvent(tab)})()`,
+  );
+  assert(
+    await cdp.evalJS(`${stage}.hasAttribute('data-idle')`),
+    'a forwarded Tab revealed local controls',
+  );
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 300, y: 250 });
+  assert(
+    await cdp.evalJS(`${stage}.hasAttribute('data-idle')`),
+    'pointer over picture revealed dock',
+  );
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 300, y: 2 });
+  await wait(`!${stage}.hasAttribute('data-idle')`, 'top edge reveals the dock');
+  await cdp.evalJS(`${leave}.click()`, true);
+  await wait(
+    `${enter} && !document.fullscreenElement && !${stage}.hasAttribute('data-idle')`,
+    'exit fullscreen restores controls',
+  );
+  // F11 is controlled by the window manager. Simulate the media query
+  // transition independently of the element fullscreen API.
+  await cdp.evalJS(`(() => {
+    const match = window.matchMedia.bind(window);
+    window.matchMedia = q => q === '(display-mode: fullscreen)' ? {matches: true} : match(q);
+    window.dispatchEvent(new Event('resize'));
+  })()`);
+  await wait(
+    `${leave} && ${stage}.hasAttribute('data-idle')`,
+    'external fullscreen hides controls',
+  );
+  await cdp.evalJS(`${leave}.click()`, true);
+  await wait(`${enter} && !${stage}.hasAttribute('data-idle')`, 'show controls in F11');
+  await cdp.evalJS(`${enter}.click()`, true);
+  await wait(`${leave} && !document.fullscreenElement`, 'F11 never enters element fullscreen');
+  await cdp.evalJS("delete window.matchMedia; window.dispatchEvent(new Event('resize'))");
+  await wait(`${enter} && !${stage}.hasAttribute('data-idle')`, 'external fullscreen ended');
+  await verifyDiagnostics(cdp);
+}
+
+async function verifyDiagnostics(cdp) {
+  const wait = (expr, label) => waitUntil(() => cdp.evalJS(`Boolean(${expr})`), 8000, label);
+  await cdp.evalJS(`document.querySelector('header button[title^="Stream stats"]').click()`, true);
+  await wait(
+    `document.querySelector('aside')?.innerText.includes('Copy diagnostics for AI')`,
+    'diagnostics button is available',
+  );
+  // Simulate a denied clipboard and test the manual copy path. The report
+  // stays in the page and is never copied to a developer's real clipboard.
+  await cdp.evalJS(
+    `Object.defineProperty(navigator, 'clipboard', {configurable:true,value:{writeText:()=>Promise.reject(new Error('blocked'))}});
+   Array.from(document.querySelectorAll('aside button')).find(b=>b.textContent.includes('Copy diagnostics for AI')).click()`,
+    true,
+  );
+  await wait(
+    `document.querySelector('aside textarea[readonly]')?.value.includes('TailAssist connection diagnostic')`,
+    'manual copy when clipboard is unavailable',
+  );
+  await cdp.evalJS('delete navigator.clipboard');
+  await cdp.evalJS(`document.querySelector('aside button[aria-label="Close"]').click()`, true);
+}
+
+// Use synthetic media only. The ticket response stands in for the native
+// launcher. The dashboard, media connections, signaling, and guest are real.
+async function verifyPresenter(cdpPort, dashboard, viewer, baseURL, room) {
+  const newTab = await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: 'PUT' });
+  const target = await newTab.json();
+  const presenter = new CDPClient(target.webSocketDebuggerUrl);
+  await presenter.connect();
+  const wait = (page, expression, label) =>
+    waitUntil(() => page.evalJS(`Boolean(${expression})`), 15000, label);
+  const camera = "document.querySelector('.presenter-camera video')";
+  const banner = "document.querySelector('[data-testid=active-call-banner]')";
+  const click = async (label) => {
+    const btn = `document.querySelector('button[aria-label*="${label}"]')`;
+    await wait(presenter, btn, label);
+    await presenter.evalJS(`${btn}.click()`, true);
+  };
+  try {
+    await viewer.evalJS(`document.querySelector('aside button[aria-label="Close"]')?.click()`);
+    await presenter.send('Page.enable');
+    await presenter.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(${installSyntheticMedia.toString()})(${JSON.stringify(room.id)})`,
+    });
+    await presenter.send('Page.navigate', { url: `${baseURL}/?viewer=${'b'.repeat(64)}` });
+    await wait(dashboard, banner, 'dashboard meeting indicator');
+    await click('Turn camera on');
+    await wait(
+      dashboard,
+      `${banner}?.querySelector('[title="Camera on"]')`,
+      'camera status in dashboard',
+    );
+    await click('Share screen');
+    await wait(
+      dashboard,
+      `${banner}?.querySelector('[title="Sharing screen"]')`,
+      'sharing status in dashboard',
+    );
+    await viewer.send('Page.bringToFront');
+    await wait(
+      viewer,
+      `${camera}?.videoWidth && ${camera}.muted && Array.from(document.querySelectorAll('video')).some(v => v.videoWidth && !v.muted && v.srcObject?.getAudioTracks()?.length)`,
+      'camera with a separate audible presentation',
+    );
+    await viewer.evalJS(
+      `document.querySelector('button[aria-label="Hide floating camera"]').click()`,
+    );
+    await wait(viewer, `!${camera}`, 'hide floating camera');
+    await viewer.evalJS(`document.querySelector('button[aria-label="More"]').click()`);
+    const restore = `Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Show floating camera'))`;
+    await wait(viewer, restore, 'show camera in menu');
+    await viewer.evalJS(`${restore}.click()`);
+    await wait(viewer, `${camera}?.videoWidth`, 'restore floating camera');
+    // Validate what the encoder accepted, not just the selected menu item.
+    await click('More');
+    const picker = `document.querySelector('select[aria-label="Stream quality"]:not(:disabled)')`;
+    await wait(presenter, picker, 'host quality menu');
+    for (const [profile, fps] of [
+      ['clarity', 5],
+      ['high', 60],
+    ]) {
+      await presenter.evalJS(`(()=>{
+       const select=${picker};
+       select.value=${JSON.stringify(profile)};
+       select.dispatchEvent(new Event('change',{bubbles:true}));
+      })()`);
+      await wait(
+        presenter,
+        `window.__taShareSender?.getParameters().encodings[0]?.maxFramerate === ${fps}`,
+        `browser sender on ${profile}`,
+      );
+    }
+    await click('More');
+    await click('Turn camera off');
+    await wait(viewer, `!${camera}`, 'camera off removes last frame');
+    await verifyDiagnostics(presenter);
+    await presenter.send('Page.close');
+    await wait(dashboard, `!${banner}`, 'closing a session removes its indicator');
+  } finally {
+    presenter.close();
+  }
+}
+
+function installSyntheticMedia(roomID) {
+  const original = window.fetch;
+  let screenTrack;
+  const add = RTCPeerConnection.prototype.addTransceiver;
+  RTCPeerConnection.prototype.addTransceiver = function (track, ...rest) {
+    const tr = add.call(this, track, ...rest);
+    if (track === screenTrack) window.__taShareSender = tr.sender;
+    return tr;
+  };
+  window.fetch = (resource, ...rest) => {
+    const path = new URL(resource, location.href).pathname;
+    if (path === '/api/system/viewer-ticket')
+      return Promise.resolve(Response.json({ room_id: roomID, label: 'Test meeting' }));
+    if (path === '/api/capture/status')
+      return Promise.resolve(
+        Response.json({
+          capture_ready: false,
+          display_server: 'browser',
+          streaming: false,
+          displays: [],
+        }),
+      );
+    return original(resource, ...rest);
+  };
+  navigator.mediaDevices.getDisplayMedia = async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1280;
+    canvas.height = 720;
+    const ctx = canvas.getContext('2d');
+    let x = 0;
+    setInterval(() => {
+      ctx.fillStyle = '#092040';
+      ctx.fillRect(0, 0, 1280, 720);
+      ctx.fillStyle = '#20fecc';
+      ctx.fillRect(x++ % 1200, 15, 68, 690);
+    }, 66);
+    const screen = canvas.captureStream(15);
+    screenTrack = screen.getVideoTracks()[0];
+    const ac = new AudioContext();
+    const src = ac.createOscillator();
+    const sink = ac.createMediaStreamDestination();
+    src.frequency.value = 0;
+    src.connect(sink);
+    src.start();
+    screen.addTrack(sink.stream.getAudioTracks()[0]);
+    return screen;
+  };
+}
+
 async function verifyBrowserFileSave(cdp, baseURL, room, expectedHash, downloadPath) {
   // The prior peer joined by API. Enter as a second, view-only guest through
   // the UI so session auth, history sync and the actual Save button are tested.
   await joinViewOnlyGuest(cdp, baseURL, room);
+  await verifyCallControls(cdp);
   const save = `document.querySelector('button[aria-label="Save e2e-check.txt"]')`;
   const cancel = `document.querySelector('button[aria-label="Cancel e2e-check.txt"]')`;
   // The session opens with its side panels closed; files are listed in the
@@ -398,6 +604,7 @@ async function testIsolatedHost() {
     result.stage = 'VP8 test pattern';
     captureStarted = true;
     await post('/api/capture/start', {
+      room_id: room.id,
       allow_test_pattern: true,
       codec: 'vp8',
       audio_enabled: false,
@@ -522,7 +729,7 @@ async function testIsolatedHost() {
     clearTimeout(watchdog);
     const stopped =
       !captureStarted ||
-      (await post('/api/capture/stop', {}).then(
+      (await post('/api/capture/stop', { room_id: roomPath?.split('/').at(-1) }).then(
         () => true,
         () => false,
       ));
@@ -656,6 +863,10 @@ async function main() {
         '--no-sandbox',
         '--disable-dev-shm-usage',
         '--autoplay-policy=no-user-gesture-required',
+        '--use-fake-device-for-media-stream',
+        '--use-fake-ui-for-media-stream',
+        '--disable-background-timer-throttling',
+        '--disable-renderer-backgrounding',
         '--remote-debugging-port=0',
         `--user-data-dir=${chromeDir}`,
         '--window-size=1280,800',
@@ -1015,6 +1226,8 @@ async function main() {
 
     // 12. Cancel an in-flight save, then retry to a real browser file.
     const browserSave = await verifyBrowserFileSave(guestCDP, baseURL, room, fileHash, chromeDir);
+
+    await verifyPresenter(cdpPort, hostCDP, guestCDP, baseURL, room);
 
     // Close room cleanly
     const closeRes = await fetch(`${baseURL}/api/rooms/${room.id}`, { method: 'DELETE' });

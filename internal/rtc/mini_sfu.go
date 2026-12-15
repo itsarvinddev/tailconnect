@@ -58,6 +58,45 @@ type publishedTrack struct {
 	lastPLIAt   time.Time
 	subscribers map[*sfuPeerEntry]sfuSubscription // protected by HostMiniSFU.mu
 	writers     atomic.Pointer[[]*videoQueue]
+	rembMu      sync.Mutex
+	remb        map[*webrtc.RTPSender]subscriberEstimate
+}
+
+// subscriberRembTTL is how long one subscriber's bandwidth estimate counts.
+// Browsers repeat REMB about once a second while they receive video.
+const subscriberRembTTL = 5 * time.Second
+
+type subscriberEstimate struct {
+	bitrate float32
+	at      time.Time
+}
+
+// noteSubscriberEstimate records one subscriber's REMB and returns the lowest
+// fresh estimate among all of them. The publisher sends one stream to every
+// subscriber, so the slowest of them sets its rate: forwarding each estimate
+// as it arrives would let a fast viewer undo a slow viewer's.
+func (tr *publishedTrack) noteSubscriberEstimate(sender *webrtc.RTPSender, bitrate float32, now time.Time) float32 {
+	tr.rembMu.Lock()
+	defer tr.rembMu.Unlock()
+	if tr.remb == nil {
+		tr.remb = make(map[*webrtc.RTPSender]subscriberEstimate)
+	}
+	tr.remb[sender] = subscriberEstimate{bitrate, now}
+	lowest := bitrate
+	for other, est := range tr.remb {
+		if now.Sub(est.at) >= subscriberRembTTL {
+			delete(tr.remb, other)
+			continue
+		}
+		lowest = min(lowest, est.bitrate)
+	}
+	return lowest
+}
+
+func (tr *publishedTrack) dropSubscriberEstimate(sender *webrtc.RTPSender) {
+	tr.rembMu.Lock()
+	delete(tr.remb, sender)
+	tr.rembMu.Unlock()
 }
 
 type sfuSubscription struct {
@@ -563,6 +602,8 @@ func stripForeignRTPExtensions(pkt *rtp.Packet) {
 }
 
 func drainSFURTCP(sender *webrtc.RTPSender, tr *publishedTrack) {
+	// A viewer that left no longer limits the publisher.
+	defer tr.dropSubscriberEstimate(sender)
 	for {
 		pkts, _, err := sender.ReadRTCP()
 		if err != nil {
@@ -573,11 +614,15 @@ func drainSFURTCP(sender *webrtc.RTPSender, tr *publishedTrack) {
 			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 				tr.requestKeyframe(false)
 			case *rtcp.ReceiverEstimatedMaximumBitrate:
-				if tr.pubPeer != nil && tr.remoteSSRC != 0 && pkt.Bitrate > 0 {
+				if pkt.Bitrate <= 0 {
+					continue
+				}
+				lowest := tr.noteSubscriberEstimate(sender, pkt.Bitrate, time.Now())
+				if tr.pubPeer != nil && tr.remoteSSRC != 0 {
 					_ = tr.pubPeer.pc.WriteRTCP([]rtcp.Packet{
 						&rtcp.ReceiverEstimatedMaximumBitrate{
 							SenderSSRC: pkt.SenderSSRC,
-							Bitrate:    pkt.Bitrate,
+							Bitrate:    lowest,
 							SSRCs:      []uint32{tr.remoteSSRC},
 						},
 					})

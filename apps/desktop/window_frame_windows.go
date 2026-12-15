@@ -226,7 +226,7 @@ func (h *hostWindow) windowProc(hwnd uintptr, msg uint32, w, l uintptr) uintptr 
 	case 0x24: // WM_GETMINMAXINFO
 		if !h.fullscreen {
 			var size winPoint
-			size.X, size.Y = minimumSize(windowDPI(hwnd))
+			size.X, size.Y = minimumSize(h.request.Kind, windowDPI(hwnd))
 			// MINMAXINFO.ptMinTrackSize follows three POINTs.
 			moveMemory.Call(l+3*unsafe.Sizeof(size), uintptr(unsafe.Pointer(&size)), unsafe.Sizeof(size))
 		}
@@ -283,6 +283,14 @@ func (h *hostWindow) setFullscreen(on bool) {
 	setStyle := user32.NewProc("SetWindowLongPtrW")
 	if on {
 		h.previousPlacement = h.placement()
+		// A maximized window keeps WS_MAXIMIZE and its maximized bounds, so
+		// resizing it to the monitor leaves the taskbar edge and an off-screen
+		// border. Restore it first (without animating); SetWindowPlacement
+		// maximizes it again on the way out.
+		if zoomed, _, _ := user32.NewProc("IsZoomed").Call(h.hwnd); zoomed != 0 {
+			const swRestore = 9
+			showWindow.Call(h.hwnd, swRestore)
+		}
 		h.previousStyle, _, _ = user32.NewProc("GetWindowLongPtrW").Call(h.hwnd, gwlStyle)
 		screen := currentMonitor(h.hwnd).Screen
 		setStyle.Call(h.hwnd, gwlStyle, h.previousStyle&^wsOverlappedWindow)
@@ -370,4 +378,36 @@ func (h *hostWindow) applyTheme(theme windowTheme) {
 	set(20, dark)             // DWMWA_USE_IMMERSIVE_DARK_MODE
 	set(35, theme.colorRef()) // DWMWA_CAPTION_COLOR (Windows 11)
 	set(36, text)             // DWMWA_TEXT_COLOR
+}
+
+// bringToFront raises this window when its page asks (Return to call, Back
+// to the dashboard). Windows only lets it take the foreground when the
+// process that has it allowed that (see allowForegroundHandoff); otherwise
+// the taskbar button flashes instead.
+func (h *hostWindow) bringToFront() {
+	if iconic, _, _ := user32.NewProc("IsIconic").Call(h.hwnd); iconic != 0 {
+		const swRestore = 9
+		showWindow.Call(h.hwnd, swRestore)
+	}
+	if ok, _, _ := setForegroundWindow.Call(h.hwnd); ok == 0 {
+		type flashInfo struct {
+			Size    uint32
+			Hwnd    uintptr
+			Flags   uint32
+			Count   uint32
+			Timeout uint32
+		}
+		info := flashInfo{Hwnd: h.hwnd, Flags: 3 | 12, Count: 3} // FLASHW_ALL | FLASHW_TIMERNOFG
+		info.Size = uint32(unsafe.Sizeof(info))
+		user32.NewProc("FlashWindowEx").Call(uintptr(unsafe.Pointer(&info)))
+		return
+	}
+	h.focusWebView()
+}
+
+// allowForegroundHandoff lets another TailAssist window take the foreground
+// next: the page asks just before it tells that window to come forward.
+func (h *hostWindow) allowForegroundHandoff() {
+	const asfwAny = ^uintptr(0) // ASFW_ANY
+	user32.NewProc("AllowSetForegroundWindow").Call(asfwAny)
 }

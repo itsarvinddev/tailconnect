@@ -26,7 +26,7 @@ interface Options {
   hostRoom: Room | null;
   isHost: boolean;
   isDirectRemote: boolean;
-  isSomeoneElseSharing: boolean;
+  onRestoreCamera?: () => void;
   onBackHome?: () => void;
   requirePin: boolean;
   togglingPin: boolean;
@@ -51,7 +51,7 @@ export function SessionOptions({
   hostRoom,
   isHost,
   isDirectRemote,
-  isSomeoneElseSharing,
+  onRestoreCamera,
   onBackHome,
   requirePin,
   togglingPin,
@@ -75,9 +75,7 @@ export function SessionOptions({
   const { preference, setPreference } = useTheme();
   return (
     <div className="mb-2 space-y-1">
-      {isHost && onBackHome && (
-        <Action menu icon={ArrowLeft} label={t('call.back')} onClick={onBackHome} />
-      )}
+      {onBackHome && <Action menu icon={ArrowLeft} label={t('call.back')} onClick={onBackHome} />}
       {isHost && hostRoom && !isDirectRemote && (
         <>
           {requirePin && (
@@ -134,8 +132,9 @@ export function SessionOptions({
           <Action menu icon={QrCode} label={t('share.qr')} onClick={onOpenQr} />
         </>
       )}
-      {isSomeoneElseSharing && (
-        <Action menu icon={Activity} label={t('hud.title')} onClick={() => onOpen('stats')} />
+      <Action menu icon={Activity} label={t('hud.title')} onClick={() => onOpen('stats')} />
+      {onRestoreCamera && (
+        <Action menu icon={Video} label={t('call.showCamera')} onClick={onRestoreCamera} />
       )}
       <Action
         menu

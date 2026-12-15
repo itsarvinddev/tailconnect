@@ -2,6 +2,7 @@ import type { InputEvent } from './input';
 import type { MeetParticipant } from './phase3';
 
 export interface PeerQualityStats {
+  camera_audience?: 'limited' | 'poor';
   peer_id: string;
   ice_state?: string;
   candidate_type?: string;
@@ -14,6 +15,10 @@ export interface PeerQualityStats {
   active_codec?: string;
   active_hdr?: boolean;
   open_channels?: number;
+  /** The room's preset ("auto" or a manual choice). Set on viewer-facing quality_stats. */
+  quality_override?: string;
+  /** True while a relay or a congested path holds a manual preset below its rung. */
+  quality_bounded?: boolean;
 }
 
 export interface RoomStatsResponse {

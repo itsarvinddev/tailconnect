@@ -157,38 +157,41 @@ type Server struct {
 	captureCapsCached    capture.CaptureCapabilities
 	captureCapsAt        time.Time
 	// Last capture request, replayed when the adaptive ladder reconfigures the encoder.
-	captureReq           protocol.StartCaptureRequest
-	captureAllowTest     bool
-	hostCursorOverride   *bool
-	streamNativeRes      *bool
-	streamPrefCodec      string // "" / "auto" / "h265" / "h264"
-	streamWantHDR        bool
-	streamReconcileMu    sync.Mutex
-	captureFrames        atomic.Uint64
-	ice                  rtc.ICEConfig
-	adaptiveMu           sync.Mutex
-	adaptive             map[string]*adaptiveRoomState
-	adaptiveStop         chan struct{}
-	adaptiveDone         chan struct{}
-	lastCaptureTune      time.Time
-	hostRefreshMu        sync.Mutex
-	hostRefreshHz        int
-	hostRefreshAt        time.Time
-	staticRefineMu       sync.Mutex
-	staticRefineTimer    *time.Timer
-	staticRefineSeq      uint64
-	staticRefineClosed   bool
-	lastStaticRefine     time.Time
-	staticRefineDelay    time.Duration
-	staticRefineCooldown time.Duration
-	files                *files.Manager
-	transferPacer        *files.Pacer
-	uploadBudget         *semaphore.Weighted
-	fileDataDownloads    map[fileDownloadKey]*rtcFileDownload
-	fileHTTPDownloads    map[fileDownloadKey]int
-	fileDataMu           sync.Mutex
-	fileDataLastPush     map[string]fileDataPushState
-	fileDataLastSweep    time.Time
+	captureReq       protocol.StartCaptureRequest
+	captureAllowTest bool
+	// An unsupported preset must not restart a working display on each tick.
+	// Cleared on a successful start. Protected by captureMu.
+	rejectedCaptureProfile string
+	hostCursorOverride     *bool
+	streamNativeRes        *bool
+	streamPrefCodec        string // "" / "auto" / "h265" / "h264"
+	streamWantHDR          bool
+	streamReconcileMu      sync.Mutex
+	captureFrames          atomic.Uint64
+	ice                    rtc.ICEConfig
+	adaptiveMu             sync.Mutex
+	adaptive               map[string]*adaptiveRoomState
+	adaptiveStop           chan struct{}
+	adaptiveDone           chan struct{}
+	lastCaptureTune        time.Time
+	hostRefreshMu          sync.Mutex
+	hostRefreshHz          int
+	hostRefreshAt          time.Time
+	staticRefineMu         sync.Mutex
+	staticRefineTimer      *time.Timer
+	staticRefineSeq        uint64
+	staticRefineClosed     bool
+	lastStaticRefine       time.Time
+	staticRefineDelay      time.Duration
+	staticRefineCooldown   time.Duration
+	files                  *files.Manager
+	transferPacer          *files.Pacer
+	uploadBudget           *semaphore.Weighted
+	fileDataDownloads      map[fileDownloadKey]*rtcFileDownload
+	fileHTTPDownloads      map[fileDownloadKey]int
+	fileDataMu             sync.Mutex
+	fileDataLastPush       map[string]fileDataPushState
+	fileDataLastSweep      time.Time
 	// powerInhibitor keeps the machine awake while at least one room is open.
 	powerInhibitor     power.Inhibitor
 	clipboardGuard     *clipboard.LoopGuard
@@ -526,6 +529,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/local/share/status", s.withLoopbackLocal(s.handleLocalShareStatus))
 	s.mux.HandleFunc("POST /api/local/share/start", s.withLoopbackLocal(s.handleLocalShareStart))
 	s.mux.HandleFunc("POST /api/local/share/stop", s.withLoopbackLocal(s.handleLocalShareStop))
+	s.mux.HandleFunc("POST /api/local/share/quality", s.withLoopbackLocal(s.handleLocalShareQuality))
 	s.mux.HandleFunc("GET /api/local/clipboard/read", s.withLoopbackLocal(s.handleLocalClipboardRead))
 	s.mux.HandleFunc("POST /api/local/clipboard/write", s.withLoopbackLocal(s.handleLocalClipboardWrite))
 	s.mux.HandleFunc("GET /api/local/overlay/status", s.withLoopbackLocal(s.handleLocalOverlayStatus))

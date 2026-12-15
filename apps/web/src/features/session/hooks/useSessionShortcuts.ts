@@ -112,7 +112,7 @@ export function useSessionShortcuts({
           setStageView('spotlight');
           break;
         case 'toggle_hud':
-          if (!isHost) setHudVisible((v) => !v);
+          setHudVisible((v) => !v);
           break;
         case 'toggle_fullscreen':
           toggleFullscreen();

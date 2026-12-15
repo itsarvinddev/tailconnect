@@ -1,62 +1,123 @@
-import { type RefObject, useEffect } from 'react';
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
-// Keep pointer traffic off the React render path and leave input capture to the stage.
+export function nearControls(y: number, height: number, controlling = false) {
+  const edge = controlling ? 3 : Math.min(40, height * 0.08);
+  return y <= edge || y >= height - edge;
+}
+
+// Hovering the remote desktop must not keep the controls over the picture.
+// Only the edges reveal them in fullscreen. Keep pointer motion out of React.
 export function useSessionChrome(
   stage: RefObject<HTMLElement | null>,
   enabled: boolean,
   dismiss: (() => void) | null,
+  fullscreen: boolean,
+  controlling = false,
 ) {
-  useEffect(() => {
+  const revealRef = useRef<() => void>(() => {});
+  const hide = useCallback(() => {
     const root = stage.current;
     if (!root || !enabled) return;
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const coarse = window.matchMedia('(pointer: coarse)');
+    const focused = document.activeElement;
+    if (
+      focused instanceof HTMLElement &&
+      root.contains(focused) &&
+      focused.closest('[data-chrome]')
+    )
+      focused.blur();
+    root.setAttribute('data-idle', '');
+  }, [stage, enabled]);
+  const reveal = useCallback(() => revealRef.current(), []);
+
+  useLayoutEffect(() => {
+    const root = stage.current;
+    if (!root || !enabled) return;
     let timer: number | undefined;
-    const show = () => {
+    const cancel = () => {
       window.clearTimeout(timer);
+      timer = undefined;
+    };
+    const schedule = () => {
+      cancel();
+      timer = window.setTimeout(
+        () => {
+          timer = undefined;
+          if (
+            !root.querySelector(
+              '[data-chrome] :focus-visible, [data-chrome]:focus-visible, [data-chrome]:active',
+            )
+          )
+            hide();
+        },
+        fullscreen ? 2400 : 3200,
+      );
+    };
+    const show = () => {
+      cancel();
       root.removeAttribute('data-idle');
     };
-    const overVideo = (e: PointerEvent) => e.target instanceof HTMLVideoElement;
-    const hide = () => {
-      if (!reduced.matches && !root.querySelector('[data-touch-ui]:focus-within'))
-        root.setAttribute('data-idle', '');
-    };
-    const move = (e: PointerEvent) => {
-      if (e.pointerType === 'touch') return;
+    const revealBriefly = () => {
       show();
-      if (overVideo(e) && !coarse.matches && !reduced.matches)
-        timer = window.setTimeout(hide, 3200);
+      schedule();
+    };
+    revealRef.current = revealBriefly;
+    const move = (e: PointerEvent) => {
+      if (e.pointerType === 'touch' || e.buttons) return;
+      if (e.target instanceof Element && e.target.closest('[data-chrome]')) {
+        show();
+        return;
+      }
+      if (!fullscreen) {
+        if (e.target instanceof HTMLVideoElement) revealBriefly();
+        else show();
+        return;
+      }
+      if (root.hasAttribute('data-idle')) {
+        const bounds = root.getBoundingClientRect();
+        if (nearControls(e.clientY - bounds.top, bounds.height, controlling)) revealBriefly();
+      } else if (timer === undefined) schedule();
     };
     const tap = (e: PointerEvent) => {
-      if (e.pointerType !== 'touch' || !overVideo(e)) return;
-      if (root.hasAttribute('data-idle')) show();
+      if (
+        e.pointerType !== 'touch' ||
+        !(e.target instanceof Element) ||
+        e.target.closest('[data-touch-ui]')
+      )
+        return;
+      if (!fullscreen && !(e.target instanceof HTMLVideoElement)) return;
+      if (root.hasAttribute('data-idle')) revealBriefly();
       else hide();
     };
-    const key = (e: KeyboardEvent) => {
-      if (e.key === 'Tab') show();
+    const leave = () => {
+      if (fullscreen) schedule();
+      else show();
     };
+    const focus = (event: FocusEvent) => {
+      if (event.target instanceof Element && event.target.closest('[data-chrome]')) revealBriefly();
+    };
+    if (fullscreen) {
+      if (root.querySelector('[data-chrome] :focus-visible')) schedule();
+      else hide();
+    }
     root.addEventListener('pointermove', move, true);
     root.addEventListener('pointerdown', tap, true);
-    root.addEventListener('pointerleave', show);
-    root.addEventListener('focusin', show);
-    reduced.addEventListener('change', show);
-    window.addEventListener('keydown', key, true);
+    root.addEventListener('pointerleave', leave);
+    root.addEventListener('focusin', focus);
     return () => {
       show();
+      revealRef.current = () => {};
       root.removeEventListener('pointermove', move, true);
       root.removeEventListener('pointerdown', tap, true);
-      root.removeEventListener('pointerleave', show);
-      root.removeEventListener('focusin', show);
-      reduced.removeEventListener('change', show);
-      window.removeEventListener('keydown', key, true);
+      root.removeEventListener('pointerleave', leave);
+      root.removeEventListener('focusin', focus);
     };
-  }, [stage, enabled]);
+  }, [stage, enabled, fullscreen, controlling, hide]);
   useEffect(() => {
     if (!dismiss) return;
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') dismiss();
     };
-    window.addEventListener('keydown', key, true);
     return () => window.removeEventListener('keydown', key, true);
   }, [dismiss]);
+  return { hide, reveal };
 }

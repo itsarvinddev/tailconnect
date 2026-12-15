@@ -221,8 +221,13 @@ func (s *Server) finishRoomClose(ctx context.Context, room protocol.Room, summar
 	s.clipboardGuardsMu.Unlock()
 	s.syncHostOverlayHUD()
 	s.syncPowerInhibit()
-	if s.manager.ActiveRoomCount() == 0 {
+	s.localShareOpMu.Lock()
+	last := s.manager.ActiveRoomCount() == 0
+	owner := s.hostCaptureRoom()
+	if last {
 		s.disablePrivacyScreen()
+	}
+	if s.localShareCount.Load() == 0 && (owner == roomID || (owner == "" && last)) {
 		if capture.HasSession(s.capturer) {
 			_ = s.capturer.Stop()
 		}
@@ -234,6 +239,7 @@ func (s *Server) finishRoomClose(ctx context.Context, room protocol.Room, summar
 			s.overlay.ClearCursors()
 		}
 	}
+	s.localShareOpMu.Unlock()
 	if room.DirectRemote {
 		return
 	}

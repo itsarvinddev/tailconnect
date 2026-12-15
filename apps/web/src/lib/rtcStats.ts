@@ -1,5 +1,5 @@
 /**
- * Live stream statistics for the viewer's recvonly WebRTC connection.
+ * Stream statistics for the active meeting or screen-share connection.
  *
  * `sampleStreamStats` folds a single `RTCStatsReport` into a flat `StreamStats`
  * snapshot. Rate-like fields (fps, bitrate, packet loss) are derived from deltas
@@ -22,6 +22,18 @@ export interface StreamStats {
   jitterMs: number | null; // from inbound-rtp jitter (seconds -> ms)
   framesDecoded: number;
   framesDropped: number;
+  // Never include RTP identifiers in an exported report.
+  sampleId: string;
+  packetsLost: number;
+  sent: {
+    width: number;
+    height: number;
+    frames: number;
+    bytes: number;
+    fps: number;
+    bitrateKbps: number;
+    codec: string;
+  } | null;
   packetsReceived: number;
   bytesReceived: number;
   relay: boolean; // true when either candidate of the nominated pair is type 'relay'
@@ -96,7 +108,13 @@ function isVideoInbound(stat: RawStat): boolean {
   return readNumber(stat.framesDecoded) !== null || readNumber(stat.frameWidth) !== null;
 }
 
-function pickVideoInbound(stats: RawStat[]): RawStat | null {
+function pickVideoInbound(stats: RawStat[], trackId?: string): RawStat | null {
+  if (trackId) {
+    const streams = stats.filter(isVideoInbound);
+    const match = streams.find((s) => s.trackIdentifier === trackId);
+    // Never label a different camera as the presented screen.
+    if (match || streams.some((s) => s.trackIdentifier) || streams.length > 1) return match ?? null;
+  }
   let best: RawStat | null = null;
   let bestScore = -1;
   for (const stat of stats) {
@@ -151,7 +169,7 @@ function pickCandidatePair(stats: RawStat[]): PairInfo {
   return {
     rttMs: rtt === null ? null : rtt * 1000,
     relay: localType === 'relay' || remoteType === 'relay',
-    candidateType: localType || remoteType || '',
+    candidateType: remoteType === 'relay' ? 'relay' : localType || remoteType || '',
   };
 }
 
@@ -167,6 +185,9 @@ function emptyStats(timestamp: number): StreamStats {
     jitterMs: null,
     framesDecoded: 0,
     framesDropped: 0,
+    sampleId: '',
+    packetsLost: 0,
+    sent: null,
     packetsReceived: 0,
     bytesReceived: 0,
     relay: false,
@@ -176,7 +197,11 @@ function emptyStats(timestamp: number): StreamStats {
 }
 
 /** Pure: fold one RTCStatsReport into a StreamStats, using `prev` for delta-derived fields. */
-export function sampleStreamStats(report: RTCStatsReport, prev: StreamStats | null): StreamStats {
+export function sampleStreamStats(
+  report: RTCStatsReport,
+  prev: StreamStats | null,
+  trackId?: string,
+): StreamStats {
   const timestamp = nowMs();
 
   try {
@@ -188,7 +213,22 @@ export function sampleStreamStats(report: RTCStatsReport, prev: StreamStats | nu
       if (id) byId.set(id, stat);
     }
 
-    const video = pickVideoInbound(stats);
+    const video = pickVideoInbound(stats, trackId);
+    const sender = stats.find(
+      (stat) =>
+        stat.type === 'outbound-rtp' &&
+        (stat.kind ?? stat.mediaType) === 'video' &&
+        (stat.framesEncoded !== undefined || stat.frameWidth !== undefined) &&
+        stat.active !== false,
+    );
+    const sampleId = [
+      video?.id,
+      video?.ssrc,
+      video?.trackIdentifier,
+      sender?.id,
+      sender?.ssrc,
+      sender?.mediaSourceId,
+    ].join(':');
     const pair = pickCandidatePair(stats);
 
     const mimeType = readString(video ? byId.get(readString(video.codecId))?.mimeType : '');
@@ -204,7 +244,7 @@ export function sampleStreamStats(report: RTCStatsReport, prev: StreamStats | nu
     const jitter = readNumber(video?.jitter);
 
     const elapsedMs = prev ? timestamp - prev.timestamp : 0;
-    const hasDelta = prev !== null && Number.isFinite(elapsedMs) && elapsedMs > 0;
+    const hasDelta = prev?.sampleId === sampleId && Number.isFinite(elapsedMs) && elapsedMs > 0;
 
     // fps: framesDecoded delta over the sample window, else the browser estimate.
     let fps = 0;
@@ -223,13 +263,8 @@ export function sampleStreamStats(report: RTCStatsReport, prev: StreamStats | nu
       bitrateKbps = deltaBytes > 0 ? (deltaBytes * 8) / elapsedMs : 0;
     }
 
-    // Loss needs the previous packetsLost. `StreamStats` deliberately omits it,
-    // so use a true delta only when the caller supplies a richer sample and
-    // otherwise fall back to the cumulative ratio for the same counters.
     let packetLossPct: number | null = null;
-    const prevLost = readNumber(
-      (prev as (StreamStats & { packetsLost?: number }) | null)?.packetsLost,
-    );
+    const prevLost = readNumber(prev?.packetsLost);
     if (hasDelta && prevLost !== null) {
       const deltaLost = packetsLost - prevLost;
       const deltaReceived = packetsReceived - (prev?.packetsReceived ?? 0);
@@ -244,7 +279,31 @@ export function sampleStreamStats(report: RTCStatsReport, prev: StreamStats | nu
       packetLossPct = total > 0 ? clampPct((packetsLost / total) * 100) : null;
     }
 
+    const frames = readNumber(sender?.framesEncoded) ?? 0;
+    const bytes = readNumber(sender?.bytesSent) ?? 0;
+    const previousSender = hasDelta ? prev?.sent : null;
+    const sent = sender
+      ? {
+          width: readNumber(sender.frameWidth) ?? 0,
+          height: readNumber(sender.frameHeight) ?? 0,
+          codec: readString(byId.get(readString(sender.codecId))?.mimeType).replace(
+            /^video\//i,
+            '',
+          ),
+          frames,
+          bytes,
+          fps: previousSender
+            ? Math.max(0, ((frames - previousSender.frames) * 1000) / elapsedMs)
+            : (readNumber(sender.framesPerSecond) ?? 0),
+          bitrateKbps: previousSender
+            ? Math.max(0, ((bytes - previousSender.bytes) * 8) / elapsedMs)
+            : 0,
+        }
+      : null;
     return {
+      sampleId,
+      packetsLost,
+      sent,
       codec,
       width,
       height,

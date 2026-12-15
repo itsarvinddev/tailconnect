@@ -1373,6 +1373,7 @@ func (s *PionPeerSession) Stats() QualityStats {
 		st.QualityProfile = profile.Name
 		st.TargetFPS = profile.TargetFPS
 		st.BitrateKbps = profile.BitrateKbps
+		st.bitrateIsTarget = true
 		return st
 	}
 
@@ -1449,6 +1450,7 @@ func (s *PionPeerSession) Stats() QualityStats {
 	st.TargetFPS = profile.TargetFPS
 	if st.BitrateKbps == 0 && st.SendBitrateKbps == 0 {
 		st.BitrateKbps = profile.BitrateKbps
+		st.bitrateIsTarget = true
 	}
 	return st
 }

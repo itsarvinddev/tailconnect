@@ -83,7 +83,12 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			return s.handleBidirectionalInput(ctx, roomID, peerID, *msg.Input, true)
 		case "quality_request":
 			if st, ok := s.rtc.StatsForPeer(roomID, peerID); ok {
-				ps := toProtocolPeerStats(st)
+				ps := s.viewerQualityStats(roomID, st)
+				if peerID == rtc.HostMeetPeerID {
+					// The host's camera uploader connects to its own daemon. The
+					// meaningful bottleneck is on the far side of that daemon.
+					ps.CameraAudience = cameraAudienceLimit(s.rtc.ViewerStatsForRoom(roomID))
+				}
 				granted := s.inputGuard.CanInject(peerID)
 				s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
 					Kind:         "quality_stats",
@@ -94,7 +99,17 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			}
 		case "quality_override":
 			granted := peerID == hostParticipantID || s.inputGuard.CanInject(peerID)
-			if !granted {
+			if !granted && peerID != rtc.HostMeetPeerID {
+				// A view-only peer cannot change the encoder. Answer with the
+				// preset still in force so its picker does not show a choice
+				// that was never applied.
+				_, current, _, _ := s.roomQualityState(roomID)
+				s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
+					Kind:            "quality_override",
+					InputGranted:    &granted,
+					QualityOverride: current,
+					SentAt:          time.Now().UTC(),
+				})
 				break
 			}
 			applied := s.applyManualQualityOverride(roomID, msg.QualityOverride, time.Now())
@@ -163,19 +178,7 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			if !s.inputGuard.CanInject(peerID) && peerID != hostParticipantID && peerID != rtc.HostMeetPeerID {
 				return nil
 			}
-			s.captureMu.Lock()
-			if prefs.NativeResolution != nil {
-				v := *prefs.NativeResolution
-				s.streamNativeRes = &v
-			}
-			if c := strings.ToLower(strings.TrimSpace(prefs.PreferredCodec)); c == "auto" || c == "h265" || c == "h264" {
-				s.streamPrefCodec = c
-			}
-			if prefs.HDR != nil {
-				s.streamWantHDR = *prefs.HDR
-			}
-			s.captureMu.Unlock()
-			go s.reconcileStreamPreferences()
+			go s.reconcileStreamPreferences(roomID, prefs)
 		case "display_match":
 			if msg.DisplayMatch == nil {
 				return nil
@@ -295,8 +298,8 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				_ = kr.RequestKeyframe()
 			}
 		},
-		OnViewerCodecCaps: func(_, _ string, _ rtc.PeerCodecCaps) {
-			go s.reconcileStreamPreferences()
+		OnViewerCodecCaps: func(roomID, _ string, _ rtc.PeerCodecCaps) {
+			go s.reconcileStreamPreferences(roomID, nil)
 		},
 		OnChannelClose: s.releaseChannelInput,
 		OnChannelOpen: func(roomID, peerID string, label rtc.DataChannelLabel) {
@@ -319,6 +322,15 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				})
 				s.sendCursorShapeOnJoin(context.Background(), roomID, peerID)
 				s.sendControlToPeer(context.Background(), roomID, peerID, s.currentStreamPrefsMessage(context.Background()))
+				// A joining or reconnecting viewer shows the preset in force.
+				if _, override, _, ok := s.roomQualityState(roomID); ok && override != "auto" {
+					s.sendControlToPeer(context.Background(), roomID, peerID, protocol.ControlMessage{
+						Kind:            "quality_override",
+						InputGranted:    &granted,
+						QualityOverride: override,
+						SentAt:          time.Now().UTC(),
+					})
+				}
 				s.sendRoomShareStateToPeer(context.Background(), roomID, peerID)
 			case rtc.ChannelChat:
 				// Replay room chat history so late-joining viewers see earlier host messages.
@@ -856,7 +868,7 @@ func (s *Server) handleRoomStats(w http.ResponseWriter, r *http.Request) {
 	peers := make([]protocol.PeerQualityStats, 0)
 	if s.rtc != nil {
 		for _, st := range s.rtc.StatsForRoom(roomID) {
-			peers = append(peers, toProtocolPeerStats(st))
+			peers = append(peers, s.viewerQualityStats(roomID, st))
 		}
 	}
 
@@ -1007,4 +1019,17 @@ func mustJSON(v any) string {
 		return "{}"
 	}
 	return string(raw)
+}
+
+func cameraAudienceLimit(audience []rtc.QualityStats) string {
+	result := ""
+	for _, peer := range audience {
+		if peer.RTTMillis >= 250 || peer.PacketLossRatio >= 0.05 {
+			return "poor"
+		}
+		if peer.RelayedViaDERP || peer.CandidateType == "relay" || peer.VideoBackpressured || peer.RTTMillis >= 120 || peer.PacketLossRatio >= 0.02 {
+			result = "limited"
+		}
+	}
+	return result
 }

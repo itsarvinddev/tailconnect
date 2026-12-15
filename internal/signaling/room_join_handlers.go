@@ -458,6 +458,10 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 			break
 		}
 	}
+	if s.captureBusy(room.ID) && !s.hostCaptureFor(room.ID) {
+		writeError(w, 409, "different_share", "the display is already shared in another window")
+		return
+	}
 	if room.ID == "" {
 		hostLabel := s.resolveHostDisplayName()
 		requirePIN := false
@@ -542,7 +546,7 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 	_, inReady, _ := input.ProbeInjector(s.injector)
 	retrying := false
 	if s.capturer != nil && !s.capturer.IsRunning() {
-		started := s.startDirectCapture(r.Context())
+		started := s.startDirectCapture(r.Context(), room.ID)
 		// A locked Mac usually has a sleeping display. The lease above woke
 		// it; give it a moment to come back before deciding there is
 		// nothing to capture, or the viewer gets a session with no screen.
@@ -550,7 +554,7 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 		for unlocking && !started && time.Now().Before(deadline) && r.Context().Err() == nil {
 			time.Sleep(unlockDisplayPoll)
 			s.invalidateCapturerDisplayCache()
-			started = s.startDirectCapture(r.Context())
+			started = s.startDirectCapture(r.Context(), room.ID)
 		}
 		if unlocking && !started && !capture.HasSession(s.capturer) {
 			// Answer now and keep trying: the display can take longer.
@@ -560,16 +564,20 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 	}
 
 	if directnet.IsDirectRequest(r) && !directnet.Authenticated(r) {
-		if capture.HasSession(s.capturer) && s.manager.ActiveRoomCount() == 0 {
+		s.localShareOpMu.Lock()
+		if s.hostCaptureFor(room.ID) && s.manager.ActiveRoomCount() == 0 {
 			_ = s.capturer.Stop()
 		}
+		s.localShareOpMu.Unlock()
 		writeError(w, 403, "direct_access_revoked", "the Direct Network session was revoked")
 		return
 	}
 	if tailcatp2p.IsTailcatRequest(r) && !tailcatp2p.Authenticated(r) {
-		if capture.HasSession(s.capturer) && s.manager.ActiveRoomCount() == 0 {
+		s.localShareOpMu.Lock()
+		if s.hostCaptureFor(room.ID) && s.manager.ActiveRoomCount() == 0 {
 			_ = s.capturer.Stop()
 		}
+		s.localShareOpMu.Unlock()
 		writeError(w, 403, "tailcat_access_revoked", "the Tailcat P2P session was revoked or rotated")
 		return
 	}
@@ -580,7 +588,7 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 	// A stream that is recovering (a display waking up, a locked session)
 	// is still this room's share. Reporting it as stopped would take every
 	// controller's grant away.
-	streaming := capture.HasSession(s.capturer)
+	streaming := s.hostCaptureFor(room.ID)
 	if streaming || !retrying {
 		s.setRoomScreenShare(r.Context(), room.ID, hostParticipantID, streaming, streaming && inReady)
 	}
@@ -616,7 +624,7 @@ var (
 
 // startDirectCapture starts the automatic share of a direct remote session
 // if the display can be captured now.
-func (s *Server) startDirectCapture(ctx context.Context) bool {
+func (s *Server) startDirectCapture(ctx context.Context, roomID string) bool {
 	caps := s.capturer.Capabilities(ctx)
 	if !caps.CaptureReady && caps.DisplayServer != "headless" {
 		return false
@@ -632,6 +640,7 @@ func (s *Server) startDirectCapture(ctx context.Context) bool {
 		s.captureMu.RUnlock()
 	}
 	return s.startCapture(protocol.StartCaptureRequest{
+		RoomID:           roomID,
 		DisplayID:        displayID,
 		TargetFPS:        60,
 		BitrateKbps:      20000,
@@ -654,13 +663,13 @@ func (s *Server) retryUnlockCapture(roomID, peerID string) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		started := capture.HasSession(s.capturer)
+		started := s.hostCaptureFor(roomID)
 		if !started {
 			if waker, ok := s.secureDesktop.(interface{ wake(context.Context) }); ok {
 				waker.wake(ctx)
 			}
 			s.invalidateCapturerDisplayCache()
-			started = s.startDirectCapture(ctx)
+			started = s.startDirectCapture(ctx, roomID)
 		}
 		if started {
 			_, inReady, _ := input.ProbeInjector(s.injector)

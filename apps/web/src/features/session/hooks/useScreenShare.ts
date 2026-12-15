@@ -9,8 +9,9 @@ import {
   useRef,
   useState,
 } from 'react';
-import { api, type LocalShareStatusResponse } from '../../../lib/api';
+import { ApiError, api, type LocalShareStatusResponse } from '../../../lib/api';
 import { localShareDisplay } from '../../../lib/displays';
+import { t } from '../../../lib/i18n';
 import { getApiBasePath } from '../../../lib/remoteTarget';
 import {
   type HostScreenShareState,
@@ -119,6 +120,10 @@ export function useScreenShare({
       const status = await api.getCaptureStatus();
       macDesktop = status.display_server === 'quartz';
       setNativeCapture(status);
+      if ((status.streaming || status.recovering) && status.room_id !== hostRoom.id) {
+        setNotice(t('call.shareElsewhere'));
+        return;
+      }
       if (status.streaming) {
         hostMeetRef.current?.announceScreenShare(true, inputReady);
         return;
@@ -134,6 +139,7 @@ export function useScreenShare({
         sharerRef.current?.stop();
         sharerRef.current = null;
         const started = await api.startCapture({
+          room_id: hostRoom.id,
           display_id: status.active_display_id || status.displays[0]?.id || 'display-0',
           target_fps: 60,
           bitrate_kbps: 20000,
@@ -150,6 +156,10 @@ export function useScreenShare({
       }
     } catch (err) {
       // If native capture fails (or Wayland portal picker wasn't available), fall back to browser picker when supported.
+      if (err instanceof ApiError && err.code === 'different_share') {
+        setNotice(t('call.shareElsewhere'));
+        return;
+      }
       if (macDesktop || typeof navigator.mediaDevices?.getDisplayMedia !== 'function') {
         setNotice(err instanceof Error ? err.message : 'Unable to start screen capture');
         return;
@@ -162,21 +172,41 @@ export function useScreenShare({
     } else if (macDesktop) {
       setNotice('The selected Mac display is unavailable. Check the display before sharing.');
     }
-  }, [hostRoom?.token, nativeStarting, startHostBrowserShare, inputReady, hostMeetRef, setNotice]);
+  }, [
+    hostRoom?.token,
+    nativeStarting,
+    startHostBrowserShare,
+    inputReady,
+    hostMeetRef,
+    setNotice,
+    hostRoom?.id,
+  ]);
 
   const stopHostScreenShare = useCallback(
     (announce = true) => {
       sharerRef.current?.stop();
       sharerRef.current = null;
-      void api
-        .stopCapture()
-        .then((next) => setNativeCapture(next))
-        .catch(() => {});
+      if (
+        (nativeCapture?.streaming || nativeCapture?.recovering) &&
+        nativeCapture.room_id === hostRoom?.id &&
+        hostRoom?.id
+      ) {
+        void api
+          .stopCapture(hostRoom.id)
+          .then(setNativeCapture)
+          .catch(() => {});
+      }
       if (announce) {
         hostMeetRef.current?.announceScreenShare(false, false);
       }
     },
-    [hostMeetRef],
+    [
+      hostMeetRef,
+      nativeCapture?.streaming,
+      nativeCapture?.recovering,
+      nativeCapture?.room_id,
+      hostRoom?.id,
+    ],
   );
 
   // Joined member (B) screen-share lifecycle: uses local Desktop App native
@@ -237,7 +267,7 @@ export function useScreenShare({
           participant_id: viewerParticipantId,
           token: viewerToken,
           display_id: displayId,
-          target_fps: 60,
+          target_fps: 120,
           audio_enabled: true,
         });
         setLocalDaemonStatus(started);
@@ -251,6 +281,10 @@ export function useScreenShare({
         }
       }
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'different_share') {
+        setNotice(t('call.shareElsewhere'));
+        return;
+      }
       if (macDesktop || typeof navigator.mediaDevices?.getDisplayMedia !== 'function') {
         setNotice(err instanceof Error ? err.message : 'Unable to start screen sharing');
         return;
@@ -276,6 +310,7 @@ export function useScreenShare({
     setNotice,
   ]);
 
+  const ownedShare = useRef(false);
   const stopPeerScreenShare = useCallback(
     (announce = true) => {
       peerSharerRef.current?.stop();
@@ -289,23 +324,45 @@ export function useScreenShare({
         }
         localInputWsRef.current = null;
       }
-      void api
-        .stopLocalShare()
-        .then((next) => setLocalDaemonStatus(next))
-        .catch(() => {});
-      void api.releaseLocalInput().catch(() => {});
-      void api.clearLocalOverlay().catch(() => {});
-      void api.setLocalOverlayHUD({ active: false }).catch(() => {});
+      if (ownedShare.current) {
+        ownedShare.current = false;
+        void api
+          .stopLocalShare(viewerRoomId, viewerParticipantId)
+          .then(setLocalDaemonStatus)
+          .catch(() => {});
+      }
       setControlRequests([]);
       if (announce) {
         rtcRef.current?.announceScreenShare(false, false);
       }
     },
-    [localInputWsRef, rtcRef, setControlRequests],
+    [localInputWsRef, rtcRef, setControlRequests, viewerRoomId, viewerParticipantId],
   );
 
-  const isHostSharingLocal = shareState.active || Boolean(nativeCapture?.streaming);
-  const isPeerSharingLocal = Boolean(localDaemonStatus?.active) || peerBrowserShareState.active;
+  const ownsHostCapture = !!(
+    isHost &&
+    hostRoom?.id &&
+    (nativeCapture?.streaming || nativeCapture?.recovering) &&
+    nativeCapture.room_id === hostRoom.id
+  );
+  const isHostSharingLocal = shareState.active || ownsHostCapture;
+  const ownsNativeShare = Boolean(
+    localDaemonStatus?.active &&
+      localDaemonStatus.room_id === viewerRoomId &&
+      localDaemonStatus.participant_id === viewerParticipantId,
+  );
+  ownedShare.current = ownsNativeShare;
+  useEffect(() => {
+    if (!ownsHostCapture && !ownsNativeShare) return;
+    const stop = () => {
+      if (ownsHostCapture && hostRoom?.id) void api.stopCapture(hostRoom.id).catch(() => {});
+      if (ownsNativeShare)
+        void api.stopLocalShare(viewerRoomId, viewerParticipantId).catch(() => {});
+    };
+    window.addEventListener('pagehide', stop);
+    return () => window.removeEventListener('pagehide', stop);
+  }, [ownsNativeShare, ownsHostCapture, hostRoom?.id, viewerRoomId, viewerParticipantId]);
+  const isPeerSharingLocal = ownsNativeShare || peerBrowserShareState.active;
   const isSharingScreen = isHost ? isHostSharingLocal : isPeerSharingLocal;
   isPeerSharingLocalRef.current = isPeerSharingLocal;
 
@@ -374,12 +431,10 @@ export function useScreenShare({
         }
         localInputWsRef.current = null;
       }
-      if (isPeerSharingLocalRef.current) {
-        void api.stopLocalShare().catch(() => {});
-        void api.releaseLocalInput().catch(() => {});
-      }
+      if (ownedShare.current)
+        void api.stopLocalShare(viewerRoomId, viewerParticipantId).catch(() => {});
     };
-  }, [localInputWsRef, isPeerSharingLocalRef]);
+  }, [localInputWsRef, viewerRoomId, viewerParticipantId]);
 
   const localSharePreviewStream = isHost ? hostPreviewStream : peerPreviewStream;
   useEffect(() => {
@@ -394,6 +449,10 @@ export function useScreenShare({
   const shareStarting = isHost ? nativeStarting : peerShareStarting;
 
   return {
+    ownsNativeShare,
+    getPublisherConnection: () =>
+      (isHost ? sharerRef : peerSharerRef).current?.getPeerConnection() ?? null,
+    setLocalDaemonStatus,
     nativeCapture,
     setNativeCapture,
     shareState,

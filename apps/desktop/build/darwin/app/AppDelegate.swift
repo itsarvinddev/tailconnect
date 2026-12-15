@@ -230,6 +230,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(self, name: "remoteKeyboard")
+        config.userContentController.add(self, name: "tailassistWindow")
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.navigationDelegate = self
@@ -239,17 +240,15 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         wv.allowsLinkPreview = false
         wv.setValue(false, forKey: "drawsBackground")
 
-        // The page runs under a transparent title bar, like a native Mac app:
-        // no title strip, the traffic lights sit over the sidebar, and the top
-        // 28 points still drag the window. The page keeps that strip clear
-        // (html[data-shell="mac"] in the web UI).
-        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        // Keep title-bar hit testing and edge resizing in AppKit, outside
+        // the web view. The same frame is used for compact call windows.
+        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
         let rect = NSRect(x: 0, y: 0, width: 1280, height: 820)
         let window = NSWindow(contentRect: rect, styleMask: style, backing: .buffered, defer: false)
         window.title = "TailAssist"
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.minSize = NSSize(width: 920, height: 600)
+        window.isMovable = true
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        window.minSize = NSSize(width: 480, height: 360)
         // Match the Pointer T canvas before the page paints.
         window.backgroundColor = NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -288,6 +287,10 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     // MARK: - Full Remote Keyboard Capture (bypasses NSMenu Cmd+C/V/X/A/Z/R/W/H/M interception)
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "tailassistWindow" {
+            handleWindowRequest(message)
+            return
+        }
         guard message.name == "remoteKeyboard" else { return }
         if let dict = message.body as? [String: Any], let active = dict["active"] as? Bool {
             if active {
@@ -369,6 +372,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
               let entry = viewerWindows.removeValue(forKey: ObjectIdentifier(window)) else { return }
+        transitioningWindows.remove(ObjectIdentifier(window))
         let wv = entry.webView
         if remoteKeyboardWebView === wv {
             remoteKeyboardWebView = nil
@@ -376,6 +380,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             lastMonitoredModifiers = []
         }
         wv.configuration.userContentController.removeScriptMessageHandler(forName: "remoteKeyboard")
+        wv.configuration.userContentController.removeScriptMessageHandler(forName: "tailassistWindow")
         wv.stopLoading()
         wv.navigationDelegate = nil
         wv.uiDelegate = nil
@@ -385,6 +390,59 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     }
 
     // MARK: - Session Viewer Windows
+
+    // Route both the green button and the session dock through AppKit.
+    // WKWebView element fullscreen would otherwise open a second Space.
+    private var transitioningWindows = Set<ObjectIdentifier>()
+
+    private func reportWindowState(_ window: NSWindow) {
+        guard let view = window.contentView as? WKWebView, isLoopbackHost(view.url?.host) else { return }
+        let full = window.styleMask.contains(.fullScreen)
+        view.evaluateJavaScript("window.dispatchEvent(new CustomEvent('tailassist-fullscreen',{detail:\(full)}))", completionHandler: nil)
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        if let w = notification.object as? NSWindow { transitioningWindows.insert(ObjectIdentifier(w)) }
+    }
+
+    func windowWillExitFullScreen(_ notification: Notification) {
+        windowWillEnterFullScreen(notification)
+    }
+
+    private func finishTransition(_ window: NSWindow) {
+        transitioningWindows.remove(ObjectIdentifier(window))
+        reportWindowState(window)
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        if let w = notification.object as? NSWindow { finishTransition(w) }
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        if let w = notification.object as? NSWindow { finishTransition(w) }
+    }
+
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { finishTransition(window) }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { finishTransition(window) }
+
+    private func handleWindowRequest(_ message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame,
+              let dict = message.body as? [String: Any], let action = dict["action"] as? String,
+              let wv = message.webView, isLoopbackHost(wv.url?.host),
+              let window = wv.window else { return }
+        switch action {
+        case "state":
+            reportWindowState(window)
+        case "toggleFullscreen":
+            guard !transitioningWindows.contains(ObjectIdentifier(window)) else { return }
+            window.toggleFullScreen(nil)
+        case "focus":
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        default: break
+        }
+    }
 
     /// Opens a separate window for one remote session. Only loopback dashboard URLs are accepted.
     private func openViewerWindow(url: URL, title: String) -> Bool {
@@ -399,6 +457,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(self, name: "remoteKeyboard")
+        config.userContentController.add(self, name: "tailassistWindow")
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.navigationDelegate = self
@@ -406,14 +465,14 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         wv.allowsBackForwardNavigationGestures = false
         wv.setValue(false, forKey: "drawsBackground")
 
-        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900), styleMask: style, backing: .buffered, defer: false)
         window.title = title.isEmpty ? "TailAssist" : title
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
+        window.isMovable = true
+        window.collectionBehavior.insert(.fullScreenPrimary)
         window.isRestorable = false
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 640, height: 400)
+        window.minSize = NSSize(width: 380, height: 260)
         window.backgroundColor = NSColor(srgbRed: 3.0 / 255, green: 10.0 / 255, blue: 23.0 / 255, alpha: 1.0)
         window.delegate = self
         window.contentView = wv

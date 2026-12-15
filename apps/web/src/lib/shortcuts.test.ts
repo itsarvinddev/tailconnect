@@ -18,7 +18,7 @@ describe('session keyboard shortcut resolver', () => {
     expect(resolveSessionShortcut({ key: 'f' }, hostIdle)).toBe('toggle_fullscreen');
     expect(resolveSessionShortcut({ key: '?' }, hostIdle)).toBe('toggle_help');
     expect(resolveSessionShortcut({ key: 'h' }, viewerIdle)).toBe('toggle_hud');
-    expect(resolveSessionShortcut({ key: 'h' }, hostIdle)).toBeNull();
+    expect(resolveSessionShortcut({ key: 'h' }, hostIdle)).toBe('toggle_hud');
   });
 
   test('never steals keys during remote HID control, text inputs, or modifier chords', () => {

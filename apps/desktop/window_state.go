@@ -27,8 +27,11 @@ func scaled(px, from, to int32) int32 {
 	return int32((int64(px)*int64(to) + int64(from)/2) / int64(from))
 }
 
-func minimumSize(dpi int32) (int32, int32) {
-	return scaled(920, 96, dpi), scaled(600, 96, dpi)
+func minimumSize(kind windowKind, dpi int32) (int32, int32) {
+	if kind == viewerWindow {
+		return scaled(380, 96, dpi), scaled(260, 96, dpi)
+	}
+	return scaled(480, 96, dpi), scaled(360, 96, dpi)
 }
 
 func (s windowState) valid() bool {
@@ -45,7 +48,7 @@ func placeWindow(kind windowKind, saved windowState, work windowRect, dpi int32)
 			s.Width, s.Height = 1440, 900
 		}
 	}
-	minW, minH := minimumSize(dpi)
+	minW, minH := minimumSize(kind, dpi)
 	s.Width = min(width, max(minW, scaled(s.Width, validDPI(s.DPI), dpi)))
 	s.Height = min(height, max(minH, scaled(s.Height, validDPI(s.DPI), dpi)))
 	s.DPI = dpi

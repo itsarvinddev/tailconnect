@@ -67,6 +67,8 @@ export interface FloatingControlDockProps {
   peopleBadge: number;
   filesBadge: number;
   qualityOverride: string;
+  canSetQuality?: boolean;
+  qualityTarget?: string;
   /** Shows "Match my screen" (the host still authorizes every request). */
   displayMatchAvailable?: boolean;
   displayMatchBusy?: boolean;
@@ -133,6 +135,8 @@ export function FloatingControlDock({
   peopleBadge,
   filesBadge,
   qualityOverride,
+  canSetQuality,
+  qualityTarget,
   displayMatchAvailable = false,
   displayMatchBusy = false,
   displayMatchRestorable = false,
@@ -260,7 +264,7 @@ export function FloatingControlDock({
           )}
           <Action
             icon={fullscreenActive ? Minimize2 : Maximize2}
-            label={t('session.fullscreen')}
+            label={t(fullscreenActive ? 'session.exitFullscreen' : 'session.fullscreen')}
             hint={t(fullscreenActive ? 'session.exitFullscreen' : 'session.fullscreen')}
             active={fullscreenActive}
             onClick={onFullscreen}
@@ -322,11 +326,12 @@ export function FloatingControlDock({
                   onClick={onToggleAudioMuted}
                 />
               )}
-              {!isHost && isSomeoneElseSharing && activeSharerId === 'p_host' && (
+              {(canSetQuality || (isSomeoneElseSharing && activeSharerId === 'p_host')) && (
                 <label className="flex flex-wrap items-center justify-between gap-2 px-4 py-1 text-ink-2">
                   {t('quality.label')}
                   <select
                     aria-label={t('quality.label')}
+                    disabled={!canSetQuality}
                     value={qualityOverride || 'auto'}
                     onChange={(e) => onQualityOverrideChange(e.target.value)}
                     className="rounded-full bg-inset px-3 text-sm text-ink"
@@ -339,6 +344,13 @@ export function FloatingControlDock({
                       </option>
                     ))}
                   </select>
+                  {(qualityTarget || !canSetQuality) && (
+                    <span className="basis-full text-xs text-ink-3">
+                      {[!canSetQuality && t('quality.byHost'), qualityTarget]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  )}
                 </label>
               )}
               {isSomeoneElseSharing && (

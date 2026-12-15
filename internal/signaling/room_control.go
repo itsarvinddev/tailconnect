@@ -156,7 +156,7 @@ func (s *Server) snapshotRoomShareState(roomID string) *protocol.RoomShareContro
 
 	// If the host is actively sharing (native capture or p_host_share) but
 	// roomCtrl wasn't explicitly set yet, reflect live host capture accurately.
-	if sharerID == "" && ((s.capturer != nil && s.capturer.IsRunning()) || (s.rtc != nil && s.rtc.RoomHasScreenPublisher(roomID))) {
+	if sharerID == "" && (s.hostCaptureFor(roomID) || (s.rtc != nil && s.rtc.RoomHasScreenPublisher(roomID))) {
 		_, inReady, _ := input.ProbeInjector(s.injector)
 		sharerID = hostParticipantID
 		canControl = inReady

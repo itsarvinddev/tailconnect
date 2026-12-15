@@ -16,6 +16,10 @@ const (
 	// adaptiveCaptureTuneInterval rate-limits native encoder restarts, which
 	// briefly interrupt the stream.
 	adaptiveCaptureTuneInterval = 10 * time.Second
+	// publisherRungRepeat is how often the rung in force is repeated to a
+	// browser publisher, so one that (re)started after the last change, or
+	// missed a message, does not stay on its starting rung.
+	publisherRungRepeat = 15 * time.Second
 	// hostRefreshCacheTTL bounds how often the display backend is queried for
 	// the shared display's refresh rate.
 	hostRefreshCacheTTL = 30 * time.Second
@@ -24,8 +28,44 @@ const (
 // adaptiveRoomState holds one room's ladder hysteresis plus its last applied
 // rung and the display refresh bucket each viewer reported.
 type adaptiveRoomState struct {
-	state         rtc.AdaptiveState
-	viewerRefresh map[string]int
+	state           rtc.AdaptiveState
+	viewerRefresh   map[string]int
+	publisherSentAt time.Time
+	// publisherID is the publisher the rung was last sent to. A new sharer
+	// is told the rung at once instead of at the next repeat.
+	publisherID string
+}
+
+// publisherRungPayload is the rung message for a screen publisher. A browser
+// applies the protocol fields. A member's publisher can also be their desktop
+// app, which captures faster than a browser: it reads NativeProfile, the rung
+// before the browser frame rate limit, as the ceiling for its own ladder.
+type publisherRungPayload struct {
+	protocol.QualityOverridePayload
+	NativeProfile string `json:"native_profile,omitempty"`
+}
+
+// roomScreenPublisher returns the signaling ID of the remote publisher that
+// feeds roomID's screen, or "" when the host's own capture (or nothing) does.
+// The room's share state names who is sharing: a joined member publishes as
+// p_share_<member>, from a browser or from their desktop app, and the host's
+// browser as p_host_share.
+func (s *Server) roomScreenPublisher(roomID string) string {
+	s.roomCtrlMu.RLock()
+	sharer := ""
+	if st := s.roomCtrl[roomID]; st != nil {
+		sharer = st.activeSharerID
+	}
+	s.roomCtrlMu.RUnlock()
+	if sharer != "" && sharer != hostParticipantID && s.hub != nil {
+		if id := rtc.PeerScreenPublisherPrefix + sharer; s.hub.HasParticipant(roomID, id) {
+			return id
+		}
+	}
+	if s.rtc != nil && s.rtc.RoomHasScreenPublisher(roomID) {
+		return rtc.HostScreenPublisherID
+	}
+	return ""
 }
 
 // startAdaptiveLoop begins periodic evaluation of the bandwidth ladder. It is a
@@ -93,8 +133,9 @@ func (s *Server) evaluateAdaptive() {
 	active := make(map[string]struct{})
 
 	var nativeTarget *rtc.VideoProfile
+	var nativeRoom string
 	congested := false
-	nativeCapturing := s.capturer != nil && s.capturer.IsRunning()
+	nativeCapturing := s.localShareCount.Load() == 0 && s.capturer != nil && s.capturer.IsRunning()
 
 	for _, roomID := range s.rtc.ActiveRoomIDs() {
 		active[roomID] = struct{}{}
@@ -103,34 +144,45 @@ func (s *Server) evaluateAdaptive() {
 		if len(stats) == 0 {
 			continue
 		}
-		publisher := s.rtc.RoomHasScreenPublisher(roomID)
+		publisherID := s.roomScreenPublisher(roomID)
+		publisher := publisherID != ""
 		if (nativeCapturing || publisher) && mediaPathCongested(stats) {
 			congested = true
 		}
-		// A browser publisher captures at most 30 fps, so a higher rung would
-		// only raise its bitrate ceiling.
+		// The host's browser publisher captures at most 60 fps, so a higher
+		// rung would only raise its bitrate ceiling.
 		refresh := rtc.RefreshHz60
-		if !publisher {
+		switch {
+		case rtc.IsPeerScreenPublisher(publisherID):
+			// A member may be sharing from the desktop app at up to 120 fps.
+			// Only the viewers' displays bound the rung: this computer's
+			// display is not the one being shared.
+			refresh = s.viewerRefreshCeiling(roomID, stats)
+		case !publisher:
 			refresh = s.roomRefreshCeiling(roomID, stats, now)
 		}
 		decision := s.decideAdaptiveWithRefresh(roomID, stats, refresh, now)
 		if publisher {
-			if decision.Changed {
-				s.sendPublisherQualityOverride(roomID, decision.Profile, now)
+			if decision.Changed || s.publisherRungDueFor(roomID, publisherID, now) {
+				s.sendPublisherRung(roomID, publisherID, decision.Profile, now)
 			}
 			continue
 		}
 
 		// A steady slow room still constrains the shared encoder. Recomputing
 		// every tick also retries a rate-limited tune and handles departures.
+		if !s.hostCaptureFor(roomID) {
+			continue
+		}
 		if nativeTarget == nil || rtc.ProfileRank(decision.Profile) < rtc.ProfileRank(*nativeTarget) {
 			profile := decision.Profile
 			nativeTarget = &profile
+			nativeRoom = roomID
 		}
 	}
 
 	if nativeTarget != nil {
-		s.tuneNativeCapture(*nativeTarget, now, false)
+		s.tuneNativeCaptureForRoom(nativeRoom, *nativeTarget, now, false)
 	}
 	s.syncPowerInhibit()
 	// Bulk file transfers share the uplink with the screen stream, so hand the
@@ -199,6 +251,16 @@ func (s *Server) noteViewerRefresh(roomID, peerID string, hz int) {
 // connected viewer's reported refresh. Viewers that reported nothing count as
 // 60 Hz, so rooms with older viewers keep the 60 fps top rung.
 func (s *Server) roomRefreshCeiling(roomID string, stats []rtc.QualityStats, now time.Time) int {
+	viewer := s.viewerRefreshCeiling(roomID, stats)
+	if viewer <= rtc.RefreshHz60 {
+		return rtc.RefreshHz60
+	}
+	return min(viewer, s.hostDisplayRefreshHz(now))
+}
+
+// viewerRefreshCeiling is the slowest connected viewer's reported refresh
+// bucket. Viewers that reported nothing count as 60 Hz.
+func (s *Server) viewerRefreshCeiling(roomID string, stats []rtc.QualityStats) int {
 	if len(stats) == 0 {
 		return rtc.RefreshHz60
 	}
@@ -216,10 +278,7 @@ func (s *Server) roomRefreshCeiling(roomID string, stats []rtc.QualityStats, now
 		viewer = min(viewer, hz)
 	}
 	s.adaptiveMu.Unlock()
-	if viewer <= rtc.RefreshHz60 {
-		return rtc.RefreshHz60
-	}
-	return min(viewer, s.hostDisplayRefreshHz(now))
+	return viewer
 }
 
 // hostDisplayRefreshHz returns the shared host display's refresh bucket,
@@ -254,35 +313,158 @@ func (s *Server) invalidateHostRefresh() {
 	s.hostRefreshMu.Unlock()
 }
 
+// pruneAdaptiveState drops ladder state for rooms without a viewer connection.
+// A manual preset survives while its room is still open, so a viewer that
+// reconnects (network change, sleep, ICE restart) keeps the chosen quality.
 func (s *Server) pruneAdaptiveState(active map[string]struct{}) {
+	var open map[string]struct{}
+	if s.manager != nil {
+		ids := s.manager.activeRoomIDs()
+		open = make(map[string]struct{}, len(ids))
+		for _, id := range ids {
+			open[id] = struct{}{}
+		}
+	}
 	s.adaptiveMu.Lock()
 	defer s.adaptiveMu.Unlock()
-	for roomID := range s.adaptive {
-		if _, ok := active[roomID]; !ok {
-			delete(s.adaptive, roomID)
+	for roomID, state := range s.adaptive {
+		if _, ok := active[roomID]; ok {
+			continue
 		}
+		if _, stillOpen := open[roomID]; stillOpen && state.state.OverrideName() != "auto" {
+			// Viewer display reports belong to connections that are gone.
+			state.viewerRefresh = nil
+			continue
+		}
+		delete(s.adaptive, roomID)
 	}
 }
 
-// sendPublisherQualityOverride asks the host browser publisher to move to a
+// roomQualityState reports the rung in force for a room, its override mode
+// ("auto" or a preset) and whether the path is holding a preset below its rung.
+func (s *Server) roomQualityState(roomID string) (profile rtc.VideoProfile, override string, bounded, ok bool) {
+	s.adaptiveMu.Lock()
+	defer s.adaptiveMu.Unlock()
+	state, found := s.adaptive[roomID]
+	if !found {
+		return rtc.VideoProfile{}, "auto", false, false
+	}
+	return state.state.Current(), state.state.OverrideName(), state.state.Bounded(), true
+}
+
+// viewerQualityStats turns a peer's transport stats into what the viewer is
+// shown: the rung, frame rate and preset actually applied to the room's
+// encoder, not a per-peer guess from the network alone.
+func (s *Server) viewerQualityStats(roomID string, st rtc.QualityStats) protocol.PeerQualityStats {
+	ps := toProtocolPeerStats(st)
+	profile, override, bounded, ok := s.roomQualityState(roomID)
+	ps.QualityOverride = override
+	if !ok {
+		return ps
+	}
+	ps.QualityProfile = profile.Name
+	ps.TargetFPS = profile.TargetFPS
+	ps.QualityBounded = bounded
+	publisherID := s.roomScreenPublisher(roomID)
+	if publisherID == rtc.HostScreenPublisherID && ps.TargetFPS > rtc.RefreshHz60 {
+		ps.TargetFPS = rtc.RefreshHz60
+		ps.QualityBounded = true
+	}
+	// The native encoder is shared by every room, so its live request is the
+	// frame rate on the wire when it differs from this room's rung.
+	if s.rtc != nil && publisherID == "" && s.hostCaptureFor(roomID) {
+		s.captureMu.RLock()
+		if fps := s.captureReq.TargetFPS; fps > 0 {
+			if fps != ps.TargetFPS || s.rejectedCaptureProfile == profile.Name {
+				ps.QualityBounded = true
+			}
+			ps.TargetFPS = fps
+		}
+		s.captureMu.RUnlock()
+	}
+	return ps
+}
+
+// publisherRungDue reports whether the room's screen publisher has not been
+// told its rung for publisherRungRepeat.
+func (s *Server) publisherRungDue(roomID string, now time.Time) bool {
+	return s.publisherRungDueFor(roomID, s.roomScreenPublisherOrHost(roomID), now)
+}
+
+func (s *Server) publisherRungDueFor(roomID, publisherID string, now time.Time) bool {
+	s.adaptiveMu.Lock()
+	defer s.adaptiveMu.Unlock()
+	state, ok := s.adaptive[roomID]
+	if !ok {
+		return false
+	}
+	// Another publisher took over since the last message (a member started
+	// sharing, or the share returned to the host): it has never been told.
+	if state.publisherID != "" && state.publisherID != publisherID {
+		return true
+	}
+	return now.Sub(state.publisherSentAt) >= publisherRungRepeat
+}
+
+func (s *Server) roomScreenPublisherOrHost(roomID string) string {
+	if id := s.roomScreenPublisher(roomID); id != "" {
+		return id
+	}
+	return rtc.HostScreenPublisherID
+}
+
+// sendPublisherQualityOverride asks the room's screen publisher to move to a
 // different encoder rung. It is advisory: an older publisher simply ignores it.
 func (s *Server) sendPublisherQualityOverride(roomID string, profile rtc.VideoProfile, now time.Time) {
-	payload, err := json.Marshal(protocol.QualityOverridePayload{
-		Profile:     profile.Name,
-		BitrateKbps: profile.BitrateKbps,
-		MaxWidth:    profile.MaxWidth,
-		MaxHeight:   profile.MaxHeight,
-		TargetFPS:   profile.TargetFPS,
-	})
+	s.sendPublisherRung(roomID, s.roomScreenPublisherOrHost(roomID), profile, now)
+}
+
+// browserPublisherRung is the rung a member's browser can use: it captures at
+// most 60 fps, so the 90 and 120 fps rungs would only raise its bitrate.
+func browserPublisherRung(profile rtc.VideoProfile) rtc.VideoProfile {
+	if profile.TargetFPS > rtc.RefreshHz60 {
+		return rtc.Profile4K60
+	}
+	return profile
+}
+
+// sendPublisherRung sends the room's rung to the publisher that is actually
+// sharing: the host's browser publisher or a member's p_share_ publisher.
+func (s *Server) sendPublisherRung(roomID, publisherID string, profile rtc.VideoProfile, now time.Time) {
+	if publisherID == "" {
+		return
+	}
+	message := publisherRungPayload{}
+	wire := profile
+	if rtc.IsPeerScreenPublisher(publisherID) {
+		// Whether a member publishes from a browser or the desktop app is
+		// not known here, so the message serves both.
+		message.NativeProfile = profile.Name
+		wire = browserPublisherRung(profile)
+	}
+	message.QualityOverridePayload = protocol.QualityOverridePayload{
+		Profile:     wire.Name,
+		BitrateKbps: wire.BitrateKbps,
+		MaxWidth:    wire.MaxWidth,
+		MaxHeight:   wire.MaxHeight,
+		TargetFPS:   wire.TargetFPS,
+	}
+	payload, err := json.Marshal(message)
 	if err != nil {
 		return
 	}
-	s.hub.SendTo(roomID, rtc.HostScreenPublisherID, protocol.SignalEnvelope{
+	s.adaptiveMu.Lock()
+	if state, ok := s.adaptive[roomID]; ok {
+		state.publisherSentAt = now
+		state.publisherID = publisherID
+	}
+	s.adaptiveMu.Unlock()
+	s.hub.SendTo(roomID, publisherID, protocol.SignalEnvelope{
 		Version:  protocol.Version,
 		Type:     protocol.SignalQualityOverride,
 		RoomID:   roomID,
 		SenderID: "p_host",
-		TargetID: rtc.HostScreenPublisherID,
+		TargetID: publisherID,
 		SentAt:   now.UTC(),
 		Payload:  payload,
 	})
@@ -307,6 +489,16 @@ func (s *Server) hasAnyActiveRemoteControl() bool {
 // during active remote control to prevent 1-2s video/input freezes; explicit
 // manual quality overrides still apply immediately.
 func (s *Server) tuneNativeCapture(profile rtc.VideoProfile, now time.Time, manual bool) {
+	s.tuneNativeCaptureForRoom(s.hostCaptureRoom(), profile, now, manual)
+}
+
+func (s *Server) tuneNativeCaptureForRoom(roomID string, profile rtc.VideoProfile, now time.Time, manual bool) {
+
+	s.localShareOpMu.Lock()
+	defer s.localShareOpMu.Unlock()
+	if !s.hostCaptureFor(roomID) {
+		return
+	}
 	if s.capturer == nil || !s.capturer.IsRunning() {
 		return
 	}
@@ -314,7 +506,11 @@ func (s *Server) tuneNativeCapture(profile rtc.VideoProfile, now time.Time, manu
 	s.captureMu.RLock()
 	req := s.captureReq
 	allowTest := s.captureAllowTest
+	rejected := s.rejectedCaptureProfile == profile.Name
 	s.captureMu.RUnlock()
+	if rejected && !manual {
+		return
+	}
 	// Keep an explicitly requested calibration stream at the requested rate.
 	// An automatic rung change would restart ffmpeg and skew the sample.
 	// Implicit headless fallback and manual overrides still use the ladder.
@@ -374,11 +570,12 @@ func (s *Server) tuneNativeCapture(profile rtc.VideoProfile, now time.Time, manu
 		return
 	}
 
-	req.BitrateKbps = profile.BitrateKbps
-	req.TargetFPS = profile.TargetFPS
-	req.MaxWidth = targetMaxW
-	req.MaxHeight = targetMaxH
-	_ = s.startCapture(req, allowTest)
+	next := req
+	next.BitrateKbps = profile.BitrateKbps
+	next.TargetFPS = profile.TargetFPS
+	next.MaxWidth = targetMaxW
+	next.MaxHeight = targetMaxH
+	s.restartCaptureAtProfile(req, next, allowTest, profile.Name)
 }
 
 // adaptiveSnapshot reports the rung currently applied to a room (host-only
@@ -397,15 +594,21 @@ func (s *Server) adaptiveSnapshot(roomID string) (rtc.VideoProfile, bool) {
 // ("auto", "ultra", "high", "balanced", "saver", "low", "clarity") to the room's adaptive state
 // and immediately updates the active browser publisher or native capturer.
 func (s *Server) applyManualQualityOverride(roomID, requested string, now time.Time) string {
+	// Live path stats let a preset start at the rung a relay or congested
+	// link can carry. Collect them before taking the ladder lock.
+	var path []rtc.QualityStats
+	if s.rtc != nil {
+		path = s.rtc.ViewerStatsForRoom(roomID)
+	}
 	s.adaptiveMu.Lock()
-	decision, applied := s.adaptiveRoomLocked(roomID).state.SetOverride(requested, now)
+	decision, applied := s.adaptiveRoomLocked(roomID).state.SetOverride(requested, now, path...)
 	s.adaptiveMu.Unlock()
 
 	if decision.Changed && s.rtc != nil {
-		if s.rtc.RoomHasScreenPublisher(roomID) {
-			s.sendPublisherQualityOverride(roomID, decision.Profile, now)
+		if publisherID := s.roomScreenPublisher(roomID); publisherID != "" {
+			s.sendPublisherRung(roomID, publisherID, decision.Profile, now)
 		} else {
-			s.tuneNativeCapture(decision.Profile, now, true)
+			s.tuneNativeCaptureForRoom(roomID, decision.Profile, now, true)
 		}
 	}
 	return applied

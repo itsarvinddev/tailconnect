@@ -25,3 +25,29 @@ test('the pre-rendered page includes every in-page navigation target', () => {
     expect(html).toContain(`id="${id}"`);
   }
 });
+
+test('every desktop build has an architecture-specific installer and portable alternative', () => {
+  const html = renderToStaticMarkup(
+    <App downloadVersion="0.2.17" releaseUrl="https://example.com/signup" />,
+  );
+  expect(html).toContain('href="#get"');
+  expect(html).toContain('Try interactive demo');
+  expect(html).not.toContain('private preview');
+  expect(html).toContain('href="/downloads/SHA256SUMS.txt"');
+  const packages = Array.from(
+    html.matchAll(/href="\/downloads\/tailassist_0\.2\.17_([^"]+)"/g),
+    ([, name]) => name,
+  );
+  expect(packages.sort()).toEqual(
+    [
+      'darwin_universal.dmg',
+      'darwin_universal.app.tar.gz',
+      ...['amd64', 'arm64'].flatMap((arch) => [
+        `windows_${arch}-setup.exe`,
+        `windows_${arch}.zip`,
+        `linux_${arch}.deb`,
+        `linux_${arch}.tar.gz`,
+      ]),
+    ].sort(),
+  );
+});

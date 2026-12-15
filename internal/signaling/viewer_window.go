@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -32,9 +33,41 @@ const (
 
 type viewerTicket struct {
 	value   string
-	target  string
-	label   string
+	entry   viewerTicketEntry
 	expires time.Time
+}
+
+// viewerTicketEntry is what a ticket opens: a tailnet peer (Target) for
+// Remote Access, one of this machine's own meeting rooms (RoomID), or a
+// meeting on another machine that the new window joins itself (Join).
+// Exactly one of the three is set.
+type viewerTicketEntry struct {
+	Target string
+	RoomID string
+	Label  string
+	// AutoShare asks a meeting room window to start sharing this screen once.
+	AutoShare bool
+	Join      *viewerJoin
+}
+
+// viewerJoin is a meeting join handed to a dedicated window. The window, not
+// the dashboard, performs the join, so exactly one participant is created and
+// the PIN or invite token travels only through this one-time, in-memory,
+// loopback-only ticket (never the window URL, logs or browser storage).
+type viewerJoin struct {
+	// Kind is "target" (a host, with an optional PIN), "tailcat" (a Tailcat
+	// address, with an optional PIN or room invite) or "invite" (a room invite
+	// link already resolved to a local proxy prefix).
+	Kind        string `json:"kind"`
+	Target      string `json:"target,omitempty"`
+	Address     string `json:"address,omitempty"`
+	ProxyPrefix string `json:"proxy_prefix,omitempty"`
+	RoomID      string `json:"room_id,omitempty"`
+	Token       string `json:"token,omitempty"`
+	PIN         string `json:"pin,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
+	// HostLabel names the remote machine in the joined session's UI.
+	HostLabel string `json:"host_label,omitempty"`
 }
 
 // viewerTicketStore holds one-time viewer window tickets in memory, oldest first.
@@ -56,6 +89,10 @@ func (v *viewerTicketStore) pruneLocked(now time.Time) {
 }
 
 func (v *viewerTicketStore) issue(target, label string) (string, error) {
+	return v.issueEntry(viewerTicketEntry{Target: target, Label: label})
+}
+
+func (v *viewerTicketStore) issueEntry(entry viewerTicketEntry) (string, error) {
 	raw := make([]byte, viewerTicketBytes)
 	if _, err := rand.Read(raw); err != nil {
 		return "", err
@@ -70,8 +107,7 @@ func (v *viewerTicketStore) issue(target, label string) (string, error) {
 	}
 	v.tickets = append(v.tickets, viewerTicket{
 		value:   value,
-		target:  target,
-		label:   label,
+		entry:   entry,
 		expires: now.Add(viewerTicketTTL),
 	})
 	return value, nil
@@ -80,6 +116,11 @@ func (v *viewerTicketStore) issue(target, label string) (string, error) {
 // consume returns and removes the ticket's target and label. Every
 // outstanding ticket is compared in constant time.
 func (v *viewerTicketStore) consume(value string) (target, label string, ok bool) {
+	entry, ok := v.consumeEntry(value)
+	return entry.Target, entry.Label, ok
+}
+
+func (v *viewerTicketStore) consumeEntry(value string) (viewerTicketEntry, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.pruneLocked(v.now())
@@ -90,15 +131,18 @@ func (v *viewerTicketStore) consume(value string) (target, label string, ok bool
 		}
 	}
 	if match < 0 {
-		return "", "", false
+		return viewerTicketEntry{}, false
 	}
 	t := v.tickets[match]
 	v.tickets = slices.Delete(v.tickets, match, match+1)
-	return t.target, t.label, true
+	return t.entry, true
 }
 
-func (v *viewerTicketStore) revoke(value string) {
-	_, _, _ = v.consume(value)
+// revoke withdraws a ticket and reports whether it was still unused. False
+// means the window already exchanged it, so the window is open and running.
+func (v *viewerTicketStore) revoke(value string) bool {
+	_, ok := v.consumeEntry(value)
+	return ok
 }
 
 func (v *viewerTicketStore) outstanding() int {
@@ -164,8 +208,11 @@ func sanitizeViewerLabel(raw, fallback string) string {
 }
 
 type viewerWindowRequest struct {
-	Target string `json:"target"`
-	Label  string `json:"label"`
+	Target    string      `json:"target,omitempty"`
+	RoomID    string      `json:"room_id,omitempty"`
+	AutoShare bool        `json:"auto_share,omitempty"`
+	Join      *viewerJoin `json:"join,omitempty"`
+	Label     string      `json:"label"`
 }
 
 type viewerWindowResponse struct {
@@ -178,13 +225,120 @@ type viewerTicketRequest struct {
 }
 
 type viewerTicketResponse struct {
-	Target string `json:"target"`
-	Label  string `json:"label"`
+	Target    string      `json:"target"`
+	RoomID    string      `json:"room_id,omitempty"`
+	AutoShare bool        `json:"auto_share,omitempty"`
+	Join      *viewerJoin `json:"join,omitempty"`
+	Label     string      `json:"label"`
 }
 
-// handleViewerWindow asks the desktop shell to open the session for one of
-// this machine's tailnet peers in a separate viewer window. The page in that
-// window learns the target only by exchanging the one-time ticket.
+var (
+	viewerJoinIDPattern      = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+	viewerJoinTokenPattern   = regexp.MustCompile(`^[A-Za-z0-9_.~-]{1,512}$`)
+	viewerJoinPINPattern     = regexp.MustCompile(`^[0-9]{6}$`)
+	viewerJoinTailcatPattern = regexp.MustCompile(`^tc[A-Za-z0-9_-]{20,256}$`)
+)
+
+const viewerTailcatProxyPrefix = "/api/tailcat/proxy"
+
+var errViewerJoin = errors.New("join request is not valid")
+
+// validateViewerJoin checks a join handed to a dedicated window. Errors never
+// echo the request, which may carry a PIN or an invite token.
+func validateViewerJoin(raw *viewerJoin) (*viewerJoin, error) {
+	j := viewerJoin{
+		Kind:        strings.TrimSpace(raw.Kind),
+		Target:      strings.TrimSpace(raw.Target),
+		Address:     strings.TrimSpace(raw.Address),
+		ProxyPrefix: strings.TrimSpace(raw.ProxyPrefix),
+		RoomID:      strings.TrimSpace(raw.RoomID),
+		Token:       strings.TrimSpace(raw.Token),
+		PIN:         strings.TrimSpace(raw.PIN),
+		DisplayName: sanitizeViewerLabel(raw.DisplayName, ""),
+		HostLabel:   sanitizeViewerLabel(raw.HostLabel, ""),
+	}
+	if j.PIN != "" && !viewerJoinPINPattern.MatchString(j.PIN) {
+		return nil, errViewerJoin
+	}
+	if (j.RoomID != "" && !viewerJoinIDPattern.MatchString(j.RoomID)) ||
+		(j.Token != "" && !viewerJoinTokenPattern.MatchString(j.Token)) {
+		return nil, errViewerJoin
+	}
+	switch j.Kind {
+	case "target":
+		if j.Target == "" || len(j.Target) > 512 || j.Address != "" || j.ProxyPrefix != "" ||
+			j.RoomID != "" || j.Token != "" || j.DisplayName != "" || j.HostLabel != "" {
+			return nil, errViewerJoin
+		}
+		for _, r := range j.Target {
+			if unicode.IsSpace(r) || unicode.IsControl(r) {
+				return nil, errViewerJoin
+			}
+		}
+	case "tailcat":
+		if !viewerJoinTailcatPattern.MatchString(j.Address) || j.Target != "" ||
+			j.ProxyPrefix != "" || (j.RoomID == "") != (j.Token == "") || j.DisplayName != "" {
+			return nil, errViewerJoin
+		}
+	case "invite":
+		if j.RoomID == "" || j.Token == "" || j.Target != "" || j.Address != "" ||
+			!validViewerProxyPrefix(j.ProxyPrefix) {
+			return nil, errViewerJoin
+		}
+	default:
+		return nil, errViewerJoin
+	}
+	return &j, nil
+}
+
+// validViewerProxyPrefix accepts this origin (""), the Tailcat tunnel or a
+// remote-host prefix of exactly /api/remote/{scheme}/{host[:port]}.
+func validViewerProxyPrefix(prefix string) bool {
+	if prefix == "" || prefix == viewerTailcatProxyPrefix {
+		return true
+	}
+	rest, ok := strings.CutPrefix(prefix, "/api/remote/")
+	if !ok {
+		return false
+	}
+	parts := strings.Split(rest, "/")
+	if len(parts) != 2 {
+		return false
+	}
+	_, _, _, err := validateRemoteTarget(parts[0], parts[1])
+	return err == nil
+}
+
+// viewerJoinLabel keeps the window title free of the join's secrets.
+func viewerJoinLabel(raw string, j *viewerJoin) string {
+	fallback := "TailAssist"
+	if j.Kind == "target" {
+		fallback = sanitizeViewerLabel(j.Target, fallback)
+	}
+	label := sanitizeViewerLabel(raw, fallback)
+	if (j.Token != "" && strings.Contains(label, j.Token)) || (j.PIN != "" && strings.Contains(label, j.PIN)) {
+		return fallback
+	}
+	return label
+}
+
+// validateViewerRoom accepts only an open meeting room hosted by this machine.
+func (s *Server) validateViewerRoom(raw string) (string, string, error) {
+	roomID := strings.TrimSpace(raw)
+	if roomID == "" || len(roomID) > 128 || s.manager == nil {
+		return "", "", errors.New("room is not open on this machine")
+	}
+	room, err := s.manager.GetRoom(roomID)
+	if err != nil || room.Closed {
+		return "", "", errors.New("room is not open on this machine")
+	}
+	return room.ID, room.Title, nil
+}
+
+// handleViewerWindow asks the desktop shell to open a session in a separate
+// window: Remote Access to one of this machine's tailnet peers, one of its own
+// meeting rooms, or a meeting join the window performs itself. The page in
+// that window learns what to open only by exchanging the one-time ticket.
 func (s *Server) handleViewerWindow(w http.ResponseWriter, r *http.Request) {
 	if !s.requireLocalAdmin(w, r, true) {
 		return
@@ -194,17 +348,48 @@ func (s *Server) handleViewerWindow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	target, err := s.validateViewerTarget(r.Context(), req.Target)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_target", err.Error())
+	var entry viewerTicketEntry
+	kinds := 0
+	for _, set := range []bool{strings.TrimSpace(req.RoomID) != "", strings.TrimSpace(req.Target) != "", req.Join != nil} {
+		if set {
+			kinds++
+		}
+	}
+	switch {
+	case kinds > 1:
+		writeError(w, http.StatusBadRequest, "invalid_target", "give one of a target, a room or a join")
 		return
+	case req.AutoShare && strings.TrimSpace(req.RoomID) == "":
+		writeError(w, http.StatusBadRequest, "invalid_target", "auto_share applies only to a room")
+		return
+	case req.Join != nil:
+		join, err := validateViewerJoin(req.Join)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_join", err.Error())
+			return
+		}
+		entry = viewerTicketEntry{Join: join, Label: viewerJoinLabel(req.Label, join)}
+	case strings.TrimSpace(req.RoomID) != "":
+		roomID, title, err := s.validateViewerRoom(req.RoomID)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_room", err.Error())
+			return
+		}
+		entry = viewerTicketEntry{RoomID: roomID, AutoShare: req.AutoShare, Label: sanitizeViewerLabel(req.Label, sanitizeViewerLabel(title, "TailAssist"))}
+	default:
+		target, err := s.validateViewerTarget(r.Context(), req.Target)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_target", err.Error())
+			return
+		}
+		entry = viewerTicketEntry{Target: target, Label: sanitizeViewerLabel(req.Label, target)}
 	}
 	if s.openViewerWindow == nil {
 		writeJSON(w, http.StatusOK, viewerWindowResponse{Opened: false, Reason: viewerReasonNoShell})
 		return
 	}
-	label := sanitizeViewerLabel(req.Label, target)
-	ticket, err := s.viewerTickets.issue(target, label)
+	label := entry.Label
+	ticket, err := s.viewerTickets.issueEntry(entry)
 	if err != nil {
 		writeJSON(w, http.StatusOK, viewerWindowResponse{Opened: false, Reason: viewerReasonLaunchKO})
 		return
@@ -217,7 +402,13 @@ func (s *Server) handleViewerWindow(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), viewerOpenTimeout)
 	defer cancel()
 	if err := s.openViewerWindow(ctx, viewerURL, label); err != nil {
-		s.viewerTickets.revoke(ticket)
+		if !s.viewerTickets.revoke(ticket) {
+			// The window already exchanged its ticket, so it is open. Saying
+			// otherwise would make the dashboard run the session (or join the
+			// meeting) a second time.
+			writeJSON(w, http.StatusOK, viewerWindowResponse{Opened: true})
+			return
+		}
 		reason := viewerReasonLaunchKO
 		if errors.Is(err, ErrViewerWindowUnsupported) {
 			reason = viewerReasonNoShell
@@ -238,10 +429,16 @@ func (s *Server) handleViewerTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	target, label, ok := s.viewerTickets.consume(strings.TrimSpace(req.Ticket))
+	entry, ok := s.viewerTickets.consumeEntry(strings.TrimSpace(req.Ticket))
 	if !ok {
 		writeError(w, http.StatusNotFound, "viewer_ticket_not_found", "viewer ticket is unknown, expired or already used")
 		return
 	}
-	writeJSON(w, http.StatusOK, viewerTicketResponse{Target: target, Label: label})
+	writeJSON(w, http.StatusOK, viewerTicketResponse{
+		Target:    entry.Target,
+		RoomID:    entry.RoomID,
+		AutoShare: entry.AutoShare,
+		Join:      entry.Join,
+		Label:     entry.Label,
+	})
 }

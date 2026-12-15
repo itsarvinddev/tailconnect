@@ -38,7 +38,7 @@ export function ShortcutSheetDialog({ open, isHost, onClose }: ShortcutSheetDial
         { keys: ['R'], label: t('record.start') },
         { keys: ['S'], label: t('shot.capture') },
         { keys: ['F'], label: t('session.fullscreen') },
-        ...(!isHost ? [{ keys: ['H'], label: t('shortcuts.hud') }] : []),
+        { keys: ['H'], label: t('shortcuts.hud') },
       ],
     },
     {

@@ -7,7 +7,12 @@ import './session.css';
 
 const root = document.getElementById('root');
 if (root) {
-  const site = <App releaseUrl={import.meta.env.VITE_TAILASSIST_URL} />;
+  const site = (
+    <App
+      releaseUrl={import.meta.env.VITE_TAILASSIST_URL}
+      downloadVersion={import.meta.env.TAILASSIST_DOWNLOAD_VERSION}
+    />
+  );
   if (root.hasChildNodes()) hydrateRoot(root, site);
   else createRoot(root).render(site);
 }

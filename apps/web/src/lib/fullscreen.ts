@@ -80,21 +80,66 @@ export async function exitNativeFullscreen(doc: FullscreenDoc): Promise<boolean>
   return false;
 }
 
+export interface WindowGeometry {
+  innerWidth: number;
+  innerHeight: number;
+  screen: { width: number; height: number };
+  /** `matchMedia('(display-mode: fullscreen)').matches`. */
+  displayModeFullscreen?: boolean;
+}
+
+/**
+ * True when the window itself already covers the whole screen: the macOS
+ * green-button full screen, Windows F11 or a kiosk window. Element fullscreen
+ * on top of that opens a second fullscreen layer (a new Space on the Mac) and
+ * leaving it can drop the window out of its own full screen, so the stage
+ * uses immersive mode there instead. A maximized window does not count: the
+ * taskbar, dock or title bar keeps it smaller than the screen.
+ */
+export function windowFillsScreen(geo: WindowGeometry | null | undefined): boolean {
+  if (!geo) return false;
+  if (geo.displayModeFullscreen) return true;
+  const { width, height } = geo.screen ?? { width: 0, height: 0 };
+  if (!(width > 0 && height > 0)) return false;
+  return Math.abs(geo.innerWidth - width) <= 1 && Math.abs(geo.innerHeight - height) <= 1;
+}
+
+/** Reads the current window's geometry for windowFillsScreen. */
+export function currentWindowGeometry(): WindowGeometry | null {
+  if (typeof window === 'undefined') return null;
+  let displayModeFullscreen = false;
+  try {
+    displayModeFullscreen = window.matchMedia?.('(display-mode: fullscreen)').matches === true;
+  } catch {
+    displayModeFullscreen = false;
+  }
+  return {
+    innerWidth: window.innerWidth,
+    innerHeight: window.innerHeight,
+    screen: { width: window.screen?.width ?? 0, height: window.screen?.height ?? 0 },
+    displayModeFullscreen,
+  };
+}
+
 /**
  * Decides what a press of the fullscreen control does next.
  * - anything on  -> off
- * - off          -> native when the browser accepts it, else immersive
+ * - off          -> immersive when the window already fills the screen,
+ *                   else native when the browser accepts it, else immersive
  */
 export async function toggleFullscreen(
   current: FullscreenMode,
   target: FullscreenTarget | null | undefined,
   doc: FullscreenDoc,
+  opts: { windowFillsScreen?: boolean } = {},
 ): Promise<FullscreenMode> {
   if (current === 'native' || nativeFullscreenElement(doc)) {
     await exitNativeFullscreen(doc);
     return 'off';
   }
   if (current === 'immersive') return 'off';
+  if (!target) return 'off';
+  if (opts.windowFillsScreen) return 'immersive';
   if (await requestNativeFullscreen(target)) return 'native';
-  return target ? 'immersive' : 'off';
+  return 'immersive';
 }

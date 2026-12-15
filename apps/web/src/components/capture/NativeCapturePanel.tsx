@@ -10,7 +10,13 @@ import {
 import { t } from '../../lib/i18n';
 import { Button } from '../ui/Button';
 
-const FPS_OPTIONS = [15, 30, 60];
+const FPS_OPTIONS = [15, 30, 60, 120] as const;
+const PRESET_FOR_FPS: Record<number, string> = {
+  15: 'low',
+  30: 'balanced',
+  60: 'high',
+  120: 'ultra',
+};
 const CODEC_OPTIONS: Array<{ value: 'auto' | 'h264' | 'vp8'; label: string }> = [
   { value: 'auto', label: 'Auto' },
   { value: 'h264', label: 'H.264' },
@@ -22,12 +28,20 @@ const CODEC_OPTIONS: Array<{ value: 'auto' | 'h264' | 'vp8'; label: string }> = 
  * + PipeWire, X11, macOS AVFoundation, Windows DXGI/GDI) with proportional
  * multi-monitor selection and desktop audio loopback + echo exclusion controls.
  */
-export function NativeCapturePanel() {
+export function NativeCapturePanel({
+  roomId,
+  onChange,
+  onQualityChange,
+}: {
+  roomId: string;
+  onChange: (next: CaptureStatusResponse) => void;
+  onQualityChange: (profile: string) => void;
+}) {
   const [{ status, displayId }, setCapture] = useState<{
     status: CaptureStatusResponse | null;
     displayId: string;
   }>({ status: null, displayId: 'display-0' });
-  const [fps, setFps] = useState(30);
+  const [fps, setFps] = useState<number | null>(null);
   const [codec, setCodec] = useState<'auto' | 'h264' | 'vp8'>('auto');
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [excludeSelfAudio, setExcludeSelfAudio] = useState(true);
@@ -55,15 +69,16 @@ export function NativeCapturePanel() {
   const startWith = useCallback(
     async (
       targetDisplayId: string,
-      opts?: { resetPortalToken?: boolean; targetFps?: number; codec?: 'auto' | 'h264' | 'vp8' },
+      opts?: { resetPortalToken?: boolean; codec?: 'auto' | 'h264' | 'vp8' },
     ) => {
       if (busy) return;
       setBusy(true);
       setNotice(null);
-      const nextFps = opts?.targetFps ?? fps;
+      const nextFps = (status?.streaming ? status.target_fps : fps) ?? 60;
       const nextCodec = opts?.codec ?? codec;
       try {
         const next = await api.startCapture({
+          room_id: roomId,
           display_id: targetDisplayId,
           target_fps: nextFps,
           codec: nextCodec,
@@ -72,6 +87,9 @@ export function NativeCapturePanel() {
           allow_test_pattern: status?.display_server === 'headless',
           reset_portal_token: opts?.resetPortalToken ?? false,
         });
+        onChange(next);
+        if (next.streaming && fps !== null && !status?.streaming)
+          onQualityChange(PRESET_FOR_FPS[nextFps]);
         setCapture({ status: next, displayId: next.active_display_id ?? targetDisplayId });
         const picked = next.displays.find(
           (d) => d.id === (next.active_display_id ?? targetDisplayId),
@@ -87,7 +105,19 @@ export function NativeCapturePanel() {
         setBusy(false);
       }
     },
-    [audioEnabled, busy, codec, excludeSelfAudio, fps, status?.display_server],
+    [
+      audioEnabled,
+      busy,
+      codec,
+      excludeSelfAudio,
+      fps,
+      status?.display_server,
+      status?.streaming,
+      status?.target_fps,
+      roomId,
+      onQualityChange,
+      onChange,
+    ],
   );
 
   const stop = useCallback(async () => {
@@ -95,7 +125,8 @@ export function NativeCapturePanel() {
     setBusy(true);
     setNotice(null);
     try {
-      const next = await api.stopCapture();
+      const next = await api.stopCapture(roomId);
+      onChange(next);
       setCapture((prev) => ({ ...prev, status: next }));
       setNotice(t('call.captureStopped'));
     } catch (err) {
@@ -103,10 +134,12 @@ export function NativeCapturePanel() {
     } finally {
       setBusy(false);
     }
-  }, [busy]);
+  }, [busy, roomId, onChange]);
 
-  const streaming = status?.streaming ?? false;
-  const recovering = status?.recovering ?? false;
+  const other = !!((status?.streaming || status?.recovering) && status.room_id !== roomId);
+  const streaming = !other && !!status?.streaming;
+  const selectedFPS = streaming ? status?.target_fps : (fps ?? 60);
+  const recovering = !other && !!status?.recovering;
   const canStop = streaming || recovering;
   const isWayland = status?.display_server === 'wayland';
   const displays = status?.displays ?? [];
@@ -114,6 +147,11 @@ export function NativeCapturePanel() {
     !!displayId &&
     (status?.display_server !== 'quartz' || displays.some((d) => d.id === displayId));
   const layout = useMemo(() => computeMonitorLayout(displays), [displays]);
+
+  if (other)
+    return (
+      <p className="rounded-card bg-inset p-4 text-sm text-ink-2">{t('call.shareElsewhere')}</p>
+    );
 
   const handleTileClick = (id: string) => {
     setCapture((prev) => ({ ...prev, displayId: id }));
@@ -233,7 +271,7 @@ export function NativeCapturePanel() {
       {/* {t('hud.fps')} Segmented Control */}
       <div className="space-y-1.5">
         <span className="block text-[13px] text-ink-3">{t('hud.fps')}</span>
-        <div className="grid grid-cols-3 gap-1 rounded-full bg-inset p-1">
+        <div className="grid grid-cols-4 gap-1 rounded-full bg-inset p-1">
           {FPS_OPTIONS.map((option) => (
             <Button
               key={option}
@@ -241,11 +279,11 @@ export function NativeCapturePanel() {
               onClick={() => {
                 setFps(option);
                 if (streaming) {
-                  void startWith(displayId, { targetFps: option });
+                  onQualityChange(PRESET_FOR_FPS[option]);
                 }
               }}
-              aria-pressed={fps === option}
-              variant={fps === option ? 'quiet' : 'ghost'}
+              aria-pressed={selectedFPS === option}
+              variant={selectedFPS === option ? 'quiet' : 'ghost'}
               className="min-w-0 px-2! tabular-nums"
             >
               {option} fps

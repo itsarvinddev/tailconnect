@@ -41,6 +41,7 @@ export function RemoteScreenIndicators({
       {canControl && (annotationTool !== 'off' || dualCursorActive) && (
         <div
           data-touch-ui
+          data-chrome
           className="ta-glass absolute bottom-36 left-1/2 z-20 flex max-w-[96%] -translate-x-1/2 flex-wrap items-center gap-2 rounded-card p-2 text-sm"
         >
           {annotationTool !== 'off' && (

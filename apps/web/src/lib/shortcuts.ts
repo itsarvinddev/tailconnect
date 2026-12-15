@@ -30,7 +30,7 @@ export interface ShortcutContext {
   remoteControlActive: boolean;
   /** True when a modal dialog (e.g. shortcuts or QR) is open. */
   modalOpen: boolean;
-  /** True for host sessions (viewer-only HUD shortcut skipped). */
+  /** True for host sessions. */
   isHost: boolean;
 }
 
@@ -77,7 +77,7 @@ export function resolveSessionShortcut(
     case '3':
       return 'stage_spotlight';
     case 'h':
-      return ctx.isHost ? null : 'toggle_hud';
+      return 'toggle_hud';
     case 'f':
       return 'toggle_fullscreen';
     default:

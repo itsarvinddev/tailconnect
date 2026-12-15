@@ -45,6 +45,7 @@ export function DisplayMatchNotice({
   return (
     <div
       data-touch-ui="true"
+      data-chrome={offerVirtual || busy ? undefined : ''}
       role="status"
       onPointerDown={(e) => e.stopPropagation()}
       className="ta-glass absolute bottom-36 left-1/2 z-30 flex w-[min(92vw,520px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-card p-3 text-sm text-ink"

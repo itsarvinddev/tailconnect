@@ -39,6 +39,9 @@ type localShareStartRequest struct {
 	TargetFPS     int    `json:"target_fps,omitempty"`
 	BitrateKbps   int    `json:"bitrate_kbps,omitempty"`
 	AudioEnabled  *bool  `json:"audio_enabled,omitempty"`
+	// Quality is the sharer's preset ("auto", "ultra", "high", "balanced",
+	// "saver", "low", "clarity"). Empty means automatic.
+	Quality string `json:"quality,omitempty"`
 }
 
 type localShareStatusResponse struct {
@@ -56,6 +59,25 @@ type localShareStatusResponse struct {
 	InputHint     string                 `json:"input_hint,omitempty"`
 	CaptureReady  bool                   `json:"capture_ready"`
 	Displays      []protocol.DisplayInfo `json:"displays,omitempty"`
+	// Quality fields describe the rung on the encoder, from the conservative
+	// rung capture starts on. QualityBounded is true while a preset is not
+	// what the encoder runs.
+	QualityProfile  string  `json:"quality_profile,omitempty"`
+	QualityOverride string  `json:"quality_override,omitempty"`
+	QualityBounded  bool    `json:"quality_bounded,omitempty"`
+	TargetFPS       int     `json:"target_fps,omitempty"`
+	BitrateKbps     int     `json:"bitrate_kbps,omitempty"`
+	Relayed         bool    `json:"relayed,omitempty"`
+	RTTMillis       float64 `json:"rtt_ms,omitempty"`
+	// QualityPending is true while a chosen preset waits for the connection
+	// to be measured before capture restarts on it.
+	QualityPending bool `json:"quality_pending,omitempty"`
+	// QualityAdaptive is false on a capture backend that cannot be retuned
+	// while it runs: the encoder then changes rung only when the sharer picks
+	// a preset. It is absent until the first tune was attempted.
+	QualityAdaptive *bool `json:"quality_adaptive,omitempty"`
+	// QualityError is the reason the last quality change was not applied.
+	QualityError string `json:"quality_error,omitempty"`
 }
 
 // localScreenPublisher runs on a joined member's own local TailAssist Desktop
@@ -92,6 +114,12 @@ type localScreenPublisher struct {
 	lastErr    string
 	closeOnce  sync.Once
 	onClose    func()
+	quality    *localShareQuality
+	// captureOpts are the options capture runs with, callbacks included, so a
+	// quality restart feeds the same tracks. Guarded by localShareOpMu.
+	captureOpts capture.CaptureOptions
+	// path samples the uplink. ok is false until a candidate pair is in use.
+	path func() (st rtc.QualityStats, ok bool)
 }
 
 func (p *localScreenPublisher) setICEState(state string) {
@@ -142,10 +170,10 @@ func (p *localScreenPublisher) writeVideoFrame(frame capture.VideoFrame) {
 	packets := pktzr.Packetize(frame.Data, samples)
 	p.sampleMu.Unlock()
 
-	for _, pkt := range packets {
-		if err := track.WriteRTP(pkt); err != nil {
-			return
-		}
+	// A large frame written in one burst overruns a relay's queue; the loss
+	// then costs a keyframe, which is a larger burst still.
+	if err := rtc.WritePacedVideoRTP(track, packets, p.quality != nil && p.quality.relayed()); err != nil {
+		return
 	}
 	p.framesSent.Add(1)
 }
@@ -607,6 +635,24 @@ func (s *Server) buildLocalShareStatus(ctx context.Context) localShareStatusResp
 		resp.FramesSent = pub.framesSent.Load()
 		resp.ICEState = iceState
 		resp.Error = errStr
+		if pub.quality != nil {
+			q := pub.quality.snapshot()
+			resp.QualityOverride = q.override
+			resp.QualityBounded = q.bounded
+			resp.Relayed = q.path.RelayedViaDERP
+			resp.RTTMillis = q.path.RTTMillis
+			resp.QualityPending = q.pending
+			resp.QualityError = q.err
+			if q.liveTune != liveTuneUnknown {
+				adaptive := q.liveTune == liveTuneWorks
+				resp.QualityAdaptive = &adaptive
+			}
+			if q.live {
+				resp.QualityProfile = q.profile.Name
+				resp.TargetFPS = q.profile.TargetFPS
+				resp.BitrateKbps = q.profile.BitrateKbps
+			}
+		}
 	}
 	return resp
 }
@@ -618,12 +664,40 @@ func (s *Server) handleLocalShareStatus(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, s.buildLocalShareStatus(r.Context()))
 }
 
+// Legacy desktop clients omit both fields. Newer session windows scope every
+// operation so a late close or quality change cannot touch a newer share.
+type localShareOwner struct {
+	RoomID        string `json:"room_id,omitempty"`
+	ParticipantID string `json:"participant_id,omitempty"`
+}
+
+func (owner localShareOwner) matches(pub *localScreenPublisher) bool {
+	if owner.RoomID == "" && owner.ParticipantID == "" {
+		return true
+	}
+	return pub != nil && owner.RoomID == pub.roomID && owner.ParticipantID == pub.participantID
+}
+
 func (s *Server) handleLocalShareStop(w http.ResponseWriter, r *http.Request) {
 	if !requireLoopbackLocal(w, r) {
 		return
 	}
+	var owner localShareOwner
+	if r.ContentLength != 0 {
+		if err := decodeStrictJSON(r.Body, &owner); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+	}
 	s.localShareOpMu.Lock()
 	defer s.localShareOpMu.Unlock()
+	s.localShareMu.Lock()
+	matches := owner.matches(s.localShare)
+	s.localShareMu.Unlock()
+	if !matches {
+		writeError(w, http.StatusConflict, "different_share", "this window no longer owns the shared display")
+		return
+	}
 	s.stopLocalScreenPublisher()
 	if s.injector != nil {
 		_ = s.injectLocalMemberEvent(r.Context(), protocol.InputEvent{Kind: protocol.InputReleaseAll})
@@ -699,6 +773,13 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 	s.localShareOpMu.Lock()
 	defer s.localShareOpMu.Unlock()
 
+	s.localShareMu.Lock()
+	other := (s.localShare == nil && capture.HasSession(s.capturer)) || (s.localShare != nil && !(localShareOwner{req.RoomID, req.ParticipantID}).matches(s.localShare))
+	s.localShareMu.Unlock()
+	if other {
+		writeError(w, http.StatusConflict, "different_share", "the display is already shared in another window")
+		return
+	}
 	displayID := s.selectedCaptureDisplay(strings.TrimSpace(req.DisplayID))
 	displayID, err = capture.ResolveDisplayID(r.Context(), s.capturer, displayID)
 	if err != nil {
@@ -743,6 +824,17 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 		httpClient:    httpClient,
 		transport:     baseTransport,
 		iceState:      "connecting",
+		quality:       newLocalShareQuality(fps),
+	}
+	if req.Quality != "" {
+		pub.quality.setOverride(req.Quality, time.Now())
+	}
+	// Capture starts on a conservative rung: the requested frame rate is the
+	// ceiling the ladder climbs to once the path is measured, not a rate to
+	// hold on a backend that could never be tuned back down.
+	startRung := pub.quality.startProfile()
+	if req.BitrateKbps > 0 {
+		startRung.BitrateKbps = min(startRung.BitrateKbps, req.BitrateKbps)
 	}
 
 	firstCodecCh := make(chan string, 1)
@@ -762,11 +854,11 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 	pub.onClose = func() { s.localShareCount.Add(-1) }
 	s.refreshSecureDesktopLease()
 
-	capErr := s.capturer.Start(context.Background(), capture.CaptureOptions{
+	pub.captureOpts = capture.CaptureOptions{
 		DisplayID:        displayID,
-		TargetFPS:        fps,
+		TargetFPS:        startRung.TargetFPS,
 		Codec:            "auto",
-		BitrateKbps:      req.BitrateKbps,
+		BitrateKbps:      startRung.BitrateKbps,
 		AllowTestPattern: allowTest,
 		Audio: capture.AudioCaptureConfig{
 			Enabled:          audioEnabled,
@@ -793,6 +885,12 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 				preFramesMu.Unlock()
 				return
 			}
+			// The track was negotiated for the first frame's codec. A quality
+			// restart that came back on another one cannot use it.
+			if codec != pub.codec {
+				pub.setError("screen capture changed codec; stop and share again")
+				return
+			}
 			pub.writeVideoFrame(frame)
 		},
 		OnAudioFrame: func(frame capture.AudioFrame) {
@@ -800,12 +898,17 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 				pub.writeAudioFrame(frame)
 			}
 		},
-	})
+	}
+	capErr := s.capturer.Start(context.Background(), pub.captureOpts)
 	if capErr != nil {
 		pub.close(s.capturer)
 		writeError(w, http.StatusBadRequest, "capture_start_failed", capErr.Error())
 		return
 	}
+	pub.quality.markApplied(startRung)
+	// A preset above the starting rung is applied by the first ladder step
+	// with a measured path: tuned in place, or by one restart.
+	pub.quality.setPending(pub.quality.overrideName() != "auto")
 
 	// Wait briefly for the first captured video frame to determine exact codec.
 	detectedCodec := "vp8"
@@ -835,6 +938,7 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pub.pc = pc
+	pub.path = func() (rtc.QualityStats, bool) { return publisherPathStats(pc.GetStats()) }
 
 	streamID := "screen-" + req.ParticipantID
 	videoTrack, videoPktzr, err := rtc.NewScreenTrackForCodec(detectedCodec, "screen-video", streamID)
@@ -897,9 +1001,20 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			for _, pkt := range pkts {
-				switch pkt.(type) {
+				switch p := pkt.(type) {
 				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 					go requestLocalKeyframe()
+				case *rtcp.ReceiverReport:
+					// The host's receiver reports are the only loss signal
+					// this uplink has; they drive the encoder ladder.
+					for _, report := range p.Reports {
+						pub.quality.noteReceiverReport(report.FractionLost, time.Now())
+					}
+				case *rtcp.ReceiverEstimatedMaximumBitrate:
+					// The lowest bandwidth estimate among the viewers, which
+					// the host forwards. It is a measurement of the path, unlike
+					// this publisher's own send rate.
+					pub.quality.noteAvailableBitrate(p.Bitrate, time.Now())
 				}
 			}
 		}
@@ -959,6 +1074,19 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 				time.Sleep(450 * time.Millisecond)
 				requestLocalKeyframe()
 			}()
+			// Leave the starting rung as soon as the path can be measured
+			// instead of at the next tick. The nominated pair's statistics
+			// can trail the state change, hence the second attempt.
+			go func() {
+				for _, delay := range []time.Duration{0, time.Second} {
+					select {
+					case <-pubCtx.Done():
+						return
+					case <-time.After(delay):
+						pub.quality.wake()
+					}
+				}
+			}()
 		} else if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
 			pub.setError("screen share connection " + state.String())
 		}
@@ -996,6 +1124,7 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 	s.localShareMu.Unlock()
 
 	s.updateInputDisplayMapping(context.Background(), displayID)
+	go s.runLocalShareQuality(pub)
 
 	preFramesMu.Lock()
 	buffered := preFrames
@@ -1009,12 +1138,17 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 	// Background signaling reader for sdp_answer and remote ICE candidates.
 	go func() {
 		defer func() {
+			s.localShareOpMu.Lock()
+			defer s.localShareOpMu.Unlock()
 			s.localShareMu.Lock()
-			if s.localShare == pub {
-				s.localShare = nil
-			}
+			current := s.localShare == pub
 			s.localShareMu.Unlock()
-			pub.close(s.capturer)
+			if current {
+				s.stopLocalScreenPublisher()
+				if s.overlay != nil {
+					s.overlay.ClearAll()
+				}
+			}
 		}()
 
 		var (
@@ -1051,6 +1185,13 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 					} else {
 						_ = pc.AddICECandidate(cand)
 					}
+				}
+			case protocol.SignalQualityOverride:
+				// The room's rung: what the host's ladder chose for the
+				// viewers' paths. It bounds this encoder and never raises it.
+				var rung publisherRungPayload
+				if json.Unmarshal(env.Payload, &rung) == nil {
+					pub.quality.noteDownstreamRung([]string{rung.NativeProfile, rung.Profile}, time.Now())
 				}
 			case protocol.SignalError:
 				var ep protocol.ErrorResponse

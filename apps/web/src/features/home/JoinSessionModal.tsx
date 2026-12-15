@@ -24,7 +24,7 @@ interface JoinSessionModalProps {
   hasLocalAgent: boolean;
   displayName?: string;
   onClose: () => void;
-  onResolved: (result: JoinModalResult) => void;
+  onResolved: (result: JoinModalResult) => void | Promise<void>;
   onConnectTarget: (target: string, pin?: string) => Promise<void>;
   onConnectTailcat?: (
     address: string,
@@ -114,7 +114,7 @@ export function JoinSessionModal({
         proxyPrefix = probe.proxy_prefix;
         hostLabel = probe.target || host;
       }
-      onResolved({
+      await onResolved({
         kind: 'desktop_room',
         proxyPrefix,
         hostLabel,

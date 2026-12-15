@@ -1,6 +1,6 @@
 import type { HealthResponse, TailnetStatusResponse } from '@tailassist/protocol';
 import { ChevronRight, Monitor, Network, Radio, Settings, Users } from 'lucide-react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { macControlLimit } from '../../lib/hostServices';
 import { useHostI18n } from '../../lib/i18n';
 import { TailAssistLogo } from '../BrandLogo';
@@ -29,16 +29,6 @@ interface ShellProps {
   error: string | null;
   invite: ReactNode;
   children?: ReactNode;
-}
-
-function MacDragStrip() {
-  return (
-    <div
-      aria-hidden="true"
-      style={{ WebkitAppRegion: 'drag' } as CSSProperties}
-      className="hidden h-7 shrink-0 bg-rail [html[data-shell=mac]_&]:block"
-    />
-  );
 }
 
 export function AppShell({
@@ -123,8 +113,7 @@ export function AppShell({
   return (
     <div className="ta-home flex h-dvh flex-col overflow-hidden bg-canvas text-[15px] text-ink md:grid md:grid-cols-[248px_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] lg:grid-cols-[268px_minmax(0,1fr)] xl:grid-cols-[288px_minmax(0,1fr)] min-[1536px]:grid-cols-[316px_minmax(0,1fr)]">
       <aside className="hidden min-h-0 flex-col border-r border-line bg-rail md:flex">
-        <MacDragStrip />
-        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 pt-6 pb-5 [html[data-shell=mac]_&]:pt-2">
+        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 pt-6 pb-5">
           <div>
             <div className="mb-7 flex items-center gap-2.5 px-2">
               <TailAssistLogo size={40} className="shrink-0" />
@@ -192,7 +181,6 @@ export function AppShell({
         </div>
       </aside>
       <header className="shrink-0 bg-rail md:hidden">
-        <MacDragStrip />
         <div className="flex min-h-15 items-center gap-1 px-3">
           <Button
             variant="ghost"
@@ -225,10 +213,7 @@ export function AppShell({
           )}
         </div>
       </header>
-      <main
-        key={page}
-        className="min-h-0 min-w-0 flex-1 overflow-y-auto md:[html[data-shell=mac]_&]:pt-2"
-      >
+      <main key={page} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {children}
       </main>
       <div className="shrink-0 border-t border-line bg-rail px-1.5 pt-1 pb-[max(4px,env(safe-area-inset-bottom))] md:hidden">

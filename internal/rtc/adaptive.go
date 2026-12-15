@@ -91,8 +91,16 @@ func SelectVideoProfile(stats QualityStats) VideoProfile {
 	if stats.PacketLossRatio >= 0.08 || stats.RTTMillis >= 250 {
 		return ProfileStaticClarity
 	}
-	if stats.RelayedViaDERP || stats.RTTMillis >= 120 || stats.PacketLossRatio >= 0.03 ||
+	if stats.RTTMillis >= 120 || stats.PacketLossRatio >= 0.03 ||
 		(stats.BitrateKbps > 0 && stats.BitrateKbps < 2500) {
+		return Profile720p15
+	}
+	if stats.RelayedViaDERP {
+		// A relay adds a hop and usually a bandwidth cap, so it never climbs
+		// past 1080p30, and only a measurably healthy one gets that far.
+		if relayHealthy(stats) {
+			return Profile1080p30
+		}
 		return Profile720p15
 	}
 	if stats.VideoBackpressured || stats.RTTMillis >= 45 || stats.PacketLossRatio >= 0.01 ||
@@ -100,6 +108,118 @@ func SelectVideoProfile(stats QualityStats) VideoProfile {
 		return Profile1080p30
 	}
 	return Profile4K60
+}
+
+// Relay health limits. A relayed path below all of them carries 1080p30.
+const (
+	relayHealthyRTTMillis   = 80
+	relayHealthyLossRatio   = 0.01
+	relayHealthyBitrateKbps = 4000
+)
+
+// relayHealthy reports whether a relayed path has the round trip, loss and
+// measured headroom for the 1080p30 rung. An unmeasured bitrate (0) passes:
+// RTT, loss and queue backpressure still gate it.
+func relayHealthy(stats QualityStats) bool {
+	return stats.RTTMillis < relayHealthyRTTMillis &&
+		stats.PacketLossRatio < relayHealthyLossRatio &&
+		!stats.VideoBackpressured &&
+		(stats.BitrateKbps <= 0 || stats.BitrateKbps >= relayHealthyBitrateKbps)
+}
+
+// ManualCeiling is the highest rung a manual preset may hold on the given
+// path. A preset is a request, not a licence to flood a relay or a congested
+// link: the encoder is bounded here and returns to the preset once the path
+// recovers. ok is false when the path places no bound on the preset.
+func ManualCeiling(stats QualityStats) (ceiling VideoProfile, ok bool) {
+	return manualCeiling(stats, MeasuredAvailableKbps(stats))
+}
+
+// manualCeiling bounds a preset by the path and by the bandwidth a receiver
+// measured (availableKbps, 0 when nothing was measured). What the encoder
+// happened to send is never a bound: a quiet desktop sends little on any link.
+func manualCeiling(stats QualityStats, availableKbps int) (ceiling VideoProfile, ok bool) {
+	measured := availableKbps > 0
+	switch {
+	case stats.PacketLossRatio >= 0.08 || stats.RTTMillis >= 250,
+		stats.RelayedViaDERP && (stats.RTTMillis >= 180 || stats.PacketLossRatio >= 0.05),
+		measured && availableKbps < manualLowAvailableKbps:
+		return Profile720p15, true
+	case stats.RelayedViaDERP, stats.VideoBackpressured,
+		stats.RTTMillis >= 120, stats.PacketLossRatio >= 0.03,
+		measured && availableKbps < manualBalancedAvailableKbps:
+		return Profile1080p30, true
+	case measured && availableKbps < Profile4K60.BitrateKbps:
+		// Room for the 60 fps rung, not for the 90 and 120 fps bitrates.
+		return Profile4K60, true
+	default:
+		return VideoProfile{}, false
+	}
+}
+
+// Measured bandwidth below which a preset is held at 720p15 and at 1080p30.
+// They match the automatic ladder's limits in SelectVideoProfile.
+const (
+	manualLowAvailableKbps      = 2500
+	manualBalancedAvailableKbps = 8000
+)
+
+// MeasuredAvailableKbps returns the bandwidth a receiver measured for this
+// path (its REMB estimate or the transport's available outgoing bitrate), or 0
+// when there is no measurement.
+//
+// A peer that has neither an estimate nor any sent video reports the bitrate
+// of the rung its round trip and loss select. That placeholder says nothing
+// about the link, so it is not a measurement.
+func MeasuredAvailableKbps(stats QualityStats) int {
+	if stats.bitrateIsTarget {
+		return 0
+	}
+	return max(0, stats.BitrateKbps)
+}
+
+// lowestAvailableKbps is the smallest measured estimate among a room's
+// viewers, or 0 when none measured one. It is taken per viewer: the worst-case
+// aggregate mixes fields of different viewers.
+func lowestAvailableKbps(stats []QualityStats) int {
+	lowest := 0
+	for _, st := range stats {
+		if kbps := MeasuredAvailableKbps(st); kbps > 0 && (lowest == 0 || kbps < lowest) {
+			lowest = kbps
+		}
+	}
+	return lowest
+}
+
+// pathCeiling is manualCeiling for a room's viewers.
+func pathCeiling(stats []QualityStats) (VideoProfile, bool) {
+	if len(stats) == 0 {
+		return VideoProfile{}, false
+	}
+	return manualCeiling(worstStats(stats), lowestAvailableKbps(stats))
+}
+
+// LowerProfile returns the more constrained of two rungs. Between rungs of
+// one rank (720p15 and data saver) the lower bitrate wins.
+func LowerProfile(a, b VideoProfile) VideoProfile {
+	ra, rb := ProfileRank(a), ProfileRank(b)
+	if rb < ra || (rb == ra && b.BitrateKbps < a.BitrateKbps) {
+		return b
+	}
+	return a
+}
+
+// ProfileByName resolves a canonical rung name ("4k_60", "smooth_90", ...).
+func ProfileByName(name string) (VideoProfile, bool) {
+	for _, p := range []VideoProfile{
+		ProfileUltra120, ProfileSmooth90, Profile4K60, Profile1080p30,
+		ProfileDataSaver, Profile720p15, ProfileStaticClarity,
+	} {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return VideoProfile{}, false
 }
 
 // Refresh buckets a host or viewer display can report. Anything else is
@@ -221,7 +341,11 @@ type AdaptiveState struct {
 
 // SetOverride pins the encoder ladder to a manual rung ("high", "balanced",
 // "low", "clarity") or clears the pin when override is "" / "auto".
-func (a *AdaptiveState) SetOverride(override string, now time.Time) (AdaptiveDecision, string) {
+//
+// Pass the room's current viewer stats so a preset the path cannot carry (a
+// relay, heavy loss) starts at its bounded rung instead of flooding the link
+// until the next evaluation.
+func (a *AdaptiveState) SetOverride(override string, now time.Time, path ...QualityStats) (AdaptiveDecision, string) {
 	norm := strings.ToLower(strings.TrimSpace(override))
 	if norm == "" || norm == "auto" {
 		a.manualOverride = nil
@@ -233,15 +357,19 @@ func (a *AdaptiveState) SetOverride(override string, now time.Time) (AdaptiveDec
 	if !ok {
 		return AdaptiveDecision{Profile: a.Current(), Changed: false, Reason: "invalid_override"}, a.OverrideName()
 	}
-	changed := !a.initialized || a.current.Name != prof.Name || a.overrideName != canonical
+	applied, reason := prof, "manual_override"
+	if ceiling, bounded := pathCeiling(path); bounded && ProfileRank(ceiling) < ProfileRank(prof) {
+		applied, reason = ceiling, "manual_bounded"
+	}
+	changed := !a.initialized || a.current.Name != applied.Name || a.overrideName != canonical
 	pCopy := prof
 	a.manualOverride = &pCopy
 	a.overrideName = canonical
-	a.current = prof
+	a.current = applied
 	a.initialized = true
 	a.lastChange = now
 	a.pending = VideoProfile{}
-	return AdaptiveDecision{Profile: prof, Changed: changed, Reason: "manual_override"}, canonical
+	return AdaptiveDecision{Profile: applied, Changed: changed, Reason: reason}, canonical
 }
 
 // OverrideName returns the active override mode ("auto" or a pinned preset).
@@ -254,9 +382,6 @@ func (a *AdaptiveState) OverrideName() string {
 
 // Current returns the rung currently in force.
 func (a *AdaptiveState) Current() VideoProfile {
-	if a.manualOverride != nil {
-		return *a.manualOverride
-	}
 	if !a.initialized {
 		return Profile1080p30
 	}
@@ -273,15 +398,35 @@ func (a *AdaptiveState) Decide(stats []QualityStats, now time.Time) AdaptiveDeci
 // the host display and the slowest viewer display, bucketed to 60/90/120).
 func (a *AdaptiveState) DecideWithRefresh(stats []QualityStats, refreshHz int, now time.Time) AdaptiveDecision {
 	if a.manualOverride != nil {
-		return AdaptiveDecision{Profile: *a.manualOverride, Changed: false, Reason: "manual_override"}
+		// The preset holds unless the live path cannot carry it. Bounding
+		// follows the same hysteresis as the automatic ladder: down at once,
+		// back up to the preset only after the path has stayed clean.
+		target := *a.manualOverride
+		if ceiling, ok := pathCeiling(stats); ok && ProfileRank(ceiling) < ProfileRank(target) {
+			target = ceiling
+		}
+		d := a.step(target, now)
+		if d.Profile.Name == a.manualOverride.Name {
+			d.Reason = "manual_override"
+		} else {
+			d.Reason = "manual_bounded"
+		}
+		return d
 	}
 	if len(stats) == 0 {
 		return AdaptiveDecision{Profile: a.Current(), Reason: "no_peers"}
 	}
+	return a.step(SelectVideoProfileForRefresh(worstStats(stats), refreshHz), now)
+}
 
-	worst := worstStats(stats)
-	target := SelectVideoProfileForRefresh(worst, refreshHz)
+// Bounded reports whether a manual preset is currently held below its rung by
+// the path (relay or congestion).
+func (a *AdaptiveState) Bounded() bool {
+	return a.manualOverride != nil && a.initialized && a.current.Name != a.manualOverride.Name
+}
 
+// step moves the current rung toward target with the ladder's hysteresis.
+func (a *AdaptiveState) step(target VideoProfile, now time.Time) AdaptiveDecision {
 	if !a.initialized {
 		a.initialized = true
 		a.current = target

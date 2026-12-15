@@ -114,10 +114,15 @@ Run `bun run build:site` to generate the static website in `apps/site/dist/`.
 Serve this directory at the root of a domain. The build includes pre-rendered
 HTML and local fonts and images.
 
-Until a public release is ready, the header links to preview availability.
-Set `VITE_TAILASSIST_URL` to the public HTTPS download or signup URL in
-`apps/site/.env.local` or the build environment and rebuild to activate both
-**Get TailAssist** links. This URL is visible in the public website.
+The development site automatically finds the latest complete set of installers
+and archives under `dist/<version>/` at startup. It checks all ten packages
+against `SHA256SUMS.txt` and serves just those files and their checksums.
+
+For a static site with downloads, run
+`TAILASSIST_DOWNLOAD_VERSION=0.2.18 bun run build:site` using the version you
+intend to share. This copies the selected release into `apps/site/dist/downloads/`.
+Without an explicit version, production builds keep local packages private and
+show preview availability or the public HTTPS signup link from `VITE_TAILASSIST_URL`.
 
 ## Quickstart
 
@@ -174,6 +179,26 @@ make dev-web     # terminal 2 (http://127.0.0.1:5173, proxies /api to :7443)
 ```
 
 Open `http://127.0.0.1:7443` (or `:5173` during frontend HMR) to inspect the TailAssist Host Dashboard, create rooms with 6-digit PINs, simulate guest join requests, and exercise the Host Approval Gate.
+
+### Using meeting and remote session windows
+
+The desktop app opens calls in a separate window when the desktop shell is available.
+Use the title bar and edges to move and resize it. The dashboard shows connecting
+calls and the microphone, camera and screen sharing state for each active call.
+Choose **Return to call** to bring a session forward. Browser guests stay in their tab.
+
+- In fullscreen, move the pointer to the top or bottom edge, or tap the picture,
+  to reveal the controls. Use **Hide controls** to clear them immediately.
+- Drag the presenter’s camera out of the way, or hide it and choose
+  **More → Show floating camera** to restore it. Shared audio starts on where
+  supported. If the browser blocks audio, use the on-screen playback prompt.
+- **More → Stream quality** sets a ceiling. Compare the target with the received
+  frame rate in **Stream stats**. Screen capture in browsers tops out at 60 fps.
+  Ultra needs a capable native capture device, display, encoder and network.
+  A relay can lower the target to keep audio and input responsive.
+- Both sides can open **Stream stats → Copy diagnostics for AI**. The report
+  contains recent technical measurements. If clipboard access is blocked,
+  select and copy the displayed report. Review it before sharing it.
 
 ## Firewall & Tailscale Grants (TCP + UDP)
 

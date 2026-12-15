@@ -7,11 +7,14 @@
   transition: opacity 180ms ease-out;
 }
 
-.session-stage[data-idle] [data-chrome]:not(:focus-within) {
+.session-stage[data-idle] [data-chrome] {
   opacity: 0;
   pointer-events: none;
 }
 
+.session-stage[data-idle] [data-chrome] * {
+  pointer-events: none;
+}
 .session-stage .dock-action {
   height: 76px;
   min-width: 96px;
@@ -144,19 +147,31 @@
   }
 }
 
-/* Mac app windows draw the page under a transparent title bar whose top 28
-   points drag the window and take no clicks. Keep the session below that
-   strip so the top of a remote screen stays reachable, and give the strip the
-   stage colour. Element fullscreen has no title bar. */
-html[data-shell="mac"] .session-stage {
-  margin-top: 28px;
-  box-shadow: 0 -28px 0 var(--bg-stage);
+.session-stage .presenter-camera {
+  width: min(clamp(156px, 20vw, 330px), 42%, 38dvh);
+  aspect-ratio: 16 / 9;
 }
-html[data-shell="mac"] .session-stage:fullscreen {
-  margin-top: 0;
-  box-shadow: none;
+.session-stage .presenter-camera[data-large] {
+  width: min(480px, 65%, 68dvh);
 }
-html[data-shell="mac"] .session-stage:-webkit-full-screen {
-  margin-top: 0;
-  box-shadow: none;
+.session-stage .camera-area {
+  contain: layout;
+}
+.session-stage .show-session-controls {
+  display: none;
+}
+/* Reserve a small touch-only edge target while hidden. A tap here never
+   sends a click to the remote desktop, even in direct input mode. */
+@media (any-pointer: coarse) {
+  .session-stage[data-idle] .show-session-controls {
+    display: block;
+    position: absolute;
+    bottom: env(safe-area-inset-bottom, 0px);
+    left: 40%;
+    width: 20%;
+    height: 44px;
+    z-index: 25;
+    opacity: 0;
+    touch-action: manipulation;
+  }
 }

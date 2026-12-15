@@ -1,4 +1,4 @@
-import { Activity, CircleDot, Lock, LockOpen, MousePointer2, Users } from 'lucide-react';
+import { Activity, CircleDot, EyeOff, Lock, LockOpen, MousePointer2, Users } from 'lucide-react';
 import { TailAssistLogo } from '../../../components/BrandLogo';
 import { Button } from '../../../components/ui/Button';
 import type { I18n } from '../../../lib/i18n';
@@ -17,6 +17,7 @@ interface SessionHeaderProps {
   requirePin?: boolean;
   requestControl?: () => void;
   requested: boolean;
+  onHideControls?: () => void;
   t: I18n['t'];
 }
 
@@ -33,6 +34,7 @@ export function SessionHeader(props: SessionHeaderProps) {
     requirePin,
     requestControl,
     requested,
+    onHideControls,
     t,
   } = props;
   const pending = [
@@ -86,6 +88,18 @@ export function SessionHeader(props: SessionHeaderProps) {
           </span>
         )}
         <div className="flex shrink-0 items-center gap-0.5">
+          {onHideControls && (
+            <Button
+              variant="ghost"
+              className={buttonClass}
+              iconOnly
+              title={t('call.hideControls')}
+              aria-label={t('call.hideControls')}
+              onClick={onHideControls}
+            >
+              <EyeOff size={17} aria-hidden />
+            </Button>
+          )}
           <span className="mr-1 h-6 w-px bg-line-strong" />
           <Button
             variant="ghost"

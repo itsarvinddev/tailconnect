@@ -179,3 +179,29 @@ func parseWindowTheme(raw string) (windowTheme, bool) {
 func (theme windowTheme) colorRef() uint32 {
 	return theme.RGB>>16 | theme.RGB&0x00ff00 | (theme.RGB&0xff)<<16
 }
+
+type windowCommand string
+
+const (
+	windowCommandNone  windowCommand = ""
+	windowCommandFocus windowCommand = "focus"
+	windowCommandYield windowCommand = "yield"
+)
+
+// parseWindowCommand reads a window request posted by the page, such as
+// {"tailassistWindow":"focus"}. Anything else is not a window command.
+func parseWindowCommand(raw string) windowCommand {
+	var msg struct {
+		Command string `json:"tailassistWindow"`
+	}
+	if len(raw) > 128 || json.Unmarshal([]byte(raw), &msg) != nil {
+		return windowCommandNone
+	}
+	switch windowCommand(msg.Command) {
+	case windowCommandFocus:
+		return windowCommandFocus
+	case windowCommandYield:
+		return windowCommandYield
+	}
+	return windowCommandNone
+}

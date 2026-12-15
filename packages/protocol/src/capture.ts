@@ -17,6 +17,9 @@ export interface AudioExclusionPlan {
 }
 
 export interface CaptureStatusResponse {
+  target_fps?: number;
+  bitrate_kbps?: number;
+  room_id?: string;
   backend: string;
   display_server: string;
   hardware_encoders: string[];
@@ -41,6 +44,7 @@ export interface CaptureStatusResponse {
 }
 
 export interface StartCaptureRequest {
+  room_id?: string;
   display_id?: string;
   target_fps?: number;
   max_width?: number;

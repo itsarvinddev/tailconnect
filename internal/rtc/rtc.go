@@ -53,6 +53,9 @@ type ICEConfig struct {
 
 // QualityStats summarizes live ICE/RTCP metrics used for DERP/bandwidth adaptation.
 type QualityStats struct {
+	// Set only for a display fallback. An idle desktop can still have a
+	// real REMB measurement that exactly matches a preset bitrate.
+	bitrateIsTarget     bool
 	PeerID              string  `json:"peer_id"`
 	ICEState            string  `json:"ice_state,omitempty"`
 	CandidateType       string  `json:"candidate_type,omitempty"`

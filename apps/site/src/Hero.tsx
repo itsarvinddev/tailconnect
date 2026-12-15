@@ -1,6 +1,7 @@
 import {
   ArrowDown,
   ArrowUpRight,
+  Download,
   Laptop,
   Menu,
   Monitor,
@@ -30,7 +31,7 @@ const sections = [
   ['faq', 'FAQ'],
 ];
 
-export function Header({ releaseUrl }: { releaseUrl?: string }) {
+export function Header({ releaseUrl, downloads }: { releaseUrl?: string; downloads?: boolean }) {
   const [scrolled, setScrolled] = useState(false);
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -89,8 +90,12 @@ export function Header({ releaseUrl }: { releaseUrl?: string }) {
     >
       <div className="header-inner">
         <Brand />
-        <a className="action get-app" href={releaseUrl || '#get'}>
-          {releaseUrl ? (
+        <a className="action get-app" href={downloads ? '#get' : releaseUrl || '#get'}>
+          {downloads ? (
+            <>
+              Download <Download size={18} />
+            </>
+          ) : releaseUrl ? (
             <>
               Get TailAssist <ArrowUpRight size={19} />
             </>

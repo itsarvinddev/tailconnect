@@ -433,3 +433,19 @@ func writePacedVideo(track *webrtc.TrackLocalStaticRTP, packets []*rtp.Packet, i
 	}
 	return nil
 }
+
+// relayVideoPace spaces bursts on a relayed path, whose queue is shallower
+// than a direct path's.
+const relayVideoPace = 320 * time.Microsecond
+
+// WritePacedVideoRTP writes one packetized frame with the same bounded burst
+// pacing viewers get. Short frames are written at once, so pacing adds no
+// delay to ordinary desktop updates; a large frame spreads over a few
+// milliseconds, more on a relay.
+func WritePacedVideoRTP(track *webrtc.TrackLocalStaticRTP, packets []*rtp.Packet, relayed bool) error {
+	interval := videoPace
+	if relayed {
+		interval = relayVideoPace
+	}
+	return writePacedVideo(track, packets, interval, nil)
+}

@@ -5,6 +5,7 @@ import { buildDiagnosticsReport } from '../../lib/diagnostics';
 import { t } from '../../lib/i18n';
 import type { StreamStats } from '../../lib/rtcStats';
 import { sampleStreamStats } from '../../lib/rtcStats';
+import type { SessionSample } from '../../lib/sessionDiagnostics';
 import { Button } from '../ui/Button';
 
 export interface StatsHudProps {
@@ -12,8 +13,10 @@ export interface StatsHudProps {
   pc?: RTCPeerConnection | null;
   /** Optional; when provided, resolve the peer connection at poll time. */
   getPc?: () => RTCPeerConnection | null;
-  /** Optional host-reported stats, forwarded to diagnostics. */
-  hostStats?: unknown;
+  getLog?: () => SessionSample[];
+  trackId?: string;
+  hostSharing?: boolean;
+  nativeShare?: { frames: number; codec?: string; fps?: number; kbps?: number };
   /** When false, render nothing and stop polling. */
   visible: boolean;
   /** Optional; show a "request keyframe" action when provided. */
@@ -75,13 +78,17 @@ function resolveConnection(
 export function StatsHud({
   pc = null,
   getPc,
-  hostStats,
+  getLog,
+  trackId,
+  hostSharing = false,
+  nativeShare,
   visible,
   onRequestKeyframe,
   className = '',
 }: StatsHudProps): JSX.Element | null {
   const [sample, setSample] = useState<HudSample>(EMPTY_SAMPLE);
   const [expanded, setExpanded] = useState(false);
+  const [manual, setManual] = useState('');
   const [copied, setCopied] = useState(false);
   const [keyframeAsked, setKeyframeAsked] = useState(false);
 
@@ -111,7 +118,7 @@ export function StatsHud({
         if (cancelled) return;
         setSample((prev) => ({
           pc: conn,
-          stats: sampleStreamStats(report, prev.pc === conn ? prev.stats : null),
+          stats: sampleStreamStats(report, prev.pc === conn ? prev.stats : null, trackId),
           connectionState: conn.connectionState,
           iceState: conn.iceConnectionState,
         }));
@@ -131,7 +138,7 @@ export function StatsHud({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [pc, visible]);
+  }, [pc, visible, trackId]);
 
   useEffect(() => {
     if (!copied) return;
@@ -148,7 +155,8 @@ export function StatsHud({
   if (!visible) return null;
 
   const conn = resolveConnection(getPcRef.current, pc);
-  const stats = conn !== null && sample.pc === conn ? sample.stats : null;
+  const raw = conn !== null && sample.pc === conn ? sample.stats : null;
+  const stats = nativeShare && raw ? { ...raw, sent: null } : raw;
   const hasVideo =
     stats !== null && (stats.framesDecoded > 0 || stats.width > 0 || stats.height > 0);
 
@@ -159,89 +167,119 @@ export function StatsHud({
   const handleCopy = async () => {
     const live = resolveConnection(getPcRef.current, pc);
     const report = buildDiagnosticsReport({
-      url: window.location.href,
       userAgent: navigator.userAgent,
       connectionState: live?.connectionState ?? (sample.connectionState || 'unknown'),
       iceState: live?.iceConnectionState ?? (sample.iceState || 'unknown'),
-      stats: live !== null && sample.pc === live ? sample.stats : null,
-      hostStats,
+      stats: live !== null && sample.pc === live ? stats : null,
+      samples: getLog?.(),
     });
     try {
       await navigator.clipboard.writeText(report);
       setCopied(true);
+      setManual('');
     } catch {
       setCopied(false);
+      setManual(report);
     }
   };
 
-  const cells =
-    hasVideo && stats
-      ? [
-          {
-            key: 'codec',
-            label: t('hud.codec'),
-            value: stats.codec || '—',
-            className: 'tabular-nums text-ink',
-          },
-          {
-            key: 'resolution',
-            label: t('hud.resolution'),
-            value: `${stats.width}×${stats.height}`,
-            className: 'tabular-nums text-ink',
-          },
-          {
-            key: 'fps',
-            label: t('hud.fps'),
-            value: `${formatFixed(stats.fps, 0)} fps`,
-            className: 'tabular-nums text-ink',
-          },
-          {
-            key: 'bitrate',
-            label: t('hud.bitrate'),
-            value: `${formatFixed(stats.bitrateKbps / 1000, 1)} Mbps`,
-            className: 'tabular-nums text-ink',
-          },
-          {
-            key: 'rtt',
-            label: t('hud.rtt'),
-            value: `${formatFixed(rttMs, 0)} ms`,
-            className: `tabular-nums ${TONE_CLASS[quality]}`,
-          },
-          {
-            key: 'loss',
-            label: t('hud.loss'),
-            value: `${formatFixed(lossPct, 1)} %`,
-            className: `tabular-nums ${TONE_CLASS[quality]}`,
-          },
-        ]
-      : [];
-
+  const media = (
+    direction: string,
+    video: Pick<StreamStats, 'codec' | 'width' | 'height' | 'fps' | 'bitrateKbps'>,
+  ) => (
+    <section className="space-y-2 rounded-card bg-inset p-3">
+      <h4 className="flex items-center justify-between font-semibold text-ink">
+        {direction}
+        <span>{video.codec}</span>
+      </h4>
+      <dl data-selectable className="grid grid-cols-3 gap-1 text-[13px] tabular-nums">
+        {[
+          [
+            t('hud.resolution'),
+            video.width && video.height ? `${video.width}×${video.height}` : '—',
+          ],
+          [t('hud.fps'), formatFixed(video.fps, 0)],
+          [t('hud.bitrate'), `${formatFixed(video.bitrateKbps / 1000, 2)} Mbps`],
+        ].map(([key, value]) => (
+          <div key={key}>
+            <dt className="text-ink-3">{key}</dt>
+            <dd className="font-medium text-ink">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      aria-label={t('hud.title')}
-      className={`space-y-4 text-sm text-ink-2 ${className}`}
-    >
-      {cells.length && stats ? (
-        <dl data-selectable className="space-y-3">
-          <div className="flex items-center justify-between gap-4">
+    <section aria-label={t('hud.title')} className={`space-y-4 text-sm text-ink-2 ${className}`}>
+      <Button block type="button" onClick={() => void handleCopy()} variant="quiet">
+        {copied ? (
+          <Check size={16} className="text-live-text" aria-hidden />
+        ) : (
+          <Copy size={16} aria-hidden />
+        )}
+        {copied ? t('common.copied') : t('diag.copyForAI')}
+      </Button>
+      <p className="text-[13px] text-ink-3" role="status">
+        {copied ? t('diag.copied') : t('diag.redacted')}
+      </p>
+      {manual && (
+        <label className="block">
+          {t('diag.manual')}
+          <textarea
+            data-selectable
+            className="mt-2 w-full rounded-card bg-inset p-2 font-mono text-xs"
+            rows={6}
+            readOnly
+            value={manual}
+            onFocus={(event) => event.currentTarget.select()}
+          />
+        </label>
+      )}
+      {!hostSharing && (
+        <dl data-selectable className="space-y-2">
+          <div className="flex justify-between">
+            <dt>{t('hud.connection')}</dt>
+            <dd>{conn?.connectionState || '—'}</dd>
+          </div>
+          <div className="flex justify-between">
             <dt>{t('hud.path')}</dt>
-            <dd className="flex items-center gap-2 text-ink">
-              <span className={`size-2 rounded-full ${stats.relay ? 'bg-warn' : 'bg-live'}`} />
-              {t(stats.relay ? 'hud.relay' : 'hud.direct')}
+            <dd>{stats?.relay ? t('hud.relay') : stats?.candidateType ? t('hud.direct') : '—'}</dd>
+          </div>
+          <div className="flex justify-between">
+            <dt>
+              {t('hud.rtt')} · {t('hud.loss')}
+            </dt>
+            <dd className={`tabular-nums ${TONE_CLASS[quality]}`}>
+              {formatFixed(rttMs, 0)} ms · {formatFixed(lossPct, 1)} %
             </dd>
           </div>
-          {cells.map((cell) => (
-            <div key={cell.key} className="flex items-center justify-between gap-4">
-              <dt>{cell.label}</dt>
-              <dd className={cell.className}>{cell.value}</dd>
-            </div>
-          ))}
         </dl>
-      ) : (
-        <p>{t('hud.noData')}</p>
       )}
+      {!hostSharing && hasVideo && stats && media(t('hud.inbound'), stats)}
+      {nativeShare && (
+        <section className="space-y-2 rounded-card bg-inset p-3">
+          <h4 className="flex justify-between font-semibold text-ink">
+            {t('hud.outbound')}
+            <span>{nativeShare.codec?.toUpperCase()}</span>
+          </h4>
+          <dl className="space-y-1 tabular-nums" data-selectable>
+            <div className="flex justify-between">
+              <dt>{t('hud.frames')}</dt>
+              <dd>{nativeShare.frames}</dd>
+            </div>
+            {!!nativeShare.fps && (
+              <div className="flex justify-between">
+                <dt>{t('hud.target')}</dt>
+                <dd>
+                  {nativeShare.fps} fps
+                  {nativeShare.kbps ? ` · ${formatFixed(nativeShare.kbps / 1000, 2)} Mbps` : ''}
+                </dd>
+              </div>
+            )}
+          </dl>
+        </section>
+      )}
+      {stats?.sent && media(t('hud.outbound'), stats.sent)}
       <Button
         block
         variant="ghost"
@@ -287,20 +325,9 @@ export function StatsHud({
                 {keyframeAsked ? t('hud.keyframeRequested') : t('hud.requestKeyframe')}
               </Button>
             )}
-            <Button type="button" onClick={() => void handleCopy()} variant="quiet">
-              {copied ? (
-                <Check className="size-4 text-live-text" aria-hidden="true" />
-              ) : (
-                <Copy className="size-4" aria-hidden="true" />
-              )}
-              {copied ? t('common.copied') : t('diag.copyForAI')}
-            </Button>
           </div>
-
-          <p className="text-[13px] text-ink-3">{t('diag.redacted')}</p>
-          {copied && <p className="text-[13px] text-live-text">{t('diag.copied')}</p>}
         </div>
       )}
-    </div>
+    </section>
   );
 }

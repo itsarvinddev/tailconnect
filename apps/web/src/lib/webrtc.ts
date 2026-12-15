@@ -28,6 +28,16 @@ import {
 import { type ClipboardPayload, createClipboardEvent } from './clipboard';
 import { decodeDataChannelText } from './dataChannel';
 import { measuredViewerRefresh, measureViewerRefreshOnce } from './displayRefresh';
+import {
+  type CameraSendPlan,
+  cameraSendPlan,
+  captureCameraWithFallback,
+  linkCondition,
+  SCREEN_CAPTURE_CONSTRAINTS,
+  SCREEN_SHARE_INITIAL_RUNG,
+  sameCameraSendPlan,
+  screenShareEncoding,
+} from './mediaQuality';
 import { parseMeetStreamPeerId, parseScreenStreamPeerId } from './meet';
 import { loadRemoteControlPrefs, type RemoteControlPrefs } from './remotePrefs';
 import {
@@ -296,6 +306,10 @@ export class TailAssistWebRTC {
   private localMeetStream: MediaStream | null = null;
   private localMicSender: RTCRtpSender | null = null;
   private localCamSender: RTCRtpSender | null = null;
+  private cameraPlan: CameraSendPlan | null = null;
+  private roomPeerCount: number | null = null;
+  /** Only choices that could not be sent survive until the next open. */
+  private pendingQualityOverride: string | null = null;
   private micPipeline: MicNoiseSuppressionPipeline | null = null;
   private meetLocal: MeetLocalState = { ...INITIAL_MEET_LOCAL };
   private sigChain: Promise<void> = Promise.resolve();
@@ -1066,9 +1080,20 @@ export class TailAssistWebRTC {
     }
   }
 
+  /**
+   * Asks the host for a quality preset ("auto", "ultra", "high", "balanced",
+   * "saver", "low", "clarity"). The host answers with the preset in force:
+   * it keeps the current one for a viewer without control, and it may hold a
+   * preset below its rung on a relay (see hostStats.quality_bounded).
+   */
   requestQualityOverride(profile: string): void {
     this.update({ qualityOverride: profile });
-    this.sendControl({ kind: 'quality_override', quality_override: profile });
+    this.pendingQualityOverride = this.sendControl({
+      kind: 'quality_override',
+      quality_override: profile,
+    })
+      ? null
+      : profile;
   }
 
   /** Asks the host to set its shared display to this mode. Resolves null on timeout or old hosts. */
@@ -1281,27 +1306,25 @@ export class TailAssistWebRTC {
    */
   private async captureCamTrack(explicitDeviceId?: string): Promise<MediaStreamTrack> {
     const deviceId = (explicitDeviceId ?? loadPreferredDevices().camDeviceId).trim();
-    const baseVideo: MediaTrackConstraints = {
-      width: { ideal: 640, max: 1280 },
-      height: { ideal: 360, max: 720 },
-      frameRate: { ideal: 30, max: 30 },
-    };
+    // Ask for the camera's own best mode (up to 1080p30) instead of 360p; a
+    // device that cannot start there steps down on its own.
     let captured: MediaStream;
     try {
-      captured = await navigator.mediaDevices.getUserMedia({
-        video: deviceId ? { ...baseVideo, deviceId: { exact: deviceId } } : baseVideo,
-        audio: false,
-      });
-    } catch {
-      if (!deviceId) throw new Error('Unable to access camera');
-      captured = await navigator.mediaDevices.getUserMedia({
-        video: baseVideo,
-        audio: false,
-      });
+      captured = await captureCameraWithFallback(
+        (constraints) => navigator.mediaDevices.getUserMedia(constraints),
+        deviceId || undefined,
+      );
+    } catch (err) {
+      const name = (err as { name?: string } | null)?.name;
+      if (name === 'NotAllowedError' || name === 'SecurityError') throw err;
+      throw new Error('Unable to access camera');
     }
     const track = captured.getVideoTracks()[0];
     if (!track) {
       throw new Error('Camera returned no video track');
+    }
+    if ('contentHint' in track) {
+      track.contentHint = 'motion';
     }
     return track;
   }
@@ -1429,6 +1452,8 @@ export class TailAssistWebRTC {
       const oldTracks = this.localMeetStream?.getVideoTracks() ?? [];
       const nextTrack = await this.captureCamTrack(deviceId);
       await this.localCamSender.replaceTrack(nextTrack);
+      // The new camera may capture at a different size.
+      await this.applyCameraSendPlan(this.localCamSender, true);
 
       for (const t of oldTracks) {
         t.onended = null;
@@ -1920,6 +1945,8 @@ export class TailAssistWebRTC {
             this.sendControl({ kind: 'quality_request' });
             this.sendStreamPreferences(loadRemoteControlPrefs());
             this.reportViewerRefresh();
+            if (this.pendingQualityOverride)
+              this.requestQualityOverride(this.pendingQualityOverride);
             this.sendMediaState(this.meetLocal.micOn, this.meetLocal.camOn);
           }
         };
@@ -2115,7 +2142,7 @@ export class TailAssistWebRTC {
           this.update({ inputGranted: body.participant.input_granted });
         }
         if (body?.room_state) {
-          this.opts.onRoomState?.(body.room_state);
+          this.receiveRoomState(body.room_state);
         }
         return;
       }
@@ -2151,7 +2178,7 @@ export class TailAssistWebRTC {
             }
           | undefined;
         if (body?.room_state) {
-          this.opts.onRoomState?.(body.room_state);
+          this.receiveRoomState(body.room_state);
         }
         if (body?.control_requested && body.participant_id) {
           this.opts.onPeerControlRequest?.({
@@ -2280,6 +2307,8 @@ export class TailAssistWebRTC {
         case 'quality_stats':
           this.update({
             hostStats: msg.stats ?? null,
+            // The host's report is the truth about the preset in force.
+            qualityOverride: msg.stats?.quality_override || this.snap.qualityOverride,
             activeCodec: msg.stats?.active_codec || this.snap.activeCodec,
             activeHDR:
               typeof msg.stats?.active_hdr === 'boolean'
@@ -2288,6 +2317,7 @@ export class TailAssistWebRTC {
             inputGranted:
               typeof msg.input_granted === 'boolean' ? msg.input_granted : this.snap.inputGranted,
           });
+          if (this.localCamSender) void this.applyCameraSendPlan(this.localCamSender, false);
           break;
         case 'stream_prefs':
           if (msg.stream_prefs) {
@@ -2320,7 +2350,7 @@ export class TailAssistWebRTC {
           break;
         case 'room_state':
           if (msg.room_state) {
-            this.opts.onRoomState?.(msg.room_state);
+            this.receiveRoomState(msg.room_state);
           }
           break;
         case 'control_request':
@@ -2507,17 +2537,51 @@ export class TailAssistWebRTC {
     } catch {
       // Browser rejected custom camera codec preference list; continue with defaults.
     }
+    await this.applyCameraSendPlan(sender, true);
+  }
+
+  private receiveRoomState(state: RoomShareControlState) {
+    // Silent viewers receive video too. Their lack of published media must
+    // not make a large meeting look like a one-to-one call.
+    this.roomPeerCount = state.members ? Math.max(0, state.members.length - 1) : null;
+    this.opts.onRoomState?.(state);
+    if (this.localCamSender) void this.applyCameraSendPlan(this.localCamSender, false);
+  }
+
+  private meetRemoteCount(): number {
+    return Math.max(1, this.roomPeerCount ?? this.meetStreams.size);
+  }
+
+  /**
+   * Sets the camera sender's ceilings from the captured size and the path to
+   * the host: the captured size on a good direct path, scaled down in the
+   * encoder on a relay or a lossy one. These are ceilings only; the browser's
+   * congestion control still picks the live bitrate under them.
+   */
+  private async applyCameraSendPlan(sender: RTCRtpSender, force: boolean): Promise<void> {
+    const track = sender.track;
+    if (track?.kind !== 'video') return;
+    const plan = cameraSendPlan(
+      track.getSettings?.() ?? {},
+      linkCondition(this.snap.hostStats),
+      this.meetRemoteCount(),
+    );
+    if (!force && sameCameraSendPlan(this.cameraPlan, plan)) return;
     try {
       const params = sender.getParameters();
       if (!params.encodings || params.encodings.length === 0) {
         params.encodings = [{}];
       }
-      params.encodings[0].maxBitrate = 1_800_000;
-      params.encodings[0].maxFramerate = 30;
-      params.degradationPreference = 'maintain-framerate';
+      params.encodings[0].maxBitrate = plan.maxBitrate;
+      params.encodings[0].maxFramerate = plan.maxFramerate;
+      params.encodings[0].scaleResolutionDownBy = plan.scaleResolutionDownBy;
+      params.degradationPreference = plan.degradationPreference;
       await sender.setParameters(params);
+      this.cameraPlan = plan;
     } catch {
-      // Ignore browsers that reject pre-negotiation setParameters.
+      // Ignore browsers that reject pre-negotiation setParameters; the next
+      // host report retries.
+      this.cameraPlan = null;
     }
   }
 
@@ -2629,6 +2693,11 @@ export class TailAssistHostSharer {
   private videoSender: RTCRtpSender | null = null;
   private sourceWidth = 0;
   private sourceHeight = 0;
+  private lastRung = '';
+
+  getPeerConnection(): RTCPeerConnection | null {
+    return this.pc;
+  }
 
   constructor(opts: TailAssistHostSharerOptions) {
     this.opts = opts;
@@ -2655,11 +2724,7 @@ export class TailAssistHostSharer {
 
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          width: { ideal: 1920, max: 2560 },
-          height: { ideal: 1080, max: 1440 },
-          frameRate: { ideal: 30, max: 30 },
-        },
+        video: SCREEN_CAPTURE_CONSTRAINTS,
         audio: true,
       });
       this.stream = stream;
@@ -2768,19 +2833,10 @@ export class TailAssistHostSharer {
               }
             }
           }
-          // Cap max bitrate for smooth low-latency desktop streaming without encoder bursts.
-          try {
-            const params = transceiver.sender.getParameters();
-            if (!params.encodings || params.encodings.length === 0) {
-              params.encodings = [{}];
-            }
-            params.encodings[0].maxBitrate = 4_500_000;
-            params.encodings[0].maxFramerate = 30;
-            params.degradationPreference = 'maintain-resolution';
-            await transceiver.sender.setParameters(params);
-          } catch {
-            // Ignore browsers that reject pre-negotiation setParameters
-          }
+          // Start on a moderate rung. The host's ladder raises it (up to the
+          // captured size at 60 fps) once it has measured the viewers' paths.
+          this.lastRung = '';
+          await this.applyQualityOverride(SCREEN_SHARE_INITIAL_RUNG, 'maintain-resolution');
         }
       }
 
@@ -2860,33 +2916,33 @@ export class TailAssistHostSharer {
    * Applies an encoder rung chosen by the host's adaptive ladder. Advisory: a
    * browser that rejects the parameters simply keeps its current encoding.
    */
-  private async applyQualityOverride(payload: QualityOverridePayload | undefined): Promise<void> {
+  private async applyQualityOverride(
+    payload: QualityOverridePayload | undefined,
+    degradationPreference?: RTCDegradationPreference,
+  ): Promise<void> {
     const sender = this.videoSender;
     if (!sender || !payload || typeof payload.bitrate_kbps !== 'number') return;
+
+    // The capture size can change mid-share (a resized window, a new display mode).
+    const settings = sender.track?.getSettings?.();
+    if (settings?.width && settings.height) {
+      this.sourceWidth = settings.width;
+      this.sourceHeight = settings.height;
+    }
+    const next = screenShareEncoding(payload, this.sourceWidth, this.sourceHeight);
+    // The host repeats the rung in force; only a change touches the encoder.
+    const key = JSON.stringify(next);
+    if (key === this.lastRung) return;
 
     try {
       const params = sender.getParameters();
       if (!params.encodings || params.encodings.length === 0) {
         params.encodings = [{}];
       }
-      const encoding = params.encodings[0];
-      encoding.maxBitrate = Math.max(100_000, payload.bitrate_kbps * 1000);
-      if (payload.target_fps && payload.target_fps > 0) {
-        encoding.maxFramerate = payload.target_fps;
-      }
-      if (
-        payload.max_width &&
-        payload.max_height &&
-        this.sourceWidth > 0 &&
-        this.sourceHeight > 0
-      ) {
-        const scale = Math.max(
-          payload.max_width / this.sourceWidth,
-          payload.max_height / this.sourceHeight,
-        );
-        encoding.scaleResolutionDownBy = Math.min(1, Math.max(0.25, scale));
-      }
+      Object.assign(params.encodings[0], next);
+      if (degradationPreference) params.degradationPreference = degradationPreference;
       await sender.setParameters(params);
+      this.lastRung = key;
     } catch {
       // Ignore browsers that reject mid-session parameter changes.
     }

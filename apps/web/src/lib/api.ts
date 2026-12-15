@@ -55,6 +55,7 @@ import type {
   WindowProbeRequest,
   WindowProbeResponse,
 } from '@tailassist/protocol';
+import type { ViewerJoinWire } from './joinWindow';
 import {
   participantSession,
   participantSessionHeaders,
@@ -62,6 +63,15 @@ import {
 } from './participantSession';
 import { getApiBasePath, resolveApiPath } from './remoteTarget';
 import { readTransferPreview } from './transferPreview';
+
+/** What a one-time viewer window ticket opens; `join` is validated by the caller. */
+export interface ViewerTicketExchange {
+  target: string;
+  room_id?: string;
+  auto_share?: boolean;
+  join?: unknown;
+  label: string;
+}
 
 export interface RemoteProbeResponse {
   reachable: boolean;
@@ -73,6 +83,16 @@ export interface RemoteProbeResponse {
 }
 
 export interface LocalShareStatusResponse {
+  quality_adaptive?: boolean;
+  quality_pending?: boolean;
+  quality_error?: string;
+  quality_profile?: string;
+  quality_override?: string;
+  quality_bounded?: boolean;
+  target_fps?: number;
+  bitrate_kbps?: number;
+  relayed?: boolean;
+  rtt_ms?: number;
   active: boolean;
   display_server?: string;
   room_id?: string;
@@ -90,6 +110,7 @@ export interface LocalShareStatusResponse {
 }
 
 export interface LocalShareStartRequest {
+  quality?: string;
   proxy_prefix?: string;
   room_id: string;
   participant_id: string;
@@ -332,10 +353,21 @@ export const api = {
       { localOnly: true },
     ),
 
-  stopLocalShare: (): Promise<LocalShareStatusResponse> =>
+  setLocalShareQuality: (
+    quality: string,
+    room_id: string,
+    participant_id: string,
+  ): Promise<LocalShareStatusResponse> =>
+    requestJSON<LocalShareStatusResponse>(
+      '/api/local/share/quality',
+      { method: 'POST', body: JSON.stringify({ quality, room_id, participant_id }) },
+      { localOnly: true },
+    ),
+
+  stopLocalShare: (room_id: string, participant_id: string): Promise<LocalShareStatusResponse> =>
     requestJSON<LocalShareStatusResponse>(
       '/api/local/share/stop',
-      { method: 'POST' },
+      { method: 'POST', keepalive: true, body: JSON.stringify({ room_id, participant_id }) },
       { localOnly: true },
     ),
 
@@ -542,9 +574,11 @@ export const api = {
       body: JSON.stringify(req),
     }),
 
-  stopCapture: (): Promise<CaptureStatusResponse> =>
+  stopCapture: (room_id?: string): Promise<CaptureStatusResponse> =>
     requestJSON<CaptureStatusResponse>('/api/capture/stop', {
       method: 'POST',
+      keepalive: true,
+      body: room_id ? JSON.stringify({ room_id }) : undefined,
     }),
 
   getTelemetrySettings: (): Promise<TelemetryStatus> =>
@@ -643,11 +677,19 @@ export const api = {
       { localOnly: true },
     ),
 
-  /** Asks the local desktop shell to open a session viewer window for one of this machine's peers. */
-  openViewerWindow: (req: {
-    target: string;
-    label: string;
-  }): Promise<{ opened: boolean; reason?: 'unsupported' | 'failed' }> =>
+  /**
+   * Asks the local desktop shell to open a dedicated session window: Remote
+   * Access to one of this machine's peers (target), one of its own open
+   * meeting rooms (room_id, optionally sharing this screen once it opens), or
+   * a meeting join the new window performs itself (join). The window URL
+   * carries only a one-time ticket; the join's PIN or token stays server-side.
+   */
+  openViewerWindow: (
+    req:
+      | { target: string; label: string }
+      | { room_id: string; auto_share?: boolean; label: string }
+      | { join: ViewerJoinWire; label: string },
+  ): Promise<{ opened: boolean; reason?: 'unsupported' | 'failed' }> =>
     requestJSON<{ opened: boolean; reason?: 'unsupported' | 'failed' }>(
       '/api/system/viewer-window',
       {
@@ -657,9 +699,9 @@ export const api = {
       { localOnly: true },
     ),
 
-  /** Exchanges a one-time viewer window ticket for the peer it was issued for. */
-  exchangeViewerTicket: (ticket: string): Promise<{ target: string; label: string }> =>
-    requestJSON<{ target: string; label: string }>(
+  /** Exchanges a one-time viewer window ticket for what it was issued for. */
+  exchangeViewerTicket: (ticket: string): Promise<ViewerTicketExchange> =>
+    requestJSON<ViewerTicketExchange>(
       '/api/system/viewer-ticket',
       {
         method: 'POST',

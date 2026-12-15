@@ -23,6 +23,9 @@ type AudioExclusionPlan struct {
 
 // CaptureStatusResponse is returned by GET /api/capture/status and POST /api/capture/start|stop.
 type CaptureStatusResponse struct {
+	TargetFPS          int                `json:"target_fps,omitempty"`
+	BitrateKbps        int                `json:"bitrate_kbps,omitempty"`
+	RoomID             string             `json:"room_id,omitempty"`
 	Backend            string             `json:"backend"`
 	DisplayServer      string             `json:"display_server"`
 	HardwareEncoders   []string           `json:"hardware_encoders"`
@@ -47,6 +50,7 @@ type CaptureStatusResponse struct {
 
 // StartCaptureRequest is sent to POST /api/capture/start.
 type StartCaptureRequest struct {
+	RoomID           string `json:"room_id,omitempty"`
 	DisplayID        string `json:"display_id,omitempty"`
 	TargetFPS        int    `json:"target_fps,omitempty"`
 	MaxWidth         int    `json:"max_width,omitempty"`

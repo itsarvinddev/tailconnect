@@ -235,7 +235,16 @@ func (h *hostWindow) onMessage(args *webObject) {
 	if !sameWindowOrigin(h.request.Origin, args.stringAt(3)) {
 		return
 	}
-	if theme, ok := parseWindowTheme(args.stringAt(4)); ok {
+	raw := args.stringAt(4)
+	switch parseWindowCommand(raw) {
+	case windowCommandFocus:
+		h.bringToFront()
+		return
+	case windowCommandYield:
+		h.allowForegroundHandoff()
+		return
+	}
+	if theme, ok := parseWindowTheme(raw); ok {
 		h.applyTheme(theme)
 	}
 }

@@ -137,6 +137,15 @@ func TestWindowTheme(t *testing.T) {
 	}
 }
 
+func TestCompactWindowSizing(t *testing.T) {
+	if w, h := minimumSize(viewerWindow, 144); w != 570 || h != 390 {
+		t.Fatalf("session at 150%% = %dx%d", w, h)
+	}
+	if w, h := minimumSize(dashboardWindow, 192); w != 960 || h != 720 {
+		t.Fatalf("dashboard at 200%% = %dx%d", w, h)
+	}
+}
+
 func TestWindowPlacement(t *testing.T) {
 	work := windowRect{-1920, 40, 0, 1080}
 	for _, tt := range []struct {
@@ -145,7 +154,7 @@ func TestWindowPlacement(t *testing.T) {
 	}{
 		{dashboardWindow, windowState{}, windowState{-1600, 150, 1280, 820, 96, false}},
 		{viewerWindow, windowState{}, windowState{-1680, 110, 1440, 900, 96, false}},
-		{viewerWindow, windowState{5000, -700, 1, 1, 96, true}, windowState{-920, 40, 920, 600, 96, true}},
+		{viewerWindow, windowState{5000, -700, 1, 1, 96, true}, windowState{-380, 40, 380, 260, 96, true}},
 		{viewerWindow, windowState{-1600, 200, 2000, 1400, 192, false}, windowState{-1600, 200, 1000, 700, 96, false}},
 		{dashboardWindow, windowState{-3000, 800, 3000, 3000, 96, false}, windowState{-1920, 40, 1920, 1040, 96, false}},
 	} {
@@ -174,5 +183,21 @@ func TestWindowStatePersistence(t *testing.T) {
 	}
 	if got := loadWindowStates(path); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v", got)
+	}
+}
+
+func TestParseWindowCommand(t *testing.T) {
+	for raw, want := range map[string]windowCommand{
+		`{"tailassistWindow":"focus"}`:       windowCommandFocus,
+		`{"tailassistWindow":"yield"}`:       windowCommandYield,
+		`{"tailassistWindow":"close"}`:       windowCommandNone,
+		`{"theme":"dark","color":"#000"}`:    windowCommandNone,
+		`"{\"tailassistWindow\":\"focus\"}"`: windowCommandNone,
+		`not json`:                           windowCommandNone,
+		`{"tailassistWindow":"focus","x":"` + strings.Repeat("a", 200) + `"}`: windowCommandNone,
+	} {
+		if got := parseWindowCommand(raw); got != want {
+			t.Errorf("parseWindowCommand(%s) = %q, want %q", raw, got, want)
+		}
 	}
 }

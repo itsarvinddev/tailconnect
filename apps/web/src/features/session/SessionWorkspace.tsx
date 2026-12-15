@@ -21,7 +21,7 @@ import { AnnotationCanvas } from '../../components/session/AnnotationCanvas';
 import { hostPlatformFromOS } from '../../components/touch/keyLabels';
 import { RemoteTouchLayer } from '../../components/touch/RemoteTouchLayer';
 import { defaultActorColor } from '../../lib/annotations';
-import { api, type PrivacyScreenStatus } from '../../lib/api';
+import { ApiError, api, type PrivacyScreenStatus } from '../../lib/api';
 import { applyAudioSinkId, loadPreferredDevices } from '../../lib/audio/devices';
 import {
   isNoiseSuppressionSupported,
@@ -53,6 +53,7 @@ import { ClipboardDownloadPill } from './components/ClipboardDownloadPill';
 import { DisplayMatchNotice, displayMatchMessage } from './components/DisplayMatchNotice';
 import { FloatingControlDock } from './components/FloatingControlDock';
 import { PeopleControlPanel } from './components/PeopleControlPanel';
+import { PresenterCamera } from './components/PresenterCamera';
 import { QrInviteDialog } from './components/QrInviteDialog';
 import { RoomClosedDialog } from './components/RoomClosedDialog';
 import { controlStatusMessage, SessionBanners } from './components/SessionBanners';
@@ -75,8 +76,11 @@ import { useFileTransfers } from './hooks/useFileTransfers';
 import { useLastSeenFrame } from './hooks/useLastSeenFrame';
 import { useRemoteInput } from './hooks/useRemoteInput';
 import { useScreenShare } from './hooks/useScreenShare';
+import { useSessionLog } from './hooks/useSessionLog';
+import { useSessionPresence } from './hooks/useSessionPresence';
 import { useSessionRecording } from './hooks/useSessionRecording';
 import { useSessionShortcuts } from './hooks/useSessionShortcuts';
+import { useSharedPlayback } from './hooks/useSharedPlayback';
 import { useStageFullscreen } from './hooks/useStageFullscreen';
 import { useViewerHostLock } from './hooks/useViewerHostLock';
 import { useWindowDrop } from './hooks/useWindowDrop';
@@ -159,7 +163,6 @@ export function SessionWorkspace({
   // Viewer WebRTC + remote control ergonomics state
   const [rtcSnap, setRtcSnap] = useState<WebRTCSessionSnapshot>(INITIAL_RTC);
   const [remoteVideoReady, setRemoteVideoReady] = useState(false);
-  const [audioMuted, setAudioMuted] = useState(true);
   const [fitMode, setFitMode] = useState<'fit' | 'native'>('fit');
   const setHudVisible = useCallback((value: boolean | ((prev: boolean) => boolean)) => {
     setDrawer((current) => {
@@ -278,6 +281,9 @@ export function SessionWorkspace({
 
   const {
     nativeCapture,
+    ownsNativeShare,
+    getPublisherConnection,
+    setLocalDaemonStatus,
     setNativeCapture,
     shareState,
     localDaemonStatus,
@@ -308,16 +314,6 @@ export function SessionWorkspace({
     setNotice,
     setControlRequests,
   });
-
-  // Sync audioMuted toggle onto the remote screen <video> element.
-  useEffect(() => {
-    const el = remoteVideoRef.current;
-    if (!el) return;
-    el.muted = audioMuted;
-    if (!audioMuted && el.paused) {
-      void el.play().catch(() => {});
-    }
-  }, [audioMuted]);
 
   const {
     annotationStoreRef,
@@ -487,6 +483,7 @@ export function SessionWorkspace({
   const [stageView, setStageView] = useState<StageViewMode>(() =>
     isDirectRemote ? 'screen' : 'grid',
   );
+  const [hiddenCamera, setHiddenCamera] = useState<string | null>(null);
   const [pinnedMeetId, setPinnedMeetId] = useState<string | null>(null);
 
   const pendingGuests = useMemo(
@@ -531,6 +528,13 @@ export function SessionWorkspace({
     roomState?.active_sharer_id ||
     (isHost && isHostSharingLocal ? 'p_host' : !isHost && isPeerSharingLocal ? myActorId : '');
   const isMeSharing = Boolean(activeSharerId && activeSharerId === myActorId) || isSharingScreen;
+  const presence = useSessionPresence({
+    remote: isDirectRemote,
+    roomId: activeRoomId,
+    micOn: meetLocal.micOn,
+    camOn: meetLocal.camOn,
+    sharing: isMeSharing,
+  });
   const isSomeoneElseSharing = Boolean(activeSharerId && activeSharerId !== myActorId);
   const activeSharerName = useMemo(() => {
     if (!activeSharerId) return '';
@@ -543,9 +547,7 @@ export function SessionWorkspace({
   const activeSharerCanControl = useMemo(() => {
     if (!activeSharerId) return false;
     if (activeSharerId === myActorId) {
-      return isHost
-        ? inputReady
-        : Boolean(localDaemonStatus?.active && localDaemonStatus?.input_ready);
+      return isHost ? inputReady : Boolean(ownsNativeShare && localDaemonStatus?.input_ready);
     }
     return Boolean(roomState?.active_sharer_can_control);
   }, [
@@ -553,7 +555,7 @@ export function SessionWorkspace({
     myActorId,
     isHost,
     inputReady,
-    localDaemonStatus?.active,
+    ownsNativeShare,
     localDaemonStatus?.input_ready,
     roomState?.active_sharer_can_control,
   ]);
@@ -579,7 +581,7 @@ export function SessionWorkspace({
   );
   const myCanBeControlled = isHost
     ? inputReady
-    : Boolean(localDaemonStatus?.active && localDaemonStatus?.input_ready);
+    : Boolean(ownsNativeShare && localDaemonStatus?.input_ready);
 
   const activeRtcClient = isHost ? hostMeetRef.current : rtcRef.current;
   const activeRtcConnected = isHost
@@ -658,25 +660,9 @@ export function SessionWorkspace({
     return peerScreenStreams[activeSharerId] ?? null;
   }, [isSomeoneElseSharing, activeSharerId, hostRemoteStream, peerScreenStreams]);
 
-  // Attach whichever active incoming screen stream belongs to activeSharerId onto remoteVideoRef.
+  const playback = useSharedPlayback(remoteVideoRef, incomingScreenStream);
   useEffect(() => {
-    const el = remoteVideoRef.current;
-    if (!el) return;
-    if (!incomingScreenStream) {
-      el.srcObject = null;
-      setRemoteVideoReady(false);
-      return;
-    }
-    if (el.srcObject !== incomingScreenStream) {
-      setRemoteVideoReady(false);
-      el.srcObject = incomingScreenStream;
-    }
-    if (el.paused) {
-      void el.play().catch(() => {});
-    }
-    if (el.videoWidth > 0) {
-      setRemoteVideoReady(true);
-    }
+    setRemoteVideoReady(Boolean(incomingScreenStream && remoteVideoRef.current?.videoWidth));
   }, [incomingScreenStream]);
 
   // Auto-switch stage between Meet Avatar Grid <-> Screen Stage whenever anyone starts/stops sharing,
@@ -685,7 +671,10 @@ export function SessionWorkspace({
   useEffect(() => {
     const prev = prevActiveSharerRef.current;
     prevActiveSharerRef.current = activeSharerId;
-    if (activeSharerId !== prev) setRemoteCursorShape(null);
+    if (activeSharerId !== prev) {
+      setRemoteCursorShape(null);
+      setHiddenCamera(null);
+    }
     if (activeSharerId && activeSharerId !== prev) {
       setStageView('screen');
       setControlReqSent(false);
@@ -706,7 +695,7 @@ export function SessionWorkspace({
   // Automatically closes & calls ReleaseAll the instant control stops, share stops, or member leaves.
   const shouldOpenLocalInputBridge =
     !isHost &&
-    isPeerSharingLocal &&
+    ownsNativeShare &&
     myGrantedControllers.length > 0 &&
     Boolean(localDaemonStatus?.input_ready);
 
@@ -750,8 +739,8 @@ export function SessionWorkspace({
 
   // Keep joined Desktop App member's native floating Remote Control HUD indicator synced.
   useEffect(() => {
-    if (isHost || localDaemonStatus === null) return;
-    const active = isPeerSharingLocal && myGrantedControllers.length > 0;
+    if (isHost || !ownsNativeShare) return;
+    const active = myGrantedControllers.length > 0;
     const controllers = myGrantedControllers.map((id) =>
       resolveParticipantLabel(id, roomMembersRef.current),
     );
@@ -762,10 +751,7 @@ export function SessionWorkspace({
         direct_remote: false,
       })
       .catch(() => {});
-    if (!isPeerSharingLocal) {
-      void api.clearLocalOverlay().catch(() => {});
-    }
-  }, [isHost, localDaemonStatus, isPeerSharingLocal, myGrantedControllers]);
+  }, [isHost, ownsNativeShare, myGrantedControllers]);
 
   // Zero-upload local WebM session recorder + full-resolution screenshot capture
   const { isRecording, recordingSec, handleToggleRecording, handleTakeScreenshot } =
@@ -857,9 +843,49 @@ export function SessionWorkspace({
     setStageView('spotlight');
   }, []);
 
-  const handleQualityOverrideChange = useCallback((profile: string) => {
-    rtcRef.current?.requestQualityOverride(profile);
-  }, []);
+  const memberQuality = ownsNativeShare ? localDaemonStatus : null;
+  const qualityInfo = memberQuality ?? (isHost ? hostMeetSnap : rtcSnap).hostStats;
+  const qualityTarget =
+    qualityInfo?.target_fps && (ownsNativeShare || activeSharerId === 'p_host')
+      ? [
+          `${t('hud.target')} ${qualityInfo.target_fps} fps`,
+          memberQuality?.quality_error
+            ? t('quality.failed')
+            : memberQuality?.quality_pending
+              ? t('quality.pending')
+              : memberQuality?.quality_adaptive === false
+                ? t('quality.manual')
+                : qualityInfo.quality_bounded && t('quality.limited'),
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : '';
+  const canSetQuality =
+    ownsNativeShare || (isHost && isMeSharing) || (activeSharerId === 'p_host' && canControl);
+  const handleQualityOverrideChange = useCallback(
+    (profile: string) => {
+      if (ownsNativeShare) {
+        void api
+          .setLocalShareQuality(profile, viewerRoomId, viewerParticipantId)
+          .then(setLocalDaemonStatus)
+          .catch((error: unknown) => {
+            const code = error instanceof ApiError ? error.code : '';
+            if (code === 'capture_restart_failed' || code === 'share_inactive') {
+              setNotice(t('call.captureStopped'));
+              void api
+                .getLocalShareStatus()
+                .then(setLocalDaemonStatus)
+                .catch(() => {});
+              return;
+            }
+            setNotice(t(code === 'quality_not_applied' ? 'quality.unchanged' : 'quality.failed'));
+          });
+      } else {
+        (isHost ? hostMeetRef : rtcRef).current?.requestQualityOverride(profile);
+      }
+    },
+    [ownsNativeShare, isHost, setLocalDaemonStatus, t, viewerRoomId, viewerParticipantId],
+  );
 
   const [displayMatch, setDisplayMatch] = useState<{
     busy: boolean;
@@ -1264,25 +1290,31 @@ export function SessionWorkspace({
   // Host initial hydration + live capture & input stats refresh.
   useEffect(() => {
     if (!isHost || !activeRoomId) return;
-    const syncHostTools = async () => {
-      try {
-        const [chatRes, fileRes, statsRes, capRes] = await Promise.all([
-          api.getRoomChat(activeRoomId),
-          api.listTransfers(activeRoomId),
-          api.getRoomStats(activeRoomId),
-          api.getCaptureStatus(),
-        ]);
-        setMessages(chatRes.messages ?? []);
-        setTransfers(fileRes.transfers ?? []);
-        setRoomStats(statsRes);
-        setNativeCapture(capRes);
-      } catch {
-        // ignore transient fetch failure
+    let cancelled = false;
+    let generation = 0;
+    setRoomStats(null);
+    const syncHostTools = () => {
+      const tick = ++generation;
+      function update<T>(result: Promise<T>, apply: (value: T) => void) {
+        void result
+          .then((value) => {
+            if (!cancelled && tick === generation) apply(value);
+          })
+          .catch(() => {
+            /* Keep the last good sample for this source. */
+          });
       }
+      update(api.getRoomChat(activeRoomId), (res) => setMessages(res.messages ?? []));
+      update(api.listTransfers(activeRoomId), (res) => setTransfers(res.transfers ?? []));
+      update(api.getRoomStats(activeRoomId), setRoomStats);
+      update(api.getCaptureStatus(), setNativeCapture);
     };
-    void syncHostTools();
-    const timer = window.setInterval(() => void syncHostTools(), 4000);
-    return () => window.clearInterval(timer);
+    syncHostTools();
+    const timer = window.setInterval(syncHostTools, 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [isHost, activeRoomId, setTransfers, setNativeCapture]);
 
   useEffect(() => {
@@ -1380,6 +1412,11 @@ export function SessionWorkspace({
   const remoteControlKeyCapture = canControl && stageView === 'screen' && annotationTool === 'off';
   const stageFullscreen = useStageFullscreen(stageRef);
 
+  const toggleStageFullscreen = useCallback(() => {
+    setDrawer(null);
+    stageFullscreen.toggle();
+  }, [stageFullscreen.toggle]);
+
   useSessionShortcuts({
     isHost,
     isMeSharing,
@@ -1390,7 +1427,7 @@ export function SessionWorkspace({
     annotationTool,
     hostMeetRef,
     rtcRef,
-    toggleFullscreen: stageFullscreen.toggle,
+    toggleFullscreen: toggleStageFullscreen,
     setStageView,
     setAnnotationTool,
     setHudVisible,
@@ -1404,7 +1441,7 @@ export function SessionWorkspace({
 
   const handleEndSession = async () => {
     if (!hostRoom) return;
-    stopHostScreenShare(true);
+    if (isHostSharingLocal) stopHostScreenShare(true);
     try {
       await api.closeRoom(hostRoom.id);
       clearRoomParticipantSessions(hostRoom.id);
@@ -1575,32 +1612,40 @@ export function SessionWorkspace({
   };
 
   const activeSnap = isHost ? hostMeetSnap : rtcSnap;
-  const rttMs =
-    activeSnap.hostStats?.rtt_ms && activeSnap.hostStats.rtt_ms > 0
+  const hostPeers = (roomStats?.peers ?? []).filter(
+    (p) =>
+      p.peer_id !== HOST_MEET_PEER_ID &&
+      p.peer_id !== 'p_host' &&
+      !p.peer_id.startsWith('p_share_'),
+  );
+  const getSessionLog = useSessionLog(activeRoomId, {
+    isHost,
+    snapshot: activeSnap,
+    localShare: memberQuality,
+    peers: isHost ? hostPeers : activeSnap.hostStats ? [activeSnap.hostStats] : [],
+    mic: meetLocal.micOn,
+    camera: meetLocal.camOn,
+    sharing: isMeSharing,
+    viewing: isSomeoneElseSharing,
+    audioMuted: playback.audioMuted,
+    cameraSize: meetLocal.camOn
+      ? meetLocal.localStream?.getVideoTracks()[0]?.getSettings?.()
+      : undefined,
+    framesSent: isMeSharing
+      ? isHost
+        ? nativeCapture?.frames_sent
+        : localDaemonStatus?.frames_sent
+      : undefined,
+  });
+  const rttMs = isHost
+    ? hostPeers.some((p) => p.rtt_ms > 0)
+      ? Math.round(Math.max(...hostPeers.map((p) => p.rtt_ms)))
+      : null
+    : activeSnap.hostStats?.rtt_ms && activeSnap.hostStats.rtt_ms > 0
       ? Math.round(activeSnap.hostStats.rtt_ms)
       : activeSnap.localRttMs !== null
         ? Math.round(activeSnap.localRttMs)
         : null;
-
-  const activeCodecLabel = useMemo(
-    () =>
-      resolveActiveCodecLabel(
-        activeSnap.activeCodec,
-        activeSnap.activeHDR,
-        activeSnap.hostStats?.active_codec,
-        activeSnap.hostStats?.active_hdr,
-      ),
-    [
-      activeSnap.activeCodec,
-      activeSnap.activeHDR,
-      activeSnap.hostStats?.active_codec,
-      activeSnap.hostStats?.active_hdr,
-    ],
-  );
-  const activeStreamResLabel =
-    activeSnap.videoWidth && activeSnap.videoHeight
-      ? `${activeSnap.videoWidth}×${activeSnap.videoHeight}${activeSnap.videoFps ? ` ${activeSnap.videoFps}fps` : ''}`
-      : '';
 
   const localInputReady = isHost ? inputReady : Boolean(localDaemonStatus?.input_ready);
   const inputBackend = isHost
@@ -1645,11 +1690,21 @@ export function SessionWorkspace({
 
   const closePanel = useCallback(() => setDrawer(null), []);
   const modalOpen = Boolean(qrOpen || shortcutsOpen || roomClosedState);
-  useSessionChrome(
+  const presenterCamera = stageParticipants.find((p) => p.isSharing && p.hasVideo && p.stream);
+  const needsDecision =
+    pendingGuests.length > 0 || incomingFileOffers.length > 0 || controlRequests.length > 0;
+  const chromeEnabled =
+    !drawer && !modalOpen && !dragOver && annotationTool === 'off' && !needsDecision;
+  const chrome = useSessionChrome(
     stageRef,
-    !drawer && !modalOpen && !dragOver && annotationTool === 'off',
+    chromeEnabled,
     drawer && !modalOpen ? closePanel : null,
+    stageFullscreen.active,
+    canControl,
   );
+  useEffect(() => {
+    if (playback.blocked) chrome.reveal();
+  }, [playback.blocked, chrome.reveal]);
   const panelLabels = {
     activity: t('call.activity'),
     files: t('call.files'),
@@ -1660,8 +1715,13 @@ export function SessionWorkspace({
     meet: t('meet.devices'),
     stats: t('hud.title'),
   };
-  const link =
-    activeRtcConnected && (activeSnap.localCandidateType || activeSnap.relayed)
+  const link = isHost
+    ? hostPeers.some((p) => p.relayed_via_derp || p.candidate_type === 'relay')
+      ? t('hud.relay')
+      : hostPeers.length > 0 && hostPeers.every((p) => p.candidate_type)
+        ? t('call.direct')
+        : ''
+    : activeRtcConnected && (activeSnap.localCandidateType || activeSnap.relayed)
       ? t(activeSnap.relayed ? 'hud.relay' : 'call.direct')
       : '';
   const connecting = (!isHost || isSomeoneElseSharing) && !activeRtcConnected;
@@ -1687,9 +1747,20 @@ export function SessionWorkspace({
   return (
     <div
       ref={stageRef}
+      data-fullscreen={stageFullscreen.active || undefined}
       className={`session-stage flex min-h-0 flex-1 overflow-hidden bg-stage text-ink ${stageFullscreen.immersive ? 'fixed inset-0 z-[70]' : 'relative'}`}
     >
+      {stageFullscreen.active && (
+        <button
+          type="button"
+          data-touch-ui
+          className="show-session-controls"
+          aria-label={t('call.controls')}
+          onClick={chrome.reveal}
+        />
+      )}
       <SessionHeader
+        onHideControls={stageFullscreen.active && chromeEnabled ? chrome.hide : undefined}
         target={sessionTarget}
         statusKey={statusKey}
         link={link}
@@ -1709,6 +1780,15 @@ export function SessionWorkspace({
       />
       <div
         data-touch-ui
+        data-chrome={
+          stageFullscreen.active &&
+          !needsDecision &&
+          !anyControlGranted &&
+          !iceUdpHintVisible &&
+          !playback.blocked
+            ? ''
+            : undefined
+        }
         className="session-notices absolute top-20 max-sm:top-32 left-1/2 z-30 max-h-[45%] w-[min(520px,94vw)] -translate-x-1/2 space-y-2 overflow-y-auto rounded-card empty:hidden"
       >
         {stageView === 'screen' && isMeSharing && !isSomeoneElseSharing && anyControlGranted && (
@@ -1722,6 +1802,15 @@ export function SessionWorkspace({
             onClearAnnotations={handleClearAnnotations}
             onPanicCut={() => void handlePanicCut()}
           />
+        )}
+        {playback.blocked && isSomeoneElseSharing && (
+          <button
+            type="button"
+            className="ta-glass mx-auto block rounded-full px-5 py-3 font-semibold"
+            onClick={playback.toggle}
+          >
+            {t('call.audioOn')}
+          </button>
         )}
         <SessionBanners
           isHost={isHost}
@@ -1805,17 +1894,15 @@ export function SessionWorkspace({
           ref={remoteVideoRef}
           autoPlay
           playsInline
-          muted={audioMuted}
+          muted={playback.audioMuted}
           style={activeRemoteCursorCSS ? { cursor: activeRemoteCursorCSS } : undefined}
           onLoadedMetadata={(e) => {
             const vid = e.currentTarget;
             if (vid.videoWidth > 0) setRemoteVideoReady(true);
-            void vid.play().catch(() => {});
           }}
           onCanPlay={(e) => {
             const vid = e.currentTarget;
             if (vid.videoWidth > 0) setRemoteVideoReady(true);
-            void vid.play().catch(() => {});
           }}
           onPlaying={(e) => {
             if (e.currentTarget.videoWidth > 0) setRemoteVideoReady(true);
@@ -1952,6 +2039,13 @@ export function SessionWorkspace({
           />
         </>
       )}
+      {stageView === 'screen' && presenterCamera && hiddenCamera !== presenterCamera.id && (
+        <PresenterCamera
+          key={presenterCamera.id}
+          presenter={presenterCamera}
+          onHide={() => setHiddenCamera(presenterCamera.id)}
+        />
+      )}
       {displayMatch.message && (
         <DisplayMatchNotice
           message={displayMatch.message}
@@ -1974,7 +2068,7 @@ export function SessionWorkspace({
         otherMembersCount={otherMembers.length}
         myCanBeControlled={myCanBeControlled}
         anyControlGranted={anyControlGranted}
-        audioMuted={audioMuted}
+        audioMuted={playback.audioMuted}
         annotationTool={annotationTool}
         hasAnnotationContent={annotationStoreRef.current.hasContent()}
         annotationColor={annotationColor}
@@ -1992,8 +2086,23 @@ export function SessionWorkspace({
             isHost={isHost}
             isDirectRemote={isDirectRemote}
             hostRoom={hostRoom}
-            isSomeoneElseSharing={isSomeoneElseSharing}
-            onBackHome={onBackHome}
+            onRestoreCamera={
+              presenterCamera && hiddenCamera === presenterCamera.id
+                ? () => {
+                    setHiddenCamera(null);
+                    setStageView('screen');
+                    closePanel();
+                  }
+                : undefined
+            }
+            onBackHome={
+              presence.inSessionWindow
+                ? () => {
+                    closePanel();
+                    presence.showDashboard();
+                  }
+                : onBackHome
+            }
             requirePin={requirePin}
             togglingPin={togglingPin}
             formattedPin={formattedPin}
@@ -2013,7 +2122,9 @@ export function SessionWorkspace({
             onToggleInspector={openActivityDrawer}
           />
         }
-        qualityOverride={rtcSnap.qualityOverride || 'auto'}
+        qualityOverride={memberQuality?.quality_override || activeSnap.qualityOverride || 'auto'}
+        canSetQuality={canSetQuality}
+        qualityTarget={qualityTarget}
         displayMatchAvailable={!isHost && activeSharerId === 'p_host' && canControl}
         displayMatchBusy={displayMatch.busy}
         displayMatchRestorable={displayMatch.restorable}
@@ -2040,7 +2151,7 @@ export function SessionWorkspace({
           isMeSharing ? handleStopMyScreenShare(true) : void handleStartMyScreenShare()
         }
         onToggleControlAction={handleToggleControlAction}
-        onToggleAudioMuted={() => setAudioMuted((m) => !m)}
+        onToggleAudioMuted={playback.toggle}
         onTogglePrivacyScreen={() => void handleTogglePrivacyScreen()}
         onToggleAnnotationTool={(tool) => {
           setStageView('screen');
@@ -2055,7 +2166,7 @@ export function SessionWorkspace({
         onTakeScreenshot={() => void handleTakeScreenshot()}
         onQualityOverrideChange={handleQualityOverrideChange}
         fullscreenActive={stageFullscreen.active}
-        onFullscreen={stageFullscreen.toggle}
+        onFullscreen={toggleStageFullscreen}
         onEndSession={() => void handleEndSession()}
         onLeaveSession={handleLeaveSession}
       />
@@ -2067,29 +2178,44 @@ export function SessionWorkspace({
               <div data-selectable className="border-b border-line pb-4">
                 <p className="font-semibold [overflow-wrap:anywhere]">{sessionTarget}</p>
                 <p className="mt-1 text-[13px] tabular-nums text-ink-2">
-                  {[
-                    t(statusKey),
-                    link,
-                    activeRtcConnected && rttMs !== null && `${rttMs} ms`,
-                    isSomeoneElseSharing && activeCodecLabel,
-                    isSomeoneElseSharing && activeStreamResLabel,
-                  ]
+                  {[t(statusKey), link, activeRtcConnected && rttMs !== null && `${rttMs} ms`]
                     .filter(Boolean)
                     .join(' · ')}
                 </p>
               </div>
-              {isSomeoneElseSharing ? (
-                <StatsHud
-                  getPc={() => activeRtcClient?.getPeerConnection() ?? null}
-                  hostStats={activeSnap.hostStats}
-                  visible
-                />
-              ) : (
-                !isMeSharing && <p className="text-ink-2">{t('call.noShare')}</p>
-              )}
+              <StatsHud
+                visible
+                getPc={() =>
+                  (isMeSharing ? getPublisherConnection() : null) ??
+                  activeRtcClient?.getPeerConnection() ??
+                  null
+                }
+                getLog={getSessionLog}
+                trackId={incomingScreenStream?.getVideoTracks()[0]?.id}
+                hostSharing={isHost && isMeSharing}
+                nativeShare={
+                  isMeSharing && !getPublisherConnection()
+                    ? isHost && nativeCapture?.room_id === activeRoomId
+                      ? {
+                          frames: nativeCapture.frames_sent,
+                          codec: nativeCapture.active_codec,
+                          fps: nativeCapture.target_fps,
+                          kbps: nativeCapture.bitrate_kbps,
+                        }
+                      : memberQuality
+                        ? {
+                            frames: memberQuality.frames_sent,
+                            codec: memberQuality.codec,
+                            fps: memberQuality.target_fps,
+                            kbps: memberQuality.bitrate_kbps,
+                          }
+                        : undefined
+                    : undefined
+                }
+              />
+              {qualityTarget && <p className="text-sm text-ink-2">{qualityTarget}</p>}
               {isHost &&
-                !isSomeoneElseSharing &&
-                roomStats?.peers?.map((peer) => (
+                hostPeers.map((peer) => (
                   <div key={peer.peer_id} data-selectable className="space-y-1">
                     <p className="font-medium [overflow-wrap:anywhere]">
                       {resolveParticipantLabel(peer.peer_id, roomMembers)}
@@ -2099,7 +2225,14 @@ export function SessionWorkspace({
                         resolveActiveCodecLabel(peer.active_codec, peer.active_hdr),
                         peer.rtt_ms > 0 && `${Math.round(peer.rtt_ms)} ms`,
                         peer.bitrate_kbps > 0 && `${(peer.bitrate_kbps / 1000).toFixed(1)} Mbps`,
-                        peer.relayed_via_derp && t('hud.relay'),
+                        peer.relayed_via_derp || peer.candidate_type === 'relay'
+                          ? t('hud.relay')
+                          : peer.candidate_type && t('call.direct'),
+                        Number.isFinite(peer.packet_loss_ratio) &&
+                          `${t('hud.loss')} ${(peer.packet_loss_ratio * 100).toFixed(1)}%`,
+                        peer.target_fps &&
+                          isMeSharing &&
+                          `${t('hud.target')} ${peer.target_fps} fps`,
                       ]
                         .filter(Boolean)
                         .join(' · ')}
@@ -2198,7 +2331,11 @@ export function SessionWorkspace({
 
           {drawer === 'capture' && isHost && (
             <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">
-              <NativeCapturePanel />
+              <NativeCapturePanel
+                roomId={activeRoomId}
+                onChange={setNativeCapture}
+                onQualityChange={handleQualityOverrideChange}
+              />
             </div>
           )}
 

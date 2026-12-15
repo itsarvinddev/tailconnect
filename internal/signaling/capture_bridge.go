@@ -15,6 +15,28 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/rtc"
 )
 
+// A single native capture pipeline serves either one hosted meeting, a direct
+// session, or one publication to another host. Serialize owner changes and
+// encoder reconfiguration with localShareOpMu. An empty owner is reserved for
+// legacy clients that explicitly start global capture outside a meeting.
+func (s *Server) hostCaptureRoom() string {
+	s.captureMu.RLock()
+	defer s.captureMu.RUnlock()
+	return s.captureReq.RoomID
+}
+
+func (s *Server) hostCaptureFor(roomID string) bool {
+	if s.localShareCount.Load() > 0 || !capture.HasSession(s.capturer) {
+		return false
+	}
+	owner := s.hostCaptureRoom()
+	return owner == "" || owner == roomID
+}
+
+func (s *Server) captureBusy(roomID string) bool {
+	return s.localShareCount.Load() > 0 || (capture.HasSession(s.capturer) && s.hostCaptureRoom() != roomID)
+}
+
 func (s *Server) handleCaptureStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.buildCaptureStatus(r.Context()))
 }
@@ -42,7 +64,20 @@ func (s *Server) handleCaptureStart(w http.ResponseWriter, r *http.Request) {
 	caps := s.capturer.Capabilities(r.Context())
 	allowTest := req.AllowTestPattern || caps.DisplayServer == "headless"
 
-	if err := s.startCapture(req, allowTest); err != nil {
+	s.localShareOpMu.Lock()
+	defer s.localShareOpMu.Unlock()
+	if req.RoomID != "" {
+		room, err := s.manager.GetRoom(req.RoomID)
+		if err != nil || room.Closed {
+			writeError(w, 409, "room_closed", "this meeting has ended")
+			return
+		}
+	}
+	if s.captureBusy(req.RoomID) {
+		writeError(w, 409, "different_share", "the display is already shared in another window")
+		return
+	}
+	if err := s.startCaptureLocked(req, allowTest); err != nil {
 		writeError(w, http.StatusBadRequest, "capture_start_failed", err.Error())
 		return
 	}
@@ -58,22 +93,59 @@ func (s *Server) handleCaptureStart(w http.ResponseWriter, r *http.Request) {
 
 	_, inReady, _ := input.ProbeInjector(s.injector)
 	for _, rm := range s.manager.ListRooms() {
-		s.setRoomScreenShare(r.Context(), rm.ID, hostParticipantID, true, inReady)
+		if req.RoomID == "" || req.RoomID == rm.ID {
+			s.setRoomScreenShare(r.Context(), rm.ID, hostParticipantID, true, inReady)
+		}
 	}
 
 	writeJSON(w, http.StatusOK, s.buildCaptureStatus(r.Context()))
 }
 
 func (s *Server) handleCaptureStop(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RoomID string `json:"room_id"`
+	}
+	if err := decodeOptionalJSON(r.Body, &req); err != nil {
+		writeError(w, 400, "invalid_json", err.Error())
+		return
+	}
+	s.localShareOpMu.Lock()
+	defer s.localShareOpMu.Unlock()
+	if s.localShareCount.Load() > 0 || (req.RoomID != "" && req.RoomID != s.hostCaptureRoom()) {
+		writeError(w, 409, "different_share", "another window owns this display")
+		return
+	}
+	owner := s.hostCaptureRoom()
 	if capture.HasSession(s.capturer) {
 		_ = s.capturer.Stop()
 		s.recordAudit(r.Context(), "", "p_host", "capture.stopped", nil)
 	}
-	s.clearHostShare(r.Context())
+	s.clearHostShareForRoom(r.Context(), owner)
 	writeJSON(w, http.StatusOK, s.buildCaptureStatus(r.Context()))
 }
 
+func (s *Server) stopAbandonedHostCapture(roomID string) {
+	if roomID == "" || roomID != s.hostCaptureRoom() {
+		return
+	}
+	s.localShareOpMu.Lock()
+	defer s.localShareOpMu.Unlock()
+	if roomID != s.hostCaptureRoom() || !s.hostCaptureFor(roomID) || s.hub.HasParticipant(roomID, rtc.HostMeetPeerID) {
+		return
+	}
+	room, err := s.manager.GetRoom(roomID)
+	if err != nil || room.Closed || room.DirectRemote {
+		return
+	}
+	_ = s.capturer.Stop()
+	s.clearHostShareForRoom(context.Background(), roomID)
+}
+
 func (s *Server) clearHostShare(ctx context.Context) {
+	s.clearHostShareForRoom(ctx, "")
+}
+
+func (s *Server) clearHostShareForRoom(ctx context.Context, owner string) {
 	if s.guardedInput != nil {
 		s.guardedInput.ClearDisplayMapping()
 	}
@@ -83,7 +155,9 @@ func (s *Server) clearHostShare(ctx context.Context) {
 	}
 	if s.manager != nil {
 		for _, rm := range s.manager.ListRooms() {
-			s.setRoomScreenShare(ctx, rm.ID, hostParticipantID, false, false)
+			if owner == "" || rm.ID == owner {
+				s.setRoomScreenShare(ctx, rm.ID, hostParticipantID, false, false)
+			}
 		}
 	}
 }
@@ -118,6 +192,8 @@ func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusR
 		ExcludeSelfAudio: true,
 	})
 	s.captureMu.RLock()
+	owner := s.captureReq.RoomID
+	fps, kbps := s.captureReq.TargetFPS, s.captureReq.BitrateKbps
 	activeDisp := s.activeDisplay
 	activeCodec := s.activeCodec
 	activeHDR := s.activeHDR
@@ -128,8 +204,15 @@ func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusR
 		}
 	}
 
-	streaming := s.capturer.IsRunning()
+	host := s.localShareCount.Load() == 0
+	streaming := host && s.capturer.IsRunning()
+	if !host || !capture.HasSession(s.capturer) {
+		owner = ""
+		fps, kbps = 0, 0
+	}
 	return protocol.CaptureStatusResponse{
+		TargetFPS: fps, BitrateKbps: kbps,
+		RoomID:             owner,
 		Backend:            caps.Backend,
 		DisplayServer:      caps.DisplayServer,
 		HardwareEncoders:   caps.HardwareEncoders,
@@ -139,7 +222,7 @@ func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusR
 		ExcludedPID:        caps.ExcludedPID,
 		CaptureReady:       caps.CaptureReady,
 		Streaming:          streaming,
-		Recovering:         !streaming && capture.HasSession(s.capturer),
+		Recovering:         host && !streaming && capture.HasSession(s.capturer),
 		ActiveDisplayID:    activeDisp,
 		ActiveCodec:        activeCodec,
 		ActiveHDR:          activeHDR,
@@ -207,19 +290,37 @@ func (s *Server) currentStreamPrefsMessage(ctx context.Context) protocol.Control
 // viewer SDP capabilities, and viewer stream quality preferences (Native 4K,
 // Auto/HEVC/H.264 High, 10-bit HDR) and upgrades or safely falls back the live
 // capture encoder without ever leaving an incompatible browser with a black screen.
-func (s *Server) reconcileStreamPreferences() {
+func (s *Server) reconcileStreamPreferences(roomID string, prefs *protocol.StreamPreferences) {
 	if s.capturer == nil || s.rtc == nil {
 		return
 	}
 	s.streamReconcileMu.Lock()
 	defer s.streamReconcileMu.Unlock()
-
-	if !s.capturer.IsRunning() {
+	s.localShareOpMu.Lock()
+	defer s.localShareOpMu.Unlock()
+	// Check ownership under the same lock as preference writes and restart.
+	// The capture may have changed rooms since the channel callback ran.
+	if !s.hostCaptureFor(roomID) || !s.capturer.IsRunning() {
 		return
 	}
+	if prefs != nil {
+		s.captureMu.Lock()
+		if prefs.NativeResolution != nil {
+			v := *prefs.NativeResolution
+			s.streamNativeRes = &v
+		}
+		if c := strings.ToLower(strings.TrimSpace(prefs.PreferredCodec)); c == "auto" || c == "h265" || c == "h264" {
+			s.streamPrefCodec = c
+		}
+		if prefs.HDR != nil {
+			s.streamWantHDR = *prefs.HDR
+		}
+		s.captureMu.Unlock()
+	}
+	owner := s.hostCaptureRoom()
 	ctx := context.Background()
 	caps := s.capturer.Capabilities(ctx)
-	commonCaps, hasViewers := s.rtc.CommonViewerCodecCaps()
+	commonCaps, hasViewers := s.rtc.CommonViewerCodecCapsForRoom(owner)
 
 	s.captureMu.RLock()
 	req := s.captureReq
@@ -291,18 +392,44 @@ func (s *Server) reconcileStreamPreferences() {
 		nextReq.HDR = targetHDR
 		nextReq.MaxWidth = targetMaxW
 		nextReq.MaxHeight = targetMaxH
-		if err := s.startCapture(nextReq, allowTest); err != nil && targetCodec != "h264" {
-			// Hardware HEVC/HDR failed to initialize on this GPU; fall back seamlessly to H.264 High.
+		// Keep the H.264 fallback, then recover the last working mode if
+		// neither codec can start. Never leave an advertised dead share.
+		if targetCodec == "h264" || s.startCaptureLocked(nextReq, allowTest) != nil {
 			nextReq.Codec = "h264"
 			nextReq.HDR = false
-			_ = s.startCapture(nextReq, allowTest)
+			s.restartCaptureAtProfile(req, nextReq, allowTest, "")
 		}
 	}
 
 	msg := s.currentStreamPrefsMessage(ctx)
 	if raw, err := json.Marshal(msg); err == nil {
-		s.rtc.BroadcastAll(ctx, rtc.ChannelControl, raw)
+		if owner == "" {
+			s.rtc.BroadcastAll(ctx, rtc.ChannelControl, raw)
+		} else {
+			s.rtc.BroadcastRoom(ctx, owner, "", rtc.ChannelControl, raw)
+		}
 	}
+}
+
+// restartCaptureAtProfile runs under localShareOpMu. An encoder can reject
+// a new mode after stopping the previous one. Preserve the display and room
+// on rollback and revoke sharing if the original mode also fails.
+func (s *Server) restartCaptureAtProfile(previous, next protocol.StartCaptureRequest, allowTest bool, profile string) {
+	if err := s.startCaptureLocked(next, allowTest); err == nil {
+		return
+	}
+	// An early error (for example a display operation in progress) can
+	// leave the working capture untouched. Let a later step retry it.
+	if capture.HasSession(s.capturer) {
+		return
+	}
+	if err := s.startCaptureLocked(previous, allowTest); err != nil {
+		s.clearHostShareForRoom(context.Background(), previous.RoomID)
+		return
+	}
+	s.captureMu.Lock()
+	s.rejectedCaptureProfile = profile
+	s.captureMu.Unlock()
 }
 
 // An omitted selection must not silently switch a prepared or previously
@@ -323,6 +450,15 @@ func (s *Server) selectedCaptureDisplay(requested string) string {
 // POST /api/capture/start and the adaptive ladder, which restarts the encoder
 // when the selected rung changes.
 func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) error {
+	s.localShareOpMu.Lock()
+	defer s.localShareOpMu.Unlock()
+	return s.startCaptureLocked(req, allowTest)
+}
+
+func (s *Server) startCaptureLocked(req protocol.StartCaptureRequest, allowTest bool) error {
+	if s.captureBusy(req.RoomID) {
+		return errors.New("the display is already shared in another window")
+	}
 	if s.capturer == nil {
 		return errors.New("capture subsystem is not initialized")
 	}
@@ -406,12 +542,12 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 				if codecChanged {
 					s.rtc.SetPreferredVideoCodec(frameCodec)
 				}
-				s.rtc.BroadcastVideoFrame(frameCodec, frame.Data, frame.Duration, frame.KeyFrame)
+				s.rtc.BroadcastVideoFrameForRoom(req.RoomID, frameCodec, frame.Data, frame.Duration, frame.KeyFrame)
 			}
 		},
 		OnAudioFrame: func(frame capture.AudioFrame) {
 			if s.rtc != nil {
-				s.rtc.BroadcastAudioSample(frame.Data, frame.Duration)
+				s.rtc.BroadcastAudioSampleForRoom(req.RoomID, frame.Data, frame.Duration)
 			}
 		},
 	})
@@ -431,10 +567,11 @@ func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) 
 	}
 	s.captureReq = savedReq
 	s.captureAllowTest = allowTest
+	s.rejectedCaptureProfile = ""
 	s.captureMu.Unlock()
 	if s.rtc != nil {
 		// Ensure native OS capture frames are never blocked by a stale browser publisher.
-		s.rtc.ClearScreenPublisher()
+		s.rtc.ClearScreenPublisherForRoom(req.RoomID)
 		if req.Codec == "h265_hdr" || req.Codec == "h265" || req.Codec == "h264" || req.Codec == "vp8" {
 			s.rtc.SetPreferredVideoCodec(req.Codec)
 		}

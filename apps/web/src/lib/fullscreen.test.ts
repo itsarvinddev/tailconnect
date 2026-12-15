@@ -5,6 +5,7 @@ import {
   nativeFullscreenElement,
   requestNativeFullscreen,
   toggleFullscreen,
+  windowFillsScreen,
 } from './fullscreen';
 
 const el = {} as Element;
@@ -91,5 +92,42 @@ describe('fullscreen', () => {
   test('does nothing without a stage', async () => {
     expect(await toggleFullscreen('off', null, {})).toBe('off');
     expect(await exitNativeFullscreen({})).toBe(false);
+  });
+});
+
+describe('window already fills the screen', () => {
+  const screen = { width: 1920, height: 1080 };
+
+  test('recognises native window full screen but not a maximized window', () => {
+    expect(windowFillsScreen({ innerWidth: 1920, innerHeight: 1080, screen })).toBe(true);
+    // A zoomed-out browser can report more CSS pixels than the display.
+    expect(windowFillsScreen({ innerWidth: 2400, innerHeight: 1270, screen })).toBe(false);
+    // Windows maximized: the taskbar and title bar keep it shorter.
+    expect(windowFillsScreen({ innerWidth: 1920, innerHeight: 1009, screen })).toBe(false);
+    expect(
+      windowFillsScreen({ innerWidth: 800, innerHeight: 600, screen, displayModeFullscreen: true }),
+    ).toBe(true);
+    expect(
+      windowFillsScreen({ innerWidth: 1920, innerHeight: 1080, screen: { width: 0, height: 0 } }),
+    ).toBe(false);
+    expect(windowFillsScreen(null)).toBe(false);
+  });
+
+  test('uses immersive instead of a second fullscreen layer', async () => {
+    let requested = 0;
+    const target = {
+      requestFullscreen: async () => {
+        requested += 1;
+      },
+    };
+    expect(await toggleFullscreen('off', target, {}, { windowFillsScreen: true })).toBe(
+      'immersive',
+    );
+    expect(requested).toBe(0);
+    expect(await toggleFullscreen('immersive', target, {}, { windowFillsScreen: true })).toBe(
+      'off',
+    );
+    expect(await toggleFullscreen('off', target, {}, { windowFillsScreen: false })).toBe('native');
+    expect(requested).toBe(1);
   });
 });

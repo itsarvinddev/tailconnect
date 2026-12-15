@@ -363,3 +363,39 @@ describe('direct WebRTC file uploads', () => {
     }
   });
 });
+
+function setup() {
+  const client = new TailAssistWebRTC({
+    roomId: 'meeting',
+    participantId: 'viewer',
+    token: 'token',
+    onSnapshot: () => {},
+  });
+  const peer = client as unknown as {
+    handleControlMessage(raw: string): void;
+    pendingQualityOverride: string | null;
+    meetRemoteCount(): number;
+  };
+  return { client, peer };
+}
+
+test('reconnecting leaves a newer choice by another participant intact', () => {
+  const { client, peer } = setup();
+  client.requestQualityOverride('auto');
+  expect(peer.pendingQualityOverride).toBe('auto');
+  client.sendControl = () => true;
+  client.requestQualityOverride('ultra');
+  peer.handleControlMessage(JSON.stringify({ kind: 'quality_override', quality_override: 'auto' }));
+  expect(peer.pendingQualityOverride).toBeNull();
+});
+
+test('silent viewers count toward camera scaling', () => {
+  const { peer } = setup();
+  peer.handleControlMessage(
+    JSON.stringify({
+      kind: 'room_state',
+      room_state: { members: Array.from({ length: 6 }, (_, id) => ({ id: String(id) })) },
+    }),
+  );
+  expect(peer.meetRemoteCount()).toBe(5);
+});

@@ -1,6 +1,18 @@
-import { ArrowUp, ArrowUpRight, Laptop, MousePointer2, ScreenShare, Video } from 'lucide-react';
+import {
+  AppWindow,
+  ArrowUp,
+  ArrowUpRight,
+  ChevronDown,
+  Download,
+  Laptop,
+  MousePointer2,
+  ScreenShare,
+  TerminalSquare,
+  Video,
+} from 'lucide-react';
 import { useState } from 'react';
 import { Comparison } from './Comparison';
+import { archives, filename, platforms } from './downloads';
 import { Features, Questions } from './Features';
 import { Brand, type Computer, Header, Hero } from './Hero';
 import { Session } from './Session';
@@ -70,28 +82,91 @@ function Demo({ computer }: { computer: Computer }) {
   );
 }
 
-function Closing({ releaseUrl, onDemo }: { releaseUrl?: string; onDemo: () => void }) {
+function Downloads({ version }: { version: string }) {
+  const href = (suffix: string) => `/downloads/${filename(version, suffix)}`;
+  return (
+    <>
+      <h2 id="get-heading">Download TailAssist</h2>
+      <p>Version {version} · Install on your computer. Guests can join from a browser.</p>
+      <div className="downloads">
+        {platforms.map(({ name, details, files }) => {
+          const Icon = name === 'macOS' ? Laptop : name === 'Windows' ? AppWindow : TerminalSquare;
+          return (
+            <section key={name} aria-label={name}>
+              <h3>
+                <Icon size={26} aria-hidden />
+                {name}
+              </h3>
+              <span>{details}</span>
+              {files.map(([suffix, arch, format]) => (
+                <a
+                  key={suffix}
+                  className="action"
+                  download
+                  href={href(suffix)}
+                  aria-label={`Download TailAssist for ${name}, ${arch} ${format}`}
+                >
+                  <Download size={18} aria-hidden />
+                  {arch}
+                  <small>{format}</small>
+                </a>
+              ))}
+            </section>
+          );
+        })}
+      </div>
+      <details className="portable">
+        <summary>
+          Portable versions and checksums <ChevronDown className="chevron" aria-hidden size={18} />
+        </summary>
+        <div>
+          {archives.map(([suffix, label]) => (
+            <a key={suffix} download href={href(suffix)}>
+              {label} {suffix.endsWith('.zip') ? '(ZIP)' : '(tar.gz)'}
+            </a>
+          ))}
+          <a href="/downloads/SHA256SUMS.txt" download>
+            SHA-256 checksums
+          </a>
+        </div>
+      </details>
+    </>
+  );
+}
+
+interface SiteProps {
+  releaseUrl?: string;
+  downloadVersion?: string;
+}
+
+function Closing({ releaseUrl, downloadVersion, onDemo }: SiteProps & { onDemo: () => void }) {
   return (
     <>
       <section className="closing" id="get" aria-labelledby="get-heading">
         <img loading="lazy" src="/twilight.webp" alt="" />
-        <h2 id="get-heading">
-          {releaseUrl ? 'Get TailAssist' : 'TailAssist is in private preview.'}
-        </h2>
-        <p>
-          {releaseUrl
-            ? 'Run TailAssist on macOS, Windows or Linux. Guests can join in a browser.'
-            : 'Public downloads aren’t available yet. If someone has invited you to a session, open their link in your browser to join.'}
-        </p>
-        {releaseUrl ? (
-          <a href={releaseUrl} className="action secondary">
-            Get TailAssist <ArrowUpRight size={20} />
-          </a>
+        {downloadVersion ? (
+          <Downloads version={downloadVersion} />
         ) : (
-          <button type="button" className="action secondary" onClick={onDemo}>
-            <MousePointer2 size={20} />
-            Try interactive demo
-          </button>
+          <>
+            <h2 id="get-heading">
+              {releaseUrl ? 'Get TailAssist' : 'TailAssist is in private preview.'}
+            </h2>
+            <p>
+              {releaseUrl
+                ? 'Run TailAssist on macOS, Windows or Linux. Guests can join in a browser.'
+                : 'Public downloads aren’t available yet. If someone has invited you to a session, open their link in your browser to join.'}
+            </p>
+            {releaseUrl ? (
+              <a href={releaseUrl} className="action secondary">
+                Get TailAssist <ArrowUpRight size={20} />
+              </a>
+            ) : (
+              <button type="button" className="action secondary" onClick={onDemo}>
+                <MousePointer2 size={20} />
+                Try interactive demo
+              </button>
+            )}
+          </>
         )}
       </section>
       <footer className="wrap">
@@ -105,7 +180,7 @@ function Closing({ releaseUrl, onDemo }: { releaseUrl?: string; onDemo: () => vo
   );
 }
 
-export function App({ releaseUrl }: { releaseUrl?: string }) {
+export function App({ releaseUrl, downloadVersion }: SiteProps) {
   const [demo, setDemo] = useState({ computer: 'Home PC' as Computer, visit: 0 });
   function launch(computer: Computer) {
     setDemo((prev) => ({ computer, visit: prev.visit + 1 }));
@@ -118,7 +193,7 @@ export function App({ releaseUrl }: { releaseUrl?: string }) {
       <a className="skip" href="#how-it-works">
         Skip to interactive demo
       </a>
-      <Header releaseUrl={releaseUrl} />
+      <Header releaseUrl={releaseUrl} downloads={Boolean(downloadVersion)} />
       <main>
         <Hero launch={launch} />
         <section
@@ -133,7 +208,11 @@ export function App({ releaseUrl }: { releaseUrl?: string }) {
         <Comparison />
         <Questions />
       </main>
-      <Closing releaseUrl={releaseUrl} onDemo={() => launch('Home PC')} />
+      <Closing
+        downloadVersion={downloadVersion}
+        releaseUrl={releaseUrl}
+        onDemo={() => launch('Home PC')}
+      />
     </>
   );
 }

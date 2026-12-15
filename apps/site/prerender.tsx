@@ -12,7 +12,10 @@ const { VITE_TAILASSIST_URL } = loadEnv('production', process.cwd());
 if (VITE_TAILASSIST_URL && new URL(VITE_TAILASSIST_URL).protocol !== 'https:') {
   throw new Error('VITE_TAILASSIST_URL must be an HTTPS download or signup URL.');
 }
-const markup = renderToString(<App releaseUrl={VITE_TAILASSIST_URL} />);
+const { TAILASSIST_DOWNLOAD_VERSION } = loadEnv('production', process.cwd(), 'TAILASSIST_');
+const markup = renderToString(
+  <App releaseUrl={VITE_TAILASSIST_URL} downloadVersion={TAILASSIST_DOWNLOAD_VERSION} />,
+);
 await writeFile(
   path,
   html.replace(mount, () => `<div id="root">${markup}</div>`),

@@ -559,7 +559,12 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 			if s.rtc != nil {
 				s.rtc.RemovePeer(roomID, client.participantID)
 			}
-			if client.participantID == rtc.HostScreenPublisherID && (s.capturer == nil || !s.capturer.IsRunning()) {
+			if client.participantID == rtc.HostMeetPeerID {
+				// A native window can be destroyed before pagehide's keepalive
+				// request is delivered. Allow a transient socket rebuild first.
+				time.AfterFunc(3500*time.Millisecond, func() { s.stopAbandonedHostCapture(roomID) })
+			}
+			if client.participantID == rtc.HostScreenPublisherID && !s.hostCaptureFor(roomID) {
 				s.setRoomScreenShare(context.Background(), roomID, hostParticipantID, false, false)
 			}
 			return
