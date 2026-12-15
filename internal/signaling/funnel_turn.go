@@ -1,8 +1,10 @@
 package signaling
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pion/turn/v5"
 
@@ -227,10 +230,81 @@ func (r *funnelTURNRelay) allowPeerIP(peerIP net.IP) bool {
 	return allowed
 }
 
+// funnelTURNHandshakeTimeout bounds the TLS handshake of a Funnel TURN client.
+// pion/turn applies the same limit itself, but only to a bare *tls.Conn.
+const funnelTURNHandshakeTimeout = 10 * time.Second
+
+// stableAddrListener records each accepted connection's addresses at accept
+// time. A tsnet (gVisor) connection reports a nil RemoteAddr once its endpoint
+// has closed, while buffered data can still be read. pion/turn reads the
+// address for every packet: a nil one panics in handleDataPacket and takes the
+// whole app down mid-session, and at disconnect it leaves the allocation and
+// its relay socket behind until they expire.
+type stableAddrListener struct {
+	net.Listener
+}
+
+func (l stableAddrListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		remote, local := conn.RemoteAddr(), conn.LocalAddr()
+		if remote == nil || local == nil {
+			// Already gone before the relay saw it.
+			_ = conn.Close()
+			continue
+		}
+		return &stableAddrConn{Conn: conn, remote: remote, local: local}, nil
+	}
+}
+
+type stableAddrConn struct {
+	net.Conn
+	remote, local net.Addr
+
+	handshakeOnce sync.Once
+	handshakeErr  error
+}
+
+func (c *stableAddrConn) RemoteAddr() net.Addr { return c.remote }
+func (c *stableAddrConn) LocalAddr() net.Addr  { return c.local }
+
+// handshake keeps the bounded TLS handshake that pion/turn gives a bare
+// *tls.Conn, which this wrapper hides from it.
+func (c *stableAddrConn) handshake() error {
+	c.handshakeOnce.Do(func() {
+		tlsConn, ok := c.Conn.(*tls.Conn)
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), funnelTURNHandshakeTimeout)
+		defer cancel()
+		c.handshakeErr = tlsConn.HandshakeContext(ctx)
+	})
+	return c.handshakeErr
+}
+
+func (c *stableAddrConn) Read(b []byte) (int, error) {
+	if err := c.handshake(); err != nil {
+		return 0, err
+	}
+	return c.Conn.Read(b)
+}
+
+func (c *stableAddrConn) Write(b []byte) (int, error) {
+	if err := c.handshake(); err != nil {
+		return 0, err
+	}
+	return c.Conn.Write(b)
+}
+
 func startFunnelTURN(ln net.Listener, publicHost string, port int, scheme string, logger *slog.Logger) (*funnelTURNRelay, error) {
 	if ln == nil {
 		return nil, errors.New("funnel TURN listener is required")
 	}
+	ln = stableAddrListener{Listener: ln}
 	cleanHost := strings.TrimSuffix(strings.TrimSpace(publicHost), ".")
 	if cleanHost == "" {
 		return nil, errors.New("public host is required for funnel TURN")
