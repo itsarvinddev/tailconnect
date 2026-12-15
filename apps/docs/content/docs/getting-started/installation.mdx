@@ -1,0 +1,57 @@
+---
+title: Install TailConnect
+description: Choose a preview package for macOS, Windows or Linux and check that the desktop app is ready.
+---
+
+TailConnect is in private preview. Public installers are not available yet. If you have a preview build, use the package supplied by the project team. If you have source access, see [local development](/docs/developers/local-development).
+
+You can [join a browser meeting](/docs/connections/guest-access) without an installer. The [website demo](https://tailconnect.com/) simulates a session and cannot connect to a real computer.
+
+## Choosing a package
+
+For remote access between two of your computers, install the app on both. Choose the package for the computer where you will run it.
+
+| Computer | Installer | Alternative |
+| --- | --- | --- |
+| Apple silicon or Intel Mac, macOS 13 or later | `darwin_universal.dmg` | `darwin_universal.app.tar.gz` for updates |
+| Windows on Intel or AMD | `windows_amd64-setup.exe` | `windows_amd64.zip` |
+| Windows on Arm | `windows_arm64-setup.exe` | `windows_arm64.zip` |
+| Debian or Ubuntu on Intel or AMD | `linux_amd64.deb` | `linux_amd64.tar.gz` |
+| Debian or Ubuntu on 64-bit Arm | `linux_arm64.deb` | `linux_arm64.tar.gz` |
+
+Look for these endings in the filename. TailConnect was previously called TailAssist, so the package prefix, some folders and the executable names still use `tailassist`.
+
+If your preview includes `SHA256SUMS.txt`, compare your package's SHA-256 value with the entry for that exact filename. If they differ or the operating system rejects the package, stop and ask the distributor for a verified copy.
+
+## macOS
+
+1. Open the disk image and drag **TailConnect** into **Applications**.
+2. Eject the disk image. Open TailConnect from Applications.
+3. To share this Mac's screen, open **Settings → This computer** and follow the Screen Recording prompt. To accept keyboard and mouse control, check Accessibility as well.
+4. If macOS asks you to reopen the app, do so and return to **This computer** for a fresh check.
+
+Preview builds can use local signing. A replacement build may need fresh permission grants. Check the installed copy before removing an older app with the previous name.
+
+## Windows
+
+Run the setup executable in the Windows account that will use TailConnect. Open **TailConnect** from the Start menu or desktop shortcut.
+
+For the portable ZIP, extract the whole folder and run `tailassist-desktop.exe`. Keep the helper programs and resources beside it. The desktop window uses WebView2 where available and can fall back to a browser.
+
+## Linux
+
+Open the DEB in your package manager and install the recommended media packages. Launch **TailConnect** from the applications menu in your graphical session.
+
+For the portable archive, extract it to a folder you can keep and run `./tailassist-desktop` from that folder. The archive includes desktop integration files, but extracting it alone does not register a launcher.
+
+A Chromium-based browser can open the dashboard in its own app window. If it opens in a browser tab instead, keep that tab available.
+
+Screen capture and input support vary between Wayland and X11. On Wayland, a screen picker may appear when sharing starts.
+
+## Installation check
+
+Open **Settings → Updates** and compare **Installed version** with your build. Return to **Settings → This computer** to check the permissions you need.
+
+Before replacing an installed build, end active sessions and quit the app. Keep the same installation method where possible so an old shortcut does not launch a different copy.
+
+Continue with [your first connection](/docs/getting-started/first-connection).

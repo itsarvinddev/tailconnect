@@ -36,7 +36,7 @@
 }
 .site-header nav {
   display: flex;
-  gap: clamp(25px, 3vw, 56px);
+  gap: clamp(19px, 2.2vw, 42px);
   grid-area: 1 / 2;
 }
 .site-header nav a {
@@ -293,7 +293,7 @@
     }
   }
 }
-@media (max-width: 900px) {
+@media (max-width: 1000px) {
   .header-inner {
     width: 92%;
     grid-template-columns: 1fr auto auto;

@@ -1,0 +1,5 @@
+{
+  "title": "TailConnect",
+  "description": "Private remote desktop, screen sharing and meetings on macOS, Windows and Linux. TailConnect is in private preview. Guests can use an invitation in a supported browser.",
+  "pages": ["index", "getting-started", "connections", "sessions", "faq", "reference", "developers"]
+}

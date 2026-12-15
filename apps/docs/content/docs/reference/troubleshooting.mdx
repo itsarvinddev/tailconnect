@@ -1,0 +1,78 @@
+---
+title: Troubleshooting a session
+description: Find the first step that failed, check it on both computers and collect useful evidence without exposing private data.
+---
+
+## Where does it stop?
+
+| Last thing that worked | First thing to check |
+| --- | --- |
+| Opened the dashboard | [The computer is missing](#the-computer-is-missing) |
+| Found a computer or received a link | [The room does not open](#the-room-does-not-open) |
+| Joined the room | [The shared screen is blank](#the-shared-screen-is-blank) |
+| Saw the desktop | [Clicks have no effect](#clicks-have-no-effect) |
+| Started sharing | [Motion is delayed](#motion-is-delayed) or [Sound is missing](#sound-is-missing) |
+| Sent a file | [The recipient cannot save it](#the-recipient-cannot-save-it) |
+
+## Connecting to a computer
+
+### The computer is missing
+
+On the host, confirm that TailConnect is running, the computer is awake and the expected account appears in network settings.
+
+On the viewer, reset search and filters in **Computers**, refresh and look for the host name. If a saved entry points to an old installation, confirm the current identity with the owner before connecting.
+
+A blank list, an offline device and a computer showing only **Join** have different causes. Check [how the list works](/docs/getting-started/computers) before changing network settings.
+
+### The room does not open
+
+- If the host is unreachable, identify the connection type. A private invitation needs an existing network route. A guest outside the tailnet may need an internet guest link.
+- If the room is closed, the host needs to create a new one. Changing the PIN cannot reopen a closed meeting.
+- If the guest sees a waiting page, check for an admission request on the host. Avoid opening extra copies of the tab.
+- If another window comes forward, check whether a session is already running. Choose **Return to call** on the dashboard.
+
+## Picture, control and audio
+
+### The shared screen is blank
+
+Ask the presenter to open an ordinary document on the selected display. Check **Screen view** on the viewer. If the room has audio but no presentation, confirm that somebody has actually started sharing.
+
+On the host, check the capture permissions under **This computer**. A pending operating system picker or another window sharing the same computer can prevent capture.
+
+Finish the picker, then confirm that the sent frame count rises during motion. See [screen sharing](/docs/sessions/screen-sharing).
+
+### Clicks have no effect
+
+Check which person is presenting and whether they granted control to the intended participant. Confirm the host's input permissions separately from screen capture.
+
+Click the shared picture after working in Chat. When the host changes displays, check where the pointer appears before continuing.
+
+If only one application rejects input, ask its owner to complete that action locally. Stop control whenever either person is unsure who is operating the computer.
+
+### Motion is delayed
+
+Use the same scrolling document for two short comparisons. First choose **Auto**, then try **Balanced** with the same people and camera settings. Write down each measured result. A quality preset only limits what is requested.
+
+- If sending stops, check the source display and presenter load.
+- If sending continues but receiving stalls, compare loss, round-trip time and dropped frames.
+- If only one viewer sees the issue, collect that viewer's numbers as well as the presenter's.
+
+See [stream quality](/docs/sessions/quality) for the limits of browser capture, relays and high refresh rates.
+
+### Sound is missing
+
+First identify the missing sound. Ask the presenter to speak, then play a short sound on the shared computer. If one works, focus on the other path.
+
+For voice, check the selected microphone, mute state and speaker. For desktop sound, check the presenter's audio source and the viewer's playback setting. Click the audio prompt if the browser has blocked playback. See [audio and video questions](/docs/faq/audio-video).
+
+## The recipient cannot save it
+
+Confirm that the sender's upload finished and the recipient still has the meeting open. Check browser downloads, storage space and write permissions.
+
+If the browser download failed, use **Save** again in the meeting. If the host has removed the temporary copy, ask the sender to share the file again. See [storage and expiry](/docs/reference/storage).
+
+## A useful report
+
+Record the exact step that failed, both app versions, operating systems, host and viewer roles, connection type and the result of one controlled comparison.
+
+If a session is still open, use [Stream diagnostics](/docs/sessions/diagnostics) on both sides. Review the report before sending it and omit private links, personal details and sensitive screenshots.

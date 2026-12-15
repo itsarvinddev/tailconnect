@@ -1,0 +1,68 @@
+---
+title: Recording and annotations
+description: Point out a detail on a shared screen, save a full-resolution PNG frame, or record screen video and meeting audio locally.
+---
+
+## Choosing a tool
+
+Open **More → Screen view** while someone is [sharing a screen](/docs/sessions/screen-sharing). These tools work on the live screen picture. A camera-only meeting has no shared screen to capture.
+
+| What you want to do | Choose under More | Shortcut |
+| --- | --- | --- |
+| Point out a button briefly | Laser pointer | `L` |
+| Circle a detail or trace a path | Draw on screen | `D` |
+| Keep one frame as an image | Save PNG screenshot | `S` |
+| Record a demonstration | Record session locally (WebM) | `R` |
+
+Use the menu when editing text or sending keystrokes to another computer. Single-key shortcuts pause in those contexts. Press **?** in the session to see the shortcut list.
+
+## Marking up the picture
+
+Admitted participants can point and draw without taking [remote control](/docs/sessions/remote-control). These marks appear over the picture and leave the original document unchanged.
+
+1. Choose **Laser pointer**, then press and drag over the picture. The trail fades after you release the pointer.
+2. For a mark that stays visible, choose **Draw on screen** and drag to draw. Lift the pointer between strokes.
+3. Reopen **More** and select **Change drawing color** to cycle through colours for new marks.
+4. Use **Undo stroke** to remove your own most recent stroke. **Clear drawings** removes everyone's marks, so check with the group first.
+5. Select the active tool again when finished. The active tool uses your pointer for annotations until you turn it off.
+
+For example, ask the presenter to pause scrolling before you circle a button. The circle stays at a position on the screen and can point to the wrong place if the page moves. Clear it before scrolling again.
+
+## Saving a screenshot
+
+Get agreement before saving an image. If [clipboard sync](/docs/sessions/files-and-clipboard) is active and the image should stay on your device, stop control first.
+
+1. Wait until the picture shows the detail you need.
+2. Choose **More → Save PNG screenshot**.
+3. Check the confirmation for the image dimensions. Look in your downloads for a file starting with `tailconnect-shot-`.
+
+The PNG uses the video frame's full dimensions. For example, a 1920 × 1080 stream displayed in a smaller window still produces a 1920 × 1080 image. Enlarging the window cannot recover detail missing from the stream.
+
+If the browser allows image clipboard access, TailConnect also copies the PNG. **Saved & copied screenshot** confirms both actions. If you only see **Saved screenshot**, use the downloaded file.
+
+## Recording a demonstration
+
+Ask everyone for permission, including people whose voices may be recorded. The person recording gets a local file and decides separately whether to share it.
+
+1. Start the screen share and connect the microphones and desktop sound you want to include. Make a short test clip and play it back to check each source.
+2. Choose **More → Record session locally (WebM)**. Check that the **Recording** timer advances.
+3. Present the demonstration. If a new speaker joins or the presenter changes, finish the current clip and start a new one so the recorder picks up the new tracks.
+4. Before leaving, choose **More → Stop recording & save WebM** or press **R** again. Wait for the download and open the file to check the result.
+
+TailConnect holds the recording in memory until it finishes. For a long workshop, save a separate clip after each topic.
+
+If the source video track ends, TailConnect tries to finish and download the clip automatically. Closing the session window before saving can lose the recording.
+
+### What the file contains
+
+Both screenshots and recordings use the screen video itself. TailConnect does not add the floating camera, session toolbar or local drawing layer to the file. Anything already visible in the captured display can appear in it.
+
+The recorder mixes live audio tracks available when recording begins, including desktop sound, your microphone and other participants' voices. Muting playback on your device can still leave audio in the file.
+
+If audio mixing fails, the clip may contain only one source or be silent. Check the test clip with headphones before recording a longer segment.
+
+### When a capture fails
+
+- **No live video.** Wait for a frame in Screen view. Native desktop sharing can run without a local video preview. With the group's agreement, a viewer who sees the live picture can capture it.
+- **Recording action missing.** Check that a screen is being shared and that your browser supports local media recording. If only one still image is needed, try the PNG action.
+- **Download missing.** Check the browser's download history and permissions while the session is still open. Test with a short clip before repeating a longer demonstration.

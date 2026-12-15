@@ -1,0 +1,71 @@
+---
+title: Stream quality
+description: Pick a screen quality preset, compare the target with actual delivery, and understand why a relay or camera can run at a different rate.
+---
+
+## Choosing a preset
+
+Start with **Auto**. It adjusts screen quality to the available connection and display refresh rate. The stream can step down quickly when conditions worsen and wait for a stable connection before stepping back up.
+
+1. Start [sharing a screen](/docs/sessions/screen-sharing) or connect to a shared desktop.
+2. Open **More → Stream quality** and choose a preset.
+3. Check **Target** in the same panel when available. Give the connection time to settle.
+4. Ask the viewer to open **More → Stream stats**. Scroll a document or move a window for a few seconds. Check **Receiving** for the size and frame rate the viewer actually sees.
+
+The host can change the quality of their own share. Someone controlling the host's screen can also change it, which can affect everyone watching. **Set by the presenter** means you have view-only access to that setting.
+
+If another meeting participant is sharing through their desktop app, ask them to adjust their own stream. A viewer may have no quality menu for that presentation.
+
+### Screen video targets
+
+These are the preset targets before the connection and capture device impose their own limits. Bitrates refer to screen video. Voice, cameras and other traffic need additional bandwidth.
+
+| Preset | Resolution target | Frames per second | Video bitrate ceiling | Good for |
+| --- | --- | --- | --- | --- |
+| Ultra | 3840 × 2160 | 120 | 28 Mbps | Fast motion on high-refresh displays |
+| Crisp | 3840 × 2160 | 60 | 20 Mbps | Design work and detailed demonstrations |
+| Balanced | 1920 × 1080 | 30 | 6 Mbps | Everyday support and presentations |
+| Data saver | 3840 × 2160 | 30 | 3 Mbps | Mostly still content on a limited connection |
+| Low | 1280 × 720 | 15 | 1.5 Mbps | Keeping a slow session responsive |
+| Text clarity | 1280 × 720 | 5 | 0.6 Mbps | Reading a stationary document |
+
+**Data saver** budgets fewer bits for each second of video. It can retain a large frame size for still content, but fast scrolling can look soft.
+
+**Text clarity** trades motion for a small bandwidth budget. Zoom in on the document at the source and pause after each scroll.
+
+## When the target differs from the picture
+
+- **A relay is in use.** When the viewer sees **Relayed** under **Path**, Auto and the fastest presets target at most 1080p at 30 fps. Loss, delay or limited bandwidth can bring it lower.
+- **The source has a lower refresh rate.** Browser screen capture requests at most 4K at 60 fps. For 120 distinct updates each second, use native capture and check that both displays and the encoder can sustain that rate.
+- **Several people are watching.** TailConnect can lower a shared stream to accommodate a slower viewer. Ask whether everyone sees the issue and compare their [stream stats](/docs/sessions/diagnostics).
+- **The desktop is static.** An unchanged picture can require very little video traffic. Repeat the measurement with motion before drawing conclusions from a low bitrate.
+
+Some native capture modes change bitrate and frame rate while keeping the original dimensions. To check whether the viewer is scaling the picture, try **More → 1:1 native pixels**.
+
+### Status messages
+
+| Message | Next step |
+| --- | --- |
+| Checking connection… | Wait for a network measurement before choosing another preset. |
+| Limited by connection or device | Compare the target and received rate, then try Auto or Balanced. |
+| This capture mode only supports manual quality changes. | Choose a specific preset. The presentation may pause briefly as capture restarts. |
+| The previous quality is still in use. | Continue at that setting or try a lower preset. |
+| Capture stopped | Check the selected source and start sharing again. |
+
+## Improving camera video
+
+Screen presets apply to the shared display. For your webcam, select the correct **Camera** under **More → Audio & video devices**. If the meeting uses a virtual camera or a built-in camera by mistake, switch to the intended device there.
+
+TailConnect requests up to 4K at 30 fps and can retry at 1080p, 720p or 360p. The camera and browser decide which mode opens. The outgoing video can be smaller than your local preview.
+
+On a healthy direct connection, camera resolution depends on how many other people are in the call.
+
+| Other participants | Maximum pixels on the shorter side |
+| --- | --- |
+| One | 2160 |
+| Two or three | 1080 |
+| Four or more | 720 |
+
+A limited or relayed path can reduce this to 720 pixels, and a poor path to 360.
+
+If your preview is sharp but others see blur, compare a one-to-one call with the larger meeting. Check the connection on the sending device before adjusting the camera again.

@@ -1,0 +1,48 @@
+---
+title: Find a computer
+description: Read device status, choose Connect or Join, wake a supported computer and manage saved entries.
+---
+
+Open **Computers** to find other devices on your Tailscale network. To check the machine you are sitting at, select **This computer**.
+
+## Finding the right device
+
+Search by computer name, operating system, account, DNS name or Tailscale address. If you have two similarly named machines, compare the address with **Settings → Network** on the intended host.
+
+- Choose **List view** to compare addresses or **Grid view** to recognize tiles.
+- Use **Online** or **Offline** to narrow the list. Online devices appear first.
+- Use **All** to include saved Tailcat computers. They have no live presence indicator.
+- If a device is missing, clear the search and choose **Show all devices** when offered. The initial list prioritizes TailConnect devices and offline machines that can receive a wake request.
+
+**Online** describes network presence. An online device marked **No TailConnect** can appear in the wider list even though it has no TailConnect session button. Check that the app is running there and refresh the list.
+
+## Choosing an action
+
+| Action | Expected result |
+| --- | --- |
+| **Connect** on **Your device** | Starts a direct remote session on an eligible computer using the same verified Tailscale login. |
+| **View only** | Sends a meeting request to that host. The host may need to admit you and share a screen. |
+| **Join** | Requests an attended session when direct remote access is unavailable. Use a specific invitation if the host has several meetings. |
+| **Wake** | Sends a wake request to a supported offline computer. |
+
+The **Direct link** or relay label describes the network route reported for the device. For the current session's frame rate and transport, use [Stream stats](/docs/sessions/diagnostics).
+
+## Waking a sleeping computer
+
+Select **Wake** if it appears next to the computer. In **Network tools → Wake a device**, selecting a listed target also sends the request immediately.
+
+To specify another target, enter its known device name or MAC address and choose **Send wake packet**.
+
+A successful send only confirms that the request went out. Allow time for the computer to wake, then refresh **Computers**. If it remains offline, check power, network connectivity and Wake-on-LAN support at the computer.
+
+## Saved Tailcat computers
+
+A successful unattended [Tailcat connection](/docs/connections/tailcat) can save the computer on the viewing device. **Saved Tailcat computers** shows the last connection time and access mode recorded by this viewer.
+
+Use **Connect** to try the saved address again. **Remove** forgets the local entry. To invalidate a shared address, the host must rotate it in Tailcat settings.
+
+## Tile pictures
+
+**Settings → Appearance → Last seen pictures** starts on. The viewer can retain one small image per computer. A tile may show a previous session even when that machine is offline.
+
+Choose **Delete saved pictures** to clear existing images. Turn **Last seen pictures** off to delete the images and stop saving new ones. Do this on each viewing device where you want to clear them.

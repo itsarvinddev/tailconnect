@@ -1,0 +1,84 @@
+---
+title: Packaging a desktop build
+description: Build a local test package, identify the expected files on each platform and verify what is ready to share.
+---
+
+Choose a version for your test build and use the same string on every platform. The example below uses `0.0.1-test.1` as a local label. Run it from a prepared [development checkout](/docs/developers/local-development) with a fresh output directory.
+
+## Linux example
+
+```bash
+version=0.0.1-test.1
+bun run build:web
+bash scripts/package-linux.sh "$version" amd64 "dist/$version"
+ls "dist/$version"
+```
+
+On a machine with `dpkg-deb`, expect both files.
+
+```text title="Output"
+tailassist_0.0.1-test.1_linux_amd64.deb
+tailassist_0.0.1-test.1_linux_amd64.tar.gz
+```
+
+Without `dpkg-deb`, the portable archive is still produced. The package identifier and filenames retain the original `tailassist` spelling so existing installations and update checks can recognize them.
+
+## Platform formats
+
+The packaging scripts accept a version, architecture and optional output directory. Run `bun run build:web` first when calling them directly. The Make shortcuts run that prerequisite and put their results directly in `dist/`.
+
+| Target | Architectures accepted by the script | Output |
+| --- | --- | --- |
+| `scripts/package-linux.sh` | `amd64`, `arm64` | Portable tarball and optional Debian package |
+| `scripts/package-windows.sh` | `amd64`, `arm64` | Portable ZIP and an installer when NSIS provides `makensis` |
+| `scripts/package-macos.sh` | `arm64`, `amd64`, `universal` | App archive and a disk image on macOS with `hdiutil` |
+
+For one default-architecture package build, use `make package-linux VERSION=0.0.1-test.1`, `make package-windows VERSION=0.0.1-test.1` or `make package-macos VERSION=0.0.1-test.1`. The Linux and Windows targets choose AMD64. The Mac target chooses ARM64.
+
+### macOS
+
+Build the Universal 2 app on a Mac with the Swift toolchain and `lipo`. The script combines Apple silicon and Intel executables. The disk image presents `TailConnect.app`. The updater archive keeps the historical `TailAssist.app` directory name.
+
+```bash
+bun run build:web
+bash scripts/package-macos.sh 0.0.1-test.1 universal dist/0.0.1-test.1
+```
+
+Check the installed bundle on a test Mac before handing it off.
+
+```bash
+codesign --verify --deep --strict /Applications/TailConnect.app
+lipo -archs /Applications/TailConnect.app/Contents/MacOS/TailAssist
+```
+
+A Universal 2 executable includes `arm64` and `x86_64`. Local signature validation checks bundle integrity. Public distribution also requires independent checks of the signing identity and notarization status.
+
+### Windows
+
+A ZIP can be built with `zip` or the Python 3 fallback. The NSIS output ends in `-setup.exe`. A portable build can contain fewer native capture components than the release workflow.
+
+The release workflow builds and self-tests the Windows capture helper with MSVC. It passes that helper to the AMD64 packaging step and includes FFmpeg there.
+
+The ARM64 step omits those AMD64 components. Verify capture on the architecture you plan to distribute.
+
+## Checking artifacts
+
+Keep the package together. The packaged command-line agent delegates daemon startup to the sibling desktop executable. Copying only the CLI can make `version` work while startup fails.
+
+On Linux, record hashes in a new test output directory containing only the intended packages. Once the files have been copied, check them against the original manifest.
+
+```bash
+cd dist/0.0.1-test.1
+sha256sum tailassist_* > SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt
+```
+
+Each listed file should report `OK`. The check detects changed bytes. A manifest from the same untrusted source cannot establish who produced a build.
+
+## Website availability
+
+The production website build leaves installers out by default. Setting `TAILASSIST_DOWNLOAD_VERSION` selects a matching directory under `dist/` at the repository root. The local development server can discover a complete version automatically.
+
+A complete distribution set has ten artifacts, including the Universal Mac disk image and archive, and two formats for each Linux and Windows architecture. The site checks the expected filenames and hashes against `SHA256SUMS.txt` before including the selected version.
+
+A local test build for one architecture is useful on its own. Keep the public site in preview mode until the entire set has been reviewed for distribution.

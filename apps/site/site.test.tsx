@@ -5,6 +5,7 @@ import { App } from './src/App';
 test('visitors can find availability and try the demo before release', () => {
   const html = renderToStaticMarkup(<App />);
   expect(html.match(/aria-label="TailConnect home"/g)).toHaveLength(2);
+  expect(html.match(/href="\/docs"/g)).toHaveLength(2);
   expect(html).toContain('How TailConnect compares');
   expect(html).toContain('href="#get"');
   expect(html).toContain('id="get"');

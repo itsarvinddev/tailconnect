@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig, loadEnv, type ViteDevServer } from 'vite';
 import { downloadsPlugin, packagesForSite } from './packages';
 
 export default defineConfig(async ({ command, mode }) => {
@@ -11,7 +11,20 @@ export default defineConfig(async ({ command, mode }) => {
     command === 'serve',
   );
   return {
-    plugins: [react(), downloadsPlugin(packages)],
+    plugins: [
+      react(),
+      downloadsPlugin(packages),
+      {
+        name: 'local-docs',
+        configureServer(server: ViteDevServer) {
+          server.middlewares.use((request, response, next) => {
+            if (!/^\/docs(?:[/?]|$)/.test(request.url ?? '')) return next();
+            response.writeHead(302, { Location: `http://127.0.0.1:3001${request.url}` });
+            response.end();
+          });
+        },
+      },
+    ],
     server: { host: '127.0.0.1', port: 5174 },
   };
 });

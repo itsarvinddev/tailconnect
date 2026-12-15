@@ -1,0 +1,13 @@
+{
+  "title": "Meetings and remote control",
+  "defaultOpen": false,
+  "pages": [
+    "meetings",
+    "screen-sharing",
+    "remote-control",
+    "files-and-clipboard",
+    "recording-and-annotations",
+    "quality",
+    "diagnostics"
+  ]
+}

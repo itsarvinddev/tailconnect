@@ -1,0 +1,48 @@
+---
+title: Choose a network
+description: Pick a connection method by who is joining, where they are and whether they need control.
+---
+
+For your own laptop and desktop, start with [Tailscale](/docs/connections/tailnet). For a one-time support call with someone outside your network, send a [guest meeting link](/docs/connections/guest-access).
+
+| Situation | Method | What the viewer needs |
+| --- | --- | --- |
+| Reach one of your own computers | [Computers → Connect](/docs/getting-started/first-connection) | TailConnect on both computers, signed in with the same Tailscale login |
+| Meet someone on your private network | [Tailnet only meeting](/docs/connections/tailnet) | Access to the host through Tailscale and an invitation |
+| Invite an internet guest | [Public invite](/docs/connections/guest-access) over Tailscale Funnel | A browser, the meeting link, a PIN if required and host approval |
+| Get help between two desktops without a Tailscale account | [Tailcat](/docs/connections/tailcat) with **Ask every time** | TailConnect, a P2P code and host approval |
+| Access a computer through a trusted LAN or VPN | [Direct Network](/docs/connections/direct-network) | A browser that can reach the host, the private link and any configured passphrase |
+
+## A quick decision tree
+
+```text
+What are you trying to do?
+├─ Use one of my own computers
+│  ├─ Signed in on both devices → Computers → Connect
+│  └─ Trusted network, browser viewer → Direct Network
+└─ Invite another person
+   ├─ Both on the same tailnet → Tailnet only meeting
+   ├─ Guest has only a browser → Public invite
+   └─ Two apps, no shared account → Tailcat with approval
+```
+
+If more than one route fits, choose the one that gives your guest only the access they need. For example, use a meeting when a teammate just needs to see your work.
+
+## Choosing how much access to give
+
+A **meeting invitation** brings someone to a specific meeting. Choose **Admit for viewing** if they only need to see a presentation. You can grant [remote control](/docs/sessions/remote-control) separately.
+
+A **private LAN or VPN link** can give its holder control of the host.
+
+A **Tailcat code** can also grant immediate control if the host selected **Allow automatically**. Check the type of link and the approval setting before you share anything.
+
+## If you received a code
+
+- **Six digits** — This is a meeting PIN. Ask for the computer ID or full meeting invitation as well.
+- **A code beginning with `tc`** — Open the desktop app and select **Join with a code**.
+- **A computer name or Tailscale IP** — Check that the host is accessible through your tailnet, then use **Join with a code**. If several meetings are running, ask for the exact meeting link.
+- **A full meeting link** — Open it in your browser. A link marked **Tailnet only** requires access to that private network. For an outside guest, ask the host to check **Public invite**.
+
+## When the dashboard says Local mode
+
+**Local mode** in the Tailscale section indicates a local app configuration without tailnet discovery. It does not turn on LAN access. Look for the separate **Private links** switch under **Settings → Network → Local network or VPN**.

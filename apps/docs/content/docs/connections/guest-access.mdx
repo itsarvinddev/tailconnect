@@ -1,0 +1,57 @@
+---
+title: Invite a browser guest
+description: Share a meeting with someone outside your tailnet, approve their request and close guest access.
+---
+
+A guest can open a public TailConnect meeting in a browser without installing the app or signing in to Tailscale. The host runs TailConnect and uses Tailscale Funnel to make the meeting reachable over the internet.
+
+## Preparing the host
+
+Open **Settings → Network → Tailscale**. Check that it shows **Connected**, with MagicDNS and HTTPS enabled. The host's tailnet must also allow Funnel on this computer.
+
+If **Public invite** is unavailable, open **Invite options**. Follow the link to **Tailscale DNS settings** or **Tailscale access controls**, or ask your network administrator to review the missing capability. You can still host a [private meeting](/docs/connections/tailnet).
+
+## Sending the invitation
+
+1. Open **Invite a guest → Invite options**. Turn on **Public invite** and keep **Require PIN** enabled for a one-time support call. On a capable host, Funnel can open automatically when the meeting starts.
+2. Select **Start a meeting**. If you already have a meeting, verify its title before copying anything.
+3. Check for **Public invite** on the active invitation. TailConnect can start a private meeting if the public link fails. A link marked **Tailnet only** will not work for an outside guest.
+4. Choose **Copy link** or show **QR code** to the intended guest. If the link is too long for a QR code, use **Copy link**.
+5. If the invitation says **PIN required**, give the guest the six-digit PIN separately. Keep the link, QR code and PIN out of public posts and screenshots.
+
+**Require PIN** applies to new joins. If you change it during a meeting, tell anyone still waiting to join. TailConnect also remembers this preference for future meetings.
+
+## Joining as a guest
+
+Open the complete link or scan the QR code. Enter **Your name** and the **Six-digit code** when asked, then select **Join**. If the app already has your details, it may send the request automatically.
+
+Keep the tab open while you see **Waiting for the host to let you in**. Once admitted, you can choose whether to use your microphone and camera. You can watch a shared screen without turning on your camera.
+
+If you have the desktop app, **Join with a code** accepts the full invitation. A six-digit PIN on its own cannot locate a host.
+
+If you enter the PIN first, the app moves it to the PIN field and asks for an address or link.
+
+## Admitting someone
+
+On the host dashboard, verify who is requesting access before responding.
+
+| Choice | Effect |
+| --- | --- |
+| **Admit for viewing** | Lets the guest join without keyboard or mouse control. Start screen sharing when ready. |
+| **Allow control** | Grants input and requests screen sharing. Check which display is visible and respond to any operating system prompt. |
+| **Decline** | Refuses the current request. |
+
+For a presentation, choose **Admit for viewing**. You can grant [remote control](/docs/sessions/remote-control) later if the guest needs to demonstrate a task.
+
+## Closing access
+
+Choose **End meeting** in **Meetings** to end the room for everyone. Returning to the dashboard leaves a separate session window running.
+
+To stop internet guest links, review **Settings → Network → Guest links over the internet**. This setting affects the host, so check for other active guests first. Also check **Public invite** before starting your next meeting.
+
+## Failed invitations
+
+- **Cannot reach the host** — Confirm the app is still running and the invitation still says **Public invite**. Copy a fresh link after any change of scope.
+- **Invitation no longer valid** — Ask for a link from the active meeting. A closed room's link cannot reopen it.
+- **Too many attempts** — Wait for the temporary restriction to expire. Confirm the meeting and PIN with the host before trying again.
+- **Waiting for approval** — Ask the host to check the dashboard for your request. Reopening the link repeatedly can create confusion.

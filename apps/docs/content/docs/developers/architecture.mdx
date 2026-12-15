@@ -1,0 +1,57 @@
+---
+title: Application architecture
+description: Trace a meeting from the dashboard to the host, media tracks and local storage, and find the code responsible for each step.
+---
+
+For a meeting hosted by the desktop app, the host computer runs the room service. A change to the meeting toolbar belongs in the React client.
+
+A change to what every participant sees after someone leaves usually needs a host-side change as well.
+
+## Following a meeting
+
+```text
+Desktop shell or guest browser
+  ├─ Dashboard and session UI
+  │    ├─ HTTP and WebSocket ──► Go room service
+  │    └─ WebRTC tracks and data channels ◄──► Go media router
+  └─ Local platform integration                 │
+                                               ├─ Capture and audio
+                                               ├─ Room events
+                                               └─ File delivery
+```
+
+1. The desktop launcher starts a local dashboard or activates an existing instance. The dashboard can open a separate session window. In a browser without desktop window support the call can stay in the current tab.
+2. The host creates a room and keeps its live membership in memory. The selected [connection mode](/docs/connections/choosing-a-network) determines how participants reach it. Creating a room and sharing a display are separate actions.
+3. The room service coordinates membership, admission and signaling. Participants negotiate WebRTC connections with the host. Successful admission alone tells you little about whether a media track has started.
+4. The host can forward participant media to other members of a group meeting. The screen and webcam travel as separate tracks, which lets a viewer place video over the shared desktop.
+5. On room close, the host closes the room's peer connections and removes its in-memory chat and clipboard history. Delivered files have their own [storage lifetime](/docs/reference/storage).
+
+## Finding the owner of a change
+
+| Area | First place to look | What to follow |
+| --- | --- | --- |
+| App startup | `apps/desktop/runtime.go`, `apps/agent/main.go` | Mode selection, listener startup and shutdown |
+| Window lifecycle | `apps/web/src/App.tsx`, `apps/desktop/viewer_window.go` | Window creation, active-call state and returning to the dashboard |
+| Dashboard and meetings | `apps/web/src/features` | Home, settings, session components and hooks |
+| HTTP and signaling | `internal/signaling/handler.go`, `internal/signaling/ws.go` | Host and guest routes, room events and WebSocket delivery |
+| Shared types | `internal/protocol`, `packages/protocol/src` | JSON field names, optional values and message types |
+| Transport | `internal/tailnet`, `internal/directnet`, `internal/tailcatp2p` | Network-specific connection setup |
+| Media | `internal/rtc`, `internal/capture` | Pion peer connections, track forwarding, capture and quality adjustment |
+| Platform effects | `internal/display`, `internal/clipboard`, `internal/input` | OS-specific display, clipboard and input behavior |
+| State and data | `internal/storage`, `internal/files`, `internal/telemetry` | Local history, staged transfers and optional reports |
+
+## Why a quality change can involve several packages
+
+Suppose a viewer chooses a different [quality preset](/docs/sessions/quality). The client requests a profile, the host combines the request with connection feedback, and the active publisher applies the resulting target where its encoder supports it.
+
+Trace the selected option through `apps/web/src/lib/webrtc.ts`, then check `internal/rtc/adaptive.go` and `internal/signaling/adaptive_bridge.go`. For a member sharing from another desktop, also check that publisher's local capture state.
+
+Measuring the viewer's received frames is the final check. The capture target, sent rate and displayed rate can all differ.
+
+## Platform boundaries
+
+The packaged Mac app uses AppKit and WKWebView. Windows uses WebView2 where available. Linux can launch a Chromium app window or use the browser fallback. Check the relevant platform shell if a behavior only fails with a window's native controls.
+
+The public site in `apps/site` runs a simulated session. The documentation in `apps/docs` is static content. Neither runs a desktop host.
+
+The optional `services/signal-worker` handles browser-to-browser signaling, and `services/stats-worker` handles usage reports. Neither service is needed for the [local development loop](/docs/developers/local-development).

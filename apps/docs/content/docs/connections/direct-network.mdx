@@ -1,0 +1,40 @@
+---
+title: Direct Network on a LAN or VPN
+description: Use a private HTTPS link between devices that can already reach each other, then retire the link and sign out cached sessions.
+---
+
+Use Direct Network for a computer you administer on a trusted local network or an existing private VPN. The viewer needs a route to the host. A link alone cannot connect two isolated networks.
+
+**A Direct Network link can grant control of the host.** For a one-time support call where you want to approve a guest and start with viewing, use a [meeting invitation](/docs/connections/guest-access).
+
+## Preparing the host
+
+1. Open **Settings → Network → Local network or VPN**. You can also open **LAN / VPN and Wake-on-LAN** from the dashboard.
+2. Turn on **Private links**. Check the listed addresses and the **Certificate SHA-256** fingerprint.
+3. Choose an address the other device can reach. On a laptop with both Wi-Fi and a VPN, the two devices may share only one of those networks.
+4. If you require an additional passphrase, set it in this panel. Keep it separate from the private link.
+
+## First connection
+
+Use **Copy private link** on the host and open that link on your trusted viewer.
+
+Compare the first connection's certificate fingerprint against the value on the host through a trusted channel. If they differ, stop and check which computer is answering.
+
+Confirm that you see the intended desktop before typing. Avoid pasting the link into support tickets, chat transcripts or screenshots. It carries access information.
+
+## Ending access
+
+| Goal | Host action |
+| --- | --- |
+| Finish the current task | Leave the session and check the active-session indicator. |
+| Invalidate a link that someone might still have | Choose **Replace share link** and confirm that the app reports the old links and sessions revoked. |
+| Sign out remembered viewers | Choose **Revoke all LAN sessions**. |
+| Stop accepting LAN connections | Enable **Sign out local sessions when private links are off**, then turn off **Private links**. |
+
+If you reconnect later, get a fresh link from the host. A saved bookmark may still contain an earlier one.
+
+## When the host is unreachable
+
+Check whether both devices are on the intended network and whether the host is awake. Guest Wi-Fi often isolates devices. A VPN can also expose only a subset of addresses.
+
+Ask the network owner about the permitted route if you're unsure. If the page opens but its picture never starts, use the [media troubleshooting steps](/docs/reference/troubleshooting).

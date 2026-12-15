@@ -4,6 +4,7 @@
   "private": true,
   "description": "Serverless, zero-CLI remote desktop and Meet application built on embedded Tailscale (tsnet) and WebRTC",
   "workspaces": [
+    "apps/docs",
     "apps/site",
     "apps/web",
     "packages/*",
@@ -13,10 +14,10 @@
     "dev": "bun run dev:site",
     "build": "bun run build:site",
     "dev:site": "bun --filter @tailassist/site dev",
-    "build:site": "bun --filter @tailassist/site build",
+    "build:site": "bun --filter @tailassist/site build && bun run build:docs && node scripts/assemble-site.mjs",
     "dev:web": "bun --filter @tailassist/web dev",
     "build:web": "bun --filter @tailassist/web build",
-    "typecheck": "bun --filter @tailassist/protocol typecheck && bun --filter @tailassist/web typecheck && bun --filter @tailassist/stats-worker typecheck && bun --filter @tailassist/signal-worker typecheck && bun --filter @tailassist/site typecheck",
+    "typecheck": "bun --filter @tailassist/protocol typecheck && bun --filter @tailassist/web typecheck && bun --filter @tailassist/stats-worker typecheck && bun --filter @tailassist/signal-worker typecheck && bun --filter @tailassist/site typecheck && bun run typecheck:docs",
     "test:web": "bun --filter @tailassist/web test",
     "test:site": "bun --filter @tailassist/site test",
     "test:worker": "bun --filter @tailassist/stats-worker test && bun --filter @tailassist/signal-worker test",
@@ -25,7 +26,11 @@
     "lint:fix": "biome check --write .",
     "fmt": "biome format --write .",
     "bench:cdp": "bun scripts/bench-frontend-cdp.mjs",
-    "bench:all": "bash scripts/run-benchmarks.sh"
+    "bench:all": "bash scripts/run-benchmarks.sh",
+    "dev:docs": "bun --filter @tailconnect/docs dev",
+    "build:docs": "bun --filter @tailconnect/docs build",
+    "typecheck:docs": "bun --filter @tailconnect/docs typecheck",
+    "test:docs": "node --test scripts/docs.test.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.3.0",

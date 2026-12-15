@@ -1,0 +1,65 @@
+---
+title: Meetings
+description: Start a call, invite people, check your microphone and camera, and get back to a meeting from the dashboard.
+---
+
+## Starting a meeting
+
+1. In the desktop app, go to **Meetings** and choose **Start a meeting**. If the app shows a connection error, choose **Retry** once the host is back online.
+2. In the session window, open **More**. Check the invitation type before sending anything.
+3. Choose **Copy Invite Link** for a private meeting or **Copy public link** for a public meeting. **Show QR code** lets a nearby participant open the invitation on a phone.
+4. When a request appears, check the name and choose **Admit** or **Decline**. Open **People** to see who has joined.
+
+Plan for up to six people on voice and video. The host computer forwards the meeting media, so keep it awake and connected throughout the call.
+
+### Choosing who can join
+
+A private invitation works for devices that can reach the host on its Tailscale network. Check **Invite options** on the dashboard for **Tailnet only** or **Public invite**.
+
+For a guest outside that network, the host can use **More → Make link public via Tailscale Funnel** when available.
+
+Wait for **Copy public link** and copy the new link. If the action is missing, check **This computer** for the host's Funnel status.
+
+On the dashboard, choose **Admit for viewing** for a regular meeting. **Allow control** grants remote input and can start sharing your screen immediately.
+
+## Joining a call
+
+Open the host's invitation in a browser, enter your name if prompted and choose **Join**. If you see **Waiting for the host to let you in**, keep the page open. You enter automatically once admitted.
+
+In the desktop app, choose **Join with a code**, paste the invitation into **Code, computer ID or invite link**, and select **Join**. If the invitation has expired or the host ended the room, ask for a fresh invitation.
+
+## Checking your devices
+
+Open **More → Audio & video devices**. Expand the device list to select your microphone and camera. The **Speaker** selector appears when the browser can choose a separate output.
+
+- **Test mic** appears when your microphone is off. Speak, check the level and use **Hear myself** with headphones. Choose **Stop test** when finished.
+- **Noise suppression** adjusts your outgoing voice. Start with **Balanced (RNNoise)**. If quiet syllables disappear, try a less aggressive setting. **Clean incoming voice** changes what you hear.
+- **Push-to-Talk (Space)** lets you hold Space to speak and release it to mute. Click away from text fields before using it. When you control a remote keyboard, Space can go to the other computer instead.
+
+Use the microphone and camera buttons to join the conversation. The icons next to each name under **People** show their current state. On a narrow screen, look under **More** for **People**, **Chat** and **Files**.
+
+## Switching views
+
+| What you want to see | Choose under More | Shortcut |
+| --- | --- | --- |
+| The shared display | Screen view | `1` |
+| Everyone together | Meet gallery grid | `2` |
+| One participant at a larger size | Meet spotlight | `3` |
+
+Choose **Pin participant** on a tile to keep that person in the spotlight. **Unpin participant** releases the selection. When a presentation starts, TailConnect switches to [Screen view](/docs/sessions/screen-sharing).
+
+## Returning to the dashboard
+
+With a separate session window, **More → Back to devices** brings the dashboard forward while the call continues. Your microphone, camera and screen share keep their current states.
+
+Check the active call banner and select **Return to call** to bring the meeting forward again.
+
+You can move the window by its title bar and resize it from its edges. If your browser or desktop shell opens a session in place, keep that tab or window open for the duration of the call.
+
+## Leaving or ending
+
+Guests choose the separate red **Leave** button and confirm to exit. Hosts choose **End** and confirm to close the room for everyone.
+
+To end a meeting from the dashboard, find the room marked **In progress** under **Meetings** and choose **End meeting**.
+
+Save any [shared files](/docs/sessions/files-and-clipboard) and finish [local recordings](/docs/sessions/recording-and-annotations) before ending the meeting.

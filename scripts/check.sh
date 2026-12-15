@@ -17,6 +17,11 @@ echo "==> Running TypeScript typecheck, web tests & worker tests..."
 bun run typecheck
 bun run test:web
 bun run test:worker
+bun run test:site
+
+echo "==> Checking the website and documentation export..."
+bun run build:site
+bun run test:docs
 
 echo "==> Building web bundle and embedded Go binaries..."
 make build

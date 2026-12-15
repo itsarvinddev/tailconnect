@@ -1,0 +1,44 @@
+---
+title: Connect with Tailcat
+description: Use a P2P code between two TailConnect desktops, review approval settings and retire an old address.
+---
+
+Tailcat connects two TailConnect desktop apps without requiring a Tailscale account. For someone who only has a browser, send a [guest meeting link](/docs/connections/guest-access).
+
+## An attended support session
+
+1. On the computer receiving help, open **Settings → Network → Tailcat**.
+2. Under **Connection approval**, select **Ask every time**. This is the default. Check it again if you have previously set up automatic access.
+3. Turn on **Share this computer**. When the status reads **Active**, choose **Copy code**. Send the complete address beginning with `tc` privately to the person helping you.
+4. On the viewer, open **Join with a code**, paste the address into **Code, computer ID or invite link** and select **Join**.
+5. On the host, check the incoming request. Select **Admit for viewing** and [share the screen](/docs/sessions/screen-sharing) when ready. Choose **Allow control** only if the helper needs to operate the computer.
+
+The host can also open **Invite options → Share P2P code**. This shortcut can turn on Tailcat and copy the address using the existing approval setting. Read the displayed access notice before sending it.
+
+## Automatic access for your own computers
+
+**Allow automatically** gives anyone who has the address control without a new approval prompt. Reserve it for devices you own. If you have already shared the code for support, rotate the address before considering this setting.
+
+Selecting automatic approval also enables **Keep the same address after restarting**. That setting controls address persistence. Turning it on by itself does not grant automatic access.
+
+After a successful automatic connection, the viewer can reconnect from **Computers → Saved Tailcat computers**. Use the **All** filter to see these entries. The list is stored on the viewing device and keeps up to 24 recent addresses.
+
+## Checking a connection
+
+Open **Settings → Network → Tailcat** to inspect the active connection. **Direct P2P** means the peers found a direct path.
+
+**DERP Relay** means the connection currently uses a relay. For the actual screen stream's performance, compare [session diagnostics](/docs/sessions/diagnostics) on both ends.
+
+A viewer can hold one outgoing Tailcat tunnel at a time. If another Tailcat session comes to the front, finish that session before connecting to a different computer. If a separate tunnel still appears in Tailcat settings, choose **Disconnect** there.
+
+## Turning off access
+
+| Goal | Host action |
+| --- | --- |
+| Require confirmation again | Switch **Connection approval** back to **Ask every time**. Existing unattended Tailcat sessions close. |
+| Invalidate a code | Use **Rotate address** while Tailcat is active. Existing Tailcat connections close and the old address stops working. |
+| Stop accepting connections | Switch **Share this computer** off. This closes active Tailcat sessions. |
+
+Removing a saved computer only clears the viewer's bookmark. If an address reached the wrong person, rotate it on the host.
+
+If a saved entry fails after a restart or address change, check that sharing is active on the host. Copy the current address and use **Join with a code** again.

@@ -1,0 +1,83 @@
+---
+title: Local storage and retention
+description: Find the desktop profile, distinguish temporary transfers from saved files, and understand what remains after a meeting ends.
+---
+
+A meeting, a file transfer and a saved download have different lifetimes. If you need a file later, save it to a permanent destination and open the copy before you leave the meeting.
+
+## Desktop profile
+
+The host uses your operating system's configuration directory. The folder is still named `tailassist` so installs made under the original product name can keep their settings.
+
+| System | Default profile directory |
+| --- | --- |
+| Linux | `$XDG_CONFIG_HOME/tailassist` when set, otherwise `~/.config/tailassist` |
+| macOS | `~/Library/Application Support/tailassist` |
+| Windows | `%AppData%\tailassist` |
+
+The host can use a different location through `TAILASSIST_DATA_DIR`. If it cannot resolve a system configuration directory, it falls back to `.tailassist` under the working directory.
+
+The desktop webview or browser also stores its own preferences. Two browsers connected to the same host can have different display settings.
+
+## Profile contents
+
+Some files and directories appear only after you use a feature.
+
+| Entry | Contents |
+| --- | --- |
+| `tailassist.sqlite` | Peer and trust records, session summaries and local audit events |
+| `telemetry.json` | Usage reporting preference, local seed for the monthly hash and last successful daily report date |
+| `tsnet/` | State of the embedded Tailscale node |
+| `transfers/` | Temporary payloads managed by the host |
+| `models/` | Locally stored models for supported audio processing features |
+
+The database can contain computer and account names, timestamps and details of actions such as room creation. It uses SQLite write-ahead logging, so companion files can exist while the app is running.
+
+Keep the profile private. Use a reviewed [diagnostic report](/docs/sessions/diagnostics) for troubleshooting instead of attaching the database or profile.
+
+## What remains after the call
+
+The host keeps room chat and clipboard history in memory and clears those histories when the room closes. Local session summaries and audit events have their own lifetime in the database.
+
+A clipboard entry already copied into the operating system may remain available to other apps or clipboard history tools. The same applies to text and files another participant has already saved.
+
+- **Downloads and Desktop** create copies outside the transfer staging area. The staging cleanup task leaves those copies alone.
+- **Clipboard and window delivery** use a temporary handoff folder. Paste or save the file into its final destination while the transfer is available.
+- **Browser downloads** follow the browser's download preferences. Check the browser's download history if the file is missing from the expected folder.
+
+## Temporary transfer limits
+
+The default limits apply to a host with standard configuration. Contributors can override them in [runtime configuration](/docs/developers/configuration).
+
+| Limit | Default |
+| --- | --- |
+| Size of one file | 4 GiB |
+| Reserved space across transfers | 16 GiB, or the per-file limit if that is larger |
+| Transfer records and pending imports | 8,192 |
+| Unfinished transfer with no activity | 1 hour |
+| Completed staging copy | 24 hours |
+| Scheduled cleanup interval | 5 minutes, shortened when an expiry period is shorter |
+
+An upload reserves the entire declared size when it starts writing. A 4 GiB upload with only 10 MiB received can already count as 4 GiB toward the total.
+
+Pending clipboard imports count too. A reservation describes the app's accounting and does not guarantee enough physical disk space.
+
+Cleanup can happen after the nominal expiry because a scheduled pass must run and active readers can keep the payload in use.
+
+A restart can reclaim temporary staging files. Treat the expiry periods as cleanup settings, without relying on them as a guaranteed download window.
+
+## Troubleshooting
+
+### A transfer reports insufficient space
+
+Check free space on both the staging disk and the final destination. Finish or cancel other in-progress transfers you no longer need. Keep any completed copies you want before restarting the app. See [Files and clipboard](/docs/sessions/files-and-clipboard) for delivery options.
+
+### Saved settings appear to be missing
+
+Check which OS account, app profile and browser are in use. If the host cannot open SQLite, it can continue with in-memory storage.
+
+New records from that process may disappear on restart. Check the host's startup message for a storage warning and confirm that the profile is writable.
+
+### A second development host cannot start staging
+
+Two active transfer managers cannot own the same staging directory. Give each test host a separate data directory and loopback port using the [local development example](/docs/developers/local-development).

@@ -1,0 +1,58 @@
+---
+title: Sound and picture FAQ
+description: Diagnose missing sound, blurry cameras, unexpected frame rates and slow remote input.
+---
+
+## Microphone and speaker
+
+### Why do I hear a voice but no desktop sound?
+
+The microphone and the shared computer's audio are separate. Check playback in the viewer, then check whether the presenter is sending system audio.
+
+A browser may require a click to play sound, or its picker may offer audio for only some sources.
+
+### Can I mute a presentation without muting my microphone?
+
+Use the shared audio playback control. The microphone sends your voice to other participants. Muting it has no effect on what you hear.
+
+### How do I check the microphone before speaking?
+
+With the microphone off, open **More → Audio & video devices** and use **Test mic**. Watch the level as you speak. Use headphones if you try **Hear myself**, then end the test and unmute when ready.
+
+### How do I stop an echo?
+
+Use headphones and leave only one set of speakers and one open microphone in the same room.
+
+If the echo begins with a presentation, briefly turn off shared audio to identify the source. Check the capture source before enabling it again.
+
+## Camera and frame rate
+
+### Why is my camera preview sharper than what others see?
+
+The preview shows the local feed. The outgoing encoder can reduce resolution to suit the connection or the number of participants. Check the chosen camera, lighting and meeting size before changing screen quality.
+
+### Does Ultra guarantee 120 fps?
+
+No. The selected preset is a ceiling. Capture hardware, display refresh, the encoder, the network and the receiver can lower the actual rate. Browser screen capture requests at most 60 fps. Compare [target and received rates](/docs/sessions/quality) while something moves.
+
+### Why does the frame rate drop on a still document?
+
+A still screen may need very few new frames. Scroll the same document for several seconds while watching **Receiving**. If motion is smooth, a low idle rate alone is not a problem.
+
+## Connection and display
+
+### What does Relay mean?
+
+The media path uses an intermediate service. That can add delay, but it does not measure delay by itself. Compare round-trip time and loss on both devices. The Tailcat tunnel route and the WebRTC media route can be different.
+
+### Is a higher resolution always better for reading text?
+
+Check scaling first. Try **1:1 native pixels** when the viewer is shrinking a large desktop. An oversized image that has to be scaled down or repeatedly retransmitted can be less useful than a stable smaller one.
+
+### What should I collect when a call is slow?
+
+Note the time, the chosen preset and what was moving. Copy [stream diagnostics](/docs/sessions/diagnostics) from the sender and receiver close together. Label the two reports and review them before sharing.
+
+### How can I tell if I chose the wrong screen?
+
+Compare a harmless window on the intended display with what the viewer describes. If necessary, stop sharing and select the correct display. On Wayland, changing source can bring the system picker back.

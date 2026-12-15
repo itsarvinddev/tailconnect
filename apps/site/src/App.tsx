@@ -171,7 +171,9 @@ function Closing({ releaseUrl, downloadVersion, onDemo }: SiteProps & { onDemo: 
       </section>
       <footer className="wrap">
         <Brand />
-        <span className="tagline">Remote desktop, support and meetings</span>
+        <a className="footer-guide" href="/docs">
+          Documentation
+        </a>
         <a className="back-top" href="#home">
           Back to top <ArrowUp size={17} />
         </a>

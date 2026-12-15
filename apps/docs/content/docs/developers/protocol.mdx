@@ -1,0 +1,119 @@
+---
+title: Protocol and client contracts
+description: Check a local host, follow room state across HTTP and WebRTC, and keep the Go and TypeScript types in sync.
+---
+
+The desktop dashboard and host ship together. Treat their wire format as a versioned application contract that may change between preview builds. Use a clean [local development host](/docs/developers/local-development) when trying these examples.
+
+## Checking the host
+
+Use the local Go listener to distinguish a running host from a working UI. Select only the fields you need. A full health response can contain machine and network details.
+
+```bash
+curl -fsS http://127.0.0.1:7443/api/health |
+  jq '{status, mode, embedded_ui, active_rooms}'
+```
+
+```json title="Response"
+{
+  "status": "ok",
+  "mode": "dev-local",
+  "embedded_ui": false,
+  "active_rooms": 0
+}
+```
+
+This is a fresh `make dev-agent` process. A packaged host usually reports `embedded_ui: true`. The `status` field confirms that the handler responded.
+
+Capture, audio and network readiness have separate fields. Optional readiness values may be absent if the platform has no result yet.
+
+## Room state
+
+The dashboard combines HTTP snapshots with changes received during the meeting. The routes below describe the host's view. A guest sees a smaller set of responses.
+
+| Local read | What it tells the dashboard |
+| --- | --- |
+| `GET /api/rooms` | Room list, including the `closed` flag and membership counts |
+| `GET /api/rooms/{id}` | A single room under the `room` key |
+| `GET /api/rooms/{id}/meet` | Meeting participants and media state |
+| `GET /api/rooms/{id}/stats` | Per-peer quality and transport metrics |
+| `GET /api/capture/status` | State of the host's native capture |
+| `GET /api/transfers/destinations` | Delivery locations the host offers |
+
+Create a meeting from the dashboard, then run this check to see the number of open rooms without printing any invitation details.
+
+```bash
+curl -fsS http://127.0.0.1:7443/api/rooms |
+  jq '[.rooms[]? | select(.closed == false)] | length'
+```
+
+```text title="Output"
+1
+```
+
+Ending the only meeting returns the count to zero. Returning to the dashboard with a meeting window still open should leave the count unchanged.
+
+A participant's `role` describes who they are (`host`, `peer` or `guest`). The `approval_state` field tracks admission (`pending_approval`, `approved` or `revoked`). Use `input_granted` separately when rendering the control indicator. An approved guest may be watching without control.
+
+## Signaling and media
+
+The room WebSocket at `/api/rooms/{id}/ws` carries signaling envelopes. Version 1 uses `version`, `type`, `room_id`, `sender_id` and `sent_at`. Optional `target_id` and `payload` fields depend on the message.
+
+- Negotiation uses `sdp_offer`, `sdp_answer` and `ice_candidate`.
+- Membership changes include `peer_joined`, `peer_left`, `approval_update` and `permission_update`.
+- The media streams use WebRTC tracks. A connected WebSocket alone does not mean video has arrived.
+
+For example, this synthetic presence message describes an approved guest who can watch. A client reading `payload.participant` should render the person in the meeting and leave the control indicator off.
+
+```json title="Example peer_joined event"
+{
+  "version": 1,
+  "type": "peer_joined",
+  "room_id": "example-room",
+  "sender_id": "example-guest",
+  "sent_at": "2026-01-10T12:01:00Z",
+  "payload": {
+    "participant": {
+      "id": "example-guest",
+      "display_name": "Guest",
+      "role": "guest",
+      "approval_state": "approved",
+      "input_granted": false,
+      "joined_at": "2026-01-10T12:00:58Z",
+      "updated_at": "2026-01-10T12:01:00Z"
+    }
+  }
+}
+```
+
+## Data channels
+
+The standard peer connection defines six data channel labels. Check for a channel's open state before using it.
+
+| Label | Responsibility |
+| --- | --- |
+| `control` | Session events, quality requests and feedback |
+| `input` | Authorized pointer and keyboard events |
+| `clipboard` | Clipboard synchronization |
+| `chat` | Meeting messages |
+| `files` | Transfer records and status changes |
+| `filedata` | File chunks and flow-control messages |
+
+For example, a transfer card can appear before its payload arrives. Check the `files` record and the `filedata` or HTTP transfer path separately when debugging a stalled download.
+
+When comparing [quality measurements](/docs/sessions/quality), look for the requested `quality_override` and any `quality_bounded` flag in the viewer's `quality_stats` message. They can be absent from the HTTP room snapshot. The `quality_profile` and `target_fps` fields describe the selected encoding target.
+
+## Changing a field
+
+1. Define the JSON name and optionality in `internal/protocol`. Mirror it in `packages/protocol/src` and export new types through the package entry point.
+2. Update the host producer and the relevant client in `apps/web/src/lib/api.ts`, `ws.ts` or `webrtc.ts`. Preserve the behavior of older responses with missing fields.
+3. Keep units explicit. For example, `rtt_ms` is milliseconds, `packet_loss_ratio` is a fraction, and `target_fps` describes a target. A viewer's measured frame rate comes from playback statistics.
+4. Add round-trip and validation tests. For JSON errors, handle the HTTP status and optional machine-readable `code` before displaying the `error` string.
+
+```bash
+go test -count=1 ./internal/protocol ./internal/signaling
+bun --filter @tailassist/protocol typecheck
+bun run test:web
+```
+
+The strict Go decoder rejects unknown fields. When introducing a new request field, check an older receiver before sending it unconditionally. See [Testing](/docs/developers/testing) for cross-version and device checks.

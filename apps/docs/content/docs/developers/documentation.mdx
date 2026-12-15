@@ -1,0 +1,59 @@
+---
+title: Writing and publishing guides
+description: Update a single MDX source and verify the documentation, search results, social previews and AI files it produces.
+---
+
+## Local preview
+
+Use the repository root with Bun and a current Node.js runtime. After installing dependencies, start the documentation app.
+
+```bash
+bun install --frozen-lockfile
+bun run dev:docs
+```
+
+Open `http://127.0.0.1:3001/docs`. The documentation app runs separately from the desktop dashboard. It reads the public MDX collection under `apps/docs/content/docs`.
+
+## Adding a guide
+
+1. Pick the reader's task. Check the actual label in the app and the behavior in the corresponding service or test.
+2. Create a short, lowercase, hyphenated MDX filename in the relevant section. Add its stem to that folder's `meta.json` in reading order.
+3. Put the title and one-sentence description in the frontmatter. The layout supplies the first heading. Begin the body with the most useful step.
+4. Link to other guides using their full path starting with `/docs/`. Use unique headings so search results can reach a specific paragraph.
+5. For an illustrated workflow, update `apps/docs/lib/flows.ts`. The page and Markdown edition share the same step names and explanations.
+
+For example, a guide for reading measurements can start with a concrete observation.
+
+```mdx
+---
+title: Compare two measurements
+description: Check the sending and receiving rates while a document is moving.
+---
+
+Open **More → Stream stats** on both computers and scroll the same document.
+
+## What to compare
+
+Compare the sender's target with the viewer's measured rate.
+See [stream diagnostics](/docs/sessions/diagnostics).
+```
+
+Use fictional examples and public product details. Keep internal hostnames, credentials, private deployment identifiers, recordings and personal logs out of public pages. An unlisted file can still appear in a static export or the complete manual.
+
+## Checking the export
+
+```bash
+bun run typecheck:docs
+bun run build:site
+bun run test:docs
+```
+
+The combined build preserves the product homepage and adds the static Next.js documentation, search data, per-page Markdown, section bundles, sitemap and sharing images. The resulting site lives in `apps/site/dist`. The docs-only build writes to `apps/docs/out`.
+
+Check one search result, its destination heading and the page's Markdown. Look for broken links, unreadable commands and tables that overflow a small screen. Confirm that search can find each new FAQ by its wording.
+
+## Publication checks
+
+Publish only the tested static output and the web server configuration. Use a normal browser URL, a direct nested page URL and a Markdown URL to check the release.
+
+Verify that HTTP redirects to HTTPS and that the www hostname retains the path. Check [the index](/llms.txt) and [the complete manual](/llms-full.txt) against the same release.

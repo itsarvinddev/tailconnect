@@ -1,0 +1,50 @@
+---
+title: Settings
+description: Find host permissions, keyboard preferences, picture quality, trusted people, privacy controls and updates.
+---
+
+Open **Settings** from the dashboard. Choose a section from the left column, or use the selector at the top in a narrow window.
+
+## This computer
+
+Check **Setup checks** on the computer that will share its screen. Correct items marked **Action needed** and return to the app to refresh the checks. Optional items depend on the features you plan to use.
+
+Screen capture and keyboard control use separate permissions. If you only want to present a screen, leave remote control off. Use **Display management** to review available displays before [sharing a screen](/docs/sessions/screen-sharing).
+
+## Remote control
+
+- **Show the remote cursor** displays the host pointer alongside your local one. It starts off.
+- **Match keyboard shortcuts** starts on. It translates common shortcuts between Command on macOS and Ctrl on Linux or Windows. Turn it off if an application needs the original modifier.
+- **Stop remote control** shows the host's emergency shortcut. Check it on the host before handing over control.
+
+## Picture quality
+
+Start with **Video format** set to **Auto** and **Dynamic range** set to **SDR**. Auto can select HEVC when supported by both computers. If playback looks wrong, try **H.264 High** and compare the same scene.
+
+**Use the remote screen’s resolution** starts on. High and Ultra can request up to 4K. Turning it off limits the requested resolution to 1080p.
+
+These preferences and the [in-session quality target](/docs/sessions/quality) work together, so changing one setting does not guarantee a particular frame rate.
+
+## Network
+
+This section shows the Tailscale account and address, internet guest links, local network or VPN links, Tailcat and device invitations. Use [Choose a network](/docs/connections/choosing-a-network) to decide which option fits the person connecting.
+
+## People and privacy
+
+**Trusted people** controls future approvals for verified Tailscale logins. Adding a person turns on **Auto-approve** and leaves **Auto-control** off. Review both settings before the next session. Internet guests still require approval.
+
+**Activity log** shows events recorded by this computer. For connection measurements to share with support, use the session's [diagnostic report](/docs/sessions/diagnostics).
+
+Under **Anonymous usage statistics**, select **See exactly what is sent** to inspect report fields and the destination. Use **Share usage statistics** to change reporting when available. If the switch is locked, read the reason shown on this device.
+
+## Appearance
+
+Choose **System**, **Light** or **Dark**, then pick a **Colour theme**. Manage [saved computer pictures](/docs/getting-started/computers) here if you use a shared viewer.
+
+## Updates
+
+Check **Installed version** before reporting a problem. **Check for updates** depends on the build's release source. A private preview may require a replacement package from the distributor.
+
+If an update is available, close active sessions before accepting an install and restart. Reopen **Updates** to confirm the new version.
+
+For optional guest noise reduction, choose **Voice pack → Install Ultra pack** on the host. Guests obtain DeepFilterNet3 from the host. You can remove the pack here and keep the desktop app.

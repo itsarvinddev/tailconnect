@@ -1,0 +1,59 @@
+---
+title: Privacy and usage reports
+description: Inspect the desktop app’s usage reports, turn them off, and understand what participants and the local host can see.
+---
+
+TailConnect separates optional usage reports from the information participants exchange in a call. You can turn off reports and still use meetings, screen sharing and file transfer.
+
+## Inspecting a report
+
+1. On the desktop dashboard, open **Settings** and choose **People and privacy**.
+2. Find **Anonymous usage statistics** and select **See exactly what is sent**.
+3. Check **Report destination** and **Last daily report**. Switch between **Daily report** and **Session end** to inspect the sample fields.
+
+The preview shows examples generated from the current installation. The session example uses sample values. It does not describe the last person you called. Keep the installation hash out of public screenshots.
+
+## Turning off usage statistics
+
+Turn off **Share usage statistics**. Reopen settings to confirm the saved choice. The preference applies to the local app profile. If you use several computers, check each profile separately.
+
+The desktop app normally starts in tailnet mode with reporting enabled. Local development mode defaults to reporting off. An existing saved preference takes precedence over the initial preference.
+
+If the switch is locked, the app shows the reason. A launch with `--no-telemetry`, `DO_NOT_TRACK=1` or `TAILASSIST_NO_TELEMETRY=1` keeps reporting off for that process, including when the saved choice was on. See [runtime configuration](/docs/developers/configuration).
+
+## Report contents
+
+The client defines two event types in schema version 1.
+
+| Report | Trigger | Fields |
+| --- | --- | --- |
+| Daily report (`heartbeat`) | At most one successful report per UTC day for the same saved profile | Schema version, event type, monthly installation hash, operating system, processor architecture, app version and UTC date |
+| Session end (`session_end`) | A qualifying hosted room closes | The daily fields plus a session category, connection category, participant range and duration range |
+
+The room-close handler skips direct remote rooms and meetings where fewer than two participants were ever approved at the same time. A session report can be sent on the same day as a daily report.
+
+- **Participants** are grouped into 2, 3–4, 5–6, or 7 and above. The host uses the peak approved count.
+- **Duration** is grouped into under 5 minutes, 5 to under 30 minutes, 30 minutes to under 2 hours, or 2 hours and above.
+- **Connection** distinguishes direct, relay and fallback categories. This is a summary, so a troubleshooting report can show more detail if the path changed during a call.
+
+The app derives the installation hash from a local random seed and the current UTC year and month.
+
+Reports using that hash can be linked within the month. The hash changes the next month. The local seed is excluded from the report.
+
+The event fields exclude IP addresses, email addresses, computer names, room identifiers, invitation details, filenames, chat, clipboard contents, screen frames and audio. Network services that carry a request can still see connection metadata such as the source IP.
+
+## Information shared during a session
+
+People in a call can see your display name and the media you send. A shared display can include notifications, other windows, meeting controls and documents.
+
+Share a single window when your capture picker supports it, and check the preview before opening personal information.
+
+Clipboard synchronization and sending a file can both leave information on another computer. Stopping a share or ending a call does not take back a delivered copy. Read [Files and clipboard](/docs/sessions/files-and-clipboard) and [Local storage](/docs/reference/storage) before a session involving confidential material.
+
+Participants can also save [screenshots and local recordings](/docs/sessions/recording-and-annotations). Agree on what can be recorded, who can keep a copy and where you will share it before recording begins.
+
+## Sharing a bug report
+
+The statistics panel in a call shows live technical information. A copied [diagnostic report](/docs/sessions/diagnostics) is a separate action from usage reporting.
+
+Review the text before sending it to a support channel or AI assistant. Include the steps and the expected result. Leave out invitations, personal screenshots, raw application data and private file paths.

@@ -122,6 +122,7 @@ export function Header({ releaseUrl, downloads }: { releaseUrl?: string; downloa
               {label}
             </a>
           ))}
+          <a href="/docs">Docs</a>
         </nav>
       </div>
     </header>

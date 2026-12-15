@@ -1,0 +1,44 @@
+---
+title: Your first connection
+description: Connect two computers you own, check the remote picture and close the session cleanly.
+---
+
+Try this with both computers in reach. In this example, a laptop is the **viewer** and a desktop is the **host**. The host supplies the screen and receives any keyboard or mouse input you send.
+
+[Install TailConnect](/docs/getting-started/installation) on both computers. If you only have a meeting invitation, follow [join as a guest](/docs/connections/guest-access) instead.
+
+## Preparing the desktop
+
+1. Open TailConnect on the desktop. In **Settings → Network → Tailscale**, choose **Sign in to Tailscale** if prompted.
+2. Complete sign-in in your browser. Return to the app and select **Refresh** if the status has not changed.
+3. When the status reads **Connected**, note the computer name and the account under **Tailscale login**.
+4. In **This computer**, check **Screen sharing** and **Remote keyboard and mouse**. Resolve any outstanding permission requests for those features. You can leave guest internet links off for this connection.
+
+Keep the desktop awake and the app running. Open a harmless window, such as a blank document, so you can recognize the remote picture.
+
+## Connecting from the laptop
+
+1. Open TailConnect on the laptop and sign in with the same Tailscale account.
+2. Select **Computers**. Find the desktop by name. Look for **Online** and **Your device**.
+3. Select **Connect**. TailConnect requests direct remote access to your own device and starts screen sharing. This path does not need someone at the desktop to admit you.
+4. Check that you see the blank document. Scroll or move the pointer and confirm the change on the desktop.
+
+**View only** takes the meeting route. The host may need to admit you and start sharing. Choose this route for an attended session where you only need to see the screen.
+
+## Returning and leaving
+
+On supported desktop installations, the session opens in a separate window. Switch to the dashboard and use **Return to call** to bring it back. The dashboard can stay open throughout the connection.
+
+When finished, use the session's **Leave** action. Check that the active session disappears from the dashboard and that the host is no longer sharing.
+
+## If something looks different
+
+| What you see | What to check |
+| --- | --- |
+| The desktop is missing | Check both Tailscale logins, then refresh [Computers](/docs/getting-started/computers) and clear any filters. |
+| Only **Join** appears | The computer may use another account or lack direct control support. Ask the host to admit you for a [meeting](/docs/sessions/meetings). |
+| The session opens without a screen | Confirm which computer is hosting. Check the host's capture permissions and any screen picker. Another meeting may already be using its screen. |
+| The picture moves but input has no effect | Check the session's [control permissions](/docs/sessions/remote-control) and the host's input checks separately. |
+| The connection stays pending | Look for an approval prompt on the host. If neither side sees a request, use [connection diagnostics](/docs/sessions/diagnostics). |
+
+For a connection without a shared Tailscale account, [choose another network option](/docs/connections/choosing-a-network).

@@ -1,0 +1,71 @@
+---
+title: Files and clipboard
+description: Send attachments to a meeting, save a shared file, and understand what travels between clipboards during remote control.
+---
+
+## Sending a file to the room
+
+Use **Chat** to send a file with context or **Files** to focus on transfers. On a narrow screen, both actions are under **More**.
+
+1. Choose **Attach files** and select the files. You can also paste an image in the message field.
+2. Review the attachments and remove anything you did not intend to send. In **Chat**, add a short message. Press **Shift + Enter** for a line break.
+3. Choose **Send message** or press **Enter**. Keep the session connected while the progress percentage increases.
+4. Wait for **Verified**. TailConnect computes a SHA-256 digest of the upload and checks it against the sender's digest when available. Confirm that the recipient can save the file before leaving.
+
+Long pasted text can become a text or Markdown attachment. Use **As text** before sending if you want it in the conversation.
+
+Treat regular attachments as visible to people admitted to the room. Admitted participants can usually send files without a separate approval step. If a file request appears, review the sender, file name and size before selecting **Accept file** or **Decline**.
+
+## Dropping a file onto another computer
+
+Dragging files or folders into a session can start a transfer as soon as you release them. For a review step, use **Attach files** instead.
+
+When viewing a host that supports delivery destinations, pause over the picture and check the highlighted destination before releasing.
+
+| Destination | Where the file goes |
+| --- | --- |
+| Downloads or Desktop | A folder on the host computer |
+| Clipboard | The host's clipboard, ready to paste |
+| Paste into an application | The highlighted application on the host, if it accepts file pastes |
+
+Clipboard and application delivery require control of the host. The available destinations depend on host settings and operating system support. A delivery destination does not make a room attachment private.
+
+## Saving a file locally
+
+Open **Files**, check the file name, sender and size, then choose **Save** on the completed transfer. If a save dialog opens, select a location on your computer. Otherwise, check your browser's downloads.
+
+Viewers can have up to four downloads running in TailConnect. Choose **Cancel** to stop your own download.
+
+If the browser is handling the download, cancel it there. You can select **Save** again while the file is available.
+
+A verified upload confirms that the transfer completed. Open the saved copy yourself to check its contents.
+
+## Understanding the limits
+
+The defaults apply across the host computer. The host can configure different limits.
+
+| Resource | Default |
+| --- | --- |
+| Individual file | 4 GiB |
+| Temporary space shared by transfers | 16 GiB |
+| Transfer records | 8,192 |
+| Idle time before an unfinished transfer expires | 1 hour |
+| Retention of a completed temporary copy | 24 hours |
+
+An upload reserves its full declared size when it starts. If a small file fails while several large files are uploading, cancel unwanted uploads or wait for temporary space to become available.
+
+Finishing an upload alone may leave its temporary copy in place.
+
+Save important files before the meeting ends. Restarting the host app can clear temporary transfers. Copies already saved to a separate folder stay there.
+
+## Copying between computers
+
+During [remote control](/docs/sessions/remote-control), clipboard sync can automatically copy text, formatted text and PNG images in either direction. The default payload limit is 2 MiB. Browser support and permissions can limit which formats work.
+
+To test it, copy a short sentence, focus an empty document on the other computer and paste.
+
+If it fails, bring the session to the foreground and check the browser's clipboard permission. Use **Files** for a large image or a document.
+
+On supported hosts, copying a file can show an authorised controller a **Copied on** notification. Choose **Download** to save a local copy or **Dismiss** to close the offer.
+
+Revoke control before copying private content. Closing the chat panel leaves automatic clipboard sync active while control remains granted.

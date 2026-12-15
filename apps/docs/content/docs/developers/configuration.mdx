@@ -1,0 +1,81 @@
+---
+title: Runtime configuration
+description: Choose the development mode, isolate local state, and set room, transfer and reporting limits.
+---
+
+TailConnect reads the process environment at startup. Use `.env.example` as a reference and export the values you need before launch. Keep the `TAILASSIST_` prefix for compatibility.
+
+## A separate test profile
+
+After [building the app](/docs/developers/local-development), start a local host with a dedicated profile, a different port and a shorter default room lifetime.
+
+```bash
+TAILASSIST_DATA_DIR="$(mktemp -d)" \
+TAILASSIST_ROOM_TTL=30m \
+./bin/tailassist-agent --dev-local --addr 127.0.0.1:17443
+```
+
+From another terminal, set the address for the CLI too. Otherwise it checks its default port, which may belong to your installed desktop app.
+
+```bash
+TAILASSIST_ADDR=127.0.0.1:17443 ./bin/tailassist-agent sessions
+```
+
+```text title="Output"
+Sessions: 0 open
+```
+
+The first line shows zero open sessions for a new host. A new room that uses the default lifetime expires after 30 minutes in this example.
+
+## How values are resolved
+
+The Go runtime starts with defaults and applies environment variables. It validates the result before reading the launch flags.
+
+An invalid environment value can stop startup even when you pass a flag for that setting. Flags such as `--addr` then override valid defaults for this run.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TAILASSIST_MODE` | `dev-local` in the agent, `tailnet` in the desktop launcher | Select the local host or embedded Tailscale mode. `--dev-local` chooses the local host explicitly. |
+| `TAILASSIST_ADDR` | `127.0.0.1:7443` | Dashboard listener and default CLI target. Keep the local dashboard on loopback. |
+| `TAILASSIST_DATA_DIR` | User configuration directory plus `tailassist` | Base directory for [local data](/docs/reference/storage). The loader expands a leading `~/`. |
+| `TAILASSIST_HOSTNAME` | `tailassist` | Host name passed to the node and room manager. |
+| `TAILASSIST_ROOM_TTL` | `4h` | Positive Go duration used when a room has no explicit lifetime. |
+| `TAILASSIST_MAX_CLIPBOARD_BYTES` | `2097152` | Maximum clipboard payload size in bytes, 2 MiB by default. |
+| `TAILASSIST_MAX_FILE_BYTES` | `4294967296` | Maximum size of one file, 4 GiB by default. |
+| `TAILASSIST_ENABLE_FUNNEL` | `false` | Requests guest browser support once the tailnet is ready. See [Guest access](/docs/connections/guest-access). |
+| `TAILASSIST_STUN_URLS` | `stun:stun.l.google.com:19302` | Comma-separated ICE discovery URLs. An explicitly empty value disables this configured STUN list. |
+
+## Transfer policy
+
+Set byte counts as positive decimal integers. Use durations such as `45s`, `5m` or `2h` for time limits. Each staging duration must be at least one second.
+
+| Variable | Default | What it controls |
+| --- | --- | --- |
+| `TAILASSIST_STAGING_MAX_BYTES` | Larger of 16 GiB and the single-file limit | Combined reservation for temporary payloads |
+| `TAILASSIST_STAGING_MAX_TRANSFERS` | `8192` | Number of records and pending imports in the manager |
+| `TAILASSIST_STAGING_IDLE_TTL` | `1h` | Inactive, unfinished transfer expiry |
+| `TAILASSIST_STAGING_COMPLETED_TTL` | `24h` | Completed staging copy expiry |
+| `TAILASSIST_STAGING_CLEANUP_INTERVAL` | Shortest of 5 minutes and the two expiry periods | Time between scheduled cleanup passes |
+| `TAILASSIST_TRANSFER_DESTINATIONS` | All resolvable destinations | Comma-separated `downloads`, `desktop`, `clipboard` or `window`. The window destination also needs clipboard staging. |
+
+For a constrained test, allow files up to 64 MiB and reserve at most 128 MiB across transfers. The shell expands arithmetic expressions into integers before starting the host.
+
+```bash
+TAILASSIST_DATA_DIR="$(mktemp -d)" \
+TAILASSIST_MAX_FILE_BYTES=$((64 * 1024 * 1024)) \
+TAILASSIST_STAGING_MAX_BYTES=$((128 * 1024 * 1024)) \
+TAILASSIST_TRANSFER_DESTINATIONS=downloads \
+make dev-agent
+```
+
+Use an empty destination list or `none` to keep transfers in staging. This choice affects delivery, so save anything you want to keep before the staging copy expires.
+
+## Usage reports
+
+`TAILASSIST_TELEMETRY` sets the initial preference. A saved choice can override it. For a run that must keep reporting off regardless of the saved preference, set `DO_NOT_TRACK=1`, `TAILASSIST_NO_TELEMETRY=1` or pass `--no-telemetry`.
+
+The recognized values for `TAILASSIST_TELEMETRY_BACKEND` are `noop`, `worker`, `posthog` and `hybrid`. See [Privacy and usage reports](/docs/reference/privacy) for the defaults and the reports each user can inspect.
+
+## Frontend development
+
+`TAILASSIST_DEV_API` belongs to the dashboard's Vite server. It accepts a URL such as `http://127.0.0.1:17443`. The host's `TAILASSIST_ADDR` takes just the address and port. Restart the corresponding process after changing either setting.

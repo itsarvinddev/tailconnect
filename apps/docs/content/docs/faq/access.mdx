@@ -1,0 +1,56 @@
+---
+title: Installation and access FAQ
+description: Find the right build, choose a connection method, and resolve missing computers and unusable invitations.
+---
+
+## The desktop app
+
+### Can I use TailConnect without installing it?
+
+You can join an invited meeting in a supported browser. Start with the link from the host. To make your computer available for remote desktop or use Tailcat, install the desktop app. The [website demo](https://tailconnect.com/#how-it-works) uses sample devices.
+
+### Where can I download the app?
+
+TailConnect is in private preview. Use the build provided by the project team. Visitors without a build can still join by invitation. [Choose the right package](/docs/getting-started/installation) if you received several installers.
+
+### Why does my package say TailAssist?
+
+TailAssist is the earlier product name. Existing installations keep their state and some package filenames, commands and configuration keys use the original identifier. Verify the expected package and version with whoever provided the build.
+
+## Accounts and invitations
+
+### Does everyone need a Tailscale login?
+
+No. A guest can open a public meeting invitation in a browser if the host has enabled internet guest access. Two people with the desktop app can also use [Tailcat](/docs/connections/tailcat). Private tailnet links require reachability on that network.
+
+### Which option is simplest for two computers I own?
+
+If both use the same Tailscale account, start in **Computers** and look for **Your device**. Follow [Your first connection](/docs/getting-started/first-connection). For a trusted LAN or VPN, [Direct Network](/docs/connections/direct-network) is also available.
+
+### Why does a computer show Join instead of Connect?
+
+Joining a room and directly controlling a device require different permissions. Check which account owns the computer and whether the host supports direct access. Use **Join** for an attended meeting and ask the host to admit you.
+
+### Can I connect with just six digits?
+
+The app also needs to know which computer or invitation the PIN belongs to. Ask the host for the full invitation privately. Repeated guesses can temporarily block attempts.
+
+### A private invitation works at work but fails at home. Why?
+
+The invitation can point to a host reachable only through your tailnet. Check that you're connected to the right network.
+
+For an external guest, the host can choose **Public invite** and send the newly generated link if internet guest access is available.
+
+## Saved computers and links
+
+### Why did the saved link stop working?
+
+A meeting may have ended, the host may have replaced private links or a Tailcat address may have changed. Check the connection type and request a current invitation. A new meeting has its own link.
+
+### Can a sleeping computer accept a connection?
+
+Usually the app must be running on an awake computer. Wake-on-LAN depends on hardware, power and network configuration. A sent wake packet confirms only that the request went out. Wait for the device to appear online before connecting.
+
+### Does removing a saved computer stop future access?
+
+Removing a bookmark changes the viewer's list. Review the host's access settings separately. To retire a shared Tailcat address, use **Rotate address** on the host. For LAN links, see [ending access](/docs/connections/direct-network#ending-access).

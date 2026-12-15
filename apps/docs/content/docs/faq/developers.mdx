@@ -1,0 +1,50 @@
+---
+title: Developer and AI FAQ
+description: Choose a local development workflow, find reference material and use the machine-readable guides.
+---
+
+## Building and testing
+
+### Can I run the dashboard without signing in?
+
+Yes. Run the local development agent and the Vite dashboard in separate terminals. This exercises the loopback workflow. It does not verify a real tailnet or internet connection. See [local development](/docs/developers/local-development).
+
+### Which version of Go should I use?
+
+Check the `go` directive in the checkout's `go.mod`. The native helpers for each platform have additional prerequisites. Use [packaging](/docs/developers/packaging) before attempting a release build.
+
+### Why did a frontend edit disappear in the desktop app?
+
+A packaged desktop app uses embedded assets. Rebuilding the web workspace alone leaves installed binaries unchanged. Develop against Vite for quick iteration, then rebuild the embedded app to check distribution behavior.
+
+### Does building the product website rebuild the app?
+
+No. The public website and docs publish separately from the dashboard embedded in the Go application. The interactive demo uses examples and never opens your local session.
+
+### Where do I change a wire message?
+
+Review the [protocol reference](/docs/developers/protocol), then update the Go and TypeScript definitions and their consumers together. Exercise older clients that may omit a new optional field.
+
+## AI assistants
+
+### Which URL should an AI agent read first?
+
+Use [llms.txt](/llms.txt). Find the relevant page by title and description. Fetch its Markdown file and cite the linked HTML guide in the answer. For a single workflow, a section bundle costs less context than the full manual.
+
+### Can I use the docs with an offline model?
+
+Download [llms-full.txt](/llms-full.txt) and load it into your local tool. Record when you fetched it and refresh the copy after an update. For a smaller context window, choose one topic in the index.
+
+## Versions, search and corrections
+
+### What if a guide disagrees with my build?
+
+Record the app version, operating system, host or viewer role and selected connection method. Compare the matching source revision if available. Avoid assuming a recent guide describes an older preview build.
+
+### Does the documentation search require an API key?
+
+No. Fumadocs exports the search index with the site and runs the query in the browser. A separate AI assistant you choose to use has its own terms and data handling.
+
+### How do I correct a page?
+
+Edit its MDX source, check any associated diagram, and rebuild the static website. Review the HTML, Markdown and search results. The [publishing guide](/docs/developers/documentation) lists the relevant commands.

@@ -1,0 +1,77 @@
+---
+title: Testing a change
+description: Pick a focused test, run the repository checks and verify a real session without disturbing your usual desktop.
+---
+
+Start with the smallest failing case. For example, a change to how expired file copies are reclaimed can be tested without running the UI or connecting another computer.
+
+```bash
+go test -count=1 ./internal/files -run '^TestStagingRetentionAutomaticallyExpiresIdleAndCompleted$'
+```
+
+A passing run ends with `ok` and the package path. If Go prints `[no tests to run]`, check the name before treating the result as a pass.
+
+## Choosing a test
+
+| Change | Focused check |
+| --- | --- |
+| Go defaults and environment overrides | `go test -count=1 ./internal/config` |
+| Room behavior or wire types | `go test -count=1 ./internal/protocol ./internal/signaling` |
+| Adaptive video quality | `go test -count=1 ./internal/rtc -run 'TestAdaptiveState'` and `bun test ./apps/web/src/lib/mediaQuality.test.ts` |
+| Separate call windows and dashboard indicators | `bun test ./apps/web/src/lib/sessionWindow.test.ts` |
+| Copied diagnostic reports | `bun test ./apps/web/src/lib/sessionDiagnostics.test.ts` |
+| Local persistence and usage reports | `go test -count=1 ./internal/storage ./internal/telemetry` |
+| Public website and release selection | `bun run test:site` |
+| Frontend or worker types | `bun run typecheck` |
+| Application and website icons | `node --test scripts/gen-icons.test.mjs` |
+
+Run commands at the repository root after [installing dependencies](/docs/developers/local-development). For a change shared by the Go and React clients, cover both the producer and the consumer.
+
+## Repository checks
+
+```bash
+make lint
+make test
+make build
+```
+
+- `make lint` runs Go vet and Biome.
+- `make test` runs the Go suite with the race detector, then TypeScript checks and the dashboard, website, icon and worker tests. The race detector needs a supported native toolchain with cgo enabled.
+- `make build` creates the dashboard bundle and embeds it in the host binaries. A passing unit test can still leave a packaging or asset issue.
+
+For a documentation change, verify the assembled public site from the repository root. This catches mistakes that appear only after rendering MDX or combining the two builds.
+
+```bash
+bun run build:site
+bun run test:docs
+```
+
+## Browser and daemon checks
+
+Use an isolated desktop session. The live test exercises the operating system clipboard and can replace its contents. A temporary application profile alone does not isolate it.
+
+On a Linux test machine with Xvfb, a clipboard utility such as `xclip`, and Chrome or Chromium installed, run the live test with a virtual X display. Use a dedicated test environment with no personal Wayland session attached.
+
+```bash
+make build
+bun run bench:cdp
+xvfb-run -a bun run test:e2e
+```
+
+Set `CHROME_BIN` to the browser executable if discovery fails. The profiler uses a controlled page and checks initial JavaScript size, layout activity and audio resources.
+
+The live test starts a compiled agent on a temporary loopback port and exercises the embedded UI, signaling, WebRTC, clipboard and file delivery.
+
+`make e2e` combines the build, profiling and live checks. It inherits the current desktop environment, so reserve it for an isolated test session.
+
+## Native checks
+
+For changes to capture, device permissions or window management, test the corresponding packaged app. Use two consenting test participants and a sample screen without private information.
+
+1. Create a call. Confirm that the dashboard reports the active call when the session window is in the background.
+2. Show a camera and share a screen together. Verify both tracks on the viewer. Check the microphone and system audio independently.
+3. Enter full screen using the window control and then the session control. Confirm that you can return to a movable, resizable window and reach the shared computer's menu or taskbar.
+4. Check [session statistics](/docs/sessions/diagnostics) on both devices. Record the path, target and measured display rate separately.
+5. Stop sharing and end the room. Confirm that the dashboard indicator clears and the receiving end stops showing the stream.
+
+When reporting a failure, include the build, platform pair, steps, expected result and actual result. Review any diagnostics before sharing them. Note which native paths you could not exercise.

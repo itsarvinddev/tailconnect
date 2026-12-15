@@ -6,7 +6,9 @@ description: Autonomously install, configure networking, start, inspect, and tro
 
 # TailConnect Agent Skill
 
-TailConnect is an open-source (Apache-2.0, `https://github.com/itsarvinddev/tailconnect`) serverless remote desktop and integrated Meet host. Each machine runs one self-contained binary that brings its own Tailscale node (`tsnet`), WebRTC media engine (1-on-1 or a 3–6 person Mini-SFU), and an embedded web UI, so viewers open a URL in any browser with no viewer app, no relay account, and no port forwarding.
+TailConnect is a private-preview remote desktop and meeting app. The host runs the room service and WebRTC media router. Installed binaries and configuration keys retain the original `tailassist` names.
+
+Read the [guide index](https://tailconnect.com/llms.txt) and select the matching Markdown page, or use the [complete manual](https://tailconnect.com/llms-full.txt). The [agent guide](https://tailconnect.com/docs/reference/ai-agents) explains how to choose a topic and share diagnostic results. In a source checkout, the same guides live in `apps/docs/content/docs/`.
 
 Supported hosts: Linux (Wayland PipeWire + X11), macOS, Windows.
 
@@ -14,18 +16,18 @@ Supported hosts: Linux (Wayland PipeWire + X11), macOS, Windows.
 
 - **Reply in the user's language.**
 - **Be fully agentic.** Install, configure, verify, and troubleshoot without stopping to ask, except for account login, OS permission prompts, or a genuine network choice.
-- **Explain simply when needed.** TailConnect has no relay server: remote access outside the LAN uses the user's own private Tailscale "virtual LAN cable".
+- **Check the route.** The connection can be direct or relayed. Use the session statistics for the current path.
 
 ## 1. Network choice
 
 - If an active mesh/VPN exists (Tailscale → tailnet mode), reuse it.
 - Otherwise ask the user to choose before finishing setup:
-  1. **Local LAN only** — no VPN; viewers must be on the same network.
-  2. **Remote access via Tailscale** — free personal tier, automatic HTTPS.
+  1. **Direct Network** — private links for a trusted LAN or VPN. Development mode alone does not provide LAN access.
+  2. **Tailscale** — join an existing tailnet. See [connection options](https://tailconnect.com/docs/connections/choosing-a-network) for public guest meetings and Tailcat.
 
 ## 2. Install & configure
 
-- Build or download `tailassist-agent` (headless) or `tailassist-desktop` (desktop shell). Verify the SHA-256 against `update-manifest.json` before running an update artifact.
+- Build from an authorized checkout or use a verified preview package for `tailassist-agent` (headless) or `tailassist-desktop` (desktop shell). Verify the SHA-256 against `update-manifest.json` before running an update artifact.
 - Discover commands with `tailassist-agent help`. Read the plain-text `Key: Value` output directly — there is no JSON mode to parse.
 - Start the host:
 
@@ -58,7 +60,7 @@ Supported hosts: Linux (Wayland PipeWire + X11), macOS, Windows.
   - **Tailnet:** the viewing device needs Tailscale on the same account, then open the URL in any browser.
   - **LAN:** same Wi-Fi/intranet only; it will not load over cellular.
 - Mention that the host holds an idle-sleep inhibit while a room is open, and that a display is woken automatically when a viewer connects.
-- Incoming file transfers still require explicit host approval before any byte is written.
+- Room attachments can be sent without a separate prompt. Confirm the audience before sharing a file. See [files and clipboard](https://tailconnect.com/docs/sessions/files-and-clipboard).
 
 ## 4. Inspecting and operating
 

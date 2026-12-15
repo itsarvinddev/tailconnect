@@ -1,0 +1,57 @@
+---
+title: Connect through Tailscale
+description: Sign in, identify a private host and choose who can join or control it.
+---
+
+A **tailnet** is the private network of devices connected through Tailscale. TailConnect includes its own Tailscale connection. Check the account shown inside TailConnect even if you already use the Tailscale system app.
+
+## Signing in on each computer
+
+1. Open **Settings → Network → Tailscale**. Choose **Sign in to Tailscale** if the app is offline.
+2. Finish sign-in in the browser and return to TailConnect. Choose **Refresh** if needed.
+3. Check for **Connected**. Compare **Tailscale login** and the network name on both computers.
+4. On the host, find **Computer name (MagicDNS)** and **Tailscale IP addresses**. These identify the host when the viewer joins by name or address.
+
+**Local mode** means this instance is running without private network discovery. If you started a development build in local mode, see [local development](/docs/developers/local-development).
+
+## Choosing the session
+
+For one of your own devices, open **Computers** and select **Connect** beside the computer marked **Your device**. The host checks the Tailscale login. Merely sharing a network does not make someone else's computer your device.
+
+For an attended visit, select **Join** or **View only**, depending on the row. The host may need to admit you. If they sent a specific meeting link, use the link to enter that meeting.
+
+### Joining by computer ID
+
+The host can copy **Computer ID** from **Invite options**. On the viewer, open **Join with a code**, paste the Tailscale name or IP address and enter the meeting PIN if supplied. Select **Join**.
+
+Joining by name without a PIN sends a request to the newest open private meeting or starts a new one if needed. When several meetings are running, ask for the exact [meeting invitation](/docs/connections/guest-access).
+
+### Keeping a meeting private
+
+Before starting a meeting, check **Invite options → Public invite** and switch it off if enabled.
+
+Confirm the invitation says **Tailnet only** after the meeting opens. The guest needs a network path to the host, even with a valid invite link.
+
+## Trusted people
+
+Use **Settings → People and privacy → Trusted people** for a collaborator whose verified Tailscale login you recognize.
+
+1. Enter the **Tailscale login** and an optional name. Select **Add person**.
+2. Review **Auto-approve**. It allows future private requests from that login to join automatically.
+3. Leave **Auto-control** off unless you intend to grant input as well. This switch is only available for a trusted login.
+
+To return to manual approval, turn off **Auto-approve** or remove the saved person. Manage any current participant separately in [the session](/docs/sessions/remote-control). Anonymous internet guests still require manual approval.
+
+## Inviting a device from another tailnet
+
+**Computers → Invite a device** creates a Tailscale device invitation. Use it when someone needs private network access to this computer. For a single browser call, a guest meeting link is usually enough.
+
+Enter an optional guest email and leave **Allow multiple uses** off for one recipient. Select **Create invite** and share the invitation privately. Check **Pending** or **Accepted** in the list and revoke outstanding invitations you no longer need.
+
+If device invitations are unavailable, the host may lack the optional Tailscale API integration. Ask the host administrator to check it. Ordinary meetings do not need this feature.
+
+## If the host is missing
+
+Refresh [Computers](/docs/getting-started/computers), clear filters and check **Show all devices**. If a copied Tailscale IP works but the computer name fails, check the **MagicDNS** indicator on the host and confirm the viewer can resolve names on that network.
+
+If the meeting opens but video stays on **Connecting**, the issue is later in the connection process. Compare both sides' [session diagnostics](/docs/sessions/diagnostics).

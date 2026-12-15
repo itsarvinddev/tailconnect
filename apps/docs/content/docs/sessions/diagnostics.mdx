@@ -1,0 +1,66 @@
+---
+title: Stream diagnostics
+description: Compare sending and receiving stats, identify where a screen share slows down, and collect a report from each side of a call.
+---
+
+## Opening stream stats
+
+Both the presenter and the viewer can open **More → Stream stats** in a meeting or remote session. View-only participants can use this panel too.
+
+Press **H** for the same panel when the session has keyboard focus. Use the menu while typing in a field or sending keystrokes to a remote computer.
+
+1. Keep the affected session open and ask the other person to open their stats.
+2. Repeat the action that caused the problem. For a screen share, scroll the same page for several seconds.
+3. On the presenter, check **Sending**. When using native capture, watch whether **Frames** increases and note the encoder **Target**.
+4. On the viewer, check **Receiving** for resolution, frame rate, bitrate and codec. Expand **Connection diagnostics** to compare frame counters, jitter and path.
+
+The host may also see a row for each connected participant. If only one viewer has a problem, compare their connection with a viewer who has a clear picture.
+
+Some fields stay blank until a stream starts or the device supplies that measurement.
+
+## Reading the numbers
+
+| Field | What to look for |
+| --- | --- |
+| Target | The encoder's intended frame rate and, where available, bitrate. Compare with the viewer's measured FPS during motion. |
+| Frames | The presenter's sent frames or the viewer's decoded frames. Watch whether each count advances during the same activity. |
+| Dropped | Frames the viewer skipped. Check how quickly the count rises during the test. |
+| RTT | Round-trip time in milliseconds. Capture, encoding, decoding and display time add to perceived delay. |
+| Loss | The share of packets lost in transit. Persistent loss during motion can produce freezes or blocky video. |
+| Jitter | Variation in packet arrival timing, in milliseconds. Spikes can make smooth movement look uneven. |
+| Path | Direct P2P means a direct connection between peers. Relayed means traffic passes through an intermediary. |
+
+For example, **Target 60 fps** on the presenter and **Receiving 25 fps** on the viewer describe different stages. Check whether the frame count keeps advancing at the source, then compare loss and dropped frames before changing the preset.
+
+## Narrowing down a problem
+
+| Symptom | What to try |
+| --- | --- |
+| Waiting for the first frames | Confirm who is presenting and whether their shared display is still available. Check that the connection has reached the connected state. |
+| The presenter's sent count stops during motion | Ask the presenter to check the source, then stop and restart sharing if necessary. |
+| Sent frames advance but the viewer freezes | Check that viewer's connection, loss and dropped frames. Try Balanced and temporarily pause other heavy network activity. |
+| Only one viewer has a delay | Compare that viewer's path and RTT with the others. Repeat the same motion test at a lower preset. |
+| Video works but the demo is silent | Check **Play shared audio** and ask whether the source supplied audio. Test the meeting microphone separately. |
+
+See [Stream quality](/docs/sessions/quality) for the preset limits and [Screen sharing](/docs/sessions/screen-sharing) for display and audio controls.
+
+## Copying a report for support or an AI assistant
+
+Collect the report shortly after the issue, before leaving the session. TailConnect keeps up to 16 recent samples in memory, normally one every two seconds, and adds a current sample when you copy.
+
+1. If the report should stay on your device, ask the presenter to stop remote control first. An active [shared clipboard](/docs/sessions/files-and-clipboard) can send copied text to the other computer.
+2. In **Stream stats**, choose **Copy diagnostics for AI**. If clipboard access fails, select and copy the report from the text box.
+3. Paste it into a local draft and review it. Repeat on the other device if the other participant agrees. Label each report by role, such as *presenter* or *viewer*.
+4. Include the app or browser version, operating system, approximate time in UTC, action taken, expected result and observed result. Send the reviewed material to the support recipient you choose.
+
+The report contains connection states, browser information, available stream measurements and recent session activity such as microphone, camera and screen-sharing state. It excludes the actual audio, video and chat content.
+
+TailConnect filters sensitive fields and redacts tokens, IP addresses and tailnet names. Check the remaining details before sharing.
+
+### Example issue description
+
+> I shared my Mac desktop on Balanced. When a second viewer joined, the Windows viewer saw two freezes during scrolling.
+>
+> Speech continued and my sent frame count kept increasing. The second viewer saw no freeze.
+
+Include the two reports from the same time interval. A short description of what changed helps someone reproduce the issue.

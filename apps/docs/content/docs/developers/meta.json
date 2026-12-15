@@ -1,0 +1,13 @@
+{
+  "title": "Developers",
+  "defaultOpen": false,
+  "pages": [
+    "local-development",
+    "architecture",
+    "configuration",
+    "protocol",
+    "testing",
+    "packaging",
+    "documentation"
+  ]
+}

@@ -1,0 +1,99 @@
+---
+title: Local development
+description: Run the Go host and React dashboard on loopback, verify the connection, and build a standalone app.
+---
+
+Use a checkout of the TailConnect repository and run commands from its root. The dashboard can talk to a local development host without a Tailscale account.
+
+## Toolchain
+
+Use the Go version declared in `go.mod` (currently 1.27.4 or newer), Bun, a current Node.js runtime, GNU Make and Bash. The commands below use a POSIX shell. Native packaging has [additional requirements](/docs/developers/packaging).
+
+```bash
+go version
+bun --version
+node --version
+bun install --frozen-lockfile
+```
+
+A frozen install checks the committed dependency versions. If it reports a mismatch after a branch change, check that the workspace manifests and `bun.lock` came from the same revision.
+
+## Running the dashboard
+
+Start the backend in the first terminal. Give development its own state directory so a test room or transfer cannot use your regular app profile.
+
+```bash
+TAILASSIST_DATA_DIR="$(mktemp -d)" make dev-agent
+```
+
+Start the dashboard in a second terminal.
+
+```bash
+make dev-web
+```
+
+Open `http://127.0.0.1:5173` or the address printed by Vite if that port was busy. Vite proxies HTTP and WebSocket traffic under `/api` to the Go process at `127.0.0.1:7443`. The page on port 7443 says **TailConnect Backend Running** in this setup.
+
+Edit files under `apps/web/src` to see UI changes. Restart the Go process after changing Go code.
+
+Check the backend from a third terminal with `curl` and `jq`. This selects just the fields needed for the check.
+
+```bash
+curl -fsS http://127.0.0.1:5173/api/health |
+  jq '{status, mode, embedded_ui}'
+```
+
+```json title="Response"
+{
+  "status": "ok",
+  "mode": "dev-local",
+  "embedded_ui": false
+}
+```
+
+Stop the development servers with Ctrl+C in their terminals. Each invocation of `mktemp -d` creates a new directory. Use a dedicated persistent path instead if you want to test saved settings across restarts.
+
+## Running alongside an installed copy
+
+If the desktop app already owns port 7443, choose another loopback port for development. Match the agent's `ADDR` to the port in the Vite proxy URL. Run these commands in separate terminals.
+
+```bash
+TAILASSIST_DATA_DIR="$(mktemp -d)" make dev-agent ADDR=127.0.0.1:17443
+```
+
+```bash
+TAILASSIST_DEV_API=http://127.0.0.1:17443 make dev-web
+```
+
+If a change appears to affect the wrong host, compare `/api/health` through Vite and through the selected backend port. Restart Vite after changing its proxy target.
+
+## Building the embedded dashboard
+
+Stop the development agent before reusing its port. Build the web assets first and let Make compile them into both Go applications.
+
+```bash
+make build
+./bin/tailassist-agent version
+```
+
+```text title="Output"
+Version:  0.1.0-dev
+```
+
+The default source build uses a development version. Packaging sets the distribution version. The `tailassist-` filenames are kept for compatibility.
+
+```bash
+TAILASSIST_DATA_DIR="$(mktemp -d)" ./bin/tailassist-agent --dev-local
+```
+
+Visit `http://127.0.0.1:7443`. The same health check on port 7443 now reports `embedded_ui: true`. Rebuild the binary to include later UI changes.
+
+## Choosing the right web project
+
+| Task | Command | Default port | Source |
+| --- | --- | --- | --- |
+| Edit the live dashboard and session UI | `make dev-web` | 5173 | `apps/web` |
+| Edit the product website and simulated demo | `bun run dev:site` | 5174 | `apps/site` |
+| Edit these guides | `bun run dev:docs` | 3001 | `apps/docs/content/docs` |
+
+The product demo works independently of the agent. Use the dashboard for a real session test. See [Testing](/docs/developers/testing) for the checks to run before submitting a change.
