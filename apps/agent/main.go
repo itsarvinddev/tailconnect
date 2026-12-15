@@ -1,6 +1,6 @@
 //go:build !slim_agent
 
-// Command tailassist-agent runs the headless TailAssist signaling, remote
+// Command tailassist-agent runs the headless TailConnect signaling, remote
 // desktop, and Meet host daemon.
 package main
 
@@ -79,7 +79,7 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("tailassist-agent", flag.ContinueOnError)
 	devLocal := fs.Bool("dev-local", cfg.Mode == config.ModeDevLocal, "run local HTTP server without embedded tsnet")
 	addr := fs.String("addr", cfg.Addr, "local host dashboard HTTP listen address")
-	hostname := fs.String("hostname", cfg.Hostname, "TailAssist host display name")
+	hostname := fs.String("hostname", cfg.Hostname, "TailConnect host display name")
 	enableFunnel := fs.Bool("enable-funnel", cfg.EnableFunnel, "enable on-demand Guest Browser Funnel once tailnet is ready")
 	enableTailcat := fs.Bool("tailcat", envBoolTrue("TAILASSIST_TAILCAT"), "enable opt-in zero-account Tailcat P2P sharing at startup")
 	tailcatUnattended := fs.Bool("tailcat-unattended", envBoolTrue("TAILASSIST_TAILCAT_UNATTENDED"), "allow unattended self-machine control over Tailcat P2P (skip host approval gate)")

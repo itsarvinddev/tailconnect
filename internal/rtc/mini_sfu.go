@@ -166,7 +166,7 @@ type sfuPeerEntry struct {
 }
 
 // HostMiniSFU implements zero-transcode RTP packet forwarding for 3–6 Meet
-// participants directly inside the TailAssist host binary.
+// participants directly inside the TailConnect host binary.
 type HostMiniSFU struct {
 	cfg       MiniSFUConfig
 	forwarded atomic.Uint64

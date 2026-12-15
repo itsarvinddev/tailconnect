@@ -162,7 +162,7 @@ export const settingsTranslations = {
     'settings.inviteHint':
       'Lade jemanden aus einem anderen Tailscale-Netzwerk ein, sich mit diesem Computer zu verbinden.',
     'settings.invitesUnavailable':
-      'Einladungen sind nicht verfügbar. Prüfe TAILASSIST_TS_API_KEY und starte TailAssist neu.',
+      'Einladungen sind nicht verfügbar. Prüfe TAILASSIST_TS_API_KEY und starte TailConnect neu.',
     'settings.multi': 'Mehrfachverwendung erlauben',
     'settings.email': 'E-Mail des Gasts (optional)',
     'settings.create': 'Einladung erstellen',
@@ -329,7 +329,7 @@ export const settingsTranslations = {
     'settings.invites': 'Invitaciones de dispositivo',
     'settings.inviteHint': 'Invita a alguien de otra red de Tailscale a conectarse a este equipo.',
     'settings.invitesUnavailable':
-      'Las invitaciones no están disponibles. Revisa TAILASSIST_TS_API_KEY y reinicia TailAssist.',
+      'Las invitaciones no están disponibles. Revisa TAILASSIST_TS_API_KEY y reinicia TailConnect.',
     'settings.multi': 'Permitir varios usos',
     'settings.email': 'Correo del invitado (opcional)',
     'settings.create': 'Crear invitación',
@@ -495,7 +495,7 @@ export const settingsTranslations = {
     'settings.inviteHint':
       'Invitez une personne d’un autre réseau Tailscale à se connecter à cet ordinateur.',
     'settings.invitesUnavailable':
-      'Invitations indisponibles. Vérifiez TAILASSIST_TS_API_KEY et redémarrez TailAssist.',
+      'Invitations indisponibles. Vérifiez TAILASSIST_TS_API_KEY et redémarrez TailConnect.',
     'settings.multi': 'Autoriser plusieurs utilisations',
     'settings.email': 'E-mail de l’invité (facultatif)',
     'settings.create': 'Créer une invitation',
@@ -654,7 +654,7 @@ export const settingsTranslations = {
     'settings.inviteHint':
       '別の Tailscale ネットワークのユーザーを招待し、このパソコンへの接続を許可します。',
     'settings.invitesUnavailable':
-      '招待を利用できません。TAILASSIST_TS_API_KEY を確認し、TailAssist を再起動してください。',
+      '招待を利用できません。TAILASSIST_TS_API_KEY を確認し、TailConnect を再起動してください。',
     'settings.multi': '複数回の使用を許可',
     'settings.email': 'ゲストのメールアドレス（任意）',
     'settings.create': '招待を作成',
@@ -813,7 +813,7 @@ export const settingsTranslations = {
     'settings.invites': '기기 초대',
     'settings.inviteHint': '다른 Tailscale 네트워크의 사용자를 이 컴퓨터에 연결하도록 초대하세요.',
     'settings.invitesUnavailable':
-      '초대 기능을 사용할 수 없습니다. TAILASSIST_TS_API_KEY를 확인하고 TailAssist를 다시 시작하세요.',
+      '초대 기능을 사용할 수 없습니다. TAILASSIST_TS_API_KEY를 확인하고 TailConnect를 다시 시작하세요.',
     'settings.multi': '여러 번 사용 허용',
     'settings.email': '게스트 이메일(선택 사항)',
     'settings.create': '초대 만들기',
@@ -981,7 +981,7 @@ export const settingsTranslations = {
     'settings.inviteHint':
       'Convide alguém de outra rede do Tailscale para se conectar a este computador.',
     'settings.invitesUnavailable':
-      'Convites indisponíveis. Verifique TAILASSIST_TS_API_KEY e reinicie o TailAssist.',
+      'Convites indisponíveis. Verifique TAILASSIST_TS_API_KEY e reinicie o TailConnect.',
     'settings.multi': 'Permitir vários usos',
     'settings.email': 'E-mail do convidado (opcional)',
     'settings.create': 'Criar convite',
@@ -1127,7 +1127,7 @@ export const settingsTranslations = {
     'settings.invites': '设备邀请',
     'settings.inviteHint': '邀请其他 Tailscale 网络的用户连接到本机。',
     'settings.invitesUnavailable':
-      '邀请功能不可用。请检查 TAILASSIST_TS_API_KEY 并重启 TailAssist。',
+      '邀请功能不可用。请检查 TAILASSIST_TS_API_KEY 并重启 TailConnect。',
     'settings.multi': '允许多次使用',
     'settings.email': '访客邮箱（可选）',
     'settings.create': '创建邀请',
@@ -1276,7 +1276,7 @@ export const settingsTranslations = {
     'settings.invites': '裝置邀請',
     'settings.inviteHint': '邀請其他 Tailscale 網路的使用者連線到這部電腦。',
     'settings.invitesUnavailable':
-      '無法使用邀請功能。請檢查 TAILASSIST_TS_API_KEY 並重新啟動 TailAssist。',
+      '無法使用邀請功能。請檢查 TAILASSIST_TS_API_KEY 並重新啟動 TailConnect。',
     'settings.multi': '允許多次使用',
     'settings.email': '訪客電子郵件（選填）',
     'settings.create': '建立邀請',

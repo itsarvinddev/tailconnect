@@ -1,4 +1,4 @@
-// Package storage implements TailAssist's local persistence interfaces and
+// Package storage implements TailConnect's local persistence interfaces and
 // pure-Go SQLite (modernc.org/sqlite) repository backed by schema.sql for
 // peers, sessions, and audit_logs.
 package storage

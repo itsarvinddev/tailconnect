@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * TailAssist Headless Chromium CDP Frame-Budget, Layout-Thrash & AudioContext Profiler
+ * TailConnect Headless Chromium CDP Frame-Budget, Layout-Thrash & AudioContext Profiler
  *
  * Zero-dependency profiler (uses built-in Node/Bun HTTP, child_process, and
  * native WebSocket against Chrome DevTools Protocol). Verifies three live
@@ -141,7 +141,7 @@ function startLocalBenchServer(speakingMonitorJS) {
     if (pathname === '/__bench/speaking-monitor.html') {
       const html = `<!doctype html>
 <html>
-<head><meta charset="utf-8"><title>TailAssist SpeakingMonitor CDP Bench</title></head>
+<head><meta charset="utf-8"><title>TailConnect SpeakingMonitor CDP Bench</title></head>
 <body>
 <script type="module">
 import { sharedSpeakingMonitor } from '/__bench/speaking-monitor.mjs';
@@ -206,7 +206,7 @@ window.__benchReady = true;
       return;
     }
 
-    // Mock TailAssist Agent REST API
+    // Mock TailConnect Agent REST API
     if (pathname === '/api/health') {
       return sendJSON({
         status: 'ok',

@@ -221,7 +221,7 @@ func (b *broker) handle(conn net.Conn) {
 	if r.Command == "status" {
 		hint := "Remote unlock installed; enable control to open a short service lease."
 		if !trusted {
-			hint = "Restart TailAssist from its protected Program Files installation to enable remote unlock."
+			hint = "Restart TailConnect from its protected Program Files installation to enable remote unlock."
 		}
 		var clientPath string
 		for p := range b.config.Clients {

@@ -28,7 +28,7 @@ export function validateTailcatAddress(raw: string): {
 export interface TailcatSectionProps {
   /** Use a flat group inside the network tools dialog. */
   embedded?: boolean;
-  /** Optional in-app connect callback (launches straight inside the current TailAssist window). */
+  /** Optional in-app connect callback (launches straight inside the current TailConnect window). */
   onConnectInApp?: (
     address: string,
     opts?: { pin?: string; roomId?: string; token?: string; label?: string },

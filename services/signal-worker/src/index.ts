@@ -1,5 +1,5 @@
 /**
- * TailAssist Ephemeral Browser-to-Browser WebRTC Signaling Worker
+ * TailConnect Ephemeral Browser-to-Browser WebRTC Signaling Worker
  *
  * Implements the exact same `/api/b2b/*` HTTP + WebSocket signaling contract as
  * Go's `internal/signaling/b2b_relay.go`, backed by RAM-only Cloudflare Durable

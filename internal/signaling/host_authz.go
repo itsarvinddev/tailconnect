@@ -211,7 +211,7 @@ func (s *Server) PeerHandler(next http.Handler) http.Handler {
 			"remote": remoteHost(r.RemoteAddr),
 		})
 		writeError(w, http.StatusForbidden, "host_only",
-			"this endpoint is restricted to the TailAssist host")
+			"this endpoint is restricted to the TailConnect host")
 	})
 }
 
@@ -228,7 +228,7 @@ func (s *Server) requireHostIdentity(w http.ResponseWriter, r *http.Request, par
 		"remote":         remoteHost(r.RemoteAddr),
 	})
 	writeError(w, http.StatusForbidden, "host_identity_required",
-		"host participant ids may only be used from the TailAssist host itself")
+		"host participant ids may only be used from the TailConnect host itself")
 	return false
 }
 

@@ -24,7 +24,7 @@ func (s *Server) syncPowerInhibit() {
 	active := s.manager.ActiveRoomCount() > 0
 	switch {
 	case active && s.powerInhibitor == nil:
-		s.powerInhibitor = power.Inhibit(context.Background(), "Active TailAssist remote desktop session")
+		s.powerInhibitor = power.Inhibit(context.Background(), "Active TailConnect remote desktop session")
 	case !active && s.powerInhibitor != nil:
 		_ = s.powerInhibitor.Release()
 		s.powerInhibitor = nil

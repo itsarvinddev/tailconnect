@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a bug or unexpected behavior in TailAssist (do NOT report security vulnerabilities here)
+description: Report a bug or unexpected behavior in TailConnect (do NOT report security vulnerabilities here)
 title: "[Bug]: "
 labels: ["bug"]
 body:
@@ -49,7 +49,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: TailAssist Version
+      label: TailConnect Version
       placeholder: "Output of tailassist-agent --version"
     validations:
       required: true

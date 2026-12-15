@@ -6,7 +6,7 @@ import (
 )
 
 // VideoProfile defines an adaptive resolution, framerate, and bitrate rung on
-// TailAssist's DERP/bandwidth ladder.
+// TailConnect's DERP/bandwidth ladder.
 type VideoProfile struct {
 	Name                    string `json:"name"`
 	MaxWidth                int    `json:"max_width"`

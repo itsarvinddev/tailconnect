@@ -105,7 +105,7 @@ func TestDarwinSetModeTimeoutPreservesOwnerAndPrunesExited(t *testing.T) {
 while IFS= read -r line; do
   case "$line" in
     *'"action":"create"'*)
-      printf '{"data":{"id":"42","name":"TailAssist virtual display 42","virtual":true,"current":{"width":1280,"height":720,"scale":1,"refresh_hz":60},"modes":[]}}\n'
+      printf '{"data":{"id":"42","name":"TailConnect virtual display 42","virtual":true,"current":{"width":1280,"height":720,"scale":1,"refresh_hz":60},"modes":[]}}\n'
       ;;
     *'"action":"mode"'*)
       sleep 0.15

@@ -98,7 +98,7 @@ type desktopAppOptions struct {
 	TailcatDERPMap    string
 }
 
-// NewDesktopApp wires the TailAssist runtime (either --dev-local or embedded tsnet)
+// NewDesktopApp wires the TailConnect runtime (either --dev-local or embedded tsnet)
 // for the desktop shell.
 func NewDesktopApp(cfg config.Config) *DesktopApp {
 	return newDesktopAppWithOptions(cfg, desktopAppOptions{})
@@ -327,7 +327,7 @@ func (a *DesktopApp) TrayActions() []TrayAction {
 		{ID: "new_guest_room", Label: "New Guest Browser Meet Link"},
 		{ID: "toggle_funnel", Label: "Toggle Guest Browser Funnel"},
 		{ID: "panic_cut", Label: "Panic Cut Remote Input", Shortcut: input.DefaultPanicHotkey().String()},
-		{ID: "quit", Label: "Quit TailAssist"},
+		{ID: "quit", Label: "Quit TailConnect"},
 	}
 }
 
@@ -355,7 +355,7 @@ func (a *DesktopApp) PermissionChecklist() []OSPermissionCheck {
 	return out
 }
 
-// CheckForUpdates queries the TailAssist release update manifest (honoring cache
+// CheckForUpdates queries the TailConnect release update manifest (honoring cache
 // unless force is true) and returns the verified SHA-256 artifact metadata.
 func (a *DesktopApp) CheckForUpdates(ctx context.Context, force bool) updater.CheckResult {
 	if a.Updater == nil {

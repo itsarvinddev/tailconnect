@@ -26,7 +26,7 @@ const linuxMaxFramedBytes = 8 * 1024 * 1024
 
 // LinuxCapturer captures displays on Linux (X11/Wayland/headless test pattern)
 // using ffmpeg VP8/VAAPI IVF piping and computes PipeWire node exclusion plans
-// so TailAssist's own Meet playback never echoes into desktop audio.
+// so TailConnect's own Meet playback never echoes into desktop audio.
 type LinuxCapturer struct {
 	mu            sync.Mutex
 	starting      bool
@@ -180,7 +180,7 @@ func (c *LinuxCapturer) listHostDisplays(ctx context.Context) ([]DisplayInfo, er
 	}}, nil
 }
 
-// BuildAudioExclusion inspects the local PipeWire graph to exclude TailAssist's
+// BuildAudioExclusion inspects the local PipeWire graph to exclude TailConnect's
 // own playback nodes from system audio loopback capture.
 func (c *LinuxCapturer) BuildAudioExclusion(ctx context.Context, cfg AudioCaptureConfig) AudioExclusionPlan {
 	pids := NormalizedExcludedPIDs(cfg)

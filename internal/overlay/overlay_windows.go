@@ -411,7 +411,7 @@ func (d *windowsDriver) runUILoop() {
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&canvasWC)))
 
-	hudTitle, _ := syscall.UTF16PtrFromString("TailAssist Remote Control")
+	hudTitle, _ := syscall.UTF16PtrFromString("TailConnect Remote Control")
 	hudHwnd, _, _ := procCreateWindowExW.Call(
 		wsExTopmost|wsExToolWindow|wsExNoActivate,
 		uintptr(unsafe.Pointer(hudClass)),
@@ -420,7 +420,7 @@ func (d *windowsDriver) runUILoop() {
 		uintptr(max(0, (d.displayRect.Width-470)/2)), 12, 470, 38,
 		0, 0, hInst, 0,
 	)
-	canvasTitle, _ := syscall.UTF16PtrFromString("TailAssist Overlay Canvas")
+	canvasTitle, _ := syscall.UTF16PtrFromString("TailConnect Overlay Canvas")
 	canvasHwnd, _, _ := procCreateWindowExW.Call(
 		wsExTopmost|wsExLayered|wsExTransparent|wsExToolWindow|wsExNoActivate,
 		uintptr(unsafe.Pointer(canvasClass)),

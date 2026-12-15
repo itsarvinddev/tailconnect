@@ -36,7 +36,7 @@ type darwinDriver struct {
 	onCursorShape      func(protocol.CursorShapeEvent)
 }
 
-// NewPlatformDriver returns the macOS Unix-socket overlay driver connected to TailAssist.app.
+// NewPlatformDriver returns the macOS Unix-socket overlay driver connected to TailConnect.app.
 func NewPlatformDriver() Driver {
 	return &darwinDriver{}
 }
@@ -148,7 +148,7 @@ func (d *darwinDriver) readLoop(conn net.Conn) {
 }
 
 func (d *darwinDriver) Send(cmd Command) {
-	// TailAssist.app's in-process NativeHIDSocketServer already notifies
+	// TailConnect.app's in-process NativeHIDSocketServer already notifies
 	// LocalMouseTracker directly on every injected mouse event with zero IPC.
 	if cmd.Kind == "remote_pointer" {
 		return

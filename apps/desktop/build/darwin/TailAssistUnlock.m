@@ -274,7 +274,7 @@ static BOOL helperInputReady(void) {
 }
 static void declareActivity(void) {
     static IOPMAssertionID assertion = kIOPMNullAssertionID;
-    IOPMAssertionDeclareUserActivity(CFSTR("TailAssist remote control"), kIOPMUserActiveLocal, &assertion);
+    IOPMAssertionDeclareUserActivity(CFSTR("TailConnect remote control"), kIOPMUserActiveLocal, &assertion);
 }
 static BOOL readDisplay(CGDirectDisplayID did, NSString *identity, CGRect *bounds) {
     if (!did || !CGDisplayIsOnline(did) || !usableOutput(did) || ![displayIdentity(did) isEqual:identity]) return NO;
@@ -366,7 +366,7 @@ static NSDictionary *serviceStatus(NSString *session) {
     if (!ownedSession(session))
         hint = @"No verified signed-in console session is available.";
     else if (!input)
-        hint = @"The TailAssist unlock helper cannot post input in this session.";
+        hint = @"The TailConnect unlock helper cannot post input in this session.";
     return @{
         @"supported" : @YES,
         @"signed" : @(signedIdentity),
@@ -870,9 +870,9 @@ static NSDictionary *localStatus(void) {
         @"console_session" : session,
         @"locked" : sessionLockedFlag(session),
         @"lock_state_known" : @(ownedSession(session)),
-        @"hint" : signedIdentity ? @"Turn on Remote unlock, then allow TailAssist in System Settings > "
+        @"hint" : signedIdentity ? @"Turn on Remote unlock, then allow TailConnect in System Settings > "
                                    @"General > Login Items & Extensions."
-                                 : @"Remote unlock requires a Developer ID signed, notarized TailAssist.app "
+                                 : @"Remote unlock requires a Developer ID signed, notarized TailConnect.app "
                                    @"with matching signed helper identities."
     };
 }
@@ -1236,8 +1236,8 @@ static int testLeaseDispatch(void) {
 static int selfTest(void) {
     // Pure policy tests. Do not register a service, connect to launchd, capture,
     // post input, or access user content. Ad-hoc/native test binaries fail closed.
-    if (![appRoot(@"/Applications/TailAssist.app/Contents/MacOS/helper")
-            isEqual:@"/Applications/TailAssist.app"])
+    if (![appRoot(@"/Applications/TailConnect.app/Contents/MacOS/helper")
+            isEqual:@"/Applications/TailConnect.app"])
         return 1;
     if (appRoot(@"/tmp/helper") != nil)
         return 2;

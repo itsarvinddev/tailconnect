@@ -255,7 +255,7 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 	}
 	hint := ""
 	if !nativeReady && ffmpegErr != nil {
-		hint = "Install the TailAssist Windows package (includes tailassist-win-capture.exe for DXGI/GDI Media Foundation capture) or place ffmpeg.exe beside tailassist-desktop.exe."
+		hint = "Install the TailConnect Windows package (includes tailassist-win-capture.exe for DXGI/GDI Media Foundation capture) or place ffmpeg.exe beside tailassist-desktop.exe."
 	}
 	var exclusionMode string
 	var excludedPID int

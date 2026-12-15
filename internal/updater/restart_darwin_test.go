@@ -27,7 +27,7 @@ func TestMacNativeSuccessorHandshakeAndArguments(t *testing.T) {
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			install := t.TempDir()
-			binaryDir := filepath.Join(install, "TailAssist.app", "Contents", "MacOS")
+			binaryDir := filepath.Join(install, "TailConnect.app", "Contents", "MacOS")
 			if err := os.MkdirAll(binaryDir, 0755); err != nil {
 				t.Fatal(err)
 			}
@@ -63,7 +63,7 @@ int main(int argc, char **argv) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan := applyPlan{InstallDir: install, Bundle: true, NativeShell: mode.shell, MainName: mode.main, RestartArgs: mode.args, Nonce: strings.Repeat("a", 64)}
+			plan := applyPlan{InstallDir: install, Bundle: true, Targets: []string{"TailConnect.app"}, NativeShell: mode.shell, MainName: mode.main, RestartArgs: mode.args, Nonce: strings.Repeat("a", 64)}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if err := restartAndConfirm(ctx, plan, transaction); err != nil {

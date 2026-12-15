@@ -1,5 +1,5 @@
 # Allow members of the "input" group to create virtual HID devices via /dev/uinput
-# for TailAssist remote mouse/keyboard control without running as root.
+# for TailConnect remote mouse/keyboard control without running as root.
 #
 # Install:
 #   sudo cp 99-tailassist-uinput.rules /etc/udev/rules.d/

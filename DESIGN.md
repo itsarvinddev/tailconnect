@@ -1,5 +1,5 @@
 ---
-name: TailAssist
+name: TailConnect
 description: Remote desktop and meetings for your own devices and the people you help.
 colors:
   canvas: "#081831"
@@ -192,13 +192,13 @@ components:
     padding: "0 16px 0 44px"
 ---
 
-# Design System: TailAssist
+# Design System: TailConnect
 
 ## Overview
 
 **Creative North Star: "Pointer T"**
 
-TailAssist feels like a calm native app. A tinted navigation rail and fine dividers organise
+TailConnect feels like a calm native app. A tinted navigation rail and fine dividers organise
 computers, meetings and settings. During a session the remote screen fills the window. Floating
 controls identify the connection and show who can view or control the screen.
 

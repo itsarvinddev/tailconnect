@@ -95,7 +95,7 @@ func (s *Server) withLoopbackLocal(next http.HandlerFunc) http.HandlerFunc {
 // withLocalOwner guards the routes that lend out this computer's identity:
 // the remote proxy reaches other computers as the owner's tailnet node (and
 // could reach this engine as itself), so a loopback address is not enough. The
-// caller must be the OS account that runs TailAssist.
+// caller must be the OS account that runs TailConnect.
 func (s *Server) withLocalOwner(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !requireLoopbackLocal(w, r) || !requireLoopbackOwner(w, r) {
@@ -154,7 +154,7 @@ func (s *Server) withLocalAdmin(requireJSONOnWrite bool, next http.HandlerFunc) 
 
 func (s *Server) requireHostAccess(w http.ResponseWriter, r *http.Request) bool {
 	if allowed, _ := s.isHostRequest(r); !allowed {
-		writeError(w, http.StatusForbidden, "host_only", "this endpoint is restricted to the TailAssist host")
+		writeError(w, http.StatusForbidden, "host_only", "this endpoint is restricted to the TailConnect host")
 		return false
 	}
 	return rejectCrossOriginStateChange(w, r)

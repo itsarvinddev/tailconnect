@@ -1,5 +1,5 @@
 /**
- * Paste-ready connection diagnostics for the TailAssist viewer.
+ * Paste-ready connection diagnostics for the TailConnect viewer.
  *
  * `buildDiagnosticsReport` renders a compact `Key: Value` block that a user can
  * drop into an AI assistant, and `redactSensitive` makes sure nothing
@@ -175,7 +175,7 @@ export function buildDiagnosticsReport(input: DiagnosticsInput): string {
   }
 
   const header =
-    'TailAssist connection diagnostic — tokens, IPs and tailnet names are redacted; ' +
+    'TailConnect connection diagnostic — tokens, IPs and tailnet names are redacted; ' +
     'paste this into your assistant.';
 
   return redactSensitive([header, ...lines].join('\n'));

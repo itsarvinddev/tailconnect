@@ -342,7 +342,7 @@
 }
 @media (max-width: 700px) {
   .brand {
-    font-size: 21px;
+    font-size: clamp(17px, 5.2vw, 21px);
     gap: 3px;
   }
   .header-inner {
@@ -429,12 +429,14 @@
     width: 44px;
   }
 }
-@media (max-width: 374px) {
-  .brand {
-    font-size: 18px;
+@media (max-width: 399px) {
+  .site-header .get-app svg {
+    display: none;
   }
+}
+@media (max-width: 374px) {
   .site-header .get-app {
-    padding-inline: 10px;
+    padding-inline: 8px;
     font-size: 13px;
   }
   .hero-actions {

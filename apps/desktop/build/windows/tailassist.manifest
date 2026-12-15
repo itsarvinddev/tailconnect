@@ -6,7 +6,7 @@
     name="dev.itsarvind.tailassist"
     type="win32"
   />
-  <description>TailAssist Serverless Remote Desktop and Meet</description>
+  <description>TailConnect Serverless Remote Desktop and Meet</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>

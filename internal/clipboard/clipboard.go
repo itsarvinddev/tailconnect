@@ -1,4 +1,4 @@
-// Package clipboard defines TailAssist's clipboard synchronization interface
+// Package clipboard defines TailConnect's clipboard synchronization interface
 // and LoopGuard (SHA-256 deduplication, sensitive password-manager skip flag,
 // and maximum payload byte cap).
 //

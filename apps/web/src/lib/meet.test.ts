@@ -36,8 +36,9 @@ describe('Meet stream & participant helpers', () => {
 
   test('computes clean two-letter initials', () => {
     expect(participantInitials('Arvind Sangwan')).toBe('AS');
-    expect(participantInitials('tailassist (Host)')).toBe('TA');
+    expect(participantInitials('Taylor (Host)')).toBe('TA');
+    expect(participantInitials('TailConnect (Host)')).toBe('TC');
     expect(participantInitials('Alice')).toBe('AL');
-    expect(participantInitials('')).toBe('TA');
+    expect(participantInitials('')).toBe('TC');
   });
 });

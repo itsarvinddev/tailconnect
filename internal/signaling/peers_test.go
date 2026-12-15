@@ -30,6 +30,17 @@ func (n *stubWhoIsNode) WhoIs(_ context.Context, _ string) (tailnet.WhoIsIdentit
 	}, nil
 }
 
+func TestPeerNameHintsAcrossRename(t *testing.T) {
+	for _, name := range []string{"TailAssist", "TailConnect"} {
+		if !isLikelyTailAssistHostname(name, "") || !isLikelyTailAssistHostname("", name+"-1.tail.ts.net.") {
+			t.Errorf("expected peer hint for %s", name)
+		}
+		if isLikelyTailAssistHostname(name+"ed", "other."+name+".ts.net") {
+			t.Errorf("partial name %s should not match", name)
+		}
+	}
+}
+
 func TestTrustedTailnetPeerAutoApproveAndRevoke(t *testing.T) {
 	store := storage.NewMemoryRepository()
 	whoNode := &stubWhoIsNode{

@@ -39,7 +39,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     private var lastMonitoredModifiers: NSEvent.ModifierFlags = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Single-instance check: activate existing TailAssist window instead of spawning a second instance.
+        // Single-instance check: activate existing TailConnect window instead of spawning a second instance.
         if let bundleID = Bundle.main.bundleIdentifier {
             let env = ProcessInfo.processInfo.environment
             let isIsolatedInstance =
@@ -68,7 +68,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
                     RunLoop.current.run(until: Date().addingTimeInterval(0.05))
                 }
                 if others.contains(where: { !$0.isTerminated }) {
-                    NSLog("TailAssist update startup: previous application has not exited")
+                    NSLog("TailConnect update startup: previous application has not exited")
                     NSApp.terminate(nil)
                     return
                 }
@@ -87,7 +87,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         // bridge in ~/Library/Caches/TailAssist instead.
         if runtime.isTestApp && (hidServer == nil || captureServer == nil || overlayServer == nil) {
             let alert = NSAlert()
-            alert.messageText = "TailAssist Test could not start its local connections"
+            alert.messageText = "TailConnect Test could not start its local connections"
             alert.informativeText = "Check that the folder is writable and the socket paths are short enough.\n\(runtime.bridgeDirectory.path)"
             alert.runModal()
             NSApp.terminate(nil)
@@ -149,7 +149,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         let ovSrv = NativeOverlaySocketServer(socketPath: ovPath, updateNonce: updateShutdownNonce, secureSetup: { [weak self] action, completion in
             guard let self else { completion(false, "Native application is closing"); return }
             guard !self.runtime.isTestApp else {
-                completion(false, "Secure Desktop setup is unavailable in TailAssist Test.")
+                completion(false, "Secure Desktop setup is unavailable in TailConnect Test.")
                 return
             }
             SecureDesktopSetup.configure(action, completion: completion)
@@ -176,14 +176,14 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
         // App menu
         let appItem = NSMenuItem()
-        let appMenu = NSMenu(title: "TailAssist")
-        appMenu.addItem(withTitle: "Open TailAssist", action: #selector(showMainWindow(_:)), keyEquivalent: "o")
+        let appMenu = NSMenu(title: "TailConnect")
+        appMenu.addItem(withTitle: "Open TailConnect", action: #selector(showMainWindow(_:)), keyEquivalent: "o")
         appMenu.addItem(NSMenuItem.separator())
         addPermissionItems(to: appMenu)
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(withTitle: "Hide TailAssist", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Hide TailConnect", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(withTitle: "Quit TailAssist", action: #selector(quitApp(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit TailConnect", action: #selector(quitApp(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
 
@@ -245,7 +245,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
         let rect = NSRect(x: 0, y: 0, width: 1280, height: 820)
         let window = NSWindow(contentRect: rect, styleMask: style, backing: .buffered, defer: false)
-        window.title = "TailAssist"
+        window.title = "TailConnect"
         window.isMovable = true
         window.collectionBehavior.insert(.fullScreenPrimary)
         window.minSize = NSSize(width: 480, height: 360)
@@ -273,7 +273,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         @media (prefers-color-scheme: light){body{background:#F5F8FF;color:#051935}
         .spin{border-color:rgba(5,25,53,.14);border-top-color:#124FF5}p{color:#405578}}
         @media (prefers-reduced-motion: reduce){.spin{animation-duration:2.4s}}
-        </style></head><body><div class="spin"></div><p>Starting TailAssist…</p></body></html>
+        </style></head><body><div class="spin"></div><p>Starting TailConnect…</p></body></html>
         """
         wv.loadHTMLString(splashHTML, baseURL: nil)
 
@@ -322,7 +322,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
                 return event
             }
             let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
-            // Always preserve Cmd+Q (Quit TailAssist) and Ctrl+Opt+Shift+Backspace (Panic Revoke) locally.
+            // Always preserve Cmd+Q (Quit TailConnect) and Ctrl+Opt+Shift+Backspace (Panic Revoke) locally.
             if event.type == .keyDown && event.keyCode == 0x0C && flags == [.command] {
                 return event
             }
@@ -467,7 +467,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900), styleMask: style, backing: .buffered, defer: false)
-        window.title = title.isEmpty ? "TailAssist" : title
+        window.title = title.isEmpty ? "TailConnect" : title
         window.isMovable = true
         window.collectionBehavior.insert(.fullScreenPrimary)
         window.isRestorable = false
@@ -498,7 +498,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             decisionHandler(.allow)
             return
         }
-        // Keep local TailAssist UI inside the native window; open external links
+        // Keep local TailConnect UI inside the native window; open external links
         // (e.g. Tailscale SSO login) in the system browser.
         if url.scheme == "about" || isLoopbackHost(url.host) {
             if navigationAction.shouldPerformDownload {
@@ -625,14 +625,14 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             if let icon = loadStatusBarIcon() {
                 button.image = icon
             } else {
-                button.title = "TA"
+                button.title = "TC"
             }
-            button.toolTip = "TailAssist — Remote Desktop & Meet"
+            button.toolTip = "TailConnect — Remote Desktop & Meet"
         }
 
         let menu = NSMenu()
 
-        let header = NSMenuItem(title: "TailAssist — Starting…", action: nil, keyEquivalent: "")
+        let header = NSMenuItem(title: "TailConnect — Starting…", action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
         statusLineItem = header
@@ -646,7 +646,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         addPermissionItems(to: menu)
         menu.addItem(NSMenuItem.separator())
 
-        let openItem = NSMenuItem(title: "Open TailAssist Window", action: #selector(showMainWindow(_:)), keyEquivalent: "o")
+        let openItem = NSMenuItem(title: "Open TailConnect Window", action: #selector(showMainWindow(_:)), keyEquivalent: "o")
         openItem.target = self
         menu.addItem(openItem)
 
@@ -664,7 +664,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         restartItem.target = self
         menu.addItem(restartItem)
 
-        let quitItem = NSMenuItem(title: "Quit TailAssist", action: #selector(quitApp(_:)), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit TailConnect", action: #selector(quitApp(_:)), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -801,7 +801,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
                 // Always restore local displays if the Go daemon exits or crashes.
                 PrivacyScreenController.shared.setEnabled(false)
                 if self.isQuitting { return }
-                self.statusLineItem?.title = "TailAssist — Engine stopped (code \(terminated.terminationStatus))"
+                self.statusLineItem?.title = "TailConnect — Engine stopped (code \(terminated.terminationStatus))"
                 if self.consecutiveRestarts < 3 {
                     self.consecutiveRestarts += 1
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
@@ -816,7 +816,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             try proc.run()
             daemonProcess = proc
         } catch {
-            statusLineItem?.title = "TailAssist — Failed to start engine"
+            statusLineItem?.title = "TailConnect — Failed to start engine"
         }
     }
 
@@ -847,7 +847,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
                     self.loadDashboardIntoWindowOnce()
                 }
             } else {
-                self.statusLineItem?.title = "TailAssist — Connecting…"
+                self.statusLineItem?.title = "TailConnect — Connecting…"
             }
         }
     }
@@ -873,7 +873,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         if let authStr = payload.auth_url, !authStr.isEmpty, let url = URL(string: authStr) {
             currentAuthURL = url
             signInMenuItem?.isHidden = false
-            statusLineItem?.title = "TailAssist \(ver) — Sign in required".trimmingCharacters(in: .whitespaces)
+            statusLineItem?.title = "TailConnect \(ver) — Sign in required".trimmingCharacters(in: .whitespaces)
             return
         }
 
@@ -884,11 +884,11 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             let dns = payload.magic_dns_name ?? "Tailnet Ready"
             let rooms = payload.active_rooms ?? 0
             let suffix = rooms > 0 ? " · \(rooms) active" : ""
-            statusLineItem?.title = "TailAssist \(ver) — \(dns)\(suffix)"
+            statusLineItem?.title = "TailConnect \(ver) — \(dns)\(suffix)"
         } else if let state = payload.backend_state, !state.isEmpty {
-            statusLineItem?.title = "TailAssist \(ver) — \(state)"
+            statusLineItem?.title = "TailConnect \(ver) — \(state)"
         } else {
-            statusLineItem?.title = "TailAssist \(ver) — Running"
+            statusLineItem?.title = "TailConnect \(ver) — Running"
         }
     }
 
@@ -949,7 +949,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         loadedInitialURL = false
         PrivacyScreenController.shared.setEnabled(false)
         stopDaemon()
-        statusLineItem?.title = "TailAssist — Restarting…"
+        statusLineItem?.title = "TailConnect — Restarting…"
         startDaemon()
         waitUntilHealthyAndLoad(attemptsRemaining: 50)
     }

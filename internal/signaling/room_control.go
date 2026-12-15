@@ -751,7 +751,7 @@ func (s *Server) handleBidirectionalControlRequest(ctx context.Context, roomID, 
 			})
 		}
 		s.sendHostNotification(notify.Message{
-			Title:   "TailAssist — Remote Control Requested",
+			Title:   "TailConnect — Remote Control Requested",
 			Body:    displayName + " is asking for mouse & keyboard control.",
 			Urgency: notify.UrgencyNormal,
 			Key:     "ctrl_req:" + roomID + ":" + canonicalSender,

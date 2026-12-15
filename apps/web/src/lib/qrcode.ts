@@ -1,6 +1,6 @@
 /**
  * Clean-room zero-dependency ISO/IEC 18004 QR Code encoder (Byte mode, ECC Level L,
- * Versions 1–10 supporting payloads up to 271 UTF-8 bytes) for TailAssist Invite & IP links.
+ * Versions 1–10 supporting payloads up to 271 UTF-8 bytes) for TailConnect Invite & IP links.
  */
 
 interface VersionSpec {

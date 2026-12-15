@@ -16,7 +16,7 @@ import (
 
 const (
 	darwinBackendName     = "darwin-curtain"
-	darwinUnavailableHint = "Launch the TailAssist macOS desktop app to use Privacy Screen."
+	darwinUnavailableHint = "Launch the TailConnect macOS desktop app to use Privacy Screen."
 	darwinDialTimeout     = 500 * time.Millisecond
 	darwinIOTimeout       = 500 * time.Millisecond
 )
@@ -79,7 +79,7 @@ func (d *darwinDriver) Status() Status {
 	}
 	defer func() { _ = conn.Close() }()
 
-	// Query authoritative state from TailAssist.app when supported so local
+	// Query authoritative state from TailConnect.app when supported so local
 	// panic-cut dismissal on macOS is reflected immediately.
 	if raw, err := json.Marshal(darwinPrivacyCmd{Cmd: "privacy_screen_status"}); err == nil {
 		raw = append(raw, '\n')

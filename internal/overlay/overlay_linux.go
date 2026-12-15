@@ -662,7 +662,7 @@ class TailAssistOverlayApp:
         # POPUP (X11 override-redirect via XWayland) stays above all fullscreen apps
         # and never creates a GNOME Dock / taskbar icon.
         win = Gtk.Window(type=Gtk.WindowType.POPUP)
-        win.set_title("TailAssist Remote Control")
+        win.set_title("TailConnect Remote Control")
         win.set_decorated(False)
         win.set_app_paintable(True)
         win.set_keep_above(True)
@@ -1525,7 +1525,7 @@ func (d *linuxDriver) stopPhysicalMouseWatcherLocked() {
 	}
 }
 
-// watchPhysicalLinuxMice passively observes physical (non-TailAssist) pointer
+// watchPhysicalLinuxMice passively observes physical (non-TailConnect) pointer
 // evdev nodes when readable by the user's `input` group, enabling instant
 // conflict-free dual-cursor detection on both Wayland (GNOME/KDE) and X11.
 func (d *linuxDriver) watchPhysicalLinuxMice(stopCh <-chan struct{}) {

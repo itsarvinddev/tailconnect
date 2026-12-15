@@ -3,7 +3,7 @@ cask "tailassist" do
   sha256 :no_check
 
   url "https://github.com/itsarvinddev/tailassist/releases/download/v#{version}/tailassist_v#{version}_darwin_universal.dmg"
-  name "TailAssist"
+  name "TailConnect"
   desc "Private, zero-config remote desktop and support over Tailscale"
   homepage "https://github.com/itsarvinddev/tailassist"
 
@@ -14,8 +14,8 @@ cask "tailassist" do
 
   depends_on macos: ">= :ventura"
 
-  app "TailAssist.app"
-  binary "#{appdir}/TailAssist.app/Contents/MacOS/tailassist-agent"
+  app "TailConnect.app"
+  binary "#{appdir}/TailConnect.app/Contents/MacOS/tailassist-agent"
 
   zap trash: [
     "~/Library/Application Support/TailAssist",

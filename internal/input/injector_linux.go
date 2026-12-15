@@ -413,7 +413,7 @@ func (i *LinuxInjector) ensurePointerLocked() error {
 
 	var setup uinputSetup
 	setup.ID = uinputID{BusType: busVirtual, Vendor: 0x1d6b, Product: 0x5441, Version: 1}
-	copy(setup.Name[:], "TailAssist Virtual Pointer")
+	copy(setup.Name[:], "TailConnect Virtual Pointer")
 	if err := ioctlPtr(fd, uiDevSetup, unsafe.Pointer(&setup)); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("uinput pointer UI_DEV_SETUP: %w", err)
@@ -457,7 +457,7 @@ func (i *LinuxInjector) ensureKeyboardLocked() error {
 
 	var setup uinputSetup
 	setup.ID = uinputID{BusType: busVirtual, Vendor: 0x1d6b, Product: 0x5442, Version: 1}
-	copy(setup.Name[:], "TailAssist Virtual Keyboard")
+	copy(setup.Name[:], "TailConnect Virtual Keyboard")
 	if err := ioctlPtr(fd, uiDevSetup, unsafe.Pointer(&setup)); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("uinput keyboard UI_DEV_SETUP: %w", err)

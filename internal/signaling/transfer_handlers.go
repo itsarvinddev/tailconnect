@@ -135,7 +135,7 @@ func (s *Server) handleCreateTransfer(w http.ResponseWriter, r *http.Request) {
 	s.broadcastTransferUpdate(r.Context(), tr)
 	if sender != "p_host" && !autoApproved {
 		s.sendHostNotification(notify.Message{
-			Title:   "TailAssist — Incoming File Offer",
+			Title:   "TailConnect — Incoming File Offer",
 			Body:    fmt.Sprintf("%s wants to send %s (%d bytes).", senderName, tr.SafeFileName, tr.SizeBytes),
 			Urgency: notify.UrgencyNormal,
 			Key:     "file:" + tr.ID,

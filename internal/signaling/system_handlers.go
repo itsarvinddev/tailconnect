@@ -50,7 +50,7 @@ func resolveLocalMachineName() string {
 				return
 			}
 		}
-		localMachineNameVal = "TailAssist"
+		localMachineNameVal = "TailConnect"
 	})
 	return localMachineNameVal
 }

@@ -119,9 +119,9 @@ func detectLinuxDefaultDesktopFile() string {
 }
 
 // resolveDesktopWindowCommand prefers launching a dedicated chromeless desktop
-// app window (--app=<url> with isolated profile and TailAssist WM class so it
+// app window (--app=<url> with isolated profile and a stable WM class so it
 // opens like a native desktop app with no URL bar or browser tabs and groups
-// under the TailAssist icon in the Linux dock), falling back cleanly to the OS
+// under the TailConnect icon in the Linux dock), falling back cleanly to the OS
 // default opener when no Chromium-family runtime is installed.
 func resolveDesktopWindowCommand(goos, target string, lookPath func(string) (string, error)) (string, []string) {
 	defaultDesktop := ""
@@ -172,7 +172,7 @@ func resolveDesktopWindowCommandForDesktop(goos, target, defaultDesktop string, 
 				args := []string{
 					"--app=" + withShellParam(target, "linux"),
 					"--class=tailassist",
-					"--name=TailAssist",
+					"--name=TailConnect",
 					"--window-size=1280,820",
 					"--new-window",
 					"--no-first-run",
@@ -209,7 +209,7 @@ func openBrowserAsync(target string) {
 	}
 }
 
-// openBrowserSync opens or focuses the standalone TailAssist window before a
+// openBrowserSync opens or focuses the standalone TailConnect window before a
 // single-instance launcher process exits.
 func openBrowserSync(target string) {
 	if runtime.GOOS == "windows" && openAppWindowNative(target) {

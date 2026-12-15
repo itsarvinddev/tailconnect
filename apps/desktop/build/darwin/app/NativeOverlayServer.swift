@@ -7,7 +7,7 @@ import Foundation
 
 private final class RemoteSafeHUDPanel: NSPanel {
     override func sendEvent(_ event: NSEvent) {
-        // Drop any mouse/scroll event tagged as injected by TailAssist's remote HID server
+        // Drop any mouse/scroll event tagged as injected by TailConnect's remote HID server
         // so remote viewers can never accidentally click local-only HUD buttons.
         if let cgEv = event.cgEvent,
            cgEv.getIntegerValueField(.eventSourceUserData) == LocalMouseTracker.injectedEventTag {
@@ -680,7 +680,7 @@ private final class NativeOverlayUIController {
         clearBtn.toolTip = "Clear on-screen drawings and laser pointer"
 
         let appBtn = makePillButton(title: " App ", action: #selector(clickFocusApp), fill: subtleFill, text: subtleText, border: subtleBorder)
-        appBtn.toolTip = "Bring TailAssist window to front"
+        appBtn.toolTip = "Bring TailConnect window to front"
 
         let hideBtn = makePillButton(title: " Hide ", action: #selector(toggleHUDHidden), fill: subtleFill, text: subtleText, border: subtleBorder)
         hideBtn.toolTip = "Collapse indicator into a compact chip"

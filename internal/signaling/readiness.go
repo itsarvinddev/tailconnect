@@ -107,7 +107,7 @@ func (s *Server) BuildSystemReadiness(ctx context.Context) protocol.SystemReadin
 		if nodeSt.AuthURL != "" {
 			tailnetGuidance = "Complete one-click Tailscale SSO sign-in on the Home view to activate private tailnet transport."
 		} else {
-			tailnetGuidance = "Start TailAssist without --dev-local to connect to your Tailscale tailnet."
+			tailnetGuidance = "Start TailConnect without --dev-local to connect to your Tailscale tailnet."
 		}
 	}
 	checks = append(checks, protocol.ReadinessCheck{

@@ -1,4 +1,4 @@
-# TailAssist Desktop Packaging & Signing Manifests
+# TailConnect Desktop Packaging & Signing Manifests
 
 This directory contains platform metadata, icons, and installer definitions used by `scripts/package-{macos,linux,windows}.sh` and `.github/workflows/release.yml` to package `tailassist-desktop` and `tailassist-agent`.
 
@@ -16,13 +16,14 @@ make gen-icons
 
 - `darwin/Info.plist`: Declares `LSMinimumSystemVersion` (`13.0` for ScreenCaptureKit), `CFBundleIconFile`, and TCC usage strings for Screen Recording, Accessibility, Microphone, and Camera.
 - `darwin/entitlements.plist`: Hardened Runtime entitlements (`com.apple.security.network.client`, `com.apple.security.network.server`, audio/camera input) compatible with `codesign --options runtime` and `xcrun notarytool submit`.
-- Packaging command: `make package-macos VERSION=v0.5.0` (outputs `TailAssist.app.tar.gz`, plus `.dmg` when run on macOS, and signs automatically if `APPLE_SIGN_IDENTITY` is set).
+- Run `make package-macos VERSION=v0.5.0` to build the update archive and, on macOS, a disk image. Set `APPLE_SIGN_IDENTITY` to sign automatically.
+- For a new installation, drag `TailConnect.app` from the disk image into Applications. The `.app.tar.gz` update archive keeps the bundle name `TailAssist.app` so existing clients can install updates.
 
 ## Linux (`.deb` / Portable `.tar.gz` / systemd)
 
 - `linux/tailassist.desktop`: Freedesktop menu launcher entry.
-- `linux/99-tailassist-uinput.rules`: Grants non-root `input` group access to `/dev/uinput` so virtual mouse/keyboard HID injection works without running TailAssist as `root`.
-- `linux/tailassist-agent.service`: `systemd --user` unit for always-on headless TailAssist (`systemctl --user enable --now tailassist-agent`).
+- `linux/99-tailassist-uinput.rules`: Grants non-root `input` group access to `/dev/uinput` so virtual mouse/keyboard HID injection works without running TailConnect as `root`.
+- `linux/tailassist-agent.service`: `systemd --user` unit for always-on headless TailConnect (`systemctl --user enable --now tailassist-agent`).
 - Packaging command: `make package-linux VERSION=v0.5.0` (outputs `.deb` + portable `.tar.gz`).
 
 ## Windows (`.zip` / PerMonitorV2 Manifest / NSIS & PowerShell Installer)

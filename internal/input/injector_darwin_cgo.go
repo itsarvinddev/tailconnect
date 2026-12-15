@@ -149,7 +149,7 @@ func (i *DarwinInjector) Probe() (bool, string) {
 	if C.ta_is_accessibility_trusted() != 0 {
 		return true, ""
 	}
-	return false, "Enable Accessibility permission for TailAssist in System Settings -> Privacy & Security -> Accessibility."
+	return false, "Enable Accessibility permission for TailConnect in System Settings -> Privacy & Security -> Accessibility."
 }
 
 func (i *DarwinInjector) activeDragButtonLocked() C.int {

@@ -52,7 +52,7 @@ final class PrivacyScreenController {
     }
 
     /// Evaluates whether a keyDown event matches the local-only Ctrl+Option+Cmd+Escape
-    /// emergency escape shortcut, ignoring any event injected by TailAssist's remote HID server.
+    /// emergency escape shortcut, ignoring any event injected by TailConnect's remote HID server.
     static func isLocalEscapeShortcut(
         keyCode: UInt16,
         modifierFlags: NSEvent.ModifierFlags,
@@ -127,7 +127,7 @@ final class PrivacyScreenController {
         container.autoresizingMask = [.width, .height]
 
         let label = NSTextField(
-            labelWithString: "TailAssist Privacy Screen Active — Remote session in progress · Press ⌃⌥⌘Esc locally to restore"
+            labelWithString: "TailConnect Privacy Screen Active — Remote session in progress · Press ⌃⌥⌘Esc locally to restore"
         )
         label.font = NSFont.systemFont(ofSize: 14, weight: .medium)
         label.textColor = NSColor(calibratedWhite: 0.30, alpha: 1.0)

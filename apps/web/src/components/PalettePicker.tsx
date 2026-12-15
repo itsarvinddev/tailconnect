@@ -2,7 +2,7 @@ import { Check } from 'lucide-react';
 import { useId } from 'react';
 import { useHostI18n } from '../lib/i18n';
 import { PALETTES, type Palette, useTheme } from '../lib/theme';
-import { TailAssistLogo } from './BrandLogo';
+import { BrandLogo } from './BrandLogo';
 
 const names: Record<Palette, string> = {
   'pointer-t': 'Pointer T',
@@ -43,7 +43,7 @@ export function PalettePicker() {
               className="flex h-14 overflow-hidden rounded-[inherit] bg-canvas @xl:h-20 @2xl:h-24"
             >
               <span className="flex w-1/4 flex-col items-center gap-1.5 border-r border-line bg-rail pt-[7%]">
-                <TailAssistLogo size={17} className="shrink-0 @2xl:size-6" />
+                <BrandLogo size={17} className="shrink-0 @2xl:size-6" />
                 <span className="h-1 w-3/5 rounded-full bg-accent" />
                 <span className="h-1 w-3/5 rounded-full bg-line-strong" />
               </span>

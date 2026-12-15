@@ -35,7 +35,7 @@ func envBoolTrue(name string) bool {
 	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
-// runDesktopShell boots the shared TailAssist desktop runtime (embedded tsnet
+// runDesktopShell boots the shared TailConnect desktop runtime (embedded tsnet
 // node, local 127.0.0.1 loopback DNS-bypass proxy, tailnet HTTPS :443, direct
 // Tailscale IPv4 :80 fallback, and local Host Dashboard server) for both the
 // fallback browser shell (!wails) and the Wails v3 desktop runtime (wails).
@@ -63,14 +63,14 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 	}
 
 	// Packaged desktop apps default to embedded Tailnet (tsnet) mode so double-
-	// clicking TailAssist.app or TailAssist launches with zero-CLI Tailscale
+	// clicking the desktop icon launches with zero-CLI Tailscale
 	// sign-in and peer discovery unless --dev-local or TAILASSIST_MODE=dev-local
 	// is explicitly requested.
 	defaultDevLocal := strings.EqualFold(strings.TrimSpace(os.Getenv("TAILASSIST_MODE")), string(config.ModeDevLocal))
 	fs := flag.NewFlagSet("tailassist-desktop", flag.ContinueOnError)
 	devLocal := fs.Bool("dev-local", defaultDevLocal, "run local HTTP server without embedded tsnet")
 	addr := fs.String("addr", cfg.Addr, "local HTTP listen address for Host Dashboard bridge")
-	hostname := fs.String("hostname", cfg.Hostname, "TailAssist host display name")
+	hostname := fs.String("hostname", cfg.Hostname, "TailConnect host display name")
 	enableFunnel := fs.Bool("enable-funnel", cfg.EnableFunnel, "enable on-demand Guest Browser Funnel once tailnet is ready")
 	enableTailcat := fs.Bool("tailcat", envBoolTrue("TAILASSIST_TAILCAT"), "enable opt-in zero-account Tailcat P2P sharing at startup")
 	tailcatUnattended := fs.Bool("tailcat-unattended", envBoolTrue("TAILASSIST_TAILCAT_UNATTENDED"), "allow unattended self-machine control over Tailcat P2P (skip host approval gate)")
@@ -125,7 +125,7 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 	}
 
 	// Single-instance UX (GUI desktop launches only): check BEFORE initializing
-	// SQLite/tsnet whether an existing TailAssist desktop instance is already
+	// SQLite/tsnet whether an existing TailConnect desktop instance is already
 	// serving cfg.Addr. Headless agent invocations bind strictly so port
 	// conflicts surface cleanly to systemd/launchd/scripts.
 	if !*headless {
@@ -316,7 +316,7 @@ func filterLaunchArgs(args []string) []string {
 	return out
 }
 
-// probeExistingInstance reports whether a healthy TailAssist server is already
+// probeExistingInstance reports whether a healthy TailConnect server is already
 // listening on addr and returns its local HTTP dashboard URL.
 func probeExistingInstance(addr string) (string, bool) {
 	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))

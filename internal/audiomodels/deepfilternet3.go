@@ -325,7 +325,7 @@ func (m *Manager) downloadAndVerify(
 	if err != nil {
 		return 0, fmt.Errorf("build request for %s: %w", spec.FileName, err)
 	}
-	req.Header.Set("User-Agent", "TailAssist-ModelFetcher/1.0")
+	req.Header.Set("User-Agent", "TailConnect-ModelFetcher/1.0")
 	// Request raw archive bytes for .tar.gz so Go's Transport does not strip gzip framing.
 	if strings.HasSuffix(spec.FileName, ".gz") {
 		req.Header.Set("Accept-Encoding", "identity")

@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=TailAssist
+Name=TailConnect
 GenericName=Remote Desktop & Meet
 Comment=Serverless, zero-CLI remote desktop and Meet over embedded Tailscale + WebRTC
 Exec=tailassist-desktop
@@ -10,4 +10,4 @@ Categories=Network;RemoteAccess;AudioVideo;
 StartupNotify=false
 # Chromium names an app window after its address, and on Wayland ignores --class.
 StartupWMClass=chrome-127.0.0.1__-Default
-Keywords=remote;desktop;tailscale;webrtc;meet;screen-share;
+Keywords=tailassist;remote;desktop;tailscale;webrtc;meet;screen-share;

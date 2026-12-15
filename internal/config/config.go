@@ -1,5 +1,5 @@
 // Package config provides typed runtime configuration, path resolution,
-// environment overrides, and validation for TailAssist processes.
+// environment overrides, and validation for TailConnect processes.
 package config
 
 import (
@@ -14,7 +14,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/files"
 )
 
-// Mode controls which network transport TailAssist runs under.
+// Mode controls which network transport TailConnect runs under.
 type Mode string
 
 const (

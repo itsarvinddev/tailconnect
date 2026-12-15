@@ -79,7 +79,7 @@ func FindDisplayByID(displays []DisplayInfo, displayID string) (DisplayInfo, boo
 }
 
 // ParsePipeWireNodes parses `pw-cli ls Node` output to locate playback nodes
-// belonging to excluded PIDs (such as TailAssist's own Meet audio output).
+// belonging to excluded PIDs (such as TailConnect's own Meet audio output).
 func ParsePipeWireNodes(raw string) []PipeWireNode {
 	var (
 		nodes   []PipeWireNode

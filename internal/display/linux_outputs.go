@@ -88,7 +88,7 @@ func (b *outputBackend) status(ctx context.Context) (Status, error) {
 		}
 		if _, ok := b.owned[o.name]; ok {
 			d.Virtual = true
-			d.Name = "TailAssist virtual display " + o.name
+			d.Name = "TailConnect virtual display " + o.name
 		}
 		displays = append(displays, d)
 	}
@@ -101,7 +101,7 @@ func (b *outputBackend) status(ctx context.Context) (Status, error) {
 		Backend:    b.backend,
 		CanCreate:  true,
 		CanSetMode: true,
-		Hint:       fmt.Sprintf("TailAssist adds headless %s outputs. Only outputs TailAssist created can be changed or removed here.", b.tool.desktopName()),
+		Hint:       fmt.Sprintf("TailConnect adds headless %s outputs. Only outputs TailConnect created can be changed or removed here.", b.tool.desktopName()),
 		Displays:   displays,
 	}, nil
 }
@@ -128,7 +128,7 @@ func (b *outputBackend) create(ctx context.Context, m Mode) (Display, error) {
 		return Display{}, err
 	}
 	b.owned[name] = m
-	return Display{ID: name, Name: "TailAssist virtual display " + name, Virtual: true, Current: m, Modes: []Mode{m}}, nil
+	return Display{ID: name, Name: "TailConnect virtual display " + name, Virtual: true, Current: m, Modes: []Mode{m}}, nil
 }
 
 // rollback removes a half-created output, but only one that did not exist
@@ -169,7 +169,7 @@ func (b *outputBackend) apply(ctx context.Context, name string, m Mode) error {
 
 func (b *outputBackend) remove(ctx context.Context, id string) error {
 	if _, ok := b.owned[id]; !ok {
-		return fmt.Errorf("%w: only displays TailAssist created can be removed", ErrNotFound)
+		return fmt.Errorf("%w: only displays TailConnect created can be removed", ErrNotFound)
 	}
 	if err := b.tool.remove(ctx, id); err != nil {
 		return err
@@ -181,7 +181,7 @@ func (b *outputBackend) remove(ctx context.Context, id string) error {
 func (b *outputBackend) setMode(ctx context.Context, id string, m Mode) error {
 	previous, ok := b.owned[id]
 	if !ok {
-		return fmt.Errorf("%w: only displays TailAssist created can be changed", ErrNotFound)
+		return fmt.Errorf("%w: only displays TailConnect created can be changed", ErrNotFound)
 	}
 	if err := m.Validate(); err != nil {
 		return err
@@ -265,7 +265,7 @@ func (t hyprctlTool) create(ctx context.Context, before []outputInfo) (string, e
 		}
 		return name, nil
 	}
-	return "", fmt.Errorf("all %d TailAssist output names are in use", maxVirtualDisplays)
+	return "", fmt.Errorf("all %d TailConnect output names are in use", maxVirtualDisplays)
 }
 
 func (t hyprctlTool) setMode(ctx context.Context, name string, m Mode) error {

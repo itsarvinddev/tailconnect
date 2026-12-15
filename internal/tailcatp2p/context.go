@@ -12,7 +12,7 @@ import (
 
 const (
 	// TailcatHTTPPort is the virtual TCP port inside the Tailcat WireGuard
-	// tunnel serving TailAssist's HTTP/WebSocket signaling and embedded Web UI.
+	// tunnel serving TailConnect's HTTP/WebSocket signaling and embedded Web UI.
 	TailcatHTTPPort uint16 = 7444
 	// TailcatTURNPort is the virtual TCP port inside the Tailcat WireGuard
 	// tunnel serving the host's loopback-restricted TURN relay for WebRTC NAT

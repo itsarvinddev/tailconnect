@@ -177,7 +177,7 @@ func TestParsePwDumpGraphAndExcludedLinks(t *testing.T) {
 			"type": "PipeWire:Interface:Node",
 			"info": {
 				"props": {
-					"node.name": "TailAssist Meet",
+					"node.name": "TailConnect Meet",
 					"media.class": "Stream/Output/Audio",
 					"application.process.id": 4242
 				}

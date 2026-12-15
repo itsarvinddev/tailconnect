@@ -29,9 +29,9 @@ describe('local WebM session recorder helpers', () => {
   test('builds safe filenames with sanitized room slugs and timestamps', () => {
     const fixed = new Date(2026, 11, 10, 9, 5, 42);
     expect(buildRecordingFilename('Design Review / Q4!', fixed)).toBe(
-      'tailassist-design-review-q4-20261210-090542.webm',
+      'tailconnect-design-review-q4-20261210-090542.webm',
     );
-    expect(buildRecordingFilename('   ', fixed)).toBe('tailassist-session-20261210-090542.webm');
+    expect(buildRecordingFilename('   ', fixed)).toBe('tailconnect-session-20261210-090542.webm');
   });
 });
 
@@ -117,7 +117,7 @@ describe('SessionRecorder lifecycle', () => {
     expect(result).not.toBeNull();
     expect(result?.mimeType).toBe('video/webm;codecs=vp8,opus');
     expect(result?.sizeBytes).toBe(4);
-    expect(result?.filename).toMatch(/^tailassist-support-call-\d{8}-\d{6}\.webm$/);
+    expect(result?.filename).toMatch(/^tailconnect-support-call-\d{8}-\d{6}\.webm$/);
     expect(emittedChunk).not.toBeNull();
   });
 });

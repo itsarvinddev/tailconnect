@@ -1,4 +1,4 @@
-// Package capture implements TailAssist's cross-platform screen and system
+// Package capture implements TailConnect's cross-platform screen and system
 // audio capture pipeline, display enumeration, per-app audio echo exclusion,
 // and pure-Go IVF frame demuxing for WebRTC VP8/VP9/AV1 streaming.
 package capture
@@ -60,7 +60,7 @@ type AudioExclusionPlan struct {
 // AudioCaptureConfig controls system audio loopback and echo exclusion.
 type AudioCaptureConfig struct {
 	Enabled           bool
-	ExcludeSelfAudio  bool  // Excludes TailAssist's own Meet playback to prevent echo
+	ExcludeSelfAudio  bool  // Excludes TailConnect's own Meet playback to prevent echo
 	ExcludeProcessIDs []int // Additional process IDs to omit from desktop audio
 	SampleRateHz      int
 	Channels          int

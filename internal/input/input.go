@@ -1,4 +1,4 @@
-// Package input defines TailAssist's HID input injection interface, OS stubs,
+// Package input defines TailConnect's HID input injection interface, OS stubs,
 // and the host-side PermissionGuard enforcing view-only defaults and instant
 // panic revocation.
 package input

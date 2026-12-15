@@ -1,4 +1,4 @@
-// Package signaling implements TailAssist's room lifecycle, cryptographic room
+// Package signaling implements TailConnect's room lifecycle, cryptographic room
 // tokens, 6-digit PIN verification, and the Host Approval Gate state machine
 // along with HTTP/WS signaling endpoints.
 package signaling

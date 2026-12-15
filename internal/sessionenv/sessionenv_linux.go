@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// sessionKeys are the variables TailAssist reads to pick a Linux backend.
+// sessionKeys are the variables TailConnect reads to pick a Linux backend.
 // The two display variables come first: nothing is adopted without one.
 var sessionKeys = []string{
 	"WAYLAND_DISPLAY",
@@ -209,7 +209,7 @@ func systemdUserEnvironment(runtimeDir string) map[string]string {
 	return parseEnvironment(string(out))
 }
 
-// parseEnvironment keeps the plain KEY=value lines for the keys TailAssist
+// parseEnvironment keeps the plain KEY=value lines for the keys TailConnect
 // uses. Values the manager printed in shell-quoted form are skipped.
 func parseEnvironment(out string) map[string]string {
 	wanted := make(map[string]bool, len(sessionKeys))

@@ -3,7 +3,7 @@ import { ChevronRight, Monitor, Network, Radio, Settings, Users } from 'lucide-r
 import type { ReactNode } from 'react';
 import { macControlLimit } from '../../lib/hostServices';
 import { useHostI18n } from '../../lib/i18n';
-import { TailAssistLogo } from '../BrandLogo';
+import { BrandLogo } from '../BrandLogo';
 import { MacControlLimit } from '../capture/MacControlLimit';
 import { CopyButton } from '../home/CopyButton';
 import { Button } from '../ui/Button';
@@ -116,7 +116,7 @@ export function AppShell({
         <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 pt-6 pb-5">
           <div>
             <div className="mb-7 flex items-center gap-2.5 px-2">
-              <TailAssistLogo size={40} className="shrink-0" />
+              <BrandLogo size={40} className="shrink-0" decorative />
               <span className="text-[25px] font-bold tracking-tight">{t('home.brand')}</span>
             </div>
             {navigation}
@@ -190,7 +190,7 @@ export function AppShell({
             onClick={onComputer}
             aria-haspopup="dialog"
           >
-            <TailAssistLogo size={32} />
+            <BrandLogo size={32} decorative />
             <span className={`absolute right-0 bottom-0 size-2 rounded-full ${dot}`} />
           </Button>
           <h1

@@ -619,7 +619,7 @@ func (s *Server) executePanicRevoke(ctx context.Context, source string) (uint64,
 	}
 
 	s.sendHostNotification(notify.Message{
-		Title:   "TailAssist — Panic Cut Activated",
+		Title:   "TailConnect — Panic Cut Activated",
 		Body:    "All remote keyboard and mouse permissions have been immediately revoked.",
 		Urgency: notify.UrgencyCritical,
 		Key:     "panic_cut",

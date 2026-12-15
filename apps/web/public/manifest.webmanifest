@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "TailAssist Remote Desktop",
-  "short_name": "TailAssist",
+  "name": "TailConnect Remote Desktop",
+  "short_name": "TailConnect",
   "description": "Zero-CLI remote desktop and Meet over your own tailnet.",
   "start_url": "/",
   "scope": "/",

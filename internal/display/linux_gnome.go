@@ -46,7 +46,7 @@ func (r *virtualRegistry) add(m Mode) (string, error) {
 			return gnomeVirtualID(n), nil
 		}
 	}
-	return "", fmt.Errorf("at most four TailAssist virtual displays may be active")
+	return "", fmt.Errorf("at most four TailConnect virtual displays may be active")
 }
 
 func (r *virtualRegistry) lookup(id string) (Mode, bool) {
@@ -95,7 +95,7 @@ func (r *virtualRegistry) displays() []Display {
 		m := r.modes[n]
 		out = append(out, Display{
 			ID:      gnomeVirtualID(n),
-			Name:    "TailAssist virtual display " + strconv.Itoa(n),
+			Name:    "TailConnect virtual display " + strconv.Itoa(n),
 			Virtual: true,
 			State:   StateActiveWhenShared,
 			Current: m,

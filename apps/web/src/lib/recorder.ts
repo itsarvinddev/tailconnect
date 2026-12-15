@@ -74,7 +74,7 @@ export function buildRecordingFilename(roomTitle?: string, now = new Date()): st
     pad(now.getMinutes()),
     pad(now.getSeconds()),
   ].join('');
-  return `tailassist-${slug || 'session'}-${stamp}.webm`;
+  return `tailconnect-${slug || 'session'}-${stamp}.webm`;
 }
 
 /** Triggers a standard browser file download for a completed local recording Blob. */

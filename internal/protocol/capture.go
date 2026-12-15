@@ -12,7 +12,7 @@ type DisplayInfo struct {
 	Primary bool    `json:"primary"`
 }
 
-// AudioExclusionPlan describes how TailAssist excludes its own Meet playback
+// AudioExclusionPlan describes how TailConnect excludes its own Meet playback
 // from desktop audio capture on the current OS.
 type AudioExclusionPlan struct {
 	Mode            string   `json:"mode"`

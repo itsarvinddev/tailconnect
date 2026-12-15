@@ -17,7 +17,7 @@ import {
 } from './sessionWindow';
 
 export type WindowJoin =
-  /** A TailAssist host by name, IP or URL, with an optional meeting PIN. */
+  /** A TailConnect host by name, IP or URL, with an optional meeting PIN. */
   | { kind: 'target'; target: string; pin?: string }
   /** A Tailcat address, with an optional PIN or room invite. */
   | {

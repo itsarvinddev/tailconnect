@@ -13,7 +13,7 @@ import (
 )
 
 // A local sign-in viewer must never be streamed or driven through this
-// desktop's TailAssist session. The gate also covers viewer startup.
+// desktop's TailConnect session. The gate also covers viewer startup.
 type macOwnerViewer struct {
 	viewer  macunlock.Viewer
 	gate    sync.RWMutex

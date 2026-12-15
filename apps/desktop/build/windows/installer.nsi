@@ -1,5 +1,7 @@
-; TailAssist NSIS Installer (Per-User, Zero-UAC, Apache-2.0)
-!define APP_NAME "TailAssist"
+; TailConnect NSIS Installer (Per-User, Zero-UAC, Apache-2.0)
+!define APP_NAME "TailConnect"
+; Existing installs, the protected service and updater share these paths.
+!define APP_DIR "TailAssist"
 !define APP_ID "dev.itsarvind.tailassist"
 !ifndef APP_VERSION
   !define APP_VERSION "0.1.0"
@@ -8,17 +10,19 @@
   !define STAGE_DIR "."
 !endif
 !ifndef OUT_FILE
-  !define OUT_FILE "TailAssist-Setup.exe"
+  !define OUT_FILE "${APP_NAME}-Setup.exe"
 !endif
 
+Unicode True
 !include "LogicLib.nsh"
+!include "Win\COM.nsh"
 !include "x64.nsh"
 
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUT_FILE}"
-InstallDir "$LOCALAPPDATA\${APP_NAME}"
+InstallDir "$LOCALAPPDATA\${APP_DIR}"
+InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "InstallLocation"
 RequestExecutionLevel user
-Unicode True
 Icon "${STAGE_DIR}\tailassist.ico"
 UninstallIcon "${STAGE_DIR}\tailassist.ico"
 
@@ -26,6 +30,38 @@ Page directory
 Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
+
+; Start Menu folders can contain user files. Only remove links pointing at our
+; own executable in this installation. Ignore unreadable or repointed links.
+!macro RemoveOwnedShortcut LINK EXE
+  ${If} ${FileExists} "${LINK}"
+    !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
+    ${If} $0 P<> 0
+      ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
+      ${If} $1 P<> 0
+        ${IPersistFile::Load} $1 '("${LINK}",${STGM_READ}).r2'
+        ${If} $2 = 0
+          ${IShellLink::GetPath} $0 '(.r3,${NSIS_MAX_STRLEN},0,0).r2'
+          ${If} $2 = 0
+          ${AndIf} $3 == "$INSTDIR\${EXE}"
+            Delete "${LINK}"
+          ${EndIf}
+        ${EndIf}
+        ${IUnknown::Release} $1 ""
+      ${EndIf}
+      ${IUnknown::Release} $0 ""
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro InstallShortcut LINK OLDLINK EXE ICON
+  ${IfNot} ${FileExists} "${LINK}"
+    CreateShortCut "${LINK}" "$INSTDIR\${EXE}" "" "$INSTDIR\${ICON}" 0
+    ${If} ${FileExists} "${LINK}"
+      !insertmacro RemoveOwnedShortcut "${OLDLINK}" "${EXE}"
+    ${EndIf}
+  ${EndIf}
+!macroend
 
 Section "Install"
   SetOutPath "$INSTDIR"
@@ -42,12 +78,13 @@ Section "Install"
   File "${STAGE_DIR}\LICENSE"
   File "${STAGE_DIR}\README.md"
 
-  CreateDirectory "$SMPROGRAMS\${APP_NAME}"
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\tailassist-desktop.exe" "" "$INSTDIR\tailassist.ico" 0
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe"
-  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\tailassist-desktop.exe" "" "$INSTDIR\tailassist.ico" 0
-
   WriteUninstaller "$INSTDIR\Uninstall.exe"
+  CreateDirectory "$SMPROGRAMS\${APP_NAME}"
+  !insertmacro InstallShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$SMPROGRAMS\${APP_DIR}\${APP_DIR}.lnk" "tailassist-desktop.exe" "tailassist.ico"
+  !insertmacro InstallShortcut "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk" "$SMPROGRAMS\${APP_DIR}\Uninstall ${APP_DIR}.lnk" "Uninstall.exe" "Uninstall.exe"
+  !insertmacro InstallShortcut "$DESKTOP\${APP_NAME}.lnk" "$DESKTOP\${APP_DIR}.lnk" "tailassist-desktop.exe" "tailassist.ico"
+  RMDir "$SMPROGRAMS\${APP_DIR}"
+
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "DisplayIcon" "$INSTDIR\tailassist.ico"
@@ -69,7 +106,7 @@ Function un.RemoveRemoteUnlock
     StrCpy $R0 "1"
   ${EndIf}
   SetShellVarContext all
-  ${If} ${FileExists} "$APPDATA\TailAssist\RemoteUnlock\sas-policy.json"
+  ${If} ${FileExists} "$APPDATA\${APP_DIR}\RemoteUnlock\sas-policy.json"
     StrCpy $R0 "1"
   ${EndIf}
   SetShellVarContext current
@@ -77,7 +114,7 @@ Function un.RemoveRemoteUnlock
     Return
   ${EndIf}
   ; Prefer the administrator-protected copy that set the service up.
-  StrCpy $R2 "$PROGRAMFILES64\${APP_NAME}\Install-RemoteUnlock.ps1"
+  StrCpy $R2 "$PROGRAMFILES64\${APP_DIR}\Install-RemoteUnlock.ps1"
   ${IfNot} ${FileExists} $R2
     StrCpy $R2 "$INSTDIR\Install-RemoteUnlock.ps1"
   ${EndIf}
@@ -93,14 +130,16 @@ Function un.RemoveRemoteUnlock
   ${EndIf}
   ${If} $R3 != "0"
     DetailPrint "Remote unlock was not removed ($R3)."
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Remote unlock, the TailAssist Windows service, was not removed. To remove it and restore the Ctrl+Alt+Del policy, run Install-RemoteUnlock.ps1 -Uninstall from $PROGRAMFILES64\${APP_NAME} in PowerShell as administrator." /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Remote unlock, the ${APP_NAME} Windows service, was not removed. To remove it and restore the Ctrl+Alt+Del policy, run Install-RemoteUnlock.ps1 -Uninstall from $PROGRAMFILES64\${APP_DIR} in PowerShell as administrator." /SD IDOK
   ${EndIf}
 FunctionEnd
 
 Section "Uninstall"
   Call un.RemoveRemoteUnlock
-  Delete "$DESKTOP\${APP_NAME}.lnk"
-  RMDir /r "$SMPROGRAMS\${APP_NAME}"
+  !insertmacro RemoveOwnedShortcut "$DESKTOP\${APP_NAME}.lnk" "tailassist-desktop.exe"
+  !insertmacro RemoveOwnedShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "tailassist-desktop.exe"
+  !insertmacro RemoveOwnedShortcut "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk" "Uninstall.exe"
+  RMDir "$SMPROGRAMS\${APP_NAME}"
   Delete "$INSTDIR\tailassist-desktop.exe"
   Delete "$INSTDIR\tailassist-agent.exe"
   Delete "$INSTDIR\tailassist-updater.exe"

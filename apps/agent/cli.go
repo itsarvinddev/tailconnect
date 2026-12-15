@@ -21,7 +21,7 @@ import (
 
 // CLI subcommands. Every one prints plain-text "Key: Value" lines so a human
 // or an AI agent can read the result without a JSON parser.
-const cliUsage = `TailAssist agent CLI
+const cliUsage = `TailConnect agent CLI
 
 Usage:
   tailassist-agent [flags]              Start the host daemon
@@ -31,7 +31,7 @@ Usage:
   tailassist-agent peers                Tailnet peers: OS, online, path and wakeability
   tailassist-agent display list         List host displays and available modes
   tailassist-agent display add --width 1920 --height 1080 [--hidpi] [--hz 60]
-  tailassist-agent display remove <id>  Remove a TailAssist virtual display
+  tailassist-agent display remove <id>  Remove a TailConnect virtual display
   tailassist-agent display mode <id> --width 1920 --height 1080 [--hidpi] [--hz 60]
   tailassist-agent display install-driver  Install the optional Windows virtual display driver
   tailassist-agent wake <peer|mac>      Send a Wake-on-LAN magic packet
@@ -101,13 +101,13 @@ func cliStatus(addr string, stdout, stderr io.Writer) int {
 
 	health, err := fetchJSON[healthDoc](ctx, addr, "/api/health")
 	if err != nil {
-		fmt.Fprintf(stderr, "Error: TailAssist is not running on %s. Start it first.\n", addr)
+		fmt.Fprintf(stderr, "Error: TailConnect is not running on %s. Start it first.\n", addr)
 		return 1
 	}
 
 	enrichHealthTransport(ctx, addr, &health)
 
-	fmt.Fprintf(stdout, "Device:   %s\n", firstNonEmpty(health.MachineName, health.Hostname, "TailAssist"))
+	fmt.Fprintf(stdout, "Device:   %s\n", firstNonEmpty(health.MachineName, health.Hostname, "TailConnect"))
 	fmt.Fprintf(stdout, "Version:  %s\n", health.Version)
 	fmt.Fprintf(stdout, "Platform: %s\n", health.HostOS)
 	fmt.Fprintf(stdout, "Mode:     %s\n", health.Mode)
@@ -156,7 +156,7 @@ func cliURL(addr string, stdout, stderr io.Writer) int {
 
 	health, err := fetchJSON[healthDoc](ctx, addr, "/api/health")
 	if err != nil {
-		fmt.Fprintf(stderr, "Error: TailAssist is not running on %s.\n", addr)
+		fmt.Fprintf(stderr, "Error: TailConnect is not running on %s.\n", addr)
 		return 1
 	}
 	enrichHealthTransport(ctx, addr, &health)
@@ -178,7 +178,7 @@ func cliSessions(addr string, args []string, stdout, stderr io.Writer) int {
 	defer cancel()
 
 	if _, err := fetchJSON[healthDoc](ctx, addr, "/api/health"); err != nil {
-		fmt.Fprintf(stderr, "Error: TailAssist is not running on %s. Start it first.\n", addr)
+		fmt.Fprintf(stderr, "Error: TailConnect is not running on %s. Start it first.\n", addr)
 		return 1
 	}
 
@@ -237,7 +237,7 @@ func cliPeers(addr string, args []string, stdout, stderr io.Writer) int {
 	defer cancel()
 
 	if _, err := fetchJSON[healthDoc](ctx, addr, "/api/health"); err != nil {
-		fmt.Fprintf(stderr, "Error: TailAssist is not running on %s. Start it first.\n", addr)
+		fmt.Fprintf(stderr, "Error: TailConnect is not running on %s. Start it first.\n", addr)
 		return 1
 	}
 

@@ -4,16 +4,19 @@ import { App } from './src/App';
 
 test('visitors can find availability and try the demo before release', () => {
   const html = renderToStaticMarkup(<App />);
+  expect(html.match(/aria-label="TailConnect home"/g)).toHaveLength(2);
+  expect(html).toContain('How TailConnect compares');
   expect(html).toContain('href="#get"');
   expect(html).toContain('id="get"');
   expect(html).toContain('Public downloads aren’t available yet');
-  expect(html).not.toContain('Get TailAssist');
+  expect(html).not.toContain('Get TailConnect');
   expect(html.match(/Try interactive demo/g)).toHaveLength(2);
 });
 
 test('both release links use the configured destination and the demo stays available', () => {
   const url = 'https://example.com/early-access';
   const html = renderToStaticMarkup(<App releaseUrl={url} />);
+  expect(html).toContain('Get TailConnect');
   expect(html.split(`href="${url}"`)).toHaveLength(3);
   expect(html).not.toContain('private preview');
   expect(html).toContain('Try interactive demo');
@@ -34,6 +37,7 @@ test('every desktop build has an architecture-specific installer and portable al
   expect(html).toContain('Try interactive demo');
   expect(html).not.toContain('private preview');
   expect(html).toContain('href="/downloads/SHA256SUMS.txt"');
+  expect(html.match(/aria-label="Download TailConnect for /g)).toHaveLength(5);
   const packages = Array.from(
     html.matchAll(/href="\/downloads\/tailassist_0\.2\.17_([^"]+)"/g),
     ([, name]) => name,

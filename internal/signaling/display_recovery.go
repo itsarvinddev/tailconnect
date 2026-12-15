@@ -63,7 +63,7 @@ func (s *Server) provisionMacDisplay(ctx context.Context, purpose temporaryDispl
 	}
 	if purpose == prepareDisplay {
 		if !status.CanPrepare {
-			return none, errors.New("Preparation requires an unlocked, idle desktop with Screen Recording permission and no existing TailAssist virtual display.")
+			return none, errors.New("Preparation requires an unlocked, idle desktop with Screen Recording permission and no existing TailConnect virtual display.")
 		}
 	} else if !status.CanRecover {
 		return none, errors.New("Recovery requires an unlocked desktop, Screen Recording permission and no available display. Refresh displays.")

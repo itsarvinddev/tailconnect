@@ -1,4 +1,4 @@
-# TailAssist Desktop (`apps/desktop`)
+# TailConnect Desktop (`apps/desktop`)
 
 `apps/desktop` is the cross-platform native desktop shell targeting **Wails v3**.
 

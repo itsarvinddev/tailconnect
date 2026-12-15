@@ -28,7 +28,7 @@ describe('clean-room ISO/IEC 18004 QR generator', () => {
     expect(m[13][8]).toBe(true);
   });
 
-  test('encodes realistic TailAssist MagicDNS and Direct-IP invite URLs cleanly', () => {
+  test('encodes realistic TailConnect MagicDNS and Direct-IP invite URLs cleanly', () => {
     const dnsUrl =
       'https://tailassist.tailabc123.ts.net/?room=rm_ExampleRoom&token=g_ExampleGuestToken001';
     const ipUrl = 'http://100.64.2.76/?room=rm_ExampleRoom&token=g_ExampleGuestToken001';

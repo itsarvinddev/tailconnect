@@ -1,4 +1,4 @@
-// Package webui serves the TailAssist frontend bundle using a clean dual-mode
+// Package webui serves the TailConnect frontend bundle using a clean dual-mode
 // build-tag split:
 //   - Default (`!embedui`): serves a lightweight fallback page so fresh clones
 //     build and pass `go test ./...` without committing compiled assets.
@@ -63,7 +63,7 @@ func handlerForFS(sub fs.FS) http.Handler {
 		// SPA fallback to index.html
 		indexBytes, err := fs.ReadFile(sub, "index.html")
 		if err != nil {
-			http.Error(w, "TailAssist web UI unavailable", http.StatusServiceUnavailable)
+			http.Error(w, "TailConnect web UI unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

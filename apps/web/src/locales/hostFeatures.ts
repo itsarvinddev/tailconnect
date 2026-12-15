@@ -21,7 +21,7 @@ export const hostTranslations = {
     'host.macViewerSignInFailed':
       'Die Sitzung endete vor der Anmeldung. Prüfe, ob dein Mac-Konto die Bildschirmfreigabe nutzen darf, und versuche es erneut.',
     'host.macViewerStatusFailed':
-      'Sitzungsstatus nicht verfügbar. Prüfe die lokale TailAssist-App.',
+      'Sitzungsstatus nicht verfügbar. Prüfe die lokale TailConnect-App.',
     'host.macViewerDisconnectFailed': 'Trennung nicht bestätigt. Versuche es erneut.',
     'host.macUnlockEmpty':
       'Keine Macs online. Melde dich auf beiden Geräten in der Tailscale-System-App mit demselben Konto an.',
@@ -31,7 +31,7 @@ export const hostTranslations = {
     'host.macUnlockIdentity':
       'Der Mac konnte nicht verifiziert werden. Aktualisiere die Liste und prüfe dein Konto.',
     'host.macUnlockViewer':
-      'Diese TailAssist-Installation kann den integrierten Mac-Viewer nicht öffnen.',
+      'Diese TailConnect-Installation kann den integrierten Mac-Viewer nicht öffnen.',
     'host.macUnlockUnreachable':
       'Bildschirmfreigabe nicht erreichbar. Prüfe, ob der Mac wach ist, die Freigabe aktiv ist und dein Tailnet die Verbindung erlaubt.',
     'host.macUnlockUnsupported': 'Dieser Dienst muss die Anmeldung mit dem Mac-Konto voraussetzen.',
@@ -44,7 +44,7 @@ export const hostTranslations = {
     'host.pointerActive': 'Nur Zeigeranfragen',
     'host.remoteUnlock': 'Fernentsperrung',
     'host.remoteUnlockDescription':
-      'Deine eigenen Geräte und Personen, denen du die Steuerung erlaubst, sehen den Sperrbildschirm und können darauf tippen. Sie brauchen trotzdem das Mac-Passwort; TailAssist speichert es nicht.',
+      'Deine eigenen Geräte und Personen, denen du die Steuerung erlaubst, sehen den Sperrbildschirm und können darauf tippen. Sie brauchen trotzdem das Mac-Passwort; TailConnect speichert es nicht.',
     'host.linuxLock': 'Linux-Sperrbildschirm',
     'host.linuxUnlockDescription':
       'In einer Sitzung zu zweit kannst du von deinem eigenen Gerät aus den Linux-Sperrbildschirm bedienen. Das gilt auch für Personen, denen du die Steuerung erlaubst. Wayland kann die Freigabe anhalten. Tippe erst, wenn du die Anmeldeaufforderung live siehst.',
@@ -60,17 +60,17 @@ export const hostTranslations = {
     'host.notReady': 'Installiert; Aktion erforderlich',
     'host.notInstalled': 'Nicht installiert',
     'host.serviceConsent':
-      'TailAssist darf seinen Systemdienst auf diesem Gerät installieren. Das Betriebssystem bittet um Freigabe.',
+      'TailConnect darf seinen Systemdienst auf diesem Gerät installieren. Das Betriebssystem bittet um Freigabe.',
     'host.serviceConsentWindows':
-      'TailAssist darf seinen Systemdienst auf diesem Gerät installieren. Windows bittet um Freigabe. Damit Personen, denen du das Entsperren erlaubst, Strg+Alt+Entf senden können, erlaubt die Einrichtung Diensten dies auch (SoftwareSASGeneration), falls Windows es noch nicht erlaubt; das Entfernen des Dienstes stellt die vorherige Einstellung wieder her.',
+      'TailConnect darf seinen Systemdienst auf diesem Gerät installieren. Windows bittet um Freigabe. Damit Personen, denen du das Entsperren erlaubst, Strg+Alt+Entf senden können, erlaubt die Einrichtung Diensten dies auch (SoftwareSASGeneration), falls Windows es noch nicht erlaubt; das Entfernen des Dienstes stellt die vorherige Einstellung wieder her.',
     'host.installService': 'Systemdienst installieren',
     'host.openSettings': 'Systemeinstellungen öffnen',
     'host.removeService': 'Systemdienst entfernen',
     'host.updateRestarting':
-      'Das Update ist vorbereitet. TailAssist startet neu und stellt die vorherige Version wieder her, falls der Start fehlschlägt.',
+      'Das Update ist vorbereitet. TailConnect startet neu und stellt die vorherige Version wieder her, falls der Start fehlschlägt.',
     'host.reloadDashboard': 'Dashboard neu laden',
     'host.updateConsent':
-      'Diese verifizierte Version installieren und TailAssist neu starten. Schließe zuerst alle aktiven Räume.',
+      'Diese verifizierte Version installieren und TailConnect neu starten. Schließe zuerst alle aktiven Räume.',
     'host.preparingUpdate': 'Wird geprüft und vorbereitet…',
     'host.installUpdate': '{version} installieren und neu starten',
     'host.prepareDisplay': 'Zuklappen vorbereiten',
@@ -200,7 +200,7 @@ export const hostTranslations = {
     'host.macViewerSignInFailed':
       'La sesión terminó antes de iniciar sesión. Comprueba que tu cuenta del Mac tenga acceso a Compartir pantalla y vuelve a intentarlo.',
     'host.macViewerStatusFailed':
-      'No se pudo comprobar el estado de la sesión. Revisa la aplicación local de TailAssist.',
+      'No se pudo comprobar el estado de la sesión. Revisa la aplicación local de TailConnect.',
     'host.macViewerDisconnectFailed': 'No se pudo confirmar la desconexión. Inténtalo de nuevo.',
     'host.macUnlockEmpty':
       'No hay Mac en línea. Usa la misma cuenta en la aplicación de Tailscale del sistema en ambos dispositivos.',
@@ -210,7 +210,7 @@ export const hostTranslations = {
     'host.macUnlockIdentity':
       'No se pudo verificar la identidad del Mac. Actualiza la lista y comprueba tu cuenta.',
     'host.macUnlockViewer':
-      'Esta instalación de TailAssist no puede abrir el visor de Mac integrado.',
+      'Esta instalación de TailConnect no puede abrir el visor de Mac integrado.',
     'host.macUnlockUnreachable':
       'No se puede acceder a Compartir pantalla. Comprueba que el Mac esté activo, que comparta la pantalla y que tu red Tailscale permita la conexión.',
     'host.macUnlockUnsupported': 'Este servicio debe exigir autenticación con la cuenta del Mac.',
@@ -223,7 +223,7 @@ export const hostTranslations = {
     'host.pointerActive': 'Solo solicitudes de movimiento',
     'host.remoteUnlock': 'Desbloqueo remoto',
     'host.remoteUnlockDescription':
-      'Tus propios dispositivos y las personas a las que apruebes para controlar pueden ver la pantalla de bloqueo y escribir en ella. Aun así necesitan la contraseña del Mac; TailAssist no la guarda.',
+      'Tus propios dispositivos y las personas a las que apruebes para controlar pueden ver la pantalla de bloqueo y escribir en ella. Aun así necesitan la contraseña del Mac; TailConnect no la guarda.',
     'host.linuxLock': 'Pantalla de bloqueo de Linux',
     'host.linuxUnlockDescription':
       'En una sesión individual, tus dispositivos y las personas a las que concedas el control pueden usar la pantalla de bloqueo de Linux. Wayland puede pausar la pantalla compartida. Escribe solo cuando veas el inicio de sesión en directo.',
@@ -239,17 +239,17 @@ export const hostTranslations = {
     'host.notReady': 'Instalado; se requiere una acción',
     'host.notInstalled': 'No instalado',
     'host.serviceConsent':
-      'Permitir que TailAssist instale su servicio del sistema en este dispositivo. El sistema operativo solicitará autorización.',
+      'Permitir que TailConnect instale su servicio del sistema en este dispositivo. El sistema operativo solicitará autorización.',
     'host.serviceConsentWindows':
-      'Permitir que TailAssist instale su servicio del sistema en este dispositivo. Windows pedirá aprobación. Para que las personas a las que permites desbloquear este equipo puedan enviar Ctrl+Alt+Supr, la instalación también permite que los servicios lo envíen (SoftwareSASGeneration) si Windows aún no lo permite; al quitar el servicio se restaura la configuración anterior.',
+      'Permitir que TailConnect instale su servicio del sistema en este dispositivo. Windows pedirá aprobación. Para que las personas a las que permites desbloquear este equipo puedan enviar Ctrl+Alt+Supr, la instalación también permite que los servicios lo envíen (SoftwareSASGeneration) si Windows aún no lo permite; al quitar el servicio se restaura la configuración anterior.',
     'host.installService': 'Instalar servicio del sistema',
     'host.openSettings': 'Abrir ajustes del sistema',
     'host.removeService': 'Eliminar servicio del sistema',
     'host.updateRestarting':
-      'La actualización está preparada. TailAssist se reiniciará y restaurará la versión anterior si falla el inicio.',
+      'La actualización está preparada. TailConnect se reiniciará y restaurará la versión anterior si falla el inicio.',
     'host.reloadDashboard': 'Recargar panel',
     'host.updateConsent':
-      'Instalar esta versión verificada y reiniciar TailAssist. Cierra primero todas las salas activas.',
+      'Instalar esta versión verificada y reiniciar TailConnect. Cierra primero todas las salas activas.',
     'host.preparingUpdate': 'Verificando y preparando…',
     'host.installUpdate': 'Instalar {version} y reiniciar',
     'host.prepareDisplay': 'Preparar para cerrar la tapa',
@@ -380,7 +380,7 @@ export const hostTranslations = {
     'host.macViewerSignInFailed':
       'La session a pris fin avant la connexion. Vérifiez que votre compte Mac a accès au partage d’écran et réessayez.',
     'host.macViewerStatusFailed':
-      'État de la session indisponible. Vérifiez l’application TailAssist locale.',
+      'État de la session indisponible. Vérifiez l’application TailConnect locale.',
     'host.macViewerDisconnectFailed': 'Déconnexion non confirmée. Réessayez.',
     'host.macUnlockEmpty':
       'Aucun Mac en ligne. Utilisez le même compte dans l’app Tailscale du système sur les deux appareils.',
@@ -390,7 +390,7 @@ export const hostTranslations = {
     'host.macUnlockIdentity':
       'Impossible de vérifier l’identité du Mac. Actualisez la liste et vérifiez votre compte.',
     'host.macUnlockViewer':
-      'Cette installation de TailAssist ne peut pas ouvrir la visionneuse Mac intégrée.',
+      'Cette installation de TailConnect ne peut pas ouvrir la visionneuse Mac intégrée.',
     'host.macUnlockUnreachable':
       'Partage d’écran inaccessible. Vérifiez que le Mac est éveillé, que le partage est activé et que votre tailnet autorise la connexion.',
     'host.macUnlockUnsupported':
@@ -403,7 +403,7 @@ export const hostTranslations = {
     'host.pointerActive': 'Demandes de déplacement seules',
     'host.remoteUnlock': 'Déverrouillage à distance',
     'host.remoteUnlockDescription':
-      'Vos propres appareils et les personnes que vous autorisez à prendre le contrôle peuvent voir l’écran verrouillé et y taper. Il leur faut toujours le mot de passe du Mac ; TailAssist ne le conserve pas.',
+      'Vos propres appareils et les personnes que vous autorisez à prendre le contrôle peuvent voir l’écran verrouillé et y taper. Il leur faut toujours le mot de passe du Mac ; TailConnect ne le conserve pas.',
     'host.linuxLock': 'Écran de verrouillage Linux',
     'host.linuxUnlockDescription':
       'Lors d’une session à deux, vos appareils et les personnes que vous autorisez à prendre le contrôle peuvent utiliser l’écran de verrouillage Linux. Wayland peut suspendre le partage. Attendez de voir l’invite de connexion en direct avant de saisir du texte.',
@@ -419,17 +419,17 @@ export const hostTranslations = {
     'host.notReady': 'Installé ; action requise',
     'host.notInstalled': 'Non installé',
     'host.serviceConsent':
-      'Autoriser TailAssist à installer son service système sur cet appareil. Le système d’exploitation demandera votre autorisation.',
+      'Autoriser TailConnect à installer son service système sur cet appareil. Le système d’exploitation demandera votre autorisation.',
     'host.serviceConsentWindows':
-      'Autoriser TailAssist à installer son service système sur cet appareil. Windows demandera une autorisation. Pour que les personnes autorisées à déverrouiller cet ordinateur puissent envoyer Ctrl+Alt+Suppr, l’installation permet aussi aux services de l’envoyer (SoftwareSASGeneration) si Windows ne le permet pas déjà ; la suppression du service rétablit le réglage précédent.',
+      'Autoriser TailConnect à installer son service système sur cet appareil. Windows demandera une autorisation. Pour que les personnes autorisées à déverrouiller cet ordinateur puissent envoyer Ctrl+Alt+Suppr, l’installation permet aussi aux services de l’envoyer (SoftwareSASGeneration) si Windows ne le permet pas déjà ; la suppression du service rétablit le réglage précédent.',
     'host.installService': 'Installer le service système',
     'host.openSettings': 'Ouvrir les réglages système',
     'host.removeService': 'Supprimer le service système',
     'host.updateRestarting':
-      'La mise à jour est prête. TailAssist redémarrera et restaurera la version précédente si le démarrage échoue.',
+      'La mise à jour est prête. TailConnect redémarrera et restaurera la version précédente si le démarrage échoue.',
     'host.reloadDashboard': 'Recharger le tableau de bord',
     'host.updateConsent':
-      'Installer cette version vérifiée et redémarrer TailAssist. Fermez d’abord toutes les salles actives.',
+      'Installer cette version vérifiée et redémarrer TailConnect. Fermez d’abord toutes les salles actives.',
     'host.preparingUpdate': 'Vérification et préparation…',
     'host.installUpdate': 'Installer {version} et redémarrer',
     'host.prepareDisplay': 'Préparer la fermeture du capot',
@@ -562,7 +562,7 @@ export const hostTranslations = {
     'host.macViewerSignInFailed':
       'サインイン前にセッションが終了しました。Mac のアカウントで画面共有が許可されているか確認し、もう一度お試しください。',
     'host.macViewerStatusFailed':
-      'セッションの状態を確認できません。このコンピュータの TailAssist を確認してください。',
+      'セッションの状態を確認できません。このコンピュータの TailConnect を確認してください。',
     'host.macViewerDisconnectFailed': '切断を確認できません。もう一度お試しください。',
     'host.macUnlockEmpty':
       'オンラインの Mac がありません。両方のデバイスで同じアカウントを使ってシステムの Tailscale アプリにサインインしてください。',
@@ -572,7 +572,7 @@ export const hostTranslations = {
       '使用中のルームを終了し、画面共有を停止して、開いているビューアを閉じてください。',
     'host.macUnlockIdentity':
       'Mac の識別情報を確認できませんでした。一覧を更新してアカウントを確認してください。',
-    'host.macUnlockViewer': 'この TailAssist では内蔵の Mac ビューアを開けません。',
+    'host.macUnlockViewer': 'この TailConnect では内蔵の Mac ビューアを開けません。',
     'host.macUnlockUnreachable':
       '画面共有に接続できません。Mac がスリープ中でないこと、共有が有効なこと、tailnet が接続を許可していることを確認してください。',
     'host.macUnlockUnsupported': 'このサービスでは Mac アカウントによる認証が必須です。',
@@ -585,7 +585,7 @@ export const hostTranslations = {
     'host.pointerActive': 'ポインタの移動要求のみ',
     'host.remoteUnlock': 'リモートロック解除',
     'host.remoteUnlockDescription':
-      '自分のデバイスと、操作を許可した相手は、ロック画面を表示して入力できます。それでも Mac のパスワードが必要です。TailAssist はパスワードを保存しません。',
+      '自分のデバイスと、操作を許可した相手は、ロック画面を表示して入力できます。それでも Mac のパスワードが必要です。TailConnect はパスワードを保存しません。',
     'host.linuxLock': 'Linux のロック画面',
     'host.linuxUnlockDescription':
       '1 対 1 のセッションでは、自分のデバイスや操作を許可したユーザーが Linux のロック画面を操作できます。Wayland では共有が一時停止することがあります。サインイン画面がリアルタイムで表示されてから入力してください。',
@@ -601,17 +601,17 @@ export const hostTranslations = {
     'host.notReady': 'インストール済み・操作が必要です',
     'host.notInstalled': '未インストール',
     'host.serviceConsent':
-      'このデバイスにTailAssistのシステムサービスをインストールすることを許可します。OSが承認を求めます。',
+      'このデバイスにTailConnectのシステムサービスをインストールすることを許可します。OSが承認を求めます。',
     'host.serviceConsentWindows':
-      'このデバイスに TailAssist のシステムサービスをインストールすることを許可します。Windows が承認を求めます。このコンピューターのロック解除を許可した人が Ctrl+Alt+Del を送信できるように、Windows がまだ許可していない場合はサービスからの送信も許可します (SoftwareSASGeneration)。サービスを削除すると以前の設定に戻ります。',
+      'このデバイスに TailConnect のシステムサービスをインストールすることを許可します。Windows が承認を求めます。このコンピューターのロック解除を許可した人が Ctrl+Alt+Del を送信できるように、Windows がまだ許可していない場合はサービスからの送信も許可します (SoftwareSASGeneration)。サービスを削除すると以前の設定に戻ります。',
     'host.installService': 'システムサービスをインストール',
     'host.openSettings': 'システム設定を開く',
     'host.removeService': 'システムサービスを削除',
     'host.updateRestarting':
-      '更新の準備が完了しました。TailAssistが再起動し、起動に失敗した場合は以前のバージョンに復元します。',
+      '更新の準備が完了しました。TailConnectが再起動し、起動に失敗した場合は以前のバージョンに復元します。',
     'host.reloadDashboard': 'ダッシュボードを再読み込み',
     'host.updateConsent':
-      '検証済みのこのバージョンをインストールしてTailAssistを再起動します。先にすべてのアクティブなルームを閉じてください。',
+      '検証済みのこのバージョンをインストールしてTailConnectを再起動します。先にすべてのアクティブなルームを閉じてください。',
     'host.preparingUpdate': '検証して準備中…',
     'host.installUpdate': '{version}をインストールして再起動',
     'host.prepareDisplay': '画面を閉じる準備',
@@ -739,7 +739,7 @@ export const hostTranslations = {
     'host.macViewerSignInFailed':
       '로그인 전에 세션이 종료되었습니다. Mac 계정에 화면 공유 권한이 있는지 확인하고 다시 시도하세요.',
     'host.macViewerStatusFailed':
-      '세션 상태를 확인할 수 없습니다. 이 컴퓨터의 TailAssist 앱을 확인하세요.',
+      '세션 상태를 확인할 수 없습니다. 이 컴퓨터의 TailConnect 앱을 확인하세요.',
     'host.macViewerDisconnectFailed': '연결 종료를 확인할 수 없습니다. 다시 시도하세요.',
     'host.macUnlockEmpty':
       '온라인 Mac이 없습니다. 두 기기의 시스템 Tailscale 앱에 같은 계정으로 로그인하세요.',
@@ -748,7 +748,7 @@ export const hostTranslations = {
       '사용 중인 방을 종료하고 화면 공유를 중지한 후 열려 있는 뷰어를 닫으세요.',
     'host.macUnlockIdentity':
       'Mac의 신원을 확인할 수 없습니다. 목록을 새로 고치고 계정을 확인하세요.',
-    'host.macUnlockViewer': '설치된 TailAssist에서 내장 Mac 뷰어를 열 수 없습니다.',
+    'host.macUnlockViewer': '설치된 TailConnect에서 내장 Mac 뷰어를 열 수 없습니다.',
     'host.macUnlockUnreachable':
       '화면 공유에 연결할 수 없습니다. Mac이 깨어 있고 공유가 켜져 있으며 tailnet이 연결을 허용하는지 확인하세요.',
     'host.macUnlockUnsupported': '이 서비스는 Mac 계정 인증을 요구해야 합니다.',
@@ -760,7 +760,7 @@ export const hostTranslations = {
     'host.pointerActive': '포인터 이동 요청만 허용',
     'host.remoteUnlock': '원격 잠금 해제',
     'host.remoteUnlockDescription':
-      '내 기기와 제어를 승인한 사람은 잠금 화면을 보고 입력할 수 있습니다. 그래도 Mac 암호가 필요하며, TailAssist는 암호를 저장하지 않습니다.',
+      '내 기기와 제어를 승인한 사람은 잠금 화면을 보고 입력할 수 있습니다. 그래도 Mac 암호가 필요하며, TailConnect는 암호를 저장하지 않습니다.',
     'host.linuxLock': 'Linux 잠금 화면',
     'host.linuxUnlockDescription':
       '일대일 세션에서는 본인 기기와 제어를 허용한 사용자가 Linux 잠금 화면을 사용할 수 있습니다. Wayland에서는 공유가 일시 중지될 수 있습니다. 로그인 화면이 실시간으로 표시될 때만 입력하세요.',
@@ -776,17 +776,17 @@ export const hostTranslations = {
     'host.notReady': '설치됨 · 조치가 필요합니다',
     'host.notInstalled': '설치되지 않음',
     'host.serviceConsent':
-      'TailAssist가 이 기기에 시스템 서비스를 설치하도록 허용합니다. 운영체제에서 승인을 요청합니다.',
+      'TailConnect가 이 기기에 시스템 서비스를 설치하도록 허용합니다. 운영체제에서 승인을 요청합니다.',
     'host.serviceConsentWindows':
-      'TailAssist가 이 기기에 시스템 서비스를 설치하도록 허용합니다. Windows에서 승인을 요청합니다. 이 컴퓨터의 잠금 해제를 허용한 사람이 Ctrl+Alt+Del을 보낼 수 있도록, Windows에서 아직 허용하지 않은 경우 서비스가 이를 보내는 것도 허용합니다(SoftwareSASGeneration). 서비스를 제거하면 이전 설정이 복원됩니다.',
+      'TailConnect가 이 기기에 시스템 서비스를 설치하도록 허용합니다. Windows에서 승인을 요청합니다. 이 컴퓨터의 잠금 해제를 허용한 사람이 Ctrl+Alt+Del을 보낼 수 있도록, Windows에서 아직 허용하지 않은 경우 서비스가 이를 보내는 것도 허용합니다(SoftwareSASGeneration). 서비스를 제거하면 이전 설정이 복원됩니다.',
     'host.installService': '시스템 서비스 설치',
     'host.openSettings': '시스템 설정 열기',
     'host.removeService': '시스템 서비스 제거',
     'host.updateRestarting':
-      '업데이트 준비가 완료되었습니다. TailAssist가 다시 시작되며, 시작에 실패하면 이전 버전으로 복원됩니다.',
+      '업데이트 준비가 완료되었습니다. TailConnect가 다시 시작되며, 시작에 실패하면 이전 버전으로 복원됩니다.',
     'host.reloadDashboard': '대시보드 새로 고침',
     'host.updateConsent':
-      '검증된 이 버전을 설치하고 TailAssist를 다시 시작합니다. 먼저 활성화된 방을 모두 닫으세요.',
+      '검증된 이 버전을 설치하고 TailConnect를 다시 시작합니다. 먼저 활성화된 방을 모두 닫으세요.',
     'host.preparingUpdate': '검증 및 준비 중…',
     'host.installUpdate': '{version} 설치 후 다시 시작',
     'host.prepareDisplay': '덮개 닫기 준비',
@@ -912,7 +912,7 @@ export const hostTranslations = {
     'host.macViewerSignInFailed':
       'A sessão terminou antes de você entrar. Verifique se sua conta do Mac tem acesso ao Compartilhamento de Tela e tente novamente.',
     'host.macViewerStatusFailed':
-      'Não foi possível verificar o estado da sessão. Confira o aplicativo local do TailAssist.',
+      'Não foi possível verificar o estado da sessão. Confira o aplicativo local do TailConnect.',
     'host.macViewerDisconnectFailed': 'Não foi possível confirmar a desconexão. Tente novamente.',
     'host.macUnlockEmpty':
       'Nenhum Mac online. Use a mesma conta no aplicativo Tailscale do sistema nos dois dispositivos.',
@@ -922,7 +922,7 @@ export const hostTranslations = {
     'host.macUnlockIdentity':
       'Não foi possível verificar a identidade do Mac. Atualize a lista e confira sua conta.',
     'host.macUnlockViewer':
-      'Esta instalação do TailAssist não consegue abrir o visualizador de Mac integrado.',
+      'Esta instalação do TailConnect não consegue abrir o visualizador de Mac integrado.',
     'host.macUnlockUnreachable':
       'Não foi possível acessar o Compartilhamento de Tela. Confira se o Mac está ativo, se o compartilhamento está habilitado e se a tailnet permite a conexão.',
     'host.macUnlockUnsupported': 'Este serviço deve exigir autenticação com a conta do Mac.',
@@ -935,7 +935,7 @@ export const hostTranslations = {
     'host.pointerActive': 'Apenas solicitações de movimento',
     'host.remoteUnlock': 'Desbloqueio remoto',
     'host.remoteUnlockDescription':
-      'Seus próprios dispositivos e as pessoas que você aprovar para controle podem ver a tela de bloqueio e digitar nela. Ainda assim precisam da senha do Mac; o TailAssist não a armazena.',
+      'Seus próprios dispositivos e as pessoas que você aprovar para controle podem ver a tela de bloqueio e digitar nela. Ainda assim precisam da senha do Mac; o TailConnect não a armazena.',
     'host.linuxLock': 'Tela de bloqueio do Linux',
     'host.linuxUnlockDescription':
       'Em uma sessão individual, seus dispositivos e as pessoas que você autorizar a controlar o computador podem usar a tela de bloqueio do Linux. O Wayland pode pausar o compartilhamento. Só digite quando a tela de login aparecer em tempo real.',
@@ -951,17 +951,17 @@ export const hostTranslations = {
     'host.notReady': 'Instalado; ação necessária',
     'host.notInstalled': 'Não instalado',
     'host.serviceConsent':
-      'Permitir que o TailAssist instale seu serviço do sistema neste dispositivo. O sistema operacional solicitará aprovação.',
+      'Permitir que o TailConnect instale seu serviço do sistema neste dispositivo. O sistema operacional solicitará aprovação.',
     'host.serviceConsentWindows':
-      'Permitir que o TailAssist instale o serviço do sistema neste dispositivo. O Windows pedirá aprovação. Para que as pessoas que você autoriza a desbloquear este computador possam enviar Ctrl+Alt+Del, a instalação também permite que serviços o enviem (SoftwareSASGeneration) se o Windows ainda não permitir; remover o serviço restaura a configuração anterior.',
+      'Permitir que o TailConnect instale o serviço do sistema neste dispositivo. O Windows pedirá aprovação. Para que as pessoas que você autoriza a desbloquear este computador possam enviar Ctrl+Alt+Del, a instalação também permite que serviços o enviem (SoftwareSASGeneration) se o Windows ainda não permitir; remover o serviço restaura a configuração anterior.',
     'host.installService': 'Instalar serviço do sistema',
     'host.openSettings': 'Abrir configurações do sistema',
     'host.removeService': 'Remover serviço do sistema',
     'host.updateRestarting':
-      'A atualização está preparada. O TailAssist reiniciará e restaurará a versão anterior se a inicialização falhar.',
+      'A atualização está preparada. O TailConnect reiniciará e restaurará a versão anterior se a inicialização falhar.',
     'host.reloadDashboard': 'Recarregar painel',
     'host.updateConsent':
-      'Instalar esta versão verificada e reiniciar o TailAssist. Feche todas as salas ativas primeiro.',
+      'Instalar esta versão verificada e reiniciar o TailConnect. Feche todas as salas ativas primeiro.',
     'host.preparingUpdate': 'Verificando e preparando…',
     'host.installUpdate': 'Instalar {version} e reiniciar',
     'host.prepareDisplay': 'Preparar para fechar a tampa',
@@ -1089,13 +1089,13 @@ export const hostTranslations = {
     'host.macViewerClosed': '会话已结束。Mac 可能已再次锁定。',
     'host.macViewerSignInFailed':
       '会话在登录前已结束。请确认你的 Mac 账户有屏幕共享权限，然后重试。',
-    'host.macViewerStatusFailed': '无法检查会话状态。请检查本机的 TailAssist 应用。',
+    'host.macViewerStatusFailed': '无法检查会话状态。请检查本机的 TailConnect 应用。',
     'host.macViewerDisconnectFailed': '无法确认是否已断开连接。请重试。',
     'host.macUnlockEmpty': '未找到在线 Mac。请在两台设备的系统 Tailscale 应用中登录同一账户。',
     'host.macUnlockUnavailable': '请检查此电脑的系统 Tailscale 应用是否已连接。',
     'host.macUnlockBusy': '请结束活动房间、停止屏幕共享并关闭已打开的查看器。',
     'host.macUnlockIdentity': '无法验证 Mac 的身份。请刷新列表并检查账户。',
-    'host.macUnlockViewer': '当前安装的 TailAssist 无法打开内置 Mac 查看器。',
+    'host.macUnlockViewer': '当前安装的 TailConnect 无法打开内置 Mac 查看器。',
     'host.macUnlockUnreachable':
       '无法连接到“屏幕共享”。请确认 Mac 已唤醒、已开启屏幕共享，且 tailnet 允许此连接。',
     'host.macUnlockUnsupported': '此服务必须要求使用 Mac 账户认证。',
@@ -1107,7 +1107,7 @@ export const hostTranslations = {
     'host.pointerActive': '仅允许指针移动请求',
     'host.remoteUnlock': '远程解锁',
     'host.remoteUnlockDescription':
-      '你自己的设备以及你批准控制的人可以看到锁定屏幕并在上面输入。他们仍需要 Mac 密码；TailAssist 不会保存密码。',
+      '你自己的设备以及你批准控制的人可以看到锁定屏幕并在上面输入。他们仍需要 Mac 密码；TailConnect 不会保存密码。',
     'host.linuxLock': 'Linux 锁屏',
     'host.linuxUnlockDescription':
       '在一对一会话中，您自己的设备和您授权控制的人员可以操作 Linux 锁屏界面。Wayland 可能会暂停共享。请仅在看到实时登录提示时输入。',
@@ -1122,15 +1122,15 @@ export const hostTranslations = {
     'host.approvalRequired': '需要操作系统批准',
     'host.notReady': '已安装；需要操作',
     'host.notInstalled': '未安装',
-    'host.serviceConsent': '允许 TailAssist 在此设备上安装系统服务。操作系统将请求批准。',
+    'host.serviceConsent': '允许 TailConnect 在此设备上安装系统服务。操作系统将请求批准。',
     'host.serviceConsentWindows':
-      '允许 TailAssist 在此设备上安装系统服务。Windows 将请求批准。为了让你允许解锁这台电脑的人能够发送 Ctrl+Alt+Del，如果 Windows 尚未允许，安装还会允许服务发送它 (SoftwareSASGeneration)；移除服务会恢复之前的设置。',
+      '允许 TailConnect 在此设备上安装系统服务。Windows 将请求批准。为了让你允许解锁这台电脑的人能够发送 Ctrl+Alt+Del，如果 Windows 尚未允许，安装还会允许服务发送它 (SoftwareSASGeneration)；移除服务会恢复之前的设置。',
     'host.installService': '安装系统服务',
     'host.openSettings': '打开系统设置',
     'host.removeService': '移除系统服务',
-    'host.updateRestarting': '更新已准备就绪。TailAssist 将重启；如果启动失败，将恢复先前的版本。',
+    'host.updateRestarting': '更新已准备就绪。TailConnect 将重启；如果启动失败，将恢复先前的版本。',
     'host.reloadDashboard': '重新加载控制台',
-    'host.updateConsent': '安装此已验证的版本并重启 TailAssist。请先关闭所有活动房间。',
+    'host.updateConsent': '安装此已验证的版本并重启 TailConnect。请先关闭所有活动房间。',
     'host.preparingUpdate': '正在验证并准备…',
     'host.installUpdate': '安装 {version} 并重启',
     'host.prepareDisplay': '准备合盖',
@@ -1250,14 +1250,14 @@ export const hostTranslations = {
     'host.macViewerClosed': '工作階段已結束。Mac 可能已再次鎖定。',
     'host.macViewerSignInFailed':
       '工作階段在登入前已結束。請確認你的 Mac 帳號有螢幕共享權限，然後再試一次。',
-    'host.macViewerStatusFailed': '無法檢查工作階段狀態。請檢查本機的 TailAssist 應用程式。',
+    'host.macViewerStatusFailed': '無法檢查工作階段狀態。請檢查本機的 TailConnect 應用程式。',
     'host.macViewerDisconnectFailed': '無法確認是否已中斷連線。請再試一次。',
     'host.macUnlockEmpty':
       '找不到上線的 Mac。請在兩部裝置的系統 Tailscale 應用程式中登入同一帳號。',
     'host.macUnlockUnavailable': '請檢查此電腦的系統 Tailscale 應用程式是否已連線。',
     'host.macUnlockBusy': '請結束使用中的房間、停止螢幕共享並關閉已開啟的檢視器。',
     'host.macUnlockIdentity': '無法驗證 Mac 的身分。請重新整理列表並檢查帳號。',
-    'host.macUnlockViewer': '目前安裝的 TailAssist 無法開啟內建 Mac 檢視器。',
+    'host.macUnlockViewer': '目前安裝的 TailConnect 無法開啟內建 Mac 檢視器。',
     'host.macUnlockUnreachable':
       '無法連線到「螢幕共享」。請確認 Mac 已喚醒、已開啟螢幕共享，且 tailnet 允許此連線。',
     'host.macUnlockUnsupported': '此服務必須要求使用 Mac 帳號認證。',
@@ -1269,7 +1269,7 @@ export const hostTranslations = {
     'host.pointerActive': '僅允許指標移動要求',
     'host.remoteUnlock': '遠端解鎖',
     'host.remoteUnlockDescription':
-      '你自己的裝置以及你核准控制的人可以看到鎖定畫面並在上面輸入。他們仍需要 Mac 密碼；TailAssist 不會儲存密碼。',
+      '你自己的裝置以及你核准控制的人可以看到鎖定畫面並在上面輸入。他們仍需要 Mac 密碼；TailConnect 不會儲存密碼。',
     'host.linuxLock': 'Linux 鎖定畫面',
     'host.linuxUnlockDescription':
       '在一對一工作階段中，您自己的裝置和您授權控制的人員可以操作 Linux 鎖定畫面。Wayland 可能會暫停共享。請只在看見即時登入提示時輸入。',
@@ -1284,16 +1284,16 @@ export const hostTranslations = {
     'host.approvalRequired': '需要作業系統核准',
     'host.notReady': '已安裝；需要採取動作',
     'host.notInstalled': '尚未安裝',
-    'host.serviceConsent': '允許 TailAssist 在此裝置上安裝系統服務。作業系統將要求核准。',
+    'host.serviceConsent': '允許 TailConnect 在此裝置上安裝系統服務。作業系統將要求核准。',
     'host.serviceConsentWindows':
-      '允許 TailAssist 在此裝置上安裝系統服務。Windows 將要求核准。為了讓你允許解鎖這台電腦的人能傳送 Ctrl+Alt+Del，若 Windows 尚未允許，安裝也會允許服務傳送它 (SoftwareSASGeneration)；移除服務會還原先前的設定。',
+      '允許 TailConnect 在此裝置上安裝系統服務。Windows 將要求核准。為了讓你允許解鎖這台電腦的人能傳送 Ctrl+Alt+Del，若 Windows 尚未允許，安裝也會允許服務傳送它 (SoftwareSASGeneration)；移除服務會還原先前的設定。',
     'host.installService': '安裝系統服務',
     'host.openSettings': '開啟系統設定',
     'host.removeService': '移除系統服務',
     'host.updateRestarting':
-      '更新已準備就緒。TailAssist 將重新啟動；若啟動失敗，將還原先前的版本。',
+      '更新已準備就緒。TailConnect 將重新啟動；若啟動失敗，將還原先前的版本。',
     'host.reloadDashboard': '重新載入控制台',
-    'host.updateConsent': '安裝此已驗證的版本並重新啟動 TailAssist。請先關閉所有使用中的房間。',
+    'host.updateConsent': '安裝此已驗證的版本並重新啟動 TailConnect。請先關閉所有使用中的房間。',
     'host.preparingUpdate': '正在驗證並準備…',
     'host.installUpdate': '安裝 {version} 並重新啟動',
     'host.prepareDisplay': '準備闔上螢幕',

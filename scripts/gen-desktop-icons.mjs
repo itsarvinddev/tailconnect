@@ -107,8 +107,8 @@ export function renderSvg(options) {
       .join(' ');
     return `  <path fill="${fill}"${matrix ? ` transform="${matrix}"` : ''} d="${layer.path}"/>`;
   });
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="TailAssist">
-  <title>TailAssist · Pointer T</title>${gradients.length ? `\n  <defs>\n${gradients.join('\n')}\n  </defs>` : ''}
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="TailConnect">
+  <title>TailConnect · Pointer T</title>${gradients.length ? `\n  <defs>\n${gradients.join('\n')}\n  </defs>` : ''}
 ${paths.join('\n')}
 </svg>
 `;

@@ -1,5 +1,5 @@
 /**
- * Source-of-truth English string table for the TailAssist web UI.
+ * Source-of-truth English string table for the TailConnect web UI.
  *
  * Keys are flat and namespaced with dots (`session.viewOnly`). Every other
  * locale file under `src/locales/` is typed as `LocaleDict`, so it may only
@@ -437,7 +437,7 @@ export const en = {
   'host.macViewerSignInFailed':
     'The session ended before sign-in. Check that your Mac account has Screen Sharing access and try again.',
   'host.macViewerStatusFailed':
-    'Could not check the session status. Check the local TailAssist app.',
+    'Could not check the session status. Check the local TailConnect app.',
   'host.macViewerDisconnectFailed': 'Could not confirm disconnection. Try again.',
   'host.macUnlockEmpty':
     'No online Macs found. Sign in to the system Tailscale app on both devices with the same account.',
@@ -445,7 +445,7 @@ export const en = {
   'host.macUnlockBusy': 'End active rooms, stop sharing and close any open viewer.',
   'host.macUnlockIdentity':
     'The Mac’s identity could not be verified. Refresh the list and check your account.',
-  'host.macUnlockViewer': 'This TailAssist installation cannot open the built-in Mac viewer.',
+  'host.macUnlockViewer': 'This TailConnect installation cannot open the built-in Mac viewer.',
   'host.macUnlockUnreachable':
     'Cannot reach Screen Sharing. Check the Mac is awake, sharing is enabled and your tailnet allows this connection.',
   'host.macUnlockUnsupported': 'This service must require Mac account authentication.',
@@ -457,7 +457,7 @@ export const en = {
   'host.pointerActive': 'Pointer requests only',
   'host.remoteUnlock': 'Remote unlock',
   'host.remoteUnlockDescription':
-    'Your own devices and people you approve for control can see the lock screen and type on it. They still need the Mac password; TailAssist does not store it.',
+    'Your own devices and people you approve for control can see the lock screen and type on it. They still need the Mac password; TailConnect does not store it.',
   'host.linuxLock': 'Linux lock screen',
   'host.linuxUnlockDescription':
     'In a one-on-one session, your own device or someone you approve for control can use the Linux lock screen. Wayland may pause sharing. Only type when you see the live sign-in prompt.',
@@ -473,17 +473,17 @@ export const en = {
   'host.notReady': 'Installed; action required',
   'host.notInstalled': 'Not installed',
   'host.serviceConsent':
-    'Allow TailAssist to install its system service on this device. The operating system will request approval.',
+    'Allow TailConnect to install its system service on this device. The operating system will request approval.',
   'host.serviceConsentWindows':
-    'Allow TailAssist to install its system service on this device. Windows will request approval. So that people you allow to unlock this computer can send Ctrl+Alt+Del, setup also lets services send it (SoftwareSASGeneration) if Windows does not already allow this; removing the service restores the previous setting.',
+    'Allow TailConnect to install its system service on this device. Windows will request approval. So that people you allow to unlock this computer can send Ctrl+Alt+Del, setup also lets services send it (SoftwareSASGeneration) if Windows does not already allow this; removing the service restores the previous setting.',
   'host.installService': 'Install system service',
   'host.openSettings': 'Open system settings',
   'host.removeService': 'Remove system service',
   'host.updateRestarting':
-    'The update is staged. TailAssist will restart and restore the previous build if startup fails.',
+    'The update is staged. TailConnect will restart and restore the previous build if startup fails.',
   'host.reloadDashboard': 'Reload dashboard',
   'host.updateConsent':
-    'Install this verified version and restart TailAssist. Close all active rooms first.',
+    'Install this verified version and restart TailConnect. Close all active rooms first.',
   'host.preparingUpdate': 'Verifying and preparing…',
   'host.installUpdate': 'Install {version} and restart',
   'host.prepareDisplay': 'Prepare for closed lid',

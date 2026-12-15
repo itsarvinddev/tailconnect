@@ -155,7 +155,7 @@ func (s *Server) lockDirectCreation(w http.ResponseWriter, r *http.Request) (fun
 	}
 	if s.updateInstalling {
 		s.updateAdmissionMu.RUnlock()
-		writeError(w, http.StatusServiceUnavailable, "update_restarting", "TailAssist is restarting to install an update; reconnect shortly")
+		writeError(w, http.StatusServiceUnavailable, "update_restarting", "TailConnect is restarting to install an update; reconnect shortly")
 		return nil, false
 	}
 	if tailcatp2p.IsTailcatRequest(r) {

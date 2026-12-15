@@ -83,7 +83,7 @@ DP-2 disconnected (normal left inverted right x axis y axis)`
 	}
 
 	pwOut := `	id 42, type PipeWire:Interface:Node/3
-		application.name = "TailAssist"
+		application.name = "TailConnect"
 		application.process.id = "9876"
 		media.class = "Stream/Output/Audio"
 	id 43, type PipeWire:Interface:Node/3
@@ -97,7 +97,7 @@ DP-2 disconnected (normal left inverted right x axis y axis)`
 	}
 	excluded := FilterExcludedPipeWireNodeIDs(nodes, []int{9876})
 	if len(excluded) != 1 || excluded[0] != "42" {
-		t.Fatalf("expected TailAssist node 42 excluded, got %v", excluded)
+		t.Fatalf("expected TailConnect node 42 excluded, got %v", excluded)
 	}
 
 	darwinJSON := []byte(`{

@@ -1,4 +1,4 @@
-// Package files implements TailAssist's file transfer offer/approval manager,
+// Package files implements TailConnect's file transfer offer/approval manager,
 // safe filename sanitization, resumable chunk upload/download helpers, and
 // end-to-end SHA-256 verification.
 package files

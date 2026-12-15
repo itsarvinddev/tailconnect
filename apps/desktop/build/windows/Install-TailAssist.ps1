@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Zero-UAC per-user installer/uninstaller for TailAssist on Windows.
+  Zero-UAC per-user installer/uninstaller for TailConnect on Windows.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\Install-TailAssist.ps1
   powershell -ExecutionPolicy Bypass -File .\Install-TailAssist.ps1 -ConfigureFirewall
@@ -13,27 +13,17 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$StartMenuDir = Join-Path ([Environment]::GetFolderPath("Programs")) "TailAssist"
-$DesktopShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "TailAssist.lnk"
+$AppName = "TailConnect"
+$Programs = [Environment]::GetFolderPath("Programs")
+$Desktop = [Environment]::GetFolderPath("Desktop")
+$StartMenuDir = Join-Path $Programs $AppName
+$DesktopExe = Join-Path $InstallDir "tailassist-desktop.exe"
+$Shell = New-Object -ComObject WScript.Shell
+# Keep the existing firewall rule identity so upgrades find the same rule.
 $FirewallRuleName = "TailAssist Direct Network & WebRTC"
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
   [Security.Principal.WindowsBuiltInRole]::Administrator
 )
-
-if ($Uninstall) {
-  if ($IsAdmin) {
-    Remove-NetFirewallRule -DisplayName $FirewallRuleName -ErrorAction SilentlyContinue
-  }
-  if (Test-Path $DesktopShortcut) { Remove-Item -Force $DesktopShortcut }
-  if (Test-Path $StartMenuDir) { Remove-Item -Recurse -Force $StartMenuDir }
-  if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }
-  Write-Host "TailAssist removed from $InstallDir."
-  exit 0
-}
-
-$SourceDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
 
 $Files = @(
   "tailassist-desktop.exe",
@@ -49,6 +39,46 @@ $Files = @(
   "LICENSE",
   "README.md"
 )
+
+function Remove-AppShortcuts([string]$Name) {
+  $MenuDir = Join-Path $Programs $Name
+  foreach ($Dir in @($MenuDir, $Desktop)) {
+    $Link = Join-Path $Dir "$Name.lnk"
+    if (!(Test-Path -LiteralPath $Link -PathType Leaf)) { continue }
+    try {
+      if ($Shell.CreateShortcut($Link).TargetPath -eq $DesktopExe) {
+        Remove-Item -LiteralPath $Link -Force
+      }
+    } catch {
+      Write-Warning "Could not check or remove $Link. Leaving it in place."
+    }
+  }
+  if ((Test-Path -LiteralPath $MenuDir -PathType Container) -and !(Get-ChildItem -LiteralPath $MenuDir -Force)) {
+    [IO.Directory]::Delete($MenuDir)
+  }
+}
+
+if ($Uninstall) {
+  if ($IsAdmin) {
+    Remove-NetFirewallRule -DisplayName $FirewallRuleName -ErrorAction SilentlyContinue
+  }
+  Remove-AppShortcuts $AppName
+  Remove-AppShortcuts "TailAssist"
+  if (Test-Path -LiteralPath $DesktopExe -PathType Leaf) {
+    foreach ($File in $Files) {
+      $Path = Join-Path $InstallDir $File
+      if (Test-Path -LiteralPath $Path -PathType Leaf) { Remove-Item -LiteralPath $Path -Force }
+    }
+    if (!(Get-ChildItem -LiteralPath $InstallDir -Force)) { [IO.Directory]::Delete($InstallDir) }
+  }
+  Write-Host "TailConnect removed from $InstallDir."
+  exit 0
+}
+
+$SourceDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
+
 foreach ($File in $Files) {
   $Src = Join-Path $SourceDir $File
   if (Test-Path $Src) {
@@ -56,17 +86,23 @@ foreach ($File in $Files) {
   }
 }
 
-$Shell = New-Object -ComObject WScript.Shell
-foreach ($LinkPath in @((Join-Path $StartMenuDir "TailAssist.lnk"), $DesktopShortcut)) {
+$CreatedShortcuts = $true
+foreach ($Dir in @($StartMenuDir, $Desktop)) {
+  $LinkPath = Join-Path $Dir "$AppName.lnk"
   $Shortcut = $Shell.CreateShortcut($LinkPath)
-  $Shortcut.TargetPath = Join-Path $InstallDir "tailassist-desktop.exe"
+  if ((Test-Path -LiteralPath $LinkPath) -and $Shortcut.TargetPath -ne $DesktopExe) {
+    Write-Warning "Leaving an existing shortcut for a different app at $LinkPath."
+    $CreatedShortcuts = $false
+    continue
+  }
+  $Shortcut.TargetPath = $DesktopExe
   $Shortcut.WorkingDirectory = $InstallDir
   $Shortcut.IconLocation = Join-Path $InstallDir "tailassist.ico"
-  $Shortcut.Description = "TailAssist Serverless Remote Desktop & Meet"
+  $Shortcut.Description = "TailConnect Serverless Remote Desktop & Meet"
   $Shortcut.Save()
 }
+if ($CreatedShortcuts) { Remove-AppShortcuts "TailAssist" }
 
-$DesktopExe = Join-Path $InstallDir "tailassist-desktop.exe"
 if ($IsAdmin -or $ConfigureFirewall) {
   if (-not $IsAdmin) {
     Write-Warning "Skipping Windows Defender Firewall rule setup: run Install-TailAssist.ps1 -ConfigureFirewall from an elevated (Administrator) PowerShell to allow inbound Direct Network (:7444) and WebRTC UDP."
@@ -84,4 +120,4 @@ if ($IsAdmin -or $ConfigureFirewall) {
   }
 }
 
-Write-Host "TailAssist installed to $InstallDir. Launch from the Start Menu or Desktop shortcut."
+Write-Host "TailConnect installed to $InstallDir. Launch from the Start Menu or Desktop shortcut."

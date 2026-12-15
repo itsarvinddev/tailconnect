@@ -45,7 +45,7 @@ type ClientStatus struct {
 	LatencyMs     int64  `json:"latency_ms,omitempty"`
 }
 
-// ClientTunnel dials a remote TailAssist host over Tailcat (WireGuard +
+// ClientTunnel dials a remote TailConnect host over Tailcat (WireGuard +
 // Magicsock NAT hole-punching) and exposes two loopback-only listeners:
 //  1. An HTTP/WebSocket reverse proxy serving the remote host UI & signaling.
 //  2. A TCP forwarder tunneling local browser WebRTC TURN traffic (:3478)
@@ -269,7 +269,7 @@ func (t *ClientTunnel) discoLoop(ctx context.Context) {
 }
 
 // LocalURL returns the loopback HTTP URL (http://127.0.0.1:<port>) that opens
-// the remote TailAssist host through this Tailcat tunnel.
+// the remote TailConnect host through this Tailcat tunnel.
 func (t *ClientTunnel) LocalURL() string {
 	return t.localURL
 }

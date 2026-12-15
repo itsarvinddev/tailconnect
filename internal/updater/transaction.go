@@ -51,13 +51,54 @@ func portableTargets(goos string) []string {
 	return []string{"tailassist-desktop", "tailassist-agent", "tailassist-updater"}
 }
 
+const (
+	macBundleName       = "TailConnect.app"
+	legacyMacBundleName = "TailAssist.app"
+)
+
+func isMacBundleName(name string) bool {
+	return name == macBundleName || name == legacyMacBundleName
+}
+
+// Older updaters require TailAssist.app in the archive. Match the staged
+// directory to the running installation before signing checks and inventory,
+// so rollback and restart always use the original path.
+func stageMacBundle(payload string, targets []string) error {
+	if len(targets) != 1 || !isMacBundleName(targets[0]) {
+		return errors.New("invalid macOS bundle target")
+	}
+	entries, err := os.ReadDir(payload)
+	if err != nil {
+		return err
+	}
+	var source string
+	for _, entry := range entries {
+		if !isMacBundleName(entry.Name()) {
+			continue
+		}
+		if source != "" || !entry.IsDir() {
+			return errors.New("invalid or ambiguous macOS update bundle")
+		}
+		source = entry.Name()
+	}
+	if source == "" {
+		return errors.New("missing macOS update bundle")
+	}
+	if source == targets[0] {
+		return nil
+	}
+	return os.Rename(filepath.Join(payload, source), filepath.Join(payload, targets[0]))
+}
+
 func preparePlan(ctx context.Context, payload string, plan *applyPlan) error {
 	if plan.Bundle {
-		bundle := filepath.Join(payload, "TailAssist.app")
-		if err := validateMacBundle(ctx, filepath.Join(plan.InstallDir, "TailAssist.app"), bundle); err != nil {
+		if err := stageMacBundle(payload, plan.Targets); err != nil {
 			return err
 		}
-		plan.Targets = []string{"TailAssist.app"}
+		name := plan.Targets[0]
+		if err := validateMacBundle(ctx, filepath.Join(plan.InstallDir, name), filepath.Join(payload, name)); err != nil {
+			return err
+		}
 	} else {
 		for i, name := range portableTargets(plan.Platform) {
 			full := filepath.Join(payload, name)
@@ -279,7 +320,10 @@ func loadPlan(ctx context.Context, planPath, expectedDigest string) (applyPlan, 
 		if runtime.GOOS != "darwin" {
 			return plan, "", errors.New("bundle update on non-macOS host")
 		}
-		allowed = []string{"TailAssist.app"}
+		if len(plan.Targets) != 1 {
+			return plan, "", errors.New("expected one macOS bundle target")
+		}
+		allowed = []string{macBundleName, legacyMacBundleName}
 	}
 	ext := ""
 	if runtime.GOOS == "windows" {
@@ -340,7 +384,8 @@ func validatePlanFiles(ctx context.Context, plan applyPlan, transaction string) 
 		}
 	}
 	if plan.Bundle {
-		return validateMacBundle(ctx, filepath.Join(plan.InstallDir, "TailAssist.app"), filepath.Join(payload, "TailAssist.app"))
+		name := plan.Targets[0]
+		return validateMacBundle(ctx, filepath.Join(plan.InstallDir, name), filepath.Join(payload, name))
 	}
 	for _, name := range plan.Targets {
 		if strings.HasPrefix(name, "tailassist-") && !strings.HasSuffix(name, ".manifest") {
@@ -363,9 +408,10 @@ func replaceFiles(plan applyPlan, transaction string, rename renameFunc) (func()
 		return nil, err
 	}
 	if plan.Bundle {
-		live := filepath.Join(plan.InstallDir, "TailAssist.app")
-		staged := filepath.Join(transaction, "payload", "TailAssist.app")
-		saved := filepath.Join(backup, "TailAssist.app")
+		name := plan.Targets[0]
+		live := filepath.Join(plan.InstallDir, name)
+		staged := filepath.Join(transaction, "payload", name)
+		saved := filepath.Join(backup, name)
 		if err := atomicExchange(staged, live); err != nil {
 			return nil, err
 		}
@@ -445,11 +491,12 @@ func restartCommand(plan applyPlan) *exec.Cmd {
 	target := filepath.Join(plan.InstallDir, plan.MainName)
 	args := plan.RestartArgs
 	if plan.Bundle {
-		target = filepath.Join(plan.InstallDir, "TailAssist.app", "Contents", "MacOS", plan.MainName)
+		executable := plan.MainName
 		if plan.NativeShell {
-			target = filepath.Join(plan.InstallDir, "TailAssist.app", "Contents", "MacOS", "TailAssist")
+			executable = "TailAssist" // Stable native launcher name for both bundles.
 			args = nil
 		}
+		target = filepath.Join(plan.InstallDir, plan.Targets[0], "Contents", "MacOS", executable)
 	}
 	cmd := exec.Command(target, args...)
 	cmd.Dir = plan.InstallDir

@@ -1,4 +1,4 @@
-// Package rtc implements TailAssist's WebRTC PeerConnection manager (backed by
+// Package rtc implements TailConnect's WebRTC PeerConnection manager (backed by
 // github.com/pion/webrtc/v4), 5 labeled SCTP DataChannels, DERP/RTT adaptive
 // video bitrate ladder, Host-embedded Mini-SFU interfaces, and DataChannel router.
 package rtc

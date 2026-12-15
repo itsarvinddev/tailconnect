@@ -73,6 +73,12 @@ describe('locale tables', () => {
   const tables = { es, de, fr, ja, ko, pt, zhHans, zhHant };
   const englishKeys = Object.keys(en).sort();
 
+  test('every locale uses the current app name', () => {
+    for (const [name, dict] of Object.entries({ en, ...tables })) {
+      expect(dict['home.brand'], name).toBe('TailConnect');
+    }
+  });
+
   test('every locale covers exactly the English key set', () => {
     for (const [name, dict] of Object.entries(tables)) {
       expect(Object.keys(dict).sort(), `${name} key set`).toEqual(englishKeys);

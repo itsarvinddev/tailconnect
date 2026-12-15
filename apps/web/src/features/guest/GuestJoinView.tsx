@@ -11,7 +11,7 @@ import {
   Video,
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { TailAssistLogo } from '../../components/BrandLogo';
+import { BrandLogo } from '../../components/BrandLogo';
 import { LanguageSwitcher } from '../../components/LanguageSwitcher';
 import { ThemeSwitcher } from '../../components/ThemeSwitcher';
 import { Button } from '../../components/ui/Button';
@@ -377,9 +377,9 @@ export function GuestJoinView({
     <div className="flex h-dvh w-screen flex-col overflow-y-auto bg-canvas text-ink">
       <header className="flex shrink-0 items-center justify-between gap-2 px-4 py-3 sm:px-8 sm:py-4">
         <div className="flex shrink-0 items-center gap-2.5">
-          <TailAssistLogo size={32} />
+          <BrandLogo size={32} />
           <span aria-hidden className="font-display text-lg font-semibold max-[500px]:hidden">
-            TailAssist
+            TailConnect
           </span>
         </div>
         <div className="flex min-w-0 items-center gap-2">

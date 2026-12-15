@@ -1,6 +1,6 @@
 # Security Policy
 
-TailAssist is designed from the ground up as a privacy-first, zero-trust remote desktop and Meet application. Security reports are taken seriously and investigated promptly.
+TailConnect is designed from the ground up as a privacy-first, zero-trust remote desktop and Meet application. Security reports are taken seriously and investigated promptly.
 
 ## Supported Versions
 

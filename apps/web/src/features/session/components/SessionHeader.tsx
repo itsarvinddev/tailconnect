@@ -1,5 +1,5 @@
 import { Activity, CircleDot, EyeOff, Lock, LockOpen, MousePointer2, Users } from 'lucide-react';
-import { TailAssistLogo } from '../../../components/BrandLogo';
+import { BrandLogo } from '../../../components/BrandLogo';
 import { Button } from '../../../components/ui/Button';
 import type { I18n } from '../../../lib/i18n';
 import { formatRecordingDuration } from '../../../lib/recorder';
@@ -60,7 +60,7 @@ export function SessionHeader(props: SessionHeaderProps) {
       className="absolute top-4 left-5 z-30 flex max-w-[calc(100%-2.5rem)] items-center gap-2 max-sm:top-2 max-sm:left-3 max-sm:max-w-[calc(100%-1.5rem)]"
     >
       <div className="session-summary ta-glass inline-flex min-w-0 items-center gap-2 rounded-2xl p-1.5 pl-3 text-ink sm:gap-3 sm:pl-4">
-        <TailAssistLogo size={26} className="shrink-0" />
+        <BrandLogo size={26} className="shrink-0" />
         <div className="min-w-0 max-w-[min(35vw,320px)] leading-5 max-sm:max-w-none" role="status">
           <p className="flex items-center gap-1.5 text-[15px] font-semibold">
             <bdi data-selectable className="truncate" title={target}>

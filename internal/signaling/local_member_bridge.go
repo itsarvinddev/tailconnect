@@ -80,7 +80,7 @@ type localShareStatusResponse struct {
 	QualityError string `json:"quality_error,omitempty"`
 }
 
-// localScreenPublisher runs on a joined member's own local TailAssist Desktop
+// localScreenPublisher runs on a joined member's own local TailConnect Desktop
 // daemon (127.0.0.1:7443). It captures the local OS display using native hardware
 // capture (ScreenCaptureKit/VideoToolbox on macOS, PipeWire/ffmpeg on Linux,
 // DXGI on Windows) and streams it over WebRTC into the remote room's HostMiniSFU
@@ -729,7 +729,7 @@ func parseRemoteProxyPrefix(proxyPrefix, fallbackHost string) (scheme, targetHos
 }
 
 // handleLocalShareStart starts native OS capture on this machine and publishes
-// the encoded H.264/VP8 + Opus stream directly into a remote TailAssist room's
+// the encoded H.264/VP8 + Opus stream directly into a remote TailConnect room's
 // HostMiniSFU under participant_id = "p_share_<participantID>".
 func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 	if !requireLoopbackLocal(w, r) {
@@ -925,7 +925,7 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 	}
 	pub.codec = detectedCodec
 
-	// Create Pion WebRTC PeerConnection using TailAssist's full MediaEngine
+	// Create Pion WebRTC PeerConnection using TailConnect's full MediaEngine
 	// (H.264 High/Baseline Level 5.2, H.265/HEVC, VP8, Opus) so native member
 	// screen-share matches host capture codecs across Linux, macOS, and Windows.
 	pionAPI, err := rtc.NewPionAPI(false)

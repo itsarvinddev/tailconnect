@@ -1,5 +1,5 @@
 // Package localowner answers one question for loopback listeners: does this
-// TCP connection come from the same OS account that runs TailAssist?
+// TCP connection come from the same OS account that runs TailConnect?
 //
 // A loopback address proves only that the caller is on this computer. On a
 // shared computer another signed-in account can reach the same port, so

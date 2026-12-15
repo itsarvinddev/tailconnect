@@ -1,4 +1,4 @@
--- TailAssist SQLite schema (targeted for modernc.org/sqlite in Milestone 1)
+-- TailConnect SQLite schema (targeted for modernc.org/sqlite in Milestone 1)
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
 

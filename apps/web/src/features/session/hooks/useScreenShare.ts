@@ -296,7 +296,7 @@ export function useScreenShare({
       await startPeerBrowserShare();
     } else {
       setNotice(
-        'Screen sharing requires the TailAssist Desktop App or a browser supporting screen capture.',
+        'Screen sharing requires the TailConnect Desktop App or a browser supporting screen capture.',
       );
     }
   }, [

@@ -1,6 +1,6 @@
-# Contributing to TailAssist
+# Contributing to TailConnect
 
-Thank you for your interest in contributing to **TailAssist**!
+Thank you for your interest in contributing to **TailConnect**!
 
 ## Development Prerequisites
 

@@ -118,7 +118,7 @@ func (c *Checker) prepareDownload(ctx context.Context, portable bool, expectedVe
 		return nil, err
 	}
 	request.Header.Set("Accept", "application/octet-stream")
-	request.Header.Set("User-Agent", "TailAssist/"+c.currentVersion)
+	request.Header.Set("User-Agent", "TailConnect/"+c.currentVersion)
 	response, err := c.sourceClient(true).Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("update download failed: %w", err)

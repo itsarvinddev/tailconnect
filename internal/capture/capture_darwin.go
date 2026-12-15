@@ -27,7 +27,7 @@ const (
 // DarwinCapturer implements macOS display discovery, ScreenCaptureKit per-app
 // audio exclusion metadata (exceptingApplications), and native hardware
 // ScreenCaptureKit + VideoToolbox H.264 capture (with an AVFoundation/ffmpeg
-// fallback when running standalone outside TailAssist.app).
+// fallback when running standalone outside TailConnect.app).
 type DarwinCapturer struct {
 	mu             sync.Mutex
 	starting       bool
@@ -154,7 +154,7 @@ func (c *DarwinCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 }
 
 // ScreenRecordingReady checks CGPreflightScreenCaptureAccess() in-process via
-// TailAssist.app's capture.sock (1s cache so toggling permission reflects immediately).
+// TailConnect.app's capture.sock (1s cache so toggling permission reflects immediately).
 func (c *DarwinCapturer) ScreenRecordingReady(_ context.Context) (bool, bool) {
 	c.mu.Lock()
 	if !c.screenProbeAt.IsZero() && time.Since(c.screenProbeAt) < 1*time.Second {
@@ -262,7 +262,7 @@ func (c *DarwinCapturer) ListDisplays(ctx context.Context) ([]DisplayInfo, error
 }
 
 // BuildAudioExclusion configures ScreenCaptureKit SCContentFilter exceptingApplications
-// to omit TailAssist's own bundle ID and PID from desktop audio capture.
+// to omit TailConnect's own bundle ID and PID from desktop audio capture.
 func (c *DarwinCapturer) BuildAudioExclusion(_ context.Context, cfg AudioCaptureConfig) AudioExclusionPlan {
 	plan := AudioExclusionPlan{
 		Mode:         "screencapturekit-excepting-apps",
@@ -460,7 +460,7 @@ func (c *DarwinCapturer) startNativeScreenKit(
 	}
 	if (normCodec == "h265" || normCodec == "h265_hdr") && activeCodec != "h265" && activeCodec != "h265_hdr" {
 		_ = conn.Close()
-		return false, fmt.Errorf("native capture helper does not support HEVC; update TailAssist.app")
+		return false, fmt.Errorf("native capture helper does not support HEVC; update TailConnect.app")
 	}
 	if wantHDR && (!resp.HDR || activeCodec != "h265_hdr") {
 		_ = conn.Close()
@@ -615,7 +615,7 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	useH264 := reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && !opts.AllowTestPattern)
 
 	// Primary path: native in-process ScreenCaptureKit + Apple Silicon hardware
-	// VideoToolbox inside TailAssist.app (zero ffmpeg overhead, true 8/10-bit GPU
+	// VideoToolbox inside TailConnect.app (zero ffmpeg overhead, true 8/10-bit GPU
 	// capture, instant PLI IDR keyframes, proper 60/120fps pacing up to 4K Retina HDR).
 	useH265 := reqCodec == "h265" || reqCodec == "h265_hdr" || wantHDR
 	socket := darwinCaptureSockPath()

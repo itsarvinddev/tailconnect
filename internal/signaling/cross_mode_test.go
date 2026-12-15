@@ -18,7 +18,7 @@ import (
 )
 
 func TestRemoteProxy_AppToAppHTTPAndWSAndSecurityGuards(t *testing.T) {
-	// Target remote TailAssist host server (simulating Peer B's Desktop App).
+	// Target remote TailConnect host server (simulating Peer B's Desktop App).
 	remoteSrv := NewServer(ServerConfig{Version: "remote-1.0"})
 	defer func() { _ = remoteSrv.Close() }()
 	remoteHTTP := httptest.NewServer(remoteSrv.PeerHandler(remoteSrv))
@@ -29,7 +29,7 @@ func TestRemoteProxy_AppToAppHTTPAndWSAndSecurityGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Local TailAssist Desktop App server (simulating Peer A's Desktop App).
+	// Local TailConnect Desktop App server (simulating Peer A's Desktop App).
 	localSrv := NewServer(ServerConfig{Version: "local-1.0"})
 	defer func() { _ = localSrv.Close() }()
 	localHTTP := httptest.NewUnstartedServer(localSrv.PeerHandler(localSrv))

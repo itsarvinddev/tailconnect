@@ -28,7 +28,7 @@ var (
 
 // OggReader demuxes an Ogg bitstream into packets, joining segments that span
 // page boundaries. It is deliberately codec-agnostic: the caller decides what a
-// packet means (TailAssist forwards Opus packets straight to RTP).
+// packet means (TailConnect forwards Opus packets straight to RTP).
 type OggReader struct {
 	br         *bufio.Reader
 	serial     uint32

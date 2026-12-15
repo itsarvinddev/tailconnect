@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise only an explicitly supplied disposable TailAssist macOS bundle."""
+"""Exercise only an explicitly supplied disposable TailConnect macOS bundle."""
 import argparse, ctypes, json, os, pathlib, socket, struct, subprocess, time, urllib.error, urllib.request
 p = argparse.ArgumentParser()
 p.add_argument('app')
@@ -12,7 +12,7 @@ if args.test_helper and not args.register_helper:
     p.error('--test-helper requires --register-helper')
 app = pathlib.Path(args.app).resolve()
 work = pathlib.Path(args.work).resolve()
-if not app.is_relative_to(work.parent) or app.name != 'TailAssist.app':
+if not app.is_relative_to(work.parent) or app.name not in ('TailConnect.app', 'TailAssist.app'):
     raise SystemExit('requires a bundle inside the owned test workspace')
 work.mkdir(parents=True, exist_ok=True)
 exe = app / 'Contents/MacOS/TailAssist'

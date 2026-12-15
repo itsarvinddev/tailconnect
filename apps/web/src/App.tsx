@@ -585,7 +585,7 @@ export function App() {
   );
 
   // TeamViewer-style direct in-app connection to any Tailnet machine, Host+PIN, or Tailcat tc... code.
-  // Never opens an external browser tab — connects straight inside TailAssist via
+  // Never opens an external browser tab — connects straight inside TailConnect via
   // the local WireGuard proxy (/api/remote/... or /api/tailcat/proxy/...).
   const connectTargetAs = useCallback(
     async (target: string, pin: string | undefined, myName: string) => {

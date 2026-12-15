@@ -42,7 +42,7 @@ func (linuxNotifier) Notify(ctx context.Context, msg Message) error {
 		urgency = "critical"
 	}
 	return exec.CommandContext(cmdCtx, notifySend,
-		"--app-name=TailAssist",
+		"--app-name=TailConnect",
 		"--icon=tailassist",
 		"--urgency="+urgency,
 		msg.Title,
@@ -78,9 +78,9 @@ func notifyViaDBus(msg Message) error {
 	call := obj.Call(
 		dbusNotifyIface+".Notify",
 		0,
-		"TailAssist", // app_name
-		uint32(0),    // replaces_id
-		"tailassist", // app_icon
+		"TailConnect", // app_name
+		uint32(0),     // replaces_id
+		"tailassist",  // app_icon
 		msg.Title,
 		msg.Body,
 		[]string{}, // actions

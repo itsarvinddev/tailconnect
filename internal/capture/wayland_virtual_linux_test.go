@@ -104,7 +104,7 @@ func TestWaylandSourceCapsFollowPipewiresrc(t *testing.T) {
 }
 
 func TestPendingVirtualDisplaysAreListedForCapture(t *testing.T) {
-	infos := pendingVirtualDisplayInfos([]display.Display{{ID: "gnome-virtual-1", Name: "TailAssist virtual display 1", Current: display.Mode{Width: 1600, Height: 900, Scale: 1, RefreshHz: 60}}})
+	infos := pendingVirtualDisplayInfos([]display.Display{{ID: "gnome-virtual-1", Name: "TailConnect virtual display 1", Current: display.Mode{Width: 1600, Height: 900, Scale: 1, RefreshHz: 60}}})
 	if len(infos) != 1 || infos[0].ID != "gnome-virtual-1" || infos[0].Width != 1600 || !strings.Contains(infos[0].Name, "starts when shared") {
 		t.Fatalf("infos: %+v", infos)
 	}

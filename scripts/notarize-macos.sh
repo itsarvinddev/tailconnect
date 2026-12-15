@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Signs an existing TailAssist.app with a Developer ID Application certificate,
+# Signs an existing TailConnect.app with a Developer ID Application certificate,
 # notarizes it with Apple (`xcrun notarytool`), staples the ticket, and builds
 # a signed + notarized + stapled .dmg for zero-Gatekeeper-warning distribution.
 #
 # Usage:
 #   APPLE_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" \
 #   APPLE_NOTARY_PROFILE="tailassist-notary" \
-#   ./scripts/notarize-macos.sh [/Applications/TailAssist.app] [out.dmg]
-APP_PATH="${1:-/Applications/TailAssist.app}"
+#   ./scripts/notarize-macos.sh [/Applications/TailConnect.app] [out.dmg]
+APP_PATH="${1:-/Applications/TailConnect.app}"
+if [ -z "${1:-}" ] && [ ! -d "$APP_PATH" ] && [ -d /Applications/TailAssist.app ]; then
+  APP_PATH=/Applications/TailAssist.app
+fi
 APP_PATH="${APP_PATH%/}"
 DMG_OUT="${2:-dist/tailassist_0.2.0_darwin_universal_notarized.dmg}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -62,16 +65,16 @@ notarize_item() {
 }
 
 echo "==> Notarizing $APP_PATH..."
-APP_ZIP="$STAGE/TailAssist.zip"
+APP_ZIP="$STAGE/TailConnect.zip"
 ditto -c -k --keepParent "$APP_PATH" "$APP_ZIP"
 notarize_item "$APP_ZIP"
 xcrun stapler staple "$APP_PATH"
 spctl --assess --type execute --verbose=2 "$APP_PATH"
 
 mkdir -p "$(dirname "$DMG_OUT")" "$STAGE/dmg"
-cp -R "$APP_PATH" "$STAGE/dmg/"
+cp -R "$APP_PATH" "$STAGE/dmg/TailConnect.app"
 ln -s /Applications "$STAGE/dmg/Applications"
-hdiutil create -volname "TailAssist" -srcfolder "$STAGE/dmg" -ov -format UDZO "$DMG_OUT" >/dev/null
+hdiutil create -volname "TailConnect" -srcfolder "$STAGE/dmg" -ov -format UDZO "$DMG_OUT" >/dev/null
 codesign --force --timestamp --sign "$IDENTITY" "$DMG_OUT"
 echo "==> Notarizing $DMG_OUT..."
 notarize_item "$DMG_OUT"

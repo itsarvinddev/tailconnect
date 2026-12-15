@@ -288,7 +288,7 @@ interface SDPPayload {
 
 /**
  * Browser WebRTC engine negotiating 1-on-1 screen/audio tracks and the 5
- * canonical SCTP DataChannels directly against the TailAssist Go Pion host.
+ * canonical SCTP DataChannels directly against the TailConnect Go Pion host.
  */
 export class TailAssistWebRTC {
   private readonly opts: TailAssistWebRTCOptions;
@@ -1890,7 +1890,7 @@ export class TailAssistWebRTC {
           this.update({
             connectionState: pc.connectionState,
             error:
-              'Voice, camera, and screen-share could not connect directly (NAT/firewall blocked UDP) — retrying. Make sure the host is running the updated TailAssist build with Public Funnel TURN relay active.',
+              'Voice, camera, and screen-share could not connect directly (NAT/firewall blocked UDP) — retrying. Make sure the host is running the updated TailConnect build with Public Funnel TURN relay active.',
           });
           this.schedulePeerRebuild(PEER_REBUILD_BASE_MS);
           return;
@@ -1908,7 +1908,7 @@ export class TailAssistWebRTC {
           this.update({
             iceState: pc.iceConnectionState,
             error:
-              'Voice, camera, and screen-share could not traverse NAT — retrying. Make sure the host is running the updated TailAssist build with Public Funnel TURN relay active.',
+              'Voice, camera, and screen-share could not traverse NAT — retrying. Make sure the host is running the updated TailConnect build with Public Funnel TURN relay active.',
           });
           return;
         }

@@ -1,4 +1,4 @@
-# TailAssist
+# TailConnect
 
 <!--
   Public v1.0 Proof-of-Work Badges (uncomment once repo is public and stats.tailassist.dev is live):
@@ -10,7 +10,9 @@
 
 > **Status:** Private repository under active development (planned open-source release at `v1.0`).
 
-**TailAssist** is a serverless, zero-CLI remote desktop and integrated Meet application built on **embedded Tailscale (`tsnet`)** and **WebRTC (`pion/webrtc/v4`)**.
+**TailConnect** is a serverless, zero-CLI remote desktop and integrated Meet application built on **embedded Tailscale (`tsnet`)** and **WebRTC (`pion/webrtc/v4`)**.
+
+TailConnect was previously called **TailAssist**. Existing installations keep their settings and device identities. The `tailassist-agent` command, `TAILASSIST_*` environment variables, download filenames and update URLs still use the original name.
 
 No central relay account, no port forwarding, no terminal commands for end users. Each host runs a single self-contained binary (headless agent or desktop app) that brings its own Tailscale node, peer identity verification (`WhoIs`), WebRTC media engine (1-on-1 or 3–6 person Mini-SFU), and embedded web UI for browser guests.
 
@@ -22,7 +24,7 @@ No central relay account, no port forwarding, no terminal commands for end users
 - **Presence & Chat:** Real-time room chat and participant presence backed by Tailscale `WhoIs` identity (or Host Approval Gate for guest browser users) plus native OS desktop notifications for knocks, file offers, and panic cuts.
 - **Safe Clipboard Sync:** Automatic two-way OS clipboard watching with SHA-256 loop prevention, sensitive password-manager skip flags, and configurable payload caps.
 - **Resumable File Transfer:** Room-scoped DataChannel/WS transfer offers + resumable HTTPS chunked upload/download with SHA-256 integrity verification and drag-and-drop UI.
-- **Native Desktop Packaging & Verified Updates:** Zero-CGO reproducible packaging for Linux (`.deb`, `.tar.gz`, `systemd --user`, `udev` rule), macOS (`TailAssist.app`, `.dmg`, Hardened Runtime entitlements), and Windows (`.zip`, `PerMonitorV2` manifest, zero-UAC PowerShell/NSIS installer), plus SHA-256 verified `update-manifest.json` checks and a Host Readiness diagnostics checklist.
+- **Native Desktop Packaging & Verified Updates:** Zero-CGO reproducible packaging for Linux (`.deb`, `.tar.gz`, `systemd --user`, `udev` rule), macOS (`TailConnect.app`, `.dmg`, Hardened Runtime entitlements), and Windows (`.zip`, `PerMonitorV2` manifest, zero-UAC PowerShell/NSIS installer), plus SHA-256 verified `update-manifest.json` checks and a Host Readiness diagnostics checklist.
 - **Two Zero-CLI Connection Modes:**
   1. **Private Tailnet:** Embedded `tsnet.ListenTLS` with automatic `WhoIs` verification, direct-IP `:80` fallback + `127.0.0.1` loopback proxy to bypass broken OS DNS (e.g. NextDNS), and optional Tailscale REST API v2 `device-invites` for one-click cross-tailnet sharing.
   2. **Guest Browser Meet / Support:** On-demand temporary `tsnet.ListenFunnel` serving signaling + web UI behind a random room token, 6-digit PIN, and Host Approval Gate popup, then upgrading to direct WebRTC P2P.
@@ -178,7 +180,7 @@ make dev-agent   # terminal 1 (127.0.0.1:7443)
 make dev-web     # terminal 2 (http://127.0.0.1:5173, proxies /api to :7443)
 ```
 
-Open `http://127.0.0.1:7443` (or `:5173` during frontend HMR) to inspect the TailAssist Host Dashboard, create rooms with 6-digit PINs, simulate guest join requests, and exercise the Host Approval Gate.
+Open `http://127.0.0.1:7443` (or `:5173` during frontend HMR) to inspect the TailConnect Host Dashboard, create rooms with 6-digit PINs, simulate guest join requests, and exercise the Host Approval Gate.
 
 ### Using meeting and remote session windows
 
@@ -202,14 +204,14 @@ Choose **Return to call** to bring a session forward. Browser guests stay in the
 
 ## Firewall & Tailscale Grants (TCP + UDP)
 
-TailAssist splits control signaling and live desktop media across TCP and UDP:
+TailConnect splits control signaling and live desktop media across TCP and UDP:
 
 - **Signaling & Web UI (TCP):** Private Tailnet HTTPS uses `tcp:443` (with `tcp:80` direct-IP fallback), the local host agent uses `tcp:7443`, opt-in **Direct Network (LAN / VPN TLS)** uses `tcp:7444`, and on-demand Guest Funnel uses `tcp:8443`.
 - **Live Desktop Video, Audio & HID Media (UDP):** WebRTC establishes a peer-to-peer connection over ephemeral **UDP (`udp:*`)** ports between viewer and host. If a restrictive Tailscale ACL or host firewall allows TCP but blocks UDP, the web UI will load normally while live video stays stuck in `connecting` / `ICE: checking`.
 
 ### Scoped Tailscale Grants Example
 
-If your tailnet uses least-privilege `grants` instead of permissive default rules, allow both signaling TCP (`tcp:443`, `tcp:7443`) and ephemeral WebRTC `udp:*` from viewers to TailAssist hosts:
+If your tailnet uses least-privilege `grants` instead of permissive default rules, allow both signaling TCP (`tcp:443`, `tcp:7443`) and ephemeral WebRTC `udp:*` from viewers to TailConnect hosts:
 
 ```json
 {
@@ -227,10 +229,10 @@ If your tailnet uses least-privilege `grants` instead of permissive default rule
 
 ## Zero-Account WAN P2P (Opt-In Tailcat Mode)
 
-For peer-to-peer remote access across home/office NATs **without a Tailscale account, Tailscale Funnel, or router port forwarding**, TailAssist includes opt-in [`tailscale/tailcat`](https://github.com/tailscale/tailcat) transport (WireGuard + `magicsock` NAT hole-punching + DERP bootstrap + embedded host-restricted TURN relay):
+For peer-to-peer remote access across home/office NATs **without a Tailscale account, Tailscale Funnel, or router port forwarding**, TailConnect includes opt-in [`tailscale/tailcat`](https://github.com/tailscale/tailcat) transport (WireGuard + `magicsock` NAT hole-punching + DERP bootstrap + embedded host-restricted TURN relay):
 
-- **Safe for anyone / strangers (default — `Approval required`):** Click **Share P2P Code** on the Home screen (or run `tailassist-agent tailcat on`). Anyone who pastes your `tc…` code into TailAssist's **Join** box knocks in `pending_approval` mode — you click **Allow Control** (1-click approve + auto screen share) or **Admit (View Only)**, and Panic Cut revokes everything instantly.
-- **Unattended self-machines (no Tailscale account needed):** Switch Tailcat to **Unattended (My devices)** (or `tailassist-agent tailcat unattended` / `--tailcat-unattended`). TailAssist persists the machine's WireGuard keypair across restarts so its `tc…` address stays stable, and automatically bookmarks it in **Saved P2P Computers** for 1-click **Remote Access** next time.
+- **Safe for anyone / strangers (default — `Approval required`):** Click **Share P2P Code** on the Home screen (or run `tailassist-agent tailcat on`). Anyone who pastes your `tc…` code into TailConnect's **Join** box knocks in `pending_approval` mode — you click **Allow Control** (1-click approve + auto screen share) or **Admit (View Only)**, and Panic Cut revokes everything instantly.
+- **Unattended self-machines (no Tailscale account needed):** Switch Tailcat to **Unattended (My devices)** (or `tailassist-agent tailcat unattended` / `--tailcat-unattended`). TailConnect persists the machine's WireGuard keypair across restarts so its `tc…` address stays stable, and automatically bookmarks it in **Saved P2P Computers** for 1-click **Remote Access** next time.
 
 ```bash
 # On the host
@@ -239,17 +241,17 @@ tailassist-agent tailcat unattended    # Optional: instant 1-click access for yo
 tailassist-agent tailcat approval      # Switch back to Approval Required (immediately closes unattended rooms)
 tailassist-agent tailcat rotate        # Rotate WireGuard + 256-bit PSK address and revoke prior peers
 
-# On the remote viewer (or just paste tc... into TailAssist Desktop's main Join box — no CLI needed!)
+# On the remote viewer (or just paste tc... into TailConnect Desktop's main Join box — no CLI needed!)
 tailassist-agent connect tc<share-address> --open
 ```
 
 - **Custom DERP relays:** Pass `--derp-map <https-url-or-json-file>` (or `TAILASSIST_TAILCAT_DERP_MAP`) to bootstrap through your own `derper` instead of the default public `tailcat.dev` DERP map.
 - **Startup flags:** Launch either daemon with `--tailcat` (or `TAILASSIST_TAILCAT=1`), plus optional `--tailcat-unattended` (`TAILASSIST_TAILCAT_UNATTENDED=1`).
-- **Note:** Because regular web browsers cannot dial WireGuard UDP natively, Tailcat mode is for **TailAssist-to-TailAssist** (Desktop UI or `tailassist-agent connect`) — use **Guest Browser Funnel** or **Direct Network** for zero-install browser guests.
+- **Note:** Because regular web browsers cannot dial WireGuard UDP natively, Tailcat mode is for **TailConnect-to-TailConnect** (Desktop UI or `tailassist-agent connect`) — use **Guest Browser Funnel** or **Direct Network** for zero-install browser guests.
 
 ## Privacy-First Telemetry & Proof-of-Work Stats
 
-TailAssist includes an auditable, zero-PII telemetry pipeline (`internal/telemetry` + `services/stats-worker`) for verifiable active installs, OS breakdown, and Direct WebRTC P2P percentages:
+TailConnect includes an auditable, zero-PII telemetry pipeline (`internal/telemetry` + `services/stats-worker`) for verifiable active installs, OS breakdown, and Direct WebRTC P2P percentages:
 
 - **Zero PII:** Never collects or logs IPs, Tailscale logins/emails, tailnet names, hostnames, room tokens, clipboard contents, or filenames.
 - **Monthly Rotating Hash:** Derives `SHA256(local_0600_seed + ":" + YYYY-MM)` so there is zero cross-month tracking, locally throttled to at most 1 heartbeat per UTC day.
@@ -263,7 +265,7 @@ See [Telemetry & Public Stats Specification](docs/telemetry.md) for the exact wi
 - [Closed-lid display recovery and operator checks](docs/mac-closed-display.md)
 - [Remote unlock on Linux and Windows](docs/linux-windows-remote-unlock.md)
 - [Remote unlock: type the Mac password on its lock screen, no Screen Sharing](docs/macos-remote-unlock.md)
-- [Unlock your Mac inside TailAssist on Linux with Apple Screen Sharing](docs/mac-remote-unlock.md)
+- [Unlock your Mac inside TailConnect on Linux with Apple Screen Sharing](docs/mac-remote-unlock.md)
 - [Locked-session pointer control and its limits](docs/mac-locked-session.md)
 - [Private server and signed Mac validation results](docs/benchmarks/2026-12-13/server-and-mac.md)
 - [TailAssist 0.2.4 installed on Linux, macOS and Windows](docs/benchmarks/2026-12-13/installed-024.md)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Packages TailAssist for Windows as a portable .zip bundle (with side-by-side
+# Packages TailConnect for Windows as a portable .zip bundle (with side-by-side
 # PerMonitorV2 DPI manifest, .ico icon, and zero-UAC PowerShell installer),
 # plus an NSIS Setup.exe installer when makensis is available.
 #

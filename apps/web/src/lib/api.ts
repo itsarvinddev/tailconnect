@@ -308,7 +308,7 @@ export const api = {
     }
   },
 
-  /** Probes a remote TailAssist host via the local Desktop App's tsnet-aware proxy. */
+  /** Probes a remote TailConnect host via the local Desktop App's tsnet-aware proxy. */
   probeRemoteHost: (target: string): Promise<RemoteProbeResponse> =>
     requestJSON<RemoteProbeResponse>(
       `/api/remote/probe?target=${encodeURIComponent(target)}`,

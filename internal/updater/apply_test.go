@@ -23,7 +23,7 @@ import (
 
 // The package's native test executable also acts as a real detached helper and
 // successor. This exercises process inheritance and readiness without touching
-// an actual TailAssist installation or downloading any external executable.
+// an actual TailConnect installation or downloading any external executable.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "--plan" {
 		if os.Getenv("TAILASSIST_UPDATER_TEST_HANG_HELPER") == "1" {
@@ -290,14 +290,63 @@ func TestBundledRestartPreservesOriginalProcessAndArguments(t *testing.T) {
 		{name: "direct desktop arguments", main: "tailassist-desktop", args: []string{"--no-open", "--addr", "127.0.0.1:9913"}, executable: "tailassist-desktop", wantArgs: []string{"--no-open", "--addr", "127.0.0.1:9913"}},
 		{name: "native desktop shell", main: "tailassist-desktop", native: true, args: []string{"--no-open"}, executable: "TailAssist"},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			install := t.TempDir()
-			cmd := restartCommand(applyPlan{Bundle: true, NativeShell: test.native, InstallDir: install, MainName: test.main, RestartArgs: test.args})
-			wantPath := filepath.Join(install, "TailAssist.app", "Contents", "MacOS", test.executable)
-			if cmd.Path != wantPath || !reflect.DeepEqual(cmd.Args[1:], append([]string{}, test.wantArgs...)) {
-				t.Fatalf("restart lost original process/arguments: %s %q", cmd.Path, cmd.Args)
-			}
-		})
+		for _, name := range []string{"TailConnect.app", "TailAssist.app"} {
+			t.Run(name+"/"+test.name, func(t *testing.T) {
+				install := t.TempDir()
+				cmd := restartCommand(applyPlan{Bundle: true, Targets: []string{name}, NativeShell: test.native, InstallDir: install, MainName: test.main, RestartArgs: test.args})
+				wantPath := filepath.Join(install, name, "Contents", "MacOS", test.executable)
+				if cmd.Path != wantPath || !reflect.DeepEqual(cmd.Args[1:], append([]string{}, test.wantArgs...)) {
+					t.Fatalf("restart lost original process/arguments: %s %q", cmd.Path, cmd.Args)
+				}
+			})
+		}
+	}
+}
+
+func TestStageMacBundlePreservesInstallName(t *testing.T) {
+	names := []string{"TailConnect.app", "TailAssist.app"}
+	for _, from := range names {
+		for _, to := range names {
+			t.Run(from+" to "+to, func(t *testing.T) {
+				payload := t.TempDir()
+				if err := os.Mkdir(filepath.Join(payload, from), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(payload, from, "marker"), []byte("signed bytes"), 0644); err != nil {
+					t.Fatal(err)
+				}
+				if err := stageMacBundle(payload, []string{to}); err != nil {
+					t.Fatal(err)
+				}
+				if files, err := os.ReadDir(payload); err != nil || len(files) != 1 || files[0].Name() != to {
+					t.Fatalf("wrong bundle after staging: %v, err=%v", files, err)
+				}
+				if data, err := os.ReadFile(filepath.Join(payload, to, "marker")); err != nil || string(data) != "signed bytes" {
+					t.Fatalf("staged bundle content changed: %q, err=%v", data, err)
+				}
+			})
+		}
+	}
+}
+
+func TestStageMacBundleRejectsInvalidTargets(t *testing.T) {
+	payload := t.TempDir()
+	if err := stageMacBundle(payload, []string{"TailConnect.app"}); err == nil {
+		t.Fatal("accepted missing bundle")
+	}
+	if err := os.Mkdir(filepath.Join(payload, "TailAssist.app"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, targets := range [][]string{nil, {"Other.app"}, {"../TailConnect.app"}, {"TailConnect.app", "TailAssist.app"}} {
+		if err := stageMacBundle(payload, targets); err == nil {
+			t.Fatalf("accepted invalid bundle target %q", targets)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(payload, "TailConnect.app"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageMacBundle(payload, []string{"TailConnect.app"}); err == nil {
+		t.Fatal("accepted ambiguous update with two bundles")
 	}
 }
 

@@ -86,7 +86,7 @@ func platformSupported() bool { return true }
 
 func platformInhibit(ctx context.Context, reason string) (Inhibitor, error) {
 	if reason == "" {
-		reason = "Active TailAssist remote desktop session"
+		reason = "Active TailConnect remote desktop session"
 	}
 
 	// Preferred path: logind's Inhibit over the system bus. It covers both
@@ -102,7 +102,7 @@ func platformInhibit(ctx context.Context, reason string) (Inhibitor, error) {
 					"org.freedesktop.login1.Manager.Inhibit",
 					0,
 					"idle:sleep",
-					"TailAssist",
+					"TailConnect",
 					reason,
 					"block",
 				)
@@ -131,7 +131,7 @@ func platformInhibit(ctx context.Context, reason string) (Inhibitor, error) {
 	cmd := exec.Command(
 		bin,
 		"--what=idle:sleep",
-		"--who=TailAssist",
+		"--who=TailConnect",
 		"--why="+reason,
 		"--mode=block",
 		"sleep", "infinity",

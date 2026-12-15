@@ -14,7 +14,7 @@ import (
 const (
 	windowsBackendName     = "windows-curtain"
 	windowsUnsupportedHint = "Privacy screen requires Windows 10 2004 or newer with WDA_EXCLUDEFROMCAPTURE support"
-	windowsCurtainNotice   = "TailAssist Privacy Screen Active — Press Ctrl+Alt+Shift+Backspace or disconnect to restore"
+	windowsCurtainNotice   = "TailConnect Privacy Screen Active — Press Ctrl+Alt+Shift+Backspace or disconnect to restore"
 
 	wsPopup          = 0x80000000
 	wsExTopmost      = 0x00000008
@@ -321,7 +321,7 @@ func runWindowsCurtainThread(startCh chan<- startResult, done chan struct{}) {
 		startCh <- startResult{err: err}
 		return
 	}
-	windowTitle, err := syscall.UTF16PtrFromString("TailAssist Privacy Screen")
+	windowTitle, err := syscall.UTF16PtrFromString("TailConnect Privacy Screen")
 	if err != nil {
 		startCh <- startResult{err: err}
 		return

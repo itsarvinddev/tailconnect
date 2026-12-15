@@ -1,12 +1,12 @@
 ---
 
 name: tailassist
-description: Autonomously install, configure networking, start, inspect, and troubleshoot the TailAssist remote desktop + Meet host via its plain-text CLI.
+description: Autonomously install, configure networking, start, inspect, and troubleshoot the TailConnect remote desktop + Meet host via its plain-text CLI.
 ---
 
-# TailAssist Agent Skill
+# TailConnect Agent Skill
 
-TailAssist is an open-source (Apache-2.0, `https://github.com/itsarvinddev/tailassist`) serverless remote desktop and integrated Meet host. Each machine runs one self-contained binary that brings its own Tailscale node (`tsnet`), WebRTC media engine (1-on-1 or a 3–6 person Mini-SFU), and an embedded web UI, so viewers open a URL in any browser with no viewer app, no relay account, and no port forwarding.
+TailConnect is an open-source (Apache-2.0, `https://github.com/itsarvinddev/tailassist`) serverless remote desktop and integrated Meet host. Each machine runs one self-contained binary that brings its own Tailscale node (`tsnet`), WebRTC media engine (1-on-1 or a 3–6 person Mini-SFU), and an embedded web UI, so viewers open a URL in any browser with no viewer app, no relay account, and no port forwarding.
 
 Supported hosts: Linux (Wayland PipeWire + X11), macOS, Windows.
 
@@ -14,7 +14,7 @@ Supported hosts: Linux (Wayland PipeWire + X11), macOS, Windows.
 
 - **Reply in the user's language.**
 - **Be fully agentic.** Install, configure, verify, and troubleshoot without stopping to ask, except for account login, OS permission prompts, or a genuine network choice.
-- **Explain simply when needed.** TailAssist has no relay server: remote access outside the LAN uses the user's own private Tailscale "virtual LAN cable".
+- **Explain simply when needed.** TailConnect has no relay server: remote access outside the LAN uses the user's own private Tailscale "virtual LAN cable".
 
 ## 1. Network choice
 
@@ -69,7 +69,7 @@ tailassist-agent wake <peer|mac> [--broadcast <ip>]
 tailassist-agent update                      # report an available release
 ```
 
-`wake` accepts a tailnet peer name or a `XX:XX:XX:XX:XX:XX` MAC. When the target is not on a LAN this host can reach, the packet is relayed through an online TailAssist peer that is on that segment.
+`wake` accepts a tailnet peer name or a `XX:XX:XX:XX:XX:XX` MAC. When the target is not on a LAN this host can reach, the packet is relayed through an online TailConnect peer that is on that segment.
 
 ### Optional services, displays and updates
 
@@ -102,11 +102,11 @@ See [Mac helper details](docs/macos-remote-unlock.md) and
 - **Page loads but ICE stalls at `checking`.** The web UI and signaling use TCP, while WebRTC media uses ephemeral peer-to-peer UDP. Allow both from viewer to host.
 - **Private tailnet rooms stay on the tunnel.** In `private_tailnet` mode the host only advertises Tailscale addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) and refuses non-tailnet remote candidates. `guest_funnel` rooms deliberately keep public candidates so internet viewers can connect.
 - **Fix order:** proxy/TUN/VPN conflicts (bypass `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, UDP `41641`) → IPv6 → router UPnP/NAT-PMP.
-- **Network safety.** Ask before changing firewall, proxy, VPN, or router settings. Scope firewall rules to the TailAssist binary and the required ports. Change one setting at a time and revert immediately if connectivity or an existing VPN breaks.
+- **Network safety.** Ask before changing firewall, proxy, VPN, or router settings. Scope firewall rules to the TailConnect binary and the required ports. Change one setting at a time and revert immediately if connectivity or an existing VPN breaks.
 - **Capture and input.** `status` prints the capture and input hints when a subsystem is not ready (for example `/dev/uinput` write access on Linux, or Screen Recording / Accessibility on macOS).
 
 ## 6. Escalating suspected code bugs
 
-1. Prepare a **redacted** report: reproduction steps, a minimal test case, exact error text, OS/arch, TailAssist version, viewer device/browser, `tailassist-agent status` output, and the desired behaviour. Never include code patches.
+1. Prepare a **redacted** report: reproduction steps, a minimal test case, exact error text, OS/arch, TailConnect version, viewer device/browser, `tailassist-agent status` output, and the desired behaviour. Never include code patches.
 2. **Always redact** private/LAN/public IPs, tailnet DNS names, emails, room tokens, and 6-digit PINs as `<redacted>`.
 3. Check `https://github.com/itsarvinddev/tailassist/issues` for an existing report before opening a new one.

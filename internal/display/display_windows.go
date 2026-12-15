@@ -58,7 +58,7 @@ func (b *windowsBackend) status(ctx context.Context) (Status, error) {
 	installed := vddCommand(ctx, "PING", true) == nil
 	s := Status{Backend: "win32", CanSetMode: true, CanInstallDriver: !installed, DriverInstalled: installed, CanCreate: installed && b.ownedID == "", Hint: "Virtual output creation requires the optional signed Virtual Display Driver. Installation asks for Windows administrator consent.", Displays: []Display{}}
 	if installed {
-		s.Hint = "Signed virtual driver available. TailAssist manages one output and restores the original driver output count when it closes."
+		s.Hint = "Signed virtual driver available. TailConnect manages one output and restores the original driver output count when it closes."
 	}
 	for i := uint32(0); i < 64; i++ {
 		if err := ctx.Err(); err != nil {
@@ -124,7 +124,7 @@ func (b *windowsBackend) status(ctx context.Context) (Status, error) {
 		s.Hint = "Driver output ownership cannot be verified. Use its official manager to inspect disabled outputs/configuration before creating another display."
 	}
 	if b.pending {
-		s.Hint = "Driver output creation was not confirmed. Inspect the output count in its official manager; TailAssist preserved the unknown topology."
+		s.Hint = "Driver output creation was not confirmed. Inspect the output count in its official manager; TailConnect preserved the unknown topology."
 	}
 	if s.DriverInstalled && !installed {
 		s.Hint = "Virtual Display Driver is installed but its trusted control pipe is unavailable. Restart Windows or repair it through the official driver manager."

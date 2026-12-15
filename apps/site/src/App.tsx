@@ -86,7 +86,7 @@ function Downloads({ version }: { version: string }) {
   const href = (suffix: string) => `/downloads/${filename(version, suffix)}`;
   return (
     <>
-      <h2 id="get-heading">Download TailAssist</h2>
+      <h2 id="get-heading">Download TailConnect</h2>
       <p>Version {version} · Install on your computer. Guests can join from a browser.</p>
       <div className="downloads">
         {platforms.map(({ name, details, files }) => {
@@ -104,7 +104,7 @@ function Downloads({ version }: { version: string }) {
                   className="action"
                   download
                   href={href(suffix)}
-                  aria-label={`Download TailAssist for ${name}, ${arch} ${format}`}
+                  aria-label={`Download TailConnect for ${name}, ${arch} ${format}`}
                 >
                   <Download size={18} aria-hidden />
                   {arch}
@@ -149,16 +149,16 @@ function Closing({ releaseUrl, downloadVersion, onDemo }: SiteProps & { onDemo: 
         ) : (
           <>
             <h2 id="get-heading">
-              {releaseUrl ? 'Get TailAssist' : 'TailAssist is in private preview.'}
+              {releaseUrl ? 'Get TailConnect' : 'TailConnect is in private preview.'}
             </h2>
             <p>
               {releaseUrl
-                ? 'Run TailAssist on macOS, Windows or Linux. Guests can join in a browser.'
+                ? 'Run TailConnect on macOS, Windows or Linux. Guests can join in a browser.'
                 : 'Public downloads aren’t available yet. If someone has invited you to a session, open their link in your browser to join.'}
             </p>
             {releaseUrl ? (
               <a href={releaseUrl} className="action secondary">
-                Get TailAssist <ArrowUpRight size={20} />
+                Get TailConnect <ArrowUpRight size={20} />
               </a>
             ) : (
               <button type="button" className="action secondary" onClick={onDemo}>

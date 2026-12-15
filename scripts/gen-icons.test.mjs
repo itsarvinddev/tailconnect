@@ -23,6 +23,25 @@ function assertPng(png, size, options) {
   assert.ok(pixels(png).equals(pixels(renderPng(size, options))), `stale ${size}px artwork`);
 }
 
+test('Pointer T has the same app name on desktop, web and the public site', () => {
+  const manifest = JSON.parse(asset('web/public/manifest.webmanifest').toString());
+  assert.equal(manifest.short_name, 'TailConnect');
+  assert.match(manifest.name, /^TailConnect\b/);
+  assert.match(renderSvg(), /aria-label="TailConnect"/);
+  for (const app of ['web', 'site']) {
+    assert.match(asset(`${app}/index.html`).toString(), /<title>TailConnect\b/);
+  }
+  assert.match(asset('desktop/build/linux/tailassist.desktop').toString(), /^Name=TailConnect$/m);
+  assert.match(
+    asset('desktop/build/darwin/Info.plist').toString(),
+    /<key>CFBundleDisplayName<\/key>\s*<string>TailConnect<\/string>/,
+  );
+  assert.match(
+    asset('desktop/build/windows/tailassist.manifest').toString(),
+    /<description>TailConnect\b/,
+  );
+});
+
 test('desktop, web and site ship the canonical Pointer T vectors', () => {
   const icon = renderSvg();
   const favicon = renderSvg({ compact: true });

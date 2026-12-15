@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Signs /Applications/TailAssist.app locally on macOS with an installed
+# Signs /Applications/TailConnect.app locally on macOS with an installed
 # Apple Development or Developer ID Application certificate so macOS TCC
 # Accessibility & Screen Recording permissions match cleanly and persist
 # across future rebuilds (unlike ad-hoc signatures whose CDHash changes).
 #
-# Usage: ./scripts/sign-macos-local.sh [/Applications/TailAssist.app] [identity]
-APP_PATH="${1:-/Applications/TailAssist.app}"
+# Usage: ./scripts/sign-macos-local.sh [/Applications/TailConnect.app] [identity]
+APP_PATH="${1:-/Applications/TailConnect.app}"
+if [ -z "${1:-}" ] && [ ! -d "$APP_PATH" ] && [ -d /Applications/TailAssist.app ]; then
+  APP_PATH=/Applications/TailAssist.app
+fi
 APP_PATH="${APP_PATH%/}"
 IDENTITY="${2:-}"
 
@@ -49,4 +52,4 @@ done
 codesign --force --sign "$IDENTITY" "$APP_PATH"
 codesign --verify --deep --strict "$APP_PATH"
 codesign -dvv "$APP_PATH" 2>&1 | grep -E "Identifier=|Authority=|TeamIdentifier=" || true
-echo "==> Done! Launch TailAssist.app; macOS Accessibility & Screen Recording permissions will now persist across updates."
+echo "==> Done! Launch $APP_PATH. macOS Accessibility & Screen Recording permissions will now persist across updates."

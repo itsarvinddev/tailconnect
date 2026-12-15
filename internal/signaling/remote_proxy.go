@@ -529,13 +529,13 @@ func formatRemoteDialError(scheme, targetHost, hostOnly string, useTsnet bool, d
 
 	if isForeignTSNet && isDNSNotFoundError(dialErr) {
 		return fmt.Sprintf(
-			"Cannot reach %s — it belongs to a different Tailscale account and does not have Public Guest Funnel active yet (or shared with your account). Ask the host to enable Public Invite (Funnel) in TailAssist and wait a few seconds before retrying.",
+			"Cannot reach %s — it belongs to a different Tailscale account and does not have Public Guest Funnel active yet (or shared with your account). Ask the host to enable Public Invite (Funnel) in TailConnect and wait a few seconds before retrying.",
 			hostOnly,
 		)
 	}
 	if isForeignTSNet {
 		return fmt.Sprintf(
-			"Could not connect to %s (%v). Make sure TailAssist is open on the host and Public Invite (Funnel) is enabled.",
+			"Could not connect to %s (%v). Make sure TailConnect is open on the host and Public Invite (Funnel) is enabled.",
 			targetHost,
 			dialErr,
 		)
@@ -704,7 +704,7 @@ func (s *Server) newRemoteProxyTransport(useTsnet bool, dialIP, tlsServerName, h
 //	/api/remote/{scheme}/{target}/api/{rest...}
 //
 // It proxies both HTTP REST calls and WebSocket upgrades (Go stdlib
-// ReverseProxy natively handles 101 Switching Protocols) to a remote TailAssist
+// ReverseProxy natively handles 101 Switching Protocols) to a remote TailConnect
 // host, dialing directly via embedded tsnet when targeting a tailnet peer so
 // Desktop App <-> Desktop App works even without system Tailscale or DNS.
 func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
@@ -722,7 +722,7 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if isSelfProxyTarget(targetHost, hostOnly, r.Host) {
-		writeError(w, http.StatusForbidden, "self_proxy_blocked", "remote proxy cannot target the local TailAssist instance")
+		writeError(w, http.StatusForbidden, "self_proxy_blocked", "remote proxy cannot target the local TailConnect instance")
 		return
 	}
 	rest := strings.TrimPrefix(r.PathValue("rest"), "/")
@@ -732,7 +732,7 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	cleanPath := path.Clean("/" + rest)
 	if !strings.HasPrefix(cleanPath, "/api/") && cleanPath != "/api" {
-		writeError(w, http.StatusForbidden, "remote_path_restricted", "remote proxy only forwards TailAssist /api/ endpoints")
+		writeError(w, http.StatusForbidden, "remote_path_restricted", "remote proxy only forwards TailConnect /api/ endpoints")
 		return
 	}
 	if isBlockedRemoteProxyPath(cleanPath) {
@@ -800,7 +800,7 @@ type remoteProbeResponse struct {
 	Error       string         `json:"error,omitempty"`
 }
 
-// handleRemoteProbe checks reachability of a remote TailAssist host from the
+// handleRemoteProbe checks reachability of a remote TailConnect host from the
 // local Desktop App (trying HTTPS first, then falling back to HTTP :80 for
 // Tailscale direct-IP peers) and returns the ready-to-use /api/remote/... prefix.
 func (s *Server) handleRemoteProbe(w http.ResponseWriter, r *http.Request) {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * TailAssist Live End-to-End Browser <-> Real Go Daemon Verification
+ * TailConnect Live End-to-End Browser <-> Real Go Daemon Verification
  *
  * Zero external dependencies: boots the real compiled `bin/tailassist-agent`
  * daemon in an isolated temp data directory on an ephemeral loopback port,
@@ -277,14 +277,14 @@ async function verifyDiagnostics(cdp) {
     true,
   );
   await wait(
-    `document.querySelector('aside textarea[readonly]')?.value.includes('TailAssist connection diagnostic')`,
+    `document.querySelector('aside textarea[readonly]')?.value.includes('TailConnect connection diagnostic')`,
     'manual copy when clipboard is unavailable',
   );
   await cdp.evalJS('delete navigator.clipboard');
   await cdp.evalJS(`document.querySelector('aside button[aria-label="Close"]').click()`, true);
 }
 
-// The presenter can be sharing the TailAssist window itself. Check both
+// The presenter can be sharing the TailConnect window itself. Check both
 // rendered toolbars and hit-test where the presenter controls would appear.
 async function verifySharedControls(presenter, viewer) {
   const dock = 'document.querySelector("[role=toolbar]")';
@@ -1080,6 +1080,7 @@ async function main() {
       15000,
       'host dashboard render',
     );
+    assert(hostRendered.includes('TailConnect'), `unexpected dashboard title: ${hostRendered}`);
     assert(hostExceptions.length === 0, `host page exceptions: ${hostExceptions.join('; ')}`);
 
     // 4. Create a room on the live daemon
@@ -1346,7 +1347,7 @@ async function main() {
 
     // 9. Live File Transfer round-trip (offer -> upload -> auto-finalize SHA-256 -> download)
     const fileBytes = Buffer.from(
-      'TailAssist Live E2E Verified File Content\n'.repeat(32768),
+      'TailConnect Live E2E Verified File Content\n'.repeat(32768),
       'utf8',
     );
     const fileHash = createHash('sha256').update(fileBytes).digest('hex');

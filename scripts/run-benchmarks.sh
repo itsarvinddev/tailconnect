@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Runs TailAssist's full Go critical-path benchmark suite (benchstat-compatible)
+# Runs TailConnect's full Go critical-path benchmark suite (benchstat-compatible)
 # and the headless Chromium CDP frame-budget & AudioContext profiler.
 #
 # Usage:

@@ -51,7 +51,7 @@ static NSDictionary *DisplayInfo(CGDirectDisplayID display) {
   NSDictionary *info=ModeInfo(mode);
   if(![modes containsObject:info])[modes addObject:info];
  }CFRelease(all);}
- NSDictionary *result=@{@"id":key,@"name":[NSString stringWithFormat:@"%@ %u",owned[key]?@"TailAssist virtual display":@"Display",display],@"virtual":@((BOOL)(owned[key]!=nil)),@"current":current?ModeInfo(current):@{},@"modes":modes};
+ NSDictionary *result=@{@"id":key,@"name":[NSString stringWithFormat:@"%@ %u",owned[key]?@"TailConnect virtual display":@"Display",display],@"virtual":@((BOOL)(owned[key]!=nil)),@"current":current?ModeInfo(current):@{},@"modes":modes};
  if(current)CGDisplayModeRelease(current);return result;
 }
 static NSArray *Displays(void){
@@ -88,9 +88,9 @@ static NSString *ActivateMode(CGDirectDisplayID display,NSUInteger w,NSUInteger 
 static NSString *HandleDisplayRequest(NSDictionary *request,id *data) {
  NSString *action=request[@"action"];NSString *key=request[@"id"];
  if([action isEqual:@"status"]){
-  *data=@{@"backend":@"coregraphics",@"can_create":@(Available()),@"can_set_mode":@YES,@"hint":Available()?@"Virtual displays last while TailAssist is running. macOS private display APIs may vary between OS versions.":@"Virtual display APIs are unavailable on this macOS version.",@"displays":Displays()};return nil;
+  *data=@{@"backend":@"coregraphics",@"can_create":@(Available()),@"can_set_mode":@YES,@"hint":Available()?@"Virtual displays last while TailConnect is running. macOS private display APIs may vary between OS versions.":@"Virtual display APIs are unavailable on this macOS version.",@"displays":Displays()};return nil;
  }
- if([action isEqual:@"remove"]){if(!owned[key])return @"Only virtual displays created by this TailAssist process can be removed.";[owned removeObjectForKey:key];*data=@{};return nil;}
+ if([action isEqual:@"remove"]){if(!owned[key])return @"Only virtual displays created by this TailConnect process can be removed.";[owned removeObjectForKey:key];*data=@{};return nil;}
  NSDictionary *mode=request[@"mode"];
  if(![mode isKindOfClass:[NSDictionary class]])return @"Invalid display mode.";
  NSUInteger w=[mode[@"width"] unsignedIntegerValue],h=[mode[@"height"] unsignedIntegerValue];
@@ -100,9 +100,9 @@ static NSString *HandleDisplayRequest(NSDictionary *request,id *data) {
  if(w*scale>8192||h*scale>8192)return @"Invalid display mode.";
  if([action isEqual:@"create"]){
   if(!Available())return @"Virtual display APIs are unavailable on this macOS version.";
-  if(owned.count>=4)return @"At most four TailAssist virtual displays may be active.";
+  if(owned.count>=4)return @"At most four TailConnect virtual displays may be active.";
   TAVirtualDescriptor *desc=(id)[[NSClassFromString(@"CGVirtualDisplayDescriptor") alloc] init];
-  desc.name=@"TailAssist Virtual Display";desc.maxPixelsWide=(unsigned int)(w*scale);desc.maxPixelsHigh=(unsigned int)(h*scale);
+  desc.name=@"TailConnect Virtual Display";desc.maxPixelsWide=(unsigned int)(w*scale);desc.maxPixelsHigh=(unsigned int)(h*scale);
   desc.sizeInMillimeters=CGSizeMake(w*25.4/110.0,h*25.4/110.0);
   desc.whitePoint=CGPointMake(0.3127,0.3290);desc.redPrimary=CGPointMake(0.64,0.33);desc.greenPrimary=CGPointMake(0.30,0.60);desc.bluePrimary=CGPointMake(0.15,0.06);
   desc.vendorID=0x5441;desc.productID=arc4random_uniform(65534)+1;desc.serialNum=arc4random_uniform(UINT32_MAX-1)+1;

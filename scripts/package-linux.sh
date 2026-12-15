@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Packages TailAssist for Linux as a portable .tar.gz bundle AND a Debian .deb
+# Packages TailConnect for Linux as a portable .tar.gz bundle AND a Debian .deb
 # package (when dpkg-deb is installed) with .desktop launcher, icons, uinput
 # udev rule, and systemd --user agent service.
 #
@@ -80,10 +80,10 @@ Version: ${DEB_VERSION}
 Section: net
 Priority: optional
 Architecture: ${ARCH}
-Maintainer: TailAssist Maintainers <maintainers@tailassist.dev>
+Maintainer: TailConnect Maintainers <maintainers@tailassist.dev>
 Recommends: gstreamer1.0-tools, gstreamer1.0-pipewire, gstreamer1.0-plugins-good, gstreamer1.0-libav, python3-gi, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, ffmpeg, wireplumber, wl-clipboard
-Description: Serverless, zero-CLI remote desktop and Meet over Tailscale + WebRTC
- TailAssist embeds Tailscale (tsnet) and Pion WebRTC into a single binary for
+Description: TailConnect remote desktop and meetings over Tailscale and WebRTC
+ TailConnect embeds Tailscale (tsnet) and Pion WebRTC into a single binary for
  private tailnet and guest Funnel remote desktop support, group voice/video
  Meet, chat, clipboard sync, and resumable SHA-256 file transfers.
 EOF

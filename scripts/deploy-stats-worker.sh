@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# TailAssist Cloudflare stats-worker preflight & deployment helper.
+# TailConnect Cloudflare stats-worker preflight & deployment helper.
 # Usage:
 #   ./scripts/deploy-stats-worker.sh --dry-run   # Validate tests, types, and config without deploying
 #   ./scripts/deploy-stats-worker.sh             # Run checks, migrate D1 schema, and deploy to Cloudflare

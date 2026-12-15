@@ -10,16 +10,16 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { TailAssistLogo } from '../../web/src/components/BrandLogo';
+import { BrandLogo } from '../../web/src/components/BrandLogo';
 
 export type Computer = 'Home PC' | 'Work Mac';
 type LaunchDemo = (computer: Computer) => void;
 
 export function Brand() {
   return (
-    <a href="#home" className="brand" aria-label="TailAssist home">
-      <TailAssistLogo size={42} />
-      TailAssist
+    <a href="#home" className="brand" aria-label="TailConnect home">
+      <BrandLogo size={42} decorative />
+      TailConnect
     </a>
   );
 }
@@ -97,7 +97,7 @@ export function Header({ releaseUrl, downloads }: { releaseUrl?: string; downloa
             </>
           ) : releaseUrl ? (
             <>
-              Get TailAssist <ArrowUpRight size={19} />
+              Get TailConnect <ArrowUpRight size={19} />
             </>
           ) : (
             <>

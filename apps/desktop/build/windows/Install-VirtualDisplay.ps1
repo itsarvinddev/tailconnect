@@ -243,7 +243,7 @@ public static class TailAssistDriverCatalogVerifier {
     return @($hw | Where-Object { $_ -match '(^|\\)MttVDD$' }).Count -gt 0
   })
   if ($Installed.Count -gt 0) {
-    throw 'A Virtual Display Driver is already installed. Use its official manager to update it; TailAssist will not replace another driver installation.'
+    throw 'A Virtual Display Driver is already installed. Use its official manager to update it; TailConnect will not replace another driver installation.'
   }
   # Windows requires publisher trust for this community-signed UMDF package.
   # Trust only the verified leaf signer, never certificate roots/intermediates.
@@ -292,7 +292,7 @@ public static class TailAssistDriverCatalogVerifier {
   if ($Process.ExitCode -ne 0 -and $Process.ExitCode -ne 3010) {
     throw "Official driver installer failed (exit $($Process.ExitCode))."
   }
-  Write-Host 'Signed Virtual Display Driver installed. Restart Windows if requested, then create a display in TailAssist.'
+  Write-Host 'Signed Virtual Display Driver installed. Restart Windows if requested, then create a display in TailConnect.'
 } catch {
   $InstallFailure = $_
   try {

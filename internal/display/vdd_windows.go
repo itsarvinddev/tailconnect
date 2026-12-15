@@ -128,7 +128,7 @@ func (b *windowsBackend) createVDD(ctx context.Context, m Mode) (Display, error)
 		return Display{}, fmt.Errorf("%w: Windows virtual displays use scale 1", ErrUnsupported)
 	}
 	if b.ownedID != "" || b.pending {
-		return Display{}, fmt.Errorf("%w: TailAssist already owns a virtual display", ErrInvalid)
+		return Display{}, fmt.Errorf("%w: TailConnect already owns a virtual display", ErrInvalid)
 	}
 	before, e := b.status(ctx)
 	if e != nil {
@@ -224,7 +224,7 @@ func (b *windowsBackend) removeVDD(ctx context.Context, id string) error {
 		return e
 	}
 	if configured != b.baseCount+1 || countVDD(s) != b.baseCount+1 || virtualTopology(s) != b.ownedTopology {
-		return errors.New("virtual output topology changed outside TailAssist; refusing to remove another application's display")
+		return errors.New("virtual output topology changed outside TailConnect; refusing to remove another application's display")
 	}
 	if e = vddCommand(ctx, "SETDISPLAYCOUNT "+strconv.Itoa(b.baseCount), false); e != nil {
 		return e

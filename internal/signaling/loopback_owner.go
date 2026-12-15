@@ -19,6 +19,6 @@ func requireLoopbackOwner(w http.ResponseWriter, r *http.Request) bool {
 	if loopbackOwner(r) {
 		return true
 	}
-	writeError(w, http.StatusForbidden, "local_owner_required", "TailAssist could not verify that this connection came from the same user account. Open the dashboard from the account running TailAssist.")
+	writeError(w, http.StatusForbidden, "local_owner_required", "TailConnect could not verify that this connection came from the same user account. Open the dashboard from the account running TailConnect.")
 	return false
 }

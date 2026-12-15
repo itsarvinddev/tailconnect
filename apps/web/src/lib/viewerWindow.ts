@@ -56,5 +56,5 @@ export function findViewerPeer(peers: TailnetPeer[], target: string): TailnetPee
 }
 
 export function viewerDocumentTitle(label: string): string {
-  return `${label} · TailAssist`;
+  return `${label} · TailConnect`;
 }

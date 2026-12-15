@@ -5,7 +5,8 @@
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleDisplayName</key>
-  <string>TailAssist</string>
+  <string>TailConnect</string>
+  <!-- Released updaters relaunch this executable by name. -->
   <key>CFBundleExecutable</key>
   <string>TailAssist</string>
   <key>CFBundleIconFile</key>
@@ -15,7 +16,7 @@
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>TailAssist</string>
+  <string>TailConnect</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -27,12 +28,12 @@
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSScreenCaptureUsageDescription</key>
-  <string>TailAssist requires Screen and System Audio Recording permission to stream your selected display to approved Tailnet or Guest Meet peers.</string>
+  <string>TailConnect requires Screen and System Audio Recording permission to stream your selected display to approved Tailnet or Guest Meet peers.</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>TailAssist uses your microphone during integrated Meet voice sessions when you unmute.</string>
+  <string>TailConnect uses your microphone during integrated Meet voice sessions when you unmute.</string>
   <key>NSCameraUsageDescription</key>
-  <string>TailAssist uses your camera during integrated Meet video sessions when you enable video.</string>
+  <string>TailConnect uses your camera during integrated Meet video sessions when you enable video.</string>
   <key>NSAppleEventsUsageDescription</key>
-  <string>TailAssist requests Accessibility permission only when you explicitly grant remote mouse/keyboard control to an approved peer.</string>
+  <string>TailConnect requests Accessibility permission only when you explicitly grant remote mouse/keyboard control to an approved peer.</string>
 </dict>
 </plist>

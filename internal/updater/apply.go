@@ -144,7 +144,7 @@ func (a *Applier) discover() error {
 		ext = ".exe"
 	}
 	if a.mainName != "tailassist-agent"+ext && a.mainName != "tailassist-desktop"+ext {
-		return errors.New("run the packaged TailAssist application to enable automatic installation")
+		return errors.New("run the packaged TailConnect application to enable automatic installation")
 	}
 	a.installDir = filepath.Dir(executable)
 	if runtime.GOOS == "darwin" {
@@ -152,10 +152,10 @@ func (a *Applier) discover() error {
 			return errors.New("restart the updated native shell before enabling automatic installation")
 		}
 		if filepath.Base(a.installDir) != "MacOS" || filepath.Base(filepath.Dir(a.installDir)) != "Contents" {
-			return errors.New("automatic macOS updates require the signed TailAssist.app bundle")
+			return errors.New("automatic macOS updates require the signed TailConnect.app bundle")
 		}
 		a.bundle = filepath.Dir(filepath.Dir(a.installDir))
-		if filepath.Base(a.bundle) != "TailAssist.app" {
+		if !isMacBundleName(filepath.Base(a.bundle)) {
 			return errors.New("unexpected macOS app bundle name")
 		}
 		a.installDir = filepath.Dir(a.bundle)
@@ -268,6 +268,9 @@ func (a *Applier) StageAndSchedule(ctx context.Context, expectedVersion string) 
 		return result, fmt.Errorf("update extraction failed: %w", err)
 	}
 	plan := applyPlan{Schema: 1, Version: expectedVersion, Platform: runtime.GOOS, Architecture: runtime.GOARCH, InstallDir: a.installDir, Bundle: a.bundle != "", MainName: a.mainName, RestartArgs: append([]string(nil), a.cfg.RestartArgs...), ArtifactSHA256: artifact.Result.ArtifactSHA256}
+	if plan.Bundle {
+		plan.Targets = []string{filepath.Base(a.bundle)}
+	}
 	plan.NativeShell = plan.Bundle && a.mainName == "tailassist-desktop" && os.Getenv("TAILASSIST_DARWIN_OVERLAY_SOCK") != "" && len(os.Getenv("TAILASSIST_NATIVE_UPDATE_NONCE")) >= 32 && len(os.Getenv("TAILASSIST_NATIVE_UPDATE_NONCE")) <= 128
 	if err = preparePlan(ctx, payload, &plan); err != nil {
 		return result, fmt.Errorf("update preflight failed: %w", err)

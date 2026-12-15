@@ -194,7 +194,7 @@ func (h *hostWindow) createFrame(class *uint16) bool {
 	}
 	s := h.start
 	const wsClipChildren = 0x02000000
-	h.hwnd, _, _ = user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(winString("TailAssist"))),
+	h.hwnd, _, _ = user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(winString("TailConnect"))),
 		wsOverlappedWindow|wsClipChildren, uintptr(s.X), uintptr(s.Y), uintptr(s.Width), uintptr(s.Height), 0, 0, wc.Instance, 0)
 	return h.hwnd != 0
 }
@@ -405,7 +405,7 @@ func (h *hostWindow) bringToFront() {
 	h.focusWebView()
 }
 
-// allowForegroundHandoff lets another TailAssist window take the foreground
+// allowForegroundHandoff lets another TailConnect window take the foreground
 // next: the page asks just before it tells that window to come forward.
 func (h *hostWindow) allowForegroundHandoff() {
 	const asfwAny = ^uintptr(0) // ASFW_ANY

@@ -22,7 +22,7 @@ const groups = [
   {
     title: 'Connection options',
     icon: Cable,
-    copy: 'Connect through built-in Tailscale, a direct HTTPS link on a LAN or VPN, or an account-free Tailcat code between two TailAssist apps. Rotate links and codes when access changes. Temporary browser invites also work by QR code.',
+    copy: 'Connect through built-in Tailscale, a direct HTTPS link on a LAN or VPN, or an account-free Tailcat code between two TailConnect apps. Rotate links and codes when access changes. Temporary browser invites also work by QR code.',
   },
   {
     title: 'Access and privacy',
@@ -57,26 +57,26 @@ const groups = [
   {
     title: 'Host tools and updates',
     icon: SlidersHorizontal,
-    copy: 'Check permissions and capture readiness, review local activity and get desktop alerts. Inspect or disable usage reports. TailAssist verifies update downloads and can roll back a failed startup. A headless agent and command-line tools are available for managed setups.',
+    copy: 'Check permissions and capture readiness, review local activity and get desktop alerts. Inspect or disable usage reports. TailConnect verifies update downloads and can roll back a failed startup. A headless agent and command-line tools are available for managed setups.',
   },
 ];
 
 const questions = [
   [
-    'Where can I run TailAssist?',
+    'Where can I run TailConnect?',
     'Install the desktop app on the Mac, Windows or Linux computer you want to access. View it from another computer, a phone or a tablet. Features such as virtual displays, hardware video and remote unlock depend on the host and its permissions.',
   ],
   [
     'Do guests need to install anything?',
-    'A guest can open a temporary link in a browser, enter a PIN if required and wait for the host to admit them. To let someone control your own computer, run TailAssist on that computer and grant them control.',
+    'A guest can open a temporary link in a browser, enter a PIN if required and wait for the host to admit them. To let someone control your own computer, run TailConnect on that computer and grant them control.',
   ],
   [
     'Do I need a Tailscale account?',
-    'A private tailnet uses a Tailscale sign-in. Guests joining a public browser link don’t need one. For account-free access between two TailAssist installations, turn on Tailcat and share a code.',
+    'A private tailnet uses a Tailscale sign-in. Guests joining a public browser link don’t need one. For account-free access between two TailConnect installations, turn on Tailcat and share a code.',
   ],
   [
     'Is the connection always direct?',
-    'TailAssist tries to connect devices directly using WebRTC. Some networks need a relay. Your host runs the session and handles small-group calls, so you don’t need to set up a separate meeting server.',
+    'TailConnect tries to connect devices directly using WebRTC. Some networks need a relay. Your host runs the session and handles small-group calls, so you don’t need to set up a separate meeting server.',
   ],
   [
     'Can I stop remote control?',
@@ -94,7 +94,7 @@ export function Features() {
     <section id="features" className="features section" aria-labelledby="features-heading">
       <div className="wrap split">
         <div className="feature-intro">
-          <h2 id="features-heading">Inside TailAssist</h2>
+          <h2 id="features-heading">Inside TailConnect</h2>
           <figure
             className="office"
             onPointerMove={(event) => {

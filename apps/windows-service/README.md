@@ -5,7 +5,7 @@ Tailscale, or other network listener. The standard desktop manifest remains
 `asInvoker`, and neither the ordinary installer nor application startup enables
 this service.
 
-Install through TailAssist's local secure-desktop setting or explicitly run the
+Install through TailConnect's local secure-desktop setting or explicitly run the
 packaged `Install-RemoteUnlock.ps1`. Windows asks for administrator consent. The
 installer copies the desktop/agent/service to administrator-protected Program
 Files, records their SHA256 hashes and installing account SID in protected
@@ -76,7 +76,7 @@ the record as it found them. `-Uninstall` restores the recorded value before
 it removes the service, unless the value was changed after setup, in which
 case it is left as it is. A value of another registry type than DWORD, QWORD
 or a string is left alone, and remote Ctrl+Alt+Del then stays unavailable.
-Uninstalling TailAssist with its uninstaller also runs `-Uninstall` when the
+Uninstalling TailConnect with its uninstaller also runs `-Uninstall` when the
 service or a record is present; Windows asks for administrator approval.
 
 ## Video
@@ -156,12 +156,12 @@ approval; it never adds trust roots or weakens driver signature
 enforcement. Nefcon receives only its fixed `install <approved INF> Root\MttVDD`
 command. An existing third-party VDD installation is preserved.
 
-A trusted WUDFHost-owned driver pipe exposes output creation. TailAssist manages
+A trusted WUDFHost-owned driver pipe exposes output creation. TailConnect manages
 one additional driver output, applies an advertised mode, restores the original
 output count on removal/close, and refuses removal if another app changed output
 topology. Disabled/unidentified outputs or an unreadable/ambiguous configured
 count prevent creation. An unconfirmed creation outcome is preserved for official
-manager inspection; TailAssist never blindly rolls back another app's output
+manager inspection; TailConnect never blindly rolls back another app's output
 count. Upstream changes driver output count globally, which can briefly reload
 its existing virtual outputs. Real driver install/create/remove behavior needs
 native Windows validation.

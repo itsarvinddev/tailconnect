@@ -1,13 +1,14 @@
 import { useId } from 'react';
 import mark from './pointer-t.json';
 
-interface TailAssistLogoProps {
+interface BrandLogoProps {
   size?: number | string;
   className?: string;
+  decorative?: boolean;
 }
 
 /** The app and its palette previews supply the colours. The public site uses the original mark. */
-export function TailAssistLogo({ size = 32, className }: TailAssistLogoProps) {
+export function BrandLogo({ size = 32, className, decorative }: BrandLogoProps) {
   const id = useId();
   return (
     <svg
@@ -16,7 +17,8 @@ export function TailAssistLogo({ size = 32, className }: TailAssistLogoProps) {
       height={size}
       viewBox="0 0 100 100"
       role="img"
-      aria-label="TailAssist"
+      aria-label={decorative ? undefined : 'TailConnect'}
+      aria-hidden={decorative}
       focusable="false"
       className={className}
       data-pointer-t=""

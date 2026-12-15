@@ -333,7 +333,7 @@ func TestViewerWindowHandsJoinToWindowOnce(t *testing.T) {
 		{"known peer", viewerJoin{Kind: "target", Target: "100.64.1.53"}, "", "100.64.1.53"},
 		{"tailcat invite", viewerJoin{Kind: "tailcat", Address: "tc" + strings.Repeat("A1_-", 6), RoomID: "rm_abc", Token: token, PIN: pin, HostLabel: "Ada's Mac"}, "Tailcat", "Tailcat"},
 		{"invite link", viewerJoin{Kind: "invite", ProxyPrefix: "/api/remote/https/studio.tailabc123.ts.net", RoomID: "rm_abc", Token: token, DisplayName: "Ada", HostLabel: "studio"}, "studio", "studio"},
-		{"title hides secrets", viewerJoin{Kind: "invite", ProxyPrefix: "", RoomID: "rm_abc", Token: token}, "join " + token, "TailAssist"},
+		{"title hides secrets", viewerJoin{Kind: "invite", ProxyPrefix: "", RoomID: "rm_abc", Token: token}, "join " + token, "TailConnect"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []viewerHookCall

@@ -33,7 +33,7 @@ let activeApiBasePath = '';
 /**
  * Returns the active API base prefix (empty for local/current origin, or
  * `/api/remote/{scheme}/{host}` when the Desktop App is connected to a remote
- * TailAssist host inside the same window).
+ * TailConnect host inside the same window).
  */
 export function getApiBasePath(): string {
   return activeApiBasePath;
@@ -48,7 +48,7 @@ export function setApiBasePath(prefix: string): void {
 }
 
 /**
- * Resolves a TailAssist `/api/...` path against the currently active target
+ * Resolves a TailConnect `/api/...` path against the currently active target
  * host prefix.
  */
 export function resolveApiPath(path: string): string {
@@ -65,17 +65,17 @@ export function buildRemoteProxyPrefix(scheme: 'http' | 'https', host: string): 
 }
 
 /**
- * Parses any pasted TailAssist invite link, `tailassist://` URI,
+ * Parses any pasted TailConnect invite link, custom desktop URI,
  * or bare hostname/Tailscale IP.
  */
 export function parseJoinTarget(rawInput: string): ParsedJoinTarget | null {
   const raw = rawInput.trim();
   if (!raw) return null;
 
-  // 1. Custom desktop deep link:
-  //    - tailassist://tailcat?addr=tc...&room=...&token=...&pin=...
-  //    - tailassist://join?host=...&room=...&token=...
-  if (raw.startsWith('tailassist://')) {
+  // 1. Custom desktop links, including invites made before the rename.
+  //    - tailconnect://tailcat?addr=tc...&room=...&token=...&pin=...
+  //    - tailconnect://join?host=...&room=...&token=...
+  if (raw.startsWith('tailconnect://') || raw.startsWith('tailassist://')) {
     try {
       const u = new URL(raw);
       const token = u.searchParams.get('token')?.trim() || undefined;

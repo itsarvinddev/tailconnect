@@ -87,5 +87,5 @@ describe('findViewerPeer', () => {
 });
 
 test('viewerDocumentTitle', () => {
-  expect(viewerDocumentTitle('Studio Mac')).toBe('Studio Mac · TailAssist');
+  expect(viewerDocumentTitle('Studio Mac')).toBe('Studio Mac · TailConnect');
 });

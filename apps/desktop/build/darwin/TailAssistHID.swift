@@ -2,7 +2,7 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
-// Native macOS CoreGraphics HID helper bundled inside TailAssist.app/Contents/MacOS/tailassist-hid.
+// Native macOS CoreGraphics HID helper bundled inside TailConnect.app/Contents/MacOS/tailassist-hid.
 // Enables live mouse move, drag, click, scroll, and keyboard injection from a CGO_ENABLED=0 Go binary.
 
 private struct HIDCommand: Decodable {

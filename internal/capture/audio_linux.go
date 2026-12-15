@@ -17,7 +17,7 @@ const (
 	pactlTimeout    = 2 * time.Second
 	meetSinkName    = "tailassist_meet"
 	meetSinkModule  = "module-null-sink"
-	meetSinkDescKey = "device.description=TailAssist Meet (excluded from capture)"
+	meetSinkDescKey = "device.description=TailConnect Meet (excluded from capture)"
 )
 
 var (
@@ -518,7 +518,7 @@ func (e *pipewireExclusion) restore(ctx context.Context) {
 }
 
 // pulseExclusion tracks the null sink and moved sink-inputs created so
-// TailAssist's own playback never echoes back into desktop audio capture.
+// TailConnect's own playback never echoes back into desktop audio capture.
 type pulseExclusion struct {
 	pactl    string
 	moduleID string
@@ -529,7 +529,7 @@ type pulseExclusion struct {
 
 // applyPulseSelfExclusion creates a dedicated null sink and moves every
 // sink-input owned by the excluded PIDs onto it, so the default sink's monitor
-// no longer contains TailAssist's own Meet playback.
+// no longer contains TailConnect's own Meet playback.
 func applyPulseSelfExclusion(ctx context.Context, pactl string, pids []int) *pulseExclusion {
 	if len(pids) == 0 {
 		return nil

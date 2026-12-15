@@ -222,4 +222,4 @@ jobs:
           gh release create "$TAG" release-artifacts/* \
             --draft \
             --generate-notes \
-            --title "TailAssist ${TAG}"
+            --title "TailConnect ${TAG}"

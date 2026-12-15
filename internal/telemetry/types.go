@@ -1,5 +1,5 @@
 // Package telemetry implements privacy-first, opt-out proof-of-work telemetry
-// for TailAssist. It never collects PII (no IPs, emails, tailnet names,
+// for TailConnect. It never collects PII (no IPs, emails, tailnet names,
 // hostnames, tokens, clipboard data, or filenames), rotates install hashes
 // monthly via SHA-256(seed + ":" + YYYY-MM), throttles heartbeats locally to at
 // most once per UTC day, honors DO_NOT_TRACK=1 and TAILASSIST_NO_TELEMETRY=1

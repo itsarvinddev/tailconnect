@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,8 +32,11 @@ func TestDesktopAppLifecycleBindingsAndPanicCut(t *testing.T) {
 	if st.Hostname != "desktop-test" || st.PanicHotkey == "" || len(st.Permissions) == 0 {
 		t.Fatalf("unexpected desktop status: %+v", st)
 	}
-	if len(app.TrayActions()) < 4 {
-		t.Fatalf("expected declarative tray actions, got %d", len(app.TrayActions()))
+	actions := app.TrayActions()
+	if len(actions) < 4 || !slices.ContainsFunc(actions, func(a TrayAction) bool {
+		return a.ID == "quit" && a.Label == "Quit TailConnect"
+	}) {
+		t.Fatalf("expected tray actions including Quit TailConnect, got %+v", actions)
 	}
 
 	room, err := app.CreateQuickRoom("Desktop Quick Room", protocol.RoomModePrivateTailnet)
@@ -117,7 +121,7 @@ func TestDesktopBrowserAutoOpenDecisionAndCommands(t *testing.T) {
 	if len(edgeOrder) == 0 || edgeOrder[0] != "microsoft-edge" {
 		t.Fatalf("expected microsoft-edge prioritized for edge default, got %v", edgeOrder)
 	}
-	bin, _ := resolveDesktopWindowCommandForDesktop("linux", "http://127.0.0.1:7443", "brave-browser.desktop", func(name string) (string, error) {
+	bin, args := resolveDesktopWindowCommandForDesktop("linux", "http://127.0.0.1:7443", "brave-browser.desktop", func(name string) (string, error) {
 		if name == "google-chrome" || name == "brave-browser" {
 			return "/usr/bin/" + name, nil
 		}
@@ -125,6 +129,9 @@ func TestDesktopBrowserAutoOpenDecisionAndCommands(t *testing.T) {
 	})
 	if bin != "/usr/bin/brave-browser" {
 		t.Fatalf("expected default Chromium browser /usr/bin/brave-browser, got %q", bin)
+	}
+	if !slices.Contains(args, "--name=TailConnect") || !slices.Contains(args, "--class=tailassist") {
+		t.Fatalf("expected TailConnect with the existing launcher class, got %q", args)
 	}
 }
 
@@ -148,7 +155,7 @@ func TestDesktopFilterLaunchArgsAndSingleInstanceProbe(t *testing.T) {
 	}))
 	defer foreign.Close()
 	if _, ok := probeExistingInstance(strings.TrimPrefix(foreign.URL, "http://")); ok {
-		t.Fatal("unrelated service returning generic /api/health must not be treated as TailAssist")
+		t.Fatal("unrelated service returning generic /api/health must not be treated as TailConnect")
 	}
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

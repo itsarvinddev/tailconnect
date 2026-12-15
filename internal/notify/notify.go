@@ -1,5 +1,5 @@
 // Package notify delivers lightweight native OS desktop notifications for
-// TailAssist host events (guest knocks, incoming file offers, panic cuts)
+// TailConnect host events (guest knocks, incoming file offers, panic cuts)
 // without CGo dependencies.
 package notify
 
@@ -65,7 +65,7 @@ func (t *ThrottledNotifier) Notify(ctx context.Context, msg Message) error {
 	msg.Title = sanitizeLine(msg.Title, 120)
 	msg.Body = sanitizeLine(msg.Body, 280)
 	if msg.Title == "" {
-		msg.Title = "TailAssist"
+		msg.Title = "TailConnect"
 	}
 	if msg.Urgency == "" {
 		msg.Urgency = UrgencyNormal

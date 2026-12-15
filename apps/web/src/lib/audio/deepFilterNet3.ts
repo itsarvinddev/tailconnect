@@ -6,7 +6,7 @@ import type { UltraNodeFactory } from './noiseSuppression';
  * Kept strictly in its own dynamic-import chunk so initial page load and guest
  * boot never download or parse DeepFilterNet3 code until a user opts in.
  *
- * Assets are fetched from our own TailAssist host (`/api/audio/models/deepfilternet3/assets/...`),
+ * Assets are fetched from our own TailConnect host (`/api/audio/models/deepfilternet3/assets/...`),
  * cached in Browser Cache Storage (`tailassist-audio-models-v1`) so subsequent
  * calls warm-start instantly without network transfer, and monitored with an
  * explicit real-time CPU load guard (`maxLoad: 0.7`) that invokes `onOverload`

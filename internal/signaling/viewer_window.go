@@ -311,7 +311,7 @@ func validViewerProxyPrefix(prefix string) bool {
 
 // viewerJoinLabel keeps the window title free of the join's secrets.
 func viewerJoinLabel(raw string, j *viewerJoin) string {
-	fallback := "TailAssist"
+	fallback := "TailConnect"
 	if j.Kind == "target" {
 		fallback = sanitizeViewerLabel(j.Target, fallback)
 	}
@@ -375,7 +375,7 @@ func (s *Server) handleViewerWindow(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_room", err.Error())
 			return
 		}
-		entry = viewerTicketEntry{RoomID: roomID, AutoShare: req.AutoShare, Label: sanitizeViewerLabel(req.Label, sanitizeViewerLabel(title, "TailAssist"))}
+		entry = viewerTicketEntry{RoomID: roomID, AutoShare: req.AutoShare, Label: sanitizeViewerLabel(req.Label, sanitizeViewerLabel(title, "TailConnect"))}
 	default:
 		target, err := s.validateViewerTarget(r.Context(), req.Target)
 		if err != nil {

@@ -47,7 +47,7 @@ export function resolveParticipantLabel(peerId: string, participants?: MeetParti
  */
 export function participantInitials(name: string): string {
   const cleaned = name.replace(/\(.*?\)/g, '').trim();
-  if (!cleaned) return 'TA';
+  if (!cleaned || cleaned === 'TailConnect') return 'TC';
   const parts = cleaned.split(/\s+/).filter(Boolean);
   if (parts.length === 1) {
     return parts[0].slice(0, 2).toUpperCase();

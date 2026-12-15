@@ -67,7 +67,7 @@ func validateExternalBrowserURL(rawURL, activeAuthURL string) (string, error) {
 
 // resolveDefaultBrowserCommand returns the OS command that opens url in the
 // user's configured default web browser (never a hardcoded Chromium binary or
-// TailAssist's isolated --app profile).
+// TailConnect's isolated --app profile).
 func resolveDefaultBrowserCommand(goos, targetURL string, lookPath func(string) (string, error)) (string, []string) {
 	if lookPath == nil {
 		lookPath = exec.LookPath

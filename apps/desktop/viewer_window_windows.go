@@ -47,7 +47,7 @@ func openAppWindowNative(url string) bool {
 
 func openWindowsWindow(kind windowKind, target string) bool {
 	return launchWindow(kind, target, startWindowChild, startChromiumWindow, openDefaultBrowserNative, func() {
-		fmt.Fprintln(os.Stderr, "TailAssist WebView2 window unavailable, falling back to the browser")
+		fmt.Fprintln(os.Stderr, "TailConnect WebView2 window unavailable, falling back to the browser")
 	})
 }
 

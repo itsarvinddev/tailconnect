@@ -208,7 +208,7 @@ func waylandGLReady() bool {
 }
 
 // waylandPyGstReady reports whether Python 3 with GObject Introspection GStreamer
-// bindings (gi.repository.Gst) is available so TailAssist can send live in-place
+// bindings (gi.repository.Gst) is available so TailConnect can send live in-place
 // GstForceKeyUnit (PLI IDR recovery) and dynamic bitrate/FPS tuning over stdin
 // without restarting PipeWire capture.
 func waylandPyGstReady() (string, bool) {

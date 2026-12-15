@@ -1,5 +1,5 @@
 // Package sessionenv restores the graphical session's environment variables
-// when TailAssist is started outside the desktop session, for example from a
+// when TailConnect is started outside the desktop session, for example from a
 // service manager, a remote shell or an updater.
 //
 // Capture, the overlay, virtual displays and the clipboard all pick their

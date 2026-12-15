@@ -217,7 +217,7 @@ func (b *darwinBackend) status(ctx context.Context) (Status, error) {
 	for i := range s.Displays {
 		if _, ok := b.owned[s.Displays[i].ID]; ok {
 			s.Displays[i].Virtual = true
-			s.Displays[i].Name = "TailAssist virtual display " + s.Displays[i].ID
+			s.Displays[i].Name = "TailConnect virtual display " + s.Displays[i].ID
 		}
 	}
 	return s, nil
@@ -225,7 +225,7 @@ func (b *darwinBackend) status(ctx context.Context) (Status, error) {
 func (b *darwinBackend) create(ctx context.Context, m Mode) (Display, error) {
 	b.pruneExited()
 	if len(b.owned) >= 4 {
-		return Display{}, fmt.Errorf("at most four TailAssist virtual displays may be active")
+		return Display{}, fmt.Errorf("at most four TailConnect virtual displays may be active")
 	}
 	process := &darwinProcess{path: b.path}
 	var d Display

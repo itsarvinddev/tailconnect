@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-var errNativeSetupRequired = errors.New("open the signed native TailAssist app to configure remote unlock")
+var errNativeSetupRequired = errors.New("open the signed native TailConnect app to configure remote unlock")
 
 func callNativeSetup(ctx context.Context, r request) (response, error) {
 	out := response{ID: r.ID}

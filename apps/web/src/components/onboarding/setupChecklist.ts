@@ -112,11 +112,11 @@ export function computeSetupChecklist(
   if (!screenDone) {
     if (hostPlatform === 'darwin') {
       screenDesc =
-        'Allow Screen & System Audio Recording for TailAssist.app to stream crisp video & desktop audio.';
+        'Allow Screen & System Audio Recording for TailConnect to stream crisp video & desktop audio.';
     } else if (hostPlatform === 'windows') {
       screenDesc =
         health?.capture_hint ||
-        'Bundle ffmpeg.exe alongside TailAssist or use browser Share Screen inside a session.';
+        'Bundle ffmpeg.exe alongside TailConnect or use browser Share Screen inside a session.';
     } else {
       screenDesc =
         health?.capture_hint ||
@@ -147,7 +147,7 @@ export function computeSetupChecklist(
     controlDesc =
       health?.input_hint ||
       (hostPlatform === 'darwin'
-        ? 'Allow Accessibility (Device Control and Data Access) for TailAssist.app.'
+        ? 'Allow Accessibility (Device Control and Data Access) for TailConnect.'
         : 'Grant local input device access (/dev/uinput on Linux) to allow remote clicks & typing.');
   }
 

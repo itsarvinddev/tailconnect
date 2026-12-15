@@ -38,11 +38,11 @@ type darwinHIDCmd struct {
 // even when tailassist-desktop is cross-compiled with CGO_ENABLED=0.
 //
 // Primary path: connects over the owner-only Unix domain socket exposed by the
-// host TailAssist.app Swift process (TAILASSIST_DARWIN_HID_SOCK) so both
-// AXIsProcessTrusted() and CGEventPost() run directly under TailAssist.app's
+// host TailConnect.app Swift process (TAILASSIST_DARWIN_HID_SOCK) so both
+// AXIsProcessTrusted() and CGEventPost() run directly under TailConnect.app's
 // own TCC bundle identity (dev.itsarvind.tailassist).
 //
-// Fallback path (CLI/standalone outside TailAssist.app): spawns tailassist-hid.
+// Fallback path (CLI/standalone outside TailConnect.app): spawns tailassist-hid.
 type DarwinInjector struct {
 	mu             sync.Mutex
 	sockConn       net.Conn
@@ -131,7 +131,7 @@ func (i *DarwinInjector) resolveHelperLocked() string {
 	return ""
 }
 
-// Probe checks macOS Accessibility trust via TailAssist.app's in-process
+// Probe checks macOS Accessibility trust via TailConnect.app's in-process
 // AXIsProcessTrusted() bridge (or tailassist-hid fallback).
 func (i *DarwinInjector) Probe() (bool, string) {
 	i.mu.Lock()
@@ -154,7 +154,7 @@ func (i *DarwinInjector) Probe() (bool, string) {
 				return true, ""
 			}
 			i.probeReady = false
-			i.probeHint = "In System Settings > Privacy & Security > Accessibility, enable the copy of TailAssist you are using."
+			i.probeHint = "In System Settings > Privacy & Security > Accessibility, enable the copy of TailConnect you are using."
 			if resp.Adhoc {
 				i.probeHint += " If an older build is listed, use the + button to select the current app, then reopen it."
 			}
@@ -166,7 +166,7 @@ func (i *DarwinInjector) Probe() (bool, string) {
 	if helper == "" {
 		i.probeCachedAt = time.Now()
 		i.probeReady = false
-		i.probeHint = "Open TailAssist.app and enable Accessibility permission for live remote control."
+		i.probeHint = "Open TailConnect.app and enable Accessibility permission for live remote control."
 		return false, i.probeHint
 	}
 
@@ -176,7 +176,7 @@ func (i *DarwinInjector) Probe() (bool, string) {
 	i.probeCachedAt = time.Now()
 	if err != nil {
 		i.probeReady = false
-		i.probeHint = "Unable to probe macOS Accessibility permission; grant Accessibility to TailAssist in System Settings."
+		i.probeHint = "Unable to probe macOS Accessibility permission; grant Accessibility to TailConnect in System Settings."
 		return false, i.probeHint
 	}
 	if strings.Contains(string(out), `"trusted":true`) {
@@ -185,7 +185,7 @@ func (i *DarwinInjector) Probe() (bool, string) {
 		return true, ""
 	}
 	i.probeReady = false
-	i.probeHint = "Enable Accessibility for TailAssist in System Settings -> Privacy & Security -> Accessibility."
+	i.probeHint = "Enable Accessibility for TailConnect in System Settings -> Privacy & Security -> Accessibility."
 	return false, i.probeHint
 }
 
@@ -216,7 +216,7 @@ func (i *DarwinInjector) ensureHelperLocked() error {
 	}
 	helper := i.resolveHelperLocked()
 	if helper == "" {
-		return fmt.Errorf("%w: tailassist-hid helper not found in TailAssist.app bundle", ErrNotImplemented)
+		return fmt.Errorf("%w: tailassist-hid helper not found in TailConnect.app bundle", ErrNotImplemented)
 	}
 	cmd := exec.Command(helper)
 	stdin, err := cmd.StdinPipe()

@@ -415,7 +415,7 @@ export function focusThisWindow(win: Window & NativeWindowBridge = window): void
 }
 
 /**
- * Lets another TailAssist window take the foreground next. Windows refuses
+ * Lets another TailConnect window take the foreground next. Windows refuses
  * SetForegroundWindow to a process that is not in front, so the window the
  * user just clicked in hands it over before asking the other one to come up.
  */

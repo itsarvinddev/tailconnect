@@ -76,7 +76,7 @@ func resolveDesktopBinary() (string, error) {
 	if found, err := exec.LookPath(name); err == nil {
 		return found, nil
 	}
-	return "", fmt.Errorf("sibling %s binary not found (install the full TailAssist package or build tailassist-agent without -tags slim_agent)", name)
+	return "", fmt.Errorf("sibling %s binary not found (install the full TailConnect package or build tailassist-agent without -tags slim_agent)", name)
 }
 
 func buildHeadlessDesktopArgs(args []string, envMode string) []string {

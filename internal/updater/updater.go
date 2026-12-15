@@ -1,4 +1,4 @@
-// Package updater verifies TailAssist release update manifests
+// Package updater verifies TailConnect release update manifests
 // (update-manifest.json produced by .github/workflows/release.yml) and picks
 // the matching OS/architecture package + SHA-256 digest without auto-executing
 // unverified code.
@@ -69,7 +69,7 @@ type Config struct {
 	DownloadTimeout  time.Duration
 }
 
-// Checker fetches, validates, and caches TailAssist release update manifests.
+// Checker fetches, validates, and caches TailConnect release update manifests.
 type Checker struct {
 	currentVersion   string
 	manifestURL      string
@@ -176,7 +176,7 @@ func (c *Checker) fetchArtifact(ctx context.Context, now time.Time, portable boo
 		return res
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "TailAssist/"+c.currentVersion)
+	req.Header.Set("User-Agent", "TailConnect/"+c.currentVersion)
 
 	resp, err := c.sourceClient(false).Do(req)
 	if err != nil {

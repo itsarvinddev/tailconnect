@@ -1,4 +1,4 @@
-// Package remoteunlock controls TailAssist's optional, explicitly approved macOS
+// Package remoteunlock controls TailConnect's optional, explicitly approved macOS
 // lock-screen helper. It never installs a service or acquires control implicitly.
 package remoteunlock
 

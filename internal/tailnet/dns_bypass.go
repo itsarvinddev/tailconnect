@@ -17,7 +17,7 @@ import (
 	"github.com/itsarvinddev/tailassist/internal/localowner"
 )
 
-// DialPeerTLS dials a remote TailAssist peer directly by Tailscale IP over
+// DialPeerTLS dials a remote TailConnect peer directly by Tailscale IP over
 // node.DialContext while setting TLS ServerName to the peer's MagicDNS FQDN.
 // This completely bypasses broken OS DNS stub resolvers (e.g. NextDNS or
 // Pi-hole hijacking *.ts.net lookups) without disabling TLS verification.
@@ -68,7 +68,7 @@ func DialPeerTLS(
 }
 
 // LoopbackProxy runs a local 127.0.0.1 HTTP reverse proxy that routes requests
-// to TailAssist peers via node.DialContext and direct Tailscale IP lookup from
+// to TailConnect peers via node.DialContext and direct Tailscale IP lookup from
 // the embedded node's peer table, bypassing broken OS DNS resolvers.
 //
 // Usage: requests to http://127.0.0.1:<port>/peer/<magic-dns-or-ip>/<path>
@@ -141,7 +141,7 @@ func (p *LoopbackProxy) Start() (string, error) {
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 		// This proxy speaks to peers as the owner's tailnet node, so only the
-		// account running TailAssist may use it (see handlePeerProxy).
+		// account running TailConnect may use it (see handlePeerProxy).
 		ConnContext: localowner.ConnContext(nil),
 	}
 	p.listener = ln
@@ -180,7 +180,7 @@ func (p *LoopbackProxy) Close(ctx context.Context) error {
 func (p *LoopbackProxy) handlePeerProxy(transport *http.Transport) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !localowner.Verified(r) {
-			http.Error(w, "this proxy is only available to the account running TailAssist", http.StatusForbidden)
+			http.Error(w, "this proxy is only available to the account running TailConnect", http.StatusForbidden)
 			return
 		}
 		// Path format: /peer/<host[:port]>/<rest...>

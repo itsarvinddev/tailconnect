@@ -1,6 +1,6 @@
 import { ArrowUpRight } from 'lucide-react';
 import { useState } from 'react';
-import { TailAssistLogo } from '../../web/src/components/BrandLogo';
+import { BrandLogo } from '../../web/src/components/BrandLogo';
 
 const rows = [
   [
@@ -49,7 +49,7 @@ export function Comparison() {
   const [other, setOther] = useState('chrome');
   return (
     <section id="compare" className="wrap section compare" aria-labelledby="compare-heading">
-      <h2 id="compare-heading">How TailAssist compares</h2>
+      <h2 id="compare-heading">How TailConnect compares</h2>
       <p>Control your own computer, invite a helper and host a call in the same app.</p>
       <label>
         Compare with
@@ -64,7 +64,7 @@ export function Comparison() {
             <td className="compare-spacer" />
             <th scope="col">
               <span className="compare-brand">
-                <TailAssistLogo size={30} /> TailAssist
+                <BrandLogo size={30} decorative /> TailConnect
               </span>
             </th>
             <th scope="col">Chrome Remote Desktop</th>

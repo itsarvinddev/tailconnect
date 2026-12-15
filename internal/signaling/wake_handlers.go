@@ -113,7 +113,7 @@ func (s *Server) requireWakeCaller(w http.ResponseWriter, r *http.Request) (stri
 		"remote": remoteHost(r.RemoteAddr),
 	})
 	writeError(w, http.StatusForbidden, "host_only",
-		"this endpoint is restricted to the TailAssist host")
+		"this endpoint is restricted to the TailConnect host")
 	return "", false
 }
 

@@ -45,26 +45,43 @@ describe('remoteTarget cross-topology routing & invite parser', () => {
     });
   });
 
-  it('parses custom tailassist:// deep links and bare Tailscale hosts', () => {
-    expect(parseJoinTarget('tailassist://join?host=mac.tail.ts.net&room=rm_1&token=tok_2')).toEqual(
-      {
+  const tcAddr = 'tcSampleAddress1234567890_ABCDEF';
+  for (const scheme of ['tailconnect', 'tailassist']) {
+    it(`parses pasted ${scheme}:// meeting, host and Tailcat links`, () => {
+      expect(
+        parseJoinTarget(`${scheme}://join?host=mac.tail.ts.net&room=rm_1&token=tok_2`),
+      ).toEqual({
         kind: 'desktop_room',
         scheme: 'https',
         host: 'mac.tail.ts.net',
         roomId: 'rm_1',
         token: 'tok_2',
         pin: undefined,
-      },
-    );
+      });
+      expect(parseJoinTarget(`${scheme}://join?host=mac.tail.ts.net`)).toEqual({
+        kind: 'direct_host',
+        target: 'mac.tail.ts.net',
+      });
+      expect(
+        parseJoinTarget(`${scheme}://tailcat?addr=${tcAddr}&room=rm_7&token=tok_9&pin=654321`),
+      ).toEqual({
+        kind: 'tailcat',
+        address: tcAddr,
+        roomId: 'rm_7',
+        token: 'tok_9',
+        pin: '654321',
+      });
+    });
+  }
 
+  it('parses bare Tailscale hosts', () => {
     expect(parseJoinTarget('100.64.2.76')).toEqual({
       kind: 'direct_host',
       target: '100.64.2.76',
     });
   });
 
-  it('parses bare tc... Tailcat addresses, deep links, and pasted connect CLI commands', () => {
-    const tcAddr = 'tcSampleAddress1234567890_ABCDEF';
+  it('parses bare tc... Tailcat addresses and pasted connect CLI commands', () => {
     expect(parseJoinTarget(tcAddr)).toEqual({
       kind: 'tailcat',
       address: tcAddr,
@@ -72,15 +89,6 @@ describe('remoteTarget cross-topology routing & invite parser', () => {
     expect(parseJoinTarget(`tailassist-agent connect ${tcAddr} --open`)).toEqual({
       kind: 'tailcat',
       address: tcAddr,
-    });
-    expect(
-      parseJoinTarget(`tailassist://tailcat?addr=${tcAddr}&room=rm_7&token=tok_9&pin=654321`),
-    ).toEqual({
-      kind: 'tailcat',
-      address: tcAddr,
-      roomId: 'rm_7',
-      token: 'tok_9',
-      pin: '654321',
     });
   });
 });

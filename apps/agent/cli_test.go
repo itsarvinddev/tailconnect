@@ -370,7 +370,7 @@ func TestCLIDisplayCommandsUseValidatedAPIRequests(t *testing.T) {
 		got = append(got, request{r.Method, r.URL.Path, body})
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodPost && r.URL.Path == "/api/displays/virtual" {
-			_, _ = w.Write([]byte(`{"id":"45","name":"TailAssist Virtual Display","virtual":true,"current":{"width":1920,"height":1080,"scale":2,"refresh_hz":120},"modes":[]}`))
+			_, _ = w.Write([]byte(`{"id":"45","name":"TailConnect Virtual Display","virtual":true,"current":{"width":1920,"height":1080,"scale":2,"refresh_hz":120},"modes":[]}`))
 		} else {
 			_, _ = w.Write([]byte(`{"removed":true,"applied":true}`))
 		}
@@ -454,13 +454,13 @@ func TestCLIDisplayListPrintsActualCapabilitiesAndModes(t *testing.T) {
 func TestCLIDisplayListShowsDisplaysThatStartWhenShared(t *testing.T) {
 	srv := newFakeAgent(t, map[string]any{"/api/displays/manage": map[string]any{
 		"backend": "gnome", "can_create": true, "can_set_mode": false,
-		"displays": []map[string]any{{"id": "gnome-virtual-1", "name": "TailAssist virtual display 1", "virtual": true, "state": "active_when_shared", "current": map[string]any{"width": 2560, "height": 1440, "scale": 1, "refresh_hz": 60}, "modes": []map[string]any{}}},
+		"displays": []map[string]any{{"id": "gnome-virtual-1", "name": "TailConnect virtual display 1", "virtual": true, "state": "active_when_shared", "current": map[string]any{"width": 2560, "height": 1440, "scale": 1, "refresh_hz": 60}, "modes": []map[string]any{}}},
 	}})
 	var out, errBuf bytes.Buffer
 	if _, code := runCLI([]string{"display", "list"}, srv.URL, "test", &out, &errBuf); code != 0 {
 		t.Fatalf("%d: %s", code, errBuf.String())
 	}
-	for _, want := range []string{"Backend: gnome", "Display: gnome-virtual-1 (TailAssist virtual display 1)", "State: starts when shared"} {
+	for _, want := range []string{"Backend: gnome", "Display: gnome-virtual-1 (TailConnect virtual display 1)", "State: starts when shared"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("missing %q: %s", want, out.String())
 		}

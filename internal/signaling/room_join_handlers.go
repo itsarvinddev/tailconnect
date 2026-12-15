@@ -71,14 +71,14 @@ func (s *Server) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
 		s.syncHostOverlayHUD()
 		s.broadcastRoomShareState(r.Context(), roomID)
 		s.sendHostNotification(notify.Message{
-			Title:   "TailAssist — Trusted Peer Connected",
+			Title:   "TailConnect — Trusted Peer Connected",
 			Body:    participant.DisplayName + " connected automatically (" + who.LoginName + ").",
 			Urgency: notify.UrgencyNormal,
 			Key:     "trusted:" + roomID + ":" + participant.ID,
 		})
 	} else if participant.ApprovalState == protocol.ApprovalPending {
 		s.sendHostNotification(notify.Message{
-			Title:   "TailAssist — Join Request",
+			Title:   "TailConnect — Join Request",
 			Body:    participant.DisplayName + " wants to join your session.",
 			Urgency: notify.UrgencyNormal,
 			Key:     "knock:" + roomID + ":" + participant.ID,
@@ -596,7 +596,7 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 	s.notifyApprovalChange(room.ID, participant, "")
 
 	s.sendHostNotification(notify.Message{
-		Title:   "TailAssist — Direct Remote Access Active",
+		Title:   "TailConnect — Direct Remote Access Active",
 		Body:    displayName + " is now remotely controlling this computer.",
 		Urgency: notify.UrgencyNormal,
 		Key:     "direct_remote:" + room.ID,
@@ -709,14 +709,14 @@ func (s *Server) finalizeJoinNotificationAndAudit(ctx context.Context, roomID st
 	}
 	if autoApproved {
 		s.sendHostNotification(notify.Message{
-			Title:   "TailAssist — Trusted Peer Connected",
+			Title:   "TailConnect — Trusted Peer Connected",
 			Body:    participant.DisplayName + " connected automatically (" + who.LoginName + ").",
 			Urgency: notify.UrgencyNormal,
 			Key:     "trusted:" + roomID + ":" + participant.ID,
 		})
 	} else if participant.ApprovalState == protocol.ApprovalPending {
 		s.sendHostNotification(notify.Message{
-			Title:   "TailAssist — Incoming Remote Assist Request",
+			Title:   "TailConnect — Incoming Remote Assist Request",
 			Body:    participant.DisplayName + " wants to connect to your computer.",
 			Urgency: notify.UrgencyNormal,
 			Key:     "knock:" + roomID + ":" + participant.ID,

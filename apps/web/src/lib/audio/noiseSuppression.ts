@@ -15,7 +15,7 @@ import rnnoiseSimdWasmUrl from '@sapphi-red/web-noise-suppressor/rnnoise_simd.wa
 import rnnoiseWorkletUrl from '@sapphi-red/web-noise-suppressor/rnnoiseWorklet.js?url';
 
 /**
- * Real-time AI noise suppression for TailAssist Meet voice streams, running
+ * Real-time AI noise suppression for TailConnect Meet voice streams, running
  * entirely inside the browser via Web Audio `AudioWorklet` + WebAssembly.
  *
  * Nothing leaves the device: every frame is cleaned locally before WebRTC

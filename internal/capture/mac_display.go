@@ -31,13 +31,13 @@ func (s macDisplaySnapshot) hint() string {
 	case "ready":
 		return ""
 	case MacNoDisplay:
-		return "No shareable display. Open the lid, connect a monitor, or approve a virtual display in TailAssist display settings."
+		return "No shareable display. Open the lid, connect a monitor, or approve a virtual display in TailConnect display settings."
 	case "permission_required":
-		return "Grant Screen Recording permission to TailAssist in macOS System Settings."
+		return "Grant Screen Recording permission to TailConnect in macOS System Settings."
 	case "session_unavailable":
 		return "An unlocked, signed-in macOS desktop is required. Open the lid and check the console session."
 	default:
-		return "The native macOS capture bridge could not verify a shareable display. Check TailAssist and retry."
+		return "The native macOS capture bridge could not verify a shareable display. Check TailConnect and retry."
 	}
 }
 

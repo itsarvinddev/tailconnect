@@ -219,7 +219,7 @@ func (h *hostWindow) onPermission(args *webObject) {
 func (h *hostWindow) onTitle(*webObject) {
 	title := h.view.stringAt(48)
 	if title == "" {
-		title = "TailAssist"
+		title = "TailConnect"
 	}
 	user32.NewProc("SetWindowTextW").Call(h.hwnd, uintptr(unsafe.Pointer(winString(title))))
 }

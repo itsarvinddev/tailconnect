@@ -12,7 +12,7 @@ import (
 	"tailscale.com/feature/featuretags"
 )
 
-// keptTailscaleFeatures enumerates the Tailscale subsystems TailAssist actively
+// keptTailscaleFeatures enumerates the Tailscale subsystems TailConnect actively
 // relies on across embedded tsnet, MagicDNS HTTPS/ACME, Guest Funnel, direct
 // P2P NAT traversal, enterprise proxies, and Tailnet Lock. Everything else is
 // stripped via scripts/ts-build-tags.txt to shrink release binaries.

@@ -32,7 +32,7 @@ func (b *restorableFake) create(_ context.Context, m Mode) (Display, error) {
 	b.next++
 	id := fmt.Sprintf("v%d", b.next)
 	b.owned[id] = m
-	return Display{ID: id, Name: "TailAssist virtual display", Virtual: true, Current: m}, nil
+	return Display{ID: id, Name: "TailConnect virtual display", Virtual: true, Current: m}, nil
 }
 func (b *restorableFake) remove(_ context.Context, id string) error {
 	if _, ok := b.owned[id]; !ok {
@@ -92,8 +92,8 @@ func TestVirtualDisplaySpecsRoundTripAcrossRestart(t *testing.T) {
 
 	specs := readSpecs(t, dir)
 	want := []VirtualSpec{
-		{Width: 1920, Height: 1080, HiDPI: true, RefreshHz: 60, Name: "TailAssist virtual display"},
-		{Width: 1280, Height: 720, RefreshHz: 30, Name: "TailAssist virtual display"},
+		{Width: 1920, Height: 1080, HiDPI: true, RefreshHz: 60, Name: "TailConnect virtual display"},
+		{Width: 1280, Height: 720, RefreshHz: 30, Name: "TailConnect virtual display"},
 	}
 	if fmt.Sprint(specs) != fmt.Sprint(want) {
 		t.Fatalf("persisted specs = %+v, want %+v", specs, want)

@@ -1,4 +1,4 @@
-// Package wol implements Wake-on-LAN for TailAssist: strict MAC parsing,
+// Package wol implements Wake-on-LAN for TailConnect: strict MAC parsing,
 // magic-packet construction, local LAN interface discovery, and an
 // amplification-guarded UDP sender.
 //

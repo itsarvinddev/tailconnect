@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 trap 'printf "macOS packaging failed at line %s (exit %s)\n" "$LINENO" "$?" >&2' ERR
 
-# Packages TailAssist into a native macOS TailAssist.app bundle (.app.tar.gz,
+# Packages TailConnect into a native macOS TailConnect.app bundle (.app.tar.gz,
 # plus .dmg via hdiutil when run on macOS), supporting arm64, amd64, or
 # Universal 2 (arm64 + x86_64 via lipo), Developer ID hardened-runtime signing,
 # and Apple Notarization + stapling.
@@ -42,6 +42,8 @@ mkdir -p "$OUT_DIR"
 STAGE="$(mktemp -d "${TAILASSIST_MAC_TEMP_DIR:-${TMPDIR:-/tmp}}/tailassist-package.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 
+# Keep the archive root and native launcher names required by released
+# updaters. DMGs install the same signed bundle as TailConnect.app.
 APP_DIR="$STAGE/TailAssist.app"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
@@ -107,8 +109,8 @@ fi
 sed -e "s|<string>0.1.0</string>|<string>${SHORT_VERSION}</string>|g" \
   apps/desktop/build/darwin/Info.plist > "$APP_DIR/Contents/Info.plist"
 if [ "$TEST_APP" = "1" ]; then
-  plutil -replace CFBundleName -string "TailAssist Test" "$APP_DIR/Contents/Info.plist"
-  plutil -replace CFBundleDisplayName -string "TailAssist Test" "$APP_DIR/Contents/Info.plist"
+  plutil -replace CFBundleName -string "TailConnect Test" "$APP_DIR/Contents/Info.plist"
+  plutil -replace CFBundleDisplayName -string "TailConnect Test" "$APP_DIR/Contents/Info.plist"
   plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP_DIR/Contents/Info.plist"
 fi
 cp apps/desktop/build/icons/tailassist.icns "$APP_DIR/Contents/Resources/tailassist.icns"
@@ -282,9 +284,9 @@ if [ "$(uname -s)" = "Darwin" ] && [ -n "$SIGN_IDENTITY" ]; then
     "Developer ID Application:"*) IS_DEVELOPER_ID=1 ;;
   esac
   if [ "$IS_DEVELOPER_ID" = "1" ]; then
-    echo "==> Signing TailAssist.app inner binaries + bundle with Developer ID hardened runtime ($SIGN_IDENTITY)..."
+    echo "==> Signing TailConnect.app inner binaries + bundle with Developer ID hardened runtime ($SIGN_IDENTITY)..."
   else
-    echo "==> Signing TailAssist.app inner binaries + bundle with stable Apple certificate ($SIGN_IDENTITY)..."
+    echo "==> Signing TailConnect.app inner binaries + bundle with stable Apple certificate ($SIGN_IDENTITY)..."
   fi
   xattr -cr "$APP_DIR"
   for bin in tailassist-desktop tailassist-agent tailassist-updater tailassist-hid tailassist-display tailassist-unlock-service tailassist-unlock-client TailAssist; do
@@ -319,8 +321,8 @@ if [ "$(uname -s)" = "Darwin" ] && [ -n "$SIGN_IDENTITY" ]; then
   codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 
   if [ "$SHOULD_NOTARIZE" = "1" ] && [ "$IS_DEVELOPER_ID" = "1" ]; then
-    echo "==> Submitting TailAssist.app to Apple Notarization service..."
-    APP_ZIP="$STAGE/TailAssist-notarize.zip"
+    echo "==> Submitting TailConnect.app to Apple Notarization service..."
+    APP_ZIP="$STAGE/TailConnect-notarize.zip"
     ditto -c -k --keepParent "$APP_DIR" "$APP_ZIP"
     notarize_path "$APP_ZIP"
     rm -f "$APP_ZIP"
@@ -328,7 +330,7 @@ if [ "$(uname -s)" = "Darwin" ] && [ -n "$SIGN_IDENTITY" ]; then
     spctl --assess --type execute --verbose=2 "$APP_DIR"
   fi
 elif [ "$(uname -s)" = "Darwin" ] && command -v codesign >/dev/null 2>&1; then
-  echo "==> Ad-hoc signing TailAssist.app inner binaries + bundle (no Apple signing identity available; set APPLE_SIGN_IDENTITY for persistent TCC permissions across updates)..."
+  echo "==> Ad-hoc signing TailConnect.app inner binaries + bundle (no Apple signing identity available; set APPLE_SIGN_IDENTITY for persistent TCC permissions across updates)..."
   for bin in tailassist-desktop tailassist-agent tailassist-updater tailassist-hid tailassist-display tailassist-unlock-service tailassist-unlock-client TailAssist; do
     if [ -f "$APP_DIR/Contents/MacOS/$bin" ]; then
       sign_identifier="$bin"
@@ -354,13 +356,13 @@ if [ "$(uname -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1; then
   mkdir -p "$DMG_STAGE"
   # Dragging the test app from the DMG must not replace a regular install.
   if [ "$TEST_APP" = "1" ]; then
-    cp -R "$APP_DIR" "$DMG_STAGE/TailAssist Test.app"
+    cp -R "$APP_DIR" "$DMG_STAGE/TailConnect Test.app"
   else
-    cp -R "$APP_DIR" "$DMG_STAGE/"
+    cp -R "$APP_DIR" "$DMG_STAGE/TailConnect.app"
   fi
   ln -s /Applications "$DMG_STAGE/Applications"
   DMG_OUT="${OUT_DIR}/${ARCHIVE_BASE}.dmg"
-  hdiutil create -volname "TailAssist ${VERSION}" -srcfolder "$DMG_STAGE" \
+  hdiutil create -volname "TailConnect ${VERSION}" -srcfolder "$DMG_STAGE" \
     -ov -format UDZO "$DMG_OUT" >/dev/null
   if [ -n "$SIGN_IDENTITY" ]; then
     codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_OUT"

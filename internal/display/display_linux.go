@@ -50,7 +50,7 @@ func (b *linuxBackend) active() (backend, desktop) {
 	case desktopGNOME:
 		return b.gnome, d
 	case desktopOtherWayland:
-		return &unsupportedBackend{"wayland", fmt.Sprintf("Display mode changes are managed by your Wayland compositor (%s). Use its display settings; TailAssist cannot create virtual displays on %s.", d.name, d.name)}, d
+		return &unsupportedBackend{"wayland", fmt.Sprintf("Display mode changes are managed by your Wayland compositor (%s). Use its display settings; TailConnect cannot create virtual displays on %s.", d.name, d.name)}, d
 	case desktopX11:
 		path, err := b.lookPath("xrandr")
 		if err != nil {
@@ -70,10 +70,10 @@ func (b *linuxBackend) status(ctx context.Context) (Status, error) {
 func (b *linuxBackend) create(ctx context.Context, m Mode) (Display, error) {
 	active, d := b.active()
 	if !d.canCreate() {
-		return Display{}, fmt.Errorf("%w: TailAssist cannot create virtual displays on %s", ErrUnsupported, d.name)
+		return Display{}, fmt.Errorf("%w: TailConnect cannot create virtual displays on %s", ErrUnsupported, d.name)
 	}
 	if len(b.ownedVirtualIDs()) >= maxVirtualDisplays {
-		return Display{}, fmt.Errorf("at most four TailAssist virtual displays may be active")
+		return Display{}, fmt.Errorf("at most four TailConnect virtual displays may be active")
 	}
 	return active.create(ctx, m)
 }

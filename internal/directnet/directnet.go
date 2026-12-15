@@ -474,7 +474,7 @@ func serveUnlockPage(w http.ResponseWriter, status int, errMsg string) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TailAssist Direct Network Unlock</title>
+<title>TailConnect Direct Network Unlock</title>
 <style>
   :root { color-scheme: dark; }
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #081831; color: #f1f9ff; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
@@ -503,7 +503,7 @@ func serveUnlockPage(w http.ResponseWriter, status int, errMsg string) {
 <body>
 <main>
   <h1>Unlock Direct Network</h1>
-  <p>Enter the host passphrase to access this TailAssist Direct Network session.</p>
+  <p>Enter the host passphrase to access this TailConnect Direct Network session.</p>
   ` + errBlock + `
   <form method="POST" action="` + unlockPath + `">
     <label for="passphrase">Passphrase</label>
@@ -680,7 +680,7 @@ func loadCertificate(dir string) (tls.Certificate, error) {
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-	t := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "TailAssist Direct Network"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(1, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}}
+	t := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "TailConnect Direct Network"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(1, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}}
 	if h, e := os.Hostname(); e == nil {
 		t.DNSNames = append(t.DNSNames, h)
 	}

@@ -85,7 +85,7 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 		}
 	}()
 
-	// 2. Simulate the peer's WireGuard :80 HTTP listener serving TailAssist /api/.
+	// 2. Simulate the peer's WireGuard :80 HTTP listener serving TailConnect /api/.
 	plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/health":

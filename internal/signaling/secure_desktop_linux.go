@@ -74,7 +74,7 @@ func (d *linuxSecureDesktop) status(ctx context.Context) secureDesktopStatus {
 	switch {
 	case state == consoleUnknown:
 		ready = false
-		hint = "No verified local desktop. Start TailAssist in the active user's graphical session with systemd-logind."
+		hint = "No verified local desktop. Start TailConnect in the active user's graphical session with systemd-logind."
 	case ready && kind == "wayland":
 		hint = "Wayland may suspend screen sharing when locked. Sign-in requires a live view of the lock screen."
 	}

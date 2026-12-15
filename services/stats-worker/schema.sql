@@ -1,4 +1,4 @@
--- TailAssist Proof-of-Work Telemetry & Public Stats D1 Schema
+-- TailConnect Proof-of-Work Telemetry & Public Stats D1 Schema
 --
 -- Privacy invariant: NO column in this database stores IP addresses, emails,
 -- Tailscale logins, tailnet names, hostnames, room tokens, geo data, or

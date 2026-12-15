@@ -23,7 +23,7 @@ export function buildScreenshotFilename(roomTitle?: string, now = new Date()): s
     pad(now.getMinutes()),
     pad(now.getSeconds()),
   ].join('');
-  return `tailassist-shot-${slug || 'session'}-${stamp}.png`;
+  return `tailconnect-shot-${slug || 'session'}-${stamp}.png`;
 }
 
 /**

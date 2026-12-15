@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-  Optional administrator-approved local service for TailAssist Windows lock/UAC access.
-  The ordinary TailAssist installer and desktop manifest remain per-user/asInvoker.
+  Optional administrator-approved local service for TailConnect Windows lock/UAC access.
+  The ordinary TailConnect installer and desktop manifest remain per-user/asInvoker.
   This action copies a trusted host to Program Files; restart that copy afterwards.
   So that a remote owner can send Ctrl+Alt+Del, it also lets services generate the
   secure attention sequence (SoftwareSASGeneration) when Windows does not already
@@ -139,6 +139,7 @@ function Restore-SasPolicy([string]$Key,$Record) {
 }
 if ($PolicyFunctionsOnly) { return }
 $ServiceName = 'TailAssistRemoteUnlock'
+$ServiceDisplayName = 'TailConnect Remote Unlock'
 $Source = Split-Path -Parent $MyInvocation.MyCommand.Path
 # ProgramW6432 is the 64-bit Program Files for every process on 64-bit Windows.
 # Prefer it, so a 32-bit parent (the uninstaller) cannot point this at the x86 folder.
@@ -350,7 +351,7 @@ if ($Uninstall) {
   # The broker binary is useless without its registration; the protected host copy stays.
   $InstalledService = Join-Path $Destination 'tailassist-windows-service.exe'
   if (Test-Path -LiteralPath $InstalledService -PathType Leaf) { Remove-DirectorySafely $InstalledService }
-  Write-Host 'Remote unlock removed. TailAssist remains installed.'
+  Write-Host 'Remote unlock removed. TailConnect remains installed.'
   exit 0
 }
 
@@ -373,7 +374,7 @@ foreach ($File in $Files) {
 $RunningHosts = Get-CimInstance -ClassName Win32_Process -Filter "Name='tailassist-desktop.exe' OR Name='tailassist-agent.exe'" | Where-Object {
   $_.ExecutablePath -and [string]::Equals((Split-Path -Parent $_.ExecutablePath),$Destination,[StringComparison]::OrdinalIgnoreCase)
 }
-if ($RunningHosts) { throw 'Close the protected Program Files TailAssist desktop/agent before reinstalling remote unlock. The existing service has not been stopped.' }
+if ($RunningHosts) { throw 'Close the TailConnect desktop app and agent in Program Files before reinstalling remote unlock. The existing service has not been stopped.' }
 foreach ($File in $Files) {
   $To = Join-Path $Destination $File
   Assert-NoReparse $To
@@ -476,10 +477,10 @@ try {
   [IO.File]::WriteAllText($ConfigPath,($Config | ConvertTo-Json -Depth 4),(New-Object Text.UTF8Encoding($false)))
   Protect-File $ConfigPath
   if (!$Existing) {
-    New-Service -Name $ServiceName -DisplayName 'TailAssist Remote Unlock' -BinaryPathName $QuotedServicePath -StartupType Automatic -Description 'Local-only secure desktop broker; requires approved host, active owner and five-second control lease.' | Out-Null
+    New-Service -Name $ServiceName -DisplayName $ServiceDisplayName -BinaryPathName $QuotedServicePath -StartupType Automatic -Description 'Local-only secure desktop broker; requires approved host, active owner and five-second control lease.' | Out-Null
     $CreatedService = $true
   } else {
-    if ((Invoke-Sc @('config',$ServiceName,'binPath=',$QuotedServicePath,'start=','auto','obj=','LocalSystem')) -ne 0) {
+    if ((Invoke-Sc @('config',$ServiceName,'binPath=',$QuotedServicePath,'start=','auto','obj=','LocalSystem','DisplayName=',$ServiceDisplayName)) -ne 0) {
       throw 'Could not update the protected service configuration.'
     }
   }
@@ -506,7 +507,7 @@ try {
   }
   Start-Service -Name $ServiceName
   (Get-Service -Name $ServiceName).WaitForStatus('Running',[TimeSpan]::FromSeconds(15))
-  Write-Host "Remote unlock installed. Restart TailAssist from $Destination\tailassist-desktop.exe."
+  Write-Host "Remote unlock installed. Restart TailConnect from $Destination\tailassist-desktop.exe."
 } catch {
   $Failure = $_
   if (!$MutationStarted) { throw "Remote unlock package preparation failed; the existing service was not stopped: $Failure" }
@@ -572,7 +573,7 @@ try {
       if ($RestorePath -and !$RestorePath.StartsWith('"') -and $RestorePath.Contains(' ') -and (Test-Path -LiteralPath $RestorePath -PathType Leaf)) {
         $RestorePath = '"' + $RestorePath + '"'
       }
-      if ((Invoke-Sc @('config',$ServiceName,'binPath=',$RestorePath,'start=',$Start)) -ne 0) {
+      if ((Invoke-Sc @('config',$ServiceName,'binPath=',$RestorePath,'start=',$Start,'DisplayName=',$PreviousService.DisplayName)) -ne 0) {
         throw 'Could not restore previous service registration.'
       }
       # Start the previous service only if its files and settings are back.

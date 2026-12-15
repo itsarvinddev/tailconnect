@@ -1,7 +1,7 @@
 /**
  * Fullscreen for the session stage.
  *
- * The standard Fullscreen API is missing in some of the places TailAssist
+ * The standard Fullscreen API is missing in some of the places TailConnect
  * runs: an embedded WebKit view that has not enabled it, and Safari on the
  * iPhone, which has no element fullscreen at all. There the stage is made
  * "immersive" instead: it covers the whole window through CSS. Either way

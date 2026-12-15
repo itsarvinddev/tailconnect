@@ -14,7 +14,7 @@ const devFallbackHTML = `<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>TailAssist (Dev Fallback)</title>
+  <title>TailConnect (Dev Fallback)</title>
   <style>
     body { font-family: system-ui, sans-serif; background: #090b10; color: #e5e7eb; margin: 0; padding: 2rem; }
     main { max-width: 40rem; margin: 3rem auto; padding: 2rem; background: #111622; border: 1px solid #243047; border-radius: 12px; }
@@ -23,7 +23,7 @@ const devFallbackHTML = `<!doctype html>
 </head>
 <body>
   <main>
-    <h1>TailAssist Backend Running</h1>
+    <h1>TailConnect Backend Running</h1>
     <p>This binary was built without <code>-tags embedui</code>.</p>
     <p>Run <code>make dev-web</code> for Vite HMR or <code>make build</code> to compile with the embedded React dashboard.</p>
     <p>API health: <a href="/api/health" style="color:#38bdf8">/api/health</a></p>

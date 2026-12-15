@@ -36,7 +36,7 @@ func (s *Server) exportClipboardFiles(ctx context.Context, item clipboard.Item) 
 	if err != nil {
 		return
 	}
-	// Never echo files back out that TailAssist itself just delivered into
+	// Never echo files back out that TailConnect itself just delivered into
 	// the host's Clipboard drop-zone directory.
 	filtered := paths[:0]
 	for _, p := range paths {
