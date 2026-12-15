@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/itsarvinddev/tailassist/internal/signaling"
+	"github.com/itsarvinddev/tailconnect/internal/signaling"
 )
 
 func windowsAppPath(exe string) string {

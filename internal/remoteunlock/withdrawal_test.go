@@ -7,8 +7,8 @@ import (
 	"os/exec"
 	"testing"
 
-	"github.com/itsarvinddev/tailassist/internal/input"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/input"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 type queuedInputBridge struct {

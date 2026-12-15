@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/tailnet"
-	"github.com/itsarvinddev/tailassist/internal/telemetry"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/tailnet"
+	"github.com/itsarvinddev/tailconnect/internal/telemetry"
 )
 
 func TestRoomLifecycleAndApprovalGate(t *testing.T) {

@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/tailnet"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
 
 // FunnelServer manages the on-demand public Tailscale ListenFunnel HTTP server

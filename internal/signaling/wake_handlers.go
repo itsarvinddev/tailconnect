@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/itsarvinddev/tailassist/internal/tailnet"
-	"github.com/itsarvinddev/tailassist/internal/wol"
+	"github.com/itsarvinddev/tailconnect/internal/tailnet"
+	"github.com/itsarvinddev/tailconnect/internal/wol"
 )
 
 // wakeRequest is the POST /api/wake body. Every field is optional on the wire;

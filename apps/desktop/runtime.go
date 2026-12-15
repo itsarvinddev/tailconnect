@@ -17,12 +17,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/config"
-	"github.com/itsarvinddev/tailassist/internal/sessionenv"
-	"github.com/itsarvinddev/tailassist/internal/tailcatp2p"
-	"github.com/itsarvinddev/tailassist/internal/tailnet"
-	"github.com/itsarvinddev/tailassist/internal/updater"
-	"github.com/itsarvinddev/tailassist/internal/webui"
+	"github.com/itsarvinddev/tailconnect/internal/config"
+	"github.com/itsarvinddev/tailconnect/internal/sessionenv"
+	"github.com/itsarvinddev/tailconnect/internal/tailcatp2p"
+	"github.com/itsarvinddev/tailconnect/internal/tailnet"
+	"github.com/itsarvinddev/tailconnect/internal/updater"
+	"github.com/itsarvinddev/tailconnect/internal/webui"
 )
 
 type desktopShellOptions struct {

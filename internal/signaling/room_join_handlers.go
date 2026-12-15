@@ -7,14 +7,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/capture"
-	"github.com/itsarvinddev/tailassist/internal/directnet"
-	"github.com/itsarvinddev/tailassist/internal/input"
-	"github.com/itsarvinddev/tailassist/internal/notify"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/storage"
-	"github.com/itsarvinddev/tailassist/internal/tailcatp2p"
-	"github.com/itsarvinddev/tailassist/internal/tailnet"
+	"github.com/itsarvinddev/tailconnect/internal/capture"
+	"github.com/itsarvinddev/tailconnect/internal/directnet"
+	"github.com/itsarvinddev/tailconnect/internal/input"
+	"github.com/itsarvinddev/tailconnect/internal/notify"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/storage"
+	"github.com/itsarvinddev/tailconnect/internal/tailcatp2p"
+	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
 
 type pinRateEntry struct {

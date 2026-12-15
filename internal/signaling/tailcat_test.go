@@ -23,8 +23,8 @@ import (
 	"tailscale.com/types/key"
 	"tailscale.com/types/logger"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/tailcatp2p"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/tailcatp2p"
 )
 
 func startLocalSignalingTestDERP(t *testing.T) *tailcfg.DERPRegion {

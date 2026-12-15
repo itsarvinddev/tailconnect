@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/itsarvinddev/tailassist/internal/capture"
+	"github.com/itsarvinddev/tailconnect/internal/capture"
 )
 
 func newPlatformBridge() bridge {

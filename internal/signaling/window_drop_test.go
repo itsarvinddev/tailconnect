@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/files"
-	"github.com/itsarvinddev/tailassist/internal/input"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/windowdrop"
+	"github.com/itsarvinddev/tailconnect/internal/files"
+	"github.com/itsarvinddev/tailconnect/internal/input"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/windowdrop"
 )
 
 // dropLog records the order of clipboard writes, injected input and waits.

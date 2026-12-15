@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/itsarvinddev/tailassist/internal/tailnet"
+	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
 
 type fakeTailnetProxyNode struct {

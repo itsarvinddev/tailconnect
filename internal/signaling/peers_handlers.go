@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/storage"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/storage"
 )
 
 func canonicalTailnetPeerID(login string) string {

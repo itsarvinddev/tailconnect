@@ -13,9 +13,9 @@ import (
 	"github.com/pion/turn/v5"
 	"github.com/pion/webrtc/v4"
 
-	"github.com/itsarvinddev/tailassist/internal/files"
-	"github.com/itsarvinddev/tailassist/internal/rtc"
-	"github.com/itsarvinddev/tailassist/internal/tailnet"
+	"github.com/itsarvinddev/tailconnect/internal/files"
+	"github.com/itsarvinddev/tailconnect/internal/rtc"
+	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
 
 func TestFunnelTURNPermissionHandlerBlocksNonLocalPeers(t *testing.T) {

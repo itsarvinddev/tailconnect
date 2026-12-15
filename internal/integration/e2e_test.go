@@ -19,14 +19,14 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/pion/webrtc/v4"
 
-	"github.com/itsarvinddev/tailassist/internal/clipboard"
-	"github.com/itsarvinddev/tailassist/internal/files"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/rtc"
-	"github.com/itsarvinddev/tailassist/internal/signaling"
-	"github.com/itsarvinddev/tailassist/internal/storage"
-	"github.com/itsarvinddev/tailassist/internal/tailnet"
-	"github.com/itsarvinddev/tailassist/internal/telemetry"
+	"github.com/itsarvinddev/tailconnect/internal/clipboard"
+	"github.com/itsarvinddev/tailconnect/internal/files"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/rtc"
+	"github.com/itsarvinddev/tailconnect/internal/signaling"
+	"github.com/itsarvinddev/tailconnect/internal/storage"
+	"github.com/itsarvinddev/tailconnect/internal/tailnet"
+	"github.com/itsarvinddev/tailconnect/internal/telemetry"
 )
 
 type spyInjector struct {

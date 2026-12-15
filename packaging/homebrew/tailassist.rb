@@ -2,10 +2,10 @@ cask "tailassist" do
   version "0.1.0"
   sha256 :no_check
 
-  url "https://github.com/itsarvinddev/tailassist/releases/download/v#{version}/tailassist_v#{version}_darwin_universal.dmg"
+  url "https://github.com/itsarvinddev/tailconnect/releases/download/v#{version}/tailassist_v#{version}_darwin_universal.dmg"
   name "TailConnect"
   desc "Private, zero-config remote desktop and support over Tailscale"
-  homepage "https://github.com/itsarvinddev/tailassist"
+  homepage "https://github.com/itsarvinddev/tailconnect"
 
   livecheck do
     url :url

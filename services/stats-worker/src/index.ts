@@ -106,7 +106,7 @@ async function handlePublicStats(
     }
   }
 
-  const repo = env.GITHUB_REPO || 'itsarvinddev/tailassist';
+  const repo = env.GITHUB_REPO || 'itsarvinddev/tailconnect';
   const payload = await queryPublicStats(env.DB, now, repo);
   const response = jsonResponse(payload, 200, {
     'Cache-Control': `public, max-age=${ttl}`,
@@ -138,7 +138,7 @@ async function handleBadge(
     }
   }
 
-  const repo = env.GITHUB_REPO || 'itsarvinddev/tailassist';
+  const repo = env.GITHUB_REPO || 'itsarvinddev/tailconnect';
   const stats = await queryPublicStats(env.DB, now, repo);
   const badge = buildShieldsBadge(metric, stats);
   if (!badge) {

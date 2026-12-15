@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/sessionenv"
+	"github.com/itsarvinddev/tailconnect/internal/sessionenv"
 )
 
 // SystemSyncer integrates with Linux Wayland (wl-clipboard) or X11 (xclip/xsel)

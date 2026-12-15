@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/storage"
-	"github.com/itsarvinddev/tailassist/internal/tailnet"
-	"github.com/itsarvinddev/tailassist/internal/wol"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/storage"
+	"github.com/itsarvinddev/tailconnect/internal/tailnet"
+	"github.com/itsarvinddev/tailconnect/internal/wol"
 )
 
 // wakeNode overrides identity resolution and peer discovery so the wake routes

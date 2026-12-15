@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/itsarvinddev/tailassist/internal/display"
+	"github.com/itsarvinddev/tailconnect/internal/display"
 )
 
 func displayTestServer(t *testing.T) *Server {

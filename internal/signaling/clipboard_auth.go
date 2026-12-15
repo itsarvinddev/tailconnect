@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/rtc"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/rtc"
 )
 
 // clipboardAccess is a per-operation snapshot, never cached across requests.

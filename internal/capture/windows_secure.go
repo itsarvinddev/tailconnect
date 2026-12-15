@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/windowsservice"
+	"github.com/itsarvinddev/tailconnect/internal/windowsservice"
 )
 
 // serviceAwareCapturer preserves native DXGI capture on the regular desktop and

@@ -22,7 +22,7 @@ import (
 )
 
 // DefaultManifestURL points at the latest GitHub Release update manifest.
-const DefaultManifestURL = "https://github.com/itsarvinddev/tailassist/releases/latest/download/update-manifest.json"
+const DefaultManifestURL = "https://github.com/itsarvinddev/tailconnect/releases/latest/download/update-manifest.json"
 
 const (
 	maxManifestBytes = 256 * 1024

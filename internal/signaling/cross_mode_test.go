@@ -14,7 +14,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 func TestRemoteProxy_AppToAppHTTPAndWSAndSecurityGuards(t *testing.T) {

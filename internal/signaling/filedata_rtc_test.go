@@ -18,10 +18,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/files"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/rtc"
-	"github.com/itsarvinddev/tailassist/internal/storage"
+	"github.com/itsarvinddev/tailconnect/internal/files"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/rtc"
+	"github.com/itsarvinddev/tailconnect/internal/storage"
 	"github.com/pion/webrtc/v4"
 )
 

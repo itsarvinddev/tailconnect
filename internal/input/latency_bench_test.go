@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 type decodedEvdevEvent struct {

@@ -12,7 +12,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 	"golang.org/x/sys/windows"
 )
 

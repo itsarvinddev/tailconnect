@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/display"
+	"github.com/itsarvinddev/tailconnect/internal/display"
 )
 
 const linuxMaxFramedBytes = 8 * 1024 * 1024

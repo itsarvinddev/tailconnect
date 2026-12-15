@@ -6,8 +6,8 @@ package main
 
 import (
 	"fmt"
-	"github.com/itsarvinddev/tailassist/internal/input"
-	"github.com/itsarvinddev/tailassist/internal/windowsservice"
+	"github.com/itsarvinddev/tailconnect/internal/input"
+	"github.com/itsarvinddev/tailconnect/internal/windowsservice"
 	"os"
 	"strconv"
 )

@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/tailnet"
+	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
 
 var (

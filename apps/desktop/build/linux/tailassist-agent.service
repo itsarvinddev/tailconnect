@@ -1,6 +1,6 @@
 [Unit]
 Description=TailConnect Serverless Remote Desktop & Meet Agent
-Documentation=https://github.com/itsarvinddev/tailassist
+Documentation=https://github.com/itsarvinddev/tailconnect
 After=network-online.target graphical-session.target pipewire.service
 Wants=network-online.target
 

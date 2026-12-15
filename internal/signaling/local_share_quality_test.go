@@ -6,8 +6,8 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/rtc"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/rtc"
 )
 
 func pathReport(localType webrtc.ICECandidateType, rttSeconds float64) webrtc.StatsReport {

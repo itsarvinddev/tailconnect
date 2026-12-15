@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/input"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/signaling"
-	"github.com/itsarvinddev/tailassist/internal/tailnet"
+	"github.com/itsarvinddev/tailconnect/internal/input"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/signaling"
+	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
 
 // No native helper or hardware input. The two receivers and the host's

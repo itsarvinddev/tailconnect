@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/files"
+	"github.com/itsarvinddev/tailconnect/internal/files"
 )
 
 func benchmarkHTTPDownload(b *testing.B, size, guests int) (*Server, fileDownloadKey) {

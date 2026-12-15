@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/capture"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/storage"
-	"github.com/itsarvinddev/tailassist/internal/tailnet"
+	"github.com/itsarvinddev/tailconnect/internal/capture"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/storage"
+	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
 
 func postSecureDesktop(t *testing.T, s *Server, action string) (int, secureDesktopStatus) {

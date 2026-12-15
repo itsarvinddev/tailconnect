@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 type recordingInjector struct {

@@ -3,8 +3,8 @@ package signaling
 import (
 	"testing"
 
-	"github.com/itsarvinddev/tailassist/internal/power"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/power"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 func TestSyncPowerInhibitTracksActiveRoomCount(t *testing.T) {

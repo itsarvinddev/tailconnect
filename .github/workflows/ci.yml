@@ -38,7 +38,7 @@ jobs:
           set -euo pipefail
           make server-tools
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go list -tags "$(cat scripts/ts-build-tags.txt)" -deps ./apps/server-monitor |
-            sed -n 's|^github.com/itsarvinddev/tailassist/||p' | sort > "$RUNNER_TEMP/monitor-imports"
+            sed -n 's|^github.com/itsarvinddev/tailconnect/||p' | sort > "$RUNNER_TEMP/monitor-imports"
           printf '%s\n' apps/server-monitor internal/serveraccess internal/serverhealth | diff -u - "$RUNNER_TEMP/monitor-imports"
 
   web-and-worker:

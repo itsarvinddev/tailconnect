@@ -7,10 +7,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/clipboard"
-	"github.com/itsarvinddev/tailassist/internal/files"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/rtc"
+	"github.com/itsarvinddev/tailconnect/internal/clipboard"
+	"github.com/itsarvinddev/tailconnect/internal/files"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/rtc"
 )
 
 // All fields remain private to this host; in particular Source and the map key

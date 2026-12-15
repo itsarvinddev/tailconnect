@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/clipboard"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/clipboard"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 const maxClipboardHistory = 20

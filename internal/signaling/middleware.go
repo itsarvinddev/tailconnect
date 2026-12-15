@@ -7,8 +7,8 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/itsarvinddev/tailassist/internal/directnet"
-	"github.com/itsarvinddev/tailassist/internal/tailcatp2p"
+	"github.com/itsarvinddev/tailconnect/internal/directnet"
+	"github.com/itsarvinddev/tailconnect/internal/tailcatp2p"
 )
 
 func isStateChangingMethod(method string) bool {

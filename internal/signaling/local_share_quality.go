@@ -11,8 +11,8 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
-	"github.com/itsarvinddev/tailassist/internal/capture"
-	"github.com/itsarvinddev/tailassist/internal/rtc"
+	"github.com/itsarvinddev/tailconnect/internal/capture"
+	"github.com/itsarvinddev/tailconnect/internal/rtc"
 )
 
 const (

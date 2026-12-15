@@ -9,7 +9,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/itsarvinddev/tailassist/internal/signaling"
+	"github.com/itsarvinddev/tailconnect/internal/signaling"
 )
 
 // openViewerWindow opens a session viewer in a Chromium-family app window.

@@ -4,7 +4,7 @@ package remoteunlock
 
 import (
 	"context"
-	"github.com/itsarvinddev/tailassist/internal/capture"
+	"github.com/itsarvinddev/tailconnect/internal/capture"
 )
 
 type unsupportedBridge struct{}

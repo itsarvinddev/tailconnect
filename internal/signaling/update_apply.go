@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/updater"
+	"github.com/itsarvinddev/tailconnect/internal/updater"
 )
 
 // Installing is an explicit host action bound to the exact version reviewed in

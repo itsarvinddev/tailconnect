@@ -5,9 +5,9 @@ package signaling
 import (
 	"context"
 
-	"github.com/itsarvinddev/tailassist/internal/capture"
-	"github.com/itsarvinddev/tailassist/internal/input"
-	"github.com/itsarvinddev/tailassist/internal/windowsservice"
+	"github.com/itsarvinddev/tailconnect/internal/capture"
+	"github.com/itsarvinddev/tailconnect/internal/input"
+	"github.com/itsarvinddev/tailconnect/internal/windowsservice"
 )
 
 type windowsSecureDesktop struct{ client *windowsservice.Client }

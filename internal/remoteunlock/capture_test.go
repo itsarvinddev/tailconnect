@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/capture"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/capture"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 type fakeCapturer struct {

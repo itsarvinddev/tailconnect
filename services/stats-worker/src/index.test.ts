@@ -70,7 +70,7 @@ const FIXED_NOW = new Date('2026-12-09T12:00:00Z');
 describe('stats-worker POST /v1/event & GET /public-stats.json', () => {
   test('accepts heartbeats idempotently and computes DAU/MAU + OS breakdown', async () => {
     const { db } = createSQLiteD1();
-    const env: WorkerEnv = { DB: db, GITHUB_REPO: 'itsarvinddev/tailassist' };
+    const env: WorkerEnv = { DB: db, GITHUB_REPO: 'itsarvinddev/tailconnect' };
     const opts = { now: () => FIXED_NOW };
 
     const postEvent = (body: unknown, headers: Record<string, string> = {}) =>
@@ -158,7 +158,7 @@ describe('stats-worker POST /v1/event & GET /public-stats.json', () => {
 
   test('aggregates session_end counters and calculates direct_p2p_pct', async () => {
     const { db } = createSQLiteD1();
-    const env: WorkerEnv = { DB: db, GITHUB_REPO: 'itsarvinddev/tailassist' };
+    const env: WorkerEnv = { DB: db, GITHUB_REPO: 'itsarvinddev/tailconnect' };
     const opts = { now: () => FIXED_NOW };
 
     const sessions = [
@@ -299,11 +299,11 @@ describe('stats-worker POST /v1/event & GET /public-stats.json', () => {
 
   test('hourly scheduled sync aggregates GitHub stars, forks, latest tag, and release downloads', async () => {
     const { db } = createSQLiteD1();
-    const env: WorkerEnv = { DB: db, GITHUB_REPO: 'itsarvinddev/tailassist' };
+    const env: WorkerEnv = { DB: db, GITHUB_REPO: 'itsarvinddev/tailconnect' };
 
     const mockFetch: FetchLike = async (input) => {
       const url = String(input);
-      if (url.endsWith('/repos/itsarvinddev/tailassist')) {
+      if (url.endsWith('/repos/itsarvinddev/tailconnect')) {
         return new Response(JSON.stringify({ stargazers_count: 412, forks_count: 29 }), {
           status: 200,
         });

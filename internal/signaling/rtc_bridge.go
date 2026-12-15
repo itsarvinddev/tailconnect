@@ -9,14 +9,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/capture"
-	"github.com/itsarvinddev/tailassist/internal/clipboard"
-	"github.com/itsarvinddev/tailassist/internal/input"
-	"github.com/itsarvinddev/tailassist/internal/notify"
-	"github.com/itsarvinddev/tailassist/internal/overlay"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/rtc"
-	"github.com/itsarvinddev/tailassist/internal/storage"
+	"github.com/itsarvinddev/tailconnect/internal/capture"
+	"github.com/itsarvinddev/tailconnect/internal/clipboard"
+	"github.com/itsarvinddev/tailconnect/internal/input"
+	"github.com/itsarvinddev/tailconnect/internal/notify"
+	"github.com/itsarvinddev/tailconnect/internal/overlay"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/rtc"
+	"github.com/itsarvinddev/tailconnect/internal/storage"
 )
 
 type sdpPayload struct {

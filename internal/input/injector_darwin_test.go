@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 // Exercise the packaged GUI path with an in-memory pipe. Never open the

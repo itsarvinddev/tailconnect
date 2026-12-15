@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/capture"
-	"github.com/itsarvinddev/tailassist/internal/input"
+	"github.com/itsarvinddev/tailconnect/internal/capture"
+	"github.com/itsarvinddev/tailconnect/internal/input"
 )
 
 // processBridge transports bounded JSON records to the bundled signed XPC

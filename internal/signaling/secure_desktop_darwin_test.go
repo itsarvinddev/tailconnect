@@ -5,7 +5,7 @@ package signaling
 import (
 	"testing"
 
-	"github.com/itsarvinddev/tailassist/internal/remoteunlock"
+	"github.com/itsarvinddev/tailconnect/internal/remoteunlock"
 )
 
 func TestSecureDesktopHelperReadinessSeparateFromScreenCapture(t *testing.T) {

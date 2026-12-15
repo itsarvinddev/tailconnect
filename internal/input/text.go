@@ -3,7 +3,7 @@ package input
 import (
 	"unicode/utf16"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 const hidLeftShift uint16 = 225

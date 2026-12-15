@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 // Keep Windows routing independent of Win32 so a desktop transition or

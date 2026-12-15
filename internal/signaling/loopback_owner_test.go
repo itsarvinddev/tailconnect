@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/itsarvinddev/tailassist/internal/localowner"
+	"github.com/itsarvinddev/tailconnect/internal/localowner"
 )
 
 func ownerFixture(r *http.Request) *http.Request {

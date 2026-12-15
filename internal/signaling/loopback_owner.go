@@ -5,7 +5,7 @@ import (
 	"net"
 	"net/http"
 
-	"github.com/itsarvinddev/tailassist/internal/localowner"
+	"github.com/itsarvinddev/tailconnect/internal/localowner"
 )
 
 // Install on the dashboard listener only. See package localowner.

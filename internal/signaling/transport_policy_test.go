@@ -3,7 +3,7 @@ package signaling
 import (
 	"testing"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 func TestApplyRoomTransportPolicyScopesTailnetEnforcement(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/itsarvinddev/tailassist/internal/updater"
+	"github.com/itsarvinddev/tailconnect/internal/updater"
 )
 
 func TestUpdateDownloadAuthenticatesAndVerifiesBeforeResponse(t *testing.T) {

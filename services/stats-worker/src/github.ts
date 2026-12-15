@@ -26,7 +26,7 @@ export async function syncGitHubStats(
   fetchImpl: FetchLike = fetch,
   now = new Date(),
 ): Promise<GitHubSnapshot> {
-  const repo = (env.GITHUB_REPO || 'itsarvinddev/tailassist').trim();
+  const repo = (env.GITHUB_REPO || 'itsarvinddev/tailconnect').trim();
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
     'User-Agent': 'tailassist-stats-worker/1.0',

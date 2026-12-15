@@ -1,4 +1,4 @@
-module github.com/itsarvinddev/tailassist
+module github.com/itsarvinddev/tailconnect
 
 go 1.27.4
 

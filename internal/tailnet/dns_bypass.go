@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/localowner"
+	"github.com/itsarvinddev/tailconnect/internal/localowner"
 )
 
 // DialPeerTLS dials a remote TailConnect peer directly by Tailscale IP over

@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/itsarvinddev/tailassist/internal/localowner"
+	"github.com/itsarvinddev/tailconnect/internal/localowner"
 )
 
 // The loopback proxy speaks to peers as the owner's tailnet node. A caller

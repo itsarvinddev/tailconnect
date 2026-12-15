@@ -6,14 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/itsarvinddev/tailassist/internal/windowsservice"
+	"github.com/itsarvinddev/tailconnect/internal/windowsservice"
 	"math"
 	"sync"
 	"syscall"
 	"time"
 	"unsafe"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 var (

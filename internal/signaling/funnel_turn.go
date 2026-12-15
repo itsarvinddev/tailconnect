@@ -18,7 +18,7 @@ import (
 
 	"github.com/pion/turn/v5"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 const funnelTURNRealm = "tailassist"

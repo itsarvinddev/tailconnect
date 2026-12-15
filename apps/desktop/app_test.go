@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/itsarvinddev/tailassist/internal/config"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/tailnet"
+	"github.com/itsarvinddev/tailconnect/internal/config"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
 
 func TestDesktopAppLifecycleBindingsAndPanicCut(t *testing.T) {

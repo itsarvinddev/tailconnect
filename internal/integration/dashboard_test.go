@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/config"
-	"github.com/itsarvinddev/tailassist/internal/signaling"
+	"github.com/itsarvinddev/tailconnect/internal/config"
+	"github.com/itsarvinddev/tailconnect/internal/signaling"
 )
 
 // dashboardServer is the host handler served the way the apps serve it, so

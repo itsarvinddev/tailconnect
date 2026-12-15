@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/directnet"
-	"github.com/itsarvinddev/tailassist/internal/tailcatp2p"
+	"github.com/itsarvinddev/tailconnect/internal/directnet"
+	"github.com/itsarvinddev/tailconnect/internal/tailcatp2p"
 )
 
 // hostParticipantID is the participant id the room manager assigns to the host

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/display"
+	"github.com/itsarvinddev/tailconnect/internal/display"
 )
 
 type darwinBenchRow struct {

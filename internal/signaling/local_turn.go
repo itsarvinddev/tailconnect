@@ -15,8 +15,8 @@ import (
 
 	"github.com/pion/turn/v5"
 
-	"github.com/itsarvinddev/tailassist/internal/config"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/config"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 type localTURNKey struct{}

@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/itsarvinddev/tailassist/internal/power"
+	"github.com/itsarvinddev/tailconnect/internal/power"
 )
 
 // powerMu guards the single idle inhibit held for the lifetime of an active

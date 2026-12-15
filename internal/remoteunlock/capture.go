@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/capture"
+	"github.com/itsarvinddev/tailconnect/internal/capture"
 )
 
 const guiCaptureRecoveryTimeout = 5 * time.Second

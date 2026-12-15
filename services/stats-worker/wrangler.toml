@@ -3,7 +3,7 @@ main = "src/index.ts"
 compatibility_date = "2026-01-01"
 
 [vars]
-GITHUB_REPO = "itsarvinddev/tailassist"
+GITHUB_REPO = "itsarvinddev/tailconnect"
 PUBLIC_STATS_CACHE_TTL = "600"
 
 # Create the D1 database with:

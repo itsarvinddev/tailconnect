@@ -3,7 +3,7 @@ package signaling
 import (
 	"net/http"
 
-	"github.com/itsarvinddev/tailassist/internal/audiomodels"
+	"github.com/itsarvinddev/tailconnect/internal/audiomodels"
 )
 
 func (s *Server) ensureAudioModels() *audiomodels.Manager {

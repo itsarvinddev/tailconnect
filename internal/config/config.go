@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/files"
+	"github.com/itsarvinddev/tailconnect/internal/files"
 )
 
 // Mode controls which network transport TailConnect runs under.

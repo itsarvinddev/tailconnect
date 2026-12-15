@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/updater"
+	"github.com/itsarvinddev/tailconnect/internal/updater"
 )
 
 func main() {

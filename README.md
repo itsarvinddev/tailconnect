@@ -2,8 +2,8 @@
 
 <!--
   Public v1.0 Proof-of-Work Badges (uncomment once repo is public and stats.tailassist.dev is live):
-  [![Latest Release](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fstats.tailassist.dev%2Fpublic-stats.json&query=%24.github.latest_version&label=release&color=0ea5e9&style=flat-square)](https://github.com/itsarvinddev/tailassist/releases)
-  [![Total Downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fstats.tailassist.dev%2Fpublic-stats.json&query=%24.github.total_downloads&label=downloads&color=10b981&style=flat-square)](https://github.com/itsarvinddev/tailassist/releases)
+  [![Latest Release](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fstats.tailassist.dev%2Fpublic-stats.json&query=%24.github.latest_version&label=release&color=0ea5e9&style=flat-square)](https://github.com/itsarvinddev/tailconnect/releases)
+  [![Total Downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fstats.tailassist.dev%2Fpublic-stats.json&query=%24.github.total_downloads&label=downloads&color=10b981&style=flat-square)](https://github.com/itsarvinddev/tailconnect/releases)
   [![Active Installs (30d)](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fstats.tailassist.dev%2Fpublic-stats.json&query=%24.installs.mau_30d&label=active%20installs%20(30d)&color=6366f1&style=flat-square)](docs/telemetry.md)
   [![Direct P2P Rate](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fstats.tailassist.dev%2Fpublic-stats.json&query=%24.sessions.direct_p2p_pct&suffix=%25&label=direct%20P2P&color=22c55e&style=flat-square)](docs/telemetry.md)
 -->
@@ -12,7 +12,7 @@
 
 **TailConnect** is a serverless, zero-CLI remote desktop and integrated Meet application built on **embedded Tailscale (`tsnet`)** and **WebRTC (`pion/webrtc/v4`)**.
 
-TailConnect was previously called **TailAssist**. Existing installations keep their settings and device identities. The `tailassist-agent` command, `TAILASSIST_*` environment variables, download filenames and update URLs still use the original name.
+TailConnect was previously called **TailAssist**. Existing installations keep their settings and device identities. The `tailassist-agent` command, `TAILASSIST_*` environment variables and release filenames still use the original name. New installations check for updates in the [TailConnect repository](https://github.com/itsarvinddev/tailconnect/releases).
 
 No central relay account, no port forwarding, no terminal commands for end users. Each host runs a single self-contained binary (headless agent or desktop app) that brings its own Tailscale node, peer identity verification (`WhoIs`), WebRTC media engine (1-on-1 or 3–6 person Mini-SFU), and embedded web UI for browser guests.
 
@@ -137,8 +137,8 @@ Install the signed macOS desktop bundle via the Homebrew cask formula in [`packa
 brew install --cask packaging/homebrew/tailassist.rb
 
 # Or via Homebrew tap
-brew tap itsarvinddev/tailassist https://github.com/itsarvinddev/tailassist
-brew install --cask itsarvinddev/tailassist/tailassist
+brew tap itsarvinddev/tailconnect https://github.com/itsarvinddev/tailconnect
+brew install --cask itsarvinddev/tailconnect/tailassist
 ```
 
 ### Prerequisites

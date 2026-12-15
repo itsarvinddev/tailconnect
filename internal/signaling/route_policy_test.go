@@ -12,9 +12,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/itsarvinddev/tailassist/internal/directnet"
-	"github.com/itsarvinddev/tailassist/internal/privacy"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/directnet"
+	"github.com/itsarvinddev/tailconnect/internal/privacy"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 type policyRoute struct {

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/itsarvinddev/tailassist/internal/display"
+	"github.com/itsarvinddev/tailconnect/internal/display"
 )
 
 func pendingLookup(modes map[string]display.Mode) func(string) (display.Mode, bool) {

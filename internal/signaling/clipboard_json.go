@@ -4,8 +4,8 @@ import (
 	"encoding/base64"
 	"io"
 
-	"github.com/itsarvinddev/tailassist/internal/clipboard"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/clipboard"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 const maxClipboardJSONBytes = (clipboard.MaxPlatformBytes+2)/3*4 + 4096

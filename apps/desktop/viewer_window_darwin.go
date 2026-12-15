@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/signaling"
+	"github.com/itsarvinddev/tailconnect/internal/signaling"
 )
 
 // openViewerWindow asks the native TailAssist app, over its private overlay

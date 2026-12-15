@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/display"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/display"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 // CLI subcommands. Every one prints plain-text "Key: Value" lines so a human
@@ -146,7 +146,7 @@ func cliStatus(addr string, stdout, stderr io.Writer) int {
 	printStatusDetails(ctx, addr, stdout)
 
 	printHints(stdout, health)
-	fmt.Fprintf(stdout, "Help:     %s\n", "https://github.com/itsarvinddev/tailassist/blob/main/SKILL.md")
+	fmt.Fprintf(stdout, "Help:     %s\n", "https://github.com/itsarvinddev/tailconnect/blob/main/SKILL.md")
 	return 0
 }
 

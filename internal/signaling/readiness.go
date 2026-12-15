@@ -8,8 +8,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/itsarvinddev/tailassist/internal/input"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/input"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 func (s *Server) handleSystemReadiness(w http.ResponseWriter, r *http.Request) {

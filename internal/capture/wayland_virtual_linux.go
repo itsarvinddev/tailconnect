@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/itsarvinddev/tailassist/internal/display"
+	"github.com/itsarvinddev/tailconnect/internal/display"
 )
 
 // portalSourceVirtual asks the ScreenCast portal for a new virtual monitor

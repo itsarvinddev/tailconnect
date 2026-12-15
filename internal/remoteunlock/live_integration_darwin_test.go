@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/itsarvinddev/tailassist/internal/capture"
-	"github.com/itsarvinddev/tailassist/internal/display"
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/capture"
+	"github.com/itsarvinddev/tailconnect/internal/display"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 // TestLiveSignedHelperIntegration is explicitly opt-in. The caller owns the
@@ -288,13 +288,14 @@ func liveHelperCaptureSocket(t *testing.T, bundle string) string {
 	slot := filepath.Dir(bundle)
 	for slot != filepath.Dir(slot) {
 		base := filepath.Base(slot)
-		if (base == "slot-1" || base == "slot-2" || base == "slot-3") && filepath.Base(filepath.Dir(slot)) == "tailassist" {
+		project := filepath.Base(filepath.Dir(slot))
+		if (base == "slot-1" || base == "slot-2" || base == "slot-3") && (project == "tailconnect" || project == "tailassist") {
 			break
 		}
 		slot = filepath.Dir(slot)
 	}
 	if slot == filepath.Dir(slot) {
-		t.Fatal("signed fixture is outside a managed TailAssist build slot")
+		t.Fatal("signed fixture is outside a managed TailConnect build slot")
 	}
 	socket := os.Getenv("TAILASSIST_DARWIN_CAPTURE_SOCK")
 	if !filepath.IsAbs(socket) || filepath.Base(socket) != "capture.sock" || filepath.Base(filepath.Dir(socket)) != "native" {

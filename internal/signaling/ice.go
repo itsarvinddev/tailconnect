@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
 // handleICEServers returns the STUN/TURN servers a browser PeerConnection

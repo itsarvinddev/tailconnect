@@ -15,7 +15,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/itsarvinddev/tailassist/internal/config"
+	"github.com/itsarvinddev/tailconnect/internal/config"
 )
 
 var appVersion = "0.1.0-dev"

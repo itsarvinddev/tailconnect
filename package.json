@@ -1,5 +1,5 @@
 {
-  "name": "tailassist",
+  "name": "tailconnect",
   "version": "0.1.0",
   "private": true,
   "description": "Serverless, zero-CLI remote desktop and Meet application built on embedded Tailscale (tsnet) and WebRTC",

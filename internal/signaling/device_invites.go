@@ -3,8 +3,8 @@ package signaling
 import (
 	"net/http"
 
-	"github.com/itsarvinddev/tailassist/internal/protocol"
-	"github.com/itsarvinddev/tailassist/internal/tailnet"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
 
 // handleListDeviceInvites returns the cross-tailnet share invites currently

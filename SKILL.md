@@ -6,7 +6,7 @@ description: Autonomously install, configure networking, start, inspect, and tro
 
 # TailConnect Agent Skill
 
-TailConnect is an open-source (Apache-2.0, `https://github.com/itsarvinddev/tailassist`) serverless remote desktop and integrated Meet host. Each machine runs one self-contained binary that brings its own Tailscale node (`tsnet`), WebRTC media engine (1-on-1 or a 3–6 person Mini-SFU), and an embedded web UI, so viewers open a URL in any browser with no viewer app, no relay account, and no port forwarding.
+TailConnect is an open-source (Apache-2.0, `https://github.com/itsarvinddev/tailconnect`) serverless remote desktop and integrated Meet host. Each machine runs one self-contained binary that brings its own Tailscale node (`tsnet`), WebRTC media engine (1-on-1 or a 3–6 person Mini-SFU), and an embedded web UI, so viewers open a URL in any browser with no viewer app, no relay account, and no port forwarding.
 
 Supported hosts: Linux (Wayland PipeWire + X11), macOS, Windows.
 
@@ -109,4 +109,4 @@ See [Mac helper details](docs/macos-remote-unlock.md) and
 
 1. Prepare a **redacted** report: reproduction steps, a minimal test case, exact error text, OS/arch, TailConnect version, viewer device/browser, `tailassist-agent status` output, and the desired behaviour. Never include code patches.
 2. **Always redact** private/LAN/public IPs, tailnet DNS names, emails, room tokens, and 6-digit PINs as `<redacted>`.
-3. Check `https://github.com/itsarvinddev/tailassist/issues` for an existing report before opening a new one.
+3. Check `https://github.com/itsarvinddev/tailconnect/issues` for an existing report before opening a new one.
