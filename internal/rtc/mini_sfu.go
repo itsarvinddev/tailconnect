@@ -513,6 +513,7 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 	if !video {
 		audio = &audioRTPReader{}
 	}
+	var forwarded rtpSeqWindow
 	for {
 		select {
 		case <-pub.stopCh:
@@ -536,6 +537,9 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 		}
 		stripForeignRTPExtensions(pkt)
 		if video {
+			if !forwarded.first(pkt.SequenceNumber) {
+				continue
+			}
 			if writers := pub.writers.Load(); writers != nil {
 				for _, q := range *writers {
 					q.push(videoBatch{packet: pkt, bytes: len(pkt.Payload)})

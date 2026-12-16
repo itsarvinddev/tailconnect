@@ -638,6 +638,7 @@ func (m *Manager) relayHostScreenTrack(roomID string, pub *PionPeerSession, remo
 		// Request one clean initial keyframe right as the stream begins.
 		_ = pub.SendPLI(ssrc)
 
+		var forwarded rtpSeqWindow
 		for {
 			pkt, _, err := remote.ReadRTP()
 			if err != nil {
@@ -645,6 +646,9 @@ func (m *Manager) relayHostScreenTrack(roomID string, pub *PionPeerSession, remo
 					_ = err
 				}
 				return
+			}
+			if !forwarded.first(pkt.SequenceNumber) {
+				continue
 			}
 			stripForeignRTPExtensions(pkt)
 			relayPacket(m.relayTargets(roomID, pub), pkt, true, pub)

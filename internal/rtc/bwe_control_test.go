@@ -1,6 +1,7 @@
 package rtc
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -215,24 +216,64 @@ func TestSendEstimatorMatchesFeedback(t *testing.T) {
 	if err := parsed.Unmarshal(raw); err != nil {
 		t.Fatal(err)
 	}
-	got := e.match(&parsed, 128_000)
+	got := e.match(&parsed, 128_000, now)
 	want := []twccSample{
 		{sent: 0, arrival: 129_000, size: 1000},
 		{sent: 1000, arrival: 129_250, size: 1001},
-		{sent: 2000, arrival: 129_250, size: 1002, lost: true},
 		{sent: 3000, arrival: 131_750, size: 1003},
 	}
-	if len(got) != len(want) {
-		t.Fatalf("matched %d packets, want %d: %+v", len(got), len(want), got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("matched %+v, want %+v", got, want)
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("packet %d = %+v, want %+v", i, got[i], want[i])
+	// A packet is counted once even if a later report repeats it, and one
+	// reported missing is not yet lost.
+	now = now.Add(bweLossGrace - time.Millisecond)
+	if again := e.match(&parsed, 128_000, now); len(again) != 0 {
+		t.Fatalf("a repeated report matched %+v", again)
+	}
+	// Still missing after the grace period: lost, once.
+	now = now.Add(time.Millisecond)
+	lost := []twccSample{{sent: 2000, size: 1002, lost: true}}
+	if got := e.match(&parsed, 128_000, now); !slices.Equal(got, lost) {
+		t.Fatalf("after the grace period matched %+v, want %+v", got, lost)
+	}
+	if again := e.match(&parsed, 128_000, now.Add(bweLossGrace)); len(again) != 0 {
+		t.Fatalf("a lost packet was counted again: %+v", again)
+	}
+}
+
+// A packet reported missing and then received was only reordered.
+func TestSendEstimatorForgivesLateArrivals(t *testing.T) {
+	now := time.Unix(1000, 0)
+	e := simulatedEstimator(&now)
+	e.recordSent(7, 1200)
+	e.recordSent(8, 1200)
+	report := func(symbols ...uint16) *rtcp.TransportLayerCC {
+		fb := &rtcp.TransportLayerCC{
+			BaseSequenceNumber: 7,
+			PacketStatusCount:  uint16(len(symbols)), //nolint:gosec // two
+			PacketChunks: []rtcp.PacketStatusChunk{&rtcp.StatusVectorChunk{
+				SymbolSize: rtcp.TypeTCCSymbolSizeTwoBit, SymbolList: symbols,
+			}},
 		}
+		for _, sym := range symbols {
+			if sym == rtcp.TypeTCCPacketReceivedSmallDelta {
+				fb.RecvDeltas = append(fb.RecvDeltas, &rtcp.RecvDelta{Type: sym, Delta: 250})
+			}
+		}
+		return fb
 	}
-	// A packet is counted once even if a later report repeats it.
-	if again := e.match(&parsed, 128_000); len(again) != 0 {
-		t.Fatalf("a repeated report matched %d packets again", len(again))
+	got := e.match(report(rtcp.TypeTCCPacketNotReceived, rtcp.TypeTCCPacketReceivedSmallDelta), 0, now)
+	if len(got) != 1 || got[0].lost {
+		t.Fatalf("first report matched %+v, want packet 8 received", got)
+	}
+	now = now.Add(100 * time.Millisecond)
+	got = e.match(report(rtcp.TypeTCCPacketReceivedSmallDelta), 0, now)
+	if len(got) != 1 || got[0].lost || got[0].size != 1200 {
+		t.Fatalf("late report matched %+v, want packet 7 received", got)
+	}
+	if again := e.match(report(rtcp.TypeTCCPacketNotReceived), 0, now.Add(bweLossGrace)); len(again) != 0 {
+		t.Fatalf("a packet that arrived was later counted: %+v", again)
 	}
 }
 

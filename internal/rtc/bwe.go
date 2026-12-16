@@ -74,6 +74,12 @@ const (
 	// bweHistory is how many sent packets are remembered for matching
 	// feedback: about 6 s at 25 Mbit/s.
 	bweHistory = 1 << 14
+	// bweLossGrace is how long a packet a report calls missing may still
+	// turn up. A receiver reports every packet below the newest it has as
+	// missing, then reports it again once it arrives: packets of several
+	// tracks leave slightly out of order, and none of them was lost.
+	// Chrome sends feedback at least every 250 ms.
+	bweLossGrace = 300 * time.Millisecond
 )
 
 // sendEstimator is an interceptor that records when each media packet left
@@ -85,8 +91,9 @@ type sendEstimator struct {
 	now   func() time.Time
 	start time.Time
 
-	sentMu sync.Mutex
-	sent   []sentPacket
+	sentMu  sync.Mutex
+	sent    []sentPacket
+	missing []missingPacket // reported missing, oldest first
 
 	mu         sync.Mutex
 	feedbackAt time.Time
@@ -103,10 +110,16 @@ type sendEstimator struct {
 }
 
 type sentPacket struct {
-	at    int64 // µs since the estimator started
-	size  uint16
-	seq   uint16
-	valid bool
+	at      int64 // µs since the estimator started
+	size    uint16
+	seq     uint16
+	valid   bool
+	missing bool // a report called it missing; a later one may still list it
+}
+
+type missingPacket struct {
+	seq uint16
+	at  time.Time
 }
 
 type queuePoint struct {
@@ -199,7 +212,7 @@ func (e *sendEstimator) onFeedback(fb *rtcp.TransportLayerCC) {
 	e.lastRef = ref
 	e.mu.Unlock()
 
-	samples := e.match(fb, ref*64_000)
+	samples := e.match(fb, ref*64_000, now)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -208,12 +221,19 @@ func (e *sendEstimator) onFeedback(fb *rtcp.TransportLayerCC) {
 }
 
 // match pairs each packet the feedback reports with its send time. arrival
-// is the report's reference time in µs.
-func (e *sendEstimator) match(fb *rtcp.TransportLayerCC, arrival int64) []twccSample {
+// is the report's reference time in µs. A packet reported missing is held
+// for bweLossGrace and counted lost only if no report lists it as received
+// by then.
+func (e *sendEstimator) match(fb *rtcp.TransportLayerCC, arrival int64, now time.Time) []twccSample {
 	samples := make([]twccSample, 0, fb.PacketStatusCount)
-	seq, left, delta := fb.BaseSequenceNumber, int(fb.PacketStatusCount), 0
 	e.sentMu.Lock()
 	defer e.sentMu.Unlock()
+	samples = e.matchReport(fb, arrival, now, samples)
+	return e.expireMissing(now, samples)
+}
+
+func (e *sendEstimator) matchReport(fb *rtcp.TransportLayerCC, arrival int64, now time.Time, samples []twccSample) []twccSample {
+	seq, left, delta := fb.BaseSequenceNumber, int(fb.PacketStatusCount), 0
 	visit := func(symbol uint16) bool {
 		if left == 0 {
 			return false
@@ -228,9 +248,17 @@ func (e *sendEstimator) match(fb *rtcp.TransportLayerCC, arrival int64) []twccSa
 			delta++
 		}
 		if e.sent != nil && symbol != rtcp.TypeTCCPacketReceivedWithoutDelta {
-			if p := &e.sent[int(seq)%bweHistory]; p.valid && p.seq == seq {
-				samples = append(samples, twccSample{sent: p.at, arrival: arrival, size: int(p.size), lost: !received})
+			p := &e.sent[int(seq)%bweHistory]
+			switch {
+			case !p.valid || p.seq != seq:
+			case received:
+				samples = append(samples, twccSample{sent: p.at, arrival: arrival, size: int(p.size)})
 				p.valid = false
+			case !p.missing:
+				p.missing = true
+				if len(e.missing) < bweHistory {
+					e.missing = append(e.missing, missingPacket{seq, now})
+				}
 			}
 		}
 		seq++
@@ -252,6 +280,26 @@ func (e *sendEstimator) match(fb *rtcp.TransportLayerCC, arrival int64) []twccSa
 			}
 		}
 	}
+	return samples
+}
+
+// expireMissing counts as lost the packets reported missing more than
+// bweLossGrace ago that no report has listed as received since. Their
+// arrival is unknown; observe reads only that they were lost. e.sentMu is
+// held.
+func (e *sendEstimator) expireMissing(now time.Time, samples []twccSample) []twccSample {
+	done := 0
+	for _, m := range e.missing {
+		if now.Sub(m.at) < bweLossGrace {
+			break
+		}
+		done++
+		if p := &e.sent[int(m.seq)%bweHistory]; p.valid && p.seq == m.seq && p.missing {
+			samples = append(samples, twccSample{sent: p.at, size: int(p.size), lost: true})
+			p.valid = false
+		}
+	}
+	e.missing = e.missing[done:]
 	return samples
 }
 
