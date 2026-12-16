@@ -37,7 +37,11 @@ func TestWebSocketSignalingApprovalRoutingReconnectAndAudit(t *testing.T) {
 		Node:           tailnet.NewLocalDevNode("ws-host", "127.0.0.1:7443"),
 		Store:          store,
 		WSPingInterval: 100 * time.Millisecond,
-		WSPingTimeout:  1 * time.Second,
+		// A Go client answers a ping only while a read is waiting, and this
+		// test leaves the host socket unread while it drives the guest. A
+		// short timeout dropped the host on a slow runner; real browsers
+		// answer pings on their own.
+		WSPingTimeout: 30 * time.Second,
 	})
 
 	httpSrv := httptest.NewUnstartedServer(srv)
