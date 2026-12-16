@@ -163,13 +163,16 @@ jobs:
       - name: Build & Self-Test Native DXGI/MediaFoundation Capture Helper (MSVC)
         shell: cmd
         run: |
-          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          rem Runner images move between Visual Studio releases; ask vswhere.
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          if not exist dist mkdir dist
           cl /nologo /std:c++17 /O2 /EHsc /W4 /WX- /DUNICODE /D_UNICODE ^
             apps\desktop\build\windows\TailAssistWinCapture.cpp ^
             /Fe:dist\tailassist-win-capture.exe ^
-            d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib gdi32.lib
-          dist\tailassist-win-capture.exe --self-test
-          dist\tailassist-win-capture.exe --list-displays
+            d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib gdi32.lib || exit /b 1
+          dist\tailassist-win-capture.exe --self-test || exit /b 1
+          dist\tailassist-win-capture.exe --list-displays || exit /b 1
       - name: Exercise synthetic D3D11 readback, Media Foundation recovery and secure encoder input
         shell: pwsh
         run: |

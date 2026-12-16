@@ -258,7 +258,12 @@ func TestClipboardFileHistoryExcludesFutureControllersAndUnassignedImports(t *te
 }
 
 func TestOrdinaryTransfersCarryNoClipboardOrigin(t *testing.T) {
-	root := t.TempDir()
+	// Imports refuse a path through a symbolic link, and macOS keeps
+	// temporary folders under one (/var).
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	transfers, err := files.NewManager(filepath.Join(root, "staging"), 1<<20)
 	if err != nil {
 		t.Fatal(err)

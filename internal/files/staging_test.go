@@ -21,7 +21,12 @@ func stagedOffer(t *testing.T, m *Manager, room string, size int64) Transfer {
 }
 
 func TestRoomIndexIncludesImportsAndReturnsIndependentSnapshots(t *testing.T) {
-	dir := t.TempDir()
+	// Imports refuse a path through a symbolic link, and macOS keeps
+	// temporary folders under one (/var).
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	m, err := NewManager(dir, 0)
 	if err != nil {
 		t.Fatal(err)
