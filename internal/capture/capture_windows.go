@@ -259,7 +259,7 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 	}
 	var exclusionMode string
 	var excludedPID int
-	if audioReady && audioBackend == winLoopbackBackend {
+	if audioReady && isWindowsProcessLoopback(audioBackend) {
 		exclusionMode, excludedPID = winLoopbackMode, os.Getpid()
 	}
 	return CaptureCapabilities{

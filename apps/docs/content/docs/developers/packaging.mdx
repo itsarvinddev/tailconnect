@@ -57,7 +57,7 @@ A Universal 2 executable includes `arm64` and `x86_64`. Local signature validati
 
 A ZIP can be built with `zip` or the Python 3 fallback. The NSIS output ends in `-setup.exe`. A portable build can contain fewer native capture components than the release workflow.
 
-The release workflow builds and self-tests the Windows capture helper with MSVC. It passes that helper to the AMD64 packaging step and includes FFmpeg there.
+The release workflow builds and self-tests the Windows capture helper with MSVC. It links a static libopus, built by `scripts/build-windows-opus.ps1` from a pinned Xiph release, so system audio needs no FFmpeg. It passes that helper to the AMD64 packaging step and includes FFmpeg there for the fallback paths. The package README then carries the libopus notice.
 
 The ARM64 step omits those AMD64 components. Verify capture on the architecture you plan to distribute.
 

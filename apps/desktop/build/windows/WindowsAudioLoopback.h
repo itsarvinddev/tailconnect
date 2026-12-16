@@ -55,7 +55,10 @@ public:
     }
 };
 
-static HRESULT Run(bool probe, DWORD excludedPid) {
+// Delivers interleaved s16 stereo to sink(data, frames); data is null for a
+// silent buffer. The sink returns false once its consumer has gone away.
+template <typename Sink>
+static HRESULT Run(bool probe, DWORD excludedPid, Sink&& sink) {
     // A virtual loopback client may activate without a usable playback device.
     ComPtr<IMMDeviceEnumerator> devices;
     HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
@@ -106,8 +109,6 @@ static HRESULT Run(bool probe, DWORD excludedPid) {
 
     hr = client->Start();
     if (FAILED(hr)) return hr;
-    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-    constexpr BYTE silence[4096]{};
     while (WaitForSingleObject(samples.handle, INFINITE) == WAIT_OBJECT_0) {
         for (;;) {
             BYTE* data = nullptr;
@@ -117,23 +118,37 @@ static HRESULT Run(bool probe, DWORD excludedPid) {
             if (hr == AUDCLNT_S_BUFFER_EMPTY) break;
             if (FAILED(hr)) return hr;
             const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
-            size_t bytes = static_cast<size_t>(frames) * format.nBlockAlign;
-            while (bytes) {
-                DWORD n = static_cast<DWORD>(std::min(bytes, sizeof(silence)));
-                DWORD written = 0;
-                if (!WriteFile(out, silent ? silence : data, n, &written, nullptr) || !written) {
-                    capture->ReleaseBuffer(frames);
-                    client->Stop();
-                    return S_OK; // encoder closed its pipe
-                }
-                if (!silent) data += written;
-                bytes -= written;
+            if (!sink(silent ? nullptr : data, frames)) {
+                capture->ReleaseBuffer(frames);
+                client->Stop();
+                return S_OK; // encoder or reader closed its pipe
             }
             hr = capture->ReleaseBuffer(frames);
             if (FAILED(hr)) return hr;
         }
     }
     return HRESULT_FROM_WIN32(GetLastError());
+}
+
+// Raw PCM for an external encoder (the ffmpeg fallback).
+static HRESULT RunPCM(DWORD excludedPid) {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    constexpr BYTE silence[4096]{};
+    return Run(false, excludedPid, [&](const BYTE* data, UINT32 frames) {
+        size_t bytes = static_cast<size_t>(frames) * 4;
+        while (bytes) {
+            DWORD n = static_cast<DWORD>(std::min(bytes, sizeof(silence)));
+            DWORD written = 0;
+            if (!WriteFile(out, data ? data : silence, n, &written, nullptr) || !written) return false;
+            if (data) data += written;
+            bytes -= written;
+        }
+        return true;
+    });
+}
+
+static HRESULT Probe() {
+    return Run(true, 0, [](const BYTE*, UINT32) { return false; });
 }
 
 } // namespace win_audio

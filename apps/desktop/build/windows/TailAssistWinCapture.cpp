@@ -1,15 +1,20 @@
 // TailAssist Native Windows DXGI Desktop Duplication + Media Foundation Helper
 //
-// Zero third-party dependencies — builds cleanly with MSVC using standard
-// Windows SDK libraries:
-//   cl /std:c++17 /O2 /EHsc /W4 /DUNICODE /D_UNICODE TailAssistWinCapture.cpp \
-//      /Fe:tailassist-win-capture.exe d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib gdi32.lib
+// Builds with MSVC, the Windows SDK and a static /MT libopus from
+// scripts/build-windows-opus.ps1 (installed under <opus>):
+//   cl /std:c++17 /O2 /EHsc /W4 /DUNICODE /D_UNICODE TailAssistWinCapture.cpp /I<opus>\include\opus \
+//      /Fe:tailassist-win-capture.exe d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib gdi32.lib \
+//      <opus>\lib\opus.lib
 //
 // Protocol (matches internal/capture/windows_native_bridge.go):
 //   - --self-test: validates DXGI factory + Media Foundation initialization +
 //                  HEVC Main 10 (P010) probe + GDI fallback readiness (headless CI safe).
 //   - --probe-audio: initialize WASAPI process loopback without reading samples.
 //   - --audio-loopback <excluded-pid>: write 48 kHz stereo signed 16-bit PCM.
+//   - --probe-opus: like --probe-audio, and also checks the libopus encoder.
+//   - --audio-opus <excluded-pid> [bitrate-kbps]: encode that loopback with
+//                  libopus (20 ms frames) and write Ogg/Opus, one packet per page.
+//   - --self-test-opus: Ogg/Opus for one second of a generated tone (no device).
 //   - --list-displays: enumerates all DXGI adapters and desktop outputs (including
 //                      secondary GPUs, MttVDD virtual displays, and GDI fallback on GPU-less VMs) as JSON.
 //   - --synthetic or --synthetic-gpu: use a private D3D11 test texture on
@@ -51,6 +56,7 @@ static constexpr UINT32 kTailAssistMatrixBT2020_10 = 4;        // MFVideoTransfe
 static constexpr UINT32 kTailAssistNominalRange16_235 = 2;     // MFNominalRange_16_235
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -101,6 +107,7 @@ private:
     T* ptr_ = nullptr;
 };
 
+#include "WindowsOpusOgg.h"
 #include "WindowsAudioLoopback.h"
 
 struct DisplayTarget {
@@ -424,11 +431,12 @@ static int RunSelfTest() {
     MFShutdown();
 
     std::printf(
-        "{\"ok\":true,\"dxgi\":%s,\"mf\":true,\"gdi_fallback\":true,\"h264\":%s,\"hevc\":%s,\"hevc_10bit\":%s,\"displays\":%zu}\n",
+        "{\"ok\":true,\"dxgi\":%s,\"mf\":true,\"gdi_fallback\":true,\"h264\":%s,\"hevc\":%s,\"hevc_10bit\":%s,\"opus\":%s,\"displays\":%zu}\n",
         dxgiReady ? "true" : "false",
         h264Ready ? "true" : "false",
         hevcReady ? "true" : "false",
         hevc10Ready ? "true" : "false",
+        win_opus::Available() ? "true" : "false",
         displays.size()
     );
     return 0;
@@ -1249,19 +1257,45 @@ static CaptureArgs ParseArgs(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (argc == 2 && std::strcmp(argv[1], "--self-test-opus") == 0) {
+        CoUninitialize();
+        return win_opus::RunSelfTest();
+    }
     const bool probeAudio = argc == 2 && std::strcmp(argv[1], "--probe-audio") == 0;
-    if (probeAudio || (argc == 3 && std::strcmp(argv[1], "--audio-loopback") == 0)) {
+    const bool probeOpus = argc == 2 && std::strcmp(argv[1], "--probe-opus") == 0;
+    const bool pcm = argc == 3 && std::strcmp(argv[1], "--audio-loopback") == 0;
+    const bool opus = (argc == 3 || argc == 4) && std::strcmp(argv[1], "--audio-opus") == 0;
+    if (probeAudio || probeOpus || pcm || opus) {
         DWORD pid = 0;
-        if (!probeAudio) {
+        int bitrateKbps = win_opus::kDefaultBitrateKbps;
+        if (pcm || opus) {
             char* end = nullptr;
             auto value = std::strtoull(argv[2], &end, 10);
-            if (end == argv[2] || *end != 0 || value > MAXDWORD) {
+            if (end == argv[2] || *end != 0 || value > MAXDWORD ||
+                (argc == 4 && !win_opus::ParseBitrate(argv[3], bitrateKbps))) {
                 CoUninitialize();
                 return 1;
             }
             pid = static_cast<DWORD>(value);
         }
-        HRESULT hr = win_audio::Run(probeAudio, pid);
+        HRESULT hr = S_OK;
+        if (pcm) {
+            hr = win_audio::RunPCM(pid);
+        } else if (opus) {
+            win_opus::Encoder encoder(GetStdHandle(STD_OUTPUT_HANDLE));
+            if (encoder.Init(bitrateKbps) != OPUS_OK) {
+                hr = E_FAIL;
+            } else if (encoder.WriteHeaders()) {
+                // WASAPI buffers are 4-byte frames, so s16 aligned.
+                hr = win_audio::Run(false, pid, [&](const BYTE* data, UINT32 frames) {
+                    return encoder.Push(reinterpret_cast<const int16_t*>(data), frames);
+                });
+            }
+        } else if (probeOpus && !win_opus::Available()) {
+            hr = E_FAIL;
+        } else {
+            hr = win_audio::Probe();
+        }
         if (FAILED(hr)) std::fprintf(stderr, "WASAPI loopback failed (hr=0x%08lx)\n", static_cast<unsigned long>(hr));
         CoUninitialize();
         return FAILED(hr) ? 1 : 0;
@@ -1277,7 +1311,7 @@ int main(int argc, char** argv) {
     } else if (args.capture || args.synthetic) {
         rc = RunCapture(args);
     } else {
-        std::fprintf(stderr, "Usage: tailassist-win-capture [--self-test | --list-displays | --synthetic | --synthetic-gpu | --capture ...]\n");
+        std::fprintf(stderr, "Usage: tailassist-win-capture [--self-test | --self-test-opus | --probe-opus | --audio-opus <pid> [kbps] | --list-displays | --synthetic | --synthetic-gpu | --capture ...]\n");
     }
     CoUninitialize();
     return rc;

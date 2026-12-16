@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"syscall"
 	"time"
 )
 
@@ -31,6 +32,8 @@ type audioCommandSpec struct {
 	// Optional raw PCM producer, connected directly to the encoder by an
 	// anonymous OS pipe. Both processes share the capture lifetime.
 	pcmSource func(context.Context) *exec.Cmd
+	// Optional process attributes, e.g. to keep a Windows console hidden.
+	sysProcAttr *syscall.SysProcAttr
 }
 
 // audioPipeline runs a dedicated subprocess that captures system audio, encodes
@@ -102,6 +105,7 @@ func startAudioCommand(ctx context.Context, spec audioCommandSpec, opts CaptureO
 
 	runCtx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(runCtx, spec.binPath, spec.args...)
+	cmd.SysProcAttr = spec.sysProcAttr
 	var source *exec.Cmd
 	if spec.pcmSource != nil {
 		input, output, err := os.Pipe()

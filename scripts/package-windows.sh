@@ -68,6 +68,11 @@ cp apps/desktop/build/windows/tailassist.manifest "$STAGE/tailassist-desktop.exe
 cp apps/desktop/build/icons/tailassist.ico "$STAGE/tailassist.ico"
 cp apps/desktop/build/windows/Install-TailAssist.ps1 "$STAGE/Install-TailAssist.ps1"
 cp LICENSE README.md "$STAGE/"
+# The helper links libopus statically; BSD-3-Clause asks binaries to carry its
+# notice. The shipped README holds it, so the payload file list stays the same.
+if [ -f "$STAGE/tailassist-win-capture.exe" ]; then
+  printf '\n## Third-party notices\n\n```text\n%s\n```\n' "$(cat LICENSES/libopus-BSD-3-Clause.txt)" >> "$STAGE/README.md"
+fi
 
 # Optionally bundle static ffmpeg.exe side-by-side so Windows hosts get zero-setup
 # DXGI Desktop Duplication (ddagrab) + hardware NVENC/QSV/AMF/MediaFoundation capture
