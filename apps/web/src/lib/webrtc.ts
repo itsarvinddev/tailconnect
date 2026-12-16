@@ -1181,12 +1181,29 @@ export class TailAssistWebRTC {
   }
 
   /**
+   * Resolves once the first negotiation has finished, so a track added now
+   * renegotiates a settled connection. The controls show as soon as the
+   * session opens; a press that lands while the connection is still being
+   * set up waits for it instead of being dropped. False if it never settles.
+   */
+  private async waitForPeer(timeoutMs = 15_000): Promise<boolean> {
+    const ready = () =>
+      this.pc !== null && this.remoteDescSet && this.pc.signalingState === 'stable';
+    const deadline = Date.now() + timeoutMs;
+    while (!ready()) {
+      if (this.disposed || Date.now() >= deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return true;
+  }
+
+  /**
    * Toggles the local Meet microphone on/off. On first enable it captures mic
    * audio via getUserMedia and performs glare-safe in-place WebRTC renegotiation
    * so HostMiniSFU forwards audio to all other room participants immediately.
    */
   async toggleMeetMic(): Promise<void> {
-    if (!this.pc) {
+    if (!(await this.waitForPeer()) || !this.pc) {
       this.updateMeetLocal({ error: 'Connect to the room before enabling microphone.' });
       return;
     }
@@ -1277,7 +1294,7 @@ export class TailAssistWebRTC {
    * so remote tiles drop immediately with zero frozen frame, and renegotiates cleanly.
    */
   async toggleMeetCam(): Promise<void> {
-    if (!this.pc) {
+    if (!(await this.waitForPeer()) || !this.pc) {
       this.updateMeetLocal({ error: 'Connect to the room before enabling camera.' });
       return;
     }
@@ -2749,7 +2766,10 @@ export class TailAssistHostSharer {
   private videoSender: RTCRtpSender | null = null;
   private sourceWidth = 0;
   private sourceHeight = 0;
-  private lastRung = '';
+  /** The rung last asked of the encoder, whether applied or still pending. */
+  private wantedRung = '';
+  /** Rung changes run one at a time, in the order the host sent them. */
+  private rungQueue: Promise<void> = Promise.resolve();
 
   getPeerConnection(): RTCPeerConnection | null {
     return this.pc;
@@ -2891,7 +2911,7 @@ export class TailAssistHostSharer {
           }
           // Start on a moderate rung. The host's ladder raises it (up to the
           // captured size at 60 fps) once it has measured the viewers' paths.
-          this.lastRung = '';
+          this.wantedRung = '';
           await this.applyQualityOverride(SCREEN_SHARE_INITIAL_RUNG, 'maintain-resolution');
         }
       }
@@ -2987,20 +3007,31 @@ export class TailAssistHostSharer {
     }
     const next = screenShareEncoding(payload, this.sourceWidth, this.sourceHeight);
     // The host repeats the rung in force; only a change touches the encoder.
+    // Compare with the rung last asked for, not the one last applied: two
+    // changes can arrive while the first is still being applied, and the
+    // second must not be dropped as a repeat of the rung before it.
     const key = JSON.stringify(next);
-    if (key === this.lastRung) return;
+    if (key === this.wantedRung) return;
+    this.wantedRung = key;
 
-    try {
-      const params = sender.getParameters();
-      if (!params.encodings || params.encodings.length === 0) {
-        params.encodings = [{}];
+    const apply = this.rungQueue.then(async () => {
+      // A newer rung arrived while this one waited; that one wins.
+      if (key !== this.wantedRung) return;
+      try {
+        const params = sender.getParameters();
+        if (!params.encodings || params.encodings.length === 0) {
+          params.encodings = [{}];
+        }
+        Object.assign(params.encodings[0], next);
+        if (degradationPreference) params.degradationPreference = degradationPreference;
+        await sender.setParameters(params);
+      } catch {
+        // Ignore browsers that reject mid-session parameter changes. The
+        // host repeats the rung in force, so its next copy tries again.
+        if (key === this.wantedRung) this.wantedRung = '';
       }
-      Object.assign(params.encodings[0], next);
-      if (degradationPreference) params.degradationPreference = degradationPreference;
-      await sender.setParameters(params);
-      this.lastRung = key;
-    } catch {
-      // Ignore browsers that reject mid-session parameter changes.
-    }
+    });
+    this.rungQueue = apply;
+    await apply;
   }
 }
