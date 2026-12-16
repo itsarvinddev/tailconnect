@@ -711,10 +711,14 @@ async function verifyBrowserFileSave(cdp, baseURL, room, expectedHash, downloadP
 // Opt in only with a dedicated, prestarted --dev-local agent and disposable data directory.
 // TAILASSIST_E2E_EXISTING_PORT=8765 TAILASSIST_E2E_EXPECT_VERSION=dev bun scripts/e2e-live-session.mjs
 // Set CHROME_BIN if needed, and TAILASSIST_E2E_REQUIRE_RELAY=1 to restrict the browser to TURN.
+// TAILASSIST_E2E_REAL_CAPTURE=1 streams the host's screen as H.264 instead of
+// the test pattern, for a native test host such as TailConnect Test on a Mac.
 async function testIsolatedHost() {
   const port = process.env.TAILASSIST_E2E_EXISTING_PORT;
   const version = process.env.TAILASSIST_E2E_EXPECT_VERSION;
   const relay = process.env.TAILASSIST_E2E_REQUIRE_RELAY === '1';
+  const realCapture = process.env.TAILASSIST_E2E_REAL_CAPTURE === '1';
+  const codec = realCapture ? 'h264' : 'vp8';
   assert(
     /^[1-9][0-9]{0,4}$/.test(port) && Number(port) <= 65535 && version,
     'expected TAILASSIST_E2E_EXISTING_PORT and TAILASSIST_E2E_EXPECT_VERSION',
@@ -743,7 +747,7 @@ async function testIsolatedHost() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
-  const result = { relay, stage: 'isolated host checks', success: false };
+  const result = { relay, realCapture, stage: 'isolated host checks', success: false };
   let chrome, guest, profile, roomPath, captureStarted;
   try {
     const health = await (await request('/api/health')).json();
@@ -808,23 +812,28 @@ async function testIsolatedHost() {
     ).json();
     roomPath = `/api/rooms/${room.id}`;
     assert(room.pin?.length === 6 && room.token, 'missing PIN');
-    result.stage = 'VP8 test pattern';
+    result.stage = realCapture ? 'native screen capture' : 'VP8 test pattern';
     captureStarted = true;
-    await post('/api/capture/start', {
-      room_id: room.id,
-      allow_test_pattern: true,
-      codec: 'vp8',
-      audio_enabled: false,
-      target_fps: 12,
-      bitrate_kbps: 1400,
-    });
+    await post(
+      '/api/capture/start',
+      realCapture
+        ? { room_id: room.id, codec, audio_enabled: false, target_fps: 60, bitrate_kbps: 8000 }
+        : {
+            room_id: room.id,
+            allow_test_pattern: true,
+            codec,
+            audio_enabled: false,
+            target_fps: 12,
+            bitrate_kbps: 1400,
+          },
+    );
     await waitUntil(
       async () => {
         const state = await (await request('/api/capture/status')).json();
-        return state.streaming && state.active_codec === 'vp8' && state.frames_sent >= 3;
+        return state.streaming && state.active_codec === codec && state.frames_sent >= 3;
       },
       15000,
-      'synthetic capture',
+      result.stage,
       signal,
     );
 
@@ -916,7 +925,7 @@ async function testIsolatedHost() {
     assert(
       last.connected &&
         last.width &&
-        last.codec === 'video/VP8' &&
+        last.codec === (realCapture ? 'video/H264' : 'video/VP8') &&
         last.frames > first.frames &&
         result.decodedDelta >= 5 &&
         result.playbackSeconds > 1,
@@ -943,11 +952,20 @@ async function testIsolatedHost() {
     // Chromium asked for zero playout delay, so it shows frames once decoded
     // instead of holding them in its smoothing buffer (32 ms here before).
     assert(stages['Viewer buffer'].typical < 10, 'viewer buffer not bypassed');
-    assert(
-      stages['Capture and encode'] === null &&
-        result.latency.notes.some((note) => note.includes('cannot time its encoder')),
-      'encoder time was reported for a backend that cannot measure it',
-    );
+    if (realCapture) {
+      // The Mac and Windows helpers time capture and encode themselves.
+      const encode = stages['Capture and encode'];
+      assert(
+        encode && encode.typical > 0 && encode.typical <= encode.slow && encode.slow < 500,
+        'native capture did not report its encode time',
+      );
+    } else {
+      assert(
+        stages['Capture and encode'] === null &&
+          result.latency.notes.some((note) => note.includes('cannot time its encoder')),
+        'encoder time was reported for a backend that cannot measure it',
+      );
+    }
     result.stage = 'complete';
     result.success = true;
   } catch {

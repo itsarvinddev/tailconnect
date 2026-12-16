@@ -59,10 +59,14 @@ const (
 	bweBaseBucket = 5 * time.Second
 	// bweRateWindow is the span of arrivals the delivered rate covers.
 	bweRateWindow = time.Second
-	// While the host sends less than this share of a set estimate it is not
-	// testing the path, so a decrease scales the estimate down instead of
-	// replacing it with the delivered rate, and the estimate does not grow.
+	// While the host sends less than this share of the estimate it is not
+	// testing the path, so the estimate does not grow.
 	bweAppLimitedShare = 0.5
+	// A growing queue counts while the host sends at least this much faster
+	// than the path delivers, or once it passes bweStandingDelay: a slight
+	// overload hides in the rate measurement but still fills the queue.
+	bweBacklogRatio  = 1.03
+	bweStandingDelay = 100 * time.Millisecond
 	// sendMeterWindow is the span the send rate is averaged over.
 	sendMeterWindow = time.Second
 	// bweStale drops an estimate that feedback has not confirmed recently.
@@ -293,29 +297,28 @@ func (e *sendEstimator) control(now time.Time) {
 	e.updatedAt = now
 	sent := float64(e.meter.rate(now))
 
-	overuse := e.queueGrowing(now) || e.loss > bweOveruseLoss
-	calm := e.queue < float64(bweCalmDelay.Microseconds()) && e.loss < bweCalmLoss
-	if overuse {
+	// A queue grows only while the host sends faster than the path
+	// delivers. Delay without that gap comes from somewhere else (a viewer
+	// too busy to read its socket, a radio retrying), and the delivered rate
+	// then says nothing about what the path could carry.
+	rate := e.delivered.rate()
+	lossy := e.loss > bweOveruseLoss
+	backlog := sent >= bweBacklogRatio*rate ||
+		(sent >= rate && e.queue > float64(bweStandingDelay.Microseconds()))
+	if rate > 0 && (lossy || (backlog && e.queueGrowing(now))) {
 		e.overuseAt = now
 		if now.Sub(e.decreaseAt) < bweDecreaseGap {
 			return
 		}
-		rate := e.delivered.rate()
-		var next float64
-		switch {
-		case e.target == 0 && rate > 0:
-			next = bweBackoff * rate
-		case e.target == 0:
-			next = bweBackoff * bweMaxBps
-		case rate > 0 && sent >= bweAppLimitedShare*e.target:
-			next = bweBackoff * min(e.target, rate)
-		default:
-			next = bweBackoff * e.target
+		next := bweBackoff * rate
+		if e.target > 0 {
+			next = min(next, bweBackoff*e.target)
 		}
 		e.target = max(bweMinBps, next)
 		e.decreaseAt = now
 		return
 	}
+	calm := e.queue < float64(bweCalmDelay.Microseconds()) && e.loss < bweCalmLoss
 	if e.target == 0 {
 		return
 	}

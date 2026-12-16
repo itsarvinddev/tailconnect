@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -393,6 +394,12 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 func TestBridgeFramesAndCancellation(t *testing.T) {
+	// The bridge refuses a helper that others could rewrite, which it reads
+	// from Unix permission bits. Windows reports every file as writable by
+	// all, and remote unlock is a macOS feature.
+	if runtime.GOOS == "windows" {
+		t.Skip("the unlock bridge relies on Unix file permissions")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -521,6 +528,12 @@ func TestStatusReportsUnknownConsoleLockStateExplicitly(t *testing.T) {
 
 func makeTestBridgeBinary(t *testing.T) string {
 	t.Helper()
+	// The bridge refuses a helper that others could rewrite, which it reads
+	// from Unix permission bits. Windows reports every file as writable by
+	// all, and remote unlock is a macOS feature.
+	if runtime.GOOS == "windows" {
+		t.Skip("the unlock bridge relies on Unix file permissions")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

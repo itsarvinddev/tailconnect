@@ -126,6 +126,15 @@ func TestSendEstimatorIgnoresJitterAndCountsCrossTraffic(t *testing.T) {
 		t.Fatalf("a passing delay spike capped a quiet stream at %d kbps", got)
 	}
 
+	// A viewer that stops reading for a second catches up afterwards,
+	// faster than the host sends: late, but the path carried it.
+	link.capBps = 5_000_000
+	link.freeAt = now.Sub(e.start).Microseconds() + 1_000_000
+	simulate(e, &now, link, 3*time.Second, quiet)
+	if got := e.estimateKbps(); got != 0 {
+		t.Fatalf("a one-second stall capped a quiet stream at %d kbps", got)
+	}
+
 	// Cross traffic leaves 0.8 Mbit/s: the queue keeps growing, so even a
 	// quiet stream is cut to what gets through.
 	link.capBps = 800_000
@@ -135,24 +144,34 @@ func TestSendEstimatorIgnoresJitterAndCountsCrossTraffic(t *testing.T) {
 	}
 }
 
-func TestSendEstimatorScalesDownWhileIdle(t *testing.T) {
+// A viewer too busy to read its socket makes arrivals late, but everything
+// sent still arrives: the delivered rate keeps up with the send rate, so the
+// delay is not the path's and the estimate stays where it was.
+func TestSendEstimatorIgnoresDelayWithoutBacklog(t *testing.T) {
 	now := time.Unix(1000, 0)
 	e := simulatedEstimator(&now)
-	e.target = 10_000_000
-	e.feedbackAt = now
-	e.overuseAt = now
-	e.delivered.add(0, 0)
-	e.delivered.add(500_000, 125_000) // 2 Mbit/s arrived
-	e.meter.rate(now)
-	e.meter.total.Add(250_000) // the host sent 2 Mbit/s for a second
-	now = now.Add(time.Second)
-	e.feedbackAt = now
-	e.queue = 40_000
-	e.history = []queuePoint{{now.Add(-300 * time.Millisecond), 10_000}}
-	e.control(now)
-	// Sending 2 of 10 Mbit/s does not test the path: scale, don't replace.
-	if got := e.estimateKbps(); got != 8500 {
-		t.Fatalf("idle decrease = %d kbps, want 8500", got)
+	feed := func(target float64) {
+		e.target = target
+		e.feedbackAt, e.overuseAt = now, now
+		e.delivered = deliveryRate{}
+		e.delivered.add(0, 0)
+		e.delivered.add(500_000, 125_000) // 2 Mbit/s arrived
+		e.meter = sendMeter{}
+		e.meter.rate(now)
+		e.meter.total.Add(250_000) // and 2 Mbit/s was sent
+		now = now.Add(time.Second)
+		e.feedbackAt = now
+		e.queue = 40_000
+		e.history = []queuePoint{{now.Add(-300 * time.Millisecond), 10_000}}
+		e.control(now)
+	}
+	feed(0)
+	if got := e.estimateKbps(); got != 0 {
+		t.Fatalf("delay without a backlog set a limit of %d kbps", got)
+	}
+	feed(10_000_000)
+	if got := e.estimateKbps(); got != 10_000 {
+		t.Fatalf("delay without a backlog moved the estimate to %d kbps", got)
 	}
 	// Without feedback the estimate expires.
 	now = now.Add(bweStale)
