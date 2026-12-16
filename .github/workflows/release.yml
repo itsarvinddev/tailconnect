@@ -44,12 +44,14 @@ jobs:
         shell: cmd
         run: |
           mkdir win-helper
-          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          rem Runner images move between Visual Studio releases; ask vswhere.
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           cl /nologo /std:c++17 /O2 /EHsc /W4 /DUNICODE /D_UNICODE ^
             apps\desktop\build\windows\TailAssistWinCapture.cpp ^
             /Fe:win-helper\tailassist-win-capture.exe ^
-            d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib gdi32.lib
-          win-helper\tailassist-win-capture.exe --self-test
+            d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib gdi32.lib || exit /b 1
+          win-helper\tailassist-win-capture.exe --self-test || exit /b 1
       - uses: actions/upload-artifact@v4
         with:
           name: windows-native-capture-helper
@@ -108,7 +110,7 @@ jobs:
   build-macos-universal:
     name: Build Universal 2 macOS Bundle (ScreenCaptureKit + VideoToolbox + AudioToolbox)
     needs: resolve-tag
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       # A step condition cannot read secrets, so record here only whether the
       # signing certificate is configured; the secret values stay in the steps
