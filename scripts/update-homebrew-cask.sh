@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Updates packaging/homebrew/tailassist.rb (or an explicit output path) with the
+# Updates packaging/homebrew/tailconnect.rb (or an explicit output path) with the
 # release version and macOS Universal 2 .dmg SHA-256 checksum.
 #
 # Usage: scripts/update-homebrew-cask.sh <version> <dmg_sha256> [output_path]
@@ -27,7 +27,7 @@ if ! printf '%s' "$SHA_LOWER" | grep -qE '^[0-9a-f]{64}$'; then
 fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC_CASK="${ROOT_DIR}/packaging/homebrew/tailassist.rb"
+SRC_CASK="${ROOT_DIR}/packaging/homebrew/tailconnect.rb"
 OUT_CASK="${3:-$SRC_CASK}"
 
 if [ ! -f "$SRC_CASK" ]; then
@@ -36,7 +36,7 @@ if [ ! -f "$SRC_CASK" ]; then
 fi
 
 mkdir -p "$(dirname "$OUT_CASK")"
-TMP_CASK="$(mktemp "${TMPDIR:-/tmp}/tailassist-cask.XXXXXX")"
+TMP_CASK="$(mktemp "${TMPDIR:-/tmp}/tailconnect-cask.XXXXXX")"
 trap 'rm -f "$TMP_CASK"' EXIT
 
 awk -v ver="$CLEAN_VERSION" -v sha="$SHA_LOWER" '

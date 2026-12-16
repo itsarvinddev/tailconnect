@@ -20,7 +20,9 @@ $StartMenuDir = Join-Path $Programs $AppName
 $DesktopExe = Join-Path $InstallDir "tailassist-desktop.exe"
 $Shell = New-Object -ComObject WScript.Shell
 # Keep the existing firewall rule identity so upgrades find the same rule.
-$FirewallRuleName = "TailAssist Direct Network & WebRTC"
+$FirewallRuleName = "TailConnect Direct Network & WebRTC"
+# Rule name used before the rename; removed so upgrades do not leave a duplicate.
+$LegacyFirewallRuleName = "TailAssist Direct Network & WebRTC"
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
   [Security.Principal.WindowsBuiltInRole]::Administrator
 )
@@ -60,7 +62,7 @@ function Remove-AppShortcuts([string]$Name) {
 
 if ($Uninstall) {
   if ($IsAdmin) {
-    Remove-NetFirewallRule -DisplayName $FirewallRuleName -ErrorAction SilentlyContinue
+    Remove-NetFirewallRule -DisplayName $FirewallRuleName, $LegacyFirewallRuleName -ErrorAction SilentlyContinue
   }
   Remove-AppShortcuts $AppName
   Remove-AppShortcuts "TailAssist"
@@ -114,7 +116,7 @@ if ($IsAdmin -or $ConfigureFirewall) {
         Remove-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue
       }
     }
-    Remove-NetFirewallRule -DisplayName $FirewallRuleName -ErrorAction SilentlyContinue
+    Remove-NetFirewallRule -DisplayName $FirewallRuleName, $LegacyFirewallRuleName -ErrorAction SilentlyContinue
     New-NetFirewallRule -DisplayName $FirewallRuleName -Direction Inbound -Action Allow -Program $DesktopExe -Profile Private,Domain | Out-Null
     Write-Host "Configured Windows Defender Firewall allow rule ($FirewallRuleName) for $DesktopExe."
   }

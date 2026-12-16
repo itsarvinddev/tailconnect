@@ -31,7 +31,7 @@ func (windowsNotifier) Notify(ctx context.Context, msg Message) error {
 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
 $xml.LoadXml("<toast><visual><binding template='ToastText02'><text id='1'>%s</text><text id='2'>%s</text></binding></visual></toast>")
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("TailAssist").Show($toast)
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("TailConnect").Show($toast)
 `, title, body)
 	return exec.CommandContext(cmdCtx, ps, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script).Run()
 }

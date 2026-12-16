@@ -223,10 +223,10 @@ func prepareTestInstall(t *testing.T) (string, *Checker) {
 	}
 	archive := testTar(t, testEntry{name: "tailassist-agent", body: string(binary)}, testEntry{name: "tailassist-desktop", body: string(binary)}, testEntry{name: "tailassist-updater", body: string(binary)})
 	digest := sha256.Sum256(archive)
-	name := "tailassist_v2.0.0_linux_" + runtime.GOARCH + ".tar.gz"
+	name := "tailconnect_v2.0.0_linux_" + runtime.GOARCH + ".tar.gz"
 	server := releasefeed.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "manifest.json") {
-			_ = json.NewEncoder(w).Encode(Manifest{SchemaVersion: 1, Version: "2.0.0", Artifacts: map[string]ArtifactInfo{name: {SHA256: hex.EncodeToString(digest[:])}, "tailassist_v2.0.0_linux_" + runtime.GOARCH + ".deb": {SHA256: strings.Repeat("f", 64)}}})
+			_ = json.NewEncoder(w).Encode(Manifest{SchemaVersion: 1, Version: "2.0.0", Artifacts: map[string]ArtifactInfo{name: {SHA256: hex.EncodeToString(digest[:])}, "tailconnect_v2.0.0_linux_" + runtime.GOARCH + ".deb": {SHA256: strings.Repeat("f", 64)}}})
 			return
 		}
 		if !strings.HasSuffix(r.URL.Path, name) {
@@ -425,7 +425,7 @@ func TestStageAndScheduleChecksVersionBeforeDownloadingArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	artifactDownloads := 0
-	name := "tailassist_v2.1.0_linux_" + runtime.GOARCH + ".tar.gz"
+	name := "tailconnect_v2.1.0_linux_" + runtime.GOARCH + ".tar.gz"
 	server := releasefeed.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "manifest.json") {
 			_ = json.NewEncoder(w).Encode(Manifest{

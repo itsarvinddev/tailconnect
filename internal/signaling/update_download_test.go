@@ -15,7 +15,7 @@ import (
 )
 
 func TestUpdateDownloadAuthenticatesAndVerifiesBeforeResponse(t *testing.T) {
-	const artifactName = "tailassist_v2.0.0_linux_amd64.deb"
+	const artifactName = "tailconnect_v2.0.0_linux_amd64.deb"
 	const packageData = "release package bytes"
 	digest := sha256.Sum256([]byte(packageData))
 	var hits atomic.Int32

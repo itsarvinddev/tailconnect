@@ -132,7 +132,7 @@ func TestUpdateLockReleasedWhenProcessDiesDuringDownload(t *testing.T) {
 		archive = data.Bytes()
 	}
 	digest := sha256.Sum256(archive)
-	artifactName := "tailassist_v2.0.0_" + runtime.GOOS + "_" + runtime.GOARCH + suffix
+	artifactName := "tailconnect_v2.0.0_" + runtime.GOOS + "_" + runtime.GOARCH + suffix
 	started := make(chan struct{})
 	var once sync.Once
 	var retry atomic.Bool

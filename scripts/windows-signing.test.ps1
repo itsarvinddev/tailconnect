@@ -3,7 +3,7 @@
 $ErrorActionPreference = 'Stop'
 $signer = Join-Path $PSScriptRoot 'sign-windows.ps1'
 $work = Join-Path ([IO.Path]::GetTempPath()) ("tailconnect-test-" + [guid]::NewGuid())
-$archive = Join-Path $work 'tailassist_v0.1.0-test_windows_amd64.zip'
+$archive = Join-Path $work 'tailconnect_v0.1.0-test_windows_amd64.zip'
 $output = Join-Path $work 'output'
 $saved = @{}
 foreach ($key in @('OS', 'WINDOWS_SIGN_THUMBPRINT', 'WINDOWS_TIMESTAMP_URL', 'WINDOWS_FFMPEG_SHA256')) {

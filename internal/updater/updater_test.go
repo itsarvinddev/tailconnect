@@ -40,10 +40,10 @@ func TestCheckerFetchesValidatesCachesAndSelectsArtifact(t *testing.T) {
 			"version": "v0.6.0",
 			"published_at": "2026-12-10T00:00:00Z",
 			"artifacts": {
-				"tailassist_v0.6.0_linux_amd64.tar.gz": {"sha256": "` + sha + `"},
-				"tailassist_v0.6.0_linux_amd64.deb": {"sha256": "` + sha + `"},
-				"tailassist_v0.6.0_darwin_arm64.app.tar.gz": {"sha256": "` + sha + `"},
-				"tailassist_v0.6.0_windows_amd64.zip": {"sha256": "` + sha + `"}
+				"tailconnect_v0.6.0_linux_amd64.tar.gz": {"sha256": "` + sha + `"},
+				"tailconnect_v0.6.0_linux_amd64.deb": {"sha256": "` + sha + `"},
+				"tailconnect_v0.6.0_darwin_arm64.app.tar.gz": {"sha256": "` + sha + `"},
+				"tailconnect_v0.6.0_windows_amd64.zip": {"sha256": "` + sha + `"}
 			}
 		}`))
 	}))
@@ -62,10 +62,10 @@ func TestCheckerFetchesValidatesCachesAndSelectsArtifact(t *testing.T) {
 	if res.Error != "" || !res.UpdateAvailable || res.LatestVersion != "v0.6.0" {
 		t.Fatalf("unexpected update result: %+v", res)
 	}
-	if res.ArtifactName != "tailassist_v0.6.0_linux_amd64.deb" || res.ArtifactSHA256 != sha {
+	if res.ArtifactName != "tailconnect_v0.6.0_linux_amd64.deb" || res.ArtifactSHA256 != sha {
 		t.Fatalf("expected .deb selected on linux/amd64, got %+v", res)
 	}
-	if !strings.HasSuffix(res.DownloadURL, "/releases/latest/download/tailassist_v0.6.0_linux_amd64.deb") {
+	if !strings.HasSuffix(res.DownloadURL, "/releases/latest/download/tailconnect_v0.6.0_linux_amd64.deb") {
 		t.Fatalf("unexpected download URL: %q", res.DownloadURL)
 	}
 

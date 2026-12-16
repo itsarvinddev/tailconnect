@@ -99,7 +99,7 @@ PY
   echo "==> Bundled ffmpeg.exe ($(du -h "$STAGE/ffmpeg.exe" | cut -f1))"
 fi
 
-ARCHIVE_BASE="tailassist_${VERSION}_windows_${ARCH}"
+ARCHIVE_BASE="tailconnect_${VERSION}_windows_${ARCH}"
 ABS_OUT="$(cd "$OUT_DIR" && pwd)"
 
 if [ "$SIGN_WINDOWS" = 1 ]; then

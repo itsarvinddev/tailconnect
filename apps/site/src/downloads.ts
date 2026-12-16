@@ -31,5 +31,5 @@ export const archives = [
 ] as const;
 
 export function filename(version: string, suffix: string) {
-  return `tailassist_${version}_${suffix}`;
+  return `tailconnect_${version}_${suffix}`;
 }

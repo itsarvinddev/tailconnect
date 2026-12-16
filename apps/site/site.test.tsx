@@ -55,7 +55,7 @@ test('every desktop build has an architecture-specific installer and portable al
   expect(html).not.toContain('.asc"');
   expect(html.match(/aria-label="Download TailConnect for /g)).toHaveLength(5);
   const packages = Array.from(
-    html.matchAll(/href="\/downloads\/tailassist_0\.2\.17_([^"]+)"/g),
+    html.matchAll(/href="\/downloads\/tailconnect_0\.2\.17_([^"]+)"/g),
     ([, name]) => name,
   );
   expect(packages.sort()).toEqual(

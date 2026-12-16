@@ -18,7 +18,7 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/testutil/releasefeed"
 )
 
-const testArtifact = "tailassist_v2.0.0_linux_amd64.deb"
+const testArtifact = "tailconnect_v2.0.0_linux_amd64.deb"
 
 func downloadTestChecker(t *testing.T, data []byte, digest string, maxBytes int64, chunked bool) *Checker {
 	t.Helper()
@@ -137,10 +137,10 @@ func TestManifestRejectsArtifactPathInjectionAndInvalidVersion(t *testing.T) {
 
 func TestUniversalArtifactFallbackAndDeterministicSelection(t *testing.T) {
 	artifacts := map[string]ArtifactInfo{
-		"tailassist_v2_darwin_universal.dmg": {SHA256: "universal"},
+		"tailconnect_v2_darwin_universal.dmg": {SHA256: "universal"},
 		"tailassist_a_linux_amd64.deb":       {SHA256: "first"},
 		"tailassist_z_linux_amd64.deb":       {SHA256: "last"},
-		"tailassist_v2_linux_amd64e.deb":     {SHA256: "wrong arch"},
+		"tailconnect_v2_linux_amd64e.deb":     {SHA256: "wrong arch"},
 	}
 	for i := 0; i < 20; i++ {
 		if _, digest := SelectArtifact(artifacts, "linux", "amd64"); digest != "first" {

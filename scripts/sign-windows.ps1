@@ -67,8 +67,8 @@ if ($PSCmdlet.ParameterSetName -eq 'NSIS') {
 if ($Archive) {
   $PackageName = [IO.Path]::GetFileNameWithoutExtension($Archive)
 }
-if ($PackageName -cnotmatch '^tailassist_v?([0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?)_windows_(amd64|arm64)$') {
-  throw 'Expected tailassist_<version>_windows_<amd64|arm64>.zip.'
+if ($PackageName -cnotmatch '^tailconnect_v?([0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?)_windows_(amd64|arm64)$') {
+  throw 'Expected tailconnect_<version>_windows_<amd64|arm64>.zip.'
 }
 $version = $Matches[1]
 $required = @(

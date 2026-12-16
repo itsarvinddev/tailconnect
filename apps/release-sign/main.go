@@ -60,7 +60,7 @@ func fail(err error) {
 }
 
 func packageNames(version string, linuxOnly bool) []string {
-	prefix := "tailassist_" + version + "_"
+	prefix := "tailconnect_" + version + "_"
 	var names []string
 	for _, arch := range []string{"amd64", "arm64"} {
 		names = append(names, prefix+"linux_"+arch+".deb", prefix+"linux_"+arch+".tar.gz")

@@ -255,7 +255,7 @@ if [ "$(uname -s)" = Darwin ]; then
   macos_sign_app "$APP_DIR" "$BUNDLE_ID" "$STAGE"
 fi
 
-ARCHIVE_BASE="tailassist_${VERSION}_darwin_${ARCH}"
+ARCHIVE_BASE="tailconnect_${VERSION}_darwin_${ARCH}"
 ARCHIVE="$STAGE/TailConnect.app.tar.gz"
 COPYFILE_DISABLE=1 tar -C "$STAGE" -czf "$ARCHIVE" TailAssist.app LICENSE README.md
 if [ "$(uname -s)" = Darwin ] && [ "$MAC_NOTARIZE" = 1 ]; then

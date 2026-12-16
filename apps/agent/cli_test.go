@@ -287,7 +287,7 @@ func TestCLIUpdateReportsArtifact(t *testing.T) {
 			"current_version":  "1.2.3",
 			"latest_version":   "1.3.0",
 			"update_available": true,
-			"artifact_name":    "tailassist_1.3.0_linux_amd64.tar.gz",
+			"artifact_name":    "tailconnect_1.3.0_linux_amd64.tar.gz",
 			"artifact_sha256":  strings.Repeat("a", 64),
 			"download_url":     "https://example.invalid/artifact",
 		},

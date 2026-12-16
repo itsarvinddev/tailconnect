@@ -14,7 +14,7 @@ import (
 )
 
 func TestUnsignedOrChangedManifestStopsBeforePackageFetch(t *testing.T) {
-	const original = `{"schema_version":1,"version":"3.0.0","artifacts":{"tailassist_3.0.0_linux_amd64.deb":{"sha256":"` +
+	const original = `{"schema_version":1,"version":"3.0.0","artifacts":{"tailconnect_3.0.0_linux_amd64.deb":{"sha256":"` +
 		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + `"}}}`
 	source := releasefeed.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, original)

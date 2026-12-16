@@ -100,7 +100,7 @@ cp apps/desktop/build/linux/tailassist-agent.service "$PORTABLE/share/"
 cp apps/desktop/build/icons/tailassist.svg "$PORTABLE/share/"
 cp apps/desktop/build/icons/tailassist-256.png "$PORTABLE/share/tailassist.png"
 
-ARCHIVE_BASE="tailassist_${VERSION}_linux_${ARCH}"
+ARCHIVE_BASE="tailconnect_${VERSION}_linux_${ARCH}"
 tar -C "$PORTABLE" -czf "${OUT_DIR}/${ARCHIVE_BASE}.tar.gz" .
 echo "==> Wrote ${OUT_DIR}/${ARCHIVE_BASE}.tar.gz"
 
