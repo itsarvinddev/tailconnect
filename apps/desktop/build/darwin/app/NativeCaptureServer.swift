@@ -70,6 +70,47 @@ func keyframeSafetyFrames(fps: Int) -> Int {
     Int(Double(min(max(fps, 1), 240)) * keyframeSafetySeconds)
 }
 
+// In low-latency mode VideoToolbox encodes one frame at a time. At a large
+// size one frame can take longer than the frame interval (about 26 ms for
+// 3342x2160 on an M1 Pro), and frames submitted faster than that wait inside
+// the encoder: the delay grew past 100 ms. The gate lets two frames into the
+// encoder, one encoding and one ready, and holds only the newest of the rest.
+// That frame is encoded as soon as a slot frees, so the last change on screen
+// is never lost and a forced keyframe is never dropped.
+struct EncodeGate<Frame> {
+    static var limit: Int { 2 }
+    private(set) var inFlight = 0
+    private(set) var generation: UInt64 = 0
+    private var waiting: (frame: Frame, forceKey: Bool)?
+
+    // A new encoder session: frames still inside the old one no longer count.
+    mutating func reset() {
+        generation &+= 1
+        inFlight = 0
+        waiting = nil
+    }
+
+    // Returns the frame to encode now, or nil when it was held.
+    mutating func submit(_ frame: Frame, forceKey: Bool) -> (frame: Frame, forceKey: Bool)? {
+        if inFlight < Self.limit {
+            inFlight += 1
+            return (frame, forceKey)
+        }
+        waiting = (frame, forceKey || (waiting?.forceKey ?? false))
+        return nil
+    }
+
+    // One frame left the encoder. Returns the held frame, if any, to encode next.
+    mutating func finished(generation finishedGeneration: UInt64) -> (frame: Frame, forceKey: Bool)? {
+        guard finishedGeneration == generation, inFlight > 0 else { return nil }
+        inFlight -= 1
+        guard let next = waiting else { return nil }
+        waiting = nil
+        inFlight += 1
+        return next
+    }
+}
+
 #if TAILASSIST_RUNTIME_TEST
 func testCaptureFrameTiming() {
     precondition(keyframeSafetyFrames(fps: 60) == 1200 && keyframeSafetyFrames(fps: 0) == 20)
@@ -93,6 +134,19 @@ func testCaptureFrameTiming() {
     // A timestamp from the future, from another clock or far in the past is not a display time.
     precondition(capture(Int64(now) + 1) == now && capture(1_000) == now && capture(0) == now)
     precondition(captureTimeNs(presentation: .invalid, arrivalNs: now) == now)
+
+    var gate = EncodeGate<Int>()
+    precondition(gate.submit(1, forceKey: false)! == (1, false))
+    precondition(gate.submit(2, forceKey: false)! == (2, false))
+    // The encoder is full: hold the newest frame and keep a forced keyframe.
+    precondition(gate.submit(3, forceKey: true) == nil && gate.submit(4, forceKey: false) == nil)
+    let generation = gate.generation
+    precondition(gate.finished(generation: generation)! == (4, true) && gate.inFlight == 2)
+    precondition(gate.finished(generation: generation) == nil && gate.inFlight == 1)
+    // Callbacks from a replaced session do not free slots in the new one.
+    gate.reset()
+    precondition(gate.submit(5, forceKey: false) != nil && gate.finished(generation: generation) == nil && gate.inFlight == 1)
+    precondition(gate.finished(generation: gate.generation) == nil && gate.inFlight == 0)
 }
 #endif
 
@@ -619,6 +673,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     private var lastKeyframeUptimeNs: UInt64 = 0
     private var lastPixelBuffer: CVPixelBuffer?
     private var lastEncodeUptimeNs: UInt64 = 0
+    private var encodeGate = EncodeGate<(pixelBuffer: CVPixelBuffer, pts: CMTime, capturedNs: UInt64)>()
     private var idleKeepaliveTimer: DispatchSourceTimer?
     private var outWidth: Int = 1920
     private var outHeight: Int = 1080
@@ -965,6 +1020,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                 VTCompressionSessionInvalidate(prev)
             }
             compressionSession = session
+            encodeGate.reset()
             return
         }
 
@@ -1132,6 +1188,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             compressionSession = nil
             VTCompressionSessionInvalidate(sess)
         }
+        encodeGate.reset()
         audioQueue.async { [weak self] in
             self?.opusEncoder?.dispose()
             self?.opusEncoder = nil
@@ -1232,7 +1289,19 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     }
 
     private func encodeBufferLocked(_ pixelBuffer: CVPixelBuffer, pts: CMTime, capturedNs: UInt64, forceKey: Bool) {
-        guard !stopped, let session = compressionSession else { return }
+        guard !stopped, compressionSession != nil else { return }
+        guard let next = encodeGate.submit((pixelBuffer, pts, capturedNs), forceKey: forceKey) else { return }
+        submitToEncoderLocked(next.frame.pixelBuffer, pts: next.frame.pts, capturedNs: next.frame.capturedNs, forceKey: next.forceKey)
+    }
+
+    private func encodeFinishedLocked(generation: UInt64) {
+        guard !stopped, let next = encodeGate.finished(generation: generation) else { return }
+        submitToEncoderLocked(next.frame.pixelBuffer, pts: next.frame.pts, capturedNs: next.frame.capturedNs, forceKey: next.forceKey)
+    }
+
+    private func submitToEncoderLocked(_ pixelBuffer: CVPixelBuffer, pts: CMTime, capturedNs: UInt64, forceKey: Bool) {
+        guard let session = compressionSession else { return }
+        let generation = encodeGate.generation
         let nowNs = DispatchTime.now().uptimeNanoseconds
         let defaultDurNs = UInt64(1_000_000_000 / max(targetFPS, 1))
         var durNs = defaultDurNs
@@ -1256,6 +1325,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             infoFlagsOut: nil
         ) { [weak self] encodeStatus, infoFlags, sampleBuffer in
             guard let self else { return }
+            self.queue.async { [weak self] in self?.encodeFinishedLocked(generation: generation) }
             if encodeStatus == noErr, infoFlags.contains(.frameDropped) {
                 if forceKey {
                     self.queue.async { [weak self] in self?.forceNextKeyframe = true }
