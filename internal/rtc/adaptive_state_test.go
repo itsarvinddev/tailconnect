@@ -126,7 +126,8 @@ func TestWorstStatsAggregatesRoom(t *testing.T) {
 func TestProfileRankOrdersLadder(t *testing.T) {
 	if ProfileRank(ProfileStaticClarity) >= ProfileRank(Profile720p15) ||
 		ProfileRank(Profile720p15) >= ProfileRank(Profile1080p30) ||
-		ProfileRank(Profile1080p30) >= ProfileRank(Profile4K60) {
+		ProfileRank(Profile1080p30) >= ProfileRank(Profile1440p60) ||
+		ProfileRank(Profile1440p60) >= ProfileRank(Profile4K60) {
 		t.Fatal("ladder ranks must increase with quality")
 	}
 }

@@ -597,7 +597,7 @@ func (s *Server) adaptiveSnapshot(roomID string) (rtc.VideoProfile, bool) {
 }
 
 // applyManualQualityOverride applies a viewer's explicit quality preference
-// ("auto", "ultra", "high", "balanced", "saver", "low", "clarity") to the room's adaptive state
+// ("auto", "ultra", "high", "fast", "balanced", "saver", "low", "clarity") to the room's adaptive state
 // and immediately updates the active browser publisher or native capturer.
 func (s *Server) applyManualQualityOverride(roomID, requested string, now time.Time) string {
 	// Live path stats let a preset start at the rung a relay or congested

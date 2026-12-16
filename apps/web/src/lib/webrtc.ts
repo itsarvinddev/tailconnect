@@ -1091,7 +1091,7 @@ export class TailAssistWebRTC {
   }
 
   /**
-   * Asks the host for a quality preset ("auto", "ultra", "high", "balanced",
+   * Asks the host for a quality preset ("auto", "ultra", "high", "fast", "balanced",
    * "saver", "low", "clarity"). The host answers with the preset in force:
    * it keeps the current one for a viewer without control, and it may hold a
    * preset below its rung on a relay (see hostStats.quality_bounded).

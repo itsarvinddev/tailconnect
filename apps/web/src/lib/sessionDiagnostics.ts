@@ -2,11 +2,12 @@ import type { PeerQualityStats } from '@tailassist/protocol';
 import type { LocalShareStatusResponse } from './api';
 import type { WebRTCSessionSnapshot } from './webrtc';
 
-const profiles = ['auto', 'ultra', 'high', 'balanced', 'saver', 'low', 'clarity', 'crisp'];
+const profiles = ['auto', 'ultra', 'high', 'fast', 'balanced', 'saver', 'low', 'clarity', 'crisp'];
 const rungs = [
   'ultra_120',
   'smooth_90',
   '4k_60',
+  '1440p_60',
   '1080p_30',
   'data_saver',
   '720p_15',

@@ -356,7 +356,16 @@ export function FloatingControlDock({
                     className="rounded-full bg-inset px-3 text-sm text-ink"
                   >
                     {(
-                      ['auto', 'ultra', 'high', 'balanced', 'saver', 'low', 'clarity'] as const
+                      [
+                        'auto',
+                        'ultra',
+                        'high',
+                        'fast',
+                        'balanced',
+                        'saver',
+                        'low',
+                        'clarity',
+                      ] as const
                     ).map((q) => (
                       <option key={q} value={q}>
                         {t(`quality.${q}`)}

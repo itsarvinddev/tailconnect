@@ -553,7 +553,7 @@ type localShareQualityRequest struct {
 }
 
 // handleLocalShareQuality lets the person sharing pick the preset for their own
-// share ("auto", "ultra", "high", "balanced", "saver", "low", "clarity").
+// share ("auto", "ultra", "high", "fast", "balanced", "saver", "low", "clarity").
 //
 // 200 means the choice is in force: on the encoder, or (quality_pending) kept
 // for the moment the connection is measured. A choice that cannot be applied is

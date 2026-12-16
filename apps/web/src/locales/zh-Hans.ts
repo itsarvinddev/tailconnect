@@ -379,6 +379,7 @@ export const zhHans: LocaleDict = {
   'quality.auto': '自动',
   'quality.ultra': '极速 (120fps)',
   'quality.high': '超清 (4K/60)',
+  'quality.fast': '流畅 (1440p/60)',
   'quality.balanced': '均衡 (1080p)',
   'quality.low': '省流 (720p/15)',
   'quality.saver': '省流量 (30fps)',

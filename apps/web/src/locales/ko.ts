@@ -385,6 +385,7 @@ export const ko: LocaleDict = {
   'quality.auto': '자동',
   'quality.ultra': '울트라 (120fps)',
   'quality.high': '선명 (4K/60)',
+  'quality.fast': '빠름 (1440p/60)',
   'quality.balanced': '균형 (1080p)',
   'quality.low': '저대역폭 (720p/15)',
   'quality.saver': '데이터 절약 (30fps)',

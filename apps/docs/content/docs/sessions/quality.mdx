@@ -24,12 +24,15 @@ These are the preset targets before the connection and capture device impose the
 | --- | --- | --- | --- | --- |
 | Ultra | 3840 × 2160 | 120 | 28 Mbps | Fast motion on high-refresh displays |
 | Crisp | 3840 × 2160 | 60 | 20 Mbps | Design work and detailed demonstrations |
+| Fast | 2560 × 1440 | 60 | 12 Mbps | The lowest delay from a 4K or Retina display |
 | Balanced | 1920 × 1080 | 30 | 6 Mbps | Everyday support and presentations |
 | Data saver | 3840 × 2160 | 30 | 3 Mbps | Mostly still content on a limited connection |
 | Low | 1280 × 720 | 15 | 1.5 Mbps | Keeping a slow session responsive |
 | Text clarity | 1280 × 720 | 5 | 0.6 Mbps | Reading a stationary document |
 
 **Data saver** budgets fewer bits for each second of video. It can retain a large frame size for still content, but fast scrolling can look soft.
+
+**Fast** keeps 60 fps but caps the picture at 1440p. A hardware encoder handles one frame at a time, and on a 4K or Retina display one full-size frame can take longer to encode than the gap between frames. Frames then wait their turn and the picture falls behind. With under half the pixels, each frame is encoded well before the next one arrives. Text looks a little softer than with **Crisp**.
 
 **Text clarity** trades motion for a small bandwidth budget. Zoom in on the document at the source and pause after each scroll.
 

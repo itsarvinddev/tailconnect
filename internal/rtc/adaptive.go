@@ -43,6 +43,19 @@ var (
 		BitrateKbps:             20000,
 		PrioritizeAudioAndInput: false,
 	}
+	// Profile1440p60 is the manual "Fast" choice: 60 fps with the picture
+	// bounded to 1440p. A hardware encoder in low-latency mode encodes one
+	// frame at a time, and at a 4K-class size one frame can take longer than
+	// the frame interval (about 26 ms at 3342x2160 on an M1 Pro). Under half
+	// the pixels brings that well inside 16 ms, so frames stop waiting.
+	Profile1440p60 = VideoProfile{
+		Name:                    "1440p_60",
+		MaxWidth:                2560,
+		MaxHeight:               1440,
+		TargetFPS:               60,
+		BitrateKbps:             12000,
+		PrioritizeAudioAndInput: false,
+	}
 	Profile1080p30 = VideoProfile{
 		Name:                    "1080p_30",
 		MaxWidth:                1920,
@@ -216,7 +229,7 @@ func LowerProfile(a, b VideoProfile) VideoProfile {
 // ProfileByName resolves a canonical rung name ("4k_60", "smooth_90", ...).
 func ProfileByName(name string) (VideoProfile, bool) {
 	for _, p := range []VideoProfile{
-		ProfileUltra120, ProfileSmooth90, Profile4K60, Profile1080p30,
+		ProfileUltra120, ProfileSmooth90, Profile4K60, Profile1440p60, Profile1080p30,
 		ProfileDataSaver, Profile720p15, ProfileStaticClarity,
 	} {
 		if p.Name == name {
@@ -284,12 +297,14 @@ func ProfileRank(p VideoProfile) int {
 		return 1
 	case Profile1080p30.Name:
 		return 2
-	case Profile4K60.Name:
+	case Profile1440p60.Name:
 		return 3
-	case ProfileSmooth90.Name:
+	case Profile4K60.Name:
 		return 4
-	case ProfileUltra120.Name:
+	case ProfileSmooth90.Name:
 		return 5
+	case ProfileUltra120.Name:
+		return 6
 	default:
 		return 1
 	}
@@ -319,6 +334,8 @@ func LookupVideoProfile(override string) (VideoProfile, string, bool) {
 		return ProfileUltra120, "ultra", true
 	case "high", "crisp", "4k_60":
 		return Profile4K60, "high", true
+	case "fast", "1440p_60":
+		return Profile1440p60, "fast", true
 	case "balanced", "medium", "1080p_30":
 		return Profile1080p30, "balanced", true
 	case "saver", "data_saver":

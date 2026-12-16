@@ -394,6 +394,7 @@ export const ja: LocaleDict = {
   'quality.auto': '自動',
   'quality.ultra': 'ウルトラ (120fps)',
   'quality.high': '高精細 (4K/60)',
+  'quality.fast': '高速 (1440p/60)',
   'quality.balanced': 'バランス (1080p)',
   'quality.low': '省帯域 (720p/15)',
   'quality.saver': 'データ節約 (30fps)',

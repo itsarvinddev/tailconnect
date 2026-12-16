@@ -39,7 +39,7 @@ type localShareStartRequest struct {
 	TargetFPS     int    `json:"target_fps,omitempty"`
 	BitrateKbps   int    `json:"bitrate_kbps,omitempty"`
 	AudioEnabled  *bool  `json:"audio_enabled,omitempty"`
-	// Quality is the sharer's preset ("auto", "ultra", "high", "balanced",
+	// Quality is the sharer's preset ("auto", "ultra", "high", "fast", "balanced",
 	// "saver", "low", "clarity"). Empty means automatic.
 	Quality string `json:"quality,omitempty"`
 }

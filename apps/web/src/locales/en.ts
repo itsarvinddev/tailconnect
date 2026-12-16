@@ -410,6 +410,7 @@ export const en = {
   'quality.auto': 'Auto',
   'quality.ultra': 'Ultra (120fps)',
   'quality.high': 'Crisp (4K/60)',
+  'quality.fast': 'Fast (1440p/60)',
   'quality.balanced': 'Balanced (1080p)',
   'quality.saver': 'Data saver (30fps)',
   'quality.low': 'Low (720p/15)',

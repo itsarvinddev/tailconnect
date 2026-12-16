@@ -398,6 +398,7 @@ export const de: LocaleDict = {
   'quality.auto': 'Auto',
   'quality.ultra': 'Ultra (120fps)',
   'quality.high': 'Scharf (4K/60)',
+  'quality.fast': 'Schnell (1440p/60)',
   'quality.balanced': 'Ausgewogen (1080p)',
   'quality.low': 'Niedrig (720p/15)',
   'quality.saver': 'Datensparmodus (30fps)',

@@ -101,6 +101,32 @@ func TestManualCeilingNeverRaisesAPreset(t *testing.T) {
 	}
 }
 
+// Fast holds 60 fps at 1440p on a clean direct link, and a relay bounds it
+// like any other preset.
+func TestFastPresetHolds1440p60(t *testing.T) {
+	for _, name := range []string{"fast", "1440p_60"} {
+		p, canonical, ok := LookupVideoProfile(name)
+		if !ok || canonical != "fast" || p != Profile1440p60 {
+			t.Fatalf("LookupVideoProfile(%q) = %+v %q %v", name, p, canonical, ok)
+		}
+	}
+	if p, ok := ProfileByName("1440p_60"); !ok || p != Profile1440p60 {
+		t.Fatalf("ProfileByName(1440p_60) = %+v %v", p, ok)
+	}
+	now := time.Unix(1_700_000_000, 0)
+	var state AdaptiveState
+	if dec, name := state.SetOverride("fast", now, stats(8, 0, false, 0)); name != "fast" || dec.Profile != Profile1440p60 {
+		t.Fatalf("fast on a direct link: got %+v %q", dec, name)
+	}
+	if d := state.DecideWithRefresh([]QualityStats{stats(8, 0, false, 0)}, RefreshHz120, now.Add(5*time.Second)); d.Profile != Profile1440p60 || state.Bounded() {
+		t.Fatalf("fast must hold 1440p60 on a 120 Hz display, got %+v", d)
+	}
+	var relayed AdaptiveState
+	if dec, _ := relayed.SetOverride("fast", now, stats(40, 0, true, 0)); dec.Profile.Name != Profile1080p30.Name {
+		t.Fatalf("fast on a relay must start at 1080p30, got %+v", dec)
+	}
+}
+
 func TestClearingPresetResumesAutomaticLadder(t *testing.T) {
 	var state AdaptiveState
 	now := time.Unix(1_700_000_000, 0)
