@@ -28,6 +28,18 @@ const (
 
 var winNativeFrameMagic = [4]byte{'T', 'A', 'W', 'F'}
 
+// Header bytes 6-7 carry capture to encoder output in units of 100
+// microseconds, saturating at about 6.5 seconds. A helper that predates the
+// field leaves them zero, which reads as unknown.
+const winNativeLatencyUnit = 100 * time.Microsecond
+
+func winNativeLatencyUnits(d time.Duration) uint16 {
+	if d <= 0 {
+		return 0
+	}
+	return uint16(min(max(d/winNativeLatencyUnit, 1), 0xFFFF))
+}
+
 // winNativeCaptureSpec describes a capture session launched against the
 // native Windows DXGI/MediaFoundation helper (`tailassist-win-capture.exe`).
 type winNativeCaptureSpec struct {
@@ -112,6 +124,7 @@ func encodeWinNativeFrame(w io.Writer, frame VideoFrame) error {
 	copy(hdr[0:4], winNativeFrameMagic[:])
 	hdr[4] = codecByte
 	hdr[5] = flags
+	binary.BigEndian.PutUint16(hdr[6:8], winNativeLatencyUnits(frame.EncodeLatency))
 	binary.BigEndian.PutUint32(hdr[8:12], durUs)
 	binary.BigEndian.PutUint32(hdr[12:16], uint32(len(frame.Data)))
 	if _, err := w.Write(hdr[:]); err != nil {
@@ -158,12 +171,13 @@ func decodeWinNativeFrame(r io.Reader, displayID string) (VideoFrame, error) {
 		codec = "h265_hdr"
 	}
 	return VideoFrame{
-		DisplayID: displayID,
-		Codec:     codec,
-		Data:      data,
-		KeyFrame:  (flags & winNativeFlagKeyframe) != 0,
-		Timestamp: time.Now().UTC(),
-		Duration:  dur,
+		DisplayID:     displayID,
+		Codec:         codec,
+		Data:          data,
+		KeyFrame:      (flags & winNativeFlagKeyframe) != 0,
+		Timestamp:     time.Now().UTC(),
+		Duration:      dur,
+		EncodeLatency: time.Duration(binary.BigEndian.Uint16(hdr[6:8])) * winNativeLatencyUnit,
 	}, nil
 }
 

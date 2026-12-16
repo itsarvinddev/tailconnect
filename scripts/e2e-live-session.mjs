@@ -284,6 +284,35 @@ async function verifyDiagnostics(cdp) {
   await cdp.evalJS(`document.querySelector('aside button[aria-label="Close"]').click()`, true);
 }
 
+// Opens Stream stats in a viewer of the host's own capture and reads the
+// per-stage latency table: the host's frame timings joined to the frames this
+// browser presented. Returns milliseconds only.
+async function readLatencyStages(cdp, signal) {
+  await cdp.evalJS(`document.querySelector('header button[title^="Stream stats"]').click()`, true);
+  const read = `(() => {
+    const section = Array.from(document.querySelectorAll('aside section')).find(
+      (s) => s.querySelector('h4')?.textContent === 'Latency by stage',
+    );
+    if (!section) return null;
+    const rows = Array.from(section.querySelectorAll('tbody tr')).map((tr) => [
+      tr.querySelector('th').textContent,
+      ...Array.from(tr.querySelectorAll('td')).map((td) => Number.parseFloat(td.textContent)),
+    ]);
+    const total = rows.find((row) => row[0] === 'Total');
+    if (!total || !Number.isFinite(total[1])) return null;
+    return { rows, notes: Array.from(section.querySelectorAll('p')).map((p) => p.textContent) };
+  })()`;
+  const table = await waitUntil(() => cdp.evalJS(read), 20000, 'latency by stage', signal);
+  await cdp.evalJS(`document.querySelector('aside button[aria-label="Close"]').click()`, true);
+  const stages = Object.fromEntries(
+    table.rows.map(([name, typical, slow]) => [
+      name,
+      Number.isFinite(typical) ? { typical, slow } : null,
+    ]),
+  );
+  return { stages, notes: table.notes };
+}
+
 // The presenter can be sharing the TailConnect window itself. Check both
 // rendered toolbars and hit-test where the presenter controls would appear.
 async function verifySharedControls(presenter, viewer) {
@@ -896,6 +925,28 @@ async function testIsolatedHost() {
     assert(
       !relay || (last.local === 'relay' && ['tcp', 'tls'].includes(last.relayProtocol)),
       'missing TCP relay',
+    );
+    result.stage = 'latency by stage';
+    result.latency = await readLatencyStages(guest, signal);
+    const { stages } = result.latency;
+    // On loopback every stage the two sides can time is present and small.
+    // The synthetic pattern comes from an encoder subprocess, which cannot
+    // report its own time, so the first stage must say so, not show a number.
+    for (const name of ['Host send', 'Network', 'Viewer buffer', 'Wait for display', 'Total']) {
+      const value = stages[name];
+      assert(
+        value && value.typical >= 0 && value.typical <= value.slow && value.slow < 2000,
+        `latency stage missing or out of range: ${name}`,
+      );
+    }
+    assert(stages['Host send'].typical < 50 && stages.Network.typical < 50, 'loopback latency');
+    // Chromium asked for zero playout delay, so it shows frames once decoded
+    // instead of holding them in its smoothing buffer (32 ms here before).
+    assert(stages['Viewer buffer'].typical < 10, 'viewer buffer not bypassed');
+    assert(
+      stages['Capture and encode'] === null &&
+        result.latency.notes.some((note) => note.includes('cannot time its encoder')),
+      'encoder time was reported for a backend that cannot measure it',
     );
     result.stage = 'complete';
     result.success = true;

@@ -3,10 +3,12 @@ import type { JSX } from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { buildDiagnosticsReport } from '../../lib/diagnostics';
 import { t } from '../../lib/i18n';
+import type { LatencySummary, StageName } from '../../lib/latency';
 import type { StreamStats } from '../../lib/rtcStats';
 import { sampleStreamStats } from '../../lib/rtcStats';
 import type { SessionSample } from '../../lib/sessionDiagnostics';
 import { Button } from '../ui/Button';
+import { type LatencySource, useStreamLatency } from './useStreamLatency';
 
 export interface StatsHudProps {
   /** Live peer connection, when the caller already has one. May stay null forever. */
@@ -19,6 +21,8 @@ export interface StatsHudProps {
   nativeShare?: { frames: number; codec?: string; fps?: number; kbps?: number };
   /** When false, render nothing and stop polling. */
   visible: boolean;
+  /** Optional; measures the incoming screen's latency by stage while the panel is open. */
+  latencySource?: LatencySource;
   /** Optional; show a "request keyframe" action when provided. */
   onRequestKeyframe?: () => void;
   className?: string;
@@ -64,6 +68,67 @@ function toneFor(rttMs: number | null, lossPct: number | null): Tone {
   return 'good';
 }
 
+const LATENCY_STAGES: readonly (readonly [StageName, string])[] = [
+  ['encode', 'hud.latencyEncode'],
+  ['host', 'hud.latencyHost'],
+  ['network', 'hud.latencyNetwork'],
+  ['buffer', 'hud.latencyBuffer'],
+  ['decode', 'hud.latencyDecode'],
+  ['display', 'hud.latencyDisplay'],
+  ['total', 'hud.latencyTotal'],
+];
+
+export function LatencyStages({ summary }: { summary: LatencySummary }): JSX.Element | null {
+  const { stages } = summary;
+  const measured = LATENCY_STAGES.some(([name]) => stages[name] !== null);
+  const relayed = summary.source === 'relayed';
+  if (!measured && !relayed) return null;
+  const notes = [
+    relayed && t('hud.latencyRelayed'),
+    measured && !summary.viewerTimings && t('hud.latencyNoViewer'),
+    stages.total !== null && stages.encode === null && t('hud.latencyNoEncode'),
+    stages.network !== null &&
+      summary.clockUncertaintyMs !== null &&
+      t('hud.latencyClock', { ms: formatFixed(Math.max(0.1, summary.clockUncertaintyMs), 1) }),
+  ].filter((note): note is string => Boolean(note));
+  return (
+    <section className="space-y-2 rounded-card bg-inset p-3">
+      <h4 className="font-semibold text-ink">{t('hud.latency')}</h4>
+      {measured && (
+        <table data-selectable className="w-full text-[13px] tabular-nums">
+          <thead>
+            <tr className="text-ink-3">
+              <th className="text-left font-normal" />
+              <th className="text-right font-normal">{t('hud.latencyTypical')}</th>
+              <th className="text-right font-normal">{t('hud.latencySlow')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {LATENCY_STAGES.map(([name, label]) => {
+              const value = stages[name];
+              const total = name === 'total';
+              return (
+                <tr key={name} className={total ? 'font-medium text-ink' : undefined}>
+                  <th scope="row" className="text-left font-normal">
+                    {t(label)}
+                  </th>
+                  <td className="text-right">{value ? `${formatFixed(value.p50, 1)} ms` : '—'}</td>
+                  <td className="text-right">{value ? `${formatFixed(value.p95, 1)} ms` : '—'}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      {notes.map((note) => (
+        <p key={note} className="text-[13px] text-ink-3">
+          {note}
+        </p>
+      ))}
+    </section>
+  );
+}
+
 function resolveConnection(
   getPc: (() => RTCPeerConnection | null) | undefined,
   pc: RTCPeerConnection | null | undefined,
@@ -83,9 +148,11 @@ export function StatsHud({
   hostSharing = false,
   nativeShare,
   visible,
+  latencySource,
   onRequestKeyframe,
   className = '',
 }: StatsHudProps): JSX.Element | null {
+  const latency = useStreamLatency(visible && !hostSharing, latencySource);
   const [sample, setSample] = useState<HudSample>(EMPTY_SAMPLE);
   const [expanded, setExpanded] = useState(false);
   const [manual, setManual] = useState('');
@@ -171,6 +238,7 @@ export function StatsHud({
       connectionState: live?.connectionState ?? (sample.connectionState || 'unknown'),
       iceState: live?.iceConnectionState ?? (sample.iceState || 'unknown'),
       stats: live !== null && sample.pc === live ? stats : null,
+      latency,
       samples: getLog?.(),
     });
     try {
@@ -256,6 +324,7 @@ export function StatsHud({
         </dl>
       )}
       {!hostSharing && hasVideo && stats && media(t('hud.inbound'), stats)}
+      {!hostSharing && hasVideo && latency && <LatencyStages summary={latency} />}
       {nativeShare && (
         <section className="space-y-2 rounded-card bg-inset p-3">
           <h4 className="flex justify-between font-semibold text-ink">

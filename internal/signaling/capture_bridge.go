@@ -546,7 +546,8 @@ func (s *Server) startCaptureLocked(req protocol.StartCaptureRequest, allowTest 
 				if codecChanged {
 					s.rtc.SetPreferredVideoCodec(frameCodec)
 				}
-				s.rtc.BroadcastVideoFrameForRoom(req.RoomID, frameCodec, frame.Data, frame.Duration, frame.KeyFrame)
+				s.rtc.BroadcastCapturedFrameForRoom(req.RoomID, frameCodec, frame.Data, frame.Duration, frame.KeyFrame,
+					rtc.FrameTiming{ReadAt: frame.Timestamp, EncodeLatency: frame.EncodeLatency})
 			}
 		},
 		OnAudioFrame: func(frame capture.AudioFrame) {

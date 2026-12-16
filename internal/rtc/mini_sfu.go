@@ -308,7 +308,7 @@ func (s *HostMiniSFU) subscribe(entry *sfuPeerEntry, tr *publishedTrack) bool {
 	tr.refreshWritersLocked()
 	s.mu.Unlock()
 	if q != nil {
-		go drainSFURTCP(sender, tr)
+		go drainSFURTCP(sender, tr, entry.session)
 		tr.scheduleSubscriberKeyframes()
 	} else {
 		go drainRTCP(sender)
@@ -601,9 +601,14 @@ func stripForeignRTPExtensions(pkt *rtp.Packet) {
 	pkt.Header.ExtensionProfile = 0
 }
 
-func drainSFURTCP(sender *webrtc.RTPSender, tr *publishedTrack) {
+// subscriberEstimateInterval is how often a subscriber's send-side estimate
+// is passed to the publisher.
+const subscriberEstimateInterval = 250 * time.Millisecond
+
+func drainSFURTCP(sender *webrtc.RTPSender, tr *publishedTrack, subscriber *PionPeerSession) {
 	// A viewer that left no longer limits the publisher.
 	defer tr.dropSubscriberEstimate(sender)
+	var forwardedAt time.Time
 	for {
 		pkts, _, err := sender.ReadRTCP()
 		if err != nil {
@@ -614,21 +619,34 @@ func drainSFURTCP(sender *webrtc.RTPSender, tr *publishedTrack) {
 			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 				tr.requestKeyframe(false)
 			case *rtcp.ReceiverEstimatedMaximumBitrate:
-				if pkt.Bitrate <= 0 {
-					continue
-				}
-				lowest := tr.noteSubscriberEstimate(sender, pkt.Bitrate, time.Now())
-				if tr.pubPeer != nil && tr.remoteSSRC != 0 {
-					_ = tr.pubPeer.pc.WriteRTCP([]rtcp.Packet{
-						&rtcp.ReceiverEstimatedMaximumBitrate{
-							SenderSSRC: pkt.SenderSSRC,
-							Bitrate:    lowest,
-							SSRCs:      []uint32{tr.remoteSSRC},
-						},
-					})
+				if pkt.Bitrate > 0 {
+					tr.forwardEstimate(sender, pkt.SenderSSRC, pkt.Bitrate, time.Now())
 				}
 			}
 		}
+		// A subscriber with transport-wide feedback sends no REMB. Its
+		// send-side estimate stands in for it, at REMB's usual pace.
+		if now := time.Now(); now.Sub(forwardedAt) >= subscriberEstimateInterval {
+			if kbps := subscriber.SendEstimateKbps(); kbps > 0 {
+				forwardedAt = now
+				tr.forwardEstimate(sender, 0, float32(kbps)*1000, now)
+			}
+		}
+	}
+}
+
+// forwardEstimate records one subscriber's bandwidth and tells the publisher
+// the lowest among its subscribers.
+func (tr *publishedTrack) forwardEstimate(sender *webrtc.RTPSender, senderSSRC uint32, bitrate float32, now time.Time) {
+	lowest := tr.noteSubscriberEstimate(sender, bitrate, now)
+	if tr.pubPeer != nil && tr.remoteSSRC != 0 {
+		_ = tr.pubPeer.pc.WriteRTCP([]rtcp.Packet{
+			&rtcp.ReceiverEstimatedMaximumBitrate{
+				SenderSSRC: senderSSRC,
+				Bitrate:    lowest,
+				SSRCs:      []uint32{tr.remoteSSRC},
+			},
+		})
 	}
 }
 

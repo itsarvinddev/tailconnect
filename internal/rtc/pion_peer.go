@@ -80,6 +80,10 @@ type PionPeerSession struct {
 	videoSender *webrtc.RTPSender
 	videoOut    atomic.Pointer[videoQueue]
 	audioTrack  *webrtc.TrackLocalStaticRTP
+	// bwe follows the send-side bandwidth estimate (see bwe.go).
+	bwe *sendEstimator
+	// playout asks the viewer for zero playout delay (see playout.go).
+	playout *playoutDelay
 
 	sampleMu          sync.Mutex
 	videoPacketizer   rtp.Packetizer
@@ -110,7 +114,21 @@ type PionPeerSession struct {
 // NewPionAPI builds a Pion WebRTC API with HEVC/H.265 Main + Main10 HDR,
 // H.264 High + Constrained Baseline Level 5.2, VP8, Opus, and NACK caches.
 func NewPionAPI(tailnetOnly bool) (*webrtc.API, error) {
-	return newPionAPI(tailnetOnly)
+	return newPionAPI(tailnetOnly, nil)
+}
+
+// sessionInterceptors are the per-connection interceptors a viewer session
+// owns. Each needs its own API, since an API's registry is shared.
+type sessionInterceptors struct {
+	bwe     *sendEstimator
+	playout *playoutDelay
+}
+
+func (si *sessionInterceptors) estimator() *sendEstimator {
+	if si == nil {
+		return nil
+	}
+	return si.bwe
 }
 
 // newPionAPI builds a Pion WebRTC API with HEVC/H.265 Main + Main10 HDR
@@ -119,7 +137,11 @@ func NewPionAPI(tailnetOnly bool) (*webrtc.API, error) {
 // WKWebView, and Chrome). Keep 1024 packets per sending track for retransmission.
 // At 1126 bytes per packet this covers about 330 ms at 28 Mbit/s. Keyframe
 // bursts can exhaust that history sooner. Keep Pion's owned copies for RTX.
-func newPionAPI(tailnetOnly bool) (*webrtc.API, error) {
+//
+// With an estimator, outgoing packets carry transport-wide sequence numbers so
+// the receiver reports their arrival, and the estimator turns those reports
+// into a send-side bandwidth estimate. Build one API per peer connection then.
+func newPionAPI(tailnetOnly bool, si *sessionInterceptors) (*webrtc.API, error) {
 	m := &webrtc.MediaEngine{}
 	videoRTCPFeedback := []webrtc.RTCPFeedback{
 		{Type: "goog-remb", Parameter: ""},
@@ -375,6 +397,23 @@ func newPionAPI(tailnetOnly bool) (*webrtc.API, error) {
 	); err != nil {
 		return nil, err
 	}
+	if si != nil && si.playout != nil {
+		if err := m.RegisterHeaderExtension(
+			webrtc.RTPHeaderExtensionCapability{URI: playoutDelayURI}, webrtc.RTPCodecTypeVideo,
+		); err != nil {
+			return nil, err
+		}
+		ir.Add(playoutDelayFactory{si.playout})
+	}
+	if bwe := si.estimator(); bwe != nil {
+		// Registration order matters: the header extension interceptor is
+		// added last, so it stamps each packet before the estimator records it.
+		ir.Add(sendEstimatorFactory{bwe})
+		ir.Add(sendMeterFactory{&bwe.meter})
+		if err := webrtc.ConfigureTWCCHeaderExtensionSender(m, ir); err != nil {
+			return nil, err
+		}
+	}
 
 	se := webrtc.SettingEngine{}
 	se.SetReceiveMTU(rtpReceiveMTU)
@@ -406,7 +445,8 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 	}
 
 	rtcCfg := buildWebRTCConfig(cfg.ICE)
-	api, err := newPionAPI(cfg.TailnetOnly)
+	bwe, playout := newSendEstimator(), &playoutDelay{}
+	api, err := newPionAPI(cfg.TailnetOnly, &sessionInterceptors{bwe: bwe, playout: playout})
 	if err != nil {
 		return nil, fmt.Errorf("init pion WebRTC API: %w", err)
 	}
@@ -434,6 +474,7 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 			_ = pc.Close()
 			return nil, fmt.Errorf("add screen video track: %w", err)
 		}
+		playout.setScreenSender(videoSender)
 		audioTrack, err = webrtc.NewTrackLocalStaticRTP(
 			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
 			"screen-audio",
@@ -467,6 +508,8 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 		videoTrack:      videoTrack,
 		videoSender:     videoSender,
 		audioTrack:      audioTrack,
+		bwe:             bwe,
+		playout:         playout,
 		videoPacketizer: videoPacketizer,
 		audioPacketizer: audioPacketizer,
 		channels:        make(map[DataChannelLabel]*webrtc.DataChannel),
@@ -903,6 +946,7 @@ func (s *PionPeerSession) setScreenSourceLocked(target string, publisher *PionPe
 	s.videoCodec = target
 	s.videoTrack = newTrack
 	s.videoSender = sender
+	s.playout.setScreenSender(sender)
 	s.videoPacketizer = newPacketizer
 	s.lastVideoSampleAt = time.Time{}
 	s.installVideoQueue(newTrack, target, publisher)
@@ -1313,6 +1357,15 @@ func (q *videoQueue) recordLossLocked(reports []rtcp.ReceptionReport) {
 
 }
 
+// SendEstimateKbps returns the send-side bandwidth estimate for this
+// connection, or 0 while the viewer has not confirmed one with feedback.
+func (s *PionPeerSession) SendEstimateKbps() int {
+	if s == nil {
+		return 0
+	}
+	return s.bwe.estimateKbps()
+}
+
 // SendPLI sends a Picture Loss Indication RTCP packet to request an immediate
 // video keyframe from this peer (used when a new viewer joins a live screen share).
 func (s *PionPeerSession) SendPLI(mediaSSRC uint32) error {
@@ -1442,6 +1495,11 @@ func (s *PionPeerSession) Stats() QualityStats {
 		s.mu.Unlock()
 	}
 
+	// The send-side estimate replaces the transport's figure. A viewer that
+	// still sends REMB (no transport-wide feedback) lowers it in observe.
+	if kbps := s.bwe.estimateKbps(); kbps > 0 {
+		st.BitrateKbps = kbps
+	}
 	if q != nil {
 		q.observe(&st)
 	}

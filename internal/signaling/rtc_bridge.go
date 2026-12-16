@@ -97,6 +97,17 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 					SentAt:       time.Now().UTC(),
 				})
 			}
+		case "latency_request":
+			if msg.Latency == nil {
+				return nil
+			}
+			now := time.Now()
+			report, ok := s.rtc.FrameLatencyForPeer(roomID, peerID, msg.Latency.After, now)
+			s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
+				Kind:    "latency_stats",
+				Latency: latencyProbeReply(*msg.Latency, report, ok, now),
+				SentAt:  now.UTC(),
+			})
 		case "quality_override":
 			granted := peerID == hostParticipantID || s.inputGuard.CanInject(peerID)
 			if !granted && peerID != rtc.HostMeetPeerID {
@@ -166,6 +177,14 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				return nil
 			}
 			prefs := msg.StreamPrefs
+			// Like the refresh bucket, playout is the viewer's own display
+			// behavior, so view-only viewers set it too.
+			if prefs.LowLatencyPlayout != nil {
+				s.rtc.SetLowLatencyPlayout(roomID, peerID, *prefs.LowLatencyPlayout)
+				if prefs.ViewerRefreshHz == 0 && prefs.NativeResolution == nil && prefs.PreferredCodec == "" && prefs.HDR == nil {
+					return nil
+				}
+			}
 			// The refresh bucket is a display capability, like the codec list in
 			// SDP, so view-only viewers report it too. It can only lower the
 			// room's ceiling below what the host and other viewers allow.

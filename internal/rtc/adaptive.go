@@ -103,7 +103,11 @@ func SelectVideoProfile(stats QualityStats) VideoProfile {
 		}
 		return Profile720p15
 	}
-	if stats.VideoBackpressured || stats.RTTMillis >= 45 || stats.PacketLossRatio >= 0.01 ||
+	// A round trip says nothing about how much a link carries. It stands in
+	// for a measurement only when there is none: with a send-side estimate,
+	// a 60 ms link with room for 4K keeps it.
+	if stats.VideoBackpressured || stats.PacketLossRatio >= 0.01 ||
+		(MeasuredAvailableKbps(stats) == 0 && stats.RTTMillis >= 45) ||
 		(stats.BitrateKbps > 0 && stats.BitrateKbps < 8000) {
 		return Profile1080p30
 	}
@@ -257,10 +261,14 @@ func SelectVideoProfileForRefresh(stats QualityStats, refreshHz int) VideoProfil
 	if base.Name != Profile4K60.Name || stats.RelayedViaDERP {
 		return base
 	}
-	switch refreshHz {
-	case RefreshHz120:
+	// A higher frame rate needs a higher bitrate for the same picture. When
+	// the link was measured, climb only as far as it carries.
+	available := MeasuredAvailableKbps(stats)
+	fits := func(p VideoProfile) bool { return available == 0 || available >= p.BitrateKbps }
+	switch {
+	case refreshHz == RefreshHz120 && fits(ProfileUltra120):
 		return ProfileUltra120
-	case RefreshHz90:
+	case (refreshHz == RefreshHz90 || refreshHz == RefreshHz120) && fits(ProfileSmooth90):
 		return ProfileSmooth90
 	default:
 		return base

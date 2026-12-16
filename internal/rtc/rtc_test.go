@@ -45,6 +45,14 @@ func TestSelectVideoProfileAdaptiveLadder(t *testing.T) {
 	if got := SelectVideoProfile(QualityStats{RTTMillis: 60, BitrateKbps: 6000}); got.Name != "1080p_30" {
 		t.Fatalf("moderate WAN expected 1080p_30, got %+v", got)
 	}
+	// A measured estimate with room for 4K outweighs the round trip.
+	if got := SelectVideoProfile(QualityStats{RTTMillis: 60, BitrateKbps: 30000}); got.Name != "4k_60" {
+		t.Fatalf("fast WAN with a measured estimate expected 4k_60, got %+v", got)
+	}
+	// Without a measurement the round trip still stands in for one.
+	if got := SelectVideoProfile(QualityStats{RTTMillis: 60}); got.Name != "1080p_30" {
+		t.Fatalf("unmeasured WAN expected 1080p_30, got %+v", got)
+	}
 	if got := SelectVideoProfile(QualityStats{RTTMillis: 90, RelayedViaDERP: true}); got.Name != "720p_15" || !got.PrioritizeAudioAndInput {
 		t.Fatalf("DERP relay expected 720p_15 + prioritize audio/input, got %+v", got)
 	}

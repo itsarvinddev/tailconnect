@@ -57,6 +57,10 @@ func TestWindowsSyntheticCapture(t *testing.T) {
 		if err != nil || f.Codec != "h264" || decoded.KeyFrame != f.KeyFrame {
 			t.Fatalf("TAWF did not match Annex B payload, codec=%q key=%v IDR=%v err=%v", f.Codec, f.KeyFrame, decoded.KeyFrame, err)
 		}
+		// The helper times every frame from capture to encoder output.
+		if f.EncodeLatency <= 0 || f.EncodeLatency > 5*time.Second {
+			t.Fatalf("frame reported capture to encode time %s", f.EncodeLatency)
+		}
 		return f
 	}
 	first := read()

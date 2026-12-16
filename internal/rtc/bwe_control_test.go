@@ -1,0 +1,239 @@
+package rtc
+
+import (
+	"testing"
+	"time"
+
+	"github.com/pion/rtcp"
+)
+
+// bottleneck models a link with a drop-free queue: each packet leaves the
+// queue once the ones before it have, at the link's rate.
+type bottleneck struct {
+	capBps float64
+	freeAt int64 // µs when the link next idles
+	prop   int64 // µs propagation delay
+}
+
+func (b *bottleneck) arrival(sent int64, size int) int64 {
+	start := max(sent, b.freeAt)
+	b.freeAt = start + int64(float64(size*8)/b.capBps*1e6)
+	return b.freeAt + b.prop
+}
+
+// steerHeadroomForTest matches the share of the estimate signaling steers to.
+const steerHeadroomForTest = 0.85
+
+// The viewer's clock reads this much later than the host's.
+const viewerClockOffset = 7_000_000
+
+// simulate sends for d at the rate rate() picks, through link, and reports
+// what has arrived every 50 ms like Chrome's transport-cc feedback.
+func simulate(e *sendEstimator, now *time.Time, link *bottleneck, d time.Duration, rate func() float64) {
+	const size = 1200
+	end := now.Add(d)
+	var inFlight []twccSample
+	var credit float64
+	nextFeedback := now.Add(50 * time.Millisecond)
+	for now.Before(end) {
+		*now = now.Add(time.Millisecond)
+		credit += rate() / 8 / 1000
+		for credit >= size {
+			credit -= size
+			sent := now.Sub(e.start).Microseconds()
+			e.meter.total.Add(size)
+			inFlight = append(inFlight, twccSample{sent: sent, arrival: link.arrival(sent, size) + viewerClockOffset, size: size})
+		}
+		if now.Before(nextFeedback) {
+			continue
+		}
+		cutoff := now.Sub(e.start).Microseconds() + viewerClockOffset
+		var ready, later []twccSample
+		for _, s := range inFlight {
+			if s.arrival <= cutoff {
+				ready = append(ready, s)
+			} else {
+				later = append(later, s)
+			}
+		}
+		inFlight = later
+		e.mu.Lock()
+		e.feedbackAt = *now
+		e.observe(ready, *now)
+		e.mu.Unlock()
+		nextFeedback = now.Add(50 * time.Millisecond)
+	}
+}
+
+func simulatedEstimator(now *time.Time) *sendEstimator {
+	e := newSendEstimator()
+	e.start = *now
+	e.now = func() time.Time { return *now }
+	return e
+}
+
+func TestSendEstimatorFollowsBottleneck(t *testing.T) {
+	now := time.Unix(1000, 0)
+	e := simulatedEstimator(&now)
+	link := &bottleneck{capBps: 100_000_000, prop: 20_000}
+	// The encoder wants 6 Mbit/s and follows the estimate as steering does.
+	follow := func() float64 {
+		if est := e.estimateKbps(); est > 0 {
+			return min(6_000_000, steerHeadroomForTest*float64(est)*1000)
+		}
+		return 6_000_000
+	}
+
+	simulate(e, &now, link, 3*time.Second, follow)
+	if got := e.estimateKbps(); got != 0 {
+		t.Fatalf("a fast link was capped at %d kbps", got)
+	}
+
+	// The path shrinks to 3 Mbit/s: the queue grows and the estimate drops
+	// to what is delivered.
+	link.capBps = 3_000_000
+	simulate(e, &now, link, 2*time.Second, follow)
+	if got := e.estimateKbps(); got == 0 || got > 3000 {
+		t.Fatalf("estimate %d kbps after 2 s at a 3000 kbps bottleneck", got)
+	}
+	simulate(e, &now, link, 10*time.Second, follow)
+	if got := e.estimateKbps(); got < 1800 || got > 3600 {
+		t.Fatalf("estimate settled at %d kbps on a 3000 kbps bottleneck", got)
+	}
+	if q := time.Duration(e.queue) * time.Microsecond; q > 150*time.Millisecond {
+		t.Fatalf("queue stayed at %v while following the estimate", q)
+	}
+
+	// The path recovers: the estimate grows, then lifts.
+	link.capBps = 100_000_000
+	simulate(e, &now, link, bweRelease+5*time.Second, follow)
+	if got := e.estimateKbps(); got != 0 {
+		t.Fatalf("estimate %d kbps still set after the path recovered", got)
+	}
+}
+
+func TestSendEstimatorIgnoresJitterAndCountsCrossTraffic(t *testing.T) {
+	now := time.Unix(1000, 0)
+	e := simulatedEstimator(&now)
+	link := &bottleneck{capBps: 100_000_000, prop: 20_000}
+	quiet := func() float64 { return 1_000_000 }
+	simulate(e, &now, link, 2*time.Second, quiet)
+
+	// A 60 ms Wi-Fi stall holds a few packets, then clears.
+	link.freeAt = now.Sub(e.start).Microseconds() + 60_000
+	simulate(e, &now, link, 2*time.Second, quiet)
+	if got := e.estimateKbps(); got != 0 {
+		t.Fatalf("a passing delay spike capped a quiet stream at %d kbps", got)
+	}
+
+	// Cross traffic leaves 0.8 Mbit/s: the queue keeps growing, so even a
+	// quiet stream is cut to what gets through.
+	link.capBps = 800_000
+	simulate(e, &now, link, 3*time.Second, quiet)
+	if got := e.estimateKbps(); got == 0 || got > 1000 {
+		t.Fatalf("estimate %d kbps with 800 kbps left", got)
+	}
+}
+
+func TestSendEstimatorScalesDownWhileIdle(t *testing.T) {
+	now := time.Unix(1000, 0)
+	e := simulatedEstimator(&now)
+	e.target = 10_000_000
+	e.feedbackAt = now
+	e.overuseAt = now
+	e.delivered.add(0, 0)
+	e.delivered.add(500_000, 125_000) // 2 Mbit/s arrived
+	e.meter.rate(now)
+	e.meter.total.Add(250_000) // the host sent 2 Mbit/s for a second
+	now = now.Add(time.Second)
+	e.feedbackAt = now
+	e.queue = 40_000
+	e.history = []queuePoint{{now.Add(-300 * time.Millisecond), 10_000}}
+	e.control(now)
+	// Sending 2 of 10 Mbit/s does not test the path: scale, don't replace.
+	if got := e.estimateKbps(); got != 8500 {
+		t.Fatalf("idle decrease = %d kbps, want 8500", got)
+	}
+	// Without feedback the estimate expires.
+	now = now.Add(bweStale)
+	if got := e.estimateKbps(); got != 0 {
+		t.Fatalf("estimate without feedback = %d kbps, want 0", got)
+	}
+}
+
+func TestSendEstimatorMatchesFeedback(t *testing.T) {
+	now := time.Unix(1000, 0)
+	e := simulatedEstimator(&now)
+	for i := range 4 {
+		e.recordSent(uint16(65534+i), 1000+i) //nolint:gosec // wraps on purpose
+		now = now.Add(time.Millisecond)
+	}
+	fb := &rtcp.TransportLayerCC{
+		BaseSequenceNumber: 65534,
+		PacketStatusCount:  4,
+		ReferenceTime:      2,
+		PacketChunks: []rtcp.PacketStatusChunk{
+			&rtcp.RunLengthChunk{PacketStatusSymbol: rtcp.TypeTCCPacketReceivedSmallDelta, RunLength: 2},
+			&rtcp.StatusVectorChunk{SymbolSize: rtcp.TypeTCCSymbolSizeTwoBit, SymbolList: []uint16{
+				rtcp.TypeTCCPacketNotReceived, rtcp.TypeTCCPacketReceivedLargeDelta, 0, 0, 0, 0, 0,
+			}},
+		},
+		RecvDeltas: []*rtcp.RecvDelta{
+			{Type: rtcp.TypeTCCPacketReceivedSmallDelta, Delta: 1000},
+			{Type: rtcp.TypeTCCPacketReceivedSmallDelta, Delta: 250},
+			{Type: rtcp.TypeTCCPacketReceivedLargeDelta, Delta: 2500},
+		},
+	}
+	fb.Header = rtcp.Header{
+		Count: rtcp.FormatTCC, Type: rtcp.TypeTransportSpecificFeedback,
+		Length: uint16(fb.MarshalSize()/4 - 1), //nolint:gosec // a few words
+	}
+	raw, err := fb.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed rtcp.TransportLayerCC
+	if err := parsed.Unmarshal(raw); err != nil {
+		t.Fatal(err)
+	}
+	got := e.match(&parsed, 128_000)
+	want := []twccSample{
+		{sent: 0, arrival: 129_000, size: 1000},
+		{sent: 1000, arrival: 129_250, size: 1001},
+		{sent: 2000, arrival: 129_250, size: 1002, lost: true},
+		{sent: 3000, arrival: 131_750, size: 1003},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("matched %d packets, want %d: %+v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("packet %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	// A packet is counted once even if a later report repeats it.
+	if again := e.match(&parsed, 128_000); len(again) != 0 {
+		t.Fatalf("a repeated report matched %d packets again", len(again))
+	}
+}
+
+// A real viewer's transport-wide feedback reaches the estimator, and a link
+// that carries everything is left uncapped.
+func TestSendSideEstimateLeavesFastLinkUncapped(t *testing.T) {
+	epoch := time.Now()
+	hostMgr, viewers, cleanup := setupLoopbackH264Rig(t, 1, 0, epoch)
+	defer cleanup()
+	host := hostMgr.getPeer("rm_loopback_bench", viewers[0].peerID)
+
+	for frame := range 60 {
+		au := buildSynthetic4KH264Frame(time.Since(epoch).Nanoseconds(), frame%60 == 0, 8*1024)
+		hostMgr.BroadcastVideoFrame("h264", au, 33*time.Millisecond, frame%60 == 0)
+		time.Sleep(33 * time.Millisecond)
+	}
+	if !host.bwe.feedbackSeen() {
+		t.Fatal("no transport-cc feedback after 2 s of video")
+	}
+	if est := host.SendEstimateKbps(); est != 0 {
+		t.Fatalf("loopback capped at %d kbps", est)
+	}
+}

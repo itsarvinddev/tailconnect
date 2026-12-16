@@ -308,6 +308,23 @@ export const fr: LocaleDict = {
   'hud.frames': 'Images',
   'hud.dropped': 'Abandonnées',
   'hud.jitter': 'Gigue',
+  'hud.latency': 'Latence par étape',
+  'hud.latencyTypical': 'Habituelle',
+  'hud.latencySlow': '5 % les plus lents',
+  'hud.latencyEncode': 'Capture et encodage',
+  'hud.latencyHost': 'Envoi par l’hôte',
+  'hud.latencyNetwork': 'Réseau',
+  'hud.latencyBuffer': 'Tampon du spectateur',
+  'hud.latencyDecode': 'Décodage',
+  'hud.latencyDisplay': 'Attente de l’affichage',
+  'hud.latencyTotal': 'Total',
+  'hud.latencyClock': 'La valeur réseau est précise à environ ±{ms} ms.',
+  'hud.latencyNoEncode':
+    'Cet hôte ne peut pas mesurer son encodeur. Le total commence donc quand l’image encodée est prête.',
+  'hud.latencyNoViewer':
+    'Ce navigateur n’indique pas la durée de chaque image. Seules les étapes de l’hôte sont affichées.',
+  'hud.latencyRelayed':
+    'Cet écran est envoyé par un autre participant. L’hôte ne peut donc pas le mesurer.',
   'hud.path': 'Chemin',
   'hud.direct': 'P2P direct',
   'hud.relay': 'Via relais',

@@ -212,6 +212,10 @@ type StreamPreferences struct {
 	HostSupportsHDR    *bool  `json:"host_supports_hdr,omitempty"`
 	// ViewerRefreshHz is the viewer display's refresh bucket (60, 90 or 120).
 	ViewerRefreshHz int `json:"viewer_refresh_hz,omitempty"`
+	// LowLatencyPlayout asks the host to mark the video for zero playout
+	// delay, so the viewer shows each frame as soon as it is decoded. Sent
+	// alone: a host that predates it rejects the message, nothing else.
+	LowLatencyPlayout *bool `json:"low_latency_playout,omitempty"`
 }
 
 // DisplayMatchRequest asks the host to set its shared display to the viewer's
@@ -233,6 +237,33 @@ type DisplayMatchResult struct {
 	CanCreateVirtual bool    `json:"can_create_virtual,omitempty"`
 	Restorable       bool    `json:"restorable,omitempty"`
 	Message          string  `json:"message,omitempty"`
+}
+
+// LatencyProbe is one exchange of the per-stage latency measurement behind
+// Stream stats. A viewer sends latency_request with its own clock; the host
+// answers latency_stats with its clock and the timings of the native frames it
+// sent that viewer since the previous exchange. The viewer joins those to the
+// frames its browser presented by RTP timestamp.
+type LatencyProbe struct {
+	// ClientSentMs is the viewer's clock when it asked. The host echoes it.
+	ClientSentMs float64 `json:"client_sent_ms"`
+	// After is the newest frame sequence the viewer already holds.
+	After uint64 `json:"after,omitempty"`
+
+	// HostMs is the host's clock in Unix milliseconds when it answered.
+	HostMs float64 `json:"host_ms,omitempty"`
+	// Native is false when the screen comes from another participant's
+	// browser: the host forwards those packets and cannot time them.
+	Native bool `json:"native,omitempty"`
+	// Next is the sequence to send as After on the next request.
+	Next uint64 `json:"next,omitempty"`
+	// One entry per frame, oldest first. Times are microseconds.
+	RTP      []uint32 `json:"rtp,omitempty"`       // RTP timestamp of the frame
+	AgeUs    []int64  `json:"age_us,omitempty"`    // HostMs minus when the encoded frame reached the host
+	SendUs   []int64  `json:"send_us,omitempty"`   // from there to the last packet handed to the transport
+	EncodeUs []int64  `json:"encode_us,omitempty"` // capture to encoder output, 0 when the backend cannot tell
+	Bytes    []int    `json:"bytes,omitempty"`
+	Key      []bool   `json:"key,omitempty"`
 }
 
 // ControlMessage is exchanged over the reliable "control" WebRTC DataChannel.
@@ -260,6 +291,7 @@ type ControlMessage struct {
 	CursorShape      *CursorShapeEvent      `json:"cursor_shape,omitempty"`
 	DisplayMatch     *DisplayMatchRequest   `json:"display_match,omitempty"`
 	DisplayResult    *DisplayMatchResult    `json:"display_match_result,omitempty"`
+	Latency          *LatencyProbe          `json:"latency,omitempty"`
 	SentAt           time.Time              `json:"sent_at,omitempty"`
 }
 

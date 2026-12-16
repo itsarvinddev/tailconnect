@@ -5,7 +5,6 @@ package capture
 import (
 	"bufio"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -408,6 +407,7 @@ func (c *DarwinCapturer) startNativeScreenKit(
 		AudioEnabled     bool   `json:"audio_enabled"`
 		ExcludeSelfAudio bool   `json:"exclude_self_audio"`
 		ShowCursor       bool   `json:"show_cursor"`
+		FrameTiming      bool   `json:"frame_timing"`
 	}{
 		Kind:             "start",
 		Codec:            normCodec,
@@ -420,6 +420,7 @@ func (c *DarwinCapturer) startNativeScreenKit(
 		AudioEnabled:     opts.Audio.Enabled,
 		ExcludeSelfAudio: opts.Audio.ExcludeSelfAudio,
 		ShowCursor:       opts.ShowCursorEnabled(),
+		FrameTiming:      true,
 	})
 	if err != nil {
 		_ = conn.Close()
@@ -520,7 +521,7 @@ func (c *DarwinCapturer) startNativeScreenKit(
 			c.mu.Unlock()
 		}()
 
-		var hdr [13]byte
+		var hdr [macFrameHeaderSize]byte
 		for {
 			select {
 			case <-runCtx.Done():
@@ -533,9 +534,8 @@ func (c *DarwinCapturer) startNativeScreenKit(
 			if _, rErr := io.ReadFull(br, hdr[:]); rErr != nil {
 				return
 			}
-			frameLen := binary.BigEndian.Uint32(hdr[0:4])
-			durNs := binary.BigEndian.Uint64(hdr[4:12])
-			flags := hdr[12]
+			head := parseMacFrameHeader(hdr)
+			frameLen, flags := head.Len, head.Flags
 			if frameLen == 0 || frameLen > darwinMaxSocketFrameLen {
 				return
 			}
@@ -543,8 +543,8 @@ func (c *DarwinCapturer) startNativeScreenKit(
 			if _, rErr := io.ReadFull(br, payload); rErr != nil {
 				return
 			}
-			dur := time.Duration(durNs)
-			if (flags & 0x02) != 0 {
+			dur := head.Duration
+			if (flags & macFrameFlagAudio) != 0 {
 				if dur <= 0 {
 					dur = 20 * time.Millisecond
 				}
@@ -565,9 +565,11 @@ func (c *DarwinCapturer) startNativeScreenKit(
 					DisplayID: displayID,
 					Timestamp: time.Now(),
 					Duration:  dur,
-					KeyFrame:  (flags & 0x01) != 0,
+					KeyFrame:  (flags & macFrameFlagKey) != 0,
 					Codec:     activeCodec,
 					Data:      payload,
+
+					EncodeLatency: head.EncodeLatency,
 				})
 			}
 		}

@@ -304,6 +304,23 @@ export const pt: LocaleDict = {
   'hud.frames': 'Quadros',
   'hud.dropped': 'Descartados',
   'hud.jitter': 'Jitter',
+  'hud.latency': 'Latência por etapa',
+  'hud.latencyTypical': 'Típica',
+  'hud.latencySlow': '5% mais lentos',
+  'hud.latencyEncode': 'Captura e codificação',
+  'hud.latencyHost': 'Envio do host',
+  'hud.latencyNetwork': 'Rede',
+  'hud.latencyBuffer': 'Buffer do espectador',
+  'hud.latencyDecode': 'Decodificação',
+  'hud.latencyDisplay': 'Espera pela tela',
+  'hud.latencyTotal': 'Total',
+  'hud.latencyClock': 'O valor de rede tem precisão de cerca de ±{ms} ms.',
+  'hud.latencyNoEncode':
+    'Este host não consegue medir o codificador, então o total começa quando o quadro codificado está pronto.',
+  'hud.latencyNoViewer':
+    'Este navegador não informa o tempo de cada quadro, então só as etapas do host são mostradas.',
+  'hud.latencyRelayed':
+    'Outro participante está enviando esta tela, então o host não consegue medi-la.',
   'hud.path': 'Caminho',
   'hud.direct': 'P2P direto',
   'hud.relay': 'Via relé',

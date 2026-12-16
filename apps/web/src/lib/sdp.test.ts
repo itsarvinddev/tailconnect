@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  prefersZeroPlayoutDelay,
   rankMeetCameraCodecs,
   rankReceiveVideoCodecs,
   recommendedPlayoutDelaySec,
+  screenPlayoutDelaySec,
   upgradeOfferH264Level,
   upgradeOfferVideoLevels,
 } from './sdp';
@@ -89,5 +91,26 @@ describe('recommendedPlayoutDelaySec', () => {
       'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
     expect(recommendedPlayoutDelaySec(webkitUA)).toBe(0.025);
     expect(recommendedPlayoutDelaySec(chromeUA)).toBe(0.012);
+  });
+});
+
+describe('zero playout delay for shared screens', () => {
+  const chrome =
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+  const edge = `${chrome} Edg/134.0.0.0`;
+  const headless = chrome.replace('Chrome/', 'HeadlessChrome/');
+  const safari =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
+  const firefox = 'Mozilla/5.0 (X11; Linux x86_64; rv:135.0) Gecko/20100101 Firefox/135.0';
+
+  test('only Chromium asks for it', () => {
+    for (const ua of [chrome, edge, headless]) expect(prefersZeroPlayoutDelay(ua)).toBe(true);
+    for (const ua of [safari, firefox, '']) expect(prefersZeroPlayoutDelay(ua)).toBe(false);
+  });
+
+  test('a screen buffer minimum would keep Chromium from showing frames at once', () => {
+    expect(screenPlayoutDelaySec(chrome)).toBe(0);
+    expect(screenPlayoutDelaySec(safari)).toBe(0.025);
+    expect(screenPlayoutDelaySec(firefox)).toBe(0.012);
   });
 });

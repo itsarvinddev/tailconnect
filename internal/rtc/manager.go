@@ -701,6 +701,13 @@ func (m *Manager) BroadcastVideoFrame(codec string, data []byte, duration time.D
 // BroadcastVideoFrameForRoom keeps a window's captured frames in its room. An
 // empty room preserves the legacy, explicitly global capture API.
 func (m *Manager) BroadcastVideoFrameForRoom(roomID, codec string, data []byte, duration time.Duration, keyFrame bool) {
+	m.BroadcastCapturedFrameForRoom(roomID, codec, data, duration, keyFrame, FrameTiming{})
+}
+
+// BroadcastCapturedFrameForRoom is BroadcastVideoFrameForRoom for a frame
+// whose capture timing is known. The timing only feeds the per-stage latency
+// report a viewer can ask for; it never changes how the frame is sent.
+func (m *Manager) BroadcastCapturedFrameForRoom(roomID, codec string, data []byte, duration time.Duration, keyFrame bool, timing FrameTiming) {
 	if len(data) == 0 {
 		return
 	}
@@ -730,7 +737,8 @@ func (m *Manager) BroadcastVideoFrameForRoom(roomID, codec string, data []byte, 
 			if len(packets) == 0 {
 				return
 			}
-			batch = videoBatch{frame: packets, workspace: workspace, bytes: len(data), key: keyFrame}
+			batch = videoBatch{frame: packets, workspace: workspace, bytes: len(data), key: keyFrame,
+				stamp: frameStamp{FrameTiming: timing, rtp: packets[0].Timestamp}}
 			// Only large frames are paced. A viewer without a matching
 			// live track consumes none of this codec's burst budget.
 			if len(packets) > videoPaceThreshold && len(targets) > 1 {
@@ -871,6 +879,36 @@ func (m *Manager) ViewerStatsForRoom(roomID string) []QualityStats {
 		out = append(out, p.Stats())
 	}
 	return out
+}
+
+// SetLowLatencyPlayout asks one viewer's browser to show frames as soon as
+// they are decoded. It reports whether the viewer was found.
+func (m *Manager) SetLowLatencyPlayout(roomID, peerID string, on bool) bool {
+	p := m.getPeer(roomID, peerID)
+	if p == nil {
+		return false
+	}
+	p.SetLowLatencyPlayout(on)
+	return true
+}
+
+// LowestSendEstimateKbps returns the smallest send-side bandwidth estimate
+// among a room's viewers, or 0 when none has one. It reads no Pion stats
+// report, so it is cheap enough to poll several times a second.
+func (m *Manager) LowestSendEstimateKbps(roomID string) int {
+	m.mu.RLock()
+	var viewers []*PionPeerSession
+	if rs := m.rooms[roomID]; rs != nil {
+		viewers = rs.peerSnap
+	}
+	m.mu.RUnlock()
+	lowest := 0
+	for _, p := range viewers {
+		if kbps := p.SendEstimateKbps(); kbps > 0 && (lowest == 0 || kbps < lowest) {
+			lowest = kbps
+		}
+	}
+	return lowest
 }
 
 // StatsForPeer avoids collecting Pion reports for unrelated connections.

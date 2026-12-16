@@ -174,3 +174,22 @@ export function recommendedPlayoutDelaySec(userAgent: string): number {
   const isWebKit = /AppleWebKit/i.test(ua) && !/Chrome|Chromium|Edg|Firefox/i.test(ua);
   return isWebKit ? 0.025 : 0.012;
 }
+
+/**
+ * Whether this browser should ask the host for zero playout delay on a shared
+ * screen, so each frame shows as soon as it is decoded. Chromium renders such
+ * frames straight away. WebKit drops multi-packet H.264 frames at zero delay,
+ * and Firefox does not read the extension.
+ */
+export function prefersZeroPlayoutDelay(userAgent: string): boolean {
+  const ua = userAgent || '';
+  return /Chrome|Chromium|Edg\//i.test(ua) && !/Firefox/i.test(ua);
+}
+
+/**
+ * Jitter-buffer hint (in seconds) for a shared screen. With zero playout
+ * delay it must be 0: any minimum keeps Chromium out of immediate rendering.
+ */
+export function screenPlayoutDelaySec(userAgent: string): number {
+  return prefersZeroPlayoutDelay(userAgent) ? 0 : recommendedPlayoutDelaySec(userAgent);
+}

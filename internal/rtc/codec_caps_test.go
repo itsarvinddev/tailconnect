@@ -112,7 +112,7 @@ func TestNewPionAPINeverNegotiatesH264PacketizationModeZero(t *testing.T) {
 	}
 
 	// Verify host API itself never advertises packetization-mode=0 in its own offers.
-	hostAPI, err := newPionAPI(false)
+	hostAPI, err := newPionAPI(false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestInPlaceRenegotiationUpgradesPeerCodecWhenPreferredAlreadySet(t *testing
 		// Preferred codec is ALREADY "h264" before the viewer joins.
 		mgr.SetPreferredVideoCodec("h264")
 
-		viewerAPI, err := newPionAPI(false)
+		viewerAPI, err := newPionAPI(false, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

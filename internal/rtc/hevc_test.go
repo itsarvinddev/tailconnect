@@ -10,7 +10,7 @@ import (
 )
 
 func TestHEVCTrackNegotiatesOnlyWhenOffered(t *testing.T) {
-	api, err := newPionAPI(false)
+	api, err := newPionAPI(false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

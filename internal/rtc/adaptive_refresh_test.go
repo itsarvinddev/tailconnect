@@ -70,9 +70,27 @@ func TestSelectVideoProfileForRefreshNeverExceeds60OnRelay(t *testing.T) {
 }
 
 func TestSelectVideoProfileForRefreshNeedsGoodNetwork(t *testing.T) {
-	// The 1080p30 conditions (RTT >= 45 ms) must win over any refresh ceiling.
-	if got := SelectVideoProfileForRefresh(stats(60, 0, false, 40000), 120); got.Name != Profile1080p30.Name {
+	// Without a measurement, the 1080p30 conditions (RTT >= 45 ms) win over
+	// any refresh ceiling.
+	if got := SelectVideoProfileForRefresh(QualityStats{RTTMillis: 60}, 120); got.Name != Profile1080p30.Name {
 		t.Fatalf("got %s, want %s", got.Name, Profile1080p30.Name)
+	}
+	// Loss still does.
+	if got := SelectVideoProfileForRefresh(stats(10, 0.02, false, 40000), 120); got.Name != Profile1080p30.Name {
+		t.Fatalf("lossy path: got %s, want %s", got.Name, Profile1080p30.Name)
+	}
+	// A measured estimate decides how far the frame rate climbs.
+	for _, tc := range []struct {
+		kbps int
+		want string
+	}{
+		{40000, ProfileUltra120.Name},
+		{ProfileUltra120.BitrateKbps - 1, ProfileSmooth90.Name},
+		{ProfileSmooth90.BitrateKbps - 1, Profile4K60.Name},
+	} {
+		if got := SelectVideoProfileForRefresh(stats(60, 0, false, tc.kbps), 120); got.Name != tc.want {
+			t.Errorf("60 ms with %d kbps measured: got %s, want %s", tc.kbps, got.Name, tc.want)
+		}
 	}
 }
 

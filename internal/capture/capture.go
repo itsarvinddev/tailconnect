@@ -130,6 +130,10 @@ type VideoFrame struct {
 	KeyFrame     bool
 	Codec        string
 	Data         []byte
+	// EncodeLatency is the time from capture to encoder output, measured by a
+	// native capture helper on its own clock. Zero when the backend cannot
+	// tell, which includes every ffmpeg and GStreamer pipeline.
+	EncodeLatency time.Duration
 }
 
 // AudioFrame represents captured desktop audio PCM/Opus samples.

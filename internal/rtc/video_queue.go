@@ -31,6 +31,7 @@ type videoBatch struct {
 	packet    *rtp.Packet
 	bytes     int
 	key       bool
+	stamp     frameStamp // native only
 }
 
 // One writer per outbound track. The producer never waits on network I/O,
@@ -61,6 +62,12 @@ type videoQueue struct {
 	lastOverflow        time.Time
 	overflows           uint64
 	pace                time.Duration
+
+	// Per-stage latency, see latency.go. lat is nil unless a viewer asked.
+	latOn    atomic.Bool
+	lat      []FrameLatency
+	latSeq   uint64
+	latAsked time.Time
 }
 
 func newVideoQueue(track *webrtc.TrackLocalStaticRTP, codec string, requestKey func()) *videoQueue {
@@ -332,13 +339,18 @@ func (q *videoQueue) run(worker *time.Timer) {
 		interval := max(q.pace, b.minPace)
 		q.mu.Unlock()
 		var err error
+		var sentAt time.Time
 		if b.packet != nil {
 			err = q.track.WriteRTP(b.packet)
 		} else {
 			err = writePacedVideo(q.track, b.frame, interval, &q.closed)
 			b.workspace.release()
+			if err == nil && q.latOn.Load() {
+				sentAt = time.Now()
+			}
 		}
 		q.mu.Lock()
+		q.recordLatencyLocked(b, sentAt)
 		if err != nil && !q.closed.Load() && (b.packet != nil) == q.relay {
 			if b.packet != nil {
 				q.clearLocked()

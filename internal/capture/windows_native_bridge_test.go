@@ -21,6 +21,8 @@ func TestWinNativeFrameEncodeDecodeAndBounds(t *testing.T) {
 		Data:      []byte{0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xAF},
 		KeyFrame:  true,
 		Duration:  16667 * time.Microsecond,
+
+		EncodeLatency: 9300 * time.Microsecond,
 	}
 	if err := encodeWinNativeFrame(&buf, want); err != nil {
 		t.Fatalf("encodeWinNativeFrame: %v", err)
@@ -31,6 +33,18 @@ func TestWinNativeFrameEncodeDecodeAndBounds(t *testing.T) {
 	}
 	if got.Codec != "h265" || !got.KeyFrame || !bytes.Equal(got.Data, want.Data) {
 		t.Fatalf("decoded frame mismatch: got %+v want %+v", got, want)
+	}
+	if got.EncodeLatency != want.EncodeLatency {
+		t.Fatalf("encode latency = %v, want %v", got.EncodeLatency, want.EncodeLatency)
+	}
+	// A helper that predates the field leaves the bytes zero: unknown, not 0 ms.
+	// Anything real rounds up to one unit and saturates rather than wrapping.
+	for d, units := range map[time.Duration]uint16{
+		0: 0, -time.Second: 0, time.Microsecond: 1, 250 * time.Microsecond: 2, time.Minute: 0xFFFF,
+	} {
+		if got := winNativeLatencyUnits(d); got != units {
+			t.Fatalf("winNativeLatencyUnits(%v) = %d, want %d", d, got, units)
+		}
 	}
 
 	// Corrupt magic must be rejected immediately.

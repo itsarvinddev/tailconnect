@@ -8,6 +8,7 @@ import {
   type DisplayMatchResult,
   encodeInputBinary,
   type InputEvent,
+  type LatencyProbe,
   type PeerQualityStats,
   PROTOCOL_VERSION,
   type QualityOverridePayload,
@@ -42,9 +43,11 @@ import { parseMeetStreamPeerId, parseScreenStreamPeerId } from './meet';
 import { loadRemoteControlPrefs, type RemoteControlPrefs } from './remotePrefs';
 import {
   detectViewerVideoCapabilities,
+  prefersZeroPlayoutDelay,
   rankMeetCameraCodecs,
   rankReceiveVideoCodecs,
   recommendedPlayoutDelaySec,
+  screenPlayoutDelaySec,
   upgradeOfferVideoLevels,
 } from './sdp';
 import { SignalingSocket, type SignalingSocketState } from './ws';
@@ -59,6 +62,12 @@ export const DATA_CHANNEL_LABELS = [
   'filedata',
 ] as const;
 export type DataChannelName = (typeof DATA_CHANNEL_LABELS)[number];
+
+/** A host's `latency_stats` answer and when it arrived on `performance.now()`. */
+export interface LatencyProbeReply {
+  probe: LatencyProbe;
+  receivedMs: number;
+}
 
 const FILE_DATA_OP_UPLOAD_CHUNK = 0x01;
 const FILE_DATA_OP_DOWNLOAD_CHUNK = 0x02;
@@ -315,6 +324,7 @@ export class TailAssistWebRTC {
   private sigChain: Promise<void> = Promise.resolve();
   private roomClosedFired = false;
   private displayMatchWaiter: ((result: DisplayMatchResult | null) => void) | null = null;
+  private latencyWaiters = new Map<number, (reply: LatencyProbeReply | null) => void>();
   /** Latest pointer position held back while the unordered input channel is congested. */
   private pendingMove: InputEvent | null = null;
   /** True once disconnect() has run; suppresses any late rebuild timers. */
@@ -1121,6 +1131,41 @@ export class TailAssistWebRTC {
     });
   }
 
+  /**
+   * Asks the host for the timings of the frames it sent this viewer since
+   * `after`. The exchange also measures the offset between the two clocks.
+   * Resolves null on timeout, which is what a host without the measurement does.
+   */
+  requestLatencyProbe(after: number): Promise<LatencyProbeReply | null> {
+    return new Promise((resolve) => {
+      const sentMs = performance.now();
+      const done = (reply: LatencyProbeReply | null) => {
+        window.clearTimeout(timer);
+        if (this.latencyWaiters.get(sentMs) === done) this.latencyWaiters.delete(sentMs);
+        resolve(reply);
+      };
+      const timer = window.setTimeout(() => done(null), 3000);
+      this.latencyWaiters.get(sentMs)?.(null);
+      this.latencyWaiters.set(sentMs, done);
+      const sent = this.sendControl({
+        kind: 'latency_request',
+        latency: { client_sent_ms: sentMs, after },
+      });
+      if (!sent) done(null);
+    });
+  }
+
+  /**
+   * Asks the host for zero playout delay on the shared screen when this
+   * browser renders it safely. A message of its own: an older host rejects
+   * unknown fields, and would drop anything sent with it.
+   */
+  private reportPlayoutPreference(): void {
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+    if (!prefersZeroPlayoutDelay(ua)) return;
+    this.sendControl({ kind: 'stream_prefs', stream_prefs: { low_latency_playout: true } });
+  }
+
   /** Reports this display's refresh bucket to the host, measuring it first if needed. */
   private reportViewerRefresh(): void {
     const send = (hz: number) =>
@@ -1752,13 +1797,13 @@ export class TailAssistWebRTC {
         const screenPeerId = parseScreenStreamPeerId(streamId);
         if (screenPeerId) {
           if (event.track.kind === 'video' && event.receiver) {
-            // Keep playout latency ultra-low without forcing 0ms (which causes
-            // Safari/WKWebView libwebrtc to discard multi-packet H.264 frames).
+            // Chromium shows screen frames as soon as they decode. WebKit keeps a
+            // small floor: at 0 ms it discards multi-packet H.264 frames.
             const rx = event.receiver as RTCRtpReceiver & {
               playoutDelayHint?: number;
               jitterBufferTarget?: number;
             };
-            const hintSec = recommendedPlayoutDelaySec(
+            const hintSec = screenPlayoutDelaySec(
               typeof navigator !== 'undefined' ? navigator.userAgent : '',
             );
             try {
@@ -1841,13 +1886,13 @@ export class TailAssistWebRTC {
         }
 
         if (event.track.kind === 'video' && event.receiver) {
-          // Keep playout latency ultra-low without forcing 0ms (which causes
-          // Safari/WKWebView libwebrtc to discard multi-packet H.264 frames).
+          // Chromium shows screen frames as soon as they decode. WebKit keeps a
+          // small floor: at 0 ms it discards multi-packet H.264 frames.
           const rx = event.receiver as RTCRtpReceiver & {
             playoutDelayHint?: number;
             jitterBufferTarget?: number;
           };
-          const hintSec = recommendedPlayoutDelaySec(
+          const hintSec = screenPlayoutDelaySec(
             typeof navigator !== 'undefined' ? navigator.userAgent : '',
           );
           try {
@@ -1945,6 +1990,7 @@ export class TailAssistWebRTC {
             this.sendControl({ kind: 'quality_request' });
             this.sendStreamPreferences(loadRemoteControlPrefs());
             this.reportViewerRefresh();
+            this.reportPlayoutPreference();
             if (this.pendingQualityOverride)
               this.requestQualityOverride(this.pendingQualityOverride);
             this.sendMediaState(this.meetLocal.micOn, this.meetLocal.camOn);
@@ -2382,6 +2428,16 @@ export class TailAssistWebRTC {
             this.opts.onCursorVisibility?.(msg.show_cursor);
           }
           break;
+        case 'latency_stats': {
+          const receivedMs = performance.now();
+          if (msg.latency) {
+            this.latencyWaiters.get(msg.latency.client_sent_ms)?.({
+              probe: msg.latency,
+              receivedMs,
+            });
+          }
+          break;
+        }
         case 'display_match_result':
           if (msg.display_match_result && this.displayMatchWaiter) {
             this.displayMatchWaiter(msg.display_match_result);

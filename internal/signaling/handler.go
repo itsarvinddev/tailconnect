@@ -174,6 +174,7 @@ type Server struct {
 	adaptiveStop           chan struct{}
 	adaptiveDone           chan struct{}
 	lastCaptureTune        time.Time
+	steer                  bitrateSteer
 	hostRefreshMu          sync.Mutex
 	hostRefreshHz          int
 	hostRefreshAt          time.Time

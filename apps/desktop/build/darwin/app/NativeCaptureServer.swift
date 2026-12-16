@@ -25,7 +25,76 @@ private struct CaptureBridgeCommand: Decodable {
     let audio_enabled: Bool?
     let exclude_self_audio: Bool?
     let show_cursor: Bool?
+    let frame_timing: Bool?
 }
+
+// Every access unit is framed as a payload length, a 64-bit duration in
+// nanoseconds and one flag byte. A duration fits its low 32 bits, so a host
+// that asked for frame timing gets capture to encoder output, in
+// microseconds, in the high 32 bits, marked by flag bit 2. A host that did
+// not ask reads exactly the stream it always has.
+func captureFrameHeader(length: Int, durationNs: UInt64, keyFrame: Bool, encodeLatencyNs: UInt64?) -> Data {
+    var flags: UInt8 = keyFrame ? 0x01 : 0x00
+    var duration = durationNs
+    if let latency = encodeLatencyNs {
+        flags |= 0x04
+        // Zero means unknown to the host. A real latency is at least 1 µs.
+        let micros = min(max(latency / 1_000, 1), UInt64(UInt32.max))
+        duration = (micros << 32) | (durationNs & 0xFFFF_FFFF)
+    }
+    var header = Data(capacity: 13)
+    var lenBE = UInt32(length).bigEndian
+    var durBE = duration.bigEndian
+    withUnsafeBytes(of: &lenBE) { header.append(contentsOf: $0) }
+    withUnsafeBytes(of: &durBE) { header.append(contentsOf: $0) }
+    header.append(flags)
+    return header
+}
+
+// ScreenCaptureKit stamps a frame with its display time on the host clock,
+// the same clock as DispatchTime uptime. Use it when it is plausible, so the
+// reported latency includes delivery from the compositor. Otherwise count
+// from the moment the frame reached this process.
+func captureTimeNs(presentation pts: CMTime, arrivalNs: UInt64) -> UInt64 {
+    guard pts.isNumeric else { return arrivalNs }
+    let value = CMTimeConvertScale(pts, timescale: 1_000_000_000, method: .default).value
+    guard value > 0 else { return arrivalNs }
+    let ptsNs = UInt64(value)
+    return ptsNs <= arrivalNs && arrivalNs - ptsNs < 1_000_000_000 ? ptsNs : arrivalNs
+}
+
+// The longest the encoder goes without a keyframe nobody asked for.
+let keyframeSafetySeconds: Double = 20
+
+func keyframeSafetyFrames(fps: Int) -> Int {
+    Int(Double(min(max(fps, 1), 240)) * keyframeSafetySeconds)
+}
+
+#if TAILASSIST_RUNTIME_TEST
+func testCaptureFrameTiming() {
+    precondition(keyframeSafetyFrames(fps: 60) == 1200 && keyframeSafetyFrames(fps: 0) == 20)
+    let frame: UInt64 = 16_666_667
+    let plain = [UInt8](captureFrameHeader(length: 900, durationNs: frame, keyFrame: true, encodeLatencyNs: nil))
+    precondition(plain == [0, 0, 0x03, 0x84, 0, 0, 0, 0, 0x00, 0xFE, 0x50, 0x2B, 0x01])
+    // 11.4 ms rides in the high half and leaves the duration intact.
+    let timed = [UInt8](captureFrameHeader(length: 900, durationNs: frame, keyFrame: false, encodeLatencyNs: 11_400_000))
+    precondition(timed == [0, 0, 0x03, 0x84, 0, 0, 0x2C, 0x88, 0x00, 0xFE, 0x50, 0x2B, 0x04])
+    // Sub-microsecond still reads as measured, and nothing wraps.
+    let tiny = [UInt8](captureFrameHeader(length: 1, durationNs: frame, keyFrame: false, encodeLatencyNs: 10))
+    precondition(Array(tiny[4..<8]) == [0, 0, 0, 1])
+    let huge = [UInt8](captureFrameHeader(length: 1, durationNs: frame, keyFrame: false, encodeLatencyNs: .max))
+    precondition(Array(huge[4..<8]) == [0xFF, 0xFF, 0xFF, 0xFF] && Array(huge[8..<12]) == [0x00, 0xFE, 0x50, 0x2B])
+
+    let now: UInt64 = 90_000_000_000_000
+    func capture(_ ptsNs: Int64) -> UInt64 {
+        captureTimeNs(presentation: CMTime(value: ptsNs, timescale: 1_000_000_000), arrivalNs: now)
+    }
+    precondition(capture(Int64(now) - 6_000_000) == now - 6_000_000)
+    // A timestamp from the future, from another clock or far in the past is not a display time.
+    precondition(capture(Int64(now) + 1) == now && capture(1_000) == now && capture(0) == now)
+    precondition(captureTimeNs(presentation: .invalid, arrivalNs: now) == now)
+}
+#endif
 
 private struct BridgeDisplayInfo: Encodable {
     let id: String
@@ -537,6 +606,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     private let captureAudio: Bool
     private let excludeSelfAudio: Bool
     private var showCursor: Bool
+    private let frameTiming: Bool
 
     private var stream: SCStream?
     private var streamConfig: SCStreamConfiguration?
@@ -573,6 +643,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         captureAudio: Bool,
         excludeSelfAudio: Bool,
         showCursor: Bool,
+        frameTiming: Bool,
         onStopped: @escaping () -> Void
     ) {
         self.policy = policy
@@ -603,6 +674,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         self.captureAudio = captureAudio
         self.excludeSelfAudio = excludeSelfAudio
         self.showCursor = showCursor
+        self.frameTiming = frameTiming
         self.onStopped = onStopped
         super.init()
     }
@@ -858,8 +930,11 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                 VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
             }
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: targetFPS))
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: min(max(targetFPS, 30), 120)))
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 1.5))
+            // Keyframes come on request: a viewer joining, a PLI or a dropped
+            // frame. A scheduled one is only a safety net, since each is many
+            // times the size of a normal frame and delays the frames behind it.
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: keyframeSafetyFrames(fps: targetFPS)))
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: keyframeSafetySeconds))
             let avgBits = bitrateKbps * 1000
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: avgBits))
             let maxBytesPerSec = Int(Double(avgBits) * 1.5 / 8.0)
@@ -907,7 +982,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             self.forceNextKeyframe = true
             if let buf = self.lastPixelBuffer {
                 let nowPts = CMClockGetTime(CMClockGetHostTimeClock())
-                self.encodeBufferLocked(buf, pts: nowPts, forceKey: true)
+                self.encodeBufferLocked(buf, pts: nowPts, capturedNs: nowNs, forceKey: true)
             }
         }
     }
@@ -989,7 +1064,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                 VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits as CFArray)
                 if fpsChanged {
                     VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: clampedFPS))
-                    VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: min(max(clampedFPS, 30), 120)))
+                    VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: keyframeSafetyFrames(fps: clampedFPS)))
                 }
             }
             if fpsChanged, let activeStream = self.stream, let cfg = self.streamConfig {
@@ -1026,7 +1101,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             let idleGapNs = UInt64(1_000_000_000 / floorFPS)
             if self.lastEncodeUptimeNs > 0 && nowNs > self.lastEncodeUptimeNs && (nowNs - self.lastEncodeUptimeNs) >= idleGapNs {
                 let nowPts = CMClockGetTime(CMClockGetHostTimeClock())
-                self.encodeBufferLocked(buf, pts: nowPts, forceKey: false)
+                self.encodeBufferLocked(buf, pts: nowPts, capturedNs: nowNs, forceKey: false)
             }
         }
         idleKeepaliveTimer = timer
@@ -1137,7 +1212,8 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let force = forceNextKeyframe
         forceNextKeyframe = false
-        encodeBufferLocked(pixelBuffer, pts: pts, forceKey: force)
+        let capturedNs = captureTimeNs(presentation: pts, arrivalNs: DispatchTime.now().uptimeNanoseconds)
+        encodeBufferLocked(pixelBuffer, pts: pts, capturedNs: capturedNs, forceKey: force)
     }
 
     private func emitEncodedAudio(_ opusData: Data) {
@@ -1155,7 +1231,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         }
     }
 
-    private func encodeBufferLocked(_ pixelBuffer: CVPixelBuffer, pts: CMTime, forceKey: Bool) {
+    private func encodeBufferLocked(_ pixelBuffer: CVPixelBuffer, pts: CMTime, capturedNs: UInt64, forceKey: Bool) {
         guard !stopped, let session = compressionSession else { return }
         let nowNs = DispatchTime.now().uptimeNanoseconds
         let defaultDurNs = UInt64(1_000_000_000 / max(targetFPS, 1))
@@ -1187,14 +1263,14 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                 return
             }
             guard encodeStatus == noErr, let sbuf = sampleBuffer, CMSampleBufferDataIsReady(sbuf) else { return }
-            self.emitEncodedSample(sbuf, durationNs: durNs)
+            self.emitEncodedSample(sbuf, durationNs: durNs, capturedNs: capturedNs)
         }
         if status != noErr {
             stopLocked()
         }
     }
 
-    private func emitEncodedSample(_ sampleBuffer: CMSampleBuffer, durationNs: UInt64) {
+    private func emitEncodedSample(_ sampleBuffer: CMSampleBuffer, durationNs: UInt64, capturedNs: UInt64) {
         var isKeyFrame = true
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]],
            let first = attachments.first,
@@ -1260,13 +1336,13 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         }
         guard !annexB.isEmpty else { return }
 
-        var packet = Data(capacity: 13 + annexB.count)
-        var lenBE = UInt32(annexB.count).bigEndian
-        var durBE = durationNs.bigEndian
-        let flags: UInt8 = isKeyFrame ? 0x01 : 0x00
-        withUnsafeBytes(of: &lenBE) { packet.append(contentsOf: $0) }
-        withUnsafeBytes(of: &durBE) { packet.append(contentsOf: $0) }
-        packet.append(flags)
+        var latencyNs: UInt64?
+        if frameTiming {
+            let nowNs = DispatchTime.now().uptimeNanoseconds
+            if nowNs >= capturedNs { latencyNs = nowNs - capturedNs }
+        }
+        var packet = captureFrameHeader(
+            length: annexB.count, durationNs: durationNs, keyFrame: isKeyFrame, encodeLatencyNs: latencyNs)
         packet.append(annexB)
 
         if !writeFramePacket(packet) {
@@ -1536,6 +1612,7 @@ final class NativeCaptureSocketServer {
                 captureAudio: audioEnabled,
                 excludeSelfAudio: excludeSelfAudio,
                 showCursor: showCursor,
+                frameTiming: cmd.frame_timing ?? false,
                 onStopped: { [weak self] in
                     guard let self else { return }
                     self.sessionLock.lock()

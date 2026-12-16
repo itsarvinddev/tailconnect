@@ -146,6 +146,11 @@ export interface StreamPreferences {
   host_supports_hdr?: boolean;
   /** Viewer display refresh bucket: 60, 90 or 120. */
   viewer_refresh_hz?: number;
+  /**
+   * Asks the host to mark the video for zero playout delay. Send it in a
+   * message of its own: an older host rejects the whole message.
+   */
+  low_latency_playout?: boolean;
 }
 
 /** Asks the host to set its shared display to this size (host backend units). */
@@ -204,7 +209,38 @@ export type ControlMessageKind =
   | 'display_match'
   | 'display_restore'
   | 'display_match_result'
+  | 'latency_request'
+  | 'latency_stats'
   | 'room_closed';
+
+/**
+ * One exchange of the per-stage latency measurement behind Stream stats.
+ * A viewer sends `latency_request` with its own clock. The host answers
+ * `latency_stats` with its clock and the timings of the native frames it sent
+ * that viewer since the previous exchange, keyed by RTP timestamp.
+ */
+export interface LatencyProbe {
+  /** The viewer's clock when it asked. The host echoes it. */
+  client_sent_ms: number;
+  /** The newest frame sequence the viewer already holds. */
+  after?: number;
+  /** The host's clock in Unix milliseconds when it answered. */
+  host_ms?: number;
+  /** False when another participant's browser is the screen source. */
+  native?: boolean;
+  /** The sequence to send as `after` next time. */
+  next?: number;
+  /** One entry per frame, oldest first. Times are microseconds. */
+  rtp?: number[];
+  /** `host_ms` minus when the encoded frame reached the host. */
+  age_us?: number[];
+  /** From there to the last packet handed to the transport. */
+  send_us?: number[];
+  /** Capture to encoder output. 0 when the capture backend cannot tell. */
+  encode_us?: number[];
+  bytes?: number[];
+  key?: boolean[];
+}
 
 export interface ControlMessage {
   kind: ControlMessageKind;
@@ -230,6 +266,7 @@ export interface ControlMessage {
   cursor_shape?: CursorShapeEvent;
   display_match?: DisplayMatchRequest;
   display_match_result?: DisplayMatchResult;
+  latency?: LatencyProbe;
   sent_at?: string;
 }
 

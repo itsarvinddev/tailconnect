@@ -38,6 +38,7 @@ These are the preset targets before the connection and capture device impose the
 - **A relay is in use.** When the viewer sees **Relayed** under **Path**, Auto and the fastest presets target at most 1080p at 30 fps. Loss, delay or limited bandwidth can bring it lower.
 - **The source has a lower refresh rate.** Browser screen capture requests at most 4K at 60 fps. For 120 distinct updates each second, use native capture and check that both displays and the encoder can sustain that rate.
 - **Several people are watching.** TailConnect can lower a shared stream to accommodate a slower viewer. Ask whether everyone sees the issue and compare their [stream stats](/docs/sessions/diagnostics).
+- **The connection carries less than the preset.** With native capture, the host measures how much the connection to each viewer carries and keeps the video bitrate a little below it, adjusting within a second. After about 30 seconds without congestion it returns to the preset's bitrate, which is always the ceiling. A queue of waiting frames would add delay to everything you see.
 - **The desktop is static.** An unchanged picture can require very little video traffic. Repeat the measurement with motion before drawing conclusions from a low bitrate.
 
 Some native capture modes change bitrate and frame rate while keeping the original dimensions. To check whether the viewer is scaling the picture, try **More → 1:1 native pixels**.

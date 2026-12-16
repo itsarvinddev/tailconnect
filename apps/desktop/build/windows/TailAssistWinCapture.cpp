@@ -172,7 +172,39 @@ static void PutBE32(uint8_t* dst, uint32_t v) {
     dst[3] = static_cast<uint8_t>(v & 0xFF);
 }
 
-static bool WriteTAWFFrame(uint8_t codecId, bool keyFrame, bool hdr, uint32_t durUs, const uint8_t* data, size_t len) {
+// Remembers when each frame handed to the encoder was captured, keyed by its
+// sample time, so an encoded frame can report capture to encoder output even
+// when the encoder holds frames back or emits them late.
+struct EncodeTimingRing {
+    enum { kSlots = 16 };
+    LONGLONG pts[kSlots] = {};
+    std::chrono::steady_clock::time_point at[kSlots] = {};
+    bool used[kSlots] = {};
+    size_t next = 0;
+
+    void Put(LONGLONG samplePts, std::chrono::steady_clock::time_point captured) {
+        pts[next] = samplePts;
+        at[next] = captured;
+        used[next] = true;
+        next = (next + 1) % kSlots;
+    }
+
+    // Header units of 100 microseconds. Zero means unknown, so a measured
+    // time is at least one unit, and a long one saturates instead of wrapping.
+    uint16_t Units(LONGLONG samplePts, std::chrono::steady_clock::time_point now) const {
+        for (size_t i = 0; i < kSlots; ++i) {
+            if (!used[i] || pts[i] != samplePts) continue;
+            const long long us = std::chrono::duration_cast<std::chrono::microseconds>(now - at[i]).count();
+            if (us < 0) return 0;
+            return static_cast<uint16_t>(std::min<long long>(std::max<long long>(us / 100, 1), 0xFFFF));
+        }
+        return 0;
+    }
+};
+
+// latencyUnits fills header bytes 6-7, which older hosts ignore: capture to
+// encoder output in units of 100 microseconds, zero when it is not known.
+static bool WriteTAWFFrame(uint8_t codecId, bool keyFrame, bool hdr, uint32_t durUs, uint16_t latencyUnits, const uint8_t* data, size_t len) {
     if (!data || len == 0 || len > 8 * 1024 * 1024) return false;
     uint8_t header[16] = {};
     header[0] = 'T';
@@ -181,6 +213,8 @@ static bool WriteTAWFFrame(uint8_t codecId, bool keyFrame, bool hdr, uint32_t du
     header[3] = 'F';
     header[4] = codecId;
     header[5] = static_cast<uint8_t>((keyFrame ? 1 : 0) | (hdr ? 2 : 0));
+    header[6] = static_cast<uint8_t>((latencyUnits >> 8) & 0xFF);
+    header[7] = static_cast<uint8_t>(latencyUnits & 0xFF);
     PutBE32(header + 8, durUs == 0 ? 16667u : durUs);
     PutBE32(header + 12, static_cast<uint32_t>(len));
 
@@ -919,6 +953,15 @@ static int RunCapture(const CaptureArgs& args) {
         vBitrate.vt = VT_UI4;
         vBitrate.ulVal = static_cast<ULONG>(std::max(500, args.bitrateKbps)) * 1000u;
         codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &vBitrate);
+
+        // Keyframes come on request (a viewer joining, a PLI or a dropped
+        // frame) through CODECAPI_AVEncVideoForceKeyFrame. A scheduled one is
+        // only a 20 second safety net: each is many times the size of a
+        // normal frame and delays the frames queued behind it.
+        VARIANT vGop{};
+        vGop.vt = VT_UI4;
+        vGop.ulVal = static_cast<ULONG>(std::clamp(args.fps, 1, 120)) * 20u;
+        codecApi->SetValue(&CODECAPI_AVEncMPVGOPSize, &vGop);
     }
 
     auto configureEncoderTypes = [&](bool wantHDR10) -> bool {
@@ -991,6 +1034,7 @@ static int RunCapture(const CaptureArgs& args) {
     ComPtr<ID3D11Texture2D> staging;
     std::vector<uint8_t> frameBuf;
     LONGLONG samplePts = 0;
+    EncodeTimingRing encodeTiming;
     auto lastEncodeTime = std::chrono::steady_clock::now();
 
     while (!control->stop.load()) {
@@ -1125,6 +1169,7 @@ static int RunCapture(const CaptureArgs& args) {
         inSample->AddBuffer(inBuf.Get());
         inSample->SetSampleTime(samplePts);
         inSample->SetSampleDuration(frameDur100ns);
+        encodeTiming.Put(samplePts, frameStart);
         samplePts += frameDur100ns;
 
         if (FAILED(encoder->ProcessInput(0, inSample.Get(), 0))) continue;
@@ -1154,7 +1199,12 @@ static int RunCapture(const CaptureArgs& args) {
                 DWORD encLen = 0;
                 if (SUCCEEDED(contig->Lock(&encPtr, nullptr, &encLen)) && encLen > 0) {
                     bool isKey = IsAnnexBKeyframe(encPtr, encLen, isHEVC);
-                    if (!WriteTAWFFrame(codecByte, isKey, activeHDR, frameDurUs, encPtr, encLen)) {
+                    LONGLONG outPts = 0;
+                    uint16_t latencyUnits = 0;
+                    if (SUCCEEDED(outData.pSample->GetSampleTime(&outPts))) {
+                        latencyUnits = encodeTiming.Units(outPts, std::chrono::steady_clock::now());
+                    }
+                    if (!WriteTAWFFrame(codecByte, isKey, activeHDR, frameDurUs, latencyUnits, encPtr, encLen)) {
                         control->stop.store(true);
                     }
                     contig->Unlock();

@@ -2235,6 +2235,14 @@ export function SessionWorkspace({
                   null
                 }
                 getLog={getSessionLog}
+                latencySource={
+                  activeRtcClient && incomingScreenStream
+                    ? {
+                        getVideo: () => remoteVideoRef.current,
+                        requestProbe: (after) => activeRtcClient.requestLatencyProbe(after),
+                      }
+                    : undefined
+                }
                 trackId={incomingScreenStream?.getVideoTracks()[0]?.id}
                 hostSharing={isHost && isMeSharing}
                 nativeShare={

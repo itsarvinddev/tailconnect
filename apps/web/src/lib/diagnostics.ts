@@ -8,6 +8,7 @@
  * `<redacted>`.
  */
 
+import { type LatencySummary, latencyReportLines } from './latency';
 import type { StreamStats } from './rtcStats';
 import { type SessionSample, safeCodec, safePath } from './sessionDiagnostics';
 
@@ -17,6 +18,7 @@ export interface DiagnosticsInput {
   connectionState: string; // RTCPeerConnectionState
   iceState: string; // RTCIceConnectionState
   stats: StreamStats | null; // from rtcStats.ts
+  latency?: LatencySummary | null; // from latency.ts; timings only
   samples?: SessionSample[];
 }
 
@@ -168,6 +170,7 @@ export function buildDiagnosticsReport(input: DiagnosticsInput): string {
   } else {
     lines.push('Stats: none (no inbound video stream yet)');
   }
+  lines.push(...latencyReportLines(input.latency ?? null));
 
   if (input.samples?.length) {
     lines.push('Recent session measurements (UTC)');

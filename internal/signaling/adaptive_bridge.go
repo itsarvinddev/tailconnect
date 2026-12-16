@@ -92,6 +92,8 @@ func (s *Server) startAdaptiveLoop() {
 		defer close(done)
 		ticker := time.NewTicker(adaptiveTick)
 		defer ticker.Stop()
+		steer := time.NewTicker(steerTick)
+		defer steer.Stop()
 		for {
 			select {
 			case <-stop:
@@ -99,6 +101,8 @@ func (s *Server) startAdaptiveLoop() {
 			case <-ticker.C:
 				s.expireRooms(context.Background())
 				s.evaluateAdaptive()
+			case now := <-steer.C:
+				s.steerNativeBitrate(now)
 			}
 		}
 	}()
@@ -542,8 +546,10 @@ func (s *Server) tuneNativeCaptureForRoom(roomID string, profile rtc.VideoProfil
 	s.lastCaptureTune = now
 	s.adaptiveMu.Unlock()
 
+	// A live encoder starts the new rung at what the link carries.
+	encoderKbps := s.steeredBitrate(profile.BitrateKbps, now)
 	if rt, ok := s.capturer.(capture.ResolutionTuner); ok {
-		if err := rt.TuneWithResolution(profile.TargetFPS, profile.BitrateKbps, targetMaxW, targetMaxH); err == nil {
+		if err := rt.TuneWithResolution(profile.TargetFPS, encoderKbps, targetMaxW, targetMaxH); err == nil {
 			s.captureMu.Lock()
 			s.captureReq.BitrateKbps = profile.BitrateKbps
 			s.captureReq.TargetFPS = profile.TargetFPS
@@ -555,7 +561,7 @@ func (s *Server) tuneNativeCaptureForRoom(roomID string, profile rtc.VideoProfil
 	}
 
 	if tuner, ok := s.capturer.(capture.LiveTuner); ok && (resUnchanged || !manual) {
-		if err := tuner.Tune(profile.TargetFPS, profile.BitrateKbps); err == nil {
+		if err := tuner.Tune(profile.TargetFPS, encoderKbps); err == nil {
 			s.captureMu.Lock()
 			s.captureReq.BitrateKbps = profile.BitrateKbps
 			s.captureReq.TargetFPS = profile.TargetFPS

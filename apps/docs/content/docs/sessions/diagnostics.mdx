@@ -32,6 +32,30 @@ Some fields stay blank until a stream starts or the device supplies that measure
 
 For example, **Target 60 fps** on the presenter and **Receiving 25 fps** on the viewer describe different stages. Check whether the frame count keeps advancing at the source, then compare loss and dropped frames before changing the preset.
 
+## Latency by stage
+
+When a host computer captures the screen, the viewer's panel adds **Latency by stage**. It follows individual frames from the host to the viewer's display and shows where the time goes. **Typical** is the middle value of the last five seconds. **Slowest 5%** shows the delay of the slowest frames in that time.
+
+| Stage | Time it covers |
+| --- | --- |
+| Capture and encode | From the host capturing a frame until its encoder finishes. Hosts using the native Mac or Windows capture helper report this stage. |
+| Host send | From the encoded frame reaching TailConnect on the host until its last packet is handed to the network. |
+| Network | From the host sending the frame until its last packet reaches the viewer. |
+| Viewer buffer | Time the frame waits in the viewer's browser before and after decoding. |
+| Decode | Time the viewer spends decoding the frame. |
+| Wait for display | From the decoded frame being ready until the screen refresh that shows it. |
+| Total | The sum of the stages shown. |
+
+Chrome and Edge show each screen frame as soon as it is decoded, so their **Viewer buffer** stays near zero and the frame waits for the next screen refresh instead. Safari keeps a short buffer, which it needs to decode large frames reliably.
+
+The largest stage is the one to work on. A large **Network** value points at the route or the connection. A large **Viewer buffer** means the browser is holding frames to smooth uneven arrival. A large **Capture and encode** value points at the host's load or its encoder.
+
+**Network** compares the clocks of two computers, so the panel states how accurate it is. The other stages are each measured on one computer.
+
+Some stages can be missing. Other hosts, including Linux, do not report **Capture and encode** yet, so their total starts when the encoded frame is ready. A browser without frame timing shows the host stages only. When another participant's browser sends the screen, the host cannot time it and the panel says so.
+
+The total leaves out the time before the host captures a frame and the response time of the viewer's monitor. To measure those too, film both screens with one camera.
+
 ## Narrowing down a problem
 
 | Symptom | What to try |
