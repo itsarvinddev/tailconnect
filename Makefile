@@ -1,5 +1,5 @@
 SHELL := /usr/bin/env bash
-.PHONY: all dev dev-agent dev-web build build-web build-go server-tools test test-go test-web e2e lint lint-go lint-web fmt clean check gen-icons package-linux package-macos package-windows package-all
+.PHONY: all dev dev-agent dev-web build build-web build-go server-tools test test-go test-web e2e lint lint-go lint-web fmt clean check gen-icons package-linux package-macos package-windows package-all linux-capture-helper
 
 BIN_DIR := bin
 DIST_DIR := dist
@@ -68,6 +68,13 @@ fmt:
 
 check:
 	./scripts/check.sh
+
+# Native Linux PipeWire + VA-API capture helper (C). Built next to the desktop
+# binary, where the Wayland capturer looks for it. Needs a C compiler and
+# libpipewire-0.3-dev libva-dev libavcodec-dev libavfilter-dev libavutil-dev.
+linux-capture-helper:
+	@mkdir -p $(BIN_DIR)
+	$(MAKE) -C apps/desktop/build/linux OUT=$(abspath $(BIN_DIR))/tailassist-linux-capture
 
 gen-icons:
 	node scripts/gen-desktop-icons.mjs

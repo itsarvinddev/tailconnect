@@ -43,12 +43,14 @@ type LinuxCapturer struct {
 
 	stdinMu    sync.Mutex
 	stdinPipe  io.WriteCloser
+	native     *linuxNativeSession // native PipeWire + VA-API helper, when it runs
 	lastKeyReq time.Time
 }
 
 var (
 	_ KeyframeRequester = (*LinuxCapturer)(nil)
 	_ LiveTuner         = (*LinuxCapturer)(nil)
+	_ ResolutionTuner   = (*LinuxCapturer)(nil)
 )
 
 // NewPlatformCapturer returns the Linux PipeWire/X11/VAAPI capturer.
@@ -100,10 +102,13 @@ func (c *LinuxCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	case displayServer == "wayland":
 		// Start never falls back to x11grab on a Wayland desktop. An
 		// FFmpeg binary alone can only serve the diagnostic test pattern.
-		captureReady = waylandReady
-		hevcReady = waylandReady && hasHEVCVAAPI && waylandPyGstVideoReady()
+		_, native, nativeOK := linuxNativeHelper(ctx)
+		captureReady = waylandReady || nativeOK
+		hevcReady = (waylandReady && hasHEVCVAAPI && waylandPyGstVideoReady()) || native.H265
 		hint = "Wayland ScreenCast + PipeWire capture ready."
-		if !waylandReady {
+		if nativeOK {
+			hint = "Wayland ScreenCast + PipeWire capture ready (native VA-API encoder)."
+		} else if !waylandReady {
 			hint = waylandCaptureHint
 		} else if hasHEVCVAAPI && !hevcReady {
 			hint += " " + waylandHEVCBindingsHint
@@ -294,20 +299,37 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		return errors.New("HDR capture requires a verified 10-bit source and color transform; use SDR HEVC on Linux")
 	}
 	if waylandDisplay != "" && !opts.AllowTestPattern {
-		gstPath, ok := waylandPipeWireReady()
-		if !ok {
-			return errors.New(waylandCaptureHint)
+		// The native helper needs neither GStreamer nor Python. The
+		// GStreamer/ffmpeg paths stay the fallback for any helper failure.
+		nativePath := ""
+		nativeCodec := linuxNativeCodec(reqCodec)
+		if nativeCodec != "" {
+			if p, probe, ok := linuxNativeHelper(ctx); ok && probe.supports(nativeCodec) {
+				nativePath = p
+			}
 		}
+		gstPath, gstOK := waylandPipeWireReady()
 		pyPath, pyOK := waylandPyGstReady()
 		var ffVAAPI string
-		if reqCodec == "h265" {
-			var hasHEVCVAAPI bool
-			ffVAAPI, _, hasHEVCVAAPI = waylandFFmpegVAAPIReady()
-			if !hasHEVCVAAPI {
-				return errors.New("Wayland HEVC requires ffmpeg and a working VA-API HEVC GPU (/dev/dri/renderD128)")
+		fallbackReady := func() error {
+			if !gstOK {
+				return errors.New(waylandCaptureHint)
 			}
-			if !pyOK || !waylandPyGstVideoReady() {
-				return errors.New(waylandHEVCBindingsHint)
+			if reqCodec == "h265" {
+				var hasHEVCVAAPI bool
+				ffVAAPI, _, hasHEVCVAAPI = waylandFFmpegVAAPIReady()
+				if !hasHEVCVAAPI {
+					return errors.New("Wayland HEVC requires ffmpeg and a working VA-API HEVC GPU (/dev/dri/renderD128)")
+				}
+				if !pyOK || !waylandPyGstVideoReady() {
+					return errors.New(waylandHEVCBindingsHint)
+				}
+			}
+			return nil
+		}
+		if nativePath == "" {
+			if fErr := fallbackReady(); fErr != nil {
+				return fErr
 			}
 		}
 		var (
@@ -335,6 +357,16 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		}
 		if waylandReq.virtual() {
 			ps.width, ps.height = waylandReq.width, waylandReq.height
+		}
+		if nativePath != "" {
+			handled, nErr := c.startLinuxNative(ctx, gen, nativePath, nativeCodec, ps, waylandReq, opts, displayID, fps, bitrateKbps, maxW, maxH, showCursor)
+			if handled {
+				return nil
+			}
+			if fErr := fallbackReady(); fErr != nil {
+				ps.Close()
+				return fmt.Errorf("%w (%v)", fErr, nErr)
+			}
 		}
 		portalSession = ps
 		binPath = gstPath
@@ -514,18 +546,7 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		return fmt.Errorf("start capture pipeline: %w", err)
 	}
 	// Parent no longer needs its copy of the PipeWire remote FD once inherited by gst-launch-1.0.
-	if portalSession != nil {
-		if portalSession.pwFile != nil {
-			_ = portalSession.pwFile.Close()
-			portalSession.pwFile = nil
-		}
-		if portalSession.restoreToken != "" && waylandReq.virtual() {
-			saveWaylandRestoreTokenFor(waylandTokenVirtual, portalSession.restoreToken)
-		} else if portalSession.restoreToken != "" {
-			c.restoreToken = portalSession.restoreToken
-			saveWaylandRestoreToken(portalSession.restoreToken)
-		}
-	}
+	c.adoptPortalLocked(portalSession, waylandReq)
 
 	optsCopy := opts
 	optsCopy.ResetPortalToken = false
@@ -713,6 +734,162 @@ func (c *LinuxCapturer) retryX11(ctx context.Context, gen uint64, binPath string
 	return cmd, pipe
 }
 
+// adoptPortalLocked drops the parent's copy of the PipeWire remote FD once a
+// child inherited it and remembers the portal restore token. Caller holds c.mu.
+func (c *LinuxCapturer) adoptPortalLocked(ps *waylandPortalSession, req waylandCaptureRequest) {
+	if ps == nil {
+		return
+	}
+	if ps.pwFile != nil {
+		_ = ps.pwFile.Close()
+		ps.pwFile = nil
+	}
+	if ps.restoreToken != "" && req.virtual() {
+		saveWaylandRestoreTokenFor(waylandTokenVirtual, ps.restoreToken)
+	} else if ps.restoreToken != "" {
+		c.restoreToken = ps.restoreToken
+		saveWaylandRestoreToken(ps.restoreToken)
+	}
+}
+
+// linuxNativeCodec maps a requested codec to one the native helper encodes,
+// or "" (VP8 and HDR stay on the GStreamer paths).
+func linuxNativeCodec(reqCodec string) string {
+	switch reqCodec {
+	case "", "auto", "h264":
+		return "h264"
+	case "h265":
+		return "h265"
+	}
+	return ""
+}
+
+// waylandCapsMaxFramerate extracts max-framerate from GStreamer source caps.
+func waylandCapsMaxFramerate(caps string) string {
+	_, after, ok := strings.Cut(caps, "max-framerate=")
+	if !ok {
+		return ""
+	}
+	if i := strings.IndexAny(after, ", "); i >= 0 {
+		after = after[:i]
+	}
+	return after
+}
+
+// startLinuxNative streams from the native helper. handled reports that Start
+// is finished: the helper runs, or a concurrent Stop won and nothing must run.
+// When handled is false the portal session is untouched (its PipeWire FD still
+// open) for the GStreamer/ffmpeg fallback.
+func (c *LinuxCapturer) startLinuxNative(ctx context.Context, gen uint64, helper, codec string, ps *waylandPortalSession, req waylandCaptureRequest, opts CaptureOptions, displayID string, fps, bitrateKbps, maxW, maxH int, showCursor bool) (handled bool, err error) {
+	spec := linuxNativeCaptureSpec{
+		NodeID:      ps.nodeID,
+		PipeWireFD:  -1,
+		FPS:         fps,
+		BitrateKbps: bitrateKbps,
+		MaxWidth:    maxW,
+		MaxHeight:   maxH,
+		Codec:       codec,
+	}
+	if !opts.RequireFreshFrames {
+		// Repeat the last frame while the compositor is idle, like the
+		// pipewiresrc keepalive, so joins and PLIs get a picture at once.
+		spec.KeepaliveMs = waylandKeepaliveMs(fps)
+	}
+	if req.virtual() {
+		spec.SourceWidth, spec.SourceHeight = req.width, req.height
+		spec.SourceMaxFPS = waylandCapsMaxFramerate(req.sourceCaps)
+	}
+	if ps.pwFile != nil {
+		spec.PipeWireFD = 3 // ExtraFiles[0]
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	sess, first, err := startLinuxNativeSession(runCtx, helper, spec, ps.pwFile, displayID, linuxNativeFirstFrameTimeout)
+	if err != nil {
+		cancel()
+		return false, err
+	}
+
+	c.mu.Lock()
+	if c.running || c.gen != gen {
+		c.mu.Unlock()
+		sess.Kill()
+		_ = sess.Close()
+		cancel()
+		ps.Close()
+		return true, nil
+	}
+	c.adoptPortalLocked(ps, req)
+	optsCopy := opts
+	optsCopy.ResetPortalToken = false
+	sc := showCursor
+	optsCopy.ShowCursor = &sc
+	done := make(chan struct{})
+	c.running = true
+	c.cancel = cancel
+	c.cmd = sess.cmd
+	c.done = done
+	c.portal = ps
+	c.lastDisplayID = displayID
+	c.showCursor = showCursor
+	c.lastOpts = &optsCopy
+	c.stdinMu.Lock()
+	c.stdinPipe = nil
+	c.native = sess
+	c.stdinMu.Unlock()
+	c.mu.Unlock()
+
+	audioDone := startCaptureAudio(ctx, runCtx, opts)
+	source := OrdinarySource
+	if opts.RequireFreshFrames && !req.virtual() {
+		source = WaylandLive
+	}
+	deliver := func(frame VideoFrame) {
+		if opts.OnVideoFrame != nil {
+			frame.SignInSource = source
+			opts.OnVideoFrame(frame)
+		}
+	}
+	go func() {
+		select {
+		case <-ctx.Done():
+			cancel()
+		case <-runCtx.Done():
+		}
+	}()
+	go func() {
+		defer close(done)
+		defer func() {
+			cancel()
+			sess.Kill()
+			_ = sess.Close()
+			<-audioDone
+			c.mu.Lock()
+			var portal *waylandPortalSession
+			if c.done == done {
+				c.running = false
+				c.cancel = nil
+				c.cmd = nil
+				portal = c.portal
+				c.portal = nil
+				c.stdinMu.Lock()
+				c.native = nil
+				c.stdinMu.Unlock()
+			}
+			c.mu.Unlock()
+			portal.Close()
+		}()
+		deliver(first)
+		for runCtx.Err() == nil {
+			frame, fErr := sess.NextFrame()
+			if fErr != nil {
+				return
+			}
+			deliver(frame)
+		}
+	}()
+	return true, nil
+}
+
 // Stop terminates any running screen capture subprocess cleanly, including its
 // entire process group so ffmpeg can never linger in the background.
 func (c *LinuxCapturer) Stop() error {
@@ -726,6 +903,7 @@ func (c *LinuxCapturer) Stop() error {
 	c.stdinMu.Lock()
 	sp := c.stdinPipe
 	c.stdinPipe = nil
+	c.native = nil
 	c.stdinMu.Unlock()
 	c.mu.Unlock()
 
@@ -763,7 +941,7 @@ func (c *LinuxCapturer) IsRunning() bool {
 func (c *LinuxCapturer) RequestKeyframe() error {
 	c.stdinMu.Lock()
 	defer c.stdinMu.Unlock()
-	if c.stdinPipe == nil {
+	if c.stdinPipe == nil && c.native == nil {
 		return nil
 	}
 	now := time.Now()
@@ -771,6 +949,9 @@ func (c *LinuxCapturer) RequestKeyframe() error {
 		return nil
 	}
 	c.lastKeyReq = now
+	if c.native != nil {
+		return c.native.RequestKeyframe()
+	}
 	_, err := io.WriteString(c.stdinPipe, "keyframe\n")
 	return err
 }
@@ -793,11 +974,42 @@ func (c *LinuxCapturer) Tune(fps, bitrateKbps int) error {
 	}
 	c.stdinMu.Lock()
 	defer c.stdinMu.Unlock()
+	if c.native != nil {
+		return c.native.Tune(bitrateKbps, fps)
+	}
 	if c.stdinPipe == nil {
 		return ErrNotImplemented
 	}
 	_, err := fmt.Fprintf(c.stdinPipe, "tune %d %d\n", fps, bitrateKbps)
 	return err
+}
+
+// TuneWithResolution also changes the maximum output size live. Only the
+// native helper can; the next captured frame comes out at the new size.
+func (c *LinuxCapturer) TuneWithResolution(fps, bitrateKbps, maxWidth, maxHeight int) error {
+	fps = min(max(fps, 1), 120)
+	if bitrateKbps <= 0 {
+		bitrateKbps = 12000
+	}
+	bitrateKbps = min(bitrateKbps, 40000)
+	c.stdinMu.Lock()
+	native := c.native
+	var err error
+	if native == nil {
+		err = ErrNotImplemented
+	} else {
+		err = native.TuneWithResolution(bitrateKbps, fps, maxWidth, maxHeight)
+	}
+	c.stdinMu.Unlock()
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	if c.lastOpts != nil {
+		c.lastOpts.MaxWidth, c.lastOpts.MaxHeight = maxWidth, maxHeight
+	}
+	c.mu.Unlock()
+	return nil
 }
 
 // SetShowCursor updates whether the Linux host OS cursor is embedded in the

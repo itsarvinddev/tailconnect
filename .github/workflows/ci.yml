@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       run_native_runners:
-        description: "Run native windows-latest and macos-14 jobs (consumes 2x/10x Actions minutes)"
+        description: "Run native windows-latest and macos-15 jobs (consumes 2x/10x Actions minutes)"
         type: boolean
         default: true
 
@@ -35,6 +35,19 @@ jobs:
           pwsh -NoProfile -File scripts/windows-signing.test.ps1
       - name: Go Vet
         run: go vet ./...
+      - name: Build native Linux capture helper (PipeWire + VA-API)
+        # The Go binaries stay CGO_ENABLED=0; this C helper is optional at run
+        # time. The runner has no GPU, so the probe must report no encoder
+        # (exit 3), which is what makes the Go side fall back.
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpipewire-0.3-dev libspa-0.2-dev libva-dev libavcodec-dev libavfilter-dev libavutil-dev
+          make linux-capture-helper CFLAGS="-O2 -g -Werror"
+          rc=0
+          bin/tailassist-linux-capture --probe || rc=$?
+          test "$rc" -eq 3
       - name: Go Tests (-race)
         run: go test -count=1 -race ./...
       - name: Verify standalone private monitor build and dependency boundary
@@ -167,7 +180,7 @@ jobs:
   macos-native:
     name: Native macOS Tests, Modular Swift/ObjC Build & Self-Tests
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_native_runners }}
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
