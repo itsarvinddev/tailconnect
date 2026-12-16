@@ -52,7 +52,7 @@ Some native capture modes change bitrate and frame rate while keeping the origin
 | --- | --- |
 | Checking connection… | Wait for a network measurement before choosing another preset. |
 | Limited by connection or device | Compare the target and received rate, then try Auto or Balanced. |
-| This capture mode only supports manual quality changes. | Choose a specific preset. The presentation may pause briefly as capture restarts. |
+| This capture mode only supports manual quality changes. | Choose a specific preset. The presentation may pause briefly as capture restarts. If the connection stays too slow for the current quality, TailConnect lowers it on its own, at most once every 30 seconds, with the same short pause. It never raises it again on its own. |
 | The previous quality is still in use. | Continue at that setting or try a lower preset. |
 | Capture stopped | Check the selected source and start sharing again. |
 

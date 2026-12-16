@@ -286,9 +286,18 @@ func TestLocalShareStartsOnAConservativeRung(t *testing.T) {
 // ffmpeg fallback. failBitrate makes Start refuse that bitrate.
 type restartOnlyCapturer struct {
 	fakeCapturer
-	failBitrate int
-	failAll     bool
-	onStart     func()
+	failBitrate   int
+	failAll       bool
+	onStart       func()
+	displayServer string
+}
+
+func (c *restartOnlyCapturer) Capabilities(ctx context.Context) capture.CaptureCapabilities {
+	caps := c.fakeCapturer.Capabilities(ctx)
+	if c.displayServer != "" {
+		caps.DisplayServer = c.displayServer
+	}
+	return caps
 }
 
 func (c *restartOnlyCapturer) Start(ctx context.Context, opts capture.CaptureOptions) error {
@@ -424,42 +433,92 @@ func TestPresetRestartsACaptureThatCannotBeTuned(t *testing.T) {
 	}
 }
 
-// Automatic steps never restart capture, whatever the path does: a flapping
-// link must not freeze the share over and over.
-func TestAutomaticStepsNeverRestartCapture(t *testing.T) {
+// Automatic steps restart a capture that cannot be tuned in place only to go
+// down: after the ladder has wanted less for localShareStepDownHold, at most
+// once every localShareStepDownInterval, and never back up. A link slower than
+// the starting rung would otherwise queue video until no frame arrived whole.
+func TestAutomaticStepsOnlyRestartCaptureToGoDown(t *testing.T) {
 	capturer := &restartOnlyCapturer{}
 	f := newLocalShare(t, capturer)
-	now := time.Now()
-
-	for i, st := range []rtc.QualityStats{
-		{RTTMillis: 10},
-		{RTTMillis: 300, PacketLossRatio: 0.1},
-		{RTTMillis: 10},
-		{RTTMillis: 40, RelayedViaDERP: true},
-	} {
-		f.setPath(st)
-		f.step(now.Add(time.Duration(i) * time.Minute))
+	t0 := time.Now()
+	at := func(d time.Duration) time.Time { return t0.Add(d) }
+	expectStarts := func(want int, why string) {
+		t.Helper()
+		if got := capturer.startCount(); got != want {
+			t.Fatalf("%s: capture started %d times, want %d", why, got, want)
+		}
 	}
-	if capturer.startCount() != 1 {
-		t.Fatalf("automatic ladder restarted capture %d times", capturer.startCount()-1)
+
+	f.setPath(rtc.QualityStats{RTTMillis: 10})
+	f.step(at(0))
+	expectStarts(1, "a good path")
+
+	// A short bad spell, as when a path starts relayed and turns direct,
+	// does not restart capture.
+	f.setPath(rtc.QualityStats{RTTMillis: 300, PacketLossRatio: 0.1})
+	f.step(at(time.Minute))
+	f.step(at(time.Minute + localShareStepDownHold - time.Second))
+	f.setPath(rtc.QualityStats{RTTMillis: 10})
+	f.step(at(time.Minute + localShareStepDownHold))
+	expectStarts(1, "a bad spell shorter than the hold")
+
+	// A path that stays slow does, once, on the lower rung.
+	f.setPath(rtc.QualityStats{RTTMillis: 300, PacketLossRatio: 0.1})
+	f.step(at(2 * time.Minute))
+	f.step(at(2*time.Minute + localShareStepDownHold))
+	expectStarts(2, "a path that stays slow")
+	opts, _ := capturer.lastStart()
+	if opts.BitrateKbps >= rtc.Profile1080p30.BitrateKbps || opts.OnVideoFrame == nil || opts.DisplayID != "display-0" {
+		t.Fatalf("the restart must lower the rate on the share's own callbacks: %+v", opts)
 	}
 	status := f.s.buildLocalShareStatus(context.Background())
-	if status.QualityProfile != rtc.Profile1080p30.Name || status.TargetFPS != 30 || status.BitrateKbps != 6000 ||
-		status.QualityAdaptive == nil || *status.QualityAdaptive {
-		t.Fatalf("the share must report its starting rung and that it is fixed: %+v", status)
+	if status.BitrateKbps != opts.BitrateKbps || status.QualityAdaptive == nil || *status.QualityAdaptive {
+		t.Fatalf("status must report the lower rung and that capture is not tuned live: %+v", status)
+	}
+	lowered := opts.BitrateKbps
+
+	// Recovery never restarts capture to go back up.
+	f.setPath(rtc.QualityStats{RTTMillis: 10})
+	for i := 1; i <= 10; i++ {
+		f.step(at(2*time.Minute + time.Duration(i)*time.Minute))
+	}
+	expectStarts(2, "a recovered path")
+	if status := f.s.buildLocalShareStatus(context.Background()); status.BitrateKbps != lowered {
+		t.Fatalf("an automatic step went back up: %+v", status)
 	}
 
-	// After a preset restart the path may get worse. That is reported, and
-	// still does not restart capture.
-	f.setPath(rtc.QualityStats{RTTMillis: 10})
-	if code, _, _ := f.choose(t, `{"quality":"high"}`); code != http.StatusOK || capturer.startCount() != 2 {
-		t.Fatalf("preset: code=%d starts=%d", code, capturer.startCount())
+	// The sharer's preset still raises it, and starts the restart interval.
+	if code, _, _ := f.choose(t, `{"quality":"high"}`); code != http.StatusOK {
+		t.Fatalf("preset: code=%d", code)
 	}
+	expectStarts(3, "a preset")
+	chosen := time.Now()
 	f.setPath(rtc.QualityStats{RTTMillis: 40, RelayedViaDERP: true})
-	f.step(time.Now().Add(time.Minute))
-	f.step(time.Now().Add(2 * time.Minute))
-	if capturer.startCount() != 2 {
-		t.Fatal("a bounded preset restarted capture automatically")
+	f.step(chosen)
+	f.step(chosen.Add(localShareStepDownHold))
+	expectStarts(3, "a step down within the restart interval")
+	f.step(chosen.Add(localShareStepDownInterval))
+	expectStarts(4, "a step down after the restart interval")
+	if opts, _ := capturer.lastStart(); opts.BitrateKbps != rtc.Profile1080p30.BitrateKbps {
+		t.Fatalf("a relayed path must bring the preset down to 1080p30: %+v", opts)
+	}
+}
+
+// A portal capture may ask the sharer to pick the screen again on a restart,
+// so an automatic step never restarts it.
+func TestAutomaticStepDownLeavesPortalCaptureAlone(t *testing.T) {
+	capturer := &restartOnlyCapturer{displayServer: "wayland"}
+	f := newLocalShare(t, capturer)
+	t0 := time.Now()
+	f.setPath(rtc.QualityStats{RTTMillis: 300, PacketLossRatio: 0.1})
+	for i := 0; i < 5; i++ {
+		f.step(t0.Add(time.Duration(i) * localShareStepDownInterval))
+	}
+	if capturer.startCount() != 1 {
+		t.Fatalf("a portal capture was restarted %d times", capturer.startCount()-1)
+	}
+	if status := f.s.buildLocalShareStatus(context.Background()); status.QualityError != "" {
+		t.Fatalf("a skipped step down is not an error: %q", status.QualityError)
 	}
 }
 

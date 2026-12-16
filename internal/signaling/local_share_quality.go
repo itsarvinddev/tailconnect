@@ -26,6 +26,16 @@ const (
 	localShareDownstreamTTL = 3 * publisherRungRepeat
 	// localShareKickInterval limits how often feedback forces an early step.
 	localShareKickInterval = time.Second
+	// localShareStepDownHold is how long every path sample must ask for less
+	// than the encoder runs before a capture that cannot be tuned in place is
+	// restarted lower. A path often starts relayed and turns direct within
+	// seconds. The ladder's own rung cannot measure this: it holds a downgrade
+	// for its upgrade cooldown, however short the bad spell was.
+	localShareStepDownHold = 5 * time.Second
+	// localShareStepDownInterval is the least time between two capture
+	// restarts. Each one pauses the share, so a flapping link must not cause
+	// one after another.
+	localShareStepDownInterval = 30 * time.Second
 )
 
 // Live tuning support of the running capture, learned from the first attempt.
@@ -69,6 +79,13 @@ type localShareQuality struct {
 	pending  bool
 	liveTune int
 	lastErr  string
+
+	// slowSince is when path samples started asking, without a break, for
+	// less bitrate than the encoder runs. Zero while they do not.
+	slowSince time.Time
+	// restartedAt is the last capture restart attempt, by the sharer or the
+	// ladder.
+	restartedAt time.Time
 
 	kick     chan struct{}
 	lastKick time.Time
@@ -240,16 +257,53 @@ func (q *localShareQuality) decideUnmeasured(now time.Time) (profile rtc.VideoPr
 }
 
 func (q *localShareQuality) decideLocked(stats []rtc.QualityStats, now time.Time) (profile rtc.VideoProfile, apply bool) {
-	profile = q.state.DecideWithRefresh(stats, rtc.BucketRefreshHz(float64(q.maxFPS)), now).Profile
+	refreshHz := rtc.BucketRefreshHz(float64(q.maxFPS))
+	profile = q.state.DecideWithRefresh(stats, refreshHz, now).Profile
 	q.capped = false
-	if !q.downstreamAt.IsZero() && now.Sub(q.downstreamAt) < localShareDownstreamTTL {
+	downstreamFresh := !q.downstreamAt.IsZero() && now.Sub(q.downstreamAt) < localShareDownstreamTTL
+	if downstreamFresh {
 		if lowered := rtc.LowerProfile(profile, q.downstream); lowered.Name != profile.Name {
 			profile, q.capped = lowered, true
 		}
 	}
 	// The sharer chose the capture rate; the ladder may only go below it.
 	profile.TargetFPS = min(profile.TargetFPS, q.maxFPS)
+
+	// Whether this sample, on its own, asks for less than the encoder runs.
+	slow := false
+	if q.appliedOK && len(stats) > 0 && profile.BitrateKbps < q.applied.BitrateKbps {
+		target := rtc.SelectVideoProfileForRefresh(stats[0], refreshHz)
+		if downstreamFresh {
+			target = rtc.LowerProfile(target, q.downstream)
+		}
+		slow = target.BitrateKbps < q.applied.BitrateKbps
+	}
+	if !slow {
+		q.slowSince = time.Time{}
+	} else if q.slowSince.IsZero() {
+		q.slowSince = now
+	}
 	return profile, !q.appliedOK || q.applied != profile
+}
+
+// stepDownDue reports whether a capture that can only change settings by
+// restarting should now be restarted on a lower rung: every path sample for
+// localShareStepDownHold asked for less bitrate than the encoder runs, and no
+// restart happened in the last localShareStepDownInterval. It never allows a
+// step up.
+func (q *localShareQuality) stepDownDue(now time.Time) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return !q.slowSince.IsZero() && now.Sub(q.slowSince) >= localShareStepDownHold &&
+		(q.restartedAt.IsZero() || now.Sub(q.restartedAt) >= localShareStepDownInterval)
+}
+
+// noteRestart records a capture restart attempt, successful or not.
+func (q *localShareQuality) noteRestart(now time.Time) {
+	q.mu.Lock()
+	q.restartedAt = now
+	q.slowSince = time.Time{}
+	q.mu.Unlock()
 }
 
 // markApplied records the rung now on the encoder.
@@ -373,8 +427,8 @@ func publisherPathStats(report webrtc.StatsReport) (st rtc.QualityStats, ok bool
 }
 
 // tuneLiveCapture retunes a running capture in place. It never restarts one:
-// a restart freezes the share, so only an explicit choice may cost that (see
-// restartLocalShareCapture).
+// a restart freezes the share, so only the sharer's choice or a step down may
+// cost that (see applyLocalShareQuality).
 func tuneLiveCapture(capturer capture.Capturer, profile rtc.VideoProfile) bool {
 	if rt, ok := capturer.(capture.ResolutionTuner); ok {
 		if rt.TuneWithResolution(profile.TargetFPS, profile.BitrateKbps, profile.MaxWidth, profile.MaxHeight) == nil {
@@ -401,10 +455,12 @@ func (e *localShareQualityError) Error() string { return e.msg }
 //
 // A backend that tunes in place follows every step. One that can only change
 // settings by restarting (X11 ffmpeg, the Windows ffmpeg fallback) is restarted
-// for the sharer's own choice only, once per choice: an automatic step never
-// restarts capture, so a flapping link cannot freeze the share over and over.
-// Such a backend stays on its conservative starting rung until the sharer
-// picks a preset.
+// for the sharer's own choice, once per choice, and otherwise only to go down:
+// when the ladder has wanted less bitrate for localShareStepDownHold, and at
+// most once every localShareStepDownInterval. Without that, a link slower than
+// the starting rung would queue video until no frame arrived whole. Automatic
+// steps never go back up, so a flapping link cannot freeze the share over and
+// over; a preset raises it again.
 //
 // The caller holds localShareOpMu.
 func (s *Server) applyLocalShareQuality(pub *localScreenPublisher, now time.Time, manual bool) error {
@@ -440,7 +496,9 @@ func (s *Server) applyLocalShareQuality(pub *localScreenPublisher, now time.Time
 	}
 	q.noteLiveTune(false)
 	if !manual && !q.takePending() {
-		return nil
+		if !havePath || !q.stepDownDue(now) || s.captureRestartAsksForSource() {
+			return nil
+		}
 	}
 	if !havePath {
 		// Restarting now could pin a rate the path turns out not to carry,
@@ -449,7 +507,15 @@ func (s *Server) applyLocalShareQuality(pub *localScreenPublisher, now time.Time
 		return nil
 	}
 	q.setPending(false)
+	q.noteRestart(now)
 	return s.restartLocalShareCapture(pub, profile)
+}
+
+// captureRestartAsksForSource reports whether restarting capture may ask the
+// sharer to pick the screen again, as the Wayland portal does.
+func (s *Server) captureRestartAsksForSource() bool {
+	caps, ok := s.cachedCaptureCapabilities(context.Background())
+	return ok && caps.DisplayServer == "wayland"
 }
 
 // restartLocalShareCapture puts profile on a backend that cannot be retuned in
@@ -464,8 +530,7 @@ func (s *Server) restartLocalShareCapture(pub *localScreenPublisher, profile rtc
 		return &localShareQualityError{http.StatusConflict, "quality_not_applied",
 			"this screen share cannot change quality while it is running"}
 	}
-	if caps, ok := s.cachedCaptureCapabilities(context.Background()); ok && caps.DisplayServer == "wayland" {
-		// A portal restart may ask the sharer to pick the screen again.
+	if s.captureRestartAsksForSource() {
 		return &localShareQualityError{http.StatusConflict, "quality_not_applied",
 			"this capture backend cannot change quality while sharing; stop and share again to change it"}
 	}
