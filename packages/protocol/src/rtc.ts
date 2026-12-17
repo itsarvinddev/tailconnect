@@ -43,12 +43,7 @@ export interface PanicRevokeResponse {
 }
 
 export type AnnotationKind =
-  | 'laser'
-  | 'stroke_start'
-  | 'stroke_point'
-  | 'stroke_end'
-  | 'undo'
-  | 'clear';
+  'laser' | 'stroke_start' | 'stroke_point' | 'stroke_end' | 'undo' | 'clear';
 
 export interface AnnotationEvent {
   kind: AnnotationKind;

@@ -48,12 +48,7 @@ export interface WindowDropResponse {
 }
 
 export type TransferStatus =
-  | 'offered'
-  | 'approved'
-  | 'rejected'
-  | 'in_progress'
-  | 'completed'
-  | 'cancelled';
+  'offered' | 'approved' | 'rejected' | 'in_progress' | 'completed' | 'cancelled';
 
 export type TransferOrigin = 'clipboard';
 

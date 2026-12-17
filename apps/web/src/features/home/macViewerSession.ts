@@ -19,11 +19,7 @@ export function macViewerMessage(event: MessageEvent, origin: string, frame: Win
 }
 
 export type ViewerStatus =
-  | 'idle'
-  | 'open'
-  | 'checkingFailed'
-  | 'disconnecting'
-  | 'disconnectFailed';
+  'idle' | 'open' | 'checkingFailed' | 'disconnecting' | 'disconnectFailed';
 
 // One request at a time. A late status response must never resurrect a
 // disconnected session. Only an explicit user action requests disconnection.
