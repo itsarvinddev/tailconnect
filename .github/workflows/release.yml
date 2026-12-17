@@ -100,7 +100,22 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-artifacts
-          ./scripts/package-linux.sh "$TAG" amd64 release-artifacts
+          # The amd64 package carries tailassist-linux-capture (PipeWire +
+          # VA-API). It links against the build host's FFmpeg and PipeWire, so
+          # build it on Ubuntu 26.04; on releases with other library versions
+          # the helper's probe fails and capture falls back to GStreamer/ffmpeg.
+          docker run --rm -v "$PWD":/src -v "$(go env GOROOT)":/go-root:ro -v "$(go env GOMODCACHE)":/gomod:ro \
+            -e GOROOT=/go-root -e GOMODCACHE=/gomod -e GOFLAGS=-mod=mod -e GOCACHE=/tmp/gocache -e GOTOOLCHAIN=local \
+            -e REQUIRE_LINUX_CAPTURE_HELPER=1 -e TAG -e HOST_IDS="$(id -u):$(id -g)" -w /src ubuntu:26.04 bash -c '
+              set -euo pipefail
+              export DEBIAN_FRONTEND=noninteractive PATH=/go-root/bin:$PATH
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends build-essential pkg-config dpkg-dev file ca-certificates git \
+                libpipewire-0.3-dev libspa-0.2-dev libva-dev libavcodec-dev libavutil-dev libavfilter-dev >/dev/null
+              git config --global --add safe.directory /src
+              ./scripts/package-linux.sh "$TAG" amd64 release-artifacts
+              chown -R "$HOST_IDS" release-artifacts'
+          tar -tzf "release-artifacts/tailconnect_${TAG}_linux_amd64.tar.gz" | grep -q '/tailassist-linux-capture$'
           ./scripts/package-linux.sh "$TAG" arm64 release-artifacts
           ./scripts/package-windows.sh "$TAG" amd64 release-artifacts
           WINDOWS_NATIVE_CAPTURE_BIN="" BUNDLE_FFMPEG=0 ./scripts/package-windows.sh "$TAG" arm64 release-artifacts
