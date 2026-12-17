@@ -1,7 +1,3 @@
-// Package updater verifies TailConnect release update manifests
-// (update-manifest.json signed by apps/release-sign) and picks
-// the matching OS/architecture package + SHA-256 digest without auto-executing
-// unverified code.
 package updater
 
 import (
@@ -23,23 +19,18 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/releasesign"
 )
 
-// DefaultManifestURL points at the update manifest of the latest release in
-// the TailConnect repository. Managed deployments can override this via
-// TAILASSIST_UPDATE_URL.
 const DefaultManifestURL = "https://github.com/itsarvinddev/tailconnect/releases/latest/download/update-manifest.json"
 
 const (
-	maxSignatureBytes = 16 * 1024
-	maxManifestBytes  = 256 * 1024
+	maxSignatureBytes = 16 << 10
+	maxManifestBytes  = 256 << 10
 	defaultCacheTTL   = 15 * time.Minute
 )
 
-// ArtifactInfo holds the verified SHA-256 digest for one release artifact.
 type ArtifactInfo struct {
 	SHA256 string `json:"sha256"`
 }
 
-// Manifest mirrors the update-manifest.json schema produced by apps/release-sign.
 type Manifest struct {
 	SchemaVersion int                     `json:"schema_version"`
 	Version       string                  `json:"version"`
@@ -47,7 +38,6 @@ type Manifest struct {
 	Artifacts     map[string]ArtifactInfo `json:"artifacts"`
 }
 
-// CheckResult is returned by GET /api/system/update and DesktopApp.CheckForUpdates.
 type CheckResult struct {
 	CurrentVersion  string    `json:"current_version"`
 	LatestVersion   string    `json:"latest_version,omitempty"`
@@ -61,21 +51,19 @@ type CheckResult struct {
 	Error           string    `json:"error,omitempty"`
 }
 
-// Config configures an update manifest Checker.
 type Config struct {
 	CurrentVersion    string
 	ManifestURL       string
-	ManifestPublicKey string // Compiled trust anchor. Empty selects the embedded publisher key.
+	ManifestPublicKey string
 	HTTPClient        *http.Client
 	Disabled          bool
 	CacheTTL          time.Duration
 	GOOS              string
 	GOARCH            string
-	MaxArtifactBytes  int64 // May lower the 512 MiB hard limit for managed deployments.
+	MaxArtifactBytes  int64
 	DownloadTimeout   time.Duration
 }
 
-// Checker fetches, validates, and caches TailConnect release update manifests.
 type Checker struct {
 	currentVersion    string
 	manifestURL       string
@@ -93,7 +81,6 @@ type Checker struct {
 	cached *CheckResult
 }
 
-// NewChecker creates an update Checker honoring TAILASSIST_NO_UPDATE_CHECK=1.
 func NewChecker(cfg Config) *Checker {
 	if cfg.CurrentVersion == "" {
 		cfg.CurrentVersion = "0.1.0-dev"
@@ -141,7 +128,6 @@ func NewChecker(cfg Config) *Checker {
 	}
 }
 
-// Check returns the latest update status, using the in-memory cache unless force is true.
 func (c *Checker) Check(ctx context.Context, force bool) CheckResult {
 	now := time.Now().UTC()
 	if c.disabled {
@@ -177,7 +163,8 @@ func (c *Checker) fetchArtifact(ctx context.Context, now time.Time, portable boo
 		CheckedAt:      now,
 	}
 
-	if err := validateSourceURL(c.manifestURL, c.manifestURL); err != nil {
+	manifestURL, err := parseSourceURL(c.manifestURL, c.manifestURL)
+	if err != nil {
 		res.Error = err.Error()
 		return res
 	}
@@ -186,7 +173,7 @@ func (c *Checker) fetchArtifact(ctx context.Context, now time.Time, portable boo
 		res.Error = err.Error()
 		return res
 	}
-	sigURL, _ := url.Parse(c.manifestURL) // validated above
+	sigURL := *manifestURL
 	sigURL.Path += ".asc"
 	sigURL.RawPath = ""
 	signature, err := c.readMetadata(ctx, sigURL.String(), "signature", "application/octet-stream", maxSignatureBytes)
@@ -251,7 +238,6 @@ func (c *Checker) readMetadata(ctx context.Context, source, kind, accept string,
 	return body, nil
 }
 
-// ParseManifest decodes and strictly validates an update-manifest.json payload.
 func ParseManifest(raw []byte) (Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -274,7 +260,6 @@ func ParseManifest(raw []byte) (Manifest, error) {
 	return m, nil
 }
 
-// SelectArtifact chooses the best release artifact for (goos, goarch).
 func SelectArtifact(artifacts map[string]ArtifactInfo, goos, goarch string) (name, sha256 string) {
 	var suffixes []string
 	switch goos {
@@ -302,8 +287,6 @@ func SelectArtifact(artifacts map[string]ArtifactInfo, goos, goarch string) (nam
 		needle := "_" + goos + "_" + arch
 		for _, suffix := range suffixes {
 			for _, candidate := range names {
-				// Anchor architecture to the archive suffix rather than matching arm64
-				// inside arm64e or amd64 inside amd64-debug from another release target.
 				if strings.HasSuffix(candidate, needle+suffix) {
 					return candidate, artifacts[candidate].SHA256
 				}
@@ -313,9 +296,6 @@ func SelectArtifact(artifacts map[string]ArtifactInfo, goos, goarch string) (nam
 	return "", ""
 }
 
-// CompareSemver compares two semantic versions (with optional leading "v" and
-// prerelease suffix such as "-dev" or "-rc.1"), returning -1 if a < b, 0 if
-// equal, and +1 if a > b.
 func CompareSemver(a, b string) int {
 	pa, va := parseSemver(a)
 	pb, vb := parseSemver(b)

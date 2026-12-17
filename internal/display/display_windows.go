@@ -19,6 +19,17 @@ var (
 	changeSettings = displayDLL.NewProc("ChangeDisplaySettingsExW")
 )
 
+const (
+	displayDeviceAttachedToDesktop = 0x00000001
+	enumCurrentSettings            = 0xffffffff
+	dmPelsWidth                    = 0x00080000
+	dmPelsHeight                   = 0x00100000
+	dmDisplayFrequency             = 0x00400000
+	cdsDynamic                     = 0x00000000
+	cdsTest                        = 0x00000002
+	dispChangeSuccessful           = 0
+)
+
 type displayDevice struct {
 	Size        uint32
 	Name        [32]uint16
@@ -69,10 +80,10 @@ func (b *windowsBackend) status(ctx context.Context) (Status, error) {
 		if ok == 0 {
 			break
 		}
-		if isVDD(windows.UTF16ToString(d.Description[:]), windows.UTF16ToString(d.ID[:])) {
+		if isMttVDD(windows.UTF16ToString(d.Description[:]), windows.UTF16ToString(d.ID[:])) {
 			s.DriverInstalled = true
 		}
-		if d.Flags&1 == 0 {
+		if d.Flags&displayDeviceAttachedToDesktop == 0 {
 			continue
 		}
 		name := windows.UTF16ToString(d.Name[:])
@@ -80,14 +91,14 @@ func (b *windowsBackend) status(ctx context.Context) (Status, error) {
 		if err != nil {
 			continue
 		}
-		dm, modeOK := winMode(namePtr, 0xffffffff)
+		dm, modeOK := winMode(namePtr, enumCurrentSettings)
 		if !modeOK {
 			continue
 		}
 		entry := Display{
 			ID:        name,
 			Name:      windows.UTF16ToString(d.Description[:]),
-			Virtual:   isVDD(windows.UTF16ToString(d.Description[:]), windows.UTF16ToString(d.ID[:])),
+			Virtual:   isMttVDD(windows.UTF16ToString(d.Description[:]), windows.UTF16ToString(d.ID[:])),
 			Current:   modeFromWin(dm),
 			Modes:     []Mode{},
 			stableKey: windows.UTF16ToString(d.Key[:]),
@@ -169,14 +180,13 @@ func (b *windowsBackend) setMode(ctx context.Context, id string, m Mode) error {
 		if !modeMatches(modeFromWin(dm), m) {
 			continue
 		}
-		dm.Fields = 0x80000 | 0x100000 | 0x400000 // width, height, refresh rate only
-		// Test first. Do not write persistent registry settings or request a reboot.
-		result, _, _ := changeSettings.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&dm)), 0, 2, 0)
-		if int32(result) != 0 {
+		dm.Fields = dmPelsWidth | dmPelsHeight | dmDisplayFrequency
+		result, _, _ := changeSettings.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&dm)), 0, cdsTest, 0)
+		if int32(result) != dispChangeSuccessful {
 			return fmt.Errorf("Windows rejected display mode (%s)", strconv.FormatInt(int64(int32(result)), 10))
 		}
-		result, _, _ = changeSettings.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&dm)), 0, 0, 0)
-		if int32(result) != 0 {
+		result, _, _ = changeSettings.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&dm)), 0, cdsDynamic, 0)
+		if int32(result) != dispChangeSuccessful {
 			return fmt.Errorf("Windows could not apply display mode (%d)", int32(result))
 		}
 		return nil

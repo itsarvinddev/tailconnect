@@ -1,8 +1,8 @@
-// This bundle runs only in the isolated frame. Use the upstream noVNC
-// account UI directly. There is no form handler in the dashboard or Go API.
 import RFB from '@novnc/novnc';
 import UI from 'novnc-release/app/ui.js';
 import { initLogging } from 'novnc-release/core/util/logging.js';
+
+const SIGN_IN_TIMEOUT_MS = 120_000;
 
 initLogging('none');
 
@@ -29,32 +29,29 @@ function start() {
   rfb.scaleViewport = true;
   rfb.resizeSession = false;
   UI.rfb = rfb;
-  // Use only the sign-in UI. Never display a server-supplied status message.
+  // UI.credentials calls UI.showStatus, which expects omitted #noVNC_status DOM elements.
   UI.showStatus = () => {};
   const form = document.querySelector('#noVNC_credentials_dlg form');
   const submit = document.getElementById('noVNC_credentials_button');
   form.addEventListener('submit', (event) => event.preventDefault());
   submit.addEventListener('click', UI.setCredentials);
   submit.addEventListener('click', () => {
-    // noVNC normally retains a reconnect option. This session is single-use.
+    // noVNC 1.7 UI.setCredentials caches the submitted password on UI.reconnectPassword.
     UI.reconnectPassword = null;
     form.reset();
     connection.textContent = 'Signing in…';
   });
-  // noVNC 1.7 keeps the last credentials on its RFB object. Drop the
-  // reference as soon as negotiation finishes, including on failure.
   function clearSignIn() {
+    // RFB retains submitted credentials on _rfbCredentials after handshake.
     rfb._rfbCredentials = {};
     UI.reconnectPassword = null;
     form.reset();
     document.getElementById('noVNC_credentials_dlg').classList.remove('noVNC_open');
   }
-  // A stalled server or an abandoned prompt must not retain an unfinished
-  // sign-in. Let the owner make a fresh selection if the window expires.
   const deadline = setTimeout(() => {
     clearSignIn();
     rfb.disconnect();
-  }, 120_000);
+  }, SIGN_IN_TIMEOUT_MS);
   let connected = false;
   rfb.addEventListener('credentialsrequired', UI.credentials);
   rfb.addEventListener('connect', () => {

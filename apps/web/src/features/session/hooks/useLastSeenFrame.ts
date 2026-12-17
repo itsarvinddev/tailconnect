@@ -32,6 +32,8 @@ interface FrameSource extends ScreenState {
   videoRef: RefObject<HTMLVideoElement | null>;
 }
 
+const LAST_SEEN_SNAPSHOT_INTERVAL_MS = 60_000;
+
 export function useLastSeenFrame(source: FrameSource) {
   const { roomId, videoRef, closed } = source;
   const latest = useRef(source);
@@ -39,8 +41,6 @@ export function useLastSeenFrame(source: FrameSource) {
     latest.current = source;
   }, [source]);
 
-  // Layout cleanup runs before React removes the video and before the RTC
-  // effect disconnects. Never save on eligibility changes (e.g. privacy on).
   useLayoutEffect(() => {
     const video = videoRef.current;
     if (!roomId || !video) return;
@@ -56,7 +56,7 @@ export function useLastSeenFrame(source: FrameSource) {
     const onVisibility = () => {
       if (document.hidden) save();
     };
-    const timer = window.setInterval(save, 60_000);
+    const timer = window.setInterval(save, LAST_SEEN_SNAPSHOT_INTERVAL_MS);
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', save);
     return () => {

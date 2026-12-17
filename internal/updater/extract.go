@@ -15,13 +15,12 @@ import (
 )
 
 const (
-	maxExpandedBytes int64 = 2 * 1024 * 1024 * 1024
-	maxArchiveFiles        = 20000
+	maxExpandedBytes    int64 = 2 << 30
+	maxArchiveFiles           = 20000
+	maxGzipTrailerBytes int64 = 1 << 20
+	maxArchivePathBytes       = 4096
 )
 
-// extractArchive never follows links, preserves only ordinary executable bits,
-// bounds both declared and actual expansion, and rejects ambiguous cross-OS
-// names. os.Root supplies an additional filesystem containment boundary.
 func extractArchive(ctx context.Context, source *os.File, name, destination string) error {
 	if err := os.Mkdir(destination, 0700); err != nil {
 		return err
@@ -146,13 +145,12 @@ func extractArchive(ctx context.Context, source *os.File, name, destination stri
 				return err
 			}
 		}
-		// Reading through the gzip trailer verifies its CRC and length even if tar
-		// ended before the compressed stream did. Reject a trailing payload.
-		tail, err := io.Copy(io.Discard, io.LimitReader(gzipReader, 1024*1024+1))
+		// Go archive/tar.Reader stops at the zero-block marker before the gzip stream ends, so drain gzipReader to verify its CRC32 and length trailer.
+		tail, err := io.Copy(io.Discard, io.LimitReader(gzipReader, maxGzipTrailerBytes+1))
 		if err != nil {
 			return err
 		}
-		if tail > 1024*1024 {
+		if tail > maxGzipTrailerBytes {
 			return errors.New("excessive trailing archive data")
 		}
 	default:
@@ -162,17 +160,25 @@ func extractArchive(ctx context.Context, source *os.File, name, destination stri
 }
 
 func safeArchiveName(name string) error {
-	if name == "" || len(name) > 4096 || strings.ContainsAny(name, "\\:\x00") || strings.HasPrefix(name, "/") || path.Clean(name) != name {
+	if name == "" || len(name) > maxArchivePathBytes || strings.ContainsAny(name, "\\:\x00") || strings.HasPrefix(name, "/") || path.Clean(name) != name {
 		return fmt.Errorf("unsafe update archive path %q", name)
 	}
 	for _, component := range strings.Split(name, "/") {
 		if component == ".." || component == "." || strings.TrimRight(component, " .") != component {
 			return fmt.Errorf("unsafe update archive path %q", name)
 		}
-		base := strings.ToUpper(strings.SplitN(component, ".", 2)[0])
-		if base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" || len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '1' && base[3] <= '9' {
+		if isWindowsReservedName(component) {
 			return fmt.Errorf("reserved update archive path %q", name)
 		}
 	}
 	return nil
+}
+
+func isWindowsReservedName(component string) bool {
+	base := strings.ToUpper(strings.SplitN(component, ".", 2)[0])
+	switch base {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	return len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '1' && base[3] <= '9'
 }

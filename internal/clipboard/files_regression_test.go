@@ -8,8 +8,6 @@ import (
 )
 
 func TestNormalizeFileURIPathWindowsDriveLetter(t *testing.T) {
-	// RFC 8089 Windows drive file URI: /C:/Users/Alice/report.pdf must strip
-	// the leading slash before converting slashes to backslashes.
 	got := normalizeFileURIPath("/C:/Users/Alice/report.pdf", true)
 	want := `C:\Users\Alice\report.pdf`
 	if got != want {
@@ -19,7 +17,6 @@ func TestNormalizeFileURIPathWindowsDriveLetter(t *testing.T) {
 		t.Fatalf("windows drive URI retained leading slash: %q", got)
 	}
 
-	// Regular POSIX file URI stays absolute.
 	tmp := filepath.Join(t.TempDir(), "hello.txt")
 	if err := os.WriteFile(tmp, []byte("hi"), 0600); err != nil {
 		t.Fatalf("WriteFile: %v", err)

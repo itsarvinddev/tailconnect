@@ -13,19 +13,12 @@ import (
 	"time"
 )
 
-// Use real files and the actual periodic timers, with one minute of virtual
-// time between bursts. This exercises many expiry and descriptor-lease cycles
-// without turning normal test runs into wall-clock endurance tests.
 func TestStagingSoakVirtualFourHours(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		runStagingSoak(t, 4*time.Hour, time.Minute, true)
 	})
 }
 
-// TAILASSIST_FILE_SOAK=2h go test -race -count=1 -timeout=2h5m -run '^TestStagingSoakWallClock$' ./internal/files
-// Keep the payload writes below 24 MiB regardless of the requested duration.
-// All I/O stays inside the test's disposable directory, including clipboard
-// file imports. No system clipboard, network or destination folders are used.
 func TestStagingSoakWallClock(t *testing.T) {
 	raw := os.Getenv("TAILASSIST_FILE_SOAK")
 	if raw == "" {
@@ -41,10 +34,7 @@ func TestStagingSoakWallClock(t *testing.T) {
 
 func runStagingSoak(t *testing.T, duration, step time.Duration, virtual bool) {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := realTempDir(t)
 	const size = 4096
 	payload := bytes.Repeat([]byte("tail"), size/4)
 	source := filepath.Join(dir, "source")
@@ -102,8 +92,6 @@ func runStagingSoak(t *testing.T, duration, step time.Duration, virtual bool) {
 			}
 		}
 
-		// Read the current file while unrelated transfers are registered,
-		// abandoned, imported and cancelled in two other rooms.
 		var readers sync.WaitGroup
 		for range 3 {
 			readers.Go(func() {
@@ -156,8 +144,6 @@ func runStagingSoak(t *testing.T, duration, step time.Duration, virtual bool) {
 		verify(pinned)
 		pinned = nil
 	}
-	// Advance past the final retention window for virtual runs. The manual
-	// close of a real-time run should not prolong a requested multi-hour soak.
 	if virtual {
 		if time.Since(start) != duration || cycles != 240 {
 			t.Fatalf("virtual duration %s, cycles %d", time.Since(start), cycles)

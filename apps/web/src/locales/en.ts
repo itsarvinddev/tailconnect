@@ -1,20 +1,9 @@
-/**
- * Source-of-truth English string table for the TailConnect web UI.
- *
- * Keys are flat and namespaced with dots (`session.viewOnly`). Every other
- * locale file under `src/locales/` is typed as `LocaleDict`, so it may only
- * contain keys that exist here and may omit any key it has not translated yet
- * (`t()` falls back to English, then to the key itself).
- *
- * Placeholders use `{name}` syntax and are substituted by `t(key, vars)`.
- */
 import { homeEn } from './homeEn';
 import { settingsEn } from './settingsEn';
 
 export const en = {
   ...homeEn,
   ...settingsEn,
-  // ── Shared chrome ────────────────────────────────────────────────────────
   'join.title': 'Join meeting',
   'join.back': 'Back to computers',
   'join.codeHelp': 'Ask the host if you don’t have the code.',
@@ -183,7 +172,6 @@ export const en = {
   'common.on': 'On',
   'common.off': 'Off',
 
-  // ── Viewer session ───────────────────────────────────────────────────────
   'session.remoteSession': 'Remote Session',
   'session.remoteScreen': 'Remote screen',
   'session.connecting': 'Connecting directly via WebRTC…',
@@ -236,7 +224,6 @@ export const en = {
   'session.privacyScreenDisable': 'Disable Privacy Screen',
   'session.privacyScreenError': 'Unable to update Privacy Screen',
 
-  // ── Touch / mobile controls ──────────────────────────────────────────────
   'touch.cursor.label': 'Remote pointer',
   'touch.mode.trackpad': 'Trackpad',
   'touch.mode.direct': 'Direct touch',
@@ -266,7 +253,6 @@ export const en = {
   'clipboardOffer.dismiss': 'Dismiss',
   'clipboardOffer.unknownHost': 'the host',
 
-  // ── Stream statistics HUD ────────────────────────────────────────────────
   'call.hideControls': 'Hide controls · Move to the top or bottom edge or tap to show',
   'call.moveCamera': 'Move {name}’s camera with the pointer or arrow keys',
   'call.cameraSmaller': 'Shrink camera',
@@ -338,7 +324,6 @@ export const en = {
   'hud.requestKeyframe': 'Request keyframe',
   'hud.keyframeRequested': 'Keyframe requested',
 
-  // ── Slow-connect diagnostics ─────────────────────────────────────────────
   'diag.title': 'Connection diagnostics',
   'diag.iceChecking':
     'ICE is still negotiating — check that UDP is allowed between this device and the host.',
@@ -353,7 +338,6 @@ export const en = {
   'diag.keyframeRequested': 'Asked the host for a fresh keyframe.',
   'diag.reconnect': 'Reconnect',
 
-  // ── Sharing / invite ─────────────────────────────────────────────────────
   'share.pin': 'PIN',
   'share.copyLink': 'Copy Invite Link',
   'share.copiedLink': 'Copied!',
@@ -363,7 +347,6 @@ export const en = {
   'share.qrTitle': 'Scan to join',
   'share.qrHint': 'Scan with your phone or tablet camera to open this session.',
 
-  // ── Meet microphone noise suppression ───────────────────────────────────────
   'meet.noiseSuppression': 'Noise suppression',
   'meet.noise.off': 'Off (browser only)',
   'meet.noise.rnnoise': 'Balanced (RNNoise)',
@@ -383,13 +366,11 @@ export const en = {
   'meet.stopTest': 'Stop test',
   'meet.hearSelf': 'Hear myself',
 
-  // ── Live screen annotations & laser pointer ─────────────────────────────────
   'annotate.laser': 'Laser pointer',
   'annotate.draw': 'Draw on screen',
   'annotate.undo': 'Undo stroke',
   'annotate.clear': 'Clear drawings',
 
-  // ── Meet cinema stage layouts ───────────────────────────────────────────────
   'stage.screen': 'Screen view',
   'stage.grid': 'Meet gallery grid',
   'stage.spotlight': 'Meet spotlight',
@@ -398,14 +379,12 @@ export const en = {
   'stage.meetEmptyTitle': 'No active voice or video',
   'stage.meetEmptyHint': 'Turn on Mic or Cam to appear in the Meet gallery or spotlight stage.',
 
-  // ── Local WebM session recording ────────────────────────────────────────────
   'record.start': 'Record session locally (WebM)',
   'record.stop': 'Stop recording & save WebM',
   'record.saved': 'Saved local recording: {filename} ({size})',
   'record.noVideo': 'Start or wait for screen video before recording.',
   'record.unsupported': 'Local WebM recording is not supported in this browser.',
 
-  // ── Stream quality override & instant screenshot ────────────────────────────
   'quality.label': 'Stream quality',
   'quality.auto': 'Auto',
   'quality.ultra': 'Ultra (120fps)',
@@ -420,7 +399,6 @@ export const en = {
   'shot.savedCopied': 'Saved & copied screenshot ({width}×{height})',
   'shot.noVideo': 'Wait for screen video before taking a screenshot.',
 
-  // ── Push-to-Talk & keyboard shortcuts ───────────────────────────────────────
   'meet.ptt': 'Push-to-Talk (Space)',
   'meet.pttHold': 'Hold Space to talk',
   'meet.pttLive': 'Transmitting…',
@@ -611,5 +589,4 @@ export const en = {
 
 export type TranslationKey = keyof typeof en;
 
-/** A locale table: every key optional, unknown keys rejected at compile time. */
 export type LocaleDict = Partial<Record<TranslationKey, string>>;

@@ -97,7 +97,6 @@ describe('presence map', () => {
   test('tracks heartbeats, drops ended and stale windows', () => {
     let map = applySessionMessage({}, { type: 'presence', presence: presence() }, NOW);
     expect(liveSessions(map, NOW)).toHaveLength(1);
-    // An older heartbeat never overwrites a newer one.
     map = applySessionMessage(
       map,
       { type: 'presence', presence: presence({ at: NOW - 1000, micOn: false }) },
@@ -264,7 +263,6 @@ describe('session kinds', () => {
     expect(findLiveSession(map, 'rm_1', NOW)?.windowId).toBe('host');
     expect(findLiveSession(map, 'rm_1', NOW, 'join')?.windowId).toBe('guest');
     const onlyGuest = { guest: map.guest };
-    // The dashboard keeps its host socket and opens a host window: no host window runs.
     expect(findLiveSession(onlyGuest, 'rm_1', NOW)).toBeUndefined();
   });
 
@@ -298,7 +296,6 @@ describe('connecting windows', () => {
     const p = parsePresence({ ...presence(), roomId: '', connecting: true, kind: 'remote' });
     expect(p?.roomId).toBe('');
     expect(p?.connecting).toBe(true);
-    // Only while connecting.
     expect(parsePresence({ ...presence(), roomId: '' })).toBeNull();
     expect(parseSessionMessage({ type: 'ended', windowId: 'w1', roomId: '' })).toEqual({
       type: 'ended',
@@ -344,7 +341,6 @@ describe('connecting windows', () => {
       kind: 'room',
       connecting: true,
     });
-    // So the dashboard leaves the room's host socket to it straight away.
     expect(
       findLiveSession({ w8: buildWindowPresence('w8', ctx, null, NOW) }, 'rm_1', NOW)?.windowId,
     ).toBe('w8');
@@ -378,7 +374,6 @@ describe('focus and share requests', () => {
     );
     const byRoom = { type: 'focus-session' as const, roomId: 'rm_1' };
     expect(isFocusForWindow(byRoom, { windowId: 'w3', roomId: 'rm_1', kind: 'room' })).toBe(true);
-    // A guest window in the same room is not the host window.
     expect(isFocusForWindow(byRoom, { windowId: 'w4', roomId: 'rm_1', kind: 'join' })).toBe(false);
     expect(parseSessionMessage({ type: 'focus-session', roomId: '' })).toBeNull();
   });
@@ -424,7 +419,6 @@ describe('liveness under timer throttling', () => {
     const map = { w1: presence(), w2: presence({ windowId: 'w2', roomId: 'rm_2' }) };
     const kept = withHeldPresence(map, ids, late);
     expect(findLiveSession(kept, 'rm_abc', late)?.windowId).toBe('w1');
-    // A window without a held lock still ages out.
     expect(findLiveSession(kept, 'rm_2', late)).toBeUndefined();
 
     release();

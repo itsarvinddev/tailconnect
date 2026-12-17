@@ -18,15 +18,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
-// linuxOverlayScript is a lightweight, self-contained GTK3 + Cairo overlay
-// helper launched on-demand ONLY when remote control, annotations, or virtual
-// remote cursors are active on a Linux desktop session.
-//
-// Features:
-//   - Floating, draggable, hideable "Remote Control Active" HUD pill with Stop button
-//   - Click-through transparent fullscreen Cairo overlay for laser pointers,
-//     freehand annotations, and named virtual remote cursors
-//   - Local pointer movement detector for simultaneous dual-cursor mode
 const linuxOverlayScript = `import base64, ctypes, json, math, os, struct, sys, threading, time, zlib
 try:
     import gi
@@ -1346,7 +1337,6 @@ type linuxDriver struct {
 	onHUDBounds        func(HUDRect)
 }
 
-// NewPlatformDriver returns the Linux GTK3+Cairo on-demand native overlay driver.
 func NewPlatformDriver() Driver {
 	return &linuxDriver{}
 }
@@ -1396,10 +1386,8 @@ func (d *linuxDriver) ensureStartedLocked() error {
 		return err
 	}
 	cmd := exec.Command(pyBin, "-u", "-c", linuxOverlayScript)
-	// Force GDK_BACKEND=x11 whenever X11 / XWayland DISPLAY is present: on GNOME
-	// Wayland, GTK3's native Wayland backend cannot map parentless POPUP windows
-	// or position floating HUDs, whereas XWayland maps click-through transparent
-	// override-redirect overlays cleanly above all windows with zero Dock icons.
+	// GTK3's native Wayland backend cannot map parentless
+	// POPUP windows or position floating overlays, so force X11/XWayland when DISPLAY is set.
 	if strings.TrimSpace(os.Getenv("DISPLAY")) != "" {
 		cmd.Env = append(os.Environ(), "GDK_BACKEND=x11")
 	}
@@ -1525,9 +1513,46 @@ func (d *linuxDriver) stopPhysicalMouseWatcherLocked() {
 	}
 }
 
-// watchPhysicalLinuxMice passively observes physical (non-TailConnect) pointer
-// evdev nodes when readable by the user's `input` group, enabling instant
-// conflict-free dual-cursor detection on both Wayland (GNOME/KDE) and X11.
+const (
+	// Linux 64-bit struct input_event is 24 bytes with type, code, and value following a 16-byte timeval.
+	linuxInputEventSize        = 24
+	linuxInputEventTypeOffset  = 16
+	linuxInputEventCodeOffset  = 18
+	linuxInputEventValueOffset = 20
+
+	evRel = 0x02
+	evAbs = 0x03
+	relX  = 0x00
+	relY  = 0x01
+	absX  = 0x00
+	absY  = 0x01
+)
+
+func isPhysicalPointerDevice(sysPath, lowerName string) bool {
+	if strings.Contains(lowerName, "tailassist") || strings.Contains(lowerName, "xwaykeyz") || strings.Contains(lowerName, "virtual") {
+		return false
+	}
+	relCaps, _ := os.ReadFile(filepath.Join(sysPath, "device", "capabilities", "rel"))
+	relStr := strings.TrimSpace(string(relCaps))
+	if relStr != "" && relStr != "0" {
+		return true
+	}
+	return strings.Contains(lowerName, "touchpad") || strings.Contains(lowerName, "trackpad") || strings.Contains(lowerName, "mouse")
+}
+
+func hasEvdevPointerMotion(buf []byte) bool {
+	for off := 0; off+linuxInputEventSize <= len(buf); off += linuxInputEventSize {
+		evType := binary.LittleEndian.Uint16(buf[off+linuxInputEventTypeOffset : off+linuxInputEventCodeOffset])
+		evCode := binary.LittleEndian.Uint16(buf[off+linuxInputEventCodeOffset : off+linuxInputEventValueOffset])
+		evVal := int32(binary.LittleEndian.Uint32(buf[off+linuxInputEventValueOffset : off+linuxInputEventSize]))
+		if (evType == evRel && (evCode == relX || evCode == relY) && evVal != 0) ||
+			(evType == evAbs && (evCode == absX || evCode == absY)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *linuxDriver) watchPhysicalLinuxMice(stopCh <-chan struct{}) {
 	matches, err := filepath.Glob("/sys/class/input/event*")
 	if err != nil || len(matches) == 0 {
@@ -1539,19 +1564,9 @@ func (d *linuxDriver) watchPhysicalLinuxMice(stopCh <-chan struct{}) {
 		if err != nil {
 			continue
 		}
-		name := strings.TrimSpace(string(nameBytes))
-		low := strings.ToLower(name)
-		if strings.Contains(low, "tailassist") || strings.Contains(low, "xwaykeyz") || strings.Contains(low, "virtual") {
+		lowerName := strings.ToLower(strings.TrimSpace(string(nameBytes)))
+		if !isPhysicalPointerDevice(sysPath, lowerName) {
 			continue
-		}
-		relCaps, _ := os.ReadFile(filepath.Join(sysPath, "device", "capabilities", "rel"))
-		relStr := strings.TrimSpace(string(relCaps))
-		isMouse := relStr != "" && relStr != "0"
-		if !isMouse {
-			// Check touchpads via device name heuristics if REL isn't advertised.
-			if !strings.Contains(low, "touchpad") && !strings.Contains(low, "trackpad") && !strings.Contains(low, "mouse") {
-				continue
-			}
 		}
 		devPath := filepath.Join("/dev/input", filepath.Base(sysPath))
 		f, err := os.Open(devPath)
@@ -1575,27 +1590,14 @@ func (d *linuxDriver) watchPhysicalLinuxMice(stopCh <-chan struct{}) {
 		wg.Add(1)
 		go func(file *os.File) {
 			defer wg.Done()
-			const evSize = 24 // 64-bit Linux struct input_event
-			buf := make([]byte, evSize*8)
+			buf := make([]byte, linuxInputEventSize*8)
 			var lastNotify time.Time
 			for {
 				n, rErr := file.Read(buf)
 				if rErr != nil || n == 0 {
 					return
 				}
-				moved := false
-				for off := 0; off+evSize <= n; off += evSize {
-					evType := binary.LittleEndian.Uint16(buf[off+16 : off+18])
-					evCode := binary.LittleEndian.Uint16(buf[off+18 : off+20])
-					evVal := int32(binary.LittleEndian.Uint32(buf[off+20 : off+24]))
-					// EV_REL (2) REL_X (0) / REL_Y (1) or EV_ABS (3) ABS_X (0) / ABS_Y (1)
-					if (evType == 2 && (evCode == 0 || evCode == 1) && evVal != 0) ||
-						(evType == 3 && (evCode == 0 || evCode == 1)) {
-						moved = true
-						break
-					}
-				}
-				if !moved || time.Since(lastNotify) < 120*time.Millisecond {
+				if !hasEvdevPointerMotion(buf[:n]) || time.Since(lastNotify) < 120*time.Millisecond {
 					continue
 				}
 				lastNotify = time.Now()
@@ -1611,6 +1613,13 @@ func (d *linuxDriver) watchPhysicalLinuxMice(stopCh <-chan struct{}) {
 	wg.Wait()
 }
 
+func isIdleNoopLinuxCommand(cmd Command) bool {
+	return cmd.Kind == cmdClearAll ||
+		cmd.Kind == cmdClearCursors ||
+		(cmd.Kind == cmdHUD && !cmd.Active) ||
+		cmd.Kind == cmdDisplay
+}
+
 func (d *linuxDriver) Send(cmd Command) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -1618,7 +1627,7 @@ func (d *linuxDriver) Send(cmd Command) {
 		return
 	}
 
-	if cmd.Kind == "hud" {
+	if cmd.Kind == cmdHUD {
 		d.active = cmd.Active
 		if cmd.Active {
 			d.startPhysicalMouseWatcherLocked()
@@ -1627,9 +1636,8 @@ func (d *linuxDriver) Send(cmd Command) {
 		}
 	}
 
-	// Do not spawn the GTK helper process just to deliver a clear/inactive command when idle.
 	if d.cmd == nil {
-		if cmd.Kind == "clear_all" || cmd.Kind == "clear_cursors" || (cmd.Kind == "hud" && !cmd.Active) || cmd.Kind == "display" {
+		if isIdleNoopLinuxCommand(cmd) {
 			return
 		}
 		if err := d.ensureStartedLocked(); err != nil {
@@ -1646,7 +1654,7 @@ func (d *linuxDriver) Send(cmd Command) {
 		d.stopProcessLocked()
 	}
 
-	if cmd.Kind == "clear_all" {
+	if cmd.Kind == cmdClearAll {
 		d.active = false
 		d.stopPhysicalMouseWatcherLocked()
 	}

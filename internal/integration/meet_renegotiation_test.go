@@ -33,7 +33,7 @@ type meetPeerHarness struct {
 	chatMsgs   chan protocol.ChatMessage
 	meetVideo  atomic.Int64
 	meetAudio  atomic.Int64
-	meetStream sync.Map // streamID -> struct{}
+	meetStream sync.Map
 	sigMu      sync.Mutex
 }
 
@@ -147,8 +147,6 @@ func dialMeetPeer(
 		t.Fatalf("write initial sdp_offer %s: %v", peerID, err)
 	}
 
-	// Background signaling reader handling initial answer, trickle ICE, AND
-	// host-initiated Mini-SFU renegotiation offers (sdp_offer -> sdp_answer).
 	go func() {
 		for {
 			var env protocol.SignalEnvelope
@@ -271,8 +269,6 @@ func TestBlackBoxMultiPeerMeetRenegotiationAndRTPForwarding(t *testing.T) {
 	bob := dialMeetPeer(t, ctx, guestWSBase+"?participant_id="+bobP.ID+"&token="+room.Token+"&session_token="+bobJoin.SessionToken, room.ID, bobP.ID, true)
 	defer bob.Close()
 
-	// 1. Alice dynamically adds camera (VP8) + mic (Opus) mid-session and performs
-	// in-place WebRTC renegotiation (same PeerConnection & ICE ufrag).
 	camTrack, err := webrtc.NewTrackLocalStaticRTP(
 		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
 		"alice-cam",
@@ -322,8 +318,6 @@ func TestBlackBoxMultiPeerMeetRenegotiationAndRTPForwarding(t *testing.T) {
 		t.Fatalf("alice write renegotiation offer: %v", err)
 	}
 
-	// 2. Continuously pump synthetic VP8 + Opus RTP from Alice while Mini-SFU
-	// renegotiates Bob (and later p_host_meet) automatically.
 	stopPump := make(chan struct{})
 	defer close(stopPump)
 	go func() {
@@ -361,8 +355,6 @@ func TestBlackBoxMultiPeerMeetRenegotiationAndRTPForwarding(t *testing.T) {
 		}
 	}()
 
-	// Verify Bob automatically received host-initiated sdp_offer and now receives
-	// BOTH Alice's Meet video AND audio RTP packets with stream ID "meet-<aliceID>".
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		if bob.meetVideo.Load() >= 3 && bob.meetAudio.Load() >= 3 {
@@ -378,7 +370,6 @@ func TestBlackBoxMultiPeerMeetRenegotiationAndRTPForwarding(t *testing.T) {
 		t.Fatalf("expected Bob to receive stream meet-%s", aliceP.ID)
 	}
 
-	// 3. Verify Alice's existing DataChannel stayed alive across in-place renegotiation!
 	chatPayload, _ := json.Marshal(protocol.ChatMessage{
 		MessageID:  "msg_post_reneg",
 		RoomID:     room.ID,
@@ -399,8 +390,6 @@ func TestBlackBoxMultiPeerMeetRenegotiationAndRTPForwarding(t *testing.T) {
 		t.Fatal("timed out waiting for Bob to receive chat after Alice's renegotiation")
 	}
 
-	// 4. Late-joining Host Meet peer (p_host_meet) connects on loopback (Meet-only, recvScreen=false) ->
-	// automatically receives Alice's already-active Meet camera + mic via Mini-SFU!
 	hostWSURL := "ws" + strings.TrimPrefix(hostSrv.URL, "http") +
 		"/api/rooms/" + room.ID + "/ws?participant_id=" + rtc.HostMeetPeerID + "&token=" + room.Token
 	hostMeet := dialMeetPeer(t, ctx, hostWSURL, room.ID, rtc.HostMeetPeerID, false)
@@ -418,7 +407,6 @@ func TestBlackBoxMultiPeerMeetRenegotiationAndRTPForwarding(t *testing.T) {
 			hostMeet.meetVideo.Load(), hostMeet.meetAudio.Load())
 	}
 
-	// 5. Verify guest-accessible GET /api/rooms/{id}/meet exposes live stats + participant names.
 	qs := "?token=" + room.Token + "&participant_id=" + bobP.ID
 	mResp, err := http.Get(guestSrv.URL + "/api/rooms/" + room.ID + "/meet" + qs)
 	if err != nil || mResp.StatusCode != http.StatusOK {
@@ -440,7 +428,6 @@ func TestBlackBoxMultiPeerMeetRenegotiationAndRTPForwarding(t *testing.T) {
 		t.Fatalf("expected p_host_meet participant entry in MeetStatusResponse: %+v", meetStatus.Participants)
 	}
 
-	// 6. Security check: foreign (non-loopback) caller attempting p_host_meet WS gets 403!
 	req := httptest.NewRequest(http.MethodGet,
 		"/api/rooms/"+room.ID+"/ws?participant_id="+rtc.HostMeetPeerID+"&token="+room.Token, nil)
 	req.RemoteAddr = "198.51.100.77:55555"
@@ -511,8 +498,7 @@ func TestHostOSClipboardWatcherAutoSyncAndSensitiveFilter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateRoom: %v", err)
 	}
-	// Join over HTTP like a real viewer: only that response carries the
-	// credential the participant's own socket must present.
+
 	joinBody, _ := json.Marshal(protocol.JoinRoomRequest{
 		Token:       room.Token,
 		PIN:         room.PIN,
@@ -558,7 +544,6 @@ func TestHostOSClipboardWatcherAutoSyncAndSensitiveFilter(t *testing.T) {
 		}
 	}()
 
-	// 0. Before remote control is granted, Host OS clipboard changes MUST NOT auto-sync.
 	watchSyncer.ch <- clipboard.Item{
 		MIMEType:  "text/plain",
 		Data:      []byte("view-only-private-copy"),
@@ -570,7 +555,6 @@ func TestHostOSClipboardWatcherAutoSyncAndSensitiveFilter(t *testing.T) {
 	case <-time.After(150 * time.Millisecond):
 	}
 
-	// Grant remote control so AnyDesk/TeamViewer-style automatic clipboard sync activates.
 	permBody, _ := json.Marshal(protocol.UpdatePermissionRequest{
 		ParticipantID: viewer.ID,
 		GrantInput:    true,
@@ -584,14 +568,12 @@ func TestHostOSClipboardWatcherAutoSyncAndSensitiveFilter(t *testing.T) {
 		t.Fatalf("expected 200 granting remote control, got %d", permResp.StatusCode)
 	}
 
-	// 1. Sensitive OS clipboard entry (password manager) -> MUST NOT sync!
 	watchSyncer.ch <- clipboard.Item{
 		MIMEType:  "text/plain",
 		Data:      []byte("top-secret-password"),
 		Sensitive: true,
 	}
 
-	// 2. Normal Host Ctrl+C clipboard item -> auto-pushed over WS once remote control is active!
 	watchSyncer.ch <- clipboard.Item{
 		MIMEType:  "text/plain",
 		Data:      []byte("auto-synced-from-host-os"),
@@ -610,7 +592,6 @@ func TestHostOSClipboardWatcherAutoSyncAndSensitiveFilter(t *testing.T) {
 		t.Fatal("timed out waiting for auto-watched Host OS clipboard push")
 	}
 
-	// 3. Duplicate echo suppressed by LoopGuard.
 	watchSyncer.ch <- clipboard.Item{
 		MIMEType: "text/plain",
 		Data:     []byte("auto-synced-from-host-os"),

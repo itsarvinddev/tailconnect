@@ -69,7 +69,6 @@ func (n *fakeTailnetProxyNode) DialContext(ctx context.Context, network, addr st
 }
 
 func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
-	// 1. Simulate a peer's :443 listener closing immediately during ACME cold start (EOF).
 	eofLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen eof: %v", err)
@@ -85,7 +84,6 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 		}
 	}()
 
-	// 2. Simulate the peer's WireGuard :80 HTTP listener serving TailConnect /api/.
 	plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/health":
@@ -115,8 +113,6 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 	})
 	defer func() { _ = srv.Close() }()
 
-	// 3. POST /api/remote/https/tailassist-1.../api/rooms/rm_1/join should fall
-	// back to WireGuard :80 and preserve the JSON request body intact.
 	payload := `{"pin":"015581","display_name":"Arvind"}`
 	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/remote/https/tailassist-1.tailabc123.ts.net:443/api/rooms/rm_1/join", bytes.NewBufferString(payload))
 	req.RemoteAddr = "127.0.0.1:51234"
@@ -136,7 +132,6 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 		t.Fatalf("expected 1 tls dial + 1 http fallback dial, got tls=%d http=%d", node.tlsDials.Load(), node.httpDials.Load())
 	}
 
-	// 4. Subsequent request within TTL skips the failing :443 attempt immediately.
 	req2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7443/api/remote/https/tailassist-1.tailabc123.ts.net/api/health", nil)
 	req2.RemoteAddr = "127.0.0.1:51235"
 	req2 = ownerFixture(req2)
@@ -149,7 +144,6 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 		t.Fatalf("expected cached fallback to skip :443 dial, got tlsDials=%d", node.tlsDials.Load())
 	}
 
-	// 5. Probe with explicit https:// tailnet URL also falls back to http :80.
 	probeReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7443/api/remote/probe?target=https://tailassist-1.tailabc123.ts.net", nil)
 	probeReq.RemoteAddr = "127.0.0.1:51236"
 	probeReq = ownerFixture(probeReq)
@@ -176,7 +170,6 @@ func TestTeamViewerDirectConnectAndJoinByPIN(t *testing.T) {
 	})
 	defer func() { _ = srv.Close() }()
 
-	// 1. Direct connect from an unverified non-loopback caller must be rejected (403).
 	unauthReq := httptest.NewRequest(http.MethodPost, "/api/connect-request", bytes.NewBufferString(`{"display_name":"Stranger"}`))
 	unauthReq.RemoteAddr = "198.51.100.25:43210"
 	unauthRec := httptest.NewRecorder()
@@ -185,8 +178,6 @@ func TestTeamViewerDirectConnectAndJoinByPIN(t *testing.T) {
 		t.Fatalf("expected 403 for unverified direct connect, got %d: %s", unauthRec.Code, unauthRec.Body.String())
 	}
 
-	// 2. Direct connect from loopback (or WhoIs-verified tailnet peer) auto-creates
-	// a private_tailnet room and enqueues a pending approval request for the host.
 	connReq := httptest.NewRequest(http.MethodPost, "/api/connect-request", bytes.NewBufferString(`{"display_name":"MacBook"}`))
 	connReq.RemoteAddr = "127.0.0.1:43211"
 	connReq = ownerFixture(connReq)
@@ -211,7 +202,6 @@ func TestTeamViewerDirectConnectAndJoinByPIN(t *testing.T) {
 		t.Fatalf("unexpected direct connect response: %+v", connResp)
 	}
 
-	// 3a. Anonymous internet caller cannot discover a private_tailnet room via join-by-pin (401).
 	pinBody := `{"pin":"` + connResp.PIN + `","display_name":"Stranger"}`
 	anonReq := httptest.NewRequest(http.MethodPost, "/api/rooms/join-by-pin", bytes.NewBufferString(pinBody))
 	anonReq.RemoteAddr = "198.51.100.26:43212"
@@ -221,7 +211,6 @@ func TestTeamViewerDirectConnectAndJoinByPIN(t *testing.T) {
 		t.Fatalf("expected 401 for anonymous join-by-pin against private_tailnet room, got %d: %s", anonRec.Code, anonRec.Body.String())
 	}
 
-	// 3b. Loopback / verified tailnet caller CAN join the private_tailnet room by PIN.
 	localPinReq := httptest.NewRequest(http.MethodPost, "/api/rooms/join-by-pin", bytes.NewBufferString(`{"pin":"`+connResp.PIN+`","display_name":"iPad"}`))
 	localPinReq.RemoteAddr = "127.0.0.1:43212"
 	localPinReq = ownerFixture(localPinReq)
@@ -241,7 +230,6 @@ func TestTeamViewerDirectConnectAndJoinByPIN(t *testing.T) {
 		t.Fatalf("join-by-pin returned mismatched room/token: %+v vs %+v", pinResp, connResp)
 	}
 
-	// 3c. Once upgraded to guest_funnel, an external internet caller CAN join by PIN.
 	if _, err := mgr.SetRoomMode(connResp.RoomID, "guest_funnel"); err != nil {
 		t.Fatalf("SetRoomMode guest_funnel: %v", err)
 	}
@@ -265,19 +253,14 @@ func TestShouldDialViaTsnetDistinguishesOwnTailnetSharedPeersAndCrossAccountFunn
 
 	ctx := t.Context()
 
-	// 1. Known peer in Peers() (same tailnet or Tailscale Shared Device) uses tsnet.
 	if useTsnet, dialIP, _ := srv.shouldDialViaTsnet(ctx, "tailassist-1.tailabc123.ts.net", "tailassist-1.tailabc123.ts.net"); !useTsnet || dialIP != "100.64.1.53" {
 		t.Fatalf("expected known peer to dial via tsnet IP 100.64.1.53, got useTsnet=%v dialIP=%q", useTsnet, dialIP)
 	}
 
-	// 2. Unlisted machine on our OWN tailnet suffix still uses tsnet.
 	if useTsnet, _, _ := srv.shouldDialViaTsnet(ctx, "fresh-node.tailabc123.ts.net", "fresh-node.tailabc123.ts.net"); !useTsnet {
 		t.Fatal("expected machine on own tailnet suffix to dial via tsnet")
 	}
 
-	// 3. Same-tailnet peer on :8443 dials directly over tsnet WireGuard (avoiding
-	// public Funnel cloud detour on LAN/same-tailnet transfers), while foreign
-	// :8443 Funnel hosts and :10000 TURN endpoints stay on public HTTPS/TLS.
 	if useTsnet, dialIP, _ := srv.shouldDialViaTsnet(ctx, "tailassist-1.tailabc123.ts.net:8443", "tailassist-1.tailabc123.ts.net"); !useTsnet || dialIP != "100.64.1.53" {
 		t.Fatalf("expected own-tailnet :8443 peer to stay on direct tsnet IP 100.64.1.53, got useTsnet=%v dialIP=%q", useTsnet, dialIP)
 	}
@@ -291,12 +274,10 @@ func TestShouldDialViaTsnetDistinguishesOwnTailnetSharedPeersAndCrossAccountFunn
 		t.Fatal("expected :10000 Funnel target to bypass private tsnet and use public HTTPS")
 	}
 
-	// 4. Foreign tailnet *.ts.net host NOT in Peers() dials over public HTTPS (cross-account Funnel).
 	if useTsnet, _, _ := srv.shouldDialViaTsnet(ctx, "friend.tail999abc.ts.net", "friend.tail999abc.ts.net"); useTsnet {
 		t.Fatal("expected foreign tailnet *.ts.net host not in Peers() to dial via public HTTPS")
 	}
 
-	// 5. Direct Tailscale CGNAT IP still dials over tsnet.
 	if useTsnet, dialIP, _ := srv.shouldDialViaTsnet(ctx, "100.64.1.53", "100.64.1.53"); !useTsnet || dialIP != "100.64.1.53" {
 		t.Fatalf("expected Tailscale CGNAT IP to dial via tsnet, got useTsnet=%v dialIP=%q", useTsnet, dialIP)
 	}

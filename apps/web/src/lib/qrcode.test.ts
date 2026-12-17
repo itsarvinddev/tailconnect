@@ -19,12 +19,10 @@ describe('clean-room ISO/IEC 18004 QR generator', () => {
     assertFinderPattern(m, 0, 0);
     assertFinderPattern(m, 0, 14);
     assertFinderPattern(m, 14, 0);
-    // Timing patterns
     for (let i = 8; i < 13; i++) {
       expect(m[6][i]).toBe(i % 2 === 0);
       expect(m[i][6]).toBe(i % 2 === 0);
     }
-    // Mandatory dark module at (4*v + 9, 8) = (13, 8)
     expect(m[13][8]).toBe(true);
   });
 
@@ -51,8 +49,8 @@ describe('clean-room ISO/IEC 18004 QR generator', () => {
   test('handles long Version 10 payload and rejects oversize input', () => {
     const longPayload = `https://tailassist.tailabc123.ts.net/?room=rm_1234&pad=${'a'.repeat(200)}`;
     const m = generateQRMatrix(longPayload);
-    expect(m.length).toBe(57); // Version 10 = 17 + 4*10
-    expect(m[49][8]).toBe(true); // 4*10 + 9 = 49
+    expect(m.length).toBe(57);
+    expect(m[49][8]).toBe(true);
 
     expect(() => generateQRMatrix('x'.repeat(300))).toThrow();
   });
@@ -60,10 +58,9 @@ describe('clean-room ISO/IEC 18004 QR generator', () => {
   test('round-trip decodes format strips and byte-mode payload from Version 1 matrix', () => {
     const text = 'http://100.64.2.76';
     const m = generateQRMatrix(text);
-    const n = m.length; // 21 (Version 1-L, 19 data bytes + 7 EC bytes, 17-byte capacity -> Version 2 = 25x25)
+    const n = m.length;
     expect(n).toBe(25);
 
-    // Read Copy 1 format bits (bits 0..14)
     let fmt1 = 0;
     for (let i = 0; i < 15; i++) {
       let bit = false;
@@ -72,26 +69,22 @@ describe('clean-room ISO/IEC 18004 QR generator', () => {
       else bit = m[8][14 - i + (i >= 9 ? 0 : 1)];
       if (bit) fmt1 |= 1 << i;
     }
-    // Read Copy 2 format bits (bits 0..14)
     let fmt2 = 0;
     for (let i = 0; i < 15; i++) {
       const bit = i < 8 ? m[8][n - 1 - i] : m[n - 15 + i][8];
       if (bit) fmt2 |= 1 << i;
     }
-    // Both format copies MUST match identically
     expect(fmt1).toBe(fmt2);
 
     const unmaskedFmt = fmt1 ^ 0x5412;
     const ecLevel = (unmaskedFmt >>> 13) & 0b11;
     const mask = (unmaskedFmt >>> 10) & 0b111;
-    expect(ecLevel).toBe(0b01); // Level L
+    expect(ecLevel).toBe(0b01);
 
-    // Verify Version 2 alignment pattern at (18, 18)
     expect(m[18][18]).toBe(true);
     expect(m[17][18]).toBe(false);
     expect(m[16][18]).toBe(true);
 
-    // Reconstruct reserved mask for Version 2 (25x25) and decode zigzag byte stream
     const isReserved = (r: number, c: number): boolean => {
       if (r <= 8 && c <= 8) return true;
       if (r <= 8 && c >= n - 8) return true;
@@ -143,7 +136,7 @@ describe('clean-room ISO/IEC 18004 QR generator', () => {
       return v;
     };
 
-    expect(readBits(0, 4)).toBe(0b0100); // Byte mode
+    expect(readBits(0, 4)).toBe(0b0100);
     const len = readBits(4, 8);
     expect(len).toBe(text.length);
     const decodedBytes = new Uint8Array(len);

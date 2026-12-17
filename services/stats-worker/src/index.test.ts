@@ -15,10 +15,6 @@ import type {
 
 const SCHEMA_SQL = readFileSync(join(import.meta.dir, '..', 'schema.sql'), 'utf-8');
 
-/**
- * In-memory SQLite-backed D1 adapter that executes the exact schema.sql DDL
- * and SQL queries used in production Cloudflare D1.
- */
 function createSQLiteD1(): { db: D1Database; sqlite: Database } {
   const sqlite = new Database(':memory:');
   sqlite.exec(SCHEMA_SQL);
@@ -90,7 +86,6 @@ describe('stats-worker POST /v1/event & GET /public-stats.json', () => {
         opts,
       );
 
-    // Same install submits heartbeat twice on the same day -> counted once.
     const r1 = await postEvent({
       schema_version: 1,
       type: 'heartbeat',
@@ -113,7 +108,6 @@ describe('stats-worker POST /v1/event & GET /public-stats.json', () => {
     });
     expect(r2.status).toBe(202);
 
-    // Second install on macOS today.
     const r3 = await postEvent({
       schema_version: 1,
       type: 'heartbeat',
@@ -125,7 +119,6 @@ describe('stats-worker POST /v1/event & GET /public-stats.json', () => {
     });
     expect(r3.status).toBe(202);
 
-    // Third install on Windows yesterday (counts toward MAU & 30d, not today's DAU).
     const r4 = await postEvent({
       schema_version: 1,
       type: 'heartbeat',
@@ -249,7 +242,6 @@ describe('stats-worker POST /v1/event & GET /public-stats.json', () => {
         opts,
       );
 
-    // Extra PII field rejected with 400.
     const withPII = await sendRaw(
       JSON.stringify({
         schema_version: 1,
@@ -264,7 +256,6 @@ describe('stats-worker POST /v1/event & GET /public-stats.json', () => {
     );
     expect(withPII.status).toBe(400);
 
-    // Non-hex install hash rejected.
     const badHash = await sendRaw(
       JSON.stringify({
         schema_version: 1,
@@ -278,7 +269,6 @@ describe('stats-worker POST /v1/event & GET /public-stats.json', () => {
     );
     expect(badHash.status).toBe(400);
 
-    // Stale date rejected.
     const staleDate = await sendRaw(
       JSON.stringify({
         schema_version: 1,
@@ -292,7 +282,6 @@ describe('stats-worker POST /v1/event & GET /public-stats.json', () => {
     );
     expect(staleDate.status).toBe(400);
 
-    // Oversized body rejected with 413.
     const oversized = await sendRaw(`{"pad":"${'x'.repeat(3000)}"}`);
     expect(oversized.status).toBe(413);
   });
@@ -359,7 +348,6 @@ describe('stats-worker POST /v1/event & GET /public-stats.json', () => {
     expect(stats.github.total_downloads).toBe(1700);
     expect(stats.github.synced_at).toBe(FIXED_NOW.toISOString());
 
-    // Shields.io endpoint badge routes reflect live aggregated metrics cleanly.
     const downloadsBadge = await handleRequest(
       new Request('https://stats.tailassist.dev/badge/downloads.json'),
       env,
@@ -421,5 +409,64 @@ describe('stats-worker POST /v1/event & GET /public-stats.json', () => {
       { now: () => FIXED_NOW },
     );
     expect(unknownBadge.status).toBe(404);
+  });
+
+  test('enforces zero-PII schema columns and never reads IP or geo request metadata', async () => {
+    const { db, sqlite } = createSQLiteD1();
+    const expectedColumns: Record<string, string[]> = {
+      active_installs: ['day', 'month', 'install_hash', 'os', 'arch', 'app_version'],
+      counters: ['day', 'metric', 'count'],
+      github_snapshot: [
+        'id',
+        'repo',
+        'stars',
+        'forks',
+        'latest_version',
+        'total_release_downloads',
+        'package_downloads_json',
+        'synced_at',
+      ],
+    };
+    const tables = sqlite
+      .query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+      .all() as Array<{ name: string }>;
+    expect(tables.map((t) => t.name).sort()).toEqual(Object.keys(expectedColumns).sort());
+    for (const [table, allowed] of Object.entries(expectedColumns)) {
+      const cols = sqlite.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+      expect(cols.map((c) => c.name)).toEqual(allowed);
+    }
+
+    const req = new Request('https://stats.tailassist.dev/v1/event', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '203.0.113.42',
+        'X-Forwarded-For': '203.0.113.42',
+      },
+      body: JSON.stringify({
+        schema_version: 1,
+        type: 'heartbeat',
+        install_hash: HASH_A,
+        os: 'linux',
+        arch: 'amd64',
+        app_version: '0.1.0',
+        day: '2026-12-09',
+      }),
+    });
+    const origGet = req.headers.get.bind(req.headers);
+    req.headers.get = (name: string) => {
+      if (/^(cf-connecting-ip|x-forwarded-for|x-real-ip)$/i.test(name)) {
+        throw new Error(`forbidden PII header read: ${name}`);
+      }
+      return origGet(name);
+    };
+    Object.defineProperty(req, 'cf', {
+      get() {
+        throw new Error('forbidden request.cf geo metadata read');
+      },
+    });
+
+    const res = await handleRequest(req, { DB: db }, undefined, { now: () => FIXED_NOW });
+    expect(res.status).toBe(202);
   });
 });

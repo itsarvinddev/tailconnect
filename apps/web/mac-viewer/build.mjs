@@ -1,5 +1,3 @@
-// Keep the complete client outside Vite's SPA output. Nothing under this
-// directory is served by the normal dashboard, remote proxy or guest server.
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,15 +22,13 @@ const notices = [
   ...(await Promise.all(files.map(upstream))),
 ].join('\n');
 
-// Reuse the upstream account dialog with its upstream event handlers. Omit
-// the general-purpose connection picker, settings, clipboard and power UI.
 const source = await upstream('vnc.html');
 const panel = source.match(/<div id="noVNC_credentials_dlg"[\s\S]*?<\/form><\/div>/)?.[0];
 if (!panel?.includes('noVNC_credentials_button')) {
   throw new Error('Review the noVNC account dialog before upgrading');
 }
 const html = (await readFile(resolve(here, 'frame.html'), 'utf8')).replace(
-  '<!-- noVNC panel -->',
+  '__NOVNC_PANEL__',
   panel
     .replace('<form>', '<form autocomplete="off" spellcheck="false" autocapitalize="none">')
     .replace('Credentials', 'Sign in to your Mac')

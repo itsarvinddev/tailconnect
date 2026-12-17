@@ -76,9 +76,6 @@ func (s *Server) handleGetRoom(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, protocol.CreateRoomResponse{Room: room})
 }
 
-// handleGetRoomInfo returns sanitized room metadata (title, host_name,
-// require_pin) plus Tailscale WhoIs caller identity so known Tailscale users
-// skip redundant name prompts and open meetings skip the 6-digit code screen.
 func (s *Server) handleGetRoomInfo(w http.ResponseWriter, r *http.Request) {
 	roomID := r.PathValue("id")
 	room, _, err := s.manager.lookupRoomMember(roomID, "")
@@ -165,8 +162,6 @@ func (s *Server) handleCloseRoom(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, protocol.CreateRoomResponse{Room: room})
 }
 
-// expireRooms also tears down idle sessions. Approval checks reject new
-// messages at the deadline, independent of the periodic cleanup interval.
 func (s *Server) expireRooms(ctx context.Context) {
 	for _, id := range s.manager.expiredRoomIDs() {
 		_, _ = s.closeRoom(ctx, id, "Room expired")
@@ -272,9 +267,6 @@ func (s *Server) finishRoomClose(ctx context.Context, room protocol.Room, summar
 	}
 }
 
-// notifyRoomClosed broadcasts a room_closed notification over both WebRTC
-// control DataChannels and signaling WebSockets right before closing room sockets,
-// so all joined participants transition cleanly with a closing countdown.
 func (s *Server) notifyRoomClosed(ctx context.Context, roomID, reason string) {
 	s.forgetRoomParticipantSessions(roomID)
 	now := time.Now().UTC()
@@ -321,9 +313,6 @@ func (s *Server) handleLeaveRoom(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"left": true})
 }
 
-// removeDepartedParticipant removes a participant who explicitly left or whose
-// connection did not return after the reconnect grace period, immediately
-// updating active member lists, Meet avatar grids, SFU tracks, and input grants.
 func (s *Server) removeDepartedParticipant(ctx context.Context, roomID, participantID, reason string) {
 	if roomID == "" || participantID == "" || participantID == hostParticipantID {
 		return
@@ -365,8 +354,6 @@ func (s *Server) finishParticipantDeparture(ctx context.Context, roomID string, 
 	}
 }
 
-// ReleaseAll is machine-wide. A pending or view-only disconnect must not
-// release keys held by a controller elsewhere.
 func (s *Server) revokeParticipantInput(ctx context.Context, participantID string) {
 	hadControl := s.inputGuard.CanInject(participantID)
 	s.inputGuard.Revoke(participantID)
@@ -404,14 +391,10 @@ func (s *Server) handleApproveParticipant(w http.ResponseWriter, r *http.Request
 	if !allowed {
 		return
 	}
-	var demoted bool
-	participant, err := s.manager.approveParticipant(roomID, req, s.explicitControlChange(req.GrantInput, owner, &demoted))
+	participant, err := s.approveParticipantWithControl(r.Context(), roomID, req, owner)
 	if err != nil {
 		writeManagerError(w, err)
 		return
-	}
-	if demoted {
-		s.releaseInjectorIfIdle(context.WithoutCancel(r.Context()))
 	}
 	s.notifyApprovalChange(roomID, participant, "")
 	s.syncHostOverlayHUD()
@@ -471,19 +454,10 @@ func (s *Server) handleRevokeParticipant(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var hadControl bool
-	participant, wasApproved, err := s.manager.revokeParticipant(roomID, req, func(id string) {
-		hadControl = s.inputGuard.CanInject(id)
-		s.inputGuard.Revoke(id)
-	})
+	participant, wasApproved, err := s.revokeParticipantWithControl(r.Context(), roomID, req)
 	if err != nil {
 		writeManagerError(w, err)
 		return
-	}
-	if hadControl {
-		// The release must finish even if the caller hangs up right after
-		// sending the revoke.
-		s.releaseInjectorIfIdle(context.WithoutCancel(r.Context()))
 	}
 	if s.rtc != nil {
 		s.rtc.RemovePeer(roomID, participant.ID)

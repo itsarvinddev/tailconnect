@@ -21,17 +21,17 @@ import (
 )
 
 const (
-	portalDest             = "org.freedesktop.portal.Desktop"
-	portalObjectPath       = dbus.ObjectPath("/org/freedesktop/portal/desktop")
-	portalScreenCastIface  = "org.freedesktop.portal.ScreenCast"
-	portalRequestIface     = "org.freedesktop.portal.Request"
-	portalSessionIface     = "org.freedesktop.portal.Session"
-	portalSourceMonitor    = uint32(1)
-	portalSourceWindow     = uint32(2)
-	portalCursorHidden     = uint32(1)
-	portalCursorEmbedded   = uint32(2)
-	portalPersistUntilExit = uint32(2)
-	portalStartTimeout     = 60 * time.Second
+	portalDest                = "org.freedesktop.portal.Desktop"
+	portalObjectPath          = dbus.ObjectPath("/org/freedesktop/portal/desktop")
+	portalScreenCastIface     = "org.freedesktop.portal.ScreenCast"
+	portalRequestIface        = "org.freedesktop.portal.Request"
+	portalSessionIface        = "org.freedesktop.portal.Session"
+	portalSourceMonitor       = uint32(1)
+	portalSourceWindow        = uint32(2)
+	portalCursorHidden        = uint32(1)
+	portalCursorEmbedded      = uint32(2)
+	portalPersistUntilRevoked = uint32(2)
+	portalStartTimeout        = 60 * time.Second
 
 	mutterDisplayDest  = "org.gnome.Mutter.DisplayConfig"
 	mutterDisplayPath  = dbus.ObjectPath("/org/gnome/Mutter/DisplayConfig")
@@ -57,8 +57,6 @@ func waylandRestoreTokenPath() string {
 	return filepath.Join(cfgDir, "tailassist", "wayland_screencast_token")
 }
 
-// waylandRestoreTokenPathFor keeps one token per source kind, so sharing a
-// virtual monitor never invalidates the token for the real monitor.
 func waylandRestoreTokenPathFor(key string) string {
 	p := waylandRestoreTokenPath()
 	if p == "" || key == "" || key == waylandTokenMonitor {
@@ -108,15 +106,12 @@ func buildPortalSelectSourceOptsFor(selectToken, restoreToken string, showCursor
 	if !showCursor {
 		cursorMode = portalCursorHidden
 	}
-	// Request one MONITOR (full screen) or VIRTUAL source and persist_mode=2 (persist until
-	// explicitly revoked) so direct remote access and subsequent sessions share
-	// the full display immediately without re-prompting the ScreenCast chooser.
 	selectOpts := map[string]dbus.Variant{
 		"handle_token": dbus.MakeVariant(selectToken),
 		"types":        dbus.MakeVariant(sourceType),
 		"multiple":     dbus.MakeVariant(false),
 		"cursor_mode":  dbus.MakeVariant(cursorMode),
-		"persist_mode": dbus.MakeVariant(portalPersistUntilExit),
+		"persist_mode": dbus.MakeVariant(portalPersistUntilRevoked),
 	}
 	if tok := strings.TrimSpace(restoreToken); tok != "" {
 		selectOpts["restore_token"] = dbus.MakeVariant(tok)
@@ -142,9 +137,6 @@ var (
 	waylandVAAPIHEVCOK bool
 )
 
-// waylandFFmpegVAAPIReady probes once whether /dev/dri/renderD128 and ffmpeg
-// support live hardware VA-API encoding for H.264 Constrained Baseline and
-// HEVC Main (8-bit SDR).
 func waylandFFmpegVAAPIReady() (ffmpegPath string, hasH264, hasHEVC bool) {
 	waylandVAAPIOnce.Do(func() {
 		f, err := os.OpenFile("/dev/dri/renderD128", os.O_RDWR, 0)
@@ -185,9 +177,6 @@ func verifyVAAPIH264Encoder(ctx context.Context, ffmpegPath string) error {
 	return nil
 }
 
-// waylandGLReady reports whether GStreamer's OpenGL DMABuf plugins are installed
-// so Wayland PipeWire streams can scale & convert BGRA->I420 directly on the GPU
-// (zero GNOME Shell glReadPixels stall, 9x lower PCIe copy, 120fps capable).
 func waylandGLReady() bool {
 	waylandGLOnce.Do(func() {
 		gstInspect, err := exec.LookPath("gst-inspect-1.0")
@@ -207,10 +196,6 @@ func waylandGLReady() bool {
 	return waylandGLOK
 }
 
-// waylandPyGstReady reports whether Python 3 with GObject Introspection GStreamer
-// bindings (gi.repository.Gst) is available so TailConnect can send live in-place
-// GstForceKeyUnit (PLI IDR recovery) and dynamic bitrate/FPS tuning over stdin
-// without restarting PipeWire capture.
 func waylandPyGstReady() (string, bool) {
 	waylandPyGstOnce.Do(func() {
 		pyPath, err := exec.LookPath("python3")
@@ -237,8 +222,7 @@ func waylandPyGstReady() (string, bool) {
 var waylandPyGstVideoOnce sync.Once
 var waylandPyGstVideoOK bool
 
-// Raw NV12 may have padded rows; GstVideo supplies the actual plane layout.
-// Keep this optional requirement separate from the established encoded appsink.
+// Raw NV12 surfaces may have padded row strides, so GstVideo is required to read plane offsets and strides.
 func waylandPyGstVideoReady() bool {
 	waylandPyGstVideoOnce.Do(func() {
 		py, ok := waylandPyGstReady()
@@ -252,15 +236,12 @@ func waylandPyGstVideoReady() bool {
 	return waylandPyGstVideoOK
 }
 
-// Both appsink runners pace before scaling and encoding. Keep a deadline
-// across frames so e.g. a 24 Hz source can deliver 15 fps instead of 12.
 const waylandPacerScript = `
 def configure_pacing(pipe):
     src = pipe.get_by_name("src")
     if src is None:
         return
-    # XDG portal timestamps can jump from zero to absolute system uptime.
-    # A playback clock would wait for hours. This probe already paces capture.
+    # xdg-desktop-portal timestamps can jump from zero to system uptime, so disable the GStreamer pipeline clock and pace frames in the pad probe.
     if src.get_property("fd") >= 0:
         pipe.use_clock(None)
     pad = src.get_static_pad("src")
@@ -271,8 +252,6 @@ def configure_pacing(pipe):
         nonlocal last_slot
         now = time.monotonic_ns()
         period = 1_000_000_000 // max(target_fps[0], 1)
-        # Tolerate small timer jitter. After a pause discard missed slots
-        # so a burst cannot make up for a long idle period.
         if last_slot is None or now - last_slot >= 2 * period:
             last_slot = now
         elif now + min(period // 8, 2_000_000) < last_slot + period:
@@ -283,20 +262,13 @@ def configure_pacing(pipe):
     pad.add_probe(Gst.PadProbeType.BUFFER, on_src_buf)
 `
 
-// linuxGstRunnerScript runs a GStreamer pipeline via gi.repository.Gst, pulling
-// complete Access Units directly from appsink (zero H264Reader 1-frame stall)
-// and streaming 13-byte length-prefixed packets to stdout while accepting live
-// "keyframe", "tune <fps> <kbps>", and "stop" commands on stdin. If an optional
-// CPU fallback pipeline is provided in sys.argv[2] and the primary GL DMABuf
-// pipeline errors before the first frame, it fails over transparently.
 const linuxGstRunnerScript = waylandPacerScript + `
 import os, signal, struct, sys, threading, time
 import gi
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst, GLib
 
-# Claim fd 1 exclusively for binary framed video packets and redirect stdout
-# to stderr so Mesa/GL/GStreamer log lines can never corrupt framing.
+# Mesa and GStreamer can log to fd 1, so dup the output pipe and redirect stdout to stderr to protect binary framing.
 out_fd = os.dup(1)
 os.dup2(2, 1)
 sys.stdout = sys.stderr
@@ -323,8 +295,6 @@ def x264_scaled_kbps(kbps, fps):
     return max(300, int(kbps))
 
 def write_frame(fd, header, data):
-    # Keep the mapped payload separate from its small wire header. A full
-    # pipe can return a short write even in the middle of the header.
     pending = [memoryview(header), data]
     while pending:
         n = os.writev(fd, pending)
@@ -430,7 +400,7 @@ def run_pipeline(desc):
     try:
         pipe = Gst.parse_launch(desc)
     except GLib.Error:
-        return 0  # e.g. missing GL plugin, try the CPU pipeline
+        return 0
     configure_pacing(pipe)
     sink = pipe.get_by_name("sink")
     bus = pipe.get_bus()
@@ -495,14 +465,6 @@ finally:
         pass
 `
 
-// linuxVAAPIRunnerScript converts Wayland PipeWire frames with GStreamer via
-// GStreamer (glupload -> [glcolorscale] -> glcolorconvert -> NV12 -> gldownload)
-// and pipes tightly packed NV12 frames into hardware ffmpeg VA-API (h264_vaapi
-// Baseline or hevc_vaapi Main BT.709). Frames cross a CPU pipe before upload;
-// this path does not claim zero-copy operation or HDR source preservation. Raw Annex-B frames stream directly to fd 1 for
-// Go's H264Reader/H265Reader while live "tune <fps> <kbps>" updates source-pad
-// pacing immediately and swaps only the lightweight ffmpeg encoder on large
-// bitrate shifts without ever restarting PipeWire.
 const linuxVAAPIRunnerScript = waylandPacerScript + `
 import os, signal, subprocess, sys, threading, time
 import gi
@@ -518,7 +480,7 @@ Gst.init(None)
 primary_desc = sys.argv[1]
 fallback_desc = sys.argv[2] if len(sys.argv) > 2 else ""
 ffmpeg_bin = sys.argv[3]
-codec_mode = sys.argv[4]   # "h264" | "h265"; source buffers are SDR NV12
+codec_mode = sys.argv[4]
 out_w = int(sys.argv[5])
 out_h = int(sys.argv[6])
 initial_fps = max(5, min(120, int(sys.argv[7])))
@@ -542,8 +504,7 @@ def build_ffmpeg_cmd(fps, kbps):
     key_int = min(max(fps // 2, 15), 30)
     cmd = [
         ffmpeg_bin, "-hide_banner", "-loglevel", "error",
-        # Raw NV12 has fixed framing. nobuffer discards the first frame
-        # consumed by FFmpeg probing on every encoder restart.
+        # FFmpeg -fflags nobuffer discards the first rawvideo frame while probing on each encoder restart.
         "-flags", "low_delay",
         "-vaapi_device", "/dev/dri/renderD128",
         "-f", "rawvideo", "-pix_fmt", "nv12",
@@ -572,8 +533,7 @@ def stop_encoder_locked():
     encoder_proc[0] = None
     if proc is None:
         return
-    # Flush and close stdin cleanly so ffmpeg drains its current Access Unit
-    # and exits naturally on EOF without truncating an Annex-B NAL mid-packet.
+    # Flush and close stdin so FFmpeg drains its current Annex-B access unit cleanly on EOF instead of truncating a NAL.
     try:
         if proc.stdin:
             proc.stdin.flush()
@@ -647,8 +607,6 @@ def stdin_loop():
         elif line == "keyframe":
             now_ns = time.monotonic_ns()
             with state_lock:
-                # Rate-limit clean encoder restarts; short GOP (-g <= 30) emits
-                # frequent natural IDRs without restarting ffmpeg on every PLI.
                 if now_ns - last_restart_ns[0] >= 1_000_000_000:
                     encoder_restart_needed[0] = True
         elif line == "stop":
@@ -686,8 +644,6 @@ def tightly_packed_nv12(sample, buf, data):
         raise ValueError("truncated or overlapping NV12 planes")
     if int(strides[0]) == out_w and int(strides[1]) == out_w and int(offsets[0]) == 0 and int(offsets[1]) == out_w * out_h:
         return view[:expected_nv12_bytes]
-    # Frames are written synchronously on this thread. Reuse one buffer for
-    # padded surfaces and avoid allocating one temporary bytearray per row.
     if packed_scratch is None:
         packed_scratch = memoryview(bytearray(expected_nv12_bytes))
     packed = packed_scratch
@@ -706,7 +662,7 @@ def run_pipeline(desc):
     try:
         pipe = Gst.parse_launch(desc)
     except GLib.Error:
-        return 0  # e.g. missing GL plugin, try the CPU pipeline
+        return 0
     configure_pacing(pipe)
     sink = pipe.get_by_name("sink")
     bus = pipe.get_bus()
@@ -771,8 +727,6 @@ finally:
         pass
 `
 
-// buildWaylandVAAPICapturePipelines builds GL or CPU conversion pipelines that feed
-// tightly packed NV12 frames into hardware ffmpeg VA-API encoding.
 func buildWaylandVAAPICapturePipelines(nodeID uint32, pipewireFD, fps, srcW, srcH, maxW, maxH int, fresh bool) (primary, fallback string, outW, outH int) {
 	if fps <= 0 {
 		fps = 60
@@ -781,7 +735,7 @@ func buildWaylandVAAPICapturePipelines(nodeID uint32, pipewireFD, fps, srcW, src
 		fps = 120
 	}
 	if maxW <= 0 || maxH <= 0 {
-		maxW, maxH = 3840, 2160
+		maxW, maxH = defaultMaxCaptureWidth, defaultMaxCaptureHeight
 	}
 	if srcW <= 0 || srcH <= 0 {
 		srcW, srcH = 1920, 1080
@@ -797,13 +751,11 @@ func buildWaylandVAAPICapturePipelines(nodeID uint32, pipewireFD, fps, srcW, src
 		prefix, outW, outH, sinkSuffix,
 	)
 	if pipewireFD >= 0 {
-		// An XDG portal may close its remote on failed GL negotiation.
-		// Use the compatible system-memory path on this single-use fd.
+		// A portal PipeWire remote FD may close on failed GL negotiation, so use system-memory scaling on single-use portal FDs.
 		return fallback, "", outW, outH
 	}
 
 	if outW == (srcW&^1) && outH == (srcH&^1) {
-		// Native 1:1 resolution: skip glcolorscale completely for minimum GPU latency.
 		primary = fmt.Sprintf(
 			"%s glupload ! glcolorconvert ! video/x-raw(memory:GLMemory),format=NV12,width=%d,height=%d ! gldownload ! %s",
 			prefix, outW, outH, sinkSuffix,
@@ -824,9 +776,6 @@ func buildWaylandGstPipelineString(gstArgs []string) string {
 	return strings.Join(gstArgs, " ")
 }
 
-// buildWaylandAppsinkPipelineString converts a gst-launch pipeline ending in
-// `fdsink name=sink fd=1 sync=false` (and for VP8, `avmux_ivf !`) into an
-// appsink pipeline for framed Access Unit delivery.
 func buildWaylandAppsinkPipelineString(gstArgs []string) string {
 	cleaned := make([]string, 0, len(gstArgs))
 	start := 0
@@ -836,7 +785,6 @@ func buildWaylandAppsinkPipelineString(gstArgs []string) string {
 	for i := start; i < len(gstArgs); i++ {
 		tok := gstArgs[i]
 		if tok == "avmux_ivf" {
-			// Drop `avmux_ivf !` so appsink receives raw VP8 frames directly.
 			if i+1 < len(gstArgs) && gstArgs[i+1] == "!" {
 				i++
 			}
@@ -851,15 +799,15 @@ func buildWaylandAppsinkPipelineString(gstArgs []string) string {
 	return strings.Join(cleaned, " ")
 }
 
-// x264ScaledKbps compensates for x264enc assuming 25 fps when Wayland PipeWire
-// negotiates variable framerate=(fraction)0/1. Scaling by 25/fps prevents
-// 60-120fps streams from bursting 2.4x-4.8x over the target bitrate.
+const x264AssumedVariableFPS = 25
+
+// x264enc assumes 25 fps when PipeWire negotiates variable framerate 0/1, so scale bitrate by 25/fps to prevent bursting.
 func x264ScaledKbps(bitrateKbps, fps int) int {
 	if bitrateKbps <= 0 {
 		bitrateKbps = 6000
 	}
-	if fps > 25 {
-		scaled := int(float64(bitrateKbps)*25.0/float64(fps) + 0.5)
+	if fps > x264AssumedVariableFPS {
+		scaled := int(float64(bitrateKbps)*float64(x264AssumedVariableFPS)/float64(fps) + 0.5)
 		if scaled < 300 {
 			return 300
 		}
@@ -882,8 +830,6 @@ func waylandKeepaliveMs(fps int) int {
 	return ms
 }
 
-// waylandPipeWireReady reports whether gst-launch-1.0 and the PipeWire + VP8 +
-// IVF GStreamer plugins required for native Wayland capture are installed.
 func waylandPipeWireReady() (string, bool) {
 	waylandToolsOnce.Do(func() {
 		gstLaunch, err := exec.LookPath("gst-launch-1.0")
@@ -908,9 +854,6 @@ func waylandPipeWireReady() (string, bool) {
 	return waylandGstPath, waylandToolsOK
 }
 
-// waylandPortalSession holds an active Wayland ScreenCast session (either a
-// direct zero-dialog GNOME Mutter ScreenCast session or an XDG Desktop Portal
-// ScreenCast session) and any PipeWire remote FD returned by the portal.
 type waylandPortalSession struct {
 	conn          *dbus.Conn
 	sessionHandle dbus.ObjectPath
@@ -922,8 +865,6 @@ type waylandPortalSession struct {
 	height        int
 }
 
-// Close closes the D-Bus ScreenCast session (clearing the OS screen-sharing
-// indicator) and releases the D-Bus connection.
 func (s *waylandPortalSession) Close() {
 	if s == nil {
 		return
@@ -1052,7 +993,6 @@ func parseMutterDisplays(monitors []mutterMonitor, logical []mutterLogicalMonito
 		})
 	}
 
-	// Put primary logical monitor first so display-0 always maps to the primary screen.
 	for _, lm := range logical {
 		if lm.Primary && len(lm.Monitors) > 0 {
 			addConnector(lm.Monitors[0].Connector, int(lm.X), int(lm.Y), lm.Scale, true)
@@ -1134,10 +1074,6 @@ func selectMutterConnector(entries []mutterDisplayEntry, displayID string) strin
 	return entries[0].Connector
 }
 
-// openMutterScreenCast opens a zero-dialog GNOME Mutter full-screen ScreenCast
-// stream over the user's session D-Bus directly on the target monitor. On
-// non-GNOME Wayland compositors (KDE, Sway, Hyprland) or restricted sandboxes
-// this returns an error so the caller falls back cleanly to XDG Desktop Portal.
 func openMutterScreenCast(ctx context.Context, displayID string, showCursor bool) (*waylandPortalSession, error) {
 	mCtx, cancel := context.WithTimeout(ctx, mutterStartTimeout)
 	defer cancel()
@@ -1269,10 +1205,6 @@ func openMutterScreenCast(ctx context.Context, displayID string, showCursor bool
 	}
 }
 
-// openWaylandScreenCastPortal negotiates an XDG Desktop Portal ScreenCast
-// session over the user's D-Bus session bus, returning the PipeWire node ID,
-// open PipeWire remote FD, and a persistent restore token so subsequent
-// sessions and adaptive quality restarts skip the screen chooser dialog.
 func openWaylandScreenCastPortal(ctx context.Context, sourceType uint32, restoreToken string, showCursor bool) (*waylandPortalSession, error) {
 	pCtx, cancel := context.WithTimeout(ctx, portalStartTimeout)
 	defer cancel()
@@ -1305,7 +1237,6 @@ func openWaylandScreenCastPortal(ctx context.Context, sourceType uint32, restore
 		}
 	}
 
-	// 1. CreateSession
 	createToken := randomPortalToken("cs")
 	sessToken := randomPortalToken("sess")
 	createReqPath := portalRequestPath(sender, createToken)
@@ -1324,7 +1255,6 @@ func openWaylandScreenCastPortal(ctx context.Context, sourceType uint32, restore
 		return nil, err
 	}
 
-	// 2. SelectSources (Monitor full-screen only, cursor hidden/embedded, persist until revoked)
 	selectToken := randomPortalToken("sel")
 	selectReqPath := portalRequestPath(sender, selectToken)
 	selectOpts := buildPortalSelectSourceOptsFor(selectToken, restoreToken, showCursor, sourceType)
@@ -1335,7 +1265,6 @@ func openWaylandScreenCastPortal(ctx context.Context, sourceType uint32, restore
 		return nil, fmt.Errorf("portal SelectSources: %w", err)
 	}
 
-	// 3. Start (shows native Wayland picker unless restore_token succeeded silently)
 	startToken := randomPortalToken("st")
 	startReqPath := portalRequestPath(sender, startToken)
 	startResults, err := callPortalStep(pCtx, conn, startReqPath, func() error {
@@ -1355,7 +1284,6 @@ func openWaylandScreenCastPortal(ctx context.Context, sourceType uint32, restore
 		return nil, err
 	}
 
-	// 4. OpenPipeWireRemote -> receives UnixFD over SCM_RIGHTS
 	var unixFD dbus.UnixFD
 	if err := portalObj.CallWithContext(
 		pCtx,
@@ -1475,7 +1403,7 @@ func extractPortalStream(results map[string]dbus.Variant) (*waylandPortalSession
 	if !ok {
 		return nil, errors.New("portal Start response missing streams")
 	}
-	// XDG ScreenCast portal streams signature is a(ua{sv}) -> [][]interface{} in godbus.
+	// ScreenCast streams have D-Bus signature a(ua{sv}), which godbus decodes as [][]any.
 	list, ok := streamsVar.Value().([][]any)
 	if !ok {
 		return nil, fmt.Errorf("unexpected portal streams value type %T", streamsVar.Value())
@@ -1489,8 +1417,6 @@ func extractPortalStream(results map[string]dbus.Variant) (*waylandPortalSession
 	}
 	stream := &waylandPortalSession{nodeID: id}
 	stream.restoreToken, _ = results["restore_token"].Value().(string)
-	// Use the selected portal monitor's optional (ii) size for scaling.
-	// The host's primary monitor can have an unrelated aspect ratio.
 	if len(list[0]) > 1 {
 		props, _ := list[0][1].(map[string]dbus.Variant)
 		size, _ := props["size"].Value().([]any)
@@ -1505,9 +1431,6 @@ func extractPortalStream(results map[string]dbus.Variant) (*waylandPortalSession
 	return stream, nil
 }
 
-// clampWaylandCaptureSize scales overly wide/tall monitors (such as 3440x1440
-// ultrawides or 4K displays) down to fit within maxW x maxH while preserving
-// exact aspect ratio and even pixel dimensions for H.264/VP8 4:2:0 encoding.
 func clampWaylandCaptureSize(srcW, srcH, maxW, maxH int) (int, int) {
 	if srcW <= 0 || srcH <= 0 || maxW <= 0 || maxH <= 0 {
 		return 0, 0
@@ -1541,11 +1464,10 @@ func waylandVideoCaps(format string, gl bool, srcW, srcH, maxW, maxH int) string
 	if w, h := clampWaylandCaptureSize(srcW, srcH, maxW, maxH); w > 0 && h > 0 {
 		caps += fmt.Sprintf(",width=%d,height=%d", w, h)
 	} else if maxW >= 2 && maxH >= 2 {
-		// Portals may omit monitor size. Let videoscale choose even dimensions
-		// within the bounds after PipeWire negotiates the actual input.
 		bound := func(n int) string {
+			// GStreamer caps integer ranges require two distinct endpoints, so emit a scalar when the even bound is 2.
 			if n < 4 {
-				return "2" // A GStreamer range requires two distinct endpoints.
+				return "2"
 			}
 			return fmt.Sprintf("(int)[2,%d,2]", n&^1)
 		}
@@ -1555,7 +1477,7 @@ func waylandVideoCaps(format string, gl bool, srcW, srcH, maxW, maxH int) string
 }
 
 func resolveWaylandDims(dims []int) (srcW, srcH, maxW, maxH int) {
-	maxW, maxH = 3840, 2160
+	maxW, maxH = defaultMaxCaptureWidth, defaultMaxCaptureHeight
 	if len(dims) >= 2 {
 		srcW, srcH = dims[0], dims[1]
 	}
@@ -1619,13 +1541,11 @@ func waylandSourceArgs(nodeID uint32, pipewireFD, fps int, appsink, fresh bool) 
 	if pipewireFD >= 0 {
 		args = append(args, fmt.Sprintf("fd=%d", pipewireFD))
 		if !appsink {
-			// gst-launch cannot call use_clock(None). Prevent the portal
-			// source from waiting on timestamps that jump from 0 to uptime.
+			// gst-launch cannot call use_clock(None), so mark the portal pipewiresrc non-live to avoid stalling when timestamps jump from 0 to uptime.
 			args = append(args, "stream-properties=props,stream.is-live=(boolean)false")
 		}
 	}
-	// A suspended compositor must stop producing frames. The ordinary
-	// stream repeats idle frames for fast joins and keyframe recovery.
+	// Wayland PipeWire compositors stop emitting buffers while idle, so set keepalive-time unless fresh-only frames are requested.
 	keepalive := waylandKeepaliveMs(fps)
 	if fresh {
 		keepalive = 0
@@ -1634,8 +1554,7 @@ func waylandSourceArgs(nodeID uint32, pipewireFD, fps int, appsink, fresh bool) 
 		fmt.Sprintf("keepalive-time=%d", keepalive),
 		"!", "queue", "max-size-buffers=1", "leaky=downstream", "!")
 	if !appsink {
-		// A max-rate alone leaves variable-rate streams uncapped. Preserve
-		// DMA-BUF negotiation and bound duplication across timestamp jumps.
+		// max-rate alone leaves variable-rate PipeWire streams uncapped; explicit framerate caps with skip-to-first and max-duplication-time bound bursts across timestamp jumps.
 		args = append(args, "videorate", "skip-to-first=true", "max-duplication-time=100000000")
 		if fresh {
 			args = append(args, "drop-only=true")
@@ -1645,7 +1564,6 @@ func waylandSourceArgs(nodeID uint32, pipewireFD, fps int, appsink, fresh bool) 
 	return args
 }
 
-// buildWaylandGstArgs constructs a standalone PipeWire to VP8 IVF pipeline.
 func buildWaylandGstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int, dims ...int) []string {
 	return buildWaylandGstArgsWithGL(nodeID, pipewireFD, fps, bitrateKbps, waylandPipelineOptions{}, dims...)
 }
@@ -1693,9 +1611,6 @@ var (
 	waylandH264HW   bool
 )
 
-// waylandH264GstEncoder returns the best available GStreamer H.264 encoder
-// plugin (preferring hardware VAAPI/NVENC, falling back to x264enc) along with
-// whether it is GPU hardware-accelerated.
 func waylandH264GstEncoder() (encoder string, hardware bool) {
 	waylandH264Once.Do(func() {
 		gst, err := exec.LookPath("gst-launch-1.0")
@@ -1703,9 +1618,7 @@ func waylandH264GstEncoder() (encoder string, hardware bool) {
 			return
 		}
 		for _, name := range []string{"vah264enc", "vaapih264enc", "nvh264enc", "x264enc"} {
-			// Installed plugins may reject NV12, the baseline profile or a
-			// property on this driver. Exercise the actual encoder options
-			// once on synthetic data before selecting the live path.
+			// Installed GStreamer encoder plugins may still fail at runtime on NV12 or constrained-baseline with the host GPU driver, so probe the live options on synthetic video.
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			args := []string{"-q", "videotestsrc", "num-buffers=2", "!",
 				"video/x-raw,format=" + waylandH264Format(name) + ",width=320,height=180,framerate=30/1", "!"}
@@ -1734,9 +1647,6 @@ func waylandH264Format(name string) string {
 	}
 }
 
-// buildWaylandH264GstArgs constructs a low-latency Annex-B H.264 GStreamer
-// pipeline from a PipeWire screencast node, supporting up to 120fps via
-// dynamic videorate pacing and x264enc / hardware VAAPI/NVENC.
 func buildWaylandH264GstArgs(nodeID uint32, pipewireFD int, fps, bitrateKbps int, encName string, dims ...int) []string {
 	return buildWaylandH264GstArgsWithGL(nodeID, pipewireFD, fps, bitrateKbps, encName, waylandPipelineOptions{}, dims...)
 }
@@ -1781,8 +1691,7 @@ func appendWaylandH264Encoder(args []string, encName string, fps, bitrateKbps in
 			fmt.Sprintf("gop-size=%d", keyInt),
 		)
 	default:
-		// Parallelize slices within each access unit. Frame threading queues
-		// five more frames at threads=6, even with tune=zerolatency.
+		// In GStreamer x264enc, threads=6 without sliced-threads=true uses frame threading and queues five extra frames even with tune=zerolatency.
 		args = append(args,
 			"x264enc",
 			"name=enc",

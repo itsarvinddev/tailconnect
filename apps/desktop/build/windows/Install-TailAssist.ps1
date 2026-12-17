@@ -1,11 +1,3 @@
-<#
-.SYNOPSIS
-  Zero-UAC per-user installer/uninstaller for TailConnect on Windows.
-.EXAMPLE
-  powershell -ExecutionPolicy Bypass -File .\Install-TailAssist.ps1
-  powershell -ExecutionPolicy Bypass -File .\Install-TailAssist.ps1 -ConfigureFirewall
-  powershell -ExecutionPolicy Bypass -File .\Install-TailAssist.ps1 -Uninstall
-#>
 param(
   [switch]$Uninstall,
   [switch]$ConfigureFirewall,
@@ -19,9 +11,7 @@ $Desktop = [Environment]::GetFolderPath("Desktop")
 $StartMenuDir = Join-Path $Programs $AppName
 $DesktopExe = Join-Path $InstallDir "tailassist-desktop.exe"
 $Shell = New-Object -ComObject WScript.Shell
-# Keep the existing firewall rule identity so upgrades find the same rule.
 $FirewallRuleName = "TailConnect Direct Network & WebRTC"
-# Rule name used before the rename; removed so upgrades do not leave a duplicate.
 $LegacyFirewallRuleName = "TailAssist Direct Network & WebRTC"
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
   [Security.Principal.WindowsBuiltInRole]::Administrator
@@ -109,7 +99,7 @@ if ($IsAdmin -or $ConfigureFirewall) {
   if (-not $IsAdmin) {
     Write-Warning "Skipping Windows Defender Firewall rule setup: run Install-TailAssist.ps1 -ConfigureFirewall from an elevated (Administrator) PowerShell to allow inbound Direct Network (:7444) and WebRTC UDP."
   } else {
-    # Remove any auto-generated Windows Firewall Block rules for this binary before adding the Allow rule.
+    # Windows Firewall auto-generated Block rules override Allow rules, so remove any existing Block rules for this binary first.
     Get-NetFirewallApplicationFilter -Program $DesktopExe -ErrorAction SilentlyContinue | ForEach-Object {
       $rule = Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $_ -ErrorAction SilentlyContinue
       if ($rule -and $rule.Action -eq "Block") {

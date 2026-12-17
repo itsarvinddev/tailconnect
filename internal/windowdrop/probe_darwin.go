@@ -23,12 +23,8 @@ var errBridgeUnavailable = errors.New("native window probe unavailable")
 
 type darwinProber struct{}
 
-// NewPlatformProber returns the macOS probe, answered by the TailConnect app
-// over its private overlay socket.
 func NewPlatformProber() Prober { return darwinProber{} }
 
-// ConsoleUnlocked defers to the engine's macOS console status, which the
-// caller checks separately.
 func ConsoleUnlocked() bool { return true }
 
 func (darwinProber) Probe(ctx context.Context, p Point) (Result, error) {

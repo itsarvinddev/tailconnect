@@ -24,15 +24,15 @@ import (
 )
 
 const (
-	maxChunkUploadBytes    = 16 * 1024 * 1024 // 16 MiB per HTTP chunk
-	httpTransferBlockBytes = 128 << 10
+	maxChunkUploadBytes      = 16 * 1024 * 1024
+	httpTransferBlockBytes   = 128 << 10
+	httpDownloadBufferCap    = 2
+	httpDownloadWriteTimeout = 30 * time.Second
 )
 
-// A room read owns one block through the last Write. Keep at most 256 KiB
-// when idle, independent of the number of processors or past readers.
 type downloadBufferCache chan []byte
 
-var httpDownloadBuffers = make(downloadBufferCache, 2)
+var httpDownloadBuffers = make(downloadBufferCache, httpDownloadBufferCap)
 
 func (c downloadBufferCache) take(length int64) []byte {
 	if length < httpTransferBlockBytes {
@@ -50,8 +50,6 @@ func (c downloadBufferCache) put(buf []byte) {
 	if len(buf) != httpTransferBlockBytes || cap(buf) != httpTransferBlockBytes {
 		return
 	}
-	// Scrub the entire block before another request can borrow it, including
-	// on disconnect, digest failure or revocation after a partial final read.
 	clear(buf)
 	select {
 	case c <- buf:
@@ -118,8 +116,6 @@ func (s *Server) handleCreateTransfer(w http.ResponseWriter, r *http.Request) {
 
 	autoApproved := false
 	if tr.RoomID != "" {
-		// Room/chat transfers auto-approve immediately so neither host nor
-		// approved room participants have to click a manual "Accept File" prompt.
 		if approved, approveErr := s.files.Approve(tr.ID); approveErr == nil {
 			tr = approved
 			autoApproved = true
@@ -201,8 +197,6 @@ func (s *Server) handleCancelTransfer(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toProtocolTransfer(tr))
 }
 
-// handleUploadTransferChunk supports resumable uploads via X-Chunk-Offset or Content-Range
-// ("bytes <start>-<end>/<total>") and automatically finalizes & SHA-256 verifies on the last byte.
 func (s *Server) handleUploadTransferChunk(w http.ResponseWriter, r *http.Request) {
 	s.uploadChunk(w, r, r.PathValue("id"), "", "")
 }
@@ -256,7 +250,6 @@ func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request, id, roomID,
 		return
 	}
 
-	// Auto-finalize once exact declared byte length is reached.
 	if tr.BytesTransferred == tr.SizeBytes {
 		done, finErr := s.files.Finalize(id)
 		if finErr != nil {
@@ -274,11 +267,7 @@ func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request, id, roomID,
 	writeJSON(w, http.StatusOK, toProtocolTransfer(tr))
 }
 
-// Hold the shared payload budget only through the staged write. Delivery
-// can involve a much larger copy and must not stall the next HTTP chunk.
 func (s *Server) writeUploadPayload(w http.ResponseWriter, r *http.Request, existing files.Transfer, actor string, length, limit int64) (files.Transfer, bool) {
-	// Bound simultaneous payloads. Unknown-length requests reserve the most
-	// they can consume, and known lengths need just one exact allocation.
 	budget := length
 	if budget < 0 {
 		budget = limit
@@ -300,10 +289,6 @@ func (s *Server) writeUploadPayload(w http.ResponseWriter, r *http.Request, exis
 		writeError(w, http.StatusBadRequest, "empty_chunk", "chunk must contain data")
 		return files.Transfer{}, false
 	}
-	// A single 16 MiB turn at the 2 MiB/s floor blocks every other upload
-	// and download for eight seconds. Yield between charges during congestion
-	// while retaining one validated body and one staged write. Authorization
-	// can change during the body read or any wait.
 	for remaining := len(data); ; {
 		if r.Context().Err() != nil {
 			return files.Transfer{}, false
@@ -348,16 +333,10 @@ func (s *Server) handleFinalizeTransfer(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, toProtocolTransfer(tr))
 }
 
-// handleDownloadTransferChunk serves full file downloads (streaming directly
-// from disk with no 8 MiB cap) and resumable HTTP Range slices cleanly.
 func (s *Server) handleDownloadTransferChunk(w http.ResponseWriter, r *http.Request) {
 	s.downloadChunk(w, r, fileDownloadKey{transferID: r.PathValue("id")}, nil)
 }
 
-// Keep HTTP and RTC quotas separate so HTTP resume still works while a
-// cancelled RTC worker drains. Parallel Range reads count individually.
-// The returned count excludes this request and is only a hint for choosing
-// the I/O path. Capacity is always checked under the reservation lock.
 func (s *Server) checkHTTPDownload(key fileDownloadKey, native, reserve bool) (others int, ok bool) {
 	s.fileDataMu.Lock()
 	defer s.fileDataMu.Unlock()
@@ -497,12 +476,9 @@ func (s *Server) downloadChunk(w http.ResponseWriter, r *http.Request, key fileD
 	}
 	controller := http.NewResponseController(w)
 	defer func() { _ = controller.SetWriteDeadline(time.Time{}) }()
-	// A lone reader usually reuses a cached buffer. For simultaneous
-	// HTTP/1 downloads, let net/http use sendfile where available instead
-	// of allocating a buffer per reader. Limit each copy to one block so
-	// pacing and revocation remain effective even for large Range requests.
 	var src *io.LimitedReader
 	var buf []byte
+	// Go net/http only exposes TCP sendfile via io.ReaderFrom on plaintext HTTP/1.1 ResponseWriter with *io.LimitedReader{R: *os.File}.
 	direct, ok := w.(io.ReaderFrom)
 	if others > 0 && ok && r.ProtoMajor == 1 && r.TLS == nil && browserSession == nil && chunkLen >= httpTransferBlockBytes {
 		src = &io.LimitedReader{R: f.File}
@@ -528,8 +504,6 @@ func (s *Server) downloadChunk(w http.ResponseWriter, r *http.Request, key fileD
 			if _, err := io.ReadFull(f, chunk); err != nil {
 				return
 			}
-			// Browser saves bypass the page's incremental SHA-256 check.
-			// Withhold the final block on corruption.
 			if browserSession != nil {
 				digest.Write(chunk)
 				if remaining == size && hex.EncodeToString(digest.Sum(nil)) != tr.ComputedSHA256 {
@@ -537,8 +511,6 @@ func (s *Server) downloadChunk(w http.ResponseWriter, r *http.Request, key fileD
 				}
 			}
 		}
-		// Don't queue an already revoked reader for scarce bandwidth.
-		// A grant can change during the wait, so always recheck afterwards.
 		if s.transferPacer != nil && s.transferPacer.Throttled() {
 			if !authorized() || s.transferPacer.Wait(ctx, int(size)) != nil {
 				return
@@ -547,9 +519,7 @@ func (s *Server) downloadChunk(w http.ResponseWriter, r *http.Request, key fileD
 		if !authorized() {
 			return
 		}
-		// Refresh on progress. A stalled client cannot keep a file lease
-		// indefinitely, and a large, healthy transfer has no total deadline.
-		_ = controller.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		_ = controller.SetWriteDeadline(time.Now().Add(httpDownloadWriteTimeout))
 		if src != nil {
 			src.N = size
 			if n, err := direct.ReadFrom(src); err != nil || n != size {
@@ -562,8 +532,6 @@ func (s *Server) downloadChunk(w http.ResponseWriter, r *http.Request, key fileD
 	}
 }
 
-// parseUploadRange reconciles all supplied offsets. A negative length means
-// the request is chunked and has no Content-Range to establish its exact size.
 func parseUploadRange(r *http.Request, size int64) (int64, int64, error) {
 	invalid := errors.New("invalid or conflicting upload offset, range or length")
 	offset, length := int64(-1), r.ContentLength
@@ -634,7 +602,6 @@ func (s *Server) broadcastTransferUpdate(ctx context.Context, tr files.Transfer)
 	}
 
 	if tr.RoomID == "" {
-		// Standalone, host-only offers have no room audience.
 		return
 	}
 	payload, err := json.Marshal(toProtocolTransfer(tr))
@@ -654,8 +621,6 @@ func (s *Server) broadcastTransferUpdate(ctx context.Context, tr files.Transfer)
 	})
 }
 
-// canReadTransfer is called after checking room membership. A copied file
-// requires both a copy-time grant and a current relationship with the host.
 func (s *Server) canReadTransfer(tr files.Transfer, actor string) bool {
 	if !tr.ClipboardExport || actor == hostParticipantID {
 		return true
@@ -738,8 +703,6 @@ func (s *Server) handleRoomCreateTransfer(w http.ResponseWriter, r *http.Request
 		writeTransferError(w, err)
 		return
 	}
-	// Approved room participants can share files directly into the room without
-	// blocking on a manual "Accept File" click from the host.
 	approved, approveErr := s.files.Approve(tr.ID)
 	if approveErr == nil {
 		tr = approved
@@ -856,14 +819,10 @@ func writeTransferError(w http.ResponseWriter, err error) {
 	}
 }
 
-// handleListTransferDestinations reports which drop zones this host will
-// deliver completed transfers into, so the viewer only offers zones that
-// actually exist on the controlled machine.
 func (s *Server) handleListTransferDestinations(w http.ResponseWriter, _ *http.Request) {
 	s.writeTransferDestinations(w, true, false)
 }
 
-// "window" is a capability: each probe and drop is authorized on its own.
 func (s *Server) writeTransferDestinations(w http.ResponseWriter, clipboardAllowed, windowOffered bool) {
 	resp := protocol.TransferDestinationsResponse{
 		Destinations: []string{},

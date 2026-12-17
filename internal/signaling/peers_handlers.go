@@ -27,9 +27,11 @@ func toProtocolPeerTrust(p storage.PeerRecord) protocol.PeerTrustEntry {
 	}
 }
 
-// findStoredPeerByLogin looks up a persisted peer matching a WhoIs-verified
-// Tailscale login (case-insensitive). Returns ok=false for empty logins so
-// unauthenticated Funnel guests can never match a trusted peer rule.
+func applyPeerTrustPolicy(rec *storage.PeerRecord, trusted, allowInputDefault bool) {
+	rec.Trusted = trusted
+	rec.AllowInputDefault = trusted && allowInputDefault
+}
+
 func (s *Server) findStoredPeerByLogin(ctx context.Context, login string) (storage.PeerRecord, bool) {
 	norm := strings.ToLower(strings.TrimSpace(login))
 	if norm == "" || s.store == nil {
@@ -53,7 +55,6 @@ func (s *Server) findStoredPeerByLogin(ctx context.Context, login string) (stora
 	return best, found
 }
 
-// handleListStoredPeers serves host-only GET /api/peers.
 func (s *Server) handleListStoredPeers(w http.ResponseWriter, r *http.Request) {
 	out := make([]protocol.PeerTrustEntry, 0)
 	if s.store != nil {
@@ -69,8 +70,6 @@ func (s *Server) handleListStoredPeers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, protocol.ListPeersResponse{Peers: out})
 }
 
-// handleUpsertTrustedPeer serves host-only POST /api/peers to explicitly trust
-// a Tailscale login for unattended own-device auto-approval.
 func (s *Server) handleUpsertTrustedPeer(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
 		writeError(w, http.StatusServiceUnavailable, "storage_unavailable", "peer storage is not enabled")
@@ -91,19 +90,17 @@ func (s *Server) handleUpsertTrustedPeer(w http.ResponseWriter, r *http.Request)
 	if displayName == "" {
 		displayName = login
 	}
-	allowInput := req.Trusted && req.AllowInputDefault
 	now := time.Now().UTC()
 
 	rec := storage.PeerRecord{
-		ID:                canonicalTailnetPeerID(login),
-		NodeStableID:      strings.TrimSpace(req.NodeStableID),
-		DisplayName:       displayName,
-		TailnetLogin:      login,
-		Trusted:           req.Trusted,
-		AllowInputDefault: allowInput,
-		LastSeenAt:        now,
-		CreatedAt:         now,
+		ID:           canonicalTailnetPeerID(login),
+		NodeStableID: strings.TrimSpace(req.NodeStableID),
+		DisplayName:  displayName,
+		TailnetLogin: login,
+		LastSeenAt:   now,
+		CreatedAt:    now,
 	}
+	applyPeerTrustPolicy(&rec, req.Trusted, req.AllowInputDefault)
 	if existing, ok := s.findStoredPeerByLogin(r.Context(), login); ok {
 		rec.ID = existing.ID
 		if !existing.CreatedAt.IsZero() {
@@ -127,7 +124,6 @@ func (s *Server) handleUpsertTrustedPeer(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, toProtocolPeerTrust(rec))
 }
 
-// handleUpdatePeerTrust serves host-only PATCH /api/peers/{id}.
 func (s *Server) handleUpdatePeerTrust(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
 		writeError(w, http.StatusServiceUnavailable, "storage_unavailable", "peer storage is not enabled")
@@ -163,21 +159,20 @@ func (s *Server) handleUpdatePeerTrust(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	trusted := target.Trusted
 	if req.Trusted != nil {
 		if *req.Trusted && strings.TrimSpace(target.TailnetLogin) == "" {
 			writeError(w, http.StatusUnprocessableEntity, "tailnet_login_required",
 				"only WhoIs-verified Tailscale peers may be marked trusted")
 			return
 		}
-		target.Trusted = *req.Trusted
+		trusted = *req.Trusted
 	}
+	allowInput := target.AllowInputDefault
 	if req.AllowInputDefault != nil {
-		target.AllowInputDefault = *req.AllowInputDefault
+		allowInput = *req.AllowInputDefault
 	}
-	// Invariant: revoking trust always revokes unattended remote input default.
-	if !target.Trusted {
-		target.AllowInputDefault = false
-	}
+	applyPeerTrustPolicy(&target, trusted, allowInput)
 
 	if err := s.store.UpsertPeer(r.Context(), target); err != nil {
 		writeError(w, http.StatusInternalServerError, "peer_save_failed", err.Error())
@@ -192,7 +187,6 @@ func (s *Server) handleUpdatePeerTrust(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toProtocolPeerTrust(target))
 }
 
-// handleDeleteStoredPeer serves host-only DELETE /api/peers/{id}.
 func (s *Server) handleDeleteStoredPeer(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
 		writeError(w, http.StatusServiceUnavailable, "storage_unavailable", "peer storage is not enabled")

@@ -43,10 +43,6 @@ export interface PeopleControlPanelProps {
   onRevoke: (participantId: string) => void;
 }
 
-/**
- * Inspector People & Remote Control panel: screen share summary, local HID
- * control engine diagnostics, join code toggle, and per-member control actions.
- */
 export function PeopleControlPanel({
   isHost,
   isDirectRemote,
@@ -81,7 +77,6 @@ export function PeopleControlPanel({
   onRevoke,
 }: PeopleControlPanelProps) {
   const controlLimit = macControlLimit(inputBackend, localInputReady);
-  // Remote unlock keeps full keyboard and mouse control on the lock screen.
   const fullControl = localInputReady && !isMacControlRestricted(controlLimit);
   return (
     <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 pb-5">
@@ -99,7 +94,6 @@ export function PeopleControlPanel({
         </Button>
       </div>
 
-      {/* Local Computer's Remote Input Engine Status (Host A OR Desktop Member B) */}
       {(isHost || (isMeSharing && localDaemonStatus !== null)) && (
         <div className="border-y border-line py-2.5 text-[13px]">
           <div className="flex flex-wrap items-center justify-between">
@@ -148,7 +142,6 @@ export function PeopleControlPanel({
         </div>
       )}
 
-      {/* Host Meeting Join Code Setting (toggleable live inside the room) */}
       {isHost && hostRoom && !isDirectRemote && (
         <div className="space-y-2 text-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">

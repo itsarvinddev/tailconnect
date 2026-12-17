@@ -52,8 +52,6 @@ func (d *windowsSecureDesktop) configure(ctx context.Context, action string) err
 	return errUnsupportedSecureAction
 }
 
-// The broker may capture a protected screen even under a pointer lease.
-// Never open it unless the owner has opted in to a private sign-in.
 func (d *windowsSecureDesktop) acquire(ctx context.Context, mode string) error {
 	if mode != lockModeFull {
 		return errUnsupportedSecureAction
@@ -61,7 +59,6 @@ func (d *windowsSecureDesktop) acquire(ctx context.Context, mode string) error {
 	return d.client.Grant(ctx, mode)
 }
 
-// sendSecureAttention sends Ctrl+Alt+Del through the service's full lease.
 func (d *windowsSecureDesktop) sendSecureAttention(ctx context.Context) error {
 	return d.client.SendSecureAttention(ctx)
 }

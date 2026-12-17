@@ -1,5 +1,3 @@
-// Package remoteunlock controls TailConnect's optional, explicitly approved macOS
-// lock-screen helper. It never installs a service or acquires control implicitly.
 package remoteunlock
 
 import (
@@ -21,33 +19,38 @@ var ErrNoLease = errors.New("remote unlock has no approved control lease")
 
 const consoleStatusTTL = 3 * time.Second
 
-// Lease modes. A pointer lease allows only pointer moves while locked; a full
-// lease (Remote unlock) also allows clicks, wheel and key strokes.
 const (
 	ModeNone    = "none"
 	ModePointer = "pointer"
 	ModeFull    = "full"
+
+	lockedControlUnavailable = "locked-session control unavailable"
+	lockedCaptureTTLMS       = 12000
+	lockedCaptureReclearMax  = 15 * time.Second
+
+	leaseRequestTTLMS = 15000
+	leaseMinTTLMS     = 1000
+	leaseMaxTTLMS     = 15000
+	minLeaseTokenLen  = 32
+
+	maxDarwinKeyCode = 127
+	maxWheelDelta    = 10000
+
+	darwinKeyLeftCommand  = 0x37
+	darwinKeyRightCommand = 0x36
+	darwinKeyLeftShift    = 0x38
+	darwinKeyRightShift   = 0x3C
+	darwinKeyLeftOption   = 0x3A
+	darwinKeyRightOption  = 0x3D
+	darwinKeyLeftControl  = 0x3B
+	darwinKeyRightControl = 0x3E
 )
 
-// The helper's refusal of a full-lease event while the console is not locked.
-// It is expected during the unlock transition and is never a lease failure.
-const lockedControlUnavailable = "locked-session control unavailable"
+var (
+	lockedCaptureEvery   = 5 * time.Second
+	lockedCaptureReclear = 2 * time.Second
+)
 
-// The GUI capture bridge permits capture of the owner's locked session until
-// the deadline set by the last locked_capture command.
-const lockedCaptureTTLMS = 12000
-
-var lockedCaptureEvery = 5 * time.Second
-
-// lockedCaptureReclear is long enough for a timed-out grant to have left the
-// wire before the second clear.
-var lockedCaptureReclear = 2 * time.Second
-
-// lockedCaptureReclearMax caps the wait between repeats of an unacknowledged
-// clear while the capture bridge stays unreachable.
-const lockedCaptureReclearMax = 15 * time.Second
-
-// CGEventFlags bits accepted by the helper in a full lease.
 const (
 	cgFlagShift   = 0x20000
 	cgFlagControl = 0x40000
@@ -55,13 +58,10 @@ const (
 	cgFlagCommand = 0x100000
 )
 
-// LockedCaptureSetter is implemented by the native GUI capturer. It sends the
-// locked_capture command; ttlMS 0 clears the permission.
 type LockedCaptureSetter interface {
 	SetLockedCapture(ctx context.Context, ttlMS int) error
 }
 
-// Status distinguishes installation/approval from actual runtime capability.
 type Status struct {
 	ConsoleSession   string                `json:"console_session,omitempty"`
 	BundlePath       string                `json:"bundle_path,omitempty"`
@@ -82,14 +82,14 @@ type Status struct {
 }
 
 type request struct {
-	withdrawn <-chan struct{} // local only, never sent to the helper
-	ID        uint64          `json:"id"`
-	Operation string          `json:"operation"`
-	DisplayID string          `json:"display_id,omitempty"`
-	Token     string          `json:"token,omitempty"`
-	TTLMS     int             `json:"ttl_ms,omitempty"`
-	Mode      string          `json:"mode,omitempty"`
-	Event     map[string]any  `json:"event,omitempty"`
+	withdrawn <-chan struct{}
+	ID        uint64         `json:"id"`
+	Operation string         `json:"operation"`
+	DisplayID string         `json:"display_id,omitempty"`
+	Token     string         `json:"token,omitempty"`
+	TTLMS     int            `json:"ttl_ms,omitempty"`
+	Mode      string         `json:"mode,omitempty"`
+	Event     map[string]any `json:"event,omitempty"`
 }
 type response struct {
 	ID     uint64 `json:"id"`
@@ -110,9 +110,16 @@ type disconnectNotifier interface {
 	SetDisconnectHandler(func())
 }
 
-// Manager owns one daemon connection and one short, renewable input lease.
-// The caller must acquire only after its normal host control grant succeeds and
-// revoke on panic, control revocation, peer departure, and shutdown.
+type lockedCaptureState struct {
+	sendMu  sync.Mutex
+	gen     uint64
+	want    bool
+	sent    bool
+	doubt   bool
+	blocked bool
+	setter  LockedCaptureSetter
+}
+
 type Manager struct {
 	mu            sync.Mutex
 	gui           *guiCapturer
@@ -133,27 +140,13 @@ type Manager struct {
 	requestCancel context.CancelFunc
 	acquireOnce   sync.Once
 	acquireGate   chan struct{}
-	// reqMode is the mode of the current authorization decision; leaseMode
-	// is the mode of the lease the helper granted for it.
-	reqMode   string
-	leaseMode string
-	// Full-lease pointer position and modifier keys held through the helper.
-	lastX, lastY float64
-	heldMods     map[uint16]struct{}
-	wokeAt       time.Time
-	// locked_capture state. lcMu orders sends; lcGen identifies the latest
-	// decision so an older clear can never overtake a newer grant.
-	lcMu    sync.Mutex
-	lcGen   uint64
-	lcWant  bool
-	lcSent  bool
-	lcDoubt bool
-	// lcBlocked withholds lock-screen capture while someone who may not
-	// unlock is watching. Input under the lease is unaffected.
-	lcBlocked bool
-	lcSetter  LockedCaptureSetter
-	// repaired records that RepairStaleHelper has re-registered the daemon.
-	repaired atomic.Bool
+	reqMode       string
+	leaseMode     string
+	lastX, lastY  float64
+	heldMods      map[uint16]struct{}
+	wokeAt        time.Time
+	lockedCapture lockedCaptureState
+	repaired      atomic.Bool
 }
 
 func NewManager() *Manager {
@@ -178,15 +171,12 @@ func (m *Manager) handleBridgeDisconnect() {
 	m.statusAt = time.Now()
 }
 
-// BindGuard ties the lifetime of locked grants to this helper connection.
 func (m *Manager) BindGuard(guard *input.PermissionGuard) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.guard = guard
 }
 
-// Initial setup may be retried, but the periodic poll cannot recreate a lost
-// lease. Revoke must end this authorization before the next host decision.
 func (m *Manager) loseLeaseLocked() {
 	if !m.leaseLost && m.guard != nil {
 		m.guard.DropLockedGrants()
@@ -199,16 +189,20 @@ func (m *Manager) loseLeaseLocked() {
 		m.cancel()
 		m.cancel = nil
 	}
-	if m.lcWant || m.lcSent {
+	if m.lockedCapture.want || m.lockedCapture.sent {
 		gen := m.setLockedCaptureWantLocked(false)
 		go m.sendLockedCapture(context.Background(), gen)
 	}
 }
 
-func (m *Manager) activeLocked() bool {
+func (m *Manager) expireIfNeededLocked() {
 	if m.token != "" && !time.Now().Before(m.expires) {
 		m.loseLeaseLocked()
 	}
+}
+
+func (m *Manager) activeLocked() bool {
+	m.expireIfNeededLocked()
 	return m.token != "" && !m.closed
 }
 func (m *Manager) call(ctx context.Context, r request) (response, error) {
@@ -239,8 +233,6 @@ func (m *Manager) Status(ctx context.Context) Status {
 	if err := ctx.Err(); err != nil {
 		return Status{Hint: err.Error()}
 	}
-	// Decouple read-only status polls from caller cancellation (e.g. a closed
-	// browser tab) so they cannot tear down the shared lease-owning XPC bridge.
 	rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	m.mu.Lock()
@@ -250,8 +242,6 @@ func (m *Manager) Status(ctx context.Context) Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed || epoch != m.requestEpoch || before != m.token {
-		// A reply from before an acquisition or revocation cannot describe
-		// the authority of the current connection.
 		return Status{ConsoleSession: "unknown"}
 	}
 	if err != nil {
@@ -261,7 +251,6 @@ func (m *Manager) Status(ctx context.Context) Status {
 		out.Status.LockStateKnown = false
 		switch out.Status.ConsoleSession {
 		case "login_window", "no_console_user", "other_user":
-			// Preserve the client's negative diagnosis when XPC is unavailable.
 		default:
 			out.Status.ConsoleSession = "unknown"
 		}
@@ -269,19 +258,14 @@ func (m *Manager) Status(ctx context.Context) Status {
 	if before != "" && (!out.Status.LeaseActive || !out.Status.Connected ||
 		!out.Status.InputReady || !out.Status.Signed || !out.Status.LockStateKnown ||
 		(out.Status.ConsoleSession != "locked" && out.Status.ConsoleSession != "desktop")) {
-		// Stop renewing on native expiry, permission loss or an owner
-		// change. An older status poll must not invalidate a later grant.
 		m.loseLeaseLocked()
 	}
-	// A daemon status may describe a different connection's lease.
 	out.Status.LeaseActive = m.activeLocked() && out.Status.LeaseActive
 	out.Status.LeaseMode = ModeNone
 	if out.Status.LeaseActive && m.leaseMode != "" {
 		out.Status.LeaseMode = m.leaseMode
 	}
 	if !out.Status.Locked {
-		// The helper released its keys when the console left the lock
-		// screen. Do not carry their modifiers into the next lock.
 		clear(m.heldMods)
 	}
 	m.lastStatus = out.Status
@@ -298,18 +282,13 @@ func (m *Manager) Unregister(ctx context.Context) error {
 	return err
 }
 
-// staleHelperRecheck separates the two status reads RepairStaleHelper needs
-// before it acts, so a daemon that is only slow to start is left alone.
 var staleHelperRecheck = 2 * time.Second
 
 func staleHelper(s Status) bool {
 	return s.Registration == "enabled" && !s.Connected && strings.Contains(s.Hint, "identity verification")
 }
 
-// RepairStaleHelper re-registers the launch daemon when the service is enabled
-// but the running helper fails identity verification. An app update leaves
-// that behind: launchd keeps the daemon of the replaced bundle running, and
-// the new app rightly refuses it. It acts at most once per process.
+// Replacing an app bundle leaves the previous bundle's LaunchDaemon running until it is unregistered and re-registered.
 func (m *Manager) RepairStaleHelper(ctx context.Context) bool {
 	if m.repaired.Load() || !staleHelper(m.Status(ctx)) {
 		return false
@@ -323,7 +302,7 @@ func (m *Manager) RepairStaleHelper(ctx context.Context) bool {
 		return false
 	}
 	_ = m.Unregister(ctx)
-	// macOS refuses a registration that follows the removal too closely.
+	// macOS SMAppService re-registration fails if called immediately after unregister, so retry with backoff.
 	for range 4 {
 		select {
 		case <-ctx.Done():
@@ -345,15 +324,10 @@ func (m *Manager) OpenSettings(ctx context.Context) error {
 	return err
 }
 
-// Acquire records an authorization decision made by the host's permission guard.
-// Capture startup may retry this decision while native readiness is pending, but
-// it must never create a new decision after revocation.
 func (m *Manager) Acquire(ctx context.Context) error {
 	return m.AcquireMode(ctx, ModePointer)
 }
 
-// AcquireMode is Acquire for a lease of the given mode. A lease cannot change
-// mode: a different mode revokes the current decision before acquiring again.
 func (m *Manager) AcquireMode(ctx context.Context, mode string) error {
 	if mode != ModePointer && mode != ModeFull {
 		return errors.New("invalid remote unlock lease mode")
@@ -420,9 +394,8 @@ func (m *Manager) acquireRequested(ctx context.Context) error {
 	stopIntent := context.AfterFunc(intent, cancel)
 	defer func() { stopIntent(); cancel() }()
 	started := time.Now()
-	acquire := request{Operation: "acquire", TTLMS: 15000}
+	acquire := request{Operation: "acquire", TTLMS: leaseRequestTTLMS}
 	if mode == ModeFull {
-		// "pointer" is the helper default when absent.
 		acquire.Mode = ModeFull
 	}
 	out, err := m.call(rpcCtx, acquire)
@@ -430,14 +403,14 @@ func (m *Manager) acquireRequested(ctx context.Context) error {
 		return err
 	}
 	cleanup := func() {
-		if len(out.Token) < 32 {
+		if len(out.Token) < minLeaseTokenLen {
 			return
 		}
 		revokeCtx, end := context.WithTimeout(context.Background(), time.Second)
 		defer end()
 		_, _ = m.call(revokeCtx, request{Operation: "revoke", Token: out.Token})
 	}
-	if len(out.Token) < 32 || out.TTLMS < 1000 || out.TTLMS > 15000 || !replyModeMatches(mode, out.Mode) {
+	if len(out.Token) < minLeaseTokenLen || out.TTLMS < leaseMinTTLMS || out.TTLMS > leaseMaxTTLMS || !replyModeMatches(mode, out.Mode) {
 		cleanup()
 		return errors.New("helper returned an invalid control lease")
 	}
@@ -451,22 +424,19 @@ func (m *Manager) acquireRequested(ctx context.Context) error {
 	m.token = out.Token
 	m.leaseMode = mode
 	clear(m.heldMods)
-	// Never reuse the session status of a previous authority.
 	m.lastStatus = Status{}
 	m.statusAt = time.Time{}
 	m.expires = expires
 	renewCtx, renewCancel := context.WithCancel(intent)
 	m.cancel = renewCancel
 	var captureGen uint64
-	capture := mode == ModeFull && !m.lcBlocked
+	capture := mode == ModeFull && !m.lockedCapture.blocked
 	if capture {
 		captureGen = m.setLockedCaptureWantLocked(true)
 	}
 	m.mu.Unlock()
 	go m.renew(renewCtx, out.Token, time.Duration(out.TTLMS)*time.Millisecond/3)
 	if capture {
-		// Allow the owner's locked session to be captured before any
-		// capture start that follows this grant.
 		m.sendLockedCapture(ctx, captureGen)
 	}
 	if mode == ModeFull {
@@ -475,17 +445,14 @@ func (m *Manager) acquireRequested(ctx context.Context) error {
 	return nil
 }
 
-// SetLockedCaptureBlocked withholds (or allows again) capture of the locked
-// session under a full lease. The host blocks it whenever a participant who
-// may not unlock could receive the picture.
 func (m *Manager) SetLockedCaptureBlocked(ctx context.Context, blocked bool) {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
-	m.lcBlocked = blocked
+	m.lockedCapture.blocked = blocked
 	want := !blocked && m.token != "" && m.leaseMode == ModeFull && !m.closed
-	if want == m.lcWant {
+	if want == m.lockedCapture.want {
 		m.mu.Unlock()
 		return
 	}
@@ -501,7 +468,6 @@ func replyModeMatches(requested, replied string) bool {
 	return replied == ModePointer || replied == ""
 }
 
-// LeaseMode reports the mode of the active lease, or ModeNone.
 func (m *Manager) LeaseMode() string {
 	if m == nil {
 		return ModeNone
@@ -515,16 +481,16 @@ func (m *Manager) LeaseMode() string {
 }
 
 func (m *Manager) setLockedCaptureWantLocked(want bool) uint64 {
-	m.lcGen++
-	m.lcWant = want
-	return m.lcGen
+	m.lockedCapture.gen++
+	m.lockedCapture.want = want
+	return m.lockedCapture.gen
 }
 
 func (m *Manager) lockedCaptureSetter() LockedCaptureSetter {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.lcSetter != nil {
-		return m.lcSetter
+	if m.lockedCapture.setter != nil {
+		return m.lockedCapture.setter
 	}
 	if m.gui != nil {
 		if setter, ok := m.gui.base.(LockedCaptureSetter); ok {
@@ -534,30 +500,25 @@ func (m *Manager) lockedCaptureSetter() LockedCaptureSetter {
 	return nil
 }
 
-// While the GUI may still hold a locked-capture window, forward frames
-// only under the corresponding live authority. After an acknowledged
-// clear the GUI enforces its ordinary desktop policy again.
 func (m *Manager) allowVideoFrame() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return !m.lcSent || (m.lcWant && !m.lcBlocked && m.activeLocked() && m.leaseMode == ModeFull)
+	return !m.lockedCapture.sent || (m.lockedCapture.want && !m.lockedCapture.blocked && m.activeLocked() && m.leaseMode == ModeFull)
 }
 
-// sendLockedCapture sends the state of decision gen to the GUI capture bridge
-// unless a newer decision has been made since.
 func (m *Manager) sendLockedCapture(ctx context.Context, gen uint64) {
 	setter := m.lockedCaptureSetter()
 	if setter == nil {
 		return
 	}
-	m.lcMu.Lock()
-	defer m.lcMu.Unlock()
+	m.lockedCapture.sendMu.Lock()
+	defer m.lockedCapture.sendMu.Unlock()
 	m.mu.Lock()
-	if gen != m.lcGen || (!m.lcWant && !m.lcSent) {
+	if gen != m.lockedCapture.gen || (!m.lockedCapture.want && !m.lockedCapture.sent) {
 		m.mu.Unlock()
 		return
 	}
-	want := m.lcWant
+	want := m.lockedCapture.want
 	ttl := 0
 	if want {
 		if !m.activeLocked() || m.leaseMode != ModeFull {
@@ -569,9 +530,7 @@ func (m *Manager) sendLockedCapture(ctx context.Context, gen uint64) {
 			m.mu.Unlock()
 			return
 		}
-		// The bridge applies a grant before it replies, so a grant whose
-		// reply is lost may still be in force. Owe it a clear from now on.
-		m.lcSent = true
+		m.lockedCapture.sent = true
 	}
 	m.mu.Unlock()
 	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
@@ -580,36 +539,24 @@ func (m *Manager) sendLockedCapture(ctx context.Context, gen uint64) {
 	m.mu.Lock()
 	again := false
 	if want {
-		m.lcDoubt = m.lcDoubt || err != nil
+		m.lockedCapture.doubt = m.lockedCapture.doubt || err != nil
 	} else if err == nil {
-		// A delayed grant needs a second acknowledged clear before
-		// ordinary frames can flow again.
-		m.lcSent = m.lcDoubt
-		again, m.lcDoubt = m.lcDoubt, false
+		m.lockedCapture.sent = m.lockedCapture.doubt
+		again, m.lockedCapture.doubt = m.lockedCapture.doubt, false
 	} else {
-		// The clear was not acknowledged, so frames stay withheld. The
-		// renew loop may already be gone (the lease just ended), and nothing
-		// else would ever repeat the clear: without this, ordinary screen
-		// sharing would stay black until the next locked lease.
 		again = true
 	}
 	m.mu.Unlock()
 	if again {
-		// A grant that timed out here can still reach the bridge after this
-		// clear. Clear once more when it can no longer be in flight.
 		time.AfterFunc(lockedCaptureReclear, func() { m.reclearLockedCapture(setter, gen, lockedCaptureReclear) })
 	}
 }
 
-// reclearLockedCapture repeats the clear of decision gen until the bridge
-// acknowledges it or a newer decision replaces it. It first runs no sooner
-// than lockedCaptureReclear after the failed or doubtful call, so a grant that
-// was still in flight has landed and one acknowledged clear settles it.
 func (m *Manager) reclearLockedCapture(setter LockedCaptureSetter, gen uint64, wait time.Duration) {
-	m.lcMu.Lock()
-	defer m.lcMu.Unlock()
+	m.lockedCapture.sendMu.Lock()
+	defer m.lockedCapture.sendMu.Unlock()
 	m.mu.Lock()
-	stale := gen != m.lcGen || m.lcWant || m.closed
+	stale := gen != m.lockedCapture.gen || m.lockedCapture.want || m.closed
 	m.mu.Unlock()
 	if stale {
 		return
@@ -618,9 +565,9 @@ func (m *Manager) reclearLockedCapture(setter LockedCaptureSetter, gen uint64, w
 	defer cancel()
 	if setter.SetLockedCapture(ctx, 0) == nil {
 		m.mu.Lock()
-		if gen == m.lcGen && !m.lcWant {
-			m.lcSent = false
-			m.lcDoubt = false
+		if gen == m.lockedCapture.gen && !m.lockedCapture.want {
+			m.lockedCapture.sent = false
+			m.lockedCapture.doubt = false
 		}
 		m.mu.Unlock()
 		return
@@ -638,14 +585,11 @@ func (m *Manager) renewLockedCapture(ctx context.Context, every time.Duration) {
 			return
 		case <-ticker.C:
 			m.mu.Lock()
-			gen, want, owed := m.lcGen, m.lcWant, m.lcSent
+			gen, want, owed := m.lockedCapture.gen, m.lockedCapture.want, m.lockedCapture.sent
 			m.mu.Unlock()
 			if !want && !owed {
-				// Blocked for now; the lease may allow it again later.
 				continue
 			}
-			// Renews a grant, or repeats a clear the bridge has not
-			// acknowledged yet.
 			m.sendLockedCapture(ctx, gen)
 		}
 	}
@@ -661,14 +605,14 @@ func (m *Manager) renew(ctx context.Context, token string, every time.Duration) 
 		case <-ticker.C:
 			callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			started := time.Now()
-			out, err := m.call(callCtx, request{Operation: "renew", Token: token, TTLMS: 15000})
+			out, err := m.call(callCtx, request{Operation: "renew", Token: token, TTLMS: leaseRequestTTLMS})
 			cancel()
 			m.mu.Lock()
 			if m.token != token || ctx.Err() != nil {
 				m.mu.Unlock()
 				return
 			}
-			if err != nil || out.TTLMS < 1000 || out.TTLMS > 15000 || !m.activeLocked() ||
+			if err != nil || out.TTLMS < leaseMinTTLMS || out.TTLMS > leaseMaxTTLMS || !m.activeLocked() ||
 				!replyModeMatches(m.leaseMode, out.Mode) {
 				m.loseLeaseLocked()
 				m.mu.Unlock()
@@ -688,9 +632,6 @@ func (m *Manager) Active() bool {
 	return m.activeLocked()
 }
 
-// With no approved controller there is no periodic console poll. Refresh the
-// ordinary route on demand, sharing a bounded, read-only check across callers.
-// Never let an input event refresh a requested or expired helper lease.
 func (m *Manager) refreshIdleConsole(ctx context.Context, probe bool) {
 	m.mu.Lock()
 	if m.closed || m.requested || m.rpc == nil || (m.statusAt.IsZero() && !probe) ||
@@ -711,7 +652,6 @@ func (m *Manager) refreshIdleConsole(ctx context.Context, probe bool) {
 	epoch, previous := m.requestEpoch, m.statusAt
 	m.mu.Unlock()
 
-	// A cancelled HTTP request must not tear down a shared native bridge.
 	poll, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	out, err := m.call(poll, request{Operation: "status"})
@@ -720,20 +660,16 @@ func (m *Manager) refreshIdleConsole(ctx context.Context, probe bool) {
 	m.idlePoll = nil
 	close(done)
 	if m.closed || m.requested || m.requestEpoch != epoch || m.statusAt != previous {
-		return // Superseded by a grant, newer status, or bridge disconnect.
+		return
 	}
 	m.statusAt = time.Now()
 	m.lastStatus = Status{ConsoleSession: "unknown"}
 	if err == nil && poll.Err() == nil {
-		// A different connection's native lease can never authorize input.
 		out.Status.LeaseActive = false
 		m.lastStatus = out.Status
 	}
 }
 
-// DesktopCursorAllowed guards the virtual cursor and HUD. These paths can
-// broadcast without ever reaching the native injector's final console check.
-// Require positive desktop status even before the first control lease.
 func (m *Manager) DesktopCursorAllowed(ctx context.Context) bool {
 	if ctx.Err() != nil {
 		return false
@@ -750,8 +686,6 @@ func (m *Manager) desktopKnownLocked() bool {
 	return s.ConsoleSession == "desktop" && s.LockStateKnown && !s.Locked && time.Since(m.statusAt) <= consoleStatusTTL
 }
 
-// The ordinary injector independently validates the current GUI console at
-// dispatch. A locked or indeterminate state must never fall back to it.
 func (m *Manager) inputRoute() (helper bool, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -760,8 +694,6 @@ func (m *Manager) inputRoute() (helper bool, err error) {
 	}
 	s := m.lastStatus
 	if m.statusAt.IsZero() && !m.requested {
-		// No helper has been requested. The ordinary native sink checks the
-		// foreground GUI session independently before dispatching each event.
 		return false, nil
 	}
 	if m.desktopKnownLocked() {
@@ -783,7 +715,7 @@ func (m *Manager) Revoke(ctx context.Context) error {
 		return nil
 	}
 	m.mu.Lock()
-	m.activeLocked() // observe an expiry even if a mode change beats the next poll
+	m.expireIfNeededLocked()
 	m.requested = false
 	m.leaseLost = false
 	if m.requestCancel != nil {
@@ -798,15 +730,12 @@ func (m *Manager) Revoke(ctx context.Context) error {
 		m.cancel()
 		m.cancel = nil
 	}
-	clearCapture := m.lcWant || m.lcSent
+	clearCapture := m.lockedCapture.want || m.lockedCapture.sent
 	var captureGen uint64
 	if clearCapture {
 		captureGen = m.setLockedCaptureWantLocked(false)
 	}
 	m.mu.Unlock()
-	// Release the helper's keys and lease first, on a deadline of its own:
-	// a slow capture bridge or an expired caller context must not leave the
-	// helper holding input until its native expiry.
 	var err error
 	if token != "" {
 		revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -819,21 +748,16 @@ func (m *Manager) Revoke(ctx context.Context) error {
 	return err
 }
 
-// Lost reports that the helper lease ended on its own (expiry, failed
-// renewal, bridge loss) and that only a new authorization may replace it.
 func (m *Manager) Lost() bool {
 	if m == nil {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.activeLocked()
+	m.expireIfNeededLocked()
 	return m.leaseLost
 }
 
-// Wake asks the helper to wake a sleeping display under a full lease. The
-// wake releases held input, so it is sent only when the locked session has
-// no awake display at all: nobody can be typing there.
 func (m *Manager) Wake(ctx context.Context) {
 	if m == nil || m.LeaseMode() != ModeFull {
 		return
@@ -864,9 +788,6 @@ func (m *Manager) Close() error {
 	return nil
 }
 
-// A locked desktop has no live capture inventory. Bind to the current
-// host selection, or require a single eligible output when no share exists.
-// The native helper checks the same identity again immediately before posting.
 func (m *Manager) lockedDisplay(status Status) string {
 	selected := m.selectedDisplayID()
 	if selected == "" && len(status.Displays) != 1 {
@@ -880,19 +801,10 @@ func (m *Manager) lockedDisplay(status Status) string {
 	return ""
 }
 
-// Inject forwards one event to the helper under the current lease. A pointer
-// lease accepts only an unmodified pointer move in a locked, signed-in
-// session; never forward text, keys, clicks or arbitrary event metadata. A
-// full lease (Remote unlock) also maps clicks, wheel and key strokes to the
-// helper's event shapes. Bulk text is split by the caller, which re-checks
-// the peer between strokes.
 func (m *Manager) Inject(ctx context.Context, ev protocol.InputEvent) error {
 	return m.injectAs(ctx, ev, "", nil)
 }
 
-// injectAs is Inject for a caller that checked the peer against one lease
-// mode. The event is refused if the lease has a different mode by now, so a
-// pointer-only permission can never ride a full lease acquired in between.
 func (m *Manager) injectAs(ctx context.Context, ev protocol.InputEvent, only string, withdrawn <-chan struct{}) error {
 	if err := ev.Validate(); err != nil {
 		return err
@@ -944,8 +856,6 @@ func (m *Manager) injectAs(ctx context.Context, ev protocol.InputEvent, only str
 	if pointer {
 		r.DisplayID = m.lockedDisplay(status)
 		if r.DisplayID == "" {
-			// No display at all means it is asleep. Several awake displays
-			// with none selected is a different refusal and wakes nothing.
 			if len(status.Displays) == 0 {
 				m.wakeLockedDisplay(ctx)
 			}
@@ -954,16 +864,11 @@ func (m *Manager) injectAs(ctx context.Context, ev protocol.InputEvent, only str
 	}
 	r.Event = event
 	if _, err = m.call(ctx, r); err != nil && !pointer {
-		// The helper did not take the key, so do not carry its modifier.
 		m.clearHeldMods()
 	}
 	return err
 }
 
-// A sleeping display is absent from the helper's inventory, so a pointer
-// event has no target. The helper declares user activity for every valid
-// full-lease event; send the one that needs no display and presses nothing.
-// The refused pointer event itself is never forwarded.
 func (m *Manager) wakeLockedDisplay(ctx context.Context) {
 	m.mu.Lock()
 	if time.Since(m.wokeAt) < time.Second {
@@ -975,8 +880,6 @@ func (m *Manager) wakeLockedDisplay(ctx context.Context) {
 	_ = m.Inject(ctx, protocol.InputEvent{Kind: protocol.InputReleaseAll})
 }
 
-// fullEvent maps a validated protocol event to the helper's full-lease event
-// shape. It never logs or returns key codes, text or flags in an error.
 func (m *Manager) fullEvent(ev protocol.InputEvent) (event map[string]any, pointer bool, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -988,7 +891,6 @@ func (m *Manager) fullEvent(ev protocol.InputEvent) (event map[string]any, point
 		switch ev.Button {
 		case protocol.MouseLeft, protocol.MouseRight, protocol.MouseMiddle:
 		default:
-			// back and forward are not part of the locked-session protocol.
 			return nil, false, input.ErrPermissionDenied
 		}
 		if ev.X > 0 || ev.Y > 0 {
@@ -1001,7 +903,7 @@ func (m *Manager) fullEvent(ev protocol.InputEvent) (event map[string]any, point
 			"delta_x": clampDelta(ev.DeltaX), "delta_y": clampDelta(ev.DeltaY)}, true, nil
 	case protocol.InputKeyDown, protocol.InputKeyUp:
 		code, ok := input.HIDToDarwinKeyCode(ev.HIDCode)
-		if !ok || code > 127 {
+		if !ok || code > maxDarwinKeyCode {
 			return nil, false, input.ErrPermissionDenied
 		}
 		if m.heldMods == nil {
@@ -1020,20 +922,18 @@ func (m *Manager) fullEvent(ev protocol.InputEvent) (event map[string]any, point
 }
 
 func clampDelta(v float64) float64 {
-	return math.Max(-10000, math.Min(10000, v))
+	return math.Max(-maxWheelDelta, math.Min(maxWheelDelta, v))
 }
 
-// Matches the ordinary darwin injector: held modifier keys plus the event's
-// own modifier names.
 func modifierKeyFlag(code uint16) int {
 	switch code {
-	case 0x38, 0x3C:
+	case darwinKeyLeftShift, darwinKeyRightShift:
 		return cgFlagShift
-	case 0x3B, 0x3E:
+	case darwinKeyLeftControl, darwinKeyRightControl:
 		return cgFlagControl
-	case 0x3A, 0x3D:
+	case darwinKeyLeftOption, darwinKeyRightOption:
 		return cgFlagAlt
-	case 0x37, 0x36:
+	case darwinKeyLeftCommand, darwinKeyRightCommand:
 		return cgFlagCommand
 	}
 	return 0
@@ -1090,7 +990,6 @@ func (i *leasedInjector) BackendName() string {
 }
 
 func (i *leasedInjector) Inject(ctx context.Context, ev protocol.InputEvent) error {
-	// Unscoped events (e.g. from a joined member) cannot borrow a host lease.
 	_, err := i.InjectForAuthorizedPeer(ctx, nil, "", ev, ev)
 	return err
 }
@@ -1126,8 +1025,6 @@ func (i *leasedInjector) dispatchLocked(ctx context.Context, guard *input.Permis
 		return false, err
 	}
 	if helper {
-		// The guard is consulted for every event and every stroke, so the
-		// Remote unlock switch and revocations take effect immediately.
 		if guard == nil || !guard.CanInjectLocked(peerID) {
 			return false, input.ErrPermissionDenied
 		}
@@ -1138,15 +1035,10 @@ func (i *leasedInjector) dispatchLocked(ctx context.Context, guard *input.Permis
 		}
 		mode := i.m.LeaseMode()
 		full := mode == ModeFull
-		// A full lease serves only peers allowed to unlock, and only while
-		// the switch is on, even before a switch-off has replaced the lease.
 		if full && !guard.CanUnlock(peerID) {
 			return false, input.ErrPermissionDenied
 		}
 		if full && original.Kind == protocol.InputTypeText {
-			// This text can be the account password. It goes to the lock
-			// screen or nowhere: the first refused stroke ends it, and the
-			// rest never continues on the unlocked desktop.
 			for _, stroke := range input.TextToKeyEvents(original.Text) {
 				err := ctx.Err()
 				if err == nil && (!guard.CanUnlock(peerID) || !guard.CanInject(peerID)) {
@@ -1156,7 +1048,6 @@ func (i *leasedInjector) dispatchLocked(ctx context.Context, guard *input.Permis
 					err = i.m.injectAs(ctx, stroke, mode, withdrawn)
 				}
 				if err != nil {
-					// The text may have left a shift key down.
 					i.releaseHelper(ctx)
 					if isLockedControlRefusal(err) {
 						i.m.Status(ctx)
@@ -1167,18 +1058,9 @@ func (i *leasedInjector) dispatchLocked(ctx context.Context, guard *input.Permis
 			}
 			return false, nil
 		}
-		// Only the host chooses the display. Both the helper and GUI use
-		// coordinates local to that display, even after a layout change.
 		err := i.m.injectAs(ctx, original, mode, withdrawn)
-		// A release that did not reach the helper (refused there, or
-		// refused here because its display went away) must not leave the
-		// key or button down. Other failed events hold nothing new, and a
-		// blanket release would interrupt whoever else is typing.
-		release := full && (original.Kind == protocol.InputKeyUp ||
-			(original.Kind == protocol.InputMouseButton && !original.Pressed))
+		release := full && isReleaseEvent(original)
 		if isLockedControlRefusal(err) {
-			// Refresh the route for subsequent events only. Replaying a
-			// refused command could send private input to an unlocked app.
 			i.m.Status(ctx)
 			if release {
 				i.releaseHelper(ctx)
@@ -1193,8 +1075,10 @@ func (i *leasedInjector) dispatchLocked(ctx context.Context, guard *input.Permis
 	return i.ordinaryLocked(ctx, guard, peerID, ev, original)
 }
 
-// releaseHelper releases whatever the helper still holds for this lease. It
-// presses nothing, and it outlives a cancelled caller.
+func isReleaseEvent(ev protocol.InputEvent) bool {
+	return ev.Kind == protocol.InputKeyUp || (ev.Kind == protocol.InputMouseButton && !ev.Pressed)
+}
+
 func (i *leasedInjector) releaseHelper(ctx context.Context) {
 	if i.m.LeaseMode() != ModeFull {
 		return
@@ -1231,8 +1115,6 @@ func (i *leasedInjector) ordinaryLocked(ctx context.Context, guard *input.Permis
 		if ordinary, ok := i.base.(interface {
 			InjectOnDisplay(context.Context, protocol.InputEvent, string) error
 		}); ok {
-			// Ignore the peer's display_id. The GUI resolves the host's pinned
-			// number and serial to current bounds, even across layout changes.
 			if id := i.m.selectedDisplayID(); id != "" {
 				original.DisplayID = ""
 				return false, ordinary.InjectOnDisplay(ctx, original, id)
@@ -1247,8 +1129,6 @@ func (i *leasedInjector) ReleaseAll(ctx context.Context) error {
 	defer i.mu.Unlock()
 	i.usedBase = false
 	if i.m.LeaseMode() == ModeFull {
-		// The helper also releases on revoke and lease loss; this only
-		// shortens the window. It never generates input in another session.
 		_ = i.m.Inject(ctx, protocol.InputEvent{Kind: protocol.InputReleaseAll})
 	}
 	return i.base.ReleaseAll(ctx)
@@ -1267,7 +1147,6 @@ func (i *leasedInjector) Probe() (bool, string) {
 		full := i.m.LeaseMode() == ModeFull
 		if i.m.lockedDisplay(status) == "" {
 			if full {
-				// Keys need no display and wake it, so stay ready.
 				return true, "Remote unlock is active. Press a key or move the pointer to wake the display."
 			}
 			return false, "No unambiguous, awake display is available for locked pointer control."

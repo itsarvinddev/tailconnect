@@ -1,7 +1,5 @@
 //go:build windows
 
-// The optional service has no HTTP/Tailscale listener; all requests arrive over
-// the authenticated local broker pipe after the administrator installs it.
 package main
 
 import (

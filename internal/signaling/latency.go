@@ -7,12 +7,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/rtc"
 )
 
-// latencyProbeReply answers a viewer's latency_request. It always echoes the
-// viewer's clock, so the viewer can estimate the offset between the two
-// clocks even when the host has no frame timings to give.
-//
-// Frame times leave the host as ages relative to now rather than as absolute
-// timestamps. The viewer only needs now in the host's clock to place them.
 func latencyProbeReply(req protocol.LatencyProbe, report rtc.FrameLatencyReport, ok bool, now time.Time) *protocol.LatencyProbe {
 	reply := &protocol.LatencyProbe{
 		ClientSentMs: req.ClientSentMs,

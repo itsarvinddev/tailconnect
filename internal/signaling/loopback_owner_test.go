@@ -46,7 +46,6 @@ func TestLoopbackSameUser(t *testing.T) {
 			if !s.isOwnerRequest(r) {
 				t.Fatal("same-user loopback socket not recognized")
 			}
-			// The same connection keeps its decision without another table lookup.
 			client.Close()
 			conn.Close()
 			if !s.isOwnerRequest(r.Clone(ctx)) {
@@ -88,10 +87,6 @@ func TestUnverifiedLoopbackIsHostOnly(t *testing.T) {
 	}
 }
 
-// Another account on this computer reaches the same loopback port. It must not
-// be able to borrow this computer's identity through the forwarding routes:
-// the remote proxy can reach this engine as itself (and peers as the owner's
-// tailnet node), which would turn any local caller into the owner.
 func TestForwardingRoutesRefuseOtherLocalAccounts(t *testing.T) {
 	s := NewServer(ServerConfig{})
 	defer s.Close()

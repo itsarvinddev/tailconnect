@@ -25,9 +25,6 @@ const (
 	b2bWSSendQueueSize = 64
 )
 
-// b2bSignalMsg is the lightweight JSON envelope relayed strictly for WebRTC
-// peer discovery & ICE/SDP negotiation in Browser-to-Browser mode. Media,
-// chat, files, clipboard, and annotations NEVER touch the relay server.
 type b2bSignalMsg struct {
 	Type        string          `json:"type"`
 	RoomID      string          `json:"room_id,omitempty"`
@@ -176,8 +173,6 @@ func (s *Server) handleB2BOptions(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleB2BCreateRoom creates an ephemeral RAM-only Browser-to-Browser WebRTC
-// signaling room so any two browsers can negotiate direct P2P media/data channels.
 func (s *Server) handleB2BCreateRoom(w http.ResponseWriter, r *http.Request) {
 	setB2BCORSHeaders(w)
 	if s.disableB2BRelay {
@@ -243,8 +238,6 @@ func (s *Server) handleB2BCreateRoom(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleB2BJoinRoom validates the invite token + 6-digit PIN and registers a
-// guest peer ID waiting for Browser Host approval.
 func (s *Server) handleB2BJoinRoom(w http.ResponseWriter, r *http.Request) {
 	setB2BCORSHeaders(w)
 	if s.disableB2BRelay {
@@ -326,8 +319,6 @@ func (s *Server) handleB2BJoinRoom(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleB2BWS relays WebRTC signaling envelopes between the Browser Host and
-// its Browser Guests. Zero media, files, chat, or clipboard traverse this WS.
 func (s *Server) handleB2BWS(w http.ResponseWriter, r *http.Request) {
 	if s.disableB2BRelay {
 		writeError(w, http.StatusServiceUnavailable, "b2b_disabled", "browser-to-browser relay is disabled")
@@ -391,8 +382,9 @@ func (s *Server) handleB2BWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	// coder/websocket Accept rejects cross-origin browser upgrades by default unless InsecureSkipVerify is set.
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Allow cross-origin static web clients signaling via this relay.
+		InsecureSkipVerify: true,
 	})
 	if err != nil {
 		return
@@ -407,7 +399,6 @@ func (s *Server) handleB2BWS(w http.ResponseWriter, r *http.Request) {
 		closed: make(chan struct{}),
 	}
 
-	// Register socket and replay pending knocks if host reconnected.
 	var pendingKnocks []b2bSignalMsg
 	var hostToNotify *b2bWSConn
 	var guestDisplay string
@@ -557,7 +548,6 @@ func (s *Server) handleB2BWS(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			g := rm.Guests[peerID]
-			// Guests may only forward SDP/ICE to host after approval (knocks handled by /join).
 			if g != nil && g.Approved && rm.HostConn != nil {
 				msg.To = "b2b_host"
 				rm.HostConn.enqueue(msg)

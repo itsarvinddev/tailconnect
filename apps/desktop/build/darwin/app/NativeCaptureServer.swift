@@ -8,10 +8,11 @@ import Foundation
 import ScreenCaptureKit
 import VideoToolbox
 
-// MARK: - In-Process ScreenCaptureKit + VideoToolbox Hardware H.264 Capture Bridge
-// Captures macOS displays directly via GPU-backed SCStream (NV12) and encodes
-// zero-B-frame realtime H.264 on Apple Silicon Media Engine (VTCompressionSession),
-// streaming framed Annex-B Access Units over ~/Library/Caches/TailAssist/capture.sock.
+private let captureFlagKeyframe: UInt8 = 0x01
+private let captureFlagOpusAudio: UInt8 = 0x02
+private let captureFlagFrameTiming: UInt8 = 0x04
+private let opusFrameDurationNs: UInt64 = 20_000_000
+private let virtualDisplayVendorID: UInt32 = 0x5441
 
 private struct CaptureBridgeCommand: Decodable {
     let kind: String
@@ -29,17 +30,11 @@ private struct CaptureBridgeCommand: Decodable {
     let frame_timing: Bool?
 }
 
-// Every access unit is framed as a payload length, a 64-bit duration in
-// nanoseconds and one flag byte. A duration fits its low 32 bits, so a host
-// that asked for frame timing gets capture to encoder output, in
-// microseconds, in the high 32 bits, marked by flag bit 2. A host that did
-// not ask reads exactly the stream it always has.
 func captureFrameHeader(length: Int, durationNs: UInt64, keyFrame: Bool, encodeLatencyNs: UInt64?) -> Data {
-    var flags: UInt8 = keyFrame ? 0x01 : 0x00
+    var flags: UInt8 = keyFrame ? captureFlagKeyframe : 0x00
     var duration = durationNs
     if let latency = encodeLatencyNs {
-        flags |= 0x04
-        // Zero means unknown to the host. A real latency is at least 1 µs.
+        flags |= captureFlagFrameTiming
         let micros = min(max(latency / 1_000, 1), UInt64(UInt32.max))
         duration = (micros << 32) | (durationNs & 0xFFFF_FFFF)
     }
@@ -52,10 +47,6 @@ func captureFrameHeader(length: Int, durationNs: UInt64, keyFrame: Bool, encodeL
     return header
 }
 
-// ScreenCaptureKit stamps a frame with its display time on the host clock,
-// the same clock as DispatchTime uptime. Use it when it is plausible, so the
-// reported latency includes delivery from the compositor. Otherwise count
-// from the moment the frame reached this process.
 func captureTimeNs(presentation pts: CMTime, arrivalNs: UInt64) -> UInt64 {
     guard pts.isNumeric else { return arrivalNs }
     let value = CMTimeConvertScale(pts, timescale: 1_000_000_000, method: .default).value
@@ -64,34 +55,25 @@ func captureTimeNs(presentation pts: CMTime, arrivalNs: UInt64) -> UInt64 {
     return ptsNs <= arrivalNs && arrivalNs - ptsNs < 1_000_000_000 ? ptsNs : arrivalNs
 }
 
-// The longest the encoder goes without a keyframe nobody asked for.
 let keyframeSafetySeconds: Double = 20
 
 func keyframeSafetyFrames(fps: Int) -> Int {
     Int(Double(min(max(fps, 1), 240)) * keyframeSafetySeconds)
 }
 
-// In low-latency mode VideoToolbox encodes one frame at a time. At a large
-// size one frame can take longer than the frame interval (about 26 ms for
-// 3342x2160 on an M1 Pro), and frames submitted faster than that wait inside
-// the encoder: the delay grew past 100 ms. The gate lets two frames into the
-// encoder, one encoding and one ready, and holds only the newest of the rest.
-// That frame is encoded as soon as a slot frees, so the last change on screen
-// is never lost and a forced keyframe is never dropped.
+// VTCompressionSession buffers excess frames internally without backpressure in low-latency mode, so cap in-flight frames to 2.
 struct EncodeGate<Frame> {
     static var limit: Int { 2 }
     private(set) var inFlight = 0
     private(set) var generation: UInt64 = 0
     private var waiting: (frame: Frame, forceKey: Bool)?
 
-    // A new encoder session: frames still inside the old one no longer count.
     mutating func reset() {
         generation &+= 1
         inFlight = 0
         waiting = nil
     }
 
-    // Returns the frame to encode now, or nil when it was held.
     mutating func submit(_ frame: Frame, forceKey: Bool) -> (frame: Frame, forceKey: Bool)? {
         if inFlight < Self.limit {
             inFlight += 1
@@ -101,7 +83,6 @@ struct EncodeGate<Frame> {
         return nil
     }
 
-    // One frame left the encoder. Returns the held frame, if any, to encode next.
     mutating func finished(generation finishedGeneration: UInt64) -> (frame: Frame, forceKey: Bool)? {
         guard finishedGeneration == generation, inFlight > 0 else { return nil }
         inFlight -= 1
@@ -118,10 +99,8 @@ func testCaptureFrameTiming() {
     let frame: UInt64 = 16_666_667
     let plain = [UInt8](captureFrameHeader(length: 900, durationNs: frame, keyFrame: true, encodeLatencyNs: nil))
     precondition(plain == [0, 0, 0x03, 0x84, 0, 0, 0, 0, 0x00, 0xFE, 0x50, 0x2B, 0x01])
-    // 11.4 ms rides in the high half and leaves the duration intact.
     let timed = [UInt8](captureFrameHeader(length: 900, durationNs: frame, keyFrame: false, encodeLatencyNs: 11_400_000))
     precondition(timed == [0, 0, 0x03, 0x84, 0, 0, 0x2C, 0x88, 0x00, 0xFE, 0x50, 0x2B, 0x04])
-    // Sub-microsecond still reads as measured, and nothing wraps.
     let tiny = [UInt8](captureFrameHeader(length: 1, durationNs: frame, keyFrame: false, encodeLatencyNs: 10))
     precondition(Array(tiny[4..<8]) == [0, 0, 0, 1])
     let huge = [UInt8](captureFrameHeader(length: 1, durationNs: frame, keyFrame: false, encodeLatencyNs: .max))
@@ -132,19 +111,16 @@ func testCaptureFrameTiming() {
         captureTimeNs(presentation: CMTime(value: ptsNs, timescale: 1_000_000_000), arrivalNs: now)
     }
     precondition(capture(Int64(now) - 6_000_000) == now - 6_000_000)
-    // A timestamp from the future, from another clock or far in the past is not a display time.
     precondition(capture(Int64(now) + 1) == now && capture(1_000) == now && capture(0) == now)
     precondition(captureTimeNs(presentation: .invalid, arrivalNs: now) == now)
 
     var gate = EncodeGate<Int>()
     precondition(gate.submit(1, forceKey: false)! == (1, false))
     precondition(gate.submit(2, forceKey: false)! == (2, false))
-    // The encoder is full: hold the newest frame and keep a forced keyframe.
     precondition(gate.submit(3, forceKey: true) == nil && gate.submit(4, forceKey: false) == nil)
     let generation = gate.generation
     precondition(gate.finished(generation: generation)! == (4, true) && gate.inFlight == 2)
     precondition(gate.finished(generation: generation) == nil && gate.inFlight == 1)
-    // Callbacks from a replaced session do not free slots in the new one.
     gate.reset()
     precondition(gate.submit(5, forceKey: false) != nil && gate.finished(generation: generation) == nil && gate.inFlight == 1)
     precondition(gate.finished(generation: gate.generation) == nil && gate.inFlight == 0)
@@ -162,16 +138,13 @@ private struct BridgeDisplayInfo: Encodable {
     let primary: Bool
 }
 
-// A desktop display is useful only when the current app session can share
-// it. A sleeping built-in panel may still be online and even be the CG main.
 private struct BridgeDisplaySnapshot: Encodable {
     let state: String
     var displays: [BridgeDisplayInfo] = []
 }
 
-// The socket handlers, ScreenCaptureKit and the encoder callbacks run on
-// different queues. Keep the opt-in window local to this capture server.
 private final class CaptureSessionPolicy {
+    private static let desktopCheckCacheNs: UInt64 = 50_000_000
     private let lock = NSLock()
     private let now: () -> UInt64
     private var deadline: UInt64?
@@ -184,7 +157,6 @@ private final class CaptureSessionPolicy {
     }
 
     func setLockedCapture(_ line: Data) -> Bool {
-        // Decode separately so malformed TTLs also get an explicit refusal.
         guard let command = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
               let ttl = command["ttl_ms"] as? NSNumber,
               CFGetTypeID(ttl) == CFNumberGetTypeID(), !CFNumberIsFloatType(ttl),
@@ -198,9 +170,6 @@ private final class CaptureSessionPolicy {
         lock.lock()
         defer { lock.unlock() }
         if let seq {
-            // The sender numbers its commands. A grant that arrives behind a
-            // newer command is refused, so it cannot reopen capture after a
-            // later clear. A clear is always applied.
             if ttl.int64Value != 0, seq <= lastSeq { return false }
             lastSeq = max(lastSeq, seq)
         }
@@ -226,18 +195,12 @@ private final class CaptureSessionPolicy {
         return nil
     }
 
-    // Decides, per packet, whether buffered audio or video may leave. Inside
-    // a locked-capture window the grant covers it. Otherwise the console must
-    // be the owner's ordinary desktop right now: the periodic session check
-    // runs only twice a second, and packets captured before a lock or user
-    // switch must not be sent after it. The session is asked at most every
-    // 50 ms, so the answer is never older than that.
     func canWritePacket(desktop: @autoclosure () -> Bool) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         let t = now()
         if let deadline, t < deadline { return true }
-        if deadline == nil, let last = lastDesktopCheck, t &- last < 50_000_000 {
+        if deadline == nil, let last = lastDesktopCheck, t &- last < Self.desktopCheckCacheNs {
             return lastDesktopOK
         }
         lastDesktopOK = desktop()
@@ -290,15 +253,12 @@ func testLockedCapturePolicy() {
     precondition(allowed(true) && set("0") && !allowed(true))
     precondition(!policy.canWritePacket(desktop: false) && policy.canWritePacket(desktop: true))
     precondition(policy.allows(.desktop))
-    // With no locked-capture window every packet needs the ordinary desktop.
-    // A lock is noticed within 50 ms, not at the next half-second check.
     time += 50_000_000
     precondition(!policy.canWritePacket(desktop: false))
     precondition(!policy.canWritePacket(desktop: true))
     time += 50_000_000
     precondition(policy.canWritePacket(desktop: true))
     time += 50_000_000
-    // Numbered commands: a late grant never overtakes a newer clear.
     func setSeq(_ ttl: Int, _ seq: String) -> Bool {
         policy.setLockedCapture(Data("{\"kind\":\"locked_capture\",\"ttl_ms\":\(ttl),\"seq\":\(seq)}".utf8))
     }
@@ -310,7 +270,6 @@ func testLockedCapturePolicy() {
     precondition(!setSeq(15000, "1840000000000011") && !allowed(true))
     precondition(!setSeq(15000, "1840000000000012") && !allowed(true))
     precondition(setSeq(15000, "1840000000000013") && allowed(true))
-    // A clear is applied whatever its number, and does not lower the mark.
     precondition(setSeq(0, "5") && !allowed(true))
     precondition(!setSeq(15000, "1840000000000013") && !allowed(true))
     precondition(setSeq(15000, "1840000000000014") && allowed(true) && set("0") && !allowed(true))
@@ -319,16 +278,13 @@ func testLockedCapturePolicy() {
 #endif
 
 private func captureDisplayID(_ id: CGDirectDisplayID) -> String {
-    // Keep selection stable when WindowServer changes the primary display.
     "cg-\(id)-\(CGDisplaySerialNumber(id))"
 }
 
 private func displayUsable(_ id: CGDirectDisplayID) -> Bool {
     guard id != 0, CGDisplayIsActive(id) != 0, CGDisplayIsAsleep(id) == 0,
           !CGDisplayBounds(id).isEmpty else { return false }
-    // TailAssistDisplay.m marks its temporary outputs with vendor ID TA.
-    // A mirrored virtual output could share the physical desktop.
-    return CGDisplayVendorNumber(id) != 0x5441 || CGDisplayIsInMirrorSet(id) == 0
+    return CGDisplayVendorNumber(id) != virtualDisplayVendorID || CGDisplayIsInMirrorSet(id) == 0
 }
 
 private func enumerateBridgeDisplays() -> [(BridgeDisplayInfo, CGDirectDisplayID)]? {
@@ -340,7 +296,6 @@ private func enumerateBridgeDisplays() -> [(BridgeDisplayInfo, CGDirectDisplayID
     guard CGGetActiveDisplayList(activeCount, &ids, &activeCount) == .success,
           activeCount <= ids.count else { return nil }
 
-    // Build NSScreen lookup map on main thread safely if needed, or read screen info directly.
     var screenNames: [CGDirectDisplayID: (String, Double)] = [:]
     let readScreens = {
         for screen in NSScreen.screens {
@@ -363,8 +318,6 @@ private func enumerateBridgeDisplays() -> [(BridgeDisplayInfo, CGDirectDisplayID
         guard displayUsable(did) else { continue }
         rawList.append((did, did == mainID))
     }
-    // Index zero is a legacy primary alias. Never promote an unrelated
-    // secondary display when the system main display is unavailable.
     rawList.sort { a, b in
         if a.1 != b.1 { return a.1 }
         return a.0 < b.0
@@ -393,21 +346,17 @@ private func enumerateBridgeDisplays() -> [(BridgeDisplayInfo, CGDirectDisplayID
     return result
 }
 
-// Encodes 48kHz stereo Float32 interleaved PCM from ScreenCaptureKit directly
-// into 20ms (960-sample) Opus frames using macOS built-in AudioToolbox (zero
-// external drivers like BlackHole and zero ffmpeg required).
 private final class NativeOpusAudioEncoder {
-    // Lives on the stack for one synchronous AudioConverter call.
     private struct Feed {
         var ptr: UnsafeMutableRawPointer
         var remaining: UInt32
     }
-    private static let needMorePCM: OSStatus = 0x70636D3F // 'pcm?'
+    private static let needMorePCM: OSStatus = 0x70636D3F
     private let inputBuffers: UnsafeMutableAudioBufferListPointer
     private var converter: AudioConverterRef?
     private var pcmRing: [Float] = []
     private var outBuf = [UInt8](repeating: 0, count: 4096)
-    private let framesPerPacket = 960 // 20ms @ 48kHz
+    private let framesPerPacket = 48_000 * 20 / 1000
     private let channels = 2
 
     init?() {
@@ -473,8 +422,7 @@ private final class NativeOpusAudioEncoder {
             return
         }
 
-        // Core Media expects the exact size for this layout. Passing the
-        // two-plane capacity for interleaved PCM can return ArrayTooSmall.
+        // CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer requires exact layout size; passing a two-plane size for interleaved PCM can return ArrayTooSmall.
         let listSize = MemoryLayout<AudioBufferList>.size + (planar && count == 2 ? MemoryLayout<AudioBuffer>.stride : 0)
         var blockBuf: CMBlockBuffer?
         let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
@@ -488,7 +436,6 @@ private final class NativeOpusAudioEncoder {
             blockBufferOut: &blockBuf
         )
         guard status == noErr, let blockBuf else { return }
-        // The AudioBuffer pointers borrow their backing storage from blockBuf.
         withExtendedLifetime(blockBuf) {
             let buffers = inputBuffers
             let expectedChannels = planar ? 1 : count
@@ -513,7 +460,6 @@ private final class NativeOpusAudioEncoder {
         guard let conv = converter else { return }
         let needed = framesPerPacket * channels
         guard pcmRing.count >= needed else { return }
-        // Bound queued PCM to 200 ms, even if the converter stalls.
         var offset = pcmRing.count > needed * 10 ? pcmRing.count - needed * 2 : 0
         while pcmRing.count - offset >= needed {
             var desc = AudioStreamPacketDescription()
@@ -538,7 +484,6 @@ private final class NativeOpusAudioEncoder {
             }
             if offset == before || (status != noErr && status != Self.needMorePCM) { break }
         }
-        // Retain partial frames. Compact only once per input buffer.
         pcmRing.removeFirst(offset)
     }
 
@@ -547,7 +492,7 @@ private final class NativeOpusAudioEncoder {
         let feed = context.assumingMemoryBound(to: Feed.self)
         let frames = min(requested.pointee, feed.pointee.remaining)
         requested.pointee = frames
-        // Zero packets with noErr means permanent EOF to AudioToolbox.
+        // Returning zero frames with noErr signals permanent EOF to AudioConverterFillComplexBuffer.
         guard frames > 0 else { return NativeOpusAudioEncoder.needMorePCM }
         let bytes = frames * 8
         data.pointee = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
@@ -560,7 +505,6 @@ private final class NativeOpusAudioEncoder {
 }
 
 #if TAILASSIST_RUNTIME_TEST
-// Exercise AudioToolbox without a desktop or any capture permissions.
 func testNativeOpusAudioEncoder() {
     for (channels, planar) in [(1, false), (2, false), (2, true)] {
         guard let encoder = NativeOpusAudioEncoder() else { preconditionFailure("Opus unavailable") }
@@ -578,7 +522,7 @@ func testNativeOpusAudioEncoder() {
         let buffers = AudioBufferList.allocate(maximumBuffers: planes)
         defer { free(buffers.unsafeMutablePointer) }
         var received = 0
-        let frames = 512 // crosses 960-frame packet boundaries
+        let frames = 512
         var pcm = (0..<frames * channels).map { Float(sin(Double($0) * 0.1) * 0.1) }
         pcm.withUnsafeMutableBytes { raw in
             for i in 0..<planes {
@@ -612,7 +556,6 @@ struct VideoToolboxEncoderTier {
 
 func videoToolboxEncoderTiers(isHEVC: Bool) -> [VideoToolboxEncoderTier] {
     return [
-        // Tier 1: Hardware acceleration + low-latency rate control (Apple Silicon / modern Intel QuickSync)
         VideoToolboxEncoderTier(
             label: "hardware+low-latency",
             specification: [
@@ -622,7 +565,6 @@ func videoToolboxEncoderTiers(isHEVC: Bool) -> [VideoToolboxEncoderTier] {
             ],
             isSoftwareFallback: false
         ),
-        // Tier 2: Hardware preferred without low-latency rate control (older Intel Macs)
         VideoToolboxEncoderTier(
             label: "hardware-preferred",
             specification: [
@@ -631,7 +573,6 @@ func videoToolboxEncoderTiers(isHEVC: Bool) -> [VideoToolboxEncoderTier] {
             ],
             isSoftwareFallback: false
         ),
-        // Tier 3: Software fallback (Apple's built-in VideoToolbox software encoder for H.264 & HEVC)
         VideoToolboxEncoderTier(
             label: "software",
             specification: nil,
@@ -786,8 +727,6 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             return
         }
 
-        // Capture up to native Retina pixel dimensions bounded by maxWidth x maxHeight
-        // (default 3840x2160), preserving aspect ratio and even pixel alignment.
         var srcW = max(chosen.width, 2)
         var srcH = max(chosen.height, 2)
         if let mode = CGDisplayCopyDisplayMode(chosen.displayID) {
@@ -826,7 +765,6 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                     : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
                 cfg.colorSpaceName = CGColorSpace.itur_709
                 if #available(macOS 15.0, *) {
-                    // Hardware HDR->SDR tone-mapping when streaming an XDR display to SDR viewers.
                     cfg.captureDynamicRange = .SDR
                 }
             }
@@ -863,7 +801,6 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                         self.stopLocked()
                         return
                     }
-                    // The deadline can pass during asynchronous stream startup.
                     if let blocker = self.policy.displayCaptureBlocker() {
                         completion(.failure(NSError(domain: "TailAssistCapture", code: 2,
                             userInfo: [NSLocalizedDescriptionKey: blocker])))
@@ -922,8 +859,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                     }
                 }
 
-                // If a newly shown overlay/privacy curtain window has not yet appeared in
-                // WindowServer's on-screen snapshot, perform one brief follow-up refresh.
+                // Newly ordered windows may lag behind SCShareableContent snapshots, so retry exclusion once after 150 ms.
                 if retryIfMissing && !excludedIDs.isEmpty && excludedWins.count < excludedIDs.count {
                     self.queue.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
                         guard let self, !self.stopped, gen == self.filterRefreshGen else { return }
@@ -961,9 +897,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                 continue
             }
 
-            // If hardware tiers fail and we fall back to Apple's software VideoToolbox
-            // encoder, gracefully downgrade HDR Main10 to SDR Main so software encode
-            // never rejects Main10/PQ profile properties.
+            // The software HEVC encoder rejects Main10/PQ properties, so downgrade HDR on software fallback.
             let effectiveHDR = self.isHDR && !tier.isSoftwareFallback
 
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
@@ -1002,9 +936,6 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                 VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
                 VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
             } else {
-                // Match the negotiated WebRTC SDP profile: use Constrained
-                // Baseline (42e034) by default so every browser/decoder matches
-                // RFC 6184 strictly, and High (640034) when explicitly requested.
                 effective444 = false
                 if self.h264HighProfile {
                     if VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel) != noErr {
@@ -1023,9 +954,6 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             }
             self.isChroma444 = effective444
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: targetFPS))
-            // Keyframes come on request: a viewer joining, a PLI or a dropped
-            // frame. A scheduled one is only a safety net, since each is many
-            // times the size of a normal frame and delays the frames behind it.
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: keyframeSafetyFrames(fps: targetFPS)))
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: keyframeSafetySeconds))
             let avgBits = bitrateKbps * 1000
@@ -1126,8 +1054,6 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                 do {
                     try self.setupEncoder(width: self.outWidth, height: self.outHeight)
                 } catch {
-                    // setupEncoder retains the previous session until the new
-                    // encoder is fully prepared; keep its capture dimensions.
                     self.outWidth = previousWidth
                     self.outHeight = previousHeight
                     self.maxWidth = previousMaxWidth
@@ -1177,9 +1103,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         timer.setEventHandler { [weak self] in
             guard let self, !self.stopped else { return }
             let nowNs = DispatchTime.now().uptimeNanoseconds
-            // ScreenCaptureKit can stop producing frames without an error
-            // when the lid closes. Never sustain a disconnected output by
-            // repeating its final frame. Avoid probing TCC on every frame.
+            // macOS ScreenCaptureKit can halt frames on lid-close or display sleep without invoking didStopWithError, so periodically verify display usability.
             if nowNs - lastCheck >= 500_000_000 {
                 lastCheck = nowNs
                 guard self.policy.displayCaptureBlocker() == nil,
@@ -1283,8 +1207,6 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        // Audio callbacks and encoder teardown share audioQueue. Only the
-        // video queue owns stopped and the compression session.
         if type == .audio {
             guard let opus = opusEncoder else { return }
             opus.appendSampleBuffer(sampleBuffer) { [weak self] opusPacket in
@@ -1315,8 +1237,8 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
         guard !opusData.isEmpty else { return }
         var packet = Data(capacity: 13 + opusData.count)
         var lenBE = UInt32(opusData.count).bigEndian
-        var durBE = UInt64(20_000_000).bigEndian // 20ms @ 48kHz
-        let flags: UInt8 = 0x02 // bit 1 = Opus audio packet
+        var durBE = opusFrameDurationNs.bigEndian
+        let flags: UInt8 = captureFlagOpusAudio
         withUnsafeBytes(of: &lenBE) { packet.append(contentsOf: $0) }
         withUnsafeBytes(of: &durBE) { packet.append(contentsOf: $0) }
         packet.append(flags)
@@ -1576,7 +1498,6 @@ final class NativeCaptureSocketServer {
 
     #if TAILASSIST_RUNTIME_TEST
     fileprivate func testLockedCaptureCommand() {
-        // Exercise the actual line parser, reply and EOF with no listener.
         for (ttl, ok) in [("15000", true), ("15001", false), ("true", false), ("0", true)] {
             var pair = [Int32](repeating: -1, count: 2)
             precondition(Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)

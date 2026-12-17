@@ -78,7 +78,6 @@ const SettingsPanel = lazy(() =>
 );
 
 function ViewLoadingFallback() {
-  // `common.loading` is a guest string; this fallback also shows on guest pages.
   const { t } = useI18n();
   return (
     <div className="flex flex-1 items-center justify-center bg-canvas p-8 text-sm text-ink-3">
@@ -89,11 +88,10 @@ function ViewLoadingFallback() {
 
 type ViewKey = Page | 'session';
 
-// The localStorage key savedTailcat.ts keeps Tailcat bookmarks under.
 const SAVED_TAILCAT_STORAGE_KEY = 'tailassist.saved_tailcat_hosts';
+const LAUNCH_INFLIGHT_TIMEOUT_MS = 60_000;
+const WINDOW_CLOSE_FALLBACK_MS = 300;
 
-// Read once at start-up and removed from the address bar straight away, so the
-// one-time ticket never lingers in history or survives a reload.
 function takeStartupViewerTicket(): string | null {
   if (typeof window === 'undefined') return null;
   if (!new URLSearchParams(window.location.search).has(VIEWER_PARAM)) return null;
@@ -104,21 +102,14 @@ function takeStartupViewerTicket(): string | null {
 
 const startupViewerTicket = takeStartupViewerTicket();
 
-// Asks the window that already holds a session to come forward: a presence
-// by its window id, a bare room id as that room's host window.
 function focusOtherSessionWindow(target: string | Pick<SessionPresence, 'roomId' | 'windowId'>) {
   const bus = openSessionBus(() => {});
   requestSessionFocus(bus, target);
   bus.close();
 }
 
-// After the shell opens a session window, a repeat click is ignored for this
-// long: the new window needs a moment to boot and announce itself.
 const LAUNCH_BRIDGE_MS = 5000;
 
-// A dedicated session window shows either Remote Access to a peer or one of
-// this machine's own meeting rooms (roomId). `duplicate` means another window
-// already holds the same session.
 type ViewerWindowState =
   | { phase: 'connecting'; label: string; roomId?: string }
   | { phase: 'error'; label: string; message: string; roomId?: string }
@@ -165,8 +156,6 @@ export function App() {
     const initialPin = params.get('pin')?.trim() || undefined;
     return roomId && token ? { roomId, token, initialPin } : null;
   });
-  // A guest who opened an invite link sees no host screens, so the host-only
-  // translation tables stay off their page.
   const { t } = useHostI18n(guestLink === null);
 
   const [joinModalOpen, setJoinModalOpen] = useState(false);
@@ -174,19 +163,13 @@ export function App() {
     startupViewerTicket ? { phase: 'connecting', label: '' } : null,
   );
   const viewerStartedRef = useRef(false);
-  // Web Locks this window holds for its session (room, join, Remote Access
-  // peer, Tailcat tunnel), released when the join fails or the window leaves.
   const claimsRef = useRef(new Map<string, () => void>());
-  // True once a dedicated window holds its session claim: only then does it
-  // announce itself and, for a meeting room, hold the host socket.
   const [windowClaimed, setWindowClaimed] = useState(false);
-  // Session windows the dashboard just asked the shell for, by session key.
   const launchingRef = useRef(new Map<string, number>());
 
   const [view, setView] = useState<ViewKey>('home');
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [autoStartShare, setAutoStartShare] = useState(false);
-  // A meeting window opened by quick-approve "allow control" shares this screen once.
   const [windowAutoShare, setWindowAutoShare] = useState(false);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -195,7 +178,6 @@ export function App() {
   const [savedTailcatHosts, setSavedTailcatHosts] = useState<SavedTailcatHost[]>(() =>
     loadSavedTailcatHosts(),
   );
-  // A Tailcat join running in its own window may bookmark the host; follow it here.
   useEffect(() => {
     const onStorage = (ev: StorageEvent) => {
       if (ev.key === null || ev.key === SAVED_TAILCAT_STORAGE_KEY) {
@@ -247,7 +229,6 @@ export function App() {
 
   useEffect(() => {
     void loadState();
-    // Guest viewers use live WebSocket + WebRTC and do not need background HTTP polling.
     if (guestLink) return;
     const timer = window.setInterval(() => {
       void loadState();
@@ -266,28 +247,19 @@ export function App() {
     };
   }, [loadState, guestLink]);
 
-  // The room a dedicated meeting window hosts; empty everywhere else.
   const windowRoomId = viewerWindow?.roomId ?? '';
   const activeRoom = windowRoomId
     ? rooms.find((r) => r.id === windowRoomId && !r.closed)
     : (rooms.find((r) => r.id === activeRoomId && !r.closed) ?? rooms.find((r) => !r.closed));
 
-  // Session windows started from this dashboard, for the active call banner
-  // and so a second click focuses the open window instead of opening another.
   const activeSessions = useActiveSessions(viewerWindow === null && guestLink === null);
 
-  // Single non-colliding presence WebSocket for p_host so knock notifications arrive instantly.
-  // A meeting window holds it for its room; the dashboard then leaves that room
-  // to the window (two p_host sockets would collide) and relies on polling.
   const roomHeldElsewhere =
     !windowRoomId &&
     Boolean(activeRoom && findLiveSession(activeSessions.map, activeRoom.id, Date.now()));
-  // A meeting window holds the socket only once it owns the room: a duplicate
-  // window, or one still connecting, must not collide with the real one.
   const windowOwnsRoom = !windowRoomId || (windowClaimed && viewerWindow?.phase === 'session');
   const primaryRoomId = roomHeldElsewhere || !windowOwnsRoom ? '' : (activeRoom?.id ?? '');
   const primaryRoomToken = roomHeldElsewhere || !windowOwnsRoom ? '' : (activeRoom?.token ?? '');
-  // A Remote Access viewer window never shows the host dashboard, so it must not hold the host presence socket.
   const inViewerWindow = viewerWindow !== null && !windowRoomId;
   useEffect(() => {
     if (guestLink || inViewerWindow || !primaryRoomId || !primaryRoomToken) return;
@@ -350,7 +322,6 @@ export function App() {
     [selfDisplayName, selfLogin, selfHostname, health?.hostname],
   );
 
-  // Takes a session Web Lock once per window; true when this window holds it.
   const claimOnce = useCallback(async (key: string): Promise<boolean> => {
     if (claimsRef.current.has(key)) return true;
     const claim = claimSessionRoom(key);
@@ -373,12 +344,11 @@ export function App() {
     setWindowClaimed(false);
   }, []);
 
-  // False when a window for this session was just requested (a double click).
   const beginLaunch = useCallback((key: string): boolean => {
     const now = Date.now();
     const until = launchingRef.current.get(key);
     if (until !== undefined && until > now) return false;
-    launchingRef.current.set(key, now + 60_000);
+    launchingRef.current.set(key, now + LAUNCH_INFLIGHT_TIMEOUT_MS);
     return true;
   }, []);
 
@@ -387,21 +357,14 @@ export function App() {
     else launchingRef.current.delete(key);
   }, []);
 
-  // On the local dashboard a meeting join runs in its own window, which joins
-  // by itself: the dashboard stays usable and only one participant is created.
-  // The PIN or invite token reaches that window only through the one-time
-  // ticket. False means run the join in this window instead (browser tab, no
-  // desktop shell, or already inside a session window).
   const launchJoinWindow = useCallback(
     async (join: WindowJoin, label: string): Promise<boolean> => {
       if (viewerWindow !== null || guestLink !== null || !isLoopbackOrigin(window.location)) {
         return false;
       }
-      // One window per meeting, host or Tailcat tunnel: bring the open one forward.
       const open = findOpenJoinSession(activeSessions.map, join, Date.now());
       if (open) {
         activeSessions.focusSession(open);
-        // The agent holds one Tailcat tunnel: say why no new one was opened.
         if (join.kind === 'tailcat') throw new Error(t('sessionWindow.tailcatBusy'));
         return true;
       }
@@ -462,10 +425,6 @@ export function App() {
     [joinResolvedInWindow, launchJoinWindow],
   );
 
-  // Zero-account seamless in-app Tailcat P2P connect:
-  // Connects over WireGuard + loopback TURN proxy and automatically picks:
-  //  - 1-click unattended remote access (when the remote host enabled unattended self-machine mode), or
-  //  - Safe Guest Approval knock / PIN join (default when connecting with strangers).
   const connectTailcatAs = useCallback(
     async (
       address: string,
@@ -476,8 +435,6 @@ export function App() {
       if (!cleanAddr) {
         throw new Error(t('host.tailcatInvalidAddress'));
       }
-      // The agent holds one Tailcat tunnel. Another window that owns it keeps
-      // it: connecting here would replace the tunnel under that session.
       if (!(await claimOnce(TAILCAT_CLAIM_KEY))) {
         throw new Error(t('sessionWindow.tailcatBusy'));
       }
@@ -524,7 +481,6 @@ export function App() {
           throw new Error(t('home.incomplete'));
         }
 
-        // Automatically bookmark unattended self-machines for 1-click reconnect next time.
         if (isUnattended) {
           setSavedTailcatHosts(
             upsertSavedTailcatHost({
@@ -551,7 +507,6 @@ export function App() {
         });
       } catch (err) {
         setApiBasePath('');
-        // This window opened the tunnel and holds its claim, so it may close it.
         void api.connectTailcat({ disconnect: true }).catch(() => {});
         releaseClaim(TAILCAT_CLAIM_KEY);
         throw err;
@@ -584,9 +539,6 @@ export function App() {
     [connectTailcatAs, launchJoinWindow, localDisplayName, t],
   );
 
-  // TeamViewer-style direct in-app connection to any Tailnet machine, Host+PIN, or Tailcat tc... code.
-  // Never opens an external browser tab — connects straight inside TailConnect via
-  // the local WireGuard proxy (/api/remote/... or /api/tailcat/proxy/...).
   const connectTargetAs = useCallback(
     async (target: string, pin: string | undefined, myName: string) => {
       const cleanTarget = target.trim();
@@ -672,9 +624,6 @@ export function App() {
     [connectTargetAs, handleConnectTailcat, launchJoinWindow, localDisplayName, t],
   );
 
-  // One-click Direct Remote Access to any of your OWN Tailscale devices:
-  // skips meeting lobby, skips PIN, skips approval prompt, starts screen share
-  // & remote control immediately, and shows the floating hideable HUD on the controlled screen.
   const runDirectRemoteAccess = useCallback(
     async (peer: TailnetPeer, myName: string) => {
       const target = peer.dns_name || peer.tailnet_ips?.[0];
@@ -717,20 +666,16 @@ export function App() {
     [t],
   );
 
-  // On the local dashboard, first ask the desktop shell to run the session in
-  // its own window; anything short of `opened: true` keeps today's in-window flow.
   const handleDirectRemoteAccessPeer = useCallback(
     async (peer: TailnetPeer): Promise<string | undefined> => {
       const target = peer.dns_name || peer.tailnet_ips?.[0];
       if (target && isLoopbackOrigin(window.location)) {
         const label = peer.machine_name || peer.hostname || target;
-        // One window per computer: a second click brings the open one forward.
         const open = findLiveRemoteSession(activeSessions.map, target, Date.now());
         if (open) {
           activeSessions.focusSession(open);
           return t('sessionWindow.switchHint', { name: open.label || label });
         }
-        // A window just requested for this computer is still starting up.
         const launchKey = `remote:${remoteClaimKey(target) ?? target}`;
         if (!beginLaunch(launchKey)) return t('sessionWindow.switchHint', { name: label });
         const reply = await api.openViewerWindow({ target, label }).catch(() => null);
@@ -744,10 +689,6 @@ export function App() {
     [runDirectRemoteAccess, localDisplayName, t, activeSessions, beginLaunch, endLaunch],
   );
 
-  // Opens one of this machine's meeting rooms. On the local dashboard it runs
-  // in a dedicated window so the dashboard stays usable; an open window for
-  // the room is focused instead of opening a second one; with no desktop shell
-  // (browser tab, blocked or unsupported) it runs in this window as before.
   const openRoomSession = useCallback(
     async (roomId: string, shouldAutoShare: boolean, controlParticipantId?: string) => {
       const inWindow = () => {
@@ -762,8 +703,6 @@ export function App() {
       });
       if (launch.kind === 'focus-existing') {
         activeSessions.focusSession(launch.presence);
-        // "Allow control" with the room already open: ask that window to
-        // share. It checks the grant on the server before it does anything.
         if (shouldAutoShare && controlParticipantId) {
           activeSessions.requestShareForControl(roomId, controlParticipantId);
         }
@@ -775,7 +714,6 @@ export function App() {
       }
       const launchKey = `room:${roomId}`;
       if (!beginLaunch(launchKey)) {
-        // The window is still starting; it shares only if the grant checks out.
         if (shouldAutoShare && controlParticipantId) {
           activeSessions.requestShareForControl(roomId, controlParticipantId);
         }
@@ -783,8 +721,6 @@ export function App() {
       }
       const room = rooms.find((r) => r.id === roomId);
       const label = room?.title?.trim() || room?.host_name?.trim() || '';
-      // "Allow control" starts sharing in the new window: native capture needs
-      // no gesture there, and the share button stays as the fallback.
       const reply = await api
         .openViewerWindow({
           room_id: roomId,
@@ -800,13 +736,11 @@ export function App() {
   );
 
   const closeViewerWindow = useCallback(() => {
-    // Let go of the session claims first: if the window refuses to close it
-    // falls back to the dashboard, which must not keep blocking new windows.
     releaseClaims();
     setViewerWindow((curr) => (curr ? { phase: 'closing', label: curr.label } : null));
     window.close();
-    // Some browsers refuse to close a window; fall back to the normal dashboard.
-    window.setTimeout(() => setViewerWindow(null), 300);
+    // window.close() silently does nothing for non-script-opened windows, so fall back to the dashboard after a brief delay.
+    window.setTimeout(() => setViewerWindow(null), WINDOW_CLOSE_FALLBACK_MS);
   }, [releaseClaims]);
 
   useEffect(() => {
@@ -834,7 +768,6 @@ export function App() {
           return;
         }
         if (ticket.join !== undefined) {
-          // A meeting join handed over by the dashboard: this window joins.
           const join = parseViewerJoin(ticket.join);
           if (!join) throw new Error(t('home.tryAgain'));
           const presenceTarget = joinPresenceTarget(join);
@@ -846,7 +779,6 @@ export function App() {
             ...(presenceTarget ? { target: presenceTarget } : {}),
           });
           setViewerWindow({ phase: 'connecting', label });
-          // Never join twice: another window may already run this meeting.
           const claimKey = joinClaimKey(join);
           const held = claimKey ? await claimOnce(claimKey) : true;
           const open = held
@@ -858,7 +790,6 @@ export function App() {
             setViewerWindow({ phase: 'duplicate', label });
             return;
           }
-          // Announce the window (as connecting) while it joins or waits.
           setWindowClaimed(true);
           const status = await api.getTailnetStatus().catch(() => null);
           const knownIdentity = Boolean(
@@ -901,8 +832,6 @@ export function App() {
           target: ticket.target,
         });
         setViewerWindow({ phase: 'connecting', label });
-        // Claim the computer before connecting: two quick clicks must not
-        // create two Remote Access sessions on it.
         const claimKey = remoteClaimKey(ticket.target);
         const held = claimKey ? await claimOnce(claimKey) : true;
         const open = held
@@ -926,15 +855,12 @@ export function App() {
         await runDirectRemoteAccess(peer, localNameFromStatus(status));
         setViewerWindow({ phase: 'session', label });
       } catch (err) {
-        const message =
-          // Only the ticket exchange's 404 means the window link expired; a
-          // join's own 404 keeps its message.
-          !exchanged && err instanceof ApiError && err.status === 404
-            ? t('home.expired')
-            : err instanceof Error
-              ? err.message
-              : t('home.tryAgain');
-        // A failed join gives its claims back, so trying again opens cleanly.
+        const ticketExpired = !exchanged && err instanceof ApiError && err.status === 404;
+        const message = ticketExpired
+          ? t('home.expired')
+          : err instanceof Error
+            ? err.message
+            : t('home.tryAgain');
         releaseClaims();
         setViewerWindow({ phase: 'error', label, message });
       }
@@ -958,9 +884,6 @@ export function App() {
     };
   }, [viewerWindow?.label]);
 
-  // In a meeting window the session view handles Back itself (it brings the
-  // dashboard forward and keeps the call); onBackHome only arrives once the
-  // meeting has ended, so the window closes.
   const windowRoomGone =
     viewerWindow?.phase === 'session' && Boolean(windowRoomId) && roomsLoaded && !activeRoom;
   useEffect(() => {
@@ -1027,9 +950,6 @@ export function App() {
         .map((participant) => ({ room, participant })),
     );
 
-  // "Allow control" given from the dashboard while this meeting window is
-  // already open. The request is only a hint: share only when the server
-  // confirms that participant is admitted with control, and not twice.
   const shareCheckRef = useRef(false);
   const handleShareForControl = useCallback(
     (roomId: string, participantId: string) => {
@@ -1088,8 +1008,6 @@ export function App() {
     );
   }
 
-  // Tell the session presence hook what this window shows. Dedicated windows
-  // set it once when their ticket is exchanged.
   if (!viewerWindow) {
     if (guestLink) {
       setSessionWindowContext({
@@ -1106,7 +1024,6 @@ export function App() {
     }
   }
 
-  // Guest browser links & in-app Desktop-to-Desktop connections enter the unified Meet + Remote Control studio.
   if (guestLink) {
     return (
       <Suspense fallback={<ViewLoadingFallback />}>
@@ -1122,7 +1039,6 @@ export function App() {
           remoteHostLabel={guestLink.remoteHostLabel}
           remoteHostOS={guestLink.remoteHostOS}
           onExitGuestMode={() => {
-            // Only the window that owns the Tailcat tunnel may close it.
             const ownsTailcat =
               guestLink?.proxyPrefix === '/api/tailcat/proxy' &&
               claimsRef.current.has(TAILCAT_CLAIM_KEY);
@@ -1145,7 +1061,6 @@ export function App() {
     );
   }
 
-  // A dedicated meeting window: the host session for one room, nothing else.
   if (viewerWindow?.phase === 'session' && windowRoomId) {
     if (!activeRoom) return <ViewLoadingFallback />;
     return (
@@ -1166,7 +1081,6 @@ export function App() {
     );
   }
 
-  // Live Session owns the exact viewport height so nothing ever scrolls the outer desktop window.
   if (view === 'session' && activeRoom) {
     return (
       <div className="flex h-dvh w-screen flex-col overflow-hidden bg-canvas text-ink">

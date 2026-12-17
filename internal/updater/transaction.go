@@ -52,17 +52,19 @@ func portableTargets(goos string) []string {
 }
 
 const (
-	macBundleName       = "TailConnect.app"
-	legacyMacBundleName = "TailAssist.app"
+	macBundleName               = "TailConnect.app"
+	legacyMacBundleName         = "TailAssist.app"
+	macNativeShellExecutable    = "TailAssist"
+	requiredPortableTargetCount = 3
+	maxPlanBytes                = 8 << 20
+	helperExitWaitTimeout       = 45 * time.Second
+	successorReadyTimeout       = 45 * time.Second
 )
 
 func isMacBundleName(name string) bool {
 	return name == macBundleName || name == legacyMacBundleName
 }
 
-// Older updaters require TailAssist.app in the archive. Match the staged
-// directory to the running installation before signing checks and inventory,
-// so rollback and restart always use the original path.
 func stageMacBundle(payload string, targets []string) error {
 	if len(targets) != 1 || !isMacBundleName(targets[0]) {
 		return errors.New("invalid macOS bundle target")
@@ -102,13 +104,13 @@ func preparePlan(ctx context.Context, payload string, plan *applyPlan) error {
 	} else {
 		for i, name := range portableTargets(plan.Platform) {
 			full := filepath.Join(payload, name)
-			if _, err := os.Lstat(full); errors.Is(err, os.ErrNotExist) && i >= 3 {
+			if _, err := os.Lstat(full); errors.Is(err, os.ErrNotExist) && i >= requiredPortableTargetCount {
 				continue
 			}
 			if err := regularFile(full); err != nil {
 				return fmt.Errorf("update package is incomplete: %w", err)
 			}
-			if i < 3 || strings.HasSuffix(name, ".exe") {
+			if i < requiredPortableTargetCount || strings.HasSuffix(name, ".exe") {
 				if err := validateExecutable(full, plan.Platform, plan.Architecture); err != nil {
 					return fmt.Errorf("update executable %s: %w", name, err)
 				}
@@ -187,8 +189,6 @@ func fileDigest(file string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), err
 }
 
-// RunHelper is the isolated, non-elevating replacement process. An authenticated
-// pipe handshake completes before the server initiates graceful shutdown.
 func RunHelper(ctx context.Context, planPath, expectedDigest string, parentLifetime io.Reader, readiness io.Writer) error {
 	plan, transaction, err := loadPlan(ctx, planPath, expectedDigest)
 	if err != nil {
@@ -224,11 +224,9 @@ func RunHelper(ctx context.Context, planPath, expectedDigest string, parentLifet
 		}
 	case <-ctx.Done():
 		return fail(ctx.Err())
-	case <-time.After(45 * time.Second):
+	case <-time.After(helperExitWaitTimeout):
 		return fail(errors.New("application did not exit; no update files were replaced"))
 	}
-	// The parent's OS lease disappears when that exact process exits. Acquire
-	// exclusive ownership before validating the nonce or touching live files.
 	lease, err := acquireHelperInstallLock(ctx, plan.InstallDir)
 	if err != nil {
 		return fail(err)
@@ -237,8 +235,6 @@ func RunHelper(ctx context.Context, planPath, expectedDigest string, parentLifet
 	if err = lease.matches(plan.Nonce); err != nil {
 		return fail(err)
 	}
-	// Revalidate after waiting; both signatures and every file digest are checked
-	// again immediately before changing the installation.
 	if err = validatePlanFiles(ctx, plan, transaction); err != nil {
 		return fail(err)
 	}
@@ -252,8 +248,6 @@ func RunHelper(ctx context.Context, planPath, expectedDigest string, parentLifet
 			return fail(fmt.Errorf("update startup failed: %v; rollback failed: %w; backup retained in %s", err, rollbackErr, transaction))
 		}
 		_ = persistApplyStatus(plan.InstallDir, ApplyStatus{Available: true, State: "rolled_back", TargetVersion: plan.Version, Error: err.Error()})
-		// The old version is restored before restarting it. No readiness handshake
-		// is needed for the already installed version on this recovery path.
 		old := restartCommand(plan)
 		old.Env = rollbackRestartEnv(plan, os.Environ())
 		configureDetached(old)
@@ -266,8 +260,7 @@ func RunHelper(ctx context.Context, planPath, expectedDigest string, parentLifet
 	if err = persistApplyStatus(plan.InstallDir, ApplyStatus{Available: true, State: "applied", TargetVersion: plan.Version}); err != nil {
 		return err
 	}
-	// Windows may retain this helper's own executable until exit. Everything else
-	// is removed now; a later update cleans stale completed transaction folders.
+	// Windows forbids a running executable from deleting itself, so remove backup and payload before best-effort transaction cleanup.
 	_ = os.RemoveAll(filepath.Join(transaction, "backup"))
 	_ = os.RemoveAll(filepath.Join(transaction, "payload"))
 	_ = os.RemoveAll(transaction)
@@ -290,7 +283,7 @@ func loadPlan(ctx context.Context, planPath, expectedDigest string) (applyPlan, 
 	if err != nil {
 		return plan, "", err
 	}
-	if !info.Mode().IsRegular() || info.Size() > 8*1024*1024 {
+	if !info.Mode().IsRegular() || info.Size() > maxPlanBytes {
 		return plan, "", errors.New("invalid updater plan file")
 	}
 	raw, err := os.ReadFile(planPath)
@@ -399,9 +392,6 @@ func validatePlanFiles(ctx context.Context, plan applyPlan, transaction string) 
 
 type renameFunc func(string, string) error
 
-// replaceFiles keeps old bytes until the successor acknowledges a listening
-// server. Every individual rename is atomic on the same filesystem; partial
-// multi-file failures restore all prior targets in reverse order.
 func replaceFiles(plan applyPlan, transaction string, rename renameFunc) (func() error, error) {
 	backup := filepath.Join(transaction, "backup")
 	if err := os.Mkdir(backup, 0700); err != nil {
@@ -453,8 +443,6 @@ func replaceFiles(plan applyPlan, transaction string, rename renameFunc) (func()
 				undo := rollback()
 				return nil, errors.Join(errors.New("installed update target is not a regular file"), undo)
 			}
-			// Back up without removing the live executable; the following rename
-			// then atomically replaces it. A failed replacement leaves it usable.
 			if err = copyRegular(live, filepath.Join(backup, name), info.Mode().Perm()); err != nil {
 				undo := rollback()
 				return nil, errors.Join(err, undo)
@@ -493,7 +481,7 @@ func restartCommand(plan applyPlan) *exec.Cmd {
 	if plan.Bundle {
 		executable := plan.MainName
 		if plan.NativeShell {
-			executable = "TailAssist" // Stable native launcher name for both bundles.
+			executable = macNativeShellExecutable
 			args = nil
 		}
 		target = filepath.Join(plan.InstallDir, plan.Targets[0], "Contents", "MacOS", executable)
@@ -519,9 +507,6 @@ func restartAndConfirm(ctx context.Context, plan applyPlan, transaction string) 
 	}
 	cmd.Env = append(cleanUpdateEnvironment(os.Environ()), "TAILASSIST_UPDATE_READY_PATH="+readyPath, "TAILASSIST_UPDATE_READY_NONCE="+plan.Nonce)
 	configureDetached(cmd)
-	// Leave Stdout/Stderr nil so Go connects the long-running detached successor
-	// to os.DevNull rather than holding open a file inside the soon-deleted
-	// transaction directory.
 	stopSuccessor, releaseSuccessor, err := startSuccessor(cmd)
 	if err != nil {
 		return fmt.Errorf("updated application did not start: %w", err)
@@ -531,7 +516,7 @@ func restartAndConfirm(ctx context.Context, plan applyPlan, transaction string) 
 	go func() { exited <- cmd.Wait() }()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-	timer := time.NewTimer(45 * time.Second)
+	timer := time.NewTimer(successorReadyTimeout)
 	defer timer.Stop()
 	for {
 		select {
@@ -554,9 +539,6 @@ func restartAndConfirm(ctx context.Context, plan applyPlan, transaction string) 
 	}
 }
 
-// NotifyReady acknowledges successful startup after the HTTP server begins
-// accepting connections. Ordinary starts have no update handshake and do nothing.
-// The helper provides a private transaction challenge, never an arbitrary output.
 func NotifyReady() error {
 	file, nonce := os.Getenv("TAILASSIST_UPDATE_READY_PATH"), os.Getenv("TAILASSIST_UPDATE_READY_NONCE")
 	if file == "" && nonce == "" {

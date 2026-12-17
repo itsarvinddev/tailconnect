@@ -12,7 +12,6 @@ import (
 
 type windowsNotifier struct{}
 
-// NewPlatformNotifier returns a Windows toast notifier using PowerShell WinRT.
 func NewPlatformNotifier() Notifier {
 	return NewThrottled(windowsNotifier{}, 3*time.Second)
 }

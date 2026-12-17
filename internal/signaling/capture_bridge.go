@@ -15,10 +15,25 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/rtc"
 )
 
-// A single native capture pipeline serves either one hosted meeting, a direct
-// session, or one publication to another host. Serialize owner changes and
-// encoder reconfiguration with localShareOpMu. An empty owner is reserved for
-// legacy clients that explicitly start global capture outside a meeting.
+type localShareOp struct {
+	s *Server
+}
+
+func (s *Server) withLocalShareOp(fn func(op *localShareOp)) {
+	s.localShareOpMu.Lock()
+	defer s.localShareOpMu.Unlock()
+	fn(&localShareOp{s: s})
+}
+
+func isCoreGraphicsDisplayID(displayID string) bool {
+	return strings.HasPrefix(displayID, "cg-")
+}
+
+func replayableCaptureRequest(req protocol.StartCaptureRequest) protocol.StartCaptureRequest {
+	req.ResetPortalToken = false
+	return req
+}
+
 func (s *Server) hostCaptureRoom() string {
 	s.captureMu.RLock()
 	defer s.captureMu.RUnlock()
@@ -64,21 +79,26 @@ func (s *Server) handleCaptureStart(w http.ResponseWriter, r *http.Request) {
 	caps := s.capturer.Capabilities(r.Context())
 	allowTest := req.AllowTestPattern || caps.DisplayServer == "headless"
 
-	s.localShareOpMu.Lock()
-	defer s.localShareOpMu.Unlock()
-	if req.RoomID != "" {
-		room, err := s.manager.GetRoom(req.RoomID)
-		if err != nil || room.Closed {
-			writeError(w, 409, "room_closed", "this meeting has ended")
+	var statusCode int
+	var errCode, errMsg string
+	s.withLocalShareOp(func(op *localShareOp) {
+		if req.RoomID != "" {
+			room, err := s.manager.GetRoom(req.RoomID)
+			if err != nil || room.Closed {
+				statusCode, errCode, errMsg = 409, "room_closed", "this meeting has ended"
+				return
+			}
+		}
+		if s.captureBusy(req.RoomID) {
+			statusCode, errCode, errMsg = 409, "different_share", "the display is already shared in another window"
 			return
 		}
-	}
-	if s.captureBusy(req.RoomID) {
-		writeError(w, 409, "different_share", "the display is already shared in another window")
-		return
-	}
-	if err := s.startCaptureLocked(req, allowTest); err != nil {
-		writeError(w, http.StatusBadRequest, "capture_start_failed", err.Error())
+		if err := op.startCapture(req, allowTest); err != nil {
+			statusCode, errCode, errMsg = http.StatusBadRequest, "capture_start_failed", err.Error()
+		}
+	})
+	if statusCode != 0 {
+		writeError(w, statusCode, errCode, errMsg)
 		return
 	}
 
@@ -294,153 +314,141 @@ func (s *Server) currentStreamPrefsMessage(ctx context.Context) protocol.Control
 	}
 }
 
-// reconcileStreamPreferences evaluates host hardware capabilities, connected
-// viewer SDP capabilities, and viewer stream quality preferences (Native 4K,
-// Auto/HEVC/H.264 High, 10-bit HDR) and upgrades or safely falls back the live
-// capture encoder without ever leaving an incompatible browser with a black screen.
 func (s *Server) reconcileStreamPreferences(roomID string, prefs *protocol.StreamPreferences) {
 	if s.capturer == nil || s.rtc == nil {
 		return
 	}
 	s.streamReconcileMu.Lock()
 	defer s.streamReconcileMu.Unlock()
-	s.localShareOpMu.Lock()
-	defer s.localShareOpMu.Unlock()
-	// Check ownership under the same lock as preference writes and restart.
-	// The capture may have changed rooms since the channel callback ran.
-	if !s.hostCaptureFor(roomID) || !s.capturer.IsRunning() {
-		return
-	}
-	if prefs != nil {
-		s.captureMu.Lock()
-		if prefs.NativeResolution != nil {
-			v := *prefs.NativeResolution
-			s.streamNativeRes = &v
+	s.withLocalShareOp(func(op *localShareOp) {
+		if !s.hostCaptureFor(roomID) || !s.capturer.IsRunning() {
+			return
 		}
-		if c := strings.ToLower(strings.TrimSpace(prefs.PreferredCodec)); c == "auto" || c == "av1" || c == "h265" || c == "h264" {
-			s.streamPrefCodec = c
-		}
-		if prefs.HDR != nil {
-			s.streamWantHDR = *prefs.HDR
-		}
-		if prefs.Chroma444 != nil {
-			s.streamWantChroma444 = *prefs.Chroma444
-		}
-		s.captureMu.Unlock()
-	}
-	owner := s.hostCaptureRoom()
-	ctx := context.Background()
-	caps := s.capturer.Capabilities(ctx)
-	commonCaps, hasViewers := s.rtc.CommonViewerCodecCapsForRoom(owner)
-
-	s.captureMu.RLock()
-	req := s.captureReq
-	allowTest := s.captureAllowTest
-	curCodec := s.activeCodec
-	curHDR := s.activeHDR
-	nativeRes := true
-	if s.streamNativeRes != nil {
-		nativeRes = *s.streamNativeRes
-	}
-	prefCodec := strings.ToLower(strings.TrimSpace(s.streamPrefCodec))
-	wantHDR := s.streamWantHDR
-	wantChroma444 := s.streamWantChroma444
-	s.captureMu.RUnlock()
-
-	if allowTest || (req.DisplayID == "" && req.TargetFPS == 0 && req.BitrateKbps == 0) {
-		return
-	}
-
-	targetMaxW, targetMaxH := req.MaxWidth, req.MaxHeight
-	if targetMaxW <= 0 || targetMaxH <= 0 {
-		targetMaxW, targetMaxH = 3840, 2160
-	}
-	if !nativeRes && (targetMaxW > 1920 || targetMaxH > 1080) {
-		targetMaxW, targetMaxH = 1920, 1080
-	} else if nativeRes && targetMaxW == 1920 && targetMaxH == 1080 && req.TargetFPS >= 60 {
-		targetMaxW, targetMaxH = 3840, 2160
-	}
-
-	targetCodec := "h264"
-	targetHDR := false
-	targetChroma444 := wantChroma444 && caps.Chroma444Supported
-	switch {
-	case prefCodec == "av1" && caps.AV1Supported && hasViewers && commonCaps.AV1:
-		targetCodec = "av1"
-	case wantHDR && prefCodec != "h264" && caps.HDRSupported && hasViewers && commonCaps.H265Main10:
-		targetCodec = "h265_hdr"
-		targetHDR = true
-	case (prefCodec == "" || prefCodec == "auto" || prefCodec == "h265") && caps.HEVCSupported && hasViewers && commonCaps.H265:
-		targetCodec = "h265"
-	case hasViewers && !commonCaps.H264 && commonCaps.VP8:
-		targetCodec = "vp8"
-	default:
-		targetCodec = "h264"
-	}
-
-	codecChanged := targetCodec != curCodec || targetHDR != curHDR || targetChroma444 != req.Chroma444
-	resChanged := targetMaxW != req.MaxWidth || targetMaxH != req.MaxHeight
-
-	if !codecChanged && resChanged {
-		if rt, ok := s.capturer.(capture.ResolutionTuner); ok {
-			fps := req.TargetFPS
-			if fps <= 0 {
-				fps = 60
+		if prefs != nil {
+			s.captureMu.Lock()
+			if prefs.NativeResolution != nil {
+				v := *prefs.NativeResolution
+				s.streamNativeRes = &v
 			}
-			br := req.BitrateKbps
-			if br <= 0 {
-				br = 20000
+			if c := strings.ToLower(strings.TrimSpace(prefs.PreferredCodec)); c == "auto" || c == "av1" || c == "h265" || c == "h264" {
+				s.streamPrefCodec = c
 			}
-			if err := rt.TuneWithResolution(fps, br, targetMaxW, targetMaxH); err == nil {
-				s.captureMu.Lock()
-				s.captureReq.MaxWidth = targetMaxW
-				s.captureReq.MaxHeight = targetMaxH
-				s.captureMu.Unlock()
-				resChanged = false
+			if prefs.HDR != nil {
+				s.streamWantHDR = *prefs.HDR
+			}
+			if prefs.Chroma444 != nil {
+				s.streamWantChroma444 = *prefs.Chroma444
+			}
+			s.captureMu.Unlock()
+		}
+		owner := s.hostCaptureRoom()
+		ctx := context.Background()
+		caps := s.capturer.Capabilities(ctx)
+		commonCaps, hasViewers := s.rtc.CommonViewerCodecCapsForRoom(owner)
+
+		s.captureMu.RLock()
+		req := s.captureReq
+		allowTest := s.captureAllowTest
+		curCodec := s.activeCodec
+		curHDR := s.activeHDR
+		nativeRes := true
+		if s.streamNativeRes != nil {
+			nativeRes = *s.streamNativeRes
+		}
+		prefCodec := strings.ToLower(strings.TrimSpace(s.streamPrefCodec))
+		wantHDR := s.streamWantHDR
+		wantChroma444 := s.streamWantChroma444
+		s.captureMu.RUnlock()
+
+		if allowTest || (req.DisplayID == "" && req.TargetFPS == 0 && req.BitrateKbps == 0) {
+			return
+		}
+
+		targetMaxW, targetMaxH := req.MaxWidth, req.MaxHeight
+		if targetMaxW <= 0 || targetMaxH <= 0 {
+			targetMaxW, targetMaxH = 3840, 2160
+		}
+		if !nativeRes && (targetMaxW > 1920 || targetMaxH > 1080) {
+			targetMaxW, targetMaxH = 1920, 1080
+		} else if nativeRes && targetMaxW == 1920 && targetMaxH == 1080 && req.TargetFPS >= 60 {
+			targetMaxW, targetMaxH = 3840, 2160
+		}
+
+		targetCodec := "h264"
+		targetHDR := false
+		targetChroma444 := wantChroma444 && caps.Chroma444Supported
+		switch {
+		case prefCodec == "av1" && caps.AV1Supported && hasViewers && commonCaps.AV1:
+			targetCodec = "av1"
+		case wantHDR && prefCodec != "h264" && caps.HDRSupported && hasViewers && commonCaps.H265Main10:
+			targetCodec = "h265_hdr"
+			targetHDR = true
+		case (prefCodec == "" || prefCodec == "auto" || prefCodec == "h265") && caps.HEVCSupported && hasViewers && commonCaps.H265:
+			targetCodec = "h265"
+		case hasViewers && !commonCaps.H264 && commonCaps.VP8:
+			targetCodec = "vp8"
+		default:
+			targetCodec = "h264"
+		}
+
+		codecChanged := targetCodec != curCodec || targetHDR != curHDR || targetChroma444 != req.Chroma444
+		resChanged := targetMaxW != req.MaxWidth || targetMaxH != req.MaxHeight
+
+		if !codecChanged && resChanged {
+			if rt, ok := s.capturer.(capture.ResolutionTuner); ok {
+				fps := req.TargetFPS
+				if fps <= 0 {
+					fps = 60
+				}
+				br := req.BitrateKbps
+				if br <= 0 {
+					br = 20000
+				}
+				if err := rt.TuneWithResolution(fps, br, targetMaxW, targetMaxH); err == nil {
+					s.captureMu.Lock()
+					s.captureReq.MaxWidth = targetMaxW
+					s.captureReq.MaxHeight = targetMaxH
+					s.captureMu.Unlock()
+					resChanged = false
+				}
 			}
 		}
-	}
 
-	if codecChanged || resChanged {
-		nextReq := req
-		nextReq.Codec = targetCodec
-		nextReq.HDR = targetHDR
-		nextReq.Chroma444 = targetChroma444
-		nextReq.MaxWidth = targetMaxW
-		nextReq.MaxHeight = targetMaxH
-		// Keep the H.264 fallback, then recover the last working mode if
-		// neither codec can start. Never leave an advertised dead share.
-		if targetCodec == "h264" && !targetChroma444 || s.startCaptureLocked(nextReq, allowTest) != nil {
-			nextReq.Codec = "h264"
-			nextReq.HDR = false
-			nextReq.Chroma444 = false
-			s.restartCaptureAtProfile(req, nextReq, allowTest, "")
+		if codecChanged || resChanged {
+			nextReq := req
+			nextReq.Codec = targetCodec
+			nextReq.HDR = targetHDR
+			nextReq.Chroma444 = targetChroma444
+			nextReq.MaxWidth = targetMaxW
+			nextReq.MaxHeight = targetMaxH
+			if targetCodec == "h264" && !targetChroma444 || op.startCapture(nextReq, allowTest) != nil {
+				nextReq.Codec = "h264"
+				nextReq.HDR = false
+				nextReq.Chroma444 = false
+				op.restartCaptureAtProfile(req, nextReq, allowTest, "")
+			}
 		}
-	}
 
-	msg := s.currentStreamPrefsMessage(ctx)
-	if raw, err := json.Marshal(msg); err == nil {
-		if owner == "" {
-			s.rtc.BroadcastAll(ctx, rtc.ChannelControl, raw)
-		} else {
-			s.rtc.BroadcastRoom(ctx, owner, "", rtc.ChannelControl, raw)
+		msg := s.currentStreamPrefsMessage(ctx)
+		if raw, err := json.Marshal(msg); err == nil {
+			if owner == "" {
+				s.rtc.BroadcastAll(ctx, rtc.ChannelControl, raw)
+			} else {
+				s.rtc.BroadcastRoom(ctx, owner, "", rtc.ChannelControl, raw)
+			}
 		}
-	}
+	})
 }
 
-// restartCaptureAtProfile runs under localShareOpMu. An encoder can reject
-// a new mode after stopping the previous one. Preserve the display and room
-// on rollback and revoke sharing if the original mode also fails.
-func (s *Server) restartCaptureAtProfile(previous, next protocol.StartCaptureRequest, allowTest bool, profile string) {
-	if err := s.startCaptureLocked(next, allowTest); err == nil {
+func (op *localShareOp) restartCaptureAtProfile(previous, next protocol.StartCaptureRequest, allowTest bool, profile string) {
+	s := op.s
+	if err := op.startCapture(next, allowTest); err == nil {
 		return
 	}
-	// An early error (for example a display operation in progress) can
-	// leave the working capture untouched. Let a later step retry it.
 	if capture.HasSession(s.capturer) {
 		return
 	}
-	if err := s.startCaptureLocked(previous, allowTest); err != nil {
+	if err := op.startCapture(previous, allowTest); err != nil {
 		s.clearHostShareForRoom(context.Background(), previous.RoomID)
 		return
 	}
@@ -449,30 +457,28 @@ func (s *Server) restartCaptureAtProfile(previous, next protocol.StartCaptureReq
 	s.captureMu.Unlock()
 }
 
-// An omitted selection must not silently switch a prepared or previously
-// selected Mac share to whichever screen became primary during a lid change.
 func (s *Server) selectedCaptureDisplay(requested string) string {
 	if requested != "" {
 		return requested
 	}
 	s.captureMu.RLock()
 	defer s.captureMu.RUnlock()
-	if strings.HasPrefix(s.activeDisplay, "cg-") {
+	if isCoreGraphicsDisplayID(s.activeDisplay) {
 		return s.activeDisplay
 	}
 	return "display-0"
 }
 
-// startCapture (re)starts native capture with the given request. It is shared by
-// POST /api/capture/start and the adaptive ladder, which restarts the encoder
-// when the selected rung changes.
 func (s *Server) startCapture(req protocol.StartCaptureRequest, allowTest bool) error {
-	s.localShareOpMu.Lock()
-	defer s.localShareOpMu.Unlock()
-	return s.startCaptureLocked(req, allowTest)
+	var err error
+	s.withLocalShareOp(func(op *localShareOp) {
+		err = op.startCapture(req, allowTest)
+	})
+	return err
 }
 
-func (s *Server) startCaptureLocked(req protocol.StartCaptureRequest, allowTest bool) error {
+func (op *localShareOp) startCapture(req protocol.StartCaptureRequest, allowTest bool) error {
+	s := op.s
 	if s.captureBusy(req.RoomID) {
 		return errors.New("the display is already shared in another window")
 	}
@@ -501,14 +507,12 @@ func (s *Server) startCaptureLocked(req protocol.StartCaptureRequest, allowTest 
 		excludeSelf = *req.ExcludeSelfAudio
 	}
 
-	// Pin the caller's selection before stopping a working stream. A
-	// reconnect or adaptive restart must never follow a newly promoted main.
 	if !allowTest {
 		id, err := capture.ResolveDisplayID(context.Background(), s.capturer, displayID)
 		if err != nil {
 			return err
 		}
-		if id != displayID || strings.HasPrefix(id, "cg-") {
+		if id != displayID || isCoreGraphicsDisplayID(id) {
 			displayID, req.DisplayID = id, id
 		}
 	}
@@ -567,8 +571,6 @@ func (s *Server) startCaptureLocked(req protocol.StartCaptureRequest, allowTest 
 				s.rtc.BroadcastCapturedFrameForRoom(req.RoomID, frameCodec, frame.Data, frame.Duration, frame.KeyFrame,
 					rtc.FrameTiming{ReadAt: frame.Timestamp, EncodeLatency: frame.EncodeLatency})
 			}
-			// Dual-plane single-encode fan-out: feed any attached desktop
-			// FastStream UDP+FEC peers from the exact same encoded bitstream.
 			if s.fastStream != nil {
 				s.fastStream.BroadcastVideoFrame(req.RoomID, frameCodec, frame.Data, frame.KeyFrame, frame.Chroma444, frame.EncodeLatency)
 			}
@@ -586,10 +588,7 @@ func (s *Server) startCaptureLocked(req protocol.StartCaptureRequest, allowTest 
 		return err
 	}
 
-	// Clear one-shot ResetPortalToken on saved req so adaptive FPS/bitrate
-	// restarts reuse the newly approved Wayland ScreenCast restore token silently.
-	savedReq := req
-	savedReq.ResetPortalToken = false
+	savedReq := replayableCaptureRequest(req)
 	s.captureMu.Lock()
 	s.activeDisplay = displayID
 	if req.Codec == "av1" || req.Codec == "h265_hdr" || req.Codec == "h265" || req.Codec == "h264" || req.Codec == "vp8" {
@@ -601,7 +600,6 @@ func (s *Server) startCaptureLocked(req protocol.StartCaptureRequest, allowTest 
 	s.rejectedCaptureProfile = ""
 	s.captureMu.Unlock()
 	if s.rtc != nil {
-		// Ensure native OS capture frames are never blocked by a stale browser publisher.
 		s.rtc.ClearScreenPublisherForRoom(req.RoomID)
 		if req.Codec == "av1" || req.Codec == "h265_hdr" || req.Codec == "h265" || req.Codec == "h264" || req.Codec == "vp8" {
 			s.rtc.SetPreferredVideoCodec(req.Codec)
@@ -611,18 +609,13 @@ func (s *Server) startCaptureLocked(req protocol.StartCaptureRequest, allowTest 
 	return nil
 }
 
-// updateInputDisplayMapping computes the host's virtual desktop bounding box
-// and locks remote pointer injection onto the actively captured display so
-// clicks on secondary monitors land at exact pixel coordinates.
 func (s *Server) updateInputDisplayMapping(ctx context.Context, displayID string) {
 	if s.guardedInput == nil || s.capturer == nil {
 		return
 	}
 	displays, err := s.capturer.ListDisplays(ctx)
 	target, ok := capture.FindDisplayByID(displays, displayID)
-	// A disconnected or locked Mac must never retarget the pointer to the
-	// newly promoted primary display or to the whole virtual desktop.
-	if strings.HasPrefix(displayID, "cg-") && (err != nil || !ok || target.ID != displayID) {
+	if isCoreGraphicsDisplayID(displayID) && (err != nil || !ok || target.ID != displayID) {
 		return
 	}
 	if err != nil || !ok {

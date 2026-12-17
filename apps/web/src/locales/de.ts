@@ -145,7 +145,6 @@ export const de: LocaleDict = {
   'call.nativeHint': 'Die Systemaufnahme überspringt Räume mit laufender Browserfreigabe.',
   'call.left': 'L',
   'call.right': 'R',
-  // Also used by invited viewers, before the host tools load.
   'host.ready': 'Bereit',
   'host.openSettings': 'Systemeinstellungen öffnen',
   'host.displayMatched': 'Der Bildschirm entspricht jetzt deinem Bildschirm',

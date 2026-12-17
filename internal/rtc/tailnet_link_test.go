@@ -17,8 +17,6 @@ import (
 	"github.com/pion/webrtc/v4/pkg/media/samplebuilder"
 )
 
-// Optional two-machine check. Signaling goes over a trusted helper's stdio,
-// media goes over tailnet-only ICE. Do not log SDP, credentials or addresses.
 const linkFrameCount = 180
 
 type linkResult struct {
@@ -29,8 +27,6 @@ type linkResult struct {
 	ICERTT          time.Duration
 }
 
-// The local integration test never selects a non-loopback interface. On
-// separate hosts a missing tunnel must fail rather than broaden ICE policy.
 func linkBindIP(t *testing.T, local bool) net.IP {
 	t.Helper()
 	if local {
@@ -69,8 +65,6 @@ func linkGather(t *testing.T, pc *webrtc.PeerConnection, out io.Writer) {
 	}
 }
 
-// Run this test alone without -test.v in the remote command. Only the
-// offer and completion metrics are written to stdout before the test exits.
 func TestTailnetLinkViewer(t *testing.T) {
 	role := os.Getenv("TAILASSIST_LINK_VIEWER")
 	if role != "1" && role != "loopback" {
@@ -148,8 +142,6 @@ func TestTailnetLinkViewer(t *testing.T) {
 		}
 		if attrs.Get(webrtc.AttributeRtxSsrc) != nil && !slices.Contains(result.Repairs, pkt.SequenceNumber) {
 			result.Repairs = append(result.Repairs, pkt.SequenceNumber)
-			// Use one local monotonic clock for both ends of this interval.
-			// This includes the feedback path, sender processing and RTX trip.
 			if feedback != nil && result.FirstNACKToRTX == 0 {
 				select {
 				case sent := <-feedback.firstNACK:
@@ -177,8 +169,6 @@ func TestTailnetLinkViewer(t *testing.T) {
 	}
 }
 
-// Set TAILASSIST_LINK_WAN=1 on the sender for the impaired link profile.
-// Both machines run the same test revision. The viewer needs no extra flags.
 func TestTailnetVideoLink(t *testing.T) {
 	helper := os.Getenv("TAILASSIST_LINK_COMMAND")
 	if helper == "" {
@@ -187,7 +177,6 @@ func TestTailnetVideoLink(t *testing.T) {
 	runVideoLink(t, helper, os.Getenv("TAILASSIST_LINK_WAN") == "1")
 }
 
-// TAILASSIST_LINK_LOOPBACK=1 go test -race ./internal/rtc -run '^TestAsymmetricLinkLoopback$' -count=1 -v
 func TestAsymmetricLinkLoopback(t *testing.T) {
 	if os.Getenv("TAILASSIST_LINK_LOOPBACK") != "1" {
 		t.Skip("opt-in two-process test")
@@ -204,8 +193,6 @@ func runVideoLink(t *testing.T, helper string, impaired bool) {
 	kind := "tailnet-only ICE"
 	if local {
 		kind = "loopback-only ICE"
-		// Windows can supply a bare executable name in argv[0]. Start the
-		// same binary directly without searching the working directory.
 		exe, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
@@ -287,8 +274,6 @@ func runVideoLink(t *testing.T, helper string, impaired bool) {
 		<-tick.C
 		m.BroadcastVideoFrame("h264", linkFrame(n), interval, n%wanIDRInterval == 0)
 	}
-	// A short frame flushes the final sample without injecting a fourth
-	// burst into the next keyframe.
 	<-tick.C
 	m.BroadcastVideoFrame("h264", buildSynthetic4KH264Frame(linkFrameCount, false, 256), interval, false)
 	waitNativeWriters(m)

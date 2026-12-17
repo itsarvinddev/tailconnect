@@ -34,17 +34,18 @@ var (
 )
 
 const (
+	cfDIB         = 8
 	cfUnicodeText = 13
+	cfHDROP       = 15
+	cfDIBV5       = 17
 	gmemMoveable  = 0x0002
+	hwndMessage   = ^uintptr(2)
 )
 
-// SystemSyncer integrates directly with the Win32 clipboard via user32.dll /
-// kernel32.dll (pure Go, zero CGo, zero PowerShell subprocess spawns or console flashes).
 type SystemSyncer struct {
 	PollInterval time.Duration
 }
 
-// NewPlatformSyncer returns the Windows Win32 OS clipboard syncer.
 func NewPlatformSyncer() Syncer {
 	return &SystemSyncer{PollInterval: 500 * time.Millisecond}
 }
@@ -64,12 +65,12 @@ func openWinClipboardFor(owner uintptr) bool {
 	return false
 }
 
-// EmptyClipboard associates ownership with the HWND passed to OpenClipboard.
-// A message-only system STATIC window avoids both a visible window and the
-// null-owner SetClipboardData failure documented by Win32.
+// EmptyClipboard binds ownership to OpenClipboard's
+// HWND and SetClipboardData fails with a NULL owner, so writes use a
+// message-only STATIC window.
 func clipboardOwnerWindow() (uintptr, error) {
 	class, _ := syscall.UTF16PtrFromString("STATIC")
-	h, _, _ := procCreateClipboardWindow.Call(0, uintptr(unsafe.Pointer(class)), 0, 0, 0, 0, 0, 0, ^uintptr(2), 0, 0, 0)
+	h, _, _ := procCreateClipboardWindow.Call(0, uintptr(unsafe.Pointer(class)), 0, 0, 0, 0, 0, 0, hwndMessage, 0, 0, 0)
 	if h == 0 {
 		return 0, errors.New("win32 clipboard owner window creation failed")
 	}
@@ -130,14 +131,14 @@ func (s *SystemSyncer) Read(_ context.Context) (Item, error) {
 		if available == 0 {
 			continue
 		}
-		// GlobalSize may be larger than 4 due to heap allocation padding.
+		// GlobalSize returns the heap-padded allocation size, which can exceed 4 bytes for a DWORD marker.
 		value, err := readWinData(format, 64)
 		if err != nil || (len(value) >= 4 && uint32LE(value, 0) == 0) {
 			return Item{Sensitive: true}, nil
 		}
 	}
-	if available, _, _ := procIsClipboardFmtAvail.Call(15); available != 0 {
-		data, err := readWinData(15, MaxPlatformBytes)
+	if available, _, _ := procIsClipboardFmtAvail.Call(cfHDROP); available != 0 {
+		data, err := readWinData(cfHDROP, MaxPlatformBytes)
 		if err != nil {
 			return Item{}, err
 		}
@@ -173,8 +174,8 @@ func (s *SystemSyncer) Read(_ context.Context) (Item, error) {
 		}
 		return item, nil
 	}
-	// Most Windows screenshot tools provide CF_DIB(V5), rather than PNG.
-	for _, format := range []uintptr{17, 8} {
+	// Windows screenshot tools commonly place CF_DIBV5/CF_DIB on the clipboard without a PNG format.
+	for _, format := range []uintptr{cfDIBV5, cfDIB} {
 		available, _, _ := procIsClipboardFmtAvail.Call(format)
 		if available == 0 {
 			continue
@@ -277,7 +278,7 @@ func (s *SystemSyncer) Write(_ context.Context, item Item) error {
 		return err
 	}
 	if extra != nil {
-		return setWinData(8, extra)
+		return setWinData(cfDIB, extra)
 	}
 	return nil
 }
@@ -302,7 +303,7 @@ func (s *SystemSyncer) WriteFiles(_ context.Context, paths []string) error {
 	if ok == 0 {
 		return errors.New("win32 EmptyClipboard failed")
 	}
-	return setWinData(15, data)
+	return setWinData(cfHDROP, data)
 }
 
 func (s *SystemSyncer) ReadFiles(ctx context.Context) ([]string, error) {

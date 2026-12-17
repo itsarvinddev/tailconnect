@@ -6,31 +6,15 @@ import (
 	"strings"
 )
 
-// macLen is the fixed width of an IEEE 802 hardware address.
-const macLen = 6
+const (
+	macLen          = 6
+	macTextLen      = 17
+	magicSyncBytes  = 6
+	magicSyncByte   = 0xFF
+	magicMACRepeats = 16
+	magicPacketLen  = magicSyncBytes + magicMACRepeats*macLen
+)
 
-// macTextLen is the length of the only accepted textual form: six hex pairs
-// joined by colons ("aa:bb:cc:dd:ee:ff").
-const macTextLen = 17
-
-// magicPacketLen is 6 sync bytes of 0xFF followed by the target MAC repeated 16
-// times. The repetition is what lets a powered-down NIC recognise the frame
-// despite having no idea which byte offset a switch will deliver it at.
-const magicPacketLen = 6 + 16*macLen
-
-// ParseMAC accepts only the canonical colon-separated form and returns the
-// decoded hardware address.
-//
-// It is intentionally strict: no dash separators, no Cisco dotted quads, no
-// bare hex, and no surrounding whitespace (callers that read user input should
-// trim it first). A permissive parser would silently accept a typo'd address
-// and wake nothing, which is far harder to debug than a 400.
-//
-// The all-zero and all-ones addresses are rejected as well. Neither can ever
-// be a wake target — 00:00:00:00:00:00 is the unset placeholder most UIs
-// persist before a device has been discovered, and ff:ff:ff:ff:ff:ff is the
-// link-layer broadcast — so waking them only ever produces a packet that every
-// NIC ignores.
 func ParseMAC(s string) (net.HardwareAddr, error) {
 	if len(s) != macTextLen {
 		return nil, fmt.Errorf("%w: %q must be %d characters in XX:XX:XX:XX:XX:XX form",
@@ -72,30 +56,20 @@ func ParseMAC(s string) (net.HardwareAddr, error) {
 	return out, nil
 }
 
-// MagicPacket builds the 102-byte WoL payload for mac: six 0xFF sync bytes
-// followed by the hardware address repeated sixteen times.
-//
-// It returns nil for an address that is not exactly six bytes, because a
-// short or long MAC would otherwise produce a payload that is not a magic
-// packet at all and would be silently dropped by every NIC.
 func MagicPacket(mac net.HardwareAddr) []byte {
 	if len(mac) != macLen {
 		return nil
 	}
 	packet := make([]byte, 0, magicPacketLen)
-	for i := 0; i < 6; i++ {
-		packet = append(packet, 0xFF)
+	for i := 0; i < magicSyncBytes; i++ {
+		packet = append(packet, magicSyncByte)
 	}
-	for i := 0; i < 16; i++ {
+	for i := 0; i < magicMACRepeats; i++ {
 		packet = append(packet, mac...)
 	}
 	return packet
 }
 
-// normalizeMAC reduces a hardware address to bare lowercase hex so two
-// spellings of the same device compare equal ("AA:BB:.." vs "aa:bb:..", and
-// the dash form some UIs persist). It returns "" for input that is not a
-// six-octet address, which callers treat as "no MAC".
 func normalizeMAC(s string) string {
 	var b strings.Builder
 	for _, r := range s {

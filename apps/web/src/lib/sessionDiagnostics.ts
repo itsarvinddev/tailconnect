@@ -47,24 +47,73 @@ function metric(value: unknown) {
     : undefined;
 }
 
-// The protocol includes identifying fields. Never spread the object into
-// support logs, even before the final redaction pass.
-export function peerMetrics(peer: PeerQualityStats) {
+export interface PeerMetrics {
+  ice: string | undefined;
+  candidate: string | undefined;
+  rttMs: number | undefined;
+  lossRatio: number | undefined;
+  kbps: number | undefined;
+  relayed: boolean;
+  profile: string | undefined;
+  override: string | undefined;
+  bounded: boolean;
+  targetFps: number | undefined;
+  codec: string | undefined;
+  hdr: boolean;
+  channels: number | undefined;
+}
+
+type NonIdentifyingPeerMetricFields = Pick<
+  PeerQualityStats,
+  | 'ice_state'
+  | 'candidate_type'
+  | 'rtt_ms'
+  | 'packet_loss_ratio'
+  | 'bitrate_kbps'
+  | 'relayed_via_derp'
+  | 'quality_profile'
+  | 'quality_override'
+  | 'quality_bounded'
+  | 'target_fps'
+  | 'active_codec'
+  | 'active_hdr'
+  | 'open_channels'
+>;
+
+function pickPeerMetrics({
+  ice_state,
+  candidate_type,
+  rtt_ms,
+  packet_loss_ratio,
+  bitrate_kbps,
+  relayed_via_derp,
+  quality_profile,
+  quality_override,
+  quality_bounded,
+  target_fps,
+  active_codec,
+  active_hdr,
+  open_channels,
+}: NonIdentifyingPeerMetricFields): PeerMetrics {
   return {
-    ice: enumValue(peer.ice_state, states),
-    candidate: safePath(peer.candidate_type),
-    rttMs: metric(peer.rtt_ms),
-    lossRatio: metric(peer.packet_loss_ratio),
-    kbps: metric(peer.bitrate_kbps),
-    relayed: peer.relayed_via_derp === true || peer.candidate_type === 'relay',
-    profile: enumValue(peer.quality_profile, rungs),
-    override: enumValue(peer.quality_override, profiles),
-    bounded: peer.quality_bounded === true,
-    targetFps: metric(peer.target_fps),
-    codec: safeCodec(peer.active_codec),
-    hdr: peer.active_hdr === true,
-    channels: metric(peer.open_channels),
+    ice: enumValue(ice_state, states),
+    candidate: safePath(candidate_type),
+    rttMs: metric(rtt_ms),
+    lossRatio: metric(packet_loss_ratio),
+    kbps: metric(bitrate_kbps),
+    relayed: relayed_via_derp === true || candidate_type === 'relay',
+    profile: enumValue(quality_profile, rungs),
+    override: enumValue(quality_override, profiles),
+    bounded: quality_bounded === true,
+    targetFps: metric(target_fps),
+    codec: safeCodec(active_codec),
+    hdr: active_hdr === true,
+    channels: metric(open_channels),
   };
+}
+
+export function peerMetrics(peer: PeerQualityStats): PeerMetrics {
+  return pickPeerMetrics(peer);
 }
 
 export interface SessionSampleInput {

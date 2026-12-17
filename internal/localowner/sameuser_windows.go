@@ -8,8 +8,6 @@ import (
 )
 
 func sameUser(client, server netip.AddrPort) bool {
-	// The existing netstat dependency calls GetExtendedTcpTable for both
-	// address families with owner module rows, which include the owner PID.
 	table, err := netstat.Get()
 	if err != nil {
 		return false

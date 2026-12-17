@@ -19,9 +19,7 @@ func newPlatformBridge() bridge {
 	return &darwinBridge{process: &processBridge{path: filepath.Join(filepath.Dir(exe), "tailassist-unlock-client")}}
 }
 
-// Service Management registration must execute in the actual GUI application.
-// The auxiliary signed CLI remains the authenticated XPC client for status and
-// all short-lived control operations.
+// macOS SMAppService daemon registration and System Settings routing require running inside the signed GUI bundle process.
 type darwinBridge struct {
 	process      *processBridge
 	capturerOnce sync.Once
@@ -42,8 +40,7 @@ func (d *darwinBridge) Call(ctx context.Context, r request) (response, error) {
 	default:
 		out, err := d.process.Call(ctx, r)
 		if r.Operation == "status" && err == nil && out.OK && out.Status.Connected {
-			// A LaunchDaemon must not invoke WindowServer capture APIs. Screen
-			// permission belongs to the existing signed GUI capture bridge.
+			// Root daemons run outside the WindowServer GUI session and cannot probe Screen Recording permission.
 			if prober, ok := d.screenCapturer().(capture.ScreenPermissionProber); ok {
 				ready, known := prober.ScreenRecordingReady(ctx)
 				out.Status.CaptureReady = known && ready

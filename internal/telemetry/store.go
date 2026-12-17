@@ -26,8 +26,6 @@ func newStateStore(path string) *stateStore {
 	return &stateStore{path: path}
 }
 
-// loadOrInit loads persisted telemetry state from disk or initializes a fresh
-// 256-bit random seed stored with 0600 file permissions.
 func (s *stateStore) loadOrInit() (persistedState, error) {
 	if s.path == "" {
 		seed, err := generateSeed()
@@ -58,7 +56,6 @@ func (s *stateStore) loadOrInit() (persistedState, error) {
 	return st, nil
 }
 
-// save atomically writes the state file with strict 0600 permissions.
 func (s *stateStore) save(st persistedState) error {
 	if s.path == "" {
 		return nil
@@ -109,8 +106,6 @@ func (s *stateStore) save(st persistedState) error {
 	return nil
 }
 
-// DeriveMonthlyHash computes SHA256(seed + ":" + YYYY-MM) in UTC so active
-// installs can be counted within a month without cross-month tracking.
 func DeriveMonthlyHash(seed string, now time.Time) string {
 	month := now.UTC().Format("2006-01")
 	sum := sha256.Sum256([]byte(seed + ":" + month))

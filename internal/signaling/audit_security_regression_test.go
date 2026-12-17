@@ -93,7 +93,6 @@ func TestAuditCritical_PanicCutNotBlockedBySlowSecureDesktopConfigure(t *testing
 		t.Fatal("expected peer input grant active before panic cut")
 	}
 
-	// Simulate an in-flight slow secure-desktop configure/install holding secureConfigMu.
 	srv.secureConfigMu.Lock()
 	defer srv.secureConfigMu.Unlock()
 
@@ -118,7 +117,6 @@ func TestAuditCritical_PanicCutNotBlockedBySlowSecureDesktopConfigure(t *testing
 }
 
 func TestAuditCritical_DNSRebindingCrossOriginAndRemoteProxyHardening(t *testing.T) {
-	// Upstream mock server that echoes sensitive headers and sets Set-Cookie.
 	var seenCookie, seenAuth, seenXFF string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenCookie = r.Header.Get("Cookie")
@@ -136,7 +134,6 @@ func TestAuditCritical_DNSRebindingCrossOriginAndRemoteProxyHardening(t *testing
 	})
 	defer func() { _ = srv.Close() }()
 
-	// 1. DNS rebinding against /api/local/input/ws (non-loopback Host header) -> 403.
 	wsRebind := httptest.NewRequest(http.MethodGet, "http://evil.attacker.test/api/local/input/ws", nil)
 	wsRebind.RemoteAddr = "127.0.0.1:45001"
 	wsRec := httptest.NewRecorder()
@@ -145,7 +142,6 @@ func TestAuditCritical_DNSRebindingCrossOriginAndRemoteProxyHardening(t *testing
 		t.Fatalf("DNS rebinding on /api/local/input/ws = %d, want 403", wsRec.Code)
 	}
 
-	// 2. Cross-origin POST on host API via PeerHandler -> 403.
 	csrfReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/rooms", strings.NewReader(`{}`))
 	csrfReq.RemoteAddr = "127.0.0.1:45002"
 	csrfReq.Header.Set("Origin", "https://evil.example")
@@ -155,7 +151,6 @@ func TestAuditCritical_DNSRebindingCrossOriginAndRemoteProxyHardening(t *testing
 		t.Fatalf("cross-origin POST /api/rooms = %d (%s), want 403", csrfRec.Code, csrfRec.Body.String())
 	}
 
-	// 3. Self-proxy blocked (127.0.0.1:7443 -> localhost:7443) -> 403.
 	selfReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7443/api/remote/http/localhost:7443/api/health", nil)
 	selfReq.RemoteAddr = "127.0.0.1:45003"
 	selfReq = ownerFixture(selfReq)
@@ -165,7 +160,6 @@ func TestAuditCritical_DNSRebindingCrossOriginAndRemoteProxyHardening(t *testing
 		t.Fatalf("self-proxy = %d (%s), want 403 self_proxy_blocked", selfRec.Code, selfRec.Body.String())
 	}
 
-	// 4. Local-only admin endpoints blocked through remote proxy -> 403.
 	for _, blocked := range []string{
 		"/api/system/secure-desktop",
 		"/api/system/update/apply",
@@ -184,7 +178,6 @@ func TestAuditCritical_DNSRebindingCrossOriginAndRemoteProxyHardening(t *testing
 		}
 	}
 
-	// 5. Cookie / Authorization / X-Forwarded-For / Set-Cookie stripped on proxied request.
 	proxyReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7443/api/remote/http/"+upURL.Host+"/api/health", nil)
 	proxyReq.RemoteAddr = "127.0.0.1:45005"
 	proxyReq = ownerFixture(proxyReq)
@@ -203,7 +196,6 @@ func TestAuditCritical_DNSRebindingCrossOriginAndRemoteProxyHardening(t *testing
 		t.Fatalf("upstream Set-Cookie leaked to loopback client: %q", sc)
 	}
 
-	// 6. IPv4-mapped IPv6 metadata & zone-scoped IPv6 rejected by validateRemoteTarget.
 	for _, badTarget := range []string{
 		"[::ffff:169.254.169.254]:80",
 		"::ffff:169.254.169.254",
@@ -224,7 +216,6 @@ func TestAuditHigh_JoinByPINRateLimitAndDirectRemoteIsolation(t *testing.T) {
 	})
 	defer func() { _ = srv.Close() }()
 
-	// DirectRemote room must NEVER be discoverable via join-by-pin.
 	directRoom, err := srv.manager.CreateRoom(protocol.CreateRoomRequest{
 		Title:        "Unattended Direct",
 		Mode:         protocol.RoomModeGuestFunnel,
@@ -241,7 +232,6 @@ func TestAuditHigh_JoinByPINRateLimitAndDirectRemoteIsolation(t *testing.T) {
 		t.Fatalf("DirectRemote join-by-pin = %d (%s), want 401", drRec.Code, drRec.Body.String())
 	}
 
-	// Public funnel room exists, but 5 bad PIN guesses lock out the caller IP with 429.
 	funnelRoom, err := srv.manager.CreateRoom(protocol.CreateRoomRequest{
 		Title: "Public Meet",
 		Mode:  protocol.RoomModeGuestFunnel,
@@ -267,7 +257,6 @@ func TestAuditHigh_JoinByPINRateLimitAndDirectRemoteIsolation(t *testing.T) {
 		}
 	}
 
-	// Even with the real PIN, the locked-out IP remains blocked with 429.
 	lockedReq := httptest.NewRequest(http.MethodPost, "/api/rooms/join-by-pin", strings.NewReader(`{"pin":"`+funnelRoom.PIN+`","display_name":"Brute"}`))
 	lockedReq.RemoteAddr = attackerIP
 	lockedRec := httptest.NewRecorder()
@@ -345,7 +334,6 @@ func TestAuditHigh_WSBlocksClientForgedServerAuthorityEvents(t *testing.T) {
 	}
 	defer func() { _ = bobConn.Close(websocket.StatusNormalClosure, "done") }()
 
-	// Drain initial share_state frames if present, then have Alice try to spoof server-authority events.
 	for _, forged := range []protocol.SignalType{
 		protocol.SignalClipboardEvent,
 		protocol.SignalTransferUpdate,
@@ -358,7 +346,6 @@ func TestAuditHigh_WSBlocksClientForgedServerAuthorityEvents(t *testing.T) {
 			Payload: json.RawMessage(`{"spoofed":true}`),
 		})
 	}
-	// Send a legitimate ice_candidate sentinel addressed to Bob so we know the loop processed all prior frames.
 	_ = wsjson.Write(ctx, aliceConn, protocol.SignalEnvelope{
 		Version:  protocol.Version,
 		Type:     protocol.SignalICECandidate,
@@ -376,7 +363,7 @@ func TestAuditHigh_WSBlocksClientForgedServerAuthorityEvents(t *testing.T) {
 		case protocol.SignalClipboardEvent, protocol.SignalTransferUpdate, protocol.SignalChatMessage:
 			t.Fatalf("forged client event %q was relayed to Bob!", env.Type)
 		case protocol.SignalICECandidate:
-			return // Sentinel reached Bob without any forged event preceding it.
+			return
 		}
 	}
 }
@@ -426,12 +413,10 @@ func TestAuditHigh_ClipboardAuthCheckedBeforePNGDecodeAndTransferDownloadComplet
 	if err != nil {
 		t.Fatalf("RequestJoin: %v", err)
 	}
-	// Approved WITHOUT remote input grant -> cannot sync clipboard.
 	_, _ = srv.manager.ApproveParticipant(room.ID, protocol.ApproveParticipantRequest{
 		ParticipantID: viewer.ID, GrantInput: false,
 	})
 
-	// Send invalid/corrupt PNG bytes: must fail with 403 control_required BEFORE PNG decode (not 400).
 	body, _ := json.Marshal(protocol.ClipboardSyncRequest{
 		MIMEType:      "image/png",
 		ContentBase64: base64.StdEncoding.EncodeToString([]byte("not-a-valid-png")),
@@ -445,7 +430,6 @@ func TestAuditHigh_ClipboardAuthCheckedBeforePNGDecodeAndTransferDownloadComplet
 		t.Fatalf("view-only PNG clipboard sync = %d (%s), want 403 control_required", rec.Code, rec.Body.String())
 	}
 
-	// Downloading an offered/in-progress (incomplete) transfer must be rejected.
 	tr, err := fileMgr.CreateOffer(files.Offer{
 		RoomID:       room.ID,
 		SenderPeerID: viewer.ID,

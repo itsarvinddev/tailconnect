@@ -54,7 +54,6 @@ func newCursorShapeHarness(t *testing.T) *cursorShapeHarness {
 		Overlay: ov,
 	})
 	t.Cleanup(func() { _ = h.s.Close() })
-	// Deliveries are driven explicitly below so the test is deterministic.
 	ov.SetCursorShapeHandler(nil)
 	h.s.cursorShapes.send = func(_ context.Context, roomID, peerID string, raw []byte) {
 		var msg protocol.ControlMessage
@@ -122,8 +121,6 @@ func TestCursorShapeSentOnChangeToApprovedOnly(t *testing.T) {
 		t.Fatal("cursor shape reached an unapproved participant")
 	}
 
-	// A pending participant connecting gets nothing; an approved one gets
-	// the current shape exactly once.
 	h.driver.report(protocol.CursorShapeEvent{Shape: "pointer"})
 	h.s.sendCursorShapeOnJoin(ctx, room.ID, pending.ID)
 	if leaked := h.take(); len(leaked) != 0 {

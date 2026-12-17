@@ -25,6 +25,8 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/updater"
 )
 
+const captureCapsCacheTTL = 20 * time.Second
+
 var (
 	localMachineNameOnce sync.Once
 	localMachineNameVal  string
@@ -60,9 +62,7 @@ func (s *Server) cachedCaptureCapabilities(ctx context.Context) (capture.Capture
 		return capture.CaptureCapabilities{}, false
 	}
 	s.captureMu.RLock()
-	// Native macOS snapshots already coalesce queries for one second.
-	// A longer cache would hide lid changes and permission revocation.
-	if s.captureCapsCached.MacDisplayState == "" && !s.captureCapsAt.IsZero() && time.Since(s.captureCapsAt) < 20*time.Second {
+	if s.captureCapsCached.MacDisplayState == "" && !s.captureCapsAt.IsZero() && time.Since(s.captureCapsAt) < captureCapsCacheTTL {
 		caps := s.captureCapsCached
 		s.captureMu.RUnlock()
 		return caps, true
@@ -136,8 +136,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// A guest's public health response deliberately omits lock state. Scope
-// this minimal status to the controller's private participant session.
 func (s *Server) handleRoomInputStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	room, peer, ok := s.requireApprovedRoomParticipant(w, r)
@@ -167,7 +165,6 @@ func (s *Server) handleGuestHealth(w http.ResponseWriter, r *http.Request) {
 		mode = "tailcat_guest"
 	}
 
-	// Intentionally omit auth_url, tailnet_ips, and internal active_rooms count on guest routes.
 	resp := protocol.HealthResponse{
 		Status:       "ok",
 		Version:      s.version,
@@ -197,9 +194,6 @@ func (s *Server) currentNodeStatus() tailnet.NodeStatus {
 	}
 }
 
-// resolveHostDisplayName returns the human-friendly host name derived from
-// Tailscale SSO authentication (SelfDisplayName / SelfLogin) before falling
-// back to the OS user or configured hostname.
 func (s *Server) resolveHostDisplayName() string {
 	status := s.currentNodeStatus()
 	if name := strings.TrimSpace(status.SelfDisplayName); name != "" {

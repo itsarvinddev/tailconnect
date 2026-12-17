@@ -15,9 +15,7 @@ export interface PeerQualityStats {
   active_codec?: string;
   active_hdr?: boolean;
   open_channels?: number;
-  /** The room's preset ("auto" or a manual choice). Set on viewer-facing quality_stats. */
   quality_override?: string;
-  /** True while a relay or a congested path holds a manual preset below its rung. */
   quality_bounded?: boolean;
 }
 
@@ -68,7 +66,6 @@ export interface RemoteCursorEvent {
   sent_at?: string;
 }
 
-/** CSS cursor keywords a host may report; anything else is treated as `default`. */
 export const CURSOR_SHAPE_NAMES = [
   'default',
   'text',
@@ -98,7 +95,6 @@ export type CursorShapeName = (typeof CURSOR_SHAPE_NAMES)[number];
 
 const CURSOR_SHAPE_NAME_SET: ReadonlySet<string> = new Set(CURSOR_SHAPE_NAMES);
 
-/** Returns `name` when it is a known cursor shape, otherwise `default`. */
 export function normalizeCursorShape(name: unknown): CursorShapeName {
   return typeof name === 'string' && CURSOR_SHAPE_NAME_SET.has(name)
     ? (name as CursorShapeName)
@@ -106,7 +102,6 @@ export function normalizeCursorShape(name: unknown): CursorShapeName {
 }
 
 export interface CursorShapeEvent {
-  /** One of {@link CURSOR_SHAPE_NAMES}; receivers must normalize it. */
   shape: string;
   image_png?: string;
   hotspot_x?: number;
@@ -123,7 +118,6 @@ export interface RoomShareControlState {
   direct_remote?: boolean;
   control_grants?: Record<string, string[]>;
   members?: MeetParticipant[];
-  /** The host's own screen is shared from a Windows host that can send Ctrl+Alt+Del. */
   secure_attention?: boolean;
 }
 
@@ -163,16 +157,10 @@ export interface StreamPreferences {
   host_supports_av1?: boolean;
   host_supports_chroma_444?: boolean;
   fast_path?: FastPathOffer;
-  /** Viewer display refresh bucket: 60, 90 or 120. */
   viewer_refresh_hz?: number;
-  /**
-   * Asks the host to mark the video for zero playout delay. Send it in a
-   * message of its own: an older host rejects the whole message.
-   */
   low_latency_playout?: boolean;
 }
 
-/** Asks the host to set its shared display to this size (host backend units). */
 export interface DisplayMatchRequest {
   width: number;
   height: number;
@@ -232,30 +220,15 @@ export type ControlMessageKind =
   | 'latency_stats'
   | 'room_closed';
 
-/**
- * One exchange of the per-stage latency measurement behind Stream stats.
- * A viewer sends `latency_request` with its own clock. The host answers
- * `latency_stats` with its clock and the timings of the native frames it sent
- * that viewer since the previous exchange, keyed by RTP timestamp.
- */
 export interface LatencyProbe {
-  /** The viewer's clock when it asked. The host echoes it. */
   client_sent_ms: number;
-  /** The newest frame sequence the viewer already holds. */
   after?: number;
-  /** The host's clock in Unix milliseconds when it answered. */
   host_ms?: number;
-  /** False when another participant's browser is the screen source. */
   native?: boolean;
-  /** The sequence to send as `after` next time. */
   next?: number;
-  /** One entry per frame, oldest first. Times are microseconds. */
   rtp?: number[];
-  /** `host_ms` minus when the encoded frame reached the host. */
   age_us?: number[];
-  /** From there to the last packet handed to the transport. */
   send_us?: number[];
-  /** Capture to encoder output. 0 when the capture backend cannot tell. */
   encode_us?: number[];
   bytes?: number[];
   key?: boolean[];

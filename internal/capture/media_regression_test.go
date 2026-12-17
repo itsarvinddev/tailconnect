@@ -10,8 +10,6 @@ import (
 )
 
 func TestAnnexBReturnsFrameAsSoonAsNextHeaderArrives(t *testing.T) {
-	// A live encoder may pause here on a static desktop. A read past the
-	// header would hold the previous frame until another frame or EOF.
 	stalled := errors.New("read past next slice header")
 	for _, tc := range []struct {
 		codec string
@@ -46,7 +44,6 @@ func TestAnnexBAccessUnitLimitIncludesCachedHeaders(t *testing.T) {
 				set, slice = makeHEVCNAL(32, 0x42), makeHEVCNAL(19, 0x80)
 			}
 			large := append(bytes.Clone(slice), bytes.Repeat([]byte{0xab}, limit-len(slice))...)
-			// Allow a full-size frame even with the next start code buffered.
 			r := newAnnexBFrameReader(io.MultiReader(bytes.NewReader(large), bytes.NewReader(slice)), codec)
 			if got, err := r.NextFrame("", 0); err != nil || len(got.Data) != limit {
 				t.Fatalf("frame at limit: size=%d, err=%v", len(got.Data), err)
@@ -63,8 +60,6 @@ func TestAnnexBAccessUnitLimitIncludesCachedHeaders(t *testing.T) {
 }
 
 func TestHEVCLargeKeyframeAndMultipleSlices(t *testing.T) {
-	// Valid 4K IDRs can exceed H.264's 4 MiB NAL limit. HEVC's 8 MiB limit
-	// must apply to the shared NAL scanner as well as the access-unit buffer.
 	payload := bytes.Repeat([]byte{0x7f}, 5*1024*1024)
 	payload[0] = 0x80
 	first := makeHEVCNAL(19, payload...)

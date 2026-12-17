@@ -16,7 +16,6 @@ import (
 	"time"
 )
 
-// Named pasteboards isolate native clipboard tests from the user's clipboard.
 func privatePasteboard(t *testing.T) func(string) string {
 	t.Helper()
 	name := fmt.Sprintf("dev.tailassist.clipboard.test.%d", time.Now().UnixNano())
@@ -61,7 +60,6 @@ func TestDarwinPrivatePasteboardRichRoundTrip(t *testing.T) {
 			t.Fatalf("%s roundtrip: %s %v", item.MIMEType, got.MIMEType, err)
 		}
 	}
-	// macOS screenshots frequently advertise TIFF rather than PNG.
 	runPrivatePasteboard(t, private(`ObjC.import('AppKit'); var pb=$.NSPasteboard.generalPasteboard; var data=pb.dataForType('public.png'); var bitmap=$.NSBitmapImageRep.imageRepWithData(data); var tiff=bitmap.TIFFRepresentation; pb.clearContents; pb.setDataForType(tiff,'public.tiff');`), nil)
 	got, err := decodePasteboardItem(runPrivatePasteboard(t, private(readPasteboardScript), nil))
 	if err != nil || got.MIMEType != "image/png" {

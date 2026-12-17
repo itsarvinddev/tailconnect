@@ -46,19 +46,16 @@ func TestResumableTransferAndSHA256Verification(t *testing.T) {
 		t.Fatalf("unexpected sanitized name: %q", tr.SafeFileName)
 	}
 
-	// Writing before approval fails.
 	if _, err := mgr.WriteChunk(tr.ID, 0, payload[:10]); !errors.Is(err, ErrTransferNotAllowed) {
 		t.Fatalf("expected ErrTransferNotAllowed before approval, got %v", err)
 	}
 
-	// Approve and write in two resumable chunks.
 	if _, err := mgr.Approve(tr.ID); err != nil {
 		t.Fatalf("Approve failed: %v", err)
 	}
 	if _, err := mgr.WriteChunk(tr.ID, 0, payload[:20]); err != nil {
 		t.Fatalf("first WriteChunk failed: %v", err)
 	}
-	// Wrong resume offset rejected.
 	if _, err := mgr.WriteChunk(tr.ID, 5, payload[5:10]); !errors.Is(err, ErrOffsetMismatch) {
 		t.Fatalf("expected ErrOffsetMismatch, got %v", err)
 	}
@@ -66,7 +63,6 @@ func TestResumableTransferAndSHA256Verification(t *testing.T) {
 		t.Fatalf("second WriteChunk failed: %v", err)
 	}
 
-	// Finalize verifies SHA-256.
 	done, err := mgr.Finalize(tr.ID)
 	if err != nil {
 		t.Fatalf("Finalize failed: %v", err)
@@ -75,7 +71,6 @@ func TestResumableTransferAndSHA256Verification(t *testing.T) {
 		t.Fatalf("unexpected finalized transfer: %+v", done)
 	}
 
-	// Resumable ReadChunk round-trips exact bytes.
 	gotA, err := mgr.ReadChunk(tr.ID, 0, 15)
 	if err != nil {
 		t.Fatalf("ReadChunk part 1 failed: %v", err)

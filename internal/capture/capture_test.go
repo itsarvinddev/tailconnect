@@ -12,27 +12,26 @@ import (
 
 func TestIVFReaderDemuxesVP8KeyframesAndInterframes(t *testing.T) {
 	var buf bytes.Buffer
-	// 32-byte IVF header
-	hdr := make([]byte, 32)
-	copy(hdr[0:4], "DKIF")
-	copy(hdr[8:12], "VP80")
-	binary.LittleEndian.PutUint16(hdr[12:14], 1280)
-	binary.LittleEndian.PutUint16(hdr[14:16], 720)
-	binary.LittleEndian.PutUint32(hdr[16:20], 30)
-	binary.LittleEndian.PutUint32(hdr[20:24], 1)
-	buf.Write(hdr)
+	ivfHeader := make([]byte, ivfFileHeaderSize)
+	copy(ivfHeader[0:4], "DKIF")
+	copy(ivfHeader[8:12], "VP80")
+	binary.LittleEndian.PutUint16(ivfHeader[12:14], 1280)
+	binary.LittleEndian.PutUint16(ivfHeader[14:16], 720)
+	binary.LittleEndian.PutUint32(ivfHeader[16:20], 30)
+	binary.LittleEndian.PutUint32(ivfHeader[20:24], 1)
+	buf.Write(ivfHeader)
 
 	writeFrame := func(payload []byte, pts uint64) {
-		var fh [12]byte
+		var fh [ivfFrameHeaderSize]byte
 		binary.LittleEndian.PutUint32(fh[0:4], uint32(len(payload)))
 		binary.LittleEndian.PutUint64(fh[4:12], pts)
 		buf.Write(fh[:])
 		buf.Write(payload)
 	}
-	// VP8 keyframe: bit 0 of byte 0 == 0
-	writeFrame([]byte{0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a}, 0)
-	// VP8 interframe: bit 0 of byte 0 == 1
-	writeFrame([]byte{0x11, 0x22, 0x33}, 1)
+	vp8Keyframe := []byte{0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a}
+	vp8Interframe := []byte{0x11, 0x22, 0x33}
+	writeFrame(vp8Keyframe, 0)
+	writeFrame(vp8Interframe, 1)
 
 	ir, err := NewIVFReader(&buf)
 	if err != nil {

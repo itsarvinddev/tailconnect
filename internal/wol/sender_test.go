@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// loopbackListener opens an ephemeral UDP socket on 127.0.0.1 so a wake can be
-// asserted end to end without touching a real NIC or a real LAN.
 func loopbackListener(t *testing.T) *net.UDPConn {
 	t.Helper()
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -46,9 +44,7 @@ func TestSenderWakeDeliversMagicPacket(t *testing.T) {
 	sender := &Sender{
 		Port:      port,
 		Enumerate: func() ([]Interface, error) { return nil, nil },
-		// 127.0.0.1 is deliberately not an allowed wake destination in
-		// production; granting it here is what keeps the round trip hermetic.
-		Allow: func(ip net.IP, _ []Interface) bool { return ip.IsLoopback() },
+		Allow:     func(ip net.IP, _ []Interface) bool { return ip.IsLoopback() },
 	}
 
 	via, err := sender.Wake(context.Background(), mac, net.IPv4(127, 0, 0, 1))
@@ -88,7 +84,6 @@ func TestSenderWakeWithoutExplicitBroadcastUsesEnumeratedSegments(t *testing.T) 
 				Subnet:    "127.0.0.0/8",
 			}}, nil
 		},
-		// Rejecting the limited broadcast keeps the fan-out off the real LAN.
 		Allow: func(ip net.IP, _ []Interface) bool { return ip.IsLoopback() },
 	}
 
@@ -112,8 +107,6 @@ func TestSenderRejectsUnauthorizedDestinations(t *testing.T) {
 		t.Fatalf("ParseMAC: %v", err)
 	}
 
-	// Production defaults: the guard must stop every one of these before a
-	// single byte reaches a socket.
 	sender := &Sender{Enumerate: func() ([]Interface, error) {
 		return []Interface{{
 			Name:      "en0",
@@ -184,14 +177,10 @@ func TestResolveTargetsDeduplicatesAndGuards(t *testing.T) {
 			t.Fatalf("targets = %v, want %v", got, want)
 		}
 	}
-	// The first entry on a shared broadcast domain wins, so the source address
-	// and the reported via stay deterministic.
 	if targets[0].name != "en0" || targets[0].local.String() != "192.168.1.10" {
 		t.Fatalf("first target = %+v, want en0 bound to 192.168.1.10", targets[0])
 	}
 
-	// A guard that permits nothing must leave no target at all rather than
-	// silently falling back to the limited broadcast.
 	denyAll := &Sender{Allow: func(net.IP, []Interface) bool { return false }}
 	if _, err := denyAll.resolveTargets(nil, ifaces); !errors.Is(err, ErrBroadcastNotAllowed) {
 		t.Fatalf("resolveTargets with a deny-all guard = %v, want ErrBroadcastNotAllowed", err)

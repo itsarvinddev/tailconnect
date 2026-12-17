@@ -13,17 +13,12 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// SQLiteRepository implements Repository using pure-Go modernc.org/sqlite
-// with WAL journaling, foreign keys, owner-only (0600) database files, and
-// split read/write connection pools for lock-free concurrent WAL reads.
 type SQLiteRepository struct {
-	db     *sql.DB // serialized writer pool (MaxOpenConns=1 prevents SQLITE_BUSY)
-	readDB *sql.DB // concurrent WAL reader pool (shares db for :memory:)
+	db     *sql.DB
+	readDB *sql.DB
 	path   string
 }
 
-// OpenSQLite opens (or creates) a SQLite database at path (or ":memory:")
-// and applies the embedded schema.sql DDL.
 func OpenSQLite(ctx context.Context, path string) (*SQLiteRepository, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -43,8 +38,7 @@ func OpenSQLite(ctx context.Context, path string) (*SQLiteRepository, error) {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}
 
-	// Single connection serializes writes cleanly without SQLITE_BUSY and keeps
-	// :memory: databases deterministic across queries.
+	// A single SQLite writer connection avoids SQLITE_BUSY and keeps :memory: databases bound to one database/sql connection.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
@@ -77,9 +71,7 @@ func OpenSQLite(ctx context.Context, path string) (*SQLiteRepository, error) {
 	readDB := db
 	if !isMemory {
 		_ = os.Chmod(path, 0o600)
-		// Open a dedicated read-only pool so WAL readers never serialize behind
-		// writer transactions. Embed per-connection PRAGMAs in the URI DSN so
-		// every pooled reader connection inherits busy_timeout & query_only.
+		// modernc.org/sqlite URI _pragma parameters apply busy_timeout and query_only to every pooled reader connection.
 		readDSN := fmt.Sprintf(
 			"file:%s?_pragma=busy_timeout(5000)&_pragma=query_only(ON)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)",
 			filepath.ToSlash(path),
@@ -102,7 +94,6 @@ func OpenSQLite(ctx context.Context, path string) (*SQLiteRepository, error) {
 	return &SQLiteRepository{db: db, readDB: readDB, path: path}, nil
 }
 
-// UpsertPeer inserts or updates a known Tailscale or guest peer.
 func (r *SQLiteRepository) UpsertPeer(ctx context.Context, peer PeerRecord) error {
 	if strings.TrimSpace(peer.ID) == "" {
 		return errors.New("peer id is required")
@@ -148,7 +139,6 @@ func (r *SQLiteRepository) UpsertPeer(ctx context.Context, peer PeerRecord) erro
 	return nil
 }
 
-// ListPeers returns stored peers ordered by most recently seen first.
 func (r *SQLiteRepository) ListPeers(ctx context.Context) ([]PeerRecord, error) {
 	rows, err := r.readDB.QueryContext(ctx, `
 		SELECT id, node_stable_id, display_name, tailnet_login,
@@ -192,7 +182,6 @@ func (r *SQLiteRepository) ListPeers(ctx context.Context) ([]PeerRecord, error) 
 	return out, nil
 }
 
-// DeletePeer removes a persisted peer record by ID.
 func (r *SQLiteRepository) DeletePeer(ctx context.Context, id string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("peer id is required")
@@ -203,7 +192,6 @@ func (r *SQLiteRepository) DeletePeer(ctx context.Context, id string) error {
 	return nil
 }
 
-// SaveSession inserts or updates a hosted remote desktop or Meet session summary.
 func (r *SQLiteRepository) SaveSession(ctx context.Context, sess SessionRecord) error {
 	if strings.TrimSpace(sess.ID) == "" {
 		return errors.New("session id is required")
@@ -242,7 +230,6 @@ func (r *SQLiteRepository) SaveSession(ctx context.Context, sess SessionRecord) 
 	return nil
 }
 
-// ListSessions returns recent session summaries ordered newest first.
 func (r *SQLiteRepository) ListSessions(ctx context.Context, limit int) ([]SessionRecord, error) {
 	if limit <= 0 {
 		limit = 50
@@ -284,7 +271,6 @@ func (r *SQLiteRepository) ListSessions(ctx context.Context, limit int) ([]Sessi
 	return out, nil
 }
 
-// AppendAuditLog writes an immutable security audit event to audit_logs.
 func (r *SQLiteRepository) AppendAuditLog(ctx context.Context, entry AuditLogRecord) error {
 	if strings.TrimSpace(entry.Action) == "" {
 		return errors.New("audit action is required")
@@ -317,7 +303,6 @@ func (r *SQLiteRepository) AppendAuditLog(ctx context.Context, entry AuditLogRec
 	return nil
 }
 
-// RecentAuditLogs returns the most recent security audit records ordered newest first.
 func (r *SQLiteRepository) RecentAuditLogs(ctx context.Context, limit int) ([]AuditLogRecord, error) {
 	if limit <= 0 {
 		limit = 50
@@ -355,7 +340,6 @@ func (r *SQLiteRepository) RecentAuditLogs(ctx context.Context, limit int) ([]Au
 	return out, nil
 }
 
-// Close closes the underlying SQLite read and write connection pools.
 func (r *SQLiteRepository) Close() error {
 	var errs []error
 	if r.readDB != nil && r.readDB != r.db {

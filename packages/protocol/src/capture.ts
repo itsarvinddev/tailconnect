@@ -39,7 +39,6 @@ export interface CaptureStatusResponse {
   chroma_444_supported?: boolean;
   frames_sent: number;
   permissions_hint?: string;
-  /** Last host cursor shape reported to viewers; empty when none. */
   cursor_shape?: string;
   displays: DisplayInfo[];
   audio_exclusion: AudioExclusionPlan;

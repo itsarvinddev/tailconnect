@@ -1,18 +1,6 @@
 import type { PeerQualityStats, QualityOverridePayload } from '@tailassist/protocol';
 
-/**
- * Camera and screen-share send settings.
- *
- * Everything here sets ceilings. The browser's own congestion control still
- * decides the live bitrate under each ceiling, so a higher ceiling on a clean
- * path never forces more data through a weak one.
- */
-
-/**
- * Capture sizes tried in order, capped at 1080p so Apple Silicon FaceTime /
- * Continuity cameras never pick their raw square 1920x1920 sensor mode and
- * blast 10 Mbps over WAN.
- */
+// Cap capture at 1080p 16:9 so FaceTime and Apple Continuity Camera sensors do not pick their raw 1920x1920 square mode.
 export const CAMERA_CAPTURE_TIERS = [
   { width: 1920, height: 1080 },
   { width: 1280, height: 720 },
@@ -21,7 +9,6 @@ export const CAMERA_CAPTURE_TIERS = [
 
 export const CAMERA_FRAME_RATE = 30;
 
-/** `ideal` (not `exact`) lets a camera that tops out lower answer with its best mode. */
 export function cameraCaptureConstraints(
   tier: { width: number; height: number },
   deviceId?: string,
@@ -46,12 +33,6 @@ function isPermissionError(err: unknown): boolean {
   return name === 'NotAllowedError' || name === 'SecurityError';
 }
 
-/**
- * Opens the camera at the highest tier it will start at. A device that fails
- * to start at one size (some drivers and virtual cameras do) is retried lower,
- * and a saved device that is gone falls back to the system default. A refused
- * permission is never retried: the prompt belongs to the user.
- */
 export async function captureCameraWithFallback(
   getUserMedia: GetUserMedia,
   deviceId?: string,
@@ -65,7 +46,6 @@ export async function captureCameraWithFallback(
       } catch (err) {
         if (isPermissionError(err)) throw err;
         lastError = err;
-        // A missing device fails the same way at every size.
         const name = (err as { name?: string } | null)?.name;
         if (
           name === 'NotFoundError' ||
@@ -80,15 +60,8 @@ export async function captureCameraWithFallback(
   throw lastError;
 }
 
-/** How the path to the host looks, as far as a sender needs to know. */
 export type LinkCondition = 'good' | 'limited' | 'poor';
 
-/**
- * Classifies the path from the host's report of it. A relay counts as limited
- * even when it measures well: it adds a hop and usually a bandwidth cap.
- * Unknown (no report yet) counts as limited so a call never opens at full size
- * on a path nobody has measured.
- */
 export function linkCondition(stats: PeerQualityStats | null | undefined): LinkCondition {
   if (!stats) return 'limited';
   if (stats.camera_audience === 'poor' || stats.packet_loss_ratio >= 0.05 || stats.rtt_ms >= 250)
@@ -121,19 +94,11 @@ function cameraBitrateForHeight(height: number): number {
   return 550_000;
 }
 
-/**
- * Send settings for a camera track of the given captured size. The camera is
- * sent at its captured size on a good direct path, and scaled down in the
- * encoder (never re-captured, so the preview and the LED are untouched) on a
- * relay or a lossy path. In a larger call tiles are small and every viewer
- * receives every camera, so the size is capped at 720p.
- */
 export function cameraSendPlan(
   captured: { width?: number; height?: number },
   link: LinkCondition,
   remoteParticipants = 1,
 ): CameraSendPlan {
-  // Portrait cameras (phones) are bounded by their short side.
   const width = captured.width && captured.width > 0 ? captured.width : 640;
   const height = captured.height && captured.height > 0 ? captured.height : 360;
   const shortSide = Math.min(width, height);
@@ -168,15 +133,6 @@ export interface CameraSimulcastEncoding {
   scaleResolutionDownBy: number;
 }
 
-/**
- * Builds 3-layer WebRTC Simulcast encodings (`q` quarter, `h` half, `f` full)
- * matching HostMiniSFU's per-subscriber RID switcher.
- *
- * In 1:1 calls (`remoteParticipants <= 1`), `q` and `h` remain `active: false`
- * so the webcam encodes a single stream with zero extra CPU/uplink cost, yet
- * can activate Simulcast immediately via `setParameters()` when a 3rd attendee
- * joins — without renegotiation or camera flicker.
- */
 export function cameraSimulcastEncodings(
   captured: { width?: number; height?: number },
   link: LinkCondition,
@@ -242,14 +198,12 @@ export function sameCameraSimulcastEncodings(
   return true;
 }
 
-/** Screen capture is asked for at the display's own size, up to 4K, at up to 60 fps. */
 export const SCREEN_CAPTURE_CONSTRAINTS: MediaTrackConstraints = {
   width: { ideal: 3840, max: 3840 },
   height: { ideal: 2160, max: 2160 },
   frameRate: { ideal: 60, max: 60 },
 };
 
-/** The rung a browser publisher runs until the host's ladder sends one. */
 export const SCREEN_SHARE_INITIAL_RUNG: QualityOverridePayload = {
   profile: '1080p_30',
   bitrate_kbps: 6000,
@@ -264,11 +218,6 @@ export interface ScreenShareEncoding {
   scaleResolutionDownBy?: number;
 }
 
-/**
- * Translates an encoder rung into sender parameters for a source of the given
- * size. `scaleResolutionDownBy` is a divisor and must be at least 1: a value
- * below 1 makes the browser reject the whole parameter set, bitrate included.
- */
 export function screenShareEncoding(
   rung: QualityOverridePayload,
   sourceWidth: number,
@@ -281,6 +230,7 @@ export function screenShareEncoding(
     encoding.maxFramerate = Math.min(120, Math.max(1, Math.round(rung.target_fps)));
   }
   if (rung.max_width && rung.max_height && sourceWidth > 0 && sourceHeight > 0) {
+    // RTCRtpSender.setParameters() rejects scaleResolutionDownBy < 1 with RangeError.
     const divisor = Math.max(1, sourceWidth / rung.max_width, sourceHeight / rung.max_height);
     encoding.scaleResolutionDownBy = Math.min(8, Math.round(divisor * 100) / 100);
   }

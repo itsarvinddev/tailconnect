@@ -1,4 +1,3 @@
-// One source for illustrated steps, accessible reading order and the Markdown editions.
 export type Stop = [
   icon:
     | 'screen'

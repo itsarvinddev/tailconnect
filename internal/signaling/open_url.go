@@ -18,10 +18,6 @@ type openExternalURLResponse struct {
 	URL    string `json:"url"`
 }
 
-// validateExternalBrowserURL enforces that POST /api/system/open-url only opens
-// safe HTTPS Tailscale login/admin URLs (or the node's own active AuthURL,
-// supporting custom Headscale control servers without creating an arbitrary
-// URL-execution sink).
 func validateExternalBrowserURL(rawURL, activeAuthURL string) (string, error) {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
@@ -48,7 +44,6 @@ func validateExternalBrowserURL(rawURL, activeAuthURL string) (string, error) {
 		return "", errors.New("url host is required")
 	}
 
-	// Exact match against the embedded node's active Tailscale/Headscale AuthURL.
 	if active := strings.TrimSpace(activeAuthURL); active != "" && trimmed == active {
 		if scheme == "https" || scheme == "http" {
 			return trimmed, nil
@@ -65,9 +60,6 @@ func validateExternalBrowserURL(rawURL, activeAuthURL string) (string, error) {
 	return "", errors.New("url host is not an allowed Tailscale domain")
 }
 
-// resolveDefaultBrowserCommand returns the OS command that opens url in the
-// user's configured default web browser (never a hardcoded Chromium binary or
-// TailConnect's isolated --app profile).
 func resolveDefaultBrowserCommand(goos, targetURL string, lookPath func(string) (string, error)) (string, []string) {
 	if lookPath == nil {
 		lookPath = exec.LookPath
@@ -94,8 +86,6 @@ func resolveDefaultBrowserCommand(goos, targetURL string, lookPath func(string) 
 	}
 }
 
-// handleOpenExternalURL opens a verified Tailscale login or admin URL directly
-// in the host user's OS default web browser. Host-only (never on guestMux).
 func (s *Server) handleOpenExternalURL(w http.ResponseWriter, r *http.Request) {
 	if !s.requireLocalAdmin(w, r, true) {
 		return

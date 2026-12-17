@@ -9,8 +9,6 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-// A viewer that negotiated the playout-delay extension gets zero delay on the
-// screen once it opts in, and not before.
 func TestLowLatencyPlayoutMarksScreenVideo(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -78,8 +76,6 @@ func TestLowLatencyPlayoutMarksScreenVideo(t *testing.T) {
 		t.Fatal("playout-delay extension was not negotiated")
 	}
 
-	// readMarked sends frames until a video packet arrives and reports
-	// whether it carried zero playout delay.
 	readMarked := func() bool {
 		t.Helper()
 		for {
@@ -107,7 +103,6 @@ func TestLowLatencyPlayoutMarksScreenVideo(t *testing.T) {
 	if !host.SetLowLatencyPlayout(room, peer, true) {
 		t.Fatal("viewer not found")
 	}
-	// Packets sent before the switch may still be queued.
 	deadline := time.Now().Add(5 * time.Second)
 	for !readMarked() {
 		if time.Now().After(deadline) {

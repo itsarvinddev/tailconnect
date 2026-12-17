@@ -30,22 +30,18 @@ describe('Meet gallery grid & spotlight layout helpers', () => {
     const videoPeer = makePeer('p2', { hasVideo: true });
     const list = [self, audioPeer, videoPeer];
 
-    // No pin, no active speaker -> prefers remote peer with video.
     const defaultPick = resolveSpotlight(list, null, null);
     expect(defaultPick.primary?.id).toBe('p2');
     expect(defaultPick.strip.map((p) => p.id)).toEqual(['self', 'p1']);
 
-    // Active speaker overrides default video preference.
     const speakerPick = resolveSpotlight(list, null, 'p1');
     expect(speakerPick.primary?.id).toBe('p1');
     expect(speakerPick.strip.map((p) => p.id)).toEqual(['self', 'p2']);
 
-    // Explicit pin wins over active speaker.
     const pinnedPick = resolveSpotlight(list, 'self', 'p1');
     expect(pinnedPick.primary?.id).toBe('self');
     expect(pinnedPick.strip.map((p) => p.id)).toEqual(['p1', 'p2']);
 
-    // Stale pin ID gracefully falls back.
     const stalePin = resolveSpotlight(list, 'p_gone', null);
     expect(stalePin.primary?.id).toBe('p2');
   });

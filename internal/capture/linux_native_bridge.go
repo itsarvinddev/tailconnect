@@ -19,42 +19,30 @@ import (
 	"time"
 )
 
-// The native Linux helper (apps/desktop/build/linux/TailAssistLinuxCapture.c)
-// reads the PipeWire stream itself, converts and scales on the GPU with
-// VA-API and encodes with h264_vaapi/hevc_vaapi. It speaks the TAWF frame
-// protocol and JSON control lines of the Windows helper, so the session type
-// in windows_native_bridge.go drives it.
 const (
 	linuxNativeHelperName = "tailassist-linux-capture"
 	linuxNativeHelperEnv  = "TAILASSIST_LINUX_CAPTURE_BIN"
-	// linuxNativeLogEnv set to 1 passes --verbose and the helper's stderr
-	// (negotiated format, DMA-BUF or SHM, per-5s latency stats) to ours.
-	linuxNativeLogEnv = "TAILASSIST_LINUX_CAPTURE_LOG"
+	linuxNativeLogEnv     = "TAILASSIST_LINUX_CAPTURE_LOG"
 
 	linuxNativeFirstFrameTimeout = 5 * time.Second
 	linuxNativeProbeTimeout      = 8 * time.Second
 
-	// linuxNativeExitNoEncoder is the helper's exit code when no VA-API
-	// device can open the encoder (for example NVIDIA without VA-API encode).
 	linuxNativeExitNoEncoder = 3
 )
 
-// linuxNativeCaptureSpec describes one helper capture session.
 type linuxNativeCaptureSpec struct {
-	NodeID      uint32
-	PipeWireFD  int // descriptor number in the child; negative uses the default PipeWire daemon
-	FPS         int
-	BitrateKbps int
-	MaxWidth    int
-	MaxHeight   int
-	Codec       string // "h264", "h265", or "av1"
-	Chroma444   bool
-	KeepaliveMs int
-	// SourceWidth/SourceHeight/SourceMaxFPS pin the negotiated stream size and
-	// rate; GNOME creates virtual monitors from them.
+	NodeID       uint32
+	PipeWireFD   int
+	FPS          int
+	BitrateKbps  int
+	MaxWidth     int
+	MaxHeight    int
+	Codec        string
+	Chroma444    bool
+	KeepaliveMs  int
 	SourceWidth  int
 	SourceHeight int
-	SourceMaxFPS string // fraction such as "60/1"
+	SourceMaxFPS string
 	Verbose      bool
 }
 
@@ -103,9 +91,6 @@ func buildLinuxNativeCaptureArgs(spec linuxNativeCaptureSpec) []string {
 	return args
 }
 
-// linuxNativeHelperPath returns the helper to run, or "" when there is none.
-// TAILASSIST_LINUX_CAPTURE_BIN names it explicitly ("0" or "off" disables
-// it); otherwise it must sit next to the running executable.
 func linuxNativeHelperPath() string {
 	return resolveLinuxNativeHelper(os.Getenv(linuxNativeHelperEnv), os.Executable)
 }
@@ -143,7 +128,6 @@ func isExecutableFile(path string) bool {
 	return err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0o111 != 0
 }
 
-// linuxNativeProbe is the helper's --probe answer.
 type linuxNativeProbe struct {
 	H264     bool   `json:"h264"`
 	H265     bool   `json:"h265"`
@@ -178,55 +162,69 @@ func parseLinuxNativeProbe(out []byte) (linuxNativeProbe, error) {
 	return p, nil
 }
 
-var (
-	linuxNativeMu       sync.Mutex
-	linuxNativeProbed   bool
-	linuxNativeProbeFor string
-	linuxNativeProbeRes linuxNativeProbe
-	linuxNativeDisabled bool // the helper failed in a way a retry cannot fix
-)
+type linuxNativeProbeCache struct {
+	mu                  sync.Mutex
+	probed              bool
+	probeFor            string
+	probeRes            linuxNativeProbe
+	permanentlyDisabled bool
+}
 
-// linuxNativeHelper returns the helper path and its probe when the helper
-// exists and its VA-API device can encode at least one codec. The probe runs
-// once per helper path for the life of the process.
+var linuxNativeCache linuxNativeProbeCache
+
+func (c *linuxNativeProbeCache) probe(ctx context.Context, path string) (string, linuxNativeProbe, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.permanentlyDisabled && c.probeFor == path {
+		return "", linuxNativeProbe{}, false
+	}
+	if !c.probed || c.probeFor != path {
+		c.probed = true
+		c.probeFor = path
+		c.permanentlyDisabled = false
+		c.probeRes = linuxNativeProbe{}
+		pctx, cancel := context.WithTimeout(ctx, linuxNativeProbeTimeout)
+		out, err := exec.CommandContext(pctx, path, "--probe").Output()
+		cancel()
+		if p, pErr := parseLinuxNativeProbe(out); pErr == nil {
+			c.probeRes = p
+		} else if err == nil {
+			c.probeRes = linuxNativeProbe{}
+		}
+	}
+	p := c.probeRes
+	return path, p, p.H264 || p.H265
+}
+
+func (c *linuxNativeProbeCache) disable(path string) {
+	c.mu.Lock()
+	if c.probeFor == path {
+		c.permanentlyDisabled = true
+	}
+	c.mu.Unlock()
+}
+
+func (c *linuxNativeProbeCache) reset() {
+	c.mu.Lock()
+	c.probed = false
+	c.probeFor = ""
+	c.probeRes = linuxNativeProbe{}
+	c.permanentlyDisabled = false
+	c.mu.Unlock()
+}
+
 func linuxNativeHelper(ctx context.Context) (string, linuxNativeProbe, bool) {
 	path := linuxNativeHelperPath()
 	if path == "" {
 		return "", linuxNativeProbe{}, false
 	}
-	linuxNativeMu.Lock()
-	defer linuxNativeMu.Unlock()
-	if linuxNativeDisabled && linuxNativeProbeFor == path {
-		return "", linuxNativeProbe{}, false
-	}
-	if !linuxNativeProbed || linuxNativeProbeFor != path {
-		linuxNativeProbed = true
-		linuxNativeProbeFor = path
-		linuxNativeDisabled = false
-		linuxNativeProbeRes = linuxNativeProbe{}
-		pctx, cancel := context.WithTimeout(ctx, linuxNativeProbeTimeout)
-		out, err := exec.CommandContext(pctx, path, "--probe").Output()
-		cancel()
-		// Exit 3 still prints a valid answer: no codec available.
-		if p, pErr := parseLinuxNativeProbe(out); pErr == nil {
-			linuxNativeProbeRes = p
-		} else if err == nil {
-			linuxNativeProbeRes = linuxNativeProbe{}
-		}
-	}
-	p := linuxNativeProbeRes
-	return path, p, p.H264 || p.H265
+	return linuxNativeCache.probe(ctx, path)
 }
 
 func disableLinuxNativeHelper(path string) {
-	linuxNativeMu.Lock()
-	if linuxNativeProbeFor == path {
-		linuxNativeDisabled = true
-	}
-	linuxNativeMu.Unlock()
+	linuxNativeCache.disable(path)
 }
 
-// tailBuffer keeps the last bytes written, for error messages.
 type tailBuffer struct {
 	mu  sync.Mutex
 	buf []byte
@@ -253,14 +251,11 @@ func (t *tailBuffer) String() string {
 	return strings.TrimSpace(string(t.buf))
 }
 
-// linuxNativeSession is a running helper that has produced its first frame.
 type linuxNativeSession struct {
 	*winNativeBridgeSession
 	stderr *tailBuffer
 }
 
-// linuxNativeControl extends the Windows control command with live
-// resolution bounds, which only the Linux helper understands.
 type linuxNativeControl struct {
 	Kind        string `json:"kind"`
 	BitrateKbps int    `json:"bitrate_kbps,omitempty"`
@@ -290,7 +285,6 @@ func (s *linuxNativeSession) TuneWithResolution(bitrateKbps, targetFPS, maxWidth
 	return err
 }
 
-// Kill stops the helper's whole process group without waiting for "stop".
 func (s *linuxNativeSession) Kill() {
 	if s == nil || s.cmd == nil || s.cmd.Process == nil {
 		return
@@ -298,11 +292,12 @@ func (s *linuxNativeSession) Kill() {
 	_ = syscall.Kill(-s.cmd.Process.Pid, syscall.SIGKILL)
 }
 
-// startLinuxNativeSession runs the helper and waits for its first encoded
-// frame. pwFile, when set, is inherited as descriptor 3 (spec.PipeWireFD must
-// then be 3). On any failure the helper is gone when this returns, and the
-// caller's pwFile stays open for a fallback pipeline.
 func startLinuxNativeSession(runCtx context.Context, helper string, spec linuxNativeCaptureSpec, pwFile *os.File, displayID string, timeout time.Duration) (*linuxNativeSession, VideoFrame, error) {
+	if pwFile != nil {
+		spec.PipeWireFD = firstInheritedExtraFD
+	} else {
+		spec.PipeWireFD = -1
+	}
 	verbose := strings.TrimSpace(os.Getenv(linuxNativeLogEnv)) == "1"
 	spec.Verbose = spec.Verbose || verbose
 	tail := &tailBuffer{max: 4096}

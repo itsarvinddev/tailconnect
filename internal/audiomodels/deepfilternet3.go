@@ -1,7 +1,3 @@
-// Package audiomodels manages optional, SHA-256-verified client-side AI voice
-// model packs (such as DeepFilterNet3 Ultra) downloaded lazily by the host and
-// served locally to both the host UI and zero-install guest browsers so no
-// third-party CDN requests leak from guests and the Go binary stays lean.
 package audiomodels
 
 import (
@@ -22,35 +18,22 @@ import (
 )
 
 const (
-	// DeepFilterNet3PackID is the canonical API identifier for the DeepFilterNet3 Ultra pack.
-	DeepFilterNet3PackID = "deepfilternet3"
-	// DeepFilterNet3Version pins the upstream MIT-licensed workadventure/noise-suppression bundle.
-	DeepFilterNet3Version = "0.2.0"
-	// DefaultDeepFilterNet3BaseURL points at the pinned MIT npm asset tree.
+	DeepFilterNet3PackID         = "deepfilternet3"
+	DeepFilterNet3Version        = "0.2.0"
 	DefaultDeepFilterNet3BaseURL = "https://cdn.jsdelivr.net/npm/@workadventure/noise-suppression@0.2.0/dist/assets"
 
 	maxAssetBytes = 25 * 1024 * 1024
 )
 
-// AssetSpec defines one allowlisted, SHA-256-pinned file in a model pack.
 type AssetSpec struct {
-	// Key is the logical role ("worklet", "wasm", "model").
-	Key string
-	// FileName is the strict local/URL basename served under /assets/{file}.
-	FileName string
-	// UpstreamPath is the relative path beneath BaseURL.
-	UpstreamPath string
-	// ContentType is the exact MIME header returned when serving the asset.
-	ContentType string
-	// ExpectedSHA256 is the lowercase hex digest verified before saving.
+	Key            string
+	FileName       string
+	UpstreamPath   string
+	ContentType    string
 	ExpectedSHA256 string
-	// ExpectedBytes is the exact byte length of the verified file.
-	ExpectedBytes int64
+	ExpectedBytes  int64
 }
 
-// DefaultDeepFilterNet3Assets returns the pinned MIT/Apache-2.0 DeepFilterNet3
-// worklet, WASM binary, and ONNX tar.gz model archive verified bit-for-bit
-// against @workadventure/noise-suppression@0.2.0.
 func DefaultDeepFilterNet3Assets() []AssetSpec {
 	return []AssetSpec{
 		{
@@ -73,8 +56,7 @@ func DefaultDeepFilterNet3Assets() []AssetSpec {
 			Key:          "model",
 			FileName:     "DeepFilterNet3_onnx.tar.gz",
 			UpstreamPath: "deepfilternet/DeepFilterNet3_onnx.tar.gz",
-			// Serve raw tar.gz bytes without Content-Encoding: gzip so browsers
-			// do not transparently inflate it before passing bytes to libDF.
+			// libDF expects raw .tar.gz bytes; octet-stream avoids transparent gzip inflation by browsers.
 			ContentType:    "application/octet-stream",
 			ExpectedSHA256: "c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616",
 			ExpectedBytes:  7_983_136,
@@ -82,7 +64,6 @@ func DefaultDeepFilterNet3Assets() []AssetSpec {
 	}
 }
 
-// ManagerConfig configures the on-demand DeepFilterNet3 model pack manager.
 type ManagerConfig struct {
 	RootDir    string
 	BaseURL    string
@@ -90,8 +71,6 @@ type ManagerConfig struct {
 	HTTPClient *http.Client
 }
 
-// Manager downloads, cryptographically verifies, caches on disk, and serves
-// optional DeepFilterNet3 Ultra voice-enhancement assets.
 type Manager struct {
 	dir        string
 	baseURL    string
@@ -107,7 +86,6 @@ type Manager struct {
 	installDone     chan struct{}
 }
 
-// NewManager creates a model pack manager rooted at cfg.RootDir/deepfilternet3.
 func NewManager(cfg ManagerConfig) *Manager {
 	root := strings.TrimSpace(cfg.RootDir)
 	if root == "" {
@@ -145,8 +123,6 @@ func NewManager(cfg ManagerConfig) *Manager {
 	}
 }
 
-// Status reports whether all verified DeepFilterNet3 assets exist on disk,
-// plus live install progress when an install is underway.
 func (m *Manager) Status() protocol.AudioModelPackStatus {
 	m.mu.Lock()
 	installing := m.installing
@@ -179,8 +155,6 @@ func (m *Manager) Status() protocol.AudioModelPackStatus {
 	}
 }
 
-// Install downloads and SHA-256-verifies any missing DeepFilterNet3 assets into
-// the host model directory. Concurrent callers wait for the in-flight install.
 func (m *Manager) Install(ctx context.Context) (protocol.AudioModelPackStatus, error) {
 	if installed, _ := m.checkInstalledOnDisk(); installed {
 		return m.Status(), nil
@@ -225,7 +199,6 @@ func (m *Manager) Install(ctx context.Context) (protocol.AudioModelPackStatus, e
 	return m.Status(), err
 }
 
-// Remove deletes the cached DeepFilterNet3 pack from host disk.
 func (m *Manager) Remove() (protocol.AudioModelPackStatus, error) {
 	m.mu.Lock()
 	if m.installing {
@@ -242,8 +215,6 @@ func (m *Manager) Remove() (protocol.AudioModelPackStatus, error) {
 	return m.Status(), nil
 }
 
-// ServeAsset serves one allowlisted, verified model asset from disk with strict
-// MIME headers and immutable caching.
 func (m *Manager) ServeAsset(w http.ResponseWriter, r *http.Request, fileName string) {
 	spec, ok := m.byFile[fileName]
 	if !ok {
@@ -267,7 +238,7 @@ func (m *Manager) ServeAsset(w http.ResponseWriter, r *http.Request, fileName st
 	w.Header().Set("Content-Type", spec.ContentType)
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	// Prevent transparent gzip re-encoding on pre-compressed .tar.gz archives.
+	// Clear HTTP Content-Encoding so browsers do not transparently inflate .tar.gz archives before libDF reads them.
 	w.Header().Del("Content-Encoding")
 	http.ServeContent(w, r, spec.FileName, info.ModTime(), f)
 }
@@ -326,7 +297,7 @@ func (m *Manager) downloadAndVerify(
 		return 0, fmt.Errorf("build request for %s: %w", spec.FileName, err)
 	}
 	req.Header.Set("User-Agent", "TailConnect-ModelFetcher/1.0")
-	// Request raw archive bytes for .tar.gz so Go's Transport does not strip gzip framing.
+	// Disable net/http.Transport automatic gzip negotiation/decoding so .gz archives keep raw compressed bytes for SHA-256 verification.
 	if strings.HasSuffix(spec.FileName, ".gz") {
 		req.Header.Set("Accept-Encoding", "identity")
 	}

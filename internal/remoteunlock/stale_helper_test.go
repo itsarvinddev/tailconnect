@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// repairBridge models macOS refusing the first registration after a removal
-// and the helper answering correctly once a later one succeeds.
 type repairBridge struct {
 	*fakeBridge
 	refuse int

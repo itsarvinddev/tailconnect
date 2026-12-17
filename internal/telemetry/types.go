@@ -1,9 +1,3 @@
-// Package telemetry implements privacy-first, opt-out proof-of-work telemetry
-// for TailConnect. It never collects PII (no IPs, emails, tailnet names,
-// hostnames, tokens, clipboard data, or filenames), rotates install hashes
-// monthly via SHA-256(seed + ":" + YYYY-MM), throttles heartbeats locally to at
-// most once per UTC day, honors DO_NOT_TRACK=1 and TAILASSIST_NO_TELEMETRY=1
-// unconditionally, and never blocks application startup or shutdown.
 package telemetry
 
 import (
@@ -15,19 +9,14 @@ import (
 	"time"
 )
 
-// SchemaVersion is the wire schema version sent to the stats collector.
 const SchemaVersion = 1
 
-// DefaultWorkerEndpoint is the primary self-hosted Cloudflare Worker collector URL.
 const DefaultWorkerEndpoint = "https://stats.tailassist.dev/v1/event"
 
-// DefaultPostHogHost is the default PostHog ingestion host when PostHog mode is enabled.
 const DefaultPostHogHost = "https://us.i.posthog.com"
 
-// DefaultTimeout bounds outbound telemetry requests so offline networks fail fast.
 const DefaultTimeout = 3 * time.Second
 
-// EventType identifies the two supported anonymous telemetry events.
 type EventType string
 
 const (
@@ -35,7 +24,6 @@ const (
 	EventSessionEnd EventType = "session_end"
 )
 
-// SessionMode categorizes a completed session without identifying participants or rooms.
 type SessionMode string
 
 const (
@@ -44,7 +32,6 @@ const (
 	SessionModeGroupMeet SessionMode = "group_meet"
 )
 
-// ConnectionType records the transport path used for a completed session.
 type ConnectionType string
 
 const (
@@ -53,7 +40,6 @@ const (
 	ConnectionFunnelFallback ConnectionType = "funnel_fallback"
 )
 
-// ParticipantsBucket coarsely groups session participant counts.
 type ParticipantsBucket string
 
 const (
@@ -63,7 +49,6 @@ const (
 	Participants7Plus ParticipantsBucket = "7_plus"
 )
 
-// DurationBucket coarsely groups session durations without exact timestamps.
 type DurationBucket string
 
 const (
@@ -78,8 +63,6 @@ var (
 	versionPattern = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$`)
 )
 
-// Event is the exact JSON payload emitted to a Reporter. Every field is
-// strictly validated against closed enums or sanitized formats to prevent PII.
 type Event struct {
 	SchemaVersion      int                `json:"schema_version"`
 	Type               EventType          `json:"type"`
@@ -94,7 +77,6 @@ type Event struct {
 	DurationBucket     DurationBucket     `json:"duration_bucket,omitempty"`
 }
 
-// SessionSummary describes a completed session before coarse bucketing.
 type SessionSummary struct {
 	Mode         SessionMode
 	Connection   ConnectionType
@@ -102,8 +84,6 @@ type SessionSummary struct {
 	Duration     time.Duration
 }
 
-// Status snapshots the current telemetry settings, opt-out locks, and exact
-// sample payloads for user transparency in the Settings UI.
 type Status struct {
 	Enabled            bool   `json:"enabled"`
 	LockedByEnv        bool   `json:"locked_by_env"`
@@ -117,7 +97,6 @@ type Status struct {
 	SampleSessionEnd   Event  `json:"sample_session_end"`
 }
 
-// Reporter delivers validated anonymous events to a backend collector.
 type Reporter interface {
 	Name() string
 	Endpoint() string
@@ -125,7 +104,6 @@ type Reporter interface {
 	Close() error
 }
 
-// Validate enforces strict zero-PII schema rules on an Event.
 func (e Event) Validate() error {
 	if e.SchemaVersion != SchemaVersion {
 		return fmt.Errorf("unsupported telemetry schema_version %d", e.SchemaVersion)
@@ -183,7 +161,6 @@ func (e Event) Validate() error {
 	}
 }
 
-// BucketParticipants converts an exact participant count into a coarse bucket.
 func BucketParticipants(count int) ParticipantsBucket {
 	switch {
 	case count <= 2:
@@ -197,7 +174,6 @@ func BucketParticipants(count int) ParticipantsBucket {
 	}
 }
 
-// BucketDuration converts an exact duration into a coarse bucket.
 func BucketDuration(d time.Duration) DurationBucket {
 	switch {
 	case d < 5*time.Minute:
@@ -211,7 +187,6 @@ func BucketDuration(d time.Duration) DurationBucket {
 	}
 }
 
-// NormalizeOS maps Go runtime.GOOS values to the strict OS enum.
 func NormalizeOS(goos string) string {
 	switch strings.ToLower(strings.TrimSpace(goos)) {
 	case "darwin":
@@ -223,7 +198,6 @@ func NormalizeOS(goos string) string {
 	}
 }
 
-// NormalizeArch maps Go runtime.GOARCH values to the strict Arch enum.
 func NormalizeArch(goarch string) string {
 	switch strings.ToLower(strings.TrimSpace(goarch)) {
 	case "amd64":
@@ -239,7 +213,6 @@ func NormalizeArch(goarch string) string {
 	}
 }
 
-// SanitizeVersion strips leading "v" and ensures app_version matches the strict allowlist.
 func SanitizeVersion(raw string) string {
 	v := strings.TrimPrefix(strings.TrimSpace(raw), "v")
 	if versionPattern.MatchString(v) {

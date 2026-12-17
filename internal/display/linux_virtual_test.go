@@ -72,15 +72,13 @@ func TestCommandRunnerAppliesTimeoutAndCapsOutput(t *testing.T) {
 	}
 }
 
-// fakeCompositor answers hyprctl and swaymsg like a compositor with headless
-// outputs, recording every command line.
 type fakeCompositor struct {
-	t        *testing.T
-	calls    []string
-	outputs  []outputInfo
-	nextSway int
-	ignore   bool // ignore mode changes, as a compositor rejecting the mode
-	failOn   string
+	t                 *testing.T
+	calls             []string
+	outputs           []outputInfo
+	nextSway          int
+	ignoreModeChanges bool
+	failOn            string
 }
 
 func (f *fakeCompositor) runner() commandRunner {
@@ -99,10 +97,10 @@ func (f *fakeCompositor) runner() commandRunner {
 		case line == "swaymsg -t get_outputs -r":
 			return f.swayJSON(), nil
 		case len(args) == 4 && name == "hyprctl" && args[0] == "output" && args[1] == "create":
-			f.outputs = append(f.outputs, outputInfo{name: args[3], width: 1920, height: 1080, scale: 1, refreshHz: 60})
+			f.outputs = append(f.outputs, outputInfo{name: args[3], physicalWidth: 1920, physicalHeight: 1080, scale: 1, refreshHz: 60})
 		case name == "swaymsg" && line == "swaymsg create_output":
 			f.nextSway++
-			f.outputs = append(f.outputs, outputInfo{name: "HEADLESS-" + strconv.Itoa(f.nextSway), width: 1920, height: 1080, scale: 1, refreshHz: 60})
+			f.outputs = append(f.outputs, outputInfo{name: "HEADLESS-" + strconv.Itoa(f.nextSway), physicalWidth: 1920, physicalHeight: 1080, scale: 1, refreshHz: 60})
 		case name == "hyprctl" && args[0] == "keyword":
 			parts := strings.Split(args[2], ",")
 			f.applyMode(parts[0], parts[1], parts[3])
@@ -122,7 +120,7 @@ func (f *fakeCompositor) runner() commandRunner {
 }
 
 func (f *fakeCompositor) applyMode(name, mode, scale string) {
-	if f.ignore {
+	if f.ignoreModeChanges {
 		return
 	}
 	var w, h int
@@ -133,7 +131,7 @@ func (f *fakeCompositor) applyMode(name, mode, scale string) {
 	s, _ := strconv.ParseFloat(scale, 64)
 	for i := range f.outputs {
 		if f.outputs[i].name == name {
-			f.outputs[i] = outputInfo{name: name, width: w, height: h, scale: s, refreshHz: hz}
+			f.outputs[i] = outputInfo{name: name, physicalWidth: w, physicalHeight: h, scale: s, refreshHz: hz}
 		}
 	}
 }
@@ -141,7 +139,7 @@ func (f *fakeCompositor) applyMode(name, mode, scale string) {
 func (f *fakeCompositor) hyprJSON() []byte {
 	list := []map[string]any{}
 	for _, o := range f.outputs {
-		list = append(list, map[string]any{"id": len(list), "name": o.name, "description": o.description, "width": o.width, "height": o.height, "refreshRate": o.refreshHz - 0.0004, "scale": o.scale, "disabled": false})
+		list = append(list, map[string]any{"id": len(list), "name": o.name, "description": o.description, "width": o.physicalWidth, "height": o.physicalHeight, "refreshRate": o.refreshHz - 0.0004, "scale": o.scale, "disabled": false})
 	}
 	data, _ := json.Marshal(list)
 	return data
@@ -151,7 +149,7 @@ func (f *fakeCompositor) swayJSON() []byte {
 	list := []map[string]any{}
 	for _, o := range f.outputs {
 		list = append(list, map[string]any{"name": o.name, "make": "Unknown", "model": "Unknown", "active": true, "scale": o.scale,
-			"current_mode": map[string]any{"width": o.width, "height": o.height, "refresh": int(o.refreshHz * 1000)}})
+			"current_mode": map[string]any{"width": o.physicalWidth, "height": o.physicalHeight, "refresh": int(o.refreshHz * 1000)}})
 	}
 	data, _ := json.Marshal(list)
 	return data
@@ -192,7 +190,7 @@ func swayBackend(f *fakeCompositor) *linuxBackend {
 }
 
 func TestHyprlandCreateSetModeRemoveSequence(t *testing.T) {
-	f := &fakeCompositor{t: t, outputs: []outputInfo{{name: "eDP-1", width: 2256, height: 1504, scale: 1.5, refreshHz: 60}, {name: "TAILASSIST-1", width: 800, height: 600, scale: 1, refreshHz: 60}}}
+	f := &fakeCompositor{t: t, outputs: []outputInfo{{name: "eDP-1", physicalWidth: 2256, physicalHeight: 1504, scale: 1.5, refreshHz: 60}, {name: "TAILASSIST-1", physicalWidth: 800, physicalHeight: 600, scale: 1, refreshHz: 60}}}
 	b := hyprBackend(f)
 	ctx := context.Background()
 	d, err := b.create(ctx, Mode{1920, 1080, 2, 60})
@@ -219,7 +217,6 @@ func TestHyprlandCreateSetModeRemoveSequence(t *testing.T) {
 		t.Fatalf("virtual flags: %+v", s.Displays)
 	}
 
-	// Only outputs this engine created are virtual, even with our name prefix.
 	f.calls = nil
 	for _, id := range []string{"TAILASSIST-1", "eDP-1"} {
 		if err := b.remove(ctx, id); !errors.Is(err, ErrNotFound) {
@@ -253,7 +250,7 @@ func TestHyprlandCreateSetModeRemoveSequence(t *testing.T) {
 }
 
 func TestHyprlandRollsBackWhenModeDoesNotTakeEffect(t *testing.T) {
-	f := &fakeCompositor{t: t, ignore: true}
+	f := &fakeCompositor{t: t, ignoreModeChanges: true}
 	b := hyprBackend(f)
 	_, err := b.create(context.Background(), Mode{2560, 1440, 1, 120})
 	if err == nil || !strings.Contains(err.Error(), "did not apply 2560x1440") {
@@ -279,7 +276,7 @@ func TestHyprlandRollsBackWhenModeCommandFails(t *testing.T) {
 }
 
 func TestSwayCreateFindsNewOutputByDiff(t *testing.T) {
-	f := &fakeCompositor{t: t, nextSway: 1, outputs: []outputInfo{{name: "DP-1", width: 3840, height: 2160, scale: 1, refreshHz: 60}, {name: "HEADLESS-1", width: 1024, height: 768, scale: 1, refreshHz: 60}}}
+	f := &fakeCompositor{t: t, nextSway: 1, outputs: []outputInfo{{name: "DP-1", physicalWidth: 3840, physicalHeight: 2160, scale: 1, refreshHz: 60}, {name: "HEADLESS-1", physicalWidth: 1024, physicalHeight: 768, scale: 1, refreshHz: 60}}}
 	b := swayBackend(f)
 	ctx := context.Background()
 	d, err := b.create(ctx, Mode{1280, 720, 2, 59.94})
@@ -315,7 +312,7 @@ func TestSwayCreateFindsNewOutputByDiff(t *testing.T) {
 }
 
 func TestSwayRollsBackWhenModeDoesNotTakeEffect(t *testing.T) {
-	f := &fakeCompositor{t: t, ignore: true}
+	f := &fakeCompositor{t: t, ignoreModeChanges: true}
 	b := swayBackend(f)
 	if _, err := b.create(context.Background(), Mode{1920, 1080, 1, 144}); err == nil {
 		t.Fatal("expected verify failure")
@@ -432,7 +429,7 @@ func TestSavedSpecsRestoreOnEachCompositor(t *testing.T) {
 		dir := t.TempDir()
 		writeSpecs(t, dir, specs...)
 		f := &fakeCompositor{t: t}
-		m := &Manager{backend: hyprBackend(f)}
+		m := newManager(hyprBackend(f))
 		m.RestoreVirtualDisplays(ctx, dir)
 		if len(f.outputs) != 2 || !f.outputs[1].matches(Mode{1280, 800, 2, 60}) {
 			t.Fatalf("outputs: %+v", f.outputs)
@@ -448,7 +445,7 @@ func TestSavedSpecsRestoreOnEachCompositor(t *testing.T) {
 		dir := t.TempDir()
 		writeSpecs(t, dir, specs...)
 		f := &fakeCompositor{t: t}
-		m := &Manager{backend: swayBackend(f)}
+		m := newManager(swayBackend(f))
 		m.RestoreVirtualDisplays(ctx, dir)
 		if len(f.outputs) != 2 || f.outputs[0].name != "HEADLESS-1" {
 			t.Fatalf("outputs: %+v", f.outputs)
@@ -464,10 +461,9 @@ func TestSavedSpecsRestoreOnEachCompositor(t *testing.T) {
 		dir := t.TempDir()
 		writeSpecs(t, dir, specs...)
 		reg := &virtualRegistry{}
-		m := &Manager{backend: gnomeBackendFor(reg)}
+		m := newManager(gnomeBackendFor(reg))
 		m.RestoreVirtualDisplays(ctx, dir)
 		ds := reg.displays()
-		// The HiDPI spec cannot exist on GNOME and is forgotten.
 		if len(ds) != 1 || ds[0].ID != "gnome-virtual-1" || ds[0].State != StateActiveWhenShared {
 			t.Fatalf("pending: %+v", ds)
 		}
@@ -478,7 +474,7 @@ func TestSavedSpecsRestoreOnEachCompositor(t *testing.T) {
 	t.Run("unsupported keeps specs", func(t *testing.T) {
 		dir := t.TempDir()
 		writeSpecs(t, dir, specs...)
-		m := &Manager{backend: newLinuxBackend(envOf(map[string]string{"WAYLAND_DISPLAY": "wayland-0", "XDG_CURRENT_DESKTOP": "KDE"}), nil, nil, &virtualRegistry{})}
+		m := newManager(newLinuxBackend(envOf(map[string]string{"WAYLAND_DISPLAY": "wayland-0", "XDG_CURRENT_DESKTOP": "KDE"}), nil, nil, &virtualRegistry{}))
 		m.RestoreVirtualDisplays(ctx, dir)
 		if got := readSpecs(t, dir); len(got) != 2 {
 			t.Fatalf("specs dropped: %+v", got)

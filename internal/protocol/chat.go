@@ -6,7 +6,6 @@ import (
 	"time"
 )
 
-// ChatMessage represents a single real-time room chat message.
 type ChatMessage struct {
 	MessageID  string    `json:"message_id"`
 	RoomID     string    `json:"room_id"`
@@ -16,7 +15,6 @@ type ChatMessage struct {
 	SentAt     time.Time `json:"sent_at"`
 }
 
-// Validate checks that a ChatMessage has non-empty identifiers and body.
 func (m ChatMessage) Validate() error {
 	if strings.TrimSpace(m.MessageID) == "" {
 		return errors.New("message_id is required")

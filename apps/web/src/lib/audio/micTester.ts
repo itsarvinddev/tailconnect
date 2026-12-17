@@ -14,12 +14,10 @@ export interface MicTestStartOptions {
   onOverload?: () => void;
 }
 
-/**
- * Self-contained local microphone test harness. Routes the selected microphone
- * through the active AI noise-suppression engine (Off / RNNoise / GTCRN /
- * DeepFilterNet3 Ultra) into a live RMS level meter and optional speaker
- * loopback so users can hear the noise reduction live before joining Meet.
- */
+const PCM_CENTER = 128;
+const RMS_METER_GAIN = 3.8;
+const LEVEL_POLL_INTERVAL_MS = 60;
+
 export class MicLoopbackTester {
   private pipeline: MicNoiseSuppressionPipeline | null = null;
   private fallbackStream: MediaStream | null = null;
@@ -61,7 +59,6 @@ export class MicLoopbackTester {
     const stream = new MediaStream([track]);
     this.currentStream = stream;
 
-    // Live RMS level meter via lightweight AnalyserNode.
     const AudioCtx = window.AudioContext;
     if (AudioCtx) {
       const ctx = new AudioCtx();
@@ -77,13 +74,12 @@ export class MicLoopbackTester {
         analyser.getByteTimeDomainData(buf);
         let sum = 0;
         for (let i = 0; i < buf.length; i++) {
-          const v = (buf[i] - 128) / 128;
+          const v = (buf[i] - PCM_CENTER) / PCM_CENTER;
           sum += v * v;
         }
         const rms = Math.sqrt(sum / buf.length);
-        // Amplify speech RMS into a responsive 0..1 bar curve.
-        opts.onLevel(Math.min(1, rms * 3.8));
-        this.rafId = window.setTimeout(tick, 60);
+        opts.onLevel(Math.min(1, rms * RMS_METER_GAIN));
+        this.rafId = window.setTimeout(tick, LEVEL_POLL_INTERVAL_MS);
       };
       tick();
     }

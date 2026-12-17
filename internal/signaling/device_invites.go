@@ -7,8 +7,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
 
-// handleListDeviceInvites returns the cross-tailnet share invites currently
-// outstanding for this host's own Tailscale device.
 func (s *Server) handleListDeviceInvites(w http.ResponseWriter, r *http.Request) {
 	client, deviceID, ok := s.deviceInviteTarget(w)
 	if !ok {
@@ -28,9 +26,6 @@ func (s *Server) handleListDeviceInvites(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, protocol.DeviceInvitesResponse{DeviceID: deviceID, Invites: out})
 }
 
-// handleCreateDeviceInvite mints a one-click cross-tailnet share invite for this
-// host, so a guest on a different Tailscale organization can join without any
-// admin-console work.
 func (s *Server) handleCreateDeviceInvite(w http.ResponseWriter, r *http.Request) {
 	client, deviceID, ok := s.deviceInviteTarget(w)
 	if !ok {
@@ -54,7 +49,6 @@ func (s *Server) handleCreateDeviceInvite(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// The invite URL is a credential: audit only the opaque id.
 	s.recordAudit(r.Context(), "", "p_host", "tailnet.invite_created", map[string]any{
 		"invite_id": invite.ID,
 		"multi_use": req.MultiUse,
@@ -62,7 +56,6 @@ func (s *Server) handleCreateDeviceInvite(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, toProtocolInvite(invite))
 }
 
-// handleDeleteDeviceInvite revokes a previously created invite.
 func (s *Server) handleDeleteDeviceInvite(w http.ResponseWriter, r *http.Request) {
 	if s.deviceInvites == nil {
 		writeError(w, http.StatusServiceUnavailable, "invites_unavailable",
@@ -83,8 +76,6 @@ func (s *Server) handleDeleteDeviceInvite(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": inviteID})
 }
 
-// deviceInviteTarget resolves the client and this node's own device id, writing
-// the appropriate error response when either is unavailable.
 func (s *Server) deviceInviteTarget(w http.ResponseWriter) (tailnet.DeviceInviteClient, string, bool) {
 	if s.deviceInvites == nil {
 		writeError(w, http.StatusServiceUnavailable, "invites_unavailable",

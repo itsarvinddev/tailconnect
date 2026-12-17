@@ -67,7 +67,6 @@ func TestPostScrollStaticFrameRefinementDebounceAndCooldown(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Continuous scroll burst should debounce and emit 0 keyframes during motion.
 	for range 5 {
 		if err := srv.handlePeerInputEvent(ctx, rid, id, protocol.InputEvent{
 			Kind:   protocol.InputMouseWheel,
@@ -81,13 +80,11 @@ func TestPostScrollStaticFrameRefinementDebounceAndCooldown(t *testing.T) {
 		t.Fatalf("expected 0 keyframes during continuous scroll, got %d", got)
 	}
 
-	// Wait for debounce window to settle -> exactly 1 static refinement keyframe.
 	time.Sleep(75 * time.Millisecond)
 	if got := capMock.keyframes.Load(); got != 1 {
 		t.Fatalf("expected 1 static refinement keyframe after scroll settles, got %d", got)
 	}
 
-	// Triggering again inside the cooldown window must not spam another keyframe.
 	if err := srv.handlePeerInputEvent(ctx, rid, id, protocol.InputEvent{
 		Kind:    protocol.InputKeyDown,
 		HIDCode: input.DefaultPanicHotkey().HIDCode,
@@ -99,7 +96,6 @@ func TestPostScrollStaticFrameRefinementDebounceAndCooldown(t *testing.T) {
 		t.Fatalf("expected cooldown to suppress keyframe spam, got %d", got)
 	}
 
-	// After cooldown elapses, a new scroll settle emits a second refinement keyframe.
 	time.Sleep(100 * time.Millisecond)
 	if err := srv.handlePeerInputEvent(ctx, rid, id, protocol.InputEvent{
 		Kind:    protocol.InputMouseButton,
@@ -115,7 +111,6 @@ func TestPostScrollStaticFrameRefinementDebounceAndCooldown(t *testing.T) {
 		t.Fatalf("expected 2nd refinement keyframe after cooldown, got %d", got)
 	}
 
-	// Stopping capture suppresses refinement keyframes cleanly.
 	capMock.running.Store(false)
 	time.Sleep(150 * time.Millisecond)
 	if err := srv.handlePeerInputEvent(ctx, rid, id, protocol.InputEvent{

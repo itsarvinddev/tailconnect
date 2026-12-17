@@ -10,8 +10,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/rtc"
 )
 
-// clipboardAccess is a per-operation snapshot, never cached across requests.
-// Host control and control of another sharer are separate relationships.
 type clipboardAccess struct {
 	host, peer map[string]bool
 }
@@ -39,8 +37,6 @@ func (s *Server) clipboardAccess(roomID string) clipboardAccess {
 		}
 	}
 	s.roomCtrlMu.RUnlock()
-	// Reuse the private snapshot for the host's group, retaining only live
-	// grants. A room approval by itself never authorizes clipboard access.
 	for id, granted := range approved {
 		if id != hostParticipantID && (!granted || !s.inputGuard.CanInject(id)) {
 			delete(approved, id)
@@ -60,8 +56,6 @@ func (a clipboardAccess) allows(origin, actor string) bool {
 	}
 }
 
-// clipboardAudience returns a sorted, duplicate-free copy-time audience, used
-// both as a loop guard key and for binary search when filtering history.
 func (s *Server) clipboardAudience(roomID, origin string) []string {
 	origin = canonicalActorID(origin)
 	access := s.clipboardAccess(roomID)
@@ -90,8 +84,6 @@ func (s *Server) shouldWriteHostClipboard(roomID, peerID string) bool {
 	if actor == hostParticipantID || roomID == "" {
 		return false
 	}
-	// Most transfers have no guest screen share. Rechecking a host grant
-	// on every frame should not rebuild the entire room's audience.
 	s.roomCtrlMu.RLock()
 	st := s.roomCtrl[roomID]
 	peerShare := st != nil && st.activeSharerID != "" && st.activeSharerID != hostParticipantID
@@ -103,8 +95,6 @@ func (s *Server) shouldWriteHostClipboard(roomID, peerID string) bool {
 	return err == nil && p.ApprovalState == protocol.ApprovalApproved && p.InputGranted && s.inputGuard.CanInject(actor)
 }
 
-// A later grant must not reveal old data, and a revoked grant must not
-// continue to expose events from its original audience.
 func (a clipboardAccess) allowsEvent(event protocol.ClipboardEvent, actor string) bool {
 	_, included := slices.BinarySearch(event.AuthorizedRecipients, actor)
 	return included && a.allows(event.OriginPeerID, actor)

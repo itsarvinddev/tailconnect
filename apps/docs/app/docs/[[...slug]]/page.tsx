@@ -41,7 +41,7 @@ export default async function Page(props: PageProps<'/docs/[[...slug]]'>) {
       <DocsBody className={isHome ? 'guide-index' : undefined}>
         <MDX
           components={getMDXComponents({
-            // Static files and the Vite home page have no Next.js route to prefetch.
+            // Next.js Link prefetches flight payloads that static /llms files and external Vite routes do not serve.
             a: ({ href, ...props }) =>
               href?.startsWith('/llms') || href?.startsWith(siteUrl) ? (
                 <a href={href} {...props} />

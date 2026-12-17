@@ -39,7 +39,6 @@ func TestCodecCapabilitiesRespectProfileAndMediaDirection(t *testing.T) {
 		})
 	}
 
-	// SDPAdvertisesVideoCodec must delegate VP8 direction checks to ParseSDPCodecCaps.
 	for _, dir := range []string{"a=sendonly", "a=inactive"} {
 		sdp := "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n" + dir + "\r\na=rtpmap:96 VP8/90000\r\n"
 		if SDPAdvertisesVideoCodec(sdp, "vp8") {
@@ -55,9 +54,6 @@ func TestCodecCapabilitiesRespectProfileAndMediaDirection(t *testing.T) {
 }
 
 func TestNewPionAPINeverNegotiatesH264PacketizationModeZero(t *testing.T) {
-	// Offer a peer whose H.264 codec ONLY supports packetization-mode=0 (+ VP8 fallback).
-	// MediaEngine must NOT register packetization-mode=0 so H264Payloader (FU-A)
-	// can never bind to mode=0.
 	m := &webrtc.MediaEngine{}
 	if err := m.RegisterCodec(webrtc.RTPCodecParameters{
 		RTPCodecCapability: webrtc.RTPCodecCapability{
@@ -111,7 +107,6 @@ func TestNewPionAPINeverNegotiatesH264PacketizationModeZero(t *testing.T) {
 		t.Fatalf("expected fallback to vp8 for mode=0-only peer, got %v", peer)
 	}
 
-	// Verify host API itself never advertises packetization-mode=0 in its own offers.
 	hostAPI, err := newPionAPI(false, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +144,6 @@ func TestInPlaceRenegotiationUpgradesPeerCodecWhenPreferredAlreadySet(t *testing
 			},
 		})
 		defer mgr.Close()
-		// Preferred codec is ALREADY "h264" before the viewer joins.
 		mgr.SetPreferredVideoCodec("h264")
 
 		viewerAPI, err := newPionAPI(false, nil)
@@ -183,7 +177,6 @@ func TestInPlaceRenegotiationUpgradesPeerCodecWhenPreferredAlreadySet(t *testing
 			t.Fatalf("expected initial VP8 track, got %v", peer)
 		}
 
-		// Now viewer adds a recvonly video transceiver (advertising H.264) in-place (same ICE ufrag).
 		if _, err := viewerPC.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
 			Direction: webrtc.RTPTransceiverDirectionRecvonly,
 		}); err != nil {
@@ -232,7 +225,6 @@ func TestInPlaceRenegotiationUpgradesPeerCodecWhenPreferredAlreadySet(t *testing
 		defer mgr.Close()
 		mgr.SetPreferredVideoCodec("h264")
 
-		// Start with a VP8-only video offer (browser initially restricted codecs).
 		vm := &webrtc.MediaEngine{}
 		if err := vm.RegisterCodec(webrtc.RTPCodecParameters{
 			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
@@ -269,8 +261,6 @@ func TestInPlaceRenegotiationUpgradesPeerCodecWhenPreferredAlreadySet(t *testing
 			t.Fatalf("expected initial VP8 track, got %v", peer)
 		}
 
-		// Simulate a browser in-place renegotiation offer (same ICE ufrag) that
-		// now adds H.264 (mode=1, 42e034) alongside VP8 in the active m=video section.
 		upgradedOffer := strings.Replace(
 			offer1.SDP,
 			"m=video 9 UDP/TLS/RTP/SAVPF 96",
@@ -308,12 +298,10 @@ func TestSetPreferredVideoCodecReconcilesMismatchedPeerWhenTargetUnchanged(t *te
 	defer mgr.Close()
 	mgr.SetPreferredVideoCodec("h264")
 
-	sess := newTestSession(t, "p_lag", false) // starts with vp8
+	sess := newTestSession(t, "p_lag", false)
 	sess.recordRemoteSDPCodecs("m=video 9 UDP/TLS/RTP/SAVPF 106\r\na=rtpmap:106 H264/90000\r\na=fmtp:106 packetization-mode=1;profile-level-id=42e034\r\n")
 	mgr.rooms["room"] = &roomRTCState{peers: map[string]*PionPeerSession{"p_lag": sess}}
 
-	// Calling SetPreferredVideoCodec with the ALREADY-active preferred codec ("h264")
-	// must still reconcile per-peer track mismatch.
 	mgr.SetPreferredVideoCodec("h264")
 	if got := sess.VideoCodec(); got != "h264" {
 		t.Fatalf("expected lagging peer codec to reconcile to h264, got %q", got)

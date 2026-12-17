@@ -53,9 +53,6 @@ func TestReconnectIgnoresLateOfferAndCleanup(t *testing.T) {
 	rs.renegTimers[id] = timer
 	m.mu.Unlock()
 
-	// Reproduce both orders without depending on ICE or goroutine timing.
-	// First the older SDP fails after the reconnect, then an older SFU
-	// removal and late successful registration arrive for the same ID.
 	m.removePeerIfCurrent(room, id, old)
 	rs.sfu.removePeerIfCurrent(id, old)
 	if err := rs.sfu.addPeerIfCurrent(old, func() bool { return m.getPeer(room, id) == old }); !errors.Is(err, ErrPeerNotFound) {

@@ -12,9 +12,6 @@ import (
 	"time"
 )
 
-// MacNoDisplay is a positive observation of an eligible GUI session with no
-// capturable outputs. Permission, session, IPC and discovery failures are
-// deliberately different states. Only this one can enable display recovery.
 const MacNoDisplay = "no_display"
 
 type macDisplaySnapshot struct {
@@ -41,8 +38,7 @@ func (s macDisplaySnapshot) hint() string {
 	}
 }
 
-// WindowServer can reorder displays on lid or monitor changes. Keep the OS
-// display number and serial together rather than retaining a list index.
+// macOS WindowServer display indices can reorder across lid or monitor changes, so match stable cg-<displayID>-<serial> identifiers.
 func MacDisplayMatches(id, number string) bool {
 	suffix, ok := strings.CutPrefix(id, "cg-"+number+"-")
 	n, err := strconv.ParseUint(number, 10, 32)

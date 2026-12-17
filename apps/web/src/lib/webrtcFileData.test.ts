@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 
-// Bun has no Vite URL loader or Web Audio runtime. Keep the real peer code.
 const audioNode = globalThis.AudioWorkletNode;
 globalThis.AudioWorkletNode ??= class {} as typeof AudioWorkletNode;
 for (const asset of [

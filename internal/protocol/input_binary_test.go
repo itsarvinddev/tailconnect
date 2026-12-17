@@ -216,8 +216,6 @@ func TestEncodeInputBinaryClampsOutOfRangeCoordinates(t *testing.T) {
 func TestEncodeInputBinaryCollapsesNonFiniteCoordinates(t *testing.T) {
 	t.Parallel()
 
-	// Both the Go and TypeScript encoders must map NaN and ±Inf to the origin so
-	// a frame produced on either side decodes identically.
 	for _, v := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 		raw, err := EncodeInputBinary(InputEvent{Kind: InputMouseMove, X: v, Y: v})
 		if err != nil {
@@ -325,8 +323,7 @@ func TestModifierRoundTripAliases(t *testing.T) {
 
 func assertClose(t *testing.T, field string, got, want float64) {
 	t.Helper()
-	// u16 quantization bounds coordinate error at 1/65535; float32 wheel deltas
-	// carry ~7 significant digits.
+
 	const coordTolerance = 1.0 / 65535.0
 	tolerance := coordTolerance
 	if math.Abs(want) > 1 {

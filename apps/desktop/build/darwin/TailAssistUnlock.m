@@ -1,7 +1,3 @@
-// Optional macOS lock-screen input helper. Compiled as two executables:
-// TAILASSIST_UNLOCK_SERVICE=1 creates the SMAppService launch daemon; otherwise
-// this is the signed, parent-validated JSON-to-XPC bridge. ScreenCaptureKit
-// stays in the GUI application; launch daemons cannot access the WindowServer.
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
@@ -76,7 +72,6 @@ static BOOL initializeIdentity(NSString *expectedID) {
     if (ownTeam.length == 0 || !ownBundle || ![info[(__bridge id)kSecCodeInfoIdentifier] isEqual:expectedID])
         return NO;
     signedIdentity = YES;
-    // Validate the outer application's identity, seal, and signing team as well.
     SecStaticCodeRef outer = NULL;
     CFDictionaryRef outerInfo = NULL;
     BOOL ok = SecStaticCodeCreateWithPath((__bridge CFURLRef)[NSURL fileURLWithPath:ownBundle], 0, &outer) ==
@@ -104,8 +99,7 @@ static BOOL enforcePeer(xpc_connection_t connection, NSString *identifier) {
     return xpc_connection_set_peer_code_signing_requirement(connection, text.UTF8String) == 0;
 }
 static BOOL verifyMessage(xpc_object_t message, NSString *expectedID) {
-    // Security extracts the kernel-supplied audit token from THIS message. A
-    // PID lookup cannot substitute for this check (PID reuse/exec races).
+    // SecCodeCreateWithXPCMessage validates the kernel audit token on this message, avoiding PID reuse races.
     SecCodeRef peer = NULL;
     if (SecCodeCreateWithXPCMessage(message, 0, &peer) != errSecSuccess)
         return NO;
@@ -142,8 +136,6 @@ static __attribute__((unused)) void replyTo(xpc_object_t message, NSDictionary *
         xpc_dictionary_set_data(reply, "json", data.bytes, data.length);
     xpc_connection_send_message(xpc_dictionary_get_remote_connection(message), reply);
 }
-// The signed host pins a display to the same identity used by the GUI
-// capture bridge. Never substitute the main screen during a lid transition.
 static BOOL usableOutput(CGDirectDisplayID did) {
     return did && CGDisplayIsActive(did) && !CGDisplayIsAsleep(did) &&
            !CGDisplayIsInMirrorSet(did) && !CGRectIsEmpty(CGDisplayBounds(did));
@@ -198,9 +190,7 @@ typedef struct {
     BOOL known;
     BOOL locked;
 } ConsoleLockState;
-// IOConsoleLocked is kernel-published observational metadata, not a guaranteed
-// property on every OS release. Accept only real CFBooleans and retain an
-// explicit unknown state instead of treating absent Session0 data as unlocked.
+// IOConsoleLocked is not guaranteed on every macOS release, so accept only real CFBooleans and treat absence as unknown.
 static ConsoleLockState consoleStateFromValues(id registryValue, id sessionValue) {
     if ((registryValue && CFGetTypeID((__bridge CFTypeRef)registryValue) != CFBooleanGetTypeID()) ||
         (sessionValue && CFGetTypeID((__bridge CFTypeRef)sessionValue) != CFBooleanGetTypeID()) ||
@@ -216,9 +206,7 @@ static ConsoleLockState consoleLockState(uid_t uid) {
         value = IORegistryEntryCreateCFProperty(root, CFSTR("IOConsoleLocked"), kCFAllocatorDefault, 0);
         IOObjectRelease(root);
     }
-    // A system job may have no Quartz session. If one supplies a lock
-    // signal it must describe the same signed-in console and agree with
-    // the registry, including during user switches.
+    // Launch daemons may have no Quartz session; accept CGSessionCopyCurrentDictionary only when it matches the active console user.
     NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
     id owner = session[(__bridge NSString *)kCGSessionUserIDKey];
     id flag = session[@"CGSSessionScreenIsLocked"];
@@ -230,8 +218,6 @@ static ConsoleLockState consoleLockState(uid_t uid) {
         return (ConsoleLockState){NO, YES};
     return state;
 }
-// Never reveal a session owner's identity on the bridge. A locked user
-// desktop is distinct from the login window and from a headless machine.
 static NSString *classifyConsole(NSString *name, uid_t uid, uid_t peerUID, ConsoleLockState lock) {
     if (!name.length) return @"no_console_user";
     if ([name isEqual:@"loginwindow"] || [name isEqual:@"_mbsetupuser"]) return @"login_window";
@@ -249,13 +235,11 @@ static BOOL ownedSession(NSString *session) {
     return [session isEqual:@"locked"] || [session isEqual:@"desktop"];
 }
 static NSNumber *sessionLockedFlag(NSString *session) {
-    // Boxing the C ! operator yields a JSON number. The Go bridge requires
-    // a boolean on both architectures, even when no service is registered.
+    // Objective-C boxing of a C boolean expression produces a numeric NSNumber serialized as 0/1 in JSON; return @NO/@YES literals.
     return [session isEqual:@"desktop"] ? @NO : @YES;
 }
 #if TAILASSIST_UNLOCK_SERVICE
-// All lease and input state is confined to workQueue. The owner is the
-// authenticated XPC connection object itself, compared by identity.
+static const int64_t TAInjectedEventTag = 0x5441494C;
 static id leaseOwner;
 static uid_t leaseUID;
 static NSString *leaseToken, *leaseMode;
@@ -264,11 +248,7 @@ static NSMutableSet<NSValue *> *authorizedPeers;
 
 typedef CGError (*CursorMover)(CGDirectDisplayID, CGPoint);
 static BOOL helperInputReady(void) {
-    // The service is a launch daemon that the owner allowed in Login Items.
-    // It runs as root, and macOS does not ask root for a separate
-    // Accessibility grant before it posts input events. A daemon also has no
-    // practical way to be given one in System Settings, so requiring it only
-    // kept the helper from ever becoming ready.
+    // Root launch daemons can post CGEvents without an Accessibility TCC entry and cannot be granted one in System Settings.
     if (geteuid() == 0) return YES;
     return AXIsProcessTrusted() && CGPreflightPostEventAccess();
 }
@@ -282,7 +262,6 @@ static BOOL readDisplay(CGDirectDisplayID did, NSString *identity, CGRect *bound
     return YES;
 }
 
-// Policy tests substitute all system interaction, including wake and post.
 typedef struct {
     NSString *(*session)(uid_t);
     BOOL (*ready)(void);
@@ -302,15 +281,11 @@ static void wakeDisplay(void) {
     inputSystem.activity();
 }
 
-// Prepare a matching release before every press. Cleanup needs neither a
-// valid display nor a fresh allocation after an unlock or a user switch.
 static CGEventRef keyReleases[128], buttonReleases[3];
 static CGPoint lastPointer;
 static void postEvent(CGEventRef event) {
-    // A prepared release can be much older than the most recent press.
     CGEventSetTimestamp(event, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
-    // LocalMouseTracker.injectedEventTag in the GUI.
-    CGEventSetIntegerValueField(event, kCGEventSourceUserData, 0x5441494C);
+    CGEventSetIntegerValueField(event, kCGEventSourceUserData, TAInjectedEventTag);
     inputSystem.post(kCGHIDEventTap, event);
 }
 static void releaseHeld(void) {
@@ -417,7 +392,6 @@ static BOOL validInput(NSDictionary *event, id target, BOOL full) {
     if ([kind isEqual:@"mouse_move"]) {
         if (!validPointer(event)) return NO;
         if (full) return targetDisplayID(target) != 0;
-        // Preserve the original pointer-only protocol and its display error.
         return [target isKindOfClass:NSString.class] && [target length] <= 24 && [target hasPrefix:@"cg-"];
     }
     if (!full) return NO;
@@ -447,14 +421,10 @@ static BOOL requestValid(NSDictionary *request) {
     if (mode && (![request[@"operation"] isEqual:@"acquire"] ||
                  (![mode isEqual:@"pointer"] && ![mode isEqual:@"full"]))) return NO;
     if (![request[@"operation"] isEqual:@"input"]) return !request[@"event"] && !request[@"display_id"];
-    // Without a lease (it may just have expired) accept either shape here,
-    // so the caller is told its lease is gone. Nothing is dispatched.
     return validInput(request[@"event"], request[@"display_id"], !leaseMode || [leaseMode isEqual:@"full"]);
 }
 
-// CGDisplayMoveCursorToPoint takes *local* logical points, even when the
-// selected display is to the left or above the main display. Do not offset
-// by the global origin or multiply by the backing scale.
+// CGDisplayMoveCursorToPoint expects display-local logical points, not global origins or backing-scaled pixels.
 static BOOL pointerTarget(CGRect bounds, double x, double y, CGPoint *point) {
     if (!isfinite(bounds.origin.x) || !isfinite(bounds.origin.y) ||
         !isfinite(bounds.size.width) || !isfinite(bounds.size.height) ||
@@ -467,14 +437,9 @@ static BOOL pointerTarget(CGRect bounds, double x, double y, CGPoint *point) {
 }
 
 static NSString *movePointer(CGDirectDisplayID display, CGPoint local, CursorMover move) {
-    // A posted event has no result and need not move the displayed cursor.
-    // Make exactly one display-scoped request. Never retry via an event tap
-    // or alter the foreground application's cursor visibility.
     return move(display, local) == kCGErrorSuccess ? nil : @"macOS rejected the pointer move";
 }
 
-// Match the GUI's modifier events. Always set flags, including zero, so
-// the helper never borrows modifier state from a physical keyboard.
 static CGEventFlags modifierFlag(CGKeyCode code) {
     switch (code) {
     case 0x38: case 0x3C: return kCGEventFlagMaskShift;
@@ -486,7 +451,6 @@ static CGEventFlags modifierFlag(CGKeyCode code) {
     default: return 0;
     }
 }
-// Keep special keys consistent with darwinKeyClassificationFlags in NativeHIDServer.
 static CGEventFlags keyClassification(CGKeyCode code) {
     switch (code) {
     case 0x7B: case 0x7C: case 0x7D: case 0x7E:
@@ -513,6 +477,7 @@ static CGEventRef createKey(CGKeyCode code, BOOL down, CGEventFlags flags) {
     CGEventRef event = CGEventCreateKeyboardEvent(NULL, code, down);
     if (event) {
         if (modifierFlag(code)) CGEventSetType(event, kCGEventFlagsChanged);
+        // CGEventCreateKeyboardEvent inherits live physical keyboard modifiers unless CGEventSetFlags is set explicitly.
         CGEventSetFlags(event, flags);
     }
     return event;
@@ -592,9 +557,6 @@ static NSString *inject(id peer, NSDictionary *request, NSString *session) {
     if (!validInput(event, request[@"display_id"], full)) return @"unsupported locked-session event";
     NSString *error = dispatchInput(peer, request, session, full);
     if (error && full) {
-        // A release that is refused (the display changed, permission went
-        // away) must still end the press this helper made. Use the release
-        // prepared with the press; it needs no display.
         NSString *kind = event[@"kind"];
         if ([kind isEqual:@"key_up"]) {
             releaseOne(&keyReleases[[event[@"keycode"] unsignedShortValue]], NO);
@@ -639,8 +601,6 @@ static NSString *dispatchInput(id peer, NSDictionary *request, NSString *session
         }
     }
 
-    // Validate again after wake, geometry resolution and event creation.
-    // The work queue is serial, but the console, TCC and displays can change.
     BOOL displayReady = !target || (inputSystem.display(did, target, &current) && CGRectEqualToRect(current, bounds));
     BOOL ready = inputSystem.ready();
     NSString *currentSession = inputSystem.session(leaseUID);
@@ -654,8 +614,6 @@ static NSString *dispatchInput(id peer, NSDictionary *request, NSString *session
     if (!full) return movePointer(did, local, inputSystem.move);
 
     if (prepared.held && !prepared.release && !*prepared.held) {
-        // A release for a key or button this helper is not holding: there
-        // is nothing to end, and posting it could end someone else's press.
         CFRelease(prepared.event);
         return nil;
     }
@@ -783,8 +741,6 @@ static int serviceMain(void) {
       if (leaseToken) checkLease(inputSystem.session(leaseUID));
     });
     dispatch_resume(timer);
-    // launchd stops the daemon with SIGTERM (unregister, update, shutdown).
-    // Release anything still pressed before going.
     signal(SIGTERM, SIG_IGN);
     dispatch_source_t term = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, workQueue);
     dispatch_source_set_event_handler(term, ^{
@@ -1131,7 +1087,6 @@ static int testLeaseDispatch(void) {
     if (wakes || posts || [serviceReply(peer, 501, @"locked", acquire)[@"ok"] boolValue] ||
         ![leaseMode isEqual:@"pointer"]) return 25;
     revokeLease();
-    // With no lease a key event is refused as a lease error, not as malformed.
     reply = testInput(peer, down);
     if ([reply[@"ok"] boolValue] || [reply[@"error"] isEqual:@"malformed helper request"] || posts) return 48;
 
@@ -1162,7 +1117,6 @@ static int testLeaseDispatch(void) {
         ![testInput(peer, withField(up, @"keycode", @56))[@"ok"] boolValue] || lastType != kCGEventFlagsChanged)
         return 31;
 
-    // A refused release still ends the press, exactly once.
     int ups = buttonUps, keys0 = keyUps;
     if (![testInput(peer, button)[@"ok"] boolValue] || ![testInput(peer, down)[@"ok"] boolValue]) return 44;
     changeDisplay = YES;
@@ -1174,7 +1128,6 @@ static int testLeaseDispatch(void) {
     testPermission = YES;
     int settled = posts;
     if (![testInput(peer, release)[@"ok"] boolValue] || posts != settled) return 47;
-    // A release with no press behind it is accepted and posts nothing.
     if (![testInput(peer, up)[@"ok"] boolValue] ||
         ![testInput(peer, withField(button, @"pressed", @NO))[@"ok"] boolValue] || posts != settled) return 49;
 
@@ -1193,8 +1146,6 @@ static int testLeaseDispatch(void) {
         if (![testInput(peer, down)[@"error"] isEqual:refused] || posts != before) return 35;
     }
 
-    // Every path must post exactly the two outstanding releases. Simulate
-    // transitions between the first console check and the final dispatch.
     testSession = @"locked";
     for (NSString *cause in @[@"release", @"revoke", @"expiry", @"disconnect", @"desktop", @"other_user",
                               @"login_window", @"unknown", @"late_unlock", @"late_expiry"]) {
@@ -1234,8 +1185,6 @@ static int testLeaseDispatch(void) {
 #endif
 
 static int selfTest(void) {
-    // Pure policy tests. Do not register a service, connect to launchd, capture,
-    // post input, or access user content. Ad-hoc/native test binaries fail closed.
     if (![appRoot(@"/Applications/TailConnect.app/Contents/MacOS/helper")
             isEqual:@"/Applications/TailConnect.app"])
         return 1;
@@ -1286,7 +1235,6 @@ static int selfTest(void) {
         if (!parsed || ![decodeMessage(encodeMessage(parsed)) isEqual:request]) return 21;
     }
 #else
-    // Exercise geometry and message validation without posting any input.
     CGPoint target;
     if (!pointerTarget(CGRectMake(-1280, 50, 1280, 720), 1, 1, &target) ||
         target.x != 1279 || target.y != 719 ||
@@ -1303,7 +1251,6 @@ static int selfTest(void) {
         requestValid(@{@"operation":@"input", @"event":motion, @"display_id":@1}) ||
         requestValid(@{@"operation":@"input", @"event":motion, @"display_id":@"primary"})) return 19;
 #if TAILASSIST_RUNTIME_TEST
-    // Exercise the exact call shape and rejection path with no real input.
     if (!pointerTarget(CGRectMake(-1280, 50, 1280, 720), 0.5, 0.25, &target) ||
         movePointer(17, target, testMove) || testMoves != 1 ||
         !movePointer(18, target, testMove) || testMoves != 2) return 20;

@@ -53,14 +53,11 @@ export function ReadinessPanel({
     tailnet_transport: t(local ? 'home.local' : 'settings.tailscale'),
   };
   const checks = (readiness?.checks ?? []).map((check) => {
-    // Older hosts used remote_input. A locked Mac can report a working pointer
-    // even though keyboard control is unavailable until someone unlocks it.
     const input = check.id === 'remote_hid' || check.id === 'remote_input';
     const limit = input ? macControlLimit(check.detail, check.ready) : undefined;
     return { ...check, input, limit, ready: check.ready && !isMacControlRestricted(limit) };
   });
   checks.sort((a, b) => priority(a) - priority(b));
-  // all_ready also counts optional audio, input and clipboard services.
   const blocked = checks.some((check) => check.required && !check.ready);
 
   async function openSettings(id: string, pane: 'accessibility' | 'screen_recording') {

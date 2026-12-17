@@ -18,16 +18,15 @@ import (
 )
 
 const (
-	wanIDRInterval    = 60
-	wanMediaDelay     = 65 * time.Millisecond
-	wanMediaJitter    = 12 * time.Millisecond
-	wanFeedbackDelay  = 35 * time.Millisecond
-	wanFeedbackJitter = 7 * time.Millisecond
+	wanIDRInterval            = 60
+	wanMediaDelay             = 65 * time.Millisecond
+	wanMediaJitter            = 12 * time.Millisecond
+	wanFeedbackDelay          = 35 * time.Millisecond
+	wanFeedbackJitter         = 7 * time.Millisecond
+	rtcpTypeTransportFeedback = 205
+	rtcpFormatGenericNACK     = 1
 )
 
-// Delay encrypted media or feedback between Pion and its UDP socket. Keeping a FIFO
-// of delivery times adds propagation delay once per datagram without imposing
-// a delay *between* packets or blocking the production video writer.
 type delayedDatagram struct {
 	data []byte
 	to   net.Addr
@@ -57,8 +56,6 @@ func newImpairedConn(t *testing.T, delay, jitter time.Duration, feedback bool, d
 }
 
 func (c *impairedMediaConn) WriteTo(b []byte, addr net.Addr) (int, error) {
-	// The first SRTP/SRTCP header stays visible. Leave ICE, DTLS and SCTP
-	// traffic untouched so the selected candidate pair measures the real path.
 	if len(b) < 12 || b[0]>>6 != 2 {
 		return c.PacketConn.WriteTo(b, addr)
 	}
@@ -67,7 +64,7 @@ func (c *impairedMediaConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 		return c.PacketConn.WriteTo(b, addr)
 	}
 	now := time.Now()
-	if rtcp && b[1] == 205 && b[0]&31 == 1 { // Generic NACK
+	if rtcp && b[1] == rtcpTypeTransportFeedback && b[0]&31 == rtcpFormatGenericNACK {
 		select {
 		case c.firstNACK <- now:
 		default:
@@ -84,8 +81,6 @@ func (c *impairedMediaConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 	}
 }
 
-// Use a repeatable delay pattern per access unit or feedback message.
-// A FIFO preserves packet order within a frame, including overlapping bursts.
 func (c *impairedMediaConn) variation(index int) time.Duration {
 	pattern := [...]time.Duration{0, 1, -1, 0, -1, 1, 1, 0}
 	return c.jitter * pattern[index%len(pattern)]
@@ -108,8 +103,6 @@ func (c *impairedMediaConn) forward(t *testing.T) {
 				frame++
 			} else if ssrc == primary {
 				packet++
-				// Remove adjacent interior FU-A packets from each IDR.
-				// Keeping SEI and marker intact catches marker-only tests.
 				if frame%wanIDRInterval == 0 && packet >= 6 && packet < 6+c.burst {
 					select {
 					case c.dropped <- binary.BigEndian.Uint16(d.data[2:4]):
@@ -131,8 +124,6 @@ func (c *impairedMediaConn) forward(t *testing.T) {
 				return
 			}
 			c.sent.Add(1)
-			// This fixture negotiates one video source and its repair SSRC.
-			// Count every wire retransmission before SRTP deduplicates it.
 			if !c.feedback && ssrc != primary {
 				c.rtxSent.Add(1)
 			}
@@ -140,7 +131,6 @@ func (c *impairedMediaConn) forward(t *testing.T) {
 	}
 }
 
-// Bind an explicit address and restrict remote ICE to the same class.
 func impairedPeer(t *testing.T, ip net.IP, link *impairedMediaConn) *webrtc.PeerConnection {
 	t.Helper()
 	filter := TailnetIPFilter(false)
@@ -162,8 +152,6 @@ func impairedPeer(t *testing.T, ip net.IP, link *impairedMediaConn) *webrtc.Peer
 	}
 	var conn net.PacketConn = sock
 	if link == nil || (link.feedback && ip.IsLoopback()) {
-		// A 256 KiB keyframe can exceed the default loopback receive
-		// queue. Keep harness-induced losses separate from deliberate ones.
 		if err := sock.SetReadBuffer(2 << 20); err != nil {
 			_ = sock.Close()
 			t.Fatal(err)
@@ -181,8 +169,6 @@ func impairedPeer(t *testing.T, ip net.IP, link *impairedMediaConn) *webrtc.Peer
 		t.Cleanup(forwarding.Wait)
 	}
 	se.SetICEUDPMux(mux)
-	// Use the deployed codec table and NACK/RTX configuration. Only the
-	// ICE transport is replaced for the test.
 	api, err := NewPionAPI(true)
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +246,6 @@ func impairedH264Loopback(t *testing.T, link, feedback *impairedMediaConn) (*Man
 	return m, remote
 }
 
-// TAILASSIST_RTC_WAN_STRESS=1 go test ./internal/rtc -run TestPionLoopbackWAN -count=1 -v
 func TestPionLoopbackWAN(t *testing.T) {
 	count, delay := 12, 35*time.Millisecond
 	if os.Getenv("TAILASSIST_RTC_WAN_STRESS") == "1" {
@@ -272,8 +257,6 @@ func TestPionLoopbackWAN(t *testing.T) {
 	})
 }
 
-// Three 256 KiB IDRs and 48 KiB delta frames exercise multiple turns of
-// the retransmission cache. Drop two adjacent packets from each IDR.
 func TestPionLoopbackHighBitrateRecovery(t *testing.T) {
 	checkLoopbackRecovery(t, recoveryProfile{
 		frames: 125, media: 85 * time.Millisecond, burst: 2,
@@ -281,9 +264,6 @@ func TestPionLoopbackHighBitrateRecovery(t *testing.T) {
 	})
 }
 
-// Sweep feedback delay and burst length with two complete 60 fps GOPs at
-// 25.3 Mbit/s. A 24-packet burst spans multiple RTCP NACK bit masks.
-// TAILASSIST_RTC_RECOVERY_MATRIX=1 go test -race -count=1 -v -run '^TestPionLoopbackRecoveryMatrix$' ./internal/rtc
 func TestPionLoopbackRecoveryMatrix(t *testing.T) {
 	if os.Getenv("TAILASSIST_RTC_RECOVERY_MATRIX") != "1" {
 		t.Skip("set TAILASSIST_RTC_RECOVERY_MATRIX=1 to sweep loss bursts and RTCP delays")
@@ -298,9 +278,6 @@ func TestPionLoopbackRecoveryMatrix(t *testing.T) {
 			})
 		}
 	}
-	// At lower rates missing packets remain in Pion's 512-packet receive
-	// history for many NACK ticks. Check the retry bound and make sure a
-	// lost feedback message still leaves an opportunity for repair.
 	for _, name := range []string{"sparse", "sparse_lost_nack"} {
 		t.Run(name, func(t *testing.T) {
 			checkLoopbackRecovery(t, recoveryProfile{
@@ -329,8 +306,6 @@ func checkLoopbackRecovery(t *testing.T, profile recoveryProfile) {
 		feedback = newImpairedConn(t, profile.feedback, 0, true, 0)
 		feedback.dropFirstNACK.Store(profile.dropFirstNACK)
 	}
-	// A large IDR can be in flight behind several delayed frames. Size the
-	// test FIFO and reassembly window independently of the production cache.
 	if profile.window > cap(link.queue) {
 		link.queue = make(chan delayedDatagram, profile.window)
 	}
@@ -344,8 +319,6 @@ func checkLoopbackRecovery(t *testing.T, profile recoveryProfile) {
 		}
 		frames[i] = buildSynthetic4KH264Frame(int64(i), i%wanIDRInterval == 0, size)
 	}
-	// A new timestamp completes the last sample. Keep the primary stream
-	// ticking until the reader exits so late RTX can also wake ReadRTP.
 	flush := buildSynthetic4KH264Frame(int64(count), false, 256)
 	start := time.Now()
 	var broadcasting sync.WaitGroup

@@ -13,13 +13,10 @@ import (
 
 func TestH264ReaderAccessUnitsAndSPSPPSPrepend(t *testing.T) {
 	var stream bytes.Buffer
-	// AU 1: SPS (7) + PPS (8) + IDR (5, first_mb_in_slice=0 -> 0x88)
 	stream.Write([]byte{0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xe0, 0x1f})
 	stream.Write([]byte{0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80})
 	stream.Write([]byte{0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21})
-	// AU 2: non-IDR P-frame (1, first_mb_in_slice=0 -> 0x9a)
 	stream.Write([]byte{0x00, 0x00, 0x00, 0x01, 0x41, 0x9a, 0x22, 0x33})
-	// AU 3: second IDR WITHOUT inline SPS/PPS -> reader must prepend cached SPS+PPS!
 	stream.Write([]byte{0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0xaa, 0xbb})
 
 	r := NewH264Reader(&stream)
@@ -65,20 +62,15 @@ func TestH264ReaderFinalizesBeforeUpdatingSPSPPSAndTracksSeparately(t *testing.T
 	}
 
 	var stream bytes.Buffer
-	// AU 1: old SPS + old PPS + IDR1
 	writeNAL(&stream, spsOld)
 	writeNAL(&stream, ppsOld)
 	writeNAL(&stream, []byte{0x65, 0x88, 0x11})
-	// AU 2: bare IDR2 (must get old SPS + old PPS even though AU 3 starts with spsNew)
 	writeNAL(&stream, []byte{0x65, 0x88, 0x22})
-	// AU 3: new SPS + new PPS + IDR3
 	writeNAL(&stream, spsNew)
 	writeNAL(&stream, ppsNew)
 	writeNAL(&stream, []byte{0x65, 0x88, 0x33})
-	// AU 4: IDR with inline SPS only -> must still prepend cached ppsNew
 	writeNAL(&stream, spsNew)
 	writeNAL(&stream, []byte{0x65, 0x88, 0x44})
-	// AU 5: IDR with inline PPS only -> must still prepend cached spsNew
 	writeNAL(&stream, ppsNew)
 	writeNAL(&stream, []byte{0x65, 0x88, 0x55})
 

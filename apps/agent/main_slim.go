@@ -1,10 +1,5 @@
 //go:build slim_agent
 
-// Command tailassist-agent (slim packaged build) handles all CLI subcommands
-// directly in-process without linking embedded tsnet/WebRTC/WebUI, and delegates
-// headless daemon launches to the sibling tailassist-desktop binary. This keeps
-// tailassist-agent a real, code-signed executable while cutting release package
-// size roughly in half.
 package main
 
 import (
@@ -33,7 +28,6 @@ func run(args []string) error {
 		return err
 	}
 
-	// Subcommands run completely in-process against the local HTTP API.
 	if handled, code := runCLI(args, cfg.Addr, appVersion, os.Stdout, os.Stderr); handled {
 		if code != 0 {
 			os.Exit(code)
@@ -83,8 +77,6 @@ func buildHeadlessDesktopArgs(args []string, envMode string) []string {
 	out := make([]string, 0, len(args)+2)
 	out = append(out, "--headless")
 	if !hasDevLocalFlag(args) && strings.TrimSpace(envMode) == "" {
-		// Preserve standalone tailassist-agent's default dev-local mode when
-		// neither --dev-local nor TAILASSIST_MODE was explicitly specified.
 		out = append(out, "--dev-local=true")
 	}
 	out = append(out, args...)

@@ -4,6 +4,7 @@ import { shouldHandlePttKey } from '../../../lib/audio/ptt';
 import type { StageViewMode } from '../../../lib/meetLayout';
 import { resolveSessionShortcut } from '../../../lib/shortcuts';
 import type { TailAssistWebRTC } from '../../../lib/webrtc';
+import { isPanicCutShortcut } from '../sessionHelpers';
 
 export interface UseSessionShortcutsOptions {
   isHost: boolean;
@@ -27,10 +28,6 @@ export interface UseSessionShortcutsOptions {
   handlePanicCut: () => Promise<void>;
 }
 
-/**
- * Registers safe session keyboard shortcuts, Spacebar Push-to-Talk, and the
- * global Ctrl+Alt+Shift+Backspace panic revoke shortcut.
- */
 export function useSessionShortcuts({
   isHost,
   isMeSharing,
@@ -52,12 +49,9 @@ export function useSessionShortcuts({
   handleTakeScreenshot,
   handlePanicCut,
 }: UseSessionShortcutsOptions) {
-  // Push-to-Talk (Spacebar hold) + Safe Session Keyboard Shortcuts (`?` cheat sheet).
-  // Automatically pauses whenever typing in inputs or when remote HID control is active.
   useEffect(() => {
     const modalOpen = shortcutsOpen || qrOpen;
     const onKeyDown = (event: KeyboardEvent) => {
-      // Native dialogs own Escape and activation keys while they are open.
       if (event.target instanceof Element && event.target.closest('dialog')) return;
       if (
         shouldHandlePttKey(event, 'down', {
@@ -177,12 +171,10 @@ export function useSessionShortcuts({
     handleTakeScreenshot,
   ]);
 
-  // Global panic-cut shortcut for BOTH Host and any sharing Member:
-  // Ctrl+Alt+Shift+Backspace revokes all remote HID grants on this computer immediately.
   useEffect(() => {
     if (!isHost && !isMeSharing) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.ctrlKey && event.altKey && event.shiftKey && event.key === 'Backspace') {
+      if (isPanicCutShortcut(event)) {
         event.preventDefault();
         void handlePanicCut();
       }

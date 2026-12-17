@@ -2,32 +2,24 @@ import Cocoa
 import CoreGraphics
 import Foundation
 
-// MARK: - macOS Privacy Screen / Curtain Mode
-// Covers every attached display with a borderless black window at .screenSaver
-// level that ignores mouse events (so remote CGEvent input still drives the real
-// desktop underneath), excludes itself from ScreenCaptureKit via
-// OverlayWindowRegistry + sharingType = .none, dynamically rebuilds on screen
-// topology changes, and provides a guaranteed local Ctrl+Option+Cmd+Escape
-// escape hatch.
-
 private final class PrivacyCurtainWindow: NSWindow {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
+    // Override AppKit constrainFrameRect because NSWindow otherwise clamps borderless windows below the menu bar.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
-        // Allow borderless curtain windows to cover the full screen including menu bar & dock.
         return frameRect
     }
 }
 
 final class PrivacyScreenController {
     static let shared = PrivacyScreenController()
+    private static let escapeKeyCode: UInt16 = 0x35
 
     private let stateLock = NSLock()
     private var _isEnabled = false
     private var onStateChanged: ((Bool) -> Void)?
 
-    // Accessed strictly on the main thread.
     private var curtainWindows: [NSWindow] = []
     private var screenObserver: NSObjectProtocol?
     private var globalKeyMonitor: Any?
@@ -51,8 +43,6 @@ final class PrivacyScreenController {
         return window is PrivacyCurtainWindow
     }
 
-    /// Evaluates whether a keyDown event matches the local-only Ctrl+Option+Cmd+Escape
-    /// emergency escape shortcut, ignoring any event injected by TailConnect's remote HID server.
     static func isLocalEscapeShortcut(
         keyCode: UInt16,
         modifierFlags: NSEvent.ModifierFlags,
@@ -61,13 +51,11 @@ final class PrivacyScreenController {
         if eventSourceUserData == LocalMouseTracker.injectedEventTag {
             return false
         }
-        guard keyCode == 0x35 else { return false } // kVK_Escape
+        guard keyCode == Self.escapeKeyCode else { return false }
         let mods = modifierFlags.intersection([.control, .option, .command, .shift])
         return mods.contains([.control, .option, .command])
     }
 
-    /// Main-thread safe and idempotent toggle for macOS Privacy Screen / Curtain Mode.
-    /// Returns true if the enabled state actually changed.
     @discardableResult
     func setEnabled(_ enabled: Bool) -> Bool {
         if Thread.isMainThread {
@@ -161,8 +149,6 @@ final class PrivacyScreenController {
             newWindows.append(win)
         }
 
-        // Remove any previous windows AFTER showing replacements to prevent desktop flashes
-        // when rebuilding on display topology changes.
         for old in oldWindows {
             OverlayWindowRegistry.shared.unregister(old.windowNumber)
             old.orderOut(nil)

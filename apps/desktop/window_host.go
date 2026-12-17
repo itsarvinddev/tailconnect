@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/url"
 	"strconv"
@@ -21,8 +22,17 @@ type windowRequest struct {
 	Origin string
 }
 
-// Require a literal loopback authority and an explicit TCP port at startup.
-// Never resolve a supplied hostname or accept URL credentials.
+func parseWindowChildArgs(args []string) (req windowRequest, isChild bool, err error) {
+	if len(args) == 0 || !strings.HasPrefix(args[0], "--window") {
+		return windowRequest{}, false, nil
+	}
+	req, valid := parseWindowRequest(args)
+	if !valid {
+		return windowRequest{}, true, errors.New("invalid window request")
+	}
+	return req, true, nil
+}
+
 func parseWindowRequest(args []string) (windowRequest, bool) {
 	if len(args) != 2 {
 		return windowRequest{}, false
@@ -81,8 +91,6 @@ const (
 	systemBrowser
 )
 
-// WebView2 canonicalizes the default HTTP port away. Put it back for
-// same-origin popups, whose children enforce the startup rule again.
 func windowRoute(origin, target string, popup bool) (windowDestination, string) {
 	u := windowHTTPURL(target)
 	if u == nil {
@@ -94,6 +102,7 @@ func windowRoute(origin, target string, popup bool) (windowDestination, string) 
 	if !popup {
 		return currentWindow, target
 	}
+	// WebView2 strips default port :80 from event URIs; restore it so child window startup receives an explicit port.
 	if u.Port() == "" {
 		u.Host = net.JoinHostPort(u.Hostname(), "80")
 	}
@@ -105,17 +114,19 @@ func sameWindowOrigin(origin, target string) bool {
 	return where == currentWindow
 }
 
-// COREWEBVIEW2_PERMISSION_KIND constants from WebView2.h.
 const (
-	permissionMicrophone    = 1
-	permissionCamera        = 2
-	permissionNotifications = 4
-	permissionClipboardRead = 6
+	coreWebView2PermissionMicrophone    = 1
+	coreWebView2PermissionCamera        = 2
+	coreWebView2PermissionNotifications = 4
+	coreWebView2PermissionClipboardRead = 6
 )
 
 func allowWindowPermission(origin, source string, kind uint32) bool {
 	switch kind {
-	case permissionMicrophone, permissionCamera, permissionNotifications, permissionClipboardRead:
+	case coreWebView2PermissionMicrophone,
+		coreWebView2PermissionCamera,
+		coreWebView2PermissionNotifications,
+		coreWebView2PermissionClipboardRead:
 		return sameWindowOrigin(origin, source)
 	}
 	return false
@@ -128,7 +139,6 @@ func windowArgs(kind windowKind, target string) []string {
 func launchWindow(kind windowKind, target string, host, chromium func([]string) bool, browser func(string) bool, fallback func()) bool {
 	args := windowArgs(kind, target)
 	if _, valid := parseWindowRequest(args); !valid {
-		// The launcher also opens non-dashboard links for the tunnel CLI.
 		return kind == dashboardWindow && windowHTTPURL(target) != nil && browser(target)
 	}
 	if host(args) {
@@ -175,9 +185,11 @@ func parseWindowTheme(raw string) (windowTheme, bool) {
 	return theme, true
 }
 
-// Win32 COLORREF is 0x00BBGGRR.
 func (theme windowTheme) colorRef() uint32 {
-	return theme.RGB>>16 | theme.RGB&0x00ff00 | (theme.RGB&0xff)<<16
+	r := (theme.RGB >> 16) & 0xff
+	g := (theme.RGB >> 8) & 0xff
+	b := theme.RGB & 0xff
+	return b<<16 | g<<8 | r
 }
 
 type windowCommand string
@@ -188,8 +200,6 @@ const (
 	windowCommandYield windowCommand = "yield"
 )
 
-// parseWindowCommand reads a window request posted by the page, such as
-// {"tailassistWindow":"focus"}. Anything else is not a window command.
 func parseWindowCommand(raw string) windowCommand {
 	var msg struct {
 		Command string `json:"tailassistWindow"`

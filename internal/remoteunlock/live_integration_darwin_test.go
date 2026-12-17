@@ -22,11 +22,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
-// TestLiveSignedHelperIntegration is explicitly opt-in. The caller owns the
-// disposable, signed application's service registration and its OS approvals.
-// This test never registers a service, locks the console, types text, moves the
-// pointer, or posts key/button events. Encoded frames stay in memory and only a
-// process-owned virtual display is selected for capture.
 func TestLiveSignedHelperIntegration(t *testing.T) {
 	if os.Getenv("TAILASSIST_TEST_LIVE_HELPER") != "1" {
 		t.Skip("requires explicit live-helper opt-in and an approved signed fixture")
@@ -137,7 +132,7 @@ func TestLiveSignedHelperIntegration(t *testing.T) {
 	}
 	acquired := time.Now()
 	m.mu.Lock()
-	token := m.token // Never include lease credentials or frame bytes in output.
+	token := m.token
 	m.mu.Unlock()
 	if !m.Active() || !liveHelperRawStatus(t, ctx, m).LeaseActive {
 		t.Fatal("acquired lease was not active in both manager and daemon")
@@ -154,8 +149,6 @@ func TestLiveSignedHelperIntegration(t *testing.T) {
 	}
 	_ = competitor.Close()
 
-	// Screen capture belongs to the approved GUI application's WindowServer
-	// session. The root helper supplies only the separately authorized HID lease.
 	base := capture.NewPlatformCapturer()
 	t.Cleanup(func() { _ = base.Stop() })
 	showCursor := false
@@ -163,7 +156,6 @@ func TestLiveSignedHelperIntegration(t *testing.T) {
 	frames, bytes := 0, 0
 	startCapture := func() {
 		t.Helper()
-		// Confirm the exact virtual output is still active and secondary.
 		if resolved := liveHelperDisplayID(t, ctx, ownedID); resolved != target {
 			t.Fatal("display topology changed during the isolated native test")
 		}
@@ -220,8 +212,6 @@ func TestLiveSignedHelperIntegration(t *testing.T) {
 	startCapture()
 	stopCapture()
 
-	// The daemon's initial lease lasts at most 15 seconds. Successful native
-	// input after that boundary proves the manager's automatic renewal ran.
 	for time.Since(acquired) < 16*time.Second {
 		if !m.Active() || !liveHelperRawStatus(t, ctx, m).LeaseActive {
 			t.Fatal("native lease was lost before the renewal boundary")
@@ -255,8 +245,6 @@ func TestLiveSignedHelperIntegration(t *testing.T) {
 		liveHelperDenied(t, ctx, m, stale)
 	}
 
-	// Acquire through raw RPC so no Go renewal goroutine or explicit Revoke
-	// hides what disconnect and native expiry actually do.
 	disconnected := NewManager()
 	t.Cleanup(func() { _ = disconnected.Close() })
 	liveHelperRawAcquire(t, ctx, disconnected)
@@ -281,8 +269,6 @@ func TestLiveSignedHelperIntegration(t *testing.T) {
 	t.Logf("native input helper and GUI capture verified: owned_display=%s keyframe_phases=3 frames=%d encoded_bytes=%d renewed_revoked_disconnected_expired=true elapsed=%s", target, frames, bytes, time.Since(started).Round(time.Millisecond))
 }
 
-// An explicit private fixture socket prevents accidentally reaching the live
-// installation. CaptureOptions.RequireNative separately prevents backend fallback.
 func liveHelperCaptureSocket(t *testing.T, bundle string) string {
 	t.Helper()
 	slot := filepath.Dir(bundle)
@@ -413,8 +399,6 @@ func liveHelperAwaitInactive(t *testing.T, ctx context.Context, observer *Manage
 	}
 }
 
-// Resolve the GUI bridge ID with the native number and serial. Verify the
-// caller's virtual display is still present and secondary.
 func liveHelperDisplayID(t *testing.T, ctx context.Context, owned string) string {
 	t.Helper()
 	const script = `import ctypes, json, sys

@@ -1,5 +1,3 @@
-// Copy the static Next.js routes beside the Vite home page. Do not publish Next's
-// redirect at /, build caches, arbitrary public files or anything from the checkout.
 import { createHash } from 'node:crypto';
 import { cp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -21,7 +19,7 @@ const routes = [
   'robots.txt',
 ];
 await readFile(join(to, 'index.html'));
-// Plain-text and Markdown pages have no HTML icon tag, so browsers request this fallback.
+// Plain-text and Markdown pages lack HTML icon links, so browsers fetch /favicon.ico at the root.
 await cp(
   new URL('../apps/desktop/build/icons/tailassist.ico', import.meta.url),
   join(to, 'favicon.ico'),
@@ -30,8 +28,7 @@ for (const path of routes) {
   await cp(join(from, path), join(to, path), { recursive: true, force: false, errorOnExist: true });
 }
 
-// Next uses inline bootstrap scripts to hydrate its static HTML. Trust only the
-// exact scripts generated for each page and keep the landing page's strict CSP.
+// Next.js static export emits inline hydration scripts, so collect per-page SHA-256 hashes for CSP.
 const files = await readdir(join(to, 'docs'), { recursive: true });
 const pages = [
   'docs.html',

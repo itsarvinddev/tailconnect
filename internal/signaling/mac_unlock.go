@@ -12,8 +12,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/macunlock"
 )
 
-// A local sign-in viewer must never be streamed or driven through this
-// desktop's TailConnect session. The gate also covers viewer startup.
 type macOwnerViewer struct {
 	viewer  macunlock.Viewer
 	gate    sync.RWMutex
@@ -28,7 +26,7 @@ type localViewerSession struct {
 	ctx     context.Context
 	stop    context.CancelFunc
 	done    chan struct{}
-	started bool // protected by macOwnerViewer.mu
+	started bool
 }
 
 func (v *macOwnerViewer) release(p *localViewerSession) {
@@ -40,7 +38,6 @@ func (v *macOwnerViewer) release(p *localViewerSession) {
 	v.mu.Unlock()
 }
 
-// Wait for an in-flight launch or active session on orderly shutdown.
 func (v *macOwnerViewer) close() error {
 	v.cancel()
 	v.mu.Lock()
@@ -56,8 +53,6 @@ func (v *macOwnerViewer) close() error {
 	return nil
 }
 
-// Keep the gate closed until the listener and both ends of the stream have
-// closed, including when shutdown races with a successful start.
 func (v *macOwnerViewer) track(p *localViewerSession, session macunlock.Session) {
 	stop := context.AfterFunc(p.ctx, session.Stop)
 	v.mu.Lock()
@@ -71,7 +66,6 @@ func (v *macOwnerViewer) track(p *localViewerSession, session macunlock.Session)
 }
 
 func validViewerWrite(w http.ResponseWriter, r *http.Request) bool {
-	// Loopback middleware has already matched Origin against the local Host.
 	if r.Method != http.MethodPost || len(r.Header.Values("Origin")) != 1 || strings.TrimSpace(r.Header.Get("Origin")) == "" {
 		writeError(w, 403, "origin_rejected", "Open the local dashboard to manage Screen Sharing.")
 		return false
@@ -140,8 +134,6 @@ func (s *Server) macViewerBusy() bool {
 	return false
 }
 
-// Drain in-flight room and capture starts before checking the session state.
-// Neither lock is held during the network check or viewer lifetime.
 func (s *Server) reserveMacViewer() *localViewerSession {
 	if !s.updateAdmissionMu.TryLock() {
 		return nil

@@ -74,8 +74,6 @@ func TestUnsignedOrChangedManifestStopsBeforePackageFetch(t *testing.T) {
 	}
 }
 
-// An operator can exercise the production trust anchor against the actual signed
-// package set before distributing it, without installing any executable.
 func TestSignedLinuxRelease(t *testing.T) {
 	dir := os.Getenv("TAILCONNECT_TEST_SIGNED_RELEASE")
 	if dir == "" {

@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { StatsHud } from '../components/hud/StatsHud';
 import { buildDiagnosticsReport } from './diagnostics';
 import { sampleStreamStats } from './rtcStats';
-import { sessionSample } from './sessionDiagnostics';
+import { peerMetrics, sessionSample } from './sessionDiagnostics';
 import type { WebRTCSessionSnapshot } from './webrtc';
 
 const camera = {
@@ -132,4 +132,40 @@ test('both parties export only technical observations, never identities, host pa
     expect(text).toContain('"adaptive":false');
     expect(text).toContain(isHost ? '"role":"host"' : '"role":"viewer"');
   }
+});
+
+test('peerMetrics emits only allowlisted technical metric keys', () => {
+  const peer = {
+    peer_id: 'p_secret',
+    ice_state: 'connected',
+    candidate_type: 'host',
+    rtt_ms: 12,
+    packet_loss_ratio: 0.01,
+    bitrate_kbps: 2400,
+    relayed_via_derp: false,
+    quality_profile: '1080p_30',
+    quality_override: 'high',
+    quality_bounded: false,
+    target_fps: 30,
+    active_codec: 'h264',
+    active_hdr: false,
+    open_channels: 2,
+    unexpected_identity: 'should-not-leak',
+  } as unknown as PeerQualityStats;
+
+  expect(Object.keys(peerMetrics(peer)).sort()).toEqual([
+    'bounded',
+    'candidate',
+    'channels',
+    'codec',
+    'hdr',
+    'ice',
+    'kbps',
+    'lossRatio',
+    'override',
+    'profile',
+    'relayed',
+    'rttMs',
+    'targetFps',
+  ]);
 });

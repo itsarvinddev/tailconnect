@@ -9,16 +9,26 @@ import (
 	"time"
 )
 
-// splitDashboard recognizes a STUN header on a forwarded dashboard port.
-// Classify in parallel so an idle preconnected browser socket cannot stall
-// HTTP or ICE. Bound both incomplete headers and long-lived relay sockets.
+const (
+	stunMagicCookie           = 0x2112a442
+	stunHeaderPrefixBytes     = 8
+	dashboardMaxPending       = 64
+	dashboardMaxRelayConns    = 64
+	dashboardProbeTimeout     = 5 * time.Second
+	dashboardRelayIdleTimeout = 90 * time.Second
+)
+
+func isSTUNHeader(head [stunHeaderPrefixBytes]byte) bool {
+	return head[0] < 4 && binary.BigEndian.Uint32(head[4:]) == stunMagicCookie
+}
+
 func splitDashboard(ln net.Listener) (net.Listener, net.Listener) {
 	ctx, cancel := context.WithCancel(context.Background())
 	newListener := func() *dashboardListener {
 		return &dashboardListener{Listener: ln, ctx: ctx, cancel: cancel, ready: make(chan net.Conn)}
 	}
 	web, relay := newListener(), newListener()
-	pending, active := make(chan struct{}, 64), make(chan struct{}, 64)
+	pending, active := make(chan struct{}, dashboardMaxPending), make(chan struct{}, dashboardMaxRelayConns)
 	go func() {
 		defer web.Close()
 		for {
@@ -42,8 +52,8 @@ func dispatchDashboardConn(ctx context.Context, conn net.Conn, web, relay *dashb
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 
-	var head [8]byte
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var head [stunHeaderPrefixBytes]byte
+	_ = conn.SetReadDeadline(time.Now().Add(dashboardProbeTimeout))
 	if _, err := io.ReadFull(conn, head[:]); err != nil {
 		_ = conn.Close()
 		return
@@ -51,11 +61,11 @@ func dispatchDashboardConn(ctx context.Context, conn net.Conn, web, relay *dashb
 	_ = conn.SetReadDeadline(time.Time{})
 	c := &dashboardConn{Conn: conn, prefix: head[:]}
 	dst := web
-	if head[0] < 4 && binary.BigEndian.Uint32(head[4:]) == 0x2112a442 {
+	if isSTUNHeader(head) {
 		select {
 		case active <- struct{}{}:
 			dst = relay
-			// Pion closes its listener on shutdown but leaves accepted conns open.
+			// Closing a TURN listener leaves already-accepted connections open, so close them on shutdown cancellation.
 			cancelRead := context.AfterFunc(ctx, func() { _ = conn.Close() })
 			c.release = sync.OnceFunc(func() { cancelRead(); <-active })
 		default:
@@ -104,12 +114,12 @@ func (c *dashboardConn) Read(b []byte) (int, error) {
 		return n, nil
 	}
 	if c.release != nil {
-		_ = c.SetReadDeadline(time.Now().Add(90 * time.Second))
+		_ = c.SetReadDeadline(time.Now().Add(dashboardRelayIdleTimeout))
 	}
 	return c.Conn.Read(b)
 }
 
-// Keep the TCP sendfile path for HTTP downloads.
+// In Go net/http, wrapping net.Conn hides io.ReaderFrom and disables TCP sendfile unless ReadFrom forwards to the underlying connection.
 func (c *dashboardConn) ReadFrom(r io.Reader) (int64, error) {
 	return io.Copy(c.Conn, r)
 }

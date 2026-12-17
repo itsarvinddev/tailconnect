@@ -88,13 +88,6 @@ export interface UseClipboardSyncOptions {
   rtcRef: RefObject<TailAssistWebRTC | null>;
 }
 
-/**
- * Automatic silent bidirectional OS clipboard sync while remote control is active.
- * Prefers local Desktop App daemon for exact binary fidelity, falls back to focused
- * Web Clipboard API on browsers and Wayland (avoiding wl-paste dock flicker), with
- * 2.5s browser-reencode echo suppression, per-identity error backoff (30s 4xx / 10s other),
- * an in-flight sync guard, and Ctrl/Cmd+V paste syncing.
- */
 export function useClipboardSync({
   isHost,
   autoClipboardActive,
@@ -111,14 +104,11 @@ export function useClipboardSync({
   autoClipboardActiveRef.current = autoClipboardActive;
   const hasLocalDaemonRef = useRef<boolean>(hasLocalDaemon);
   hasLocalDaemonRef.current = hasLocalDaemon;
-  // False on Linux Wayland where out-of-window wl-paste/wl-copy calls spawn
-  // transient GNOME dock windows; we use the focused window's Web Clipboard API there instead.
+  // Background wl-paste/wl-copy spawns transient GNOME dock windows, so fall back to the focused Web Clipboard API when poll_safe is false.
   const localClipboardPollSafeRef = useRef<boolean | null>(null);
-  // Suppress Chromium PNG/HTML re-encoding echoes right after browser clipboard writes.
+  // Browser writes re-encode PNG/HTML and change their SHA-256, so suppress same-MIME echoes briefly.
   const recentBrowserWriteRef = useRef<RecentBrowserWrite | null>(null);
 
-  // Automatic silent OS clipboard sync when remote control is active (AnyDesk / TeamViewer style).
-  // Never pollutes Chat; disabled automatically whenever no remote control is active.
   const handleIncomingAutoClipboard = useCallback(
     (ev: ClipboardEvent) => {
       const apply = async () => {
@@ -129,9 +119,6 @@ export function useClipboardSync({
         const identity = buildClipboardIdentity(payload.mimeType, ev.sha256);
         if (identity === lastClipboardHashRef.current) return;
         let written = false;
-        // Prefer the local daemon when available so raw unmodified bytes hit the OS
-        // clipboard with identical SHA-256 (avoiding Chromium PNG/HTML re-encoding echoes
-        // and browser focus/gesture errors).
         if (hasLocalDaemonRef.current && localClipboardPollSafeRef.current !== false) {
           try {
             const res = await api.writeLocalClipboardPayload(
@@ -140,9 +127,7 @@ export function useClipboardSync({
             );
             if (res.poll_safe === false) localClipboardPollSafeRef.current = false;
             written = res.written;
-          } catch {
-            /* Browser clipboard fallback below */
-          }
+          } catch {}
         }
         if (!written && document.hasFocus()) {
           try {
@@ -154,9 +139,7 @@ export function useClipboardSync({
                 until: Date.now() + CLIPBOARD_ECHO_WINDOW_MS,
               };
             }
-          } catch {
-            /* Clipboard permissions may require a user gesture */
-          }
+          } catch {}
         }
         if (written) lastClipboardHashRef.current = identity;
       };
@@ -168,10 +151,6 @@ export function useClipboardSync({
     [myActorId],
   );
 
-  // Watch joined user's OS clipboard while remote control is active and push changes automatically.
-  // On macOS / Windows / Linux X11, polls the local daemon safely; on Linux Wayland, avoids
-  // background `wl-paste` polling completely (preventing GNOME dock flicker & lag) and syncs
-  // cleanly via the focused window's `navigator.clipboard.read()` on focus & Ctrl+V/Cmd+V.
   useEffect(() => {
     if (isHost || !autoClipboardActive || !viewerRoomId || !viewerParticipantId || !viewerToken) {
       return;
@@ -238,8 +217,6 @@ export function useClipboardSync({
           }
         }
       } catch (err) {
-        // Back off persistent sync errors (e.g. 422/413/403) so the 1.2s poll loop
-        // never hammers the server for the same clipboard payload.
         const backoffMs = computeClipboardErrorBackoffMs(err);
         lastFailedIdentity = identity;
         lastFailedUntil = Date.now() + backoffMs;
@@ -251,9 +228,7 @@ export function useClipboardSync({
       try {
         const payload = await readBrowserClipboard();
         if (payload) await pushIfChanged(payload);
-      } catch {
-        /* Clipboard permissions require a gesture in some browsers. */
-      }
+      } catch {}
     };
 
     const pollDaemonClipboardOnce = async () => {
@@ -263,7 +238,6 @@ export function useClipboardSync({
         try {
           res = await api.readLocalClipboard();
         } catch {
-          // Local daemon clipboard read failed — fall through to browser clipboard if focused.
           await syncFromBrowserClipboard();
           return;
         }

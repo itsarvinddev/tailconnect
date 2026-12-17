@@ -34,7 +34,6 @@ func TestWithdrawQueuedHelperInput(t *testing.T) {
 	} {
 		g := ownDeviceGuard("peer", true)
 		p := &processBridge{}
-		// A previous RPC holds the serialized writer until after withdrawal.
 		p.gateOnce.Do(func() { p.gate = make(chan struct{}, 1) })
 		b := &queuedInputBridge{&fakeBridge{status: lockedStatus()}, p, make(chan struct{})}
 		m := &Manager{rpc: b}

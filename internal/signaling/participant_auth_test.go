@@ -103,12 +103,10 @@ func TestHTTPJoinSessionCredentialPreventsParticipantImpersonation(t *testing.T)
 	if w.Code != http.StatusOK {
 		t.Fatal("participant session header rejected")
 	}
-	// Credentials never enter public room or participant presence snapshots.
 	rooms, _ := json.Marshal(s.manager.ListRooms())
 	if bytes.Contains(rooms, []byte(controller.SessionToken)) || bytes.Contains(rooms, []byte("session_token")) {
 		t.Fatal("session credential leaked in room presence")
 	}
-	// Publisher aliases authenticate as their owner, using that owner's secret.
 	r = participantRequest(room, rtc.PeerScreenPublisherPrefix+controller.Participant.ID, controller.SessionToken)
 	w = httptest.NewRecorder()
 	if !s.requireParticipantSession(w, r, room.ID, rtc.PeerScreenPublisherPrefix+controller.Participant.ID) {
@@ -197,7 +195,6 @@ func TestParticipantCredentialLifecycleAndCapacity(t *testing.T) {
 	if _, exists := s.participantSessions[participantSessionKey(room.ID, second.Participant.ID)]; exists {
 		t.Fatal("closed room session retained")
 	}
-	// Expired records are pruned before bounded storage rejects a new join.
 	room, err = s.manager.CreateRoom(protocol.CreateRoomRequest{Title: "Capacity"})
 	if err != nil {
 		t.Fatal(err)

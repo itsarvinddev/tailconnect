@@ -42,32 +42,22 @@ export interface MeetStatusPanelProps {
   onToggleMic: () => void;
   onToggleCam: () => void;
   onLeaveMeet: () => void;
-  /** Current AI noise-suppression mode; omit to hide the control. */
   noiseMode?: NoiseSuppressionMode;
   onNoiseModeChange?: (mode: NoiseSuppressionMode) => void;
-  /** False when AudioWorklet/WASM suppression is unavailable in this context. */
   noiseSupported?: boolean;
-  /** Discord-style local denoising of incoming remote peer voice streams. */
   cleanIncoming?: boolean;
   onToggleCleanIncoming?: () => void;
-  /** Host may install the optional DeepFilterNet3 Ultra model pack on demand. */
   isHost?: boolean;
-  /** Hardware device callbacks for live mid-call switching. */
   onMicDeviceChange?: (deviceId: string) => void;
   onCamDeviceChange?: (deviceId: string) => void;
   speakerDeviceId?: string;
   onSpeakerDeviceChange?: (deviceId: string) => void;
-  /** Push-to-Talk (Spacebar hold) controls. */
   pttEnabled?: boolean;
   pttActive?: boolean;
   onTogglePtt?: () => void;
   onPttPressChange?: (pressed: boolean) => void;
 }
 
-/**
- * Keeps remote Meet audio streams playing cleanly even when the Meet side
- * drawer is collapsed so voice calls never cut out while working on the screen.
- */
 export function MeetAudioRenderer({
   peers,
   cleanIncoming = false,
@@ -120,8 +110,7 @@ function HiddenPeerAudio({
       return;
     }
 
-    // Chromium requires a muted <audio> sink bound to a remote WebRTC stream
-    // so packets pump into AudioContext.createMediaStreamSource().
+    // Remote streams must also bind to a muted <audio> sink so AudioContext.createMediaStreamSource() receives packets.
     const sink = sinkRef.current;
     if (sink) {
       sink.srcObject = stream;
@@ -225,10 +214,6 @@ function ParticipantTile({
   );
 }
 
-/**
- * Interactive Host & Viewer Meet Voice/Video Panel backed by the embedded
- * zero-transcode Pion HostMiniSFU (up to 6 participants).
- */
 export function MeetStatusPanel({
   roomId,
   auth,
@@ -258,7 +243,6 @@ export function MeetStatusPanel({
   const [df3Busy, setDf3Busy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Hardware device pickers + live AI-filtered mic self-test harness
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [devices, setDevices] = useState<MediaDeviceSnapshot>({
     mics: [],
@@ -291,7 +275,7 @@ export function MeetStatusPanel({
     return () => md.removeEventListener('devicechange', onChange);
   }, [refreshDevices]);
 
-  // Re-enumerate once permissions unlock hardware labels.
+  // MediaDevices.enumerateDevices() withholds hardware labels until media capture permission is active.
   useEffect(() => {
     if (localMeet.micOn || localMeet.camOn || testingMic) {
       void refreshDevices();
@@ -308,14 +292,12 @@ export function MeetStatusPanel({
     }
   }, []);
 
-  // Automatically stop self-test if live Meet mic turns on to avoid contention/echo.
   useEffect(() => {
     if (localMeet.micOn && testerRef.current) {
       void stopMicTest();
     }
   }, [localMeet.micOn, stopMicTest]);
 
-  // Cleanup test harness on unmount.
   useEffect(() => {
     return () => {
       void testerRef.current?.dispose().catch(() => {});
@@ -323,7 +305,6 @@ export function MeetStatusPanel({
     };
   }, []);
 
-  // Sync live noise-suppression mode changes into active mic test harness.
   useEffect(() => {
     if (!testingMic || !testerRef.current || !noiseMode) return;
     void testerRef.current.setMode(noiseMode);
@@ -415,9 +396,7 @@ export function MeetStatusPanel({
   const refreshDf3 = useCallback(async () => {
     try {
       setDf3Status(await api.getDeepFilterNet3Status());
-    } catch {
-      // Older hosts without audio model pack routes stay gracefully on RNNoise/GTCRN.
-    }
+    } catch {}
   }, []);
 
   useEffect(() => {
@@ -460,7 +439,6 @@ export function MeetStatusPanel({
 
   return (
     <div className="space-y-3.5">
-      {/* Voice / Video Call Controls */}
       <div className="flex flex-wrap items-center gap-1.5">
         <Button
           onClick={onToggleMic}
@@ -599,7 +577,6 @@ export function MeetStatusPanel({
         </div>
       )}
 
-      {/* Collapsible Audio & Video Hardware Devices + Live AI Voice Test */}
       <div className="border-t border-line pt-2.5">
         <Button
           onClick={() => {
@@ -672,7 +649,6 @@ export function MeetStatusPanel({
               </label>
             )}
 
-            {/* Self-test mic with live AI noise-suppression loopback + RMS level bar */}
             {!localMeet.micOn && (
               <div className="space-y-1.5 border-t border-line pt-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -727,7 +703,6 @@ export function MeetStatusPanel({
         </p>
       )}
 
-      {/* Participant Grid */}
       <div className="grid grid-cols-1 gap-2">
         {inCall && (
           <ParticipantTile
@@ -758,7 +733,6 @@ export function MeetStatusPanel({
         )}
       </div>
 
-      {/* Hairline Mini-SFU Telemetry */}
       <div className="divide-y divide-line border-t border-line text-[13px]">
         <div className="flex flex-wrap items-center justify-between py-1.5">
           <span className="text-ink-3">{t('call.people')} · Mini-SFU</span>

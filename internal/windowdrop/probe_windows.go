@@ -36,7 +36,6 @@ type rect struct{ Left, Top, Right, Bottom int32 }
 
 type windowsProber struct{}
 
-// NewPlatformProber returns the Win32 window probe.
 func NewPlatformProber() Prober { return windowsProber{} }
 
 func (windowsProber) Probe(ctx context.Context, p Point) (Result, error) {
@@ -50,8 +49,6 @@ func (windowsProber) Probe(ctx context.Context, p Point) (Result, error) {
 	return Normalize(ClassifyWindows(describeRootAt(x, y))), nil
 }
 
-// virtualPixel maps a normalized virtual-desktop point the way SendInput's
-// MOUSEEVENTF_VIRTUALDESK absolute coordinates do.
 func virtualPixel(vx, vy float64) (int32, int32, bool) {
 	if math.IsNaN(vx) || math.IsNaN(vy) || vx < 0 || vx > 1 || vy < 0 || vy > 1 {
 		return 0, 0, false
@@ -76,7 +73,8 @@ func metric(index uintptr) int32 {
 func windowFromPoint(x, y int32) windows.HWND {
 	var r uintptr
 	if unsafe.Sizeof(uintptr(0)) == 8 {
-		// A POINT is passed by value in one 64-bit register.
+		// WindowFromPoint takes an 8-byte POINT struct by value,
+		// which 64-bit Windows passes packed in one register instead of two arguments.
 		r, _, _ = procWindowFromPoint.Call(uintptr(uint32(x)) | uintptr(uint32(y))<<32)
 	} else {
 		r, _, _ = procWindowFromPoint.Call(uintptr(x), uintptr(y))
@@ -130,8 +128,6 @@ func processImage(pid uint32) string {
 	return windows.UTF16ToString(buf[:size])
 }
 
-// ConsoleUnlocked reports whether input currently goes to the ordinary
-// "Default" desktop: not the lock screen, login screen or a UAC prompt.
 func ConsoleUnlocked() bool {
 	desk, _, _ := procOpenInputDesktop.Call(0, 0, desktopReadObjects)
 	if desk == 0 {

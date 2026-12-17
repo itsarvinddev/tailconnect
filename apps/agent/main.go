@@ -1,7 +1,5 @@
 //go:build !slim_agent
 
-// Command tailassist-agent runs the headless TailConnect signaling, remote
-// desktop, and Meet host daemon.
 package main
 
 import (
@@ -57,7 +55,6 @@ func run(args []string) error {
 		return err
 	}
 
-	// Subcommands talk to an already-running local agent and never start one.
 	if handled, code := runCLI(args, cfg.Addr, appVersion, os.Stdout, os.Stderr); handled {
 		if code != 0 {
 			os.Exit(code)
@@ -69,7 +66,6 @@ func run(args []string) error {
 		slog.Info("adopted the desktop session environment", "variables", adopted)
 	}
 
-	// Standalone Tailcat P2P client tunnel (`tailassist-agent connect tc...`).
 	if len(args) > 0 && args[0] == "connect" {
 		connCtx, connStop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer connStop()
@@ -204,7 +200,6 @@ func run(args []string) error {
 	}
 	defer func() { _ = node.Close() }()
 
-	// Optional 127.0.0.1 loopback proxy bypassing broken OS DNS resolvers (e.g. NextDNS).
 	var loopbackProxy *tailnet.LoopbackProxy
 	if cfg.Mode == config.ModeTailnet && cfg.LoopbackProxy {
 		loopbackProxy = tailnet.NewLoopbackProxy(node, tailnet.LoopbackProxyConfig{
@@ -248,8 +243,6 @@ func run(args []string) error {
 		fileMgr.SetDestinationDirs(files.ResolveDestinationDirs())
 	}
 
-	// One-click cross-tailnet sharing needs a Tailscale API key; without one the
-	// invite endpoints stay disabled rather than failing at request time.
 	var inviteClient tailnet.DeviceInviteClient
 	if strings.TrimSpace(cfg.TailscaleAPIKey) != "" {
 		if client, cErr := tailnet.NewHTTPDeviceInviteClient(cfg.TailscaleAPIKey, "", nil); cErr == nil {
@@ -321,8 +314,6 @@ func run(args []string) error {
 		return fmt.Errorf("Direct Network: %w", err)
 	}
 
-	// Every listener that a peer can reach is wrapped so host-only routes and
-	// host WebSocket identities require loopback or a verified host login.
 	peerMux := apiSrv.PeerHandler(rootMux)
 
 	var tailcatRequireApproval *bool
@@ -342,8 +333,6 @@ func run(args []string) error {
 		)
 	}
 
-	// Always bind the local Host Dashboard listener immediately so users can
-	// complete zero-CLI Tailscale SSO login right in the browser UI.
 	var localLn net.Listener
 	if cfg.Mode == config.ModeDevLocal {
 		localLn, err = node.ListenTLS(tailnet.TLSConfig{Addr: cfg.Addr})
@@ -365,8 +354,6 @@ func run(args []string) error {
 		tailnetPlainSrv *http.Server
 	)
 
-	// In embedded tsnet mode, automatically bring up Private Tailnet ListenTLS
-	// (and optional Funnel) as soon as the node finishes SSO login and enters Running.
 	if tsNode != nil {
 		go func() {
 			if waitErr := tsNode.WaitReady(ctx); waitErr != nil {
@@ -404,9 +391,7 @@ func run(args []string) error {
 				"listen_addr", tsNode.Status().ListenAddr,
 			)
 
-			// When HTTPS is active on :443, also bind a WireGuard-only HTTP :80
-			// listener so peers with broken OS/Chrome DNS (NXDOMAIN on *.ts.net)
-			// can connect directly via http://<tailnet-ip>/ with full WhoIs auth.
+			// OS or browser DNS resolvers can return NXDOMAIN for *.ts.net and Tailscale certificates do not cover raw IPs, so also bind a WireGuard-only HTTP :80 fallback when HTTPS is active.
 			if status.Capabilities.HTTPSEnabled {
 				if plainLn, plainErr := tsNode.ListenPlain(":80"); plainErr == nil {
 					pSrv := &http.Server{

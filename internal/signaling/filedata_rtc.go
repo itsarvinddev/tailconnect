@@ -16,15 +16,18 @@ const (
 	fileDataOpUploadChunk   byte = 0x01
 	fileDataOpDownloadChunk byte = 0x02
 
-	// 64 KiB payload per SCTP message stays well below Chrome/Safari/Firefox/Pion
-	// maxMessageSize limits (256 KiB) while saturating direct LAN & WAN P2P links.
+	// Chrome, Safari, Firefox, and Pion cap DataChannel maxMessageSize at 256 KiB; 64 KiB chunks stay within the interop limit.
 	fileDataMaxChunkBytes       = 64 * 1024
+	fileDataMaxTransferIDBytes  = 64
+	fileDataHeaderFixedBytes    = 10
+	fileDataMinFrameBytes       = fileDataHeaderFixedBytes + 1
+	fileDataMaxControlBytes     = 1024
+	fileDataMaxOffset           = uint64(1 << 62)
 	fileDataMaxDownloadsPerPeer = 4
 	fileDataMaxDownloads        = 32
 	fileDataDownloadIdle        = 20 * time.Second
+	fileDataDownloadMaxDuration = 30 * time.Minute
 
-	// Throttle room-wide progress broadcasts during high-speed P2P streaming so
-	// hundreds of 64 KiB frames/sec never flood WebSocket/control channels.
 	fileDataProgressInterval = 250 * time.Millisecond
 	fileDataProgressBytes    = 4 * 1024 * 1024
 	fileDataMaxProgressIDs   = 1024
@@ -58,41 +61,33 @@ type fileDataControlMsg struct {
 	Error     string `json:"error,omitempty"`
 }
 
-// newFileDataFrame reserves a payload buffer and writes the fixed part of its header:
-//
-//	[0]             opcode (0x01 upload, 0x02 download)
-//	[1]             transferID byte length (1..64)
-//	[2..2+idLen]    UTF-8 transferID
-//	[2+idLen..+8]   big-endian uint64 byte offset
-//	[10+idLen..]    raw file payload bytes
 func newFileDataFrame(op byte, transferID string, payloadLen int) ([]byte, error) {
-	if len(transferID) == 0 || len(transferID) > 64 {
+	if len(transferID) == 0 || len(transferID) > fileDataMaxTransferIDBytes {
 		return nil, errors.New("invalid transfer ID length")
 	}
 	if payloadLen < 0 || payloadLen > fileDataMaxChunkBytes {
 		return nil, errors.New("invalid file chunk size")
 	}
-	frame := make([]byte, 10+len(transferID)+payloadLen)
+	frame := make([]byte, fileDataHeaderFixedBytes+len(transferID)+payloadLen)
 	frame[0] = op
 	frame[1] = byte(len(transferID))
 	copy(frame[2:], transferID)
 	return frame, nil
 }
 
-// decodeFileDataFrame unpacks a binary upload/download chunk frame.
 func decodeFileDataFrame(payload []byte) (op byte, transferID string, offset int64, chunk []byte, err error) {
-	if len(payload) < 11 {
+	if len(payload) < fileDataMinFrameBytes {
 		return 0, "", 0, nil, errors.New("filedata frame too short")
 	}
 	op = payload[0]
 	idLen := int(payload[1])
-	headerLen := 2 + idLen + 8
-	if idLen == 0 || idLen > 64 || len(payload) < headerLen {
+	headerLen := fileDataHeaderFixedBytes + idLen
+	if idLen == 0 || idLen > fileDataMaxTransferIDBytes || len(payload) < headerLen {
 		return 0, "", 0, nil, errors.New("malformed filedata frame header")
 	}
 	transferID = string(payload[2 : 2+idLen])
 	rawOff := binary.BigEndian.Uint64(payload[2+idLen : headerLen])
-	if rawOff > uint64(1<<62) {
+	if rawOff > fileDataMaxOffset {
 		return 0, "", 0, nil, errors.New("filedata offset out of range")
 	}
 	return op, transferID, int64(rawOff), payload[headerLen:], nil
@@ -124,8 +119,6 @@ func (s *Server) shouldEmitFileDataProgress(transferID string, bytesTransferred 
 	}
 	prev, ok := s.fileDataLastPush[transferID]
 	if !ok {
-		// Abandoned uploads expire without a terminal event. Prune only on
-		// new IDs, at most once per throttle interval, never on every chunk.
 		if now.Sub(s.fileDataLastSweep) >= fileDataProgressInterval {
 			for id, state := range s.fileDataLastPush {
 				if now.Sub(state.at) >= fileDataProgressInterval {
@@ -134,8 +127,6 @@ func (s *Server) shouldEmitFileDataProgress(transferID string, bytesTransferred 
 			}
 			s.fileDataLastSweep = now
 		}
-		// A burst of new transfers can outpace expiry. Losing a throttle
-		// entry only allows one extra progress update for that upload.
 		if len(s.fileDataLastPush) >= fileDataMaxProgressIDs {
 			for id := range s.fileDataLastPush {
 				delete(s.fileDataLastPush, id)
@@ -156,9 +147,6 @@ func (s *Server) clearFileDataProgress(transferID string) {
 	s.fileDataMu.Unlock()
 }
 
-// handleRTCFileData processes direct P2P WebRTC SCTP file upload chunks (0x01)
-// and JSON download requests ({"kind":"download_req",...}) on ChannelFileData,
-// bypassing Tailscale Funnel cloud relays for cross-account LAN/WAN transfers.
 func (s *Server) handleRTCFileData(ctx context.Context, roomID, peerID string, payload []byte) error {
 	if len(payload) == 0 || roomID == "" || s.files == nil {
 		return nil
@@ -168,8 +156,7 @@ func (s *Server) handleRTCFileData(ctx context.Context, roomID, peerID string, p
 		return err
 	}
 	if payload[0] == '{' {
-		// Download control messages contain only short IDs and an optional offset.
-		if len(payload) > 1024 {
+		if len(payload) > fileDataMaxControlBytes {
 			return errors.New("oversized filedata control frame")
 		}
 		var msg fileDataControlMsg
@@ -179,7 +166,7 @@ func (s *Server) handleRTCFileData(ctx context.Context, roomID, peerID string, p
 		if msg.Kind != "download_req" && msg.Kind != "download_cancel" {
 			return nil
 		}
-		if len(msg.ID) == 0 || len(msg.ID) > 64 || len(msg.RequestID) > 64 {
+		if len(msg.ID) == 0 || len(msg.ID) > fileDataMaxTransferIDBytes || len(msg.RequestID) > fileDataMaxTransferIDBytes {
 			return errors.New("invalid filedata control ID")
 		}
 		if msg.Kind == "download_req" {
@@ -205,8 +192,6 @@ func (s *Server) handleRTCFileData(ctx context.Context, roomID, peerID string, p
 		return nil
 	}
 	existing, err := s.files.GetTransfer(tid)
-	// Local clipboard exports are immutable. An upload must not disclose
-	// whether another participant's private export exists.
 	if err != nil || existing.RoomID != roomID || existing.ClipboardExport {
 		s.sendFileDataControl(ctx, roomID, peerID, fileDataControlMsg{
 			Kind: "err", ID: tid, Code: "transfer_not_found", Error: files.ErrTransferNotFound.Error(),
@@ -220,8 +205,6 @@ func (s *Server) handleRTCFileData(ctx context.Context, roomID, peerID string, p
 		return nil
 	}
 
-	// Reject stale, empty or oversized writes before charging the shared pacer.
-	// WriteChunk repeats these checks under the transfer lock after the wait.
 	switch {
 	case existing.Status != files.StatusApproved && existing.Status != files.StatusInProgress:
 		err = files.ErrTransferNotAllowed
@@ -287,7 +270,6 @@ func (s *Server) handleRTCFileData(ctx context.Context, roomID, peerID string, p
 }
 
 func (s *Server) finishRTCUpload(ctx context.Context, done files.Transfer) error {
-	// Once committed, delivery and room updates must survive a lost ACK.
 	tr := s.finishTransfer(ctx, done, done.SenderPeerID, "webrtc_p2p")
 	if err := ctx.Err(); err != nil {
 		return err
@@ -326,8 +308,6 @@ func rtcUploadError(tr files.Transfer, err error) fileDataControlMsg {
 	}
 }
 
-// reserveFileDownload bounds workers and open descriptors before launching a
-// goroutine. Publisher aliases share their owner's limit within each room.
 func (s *Server) reserveFileDownload(key fileDownloadKey, worker *rtcFileDownload) bool {
 	s.fileDataMu.Lock()
 	defer s.fileDataMu.Unlock()
@@ -357,7 +337,6 @@ func (s *Server) releaseFileDownload(key fileDownloadKey) {
 }
 
 func (s *Server) cancelRTCFileDownload(roomID, peerID string, msg fileDataControlMsg) {
-	// Legacy requests lack an attempt ID and cannot be cancelled safely.
 	if msg.RequestID == "" {
 		return
 	}
@@ -365,7 +344,6 @@ func (s *Server) cancelRTCFileDownload(roomID, peerID string, msg fileDataContro
 	s.fileDataMu.Lock()
 	worker := s.fileDataDownloads[key]
 	s.fileDataMu.Unlock()
-	// Only this worker releases its slot, after closing the descriptor.
 	if worker != nil && worker.peerID == peerID && worker.requestID == msg.RequestID {
 		worker.cancel()
 	}
@@ -391,7 +369,7 @@ func (s *Server) startRTCFileDownload(ctx context.Context, roomID, peerID string
 		s.sendFileDataControl(ctx, roomID, peerID, failure)
 		return
 	}
-	streamCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	streamCtx, cancel := context.WithTimeout(ctx, fileDataDownloadMaxDuration)
 	if !s.reserveFileDownload(key, &rtcFileDownload{peerID, msg.RequestID, cancel}) {
 		cancel()
 		failure.Error = "download already active or download limit reached"
@@ -403,7 +381,6 @@ func (s *Server) startRTCFileDownload(ctx context.Context, roomID, peerID string
 		defer s.releaseFileDownload(key)
 		defer cancel()
 		if err := s.streamRTCFileDownload(streamCtx, peerID, tr, msg); err != nil && !errors.Is(streamCtx.Err(), context.Canceled) {
-			// Filesystem and transport errors can contain private host details.
 			failure.Error = "file download failed"
 			s.sendFileDataControl(ctx, roomID, peerID, failure)
 		}
@@ -427,7 +404,6 @@ func (s *Server) streamRTCFileDownload(ctx context.Context, peerID string, tr fi
 	}
 	defer f.Close()
 
-	// Stop stalled streams even if a client can't send its cancellation.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	idle := time.AfterFunc(fileDataDownloadIdle, cancel)
@@ -438,7 +414,6 @@ func (s *Server) streamRTCFileDownload(ctx context.Context, peerID string, tr fi
 				return err
 			}
 		}
-		// Check again after both pacing and SCTP backpressure.
 		if err := s.rtc.SendBinaryToPeerIf(ctx, tr.RoomID, peerID, rtc.ChannelFileData, frame, allowed); err != nil {
 			return err
 		}
@@ -460,8 +435,7 @@ func (s *Server) streamRTCFileDownload(ctx context.Context, peerID string, tr fi
 	return nil
 }
 
-// streamFileDataFrames owns one reusable frame. Pion SCTP copies the payload
-// during Send, so the next read may overwrite the same bytes once send returns.
+// DataChannel.Send copies the payload synchronously before returning, so one reusable frame buffer can be overwritten on each read.
 func streamFileDataFrames(ctx context.Context, src io.ReaderAt, id string, offset, size int64, send func([]byte) error) error {
 	if offset < 0 || offset > size {
 		return files.ErrOffsetMismatch
@@ -470,7 +444,7 @@ func streamFileDataFrames(ctx context.Context, src io.ReaderAt, id string, offse
 	if err != nil {
 		return err
 	}
-	headerLen := 10 + len(id)
+	headerLen := fileDataHeaderFixedBytes + len(id)
 	reader := io.NewSectionReader(src, offset, size-offset)
 	for offset < size {
 		if err := ctx.Err(); err != nil {

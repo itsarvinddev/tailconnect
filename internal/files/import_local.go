@@ -15,14 +15,15 @@ import (
 	"time"
 )
 
-const localImportMaxBytes int64 = 4 * 1024 * 1024 * 1024
+const (
+	localImportMaxBytes     int64 = defaultMaxTransferBytes
+	maxLocalImportPathBytes       = 32 << 10
+	localImportCopyBufBytes       = 128 << 10
+	maxClipboardRecipients        = 512
+)
 
 var ErrLocalSourceChanged = errors.New("local clipboard file changed during import")
 
-// ImportLocalFile stages only a regular local file explicitly copied into the
-// native clipboard. It publishes a completed transfer after source identity,
-// size and modification time have been checked again. It never delivers the
-// copied file to Downloads/Desktop or writes its local path into wire metadata.
 func (m *Manager) ImportLocalFile(ctx context.Context, roomID, senderName, path string) (Transfer, error) {
 	if err := ctx.Err(); err != nil {
 		return Transfer{}, err
@@ -30,7 +31,7 @@ func (m *Manager) ImportLocalFile(ctx context.Context, roomID, senderName, path 
 	if strings.TrimSpace(roomID) == "" {
 		return Transfer{}, errors.New("clipboard export requires a room")
 	}
-	if !filepath.IsAbs(path) || len(path) > 32768 || strings.ContainsRune(path, 0) || strings.HasPrefix(path, `\\`) || strings.HasPrefix(path, "//") {
+	if !filepath.IsAbs(path) || len(path) > maxLocalImportPathBytes || strings.ContainsRune(path, 0) || strings.HasPrefix(path, `\\`) || strings.HasPrefix(path, "//") {
 		return Transfer{}, errors.New("clipboard source must be a local absolute path")
 	}
 	path = filepath.Clean(path)
@@ -88,7 +89,7 @@ func (m *Manager) ImportLocalFile(ctx context.Context, roomID, senderName, path 
 		return Transfer{}, err
 	}
 	digest := sha256.New()
-	buf := make([]byte, 128*1024)
+	buf := make([]byte, localImportCopyBufBytes)
 	remaining := before.Size()
 	for remaining > 0 {
 		if err := ctx.Err(); err != nil {
@@ -157,17 +158,14 @@ func (m *Manager) ImportLocalFile(ctx context.Context, roomID, senderName, path 
 	return transfer, nil
 }
 
-// SetClipboardRecipients fixes the audience of a newly imported clipboard
-// transfer once. A later control grant never expands access to earlier files.
-// Until this succeeds, the transfer has no remote audience.
 func (m *Manager) SetClipboardRecipients(id string, recipients []string) (Transfer, error) {
-	if len(recipients) == 0 || len(recipients) > 512 {
+	if len(recipients) == 0 || len(recipients) > maxClipboardRecipients {
 		return Transfer{}, ErrTransferNotAllowed
 	}
 	unique := make(map[string]bool, len(recipients))
 	audience := make([]string, 0, len(recipients))
 	for _, peerID := range recipients {
-		if peerID == "" || len(peerID) > 256 || strings.TrimSpace(peerID) != peerID {
+		if peerID == "" || len(peerID) > maxOfferIDBytes || strings.TrimSpace(peerID) != peerID {
 			return Transfer{}, ErrTransferNotAllowed
 		}
 		if !unique[peerID] {

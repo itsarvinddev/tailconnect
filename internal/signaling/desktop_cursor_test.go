@@ -54,7 +54,6 @@ func TestDispatchRechecksRoomAfterBlockingProbe(t *testing.T) {
 	rid, id := approvedController(t, s)
 	s.inputGuard.Grant(id)
 	s.secureDesktop = &revokeOnProbe{onProbe: func() {
-		// Recreate a revoked room record with a stale full guard.
 		if _, err := s.manager.SetParticipantInputGrant(rid, id, false); err != nil {
 			t.Fatal(err)
 		}
@@ -109,8 +108,6 @@ func TestSecureDesktopCursorIsolation(t *testing.T) {
 	move := protocol.InputEvent{Kind: protocol.InputMouseMove, X: .2, Y: .3}
 	click := protocol.InputEvent{Kind: protocol.InputMouseButton, X: .2, Y: .3, Button: protocol.MouseLeft, Pressed: true}
 
-	// Only the guarded sink can decide on non-desktop input. The fixture
-	// records dispatches to this boundary without sending any native input.
 	for _, ev := range []protocol.InputEvent{move, click} {
 		if err := s.handlePeerInputEvent(ctx, rid, id, ev); err != nil {
 			t.Fatal(err)

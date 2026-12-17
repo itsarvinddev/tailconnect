@@ -1,12 +1,3 @@
-// Package faststream implements TailConnect's desktop-to-desktop direct UDP
-// media fast-path with GF(2^8) Reed-Solomon adaptive FEC, zero-jitter frame
-// assembly, and optional ChaCha20-Poly1305 encryption.
-//
-// Over Tailnet (tsnet) and Tailcat (tailcat.Server.OnUDP / Client.DialUDPPort),
-// packets travel directly as WireGuard UDP datagrams with zero double encryption
-// and zero TCP head-of-line blocking. Over plain LAN/WAN UDP, AEAD encryption
-// is enabled transparently using a per-session 256-bit key negotiated over the
-// authenticated signaling channel.
 package faststream
 
 import (
@@ -16,54 +7,39 @@ import (
 )
 
 const (
-	// Magic0 and Magic1 identify a TailConnect FastStream UDP datagram ("TF").
-	Magic0 = 0x54
-	Magic1 = 0x46
+	Magic0 = 'T'
+	Magic1 = 'F'
 
-	// ProtocolVersion is the current FastStream wire version.
 	ProtocolVersion = 1
 
-	// HeaderSize is the compact 28-byte binary header for each datagram.
-	// Layout:
-	//   [0..1]   Magic "TF"
-	//   [2]      Version (1)
-	//   [3]      PacketKind (bit 7 = 1 indicates an AEAD routing prefix)
-	//   [4..11]  SessionToken (uint64 BE)
-	//   [12..15] FrameID (uint32 BE)
-	//   [16]     ShardIndex (uint8)
-	//   [17]     DataShards (uint8)
-	//   [18]     ParityShards (uint8)
-	//   [19]     CodecFlags (bits 0..2: codec, bit 3: keyframe, bit 4: hdr, bit 5: chroma444)
-	//   [20..21] PayloadLen (uint16 BE) — byte length of this datagram's shard payload
-	//   [22..23] EncodeLatency100us (uint16 BE) — host capture->encode time in 100us units
-	//   [24..27] FrameLen (uint32 BE) — exact original frame byte length for bit-exact RS recovery
 	HeaderSize = 28
 
-	// AEADPrefixSize is the 12-byte cleartext authenticated routing prefix
-	// prepended to AEAD-encrypted datagrams (`"TF"`, version, 0x80, SessionToken)
-	// and bound as ChaCha20-Poly1305 AAD so a shared UDP listener can demux
-	// sessions in O(1) without decrypting unauthenticated packets.
 	AEADPrefixSize = 12
 	aeadKindFlag   = 0x80
 
-	// DefaultMaxShardPayload fits cleanly inside Tailscale/WireGuard's 1280-byte
-	// virtual MTU on both IPv4 and IPv6 (IPv6 40 + UDP 8 + FastStream 28 +
-	// optional AEAD tag 16 + 1152 payload = 1244 <= 1280 bytes, zero IP
-	// fragmentation across WireGuard, Tailcat netstack, and internet paths).
+	// Fits inside the 1280-byte RFC 8200 IPv6/WireGuard MTU after IPv6 (40B), UDP (8B), header (28B), and AEAD overhead to avoid fragmentation.
 	DefaultMaxShardPayload = 1152
 
-	// MaxDataShards bounds shards per FEC block so uint8 indices stay compact.
-	// Frames larger than 200 * 1280 (~256 KiB) are split across sequential
-	// sub-blocks or use larger shard sizes on LAN jumbo frames.
 	MaxDataShards   = 200
 	MaxParityShards = 55
 	MaxTotalShards  = MaxDataShards + MaxParityShards
 
-	// MaxFrameSize caps reassembled frame payload to guard memory.
 	MaxFrameSize = 8 * 1024 * 1024
+
+	codecMask              = 0x07
+	encodeLatencyUnitUs    = 100
+	maxEncodeLatencyUnits  = 0xFFFF
+	defaultFrameDurationUs = 16667
+
+	tawfHeaderSize    = 16
+	tawfCodecH264     = 1
+	tawfCodecH265     = 2
+	tawfCodecAV1      = 3
+	tawfFlagKeyframe  = 1 << 0
+	tawfFlagHDR       = 1 << 1
+	tawfFlagChroma444 = 1 << 2
 )
 
-// PacketKind identifies the datagram payload type.
 type PacketKind uint8
 
 const (
@@ -76,7 +52,6 @@ const (
 	KindHello       PacketKind = 7
 )
 
-// CodecID encodes the active video codec in bits 0..2 of CodecFlags.
 type CodecID uint8
 
 const (
@@ -92,7 +67,6 @@ const (
 	FlagChroma444 uint8 = 1 << 5
 )
 
-// CodecIDFromString normalizes a TailConnect codec string to CodecID.
 func CodecIDFromString(codec string) CodecID {
 	switch codec {
 	case "h265_hdr", "hevc_hdr":
@@ -106,7 +80,6 @@ func CodecIDFromString(codec string) CodecID {
 	}
 }
 
-// String converts a CodecID back to TailConnect's canonical codec string.
 func (c CodecID) String() string {
 	switch c {
 	case CodecH265HDR:
@@ -120,19 +93,17 @@ func (c CodecID) String() string {
 	}
 }
 
-// TAWFCodecByte maps CodecID to the 16-byte TAWF viewer protocol codec byte.
 func (c CodecID) TAWFCodecByte() byte {
 	switch c {
 	case CodecH265, CodecH265HDR:
-		return 2
+		return tawfCodecH265
 	case CodecAV1:
-		return 3
+		return tawfCodecAV1
 	default:
-		return 1
+		return tawfCodecH264
 	}
 }
 
-// PacketHeader is the decoded 24-byte FastStream datagram header.
 type PacketHeader struct {
 	Kind            PacketKind
 	SessionToken    uint64
@@ -149,7 +120,6 @@ type PacketHeader struct {
 	FrameLen        uint32
 }
 
-// MarshalHeader writes h into dst (must be at least HeaderSize bytes).
 func MarshalHeader(dst []byte, h PacketHeader) {
 	dst[0] = Magic0
 	dst[1] = Magic1
@@ -160,7 +130,7 @@ func MarshalHeader(dst []byte, h PacketHeader) {
 	dst[16] = h.ShardIndex
 	dst[17] = h.DataShards
 	dst[18] = h.ParityShards
-	flags := uint8(h.Codec) & 0x07
+	flags := uint8(h.Codec) & codecMask
 	if h.KeyFrame {
 		flags |= FlagKeyframe
 	}
@@ -172,19 +142,17 @@ func MarshalHeader(dst []byte, h PacketHeader) {
 	}
 	dst[19] = flags
 	binary.BigEndian.PutUint16(dst[20:22], h.PayloadLen)
-	units := h.EncodeLatencyUs / 100
+	units := h.EncodeLatencyUs / encodeLatencyUnitUs
 	if h.EncodeLatencyUs > 0 && units == 0 {
 		units = 1
 	}
-	if units > 0xFFFF {
-		units = 0xFFFF
+	if units > maxEncodeLatencyUnits {
+		units = maxEncodeLatencyUnits
 	}
 	binary.BigEndian.PutUint16(dst[22:24], uint16(units))
 	binary.BigEndian.PutUint32(dst[24:28], h.FrameLen)
 }
 
-// PeekSessionToken extracts the 64-bit SessionToken from either a plaintext
-// WireGuard FastStream datagram or an AEAD-encrypted datagram's AAD prefix.
 func PeekSessionToken(raw []byte) (token uint64, encrypted bool, ok bool) {
 	if len(raw) < AEADPrefixSize || raw[0] != Magic0 || raw[1] != Magic1 || raw[2] != ProtocolVersion {
 		return 0, false, false
@@ -196,7 +164,6 @@ func PeekSessionToken(raw []byte) (token uint64, encrypted bool, ok bool) {
 	return binary.BigEndian.Uint64(raw[4:12]), encrypted, true
 }
 
-// UnmarshalHeader decodes a 28-byte FastStream header from src.
 func UnmarshalHeader(src []byte) (PacketHeader, error) {
 	if len(src) < HeaderSize {
 		return PacketHeader{}, errors.New("faststream: truncated header")
@@ -215,24 +182,16 @@ func UnmarshalHeader(src []byte) (PacketHeader, error) {
 		ShardIndex:      src[16],
 		DataShards:      src[17],
 		ParityShards:    src[18],
-		Codec:           CodecID(flags & 0x07),
+		Codec:           CodecID(flags & codecMask),
 		KeyFrame:        (flags & FlagKeyframe) != 0,
 		HDR:             (flags & FlagHDR) != 0,
 		Chroma444:       (flags & FlagChroma444) != 0,
 		PayloadLen:      binary.BigEndian.Uint16(src[20:22]),
-		EncodeLatencyUs: uint32(binary.BigEndian.Uint16(src[22:24])) * 100,
+		EncodeLatencyUs: uint32(binary.BigEndian.Uint16(src[22:24])) * encodeLatencyUnitUs,
 		FrameLen:        binary.BigEndian.Uint32(src[24:28]),
 	}, nil
 }
 
-// FeedbackPayload is carried in KindFeedback datagrams from viewer to host.
-// Layout (16 bytes):
-//
-//	[0..3]   LastCompletedFrameID (uint32 BE)
-//	[4..5]   LossPermille (uint16 BE, 0..1000)
-//	[6..7]   FECRecoveredCount (uint16 BE, since last feedback)
-//	[8..11]  EchoTimestampUs (uint32 BE, for RTT estimation)
-//	[12..15] EstimatedBandwidthKbps (uint32 BE)
 type FeedbackPayload struct {
 	LastFrameID   uint32
 	LossPermille  uint16
@@ -264,37 +223,34 @@ func UnmarshalFeedback(src []byte) (FeedbackPayload, error) {
 	}, nil
 }
 
-// WriteTAWFFrame emits a completed FastStream video frame directly in the
-// 16-byte TAWF format consumed by TailConnect's native macOS/Windows/Linux
-// zero-copy GPU viewers.
 func WriteTAWFFrame(w io.Writer, codec CodecID, keyFrame, hdr, chroma444 bool, durUs, encodeLatUs uint32, data []byte) error {
 	if len(data) == 0 || len(data) > MaxFrameSize {
 		return errors.New("faststream: invalid TAWF frame length")
 	}
-	var h [16]byte
+	var h [tawfHeaderSize]byte
 	h[0], h[1], h[2], h[3] = 'T', 'A', 'W', 'F'
 	h[4] = codec.TAWFCodecByte()
 	var flags byte
 	if keyFrame {
-		flags |= 1 << 0
+		flags |= tawfFlagKeyframe
 	}
 	if hdr || codec == CodecH265HDR {
-		flags |= 1 << 1
+		flags |= tawfFlagHDR
 	}
 	if chroma444 {
-		flags |= 1 << 2
+		flags |= tawfFlagChroma444
 	}
 	h[5] = flags
-	units := encodeLatUs / 100
+	units := encodeLatUs / encodeLatencyUnitUs
 	if encodeLatUs > 0 && units == 0 {
 		units = 1
 	}
-	if units > 0xFFFF {
-		units = 0xFFFF
+	if units > maxEncodeLatencyUnits {
+		units = maxEncodeLatencyUnits
 	}
 	binary.BigEndian.PutUint16(h[6:8], uint16(units))
 	if durUs == 0 {
-		durUs = 16667
+		durUs = defaultFrameDurationUs
 	}
 	binary.BigEndian.PutUint32(h[8:12], durUs)
 	binary.BigEndian.PutUint32(h[12:16], uint32(len(data)))

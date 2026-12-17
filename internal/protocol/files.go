@@ -6,7 +6,6 @@ import (
 	"strings"
 )
 
-// FileTransferKind represents a control message in the file transfer lifecycle.
 type FileTransferKind string
 
 const (
@@ -18,7 +17,6 @@ const (
 	FileTransferCancel   FileTransferKind = "cancel"
 )
 
-// FileTransferEvent negotiates and reports resumable file transfers over the files DataChannel.
 type FileTransferEvent struct {
 	Kind             FileTransferKind `json:"kind"`
 	TransferID       string           `json:"transfer_id"`
@@ -30,7 +28,6 @@ type FileTransferEvent struct {
 	Reason           string           `json:"reason,omitempty"`
 }
 
-// Validate checks fields required by each FileTransferKind.
 func (e FileTransferEvent) Validate() error {
 	if strings.TrimSpace(e.TransferID) == "" {
 		return errors.New("transfer_id is required")

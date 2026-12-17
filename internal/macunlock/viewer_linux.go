@@ -28,8 +28,13 @@ type linuxViewer struct {
 	dial func(context.Context, string, string) (net.Conn, error)
 }
 
+const (
+	rfbSecurityNone     byte = 1
+	rfbSecurityVNCAuth  byte = 2
+	rfbSecurityAppleARD byte = 30
+)
+
 func New() Viewer {
-	// The viewer is limited to the unprivileged desktop.
 	if os.Geteuid() == 0 || os.Getuid() != os.Geteuid() {
 		return nil
 	}
@@ -80,7 +85,6 @@ func (v *linuxViewer) Status(ctx context.Context) (Status, error) {
 		if !ip.IsValid() {
 			continue
 		}
-		// The tailnet DNS label is for display only. Never dial a browser-supplied address.
 		name, _, _ := strings.Cut(p.DNSName, ".")
 		if name == "" {
 			name = ip.String()
@@ -108,8 +112,6 @@ func (v *linuxViewer) resolve(ctx context.Context, id string) (macRoute, error) 
 	if err != nil {
 		return macRoute{}, err
 	}
-	// A launch needs only one verified address. Avoid constructing or
-	// sorting the device picker twice, and reject ambiguous stable IDs.
 	var ip netip.Addr
 	for _, p := range st.Peer {
 		if p == nil || string(p.ID) != id {
@@ -140,9 +142,6 @@ func (v *linuxViewer) resolve(ctx context.Context, id string) (macRoute, error) 
 	return macRoute{st.Self.ID, st.Self.UserID, source, target}, nil
 }
 
-// connect uses one socket for compatibility checks and the embedded session.
-// Reopening the connection after validation would allow a different server
-// or a different authentication offer to reach the viewer.
 func (v *linuxViewer) connect(ctx context.Context, id string) (net.Conn, error) {
 	route, err := v.resolve(ctx, id)
 	if err != nil {
@@ -155,14 +154,10 @@ func (v *linuxViewer) connect(ctx context.Context, id string) (net.Conn, error) 
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	err = verifyConnection(ctx, conn, route)
 	if err == nil {
-		// Both the controller and the peer must still belong to the same
-		// owner after the network wait.
 		if current, resolveErr := v.resolve(ctx, id); resolveErr != nil || current != route {
 			err = ErrIdentity
 		}
 	}
-	// The request context ends once the session is handed off. Ensure no
-	// cancellation callback or preflight deadline can close the live stream.
 	if stopped := stop(); err == nil && (!stopped || ctx.Err() != nil || conn.SetDeadline(time.Time{}) != nil) {
 		err = ErrUnreachable
 	}
@@ -208,9 +203,7 @@ func checkAccountAuth(conn io.ReadWriter) error {
 	if _, err := io.ReadFull(conn, offered); err != nil {
 		return ErrUnreachable
 	}
-	// Stop before selecting an authentication method. Decline servers that
-	// also offer anonymous access or a legacy VNC password.
-	if !slices.Contains(offered, 30) || slices.Contains(offered, 1) || slices.Contains(offered, 2) {
+	if !slices.Contains(offered, rfbSecurityAppleARD) || slices.Contains(offered, rfbSecurityNone) || slices.Contains(offered, rfbSecurityVNCAuth) {
 		return ErrUnsupported
 	}
 	return nil

@@ -16,7 +16,6 @@ import (
 )
 
 func TestAnnotationValidationAndAntiSpoofingBroadcast(t *testing.T) {
-	// Unit checks on AnnotationEvent.Validate()
 	valid := protocol.AnnotationEvent{
 		Kind:     protocol.AnnotationStrokeStart,
 		StrokeID: "s1",
@@ -44,7 +43,6 @@ func TestAnnotationValidationAndAntiSpoofingBroadcast(t *testing.T) {
 		}
 	}
 
-	// End-to-end WebSocket annotation relay with anti-spoofing verification
 	store := storage.NewMemoryRepository()
 	srv := NewServer(ServerConfig{
 		Version: "test-annot",
@@ -94,7 +92,6 @@ func TestAnnotationValidationAndAntiSpoofingBroadcast(t *testing.T) {
 	}
 	defer func() { _ = guestConn.Close(websocket.StatusNormalClosure, "") }()
 
-	// Drain initial peer_joined presence frames briefly before sending.
 	readAnnotation := func(conn *websocket.Conn) protocol.AnnotationEvent {
 		t.Helper()
 		for {
@@ -113,7 +110,6 @@ func TestAnnotationValidationAndAntiSpoofingBroadcast(t *testing.T) {
 		}
 	}
 
-	// Guest attempts to spoof actor_id="p_host" and actor_name="Fake Host".
 	spoofPayload, _ := json.Marshal(protocol.AnnotationEvent{
 		Kind:      protocol.AnnotationLaser,
 		ActorID:   "p_host",
@@ -144,7 +140,6 @@ func TestAnnotationValidationAndAntiSpoofingBroadcast(t *testing.T) {
 		t.Fatalf("unexpected annotation payload: %+v", received)
 	}
 
-	// Host clears annotations -> guest receives server-stamped clear from p_host.
 	clearPayload, _ := json.Marshal(protocol.AnnotationEvent{
 		Kind: protocol.AnnotationClear,
 	})

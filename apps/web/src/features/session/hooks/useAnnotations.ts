@@ -16,10 +16,6 @@ export interface UseAnnotationsOptions {
   isPeerSharingLocalRef: RefObject<boolean>;
 }
 
-/**
- * Manages collaborative screen annotations, laser pointer, dual remote cursors,
- * native local overlay forwarding, and imperative canvas redraw notifications.
- */
 export function useAnnotations({
   isHost,
   activeRoomId,
@@ -51,7 +47,6 @@ export function useAnnotations({
     };
   }, []);
 
-  // Reset annotations & cursors when switching rooms.
   useEffect(() => {
     if (!activeRoomId) return;
     annotationStoreRef.current.applyEvent({ kind: 'clear' });
@@ -112,7 +107,6 @@ export function useAnnotations({
           receivedAtMs: Date.now(),
         });
       }
-      // Redraw canvas imperatively without re-rendering the full SessionWorkspace tree.
       canvasRedrawRef.current?.();
 
       if (ev.actor_id === myActorId) {

@@ -145,7 +145,6 @@ export const ja: LocaleDict = {
   'call.nativeHint': 'ブラウザーで共有中のルームはキャプチャ対象外です。',
   'call.left': '左',
   'call.right': '右',
-  // Also used by invited viewers, before the host tools load.
   'host.ready': '準備完了',
   'host.openSettings': 'システム設定を開く',
   'host.displayMatched': 'お使いの画面に合わせました',

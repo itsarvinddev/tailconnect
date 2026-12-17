@@ -1,5 +1,3 @@
-// tailassist-updater is a non-elevating, detached helper for a verified update.
-// It requires a digest-bound private plan and an inherited parent lifetime pipe.
 package main
 
 import (

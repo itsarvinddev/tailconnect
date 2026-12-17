@@ -12,8 +12,8 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/sessionenv"
 )
 
-// Linux uses the signed-in user's existing display capture and input permissions.
-// There is no privileged helper or login-session unlock operation.
+const linuxConsoleProbeCoalesce = 16 * time.Millisecond
+
 type linuxSecureDesktop struct {
 	probe    func(context.Context) (sessionenv.Console, error)
 	reader   sessionenv.ConsoleReader
@@ -41,9 +41,7 @@ func (d *linuxSecureDesktop) consoleState(ctx context.Context, fresh bool) strin
 	if d.closed {
 		return consoleUnknown
 	}
-	// Coalesce high-frequency cursor moves. Check frames, keys and button
-	// presses against the current foreground session and lock state.
-	if !fresh && time.Since(d.at) < 16*time.Millisecond {
+	if !fresh && time.Since(d.at) < linuxConsoleProbeCoalesce {
 		return d.state
 	}
 	ctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)

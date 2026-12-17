@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// buildPage encodes one Ogg page carrying the given segments.
 func buildPage(serial uint32, headerType byte, segments [][]byte) []byte {
 	var segTable []byte
 	var payload []byte
@@ -30,12 +29,12 @@ func buildPage(serial uint32, headerType byte, segments [][]byte) []byte {
 
 	var buf bytes.Buffer
 	buf.WriteString(oggMagic)
-	buf.WriteByte(0) // version
+	buf.WriteByte(0)
 	buf.WriteByte(headerType)
-	_ = binary.Write(&buf, binary.LittleEndian, uint64(0)) // granule position
+	_ = binary.Write(&buf, binary.LittleEndian, uint64(0))
 	_ = binary.Write(&buf, binary.LittleEndian, serial)
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(0)) // page sequence
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(0)) // checksum (not verified)
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(0))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(0))
 	buf.WriteByte(byte(len(segTable)))
 	buf.Write(segTable)
 	buf.Write(payload)
@@ -72,8 +71,6 @@ func TestOggReaderReadsSimplePackets(t *testing.T) {
 	}
 }
 
-// buildRawPage encodes a page with an explicit segment table, so a test can
-// split one packet across two pages.
 func buildRawPage(serial uint32, headerType byte, segTable []byte, payload []byte) []byte {
 	var buf bytes.Buffer
 	buf.WriteString(oggMagic)
@@ -90,12 +87,10 @@ func buildRawPage(serial uint32, headerType byte, segTable []byte, payload []byt
 }
 
 func TestOggReaderJoinsPacketsAcrossPages(t *testing.T) {
-	// A 300-byte packet spans two pages: 255 bytes here (a full 255 segment
-	// means "continues"), the remaining 45 on the next page.
 	big := bytes.Repeat([]byte{0xAB}, 300)
 
 	first := append(
-		buildPage(7, 0x02, [][]byte{[]byte("OpusHead")}),
+		buildPage(7, oggFlagBOS, [][]byte{[]byte("OpusHead")}),
 		buildRawPage(7, 0x00, []byte{255}, big[:255])...,
 	)
 	second := buildRawPage(7, oggFlagContinued, []byte{45, 4}, append(append([]byte{}, big[255:]...), []byte("tail")...))
@@ -154,17 +149,11 @@ func TestOpusPacketDuration(t *testing.T) {
 		pkt  []byte
 		want time.Duration
 	}{
-		// config 31 (CELT FB 20 ms), 1 frame
 		{"celt 20ms", []byte{byte(31<<3) | 0x00, 0x00}, 20 * time.Millisecond},
-		// config 15 (hybrid 20 ms), 2 frames
 		{"hybrid 20ms x2", []byte{byte(15<<3) | 0x01, 0x00}, 40 * time.Millisecond},
-		// config 0 (SILK NB 10 ms), 1 frame
 		{"silk 10ms", []byte{byte(0<<3) | 0x00, 0x00}, 10 * time.Millisecond},
-		// config 3 (SILK NB 60 ms), 1 frame
 		{"silk 60ms", []byte{byte(3<<3) | 0x00, 0x00}, 60 * time.Millisecond},
-		// config 16 (CELT NB 2.5 ms), 1 frame
 		{"celt 2.5ms", []byte{byte(16<<3) | 0x00, 0x00}, 2500 * time.Microsecond},
-		// code 3 with an explicit frame count of 4
 		{"explicit frame count", []byte{byte(31<<3) | 0x03, 0x04}, 80 * time.Millisecond},
 		{"empty", nil, 0},
 	}

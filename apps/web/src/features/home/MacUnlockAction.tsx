@@ -198,7 +198,6 @@ export function MacUnlockAction({ busy }: { busy: boolean }) {
     } catch (err) {
       if (request.signal.aborted) return;
       setProblem(macUnlockError(err));
-      // Startup may have succeeded even if its one-time reply was lost.
       void monitor.refresh();
     } finally {
       setLaunching(false);
@@ -206,7 +205,6 @@ export function MacUnlockAction({ busy }: { busy: boolean }) {
   };
 
   const disconnect = () => {
-    // Detach the private frame even if the server's reply is lost.
     setSession(null);
     void monitor.disconnect();
   };

@@ -10,16 +10,7 @@ import (
 	"time"
 )
 
-// RunConnectCLI parses arguments for `tailassist-agent connect <tc-address>`
-// (or `tailassist-desktop --tailcat-connect <tc-address>`), opens the local
-// loopback HTTP/WS + TURN proxy over Tailcat P2P WireGuard, and blocks until
-// ctx is cancelled.
-func RunConnectCLI(ctx context.Context, args []string, stdout, stderr io.Writer, openBrowser func(string)) error {
-	// Support both `connect tc... --open` and `connect --open tc...`.
-	var (
-		flagArgs []string
-		posArgs  []string
-	)
+func splitConnectArgs(args []string) (flagArgs, posArgs []string) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
@@ -36,6 +27,11 @@ func RunConnectCLI(ctx context.Context, args []string, stdout, stderr io.Writer,
 		}
 		posArgs = append(posArgs, a)
 	}
+	return flagArgs, posArgs
+}
+
+func RunConnectCLI(ctx context.Context, args []string, stdout, stderr io.Writer, openBrowser func(string)) error {
+	flagArgs, posArgs := splitConnectArgs(args)
 
 	fs := flag.NewFlagSet("connect", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -80,7 +76,6 @@ func RunConnectCLI(ctx context.Context, args []string, stdout, stderr io.Writer,
 		openBrowser(st.LocalURL)
 	}
 
-	// Report path upgrade (relay -> direct P2P UDP) once observed.
 	go func() {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
@@ -95,7 +90,7 @@ func RunConnectCLI(ctx context.Context, args []string, stdout, stderr io.Writer,
 				if cur.Path != lastPath || cur.DirectAddr != lastEP {
 					lastPath = cur.Path
 					lastEP = cur.DirectAddr
-					if cur.Path == "direct" && cur.DirectAddr != "" {
+					if cur.Path == pathDirect && cur.DirectAddr != "" {
 						fmt.Fprintf(stdout, "Path:       direct P2P UDP (%s, %dms)\n", cur.DirectAddr, cur.LatencyMs)
 					} else if cur.Relay != "" {
 						fmt.Fprintf(stdout, "Path:       %s (%s, %dms)\n", cur.Path, cur.Relay, cur.LatencyMs)

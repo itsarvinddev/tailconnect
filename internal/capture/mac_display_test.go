@@ -13,7 +13,6 @@ import (
 )
 
 func TestMacDisplayProbe(t *testing.T) {
-	// Synthetic one-request socket, never use a desktop, a helper or a grant.
 	path := filepath.Join(t.TempDir(), "s")
 	server, err := net.Listen("unix", path)
 	if err != nil {

@@ -53,10 +53,9 @@ func parseVDDConfiguredCount(data []byte) (int, error) {
 	return count, nil
 }
 
-// Every configured output must be visible before the global driver count can be
-// changed. Disabled or unidentified outputs are preserved by refusing mutation.
+// MttVDD SETDISPLAYCOUNT sets a global output count rather than adding or removing individual displays, so refuse mutation whenever configured outputs are disabled or missing.
 func safeVDDBase(configured int, s Status) bool {
-	return configured >= 0 && configured < 4 && countVirtual(s) == configured
+	return configured >= 0 && configured < maxVirtualDisplays && countVirtual(s) == configured
 }
 func countVirtual(s Status) int {
 	n := 0
@@ -67,6 +66,8 @@ func countVirtual(s Status) int {
 	}
 	return n
 }
+
+// SETDISPLAYCOUNT renumbers GDI device names (\\.\DISPLAYn), while DISPLAY_DEVICE.DeviceKey remains stable per adapter output slot.
 func displayStableID(d Display) string {
 	if k := strings.TrimSpace(d.stableKey); k != "" {
 		return strings.ToLower(k)
@@ -107,10 +108,7 @@ func addedVDDOutput(before, after Status, base int) (Display, bool) {
 	return added, added.ID != ""
 }
 
-// isVDD identifies MikeTheTech's Virtual Display Driver (MttVDD) specifically
-// so unrelated third-party virtual display drivers (e.g. Parsec) are never
-// misclassified or mutated as MttVDD outputs.
-func isVDD(name, id string) bool {
+func isMttVDD(name, id string) bool {
 	desc := strings.ToLower(strings.TrimSpace(name))
 	devID := strings.ToLower(strings.TrimSpace(id))
 	if strings.Contains(devID, "mttvdd") || strings.Contains(desc, "mttvdd") {

@@ -15,11 +15,6 @@ const TailcatSection = lazy(() =>
 
 type WakeTarget = { id?: string; mac?: string; name: string; online: boolean };
 
-/**
- * Normalizes colon, dash, or Cisco dot-separated MAC addresses to canonical
- * uppercase colon-separated form. Rejects mixed separators so hostnames are
- * never misclassified as MAC addresses.
- */
 export function normalizeWakeMAC(input: string): string | null {
   const trimmed = input.trim();
   if (

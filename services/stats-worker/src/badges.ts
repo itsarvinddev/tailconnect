@@ -9,7 +9,6 @@ export interface ShieldsBadgePayload {
 
 export type BadgeMetric = 'nodes' | 'sessions' | 'p2p' | 'stars' | 'downloads' | 'version';
 
-/** Formats counts cleanly for Shields.io badges (e.g. 940 -> "940", 1700 -> "1.7k"). */
 export function formatCompactCount(value: number): string {
   const safe = Math.max(0, Math.floor(Number.isFinite(value) ? value : 0));
   if (safe < 1_000) return String(safe);
@@ -23,10 +22,6 @@ export function formatCompactCount(value: number): string {
   return `${rounded}M`;
 }
 
-/**
- * Builds a Shields.io Endpoint v1 JSON payload from aggregated zero-PII public stats.
- * Returns null for unsupported badge names so the worker emits HTTP 404.
- */
 export function buildShieldsBadge(
   metric: string,
   stats: PublicStatsResponse,

@@ -4,6 +4,10 @@ import { isMacControlRestricted, macControlLimit } from '../../lib/hostServices'
 
 const SAFE_EXTERNAL_URL_RE = /^https?:\/\//i;
 
+function isLocalLauncherUnavailable(err: unknown): boolean {
+  return !(err instanceof ApiError) || err.status === 404 || err.status === 501;
+}
+
 export async function openExternalWithFallback(
   url: string,
   opts: {
@@ -26,11 +30,9 @@ export async function openExternalWithFallback(
       }
       return;
     } catch (err) {
-      // Never bypass a security/policy rejection (e.g. HTTP 400) with window.open.
-      if (err instanceof ApiError && err.status !== 404 && err.status !== 501) {
+      if (!isLocalLauncherUnavailable(err)) {
         throw err;
       }
-      // Fall back to window.open only when the local launcher endpoint is unavailable.
     }
   }
   opts.openWindow(url);

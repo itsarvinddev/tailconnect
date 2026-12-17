@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Signs /Applications/TailConnect.app locally on macOS with an installed
-# Apple Development or Developer ID Application certificate so macOS TCC
-# Accessibility & Screen Recording permissions match cleanly and persist
-# across future rebuilds (unlike ad-hoc signatures whose CDHash changes).
-#
-# Usage: ./scripts/sign-macos-local.sh [/Applications/TailConnect.app] [identity]
 APP_PATH="${1:-/Applications/TailConnect.app}"
 if [ -z "${1:-}" ] && [ ! -d "$APP_PATH" ] && [ -d /Applications/TailAssist.app ]; then
   APP_PATH=/Applications/TailAssist.app

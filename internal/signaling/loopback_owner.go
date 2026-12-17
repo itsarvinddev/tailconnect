@@ -8,7 +8,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/localowner"
 )
 
-// Install on the dashboard listener only. See package localowner.
 func withLoopbackOwner(previous func(context.Context, net.Conn) context.Context) func(context.Context, net.Conn) context.Context {
 	return localowner.ConnContext(previous)
 }

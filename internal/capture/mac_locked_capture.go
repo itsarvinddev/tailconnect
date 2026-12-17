@@ -12,21 +12,14 @@ import (
 	"time"
 )
 
-// lockedCaptureSeq orders locked_capture commands. The bridge drops a grant
-// that arrives after a command with a higher number, so a grant delayed in
-// transit can never reopen capture behind a later clear. It starts from the
-// clock so that a restarted engine continues above its predecessor, and it
-// stays below 2^53 so every JSON reader keeps it exact.
+const lockedCaptureSeqTimeShift = 10
+
 var lockedCaptureSeq atomic.Int64
 
-func init() { lockedCaptureSeq.Store(time.Now().UnixMilli() << 10) }
+func init() { lockedCaptureSeq.Store(time.Now().UnixMilli() << lockedCaptureSeqTimeShift) }
 
-// MaxMacLockedCaptureTTLMS bounds one locked_capture permission.
 const MaxMacLockedCaptureTTLMS = 15000
 
-// sendMacLockedCapture asks the native GUI capture bridge to treat the app's
-// own locked console session as capturable for ttlMS (0 clears it). It uses
-// the same one-line request, one-line reply, close shape as "keyframe".
 func sendMacLockedCapture(ctx context.Context, socket string, ttlMS int) error {
 	if socket == "" {
 		return errors.New("native macOS capture bridge unavailable")

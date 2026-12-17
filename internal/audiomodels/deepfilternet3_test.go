@@ -77,7 +77,6 @@ func TestInstallVerifyServeAndRemoveDeepFilterNet3Pack(t *testing.T) {
 		t.Fatalf("expected installed status, got %+v", st)
 	}
 
-	// Serve WASM asset and verify exact MIME + immutable cache header.
 	rec := httptest.NewRecorder()
 	mgr.ServeAsset(rec, httptest.NewRequest(http.MethodGet, "/assets/df_bg.wasm", nil), "df_bg.wasm")
 	if rec.Code != http.StatusOK {
@@ -90,7 +89,6 @@ func TestInstallVerifyServeAndRemoveDeepFilterNet3Pack(t *testing.T) {
 		t.Fatalf("ServeAsset(wasm) Cache-Control = %q, want immutable", cc)
 	}
 
-	// Serve model archive without Content-Encoding: gzip so browser never double-inflates.
 	modelRec := httptest.NewRecorder()
 	mgr.ServeAsset(modelRec, httptest.NewRequest(http.MethodGet, "/assets/DeepFilterNet3_onnx.tar.gz", nil), "DeepFilterNet3_onnx.tar.gz")
 	if modelRec.Code != http.StatusOK {
@@ -100,14 +98,12 @@ func TestInstallVerifyServeAndRemoveDeepFilterNet3Pack(t *testing.T) {
 		t.Fatalf("ServeAsset(model) Content-Encoding = %q, want empty", ce)
 	}
 
-	// Reject unknown or path-traversal filenames cleanly.
 	badRec := httptest.NewRecorder()
 	mgr.ServeAsset(badRec, httptest.NewRequest(http.MethodGet, "/assets/../etc/passwd", nil), "../etc/passwd")
 	if badRec.Code != http.StatusNotFound {
 		t.Fatalf("ServeAsset(traversal) = %d, want 404", badRec.Code)
 	}
 
-	// Remove cleans disk cache.
 	removed, err := mgr.Remove()
 	if err != nil {
 		t.Fatalf("Remove() failed: %v", err)

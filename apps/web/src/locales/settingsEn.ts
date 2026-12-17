@@ -1,4 +1,3 @@
-/** Host settings strings, loaded through the shared English dictionary. */
 export const settingsEn = {
   'settings.title': 'Settings',
   'settings.appearance': 'Appearance',

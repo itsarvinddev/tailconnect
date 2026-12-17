@@ -151,12 +151,10 @@ func BenchmarkFileTransfer_WriteAndFinalize_4MB(b *testing.B) {
 		if _, err := mgr.Finalize(tr.ID); err != nil {
 			b.Fatal(err)
 		}
-		// Clean up staged file to keep tempfs tidy across iterations.
 		_, _ = mgr.Cancel(tr.ID)
 	}
 }
 
-// Exercise the short final chunk when the caller asks for a normal-sized block.
 func BenchmarkReadChunkShortTail(b *testing.B) {
 	m, err := NewManager(b.TempDir(), 0)
 	if err != nil {

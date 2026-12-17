@@ -74,9 +74,7 @@ func TestRelayPostsToPeerOnTheTargetSubnet(t *testing.T) {
 
 	relay := &Relay{Peers: func(context.Context) ([]RelayPeer, error) {
 		return []RelayPeer{
-			// Online but on the wrong LAN: must be skipped.
 			{ID: "p-other", Name: "other", URL: "http://198.51.100.9:7443", Online: true, Subnets: []string{"10.9.0.0/24"}},
-			// Offline: must be skipped even though it is on the right LAN.
 			{ID: "p-offline", Name: "offline", URL: "http://198.51.100.10:7443", Online: false, Subnets: []string{"192.168.1.0/24"}},
 			{ID: "p-nas", Name: "nas", URL: srv.URL, Online: true, Subnets: []string{"192.168.1.0/24"}},
 		}, nil

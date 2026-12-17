@@ -2,7 +2,6 @@ import type { TransferRecord } from '@tailassist/protocol';
 import { useCallback, useEffect, useReducer } from 'react';
 import { clipboardOfferReducer, initialClipboardOfferState } from '../clipboardOffer';
 
-/** Tracks the "copied on host" download pill for clipboard-origin transfers. */
 export function useClipboardOffer() {
   const [state, dispatch] = useReducer(clipboardOfferReducer, initialClipboardOfferState);
   const offer = state.offer;

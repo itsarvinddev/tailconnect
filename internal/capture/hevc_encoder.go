@@ -8,15 +8,11 @@ import (
 	"time"
 )
 
-// verifyHEVCEncoder checks actual device initialization rather than trusting
-// ffmpeg's build-time encoder list (which includes GPUs absent from the host).
-// It runs only on an explicit HEVC start, before the live stream is replaced.
+// ffmpeg -encoders reports build-time encoders for GPUs absent from the host, so probe with a single-frame encode.
 func verifyHEVCEncoder(ctx context.Context, ffmpegPath, encoder string) error {
 	return verifyHEVCEncoderProfile(ctx, ffmpegPath, encoder, false)
 }
 
-// verifyHEVCEncoderProfile probes actual hardware HEVC initialization for
-// either 8-bit Main (hdr=false) or 10-bit Main10 PQ (hdr=true).
 func verifyHEVCEncoderProfile(ctx context.Context, ffmpegPath, encoder string, hdr bool) error {
 	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()

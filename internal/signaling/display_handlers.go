@@ -30,8 +30,6 @@ func (s *Server) registerDisplayRoutes() {
 	s.mux.HandleFunc("POST /api/displays/driver/install", s.withLocalAdmin(true, s.handleInstallDisplayDriver))
 }
 
-// Recovery verifies ownership across multiple calls to the display manager.
-// Exclude concurrent changes and capture startups until verification finishes.
 func (s *Server) withDisplayChange(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.displayDriverMu.TryRLock() {
@@ -133,8 +131,6 @@ func (s *Server) handleManagedDisplays(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, status)
 }
 
-// The normal "extend desktop" endpoint must not provide a second way to
-// recover a missing display without consent and output verification.
 func (s *Server) managedDisplayStatus(ctx context.Context, refresh bool) (display.Status, error) {
 	status, err := s.displayManager.Status(ctx)
 	if err != nil || status.Backend != "coregraphics" {

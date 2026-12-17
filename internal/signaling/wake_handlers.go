@@ -5,24 +5,17 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-	"sync"
 
 	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 	"github.com/itsarvinddev/tailconnect/internal/wol"
 )
 
-// wakeRequest is the POST /api/wake body. Every field is optional on the wire;
-// the manager decides whether the combination resolves to a target.
-//
-// The field set is closed on purpose (protocol.DecodeJSON rejects unknown
-// fields), so a client cannot smuggle extra routing hints past the guard.
 type wakeRequest struct {
 	MAC       string `json:"mac"`
 	Broadcast string `json:"broadcast"`
 	Peer      string `json:"peer"`
 }
 
-// wakeResponse is the POST /api/wake success body.
 type wakeResponse struct {
 	OK      bool   `json:"ok"`
 	MAC     string `json:"mac"`
@@ -30,9 +23,6 @@ type wakeResponse struct {
 	Relayed bool   `json:"relayed"`
 }
 
-// wakeTarget is one wakeable device. It is only emitted when a MAC is known:
-// without one there is nothing this host could send, and listing the peer
-// anyway would invite an operator to click a button that cannot work.
 type wakeTarget struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -43,64 +33,40 @@ type wakeTarget struct {
 	Online    bool   `json:"online"`
 }
 
-// wakeTargetsResponse is the GET /api/wake/targets body.
 type wakeTargetsResponse struct {
 	Targets []wakeTarget    `json:"targets"`
 	LAN     []wol.Interface `json:"lan"`
 }
 
-// lanResponse is the GET /api/lan body.
 type lanResponse struct {
 	LAN []wol.Interface `json:"lan"`
 }
 
-// wakeManagers holds the per-server Wake-on-LAN manager.
-//
-// It lives in a side table rather than on Server so this file can ship without
-// touching handler.go: attach the manager right after NewServer, or replace
-// wakeManager with a plain struct field if you would rather wire it through
-// ServerConfig. Either way the handlers below do not change.
-var wakeManagers sync.Map // map[*Server]*wol.Manager
-
-// AttachWakeManager binds a Wake-on-LAN manager to s. A nil manager detaches.
 func (s *Server) AttachWakeManager(m *wol.Manager) {
-	if m == nil {
-		wakeManagers.Delete(s)
+	if s == nil {
 		return
 	}
-	wakeManagers.Store(s, m)
+	s.wakeMgr.Store(m)
 }
 
-// DetachWakeManager removes any manager bound to s. Tests call it on cleanup
-// so a long-running test binary does not accumulate dead servers.
-func (s *Server) DetachWakeManager() { wakeManagers.Delete(s) }
+func (s *Server) DetachWakeManager() {
+	if s == nil {
+		return
+	}
+	s.wakeMgr.Store(nil)
+}
 
 func (s *Server) wakeManager() *wol.Manager {
 	if s == nil {
 		return nil
 	}
-	if m, ok := wakeManagers.Load(s); ok {
-		if manager, ok := m.(*wol.Manager); ok {
-			return manager
-		}
-	}
-	return nil
+	return s.wakeMgr.Load()
 }
 
-// wakeCallerAllowed reports whether r may trigger or inspect a wake, and the
-// actor id to record in the audit trail.
-//
-// Wake is strictly a host capability, so a caller must prove it is the host
-// (loopback, the node's own tailnet address, the node's own login, or an
-// operator-configured HostLogins identity). Relay hops from another machine
-// owned by the same tailnet user satisfy isHostRequest via SelfLogin/HostLogins,
-// while unrelated tailnet users and public Funnel callers are rejected.
 func (s *Server) wakeCallerAllowed(r *http.Request) (bool, string) {
 	return s.isHostRequest(r)
 }
 
-// requireWakeCaller rejects a caller that cannot prove host identity. It writes
-// the 403 and returns false when unauthorized.
 func (s *Server) requireWakeCaller(w http.ResponseWriter, r *http.Request) (string, bool) {
 	allowed, actor := s.wakeCallerAllowed(r)
 	if allowed {
@@ -108,7 +74,6 @@ func (s *Server) requireWakeCaller(w http.ResponseWriter, r *http.Request) (stri
 	}
 	s.recordAudit(r.Context(), "", actor, "wake_denied", map[string]any{
 		"method": r.Method,
-		// Path only: a query string can carry room tokens and PINs.
 		"path":   r.URL.Path,
 		"remote": remoteHost(r.RemoteAddr),
 	})
@@ -117,9 +82,6 @@ func (s *Server) requireWakeCaller(w http.ResponseWriter, r *http.Request) (stri
 	return "", false
 }
 
-// handleWake serves host-only POST /api/wake: it resolves a target, sends the
-// magic packet on this host's LAN when it can, and falls back to relaying
-// through an online peer that is on the target's segment.
 func (s *Server) handleWake(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.requireWakeCaller(w, r)
 	if !ok {
@@ -164,16 +126,12 @@ func (s *Server) handleWake(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleListWakeTargets serves host-only GET /api/wake/targets: every peer
-// with a known MAC, plus this host's own wakeable LAN segments.
 func (s *Server) handleListWakeTargets(w http.ResponseWriter, r *http.Request) {
 	if allowed, _ := s.isHostRequest(r); !allowed {
 		writeError(w, 403, "host_only", "wake target inspection requires host identity")
 		return
 	}
 
-	// Learn (or refresh) peer MAC/subnet data from the machines that own them
-	// without holding s.wakeMu across network probes.
 	s.refreshWakePeers(r.Context())
 
 	mgr := s.wakeManager()
@@ -182,9 +140,6 @@ func (s *Server) handleListWakeTargets(w http.ResponseWriter, r *http.Request) {
 		cached = mgr.Cache.List()
 	}
 
-	// A tailnet that is down, logged out, or simply not configured must not
-	// fail this route: the LAN half of the answer is still useful, and the
-	// cache may already hold every MAC the operator cares about.
 	var peers []tailnet.PeerInfo
 	if s.node != nil {
 		if list, err := s.node.Peers(r.Context()); err == nil {
@@ -205,8 +160,6 @@ func (s *Server) handleListWakeTargets(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleListLAN serves host-only GET /api/lan: this host's wakeable IPv4
-// segments and nothing else.
 func (s *Server) handleListLAN(w http.ResponseWriter, r *http.Request) {
 	if allowed, _ := s.isHostRequest(r); !allowed {
 		writeError(w, 403, "host_only", "LAN inspection requires host identity")
@@ -222,10 +175,6 @@ func (s *Server) handleListLAN(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, lanResponse{LAN: lan})
 }
 
-// mergeWakeTargets joins the live tailnet peer list with the cached wake
-// metadata. A tailnet peer is emitted only when the cache knows its MAC, and
-// a cached entry the tailnet no longer reports is still emitted so an offline
-// device — the one you most want to wake — does not vanish from the list.
 func mergeWakeTargets(peers []tailnet.PeerInfo, cached []wol.PeerInfo) []wakeTarget {
 	cache := wol.NewPeerCache()
 	for _, entry := range cached {

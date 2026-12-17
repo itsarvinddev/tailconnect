@@ -43,21 +43,21 @@ for (address, expected) in [("127.0.0.1:17543", "http://127.0.0.1:17543"), ("0.0
 for invalid in ["evil.example:7443", "127.0.0.1:0", "user@localhost:7443", "localhost:7443/unsafe"] {
     precondition(NativeRuntimeConfiguration(environment: ["TAILASSIST_ADDR": invalid]).dashboardURL == defaults.dashboardURL)
 }
-// Menu construction must not prompt. Both actions target the same panes as
-// the host dashboard, even if the engine is still starting.
 precondition(HostPermission.allCases == [.screenRecording, .accessibility])
 precondition(HostPermission.screenRecording.settingsURL.absoluteString == "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
 precondition(HostPermission.accessibility.settingsURL.absoluteString == "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-// Verify macOS Spaces / Mission Control arrow + fn + numpad classification flags.
 for arrow: UInt16 in [0x7B, 0x7C, 0x7D, 0x7E] {
     let flags = darwinKeyClassificationFlags(for: arrow)
     precondition(flags.contains(.maskNumericPad) && flags.contains(.maskSecondaryFn))
 }
-precondition(darwinKeyClassificationFlags(for: 0x73) == .maskSecondaryFn) // Home
-precondition(darwinKeyClassificationFlags(for: 0x7A) == .maskSecondaryFn) // F1
-precondition(darwinKeyClassificationFlags(for: 0x57) == .maskNumericPad)  // Numpad 5
-precondition(darwinKeyClassificationFlags(for: 0x00).isEmpty)             // A
-// Verify 3-tier VideoToolbox encoder fallback specifications (H.264 & HEVC).
+let keyHome: UInt16 = 0x73
+let keyF1: UInt16 = 0x7A
+let keyNumpad5: UInt16 = 0x57
+let keyA: UInt16 = 0x00
+precondition(darwinKeyClassificationFlags(for: keyHome) == .maskSecondaryFn)
+precondition(darwinKeyClassificationFlags(for: keyF1) == .maskSecondaryFn)
+precondition(darwinKeyClassificationFlags(for: keyNumpad5) == .maskNumericPad)
+precondition(darwinKeyClassificationFlags(for: keyA).isEmpty)
 let hevcTiers = videoToolboxEncoderTiers(isHEVC: true)
 precondition(hevcTiers.count == 3)
 precondition(!hevcTiers[0].isSoftwareFallback && !hevcTiers[1].isSoftwareFallback && hevcTiers[2].isSoftwareFallback)
@@ -72,13 +72,11 @@ precondition(h264Tiers.count == 3)
 precondition((h264Tiers[0].specification?[kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder] as? Bool) == false)
 precondition(h264Tiers[2].specification == nil)
 
-// Verify Privacy Screen local Ctrl+Option+Cmd+Escape matcher ignores remote-injected keys.
 precondition(PrivacyScreenController.isLocalEscapeShortcut(keyCode: 0x35, modifierFlags: [.control, .option, .command], eventSourceUserData: 0))
 precondition(!PrivacyScreenController.isLocalEscapeShortcut(keyCode: 0x35, modifierFlags: [.control, .option, .command], eventSourceUserData: LocalMouseTracker.injectedEventTag))
 precondition(!PrivacyScreenController.isLocalEscapeShortcut(keyCode: 0x35, modifierFlags: [.option, .command], eventSourceUserData: 0))
 precondition(!PrivacyScreenController.isLocalEscapeShortcut(keyCode: 0x00, modifierFlags: [.control, .option, .command], eventSourceUserData: 0))
 
-// Verify OverlayBridgeCommand decodes both "cmd" and "kind" privacy_screen messages.
 let testDecoder = JSONDecoder()
 if let psCmd = try? testDecoder.decode(OverlayBridgeCommand.self, from: Data("{\"cmd\":\"privacy_screen\",\"enabled\":true}".utf8)) {
     precondition(psCmd.commandName == "privacy_screen" && psCmd.enabled == true)

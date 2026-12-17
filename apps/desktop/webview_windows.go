@@ -12,11 +12,51 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Use the binding's pure Go loader and reference-counted callback bridge.
-// Its higher-level edge package initializes COM and locks the startup thread
-// at import time, which would also affect the engine. The slots below are
-// from the immutable Win32 WebView2.h interfaces (including IUnknown).
+// go-webview2 pkg/edge locks the OS thread and initializes COM in init(), which would affect the engine process, so call the immutable WebView2.h COM vtables directly via combridge/webviewloader.
 type webObject struct{ vtable *[61]uintptr }
+
+const (
+	slotEnvCreateController                         = 3
+	slotControllerPutIsVisible                      = 4
+	slotControllerPutBounds                         = 6
+	slotControllerMoveFocus                         = 12
+	slotControllerNotifyParentWindowPositionChanged = 23
+	slotControllerClose                             = 24
+	slotControllerGetCoreWebView2                   = 25
+	slotController2PutDefaultBackgroundColor        = 27
+	slotViewGetSettings                             = 3
+	slotViewNavigate                                = 5
+	slotViewAddNavigationStarting                   = 7
+	slotViewAddPermissionRequested                  = 23
+	slotViewAddScriptToExecuteOnDocumentCreated     = 27
+	slotViewAddWebMessageReceived                   = 34
+	slotViewAddNewWindowRequested                   = 44
+	slotViewAddDocumentTitleChanged                 = 46
+	slotViewGetDocumentTitle                        = 48
+	slotViewAddContainsFullScreenElementChanged     = 52
+	slotViewGetContainsFullScreenElement            = 54
+	slotViewAddWindowCloseRequested                 = 59
+	slotSettingsPutIsStatusBarEnabled               = 10
+	slotSettingsPutAreDevToolsEnabled               = 12
+	slotSettingsPutAreBrowserAcceleratorKeysEnabled = 24
+	slotSettingsPutIsPasswordAutosaveEnabled        = 26
+	slotSettingsPutIsGeneralAutofillEnabled         = 28
+	slotSettingsPutIsPinchZoomEnabled               = 30
+	slotSettingsPutIsSwipeNavigationEnabled         = 32
+	slotNavArgsGetURI                               = 3
+	slotNavArgsPutCancel                            = 8
+	slotNewWinArgsGetURI                            = 3
+	slotNewWinArgsPutHandled                        = 6
+	slotPermArgsGetURI                              = 3
+	slotPermArgsGetKind                             = 4
+	slotPermArgsPutState                            = 7
+	slotMsgArgsGetSource                            = 3
+	slotMsgArgsGetWebMessageAsJSON                  = 4
+
+	moveFocusProgrammatic = 0
+	permissionStateAllow  = 1
+	permissionStateDeny   = 2
+)
 
 //go:uintptrescapes
 func (o *webObject) call(slot int, args ...uintptr) bool {
@@ -46,8 +86,6 @@ func (o *webObject) stringAt(slot int) string {
 	return windows.UTF16PtrToString(text)
 }
 
-// WebView2 holds a COM reference from registration through controller.Close.
-// Complete handlers receive an HRESULT and result, events a sender and args.
 type controllerCreated func(uintptr, *webObject)
 type scriptInstalled func(uintptr, *uint16)
 type navigationStarting func(*webObject)
@@ -65,6 +103,7 @@ func registerEvent[T ~func(*webObject)](iid string) {
 	})
 }
 
+// WebView2 COM event registration AddRefs the callback until controller.Close, so releasing Go's initial reference immediately is safe.
 func subscribe[T ~func(*webObject)](view *webObject, slot int, handler T) bool {
 	callback := combridge.New(handler)
 	defer callback.Close()
@@ -89,7 +128,7 @@ func (h *hostWindow) createWebView(profile string) bool {
 	registerEvent[messageReceived]("{57213F19-00E6-49FA-8E07-898EA01ECBD2}")
 	registerEvent[closeRequested]("{5C19E9E0-092F-486B-AFFA-CA8231913039}")
 
-	// Cover the interval before ICoreWebView2Controller2 is available.
+	// Set the WebView2 default background before environment creation to avoid a white flash before ICoreWebView2Controller2 is ready.
 	_ = os.Setenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", fmt.Sprintf("FF%06X", h.theme.RGB))
 	return webviewloader.CreateCoreWebView2EnvironmentWithOptions(h, webviewloader.WithUserDataFolder(profile)) == nil
 }
@@ -101,7 +140,7 @@ func (h *hostWindow) requestClose() {
 func (h *hostWindow) EnvironmentCompleted(hr webviewloader.HRESULT, env *webviewloader.ICoreWebView2Environment) webviewloader.HRESULT {
 	callback := combridge.New[controllerCreated](h.onController)
 	defer callback.Close()
-	if hr < 0 || env == nil || !(*webObject)(unsafe.Pointer(env)).call(3, h.hwnd, callback.Ref()) { // CreateCoreWebView2Controller
+	if hr < 0 || env == nil || !(*webObject)(unsafe.Pointer(env)).call(slotEnvCreateController, h.hwnd, callback.Ref()) {
 		h.requestClose()
 	}
 	return 0
@@ -114,24 +153,31 @@ func (h *hostWindow) onController(hr uintptr, controller *webObject) {
 	}
 	controller.unknown().AddRef()
 	h.controller = controller
-	if !controller.call(25, uintptr(unsafe.Pointer(&h.view))) || h.view == nil || !h.configureWebView() {
+	if !controller.call(slotControllerGetCoreWebView2, uintptr(unsafe.Pointer(&h.view))) || h.view == nil || !h.configureWebView() {
 		h.requestClose()
 		return
 	}
 	h.resizeWebView(false)
-	// The script registration itself is asynchronous. Navigate only after it
-	// completes, so even the initial document reports the correct caption.
+	// WebView2 AddScriptToExecuteOnDocumentCreated is asynchronous, so wait for its completion callback before Navigate so the initial document receives themeScript.
 	callback := combridge.New[scriptInstalled](func(hr uintptr, _ *uint16) {
-		if int32(hr) < 0 || !h.view.call(5, uintptr(unsafe.Pointer(winString(h.request.URL)))) {
+		if int32(hr) < 0 || !h.view.call(slotViewNavigate, uintptr(unsafe.Pointer(winString(h.request.URL)))) {
 			h.requestClose()
 			return
 		}
 		h.show()
 	})
 	defer callback.Close()
-	if !h.view.call(27, uintptr(unsafe.Pointer(winString(themeScript))), callback.Ref()) {
+	if !h.view.call(slotViewAddScriptToExecuteOnDocumentCreated, uintptr(unsafe.Pointer(winString(themeScript))), callback.Ref()) {
 		h.requestClose()
 	}
+}
+
+// WebView2 passes COREWEBVIEW2_COLOR by value as packed little-endian {A, R, G, B} bytes.
+func (theme windowTheme) webViewColor(alpha byte) uintptr {
+	r := (theme.RGB >> 16) & 0xff
+	g := (theme.RGB >> 8) & 0xff
+	b := theme.RGB & 0xff
+	return uintptr(alpha) | uintptr(r)<<8 | uintptr(g)<<16 | uintptr(b)<<24
 }
 
 func (h *hostWindow) configureWebView() bool {
@@ -140,15 +186,12 @@ func (h *hostWindow) configureWebView() bool {
 		return false
 	}
 	defer controller2.unknown().Release()
-	// COREWEBVIEW2_COLOR is passed by value as four bytes A,R,G,B.
-	if !controller2.call(27, 0xff|uintptr(h.theme.colorRef())<<8) {
+	if !controller2.call(slotController2PutDefaultBackgroundColor, h.theme.webViewColor(0xff)) {
 		return false
 	}
 	return h.configureWebViewSettings()
 }
 
-// setTransparentBackground toggles WebView2's alpha channel to 0 so a native
-// D3D11 DXGI FLIP_DISCARD viewer plane can render directly beneath the UI dock.
 func (h *hostWindow) setTransparentBackground(transparent bool) {
 	if h.controller == nil {
 		return
@@ -160,15 +203,14 @@ func (h *hostWindow) setTransparentBackground(transparent bool) {
 	defer controller2.unknown().Release()
 	var color uintptr
 	if !transparent {
-		color = 0xff | uintptr(h.theme.colorRef())<<8
+		color = h.theme.webViewColor(0xff)
 	}
-	controller2.call(27, color)
+	controller2.call(slotController2PutDefaultBackgroundColor, color)
 }
 
 func (h *hostWindow) configureWebViewSettings() bool {
-
 	var settings *webObject
-	if !h.view.call(3, uintptr(unsafe.Pointer(&settings))) || settings == nil {
+	if !h.view.call(slotViewGetSettings, uintptr(unsafe.Pointer(&settings))) || settings == nil {
 		return false
 	}
 	defer settings.unknown().Release()
@@ -181,31 +223,30 @@ func (h *hostWindow) configureWebViewSettings() bool {
 	if os.Getenv("TAILASSIST_DEVTOOLS") == "1" {
 		devTools = 1
 	}
-	if !settings6.call(10, 0) || // IsStatusBarEnabled
-		!settings6.call(12, devTools) || // AreDevToolsEnabled
-		!settings6.call(24, 0) || // AreBrowserAcceleratorKeysEnabled
-		!settings6.call(26, 0) || // IsPasswordAutosaveEnabled
-		!settings6.call(28, 0) || // IsGeneralAutofillEnabled
-		!settings6.call(30, 0) || // IsPinchZoomEnabled
-		!settings6.call(32, 0) { // IsSwipeNavigationEnabled
+	if !settings6.call(slotSettingsPutIsStatusBarEnabled, 0) ||
+		!settings6.call(slotSettingsPutAreDevToolsEnabled, devTools) ||
+		!settings6.call(slotSettingsPutAreBrowserAcceleratorKeysEnabled, 0) ||
+		!settings6.call(slotSettingsPutIsPasswordAutosaveEnabled, 0) ||
+		!settings6.call(slotSettingsPutIsGeneralAutofillEnabled, 0) ||
+		!settings6.call(slotSettingsPutIsPinchZoomEnabled, 0) ||
+		!settings6.call(slotSettingsPutIsSwipeNavigationEnabled, 0) {
 		return false
 	}
-	// Keep keyboard zoom and the default text-field context menu.
-	return subscribe(h.view, 7, navigationStarting(h.onNavigate)) &&
-		subscribe(h.view, 44, newWindowRequested(h.onPopup)) &&
-		subscribe(h.view, 23, permissionRequested(h.onPermission)) &&
-		subscribe(h.view, 46, titleChanged(h.onTitle)) &&
-		subscribe(h.view, 52, fullscreenChanged(h.onFullscreen)) &&
-		subscribe(h.view, 34, messageReceived(h.onMessage)) &&
-		subscribe(h.view, 59, closeRequested(func(*webObject) { h.requestClose() }))
+	return subscribe(h.view, slotViewAddNavigationStarting, navigationStarting(h.onNavigate)) &&
+		subscribe(h.view, slotViewAddNewWindowRequested, newWindowRequested(h.onPopup)) &&
+		subscribe(h.view, slotViewAddPermissionRequested, permissionRequested(h.onPermission)) &&
+		subscribe(h.view, slotViewAddDocumentTitleChanged, titleChanged(h.onTitle)) &&
+		subscribe(h.view, slotViewAddContainsFullScreenElementChanged, fullscreenChanged(h.onFullscreen)) &&
+		subscribe(h.view, slotViewAddWebMessageReceived, messageReceived(h.onMessage)) &&
+		subscribe(h.view, slotViewAddWindowCloseRequested, closeRequested(func(*webObject) { h.requestClose() }))
 }
 
 func (h *hostWindow) onNavigate(args *webObject) {
-	dest, target := windowRoute(h.request.Origin, args.stringAt(3), false)
+	dest, target := windowRoute(h.request.Origin, args.stringAt(slotNavArgsGetURI), false)
 	if dest == currentWindow {
 		return
 	}
-	if !args.call(8, 1) { // Cancel
+	if !args.call(slotNavArgsPutCancel, 1) {
 		h.requestClose()
 		return
 	}
@@ -215,11 +256,11 @@ func (h *hostWindow) onNavigate(args *webObject) {
 }
 
 func (h *hostWindow) onPopup(args *webObject) {
-	if !args.call(6, 1) { // Handled, including refused schemes
+	if !args.call(slotNewWinArgsPutHandled, 1) {
 		h.requestClose()
 		return
 	}
-	dest, target := windowRoute(h.request.Origin, args.stringAt(3), true)
+	dest, target := windowRoute(h.request.Origin, args.stringAt(slotNewWinArgsGetURI), true)
 	switch dest {
 	case newViewer:
 		go openWindowsWindow(viewerWindow, target)
@@ -230,16 +271,15 @@ func (h *hostWindow) onPopup(args *webObject) {
 
 func (h *hostWindow) onPermission(args *webObject) {
 	var kind uint32
-	const allow, deny = 1, 2
-	state := uintptr(deny)
-	if args.call(4, uintptr(unsafe.Pointer(&kind))) && allowWindowPermission(h.request.Origin, args.stringAt(3), kind) {
-		state = allow
+	state := uintptr(permissionStateDeny)
+	if args.call(slotPermArgsGetKind, uintptr(unsafe.Pointer(&kind))) && allowWindowPermission(h.request.Origin, args.stringAt(slotPermArgsGetURI), kind) {
+		state = permissionStateAllow
 	}
-	args.call(7, state) // PermissionRequestedEventArgs.State
+	args.call(slotPermArgsPutState, state)
 }
 
 func (h *hostWindow) onTitle(*webObject) {
-	title := h.view.stringAt(48)
+	title := h.view.stringAt(slotViewGetDocumentTitle)
 	if title == "" {
 		title = "TailConnect"
 	}
@@ -248,16 +288,16 @@ func (h *hostWindow) onTitle(*webObject) {
 
 func (h *hostWindow) onFullscreen(*webObject) {
 	var fullscreen int32
-	if h.view.call(54, uintptr(unsafe.Pointer(&fullscreen))) {
+	if h.view.call(slotViewGetContainsFullScreenElement, uintptr(unsafe.Pointer(&fullscreen))) {
 		h.setFullscreen(fullscreen != 0)
 	}
 }
 
 func (h *hostWindow) onMessage(args *webObject) {
-	if !sameWindowOrigin(h.request.Origin, args.stringAt(3)) {
+	if !sameWindowOrigin(h.request.Origin, args.stringAt(slotMsgArgsGetSource)) {
 		return
 	}
-	raw := args.stringAt(4)
+	raw := args.stringAt(slotMsgArgsGetWebMessageAsJSON)
 	switch parseWindowCommand(raw) {
 	case windowCommandFocus:
 		h.bringToFront()
@@ -295,25 +335,24 @@ func (h *hostWindow) resizeWebView(minimized bool) {
 		return
 	}
 	if minimized {
-		c.call(4, 0) // IsVisible
+		c.call(slotControllerPutIsVisible, 0)
 		return
 	}
 	var bounds windowRect
 	getClientRect.Call(h.hwnd, uintptr(unsafe.Pointer(&bounds)))
-	// put_Bounds takes RECT by value. Windows ARM64 passes 16 bytes in
-	// two registers, Windows x64 passes a pointer to a copy.
+	// Windows ARM64 passes the 16-byte RECT to put_Bounds in two registers whereas x64 passes a pointer.
 	if runtime.GOARCH == "arm64" {
 		words := *(*[2]uintptr)(unsafe.Pointer(&bounds))
-		c.call(6, words[0], words[1])
+		c.call(slotControllerPutBounds, words[0], words[1])
 	} else {
-		c.call(6, uintptr(unsafe.Pointer(&bounds)))
+		c.call(slotControllerPutBounds, uintptr(unsafe.Pointer(&bounds)))
 	}
-	c.call(4, 1)
+	c.call(slotControllerPutIsVisible, 1)
 }
 
 func (h *hostWindow) focusWebView() {
 	if h.controller != nil {
-		h.controller.call(12, 0) // MoveFocus(PROGRAMMATIC)
+		h.controller.call(slotControllerMoveFocus, moveFocusProgrammatic)
 	}
 }
 
@@ -321,7 +360,7 @@ func (h *hostWindow) closeWebView() {
 	if h.controller != nil {
 		c := h.controller
 		h.controller = nil
-		c.call(24) // Close releases event subscriptions
+		c.call(slotControllerClose)
 		c.unknown().Release()
 	}
 	if h.view != nil {

@@ -11,7 +11,6 @@ import (
 	"strings"
 )
 
-// NoopReporter discards all telemetry events cleanly.
 type NoopReporter struct{}
 
 func (NoopReporter) Name() string                        { return "noop" }
@@ -19,22 +18,18 @@ func (NoopReporter) Endpoint() string                    { return "" }
 func (NoopReporter) Report(context.Context, Event) error { return nil }
 func (NoopReporter) Close() error                        { return nil }
 
-// WorkerReporter posts validated anonymous events to the self-hosted
-// Cloudflare Worker + D1 collector (POST /v1/event).
 type WorkerReporter struct {
 	endpoint   string
 	userAgent  string
 	httpClient *http.Client
 }
 
-// WorkerReporterConfig configures WorkerReporter.
 type WorkerReporterConfig struct {
 	Endpoint   string
 	AppVersion string
 	HTTPClient *http.Client
 }
 
-// NewWorkerReporter constructs a primary Cloudflare Worker telemetry reporter.
 func NewWorkerReporter(cfg WorkerReporterConfig) *WorkerReporter {
 	endpoint := strings.TrimSpace(cfg.Endpoint)
 	if endpoint == "" {
@@ -55,7 +50,6 @@ func (r *WorkerReporter) Name() string     { return "worker" }
 func (r *WorkerReporter) Endpoint() string { return r.endpoint }
 func (r *WorkerReporter) Close() error     { return nil }
 
-// Report validates ev and submits it as compact JSON to POST /v1/event.
 func (r *WorkerReporter) Report(ctx context.Context, ev Event) error {
 	if err := ev.Validate(); err != nil {
 		return fmt.Errorf("invalid telemetry event: %w", err)
@@ -87,11 +81,6 @@ func (r *WorkerReporter) Report(ctx context.Context, ev Event) error {
 	return nil
 }
 
-// PostHogReporter is an optional anonymous PostHog adapter that posts directly
-// to PostHog's /capture/ endpoint with $process_person_profile=false and
-// $geoip_disable=true so no person profiles or GeoIP lookups are ever created.
-// For full IP suppression, also enable "Discard client IP data" in the PostHog
-// project settings and keep any read key (phx_...) server-side behind the Worker.
 type PostHogReporter struct {
 	apiKey     string
 	endpoint   string
@@ -99,7 +88,6 @@ type PostHogReporter struct {
 	httpClient *http.Client
 }
 
-// PostHogReporterConfig configures PostHogReporter.
 type PostHogReporterConfig struct {
 	APIKey     string
 	Host       string
@@ -107,7 +95,6 @@ type PostHogReporterConfig struct {
 	HTTPClient *http.Client
 }
 
-// NewPostHogReporter builds an anonymous-only PostHog reporter.
 func NewPostHogReporter(cfg PostHogReporterConfig) (*PostHogReporter, error) {
 	key := strings.TrimSpace(cfg.APIKey)
 	if key == "" {
@@ -144,8 +131,6 @@ type postHogCapturePayload struct {
 	Properties map[string]any `json:"properties"`
 }
 
-// Report sends an anonymous event to PostHog /capture/ with person profiles
-// and GeoIP explicitly disabled.
 func (r *PostHogReporter) Report(ctx context.Context, ev Event) error {
 	if err := ev.Validate(); err != nil {
 		return fmt.Errorf("invalid telemetry event: %w", err)
@@ -203,12 +188,10 @@ func (r *PostHogReporter) Report(ctx context.Context, ev Event) error {
 	return nil
 }
 
-// MultiReporter fans out events to multiple reporters (e.g. Worker + PostHog hybrid mode).
 type MultiReporter struct {
 	reporters []Reporter
 }
 
-// NewMultiReporter creates a composite reporter ignoring nil entries.
 func NewMultiReporter(reporters ...Reporter) *MultiReporter {
 	out := make([]Reporter, 0, len(reporters))
 	for _, rep := range reporters {

@@ -2,47 +2,23 @@ import type { InputEvent, MouseButton } from '@tailassist/protocol';
 import { ACCEL_DRAG_MAX_GAIN, fingerSpeed, trackpadGain } from './pointerAccel';
 import { type Point, toNormalizedPoint } from './zoom';
 
-/**
- * Touch gesture engine for the remote-screen stage.
- *
- * Two pointer modes, persisted by the caller:
- *  - `trackpad`: one finger moves a local cursor relatively (like a laptop
- *    trackpad); tap = left click, long-press = drag, two-finger tap = right click.
- *  - `direct`: the remote pointer jumps to wherever the finger lands.
- *
- * In both modes two fingers either pinch-zoom or scroll, and three fingers pan
- * a zoomed picture. The engine owns no DOM: the React layer feeds it raw
- * `TouchEvent`s and receives normalized HID events plus zoom/pan requests.
- */
-
 export type TouchMode = 'trackpad' | 'direct';
 
 export interface TouchCursorState {
-  /** Normalized remote coordinates in [0, 1]. */
   x: number;
   y: number;
-  /** True while a drag (button held) is in progress. */
   pressed: boolean;
 }
 
 export interface TouchControllerOptions {
-  /** Sends a HID event to the host (already permission-gated by the caller). */
   send: (ev: InputEvent) => void;
-  /** Client rect of the painted remote picture (zoom-aware). */
   getContentRect: () => DOMRect;
-  /** Client rect of the clipping stage, used for edge auto-pan. */
   getStageRect: () => DOMRect;
-  /** Current zoom scale; edge auto-pan only runs when zoomed in. */
   getScale: () => number;
-  /** Multiplicative zoom request: `factor` applied around `anchor` → `target`. */
   onZoom: (factor: number, anchor: Point, target: Point) => void;
-  /** Client-space pan request. */
   onPan: (dx: number, dy: number) => void;
-  /** Fired whenever the local cursor moves or changes pressed state. */
   onCursor: (cursor: TouchCursorState) => void;
-  /** Latched modifiers from the on-screen key bar. */
   getModifiers: () => string[];
-  /** Host display size in pixels, used to scale trackpad acceleration. */
   getHostSize?: () => { width: number; height: number } | null;
   mode?: TouchMode;
   displayId?: string;
@@ -118,7 +94,6 @@ export class TouchController {
     return this.cursor;
   }
 
-  /** Jumps the local cursor (used when switching modes or after a zoom reset). */
   setCursor(x: number, y: number): void {
     this.cursor = { ...this.cursor, x: clamp01(x), y: clamp01(y) };
     this.opts.onCursor(this.cursor);
@@ -143,7 +118,6 @@ export class TouchController {
     this.clearLongPress();
 
     if (count === 2) {
-      // A second finger cancels any in-flight drag or long-press.
       this.endDrag();
       this.gesture = 'two-pending';
       this.twoFingerStart = now();
@@ -215,7 +189,6 @@ export class TouchController {
           this.opts.onZoom(currentSpread / this.lastSpread, this.lastMid, mid);
         }
       } else if (this.gesture === 'scroll') {
-        // Fingers moving up scroll the remote content down, matching a wheel.
         const dx = (this.lastMid.x - mid.x) * WHEEL_GAIN;
         const dy = (this.lastMid.y - mid.y) * WHEEL_GAIN;
         if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) {
@@ -242,8 +215,6 @@ export class TouchController {
 
   handleTouchEnd(event: TouchEvent): void {
     if (event.touches.length > 0) {
-      // A finger lifted mid-gesture: ignore the rest until the next touchstart
-      // so the picture never jumps.
       this.clearLongPress();
       this.endDrag();
       this.gesture = 'none';
@@ -273,7 +244,6 @@ export class TouchController {
     this.gesture = 'none';
   }
 
-  /** Releases any held button and tells the host to drop every held key. */
   releaseAll(): void {
     this.clearLongPress();
     this.endDrag();
@@ -281,13 +251,11 @@ export class TouchController {
     this.opts.send({ kind: 'release_all' });
   }
 
-  /** Click at the current cursor position (used by the on-screen mouse dock). */
   click(button: MouseButton): void {
     this.press(button, true);
     this.press(button, false);
   }
 
-  /** Presses or releases a button at the current cursor position. */
   press(button: MouseButton, pressed: boolean): void {
     this.cursor = { ...this.cursor, pressed };
     this.opts.onCursor(this.cursor);
@@ -302,7 +270,6 @@ export class TouchController {
     });
   }
 
-  /** Scrolls by a client-space delta (used by the dock's virtual wheel). */
   scroll(dx: number, dy: number): void {
     if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
     this.opts.send({
@@ -318,8 +285,6 @@ export class TouchController {
     this.endDrag();
     this.gesture = 'none';
   }
-
-  // ── internals ────────────────────────────────────────────────────────────
 
   private moveCursorTo(point: Point): void {
     const rect = this.opts.getContentRect();
@@ -357,10 +322,6 @@ export class TouchController {
     });
   }
 
-  /**
-   * In trackpad mode the cursor can leave the visible area once zoomed in, so
-   * pushing it against a stage edge pans the picture to reveal more.
-   */
   private autoPanAtEdges(): void {
     if (this.mode !== 'trackpad' || this.opts.getScale() <= 1.01) return;
 

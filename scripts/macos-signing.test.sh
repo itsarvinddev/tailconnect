@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run on any platform. All Apple commands here are fixtures. No keys or network required.
 set -euo pipefail
 if [ "$#" = 0 ]; then
   for scenario in cross-build local profile account api-key; do

@@ -55,7 +55,6 @@ func TestLocalShareQualityFollowsUplinkAndSharerPreset(t *testing.T) {
 	if !apply || profile.Name != rtc.Profile4K60.Name || profile.TargetFPS != 60 {
 		t.Fatalf("clean direct uplink: %+v apply=%v", profile, apply)
 	}
-	// A failed tune is retried on the next step.
 	if _, apply = q.decide(direct, now.Add(3*time.Second)); !apply {
 		t.Fatal("an unapplied rung must be retried")
 	}
@@ -64,8 +63,8 @@ func TestLocalShareQualityFollowsUplinkAndSharerPreset(t *testing.T) {
 		t.Fatal("a steady rung must not be re-applied")
 	}
 
-	// Loss the host reports lowers the rung at once, and expires when stale.
-	q.noteReceiverReport(26, now.Add(8*time.Second)) // ~10 %
+	const tenPercentFractionLost = 26
+	q.noteReceiverReport(tenPercentFractionLost, now.Add(8*time.Second))
 	profile, apply = q.decide(direct, now.Add(9*time.Second))
 	if !apply || profile.Name != rtc.ProfileStaticClarity.Name {
 		t.Fatalf("10%% loss: %+v apply=%v", profile, apply)
@@ -79,7 +78,6 @@ func TestLocalShareQualityFollowsUplinkAndSharerPreset(t *testing.T) {
 		t.Fatalf("recovered uplink: %+v apply=%v", profile, apply)
 	}
 
-	// The sharer's preset is honored on a direct path and bounded on a relay.
 	q = newLocalShareQuality(120)
 	q.decide(direct, now)
 	if got := q.setOverride("ultra", now.Add(time.Second)); got != "ultra" {
@@ -95,7 +93,6 @@ func TestLocalShareQualityFollowsUplinkAndSharerPreset(t *testing.T) {
 		t.Fatalf("snapshot: %+v", snap)
 	}
 
-	// The ladder never exceeds the capture rate the sharer asked for.
 	q = newLocalShareQuality(30)
 	if profile, _ = q.decide(direct, now); profile.TargetFPS != 30 {
 		t.Fatalf("fps must stay within the requested 30, got %d", profile.TargetFPS)
@@ -116,8 +113,6 @@ func TestTuneLiveCaptureNeverRestartsACapture(t *testing.T) {
 	}
 }
 
-// The preset a viewer picked is what every viewer is told, it survives the
-// viewer's reconnect, and it ends with the room.
 func TestRoomPresetIsReportedAndSurvivesReconnect(t *testing.T) {
 	s, _ := newAdaptiveServer(t)
 	s.stopAdaptiveLoop()
@@ -133,13 +128,11 @@ func TestRoomPresetIsReportedAndSurvivesReconnect(t *testing.T) {
 	if applied := s.applyManualQualityOverride(room.ID, "ultra", now); applied != "ultra" {
 		t.Fatalf("applied %q", applied)
 	}
-	// The per-peer network guess must not mask the rung that was applied.
 	got := s.viewerQualityStats(room.ID, rtc.QualityStats{QualityProfile: "1080p_30", TargetFPS: 30})
 	if got.QualityOverride != "ultra" || got.QualityProfile != rtc.ProfileUltra120.Name || got.TargetFPS != 120 || got.QualityBounded {
 		t.Fatalf("stats must report the applied preset: %+v", got)
 	}
 
-	// On a relay the preset is kept but reported as bounded.
 	relayed := []rtc.QualityStats{{PeerID: "p_viewer", RTTMillis: 40, RelayedViaDERP: true}}
 	s.decideAdaptiveWithRefresh(room.ID, relayed, rtc.RefreshHz60, now.Add(5*time.Second))
 	got = s.viewerQualityStats(room.ID, rtc.QualityStats{})
@@ -147,13 +140,11 @@ func TestRoomPresetIsReportedAndSurvivesReconnect(t *testing.T) {
 		t.Fatalf("bounded preset: %+v", got)
 	}
 
-	// No viewer is connected (a reconnect in progress): the preset stays.
 	s.noteViewerRefresh(room.ID, "p_viewer", rtc.RefreshHz120)
 	s.pruneAdaptiveState(map[string]struct{}{})
 	if _, override, _, ok := s.roomQualityState(room.ID); !ok || override != "ultra" {
 		t.Fatalf("preset lost across reconnect: %q ok=%v", override, ok)
 	}
-	// Automatic rooms and closed rooms are still pruned.
 	s.decideAdaptive("gone", relayed, now)
 	s.applyManualQualityOverride("closed", "high", now)
 	s.pruneAdaptiveState(map[string]struct{}{})
@@ -165,8 +156,6 @@ func TestRoomPresetIsReportedAndSurvivesReconnect(t *testing.T) {
 	}
 }
 
-// A browser publisher that (re)starts after the last rung change must still be
-// told the rung in force, so the rung is repeated on an interval.
 func TestPublisherRungIsRepeated(t *testing.T) {
 	s, _ := newAdaptiveServer(t)
 	s.stopAdaptiveLoop()

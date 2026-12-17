@@ -37,19 +37,16 @@ func TestThrottledNotifierDeduplicatesAndSanitizes(t *testing.T) {
 		t.Fatalf("unexpected sanitized message: %+v", spy.last)
 	}
 
-	// Same key within throttle window is suppressed.
 	_ = n.Notify(context.Background(), Message{Title: "Guest Knock", Body: "dup", Key: "knock:rm1:p1"})
 	if spy.count.Load() != 1 {
 		t.Fatalf("expected duplicate suppressed, got count=%d", spy.count.Load())
 	}
 
-	// Distinct key goes through immediately.
 	_ = n.Notify(context.Background(), Message{Title: "File Offer", Body: "report.pdf", Key: "file:tr1"})
 	if spy.count.Load() != 2 {
 		t.Fatalf("expected distinct key delivered, got count=%d", spy.count.Load())
 	}
 
-	// After window expires, original key can fire again.
 	time.Sleep(60 * time.Millisecond)
 	_ = n.Notify(context.Background(), Message{Title: "Guest Knock", Body: "retry", Key: "knock:rm1:p1"})
 	if spy.count.Load() != 3 {

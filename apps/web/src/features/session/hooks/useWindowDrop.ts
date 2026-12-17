@@ -14,7 +14,6 @@ import {
 } from '../../../lib/windowDrop';
 
 export interface UseWindowDropOptions {
-  /** The viewer controls the host's own shared screen and the host offers "window". */
   enabled: boolean;
   roomId: string;
   participantId: string;
@@ -26,17 +25,12 @@ export interface UseWindowDropOptions {
 }
 
 export interface WindowDropBadge {
-  /** Stage-relative position of the drag pointer. */
   left: number;
   top: number;
   kind: 'app' | 'desktop';
   label: string;
 }
 
-/**
- * While files are dragged over the host screen, moves the host pointer with the
- * drag and asks the host what a drop would land on.
- */
 export function useWindowDrop({
   enabled,
   roomId,
@@ -125,7 +119,6 @@ export function useWindowDrop({
       const now = performance.now();
       if (takeMoveSlot(tracker, now)) {
         sendHID({ kind: 'mouse_move', display_id: 'display-0', x: point.x, y: point.y });
-        // The badge lives inside the video surface, below any pinned controls.
         const surface = e.currentTarget.getBoundingClientRect();
         const pos = { left: e.clientX - surface.left, top: e.clientY - surface.top };
         posRef.current = pos;
@@ -146,10 +139,6 @@ export function useWindowDrop({
     [enabled, hostPoint, sendHID, runProbe],
   );
 
-  /**
-   * Decides a drop outside the zone pills at (clientX, clientY), probing once
-   * more when the last result is missing or stale. Resets the drag state.
-   */
   const resolveDrop = useCallback(
     async (clientX: number, clientY: number): Promise<WindowDropChoice> => {
       const point = hostPoint(clientX, clientY) ?? pointRef.current ?? { x: 0, y: 0 };

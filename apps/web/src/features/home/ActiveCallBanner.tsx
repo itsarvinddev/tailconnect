@@ -19,11 +19,6 @@ function Status({ on, icon, label }: { on: boolean; icon: ReactNode; label: stri
   );
 }
 
-/**
- * Shown on the dashboard while a call or Remote Access session runs in its own
- * window: what is live (mic, camera, share) and a way back to it. A window
- * still connecting or waiting to be let in shows as connecting.
- */
 export function ActiveCallBanner({
   sessions,
   onReturn,

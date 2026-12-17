@@ -83,7 +83,6 @@ func TestClipboardAudienceSeparatesLiveAndSuccessiveControlPairs(t *testing.T) {
 	if bytes.Contains(encoded, []byte("AuthorizedRecipients")) || bytes.Contains(encoded, []byte("authorized_recipients")) {
 		t.Fatal("private audience leaked onto clipboard wire")
 	}
-	// A later C/D control session must not inherit A/B history from this room.
 	s.setRoomScreenShare(context.Background(), room.ID, c.ID, true, true)
 	if err := s.setPeerControlGrant(context.Background(), room.ID, c.ID, d.ID, true); err != nil {
 		t.Fatal(err)
@@ -107,7 +106,6 @@ func TestClipboardAudienceSeparatesLiveAndSuccessiveControlPairs(t *testing.T) {
 			t.Fatalf("peer %s received %d C/D copies, want delivery=%v", id, len(events), want)
 		}
 	}
-	// Granting B control of C later does not expose C's earlier copy either.
 	if err := s.setPeerControlGrant(context.Background(), room.ID, c.ID, b.ID, true); err != nil {
 		t.Fatal(err)
 	}

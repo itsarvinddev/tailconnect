@@ -13,18 +13,14 @@ import (
 	"time"
 )
 
-// DefaultTailscaleAPIBaseURL is the Tailscale REST API v2 base URL.
 const DefaultTailscaleAPIBaseURL = "https://api.tailscale.com"
 
-// HTTPDeviceInviteClient implements DeviceInviteClient against Tailscale REST API v2
-// (POST/GET /api/v2/device/{deviceId}/device-invites and DELETE /api/v2/device-invites/{id}).
 type HTTPDeviceInviteClient struct {
 	baseURL    string
 	apiKey     string
 	httpClient *http.Client
 }
 
-// NewHTTPDeviceInviteClient constructs a scoped Tailscale REST API v2 client.
 func NewHTTPDeviceInviteClient(apiKey, baseURL string, httpClient *http.Client) (*HTTPDeviceInviteClient, error) {
 	key := strings.TrimSpace(apiKey)
 	if key == "" {
@@ -57,7 +53,6 @@ type apiDeviceInviteResponse struct {
 	Accepted  bool      `json:"accepted"`
 }
 
-// CreateInvite creates a single-use or multi-use cross-tailnet share invite for a device.
 func (c *HTTPDeviceInviteClient) CreateInvite(ctx context.Context, req DeviceInviteRequest) (DeviceInviteResponse, error) {
 	if strings.TrimSpace(req.DeviceID) == "" {
 		return DeviceInviteResponse{}, errors.New("device_id is required")
@@ -105,7 +100,6 @@ func (c *HTTPDeviceInviteClient) CreateInvite(ctx context.Context, req DeviceInv
 	return mapAPIInvite(single), nil
 }
 
-// ListInvites retrieves active cross-tailnet invites for deviceID.
 func (c *HTTPDeviceInviteClient) ListInvites(ctx context.Context, deviceID string) ([]DeviceInviteResponse, error) {
 	if strings.TrimSpace(deviceID) == "" {
 		return nil, errors.New("device_id is required")
@@ -143,7 +137,6 @@ func (c *HTTPDeviceInviteClient) ListInvites(ctx context.Context, deviceID strin
 	return out, nil
 }
 
-// DeleteInvite revokes a previously generated device invite.
 func (c *HTTPDeviceInviteClient) DeleteInvite(ctx context.Context, inviteID string) error {
 	if strings.TrimSpace(inviteID) == "" {
 		return errors.New("invite_id is required")

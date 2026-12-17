@@ -90,7 +90,6 @@ func TestSQLiteRepositoryPersistenceAndConcurrency(t *testing.T) {
 		}
 	}
 
-	// Multiple guests without NodeStableID must not conflict on UNIQUE(node_stable_id).
 	now := time.Now().UTC()
 	for _, peer := range []PeerRecord{
 		{ID: "p_guest_1", DisplayName: "Guest One", LastSeenAt: now.Add(-2 * time.Minute), CreatedAt: now.Add(-2 * time.Minute)},
@@ -102,7 +101,6 @@ func TestSQLiteRepositoryPersistenceAndConcurrency(t *testing.T) {
 		}
 	}
 
-	// Update existing Tailscale peer.
 	if err := repo.UpsertPeer(ctx, PeerRecord{
 		ID:                "p_ts_1",
 		NodeStableID:      "nStableA",
@@ -115,7 +113,6 @@ func TestSQLiteRepositoryPersistenceAndConcurrency(t *testing.T) {
 		t.Fatalf("UpsertPeer update failed: %v", err)
 	}
 
-	// Save session, then close it with EndedAt and higher ParticipantCount.
 	if err := repo.SaveSession(ctx, SessionRecord{
 		ID:               "rm_abc",
 		RoomID:           "rm_abc",
@@ -139,7 +136,6 @@ func TestSQLiteRepositoryPersistenceAndConcurrency(t *testing.T) {
 		t.Fatalf("SaveSession end failed: %v", err)
 	}
 
-	// Concurrent audit writes + reads under -race.
 	var wg sync.WaitGroup
 	for i := 0; i < 16; i++ {
 		i := i
@@ -165,7 +161,6 @@ func TestSQLiteRepositoryPersistenceAndConcurrency(t *testing.T) {
 		t.Fatalf("Close failed: %v", err)
 	}
 
-	// Re-open database and verify full durability across restarts.
 	reopened, err := OpenSQLite(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("reopen OpenSQLite failed: %v", err)

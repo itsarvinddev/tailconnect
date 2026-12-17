@@ -34,8 +34,7 @@ func TestTailcatDirectUDPFastStreamMedia(t *testing.T) {
 	hostMgr.SetMediaUDPHandler(func(peerKey string, conn tailcat.ConnPacketConn) {
 		p, err := faststream.NewPeer(conn, faststream.Config{
 			SessionToken: sessionToken,
-			// WireGuard already encrypts the Tailcat tunnel — no double AEAD needed.
-			MinParity: 1,
+			MinParity:    1,
 			OnInputFrame: func(data []byte) {
 				cp := append([]byte(nil), data...)
 				select {
@@ -105,7 +104,6 @@ func TestTailcatDirectUDPFastStreamMedia(t *testing.T) {
 	}
 	defer func() { _ = viewerPeer.Close() }()
 
-	// First datagram from client -> server opens the WireGuard UDP flow on TailcatMediaUDPPort.
 	wantHID := []byte{0x01, 0x02, 0x03, 0x04, 0x55, 0xAA}
 	if err := viewerPeer.SendInput(wantHID); err != nil {
 		t.Fatalf("viewerPeer.SendInput: %v", err)
@@ -120,7 +118,6 @@ func TestTailcatDirectUDPFastStreamMedia(t *testing.T) {
 		t.Fatal("timed out waiting for host OnUDP handler to attach FastStream peer")
 	}
 
-	// Verify raw HID input reached host directly over UDP (no TCP/DataChannel framing).
 	select {
 	case gotHID := <-inputReceived:
 		if !bytes.Equal(gotHID, wantHID) {
@@ -130,7 +127,6 @@ func TestTailcatDirectUDPFastStreamMedia(t *testing.T) {
 		t.Fatal("timed out waiting for raw HID datagram on host")
 	}
 
-	// Host pushes 10 video frames (including a 14 KiB IDR keyframe) and 1 Opus frame.
 	wantPayload := make([]byte, 14_336)
 	for i := range wantPayload {
 		wantPayload[i] = byte((i*31 + 17) & 0xFF)
@@ -166,7 +162,6 @@ func TestTailcatDirectUDPFastStreamMedia(t *testing.T) {
 		t.Fatal("timed out waiting for audio frame over Tailcat direct UDP")
 	}
 
-	// Verify RotateAddress immediately closes the active direct UDP media session.
 	if _, err := hostMgr.RotateAddress(ctx); err != nil {
 		t.Fatalf("RotateAddress: %v", err)
 	}
@@ -179,8 +174,6 @@ func TestTailcatDirectUDPFastStreamMedia(t *testing.T) {
 	}
 }
 
-// BenchmarkTailcatDirectUDP_12KiBFrame measures end-to-end 12 KiB video frame
-// delivery directly across a live Tailcat WireGuard UDP flow (bypassing TURN-over-TCP).
 func BenchmarkTailcatDirectUDP_12KiBFrame(b *testing.B) {
 	reg := startLocalTestDERPRegion(b)
 	hub := faststream.NewHub()
@@ -252,10 +245,6 @@ func BenchmarkTailcatDirectUDP_12KiBFrame(b *testing.B) {
 	b.StopTimer()
 }
 
-// BenchmarkTailcatTCP_12KiBFrame measures 12 KiB video frame delivery over
-// Tailcat's TCP stream inside the exact same WireGuard tunnel (equivalent to
-// TURN-over-TCP transport without extra TURN allocation framing) for an
-// apples-to-apples comparison against BenchmarkTailcatDirectUDP_12KiBFrame.
 func BenchmarkTailcatTCP_12KiBFrame(b *testing.B) {
 	reg := startLocalTestDERPRegion(b)
 	hostMgr := NewHostManager("", http.NewServeMux())

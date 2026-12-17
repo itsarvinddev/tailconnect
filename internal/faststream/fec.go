@@ -6,48 +6,51 @@ import (
 	"sync/atomic"
 )
 
-// Pure-Go GF(2^8) Cauchy Reed-Solomon erasure coding (primitive polynomial 0x11d).
-//
-// Any subset of K out of K+P shards reconstructs all K original data shards in
-// 0 ms of network wait (zero RTT NACK stall). Optimized with precomputed 256x256
-// GF multiplication tables and unrolled slice-XOR loops.
+const (
+	gf256PrimitivePoly = 0x11d
+	gf256FieldSize     = 256
+	gf256Order         = gf256FieldSize - 1
+
+	fecDefaultMaxRatio    = 0.30
+	fecLossAttackWeight   = 0.50
+	fecLossDecayWeight    = 0.15
+	fecParitySafetyFactor = 2.5
+	fecKeyframeMinRatio   = 0.10
+	fecRatioPermilleScale = 1000
+)
 
 var (
-	gfExp [512]byte
-	gfLog [256]byte
-	gfMul [256][256]byte
-	gfInv [256]byte
+	gfExp [gf256FieldSize * 2]byte
+	gfLog [gf256FieldSize]byte
+	gfMul [gf256FieldSize][gf256FieldSize]byte
+	gfInv [gf256FieldSize]byte
 )
 
 func init() {
 	x := 1
-	for i := 0; i < 255; i++ {
+	for i := 0; i < gf256Order; i++ {
 		gfExp[i] = byte(x)
 		gfLog[x] = byte(i)
 		x <<= 1
-		if x&0x100 != 0 {
-			x ^= 0x11d
+		if x&gf256FieldSize != 0 {
+			x ^= gf256PrimitivePoly
 		}
 	}
-	for i := 255; i < 512; i++ {
-		gfExp[i] = gfExp[i-255]
+	for i := gf256Order; i < len(gfExp); i++ {
+		gfExp[i] = gfExp[i-gf256Order]
 	}
-	for a := 1; a < 256; a++ {
-		gfInv[a] = gfExp[255-int(gfLog[a])]
-		for b := 1; b < 256; b++ {
+	for a := 1; a < gf256FieldSize; a++ {
+		gfInv[a] = gfExp[gf256Order-int(gfLog[a])]
+		for b := 1; b < gf256FieldSize; b++ {
 			gfMul[a][b] = gfExp[int(gfLog[a])+int(gfLog[b])]
 		}
 	}
 }
 
-// cauchyCoeff returns the (row, col) entry of a systematic Cauchy parity matrix
-// over GF(2^8): 1 / (x_row XOR y_col), guaranteed invertible for any K-subset
-// of K+P rows as long as K + P <= 255.
 func cauchyCoeff(parityRow, dataCol, dataShards int) byte {
 	return gfInv[byte(dataShards+parityRow)^byte(dataCol)]
 }
 
-// gfMulAddSlice computes dst[i] ^= gfMul[c][src[i]] for all i in [0, len(src)).
 func gfMulAddSlice(dst, src []byte, c byte) {
 	if c == 0 {
 		return
@@ -88,16 +91,13 @@ func gfMulAddSlice(dst, src []byte, c byte) {
 	}
 }
 
-// EncodeParity computes parityShards equal-length parity shards from dataShards
-// input shards. If a data shard is shorter than stride, trailing bytes are
-// treated as zero (no allocation or copy needed).
 func EncodeParity(data [][]byte, parity [][]byte, stride int) error {
 	k := len(data)
 	p := len(parity)
 	if k == 0 || p == 0 {
 		return nil
 	}
-	if k+p > 255 {
+	if k+p > gf256Order {
 		return errors.New("faststream/fec: total shards exceed GF(2^8) limit (255)")
 	}
 	for r := 0; r < p; r++ {
@@ -117,13 +117,8 @@ func EncodeParity(data [][]byte, parity [][]byte, stride int) error {
 	return nil
 }
 
-// ReconstructData recovers any missing data shards in-place using whichever K
-// shards (data and/or parity) arrived. shards has length K+P; present[i] is
-// true when shards[i] holds valid received bytes (zero-padded to stride).
-// Missing data shards (i < K && !present[i]) must either have preallocated
-// backing slices of length >= stride or nil (allocated on demand).
 func ReconstructData(shards [][]byte, present []bool, k, p, stride int) error {
-	if k <= 0 || k+p > 255 || len(shards) < k+p || len(present) < k+p {
+	if k <= 0 || k+p > gf256Order || len(shards) < k+p || len(present) < k+p {
 		return errors.New("faststream/fec: invalid reconstruct arguments")
 	}
 	missingData := 0
@@ -136,8 +131,6 @@ func ReconstructData(shards [][]byte, present []bool, k, p, stride int) error {
 		return nil
 	}
 
-	// Pick the first K available rows (preferring original data shards for
-	// minimal work).
 	availIdx := make([]int, 0, k)
 	for i := 0; i < k+p && len(availIdx) < k; i++ {
 		if present[i] {
@@ -148,8 +141,6 @@ func ReconstructData(shards [][]byte, present []bool, k, p, stride int) error {
 		return errors.New("faststream/fec: insufficient shards to reconstruct")
 	}
 
-	// Build the K x K encoding submatrix M for the chosen K rows and invert it
-	// via Gauss-Jordan elimination over GF(2^8).
 	mat := make([]byte, k*k)
 	inv := make([]byte, k*k)
 	for row := 0; row < k; row++ {
@@ -206,7 +197,6 @@ func ReconstructData(shards [][]byte, present []bool, k, p, stride int) error {
 		}
 	}
 
-	// Only reconstruct the missing data rows — existing data shards stay untouched!
 	for d := 0; d < k; d++ {
 		if present[d] {
 			continue
@@ -233,10 +223,6 @@ func ReconstructData(shards [][]byte, present []bool, k, p, stride int) error {
 	return nil
 }
 
-// AdaptiveFEC dynamically chooses how many Reed-Solomon parity shards to attach
-// to each video frame based on EWMA packet loss and whether the frame is an IDR
-// keyframe (keyframes get slightly higher protection because losing one stalls
-// all subsequent deltas).
 type AdaptiveFEC struct {
 	mu            sync.Mutex
 	lossEWMA      float64
@@ -245,20 +231,16 @@ type AdaptiveFEC struct {
 	lastRatioBits atomic.Uint32
 }
 
-// NewAdaptiveFEC creates an adaptive FEC controller.
-// minParity=1 guarantees single-packet loss recovery even on clean links;
-// set minParity=0 for zero parity overhead on 0%-loss LANs.
 func NewAdaptiveFEC(minParity int) *AdaptiveFEC {
 	if minParity < 0 {
 		minParity = 0
 	}
 	return &AdaptiveFEC{
 		minParity: minParity,
-		maxRatio:  0.30,
+		maxRatio:  fecDefaultMaxRatio,
 	}
 }
 
-// ObserveLoss updates the EWMA loss estimate (lossRatio in [0, 1]).
 func (a *AdaptiveFEC) ObserveLoss(lossRatio float64) {
 	if lossRatio < 0 {
 		lossRatio = 0
@@ -268,29 +250,25 @@ func (a *AdaptiveFEC) ObserveLoss(lossRatio float64) {
 	}
 	a.mu.Lock()
 	if lossRatio > a.lossEWMA {
-		// Fast attack on new packet loss so recovery kicks in within 1 feedback interval.
-		a.lossEWMA = 0.5*a.lossEWMA + 0.5*lossRatio
+		a.lossEWMA = (1-fecLossAttackWeight)*a.lossEWMA + fecLossAttackWeight*lossRatio
 	} else {
-		// Gradual decay once link stabilizes.
-		a.lossEWMA = 0.85*a.lossEWMA + 0.15*lossRatio
+		a.lossEWMA = (1-fecLossDecayWeight)*a.lossEWMA + fecLossDecayWeight*lossRatio
 	}
-	ratio := a.lossEWMA * 2.5
+	ratio := a.lossEWMA * fecParitySafetyFactor
 	if ratio > a.maxRatio {
 		ratio = a.maxRatio
 	}
-	a.lastRatioBits.Store(uint32(ratio * 1000))
+	a.lastRatioBits.Store(uint32(ratio * fecRatioPermilleScale))
 	a.mu.Unlock()
 }
 
-// ParityForFrame returns the number of RS parity shards to emit for a frame
-// with dataShards payloads.
 func (a *AdaptiveFEC) ParityForFrame(dataShards int, keyFrame bool) int {
 	if dataShards <= 0 {
 		return 0
 	}
-	ratio := float64(a.lastRatioBits.Load()) / 1000.0
-	if keyFrame && ratio < 0.10 {
-		ratio = 0.10 // Protect keyframes against 10% burst loss by default.
+	ratio := float64(a.lastRatioBits.Load()) / fecRatioPermilleScale
+	if keyFrame && ratio < fecKeyframeMinRatio {
+		ratio = fecKeyframeMinRatio
 	}
 	p := int(float64(dataShards)*ratio + 0.999)
 	if a.minParity > p && (keyFrame || dataShards >= 2) {

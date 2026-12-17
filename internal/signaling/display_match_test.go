@@ -17,8 +17,6 @@ var (
 	matchOther    = display.Mode{Width: 1280, Height: 720, Scale: 1, RefreshHz: 60}
 )
 
-// fakeDisplays is an in-memory display backend with one display that accepts
-// only its advertised modes.
 type fakeDisplays struct {
 	mu       sync.Mutex
 	current  display.Mode
@@ -73,7 +71,6 @@ func (f *fakeDisplays) SetMode(_ context.Context, id string, m display.Mode) err
 
 func (f *fakeDisplays) Close() error { return nil }
 
-// setElsewhere simulates a mode change made outside "Match my screen".
 func (f *fakeDisplays) setElsewhere(m display.Mode) {
 	f.mu.Lock()
 	f.current = m
@@ -174,7 +171,6 @@ func TestMatchHostDisplayRefusedForViewOnly(t *testing.T) {
 	if res := f.srv.restoreHostDisplayForRoom(context.Background(), f.room.ID, viewer.ID); res.Status != "refused" {
 		t.Fatalf("view-only restore: %+v", res)
 	}
-	// Input granted in the room record but not live in the guard is not control.
 	half := f.join(t, "half", false)
 	f.srv.inputGuard.Grant(half.ID)
 	if res := f.match(t, half.ID); res.Status != "refused" {
@@ -248,17 +244,15 @@ func TestMatchHostDisplayNewMatchCancelsPendingRestore(t *testing.T) {
 	if res := f.match(t, ctrl.ID); res.Status != "applied" {
 		t.Fatalf("match: %+v", res)
 	}
-	// Arm the restore as if the room had emptied, then match again first.
-	f.srv.displayMatchMu.Lock()
-	rec := f.srv.displayMatches["fake-1"]
-	f.srv.displayMatchMu.Unlock()
-	if rec == nil {
-		t.Fatal("expected a match record")
-	}
-	f.srv.displayMatchMu.Lock()
-	rec.gen++
-	gen := rec.gen
-	f.srv.displayMatchMu.Unlock()
+	var gen uint64
+	f.srv.displayMatches.withLock(func(records map[string]*displayMatchRecord) {
+		rec := records["fake-1"]
+		if rec == nil {
+			t.Fatal("expected a match record")
+		}
+		rec.gen++
+		gen = rec.gen
+	})
 	if res := f.match(t, ctrl.ID); res.Status != "already_matched" {
 		t.Fatalf("second match: %+v", res)
 	}
@@ -313,8 +307,6 @@ func TestRoomRefreshCeiling(t *testing.T) {
 		t.Fatalf("slowest viewer at 90 Hz: got %d, want 90", got)
 	}
 
-	// The host display caps the ceiling; the cached value refreshes after a
-	// display change.
 	srv.noteViewerRefresh(room, "p_b", 120)
 	displays.setElsewhere(display.Mode{Width: 2560, Height: 1440, Scale: 1, RefreshHz: 59.94})
 	srv.invalidateHostRefresh()
@@ -328,8 +320,6 @@ func TestRoomRefreshCeiling(t *testing.T) {
 	}
 }
 
-// liveTuneCapturer records in-place retunes; it must never be restarted for a
-// change that a live tuner can apply.
 type liveTuneCapturer struct {
 	fakeCapturer
 	tunes [][2]int
@@ -371,7 +361,6 @@ func TestLiveTunerAppliesRefreshRungsAndDataSaverWithoutRestart(t *testing.T) {
 	}
 }
 
-// secondRoom opens another room on the same host and returns a controller in it.
 func (f *matchFixture) secondRoom(t *testing.T, name string) (protocol.Room, protocol.Participant) {
 	t.Helper()
 	room, err := f.srv.manager.CreateRoom(protocol.CreateRoomRequest{Title: "Second", Mode: protocol.RoomModePrivateTailnet})
@@ -409,7 +398,6 @@ func assertDisplayStays(t *testing.T, d *fakeDisplays, want display.Mode, why st
 	}
 }
 
-// The engine stopping must not leave the host's monitor in a viewer's mode.
 func TestMatchHostDisplayRestoredWhenEngineStops(t *testing.T) {
 	f := newMatchFixture(t)
 	ctrl := f.join(t, "ctrl", true)
@@ -424,7 +412,6 @@ func TestMatchHostDisplayRestoredWhenEngineStops(t *testing.T) {
 	}
 }
 
-// A restore that was still waiting out its delay must run at shutdown.
 func TestMatchHostDisplayPendingRestoreRunsWhenEngineStops(t *testing.T) {
 	prev := displayMatchRestoreDelay
 	f := newMatchFixture(t)
@@ -447,7 +434,6 @@ func TestMatchHostDisplayPendingRestoreRunsWhenEngineStops(t *testing.T) {
 	}
 }
 
-// Shutdown leaves a mode the user chose by other means alone.
 func TestMatchHostDisplayShutdownKeepsModeChangedElsewhere(t *testing.T) {
 	f := newMatchFixture(t)
 	ctrl := f.join(t, "ctrl", true)
@@ -463,8 +449,6 @@ func TestMatchHostDisplayShutdownKeepsModeChangedElsewhere(t *testing.T) {
 	}
 }
 
-// A second room asking for the mode already applied must not take the restore
-// away from the room that changed the display.
 func TestMatchHostDisplaySecondRoomKeepsFirstRoomsRestore(t *testing.T) {
 	f := newMatchFixture(t)
 	first := f.join(t, "first", true)
@@ -476,17 +460,13 @@ func TestMatchHostDisplaySecondRoomKeepsFirstRoomsRestore(t *testing.T) {
 		t.Fatalf("second room match: %+v", res)
 	}
 
-	// The first room empties: the second still relies on the mode.
 	f.srv.removeDepartedParticipant(context.Background(), f.room.ID, first.ID, "left")
 	assertDisplayStays(t, f.displays, matchViewer, "second room still has a viewer")
 
-	// The second room empties: nobody is left, so the display goes back.
 	f.srv.removeDepartedParticipant(context.Background(), roomB.ID, second.ID, "left")
 	waitForDisplayMode(t, f.displays, matchOriginal)
 }
 
-// The reverse order: the room that only joined the mode leaves first, and the
-// room that changed the display keeps it until its own viewer leaves.
 func TestMatchHostDisplaySecondRoomLeavingFirstRestoresNothing(t *testing.T) {
 	f := newMatchFixture(t)
 	first := f.join(t, "first", true)
@@ -505,7 +485,6 @@ func TestMatchHostDisplaySecondRoomLeavingFirstRestoresNothing(t *testing.T) {
 	waitForDisplayMode(t, f.displays, matchOriginal)
 }
 
-// Either room that holds the mode may put the display back by hand.
 func TestMatchHostDisplayManualRestoreFromEitherRoom(t *testing.T) {
 	f := newMatchFixture(t)
 	first := f.join(t, "first", true)

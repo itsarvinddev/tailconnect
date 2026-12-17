@@ -19,9 +19,10 @@ interface DownloadOptions {
   onProgress?: (bytes: number, direct: boolean) => void;
 }
 
-// The native download manager streams the response to disk. A navigation
-// cannot set custom headers, so send only a one-use ticket in the form body.
-// A sandboxed target prevents an HTTP error page from replacing the session.
+const HTTP_OK = 200;
+const HTTP_PARTIAL_CONTENT = 206;
+const DOWNLOAD_IFRAME_CLEANUP_MS = 60_000;
+
 function submitBrowserDownload(action: string, ticket: string) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(ticket)) throw new Error('Invalid download ticket');
   const target = document.createElement('iframe');
@@ -42,9 +43,8 @@ function submitBrowserDownload(action: string, ticket: string) {
   document.body.append(target, form);
   try {
     form.submit();
-    // Attachment navigations do not fire load. The browser owns the HTTP
-    // transfer once it receives headers, even when the iframe is removed.
-    window.setTimeout(() => target.remove(), 60_000);
+    // Browsers do not fire iframe load events for Content-Disposition: attachment downloads, so clean up after a grace timeout.
+    window.setTimeout(() => target.remove(), DOWNLOAD_IFRAME_CLEANUP_MS);
   } catch (err) {
     target.remove();
     throw err;
@@ -88,15 +88,15 @@ export async function downloadRoomTransfer({
     signal.throwIfAborted();
     if (getApiBasePath() !== scope) throw new Error('Download target changed');
     const res = await api.fetchRoomTransfer(roomId, tr.id, token, participantId, signal, offset);
-    // A proxy ignoring Range can supply the full file. Never append that
-    // response to a prefix or accept a partial response for another offset.
-    const start = res.status === 200 ? 0 : offset;
+    const start = res.status === HTTP_OK ? 0 : offset;
     const length = res.headers.get('Content-Length');
     const range = res.headers.get('Content-Range');
     const digest = res.headers.get('X-TailAssist-SHA256')?.toLowerCase();
     if (
-      (res.status !== 200 && res.status !== 206) ||
-      (res.status === 206 ? range !== `bytes ${offset}-${size - 1}/${size}` : range !== null) ||
+      (res.status !== HTTP_OK && res.status !== HTTP_PARTIAL_CONTENT) ||
+      (res.status === HTTP_PARTIAL_CONTENT
+        ? range !== `bytes ${offset}-${size - 1}/${size}`
+        : range !== null) ||
       (length !== null && length !== String(size - start)) ||
       (digest && (!/^[a-f0-9]{64}$/.test(digest) || (expected && expected !== digest)))
     ) {
@@ -107,8 +107,7 @@ export async function downloadRoomTransfer({
     return { res, start };
   };
 
-  // Call the picker synchronously in the click handler before checking ICE,
-  // fetching data or awaiting any other promise. Never retry a cancelled pick.
+  // showSaveFilePicker() requires active user activation and fails with SecurityError if any async call runs first.
   const picker = (window as SaveWindow).showSaveFilePicker;
   if (typeof picker !== 'function') {
     const action = `${scope}/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(tr.id)}/download`;
@@ -136,8 +135,6 @@ export async function downloadRoomTransfer({
   const file = await handle.createWritable();
   let written = 0;
   let lastProgressAt = 0;
-  // Only one disk write is outstanding. Read failures on the direct channel
-  // allow HTTP resume. A disk failure must abort both transports immediately.
   const consume = async (stream: ReadableStream<Uint8Array<ArrayBuffer>>, direct: boolean) => {
     const reader = stream.getReader();
     let finalByte: number | undefined;
@@ -164,8 +161,6 @@ export async function downloadRoomTransfer({
         await file.write(part.value);
         written += part.value.byteLength;
         if (direct && written === size) {
-          // A lost completion replays the last byte over HTTP. Only hash it
-          // here once the direct stream confirms completion.
           hash.update(part.value.subarray(0, -1));
           finalByte = part.value[part.value.byteLength - 1];
         } else {
@@ -188,8 +183,6 @@ export async function downloadRoomTransfer({
     signal.throwIfAborted();
     const complete = rtc && (await consume(rtc.openFileDownloadDirect(tr.id, size), true));
     if (!complete) {
-      // If only the completion message was lost, request the final byte again
-      // to confirm access and size without re-downloading the whole file.
       const { res, start } = await fetchRemaining(Math.min(written, Math.max(0, size - 1)));
       if (written !== start) {
         try {

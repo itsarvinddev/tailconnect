@@ -8,15 +8,11 @@ import (
 	"io"
 	"os/exec"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/itsarvinddev/tailconnect/internal/windowsservice"
 )
 
-// serviceAwareCapturer preserves native DXGI capture on the regular desktop and
-// switches only the video source while Windows is on its protected input desktop.
-// The SYSTEM service never runs an encoder, reads audio, or accepts program paths.
 type serviceAwareCapturer struct {
 	*WindowsCapturer
 	lifecycle    sync.Mutex
@@ -331,7 +327,7 @@ func (c *serviceAwareCapturer) startSecure(ctx context.Context, gen uint64, opts
 
 	run, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(run, path, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	cmd.SysProcAttr = hiddenWindowAttr()
 	stdin, e := cmd.StdinPipe()
 	if e != nil {
 		cancel()
@@ -439,9 +435,6 @@ func (c *serviceAwareCapturer) startSecure(ctx context.Context, gen uint64, opts
 	return nil
 }
 
-// Capabilities describes the currently accessible source. Secure capture can
-// continue an already-negotiated HEVC stream, but new protected-desktop sessions
-// conservatively negotiate SDR H264 and advertise no audio/HDR capability.
 func (c *serviceAwareCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	caps := c.WindowsCapturer.Capabilities(ctx)
 	if !windowsservice.NeedsSecureDesktop() {

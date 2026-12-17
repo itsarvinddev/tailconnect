@@ -5,9 +5,7 @@ import Darwin
 import Foundation
 import Security
 
-// MARK: - In-Process CoreGraphics HID Unix Socket Bridge
-// Check Accessibility trust and post events inside the same app bundle
-// that the user authorized in System Settings.
+private let virtualDisplayVendorID: UInt32 = 0x5441
 
 private struct HIDBridgeCommand: Decodable {
     let kind: String
@@ -23,14 +21,12 @@ private struct HIDBridgeCommand: Decodable {
     let text: String?
 }
 
-// Local bridge identities are pinned by the capture session. A layout change
-// can move a display or promote it to primary without changing its identity.
 func pointerBounds(_ identity: String?) -> CGRect? {
     guard let identity else { return CGDisplayBounds(CGMainDisplayID()) }
     let parts = identity.split(separator: "-")
     guard parts.count == 3, let id = UInt32(parts[1]), id != 0,
           CGDisplayIsActive(id) != 0, CGDisplayIsAsleep(id) == 0,
-          CGDisplayVendorNumber(id) != 0x5441 || CGDisplayIsInMirrorSet(id) == 0,
+          CGDisplayVendorNumber(id) != virtualDisplayVendorID || CGDisplayIsInMirrorSet(id) == 0,
           identity == "cg-\(id)-\(CGDisplaySerialNumber(id))" else { return nil }
     let bounds = CGDisplayBounds(id)
     return bounds.isEmpty ? nil : bounds
@@ -38,8 +34,7 @@ func pointerBounds(_ identity: String?) -> CGRect? {
 
 func pointerPoint(_ x: Double, _ y: Double, in bounds: CGRect) -> CGPoint? {
     guard !bounds.isEmpty, x.isFinite, y.isFinite else { return nil }
-    // Display bounds are in logical points. The far edge is exclusive and
-    // may be the first point of the adjacent display.
+    // CGDisplayBounds maxX/maxY edges are exclusive and may overlap an adjacent display's origin.
     return CGPoint(
         x: bounds.minX + min(max(x, 0) * bounds.width, bounds.width - 1),
         y: bounds.minY + min(max(y, 0) * bounds.height, bounds.height - 1)
@@ -95,27 +90,22 @@ private func isDarwinModifierKeyCode(_ keyCode: UInt16) -> Bool {
     return darwinModifierFlag(for: keyCode) != nil
 }
 
-/// Returns the macOS HID classification flags required by WindowServer/AppKit
-/// for arrow, navigation, function, and numeric keypad virtual keycodes.
-/// In particular, Mission Control & Spaces shortcuts (`Ctrl+Left/Right/Up/Down`)
-/// require both `.maskNumericPad` and `.maskSecondaryFn` on arrow key events.
+// WindowServer requires maskNumericPad and maskSecondaryFn on synthetic arrow, function, nav, and keypad CGEvents for Spaces/Mission Control.
 func darwinKeyClassificationFlags(for keyCode: UInt16) -> CGEventFlags {
     switch keyCode {
-    case 0x7B, 0x7C, 0x7D, 0x7E: // Left, Right, Down, Up arrows
+    case 0x7B, 0x7C, 0x7D, 0x7E:
         return [.maskNumericPad, .maskSecondaryFn]
-    case 0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F, // F1-F12
-         0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A, // F13-F20
-         0x72, 0x73, 0x74, 0x75, 0x77, 0x79: // Help/Insert, Home, PageUp, ForwardDelete, End, PageDown
+    case 0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F,
+         0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A,
+         0x72, 0x73, 0x74, 0x75, 0x77, 0x79:
         return .maskSecondaryFn
     case 0x41, 0x43, 0x45, 0x47, 0x4B, 0x4C, 0x4E, 0x51,
-         0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5B, 0x5C: // Numeric keypad
+         0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5B, 0x5C:
         return .maskNumericPad
     default:
         return []
     }
 }
-
-// MARK: - Code Signature Inspection
 
 private struct SelfCodeSignatureInfo {
     let signed: Bool
@@ -279,7 +269,6 @@ final class NativeHIDSocketServer {
 
     private func execute(_ cmd: HIDBridgeCommand) -> String? {
         if cmd.kind != "probe" && cmd.kind != "prompt" && !ordinarySessionAvailable() {
-            // Never replay held GUI state into another session.
             stateLock.lock()
             pressedKeys.removeAll()
             pressedButtons.removeAll()
@@ -381,9 +370,6 @@ final class NativeHIDSocketServer {
         let isDragging = !pressedButtons.isEmpty
         stateLock.unlock()
 
-        // Simultaneous dual-cursor protection: when the local user is physically
-        // moving their own mouse/trackpad, do not yank the hardware cursor on
-        // remote hover moves (the named virtual cursor glides on ScreenOverlayWindow).
         if !isDragging && LocalMouseTracker.shared.isLocalMouseActive() {
             return
         }
@@ -431,12 +417,7 @@ final class NativeHIDSocketServer {
             cbtn = .left
         }
         if let ev = CGEvent(mouseEventSource: activeEventSource(), mouseType: etype, mouseCursorPosition: pt, mouseButton: cbtn) {
-            // Never let remote-injected clicks hit the local-only Floating HUD
-            // (which is excluded from ScreenCaptureKit capture): temporarily pass
-            // mouse events straight through the HUD to the window underneath.
             OverlayWindowRegistry.shared.passThroughHUDIfNeeded(atCGPoint: pt)
-            // The HUD call can wait on the main thread. If the Mac locked or
-            // the user switched meanwhile, this click must not be posted.
             guard stillOrdinarySession() else { return }
             ev.setIntegerValueField(.eventSourceUserData, value: LocalMouseTracker.injectedEventTag)
             ev.flags = flags
@@ -445,9 +426,6 @@ final class NativeHIDSocketServer {
         }
     }
 
-    /// Rechecks the console session right before posting. On a lock or user
-    /// switch it forgets held keys and buttons, so nothing is replayed into
-    /// the other session later, and tells the caller to stop.
     private func stillOrdinarySession() -> Bool {
         if ordinarySessionAvailable() { return true }
         stateLock.lock()
@@ -481,9 +459,7 @@ final class NativeHIDSocketServer {
         stateLock.unlock()
 
         if let ev = CGEvent(keyboardEventSource: activeEventSource(), virtualKey: CGKeyCode(keycode), keyDown: pressed) {
-            // macOS requires .flagsChanged for standalone modifier virtual keys
-            // and requires ALWAYS setting ev.flags (even empty) so stale system
-            // modifier state never leaks into subsequent keystrokes.
+            // macOS CoreGraphics requires .flagsChanged for standalone modifier keys and explicit ev.flags to avoid leaking physical modifier state.
             if isDarwinModifierKeyCode(keycode) {
                 ev.type = .flagsChanged
             }
@@ -498,9 +474,6 @@ final class NativeHIDSocketServer {
         let src = activeEventSource()
         var pending: [UniChar] = []
 
-        // Returns false when the session is no longer the ordinary desktop.
-        // The caller then abandons the whole text, including any Return or
-        // Tab that would have followed.
         func flushPending() -> Bool {
             guard !pending.isEmpty else { return stillOrdinarySession() }
             var offset = 0

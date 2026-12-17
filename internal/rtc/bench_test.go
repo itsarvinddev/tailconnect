@@ -8,8 +8,6 @@ import (
 	"github.com/pion/rtp"
 )
 
-// Unbound real Pion tracks isolate packetization, fan-out and pacing from
-// network I/O. The loopback benchmarks cover actual SRTP delivery.
 func benchmarkNativeViewers(b *testing.B, n int, codec string) *Manager {
 	b.Helper()
 	mgr := NewManager(ManagerConfig{})
@@ -66,8 +64,6 @@ func BenchmarkManager_BroadcastVideoRTPForRoom_ZeroAlloc(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		mgr.BroadcastVideoRTPForRoom("rm_bench", pkt)
-		// Drain each group well before the packet limit. A saturated queue
-		// discarding every packet of this timestamp would invalidate the run.
 		if (i+1)%128 == 0 || i+1 == b.N {
 			waitNativeWriters(mgr)
 		}

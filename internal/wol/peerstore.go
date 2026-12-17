@@ -10,20 +10,13 @@ import (
 )
 
 const (
-	// PeerCacheFileName is the file under the engine data directory that
-	// holds learned wake targets.
-	PeerCacheFileName = "wake-peers.json"
-
-	maxCachedPeers   = 128
-	peerCacheMaxAge  = 180 * 24 * time.Hour
-	peerSaveDebounce = 2 * time.Second
-	// A refresh that only moves UpdatedAt forward is written at most this
-	// often; it matters for eviction order and expiry, not for waking.
-	peerSeenResolution = time.Hour
+	PeerCacheFileName           = "wake-peers.json"
+	maxCachedPeers              = 128
+	peerCacheMaxAge             = 180 * 24 * time.Hour
+	peerSaveDebounce            = 2 * time.Second
+	peerLastSeenPersistInterval = time.Hour
 )
 
-// PeerCachePath returns where OpenPeerCache keeps learned targets under the
-// engine data directory.
 func PeerCachePath(dataDir string) string {
 	if dataDir == "" {
 		return ""
@@ -36,7 +29,6 @@ type peerCacheFile struct {
 	Peers   []PeerInfo `json:"peers"`
 }
 
-// peerStore writes a PeerCache to disk, coalescing bursts of updates.
 type peerStore struct {
 	path string
 
@@ -45,9 +37,6 @@ type peerStore struct {
 	writeMu sync.Mutex
 }
 
-// OpenPeerCache returns a cache backed by the JSON file at path. A missing,
-// unreadable or corrupt file yields an empty cache: losing learned targets is
-// preferable to refusing to start. Entries older than 180 days are dropped.
 func OpenPeerCache(path string) *PeerCache {
 	c := NewPeerCache()
 	if path == "" {
@@ -79,8 +68,6 @@ func OpenPeerCache(path string) *PeerCache {
 	return c
 }
 
-// Flush writes any pending change immediately. It is a no-op for an
-// in-memory cache.
 func (c *PeerCache) Flush() error {
 	if c == nil || c.store == nil {
 		return nil
@@ -94,8 +81,6 @@ func (c *PeerCache) Flush() error {
 	return c.store.write(c)
 }
 
-// enforceLimitsLocked drops expired entries and, past the cap, the least
-// recently seen ones. It reports whether anything was removed.
 func (c *PeerCache) enforceLimitsLocked(now time.Time) bool {
 	removed := false
 	cutoff := now.Add(-peerCacheMaxAge)
@@ -134,7 +119,7 @@ func persistedFieldsChanged(old, updated PeerInfo) bool {
 		old.Broadcast != updated.Broadcast || old.Subnet != updated.Subnet {
 		return true
 	}
-	return updated.UpdatedAt.Sub(old.UpdatedAt) >= peerSeenResolution
+	return updated.UpdatedAt.Sub(old.UpdatedAt) >= peerLastSeenPersistInterval
 }
 
 func (s *peerStore) schedule(c *PeerCache) {

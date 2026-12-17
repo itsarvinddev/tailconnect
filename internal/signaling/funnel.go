@@ -13,11 +13,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
 
-// FunnelServer manages the on-demand public Tailscale ListenFunnel HTTP server
-// serving ONLY the guest-safe handler (GuestHandler + static UI), plus an
-// embedded TURN-over-TLS media relay on Funnel port :10000 so WebRTC voice,
-// camera, and screen-share traverse double Symmetric NAT with zero third-party
-// TURN servers.
 type FunnelServer struct {
 	node         tailnet.Node
 	guestHandler http.Handler
@@ -29,7 +24,6 @@ type FunnelServer struct {
 	turnRelay *funnelTURNRelay
 }
 
-// NewFunnelServer builds a FunnelController bound to node and guestHandler.
 func NewFunnelServer(node tailnet.Node, guestHandler http.Handler, addr string, logger *slog.Logger) *FunnelServer {
 	if addr == "" {
 		addr = tailnet.DefaultFunnelAddr
@@ -42,7 +36,6 @@ func NewFunnelServer(node tailnet.Node, guestHandler http.Handler, addr string, 
 	}
 }
 
-// SetFunnelEnabled starts or stops the public Guest Browser Funnel listener.
 func (f *FunnelServer) SetFunnelEnabled(ctx context.Context, enabled bool) (tailnet.NodeStatus, error) {
 	if f.node == nil {
 		return tailnet.NodeStatus{}, tailnet.ErrNodeNotReady
@@ -63,7 +56,7 @@ func (f *FunnelServer) SetFunnelEnabled(ctx context.Context, enabled bool) (tail
 
 	ln, err := f.node.ListenFunnel(tailnet.FunnelConfig{
 		Addr:       f.addr,
-		FunnelOnly: false, // Accept both public Funnel guests and same-tailnet devices on the guest-safe :8443 invite URL.
+		FunnelOnly: false,
 	})
 	if err != nil {
 		return f.node.Status(), err
@@ -85,13 +78,10 @@ func (f *FunnelServer) SetFunnelEnabled(ctx context.Context, enabled bool) (tail
 
 	status := f.node.Status()
 
-	// Best-effort embedded TURN-over-TLS relay on Tailscale Funnel :10000 so
-	// cross-account Funnel guests behind Symmetric NAT / CGNAT still get
-	// reliable WebRTC voice, camera, and screen-share.
 	if extraNode, ok := f.node.(tailnet.ExtraFunnelNode); ok && strings.TrimSpace(status.MagicDNSName) != "" {
 		turnLn, turnLnErr := extraNode.ListenFunnelExtra(tailnet.FunnelConfig{
 			Addr:       tailnet.DefaultFunnelTURNAddr,
-			FunnelOnly: false, // Accept both public Funnel ingress and tailnet peers on :10000.
+			FunnelOnly: false,
 		})
 		if turnLnErr != nil {
 			if f.logger != nil {
@@ -130,8 +120,6 @@ func (f *FunnelServer) SetFunnelEnabled(ctx context.Context, enabled bool) (tail
 	return status, nil
 }
 
-// FunnelICEServer returns the active embedded Funnel TURN-over-TLS ICE server
-// entry when Funnel + embedded TURN (:10000) are running.
 func (f *FunnelServer) FunnelICEServer() (protocol.ICEServer, bool) {
 	if f == nil {
 		return protocol.ICEServer{}, false
@@ -146,7 +134,6 @@ func (f *FunnelServer) FunnelICEServer() (protocol.ICEServer, bool) {
 	return srv, len(srv.URLs) > 0
 }
 
-// Close shuts down the active Funnel HTTP server, embedded TURN relay, and Funnel listeners.
 func (f *FunnelServer) Close(ctx context.Context) error {
 	f.mu.Lock()
 	srv := f.server

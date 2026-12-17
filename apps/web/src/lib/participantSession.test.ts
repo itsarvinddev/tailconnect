@@ -40,7 +40,6 @@ describe('participant session credentials', () => {
       participantSessionHeaders('/api/rooms/rm_private/chat?participant_id=p_alice&token=invite'),
     ).toEqual({ 'X-Participant-Session': 'secret-alice' });
     expect(participantSessionHeaders('/api/health')).toEqual({});
-    // Anchored regex ignores paths where /api/rooms/ is not at the start.
     expect(
       participantSessionHeaders('/other/api/rooms/rm_private/chat?participant_id=p_alice'),
     ).toEqual({});

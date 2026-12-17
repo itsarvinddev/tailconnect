@@ -1,5 +1,3 @@
-// Package config provides typed runtime configuration, path resolution,
-// environment overrides, and validation for TailConnect processes.
 package config
 
 import (
@@ -14,37 +12,31 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/files"
 )
 
-// Mode controls which network transport TailConnect runs under.
 type Mode string
 
 const (
-	// ModeDevLocal binds a local HTTP listener (default 127.0.0.1:7443) for
-	// zero-setup local development and UI/signaling testing.
 	ModeDevLocal Mode = "dev-local"
+	ModeTailnet  Mode = "tailnet"
+)
 
-	// ModeTailnet runs the embedded tailscale.com/tsnet node with ListenTLS
-	// and optional on-demand ListenFunnel support.
-	ModeTailnet Mode = "tailnet"
+const (
+	mib = 1 << 20
+	gib = 1 << 30
 )
 
 const (
 	DefaultAddr              = "127.0.0.1:7443"
 	DefaultHostname          = "tailassist"
 	DefaultRoomTTL           = 4 * time.Hour
-	DefaultMaxClipboardBytes = 2 * 1024 * 1024        // 2 MiB
-	DefaultMaxFileBytes      = 4 * 1024 * 1024 * 1024 // 4 GiB
+	DefaultMaxClipboardBytes = 2 * mib
+	DefaultMaxFileBytes      = 4 * gib
 	DefaultLogLevel          = "info"
 	DefaultTelemetryEndpoint = "https://stats.tailassist.dev/v1/event"
 	DefaultPostHogHost       = "https://us.i.posthog.com"
 )
 
-// DefaultSTUNURLs keeps Guest Browser (Funnel) WebRTC reachable across NAT.
-// It matches the STUN server the web viewer already uses, so enabling it
-// introduces no new third party. Set TAILASSIST_STUN_URLS= (empty) to disable
-// STUN entirely and rely on tailnet/LAN host candidates only.
 var DefaultSTUNURLs = []string{"stun:stun.l.google.com:19302"}
 
-// Config holds runtime settings shared by apps/agent and apps/desktop.
 type Config struct {
 	Mode                Mode
 	Addr                string
@@ -75,8 +67,6 @@ type Config struct {
 	PostHogHost         string
 }
 
-// Default returns a Config populated with safe, runnable defaults.
-// Telemetry is disabled by default in --dev-local mode.
 func Default() Config {
 	return Config{
 		Mode:              ModeDevLocal,
@@ -97,7 +87,6 @@ func Default() Config {
 	}
 }
 
-// LoadFromEnv overlays TAILASSIST_* environment variables onto Default().
 func LoadFromEnv() (Config, error) {
 	cfg := Default()
 
@@ -183,7 +172,6 @@ func LoadFromEnv() (Config, error) {
 		}
 	}
 
-	// STUN/TURN. An explicitly empty TAILASSIST_STUN_URLS disables STUN.
 	if raw, ok := os.LookupEnv("TAILASSIST_STUN_URLS"); ok {
 		cfg.STUNURLs = splitList(raw)
 	}
@@ -204,8 +192,6 @@ func LoadFromEnv() (Config, error) {
 		cfg.ForceRelay = b
 	}
 
-	// Mode-sensitive telemetry defaults: disabled in dev-local, enabled in tailnet
-	// unless overridden by env vars or persisted user preference.
 	if cfg.Mode == ModeTailnet {
 		cfg.TelemetryEnabled = true
 		cfg.TelemetryBackend = "worker"
@@ -248,7 +234,6 @@ func LoadFromEnv() (Config, error) {
 	return cfg, nil
 }
 
-// Validate checks that required fields and bounds are valid.
 func (c Config) Validate() error {
 	switch c.Mode {
 	case ModeDevLocal, ModeTailnet:
@@ -292,8 +277,6 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// TelemetryStatePath returns the 0600 JSON file path used for the rotating
-// telemetry seed, daily throttle marker, and user toggle preference.
 func (c Config) TelemetryStatePath() string {
 	return filepath.Join(c.DataDir, "telemetry.json")
 }
@@ -307,23 +290,18 @@ func isTruthyOptOut(v string) bool {
 	}
 }
 
-// DatabasePath returns the resolved SQLite database file path under DataDir.
 func (c Config) DatabasePath() string {
 	return filepath.Join(c.DataDir, "tailassist.sqlite")
 }
 
-// TsnetStateDir returns the resolved state directory for embedded tsnet.
 func (c Config) TsnetStateDir() string {
 	return filepath.Join(c.DataDir, "tsnet")
 }
 
-// TransfersDir returns the resolved staging directory for resumable file transfers.
 func (c Config) TransfersDir() string {
 	return filepath.Join(c.DataDir, "transfers")
 }
 
-// AudioModelsDir returns the local directory storing optional SHA-256 verified
-// client-side voice enhancement model packs (e.g. DeepFilterNet3).
 func (c Config) AudioModelsDir() string {
 	return filepath.Join(c.DataDir, "models")
 }
@@ -347,7 +325,6 @@ func expandHome(p string) string {
 	return p
 }
 
-// splitList parses a comma-separated env value into trimmed, non-empty entries.
 func splitList(raw string) []string {
 	var out []string
 	for _, item := range strings.Split(raw, ",") {
@@ -358,8 +335,6 @@ func splitList(raw string) []string {
 	return out
 }
 
-// validateICEURLs rejects anything that is not a STUN/TURN URL, so a typo in
-// the environment cannot silently disable NAT traversal.
 func validateICEURLs(name string, urls []string) error {
 	for _, raw := range urls {
 		u := strings.ToLower(strings.TrimSpace(raw))

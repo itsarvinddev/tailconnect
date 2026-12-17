@@ -10,9 +10,6 @@ import (
 	"time"
 )
 
-// RequestNativeShutdown prevents the enclosing macOS UI from respawning its Go
-// engine during an app-bundle replacement. The private socket and per-launch
-// nonce are supplied by the native parent, never by the update HTTP request.
 func RequestNativeShutdown(ctx context.Context) error {
 	path := os.Getenv("TAILASSIST_DARWIN_OVERLAY_SOCK")
 	if path == "" {

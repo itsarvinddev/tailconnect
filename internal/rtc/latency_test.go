@@ -11,7 +11,6 @@ import (
 func TestFrameLatencyJoinsOnTheRTPTimestampTheViewerSees(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := NewManager(ManagerConfig{})
-		// The first write stalls, as a congested transport would.
 		sink := videoSink{firstWriteDelay: 7 * time.Millisecond}
 		peers := []*PionPeerSession{sink.peer(t, "vp8", 1, 100)}
 		m.nativeTargets.Store(&peers)
@@ -26,10 +25,9 @@ func TestFrameLatencyJoinsOnTheRTPTimestampTheViewerSees(t *testing.T) {
 			synctest.Wait()
 		}
 
-		// Nothing is kept until a viewer asks.
 		send(true, 9*time.Millisecond)
 		time.Sleep(time.Second)
-		if q.lat != nil || q.latOn.Load() {
+		if q.latency.active() || q.latOn.Load() {
 			t.Fatal("recorded a frame nobody asked about")
 		}
 		first := q.latencySince(0, time.Now())
@@ -45,8 +43,6 @@ func TestFrameLatencyJoinsOnTheRTPTimestampTheViewerSees(t *testing.T) {
 		if got.Next != 2 || len(got.Frames) != 2 {
 			t.Fatalf("frames since first request: %+v", got)
 		}
-		// The join key is the timestamp on the packets the viewer received.
-		// The stalled keyframe is packet 0; these are packets 1 and 2.
 		for i, f := range got.Frames {
 			if want := sink.packets[i+1].Timestamp; f.RTPTimestamp != want || f.Seq != uint64(i+1) {
 				t.Fatalf("frame %d: rtp %d seq %d, viewer saw rtp %d", i, f.RTPTimestamp, f.Seq, want)
@@ -59,7 +55,6 @@ func TestFrameLatencyJoinsOnTheRTPTimestampTheViewerSees(t *testing.T) {
 			t.Fatalf("encode latency not carried: %+v", got.Frames)
 		}
 
-		// Asking again returns only what is new.
 		if again := q.latencySince(got.Next, time.Now()); len(again.Frames) != 0 || again.Next != 2 {
 			t.Fatalf("repeat request: %+v", again)
 		}
@@ -105,8 +100,6 @@ func TestFrameLatencyRingRateLimitAndIdle(t *testing.T) {
 		}
 		q.latencySince(0, time.Now())
 
-		// A viewer that fell far behind gets the newest frames, in order,
-		// never a reply large enough to stall the control channel.
 		send(latencyRingFrames + 40)
 		got := q.latencySince(0, time.Now())
 		if len(got.Frames) != latencyMaxReply || got.Next != latencyRingFrames+40 {
@@ -118,7 +111,6 @@ func TestFrameLatencyRingRateLimitAndIdle(t *testing.T) {
 			}
 		}
 
-		// Requests faster than the limit keep the viewer's place and cost nothing.
 		send(3)
 		if fast := q.latencySince(got.Next, time.Now()); len(fast.Frames) != 0 || fast.Next != got.Next {
 			t.Fatalf("rate limit: %+v", fast)
@@ -128,16 +120,14 @@ func TestFrameLatencyRingRateLimitAndIdle(t *testing.T) {
 			t.Fatalf("after the limit: %d frames", len(next.Frames))
 		}
 
-		// A queue that replaced an older one starts its sequence again.
 		time.Sleep(latencyMinInterval)
 		if stale := q.latencySince(1<<40, time.Now()); len(stale.Frames) == 0 {
 			t.Fatal("a stale position stranded the viewer")
 		}
 
-		// Recording stops once the viewer stops asking.
 		time.Sleep(latencyIdle + time.Second)
 		send(1)
-		if q.lat != nil || q.latOn.Load() {
+		if q.latency.active() || q.latOn.Load() {
 			t.Fatal("still recording for a viewer that stopped asking")
 		}
 	})
@@ -151,7 +141,7 @@ func TestFrameLatencyIsUnavailableForRelayedScreens(t *testing.T) {
 		q := peer.videoOut.Load()
 		q.push(videoBatch{packet: &rtp.Packet{Header: rtp.Header{Timestamp: 1}, Payload: []byte{1}}, bytes: 1})
 		synctest.Wait()
-		if got := q.latencySince(0, time.Now()); got.Native || q.lat != nil {
+		if got := q.latencySince(0, time.Now()); got.Native || q.latency.active() {
 			t.Fatalf("relay reported native timings: %+v", got)
 		}
 		if _, ok := m.FrameLatencyForPeer("room", "nobody", 0, time.Now()); ok {

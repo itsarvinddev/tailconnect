@@ -1,33 +1,13 @@
-/**
- * Recursive drag-and-drop collection.
- *
- * A plain `dataTransfer.files` list flattens a dropped folder into a bag of
- * files with no structure, so the host cannot recreate the directory tree. The
- * File System Access entry API (`webkitGetAsEntry`) exposes the tree, and these
- * helpers walk it while enforcing the same limits the host applies when it
- * validates a relative path, so a drop never produces a transfer the host will
- * reject.
- */
-
-/** Mirrors files.MaxRelativePathDepth on the host. */
 export const MAX_RELATIVE_PATH_DEPTH = 32;
-/** Mirrors files.MaxRelativePathBytes on the host. */
 export const MAX_RELATIVE_PATH_BYTES = 1024;
-/** Mirrors files.MaxSegmentBytes on the host. */
 export const MAX_SEGMENT_BYTES = 255;
 export const MAX_DROP_ENTRIES = 10_000;
 
 export interface DroppedFile {
   file: File;
-  /**
-   * Slash-separated path relative to the drop root, e.g. `Photos/2026/a.png`.
-   * Empty for a plain file drop so the host keeps its historical flat layout.
-   */
   relativePath: string;
 }
 
-// Minimal structural types: the entry API is not in the DOM lib for every
-// TypeScript target, and older browsers only expose the webkit-prefixed names.
 interface EntryLike {
   isFile: boolean;
   isDirectory: boolean;
@@ -57,10 +37,6 @@ function isFileEntry(entry: EntryLike): entry is FileEntryLike {
   return entry.isFile === true && typeof (entry as FileEntryLike).file === 'function';
 }
 
-/**
- * Returns null when a path segment would be rejected by the host, so callers
- * can skip the file instead of failing the whole drop.
- */
 export function validateSegment(segment: string): string | null {
   if (!segment || segment === '.' || segment === '..') return 'invalid path segment';
   if (new TextEncoder().encode(segment).byteLength > MAX_SEGMENT_BYTES)
@@ -79,7 +55,6 @@ export function validateSegment(segment: string): string | null {
   return null;
 }
 
-/** Returns null when the whole relative path is acceptable to the host. */
 export function validateRelativePath(path: string): string | null {
   if (!path) return 'path is empty';
   if (new TextEncoder().encode(path).byteLength > MAX_RELATIVE_PATH_BYTES)
@@ -108,13 +83,10 @@ function readFile(entry: FileEntryLike): Promise<File | null> {
   });
 }
 
-/**
- * Reads every entry in a directory. `readEntries` returns at most 100 entries
- * per call and signals completion with an empty batch, so it must be drained.
- */
 function readAllEntries(reader: DirectoryReaderLike): Promise<EntryLike[]> {
   return new Promise((resolve) => {
     const all: EntryLike[] = [];
+    // readEntries() caps batches (100 in Chromium) and signals completion with an empty batch.
     const readBatch = () => {
       try {
         reader.readEntries(
@@ -166,11 +138,6 @@ async function walk(
   }
 }
 
-/**
- * Collects every file in a drop, preserving folder structure when the browser
- * exposes it. Falls back to the flat `dataTransfer.files` list otherwise, so
- * the feature degrades instead of failing.
- */
 export async function collectDroppedFiles(dataTransfer: DataTransfer): Promise<DroppedFile[]> {
   const out: DroppedFile[] = [];
 
@@ -198,7 +165,6 @@ export async function collectDroppedFiles(dataTransfer: DataTransfer): Promise<D
   return out;
 }
 
-/** Groups dropped files by their top-level folder, for progress display. */
 export function summarizeDrop(files: DroppedFile[]): { fileCount: number; folderCount: number } {
   const folders = new Set<string>();
   for (const item of files) {

@@ -6,7 +6,6 @@ import (
 	"math"
 )
 
-// InputKind identifies a remote HID input event.
 type InputKind string
 
 const (
@@ -17,12 +16,10 @@ const (
 	InputKeyUp       InputKind = "key_up"
 	InputTypeText    InputKind = "type_text"
 	InputReleaseAll  InputKind = "release_all"
-	// InputSecureAttention asks a Windows host to send the secure attention
-	// sequence (Ctrl+Alt+Del). It carries no coordinates, keys or text.
+
 	InputSecureAttention InputKind = "secure_attention"
 )
 
-// MouseButton enumerates pointer buttons.
 type MouseButton string
 
 const (
@@ -33,7 +30,6 @@ const (
 	MouseForward MouseButton = "forward"
 )
 
-// InputEvent represents a normalized pointer or USB HID keyboard event.
 type InputEvent struct {
 	Kind      InputKind   `json:"kind"`
 	TargetID  string      `json:"target_id,omitempty"`
@@ -49,7 +45,6 @@ type InputEvent struct {
 	Text      string      `json:"text,omitempty"`
 }
 
-// Validate verifies coordinate bounds and required fields for an InputEvent.
 func (e InputEvent) Validate() error {
 	for _, value := range []float64{e.X, e.Y, e.DeltaX, e.DeltaY} {
 		if math.IsNaN(value) || math.IsInf(value, 0) {
@@ -72,7 +67,7 @@ func (e InputEvent) Validate() error {
 			return fmt.Errorf("invalid mouse button %q", e.Button)
 		}
 	case InputMouseWheel:
-		// Any finite delta is valid.
+
 	case InputKeyDown, InputKeyUp:
 		if e.HIDCode == 0 {
 			return errors.New("hid_code must be non-zero for key events")
@@ -85,7 +80,7 @@ func (e InputEvent) Validate() error {
 			return errors.New("text exceeds 4096 byte limit")
 		}
 	case InputReleaseAll:
-		// Always valid.
+
 	case InputSecureAttention:
 		if e.X != 0 || e.Y != 0 || e.DeltaX != 0 || e.DeltaY != 0 || e.HIDCode != 0 || e.Button != "" || e.Pressed || len(e.Modifiers) != 0 || e.Text != "" {
 			return errors.New("secure_attention carries no input fields")

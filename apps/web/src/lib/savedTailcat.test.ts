@@ -54,7 +54,6 @@ describe('savedTailcat hosts storage', () => {
     const list = loadSavedTailcatHosts();
     expect(list.map((h) => h.label)).toEqual(['Office Mac', 'Home Desktop']);
 
-    // Re-upserting moves it to top and updates label without duplicates
     upsertSavedTailcatHost({
       address: addrA,
       label: 'Home Workstation',

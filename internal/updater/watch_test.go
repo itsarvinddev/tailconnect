@@ -59,7 +59,6 @@ func TestWatchAnnouncesEachNewVersionOnce(t *testing.T) {
 		}
 	}
 	waitFor("first announcement")
-	// Several more checks see the same version and must stay quiet.
 	for start := hits.Load(); hits.Load() < start+3; {
 		time.Sleep(time.Millisecond)
 	}

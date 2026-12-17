@@ -26,17 +26,10 @@ export interface SessionPresenceInput {
 }
 
 export interface SessionPresenceControls {
-  /** True when this window was opened by the desktop shell for this session. */
   inSessionWindow: boolean;
-  /** Brings the dashboard window forward; the call keeps running here. */
   showDashboard: () => void;
 }
 
-/**
- * Reports this session (mic, camera and share state) to the window's presence
- * beacon, which announces it to the dashboard. Call it once in the session
- * view, host or viewer. An empty roomId reports nothing.
- */
 export function useSessionPresence({
   roomId,
   remote,
@@ -51,7 +44,6 @@ export function useSessionPresence({
     reportWindowSession({ roomId, remote, micOn, camOn, sharing });
   }, [dedicated, roomId, remote, micOn, camOn, sharing]);
 
-  // Back to "connecting" only when the session view goes away.
   useEffect(() => {
     if (!dedicated) return;
     return () => reportWindowSession(null);
@@ -67,20 +59,10 @@ export function useSessionPresence({
 }
 
 export interface WindowPresenceOptions {
-  /** True while this dedicated window holds its session (connecting or live). */
   active: boolean;
-  /** A host window asked to share for someone just given control. */
   onShareForControl?: (roomId: string, participantId: string) => void;
 }
 
-/**
- * The presence beacon of a dedicated session window. It announces the window
- * from the moment it holds its claim, while it connects or waits to be let in
- * and then with what the session view reports; holds a Web Lock so a
- * throttled heartbeat does not read as a closed window; and comes to the
- * front when the dashboard asks. Ends the presence when `active` turns false
- * or the window closes.
- */
 export function useWindowPresence({ active, onShareForControl }: WindowPresenceOptions): void {
   const windowIdRef = useRef<string>('');
   if (!windowIdRef.current) windowIdRef.current = newWindowId();
@@ -122,7 +104,7 @@ export function useWindowPresence({ active, onShareForControl }: WindowPresenceO
     publish();
     const timer = window.setInterval(publish, HEARTBEAT_MS);
     const offReport = onWindowSessionReport(publish);
-    // A throttled window beats late; beat again the moment it is shown.
+    // Background windows throttle heartbeat intervals, so publish immediately when visible again.
     const onVisible = () => {
       if (document.visibilityState === 'visible') publish();
     };
@@ -135,7 +117,6 @@ export function useWindowPresence({ active, onShareForControl }: WindowPresenceO
       removeStoredPresence(windowId, Date.now());
       releaseLock();
     };
-    // pagehide covers a closed window; the cleanup covers leaving the session.
     window.addEventListener('pagehide', end);
     return () => {
       window.clearInterval(timer);

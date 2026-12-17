@@ -9,15 +9,12 @@ import (
 
 func buildSyntheticH264Stream(idrBytes int, pFrames int, pBytes int) []byte {
 	var buf bytes.Buffer
-	// SPS + PPS
 	buf.Write([]byte{0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xe0, 0x1f, 0x8d})
 	buf.Write([]byte{0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80})
-	// Large IDR keyframe (non-zero payload to avoid accidental start-code collisions)
 	buf.Write([]byte{0x00, 0x00, 0x00, 0x01, 0x65, 0x88})
 	payload := bytes.Repeat([]byte{0xAA, 0x55, 0x33, 0x77}, idrBytes/4)
 	buf.Write(payload)
 
-	// Subsequent P-frames
 	pPayload := bytes.Repeat([]byte{0xCC, 0x11, 0x22, 0x44}, pBytes/4)
 	for i := 0; i < pFrames; i++ {
 		buf.Write([]byte{0x00, 0x00, 0x00, 0x01, 0x41, 0x9A})
@@ -62,7 +59,7 @@ func BenchmarkH264Reader_4KKeyframeAndPFrames(b *testing.B) {
 
 func buildSyntheticOggOpusPages(pages int, pktsPerPage int, pktLen int) []byte {
 	var buf bytes.Buffer
-	pktPayload := bytes.Repeat([]byte{0x78}, pktLen) // 20ms Opus TOC
+	pktPayload := bytes.Repeat([]byte{0x78}, pktLen)
 	for p := 0; p < pages; p++ {
 		var hdr [27]byte
 		copy(hdr[0:4], "OggS")
@@ -83,7 +80,7 @@ func buildSyntheticOggOpusPages(pages int, pktsPerPage int, pktLen int) []byte {
 }
 
 func BenchmarkOggReader_OpusStream(b *testing.B) {
-	stream := buildSyntheticOggOpusPages(25, 4, 80) // 100 Opus packets (2 seconds of 48kHz audio)
+	stream := buildSyntheticOggOpusPages(25, 4, 80)
 	b.SetBytes(int64(len(stream)))
 	b.ReportAllocs()
 	b.ResetTimer()

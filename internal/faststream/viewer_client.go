@@ -9,9 +9,13 @@ import (
 	"time"
 )
 
-// NativeViewerStatus snapshots live state of a desktop ViewerClient pumping
-// zero-jitter RS-FEC frames into an OS native GPU viewer sink (macOS Metal,
-// Windows D3D11 DXVA, or Linux VA-API DMA-BUF).
+const (
+	defaultViewerTransport  = "udp-fec"
+	helloRetryInterval      = 150 * time.Millisecond
+	helloMaxRetries         = 8
+	defaultViewerFrameDurUs = 16667
+)
+
 type NativeViewerStatus struct {
 	Active          bool   `json:"active"`
 	Transport       string `json:"transport,omitempty"`
@@ -23,20 +27,15 @@ type NativeViewerStatus struct {
 	EncodeLatencyUs uint32 `json:"encode_latency_us,omitempty"`
 }
 
-// ViewerClientConfig configures a desktop ViewerClient.
 type ViewerClientConfig struct {
 	SessionToken uint64
 	AEADKey      []byte
-	Transport    string // "udp-fec" | "tailcat-udp" | "tsnet-udp"
-	// Sink receives 16-byte TAWF framed access units immediately upon assembly.
-	// If Sink also implements io.Closer, Close() closes it on teardown.
+	Transport    string
 	Sink         io.Writer
 	OnAudioFrame func(opus []byte)
 	OnStatus     func(NativeViewerStatus)
 }
 
-// ViewerClient connects a FastStream UDP/Tailcat peer directly to a native OS
-// TAWF video decoder sink with zero jitter buffering and automatic handshake.
 type ViewerClient struct {
 	peer      *Peer
 	sink      io.Writer
@@ -52,8 +51,6 @@ type ViewerClient struct {
 	closeOnce sync.Once
 }
 
-// NewViewerClient starts a FastStream desktop viewer over conn and immediately
-// sends authenticated KindHello datagrams until the first video frame arrives.
 func NewViewerClient(conn net.Conn, cfg ViewerClientConfig) (*ViewerClient, error) {
 	if conn == nil {
 		return nil, errors.New("faststream: nil viewer conn")
@@ -63,7 +60,7 @@ func NewViewerClient(conn net.Conn, cfg ViewerClientConfig) (*ViewerClient, erro
 	}
 	transport := cfg.Transport
 	if transport == "" {
-		transport = "udp-fec"
+		transport = defaultViewerTransport
 	}
 	vc := &ViewerClient{
 		sink:      cfg.Sink,
@@ -91,9 +88,9 @@ func NewViewerClient(conn net.Conn, cfg ViewerClientConfig) (*ViewerClient, erro
 
 func (vc *ViewerClient) helloLoop() {
 	_ = vc.peer.SendHello()
-	ticker := time.NewTicker(150 * time.Millisecond)
+	ticker := time.NewTicker(helloRetryInterval)
 	defer ticker.Stop()
-	for i := 0; i < 8; i++ {
+	for i := 0; i < helloMaxRetries; i++ {
 		select {
 		case <-vc.stopHello:
 			return
@@ -115,7 +112,7 @@ func (vc *ViewerClient) handleVideoFrame(frame ReceivedVideoFrame) {
 	vc.gotFrame.Store(true)
 
 	vc.sinkMu.Lock()
-	err := WriteTAWFFrame(vc.sink, frame.Codec, frame.KeyFrame, frame.HDR, frame.Chroma444, frame.EncodeLatencyUs, 16667, frame.Data)
+	err := WriteTAWFFrame(vc.sink, frame.Codec, frame.KeyFrame, frame.HDR, frame.Chroma444, frame.EncodeLatencyUs, defaultViewerFrameDurUs, frame.Data)
 	vc.sinkMu.Unlock()
 	if err != nil {
 		go func() { _ = vc.Close() }()
@@ -145,7 +142,6 @@ func (vc *ViewerClient) handleVideoFrame(frame ReceivedVideoFrame) {
 	}
 }
 
-// SendInput sends a compact binary HID input packet directly to the host over UDP.
 func (vc *ViewerClient) SendInput(rawHID []byte) error {
 	if vc == nil || vc.peer == nil {
 		return net.ErrClosed
@@ -153,7 +149,6 @@ func (vc *ViewerClient) SendInput(rawHID []byte) error {
 	return vc.peer.SendInput(rawHID)
 }
 
-// RequestKeyframe asks the host for an immediate IDR frame over UDP.
 func (vc *ViewerClient) RequestKeyframe() error {
 	if vc == nil || vc.peer == nil {
 		return net.ErrClosed
@@ -161,19 +156,16 @@ func (vc *ViewerClient) RequestKeyframe() error {
 	return vc.peer.RequestKeyframe()
 }
 
-// Status returns the live native viewer pipeline status.
 func (vc *ViewerClient) Status() NativeViewerStatus {
 	vc.statusMu.RLock()
 	defer vc.statusMu.RUnlock()
 	return vc.status
 }
 
-// Done is closed when the underlying FastStream peer exits.
 func (vc *ViewerClient) Done() <-chan struct{} {
 	return vc.peer.Done()
 }
 
-// Close shuts down the FastStream UDP peer and closes the native TAWF sink.
 func (vc *ViewerClient) Close() error {
 	var err error
 	vc.closeOnce.Do(func() {

@@ -11,8 +11,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/tailcatp2p"
 )
 
-// ConfigureDirectNetwork wires the opt-in listener after the embedded UI mux
-// exists. Its management API is always restricted to the local dashboard.
 func (s *Server) ConfigureDirectNetwork(dataDir string, handler http.Handler, addr string) error {
 	s.directMu.Lock()
 	defer s.directMu.Unlock()
@@ -120,8 +118,6 @@ func (s *Server) handleDirectNetwork(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.directNetwork.Status())
 }
 
-// Closing the signaling listener alone leaves encrypted P2P transports alive.
-// Revoke all rooms created for this listener before disabling or rotating it.
 func (s *Server) closeDirectNetworkRooms(r *http.Request) {
 	closedAny := false
 	for _, room := range s.manager.ListRooms() {
@@ -144,8 +140,6 @@ func (*discardHTTPResponse) Header() http.Header         { return make(http.Head
 func (*discardHTTPResponse) Write(p []byte) (int, error) { return len(p), nil }
 func (*discardHTTPResponse) WriteHeader(int)             {}
 
-// Hold only around room creation after body decoding. Revocation invalidates
-// request epochs first, then drains creators before its final room sweep.
 func (s *Server) lockDirectCreation(w http.ResponseWriter, r *http.Request) (func(), bool) {
 	s.updateAdmissionMu.RLock()
 	if s.macViewerBusy() {

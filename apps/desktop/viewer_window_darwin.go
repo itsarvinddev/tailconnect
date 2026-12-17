@@ -18,8 +18,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/signaling"
 )
 
-// openViewerWindow asks the native TailAssist app, over its private overlay
-// bridge socket, to open a second window for a loopback dashboard URL.
 func openViewerWindow(ctx context.Context, url, title string) error {
 	path, nonce := os.Getenv("TAILASSIST_DARWIN_OVERLAY_SOCK"), os.Getenv("TAILASSIST_NATIVE_UPDATE_NONCE")
 	if !filepath.IsAbs(path) || len(nonce) < 32 || len(nonce) > 128 {

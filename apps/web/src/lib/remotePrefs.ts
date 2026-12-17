@@ -11,17 +11,11 @@ const REMOTE_PREFS_EVENT = 'tailassist:remote-prefs';
 export type DynamicRangeMode = 'sdr' | 'auto' | 'hdr';
 
 export interface RemoteControlPrefs {
-  /** Show the controlled computer's main OS cursor inside the video stream while controlling (default false). */
   showHostCursor: boolean;
-  /** Map Ctrl <-> Cmd shortcuts automatically when viewer OS and remote OS differ between macOS and Linux/Windows (default true). */
   mapCrossOSModifiers: boolean;
-  /** Stream up to native display resolution (up to 4K / 3440x1440 ultrawide) in High & Ultra modes (default true). */
   nativeResolution: boolean;
-  /** Preferred video codec: auto (HEVC when both endpoints support it, else H.264 High), h265, or h264 (default 'auto'). */
   preferredCodec: PreferredVideoCodec;
-  /** Dynamic range preference: 'sdr' (default, tone-mapped SDR), 'auto' (HDR when display supports HDR), or 'hdr' (request 10-bit HEVC Main10 HDR). */
   dynamicRange: DynamicRangeMode;
-  /** Request 10-bit HEVC Main10 BT.2020 PQ HDR when both host & viewer display support HDR (derived from dynamicRange for backward compatibility). */
   hdrEnabled: boolean;
 }
 
@@ -124,44 +118,34 @@ function notifyRemotePrefsChanged(): void {
         detail: loadRemoteControlPrefs(),
       }),
     );
-  } catch {
-    // Non-browser test environment without CustomEvent.
-  }
+  } catch {}
 }
 
 export function saveShowHostCursorPref(show: boolean): void {
   try {
     window.localStorage.setItem(SHOW_HOST_CURSOR_KEY, show ? 'true' : 'false');
-  } catch {
-    // Storage unavailable.
-  }
+  } catch {}
   notifyRemotePrefsChanged();
 }
 
 export function saveMapCrossOSModifiersPref(enabled: boolean): void {
   try {
     window.localStorage.setItem(MAP_CROSS_OS_MODS_KEY, enabled ? 'true' : 'false');
-  } catch {
-    // Storage unavailable.
-  }
+  } catch {}
   notifyRemotePrefsChanged();
 }
 
 export function saveNativeResolutionPref(enabled: boolean): void {
   try {
     window.localStorage.setItem(NATIVE_RESOLUTION_KEY, enabled ? 'true' : 'false');
-  } catch {
-    // Storage unavailable.
-  }
+  } catch {}
   notifyRemotePrefsChanged();
 }
 
 export function savePreferredCodecPref(codec: PreferredVideoCodec): void {
   try {
     window.localStorage.setItem(PREFERRED_CODEC_KEY, codec);
-  } catch {
-    // Storage unavailable.
-  }
+  } catch {}
   notifyRemotePrefsChanged();
 }
 
@@ -169,9 +153,7 @@ export function saveDynamicRangePref(mode: DynamicRangeMode): void {
   try {
     window.localStorage.setItem(DYNAMIC_RANGE_KEY, mode);
     window.localStorage.setItem(HDR_ENABLED_KEY, resolveHDREnabled(mode) ? 'true' : 'false');
-  } catch {
-    // Storage unavailable.
-  }
+  } catch {}
   notifyRemotePrefsChanged();
 }
 

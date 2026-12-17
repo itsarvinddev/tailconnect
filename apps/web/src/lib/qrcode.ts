@@ -1,8 +1,3 @@
-/**
- * Clean-room zero-dependency ISO/IEC 18004 QR Code encoder (Byte mode, ECC Level L,
- * Versions 1–10 supporting payloads up to 271 UTF-8 bytes) for TailConnect Invite & IP links.
- */
-
 interface VersionSpec {
   version: number;
   size: number;
@@ -15,7 +10,6 @@ interface VersionSpec {
   alignmentCenters: number[];
 }
 
-// ISO/IEC 18004 Table 9 (Error Correction Level L, Versions 1–10)
 const VERSION_SPECS: VersionSpec[] = [
   {
     version: 1,
@@ -129,7 +123,6 @@ const VERSION_SPECS: VersionSpec[] = [
   },
 ];
 
-// Version info 18-bit BCH codes for versions 7–10 (ISO/IEC 18004 Annex D)
 const VERSION_INFO_BITS: Record<number, number> = {
   7: 0x07c94,
   8: 0x085bc,
@@ -137,7 +130,15 @@ const VERSION_INFO_BITS: Record<number, number> = {
   10: 0x0a4d3,
 };
 
-// Precomputed GF(256) exp/log tables with primitive polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11d)
+const GF256_PRIMITIVE_POLY = 0x11d;
+const QR_MODE_BYTE = 0b0100;
+const QR_EC_LEVEL_L = 0b01;
+const QR_PAD_BYTE_A = 0xec;
+const QR_PAD_BYTE_B = 0x11;
+const QR_FORMAT_BCH_POLY = 0x537;
+const QR_FORMAT_XOR_MASK = 0x5412;
+const TIMING_PATTERN_INDEX = 6;
+
 const GF_EXP = new Uint8Array(512);
 const GF_LOG = new Uint8Array(256);
 (() => {
@@ -146,7 +147,7 @@ const GF_LOG = new Uint8Array(256);
     GF_EXP[i] = x;
     GF_LOG[x] = i;
     x <<= 1;
-    if (x & 0x100) x ^= 0x11d;
+    if (x & 0x100) x ^= GF256_PRIMITIVE_POLY;
   }
   for (let i = 255; i < 512; i++) {
     GF_EXP[i] = GF_EXP[i - 255];
@@ -203,19 +204,16 @@ function encodeDataCodewords(bytes: Uint8Array, spec: VersionSpec): Uint8Array {
     }
   };
 
-  // Byte mode indicator (0100) + character count
-  pushBits(0b0100, 4);
+  pushBits(QR_MODE_BYTE, 4);
   pushBits(bytes.length, spec.version >= 10 ? 16 : 8);
   for (const b of bytes) {
     pushBits(b, 8);
   }
 
   const maxBits = spec.dataCodewords * 8;
-  // Terminator (up to 4 zero bits)
   for (let i = 0; i < 4 && bits.length < maxBits; i++) {
     bits.push(0);
   }
-  // Pad to byte boundary
   while (bits.length % 8 !== 0) {
     bits.push(0);
   }
@@ -230,10 +228,9 @@ function encodeDataCodewords(bytes: Uint8Array, spec: VersionSpec): Uint8Array {
     codewords[i] = v;
   }
 
-  // Alternating pad bytes 0xEC, 0x11
   let padToggle = 0;
   for (let i = byteCount; i < spec.dataCodewords; i++) {
-    codewords[i] = padToggle === 0 ? 0xec : 0x11;
+    codewords[i] = padToggle === 0 ? QR_PAD_BYTE_A : QR_PAD_BYTE_B;
     padToggle ^= 1;
   }
   return codewords;
@@ -276,16 +273,14 @@ function interleaveCodewords(data: Uint8Array, spec: VersionSpec): Uint8Array {
 }
 
 function computeFormatBits(mask: number): number {
-  // Error Correction Level L indicator = 01 (2 bits) + 3-bit mask pattern
-  const data = (0b01 << 3) | (mask & 0b111);
+  const data = (QR_EC_LEVEL_L << 3) | (mask & 0b111);
   let rem = data << 10;
-  const poly = 0x537;
   for (let i = 14; i >= 10; i--) {
     if ((rem >>> i) & 1) {
-      rem ^= poly << (i - 10);
+      rem ^= QR_FORMAT_BCH_POLY << (i - 10);
     }
   }
-  return ((data << 10) | rem) ^ 0x5412;
+  return ((data << 10) | rem) ^ QR_FORMAT_XOR_MASK;
 }
 
 function maskCondition(mask: number, r: number, c: number): boolean {
@@ -313,7 +308,6 @@ function computePenalty(grid: boolean[][]): number {
   const n = grid.length;
   let penalty = 0;
 
-  // Rule 1: adjacent modules in row/col with same color
   for (let r = 0; r < n; r++) {
     let runLen = 1;
     for (let c = 1; c < n; c++) {
@@ -339,7 +333,6 @@ function computePenalty(grid: boolean[][]): number {
     }
   }
 
-  // Rule 2: 2x2 blocks of same color
   for (let r = 0; r < n - 1; r++) {
     for (let c = 0; c < n - 1; c++) {
       const v = grid[r][c];
@@ -349,7 +342,6 @@ function computePenalty(grid: boolean[][]): number {
     }
   }
 
-  // Rule 4: dark module balance
   let dark = 0;
   for (let r = 0; r < n; r++) {
     for (let c = 0; c < n; c++) {
@@ -361,9 +353,6 @@ function computePenalty(grid: boolean[][]): number {
   return penalty;
 }
 
-/**
- * Generates an ISO/IEC 18004 QR boolean matrix (`true` = dark module) for text.
- */
 export function generateQRMatrix(text: string): boolean[][] {
   const bytes = new TextEncoder().encode(text);
   const spec = selectSpec(bytes.length);
@@ -383,7 +372,6 @@ export function generateQRMatrix(text: string): boolean[][] {
     reserved[r][c] = true;
   };
 
-  // Finder patterns + 1-module separators
   const drawFinder = (top: number, left: number) => {
     for (let dr = -1; dr <= 7; dr++) {
       for (let dc = -1; dc <= 7; dc++) {
@@ -401,7 +389,6 @@ export function generateQRMatrix(text: string): boolean[][] {
   drawFinder(0, size - 7);
   drawFinder(size - 7, 0);
 
-  // Alignment patterns
   const centers = spec.alignmentCenters;
   for (const cr of centers) {
     for (const cc of centers) {
@@ -415,14 +402,12 @@ export function generateQRMatrix(text: string): boolean[][] {
     }
   }
 
-  // Timing patterns
   for (let i = 8; i < size - 8; i++) {
     const dark = i % 2 === 0;
-    if (!reserved[6][i]) setFixed(6, i, dark);
-    if (!reserved[i][6]) setFixed(i, 6, dark);
+    if (!reserved[TIMING_PATTERN_INDEX][i]) setFixed(TIMING_PATTERN_INDEX, i, dark);
+    if (!reserved[i][TIMING_PATTERN_INDEX]) setFixed(i, TIMING_PATTERN_INDEX, dark);
   }
 
-  // Reserve format info strips + mandatory dark module
   for (let i = 0; i <= 8; i++) {
     if (!reserved[8][i]) reserved[8][i] = true;
     if (!reserved[i][8]) reserved[i][8] = true;
@@ -433,7 +418,6 @@ export function generateQRMatrix(text: string): boolean[][] {
   }
   setFixed(4 * spec.version + 9, 8, true);
 
-  // Version info blocks (Versions 7–10)
   const vBits = VERSION_INFO_BITS[spec.version];
   if (vBits !== undefined) {
     for (let i = 0; i < 18; i++) {
@@ -445,12 +429,11 @@ export function generateQRMatrix(text: string): boolean[][] {
     }
   }
 
-  // Place interleaved data + EC bits in standard upward/downward zigzag columns
   let bitIdx = 0;
   const totalBits = finalCodewords.length * 8;
   let upward = true;
   for (let col = size - 1; col >= 1; col -= 2) {
-    if (col === 6) col--; // Skip vertical timing column
+    if (col === TIMING_PATTERN_INDEX) col--;
     for (let step = 0; step < size; step++) {
       const row = upward ? size - 1 - step : step;
       for (const dc of [0, -1]) {
@@ -468,7 +451,6 @@ export function generateQRMatrix(text: string): boolean[][] {
     upward = !upward;
   }
 
-  // Evaluate all 8 mask patterns and pick the lowest penalty score
   let bestGrid = base;
   let bestScore = Number.POSITIVE_INFINITY;
 
@@ -478,15 +460,12 @@ export function generateQRMatrix(text: string): boolean[][] {
     );
 
     const fmt = computeFormatBits(mask);
-    // Horizontal format strip (row 8) & vertical format strip (col 8)
     for (let i = 0; i < 15; i++) {
       const dark = ((fmt >>> i) & 1) === 1;
-      // Copy 1: around top-left finder
       if (i < 6) candidate[i][8] = dark;
       else if (i < 8) candidate[i + 1][8] = dark;
       else candidate[8][14 - i + (i >= 9 ? 0 : 1)] = dark;
 
-      // Copy 2: top-right & bottom-left
       if (i < 8) candidate[8][size - 1 - i] = dark;
       else candidate[size - 15 + i][8] = dark;
     }
@@ -501,10 +480,6 @@ export function generateQRMatrix(text: string): boolean[][] {
   return bestGrid;
 }
 
-/**
- * Converts a QR boolean matrix into a compact SVG path (`d` attribute) with a
- * 4-module quiet zone so the caller can render crisp inline `<svg>` QR codes.
- */
 export function qrMatrixToSVG(
   matrix: boolean[][],
   quietZone = 4,

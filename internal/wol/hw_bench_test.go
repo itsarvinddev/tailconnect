@@ -10,9 +10,6 @@ import (
 	"time"
 )
 
-// TestPhysicalNICWakeOnLAN exercises ListInterfaces and a real 102-byte UDP
-// magic packet transmission on the host's physical LAN interface. Skipped
-// unless TAILASSIST_HW_BENCH=1 is set so unit test suites never emit LAN traffic.
 func TestPhysicalNICWakeOnLAN(t *testing.T) {
 	if os.Getenv("TAILASSIST_HW_BENCH") != "1" {
 		t.Skip("set TAILASSIST_HW_BENCH=1 to run physical NIC Wake-on-LAN verification")
@@ -25,8 +22,8 @@ func TestPhysicalNICWakeOnLAN(t *testing.T) {
 		t.Fatal("no usable physical LAN interfaces detected")
 	}
 
-	// Locally-administered dummy MAC so no real LAN machine wakes unexpectedly.
-	testMAC, err := ParseMAC("02:54:41:49:4C:01")
+	const locallyAdministeredDummyMAC = "02:54:41:49:4C:01"
+	testMAC, err := ParseMAC(locallyAdministeredDummyMAC)
 	if err != nil {
 		t.Fatalf("ParseMAC: %v", err)
 	}

@@ -57,7 +57,6 @@ func TestOverlayManagerDualCursorAndHUD(t *testing.T) {
 		t.Fatal("expected local mouse inactive initially")
 	}
 
-	// Simulate physical local mouse activity from platform driver callback.
 	spy.onMouse()
 	if !mgr.IsLocalMouseActive() {
 		t.Fatal("expected local mouse active immediately after notification")
@@ -68,13 +67,12 @@ func TestOverlayManagerDualCursorAndHUD(t *testing.T) {
 		t.Fatal("expected local mouse activity to expire after hold window")
 	}
 
-	// HUD deduplication and Stop callback.
 	stopCh := make(chan struct{}, 1)
 	mgr.SetStopControlHandler(func() {
 		stopCh <- struct{}{}
 	})
 	mgr.SetRemoteControl(true, []string{"Arvind"}, true)
-	mgr.SetRemoteControl(true, []string{"Arvind"}, true) // duplicate -> skipped
+	mgr.SetRemoteControl(true, []string{"Arvind"}, true)
 	spy.mu.Lock()
 	if len(spy.cmds) != 1 || spy.cmds[0].Kind != "hud" || !spy.cmds[0].DirectRemote {
 		t.Fatalf("unexpected hud commands: %+v", spy.cmds)
@@ -112,11 +110,9 @@ func TestOverlayManagerRemoteClickHUDPassThroughAndCursorShape(t *testing.T) {
 	mgr.SetRemoteControl(true, []string{"Mac"}, true)
 	spy.onBounds(HUDRect{X: 0.40, Y: 0.01, Width: 0.20, Height: 0.04, Visible: true})
 
-	// Click outside HUD does NOT trigger pass-through.
 	if mgr.PrepareRemoteClick(0.10, 0.50) {
 		t.Fatal("expected click outside HUD not to trigger hud_passthrough")
 	}
-	// Click inside HUD DOES trigger hud_passthrough so remote users cannot click HUD buttons.
 	if !mgr.PrepareRemoteClick(0.50, 0.025) {
 		t.Fatal("expected click inside HUD to trigger hud_passthrough")
 	}

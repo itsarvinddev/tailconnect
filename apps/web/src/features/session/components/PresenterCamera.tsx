@@ -7,8 +7,6 @@ function clamp(value: number) {
   return Math.max(0, Math.min(1, value));
 }
 
-// Fractions of free space, not absolute pixels. Preserve the chosen corner
-// when the stage resizes, enters fullscreen or crosses to another display.
 export function cameraPosition(left: number, top: number, width: number, height: number) {
   return { x: width > 0 ? clamp(left / width) : 0, y: height > 0 ? clamp(top / height) : 0 };
 }

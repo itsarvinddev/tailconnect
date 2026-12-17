@@ -2,6 +2,8 @@ package signaling
 
 import "time"
 
+const updateShutdownTimeout = 40 * time.Second
+
 func (s *Server) hasUpdateSessions() bool {
 	if s.manager != nil && len(s.manager.ListRooms()) > 0 {
 		return true
@@ -26,8 +28,6 @@ func (s *Server) hasUpdateSessions() bool {
 	return false
 }
 
-// Drain creators before the final active-session check, then reject new rooms
-// until this exact process exits. Downloading does not block normal new rooms.
 func (s *Server) beginUpdateShutdown() (uint64, bool) {
 	s.updateAdmissionMu.Lock()
 	defer s.updateAdmissionMu.Unlock()
@@ -40,7 +40,7 @@ func (s *Server) beginUpdateShutdown() (uint64, bool) {
 	if s.updateShutdownTimer != nil {
 		s.updateShutdownTimer.Stop()
 	}
-	s.updateShutdownTimer = time.AfterFunc(40*time.Second, func() { _ = s.cancelPendingUpdateIfSeq(seq) })
+	s.updateShutdownTimer = time.AfterFunc(updateShutdownTimeout, func() { _ = s.cancelPendingUpdateIfSeq(seq) })
 	return seq, true
 }
 
@@ -59,9 +59,6 @@ func (s *Server) cancelPendingUpdateIfSeq(seq uint64) error {
 	return s.cancelPendingUpdateLocked()
 }
 
-// CancelPendingUpdate also reopens room admission when the native shell cannot
-// shut down. The helper is cancelled while its parent is still alive, before
-// it is allowed to replace files.
 func (s *Server) CancelPendingUpdate() error {
 	s.updateAdmissionMu.Lock()
 	defer s.updateAdmissionMu.Unlock()

@@ -13,11 +13,6 @@ import (
 	"time"
 )
 
-// These opt-in tests sign inert, disposable fixtures. They never register an
-// application, run its executable, add trust exceptions, or alter Gatekeeper.
-// Apple Development certificates prove the seal and identifier checks. The
-// Developer ID path needs a notarized release and is covered by
-// TestMacSignatureContinuity plus the manual release test.
 func TestMacSignedBundlePreflight(t *testing.T) {
 	identity := os.Getenv("TAILASSIST_TEST_MAC_SIGN_IDENTITY")
 	if os.Getenv("TAILASSIST_TEST_MAC_SIGNATURES") != "1" || identity == "" {

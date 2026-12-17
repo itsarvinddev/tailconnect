@@ -32,10 +32,6 @@ type darwinBenchRow struct {
 	EffectiveMbps      float64 `json:"effective_mbps"`
 }
 
-// TestDarwinHardwareCaptureBenchmark benchmarks real Apple Silicon
-// ScreenCaptureKit + VideoToolbox H.264 and HEVC encoding on a process-owned
-// virtual display (never touching the user's primary display).
-// Skipped unless TAILASSIST_HW_BENCH=1 and TAILASSIST_DARWIN_CAPTURE_SOCK are set.
 func TestDarwinHardwareCaptureBenchmark(t *testing.T) {
 	if os.Getenv("TAILASSIST_HW_BENCH") != "1" {
 		t.Skip("set TAILASSIST_HW_BENCH=1 to run Apple Silicon VideoToolbox benchmark")
@@ -199,7 +195,6 @@ func runSingleDarwinCaptureProfile(
 		t.Fatalf("%s/%s capturer missing KeyframeRequester", profile, codec)
 	}
 
-	// Request initial IDR keyframe and wait for arrival.
 	_ = kr.RequestKeyframe()
 	select {
 	case <-kfNotify:
@@ -207,10 +202,8 @@ func runSingleDarwinCaptureProfile(
 		t.Fatalf("%s/%s timed out waiting for first IDR keyframe", profile, codec)
 	}
 
-	// Measure 12 hardware VideoToolbox IDR encode cycles on the owned display.
 	const rounds = 12
 	for range rounds {
-		// Drain any queued notifications.
 		for len(kfNotify) > 0 {
 			<-kfNotify
 		}

@@ -5,8 +5,9 @@ import {
   sessionSample,
 } from '../../../lib/sessionDiagnostics';
 
-// Reuse measurements already collected by WebRTC and native capture.
-// No second polling loop against the peer, no media or persistent storage.
+const MAX_SESSION_SAMPLES = 16;
+const SESSION_SAMPLE_INTERVAL_MS = 2000;
+
 export function useSessionLog(roomId: string, input: SessionSampleInput) {
   const samples = useRef<SessionSample[]>([]);
   const latest = useRef(input);
@@ -16,10 +17,10 @@ export function useSessionLog(roomId: string, input: SessionSampleInput) {
     if (!roomId) return;
     const record = () => {
       samples.current.push(sessionSample(latest.current));
-      if (samples.current.length > 16) samples.current.shift();
+      if (samples.current.length > MAX_SESSION_SAMPLES) samples.current.shift();
     };
     record();
-    const timer = window.setInterval(record, 2000);
+    const timer = window.setInterval(record, SESSION_SAMPLE_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [roomId]);
   return () => [...samples.current, sessionSample(latest.current)];

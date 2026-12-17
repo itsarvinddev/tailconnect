@@ -12,7 +12,6 @@ import (
 
 type darwinNotifier struct{}
 
-// NewPlatformNotifier returns a macOS desktop notifier backed by osascript.
 func NewPlatformNotifier() Notifier {
 	return NewThrottled(darwinNotifier{}, 3*time.Second)
 }

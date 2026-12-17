@@ -64,7 +64,6 @@ import {
 import { getApiBasePath, resolveApiPath } from './remoteTarget';
 import { readTransferPreview } from './transferPreview';
 
-/** What a one-time viewer window ticket opens; `join` is validated by the caller. */
 export interface ViewerTicketExchange {
   target: string;
   room_id?: string;
@@ -210,6 +209,24 @@ export class ApiError extends Error {
   }
 }
 
+async function parseApiError(res: Response): Promise<ApiError> {
+  let errMsg = `HTTP ${res.status}`;
+  let errCode: string | undefined;
+  try {
+    const body = (await res.json()) as ErrorResponse;
+    if (body.error) errMsg = body.error;
+    errCode = body.code;
+  } catch {}
+  return new ApiError(errMsg, res.status, errCode);
+}
+
+function isMissingInputStatusRoute(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    (err.status === 404 || err.status === 405 || err.code === 'funnel_forbidden')
+  );
+}
+
 async function requestJSON<T>(
   path: string,
   init?: RequestInit,
@@ -228,16 +245,7 @@ async function requestJSON<T>(
   });
 
   if (!res.ok) {
-    let errMsg = `HTTP ${res.status}`;
-    let errCode: string | undefined;
-    try {
-      const body = (await res.json()) as ErrorResponse;
-      if (body.error) errMsg = body.error;
-      errCode = body.code;
-    } catch {
-      // Non-JSON error body
-    }
-    throw new ApiError(errMsg, res.status, errCode);
+    throw await parseApiError(res);
   }
 
   const result = await res.json();
@@ -297,18 +305,13 @@ export const api = {
         { headers: roomCredentialHeaders(auth), cache: 'no-store' },
       );
     } catch (err) {
-      // Engines predating this route report the backend on owner health.
-      if (
-        err instanceof ApiError &&
-        (err.status === 404 || err.status === 405 || err.code === 'funnel_forbidden')
-      ) {
+      if (isMissingInputStatusRoute(err)) {
         return requestJSON<HealthResponse>('/api/health', { cache: 'no-store' });
       }
       throw err;
     }
   },
 
-  /** Probes a remote TailConnect host via the local Desktop App's tsnet-aware proxy. */
   probeRemoteHost: (target: string): Promise<RemoteProbeResponse> =>
     requestJSON<RemoteProbeResponse>(
       `/api/remote/probe?target=${encodeURIComponent(target)}`,
@@ -316,7 +319,6 @@ export const api = {
       { localOnly: true },
     ),
 
-  /** Local Desktop App bridge (always hits 127.0.0.1 even when connected to a remote room). */
   getMacUnlockDevices: (signal?: AbortSignal) =>
     requestJSON<MacUnlockDevices>(
       '/api/local/mac-unlock',
@@ -467,7 +469,6 @@ export const api = {
   clearLocalOverlay: (): Promise<{ ok: boolean }> =>
     requestJSON('/api/local/overlay/clear', { method: 'POST' }, { localOnly: true }),
 
-  /** STUN/TURN servers for the browser PeerConnection (requires a valid room token). */
   getICEServers: (
     roomId: string,
     token: string,
@@ -697,13 +698,6 @@ export const api = {
       { localOnly: true },
     ),
 
-  /**
-   * Asks the local desktop shell to open a dedicated session window: Remote
-   * Access to one of this machine's peers (target), one of its own open
-   * meeting rooms (room_id, optionally sharing this screen once it opens), or
-   * a meeting join the new window performs itself (join). The window URL
-   * carries only a one-time ticket; the join's PIN or token stays server-side.
-   */
   openViewerWindow: (
     req:
       | { target: string; label: string }
@@ -719,7 +713,6 @@ export const api = {
       { localOnly: true },
     ),
 
-  /** Exchanges a one-time viewer window ticket for what it was issued for. */
   exchangeViewerTicket: (ticket: string): Promise<ViewerTicketExchange> =>
     requestJSON<ViewerTicketExchange>(
       '/api/system/viewer-ticket',
@@ -883,16 +876,7 @@ export const api = {
       body: chunk,
     });
     if (!res.ok) {
-      let errMsg = `HTTP ${res.status}`;
-      let errCode: string | undefined;
-      try {
-        const body = (await res.json()) as ErrorResponse;
-        if (body.error) errMsg = body.error;
-        errCode = body.code;
-      } catch {
-        // Non-JSON error body
-      }
-      throw new ApiError(errMsg, res.status, errCode);
+      throw await parseApiError(res);
     }
     return (await res.json()) as TransferRecord;
   },
@@ -957,16 +941,7 @@ export const api = {
       body: chunk,
     });
     if (!res.ok) {
-      let errMsg = `HTTP ${res.status}`;
-      let errCode: string | undefined;
-      try {
-        const body = (await res.json()) as ErrorResponse;
-        if (body.error) errMsg = body.error;
-        errCode = body.code;
-      } catch {
-        // Non-JSON error body
-      }
-      throw new ApiError(errMsg, res.status, errCode);
+      throw await parseApiError(res);
     }
     return (await res.json()) as TransferRecord;
   },
@@ -1020,16 +995,7 @@ export const api = {
       signal,
     });
     if (!res.ok) {
-      let errMsg = `HTTP ${res.status}`;
-      let errCode: string | undefined;
-      try {
-        const body = (await res.json()) as ErrorResponse;
-        if (body.error) errMsg = body.error;
-        errCode = body.code;
-      } catch {
-        // Non-JSON error body
-      }
-      throw new ApiError(errMsg, res.status, errCode);
+      throw await parseApiError(res);
     }
     return res;
   },

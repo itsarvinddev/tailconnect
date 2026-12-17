@@ -16,8 +16,6 @@ var (
 	ErrStagingBusy   = errors.New("another file manager is using this staging directory")
 )
 
-// StagingPolicy limits temporary copies, including local clipboard exports.
-// Zero fields use the defaults. User-owned destination copies are never evicted.
 type StagingPolicy struct {
 	MaxBytes        int64
 	MaxTransfers    int
@@ -55,8 +53,6 @@ func (p *StagingPolicy) defaults(fileLimit int64) error {
 	return nil
 }
 
-// Usage includes pending clipboard imports and the entire declared size of each
-// started upload. A partial transfer cannot consume space promised to another.
 func (m *Manager) Usage() StagingUsage {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -66,8 +62,6 @@ func (m *Manager) Usage() StagingUsage {
 	}
 }
 
-// CheckStagingCapacity lets a transport refuse the initial payload before
-// buffering or pacing it. WriteChunk still reserves under lock before writing.
 func (m *Manager) CheckStagingCapacity(id string) error {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -81,7 +75,6 @@ func (m *Manager) CheckStagingCapacity(id string) error {
 	return nil
 }
 
-// Hold the manager lock only for admission and in-memory accounting.
 func (m *Manager) reserveLocked(size int64) error {
 	if size > m.policy.MaxBytes-m.reserved {
 		return ErrStagingQuota
@@ -90,8 +83,6 @@ func (m *Manager) reserveLocked(size int64) error {
 	return nil
 }
 
-// Terminal, already cleaned records can be dropped early under pressure. Never
-// evict an offer or a completed download just to admit another client.
 func (m *Manager) admitLocked() error {
 	if m.closed {
 		return os.ErrClosed
@@ -100,7 +91,7 @@ func (m *Manager) admitLocked() error {
 		return nil
 	}
 	remaining := max(1, m.policy.MaxTransfers/8)
-	for _, e := range m.byRoom[""] {
+	for _, e := range m.byRoom[allRoomsKey] {
 		if e.reserved || e.readers > 0 || (e.tr.Status != StatusCancelled && e.tr.Status != StatusRejected) {
 			continue
 		}
@@ -130,8 +121,6 @@ func (m *Manager) compactLocked() {
 	}
 }
 
-// Each timer holds a weak reference so a discarded manager does not stay alive
-// indefinitely. Close stops scheduling and waits for any in-flight sweep.
 func (m *Manager) scheduleCleanupLocked() {
 	if m.cleanupTimer != nil || m.closed {
 		return
@@ -160,14 +149,12 @@ func (m *Manager) expiredLocked(e *transferEntry, now time.Time) bool {
 		ttl = m.policy.CompletedTTL
 	case StatusCancelled, StatusRejected:
 		if e.reserved {
-			return true // retry a failed unlink
+			return true
 		}
 	}
 	return now.Sub(e.tr.UpdatedAt) >= ttl
 }
 
-// A failed local copy never becomes public transfer metadata. Until its
-// file can be reclaimed, keep both quota reservations and retry on sweep.
 type unusedImport struct {
 	path     string
 	identity os.FileInfo
@@ -191,9 +178,6 @@ func (m *Manager) dropImport(stage unusedImport) error {
 	return err
 }
 
-// Cleanup removes idle stages and bounded history from both indexes. Disk
-// operations run outside mu. Skip busy transfers and recheck under their I/O
-// lock so an upload making progress during the initial scan cannot be evicted.
 func (m *Manager) Cleanup() error {
 	m.sweepMu.Lock()
 	defer m.sweepMu.Unlock()
@@ -222,23 +206,20 @@ func (m *Manager) Cleanup() error {
 	m.mu.RUnlock()
 	removed := candidates[:0]
 	for _, e := range candidates {
-		if !e.ioMu.TryLock() {
-			continue
-		}
-		m.mu.Lock()
-		if m.transfers[e.tr.ID] != e || !m.expiredLocked(e, now) {
+		e.tryWithIO(func(stage *transferIO) {
+			m.mu.Lock()
+			if m.transfers[e.tr.ID] != e || !m.expiredLocked(e, now) {
+				m.mu.Unlock()
+				return
+			}
+			e.tr.Status = StatusCancelled
 			m.mu.Unlock()
-			e.ioMu.Unlock()
-			continue
-		}
-		e.tr.Status = StatusCancelled
-		m.mu.Unlock()
-		if err := m.discardLocked(e); err == nil {
-			removed = append(removed, e)
-		} else if firstErr == nil {
-			firstErr = fmt.Errorf("remove expired stage: %w", err)
-		}
-		e.ioMu.Unlock()
+			if err := m.discardStage(e, stage); err == nil {
+				removed = append(removed, e)
+			} else if firstErr == nil {
+				firstErr = fmt.Errorf("remove expired stage: %w", err)
+			}
+		})
 	}
 	if len(removed) > 0 {
 		m.mu.Lock()
@@ -253,20 +234,19 @@ func (m *Manager) Cleanup() error {
 	return firstErr
 }
 
-// discardLocked runs under ioMu. Keep the reservation until the last reader
-// releases its descriptor, even where unlinking an open file is supported.
-func (m *Manager) discardLocked(e *transferEntry) error {
-	closeErr := m.closeStageFileLocked(e)
-	e.hasher = nil
+func (m *Manager) discardStage(e *transferEntry, stage *transferIO) error {
+	closeErr := m.closeStageFile(stage)
+	stage.hasher = nil
 	m.mu.RLock()
 	readers := e.readers
 	path := e.tr.StagingPath
+	stageInfo := e.stageInfo
 	m.mu.RUnlock()
 	if readers > 0 {
 		return closeErr
 	}
-	if e.stageInfo != nil {
-		if err := m.removeOwnedStage(path, e.stageInfo); err != nil {
+	if stageInfo != nil {
+		if err := m.removeOwnedStage(path, stageInfo); err != nil {
 			return err
 		}
 	}
@@ -280,7 +260,6 @@ func (m *Manager) discardLocked(e *transferEntry) error {
 	return closeErr
 }
 
-// StagedFile pins a verified download until Close, even across a cleanup tick.
 type StagedFile struct {
 	*os.File
 	manager *Manager
@@ -302,11 +281,10 @@ func (m *Manager) releaseReader(e *transferEntry) {
 	e.readers--
 	last := e.readers == 0 && (e.tr.Status == StatusCancelled || e.tr.Status == StatusRejected)
 	m.mu.Unlock()
-	// Deliver also holds ioMu while its reader is open. In that case the
-	// cancelling operation will remove the stage after delivery unwinds.
-	if last && e.ioMu.TryLock() {
-		_ = m.discardLocked(e)
-		e.ioMu.Unlock()
+	if last {
+		e.tryWithIO(func(stage *transferIO) {
+			_ = m.discardStage(e, stage)
+		})
 	}
 	m.mu.Lock()
 	m.readers--

@@ -36,22 +36,14 @@ func envBoolTrue(name string) bool {
 	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
-// runDesktopShell boots the shared TailConnect desktop runtime (embedded tsnet
-// node, local 127.0.0.1 loopback DNS-bypass proxy, tailnet HTTPS :443, direct
-// Tailscale IPv4 :80 fallback, and local Host Dashboard server) for both the
-// fallback browser shell (!wails) and the Wails v3 desktop runtime (wails).
 func runDesktopShell(args []string, opts desktopShellOptions) error {
 	if handled, err := runWindowChild(args); handled {
 		return err
 	}
-	// Started outside the desktop session (a service manager, a remote shell),
-	// the process has no display variables; adopt the session's before any
-	// backend reads them.
 	if adopted := sessionenv.Repair(); len(adopted) > 0 {
 		slog.Info("adopted the desktop session environment", "variables", adopted)
 	}
 	filteredArgs := filterLaunchArgs(args)
-	// Standalone Tailcat P2P client tunnel mode (invoked directly or via slim tailassist-agent connect).
 	if len(filteredArgs) > 0 && (filteredArgs[0] == "--tailcat-connect" || filteredArgs[0] == "-tailcat-connect") {
 		connCtx, connStop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer connStop()
@@ -63,10 +55,6 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 		return err
 	}
 
-	// Packaged desktop apps default to embedded Tailnet (tsnet) mode so double-
-	// clicking the desktop icon launches with zero-CLI Tailscale
-	// sign-in and peer discovery unless --dev-local or TAILASSIST_MODE=dev-local
-	// is explicitly requested.
 	defaultDevLocal := strings.EqualFold(strings.TrimSpace(os.Getenv("TAILASSIST_MODE")), string(config.ModeDevLocal))
 	fs := flag.NewFlagSet("tailassist-desktop", flag.ContinueOnError)
 	devLocal := fs.Bool("dev-local", defaultDevLocal, "run local HTTP server without embedded tsnet")
@@ -80,7 +68,6 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 	noOpen := fs.Bool("no-open", false, "do not automatically open the Host Dashboard in the default browser")
 	headless := fs.Bool("headless", false, "run in headless agent daemon mode (no browser auto-open, no desktop overlay)")
 	showVersion := fs.Bool("version", false, "print tailassist-desktop version and exit")
-	// Filter out macOS LaunchServices -psn_* process serial number arguments.
 	if err := fs.Parse(filteredArgs); err != nil {
 		return err
 	}
@@ -125,10 +112,6 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 		return err
 	}
 
-	// Single-instance UX (GUI desktop launches only): check BEFORE initializing
-	// SQLite/tsnet whether an existing TailConnect desktop instance is already
-	// serving cfg.Addr. Headless agent invocations bind strictly so port
-	// conflicts surface cleanly to systemd/launchd/scripts.
 	if !*headless {
 		if existingURL, ok := probeExistingInstance(cfg.Addr); ok {
 			if opts.AutoOpenBrowser && shouldAutoOpenBrowser(*noOpen, os.Getenv) {
@@ -192,7 +175,6 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 		return err
 	}
 
-	// Optional 127.0.0.1 loopback proxy bypassing broken OS DNS resolvers (e.g. NextDNS).
 	var loopbackProxy *tailnet.LoopbackProxy
 	if app.TsnetNode != nil && cfg.LoopbackProxy {
 		loopbackProxy = tailnet.NewLoopbackProxy(app.Node, tailnet.LoopbackProxyConfig{
@@ -238,7 +220,7 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 				go func() { _ = s.Serve(tsLn) }()
 			}
 
-			// Direct Tailscale IPv4 :80 fallback for clients with broken MagicDNS resolvers.
+			// OS or browser DNS resolvers can return NXDOMAIN for *.ts.net and Tailscale certificates do not cover raw IPs, so also bind a WireGuard-only HTTP :80 fallback.
 			if ipLn, ipErr := app.TsnetNode.ListenPlain(":80"); ipErr != nil {
 				logger.Warn("desktop direct-IP :80 fallback unavailable", "error", ipErr)
 			} else {
@@ -318,8 +300,7 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 	}
 }
 
-// filterLaunchArgs drops macOS LaunchServices process serial number flags
-// (-psn_0_*) so flag.FlagSet does not reject GUI double-click launches.
+// Finder app launches inject -psn_* arguments that Go's flag parser rejects.
 func filterLaunchArgs(args []string) []string {
 	out := make([]string, 0, len(args))
 	for _, a := range args {
@@ -331,8 +312,6 @@ func filterLaunchArgs(args []string) []string {
 	return out
 }
 
-// probeExistingInstance reports whether a healthy TailConnect server is already
-// listening on addr and returns its local HTTP dashboard URL.
 func probeExistingInstance(addr string) (string, bool) {
 	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
 	if err != nil || port == "" || port == "0" {

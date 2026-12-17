@@ -34,12 +34,11 @@ func TestReedSolomonEncodeAndReconstructAllPatterns(t *testing.T) {
 		t.Fatalf("EncodeParity: %v", err)
 	}
 
-	// Test dropping 4 arbitrary shards (including first, middle, and last data shards).
 	dropCases := [][]int{
 		{0},
 		{k - 1},
 		{0, 5, 11, k - 1},
-		{2, 3, 4, 5}, // 4-packet consecutive burst loss!
+		{2, 3, 4, 5},
 		{1, 8, k + 1, k - 1},
 	}
 	for _, drops := range dropCases {
@@ -68,7 +67,6 @@ func TestReedSolomonEncodeAndReconstructAllPatterns(t *testing.T) {
 	}
 }
 
-// udpPair creates two connected loopback UDP sockets (real OS kernel UDP stack).
 func udpPair(tb testing.TB) (*net.UDPConn, *net.UDPConn) {
 	tb.Helper()
 	aAddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
@@ -109,8 +107,6 @@ func udpPair(tb testing.TB) (*net.UDPConn, *net.UDPConn) {
 	return ca, cb
 }
 
-// lossyPipeConn wraps an in-memory datagram channel with deterministic packet drop
-// to verify RS FEC 0 ms loss recovery without depending on OS socket drops.
 type lossyDatagramConn struct {
 	tx      chan []byte
 	rx      chan []byte
@@ -142,7 +138,7 @@ func (c *lossyDatagramConn) Write(b []byte) (int, error) {
 	}
 	idx := c.txCount.Add(1)
 	if c.dropFn != nil && c.dropFn(idx) {
-		return len(b), nil // Simulate silent UDP packet drop on the wire.
+		return len(b), nil
 	}
 	cp := make([]byte, len(b))
 	copy(cp, b)
@@ -217,7 +213,6 @@ func TestFastStream_ZeroJitterAndAEADAndTAWF(t *testing.T) {
 			}
 			defer func() { _ = viewer.Close() }()
 
-			// Send an irregular-length HEVC HDR 4:4:4 frame (not a multiple of stride).
 			wantPayload := make([]byte, 29317)
 			for i := range wantPayload {
 				wantPayload[i] = byte((i*29 + 11) & 0xFF)
@@ -248,7 +243,6 @@ func TestFastStream_ZeroJitterAndAEADAndTAWF(t *testing.T) {
 				t.Fatal("timed out waiting for video frame")
 			}
 
-			// Verify bidirectional audio + raw HID input on the same UDP socket.
 			opus := []byte{0xf8, 0xff, 0xfe, 0x01, 0x02}
 			if err := sender.SendAudio(opus); err != nil {
 				t.Fatal(err)
@@ -279,9 +273,6 @@ func TestFastStream_ZeroJitterAndAEADAndTAWF(t *testing.T) {
 }
 
 func TestFastStream_ZeroMSLossRecoveryWithReedSolomon(t *testing.T) {
-	// Drop 1 out of every 12 packets (~8.3% loss — severe Wi-Fi interference!),
-	// including terminal data shards. With adaptive FEC observing 8% loss
-	// (20% parity), every single frame must recover in 0 ms without NACK stall!
 	ca, cb := newLossyDatagramPair(func(pktIdx uint64) bool {
 		return pktIdx%12 == 0
 	})
@@ -300,7 +291,6 @@ func TestFastStream_ZeroMSLossRecoveryWithReedSolomon(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = sender.Close() }()
-	// Pre-seed adaptive FEC with observed 8% loss.
 	sender.FEC().ObserveLoss(0.08)
 	sender.FEC().ObserveLoss(0.08)
 
@@ -323,7 +313,7 @@ func TestFastStream_ZeroMSLossRecoveryWithReedSolomon(t *testing.T) {
 
 	expected := make(map[uint32][]byte, totalFrames)
 	for i := 0; i < totalFrames; i++ {
-		payload := make([]byte, 24000+i*137) // non-multiple of stride
+		payload := make([]byte, 24000+i*137)
 		for j := range payload {
 			payload[j] = byte((i*17 + j*31) & 0xFF)
 		}
@@ -461,9 +451,6 @@ func BenchmarkRS_Reconstruct_2Lost_100KB(b *testing.B) {
 	}
 }
 
-// BenchmarkFastStream_UDP_Loopback_4Viewers measures direct UDP+FEC loopback
-// fan-out to 4 concurrent viewers (same 12 KiB 4K delta payload as Pion's
-// BenchmarkPionLoopback_H264_4Viewers) for a direct head-to-head comparison.
 func BenchmarkFastStream_UDP_Loopback_4Viewers(b *testing.B) {
 	const viewerCount = 4
 	frame := make([]byte, 12*1024)

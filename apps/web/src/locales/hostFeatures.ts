@@ -1,7 +1,6 @@
 import type { LocaleCode } from '../lib/i18n';
 import type { LocaleDict } from './en';
 
-// Loaded only when translated host controls mount; guest viewers do not need it.
 export const hostTranslations = {
   de: {
     'host.macUnlock': 'Mac entsperren',

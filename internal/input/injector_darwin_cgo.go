@@ -121,11 +121,17 @@ const (
 	cgFlagControl uint64 = 0x00040000
 	cgFlagAlt     uint64 = 0x00080000
 	cgFlagCommand uint64 = 0x00100000
+
+	kVKRightCommand uint16 = 0x36
+	kVKCommand      uint16 = 0x37
+	kVKShift        uint16 = 0x38
+	kVKOption       uint16 = 0x3A
+	kVKControl      uint16 = 0x3B
+	kVKRightShift   uint16 = 0x3C
+	kVKRightOption  uint16 = 0x3D
+	kVKRightControl uint16 = 0x3E
 )
 
-// DarwinInjector posts native macOS CGEvent mouse/keyboard HID events when built
-// on macOS with Accessibility permission enabled, emitting proper *MouseDragged
-// events while buttons are held and attaching active modifier flags.
 type DarwinInjector struct {
 	mu             sync.Mutex
 	lastX          float64
@@ -134,7 +140,6 @@ type DarwinInjector struct {
 	pressedButtons map[protocol.MouseButton]struct{}
 }
 
-// NewPlatformInjector returns the native macOS CoreGraphics HID injector.
 func NewPlatformInjector() Injector {
 	return &DarwinInjector{
 		pressedKeys:    make(map[uint16]struct{}),
@@ -144,7 +149,6 @@ func NewPlatformInjector() Injector {
 
 func (i *DarwinInjector) BackendName() string { return "darwin-cgevent" }
 
-// Probe checks macOS Accessibility trust via AXIsProcessTrusted().
 func (i *DarwinInjector) Probe() (bool, string) {
 	if C.ta_is_accessibility_trusted() != 0 {
 		return true, ""
@@ -167,16 +171,15 @@ func (i *DarwinInjector) activeDragButtonLocked() C.int {
 
 func (i *DarwinInjector) modifierFlagsLocked(extra []string) C.uint64_t {
 	var flags uint64
-	// Reflect pressed modifier keys (kVK_Shift/RightShift, Control, Option, Command).
 	for code := range i.pressedKeys {
 		switch code {
-		case 0x38, 0x3C:
+		case kVKShift, kVKRightShift:
 			flags |= cgFlagShift
-		case 0x3B, 0x3E:
+		case kVKControl, kVKRightControl:
 			flags |= cgFlagControl
-		case 0x3A, 0x3D:
+		case kVKOption, kVKRightOption:
 			flags |= cgFlagAlt
-		case 0x37, 0x36:
+		case kVKCommand, kVKRightCommand:
 			flags |= cgFlagCommand
 		}
 	}

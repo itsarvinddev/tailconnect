@@ -11,12 +11,8 @@ import (
 	"time"
 )
 
-// ErrLockedByEnv is returned when attempting to enable telemetry while
-// DO_NOT_TRACK=1 or TAILASSIST_NO_TELEMETRY=1 is active in the environment.
 var ErrLockedByEnv = errors.New("telemetry is disabled by environment variable")
 
-// EnvOptOut checks standard privacy environment opt-outs unconditionally.
-// It honors DO_NOT_TRACK and TAILASSIST_NO_TELEMETRY.
 func EnvOptOut(getenv func(string) string) (bool, string) {
 	if getenv == nil {
 		getenv = os.Getenv
@@ -39,7 +35,6 @@ func isTruthyEnv(v string) bool {
 	}
 }
 
-// ClientConfig configures the privacy-first telemetry client.
 type ClientConfig struct {
 	StatePath      string
 	DefaultEnabled bool
@@ -53,8 +48,6 @@ type ClientConfig struct {
 	Logger         *slog.Logger
 }
 
-// Client manages rotating monthly hashes, local daily heartbeat throttling,
-// opt-out preference persistence, and non-blocking async event delivery.
 type Client struct {
 	mu                sync.Mutex
 	store             *stateStore
@@ -76,8 +69,6 @@ type Client struct {
 	closed  bool
 }
 
-// NewClient initializes a telemetry Client, loading or creating the 0600 local
-// state file for the rotating seed and daily throttle marker.
 func NewClient(cfg ClientConfig) (*Client, error) {
 	store := newStateStore(cfg.StatePath)
 	st, err := store.loadOrInit()
@@ -130,8 +121,6 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	}, nil
 }
 
-// Enabled reports whether telemetry is currently active, unconditionally
-// respecting DO_NOT_TRACK and TAILASSIST_NO_TELEMETRY.
 func (c *Client) Enabled() bool {
 	if locked, _ := EnvOptOut(c.getenv); locked {
 		return false
@@ -144,9 +133,6 @@ func (c *Client) Enabled() bool {
 	return c.defaultEnabled
 }
 
-// SetEnabled persists the user's Settings toggle preference to disk (0600).
-// Attempting to enable while DO_NOT_TRACK or TAILASSIST_NO_TELEMETRY is active
-// returns ErrLockedByEnv.
 func (c *Client) SetEnabled(enabled bool) (Status, error) {
 	if locked, _ := EnvOptOut(c.getenv); locked && enabled {
 		return c.Status(), ErrLockedByEnv
@@ -166,8 +152,6 @@ func (c *Client) SetEnabled(enabled bool) (Status, error) {
 	return c.Status(), nil
 }
 
-// Status returns a transparent snapshot of telemetry state and exact sample
-// payloads for display in the Settings UI.
 func (c *Client) Status() Status {
 	locked, reason := EnvOptOut(c.getenv)
 
@@ -229,9 +213,6 @@ func (c *Client) Status() Status {
 	}
 }
 
-// SendHeartbeat sends at most one anonymous daily heartbeat per UTC calendar
-// day. Restarts on the same day are skipped locally via persisted state.
-// Returns (true, nil) when a heartbeat was actually transmitted.
 func (c *Client) SendHeartbeat(ctx context.Context) (bool, error) {
 	if !c.Enabled() {
 		return false, nil
@@ -285,8 +266,6 @@ func (c *Client) SendHeartbeat(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// TriggerHeartbeat dispatches a daily heartbeat asynchronously without ever
-// blocking startup. Offline or collector errors fail silently.
 func (c *Client) TriggerHeartbeat() {
 	c.mu.Lock()
 	if c.closed {
@@ -304,7 +283,6 @@ func (c *Client) TriggerHeartbeat() {
 	}()
 }
 
-// SendSessionEnd validates and emits one anonymous session-end counter event.
 func (c *Client) SendSessionEnd(ctx context.Context, summary SessionSummary) (bool, error) {
 	if !c.Enabled() {
 		return false, nil
@@ -342,8 +320,6 @@ func (c *Client) SendSessionEnd(ctx context.Context, summary SessionSummary) (bo
 	return true, nil
 }
 
-// RecordSessionEnd emits a session-end event asynchronously with a short
-// timeout and silent failure offline.
 func (c *Client) RecordSessionEnd(summary SessionSummary) {
 	c.mu.Lock()
 	if c.closed {
@@ -361,8 +337,6 @@ func (c *Client) RecordSessionEnd(summary SessionSummary) {
 	}()
 }
 
-// Close cancels in-flight telemetry requests immediately so application exit is
-// never blocked by slow or offline networks.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	if c.closed {
@@ -387,8 +361,6 @@ func (c *Client) Close() error {
 	return c.reporter.Close()
 }
 
-// BuildReporter constructs the configured Reporter backend cleanly without
-// leaking dev-local traffic to production endpoints unless explicitly configured.
 func BuildReporter(backend, workerEndpoint, postHogKey, postHogHost, appVersion string) (Reporter, error) {
 	switch strings.ToLower(strings.TrimSpace(backend)) {
 	case "", "noop":

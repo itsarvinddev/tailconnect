@@ -14,23 +14,11 @@ export interface SignalingSocketOptions {
 
 const INITIAL_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 5000;
+const WS_CLOSE_GOING_AWAY = 1001;
+const WS_CLOSE_POLICY_VIOLATION = 1008;
 
-/**
- * Total time a single reconnect episode may spend retrying before the client
- * gives up. A host restart or a tunnel change can keep the socket down for a
- * while, so the window is long enough to ride out a reboot but bounded so an
- * abandoned session stops burning battery.
- */
 export const RECONNECT_WINDOW_MS = 120_000;
 
-/**
- * Auto-reconnecting browser WebSocket client for /api/rooms/{id}/ws.
- *
- * Stops reconnecting cleanly when the host revokes the participant (1008) or
- * closes the room (1001), and after {@link RECONNECT_WINDOW_MS} of continuous
- * failure. While the tab is hidden the client parks instead of retrying, so a
- * backgrounded tab does not hammer a host that may itself be asleep.
- */
 export class SignalingSocket {
   private readonly opts: SignalingSocketOptions;
   private ws: WebSocket | null = null;
@@ -60,8 +48,6 @@ export class SignalingSocket {
         socket.close();
         return;
       }
-      // A successful handshake ends the reconnect episode, so a later drop gets
-      // a fresh window instead of inheriting an almost-expired one.
       this.backoffMs = INITIAL_BACKOFF_MS;
       this.episodeStartedAt = null;
       this.parked = false;
@@ -73,19 +59,16 @@ export class SignalingSocket {
       try {
         const env = JSON.parse(event.data) as SignalEnvelope;
         this.opts.onMessage(env);
-      } catch {
-        // Ignore malformed frames
-      }
+      } catch {}
     };
 
     socket.onclose = (event) => {
       if (this.disposed || this.ws !== socket) return;
       this.ws = null;
-      // 1001 (room closed) or 1008 (revoked) are terminal — do not reconnect.
-      if (event.code === 1001 || event.code === 1008) {
+      if (event.code === WS_CLOSE_GOING_AWAY || event.code === WS_CLOSE_POLICY_VIOLATION) {
         this.disposed = true;
         this.detachListeners();
-        if (event.code === 1001) {
+        if (event.code === WS_CLOSE_GOING_AWAY) {
           clearRoomParticipantSessions(this.opts.roomId);
         } else {
           clearParticipantSession(this.opts.roomId, this.opts.participantId);
@@ -96,9 +79,7 @@ export class SignalingSocket {
       this.scheduleReconnect();
     };
 
-    socket.onerror = () => {
-      // onclose will trigger backoff reconnect
-    };
+    socket.onerror = () => {};
   }
 
   send(env: SignalEnvelope): boolean {
@@ -120,7 +101,6 @@ export class SignalingSocket {
     this.opts.onStateChange?.('closed');
   }
 
-  /** Milliseconds left in the current reconnect episode, or null when connected. */
   reconnectBudgetRemainingMs(): number | null {
     if (this.episodeStartedAt === null) return null;
     return Math.max(0, RECONNECT_WINDOW_MS - (Date.now() - this.episodeStartedAt));
@@ -142,7 +122,6 @@ export class SignalingSocket {
     }
 
     if (this.isHidden()) {
-      // Park until the tab is visible or the browser reports connectivity again.
       this.parked = true;
       return;
     }

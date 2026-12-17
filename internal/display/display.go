@@ -1,5 +1,3 @@
-// Package display manages real host display modes and process-owned virtual
-// displays. Only modes advertised by the operating system may be selected.
 package display
 
 import (
@@ -10,8 +8,6 @@ import (
 	"sync"
 )
 
-// StateActiveWhenShared marks a virtual display that the compositor creates
-// only while a capture of it is running.
 const StateActiveWhenShared = "active_when_shared"
 
 const maxVirtualDisplays = 4
@@ -47,13 +43,13 @@ func (m Mode) Validate() error {
 
 type Display struct {
 	ID        string `json:"id"`
-	CaptureID string `json:"capture_id,omitempty"` // Nonmirrored, process-owned macOS display identity.
+	CaptureID string `json:"capture_id,omitempty"`
 	Name      string `json:"name"`
 	Virtual   bool   `json:"virtual"`
-	State     string `json:"state,omitempty"` // StateActiveWhenShared for GNOME virtual displays.
+	State     string `json:"state,omitempty"`
 	Current   Mode   `json:"current"`
 	Modes     []Mode `json:"modes"`
-	stableKey string // OS-persistent output identity (e.g. Win32 DISPLAY_DEVICE.DeviceKey) across GDI renumbering
+	stableKey string
 }
 
 type Status struct {
@@ -77,43 +73,68 @@ type backend interface {
 	close() error
 }
 
-type Manager struct {
-	mu      sync.Mutex
+type managerState struct {
 	backend backend
-	specs   *virtualSpecStore // nil until RestoreVirtualDisplays enables persistence
+	specs   *virtualSpecStore
 	closed  bool
 }
 
-func NewManager() *Manager { return &Manager{backend: newBackend()} }
-func (m *Manager) Status(ctx context.Context) (Status, error) {
+type Manager struct {
+	mu    sync.Mutex
+	state managerState
+}
+
+func NewManager() *Manager          { return newManager(newBackend()) }
+func newManager(b backend) *Manager { return &Manager{state: managerState{backend: b}} }
+
+func (m *Manager) withState(fn func(*managerState)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.backend.status(ctx)
+	fn(&m.state)
 }
+
+func (m *Manager) Status(ctx context.Context) (Status, error) {
+	var (
+		s   Status
+		err error
+	)
+	m.withState(func(st *managerState) {
+		s, err = st.backend.status(ctx)
+	})
+	return s, err
+}
+
 func (m *Manager) Create(ctx context.Context, mode Mode) (Display, error) {
 	if err := mode.Validate(); err != nil {
 		return Display{}, err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	d, err := m.backend.create(ctx, mode)
-	if err == nil {
-		m.rememberCreated(ctx, d, mode)
-	}
+	var (
+		d   Display
+		err error
+	)
+	m.withState(func(st *managerState) {
+		d, err = st.backend.create(ctx, mode)
+		if err == nil {
+			st.rememberCreated(ctx, d, mode)
+		}
+	})
 	return d, err
 }
+
 func (m *Manager) Remove(ctx context.Context, id string) error {
 	if id == "" || len(id) > 256 {
 		return ErrInvalid
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	err := m.backend.remove(ctx, id)
-	if err == nil || errors.Is(err, ErrNotFound) {
-		m.forgetRemoved(id)
-	}
+	var err error
+	m.withState(func(st *managerState) {
+		err = st.backend.remove(ctx, id)
+		if err == nil || errors.Is(err, ErrNotFound) {
+			st.forgetRemoved(id)
+		}
+	})
 	return err
 }
+
 func (m *Manager) SetMode(ctx context.Context, id string, mode Mode) error {
 	if id == "" || len(id) > 256 {
 		return ErrInvalid
@@ -121,22 +142,23 @@ func (m *Manager) SetMode(ctx context.Context, id string, mode Mode) error {
 	if err := mode.Validate(); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	err := m.backend.setMode(ctx, id, mode)
-	if err == nil {
-		m.rememberMode(id, mode)
-	}
+	var err error
+	m.withState(func(st *managerState) {
+		err = st.backend.setMode(ctx, id, mode)
+		if err == nil {
+			st.rememberMode(id, mode)
+		}
+	})
 	return err
 }
 
-// Close releases process-owned displays. Persisted specs are kept so the
-// displays come back on the next start.
 func (m *Manager) Close() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.closed = true
-	return m.backend.close()
+	var err error
+	m.withState(func(st *managerState) {
+		st.closed = true
+		err = st.backend.close()
+	})
+	return err
 }
 
 func modeMatches(a, b Mode) bool {

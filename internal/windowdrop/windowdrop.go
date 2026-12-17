@@ -1,6 +1,3 @@
-// Package windowdrop resolves which host window lies under a remote pointer so
-// a viewer can drop files into it, and holds the pure helpers shared by the
-// per-platform probes.
 package windowdrop
 
 import (
@@ -12,47 +9,33 @@ import (
 	"unicode/utf8"
 )
 
-// Kind classifies what a dropped file would land on.
 type Kind string
 
 const (
-	// KindApp is an ordinary application window; a drop pastes into it.
-	KindApp Kind = "app"
-	// KindDesktop is the desktop background; a drop goes to the Desktop zone.
+	KindApp     Kind = "app"
 	KindDesktop Kind = "desktop"
-	// KindNone means there is no usable drop target under the pointer.
-	KindNone Kind = "none"
+	KindNone    Kind = "none"
 )
 
-// MaxLabelRunes caps an application label.
 const MaxLabelRunes = 64
 
-// Result is the outcome of one probe.
 type Result struct {
 	Kind  Kind   `json:"kind"`
 	Label string `json:"label"`
 }
 
-// None is the result for "no usable window".
 func None() Result { return Result{Kind: KindNone} }
 
-// Point locates a probe. X and Y are normalized within the captured display,
-// exactly as pointer input carries them. VX and VY are the same point
-// normalized across the host's virtual desktop. CaptureID names the captured
-// macOS display ("cg-<id>-<serial>"), or is empty.
 type Point struct {
 	X, Y      float64
 	VX, VY    float64
 	CaptureID string
 }
 
-// Prober finds the window under a point on the host's console.
 type Prober interface {
 	Probe(ctx context.Context, p Point) (Result, error)
 }
 
-// SanitizeLabel removes control and format characters, trims surrounding
-// space and caps the label at MaxLabelRunes.
 func SanitizeLabel(raw string) string {
 	var b strings.Builder
 	n := 0
@@ -72,7 +55,6 @@ func SanitizeLabel(raw string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// Normalize enforces the response contract on a platform result.
 func Normalize(r Result) Result {
 	switch r.Kind {
 	case KindApp:
@@ -84,17 +66,14 @@ func Normalize(r Result) Result {
 	}
 }
 
-// WindowsWindow describes the root window under the pointer on Windows.
 type WindowsWindow struct {
-	Found bool
-	// Own is set for windows owned by the engine's own process.
+	Found   bool
 	Own     bool
 	Empty   bool
 	Class   string
 	ExePath string
 }
 
-// ClassifyWindows maps a Windows root window onto a drop target.
 func ClassifyWindows(w WindowsWindow) Result {
 	if !w.Found || w.Own || w.Empty {
 		return None()
@@ -124,7 +103,6 @@ func ClassifyWindows(w WindowsWindow) Result {
 	return Result{Kind: KindApp, Label: label}
 }
 
-// RateLimiter is a per-key token bucket.
 type RateLimiter struct {
 	mu      sync.Mutex
 	rate    float64
@@ -137,12 +115,10 @@ type bucket struct {
 	last   time.Time
 }
 
-// NewRateLimiter allows perSecond events per key with the given burst.
 func NewRateLimiter(perSecond, burst float64) *RateLimiter {
 	return &RateLimiter{rate: perSecond, burst: burst, buckets: make(map[string]*bucket)}
 }
 
-// Allow spends one token for key at now.
 func (l *RateLimiter) Allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()

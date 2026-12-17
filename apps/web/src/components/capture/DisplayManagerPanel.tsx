@@ -13,7 +13,6 @@ import {
 import { useHostI18n } from '../../lib/i18n';
 import { Button } from '../ui/Button';
 
-/** Host-only controls; API enforces host identity for every display change. */
 export function DisplayManagerPanel() {
   const { t } = useHostI18n();
   const [status, setStatus] = useState<DisplayManagerStatus | null>(null);

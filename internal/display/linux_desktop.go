@@ -27,16 +27,13 @@ const (
 
 type desktop struct {
 	kind desktopKind
-	name string // For messages, e.g. "KDE".
+	name string
 }
 
 func (d desktop) canCreate() bool {
 	return d.kind == desktopHyprland || d.kind == desktopSway || d.kind == desktopGNOME
 }
 
-// detectDesktop identifies the session from the environment. Hyprland and
-// Sway are recognised by their IPC variables so an engine started outside
-// the graphical session can still reach them.
 func detectDesktop(getenv func(string) string) desktop {
 	env := func(key string) string { return strings.TrimSpace(getenv(key)) }
 	if env("HYPRLAND_INSTANCE_SIGNATURE") != "" {
@@ -67,8 +64,6 @@ func detectDesktop(getenv func(string) string) desktop {
 	return desktop{desktopHeadless, "a headless session"}
 }
 
-// commandRunner runs an external program without a shell and returns its
-// standard output. Tests replace it; production uses runCommand.
 type commandRunner func(ctx context.Context, name string, args ...string) ([]byte, error)
 
 const (
@@ -123,7 +118,6 @@ func validOutputName(name string) error {
 	return nil
 }
 
-// formatHz prints a refresh rate without a trailing fraction when whole.
 func formatHz(hz float64) string {
 	return strconv.FormatFloat(math.Round(hz*1000)/1000, 'f', -1, 64)
 }

@@ -28,11 +28,8 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/wol"
 )
 
-// appVersion is overridden at release build time via -ldflags "-X main.appVersion=vX.Y.Z".
 var appVersion = "0.1.0-dev"
 
-// OSPermissionCheck reports platform permission or capability readiness for the
-// Wails v3 onboarding wizard and Settings diagnostics.
 type OSPermissionCheck struct {
 	ID       string `json:"id"`
 	Title    string `json:"title"`
@@ -41,15 +38,12 @@ type OSPermissionCheck struct {
 	Guidance string `json:"guidance"`
 }
 
-// TrayAction describes a declarative native system tray menu entry bound by the
-// Wails v3 desktop shell.
 type TrayAction struct {
 	ID       string `json:"id"`
 	Label    string `json:"label"`
 	Shortcut string `json:"shortcut,omitempty"`
 }
 
-// DesktopStatus is a Wails-bindable runtime snapshot for tray tooltips & windows.
 type DesktopStatus struct {
 	Version      string              `json:"version"`
 	Mode         string              `json:"mode"`
@@ -62,8 +56,6 @@ type DesktopStatus struct {
 	Permissions  []OSPermissionCheck `json:"permissions"`
 }
 
-// DesktopApp encapsulates the shared Go application state exposed both to
-// Wails v3 native bindings (//go:build wails) and the headless fallback shell.
 type DesktopApp struct {
 	Config        config.Config
 	Node          tailnet.Node
@@ -83,10 +75,8 @@ type DesktopApp struct {
 	NativeViewer  *nativeViewerManager
 	RootMux       *http.ServeMux
 	GuestMux      *http.ServeMux
-	// PeerMux wraps RootMux so host-only routes and host WebSocket identities
-	// require loopback or a verified host login on every listener.
-	PeerMux   http.Handler
-	StartedAt time.Time
+	PeerMux       http.Handler
+	StartedAt     time.Time
 }
 
 type desktopAppOptions struct {
@@ -99,8 +89,6 @@ type desktopAppOptions struct {
 	TailcatDERPMap    string
 }
 
-// NewDesktopApp wires the TailConnect runtime (either --dev-local or embedded tsnet)
-// for the desktop shell.
 func NewDesktopApp(cfg config.Config) *DesktopApp {
 	return newDesktopAppWithOptions(cfg, desktopAppOptions{})
 }
@@ -308,7 +296,6 @@ func newDesktopAppWithOptions(cfg config.Config, opts desktopAppOptions) *Deskto
 	}
 }
 
-// Status returns a Wails-bindable summary of desktop host health & permissions.
 func (a *DesktopApp) Status() DesktopStatus {
 	nodeSt := a.Node.Status()
 	return DesktopStatus{
@@ -324,7 +311,6 @@ func (a *DesktopApp) Status() DesktopStatus {
 	}
 }
 
-// TrayActions returns the system tray action schema bound by native desktop menus.
 func (a *DesktopApp) TrayActions() []TrayAction {
 	return []TrayAction{
 		{ID: "new_private_room", Label: "New Private Tailnet Room"},
@@ -335,8 +321,6 @@ func (a *DesktopApp) TrayActions() []TrayAction {
 	}
 }
 
-// PermissionChecklist evaluates OS-specific capture, audio, HID, clipboard, and
-// tailnet readiness so the desktop shell and web Settings panel share one truth.
 func (a *DesktopApp) PermissionChecklist() []OSPermissionCheck {
 	if a.API == nil {
 		return nil
@@ -359,8 +343,6 @@ func (a *DesktopApp) PermissionChecklist() []OSPermissionCheck {
 	return out
 }
 
-// CheckForUpdates queries the TailConnect release update manifest (honoring cache
-// unless force is true) and returns the verified SHA-256 artifact metadata.
 func (a *DesktopApp) CheckForUpdates(ctx context.Context, force bool) updater.CheckResult {
 	if a.Updater == nil {
 		return updater.CheckResult{CurrentVersion: appVersion, Disabled: true, CheckedAt: time.Now().UTC()}
@@ -368,7 +350,6 @@ func (a *DesktopApp) CheckForUpdates(ctx context.Context, force bool) updater.Ch
 	return a.Updater.Check(ctx, force)
 }
 
-// CreateQuickRoom is a Wails-bindable convenience method for one-click room creation.
 func (a *DesktopApp) CreateQuickRoom(title string, mode protocol.RoomMode) (protocol.Room, error) {
 	if mode == "" {
 		mode = protocol.RoomModeGuestFunnel
@@ -379,7 +360,6 @@ func (a *DesktopApp) CreateQuickRoom(title string, mode protocol.RoomMode) (prot
 	})
 }
 
-// ToggleFunnel enables or disables the on-demand Guest Browser Funnel listener.
 func (a *DesktopApp) ToggleFunnel(ctx context.Context, enabled bool) (tailnet.NodeStatus, error) {
 	if a.Funnel == nil {
 		return a.Node.Status(), tailnet.ErrFunnelUnsupported
@@ -387,7 +367,6 @@ func (a *DesktopApp) ToggleFunnel(ctx context.Context, enabled bool) (tailnet.No
 	return a.Funnel.SetFunnelEnabled(ctx, enabled)
 }
 
-// PanicCut immediately revokes all remote input grants on the host and releases held keys.
 func (a *DesktopApp) PanicCut(ctx context.Context) error {
 	if a.API != nil {
 		return a.API.PanicCut(ctx)
@@ -408,8 +387,6 @@ func (a *DesktopApp) PanicCut(ctx context.Context) error {
 	return err
 }
 
-// Close releases active WebRTC PeerConnections, capture pipelines, Funnel listeners,
-// SQLite handles, telemetry state, and embedded tsnet cleanly.
 func (a *DesktopApp) Close(ctx context.Context) error {
 	var errs []error
 	if a.Funnel != nil {

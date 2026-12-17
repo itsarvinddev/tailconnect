@@ -26,8 +26,12 @@ var (
 	ErrVersionChanged   = errors.New("the reviewed update version changed; check for updates again")
 )
 
-// ApplyConfig identifies this running installation. All paths originate in local
-// startup configuration; the HTTP caller can supply only a reviewed version.
+const (
+	maxApplyStatusBytes      = 8 << 10
+	maxHelperHandshakeBytes  = 8 << 10
+	parentLifetimeCancelByte = 1
+)
+
 type ApplyConfig struct {
 	Checker        *Checker
 	ExecutablePath string
@@ -51,10 +55,8 @@ type Applier struct {
 	status                                   ApplyStatus
 	lastStatusRaw                            []byte
 	lastStatusMod                            time.Time
-	// This pipe's lifetime is this exact process, avoiding PID reuse and allowing
-	// the helper to wait for a graceful exit without sending any OS signals.
-	parentLifetime *os.File
-	installLock    *installLock
+	parentLifetime                           *os.File
+	installLock                              *installLock
 }
 
 func NewApplier(cfg ApplyConfig) *Applier {
@@ -81,11 +83,11 @@ func readPersistedApplyStatus(path string) (ApplyStatus, []byte, time.Time, bool
 		return ApplyStatus{}, nil, time.Time{}, false
 	}
 	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 8192 {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxApplyStatusBytes {
 		return ApplyStatus{}, nil, time.Time{}, false
 	}
 	raw, err := os.ReadFile(path)
-	if err != nil || len(raw) > 8192 {
+	if err != nil || len(raw) > maxApplyStatusBytes {
 		return ApplyStatus{}, nil, time.Time{}, false
 	}
 	var previous ApplyStatus
@@ -190,9 +192,6 @@ func (a *Applier) discover() error {
 	return nil
 }
 
-// StageAndSchedule performs no live replacement. It returns only after the
-// detached helper has independently verified the staged plan and is waiting for
-// this process to exit. The caller then flushes its response and shuts down.
 func (a *Applier) StageAndSchedule(ctx context.Context, expectedVersion string) (result ApplyStatus, err error) {
 	a.mu.Lock()
 	if !a.status.Available {
@@ -245,8 +244,6 @@ func (a *Applier) StageAndSchedule(ctx context.Context, expectedVersion string) 
 	if err = lease.claim(lockNonce); err != nil {
 		return result, err
 	}
-	// We hold the exclusive install lock, so any leftover transaction folders
-	// belong to completed or aborted earlier updates.
 	cleanupStaleTransactionDirs(a.installDir, "")
 	artifact, err := a.cfg.Checker.prepareInstallDownloadForVersion(ctx, expectedVersion)
 	if err != nil {
@@ -284,8 +281,7 @@ func (a *Applier) StageAndSchedule(ctx context.Context, expectedVersion string) 
 	if err = writePrivate(planPath, planBytes); err != nil {
 		return result, err
 	}
-	// Run the old helper from outside every replacement target. Windows keeps a
-	// running executable locked, so replacing the installed helper is then safe.
+	// Windows cannot replace running executables in place, so copy the helper outside the install targets before running it.
 	helperName := "helper"
 	if runtime.GOOS == "windows" {
 		helperName += ".exe"
@@ -329,7 +325,7 @@ func (a *Applier) StageAndSchedule(ctx context.Context, expectedVersion string) 
 	readyWriter.Close()
 	ready := make(chan error, 1)
 	go func() {
-		line, readErr := bufio.NewReader(io.LimitReader(readyReader, 8192)).ReadString('\n')
+		line, readErr := bufio.NewReader(io.LimitReader(readyReader, maxHelperHandshakeBytes)).ReadString('\n')
 		if readErr == nil && strings.TrimSpace(line) != "ready:"+plan.Nonce {
 			readErr = errors.New("invalid updater helper handshake")
 		}
@@ -356,8 +352,6 @@ func (a *Applier) StageAndSchedule(ctx context.Context, expectedVersion string) 
 		_ = cmd.Wait()
 		return result, err
 	}
-	// Reap asynchronously; the helper must outlive this process, so never defer
-	// closing lifetimeWriter. An app that does not exit is timed out by helper.
 	go func() { _ = cmd.Wait(); _ = lease.Close() }()
 	a.mu.Lock()
 	a.parentLifetime = lifetimeWriter
@@ -377,15 +371,13 @@ func randomNonce() string {
 	return hex.EncodeToString(b[:])
 }
 
-// CancelScheduled aborts a helper that is still waiting for this process. A
-// cancellation byte is distinct from the EOF that authorizes replacement.
 func (a *Applier) CancelScheduled() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.status.State != "scheduled" || a.parentLifetime == nil {
 		return nil
 	}
-	_, err := a.parentLifetime.Write([]byte{1})
+	_, err := a.parentLifetime.Write([]byte{parentLifetimeCancelByte})
 	closeErr := a.parentLifetime.Close()
 	lockErr := a.installLock.Close()
 	a.parentLifetime = nil

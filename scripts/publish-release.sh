@@ -1,33 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Publishes a signed release directly in $FEED_REPO (default: the public
-# source repository itsarvinddev/tailconnect) from the draft that
-# .github/workflows/release.yml prepares.
-#
-# Run it on the machine that holds the OpenPGP release key. It downloads the
-# draft's ten packages, checks them against the build checksum list, signs the
-# checksum list and update manifest with apps/release-sign, verifies the
-# result, then publishes the signed release and checks the uploaded manifest
-# byte for byte.
-#
-# Usage: scripts/publish-release.sh <version> [--unsigned-native] [--prerelease]
-#
-#   <version>          the release tag, for example v0.2.21. It must match the
-#                      draft's name and the version stamped into the packages.
-#   --unsigned-native  the Windows packages lack Authenticode. (CI signs and
-#                      notarizes the Mac packages with Developer ID, and the
-#                      Mac job fails rather than ship them unsigned.) Without it,
-#                      the script asks release-sign for -native-verified, which
-#                      means you checked both yourself.
-#   --prerelease       mark the public release as a prerelease. Installed apps
-#                      ignore it, because GitHub's latest release skips
-#                      prereleases.
-#
-# GnuPG asks for the key's passphrase. To supply it from a password manager
-# instead, set TAILCONNECT_PASSPHRASE_FILE to a file holding only the
-# passphrase; it is piped to release-sign and never put in arguments.
-
 FEED_REPO="${TAILCONNECT_FEED_REPO:-itsarvinddev/tailconnect}"
 SOURCE_REPO="${TAILCONNECT_SOURCE_REPO:-itsarvinddev/tailconnect}"
 

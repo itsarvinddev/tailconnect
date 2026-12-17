@@ -1,7 +1,5 @@
 import type { CaptureStatusResponse, DisplayInfo } from '@tailassist/protocol';
 
-// A host preparation changes the server's selection even when the old display
-// is still connected. Leave a local, unshared choice alone on ordinary polls.
 export function nextDisplaySelection(
   selected: string,
   previousActive: string | undefined,
@@ -15,7 +13,6 @@ export function nextDisplaySelection(
   const mac = next.display_server === 'quartz';
   if (mac && (next.recovering || active !== previousActive)) return active || '';
   if (next.displays.some((d) => d.id === selected)) return selected;
-  // Keep a temporarily unavailable Mac selection pinned across sleep and lock.
   if (mac) return selected === 'display-0' ? active || '' : selected;
   return active || next.displays[0]?.id || selected;
 }
@@ -42,18 +39,9 @@ export interface MonitorTileLayout {
 
 export interface MonitorMapLayout {
   tiles: MonitorTileLayout[];
-  /** Total bounding-box width / height ratio, clamped for comfortable UI display. */
   aspectRatio: number;
 }
 
-/**
- * Normalizes a host's physical monitor coordinates into percentage-based tiles
- * for an interactive proportional multi-monitor picker.
- *
- * Handles negative offsets (e.g. a secondary monitor positioned to the left of
- * or above the primary monitor on Windows/macOS) and auto-tiles monitors whose
- * coordinates all default to (0, 0).
- */
 export function computeMonitorLayout(displays: DisplayInfo[]): MonitorMapLayout {
   if (displays.length === 0) {
     return { tiles: [], aspectRatio: 16 / 9 };

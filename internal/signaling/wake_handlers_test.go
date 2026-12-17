@@ -17,8 +17,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/wol"
 )
 
-// wakeNode overrides identity resolution and peer discovery so the wake routes
-// can be exercised without a live tailnet.
 type wakeNode struct {
 	*tailnet.LocalDevNode
 	status   tailnet.NodeStatus
@@ -43,9 +41,6 @@ func (n *wakeNode) Peers(context.Context) ([]tailnet.PeerInfo, error) {
 	return n.peers, nil
 }
 
-// wakeTestSender returns a Sender whose only permitted destination is a
-// loopback listener, so a handler test can prove a real datagram left the
-// process without putting a packet on the host's LAN.
 func wakeTestSender(t *testing.T) (*wol.Sender, *net.UDPConn) {
 	t.Helper()
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -64,8 +59,6 @@ func wakeTestSender(t *testing.T) (*wol.Sender, *net.UDPConn) {
 				Subnet:    "127.0.0.0/8",
 			}}, nil
 		},
-		// Rejecting everything but loopback also keeps the limited broadcast
-		// from being sprayed onto the real network during a test run.
 		Allow: func(ip net.IP, _ []wol.Interface) bool { return ip.IsLoopback() },
 	}
 	return sender, conn
@@ -90,8 +83,6 @@ func newWakeServer(t *testing.T, node tailnet.Node, mgr *wol.Manager) (*Server, 
 	return srv, store
 }
 
-// wakeMux mirrors the registration the production wiring is expected to add,
-// so the tests exercise method routing as well as the handlers.
 func wakeMux(srv *Server) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/wake/targets", srv.handleListWakeTargets)
@@ -115,8 +106,6 @@ func callWakeRoute(t *testing.T, srv *Server, method, path, remote, body string)
 	return rec
 }
 
-// wakeError decodes the recorder's error body without consuming it, so a test
-// can assert on both the code and the message.
 func wakeError(t *testing.T, rec *httptest.ResponseRecorder) protocol.ErrorResponse {
 	t.Helper()
 	var payload protocol.ErrorResponse
@@ -262,7 +251,6 @@ func TestHandleWakeRejectsDisallowedBroadcast(t *testing.T) {
 		}
 	}
 
-	// Nothing may have reached the socket.
 	if err := conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond)); err != nil {
 		t.Fatalf("SetReadDeadline: %v", err)
 	}
@@ -276,7 +264,6 @@ func TestHandleWakeRejectsNonHostCaller(t *testing.T) {
 	sender, conn := wakeTestSender(t)
 	mgr := &wol.Manager{Sender: sender, Cache: wol.NewPeerCache()}
 
-	// A public Funnel guest: WhoIs cannot resolve it, so it must stay locked out.
 	guest := &wakeNode{
 		LocalDevNode: tailnet.NewLocalDevNode("wake-host", "127.0.0.1:7443"),
 		status:       tailnet.NodeStatus{Mode: "tailnet", SelfLogin: "owner@example.com"},
@@ -297,7 +284,6 @@ func TestHandleWakeRejectsNonHostCaller(t *testing.T) {
 		}
 	}
 
-	// The read routes leak LAN topology, so they are gated the same way.
 	for _, path := range []string{"/api/wake/targets", "/api/lan"} {
 		rec := callWakeRoute(t, srv, http.MethodGet, path, "203.0.113.7:44321", "")
 		if rec.Code != http.StatusForbidden {
@@ -322,7 +308,6 @@ func TestHandleWakeAllowsOnlyHostIdentityOnTailnetForRelay(t *testing.T) {
 	sender, _ := wakeTestSender(t)
 	mgr := &wol.Manager{Sender: sender, Cache: wol.NewPeerCache()}
 
-	// Unrelated tailnet login on a shared tailnet must be rejected (403).
 	otherPeer := &wakeNode{
 		LocalDevNode: tailnet.NewLocalDevNode("wake-host", "127.0.0.1:7443"),
 		status:       tailnet.NodeStatus{Mode: "tailnet", SelfLogin: "owner@example.com"},
@@ -337,7 +322,6 @@ func TestHandleWakeAllowsOnlyHostIdentityOnTailnetForRelay(t *testing.T) {
 		t.Fatalf("POST /api/wake from unrelated tailnet login = %d (%s), want 403", otherRec.Code, otherRec.Body.String())
 	}
 
-	// A relay peer belonging to the host owner's own login is allowed (200).
 	ownerPeer := &wakeNode{
 		LocalDevNode: tailnet.NewLocalDevNode("wake-host", "127.0.0.1:7443"),
 		status:       tailnet.NodeStatus{Mode: "tailnet", SelfLogin: "owner@example.com"},
@@ -455,10 +439,7 @@ func TestHandleListWakeTargetsMergesTailnetAndCache(t *testing.T) {
 		Broadcast: "192.168.1.255",
 		Subnet:    "192.168.1.0/24",
 	})
-	// No MAC: must never appear, because there is nothing to send.
 	mgr.Cache.Upsert(wol.PeerInfo{ID: "node-laptop", Name: "Laptop", DNS: "laptop.tailnet.ts.net"})
-	// Cached but absent from the tailnet: an offline device must still be
-	// listed, since it is exactly the one an operator wants to wake.
 	mgr.Cache.Upsert(wol.PeerInfo{ID: "node-desk", Name: "Desk", MAC: "aa:bb:cc:dd:ee:01", Subnet: "10.0.0.0/24"})
 
 	node := loopbackNode()

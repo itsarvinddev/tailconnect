@@ -43,10 +43,6 @@ export interface ChatSidebarProps {
   onHostTransferDecision: (transferId: string, accept: boolean) => void;
 }
 
-/**
- * Unified Chat & Files inspector panel with chronological message/transfer feed,
- * inline image previews, drag-and-drop, and WhatsApp-style multi-line composer.
- */
 export function ChatSidebar({
   filesOnly,
   isHost,
@@ -102,7 +98,6 @@ export function ChatSidebar({
         }}
       />
 
-      {/* Unified Chronological Feed: Chat Messages + Shared Files & Inline Media */}
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-3">
         {unifiedFeed.length === 0 ? (
           <p className="px-4 py-10 text-center text-sm text-ink-2">
@@ -153,7 +148,6 @@ export function ChatSidebar({
         <div ref={chatEndRef} />
       </div>
 
-      {/* WhatsApp-Style Multi-Line Chat Composer with Built-In Media Attach & Long-Text File Auto-Conversion */}
       <form
         onSubmit={(e) => onSendChat(e)}
         className="max-h-[48%] shrink-0 space-y-2 overflow-y-auto px-4 pt-2 pb-4"

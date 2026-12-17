@@ -19,8 +19,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
-// CLI subcommands. Every one prints plain-text "Key: Value" lines so a human
-// or an AI agent can read the result without a JSON parser.
 const cliUsage = `TailConnect agent CLI
 
 Usage:
@@ -51,10 +49,6 @@ Environment:
   TAILASSIST_ADDR    Local control address (default 127.0.0.1:7443)
 `
 
-// runCLI dispatches a subcommand against the already-running local agent.
-//
-// handled is false when args do not name a subcommand, in which case the caller
-// falls through to the daemon flag parsing.
 func runCLI(args []string, addr, version string, stdout, stderr io.Writer) (handled bool, exitCode int) {
 	if len(args) == 0 {
 		return false, 0
@@ -90,7 +84,6 @@ func runCLI(args []string, addr, version string, stdout, stderr io.Writer) (hand
 		fmt.Fprint(stdout, cliUsage)
 		return true, 0
 	default:
-		// Anything else is a daemon flag; let the flag parser decide.
 		return false, 0
 	}
 }
@@ -767,8 +760,6 @@ func printDisplay(out io.Writer, d display.Display) {
 func enrichHealthTransport(ctx context.Context, addr string, h *healthDoc) {
 	status, err := fetchJSON[protocol.TailnetStatusResponse](ctx, addr, "/api/tailnet/status")
 	if err != nil {
-		// Older agents may include HTTPS=true in health. Otherwise the transport
-		// is unknown: do not invent a cleartext URL after a failed status request.
 		h.TransportKnown = h.Capabilities.HTTPSEnabled
 		return
 	}
@@ -833,8 +824,6 @@ func printStatusDetails(ctx context.Context, addr string, out io.Writer) {
 		}
 	}
 }
-
-// --- wire shapes (kept local so the CLI never imports the server packages) ---
 
 type healthDoc struct {
 	Status         string   `json:"status"`
@@ -936,8 +925,6 @@ type directNetworkDoc struct {
 	RevokeOnDisable bool     `json:"revoke_on_disable"`
 }
 
-// --- helpers ---
-
 func hostURL(h healthDoc) string {
 	if h.MagicDNSName == "" || !h.TransportKnown {
 		return ""
@@ -966,9 +953,6 @@ func readinessLabel(h healthDoc) string {
 	return "Ready"
 }
 
-// printHints lists only genuine blockers. A readiness hint that merely
-// confirms a working subsystem would otherwise make a healthy host look like
-// it needs attention.
 func printHints(out io.Writer, h healthDoc) {
 	var hints []string
 	if h.AuthURL != "" {

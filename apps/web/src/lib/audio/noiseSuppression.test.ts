@@ -36,8 +36,6 @@ const createdRnnoiseNodes: FakeNode[] = [];
 const createdGateNodes: FakeNode[] = [];
 const createdGtcrnNodes: FakeNode[] = [];
 
-// Provide minimal AudioWorkletNode + mock Vite `?url` assets & suppressor package
-// so Bun's test runner tests real graph wiring, fallback, and buffer cloning.
 (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = FakeNode;
 
 mock.module('@sapphi-red/web-noise-suppressor', () => ({
@@ -252,18 +250,15 @@ describe('MicNoiseSuppressionPipeline', () => {
     expect(track).toBe(activeMocks.processedTrack as unknown as MediaStreamTrack);
     expect(pipeline.getMode()).toBe('rnnoise');
 
-    // Browser noiseSuppression MUST be false when AI suppression is active.
     const audioConstraint = activeMocks.capturedConstraints[0]?.audio as MediaTrackConstraints;
     expect(audioConstraint.noiseSuppression).toBe(false);
     expect(audioConstraint.echoCancellation).toBe(true);
     expect(audioConstraint.sampleRate).toBe(48_000);
 
-    // Must clone ArrayBuffer via slice(0) so cached binary never detaches on transfer.
     expect(createdRnnoiseNodes).toHaveLength(1);
     expect(createdRnnoiseNodes[0]?.options?.wasmBinary).not.toBe(sharedRnnoiseBuf);
     expect(createdRnnoiseNodes[0]?.options?.wasmBinary?.byteLength).toBe(16);
 
-    // Live-switch to rnnoise_gate -> off -> rnnoise without dropping the outgoing track.
     expect(await pipeline.setMode('rnnoise_gate')).toBe('rnnoise_gate');
     expect(createdRnnoiseNodes[0]?.destroyed).toBe(1);
     expect(createdGateNodes).toHaveLength(1);

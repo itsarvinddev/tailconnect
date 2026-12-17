@@ -102,7 +102,6 @@ func dialApprovedRTCPeer(
 ) *rtcPeerHarness {
 	t.Helper()
 
-	// Join via public GuestHandler URL to prove guest join works cleanly over Funnel.
 	joinBody, _ := json.Marshal(protocol.JoinRoomRequest{
 		Token:       room.Token,
 		PIN:         room.PIN,
@@ -122,7 +121,6 @@ func dialApprovedRTCPeer(
 		t.Fatalf("decode join %s: %v", displayName, err)
 	}
 
-	// Host approves participant (view-only by default).
 	approveBody, _ := json.Marshal(protocol.ApproveParticipantRequest{
 		ParticipantID: joined.Participant.ID,
 		GrantInput:    false,
@@ -136,7 +134,6 @@ func dialApprovedRTCPeer(
 		t.Fatalf("approve %s status = %d, want 200", displayName, aResp.StatusCode)
 	}
 
-	// Open WebSocket over GuestHandler URL.
 	wsURL := "ws" + strings.TrimPrefix(guestURL, "http") +
 		"/api/rooms/" + room.ID + "/ws?participant_id=" + joined.Participant.ID + "&token=" + room.Token + "&session_token=" + joined.SessionToken
 	wsConn, _, err := websocket.Dial(ctx, wsURL, nil)
@@ -144,13 +141,11 @@ func dialApprovedRTCPeer(
 		t.Fatalf("ws dial %s: %v", displayName, err)
 	}
 
-	// Drain initial approval_update envelope.
 	var initEnv protocol.SignalEnvelope
 	if err := wsjson.Read(ctx, wsConn, &initEnv); err != nil {
 		t.Fatalf("read initial ws envelope for %s: %v", displayName, err)
 	}
 
-	// Create client Pion PeerConnection with 4 DataChannels.
 	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		t.Fatalf("NewPeerConnection %s: %v", displayName, err)
@@ -236,7 +231,6 @@ func dialApprovedRTCPeer(
 		}
 	})
 
-	// Send SDP offer after ICE gathering completes for deterministic local negotiation.
 	gatherDone := webrtc.GatheringCompletePromise(pc)
 	offer, err := pc.CreateOffer(nil)
 	if err != nil {
@@ -259,7 +253,6 @@ func dialApprovedRTCPeer(
 		t.Fatalf("write sdp_offer %s: %v", displayName, err)
 	}
 
-	// Read envelopes until sdp_answer arrives, applying any trickle ICE candidates too.
 	answerReceived := make(chan struct{})
 	go func() {
 		var once sync.Once
@@ -358,7 +351,6 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 	guestSrv := httptest.NewServer(srv.GuestHandler())
 	defer guestSrv.Close()
 
-	// 1. Security Check: PIN brute-force lockout (5 bad PINs -> 429 Too Many Requests).
 	lockRoom, err := mgr.CreateRoom(protocol.CreateRoomRequest{Title: "Lockout Probe", Mode: protocol.RoomModeGuestFunnel})
 	if err != nil {
 		t.Fatalf("CreateRoom lockout probe: %v", err)
@@ -385,7 +377,7 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 			t.Fatalf("attempt 5 status = %d, want 429 lockout", resp.StatusCode)
 		}
 	}
-	// Even the real PIN is blocked while locked out.
+
 	validAfterLock, _ := json.Marshal(protocol.JoinRoomRequest{
 		Token:       lockRoom.Token,
 		PIN:         lockRoom.PIN,
@@ -400,7 +392,6 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 		t.Fatalf("valid PIN during lockout status = %d, want 429", resp.StatusCode)
 	}
 
-	// 2. Security Check: Cross-site WebSocket hijacking (foreign Origin rejected with 403).
 	wsEvilURL := "ws" + strings.TrimPrefix(guestSrv.URL, "http") +
 		"/api/rooms/" + lockRoom.ID + "/ws?participant_id=p_host&token=" + lockRoom.Token
 	_, wsResp, wsErr := websocket.Dial(ctx, wsEvilURL, &websocket.DialOptions{
@@ -410,7 +401,6 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 		t.Fatalf("expected 403 on cross-origin WS hijack, got err=%v resp=%v", wsErr, wsResp)
 	}
 
-	// 3. Create live multi-peer Meet room (Host + Alice + Bob = 3 participants).
 	createResp, err := http.Post(hostSrv.URL+"/api/rooms", "application/json", bytes.NewBufferString(`{"title":"E2E Multi-Peer Meet","mode":"guest_funnel"}`))
 	if err != nil {
 		t.Fatalf("POST /api/rooms: %v", err)
@@ -425,7 +415,6 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 	bob := dialApprovedRTCPeer(t, ctx, hostSrv.URL, guestSrv.URL, room, "Bob")
 	defer bob.Close()
 
-	// 4. Verify Host Mini-SFU tracks both remote peers.
 	meetResp, err := http.Get(hostSrv.URL + "/api/rooms/" + room.ID + "/meet")
 	if err != nil {
 		t.Fatalf("GET meet status: %v", err)
@@ -437,7 +426,6 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 		t.Fatalf("expected 2 Mini-SFU peers (max 6), got %+v", meet)
 	}
 
-	// 5. Anti-spoofing Chat DataChannel: Alice attempts to spoof Host identity -> stamped as Alice!
 	spoofedChat, _ := json.Marshal(protocol.ChatMessage{
 		MessageID:  "msg_spoof",
 		RoomID:     "wrong_room",
@@ -461,9 +449,6 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 		t.Fatal("timed out waiting for stamped chat message on Bob's DataChannel")
 	}
 
-	// 6. PermissionGuard: view-only input denied -> clipboard ignored while view-only ->
-	// grant input -> input accepted -> clipboard auto-sync works (sensitive still dropped) ->
-	// Panic Cut revokes & flushes ReleaseAll.
 	moveBytes, _ := json.Marshal(protocol.InputEvent{
 		Kind:      protocol.InputMouseMove,
 		DisplayID: "display-0",
@@ -521,8 +506,6 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 		t.Fatalf("expected spyInjector to receive >=1 granted input event, got %d", evCount)
 	}
 
-	// Bob's view-only approval does not expose Alice's clipboard. Grant his own
-	// control permission before asserting clipboard synchronization to him.
 	bobGrantBody, _ := json.Marshal(protocol.UpdatePermissionRequest{ParticipantID: bob.participant.ID, GrantInput: true})
 	bobGrantResp, err := http.Post(hostSrv.URL+"/api/rooms/"+room.ID+"/permissions", "application/json", bytes.NewReader(bobGrantBody))
 	if err != nil {
@@ -534,8 +517,6 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 	}
 	waitForControlKind(t, bob.controlMsgs, "permission_update")
 
-	// 7. Clipboard LoopGuard over DataChannel while remote control is active:
-	// sensitive dropped, valid stamped & forwarded, echo suppressed.
 	sensClip, _ := json.Marshal(protocol.ClipboardEvent{
 		EventID:       "cb_sens",
 		OriginPeerID:  "p_host",
@@ -553,7 +534,7 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 	validPayload := []byte("shared-snippet-e2e")
 	validClip, _ := json.Marshal(protocol.ClipboardEvent{
 		EventID:       "cb_ok",
-		OriginPeerID:  "p_host", // attempted spoof -> must be stamped with alice.participant.ID
+		OriginPeerID:  "p_host",
 		MIMEType:      "text/plain",
 		ContentBase64: base64.StdEncoding.EncodeToString(validPayload),
 		ByteSize:      int64(len(validPayload)),
@@ -586,7 +567,6 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 		t.Fatalf("expected PanicCut to invoke ReleaseAll, got %d", releaseAlls)
 	}
 
-	// 8. Resumable HTTPS File Transfer with SHA-256 verification.
 	fileBytes := []byte("e2e-resumable-verified-file-transfer-content")
 	sum := sha256.Sum256(fileBytes)
 	trOffer, _ := json.Marshal(protocol.CreateTransferRequest{
@@ -629,7 +609,6 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 		t.Fatalf("unexpected completed transfer: %+v", doneTr)
 	}
 
-	// 9. DERP / high-RTT adaptive quality ladder verification.
 	degraded := rtc.SelectVideoProfile(rtc.QualityStats{RelayedViaDERP: true, RTTMillis: 190, PacketLossRatio: 0.06})
 	if degraded.Name != "static_clarity" || !degraded.PrioritizeAudioAndInput {
 		t.Fatalf("expected static_clarity profile under DERP + 190ms RTT, got %+v", degraded)
@@ -639,7 +618,6 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 		t.Fatalf("expected 4k_60 profile on direct LAN, got %+v", direct)
 	}
 
-	// 10. Close room -> verify zero-PII group_meet telemetry event + SQLite persistence.
 	delReq, _ := http.NewRequest(http.MethodDelete, hostSrv.URL+"/api/rooms/"+room.ID, nil)
 	delResp, err := http.DefaultClient.Do(delReq)
 	if err != nil || delResp.StatusCode != http.StatusOK {

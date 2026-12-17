@@ -11,7 +11,7 @@ import (
 func TestPacerServesEarlierChargesBeforeLaterOnes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := NewPacer()
-		p.NoteCongestion() // 16 MiB/s
+		p.NoteCongestion()
 		p.tokens = 0
 		start := time.Now()
 		charge := func(ctx context.Context, n int) <-chan error {

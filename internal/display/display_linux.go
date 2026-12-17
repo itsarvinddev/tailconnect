@@ -20,8 +20,6 @@ func newBackend() backend {
 	return newLinuxBackend(os.Getenv, runCommand, exec.LookPath, gnomeVirtuals)
 }
 
-// linuxBackend picks the compositor-specific backend on every call, because
-// the engine can outlive the graphical session it started in.
 type linuxBackend struct {
 	getenv   func(string) string
 	lookPath func(string) (string, error)

@@ -12,15 +12,6 @@ import (
 	"tailscale.com/feature/featuretags"
 )
 
-// keptTailscaleFeatures enumerates the Tailscale subsystems TailConnect actively
-// relies on across embedded tsnet, MagicDNS HTTPS/ACME, Guest Funnel, direct
-// P2P NAT traversal, enterprise proxies, and Tailnet Lock. Everything else is
-// stripped via scripts/ts-build-tags.txt to shrink release binaries.
-//
-// peerapiserver must stay: Tailscale's public Funnel ingress hands each guest
-// connection to the node through its PeerAPI (POST /v0/ingress). Without it
-// ListenFunnel still succeeds and the public DNS name still resolves, but every
-// public connection is dropped during the TLS handshake.
 var keptTailscaleFeatures = []featuretags.FeatureTag{
 	"netstack",
 	"udptransport",
@@ -30,6 +21,7 @@ var keptTailscaleFeatures = []featuretags.FeatureTag{
 	"acme",
 	"bakedroots",
 	"serve",
+	// Public Funnel ingress hands connections to tsnet via PeerAPI (POST /v0/ingress); omitting peerapiserver lets ListenFunnel succeed while dropping every TLS handshake.
 	"peerapiserver",
 	"ipnbus",
 	"cachenetmap",

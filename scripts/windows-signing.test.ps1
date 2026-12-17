@@ -1,5 +1,3 @@
-# Run with pwsh -NoProfile -File scripts/windows-signing.test.ps1.
-# Synthetic files only. Signing and Windows trust lookups are stubbed below.
 $ErrorActionPreference = 'Stop'
 $signer = Join-Path $PSScriptRoot 'sign-windows.ps1'
 $work = Join-Path ([IO.Path]::GetTempPath()) ("tailconnect-test-" + [guid]::NewGuid())

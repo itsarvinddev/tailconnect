@@ -1,14 +1,19 @@
 import { api, type MacViewerLaunch } from '../../lib/api';
 
-// Never mount the sandbox on the dashboard's own origin. The frame receives
-// the one-use ticket in the fragment only, outside the HTTP request.
+const LOOPBACK_VIEWER_ORIGIN_RE = /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})$/;
+const VIEWER_TICKET_RE = /^[A-Za-z0-9_-]{43}$/;
+const MIN_UNPRIVILEGED_PORT = 1024;
+const MAX_PORT = 65535;
+
 export function macViewerFrame(result: MacViewerLaunch, dashboardOrigin: string) {
   if (result?.launched !== true) return null;
   const { viewer_origin: origin, ticket } = result;
   if (typeof origin !== 'string' || typeof ticket !== 'string') return null;
-  const port = /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})$/.exec(origin)?.[1];
-  if (!port || Number(port) < 1024 || Number(port) > 65535) return null;
-  if (new URL(dashboardOrigin).port === port || !/^[A-Za-z0-9_-]{43}$/.test(ticket)) return null;
+  const port = LOOPBACK_VIEWER_ORIGIN_RE.exec(origin)?.[1];
+  const portNum = Number(port);
+  if (!port || portNum < MIN_UNPRIVILEGED_PORT || portNum > MAX_PORT) return null;
+  const sharesDashboardOrigin = new URL(dashboardOrigin).port === port;
+  if (sharesDashboardOrigin || !VIEWER_TICKET_RE.test(ticket)) return null;
   return { origin, src: `${origin}/#${ticket}` };
 }
 
@@ -21,8 +26,6 @@ export function macViewerMessage(event: MessageEvent, origin: string, frame: Win
 export type ViewerStatus =
   'idle' | 'open' | 'checkingFailed' | 'disconnecting' | 'disconnectFailed';
 
-// One request at a time. A late status response must never resurrect a
-// disconnected session. Only an explicit user action requests disconnection.
 export function monitorMacViewer(
   onStatus: (status: ViewerStatus) => void,
   client: Pick<typeof api, 'getMacViewerSession' | 'disconnectMacViewer'> = api,

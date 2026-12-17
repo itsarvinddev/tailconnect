@@ -165,10 +165,6 @@ export interface LocalShareStageOverlayProps {
   onStopShare: () => void;
 }
 
-/**
- * Local native screen share status card
- * rendered on the stage when this participant is sharing their screen.
- */
 export function LocalShareStageOverlay({
   isHost,
   anyControlGranted,

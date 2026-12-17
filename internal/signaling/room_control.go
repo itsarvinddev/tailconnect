@@ -21,16 +21,11 @@ type peerMediaState struct {
 	camOn bool
 }
 
-// roomControlState tracks the authoritative bidirectional screen-sharing,
-// live Meet mic/cam state, and per-sharer remote-control grants for a room.
 type roomControlState struct {
 	activeSharerID         string
 	activeSharerCanControl bool
-	// peerGrants maps non-host sharerID -> controllerID -> granted.
-	// Grants for p_host are read authoritatively from room.Participants + s.inputGuard.
-	peerGrants map[string]map[string]bool
-	// peerMedia maps canonical actorID -> authoritative mic/cam enabled state.
-	peerMedia map[string]peerMediaState
+	peerGrants             map[string]map[string]bool
+	peerMedia              map[string]peerMediaState
 }
 
 func canonicalActorID(peerID string) string {
@@ -73,8 +68,6 @@ func (s *Server) deleteRoomControlState(roomID string) {
 	s.roomCtrlMu.Unlock()
 }
 
-// snapshotRoomShareState builds a consistent single-source-of-truth snapshot of
-// active members, active screen sharer, and every active control grant in roomID.
 func (s *Server) snapshotRoomShareState(roomID string) *protocol.RoomShareControlState {
 	room, err := s.manager.GetRoom(roomID)
 	if err != nil {
@@ -154,8 +147,6 @@ func (s *Server) snapshotRoomShareState(roomID string) *protocol.RoomShareContro
 		grantsCopy[hostParticipantID] = hostGrants
 	}
 
-	// If the host is actively sharing (native capture or p_host_share) but
-	// roomCtrl wasn't explicitly set yet, reflect live host capture accurately.
 	if sharerID == "" && (s.hostCaptureFor(roomID) || (s.rtc != nil && s.rtc.RoomHasScreenPublisher(roomID))) {
 		_, inReady, _ := input.ProbeInjector(s.injector)
 		sharerID = hostParticipantID
@@ -185,8 +176,6 @@ func (s *Server) snapshotRoomShareState(roomID string) *protocol.RoomShareContro
 	}
 }
 
-// broadcastRoomShareState pushes the authoritative room_state snapshot to every
-// connected participant over WebRTC DataChannel (control) and WebSocket Hub.
 func (s *Server) broadcastRoomShareState(ctx context.Context, roomID string) {
 	snap := s.snapshotRoomShareState(roomID)
 	if snap == nil {
@@ -216,8 +205,6 @@ func (s *Server) broadcastRoomShareState(ctx context.Context, roomID string) {
 	}
 }
 
-// sendRoomShareStateToPeer sends the current room_state snapshot to a single peer
-// (used immediately when its control DataChannel opens).
 func (s *Server) sendRoomShareStateToPeer(ctx context.Context, roomID, peerID string) {
 	snap := s.snapshotRoomShareState(roomID)
 	if snap == nil {
@@ -230,8 +217,6 @@ func (s *Server) sendRoomShareStateToPeer(ctx context.Context, roomID, peerID st
 	})
 }
 
-// setRoomScreenShare updates the active screen sharer for roomID and enforces
-// clean control-grant revocation whenever a sharer stops or is replaced.
 func (s *Server) setRoomScreenShare(ctx context.Context, roomID, actorID string, sharing, canControl bool) {
 	actorID = canonicalActorID(actorID)
 	if roomID == "" || actorID == "" {
@@ -284,9 +269,6 @@ func (s *Server) setRoomScreenShare(ctx context.Context, roomID, actorID string,
 	s.broadcastRoomShareState(ctx, roomID)
 }
 
-// setPeerMediaState records authoritative Meet mic/cam state for peerID and
-// immediately unpublishes stale SFU camera tracks when camOn transitions to false
-// so other participants never see a frozen last camera frame.
 func (s *Server) setPeerMediaState(ctx context.Context, roomID, peerID string, micOn, camOn bool) {
 	actorID := canonicalActorID(peerID)
 	if roomID == "" || actorID == "" {
@@ -307,8 +289,6 @@ func (s *Server) setPeerMediaState(ctx context.Context, roomID, peerID string, m
 	s.broadcastRoomShareState(ctx, roomID)
 }
 
-// hasActiveRemoteControl reports whether any participant holds an active remote
-// control grant in roomID (either controlling the host or another sharing member).
 func (s *Server) hasActiveRemoteControl(roomID string) bool {
 	if roomID == "" {
 		return false
@@ -332,8 +312,6 @@ func (s *Server) hasActiveRemoteControl(roomID string) bool {
 	return false
 }
 
-// syncHostOverlayHUD updates this machine's native floating Remote Control
-// indicator pill whenever host remote input grants change.
 func (s *Server) syncHostOverlayHUD() {
 	s.refreshSecureDesktopLease()
 	if s.overlay == nil {
@@ -376,11 +354,6 @@ func (s *Server) syncHostOverlayHUD() {
 	s.syncHostCursorVisibility()
 }
 
-// desiredHostShowCursor returns whether the host OS cursor should be visible in
-// the captured video stream: hidden by default while any remote user is
-// actively controlling (so viewers see a single crisp dynamic cursor without
-// double-cursor lag), and shown by default in view-only mode — unless the
-// controlling user explicitly toggled cursor visibility.
 func (s *Server) desiredHostShowCursor() bool {
 	s.captureMu.RLock()
 	override := s.hostCursorOverride
@@ -391,8 +364,6 @@ func (s *Server) desiredHostShowCursor() bool {
 	return len(s.inputGuard.GrantedPeers()) == 0
 }
 
-// syncHostCursorVisibility pushes desiredHostShowCursor() into the active
-// platform capturer if it supports dynamic cursor visibility toggling.
 func (s *Server) syncHostCursorVisibility() {
 	if s.capturer == nil || !s.capturer.IsRunning() {
 		return
@@ -407,8 +378,6 @@ func (s *Server) syncHostCursorVisibility() {
 	}()
 }
 
-// clearSharerIfMatches revokes active share and grants when a participant
-// disconnects or is revoked from the room.
 func (s *Server) clearSharerIfMatches(ctx context.Context, roomID, actorID string) {
 	actorID = canonicalActorID(actorID)
 	if roomID == "" || actorID == "" {
@@ -497,8 +466,6 @@ func (s *Server) sendReleaseAllToPeer(ctx context.Context, roomID, peerID string
 	})
 }
 
-// setPeerControlGrant lets the active sharer (Host or any approved Peer) grant
-// or revoke remote control of THEIR OWN computer to controllerID.
 func (s *Server) setPeerControlGrant(ctx context.Context, roomID, sharerPeerID, controllerID string, granted bool) error {
 	sharerID := canonicalActorID(sharerPeerID)
 	controllerID = canonicalActorID(strings.TrimSpace(controllerID))
@@ -514,7 +481,6 @@ func (s *Server) setPeerControlGrant(ctx context.Context, roomID, sharerPeerID, 
 		return err
 	}
 
-	// Verify both sharer and controller are approved members of the room.
 	if sharerID != hostParticipantID {
 		p, ok := findParticipant(room.Participants, sharerID)
 		if !ok || p.ApprovalState != protocol.ApprovalApproved {
@@ -528,14 +494,9 @@ func (s *Server) setPeerControlGrant(ctx context.Context, roomID, sharerPeerID, 
 		}
 	}
 
-	// Host grants flow through the authoritative host inputGuard + manager state.
 	if sharerID == hostParticipantID {
-		var demoted bool
-		if _, err := s.manager.setParticipantInputGrant(roomID, controllerID, granted, s.explicitControlChange(granted, false, &demoted)); err != nil {
+		if _, err := s.setHostInputGrantWithControl(ctx, roomID, controllerID, granted, false); err != nil {
 			return err
-		}
-		if demoted {
-			s.releaseInjectorIfIdle(context.WithoutCancel(ctx))
 		}
 		s.sendControlToPeer(ctx, roomID, controllerID, protocol.ControlMessage{
 			Kind:         "permission_update",
@@ -547,7 +508,6 @@ func (s *Server) setPeerControlGrant(ctx context.Context, roomID, sharerPeerID, 
 		return nil
 	}
 
-	// Non-host sharer grant: update peerGrants for sharerID.
 	s.roomCtrlMu.Lock()
 	st := s.getOrCreateRoomCtrlLocked(roomID)
 	if granted {
@@ -586,9 +546,6 @@ func (s *Server) canControlPeer(roomID, targetSharerID, controllerID string) boo
 	return st.peerGrants[targetSharerID][controllerID]
 }
 
-// handleBidirectionalInput routes an incoming HID event either to the room host
-// (when target_id is empty or "p_host") or forwards it securely to another
-// sharing room member (when that member has explicitly granted control).
 func (s *Server) handleBidirectionalInput(ctx context.Context, roomID, senderPeerID string, ev protocol.InputEvent, reliable bool) error {
 	targetID := strings.TrimSpace(ev.TargetID)
 	if targetID == "" || targetID == hostParticipantID {
@@ -598,7 +555,6 @@ func (s *Server) handleBidirectionalInput(ctx context.Context, roomID, senderPee
 	if err := ev.Validate(); err != nil {
 		return err
 	}
-	// Ctrl+Alt+Del is a host-service action; it is never relayed to a member.
 	if ev.Kind == protocol.InputSecureAttention {
 		return input.ErrPermissionDenied
 	}
@@ -632,7 +588,6 @@ func (s *Server) handleBidirectionalInput(ctx context.Context, roomID, senderPee
 	}
 
 	if !reliable && ev.Kind == protocol.InputMouseMove {
-		// High-frequency pointer motion uses unordered 'input' DataChannel for sub-frame latency.
 		if s.rtc != nil && s.rtc.SendToPeer(ctx, roomID, targetID, rtc.ChannelInput, raw) == nil {
 			return nil
 		}
@@ -659,8 +614,6 @@ func (s *Server) resolveParticipantDisplayName(roomID, actorID string) string {
 	return actorID
 }
 
-// broadcastRemoteCursor shares a named virtual remote cursor position with room
-// participants so both the main user and remote viewers see simultaneous pointers.
 func (s *Server) broadcastRemoteCursor(ctx context.Context, roomID, actorID string, ev protocol.InputEvent, dualMode bool) {
 	if s.rtc == nil || roomID == "" || actorID == "" {
 		return
@@ -713,8 +666,6 @@ func (s *Server) broadcastHideRemoteCursor(ctx context.Context, roomID, actorID 
 	s.rtc.BroadcastRoom(ctx, roomID, "", rtc.ChannelControl, raw)
 }
 
-// handleBidirectionalControlRequest routes a "Request Control" prompt to
-// whichever member is currently sharing their screen (Host or another Peer).
 func (s *Server) handleBidirectionalControlRequest(ctx context.Context, roomID, senderPeerID, targetID string) {
 	canonicalSender := canonicalActorID(senderPeerID)
 	targetID = canonicalActorID(strings.TrimSpace(targetID))
@@ -759,7 +710,6 @@ func (s *Server) handleBidirectionalControlRequest(ctx context.Context, roomID, 
 		return
 	}
 
-	// Forward request directly to the sharing peer over their control DataChannel (with WS fallback).
 	s.sendControlToPeer(ctx, roomID, targetID, protocol.ControlMessage{
 		Kind:       "control_request",
 		TargetID:   targetID,

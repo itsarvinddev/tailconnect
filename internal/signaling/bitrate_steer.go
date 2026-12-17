@@ -6,35 +6,21 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/capture"
 )
 
-// The ladder picks a rung (size, frame rate and a bitrate ceiling) every few
-// seconds. Within a rung, the host's encoder follows the send-side bandwidth
-// estimate continuously, so a link that carries less than the rung's bitrate
-// never builds a queue: queued video is latency.
 const (
-	// steerTick is how often the estimate is compared with the encoder.
-	steerTick = 500 * time.Millisecond
-	// steerHeadroom is the share of the estimate the encoder may use. The
-	// rest covers audio, retransmissions and the estimate's own error.
-	steerHeadroom = 0.85
-	// steerMinKbps keeps a usable picture on a starved link.
-	steerMinKbps = 500
-	// A drop of steerDropRatio applies at once; a rise needs steerRiseRatio
-	// and steerRiseInterval since the last change, so the encoder does not
-	// chase every wobble of the estimate.
+	steerTick         = 500 * time.Millisecond
+	steerHeadroom     = 0.85
+	steerMinKbps      = 500
 	steerDropRatio    = 0.05
 	steerRiseRatio    = 0.10
 	steerRiseInterval = 2 * time.Second
 )
 
-// bitrateSteer is the encoder bitrate the steering loop applied below the
-// rung. Protected by Server.adaptiveMu.
 type bitrateSteer struct {
-	capKbps int // headroom share of the lowest estimate, 0 when unmeasured
-	applied int // bitrate below the rung now in the encoder, 0 for the rung's own
-	at      time.Time
+	capKbps     int
+	appliedKbps int
+	at          time.Time
 }
 
-// steerTarget returns the encoder bitrate for a rung under an estimate cap.
 func steerTarget(rungKbps, capKbps int) int {
 	if capKbps <= 0 || capKbps >= rungKbps {
 		return rungKbps
@@ -42,8 +28,6 @@ func steerTarget(rungKbps, capKbps int) int {
 	return min(rungKbps, max(capKbps, steerMinKbps))
 }
 
-// steerDue reports whether moving the encoder from current to want is worth a
-// retune now.
 func steerDue(current, want int, last, now time.Time) bool {
 	switch {
 	case want == current || current <= 0:
@@ -55,8 +39,6 @@ func steerDue(current, want int, last, now time.Time) bool {
 	}
 }
 
-// nativeSendEstimateKbps is the lowest send-side estimate among viewers of
-// the rooms the host's own capture feeds, or 0 when none has one.
 func (s *Server) nativeSendEstimateKbps() int {
 	if s.rtc == nil {
 		return 0
@@ -73,13 +55,10 @@ func (s *Server) nativeSendEstimateKbps() int {
 	return lowest
 }
 
-// steerNativeBitrate retunes a live-tunable encoder to the bandwidth estimate.
-// Backends that restart to change bitrate keep the ladder's rung.
 func (s *Server) steerNativeBitrate(now time.Time) {
 	s.steerTo(int(steerHeadroom*float64(s.nativeSendEstimateKbps())), now)
 }
 
-// steerTo applies an estimate cap (0 when unmeasured) to the live encoder.
 func (s *Server) steerTo(capKbps int, now time.Time) {
 	s.adaptiveMu.Lock()
 	s.steer.capKbps = capKbps
@@ -89,43 +68,40 @@ func (s *Server) steerTo(capKbps int, now time.Time) {
 	if !ok || !s.capturer.IsRunning() {
 		return
 	}
-	s.localShareOpMu.Lock()
-	defer s.localShareOpMu.Unlock()
-	s.captureMu.RLock()
-	rung, fps, allowTest := s.captureReq.BitrateKbps, s.captureReq.TargetFPS, s.captureReq.AllowTestPattern
-	s.captureMu.RUnlock()
-	// A calibration stream keeps the rate it asked for.
-	if rung <= 0 || fps <= 0 || allowTest {
-		return
-	}
-	want := steerTarget(rung, capKbps)
-	s.adaptiveMu.Lock()
-	current := s.steer.applied
-	if current == 0 {
-		current = rung
-	}
-	due := steerDue(current, want, s.steer.at, now)
-	s.adaptiveMu.Unlock()
-	if !due || tuner.Tune(fps, want) != nil {
-		return
-	}
-	s.adaptiveMu.Lock()
-	s.steer.applied, s.steer.at = 0, now
-	if want < rung {
-		s.steer.applied = want
-	}
-	s.adaptiveMu.Unlock()
+	s.withLocalShareOp(func(_ *localShareOp) {
+		s.captureMu.RLock()
+		rung, fps, allowTest := s.captureReq.BitrateKbps, s.captureReq.TargetFPS, s.captureReq.AllowTestPattern
+		s.captureMu.RUnlock()
+		if rung <= 0 || fps <= 0 || allowTest {
+			return
+		}
+		want := steerTarget(rung, capKbps)
+		s.adaptiveMu.Lock()
+		current := s.steer.appliedKbps
+		if current == 0 {
+			current = rung
+		}
+		due := steerDue(current, want, s.steer.at, now)
+		s.adaptiveMu.Unlock()
+		if !due || tuner.Tune(fps, want) != nil {
+			return
+		}
+		s.adaptiveMu.Lock()
+		s.steer.appliedKbps, s.steer.at = 0, now
+		if want < rung {
+			s.steer.appliedKbps = want
+		}
+		s.adaptiveMu.Unlock()
+	})
 }
 
-// steeredBitrate is the bitrate to give the encoder for a new rung: the rung's
-// own, or less when the estimate is lower. It records what it returns.
 func (s *Server) steeredBitrate(rungKbps int, now time.Time) int {
 	s.adaptiveMu.Lock()
 	defer s.adaptiveMu.Unlock()
 	want := steerTarget(rungKbps, s.steer.capKbps)
-	s.steer.applied, s.steer.at = 0, now
+	s.steer.appliedKbps, s.steer.at = 0, now
 	if want < rungKbps {
-		s.steer.applied = want
+		s.steer.appliedKbps = want
 	}
 	return want
 }

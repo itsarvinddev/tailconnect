@@ -13,7 +13,6 @@ func TestSyncPowerInhibitTracksActiveRoomCount(t *testing.T) {
 	})
 	defer func() { _ = srv.Close() }()
 
-	// No rooms: nothing is held.
 	srv.syncPowerInhibit()
 	if srv.powerInhibitor != nil {
 		t.Fatal("no rooms must not hold an idle inhibit")
@@ -33,7 +32,6 @@ func TestSyncPowerInhibitTracksActiveRoomCount(t *testing.T) {
 		t.Fatal("an open room must hold an idle inhibit")
 	}
 
-	// Idempotent: a second call must not stack a second inhibit.
 	srv.syncPowerInhibit()
 	if srv.powerInhibitor != first {
 		t.Fatal("syncPowerInhibit must be idempotent while a room is open")
@@ -54,7 +52,6 @@ func TestReleasePowerInhibitIsSafeWhenIdle(t *testing.T) {
 	})
 	defer func() { _ = srv.Close() }()
 
-	// Must not panic or double-release.
 	srv.releasePowerInhibit()
 	srv.releasePowerInhibit()
 	if srv.powerInhibitor != nil {
@@ -63,8 +60,6 @@ func TestReleasePowerInhibitIsSafeWhenIdle(t *testing.T) {
 }
 
 func TestPowerInhibitNeverFailsTheCaller(t *testing.T) {
-	// Whatever the platform offers, Inhibit must return a usable value rather
-	// than an error, so starting a session can never be blocked by it.
 	inh := power.Inhibit(t.Context(), "test")
 	if inh == nil {
 		t.Fatal("Inhibit must always return an Inhibitor")
@@ -75,6 +70,5 @@ func TestPowerInhibitNeverFailsTheCaller(t *testing.T) {
 	if err := inh.Release(); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
-	// Releasing twice must be safe.
 	_ = inh.Release()
 }

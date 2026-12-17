@@ -30,7 +30,6 @@ func TestFilterInterfacesKeepsUsableLAN(t *testing.T) {
 		iface: upLink("en0", "aa:bb:cc:dd:ee:01"),
 		addrs: []net.Addr{
 			ipv4NetAddr("192.168.1.10", 24),
-			// A dual-stack NIC also carries IPv6, which must be ignored.
 			&net.IPNet{IP: net.ParseIP("fe80::1"), Mask: net.CIDRMask(64, 128)},
 		},
 	}})
@@ -135,8 +134,6 @@ func TestFilterInterfacesSkipsUnusableLinks(t *testing.T) {
 func TestFilterInterfacesSortsAndDeduplicates(t *testing.T) {
 	got := filterInterfaces([]ifaceAddrs{
 		{iface: upLink("eth1", "aa:bb:cc:dd:ee:11"), addrs: []net.Addr{ipv4NetAddr("192.168.1.20", 24)}},
-		// Same broadcast domain as eth1: a bonded pair must collapse to one
-		// target so the packet is not sent twice.
 		{iface: upLink("eth0", "aa:bb:cc:dd:ee:10"), addrs: []net.Addr{ipv4NetAddr("192.168.1.10", 24)}},
 		{iface: upLink("eth2", "aa:bb:cc:dd:ee:12"), addrs: []net.Addr{ipv4NetAddr("10.0.0.5", 24)}},
 	})
@@ -199,26 +196,26 @@ func TestIsAllowedLocalBroadcast(t *testing.T) {
 		}
 	}
 
-	// The amplification guard: none of these may ever become a destination.
-	denied := []string{
-		"192.168.1.50",  // unicast on our own subnet
-		"0.0.0.0",       // unspecified
-		"127.0.0.1",     // loopback
-		"203.0.113.255", // well-formed but foreign broadcast
-		"10.0.0.255",    // a LAN we are not on
-		"169.254.1.255", // link-local
+	denied := []struct {
+		name string
+		ip   string
+	}{
+		{"unicast on own subnet", "192.168.1.50"},
+		{"unspecified", "0.0.0.0"},
+		{"loopback", "127.0.0.1"},
+		{"foreign broadcast", "203.0.113.255"},
+		{"other LAN broadcast", "10.0.0.255"},
+		{"link-local", "169.254.1.255"},
 	}
-	for _, ip := range denied {
-		if IsAllowedLocalBroadcast(net.ParseIP(ip), ifaces) {
-			t.Fatalf("IsAllowedLocalBroadcast(%s) = true, want false", ip)
+	for _, tc := range denied {
+		if IsAllowedLocalBroadcast(net.ParseIP(tc.ip), ifaces) {
+			t.Fatalf("IsAllowedLocalBroadcast(%s [%s]) = true, want false", tc.ip, tc.name)
 		}
 	}
 
 	if IsAllowedLocalBroadcast(nil, ifaces) {
 		t.Fatal("IsAllowedLocalBroadcast(nil) = true, want false")
 	}
-	// The limited broadcast stays reachable on a host with no LAN segment at
-	// all, which is what makes a tailnet-only machine still able to try.
 	if !IsAllowedLocalBroadcast(net.ParseIP("255.255.255.255"), nil) {
 		t.Fatal("IsAllowedLocalBroadcast(255.255.255.255, nil) = false, want true")
 	}

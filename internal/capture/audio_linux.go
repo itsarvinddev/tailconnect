@@ -26,9 +26,6 @@ var (
 	pwAudioGstPath   string
 )
 
-// pipewireAudioGstReady reports whether gst-launch-1.0 and the PipeWire + Opus
-// + Ogg GStreamer elements required for native PipeWire desktop audio capture
-// are installed.
 func pipewireAudioGstReady() (string, bool) {
 	pwAudioToolsOnce.Do(func() {
 		gstLaunch, err := exec.LookPath("gst-launch-1.0")
@@ -53,7 +50,6 @@ func pipewireAudioGstReady() (string, bool) {
 	return pwAudioGstPath, pwAudioToolsOK
 }
 
-// pipewireSinkInfo identifies the active default PipeWire audio sink.
 type pipewireSinkInfo struct {
 	ID       int
 	NodeName string
@@ -67,8 +63,6 @@ func (s pipewireSinkInfo) targetObject() string {
 	return s.NodeName
 }
 
-// probePlatformAudio reports which Linux desktop audio loopback backend is
-// ready on this host without side effects.
 func probePlatformAudio(ctx context.Context) (backend string, ready bool) {
 	if _, ok := pipewireAudioGstReady(); ok {
 		if sink, found := resolvePipeWireDefaultSink(ctx); found && sink.targetObject() != "" {
@@ -85,12 +79,7 @@ func probePlatformAudio(ctx context.Context) (backend string, ready bool) {
 	return "pipewire-or-pulseaudio", false
 }
 
-// platformAudioSpec resolves a Linux desktop audio loopback capture command
-// (preferring native PipeWire + GStreamer Opus so hosts without pulseaudio-utils
-// work out of the box, and falling back to PulseAudio + ffmpeg), applying
-// per-process self-exclusion first when requested.
 func platformAudioSpec(ctx context.Context, cfg AudioCaptureConfig) (audioCommandSpec, audioExclusion, bool) {
-	// 1. Native PipeWire + GStreamer Opus path (works even when pactl is not installed).
 	if gstPath, ok := pipewireAudioGstReady(); ok {
 		if sink, found := resolvePipeWireDefaultSink(ctx); found && sink.targetObject() != "" {
 			var exclusion audioExclusion
@@ -114,7 +103,6 @@ func platformAudioSpec(ctx context.Context, cfg AudioCaptureConfig) (audioComman
 		}
 	}
 
-	// 2. PulseAudio / pipewire-pulse fallback via pactl + ffmpeg.
 	pactl, err := exec.LookPath("pactl")
 	if err != nil {
 		return audioCommandSpec{}, nil, false
@@ -139,15 +127,12 @@ func platformAudioSpec(ctx context.Context, cfg AudioCaptureConfig) (audioComman
 	return spec, exclusion, true
 }
 
-// buildPipeWireAudioGstArgs constructs the gst-launch-1.0 pipeline that taps
-// the PipeWire sink monitor (`stream.capture.sink=true`), encodes 20ms Opus
-// frames, and muxes low-latency Ogg pages to stdout (fd=1).
 func buildPipeWireAudioGstArgs(targetObject string, sampleRate, channels int) []string {
 	if sampleRate <= 0 {
-		sampleRate = 48000
+		sampleRate = defaultAudioSampleRateHz
 	}
 	if channels <= 0 {
-		channels = 2
+		channels = defaultAudioChannels
 	}
 	args := []string{
 		"-q",
@@ -158,24 +143,23 @@ func buildPipeWireAudioGstArgs(targetObject string, sampleRate, channels int) []
 	if strings.TrimSpace(targetObject) != "" {
 		args = append(args, "target-object="+strings.TrimSpace(targetObject))
 	}
+	pageDelayNs := opusFrameDuration.Nanoseconds()
 	args = append(args,
 		"!", "audioconvert",
 		"!", "audioresample",
 		"!", fmt.Sprintf("audio/x-raw,rate=%d,channels=%d", sampleRate, channels),
 		"!", "opusenc",
 		fmt.Sprintf("bitrate=%d", audioBitrateKbps*1000),
-		"frame-size=20",
+		fmt.Sprintf("frame-size=%d", opusFrameDuration.Milliseconds()),
 		"audio-type=generic",
 		"!", "oggmux",
-		"max-delay=20000000",
-		"max-page-delay=20000000",
+		fmt.Sprintf("max-delay=%d", pageDelayNs),
+		fmt.Sprintf("max-page-delay=%d", pageDelayNs),
 		"!", "fdsink", "fd=1",
 	)
 	return args
 }
 
-// resolvePipeWireDefaultSink discovers the active PipeWire output sink via
-// WirePlumber (`wpctl inspect @DEFAULT_AUDIO_SINK@`) or `pw-dump` JSON.
 func resolvePipeWireDefaultSink(ctx context.Context) (pipewireSinkInfo, bool) {
 	if wpctl, err := exec.LookPath("wpctl"); err == nil {
 		if out, runErr := runCmdTimeout(ctx, wpctl, "inspect", "@DEFAULT_AUDIO_SINK@"); runErr == nil {
@@ -192,8 +176,6 @@ func resolvePipeWireDefaultSink(ctx context.Context) (pipewireSinkInfo, bool) {
 	return pipewireSinkInfo{}, false
 }
 
-// parseWpctlSinkInspect parses `wpctl inspect @DEFAULT_AUDIO_SINK@` stdout for
-// node ID, node.name, and object.serial.
 func parseWpctlSinkInspect(output string) (pipewireSinkInfo, bool) {
 	var sink pipewireSinkInfo
 	for _, line := range strings.Split(output, "\n") {
@@ -267,8 +249,6 @@ func readPipeWireGraph(ctx context.Context, pwDump string) (pwDumpGraph, bool) {
 	return graph, graph.nodes != nil
 }
 
-// parsePwDumpGraph extracts the default audio sink, audio nodes (with PIDs),
-// and active links from `pw-dump` JSON output.
 func parsePwDumpGraph(raw []byte) pwDumpGraph {
 	var objs []struct {
 		ID       int             `json:"id"`
@@ -296,8 +276,7 @@ func parsePwDumpGraph(raw []byte) pwDumpGraph {
 		firstSink       pipewireSinkInfo
 	)
 
-	// Native streams often identify only their owning client. Clients can
-	// appear after their nodes in pw-dump, so index them before resolving PIDs.
+	// PipeWire native streams often omit application.process.id and clients can appear after their nodes in pw-dump, so index client PIDs first.
 	clientPIDs := make(map[int]int)
 	for _, obj := range objs {
 		if obj.Type != "PipeWire:Interface:Client" || obj.Info == nil || obj.ID <= 0 {
@@ -341,8 +320,7 @@ func parsePwDumpGraph(raw []byte) pwDumpGraph {
 				MediaClass: propString(obj.Info.Props, "media.class"),
 				PID:        propInt(obj.Info.Props, "application.process.id"),
 			}
-			// A proxy such as pipewire-pulse can serve many applications.
-			// Prefer the stream's own process ID when it supplies one.
+			// Proxies such as pipewire-pulse share one client across applications, so prefer the stream's own application.process.id over client.id.
 			if n.PID <= 0 {
 				n.PID = clientPIDs[propInt(obj.Info.Props, "client.id")]
 			}
@@ -410,8 +388,6 @@ func propInt(props map[string]any, key string) int {
 	return n
 }
 
-// findExcludedPipeWireLinks returns all links feeding sinkNodeID whose source
-// playback node belongs to one of excludedPIDs.
 func findExcludedPipeWireLinks(graph pwDumpGraph, sinkNodeID int, excludedPIDs []int) []pwDumpLink {
 	if sinkNodeID <= 0 || len(excludedPIDs) == 0 {
 		return nil
@@ -437,14 +413,22 @@ func findExcludedPipeWireLinks(graph pwDumpGraph, sinkNodeID int, excludedPIDs [
 	return matched
 }
 
-// pipewireExclusion disconnects native PipeWire links from excluded PIDs into
-// the captured sink via `pw-link -d` and restores them cleanly on stop.
+type pipewirePortPair struct {
+	outputPortID int
+	inputPortID  int
+}
+
+type pipewirePortSerials struct {
+	outputSerial string
+	inputSerial  string
+}
+
 type pipewireExclusion struct {
 	pwDump  string
 	pwLink  string
 	sink    pipewireSinkInfo
 	pids    []int
-	removed map[[2]int][2]string // output/input port IDs -> original object serials
+	removed map[pipewirePortPair]pipewirePortSerials
 }
 
 func applyPipeWireSelfExclusion(ctx context.Context, pwDump, pwLink string, sink pipewireSinkInfo, pids []int) *pipewireExclusion {
@@ -456,20 +440,19 @@ func applyPipeWireSelfExclusion(ctx context.Context, pwDump, pwLink string, sink
 		pwLink:  pwLink,
 		sink:    sink,
 		pids:    pids,
-		removed: make(map[[2]int][2]string),
+		removed: make(map[pipewirePortPair]pipewirePortSerials),
 	}
 	e.reapply(ctx)
 	return e
 }
 
-// PipeWire reuses numeric IDs as soon as a stream or device disappears.
-// Never reconnect a replacement application's ports on capture shutdown.
+// PipeWire reuses numeric node and port IDs immediately after teardown, so verify object.serial before reconnecting ports.
 func (e *pipewireExclusion) validateGraph(graph pwDumpGraph) bool {
 	if graph.portSerials == nil {
 		return false
 	}
 	for pair, serials := range e.removed {
-		if graph.portSerials[pair[0]] != serials[0] || graph.portSerials[pair[1]] != serials[1] {
+		if graph.portSerials[pair.outputPortID] != serials.outputSerial || graph.portSerials[pair.inputPortID] != serials.inputSerial {
 			delete(e.removed, pair)
 		}
 	}
@@ -493,12 +476,15 @@ func (e *pipewireExclusion) reapply(ctx context.Context) {
 		return
 	}
 	for _, link := range findExcludedPipeWireLinks(graph, e.sink.ID, e.pids) {
-		pair := [2]int{link.OutputPortID, link.InputPortID}
-		serials := [2]string{graph.portSerials[pair[0]], graph.portSerials[pair[1]]}
-		if serials[0] == "" || serials[1] == "" {
+		pair := pipewirePortPair{outputPortID: link.OutputPortID, inputPortID: link.InputPortID}
+		serials := pipewirePortSerials{
+			outputSerial: graph.portSerials[pair.outputPortID],
+			inputSerial:  graph.portSerials[pair.inputPortID],
+		}
+		if serials.outputSerial == "" || serials.inputSerial == "" {
 			continue
 		}
-		if _, err := runCmdTimeout(ctx, e.pwLink, "-d", strconv.Itoa(pair[0]), strconv.Itoa(pair[1])); err == nil {
+		if _, err := runCmdTimeout(ctx, e.pwLink, "-d", strconv.Itoa(pair.outputPortID), strconv.Itoa(pair.inputPortID)); err == nil {
 			e.removed[pair] = serials
 		}
 	}
@@ -512,38 +498,36 @@ func (e *pipewireExclusion) restore(ctx context.Context) {
 		return
 	}
 	for pair := range e.removed {
-		_, _ = runCmdTimeout(ctx, e.pwLink, strconv.Itoa(pair[0]), strconv.Itoa(pair[1]))
+		_, _ = runCmdTimeout(ctx, e.pwLink, strconv.Itoa(pair.outputPortID), strconv.Itoa(pair.inputPortID))
 	}
 	clear(e.removed)
 }
 
-// pulseExclusion tracks the null sink and moved sink-inputs created so
-// TailConnect's own playback never echoes back into desktop audio capture.
 type pulseExclusion struct {
-	pactl    string
-	moduleID string
-	sink     string
-	moved    map[string]string // sink-input id -> previous sink name
-	pids     []int
+	pactl                 string
+	moduleID              string
+	sink                  string
+	previousSinkByInputID map[string]string
+	pids                  []int
 }
 
-// applyPulseSelfExclusion creates a dedicated null sink and moves every
-// sink-input owned by the excluded PIDs onto it, so the default sink's monitor
-// no longer contains TailConnect's own Meet playback.
+func unloadStaleMeetSinkModules(ctx context.Context, pactl string) {
+	for _, id := range listMeetSinkModules(ctx, pactl) {
+		_, _ = runPactl(ctx, pactl, "unload-module", id)
+	}
+}
+
 func applyPulseSelfExclusion(ctx context.Context, pactl string, pids []int) *pulseExclusion {
 	if len(pids) == 0 {
 		return nil
 	}
-	e := &pulseExclusion{pactl: pactl, moved: map[string]string{}, pids: pids}
+	e := &pulseExclusion{pactl: pactl, previousSinkByInputID: map[string]string{}, pids: pids}
 	e.sink = defaultPulseSink(ctx, pactl)
 	if e.sink == "" {
 		return nil
 	}
 
-	// Clean up a module leaked by a previous crash before creating a new one.
-	for _, id := range listMeetSinkModules(ctx, pactl) {
-		_, _ = runPactl(ctx, pactl, "unload-module", id)
-	}
+	unloadStaleMeetSinkModules(ctx, pactl)
 
 	out, err := runPactl(ctx, pactl, "load-module", meetSinkModule, "sink_name="+meetSinkName, "sink_properties="+meetSinkDescKey)
 	if err != nil {
@@ -558,9 +542,6 @@ func applyPulseSelfExclusion(ctx context.Context, pactl string, pids []int) *pul
 	return e
 }
 
-// reapply moves any newly created sink-inputs of the excluded processes onto
-// the null sink. Meet playback that starts after capture begins is picked up by
-// the periodic call from the capture loop.
 func (e *pulseExclusion) reapply(ctx context.Context) {
 	if e == nil || e.moduleID == "" {
 		return
@@ -572,26 +553,25 @@ func (e *pulseExclusion) reapply(ctx context.Context) {
 		if input.sink == meetSinkName {
 			continue
 		}
-		if _, done := e.moved[input.id]; done {
+		if _, done := e.previousSinkByInputID[input.id]; done {
 			continue
 		}
 		if _, err := runPactl(ctx, e.pactl, "move-sink-input", input.id, meetSinkName); err == nil {
-			e.moved[input.id] = input.sink
+			e.previousSinkByInputID[input.id] = input.sink
 		}
 	}
 }
 
-// restore puts moved sink-inputs back and unloads the null sink.
 func (e *pulseExclusion) restore(ctx context.Context) {
 	if e == nil {
 		return
 	}
-	for id, previous := range e.moved {
+	for id, previous := range e.previousSinkByInputID {
 		if previous != "" {
 			_, _ = runPactl(ctx, e.pactl, "move-sink-input", id, previous)
 		}
 	}
-	e.moved = map[string]string{}
+	e.previousSinkByInputID = map[string]string{}
 	if e.moduleID != "" {
 		_, _ = runPactl(ctx, e.pactl, "unload-module", e.moduleID)
 		e.moduleID = ""
@@ -610,7 +590,6 @@ func defaultPulseSink(ctx context.Context, pactl string) string {
 			return sink
 		}
 	}
-	// Fall back to the first monitor source when no default sink is reported.
 	out, err := runPactl(ctx, pactl, "list", "short", "sources")
 	if err != nil {
 		return ""
@@ -664,8 +643,6 @@ func listSinkInputs(ctx context.Context, pactl string) []pulseSinkInput {
 	return parseSinkInputs(out, sinks)
 }
 
-// parseSinkInputs extracts (id, owning PID, sink name) triples from
-// `pactl list sink-inputs` output.
 func parseSinkInputs(output string, sinks map[string]string) []pulseSinkInput {
 	var inputs []pulseSinkInput
 	var current *pulseSinkInput

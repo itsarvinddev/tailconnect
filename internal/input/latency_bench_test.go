@@ -25,14 +25,14 @@ type decodedEvdevEvent struct {
 }
 
 func decodeEvdevBatch(buf []byte) []decodedEvdevEvent {
-	n := len(buf) / 24
+	n := len(buf) / linuxInputEventSize
 	out := make([]decodedEvdevEvent, n)
 	for i := 0; i < n; i++ {
-		off := i * 24
+		off := i * linuxInputEventSize
 		out[i] = decodedEvdevEvent{
-			Type:  binary.LittleEndian.Uint16(buf[off+16 : off+18]),
-			Code:  binary.LittleEndian.Uint16(buf[off+18 : off+20]),
-			Value: int32(binary.LittleEndian.Uint32(buf[off+20 : off+24])),
+			Type:  binary.LittleEndian.Uint16(buf[off+linuxInputEventTypeOff : off+linuxInputEventCodeOff]),
+			Code:  binary.LittleEndian.Uint16(buf[off+linuxInputEventCodeOff : off+linuxInputEventValOff]),
+			Value: int32(binary.LittleEndian.Uint32(buf[off+linuxInputEventValOff : off+linuxInputEventSize])),
 		}
 	}
 	return out
@@ -81,13 +81,6 @@ func inputPercentile(samples []time.Duration, pct float64) time.Duration {
 	return cp[idx]
 }
 
-// TestLinuxUinput_AtomicBatchAndLatencyUnderLoad verifies:
-//  1. Every LinuxInjector event emits an exact single atomic write(2) batch
-//     terminated by EV_SYN/SYN_REPORT (zero split syscalls).
-//  2. NaN and +/-Inf coordinates are safely clamped without corrupting structs.
-//  3. End-to-end DataChannel JSON -> GuardedInjector -> writeEvents -> kernel
-//     pipe readback tail latency stays sub-millisecond even under concurrent CPU
-//     encode pressure.
 func TestLinuxUinput_AtomicBatchAndLatencyUnderLoad(t *testing.T) {
 	ctx := context.Background()
 	inj, ptrR, kbdR, cleanup := newPipeBackedLinuxInjector(t)
@@ -101,7 +94,6 @@ func TestLinuxUinput_AtomicBatchAndLatencyUnderLoad(t *testing.T) {
 		TargetX: 1920, TargetY: 0, TargetW: 1920, TargetH: 1440,
 	})
 
-	// 1. Atomic single-syscall batch check: mouse_move -> 3 events (72 bytes).
 	if err := guarded.InjectForPeer(ctx, "p_guest", protocol.InputEvent{
 		Kind: protocol.InputMouseMove, X: 0.5, Y: 0.5,
 	}); err != nil {
@@ -112,11 +104,10 @@ func TestLinuxUinput_AtomicBatchAndLatencyUnderLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read mouse_move batch: %v", err)
 	}
-	if n != 3*24 {
+	if n != 3*linuxInputEventSize {
 		t.Fatalf("expected atomic 72-byte mouse_move batch (3 events), got %d bytes", n)
 	}
 	evs := decodeEvdevBatch(buf[:n])
-	// TargetX=1920 + 0.5*1920 = 2880 / 3840 = 0.75 * 65535 = 49151
 	if evs[0].Type != evAbs || evs[0].Code != absX || evs[0].Value != clampCoord(0.75) {
 		t.Fatalf("unexpected ABS_X event: %+v", evs[0])
 	}
@@ -127,37 +118,34 @@ func TestLinuxUinput_AtomicBatchAndLatencyUnderLoad(t *testing.T) {
 		t.Fatalf("expected trailing SYN_REPORT, got %+v", evs[2])
 	}
 
-	// 2. Atomic mouse_button with coordinates -> 4 events (96 bytes).
 	if err := guarded.InjectForPeer(ctx, "p_guest", protocol.InputEvent{
 		Kind: protocol.InputMouseButton, X: 0.5, Y: 0.5, Button: protocol.MouseLeft, Pressed: true,
 	}); err != nil {
 		t.Fatalf("Inject mouse_button: %v", err)
 	}
 	n, err = ptrR.Read(buf)
-	if err != nil || n != 4*24 {
+	if err != nil || n != 4*linuxInputEventSize {
 		t.Fatalf("expected atomic 96-byte mouse_button batch, got n=%d err=%v", n, err)
 	}
 	evs = decodeEvdevBatch(buf[:n])
-	if evs[2].Type != evKey || evs[2].Code != btnLeft || evs[2].Value != 1 || evs[3].Type != evSyn {
+	if evs[2].Type != evKey || evs[2].Code != btnLeft || evs[2].Value != evKeyPress || evs[3].Type != evSyn {
 		t.Fatalf("unexpected mouse_button batch: %+v", evs)
 	}
 
-	// 3. Atomic key_down -> 2 events (48 bytes) on keyboard fd (HID usage 0x04 = KeyA).
 	if err := guarded.InjectForPeer(ctx, "p_guest", protocol.InputEvent{
 		Kind: protocol.InputKeyDown, HIDCode: DefaultPanicHotkey().HIDCode,
 	}); err != nil {
 		t.Fatalf("Inject key_down: %v", err)
 	}
 	n, err = kbdR.Read(buf)
-	if err != nil || n != 2*24 {
+	if err != nil || n != 2*linuxInputEventSize {
 		t.Fatalf("expected atomic 48-byte key_down batch, got n=%d err=%v", n, err)
 	}
 	evs = decodeEvdevBatch(buf[:n])
-	if evs[0].Type != evKey || evs[0].Value != 1 || evs[1].Type != evSyn {
+	if evs[0].Type != evKey || evs[0].Value != evKeyPress || evs[1].Type != evSyn {
 		t.Fatalf("unexpected key_down batch: %+v", evs)
 	}
 
-	// 4. NaN / +/-Inf coordinate clamping safety.
 	if got := clampCoord(math.NaN()); got != 0 {
 		t.Fatalf("clampCoord(NaN) = %d, want 0", got)
 	}
@@ -168,7 +156,6 @@ func TestLinuxUinput_AtomicBatchAndLatencyUnderLoad(t *testing.T) {
 		t.Fatalf("clampCoord(+Inf) = %d, want %d", got, absMaxCoord)
 	}
 
-	// 5. Tail-latency harness under simulated CPU encode pressure.
 	cpuWorkers := runtime.GOMAXPROCS(0) / 2
 	if cpuWorkers < 1 {
 		cpuWorkers = 1
@@ -183,7 +170,6 @@ func TestLinuxUinput_AtomicBatchAndLatencyUnderLoad(t *testing.T) {
 			defer loadWg.Done()
 			x := seed + 1
 			for !stopLoad.Load() {
-				// Tight integer mix simulating H.264/VP8 encode CPU contention.
 				for k := 0; k < 2048; k++ {
 					x ^= x << 13
 					x ^= x >> 7
@@ -232,9 +218,6 @@ func TestLinuxUinput_AtomicBatchAndLatencyUnderLoad(t *testing.T) {
 	}
 }
 
-// BenchmarkLinuxUinput_DataChannelToEvdevReadback measures full wire-JSON ->
-// GuardedInjector -> batched writeEvents(1 syscall) -> kernel pipe readback
-// latency and reports p50_us / p99_us for benchstat regression checks.
 func BenchmarkLinuxUinput_DataChannelToEvdevReadback(b *testing.B) {
 	ctx := context.Background()
 	inj, ptrR, _, cleanup := newPipeBackedLinuxInjector(b)
@@ -244,9 +227,8 @@ func BenchmarkLinuxUinput_DataChannelToEvdevReadback(b *testing.B) {
 	guard.Grant("p_guest")
 	guarded := NewGuardedInjector(guard, inj)
 	wireJSON := []byte(`{"kind":"mouse_move","x":0.512,"y":0.334}`)
-	readBuf := make([]byte, 72)
+	readBuf := make([]byte, 3*linuxInputEventSize)
 
-	// Cap histogram slice size to avoid huge allocations when b.N is large.
 	const maxHist = 4096
 	lats := make([]time.Duration, 0, maxHist)
 

@@ -17,10 +17,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/localowner"
 )
 
-// DialPeerTLS dials a remote TailConnect peer directly by Tailscale IP over
-// node.DialContext while setting TLS ServerName to the peer's MagicDNS FQDN.
-// This completely bypasses broken OS DNS stub resolvers (e.g. NextDNS or
-// Pi-hole hijacking *.ts.net lookups) without disabling TLS verification.
 func DialPeerTLS(
 	ctx context.Context,
 	node Node,
@@ -67,12 +63,6 @@ func DialPeerTLS(
 	return tlsConn, nil
 }
 
-// LoopbackProxy runs a local 127.0.0.1 HTTP reverse proxy that routes requests
-// to TailConnect peers via node.DialContext and direct Tailscale IP lookup from
-// the embedded node's peer table, bypassing broken OS DNS resolvers.
-//
-// Usage: requests to http://127.0.0.1:<port>/peer/<magic-dns-or-ip>/<path>
-// are forwarded directly over the embedded tailnet transport.
 type LoopbackProxy struct {
 	node   Node
 	addr   string
@@ -84,7 +74,6 @@ type LoopbackProxy struct {
 	server   *http.Server
 }
 
-// NewLoopbackProxy constructs a DNS-bypassing local loopback proxy.
 func NewLoopbackProxy(node Node, cfg LoopbackProxyConfig) *LoopbackProxy {
 	listenAddr := strings.TrimSpace(cfg.ListenAddr)
 	if listenAddr == "" {
@@ -97,7 +86,6 @@ func NewLoopbackProxy(node Node, cfg LoopbackProxyConfig) *LoopbackProxy {
 	}
 }
 
-// Start binds the 127.0.0.1 listener and starts serving peer proxy requests.
 func (p *LoopbackProxy) Start() (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -140,9 +128,7 @@ func (p *LoopbackProxy) Start() (string, error) {
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
-		// This proxy speaks to peers as the owner's tailnet node, so only the
-		// account running TailConnect may use it (see handlePeerProxy).
-		ConnContext: localowner.ConnContext(nil),
+		ConnContext:       localowner.ConnContext(nil),
 	}
 	p.listener = ln
 	p.server = srv
@@ -153,7 +139,6 @@ func (p *LoopbackProxy) Start() (string, error) {
 	return ln.Addr().String(), nil
 }
 
-// Addr returns the bound loopback listen address or empty string if stopped.
 func (p *LoopbackProxy) Addr() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -163,7 +148,6 @@ func (p *LoopbackProxy) Addr() string {
 	return p.listener.Addr().String()
 }
 
-// Close shuts down the loopback proxy listener gracefully.
 func (p *LoopbackProxy) Close(ctx context.Context) error {
 	p.mu.Lock()
 	srv := p.server
@@ -183,7 +167,6 @@ func (p *LoopbackProxy) handlePeerProxy(transport *http.Transport) http.HandlerF
 			http.Error(w, "this proxy is only available to the account running TailConnect", http.StatusForbidden)
 			return
 		}
-		// Path format: /peer/<host[:port]>/<rest...>
 		trimmed := strings.TrimPrefix(r.URL.Path, "/peer/")
 		targetHost, restPath, hasSlash := strings.Cut(trimmed, "/")
 		targetHost = strings.TrimSpace(targetHost)
@@ -228,8 +211,6 @@ func (p *LoopbackProxy) dialResolvingPeer(ctx context.Context, network, addr str
 	return p.node.DialContext(ctx, network, net.JoinHostPort(dialIP, port))
 }
 
-// resolvePeerTarget maps a peer's MagicDNS FQDN or hostname to its direct
-// Tailscale IP using the embedded node's peer table so OS DNS is never queried.
 func (p *LoopbackProxy) resolvePeerTarget(ctx context.Context, host string) (dialIP string, serverName string) {
 	clean := strings.TrimSuffix(strings.TrimSpace(host), ".")
 	if ip := net.ParseIP(clean); ip != nil {
@@ -255,8 +236,6 @@ var (
 	tailscaleULA   = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
 )
 
-// isAllowedPeerTarget prevents SSRF through LoopbackProxy by permitting only
-// targets present in the embedded node's peer table or inside Tailscale IP space.
 func (p *LoopbackProxy) isAllowedPeerTarget(ctx context.Context, host string) bool {
 	clean := strings.TrimSuffix(strings.TrimSpace(host), ".")
 	if clean == "" {

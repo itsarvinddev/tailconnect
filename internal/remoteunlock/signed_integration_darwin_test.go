@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// The native integration runner installs this test host inside a disposable,
-// fully signed application. No registration, capture or HID action is performed.
 func TestSignedApplicationBridgeIntegration(t *testing.T) {
 	bundle := os.Getenv("TAILASSIST_TEST_SIGNED_APP_BUNDLE")
 	if bundle == "" {

@@ -31,7 +31,14 @@ import {
   subscribeRemoteControlPrefs,
 } from '../../../lib/remotePrefs';
 import type { TailAssistWebRTC } from '../../../lib/webrtc';
-import { isEditableKeyboardTarget, resolveDynamicCursorCSS } from '../sessionHelpers';
+import {
+  isEditableKeyboardTarget,
+  isPanicCutShortcut,
+  resolveDynamicCursorCSS,
+} from '../sessionHelpers';
+
+const HID_KEY_LEFT_META = 227;
+const HID_KEY_RIGHT_META = 231;
 
 export interface UseRemoteInputOptions {
   isHost: boolean;
@@ -44,7 +51,6 @@ export interface UseRemoteInputOptions {
   annotationTool: AnnotationTool;
   fitMode: 'fit' | 'native';
   modalOpen: boolean;
-  /** Input restrictions reported by the host. */
   hostControlLimit?: MacControlLimit;
   allowInput: (kind: InputEvent['kind']) => boolean;
   signInPaused: boolean;
@@ -55,11 +61,6 @@ export interface UseRemoteInputOptions {
   remoteVideoRef: RefObject<HTMLVideoElement | null>;
 }
 
-/**
- * Handles bidirectional remote HID input (pointer, wheel, full keyboard capture,
- * cross-OS Ctrl<->Cmd remapping, macOS WKWebView native bridge, Chromium Keyboard Lock,
- * stream/cursor preference sync, and dynamic cursor shape resolution).
- */
 export function useRemoteInput({
   isHost,
   canControl,
@@ -87,15 +88,11 @@ export function useRemoteInput({
   const lastMoveRef = useRef(0);
   const pressedRemoteKeysRef = useRef<Set<number>>(new Set());
   const remoteRectRef = useRef<DOMRect | null>(null);
-  // Read through a ref so a lock change never re-binds the keyboard listeners.
   const hostControlLimitRef = useRef(hostControlLimit);
   hostControlLimitRef.current = hostControlLimit;
   const allowInputRef = useRef(allowInput);
   allowInputRef.current = allowInput;
 
-  // Bidirectional HID sender: targets whichever member is currently sharing
-  // their screen ("p_host" OR another Desktop App member "p_xxx"). Check
-  // live video before every sign-in event, including touch and native keys.
   const sendHID = useCallback(
     (ev: InputEvent): boolean => {
       if (!canControl || !activeSharerId || !activeRtcClient) return false;
@@ -106,15 +103,12 @@ export function useRemoteInput({
     [canControl, activeSharerId, activeRtcClient],
   );
 
-  // Clear held inputs on a stalled picture without forwarding any individual
-  // key identities into an unverified screen.
   useEffect(() => {
     if (!signInPaused) return;
     pressedRemoteKeysRef.current.clear();
     sendHID({ kind: 'release_all' });
   }, [signInPaused, sendHID]);
 
-  // Release held remote inputs whenever the controlling window loses focus.
   useEffect(() => {
     const onBlur = () => {
       if (canControl && activeSharerId && activeRtcClient) {
@@ -125,12 +119,8 @@ export function useRemoteInput({
     return () => window.removeEventListener('blur', onBlur);
   }, [canControl, activeSharerId, activeRtcClient]);
 
-  // Subscribe to Settings -> Remote Control Preferences (show host main cursor &
-  // cross-OS Ctrl <-> Cmd shortcut mapping) so changes apply immediately live.
   useEffect(() => subscribeRemoteControlPrefs(setRemotePrefs), []);
 
-  // Detect the remote host's OS when joining via a direct browser invite link
-  // (where remoteHostOS wasn't supplied by the desktop peer probe).
   useEffect(() => {
     if (isHost || viewerRemoteHostOS) return;
     let cancelled = false;
@@ -145,15 +135,11 @@ export function useRemoteInput({
     };
   }, [isHost, viewerRemoteHostOS]);
 
-  // Apply the Settings "Show main machine cursor while controlling" preference
-  // immediately whenever remote control connects or the preference is toggled.
   useEffect(() => {
     if (!canControl || !activeRtcClient || !activeRtcConnected) return;
     activeRtcClient.setRemoteCursorVisible(remotePrefs.showHostCursor);
   }, [canControl, activeRtcClient, activeRtcConnected, remotePrefs.showHostCursor]);
 
-  // Sync Stream Quality & HDR preferences (Native 4K, HEVC/H.264 High, 10-bit HDR)
-  // to the remote host immediately on connect and whenever toggled in Settings.
   useEffect(() => {
     if (isHost || !activeRtcClient || !activeRtcConnected) return;
     activeRtcClient.sendStreamPreferences(remotePrefs);
@@ -166,11 +152,6 @@ export function useRemoteInput({
     Boolean(effectiveRemoteOS) &&
     localIsMac !== isMacOSName(effectiveRemoteOS);
 
-  // TeamViewer / AnyDesk-style FULL keyboard capture whenever remote control is
-  // active on the screen stage (unless typing inside Chat or a dialog/input).
-  // Captures Tab, Esc, Cmd/Super, Alt, Ctrl+C/V, F1-F12, arrows, and all keys
-  // directly at the window capture phase (plus native macOS WKWebView bridge so
-  // AppKit menus never hijack Cmd+C/V/X/A/Z/R/W/H/M).
   const fullKeyboardActive =
     canControl && stageView === 'screen' && annotationTool === 'off' && !modalOpen;
 
@@ -179,9 +160,6 @@ export function useRemoteInput({
       if (!rawHid) return;
       const { hid, modifiers } = remapCrossOSKey(rawHid, rawMods, shouldSwapCtrlCmd);
       if (pressed) {
-        // Only a press that was sent is remembered. The release of a press
-        // that was withheld (a locked host that takes no keys) stays here
-        // too: sent alone it would still tell the host which key was typed.
         if (sendHID({ kind: 'key_down', hid_code: hid, modifiers })) {
           pressedRemoteKeysRef.current.add(hid);
         }
@@ -189,9 +167,8 @@ export function useRemoteInput({
         if (pressedRemoteKeysRef.current.delete(hid)) {
           sendHID({ kind: 'key_up', hid_code: hid, modifiers });
         }
-        // macOS browsers omit keyup for regular keys pressed while Command (Meta)
-        // was held; release any lingering non-modifier keys when Meta lifts.
-        if (rawHid === 227 || rawHid === 231) {
+        // Browsers omit keyup for non-modifier keys pressed while Command is held, so release them when Meta lifts.
+        if (rawHid === HID_KEY_LEFT_META || rawHid === HID_KEY_RIGHT_META) {
           for (const stuck of Array.from(pressedRemoteKeysRef.current)) {
             if (!isModifierHID(stuck)) {
               pressedRemoteKeysRef.current.delete(stuck);
@@ -228,9 +205,7 @@ export function useRemoteInput({
     const postNativeKeyboardActive = (active: boolean) => {
       try {
         win.webkit?.messageHandlers?.remoteKeyboard?.postMessage({ active });
-      } catch {
-        // Not running inside macOS WKWebView.
-      }
+      } catch {}
     };
 
     if (!fullKeyboardActive) {
@@ -256,14 +231,11 @@ export function useRemoteInput({
       if (isEditableKeyboardTarget(e.target) || isEditableKeyboardTarget(document.activeElement)) {
         return;
       }
-      // Keep global panic revoke shortcut reserved locally.
-      if (e.ctrlKey && e.altKey && e.shiftKey && e.key === 'Backspace') {
+      if (isPanicCutShortcut(e)) {
         return;
       }
       const hid = browserKeyToHID(e.code, e.key);
       if (!hid) {
-        // Fallback for virtual keyboards or international/composed characters
-        // whose key event has no physical USB HID code.
         if (pressed && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
           e.preventDefault();
           e.stopPropagation();
@@ -291,7 +263,7 @@ export function useRemoteInput({
       if (document.hidden) releaseAllRemoteKeys();
     };
     const onFocusChange = () => {
-      // Defer 1 tick so document.activeElement reflects the newly focused node.
+      // document.activeElement updates after focusout dispatch completes, so defer to the next tick.
       window.setTimeout(syncNativeActive, 0);
     };
 
@@ -303,8 +275,6 @@ export function useRemoteInput({
     document.addEventListener('focusin', onFocusChange, true);
     document.addEventListener('focusout', onFocusChange, true);
 
-    // Engage Chromium Keyboard Lock API when fullscreen so even browser/OS combos
-    // (Ctrl+W, Ctrl+T, Alt+Tab, Escape) forward cleanly to the remote computer.
     const kb = (
       navigator as Navigator & {
         keyboard?: { lock?: (codes?: string[]) => Promise<void>; unlock?: () => void };
@@ -338,8 +308,6 @@ export function useRemoteInput({
     };
   }, [fullKeyboardActive, dispatchRemoteKey, releaseAllRemoteKeys, sendHID]);
 
-  // Cache the remote <video> bounding rect via ResizeObserver/scroll/resize so
-  // 60Hz mouse_move pointer events avoid forcing synchronous browser layout reflow.
   const refreshRemoteRect = useCallback(() => {
     const el = remoteVideoRef.current ?? stageRef.current;
     remoteRectRef.current = el ? el.getBoundingClientRect() : null;
@@ -400,7 +368,6 @@ export function useRemoteInput({
       if (!canControl || annotationTool !== 'off' || stageView !== 'screen') return;
       if (pressed) {
         refreshRemoteRect();
-        // Return full keyboard capture to the remote computer when clicking the stage.
         if (
           document.activeElement instanceof HTMLElement &&
           document.activeElement !== document.body
@@ -409,17 +376,13 @@ export function useRemoteInput({
         }
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
-        } catch {
-          // ignore
-        }
+        } catch {}
       } else {
         try {
           if (e.currentTarget.hasPointerCapture(e.pointerId)) {
             e.currentTarget.releasePointerCapture(e.pointerId);
           }
-        } catch {
-          // ignore
-        }
+        } catch {}
       }
       const c = pointerCoordsFromEvent(e);
       sendHID({
@@ -451,15 +414,12 @@ export function useRemoteInput({
     [canControl, annotationTool, stageView, sendHID],
   );
 
-  // Release any held remote mouse/keyboard state immediately when entering Laser
-  // or Draw mode so annotation never triggers or drags remote OS cursor input.
   useEffect(() => {
     if (annotationTool !== 'off' && canControl) {
       sendHID({ kind: 'release_all' });
     }
   }, [annotationTool, canControl, sendHID]);
 
-  // Reset dynamic cursor shape when control is inactive.
   useEffect(() => {
     if (!canControl || !isSomeoneElseSharing) {
       setRemoteCursorShape(null);

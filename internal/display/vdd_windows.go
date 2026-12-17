@@ -58,10 +58,7 @@ func trustedVDDPipe(ctx context.Context) (net.Conn, error) {
 	return c, nil
 }
 
-// vddSendCommand opens the trusted driver pipe and sends command. It reports
-// whether any bytes were written to the pipe so a transient dial failure before
-// writing never taints b.pending.
-func vddSendCommand(ctx context.Context, command string, reply bool) (sent bool, err error) {
+func vddSendCommand(ctx context.Context, command string, reply bool) (wroteCommand bool, err error) {
 	c, e := trustedVDDPipe(ctx)
 	if e != nil {
 		return false, e
@@ -77,8 +74,7 @@ func vddSendCommand(ctx context.Context, command string, reply bool) (sent bool,
 		return n > 0, e
 	}
 	if reply {
-		// MttVDD may emit queued driver log messages over the pipe before
-		// returning PONG (SendLogsThroughPipe=true). Scan boundedly until PONG.
+		// With SendLogsThroughPipe enabled, the MttVDD driver pipe may emit queued log lines before replying PONG.
 		var r [512]byte
 		for attempt := 0; attempt < 8; attempt++ {
 			rn, e := c.Read(r[:])
@@ -151,8 +147,7 @@ func (b *windowsBackend) createVDD(ctx context.Context, m Mode) (Display, error)
 	if e != nil {
 		return Display{}, e
 	}
-	// The upstream count command has no per-output ownership token. Never roll
-	// back an unconfirmed result: an external manager may have changed topology.
+	// MttVDD SETDISPLAYCOUNT has no per-output ownership token, so do not roll back an unconfirmed count change in case an external manager altered topology.
 	var added Display
 	deadline := time.NewTimer(12 * time.Second)
 	defer deadline.Stop()

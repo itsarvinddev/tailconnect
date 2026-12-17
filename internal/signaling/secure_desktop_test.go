@@ -40,7 +40,6 @@ func (f *secureDesktopFixture) configure(context.Context, string) error {
 func (f *secureDesktopFixture) acquire(_ context.Context, mode string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	// Like the helper, a lease cannot change mode.
 	if f.active && f.mode != mode {
 		f.active = false
 		f.revokes++

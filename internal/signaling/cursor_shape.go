@@ -11,12 +11,9 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/rtc"
 )
 
-// cursorShapeTracker remembers the shape last delivered to each viewer so a
-// repeated host report is not re-sent.
 type cursorShapeTracker struct {
 	mu   sync.Mutex
-	sent map[string]map[string]protocol.CursorShapeEvent // room -> rtc peer -> shape
-	// send replaces the control DataChannel in tests.
+	sent map[string]map[string]protocol.CursorShapeEvent
 	send func(ctx context.Context, roomID, peerID string, raw []byte)
 }
 
@@ -51,17 +48,12 @@ func (s *Server) cursorShapeTransport() bool {
 	return s.cursorShapes.send != nil || s.rtc != nil
 }
 
-// publishCursorShape delivers a host cursor shape change to every approved
-// participant of each room under active remote control, skipping viewers that
-// already have this exact shape. While the desktop cursor is not allowed only
-// a bare "default" is delivered.
 func (s *Server) publishCursorShape(ctx context.Context, ev protocol.CursorShapeEvent) {
 	if strings.TrimSpace(ev.Shape) == "" || !s.cursorShapeTransport() {
 		return
 	}
 	ev = normalizeCursorShapeEvent(ev)
 	if !s.desktopCursorAllowed(ctx) {
-		// Locked or protected desktop: viewers may only be reset to the arrow.
 		ev = protocol.CursorShapeEvent{Shape: "default"}
 	}
 
@@ -99,8 +91,6 @@ func (s *Server) publishCursorShape(ctx context.Context, ev protocol.CursorShape
 	}
 }
 
-// sendCursorShapeOnJoin gives a newly connected approved viewer the current
-// host cursor shape once.
 func (s *Server) sendCursorShapeOnJoin(ctx context.Context, roomID, peerID string) {
 	if s.overlay == nil || !s.manager.isApproved(roomID, peerID) || !s.desktopCursorAllowed(ctx) || !s.hasActiveRemoteControl(roomID) {
 		return
@@ -127,8 +117,6 @@ func (s *Server) sendCursorShapeOnJoin(ctx context.Context, roomID, peerID strin
 	s.sendCursorShapeRaw(ctx, roomID, peerID, raw)
 }
 
-// currentCursorShapeName reports the last host cursor shape for diagnostics,
-// or "" when none has been observed.
 func (s *Server) currentCursorShapeName() string {
 	if s.overlay == nil {
 		return ""

@@ -8,8 +8,11 @@ import (
 	"time"
 )
 
-// AuthResult describes a verified desktop FastStream peer admitted by a
-// PacketListener after validating a datagram's SessionToken.
+const (
+	maxUDPDatagramSize = 64 * 1024
+	muxInboxCapacity   = 256
+)
+
 type AuthResult struct {
 	RoomID            string
 	PeerID            string
@@ -20,12 +23,8 @@ type AuthResult struct {
 	OnClosed          func()
 }
 
-// AuthFunc authenticates an inbound UDP datagram carrying token from remote.
-// Returning ok=false silently drops the datagram (zero amplification).
 type AuthFunc func(token uint64, remote net.Addr) (AuthResult, bool)
 
-// PacketListener multiplexes multiple desktop FastStream peers over a single
-// host net.PacketConn (e.g. *net.UDPConn on LAN/Direct or tsnet.ListenPacket).
 type PacketListener struct {
 	pc       net.PacketConn
 	hub      *Hub
@@ -36,8 +35,6 @@ type PacketListener struct {
 	done     chan struct{}
 }
 
-// NewPacketListener starts serving authenticated FastStream peers on pc and
-// registers each admitted peer into hub for single-encode dual-plane fan-out.
 func NewPacketListener(pc net.PacketConn, hub *Hub, auth AuthFunc) (*PacketListener, error) {
 	if pc == nil {
 		return nil, errors.New("faststream: nil PacketConn")
@@ -59,12 +56,10 @@ func NewPacketListener(pc net.PacketConn, hub *Hub, auth AuthFunc) (*PacketListe
 	return l, nil
 }
 
-// Addr returns the listener's local network address.
 func (l *PacketListener) Addr() net.Addr {
 	return l.pc.LocalAddr()
 }
 
-// Port returns the bound UDP port, or 0 if unavailable.
 func (l *PacketListener) Port() int {
 	if ua, ok := l.pc.LocalAddr().(*net.UDPAddr); ok {
 		return ua.Port
@@ -72,7 +67,6 @@ func (l *PacketListener) Port() int {
 	return 0
 }
 
-// Close stops accepting datagrams and closes all active demuxed peer flows.
 func (l *PacketListener) Close() error {
 	if !l.closed.CompareAndSwap(false, true) {
 		return nil
@@ -94,7 +88,7 @@ func (l *PacketListener) Close() error {
 
 func (l *PacketListener) readLoop() {
 	defer close(l.done)
-	buf := make([]byte, 64*1024)
+	buf := make([]byte, maxUDPDatagramSize)
 	for {
 		n, remote, err := l.pc.ReadFrom(buf)
 		if err != nil {
@@ -110,7 +104,7 @@ func (l *PacketListener) readLoop() {
 		l.mu.Unlock()
 
 		if mc != nil {
-			mc.enqueue(buf[:n])
+			mc.enqueueDropOldest(buf[:n])
 			continue
 		}
 
@@ -122,7 +116,6 @@ func (l *PacketListener) readLoop() {
 		if !ok || res.RoomID == "" || res.PeerID == "" {
 			continue
 		}
-		// Reject plaintext packets when the grant mandates AEAD encryption.
 		if len(res.AEADKey) > 0 && !encrypted {
 			continue
 		}
@@ -137,7 +130,7 @@ func (l *PacketListener) readLoop() {
 		if existing := l.sessions[key]; existing != nil {
 			l.mu.Unlock()
 			_ = mc.Close()
-			existing.enqueue(buf[:n])
+			existing.enqueueDropOldest(buf[:n])
 			continue
 		}
 		l.sessions[key] = mc
@@ -159,7 +152,7 @@ func (l *PacketListener) readLoop() {
 			continue
 		}
 		l.hub.Attach(res.RoomID, res.PeerID, peer)
-		mc.enqueue(buf[:n])
+		mc.enqueueDropOldest(buf[:n])
 		go func(roomID, peerID string, p *Peer, onClosed func()) {
 			<-p.Done()
 			l.hub.Detach(roomID, peerID)
@@ -178,8 +171,6 @@ func (l *PacketListener) removeSession(key string, target *muxPeerConn) {
 	l.mu.Unlock()
 }
 
-// muxPeerConn presents one remote UDP peer behind a shared net.PacketConn as a
-// standard connected datagram net.Conn for faststream.NewPeer.
 type muxPeerConn struct {
 	parent *PacketListener
 	key    string
@@ -195,12 +186,12 @@ func newMuxPeerConn(parent *PacketListener, key string, remote net.Addr) *muxPee
 		parent: parent,
 		key:    key,
 		remote: remote,
-		inbox:  make(chan []byte, 256),
+		inbox:  make(chan []byte, muxInboxCapacity),
 		done:   make(chan struct{}),
 	}
 }
 
-func (c *muxPeerConn) enqueue(raw []byte) {
+func (c *muxPeerConn) enqueueDropOldest(raw []byte) {
 	if c.closed.Load() {
 		return
 	}
@@ -209,7 +200,6 @@ func (c *muxPeerConn) enqueue(raw []byte) {
 	select {
 	case c.inbox <- cp:
 	default:
-		// Drop oldest when a peer stalls so the shared UDP readLoop never blocks.
 		select {
 		case <-c.inbox:
 		default:

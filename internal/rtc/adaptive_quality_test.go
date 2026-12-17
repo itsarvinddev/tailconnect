@@ -5,8 +5,6 @@ import (
 	"time"
 )
 
-// A relay used to be pinned to 720p15 whatever its condition. Only a relay
-// that measures healthy may carry 1080p30, and it never goes higher.
 func TestRelayLadderFollowsMeasuredHealth(t *testing.T) {
 	cases := []struct {
 		name string
@@ -31,14 +29,11 @@ func TestRelayLadderFollowsMeasuredHealth(t *testing.T) {
 	if got := SelectVideoProfile(backpressured); got.Name != Profile720p15.Name {
 		t.Errorf("backpressured relay: got %s, want %s", got.Name, Profile720p15.Name)
 	}
-	// A 120 Hz room on a healthy relay still stops at 1080p30.
 	if got := SelectVideoProfileForRefresh(stats(35, 0, true, 0), RefreshHz120); got.Name != Profile1080p30.Name {
 		t.Errorf("relay at 120 Hz: got %s, want %s", got.Name, Profile1080p30.Name)
 	}
 }
 
-// A preset takes effect on a clean direct path, is bounded on a relay or under
-// congestion, and returns once the path has stayed clean.
 func TestManualPresetIsBoundedByPathAndRecovers(t *testing.T) {
 	var state AdaptiveState
 	now := time.Unix(1_700_000_000, 0)
@@ -54,7 +49,6 @@ func TestManualPresetIsBoundedByPathAndRecovers(t *testing.T) {
 		t.Fatalf("ultra must hold on a clean direct path, got %+v", d)
 	}
 
-	// The path moves to a relay: bounded at once, preset name unchanged.
 	d := state.DecideWithRefresh(relay, RefreshHz60, now.Add(6*time.Second))
 	if !d.Changed || d.Profile.Name != Profile1080p30.Name || d.Reason != "manual_bounded" {
 		t.Fatalf("ultra on a relay must be bounded to 1080p30, got %+v", d)
@@ -63,12 +57,10 @@ func TestManualPresetIsBoundedByPathAndRecovers(t *testing.T) {
 		t.Fatalf("bounded state: name=%q bounded=%v current=%s", state.OverrideName(), state.Bounded(), state.Current().Name)
 	}
 
-	// Heavy loss bounds further.
 	if d := state.DecideWithRefresh(lossy, RefreshHz60, now.Add(9*time.Second)); !d.Changed || d.Profile.Name != Profile720p15.Name {
 		t.Fatalf("ultra under 9%% loss must drop to 720p15, got %+v", d)
 	}
 
-	// Recovery needs the hold and the cooldown, then returns to the preset.
 	if d := state.DecideWithRefresh(direct, RefreshHz60, now.Add(12*time.Second)); d.Changed {
 		t.Fatalf("recovery must wait for a stable path, got %+v", d)
 	}
@@ -87,7 +79,6 @@ func TestManualPresetStartsBoundedOnKnownRelay(t *testing.T) {
 	}
 }
 
-// The bound only ever lowers a preset. Lower presets pass through untouched.
 func TestManualCeilingNeverRaisesAPreset(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	for _, preset := range []string{"low", "clarity", "saver", "balanced"} {
@@ -101,8 +92,6 @@ func TestManualCeilingNeverRaisesAPreset(t *testing.T) {
 	}
 }
 
-// Fast holds 60 fps at 1440p on a clean direct link, and a relay bounds it
-// like any other preset.
 func TestFastPresetHolds1440p60(t *testing.T) {
 	for _, name := range []string{"fast", "1440p_60"} {
 		p, canonical, ok := LookupVideoProfile(name)

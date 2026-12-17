@@ -33,7 +33,6 @@ type config struct {
 	Clients     map[string]string `json:"clients"`
 }
 
-// configPath is empty, so nothing opens, when ProgramData is unset or relative.
 func configPath() string {
 	root := os.Getenv("ProgramData")
 	if !filepath.IsAbs(root) {
@@ -79,8 +78,6 @@ type cachedHash struct {
 
 var protectedHashes sync.Map
 
-// Administrator-protected images cannot be changed by the owner. Cache their
-// digest by size/mtime; rehash on installation changes rather than per frame.
 func fileHash(path string) (string, error) {
 	f, e := os.Open(path)
 	if e != nil {
@@ -257,22 +254,22 @@ func queryServiceBinaryPath(svcHandle windows.Handle) (string, error) {
 
 type Client struct {
 	active atomic.Bool
-	mode   atomic.Value // string: the mode of the last successful grant
+	mode   atomic.Pointer[string]
 }
 
 var defaultClient = &Client{}
 
-// NewClient shares process-local lease state with the Windows input/capture backends.
 func NewClient() *Client       { return defaultClient }
 func (c *Client) Active() bool { return c.active.Load() }
 
-// Mode reports the lease mode last granted while the lease is active.
 func (c *Client) Mode() string {
 	if !c.active.Load() {
 		return ""
 	}
-	m, _ := c.mode.Load().(string)
-	return m
+	if m := c.mode.Load(); m != nil {
+		return *m
+	}
+	return ""
 }
 func (c *Client) call(ctx context.Context, r request) (response, Frame, error) {
 	var p response
@@ -315,18 +312,16 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	return *p.Status, nil
 }
 
-// Grant opens or renews the service lease in mode ModePointer or ModeFull.
 func (c *Client) Grant(ctx context.Context, mode string) error {
 	_, _, e := c.call(ctx, request{Command: "grant", Mode: mode})
 	if e == nil {
-		c.mode.Store(mode)
+		m := mode
+		c.mode.Store(&m)
 	}
 	c.active.Store(e == nil)
 	return e
 }
 
-// SendSecureAttention asks the service to send Ctrl+Alt+Del. The service
-// requires a live full lease held by this process.
 func (c *Client) SendSecureAttention(ctx context.Context) error {
 	_, _, e := c.call(ctx, request{Command: "sas"})
 	return e
@@ -365,7 +360,6 @@ func elevatedSetup(ctx context.Context, uninstall bool) error {
 	if _, e = os.Stat(script); e != nil {
 		return errors.New("remote unlock installer is missing from this package")
 	}
-	// The user-visible PowerShell script requests UAC itself. No shell interpolation or remote command is accepted.
 	args := []string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script}
 	if uninstall {
 		args = append(args, "-Uninstall")
@@ -383,8 +377,6 @@ func elevatedSetup(ctx context.Context, uninstall bool) error {
 	return nil
 }
 
-// NeedsSecureDesktop reports access denial on the current input desktop. It does
-// not open or switch the secure desktop; only the installed SYSTEM worker can.
 func NeedsSecureDesktop() bool {
 	h, _, _ := openInputDesktop.Call(0, 0, 0x01)
 	if h == 0 {

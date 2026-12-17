@@ -31,7 +31,6 @@ describe('normalizePointerInViewport', () => {
 
   test('compensates for letterboxing on 3440x1440 ultrawide inside 1280x800 box', () => {
     const r = rect(0, 0, 1280, 800);
-    // contentHeight = 1280 / (3440/1440) = 535.81395..., contentTop = (800 - 535.81395) / 2 = 132.093
     const topBar = normalizePointerInViewport(640, 20, r, 3440, 1440);
     expect(topBar).toEqual({ x: 0.5, y: 0 });
 
@@ -45,7 +44,6 @@ describe('normalizePointerInViewport', () => {
 
   test('compensates for pillarboxing on vertical display inside wide container', () => {
     const r = rect(0, 0, 1600, 900);
-    // 1080x1920 inside 1600x900 -> contentWidth = 900 * (1080/1920) = 506.25, left = 546.875
     expect(normalizePointerInViewport(100, 450, r, 1080, 1920)).toEqual({ x: 0, y: 0.5 });
     expect(normalizePointerInViewport(800, 450, r, 1080, 1920)).toEqual({ x: 0.5, y: 0.5 });
     expect(normalizePointerInViewport(1500, 450, r, 1080, 1920)).toEqual({ x: 1, y: 0.5 });

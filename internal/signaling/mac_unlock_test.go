@@ -188,7 +188,6 @@ func TestMacUnlockErrorAndShutdown(t *testing.T) {
 	}
 }
 
-// Simulate a viewer that finishes starting just as cancellation reaches it.
 type slowMacLaunch struct {
 	*fakeMacViewer
 	starting chan struct{}

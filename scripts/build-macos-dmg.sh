@@ -1,16 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Builds a polished, HiDPI Retina macOS .dmg installer with:
-#   - Compact 660x400 pt Finder icon-view window (no toolbar/sidebar/status bar)
-#   - HiDPI @1x/@2x multi-representation TIFF background (adaptive Dark & Light)
-#   - TailConnect.app positioned left (180,204) -> Applications positioned right (480,204)
-#   - Custom TailConnect .VolumeIcon.icns on the mounted volume
-#   - Deterministic binary .DS_Store (zero AppleScript / Finder GUI flakiness)
-#
-# Usage:
-#   scripts/build-macos-dmg.sh <app_bundle_path> <app_display_name> <volname> <out_dmg> [appearance: adaptive|dark]
-
 if [ "$#" -lt 4 ] || [ "$#" -gt 5 ]; then
   echo "Usage: $0 <app_bundle_path> <app_display_name> <volname> <out_dmg> [adaptive|dark]" >&2
   exit 2
@@ -53,7 +43,6 @@ if [ -f "$ICON_ICNS" ]; then
   cp "$ICON_ICNS" "$STAGE/.VolumeIcon.icns"
 fi
 
-# Generate crisp @1x (660x400) and @2x (1320x800) Retina artwork and combine into a single HiDPI TIFF.
 HAS_LAYOUT=0
 if command -v swift >/dev/null 2>&1 && [ -f "$LAYOUT_SWIFT" ] && [ -f "$ICON_PNG" ]; then
   swift "$LAYOUT_SWIFT" render \
@@ -89,8 +78,7 @@ retry_hdiutil() {
   return 1
 }
 
-# Create a read-write HFS+ image so we can record exact mounted CNIDs, custom volume
-# icon FinderInfo, hidden flags, and binary .DS_Store before compressing to UDZO.
+# macOS hdiutil requires building a mounted HFS+ UDRW image first so CNIDs, FinderInfo xattrs, and .DS_Store can be written before UDZO compression.
 rm -f "$RW_DMG"
 retry_hdiutil "create-rw" hdiutil create \
   -fs HFS+ \
@@ -106,11 +94,9 @@ retry_hdiutil "attach-rw" hdiutil attach \
   -mountpoint "$MOUNT_DIR" "$RW_DMG"
 
 if [ -f "$MOUNT_DIR/.VolumeIcon.icns" ]; then
-  # Set kHasCustomIcon (0x0400) on the root volume's FinderInfo so the mounted disk
-  # and Finder title bar display TailConnect's icon instead of a generic drive icon.
-  xattr -wx com.apple.FinderInfo \
-    0000000000000000040000000000000000000000000000000000000000000000 \
-    "$MOUNT_DIR" 2>/dev/null || true
+  # Set kHasCustomIcon (0x0400) in com.apple.FinderInfo so macOS Finder displays .VolumeIcon.icns on the mounted volume.
+  FINDER_INFO_CUSTOM_ICON_HEX="0000000000000000040000000000000000000000000000000000000000000000"
+  xattr -wx com.apple.FinderInfo "$FINDER_INFO_CUSTOM_ICON_HEX" "$MOUNT_DIR" 2>/dev/null || true
   chflags hidden "$MOUNT_DIR/.VolumeIcon.icns" 2>/dev/null || true
 fi
 
@@ -126,7 +112,7 @@ fi
 rm -rf "$MOUNT_DIR/.fseventsd" "$MOUNT_DIR/.Trashes" 2>/dev/null || true
 sync
 
-# Detach cleanly (Spotlight mds_stores occasionally holds a brief reference on macOS 15+).
+# Spotlight mds_stores occasionally holds a brief reference on macOS 15+, so retry detach before forcing.
 detached=0
 for attempt in 1 2 3 4 5; do
   if hdiutil detach "$MOUNT_DIR" >/dev/null 2>&1; then

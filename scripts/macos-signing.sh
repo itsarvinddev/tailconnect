@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Shared by the package builder and standalone notarization. Callers use set -euo pipefail.
 
 macos_notarytool() {
   if [ -n "${APPLE_NOTARY_PROFILE:-}" ]; then
@@ -14,8 +13,7 @@ macos_notarytool() {
 macos_select_developer_id() {
   local identities index fingerprint label count=0
   identities="$(security find-identity -v -p codesigning)"
-  # Resolve the exact certificate once. Never let codesign pick a partial
-  # name or switch publishers when a second team is added to the Keychain.
+  # Resolve the exact SHA-1 fingerprint once so macOS codesign cannot match a partial name across Keychain teams.
   while read -r index fingerprint label; do
     label="${label#\"}"
     label="${label%\"}"
@@ -64,7 +62,6 @@ macos_configure_signing() {
       done
       xcrun --find stapler >/dev/null
       macos_select_developer_id
-      # Check the credentials before compiling or submitting anything.
       macos_notarytool history --output-format json >/dev/null
       return 0
       ;;
@@ -72,7 +69,7 @@ macos_configure_signing() {
   esac
 
   if [ -z "$MAC_SIGN_ID" ] && [ "${TAILASSIST_MAC_ADHOC:-0}" != 1 ] && [ "$(uname -s)" = Darwin ]; then
-    # A stable local identity keeps development permissions across updates.
+    # macOS TCC preserves Accessibility and Screen Recording grants across rebuilds when signed with a stable local certificate.
     if security show-keychain-info "$HOME/Library/Keychains/login.keychain-db" >/dev/null 2>&1; then
       MAC_SIGN_ID="$(security find-identity -v -p codesigning | awk -F'"' '
         /^ *[0-9]+\)/ && $2 ~ /^Developer ID Application:/ && !release { release=$2 }

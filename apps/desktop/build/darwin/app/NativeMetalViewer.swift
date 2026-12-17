@@ -8,27 +8,24 @@ import QuartzCore
 import simd
 import VideoToolbox
 
-// MARK: - Native Zero-Copy VideoToolbox + Metal Viewer Plane (macOS)
-//
-// Decodes H.264 High, HEVC Main/Main10 HDR, and HEVC 4:4:4 Annex-B access units
-// directly on Apple Silicon / Intel Media Engine via VTDecompressionSession and
-// presents the decoded IOSurface-backed CVPixelBuffer onto a CAMetalLayer via
-// CVMetalTextureCache with zero CPU pixel copies and zero WebKit jitter buffer.
-//
-// Sits directly underneath a transparent WKWebView inside the session NSWindow
-// so React keeps rendering the control dock, chat, annotations, and overlays
-// while the remote screen runs on a native low-latency GPU plane.
-
 struct TAWFViewerFrameHeader {
-    let codecID: UInt8      // 1 = H.264, 2 = HEVC, 3 = AV1
-    let flags: UInt8        // bit 0 = keyframe, bit 1 = HDR10, bit 2 = chroma 4:4:4
+    static let codecH264: UInt8 = 1
+    static let codecHEVC: UInt8 = 2
+    static let codecAV1: UInt8 = 3
+    static let flagKeyframe: UInt8 = 0x01
+    static let flagHDR: UInt8 = 0x02
+    static let flagChroma444: UInt8 = 0x04
+    static let magicBytes: (UInt8, UInt8, UInt8, UInt8) = (0x54, 0x41, 0x57, 0x46)
+
+    let codecID: UInt8
+    let flags: UInt8
     let encodeLatencyUs: UInt32
     let durationUs: UInt32
     let payloadLength: UInt32
 
-    var isKeyframe: Bool { (flags & 0x01) != 0 }
-    var isHDR: Bool { (flags & 0x02) != 0 }
-    var isChroma444: Bool { (flags & 0x04) != 0 }
+    var isKeyframe: Bool { (flags & Self.flagKeyframe) != 0 }
+    var isHDR: Bool { (flags & Self.flagHDR) != 0 }
+    var isChroma444: Bool { (flags & Self.flagChroma444) != 0 }
 
     static let byteSize = 16
     static let maxPayload: UInt32 = 8 * 1024 * 1024
@@ -37,9 +34,9 @@ struct TAWFViewerFrameHeader {
         guard data.count >= byteSize else { return nil }
         return data.withUnsafeBytes { raw -> TAWFViewerFrameHeader? in
             let p = raw.bindMemory(to: UInt8.self)
-            guard p[0] == 0x54, p[1] == 0x41, p[2] == 0x57, p[3] == 0x46 else { return nil } // "TAWF"
+            guard p[0] == magicBytes.0, p[1] == magicBytes.1, p[2] == magicBytes.2, p[3] == magicBytes.3 else { return nil }
             let codec = p[4]
-            guard codec == 1 || codec == 2 || codec == 3 else { return nil }
+            guard codec == codecH264 || codec == codecHEVC || codec == codecAV1 else { return nil }
             let flags = p[5]
             let latUnits = (UInt32(p[6]) << 8) | UInt32(p[7])
             let durUs = (UInt32(p[8]) << 24) | (UInt32(p[9]) << 16) | (UInt32(p[10]) << 8) | UInt32(p[11])
@@ -56,7 +53,6 @@ struct TAWFViewerFrameHeader {
     }
 }
 
-/// Splits an Annex-B bitstream into raw NAL unit byte slices (stripped of 3/4-byte start codes).
 func splitAnnexBNALUnits(_ data: Data) -> [Data] {
     var units: [Data] = []
     let count = data.count
@@ -91,7 +87,6 @@ func splitAnnexBNALUnits(_ data: Data) -> [Data] {
     return units
 }
 
-/// Packs non-parameter NAL units into length-prefixed AVCC/HVCC format for VideoToolbox.
 func packLengthPrefixedNALs(_ nals: [Data]) -> Data {
     var total = 0
     for n in nals { total += 4 + n.count }
@@ -104,8 +99,6 @@ func packLengthPrefixedNALs(_ nals: [Data]) -> Data {
     return out
 }
 
-// Embedded Metal shader converting bi-planar YCbCr (NV12 8-bit, P010 10-bit,
-// or 4:4:4 bi-planar) directly to linear/sRGB on the GPU with zero CPU copies.
 private let kMetalYCbCrShaderSource = """
 #include <metal_stdlib>
 using namespace metal;
@@ -165,7 +158,6 @@ private struct MetalDisplayUniforms {
     var isHDR: UInt32
 }
 
-/// Hardware-decoded zero-copy CAMetalLayer NSView rendered beneath a transparent WKWebView.
 final class NativeMetalVideoView: NSView {
     private let metalDevice: MTLDevice?
     private let commandQueue: MTLCommandQueue?
@@ -198,7 +190,6 @@ final class NativeMetalVideoView: NSView {
         metalLayer.framebufferOnly = true
         metalLayer.presentsWithTransaction = false
         if #available(macOS 10.13, *) {
-            // Immediate presentation with minimal swapchain latency.
             metalLayer.displaySyncEnabled = false
         }
         metalLayer.maximumDrawableCount = 2
@@ -269,7 +260,6 @@ final class NativeMetalVideoView: NSView {
         let scaleX: Float = videoAspect < viewAspect ? (videoAspect / viewAspect) : 1.0
         let scaleY: Float = videoAspect > viewAspect ? (viewAspect / videoAspect) : 1.0
 
-        // BT.709 video-range YCbCr -> RGB matrix.
         let bt709 = simd_float4x4(columns: (
             SIMD4<Float>(1.164384,  1.164384, 1.164384, 0),
             SIMD4<Float>(0.0,      -0.213249, 2.112402, 0),
@@ -293,7 +283,6 @@ final class NativeMetalVideoView: NSView {
     }
 }
 
-/// Hardware VideoToolbox decoder pushing decoded IOSurfaces straight to NativeMetalVideoView.
 final class NativeVideoToolboxDecoder {
     private let decodeQueue = DispatchQueue(label: "dev.itsarvind.tailassist.native-decode", qos: .userInteractive)
     private weak var targetView: NativeMetalVideoView?
@@ -490,8 +479,6 @@ final class NativeVideoToolboxDecoder {
     }
 }
 
-/// Local Unix socket server allowing the Go engine's Phase 3 fast-path client
-/// to stream TAWF frames directly into a macOS viewer window's Metal plane.
 final class NativeViewerSocketServer {
     private let socketPath: String
     private var listenFD: Int32 = -1

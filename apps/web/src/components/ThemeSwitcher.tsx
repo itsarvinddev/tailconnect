@@ -11,7 +11,6 @@ export interface ThemeSwitcherProps {
 export function ThemeSwitcher({ compact = false, className = '' }: ThemeSwitcherProps) {
   const { t } = useI18n();
   const { preference, setPreference } = useTheme();
-  // Guests only load the base dictionary, which has no light/dark labels.
   const screen = t('stage.screen');
   return (
     <div className={`inline-flex min-w-0 flex-wrap items-center gap-2 ${className}`}>

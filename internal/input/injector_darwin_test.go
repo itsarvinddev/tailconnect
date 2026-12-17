@@ -15,8 +15,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
-// Exercise the packaged GUI path with an in-memory pipe. Never open the
-// machine's real HID socket or run the standalone injector.
 func TestGuardedDarwinPointerBridge(t *testing.T) {
 	t.Setenv("TAILASSIST_DARWIN_HID_SOCK", filepath.Join(t.TempDir(), "absent"))
 	host, bridge := net.Pipe()
@@ -28,8 +26,6 @@ func TestGuardedDarwinPointerBridge(t *testing.T) {
 	driver := NewPlatformInjector().(*DarwinInjector)
 	driver.sockConn = host
 	driver.sockWriter = bufio.NewWriter(host)
-	// A failed attempt to use the legacy stand-alone route returns an error
-	// distinct from permission denied without ever launching a helper.
 	f := filepath.Join(t.TempDir(), "inert")
 	if err := os.WriteFile(f, nil, 0600); err != nil {
 		t.Fatal(err)
@@ -56,7 +52,6 @@ func TestGuardedDarwinPointerBridge(t *testing.T) {
 	}
 }
 
-// A valid zero-valued key must survive serialization.
 func TestKeyCommandCarriesKeycodeZero(t *testing.T) {
 	var code uint16
 	raw, err := json.Marshal(darwinHIDCmd{Kind: "key_down", Keycode: &code})

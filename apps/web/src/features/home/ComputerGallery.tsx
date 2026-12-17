@@ -184,9 +184,7 @@ export function ComputerGallery({
     setGrid(showGrid);
     try {
       localStorage.setItem(layoutKey, showGrid ? 'grid' : 'list');
-    } catch {
-      // Keep the choice for this view when storage is unavailable.
-    }
+    } catch {}
   };
   const [search, setSearch] = useState('');
   const [all, setAll] = useState(false);
@@ -222,7 +220,6 @@ export function ComputerGallery({
         ].some((value) => value?.toLowerCase().includes(query)),
     )
     .sort((a, b) => Number(b.online) - Number(a.online));
-  // Saved hosts have no presence feed, so never infer their online state.
   const saved =
     filter === 'all'
       ? savedTailcatHosts.filter((host) =>

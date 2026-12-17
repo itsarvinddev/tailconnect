@@ -1,6 +1,6 @@
 import type { HealthResponse, UpdateCheckResponse } from '@tailassist/protocol';
 import { Download, RefreshCw } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { UpdateInstallerPanel } from '../../components/capture/UpdateInstallerPanel';
 import { ActionError } from '../../components/ui/ActionError';
 import { Button, buttonClass } from '../../components/ui/Button';
@@ -16,6 +16,8 @@ export function Updates({ active, health }: { active: boolean; health: HealthRes
   const { t, locale } = useHostI18n();
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const checkingUpdateRef = useRef(false);
+  const autoCheckedRef = useRef(false);
   const {
     value: df3Status,
     setValue: setDf3Status,
@@ -58,32 +60,41 @@ export function Updates({ active, health }: { active: boolean; health: HealthRes
     }
   };
 
-  const checkUpdates = async (force: boolean) => {
-    if (checkingUpdate) return;
-    setCheckingUpdate(true);
-    try {
-      const res = await api.checkForUpdates(force);
-      setUpdateInfo(res);
-    } catch (err) {
-      setUpdateInfo({
-        current_version: health?.version ?? t('settings.unknown'),
-        update_available: false,
-        disabled: false,
-        checked_at: new Date().toISOString(),
-        error: err instanceof Error ? err.message : t('settings.checkError'),
-      });
-    } finally {
-      setCheckingUpdate(false);
-    }
-  };
+  const checkUpdates = useCallback(
+    async (force: boolean) => {
+      if (checkingUpdateRef.current) return;
+      checkingUpdateRef.current = true;
+      setCheckingUpdate(true);
+      try {
+        const res = await api.checkForUpdates(force);
+        setUpdateInfo(res);
+      } catch (err) {
+        setUpdateInfo({
+          current_version: health?.version ?? t('settings.unknown'),
+          update_available: false,
+          disabled: false,
+          checked_at: new Date().toISOString(),
+          error: err instanceof Error ? err.message : t('settings.checkError'),
+        });
+      } finally {
+        checkingUpdateRef.current = false;
+        setCheckingUpdate(false);
+      }
+    },
+    [health?.version, t],
+  );
 
   const handleCheckUpdates = () => checkUpdates(true);
 
-  // Opening the panel shows the host's cached result, or checks if it has none.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: run once per opening.
   useEffect(() => {
-    if (active && !updateInfo) void checkUpdates(false);
-  }, [active]);
+    if (!active) {
+      autoCheckedRef.current = false;
+      return;
+    }
+    if (updateInfo || autoCheckedRef.current) return;
+    autoCheckedRef.current = true;
+    void checkUpdates(false);
+  }, [active, updateInfo, checkUpdates]);
 
   if (!active) return null;
   const progress =

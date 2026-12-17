@@ -20,8 +20,6 @@ func TestUnhookedConnectionIsNeverVerified(t *testing.T) {
 	}
 }
 
-// A lookup that fails once (the socket inspector timing out) must not lock the
-// owner out for the rest of a keep-alive connection.
 func TestFailedLookupIsRetriedButSuccessIsKept(t *testing.T) {
 	calls, answer := 0, false
 	c := &check{lookup: func(_, _ netip.AddrPort) bool { calls++; return answer }}

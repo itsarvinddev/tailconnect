@@ -1,13 +1,3 @@
-/**
- * Paste-ready connection diagnostics for the TailConnect viewer.
- *
- * `buildDiagnosticsReport` renders a compact `Key: Value` block that a user can
- * drop into an AI assistant, and `redactSensitive` makes sure nothing
- * identifying survives the trip: query secrets, IP literals, tailnet hostnames,
- * e-mail addresses and long opaque token runs are all replaced with
- * `<redacted>`.
- */
-
 import { type LatencySummary, latencyReportLines } from './latency';
 import type { StreamStats } from './rtcStats';
 import { type SessionSample, safeCodec, safePath } from './sessionDiagnostics';
@@ -15,18 +5,18 @@ import { type SessionSample, safeCodec, safePath } from './sessionDiagnostics';
 export interface DiagnosticsInput {
   userAgent: string;
   appVersion?: string;
-  connectionState: string; // RTCPeerConnectionState
-  iceState: string; // RTCIceConnectionState
-  stats: StreamStats | null; // from rtcStats.ts
-  latency?: LatencySummary | null; // from latency.ts; timings only
+  connectionState: string;
+  iceState: string;
+  stats: StreamStats | null;
+  latency?: LatencySummary | null;
   samples?: SessionSample[];
 }
 
 export type SlowConnectPhase = 'ok' | 'ice-negotiating' | 'waiting-frames' | 'packets-no-decode';
 
 const REDACTED = '<redacted>';
+const SLOW_CONNECT_DECODE_GRACE_MS = 2500;
 
-/** Key names (normalised to lowercase alphanumerics) whose values are secrets. */
 const SECRET_KEYS = new Set([
   'token',
   'accesstoken',
@@ -69,9 +59,7 @@ function isSecretKey(key: string): boolean {
   );
 }
 
-// `key=value` pairs (query strings, form bodies, log lines).
 const PAIR_RE = /(^|[?&;\s"'`[({,])([A-Za-z0-9_.-]{1,64})\s*=\s*([^&\s"'`<>()[\]{},]+)/g;
-// `"key": "value"` / `key: value` pairs (host stats JSON, free-text notes).
 const JSON_PAIR_RE = /("?)([A-Za-z0-9_.-]{1,64})("?)\s*:\s*("(?:[^"\\]|\\.)*"|[^,}\s]+)/g;
 const AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
@@ -83,7 +71,6 @@ const IPV6_COMPRESSED_RE =
 const IPV6_UNSPECIFIED_RE =
   /(?<![0-9A-Fa-f:])::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?(?![0-9A-Fa-f:.])/g;
 const IPV4_RE = /(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])/g;
-// Opaque hex / base64 / base64url runs: tokens, hashes, UUIDs, blob ids.
 const LONG_RUN_RE = /[A-Za-z0-9+/_-]{24,}={0,2}/g;
 
 type RedactionRule = (text: string) => string;
@@ -108,7 +95,6 @@ const REDACTIONS: readonly RedactionRule[] = [
   (text) => text.replace(LONG_RUN_RE, REDACTED),
 ];
 
-/** Strips credentials and network identifiers from arbitrary text. */
 export function redactSensitive(text: string): string {
   let out = typeof text === 'string' ? text : String(text ?? '');
   for (const rule of REDACTIONS) {
@@ -135,7 +121,6 @@ function safeJson(value: unknown): string {
   }
 }
 
-/** Builds a redacted, paste-ready diagnostics report (plain text, no markdown fences). */
 export function buildDiagnosticsReport(input: DiagnosticsInput): string {
   const stats = input.stats;
   const lines: string[] = [];
@@ -184,7 +169,6 @@ export function buildDiagnosticsReport(input: DiagnosticsInput): string {
   return redactSensitive([header, ...lines].join('\n'));
 }
 
-/** Classifies why a connected peer has not produced a picture yet. */
 export function classifySlowConnect(input: {
   connectionState: string;
   iceState: string;
@@ -195,13 +179,14 @@ export function classifySlowConnect(input: {
   const frames = Number.isFinite(input.framesDecoded) ? input.framesDecoded : 0;
   if (frames > 0) return 'ok';
 
-  // `connectionState` is part of the caller contract; ICE is the finer signal.
   const ice = String(input.iceState ?? '').toLowerCase();
   if (ice !== 'connected' && ice !== 'completed') return 'ice-negotiating';
 
   const packets = Number.isFinite(input.packetsReceived) ? input.packetsReceived : 0;
   const elapsed = Number.isFinite(input.elapsedMs) ? input.elapsedMs : 0;
-  if (packets > 0 && frames === 0 && elapsed >= 2500) return 'packets-no-decode';
+  if (packets > 0 && frames === 0 && elapsed >= SLOW_CONNECT_DECODE_GRACE_MS) {
+    return 'packets-no-decode';
+  }
 
   return 'waiting-frames';
 }

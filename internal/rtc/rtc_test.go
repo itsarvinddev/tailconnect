@@ -45,11 +45,9 @@ func TestSelectVideoProfileAdaptiveLadder(t *testing.T) {
 	if got := SelectVideoProfile(QualityStats{RTTMillis: 60, BitrateKbps: 6000}); got.Name != "1080p_30" {
 		t.Fatalf("moderate WAN expected 1080p_30, got %+v", got)
 	}
-	// A measured estimate with room for 4K outweighs the round trip.
 	if got := SelectVideoProfile(QualityStats{RTTMillis: 60, BitrateKbps: 30000}); got.Name != "4k_60" {
 		t.Fatalf("fast WAN with a measured estimate expected 4k_60, got %+v", got)
 	}
-	// Without a measurement the round trip still stands in for one.
 	if got := SelectVideoProfile(QualityStats{RTTMillis: 60}); got.Name != "1080p_30" {
 		t.Fatalf("unmeasured WAN expected 1080p_30, got %+v", got)
 	}
@@ -148,7 +146,6 @@ func TestPionLoopbackNegotiationAndFiveDataChannels(t *testing.T) {
 		t.Fatalf("SetRemoteAnswer failed: %v", err)
 	}
 
-	// Wait for all 5 labeled SCTP DataChannels to open on the host!
 	select {
 	case <-allOpen:
 	case <-ctx.Done():
@@ -157,7 +154,6 @@ func TestPionLoopbackNegotiationAndFiveDataChannels(t *testing.T) {
 		mu.Unlock()
 	}
 
-	// Verify bidirectional SCTP messaging: guest -> host on "input" and host -> guest on "control".
 	if err := guestPeer.SendData(ctx, ChannelInput, []byte(`{"kind":"mouse_move","x":0.5,"y":0.5}`)); err != nil {
 		t.Fatalf("guest SendData(input) failed: %v", err)
 	}
@@ -182,14 +178,12 @@ func TestPionLoopbackNegotiationAndFiveDataChannels(t *testing.T) {
 		t.Fatal("timed out waiting for control DataChannel message on guest")
 	}
 
-	// Verify live stats & transport summary report connected P2P (non-relayed loopback).
 	stats := hostMgr.StatsForRoom("rm_loopback")
 	if len(stats) != 1 || stats[0].OpenChannels != len(AllDataChannels) || stats[0].RelayedViaDERP {
 		t.Fatalf("unexpected host room stats: %+v", stats)
 	}
 	if stats[0].ICEState != webrtc.ICEConnectionStateConnected.String() &&
 		stats[0].ICEState != webrtc.ICEConnectionStateCompleted.String() {
-		// Poll briefly if DataChannels opened just ahead of ICE state callback.
 		time.Sleep(50 * time.Millisecond)
 		stats = hostMgr.StatsForRoom("rm_loopback")
 	}
@@ -197,8 +191,6 @@ func TestPionLoopbackNegotiationAndFiveDataChannels(t *testing.T) {
 		t.Fatalf("expected populated adaptive profile in stats: %+v", stats[0])
 	}
 
-	// A replaced channel may take an unbounded time to acknowledge the
-	// SCTP reset. Stop any handlers before the replacement becomes usable.
 	previous := <-inputContext
 	host := hostMgr.getPeer("rm_loopback", "p_guest_1")
 	replacement, err := host.pc.CreateDataChannel(string(ChannelInput), DataChannelOptions(ChannelInput))
@@ -250,7 +242,6 @@ func TestHostScreenPublisherRelayToViewer(t *testing.T) {
 	defer func() { _ = hostMgr.Close() }()
 
 	var err error
-	// 1. Connect viewer PeerConnection (recvonly video).
 	viewPC, err = webrtc.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		t.Fatalf("viewer NewPeerConnection: %v", err)
@@ -291,7 +282,6 @@ func TestHostScreenPublisherRelayToViewer(t *testing.T) {
 	}
 	_ = viewPC.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: vAns})
 
-	// 2. Connect Host Browser Screen Publisher (p_host_share) publishing VP8 track.
 	pubPC, err = webrtc.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		t.Fatalf("publisher NewPeerConnection: %v", err)
@@ -328,7 +318,6 @@ func TestHostScreenPublisherRelayToViewer(t *testing.T) {
 	}
 	_ = pubPC.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: pAns})
 
-	// 3. Stream synthetic VP8 keyframe samples from publisher -> verify viewer receives RTP!
 	go func() {
 		vp8Key := []byte{0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x80, 0x02, 0xe0, 0x01}
 		ticker := time.NewTicker(33 * time.Millisecond)
@@ -518,7 +507,6 @@ func TestPionNegotiatesH265MainAndMain10HDR(t *testing.T) {
 		return pc, offer.SDP
 	}
 
-	// 1. HEVC Main10 HDR negotiation
 	hostHDR := NewManager(ManagerConfig{})
 	defer func() { _ = hostHDR.Close() }()
 	hostHDR.SetPreferredVideoCodec("h265_hdr")
@@ -538,7 +526,6 @@ func TestPionNegotiatesH265MainAndMain10HDR(t *testing.T) {
 		t.Fatalf("expected CommonViewerCodecCaps to detect H265Main10+H265, got hasViewers=%v caps=%+v", hasViewers, caps)
 	}
 
-	// 2. Graceful fallback from h265_hdr to h265 Main when viewer only supports Main (profile-id=1)
 	viewerMain, offerMain := makeViewerOffer(t, false)
 	defer func() { _ = viewerMain.Close() }()
 	ansMain, err := hostHDR.HandleOffer(ctx, "rm_hdr", "p_main_only", offerMain)

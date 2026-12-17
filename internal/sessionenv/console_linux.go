@@ -9,14 +9,12 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/godbus/dbus/v5"
 )
 
-// Console describes the process owner's active graphical session on seat0.
-// Locked is logind's LockedHint, which is supplied by the session manager.
-// It says nothing about whether that desktop permits lock screen capture.
 type Console struct {
 	SessionID string
 	Type      string
@@ -32,21 +30,23 @@ const (
 
 var errNoConsole = errors.New("no verified local graphical console")
 
-// ConsoleReader reuses only the bus connection. Every Read obtains fresh
-// session and lock information. Callers serialize Read and Close.
 type ConsoleReader struct {
+	mu  sync.Mutex
 	bus *dbus.Conn
 }
 
 func (r *ConsoleReader) Close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.bus != nil {
 		_ = r.bus.Close()
 		r.bus = nil
 	}
 }
 
-// Read takes a read-only snapshot. An error means the console is unknown.
 func (r *ConsoleReader) Read(ctx context.Context) (Console, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	uid := os.Getuid()
 	if uid == 0 || uid != os.Geteuid() {
 		return Console{}, errNoConsole
@@ -54,10 +54,11 @@ func (r *ConsoleReader) Read(ctx context.Context) (Console, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	if r.bus == nil || !r.bus.Connected() {
-		r.Close()
-		// Neither an environment-supplied bus nor XDG_SESSION_ID identifies
-		// the physical console. Bound the initial handshake independently
-		// of the lifetime of the connection.
+		if r.bus != nil {
+			_ = r.bus.Close()
+			r.bus = nil
+		}
+		// Dial the D-Bus system socket directly rather than trusting DBUS_SYSTEM_BUS_ADDRESS, and bound the godbus ConnectUnix auth handshake with ctx without canceling the persistent connection afterward.
 		socket, err := (&net.Dialer{}).DialContext(ctx, "unix", "/run/dbus/system_bus_socket")
 		if err != nil {
 			return Console{}, err
@@ -72,8 +73,7 @@ func (r *ConsoleReader) Read(ctx context.Context) (Console, error) {
 		r.bus = bus
 	}
 	bus := r.bus
-	// "auto" is resolved by logind from the caller's credentials. This also
-	// covers desktop apps started by the user manager outside a session scope.
+	// The "auto" session object resolves the caller's session from peer credentials, including processes launched by systemd --user outside a session scope.
 	get := func(path dbus.ObjectPath, iface, name string, dest *dbus.Variant) error {
 		return bus.Object(logindService, path).
 			CallWithContext(ctx, properties+"Get", 0, logindService+"."+iface, name).Store(dest)
@@ -86,8 +86,7 @@ func (r *ConsoleReader) Read(ctx context.Context) (Console, error) {
 		return Console{}, err
 	}
 	return readConsole(uint32(uid), caller, active, func(path dbus.ObjectPath) (map[string]dbus.Variant, error) {
-		// Call.Store on a map reconstructs variants from Go slices, losing
-		// the D-Bus signatures of the User and Seat tuples.
+		// Call.Store into a map reconstructs variants from Go slices and loses the D-Bus tuple signatures of User and Seat.
 		call := bus.Object(logindService, path).CallWithContext(ctx, properties+"GetAll", 0, logindService+".Session")
 		if call.Err != nil {
 			return nil, call.Err
@@ -124,8 +123,7 @@ func readConsole(uid uint32, caller, active dbus.Variant, read func(dbus.ObjectP
 	if err != nil {
 		return Console{}, err
 	}
-	// Check both halves of the seat/session link in case the foreground
-	// user changed between queries. Missing boolean properties must fail.
+	// D-Bus property reads across Seat and Session are non-atomic, so re-verify User and Seat on the session object in case the foreground user switched between calls.
 	var user logindUser
 	var seat logindRef
 	kind, _ := props["Type"].Value().(string)
@@ -138,7 +136,7 @@ func readConsole(uid uint32, caller, active dbus.Variant, read func(dbus.ObjectP
 		seat.ID != "seat0" || seat.Path != seat0Path {
 		return Console{}, errNoConsole
 	}
-	// Older systemd releases lack CanLock. Respect an explicit refusal.
+	// Older systemd releases omit the CanLock property, so only reject when present and false.
 	if canLock, exists := props["CanLock"]; exists && canLock.Value() != true {
 		return Console{}, errNoConsole
 	}

@@ -1,6 +1,3 @@
-// Package storage implements TailConnect's local persistence interfaces and
-// pure-Go SQLite (modernc.org/sqlite) repository backed by schema.sql for
-// peers, sessions, and audit_logs.
 package storage
 
 import (
@@ -14,12 +11,10 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
-// SchemaSQL returns the embedded SQLite DDL schema.
 func SchemaSQL() string {
 	return schemaSQL
 }
 
-// PeerRecord stores a known Tailscale or guest peer.
 type PeerRecord struct {
 	ID                string    `json:"id"`
 	NodeStableID      string    `json:"node_stable_id,omitempty"`
@@ -31,7 +26,6 @@ type PeerRecord struct {
 	CreatedAt         time.Time `json:"created_at"`
 }
 
-// SessionRecord captures a hosted remote desktop or Meet session summary.
 type SessionRecord struct {
 	ID               string     `json:"id"`
 	RoomID           string     `json:"room_id"`
@@ -42,7 +36,6 @@ type SessionRecord struct {
 	ParticipantCount int        `json:"participant_count"`
 }
 
-// AuditLogRecord captures security-relevant host events (approvals, grants, panics, transfers).
 type AuditLogRecord struct {
 	ID         int64     `json:"id"`
 	SessionID  string    `json:"session_id,omitempty"`
@@ -52,7 +45,6 @@ type AuditLogRecord struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
-// Repository defines storage operations backed by SQLite in production.
 type Repository interface {
 	UpsertPeer(ctx context.Context, peer PeerRecord) error
 	ListPeers(ctx context.Context) ([]PeerRecord, error)
@@ -64,7 +56,6 @@ type Repository interface {
 	Close() error
 }
 
-// MemoryRepository is an in-memory Repository used for unit tests and --dev-local.
 type MemoryRepository struct {
 	mu       sync.RWMutex
 	peers    map[string]PeerRecord
@@ -73,7 +64,6 @@ type MemoryRepository struct {
 	nextID   int64
 }
 
-// NewMemoryRepository returns an initialized MemoryRepository.
 func NewMemoryRepository() *MemoryRepository {
 	return &MemoryRepository{
 		peers:    make(map[string]PeerRecord),
@@ -119,7 +109,6 @@ func (r *MemoryRepository) ListSessions(_ context.Context, limit int) ([]Session
 	for _, s := range r.sessions {
 		out = append(out, s)
 	}
-	// Newest first in O(N log N).
 	slices.SortFunc(out, func(a, b SessionRecord) int {
 		if a.StartedAt.After(b.StartedAt) {
 			return -1

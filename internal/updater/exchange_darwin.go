@@ -4,8 +4,7 @@ package updater
 
 import "golang.org/x/sys/unix"
 
-// APFS/HFS+ exchange entire app bundles atomically, preserving signed bytes and
-// avoiding a moment when the application path does not exist.
+// RENAME_SWAP atomically exchanges two app bundles in place, whereas POSIX rename cannot replace a non-empty directory.
 func atomicExchange(first, second string) error {
 	return unix.RenameatxNp(unix.AT_FDCWD, first, unix.AT_FDCWD, second, unix.RENAME_SWAP)
 }

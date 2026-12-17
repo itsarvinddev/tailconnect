@@ -35,9 +35,7 @@ export function usePreference(key: string) {
       setEnabled(value);
       try {
         localStorage.setItem(key, String(value));
-      } catch {
-        /* Use the in-memory preference. */
-      }
+      } catch {}
     },
   ] as const;
 }
@@ -53,7 +51,6 @@ interface InviteProps {
   onQr: () => void;
 }
 
-// Match the link the share action actually produces, including private fallback.
 export function inviteScope(room: Room, status: TailnetStatusResponse | null) {
   if (room.mode === 'tailcat') return 'home.tailcat';
   if (room.mode === 'direct_network' || status?.mode === 'dev-local') return 'home.local';

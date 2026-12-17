@@ -1,5 +1,3 @@
-// The native controller remains authoritative. A locked host can be ready
-// before the viewer has actually received a picture of its sign-in screen.
 export type SystemSignIn = 'ready' | 'waiting' | 'unavailable';
 
 export function systemSignIn(
@@ -18,15 +16,13 @@ export function systemSignIn(
     case 'windows-sendinput':
       return undefined;
     default:
-      // Once locked, only a confirmed return to the desktop clears the gate.
       return previous ? 'unavailable' : undefined;
   }
 }
 
 const FRAME_TIMEOUT_MS = 2_000;
 
-// No frame data is read or copied. A playing MediaStream and a nonzero video
-// size can both survive a suspended screencast, so require a new presentation.
+// HTMLMediaElement paused, readyState, and videoWidth stay valid when a WebRTC stream stalls, so require a newly presented frame.
 export function watchSignInFrames(
   video: HTMLVideoElement,
   stream: MediaStream,
@@ -88,7 +84,7 @@ export function watchSignInFrames(
     });
   }
   if (useCallbacks) watch();
-  // Older WebViews can count displayed frames even without a frame callback.
+  // Older engines lack requestVideoFrameCallback, so fall back to getVideoPlaybackQuality() frame counts.
   function count() {
     const quality = video.getVideoPlaybackQuality?.();
     return quality ? quality.totalVideoFrames - quality.droppedVideoFrames : 0;

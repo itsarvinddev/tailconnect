@@ -16,8 +16,14 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/input"
 )
 
-// processBridge transports bounded JSON records to the bundled signed XPC
-// client. Stdout is a protocol stream; diagnostic stderr is never forwarded.
+const (
+	bridgeExecutablePermMask = 0o022
+	bridgeScannerInitBytes   = 64 << 10
+	bridgeScannerMaxBytes    = 12 << 20
+	maxBridgeFrameBytes      = 8 << 20
+	cancelDrainGrace         = 250 * time.Millisecond
+)
+
 type processBridge struct {
 	path         string
 	gateOnce     sync.Once
@@ -46,7 +52,7 @@ func (p *processBridge) startLocked() error {
 	if err != nil {
 		return fmt.Errorf("bundled unlock client unavailable: %w", err)
 	}
-	if !info.Mode().IsRegular() || info.Mode()&0022 != 0 {
+	if !info.Mode().IsRegular() || info.Mode()&bridgeExecutablePermMask != 0 {
 		return errors.New("unlock client must be a regular executable without group/other write access")
 	}
 	cmd := exec.Command(p.path, "--bridge")
@@ -95,7 +101,7 @@ func (p *processBridge) deliver() {
 func (p *processBridge) read(cmd *exec.Cmd, out io.ReadCloser, pending map[uint64]chan response, readerDone chan struct{}) {
 	defer close(readerDone)
 	scanner := bufio.NewScanner(out)
-	scanner.Buffer(make([]byte, 65536), 12*1024*1024)
+	scanner.Buffer(make([]byte, bridgeScannerInitBytes), bridgeScannerMaxBytes)
 readFrames:
 	for scanner.Scan() {
 		var envelope struct {
@@ -121,7 +127,7 @@ readFrames:
 			continue
 		}
 		if len(envelope.Frame) > 0 {
-			if len(envelope.Frame) > 8*1024*1024 || envelope.DurationNS <= 0 || envelope.DurationNS > int64(time.Second) {
+			if len(envelope.Frame) > maxBridgeFrameBytes || envelope.DurationNS <= 0 || envelope.DurationNS > int64(time.Second) {
 				continue
 			}
 			frame := capture.VideoFrame{Codec: "h264", Data: envelope.Frame, KeyFrame: envelope.KeyFrame, Duration: time.Duration(envelope.DurationNS), Timestamp: time.Now(), DisplayID: envelope.DisplayID}
@@ -186,8 +192,6 @@ func (p *processBridge) Call(ctx context.Context, r request) (response, error) {
 	case <-p.gate:
 		defer func() { p.gate <- struct{}{} }()
 	case <-ctx.Done():
-		// Never kill the shared lease-owning child process just because a queued
-		// caller gave up waiting for the gate.
 		return response{}, ctx.Err()
 	}
 	if err := ctx.Err(); err != nil {
@@ -221,7 +225,6 @@ func (p *processBridge) Call(ctx context.Context, r request) (response, error) {
 	in := p.stdin
 	activeCmd := p.cmd
 	p.mu.Unlock()
-	const cancelDrainGrace = 250 * time.Millisecond
 	writeDone := make(chan struct{})
 	stopWriteCancel := context.AfterFunc(ctx, func() {
 		timer := time.NewTimer(cancelDrainGrace)
@@ -239,10 +242,6 @@ func (p *processBridge) Call(ctx context.Context, r request) (response, error) {
 	data, err := json.Marshal(r)
 	if err == nil {
 		data = append(data, '\n')
-		// Either side of the gate can be ready simultaneously. Check
-		// the original grant again at the serialized write, including
-		// after process startup and encoding. No command was sent yet,
-		// so do not tear down the shared bridge on withdrawal.
 		select {
 		case <-r.withdrawn:
 			close(writeDone)
@@ -265,9 +264,6 @@ func (p *processBridge) Call(ctx context.Context, r request) (response, error) {
 	case out := <-ch:
 		return out, nil
 	case <-ctx.Done():
-		// Allow a brief grace window for an in-flight fast RPC to drain its reply
-		// so transient caller cancellations never kill a live XPC lease, while
-		// genuinely stalled helpers are still killed promptly.
 		grace := time.NewTimer(cancelDrainGrace)
 		defer grace.Stop()
 		select {

@@ -41,10 +41,6 @@ const SESSION_END_KEYS = new Set([
 
 export type ValidationResult = { ok: true; event: TelemetryEvent } | { ok: false; error: string };
 
-/**
- * Strictly validates an incoming POST /v1/event body against a closed schema.
- * Rejects any unknown properties to prevent accidental PII ingestion.
- */
 export function validateTelemetryEvent(raw: unknown, now = new Date()): ValidationResult {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, error: 'event payload must be a JSON object' };

@@ -6,7 +6,6 @@ export interface ScreenshotResult {
   copiedToClipboard: boolean;
 }
 
-/** Builds a filesystem-safe local `.png` filename with timestamp. */
 export function buildScreenshotFilename(roomTitle?: string, now = new Date()): string {
   const slug = (roomTitle ?? 'session')
     .toLowerCase()
@@ -26,11 +25,6 @@ export function buildScreenshotFilename(roomTitle?: string, now = new Date()): s
   return `tailconnect-shot-${slug || 'session'}-${stamp}.png`;
 }
 
-/**
- * Captures the live `<video>` frame at full intrinsic resolution (`videoWidth ×
- * videoHeight` — never downscaled to viewport CSS pixels), saves a local PNG,
- * and copies the PNG onto the system clipboard when supported.
- */
 export async function captureVideoScreenshot(
   video: HTMLVideoElement | null,
   roomTitle?: string,
@@ -59,7 +53,6 @@ export async function captureVideoScreenshot(
 
   const filename = buildScreenshotFilename(roomTitle);
 
-  // Trigger instant local PNG download.
   if (typeof URL !== 'undefined' && URL.createObjectURL) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -72,7 +65,6 @@ export async function captureVideoScreenshot(
     window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
 
-  // Best-effort copy PNG image to clipboard when browser supports ClipboardItem.
   let copiedToClipboard = false;
   try {
     if (

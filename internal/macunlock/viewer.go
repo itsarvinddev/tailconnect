@@ -1,5 +1,3 @@
-// Package macunlock connects an owner-selected Mac to an isolated, in-app
-// Screen Sharing client. The dashboard has no access to the sign-in fields.
 package macunlock
 
 import (
@@ -28,13 +26,10 @@ type Status struct {
 
 type Viewer interface {
 	Status(context.Context) (Status, error)
-	// Launch checks the target using the bounded request context. The
-	// returned session runs independently until Wait returns or Stop is called.
 	Launch(ctx context.Context, deviceID, dashboardOrigin string) (Session, error)
 }
 
 type Session interface {
-	// Address is disclosed only once in the approved launch response.
 	Address() (origin, ticket string)
 	Wait() error
 	Stop()

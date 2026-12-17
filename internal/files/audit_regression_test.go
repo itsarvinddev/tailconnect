@@ -9,18 +9,15 @@ import (
 )
 
 func TestSanitizeFileNameValidatesAfterTruncation(t *testing.T) {
-	// A filename whose first 200 bytes collapse to a Windows reserved name after
-	// truncation + trailing space/dot trimming must be neutralized with "_".
 	tricky := "CON" + strings.Repeat(" ", 205) + ".txt"
 	safe := SanitizeFileName(tricky)
 	if strings.EqualFold(strings.TrimRight(safe, ". "), "CON") {
 		t.Fatalf("reserved Windows name survived truncation: %q", safe)
 	}
-	// A long valid filename must remain clean and <= 200 bytes.
 	longName := strings.Repeat("a", 240) + ".png"
 	got := SanitizeFileName(longName)
-	if len(got) > 200 {
-		t.Fatalf("sanitized name length = %d, want <= 200", len(got))
+	if len(got) > maxSanitizedFileNameBytes {
+		t.Fatalf("sanitized name length = %d, want <= %d", len(got), maxSanitizedFileNameBytes)
 	}
 }
 
@@ -45,12 +42,10 @@ func TestApproveRestrictedToOfferedAndCorruptFinalizeRejected(t *testing.T) {
 	if _, err := mgr.WriteChunk(tr.ID, 0, []byte("hello")); err != nil {
 		t.Fatalf("WriteChunk: %v", err)
 	}
-	// Re-approving an in-progress transfer must fail.
 	if _, err := mgr.Approve(tr.ID); err == nil {
 		t.Fatal("Approve must not reset StatusInProgress back to StatusApproved")
 	}
 
-	// Finalizing with mismatched SHA-256 must reject the transfer and remove the corrupt file.
 	if _, err := mgr.Finalize(tr.ID); err == nil {
 		t.Fatal("Finalize with bad SHA-256 unexpectedly succeeded")
 	}
@@ -69,7 +64,6 @@ func TestApproveRestrictedToOfferedAndCorruptFinalizeRejected(t *testing.T) {
 func TestPacerRefundsTokensOnCancelAndResetsClearTimer(t *testing.T) {
 	now := time.Now()
 	p := newPacerWithClock(func() time.Time { return now })
-	// Drive cap down to minimum so a 4 MiB Wait blocks longer than our short context timeout.
 	for i := 0; i < 10; i++ {
 		now = now.Add(time.Second)
 		p.NoteCongestion()
@@ -91,8 +85,6 @@ func TestPacerRefundsTokensOnCancelAndResetsClearTimer(t *testing.T) {
 		t.Fatalf("cancelled waiter left negative token debt: %f", afterTokens)
 	}
 
-	// Transitioning congested -> clear must reset lastChange to now so recovery
-	// waits the full pacerRecoveryDelay instead of jumping immediately.
 	now = now.Add(5 * time.Second)
 	p.NoteClear()
 	capBeforeDelay := p.CapBytesPerSec()

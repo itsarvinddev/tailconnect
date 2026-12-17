@@ -300,7 +300,6 @@ func TestViewerWindowRefusesUnknownClosedOrAmbiguousRooms(t *testing.T) {
 	}
 }
 
-// exchangeViewerURL exchanges the ticket in a viewer URL the hook received.
 func exchangeViewerURL(t *testing.T, srv *Server, rawURL string) (*httptest.ResponseRecorder, viewerTicketResponse) {
 	t.Helper()
 	parsed, err := url.Parse(rawURL)
@@ -433,8 +432,6 @@ func TestViewerWindowRoomAutoShareRidesTicket(t *testing.T) {
 	}
 }
 
-// A shell that reports failure after its window already took the ticket must
-// not make the dashboard join a second time.
 func TestViewerWindowLateHookFailureAfterExchangeCountsAsOpened(t *testing.T) {
 	var srv *Server
 	srv = newViewerServer(t, func(_ context.Context, u, _ string) error {

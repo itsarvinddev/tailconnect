@@ -42,12 +42,10 @@ func TestPermissionGuardDefaultViewOnlyAndPanicRevoke(t *testing.T) {
 
 	ev := protocol.InputEvent{Kind: protocol.InputMouseMove, X: 0.25, Y: 0.75}
 
-	// View-only default denies injection.
 	if err := guarded.InjectForPeer(ctx, "p_guest", ev); !errors.Is(err, ErrPermissionDenied) {
 		t.Fatalf("expected ErrPermissionDenied by default, got %v", err)
 	}
 
-	// Grant enables injection.
 	guard.Grant("p_guest")
 	guard.Grant("p_peer2")
 	if err := guarded.InjectForPeer(ctx, "p_guest", ev); err != nil {
@@ -57,7 +55,6 @@ func TestPermissionGuardDefaultViewOnlyAndPanicRevoke(t *testing.T) {
 		t.Fatalf("expected 1 recorded event, got %d", len(rec.events))
 	}
 
-	// PanicRevoke immediately revokes ALL peers and triggers ReleaseAll.
 	if err := guard.PanicRevoke(ctx, rec); err != nil {
 		t.Fatalf("PanicRevoke failed: %v", err)
 	}
@@ -76,29 +73,29 @@ func TestPermissionGuardDefaultViewOnlyAndPanicRevoke(t *testing.T) {
 }
 
 func TestKeymapTranslationsAndPanicHotkeyChord(t *testing.T) {
-	// USB HID 4 ('A'), 40 (Enter), 41 (Escape), 224 (LeftCtrl)
 	for _, tc := range []struct {
+		name  string
 		hid   uint16
 		linux uint16
 		win   uint16
 		mac   uint16
 	}{
-		{4, 30, 0x41, 0x00},
-		{40, 28, 0x0D, 0x24},
-		{41, 1, 0x1B, 0x35},
-		{88, 96, 0x0D, 0x4C},  // KP Enter
-		{89, 79, 0x61, 0x53},  // KP 1
-		{100, 86, 0xE2, 0x0A}, // IntlBackslash
-		{224, 29, 0xA2, 0x3B},
+		{"A", hidKeyA, 30, 0x41, 0x00},
+		{"Enter", hidKeyEnter, 28, 0x0D, 0x24},
+		{"Escape", hidKeyEscape, 1, 0x1B, 0x35},
+		{"KPEnter", hidKeyKPEnter, 96, 0x0D, 0x4C},
+		{"KP1", hidKeyKP1, 79, 0x61, 0x53},
+		{"IntlBackslash", hidKeyIntlBackslash, 86, 0xE2, 0x0A},
+		{"LeftCtrl", hidKeyLeftCtrl, 29, 0xA2, 0x3B},
 	} {
 		if got, ok := HIDToLinuxEvdev(tc.hid); !ok || got != tc.linux {
-			t.Fatal("HIDToLinuxEvdev mapping mismatch")
+			t.Fatalf("%s: HIDToLinuxEvdev mapping mismatch", tc.name)
 		}
 		if got, ok := HIDToWindowsVK(tc.hid); !ok || got != tc.win {
-			t.Fatal("HIDToWindowsVK mapping mismatch")
+			t.Fatalf("%s: HIDToWindowsVK mapping mismatch", tc.name)
 		}
 		if got, ok := HIDToDarwinKeyCode(tc.hid); !ok || got != tc.mac {
-			t.Fatal("HIDToDarwinKeyCode mapping mismatch")
+			t.Fatalf("%s: HIDToDarwinKeyCode mapping mismatch", tc.name)
 		}
 	}
 
@@ -132,7 +129,7 @@ func TestTypeTextExpansionAndProbeInjector(t *testing.T) {
 	if len(rec.events) != 12 {
 		t.Fatal("unexpected stroke count")
 	}
-	if rec.events[0].Kind != protocol.InputKeyDown || rec.events[0].HIDCode != hidLeftShift {
+	if rec.events[0].Kind != protocol.InputKeyDown || rec.events[0].HIDCode != hidKeyLeftShift {
 		t.Fatal("missing opening modifier")
 	}
 	if rec.events[1].Kind != protocol.InputKeyDown || rec.events[1].HIDCode != asciiToHID[letter].code {
@@ -159,10 +156,6 @@ func TestDisplayMappingAndGuardedInjectorRemapping(t *testing.T) {
 	guarded := NewGuardedInjector(guard, rec)
 	guard.Grant("p_guest")
 
-	// Dual-monitor layout:
-	//   Monitor 0: 2560x1440 at (0, 0)
-	//   Monitor 1: 1920x1080 at (2560, 360)
-	//   Virtual desktop bounding box: 4480x1440 at (0, 0)
 	guarded.SetDisplayMapping(DisplayMapping{
 		VirtualX: 0,
 		VirtualY: 0,
@@ -174,7 +167,6 @@ func TestDisplayMappingAndGuardedInjectorRemapping(t *testing.T) {
 		TargetH:  1080,
 	})
 
-	// Center (0.5, 0.5) of Monitor 1 -> virtual pixel (3520, 900) -> (3520/4480, 900/1440).
 	if err := guarded.InjectForPeer(ctx, "p_guest", protocol.InputEvent{
 		Kind: protocol.InputMouseMove,
 		X:    0.5,
@@ -192,7 +184,6 @@ func TestDisplayMappingAndGuardedInjectorRemapping(t *testing.T) {
 		t.Fatalf("mapped Y = %.5f, want %.5f", got.Y, wantY)
 	}
 
-	// Negative-offset monitor left of primary: (-1920, 0) width 1920 inside virtual (-1920..2560).
 	guarded.SetDisplayMapping(DisplayMapping{
 		VirtualX: -1920,
 		VirtualY: 0,
@@ -217,7 +208,6 @@ func TestDisplayMappingAndGuardedInjectorRemapping(t *testing.T) {
 		t.Fatalf("negative-offset button X = %.5f, want %.5f", btn.X, 1920.0/4480.0)
 	}
 
-	// Clearing display mapping restores 1:1 identity coordinates.
 	guarded.ClearDisplayMapping()
 	if err := guarded.InjectForPeer(ctx, "p_guest", protocol.InputEvent{
 		Kind: protocol.InputMouseMove,
@@ -273,20 +263,18 @@ func TestWindowsSet1ScanCodesAndUnicodeTextSteps(t *testing.T) {
 		}
 	}
 
-	// Pause (HID 72) is intentionally omitted from single-word Set-1 so Windows falls back to VK_PAUSE.
-	if _, _, ok := HIDToWindowsSet1ScanCode(72); ok {
+	if _, _, ok := HIDToWindowsSet1ScanCode(hidKeyPause); ok {
 		t.Fatal("expected HID 72 (Pause) to fall back to VK_PAUSE rather than single-word Set-1")
 	}
 
-	// Verify international accented chars, CRLF -> single Enter scan code, tab, and non-BMP emoji surrogate pair.
 	steps := TextToWindowsUnicodeSteps("é€\r\n\t😀")
 	want := []UnicodeKeyStep{
-		{IsScanCode: false, Code: 0x00E9}, // é
-		{IsScanCode: false, Code: 0x20AC}, // €
-		{IsScanCode: true, Code: 0x1C},    // Enter (CRLF collapsed)
-		{IsScanCode: true, Code: 0x0F},    // Tab
-		{IsScanCode: false, Code: 0xD83D}, // 😀 high surrogate
-		{IsScanCode: false, Code: 0xDE00}, // 😀 low surrogate
+		{IsScanCode: false, Code: 0x00E9},
+		{IsScanCode: false, Code: 0x20AC},
+		{IsScanCode: true, Code: winSet1ScanEnter},
+		{IsScanCode: true, Code: winSet1ScanTab},
+		{IsScanCode: false, Code: 0xD83D},
+		{IsScanCode: false, Code: 0xDE00},
 	}
 	if len(steps) != len(want) {
 		t.Fatal("unexpected Unicode step count")
@@ -297,7 +285,6 @@ func TestWindowsSet1ScanCodesAndUnicodeTextSteps(t *testing.T) {
 		}
 	}
 
-	// Verify GuardedInjector routes type_text directly to UnicodeTextInjector without dropping non-ASCII.
 	ctx := context.Background()
 	guard := NewPermissionGuard()
 	guard.Grant("p_intl")

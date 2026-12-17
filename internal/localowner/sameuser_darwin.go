@@ -11,8 +11,7 @@ import (
 )
 
 func sameUser(client, server netip.AddrPort) bool {
-	// Use the system socket inspector's field format rather than assuming
-	// a private XNU PCB layout. Only the client -> server direction counts.
+	// XNU PCB layouts are private, so query /usr/sbin/lsof field output.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	uid := strconv.Itoa(os.Geteuid())
@@ -37,8 +36,7 @@ func sameUser(client, server netip.AddrPort) bool {
 			if !matchUser {
 				continue
 			}
-			// lsof prints an IPv4 peer reached over an IPv6 socket in its
-			// mapped form; compare addresses, not spellings.
+			// IPv4 peers on IPv6 sockets appear in IPv4-mapped form.
 			from, to, ok := strings.Cut(field[1:], "->")
 			if !ok {
 				continue

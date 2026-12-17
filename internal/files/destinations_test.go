@@ -137,7 +137,6 @@ func TestDeliverRoutesToConfiguredDestination(t *testing.T) {
 	if string(data) != "hello" {
 		t.Fatalf("delivered content = %q, want %q", data, "hello")
 	}
-	// The staged copy must survive so downloads still work.
 	if _, err := m.ReadChunk(tr.ID, 0, 16); err != nil {
 		t.Fatalf("staged file should remain readable: %v", err)
 	}
@@ -311,7 +310,6 @@ func TestPacerYieldsUnderCongestionAndRecovers(t *testing.T) {
 		t.Fatalf("cap after one congestion event = %v", got)
 	}
 
-	// Repeated congestion inside the cooldown must not collapse the cap further.
 	for i := 0; i < 5; i++ {
 		p.NoteCongestion()
 	}
@@ -319,7 +317,6 @@ func TestPacerYieldsUnderCongestionAndRecovers(t *testing.T) {
 		t.Fatalf("cooldown violated: cap = %v", got)
 	}
 
-	// Waiting must now actually block for a large payload.
 	start := time.Now()
 	if err := p.Wait(context.Background(), 1<<20); err != nil {
 		t.Fatalf("Wait: %v", err)
@@ -375,7 +372,6 @@ func TestPacerRecoversAfterCalm(t *testing.T) {
 	}
 
 	p.NoteClear()
-	// Still inside the calm period.
 	now = now.Add(pacerRecoveryDelay / 2)
 	if got := p.CapBytesPerSec(); got != throttled {
 		t.Fatalf("cap recovered too early: %v", got)
@@ -399,8 +395,6 @@ func TestPacerRecoversAfterCalm(t *testing.T) {
 func TestPacerChargesEachPayloadOnlyOnce(t *testing.T) {
 	t.Parallel()
 
-	// The injected clock is mutated by the test goroutine while Wait reads it,
-	// so guard it explicitly rather than relying on -race being off.
 	var mu sync.Mutex
 	now := time.Now()
 	clock := func() time.Time {
@@ -417,8 +411,6 @@ func TestPacerChargesEachPayloadOnlyOnce(t *testing.T) {
 	p := newPacerWithClock(clock)
 	p.NoteCongestion()
 
-	// A single charge must converge: advancing the clock past the deficit ends
-	// the wait instead of re-charging and looping forever.
 	done := make(chan error, 1)
 	go func() { done <- p.Wait(context.Background(), 1<<20) }()
 

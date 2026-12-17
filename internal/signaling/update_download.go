@@ -9,9 +9,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/updater"
 )
 
-// handleSystemUpdateDownload serves a platform package only after its entire
-// body matches the checked manifest digest. Installing the verified package
-// remains an explicit OS installer action, preserving application signatures.
 func (s *Server) handleSystemUpdateDownload(w http.ResponseWriter, r *http.Request) {
 	if host, _ := s.isHostRequest(r); !host {
 		writeError(w, http.StatusForbidden, "host_required", "only the host may download updates")

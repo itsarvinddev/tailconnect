@@ -1,5 +1,3 @@
-// Package windowsservice implements the opt-in Windows secure-desktop broker.
-// Its transport is local only; authorization remains with TailAssist's control lease.
 package windowsservice
 
 import (
@@ -21,8 +19,6 @@ const ServiceName = "TailAssistRemoteUnlock"
 const PipeName = `\\.\pipe\TailAssist.RemoteUnlock.v1`
 const MaxMessage = 64 << 10
 
-// Secure-desktop capture bounds. Frames travel outside the 64 KiB JSON
-// message limit, so these bound only per-frame memory and GDI work.
 const (
 	MaxCaptureWidth  = 1920
 	MaxCaptureHeight = 1080
@@ -30,9 +26,6 @@ const (
 )
 const LeaseDuration = 5 * time.Second
 
-// Lease modes. A pointer lease moves, clicks and scrolls on the secure
-// desktop. Only a full lease may also send keys or the secure attention
-// sequence (Ctrl+Alt+Del), which together can unlock the console.
 const (
 	ModePointer = "pointer"
 	ModeFull    = "full"
@@ -106,11 +99,6 @@ func (r request) validate() error {
 	return nil
 }
 
-// leaseAllows is the broker's mode gate for a validated request under a live
-// lease. Keys, button presses and the secure attention sequence need a full
-// lease: a click can accept a UAC prompt or sign in from the on-screen
-// keyboard. A pointer lease keeps pointer moves, the wheel, releases and
-// capture.
 func leaseAllows(mode string, r request) error {
 	switch r.Command {
 	case "sas":
@@ -186,8 +174,6 @@ func readMessage(r io.Reader, v any) error {
 	return nil
 }
 
-// readBounded reads all of r, refusing more than max bytes without reading
-// past max+1.
 func readBounded(r io.Reader, max int) ([]byte, error) {
 	b, e := io.ReadAll(io.LimitReader(r, int64(max)+1))
 	if e != nil {
@@ -199,8 +185,6 @@ func readBounded(r io.Reader, max int) ([]byte, error) {
 	return b, nil
 }
 
-// remoteError distinguishes a cleanly framed protocol-level error returned by
-// the peer/worker from pipe I/O, framing, or timeout failures.
 type remoteError string
 
 func (e remoteError) Error() string { return string(e) }
@@ -230,20 +214,15 @@ func readResponse(r io.Reader) (response, Frame, error) {
 	return p, f, err
 }
 
-// lease is bound to the verified process and active Windows session, never a caller-supplied identity.
 type lease struct {
 	mu           sync.Mutex
 	pid, session uint32
 	birth        uint64
 	until        time.Time
 	mode         string
-	// epoch numbers each new lease; renewals by the live holder keep it.
-	epoch uint64
+	epoch        uint64
 }
 
-// grant opens or renews the lease and returns its epoch. The holder may renew
-// it in either mode. A lease opened after the previous one expired or was
-// revoked gets a new epoch, even for the same process.
 func (l *lease) grant(pid, session uint32, now time.Time, mode string, processBirth ...uint64) (uint64, error) {
 	birth := uint64(0)
 	if len(processBirth) > 0 {
@@ -269,7 +248,6 @@ func (l *lease) grant(pid, session uint32, now time.Time, mode string, processBi
 	return l.epoch, nil
 }
 
-// heldMode returns the mode and epoch of a live lease held by this exact process.
 func (l *lease) heldMode(pid, session uint32, now time.Time, processBirth ...uint64) (string, uint64, bool) {
 	birth := uint64(0)
 	if len(processBirth) > 0 {
@@ -283,25 +261,15 @@ func (l *lease) heldMode(pid, session uint32, now time.Time, processBirth ...uin
 	return "", 0, false
 }
 
-// inputOwner names the lease a worker last served input under. The worker
-// may still hold keys and buttons pressed under that lease.
 type inputOwner struct {
 	epoch uint64
 	mode  string
 }
 
-// mustRelease reports whether a reused worker has to release everything it
-// holds before serving lease epoch in mode: it may hold input for an earlier
-// lease that expired or was revoked before the worker stopped, or more than
-// a downgraded lease allows. The lease and the worker have separate locks,
-// so the lease's own history cannot answer this.
 func (o inputOwner) mustRelease(epoch uint64, mode string) bool {
 	return o.epoch != epoch || (o.mode == ModeFull && mode != ModeFull)
 }
 
-// reuseWorker returns the owner a reused worker serves next, releasing its
-// held input first when needed. After an error the worker's state is
-// unknown: the caller must stop it and must not leave the lease active.
 func reuseWorker(o inputOwner, epoch uint64, mode string, release func() error) (inputOwner, error) {
 	if o.mustRelease(epoch, mode) {
 		if e := release(); e != nil {
@@ -360,9 +328,7 @@ func (l *lease) expire(now time.Time) bool {
 
 var errNotConsole = errors.New("host must be in the active console session")
 
-// sendSASToSession releases held input, then sends the secure attention
-// sequence only if session still owns the console. SendSAS acts on whichever
-// session is active when it runs, and the release can take over a second.
+// SendSAS targets whichever console session is active when it runs, so re-check session ownership after releasing held input.
 func sendSASToSession(session uint32, activeSession func() uint32, release func(), send func()) error {
 	if session != activeSession() {
 		return errNotConsole
@@ -375,18 +341,13 @@ func sendSASToSession(session uint32, activeSession func() uint32, release func(
 	return nil
 }
 
-// brokerPipeSDDL builds the broker named-pipe security descriptor: explicit
-// LocalSystem owner (O:SY — LocalSystem's default token owner on Windows is
-// BUILTIN\Administrators), deny network logons (NU), grant full control to
-// LocalSystem (SY), and grant the installing owner
-// read/write/attributes/control/synchronize (0x0012019b) WITHOUT
+// LocalSystem's default token owner is
+// BUILTIN\Administrators so O:SY must be explicit, and 0x0012019b omits
 // FILE_CREATE_PIPE_INSTANCE (0x0004).
 func brokerPipeSDDL(ownerSID string) string {
 	return "O:SYD:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019b;;;" + ownerSID + ")"
 }
 
-// matchServiceBinaryPath verifies that SCM's lpBinaryPathName resolves cleanly
-// to expectedServicePath with no extra arguments or unquoted-space ambiguity.
 func matchServiceBinaryPath(binaryPathName, expectedServicePath string) bool {
 	raw := strings.TrimSpace(binaryPathName)
 	expected := strings.TrimSpace(expectedServicePath)

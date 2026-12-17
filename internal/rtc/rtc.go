@@ -1,6 +1,3 @@
-// Package rtc implements TailConnect's WebRTC PeerConnection manager (backed by
-// github.com/pion/webrtc/v4), 5 labeled SCTP DataChannels, DERP/RTT adaptive
-// video bitrate ladder, Host-embedded Mini-SFU interfaces, and DataChannel router.
 package rtc
 
 import (
@@ -10,7 +7,6 @@ import (
 	"sync"
 )
 
-// DataChannelLabel names the standard SCTP DataChannels negotiated per session.
 type DataChannelLabel string
 
 const (
@@ -22,7 +18,6 @@ const (
 	ChannelFileData  DataChannelLabel = "filedata"
 )
 
-// AllDataChannels lists the canonical SCTP channels negotiated per session.
 var AllDataChannels = []DataChannelLabel{
 	ChannelControl,
 	ChannelInput,
@@ -33,28 +28,21 @@ var AllDataChannels = []DataChannelLabel{
 }
 
 var (
-	// ErrChannelUnhandled is returned when no handler is registered for a channel label.
 	ErrChannelUnhandled = errors.New("no handler registered for data channel")
-	// ErrChannelNotOpen is returned when attempting to send before a DataChannel opens.
-	ErrChannelNotOpen = errors.New("data channel is not open")
-	// ErrPeerNotFound is returned when addressing an unknown room peer session.
-	ErrPeerNotFound = errors.New("webrtc peer session not found")
+	ErrChannelNotOpen   = errors.New("data channel is not open")
+	ErrPeerNotFound     = errors.New("webrtc peer session not found")
 )
 
-// ICEConfig describes STUN/TURN and Tailscale ICE preferences.
 type ICEConfig struct {
 	STUNURLs     []string
 	TURNURLs     []string
 	TURNUsername string
 	TURNCred     string
 	ForceRelay   bool
-	MaxMeetPeers int // Defaults to 6 for Host-embedded Mini-SFU
+	MaxMeetPeers int
 }
 
-// QualityStats summarizes live ICE/RTCP metrics used for DERP/bandwidth adaptation.
 type QualityStats struct {
-	// Set only for a display fallback. An idle desktop can still have a
-	// real REMB measurement that exactly matches a preset bitrate.
 	bitrateIsTarget     bool
 	PeerID              string  `json:"peer_id"`
 	ICEState            string  `json:"ice_state,omitempty"`
@@ -73,7 +61,6 @@ type QualityStats struct {
 	VideoBackpressured  bool    `json:"video_backpressured,omitempty"`
 }
 
-// PeerCodecCaps records which video codecs a remote peer's SDP offer supports.
 type PeerCodecCaps struct {
 	VP8        bool
 	AV1        bool
@@ -83,7 +70,6 @@ type PeerCodecCaps struct {
 	H264       bool
 }
 
-// PeerSession represents one remote WebRTC peer connection.
 type PeerSession interface {
 	PeerID() string
 	SetRemoteOffer(ctx context.Context, sdp string) (answerSDP string, err error)
@@ -93,8 +79,6 @@ type PeerSession interface {
 	Close() error
 }
 
-// MiniSFU forwards incoming audio/video RTP tracks among up to 6 Meet peers
-// directly on the host without transcoding.
 type MiniSFU interface {
 	AddPeer(ctx context.Context, peer PeerSession) error
 	RemovePeer(peerID string) error
@@ -102,24 +86,19 @@ type MiniSFU interface {
 	Close() error
 }
 
-// DataChannelHandler processes inbound messages with the room and peer identity
-// bound to the connection. Neither identifier comes from the payload.
 type DataChannelHandler func(ctx context.Context, roomID, peerID string, payload []byte) error
 
-// DataChannelRouter dispatches inbound SCTP messages to subsystem handlers.
 type DataChannelRouter struct {
 	mu       sync.RWMutex
 	handlers map[DataChannelLabel]DataChannelHandler
 }
 
-// NewDataChannelRouter returns an empty thread-safe DataChannelRouter.
 func NewDataChannelRouter() *DataChannelRouter {
 	return &DataChannelRouter{
 		handlers: make(map[DataChannelLabel]DataChannelHandler),
 	}
 }
 
-// Register binds a handler to a DataChannel label.
 func (r *DataChannelRouter) Register(label DataChannelLabel, fn DataChannelHandler) error {
 	if label == "" {
 		return errors.New("data channel label must not be empty")
@@ -133,7 +112,6 @@ func (r *DataChannelRouter) Register(label DataChannelLabel, fn DataChannelHandl
 	return nil
 }
 
-// Route delivers a payload to the registered handler for label.
 func (r *DataChannelRouter) Route(ctx context.Context, roomID, peerID string, label DataChannelLabel, payload []byte) error {
 	r.mu.RLock()
 	fn, ok := r.handlers[label]
@@ -147,7 +125,6 @@ func (r *DataChannelRouter) Route(ctx context.Context, roomID, peerID string, la
 	return fn(ctx, roomID, peerID, payload)
 }
 
-// RegisteredChannels lists currently registered DataChannel labels.
 func (r *DataChannelRouter) RegisteredChannels() []DataChannelLabel {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

@@ -28,7 +28,6 @@
   position: absolute;
   bottom: var(--dock-offset);
   inset-inline: var(--dock-left) var(--dock-right);
-  /* Centre the main group until the separate exit action needs its space. */
   grid-template-columns: minmax(0, 1fr) auto minmax(min-content, 1fr);
 }
 
@@ -65,8 +64,6 @@
   bottom: var(--dock-clearance);
 }
 
-/* A remote picture can contain the presenter's own bottom dock. Put the
-   viewer's controls in the same top row as their connection summary. */
 .session-stage[data-viewing] {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -78,7 +75,6 @@
   grid-row: 2;
 }
 
-/* Revealing either toolbar must never shift the remote pointer's target. */
 .session-stage[data-viewing="overlay"] > [role="application"] {
   grid-row: 1 / -1;
 }
@@ -150,7 +146,6 @@
   }
 }
 
-/* Stack the two compact groups on phones and narrow desktop windows. */
 @media (max-width: 839px) {
   .session-stage[data-viewing] {
     --tools-height: calc(var(--tools-top) + 2 * var(--dock-height) + 10px);
@@ -240,8 +235,6 @@
 .session-stage .show-session-controls {
   display: none;
 }
-/* Reserve a small touch-only edge target while hidden. A tap here never
-   sends a click to the remote desktop, even in direct input mode. */
 @media (any-pointer: coarse) {
   .session-stage[data-idle] .show-session-controls {
     display: block;

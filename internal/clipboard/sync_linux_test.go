@@ -52,7 +52,6 @@ func TestLinuxWatchWaylandDoesNotPollWithoutDataControl(t *testing.T) {
 		t.Fatalf("Watch returned unexpected error: %v", err)
 	}
 
-	// Channel must close promptly without falling back to polling wl-paste.
 	select {
 	case _, open := <-ch:
 		if open {
@@ -62,8 +61,6 @@ func TestLinuxWatchWaylandDoesNotPollWithoutDataControl(t *testing.T) {
 		t.Fatal("timed out waiting for Wayland watcher to exit cleanly")
 	}
 
-	// Wait longer than multiple PollIntervals and verify only the single --watch
-	// probe ran (zero polling invocations that would flash GNOME Dock windows).
 	time.Sleep(100 * time.Millisecond)
 	raw, err := os.ReadFile(logFile)
 	if err != nil {
@@ -161,9 +158,6 @@ func TestLinuxCanPollInBackgroundDisabledOnWayland(t *testing.T) {
 	}
 }
 
-// A process started outside the desktop session has no session variables.
-// It must still recognise a Wayland desktop, or it polls `wl-paste` and the
-// GNOME dock flickers.
 func TestLinuxWaylandIsRecognisedWithoutSessionVariables(t *testing.T) {
 	stripped := &SystemSyncer{
 		getenv:        func(string) string { return "" },
@@ -192,7 +186,6 @@ func TestHasWaylandSocketReadsTheRuntimeDirectory(t *testing.T) {
 	if hasWaylandSocket(dir) {
 		t.Fatal("empty directory reported a compositor socket")
 	}
-	// A regular file with the socket's name is not a socket.
 	if err := os.WriteFile(filepath.Join(dir, "wayland-0"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}

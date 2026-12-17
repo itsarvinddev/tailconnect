@@ -1,13 +1,5 @@
-/**
- * Desktop shell mode. The same UI is served to a guest's browser tab and to the
- * desktop app's own window. Inside the app window it should behave like an app:
- * no text selection on labels, no browser context menu, no browser shortcuts,
- * and a dropped file must not navigate the window away.
- */
-
 export type ShellKind = 'mac' | 'linux' | 'windows';
 
-/** Query parameter the desktop shells add to the URL they open. */
 export const SHELL_PARAM = 'shell';
 
 const STORAGE_KEY = 'tailassist.shell';
@@ -19,21 +11,13 @@ function asKind(value: string | null | undefined): ShellKind | null {
 }
 
 export interface ShellProbe {
-  /** `location.search`. */
   search: string;
-  /** True when the page is served from this machine. */
   loopback: boolean;
   userAgent: string;
-  /** True when the window has no browser chrome (`display-mode: standalone`). */
   standalone: boolean;
-  /** Kind remembered for this window from an earlier load, if any. */
   stored: string | null;
 }
 
-/**
- * Decides whether this window is a desktop shell window. Only a page served
- * from this machine can be one: a guest's browser never gets shell behaviour.
- */
 export function detectShell(probe: ShellProbe): ShellKind | null {
   if (!probe.loopback) return null;
   const explicit = asKind(new URLSearchParams(probe.search).get(SHELL_PARAM));
@@ -41,7 +25,7 @@ export function detectShell(probe: ShellProbe): ShellKind | null {
   const remembered = asKind(probe.stored);
   if (remembered) return remembered;
   const ua = probe.userAgent;
-  // The Mac app's WKWebView reports AppleWebKit without the Safari token.
+  // Embedded WKWebView UAs include Macintosh and AppleWebKit/ but omit Safari/.
   if (/Macintosh/.test(ua) && /AppleWebKit\//.test(ua) && !/Safari\//.test(ua)) return 'mac';
   if (probe.standalone) {
     if (/Windows/.test(ua)) return 'windows';
@@ -51,14 +35,12 @@ export function detectShell(probe: ShellProbe): ShellKind | null {
   return null;
 }
 
-/** Returns `href` as path + query + hash with the shell parameter removed. */
 export function stripShellParam(href: string): string {
   const url = new URL(href);
   url.searchParams.delete(SHELL_PARAM);
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
-/** True for elements where the platform's own text menu and selection belong. */
 export function isTextTarget(target: EventTarget | null): boolean {
   const el = target as Element | null;
   if (!el || typeof el.closest !== 'function') return false;
@@ -77,12 +59,6 @@ export interface KeyLike {
   altKey: boolean;
 }
 
-/**
- * True for a browser shortcut that has no meaning inside the app window:
- * reload, print, save page, view source, find, history, downloads, bookmarks,
- * open file, developer tools and caret browsing. Clipboard, undo, select-all
- * and zoom shortcuts are left alone.
- */
 export function isBrowserShortcut(e: KeyLike, kind: ShellKind): boolean {
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   if (key === 'F5' || key === 'F3' || key === 'F7' || key === 'F12') return true;
@@ -98,10 +74,6 @@ function hasFiles(e: DragEvent): boolean {
   return !!types && Array.from(types).includes('Files');
 }
 
-/**
- * Applies shell behaviour to this window when it is a desktop shell window.
- * Returns the detected kind, or null in an ordinary browser.
- */
 export function initShell(win: Window = window): ShellKind | null {
   const doc = win.document;
   let stored: string | null = null;
@@ -129,12 +101,9 @@ export function initShell(win: Window = window): ShellKind | null {
   if (!kind) return null;
   try {
     win.sessionStorage.setItem(STORAGE_KEY, kind);
-  } catch {
-    // Private mode: detection simply runs again on the next load.
-  }
+  } catch {}
   doc.documentElement.dataset.shell = kind;
 
-  // The platform text menu stays on fields and copyable text only.
   doc.addEventListener('contextmenu', (e) => {
     if (!isTextTarget(e.target)) e.preventDefault();
   });
@@ -145,8 +114,6 @@ export function initShell(win: Window = window): ShellKind | null {
     },
     { capture: true },
   );
-  // A file dropped outside a drop zone would otherwise replace the app with
-  // that file. Drop zones call preventDefault themselves and are unaffected.
   win.addEventListener('dragover', (e) => {
     if (e.defaultPrevented || !hasFiles(e)) return;
     e.preventDefault();
@@ -155,7 +122,6 @@ export function initShell(win: Window = window): ShellKind | null {
   win.addEventListener('drop', (e) => {
     if (!e.defaultPrevented && hasFiles(e)) e.preventDefault();
   });
-  // Images and links must not lift off as drag ghosts.
   doc.addEventListener('dragstart', (e) => {
     const el = e.target as Element | null;
     if (

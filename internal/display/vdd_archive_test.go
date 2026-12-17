@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -41,6 +42,11 @@ func TestPinnedDriverMetadata(t *testing.T) {
 	for _, h := range []string{VDDAMD64SHA256, VDDARM64SHA256, VDDHelperSHA256} {
 		if len(h) != 64 {
 			t.Fatal("invalid pin")
+		}
+	}
+	for _, u := range []string{VDDAMD64URL, VDDARM64URL, VDDHelperURL} {
+		if !strings.HasPrefix(u, "https://github.com/") || strings.Contains(strings.ToLower(u), "/latest") {
+			t.Fatalf("unpinned driver URL: %s", u)
 		}
 	}
 }

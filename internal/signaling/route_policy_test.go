@@ -80,35 +80,30 @@ func TestRoutePolicy_LoopbackLocalRoutes(t *testing.T) {
 
 	for _, rt := range routes {
 		t.Run(rt.method+" "+rt.path, func(t *testing.T) {
-			// 1. Non-loopback RemoteAddr directly against ServeHTTP -> 403 loopback_only.
 			req := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 			req.RemoteAddr = "198.51.100.42:12345"
 			rec := httptest.NewRecorder()
 			srv.ServeHTTP(rec, req)
 			assertJSONError(t, "non-loopback ServeHTTP", rec, http.StatusForbidden, "loopback_only")
 
-			// 2. Non-loopback RemoteAddr via PeerHandler -> 403 host_only.
 			reqPeer := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 			reqPeer.RemoteAddr = "198.51.100.42:12345"
 			recPeer := httptest.NewRecorder()
 			srv.PeerHandler(srv).ServeHTTP(recPeer, reqPeer)
 			assertJSONError(t, "non-loopback PeerHandler", recPeer, http.StatusForbidden, "host_only")
 
-			// 3. Even verified remote Tailscale host login is rejected on loopback-local bridges.
 			reqOwner := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 			reqOwner.RemoteAddr = "100.64.0.9:12345"
 			recOwner := httptest.NewRecorder()
 			ownerSrv.PeerHandler(ownerSrv).ServeHTTP(recOwner, reqOwner)
 			assertJSONError(t, "remote owner login PeerHandler", recOwner, http.StatusForbidden, "loopback_only")
 
-			// 4. DNS-rebinding non-loopback Host header on loopback -> 403 loopback_only.
 			reqRebind := httptest.NewRequest(rt.method, "http://evil.example"+rt.path, strings.NewReader(rt.body))
 			reqRebind.RemoteAddr = "127.0.0.1:12345"
 			recRebind := httptest.NewRecorder()
 			srv.ServeHTTP(recRebind, reqRebind)
 			assertJSONError(t, "DNS rebinding Host", recRebind, http.StatusForbidden, "loopback_only")
 
-			// 5. Cross-origin Origin header on loopback -> 403 origin_rejected.
 			reqOrigin := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 			reqOrigin.RemoteAddr = "127.0.0.1:12345"
 			reqOrigin.Header.Set("Origin", "https://evil.example")
@@ -116,7 +111,6 @@ func TestRoutePolicy_LoopbackLocalRoutes(t *testing.T) {
 			srv.ServeHTTP(recOrigin, reqOrigin)
 			assertJSONError(t, "cross-origin Origin", recOrigin, http.StatusForbidden, "origin_rejected")
 
-			// 6. Cross-site Sec-Fetch-Site header on loopback -> 403 origin_rejected.
 			reqSFS := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 			reqSFS.RemoteAddr = "127.0.0.1:12345"
 			reqSFS.Header.Set("Sec-Fetch-Site", "cross-site")
@@ -124,7 +118,6 @@ func TestRoutePolicy_LoopbackLocalRoutes(t *testing.T) {
 			srv.ServeHTTP(recSFS, reqSFS)
 			assertJSONError(t, "Sec-Fetch-Site cross-site", recSFS, http.StatusForbidden, "origin_rejected")
 
-			// 7. GuestHandler isolation -> 403 funnel_forbidden.
 			reqGuest := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 			reqGuest.RemoteAddr = "127.0.0.1:12345"
 			recGuest := httptest.NewRecorder()
@@ -151,7 +144,6 @@ func TestRoutePolicy_LocalAdminRoutes(t *testing.T) {
 
 	for _, rt := range routes {
 		t.Run(rt.method+" "+rt.path, func(t *testing.T) {
-			// 1. Non-loopback RemoteAddr -> 403 local_only.
 			req := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 			req.RemoteAddr = "198.51.100.42:12345"
 			req.Header.Set("Content-Type", "application/json")
@@ -159,7 +151,6 @@ func TestRoutePolicy_LocalAdminRoutes(t *testing.T) {
 			srv.ServeHTTP(rec, req)
 			assertJSONError(t, "non-loopback ServeHTTP", rec, http.StatusForbidden, "local_only")
 
-			// 2. Even verified remote Tailscale host login is rejected on local-admin routes.
 			reqOwner := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 			reqOwner.RemoteAddr = "100.64.0.9:12345"
 			reqOwner.Header.Set("Content-Type", "application/json")
@@ -167,7 +158,6 @@ func TestRoutePolicy_LocalAdminRoutes(t *testing.T) {
 			ownerSrv.PeerHandler(ownerSrv).ServeHTTP(recOwner, reqOwner)
 			assertJSONError(t, "remote owner login PeerHandler", recOwner, http.StatusForbidden, "local_only")
 
-			// 3. DNS-rebinding non-loopback Host header on loopback -> 403 local_only.
 			reqRebind := httptest.NewRequest(rt.method, "http://evil.example"+rt.path, strings.NewReader(rt.body))
 			reqRebind.RemoteAddr = "127.0.0.1:12345"
 			reqRebind.Header.Set("Content-Type", "application/json")
@@ -175,7 +165,6 @@ func TestRoutePolicy_LocalAdminRoutes(t *testing.T) {
 			srv.ServeHTTP(recRebind, reqRebind)
 			assertJSONError(t, "DNS rebinding Host", recRebind, http.StatusForbidden, "local_only")
 
-			// 4. Cross-origin Origin header -> 403 origin_rejected.
 			reqOrigin := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 			reqOrigin.RemoteAddr = "127.0.0.1:12345"
 			reqOrigin.Header.Set("Content-Type", "application/json")
@@ -184,7 +173,6 @@ func TestRoutePolicy_LocalAdminRoutes(t *testing.T) {
 			srv.ServeHTTP(recOrigin, reqOrigin)
 			assertJSONError(t, "cross-origin Origin", recOrigin, http.StatusForbidden, "origin_rejected")
 
-			// 5. Cross-site Sec-Fetch-Site header (including GET!) -> 403 origin_rejected.
 			reqSFS := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 			reqSFS.RemoteAddr = "127.0.0.1:12345"
 			reqSFS.Header.Set("Content-Type", "application/json")
@@ -193,7 +181,6 @@ func TestRoutePolicy_LocalAdminRoutes(t *testing.T) {
 			srv.ServeHTTP(recSFS, reqSFS)
 			assertJSONError(t, "Sec-Fetch-Site cross-site", recSFS, http.StatusForbidden, "origin_rejected")
 
-			// 6. Write requests without application/json Content-Type -> 415 json_required.
 			if rt.method != http.MethodGet {
 				reqText := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 				reqText.RemoteAddr = "127.0.0.1:12345"
@@ -203,7 +190,6 @@ func TestRoutePolicy_LocalAdminRoutes(t *testing.T) {
 				assertJSONError(t, "non-JSON Content-Type", recText, http.StatusUnsupportedMediaType, "json_required")
 			}
 
-			// 7. GuestHandler isolation -> 403 funnel_forbidden.
 			reqGuest := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 			reqGuest.RemoteAddr = "127.0.0.1:12345"
 			reqGuest.Header.Set("Content-Type", "application/json")
@@ -213,7 +199,6 @@ func TestRoutePolicy_LocalAdminRoutes(t *testing.T) {
 		})
 	}
 
-	// 8. Direct Network listener must NEVER expose local-admin or local-only routes.
 	root := http.NewServeMux()
 	root.Handle("/api/", srv)
 	root.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
@@ -229,7 +214,6 @@ func TestRoutePolicy_LocalAdminRoutes(t *testing.T) {
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
 		Jar:       jar,
 	}
-	// Authenticate Direct Network session first so the jar holds the valid session cookie.
 	authResp, err := client.Get(st.URLs[0])
 	if err != nil {
 		t.Fatalf("direct auth GET: %v", err)
@@ -319,21 +303,18 @@ func TestRoutePolicy_HostOnlyRoutesAndGuestIsolation(t *testing.T) {
 
 	for _, rt := range hostOnlyRoutes {
 		t.Run(rt.method+" "+rt.path, func(t *testing.T) {
-			// 1. Non-loopback RemoteAddr via PeerHandler -> 403 host_only.
 			reqPeer := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 			reqPeer.RemoteAddr = "198.51.100.42:12345"
 			recPeer := httptest.NewRecorder()
 			srv.PeerHandler(srv).ServeHTTP(recPeer, reqPeer)
 			assertJSONError(t, "non-loopback PeerHandler", recPeer, http.StatusForbidden, "host_only")
 
-			// 2. GuestHandler isolation -> MUST NEVER leak onto guestMux (403 funnel_forbidden).
 			reqGuest := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 			reqGuest.RemoteAddr = "127.0.0.1:12345"
 			recGuest := httptest.NewRecorder()
 			srv.GuestHandler().ServeHTTP(recGuest, reqGuest)
 			assertJSONError(t, "GuestHandler isolation", recGuest, http.StatusForbidden, "funnel_forbidden")
 
-			// 3. Cross-origin Origin & Sec-Fetch-Site on state-changing routes -> 403 origin_rejected.
 			if isStateChangingMethod(rt.method) {
 				reqOrigin := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 				reqOrigin.RemoteAddr = "127.0.0.1:12345"
@@ -354,7 +335,6 @@ func TestRoutePolicy_HostOnlyRoutesAndGuestIsolation(t *testing.T) {
 		})
 	}
 
-	// Verify withHostJSON routes enforce host identity + JSON Content-Type even directly on ServeHTTP.
 	for _, rt := range []policyRoute{
 		{http.MethodPost, "/api/system/open-settings", `{"pane":"accessibility"}`},
 		{http.MethodPost, "/api/system/update/apply", `{"expected_version":"2.0.0"}`},
@@ -378,7 +358,6 @@ func TestRoutePolicy_HostOnlyRoutesAndGuestIsolation(t *testing.T) {
 func TestRoutePolicy_DirectHandlerGuardsEnforcedWithoutMux(t *testing.T) {
 	srv := newRoutePolicyServer(t, ServerConfig{})
 
-	// Loopback-local direct handler call: non-loopback, DNS rebinding, cross-origin, cross-site.
 	for _, tc := range []struct {
 		name, host, remote, origin, sfs, wantCode string
 	}{
@@ -400,7 +379,6 @@ func TestRoutePolicy_DirectHandlerGuardsEnforcedWithoutMux(t *testing.T) {
 		assertJSONError(t, "direct handleLocalClipboardRead/"+tc.name, rec, http.StatusForbidden, tc.wantCode)
 	}
 
-	// Local-admin direct handler calls.
 	for _, tc := range []struct {
 		name, method, host, remote, origin, sfs, ct string
 		wantStatus                                  int
@@ -439,7 +417,6 @@ func TestRoutePolicy_GuestAccessibleRoutesReachableAndSanitized(t *testing.T) {
 		t.Fatalf("CreateRoom: %v", err)
 	}
 
-	// Sanitized guest health works for non-loopback guests and omits internal host fields.
 	hReq := httptest.NewRequest(http.MethodGet, "/api/health", nil)
 	hReq.RemoteAddr = "198.51.100.42:12345"
 	hRec := httptest.NewRecorder()
@@ -491,7 +468,6 @@ func TestRoutePolicy_FeatureModuleDisableFlags(t *testing.T) {
 		t.Fatal("expected s.b2b == nil when DisableB2BRelay is true")
 	}
 
-	// 1. All /api/b2b/* routes return 503 b2b_disabled on BOTH ServeHTTP and GuestHandler.
 	b2bRoutes := []policyRoute{
 		{http.MethodOptions, "/api/b2b/rooms", ""},
 		{http.MethodPost, "/api/b2b/rooms", `{"host_name":"Browser"}`},
@@ -512,7 +488,6 @@ func TestRoutePolicy_FeatureModuleDisableFlags(t *testing.T) {
 		assertJSONError(t, "GuestHandler "+rt.method+" "+rt.path, gRec, http.StatusServiceUnavailable, "b2b_disabled")
 	}
 
-	// 2. /api/remote/probe and /api/remote/* return 503 remote_proxy_disabled for loopback callers...
 	remoteRoutes := []policyRoute{
 		{http.MethodGet, "/api/remote/probe?target=http://127.0.0.1:9999", ""},
 		{http.MethodGet, "/api/remote/http/127.0.0.1:9999/api/health", ""},
@@ -526,7 +501,6 @@ func TestRoutePolicy_FeatureModuleDisableFlags(t *testing.T) {
 		srv.ServeHTTP(rec, req)
 		assertJSONError(t, "loopback disabled remote "+rt.path, rec, http.StatusServiceUnavailable, "remote_proxy_disabled")
 
-		// ...while non-loopback and DNS-rebinding callers STILL get 403 (security guard runs first).
 		nonLoop := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, strings.NewReader(rt.body))
 		nonLoop.RemoteAddr = "198.51.100.42:12345"
 		nonLoopRec := httptest.NewRecorder()
@@ -540,7 +514,6 @@ func TestRoutePolicy_FeatureModuleDisableFlags(t *testing.T) {
 		assertJSONError(t, "rebind disabled remote "+rt.path, rebindRec, http.StatusForbidden, "loopback_only")
 	}
 
-	// 3. Core 1-to-1 remote desktop / attended support rooms continue to work normally.
 	createReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/rooms", bytes.NewBufferString(`{"title":"Core Support","mode":"guest_funnel"}`))
 	createReq.RemoteAddr = "127.0.0.1:12345"
 	createRec := httptest.NewRecorder()
@@ -614,7 +587,6 @@ func TestRoutePolicy_PrivacyScreenAuthAndSafetyAutoDisable(t *testing.T) {
 		Privacy: privacy.NewManagerWithDriver(drv),
 	})
 
-	// 1. Unauthenticated remote callers are rejected on ServeHTTP, PeerHandler, and GuestHandler.
 	for _, tc := range []struct {
 		name    string
 		handler http.Handler
@@ -636,7 +608,6 @@ func TestRoutePolicy_PrivacyScreenAuthAndSafetyAutoDisable(t *testing.T) {
 		assertJSONError(t, tc.name, rec, http.StatusForbidden, "local_only")
 	}
 
-	// 2. Cross-origin & cross-site POSTs and non-JSON POSTs are rejected even from loopback.
 	for _, tc := range []struct {
 		name, origin, sfs, ct string
 		wantStatus            int
@@ -660,7 +631,6 @@ func TestRoutePolicy_PrivacyScreenAuthAndSafetyAutoDisable(t *testing.T) {
 		assertJSONError(t, tc.name, rec, tc.wantStatus, tc.wantCode)
 	}
 
-	// 3. Create a room and join a guest (view-only first).
 	room, err := srv.manager.CreateRoom(protocol.CreateRoomRequest{
 		Title: "Privacy Policy Room",
 		Mode:  protocol.RoomModeGuestFunnel,
@@ -685,7 +655,6 @@ func TestRoutePolicy_PrivacyScreenAuthAndSafetyAutoDisable(t *testing.T) {
 		t.Fatalf("decode join: %v", err)
 	}
 
-	// Approve view-only (grant_input: false).
 	appBody, _ := json.Marshal(protocol.ApproveParticipantRequest{
 		ParticipantID: joined.Participant.ID,
 		GrantInput:    false,
@@ -712,12 +681,10 @@ func TestRoutePolicy_PrivacyScreenAuthAndSafetyAutoDisable(t *testing.T) {
 		return req
 	}
 
-	// View-only approved guest MUST be rejected with 403 control_required.
 	rec := httptest.NewRecorder()
 	srv.GuestHandler().ServeHTTP(rec, makeGuestPrivacyReq(http.MethodPost, `{"enabled":true}`, joined.SessionToken))
 	assertJSONError(t, "view-only guest POST", rec, http.StatusForbidden, "control_required")
 
-	// Grant active input control to the guest.
 	grantBody, _ := json.Marshal(protocol.UpdatePermissionRequest{
 		ParticipantID: joined.Participant.ID,
 		GrantInput:    true,
@@ -732,19 +699,16 @@ func TestRoutePolicy_PrivacyScreenAuthAndSafetyAutoDisable(t *testing.T) {
 		t.Fatalf("grant input = %d (%s)", grantRec.Code, grantRec.Body.String())
 	}
 
-	// Missing/wrong session token is rejected even for a granted controller.
 	rec = httptest.NewRecorder()
 	srv.GuestHandler().ServeHTTP(rec, makeGuestPrivacyReq(http.MethodPost, `{"enabled":true}`, "wrong-token"))
 	assertJSONError(t, "bad session token", rec, http.StatusForbidden, "invalid_session_token")
 
-	// Cross-origin POST is rejected even with valid controller credentials.
 	csrfCtrlReq := makeGuestPrivacyReq(http.MethodPost, `{"enabled":true}`, joined.SessionToken)
 	csrfCtrlReq.Header.Set("Origin", "https://evil.example")
 	rec = httptest.NewRecorder()
 	srv.GuestHandler().ServeHTTP(rec, csrfCtrlReq)
 	assertJSONError(t, "cross-origin controller POST", rec, http.StatusForbidden, "origin_rejected")
 
-	// Authenticated controller can enable privacy screen.
 	rec = httptest.NewRecorder()
 	srv.GuestHandler().ServeHTTP(rec, makeGuestPrivacyReq(http.MethodPost, `{"enabled":true}`, joined.SessionToken))
 	if rec.Code != http.StatusOK {
@@ -755,7 +719,6 @@ func TestRoutePolicy_PrivacyScreenAuthAndSafetyAutoDisable(t *testing.T) {
 		t.Fatalf("unexpected enabled status: %+v (err=%v)", st, err)
 	}
 
-	// 4. SAFETY: Panic Cut (POST /api/input/panic) MUST auto-disable privacy screen.
 	panicReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/input/panic", nil)
 	panicReq.RemoteAddr = "127.0.0.1:12345"
 	panicRec := httptest.NewRecorder()
@@ -767,7 +730,6 @@ func TestRoutePolicy_PrivacyScreenAuthAndSafetyAutoDisable(t *testing.T) {
 		t.Fatal("privacy screen remained enabled after POST /api/input/panic")
 	}
 
-	// 5. SAFETY: Direct executePanicRevoke MUST auto-disable privacy screen.
 	if _, err := srv.privacy.SetEnabled(true); err != nil {
 		t.Fatalf("re-enable privacy: %v", err)
 	}
@@ -778,7 +740,6 @@ func TestRoutePolicy_PrivacyScreenAuthAndSafetyAutoDisable(t *testing.T) {
 		t.Fatal("privacy screen remained enabled after executePanicRevoke")
 	}
 
-	// 6. SAFETY: Revoking the last controller's input permission MUST auto-disable privacy screen.
 	grantReq2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/rooms/"+room.ID+"/permissions", bytes.NewReader(grantBody))
 	grantReq2 = ownerFixture(grantReq2)
 	grantReq2.RemoteAddr = "127.0.0.1:12345"
@@ -799,7 +760,6 @@ func TestRoutePolicy_PrivacyScreenAuthAndSafetyAutoDisable(t *testing.T) {
 		t.Fatal("privacy screen remained enabled after last controller lost control")
 	}
 
-	// 7. SAFETY: Closing the room (DELETE /api/rooms/{id}) MUST auto-disable privacy screen.
 	if _, err := srv.privacy.SetEnabled(true); err != nil {
 		t.Fatalf("re-enable privacy before room close: %v", err)
 	}
@@ -814,7 +774,6 @@ func TestRoutePolicy_PrivacyScreenAuthAndSafetyAutoDisable(t *testing.T) {
 		t.Fatal("privacy screen remained enabled after closing room")
 	}
 
-	// 8. Unsupported host returns 501 on POST /api/system/privacy-screen.
 	unsupSrv := newRoutePolicyServer(t, ServerConfig{
 		Privacy: privacy.NewManagerWithDriver(&stubPrivacyDriver{
 			supported: false,
@@ -848,12 +807,10 @@ func TestRoutePolicy_DirectNetworkPassphraseAndRevokeSessions(t *testing.T) {
 		return rec
 	}
 
-	// Invalid passphrases rejected with 400.
 	assertJSONError(t, "short passphrase", postDirect(`{"passphrase":"abc"}`), http.StatusBadRequest, "invalid_passphrase")
 	assertJSONError(t, "whitespace passphrase", postDirect(`{"passphrase":"    "}`), http.StatusBadRequest, "invalid_passphrase")
 	assertJSONError(t, "conflicting passphrase ops", postDirect(`{"passphrase":"validpass","clear_passphrase":true}`), http.StatusBadRequest, "invalid_request")
 
-	// Create a Direct Network room and verify passphrase set closes it and updates status.
 	room1, err := srv.manager.CreateRoom(protocol.CreateRoomRequest{Mode: protocol.RoomModeDirectNetwork})
 	if err != nil {
 		t.Fatalf("CreateRoom #1: %v", err)
@@ -870,7 +827,6 @@ func TestRoutePolicy_DirectNetworkPassphraseAndRevokeSessions(t *testing.T) {
 		t.Fatal("setting passphrase must close existing Direct Network rooms")
 	}
 
-	// Revoke sessions closes Direct Network rooms while keeping share URL intact.
 	room2, err := srv.manager.CreateRoom(protocol.CreateRoomRequest{Mode: protocol.RoomModeDirectNetwork})
 	if err != nil {
 		t.Fatalf("CreateRoom #2: %v", err)
@@ -887,7 +843,6 @@ func TestRoutePolicy_DirectNetworkPassphraseAndRevokeSessions(t *testing.T) {
 		t.Fatal("revoke_sessions must close existing Direct Network rooms")
 	}
 
-	// Update revoke_on_disable and clear_passphrase.
 	room3, err := srv.manager.CreateRoom(protocol.CreateRoomRequest{Mode: protocol.RoomModeDirectNetwork})
 	if err != nil {
 		t.Fatalf("CreateRoom #3: %v", err)
@@ -901,5 +856,48 @@ func TestRoutePolicy_DirectNetworkPassphraseAndRevokeSessions(t *testing.T) {
 	}
 	if r3, err := srv.manager.GetRoom(room3.ID); err != nil || !r3.Closed {
 		t.Fatal("clear_passphrase must close existing Direct Network rooms")
+	}
+}
+
+func TestRoutePolicy_GuestSafeRouteClassification(t *testing.T) {
+	srv := newRoutePolicyServer(t, ServerConfig{})
+	hostOnly := []policyRoute{
+		{http.MethodGet, "/api/wake/targets", ""},
+		{http.MethodPost, "/api/wake", ""},
+		{http.MethodGet, "/api/lan", ""},
+		{http.MethodGet, "/api/local/input/ws", ""},
+		{http.MethodGet, "/api/local/clipboard/read", ""},
+		{http.MethodPost, "/api/system/open-settings", ""},
+		{http.MethodPost, "/api/system/open-url", ""},
+		{http.MethodGet, "/api/system/secure-desktop", ""},
+		{http.MethodGet, "/api/network/direct", ""},
+		{http.MethodGet, "/api/rooms", ""},
+		{http.MethodPost, "/api/rooms", ""},
+		{http.MethodPost, "/api/rooms/rm_1/approve", ""},
+		{http.MethodPost, "/api/rooms/rm_1/revoke", ""},
+		{http.MethodPost, "/api/direct-remote-access", ""},
+	}
+	for _, rt := range hostOnly {
+		req := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, nil)
+		if srv.isGuestSafeRoute(req) {
+			t.Errorf("isGuestSafeRoute(%s %s) = true, want false", rt.method, rt.path)
+		}
+	}
+
+	guestSafe := []policyRoute{
+		{http.MethodGet, "/api/health", ""},
+		{http.MethodGet, "/api/ice", ""},
+		{http.MethodPost, "/api/rooms/join-by-pin", ""},
+		{http.MethodPost, "/api/rooms/rm_1/join", ""},
+		{http.MethodGet, "/api/rooms/rm_1/ws", ""},
+		{http.MethodPost, "/api/b2b/rooms", ""},
+		{http.MethodGet, "/api/system/privacy-screen", ""},
+		{http.MethodPost, "/api/system/privacy-screen", ""},
+	}
+	for _, rt := range guestSafe {
+		req := httptest.NewRequest(rt.method, "http://127.0.0.1:7443"+rt.path, nil)
+		if !srv.isGuestSafeRoute(req) {
+			t.Errorf("isGuestSafeRoute(%s %s) = false, want true", rt.method, rt.path)
+		}
 	}
 }

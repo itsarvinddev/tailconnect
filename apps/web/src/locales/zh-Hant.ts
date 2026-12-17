@@ -145,7 +145,6 @@ export const zhHant: LocaleDict = {
   'call.nativeHint': '原生擷取會略過已透過瀏覽器分享的房間。',
   'call.left': '左',
   'call.right': '右',
-  // Also used by invited viewers, before the host tools load.
   'host.ready': '就緒',
   'host.openSettings': '開啟系統設定',
   'host.displayMatched': '顯示器現已與您的螢幕相符',

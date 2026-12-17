@@ -30,10 +30,10 @@ const (
 
 var winNativeFrameMagic = [4]byte{'T', 'A', 'W', 'F'}
 
-// Header bytes 6-7 carry capture to encoder output in units of 100
-// microseconds, saturating at about 6.5 seconds. A helper that predates the
-// field leaves them zero, which reads as unknown.
-const winNativeLatencyUnit = 100 * time.Microsecond
+const (
+	winNativeLatencyUnit          = 100 * time.Microsecond
+	winNativeDefaultFrameDuration = 16667 * time.Microsecond
+)
 
 func winNativeLatencyUnits(d time.Duration) uint16 {
 	if d <= 0 {
@@ -42,15 +42,13 @@ func winNativeLatencyUnits(d time.Duration) uint16 {
 	return uint16(min(max(d/winNativeLatencyUnit, 1), 0xFFFF))
 }
 
-// winNativeCaptureSpec describes a capture session launched against the
-// native Windows DXGI/MediaFoundation helper (`tailassist-win-capture.exe`).
 type winNativeCaptureSpec struct {
 	DisplayID   string
 	FPS         int
 	BitrateKbps int
 	MaxWidth    int
 	MaxHeight   int
-	Codec       string // "h264", "h265", "h265_hdr", or "av1"
+	Codec       string
 	HDR         bool
 	Chroma444   bool
 	ShowCursor  bool
@@ -102,8 +100,6 @@ func buildWinNativeCaptureArgs(spec winNativeCaptureSpec) []string {
 	return args
 }
 
-// encodeWinNativeFrame writes a 16-byte big-endian TAWF header followed by raw
-// Annex-B payload bytes. Used by tests and protocol tooling.
 func encodeWinNativeFrame(w io.Writer, frame VideoFrame) error {
 	if len(frame.Data) == 0 || len(frame.Data) > maxWinNativeFrameSize {
 		return fmt.Errorf("invalid native frame size: %d", len(frame.Data))
@@ -131,7 +127,7 @@ func encodeWinNativeFrame(w io.Writer, frame VideoFrame) error {
 	}
 	durUs := uint32(frame.Duration / time.Microsecond)
 	if durUs == 0 {
-		durUs = 16667
+		durUs = uint32(winNativeDefaultFrameDuration / time.Microsecond)
 	}
 	var hdr [winNativeHeaderSize]byte
 	copy(hdr[0:4], winNativeFrameMagic[:])
@@ -147,7 +143,6 @@ func encodeWinNativeFrame(w io.Writer, frame VideoFrame) error {
 	return err
 }
 
-// decodeWinNativeFrame reads one bounded TAWF length-prefixed Annex-B frame.
 func decodeWinNativeFrame(r io.Reader, displayID string) (VideoFrame, error) {
 	var hdr [winNativeHeaderSize]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
@@ -180,7 +175,7 @@ func decodeWinNativeFrame(r io.Reader, displayID string) (VideoFrame, error) {
 	}
 	dur := time.Duration(durUs) * time.Microsecond
 	if dur < time.Millisecond || dur > 500*time.Millisecond {
-		dur = 16667 * time.Microsecond
+		dur = winNativeDefaultFrameDuration
 	}
 	if (flags&winNativeFlagHDR) != 0 && codec == "h265" {
 		codec = "h265_hdr"
@@ -204,8 +199,6 @@ type winNativeControlCommand struct {
 	ShowCursor  *bool  `json:"show_cursor,omitempty"`
 }
 
-// winNativeBridgeSession manages a live subprocess speaking TAWF frames on
-// stdout and newline-delimited JSON control commands on stdin.
 type winNativeBridgeSession struct {
 	cmd       *exec.Cmd
 	stdinMu   sync.Mutex

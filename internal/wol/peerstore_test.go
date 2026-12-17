@@ -96,7 +96,6 @@ func TestPeerCacheDropsExpiredEntries(t *testing.T) {
 		t.Fatal("entry older than 180 days was kept")
 	}
 
-	// An entry that ages out while the engine is stopped is dropped at load.
 	data := fmt.Sprintf(`{"version":1,"peers":[{"id":"old","mac":"aa:bb:cc:dd:ee:03","updated_at":%q},{"id":"new","mac":"aa:bb:cc:dd:ee:04","updated_at":%q}]}`,
 		now.Add(-200*24*time.Hour).Format(time.RFC3339), now.Add(-time.Hour).Format(time.RFC3339))
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {

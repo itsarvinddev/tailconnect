@@ -46,8 +46,8 @@ func TestIsVDDMatchesOnlyMttVDD(t *testing.T) {
 		{"Generic Virtual Display Driver", `PCI\VEN_1234`, false},
 		{"IddSampleDriver", `ROOT\IDDSAMPLEDRIVER\0000`, false},
 	} {
-		if got := isVDD(tc.name, tc.id); got != tc.want {
-			t.Errorf("isVDD(%q, %q) = %v, want %v", tc.name, tc.id, got, tc.want)
+		if got := isMttVDD(tc.name, tc.id); got != tc.want {
+			t.Errorf("isMttVDD(%q, %q) = %v, want %v", tc.name, tc.id, got, tc.want)
 		}
 	}
 }
@@ -65,9 +65,6 @@ func TestNewDriverOutputRequiresExactPreservedTopology(t *testing.T) {
 }
 
 func TestAddedVDDOutputHandlesWin32GDIRenumberingViaStableKey(t *testing.T) {
-	// Real Windows 11 + MttVDD re-enumerates all IddCx virtual outputs on
-	// SETDISPLAYCOUNT, incrementing GDI names (\\.\DISPLAY7 -> \\.\DISPLAY8 + \\.\DISPLAY9)
-	// while keeping DISPLAY_DEVICE.DeviceKey stable per adapter output slot.
 	const key0 = `\Registry\Machine\System\CurrentControlSet\Control\Video\{9D7DEC58-F5BD-11F1-BC3B-ED459072E4FC}\0000`
 	const key1 = `\Registry\Machine\System\CurrentControlSet\Control\Video\{9D7DEC58-F5BD-11F1-BC3B-ED459072E4FC}\0001`
 	before := Status{Displays: []Display{
@@ -96,7 +93,6 @@ func TestAddedVDDOutputHandlesWin32GDIRenumberingViaStableKey(t *testing.T) {
 	if hasDisplayStableID(afterRemove, displayStableID(got)) {
 		t.Fatal("expected removed output stable key to be absent after restore")
 	}
-	// If the pre-existing output slot itself disappeared/changed adapter GUID, refuse.
 	foreignAfter := Status{Displays: []Display{
 		{ID: `\\.\DISPLAY8`, Virtual: true, stableKey: `\Registry\Machine\System\CurrentControlSet\Control\Video\{OTHER}\0000`},
 		{ID: `\\.\DISPLAY9`, Virtual: true, stableKey: key1},

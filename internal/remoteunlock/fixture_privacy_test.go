@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// Audit source, including the Darwin-only fixture, without formatting
-// any offending expression. Standalone cross-compiled binaries lack it.
 func TestUnlockFixturePrivacy(t *testing.T) {
 	for _, name := range []string{"full_lease_test.go", "manager_test.go", "../input/injector_darwin_test.go"} {
 		files := token.NewFileSet()

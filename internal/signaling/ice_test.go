@@ -70,7 +70,6 @@ func TestICEServersEndpointReturnsConfiguredServers(t *testing.T) {
 func TestICEServersEndpointIsGuestSafeButTokenGated(t *testing.T) {
 	srv, room := newICEServer(t, rtc.ICEConfig{STUNURLs: []string{"stun:stun.example:3478"}})
 
-	// A tailnet peer may read it (the viewer needs it), but only with a token.
 	if rec := getICE(srv, "?room="+room.ID+"&token="+room.Token); rec.Code != http.StatusOK {
 		t.Fatalf("peer with a valid room token = %d, want 200", rec.Code)
 	}

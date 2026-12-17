@@ -11,7 +11,6 @@ export interface StageDragOverlayProps {
   dropDestination: string;
   onSelectDestination: (dest: string) => void;
   onDropFiles: (e: React.DragEvent, destination?: string) => void;
-  /** Window drops are on: keep the host screen visible under the drag. */
   windowDropActive?: boolean;
   windowBadge?: WindowDropBadge | null;
   windowBadgeText?: string;
@@ -25,11 +24,6 @@ export function formatDropDestinationLabel(dest: string): string {
   return t('call.clipboard');
 }
 
-/**
- * Full-stage drag-and-drop overlay (z-40) with host vs guest awareness.
- * Displays the 3-zone destination pills (Downloads / Desktop / Clipboard) for
- * joined viewers whenever the controlled host advertises drop destinations.
- */
 export function StageDragOverlay({
   visible,
   isHost,

@@ -18,8 +18,7 @@ describe('remotePrefs', () => {
 
   afterEach(() => {
     if (origWindow === undefined) {
-      // @ts-expect-error test cleanup
-      delete globalThis.window;
+      Reflect.deleteProperty(globalThis, 'window');
     } else {
       globalThis.window = origWindow;
     }
@@ -116,24 +115,20 @@ describe('remotePrefs', () => {
     expect(resolveHDREnabled('auto', true)).toBe(true);
     expect(resolveHDREnabled('auto', false)).toBe(false);
 
-    // Legacy storage with only hdrEnabled=true loads as dynamicRange='hdr'
     const sdrStore = installMockWindow({ hdrDisplay: false });
     sdrStore.set('tailassist.stream.hdrEnabled', 'true');
     expect(loadRemoteControlPrefs().dynamicRange).toBe('hdr');
     expect(loadRemoteControlPrefs().hdrEnabled).toBe(true);
 
-    // Auto mode on SDR display resolves hdrEnabled=false
     saveDynamicRangePref('auto');
     expect(loadRemoteControlPrefs().dynamicRange).toBe('auto');
     expect(loadRemoteControlPrefs().hdrEnabled).toBe(false);
 
-    // Auto mode on HDR display resolves hdrEnabled=true
     const hdrStore = installMockWindow({ hdrDisplay: true });
     hdrStore.set('tailassist.stream.dynamicRange', 'auto');
     expect(loadRemoteControlPrefs().dynamicRange).toBe('auto');
     expect(loadRemoteControlPrefs().hdrEnabled).toBe(true);
 
-    // Explicit SDR stays false even on an HDR display
     saveDynamicRangePref('sdr');
     expect(loadRemoteControlPrefs().dynamicRange).toBe('sdr');
     expect(loadRemoteControlPrefs().hdrEnabled).toBe(false);

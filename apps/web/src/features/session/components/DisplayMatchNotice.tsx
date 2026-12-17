@@ -17,7 +17,6 @@ const STATUS_KEYS: Partial<Record<DisplayMatchResult['status'], TranslationKey>>
   failed: 'session.displayMatchFailed',
 };
 
-/** User-facing text for a host reply; null means the host never answered. */
 export function displayMatchMessage(result: DisplayMatchResult | null, t: I18n['t']): string {
   if (!result) return t('session.displayMatchNoReply');
   const key = STATUS_KEYS[result.status];
@@ -33,7 +32,6 @@ export interface DisplayMatchNoticeProps {
   onDismiss: () => void;
 }
 
-/** Result of "Match my screen", shown just above the floating dock. */
 export function DisplayMatchNotice({
   message,
   offerVirtual,

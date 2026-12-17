@@ -10,8 +10,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/updater"
 )
 
-// Installing is an explicit host action bound to the exact version reviewed in
-// the update check. Neither installation paths nor commands come from the API.
 func (s *Server) handleSystemUpdateApply(w http.ResponseWriter, r *http.Request) {
 	if host, _ := s.isHostRequest(r); !host {
 		writeError(w, http.StatusForbidden, "host_required", "only the host may install updates")
@@ -76,8 +74,6 @@ func (s *Server) handleSystemUpdateApply(w http.ResponseWriter, r *http.Request)
 		writeError(w, code, "update_install_failed", err.Error())
 		return
 	}
-	// Downloads and preflight can take minutes. A room opened in that interval
-	// cancels the still-waiting helper before any replacement is authorized.
 	shutdownSeq, ok := s.beginUpdateShutdown()
 	if !ok {
 		_ = s.updateApplier.CancelScheduled()

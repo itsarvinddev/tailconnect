@@ -10,14 +10,15 @@ import (
 	"time"
 )
 
-// ErrOggBadMagic is returned when the stream is not an Ogg bitstream.
 var ErrOggBadMagic = errors.New("ogg: invalid page magic")
 
 const (
-	oggMagic         = "OggS"
-	oggHeaderLen     = 27
-	oggFlagContinued = 0x01
-	// Bound packets spanning arbitrarily many pages, allowing for Opus tags.
+	oggMagic          = "OggS"
+	oggHeaderLen      = 27
+	oggFlagContinued  = 0x01
+	oggFlagBOS        = 0x02
+	oggFlagEOS        = 0x04
+	oggMaxLacingValue = 255
 	maxOggPacketBytes = 4 << 20
 )
 
@@ -26,24 +27,18 @@ var (
 	opusTagsPrefix = []byte("OpusTags")
 )
 
-// OggReader demuxes an Ogg bitstream into packets, joining segments that span
-// page boundaries. It is deliberately codec-agnostic: the caller decides what a
-// packet means (TailConnect forwards Opus packets straight to RTP).
 type OggReader struct {
-	br         *bufio.Reader
-	serial     uint32
-	pending    []byte
-	queue      [][]byte
-	qHead      int
-	header     [oggHeaderLen]byte
-	segments   [255]byte
-	haveSerial bool
-	// HeaderType of the most recently read page, exposed for callers that want
-	// to detect end-of-stream.
+	br             *bufio.Reader
+	serial         uint32
+	pending        []byte
+	queue          [][]byte
+	qHead          int
+	header         [oggHeaderLen]byte
+	segments       [oggMaxLacingValue]byte
+	haveSerial     bool
 	lastHeaderType byte
 }
 
-// NewOggReader wraps r and reads the first page header to validate the stream.
 func NewOggReader(r io.Reader) (*OggReader, error) {
 	o := &OggReader{br: bufio.NewReader(r)}
 	if err := o.readPage(); err != nil {
@@ -52,13 +47,10 @@ func NewOggReader(r io.Reader) (*OggReader, error) {
 	return o, nil
 }
 
-// Serial returns the bitstream serial number of the stream being read.
 func (o *OggReader) Serial() uint32 { return o.serial }
 
-// EndOfStream reports whether the last page carried the EOS flag.
-func (o *OggReader) EndOfStream() bool { return o.lastHeaderType&0x04 != 0 }
+func (o *OggReader) EndOfStream() bool { return o.lastHeaderType&oggFlagEOS != 0 }
 
-// NextPacket returns the next complete packet in the stream.
 func (o *OggReader) NextPacket() ([]byte, error) {
 	for o.qHead >= len(o.queue) {
 		o.queue = o.queue[:0]
@@ -68,7 +60,7 @@ func (o *OggReader) NextPacket() ([]byte, error) {
 		}
 	}
 	pkt := o.queue[o.qHead]
-	o.queue[o.qHead] = nil // release reference immediately for GC
+	o.queue[o.qHead] = nil
 	o.qHead++
 	if o.qHead == len(o.queue) {
 		o.queue = o.queue[:0]
@@ -111,9 +103,6 @@ func (o *OggReader) readPage() error {
 	for _, seg := range segTable {
 		total += int(seg)
 	}
-	// A page holds at most 255*255 bytes. Hand out capacity-limited views
-	// into a new page so packets stay valid after subsequent reads. Only
-	// packets crossing page boundaries need reassembly.
 	page := make([]byte, total)
 	if err := o.readPageBytes(page); err != nil {
 		return err
@@ -124,7 +113,7 @@ func (o *OggReader) readPage() error {
 		if len(o.pending)+end-start > maxOggPacketBytes {
 			return errors.New("ogg: packet exceeds safety limit")
 		}
-		if seg == 255 {
+		if seg == oggMaxLacingValue {
 			continue
 		}
 		packet := page[start:end:end]
@@ -141,8 +130,6 @@ func (o *OggReader) readPage() error {
 	return nil
 }
 
-// Once the page header has been consumed, an absent segment table or body
-// is a truncated stream even when no bytes of that field were readable.
 func (o *OggReader) readPageBytes(dst []byte) error {
 	_, err := io.ReadFull(o.br, dst)
 	if err == io.EOF {
@@ -151,13 +138,10 @@ func (o *OggReader) readPageBytes(dst []byte) error {
 	return err
 }
 
-// IsOpusHeaderPacket reports whether pkt is an OpusHead or OpusTags packet,
-// which carry setup data rather than audio and must not be forwarded as RTP.
 func IsOpusHeaderPacket(pkt []byte) bool {
 	return bytes.HasPrefix(pkt, opusHeadPrefix) || bytes.HasPrefix(pkt, opusTagsPrefix)
 }
 
-// OpusPacketDuration derives a packet's duration from its TOC byte, per RFC 6716.
 func OpusPacketDuration(pkt []byte) time.Duration {
 	if len(pkt) == 0 {
 		return 0

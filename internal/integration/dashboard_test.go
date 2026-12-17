@@ -10,8 +10,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/signaling"
 )
 
-// dashboardServer is the host handler served the way the apps serve it, so
-// owner-only actions meet the same loopback account check as in production.
 type dashboardServer struct {
 	URL string
 	srv *http.Server

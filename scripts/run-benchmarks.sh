@@ -1,14 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Runs TailConnect's full Go critical-path benchmark suite (benchstat-compatible)
-# and the headless Chromium CDP frame-budget & AudioContext profiler.
-#
-# Usage:
-#   ./scripts/run-benchmarks.sh [count] [benchtime]
-# Example:
-#   ./scripts/run-benchmarks.sh 3 500ms
-
 COUNT="${1:-1}"
 BENCHTIME="${2:-500ms}"
 OUT_DIR="${BENCH_OUT_DIR:-.bench-results}"

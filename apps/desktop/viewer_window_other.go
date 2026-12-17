@@ -12,7 +12,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/signaling"
 )
 
-// openViewerWindow opens a session viewer in a Chromium-family app window.
 func openViewerWindow(_ context.Context, url, _ string) error {
 	if strings.TrimSpace(os.Getenv("DISPLAY")) == "" && strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) == "" {
 		return signaling.ErrViewerWindowUnsupported

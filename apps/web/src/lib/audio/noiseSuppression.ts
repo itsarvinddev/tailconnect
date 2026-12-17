@@ -7,31 +7,11 @@ import {
 } from '@sapphi-red/web-noise-suppressor';
 import gtcrnWasmUrl from '@sapphi-red/web-noise-suppressor/gtcrn.wasm?url';
 import gtcrnWorkletUrl from '@sapphi-red/web-noise-suppressor/gtcrnWorklet.js?url';
-// `no-inline` keeps the 1 KB gate worklet a real file: some engines are
-// stricter about `addModule()` with data: URLs than about file URLs.
+// AudioWorklet.addModule() rejects data: URLs in some browsers, so keep this <4 KB worklet as a separate asset.
 import noiseGateWorkletUrl from '@sapphi-red/web-noise-suppressor/noiseGateWorklet.js?url&no-inline';
 import rnnoiseWasmUrl from '@sapphi-red/web-noise-suppressor/rnnoise.wasm?url';
 import rnnoiseSimdWasmUrl from '@sapphi-red/web-noise-suppressor/rnnoise_simd.wasm?url';
 import rnnoiseWorkletUrl from '@sapphi-red/web-noise-suppressor/rnnoiseWorklet.js?url';
-
-/**
- * Real-time AI noise suppression for TailConnect Meet voice streams, running
- * entirely inside the browser via Web Audio `AudioWorklet` + WebAssembly.
- *
- * Nothing leaves the device: every frame is cleaned locally before WebRTC
- * transmission (outgoing mic) or before speaker playback (optional incoming
- * peer denoising), never touching desktop/system screen-share audio.
- *
- * Modes, lightest first:
- *  - `off`           browser `noiseSuppression` only (steady hum, no AI)
- *  - `rnnoise`       RNNoise (~150 KB WASM, SIMD auto-detected) — default
- *  - `rnnoise_gate`  RNNoise plus a noise gate for faint room bleed
- *  - `gtcrn`         GTCRN (~200 KB WASM) — stronger on non-stationary noise
- *                    (automatically falls back to `rnnoise` on load failure)
- *
- * An optional `UltraNodeFactory` can also be supplied to plug in a lazy-loaded
- * DeepFilterNet3 worklet without changing WebRTC or UI plumbing.
- */
 
 export type NoiseSuppressionMode = 'off' | 'rnnoise' | 'rnnoise_gate' | 'gtcrn' | 'ultra';
 
@@ -44,10 +24,6 @@ export const NOISE_SUPPRESSION_MODES: readonly NoiseSuppressionMode[] = [
 ];
 
 export interface UltraNodeFactory {
-  /**
-   * Optional lazy-loaded high-tier worklet factory (e.g. DeepFilterNet3 WASM).
-   * When supplied, `gtcrn` mode can delegate to it or fall back to RNNoise.
-   */
   createNode: (ctx: AudioContext) => Promise<{
     node: AudioWorkletNode;
     dispose: () => void;
@@ -60,8 +36,6 @@ const DEFAULT_MODE: NoiseSuppressionMode = 'rnnoise';
 const SAMPLE_RATE = 48_000;
 const FRAME_CHANNELS = 1;
 
-// Share cached WASM binaries across outgoing mic and incoming peer denoisers
-// so toggling or joining calls never re-fetches or re-downloads WASM bytes.
 let sharedRnnoiseBinaryPromise: Promise<ArrayBuffer> | null = null;
 let sharedGtcrnBinaryPromise: Promise<ArrayBuffer> | null = null;
 
@@ -94,7 +68,6 @@ export function isNoiseSuppressionMode(value: unknown): value is NoiseSuppressio
   );
 }
 
-/** Reads the persisted outgoing mic mode, falling back to the default. */
 export function loadNoiseSuppressionMode(): NoiseSuppressionMode {
   try {
     const raw = window.localStorage.getItem(MODE_STORAGE_KEY);
@@ -107,12 +80,9 @@ export function loadNoiseSuppressionMode(): NoiseSuppressionMode {
 export function saveNoiseSuppressionMode(mode: NoiseSuppressionMode): void {
   try {
     window.localStorage.setItem(MODE_STORAGE_KEY, mode);
-  } catch {
-    // Storage can be unavailable (private mode, sandboxed iframe).
-  }
+  } catch {}
 }
 
-/** Reads whether Discord-style incoming peer voice denoising is enabled. */
 export function loadIncomingDenoiseEnabled(): boolean {
   try {
     return window.localStorage.getItem(INCOMING_STORAGE_KEY) === 'on';
@@ -124,12 +94,9 @@ export function loadIncomingDenoiseEnabled(): boolean {
 export function saveIncomingDenoiseEnabled(enabled: boolean): void {
   try {
     window.localStorage.setItem(INCOMING_STORAGE_KEY, enabled ? 'on' : 'off');
-  } catch {
-    // Ignore storage write errors.
-  }
+  } catch {}
 }
 
-/** AudioWorklet + WASM suppression needs a secure context and Web Audio support. */
 export function isNoiseSuppressionSupported(): boolean {
   return (
     typeof window !== 'undefined' &&
@@ -144,7 +111,6 @@ export interface MicPipelineOptions {
   mode?: NoiseSuppressionMode;
   deviceId?: string;
   ultraFactory?: UltraNodeFactory;
-  /** Called if DeepFilterNet3 Ultra exceeds real-time CPU load budget. */
   onOverload?: (load: number) => void;
 }
 
@@ -169,10 +135,6 @@ export class MicNoiseSuppressionPipeline {
     this.onOverload = options?.onOverload;
   }
 
-  /**
-   * Captures the microphone and returns the processed track to send over
-   * WebRTC. Must be called from a user gesture (mic toggle).
-   */
   async start(options: MicPipelineOptions = {}): Promise<MediaStreamTrack> {
     if (this.ctx) {
       await this.dispose();
@@ -186,9 +148,8 @@ export class MicNoiseSuppressionPipeline {
     }
 
     const mode = options.mode ?? loadNoiseSuppressionMode();
+    const useBrowserNoiseSuppression = mode === 'off';
 
-    // Browser noise suppression and an AI model double-filter and make voices
-    // sound underwater, so the built-in filter is only used in `off` mode.
     this.rawStream = await navigator.mediaDevices.getUserMedia({
       audio: {
         deviceId: options.deviceId ? { exact: options.deviceId } : undefined,
@@ -196,7 +157,7 @@ export class MicNoiseSuppressionPipeline {
         sampleRate: SAMPLE_RATE,
         echoCancellation: true,
         autoGainControl: true,
-        noiseSuppression: mode === 'off',
+        noiseSuppression: useBrowserNoiseSuppression,
       },
       video: false,
     });
@@ -221,11 +182,6 @@ export class MicNoiseSuppressionPipeline {
     return track;
   }
 
-  /**
-   * Rebuilds the graph for `mode` without touching the outgoing track.
-   * Automatically falls back to `rnnoise` (or bypass `off`) if a heavier model
-   * fails to initialize, and cancels stale concurrent switches safely.
-   */
   async setMode(mode: NoiseSuppressionMode): Promise<NoiseSuppressionMode> {
     const { ctx, sourceNode, destinationNode, bypassNode } = this;
     if (!ctx || !sourceNode || !destinationNode || !bypassNode) {
@@ -238,9 +194,7 @@ export class MicNoiseSuppressionPipeline {
     if (rawTrack) {
       try {
         await rawTrack.applyConstraints({ noiseSuppression: mode === 'off' });
-      } catch {
-        // Some WebViews ignore dynamic applyConstraints; the graph still applies.
-      }
+      } catch {}
     }
     if (seq !== this.switchSeq || !this.ctx) return this.mode;
 
@@ -274,7 +228,6 @@ export class MicNoiseSuppressionPipeline {
         this.mode = 'ultra';
         return this.mode;
       } catch {
-        // Ultra pack missing, offline, or failed compile — fall back smoothly to RNNoise.
         if (seq !== this.switchSeq || !this.ctx) return this.mode;
       }
     }
@@ -288,7 +241,6 @@ export class MicNoiseSuppressionPipeline {
         this.mode = 'gtcrn';
         return this.mode;
       } catch {
-        // Graceful auto-fallback to lightweight RNNoise so calls never drop.
         if (seq !== this.switchSeq || !this.ctx) return this.mode;
       }
     }
@@ -339,7 +291,6 @@ export class MicNoiseSuppressionPipeline {
     return this.destinationNode?.stream.getAudioTracks()[0] ?? null;
   }
 
-  /** Releases WASM memory, stops the microphone, and closes the AudioContext. */
   async dispose(): Promise<void> {
     this.switchSeq += 1;
     this.teardownProcessors();
@@ -374,8 +325,6 @@ export class MicNoiseSuppressionPipeline {
     await this.ensureWorklet(ctx, rnnoiseWorkletUrl);
     if (seq !== this.switchSeq || !this.ctx) return null;
 
-    // The worklet transfers the ArrayBuffer to the audio thread, so hand it a
-    // copy — otherwise toggling modes detaches the cached binary.
     const node = new RnnoiseWorkletNode(ctx, {
       wasmBinary: binary.slice(0),
       maxChannels: FRAME_CHANNELS,
@@ -412,16 +361,12 @@ export class MicNoiseSuppressionPipeline {
     for (const node of this.processorNodes) {
       try {
         node.disconnect();
-      } catch {
-        // Already disconnected.
-      }
+      } catch {}
     }
     for (const dispose of this.disposers) {
       try {
         dispose();
-      } catch {
-        // The AudioContext may already be closing.
-      }
+      } catch {}
     }
 
     this.processorNodes = [];
@@ -429,11 +374,6 @@ export class MicNoiseSuppressionPipeline {
   }
 }
 
-/**
- * Optional Discord-style local denoiser for an incoming remote Meet peer's
- * voice stream. Runs RNNoise locally on the listener's CPU and outputs a
- * cleaned `MediaStream` for `<audio>` playback without affecting system audio.
- */
 export class IncomingAudioDenoiser {
   private ctx: AudioContext | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
@@ -486,20 +426,14 @@ export class IncomingAudioDenoiser {
     this.disposed = true;
     try {
       this.sourceNode?.disconnect();
-    } catch {
-      // ignore
-    }
+    } catch {}
     try {
       this.rnnoiseNode?.disconnect();
       this.rnnoiseNode?.destroy();
-    } catch {
-      // ignore
-    }
+    } catch {}
     try {
       this.destinationNode?.disconnect();
-    } catch {
-      // ignore
-    }
+    } catch {}
     if (this.ctx && this.ctx.state !== 'closed') {
       await this.ctx.close().catch(() => {});
     }

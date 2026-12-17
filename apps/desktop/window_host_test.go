@@ -201,3 +201,31 @@ func TestParseWindowCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestParseWindowChildArgsNeverFallsThroughOnMalformedWindowFlags(t *testing.T) {
+	for _, nonChild := range [][]string{nil, {"--dev-local"}, {"--addr", "127.0.0.1:7443"}} {
+		if _, isChild, err := parseWindowChildArgs(nonChild); isChild || err != nil {
+			t.Errorf("non-child args %v = (isChild=%v, err=%v)", nonChild, isChild, err)
+		}
+	}
+	for _, valid := range [][]string{
+		windowArgs(dashboardWindow, "http://127.0.0.1:7443"),
+		windowArgs(viewerWindow, "http://localhost:7443/?viewer=1"),
+	} {
+		if _, isChild, err := parseWindowChildArgs(valid); !isChild || err != nil {
+			t.Errorf("valid child args %v = (isChild=%v, err=%v)", valid, isChild, err)
+		}
+	}
+	for _, malformed := range [][]string{
+		{"--window"},
+		{"--window=bad"},
+		{"--window=viewer"},
+		{"--window=viewer", "--window-url=https://example.org"},
+		{"--window-url=http://127.0.0.1:7443"},
+		append(windowArgs(dashboardWindow, "http://127.0.0.1:7443"), "--dev-local"),
+	} {
+		if _, isChild, err := parseWindowChildArgs(malformed); !isChild || err == nil {
+			t.Errorf("malformed child args %v = (isChild=%v, err=%v), want handled error", malformed, isChild, err)
+		}
+	}
+}

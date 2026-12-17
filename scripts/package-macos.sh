@@ -2,25 +2,9 @@
 set -Eeuo pipefail
 trap 'printf "macOS packaging failed at line %s (exit %s)\n" "$LINENO" "$?" >&2' ERR
 
-# Packages TailConnect into a native macOS TailConnect.app bundle (.app.tar.gz,
-# plus .dmg via hdiutil when run on macOS), supporting arm64, amd64, or
-# Universal 2 (arm64 + x86_64 via lipo), Developer ID hardened-runtime signing,
-# and Apple Notarization + stapling.
-#
-# Usage: scripts/package-macos.sh <version> <arch: arm64|amd64|universal> [out_dir]
-# Optional signing/notarization env vars (macOS only):
-#   TAILCONNECT_REQUIRE_SIGNING=1  Require Developer ID signing and Apple notarization.
-#   APPLE_SIGN_IDENTITY   e.g. "Developer ID Application: Your Name (TEAMID)"
-#   APPLE_NOTARY_PROFILE  Keychain profile created with `xcrun notarytool store-credentials`
-#   (or an App Store Connect API key: APPLE_API_KEY_PATH + APPLE_API_KEY_ID + APPLE_API_ISSUER,
-#    or APPLE_ID + APPLE_TEAM_ID + APPLE_APP_PASSWORD)
-#   TAILASSIST_MAC_PREBUILT_DIR  Optional cross-built Go binaries, grouped by arm64/amd64.
-#   TAILASSIST_MAC_TEST_APP=1   Native, local-only test bundle with isolated state and permissions.
 TEST_APP="${TAILASSIST_MAC_TEST_APP:-0}"
 BUNDLE_ID="dev.itsarvind.tailassist"
 if [ "$TEST_APP" = "1" ]; then
-  # The native shell enforces the test configuration. Never ship the fallback
-  # shell with a test identity and production defaults.
   if [ "$(uname -s)" != "Darwin" ] || ! command -v swiftc >/dev/null 2>&1; then
     echo "TAILASSIST_MAC_TEST_APP=1 requires macOS and swiftc for the native test shell" >&2
     exit 1
@@ -50,8 +34,6 @@ mkdir -p "$OUT_DIR"
 STAGE="$(mktemp -d "${TAILASSIST_MAC_TEMP_DIR:-${TMPDIR:-/tmp}}/tailassist-package.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 
-# Keep the archive root and native launcher names required by released
-# updaters. DMGs install the same signed bundle as TailConnect.app.
 APP_DIR="$STAGE/TailAssist.app"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
@@ -169,7 +151,6 @@ compile_swift_target() {
   fi
 }
 
-# Unlock is optional at runtime: packaging never registers or launches it.
 compile_unlock_target() {
   local native_arch="$1"
   local role="$2"
@@ -193,7 +174,7 @@ if [ "$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then
     -framework Security -framework ServiceManagement
   )
   HID_FRAMEWORKS=(-framework ApplicationServices -framework CoreGraphics -framework IOKit apps/desktop/build/darwin/app/ConsoleSession.swift)
-  # The unlock service uses a system-wide launchd label shared by installations.
+  # SMAppService daemon plist labels are machine-global, so omit LaunchDaemons from the test bundle.
   if [ "$TEST_APP" != "1" ]; then
     mkdir -p "$APP_DIR/Contents/Library/LaunchDaemons"
     cp apps/desktop/build/darwin/dev.itsarvind.tailassist.unlock.plist "$APP_DIR/Contents/Library/LaunchDaemons/"
@@ -261,8 +242,7 @@ ARCHIVE_BASE="tailconnect_${VERSION}_darwin_${ARCH}"
 ARCHIVE="$STAGE/TailConnect.app.tar.gz"
 COPYFILE_DISABLE=1 tar -C "$STAGE" -czf "$ARCHIVE" TailAssist.app LICENSE README.md
 if [ "$(uname -s)" = Darwin ] && [ "$MAC_NOTARIZE" = 1 ]; then
-  # The updater extracts this tarball without AppleDouble metadata. Verify
-  # the exported bundle carries its signature and offline ticket intact.
+  # macOS tar COPYFILE_DISABLE=1 strips AppleDouble metadata; re-extract and verify codesign and stapler tickets survive.
   mkdir "$STAGE/unpacked"
   tar -xzf "$ARCHIVE" -C "$STAGE/unpacked"
   codesign --verify --deep --strict "$STAGE/unpacked/TailAssist.app"
@@ -270,7 +250,6 @@ if [ "$(uname -s)" = Darwin ] && [ "$MAC_NOTARIZE" = 1 ]; then
 fi
 
 if [ "$(uname -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1; then
-  # Dragging the test app from the DMG must not replace a regular install.
   if [ "$TEST_APP" = "1" ]; then
     DMG_APP_NAME="TailConnect Test.app"
     DMG_VOLNAME="TailConnect Test"

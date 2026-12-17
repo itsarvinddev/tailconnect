@@ -159,7 +159,6 @@ func TestICEDefaultsAndOverrides(t *testing.T) {
 			t.Fatal("expected ForceRelay=false by default")
 		}
 
-		// An unset environment must leave the default in place.
 		unsetEnv(t, "TAILASSIST_STUN_URLS")
 		fromEnv, err := LoadFromEnv()
 		if err != nil {
@@ -222,16 +221,12 @@ func TestICEDefaultsAndOverrides(t *testing.T) {
 	})
 }
 
-// applyICEEnvForTest exercises only the ICE env overlay, so a test can assert
-// the "explicitly empty" case without LoadFromEnv's other defaults.
 func applyICEEnvForTest(cfg *Config) error {
 	t := os.Getenv("TAILASSIST_STUN_URLS")
 	cfg.STUNURLs = splitList(t)
 	return cfg.Validate()
 }
 
-// unsetEnv removes an environment variable for the duration of the test and
-// restores the previous state afterwards.
 func unsetEnv(t *testing.T, key string) {
 	t.Helper()
 	previous, existed := os.LookupEnv(key)

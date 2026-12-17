@@ -16,48 +16,20 @@ import (
 )
 
 const (
-	// localShareLossTTL is how long an RTCP loss report stays authoritative. A
-	// path that recovers keeps reporting zero, so a stale value must expire.
-	localShareLossTTL = 5 * time.Second
-	// localShareAvailableTTL is how long a forwarded bandwidth estimate counts.
-	localShareAvailableTTL = 5 * time.Second
-	// localShareDownstreamTTL is how long the room's rung stays a ceiling. The
-	// host repeats it every publisherRungRepeat while anyone is watching.
-	localShareDownstreamTTL = 3 * publisherRungRepeat
-	// localShareKickInterval limits how often feedback forces an early step.
-	localShareKickInterval = time.Second
-	// localShareStepDownHold is how long every path sample must ask for less
-	// than the encoder runs before a capture that cannot be tuned in place is
-	// restarted lower. A path often starts relayed and turns direct within
-	// seconds. The ladder's own rung cannot measure this: it holds a downgrade
-	// for its upgrade cooldown, however short the bad spell was.
-	localShareStepDownHold = 5 * time.Second
-	// localShareStepDownInterval is the least time between two capture
-	// restarts. Each one pauses the share, so a flapping link must not cause
-	// one after another.
+	localShareLossTTL          = 5 * time.Second
+	localShareAvailableTTL     = 5 * time.Second
+	localShareDownstreamTTL    = 3 * publisherRungRepeat
+	localShareKickInterval     = time.Second
+	localShareStepDownHold     = 5 * time.Second
 	localShareStepDownInterval = 30 * time.Second
 )
 
-// Live tuning support of the running capture, learned from the first attempt.
 const (
 	liveTuneUnknown = iota
 	liveTuneWorks
 	liveTuneRestartOnly
 )
 
-// localShareQuality runs the encoder ladder for a member's native screen
-// publisher. The publisher sends one stream to the room host, which forwards it
-// to the viewers. Three things bound the rung:
-//
-//   - the uplink: its round trip, its loss as the host reports it, and whether
-//     it runs through a relay;
-//   - the viewers: the room's own rung, which the host derives from every
-//     viewer's path (a relayed viewer, a slow display) and sends here, and the
-//     lowest bandwidth estimate among them;
-//   - the sharer's preset, honored the same way a viewer's is on the host.
-//
-// The lowest of the three is what the encoder runs. Nothing raises the rung
-// above a preset the sharer chose.
 type localShareQuality struct {
 	mu        sync.Mutex
 	state     rtc.AdaptiveState
@@ -72,19 +44,12 @@ type localShareQuality struct {
 	availableAt   time.Time
 	downstream    rtc.VideoProfile
 	downstreamAt  time.Time
-	// capped is true while the room's rung holds the last decision down.
-	capped bool
-	// pending marks a preset that still needs its one capture restart, which
-	// waits for the first path sample.
-	pending  bool
-	liveTune int
-	lastErr  string
+	capped        bool
+	pending       bool
+	liveTune      int
+	lastErr       string
 
-	// slowSince is when path samples started asking, without a break, for
-	// less bitrate than the encoder runs. Zero while they do not.
-	slowSince time.Time
-	// restartedAt is the last capture restart attempt, by the sharer or the
-	// ladder.
+	slowSince   time.Time
 	restartedAt time.Time
 
 	kick     chan struct{}
@@ -98,7 +63,6 @@ func newLocalShareQuality(maxFPS int) *localShareQuality {
 	return &localShareQuality{maxFPS: min(maxFPS, rtc.RefreshHz120), kick: make(chan struct{}, 1)}
 }
 
-// wakeLocked asks the quality loop for a step now instead of at the next tick.
 func (q *localShareQuality) wakeLocked(now time.Time) {
 	if now.Sub(q.lastKick) < localShareKickInterval {
 		return
@@ -110,7 +74,6 @@ func (q *localShareQuality) wakeLocked(now time.Time) {
 	}
 }
 
-// wake requests a step regardless of the feedback rate limit.
 func (q *localShareQuality) wake() {
 	select {
 	case q.kick <- struct{}{}:
@@ -118,7 +81,6 @@ func (q *localShareQuality) wake() {
 	}
 }
 
-// noteReceiverReport records the loss fraction (0-255) of one RTCP report.
 func (q *localShareQuality) noteReceiverReport(fractionLost uint8, now time.Time) {
 	q.mu.Lock()
 	q.loss, q.lossAt = float64(fractionLost)/256, now
@@ -128,24 +90,18 @@ func (q *localShareQuality) noteReceiverReport(fractionLost uint8, now time.Time
 	q.mu.Unlock()
 }
 
-// noteAvailableBitrate records the bandwidth the viewers measured, in bits per
-// second. The host forwards the lowest REMB estimate among them.
 func (q *localShareQuality) noteAvailableBitrate(bitsPerSecond float32, now time.Time) {
 	if bitsPerSecond <= 0 || bitsPerSecond > 1e10 {
 		return
 	}
 	q.mu.Lock()
 	q.availableKbps, q.availableAt = max(1, int(bitsPerSecond/1000)), now
-	// Less room than the encoder is using: do not wait for the next tick.
 	if q.appliedOK && q.availableKbps < q.applied.BitrateKbps {
 		q.wakeLocked(now)
 	}
 	q.mu.Unlock()
 }
 
-// noteDownstreamRung records the rung the host's ladder chose for the room's
-// viewers. It is a ceiling only. Unknown names are ignored, so a newer host
-// cannot break an older publisher.
 func (q *localShareQuality) noteDownstreamRung(names []string, now time.Time) bool {
 	for _, name := range names {
 		profile, ok := rtc.ProfileByName(strings.TrimSpace(name))
@@ -163,7 +119,6 @@ func (q *localShareQuality) noteDownstreamRung(names []string, now time.Time) bo
 	return false
 }
 
-// validLocalSharePreset reports whether name is "auto" (or empty) or a preset.
 func validLocalSharePreset(name string) bool {
 	norm := strings.ToLower(strings.TrimSpace(name))
 	if norm == "" || norm == "auto" {
@@ -173,8 +128,6 @@ func validLocalSharePreset(name string) bool {
 	return ok
 }
 
-// setOverride pins the ladder to a preset ("ultra", "high", ...) or returns it
-// to automatic. It reports the canonical preset in force.
 func (q *localShareQuality) setOverride(preset string, now time.Time) string {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -197,10 +150,6 @@ func (q *localShareQuality) overrideName() string {
 	return q.state.OverrideName()
 }
 
-// startProfile is the rung capture starts on, before the path is measured:
-// the ladder's starting rung, or the sharer's preset when that is lower.
-// Starting low costs a backend that tunes in place about a second; starting
-// high on one that cannot would hold a rate nothing has shown the path carries.
 func (q *localShareQuality) startProfile() rtc.VideoProfile {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -212,8 +161,6 @@ func (q *localShareQuality) startProfile() rtc.VideoProfile {
 	return start
 }
 
-// withFeedbackLocked adds what the far side reported to a path sample: the
-// host's loss reports and the viewers' bandwidth estimate, while fresh.
 func (q *localShareQuality) withFeedbackLocked(st rtc.QualityStats, now time.Time) rtc.QualityStats {
 	if !q.lossAt.IsZero() && now.Sub(q.lossAt) < localShareLossTTL {
 		st.PacketLossRatio = q.loss
@@ -224,16 +171,12 @@ func (q *localShareQuality) withFeedbackLocked(st rtc.QualityStats, now time.Tim
 	return st
 }
 
-// notePath records a path sample without stepping the ladder, so a preset
-// chosen now is bounded by the path as it is, not as it last was.
 func (q *localShareQuality) notePath(st rtc.QualityStats, now time.Time) {
 	q.mu.Lock()
 	q.last = q.withFeedbackLocked(st, now)
 	q.mu.Unlock()
 }
 
-// decide folds one path sample into the ladder and returns the rung the
-// encoder should run. apply is true while that rung is not yet on the encoder.
 func (q *localShareQuality) decide(st rtc.QualityStats, now time.Time) (profile rtc.VideoProfile, apply bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -241,15 +184,11 @@ func (q *localShareQuality) decide(st rtc.QualityStats, now time.Time) (profile 
 	first := q.last.ICEState == ""
 	q.last = st
 	if first && q.state.OverrideName() != "auto" {
-		// A preset chosen before the path was known starts at the rung this
-		// path can carry, without waiting out the ladder's change interval.
 		q.state.SetOverride(q.state.OverrideName(), now, st)
 	}
 	return q.decideLocked([]rtc.QualityStats{st}, now)
 }
 
-// decideUnmeasured is decide before a path exists: a preset is taken as asked
-// and the automatic ladder stays on its starting rung.
 func (q *localShareQuality) decideUnmeasured(now time.Time) (profile rtc.VideoProfile, apply bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -266,10 +205,8 @@ func (q *localShareQuality) decideLocked(stats []rtc.QualityStats, now time.Time
 			profile, q.capped = lowered, true
 		}
 	}
-	// The sharer chose the capture rate; the ladder may only go below it.
 	profile.TargetFPS = min(profile.TargetFPS, q.maxFPS)
 
-	// Whether this sample, on its own, asks for less than the encoder runs.
 	slow := false
 	if q.appliedOK && len(stats) > 0 && profile.BitrateKbps < q.applied.BitrateKbps {
 		target := rtc.SelectVideoProfileForRefresh(stats[0], refreshHz)
@@ -286,11 +223,6 @@ func (q *localShareQuality) decideLocked(stats []rtc.QualityStats, now time.Time
 	return profile, !q.appliedOK || q.applied != profile
 }
 
-// stepDownDue reports whether a capture that can only change settings by
-// restarting should now be restarted on a lower rung: every path sample for
-// localShareStepDownHold asked for less bitrate than the encoder runs, and no
-// restart happened in the last localShareStepDownInterval. It never allows a
-// step up.
 func (q *localShareQuality) stepDownDue(now time.Time) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -298,7 +230,6 @@ func (q *localShareQuality) stepDownDue(now time.Time) bool {
 		(q.restartedAt.IsZero() || now.Sub(q.restartedAt) >= localShareStepDownInterval)
 }
 
-// noteRestart records a capture restart attempt, successful or not.
 func (q *localShareQuality) noteRestart(now time.Time) {
 	q.mu.Lock()
 	q.restartedAt = now
@@ -306,7 +237,6 @@ func (q *localShareQuality) noteRestart(now time.Time) {
 	q.mu.Unlock()
 }
 
-// markApplied records the rung now on the encoder.
 func (q *localShareQuality) markApplied(profile rtc.VideoProfile) {
 	q.mu.Lock()
 	q.applied, q.appliedOK = profile, true
@@ -321,8 +251,6 @@ func (q *localShareQuality) setPending(pending bool) {
 	q.mu.Unlock()
 }
 
-// takePending reports whether a preset still awaits its restart, and clears
-// the mark: the restart is attempted once, whatever its outcome.
 func (q *localShareQuality) takePending() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -371,25 +299,18 @@ func (q *localShareQuality) snapshot() localShareQualitySnapshot {
 		err:      q.lastErr,
 		path:     q.last,
 	}
-	// What the encoder runs is the truth: a preset is bounded exactly while
-	// the encoder is on another rung, whatever the ladder would like.
 	if preset, _, ok := rtc.LookupVideoProfile(snap.override); ok && q.appliedOK {
 		snap.bounded = q.applied.Name != preset.Name
 	}
 	return snap
 }
 
-// relayed reports whether the last sampled path ran through a relay.
 func (q *localShareQuality) relayed() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return q.last.RelayedViaDERP
 }
 
-// publisherPathStats reads the publisher's active path from a Pion stats
-// report. ok is false until a candidate pair has been nominated. The measured
-// send rate is deliberately left out: a quiet desktop sends little, and that
-// must not read as a congested link.
 func publisherPathStats(report webrtc.StatsReport) (st rtc.QualityStats, ok bool) {
 	for _, entry := range report {
 		pair, isPair := entry.(webrtc.ICECandidatePairStats)
@@ -426,9 +347,6 @@ func publisherPathStats(report webrtc.StatsReport) (st rtc.QualityStats, ok bool
 	return st, true
 }
 
-// tuneLiveCapture retunes a running capture in place. It never restarts one:
-// a restart freezes the share, so only the sharer's choice or a step down may
-// cost that (see applyLocalShareQuality).
 func tuneLiveCapture(capturer capture.Capturer, profile rtc.VideoProfile) bool {
 	if rt, ok := capturer.(capture.ResolutionTuner); ok {
 		if rt.TuneWithResolution(profile.TargetFPS, profile.BitrateKbps, profile.MaxWidth, profile.MaxHeight) == nil {
@@ -441,7 +359,6 @@ func tuneLiveCapture(capturer capture.Capturer, profile rtc.VideoProfile) bool {
 	return false
 }
 
-// localShareQualityError is a preset that could not be put on the encoder.
 type localShareQualityError struct {
 	status int
 	code   string
@@ -450,20 +367,8 @@ type localShareQualityError struct {
 
 func (e *localShareQualityError) Error() string { return e.msg }
 
-// applyLocalShareQuality runs one ladder step for the member publisher and
-// puts the result on the encoder.
-//
-// A backend that tunes in place follows every step. One that can only change
-// settings by restarting (X11 ffmpeg, the Windows ffmpeg fallback) is restarted
-// for the sharer's own choice, once per choice, and otherwise only to go down:
-// when the ladder has wanted less bitrate for localShareStepDownHold, and at
-// most once every localShareStepDownInterval. Without that, a link slower than
-// the starting rung would queue video until no frame arrived whole. Automatic
-// steps never go back up, so a flapping link cannot freeze the share over and
-// over; a preset raises it again.
-//
-// The caller holds localShareOpMu.
-func (s *Server) applyLocalShareQuality(pub *localScreenPublisher, now time.Time, manual bool) error {
+func (op *localShareOp) applyLocalShareQuality(pub *localScreenPublisher, now time.Time, manual bool) error {
+	s := op.s
 	q := pub.quality
 	if q == nil || s.capturer == nil {
 		return nil
@@ -501,30 +406,21 @@ func (s *Server) applyLocalShareQuality(pub *localScreenPublisher, now time.Time
 		}
 	}
 	if !havePath {
-		// Restarting now could pin a rate the path turns out not to carry,
-		// with no cheap way back. The first path sample applies the choice.
 		q.setPending(true)
 		return nil
 	}
 	q.setPending(false)
 	q.noteRestart(now)
-	return s.restartLocalShareCapture(pub, profile)
+	return op.restartLocalShareCapture(pub, profile)
 }
 
-// captureRestartAsksForSource reports whether restarting capture may ask the
-// sharer to pick the screen again, as the Wayland portal does.
 func (s *Server) captureRestartAsksForSource() bool {
 	caps, ok := s.cachedCaptureCapabilities(context.Background())
 	return ok && caps.DisplayServer == "wayland"
 }
 
-// restartLocalShareCapture puts profile on a backend that cannot be retuned in
-// place by restarting capture with the share's own options and callbacks, so
-// frames keep flowing into the same tracks. A failed start falls back to the
-// previous settings; if those fail too the share is over and is stopped.
-//
-// The caller holds localShareOpMu.
-func (s *Server) restartLocalShareCapture(pub *localScreenPublisher, profile rtc.VideoProfile) error {
+func (op *localShareOp) restartLocalShareCapture(pub *localScreenPublisher, profile rtc.VideoProfile) error {
+	s := op.s
 	prev := pub.captureOpts
 	if prev.OnVideoFrame == nil {
 		return &localShareQualityError{http.StatusConflict, "quality_not_applied",
@@ -556,8 +452,6 @@ func (s *Server) restartLocalShareCapture(pub *localScreenPublisher, profile rtc
 				fmt.Sprintf("screen capture could not be restarted and the share was stopped: %v", rollbackErr)}
 		}
 	}
-	// A stop that does not take localShareOpMu (shutdown, display recovery)
-	// may have ended the share while capture was restarting.
 	if !s.currentLocalShare(pub) || pub.ctx.Err() != nil {
 		if capture.HasSession(s.capturer) {
 			_ = s.capturer.Stop()
@@ -579,13 +473,11 @@ func (s *Server) currentLocalShare(pub *localScreenPublisher) bool {
 	return s.localShare == pub
 }
 
-// evaluateLocalShareQuality runs one automatic ladder step for the member
-// publisher. The caller holds localShareOpMu.
-func (s *Server) evaluateLocalShareQuality(pub *localScreenPublisher, now time.Time) {
+func (op *localShareOp) evaluateLocalShareQuality(pub *localScreenPublisher, now time.Time) {
 	if pub.quality == nil {
 		return
 	}
-	if err := s.applyLocalShareQuality(pub, now, false); err != nil {
+	if err := op.applyLocalShareQuality(pub, now, false); err != nil {
 		pub.quality.noteError(err.Error())
 	}
 }
@@ -600,15 +492,13 @@ func (s *Server) runLocalShareQuality(pub *localScreenPublisher) {
 			return
 		case now = <-ticker.C:
 		case <-pub.quality.kick:
-			// Feedback that cannot wait for the tick: loss, a lower
-			// bandwidth estimate, a lower room rung, a new connection.
 			now = time.Now()
 		}
-		s.localShareOpMu.Lock()
-		if pub.ctx.Err() == nil {
-			s.evaluateLocalShareQuality(pub, now)
-		}
-		s.localShareOpMu.Unlock()
+		s.withLocalShareOp(func(op *localShareOp) {
+			if pub.ctx.Err() == nil {
+				op.evaluateLocalShareQuality(pub, now)
+			}
+		})
 	}
 }
 
@@ -617,13 +507,6 @@ type localShareQualityRequest struct {
 	Quality string `json:"quality"`
 }
 
-// handleLocalShareQuality lets the person sharing pick the preset for their own
-// share ("auto", "ultra", "high", "fast", "balanced", "saver", "low", "clarity").
-//
-// 200 means the choice is in force: on the encoder, or (quality_pending) kept
-// for the moment the connection is measured. A choice that cannot be applied is
-// refused with an error and the previous one stays, so the reported preset
-// never differs from what the encoder was asked to run.
 func (s *Server) handleLocalShareQuality(w http.ResponseWriter, r *http.Request) {
 	if !requireLoopbackLocal(w, r) {
 		return
@@ -637,33 +520,33 @@ func (s *Server) handleLocalShareQuality(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid_quality", "unknown quality preset")
 		return
 	}
-	s.localShareOpMu.Lock()
-	defer s.localShareOpMu.Unlock()
-	s.localShareMu.Lock()
-	pub := s.localShare
-	s.localShareMu.Unlock()
-	if pub == nil || pub.quality == nil || !req.matches(pub) {
-		writeError(w, http.StatusConflict, "share_inactive", "no screen share is active")
-		return
-	}
-	now := time.Now()
-	previous := pub.quality.overrideName()
-	if pub.path != nil {
-		if st, ok := pub.path(); ok {
-			pub.quality.notePath(st, now)
+	s.withLocalShareOp(func(op *localShareOp) {
+		s.localShareMu.Lock()
+		pub := s.localShare
+		s.localShareMu.Unlock()
+		if pub == nil || pub.quality == nil || !req.matches(pub) {
+			writeError(w, http.StatusConflict, "share_inactive", "no screen share is active")
+			return
 		}
-	}
-	pub.quality.setOverride(req.Quality, now)
-	if err := s.applyLocalShareQuality(pub, now, true); err != nil {
-		pub.quality.setOverride(previous, now)
-		pub.quality.noteError(err.Error())
-		var qErr *localShareQualityError
-		if errors.As(err, &qErr) {
-			writeError(w, qErr.status, qErr.code, qErr.msg)
-		} else {
-			writeError(w, http.StatusInternalServerError, "quality_not_applied", err.Error())
+		now := time.Now()
+		previous := pub.quality.overrideName()
+		if pub.path != nil {
+			if st, ok := pub.path(); ok {
+				pub.quality.notePath(st, now)
+			}
 		}
-		return
-	}
-	writeJSON(w, http.StatusOK, s.buildLocalShareStatus(r.Context()))
+		pub.quality.setOverride(req.Quality, now)
+		if err := op.applyLocalShareQuality(pub, now, true); err != nil {
+			pub.quality.setOverride(previous, now)
+			pub.quality.noteError(err.Error())
+			var qErr *localShareQualityError
+			if errors.As(err, &qErr) {
+				writeError(w, qErr.status, qErr.code, qErr.msg)
+			} else {
+				writeError(w, http.StatusInternalServerError, "quality_not_applied", err.Error())
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, s.buildLocalShareStatus(r.Context()))
+	})
 }

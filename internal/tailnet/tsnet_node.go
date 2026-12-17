@@ -20,7 +20,6 @@ import (
 	"tailscale.com/tsnet"
 )
 
-// TsnetConfig configures the production embedded tailscale.com/tsnet node.
 type TsnetConfig struct {
 	Hostname   string
 	StateDir   string
@@ -28,13 +27,9 @@ type TsnetConfig struct {
 	ControlURL string
 	Ephemeral  bool
 	Logger     *slog.Logger
-	// OnReady is invoked once (asynchronously) when BackendState transitions to Running.
-	OnReady func(NodeStatus)
+	OnReady    func(NodeStatus)
 }
 
-// TsnetNode is the production Node implementation backed by embedded tsnet.
-// Start() is non-blocking so the local Host Dashboard stays reachable during
-// interactive zero-CLI SSO login (NeedsLogin -> AuthURL -> Running).
 type TsnetNode struct {
 	cfg TsnetConfig
 
@@ -67,7 +62,6 @@ type TsnetNode struct {
 	wg          sync.WaitGroup
 }
 
-// NewTsnetNode constructs an embedded Tailscale node ready to Start().
 func NewTsnetNode(cfg TsnetConfig) (*TsnetNode, error) {
 	if strings.TrimSpace(cfg.Hostname) == "" {
 		return nil, errors.New("tsnet hostname is required")
@@ -82,9 +76,6 @@ func NewTsnetNode(cfg TsnetConfig) (*TsnetNode, error) {
 	}, nil
 }
 
-// Start initializes the embedded tsnet.Server and begins watching the IPN bus
-// for SSO login URLs, readiness transitions, capability updates, and peers.
-// It returns quickly without blocking on interactive SSO login.
 func (n *TsnetNode) Start(ctx context.Context) error {
 	n.mu.Lock()
 	if n.closed {
@@ -111,7 +102,8 @@ func (n *TsnetNode) Start(ctx context.Context) error {
 				n.cfg.Logger.Info("tsnet", "msg", fmt.Sprintf(format, args...))
 			}
 		},
-		Logf: func(string, ...any) {}, // Keep verbose wireguard/magicsock logs quiet by default
+		// tsnet.Server leaves nil Logf defaulting to log.Printf and flooding stderr with verbose WireGuard/magicsock logs.
+		Logf: func(string, ...any) {},
 	}
 
 	if err := srv.Start(); err != nil {
@@ -139,7 +131,6 @@ func (n *TsnetNode) Start(ctx context.Context) error {
 	go n.watchIPNLoop(watchCtx, lc)
 	go n.refreshStatusLoop(watchCtx, lc)
 
-	// Trigger an initial non-blocking status snapshot.
 	initCtx, initCancel := context.WithTimeout(ctx, 2*time.Second)
 	defer initCancel()
 	if st, err := lc.Status(initCtx); err == nil && st != nil {
@@ -148,8 +139,6 @@ func (n *TsnetNode) Start(ctx context.Context) error {
 	return nil
 }
 
-// WaitReady blocks until the embedded tsnet node enters BackendState "Running"
-// or ctx is canceled.
 func (n *TsnetNode) WaitReady(ctx context.Context) error {
 	select {
 	case <-n.readyCh:
@@ -159,14 +148,12 @@ func (n *TsnetNode) WaitReady(ctx context.Context) error {
 	}
 }
 
-// SetLoopbackProxyAddr records the local 127.0.0.1 DNS-bypass proxy address on Status().
 func (n *TsnetNode) SetLoopbackProxyAddr(addr string) {
 	n.mu.Lock()
 	n.loopbackProxyAddr = addr
 	n.mu.Unlock()
 }
 
-// Close shuts down active listeners, IPN watchers, and the embedded tsnet.Server.
 func (n *TsnetNode) Close() error {
 	n.mu.Lock()
 	if n.closed {
@@ -225,7 +212,6 @@ func (n *TsnetNode) Close() error {
 	return errors.Join(errs...)
 }
 
-// ListenTLS opens a Tailscale MagicDNS HTTPS listener on the private tailnet.
 func (n *TsnetNode) ListenTLS(cfg TLSConfig) (net.Listener, error) {
 	n.mu.RLock()
 	srv := n.srv
@@ -249,8 +235,7 @@ func (n *TsnetNode) ListenTLS(cfg TLSConfig) (net.Listener, error) {
 	if caps.HTTPSEnabled {
 		ln, err = srv.ListenTLS("tcp", addr)
 		if err == nil && magicDNS != "" {
-			// Pre-warm the Let's Encrypt certificate asynchronously so the very
-			// first incoming peer TLS handshake does not hit an ACME cold-start EOF.
+			// ListenTLS issues Let's Encrypt certs lazily on the first handshake, so warm CertPair asynchronously to avoid cold-start handshake EOFs.
 			go func(domain string) {
 				lc, lcErr := srv.LocalClient()
 				if lcErr != nil || lc == nil {
@@ -262,7 +247,6 @@ func (n *TsnetNode) ListenTLS(cfg TLSConfig) (net.Listener, error) {
 			}(magicDNS)
 		}
 	} else {
-		// Fall back to plain TCP over WireGuard if HTTPS certificates are not yet enabled in Tailscale DNS.
 		if addr == ":443" {
 			addr = ":80"
 		}
@@ -279,10 +263,6 @@ func (n *TsnetNode) ListenTLS(cfg TLSConfig) (net.Listener, error) {
 	return ln, nil
 }
 
-// ListenPlain opens a WireGuard-only plain HTTP listener (e.g. :80) on the
-// private tailnet so peers whose OS/browser DNS hijacks *.ts.net (NextDNS,
-// Chrome Secure DNS) can connect directly by Tailscale IP (http://100.x.y.z)
-// while remaining 100% WireGuard-encrypted and WhoIs-authenticated.
 func (n *TsnetNode) ListenPlain(addr string) (net.Listener, error) {
 	n.mu.RLock()
 	srv := n.srv
@@ -302,7 +282,6 @@ func (n *TsnetNode) ListenPlain(addr string) (net.Listener, error) {
 	return ln, nil
 }
 
-// ListenFunnel opens an on-demand public Tailscale Funnel HTTPS listener for Guest Browser Meet/Support.
 func (n *TsnetNode) ListenFunnel(cfg FunnelConfig) (net.Listener, error) {
 	n.mu.Lock()
 	srv := n.srv
@@ -347,9 +326,6 @@ func (n *TsnetNode) ListenFunnel(cfg FunnelConfig) (net.Listener, error) {
 	return ln, nil
 }
 
-// ListenFunnelExtra opens a secondary Tailscale Funnel TLS listener (such as
-// :10000 for embedded TURN-over-TLS media relay) tracked alongside the primary
-// Funnel listener so StopFunnel and Close tear down both cleanly.
 func (n *TsnetNode) ListenFunnelExtra(cfg FunnelConfig) (net.Listener, error) {
 	n.mu.Lock()
 	srv := n.srv
@@ -390,7 +366,6 @@ func (n *TsnetNode) ListenFunnelExtra(cfg FunnelConfig) (net.Listener, error) {
 	return ln, nil
 }
 
-// StopFunnel closes the active on-demand Funnel listener if one is running.
 func (n *TsnetNode) StopFunnel() error {
 	n.mu.Lock()
 	ln := n.funnelListener
@@ -416,7 +391,6 @@ func (n *TsnetNode) StopFunnel() error {
 	return errors.Join(errs...)
 }
 
-// DialContext dials a peer over the embedded tsnet WireGuard/DERP network.
 func (n *TsnetNode) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	n.mu.RLock()
 	srv := n.srv
@@ -427,7 +401,6 @@ func (n *TsnetNode) DialContext(ctx context.Context, network, addr string) (net.
 	return srv.Dial(ctx, network, addr)
 }
 
-// WhoIs resolves verified Tailscale peer identity for an incoming remoteAddr.
 func (n *TsnetNode) WhoIs(ctx context.Context, remoteAddr string) (WhoIsIdentity, error) {
 	n.mu.RLock()
 	lc := n.lc
@@ -442,7 +415,6 @@ func (n *TsnetNode) WhoIs(ctx context.Context, remoteAddr string) (WhoIsIdentity
 	return ExtractWhoIs(resp), nil
 }
 
-// Peers refreshes and returns the discovered peers on this tailnet.
 func (n *TsnetNode) Peers(ctx context.Context) ([]PeerInfo, error) {
 	n.mu.RLock()
 	lc := n.lc
@@ -464,8 +436,6 @@ func (n *TsnetNode) Peers(ctx context.Context) ([]PeerInfo, error) {
 	return out, nil
 }
 
-// StartLogin initiates interactive Tailscale SSO login and returns the AuthURL
-// for the user to open in their browser (zero CLI required).
 func (n *TsnetNode) StartLogin(ctx context.Context) (string, error) {
 	n.mu.RLock()
 	lc := n.lc
@@ -487,7 +457,7 @@ func (n *TsnetNode) StartLogin(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("start interactive tailscale login: %w", err)
 	}
 
-	// Wait briefly for the IPN watcher or status poll to capture BrowseToURL.
+	// Tailscale LocalAPI StartLoginInteractive triggers SSO asynchronously without returning AuthURL, so poll Status/IPN briefly for BrowseToURL.
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
 	ticker := time.NewTicker(200 * time.Millisecond)
@@ -517,8 +487,6 @@ func (n *TsnetNode) StartLogin(ctx context.Context) (string, error) {
 	}
 }
 
-// Status returns a snapshot of the embedded tsnet node's state, capabilities,
-// SSO login URL (when NeedsLogin), and Funnel status.
 func (n *TsnetNode) Status() NodeStatus {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
@@ -692,8 +660,6 @@ func (n *TsnetNode) applyIPNStatus(st *ipnstate.Status) {
 	}
 }
 
-// ExtractCapabilities inspects an ipnstate.Status snapshot for MagicDNS,
-// HTTPS certificates, and Tailscale Funnel readiness with actionable warnings.
 func ExtractCapabilities(st *ipnstate.Status) Capabilities {
 	if st == nil {
 		return Capabilities{}
@@ -738,9 +704,7 @@ func ExtractCapabilities(st *ipnstate.Status) Capabilities {
 	}
 }
 
-// isHiddenInfrastructurePeer filters out Tailscale control/ingress relay peers
-// that appear in netmaps when Funnel or Mullvad exit nodes are active (matching
-// `tailscale status` behavior, which hides ShareeNode and Mullvad exit relays).
+// Tailscale control-plane netmaps include synthetic Funnel ingress and Mullvad exit peers (ShareeNode, funnel-ingress-node, *.mullvad.ts.net) that are not real user devices.
 func isHiddenInfrastructurePeer(p *ipnstate.PeerStatus, login string) bool {
 	if p == nil {
 		return true
@@ -764,9 +728,6 @@ func isHiddenInfrastructurePeer(p *ipnstate.PeerStatus, login string) bool {
 	return false
 }
 
-// ExtractPeers maps ipnstate.Status peer entries into sorted PeerInfo slices,
-// excluding inbound-only ShareeNode entries (such as Tailscale Funnel ingress
-// relay servers) and Mullvad exit-only relays.
 func ExtractPeers(st *ipnstate.Status) []PeerInfo {
 	if st == nil || len(st.Peer) == 0 {
 		return []PeerInfo{}
@@ -825,7 +786,6 @@ func ExtractPeers(st *ipnstate.Status) []PeerInfo {
 	return out
 }
 
-// ExtractWhoIs converts a Tailscale LocalClient.WhoIs response into WhoIsIdentity.
 func ExtractWhoIs(resp *apitype.WhoIsResponse) WhoIsIdentity {
 	if resp == nil {
 		return WhoIsIdentity{}

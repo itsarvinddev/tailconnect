@@ -12,8 +12,6 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
-// ReceivedVideoFrame is emitted with 0 ms jitter buffer as soon as K shards of
-// a video frame arrive (with optional RS FEC reconstruction already applied).
 type ReceivedVideoFrame struct {
 	FrameID         uint32
 	Codec           CodecID
@@ -26,11 +24,10 @@ type ReceivedVideoFrame struct {
 	ReceivedAt      time.Time
 }
 
-// Stats summarizes live FastStream transport and FEC recovery metrics.
 type Stats struct {
 	FramesSent       uint64
 	FramesReceived   uint64
-	FramesRecovered  uint64 // Frames saved from packet loss in 0 ms via RS FEC!
+	FramesRecovered  uint64
 	FramesDropped    uint64
 	DataPacketsSent  uint64
 	FECPacketsSent   uint64
@@ -43,28 +40,17 @@ type Stats struct {
 	BytesReceived    uint64
 }
 
-// Config configures a FastStream Peer (either host sender or desktop viewer).
 type Config struct {
-	SessionToken uint64
-	// Optional 32-byte key for ChaCha20-Poly1305 AEAD encryption.
-	// Leave nil on WireGuard-encrypted transports (tsnet / tailcat) to avoid
-	// double encryption; set a 32-byte key on plain LAN/WAN UDP.
-	AEADKey []byte
-	// MaxShardPayload defaults to DefaultMaxShardPayload (1280 bytes).
-	MaxShardPayload int
-	// MinParity sets the baseline RS parity shards per frame (default 1).
-	MinParity int
-	// OnVideoFrame is called immediately when a complete video frame arrives.
-	OnVideoFrame func(ReceivedVideoFrame)
-	// OnAudioFrame is called when an Opus audio packet arrives.
-	OnAudioFrame func(data []byte)
-	// OnInputFrame is called when a raw binary HID input frame arrives.
-	OnInputFrame func(data []byte)
-	// OnKeyframeRequest is called when the viewer could not recover a frame.
+	SessionToken      uint64
+	AEADKey           []byte
+	MaxShardPayload   int
+	MinParity         int
+	OnVideoFrame      func(ReceivedVideoFrame)
+	OnAudioFrame      func(data []byte)
+	OnInputFrame      func(data []byte)
 	OnKeyframeRequest func()
 }
 
-// Peer is a bidirectional low-latency UDP + Adaptive RS FEC media transport.
 type Peer struct {
 	conn     net.Conn
 	token    uint64
@@ -95,7 +81,6 @@ type Peer struct {
 	closed atomic.Bool
 	doneCh chan struct{}
 
-	// Atomic counters
 	framesSent      atomic.Uint64
 	framesReceived  atomic.Uint64
 	framesRecovered atomic.Uint64
@@ -111,7 +96,16 @@ type Peer struct {
 	bytesReceived   atomic.Uint64
 }
 
-const assemblerWindow = 16
+const (
+	assemblerWindow        = 16
+	txBufHeadroom          = 64
+	rxDatagramBufSize      = 65536
+	maxAudioPacketSize     = 4096
+	maxInputPacketSize     = 2048
+	keyframeReqMinInterval = 250 * time.Millisecond
+	feedbackShardThreshold = 64
+	lossPermilleScale      = 1000
+)
 
 type frameSlot struct {
 	inUse           bool
@@ -132,8 +126,6 @@ type frameSlot struct {
 	present         []bool
 }
 
-// NewPeer wraps a connected datagram net.Conn (e.g. *net.UDPConn, tsnet UDP,
-// or tailcat ConnPacketConn) as a FastStream Peer and starts its receive loop.
 func NewPeer(conn net.Conn, cfg Config) (*Peer, error) {
 	if conn == nil {
 		return nil, errors.New("faststream: nil conn")
@@ -160,7 +152,7 @@ func NewPeer(conn net.Conn, cfg Config) (*Peer, error) {
 		onAudio:  cfg.OnAudioFrame,
 		onInput:  cfg.OnInputFrame,
 		onKeyReq: cfg.OnKeyframeRequest,
-		txBuf:    make([]byte, HeaderSize+maxShard+64),
+		txBuf:    make([]byte, HeaderSize+maxShard+txBufHeadroom),
 		doneCh:   make(chan struct{}),
 	}
 	for i := range p.slots {
@@ -170,11 +162,8 @@ func NewPeer(conn net.Conn, cfg Config) (*Peer, error) {
 	return p, nil
 }
 
-// Done is closed when the peer's receive loop exits (either on Close or when
-// the underlying datagram connection closes).
 func (p *Peer) Done() <-chan struct{} { return p.doneCh }
 
-// Close shuts down the FastStream peer and its underlying datagram connection.
 func (p *Peer) Close() error {
 	if !p.closed.CompareAndSwap(false, true) {
 		return nil
@@ -184,7 +173,6 @@ func (p *Peer) Close() error {
 	return err
 }
 
-// Stats returns a point-in-time snapshot of transport & FEC counters.
 func (p *Peer) Stats() Stats {
 	return Stats{
 		FramesSent:       p.framesSent.Load(),
@@ -203,11 +191,8 @@ func (p *Peer) Stats() Stats {
 	}
 }
 
-// FEC returns the peer's adaptive FEC controller (useful for tests & BWE hooks).
 func (p *Peer) FEC() *AdaptiveFEC { return p.fec }
 
-// SendVideoFrame shards data into equal-stride datagrams, attaches adaptive
-// GF(2^8) Reed-Solomon parity shards, and transmits them immediately.
 func (p *Peer) SendVideoFrame(codec CodecID, data []byte, keyFrame, hdr, chroma444 bool, encodeLatency time.Duration) error {
 	if p.closed.Load() {
 		return net.ErrClosed
@@ -219,8 +204,6 @@ func (p *Peer) SendVideoFrame(codec CodecID, data []byte, keyFrame, hdr, chroma4
 	stride := p.maxShard
 	k := (len(data) + stride - 1) / stride
 	if k > MaxDataShards {
-		// Automatically widen shard stride for very large 4K IDRs so the whole
-		// frame still fits inside one RS block (capped by 60 KiB UDP datagram).
 		stride = (len(data) + MaxDataShards - 1) / MaxDataShards
 		k = (len(data) + stride - 1) / stride
 	}
@@ -231,8 +214,8 @@ func (p *Peer) SendVideoFrame(codec CodecID, data []byte, keyFrame, hdr, chroma4
 	p.sendMu.Lock()
 	defer p.sendMu.Unlock()
 
-	if cap(p.txBuf) < HeaderSize+stride+64 {
-		p.txBuf = make([]byte, HeaderSize+stride+64)
+	if cap(p.txBuf) < HeaderSize+stride+txBufHeadroom {
+		p.txBuf = make([]byte, HeaderSize+stride+txBufHeadroom)
 	}
 
 	dataSlices := make([][]byte, k)
@@ -301,15 +284,14 @@ func (p *Peer) SendVideoFrame(codec CodecID, data []byte, keyFrame, hdr, chroma4
 	return nil
 }
 
-// SendAudio sends one encoded Opus audio packet over the fast-path UDP socket.
 func (p *Peer) SendAudio(opus []byte) error {
-	if p.closed.Load() || len(opus) == 0 || len(opus) > 4096 {
+	if p.closed.Load() || len(opus) == 0 || len(opus) > maxAudioPacketSize {
 		return nil
 	}
 	p.sendMu.Lock()
 	defer p.sendMu.Unlock()
-	if cap(p.txBuf) < HeaderSize+len(opus)+64 {
-		p.txBuf = make([]byte, HeaderSize+len(opus)+64)
+	if cap(p.txBuf) < HeaderSize+len(opus)+txBufHeadroom {
+		p.txBuf = make([]byte, HeaderSize+len(opus)+txBufHeadroom)
 	}
 	h := PacketHeader{
 		Kind:         KindAudioOpus,
@@ -323,9 +305,8 @@ func (p *Peer) SendAudio(opus []byte) error {
 	return nil
 }
 
-// SendInput sends a compact binary HID input frame directly over UDP.
 func (p *Peer) SendInput(rawHID []byte) error {
-	if p.closed.Load() || len(rawHID) == 0 || len(rawHID) > 2048 {
+	if p.closed.Load() || len(rawHID) == 0 || len(rawHID) > maxInputPacketSize {
 		return nil
 	}
 	p.sendMu.Lock()
@@ -342,7 +323,6 @@ func (p *Peer) SendInput(rawHID []byte) error {
 	return nil
 }
 
-// SendFeedback transmits receiver loss & FEC recovery telemetry to steer AdaptiveFEC.
 func (p *Peer) SendFeedback(fb FeedbackPayload) error {
 	if p.closed.Load() {
 		return nil
@@ -359,8 +339,6 @@ func (p *Peer) SendFeedback(fb FeedbackPayload) error {
 	return p.writePacketLocked(h, body[:])
 }
 
-// SendHello sends an authenticated handshake datagram carrying this peer's
-// SessionToken so a host UDP listener or Tailcat OnUDP handler binds the flow.
 func (p *Peer) SendHello() error {
 	if p.closed.Load() {
 		return net.ErrClosed
@@ -374,7 +352,6 @@ func (p *Peer) SendHello() error {
 	return p.writePacketLocked(h, nil)
 }
 
-// RequestKeyframe notifies the host to emit an immediate IDR frame.
 func (p *Peer) RequestKeyframe() error {
 	if p.closed.Load() {
 		return nil
@@ -400,7 +377,6 @@ func (p *Peer) writePacketLocked(h PacketHeader, payload []byte) error {
 		}
 		return err
 	}
-	// AEAD envelope: 12-byte AAD prefix || 12-byte nonce || Seal(header || payload, aad=prefix)
 	nonceLen := p.aead.NonceSize()
 	plainLen := HeaderSize + len(payload)
 	need := AEADPrefixSize + nonceLen + plainLen + p.aead.Overhead()
@@ -435,7 +411,7 @@ func (p *Peer) writePacketLocked(h PacketHeader, payload []byte) error {
 
 func (p *Peer) readLoop() {
 	defer close(p.doneCh)
-	rxBuf := make([]byte, 65536)
+	rxBuf := make([]byte, rxDatagramBufSize)
 	var plainBuf []byte
 	for {
 		n, err := p.conn.Read(rxBuf)
@@ -494,7 +470,7 @@ func (p *Peer) readLoop() {
 			}
 		case KindFeedback:
 			if fb, fbErr := UnmarshalFeedback(body); fbErr == nil {
-				p.fec.ObserveLoss(float64(fb.LossPermille) / 1000.0)
+				p.fec.ObserveLoss(float64(fb.LossPermille) / lossPermilleScale)
 			}
 		case KindKeyframeReq:
 			if p.onKeyReq != nil {
@@ -519,7 +495,6 @@ func (p *Peer) handleVideoShard(h PacketHeader, payload []byte) {
 
 	p.asmMu.Lock()
 	if p.hasCompleted && int32(h.FrameID-p.lastCompleted) <= 0 {
-		// Stale shard from an already completed or superseded frame.
 		p.asmMu.Unlock()
 		return
 	}
@@ -527,9 +502,8 @@ func (p *Peer) handleVideoShard(h PacketHeader, payload []byte) {
 	slot := p.slots[slotIdx]
 	if !slot.inUse || slot.frameID != h.FrameID {
 		if slot.inUse && !slot.completed && int32(h.FrameID-slot.frameID) > 0 {
-			// Previous frame in this ring slot never reached K shards.
 			p.framesDropped.Add(1)
-			if time.Since(p.lastKeyReqAt) >= 250*time.Millisecond {
+			if time.Since(p.lastKeyReqAt) >= keyframeReqMinInterval {
 				p.lastKeyReqAt = time.Now()
 				needKeyReq = true
 			}
@@ -567,7 +541,6 @@ func (p *Peer) handleVideoShard(h PacketHeader, payload []byte) {
 			slot.stride = len(payload)
 		}
 	} else if slot.stride == 0 && slot.frameLen > 0 && k > 1 {
-		// Derive stride if only the terminal shard arrived first.
 		slot.stride = (slot.frameLen + k - 1) / k
 	}
 	if cap(slot.shards[idx]) < len(payload) {
@@ -585,14 +558,7 @@ func (p *Peer) handleVideoShard(h PacketHeader, payload []byte) {
 		stride := slot.stride
 		recovered := false
 		if slot.dataReceived < k {
-			// Zero-pad any shorter terminal shard to stride before RS recovery.
-			for i := 0; i < total; i++ {
-				if slot.present[i] && len(slot.shards[i]) < stride {
-					grown := make([]byte, stride)
-					copy(grown, slot.shards[i])
-					slot.shards[i] = grown
-				}
-			}
+			padPresentShardsToStride(slot, total, stride)
 			if err := ReconstructData(slot.shards[:total], slot.present[:total], k, par, stride); err != nil {
 				p.asmMu.Unlock()
 				return
@@ -622,15 +588,14 @@ func (p *Peer) handleVideoShard(h PacketHeader, payload []byte) {
 		p.hasCompleted = true
 		p.framesReceived.Add(1)
 
-		// Track loss ratio for periodic adaptive FEC feedback to the host.
 		p.recvSinceFb += uint32(slot.dataReceived)
 		p.expectedSinceFb += uint32(k)
-		if p.expectedSinceFb >= 64 {
+		if p.expectedSinceFb >= feedbackShardThreshold {
 			lost := uint32(0)
 			if p.expectedSinceFb > p.recvSinceFb {
 				lost = p.expectedSinceFb - p.recvSinceFb
 			}
-			permille := uint16(min((lost*1000)/p.expectedSinceFb, 1000))
+			permille := uint16(min((lost*lossPermilleScale)/p.expectedSinceFb, lossPermilleScale))
 			fb := FeedbackPayload{
 				LastFrameID:  h.FrameID,
 				LossPermille: permille,
@@ -664,5 +629,15 @@ func (p *Peer) handleVideoShard(h PacketHeader, payload []byte) {
 	}
 	if completed != nil && p.onVideo != nil {
 		p.onVideo(*completed)
+	}
+}
+
+func padPresentShardsToStride(slot *frameSlot, total, stride int) {
+	for i := 0; i < total; i++ {
+		if slot.present[i] && len(slot.shards[i]) < stride {
+			grown := make([]byte, stride)
+			copy(grown, slot.shards[i])
+			slot.shards[i] = grown
+		}
 	}
 }

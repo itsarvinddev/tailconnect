@@ -11,9 +11,6 @@ import { useSettingsData } from '../ui/useSettingsData';
 
 const TAILCAT_ADDR_RE = /^tc[A-Za-z0-9_-]{20,}$/;
 
-/**
- * Validates a Tailcat share address (`tc...` URL-safe base64 CBOR blob).
- */
 export function validateTailcatAddress(raw: string): {
   valid: boolean;
   value: string;
@@ -26,9 +23,7 @@ export function validateTailcatAddress(raw: string): {
 }
 
 export interface TailcatSectionProps {
-  /** Use a flat group inside the network tools dialog. */
   embedded?: boolean;
-  /** Optional in-app connect callback (launches straight inside the current TailConnect window). */
   onConnectInApp?: (
     address: string,
     opts?: { pin?: string; roomId?: string; token?: string; label?: string },

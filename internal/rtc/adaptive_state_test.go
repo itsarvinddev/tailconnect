@@ -39,7 +39,6 @@ func TestAdaptiveStateHoldsUpgradesUntilStable(t *testing.T) {
 	var state AdaptiveState
 	now := time.Now()
 
-	// Start constrained, then let the link recover.
 	state.Decide([]QualityStats{stats(300, 0.1, false, 500)}, now)
 	if state.Current().Name != ProfileStaticClarity.Name {
 		t.Fatalf("expected to start at the lowest rung, got %s", state.Current().Name)
@@ -47,12 +46,10 @@ func TestAdaptiveStateHoldsUpgradesUntilStable(t *testing.T) {
 
 	clean := []QualityStats{stats(10, 0, false, 12000)}
 
-	// Immediately after a change the ladder is rate limited.
 	if d := state.Decide(clean, now.Add(time.Second)); d.Changed {
 		t.Fatalf("expected rate limiting right after a change, got %+v", d)
 	}
 
-	// A clean link must hold before climbing.
 	holdStart := now.Add(3 * time.Second)
 	if d := state.Decide(clean, holdStart); d.Changed {
 		t.Fatalf("upgrade must not apply immediately, got %+v", d)
@@ -136,7 +133,6 @@ func TestAdaptiveStateManualOverrideAndResumeAuto(t *testing.T) {
 	var state AdaptiveState
 	now := time.Now()
 
-	// Pin to low bandwidth even on a clean direct link.
 	dec, name := state.SetOverride("low", now)
 	if !dec.Changed || name != "low" || dec.Profile.Name != Profile720p15.Name {
 		t.Fatalf("expected manual override to 720p_15, got dec=%+v name=%q", dec, name)
@@ -145,19 +141,16 @@ func TestAdaptiveStateManualOverrideAndResumeAuto(t *testing.T) {
 		t.Fatalf("expected manual override to hold steady, got %+v", d)
 	}
 
-	// Pin to Ultra 120fps profile.
 	dec, name = state.SetOverride("ultra", now.Add(90*time.Second))
 	if !dec.Changed || name != "ultra" || dec.Profile.Name != ProfileUltra120.Name || dec.Profile.TargetFPS != 120 {
 		t.Fatalf("expected manual override to ultra_120 (120fps), got dec=%+v name=%q", dec, name)
 	}
 
-	// Pin to high crisp profile.
 	dec, name = state.SetOverride("high", now.Add(2*time.Minute))
 	if !dec.Changed || name != "high" || dec.Profile.Name != Profile4K60.Name {
 		t.Fatalf("expected manual override to 4k_60, got dec=%+v name=%q", dec, name)
 	}
 
-	// Resume auto -> poor link immediately downgrades via normal ladder.
 	_, name = state.SetOverride("auto", now.Add(3*time.Minute))
 	if name != "auto" {
 		t.Fatalf("expected auto override cleared, got %q", name)
@@ -171,9 +164,6 @@ func TestIdleStaticScreenDoesNotFalseDowngradeLAN(t *testing.T) {
 	var state AdaptiveState
 	now := time.Now()
 
-	// Clean LAN link with low actual SendBitrateKbps (static desktop) and
-	// BitrateKbps == 0 (no BWE cap) must hold the top 60fps rung instead of
-	// falsely downgrading to 720p15 every time the screen pauses.
 	idleLAN := QualityStats{
 		PeerID:          "p_viewer",
 		RTTMillis:       3,

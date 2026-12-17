@@ -2,7 +2,6 @@ package protocol
 
 import "time"
 
-// TailnetCapabilities reports MagicDNS, HTTPS, and Funnel readiness on the host's tailnet.
 type TailnetCapabilities struct {
 	MagicDNSEnabled bool     `json:"magic_dns_enabled"`
 	HTTPSEnabled    bool     `json:"https_enabled"`
@@ -11,7 +10,6 @@ type TailnetCapabilities struct {
 	Warnings        []string `json:"warnings,omitempty"`
 }
 
-// TailnetStatusResponse is returned by GET /api/tailnet/status.
 type TailnetStatusResponse struct {
 	Mode              string              `json:"mode"`
 	Hostname          string              `json:"hostname"`
@@ -32,7 +30,6 @@ type TailnetStatusResponse struct {
 	OnlinePeerCount   int                 `json:"online_peer_count"`
 }
 
-// TailnetPeer represents a discovered peer on the user's tailnet.
 type TailnetPeer struct {
 	ID               string    `json:"id"`
 	HostName         string    `json:"hostname"`
@@ -53,32 +50,27 @@ type TailnetPeer struct {
 	LastSeen         time.Time `json:"last_seen,omitempty"`
 }
 
-// TailnetPeersResponse is returned by GET /api/tailnet/peers.
 type TailnetPeersResponse struct {
 	Peers []TailnetPeer `json:"peers"`
 }
 
-// TailnetLoginResponse is returned by POST /api/tailnet/login.
 type TailnetLoginResponse struct {
 	AuthURL      string `json:"auth_url,omitempty"`
 	BackendState string `json:"backend_state"`
 	Ready        bool   `json:"ready"`
 }
 
-// TailnetFunnelRequest is sent to POST /api/tailnet/funnel.
 type TailnetFunnelRequest struct {
 	Enabled bool   `json:"enabled"`
 	RoomID  string `json:"room_id,omitempty"`
 }
 
-// CreateDeviceInviteRequest is sent to POST /api/tailnet/invites.
 type CreateDeviceInviteRequest struct {
 	MultiUse      bool   `json:"multi_use,omitempty"`
 	AllowExitNode bool   `json:"allow_exit_node,omitempty"`
 	Email         string `json:"email,omitempty"`
 }
 
-// DeviceInvite mirrors a Tailscale device-invite on the wire.
 type DeviceInvite struct {
 	ID        string    `json:"id"`
 	InviteURL string    `json:"invite_url"`
@@ -86,7 +78,6 @@ type DeviceInvite struct {
 	Accepted  bool      `json:"accepted"`
 }
 
-// DeviceInvitesResponse is returned by GET /api/tailnet/invites.
 type DeviceInvitesResponse struct {
 	DeviceID string         `json:"device_id,omitempty"`
 	Invites  []DeviceInvite `json:"invites"`

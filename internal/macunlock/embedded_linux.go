@@ -17,9 +17,6 @@ import (
 	"github.com/coder/websocket"
 )
 
-// The frame runs on its own short-lived loopback origin. Only this origin can
-// use its WebSocket. The ticket goes in the URL fragment and WS subprotocol,
-// never the request URL. There is no route for selecting another destination.
 type embeddedSession struct {
 	ctx                       context.Context
 	cancel                    context.CancelFunc
@@ -40,8 +37,6 @@ func startEmbedded(conn net.Conn, dashboardOrigin string) (Session, error) {
 }
 
 func serveEmbedded(conn net.Conn, dashboard string, frame, script []byte, attachTimeout time.Duration) (*embeddedSession, error) {
-	// This value is used as a CSP source and a postMessage target. Require
-	// a canonical local origin even for calls outside the HTTP middleware.
 	u, err := url.Parse(dashboard)
 	if err != nil || u.Scheme != "http" || dashboard != "http://"+u.Host ||
 		(u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1") {
@@ -138,8 +133,6 @@ func (s *embeddedSession) openStream(w http.ResponseWriter, r *http.Request) {
 		s.Stop()
 		return
 	}
-	// There is exactly one receiver. A reloaded frame cannot take over a
-	// live session, even if it retained the previous ticket.
 	select {
 	case s.attach <- ws:
 	case <-s.ctx.Done():
@@ -158,8 +151,6 @@ func (s *embeddedSession) bridge(ws *websocket.Conn, mac net.Conn) {
 	if !selectAccountAuth(client, mac) || client.SetDeadline(time.Time{}) != nil {
 		return
 	}
-	// Two bounded streams. Cancellation or EOF on either side stops both
-	// directions. Never parse, log, buffer for replay, or retry a sign-in.
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
@@ -171,8 +162,6 @@ func (s *embeddedSession) bridge(ws *websocket.Conn, mac net.Conn) {
 	<-finished
 }
 
-// The Mac socket has already negotiated version 3.8 and offered ARD. Replay
-// only that one choice to noVNC, then forward its selection on the same socket.
 func selectAccountAuth(client io.ReadWriter, mac io.Writer) bool {
 	const version = "RFB 003.008\n"
 	var buf [len(version)]byte
@@ -182,10 +171,10 @@ func selectAccountAuth(client io.ReadWriter, mac io.Writer) bool {
 	if _, err := io.ReadFull(client, buf[:]); err != nil || string(buf[:]) != version {
 		return false
 	}
-	if _, err := client.Write([]byte{1, 30}); err != nil {
+	if _, err := client.Write([]byte{1, rfbSecurityAppleARD}); err != nil {
 		return false
 	}
-	if _, err := io.ReadFull(client, buf[:1]); err != nil || buf[0] != 30 {
+	if _, err := io.ReadFull(client, buf[:1]); err != nil || buf[0] != rfbSecurityAppleARD {
 		return false
 	}
 	n, err := mac.Write(buf[:1])

@@ -20,19 +20,12 @@ import { MouseDock } from './MouseDock';
 import { TouchCursor } from './TouchCursor';
 
 export interface RemoteTouchLayerProps {
-  /** The clipping stage element that owns the remote `<video>`. */
   stageRef: React.RefObject<HTMLDivElement | null>;
-  /** The remote `<video>` element; zoom is applied as a CSS transform on it. */
   videoRef: React.RefObject<HTMLVideoElement | null>;
-  /** True when the host has granted remote input control. */
   enabled: boolean;
-  /** Sends a HID event to the host. */
   send: (ev: InputEvent) => void;
-  /** How the video is laid out; changing it resets any zoom. */
   fitMode: 'fit' | 'native';
-  /** Host OS, used for modifier glyphs and shortcut labels. */
   platform?: HostPlatform;
-  /** Host cursor shape name reported by the host, if any. */
   cursorShape?: string | null;
 }
 
@@ -51,12 +44,9 @@ function readPref(key: string): string | null {
 function writePref(key: string, value: string): void {
   try {
     window.localStorage.setItem(key, value);
-  } catch {
-    // Storage can be unavailable (private mode, sandboxed iframe).
-  }
+  } catch {}
 }
 
-/** Touch UI is enabled on coarse-pointer devices, or forced via localStorage. */
 function detectTouchDevice(): boolean {
   const pref = readPref(TOUCH_PREF_KEY);
   if (pref === 'on') return true;
@@ -76,15 +66,14 @@ function codeForChar(char: string): string {
   return '';
 }
 
-/**
- * Adds touch control to the remote-screen stage: a local cursor with trackpad /
- * direct modes, pinch-zoom and pan, a virtual mouse dock, and an on-screen key
- * bar with latching modifiers.
- *
- * The layer owns no picture of its own — it listens on the stage element the
- * desktop pointer handlers already use, and suppresses those handlers for
- * `pointerType === 'touch'` so a finger never produces two pointer streams.
- */
+function measureUntransformedRect(el: HTMLElement): DOMRect {
+  const previous = el.style.transform;
+  el.style.transform = 'none';
+  const rect = el.getBoundingClientRect();
+  el.style.transform = previous;
+  return rect;
+}
+
 export function RemoteTouchLayer({
   stageRef,
   videoRef,
@@ -96,8 +85,6 @@ export function RemoteTouchLayer({
 }: RemoteTouchLayerProps) {
   const [isTouch, setIsTouch] = useState<boolean>(() => detectTouchDevice());
 
-  // Re-evaluate when the primary pointer changes (tablet + keyboard/trackpad)
-  // or when the preference is changed in another tab.
   useEffect(() => {
     const media = window.matchMedia?.('(pointer: coarse)');
     const recheck = () => setIsTouch(detectTouchDevice());
@@ -143,7 +130,6 @@ export function RemoteTouchLayer({
     sendRef.current(ev);
   }, []);
 
-  /** Re-projects the normalized cursor onto the (possibly zoomed) picture. */
   const syncCursorPx = useCallback(() => {
     const stage = stageRef.current;
     const video = videoRef.current;
@@ -157,14 +143,10 @@ export function RemoteTouchLayer({
     });
   }, [stageRef, videoRef]);
 
-  /** Caches the video's untransformed rect — the transform never changes layout. */
   const refreshBaseRect = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
-    const previous = video.style.transform;
-    video.style.transform = 'none';
-    baseRectRef.current = video.getBoundingClientRect();
-    video.style.transform = previous;
+    baseRectRef.current = measureUntransformedRect(video);
   }, [videoRef]);
 
   const commitZoom = useCallback(
@@ -183,8 +165,6 @@ export function RemoteTouchLayer({
     [videoRef, syncCursorPx],
   );
 
-  // The modifier bar and translated zoom controls can add rows. Keep
-  // actionable notices below the actual touch controls, even after rotation.
   useEffect(() => {
     const controls = controlsRef.current;
     const stage = stageRef.current;
@@ -199,12 +179,10 @@ export function RemoteTouchLayer({
     };
   }, [isTouch, stageRef]);
 
-  // Only the video surface accepts remote gestures. Its parent session can
-  // also contain a fixed local toolbar and the empty space around it.
   useEffect(() => {
     if (!isTouch) return;
-    const stage = videoRef.current?.parentElement;
-    if (!stage) return;
+    const videoSurface = videoRef.current?.parentElement;
+    if (!videoSurface) return;
 
     refreshBaseRect();
 
@@ -212,10 +190,10 @@ export function RemoteTouchLayer({
       send: emit,
       getContentRect: () => {
         const video = videoRef.current;
-        if (!video) return stage.getBoundingClientRect();
+        if (!video) return videoSurface.getBoundingClientRect();
         return contentRect(video, fitModeRef.current, video.videoWidth, video.videoHeight);
       },
-      getStageRect: () => stage.getBoundingClientRect(),
+      getStageRect: () => videoSurface.getBoundingClientRect(),
       getScale: () => zoomRef.current.scale,
       onZoom: (factor, anchor, target) => {
         const base = baseRectRef.current;
@@ -259,7 +237,6 @@ export function RemoteTouchLayer({
       controller.handleTouchCancel();
     };
 
-    // The stage's desktop pointer handlers must not also fire for fingers.
     const suppressTouchPointer = (event: PointerEvent) => {
       if (event.pointerType !== 'touch' || isTouchUiTarget(event.target)) return;
       event.stopPropagation();
@@ -274,18 +251,18 @@ export function RemoteTouchLayer({
       syncCursorPx();
     };
 
-    const previousTouchAction = stage.style.touchAction;
-    stage.style.touchAction = 'none';
+    const previousTouchAction = videoSurface.style.touchAction;
+    videoSurface.style.touchAction = 'none';
 
-    stage.addEventListener('touchstart', onTouchStart, { passive: false });
-    stage.addEventListener('touchmove', onTouchMove, { passive: false });
-    stage.addEventListener('touchend', onTouchEnd, { passive: false });
-    stage.addEventListener('touchcancel', onTouchCancel, { passive: false });
-    stage.addEventListener('pointerdown', suppressTouchPointer, true);
-    stage.addEventListener('pointermove', suppressTouchPointer, true);
-    stage.addEventListener('pointerup', suppressTouchPointer, true);
-    stage.addEventListener('pointercancel', suppressTouchPointer, true);
-    stage.addEventListener('pointermove', onMousePointer);
+    videoSurface.addEventListener('touchstart', onTouchStart, { passive: false });
+    videoSurface.addEventListener('touchmove', onTouchMove, { passive: false });
+    videoSurface.addEventListener('touchend', onTouchEnd, { passive: false });
+    videoSurface.addEventListener('touchcancel', onTouchCancel, { passive: false });
+    videoSurface.addEventListener('pointerdown', suppressTouchPointer, true);
+    videoSurface.addEventListener('pointermove', suppressTouchPointer, true);
+    videoSurface.addEventListener('pointerup', suppressTouchPointer, true);
+    videoSurface.addEventListener('pointercancel', suppressTouchPointer, true);
+    videoSurface.addEventListener('pointermove', onMousePointer);
     window.addEventListener('blur', onWindowBlur);
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
@@ -293,21 +270,21 @@ export function RemoteTouchLayer({
     const video = videoRef.current;
     video?.addEventListener('resize', onResize);
     const observer = new ResizeObserver(onResize);
-    observer.observe(stage);
+    observer.observe(videoSurface);
 
     return () => {
       controller.dispose();
       controllerRef.current = null;
-      stage.style.touchAction = previousTouchAction;
-      stage.removeEventListener('touchstart', onTouchStart);
-      stage.removeEventListener('touchmove', onTouchMove);
-      stage.removeEventListener('touchend', onTouchEnd);
-      stage.removeEventListener('touchcancel', onTouchCancel);
-      stage.removeEventListener('pointerdown', suppressTouchPointer, true);
-      stage.removeEventListener('pointermove', suppressTouchPointer, true);
-      stage.removeEventListener('pointerup', suppressTouchPointer, true);
-      stage.removeEventListener('pointercancel', suppressTouchPointer, true);
-      stage.removeEventListener('pointermove', onMousePointer);
+      videoSurface.style.touchAction = previousTouchAction;
+      videoSurface.removeEventListener('touchstart', onTouchStart);
+      videoSurface.removeEventListener('touchmove', onTouchMove);
+      videoSurface.removeEventListener('touchend', onTouchEnd);
+      videoSurface.removeEventListener('touchcancel', onTouchCancel);
+      videoSurface.removeEventListener('pointerdown', suppressTouchPointer, true);
+      videoSurface.removeEventListener('pointermove', suppressTouchPointer, true);
+      videoSurface.removeEventListener('pointerup', suppressTouchPointer, true);
+      videoSurface.removeEventListener('pointercancel', suppressTouchPointer, true);
+      videoSurface.removeEventListener('pointermove', onMousePointer);
       window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
@@ -328,7 +305,6 @@ export function RemoteTouchLayer({
     controllerRef.current?.setMode(mode);
   }, [mode]);
 
-  // Re-measure and drop any zoom when the layout mode changes.
   useEffect(() => {
     if (previousFitModeRef.current === fitMode) return;
     previousFitModeRef.current = fitMode;
@@ -336,7 +312,6 @@ export function RemoteTouchLayer({
     commitZoom(IDENTITY_ZOOM);
   }, [fitMode, refreshBaseRect, commitZoom]);
 
-  // Drop every held key/button the moment control is revoked.
   useEffect(() => {
     if (enabled) return;
     controllerRef.current?.releaseAll();

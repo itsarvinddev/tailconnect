@@ -149,7 +149,6 @@ describe('DeepFilterNet3 Ultra lazy loader', () => {
       onOverload: (load) => overloads.push(load),
     });
 
-    // Must reject non-48kHz AudioContexts cleanly.
     const badCtx = { sampleRate: 16_000 } as unknown as AudioContext;
     await expect(factory.createNode(badCtx)).rejects.toThrow('48000 Hz');
 

@@ -16,8 +16,6 @@ import (
 )
 
 func TestWaylandReadinessNeedsGStreamer(t *testing.T) {
-	// Tool probes are cached for the process. Give this test its own PATH
-	// and cache without resetting live sync.Once values in the parent.
 	if os.Getenv("TAILASSIST_TEST_WAYLAND_NO_GST") == "1" {
 		c := NewPlatformCapturer()
 		caps := c.Capabilities(t.Context())
@@ -80,7 +78,6 @@ func TestWaylandPortalPathAndVariantParsers(t *testing.T) {
 		}
 	}
 
-	// Verify full-screen Monitor-only default, hidden vs embedded cursor mode, and persisted restore token.
 	hiddenOpts := buildPortalSelectSourceOpts("sel_1", "tok_saved", false)
 	if got := hiddenOpts["types"].Value().(uint32); got != portalSourceMonitor {
 		t.Fatalf("expected Monitor-only types=%d, got %d", portalSourceMonitor, got)
@@ -88,8 +85,8 @@ func TestWaylandPortalPathAndVariantParsers(t *testing.T) {
 	if got := hiddenOpts["cursor_mode"].Value().(uint32); got != portalCursorHidden {
 		t.Fatalf("expected portalCursorHidden=%d when showCursor=false, got %d", portalCursorHidden, got)
 	}
-	if got := hiddenOpts["persist_mode"].Value().(uint32); got != portalPersistUntilExit {
-		t.Fatalf("expected persist_mode=%d, got %d", portalPersistUntilExit, got)
+	if got := hiddenOpts["persist_mode"].Value().(uint32); got != portalPersistUntilRevoked {
+		t.Fatalf("expected persist_mode=%d, got %d", portalPersistUntilRevoked, got)
 	}
 	if got := hiddenOpts["restore_token"].Value().(string); got != "tok_saved" {
 		t.Fatalf("expected restore_token='tok_saved', got %q", got)
@@ -122,9 +119,6 @@ func TestWaylandRawFramePaddingAndPartialPipeWrites(t *testing.T) {
 	if err != nil {
 		t.Skip("python3 not installed")
 	}
-	// Exercise the runner's layout conversion without requiring a display or
-	// GStreamer: padded NV12 rows must never leak padding into encoded pixels,
-	// and a short pipe write must not truncate a frame.
 	check := `
 import ast, os, sys
 from types import SimpleNamespace
@@ -184,7 +178,6 @@ for script in sys.argv[1:]:
     ns = {"Gst": SimpleNamespace(parse_launch=missing_gl), "GLib": SimpleNamespace(Error=RuntimeError)}
     exec(compile(ast.Module(body=funcs, type_ignores=[]), "runner", "exec"), ns)
     assert ns["run_pipeline"]("primary") == 0
-    # Reproduce fractional frame-rate conversion without sleeping or requiring a GPU.
     ns["Gst"].PadProbeReturn = SimpleNamespace(OK=1, DROP=0)
     ns["Gst"].PadProbeType = SimpleNamespace(BUFFER=1)
     ns["target_fps"] = [15]
@@ -312,18 +305,14 @@ ns = {
 }
 exec(compile(ast.Module(body=funcs, type_ignores=[]), "runner", "exec"), ns)
 
-# 1. ValueError from tightly_packed_nv12 on frame 0 must return 0 cleanly without
-# raising or setting stop_event so fallback_desc runs.
 emitted = ns["run_pipeline"]("primary")
 assert emitted == 0, f"expected 0 emitted frames, got {emitted}"
 assert not stop_event.is_set(), "stop_event must remain unset so fallback_desc runs"
 
-# 2. stop_encoder_locked must flush + close stdin and wait cleanly without killing.
 assert proc.stdin.flushed and proc.stdin.closed, "encoder stdin must be flushed and closed"
 assert proc.waited and proc.waited[0] >= 1.0, f"expected clean drain timeout >= 1.0s, got {proc.waited}"
 assert not proc.killed and not proc.terminated, "clean EOF exit must not kill/terminate ffmpeg"
 
-# 3. Short GOP (-g <= 30) in build_ffmpeg_cmd.
 cmd = ns["build_ffmpeg_cmd"](60, 8000)
 assert "nobuffer" not in cmd, "the rawvideo probe must retain the first recovery frame"
 assert cmd[cmd.index("-async_depth") + 1] == "1"
@@ -373,7 +362,6 @@ func TestLinuxCapturerRapidStartStopNoStallOrRace(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("iteration %d Start: %v", i, err)
 		}
-		// Immediately stop while audio probing/startup may still be in flight.
 		stopAt := time.Now()
 		if err := c.Stop(); err != nil {
 			t.Fatalf("iteration %d Stop: %v", i, err)
@@ -434,7 +422,6 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 		t.Fatalf("expected 3200000 bps and avmux_ivf in gst args: %v", args)
 	}
 
-	// Direct Mutter PipeWire sessions omit fd= and connect straight to path=<nodeID>.
 	mutterArgs := buildWaylandGstArgs(92, -1, 30, 2500)
 	for _, a := range mutterArgs {
 		if strings.HasPrefix(a, "fd=") && a != "fd=1" {
@@ -475,12 +462,10 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 			t.Fatalf("expected %q in Mutter H.264 gst args: %v", want, mutterH264)
 		}
 	}
-	// Verify Balanced 1080p cap scales 3440x1440 down to 1920x804 cleanly.
 	mutter1080 := buildWaylandH264GstArgsWithGL(92, -1, 30, 6000, "x264enc", waylandPipelineOptions{useGL: true}, 3440, 1440, 1920, 1080)
 	if !slices.Contains(mutter1080, "video/x-raw(memory:GLMemory),format=I420,width=1920,height=804") {
 		t.Fatalf("expected 1920x804 cap when maxBounds=1920x1080: %v", mutter1080)
 	}
-	// Verify native VA-API pipeline skips glcolorscale at 1:1 3440x1440.
 	vaPrimary, vaFallback, vaW, vaH := buildWaylandVAAPICapturePipelines(92, -1, 120, 3440, 1440, 3840, 2160, false)
 	if vaW != 3440 || vaH != 1440 {
 		t.Fatalf("expected native 3440x1440 VA-API capture dims, got %dx%d", vaW, vaH)
@@ -511,7 +496,6 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 		t.Fatalf("x264ScaledKbps(18000, 120) = %d, want 3750", got)
 	}
 
-	// Verify Mutter DisplayConfig parsing orders primary monitor first as display-0.
 	entries := parseMutterDisplays(
 		[]mutterMonitor{
 			{
@@ -542,8 +526,6 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 		t.Fatalf("selectMutterConnector('display-1') = %q, want HDMI-1", got)
 	}
 
-	// If GStreamer VP8+IVF plugins are available on this host, verify real IVF
-	// frame output with the exact vp8enc + avmux_ivf + fdsink pipeline flags.
 	gstPath, ok := waylandPipeWireReady()
 	if !ok {
 		t.Skip("GStreamer pipewiresrc/vp8enc/avmux_ivf not installed")
@@ -552,8 +534,6 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Simulate a portal that supplied no dimensions. The 16:10 input must
-	// fit the 320x180 cap without stretching to 16:9.
 	smokeArgs := strings.Fields("-q videotestsrc num-buffers=6 is-live=false ! video/x-raw,width=640,height=400,framerate=15/1 !")
 	smokeArgs = appendWaylandScaleConvert(smokeArgs, false, "I420", 0, 0, 320, 180)
 	smokeArgs = append(smokeArgs, strings.Fields("vp8enc deadline=1 cpu-used=12 threads=2 lag-in-frames=0 error-resilient=1 target-bitrate=500000 keyframe-max-dist=30 ! avmux_ivf ! fdsink fd=1")...)
@@ -640,8 +620,6 @@ func TestMutterScreenCastLiveSmoke(t *testing.T) {
 	}
 	_ = c.Stop()
 
-	// Verify live hardware VA-API HEVC Main (8-bit BT.709) and HEVC Main10 HDR
-	// (10-bit BT.2020 PQ) directly from GNOME Mutter at native 3440x1440.
 	caps := c.Capabilities(ctx)
 	if !caps.HEVCSupported {
 		t.Skip("host GPU does not advertise VA-API HEVC")

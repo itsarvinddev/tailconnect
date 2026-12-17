@@ -31,9 +31,8 @@ export function useViewerHostLock(
     verifiedUntil.current = 0;
     if (!roomId) return;
     let cancelled = false;
-    // Polls can overlap on a slow link. Only the newest answer counts.
-    let sent = 0;
-    let applied = 0;
+    let latestRequestSeq = 0;
+    let appliedRequestSeq = 0;
     let expiry: number | undefined;
     const unavailable = () => {
       verifiedUntil.current = 0;
@@ -43,13 +42,13 @@ export function useViewerHostLock(
       }));
     };
     const poll = () => {
-      const id = ++sent;
+      const requestSeq = ++latestRequestSeq;
       const started = performance.now();
       void api
         .getRoomInputStatus({ roomId, participantId, token })
         .then((h) => {
-          if (cancelled || id < applied) return;
-          applied = id;
+          if (cancelled || requestSeq < appliedRequestSeq) return;
+          appliedRequestSeq = requestSeq;
           window.clearTimeout(expiry);
           verifiedUntil.current = started + 2 * HOST_LOCK_POLL_MS;
           const remaining = verifiedUntil.current - performance.now();
@@ -64,8 +63,8 @@ export function useViewerHostLock(
           expiry = window.setTimeout(unavailable, remaining);
         })
         .catch(() => {
-          if (cancelled || id < applied) return;
-          applied = id;
+          if (cancelled || requestSeq < appliedRequestSeq) return;
+          appliedRequestSeq = requestSeq;
           unavailable();
         });
     };
@@ -101,7 +100,7 @@ export function useViewerHostLock(
         : 'unavailable'
       : hostInput?.mac;
 
-  // Re-check on dispatch. Background tabs can delay both health and video timers.
+  // Browsers throttle background-tab timers for health expiry and frame checks, so re-verify freshness synchronously on input dispatch.
   const allowInput = (kind: InputEvent['kind']) =>
     !checking &&
     (!system ||
@@ -110,8 +109,6 @@ export function useViewerHostLock(
         performance.now() < verifiedUntil.current &&
         frames.current?.fresh() === true));
 
-  // Keep sign-in keystrokes out of a previously focused chat field or dialog.
-  // The touch keyboard forwards and clears input immediately.
   useLayoutEffect(() => {
     if (limit !== 'unlock' && !signIn) return;
     const active = document.activeElement;

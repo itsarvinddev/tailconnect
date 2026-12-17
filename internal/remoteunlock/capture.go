@@ -12,9 +12,6 @@ import (
 
 const guiCaptureRecoveryTimeout = 5 * time.Second
 
-// WrapCapturer keeps video and audio in the existing GUI capture session. The
-// privileged helper handles input only: a launch daemon has no WindowServer
-// session and must not replace the application's ScreenCaptureKit stream.
 func (m *Manager) WrapCapturer(base capture.Capturer) capture.Capturer {
 	gui := &guiCapturer{base: base, manager: m}
 	m.mu.Lock()
@@ -23,9 +20,6 @@ func (m *Manager) WrapCapturer(base capture.Capturer) capture.Capturer {
 	return gui
 }
 
-// A previously granted peer must not control a different desktop while the
-// selected display is missing. The separately scoped locked pointer route
-// uses the signed helper's own session policy.
 func (m *Manager) waitingForDisplay() bool {
 	m.mu.Lock()
 	gui := m.gui
@@ -33,8 +27,6 @@ func (m *Manager) waitingForDisplay() bool {
 	return gui != nil && gui.HasSession() && !gui.base.IsRunning()
 }
 
-// Keep the original selection during recovery. Never trust a peer-provided
-// display ID or silently replace the selection with a newly promoted main.
 func (m *Manager) selectedDisplayID() string {
 	m.mu.Lock()
 	gui := m.gui
@@ -42,25 +34,101 @@ func (m *Manager) selectedDisplayID() string {
 	if gui == nil {
 		return ""
 	}
-	gui.mu.Lock()
-	defer gui.mu.Unlock()
-	if !gui.running || gui.ctx == nil || gui.ctx.Err() != nil || gui.opts.AllowTestPattern || !strings.HasPrefix(gui.opts.DisplayID, "cg-") {
-		return ""
-	}
-	return gui.opts.DisplayID
+	return gui.state.selectedDisplayID()
 }
 
-type guiCapturer struct {
-	// opMu serializes backend operations. mu is never held across backend calls,
-	// so frame callbacks may inspect state and Stop can cancel a stalled restart.
-	opMu    sync.Mutex
+type captureState struct {
 	mu      sync.Mutex
-	base    capture.Capturer
-	manager *Manager
 	opts    capture.CaptureOptions
 	ctx     context.Context
 	cancel  context.CancelFunc
 	running bool
+}
+
+func (s *captureState) hasSession() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running && s.ctx != nil && s.ctx.Err() == nil
+}
+
+func (s *captureState) selectedDisplayID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running || s.ctx == nil || s.ctx.Err() != nil || s.opts.AllowTestPattern || !strings.HasPrefix(s.opts.DisplayID, "cg-") {
+		return ""
+	}
+	return s.opts.DisplayID
+}
+
+func (s *captureState) begin(ctx context.Context, opts capture.CaptureOptions) (context.Context, context.CancelFunc, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running {
+		return nil, nil, errors.New("capture already running")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	s.ctx, s.cancel, s.opts, s.running = runCtx, cancel, opts, true
+	return runCtx, cancel, nil
+}
+
+func (s *captureState) markNotRunning() {
+	s.mu.Lock()
+	s.running = false
+	s.mu.Unlock()
+}
+
+func (s *captureState) activeOptions(ctx context.Context) (capture.CaptureOptions, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running || s.ctx != ctx || ctx.Err() != nil {
+		return capture.CaptureOptions{}, false
+	}
+	return s.opts, true
+}
+
+func (s *captureState) cancelActive() {
+	s.mu.Lock()
+	cancel := s.cancel
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *captureState) clear() {
+	s.mu.Lock()
+	s.running = false
+	s.ctx, s.cancel = nil, nil
+	s.mu.Unlock()
+}
+
+func (s *captureState) setShowCursor(show bool) {
+	s.mu.Lock()
+	s.opts.ShowCursor = &show
+	s.mu.Unlock()
+}
+
+func (s *captureState) setTuning(fps, bitrate int) {
+	s.mu.Lock()
+	s.opts.TargetFPS, s.opts.BitrateKbps = fps, bitrate
+	s.mu.Unlock()
+}
+
+func (s *captureState) setResolutionTuning(fps, bitrate, w, h int) {
+	s.mu.Lock()
+	s.opts.TargetFPS, s.opts.BitrateKbps = fps, bitrate
+	s.opts.MaxWidth, s.opts.MaxHeight = w, h
+	s.mu.Unlock()
+}
+
+type guiCapturer struct {
+	opMu    sync.Mutex
+	state   captureState
+	base    capture.Capturer
+	manager *Manager
 }
 
 func (c *guiCapturer) BackendName() string { return c.base.BackendName() }
@@ -82,9 +150,7 @@ func (c *guiCapturer) ResolveDisplayID(ctx context.Context, id string) (string, 
 	return capture.ResolveDisplayID(ctx, c.base, id)
 }
 func (c *guiCapturer) HasSession() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.running && c.ctx != nil && c.ctx.Err() == nil
+	return c.state.hasSession()
 }
 func (c *guiCapturer) IsRunning() bool {
 	return c.HasSession() && c.base.IsRunning()
@@ -106,35 +172,37 @@ func (c *guiCapturer) Start(ctx context.Context, opts capture.CaptureOptions) er
 	}
 	c.opMu.Lock()
 	defer c.opMu.Unlock()
-	c.mu.Lock()
-	if c.running {
-		c.mu.Unlock()
-		return errors.New("capture already running")
-	}
-	if err := ctx.Err(); err != nil {
-		c.mu.Unlock()
+	runCtx, cancel, err := c.state.begin(ctx, opts)
+	if err != nil {
 		return err
 	}
-	runCtx, cancel := context.WithCancel(ctx)
-	c.ctx, c.cancel, c.opts, c.running = runCtx, cancel, opts, true
-	c.mu.Unlock()
 	if err := c.base.Start(runCtx, opts); err != nil {
 		cancel()
-		c.mu.Lock()
-		c.running = false
-		c.mu.Unlock()
+		c.state.markNotRunning()
 		return err
 	}
 	if err := runCtx.Err(); err != nil {
 		cancel()
 		_ = c.base.Stop()
-		c.mu.Lock()
-		c.running = false
-		c.mu.Unlock()
+		c.state.markNotRunning()
 		return err
 	}
 	go c.watch(runCtx)
 	return nil
+}
+func (c *guiCapturer) startWithStartupTimeout(parent context.Context, opts capture.CaptureOptions) (context.CancelFunc, error) {
+	streamCtx, cancel := context.WithCancel(parent)
+	timeout := time.AfterFunc(guiCaptureRecoveryTimeout, cancel)
+	err := c.base.Start(streamCtx, opts)
+	if !timeout.Stop() || err != nil || streamCtx.Err() != nil {
+		cancel()
+		_ = c.base.Stop()
+		if err == nil {
+			err = context.Canceled
+		}
+		return nil, err
+	}
+	return cancel, nil
 }
 func (c *guiCapturer) watch(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
@@ -151,10 +219,7 @@ func (c *guiCapturer) watch(ctx context.Context) {
 			return
 		case <-ticker.C:
 			c.opMu.Lock()
-			c.mu.Lock()
-			active := c.running && c.ctx == ctx && ctx.Err() == nil
-			opts := c.opts
-			c.mu.Unlock()
+			opts, active := c.state.activeOptions(ctx)
 			if !active {
 				c.opMu.Unlock()
 				return
@@ -167,16 +232,7 @@ func (c *guiCapturer) watch(ctx context.Context) {
 				cancelStream()
 			}
 			_ = c.base.Stop()
-			streamCtx, cancel := context.WithCancel(ctx)
-			// Bound startup without placing a lifetime deadline on a healthy
-			// replacement stream. The parent also cancels immediately on Stop.
-			timeout := time.AfterFunc(guiCaptureRecoveryTimeout, cancel)
-			err := c.base.Start(streamCtx, opts)
-			stopped := timeout.Stop()
-			if !stopped || err != nil || streamCtx.Err() != nil {
-				cancel()
-				_ = c.base.Stop()
-			} else {
+			if cancel, err := c.startWithStartupTimeout(ctx, opts); err == nil {
 				cancelStream = cancel
 			}
 			c.opMu.Unlock()
@@ -184,20 +240,10 @@ func (c *guiCapturer) watch(ctx context.Context) {
 	}
 }
 func (c *guiCapturer) Stop() error {
-	// Cancellation must happen before waiting for a backend operation, since a
-	// recovery Start may be blocked waiting for its first native frame.
-	c.mu.Lock()
-	cancel := c.cancel
-	c.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	c.state.cancelActive()
 	c.opMu.Lock()
 	defer c.opMu.Unlock()
-	c.mu.Lock()
-	c.running = false
-	c.ctx, c.cancel = nil, nil
-	c.mu.Unlock()
+	c.state.clear()
 	return c.base.Stop()
 }
 func (c *guiCapturer) RequestKeyframe() error {
@@ -216,9 +262,7 @@ func (c *guiCapturer) SetShowCursor(show bool) error {
 			return err
 		}
 	}
-	c.mu.Lock()
-	c.opts.ShowCursor = &show
-	c.mu.Unlock()
+	c.state.setShowCursor(show)
 	return nil
 }
 func (c *guiCapturer) Tune(fps, bitrate int) error {
@@ -229,9 +273,7 @@ func (c *guiCapturer) Tune(fps, bitrate int) error {
 			return err
 		}
 	}
-	c.mu.Lock()
-	c.opts.TargetFPS, c.opts.BitrateKbps = fps, bitrate
-	c.mu.Unlock()
+	c.state.setTuning(fps, bitrate)
 	return nil
 }
 func (c *guiCapturer) TuneWithResolution(fps, bitrate, w, h int) error {
@@ -246,10 +288,7 @@ func (c *guiCapturer) TuneWithResolution(fps, bitrate, w, h int) error {
 			return err
 		}
 	}
-	c.mu.Lock()
-	c.opts.TargetFPS, c.opts.BitrateKbps = fps, bitrate
-	c.opts.MaxWidth, c.opts.MaxHeight = w, h
-	c.mu.Unlock()
+	c.state.setResolutionTuning(fps, bitrate, w, h)
 	return nil
 }
 func (c *guiCapturer) ScreenRecordingReady(ctx context.Context) (bool, bool) {

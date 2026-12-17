@@ -9,9 +9,6 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-// Both variants use the same connected sender and a real SRTP receiver.
-// Exactly one Opus silence packet is outstanding. The measured costs include
-// all transport work, not just unmarshalling.
 func BenchmarkAudioRelayRead(b *testing.B) {
 	for _, mode := range []string{"ReadRTP", "reuse"} {
 		b.Run(mode, func(b *testing.B) {
@@ -43,7 +40,7 @@ func BenchmarkAudioRelayRead(b *testing.B) {
 			if _, _, err := remote.ReadRTP(); err != nil {
 				b.Fatal(err)
 			}
-			var reader audioRTPReader
+			var reader syncAudioRTPReader
 			var n int
 			b.ReportAllocs()
 			for b.Loop() {
@@ -53,25 +50,32 @@ func BenchmarkAudioRelayRead(b *testing.B) {
 					}
 				}
 				send()
-				var pkt *rtp.Packet
 				var err error
 				if mode == "reuse" {
-					pkt, err = reader.read(remote.Read)
+					err = reader.read(remote.Read, func(pkt *rtp.Packet) error {
+						if !bytes.Equal(pkt.Payload, silence) {
+							b.Fatalf("audio payload mismatch")
+						}
+						stripForeignRTPExtensions(pkt)
+						return nil
+					})
+					if err != nil {
+						b.Fatalf("audio read failed: %v", err)
+					}
 				} else {
+					var pkt *rtp.Packet
 					pkt, _, err = remote.ReadRTP()
+					if err != nil || !bytes.Equal(pkt.Payload, silence) {
+						b.Fatalf("audio read failed: %v", err)
+					}
+					stripForeignRTPExtensions(pkt)
 				}
-				if err != nil || !bytes.Equal(pkt.Payload, silence) {
-					b.Fatalf("audio read failed: %v", err)
-				}
-				stripForeignRTPExtensions(pkt)
 				n++
 			}
 		})
 	}
 }
 
-// One complete ramp per operation captures growth costs that a repeated
-// constant-size frame would hide. Each iteration starts with a cold source.
 func BenchmarkH264GrowingSlices(b *testing.B) {
 	frame := buildSynthetic4KH264Frame(1, false, maxReusableH264)[:maxReusableH264]
 	b.ReportAllocs()

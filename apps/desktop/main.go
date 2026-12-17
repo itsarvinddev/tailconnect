@@ -1,6 +1,5 @@
 //go:build !wails
 
-// Command tailassist-desktop runs the desktop launcher and its window children.
 package main
 
 import (

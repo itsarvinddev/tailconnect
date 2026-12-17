@@ -24,8 +24,17 @@ import {
   upsertTransfer,
 } from '../sessionHelpers';
 
-// The host pastes at most this many files into a window at once.
 const WINDOW_DROP_MAX_FILES = 64;
+const MAX_OFFSET_RECONCILE_RETRIES = 2;
+const WINDOW_DROP_READY_RETRY_DELAY_MS = 250;
+export const MAX_CONCURRENT_DOWNLOADS = 4;
+
+function isTransientUploadStateConflict(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    (err.code === 'offset_mismatch' || err.code === 'transfer_not_approved')
+  );
+}
 
 export interface UseFileTransfersOptions {
   isHost: boolean;
@@ -39,8 +48,6 @@ export interface UseFileTransfersOptions {
   onOpenActivityDrawer: () => void;
 }
 
-// WebRTC can close between a committed write and its first or final ack.
-// Reconcile only attempted direct uploads, including zero-byte transfers.
 export async function uploadRoomFileChunks(
   initial: TransferRecord,
   file: File,
@@ -58,7 +65,7 @@ export async function uploadRoomFileChunks(
   };
 
   let current = checkServerOffset ? await refresh() : initial;
-  let retries = checkServerOffset ? 2 : 0;
+  let retries = checkServerOffset ? MAX_OFFSET_RECONCILE_RETRIES : 0;
   while (true) {
     const offset = current.bytes_transferred;
     if (
@@ -100,12 +107,7 @@ export async function uploadRoomFileChunks(
         throw new Error('Unexpected file upload acknowledgment');
       }
     } catch (err) {
-      // A final SCTP frame may have landed after the status query.
-      if (
-        !(err instanceof ApiError) ||
-        retries === 0 ||
-        (err.code !== 'offset_mismatch' && err.code !== 'transfer_not_approved')
-      ) {
+      if (retries === 0 || !isTransientUploadStateConflict(err)) {
         throw err;
       }
       retries--;
@@ -114,11 +116,6 @@ export async function uploadRoomFileChunks(
   }
 }
 
-/**
- * Manages room-scoped file transfers: drag-and-drop stage/drawer handlers, recursive
- * folder drops, host drop-zone probing, P2P DataChannel fast-path + chunked HTTPS
- * upload/resume, host approve/reject/cancel actions, and authenticated downloads.
- */
 export function useFileTransfers({
   isHost,
   activeRoomId,
@@ -137,18 +134,13 @@ export function useFileTransfers({
   const [downloadingTransferIds, setDownloadingTransferIds] = useState<ReadonlySet<string>>(
     new Set(),
   );
-  // Drop zones the controlled host actually offers. Empty until probed, and
-  // empty means "stage only" — the viewer then hides the dock entirely.
   const [transferDestinations, setTransferDestinations] = useState<string[]>([]);
   const [dropDestination, setDropDestination] = useState<string>('downloads');
 
   const pendingViewerFilesRef = useRef<Map<string, File>>(new Map());
   const activeUploadsRef = useRef<Set<string>>(new Set());
-  // In-flight uploads by transfer ID, so a second caller can wait for one.
   const uploadRunsRef = useRef<Map<string, Promise<boolean>>>(new Map());
 
-  // A transfer may survive closing the activity panel, but never a change of
-  // viewer identity or room. Abort local saves without cancelling shared files.
   useEffect(() => {
     if (!viewerRoomId || viewerRoomId !== activeRoomId || !viewerParticipantId || !viewerToken)
       return;
@@ -160,9 +152,6 @@ export function useFileTransfers({
     };
   }, [activeRoomId, viewerRoomId, viewerParticipantId, viewerToken]);
 
-  // Ask the controlled host which drop zones it offers. Host-originated drops
-  // share files with viewers rather than delivering back onto the host itself,
-  // so only joined viewers probe and display host-side drop zones.
   useEffect(() => {
     if (isHost || !activeRoomId || !viewerRoomId || !viewerParticipantId || !viewerToken) {
       setTransferDestinations([]);
@@ -210,9 +199,6 @@ export function useFileTransfers({
         let checkServerOffset = false;
         let usedDirectP2P = false;
 
-        // Fast path: stream directly over the peer-to-peer WebRTC SCTP
-        // `filedata` DataChannel (bypassing Tailscale Funnel cloud relays for
-        // cross-account LAN/WAN transfers). Falls back seamlessly to HTTP.
         if (rtcRef.current) {
           const direct = await rtcRef.current.uploadFileDirect(
             tr.id,
@@ -315,7 +301,6 @@ export function useFileTransfers({
 
   const hasPendingViewerFiles = useCallback(() => pendingViewerFilesRef.current.size > 0, []);
 
-  // Room-scoped resumable File Upload (Host & Viewer, click, paste, or drag-and-drop!)
   const handleFileUpload = useCallback(
     async (input: FileList | File[] | DroppedFile[] | null, destination?: string) => {
       if (!input || input.length === 0 || !activeRoomId) return;
@@ -399,8 +384,6 @@ export function useFileTransfers({
     ],
   );
 
-  // Uploads every file with the window destination, then asks the host to
-  // paste them all into the window at the drop point in a single paste.
   const uploadToWindow = useCallback(
     async (dropped: DroppedFile[], choice: WindowDropChoice) => {
       if (!viewerRoomId || !viewerParticipantId || !viewerToken) return;
@@ -444,9 +427,10 @@ export function useFileTransfers({
         try {
           res = await api.dropIntoRoomWindow(viewerRoomId, auth, req);
         } catch (err) {
-          // Delivery can finish just after the final upload acknowledgment.
           if (!(err instanceof ApiError) || err.code !== 'transfer_not_ready') throw err;
-          await new Promise((resolve) => window.setTimeout(resolve, 250));
+          await new Promise((resolve) =>
+            window.setTimeout(resolve, WINDOW_DROP_READY_RETRY_DELAY_MS),
+          );
           res = await api.dropIntoRoomWindow(viewerRoomId, auth, req);
         }
         const what = res.pasted === 1 ? '1 file' : `${res.pasted} files`;
@@ -504,7 +488,7 @@ export function useFileTransfers({
         pending.abort();
         return;
       }
-      if (downloads.size >= 4) {
+      if (downloads.size >= MAX_CONCURRENT_DOWNLOADS) {
         setNotice('Wait for one of the four active downloads to finish.');
         return;
       }
@@ -554,7 +538,6 @@ export function useFileTransfers({
     [activeRoomId, viewerRoomId, viewerParticipantId, viewerToken, rtcRef, setNotice],
   );
 
-  // Drag-and-drop handlers for Stage & Files drawer
   const handleStageDragOver = useCallback((e: React.DragEvent) => {
     if (e.dataTransfer.types.includes('Files')) {
       e.preventDefault();
@@ -588,8 +571,6 @@ export function useFileTransfers({
     [isHost, dropDestination, handleFileUpload, onOpenActivityDrawer, setNotice],
   );
 
-  // A stage drop outside the zone pills while window drops are available:
-  // `resolve` decides between the window, the Desktop zone and the default.
   const handleWindowDrop = useCallback(
     (e: React.DragEvent, resolve: () => Promise<WindowDropChoice>) => {
       e.preventDefault();
@@ -597,7 +578,7 @@ export function useFileTransfers({
       setDragOver(false);
       if (!e.dataTransfer.types.includes('Files')) return;
       onOpenActivityDrawer();
-      // Read the drop synchronously: its entries are gone once the event ends.
+      // DataTransfer entries clear once the drop event returns, so start reading synchronously before awaiting resolve().
       const files = collectDroppedFiles(e.dataTransfer);
       void Promise.all([files, resolve()])
         .then(([dropped, choice]) => {

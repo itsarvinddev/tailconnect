@@ -1,4 +1,3 @@
-// Generate the content from the same components used by the interactive page.
 import { readFile, writeFile } from 'node:fs/promises';
 import { renderToString } from 'react-dom/server';
 import { loadEnv } from 'vite';

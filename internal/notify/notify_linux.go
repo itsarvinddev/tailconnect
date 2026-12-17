@@ -14,12 +14,19 @@ const (
 	dbusNotifyDest  = "org.freedesktop.Notifications"
 	dbusNotifyPath  = dbus.ObjectPath("/org/freedesktop/Notifications")
 	dbusNotifyIface = "org.freedesktop.Notifications"
+
+	notifyAppName         = "TailConnect"
+	notifyAppIcon         = "tailassist"
+	notifyReplacesNone    = uint32(0)
+	notifyExpireTimeoutMs = int32(5000)
+
+	dbusUrgencyLow      byte = 0
+	dbusUrgencyNormal   byte = 1
+	dbusUrgencyCritical byte = 2
 )
 
 type linuxNotifier struct{}
 
-// NewPlatformNotifier returns a pure-Go Linux desktop notifier using
-// org.freedesktop.Notifications over the session D-Bus (with notify-send fallback).
 func NewPlatformNotifier() Notifier {
 	return NewThrottled(linuxNotifier{}, 3*time.Second)
 }
@@ -63,29 +70,30 @@ func notifyViaDBus(msg Message) error {
 		return err
 	}
 
-	var urgency byte = 1
+	urgency := dbusUrgencyNormal
 	switch msg.Urgency {
 	case UrgencyLow:
-		urgency = 0
+		urgency = dbusUrgencyLow
 	case UrgencyCritical:
-		urgency = 2
+		urgency = dbusUrgencyCritical
 	}
 	hints := map[string]dbus.Variant{
 		"urgency":       dbus.MakeVariant(urgency),
-		"desktop-entry": dbus.MakeVariant("tailassist"),
+		"desktop-entry": dbus.MakeVariant(notifyAppIcon),
 	}
+	noActions := []string{}
 	obj := conn.Object(dbusNotifyDest, dbusNotifyPath)
 	call := obj.Call(
 		dbusNotifyIface+".Notify",
 		0,
-		"TailConnect", // app_name
-		uint32(0),     // replaces_id
-		"tailassist",  // app_icon
+		notifyAppName,
+		notifyReplacesNone,
+		notifyAppIcon,
 		msg.Title,
 		msg.Body,
-		[]string{}, // actions
+		noActions,
 		hints,
-		int32(5000), // expire_timeout ms
+		notifyExpireTimeoutMs,
 	)
 	return call.Err
 }

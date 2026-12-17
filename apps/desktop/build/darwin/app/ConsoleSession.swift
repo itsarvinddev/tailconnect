@@ -3,8 +3,6 @@ import Darwin
 import Foundation
 import IOKit
 
-// The GUI and the standalone HID shim run as the desktop user. A valid
-// Accessibility grant alone does not establish current console ownership.
 enum ConsoleSessionState {
     case desktop, locked, unavailable
 }
@@ -20,8 +18,7 @@ func consoleSessionState(_ session: [String: Any]?, uid: uid_t, registryLock: An
           boolean(session[kCGSessionOnConsoleKey as String]) == true,
           boolean(session[kCGSessionLoginDoneKey as String]) == true else { return .unavailable }
 
-    // Either source may be absent. All published values must be real
-    // booleans and agree, including during lock and user transitions.
+    // CGSSessionScreenIsLocked and IOConsoleLocked may each be absent or briefly disagree during transitions.
     let flag = session["CGSSessionScreenIsLocked"]
     guard let locked = boolean(flag ?? registryLock),
           registryLock == nil || boolean(registryLock) == locked else { return .unavailable }

@@ -1,5 +1,3 @@
-// Command release-sign finalizes reviewed TailConnect packages on the signing
-// machine. GnuPG owns the private key. Verification uses the updater's pin.
 package main
 
 import (

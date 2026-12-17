@@ -125,8 +125,6 @@ export function Header({ releaseUrl, downloads }: { releaseUrl: string; download
   );
 }
 
-// Each packet follows the same quadratic curve as the dashed connection.
-// Keep frame updates local to the illustration, outside React's render loop.
 function useValleyMotion() {
   const hero = useRef<HTMLElement>(null);
   useEffect(() => {

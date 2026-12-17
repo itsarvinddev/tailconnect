@@ -12,11 +12,6 @@ interface ShortcutRow {
   label: string;
 }
 
-/**
- * Clean, zero-clutter keyboard shortcuts reference modal (`?`).
- * Automatically disabled whenever remote HID keyboard control or a text field
- * has focus so typing is never intercepted.
- */
 export function ShortcutSheetDialog({ open, isHost, onClose }: ShortcutSheetDialogProps) {
   if (!open) return null;
 

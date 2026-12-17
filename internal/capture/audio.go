@@ -10,54 +10,41 @@ import (
 	"time"
 )
 
-// audioBitrateKbps is the Opus target for desktop audio.
-const audioBitrateKbps = 96
+const (
+	audioBitrateKbps         = 96
+	defaultAudioSampleRateHz = 48000
+	defaultAudioChannels     = 2
+	opusFrameDuration        = 20 * time.Millisecond
+)
 
-// audioExclusion is an optional platform hook that keeps the host's own
-// playback (Meet voices) out of the captured desktop audio.
 type audioExclusion interface {
-	// reapply re-runs the exclusion for playback streams created since start.
 	reapply(ctx context.Context)
-	// restore undoes everything the exclusion changed.
 	restore(ctx context.Context)
 }
 
-// audioCommandSpec describes a subprocess that writes an Ogg/Opus byte stream
-// to stdout (e.g. GStreamer pipewiresrc on Linux or ffmpeg on X11/macOS/Windows).
 type audioCommandSpec struct {
-	binPath string
-	args    []string
-	backend string
-	source  string
-	// Optional raw PCM producer, connected directly to the encoder by an
-	// anonymous OS pipe. Both processes share the capture lifetime.
-	pcmSource func(context.Context) *exec.Cmd
-	// Optional process attributes, e.g. to keep a Windows console hidden.
+	binPath     string
+	args        []string
+	backend     string
+	source      string
+	pcmSource   func(context.Context) *exec.Cmd
 	sysProcAttr *syscall.SysProcAttr
 }
 
-// audioPipeline runs a dedicated subprocess that captures system audio, encodes
-// it to Opus inside Ogg, and hands complete Opus packets to opts.OnAudioFrame.
-//
-// It is intentionally separate from the video process: audio must keep flowing
-// (and must never block video) even if the video encoder is restarted, and a
-// failure to start audio must never fail screen capture.
 type audioPipeline struct {
 	cmd    *exec.Cmd
 	cancel context.CancelFunc
 	done   chan struct{}
 }
 
-// ffmpegAudioSpec builds an ffmpeg Ogg/Opus encoding command from platform input
-// flags (`-f <demuxer> -i <src>`).
 func ffmpegAudioSpec(ffmpegPath string, input []string, cfg AudioCaptureConfig, backend, source string) audioCommandSpec {
 	sampleRate := cfg.SampleRateHz
 	if sampleRate <= 0 {
-		sampleRate = 48000
+		sampleRate = defaultAudioSampleRateHz
 	}
 	channels := cfg.Channels
 	if channels <= 0 {
-		channels = 2
+		channels = defaultAudioChannels
 	}
 
 	args := make([]string, 0, len(input)+26)
@@ -70,10 +57,10 @@ func ffmpegAudioSpec(ffmpegPath string, input []string, cfg AudioCaptureConfig, 
 		"-ar", strconv.Itoa(sampleRate),
 		"-ac", strconv.Itoa(channels),
 		"-application", "audio",
-		"-frame_duration", "20",
+		"-frame_duration", strconv.FormatInt(opusFrameDuration.Milliseconds(), 10),
 		"-flush_packets", "1",
 		"-f", "ogg",
-		"-page_duration", "20000", // one 20 ms Opus frame per page, in microseconds
+		"-page_duration", strconv.FormatInt(opusFrameDuration.Microseconds(), 10),
 		"pipe:1",
 	)
 	return audioCommandSpec{
@@ -84,9 +71,6 @@ func ffmpegAudioSpec(ffmpegPath string, input []string, cfg AudioCaptureConfig, 
 	}
 }
 
-// startAudioPipeline launches ffmpeg with the given input arguments and begins
-// emitting Opus frames. input must contain the complete `-f <demuxer> -i <src>`
-// portion of the command line.
 func startAudioPipeline(ctx context.Context, opts CaptureOptions, input []string) (*audioPipeline, error) {
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -96,8 +80,6 @@ func startAudioPipeline(ctx context.Context, opts CaptureOptions, input []string
 	return startAudioCommand(ctx, spec, opts)
 }
 
-// startAudioCommand launches any Ogg/Opus-emitting subprocess and feeds Opus
-// packets to opts.OnAudioFrame.
 func startAudioCommand(ctx context.Context, spec audioCommandSpec, opts CaptureOptions) (*audioPipeline, error) {
 	if spec.binPath == "" {
 		return nil, ErrNoCaptureTool
@@ -113,8 +95,6 @@ func startAudioCommand(ctx context.Context, spec audioCommandSpec, opts CaptureO
 			cancel()
 			return nil, err
 		}
-		// Each child inherits only its own end. Close both parent handles
-		// after Start (also on failure) so EOF always reaches the encoder.
 		defer input.Close()
 		defer output.Close()
 		source = spec.pcmSource(runCtx)
@@ -129,8 +109,7 @@ func startAudioCommand(ctx context.Context, spec audioCommandSpec, opts CaptureO
 	}
 	cmd.Stderr = io.Discard
 
-	// A cold encoder launch can take seconds on Windows. Start it before
-	// opening loopback to avoid queuing that much stale audio.
+	// Cold encoder launch can take seconds on Windows, so start the encoder before opening loopback to avoid queuing stale audio.
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return nil, err
@@ -151,7 +130,7 @@ func startAudioCommand(ctx context.Context, spec audioCommandSpec, opts CaptureO
 		if source != nil {
 			defer func() { _ = source.Wait() }()
 		}
-		defer cancel() // stop both children before Wait, including on a parse error
+		defer cancel()
 
 		reader, rErr := NewOggReader(stdout)
 		if rErr != nil {
@@ -173,7 +152,7 @@ func startAudioCommand(ctx context.Context, spec audioCommandSpec, opts CaptureO
 			}
 			duration := OpusPacketDuration(pkt)
 			if duration <= 0 {
-				duration = 20 * time.Millisecond
+				duration = opusFrameDuration
 			}
 			opts.OnAudioFrame(AudioFrame{
 				Timestamp: time.Now(),
@@ -186,7 +165,6 @@ func startAudioCommand(ctx context.Context, spec audioCommandSpec, opts CaptureO
 	return p, nil
 }
 
-// stop terminates the audio process and waits briefly for the reader to exit.
 func (p *audioPipeline) stop() {
 	if p == nil {
 		return
@@ -201,9 +179,6 @@ func (p *audioPipeline) stop() {
 	}
 }
 
-// startPlatformAudio resolves the OS audio source and starts the pipeline.
-// Audio is best-effort: a missing device, a missing loopback driver, or an
-// encoder failure must never break screen capture.
 func startPlatformAudio(ctx context.Context, opts CaptureOptions) (*audioPipeline, audioExclusion) {
 	if !opts.Audio.Enabled || opts.OnAudioFrame == nil {
 		return nil, nil
@@ -222,9 +197,6 @@ func startPlatformAudio(ctx context.Context, opts CaptureOptions) (*audioPipelin
 	return pipeline, exclusion
 }
 
-// startCaptureAudio owns the pipeline and exclusion for one video capture
-// generation. Keep the probe context alive until the encoder exits or capture
-// stops, including on platforms without a playback exclusion to maintain.
 func startCaptureAudio(ctx, runCtx context.Context, opts CaptureOptions) <-chan struct{} {
 	done := make(chan struct{})
 	if !opts.Audio.Enabled || opts.OnAudioFrame == nil {

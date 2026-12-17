@@ -12,27 +12,16 @@ interface MonitorEntry {
   lastSpeaking: boolean;
 }
 
-/**
- * Shared singleton Web Audio speaking detector.
- *
- * Replaces O(P) per-tile AudioContext instances (which quickly exceed browser
- * hardware audio thread caps of ~6 per tab on 6-peer Meet calls) with ONE
- * lazily created, reference-counted AudioContext, ONE shared 140ms timer, and
- * ONE reusable Uint8Array scratch buffer. Automatically closes the AudioContext
- * and stops the timer the instant the last subscriber unmounts.
- */
 export class SharedSpeakingMonitor {
   private ctx: AudioContext | null = null;
   private entries = new Map<MediaStream, MonitorEntry>();
   private timerId: ReturnType<typeof setInterval> | null = null;
   private scratch = new Uint8Array(FFT_SIZE / 2);
 
-  /** Exposed for diagnostics and tests. */
   get activeStreamCount(): number {
     return this.entries.size;
   }
 
-  /** Exposed for diagnostics and tests. */
   get hasAudioContext(): boolean {
     return this.ctx !== null;
   }
@@ -79,9 +68,7 @@ export class SharedSpeakingMonitor {
       if (cur.listeners.size === 0) {
         try {
           cur.source.disconnect();
-        } catch {
-          // ignore already-disconnected node
-        }
+        } catch {}
         this.entries.delete(stream);
         if (this.entries.size === 0) {
           this.teardown();
@@ -90,7 +77,6 @@ export class SharedSpeakingMonitor {
     };
   }
 
-  /** Samples all active streams in one pass using a single scratch buffer. */
   sampleOnce(): void {
     for (const entry of this.entries.values()) {
       const bins = entry.analyser.frequencyBinCount;
@@ -135,18 +121,12 @@ export class SharedSpeakingMonitor {
 
 export const sharedSpeakingMonitor = new SharedSpeakingMonitor();
 
-/**
- * React hook subscribing to the shared singleton speaking monitor so 6+ Meet
- * tiles (across drawer + spotlight/grid stage) share ONE AudioContext.
- */
 export function useSpeakingIndicator(
   stream: MediaStream | null,
   enabled: boolean,
   onSpeakingChange?: (speaking: boolean) => void,
 ): boolean {
   const [speaking, setSpeaking] = useState(false);
-  // Keep callback in a ref so parent re-renders with fresh closures never
-  // unsubscribe and recreate the shared AudioContext / CoreAudio IO unit.
   const onSpeakingChangeRef = useRef(onSpeakingChange);
   onSpeakingChangeRef.current = onSpeakingChange;
 

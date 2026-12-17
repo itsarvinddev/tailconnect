@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -128,4 +129,23 @@ func TestConsoleLive(t *testing.T) {
 	if _, err := reader.Read(t.Context()); err != nil || reader.bus == first {
 		t.Fatalf("reconnect failed: %v", err)
 	}
+}
+
+func TestConsoleReaderSerializesReadAndClose(t *testing.T) {
+	var reader ConsoleReader
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = reader.Read(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			reader.Close()
+		}()
+	}
+	wg.Wait()
 }

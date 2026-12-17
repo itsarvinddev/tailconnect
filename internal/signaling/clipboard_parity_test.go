@@ -102,8 +102,6 @@ func TestLocalClipboardBinaryRoundTripAndLegacyText(t *testing.T) {
 			t.Fatalf("invalid request accepted: %s -> %d %s", payload, out.Code, out.Body.String())
 		}
 	}
-	// The generic JSON reader caps at 1 MiB; clipboard transport must support
-	// complete payloads up to its independent 2 MiB limit.
 	large := strings.Repeat("a", (1<<20)+100)
 	out = post(`{"content_base64":"` + base64.StdEncoding.EncodeToString([]byte(large)) + `"}`)
 	if out.Code != http.StatusOK || len(f.item.Data) != len(large) {
@@ -149,7 +147,6 @@ func TestClipboardRequiresOwnControlAndScopesRoomHistory(t *testing.T) {
 	controller := approvedClipboardPeer(t, s, a, "Controller", true)
 	observer := approvedClipboardPeer(t, s, a, "View only", false)
 	other := approvedClipboardPeer(t, s, b, "Other room", true)
-	// Inspect actual outbound targeting without opening a network connection.
 	viewClient := newWSClient(a.ID, observer.ID, nil, nil)
 	s.hub.register(viewClient)
 	t.Cleanup(func() { s.hub.unregister(viewClient) })

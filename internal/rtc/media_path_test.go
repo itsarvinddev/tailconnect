@@ -51,8 +51,6 @@ func TestNativeVideoRetiresOnlyAfterLastViewer(t *testing.T) {
 		if m.nativeVideo == nil || !w.busy.Load() {
 			t.Fatal("retired an active source")
 		}
-		// The deliberately stalled sink still owns the batch after its
-		// source is retired. Clearing it early would corrupt the write.
 		empty := []*PionPeerSession{}
 		m.nativeTargets.Store(&empty)
 		m.releaseUnusedVideo()
@@ -106,26 +104,41 @@ func TestSelectedPairIgnoresUnusedRelay(t *testing.T) {
 }
 
 func TestAudioRTPReaderResetsBetweenPackets(t *testing.T) {
-	var reader audioRTPReader
+	var reader syncAudioRTPReader
 	packet := rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: 100, CSRC: []uint32{12}, Padding: true, PaddingSize: 3}, Payload: []byte{1, 2, 3}}
 	if err := packet.SetExtension(1, []byte{0x42}); err != nil {
 		t.Fatal(err)
 	}
 	read := func(b []byte) (int, interceptor.Attributes, error) { n, err := packet.MarshalTo(b); return n, nil, err }
-	p, err := reader.read(read)
-	if err != nil || !p.Extension || len(p.CSRC) != 1 || !p.Padding || !bytes.Equal(p.Payload, packet.Payload) {
-		t.Fatalf("padded packet: %v, %v", p, err)
+	if err := reader.read(read, func(p *rtp.Packet) error {
+		if !p.Extension || len(p.CSRC) != 1 || !p.Padding || !bytes.Equal(p.Payload, packet.Payload) {
+			t.Fatalf("padded packet: %v", p)
+		}
+		stripForeignRTPExtensions(p)
+		return nil
+	}); err != nil {
+		t.Fatalf("padded packet read: %v", err)
 	}
-	stripForeignRTPExtensions(p)
 	packet = rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: 101}, Payload: []byte{4}}
-	p, err = reader.read(read)
-	if err != nil || p.Extension || p.ExtensionProfile != 0 || p.Padding || p.PaddingSize != 0 || len(p.CSRC) != 0 || p.SequenceNumber != 101 || !bytes.Equal(p.Payload, packet.Payload) {
-		t.Fatalf("stale fields: %v, %v", p, err)
+	if err := reader.read(read, func(p *rtp.Packet) error {
+		if p.Extension || p.ExtensionProfile != 0 || p.Padding || p.PaddingSize != 0 || len(p.CSRC) != 0 || p.SequenceNumber != 101 || !bytes.Equal(p.Payload, packet.Payload) {
+			t.Fatalf("stale fields: %v", p)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("second packet read: %v", err)
 	}
-	if p, err = reader.read(func([]byte) (int, interceptor.Attributes, error) { return 3, nil, nil }); err == nil || p != nil {
+	called := false
+	if err := reader.read(func([]byte) (int, interceptor.Attributes, error) { return 3, nil, nil }, func(*rtp.Packet) error {
+		called = true
+		return nil
+	}); err == nil || called {
 		t.Fatal("accepted truncated packet")
 	}
-	if p, err = reader.read(func([]byte) (int, interceptor.Attributes, error) { return 0, nil, io.EOF }); !errors.Is(err, io.EOF) || p != nil {
+	if err := reader.read(func([]byte) (int, interceptor.Attributes, error) { return 0, nil, io.EOF }, func(*rtp.Packet) error {
+		called = true
+		return nil
+	}); !errors.Is(err, io.EOF) || called {
 		t.Fatal("ignored read error")
 	}
 }

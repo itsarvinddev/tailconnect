@@ -211,7 +211,6 @@ func TestBrowserDownloadLimitsAndResume(t *testing.T) {
 		t.Fatal("reserve direct")
 	}
 	defer f.s.releaseFileDownload(key)
-	// A pending direct cancellation cannot prevent an HTTP resume.
 	r := f.issue("")
 	r.URL.Path = f.path + "/chunks"
 	r.Method = http.MethodGet
@@ -268,7 +267,6 @@ func TestBrowserDownloadStopsBeforeLastBlock(t *testing.T) {
 			f.s.GuestHandler().ServeHTTP(w, r.WithContext(ctx))
 			want := httpTransferBlockBytes
 			if mode == "corrupt" {
-				// The server withholds only the final block on a hash mismatch.
 				want = (len(f.data) - 1) / httpTransferBlockBytes * httpTransferBlockBytes
 			}
 			if w.Code != 200 || w.Body.Len() != want || w.Header().Get("Content-Length") != strconv.Itoa(len(f.data)) || len(f.s.fileHTTPDownloads) != 0 {
@@ -319,8 +317,6 @@ func TestBrowserDownloadGlobalLimits(t *testing.T) {
 		defer f.s.releaseHTTPDownload(other)
 	}
 	f.serve(t, f.issue(""), http.StatusTooManyRequests)
-	// Fill pending grants from distinct users without opening a file. Only the
-	// expired entry may be reclaimed when another user asks for a ticket.
 	session := f.s.participantSessions[participantSessionKey(f.room.ID, f.actor)]
 	f.s.browserTickets = make(map[[32]byte]browserDownloadTicket)
 	for i := range maxBrowserTickets {

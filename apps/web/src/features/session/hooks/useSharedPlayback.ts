@@ -1,8 +1,6 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 
-// A browser may reject autoplay with sound before the first user gesture.
-// Keep video moving, distinguish this from an intentional mute, and allow
-// retry directly inside a click handler (required by WebKit).
+// Browser autoplay policy rejects unmuted play() with NotAllowedError before a user gesture, so fall back to muted playback and retry unmuted synchronously on click.
 export async function playSharedMedia(
   video: HTMLVideoElement,
   muted: boolean,

@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-// shouldAutoOpenBrowser reports whether tailassist-desktop should open the
-// standalone desktop app window on startup.
 func shouldAutoOpenBrowser(noOpenFlag bool, getenv func(string) string) bool {
 	if noOpenFlag {
 		return false
@@ -31,7 +29,6 @@ func shouldAutoOpenBrowser(noOpenFlag bool, getenv func(string) string) bool {
 	return true
 }
 
-// openBrowserCommand returns the default OS URL opener command.
 func openBrowserCommand(goos, url string) (string, []string) {
 	switch goos {
 	case "darwin":
@@ -43,9 +40,6 @@ func openBrowserCommand(goos, url string) (string, []string) {
 	}
 }
 
-// preferredLinuxChromiumCandidates returns the Chromium-family executable search
-// order for the Linux desktop app window, prioritizing the user's configured
-// default browser when it is Chromium-based.
 func preferredLinuxChromiumCandidates(defaultDesktop string) []string {
 	base := []string{
 		"google-chrome",
@@ -118,11 +112,6 @@ func detectLinuxDefaultDesktopFile() string {
 	return ""
 }
 
-// resolveDesktopWindowCommand prefers launching a dedicated chromeless desktop
-// app window (--app=<url> with isolated profile and a stable WM class so it
-// opens like a native desktop app with no URL bar or browser tabs and groups
-// under the TailConnect icon in the Linux dock), falling back cleanly to the OS
-// default opener when no Chromium-family runtime is installed.
 func resolveDesktopWindowCommand(goos, target string, lookPath func(string) (string, error)) (string, []string) {
 	defaultDesktop := ""
 	if goos == "linux" {
@@ -131,8 +120,6 @@ func resolveDesktopWindowCommand(goos, target string, lookPath func(string) (str
 	return resolveDesktopWindowCommandForDesktop(goos, target, defaultDesktop, lookPath)
 }
 
-// appWindowProfileDir returns the isolated Chromium profile shared by the
-// dashboard and viewer app windows, creating it when needed.
 func appWindowProfileDir() string {
 	cfgDir, err := os.UserConfigDir()
 	if err != nil || cfgDir == "" {
@@ -143,10 +130,6 @@ func appWindowProfileDir() string {
 	return profileDir
 }
 
-// withShellParam marks url as opened by a desktop shell window of the given
-// kind ("linux", "windows", "mac"), so the web UI behaves like an app there:
-// no text selection on labels, no browser menu or shortcuts. A URL that does
-// not parse is returned unchanged.
 func withShellParam(rawURL, kind string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Host == "" {
@@ -209,8 +192,6 @@ func openBrowserAsync(target string) {
 	}
 }
 
-// openBrowserSync opens or focuses the standalone TailConnect window before a
-// single-instance launcher process exits.
 func openBrowserSync(target string) {
 	if runtime.GOOS == "windows" && openAppWindowNative(target) {
 		return
@@ -219,8 +200,7 @@ func openBrowserSync(target string) {
 	if path == "" {
 		return
 	}
-	// On Linux, Chromium --app stays running in the foreground if no app window
-	// is open yet, so start detached and give it a brief moment to hand off.
+	// Chromium --app stays in the foreground when starting a fresh profile, so launch detached instead of under CommandContext and pause briefly for handoff.
 	if runtime.GOOS == "linux" && !strings.HasSuffix(path, "xdg-open") {
 		cmd := exec.Command(path, args...)
 		_ = cmd.Start()

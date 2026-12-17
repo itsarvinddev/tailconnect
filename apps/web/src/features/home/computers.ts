@@ -52,9 +52,14 @@ export function lastSeenTime(at: number, locale: string, now = new Date()) {
   ).format(date);
 }
 
+const GO_ZERO_TIME_PREFIX = '0001-';
+
+function isGoZeroTime(timestamp: string): boolean {
+  return timestamp.startsWith(GO_ZERO_TIME_PREFIX);
+}
+
 export function offlineSince(at: string | undefined, locale: string, now = new Date()) {
-  // Go serializes the zero time even when the peer has never been seen.
-  if (!at || at.startsWith('0001-')) return;
+  if (!at || isGoZeroTime(at)) return;
   const date = new Date(at);
   if (!Number.isFinite(date.getTime()) || date > now) return;
   const days = Math.round(

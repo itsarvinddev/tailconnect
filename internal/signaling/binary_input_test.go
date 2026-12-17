@@ -10,8 +10,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/rtc"
 )
 
-// newBinaryInputTestServer wires a host server with a recording injector and an
-// approved, input-granted peer whose DataChannel frames route to that room.
 func newBinaryInputTestServer(t *testing.T) (*Server, protocol.Room, protocol.Participant, *recordingLocalInjector) {
 	t.Helper()
 
@@ -120,7 +118,6 @@ func TestJSONInputStillRoutesAlongsideBinaryFrames(t *testing.T) {
 	srv, room, peer, inj := newBinaryInputTestServer(t)
 	ctx := context.Background()
 
-	// Bare JSON InputEvent on the unordered channel.
 	bare, err := json.Marshal(protocol.InputEvent{Kind: protocol.InputMouseMove, X: 0.1, Y: 0.2})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -129,7 +126,6 @@ func TestJSONInputStillRoutesAlongsideBinaryFrames(t *testing.T) {
 		t.Fatalf("Route bare JSON failed: %v", err)
 	}
 
-	// Wrapped reliable JSON control message on the ordered channel.
 	wrapped, err := json.Marshal(protocol.ControlMessage{
 		Kind:  "input_reliable",
 		Input: &protocol.InputEvent{Kind: protocol.InputKeyUp, HIDCode: input.DefaultPanicHotkey().HIDCode},
@@ -173,14 +169,17 @@ func TestMalformedBinaryInputFramesAreRejected(t *testing.T) {
 	srv, room, peer, inj := newBinaryInputTestServer(t)
 	ctx := context.Background()
 
-	payloads := [][]byte{
-		{0x01, 0, 0, 0},           // truncated mouse_move
-		{0x02, 0, 99, 0, 0, 0, 0}, // unknown button code
-		{0x05, 0, 0, 0, 0},        // zero HID code
+	cases := []struct {
+		name    string
+		payload []byte
+	}{
+		{"truncated mouse_move", []byte{0x01, 0, 0, 0}},
+		{"unknown button code", []byte{0x02, 0, 99, 0, 0, 0, 0}},
+		{"zero HID code", []byte{0x05, 0, 0, 0, 0}},
 	}
-	for _, payload := range payloads {
-		if err := srv.rtc.Router().Route(ctx, room.ID, peer.ID, rtc.ChannelControl, payload); err == nil {
-			t.Fatal("accepted malformed binary input")
+	for _, tc := range cases {
+		if err := srv.rtc.Router().Route(ctx, room.ID, peer.ID, rtc.ChannelControl, tc.payload); err == nil {
+			t.Fatalf("accepted malformed binary input: %s", tc.name)
 		}
 	}
 	events, _ := inj.snapshot()

@@ -11,30 +11,31 @@ import (
 	"unicode/utf16"
 )
 
-// FileReferenceMIME is a local watcher marker, never a supported remote
-// clipboard MIME. Files leave a host only through approved file transfers.
-const FileReferenceMIME = "text/uri-list"
-const MaxReferencedFileBytes int64 = 4 * 1024 * 1024 * 1024
+const (
+	FileReferenceMIME            = "text/uri-list"
+	MaxReferencedFileBytes int64 = 4 * 1024 * 1024 * 1024
 
-// ClipboardFileReader reads only file references explicitly present in the OS
-// clipboard. It never enumerates directories or opens referenced contents.
+	maxClipboardFiles   = 512
+	maxClipboardPathLen = 32768
+	hdropHeaderSize     = 20
+	hdropWideOffset     = 16
+)
+
 type ClipboardFileReader interface {
 	ReadFiles(ctx context.Context) ([]string, error)
 }
 
-// FileSyncer is an optional native file-reference clipboard bridge. Callers
-// pass only completed, verified transfer destinations, never temporary files.
 type FileSyncer interface {
 	WriteFiles(ctx context.Context, paths []string) error
 }
 
 func validateFilePaths(paths []string) error {
-	if len(paths) == 0 || len(paths) > 512 {
+	if len(paths) == 0 || len(paths) > maxClipboardFiles {
 		return errors.New("clipboard requires between 1 and 512 files")
 	}
 	var total int64
 	for _, path := range paths {
-		if !filepath.IsAbs(path) || len(path) > 32768 || strings.ContainsRune(path, 0) {
+		if !filepath.IsAbs(path) || len(path) > maxClipboardPathLen || strings.ContainsRune(path, 0) {
 			return errors.New("clipboard file path must be absolute")
 		}
 		if strings.HasPrefix(path, `\\`) || strings.HasPrefix(path, "//") {
@@ -76,8 +77,6 @@ func fileReferenceItem(paths []string) (Item, error) {
 	return Item{MIMEType: FileReferenceMIME, Data: fileURIs(paths)}, nil
 }
 
-// DecodeFileReferences validates a local-only watcher item. It is deliberately
-// not used for remote clipboard messages, which reject text/uri-list.
 func DecodeFileReferences(item Item) ([]string, error) {
 	if item.Sensitive {
 		return nil, ErrSensitiveContent
@@ -100,7 +99,7 @@ func DecodeFileReferences(item Item) ([]string, error) {
 		}
 		path := normalizeFileURIPath(u.Path, filepath.Separator == '\\')
 		paths = append(paths, path)
-		if len(paths) > 512 {
+		if len(paths) > maxClipboardFiles {
 			return nil, ErrPayloadTooLarge
 		}
 	}
@@ -148,9 +147,9 @@ func fileMIME(types string) (string, bool) {
 }
 
 func encodeHDROP(paths []string) []byte {
-	data := make([]byte, 20)
-	binary.LittleEndian.PutUint32(data, 20)
-	binary.LittleEndian.PutUint32(data[16:], 1)
+	data := make([]byte, hdropHeaderSize)
+	binary.LittleEndian.PutUint32(data, hdropHeaderSize)
+	binary.LittleEndian.PutUint32(data[hdropWideOffset:], 1)
 	for _, path := range paths {
 		for _, unit := range append(utf16.Encode([]rune(path)), 0) {
 			data = append(data, byte(unit), byte(unit>>8))
@@ -160,11 +159,11 @@ func encodeHDROP(paths []string) []byte {
 }
 
 func decodeHDROP(data []byte) ([]string, error) {
-	if len(data) < 22 {
+	if len(data) < hdropHeaderSize+2 {
 		return nil, errors.New("truncated Windows clipboard file list")
 	}
 	offset := uint32LE(data, 0)
-	if offset < 20 || uint64(offset) > uint64(len(data)-2) || uint32LE(data, 16) == 0 {
+	if offset < hdropHeaderSize || uint64(offset) > uint64(len(data)-2) || uint32LE(data, hdropWideOffset) == 0 {
 		return nil, errors.New("unsupported Windows clipboard file list")
 	}
 	data = data[offset:]
@@ -174,7 +173,7 @@ func decodeHDROP(data []byte) ([]string, error) {
 		v := binary.LittleEndian.Uint16(data[i : i+2])
 		if v != 0 {
 			units = append(units, v)
-			if len(units) > 32768 {
+			if len(units) > maxClipboardPathLen {
 				return nil, ErrPayloadTooLarge
 			}
 			continue
@@ -184,7 +183,7 @@ func decodeHDROP(data []byte) ([]string, error) {
 		}
 		paths = append(paths, string(utf16.Decode(units)))
 		units = nil
-		if len(paths) > 512 {
+		if len(paths) > maxClipboardFiles {
 			return nil, ErrPayloadTooLarge
 		}
 	}

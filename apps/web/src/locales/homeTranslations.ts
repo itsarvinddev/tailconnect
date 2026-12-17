@@ -3,7 +3,6 @@ import type { homeEn } from './homeEn';
 
 type HomeDict = Record<keyof typeof homeEn, string>;
 
-// Loaded with the other host-only strings.
 export const homeTranslations = {
   de: {
     'home.brand': 'TailConnect',

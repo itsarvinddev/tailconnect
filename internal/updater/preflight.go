@@ -75,10 +75,6 @@ func validateMacBundle(ctx context.Context, installed, candidate string) error {
 	if err := validateMacNativeAssets(installed, candidate); err != nil {
 		return err
 	}
-	// Both bundles must carry an intact code seal and the same bundle
-	// identifier. What else is required depends on the installed copy; see
-	// macSignatureContinuity. Moving the verified bundle preserves every
-	// signed byte.
 	newSig, err := macSignatureDetails(ctx, candidate)
 	if err != nil {
 		return err
@@ -101,25 +97,12 @@ func validateMacBundle(ctx context.Context, installed, candidate string) error {
 	return nil
 }
 
-// macCodeSignature is the part of `codesign --display` output the updater
-// compares. team is empty for an ad-hoc signature.
 type macCodeSignature struct {
 	team        string
 	identifier  string
 	developerID bool
 }
 
-// macSignatureContinuity decides whether a candidate bundle may replace the
-// installed one and whether Gatekeeper must also approve it.
-//
-// A Developer ID install keeps its publisher: the update must come from the
-// same team, carry a Developer ID Application signature and pass Gatekeeper.
-//
-// An ad-hoc or development-signed install (a preview or self-built copy) has
-// no publisher to keep. Its updates are authenticated by the OpenPGP-signed
-// manifest and the package's SHA-256 digest, both checked before extraction,
-// so an ad-hoc candidate is accepted. A candidate that is Developer ID signed
-// must still pass Gatekeeper, which moves the install onto the strict path.
 func macSignatureContinuity(installed, candidate macCodeSignature) (bool, error) {
 	if candidate.identifier != installed.identifier {
 		return false, errors.New("update bundle identifier differs from installed app")
@@ -289,9 +272,6 @@ func validateWindowsPublisher(ctx context.Context, installed, candidate, mainNam
 	if runtime.GOOS != "windows" {
 		return nil
 	}
-	// A signed installation must retain its Authenticode publisher. Unsigned
-	// portable builds rely on the signed manifest and per-package digest.
-	// the updater never requests UAC or touches the elevated service install.
 	pairs, paths, err := collectWindowsVerificationTargets(installed, candidate, mainName, targets)
 	if err != nil || len(pairs) == 0 {
 		return err
@@ -306,10 +286,6 @@ func validateWindowsPublisher(ctx context.Context, installed, candidate, mainNam
 func windowsSignersBatch(ctx context.Context, paths []string) ([]byte, error) {
 	timeout, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	// Paths are sent as a newline-delimited environment value rather than
-	// interpolated into PowerShell source; apostrophes and metacharacters cannot
-	// become commands. All paths are verified in one invocation to avoid repeated
-	// PowerShell startup latency.
 	const script = `$ErrorActionPreference = 'Stop'; try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; foreach ($p in $env:TAILASSIST_VERIFY_PATHS.Split([char]10)) { if ($p.Length -eq 0) { continue }; $s = Get-AuthenticodeSignature -LiteralPath $p; $subj = ''; $iss = ''; if ($null -ne $s.SignerCertificate) { $subj = [string]$s.SignerCertificate.Subject; $iss = [string]$s.SignerCertificate.Issuer }; [Console]::Out.WriteLine(([PSCustomObject]@{path=$p;status=[string]$s.Status;subject=$subj;issuer=$iss} | ConvertTo-Json -Compress)) }`
 	command := exec.CommandContext(timeout, windowsPowerShellPath(), "-NoProfile", "-NonInteractive", "-Command", script)
 	command.Env = append(cleanUpdateEnvironment(environ()), "TAILASSIST_VERIFY_PATHS="+strings.Join(paths, "\n"))
@@ -327,8 +303,10 @@ func windowsSignersBatch(ctx context.Context, paths []string) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
 func verifyWindowsSignatureBatch(pairs []windowsTargetPair, stdout []byte) error {
-	stdout = bytes.TrimPrefix(stdout, []byte{0xEF, 0xBB, 0xBF})
+	stdout = bytes.TrimPrefix(stdout, utf8BOM)
 	results := make(map[string]windowsSignatureInfo, len(pairs)*2)
 	scanner := bufio.NewScanner(bytes.NewReader(stdout))
 	scanner.Buffer(make([]byte, 4096), 1024*1024)

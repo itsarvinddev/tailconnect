@@ -18,7 +18,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/windowdrop"
 )
 
-// dropLog records the order of clipboard writes, injected input and waits.
 type dropLog struct {
 	mu     sync.Mutex
 	steps  []string
@@ -146,7 +145,6 @@ func (f *windowDropFixture) probe(t *testing.T, pid string) *httptest.ResponseRe
 	return f.post(t, f.s.handleRoomWindowProbe, pid, `{"x":0.5,"y":0.25,"display_id":"display-0"}`)
 }
 
-// stageWindowFile uploads and delivers one file with the window destination.
 func (f *windowDropFixture) stageWindowFile(t *testing.T, sender, name string) files.Transfer {
 	t.Helper()
 	tr, err := f.s.files.CreateOffer(files.Offer{RoomID: f.room.ID, SenderPeerID: sender, FileName: name, SizeBytes: 3, Destination: files.DestinationWindow})
@@ -287,7 +285,6 @@ func TestWindowDestinationRequiresControlAndZone(t *testing.T) {
 func TestWindowDropDeliverySequence(t *testing.T) {
 	f := newWindowDropFixture(t)
 	controller := approvedClipboardPeer(t, f.s, f.room, "Controller", true)
-	// The captured display is the right half of a 2000x1000 virtual desktop.
 	f.s.guardedInput.SetDisplayMapping(input.DisplayMapping{VirtualW: 2000, VirtualH: 1000, TargetX: 1000, TargetW: 1000, TargetH: 1000})
 	a := f.stageWindowFile(t, controller.ID, "a.txt")
 	b := f.stageWindowFile(t, controller.ID, "b.txt")
@@ -317,7 +314,7 @@ func TestWindowDropDeliverySequence(t *testing.T) {
 		t.Fatal("expected one left click")
 	}
 	for _, e := range ev[3:] {
-		if e.HIDCode != hidKeyV || !slices.Equal(e.Modifiers, []string{"meta"}) {
+		if e.HIDCode != usbHIDUsageKeyV || !slices.Equal(e.Modifiers, []string{"meta"}) {
 			t.Fatal("expected the platform paste shortcut")
 		}
 	}

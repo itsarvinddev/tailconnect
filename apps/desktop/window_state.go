@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 )
 
-// Screen coordinates are signed physical pixels, including on monitors
-// above or to the left of the primary monitor.
 type windowRect struct{ Left, Top, Right, Bottom int32 }
 
 type windowState struct {
@@ -69,7 +67,6 @@ func loadWindowStates(path string) map[windowKind]windowState {
 	return states
 }
 
-// The Windows caller holds a cross-process mutex through read/modify/rename.
 func saveWindowState(path string, kind windowKind, state windowState) error {
 	states := loadWindowStates(path)
 	states[kind] = state

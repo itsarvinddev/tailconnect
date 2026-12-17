@@ -8,9 +8,6 @@ export interface RoomClosedDialogProps {
   onReturnNow: () => void;
 }
 
-/**
- * Animated 3-second countdown overlay displayed when the Host closes the meeting or session.
- */
 export function RoomClosedDialog({ roomClosedState, onReturnNow }: RoomClosedDialogProps) {
   if (!roomClosedState) return null;
 

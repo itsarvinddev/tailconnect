@@ -18,16 +18,13 @@ func makeHEVCNAL(nalType byte, payload ...byte) []byte {
 
 func TestH265ReaderDemuxesAndPrependsParameterSets(t *testing.T) {
 	var stream bytes.Buffer
-	// Frame 1: AUD + VPS(32) + SPS(33) + PPS(34) + IDR_W_RADL(19)
-	stream.Write(makeHEVCNAL(35, 0x10))
-	stream.Write(makeHEVCNAL(32, 0xAA, 0xBB))
-	stream.Write(makeHEVCNAL(33, 0xCC, 0xDD))
-	stream.Write(makeHEVCNAL(34, 0xEE, 0xFF))
-	stream.Write(makeHEVCNAL(19, 0x80, 0x11, 0x22))
-	// Frame 2: TRAIL_R(1) P-frame (first_slice_segment_in_pic_flag = 1 -> 0x80)
-	stream.Write(makeHEVCNAL(1, 0x80, 0x33, 0x44))
-	// Frame 3: IDR_N_LP(20) without inline VPS/SPS/PPS -> reader must prepend cached parameter sets
-	stream.Write(makeHEVCNAL(20, 0x80, 0x55, 0x66))
+	stream.Write(makeHEVCNAL(h265NALAUD, 0x10))
+	stream.Write(makeHEVCNAL(h265NALVPS, 0xAA, 0xBB))
+	stream.Write(makeHEVCNAL(h265NALSPS, 0xCC, 0xDD))
+	stream.Write(makeHEVCNAL(h265NALPPS, 0xEE, 0xFF))
+	stream.Write(makeHEVCNAL(19, h265FirstSliceSegmentBit, 0x11, 0x22))
+	stream.Write(makeHEVCNAL(1, h265FirstSliceSegmentBit, 0x33, 0x44))
+	stream.Write(makeHEVCNAL(20, h265FirstSliceSegmentBit, 0x55, 0x66))
 
 	r := NewH265Reader(&stream)
 	dur := 16 * time.Millisecond
@@ -55,10 +52,9 @@ func TestH265ReaderDemuxesAndPrependsParameterSets(t *testing.T) {
 	if !f3.KeyFrame {
 		t.Fatalf("expected frame 3 to be keyframe")
 	}
-	// Verify cached VPS(32), SPS(33), PPS(34) were prepended before IDR_N_LP(20).
-	wantVPS := []byte{0x00, 0x00, 0x00, 0x01, 32 << 1, 0x01, 0xAA, 0xBB}
-	wantSPS := []byte{0x00, 0x00, 0x00, 0x01, 33 << 1, 0x01, 0xCC, 0xDD}
-	wantPPS := []byte{0x00, 0x00, 0x00, 0x01, 34 << 1, 0x01, 0xEE, 0xFF}
+	wantVPS := []byte{0x00, 0x00, 0x00, 0x01, h265NALVPS << 1, 0x01, 0xAA, 0xBB}
+	wantSPS := []byte{0x00, 0x00, 0x00, 0x01, h265NALSPS << 1, 0x01, 0xCC, 0xDD}
+	wantPPS := []byte{0x00, 0x00, 0x00, 0x01, h265NALPPS << 1, 0x01, 0xEE, 0xFF}
 	if !bytes.Contains(f3.Data, wantVPS) || !bytes.Contains(f3.Data, wantSPS) || !bytes.Contains(f3.Data, wantPPS) {
 		t.Fatalf("frame 3 missing prepended VPS/SPS/PPS: %x", f3.Data)
 	}
@@ -70,8 +66,6 @@ func TestH265ReaderDemuxesAndPrependsParameterSets(t *testing.T) {
 
 func TestH265ReaderSkipsConsecutiveStartCodes(t *testing.T) {
 	var stream bytes.Buffer
-	// Consecutive 4-byte and 3-byte start codes produce empty NAL slices that
-	// must be skipped cleanly instead of failing with an invalid header error.
 	stream.Write([]byte{0x00, 0x00, 0x00, 0x01})
 	stream.Write(makeHEVCNAL(32, 0xAA, 0xBB))
 	stream.Write([]byte{0x00, 0x00, 0x01})

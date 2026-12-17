@@ -14,6 +14,20 @@ const TAP_MS = 300;
 const INERTIA_DECAY = 0.92;
 const INERTIA_MIN_SPEED = 0.5;
 
+function tryCapturePointer(el: Element, pointerId: number): void {
+  try {
+    el.setPointerCapture(pointerId);
+  } catch {}
+}
+
+function tryReleasePointer(el: Element, pointerId: number): void {
+  try {
+    if (el.hasPointerCapture(pointerId)) {
+      el.releasePointerCapture(pointerId);
+    }
+  } catch {}
+}
+
 export function MouseDock({ onPress, onScroll, onMiddleClick }: MouseDockProps) {
   const wheelRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{
@@ -55,11 +69,7 @@ export function MouseDock({ onPress, onScroll, onMiddleClick }: MouseDockProps) 
   const handleWheelDown = (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();
     stopInertia();
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId);
-    } catch {
-      // ignore
-    }
+    tryCapturePointer(event.currentTarget, event.pointerId);
     dragRef.current = {
       pointerId: event.pointerId,
       startY: event.clientY,
@@ -86,13 +96,7 @@ export function MouseDock({ onPress, onScroll, onMiddleClick }: MouseDockProps) 
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     dragRef.current = null;
-    try {
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      }
-    } catch {
-      // ignore
-    }
+    tryReleasePointer(event.currentTarget, event.pointerId);
 
     const elapsed = performance.now() - drag.startTime;
     if (drag.travel < TAP_SLOP_PX * WHEEL_GAIN && elapsed < TAP_MS) {
@@ -105,21 +109,11 @@ export function MouseDock({ onPress, onScroll, onMiddleClick }: MouseDockProps) 
   const bindButton = (button: 'left' | 'right') => ({
     onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => {
       event.preventDefault();
-      try {
-        event.currentTarget.setPointerCapture(event.pointerId);
-      } catch {
-        // ignore
-      }
+      tryCapturePointer(event.currentTarget, event.pointerId);
       onPress(button, true);
     },
     onPointerUp: (event: React.PointerEvent<HTMLButtonElement>) => {
-      try {
-        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-          event.currentTarget.releasePointerCapture(event.pointerId);
-        }
-      } catch {
-        // ignore
-      }
+      tryReleasePointer(event.currentTarget, event.pointerId);
       onPress(button, false);
     },
     onPointerCancel: () => onPress(button, false),

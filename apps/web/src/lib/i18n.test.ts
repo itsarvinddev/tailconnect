@@ -19,8 +19,6 @@ import {
   t,
 } from './i18n';
 
-// Host strings first, then each language: the order a host page can see when a
-// language arrives late. The checks below need every table complete.
 await loadHostTranslations();
 await Promise.all(LOCALE_CODES.map((code) => loadLocale(code)));
 
@@ -118,8 +116,6 @@ describe('locale tables', () => {
 
 describe('languages load on demand', () => {
   test('host strings that arrived before a language are kept when it loads', () => {
-    // `settings.title` is host-only: it is not in the guest table on disk, so it
-    // can only be here if the earlier host load survived the language load.
     expect(Object.keys(de)).toContain('settings.title');
     expect(Object.keys(de)).toContain('join.title');
   });

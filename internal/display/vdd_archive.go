@@ -13,8 +13,6 @@ import (
 	"strings"
 )
 
-// Pinned upstream signed releases. Deliberate upgrades require replacing both URL
-// and SHA256 from the official release metadata, never a mutable /latest URL.
 const VDDVersion = "26.12.3"
 const VDDAMD64URL = "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/26.12.3/VirtualDisplayDriver-x64.Driver.Only.zip"
 const VDDAMD64SHA256 = "9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066"
@@ -24,9 +22,6 @@ const VDDHelperURL = "https://github.com/nefarius/nefcon/releases/download/v1.14
 const VDDHelperSHA256 = "a15557da24a9efca203158de3b43b0eaf982db231f0194031f1ed428bc13e669"
 const maxDriverArchive = 32 << 20
 
-// validateDriverArchive rejects path traversal, reparse/symlink entries, NTFS ADS,
-// aliases and expansion bombs before any artifact is passed to an elevated setup.
-// The elevated installer independently hashes and validates its protected copy.
 func validateDriverArchive(data []byte, want string) error {
 	hash := sha256.Sum256(data)
 	if !strings.EqualFold(hex.EncodeToString(hash[:]), want) {

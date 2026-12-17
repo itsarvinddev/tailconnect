@@ -11,8 +11,6 @@ func TestLinuxInjectorHighResTrackpadWheelScaling(t *testing.T) {
 	inj := NewPlatformInjector().(*LinuxInjector)
 	now := time.Now()
 
-	// Fine MacBook trackpad events (2px each x 10 events = 20 hi-res units total)
-	// must emit smooth REL_WHEEL_HI_RES=(-2) WITHOUT triggering coarse REL_WHEEL notches.
 	var totalHiRes int32
 	var coarseCount int
 	for step := 0; step < 10; step++ {
@@ -33,7 +31,6 @@ func TestLinuxInjectorHighResTrackpadWheelScaling(t *testing.T) {
 		t.Fatalf("expected 0 coarse REL_WHEEL ticks for 20px trackpad gesture, got %d", coarseCount)
 	}
 
-	// Standard mouse wheel click (deltaY=120) emits both -120 hi-res AND -1 coarse detent.
 	mouseEvs := inj.buildWheelEventsLocked(0, 120, now.Add(200*time.Millisecond))
 	var gotHi, gotCoarse int32
 	for _, ev := range mouseEvs {
@@ -52,7 +49,6 @@ func TestLinuxInjectorHighResTrackpadWheelScaling(t *testing.T) {
 func TestLinuxInjectorSyntheticModifierSync(t *testing.T) {
 	inj := NewPlatformInjector().(*LinuxInjector)
 
-	// Missing Ctrl + Shift should be pressed synthetically.
 	pressed := inj.ensureSyntheticModifiersLocked([]string{"ctrl", "shift"})
 	if len(pressed) != 2 {
 		t.Fatalf("expected 2 synthetic modifier events, got %+v", pressed)
@@ -64,13 +60,11 @@ func TestLinuxInjectorSyntheticModifierSync(t *testing.T) {
 		t.Fatalf("expected keyLeftShift in syntheticMods: %+v", inj.syntheticMods)
 	}
 
-	// If Ctrl is already held, only missing Alt should be pressed synthetically.
 	pressed2 := inj.ensureSyntheticModifiersLocked([]string{"ctrl", "alt"})
 	if len(pressed2) != 1 || pressed2[0].code != keyLeftAlt || pressed2[0].value != 1 {
 		t.Fatalf("expected only keyLeftAlt press, got %+v", pressed2)
 	}
 
-	// Releasing while only ctrl remains wanted should release shift + alt.
 	released := inj.releaseSyntheticModifiersLocked([]string{"ctrl"})
 	if len(released) != 2 {
 		t.Fatalf("expected 2 synthetic modifier releases, got %+v", released)
@@ -79,7 +73,6 @@ func TestLinuxInjectorSyntheticModifierSync(t *testing.T) {
 		t.Fatal("keyLeftCtrl should remain pressed while still wanted")
 	}
 
-	// Releasing with empty modifiers releases remaining synthetic modifiers.
 	released2 := inj.releaseSyntheticModifiersLocked(nil)
 	if len(released2) != 1 || released2[0].code != keyLeftCtrl || released2[0].value != 0 {
 		t.Fatalf("expected keyLeftCtrl release, got %+v", released2)

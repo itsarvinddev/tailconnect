@@ -154,8 +154,6 @@ finally:
             configure_helper('remove')
         except Exception as error:
             print('Helper cleanup needs attention: ' + str(error), flush=True)
-    # Prefer the authenticated native shutdown path even after a failed OS
-    # approval check, so the fixture removes its private socket files.
     remaining = processes()
     child = next((row for row in remaining if row[2] == str(engine)), None)
     if child:

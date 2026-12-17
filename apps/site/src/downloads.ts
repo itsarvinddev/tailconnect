@@ -1,7 +1,6 @@
 export const repositoryUrl = 'https://github.com/itsarvinddev/tailconnect';
 export const releasesUrl = `${repositoryUrl}/releases`;
 
-// Release tags look like v0.2.21 or v0.2.21-beta.5.
 export const versionPattern = /^v?\d+\.\d+\.\d+(?:-[\w.-]+)?$/;
 
 export const platforms = [
@@ -41,7 +40,6 @@ export function releaseTag(version: string) {
   return version.startsWith('v') ? version : `v${version}`;
 }
 
-// Release files carry the full tag, e.g. tailconnect_v0.2.21_linux_amd64.deb.
 export function filename(version: string, suffix: string) {
   return `tailconnect_${releaseTag(version)}_${suffix}`;
 }

@@ -1,13 +1,3 @@
-/**
- * Meeting joins that run in their own desktop window.
- *
- * The local dashboard does not join a meeting itself when the desktop shell
- * can open a window: it hands the join (host, PIN, invite token) to the shell
- * through the server's one-time, in-memory viewer ticket, and the new window
- * performs the join. Only one participant is ever created, and the join data
- * never appears in a URL, browser storage or the session BroadcastChannel.
- */
-
 import {
   findLiveRemoteSession,
   findLiveSession,
@@ -17,9 +7,7 @@ import {
 } from './sessionWindow';
 
 export type WindowJoin =
-  /** A TailConnect host by name, IP or URL, with an optional meeting PIN. */
   | { kind: 'target'; target: string; pin?: string }
-  /** A Tailcat address, with an optional PIN or room invite. */
   | {
       kind: 'tailcat';
       address: string;
@@ -28,7 +16,6 @@ export type WindowJoin =
       token?: string;
       hostLabel?: string;
     }
-  /** A room invite link already resolved to a local proxy prefix ('' = this origin). */
   | {
       kind: 'invite';
       proxyPrefix: string;
@@ -39,7 +26,6 @@ export type WindowJoin =
       hostLabel?: string;
     };
 
-/** The join as the viewer-window API carries it. */
 export interface ViewerJoinWire {
   kind: WindowJoin['kind'];
   target?: string;
@@ -60,22 +46,10 @@ const HOST_PATTERN = /^[A-Za-z0-9.:-]{1,253}$/;
 const MAX_TEXT = 128;
 const TAILCAT_PROXY_PREFIX = '/api/tailcat/proxy';
 
-/**
- * Presence target a Tailcat window announces. The local agent holds one
- * Tailcat tunnel at a time, so a second Tailcat join focuses the open window
- * instead of replacing the tunnel under it. `.invalid` never names a real host.
- */
 export const TAILCAT_PRESENCE_TARGET = 'tailcat.invalid';
 
-/**
- * The Web Lock every window holds while it owns the agent's one Tailcat
- * tunnel, whether it joined in a dedicated window or in place. A window that
- * cannot take it must not connect (that would replace the tunnel under the
- * other window) and must not disconnect it.
- */
 export const TAILCAT_CLAIM_KEY = 'join.tailcat';
 
-/** A six-digit PIN, or undefined for anything else (the join then knocks). */
 export function cleanJoinPin(pin: string | undefined): string | undefined {
   const digits = (pin ?? '').replace(/\D/g, '');
   return digits.length === 6 ? digits : undefined;
@@ -93,14 +67,12 @@ function cleanText(raw: unknown): string | undefined {
   return out.trim() || undefined;
 }
 
-/** Accepts this origin, the Tailcat tunnel or exactly /api/remote/{http|https}/{host[:port]}. */
 export function isAllowedProxyPrefix(prefix: string): boolean {
   if (prefix === '' || prefix === TAILCAT_PROXY_PREFIX) return true;
   const match = prefix.match(/^\/api\/remote\/(https?)\/([^/\\@?#\s]+)$/);
   return Boolean(match);
 }
 
-/** The bare host a target names, normalized, or '' when there is none. */
 export function joinTargetHost(target: string): string {
   let raw = target.trim();
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
@@ -120,17 +92,12 @@ export function joinTargetHost(target: string): string {
   return HOST_PATTERN.test(host) ? host : '';
 }
 
-/** The presence target a join window announces, if it has one. */
 export function joinPresenceTarget(join: WindowJoin): string | undefined {
   if (join.kind === 'tailcat') return TAILCAT_PRESENCE_TARGET;
   if (join.kind === 'target') return joinTargetHost(join.target) || undefined;
   return undefined;
 }
 
-/**
- * The Web Lock key that keeps two windows from running the same join, in the
- * shape claimSessionRoom accepts. Undefined when the join names nothing stable.
- */
 export function joinClaimKey(join: WindowJoin): string | undefined {
   if (join.kind === 'invite') return `join.room:${join.roomId}`.slice(0, 128);
   if (join.kind === 'tailcat') return TAILCAT_CLAIM_KEY;
@@ -139,12 +106,6 @@ export function joinClaimKey(join: WindowJoin): string | undefined {
   return key && ID_PATTERN.test(key) ? key : undefined;
 }
 
-/**
- * A live join window that already runs this join (same room, host or Tailcat
- * tunnel). Only meeting-join windows count: this machine's own host window for
- * the room, or a Remote Access window to the same computer, is a different
- * session and never stands in for a join.
- */
 export function findOpenJoinSession(
   map: PresenceMap,
   join: WindowJoin,
@@ -189,7 +150,6 @@ export function toViewerJoinWire(join: WindowJoin): ViewerJoinWire {
   }
 }
 
-/** Validates a join from a ticket exchange; anything malformed is refused. */
 export function parseViewerJoin(raw: unknown): WindowJoin | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;

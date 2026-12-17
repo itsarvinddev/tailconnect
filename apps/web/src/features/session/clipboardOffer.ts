@@ -1,8 +1,6 @@
 import type { TransferRecord } from '@tailassist/protocol';
 
-/** How long the "copied on host" pill stays up after the latest file. */
 export const CLIPBOARD_OFFER_TTL_MS = 12_000;
-/** Files arriving this close together came from one copy on the host. */
 export const CLIPBOARD_OFFER_BATCH_MS = 1_500;
 const SEEN_LIMIT = 64;
 
@@ -15,7 +13,6 @@ export interface ClipboardOffer {
 
 export interface ClipboardOfferState {
   offer: ClipboardOffer | null;
-  /** Transfer ids already offered; the same update arrives over RTC and WebSocket. */
   seen: string[];
 }
 

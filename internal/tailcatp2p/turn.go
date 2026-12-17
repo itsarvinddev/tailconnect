@@ -18,15 +18,6 @@ import (
 
 const tailcatTURNRealm = "tailassist-tailcat"
 
-// tailcatTURNRelay embeds a self-hosted TURN-over-TCP relay (`pion/turn/v5`) on
-// the host's Tailcat WireGuard listener (:3478).
-//
-// Security invariants:
-//   - Only reachable inside the WireGuard + PSK encrypted Tailcat tunnel.
-//   - PermissionHandler restricts relaying strictly to this host's own local
-//     interface IPs (never an open relay to LAN or internet hosts).
-//   - Ephemeral random credentials are minted per HostManager start/rotation
-//     and returned only on room-token-gated GET /api/ice for Tailcat requests.
 type tailcatTURNRelay struct {
 	server     *turn.Server
 	listener   net.Listener
@@ -225,8 +216,9 @@ func startTailcatTURN(ln net.Listener) (*tailcatTURNRelay, error) {
 	}
 
 	srv, err := turn.NewServer(turn.ServerConfig{
-		Realm:               tailcatTURNRealm,
-		StrictAddressFamily: true, // Always default to IPv4 relay even when Tailcat accepts on IPv6 ULA.
+		Realm: tailcatTURNRealm,
+		// Tailcat listeners accept on IPv6 ULA, so StrictAddressFamily keeps omitted REQUESTED-ADDRESS-FAMILY allocations on IPv4.
+		StrictAddressFamily: true,
 		AuthHandler: func(ra *turn.RequestAttributes) (string, []byte, bool) {
 			if ra == nil {
 				return "", nil, false

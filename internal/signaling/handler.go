@@ -32,17 +32,15 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 	"github.com/itsarvinddev/tailconnect/internal/telemetry"
 	"github.com/itsarvinddev/tailconnect/internal/updater"
+	"github.com/itsarvinddev/tailconnect/internal/wol"
 	"golang.org/x/sync/semaphore"
 	"tailscale.com/tailcfg"
 )
 
-// FunnelController manages the lifecycle of the on-demand public ListenFunnel
-// HTTP server for Guest Browser Meet/Support sessions.
 type FunnelController interface {
 	SetFunnelEnabled(ctx context.Context, enabled bool) (tailnet.NodeStatus, error)
 }
 
-// ServerConfig configures the signaling HTTP/WS API handler.
 type ServerConfig struct {
 	Version              string
 	Manager              *Manager
@@ -63,109 +61,82 @@ type ServerConfig struct {
 	StartedAt            time.Time
 	WSPingInterval       time.Duration
 	WSPingTimeout        time.Duration
-	// HostLogins lists extra Tailscale logins allowed to exercise host-only
-	// routes and host WebSocket identities, beyond the node's own login.
-	HostLogins []string
-	// DeviceInvites mints one-click cross-tailnet share invites (nil when no
-	// Tailscale API key is configured).
-	DeviceInvites tailnet.DeviceInviteClient
-	// Notifier dispatches optional host OS desktop notifications (knocks, file offers, panic cut).
-	Notifier notify.Notifier
-	// Updater checks release update manifests for GET /api/system/update.
-	Updater       *updater.Checker
-	UpdateApplier *updater.Applier
-	OnUpdateReady func()
-	// EnableSecureDesktop exposes optional, locally approved native helpers.
-	EnableSecureDesktop bool
-	// SettingsDir holds persisted host settings such as the Remote unlock
-	// switch. Empty keeps them in memory only (default off).
-	SettingsDir string
-	// MacViewer is provided only by an interactive Linux desktop.
-	MacViewer macunlock.Viewer
-	// AudioModels manages optional SHA-256 verified voice enhancement packs (e.g. DeepFilterNet3).
-	AudioModels *audiomodels.Manager
-	// Overlay coordinates native OS floating control HUD, live desktop annotations,
-	// and named virtual remote cursors on the controlled screen.
-	Overlay *overlay.Manager
-	// EnableNativeOverlay creates a platform native overlay driver when Overlay is nil.
-	EnableNativeOverlay bool
-	// Privacy manages the local host Privacy Screen curtain (excluded from remote capture).
-	Privacy *privacy.Manager
-	// DisableB2BRelay disables the ephemeral Browser-to-Browser WebRTC signaling
-	// relay (/api/b2b/*) so no B2B relay state is allocated and B2B routes return
-	// 503 b2b_disabled.
-	DisableB2BRelay bool
-	// DisableRemoteProxy disables the loopback-only App-to-App remote peer proxy
-	// (/api/remote/* and /api/remote/probe), returning 503 remote_proxy_disabled.
-	DisableRemoteProxy bool
-	// OpenViewerWindow is provided by a desktop shell that can open a separate
-	// viewer window for a local dashboard URL. It returns
-	// ErrViewerWindowUnsupported when no such window can be opened here.
-	OpenViewerWindow func(ctx context.Context, url, title string) error
+	HostLogins           []string
+	DeviceInvites        tailnet.DeviceInviteClient
+	Notifier             notify.Notifier
+	Updater              *updater.Checker
+	UpdateApplier        *updater.Applier
+	OnUpdateReady        func()
+	EnableSecureDesktop  bool
+	SettingsDir          string
+	MacViewer            macunlock.Viewer
+	AudioModels          *audiomodels.Manager
+	Overlay              *overlay.Manager
+	EnableNativeOverlay  bool
+	Privacy              *privacy.Manager
+	DisableB2BRelay      bool
+	DisableRemoteProxy   bool
+	OpenViewerWindow     func(ctx context.Context, url, title string) error
 }
 
-// Server exposes the /api/* HTTP and WebSocket signaling routes.
 type Server struct {
-	macViewer            *macOwnerViewer
-	updateShutdownTimer  *time.Timer
-	updateShutdownSeq    uint64
-	updateAdmissionMu    sync.RWMutex
-	updateInstalling     bool
-	directCreationGate   sync.RWMutex
-	participantSessionMu sync.RWMutex
-	participantSessions  map[string]participantSession
-	browserTickets       map[[32]byte]browserDownloadTicket // protected by participantSessionMu
-	clipboardExportMu    sync.Mutex
-	clipboardExportKeys  map[string]map[string]clipboardFileExportState
-	clipboardDeliveredMu sync.Mutex
-	clipboardDelivered   map[string]time.Time
-	clipboardGuardsMu    sync.Mutex
-	clipboardGuards      map[string]*clipboard.LoopGuard
-	directMu             sync.Mutex
-	directNetwork        *directnet.Manager
-	directListenAddr     string
-	tailcatCreationGate  sync.RWMutex
-	tailcatMu            sync.Mutex
-	tailcatHost          *tailcatp2p.HostManager
-	tailcatClient        *tailcatp2p.ClientManager
-	tailcatDERPURL       string
-	tailcatTestReg       *tailcfg.DERPRegion
-	displayManager       managedDisplays
-	displayDriverMu      sync.RWMutex
-	displayMatchMu       sync.Mutex
-	displayMatches       map[string]*displayMatchRecord // by display-manager ID
-	wakeMu               sync.Mutex
-	wakeRelayManaged     bool
-	pinAttemptsMu        sync.Mutex
-	pinAttempts          map[string]pinRateEntry
-	version              string
-	manager              *Manager
-	node                 tailnet.Node
-	funnel               FunnelController
-	store                storage.Repository
-	telemetry            *telemetry.Client
-	inputGuard           *input.PermissionGuard
-	injector             input.Injector
-	guardedInput         *input.GuardedInjector
-	inputInjected        atomic.Uint64
-	inputErrMu           sync.RWMutex
-	lastInputErr         string
-	capturer             capture.Capturer
-	captureMu            sync.RWMutex
-	activeDisplay        string
-	activeCodec          string
-	activeHDR            bool
-	captureCapsCached    capture.CaptureCapabilities
-	captureCapsAt        time.Time
-	// Last capture request, replayed when the adaptive ladder reconfigures the encoder.
-	captureReq       protocol.StartCaptureRequest
-	captureAllowTest bool
-	// An unsupported preset must not restart a working display on each tick.
-	// Cleared on a successful start. Protected by captureMu.
+	macViewer              *macOwnerViewer
+	updateShutdownTimer    *time.Timer
+	updateShutdownSeq      uint64
+	updateAdmissionMu      sync.RWMutex
+	updateInstalling       bool
+	directCreationGate     sync.RWMutex
+	participantSessionMu   sync.RWMutex
+	participantSessions    map[string]participantSession
+	browserTickets         map[[32]byte]browserDownloadTicket
+	clipboardExportMu      sync.Mutex
+	clipboardExportKeys    map[string]map[string]clipboardFileExportState
+	clipboardDeliveredMu   sync.Mutex
+	clipboardDelivered     map[string]time.Time
+	clipboardGuardsMu      sync.Mutex
+	clipboardGuards        map[string]*clipboard.LoopGuard
+	directMu               sync.Mutex
+	directNetwork          *directnet.Manager
+	directListenAddr       string
+	tailcatCreationGate    sync.RWMutex
+	tailcatMu              sync.Mutex
+	tailcatHost            *tailcatp2p.HostManager
+	tailcatClient          *tailcatp2p.ClientManager
+	tailcatDERPURL         string
+	tailcatTestReg         *tailcfg.DERPRegion
+	displayManager         managedDisplays
+	displayDriverMu        sync.RWMutex
+	displayMatches         displayMatchStore
+	wakeMu                 sync.Mutex
+	wakeRelayManaged       bool
+	wakeMgr                atomic.Pointer[wol.Manager]
+	pinAttemptsMu          sync.Mutex
+	pinAttempts            map[string]pinRateEntry
+	version                string
+	manager                *Manager
+	node                   tailnet.Node
+	funnel                 FunnelController
+	store                  storage.Repository
+	telemetry              *telemetry.Client
+	inputGuard             *input.PermissionGuard
+	injector               input.Injector
+	guardedInput           *input.GuardedInjector
+	inputInjected          atomic.Uint64
+	inputErrMu             sync.RWMutex
+	lastInputErr           string
+	capturer               capture.Capturer
+	captureMu              sync.RWMutex
+	activeDisplay          string
+	activeCodec            string
+	activeHDR              bool
+	captureCapsCached      capture.CaptureCapabilities
+	captureCapsAt          time.Time
+	captureReq             protocol.StartCaptureRequest
+	captureAllowTest       bool
 	rejectedCaptureProfile string
 	hostCursorOverride     *bool
 	streamNativeRes        *bool
-	streamPrefCodec        string // "" / "auto" / "av1" / "h265" / "h264"
+	streamPrefCodec        string
 	streamWantHDR          bool
 	streamWantChroma444    bool
 	streamReconcileMu      sync.Mutex
@@ -195,75 +166,72 @@ type Server struct {
 	fileDataMu             sync.Mutex
 	fileDataLastPush       map[string]fileDataPushState
 	fileDataLastSweep      time.Time
-	// powerInhibitor keeps the machine awake while at least one room is open.
-	powerInhibitor     power.Inhibitor
-	clipboardGuard     *clipboard.LoopGuard
-	clipboardSyncer    clipboard.Syncer
-	clipWatchCancel    context.CancelFunc
-	clipWatchDone      chan struct{}
-	clipboardMu        sync.RWMutex
-	clipboardHistory   []protocol.ClipboardEvent
-	lastClipboardHash  string
-	clipboardLoops     atomic.Uint64
-	clipboardSensitive atomic.Uint64
-	chatMu             sync.RWMutex
-	chatByRoom         map[string][]protocol.ChatMessage
-	roomCtrlMu         sync.RWMutex
-	roomCtrl           map[string]*roomControlState
-	localShareOpMu     sync.Mutex
-	localShareMu       sync.Mutex
-	localShare         *localScreenPublisher
-	// localShareCount counts publications of this computer's screen into
-	// another host's room, from before capture starts until it has ended.
-	localShareCount    atomic.Int32
-	hostLogins         []string
-	deviceInvites      tailnet.DeviceInviteClient
-	notifier           notify.Notifier
-	updater            *updater.Checker
-	updateApplier      *updater.Applier
-	onUpdateReady      func()
-	openViewerWindow   func(ctx context.Context, url, title string) error
-	viewerTickets      *viewerTicketStore
-	secureDesktop      secureDesktopController
-	signIn             *signInGate
-	secureConfigMu     sync.Mutex
-	secureLeaseMu      sync.Mutex
-	secureTopology     string
-	secureAttention    secureAttentionCache
-	secureStop         chan struct{}
-	secureDone         chan struct{}
-	secureClose        sync.Once
-	settingsDir        string
-	remoteUnlockMu     sync.Mutex
-	audioModels        *audiomodels.Manager
-	overlay            *overlay.Manager
-	cursorShapes       cursorShapeTracker
-	windowDrop         windowDropState
-	privacy            *privacy.Manager
-	rtc                *rtc.Manager
-	fastStream         *faststream.Hub
-	fastStreamMu       sync.Mutex
-	fastStreamListener *faststream.PacketListener
-	fastStreamGrants   map[uint64]fastStreamGrant
-	hub                *Hub
-	b2b                *b2bRelay
-	disableB2BRelay    bool
-	disableRemoteProxy bool
-	embeddedUI         bool
-	startedAt          time.Time
-	remotePlainMu      sync.RWMutex
-	remotePlainUntil   map[string]time.Time
-	funnelIPMu         sync.RWMutex
-	funnelIPCache      map[string]cachedFunnelIP
-	remoteTransportsMu sync.Mutex
-	remoteTransports   map[string]*http.Transport
-	peerProbeMu        sync.Mutex
-	peerProbeCache     map[string]cachedPeerProbe
-	mux                *http.ServeMux
-	guestMux           *http.ServeMux
+	powerMu                sync.Mutex
+	powerInhibitor         power.Inhibitor
+	clipboardGuard         *clipboard.LoopGuard
+	clipboardSyncer        clipboard.Syncer
+	clipWatchCancel        context.CancelFunc
+	clipWatchDone          chan struct{}
+	clipboardMu            sync.RWMutex
+	clipboardHistory       []protocol.ClipboardEvent
+	lastClipboardHash      string
+	clipboardLoops         atomic.Uint64
+	clipboardSensitive     atomic.Uint64
+	chatMu                 sync.RWMutex
+	chatByRoom             map[string][]protocol.ChatMessage
+	roomCtrlMu             sync.RWMutex
+	roomCtrl               map[string]*roomControlState
+	localShareOpMu         sync.Mutex
+	localShareMu           sync.Mutex
+	localShare             *localScreenPublisher
+	localShareCount        atomic.Int32
+	hostLogins             []string
+	deviceInvites          tailnet.DeviceInviteClient
+	notifier               notify.Notifier
+	updater                *updater.Checker
+	updateApplier          *updater.Applier
+	onUpdateReady          func()
+	openViewerWindow       func(ctx context.Context, url, title string) error
+	viewerTickets          *viewerTicketStore
+	secureDesktop          secureDesktopController
+	signIn                 *signInGate
+	secureConfigMu         sync.Mutex
+	secureLeaseMu          sync.Mutex
+	secureTopology         string
+	secureAttention        secureAttentionCache
+	secureStop             chan struct{}
+	secureDone             chan struct{}
+	secureClose            sync.Once
+	settingsDir            string
+	remoteUnlockMu         sync.Mutex
+	audioModels            *audiomodels.Manager
+	overlay                *overlay.Manager
+	cursorShapes           cursorShapeTracker
+	windowDrop             windowDropState
+	privacy                *privacy.Manager
+	rtc                    *rtc.Manager
+	fastStream             *faststream.Hub
+	fastStreamMu           sync.Mutex
+	fastStreamListener     *faststream.PacketListener
+	fastStreamGrants       map[uint64]fastStreamGrant
+	hub                    *Hub
+	b2b                    *b2bRelay
+	disableB2BRelay        bool
+	disableRemoteProxy     bool
+	embeddedUI             bool
+	startedAt              time.Time
+	remotePlainMu          sync.RWMutex
+	remotePlainUntil       map[string]time.Time
+	funnelIPMu             sync.RWMutex
+	funnelIPCache          map[string]cachedFunnelIP
+	remoteTransportsMu     sync.Mutex
+	remoteTransports       map[string]*http.Transport
+	peerProbeMu            sync.Mutex
+	peerProbeCache         map[string]cachedPeerProbe
+	mux                    *http.ServeMux
+	guestMux               *http.ServeMux
 }
 
-// NewServer builds a signaling HTTP Server using Go's stdlib ServeMux.
 func NewServer(cfg ServerConfig) *Server {
 	if cfg.Version == "" {
 		cfg.Version = "0.1.0-dev"
@@ -431,20 +399,20 @@ func NewServer(cfg ServerConfig) *Server {
 	return s
 }
 
-// FastStreamHub returns the host's dual-plane UDP+FEC fan-out hub fed directly
-// from the single native hardware encode alongside Pion WebRTC.
 func (s *Server) FastStreamHub() *faststream.Hub {
 	return s.fastStream
 }
 
 func (s *Server) registerRoutes() {
-	s.mux.HandleFunc("GET /api/local/mac-unlock/session", s.withLoopbackLocal(s.handleMacViewerSession))
-	s.mux.HandleFunc("POST /api/local/mac-unlock/session", s.withLoopbackLocal(s.handleMacViewerSession))
-	s.mux.HandleFunc("GET /api/local/mac-unlock", s.withLoopbackLocal(s.handleMacUnlock))
-	s.mux.HandleFunc("POST /api/local/mac-unlock", s.withLoopbackLocal(s.handleMacUnlock))
 	s.registerDisplayRoutes()
+	s.registerLocalAdminRoutes()
+	s.registerCoreRoutes()
+	s.registerLoopbackBridgeRoutes()
+	s.registerHostWakeRoutes()
+	s.registerB2BRelayRoutes(s.mux)
+}
 
-	// Local-admin routes: strictly loopback + loopback Host + same-origin + JSON on writes.
+func (s *Server) registerLocalAdminRoutes() {
 	s.mux.HandleFunc("GET /api/network/direct", s.withLocalAdmin(true, s.handleDirectNetwork))
 	s.mux.HandleFunc("POST /api/network/direct", s.withLocalAdmin(true, s.handleDirectNetwork))
 	s.mux.HandleFunc("GET /api/network/tailcat", s.withLocalAdmin(true, s.handleTailcat))
@@ -456,8 +424,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/system/viewer-ticket", s.withLocalAdmin(true, s.handleViewerTicket))
 	s.mux.HandleFunc("GET /api/system/secure-desktop", s.withLocalAdmin(true, s.handleSecureDesktop))
 	s.mux.HandleFunc("POST /api/system/secure-desktop", s.withLocalAdmin(true, s.handleSecureDesktop))
+}
 
-	// Core signaling, rooms, media capture, transfers, clipboard, and system routes.
+func (s *Server) registerCoreRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/rooms/{id}/input-status", s.handleRoomInputStatus)
 	s.mux.HandleFunc("GET /api/ice", s.handleICEServers)
@@ -536,15 +505,16 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/settings/telemetry", s.handleGetTelemetrySettings)
 	s.mux.HandleFunc("PATCH /api/settings/telemetry", s.handleUpdateTelemetrySettings)
 	s.mux.HandleFunc("PUT /api/settings/telemetry", s.handleUpdateTelemetrySettings)
+}
 
-	// Loopback-only same-origin App-to-App remote host proxy (dials tailnet peers via tsnet).
+func (s *Server) registerLoopbackBridgeRoutes() {
+	s.mux.HandleFunc("GET /api/local/mac-unlock/session", s.withLoopbackLocal(s.handleMacViewerSession))
+	s.mux.HandleFunc("POST /api/local/mac-unlock/session", s.withLoopbackLocal(s.handleMacViewerSession))
+	s.mux.HandleFunc("GET /api/local/mac-unlock", s.withLoopbackLocal(s.handleMacUnlock))
+	s.mux.HandleFunc("POST /api/local/mac-unlock", s.withLoopbackLocal(s.handleMacUnlock))
 	s.mux.HandleFunc("GET /api/remote/probe", s.withLocalOwner(s.withRemoteProxyEnabled(s.handleRemoteProbe)))
 	s.mux.HandleFunc("/api/remote/{scheme}/{target}/{rest...}", s.withLocalOwner(s.withRemoteProxyEnabled(s.handleRemoteProxy)))
 	s.mux.HandleFunc("/api/tailcat/proxy/{rest...}", s.withLocalOwner(s.handleTailcatProxy))
-
-	// Loopback-only local Desktop App bridge allowing a joined room member to
-	// publish their native OS display, sync OS clipboard during remote control,
-	// render native screen overlays, and accept explicitly granted remote HID input.
 	s.mux.HandleFunc("GET /api/local/input/ws", s.withLoopbackLocal(s.handleLocalInputWS))
 	s.mux.HandleFunc("POST /api/local/input/release", s.withLoopbackLocal(s.handleLocalInputRelease))
 	s.mux.HandleFunc("GET /api/local/share/status", s.withLoopbackLocal(s.handleLocalShareStatus))
@@ -558,29 +528,26 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/local/overlay/annotation", s.withLoopbackLocal(s.handleLocalOverlayAnnotation))
 	s.mux.HandleFunc("POST /api/local/overlay/cursor", s.withLoopbackLocal(s.handleLocalOverlayCursor))
 	s.mux.HandleFunc("POST /api/local/overlay/clear", s.withLoopbackLocal(s.handleLocalOverlayClear))
+}
 
-	// Host-only Wake-on-LAN: magic packets and LAN topology. Never registered on
-	// guestMux — a public Funnel guest must not be able to wake this machine.
+func (s *Server) registerHostWakeRoutes() {
 	s.mux.HandleFunc("GET /api/wake/targets", s.withHost(s.handleListWakeTargets))
 	s.mux.HandleFunc("POST /api/wake", s.handleWake)
 	s.mux.HandleFunc("GET /api/lan", s.withHost(s.handleListLAN))
+}
 
-	// Ephemeral RAM-only Browser-to-Browser WebRTC signaling relay (zero media on server).
-	s.mux.HandleFunc("OPTIONS /api/b2b/{rest...}", s.withB2BEnabled(s.handleB2BOptions))
-	s.mux.HandleFunc("POST /api/b2b/rooms", s.withB2BEnabled(s.handleB2BCreateRoom))
-	s.mux.HandleFunc("POST /api/b2b/rooms/{id}/join", s.withB2BEnabled(s.handleB2BJoinRoom))
-	s.mux.HandleFunc("GET /api/b2b/rooms/{id}/ws", s.withB2BEnabled(s.handleB2BWS))
+func (s *Server) registerB2BRelayRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("OPTIONS /api/b2b/{rest...}", s.withB2BEnabled(s.handleB2BOptions))
+	mux.HandleFunc("POST /api/b2b/rooms", s.withB2BEnabled(s.handleB2BCreateRoom))
+	mux.HandleFunc("POST /api/b2b/rooms/{id}/join", s.withB2BEnabled(s.handleB2BJoinRoom))
+	mux.HandleFunc("GET /api/b2b/rooms/{id}/ws", s.withB2BEnabled(s.handleB2BWS))
 }
 
 func (s *Server) registerGuestRoutes() {
-	// Guest-only Funnel mux: strictly isolates public Funnel traffic from host-only controls.
 	s.guestMux.HandleFunc("GET /api/health", s.handleGuestHealth)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/input-status", s.handleRoomInputStatus)
 	s.guestMux.HandleFunc("GET /api/ice", s.handleICEServers)
-	s.guestMux.HandleFunc("OPTIONS /api/b2b/{rest...}", s.withB2BEnabled(s.handleB2BOptions))
-	s.guestMux.HandleFunc("POST /api/b2b/rooms", s.withB2BEnabled(s.handleB2BCreateRoom))
-	s.guestMux.HandleFunc("POST /api/b2b/rooms/{id}/join", s.withB2BEnabled(s.handleB2BJoinRoom))
-	s.guestMux.HandleFunc("GET /api/b2b/rooms/{id}/ws", s.withB2BEnabled(s.handleB2BWS))
+	s.registerB2BRelayRoutes(s.guestMux)
 	s.guestMux.HandleFunc("GET /api/audio/models/deepfilternet3", s.handleAudioModelStatus)
 	s.guestMux.HandleFunc("GET /api/audio/models/deepfilternet3/assets/{file}", s.handleAudioModelAsset)
 	s.guestMux.HandleFunc("POST /api/rooms/join-by-pin", s.handleJoinByPIN)
@@ -613,8 +580,6 @@ func (s *Server) registerGuestRoutes() {
 	})
 }
 
-// Close releases active WebRTC PeerConnections, stops screen capture, and destroys
-// any open virtual HID devices cleanly.
 func (s *Server) Close() error {
 	var errs []error
 	if s.macViewer != nil {
@@ -696,7 +661,6 @@ func (s *Server) Close() error {
 	return errors.Join(errs...)
 }
 
-// ServeHTTP dispatches signaling API requests with clean JSON defaults.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if directnet.IsDirectRequest(r) && !directnet.Authenticated(r) {
 		writeError(w, 403, "direct_access_revoked", "the Direct Network session was revoked")
@@ -714,9 +678,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-// GuestHandler returns an HTTP handler restricted strictly to guest-safe
-// signaling routes (POST /api/rooms/{id}/join, GET /api/rooms/{id}/ws, and
-// sanitized GET /api/health) for binding onto public tsnet.ListenFunnel listeners.
 func (s *Server) GuestHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")

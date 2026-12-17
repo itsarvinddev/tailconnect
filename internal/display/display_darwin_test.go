@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-// Opt-in native smoke test: it only creates/changes/removes its own virtual
-// displays, and verifies physical display modes remain unchanged.
 func TestNativeVirtualDisplayLifecycle(t *testing.T) {
 	path := os.Getenv("TAILASSIST_TEST_NATIVE_DISPLAY")
 	if path == "" {
@@ -58,7 +56,6 @@ func TestNativeVirtualDisplayLifecycle(t *testing.T) {
 		}
 		t.Logf("created, selected and removed %+v", mode)
 	}
-	// Deleting one managed output must preserve another output's owner process.
 	first, err := b.create(ctx, Mode{1280, 720, 1, 60})
 	if err != nil {
 		t.Fatal(err)
@@ -148,12 +145,10 @@ done
 		t.Fatal("owner entry must remain registered after timeout")
 	}
 
-	// Subsequent remove must drain the late mode reply and succeed cleanly.
 	if err := b.remove(context.Background(), "42"); err != nil {
 		t.Fatalf("remove after timed-out setMode failed: %v", err)
 	}
 
-	// Dead owner processes must be pruned in remove() and setMode().
 	d2, err := b.create(context.Background(), Mode{1280, 720, 1, 60})
 	if err != nil {
 		t.Fatal(err)

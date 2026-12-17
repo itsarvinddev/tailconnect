@@ -1,6 +1,3 @@
-// Native display helper. Retains virtual displays until deletion or stdin EOF.
-// CGVirtualDisplay is an optional private OS API: availability is probed at
-// runtime and failures are reported explicitly instead of creating fake outputs.
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <string.h>
@@ -113,7 +110,7 @@ static NSString *HandleDisplayRequest(NSDictionary *request,id *data) {
   TAVirtualSettings *settings=(id)[[NSClassFromString(@"CGVirtualDisplaySettings") alloc] init];settings.hiDPI=scale==2;settings.modes=@[nativeMode];
   if(![display applySettings:settings])return @"macOS refused the virtual display settings.";
   NSString *newKey=[NSString stringWithFormat:@"%u",display.displayID];owned[newKey]=display;
-  // Let WindowServer publish the display before querying its current mode.
+  // macOS WindowServer publishes newly created CGVirtualDisplay instances asynchronously; poll until a mode appears.
   for(int attempt=0;attempt<20;attempt++){
    CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.01,false);usleep(100000);
    CGDisplayModeRef active=CGDisplayCopyDisplayMode(display.displayID);if(active){CGDisplayModeRelease(active);break;}
@@ -122,8 +119,7 @@ static NSString *HandleDisplayRequest(NSDictionary *request,id *data) {
   if(!active){[owned removeObjectForKey:newKey];return @"WindowServer did not activate the virtual display.";}
   BOOL desired=ModeIs(active,w,h,scale,hz);CGDisplayModeRelease(active);
   if(!desired){NSString *error=ActivateMode(display.displayID,w,h,scale,hz);if(error){[owned removeObjectForKey:newKey];return error;}}
-  // Never identify a mirrored output as a private recovery target. Pin the
-  // serial here so a reused WindowServer number cannot pass verification.
+  // macOS WindowServer can reuse CGDirectDisplayIDs after removal, so pair the ID with its serial number and exclude mirrored sets.
   NSMutableDictionary *info=[DisplayInfo(display.displayID) mutableCopy];
   uint32_t serial=CGDisplaySerialNumber(display.displayID);
   if(serial && !CGDisplayIsInMirrorSet(display.displayID))
@@ -141,9 +137,7 @@ static NSString *HandleDisplayRequest(NSDictionary *request,id *data) {
 }
 int main(void){@autoreleasepool {
  owned=[NSMutableDictionary dictionary];
- // WindowServer display callbacks require a live main run loop even while
- // the control client is idle. Read commands serially on a worker so stdin
- // never blocks delivery of display creation/removal notifications.
+ // macOS WindowServer display notifications require a live main CFRunLoop, so read stdin on a worker queue.
  CFRunLoopRef mainLoop=CFRunLoopGetCurrent();
  NSPort *keepAlive=[NSMachPort port];
  [[NSRunLoop currentRunLoop] addPort:keepAlive forMode:NSDefaultRunLoopMode];
@@ -158,8 +152,7 @@ int main(void){@autoreleasepool {
     for(int attempt=0;attempt<2;attempt++){
      error=[request isKindOfClass:[NSDictionary class]]?HandleDisplayRequest(request,&data):@"Invalid request.";
      if(![error isEqual:@"WindowServer did not activate the virtual display."])break;
-     // WindowServer can still be retiring a recently removed virtual output.
-     // A failed creation released its own object, so one bounded retry is safe.
+     // macOS WindowServer retires removed virtual displays asynchronously, so retry once after a short delay.
      if(attempt==0)usleep(250000);
     }
    }

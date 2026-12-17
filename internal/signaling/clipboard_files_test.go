@@ -223,7 +223,6 @@ func TestClipboardFileHistoryExcludesFutureControllersAndUnassignedImports(t *te
 	if out := get(original, transfer.ID); out.Code != http.StatusOK {
 		t.Fatalf("original audience lost access: %d %s", out.Code, out.Body.String())
 	}
-	// A completed import remains private until the exporter assigns its audience.
 	unassigned, err := manager.ImportLocalFile(context.Background(), room.ID, "Host", source)
 	if err != nil {
 		t.Fatal(err)
@@ -236,7 +235,6 @@ func TestClipboardFileHistoryExcludesFutureControllersAndUnassignedImports(t *te
 			t.Fatalf("unassigned import downloadable: %d", out.Code)
 		}
 	}
-	// Cancellation/progress messages must retain the same historic audience.
 	cancelled, err := manager.Cancel(transfer.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -258,8 +256,6 @@ func TestClipboardFileHistoryExcludesFutureControllersAndUnassignedImports(t *te
 }
 
 func TestOrdinaryTransfersCarryNoClipboardOrigin(t *testing.T) {
-	// Imports refuse a path through a symbolic link, and macOS keeps
-	// temporary folders under one (/var).
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -293,5 +289,57 @@ func TestOrdinaryTransfersCarryNoClipboardOrigin(t *testing.T) {
 	}
 	if got := toProtocolTransfer(imported).Origin; got != protocol.TransferOriginClipboard {
 		t.Fatalf("clipboard import origin = %q", got)
+	}
+}
+
+type orderCheckClipboardFileWriter struct {
+	s       *Server
+	checked bool
+	marked  bool
+}
+
+func (w *orderCheckClipboardFileWriter) WriteFiles(_ context.Context, paths []string) error {
+	w.checked = true
+	w.marked = true
+	for _, p := range paths {
+		if !w.s.isRecentlyDeliveredClipboardPath(p) {
+			w.marked = false
+		}
+	}
+	return nil
+}
+
+func TestClipboardFileExportStateMarshalsNoPrivateFields(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(p, []byte("secret"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	raw, err := json.Marshal(clipboardFileExportState{
+		referenceHash: "hash123",
+		source:        info,
+		transferID:    "tr_secret",
+	})
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	if string(raw) != "{}" {
+		t.Fatalf("clipboardFileExportState marshaled private fields: %s", raw)
+	}
+}
+
+func TestWriteDeliveredClipboardFilesMarksBeforeWriting(t *testing.T) {
+	s := NewServer(ServerConfig{})
+	t.Cleanup(func() { _ = s.Close() })
+	writer := &orderCheckClipboardFileWriter{s: s}
+	target := filepath.Join(t.TempDir(), "delivered.txt")
+	if err := s.writeDeliveredClipboardFiles(context.Background(), writer, []string{target}); err != nil {
+		t.Fatalf("writeDeliveredClipboardFiles: %v", err)
+	}
+	if !writer.checked || !writer.marked {
+		t.Fatalf("expected delivered path to be marked before WriteFiles (checked=%v marked=%v)", writer.checked, writer.marked)
 	}
 }

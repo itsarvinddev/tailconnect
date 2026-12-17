@@ -1,5 +1,3 @@
-// Package protocol defines canonical JSON wire types shared between the Go
-// runtime and the TypeScript @tailassist/protocol package.
 package protocol
 
 import (
@@ -11,10 +9,8 @@ import (
 	"time"
 )
 
-// Version is the current wire protocol schema version.
 const Version = 1
 
-// RoomMode determines how a room is exposed to remote participants.
 type RoomMode string
 
 const (
@@ -24,7 +20,6 @@ const (
 	RoomModeTailcat        RoomMode = "tailcat"
 )
 
-// ParticipantRole identifies a participant's trust tier inside a room.
 type ParticipantRole string
 
 const (
@@ -33,7 +28,6 @@ const (
 	RoleGuest ParticipantRole = "guest"
 )
 
-// ApprovalState models the Host Approval Gate lifecycle for each participant.
 type ApprovalState string
 
 const (
@@ -42,7 +36,6 @@ const (
 	ApprovalRevoked  ApprovalState = "revoked"
 )
 
-// Participant represents a host, tailnet peer, or guest browser member in a room.
 type Participant struct {
 	ID            string          `json:"id"`
 	DisplayName   string          `json:"display_name"`
@@ -54,7 +47,6 @@ type Participant struct {
 	UpdatedAt     time.Time       `json:"updated_at"`
 }
 
-// Room represents an active remote desktop / Meet signaling room hosted on this node.
 type Room struct {
 	ID            string        `json:"id"`
 	Title         string        `json:"title"`
@@ -73,7 +65,6 @@ type Room struct {
 	ApprovedCount int           `json:"approved_count"`
 }
 
-// HealthResponse is returned by GET /api/health.
 type HealthResponse struct {
 	Status               string   `json:"status"`
 	Version              string   `json:"version"`
@@ -98,14 +89,11 @@ type HealthResponse struct {
 	EmbeddedUI           bool     `json:"embedded_ui"`
 	ActiveRooms          int      `json:"active_rooms"`
 	UptimeSec            int64    `json:"uptime_sec"`
-	// LAN lists the physical IPv4 segments this host can broadcast a magic
-	// packet on. Only ever populated on the host-authenticated response so a
-	// public Funnel guest never learns the host's LAN topology.
+
 	LAN       []LANInterface `json:"lan,omitempty"`
 	Timestamp time.Time      `json:"timestamp"`
 }
 
-// LANInterface describes one local IPv4 segment that can carry a magic packet.
 type LANInterface struct {
 	Name      string `json:"interface"`
 	IP        string `json:"ip"`
@@ -114,7 +102,6 @@ type LANInterface struct {
 	MAC       string `json:"mac,omitempty"`
 }
 
-// CreateRoomRequest is sent to POST /api/rooms.
 type CreateRoomRequest struct {
 	Title           string   `json:"title"`
 	Mode            RoomMode `json:"mode,omitempty"`
@@ -124,14 +111,10 @@ type CreateRoomRequest struct {
 	DirectRemote    bool     `json:"direct_remote,omitempty"`
 }
 
-// UpdateRoomSettingsRequest is sent to PATCH /api/rooms/{id}/settings.
 type UpdateRoomSettingsRequest struct {
 	RequirePIN *bool `json:"require_pin,omitempty"`
 }
 
-// RoomInfoResponse is returned by GET /api/rooms/{id}/info?token=... so joining
-// clients know whether a join code (PIN) is required and whether their Tailscale
-// display name is already verified (skipping redundant name prompts).
 type RoomInfoResponse struct {
 	RoomID            string `json:"room_id"`
 	Title             string `json:"title"`
@@ -143,7 +126,6 @@ type RoomInfoResponse struct {
 	CallerLogin       string `json:"caller_login,omitempty"`
 }
 
-// Validate validates a CreateRoomRequest.
 func (r CreateRoomRequest) Validate() error {
 	if r.Mode != "" && r.Mode != RoomModePrivateTailnet && r.Mode != RoomModeGuestFunnel && r.Mode != RoomModeDirectNetwork && r.Mode != RoomModeTailcat {
 		return fmt.Errorf("invalid room mode %q", r.Mode)
@@ -154,17 +136,14 @@ func (r CreateRoomRequest) Validate() error {
 	return nil
 }
 
-// CreateRoomResponse is returned by POST /api/rooms.
 type CreateRoomResponse struct {
 	Room Room `json:"room"`
 }
 
-// ListRoomsResponse is returned by GET /api/rooms.
 type ListRoomsResponse struct {
 	Rooms []Room `json:"rooms"`
 }
 
-// JoinRoomRequest is sent to POST /api/rooms/{id}/join.
 type JoinRoomRequest struct {
 	Token       string          `json:"token"`
 	PIN         string          `json:"pin"`
@@ -172,8 +151,6 @@ type JoinRoomRequest struct {
 	Role        ParticipantRole `json:"role,omitempty"`
 }
 
-// Validate checks required fields on a JoinRoomRequest.
-// PIN presence is enforced by the room manager when Room.RequirePIN is true.
 func (r JoinRoomRequest) Validate() error {
 	if strings.TrimSpace(r.Token) == "" {
 		return errors.New("token is required")
@@ -190,7 +167,6 @@ func (r JoinRoomRequest) Validate() error {
 	return nil
 }
 
-// JoinRoomResponse is returned by POST /api/rooms/{id}/join.
 type JoinRoomResponse struct {
 	SessionToken string      `json:"session_token,omitempty"`
 	RoomID       string      `json:"room_id"`
@@ -200,28 +176,22 @@ type JoinRoomResponse struct {
 	Participant  Participant `json:"participant"`
 }
 
-// JoinByPINRequest is sent to POST /api/rooms/join-by-pin (TeamViewer-style
-// 6-digit PIN join without needing a full invite URL).
 type JoinByPINRequest struct {
 	PIN         string          `json:"pin"`
 	DisplayName string          `json:"display_name"`
 	Role        ParticipantRole `json:"role,omitempty"`
 }
 
-// DirectConnectRequest is sent to POST /api/connect-request by another verified
-// Tailscale peer clicking "Connect" on this machine in the Desktop App.
 type DirectConnectRequest struct {
 	DisplayName  string `json:"display_name"`
 	DirectRemote bool   `json:"direct_remote,omitempty"`
 }
 
-// ApproveParticipantRequest is sent to POST /api/rooms/{id}/approve.
 type ApproveParticipantRequest struct {
 	ParticipantID string `json:"participant_id"`
 	GrantInput    bool   `json:"grant_input,omitempty"`
 }
 
-// Validate ensures participant_id is set.
 func (r ApproveParticipantRequest) Validate() error {
 	if strings.TrimSpace(r.ParticipantID) == "" {
 		return errors.New("participant_id is required")
@@ -229,13 +199,11 @@ func (r ApproveParticipantRequest) Validate() error {
 	return nil
 }
 
-// RevokeParticipantRequest is sent to POST /api/rooms/{id}/revoke.
 type RevokeParticipantRequest struct {
 	ParticipantID string `json:"participant_id"`
 	Reason        string `json:"reason,omitempty"`
 }
 
-// Validate ensures participant_id is set.
 func (r RevokeParticipantRequest) Validate() error {
 	if strings.TrimSpace(r.ParticipantID) == "" {
 		return errors.New("participant_id is required")
@@ -243,7 +211,6 @@ func (r RevokeParticipantRequest) Validate() error {
 	return nil
 }
 
-// SignalType identifies signaling WebSocket envelope message kinds.
 type SignalType string
 
 const (
@@ -262,9 +229,6 @@ const (
 	SignalError            SignalType = "error"
 )
 
-// QualityOverridePayload tells a host screen publisher which encoder rung to
-// use. It is sent host -> publisher only, as the result of adaptive ladder
-// evaluation, and never grants any authority to the receiver.
 type QualityOverridePayload struct {
 	Profile     string `json:"profile"`
 	BitrateKbps int    `json:"bitrate_kbps"`
@@ -273,7 +237,6 @@ type QualityOverridePayload struct {
 	TargetFPS   int    `json:"target_fps,omitempty"`
 }
 
-// SignalEnvelope wraps WebRTC signaling and presence messages.
 type SignalEnvelope struct {
 	Version  int             `json:"version"`
 	Type     SignalType      `json:"type"`
@@ -284,7 +247,6 @@ type SignalEnvelope struct {
 	Payload  json.RawMessage `json:"payload,omitempty"`
 }
 
-// Validate verifies required envelope fields.
 func (e SignalEnvelope) Validate() error {
 	if e.Version != Version {
 		return fmt.Errorf("unsupported protocol version %d", e.Version)
@@ -301,18 +263,15 @@ func (e SignalEnvelope) Validate() error {
 	return nil
 }
 
-// ErrorResponse is the standard JSON error body returned by HTTP endpoints.
 type ErrorResponse struct {
 	Error string `json:"error"`
 	Code  string `json:"code,omitempty"`
 }
 
-// EncodeJSON marshals a protocol payload into compact JSON bytes.
 func EncodeJSON(v any) ([]byte, error) {
 	return json.Marshal(v)
 }
 
-// DecodeJSON accepts exactly one JSON value and rejects unknown fields.
 func DecodeJSON(data []byte, target any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()

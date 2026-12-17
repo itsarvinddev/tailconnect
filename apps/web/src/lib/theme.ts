@@ -6,7 +6,6 @@ export type ResolvedTheme = 'dark' | 'light';
 
 export const THEME_STORAGE_KEY = 'tailassist.theme';
 
-/** Colour themes. Each one has its own dark and light mode in index.css. */
 export const PALETTES = ['pointer-t', 'sea-glass', 'dusk', 'paper-crane', 'ribbon'] as const;
 export type Palette = (typeof PALETTES)[number];
 export const DEFAULT_PALETTE: Palette = 'pointer-t';
@@ -25,18 +24,14 @@ function readStoredPreference(): ThemePreference {
   try {
     const raw = window.localStorage.getItem(THEME_STORAGE_KEY);
     if (raw === 'dark' || raw === 'light' || raw === 'system') return raw;
-  } catch {
-    // Storage can be blocked in private/sandboxed contexts.
-  }
+  } catch {}
   return 'system';
 }
 
 function writeStoredPreference(pref: ThemePreference): void {
   try {
     window.localStorage.setItem(THEME_STORAGE_KEY, pref);
-  } catch {
-    // Ignore storage write errors.
-  }
+  } catch {}
 }
 
 function readStoredPalette(): Palette {
@@ -50,9 +45,7 @@ function readStoredPalette(): Palette {
 function writeStoredPalette(palette: Palette): void {
   try {
     window.localStorage.setItem(PALETTE_STORAGE_KEY, palette);
-  } catch {
-    // Ignore storage write errors.
-  }
+  } catch {}
 }
 
 export function resolveTheme(pref: ThemePreference, systemPrefersDark: boolean): ResolvedTheme {
@@ -75,10 +68,9 @@ function applyResolvedTheme(resolved: ResolvedTheme): void {
   if (typeof getComputedStyle !== 'function') return;
   const style = getComputedStyle(root);
   const rail = style.getPropertyValue('--theme-color').trim();
-  if (!rail) return; // Keep the first-paint defaults until the stylesheet loads.
+  if (!rail) return;
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', rail);
 
-  // A tab icon cannot inherit page colours. Use the compact cut for the small gap at 16px.
   const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
   const letter = style.getPropertyValue('--logo-letter').trim();
   const pointer = style.getPropertyValue('--logo-pointer').trim();

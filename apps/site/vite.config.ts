@@ -2,7 +2,6 @@ import react from '@vitejs/plugin-react';
 import { defineConfig, loadEnv, type ViteDevServer } from 'vite';
 import { versionPattern } from './src/downloads';
 
-// Installers are published on GitHub Releases. The site only links to them.
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), 'TAILASSIST_');
   const version = env.TAILASSIST_DOWNLOAD_VERSION ?? '';

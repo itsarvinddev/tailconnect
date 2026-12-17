@@ -88,7 +88,6 @@ func (s *Server) postRoomChat(w http.ResponseWriter, r *http.Request, roomID str
 
 	var senderID, senderName string
 	if participant != nil {
-		// Authoritative participant identity — viewers cannot spoof host/peer names.
 		senderID = participant.ID
 		senderName = participant.DisplayName
 		if senderName == "" {
@@ -212,8 +211,6 @@ func hasRoomAuthParams(r *http.Request) bool {
 		strings.TrimSpace(r.Header.Get("X-Participant-ID")) != ""
 }
 
-// requireApprovedRoomParticipant validates the token and identity, returning
-// room metadata without a roster. Only the Meet status route needs a roster.
 func (s *Server) requireApprovedRoomParticipant(w http.ResponseWriter, r *http.Request) (protocol.Room, protocol.Participant, bool) {
 	roomID := r.PathValue("id")
 	query := r.URL.Query()

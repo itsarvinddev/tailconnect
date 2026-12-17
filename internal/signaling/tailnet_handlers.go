@@ -115,7 +115,6 @@ func isCurrentMachinePeer(p tailnet.PeerInfo, st tailnet.NodeStatus, localIPs ma
 func isLikelyTailAssistHostname(hostname, dnsName string) bool {
 	h := strings.ToLower(strings.TrimSpace(hostname))
 	d := strings.ToLower(strings.TrimSpace(dnsName))
-	// The original node name remains in use so saved MagicDNS links keep working.
 	for _, name := range []string{"tailassist", "tailconnect"} {
 		if h == name || strings.HasPrefix(h, name+"-") || strings.HasPrefix(d, name+".") || strings.HasPrefix(d, name+"-") {
 			return true
@@ -200,7 +199,6 @@ func (s *Server) probePeerTailAssistHealth(ctx context.Context, p tailnet.PeerIn
 		}
 	}
 
-	// Keep a known node visible if a health check failed temporarily.
 	if !res.isTailAssist && isLikelyTailAssistHostname(p.HostName, p.DNSName) {
 		res.isTailAssist = true
 	}

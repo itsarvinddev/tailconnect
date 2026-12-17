@@ -18,22 +18,22 @@ import (
 
 var benchSEIMagic = []byte("TAILASSIST-BENCH")
 
-// buildSynthetic4KH264Frame constructs a standards-compliant Annex-B H.264
-// Access Unit containing SPS, PPS, an unregistered-user-data SEI NAL unit
-// carrying a 16-byte ASCII hex monotonic timestamp (no 0x00 bytes, so zero
-// emulation-prevention collisions), and a payload slice of sliceSize bytes.
 func buildSynthetic4KH264Frame(sendOffsetNs int64, keyframe bool, sliceSize int) []byte {
+	const (
+		rbspTrailingByte = 0x80
+		nalHeaderIDR     = 0x65
+		nalHeaderNonIDR  = 0x41
+	)
 	var hexBuf [16]byte
 	raw := fmt.Sprintf("%016x", uint64(sendOffsetNs))
 	copy(hexBuf[:], raw)
 
-	// SEI payload = 16-byte UUID magic + 16-byte ASCII hex timestamp = 32 bytes (0x20).
 	seiNAL := make([]byte, 0, 4+3+len(benchSEIMagic)+16+1)
 	seiNAL = append(seiNAL, 0x00, 0x00, 0x00, 0x01)
 	seiNAL = append(seiNAL, 0x06, 0x05, byte(len(benchSEIMagic)+16))
 	seiNAL = append(seiNAL, benchSEIMagic...)
 	seiNAL = append(seiNAL, hexBuf[:]...)
-	seiNAL = append(seiNAL, 0x80) // RBSP trailing bits
+	seiNAL = append(seiNAL, rbspTrailingByte)
 
 	sps := []byte{0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xe0, 0x1f, 0x8c, 0x8d, 0x40, 0x28}
 	pps := []byte{0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80}
@@ -50,9 +50,9 @@ func buildSynthetic4KH264Frame(sendOffsetNs int64, keyframe bool, sliceSize int)
 	au = append(au, seiNAL...)
 	au = append(au, 0x00, 0x00, 0x00, 0x01)
 	if keyframe {
-		au = append(au, 0x65) // IDR slice
+		au = append(au, nalHeaderIDR)
 	} else {
-		au = append(au, 0x41) // Non-IDR slice
+		au = append(au, nalHeaderNonIDR)
 	}
 	start := len(au)
 	au = au[:start+sliceSize]
@@ -71,7 +71,6 @@ func extractSEISendOffsetNs(payload []byte) (int64, bool) {
 	if tsStart+16 > len(payload) {
 		return 0, false
 	}
-	// Verify valid hex bytes before parsing.
 	hexSlice := payload[tsStart : tsStart+16]
 	var dst [8]byte
 	if _, err := hex.Decode(dst[:], hexSlice); err != nil {
@@ -135,9 +134,6 @@ func setupLoopbackH264Rig(tb testing.TB, viewerCount int, targetFramesPerViewer 
 		}
 	}()
 
-	// This measures streaming, not setup. Exchanging complete descriptions
-	// avoids losing trickled candidates before the other end has a session
-	// or a remote description. Both sides finish before the timer starts.
 	gather := func(pc *webrtc.PeerConnection) webrtc.SessionDescription {
 		tb.Helper()
 		select {
@@ -156,7 +152,6 @@ func setupLoopbackH264Rig(tb testing.TB, viewerCount int, targetFramesPerViewer 
 			tb.Fatalf("viewer NewPeerConnection: %v", err)
 		}
 
-		// Advertise H.264 receive transceiver so host selects H.264 screen track.
 		if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
 			Direction: webrtc.RTPTransceiverDirectionRecvonly,
 		}); err != nil {
@@ -245,7 +240,6 @@ func setupLoopbackH264Rig(tb testing.TB, viewerCount int, targetFramesPerViewer 
 		}
 	}
 
-	// Wait for all viewers to complete ICE + DTLS + SRTP handshake.
 	for _, v := range list {
 		select {
 		case <-v.connected:
@@ -254,12 +248,9 @@ func setupLoopbackH264Rig(tb testing.TB, viewerCount int, targetFramesPerViewer 
 		}
 	}
 
-	// Send warmup keyframes until every viewer's OnTrack handler fires (Pion
-	// fires OnTrack on the first arriving RTP packet for each remote track).
 	warmupStop := make(chan struct{})
 	go func() {
 		warmupFrame := buildSynthetic4KH264Frame(0, true, 1024)
-		// Strip magic on warmup frame so it isn't counted in latency histogram.
 		warmupFrame = bytes.ReplaceAll(warmupFrame, benchSEIMagic, []byte("TAILASSIST-WARM!"))
 		ticker := time.NewTicker(15 * time.Millisecond)
 		defer ticker.Stop()
@@ -287,16 +278,12 @@ func setupLoopbackH264Rig(tb testing.TB, viewerCount int, targetFramesPerViewer 
 	return hostMgr, list, cleanup
 }
 
-// TestPionLoopback_4K60MultiViewerRTPLatencyHistogram spins up 4 real in-process
-// Pion WebRTC PeerConnections over SRTP/UDP loopback, broadcasts 60 synthetic
-// 4K H.264 Annex-B frames carrying monotonic SEI timestamps, and verifies
-// sender-to-RTP-marker p50/p95/p99 frame latency, packet delivery, and GC overhead.
 func TestPionLoopback_4K60MultiViewerRTPLatencyHistogram(t *testing.T) {
 	const (
 		viewerCount = 4
 		frameCount  = 60
-		keySize     = 32 * 1024 // 32 KiB 4K IDR slice
-		pFrameSize  = 8 * 1024  // 8 KiB 4K P-frame slice
+		keySize     = 32 * 1024
+		pFrameSize  = 8 * 1024
 	)
 	epoch := time.Now()
 	hostMgr, viewers, cleanup := setupLoopbackH264Rig(t, viewerCount, frameCount-2, epoch)
@@ -313,7 +300,6 @@ func TestPionLoopback_4K60MultiViewerRTPLatencyHistogram(t *testing.T) {
 		}
 		au := buildSynthetic4KH264Frame(time.Since(epoch).Nanoseconds(), isKey, sz)
 		hostMgr.BroadcastVideoFrame("h264", au, 16667*time.Microsecond, isKey)
-		// Pace at ~300 Hz so loopback UDP buffers never overflow while exercising rapid bursts.
 		time.Sleep(3 * time.Millisecond)
 	}
 
@@ -363,14 +349,10 @@ func TestPionLoopback_4K60MultiViewerRTPLatencyHistogram(t *testing.T) {
 	}
 }
 
-// BenchmarkPionLoopback_H264_4Viewers benchmarks end-to-end H.264 Annex-B
-// packetization + SRTP fan-out across 4 real connected Pion viewers and reports
-// sender-to-RTP-marker p50_us, p95_us, p99_us, and gc_pause_us/op for benchstat.
 func BenchmarkPionLoopback_H264_4Viewers(b *testing.B) {
 	benchmarkH264Loopback(b, 12<<10, false)
 }
 
-// Include the paced path. The smaller P-frame workload never hits it.
 func BenchmarkPionLoopback_H264_LargeIDR(b *testing.B) {
 	benchmarkH264Loopback(b, 256<<10, true)
 }
@@ -395,8 +377,6 @@ func benchmarkH264Loopback(b *testing.B, frameSize int, allKeyframes bool) {
 	}
 
 	b.StopTimer()
-	// Allow final packets to clear busy receivers. Large frames can take more
-	// than 15 ms to reach the last marker under CPU contention.
 	time.Sleep(100 * time.Millisecond)
 	runtime.ReadMemStats(&memAfter)
 

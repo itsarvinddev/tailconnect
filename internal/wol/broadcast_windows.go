@@ -9,10 +9,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// enableBroadcast turns on SO_BROADCAST for conn.
-//
-// Windows returns WSAEACCES from send() rather than from connect(), so the
-// option has to be set on the descriptor before the first write.
+// Windows rejects broadcast UDP writes with WSAEACCES unless SO_BROADCAST is enabled on the socket before send.
 func enableBroadcast(conn *net.UDPConn) error {
 	raw, err := conn.SyscallConn()
 	if err != nil {

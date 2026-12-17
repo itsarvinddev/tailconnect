@@ -106,8 +106,6 @@ func TestSignInSwitchAndLockedFrames(t *testing.T) {
 		t.Fatal("clipboard sync available during sign-in")
 	}
 	s.signIn.mu.Lock()
-	// Past the limit: a coarse clock (Windows) can read the elapsed time as
-	// exactly maxSignInFrameAge, which still counts as fresh.
 	s.signIn.lastFrame = time.Now().Add(-maxSignInFrameAge - time.Millisecond)
 	s.signIn.mu.Unlock()
 	_, releases := inj.Snapshot()

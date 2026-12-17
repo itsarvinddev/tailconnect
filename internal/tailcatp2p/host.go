@@ -29,15 +29,13 @@ const (
 	serverKeyFileName   = "server-key.json"
 )
 
-// PeerStatus describes a currently connected Tailcat P2P peer.
 type PeerStatus struct {
 	NodeKey    string `json:"node_key"`
-	Path       string `json:"path"` // "direct" | "relay" | "connecting"
+	Path       string `json:"path"`
 	DirectAddr string `json:"direct_addr,omitempty"`
 	Relay      string `json:"relay,omitempty"`
 }
 
-// HostStatus describes the current state of the host's Tailcat P2P listener.
 type HostStatus struct {
 	Enabled         bool         `json:"enabled"`
 	Address         string       `json:"address,omitempty"`
@@ -52,24 +50,13 @@ type HostStatus struct {
 	CLICommand      string       `json:"cli_command,omitempty"`
 }
 
-// MediaUDPHandler handles an authenticated direct UDP media flow arriving on
-// TailcatMediaUDPPort inside the Tailcat WireGuard tunnel.
 type MediaUDPHandler func(peerKey string, conn tailcat.ConnPacketConn)
 
-// StartOptions configures HostManager.Start.
 type StartOptions struct {
-	// DERPMapURL is an optional custom DERP map HTTP(S) URL or local JSON path.
-	// When empty, tailcat uses its default public DERP map (tailcat.dev).
-	DERPMapURL string
-	// RequireApproval overrides the host approval requirement when non-nil.
-	// Defaults to true (safe Guest Approval Mode for strangers).
+	DERPMapURL      string
 	RequireApproval *bool
-	// PersistKey overrides whether the WireGuard identity + PSK are persisted
-	// across restarts (useful for unattended self-machines).
-	PersistKey *bool
-	// Region optionally injects an explicit DERPRegion (used by local tests
-	// and offline/airgapped deployments). Takes precedence over DERPMapURL.
-	Region *tailcfg.DERPRegion
+	PersistKey      *bool
+	Region          *tailcfg.DERPRegion
 }
 
 type persistedConfig struct {
@@ -83,8 +70,6 @@ type persistedKeypair struct {
 	PresharedKey tailcat.PresharedKey `json:"preshared_key"`
 }
 
-// HostManager runs an opt-in, zero-account Tailcat P2P listener on the host
-// alongside an embedded loopback-restricted TURN relay for double-NAT WebRTC.
 type HostManager struct {
 	epoch           atomic.Uint64
 	requireApproval atomic.Bool
@@ -108,24 +93,17 @@ type HostManager struct {
 	overrideReg     *tailcfg.DERPRegion
 }
 
-// SetMediaUDPHandler registers the callback invoked for incoming direct UDP
-// media flows on TailcatMediaUDPPort (typically backed by internal/faststream).
 func (m *HostManager) SetMediaUDPHandler(fn MediaUDPHandler) {
 	m.mu.Lock()
 	m.mediaUDPHandler = fn
 	m.mu.Unlock()
 }
 
-// NewHostManager constructs a stopped HostManager wrapping handler. When dir is
-// non-empty, settings (require_approval, persist_key, derp_map_url) and
-// optional persistent WireGuard keys are stored in dir with 0700/0600 perms.
 func NewHostManager(dir string, handler http.Handler) *HostManager {
 	m := &HostManager{
 		dir:     strings.TrimSpace(dir),
 		handler: handler,
 	}
-	// Safe by default: strangers holding the tc... code must knock and be
-	// explicitly approved by the host unless unattended self-machine mode is chosen.
 	m.requireApproval.Store(true)
 	if m.dir != "" {
 		if cfg, err := loadPersistedConfig(m.dir); err == nil {
@@ -238,10 +216,6 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
-// SetRequireApproval updates whether incoming Tailcat peers must knock and be
-// approved by the host (true) or may take unattended direct access (false).
-// Tightening from false -> true immediately bumps the auth epoch so prior
-// unattended requests are revoked.
 func (m *HostManager) SetRequireApproval(require bool) (HostStatus, error) {
 	m.lifecycle.Lock()
 	defer m.lifecycle.Unlock()
@@ -259,8 +233,6 @@ func (m *HostManager) SetRequireApproval(require bool) (HostStatus, error) {
 	return m.Status(), nil
 }
 
-// SetPersistKey controls whether the host's WireGuard identity and PSK are
-// saved across restarts so self-machines keep a stable tc... address.
 func (m *HostManager) SetPersistKey(persist bool) (HostStatus, error) {
 	m.lifecycle.Lock()
 	defer m.lifecycle.Unlock()
@@ -289,9 +261,6 @@ func (m *HostManager) SetPersistKey(persist bool) (HostStatus, error) {
 	return m.Status(), nil
 }
 
-// Start brings up the Tailcat P2P WireGuard server, HTTP/WS signaling listener,
-// and embedded TURN-over-TCP relay. Calling Start while already running returns
-// the current status unless the DERP source changed.
 func (m *HostManager) Start(ctx context.Context, opts StartOptions) (HostStatus, error) {
 	m.lifecycle.Lock()
 	defer m.lifecycle.Unlock()
@@ -342,9 +311,6 @@ func (m *HostManager) Start(ctx context.Context, opts StartOptions) (HostStatus,
 	return m.startLocked(ctx, derpSpec, derpURL, reg, opts.Region, false)
 }
 
-// RotateAddress tears down the active Tailcat server, bumps the auth epoch to
-// invalidate any in-flight requests, and starts a brand-new server with fresh
-// ephemeral WireGuard keys and a fresh 256-bit pre-shared key.
 func (m *HostManager) RotateAddress(ctx context.Context) (HostStatus, error) {
 	m.lifecycle.Lock()
 	defer m.lifecycle.Unlock()
@@ -375,8 +341,6 @@ func (m *HostManager) RotateAddress(ctx context.Context) (HostStatus, error) {
 	return m.startLocked(ctx, derpSpec, derpURL, reg, overrideReg, true)
 }
 
-// Close shuts down the Tailcat listener, embedded TURN relay, and all active
-// connections, incrementing the auth epoch immediately.
 func (m *HostManager) Close() error {
 	m.lifecycle.Lock()
 	defer m.lifecycle.Unlock()
@@ -624,8 +588,6 @@ func (m *HostManager) closeLocked() error {
 	return errors.Join(errs...)
 }
 
-// ICEServerForPort returns a browser-usable loopback TURN ICE server entry
-// targeting the viewer's local TURN proxy port when Tailcat TURN is active.
 func (m *HostManager) ICEServerForPort(localTurnPort int) (protocol.ICEServer, bool) {
 	if localTurnPort < 1 || localTurnPort > 65535 {
 		return protocol.ICEServer{}, false
@@ -639,8 +601,6 @@ func (m *HostManager) ICEServerForPort(localTurnPort int) (protocol.ICEServer, b
 	return relay.ICEServerForLocalPort(localTurnPort), true
 }
 
-// Status returns a snapshot of the host's Tailcat P2P sharing state and live
-// connected WireGuard peers.
 func (m *HostManager) Status() HostStatus {
 	m.mu.RLock()
 	tcSrv := m.tcServer
@@ -680,11 +640,11 @@ func (m *HostManager) Status() HostStatus {
 			if p == nil {
 				continue
 			}
-			path := "connecting"
+			path := pathConnecting
 			if strings.TrimSpace(p.CurAddr) != "" {
-				path = "direct"
+				path = pathDirect
 			} else if strings.TrimSpace(p.Relay) != "" {
-				path = "relay"
+				path = pathRelay
 			}
 			peers = append(peers, PeerStatus{
 				NodeKey:    k.ShortString(),

@@ -56,7 +56,6 @@ func TestHostMiniSFUThreePeerRTPForwarding(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	// Create Host Mini-SFU.
 	renegotiateCh := make(chan string, 8)
 	sfu := NewHostMiniSFU(MiniSFUConfig{
 		MaxPeers: 6,
@@ -69,7 +68,6 @@ func TestHostMiniSFUThreePeerRTPForwarding(t *testing.T) {
 	})
 	defer func() { _ = sfu.Close() }()
 
-	// Helper to wire a client PionPeerSession <-> host-side PionPeerSession.
 	connectPair := func(peerID string, onClientTrack func(track *webrtc.TrackRemote)) (*PionPeerSession, *PionPeerSession) {
 		var hostPeer, clientPeer *PionPeerSession
 		var mu sync.Mutex
@@ -139,8 +137,6 @@ func TestHostMiniSFUThreePeerRTPForwarding(t *testing.T) {
 	})
 	defer func() { _ = hostB.Close(); _ = clientB.Close() }()
 
-	// Client A continuously sends small Opus packets on its audio track so HostMiniSFU
-	// sees the remote track and triggers renegotiation on Peer B.
 	stopPub := make(chan struct{})
 	defer close(stopPub)
 	go func() {
@@ -156,17 +152,13 @@ func TestHostMiniSFUThreePeerRTPForwarding(t *testing.T) {
 		}
 	}()
 
-	// Wait for Mini-SFU to notify that peerB needs renegotiation for peerA's forwarded track.
 	select {
 	case pid := <-renegotiateCh:
-		if pid != "peerB" {
-			// Drain until peerB
-		}
+		_ = pid
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for Mini-SFU renegotiation notification")
 	}
 
-	// Perform host-initiated renegotiation on peerB so clientB receives the forwarded track!
 	reOffer, err := hostB.pc.CreateOffer(nil)
 	if err != nil {
 		t.Fatalf("hostB renegotiate offer: %v", err)
@@ -237,12 +229,15 @@ func TestHostMiniSFUSimulcastPerSubscriberIsolation(t *testing.T) {
 		isSimulcast: true,
 		stopCh:      make(chan struct{}),
 		subscribers: make(map[*sfuPeerEntry]sfuSubscription),
-		layers: map[string]*simulcastLayer{
-			SimulcastRIDLow:  layerQ,
-			SimulcastRIDMid:  layerH,
-			SimulcastRIDHigh: layerF,
+		bwe: trackBWEState{
+			isSimulcast: true,
+			layers: map[string]*simulcastLayer{
+				SimulcastRIDLow:  layerQ,
+				SimulcastRIDMid:  layerH,
+				SimulcastRIDHigh: layerF,
+			},
+			simSubs: make(map[*webrtc.RTPSender]*simulcastSubState),
 		},
-		simSubs: make(map[*webrtc.RTPSender]*simulcastSubState),
 	}
 
 	fastSender := new(webrtc.RTPSender)
@@ -257,8 +252,6 @@ func TestHostMiniSFUSimulcastPerSubscriberIsolation(t *testing.T) {
 	tr.addSimulcastSubscriber(midSender, midWriter)
 	tr.addSimulcastSubscriber(slowSender, slowWriter)
 
-	// Fast viewer at 10 Mbps stays on "f"; mid viewer at 1 Mbps selects "h";
-	// slow viewer on 400 kbps 3G drops onto "q".
 	if got, _ := tr.noteSubscriberEstimateWithSwitch(fastSender, 10_000_000, now); got != 10_000_000 {
 		t.Fatalf("fast viewer publisher target = %.0f, want 10000000", got)
 	}
@@ -279,7 +272,6 @@ func TestHostMiniSFUSimulcastPerSubscriberIsolation(t *testing.T) {
 		t.Fatalf("slowSender layer = %q, want %q", tr.SubscriberLayer(slowSender), SimulcastRIDLow)
 	}
 
-	// Verify layer writer fan-out isolation: each layer only fans out to its assigned subscribers.
 	if w := layerF.writers.Load(); w == nil || len(*w) != 1 || (*w)[0] != fastWriter {
 		t.Fatalf("layerF writers mismatch: %+v", w)
 	}
@@ -290,16 +282,13 @@ func TestHostMiniSFUSimulcastPerSubscriberIsolation(t *testing.T) {
 		t.Fatalf("layerQ writers mismatch: %+v", w)
 	}
 
-	// Hysteresis: bouncing slow viewer to 580 kbps stays on "q" (upgrade threshold is 700 kbps).
 	if _, switched := tr.noteSubscriberEstimateWithSwitch(slowSender, 580_000, now.Add(500*time.Millisecond)); switched != nil {
 		t.Fatalf("expected hysteresis to prevent flap at 580 kbps, switched to %q", switched.rid)
 	}
-	// Crossing 800 kbps upgrades slow viewer cleanly to "h".
 	if _, switched := tr.noteSubscriberEstimateWithSwitch(slowSender, 800_000, now.Add(800*time.Millisecond)); switched != layerH {
 		t.Fatalf("expected upgrade to layerH at 800 kbps, got %v", switched)
 	}
 
-	// Detaching layerH rebalances midSender and slowSender without dropping the track.
 	rem, needKey := tr.detachSimulcastLayer(layerH)
 	if rem != 2 || len(needKey) == 0 {
 		t.Fatalf("detachSimulcastLayer: rem=%d needKey=%d", rem, len(needKey))
@@ -311,7 +300,6 @@ func TestHostMiniSFUSimulcastPerSubscriberIsolation(t *testing.T) {
 		t.Fatalf("slowSender should fall back to remaining layer, got %q", got)
 	}
 
-	// Verify RTP sequence & timestamp continuity across Simulcast layer switch.
 	local, _, err := newScreenVideoTrack("vp8")
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +308,6 @@ func TestHostMiniSFUSimulcastPerSubscriberIsolation(t *testing.T) {
 	defer q.close()
 	sw := &simulcastWriter{queue: q}
 
-	// Layer F sends seq 100, ts 90000 -> Layer Q starts at arbitrary seq 5000, ts 123456.
 	pktF := &rtp.Packet{
 		Header:  rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: 100, Timestamp: 90000, SSRC: 1003},
 		Payload: []byte{0x10, 0x20, 0x30},
@@ -334,7 +321,6 @@ func TestHostMiniSFUSimulcastPerSubscriberIsolation(t *testing.T) {
 	if sw.lastOutSeq != 101 || sw.lastOutTS != 93000 {
 		t.Fatalf("layer switch discontinuity: got seq=%d ts=%d, want seq=101 ts=93000", sw.lastOutSeq, sw.lastOutTS)
 	}
-	// Original pktQ must NEVER be mutated (shared across subscribers).
 	if pktQ.Header.SequenceNumber != 5000 || pktQ.Header.Timestamp != 123456 {
 		t.Fatalf("original RTP packet was mutated: seq=%d ts=%d", pktQ.Header.SequenceNumber, pktQ.Header.Timestamp)
 	}
@@ -347,7 +333,6 @@ func TestHostMiniSFUSubscribeUsesDedicatedSendonlyTransceiver(t *testing.T) {
 	sfu := NewHostMiniSFU(MiniSFUConfig{MaxPeers: 6})
 	defer func() { _ = sfu.Close() }()
 
-	// Simulate p_host_meet: client already has an outbound video transceiver (e.g. local camera).
 	hostPeer, err := NewPionPeerSession(PionPeerConfig{PeerID: HostMeetPeerID, PublisherOnly: true})
 	if err != nil {
 		t.Fatalf("hostPeer: %v", err)
@@ -385,14 +370,12 @@ func TestHostMiniSFUSubscribeUsesDedicatedSendonlyTransceiver(t *testing.T) {
 		t.Fatalf("SetRemoteAnswer: %v", err)
 	}
 
-	// HostPeer now has a recvonly video transceiver for clientPeer's outbound camera.
 	beforeCount := len(hostPeer.pc.GetTransceivers())
 	if beforeCount == 0 {
 		t.Fatal("expected at least 1 transceiver from client camera offer")
 	}
 	uplinkMid := hostPeer.pc.GetTransceivers()[0].Mid()
 
-	// Subscribe hostPeer to a remote peer's camera track.
 	remoteCam, err := webrtc.NewTrackLocalStaticRTP(
 		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e034"},
 		"p_guest-cam", "meet-p_guest",
@@ -444,26 +427,19 @@ func TestHostMiniSFUReleaseSubscriberEstimateUnclampsREMB(t *testing.T) {
 	sub1 := new(webrtc.RTPSender)
 	sub2 := new(webrtc.RTPSender)
 
-	// Sub1 dips to 450 kbps, sub2 is at 4 Mbps -> single-layer target is 450 kbps.
 	if got := tr.noteSubscriberEstimate(sub1, 450_000, now); got != 450_000 {
 		t.Fatalf("target with sub1 cap = %.0f, want 450000", got)
 	}
 	if got := tr.noteSubscriberEstimate(sub2, 4_000_000, now); got != 450_000 {
 		t.Fatalf("target with sub1+sub2 = %.0f, want 450000", got)
 	}
-	// Releasing sub1 removes its stale low cap; sub2's 4 Mbps becomes effective.
 	tr.releaseSubscriberEstimate(sub1, now.Add(500*time.Millisecond))
-	tr.rembMu.Lock()
-	target, hasTarget := tr.effectiveREMBTargetLocked(now.Add(500 * time.Millisecond))
-	tr.rembMu.Unlock()
+	target, hasTarget := tr.bwe.effectiveTarget(now.Add(500 * time.Millisecond))
 	if !hasTarget || target != 4_000_000 {
 		t.Fatalf("after releasing sub1: target=%.0f hasTarget=%v, want 4000000/true", target, hasTarget)
 	}
-	// Releasing sub2 clears all caps so effective target falls back to release REMB.
 	tr.releaseSubscriberEstimate(sub2, now.Add(time.Second))
-	tr.rembMu.Lock()
-	_, hasTarget = tr.effectiveREMBTargetLocked(now.Add(time.Second))
-	tr.rembMu.Unlock()
+	_, hasTarget = tr.bwe.effectiveTarget(now.Add(time.Second))
 	if hasTarget {
 		t.Fatal("expected zero remaining subscriber caps after releasing sub2")
 	}

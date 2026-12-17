@@ -16,9 +16,6 @@ type delayedPacket struct {
 	data      []byte
 }
 
-// impairedUDPConn simulates a realistic FIFO WAN link with constant one-way
-// propagation delay and periodic packet drops (1 in dropEvery packets), keeping
-// wire order intact so zero spurious reordering artifacts occur.
 type impairedUDPConn struct {
 	net.Conn
 	oneWay    time.Duration
@@ -92,8 +89,6 @@ func percentileMs(sorted []float64, p float64) float64 {
 	return sorted[idx]
 }
 
-// runRealFastStreamWAN measures live FastStream Direct UDP + Adaptive RS FEC
-// end-to-end frame latencies across real OS UDP sockets with FIFO WAN delay + loss.
 func runRealFastStreamWAN(t *testing.T, lossPct float64, rtt time.Duration, frames, frameBytes int) (p50, p95, p99, maxMs float64, recovered, delivered int) {
 	t.Helper()
 	oneWay := rtt / 2
@@ -185,9 +180,6 @@ out:
 	return
 }
 
-// runRealRetransmitWAN measures real FIFO-wire frame latency when lost shards
-// are recovered via 1-RTT NACK/ARQ (or ordered TCP-style HOL blocking) over
-// the exact same 30ms RTT and packet-loss rate.
 func runRealRetransmitWAN(t *testing.T, lossPct float64, rtt time.Duration, frames, frameBytes int, orderedHOL bool) (p50, p95, p99, maxMs float64, retransmits int) {
 	t.Helper()
 	oneWay := rtt / 2
@@ -208,7 +200,6 @@ func runRealRetransmitWAN(t *testing.T, lossPct float64, rtt time.Duration, fram
 	recvCh := make(chan wireItem, 4096)
 	nackWire := make(chan wireItem, 1024)
 
-	// Single-goroutine FIFO propagation wires (forward, reverse NACK, retransmit).
 	stop := make(chan struct{})
 	pumpWire := func(in <-chan wireItem, out chan<- wireItem) {
 		for {
@@ -332,14 +323,13 @@ doneLabel:
 	return
 }
 
-// TestWANLossLatencyComparison measures real end-to-end 60fps frame delivery
-// latencies over a simulated FIFO 30ms RTT WAN link with 0%, 2%, and 5% packet loss.
-// Gated behind TAILASSIST_WAN_BENCH=1 so normal `go test ./...` stays fast.
 func TestWANLossLatencyComparison(t *testing.T) {
 	if os.Getenv("TAILASSIST_WAN_BENCH") != "1" {
 		t.Skip("set TAILASSIST_WAN_BENCH=1 to run 30ms RTT WAN packet-loss comparison")
 	}
-	const frames = 120 // 2 seconds @ 60 fps
+	const testFPS = 60
+	const testDurationSec = 2
+	const frames = testDurationSec * testFPS
 	const frameBytes = 12 * 1024
 	const rtt = 30 * time.Millisecond
 

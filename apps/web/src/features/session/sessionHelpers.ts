@@ -46,8 +46,6 @@ export interface RoomClosedState {
   secondsLeft: number;
 }
 
-// Use the same access state in the stage and people drawer. A control grant
-// can survive a dropped connection or a switch to annotation mode.
 export function sessionStatus(state: {
   waiting: boolean;
   reconnecting: boolean;
@@ -84,7 +82,6 @@ export interface ViewerSessionInfo {
 }
 
 export interface SessionWorkspaceProps {
-  /** Host mode: live Room from Host state */
   hostRoom?: Room | null;
   hostHealth?: HealthResponse | null;
   hostSignal?: { seq: number; env: SignalEnvelope } | null;
@@ -93,8 +90,6 @@ export interface SessionWorkspaceProps {
   onAutoShareHandled?: () => void;
   onBackHome?: () => void;
   onRoomsChanged?: () => Promise<void>;
-
-  /** Viewer / Guest / Direct Remote Access mode */
   viewerSession?: ViewerSessionInfo | null;
   onLeaveViewer?: () => void;
 }
@@ -117,17 +112,12 @@ export const INITIAL_RTC: WebRTCSessionSnapshot = {
   error: null,
 };
 
-export const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MiB chunks (minimal round-trips, well inside 16 MiB server cap)
+export const CHUNK_SIZE = 8 * 1024 * 1024;
 export const INLINE_SHA256_MAX_BYTES = 16 * 1024 * 1024;
 export const LONG_PASTE_CHAR_THRESHOLD = 1500;
 export const LONG_PASTE_LINE_THRESHOLD = 25;
 export const ICE_UDP_HINT_DELAY_MS = 6000;
 
-/**
- * Returns true when a viewer WebRTC PeerConnection is actively negotiating or
- * degraded without having reached `connected`, used to trigger the 6-second
- * UDP firewall / Tailscale ACL grants diagnostic banner.
- */
 export function isViewerWebRTCStalledState(connectionState: string, iceState: string): boolean {
   if (connectionState === 'connected') {
     return false;
@@ -175,6 +165,12 @@ export function isEditableKeyboardTarget(target: EventTarget | null): boolean {
     return true;
   const tag = target.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+export function isPanicCutShortcut(
+  event: Pick<KeyboardEvent, 'ctrlKey' | 'altKey' | 'shiftKey' | 'key'>,
+): boolean {
+  return event.ctrlKey && event.altKey && event.shiftKey && event.key === 'Backspace';
 }
 
 export function formatElapsedClock(totalSeconds: number): string {
@@ -298,8 +294,6 @@ export function computeTransferProgressPct(
   return tr.status === 'completed' ? 100 : 0;
 }
 
-// The thumbnail path materializes a Blob even in streaming-capable browsers.
-// Large images should only be fetched after the user explicitly chooses Save.
 export function isInlineImageTransfer(
   tr: Pick<TransferRecord, 'status' | 'mime_type'> & { size_bytes?: number },
 ): boolean {

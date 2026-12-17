@@ -29,11 +29,11 @@ export function HostServicesPanel() {
       next ??= await hostServices.secureStatus();
       if (request.current === id) setStatus(next);
     } catch (err) {
-      // A failed write can still change the running switch or install a helper.
-      // Re-read the effective state without clearing the action's error.
-      const current = actions.length ? await hostServices.secureStatus().catch(() => null) : null;
+      const effectiveStatus = actions.length
+        ? await hostServices.secureStatus().catch(() => null)
+        : null;
       if (request.current === id) {
-        setStatus(current);
+        setStatus(effectiveStatus);
         setMessage(err instanceof Error ? err.message : String(err));
       }
     } finally {

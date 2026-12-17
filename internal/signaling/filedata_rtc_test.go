@@ -62,7 +62,7 @@ func TestDirectP2PWebRTCFileUploadAndDownload(t *testing.T) {
 	defer cancel()
 
 	mgr := NewManager(ManagerConfig{HostName: "p2p-host"})
-	const payloadSize = 320*1024 + 123 // >5 chunks of 64 KiB
+	const payloadSize = 320*1024 + 123
 	fm, err := files.NewManagerWithPolicy(t.TempDir(), 64*1024*1024, files.StagingPolicy{MaxBytes: payloadSize})
 	if err != nil {
 		t.Fatalf("files.NewManager: %v", err)
@@ -97,7 +97,6 @@ func TestDirectP2PWebRTCFileUploadAndDownload(t *testing.T) {
 		t.Fatalf("ApproveParticipant: %v", err)
 	}
 
-	// Negotiate a real loopback Pion WebRTC PeerConnection with ChannelFileData.
 	guestAPI, err := rtc.NewPionAPI(false)
 	if err != nil {
 		t.Fatalf("NewPionAPI: %v", err)
@@ -164,7 +163,6 @@ func TestDirectP2PWebRTCFileUploadAndDownload(t *testing.T) {
 		t.Fatalf("SetRemoteDescription: %v", err)
 	}
 
-	// Wait for host's capability hello on ChannelFileData.
 	select {
 	case ready := <-readyCh:
 		if ready.V < 1 || ready.MaxChunk < 16*1024 {
@@ -174,7 +172,6 @@ func TestDirectP2PWebRTCFileUploadAndDownload(t *testing.T) {
 		t.Fatal("timed out waiting for filedata ready handshake")
 	}
 
-	// Create room transfer (auto-approved immediately for approved participants!).
 	payload := make([]byte, payloadSize)
 	if _, err := rand.Read(payload); err != nil {
 		t.Fatalf("rand.Read: %v", err)
@@ -200,8 +197,6 @@ func TestDirectP2PWebRTCFileUploadAndDownload(t *testing.T) {
 		t.Fatalf("expected auto-approved room transfer, got %q", tr.Status)
 	}
 
-	// Another upload has reserved space. Reject even a valid first byte,
-	// then allow the same transfer to retry once the reservation is gone.
 	blocker, err := fm.CreateOffer(files.Offer{FileName: "partial", SizeBytes: 2})
 	if err != nil {
 		t.Fatal(err)
@@ -213,7 +208,6 @@ func TestDirectP2PWebRTCFileUploadAndDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Invalid uploads must leave the stream at offset zero.
 	for _, tc := range []struct {
 		body []byte
 		off  int64
@@ -244,7 +238,6 @@ func TestDirectP2PWebRTCFileUploadAndDownload(t *testing.T) {
 	if _, err = fm.Cancel(blocker.ID); err != nil {
 		t.Fatal(err)
 	}
-	// Stream upload directly over WebRTC DataChannel in 64 KiB binary frames.
 	for off := 0; off < len(payload); off += fileDataMaxChunkBytes {
 		end := off + fileDataMaxChunkBytes
 		if end > len(payload) {
@@ -259,7 +252,6 @@ func TestDirectP2PWebRTCFileUploadAndDownload(t *testing.T) {
 		}
 	}
 
-	// Wait for completion ack with SHA-256 verified status.
 	for {
 		select {
 		case msg := <-ackCh:
@@ -301,7 +293,6 @@ uploaded:
 		}
 	}
 
-	// Now download the exact same file back over Direct P2P WebRTC!
 	reqRaw, _ := json.Marshal(fileDataControlMsg{
 		Kind:      "download_req",
 		ID:        tr.ID,
@@ -328,7 +319,6 @@ uploaded:
 			if done.Kind != "download_done" || done.Size != int64(len(payload)) || done.ID != tr.ID || done.RequestID != "attempt-1" {
 				t.Fatalf("download failed: %+v", done)
 			}
-			// Drain any buffered chunks that arrived right before download_done.
 			for len(dlChunkCh) > 0 {
 				rawFrame := <-dlChunkCh
 				_, _, _, chunk, err := decodeFileDataFrame(rawFrame)
@@ -428,7 +418,6 @@ func TestRTCDownloadFramesRejectTruncationAndCancellation(t *testing.T) {
 	}
 }
 
-// Arrange a 64 KiB frame that must wait for the pacer inside synctest.
 func pacedFileTransfer(t *testing.T) (*Server, files.Transfer) {
 	t.Helper()
 	s := fileTestServer(t)
@@ -595,7 +584,6 @@ func TestRTCDownloadReleasesIdleWorker(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, tr := completedPacedTransfer(t)
 		s.rtc = rtc.NewManager(rtc.ManagerConfig{})
-		// Keep the shared pacer busy beyond the idle deadline.
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go func() { _ = s.transferPacer.Wait(ctx, 128<<20) }()

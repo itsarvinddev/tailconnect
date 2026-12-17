@@ -47,7 +47,6 @@ func TestWindowsNativeOpusArgs(t *testing.T) {
 	}
 }
 
-// oggCRC is the Ogg page checksum: CRC-32 polynomial 0x04c11db7, unreflected.
 func oggCRC(data []byte) uint32 {
 	var crc uint32
 	for _, b := range data {
@@ -63,10 +62,6 @@ func oggCRC(data []byte) uint32 {
 	return crc
 }
 
-// checkNativeOpusStream validates what the helper's --self-test-opus and
-// --audio-opus write: OpusHead and OpusTags pages, then one 20 ms packet per
-// page with valid checksums and granules advancing by 960 samples.
-// It returns the number of audio packets.
 func checkNativeOpusStream(data []byte) (int, error) {
 	audio := 0
 	for page, rest := 0, data; len(rest) > 0; page++ {
@@ -95,7 +90,7 @@ func checkNativeOpusStream(data []byte) (int, error) {
 		}
 		wantFlags := byte(0)
 		if page == 0 {
-			wantFlags = 0x02 // beginning of stream
+			wantFlags = oggFlagBOS
 		}
 		if raw[5] != wantFlags {
 			return 0, fmt.Errorf("page %d: flags %#x", page, raw[5])
@@ -136,7 +131,6 @@ func checkNativeOpusStream(data []byte) (int, error) {
 	return audio, nil
 }
 
-// oggTestPage writes one page the way the helper does.
 func oggTestPage(seq uint32, flags byte, granule uint64, packet []byte) []byte {
 	page := []byte("OggS\x00")
 	page = append(page, flags)
@@ -162,7 +156,6 @@ func TestCheckNativeOpusStream(t *testing.T) {
 	head := []byte("OpusHead\x01\x02\x38\x01\x80\xbb\x00\x00\x00\x00\x00")
 	stream := slices.Concat(oggTestPage(0, 0x02, 0, head), oggTestPage(1, 0, 0, []byte("OpusTags\x00\x00\x00\x00\x00\x00\x00\x00")))
 	for i := range 50 {
-		// TOC 0xfc: CELT fullband 20 ms, one frame. 255 bytes needs a zero lace.
 		packet := append([]byte{0xfc}, bytes.Repeat([]byte{byte(i)}, 254)...)
 		stream = append(stream, oggTestPage(uint32(i+2), 0, uint64(i+1)*960, packet)...)
 	}

@@ -10,19 +10,29 @@ import (
 )
 
 const (
-	maxPendingFrames    = 3
-	maxRelayPackets     = 512
-	initialRelayPackets = 32
-	writerIdleInterval  = 5 * time.Second
-	keyRequestInterval  = 400 * time.Millisecond
-	maxVideoQueueBytes  = 9 << 20 // one maximum HEVC access unit plus RTP overhead
-	videoBurst          = 16
-	videoPaceThreshold  = 36
-	videoPace           = 80 * time.Microsecond
+	maxPendingFrames        = 3
+	maxRelayPackets         = 512
+	initialRelayPackets     = 32
+	writerIdleInterval      = 5 * time.Second
+	keyRequestInterval      = 400 * time.Millisecond
+	keyRequestRetryDelay    = keyRequestInterval + 25*time.Millisecond
+	maxVideoQueueBytes      = 9 << 20
+	videoBurst              = 16
+	videoPaceThreshold      = 36
+	videoPace               = 80 * time.Microsecond
+	relayVideoPace          = 320 * time.Microsecond
+	highLossPace            = 640 * time.Microsecond
+	medLossPace             = 320 * time.Microsecond
+	highLossPaceRTTMillis   = 200
+	highLossPaceRatio       = 0.04
+	highLossPaceBitrateKbps = 2500
+	medLossPaceRTTMillis    = 100
+	medLossPaceRatio        = 0.02
+	medLossPaceBitrateKbps  = 6000
+	feedbackStaleWindow     = 5 * time.Second
+	backpressureWindow      = 4 * time.Second
 )
 
-// A native frame is packetized once. Relayed packets arrive individually and
-// retain the publisher's timing. After submission both forms are immutable.
 type videoBatch struct {
 	workspace *h264Workspace
 	publisher *PionPeerSession
@@ -31,22 +41,20 @@ type videoBatch struct {
 	packet    *rtp.Packet
 	bytes     int
 	key       bool
-	stamp     frameStamp // native only
+	stamp     frameStamp
 }
 
-// One writer per outbound track. The producer never waits on network I/O,
-// codec renegotiation, or pacing. Only the writer can have an in-flight batch.
 type videoQueue struct {
-	publisher  *PionPeerSession // protected by mu, nil for native or Meet
 	track      *webrtc.TrackLocalStaticRTP
 	codec      string
 	ssrc       webrtc.SSRC
 	requestKey func()
 
 	mu                  sync.Mutex
+	publisher           *PionPeerSession
 	changed             *sync.Cond
-	pending             []videoBatch  // native only
-	packets             []*rtp.Packet // relay only
+	pending             []videoBatch
+	packets             []*rtp.Packet
 	idle, retry         *time.Timer
 	active, used, relay bool
 	head, size, bytes   int
@@ -63,17 +71,23 @@ type videoQueue struct {
 	overflows           uint64
 	pace                time.Duration
 
-	// Per-stage latency, see latency.go. lat is nil unless a viewer asked.
-	latOn    atomic.Bool
-	lat      []FrameLatency
-	latSeq   uint64
-	latAsked time.Time
+	latOn   atomic.Bool
+	latency latencyRecorder
 }
 
 func newVideoQueue(track *webrtc.TrackLocalStaticRTP, codec string, requestKey func()) *videoQueue {
 	q := &videoQueue{track: track, codec: codec, requestKey: requestKey, pace: videoPace}
 	q.changed = sync.NewCond(&q.mu)
 	return q
+}
+
+func (q *videoQueue) setPublisher(pub *PionPeerSession) {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	q.publisher = pub
+	q.mu.Unlock()
 }
 
 func (q *videoQueue) clearLocked() {
@@ -85,8 +99,6 @@ func (q *videoQueue) clearLocked() {
 	q.head, q.size, q.bytes = 0, 0, 0
 }
 
-// An unused VP8 binding has no RTP history. The first browser publisher
-// can use it immediately, including viewers without an offer callback.
 func (q *videoQueue) switchPublisher(pub *PionPeerSession) {
 	if q == nil {
 		return
@@ -124,9 +136,6 @@ func (q *videoQueue) closeLocked() {
 	q.releaseLocked()
 }
 
-// A silent track keeps its RTP history, but releases both its ring and writer.
-// Only the callback and worker for the same timer share a lifetime. If a new
-// packet starts a writer before the old one wakes, only the new one may write.
 func (q *videoQueue) releaseLocked() {
 	q.idle = nil
 	q.clearLocked()
@@ -148,9 +157,6 @@ func (q *videoQueue) checkIdle() {
 	q.releaseLocked()
 }
 
-// Only native frames have reliable keyframe metadata. For a relay, discard
-// the remainder of a damaged timestamp and request PLI from the publisher.
-// Never block later retransmissions by guessing at codec-specific payloads.
 func (q *videoQueue) push(b videoBatch) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -197,8 +203,6 @@ func (q *videoQueue) push(b videoBatch) {
 				return
 			}
 		}
-		// A valid queued keyframe may be all we can deliver until the
-		// publisher sends another. Never append deltas across a dropped one.
 		if q.size == limit || b.bytes > maxVideoQueueBytes-q.bytes {
 			q.waitForKeyLocked(nil)
 			return
@@ -229,8 +233,6 @@ func (q *videoQueue) push(b videoBatch) {
 	}
 }
 
-// A relay only needs one pointer per packet. Grow the ring for real bursts
-// instead of allocating hundreds of frame descriptors on the first packet.
 func (q *videoQueue) enqueuePacketLocked(pkt *rtp.Packet) {
 	if q.size == len(q.packets) {
 		next := make([]*rtp.Packet, max(initialRelayPackets, 2*q.size))
@@ -242,8 +244,6 @@ func (q *videoQueue) enqueuePacketLocked(pkt *rtp.Packet) {
 	q.packets[(q.head+q.size)%len(q.packets)] = pkt
 }
 
-// The last complete keyframe and all deltas after it form a decodable suffix.
-// Earlier deltas may depend on a lost reference. The native ring has 3 slots.
 func (q *videoQueue) keepNewestKeyLocked() {
 	drop := q.size
 	for i := q.size - 1; i >= 0; i-- {
@@ -281,10 +281,8 @@ func (q *videoQueue) waitForKeyLocked(packet *rtp.Packet) {
 	if q.requestKey == nil {
 		return
 	}
-	// A coalesced or lost PLI on a static desktop may never be followed by
-	// another delta. Retry once after the room's coalescing window.
 	var timer *time.Timer
-	timer = time.AfterFunc(keyRequestInterval+25*time.Millisecond, func() {
+	timer = time.AfterFunc(keyRequestRetryDelay, func() {
 		q.mu.Lock()
 		defer q.mu.Unlock()
 		if q.retry == timer {
@@ -295,8 +293,6 @@ func (q *videoQueue) waitForKeyLocked(packet *rtp.Packet) {
 	q.retry = timer
 }
 
-// A PLI can itself block in the network stack. Allow one outstanding
-// request per queue and coalesce subsequent requests during recovery.
 func (q *videoQueue) requestLocked() {
 	if q.closed.Load() || q.requesting || q.requestKey == nil || time.Since(q.lastRequest) < keyRequestInterval {
 		return
@@ -345,9 +341,6 @@ func (q *videoQueue) run(worker *time.Timer) {
 		var sentAt time.Time
 		if b.packet != nil {
 			err = q.track.WriteRTP(b.packet)
-			// Ordinary relayed packets write immediately with zero delay; only
-			// large queued keyframe bursts (>videoPaceThreshold packets) get
-			// bounded burst pacing so a relayed keyframe never bufferbloats WAN.
 			if err == nil && queuedAfter > videoPaceThreshold {
 				relayBurst++
 				if relayBurst >= videoBurst {
@@ -368,7 +361,9 @@ func (q *videoQueue) run(worker *time.Timer) {
 			}
 		}
 		q.mu.Lock()
-		q.recordLatencyLocked(b, sentAt)
+		if !q.latency.record(b, sentAt) {
+			q.latOn.Store(false)
+		}
 		if err != nil && !q.closed.Load() && (b.packet != nil) == q.relay {
 			if b.packet != nil {
 				q.clearLocked()
@@ -387,34 +382,27 @@ func (q *videoQueue) run(worker *time.Timer) {
 	}
 }
 
-// Feedback changes burst spacing only for this viewer. The shared encoder
-// ladder handles longer-lived congestion. Idle bitrate alone is not a signal.
 func (q *videoQueue) observe(st *QualityStats) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	// Recent interval loss supersedes lifetime transport counters. A zero
-	// report is meaningful when a path recovers. Expire stale feedback.
-	if time.Since(q.lossAt) < 5*time.Second {
+	if time.Since(q.lossAt) < feedbackStaleWindow {
 		st.PacketLossRatio = q.loss
 	}
-	if time.Since(q.bitrateAt) < 5*time.Second && (st.BitrateKbps <= 0 || q.bitrateKbps < st.BitrateKbps) {
+	if time.Since(q.bitrateAt) < feedbackStaleWindow && (st.BitrateKbps <= 0 || q.bitrateKbps < st.BitrateKbps) {
 		st.BitrateKbps = q.bitrateKbps
 	}
 	st.VideoQueueOverflows = q.overflows
-	st.VideoBackpressured = !q.lastOverflow.IsZero() && time.Since(q.lastOverflow) < 4*time.Second
+	st.VideoBackpressured = !q.lastOverflow.IsZero() && time.Since(q.lastOverflow) < backpressureWindow
 	switch {
-	case st.RTTMillis >= 200 || st.PacketLossRatio >= .04 || (st.BitrateKbps > 0 && st.BitrateKbps < 2500):
-		q.pace = 640 * time.Microsecond
-	case st.RTTMillis >= 100 || st.PacketLossRatio >= .02 || (st.BitrateKbps > 0 && st.BitrateKbps < 6000):
-		q.pace = 320 * time.Microsecond
+	case st.RTTMillis >= highLossPaceRTTMillis || st.PacketLossRatio >= highLossPaceRatio || (st.BitrateKbps > 0 && st.BitrateKbps < highLossPaceBitrateKbps):
+		q.pace = highLossPace
+	case st.RTTMillis >= medLossPaceRTTMillis || st.PacketLossRatio >= medLossPaceRatio || (st.BitrateKbps > 0 && st.BitrateKbps < medLossPaceBitrateKbps):
+		q.pace = medLossPace
 	default:
 		q.pace = videoPace
 	}
 }
 
-// A short timer can wake several ticks late. If the next burst finished
-// within one tick, recover at most half a tick of that scheduling delay.
-// A blocked write always restarts pacing with a full interval.
 func videoIntervalAfterMiss(now, wake time.Time, interval time.Duration) time.Duration {
 	if !wake.IsZero() && now.Sub(wake) < interval {
 		return interval / 2
@@ -422,7 +410,6 @@ func videoIntervalAfterMiss(now, wake time.Time, interval time.Duration) time.Du
 	return interval
 }
 
-// Short frames bypass the clock. Large frames use bounded burst pacing.
 func writePacedVideo(track *webrtc.TrackLocalStaticRTP, packets []*rtp.Packet, interval time.Duration, closed *atomic.Bool) error {
 	var next, burstStart time.Time
 	if len(packets) > videoPaceThreshold {
@@ -438,8 +425,6 @@ func writePacedVideo(track *webrtc.TrackLocalStaticRTP, packets []*rtp.Packet, i
 				now = time.Now()
 				next = next.Add(interval)
 			case !burstStart.IsZero() && now.Sub(burstStart) >= interval:
-				// A write can use up the entire interval even when the
-				// scheduled deadline was missed by less than one tick.
 				next = now.Add(interval)
 			case wait < -interval:
 				next = now.Add(videoIntervalAfterMiss(now, burstStart, interval))
@@ -450,8 +435,6 @@ func writePacedVideo(track *webrtc.TrackLocalStaticRTP, packets []*rtp.Packet, i
 		}
 		n := min(videoBurst, len(packets))
 		for _, pkt := range packets[:n] {
-			// A write may stall across a source change. Do not start another
-			// packet of the old burst once the in-flight write returns.
 			if closed != nil && closed.Load() {
 				return nil
 			}
@@ -464,14 +447,6 @@ func writePacedVideo(track *webrtc.TrackLocalStaticRTP, packets []*rtp.Packet, i
 	return nil
 }
 
-// relayVideoPace spaces bursts on a relayed path, whose queue is shallower
-// than a direct path's.
-const relayVideoPace = 320 * time.Microsecond
-
-// WritePacedVideoRTP writes one packetized frame with the same bounded burst
-// pacing viewers get. Short frames are written at once, so pacing adds no
-// delay to ordinary desktop updates; a large frame spreads over a few
-// milliseconds, more on a relay.
 func WritePacedVideoRTP(track *webrtc.TrackLocalStaticRTP, packets []*rtp.Packet, relayed bool) error {
 	interval := videoPace
 	if relayed {

@@ -23,8 +23,6 @@ type openSettingsResponse struct {
 	Target string `json:"target,omitempty"`
 }
 
-// resolveSystemSettingsCommand returns the OS command and arguments to open a
-// specific system privacy/permissions pane directly from the host app.
 func resolveSystemSettingsCommand(goos, pane string, lookPath func(string) (string, error)) (string, []string, string) {
 	if lookPath == nil {
 		lookPath = exec.LookPath
@@ -68,7 +66,6 @@ func resolveSystemSettingsCommand(goos, pane string, lookPath func(string) (stri
 		return "rundll32", []string{"url.dll,FileProtocolHandler", target}, target
 
 	default:
-		// Linux desktop environments (GNOME Control Center or KDE System Settings).
 		if bin, err := lookPath("gnome-control-center"); err == nil {
 			panel := "privacy"
 			if norm == "accessibility" {
@@ -83,8 +80,6 @@ func resolveSystemSettingsCommand(goos, pane string, lookPath func(string) (stri
 	}
 }
 
-// triggerDarwinAccessibilityPrompt asks the running app over its HID socket
-// to request Accessibility for its own bundle before opening System Settings.
 func triggerDarwinAccessibilityPrompt() {
 	if runtime.GOOS != "darwin" {
 		return
@@ -120,8 +115,6 @@ func triggerDarwinAccessibilityPrompt() {
 	_ = exec.CommandContext(ctx, helper, "--prompt").Start()
 }
 
-// triggerDarwinScreenRecordingPrompt asks the running app over capture.sock
-// to call CGRequestScreenCaptureAccess for its own bundle if needed.
 func triggerDarwinScreenRecordingPrompt() {
 	if runtime.GOOS != "darwin" {
 		return
@@ -146,9 +139,6 @@ func triggerDarwinScreenRecordingPrompt() {
 	}
 }
 
-// handleOpenSystemSettings opens the exact OS System Settings privacy pane
-// (e.g. macOS Privacy & Security -> Accessibility or Screen Recording) directly
-// on the host machine. Host-only (never registered on guestMux).
 func (s *Server) handleOpenSystemSettings(w http.ResponseWriter, r *http.Request) {
 	if !s.requireHostAccess(w, r) {
 		return

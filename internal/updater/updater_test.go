@@ -69,13 +69,11 @@ func TestCheckerFetchesValidatesCachesAndSelectsArtifact(t *testing.T) {
 		t.Fatalf("unexpected download URL: %q", res.DownloadURL)
 	}
 
-	// Second call hits cache (no extra HTTP request).
 	_ = checker.Check(context.Background(), false)
 	if hits.Load() != 1 {
 		t.Fatalf("expected cached check, got %d HTTP hits", hits.Load())
 	}
 
-	// Force refreshes from server.
 	_ = checker.Check(context.Background(), true)
 	if hits.Load() != 2 {
 		t.Fatalf("expected forced refresh, got %d HTTP hits", hits.Load())

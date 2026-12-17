@@ -48,35 +48,45 @@ const (
 	keyEventFUnicode     = 0x0004
 	keyEventFScanCode    = 0x0008
 
-	hidLeftCtrl   uint16 = 224
-	hidLeftAlt    uint16 = 226
-	hidLeftMeta   uint16 = 227
-	hidRightCtrl  uint16 = 228
-	hidRightShift uint16 = 229
-	hidRightAlt   uint16 = 230
-	hidRightMeta  uint16 = 231
+	winAbsMaxCoord    = 65535
+	winWheelIdleReset = 350 * time.Millisecond
+
+	vkPrior    uint16 = 0x21
+	vkNext     uint16 = 0x22
+	vkEnd      uint16 = 0x23
+	vkHome     uint16 = 0x24
+	vkLeft     uint16 = 0x25
+	vkUp       uint16 = 0x26
+	vkRight    uint16 = 0x27
+	vkDown     uint16 = 0x28
+	vkSnapshot uint16 = 0x2C
+	vkInsert   uint16 = 0x2D
+	vkDelete   uint16 = 0x2E
+	vkLWin     uint16 = 0x5B
+	vkRWin     uint16 = 0x5C
+	vkApps     uint16 = 0x5D
+	vkDivide   uint16 = 0x6F
+	vkRControl uint16 = 0xA3
+	vkRMenu    uint16 = 0xA5
 )
 
 func isWindowsModifierHID(hidCode uint16) bool {
-	return hidCode >= hidLeftCtrl && hidCode <= hidRightMeta
+	return hidCode >= hidKeyLeftCtrl && hidCode <= hidKeyRightMeta
 }
 
 func isExtendedWindowsVK(vk uint16) bool {
 	switch vk {
-	case 0x21, 0x22, 0x23, 0x24, // PageUp, PageDown, End, Home
-		0x25, 0x26, 0x27, 0x28, // Arrow keys
-		0x2C, 0x2D, 0x2E, // PrintScreen, Insert, Delete
-		0x5B, 0x5C, 0x5D, // LWin, RWin, Apps/ContextMenu
-		0x6F,       // Numpad Divide
-		0xA3, 0xA5: // RControl, RMenu (Right Alt)
+	case vkPrior, vkNext, vkEnd, vkHome,
+		vkLeft, vkUp, vkRight, vkDown,
+		vkSnapshot, vkInsert, vkDelete,
+		vkLWin, vkRWin, vkApps,
+		vkDivide,
+		vkRControl, vkRMenu:
 		return true
 	}
 	return false
 }
 
-// buildWinKeyInput builds a Win32 KEYBDINPUT preferring layout-independent
-// PS/2 Set-1 hardware scan codes (KEYEVENTF_SCANCODE), falling back to VK +
-// MapVirtualKeyW for special keys such as Pause (E1 1D 45).
 func buildWinKeyInput(hidCode uint16, keyUp bool) (winKeybdInput, bool) {
 	if scan, extended, ok := HIDToWindowsSet1ScanCode(hidCode); ok {
 		flags := uint32(keyEventFScanCode)
@@ -120,15 +130,13 @@ type winKeybdInput struct {
 	ExtraInfo uintptr
 }
 
-// winInput mirrors the 40-byte 64-bit Win32 INPUT union struct.
+// On 64-bit Windows, INPUT pads 4 bytes after Type to align the 32-byte union to 8 bytes (40 bytes total).
 type winInput struct {
 	Type uint32
 	_    uint32
 	Data [32]byte
 }
 
-// WindowsInjector injects validated HID pointer and keyboard events directly
-// via Win32 user32.dll SendInput (pure Go, zero CGo).
 type WindowsInjector struct {
 	mu             sync.Mutex
 	pressedKeys    map[uint16]struct{}
@@ -139,12 +147,10 @@ type WindowsInjector struct {
 	lastWheelAt    time.Time
 }
 
-// NewPlatformInjector returns the Windows Win32 SendInput HID injector.
 func NewPlatformInjector() Injector {
 	return &serviceInjector{native: NewNativeInjector(), client: windowsservice.NewClient(), secure: windowsservice.NeedsSecureDesktop}
 }
 
-// NewNativeInjector is used only inside the trusted service worker to avoid recursion.
 func NewNativeInjector() *WindowsInjector {
 	return &WindowsInjector{
 		pressedKeys:    make(map[uint16]struct{}),
@@ -155,7 +161,6 @@ func NewNativeInjector() *WindowsInjector {
 
 func (i *WindowsInjector) BackendName() string { return "windows-sendinput" }
 
-// Probe checks that user32.dll SendInput is resolvable on this Windows host.
 func (i *WindowsInjector) Probe() (bool, string) {
 	if err := procSendInput.Find(); err != nil {
 		return false, "user32.dll SendInput unavailable: " + err.Error()
@@ -174,8 +179,8 @@ func (i *WindowsInjector) Inject(ctx context.Context, ev protocol.InputEvent) er
 	switch ev.Kind {
 	case protocol.InputMouseMove:
 		mi := winMouseInput{
-			DX:    int32(ev.X * 65535),
-			DY:    int32(ev.Y * 65535),
+			DX:    int32(ev.X * winAbsMaxCoord),
+			DY:    int32(ev.Y * winAbsMaxCoord),
 			Flags: mouseEventFMove | mouseEventFAbsolute | mouseEventFVirtualDesk,
 		}
 		return sendMouse(mi)
@@ -187,8 +192,8 @@ func (i *WindowsInjector) Inject(ctx context.Context, ev protocol.InputEvent) er
 			Flags:     flags,
 		}
 		if ev.X > 0 || ev.Y > 0 {
-			mi.DX = int32(ev.X * 65535)
-			mi.DY = int32(ev.Y * 65535)
+			mi.DX = int32(ev.X * winAbsMaxCoord)
+			mi.DY = int32(ev.Y * winAbsMaxCoord)
 			mi.Flags |= mouseEventFMove | mouseEventFAbsolute | mouseEventFVirtualDesk
 		}
 		if err := sendMouse(mi); err != nil {
@@ -204,7 +209,7 @@ func (i *WindowsInjector) Inject(ctx context.Context, ev protocol.InputEvent) er
 	case protocol.InputMouseWheel:
 		now := time.Now()
 		accumX, accumY := i.wheelAccumX, i.wheelAccumY
-		if !i.lastWheelAt.IsZero() && now.Sub(i.lastWheelAt) > 350*time.Millisecond {
+		if !i.lastWheelAt.IsZero() && now.Sub(i.lastWheelAt) > winWheelIdleReset {
 			accumX = 0
 			accumY = 0
 		}
@@ -281,8 +286,6 @@ func (i *WindowsInjector) Inject(ctx context.Context, ev protocol.InputEvent) er
 	return nil
 }
 
-// InjectText implements UnicodeTextInjector for arbitrary UTF-8 / dead-key /
-// IME input via Win32 SendInput KEYEVENTF_UNICODE.
 func (i *WindowsInjector) InjectText(ctx context.Context, text string) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -350,16 +353,16 @@ func (i *WindowsInjector) ensureSyntheticWinModsLocked(modifiers []string) error
 		}
 		return nil
 	}
-	if err := pressIfMissing(wantCtrl, hidLeftCtrl, hidRightCtrl); err != nil {
+	if err := pressIfMissing(wantCtrl, hidKeyLeftCtrl, hidKeyRightCtrl); err != nil {
 		return err
 	}
-	if err := pressIfMissing(wantShift, hidLeftShift, hidRightShift); err != nil {
+	if err := pressIfMissing(wantShift, hidKeyLeftShift, hidKeyRightShift); err != nil {
 		return err
 	}
-	if err := pressIfMissing(wantAlt, hidLeftAlt, hidRightAlt); err != nil {
+	if err := pressIfMissing(wantAlt, hidKeyLeftAlt, hidKeyRightAlt); err != nil {
 		return err
 	}
-	if err := pressIfMissing(wantMeta, hidLeftMeta, hidRightMeta); err != nil {
+	if err := pressIfMissing(wantMeta, hidKeyLeftMeta, hidKeyRightMeta); err != nil {
 		return err
 	}
 	return nil
@@ -368,10 +371,10 @@ func (i *WindowsInjector) ensureSyntheticWinModsLocked(modifiers []string) error
 func (i *WindowsInjector) releaseSyntheticWinModsLocked(stillWanted []string) {
 	wantCtrl, wantShift, wantAlt, wantMeta := parseWantedWinMods(stillWanted)
 	for modHID := range i.syntheticMods {
-		keep := (modHID == hidLeftCtrl && wantCtrl) ||
-			(modHID == hidLeftShift && wantShift) ||
-			(modHID == hidLeftAlt && wantAlt) ||
-			(modHID == hidLeftMeta && wantMeta)
+		keep := (modHID == hidKeyLeftCtrl && wantCtrl) ||
+			(modHID == hidKeyLeftShift && wantShift) ||
+			(modHID == hidKeyLeftAlt && wantAlt) ||
+			(modHID == hidKeyLeftMeta && wantMeta)
 		if !keep {
 			ki, ok := buildWinKeyInput(modHID, true)
 			if !ok {
@@ -390,7 +393,7 @@ func (i *WindowsInjector) releaseSyntheticWinModsLocked(stillWanted []string) {
 func (i *WindowsInjector) drainWheelAccum() (dx, dy float64) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if !i.lastWheelAt.IsZero() && time.Since(i.lastWheelAt) <= 350*time.Millisecond {
+	if !i.lastWheelAt.IsZero() && time.Since(i.lastWheelAt) <= winWheelIdleReset {
 		dx = i.wheelAccumX
 		dy = -i.wheelAccumY
 	}

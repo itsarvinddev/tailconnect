@@ -1,6 +1,5 @@
 import type { MouseButton } from '@tailassist/protocol';
 
-// Standard USB HID Usage Page 0x07 (Keyboard/Keypad) scancode table.
 const KEY_CODE_TO_HID: Record<string, number> = {
   KeyA: 4,
   KeyB: 5,
@@ -161,8 +160,19 @@ export function browserKeyToHID(code: string, key?: string): number {
   return 0;
 }
 
+const HID_CONTROL_LEFT = 224;
+const HID_META_LEFT = 227;
+const HID_CONTROL_RIGHT = 228;
+const HID_META_RIGHT = 231;
+
+const DOM_DELTA_LINE = 1;
+const DOM_DELTA_PAGE = 2;
+const WHEEL_LINE_PX = 33;
+const WHEEL_PAGE_PX = 400;
+const MAX_WHEEL_DELTA_PX = 1200;
+
 export function isModifierHID(hid: number): boolean {
-  return hid >= 224 && hid <= 231;
+  return hid >= HID_CONTROL_LEFT && hid <= HID_META_RIGHT;
 }
 
 export function isMacOSName(osName?: string | null): boolean {
@@ -180,11 +190,6 @@ export function isLocalMacOS(): boolean {
   return /mac|darwin/i.test(plat);
 }
 
-/**
- * Swaps Control <-> Meta (Cmd) HID codes and modifier flags when controlling
- * across macOS <-> Linux/Windows so Copy/Paste/Undo/Select-All/Tab shortcuts
- * feel native on both sides.
- */
 export function remapCrossOSKey(
   hid: number,
   modifiers: string[],
@@ -194,10 +199,10 @@ export function remapCrossOSKey(
     return { hid, modifiers };
   }
   let mappedHid = hid;
-  if (hid === 224) mappedHid = 227;
-  else if (hid === 228) mappedHid = 231;
-  else if (hid === 227) mappedHid = 224;
-  else if (hid === 231) mappedHid = 228;
+  if (hid === HID_CONTROL_LEFT) mappedHid = HID_META_LEFT;
+  else if (hid === HID_CONTROL_RIGHT) mappedHid = HID_META_RIGHT;
+  else if (hid === HID_META_LEFT) mappedHid = HID_CONTROL_LEFT;
+  else if (hid === HID_META_RIGHT) mappedHid = HID_CONTROL_RIGHT;
 
   const mappedMods = modifiers.map((m) => {
     const low = m.toLowerCase();
@@ -237,10 +242,6 @@ export function extractModifiers(
   return Array.from(mods);
 }
 
-/**
- * Maps browser client pointer coordinates to normalized [0.0, 1.0] space
- * inside an object-contain video surface so letterboxing never skews cursor aim.
- */
 export function normalizePointerInViewport(
   clientX: number,
   clientY: number,
@@ -273,19 +274,14 @@ export function normalizePointerInViewport(
   };
 }
 
-/**
- * Normalizes a DOM WheelEvent delta across pixel (trackpad/Chrome/Safari),
- * line (Firefox mouse wheel), and page modes into consistent CSS pixels while
- * preserving fine trackpad precision so Linux/Windows smooth scrolling stays 1:1.
- */
 export function normalizeWheelDelta(delta: number, deltaMode: number): number {
   if (!Number.isFinite(delta) || delta === 0) return 0;
   let px = delta;
-  if (deltaMode === 1) {
-    px = delta * 33; // DOM_DELTA_LINE (~3 lines = ~100px = 1 mouse notch)
-  } else if (deltaMode === 2) {
-    px = delta * 400; // DOM_DELTA_PAGE
+  if (deltaMode === DOM_DELTA_LINE) {
+    px = delta * WHEEL_LINE_PX;
+  } else if (deltaMode === DOM_DELTA_PAGE) {
+    px = delta * WHEEL_PAGE_PX;
   }
-  const clamped = Math.max(-1200, Math.min(1200, px));
+  const clamped = Math.max(-MAX_WHEEL_DELTA_PX, Math.min(MAX_WHEEL_DELTA_PX, px));
   return Math.round(clamped * 100) / 100;
 }

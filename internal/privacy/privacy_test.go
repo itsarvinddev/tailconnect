@@ -73,7 +73,6 @@ func TestManagerLifecycleAndIdempotentCleanup(t *testing.T) {
 		t.Fatalf("after enable status = %+v", st)
 	}
 
-	// Idempotent disable.
 	if err := m.Disable(); err != nil {
 		t.Fatalf("Disable() #1: %v", err)
 	}
@@ -84,7 +83,6 @@ func TestManagerLifecycleAndIdempotentCleanup(t *testing.T) {
 		t.Fatalf("expected disabled after Disable(), got %+v", st)
 	}
 
-	// Re-enable, then Close() must disable and remain idempotent.
 	if _, err := m.SetEnabled(true); err != nil {
 		t.Fatalf("re-enable: %v", err)
 	}
@@ -101,7 +99,6 @@ func TestManagerLifecycleAndIdempotentCleanup(t *testing.T) {
 		t.Fatalf("expected disabled after Close(), got %+v", st)
 	}
 
-	// Enabling after Close must fail cleanly without flipping Enabled true.
 	st, err = m.SetEnabled(true)
 	if !errors.Is(err, ErrClosed) {
 		t.Fatalf("SetEnabled(true) after Close err = %v, want ErrClosed", err)
@@ -110,7 +107,6 @@ func TestManagerLifecycleAndIdempotentCleanup(t *testing.T) {
 		t.Fatalf("status unexpectedly enabled after Close: %+v", st)
 	}
 
-	// SetEnabled(false) after Close stays idempotent.
 	st, err = m.SetEnabled(false)
 	if err != nil || st.Enabled {
 		t.Fatalf("SetEnabled(false) after Close = (%+v, %v), want disabled/nil", st, err)

@@ -66,7 +66,6 @@ func TestPhase3ResumableFileTransferEndpoints(t *testing.T) {
 	sum := sha256.Sum256(payload)
 	expectedHash := hex.EncodeToString(sum[:])
 
-	// 1. Offer a file with a path-traversal name -> sanitized.
 	offerBody, _ := json.Marshal(protocol.CreateTransferRequest{
 		SenderPeerID:   "p_guest1",
 		FileName:       `..\..\secret\report.txt`,
@@ -87,7 +86,6 @@ func TestPhase3ResumableFileTransferEndpoints(t *testing.T) {
 		t.Fatalf("unexpected offer: %+v", tr)
 	}
 
-	// 2. Upload before approval -> 403 Forbidden.
 	req := httptest.NewRequest(http.MethodPost, "/api/transfers/"+tr.ID+"/chunks", bytes.NewReader(payload[:10]))
 	req.Header.Set("X-Chunk-Offset", "0")
 	rec = httptest.NewRecorder()
@@ -96,14 +94,12 @@ func TestPhase3ResumableFileTransferEndpoints(t *testing.T) {
 		t.Fatalf("upload before approval = %d, want 403 (%s)", rec.Code, rec.Body.String())
 	}
 
-	// 3. Approve transfer.
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/transfers/"+tr.ID+"/approve", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("approve transfer = %d, want 200 (%s)", rec.Code, rec.Body.String())
 	}
 
-	// 4. Upload chunk 1 via X-Chunk-Offset.
 	req = httptest.NewRequest(http.MethodPost, "/api/transfers/"+tr.ID+"/chunks", bytes.NewReader(payload[:20]))
 	req.Header.Set("X-Chunk-Offset", "0")
 	rec = httptest.NewRecorder()
@@ -112,7 +108,6 @@ func TestPhase3ResumableFileTransferEndpoints(t *testing.T) {
 		t.Fatalf("chunk 1 upload = %d, want 200 (%s)", rec.Code, rec.Body.String())
 	}
 
-	// 5. Wrong resume offset -> 409 Conflict.
 	req = httptest.NewRequest(http.MethodPost, "/api/transfers/"+tr.ID+"/chunks", bytes.NewReader(payload[5:15]))
 	req.Header.Set("X-Chunk-Offset", "5")
 	rec = httptest.NewRecorder()
@@ -121,7 +116,6 @@ func TestPhase3ResumableFileTransferEndpoints(t *testing.T) {
 		t.Fatalf("offset mismatch upload = %d, want 409 (%s)", rec.Code, rec.Body.String())
 	}
 
-	// 6. Upload chunk 2 via Content-Range -> auto-finalizes & SHA-256 verifies!
 	req = httptest.NewRequest(http.MethodPost, "/api/transfers/"+tr.ID+"/chunks", bytes.NewReader(payload[20:]))
 	req.Header.Set("Content-Range", "bytes 20-53/54")
 	rec = httptest.NewRecorder()
@@ -137,7 +131,6 @@ func TestPhase3ResumableFileTransferEndpoints(t *testing.T) {
 		t.Fatalf("unexpected finalized transfer: %+v", done)
 	}
 
-	// 7. Partial HTTP Range download (206 Partial Content) + sandbox CSP header.
 	req = httptest.NewRequest(http.MethodGet, "/api/transfers/"+tr.ID+"/chunks", nil)
 	req.Header.Set("Range", "bytes=0-9")
 	rec = httptest.NewRecorder()
@@ -155,14 +148,12 @@ func TestPhase3ResumableFileTransferEndpoints(t *testing.T) {
 		t.Fatalf("missing SHA-256 header: %q", rec.Header().Get("X-TailAssist-SHA256"))
 	}
 
-	// 8. Full download returns exact payload.
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/transfers/"+tr.ID+"/chunks", nil))
 	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), payload) {
 		t.Fatalf("full download failed: code=%d body=%q", rec.Code, rec.Body.String())
 	}
 
-	// 9. SHA-256 mismatch returns 422 Unprocessable Entity.
 	badOffer, _ := json.Marshal(protocol.CreateTransferRequest{
 		SenderPeerID:   "p_guest1",
 		FileName:       "corrupt.bin",
@@ -184,7 +175,6 @@ func TestPhase3ResumableFileTransferEndpoints(t *testing.T) {
 		t.Fatalf("SHA-256 mismatch = %d, want 422 (%s)", rec.Code, rec.Body.String())
 	}
 
-	// 10. Rejecting an offer marks it rejected and blocks subsequent uploads.
 	rejOffer, _ := json.Marshal(protocol.CreateTransferRequest{
 		SenderPeerID: "p_guest1",
 		FileName:     "blocked.exe",
@@ -227,7 +217,6 @@ func TestPhase3ClipboardSyncChatAndMeetEndpoints(t *testing.T) {
 		t.Fatalf("CreateRoom: %v", err)
 	}
 
-	// 1. Valid clipboard sync succeeds.
 	helloB64 := base64.StdEncoding.EncodeToString([]byte("hello clipboard"))
 	body, _ := json.Marshal(protocol.ClipboardSyncRequest{
 		RoomID:        room.ID,
@@ -246,7 +235,6 @@ func TestPhase3ClipboardSyncChatAndMeetEndpoints(t *testing.T) {
 		t.Fatalf("unexpected first clipboard response: %+v", cbResp)
 	}
 
-	// 2. Identical echo is suppressed by SHA-256 LoopGuard.
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/clipboard/sync", bytes.NewReader(body)))
 	if rec.Code != http.StatusOK {
@@ -258,7 +246,6 @@ func TestPhase3ClipboardSyncChatAndMeetEndpoints(t *testing.T) {
 		t.Fatalf("expected loop_suppressed, got %+v", loopResp)
 	}
 
-	// 3. Sensitive password manager payload is blocked (422).
 	sensBody, _ := json.Marshal(protocol.ClipboardSyncRequest{
 		RoomID:        room.ID,
 		MIMEType:      "text/plain",
@@ -271,7 +258,6 @@ func TestPhase3ClipboardSyncChatAndMeetEndpoints(t *testing.T) {
 		t.Fatalf("sensitive clipboard sync = %d, want 422 (%s)", rec.Code, rec.Body.String())
 	}
 
-	// 4. Oversize payload (>32 bytes) returns 413 Payload Too Large.
 	bigBody, _ := json.Marshal(protocol.ClipboardSyncRequest{
 		RoomID:        room.ID,
 		MIMEType:      "text/plain",
@@ -283,7 +269,6 @@ func TestPhase3ClipboardSyncChatAndMeetEndpoints(t *testing.T) {
 		t.Fatalf("oversize clipboard sync = %d, want 413 (%s)", rec.Code, rec.Body.String())
 	}
 
-	// 5. GET /api/clipboard reports counters & history.
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/clipboard", nil))
 	if rec.Code != http.StatusOK {
@@ -295,7 +280,6 @@ func TestPhase3ClipboardSyncChatAndMeetEndpoints(t *testing.T) {
 		t.Fatalf("unexpected clipboard status: %+v", cbStatus)
 	}
 
-	// 6. Room chat POST & GET round-trip.
 	chatBody, _ := json.Marshal(protocol.SendChatRequest{
 		SenderID:   "p_host",
 		SenderName: "Host User",
@@ -318,7 +302,6 @@ func TestPhase3ClipboardSyncChatAndMeetEndpoints(t *testing.T) {
 		t.Fatalf("unexpected chat history: %+v", chatResp)
 	}
 
-	// 7. Meet Mini-SFU status endpoint.
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/rooms/"+room.ID+"/meet", nil))
 	if rec.Code != http.StatusOK {
@@ -359,7 +342,6 @@ func TestPhase3ViewerRoomTransfersOverGuestHandler(t *testing.T) {
 		t.Fatalf("RequestJoin: %v", err)
 	}
 
-	// Wrong token -> 401; unapproved viewer -> 403.
 	rec := httptest.NewRecorder()
 	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/rooms/"+room.ID+"/transfers?token=bad&participant_id="+viewer.ID, nil))
 	if rec.Code != http.StatusUnauthorized {
@@ -371,13 +353,11 @@ func TestPhase3ViewerRoomTransfersOverGuestHandler(t *testing.T) {
 		t.Fatalf("unapproved viewer status = %d, want 403", rec.Code)
 	}
 
-	// Approve viewer.
 	if _, err := mgr.ApproveParticipant(room.ID, protocol.ApproveParticipantRequest{ParticipantID: viewer.ID}); err != nil {
 		t.Fatalf("ApproveParticipant: %v", err)
 	}
 	qs := "?token=" + room.Token + "&participant_id=" + viewer.ID
 
-	// Approved viewer creates a file transfer via GuestHandler -> auto-approved immediately -> uploads -> downloads back.
 	data := []byte("viewer-to-host-verified-file")
 	sum := sha256.Sum256(data)
 	offerBody, _ := json.Marshal(protocol.CreateTransferRequest{
@@ -399,14 +379,12 @@ func TestPhase3ViewerRoomTransfersOverGuestHandler(t *testing.T) {
 		t.Fatalf("expected approved room transfer to auto-approve immediately, got %q", tr.Status)
 	}
 
-	// Host approve endpoint remains idempotent on already-approved room transfers.
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/transfers/"+tr.ID+"/approve", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("host approve status = %d, want 200", rec.Code)
 	}
 
-	// Viewer uploads chunks via GuestHandler.
 	upReq := httptest.NewRequest(http.MethodPost, "/api/rooms/"+room.ID+"/transfers/"+tr.ID+"/chunks"+qs, bytes.NewReader(data))
 	upReq.Header.Set("X-Chunk-Offset", "0")
 	rec = httptest.NewRecorder()
@@ -415,14 +393,12 @@ func TestPhase3ViewerRoomTransfersOverGuestHandler(t *testing.T) {
 		t.Fatalf("viewer chunk upload status = %d, want 200 (%s)", rec.Code, rec.Body.String())
 	}
 
-	// Viewer downloads file via GuestHandler.
 	rec = httptest.NewRecorder()
 	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/rooms/"+room.ID+"/transfers/"+tr.ID+"/chunks"+qs, nil))
 	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), data) {
 		t.Fatalf("viewer download failed: code=%d body=%q", rec.Code, rec.Body.String())
 	}
 
-	// Cross-room transfer isolation: a transfer created in Room B is invisible and inaccessible to Room A.
 	roomB, err := mgr.CreateRoom(protocol.CreateRoomRequest{Title: "Other Room", Mode: protocol.RoomModePrivateTailnet})
 	if err != nil {
 		t.Fatalf("CreateRoom B: %v", err)
@@ -455,7 +431,6 @@ func TestPhase3ViewerRoomTransfersOverGuestHandler(t *testing.T) {
 		t.Fatalf("cross-room download status = %d, want 404", rec.Code)
 	}
 
-	// Viewer can cancel their own offered transfer.
 	cancelOffer, _ := json.Marshal(protocol.CreateTransferRequest{
 		FileName:  "abort-me.bin",
 		SizeBytes: 12,
@@ -503,7 +478,6 @@ func TestPhase3ViewerRoomChatAndClipboardWithOSSync(t *testing.T) {
 	}
 	qs := "?token=" + room.Token + "&participant_id=" + viewer.ID
 
-	// Unapproved viewer is blocked (403) on chat & clipboard.
 	rec := httptest.NewRecorder()
 	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/rooms/"+room.ID+"/chat"+qs, nil))
 	if rec.Code != http.StatusForbidden {
@@ -514,7 +488,6 @@ func TestPhase3ViewerRoomChatAndClipboardWithOSSync(t *testing.T) {
 		t.Fatalf("ApproveParticipant: %v", err)
 	}
 
-	// Approved viewer posts chat; even if they try to spoof sender_id/sender_name, server stamps real identity.
 	spoofChat, _ := json.Marshal(protocol.SendChatRequest{
 		SenderID:   "p_host",
 		SenderName: "Fake Host",
@@ -531,7 +504,6 @@ func TestPhase3ViewerRoomChatAndClipboardWithOSSync(t *testing.T) {
 		t.Fatalf("expected authoritative viewer identity, got %+v", msg)
 	}
 
-	// Viewer fetches history back.
 	rec = httptest.NewRecorder()
 	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/rooms/"+room.ID+"/chat"+qs, nil))
 	if rec.Code != http.StatusOK {
@@ -543,12 +515,10 @@ func TestPhase3ViewerRoomChatAndClipboardWithOSSync(t *testing.T) {
 		t.Fatalf("unexpected guest chat history: %+v", hist)
 	}
 
-	// Clipboard access additionally requires this viewer's own control grant.
 	if _, err := mgr.SetParticipantInputGrant(room.ID, viewer.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	srv.inputGuard.Grant(viewer.ID)
-	// Controlling viewer syncs clipboard -> applied to room AND written to Host OS ClipboardSyncer.
 	cbBody, _ := json.Marshal(protocol.ClipboardSyncRequest{
 		MIMEType:      "text/plain",
 		ContentBase64: base64.StdEncoding.EncodeToString([]byte("paste-to-host-ok")),
@@ -623,7 +593,6 @@ func TestRoomChatTransferAutoApprovesWithoutManualAccept(t *testing.T) {
 		t.Fatalf("room-scoped transfer status = %q, want approved without manual accept", tr.Status)
 	}
 
-	// Chunk upload succeeds immediately without calling /approve.
 	req := httptest.NewRequest(http.MethodPost, "/api/transfers/"+tr.ID+"/chunks", bytes.NewReader(payload))
 	req.Header.Set("X-Chunk-Offset", "0")
 	rec = httptest.NewRecorder()

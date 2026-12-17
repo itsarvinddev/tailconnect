@@ -2,9 +2,6 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
-// Native macOS CoreGraphics HID helper bundled inside TailConnect.app/Contents/MacOS/tailassist-hid.
-// Enables live mouse move, drag, click, scroll, and keyboard injection from a CGO_ENABLED=0 Go binary.
-
 private struct HIDCommand: Decodable {
     let kind: String
     let x: Double?
@@ -135,7 +132,8 @@ private func isDarwinModifierKeyCode(_ keyCode: UInt16) -> Bool {
 
 private func darwinKeyClassificationFlags(for keyCode: UInt16) -> CGEventFlags {
     switch keyCode {
-    case 0x7B, 0x7C, 0x7D, 0x7E: // Left, Right, Down, Up arrows (Spaces / Mission Control)
+    // Spaces and Mission Control require maskNumericPad and maskSecondaryFn on synthetic arrow key CGEvents.
+    case 0x7B, 0x7C, 0x7D, 0x7E:
         return [.maskNumericPad, .maskSecondaryFn]
     case 0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F,
          0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A,

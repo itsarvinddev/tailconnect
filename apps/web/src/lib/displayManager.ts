@@ -11,7 +11,6 @@ export interface ManagedDisplay {
   capture_id?: string;
   name: string;
   virtual: boolean;
-  /** `active_when_shared`: GNOME creates the display only while it is shared. */
   state?: string;
   current: DisplayMode;
   modes: DisplayMode[];
@@ -60,7 +59,6 @@ export const displayManager = {
     displayRequest(`/api/displays/${encodeURIComponent(id)}/mode`, 'POST', mode),
 };
 
-/** Choose an exact logical/pixel match; never resize a display to an unrelated mode. */
 export function matchingDisplayMode(
   modes: DisplayMode[],
   width: number,
@@ -81,12 +79,6 @@ export function viewerDisplayMode(width: number, height: number, scale: number):
     refresh_hz: 60,
   };
 }
-/**
- * The host display mode that matches the viewer's screen. macOS modes are in
- * points with a HiDPI flag, so they use CSS pixels at 2× when
- * devicePixelRatio >= 1.5. Windows and Linux backends advertise physical
- * pixels at 1×, so they get screen × devicePixelRatio.
- */
 export function viewerMatchMode(
   hostOS: string,
   width: number,
@@ -94,8 +86,9 @@ export function viewerMatchMode(
   devicePixelRatio: number,
 ): DisplayMode {
   const os = hostOS.trim().toLowerCase();
-  const physical = os.startsWith('win') || os.startsWith('linux');
-  if (!physical) return viewerDisplayMode(width, height, devicePixelRatio);
+  // macOS modes use logical points with a 2x HiDPI flag, whereas Windows and Linux advertise physical pixels at 1x.
+  const usesPhysicalPixels = os.startsWith('win') || os.startsWith('linux');
+  if (!usesPhysicalPixels) return viewerDisplayMode(width, height, devicePixelRatio);
   const ratio = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
   return viewerDisplayMode(width * ratio, height * ratio, 1);
 }

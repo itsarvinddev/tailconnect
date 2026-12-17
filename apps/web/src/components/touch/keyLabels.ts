@@ -10,14 +10,9 @@ export interface KeyCombo {
   mods: ModifierId[];
 }
 
-/**
- * Maps a host OS string as reported by the engine (`darwin/arm64`) or by the
- * tailnet (`macOS`, `windows`, `linux`) to the key bar's label set.
- */
 export function hostPlatformFromOS(os?: string | null): HostPlatform {
   const low = (os ?? '').trim().toLowerCase();
   if (!low) return 'unknown';
-  // "darwin" contains "win", so macOS must be matched first.
   if (low.includes('darwin') || low.includes('macos') || low.includes('mac os') || low === 'mac') {
     return 'darwin';
   }

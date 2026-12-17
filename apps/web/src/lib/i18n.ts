@@ -7,10 +7,6 @@ export type LocaleCode = 'en' | 'es' | 'de' | 'fr' | 'ja' | 'ko' | 'pt' | 'zh-Ha
 
 type LazyLocaleCode = Exclude<LocaleCode, 'en'>;
 
-/**
- * English ships with the page. Every other language is its own chunk, so a
- * page downloads the one language it shows instead of all nine.
- */
 const LOADERS: Record<LazyLocaleCode, () => Promise<LocaleDict>> = {
   es: () => import('../locales/es').then((m) => m.es),
   de: () => import('../locales/de').then((m) => m.de),
@@ -22,7 +18,6 @@ const LOADERS: Record<LazyLocaleCode, () => Promise<LocaleDict>> = {
   'zh-Hant': () => import('../locales/zh-Hant').then((m) => m.zhHant),
 };
 
-// Until a language has loaded its entry is empty, and `t()` answers in English.
 const DICTS: Record<LocaleCode, LocaleDict> = {
   en,
   es: {},
@@ -38,14 +33,12 @@ const DICTS: Record<LocaleCode, LocaleDict> = {
 const loadedLocales = new Set<LocaleCode>(['en']);
 const localeLoads = new Map<LocaleCode, Promise<void>>();
 
-/** Loads one language's strings. Resolves at once for English or a loaded language. */
 export function loadLocale(code: LocaleCode): Promise<void> {
   if (loadedLocales.has(code)) return Promise.resolve();
   const pending = localeLoads.get(code);
   if (pending) return pending;
   const started = LOADERS[code as LazyLocaleCode]()
     .then((dict) => {
-      // Host-only strings may have arrived first; they keep priority.
       DICTS[code] = Object.assign(dict, DICTS[code]);
       loadedLocales.add(code);
       localeLoads.delete(code);
@@ -59,12 +52,6 @@ export function loadLocale(code: LocaleCode): Promise<void> {
   return started;
 }
 
-/**
- * Resolves when the startup language can be shown, so the first paint is not
- * English followed by a switch. Gives up after `timeoutMs` (or on a failed
- * download) and lets the page start in English; the strings still apply if
- * they arrive later.
- */
 export function localeReady(timeoutMs = 1500): Promise<void> {
   const code = getLocale();
   if (loadedLocales.has(code)) return Promise.resolve();
@@ -79,7 +66,6 @@ export function localeReady(timeoutMs = 1500): Promise<void> {
 }
 
 let hostTranslationsLoading: Promise<void> | null = null;
-/** Keep optional host-only strings off the guest landing path. */
 export function loadHostTranslations(): Promise<void> {
   hostTranslationsLoading ??= Promise.all([
     import('../locales/hostFeatures'),
@@ -106,7 +92,6 @@ export function loadHostTranslations(): Promise<void> {
   return hostTranslationsLoading;
 }
 
-/** Native language names, shown in the language switcher. */
 export const LOCALE_LABELS: Record<LocaleCode, string> = {
   en: 'English',
   es: 'Español',
@@ -125,9 +110,7 @@ const STORAGE_KEY = 'tailassist.locale';
 
 let current: LocaleCode = 'en';
 let initialized = false;
-/** The language last asked for; it becomes `current` once its strings are loaded. */
 let requested: LocaleCode = 'en';
-/** Bumped whenever the visible strings change, including a late-arriving language. */
 let revision = 0;
 const listeners = new Set<(locale: LocaleCode) => void>();
 
@@ -136,11 +119,6 @@ function notifyLocaleListeners(): void {
   for (const listener of listeners) listener(current);
 }
 
-/**
- * Maps any BCP-47 tag onto a supported locale. Traditional-Chinese regions map
- * to `zh-Hant`, every other `zh-*` tag to `zh-Hans`, and unknown languages fall
- * back to English.
- */
 export function normalizeLocale(raw: string | null | undefined): LocaleCode {
   if (!raw) return 'en';
   const tag = raw.trim();
@@ -162,12 +140,10 @@ function readStoredLocale(): LocaleCode | null {
     const normalized = normalizeLocale(raw);
     return normalized;
   } catch {
-    // Storage can be unavailable (private mode, sandboxed iframe).
     return null;
   }
 }
 
-/** Resolves the startup locale once: stored preference, else browser language. */
 export function initLocale(): LocaleCode {
   if (initialized) return current;
   initialized = true;
@@ -177,10 +153,7 @@ export function initLocale(): LocaleCode {
   if (current !== 'en') {
     try {
       document.documentElement.lang = current;
-    } catch {
-      // ignore
-    }
-    // English is shown if this fails; the next start tries again.
+    } catch {}
     void loadLocale(current).catch(() => {});
   }
   return current;
@@ -190,10 +163,6 @@ export function getLocale(): LocaleCode {
   return initialized ? current : initLocale();
 }
 
-/**
- * Switches language. A language that is not loaded yet is downloaded first and
- * applied when it arrives, so the page never shows a half-translated state.
- */
 export function setLocale(next: LocaleCode): void {
   if (!DICTS[next]) return;
   initialized = true;
@@ -203,11 +172,8 @@ export function setLocale(next: LocaleCode): void {
     return;
   }
   const apply = () => {
-    // A newer choice made while this one was downloading wins.
     if (requested === next) applyLocale(next);
   };
-  // On a failed download the choice is still kept: English shows now and the
-  // next start tries the download again.
   loadLocale(next).then(apply, apply);
 }
 
@@ -216,14 +182,10 @@ function applyLocale(next: LocaleCode): void {
   current = next;
   try {
     window.localStorage.setItem(STORAGE_KEY, next);
-  } catch {
-    // ignore storage failures — the in-memory locale still applies.
-  }
+  } catch {}
   try {
     document.documentElement.lang = next;
-  } catch {
-    // ignore
-  }
+  } catch {}
   notifyLocaleListeners();
 }
 
@@ -234,11 +196,6 @@ export function onLocaleChange(listener: (locale: LocaleCode) => void): () => vo
   };
 }
 
-/**
- * Translates `key`, substituting `{placeholder}` tokens from `vars`.
- * Falls back to English, then to the key itself, so a missing translation can
- * never render an empty label.
- */
 export function t(key: TranslationKey | string, vars?: Record<string, string | number>): string {
   const dict = DICTS[current] ?? en;
   const template =
@@ -258,10 +215,8 @@ export interface I18n {
   labels: Record<LocaleCode, string>;
 }
 
-/** React binding: re-renders the calling component when the locale changes. */
 export function useI18n(): I18n {
   const [locale, setLocaleState] = useState<LocaleCode>(() => getLocale());
-  // Re-render when strings arrive for a language that is already selected.
   const [, setRevision] = useState(revision);
 
   useEffect(() => {
@@ -269,7 +224,6 @@ export function useI18n(): I18n {
       setLocaleState(current);
       setRevision(revision);
     };
-    // Pick up anything that changed between the first render and subscribing.
     sync();
     return onLocaleChange(sync);
   }, []);
@@ -279,11 +233,6 @@ export function useI18n(): I18n {
   return { t, locale, setLocale: change, locales: LOCALE_CODES, labels: LOCALE_LABELS };
 }
 
-/**
- * Host controls progressively load their locale while English remains available.
- * Pass `enabled = false` where only guest strings are on screen, so a guest
- * does not download the host-only tables.
- */
 export function useHostI18n(enabled = true): I18n {
   const i18n = useI18n();
   const [, refresh] = useState(0);

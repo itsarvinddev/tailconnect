@@ -126,7 +126,6 @@ func TestEmbeddedTicketOneUseAndSessionLifecycle(t *testing.T) {
 			frame := dialFrame(t, s, origin, ticket, true)
 			expectData(t, frame, "RFB 003.008\n")
 			dialFrame(t, s, origin, ticket, false)
-			// Split reads and writes across WebSocket message boundaries.
 			_, _ = io.WriteString(frame, "RFB 003.")
 			_, _ = io.WriteString(frame, "008\n")
 			expectData(t, frame, "\x01\x1e")

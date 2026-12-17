@@ -8,8 +8,6 @@ export function isPreviewImage(type: string, size?: number): boolean {
   );
 }
 
-// The feed opens these URLs in a new tab. Recheck the actual response type
-// and count decoded bytes even if a proxy omits or changes Content-Length.
 export async function readTransferPreview(response: Response): Promise<Blob> {
   const type = response.headers.get('Content-Type')?.split(';', 1)[0].trim() ?? '';
   const length = response.headers.get('Content-Length');

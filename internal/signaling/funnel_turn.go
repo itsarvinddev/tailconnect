@@ -23,28 +23,10 @@ import (
 
 const funnelTURNRealm = "tailassist"
 
-// FunnelICEProvider is optionally implemented by a FunnelController that runs
-// an embedded TURN-over-TLS relay alongside the HTTPS Funnel listener.
 type FunnelICEProvider interface {
 	FunnelICEServer() (protocol.ICEServer, bool)
 }
 
-// funnelTURNRelay embeds a self-hosted TURN-over-TLS relay (`pion/turn/v5`) on
-// Tailscale Funnel port :10000 (`turns:<magicDNS>:10000?transport=tcp`).
-//
-// Why this exists:
-//   - Cross-account Public Funnel guests lack a shared WireGuard tunnel to the
-//     host. When either side is behind Symmetric NAT / CGNAT, STUN-only WebRTC
-//     cannot punch a direct UDP hole, blocking voice, camera, and screen-share.
-//   - Running TURN-over-TLS on Tailscale Funnel :10000 tunnels WebRTC media
-//     through Tailscale's global TLS ingress straight into this host process,
-//     then hands packets over local host UDP to Pion's HostMiniSFU.
-//   - Zero third-party TURN servers required; media remains 100% end-to-end
-//     DTLS-SRTP encrypted.
-//   - Security invariant: PermissionHandler strictly permits relaying ONLY to
-//     this host's own local interface IPs (never an open relay to LAN/internet),
-//     and ephemeral random credentials are exposed only via room-token-protected
-//     GET /api/ice.
 type funnelTURNRelay struct {
 	server     *turn.Server
 	listener   net.Listener
@@ -63,13 +45,8 @@ func randomHexString(byteLen int) (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
-// detectHostRelayIPv4 returns this host's primary non-loopback IPv4 address
-// (used as TURN XOR-RELAYED-ADDRESS so the host's own Pion PeerConnection can
-// send/receive local UDP packets directly to/from the embedded TURN sockets
-// without hitting NAT, while remaining acceptable to all browsers).
 func detectHostRelayIPv4() net.IP {
-	// Dialing UDP does not transmit any packets; the kernel simply selects the
-	// default outbound interface IPv4.
+	// net.Dial on udp4 queries the kernel routing table without sending packets to learn the default outbound IPv4 address.
 	if conn, err := net.Dial("udp4", "1.1.1.1:53"); err == nil {
 		localAddr, ok := conn.LocalAddr().(*net.UDPAddr)
 		_ = conn.Close()
@@ -91,9 +68,6 @@ func detectHostRelayIPv4() net.IP {
 	return net.ParseIP("127.0.0.1")
 }
 
-// detectHostRelayIPv6 returns a local IPv6 address (preferring non-loopback
-// unicast, falling back to ::1) for dual-stack TURN clients requesting IPv6
-// relay allocations.
 func detectHostRelayIPv6() net.IP {
 	if addrs, err := net.InterfaceAddrs(); err == nil {
 		for _, a := range addrs {
@@ -108,10 +82,6 @@ func detectHostRelayIPv6() net.IP {
 	return net.ParseIP("::1")
 }
 
-// dualStackLocalRelayGenerator allocates local UDP/TCP relay sockets matching
-// whichever address family (IPv4 or IPv6) the TURN client or tsnet Funnel
-// listener requests, preventing 508 errors when tsnet accepts on IPv6 ULA or a
-// browser requests IPv6 relay allocations.
 type dualStackLocalRelayGenerator struct {
 	relayIPv4 net.IP
 	relayIPv6 net.IP
@@ -221,7 +191,6 @@ func (r *funnelTURNRelay) allowPeerIP(peerIP net.IP) bool {
 	if allowed {
 		return true
 	}
-	// Refresh once in case a host NIC / VPN IP changed after startup.
 	refreshed := snapshotLocalHostIPs(r.relayIP)
 	r.localIPsMu.Lock()
 	r.localIPs = refreshed
@@ -230,16 +199,9 @@ func (r *funnelTURNRelay) allowPeerIP(peerIP net.IP) bool {
 	return allowed
 }
 
-// funnelTURNHandshakeTimeout bounds the TLS handshake of a Funnel TURN client.
-// pion/turn applies the same limit itself, but only to a bare *tls.Conn.
 const funnelTURNHandshakeTimeout = 10 * time.Second
 
-// stableAddrListener records each accepted connection's addresses at accept
-// time. A tsnet (gVisor) connection reports a nil RemoteAddr once its endpoint
-// has closed, while buffered data can still be read. pion/turn reads the
-// address for every packet: a nil one panics in handleDataPacket and takes the
-// whole app down mid-session, and at disconnect it leaves the allocation and
-// its relay socket behind until they expire.
+// gVisor connections report a nil RemoteAddr once closed while buffered data remains readable, which panics pion/turn's handleDataPacket and leaks allocations unless addresses are cached at accept.
 type stableAddrListener struct {
 	net.Listener
 }
@@ -252,7 +214,6 @@ func (l stableAddrListener) Accept() (net.Conn, error) {
 		}
 		remote, local := conn.RemoteAddr(), conn.LocalAddr()
 		if remote == nil || local == nil {
-			// Already gone before the relay saw it.
 			_ = conn.Close()
 			continue
 		}
@@ -271,8 +232,7 @@ type stableAddrConn struct {
 func (c *stableAddrConn) RemoteAddr() net.Addr { return c.remote }
 func (c *stableAddrConn) LocalAddr() net.Addr  { return c.local }
 
-// handshake keeps the bounded TLS handshake that pion/turn gives a bare
-// *tls.Conn, which this wrapper hides from it.
+// Wrapping *tls.Conn hides it from pion/turn's built-in handshake timeout, so enforce the deadline here.
 func (c *stableAddrConn) handshake() error {
 	c.handshakeOnce.Do(func() {
 		tlsConn, ok := c.Conn.(*tls.Conn)
@@ -341,8 +301,9 @@ func startFunnelTURN(ln net.Listener, publicHost string, port int, scheme string
 	}
 
 	turnSrv, err := turn.NewServer(turn.ServerConfig{
-		Realm:               funnelTURNRealm,
-		StrictAddressFamily: true, // Always default to IPv4 relay even when tsnet Funnel accepts on an IPv6 ULA/dual-stack listener.
+		Realm: funnelTURNRealm,
+		// Funnel listeners accept on IPv6 ULA, so StrictAddressFamily keeps omitted REQUESTED-ADDRESS-FAMILY allocations on IPv4.
+		StrictAddressFamily: true,
 		AuthHandler: func(ra *turn.RequestAttributes) (string, []byte, bool) {
 			if ra == nil {
 				return "", nil, false

@@ -88,11 +88,6 @@ func TestFunnelTURNAllocatesIPv4RelayOnIPv6Listener(t *testing.T) {
 	}
 }
 
-// TestFunnelTURNRelaysWebRTCAcrossForcedRelay proves that a remote WebRTC peer
-// forced into ICETransportPolicyRelay (simulating double Symmetric NAT / CGNAT
-// where direct UDP hole-punching is impossible) establishes a full WebRTC
-// connection and exchanges DataChannel frames with the host PionPeerSession
-// purely via our embedded Funnel TURN-over-TCP relay.
 func TestFunnelTURNRelaysWebRTCAcrossForcedRelay(t *testing.T) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -110,7 +105,6 @@ func TestFunnelTURNRelaysWebRTCAcrossForcedRelay(t *testing.T) {
 		t.Fatalf("unexpected ICE server config: %+v", iceSrv)
 	}
 
-	// Remote guest forced to RELAY ONLY (zero direct UDP/host candidates used).
 	guestPC, err := webrtc.NewPeerConnection(webrtc.Configuration{
 		ICEServers: []webrtc.ICEServer{
 			{
@@ -127,8 +121,6 @@ func TestFunnelTURNRelaysWebRTCAcrossForcedRelay(t *testing.T) {
 	}
 	defer func() { _ = guestPC.Close() }()
 
-	// Host side: standard PionPeerSession with NO TURN server (talks local UDP
-	// straight to the embedded TURN server's allocated local relay socket!).
 	connectedCh := make(chan struct{}, 1)
 	chatRecvCh := make(chan string, 1)
 	router := rtc.NewDataChannelRouter()
@@ -200,7 +192,6 @@ func TestFunnelTURNRelaysWebRTCAcrossForcedRelay(t *testing.T) {
 		t.Fatalf("SetRemoteDescription: %v", err)
 	}
 
-	// Trickle host candidates to guest.
 	go func() {
 		for cand := range hostICECh {
 			_ = guestPC.AddICECandidate(cand)
@@ -233,7 +224,7 @@ func TestDownloadTransferStreamsFullFileOver8MiBWithoutTruncation(t *testing.T) 
 	})
 	defer func() { _ = srv.Close() }()
 
-	const totalSize = 9 * 1024 * 1024 // 9 MiB (> 8 MiB chunk cap)
+	const totalSize = 9 * 1024 * 1024
 	tr, err := fileMgr.CreateOffer(files.Offer{
 		SenderPeerID: "p_host",
 		SenderName:   "Host",
@@ -257,7 +248,6 @@ func TestDownloadTransferStreamsFullFileOver8MiBWithoutTruncation(t *testing.T) 
 		t.Fatalf("Finalize: %v", err)
 	}
 
-	// Full download (no Range header) must return 200 OK with all 9 MiB intact.
 	req := httptest.NewRequest(http.MethodGet, "/api/transfers/"+tr.ID+"/chunks", nil)
 	req.RemoteAddr = "127.0.0.1:45678"
 	rec := httptest.NewRecorder()
@@ -269,7 +259,6 @@ func TestDownloadTransferStreamsFullFileOver8MiBWithoutTruncation(t *testing.T) 
 		t.Fatalf("full download len = %d, want %d (must not truncate at 8 MiB)", rec.Body.Len(), totalSize)
 	}
 
-	// Explicit Range request must return 206 Partial Content with exact slice.
 	rReq := httptest.NewRequest(http.MethodGet, "/api/transfers/"+tr.ID+"/chunks", nil)
 	rReq.RemoteAddr = "127.0.0.1:45679"
 	rReq.Header.Set("Range", "bytes=0-1023")

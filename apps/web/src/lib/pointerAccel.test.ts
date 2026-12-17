@@ -62,7 +62,6 @@ describe('fingerSpeed', () => {
   });
 
   test('measures px per ms independent of event rate', () => {
-    // 1 px/ms at 60 Hz and at 240 Hz settles on the same estimate.
     let slow = 0;
     let fast = 0;
     for (let i = 0; i < 20; i += 1) slow = fingerSpeed(16, 16, slow);

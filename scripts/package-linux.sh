@@ -1,16 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Packages TailConnect for Linux as a portable .tar.gz bundle AND a Debian .deb
-# package (when dpkg-deb is installed) with .desktop launcher, icons, uinput
-# udev rule, and systemd --user agent service.
-#
-# Usage: scripts/package-linux.sh <version> <arch: amd64|arm64> [out_dir]
 VERSION="${1:-0.1.0}"
 ARCH="${2:-amd64}"
 OUT_DIR="${3:-dist}"
 DEB_VERSION="${VERSION#v}"
-# Debian sorts prereleases before their final release with a tilde.
+# Debian dpkg sorts tilde (~) prereleases before their corresponding final release version.
 DEB_VERSION="${DEB_VERSION/-/\~}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -36,12 +31,6 @@ CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -tags slim_agent \
 CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath \
   -ldflags="-s -w" -o "$STAGE/tailassist-updater" ./apps/updater-helper
 
-# Native screen-capture helper (PipeWire + VA-API). It is C, so it is built
-# only for the host architecture and only when a C compiler and the
-# development files are installed; the Go binaries stay CGO_ENABLED=0 and fall
-# back to GStreamer/ffmpeg capture when the helper is missing.
-#   SKIP_LINUX_CAPTURE_HELPER=1     do not build it
-#   REQUIRE_LINUX_CAPTURE_HELPER=1  fail instead of skipping
 CAPTURE_HELPER=""
 CAPTURE_HELPER_DEPS=""
 host_deb_arch() {
@@ -72,8 +61,6 @@ else
   make -s -C apps/desktop/build/linux OUT="$STAGE/tailassist-linux-capture"
   strip "$STAGE/tailassist-linux-capture" 2>/dev/null || true
   CAPTURE_HELPER="$STAGE/tailassist-linux-capture"
-  # Name the runtime packages of the libraries it links against on this build
-  # host, so the .deb recommends exactly what the binary needs.
   if command -v dpkg >/dev/null 2>&1; then
     CAPTURE_HELPER_DEPS="$(
       ldd "$CAPTURE_HELPER" | awk '/=> \//{print $3}' | while read -r lib; do
@@ -85,7 +72,6 @@ else
   fi
 fi
 
-# 1. Portable Linux tarball with desktop integration assets
 PORTABLE="$STAGE/portable"
 mkdir -p "$PORTABLE/share"
 cp "$STAGE/tailassist-desktop" "$STAGE/tailassist-agent" "$STAGE/tailassist-updater" "$PORTABLE/"
@@ -104,7 +90,6 @@ ARCHIVE_BASE="tailconnect_${VERSION}_linux_${ARCH}"
 tar -C "$PORTABLE" -czf "${OUT_DIR}/${ARCHIVE_BASE}.tar.gz" .
 echo "==> Wrote ${OUT_DIR}/${ARCHIVE_BASE}.tar.gz"
 
-# 2. Debian .deb package
 if command -v dpkg-deb >/dev/null 2>&1; then
   DEB_ROOT="$STAGE/deb"
   mkdir -p \
@@ -133,9 +118,6 @@ if command -v dpkg-deb >/dev/null 2>&1; then
 
   RECOMMENDS="gstreamer1.0-tools, gstreamer1.0-pipewire, gstreamer1.0-plugins-good, gstreamer1.0-libav, python3-gi, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, ffmpeg, wireplumber, wl-clipboard"
   if [ -n "$CAPTURE_HELPER" ]; then
-    # The helper needs a VA-API driver with an encoder (Mesa for AMD,
-    # intel-media-va-driver for Intel). Without one it exits and capture
-    # falls back, so these stay recommendations.
     RECOMMENDS="${RECOMMENDS}${CAPTURE_HELPER_DEPS:+, ${CAPTURE_HELPER_DEPS}}, mesa-va-drivers | intel-media-va-driver | va-driver-all | va-driver"
   fi
 

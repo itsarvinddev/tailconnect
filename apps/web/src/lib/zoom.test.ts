@@ -26,7 +26,7 @@ function rect(left: number, top: number, width: number, height: number): DOMRect
   };
 }
 
-const ORIGIN = { x: 500, y: 500 }; // centre of a 1000×1000 element at (0,0)
+const ORIGIN = { x: 500, y: 500 };
 
 describe('clampScale', () => {
   test('bounds to [1, MAX_SCALE] and survives NaN', () => {
@@ -42,7 +42,6 @@ describe('zoomAt', () => {
     const anchor = { x: 250, y: 250 };
     const next = zoomAt(IDENTITY_ZOOM, 2, anchor, anchor, ORIGIN);
     expect(next.scale).toBe(2);
-    // The element-space point under the anchor must not move on screen.
     const before = { x: (anchor.x - ORIGIN.x) / 1, y: (anchor.y - ORIGIN.y) / 1 };
     const after = { x: before.x * next.scale + next.tx, y: before.y * next.scale + next.ty };
     expect(ORIGIN.x + after.x).toBeCloseTo(anchor.x, 6);
@@ -52,7 +51,6 @@ describe('zoomAt', () => {
   test('zooms and pans when anchor and target differ (pinch drag)', () => {
     const next = zoomAt(IDENTITY_ZOOM, 2, { x: 400, y: 400 }, { x: 450, y: 420 }, ORIGIN);
     expect(next.scale).toBe(2);
-    // Anchored element-space offset is (-100,-100); it must land on the target.
     expect(ORIGIN.x + -100 * next.scale + next.tx).toBeCloseTo(450, 6);
     expect(ORIGIN.y + -100 * next.scale + next.ty).toBeCloseTo(420, 6);
   });
@@ -86,7 +84,6 @@ describe('clampPan', () => {
   });
 
   test('stops the picture being dragged past the stage edge', () => {
-    // At scale 2 the picture is 2000px wide, so its centre may move ±500px.
     const clamped = clampPan({ scale: 2, tx: 9000, ty: -9000 }, stage, box);
     expect(clamped.tx).toBeCloseTo(500, 6);
     expect(clamped.ty).toBeCloseTo(-500, 6);
@@ -95,7 +92,6 @@ describe('clampPan', () => {
   test('centres an axis where the zoomed picture is still smaller than the stage', () => {
     const narrowBox = rect(0, 0, 200, 1000);
     const clamped = clampPan({ scale: 2, tx: 123, ty: 0 }, stage, narrowBox);
-    // 400px wide picture inside a 1000px stage → centred at x=500 → tx = 500 - 100.
     expect(clamped.tx).toBeCloseTo(400, 6);
   });
 });

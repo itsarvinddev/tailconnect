@@ -14,8 +14,12 @@ import (
 	"unicode/utf8"
 )
 
-// MaxPlatformBytes bounds clipboard allocations before payloads reach LoopGuard.
-const MaxPlatformBytes = 2 * 1024 * 1024
+const (
+	MaxPlatformBytes        = 2 * 1024 * 1024
+	maxClipboardImageDim    = 16384
+	maxClipboardImagePixels = 16 * 1024 * 1024
+	cfHTMLHeaderScanLimit   = 1024
+)
 
 func ValidateItem(item Item) error {
 	if item.Sensitive {
@@ -33,7 +37,7 @@ func ValidateItem(item Item) error {
 		if err != nil {
 			return errors.New("invalid clipboard PNG")
 		}
-		if cfg.Width > 16384 || cfg.Height > 16384 || int64(cfg.Width)*int64(cfg.Height) > 16*1024*1024 {
+		if cfg.Width > maxClipboardImageDim || cfg.Height > maxClipboardImageDim || int64(cfg.Width)*int64(cfg.Height) > maxClipboardImagePixels {
 			return ErrPayloadTooLarge
 		}
 		if _, err := png.Decode(bytes.NewReader(item.Data)); err != nil {
@@ -45,8 +49,6 @@ func ValidateItem(item Item) error {
 	return nil
 }
 
-// limitedOutput bounds helper process output instead of allocating arbitrary
-// image or text data returned by another desktop application.
 func limitedOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return limitedOutputLimit(ctx, MaxPlatformBytes, name, args...)
 }
@@ -94,7 +96,6 @@ func sensitiveTypes(types string) bool {
 	return strings.Contains(t, "passwordmanagerhint") || strings.Contains(t, "concealed") || strings.Contains(t, "keepass2-password")
 }
 
-// Windows stores HTML as a header with byte offsets into a UTF-8 document.
 func encodeCFHTML(fragment []byte) []byte {
 	const header = "Version:0.9\r\nStartHTML:%010d\r\nEndHTML:%010d\r\nStartFragment:%010d\r\nEndFragment:%010d\r\n"
 	prefix := []byte("<html><body><!--StartFragment-->")
@@ -110,8 +111,7 @@ func encodeCFHTML(fragment []byte) []byte {
 
 func decodeCFHTML(data []byte) ([]byte, error) {
 	readOffset := func(key string) (int, error) {
-		// Header is ASCII and usually under 200 bytes. Never search the HTML body.
-		header := string(data[:min(len(data), 1024)])
+		header := string(data[:min(len(data), cfHTMLHeaderScanLimit)])
 		i := strings.Index(header, key+":")
 		if i < 0 {
 			return 0, errors.New("missing CF_HTML offset")

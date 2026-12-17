@@ -16,8 +16,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
 
-// No native helper or hardware input. The two receivers and the host's
-// permission checks, routing and ordered control channels are real.
 type simulatedLockedPointer struct{ spyInjector }
 
 func (s *simulatedLockedPointer) InjectForAuthorizedPeer(_ context.Context, g *input.PermissionGuard, peer string, _, ev protocol.InputEvent) (bool, error) {
@@ -51,8 +49,6 @@ func TestLockedPointerReceiptPrivateToController(t *testing.T) {
 	bob := dialApprovedRTCPeer(t, ctx, host.URL, guest.URL, room, "Observer")
 	defer bob.Close()
 
-	// The second, ordered response on each channel provides a barrier
-	// for checking the absence of a preceding private receipt.
 	expect := func(peer *rtcPeerHarness, kind string) {
 		t.Helper()
 		for {

@@ -12,14 +12,12 @@ describe('media device enumeration & preference persistence', () => {
 
   afterEach(() => {
     if (origWindow === undefined) {
-      // @ts-expect-error test cleanup
-      delete globalThis.window;
+      Reflect.deleteProperty(globalThis, 'window');
     } else {
       globalThis.window = origWindow;
     }
     if (origNavigator === undefined) {
-      // @ts-expect-error test cleanup
-      delete globalThis.navigator;
+      Reflect.deleteProperty(globalThis, 'navigator');
     } else {
       globalThis.navigator = origNavigator;
     }

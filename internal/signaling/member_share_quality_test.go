@@ -47,8 +47,6 @@ func addViewer(t *testing.T, s *Server, roomID, peerID string) {
 	}
 }
 
-// A member who shares publishes as p_share_<member>. The room's rung must
-// reach that publisher, not only the host's own browser publisher.
 func TestMemberScreenPublisherIsSentTheRoomRung(t *testing.T) {
 	s, _ := newAdaptiveServer(t)
 	s.stopAdaptiveLoop()
@@ -83,15 +81,11 @@ func TestMemberScreenPublisherIsSentTheRoomRung(t *testing.T) {
 	if got := queuedRungs(hostPublisher); len(got) != 0 {
 		t.Fatalf("the rung went to the host publisher: %+v", got)
 	}
-	// Steady: nothing is repeated before the interval.
 	s.evaluateAdaptive()
 	if got := queuedRungs(publisher); len(got) != 0 {
 		t.Fatalf("steady rung repeated early: %+v", got)
 	}
 
-	// A viewer's preset for the room reaches the member publisher at once. A
-	// 120 Hz viewer lifts the rung for a desktop-app publisher, while the
-	// fields a browser applies stay within what a browser captures.
 	s.noteViewerRefresh(room.ID, viewer.ID, rtc.RefreshHz120)
 	if applied := s.applyManualQualityOverride(room.ID, "ultra", time.Now()); applied != "ultra" {
 		t.Fatalf("applied %q", applied)
@@ -101,19 +95,16 @@ func TestMemberScreenPublisherIsSentTheRoomRung(t *testing.T) {
 		rungs[0].Profile != rtc.Profile4K60.Name || rungs[0].TargetFPS != rtc.RefreshHz60 {
 		t.Fatalf("ultra for a member publisher: %+v", rungs)
 	}
-	// The viewer is told the room's rung, not a browser cap that may not apply.
 	if got := s.viewerQualityStats(room.ID, rtc.QualityStats{}); got.TargetFPS != 120 || got.QualityProfile != rtc.ProfileUltra120.Name {
 		t.Fatalf("viewer stats for a member share: %+v", got)
 	}
 
-	// When the member stops, the publisher is no longer addressed.
 	s.setRoomScreenShare(context.Background(), room.ID, sharer.ID, false, false)
 	if got := s.roomScreenPublisher(room.ID); got != "" {
 		t.Fatalf("stopped share still has publisher %q", got)
 	}
 }
 
-// A new sharer is told the rung at once, not at the next repeat.
 func TestPublisherRungIsResentWhenTheSharerChanges(t *testing.T) {
 	s, _ := newAdaptiveServer(t)
 	s.stopAdaptiveLoop()
@@ -131,8 +122,6 @@ func TestPublisherRungIsResentWhenTheSharerChanges(t *testing.T) {
 	}
 }
 
-// The desktop app of a member who shares follows its uplink, and the room's
-// rung (the viewers' paths) is a ceiling on it.
 func TestNativeMemberShareIsBoundedByTheRoomRung(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	direct := rtc.QualityStats{ICEState: "connected", RTTMillis: 10}
@@ -144,8 +133,6 @@ func TestNativeMemberShareIsBoundedByTheRoomRung(t *testing.T) {
 	}
 	q.markApplied(profile)
 
-	// The host's message for a member publisher: browser fields capped at
-	// 60 fps, the real rung in native_profile. The desktop app reads the latter.
 	strong := publisherRungPayload{NativeProfile: rtc.ProfileUltra120.Name}
 	strong.Profile = browserPublisherRung(rtc.ProfileUltra120).Name
 	raw, _ := json.Marshal(strong)
@@ -160,8 +147,6 @@ func TestNativeMemberShareIsBoundedByTheRoomRung(t *testing.T) {
 		t.Fatalf("120 fps capture was capped to the browser rung: %+v", profile)
 	}
 
-	// A viewer behind TURN: the host's ladder drops the room to 1080p30 and
-	// the uplink follows at the next step, however good the uplink is.
 	q.noteDownstreamRung([]string{rtc.Profile1080p30.Name, rtc.Profile1080p30.Name}, now.Add(4*time.Second))
 	select {
 	case <-q.kick:
@@ -174,24 +159,19 @@ func TestNativeMemberShareIsBoundedByTheRoomRung(t *testing.T) {
 	}
 	q.markApplied(profile)
 
-	// An older host sends only the protocol field.
 	q.noteDownstreamRung([]string{"", rtc.Profile720p15.Name}, now.Add(5*time.Second))
 	if profile, _ = q.decide(direct, now.Add(5*time.Second)); profile.Name != rtc.Profile720p15.Name {
 		t.Fatalf("protocol-only rung: %+v", profile)
 	}
-	// Names this build does not know are ignored rather than misread.
 	if q.noteDownstreamRung([]string{"8k_240", ""}, now.Add(6*time.Second)) {
 		t.Fatal("unknown rung accepted")
 	}
 
-	// Without viewers the host stops repeating the rung and the ceiling lapses.
 	if profile, _ = q.decide(direct, now.Add(5*time.Second+localShareDownstreamTTL)); profile.Name != rtc.ProfileUltra120.Name {
 		t.Fatalf("stale room rung still applied: %+v", profile)
 	}
 }
 
-// Neither the room nor the path raises the rung above a preset the sharer
-// chose, and a preset above the room's rung is reported as bounded.
 func TestRoomRungNeverRaisesTheSharersPreset(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	direct := rtc.QualityStats{ICEState: "connected", RTTMillis: 10}
@@ -221,8 +201,6 @@ func TestRoomRungNeverRaisesTheSharersPreset(t *testing.T) {
 	}
 }
 
-// The bandwidth the viewers measured (forwarded REMB) bounds the uplink. The
-// publisher's own send rate is never an input.
 func TestLocalShareQualityUsesTheForwardedEstimate(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	direct := rtc.QualityStats{ICEState: "connected", RTTMillis: 10}
@@ -239,7 +217,6 @@ func TestLocalShareQualityUsesTheForwardedEstimate(t *testing.T) {
 	if profile, _ = q.decide(direct, now.Add(3*time.Second)); profile.Name != rtc.Profile720p15.Name {
 		t.Fatalf("1.8 Mbps available: %+v", profile)
 	}
-	// The estimate expires; the upgrade then follows the ladder's hold.
 	if profile, _ = q.decide(direct, now.Add(30*time.Second)); profile.Name != rtc.Profile720p15.Name {
 		t.Fatalf("recovery must wait for the upgrade hold, got %s", profile.Name)
 	}
@@ -262,7 +239,6 @@ func TestLocalShareQualityUsesTheForwardedEstimate(t *testing.T) {
 }
 
 func TestLocalShareStartsOnAConservativeRung(t *testing.T) {
-	// 120 fps is the ceiling the ladder may reach, not the rate to start on.
 	q := newLocalShareQuality(120)
 	if start := q.startProfile(); start.Name != rtc.Profile1080p30.Name || start.TargetFPS != 30 || start.BitrateKbps != 6000 {
 		t.Fatalf("automatic start: %+v", start)
@@ -271,7 +247,6 @@ func TestLocalShareStartsOnAConservativeRung(t *testing.T) {
 	if start := q.startProfile(); start.Name != rtc.Profile1080p30.Name {
 		t.Fatalf("a high preset still starts conservatively: %+v", start)
 	}
-	// A lower preset is the sharer's choice and is where capture starts.
 	q.setOverride("low", time.Now())
 	if start := q.startProfile(); start.Name != rtc.Profile720p15.Name || start.TargetFPS != 15 {
 		t.Fatalf("low preset start: %+v", start)
@@ -282,8 +257,6 @@ func TestLocalShareStartsOnAConservativeRung(t *testing.T) {
 	}
 }
 
-// restartOnlyCapturer has no live tuning, like X11 ffmpeg and the Windows
-// ffmpeg fallback. failBitrate makes Start refuse that bitrate.
 type restartOnlyCapturer struct {
 	fakeCapturer
 	failBitrate   int
@@ -326,8 +299,6 @@ type localShareFixture struct {
 	havePath bool
 }
 
-// newLocalShare registers a running member share on s the way a start does:
-// capture on the conservative starting rung, with its options kept.
 func newLocalShare(t *testing.T, capturer capture.Capturer) *localShareFixture {
 	t.Helper()
 	s := NewServer(ServerConfig{
@@ -380,7 +351,6 @@ func (f *localShareFixture) setPath(st rtc.QualityStats) {
 	f.path, f.havePath = st, true
 }
 
-// choose posts a preset as the sharing window does.
 func (f *localShareFixture) choose(t *testing.T, body string) (int, localShareStatusResponse, protocol.ErrorResponse) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/local/share/quality", bytes.NewBufferString(body))
@@ -400,15 +370,12 @@ func (f *localShareFixture) choose(t *testing.T, body string) (int, localShareSt
 	return rec.Code, status, failure
 }
 
-// step runs one automatic ladder step, as the quality loop does.
 func (f *localShareFixture) step(at time.Time) {
-	f.s.localShareOpMu.Lock()
-	f.s.evaluateLocalShareQuality(f.pub, at)
-	f.s.localShareOpMu.Unlock()
+	f.s.withLocalShareOp(func(op *localShareOp) {
+		op.evaluateLocalShareQuality(f.pub, at)
+	})
 }
 
-// A backend without live tuning used to answer 200 and change nothing. The
-// sharer's own choice now restarts capture once, on the same callbacks.
 func TestPresetRestartsACaptureThatCannotBeTuned(t *testing.T) {
 	capturer := &restartOnlyCapturer{}
 	f := newLocalShare(t, capturer)
@@ -427,16 +394,11 @@ func TestPresetRestartsACaptureThatCannotBeTuned(t *testing.T) {
 		status.TargetFPS != 60 || status.QualityAdaptive == nil || *status.QualityAdaptive || status.QualityPending {
 		t.Fatalf("status must describe the encoder: %+v", status)
 	}
-	// Choosing what already runs costs nothing.
 	if code, _, _ = f.choose(t, `{"quality":"high"}`); code != http.StatusOK || capturer.startCount() != 2 {
 		t.Fatalf("re-selecting the running preset restarted capture: code=%d starts=%d", code, capturer.startCount())
 	}
 }
 
-// Automatic steps restart a capture that cannot be tuned in place only to go
-// down: after the ladder has wanted less for localShareStepDownHold, at most
-// once every localShareStepDownInterval, and never back up. A link slower than
-// the starting rung would otherwise queue video until no frame arrived whole.
 func TestAutomaticStepsOnlyRestartCaptureToGoDown(t *testing.T) {
 	capturer := &restartOnlyCapturer{}
 	f := newLocalShare(t, capturer)
@@ -453,8 +415,6 @@ func TestAutomaticStepsOnlyRestartCaptureToGoDown(t *testing.T) {
 	f.step(at(0))
 	expectStarts(1, "a good path")
 
-	// A short bad spell, as when a path starts relayed and turns direct,
-	// does not restart capture.
 	f.setPath(rtc.QualityStats{RTTMillis: 300, PacketLossRatio: 0.1})
 	f.step(at(time.Minute))
 	f.step(at(time.Minute + localShareStepDownHold - time.Second))
@@ -462,7 +422,6 @@ func TestAutomaticStepsOnlyRestartCaptureToGoDown(t *testing.T) {
 	f.step(at(time.Minute + localShareStepDownHold))
 	expectStarts(1, "a bad spell shorter than the hold")
 
-	// A path that stays slow does, once, on the lower rung.
 	f.setPath(rtc.QualityStats{RTTMillis: 300, PacketLossRatio: 0.1})
 	f.step(at(2 * time.Minute))
 	f.step(at(2*time.Minute + localShareStepDownHold))
@@ -477,7 +436,6 @@ func TestAutomaticStepsOnlyRestartCaptureToGoDown(t *testing.T) {
 	}
 	lowered := opts.BitrateKbps
 
-	// Recovery never restarts capture to go back up.
 	f.setPath(rtc.QualityStats{RTTMillis: 10})
 	for i := 1; i <= 10; i++ {
 		f.step(at(2*time.Minute + time.Duration(i)*time.Minute))
@@ -487,7 +445,6 @@ func TestAutomaticStepsOnlyRestartCaptureToGoDown(t *testing.T) {
 		t.Fatalf("an automatic step went back up: %+v", status)
 	}
 
-	// The sharer's preset still raises it, and starts the restart interval.
 	if code, _, _ := f.choose(t, `{"quality":"high"}`); code != http.StatusOK {
 		t.Fatalf("preset: code=%d", code)
 	}
@@ -504,8 +461,6 @@ func TestAutomaticStepsOnlyRestartCaptureToGoDown(t *testing.T) {
 	}
 }
 
-// A portal capture may ask the sharer to pick the screen again on a restart,
-// so an automatic step never restarts it.
 func TestAutomaticStepDownLeavesPortalCaptureAlone(t *testing.T) {
 	capturer := &restartOnlyCapturer{displayServer: "wayland"}
 	f := newLocalShare(t, capturer)
@@ -522,8 +477,6 @@ func TestAutomaticStepDownLeavesPortalCaptureAlone(t *testing.T) {
 	}
 }
 
-// A refused restart falls back to the settings that were running, the choice
-// is refused with an error, and the reported preset stays the previous one.
 func TestRefusedPresetRollsBackAndReportsFailure(t *testing.T) {
 	capturer := &restartOnlyCapturer{failBitrate: rtc.Profile4K60.BitrateKbps}
 	f := newLocalShare(t, capturer)
@@ -541,7 +494,6 @@ func TestRefusedPresetRollsBackAndReportsFailure(t *testing.T) {
 	if !status.Active || status.QualityOverride != "auto" || status.QualityProfile != rtc.Profile1080p30.Name || status.QualityError == "" {
 		t.Fatalf("status after a refused preset: %+v", status)
 	}
-	// The failure does not turn into a retry loop.
 	starts := capturer.startCount()
 	f.step(time.Now().Add(time.Minute))
 	if capturer.startCount() != starts {
@@ -549,7 +501,6 @@ func TestRefusedPresetRollsBackAndReportsFailure(t *testing.T) {
 	}
 }
 
-// If capture cannot be brought back at all the share is over, and says so.
 func TestFailedRollbackStopsTheShare(t *testing.T) {
 	capturer := &restartOnlyCapturer{}
 	f := newLocalShare(t, capturer)
@@ -568,9 +519,6 @@ func TestFailedRollbackStopsTheShare(t *testing.T) {
 	}
 }
 
-// Before the connection is measured a restart could pin a rate the path does
-// not carry. The choice is kept, reported as pending, and applied by exactly
-// one restart on the rung the measured path allows.
 func TestPresetBeforeThePathIsKnownIsAppliedOnce(t *testing.T) {
 	capturer := &restartOnlyCapturer{}
 	f := newLocalShare(t, capturer)
@@ -583,14 +531,11 @@ func TestPresetBeforeThePathIsKnownIsAppliedOnce(t *testing.T) {
 	if capturer.startCount() != 1 {
 		t.Fatal("capture restarted before the path was known")
 	}
-	// Still no path: nothing happens.
 	f.step(time.Now())
 	if capturer.startCount() != 1 {
 		t.Fatal("capture restarted without a path")
 	}
 
-	// The viewers measure room for 60 fps but not for ultra's bitrate: the
-	// one restart goes to the rung the path carries.
 	f.pub.quality.noteAvailableBitrate(12e6, time.Now())
 	f.setPath(rtc.QualityStats{RTTMillis: 10})
 	f.step(time.Now().Add(time.Second))
@@ -602,8 +547,6 @@ func TestPresetBeforeThePathIsKnownIsAppliedOnce(t *testing.T) {
 	if status.QualityPending || !status.QualityBounded || status.QualityProfile != rtc.Profile4K60.Name {
 		t.Fatalf("status after the deferred restart: %+v", status)
 	}
-	// The path clears up. The preset is now above the encoder, and an
-	// automatic step still does not restart capture.
 	f.setPath(rtc.QualityStats{RTTMillis: 10})
 	f.step(time.Now().Add(5 * time.Minute))
 	f.step(time.Now().Add(10 * time.Minute))
@@ -611,8 +554,6 @@ func TestPresetBeforeThePathIsKnownIsAppliedOnce(t *testing.T) {
 		t.Fatalf("automatic upgrade restarted capture: starts=%d", capturer.startCount())
 	}
 
-	// When the measured path only carries what already runs, the pending
-	// preset costs no restart at all.
 	relayed := &restartOnlyCapturer{}
 	g := newLocalShare(t, relayed)
 	if code, _, _ := g.choose(t, `{"quality":"ultra"}`); code != http.StatusOK {
@@ -626,8 +567,6 @@ func TestPresetBeforeThePathIsKnownIsAppliedOnce(t *testing.T) {
 	}
 }
 
-// A window that does not own the share cannot change it, and an unknown
-// preset is an error rather than a silent no-op.
 func TestQualityRequestRespectsOwnerAndValidatesPreset(t *testing.T) {
 	capturer := &restartOnlyCapturer{}
 	f := newLocalShare(t, capturer)
@@ -642,7 +581,6 @@ func TestQualityRequestRespectsOwnerAndValidatesPreset(t *testing.T) {
 	if capturer.startCount() != 1 || f.pub.quality.overrideName() != "auto" {
 		t.Fatal("a refused request changed the share")
 	}
-	// After the share stopped there is nothing to change.
 	f.s.localShareOpMu.Lock()
 	f.s.stopLocalScreenPublisher()
 	f.s.localShareOpMu.Unlock()
@@ -651,8 +589,6 @@ func TestQualityRequestRespectsOwnerAndValidatesPreset(t *testing.T) {
 	}
 }
 
-// A stop that lands while capture restarts (shutdown and display recovery do
-// not wait for the share lock) must not leave capture running.
 func TestStopDuringRestartLeavesNoCapture(t *testing.T) {
 	capturer := &restartOnlyCapturer{}
 	f := newLocalShare(t, capturer)
@@ -670,7 +606,6 @@ func TestStopDuringRestartLeavesNoCapture(t *testing.T) {
 	}
 }
 
-// A backend that tunes in place is never restarted, by a preset or otherwise.
 func TestPresetTunesALiveBackendInPlace(t *testing.T) {
 	capturer := &fakeLiveTunerCapturer{}
 	f := newLocalShare(t, capturer)
@@ -687,7 +622,6 @@ func TestPresetTunesALiveBackendInPlace(t *testing.T) {
 		status.QualityAdaptive == nil || !*status.QualityAdaptive || status.QualityBounded {
 		t.Fatalf("status: %+v", status)
 	}
-	// The ladder leaves the starting rung on its own, too.
 	g := newLocalShare(t, &fakeLiveTunerCapturer{})
 	g.setPath(rtc.QualityStats{RTTMillis: 10})
 	g.step(time.Now())

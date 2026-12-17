@@ -13,7 +13,10 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
-const maxClipboardHistory = 20
+const (
+	maxClipboardHistory   = 20
+	hostClipboardWriteTTL = 2 * time.Second
+)
 
 func (s *Server) handleGetClipboardStatus(w http.ResponseWriter, _ *http.Request) {
 	s.writeClipboardStatus(w)
@@ -48,10 +51,6 @@ func (s *Server) writeClipboardStatus(w http.ResponseWriter) {
 	})
 }
 
-// applyClipboardUpdate validates an incoming clipboard payload via LoopGuard,
-// records it, writes remote clipboard updates to the host OS clipboard (if a
-// platform syncer is configured), and broadcasts instantaneously over both
-// WebRTC DataChannels and room signaling WebSockets.
 func (s *Server) scopedClipboardGuard(roomID string, audience []string) *clipboard.LoopGuard {
 	key := roomID + "\x00" + strings.Join(audience, ",")
 	s.clipboardGuardsMu.Lock()
@@ -83,8 +82,6 @@ func (s *Server) applyClipboardUpdate(
 	rawData []byte,
 	sensitive bool,
 ) (protocol.ClipboardEvent, protocol.ClipboardSyncResponse, int, error) {
-	// Authorize the caller BEFORE validating/decoding PNG payloads so unapproved
-	// or view-only peers cannot trigger expensive image decode allocations.
 	origin = strings.TrimSpace(origin)
 	if origin == "" {
 		origin = "p_host"
@@ -155,22 +152,12 @@ func (s *Server) applyClipboardUpdate(
 		SentAt:               time.Now().UTC(),
 	}
 
-	// Serialize OS writes with history updates so a slower image helper cannot
-	// overwrite a newer clipboard event after it has already been acknowledged.
 	s.clipboardMu.Lock()
 	if s.clipboardSyncer != nil && origin != hostParticipantID && s.clipboardEventAllowed(ev, hostParticipantID) {
-		wCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		err := s.clipboardSyncer.Write(wCtx, item)
-		cancel()
-		if err != nil {
+		if err := s.writeHostClipboardWithoutEcho(ctx, item); err != nil {
 			s.clipboardMu.Unlock()
 			scopedGuard.Forget(item)
 			return protocol.ClipboardEvent{}, protocol.ClipboardSyncResponse{}, http.StatusBadGateway, fmt.Errorf("OS clipboard write: %w", err)
-		}
-		if s.clipboardGuard != nil {
-			// Record on host-OS echo guard so the watcher does not echo this
-			// remote write back into other active rooms.
-			_, _ = s.clipboardGuard.CheckAndRecord(item)
 		}
 	}
 	s.clipboardHistory = append([]protocol.ClipboardEvent{ev}, s.clipboardHistory...)
@@ -189,9 +176,19 @@ func (s *Server) applyClipboardUpdate(
 	}, http.StatusOK, nil
 }
 
-// startClipboardWatcher monitors the host OS clipboard in the background and
-// automatically forwards fresh non-sensitive local copies to active rooms
-// while LoopGuard suppresses echoes of remote clipboard updates.
+func (s *Server) writeHostClipboardWithoutEcho(ctx context.Context, item clipboard.Item) error {
+	wCtx, cancel := context.WithTimeout(ctx, hostClipboardWriteTTL)
+	err := s.clipboardSyncer.Write(wCtx, item)
+	cancel()
+	if err != nil {
+		return err
+	}
+	if s.clipboardGuard != nil {
+		_, _ = s.clipboardGuard.CheckAndRecord(item)
+	}
+	return nil
+}
+
 func (s *Server) startClipboardWatcher() {
 	watchCtx, cancel := context.WithCancel(context.Background())
 	ch, err := s.clipboardSyncer.Watch(watchCtx)
@@ -227,8 +224,6 @@ func (s *Server) startClipboardWatcher() {
 				if len(activeRooms) == 0 {
 					continue
 				}
-				// Suppress host OS echoes of payloads we ourselves wrote from a
-				// remote controller so they never leak into other active rooms.
 				if s.clipboardGuard != nil {
 					if _, gErr := s.clipboardGuard.CheckAndRecord(item); gErr != nil {
 						if errors.Is(gErr, clipboard.ErrSensitiveContent) {
@@ -277,9 +272,6 @@ func (s *Server) activeRoomIDs() []string {
 	return out
 }
 
-// activeRemoteControlRoomIDs returns active rooms where remote control is
-// currently granted so OS clipboard auto-sync runs automatically only during
-// active remote control sessions (AnyDesk/TeamViewer behavior).
 func (s *Server) activeRemoteControlRoomIDs() []string {
 	rooms := s.manager.activeRoomIDs()
 	out := rooms[:0]

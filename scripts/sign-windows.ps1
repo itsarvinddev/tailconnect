@@ -1,13 +1,3 @@
-<#
-Run on Windows with signtool.exe and makensis.exe on PATH. For a cross-build,
-supply the SHA-256 recorded by the trusted builder, e.g.
-  .\scripts\sign-windows.ps1 -Archive $zip -ArchiveSHA256 $digest -OutputDirectory .\signed
-
-WINDOWS_SIGN_THUMBPRINT selects the code-signing certificate in CurrentUser\My.
-The key can stay on a token or in a provider's Windows key storage service.
-WINDOWS_TIMESTAMP_URL can override the RFC 3161 timestamp server.
-WINDOWS_FFMPEG_SHA256 must match ffmpeg.exe when it is bundled.
-#>
 [CmdletBinding()]
 param(
   [Parameter(Mandatory, ParameterSetName='Archive')][string]$Archive,
@@ -38,7 +28,6 @@ function Assert-SigningIdentity {
 }
 
 function Protect-TailConnectFile([string]$Path) {
-  # /sha1 identifies the certificate. Both document and timestamp use SHA-256.
   & signtool.exe sign /s My /sha1 $thumbprint /fd SHA256 /tr $timestamp /td SHA256 /d TailConnect $Path
   if ($LASTEXITCODE -ne 0) { throw "Signing or timestamping failed for $Path" }
   & signtool.exe verify /pa /all /tw $Path
@@ -52,7 +41,7 @@ function Protect-TailConnectFile([string]$Path) {
 
 if ($PSCmdlet.ParameterSetName -eq 'NSIS') {
   Assert-SigningIdentity
-  # NSIS can hand off a .tmp file. Give the Windows SIP an executable suffix.
+  # NSIS passes a .tmp uninstaller path, but Windows SIP requires a .exe suffix for PE signing.
   $exe = Join-Path ([IO.Path]::GetTempPath()) ("tailconnect-uninstall-" + [guid]::NewGuid() + '.exe')
   try {
     Copy-Item -LiteralPath $Uninstaller -Destination $exe
@@ -95,7 +84,6 @@ try {
     $reader = [IO.Compression.ZipFile]::OpenRead($inputCopy)
     try {
       foreach ($entry in $reader.Entries) {
-        # Exact, flat filenames only. ExtractToFile also rejects duplicates.
         if ($entry.FullName -cnotin $allowed) { throw "Unexpected ZIP entry $($entry.FullName)" }
         [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $StageDirectory $entry.FullName))
       }
@@ -129,14 +117,11 @@ try {
     Protect-TailConnectFile (Join-Path $StageDirectory $name)
   }
 
-  # Compile only from the verified payload. NSIS calls this script again to
-  # sign its temporary uninstaller before embedding it in the installer.
   & $compiler /V2 "/DAPP_VERSION=$version" "/DSTAGE_DIR=$StageDirectory" "/DOUT_FILE=$setupPath" "/DTAILCONNECT_SIGN_SCRIPT=$PSCommandPath" $installer
   if ($LASTEXITCODE -ne 0) { throw 'NSIS packaging or uninstaller signing failed.' }
   Protect-TailConnectFile $setupPath
   [IO.Compression.ZipFile]::CreateFromDirectory($StageDirectory, (Join-Path $work $zip))
 
-  # Nothing reaches the destination until every signature has been verified.
   New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
   foreach ($name in @($zip, $setup)) {
     Copy-Item -LiteralPath (Join-Path $work $name) -Destination (Join-Path $OutputDirectory $name) -Force

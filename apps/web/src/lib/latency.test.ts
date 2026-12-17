@@ -15,13 +15,11 @@ import {
   viewerFrameFromMetadata,
 } from './latency';
 
-// The host's clock runs this far ahead of the viewer's in every scenario.
 const OFFSET = 1_797_400_000_000;
 
 describe('ClockSync', () => {
   test('recovers the offset from a symmetric exchange', () => {
     const clock = new ClockSync();
-    // Sent at 1000, 4 ms each way, answered at host time 1004 + OFFSET.
     clock.add(1000, 1004 + OFFSET, 1008);
     expect(clock.best()).toEqual({ offsetMs: OFFSET, uncertaintyMs: 4 });
   });
@@ -29,7 +27,6 @@ describe('ClockSync', () => {
   test('trusts the shortest round trip, not the latest', () => {
     const clock = new ClockSync();
     clock.add(1000, 1002 + OFFSET, 1004);
-    // This reply waited 60 ms behind a file transfer on the way back.
     clock.add(2000, 2002 + OFFSET, 2064);
     expect(clock.best()).toEqual({ offsetMs: OFFSET, uncertaintyMs: 2 });
   });
@@ -41,8 +38,8 @@ describe('ClockSync', () => {
     expect(clock.best()).toEqual({ offsetMs: OFFSET + 7, uncertaintyMs: 10 });
 
     const empty = new ClockSync();
-    empty.add(1000, 1000 + OFFSET, 990); // answered before it was sent
-    empty.add(1000, 1000 + OFFSET, 9000); // a stalled channel, not a measurement
+    empty.add(1000, 1000 + OFFSET, 990);
+    empty.add(1000, 1000 + OFFSET, 9000);
     empty.add(Number.NaN, OFFSET, 1000);
     expect(empty.best()).toBeNull();
   });
@@ -104,7 +101,6 @@ describe('viewerFrameFromMetadata', () => {
   });
 
   test('declines a frame the browser did not identify or time', () => {
-    // A local file or a browser without WebRTC frame metadata.
     expect(
       viewerFrameFromMetadata({ presentationTime: 5030, expectedDisplayTime: 5038 }),
     ).toBeNull();
@@ -124,9 +120,6 @@ describe('viewerFrameFromMetadata', () => {
   });
 });
 
-// One frame through the whole pipeline, in viewer-clock milliseconds:
-// read by the host at 5000, sent 0.4 ms later, 6 ms on the wire, 14 ms in the
-// jitter buffer, 4 ms decoding, 8 ms waiting for the display.
 const host = {
   rtp: 90_000,
   readHostMs: OFFSET + 5000,
@@ -163,13 +156,11 @@ describe('joinFrame', () => {
     const s = joinFrame({ ...host, encodeMs: null }, { ...viewer, decodeMs: null }, OFFSET);
     expect(s.encode).toBeNull();
     expect(s.decode).toBeNull();
-    // Decoding is still inside the time the browser held the frame.
     expect(s.buffer).toBeCloseTo(18, 3);
     expect(s.total).toBeCloseTo(32.4, 3);
   });
 
   test('never reports a negative network time from clock error', () => {
-    // A 3 ms clock error on a 1 ms link would put arrival before departure.
     const s = joinFrame(host, { ...viewer, receiveMs: 5001.4 }, OFFSET - 3);
     expect(s.network).toBe(0);
   });
@@ -214,7 +205,6 @@ function presented(rtp: number, readMs: number, extraBufferMs = 0) {
 describe('LatencyTracker', () => {
   test('joins frames whichever side reports first', () => {
     const tracker = new LatencyTracker();
-    // Frame A was presented before the host's report arrived; frame B after.
     tracker.addViewerFrame(presented(1000, 5000));
     tracker.addProbeReply(
       probe(
@@ -249,7 +239,6 @@ describe('LatencyTracker', () => {
       key: i === 19,
     }));
     tracker.addProbeReply(probe(frames, 5400, 5398), 5402);
-    // The keyframe waits 40 ms longer; one frame in twenty is past the 95th percentile.
     for (const [i, f] of frames.entries())
       tracker.addViewerFrame(presented(f.rtp, f.readMs, i === 19 ? 40 : 0));
 
@@ -298,7 +287,6 @@ describe('LatencyTracker', () => {
     expect(later.frames).toBe(0);
     expect(later.stages.host).toBeNull();
 
-    // A browser tab that keeps presenting frames the host never describes.
     for (let i = 0; i < 5000; i++) tracker.addViewerFrame(presented(i, 20_000 + i));
     const pending = (tracker as unknown as { viewer: Map<number, unknown> }).viewer;
     expect(pending.size).toBe(600);
@@ -329,7 +317,6 @@ describe('startFrameSampler', () => {
       fire({ rtpTimestamp: rtp, receiveTime: 1, presentationTime: 2 });
     present(10);
     present(20);
-    // A frame without WebRTC timing keeps the loop alive but is not reported.
     fire({ presentationTime: 3 });
     present(30);
     expect(seen).toEqual([10, 20, 30]);
@@ -375,7 +362,6 @@ describe('Stream stats', () => {
   test('shows each stage, and says what it could not measure', () => {
     const html = renderToStaticMarkup(createElement(LatencyStages, { summary: measured() }));
     expect(html).toContain('Latency by stage');
-    // Host send 0.4, network 6.0, total from encoder output 32.4.
     expect(html).toContain('0.4 ms');
     expect(html).toContain('6.0 ms');
     expect(html).toContain('32.4 ms');
@@ -409,6 +395,6 @@ describe('Stream stats', () => {
       latency: summary,
     });
     for (const line of latencyReportLines(summary)) expect(text).toContain(line);
-    expect(text).not.toContain('987654321'); // RTP identifiers never leave the page
+    expect(text).not.toContain('987654321');
   });
 });

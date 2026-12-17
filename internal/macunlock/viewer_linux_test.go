@@ -123,7 +123,6 @@ func TestScreenSharingPreflightStopsBeforeAuth(t *testing.T) {
 	}
 }
 
-// Wrap a net.Pipe so preflight can test the exact route without a real peer.
 type viewerPipe struct {
 	net.Conn
 	local, remote *net.TCPAddr
@@ -184,7 +183,6 @@ func TestScreenSharingHandoff(t *testing.T) {
 	if err != nil || conn != client || !client.deadline.IsZero() {
 		t.Fatalf("expected the preflight socket with its deadline cleared: %v", err)
 	}
-	// Bytes following the offer must be readable after the request ends.
 	var b [1]byte
 	if _, err := io.ReadFull(conn, b[:]); err != nil || b[0] != '!' {
 		t.Fatalf("handoff lost bytes: %v", err)
@@ -310,7 +308,6 @@ func TestScreenSharingCancelDuringHandshake(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		// Send a partial banner and leave the read blocked without a deadline.
 		_, err := io.WriteString(server, "RFB")
 		cancel()
 		done <- err
@@ -326,7 +323,6 @@ func TestScreenSharingCancelDuringHandshake(t *testing.T) {
 	}
 }
 
-// Bench the in-memory selection work separately from Tailscale daemon calls.
 func BenchmarkScreenSharingResolve(b *testing.B) {
 	for _, size := range []int{10, 100, 1000} {
 		b.Run(fmt.Sprintf("%d-Macs", size), func(b *testing.B) {

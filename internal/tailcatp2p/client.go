@@ -21,18 +21,12 @@ const (
 	discoProbeInterval    = 15 * time.Second
 )
 
-// ConnectOptions configures ClientTunnel.
 type ConnectOptions struct {
-	// TargetAddress is the remote host's tc... Tailcat address.
 	TargetAddress string
-	// ListenAddr is the local loopback bind address for the HTTP/WS proxy
-	// (default "127.0.0.1:0"). Must resolve to a loopback IP.
-	ListenAddr string
-	// DERPMapURL is an optional custom DERP map HTTP(S) URL.
-	DERPMapURL string
+	ListenAddr    string
+	DERPMapURL    string
 }
 
-// ClientStatus describes an outbound Tailcat P2P tunnel to a remote host.
 type ClientStatus struct {
 	Active         bool   `json:"active"`
 	TargetAddress  string `json:"target_address,omitempty"`
@@ -40,17 +34,12 @@ type ClientStatus struct {
 	ProxyPrefix    string `json:"proxy_prefix,omitempty"`
 	TURNPort       int    `json:"turn_port,omitempty"`
 	DirectUDPReady bool   `json:"direct_udp_ready,omitempty"`
-	Path           string `json:"path,omitempty"` // "direct" | "relay" | "connecting"
+	Path           string `json:"path,omitempty"`
 	DirectAddr     string `json:"direct_addr,omitempty"`
 	Relay          string `json:"relay,omitempty"`
 	LatencyMs      int64  `json:"latency_ms,omitempty"`
 }
 
-// ClientTunnel dials a remote TailConnect host over Tailcat (WireGuard +
-// Magicsock NAT hole-punching) and exposes two loopback-only listeners:
-//  1. An HTTP/WebSocket reverse proxy serving the remote host UI & signaling.
-//  2. A TCP forwarder tunneling local browser WebRTC TURN traffic (:3478)
-//     through the WireGuard tunnel so double-NAT sessions connect reliably.
 type ClientTunnel struct {
 	targetAddr string
 	tcClient   *tailcat.Client
@@ -72,8 +61,6 @@ type ClientTunnel struct {
 	closed     bool
 }
 
-// Connect establishes a Tailcat P2P tunnel to opts.TargetAddress and starts the
-// local loopback HTTP/WS proxy and TURN forwarder.
 func Connect(ctx context.Context, opts ConnectOptions) (*ClientTunnel, error) {
 	target := strings.TrimSpace(opts.TargetAddress)
 	if target == "" {
@@ -159,10 +146,8 @@ func Connect(ctx context.Context, opts ConnectOptions) (*ClientTunnel, error) {
 		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(upstreamURL)
-			// Preserve the browser's loopback Host header so same-origin CSRF
-			// checks on the host match the viewer's http://127.0.0.1:<port> Origin.
+			// Go net/http/httputil.ProxyRequest.SetURL overwrites Out.Host with upstreamURL.Host, so restore In.Host to match the browser Origin header.
 			pr.Out.Host = pr.In.Host
-			// Overwrite unconditionally so browsers cannot spoof the port.
 			pr.Out.Header.Set(TURNPortHeader, strconv.Itoa(turnPort))
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, proxyErr error) {
@@ -192,7 +177,7 @@ func Connect(ctx context.Context, opts ConnectOptions) (*ClientTunnel, error) {
 		localURL:   localURL,
 		turnPort:   turnPort,
 		cancel:     cancel,
-		path:       "relay",
+		path:       pathRelay,
 		relay:      initialRelay,
 		latencyMs:  pingRes.Latency.Milliseconds(),
 	}
@@ -242,10 +227,10 @@ func (t *ClientTunnel) discoLoop(ctx context.Context) {
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		if ep := strings.TrimSpace(res.Endpoint); ep != "" {
-			t.path = "direct"
+			t.path = pathDirect
 			t.directAddr = ep
 		} else {
-			t.path = "relay"
+			t.path = pathRelay
 			t.directAddr = ""
 			if code := strings.TrimSpace(res.DERPRegionCode); code != "" {
 				t.relay = code
@@ -269,20 +254,14 @@ func (t *ClientTunnel) discoLoop(ctx context.Context) {
 	}
 }
 
-// LocalURL returns the loopback HTTP URL (http://127.0.0.1:<port>) that opens
-// the remote TailConnect host through this Tailcat tunnel.
 func (t *ClientTunnel) LocalURL() string {
 	return t.localURL
 }
 
-// TURNPort returns the local loopback TURN TCP forwarder port.
 func (t *ClientTunnel) TURNPort() int {
 	return t.turnPort
 }
 
-// DialMediaUDP opens a direct UDP datagram flow inside the Tailcat WireGuard
-// tunnel to TailcatMediaUDPPort for zero-TCP-HOL-blocking desktop fast-path
-// video/audio/HID streaming (internal/faststream).
 func (t *ClientTunnel) DialMediaUDP(ctx context.Context) (tailcat.ConnPacketConn, error) {
 	t.mu.RLock()
 	closed := t.closed
@@ -297,9 +276,6 @@ func (t *ClientTunnel) DialMediaUDP(ctx context.Context) (tailcat.ConnPacketConn
 	return tc.DialUDPPort(ctx, TailcatMediaUDPPort)
 }
 
-// ServeProxyHTTP proxies an HTTP or WebSocket request straight through this
-// tunnel's Tailcat WireGuard connection to upstreamPath on the remote host
-// (preserving same-origin loopback Host and injecting TURNPortHeader).
 func (t *ClientTunnel) ServeProxyHTTP(w http.ResponseWriter, r *http.Request, upstreamPath string) {
 	if !strings.HasPrefix(upstreamPath, "/") {
 		upstreamPath = "/" + upstreamPath
@@ -311,7 +287,6 @@ func (t *ClientTunnel) ServeProxyHTTP(w http.ResponseWriter, r *http.Request, up
 	t.proxy.ServeHTTP(w, clone)
 }
 
-// Status returns a live snapshot of this tunnel's transport path and latency.
 func (t *ClientTunnel) Status() ClientStatus {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -332,7 +307,6 @@ func (t *ClientTunnel) Status() ClientStatus {
 	}
 }
 
-// Close shuts down the local loopback listeners and the Tailcat client tunnel.
 func (t *ClientTunnel) Close() error {
 	t.mu.Lock()
 	if t.closed {
@@ -375,19 +349,15 @@ func (t *ClientTunnel) Close() error {
 	return errors.Join(errs...)
 }
 
-// ClientManager owns the active outbound Tailcat client tunnel managed by the
-// local Desktop App API (/api/network/tailcat/connect).
 type ClientManager struct {
 	mu     sync.Mutex
 	active *ClientTunnel
 }
 
-// NewClientManager constructs an empty ClientManager.
 func NewClientManager() *ClientManager {
 	return &ClientManager{}
 }
 
-// Connect replaces any existing outbound tunnel with a new Tailcat connection.
 func (m *ClientManager) Connect(ctx context.Context, opts ConnectOptions) (ClientStatus, error) {
 	tunnel, err := Connect(ctx, opts)
 	if err != nil {
@@ -403,7 +373,6 @@ func (m *ClientManager) Connect(ctx context.Context, opts ConnectOptions) (Clien
 	return tunnel.Status(), nil
 }
 
-// Disconnect closes the active outbound tunnel, if any.
 func (m *ClientManager) Disconnect() error {
 	m.mu.Lock()
 	prev := m.active
@@ -415,8 +384,6 @@ func (m *ClientManager) Disconnect() error {
 	return nil
 }
 
-// ServeProxyHTTP forwards a local Desktop App same-origin request through the
-// currently active Tailcat client tunnel. Returns false when no tunnel is open.
 func (m *ClientManager) ServeProxyHTTP(w http.ResponseWriter, r *http.Request, upstreamPath string) bool {
 	m.mu.Lock()
 	active := m.active
@@ -428,8 +395,6 @@ func (m *ClientManager) ServeProxyHTTP(w http.ResponseWriter, r *http.Request, u
 	return true
 }
 
-// DialMediaUDP dials the active outbound Tailcat host's direct UDP media port
-// (TailcatMediaUDPPort) inside the WireGuard tunnel.
 func (m *ClientManager) DialMediaUDP(ctx context.Context) (tailcat.ConnPacketConn, error) {
 	m.mu.Lock()
 	active := m.active
@@ -440,7 +405,6 @@ func (m *ClientManager) DialMediaUDP(ctx context.Context) (tailcat.ConnPacketCon
 	return active.DialMediaUDP(ctx)
 }
 
-// Status returns the current outbound tunnel status.
 func (m *ClientManager) Status() ClientStatus {
 	m.mu.Lock()
 	active := m.active
@@ -451,7 +415,6 @@ func (m *ClientManager) Status() ClientStatus {
 	return active.Status()
 }
 
-// Close terminates any active outbound tunnel.
 func (m *ClientManager) Close() error {
 	return m.Disconnect()
 }

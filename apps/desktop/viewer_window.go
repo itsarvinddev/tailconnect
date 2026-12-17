@@ -5,10 +5,6 @@ import (
 	"strings"
 )
 
-// resolveViewerWindowCommandForDesktop builds the Linux Chromium-family
-// --app launch for a session viewer window. It shares the dashboard's
-// isolated profile but uses its own window class. No Chromium-family
-// browser means no viewer window: it never falls back to a browser tab.
 func resolveViewerWindowCommandForDesktop(url, defaultDesktop string, lookPath func(string) (string, error)) (string, []string) {
 	if lookPath == nil {
 		lookPath = exec.LookPath
@@ -35,8 +31,8 @@ func resolveViewerWindowCommandForDesktop(url, defaultDesktop string, lookPath f
 }
 
 var windowsViewerBrowsers = []struct {
-	exe string
-	dir string // under each of windowsViewerRoots
+	exe    string
+	relDir string
 }{
 	{"chrome.exe", `Google\Chrome\Application`},
 	{"msedge.exe", `Microsoft\Edge\Application`},
@@ -45,8 +41,6 @@ var windowsViewerBrowsers = []struct {
 
 var windowsViewerRoots = []string{"ProgramFiles", "ProgramFiles(x86)", "LocalAppData"}
 
-// resolveWindowsViewerBrowser finds an installed Chrome, Edge or Brave via
-// the App Paths registry key (appPath) or the standard install folders.
 func resolveWindowsViewerBrowser(getenv func(string) string, exists func(string) bool, appPath func(exe string) string) string {
 	for _, b := range windowsViewerBrowsers {
 		if appPath != nil {
@@ -59,7 +53,7 @@ func resolveWindowsViewerBrowser(getenv func(string) string, exists func(string)
 			if base == "" {
 				continue
 			}
-			if p := base + `\` + b.dir + `\` + b.exe; exists(p) {
+			if p := base + `\` + b.relDir + `\` + b.exe; exists(p) {
 				return p
 			}
 		}
@@ -71,8 +65,6 @@ func windowsViewerWindowArgs(url string) []string {
 	return []string{"--app=" + withShellParam(url, "windows"), "--window-size=1440,900"}
 }
 
-// windowsDashboardWindowArgs opens the dashboard as a chromeless app window
-// (no tabs, no address bar) in an installed Chrome, Edge or Brave.
 func windowsDashboardWindowArgs(url string) []string {
 	return []string{"--app=" + withShellParam(url, "windows"), "--window-size=1280,820", "--no-first-run", "--no-default-browser-check"}
 }

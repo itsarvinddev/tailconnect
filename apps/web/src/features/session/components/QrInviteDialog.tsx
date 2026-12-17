@@ -17,9 +17,6 @@ export interface QrInviteDialogProps {
   onClose: () => void;
 }
 
-/**
- * Host QR Invite modal with MagicDNS / Direct IP toggle, join code copy, and Escape dismissal.
- */
 export function QrInviteDialog({
   open,
   shareUrl,
@@ -33,7 +30,6 @@ export function QrInviteDialog({
 }: QrInviteDialogProps) {
   const [qrMode, setQrMode] = useState<'dns' | 'ip'>('dns');
 
-  // Close QR modal cleanly on Escape key.
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {

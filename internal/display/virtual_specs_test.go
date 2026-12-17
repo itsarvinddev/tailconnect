@@ -11,22 +11,21 @@ import (
 	"testing"
 )
 
-// restorableFake behaves like a backend whose displays die with the process.
 type restorableFake struct {
-	next    int
-	owned   map[string]Mode
-	failFor map[int]bool // widths whose create fails
-	creates []Mode
+	next       int
+	owned      map[string]Mode
+	failWidths map[int]bool
+	creates    []Mode
 }
 
 func newRestorableFake() *restorableFake {
-	return &restorableFake{owned: map[string]Mode{}, failFor: map[int]bool{}}
+	return &restorableFake{owned: map[string]Mode{}, failWidths: map[int]bool{}}
 }
 
 func (b *restorableFake) status(context.Context) (Status, error) { return Status{}, nil }
 func (b *restorableFake) create(_ context.Context, m Mode) (Display, error) {
 	b.creates = append(b.creates, m)
-	if b.failFor[m.Width] {
+	if b.failWidths[m.Width] {
 		return Display{}, errors.New("helper refused")
 	}
 	b.next++
@@ -73,7 +72,7 @@ func readSpecs(t *testing.T, dir string) []VirtualSpec {
 func TestVirtualDisplaySpecsRoundTripAcrossRestart(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
-	first := &Manager{backend: newRestorableFake()}
+	first := newManager(newRestorableFake())
 	first.RestoreVirtualDisplays(ctx, dir)
 
 	hidpi := Mode{Width: 1920, Height: 1080, Scale: 2, RefreshHz: 60}
@@ -109,7 +108,7 @@ func TestVirtualDisplaySpecsRoundTripAcrossRestart(t *testing.T) {
 	}
 
 	backend := newRestorableFake()
-	second := &Manager{backend: backend}
+	second := newManager(backend)
 	second.RestoreVirtualDisplays(ctx, dir)
 	if len(backend.creates) != 2 || !modeMatches(backend.creates[0], hidpi) || !modeMatches(backend.creates[1], plain) {
 		t.Fatalf("restored modes = %+v", backend.creates)
@@ -122,7 +121,7 @@ func TestVirtualDisplaySpecsRoundTripAcrossRestart(t *testing.T) {
 func TestRemovingVirtualDisplayForgetsItsSpec(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
-	m := &Manager{backend: newRestorableFake()}
+	m := newManager(newRestorableFake())
 	m.RestoreVirtualDisplays(ctx, dir)
 	a, _ := m.Create(ctx, Mode{Width: 1920, Height: 1080, Scale: 1, RefreshHz: 60})
 	if _, err := m.Create(ctx, Mode{Width: 1280, Height: 720, Scale: 1, RefreshHz: 60}); err != nil {
@@ -136,9 +135,8 @@ func TestRemovingVirtualDisplayForgetsItsSpec(t *testing.T) {
 		t.Fatalf("specs after remove = %+v", specs)
 	}
 
-	// A mode change on a persisted display is what comes back next time.
 	b := newRestorableFake()
-	restarted := &Manager{backend: b}
+	restarted := newManager(b)
 	restarted.RestoreVirtualDisplays(ctx, dir)
 	if err := restarted.SetMode(ctx, "v1", Mode{Width: 1600, Height: 900, Scale: 2, RefreshHz: 60}); err != nil {
 		t.Fatal(err)
@@ -159,8 +157,8 @@ func TestFailedVirtualDisplayRestoreIsDroppedNotRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 	backend := newRestorableFake()
-	backend.failFor[2560] = true
-	m := &Manager{backend: backend}
+	backend.failWidths[2560] = true
+	m := newManager(backend)
 	m.RestoreVirtualDisplays(context.Background(), dir)
 
 	if len(backend.creates) != 2 {
@@ -171,7 +169,6 @@ func TestFailedVirtualDisplayRestoreIsDroppedNotRetried(t *testing.T) {
 		t.Fatalf("specs after failed restore = %+v", specs)
 	}
 
-	// Calling again must not retry anything.
 	m.RestoreVirtualDisplays(context.Background(), dir)
 	if len(backend.creates) != 2 {
 		t.Fatalf("restore ran twice: %d creates", len(backend.creates))
@@ -184,14 +181,14 @@ func TestVirtualDisplayRestoreIgnoresCorruptFileAndClosedManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	backend := newRestorableFake()
-	m := &Manager{backend: backend}
+	m := newManager(backend)
 	m.RestoreVirtualDisplays(context.Background(), dir)
 	if len(backend.creates) != 0 || len(readSpecs(t, dir)) != 0 {
 		t.Fatalf("corrupt file produced displays: %+v", backend.creates)
 	}
 
 	closedBackend := newRestorableFake()
-	closed := &Manager{backend: closedBackend}
+	closed := newManager(closedBackend)
 	_ = closed.Close()
 	if err := os.WriteFile(filepath.Join(dir, VirtualDisplaysFileName), []byte(`{"displays":[{"width":1920,"height":1080,"refresh_hz":60}]}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -208,7 +205,7 @@ func TestVirtualDisplayRestoreSkipsBackendsThatOutliveTheEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := &countingBackend{}
-	m := &Manager{backend: b}
+	m := newManager(b)
 	m.RestoreVirtualDisplays(context.Background(), dir)
 	if b.calls != 0 {
 		t.Fatalf("non-restorable backend called %d times", b.calls)

@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -239,9 +242,9 @@ func TestCLIWakeRoutesMACAndPeer(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		// Reset so a previous request's keys cannot leak into the next assertion.
-		gotBody = nil
-		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		var decoded map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&decoded)
+		gotBody = decoded
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true,"mac":"AA:BB:CC:DD:EE:FF","via":"en0 192.168.1.255","relayed":false}`))
 	}))
@@ -641,5 +644,47 @@ func TestCLILinuxSignInStatus(t *testing.T) {
 	_, code := runCLI([]string{"secure-desktop", "status"}, srv.URL, "test", &out, &errs)
 	if code != 0 || strings.Contains(out.String(), "Installed") || !strings.Contains(out.String(), "Remote unlock: true\nLocked control: none\nConsole: locked") {
 		t.Fatalf("status %q %q", out.String(), errs.String())
+	}
+}
+
+func TestCLIDoesNotImportServerPackages(t *testing.T) {
+	t.Parallel()
+
+	forbiddenPrefixes := []string{
+		"github.com/itsarvinddev/tailconnect/internal/audiomodels",
+		"github.com/itsarvinddev/tailconnect/internal/capture",
+		"github.com/itsarvinddev/tailconnect/internal/clipboard",
+		"github.com/itsarvinddev/tailconnect/internal/directnet",
+		"github.com/itsarvinddev/tailconnect/internal/files",
+		"github.com/itsarvinddev/tailconnect/internal/input",
+		"github.com/itsarvinddev/tailconnect/internal/notify",
+		"github.com/itsarvinddev/tailconnect/internal/rtc",
+		"github.com/itsarvinddev/tailconnect/internal/signaling",
+		"github.com/itsarvinddev/tailconnect/internal/storage",
+		"github.com/itsarvinddev/tailconnect/internal/tailcatp2p",
+		"github.com/itsarvinddev/tailconnect/internal/tailnet",
+		"github.com/itsarvinddev/tailconnect/internal/telemetry",
+		"github.com/itsarvinddev/tailconnect/internal/updater",
+		"github.com/itsarvinddev/tailconnect/internal/webui",
+		"github.com/itsarvinddev/tailconnect/internal/wol",
+	}
+
+	fset := token.NewFileSet()
+	for _, filename := range []string{"cli.go", "main_slim.go"} {
+		file, err := parser.ParseFile(fset, filename, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatalf("parse %s: %v", filename, err)
+		}
+		for _, spec := range file.Imports {
+			imp, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				t.Fatalf("unquote import in %s: %v", filename, err)
+			}
+			for _, prefix := range forbiddenPrefixes {
+				if imp == prefix || strings.HasPrefix(imp, prefix+"/") {
+					t.Errorf("%s must not import server package %q", filename, imp)
+				}
+			}
+		}
 	}
 }

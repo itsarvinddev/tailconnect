@@ -7,6 +7,9 @@ cd "$ROOT_DIR"
 echo "==> Running Go vet..."
 go vet ./...
 
+echo "==> Running Go & native comment lint..."
+go run ./internal/commentlint/cmd
+
 echo "==> Running Go tests (-race)..."
 go test -race ./...
 
@@ -18,6 +21,7 @@ bun run typecheck
 bun run test:web
 bun run test:worker
 bun run test:site
+node --test scripts/lint-comments.test.mjs
 
 echo "==> Checking the website and documentation export..."
 bun run build:site

@@ -9,10 +9,23 @@ import (
 	"github.com/pion/rtp/codecs"
 )
 
-// Most screen frames end in a single large slice. Pion allocates one payload
-// and one RTP packet per fragment. Keep one bounded workspace per native
-// H.264 source. A slow viewer can pin it, but cannot block the next frame.
-const maxReusableH264 = 320 << 10
+const (
+	maxReusableH264   = 320 << 10
+	rtpHeaderSize     = 12
+	h264PayloadMTU    = videoMTU - rtpHeaderSize
+	h264NALTypeMask   = 0x1F
+	h264NALNRIMask    = 0x60
+	h264NALNonIDR     = 1
+	h264NALIDR        = 5
+	h264NALSEI        = 6
+	h264NALSPS        = 7
+	h264NALPPS        = 8
+	h264NALAUD        = 9
+	h264NALFUA        = 28
+	h264FUAStartBit   = 0x80
+	h264FUAEndBit     = 0x40
+	h264FUAHeaderSize = 2
+)
 
 type h264Workspace struct {
 	busy    atomic.Bool
@@ -22,9 +35,7 @@ type h264Workspace struct {
 	list    []*rtp.Packet
 }
 
-// The producer owns a reference while dispatching. A writer releases its
-// reference only after WriteRTP returns, or if its queued frame is dropped.
-// Pion keeps its own private copy of packets needed for retransmission.
+// Pion TrackLocalStaticRTP and its NACK responder copy packet bytes before WriteRTP returns, so reusing w.data once all writers finish is safe.
 func (w *h264Workspace) release() {
 	if w != nil && w.users.Add(-1) == 0 {
 		clear(w.data)
@@ -42,12 +53,7 @@ func newVideoSource(codec string) *videoSource {
 	return s
 }
 
-const h264PayloadMTU = videoMTU - 12
-
-// Pion holds SPS and PPS slices until both arrive. Give it only owned
-// parameter bytes so a split pair cannot pin a large frame or read a
-// capture buffer that has already been reused. Keep Pion responsible for
-// STAP-A aggregation and packetization of the individual NAL units.
+// Pion H264Payloader retains SPS/PPS slice references across Payload calls for STAP-A aggregation, so clone parameter NALs to avoid pinning or aliasing reused capture buffers.
 type h264Payloader struct{ pion codecs.H264Payloader }
 
 func (p *h264Payloader) Payload(mtu uint16, data []byte) [][]byte {
@@ -60,15 +66,14 @@ func (p *h264Payloader) Payload(mtu uint16, data []byte) [][]byte {
 		nal, rest, more := bytes.Cut(data, start)
 		data = rest
 		if more && len(nal) > 0 && nal[len(nal)-1] == 0 {
-			nal = nal[:len(nal)-1] // four-byte start code
+			nal = nal[:len(nal)-1]
 		}
 		if len(nal) == 0 {
 			continue
 		}
-		switch nal[0] & 31 {
-		case 7, 8:
-			// Even one MTU of parameter bytes cannot fit in a STAP-A.
-			// Pion discards the oversized pair when the next slice arrives.
+		switch nal[0] & h264NALTypeMask {
+		case h264NALSPS, h264NALPPS:
+			// STAP-A cannot exceed one MTU, and Pion discards oversized SPS/PPS pairs when the next slice arrives.
 			nal = bytes.Clone(nal[:min(len(nal), int(mtu))])
 		}
 		part := p.pion.Payload(mtu, nal)
@@ -81,8 +86,6 @@ func (p *h264Payloader) Payload(mtu uint16, data []byte) [][]byte {
 	return out
 }
 
-// Find a terminal Annex B slice. Limit prefix work and keep multi-slice,
-// non-Annex-B and unusual input on the regular packetizer.
 func finalH264Slice(data []byte) int {
 	if len(data) <= h264PayloadMTU || len(data) > maxReusableH264 {
 		return -1
@@ -94,13 +97,13 @@ func finalH264Slice(data []byte) int {
 	}
 	pos := first + 3
 	for pos <= h264PayloadMTU && len(data)-pos > h264PayloadMTU {
-		switch data[pos] & 31 {
-		case 1, 5:
+		switch data[pos] & h264NALTypeMask {
+		case h264NALNonIDR, h264NALIDR:
 			if bytes.Index(data[pos+1:], startCode) < 0 {
 				return pos
 			}
 			return -1
-		case 6, 7, 8, 9:
+		case h264NALSEI, h264NALSPS, h264NALPPS, h264NALAUD:
 			next := bytes.Index(data[pos+1:], startCode)
 			if next < 0 {
 				return -1
@@ -113,10 +116,6 @@ func finalH264Slice(data []byte) int {
 	return -1
 }
 
-// Manager.videoMu serializes producers. Truncate only the terminal slice to
-// its NAL header so Pion handles SPS/PPS aggregation, SEI, timestamps and the
-// first sequence number exactly as usual. Expand that final packet into
-// RFC 6184 FU-A fragments on the same sequencer.
 func (s *videoSource) packetize(data []byte, duration time.Duration) ([]*rtp.Packet, *h264Workspace) {
 	if s.seq != nil && !s.workspace.busy.Load() {
 		if start := finalH264Slice(data); start >= 0 {
@@ -135,15 +134,13 @@ func (s *videoSource) packetize(data []byte, duration time.Duration) ([]*rtp.Pac
 }
 
 func (w *h264Workspace) fragment(seq rtp.Sequencer, head []*rtp.Packet, nal []byte) {
-	const chunk = h264PayloadMTU - 2
+	const chunk = h264PayloadMTU - h264FUAHeaderSize
 	src := nal[1:]
 	count := (len(src) + chunk - 1) / chunk
 	prefix := len(head) - 1
-	need := len(src) + 2*count
+	need := len(src) + h264FUAHeaderSize*count
 	if cap(w.data) < need {
-		// A stream of slightly larger slices should not replace the entire
-		// buffer on every frame. Bound growth by the encoded frame limit.
-		const maxBytes = maxReusableH264 + 2*((maxReusableH264+chunk-1)/chunk)
+		const maxBytes = maxReusableH264 + h264FUAHeaderSize*((maxReusableH264+chunk-1)/chunk)
 		w.data = make([]byte, need, min(maxBytes, max(need, 2*cap(w.data))))
 	}
 	if cap(w.packets) < count {
@@ -160,24 +157,24 @@ func (w *h264Workspace) fragment(seq rtp.Sequencer, head []*rtp.Packet, nal []by
 	dst := w.data
 	for i := range count {
 		n := min(len(src), chunk)
-		payload := dst[: n+2 : n+2]
-		payload[0] = nal[0]&0x60 | 28
-		payload[1] = nal[0] & 31
+		payload := dst[: n+h264FUAHeaderSize : n+h264FUAHeaderSize]
+		payload[0] = nal[0]&h264NALNRIMask | h264NALFUA
+		payload[1] = nal[0] & h264NALTypeMask
 		if i == 0 {
-			payload[1] |= 0x80
+			payload[1] |= h264FUAStartBit
 		} else {
 			hdr.SequenceNumber = seq.NextSequenceNumber()
 		}
 		hdr.Marker = i == count-1
 		if hdr.Marker {
-			payload[1] |= 0x40
+			payload[1] |= h264FUAEndBit
 		}
-		copy(payload[2:], src[:n])
+		copy(payload[h264FUAHeaderSize:], src[:n])
 		p := &w.packets[i]
 		p.Header = hdr
 		p.Payload = payload
 		w.list[prefix+i] = p
 		src = src[n:]
-		dst = dst[n+2:]
+		dst = dst[n+h264FUAHeaderSize:]
 	}
 }

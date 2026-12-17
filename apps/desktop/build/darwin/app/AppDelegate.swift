@@ -34,14 +34,14 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     private var consecutiveRestarts = 0
     private var activeDownloads: [ObjectIdentifier: URL] = [:]
     private var remoteKeyboardActive = false
-    // The web view that last enabled remote keyboard capture (main or a viewer window).
     private weak var remoteKeyboardWebView: WKWebView?
     private var viewerWindows: [ObjectIdentifier: (window: NSWindow, webView: WKWebView, metalView: NativeMetalVideoView, decoder: NativeVideoToolboxDecoder)] = [:]
     private var localKeyMonitor: Any?
     private var lastMonitoredModifiers: NSEvent.ModifierFlags = []
+    private static let keyCodeQ: UInt16 = 0x0C
+    private static let keyCodeDelete: UInt16 = 0x33
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Single-instance check: activate existing TailConnect window instead of spawning a second instance.
         if let bundleID = Bundle.main.bundleIdentifier {
             let env = ProcessInfo.processInfo.environment
             let isIsolatedInstance =
@@ -61,10 +61,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
                 (!(env["TAILASSIST_UPDATE_READY_PATH"] ?? "").isEmpty &&
                     (env["TAILASSIST_UPDATE_READY_NONCE"] ?? "").count == 64)
             if updateStart && !others.isEmpty {
-                // The updater waits for the engine's exact lifetime pipe. Its
-                // enclosing native UI may still be releasing capture/HID sockets.
-                // Wait for those specific applications to exit before touching
-                // bridge paths or applying the normal single-instance behavior.
                 let deadline = Date().addingTimeInterval(25)
                 while others.contains(where: { !$0.isTerminated }) && Date() < deadline {
                     RunLoop.current.run(until: Date().addingTimeInterval(0.05))
@@ -85,8 +81,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         setupMainMenu()
         setupMenuBar()
         startNativeBridges()
-        // A missing socket would let the engine discover the regular app's
-        // bridge in ~/Library/Caches/TailAssist instead.
         if runtime.isTestApp && (hidServer == nil || captureServer == nil || overlayServer == nil) {
             let alert = NSAlert()
             alert.messageText = "TailConnect Test could not start its local connections"
@@ -104,13 +98,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         scheduleLaunchServicesHandoffIfNeeded()
     }
 
-    // MARK: - Update relaunch through Launch Services
-
-    // The updater starts the new version by executing it directly. macOS then
-    // holds the exited updater responsible for this process, so Screen Recording
-    // and Accessibility checks fail even though both are granted to TailConnect.
-    // After the updater has confirmed this start and finished, hand over to an
-    // instance opened through Launch Services, which owns its own permissions.
+    // macOS TCC makes directly exec'd updates inherit the exited updater as responsible process, breaking Screen Recording and Accessibility grants until relaunched via LaunchServices.
     static let launchServicesMarker = "TAILASSIST_OPENED_BY_LAUNCH_SERVICES"
     private var handoffTimer: Timer?
 
@@ -128,9 +116,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
                 timer.invalidate()
                 return
             }
-            // Exiting before the updater finishes would look like a failed start
-            // and roll the update back. It removes the transaction folder only
-            // after a confirmed start; on failure it stops this process itself.
             if isUpdateStart && FileManager.default.fileExists(atPath: transactionPath) { return }
             if !isUpdateStart && !self.loadedInitialURL { return }
             timer.invalidate()
@@ -146,15 +131,13 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
         config.activates = NSApp.isActive
-        // The successor waits for this instance to exit before it starts its engine.
         config.environment = ["TAILASSIST_UPDATE_WAIT_SIBLINGS": "1", Self.launchServicesMarker: "1"]
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, error in
             if let error {
                 NSLog("TailConnect update relaunch through Launch Services failed: \(error.localizedDescription)")
             }
         }
-        // Quit once the successor is running. The completion handler may wait
-        // for its launch to finish, and that launch waits for this instance.
+        // NSWorkspace.openApplication's completion can wait on the successor while the successor waits for this process to exit, so poll runningApplications.
         let deadline = Date().addingTimeInterval(20)
         Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { timer in
             let successor = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).contains {
@@ -231,8 +214,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         }, openViewer: { [weak self] url, title in
             self?.openViewerWindow(url: url, title: title) ?? false
         }) { [weak self] in
-            // This is an intentional whole-bundle update. Disable crash restart
-            // before the Go engine exits and before the helper replaces the app.
             self?.isQuitting = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 NSApp.terminate(nil)
@@ -268,12 +249,9 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         }
     }
 
-    // MARK: - Native Application Menu (enables Cmd+C/V/X/A/Z/R/W/Q inside WKWebView)
-
     private func setupMainMenu() {
         let mainMenu = NSMenu()
 
-        // App menu
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "TailConnect")
         appMenu.addItem(withTitle: "Open TailConnect", action: #selector(showMainWindow(_:)), keyEquivalent: "o")
@@ -286,7 +264,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
 
-        // Edit menu (standard Cocoa responders forward directly into WKWebView)
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
         editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
@@ -299,7 +276,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         editItem.submenu = editMenu
         mainMenu.addItem(editItem)
 
-        // View menu
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
         let reloadItem = NSMenuItem(title: "Reload", action: #selector(reloadWebView(_:)), keyEquivalent: "r")
@@ -308,7 +284,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         viewItem.submenu = viewMenu
         mainMenu.addItem(viewItem)
 
-        // Window menu
         let winItem = NSMenuItem()
         let winMenu = NSMenu(title: "Window")
         winMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -319,17 +294,20 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         NSApp.mainMenu = mainMenu
     }
 
-    // MARK: - Native macOS Window + WKWebView
-
-    private func setupMainWindow() {
+    private func makeWebViewConfiguration(dataStore: WKWebsiteDataStore) -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
+        config.websiteDataStore = dataStore
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
-        // Without this WebKit has no element fullscreen, and the session's fullscreen control does nothing.
+        // WKWebView disables DOM element fullscreen by default unless isElementFullscreenEnabled is set.
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(self, name: "remoteKeyboard")
         config.userContentController.add(self, name: "tailassistWindow")
+        return config
+    }
+
+    private func setupMainWindow() {
+        let config = makeWebViewConfiguration(dataStore: .default())
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.navigationDelegate = self
@@ -339,8 +317,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         wv.allowsLinkPreview = false
         wv.setValue(false, forKey: "drawsBackground")
 
-        // Keep title-bar hit testing and edge resizing in AppKit, outside
-        // the web view. The same frame is used for compact call windows.
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
         let rect = NSRect(x: 0, y: 0, width: 1280, height: 820)
         let window = NSWindow(contentRect: rect, styleMask: style, backing: .buffered, defer: false)
@@ -348,7 +324,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         window.isMovable = true
         window.collectionBehavior.insert(.fullScreenPrimary)
         window.minSize = NSSize(width: 480, height: 360)
-        // Match the Pointer T canvas before the page paints.
         window.backgroundColor = NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
                 ? NSColor(srgbRed: 8.0 / 255, green: 24.0 / 255, blue: 49.0 / 255, alpha: 1.0)
@@ -359,7 +334,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         window.contentView = wv
         window.center()
 
-        // Splash screen while the embedded Go + tsnet engine boots (<300ms).
         let splashHTML = """
         <!doctype html>
         <html><head><meta charset="utf-8"><style>
@@ -382,8 +356,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
-
-    // MARK: - Full Remote Keyboard Capture (bypasses NSMenu Cmd+C/V/X/A/Z/R/W/H/M interception)
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "tailassistWindow" {
@@ -421,11 +393,10 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
                 return event
             }
             let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
-            // Always preserve Cmd+Q (Quit TailConnect) and Ctrl+Opt+Shift+Backspace (Panic Revoke) locally.
-            if event.type == .keyDown && event.keyCode == 0x0C && flags == [.command] {
+            if event.type == .keyDown && event.keyCode == Self.keyCodeQ && flags == [.command] {
                 return event
             }
-            if event.type == .keyDown && event.keyCode == 0x33 && flags.contains([.control, .option, .shift]) {
+            if event.type == .keyDown && event.keyCode == Self.keyCodeDelete && flags.contains([.control, .option, .shift]) {
                 return event
             }
             guard let hid = darwinKeyCodeToHID(event.keyCode) else {
@@ -463,7 +434,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         if viewerWindows[ObjectIdentifier(sender)] != nil {
             return true
         }
-        // Hide to Menu Bar on red close button so active sessions stay alive.
         sender.orderOut(nil)
         return false
     }
@@ -485,15 +455,12 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         wv.uiDelegate = nil
         entry.decoder.invalidate()
         viewerServer?.attach(decoder: nil)
-        // Unload the page (pagehide ends the session) before the view is released.
+        // Closing an NSWindow does not fire pagehide in WKWebView, so load empty HTML first.
         wv.loadHTMLString("", baseURL: nil)
         window.contentView = nil
     }
 
-    // MARK: - Session Viewer Windows
-
-    // Route both the green button and the session dock through AppKit.
-    // WKWebView element fullscreen would otherwise open a second Space.
+    // WKWebView element fullscreen opens a separate Space from AppKit fullscreen, so toggle NSWindow fullscreen.
     private var transitioningWindows = Set<ObjectIdentifier>()
 
     private func reportWindowState(_ window: NSWindow) {
@@ -546,20 +513,11 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         }
     }
 
-    /// Opens a separate window for one remote session. Only loopback dashboard URLs are accepted.
     private func openViewerWindow(url: URL, title: String) -> Bool {
         guard url.scheme == "http" || url.scheme == "https", isLoopbackHost(url.host),
               url.user == nil, url.password == nil else { return false }
 
-        // Every WKWebView shares one process pool on macOS 12+; share the data store explicitly.
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = webView?.configuration.websiteDataStore ?? .default()
-        config.preferences.javaScriptCanOpenWindowsAutomatically = true
-        // Without this WebKit has no element fullscreen, and the session's fullscreen control does nothing.
-        config.preferences.isElementFullscreenEnabled = true
-        config.mediaTypesRequiringUserActionForPlayback = []
-        config.userContentController.add(self, name: "remoteKeyboard")
-        config.userContentController.add(self, name: "tailassistWindow")
+        let config = makeWebViewConfiguration(dataStore: webView?.configuration.websiteDataStore ?? .default())
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.navigationDelegate = self
@@ -579,9 +537,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         window.backgroundColor = NSColor(srgbRed: 3.0 / 255, green: 10.0 / 255, blue: 23.0 / 255, alpha: 1.0)
         window.delegate = self
 
-        // Mount the zero-copy Metal + VideoToolbox video plane directly beneath
-        // the transparent WKWebView so desktop-to-desktop fast-path sessions
-        // bypass WebKit's forced 25 ms jitter buffer and render at native refresh.
         let container = NSView(frame: frame)
         container.autoresizingMask = [.width, .height]
         let metalView = NativeMetalVideoView(frame: frame)
@@ -603,20 +558,15 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     }
 
     func webViewDidClose(_ webView: WKWebView) {
-        // window.close() from a viewer page closes its window; the dashboard window ignores it.
         guard let window = webView.window, viewerWindows[ObjectIdentifier(window)] != nil else { return }
         window.close()
     }
-
-    // MARK: - WKNavigationDelegate & WKDownloadDelegate
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else {
             decisionHandler(.allow)
             return
         }
-        // Keep local TailConnect UI inside the native window; open external links
-        // (e.g. Tailscale SSO login) in the system browser.
         if url.scheme == "about" || isLoopbackHost(url.host) {
             if navigationAction.shouldPerformDownload {
                 decisionHandler(.download)
@@ -697,8 +647,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         }
     }
 
-    // MARK: - WKUIDelegate (WebRTC mic/cam, native file picker, external popups)
-
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = navigationAction.request.url {
             if isLoopbackHost(url.host) {
@@ -733,8 +681,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             decisionHandler(.prompt)
         }
     }
-
-    // MARK: - Menu Bar UI
 
     private func setupMenuBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -803,8 +749,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         }
         return nil
     }
-
-    // MARK: - Managed Go Engine Lifecycle
 
     private func ensureDaemonRunningAndLoadWindow() {
         probeHealth { [weak self] payload in
@@ -921,7 +865,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.daemonProcess = nil
-                // Always restore local displays if the Go daemon exits or crashes.
                 PrivacyScreenController.shared.setEnabled(false)
                 if self.isQuitting { return }
                 self.statusLineItem?.title = "TailConnect — Engine stopped (code \(terminated.terminationStatus))"
@@ -957,8 +900,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             }
         }
     }
-
-    // MARK: - Health Polling
 
     private func refreshHealth() {
         probeHealth { [weak self] payload in
@@ -1014,8 +955,6 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             statusLineItem?.title = "TailConnect \(ver) — Running"
         }
     }
-
-    // MARK: - Actions
 
     @objc private func showMainWindow(_ sender: Any?) {
         if mainWindow == nil {

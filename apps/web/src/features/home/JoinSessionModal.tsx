@@ -32,6 +32,8 @@ interface JoinSessionModalProps {
   ) => Promise<void>;
 }
 
+const PIN_ONLY_RE = /^\d{3}\s?\d{3}$/;
+
 export function JoinSessionModal({
   hasLocalAgent,
   displayName,
@@ -60,8 +62,7 @@ export function JoinSessionModal({
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (busy) return;
-    // A meeting PIN alone cannot identify a remote host.
-    if (/^\d{3}\s?\d{3}$/.test(input.trim())) {
+    if (PIN_ONLY_RE.test(input.trim())) {
       setPin(input.trim());
       setInput('');
       return report('target', t('home.needAddress'));
@@ -102,7 +103,6 @@ export function JoinSessionModal({
           const dest = new URL(`${scheme}://${host}/`);
           dest.searchParams.set('room', roomId);
           dest.searchParams.set('token', token);
-          // Keep manually entered PINs out of browser history. The remote page asks for its PIN.
           window.location.href = dest.toString();
           return;
         }

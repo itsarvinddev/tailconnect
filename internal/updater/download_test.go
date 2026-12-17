@@ -138,8 +138,8 @@ func TestManifestRejectsArtifactPathInjectionAndInvalidVersion(t *testing.T) {
 func TestUniversalArtifactFallbackAndDeterministicSelection(t *testing.T) {
 	artifacts := map[string]ArtifactInfo{
 		"tailconnect_v2_darwin_universal.dmg": {SHA256: "universal"},
-		"tailassist_a_linux_amd64.deb":       {SHA256: "first"},
-		"tailassist_z_linux_amd64.deb":       {SHA256: "last"},
+		"tailassist_a_linux_amd64.deb":        {SHA256: "first"},
+		"tailassist_z_linux_amd64.deb":        {SHA256: "last"},
 		"tailconnect_v2_linux_amd64e.deb":     {SHA256: "wrong arch"},
 	}
 	for i := 0; i < 20; i++ {

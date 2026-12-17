@@ -14,7 +14,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
-// Generate printable, unshifted input without retaining a text sample.
 func sampleLetters(n int) string {
 	buf := make([]byte, n)
 	rand.Read(buf)
@@ -68,7 +67,7 @@ func newFullManager(t *testing.T) (*Manager, *fakeBridge, *fakeLockedCapture) {
 	b := &fakeBridge{status: lockedStatus()}
 	lc := &fakeLockedCapture{}
 	m := newTestManager(b)
-	m.lcSetter = lc
+	m.lockedCapture.setter = lc
 	t.Cleanup(func() { _ = m.Close() })
 	if err := m.AcquireMode(t.Context(), ModeFull); err != nil {
 		t.Fatal(err)
@@ -98,7 +97,6 @@ func TestFullLeaseRequestsModeAndReportsIt(t *testing.T) {
 	if got := m.WrapInjector(&fakeInjector{}).BackendName(); got != "darwin-locked-full" {
 		t.Fatalf("backend %q", got)
 	}
-	// A pointer decision cannot reuse a full lease.
 	if err := m.Acquire(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +171,6 @@ func TestFullLeaseMapsEventsToHelperShapes(t *testing.T) {
 			t.Fatal("incorrect display selection")
 		}
 	}
-	// Back and forward are not locked-session buttons.
 	before := len(b.inputs())
 	for _, button := range []protocol.MouseButton{protocol.MouseBack, protocol.MouseForward} {
 		ev := protocol.InputEvent{Kind: protocol.InputMouseButton, Button: button, Pressed: true}
@@ -184,7 +181,6 @@ func TestFullLeaseMapsEventsToHelperShapes(t *testing.T) {
 	if len(b.inputs()) != before {
 		t.Fatal("refused button reached the helper")
 	}
-	// The released shift no longer contributes flags.
 	if err := guarded.InjectForPeer(ctx, "owner", protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: sampleKey()}); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +206,6 @@ func TestFullLeaseTypeTextSplitsAndRechecksSwitch(t *testing.T) {
 	if !reflect.DeepEqual(kinds, []string{"key_down", "key_up", "key_down", "key_down", "key_up", "key_up"}) {
 		t.Fatal("incorrect text expansion")
 	}
-	// Turning the switch off between strokes stops the rest of the text.
 	b.mu.Lock()
 	b.requests = nil
 	b.onInput = func(*fakeBridge) { guard.SetRemoteUnlock(false) }
@@ -223,8 +218,6 @@ func TestFullLeaseTypeTextSplitsAndRechecksSwitch(t *testing.T) {
 	}
 }
 
-// Text sent to the lock screen can be the account password. If the Mac
-// unlocks part-way, the rest must not be typed into the desktop.
 func TestFullLeaseTextNeverContinuesOnDesktop(t *testing.T) {
 	m, b, _ := newFullManager(t)
 	guard := ownDeviceGuard("owner", true)
@@ -253,8 +246,6 @@ func TestFullLeaseTextNeverContinuesOnDesktop(t *testing.T) {
 	}
 }
 
-// A modifier held when the Mac unlocks must not colour the first key after
-// it locks again, and a refused release must not leave the helper holding.
 func TestFullLeaseForgetsModifiersAndReleasesOnRefusal(t *testing.T) {
 	m, b, _ := newFullManager(t)
 	guard := ownDeviceGuard("owner", true)
@@ -265,7 +256,6 @@ func TestFullLeaseForgetsModifiersAndReleasesOnRefusal(t *testing.T) {
 	if err := guarded.InjectForPeer(ctx, "owner", shift); err != nil {
 		t.Fatal(err)
 	}
-	// Still locked, but the helper refuses (a display change, for example).
 	b.mu.Lock()
 	b.inputErr = lockedControlUnavailable
 	b.mu.Unlock()
@@ -274,7 +264,6 @@ func TestFullLeaseForgetsModifiersAndReleasesOnRefusal(t *testing.T) {
 	if !errors.Is(err, input.ErrPermissionDenied) || got[len(got)-1].Event["kind"] != "release_all" || base.events != 0 {
 		t.Fatal("refused release left the helper holding")
 	}
-	// Unlock while Shift is down, release it on the desktop, lock again.
 	b.mu.Lock()
 	b.inputErr = ""
 	b.mu.Unlock()
@@ -320,8 +309,6 @@ func (c *orderedCapture) SetLockedCapture(_ context.Context, ttl int) error {
 	return nil
 }
 
-// The helper revoke goes first and is never skipped, and a grant whose
-// reply was lost is still cleared (twice: it may arrive late).
 func TestRevokeOrderAndLostCaptureAcknowledgement(t *testing.T) {
 	old := lockedCaptureReclear
 	lockedCaptureReclear = 20 * time.Millisecond
@@ -329,7 +316,7 @@ func TestRevokeOrderAndLostCaptureAcknowledgement(t *testing.T) {
 	b := &fakeBridge{status: lockedStatus()}
 	lc := &orderedCapture{b: b, fail: 1}
 	m := newTestManager(b)
-	m.lcSetter = lc
+	m.lockedCapture.setter = lc
 	t.Cleanup(func() { _ = m.Close() })
 	if err := m.AcquireMode(t.Context(), ModeFull); err != nil {
 		t.Fatal(err)
@@ -368,7 +355,6 @@ func TestLockedGrantKinds(t *testing.T) {
 		{"own device on", func(g *input.PermissionGuard) { g.GrantOwnDevice("peer") }, true, true},
 		{"own device off", func(g *input.PermissionGuard) { g.GrantOwnDevice("peer") }, false, false},
 		{"explicit on", func(g *input.PermissionGuard) { g.Grant("peer") }, true, true},
-		// A full lease left over from before a switch-off serves nobody.
 		{"explicit off", func(g *input.PermissionGuard) { g.Grant("peer") }, false, false},
 		{"approved by a remote administrator", func(g *input.PermissionGuard) { g.GrantRemoteApproved("peer") }, true, false},
 		{"automatic on", func(g *input.PermissionGuard) { g.GrantDesktopOnly("peer") }, true, false},
@@ -429,7 +415,6 @@ func TestUnlockTransitionDropsRefusedEvent(t *testing.T) {
 	guarded := input.NewGuardedInjector(guard, wrapped)
 	ctx := t.Context()
 	desktop := Status{ConsoleSession: "desktop", LockStateKnown: true, Signed: true, Connected: true, InputReady: true, LeaseActive: true}
-	// The desktop changes while the helper decides the event.
 	b.mu.Lock()
 	b.onInput = func(b *fakeBridge) {
 		b.status = desktop
@@ -455,8 +440,6 @@ func TestUnlockTransitionDropsRefusedEvent(t *testing.T) {
 	if !guard.CanInject("owner") || !m.Active() || wrapped.BackendName() != "base" {
 		t.Fatal("unlock revoked control or the lease")
 	}
-	// The Mac locks again: ordinary held keys are released and the helper
-	// route resumes.
 	b.mu.Lock()
 	b.status = lockedStatus()
 	b.inputErr = ""
@@ -498,7 +481,6 @@ func TestLockedCaptureRenewedAndCleared(t *testing.T) {
 		t.Fatalf("renewal continued after revoke: %v", after)
 	}
 
-	// Loss of the lease (helper disconnect) also clears it.
 	m2, _, lc2 := newFullManager(t)
 	m2.handleBridgeDisconnect()
 	deadline = time.Now().Add(time.Second)
@@ -512,11 +494,10 @@ func TestLockedCaptureRenewedAndCleared(t *testing.T) {
 		t.Fatalf("lease loss did not clear locked capture: %v", c)
 	}
 
-	// A pointer lease never allows locked capture; shutdown clears a full one.
 	b3 := &fakeBridge{status: lockedStatus()}
 	lc3 := &fakeLockedCapture{}
 	m3 := newTestManager(b3)
-	m3.lcSetter = lc3
+	m3.lockedCapture.setter = lc3
 	if err := m3.Acquire(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -553,12 +534,9 @@ func TestFullLeaseWakesSleepingDisplay(t *testing.T) {
 	if len(got) != 1 || got[0].Event["kind"] != "release_all" || got[0].DisplayID != "" {
 		t.Fatal("expected a single display-free wake request")
 	}
-	// Keys need no display.
 	if err := m.Inject(t.Context(), protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: sampleKey()}); err != nil {
 		t.Fatal(err)
 	}
-	// Two awake displays with none selected are ambiguous, not asleep: the
-	// pointer event is refused without a wake (which would release the key).
 	two := lockedStatus()
 	two.Displays = append(two.Displays, two.Displays[0])
 	two.Displays[1].ID = "cg-2-0"
@@ -571,7 +549,6 @@ func TestFullLeaseWakesSleepingDisplay(t *testing.T) {
 	if err := m.Inject(t.Context(), move); !errors.Is(err, input.ErrPermissionDenied) || len(b.inputs()) != before {
 		t.Fatalf("ambiguous displays triggered a wake: %v", err)
 	}
-	// A pointer lease never wakes and stays not ready.
 	if err := m.AcquireMode(t.Context(), ModePointer); err != nil {
 		t.Fatal(err)
 	}
@@ -590,7 +567,7 @@ func TestLockedCaptureBlockedWhileOnlookersWatch(t *testing.T) {
 	b := &fakeBridge{status: lockedStatus()}
 	lc := &fakeLockedCapture{}
 	m := newTestManager(b)
-	m.lcSetter = lc
+	m.lockedCapture.setter = lc
 	t.Cleanup(func() { _ = m.Close() })
 	m.SetLockedCaptureBlocked(t.Context(), true)
 	if err := m.AcquireMode(t.Context(), ModeFull); err != nil {
@@ -610,7 +587,6 @@ func TestLockedCaptureBlockedWhileOnlookersWatch(t *testing.T) {
 	}
 }
 
-// A renewal has to confirm the mode of the lease it renews.
 func TestRenewMustConfirmLeaseMode(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode string
@@ -619,7 +595,7 @@ func TestRenewMustConfirmLeaseMode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			b := &fakeBridge{status: lockedStatus(), ttl: 1000, renewMode: &tc.mode}
 			m := newTestManager(b)
-			m.lcSetter = &fakeLockedCapture{}
+			m.lockedCapture.setter = &fakeLockedCapture{}
 			t.Cleanup(func() { _ = m.Close() })
 			if err := m.AcquireMode(t.Context(), ModeFull); err != nil {
 				t.Fatal(err)
@@ -642,7 +618,6 @@ func TestRenewMustConfirmLeaseMode(t *testing.T) {
 	}
 }
 
-// A permission checked against one lease mode never uses a lease of another.
 func TestEventIsBoundToTheCheckedLeaseMode(t *testing.T) {
 	m, b, _ := newFullManager(t)
 	before := len(b.inputs())
@@ -655,8 +630,6 @@ func TestEventIsBoundToTheCheckedLeaseMode(t *testing.T) {
 	}
 }
 
-// Only a release that failed needs the helper to let go. A refused move,
-// wheel or press holds nothing new and must not drop what is being typed.
 func TestOnlyFailedReleasesReleaseTheHelper(t *testing.T) {
 	m, b, _ := newFullManager(t)
 	guard := ownDeviceGuard("owner", true)
@@ -686,8 +659,6 @@ func TestOnlyFailedReleasesReleaseTheHelper(t *testing.T) {
 		t.Fatalf("a refused key release left the key down: %v", err)
 	}
 	refuse(false)
-	// The selected display is gone while another is awake: the button
-	// release is refused here, before the helper sees it.
 	two := lockedStatus()
 	two.Displays = append(two.Displays, two.Displays[0])
 	two.Displays[1].ID = "cg-2-0"
@@ -703,8 +674,6 @@ func TestOnlyFailedReleasesReleaseTheHelper(t *testing.T) {
 	}
 }
 
-// Modifiers held when the console unlocks are not carried into the next
-// lock, even if nothing was typed on the desktop in between.
 func TestUnlockForgetsHeldModifiers(t *testing.T) {
 	m, b, _ := newFullManager(t)
 	ctx := t.Context()
@@ -724,8 +693,6 @@ func TestUnlockForgetsHeldModifiers(t *testing.T) {
 	}
 }
 
-// An expired lease counts as lost, and a wake is sent only to a locked
-// session with no awake display.
 func TestLostOnExpiryAndWakeOnlyWhenAsleep(t *testing.T) {
 	m, b, _ := newFullManager(t)
 	ctx := t.Context()
@@ -752,8 +719,6 @@ func TestLostOnExpiryAndWakeOnlyWhenAsleep(t *testing.T) {
 	}
 }
 
-// A clear that the capture bridge did not acknowledge is repeated while the
-// lease stays, and nothing is sent once it has been acknowledged.
 func TestUnacknowledgedCaptureClearIsRetried(t *testing.T) {
 	old := lockedCaptureEvery
 	lockedCaptureEvery = 20 * time.Millisecond
@@ -761,7 +726,7 @@ func TestUnacknowledgedCaptureClearIsRetried(t *testing.T) {
 	b := &fakeBridge{status: lockedStatus()}
 	lc := &orderedCapture{b: b}
 	m := newTestManager(b)
-	m.lcSetter = lc
+	m.lockedCapture.setter = lc
 	t.Cleanup(func() { _ = m.Close() })
 	if err := m.AcquireMode(t.Context(), ModeFull); err != nil {
 		t.Fatal(err)
@@ -788,9 +753,6 @@ func TestUnacknowledgedCaptureClearIsRetried(t *testing.T) {
 	}
 }
 
-// When the lease ends, the renew loop that would repeat a failed clear ends
-// with it. A clear the bridge did not acknowledge must still be repeated, or
-// ordinary screen sharing stays black until the next locked lease.
 func TestCaptureClearFailedAtLeaseEndIsRepeatedUntilAcknowledged(t *testing.T) {
 	old := lockedCaptureReclear
 	lockedCaptureReclear = 10 * time.Millisecond
@@ -798,7 +760,7 @@ func TestCaptureClearFailedAtLeaseEndIsRepeatedUntilAcknowledged(t *testing.T) {
 	b := &fakeBridge{status: lockedStatus()}
 	lc := &orderedCapture{b: b}
 	m := newTestManager(b)
-	m.lcSetter = lc
+	m.lockedCapture.setter = lc
 	t.Cleanup(func() { _ = m.Close() })
 	if err := m.AcquireMode(t.Context(), ModeFull); err != nil {
 		t.Fatal(err)

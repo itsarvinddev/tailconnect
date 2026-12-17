@@ -10,11 +10,13 @@ import (
 	"time"
 )
 
-const winLoopbackMode = "wasapi-exclude-process-tree"
+const (
+	winLoopbackMode   = "wasapi-exclude-process-tree"
+	winCreateNoWindow = 0x08000000
+)
 
-// The helper and ffmpeg are console programs; never open a window for them.
 func hiddenWindowAttr() *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	return &syscall.SysProcAttr{HideWindow: true, CreationFlags: winCreateNoWindow}
 }
 
 func windowsAudioCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
@@ -31,8 +33,6 @@ func probePlatformAudio(ctx context.Context) (backend string, ready bool) {
 	return spec.backend, true
 }
 
-// windowsNativeOpusSpec runs the helper alone: it captures, encodes and
-// writes Ogg/Opus, so there is no PCM pipe and no ffmpeg.
 func windowsNativeOpusSpec(helper string, cfg AudioCaptureConfig) (audioCommandSpec, bool) {
 	args, ok := windowsNativeOpusArgs(cfg)
 	if !ok {
@@ -47,8 +47,6 @@ func windowsNativeOpusSpec(helper string, cfg AudioCaptureConfig) (audioCommandS
 	}, true
 }
 
-// windowsLoopbackSpec feeds the helper's raw PCM to ffmpeg, for helpers
-// built before --audio-opus.
 func windowsLoopbackSpec(ffmpeg, helper string, cfg AudioCaptureConfig) (audioCommandSpec, bool) {
 	pid, ok := windowsLoopbackPID(cfg)
 	if !ok {
@@ -70,10 +68,6 @@ func probeHelper(ctx context.Context, helper, arg string) bool {
 	return windowsAudioCommand(checkCtx, helper, arg).Run() == nil
 }
 
-// Prefer WASAPI render loopback without a third-party input driver, encoded
-// by the helper itself. The probes only initialize the interface and the
-// encoder. They never start a stream or read samples. Older helpers reject
-// --probe-opus and fall back to ffmpeg for encoding.
 func platformAudioSpec(ctx context.Context, cfg AudioCaptureConfig) (audioCommandSpec, audioExclusion, bool) {
 	helper := resolveWindowsNativeCaptureHelper()
 	if helper != "" && probeHelper(ctx, helper, "--probe-opus") {
@@ -89,21 +83,18 @@ func platformAudioSpec(ctx context.Context, cfg AudioCaptureConfig) (audioComman
 		return spec, nil, ok
 	}
 
-	// Older Windows releases and packages may only have a virtual DirectShow
-	// loopback driver. Never select a generic recording input or silently
-	// ignore an explicit process list.
 	if len(cfg.ExcludeProcessIDs) != 0 {
 		return audioCommandSpec{}, nil, false
 	}
 	cmdCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	cmd := windowsAudioCommand(cmdCtx, ffmpegPath, "-hide_banner", "-f", "dshow", "-list_devices", "true", "-i", "dummy")
-	out, _ := cmd.CombinedOutput() // FFmpeg reports devices on stderr and exits non-zero.
+	// FFmpeg dshow -list_devices writes the device table to stderr and exits non-zero.
+	out, _ := cmd.CombinedOutput()
 	name := parseDShowAudioDevice(string(out))
 	if name == "" {
 		return audioCommandSpec{}, nil, false
 	}
-	// os/exec already quotes a device name containing spaces.
 	spec := ffmpegAudioSpec(ffmpegPath, []string{"-f", "dshow", "-i", "audio=" + name}, cfg, "dshow-ffmpeg-opus", name)
 	spec.sysProcAttr = hiddenWindowAttr()
 	return spec, nil, true

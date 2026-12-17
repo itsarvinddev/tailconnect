@@ -49,7 +49,6 @@ export function SessionPanel({ title, onClose, children }: PanelProps) {
   );
 }
 
-// Native modal focus containment also works inside the browser fullscreen element.
 export function SessionDialog({
   title,
   onClose,

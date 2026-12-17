@@ -30,12 +30,10 @@ describe('AnnotationStore collaborative laser & stroke engine', () => {
     expect(store.hasActiveLasers()).toBe(true);
     expect(store.getLasers()[0].points).toHaveLength(2);
 
-    // First point expires, second stays alive.
     expect(store.prune(1000 + LASER_TTL_MS + 10)).toBe(true);
     expect(store.getLasers()[0].points).toHaveLength(1);
     expect(store.getLasers()[0].points[0].x).toBe(0.4);
 
-    // All points expired -> render loop can sleep.
     expect(store.prune(1500 + LASER_TTL_MS + 10)).toBe(false);
     expect(store.hasActiveLasers()).toBe(false);
     expect(store.hasContent()).toBe(false);
@@ -87,12 +85,10 @@ describe('AnnotationStore collaborative laser & stroke engine', () => {
     expect(store.getStrokes()).toHaveLength(2);
     expect(store.getStrokes()[0].points).toHaveLength(3);
 
-    // Host undo removes only Host's stroke, leaving Guest's intact.
     store.applyEvent({ kind: 'undo', actor_id: 'p_host' });
     expect(store.getStrokes()).toHaveLength(1);
     expect(store.getStrokes()[0].id).toBe('st_guest');
 
-    // Clear wipes everything.
     store.applyEvent({ kind: 'clear', actor_id: 'p_host' });
     expect(store.getStrokes()).toHaveLength(0);
     expect(store.hasContent()).toBe(false);
@@ -114,5 +110,21 @@ describe('AnnotationStore collaborative laser & stroke engine', () => {
     expect(laser.points[0].x).toBe(1);
     expect(laser.points[0].y).toBe(0);
     expect(laser.color).toBe(defaultActorColor('p_1'));
+  });
+
+  test('notifies subscribers on applyEvent and stops after unsubscribe', () => {
+    const store = new AnnotationStore();
+    let calls = 0;
+    const unsubscribe = store.subscribe(() => {
+      calls++;
+    });
+
+    store.applyEvent({ kind: 'laser', actor_id: 'p_1', x: 0.2, y: 0.3 }, 100);
+    store.applyEvent({ kind: 'clear', actor_id: 'p_1' }, 200);
+    expect(calls).toBe(2);
+
+    unsubscribe();
+    store.applyEvent({ kind: 'laser', actor_id: 'p_1', x: 0.4, y: 0.5 }, 300);
+    expect(calls).toBe(2);
   });
 });

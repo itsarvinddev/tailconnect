@@ -40,14 +40,15 @@ var getUserObjectInformation = user.NewProc("GetUserObjectInformationW")
 var getThreadDesktop = user.NewProc("GetThreadDesktop")
 var getCurrentThreadID = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetCurrentThreadId")
 
-// workerDesktopAccess is what the worker needs on the input desktop:
-// DESKTOP_READOBJECTS (0x01) and DESKTOP_WRITEOBJECTS (0x80) for GDI capture,
-// DESKTOP_JOURNALPLAYBACK (0x20) without which SendInput fails with access
-// denied, and DESKTOP_SWITCHDESKTOP (0x100). It never switches desktops.
-const workerDesktopAccess = 0x01 | 0x20 | 0x80 | 0x100
+const (
+	desktopReadObjects     = 0x01
+	desktopJournalPlayback = 0x20
+	desktopWriteObjects    = 0x80
+	desktopSwitchDesktop   = 0x100
+	// SendInput fails with access denied unless the thread desktop handle includes DESKTOP_JOURNALPLAYBACK.
+	workerDesktopAccess = desktopReadObjects | desktopJournalPlayback | desktopWriteObjects | desktopSwitchDesktop
+)
 
-// RunWorker has no network listener or window. Its private SYSTEM-only local pipe
-// is bound to the exact broker PID and approved image in both directions.
 func RunWorker(inject Injector, pipe string, parentPID uint32) error {
 	if e := requireSystem(); e != nil {
 		return e
@@ -73,8 +74,8 @@ func RunWorker(inject Injector, pipe string, parentPID uint32) error {
 	if e = verifyServer(conn, cfg); e != nil {
 		return e
 	}
-	// Match the normal desktop PerMonitorV2 manifest when reading monitor bounds.
-	user.NewProc("SetProcessDpiAwarenessContext").Call(^uintptr(3))
+	const dpiAwarenessContextPerMonitorAwareV2 = ^uintptr(3)
+	user.NewProc("SetProcessDpiAwarenessContext").Call(dpiAwarenessContextPerMonitorAwareV2)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	thread, _, _ := getCurrentThreadID.Call()
@@ -101,14 +102,12 @@ func RunWorker(inject Injector, pipe string, parentPID uint32) error {
 			writeResult(conn, e)
 			continue
 		}
-		// OpenInputDesktop follows Default/Winlogon/UAC in this interactive session.
-		// No desktop switch, credential access, or secure-attention bypass is performed.
 		desktop, _, callErr := openInputDesktop.Call(0, 0, workerDesktopAccess)
 		if desktop == 0 {
 			writeResult(conn, callErr)
 			continue
 		}
-		// Desktop identity uses its name, not its per-open handle. Retain held modifiers within a desktop.
+		// Win32 desktop identity is its name rather than its per-open HDESK handle.
 		var name [256]uint16
 		var needed uint32
 		ok, _, callErr := getUserObjectInformation.Call(desktop, 2, uintptr(unsafe.Pointer(&name[0])), uintptr(len(name)*2), uintptr(unsafe.Pointer(&needed)))
@@ -169,7 +168,6 @@ type bitmapInfoHeader struct {
 }
 
 func captureDesktop(width, height, monitorIndex int) (Frame, error) {
-	// Top-down 32-bit DIB has tightly packed BGRA rows. Scaling preserves aspect ratio.
 	bounds, e := monitorBounds(monitorIndex)
 	if e != nil {
 		return Frame{}, e
@@ -199,7 +197,7 @@ func captureDesktop(width, height, monitorIndex int) (Frame, error) {
 		return Frame{}, e
 	}
 	defer deleteDC.Call(mem)
-	header := bitmapInfoHeader{Size: 40, Width: int32(width), Height: -int32(height), Planes: 1, BitCount: 32}
+	header := bitmapInfoHeader{Size: 40, Width: int32(width), Height: topDownDIBHeight(height), Planes: 1, BitCount: 32}
 	var pixels unsafe.Pointer
 	bitmap, _, e := createDIBSection.Call(screen, uintptr(unsafe.Pointer(&header)), 0, uintptr(unsafe.Pointer(&pixels)), 0, 0)
 	if bitmap == 0 || pixels == nil {
@@ -219,6 +217,9 @@ func captureDesktop(width, height, monitorIndex int) (Frame, error) {
 }
 
 type monitorRect struct{ left, top, right, bottom int32 }
+
+func topDownDIBHeight(h int) int32 { return -int32(h) }
+
 type monitorInfo struct {
 	size          uint32
 	monitor, work monitorRect

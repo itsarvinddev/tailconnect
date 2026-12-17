@@ -9,18 +9,12 @@ export interface CreateTransferRequest {
   size_bytes: number;
   mime_type?: string;
   expected_sha256?: string;
-  /**
-   * Drop zone: "downloads" (default), "desktop", or "clipboard". "window" stages
-   * the file for a later window drop.
-   */
   destination?: TransferDestination;
-  /** Preserves the folder structure of a recursive drag-and-drop. */
   relative_path?: string;
 }
 
 export type TransferDestination = 'downloads' | 'desktop' | 'clipboard' | 'window';
 
-/** POST /api/rooms/{id}/window-drop/probe, in pointer-input coordinates. */
 export interface WindowProbeRequest {
   x: number;
   y: number;
@@ -31,11 +25,9 @@ export type WindowProbeKind = 'app' | 'desktop' | 'none';
 
 export interface WindowProbeResponse {
   kind: WindowProbeKind;
-  /** Application name when kind is "app". */
   label: string;
 }
 
-/** POST /api/rooms/{id}/window-drop after every file uploaded with destination "window". */
 export interface WindowDropRequest {
   transfer_ids: string[];
   x: number;
@@ -68,7 +60,6 @@ export interface TransferRecord {
   relative_path?: string;
   delivered_path?: string;
   delivery_error?: string;
-  /** `clipboard` when the host staged this file because it was copied there. */
   origin?: TransferOrigin;
   created_at: string;
   updated_at: string;

@@ -13,17 +13,12 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/rtc"
 )
 
-// All fields remain private to this host; in particular Source and the map key
-// can reveal local paths and must never be marshalled into clipboard messages.
 type clipboardFileExportState struct {
-	ReferenceHash string
-	Source        os.FileInfo
-	TransferID    string
+	referenceHash string
+	source        os.FileInfo
+	transferID    string
 }
 
-// exportClipboardFiles handles only native watcher markers. Remote clipboard
-// messages cannot invoke this path: URI-list MIME is rejected by that protocol.
-// A single exporter avoids copying the same multi-gigabyte file concurrently.
 func (s *Server) exportClipboardFiles(ctx context.Context, item clipboard.Item) {
 	if s.files == nil || s.manager == nil || !s.clipboardExportMu.TryLock() {
 		return
@@ -36,8 +31,6 @@ func (s *Server) exportClipboardFiles(ctx context.Context, item clipboard.Item) 
 	if err != nil {
 		return
 	}
-	// Never echo files back out that TailConnect itself just delivered into
-	// the host's Clipboard drop-zone directory.
 	filtered := paths[:0]
 	for _, p := range paths {
 		if !s.isRecentlyDeliveredClipboardPath(p) {
@@ -75,7 +68,6 @@ func (s *Server) exportClipboardFiles(ctx context.Context, item clipboard.Item) 
 			seen = make(map[string]clipboardFileExportState)
 			s.clipboardExportKeys[roomID] = seen
 		}
-		// Keep at most the current clipboard's bounded set of file references.
 		for path := range seen {
 			if !wanted[path] {
 				delete(seen, path)
@@ -93,8 +85,8 @@ func (s *Server) exportClipboardFiles(ctx context.Context, item clipboard.Item) 
 			if len(audienceBefore) == 0 {
 				continue
 			}
-			if prior, ok := seen[path]; ok && prior.ReferenceHash == referenceHash && sameClipboardFileSource(prior.Source, source) {
-				if transfer, err := s.files.GetTransfer(prior.TransferID); err == nil && transfer.Status == files.StatusCompleted {
+			if prior, ok := seen[path]; ok && prior.referenceHash == referenceHash && sameClipboardFileSource(prior.source, source) {
+				if transfer, err := s.files.GetTransfer(prior.transferID); err == nil && transfer.Status == files.StatusCompleted {
 					allCovered := true
 					for _, peerID := range audienceBefore {
 						if _, ok := slices.BinarySearch(transfer.ClipboardRecipients, peerID); !ok {
@@ -127,7 +119,7 @@ func (s *Server) exportClipboardFiles(ctx context.Context, item clipboard.Item) 
 				_, _ = s.files.Cancel(transfer.ID)
 				continue
 			}
-			seen[path] = clipboardFileExportState{ReferenceHash: referenceHash, Source: source, TransferID: transfer.ID}
+			seen[path] = clipboardFileExportState{referenceHash: referenceHash, source: source, transferID: transfer.ID}
 			s.broadcastClipboardFileTransfer(ctx, transfer)
 		}
 	}
@@ -137,8 +129,6 @@ func sameClipboardFileSource(a, b os.FileInfo) bool {
 	return a != nil && b != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
-// Host file references are shared only across a current control relationship
-// involving this host. A separate peer-to-peer control grant is insufficient.
 func (s *Server) clipboardFileExportRecipients(roomID string) []string {
 	access := s.clipboardAccess(roomID)
 	var recipients []string

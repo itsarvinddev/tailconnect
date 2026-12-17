@@ -9,38 +9,40 @@ import (
 )
 
 func TestSteerTargetAndDue(t *testing.T) {
-	for _, tc := range []struct{ rung, capKbps, want int }{
-		{20000, 0, 20000},     // unmeasured: the rung's own
-		{20000, 30000, 20000}, // room to spare
-		{20000, 9000, 9000},   // the link carries less
-		{20000, 100, steerMinKbps},
-		{300, 100, 300}, // never above the rung
+	for _, tc := range []struct {
+		name                string
+		rung, capKbps, want int
+	}{
+		{"unmeasured", 20000, 0, 20000},
+		{"room to spare", 20000, 30000, 20000},
+		{"link carries less", 20000, 9000, 9000},
+		{"floor", 20000, 100, steerMinKbps},
+		{"never above rung", 300, 100, 300},
 	} {
 		if got := steerTarget(tc.rung, tc.capKbps); got != tc.want {
-			t.Errorf("steerTarget(%d, %d) = %d, want %d", tc.rung, tc.capKbps, got, tc.want)
+			t.Errorf("%s: steerTarget(%d, %d) = %d, want %d", tc.name, tc.rung, tc.capKbps, got, tc.want)
 		}
 	}
 	now := time.Now()
 	for _, tc := range []struct {
+		name          string
 		current, want int
 		since         time.Duration
 		due           bool
 	}{
-		{10000, 10000, time.Hour, false},
-		{10000, 9600, 0, false},          // a 4% wobble
-		{10000, 9000, 0, true},           // drops apply at once
-		{10000, 10500, time.Hour, false}, // a 5% rise is noise
-		{10000, 12000, time.Second, false},
-		{10000, 12000, steerRiseInterval, true},
+		{"unchanged", 10000, 10000, time.Hour, false},
+		{"small wobble", 10000, 9600, 0, false},
+		{"immediate drop", 10000, 9000, 0, true},
+		{"small rise noise", 10000, 10500, time.Hour, false},
+		{"rise too soon", 10000, 12000, time.Second, false},
+		{"rise after interval", 10000, 12000, steerRiseInterval, true},
 	} {
 		if got := steerDue(tc.current, tc.want, now.Add(-tc.since), now); got != tc.due {
-			t.Errorf("steerDue(%d -> %d after %s) = %v, want %v", tc.current, tc.want, tc.since, got, tc.due)
+			t.Errorf("%s: steerDue(%d -> %d after %s) = %v, want %v", tc.name, tc.current, tc.want, tc.since, got, tc.due)
 		}
 	}
 }
 
-// The live encoder follows the estimate below the rung and returns to the
-// rung when the link recovers. A new rung starts at what the link carries.
 func TestSteerFollowsEstimateWithinRung(t *testing.T) {
 	capturer := &fakeLiveTunerCapturer{}
 	srv := NewServer(ServerConfig{
@@ -69,7 +71,6 @@ func TestSteerFollowsEstimateWithinRung(t *testing.T) {
 	if got := tuned(); len(got) != 1 || got[0] != [2]int{60, 9000} {
 		t.Fatalf("drop: %v", got)
 	}
-	// Recovery waits out the rise interval, then returns to the rung.
 	srv.steerTo(30000, now.Add(time.Second))
 	if len(tuned()) != 1 {
 		t.Fatalf("rose too soon: %v", tuned())
@@ -78,7 +79,6 @@ func TestSteerFollowsEstimateWithinRung(t *testing.T) {
 	if got := tuned(); len(got) != 2 || got[1] != [2]int{60, 20000} {
 		t.Fatalf("recovery: %v", got)
 	}
-	// The rung is still the ladder's: the request keeps it.
 	srv.captureMu.RLock()
 	rung := srv.captureReq.BitrateKbps
 	srv.captureMu.RUnlock()
@@ -86,7 +86,6 @@ func TestSteerFollowsEstimateWithinRung(t *testing.T) {
 		t.Fatalf("steering changed the rung to %d", rung)
 	}
 
-	// A new rung under a low estimate starts at the estimate.
 	srv.steerTo(5000, now.Add(10*time.Second))
 	srv.tuneNativeCapture(rtc.Profile1080p30, now.Add(time.Minute), false)
 	got := tuned()

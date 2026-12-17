@@ -11,7 +11,6 @@ export interface ClipboardDownloadPillProps {
   onDismiss: () => void;
 }
 
-/** Offers a file just copied on the host for download in this browser. */
 export function ClipboardDownloadPill({
   offer,
   t,

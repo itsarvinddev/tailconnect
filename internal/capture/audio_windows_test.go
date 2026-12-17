@@ -59,9 +59,6 @@ func TestWindowsLoopbackSpec(t *testing.T) {
 	}
 }
 
-// Runs the helper's device-free Opus encoder (TAILASSIST_WIN_CAPTURE_SMOKE
-// and TAILASSIST_WIN_CAPTURE_BIN as for TestWindowsSyntheticCapture) and
-// checks the stream the Go audio pipeline would parse.
 func TestWindowsNativeOpusSelfTest(t *testing.T) {
 	if os.Getenv("TAILASSIST_WIN_CAPTURE_SMOKE") == "" {
 		t.Skip("set TAILASSIST_WIN_CAPTURE_SMOKE and TAILASSIST_WIN_CAPTURE_BIN")
@@ -82,9 +79,9 @@ func TestWindowsNativeOpusSelfTest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// One second of 20 ms frames.
-	if packets != 50 {
-		t.Fatalf("%d audio packets, want 50", packets)
+	const expectedOneSecondOpusPackets = int(time.Second / opusFrameDuration)
+	if packets != expectedOneSecondOpusPackets {
+		t.Fatalf("%d audio packets, want %d", packets, expectedOneSecondOpusPackets)
 	}
 	t.Logf("libopus self-test: %d bytes, %d packets", stdout.Len(), packets)
 }

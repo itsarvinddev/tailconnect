@@ -47,8 +47,6 @@ type winMonitorInfoEx struct {
 	Device  [cchDeviceNameSize]uint16
 }
 
-// resolveWindowsFFmpeg discovers bundled ffmpeg.exe beside tailassist-desktop.exe
-// first (zero-setup installer bundle), then per-user LocalAppData locations, then PATH.
 func resolveWindowsFFmpeg() (string, error) {
 	if envPath := strings.TrimSpace(os.Getenv("TAILASSIST_FFMPEG_PATH")); envPath != "" {
 		if info, err := os.Stat(envPath); err == nil && !info.IsDir() {
@@ -78,11 +76,6 @@ func resolveWindowsFFmpeg() (string, error) {
 	return exec.LookPath("ffmpeg")
 }
 
-// resolveWindowsNativeCaptureHelper discovers the optional native DXGI + Media
-// Foundation helper (`tailassist-win-capture.exe`). When present and healthy it
-// provides multi-GPU DXGI capture, FP16 HDR->SDR tone-mapping, and live keyframe
-// / bitrate control without spawning ffmpeg; when absent, WindowsCapturer falls
-// back seamlessly to the existing bundled ffmpeg pipeline.
 func resolveWindowsNativeCaptureHelper() string {
 	if envPath := strings.TrimSpace(os.Getenv("TAILASSIST_WIN_CAPTURE_BIN")); envPath != "" {
 		if info, err := os.Stat(envPath); err == nil && !info.IsDir() {
@@ -121,7 +114,7 @@ func probeWindowsNativeHelper(ctx context.Context, helperPath string) (winNative
 	pCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(pCtx, helperPath, "--self-test")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	cmd.SysProcAttr = hiddenWindowAttr()
 	out, err := cmd.Output()
 	if err != nil {
 		return winNativeProbeResult{}, false
@@ -133,10 +126,6 @@ func probeWindowsNativeHelper(ctx context.Context, helperPath string) (winNative
 	return res, true
 }
 
-// WindowsCapturer implements Windows display discovery via Win32 EnumDisplayMonitors,
-// WASAPI process-tree audio echo exclusion metadata, optional native DXGI +
-// MediaFoundation helper capture, and GPU DXGI Desktop Duplication (`ddagrab`
-// with automatic `gdigrab` fallback) + hardware NVENC/QSV/AMF/MediaFoundation H.264.
 type WindowsCapturer struct {
 	mu            sync.Mutex
 	starting      bool
@@ -161,7 +150,6 @@ type WindowsCapturer struct {
 	audioReady    bool
 }
 
-// NewPlatformCapturer returns the Windows DXGI / MediaFoundation capturer.
 func NewPlatformCapturer() Capturer {
 	return newServiceAwareCapturer()
 }
@@ -180,21 +168,21 @@ func (c *WindowsCapturer) probeRuntime(ctx context.Context, ffmpegPath string) (
 	if ffmpegPath != "" {
 		fCtx, fCancel := context.WithTimeout(ctx, 2*time.Second)
 		fCmd := exec.CommandContext(fCtx, ffmpegPath, "-hide_banner", "-filters")
-		fCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+		fCmd.SysProcAttr = hiddenWindowAttr()
 		filtersOut, _ := fCmd.CombinedOutput()
 		fCancel()
 		ddagrab = supportsWindowsDDAGrab(string(filtersOut))
 
 		eCtx, eCancel := context.WithTimeout(ctx, 2*time.Second)
 		eCmd := exec.CommandContext(eCtx, ffmpegPath, "-hide_banner", "-encoders")
-		eCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+		eCmd.SysProcAttr = hiddenWindowAttr()
 		encOut, _ := eCmd.CombinedOutput()
 		eCancel()
 		h264Enc, h265Enc = selectWindowsEncoders(string(encOut), func(encoder string) bool {
 			probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(probeCtx, ffmpegPath, windowsEncoderProbeArgs(encoder)...)
-			cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+			cmd.SysProcAttr = hiddenWindowAttr()
 			return cmd.Run() == nil
 		})
 	}
@@ -356,8 +344,6 @@ func enumerateWindowsMonitors() []DisplayInfo {
 	return orderWindowsDisplays(displays)
 }
 
-// BuildAudioExclusion describes the requested process loopback policy. The
-// capabilities probe reports whether the active backend can enforce it.
 func (c *WindowsCapturer) BuildAudioExclusion(_ context.Context, cfg AudioCaptureConfig) AudioExclusionPlan {
 	return AudioExclusionPlan{
 		Mode:         winLoopbackMode,
@@ -470,7 +456,7 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 			return nil, nil, fmt.Errorf("H.264 encoder unavailable")
 		}
 		cmd := exec.CommandContext(runCtx, ffmpegPath, buildWindowsCaptureArgs(curSpec)...)
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+		cmd.SysProcAttr = hiddenWindowAttr()
 		stdout, pipeErr := cmd.StdoutPipe()
 		if pipeErr != nil {
 			return nil, nil, pipeErr
@@ -512,7 +498,7 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 			ShowCursor:  showCursor,
 		})
 		nativeSess, err = startWinNativeBridgeSession(runCtx, nativeHelper, nativeArgs, displayID, func(hc *exec.Cmd) {
-			hc.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+			hc.SysProcAttr = hiddenWindowAttr()
 		})
 		if err != nil {
 			useNativeHelper = false
@@ -581,8 +567,6 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 		}
 
 		runStream := func(curCmd *exec.Cmd, curStdout io.ReadCloser) (framesEmitted int) {
-			// A malformed access unit can stop the reader while FFmpeg is
-			// still writing. Terminate before Wait so fallback cannot block.
 			defer func() {
 				_ = curCmd.Process.Kill()
 				_ = curCmd.Wait()
@@ -670,7 +654,6 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 			if nativeFrames > 0 || runCtx.Err() != nil || ctx.Err() != nil || ffmpegErr != nil {
 				return
 			}
-			// Native helper exited with 0 frames: fall back seamlessly to ffmpeg.
 			if fbCmd, fbStdout, fbErr := startFFmpeg(spec); fbErr == nil {
 				cmd, stdout = fbCmd, fbStdout
 			} else {
@@ -679,9 +662,7 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 		}
 
 		frames := runStream(cmd, stdout)
-		// If ddagrab exits immediately with 0 frames (e.g. secondary GPU or
-		// virtual display adapter not on DXGI adapter 0), automatically fall
-		// back to gdigrab bounded to the target monitor's exact desktop rect.
+		// ddagrab exits with zero frames for displays not on DXGI adapter 0 (such as secondary GPUs or virtual adapters), so fall back to gdigrab.
 		if frames == 0 && spec.UseDDAGrab && runCtx.Err() == nil && ctx.Err() == nil {
 			fbSpec := spec
 			fbSpec.UseDDAGrab = false
@@ -723,8 +704,6 @@ func (c *WindowsCapturer) IsRunning() bool {
 	return c.running
 }
 
-// RequestKeyframe triggers an immediate hardware IDR frame when the native
-// DXGI/MediaFoundation capture helper is active.
 func (c *WindowsCapturer) RequestKeyframe() error {
 	c.mu.Lock()
 	sess := c.nativeSession
@@ -735,7 +714,6 @@ func (c *WindowsCapturer) RequestKeyframe() error {
 	return sess.RequestKeyframe()
 }
 
-// TuneCapture updates bitrate/FPS live when the native Windows helper is active.
 func (c *WindowsCapturer) TuneCapture(bitrateKbps, targetFPS int) error {
 	c.mu.Lock()
 	sess := c.nativeSession
@@ -746,9 +724,6 @@ func (c *WindowsCapturer) TuneCapture(bitrateKbps, targetFPS int) error {
 	return sess.Tune(bitrateKbps, targetFPS)
 }
 
-// Tune implements LiveTuner while the native DXGI/MediaFoundation helper is
-// running. The ffmpeg fallback cannot retune in place and reports
-// ErrNotImplemented so the caller can decide whether to restart it.
 func (c *WindowsCapturer) Tune(fps, bitrateKbps int) error {
 	c.mu.Lock()
 	sess := c.nativeSession
@@ -771,8 +746,6 @@ func (c *WindowsCapturer) Tune(fps, bitrateKbps int) error {
 	return sess.Tune(bitrateKbps, fps)
 }
 
-// SetShowCursor updates whether the Windows host OS cursor is drawn into the
-// captured video stream (ddagrab/gdigrab draw_mouse=0 vs draw_mouse=1).
 func (c *WindowsCapturer) SetShowCursor(show bool) error {
 	c.mu.Lock()
 	if !c.running || c.lastOpts == nil {

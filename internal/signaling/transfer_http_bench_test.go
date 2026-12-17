@@ -58,9 +58,6 @@ func (w *downloadSink) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-// Exercise staged file reads, per-write authorization, pacing checks and
-// native SHA-256 verification. Count writes without buffering the response.
-// first_write_us measures time to the first server Write, excluding network.
 func BenchmarkHTTPRoomDownload(b *testing.B) {
 	for _, tc := range []struct {
 		name   string
@@ -98,8 +95,6 @@ func BenchmarkHTTPRoomDownload(b *testing.B) {
 	}
 }
 
-// Include the Go client and real sockets to measure the cost of additional
-// response writes, both in plaintext and over HTTP/2 with TLS.
 func BenchmarkLoopbackHTTPRoomDownload(b *testing.B) {
 	const size = 8 << 20
 	for _, tc := range []struct {
@@ -136,8 +131,6 @@ func BenchmarkLoopbackHTTPRoomDownload(b *testing.B) {
 	}
 }
 
-// One operation completes a wave of authenticated downloads of the same
-// file. Use one guest per reader to exercise the server's download limit.
 func BenchmarkConcurrentRoomDownloads(b *testing.B) {
 	const size = 2 << 20
 	for _, n := range []int{1, 4, 32} {

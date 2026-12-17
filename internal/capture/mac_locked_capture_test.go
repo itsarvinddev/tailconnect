@@ -40,7 +40,6 @@ func TestSendMacLockedCaptureShape(t *testing.T) {
 		if len(req) != 3 || req["kind"] != "locked_capture" || req["ttl_ms"] != float64(ttl) {
 			t.Fatalf("unexpected request %v", req)
 		}
-		// Commands are numbered in send order, exactly representable in JSON.
 		seq, _ := req["seq"].(float64)
 		if seq <= last || seq >= 1<<53 || seq != float64(int64(seq)) {
 			t.Fatalf("sequence %v after %v", seq, last)

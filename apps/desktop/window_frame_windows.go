@@ -28,15 +28,39 @@ var (
 )
 
 const (
-	wmClose            = 0x10
-	wsOverlappedWindow = 0x00cf0000
-	gwlStyle           = ^uintptr(15) // GWL_STYLE (-16)
-	swpFrameChanged    = 0x20
-	swpNoZOrder        = 0x04
-	swpNoActivate      = 0x10
+	wmDestroy                            = 0x02
+	wmMove                               = 0x03
+	wmSize                               = 0x05
+	wmSetFocus                           = 0x07
+	wmClose                              = 0x10
+	wmGetMinMaxInfo                      = 0x24
+	wmDPIChanged                         = 0x02e0
+	sizeMinimized                        = 1
+	wsOverlappedWindow                   = 0x00cf0000
+	wsClipChildren                       = 0x02000000
+	gwlStyle                             = ^uintptr(15)
+	swpFrameChanged                      = 0x20
+	swpNoZOrder                          = 0x04
+	swpNoActivate                        = 0x10
+	swpNoMoveNoSize                      = 0x03
+	dpiAwarenessContextPerMonitorAwareV2 = ^uintptr(3)
+	idcArrow                             = 32512
+	imageIcon                            = 1
+	lrLoadFromFile                       = 0x10
+	monitorDefaultToNearest              = 2
+	wpfRestoreToMaximized                = 2
+	dwmwaUseImmersiveDarkMode            = 20
+	dwmwaCaptionColor                    = 35
+	dwmwaTextColor                       = 36
+	flashwAll                            = 0x00000003
+	flashwTimerNoFG                      = 0x0000000c
+	asfwAny                              = ^uintptr(0)
 )
 
 type winPoint struct{ X, Y int32 }
+type minMaxInfo struct {
+	Reserved, MaxSize, MaxPosition, MinTrackSize, MaxTrackSize winPoint
+}
 type winMessage struct {
 	Hwnd           uintptr
 	Message        uint32
@@ -86,20 +110,24 @@ func winString(s string) *uint16 {
 	return p
 }
 
-// The caller stays on the owning OS thread until release.
+// Win32 ReleaseMutex requires the OS thread that acquired the mutex.
 func windowLock(name string, timeout uint32) (func(), bool) {
+	runtime.LockOSThread()
 	lock, err := windows.CreateMutex(nil, false, winString(`Local\TailAssist.`+name))
 	if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		runtime.UnlockOSThread()
 		return nil, false
 	}
 	result, err := windows.WaitForSingleObject(lock, timeout)
 	if err != nil || (result != windows.WAIT_OBJECT_0 && result != windows.WAIT_ABANDONED) {
 		windows.CloseHandle(lock)
+		runtime.UnlockOSThread()
 		return nil, false
 	}
 	return sync.OnceFunc(func() {
 		windows.ReleaseMutex(lock)
 		windows.CloseHandle(lock)
+		runtime.UnlockOSThread()
 	}), true
 }
 
@@ -109,7 +137,6 @@ func runHostWindow(req windowRequest) error {
 	h := &hostWindow{request: req, unlockDashboard: func() {}}
 	class := winString("TailAssist." + string(req.Kind))
 	if req.Kind == dashboardWindow {
-		// Serialize discovery and creation, including asynchronous WebView setup.
 		unlock, ok := windowLock("DashboardStartup", 5000)
 		if !ok {
 			return errWindowStart
@@ -138,7 +165,7 @@ func runHostWindow(req windowRequest) error {
 	}
 	h.statePath = filepath.Join(dir, "window-state.json")
 	if dpi := user32.NewProc("SetProcessDpiAwarenessContext"); dpi.Find() == nil {
-		dpi.Call(^uintptr(3)) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+		dpi.Call(dpiAwarenessContextPerMonitorAwareV2)
 	}
 	hr, _, _ := procCoInitEx.Call(0, coInitApartmentThread|coInitDisableOLE1DDE)
 	if int32(hr) < 0 {
@@ -178,12 +205,12 @@ func (h *hostWindow) createFrame(class *uint16) bool {
 	}
 	wc := windowClass{Instance: uintptr(module), Proc: windows.NewCallback(h.windowProc), Name: class}
 	wc.Size = uint32(unsafe.Sizeof(wc))
-	wc.Cursor, _, _ = user32.NewProc("LoadCursorW").Call(0, 32512) // IDC_ARROW
+	wc.Cursor, _, _ = user32.NewProc("LoadCursorW").Call(0, idcArrow)
 	wc.Background, _, _ = windows.NewLazySystemDLL("gdi32.dll").NewProc("CreateSolidBrush").Call(uintptr(h.theme.colorRef()))
 	if exe, err := os.Executable(); err == nil {
 		icon := winString(filepath.Join(filepath.Dir(exe), "tailassist.ico"))
 		loadIcon := func(size uintptr) uintptr {
-			v, _, _ := user32.NewProc("LoadImageW").Call(0, uintptr(unsafe.Pointer(icon)), 1, size, size, 0x10) // IMAGE_ICON, LR_LOADFROMFILE
+			v, _, _ := user32.NewProc("LoadImageW").Call(0, uintptr(unsafe.Pointer(icon)), imageIcon, size, size, lrLoadFromFile)
 			return v
 		}
 		wc.Icon = loadIcon(uintptr(scaled(32, 96, h.start.DPI)))
@@ -193,7 +220,6 @@ func (h *hostWindow) createFrame(class *uint16) bool {
 		return false
 	}
 	s := h.start
-	const wsClipChildren = 0x02000000
 	h.hwnd, _, _ = user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(winString("TailConnect"))),
 		wsOverlappedWindow|wsClipChildren, uintptr(s.X), uintptr(s.Y), uintptr(s.Width), uintptr(s.Height), 0, 0, wc.Instance, 0)
 	return h.hwnd != 0
@@ -205,7 +231,7 @@ func (h *hostWindow) show() {
 		cmd = windows.SW_SHOWMAXIMIZED
 	}
 	showWindow.Call(h.hwnd, cmd)
-	// STARTF_USESHOWWINDOW can override the first ShowWindow with SW_HIDE.
+	// Win32's first ShowWindow call in a process honors STARTUPINFO.wShowWindow (which may be SW_HIDE), so retry if still hidden.
 	visible := user32.NewProc("IsWindowVisible")
 	if shown, _, _ := visible.Call(h.hwnd); shown == 0 {
 		showWindow.Call(h.hwnd, cmd)
@@ -223,15 +249,14 @@ func (h *hostWindow) show() {
 
 func (h *hostWindow) windowProc(hwnd uintptr, msg uint32, w, l uintptr) uintptr {
 	switch msg {
-	case 0x24: // WM_GETMINMAXINFO
+	case wmGetMinMaxInfo:
 		if !h.fullscreen {
 			var size winPoint
 			size.X, size.Y = minimumSize(h.request.Kind, windowDPI(hwnd))
-			// MINMAXINFO.ptMinTrackSize follows three POINTs.
-			moveMemory.Call(l+3*unsafe.Sizeof(size), uintptr(unsafe.Pointer(&size)), unsafe.Sizeof(size))
+			moveMemory.Call(l+unsafe.Offsetof(minMaxInfo{}.MinTrackSize), uintptr(unsafe.Pointer(&size)), unsafe.Sizeof(size))
 		}
 		return 0
-	case 0x02e0: // WM_DPICHANGED
+	case wmDPIChanged:
 		var r windowRect
 		moveMemory.Call(uintptr(unsafe.Pointer(&r)), l, unsafe.Sizeof(r))
 		if h.fullscreen {
@@ -239,14 +264,14 @@ func (h *hostWindow) windowProc(hwnd uintptr, msg uint32, w, l uintptr) uintptr 
 		}
 		positionFrame(hwnd, r, swpNoZOrder|swpNoActivate)
 		return 0
-	case 0x05: // WM_SIZE
-		h.resizeWebView(w == 1) // SIZE_MINIMIZED
+	case wmSize:
+		h.resizeWebView(w == sizeMinimized)
 		return 0
-	case 0x03: // WM_MOVE
+	case wmMove:
 		if h.controller != nil {
-			h.controller.call(23) // NotifyParentWindowPositionChanged
+			h.controller.call(slotControllerNotifyParentWindowPositionChanged)
 		}
-	case 0x07: // WM_SETFOCUS
+	case wmSetFocus:
 		h.focusWebView()
 		return 0
 	case wmClose:
@@ -256,7 +281,7 @@ func (h *hostWindow) windowProc(hwnd uintptr, msg uint32, w, l uintptr) uintptr 
 		h.closeWebView()
 		user32.NewProc("DestroyWindow").Call(hwnd)
 		return 0
-	case 0x02: // WM_DESTROY
+	case wmDestroy:
 		user32.NewProc("PostQuitMessage").Call(0)
 		return 0
 	}
@@ -283,13 +308,9 @@ func (h *hostWindow) setFullscreen(on bool) {
 	setStyle := user32.NewProc("SetWindowLongPtrW")
 	if on {
 		h.previousPlacement = h.placement()
-		// A maximized window keeps WS_MAXIMIZE and its maximized bounds, so
-		// resizing it to the monitor leaves the taskbar edge and an off-screen
-		// border. Restore it first (without animating); SetWindowPlacement
-		// maximizes it again on the way out.
+		// Win32 maximized windows retain WS_MAXIMIZE bounds and leave taskbar/border artifacts on resize, so restore before stripping the frame.
 		if zoomed, _, _ := user32.NewProc("IsZoomed").Call(h.hwnd); zoomed != 0 {
-			const swRestore = 9
-			showWindow.Call(h.hwnd, swRestore)
+			showWindow.Call(h.hwnd, windows.SW_RESTORE)
 		}
 		h.previousStyle, _, _ = user32.NewProc("GetWindowLongPtrW").Call(h.hwnd, gwlStyle)
 		screen := currentMonitor(h.hwnd).Screen
@@ -298,7 +319,6 @@ func (h *hostWindow) setFullscreen(on bool) {
 	} else {
 		setStyle.Call(h.hwnd, gwlStyle, h.previousStyle)
 		user32.NewProc("SetWindowPlacement").Call(h.hwnd, uintptr(unsafe.Pointer(&h.previousPlacement)))
-		const swpNoMoveNoSize = 3
 		setWindowPos.Call(h.hwnd, 0, 0, 0, 0, 0, swpFrameChanged|swpNoMoveNoSize|swpNoZOrder|swpNoActivate)
 	}
 }
@@ -316,7 +336,7 @@ func monitorDetails(monitor uintptr) monitorInfo {
 }
 
 func currentMonitor(hwnd uintptr) monitorInfo {
-	monitor, _, _ := user32.NewProc("MonitorFromWindow").Call(hwnd, 2) // MONITOR_DEFAULTTONEAREST
+	monitor, _, _ := user32.NewProc("MonitorFromWindow").Call(hwnd, monitorDefaultToNearest)
 	return monitorDetails(monitor)
 }
 
@@ -329,7 +349,7 @@ func initialPlacement(kind windowKind, saved windowState) windowState {
 		user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&pt)))
 		r = windowRect{pt.X, pt.Y, pt.X + 1, pt.Y + 1}
 	}
-	monitor, _, _ := user32.NewProc("MonitorFromRect").Call(uintptr(unsafe.Pointer(&r)), 2)
+	monitor, _, _ := user32.NewProc("MonitorFromRect").Call(uintptr(unsafe.Pointer(&r)), monitorDefaultToNearest)
 	var x, y int32
 	windows.NewLazySystemDLL("shcore.dll").NewProc("GetDpiForMonitor").Call(monitor, 0, uintptr(unsafe.Pointer(&x)), uintptr(unsafe.Pointer(&y)))
 	return placeWindow(kind, saved, monitorDetails(monitor).Work, x)
@@ -341,12 +361,12 @@ func (h *hostWindow) remember() {
 		p = h.previousPlacement
 	}
 	m := currentMonitor(h.hwnd)
-	// WINDOWPLACEMENT uses workspace coordinates for a top-level app window.
+	// Win32 GetWindowPlacement returns rcNormalPosition in taskbar-relative workspace coordinates, so offset by Work-Screen for screen coordinates.
 	r := p.Normal
 	s := windowState{
 		X: r.Left + m.Work.Left - m.Screen.Left, Y: r.Top + m.Work.Top - m.Screen.Top,
 		Width: r.Right - r.Left, Height: r.Bottom - r.Top, DPI: windowDPI(h.hwnd),
-		Maximized: p.Show == windows.SW_SHOWMAXIMIZED || p.Flags&2 != 0,
+		Maximized: p.Show == windows.SW_SHOWMAXIMIZED || p.Flags&wpfRestoreToMaximized != 0,
 	}
 	if !s.valid() {
 		return
@@ -375,19 +395,14 @@ func (h *hostWindow) applyTheme(theme windowTheme) {
 	if theme.Dark {
 		dark, text = 1, 0xffffff
 	}
-	set(20, dark)             // DWMWA_USE_IMMERSIVE_DARK_MODE
-	set(35, theme.colorRef()) // DWMWA_CAPTION_COLOR (Windows 11)
-	set(36, text)             // DWMWA_TEXT_COLOR
+	set(dwmwaUseImmersiveDarkMode, dark)
+	set(dwmwaCaptionColor, theme.colorRef())
+	set(dwmwaTextColor, text)
 }
 
-// bringToFront raises this window when its page asks (Return to call, Back
-// to the dashboard). Windows only lets it take the foreground when the
-// process that has it allowed that (see allowForegroundHandoff); otherwise
-// the taskbar button flashes instead.
 func (h *hostWindow) bringToFront() {
 	if iconic, _, _ := user32.NewProc("IsIconic").Call(h.hwnd); iconic != 0 {
-		const swRestore = 9
-		showWindow.Call(h.hwnd, swRestore)
+		showWindow.Call(h.hwnd, windows.SW_RESTORE)
 	}
 	if ok, _, _ := setForegroundWindow.Call(h.hwnd); ok == 0 {
 		type flashInfo struct {
@@ -397,7 +412,7 @@ func (h *hostWindow) bringToFront() {
 			Count   uint32
 			Timeout uint32
 		}
-		info := flashInfo{Hwnd: h.hwnd, Flags: 3 | 12, Count: 3} // FLASHW_ALL | FLASHW_TIMERNOFG
+		info := flashInfo{Hwnd: h.hwnd, Flags: flashwAll | flashwTimerNoFG, Count: 3}
 		info.Size = uint32(unsafe.Sizeof(info))
 		user32.NewProc("FlashWindowEx").Call(uintptr(unsafe.Pointer(&info)))
 		return
@@ -405,9 +420,7 @@ func (h *hostWindow) bringToFront() {
 	h.focusWebView()
 }
 
-// allowForegroundHandoff lets another TailConnect window take the foreground
-// next: the page asks just before it tells that window to come forward.
+// Windows blocks cross-process SetForegroundWindow unless the foreground process first calls AllowSetForegroundWindow.
 func (h *hostWindow) allowForegroundHandoff() {
-	const asfwAny = ^uintptr(0) // ASFW_ANY
 	user32.NewProc("AllowSetForegroundWindow").Call(asfwAny)
 }

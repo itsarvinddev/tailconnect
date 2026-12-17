@@ -10,9 +10,7 @@ import (
 	"time"
 )
 
-// The file is deliberately persistent. Unlinking a held lock would let another
-// process lock a new inode at the same path. Only the kernel-held lease denotes
-// ownership, and the kernel releases it if its process crashes or is killed.
+// POSIX flock locks bind to an inode, so keep the lock file persistent instead of unlinking it and verify the path after locking.
 type installLock struct {
 	file *os.File
 	once sync.Once

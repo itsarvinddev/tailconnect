@@ -145,7 +145,6 @@ export const es: LocaleDict = {
   'call.nativeHint': 'La captura nativa omite salas que ya comparten desde un navegador.',
   'call.left': 'Izq.',
   'call.right': 'Der.',
-  // Also used by invited viewers, before the host tools load.
   'host.ready': 'Listo',
   'host.openSettings': 'Abrir ajustes del sistema',
   'host.displayMatched': 'La pantalla ahora coincide con la tuya',

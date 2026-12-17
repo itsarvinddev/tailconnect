@@ -1,6 +1,3 @@
-// Minimal standard Cloudflare Workers + D1 type contracts so this service
-// typechecks cleanly offline and remains 100% compatible with Wrangler runtime.
-
 export interface D1Result<T = Record<string, unknown>> {
   results: T[];
   success: boolean;

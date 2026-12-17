@@ -22,9 +22,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/testutil/releasefeed"
 )
 
-// The package's native test executable also acts as a real detached helper and
-// successor. This exercises process inheritance and readiness without touching
-// an actual TailConnect installation or downloading any external executable.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "--plan" {
 		if os.Getenv("TAILASSIST_UPDATER_TEST_HANG_HELPER") == "1" {
@@ -137,7 +134,6 @@ func TestAutomaticUpdateHelperWaitsAndInstallsVerifiedArchive(t *testing.T) {
 	if status.State != "scheduled" || !status.RestartRequired {
 		t.Fatalf("unexpected schedule: %+v", status)
 	}
-	// An active parent lifetime pipe must block all live replacement.
 	if raw, _ := os.ReadFile(filepath.Join(install, "tailassist-agent")); string(raw) != "old-agent" {
 		t.Fatal("live executable changed before parent exit")
 	}
@@ -147,7 +143,7 @@ func TestAutomaticUpdateHelperWaitsAndInstallsVerifiedArchive(t *testing.T) {
 	if err := a.parentLifetime.Close(); err != nil {
 		t.Fatal(err)
 	}
-	_ = a.installLock.Close() // Simulate all of the exiting parent's handles closing.
+	_ = a.installLock.Close()
 	final := waitApplyStatus(t, install, "applied")
 	if final.TargetVersion != "2.0.0" {
 		t.Fatalf("wrong applied version: %+v", final)
@@ -390,7 +386,6 @@ func TestApplierStatusRefreshesFromDiskAfterStartup(t *testing.T) {
 		t.Fatalf("unexpected initial status: %+v", st)
 	}
 
-	// Simulate RunHelper persisting "applied" after NotifyReady() in a freshly started app.
 	if err := persistApplyStatus(install, ApplyStatus{Available: true, State: "applied", TargetVersion: "2.0.0"}); err != nil {
 		t.Fatal(err)
 	}
@@ -399,7 +394,6 @@ func TestApplierStatusRefreshesFromDiskAfterStartup(t *testing.T) {
 		t.Fatalf("Status() returned stale cached state instead of refreshed disk status: %+v", st)
 	}
 
-	// An in-process failure in StageAndSchedule must not be overwritten by the untouched old disk status.
 	_, err := a.StageAndSchedule(context.Background(), "9.9.9")
 	if !errors.Is(err, ErrVersionChanged) {
 		t.Fatalf("expected ErrVersionChanged, got %v", err)
@@ -509,7 +503,6 @@ func TestStageAndSchedulePanicTransitionsStateToFailed(t *testing.T) {
 	if st.State != "failed" || st.Error == "" {
 		t.Fatalf("applier stayed wedged after panic: %+v", st)
 	}
-	// Verify the OS install lock was also released on panic.
 	lease, err := acquireInstallLock(install)
 	if err != nil {
 		t.Fatalf("install lock remained held after panic: %v", err)

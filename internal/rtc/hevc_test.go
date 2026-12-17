@@ -52,7 +52,6 @@ func TestHEVCRTPFragmentationRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A large IDR NAL spans multiple RTP packets. The first slice flag is set.
 	frame := append([]byte{0, 0, 0, 1, 19 << 1, 1, 0x80}, []byte(strings.Repeat("x", 6000))...)
 	packets := packetizer.Packetize(frame, 750)
 	if len(packets) < 2 {

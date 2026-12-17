@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Linux hardware check. Requires Mutter with headless support, PipeWire,
-# WirePlumber 0.5+, GStreamer (pipewire, GL, waylandsink, VP8, IVF, H.264),
-# Python Gst/GstVideo bindings, and FFmpeg with an HEVC VA-API render node.
-# Pass --portal to use headless Sway, xdg-desktop-portal and its wlr backend
-# instead of Mutter. Only this private portal selects HEADLESS-1 automatically.
-# Add --no-python to exercise the standalone VP8 and H.264 gst-launch path.
-# TAILASSIST_WAYLAND_SYSROOT optionally points at unpacked Debian packages.
 set -euo pipefail
 backend=mutter
 fallback=0
@@ -22,8 +15,6 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir -m 700 "$work/run"
 go test -race -c -o "$work/capture.test" ./internal/capture
 
-# Start with no inherited desktop, credentials, device routing, or D-Bus
-# service activation. The only Wayland client displays a moving test pattern.
 cat > "$work/bus.conf" <<EOF
 <busconfig>
   <type>session</type>
@@ -46,7 +37,6 @@ if [[ -n ${TAILASSIST_WAYLAND_SYSROOT:-} ]]; then
     path="$root/usr/bin:$root/usr/libexec:$path"
     lib="$root/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)"
     extras+=(LD_LIBRARY_PATH="$lib" GI_TYPELIB_PATH="$lib/girepository-1.0")
-    # Load only the requested plugins from a partial, unpacked sysroot.
     mkdir "$work/gst"
     for plugin in libgstwaylandsink.so libgstvaapi.so libgstva.so; do
         file="$lib/gstreamer-1.0/$plugin"
@@ -86,7 +76,7 @@ wait_socket() {
 
 pipewire >pipewire.log 2>&1 & pids+=("$!")
 wait_socket pipewire-0
-# The policy profile links streams without scanning cameras or microphones.
+# The WirePlumber policy profile links PipeWire streams without probing cameras or microphones.
 wireplumber -p policy >wireplumber.log 2>&1 & pids+=("$!")
 if [[ "$TEST_BACKEND" == portal ]]; then
     export XDG_CURRENT_DESKTOP=sway XDG_CONFIG_HOME="$HOME/.config"

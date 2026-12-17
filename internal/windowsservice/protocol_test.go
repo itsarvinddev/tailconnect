@@ -73,8 +73,6 @@ func TestLeaseModeRenewal(t *testing.T) {
 	}
 }
 
-// workerSim stands in for the broker's reused worker: it holds input pressed
-// under a full lease until released.
 type workerSim struct {
 	running  bool
 	owner    inputOwner
@@ -94,16 +92,12 @@ func (w *workerSim) release() error {
 	return nil
 }
 
-// serve mirrors the broker's grant path: the lease decides the epoch, then
-// the reused worker is prepared, and a failed release stops the worker and
-// revokes the lease.
 func (w *workerSim) serve(l *lease, pid uint32, now time.Time, mode string) error {
 	epoch, err := l.grant(pid, 1, now, mode, 9)
 	if err != nil {
 		return err
 	}
 	if !w.running {
-		// A fresh worker holds nothing.
 		w.running, w.owner = true, inputOwner{epoch: epoch, mode: mode}
 	} else {
 		owner, err := reuseWorker(w.owner, epoch, mode, w.release)
@@ -115,7 +109,7 @@ func (w *workerSim) serve(l *lease, pid uint32, now time.Time, mode string) erro
 		w.owner = owner
 	}
 	if mode == ModeFull {
-		w.held = true // keys and buttons pressed under this lease
+		w.held = true
 	}
 	return nil
 }
@@ -190,7 +184,6 @@ func TestFailedReleaseLeavesNoActiveLease(t *testing.T) {
 	if !w.stopped {
 		t.Fatal("a failed release left the worker running")
 	}
-	// A failed release keeps the old owner, so the next lease releases again.
 	if o, err := reuseWorker(inputOwner{epoch: 3, mode: ModeFull}, 3, ModePointer, func() error { return errors.New("x") }); err == nil || o.mode != ModeFull {
 		t.Fatal("reuseWorker hid a failed release")
 	}
@@ -296,7 +289,6 @@ func TestReadResponseAppVsTransportError(t *testing.T) {
 		t.Fatal("malformed error response must be treated as transport/framing error")
 	}
 
-	// Truncated transport error must not be treated as remoteError.
 	b.Reset()
 	binary.Write(&b, binary.LittleEndian, uint32(10))
 	b.WriteString("{}")
@@ -358,7 +350,7 @@ func TestMatchServiceBinaryPath(t *testing.T) {
 	}
 	for _, bad := range []string{
 		"",
-		svc, // unquoted path with spaces (CWE-428)
+		svc,
 		`"` + svc + `" --extra`,
 		`"` + svc + `" "extra"`,
 		`"C:\Program Files\Other\tailassist-windows-service.exe"`,
@@ -374,7 +366,6 @@ func TestSendSASRechecksConsoleAfterRelease(t *testing.T) {
 	active := uint32(2)
 	sent := 0
 	send := func() { sent++ }
-	// The console switches to another session while held input is released.
 	err := sendSASToSession(2, func() uint32 { return active }, func() { active = 3 }, send)
 	if !errors.Is(err, errNotConsole) || sent != 0 {
 		t.Fatalf("sent to a console that changed during release: %v sent=%d", err, sent)
@@ -389,7 +380,6 @@ func TestSendSASRechecksConsoleAfterRelease(t *testing.T) {
 	}
 }
 
-// countingReader reports how much was read and never ends.
 type countingReader struct{ n int }
 
 func (r *countingReader) Read(p []byte) (int, error) {

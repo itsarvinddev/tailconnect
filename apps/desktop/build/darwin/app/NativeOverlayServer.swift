@@ -3,12 +3,8 @@ import CoreGraphics
 import Darwin
 import Foundation
 
-// MARK: - Simultaneous Dual-Cursor Local Mouse Tracker + Native Screen Overlay & Floating HUD
-
 private final class RemoteSafeHUDPanel: NSPanel {
     override func sendEvent(_ event: NSEvent) {
-        // Drop any mouse/scroll event tagged as injected by TailConnect's remote HID server
-        // so remote viewers can never accidentally click local-only HUD buttons.
         if let cgEv = event.cgEvent,
            cgEv.getIntegerValueField(.eventSourceUserData) == LocalMouseTracker.injectedEventTag {
             return
@@ -73,9 +69,6 @@ final class OverlayWindowRegistry {
         lock.unlock()
     }
 
-    /// Temporarily makes the Floating HUD click-through whenever a remote HID
-    /// click lands over its screen bounds, so the remote click passes cleanly
-    /// through to the browser tab or app window underneath.
     func passThroughHUDIfNeeded(atCGPoint pt: CGPoint) {
         lock.lock()
         let panel = hudPanelRef
@@ -105,8 +98,9 @@ final class OverlayWindowRegistry {
 
 final class LocalMouseTracker {
     static let shared = LocalMouseTracker()
-    static let injectedEventTag: Int64 = 0x5441494C // "TAIL"
+    static let injectedEventTag: Int64 = 0x5441494C
     private let holdWindowSec: TimeInterval = 1.2
+    private let minPhysicalDeltaPx: Double = 1.5
 
     private let lock = NSLock()
     private var activeUntil: TimeInterval = 0
@@ -133,9 +127,8 @@ final class LocalMouseTracker {
         let now = ProcessInfo.processInfo.systemUptime
         let isMove = event.type == .mouseMoved || event.type == .leftMouseDragged || event.type == .rightMouseDragged
         if isMove {
-            // Require genuine physical motion so synthetic hover/focus refreshes never trigger dual mode.
             let deltaMag = hypot(Double(event.deltaX), Double(event.deltaY))
-            if deltaMag < 1.5 {
+            if deltaMag < minPhysicalDeltaPx {
                 return
             }
             lock.lock()
@@ -337,7 +330,6 @@ private final class ScreenOverlayCanvasView: NSView {
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
-        // 1. Freehand strokes
         for stroke in strokes where !stroke.points.isEmpty {
             let drawPath = {
                 ctx.beginPath()
@@ -362,7 +354,6 @@ private final class ScreenOverlayCanvasView: NSView {
             ctx.strokePath()
         }
 
-        // 2. Fading laser trails
         for trail in lasers.values where !trail.points.isEmpty {
             for i in 1..<trail.points.count {
                 let a = trail.points[i - 1]
@@ -392,7 +383,6 @@ private final class ScreenOverlayCanvasView: NSView {
             }
         }
 
-        // 3. Named virtual remote cursors
         for cur in cursors.values {
             let px = cur.point.x * w
             let py = cur.point.y * h
@@ -856,8 +846,6 @@ private final class NativeOverlayUIController {
     private func pollSystemCursorShape(force: Bool = false) {
         guard hudActive, !hudPaused else { return }
 
-        // The Go policy may have been evaluated before a lock or user switch.
-        // Recheck before sampling the cursor or replaying cached shape data.
         guard ordinarySessionAvailable() else {
             lastCursorSeed = -1
             lastCursorHash = 0
@@ -867,7 +855,6 @@ private final class NativeOverlayUIController {
                 canvasView?.cursors.removeAll()
                 updateCanvasVisibility()
             }
-            // Viewers fall back to the arrow; the locked cursor is never read.
             if !reportedLockedCursor {
                 reportedLockedCursor = true
                 onRawEvent?("{\"event\":\"cursor_shape\",\"shape\":\"default\"}")
@@ -876,8 +863,7 @@ private final class NativeOverlayUIController {
         }
         reportedLockedCursor = false
 
-        // Fast zero-allocation WindowServer check: CGSCurrentCursorSeed() returns
-        // a 32-bit integer that increments ONLY when the active OS cursor changes.
+        // Private CGSCurrentCursorSeed() increments only when WindowServer changes the active cursor.
         var seed: Int32 = -1
         if let seedFn = NativeOverlayUIController.cgsCurrentCursorSeedFn {
             seed = seedFn()
@@ -1208,9 +1194,7 @@ final class NativeOverlaySocketServer {
     private var running = false
     private let clientsLock = NSLock()
     private let writeLock = NSLock()
-    // Overlay subscribers that receive broadcast events (never one-shot control/update sockets).
     private var clientFDs = Set<Int32>()
-    // All currently accepted sockets; stop() uses shutdown() so handleClient() remains the sole closer.
     private var activeFDs = Set<Int32>()
     private var uiController: NativeOverlayUIController?
 
@@ -1457,9 +1441,6 @@ final class NativeOverlaySocketServer {
                         PrivacyScreenController.shared.setEnabled(false)
                         break
                     }
-                    // Persistent overlay clients in clientFDs already received the broadcast
-                    // from onStateChanged when `changed == true`; send directly when unchanged
-                    // or for one-shot control clients (such as internal/privacy/privacy_darwin.go).
                     if !changed || !isOverlayClient {
                         let actual = PrivacyScreenController.shared.isEnabled
                         sendRawJSON("{\"event\":\"privacy_screen_changed\",\"enabled\":\(actual ? "true" : "false")}", to: fd)

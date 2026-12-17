@@ -35,7 +35,6 @@ export function PalettePicker() {
             className="peer sr-only"
           />
           <span className="block w-24 shrink-0 rounded-xl ring-1 ring-line-strong transition-transform duration-150 ease-out peer-checked:ring-2 peer-checked:ring-accent peer-checked:ring-offset-2 peer-checked:ring-offset-surface peer-focus-visible:outline-2 peer-focus-visible:outline-offset-[6px] peer-focus-visible:outline-accent group-hover:-translate-y-0.5 motion-reduce:transform-none motion-reduce:transition-none @xl:w-full">
-            {/* Each miniature inherits the real theme variables for the current mode. */}
             <span
               aria-hidden
               data-palette={id}

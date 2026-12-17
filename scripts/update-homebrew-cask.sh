@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Updates packaging/homebrew/tailconnect.rb (or an explicit output path) with the
-# release version and macOS Universal 2 .dmg SHA-256 checksum.
-#
-# Usage: scripts/update-homebrew-cask.sh <version> <dmg_sha256> [output_path]
-
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
   echo "Usage: $0 <version> <dmg_sha256> [output_path]" >&2
   exit 2

@@ -14,7 +14,6 @@ func TestLoopGuardDedupeSensitiveAndSizeCap(t *testing.T) {
 		Now:      func() time.Time { return now },
 	})
 
-	// Sensitive entries are always skipped.
 	if _, err := guard.CheckAndRecord(Item{
 		MIMEType:  "text/plain",
 		Data:      []byte("s3cr3t"),
@@ -23,7 +22,6 @@ func TestLoopGuardDedupeSensitiveAndSizeCap(t *testing.T) {
 		t.Fatalf("expected ErrSensitiveContent, got %v", err)
 	}
 
-	// Oversized entries are rejected.
 	if _, err := guard.CheckAndRecord(Item{
 		MIMEType: "text/plain",
 		Data:     make([]byte, 32),
@@ -31,7 +29,6 @@ func TestLoopGuardDedupeSensitiveAndSizeCap(t *testing.T) {
 		t.Fatalf("expected ErrPayloadTooLarge, got %v", err)
 	}
 
-	// First copy succeeds.
 	digest, err := guard.CheckAndRecord(Item{
 		MIMEType: "text/plain",
 		Data:     []byte("hello world"),
@@ -43,7 +40,6 @@ func TestLoopGuardDedupeSensitiveAndSizeCap(t *testing.T) {
 		t.Fatalf("expected 64-char sha256 digest, got %q", digest)
 	}
 
-	// Immediate echo with identical payload is suppressed.
 	if _, err := guard.CheckAndRecord(Item{
 		MIMEType: "text/plain",
 		Data:     []byte("hello world"),
@@ -51,7 +47,6 @@ func TestLoopGuardDedupeSensitiveAndSizeCap(t *testing.T) {
 		t.Fatalf("expected ErrLoopSuppressed on echo, got %v", err)
 	}
 
-	// After TTL elapses, same payload is allowed again.
 	now = now.Add(6 * time.Second)
 	if _, err := guard.CheckAndRecord(Item{
 		MIMEType: "text/plain",
@@ -78,7 +73,7 @@ func TestLoopGuardFIFOForgetAndExpiryAtCapacity(t *testing.T) {
 	g.Forget(item(1))
 	record(1, nil)
 	now = now.Add(time.Millisecond)
-	record(0, ErrLoopSuppressed) // hits must not refresh TTL or eviction order
+	record(0, ErrLoopSuppressed)
 	record(maxLoopGuardEntries, nil)
 	record(1, ErrLoopSuppressed)
 	record(0, nil)
@@ -86,7 +81,7 @@ func TestLoopGuardFIFOForgetAndExpiryAtCapacity(t *testing.T) {
 	now = now.Add(time.Second - time.Millisecond)
 	record(1, nil)
 	record(0, ErrLoopSuppressed)
-	if len(g.seen) != maxLoopGuardEntries || g.order.Len() != len(g.seen) {
-		t.Fatalf("inconsistent bounded history: map=%d order=%d", len(g.seen), g.order.Len())
+	if len(g.seen) != maxLoopGuardEntries || g.fifoOrder.Len() != len(g.seen) {
+		t.Fatalf("inconsistent bounded history: map=%d order=%d", len(g.seen), g.fifoOrder.Len())
 	}
 }

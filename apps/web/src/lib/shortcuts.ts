@@ -26,19 +26,11 @@ export interface ShortcutKeyLike {
 }
 
 export interface ShortcutContext {
-  /** True when viewer remote HID control is capturing the keyboard. */
   remoteControlActive: boolean;
-  /** True when a modal dialog (e.g. shortcuts or QR) is open. */
   modalOpen: boolean;
-  /** True for host sessions. */
   isHost: boolean;
 }
 
-/**
- * Resolves single-key session studio shortcuts safely. Never fires when typing
- * in form fields, when modifier keys (Ctrl/Alt/Meta) are held, or while remote
- * HID keyboard control is active.
- */
 export function resolveSessionShortcut(
   ev: ShortcutKeyLike,
   ctx: ShortcutContext,

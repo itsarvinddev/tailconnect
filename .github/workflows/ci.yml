@@ -35,6 +35,8 @@ jobs:
           pwsh -NoProfile -File scripts/windows-signing.test.ps1
       - name: Go Vet
         run: go vet ./...
+      - name: Comment Lint (Go & Native)
+        run: go run ./internal/commentlint/cmd
       - name: Build native Linux capture helper (PipeWire + VA-API)
         # The Go binaries stay CGO_ENABLED=0; this C helper is optional at run
         # time. The runner has no GPU, so the probe must report no encoder
@@ -74,6 +76,8 @@ jobs:
         run: bun run test:site
       - name: Check packaged app and website icons
         run: node --test scripts/gen-icons.test.mjs
+      - name: Comment Linter Unit Tests
+        run: node --test scripts/lint-comments.test.mjs
       - name: Stats Worker Unit Tests
         run: bun run test:worker
       - name: Build Embedded Web Bundle

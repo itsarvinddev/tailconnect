@@ -46,9 +46,7 @@ export function upsertSavedTailcatHost(
   const updated = [next, ...existing].slice(0, MAX_SAVED_HOSTS);
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-  } catch {
-    // Ignore storage quota errors
-  }
+  } catch {}
   return updated;
 }
 
@@ -57,8 +55,6 @@ export function removeSavedTailcatHost(address: string): SavedTailcatHost[] {
   const updated = loadSavedTailcatHosts().filter((h) => h.address !== cleanAddr);
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-  } catch {
-    // Ignore storage quota errors
-  }
+  } catch {}
   return updated;
 }

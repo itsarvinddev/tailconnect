@@ -19,12 +19,8 @@ export interface AnnotationCanvasProps {
   videoRef: RefObject<HTMLVideoElement | null>;
   fitMode: 'fit' | 'native';
   store: AnnotationStore;
-  /** Live named virtual remote cursors (rendered ONLY when simultaneous dual-cursor mode is active). */
   remoteCursors?: Map<string, LiveRemoteCursor>;
-  /** Optional imperative redraw handle so 60Hz cursor updates never re-render parent React trees. */
   redrawRef?: { current: (() => void) | null };
-  /** Incremented whenever a remote annotation event updates. */
-  revision: number;
   tool: AnnotationTool;
   color: string;
   selfActorId: string;
@@ -32,12 +28,6 @@ export interface AnnotationCanvasProps {
   onEmit: (ev: AnnotationEvent) => void;
 }
 
-/**
- * HiDPI collaborative screen annotation & laser pointer overlay aligned
- * pixel-for-pixel with the rendered `<video>` contentRect. Stays completely
- * `pointer-events-none` when `tool === 'off'` so remote HID control and touch
- * gestures pass straight through without overhead.
- */
 export function AnnotationCanvas({
   stageRef,
   videoRef,
@@ -45,7 +35,6 @@ export function AnnotationCanvas({
   store,
   remoteCursors,
   redrawRef,
-  revision,
   tool,
   color,
   selfActorId,
@@ -116,7 +105,6 @@ export function AnnotationCanvas({
       y: rect.top + ny * rect.height,
     });
 
-    // 1. Freehand strokes (contrast halo + luminous core stroke)
     for (const stroke of store.getStrokes()) {
       if (stroke.points.length === 0) continue;
       ctx.save();
@@ -137,13 +125,11 @@ export function AnnotationCanvas({
         }
       };
 
-      // Subtle dark outline for legibility on white documents
       tracePath();
       ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
       ctx.lineWidth = 6;
       ctx.stroke();
 
-      // Primary highlight stroke
       tracePath();
       ctx.strokeStyle = stroke.color;
       ctx.lineWidth = 3.2;
@@ -151,14 +137,12 @@ export function AnnotationCanvas({
       ctx.restore();
     }
 
-    // 2. Live fading laser pointers + actor badges
     for (const laser of store.getLasers()) {
       if (laser.points.length === 0) continue;
       ctx.save();
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
 
-      // Fading comet trail
       for (let i = 1; i < laser.points.length; i++) {
         const a = laser.points[i - 1];
         const b = laser.points[i];
@@ -177,7 +161,6 @@ export function AnnotationCanvas({
         ctx.stroke();
       }
 
-      // Luminous laser head + actor pill
       const head = laser.points[laser.points.length - 1];
       const headAge = Math.max(0, now - head.atMs);
       const headAlpha = Math.max(0, 1 - headAge / LASER_TTL_MS);
@@ -200,7 +183,6 @@ export function AnnotationCanvas({
         ctx.arc(p.x, p.y, 2.2, 0, Math.PI * 2);
         ctx.fill();
 
-        // Compact actor pill beside laser tip
         const label = laser.actorName.slice(0, 20);
         ctx.font = '600 11px Inter, system-ui, sans-serif';
         const textW = ctx.measureText(label).width;
@@ -226,7 +208,6 @@ export function AnnotationCanvas({
       ctx.restore();
     }
 
-    // 3. Named virtual remote cursors (rendered ONLY during simultaneous dual-cursor control)
     let hasLiveCursors = false;
     if (remoteCursors && remoteCursors.size > 0) {
       for (const [actorId, cur] of remoteCursors.entries()) {
@@ -257,7 +238,6 @@ export function AnnotationCanvas({
           ctx.globalAlpha = fadeAlpha;
         }
 
-        // Crisp vector mouse pointer arrow
         ctx.beginPath();
         ctx.moveTo(p.x, p.y);
         ctx.lineTo(p.x, p.y + 18);
@@ -273,7 +253,6 @@ export function AnnotationCanvas({
         ctx.lineWidth = 1.6;
         ctx.stroke();
 
-        // Compact named cursor pill
         const label = (cur.actor_name || actorId).slice(0, 22);
         ctx.font = '600 11px Inter, system-ui, sans-serif';
         const textW = ctx.measureText(label).width;
@@ -320,11 +299,10 @@ export function AnnotationCanvas({
     };
   }, [redrawRef, scheduleDraw]);
 
-  // Re-render whenever remote annotations arrive or container resizes.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: revision triggers redraw for mutable AnnotationStore
   useEffect(() => {
     scheduleDraw();
-  }, [revision, fitMode, scheduleDraw]);
+    return store.subscribe(scheduleDraw);
+  }, [store, scheduleDraw]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -359,8 +337,6 @@ export function AnnotationCanvas({
 
   const handlePointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
     if (tool === 'off') return;
-    // Block ALL mouse buttons (left, right, middle, back/forward) from reaching
-    // the remote control stage while Laser or Draw mode is active.
     e.preventDefault();
     e.stopPropagation();
     if (e.button !== 0) return;
@@ -368,9 +344,7 @@ export function AnnotationCanvas({
     if (!pt) return;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // ignore synthetic events
-    }
+    } catch {}
 
     if (tool === 'laser') {
       lastLaserEmitRef.current = performance.now();

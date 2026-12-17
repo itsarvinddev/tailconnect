@@ -22,6 +22,14 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
 
+const (
+	maxPooledRemoteTransports = 32
+	remoteProxyIOBufferBytes  = 256 * 1024
+	funnelTURNPort            = "10000"
+	funnelHTTPSPort           = "8443"
+	httpsDefaultPort          = "443"
+)
+
 var (
 	proxyTailscaleCGNAT = netip.MustParsePrefix("100.64.0.0/10")
 	proxyTailscaleULA   = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
@@ -29,9 +37,6 @@ var (
 	proxyLinkLocalV6    = netip.MustParsePrefix("fe80::/10")
 )
 
-// validateRemoteTarget parses and validates target host[:port] for the local
-// Desktop App's same-origin App-to-App proxy, blocking SSRF toward cloud
-// metadata / link-local endpoints and malformed host strings.
 func validateRemoteTarget(scheme, target string) (cleanScheme, cleanHost, hostOnly string, err error) {
 	cleanScheme = strings.ToLower(strings.TrimSpace(scheme))
 	if cleanScheme != "http" && cleanScheme != "https" {
@@ -123,7 +128,7 @@ func isBlockedRemoteProxyPath(cleanPath string) bool {
 
 func isFunnelPort(targetHost string) bool {
 	_, port, err := net.SplitHostPort(targetHost)
-	return err == nil && (port == "8443" || port == "10000")
+	return err == nil && (port == funnelHTTPSPort || port == funnelTURNPort)
 }
 
 func ownTailnetDomainSuffix(magicDNSName string) string {
@@ -135,12 +140,9 @@ func ownTailnetDomainSuffix(magicDNSName string) string {
 	if dot <= 0 || dot+1 >= len(clean) {
 		return ""
 	}
-	return clean[dot:] // e.g. ".tailabc123.ts.net"
+	return clean[dot:]
 }
 
-// resolveTailnetPeer reports whether hostOnly belongs to our own tailnet (an
-// explicit Tailscale IP, a peer in Peers() including Tailscale Shared Devices,
-// or our own tailnet MagicDNS suffix) and returns the best dial IP + TLS SNI.
 func (s *Server) resolveTailnetPeer(ctx context.Context, hostOnly string) (isTailnet bool, dialIP string, tlsServerName string) {
 	if s.node == nil {
 		return false, "", ""
@@ -168,25 +170,14 @@ func (s *Server) resolveTailnetPeer(ctx context.Context, hostOnly string) (isTai
 			}
 		}
 	}
-	// Only route unresolved *.ts.net hosts through private tsnet when they
-	// belong to our own tailnet domain (e.g. ".tailabc123.ts.net"); foreign
-	// tailnets' *.ts.net hostnames are public Funnel endpoints dialed via HTTPS.
 	if suffix := ownTailnetDomainSuffix(st.MagicDNSName); suffix != "" && strings.HasSuffix(lower, suffix) {
 		return true, hostOnly, hostOnly
 	}
 	return false, "", ""
 }
 
-// shouldDialViaTsnet reports whether targetHost/hostOnly should be dialed
-// through the embedded tsnet node (enabling fast direct LAN/P2P WireGuard
-// between Desktop Apps even without system Tailscale or OS MagicDNS).
-//
-// Own-tailnet and shared peers ALWAYS dial directly over tsnet WireGuard — even
-// when opened from a :8443 Funnel invite URL — so LAN/same-tailnet transfers
-// never detour out through Tailscale's public cloud Funnel proxy. Foreign
-// tailnets' *.ts.net Funnel endpoints (and TURN :10000) dial over public HTTPS.
 func (s *Server) shouldDialViaTsnet(ctx context.Context, targetHost, hostOnly string) (useTsnet bool, dialIP string, tlsServerName string) {
-	if _, port, err := net.SplitHostPort(targetHost); err == nil && port == "10000" {
+	if _, port, err := net.SplitHostPort(targetHost); err == nil && port == funnelTURNPort {
 		return false, "", ""
 	}
 	return s.resolveTailnetPeer(ctx, hostOnly)
@@ -228,9 +219,6 @@ func (c *countingReadCloser) Read(p []byte) (int, error) {
 }
 
 func (c *countingReadCloser) Close() error {
-	// If the transport closed the body without ever reading from it (e.g., dial
-	// or TLS handshake failure before sending headers/body), keep the underlying
-	// body open so tsnetFallbackRoundTripper can retry over WireGuard :80.
 	if c.readCalled.Load() {
 		return c.closeNow()
 	}
@@ -245,12 +233,6 @@ func (c *countingReadCloser) closeNow() error {
 	return err
 }
 
-// tsnetFallbackRoundTripper wraps an *http.Transport for WireGuard-encrypted
-// embedded tsnet peers. If HTTPS (:443) fails during dial/TLS handshake (for
-// example, while a newly started peer is still provisioning its first Let's
-// Encrypt certificate or when tailnet HTTPS certs are disabled), it falls back
-// transparently to plain HTTP (:80) over the SAME WireGuard-encrypted tsnet
-// tunnel. Public non-tsnet HTTPS URLs never use this wrapper.
 type tsnetFallbackRoundTripper struct {
 	server   *Server
 	hostOnly string
@@ -260,10 +242,10 @@ type tsnetFallbackRoundTripper struct {
 func rewriteRequestToPlainWireGuard(req *http.Request) *http.Request {
 	clone := req.Clone(req.Context())
 	clone.URL.Scheme = "http"
-	if h, port, err := net.SplitHostPort(clone.URL.Host); err == nil && port == "443" {
+	if h, port, err := net.SplitHostPort(clone.URL.Host); err == nil && port == httpsDefaultPort {
 		clone.URL.Host = formatHostWithoutPort(h)
 	}
-	if h, port, err := net.SplitHostPort(clone.Host); err == nil && port == "443" {
+	if h, port, err := net.SplitHostPort(clone.Host); err == nil && port == httpsDefaultPort {
 		clone.Host = formatHostWithoutPort(h)
 	}
 	if strings.EqualFold(clone.Header.Get("Origin"), "https://"+req.Host) {
@@ -274,7 +256,7 @@ func rewriteRequestToPlainWireGuard(req *http.Request) *http.Request {
 
 func canFallbackPortToPlain(host string) bool {
 	_, port, err := net.SplitHostPort(host)
-	return err != nil || port == "" || port == "443"
+	return err != nil || port == "" || port == httpsDefaultPort
 }
 
 func (rt *tsnetFallbackRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -306,8 +288,6 @@ func (rt *tsnetFallbackRoundTripper) RoundTrip(req *http.Request) (*http.Respons
 		}
 		return nil, err
 	}
-	// Only retry over WireGuard :80 when the failure occurred before any request
-	// body read occurred (i.e. dial or TLS handshake failure such as ACME EOF).
 	if counter != nil && counter.readCalled.Load() {
 		_ = counter.closeNow()
 		return nil, err
@@ -401,8 +381,6 @@ func (s *Server) evictCachedFunnelIP(hostOnly string) {
 }
 
 func selectPublicRoutableIP(ips []net.IPAddr) string {
-	// Prefer public IPv4 first since many hosts/ISPs lack working IPv6 routes,
-	// falling back to public IPv6 if no IPv4 record exists.
 	var fallbackV6 string
 	for _, ipAddr := range ips {
 		if !isPublicRoutableIP(ipAddr.IP) {
@@ -418,11 +396,6 @@ func selectPublicRoutableIP(ips []net.IPAddr) string {
 	return fallbackV6
 }
 
-// discoverTSNetAuthoritativeServers resolves the authoritative DNS servers for
-// ts.net (currently ns1..ns4.dnsimple.*) and caches their IP:53 endpoints for
-// 10 minutes. Authoritative ts.net nameservers never hold 5-minute recursive
-// NXDOMAIN negative caches, so newly enabled Tailscale Funnel hosts resolve
-// immediately even if local/ISP/1.1.1.1/8.8.8.8 resolvers cached NXDOMAIN.
 func discoverTSNetAuthoritativeServers(ctx context.Context) []string {
 	tsnetAuthNSMu.RLock()
 	if len(tsnetAuthNSAddrs) > 0 && time.Now().Before(tsnetAuthNSExpires) {
@@ -483,10 +456,7 @@ func discoverTSNetAuthoritativeServers(ctx context.Context) []string {
 	return addrs
 }
 
-// resolvePublicFunnelIP bypasses stale OS/recursive negative DNS caches (ts.net
-// SOA negative TTL is 300s) by querying authoritative ts.net nameservers first,
-// then public recursive resolvers (8.8.8.8, 1.1.1.1, 9.9.9.9), strictly
-// accepting only globally routable public IPs (SSRF guard).
+// ts.net carries a 300s SOA negative-cache TTL, so query authoritative ts.net nameservers first to bypass stale recursive NXDOMAIN entries for newly enabled Funnel hosts.
 func resolvePublicFunnelIP(ctx context.Context, hostOnly string) (string, error) {
 	servers := make([]string, 0, 6)
 	servers = append(servers, discoverTSNetAuthoritativeServers(ctx)...)
@@ -518,8 +488,6 @@ func resolvePublicFunnelIP(ctx context.Context, hostOnly string) (string, error)
 	return "", fmt.Errorf("no public Funnel IP found for %s", hostOnly)
 }
 
-// formatRemoteDialError turns low-level Go socket/DNS failures into actionable
-// guidance when connecting across different Tailscale accounts.
 func formatRemoteDialError(scheme, targetHost, hostOnly string, useTsnet bool, dialErr error) string {
 	if dialErr == nil {
 		return ""
@@ -555,10 +523,6 @@ func (s *Server) closeRemoteProxyTransports() {
 	}
 }
 
-// pooledRemoteProxyTransport returns a shared keep-alive *http.Transport for
-// (targetHost, useTsnet, dialIP) so repeated API requests and multi-chunk file
-// uploads reuse warm TCP+TLS sockets instead of performing a fresh TLS
-// handshake and TCP slow-start on every chunk.
 func (s *Server) pooledRemoteProxyTransport(ctx context.Context, targetHost, hostOnly string) (*http.Transport, bool) {
 	useTsnet, dialIP, tlsServerName := s.shouldDialViaTsnet(ctx, targetHost, hostOnly)
 	key := fmt.Sprintf("%v|%s|%s|%s", useTsnet, strings.ToLower(targetHost), dialIP, tlsServerName)
@@ -583,8 +547,7 @@ func (s *Server) pooledRemoteProxyTransport(ctx context.Context, targetHost, hos
 		tr.CloseIdleConnections()
 		return existing, useTsnet
 	}
-	// Cap total pooled targets to keep memory bounded.
-	if len(s.remoteTransports) >= 32 {
+	if len(s.remoteTransports) >= maxPooledRemoteTransports {
 		for k, old := range s.remoteTransports {
 			old.CloseIdleConnections()
 			delete(s.remoteTransports, k)
@@ -623,11 +586,12 @@ func (s *Server) newRemoteProxyTransport(useTsnet bool, dialIP, tlsServerName, h
 	}
 
 	tr := &http.Transport{
-		ForceAttemptHTTP2:     false, // Keep HTTP/1.1 cleanly compatible with WebSocket Upgrade.
-		DisableCompression:    true,  // Stream raw file/media bytes without proxy gzip overhead.
-		WriteBufferSize:       256 * 1024,
-		ReadBufferSize:        256 * 1024,
-		MaxIdleConns:          32,
+		// HTTP/2 transports cannot perform HTTP/1.1 101 WebSocket upgrades through ReverseProxy, so keep HTTP/1.1.
+		ForceAttemptHTTP2:     false,
+		DisableCompression:    true,
+		WriteBufferSize:       remoteProxyIOBufferBytes,
+		ReadBufferSize:        remoteProxyIOBufferBytes,
+		MaxIdleConns:          maxPooledRemoteTransports,
 		MaxIdleConnsPerHost:   16,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
@@ -699,14 +663,6 @@ func (s *Server) newRemoteProxyTransport(useTsnet bool, dialIP, tlsServerName, h
 	return tr
 }
 
-// handleRemoteProxy implements the loopback-only same-origin App-to-App bridge:
-//
-//	/api/remote/{scheme}/{target}/api/{rest...}
-//
-// It proxies both HTTP REST calls and WebSocket upgrades (Go stdlib
-// ReverseProxy natively handles 101 Switching Protocols) to a remote TailConnect
-// host, dialing directly via embedded tsnet when targeting a tailnet peer so
-// Desktop App <-> Desktop App works even without system Tailscale or DNS.
 func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 	if !requireLoopbackLocal(w, r) {
 		return
@@ -757,25 +713,21 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 
 	proxy := httputil.NewSingleHostReverseProxy(targetURL)
 	proxy.Transport = rt
-	proxy.FlushInterval = -1 // Immediate flush for SSE/streaming chunks & WebSocket frames.
+	proxy.FlushInterval = -1
 	origDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
 		origDirector(req)
 		req.URL.Path = cleanPath
 		req.URL.RawPath = ""
 		req.Host = targetHost
-		// Strip local browser/proxy credentials and forwarding headers so cookies
-		// or tokens scoped to 127.0.0.1 never leak to arbitrary remote peers.
 		req.Header.Del("Cookie")
 		req.Header.Del("Authorization")
 		req.Header.Del("Proxy-Authorization")
-		// Setting X-Forwarded-For to nil (instead of Del) is Go ReverseProxy's
-		// documented mechanism to suppress automatic X-Forwarded-For injection.
+		// In Go net/http/httputil.ReverseProxy, assigning nil rather than Header.Del is the documented sentinel to suppress automatic X-Forwarded-For injection.
 		req.Header["X-Forwarded-For"] = nil
 		req.Header.Del("X-Forwarded-Host")
 		req.Header.Del("X-Forwarded-Proto")
 		req.Header.Del("Forwarded")
-		// Clear local Origin so remote host/WebSocket Origin checks see the remote origin.
 		if req.Header.Get("Origin") != "" {
 			req.Header.Set("Origin", fmt.Sprintf("%s://%s", scheme, targetHost))
 		}
@@ -800,9 +752,6 @@ type remoteProbeResponse struct {
 	Error       string         `json:"error,omitempty"`
 }
 
-// handleRemoteProbe checks reachability of a remote TailConnect host from the
-// local Desktop App (trying HTTPS first, then falling back to HTTP :80 for
-// Tailscale direct-IP peers) and returns the ready-to-use /api/remote/... prefix.
 func (s *Server) handleRemoteProbe(w http.ResponseWriter, r *http.Request) {
 	if !requireLoopbackLocal(w, r) {
 		return
@@ -830,11 +779,6 @@ func (s *Server) handleRemoteProbe(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_target", "invalid remote target URL")
 			return
 		}
-		// For own-tailnet / shared peers opened via a :8443 Funnel invite URL,
-		// prefer the direct private WireGuard :443 (and :80 fallback) listener so
-		// transfers run at full LAN/P2P speed with WhoIs identity instead of
-		// detouring through Tailscale's public Funnel ingress.
-		// For foreign *.ts.net URLs without an explicit port, probe :8443 first.
 		addedStructuredCandidates := false
 		if strings.EqualFold(u.Scheme, "https") {
 			_, _, hostOnly, vErr := validateRemoteTarget(u.Scheme, u.Host)
@@ -853,14 +797,14 @@ func (s *Server) handleRemoteProbe(w http.ResponseWriter, r *http.Request) {
 					if useTsnet, _, _ := s.shouldDialViaTsnet(r.Context(), u.Host, hostOnly); useTsnet {
 						candidates = append(candidates, candidate{scheme: u.Scheme, host: u.Host})
 						plainHost := u.Host
-						if h, port, sErr := net.SplitHostPort(u.Host); sErr == nil && port == "443" {
+						if h, port, sErr := net.SplitHostPort(u.Host); sErr == nil && port == httpsDefaultPort {
 							plainHost = formatHostWithoutPort(h)
 						}
 						candidates = append(candidates, candidate{scheme: "http", host: plainHost})
 						addedStructuredCandidates = true
 					} else if strings.HasSuffix(strings.ToLower(hostOnly), ".ts.net") {
 						candidates = append(candidates,
-							candidate{scheme: "https", host: net.JoinHostPort(hostOnly, "8443")},
+							candidate{scheme: "https", host: net.JoinHostPort(hostOnly, funnelHTTPSPort)},
 							candidate{scheme: u.Scheme, host: u.Host},
 						)
 						addedStructuredCandidates = true
@@ -872,11 +816,10 @@ func (s *Server) handleRemoteProbe(w http.ResponseWriter, r *http.Request) {
 			candidates = append(candidates, candidate{scheme: u.Scheme, host: u.Host})
 		}
 	} else {
-		// Bare hostname or IP[:port]: prefer HTTPS for TLS/Funnel ports or bare hostnames.
 		if _, port, err := net.SplitHostPort(raw); err == nil && port != "" {
-			if port == "443" || port == "8443" || port == "10000" {
+			if port == httpsDefaultPort || port == funnelHTTPSPort || port == funnelTURNPort {
 				candidates = append(candidates, candidate{"https", raw})
-				if port == "443" {
+				if port == httpsDefaultPort {
 					candidates = append(candidates, candidate{"http", raw})
 				}
 			} else {
@@ -893,9 +836,8 @@ func (s *Server) handleRemoteProbe(w http.ResponseWriter, r *http.Request) {
 			if useTsnet {
 				candidates = append(candidates, candidate{"https", raw}, candidate{"http", raw})
 			} else if strings.HasSuffix(strings.ToLower(strings.TrimSuffix(raw, ".")), ".ts.net") {
-				// Foreign tailnet Funnel hosts listen on :8443 by default.
 				candidates = append(candidates,
-					candidate{"https", net.JoinHostPort(strings.TrimSuffix(raw, "."), "8443")},
+					candidate{"https", net.JoinHostPort(strings.TrimSuffix(raw, "."), funnelHTTPSPort)},
 					candidate{"https", raw},
 				)
 			} else {
@@ -932,8 +874,6 @@ func (s *Server) handleRemoteProbe(w http.ResponseWriter, r *http.Request) {
 			cancel()
 			tr.CloseIdleConnections()
 			lastErr = formatRemoteDialError(scheme, targetHost, hostOnly, useTsnet, doErr)
-			// If a foreign *.ts.net domain does not exist in DNS at all, trying a
-			// second port on the exact same NXDOMAIN hostname cannot succeed.
 			if !useTsnet && strings.HasSuffix(strings.ToLower(hostOnly), ".ts.net") && isDNSNotFoundError(doErr) {
 				break
 			}

@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	fastStreamGrantTTL     = 90 * time.Second
-	maxFastStreamGrants    = 512
-	tailcatUDPAuthDeadline = 5 * time.Second
+	fastStreamGrantTTL             = 90 * time.Second
+	maxFastStreamGrants            = 512
+	tailcatUDPAuthDeadline         = 5 * time.Second
+	fastStreamUDPSocketBufferBytes = 4 * 1024 * 1024
 )
 
 type fastStreamGrant struct {
@@ -30,9 +31,6 @@ type fastStreamGrant struct {
 	expiresAt      time.Time
 }
 
-// handleFastStreamNegotiate mints a short-lived authenticated UDP+RS FEC
-// session token (and ChaCha20-Poly1305 key on non-WireGuard paths) for an
-// approved desktop participant in room {id}.
 func (s *Server) handleFastStreamNegotiate(w http.ResponseWriter, r *http.Request) {
 	room, participant, ok := s.requireApprovedRoomParticipant(w, r)
 	if !ok {
@@ -63,7 +61,6 @@ func (s *Server) handleFastStreamNegotiate(w http.ResponseWriter, r *http.Reques
 		transport = "tailcat_udp"
 		tailcatUDPPort = int(tailcatp2p.TailcatMediaUDPPort)
 		tailcatPeerKey = tailcatp2p.PeerKey(r)
-		// Tailcat already encrypts all traffic inside WireGuard; omit double AEAD.
 	} else {
 		port, lErr := s.ensureFastStreamUDPListener()
 		if lErr != nil {
@@ -85,7 +82,6 @@ func (s *Server) handleFastStreamNegotiate(w http.ResponseWriter, r *http.Reques
 	if s.fastStreamGrants == nil {
 		s.fastStreamGrants = make(map[uint64]fastStreamGrant)
 	}
-	// Sweep expired grants and supersede any unredeemed grant for the same peer.
 	for tok, existing := range s.fastStreamGrants {
 		if now.After(existing.expiresAt) || (existing.roomID == room.ID && existing.peerID == participant.ID) {
 			delete(s.fastStreamGrants, tok)
@@ -127,9 +123,8 @@ func (s *Server) ensureFastStreamUDPListener() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	// Raise OS socket buffers to absorb 4K60 IDR bursts without kernel drops.
-	_ = pc.SetReadBuffer(4 * 1024 * 1024)
-	_ = pc.SetWriteBuffer(4 * 1024 * 1024)
+	_ = pc.SetReadBuffer(fastStreamUDPSocketBufferBytes)
+	_ = pc.SetWriteBuffer(fastStreamUDPSocketBufferBytes)
 	ln, err := faststream.NewPacketListener(pc, s.fastStream, func(token uint64, remote net.Addr) (faststream.AuthResult, bool) {
 		return s.authorizeFastStreamToken(token, remote, "")
 	})
@@ -160,7 +155,6 @@ func (s *Server) authorizeFastStreamToken(token uint64, _ net.Addr, tailcatPeerK
 		return faststream.AuthResult{}, false
 	}
 	if grant.tailcatPeerKey == "" && tailcatPeerKey != "" {
-		// A non-Tailcat grant cannot be redeemed over Tailcat UDP.
 		return faststream.AuthResult{}, false
 	}
 
@@ -171,8 +165,6 @@ func (s *Server) authorizeFastStreamToken(token uint64, _ net.Addr, tailcatPeerK
 
 	roomID := grant.roomID
 	peerID := grant.peerID
-	// Trigger an immediate IDR keyframe once this fast-path peer attaches so the
-	// viewer renders its first frame in <10 ms instead of waiting for the next GOP.
 	s.requestFastStreamKeyframe()
 
 	return faststream.AuthResult{
@@ -222,8 +214,6 @@ func (s *Server) handleTailcatMediaUDP(peerKey string, conn tailcat.ConnPacketCo
 	s.fastStream.Attach(res.RoomID, res.PeerID, peer)
 	defer s.fastStream.Detach(res.RoomID, res.PeerID)
 
-	// If the opening datagram itself carried a binary HID input or keyframe
-	// request (rather than KindHello), dispatch it immediately so nothing is lost.
 	if hdr, hErr := faststream.UnmarshalHeader(buf[:n]); hErr == nil {
 		body := buf[faststream.HeaderSize:n]
 		if int(hdr.PayloadLen) <= len(body) {

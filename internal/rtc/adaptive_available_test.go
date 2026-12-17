@@ -7,8 +7,6 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-// measured is a direct, clean path whose receiver estimated availableKbps
-// while the encoder was sending sendKbps.
 func measured(availableKbps, sendKbps int) QualityStats {
 	return QualityStats{PeerID: "p_viewer", RTTMillis: 8, BitrateKbps: availableKbps, SendBitrateKbps: sendKbps}
 }
@@ -25,7 +23,6 @@ func TestManualPresetIsBoundedByMeasuredBandwidth(t *testing.T) {
 		{"room for 60 fps only", measured(12000, 9000), Profile4K60, true},
 		{"mid", measured(5000, 4000), Profile1080p30, true},
 		{"starved", measured(1800, 1500), Profile720p15, true},
-		// A quiet desktop sends little. That is not a congested link.
 		{"idle screen, nothing measured", QualityStats{RTTMillis: 8, SendBitrateKbps: 300}, ProfileUltra120, false},
 		{"idle screen, healthy estimate", measured(40000, 300), ProfileUltra120, false},
 	} {
@@ -41,8 +38,6 @@ func TestManualPresetIsBoundedByMeasuredBandwidth(t *testing.T) {
 	}
 }
 
-// A peer with no estimate and nothing sent reports its rung's own bitrate.
-// That placeholder must not bound a preset.
 func TestPlaceholderBitrateIsNotAMeasurement(t *testing.T) {
 	for _, st := range []QualityStats{
 		{RTTMillis: 8, bitrateIsTarget: true, BitrateKbps: Profile4K60.BitrateKbps},
@@ -60,8 +55,6 @@ func TestPlaceholderBitrateIsNotAMeasurement(t *testing.T) {
 	if got := MeasuredAvailableKbps(measured(6000, 2000)); got != 6000 {
 		t.Fatalf("a real estimate was dropped: %d", got)
 	}
-	// 60 ms on a direct path selects 1080p30 automatically, but it is not a
-	// reason to hold a preset down.
 	var state AdaptiveState
 	now := time.Unix(1_700_000_000, 0)
 	if dec, _ := state.SetOverride("high", now, QualityStats{RTTMillis: 60, bitrateIsTarget: true, BitrateKbps: 6000}); dec.Profile.Name != Profile4K60.Name {
@@ -69,8 +62,6 @@ func TestPlaceholderBitrateIsNotAMeasurement(t *testing.T) {
 	}
 }
 
-// The estimate is taken per viewer: the slowest viewer bounds the room even
-// when another viewer's fields lead the worst-case aggregate.
 func TestSlowestViewerEstimateBoundsThePreset(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	var state AdaptiveState
@@ -80,8 +71,6 @@ func TestSlowestViewerEstimateBoundsThePreset(t *testing.T) {
 	}
 }
 
-// Congestion lowers a held preset at the next step. Recovery follows the
-// ladder's hold, so a brief clean sample cannot bounce the encoder back up.
 func TestManualPresetDropsAtOnceWhenBandwidthFalls(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	var state AdaptiveState
@@ -108,7 +97,6 @@ func TestLowerProfileAndProfileByName(t *testing.T) {
 	if got := LowerProfile(Profile720p15, Profile4K60); got.Name != Profile720p15.Name {
 		t.Fatalf("a ceiling must never raise a rung: %s", got.Name)
 	}
-	// Same rank: the lower bitrate is the more constrained.
 	if got := LowerProfile(ProfileDataSaver, Profile720p15); got.Name != Profile720p15.Name {
 		t.Fatalf("data saver against 720p15: %s", got.Name)
 	}
@@ -122,8 +110,6 @@ func TestLowerProfileAndProfileByName(t *testing.T) {
 	}
 }
 
-// The publisher sends one stream to every subscriber, so the slowest
-// subscriber's estimate is the one it must be told.
 func TestSFUForwardsTheLowestSubscriberEstimate(t *testing.T) {
 	tr := &publishedTrack{}
 	slow, fast := &webrtc.RTPSender{}, &webrtc.RTPSender{}
@@ -135,11 +121,9 @@ func TestSFUForwardsTheLowestSubscriberEstimate(t *testing.T) {
 	if got := tr.noteSubscriberEstimate(slow, 2e6, now.Add(time.Second)); got != 2e6 {
 		t.Fatalf("slow subscriber: %v", got)
 	}
-	// The fast viewer's next report must not undo the slow viewer's.
 	if got := tr.noteSubscriberEstimate(fast, 22e6, now.Add(2*time.Second)); got != 2e6 {
 		t.Fatalf("fast subscriber raised the estimate to %v", got)
 	}
-	// A viewer that stopped reporting, or left, no longer limits the stream.
 	if got := tr.noteSubscriberEstimate(fast, 22e6, now.Add(time.Second+subscriberRembTTL)); got != 22e6 {
 		t.Fatalf("stale estimate still applied: %v", got)
 	}

@@ -1,6 +1,3 @@
-<# Optional signed VirtualDrivers VDD installation, fixed version 26.12.3.
-   Hashes originate from official GitHub release metadata. No trust roots, test
-   signing, driver-signature enforcement, or arbitrary executables are changed. #>
 param([Parameter(Mandatory=$true)][string]$DriverArchive,[Parameter(Mandatory=$true)][string]$HelperArchive,[switch]$Elevated)
 $ErrorActionPreference = 'Stop'
 $Identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -118,7 +115,6 @@ $HadPrevVddPath = $false
 $PrevVddPath = $null
 $RegTouched = $false
 try {
-  # Copy before verification: the user-writable source cannot change the protected bytes after hashing.
   Assert-NoReparse $DriverArchive
   Assert-NoReparse $HelperArchive
   [IO.File]::Copy($DriverArchive,(Join-Path $Stage 'driver.zip'),$false)
@@ -182,8 +178,7 @@ try {
   if ($DllSig.Status -ne 'Valid' -or !$DllSig.SignerCertificate -or $DllSig.SignerCertificate.Thumbprint -ne $Catalog.SignerCertificate.Thumbprint) {
     throw 'MttVDD.dll must carry a valid Authenticode signature matching the driver catalog signer.'
   }
-  # Verify WDK Inf2Cat catalog membership for MttVDD.inf and MttVDD.dll via Win32 wintrust.dll
-  # (PowerShell's Test-FileCatalog only supports New-FileCatalog .cat files, not Inf2Cat driver catalogs).
+  # Test-FileCatalog rejects WDK Inf2Cat driver catalogs, so verify catalog membership via Win32 wintrust.dll.
   if (!('TailAssistDriverCatalogVerifier' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
@@ -245,8 +240,7 @@ public static class TailAssistDriverCatalogVerifier {
   if ($Installed.Count -gt 0) {
     throw 'A Virtual Display Driver is already installed. Use its official manager to update it; TailConnect will not replace another driver installation.'
   }
-  # Windows requires publisher trust for this community-signed UMDF package.
-  # Trust only the verified leaf signer, never certificate roots/intermediates.
+  # PnP install requires the community-signed driver's leaf signer in LocalMachine\TrustedPublisher.
   $PublisherPath = 'Cert:\LocalMachine\TrustedPublisher\' + $Catalog.SignerCertificate.Thumbprint
   if (!(Test-Path -LiteralPath $PublisherPath)) {
     $PublisherFile = Join-Path $Stage 'approved-publisher.cer'
@@ -263,8 +257,7 @@ public static class TailAssistDriverCatalogVerifier {
   foreach ($Name in @('MttVDD.inf','MttVDD.cat','MttVDD.dll','vdd_settings.xml')) {
     [IO.File]::Copy((Join-Path $Driver $Name),(Join-Path $Package $Name),$false)
   }
-  # UMDF may create XML temp files and logs. Keep its writable settings separate
-  # from the signed driver binaries; LocalService cannot replace executable images.
+  # VirtualDisplayDriver runs as LocalService and writes temp XML/logs to VDDPATH, so separate it from signed binaries.
   if (Test-Path -LiteralPath $SettingsDir) {
     if ([IO.Directory]::Exists($SettingsDir)) { Protect-Folder $SettingsDir }
     Remove-DirectorySafely $SettingsDir

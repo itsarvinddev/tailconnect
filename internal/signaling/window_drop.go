@@ -19,20 +19,15 @@ import (
 const (
 	windowDropPasteDelay = 60 * time.Millisecond
 	windowDropMaxFiles   = 64
-	// hidKeyV is the USB HID usage for the V key.
-	hidKeyV = 25
+	usbHIDUsageKeyV      = 0x19
 )
 
-// windowDropState holds the window-drop dependencies. Unset hooks take their
-// platform defaults on first use, so tests can replace them beforehand.
 type windowDropState struct {
-	once    sync.Once
-	dropMu  sync.Mutex
-	limiter *windowdrop.RateLimiter
-	prober  windowdrop.Prober
-	// console reports an unlocked, ordinary desktop on the host console.
-	console func(context.Context) bool
-	// sharing reports that the host is sharing its own screen.
+	once     sync.Once
+	dropMu   sync.Mutex
+	limiter  *windowdrop.RateLimiter
+	prober   windowdrop.Prober
+	console  func(context.Context) bool
 	sharing  func() bool
 	pasteMod string
 	sleep    func(context.Context, time.Duration) error
@@ -52,7 +47,6 @@ func (s *Server) windowDropDeps() *windowDropState {
 				if !windowdrop.ConsoleUnlocked() {
 					return false
 				}
-				// Without the macOS console monitor the lock state is unknown.
 				if _, monitored := s.secureDesktop.(explicitControlController); runtime.GOOS == "darwin" && !monitored {
 					return false
 				}
@@ -84,9 +78,6 @@ func (s *Server) windowDropDeps() *windowDropState {
 	return d
 }
 
-// windowDropZoneEnabled reports whether this host can paste into windows at
-// all: the window and clipboard zones are enabled, files can be put on the
-// clipboard, and the platform can probe windows.
 func (s *Server) windowDropZoneEnabled() bool {
 	if s.files == nil || s.files.DestinationDirs().Window == "" {
 		return false
@@ -97,8 +88,6 @@ func (s *Server) windowDropZoneEnabled() bool {
 	return s.windowDropDeps().prober != nil
 }
 
-// windowDropAllowed requires an approved participant who holds input control
-// of the host's own shared screen, on an unlocked ordinary desktop.
 func (s *Server) windowDropAllowed(ctx context.Context, roomID, actor string) bool {
 	actor = canonicalActorID(actor)
 	if roomID == "" || actor == "" || actor == hostParticipantID {
@@ -228,8 +217,6 @@ func (s *Server) handleRoomWindowDrop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, protocol.WindowDropResponse{Pasted: n})
 }
 
-// pasteIntoWindow puts the staged files on the host clipboard, clicks once at
-// the drop point to focus the window there, and sends the paste shortcut.
 func (s *Server) pasteIntoWindow(ctx context.Context, roomID, actor string, req protocol.WindowDropRequest) (int, error) {
 	d := s.windowDropDeps()
 	d.dropMu.Lock()
@@ -259,19 +246,10 @@ func (s *Server) pasteIntoWindow(ctx context.Context, roomID, actor string, req 
 	if !ok {
 		return 0, errWindowDropStaging
 	}
-	// Staging and the window/console probes can block. Do not replace
-	// the clipboard on the authority of a grant that ended meanwhile.
 	if grant == nil || !s.windowDropAllowed(ctx, roomID, actor) || s.inputGuard.GrantDone(actor) != grant {
 		return 0, errWindowDropControl
 	}
-	// Mark BEFORE writing so the clipboard watcher never echoes these files.
-	for _, p := range paths {
-		s.markDeliveredClipboardPath(p)
-	}
-	writeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	err := writer.WriteFiles(writeCtx, paths)
-	cancel()
-	if err != nil {
+	if err := s.writeDeliveredClipboardFiles(ctx, writer, paths); err != nil {
 		return 0, err
 	}
 
@@ -295,11 +273,11 @@ func (s *Server) pasteIntoWindow(ctx context.Context, roomID, actor string, req 
 		return 0, errWindowDropControl
 	}
 	mods := []string{d.pasteMod}
-	if err := s.guardedInput.InjectForPeer(ctx, actor, protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: hidKeyV, Modifiers: mods}); err != nil {
+	if err := s.guardedInput.InjectForPeer(ctx, actor, protocol.InputEvent{Kind: protocol.InputKeyDown, HIDCode: usbHIDUsageKeyV, Modifiers: mods}); err != nil {
 		s.releaseWindowDropInput(ctx, actor)
 		return 0, err
 	}
-	if err := s.guardedInput.InjectForPeer(ctx, actor, protocol.InputEvent{Kind: protocol.InputKeyUp, HIDCode: hidKeyV, Modifiers: mods}); err != nil {
+	if err := s.guardedInput.InjectForPeer(ctx, actor, protocol.InputEvent{Kind: protocol.InputKeyUp, HIDCode: usbHIDUsageKeyV, Modifiers: mods}); err != nil {
 		s.releaseWindowDropInput(ctx, actor)
 		return 0, err
 	}

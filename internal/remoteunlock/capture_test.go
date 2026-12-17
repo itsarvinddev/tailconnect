@@ -148,7 +148,7 @@ func TestCaptureTransitionsPreserveGUIOptionsAndTuning(t *testing.T) {
 		t.Fatal("GUI permission probe was not forwarded")
 	}
 	base.mu.Lock()
-	base.running = false // Model an OS-terminated ScreenCaptureKit stream.
+	base.running = false
 	base.mu.Unlock()
 	if wrapped.IsRunning() {
 		t.Fatal("wrapper hid the failed GUI stream")
@@ -356,7 +356,7 @@ func TestVideoWaitsForAcknowledgedClear(t *testing.T) {
 	m := newTestManager(b)
 	defer m.Close()
 	lc := &orderedCapture{b: b}
-	m.lcSetter = lc
+	m.lockedCapture.setter = lc
 	base := &fakeCapturer{}
 	wrapped := m.WrapCapturer(base)
 	defer wrapped.Stop()
@@ -378,7 +378,7 @@ func TestVideoWaitsForAcknowledgedClear(t *testing.T) {
 		t.Fatal("failed clear did not stop video independently of input")
 	}
 	m.mu.Lock()
-	gen := m.lcGen
+	gen := m.lockedCapture.gen
 	m.mu.Unlock()
 	m.sendLockedCapture(t.Context(), gen)
 	send(capture.VideoFrame{})
@@ -391,7 +391,7 @@ func TestCaptureWindowBoundedByHelperExpiry(t *testing.T) {
 	m, _, lc := newFullManager(t)
 	m.mu.Lock()
 	m.expires = time.Now().Add(3 * time.Second)
-	gen := m.lcGen
+	gen := m.lockedCapture.gen
 	m.mu.Unlock()
 	m.sendLockedCapture(t.Context(), gen)
 	calls := lc.calls()

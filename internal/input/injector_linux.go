@@ -48,6 +48,21 @@ const (
 	uiSetRelBit     = 0x40045566
 	uiSetAbsBit     = 0x40045567
 	uiSetPropBit    = 0x4004556e
+
+	evKeyRelease int32 = 0
+	evKeyPress   int32 = 1
+	evKeyRepeat  int32 = 2
+
+	linuxInputEventSize    = 24
+	linuxInputEventTypeOff = 16
+	linuxInputEventCodeOff = 18
+	linuxInputEventValOff  = 20
+	linuxStackBatchCap     = 6
+
+	// UI_DEV_CREATE returns before
+	// udev and libinput finish attaching the new evdev node, so an immediate
+	// event write can be dropped without a short settle delay.
+	uinputDeviceAttachDelay = 120 * time.Millisecond
 )
 
 type uinputID struct {
@@ -97,11 +112,7 @@ func isLinuxModifierCode(code uint16) bool {
 	return false
 }
 
-// LinuxInjector creates separate on-demand pure-Go /dev/uinput virtual HID
-// devices for absolute pointer (INPUT_PROP_DIRECT) and keyboard so libinput
-// and Wayland compositors (GNOME/KDE) never conflate mouse clicks with keyboard
-// palm rejection, and tracks held keys/buttons for zero-stuck-input ReleaseAll
-// and Close teardown.
+// Linux uinput pointer (with INPUT_PROP_DIRECT) and keyboard must be separate virtual devices so libinput and Wayland compositors do not apply keyboard palm rejection to pointer clicks.
 type LinuxInjector struct {
 	mu             sync.Mutex
 	pointerFd      *os.File
@@ -114,7 +125,6 @@ type LinuxInjector struct {
 	lastWheelAt    time.Time
 }
 
-// NewPlatformInjector returns the Linux /dev/uinput HID injector.
 func NewPlatformInjector() Injector {
 	return &LinuxInjector{
 		pressedKeys:    make(map[uint16]struct{}),
@@ -125,7 +135,6 @@ func NewPlatformInjector() Injector {
 
 func (i *LinuxInjector) BackendName() string { return "linux-uinput" }
 
-// Probe checks whether /dev/uinput is accessible for virtual HID injection.
 func (i *LinuxInjector) Probe() (bool, string) {
 	i.mu.Lock()
 	alreadyOpen := i.pointerFd != nil || i.keyboardFd != nil
@@ -141,7 +150,6 @@ func (i *LinuxInjector) Probe() (bool, string) {
 	return true, ""
 }
 
-// Inject delivers a validated pointer or keyboard event through /dev/uinput.
 func (i *LinuxInjector) Inject(ctx context.Context, ev protocol.InputEvent) error {
 	if ev.Kind == protocol.InputReleaseAll {
 		return i.ReleaseAll(ctx)
@@ -168,16 +176,13 @@ func (i *LinuxInjector) Inject(ctx context.Context, ev protocol.InputEvent) erro
 			return err
 		}
 		btn := linuxButtonCode(ev.Button)
-		val := int32(0)
+		val := evKeyRelease
 		if ev.Pressed {
-			val = 1
+			val = evKeyPress
 			i.pressedButtons[btn] = struct{}{}
 		} else {
 			delete(i.pressedButtons, btn)
 		}
-		// Atomically position the cursor alongside the button event whenever
-		// coordinates are included so clicks never land at a stale position,
-		// batched into a single write(2) kernel syscall.
 		if ev.X > 0 || ev.Y > 0 {
 			return writeEvents(i.pointerFd,
 				rawInputEvent{evAbs, absX, clampCoord(ev.X)},
@@ -215,11 +220,12 @@ func (i *LinuxInjector) Inject(ctx context.Context, ev protocol.InputEvent) erro
 			if !isMod && len(ev.Modifiers) > 0 {
 				batch = append(batch, i.ensureSyntheticModifiersLocked(ev.Modifiers)...)
 			}
-			// Linux kernel evdev drops duplicate value=1 events for an already-held
-			// key; emit value=2 (repeat) so holding Backspace/Arrows works smoothly.
-			val := int32(1)
+			// The kernel drops duplicate key-press (value=1)
+			// events for an already-held key, so held non-modifier keys must emit
+			// autorepeat (value=2).
+			val := evKeyPress
 			if _, alreadyDown := i.pressedKeys[code]; alreadyDown && !isMod {
-				val = 2
+				val = evKeyRepeat
 			} else {
 				i.pressedKeys[code] = struct{}{}
 				delete(i.syntheticMods, code)
@@ -231,11 +237,10 @@ func (i *LinuxInjector) Inject(ctx context.Context, ev protocol.InputEvent) erro
 			return writeEvents(i.keyboardFd, batch...)
 		}
 
-		// InputKeyUp
 		delete(i.pressedKeys, code)
 		delete(i.syntheticMods, code)
 		batch := []rawInputEvent{
-			{evKey, code, 0},
+			{evKey, code, evKeyRelease},
 		}
 		if !isMod && len(i.syntheticMods) > 0 {
 			batch = append(batch, i.releaseSyntheticModifiersLocked(ev.Modifiers)...)
@@ -274,7 +279,7 @@ func (i *LinuxInjector) ensureSyntheticModifiersLocked(modifiers []string) []raw
 		if !hasL && !hasR {
 			i.pressedKeys[left] = struct{}{}
 			i.syntheticMods[left] = struct{}{}
-			out = append(out, rawInputEvent{evKey, left, 1})
+			out = append(out, rawInputEvent{evKey, left, evKeyPress})
 		}
 	}
 	pressIfMissing(wantCtrl, keyLeftCtrl, keyRightCtrl)
@@ -295,14 +300,12 @@ func (i *LinuxInjector) releaseSyntheticModifiersLocked(stillWanted []string) []
 		if !keep {
 			delete(i.syntheticMods, modCode)
 			delete(i.pressedKeys, modCode)
-			out = append(out, rawInputEvent{evKey, modCode, 0})
+			out = append(out, rawInputEvent{evKey, modCode, evKeyRelease})
 		}
 	}
 	return out
 }
 
-// ReleaseAll synthesizes key-up and button-up events for every mouse button and
-// held keyboard key so PanicRevoke or disconnect never leaves stuck inputs.
 func (i *LinuxInjector) ReleaseAll(_ context.Context) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -313,19 +316,17 @@ func (i *LinuxInjector) ReleaseAll(_ context.Context) error {
 func (i *LinuxInjector) releaseAllLocked() {
 	if i.keyboardFd != nil {
 		for code := range i.pressedKeys {
-			_ = writeEvent(i.keyboardFd, evKey, code, 0)
+			_ = writeEvent(i.keyboardFd, evKey, code, evKeyRelease)
 		}
 		_ = writeEvent(i.keyboardFd, evSyn, synReport, 0)
 	}
 	if i.pointerFd != nil {
-		// Unconditionally release all mouse buttons in one atomic write so a lost
-		// pointerup packet can never leave a virtual mouse button latched.
 		_ = writeEvents(i.pointerFd,
-			rawInputEvent{evKey, btnLeft, 0},
-			rawInputEvent{evKey, btnRight, 0},
-			rawInputEvent{evKey, btnMiddle, 0},
-			rawInputEvent{evKey, btnSide, 0},
-			rawInputEvent{evKey, btnExtra, 0},
+			rawInputEvent{evKey, btnLeft, evKeyRelease},
+			rawInputEvent{evKey, btnRight, evKeyRelease},
+			rawInputEvent{evKey, btnMiddle, evKeyRelease},
+			rawInputEvent{evKey, btnSide, evKeyRelease},
+			rawInputEvent{evKey, btnExtra, evKeyRelease},
 			rawInputEvent{evSyn, synReport, 0},
 		)
 	}
@@ -336,8 +337,6 @@ func (i *LinuxInjector) releaseAllLocked() {
 	i.wheelAccumY = 0
 }
 
-// Close releases all held inputs and destroys any open virtual uinput devices
-// cleanly so zero virtual HID devices linger when remote control is inactive.
 func (i *LinuxInjector) Close() error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -422,14 +421,10 @@ func (i *LinuxInjector) ensurePointerLocked() error {
 		_ = f.Close()
 		return fmt.Errorf("uinput pointer UI_DEV_CREATE: %w", err)
 	}
-	// Give udev/libinput/Wayland compositor a brief moment to attach the new
-	// virtual pointer device before the first click event is delivered.
-	time.Sleep(120 * time.Millisecond)
+	time.Sleep(uinputDeviceAttachDelay)
 
 	i.pointerFd = f
-	// Pre-warm the virtual keyboard device alongside the pointer so udev/libinput
-	// attaches it before the user types their very first keystroke (zero dropped
-	// initial characters or shortcuts).
+	// Create the Linux uinput virtual keyboard alongside the pointer so udev/libinput binds it before the first keystroke arrives.
 	_ = i.ensureKeyboardLocked()
 	return nil
 }
@@ -466,7 +461,7 @@ func (i *LinuxInjector) ensureKeyboardLocked() error {
 		_ = f.Close()
 		return fmt.Errorf("uinput keyboard UI_DEV_CREATE: %w", err)
 	}
-	time.Sleep(120 * time.Millisecond)
+	time.Sleep(uinputDeviceAttachDelay)
 
 	i.keyboardFd = f
 	return nil
@@ -478,25 +473,22 @@ type rawInputEvent struct {
 	value  int32
 }
 
-// writeEvents batches up to 6 Linux input_event structs (24 bytes each on
-// 64-bit Linux) into a single stack-allocated buffer and issues one atomic
-// write(2) syscall to /dev/uinput, cutting kernel context switches by 66-75%.
 func writeEvents(f *os.File, events ...rawInputEvent) error {
 	if len(events) == 0 {
 		return nil
 	}
-	var stackBuf [6 * 24]byte
+	var stackBuf [linuxStackBatchCap * linuxInputEventSize]byte
 	var buf []byte
-	if len(events) <= 6 {
-		buf = stackBuf[:len(events)*24]
+	if len(events) <= linuxStackBatchCap {
+		buf = stackBuf[:len(events)*linuxInputEventSize]
 	} else {
-		buf = make([]byte, len(events)*24)
+		buf = make([]byte, len(events)*linuxInputEventSize)
 	}
 	for idx, ev := range events {
-		off := idx * 24
-		binary.LittleEndian.PutUint16(buf[off+16:off+18], ev.evType)
-		binary.LittleEndian.PutUint16(buf[off+18:off+20], ev.code)
-		binary.LittleEndian.PutUint32(buf[off+20:off+24], uint32(ev.value))
+		off := idx * linuxInputEventSize
+		binary.LittleEndian.PutUint16(buf[off+linuxInputEventTypeOff:off+linuxInputEventCodeOff], ev.evType)
+		binary.LittleEndian.PutUint16(buf[off+linuxInputEventCodeOff:off+linuxInputEventValOff], ev.code)
+		binary.LittleEndian.PutUint32(buf[off+linuxInputEventValOff:off+linuxInputEventSize], uint32(ev.value))
 	}
 	_, err := f.Write(buf)
 	return err
@@ -548,10 +540,6 @@ func linuxButtonCode(btn protocol.MouseButton) uint16 {
 }
 
 const (
-	// linuxWheelNotchUnits is the Linux kernel REL_WHEEL_HI_RES value for one
-	// standard mouse-wheel detent (120 units == 1 REL_WHEEL tick). Mapping 1 CSS
-	// pixel ~= 1.0 hi-res unit keeps MacBook trackpad swipes 1:1 smooth instead
-	// of magnifying every 2px trackpad event into a full 120-unit wheel notch.
 	linuxWheelNotchUnits = 120.0
 	linuxWheelIdleReset  = 350 * time.Millisecond
 )
@@ -567,7 +555,7 @@ func (i *LinuxInjector) buildWheelEventsLocked(deltaX, deltaY float64, now time.
 	n := 0
 
 	if deltaY != 0 {
-		// Linux evdev REL_WHEEL(+)/REL_WHEEL_HI_RES(+) scrolls UP; browser deltaY(+) scrolls DOWN.
+		// Linux evdev REL_WHEEL(+) scrolls up whereas browser WheelEvent deltaY(+) scrolls down.
 		hiResY := int32(math.Round(-deltaY))
 		if hiResY == 0 {
 			if deltaY > 0 {

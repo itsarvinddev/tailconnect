@@ -1,204 +1,449 @@
 package input
 
-// USB HID Usage Page 0x07 (Keyboard/Keypad) -> Linux evdev KEY_* codes
-// (from <linux/input-event-codes.h>).
+const (
+	hidKeyA             uint16 = 4
+	hidKeyB             uint16 = 5
+	hidKeyC             uint16 = 6
+	hidKeyD             uint16 = 7
+	hidKeyE             uint16 = 8
+	hidKeyF             uint16 = 9
+	hidKeyG             uint16 = 10
+	hidKeyH             uint16 = 11
+	hidKeyI             uint16 = 12
+	hidKeyJ             uint16 = 13
+	hidKeyK             uint16 = 14
+	hidKeyL             uint16 = 15
+	hidKeyM             uint16 = 16
+	hidKeyN             uint16 = 17
+	hidKeyO             uint16 = 18
+	hidKeyP             uint16 = 19
+	hidKeyQ             uint16 = 20
+	hidKeyR             uint16 = 21
+	hidKeyS             uint16 = 22
+	hidKeyT             uint16 = 23
+	hidKeyU             uint16 = 24
+	hidKeyV             uint16 = 25
+	hidKeyW             uint16 = 26
+	hidKeyX             uint16 = 27
+	hidKeyY             uint16 = 28
+	hidKeyZ             uint16 = 29
+	hidKey1             uint16 = 30
+	hidKey2             uint16 = 31
+	hidKey3             uint16 = 32
+	hidKey4             uint16 = 33
+	hidKey5             uint16 = 34
+	hidKey6             uint16 = 35
+	hidKey7             uint16 = 36
+	hidKey8             uint16 = 37
+	hidKey9             uint16 = 38
+	hidKey0             uint16 = 39
+	hidKeyEnter         uint16 = 40
+	hidKeyEscape        uint16 = 41
+	hidKeyBackspace     uint16 = 42
+	hidKeyTab           uint16 = 43
+	hidKeySpace         uint16 = 44
+	hidKeyMinus         uint16 = 45
+	hidKeyEqual         uint16 = 46
+	hidKeyLeftBrace     uint16 = 47
+	hidKeyRightBrace    uint16 = 48
+	hidKeyBackslash     uint16 = 49
+	hidKeyNonUSHash     uint16 = 50
+	hidKeySemicolon     uint16 = 51
+	hidKeyApostrophe    uint16 = 52
+	hidKeyGrave         uint16 = 53
+	hidKeyComma         uint16 = 54
+	hidKeyDot           uint16 = 55
+	hidKeySlash         uint16 = 56
+	hidKeyCapsLock      uint16 = 57
+	hidKeyF1            uint16 = 58
+	hidKeyF2            uint16 = 59
+	hidKeyF3            uint16 = 60
+	hidKeyF4            uint16 = 61
+	hidKeyF5            uint16 = 62
+	hidKeyF6            uint16 = 63
+	hidKeyF7            uint16 = 64
+	hidKeyF8            uint16 = 65
+	hidKeyF9            uint16 = 66
+	hidKeyF10           uint16 = 67
+	hidKeyF11           uint16 = 68
+	hidKeyF12           uint16 = 69
+	hidKeyPrintScreen   uint16 = 70
+	hidKeyScrollLock    uint16 = 71
+	hidKeyPause         uint16 = 72
+	hidKeyInsert        uint16 = 73
+	hidKeyHome          uint16 = 74
+	hidKeyPageUp        uint16 = 75
+	hidKeyDelete        uint16 = 76
+	hidKeyEnd           uint16 = 77
+	hidKeyPageDown      uint16 = 78
+	hidKeyRight         uint16 = 79
+	hidKeyLeft          uint16 = 80
+	hidKeyDown          uint16 = 81
+	hidKeyUp            uint16 = 82
+	hidKeyNumLock       uint16 = 83
+	hidKeyKPSlash       uint16 = 84
+	hidKeyKPAsterisk    uint16 = 85
+	hidKeyKPMinus       uint16 = 86
+	hidKeyKPPlus        uint16 = 87
+	hidKeyKPEnter       uint16 = 88
+	hidKeyKP1           uint16 = 89
+	hidKeyKP2           uint16 = 90
+	hidKeyKP3           uint16 = 91
+	hidKeyKP4           uint16 = 92
+	hidKeyKP5           uint16 = 93
+	hidKeyKP6           uint16 = 94
+	hidKeyKP7           uint16 = 95
+	hidKeyKP8           uint16 = 96
+	hidKeyKP9           uint16 = 97
+	hidKeyKP0           uint16 = 98
+	hidKeyKPDot         uint16 = 99
+	hidKeyIntlBackslash uint16 = 100
+	hidKeyContextMenu   uint16 = 101
+	hidKeyIntlRo        uint16 = 135
+	hidKeyIntlYen       uint16 = 137
+	hidKeyLeftCtrl      uint16 = 224
+	hidKeyLeftShift     uint16 = 225
+	hidKeyLeftAlt       uint16 = 226
+	hidKeyLeftMeta      uint16 = 227
+	hidKeyRightCtrl     uint16 = 228
+	hidKeyRightShift    uint16 = 229
+	hidKeyRightAlt      uint16 = 230
+	hidKeyRightMeta     uint16 = 231
+)
+
 var hidToLinuxEvdev = map[uint16]uint16{
-	4: 30, 5: 48, 6: 46, 7: 32, 8: 18, 9: 33, 10: 34, 11: 35, 12: 23, 13: 36, // A-J
-	14: 37, 15: 38, 16: 50, 17: 49, 18: 24, 19: 25, 20: 16, 21: 19, 22: 31, 23: 20, // K-T
-	24: 22, 25: 47, 26: 17, 27: 45, 28: 21, 29: 44, // U-Z
-	30: 2, 31: 3, 32: 4, 33: 5, 34: 6, 35: 7, 36: 8, 37: 9, 38: 10, 39: 11, // 1-0
-	40: 28,                                                                                         // Enter
-	41: 1,                                                                                          // Escape
-	42: 14,                                                                                         // Backspace
-	43: 15,                                                                                         // Tab
-	44: 57,                                                                                         // Space
-	45: 12,                                                                                         // Minus
-	46: 13,                                                                                         // Equal
-	47: 26,                                                                                         // LeftBrace
-	48: 27,                                                                                         // RightBrace
-	49: 43,                                                                                         // Backslash
-	51: 39,                                                                                         // Semicolon
-	52: 40,                                                                                         // Apostrophe
-	53: 41,                                                                                         // Grave
-	54: 51,                                                                                         // Comma
-	55: 52,                                                                                         // Dot
-	56: 53,                                                                                         // Slash
-	57: 58,                                                                                         // CapsLock
-	58: 59, 59: 60, 60: 61, 61: 62, 62: 63, 63: 64, 64: 65, 65: 66, 66: 67, 67: 68, 68: 87, 69: 88, // F1-F12
-	70: 99,                                                                         // PrintScreen (KEY_SYSRQ)
-	71: 70,                                                                         // ScrollLock
-	72: 119,                                                                        // Pause
-	73: 110,                                                                        // Insert
-	74: 102,                                                                        // Home
-	75: 104,                                                                        // PageUp
-	76: 111,                                                                        // Delete
-	77: 107,                                                                        // End
-	78: 109,                                                                        // PageDown
-	79: 106,                                                                        // Right
-	80: 105,                                                                        // Left
-	81: 108,                                                                        // Down
-	82: 103,                                                                        // Up
-	83: 69,                                                                         // NumLock
-	84: 98,                                                                         // KP Slash
-	85: 55,                                                                         // KP Asterisk
-	86: 74,                                                                         // KP Minus
-	87: 78,                                                                         // KP Plus
-	88: 96,                                                                         // KP Enter
-	89: 79, 90: 80, 91: 81, 92: 75, 93: 76, 94: 77, 95: 71, 96: 72, 97: 73, 98: 82, // KP 1-0
-	99:  83,  // KP Dot
-	100: 86,  // IntlBackslash (KEY_102ND)
-	101: 127, // ContextMenu (KEY_COMPOSE)
-	224: 29,  // LeftCtrl
-	225: 42,  // LeftShift
-	226: 56,  // LeftAlt
-	227: 125, // LeftMeta
-	228: 97,  // RightCtrl
-	229: 54,  // RightShift
-	230: 100, // RightAlt
-	231: 126, // RightMeta
+	hidKeyA: 30, hidKeyB: 48, hidKeyC: 46, hidKeyD: 32, hidKeyE: 18,
+	hidKeyF: 33, hidKeyG: 34, hidKeyH: 35, hidKeyI: 23, hidKeyJ: 36,
+	hidKeyK: 37, hidKeyL: 38, hidKeyM: 50, hidKeyN: 49, hidKeyO: 24,
+	hidKeyP: 25, hidKeyQ: 16, hidKeyR: 19, hidKeyS: 31, hidKeyT: 20,
+	hidKeyU: 22, hidKeyV: 47, hidKeyW: 17, hidKeyX: 45, hidKeyY: 21,
+	hidKeyZ: 44,
+	hidKey1: 2, hidKey2: 3, hidKey3: 4, hidKey4: 5, hidKey5: 6,
+	hidKey6: 7, hidKey7: 8, hidKey8: 9, hidKey9: 10, hidKey0: 11,
+	hidKeyEnter:         28,
+	hidKeyEscape:        1,
+	hidKeyBackspace:     14,
+	hidKeyTab:           15,
+	hidKeySpace:         57,
+	hidKeyMinus:         12,
+	hidKeyEqual:         13,
+	hidKeyLeftBrace:     26,
+	hidKeyRightBrace:    27,
+	hidKeyBackslash:     43,
+	hidKeySemicolon:     39,
+	hidKeyApostrophe:    40,
+	hidKeyGrave:         41,
+	hidKeyComma:         51,
+	hidKeyDot:           52,
+	hidKeySlash:         53,
+	hidKeyCapsLock:      58,
+	hidKeyF1:            59,
+	hidKeyF2:            60,
+	hidKeyF3:            61,
+	hidKeyF4:            62,
+	hidKeyF5:            63,
+	hidKeyF6:            64,
+	hidKeyF7:            65,
+	hidKeyF8:            66,
+	hidKeyF9:            67,
+	hidKeyF10:           68,
+	hidKeyF11:           87,
+	hidKeyF12:           88,
+	hidKeyPrintScreen:   99,
+	hidKeyScrollLock:    70,
+	hidKeyPause:         119,
+	hidKeyInsert:        110,
+	hidKeyHome:          102,
+	hidKeyPageUp:        104,
+	hidKeyDelete:        111,
+	hidKeyEnd:           107,
+	hidKeyPageDown:      109,
+	hidKeyRight:         106,
+	hidKeyLeft:          105,
+	hidKeyDown:          108,
+	hidKeyUp:            103,
+	hidKeyNumLock:       69,
+	hidKeyKPSlash:       98,
+	hidKeyKPAsterisk:    55,
+	hidKeyKPMinus:       74,
+	hidKeyKPPlus:        78,
+	hidKeyKPEnter:       96,
+	hidKeyKP1:           79,
+	hidKeyKP2:           80,
+	hidKeyKP3:           81,
+	hidKeyKP4:           75,
+	hidKeyKP5:           76,
+	hidKeyKP6:           77,
+	hidKeyKP7:           71,
+	hidKeyKP8:           72,
+	hidKeyKP9:           73,
+	hidKeyKP0:           82,
+	hidKeyKPDot:         83,
+	hidKeyIntlBackslash: 86,
+	hidKeyContextMenu:   127,
+	hidKeyLeftCtrl:      29,
+	hidKeyLeftShift:     42,
+	hidKeyLeftAlt:       56,
+	hidKeyLeftMeta:      125,
+	hidKeyRightCtrl:     97,
+	hidKeyRightShift:    54,
+	hidKeyRightAlt:      100,
+	hidKeyRightMeta:     126,
 }
 
-// USB HID Usage Page 0x07 -> Windows Virtual-Key (VK_*) codes.
 var hidToWindowsVK = map[uint16]uint16{
-	4: 0x41, 5: 0x42, 6: 0x43, 7: 0x44, 8: 0x45, 9: 0x46, 10: 0x47, 11: 0x48, 12: 0x49, 13: 0x4A,
-	14: 0x4B, 15: 0x4C, 16: 0x4D, 17: 0x4E, 18: 0x4F, 19: 0x50, 20: 0x51, 21: 0x52, 22: 0x53, 23: 0x54,
-	24: 0x55, 25: 0x56, 26: 0x57, 27: 0x58, 28: 0x59, 29: 0x5A,
-	30: 0x31, 31: 0x32, 32: 0x33, 33: 0x34, 34: 0x35, 35: 0x36, 36: 0x37, 37: 0x38, 38: 0x39, 39: 0x30,
-	40: 0x0D, 41: 0x1B, 42: 0x08, 43: 0x09, 44: 0x20,
-	45: 0xBD, 46: 0xBB, 47: 0xDB, 48: 0xDD, 49: 0xDC,
-	51: 0xBA, 52: 0xDE, 53: 0xC0, 54: 0xBC, 55: 0xBE, 56: 0xBF, 57: 0x14,
-	58: 0x70, 59: 0x71, 60: 0x72, 61: 0x73, 62: 0x74, 63: 0x75, 64: 0x76, 65: 0x77, 66: 0x78, 67: 0x79, 68: 0x7A, 69: 0x7B,
-	70: 0x2C, 71: 0x91, 72: 0x13,
-	73: 0x2D, 74: 0x24, 75: 0x21, 76: 0x2E, 77: 0x23, 78: 0x22,
-	79: 0x27, 80: 0x25, 81: 0x28, 82: 0x26,
-	83: 0x90, 84: 0x6F, 85: 0x6A, 86: 0x6D, 87: 0x6B, 88: 0x0D,
-	89: 0x61, 90: 0x62, 91: 0x63, 92: 0x64, 93: 0x65, 94: 0x66, 95: 0x67, 96: 0x68, 97: 0x69, 98: 0x60,
-	99: 0x6E, 100: 0xE2, 101: 0x5D,
-	224: 0xA2, 225: 0xA0, 226: 0xA4, 227: 0x5B,
-	228: 0xA3, 229: 0xA1, 230: 0xA5, 231: 0x5C,
+	hidKeyA: 0x41, hidKeyB: 0x42, hidKeyC: 0x43, hidKeyD: 0x44, hidKeyE: 0x45,
+	hidKeyF: 0x46, hidKeyG: 0x47, hidKeyH: 0x48, hidKeyI: 0x49, hidKeyJ: 0x4A,
+	hidKeyK: 0x4B, hidKeyL: 0x4C, hidKeyM: 0x4D, hidKeyN: 0x4E, hidKeyO: 0x4F,
+	hidKeyP: 0x50, hidKeyQ: 0x51, hidKeyR: 0x52, hidKeyS: 0x53, hidKeyT: 0x54,
+	hidKeyU: 0x55, hidKeyV: 0x56, hidKeyW: 0x57, hidKeyX: 0x58, hidKeyY: 0x59,
+	hidKeyZ: 0x5A,
+	hidKey1: 0x31, hidKey2: 0x32, hidKey3: 0x33, hidKey4: 0x34, hidKey5: 0x35,
+	hidKey6: 0x36, hidKey7: 0x37, hidKey8: 0x38, hidKey9: 0x39, hidKey0: 0x30,
+	hidKeyEnter:         0x0D,
+	hidKeyEscape:        0x1B,
+	hidKeyBackspace:     0x08,
+	hidKeyTab:           0x09,
+	hidKeySpace:         0x20,
+	hidKeyMinus:         0xBD,
+	hidKeyEqual:         0xBB,
+	hidKeyLeftBrace:     0xDB,
+	hidKeyRightBrace:    0xDD,
+	hidKeyBackslash:     0xDC,
+	hidKeySemicolon:     0xBA,
+	hidKeyApostrophe:    0xDE,
+	hidKeyGrave:         0xC0,
+	hidKeyComma:         0xBC,
+	hidKeyDot:           0xBE,
+	hidKeySlash:         0xBF,
+	hidKeyCapsLock:      0x14,
+	hidKeyF1:            0x70,
+	hidKeyF2:            0x71,
+	hidKeyF3:            0x72,
+	hidKeyF4:            0x73,
+	hidKeyF5:            0x74,
+	hidKeyF6:            0x75,
+	hidKeyF7:            0x76,
+	hidKeyF8:            0x77,
+	hidKeyF9:            0x78,
+	hidKeyF10:           0x79,
+	hidKeyF11:           0x7A,
+	hidKeyF12:           0x7B,
+	hidKeyPrintScreen:   0x2C,
+	hidKeyScrollLock:    0x91,
+	hidKeyPause:         0x13,
+	hidKeyInsert:        0x2D,
+	hidKeyHome:          0x24,
+	hidKeyPageUp:        0x21,
+	hidKeyDelete:        0x2E,
+	hidKeyEnd:           0x23,
+	hidKeyPageDown:      0x22,
+	hidKeyRight:         0x27,
+	hidKeyLeft:          0x25,
+	hidKeyDown:          0x28,
+	hidKeyUp:            0x26,
+	hidKeyNumLock:       0x90,
+	hidKeyKPSlash:       0x6F,
+	hidKeyKPAsterisk:    0x6A,
+	hidKeyKPMinus:       0x6D,
+	hidKeyKPPlus:        0x6B,
+	hidKeyKPEnter:       0x0D,
+	hidKeyKP1:           0x61,
+	hidKeyKP2:           0x62,
+	hidKeyKP3:           0x63,
+	hidKeyKP4:           0x64,
+	hidKeyKP5:           0x65,
+	hidKeyKP6:           0x66,
+	hidKeyKP7:           0x67,
+	hidKeyKP8:           0x68,
+	hidKeyKP9:           0x69,
+	hidKeyKP0:           0x60,
+	hidKeyKPDot:         0x6E,
+	hidKeyIntlBackslash: 0xE2,
+	hidKeyContextMenu:   0x5D,
+	hidKeyLeftCtrl:      0xA2,
+	hidKeyLeftShift:     0xA0,
+	hidKeyLeftAlt:       0xA4,
+	hidKeyLeftMeta:      0x5B,
+	hidKeyRightCtrl:     0xA3,
+	hidKeyRightShift:    0xA1,
+	hidKeyRightAlt:      0xA5,
+	hidKeyRightMeta:     0x5C,
 }
 
-// USB HID Usage Page 0x07 -> macOS HIToolbox CGKeyCode (kVK_*) codes.
 var hidToDarwinKeyCode = map[uint16]uint16{
-	4: 0x00, 5: 0x0B, 6: 0x08, 7: 0x02, 8: 0x0E, 9: 0x03, 10: 0x05, 11: 0x04, 12: 0x22, 13: 0x26,
-	14: 0x28, 15: 0x25, 16: 0x2E, 17: 0x2D, 18: 0x1F, 19: 0x23, 20: 0x0C, 21: 0x0F, 22: 0x01, 23: 0x11,
-	24: 0x20, 25: 0x09, 26: 0x0D, 27: 0x07, 28: 0x10, 29: 0x06,
-	30: 0x12, 31: 0x13, 32: 0x14, 33: 0x15, 34: 0x17, 35: 0x16, 36: 0x1A, 37: 0x1C, 38: 0x19, 39: 0x1D,
-	40: 0x24, 41: 0x35, 42: 0x33, 43: 0x30, 44: 0x31,
-	45: 0x1B, 46: 0x18, 47: 0x21, 48: 0x1E, 49: 0x2A,
-	51: 0x29, 52: 0x27, 53: 0x32, 54: 0x2B, 55: 0x2F, 56: 0x2C, 57: 0x39,
-	58: 0x7A, 59: 0x78, 60: 0x63, 61: 0x76, 62: 0x60, 63: 0x61, 64: 0x62, 65: 0x64, 66: 0x65, 67: 0x6D, 68: 0x67, 69: 0x6F,
-	74: 0x73, 75: 0x74, 76: 0x75, 77: 0x77, 78: 0x79,
-	79: 0x7C, 80: 0x7B, 81: 0x7D, 82: 0x7E,
-	84: 0x4B, 85: 0x43, 86: 0x4E, 87: 0x45, 88: 0x4C,
-	89: 0x53, 90: 0x54, 91: 0x55, 92: 0x56, 93: 0x57, 94: 0x58, 95: 0x59, 96: 0x5B, 97: 0x5C, 98: 0x52,
-	99: 0x41, 100: 0x0A,
-	224: 0x3B, 225: 0x38, 226: 0x3A, 227: 0x37,
-	228: 0x3E, 229: 0x3C, 230: 0x3D, 231: 0x36,
+	hidKeyA: 0x00, hidKeyB: 0x0B, hidKeyC: 0x08, hidKeyD: 0x02, hidKeyE: 0x0E,
+	hidKeyF: 0x03, hidKeyG: 0x05, hidKeyH: 0x04, hidKeyI: 0x22, hidKeyJ: 0x26,
+	hidKeyK: 0x28, hidKeyL: 0x25, hidKeyM: 0x2E, hidKeyN: 0x2D, hidKeyO: 0x1F,
+	hidKeyP: 0x23, hidKeyQ: 0x0C, hidKeyR: 0x0F, hidKeyS: 0x01, hidKeyT: 0x11,
+	hidKeyU: 0x20, hidKeyV: 0x09, hidKeyW: 0x0D, hidKeyX: 0x07, hidKeyY: 0x10,
+	hidKeyZ: 0x06,
+	hidKey1: 0x12, hidKey2: 0x13, hidKey3: 0x14, hidKey4: 0x15, hidKey5: 0x17,
+	hidKey6: 0x16, hidKey7: 0x1A, hidKey8: 0x1C, hidKey9: 0x19, hidKey0: 0x1D,
+	hidKeyEnter:         0x24,
+	hidKeyEscape:        0x35,
+	hidKeyBackspace:     0x33,
+	hidKeyTab:           0x30,
+	hidKeySpace:         0x31,
+	hidKeyMinus:         0x1B,
+	hidKeyEqual:         0x18,
+	hidKeyLeftBrace:     0x21,
+	hidKeyRightBrace:    0x1E,
+	hidKeyBackslash:     0x2A,
+	hidKeySemicolon:     0x29,
+	hidKeyApostrophe:    0x27,
+	hidKeyGrave:         0x32,
+	hidKeyComma:         0x2B,
+	hidKeyDot:           0x2F,
+	hidKeySlash:         0x2C,
+	hidKeyCapsLock:      0x39,
+	hidKeyF1:            0x7A,
+	hidKeyF2:            0x78,
+	hidKeyF3:            0x63,
+	hidKeyF4:            0x76,
+	hidKeyF5:            0x60,
+	hidKeyF6:            0x61,
+	hidKeyF7:            0x62,
+	hidKeyF8:            0x64,
+	hidKeyF9:            0x65,
+	hidKeyF10:           0x6D,
+	hidKeyF11:           0x67,
+	hidKeyF12:           0x6F,
+	hidKeyHome:          0x73,
+	hidKeyPageUp:        0x74,
+	hidKeyDelete:        0x75,
+	hidKeyEnd:           0x77,
+	hidKeyPageDown:      0x79,
+	hidKeyRight:         0x7C,
+	hidKeyLeft:          0x7B,
+	hidKeyDown:          0x7D,
+	hidKeyUp:            0x7E,
+	hidKeyKPSlash:       0x4B,
+	hidKeyKPAsterisk:    0x43,
+	hidKeyKPMinus:       0x4E,
+	hidKeyKPPlus:        0x45,
+	hidKeyKPEnter:       0x4C,
+	hidKeyKP1:           0x53,
+	hidKeyKP2:           0x54,
+	hidKeyKP3:           0x55,
+	hidKeyKP4:           0x56,
+	hidKeyKP5:           0x57,
+	hidKeyKP6:           0x58,
+	hidKeyKP7:           0x59,
+	hidKeyKP8:           0x5B,
+	hidKeyKP9:           0x5C,
+	hidKeyKP0:           0x52,
+	hidKeyKPDot:         0x41,
+	hidKeyIntlBackslash: 0x0A,
+	hidKeyLeftCtrl:      0x3B,
+	hidKeyLeftShift:     0x38,
+	hidKeyLeftAlt:       0x3A,
+	hidKeyLeftMeta:      0x37,
+	hidKeyRightCtrl:     0x3E,
+	hidKeyRightShift:    0x3C,
+	hidKeyRightAlt:      0x3D,
+	hidKeyRightMeta:     0x36,
 }
 
-// WindowsSet1Scan describes a PS/2 Set-1 hardware scan code and whether the
-// Win32 SendInput KEYEVENTF_EXTENDEDKEY (0xE0 prefix) flag is required.
 type WindowsSet1Scan struct {
 	Scan     uint16
 	Extended bool
 }
 
-// USB HID Usage Page 0x07 -> PS/2 Set-1 hardware make codes for Win32 SendInput
-// KEYEVENTF_SCANCODE. Sending hardware scan codes lets Windows translate keys
-// through the host's active keyboard layout (AZERTY, QWERTZ, Dvorak, JIS, etc.)
-// instead of forcing US-QWERTY virtual keys.
-//
-// Pause (HID 72, E1 1D 45) is intentionally omitted so injector_windows falls
-// back to VK_PAUSE (0x13).
+// Win32 KEYEVENTF_SCANCODE routes via the active layout; NumLock requires KEYEVENTF_EXTENDEDKEY (E0 45),
+// and Pause (E1 1D 45) is omitted because it has no single-word scan code and falls back to VK_PAUSE.
 var hidToWindowsSet1Scan = map[uint16]WindowsSet1Scan{
-	// A-Z
-	4: {0x1E, false}, 5: {0x30, false}, 6: {0x2E, false}, 7: {0x20, false}, 8: {0x12, false},
-	9: {0x21, false}, 10: {0x22, false}, 11: {0x23, false}, 12: {0x17, false}, 13: {0x24, false},
-	14: {0x25, false}, 15: {0x26, false}, 16: {0x32, false}, 17: {0x31, false}, 18: {0x18, false},
-	19: {0x19, false}, 20: {0x10, false}, 21: {0x13, false}, 22: {0x1F, false}, 23: {0x14, false},
-	24: {0x16, false}, 25: {0x2F, false}, 26: {0x11, false}, 27: {0x2D, false}, 28: {0x15, false},
-	29: {0x2C, false},
-	// 1-0
-	30: {0x02, false}, 31: {0x03, false}, 32: {0x04, false}, 33: {0x05, false}, 34: {0x06, false},
-	35: {0x07, false}, 36: {0x08, false}, 37: {0x09, false}, 38: {0x0A, false}, 39: {0x0B, false},
-	// Control & punctuation
-	40: {0x1C, false}, // Enter
-	41: {0x01, false}, // Escape
-	42: {0x0E, false}, // Backspace
-	43: {0x0F, false}, // Tab
-	44: {0x39, false}, // Space
-	45: {0x0C, false}, // Minus
-	46: {0x0D, false}, // Equal
-	47: {0x1A, false}, // LeftBrace
-	48: {0x1B, false}, // RightBrace
-	49: {0x2B, false}, // Backslash
-	50: {0x2B, false}, // NonUSHash (ISO physical key shares 0x2B)
-	51: {0x27, false}, // Semicolon
-	52: {0x28, false}, // Apostrophe
-	53: {0x29, false}, // Grave
-	54: {0x33, false}, // Comma
-	55: {0x34, false}, // Dot
-	56: {0x35, false}, // Slash
-	57: {0x3A, false}, // CapsLock
-	// F1-F12
-	58: {0x3B, false}, 59: {0x3C, false}, 60: {0x3D, false}, 61: {0x3E, false},
-	62: {0x3F, false}, 63: {0x40, false}, 64: {0x41, false}, 65: {0x42, false},
-	66: {0x43, false}, 67: {0x44, false}, 68: {0x57, false}, 69: {0x58, false},
-	// System & navigation
-	70: {0x37, true},  // PrintScreen (E0 37)
-	71: {0x46, false}, // ScrollLock
-	73: {0x52, true},  // Insert
-	74: {0x47, true},  // Home
-	75: {0x49, true},  // PageUp
-	76: {0x53, true},  // Delete
-	77: {0x4F, true},  // End
-	78: {0x51, true},  // PageDown
-	79: {0x4D, true},  // Right
-	80: {0x4B, true},  // Left
-	81: {0x50, true},  // Down
-	82: {0x48, true},  // Up
-	// Numeric keypad
-	83: {0x45, true},  // NumLock (E0 45 in Win32 SendInput)
-	84: {0x35, true},  // KP Slash
-	85: {0x37, false}, // KP Asterisk
-	86: {0x4A, false}, // KP Minus
-	87: {0x4E, false}, // KP Plus
-	88: {0x1C, true},  // KP Enter
-	89: {0x4F, false}, 90: {0x50, false}, 91: {0x51, false},
-	92: {0x4B, false}, 93: {0x4C, false}, 94: {0x4D, false},
-	95: {0x47, false}, 96: {0x48, false}, 97: {0x49, false},
-	98: {0x52, false}, 99: {0x53, false}, // KP 0, KP Dot
-	// International & menu keys
-	100: {0x56, false}, // IntlBackslash (ISO 102nd key)
-	101: {0x5D, true},  // ContextMenu
-	135: {0x73, false}, // IntlRo (JIS/ABNT2)
-	137: {0x7D, false}, // IntlYen (JIS)
-	// Modifiers
-	224: {0x1D, false}, // LeftCtrl
-	225: {0x2A, false}, // LeftShift
-	226: {0x38, false}, // LeftAlt
-	227: {0x5B, true},  // LeftMeta (LWin)
-	228: {0x1D, true},  // RightCtrl
-	229: {0x36, false}, // RightShift
-	230: {0x38, true},  // RightAlt (AltGr)
-	231: {0x5C, true},  // RightMeta (RWin)
+	hidKeyA: {0x1E, false}, hidKeyB: {0x30, false}, hidKeyC: {0x2E, false}, hidKeyD: {0x20, false}, hidKeyE: {0x12, false},
+	hidKeyF: {0x21, false}, hidKeyG: {0x22, false}, hidKeyH: {0x23, false}, hidKeyI: {0x17, false}, hidKeyJ: {0x24, false},
+	hidKeyK: {0x25, false}, hidKeyL: {0x26, false}, hidKeyM: {0x32, false}, hidKeyN: {0x31, false}, hidKeyO: {0x18, false},
+	hidKeyP: {0x19, false}, hidKeyQ: {0x10, false}, hidKeyR: {0x13, false}, hidKeyS: {0x1F, false}, hidKeyT: {0x14, false},
+	hidKeyU: {0x16, false}, hidKeyV: {0x2F, false}, hidKeyW: {0x11, false}, hidKeyX: {0x2D, false}, hidKeyY: {0x15, false},
+	hidKeyZ: {0x2C, false},
+	hidKey1: {0x02, false}, hidKey2: {0x03, false}, hidKey3: {0x04, false}, hidKey4: {0x05, false}, hidKey5: {0x06, false},
+	hidKey6: {0x07, false}, hidKey7: {0x08, false}, hidKey8: {0x09, false}, hidKey9: {0x0A, false}, hidKey0: {0x0B, false},
+	hidKeyEnter:         {0x1C, false},
+	hidKeyEscape:        {0x01, false},
+	hidKeyBackspace:     {0x0E, false},
+	hidKeyTab:           {0x0F, false},
+	hidKeySpace:         {0x39, false},
+	hidKeyMinus:         {0x0C, false},
+	hidKeyEqual:         {0x0D, false},
+	hidKeyLeftBrace:     {0x1A, false},
+	hidKeyRightBrace:    {0x1B, false},
+	hidKeyBackslash:     {0x2B, false},
+	hidKeyNonUSHash:     {0x2B, false},
+	hidKeySemicolon:     {0x27, false},
+	hidKeyApostrophe:    {0x28, false},
+	hidKeyGrave:         {0x29, false},
+	hidKeyComma:         {0x33, false},
+	hidKeyDot:           {0x34, false},
+	hidKeySlash:         {0x35, false},
+	hidKeyCapsLock:      {0x3A, false},
+	hidKeyF1:            {0x3B, false},
+	hidKeyF2:            {0x3C, false},
+	hidKeyF3:            {0x3D, false},
+	hidKeyF4:            {0x3E, false},
+	hidKeyF5:            {0x3F, false},
+	hidKeyF6:            {0x40, false},
+	hidKeyF7:            {0x41, false},
+	hidKeyF8:            {0x42, false},
+	hidKeyF9:            {0x43, false},
+	hidKeyF10:           {0x44, false},
+	hidKeyF11:           {0x57, false},
+	hidKeyF12:           {0x58, false},
+	hidKeyPrintScreen:   {0x37, true},
+	hidKeyScrollLock:    {0x46, false},
+	hidKeyInsert:        {0x52, true},
+	hidKeyHome:          {0x47, true},
+	hidKeyPageUp:        {0x49, true},
+	hidKeyDelete:        {0x53, true},
+	hidKeyEnd:           {0x4F, true},
+	hidKeyPageDown:      {0x51, true},
+	hidKeyRight:         {0x4D, true},
+	hidKeyLeft:          {0x4B, true},
+	hidKeyDown:          {0x50, true},
+	hidKeyUp:            {0x48, true},
+	hidKeyNumLock:       {0x45, true},
+	hidKeyKPSlash:       {0x35, true},
+	hidKeyKPAsterisk:    {0x37, false},
+	hidKeyKPMinus:       {0x4A, false},
+	hidKeyKPPlus:        {0x4E, false},
+	hidKeyKPEnter:       {0x1C, true},
+	hidKeyKP1:           {0x4F, false},
+	hidKeyKP2:           {0x50, false},
+	hidKeyKP3:           {0x51, false},
+	hidKeyKP4:           {0x4B, false},
+	hidKeyKP5:           {0x4C, false},
+	hidKeyKP6:           {0x4D, false},
+	hidKeyKP7:           {0x47, false},
+	hidKeyKP8:           {0x48, false},
+	hidKeyKP9:           {0x49, false},
+	hidKeyKP0:           {0x52, false},
+	hidKeyKPDot:         {0x53, false},
+	hidKeyIntlBackslash: {0x56, false},
+	hidKeyContextMenu:   {0x5D, true},
+	hidKeyIntlRo:        {0x73, false},
+	hidKeyIntlYen:       {0x7D, false},
+	hidKeyLeftCtrl:      {0x1D, false},
+	hidKeyLeftShift:     {0x2A, false},
+	hidKeyLeftAlt:       {0x38, false},
+	hidKeyLeftMeta:      {0x5B, true},
+	hidKeyRightCtrl:     {0x1D, true},
+	hidKeyRightShift:    {0x36, false},
+	hidKeyRightAlt:      {0x38, true},
+	hidKeyRightMeta:     {0x5C, true},
 }
 
-// HIDToLinuxEvdev translates a USB HID scancode to a Linux evdev KEY_* code.
 func HIDToLinuxEvdev(hidCode uint16) (uint16, bool) {
 	code, ok := hidToLinuxEvdev[hidCode]
 	return code, ok
 }
 
-// HIDToWindowsVK translates a USB HID scancode to a Windows Virtual-Key code.
 func HIDToWindowsVK(hidCode uint16) (uint16, bool) {
 	code, ok := hidToWindowsVK[hidCode]
 	return code, ok
 }
 
-// HIDToWindowsSet1ScanCode translates a USB HID scancode to a PS/2 Set-1
-// hardware scan code and extended-key flag for Win32 SendInput KEYEVENTF_SCANCODE.
 func HIDToWindowsSet1ScanCode(hidCode uint16) (scan uint16, extended bool, ok bool) {
 	entry, found := hidToWindowsSet1Scan[hidCode]
 	if !found {
@@ -207,7 +452,6 @@ func HIDToWindowsSet1ScanCode(hidCode uint16) (scan uint16, extended bool, ok bo
 	return entry.Scan, entry.Extended, true
 }
 
-// HIDToDarwinKeyCode translates a USB HID scancode to a macOS CGKeyCode.
 func HIDToDarwinKeyCode(hidCode uint16) (uint16, bool) {
 	code, ok := hidToDarwinKeyCode[hidCode]
 	return code, ok

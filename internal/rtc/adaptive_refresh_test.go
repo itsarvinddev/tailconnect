@@ -70,16 +70,12 @@ func TestSelectVideoProfileForRefreshNeverExceeds60OnRelay(t *testing.T) {
 }
 
 func TestSelectVideoProfileForRefreshNeedsGoodNetwork(t *testing.T) {
-	// Without a measurement, the 1080p30 conditions (RTT >= 45 ms) win over
-	// any refresh ceiling.
 	if got := SelectVideoProfileForRefresh(QualityStats{RTTMillis: 60}, 120); got.Name != Profile1080p30.Name {
 		t.Fatalf("got %s, want %s", got.Name, Profile1080p30.Name)
 	}
-	// Loss still does.
 	if got := SelectVideoProfileForRefresh(stats(10, 0.02, false, 40000), 120); got.Name != Profile1080p30.Name {
 		t.Fatalf("lossy path: got %s, want %s", got.Name, Profile1080p30.Name)
 	}
-	// A measured estimate decides how far the frame rate climbs.
 	for _, tc := range []struct {
 		kbps int
 		want string
@@ -103,13 +99,11 @@ func TestAdaptiveStateRefreshCeilingAndStepDown(t *testing.T) {
 		t.Fatalf("120 Hz host and viewer on a good direct path: got %s", d.Profile.Name)
 	}
 
-	// A 60 Hz viewer joining lowers the ceiling immediately.
 	now = now.Add(adaptiveMinInterval + time.Millisecond)
 	if d := state.DecideWithRefresh(good, 60, now); !d.Changed || d.Profile.Name != Profile4K60.Name {
 		t.Fatalf("expected an immediate step down to 4k_60, got %+v", d)
 	}
 
-	// Climbing back to 120 waits for the upgrade hold, as any upgrade does.
 	now = now.Add(adaptiveMinInterval + time.Millisecond)
 	if d := state.DecideWithRefresh(good, 120, now); d.Changed {
 		t.Fatalf("upgrade to 120 must wait for the hold window, got %+v", d)
@@ -119,7 +113,6 @@ func TestAdaptiveStateRefreshCeilingAndStepDown(t *testing.T) {
 		t.Fatalf("expected the 120 rung after the hold, got %+v", d)
 	}
 
-	// Loss steps down exactly as the 60 Hz ladder does.
 	now = now.Add(adaptiveMinInterval + time.Millisecond)
 	lossy := []QualityStats{stats(10, 0.02, false, 40000)}
 	want := SelectVideoProfile(lossy[0])

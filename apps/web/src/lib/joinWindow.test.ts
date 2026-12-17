@@ -162,9 +162,7 @@ describe('findOpenJoinSession', () => {
         target: 'studio.tailabc123.ts.net',
       }),
     };
-    // Joining your own meeting from this machine opens a guest window.
     expect(findOpenJoinSession(others, JOINS[5] as WindowJoin, NOW)).toBeUndefined();
-    // A meeting on a computer you already control remotely is its own session.
     expect(findOpenJoinSession(others, JOINS[0] as WindowJoin, NOW)).toBeUndefined();
   });
 

@@ -12,8 +12,7 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/display"
 )
 
-// portalSourceVirtual asks the ScreenCast portal for a new virtual monitor
-// instead of an existing one. GNOME sizes it from the negotiated stream.
+// xdg-desktop-portal source type 4 requests a GNOME Mutter VIRTUAL monitor whose resolution follows the negotiated PipeWire stream caps.
 const portalSourceVirtual = uint32(4)
 
 const (
@@ -23,20 +22,16 @@ const (
 
 var errPortalNoVirtual = errors.New("this desktop's portal cannot create virtual monitors (ScreenCast AvailableSourceTypes lacks VIRTUAL)")
 
-// waylandCaptureRequest is what a Wayland capture asks the portal for.
 type waylandCaptureRequest struct {
 	sourceType uint32
-	tokenKey   string // Restore tokens for virtual monitors never replace the monitor token.
-	sourceCaps string // Caps right after pipewiresrc; empty for real monitors.
+	tokenKey   string
+	sourceCaps string
 	width      int
 	height     int
 }
 
 func (r waylandCaptureRequest) virtual() bool { return r.sourceType == portalSourceVirtual }
 
-// resolveWaylandCaptureRequest maps a display ID to a portal request. IDs of
-// pending GNOME virtual displays get the VIRTUAL source type and caps that
-// make the compositor create the monitor at the requested size and rate.
 func resolveWaylandCaptureRequest(displayID string, lookup func(string) (display.Mode, bool)) (waylandCaptureRequest, error) {
 	mode, ok := lookup(displayID)
 	if !ok {
@@ -72,8 +67,6 @@ func requirePortalSourceType(available, want uint32) error {
 	return nil
 }
 
-// insertWaylandSourceCaps places a capsfilter directly after the pipewiresrc
-// element, whose properties end at the first link.
 func insertWaylandSourceCaps(args []string, caps string) []string {
 	if caps == "" {
 		return args
@@ -96,8 +89,6 @@ func insertWaylandSourceCapsPipeline(pipeline, caps string) string {
 	return before + " ! " + caps + " ! " + after
 }
 
-// pendingVirtualDisplayInfos lets a GNOME virtual display be chosen for
-// capture before it exists.
 func pendingVirtualDisplayInfos(pending []display.Display) []DisplayInfo {
 	out := make([]DisplayInfo, 0, len(pending))
 	for _, d := range pending {

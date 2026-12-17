@@ -1,23 +1,3 @@
-// TailAssist Native Windows Zero-Copy D3D11 DXVA + DirectComposition Viewer Plane
-//
-// Builds with MSVC + Windows SDK:
-//   cl /std:c++17 /O2 /EHsc /W4 /DUNICODE /D_UNICODE TailAssistWinViewer.cpp \
-//      /Fe:tailassist-win-viewer.exe d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib
-//
-// Architecture:
-//   - Reads 16-byte TAWF Annex-B frames (H.264 High / HEVC Main / HEVC Main10 HDR / AV1)
-//     from stdin (fed by the Go Phase 3 UDP+FEC fast-path client).
-//   - Decodes directly into GPU VRAM via Media Foundation hardware D3D11 MFT
-//     (IMFDXGIDeviceManager + CODECAPI_AVLowLatencyMode = TRUE).
-//   - Converts NV12/P010 -> BGRA8/R10G10B10A2 via ID3D11VideoProcessor and presents
-//     through a DXGI FLIP_DISCARD waitable swapchain (max latency = 1, optional tearing)
-//     inside a child/host HWND beneath a transparent WebView2 control overlay.
-//
-// Modes:
-//   --self-test            Probe D3D11 + DXGI flip-model + MF hardware decoders (JSON)
-//   --hwnd <hex-or-dec>    Attach DXGI swapchain directly to an existing Win32 HWND
-//   --codec <h264|h265|av1> [--hdr] [--tearing]
-
 #define NOMINMAX
 #include <windows.h>
 #include <d3d10_1.h>
@@ -178,7 +158,7 @@ struct ZeroCopyPresenter {
         device->QueryInterface(__uuidof(ID3D11VideoDevice), reinterpret_cast<void**>(vdev.Put()));
         ctx->QueryInterface(__uuidof(ID3D11VideoContext), reinterpret_cast<void**>(vctx.Put()));
 
-        if (!hwnd) return true; // Headless / benchmark decode mode without swapchain.
+        if (!hwnd) return true;
 
         ComPtr<IDXGIDevice1> dxgiDev;
         ComPtr<IDXGIAdapter> adapter;

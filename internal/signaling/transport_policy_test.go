@@ -48,7 +48,6 @@ func TestApplyRoomTransportPolicyIgnoresUnknownRooms(t *testing.T) {
 	})
 	defer func() { _ = srv.Close() }()
 
-	// Must not panic and must not create a policy for a room that does not exist.
 	srv.applyRoomTransportPolicy("rm_missing")
 	if srv.rtc.RoomTailnetOnly("rm_missing") {
 		t.Fatal("an unknown room must not gain a tailnet-only policy")

@@ -53,8 +53,6 @@ func (f *fakeInviteClient) DeleteInvite(_ context.Context, id string) error {
 
 func newInviteServer(t *testing.T, client tailnet.DeviceInviteClient) (*Server, *storage.MemoryRepository) {
 	t.Helper()
-	// Peers resolve to a different login than the node's own, so host-only
-	// routes are actually exercised.
 	node := nodeReturning(malloryLogin)
 	node.status.SelfDeviceID = "node-abc"
 	store := storage.NewMemoryRepository()
@@ -100,7 +98,6 @@ func TestDeviceInviteEndpoints(t *testing.T) {
 		t.Fatalf("unexpected create request: %+v", created)
 	}
 
-	// The invite URL is a credential and must never reach the audit log.
 	logs, err := store.RecentAuditLogs(context.Background(), 10)
 	if err != nil {
 		t.Fatalf("read audit logs: %v", err)
@@ -151,7 +148,6 @@ func TestDeviceInviteEndpointsReportUnavailableAndFailures(t *testing.T) {
 		t.Fatalf("upstream failure = %d, want 502", rec.Code)
 	}
 
-	// A node that has not reported its device id yet must not be guessed at.
 	node := nodeReturning(ownerLogin)
 	node.status.SelfDeviceID = ""
 	noID := NewServer(ServerConfig{

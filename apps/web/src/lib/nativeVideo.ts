@@ -2,20 +2,6 @@ import type { FastStreamSessionResponse } from '@tailassist/protocol';
 import { participantSessionHeaders } from './participantSession';
 import { getApiBasePath, resolveApiPath } from './remoteTarget';
 
-/**
- * Bridge for TailConnect's native zero-copy GPU video plane (macOS Metal +
- * VideoToolbox, Windows D3D11 DXVA + FLIP_DISCARD, Linux VA-API DMA-BUF).
- *
- * When a desktop shell attaches a native hardware-decoded video layer beneath
- * a transparent WebView, it dispatches `tailassist:native-video` (or sets
- * `window.__tailassistNativeVideo`). The React session stage makes its canvas
- * transparent and yields `<video>` playback while keeping all overlays, docks,
- * annotations, chat, files, and meetings intact.
- *
- * Browser guests and mobile devices never activate this plane and continue
- * using the standard WebRTC `<video>` element unchanged.
- */
-
 export interface NativeVideoPlaneState {
   active: boolean;
   codec?: string;
@@ -82,9 +68,7 @@ export function dispatchNativeVideoState(input: unknown): NativeVideoPlaneState 
     window.__tailassistNativeVideo = next;
     try {
       window.dispatchEvent(new CustomEvent(NATIVE_VIDEO_EVENT, { detail: next }));
-    } catch {
-      // Non-browser test environment without CustomEvent.
-    }
+    } catch {}
   }
   return next;
 }
@@ -93,8 +77,6 @@ export function subscribeNativeVideoPlane(
   onChange: (state: NativeVideoPlaneState) => void,
 ): () => void {
   if (typeof window === 'undefined') return () => {};
-  // Expose the native-shell push hook so macOS WKWebView / Windows WebView2 /
-  // Linux WebKitGTK can toggle transparent underlay mode in a single JS call.
   window.__tailassistSetNativeVideo = (raw) => {
     dispatchNativeVideoState(raw);
   };
@@ -106,16 +88,11 @@ export function subscribeNativeVideoPlane(
   return () => window.removeEventListener(NATIVE_VIDEO_EVENT, handler);
 }
 
-/**
- * Extracts the target UDP hostname from an active Desktop App API base prefix
- * (`/api/remote/{scheme}/{host[:port]}`), or returns `""` for Tailcat / local.
- */
 export function resolveFastStreamHost(apiBasePath: string, currentHost = ''): string {
   const trimmed = apiBasePath.trim();
   const remoteMatch = trimmed.match(/^\/api\/remote\/https?\/([^/]+)/i);
   if (remoteMatch?.[1]) {
     const rawHost = remoteMatch[1];
-    // IPv6 bracketed host `[::1]:7443` or IPv4/DNS `host:port`
     if (rawHost.startsWith('[')) {
       const end = rawHost.indexOf(']');
       return end > 1 ? rawHost.slice(1, end) : rawHost;
@@ -144,13 +121,6 @@ interface LocalNativeViewerStatus {
   transport?: string;
 }
 
-/**
- * Attempts to negotiate a Phase 3 FastStream UDP+FEC session and bind it to
- * the local Desktop App's Phase 2 zero-copy native GPU viewer plane.
- *
- * Returns a cleanup callback that stops the native plane cleanly. Silently
- * no-ops for browser guests and environments without a local desktop viewer sink.
- */
 export function attachDesktopNativeViewer(params: {
   roomId: string;
   participantId: string;
@@ -208,9 +178,7 @@ export function attachDesktopNativeViewer(params: {
       });
       if (!startRes.ok) return;
       started = true;
-    } catch {
-      // Fall back transparently to the WebRTC <video> plane.
-    }
+    } catch {}
   })();
 
   return () => {

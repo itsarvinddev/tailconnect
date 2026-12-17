@@ -37,8 +37,6 @@ func TestWinNativeFrameEncodeDecodeAndBounds(t *testing.T) {
 	if got.EncodeLatency != want.EncodeLatency {
 		t.Fatalf("encode latency = %v, want %v", got.EncodeLatency, want.EncodeLatency)
 	}
-	// A helper that predates the field leaves the bytes zero: unknown, not 0 ms.
-	// Anything real rounds up to one unit and saturates rather than wrapping.
 	for d, units := range map[time.Duration]uint16{
 		0: 0, -time.Second: 0, time.Microsecond: 1, 250 * time.Microsecond: 2, time.Minute: 0xFFFF,
 	} {
@@ -47,12 +45,10 @@ func TestWinNativeFrameEncodeDecodeAndBounds(t *testing.T) {
 		}
 	}
 
-	// Corrupt magic must be rejected immediately.
 	if _, err := decodeWinNativeFrame(bytes.NewReader(make([]byte, winNativeHeaderSize)), "display-0"); err == nil {
 		t.Fatal("expected corrupt magic to fail")
 	}
 
-	// Oversize payload length in header must be rejected without allocating.
 	badHdr := []byte{'T', 'A', 'W', 'F', winNativeCodecH264, 0, 0, 0, 0, 0, 0x41, 0x1B, 0x7F, 0xFF, 0xFF, 0xFF}
 	if _, err := decodeWinNativeFrame(bytes.NewReader(badHdr), "display-0"); err == nil {
 		t.Fatal("expected oversize payload header to fail")
@@ -103,7 +99,6 @@ func TestBuildWinNativeCaptureArgs(t *testing.T) {
 		t.Fatalf("unexpected --hide-cursor in %q", hdrJoined)
 	}
 
-	// Verify TAWF HDR flag round-trips as h265_hdr.
 	var hdrBuf bytes.Buffer
 	if err := encodeWinNativeFrame(&hdrBuf, VideoFrame{
 		DisplayID: "display-0",
@@ -119,7 +114,6 @@ func TestBuildWinNativeCaptureArgs(t *testing.T) {
 		t.Fatalf("decoded HDR frame mismatch: got (%+v, %v)", gotHDR, err)
 	}
 
-	// Verify TAWF AV1 + Chroma444 flags round-trip cleanly.
 	var av1Buf bytes.Buffer
 	if err := encodeWinNativeFrame(&av1Buf, VideoFrame{
 		DisplayID: "display-0",
@@ -137,13 +131,10 @@ func TestBuildWinNativeCaptureArgs(t *testing.T) {
 	}
 }
 
-// TestWinNativeBridgeHelperProcess acts as a deterministic mock subprocess for
-// TestWinNativeBridgeSessionLifecycleAndControl (runs cross-platform with -race).
 func TestWinNativeBridgeHelperProcess(t *testing.T) {
 	if os.Getenv("TAILASSIST_WIN_BRIDGE_HELPER") != "1" {
 		return
 	}
-	// Emit an initial keyframe on stdout, then respond to stdin control commands.
 	_ = encodeWinNativeFrame(os.Stdout, VideoFrame{
 		Codec:    "h264",
 		Data:     []byte{0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x01},

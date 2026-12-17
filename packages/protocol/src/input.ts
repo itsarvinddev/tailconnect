@@ -6,7 +6,6 @@ export type InputKind =
   | 'key_up'
   | 'type_text'
   | 'release_all'
-  /** Asks a Windows host's remote unlock service for Ctrl+Alt+Del. No other fields. */
   | 'secure_attention';
 
 export type MouseButton = 'left' | 'middle' | 'right' | 'back' | 'forward';

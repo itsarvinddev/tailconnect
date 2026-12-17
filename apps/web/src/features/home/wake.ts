@@ -2,8 +2,6 @@ import { useEffect, useState } from 'react';
 import { resolveApiPath } from '../../lib/remoteTarget';
 import type { WakeTarget } from './computers';
 
-// Discovery probes LAN metadata on other computers. Refresh when peers go
-// offline, not on every host health poll.
 export function useWakeTargets(offlineIds: string) {
   const [targets, setTargets] = useState<WakeTarget[]>([]);
   const [failed, setFailed] = useState(false);

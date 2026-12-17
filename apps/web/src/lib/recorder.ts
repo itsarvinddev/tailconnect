@@ -1,13 +1,8 @@
 export interface RecorderStartOptions {
-  /** Primary video stream (host preview or viewer remote screen). */
   videoStream: MediaStream;
-  /** Optional extra audio streams to mix in (local Meet mic, remote Meet peers). */
   extraAudioStreams?: Array<MediaStream | null | undefined>;
-  /** Human room title used to build a clean local filename. */
   roomTitle?: string;
-  /** Fires once per second while recording with elapsed seconds. */
   onTick?: (elapsedSeconds: number) => void;
-  /** Fires if the underlying video track ends unexpectedly mid-recording. */
   onAutoStop?: (result: RecordingResult) => void;
 }
 
@@ -26,12 +21,10 @@ export const PREFERRED_WEBM_MIMES = [
   'video/webm',
 ] as const;
 
-/** Checks whether the browser supports local MediaRecorder capture. */
 export function isSessionRecordingSupported(): boolean {
   return typeof MediaRecorder !== 'undefined';
 }
 
-/** Selects the highest-quality WebM MIME type supported by this browser. */
 export function pickRecordingMimeType(
   isTypeSupported: (mime: string) => boolean = (m) =>
     typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function'
@@ -46,7 +39,6 @@ export function pickRecordingMimeType(
   return '';
 }
 
-/** Formats elapsed recording seconds as `MM:SS` or `H:MM:SS`. */
 export function formatRecordingDuration(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
   const hrs = Math.floor(safe / 3600);
@@ -57,7 +49,6 @@ export function formatRecordingDuration(totalSeconds: number): string {
   return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
-/** Builds a filesystem-safe local `.webm` filename with UTC timestamp. */
 export function buildRecordingFilename(roomTitle?: string, now = new Date()): string {
   const slug = (roomTitle ?? 'session')
     .toLowerCase()
@@ -77,7 +68,6 @@ export function buildRecordingFilename(roomTitle?: string, now = new Date()): st
   return `tailconnect-${slug || 'session'}-${stamp}.webm`;
 }
 
-/** Triggers a standard browser file download for a completed local recording Blob. */
 export function triggerRecordingDownload(result: RecordingResult): void {
   if (typeof document === 'undefined' || typeof URL === 'undefined' || !URL.createObjectURL) {
     return;
@@ -93,11 +83,6 @@ export function triggerRecordingDownload(result: RecordingResult): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-/**
- * 100% local in-browser WebM session recorder. Combines the live screen video
- * track with a Web Audio mix of desktop audio, local Meet microphone, and
- * active remote Meet voices — zero bytes are ever uploaded to a server.
- */
 export class SessionRecorder {
   private recorder: MediaRecorder | null = null;
   private audioCtx: AudioContext | null = null;
@@ -128,7 +113,6 @@ export class SessionRecorder {
 
     const composedTracks: MediaStreamTrack[] = [videoTrack];
 
-    // Collect all live audio tracks (remote desktop audio + local/remote Meet voices).
     const audioStreams: MediaStream[] = [];
     if (opts.videoStream.getAudioTracks().some((t) => t.readyState === 'live')) {
       audioStreams.push(opts.videoStream);
@@ -164,7 +148,6 @@ export class SessionRecorder {
           void ctx.close().catch(() => {});
         }
       } catch {
-        // Fallback: attach first live audio track if Web Audio mixer fails.
         const firstTrack = audioStreams[0].getAudioTracks().find((t) => t.readyState === 'live');
         if (firstTrack) {
           composedTracks.push(firstTrack);

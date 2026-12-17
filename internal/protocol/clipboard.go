@@ -6,10 +6,7 @@ import (
 	"time"
 )
 
-// ClipboardEvent carries a synchronized clipboard payload over the clipboard DataChannel.
 type ClipboardEvent struct {
-	// AuthorizedRecipients is the immutable control-pair audience at copy time.
-	// It never leaves the server or comes from a remote clipboard payload.
 	AuthorizedRecipients []string  `json:"-"`
 	RoomID               string    `json:"room_id,omitempty"`
 	EventID              string    `json:"event_id"`
@@ -22,7 +19,6 @@ type ClipboardEvent struct {
 	SentAt               time.Time `json:"sent_at"`
 }
 
-// Validate checks basic structural invariants for a ClipboardEvent.
 func (e ClipboardEvent) Validate() error {
 	if strings.TrimSpace(e.EventID) == "" {
 		return errors.New("event_id is required")

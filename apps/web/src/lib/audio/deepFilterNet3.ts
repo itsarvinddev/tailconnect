@@ -1,21 +1,10 @@
 import type { UltraNodeFactory } from './noiseSuppression';
 
-/**
- * Lazy-loaded DeepFilterNet3 ("Ultra") browser AudioWorklet loader.
- *
- * Kept strictly in its own dynamic-import chunk so initial page load and guest
- * boot never download or parse DeepFilterNet3 code until a user opts in.
- *
- * Assets are fetched from our own TailConnect host (`/api/audio/models/deepfilternet3/assets/...`),
- * cached in Browser Cache Storage (`tailassist-audio-models-v1`) so subsequent
- * calls warm-start instantly without network transfer, and monitored with an
- * explicit real-time CPU load guard (`maxLoad: 0.7`) that invokes `onOverload`
- * for seamless fallback to RNNoise on slow devices or Firefox.
- */
-
 export const AUDIO_MODEL_CACHE_NAME = 'tailassist-audio-models-v1';
 export const DEEPFILTERNET3_WORKLET_NAME = 'workadventure-deepfilternet';
 export const DEEPFILTERNET3_SAMPLE_RATE = 48_000;
+const GZIP_MAGIC_BYTE_0 = 0x1f;
+const GZIP_MAGIC_BYTE_1 = 0x8b;
 
 export interface DeepFilterNet3AssetUrls {
   worklet: string;
@@ -31,9 +20,7 @@ export const DEFAULT_DEEPFILTERNET3_ASSETS: DeepFilterNet3AssetUrls = {
 
 export interface DeepFilterNet3FactoryOptions {
   assetUrls?: Partial<DeepFilterNet3AssetUrls>;
-  /** Fires once when two consecutive 2 s windows exceed `maxLoad` (default 0.7). */
   onOverload?: (load: number) => void;
-  /** Optional download progress callback (0..100). */
   onProgress?: (percent: number) => void;
   maxLoad?: number;
   readyTimeoutMs?: number;
@@ -55,11 +42,6 @@ function memoize<T>(cache: Map<string, Promise<T>>, key: string, load: () => Pro
   return pending;
 }
 
-/**
- * Fetches an asset via Browser Cache Storage (`tailassist-audio-models-v1`)
- * so large WASM/model files download once per browser profile and warm-load
- * instantaneously on subsequent sessions.
- */
 export async function fetchCachedAsset(url: string): Promise<Response> {
   const cachesApi = typeof window !== 'undefined' ? window.caches : undefined;
   if (cachesApi) {
@@ -75,15 +57,12 @@ export async function fetchCachedAsset(url: string): Promise<Response> {
       }
       try {
         await cache.put(url, fresh.clone());
-      } catch {
-        // QuotaExceededError or private mode — proceed using network response.
-      }
+      } catch {}
       return fresh;
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Failed to load ')) {
         throw err;
       }
-      // Fall through to plain fetch if Cache Storage is blocked.
     }
   }
 
@@ -129,15 +108,15 @@ async function fetchArrayBufferWithProgress(
   return merged.buffer;
 }
 
-/** Ensures libDF receives raw gzipped tar.gz bytes even if a proxy inflated them. */
 export async function ensureGzippedTarBytes(buffer: ArrayBuffer): Promise<ArrayBuffer> {
   const header = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
-  if (header.length >= 2 && header[0] === 0x1f && header[1] === 0x8b) {
+  if (header.length >= 2 && header[0] === GZIP_MAGIC_BYTE_0 && header[1] === GZIP_MAGIC_BYTE_1) {
     return buffer;
   }
   if (typeof CompressionStream === 'undefined') {
     return buffer;
   }
+  // libDF expects raw .tar.gz bytes, so re-gzip if Fetch or a proxy inflated the response.
   const stream = new Blob([buffer]).stream().pipeThrough(new CompressionStream('gzip'));
   return new Response(stream).arrayBuffer();
 }
@@ -151,8 +130,6 @@ async function ensureWorkletModuleLoaded(ctx: AudioContext, workletUrl: string):
   let pending = byUrl.get(workletUrl);
   if (!pending) {
     pending = (async () => {
-      // Load via cached fetch -> Blob URL so the worklet itself is also served
-      // out of Cache Storage on warm starts.
       const resp = await fetchCachedAsset(workletUrl);
       const source = await resp.text();
       const blobUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
@@ -202,10 +179,6 @@ function waitForWorkletReady(node: AudioWorkletNode, timeoutMs: number): Promise
   });
 }
 
-/**
- * Builds an `UltraNodeFactory` backed by the host-served, Cache-Storage-cached
- * MIT DeepFilterNet3 WASM processor with real-time overload monitoring.
- */
 export function createDeepFilterNet3UltraFactory(
   options: DeepFilterNet3FactoryOptions = {},
 ): UltraNodeFactory {
@@ -258,8 +231,6 @@ export function createDeepFilterNet3UltraFactory(
 
       options.onProgress?.(100);
 
-      // Copy model bytes before handing to processorOptions so cached bytes
-      // stay intact if the user toggles Ultra off and back on.
       const node = new AudioWorkletNode(ctx, DEEPFILTERNET3_WORKLET_NAME, {
         channelCount: 1,
         channelCountMode: 'explicit',
@@ -304,9 +275,7 @@ export function createDeepFilterNet3UltraFactory(
         try {
           node.port.postMessage({ type: 'dispose' });
           node.disconnect();
-        } catch {
-          // ignore cleanup failure
-        }
+        } catch {}
         throw err;
       }
 
@@ -317,9 +286,7 @@ export function createDeepFilterNet3UltraFactory(
           try {
             node.port.postMessage({ type: 'dispose' });
             node.disconnect();
-          } catch {
-            // ignore cleanup failure
-          }
+          } catch {}
         },
       };
     },

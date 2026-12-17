@@ -16,11 +16,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/tailcatp2p"
 )
 
-// ConfigureTailcat wires the opt-in zero-account Tailcat P2P host listener and
-// local outbound client tunnel manager after the embedded UI mux exists.
-// Pass PeerHandler(rootMux) as handler so Guest Approval Mode (default)
-// enforces the strict guest-safe route surface while Unattended Self-Machine
-// Mode unlocks host remote-control routes.
 func (s *Server) ConfigureTailcat(dataDir string, handler http.Handler, autoEnable bool, derpMapURL string, requireApproval *bool) error {
 	dir := ""
 	if strings.TrimSpace(dataDir) != "" {
@@ -57,8 +52,6 @@ func (s *Server) configureTailcat(dir string, handler http.Handler, autoEnable b
 	return nil
 }
 
-// TailcatStatus returns the current host Tailcat P2P sharing status (or a
-// disabled status when Tailcat is not configured).
 func (s *Server) TailcatStatus() tailcatp2p.HostStatus {
 	s.tailcatMu.Lock()
 	host := s.tailcatHost
@@ -69,8 +62,6 @@ func (s *Server) TailcatStatus() tailcatp2p.HostStatus {
 	return host.Status()
 }
 
-// DialTailcatMediaUDP opens a direct UDP media flow (:7446) through the active
-// outbound Tailcat WireGuard tunnel for the local desktop native viewer plane.
 func (s *Server) DialTailcatMediaUDP(ctx context.Context) (tailcat.ConnPacketConn, error) {
 	s.tailcatMu.Lock()
 	clientMgr := s.tailcatClient
@@ -83,7 +74,6 @@ func (s *Server) DialTailcatMediaUDP(ctx context.Context) (tailcat.ConnPacketCon
 
 var errTailcatUnavailable = errors.New("tailcat P2P client is not configured")
 
-// SetTailcatTestRegion injects a local DERP region for hermetic integration tests.
 func (s *Server) SetTailcatTestRegion(reg *tailcfg.DERPRegion) {
 	s.tailcatMu.Lock()
 	s.tailcatTestReg = reg
@@ -127,8 +117,6 @@ func (s *Server) handleTailcat(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusInternalServerError, "config_failed", err.Error())
 				return
 			}
-			// Tightening from unattended -> approval mode immediately closes any
-			// existing unattended Tailcat rooms.
 			if !prevRequireApproval && *req.RequireApproval {
 				s.tailcatCreationGate.Lock()
 				s.closeTailcatRooms(r)
@@ -235,10 +223,6 @@ func (s *Server) handleTailcatConnect(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, clientMgr.Status())
 }
 
-// handleTailcatProxy forwards same-origin local Desktop App API and WebSocket
-// requests (/api/tailcat/proxy/api/...) directly through the active outbound
-// Tailcat P2P WireGuard tunnel so users connect to any remote tc... host
-// inside the same app window with zero extra tabs or terminal steps.
 func (s *Server) handleTailcatProxy(w http.ResponseWriter, r *http.Request) {
 	s.tailcatMu.Lock()
 	clientMgr := s.tailcatClient

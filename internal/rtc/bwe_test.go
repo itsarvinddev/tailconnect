@@ -17,24 +17,19 @@ func TestSendMeterRate(t *testing.T) {
 	if m.rate(start) != 0 {
 		t.Fatal("first sample has no rate")
 	}
-	m.total.Add(1_000_000) // 8 Mbit in one second
+	m.total.Add(1_000_000)
 	if got := m.rate(start.Add(time.Second)); got != 8_000_000 {
 		t.Fatalf("rate = %d, want 8000000", got)
 	}
-	// A short interval keeps the previous figure.
 	m.total.Add(1)
 	if got := m.rate(start.Add(time.Second + 10*time.Millisecond)); got != 8_000_000 {
 		t.Fatalf("short interval rate = %d", got)
 	}
-	// Half a window of silence halves it.
 	if got := m.rate(start.Add(time.Second + 500*time.Millisecond)); got > 4_100_000 || got < 3_900_000 {
 		t.Fatalf("blended rate = %d, want about 4000000", got)
 	}
 }
 
-// shapedConn delivers SRTP media no faster than bps, like a bottleneck
-// router: arrivals queue in the socket buffer, so delay grows with overuse
-// and the viewer's transport-cc feedback carries it back to the host.
 type shapedConn struct {
 	net.PacketConn
 	bps  float64
@@ -59,8 +54,6 @@ func (c *shapedConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	return n, addr, err
 }
 
-// The estimate that steers the encoder must find a link slower than the
-// sender: 6 Mbit/s of video into a 2 Mbit/s bottleneck.
 func TestSendSideEstimateFindsBottleneck(t *testing.T) {
 	if testing.Short() {
 		t.Skip("streams video for several seconds")
@@ -147,7 +140,6 @@ func TestSendSideEstimateFindsBottleneck(t *testing.T) {
 		t.Fatal("viewer did not connect")
 	}
 
-	// 25 KB a frame at 30 fps is about 6 Mbit/s.
 	epoch := time.Now()
 	lowest := 0
 	for frame := 0; frame < 30*12; frame++ {

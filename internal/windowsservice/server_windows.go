@@ -83,8 +83,6 @@ func serve(ctx context.Context, ready chan<- struct{}) error {
 	if e = enablePrivilege("SeTcbPrivilege"); e != nil {
 		return e
 	}
-	// Deny network logons explicitly; only SYSTEM and the installing account can connect.
-	// Omit FILE_CREATE_PIPE_INSTANCE (0x0004) from OwnerSID so clients cannot instantiate the pipe.
 	listener, e := winio.ListenPipe(PipeName, &winio.PipeConfig{SecurityDescriptor: brokerPipeSDDL(cfg.OwnerSID), InputBufferSize: MaxMessage, OutputBufferSize: MaxMessage})
 	if e != nil {
 		return e
@@ -175,7 +173,6 @@ func (b *broker) peer(conn net.Conn) (pid, session uint32, birth uint64, trusted
 		err = errors.New("host must be in the active console session")
 		return
 	}
-	// Also verify the console still belongs to the installing owner after a user switch.
 	var active windows.Token
 	if e = windows.WTSQueryUserToken(session, &active); e != nil {
 		err = e
@@ -241,8 +238,6 @@ func (b *broker) handle(conn net.Conn) {
 		var epoch uint64
 		epoch, e = b.lease.grant(pid, session, time.Now(), r.Mode, birth)
 		if e == nil {
-			// A worker that failed to start or to release its input must not
-			// stay under an active lease.
 			if e = b.prepareWorkerLocked(session, epoch, r.Mode); e != nil {
 				b.lease.revoke(pid, birth)
 			}
@@ -314,10 +309,6 @@ func enablePrivilege(name string) error {
 	return windows.AdjustTokenPrivileges(tok, false, &p, 0, nil, nil)
 }
 
-// prepareWorkerLocked gives lease epoch a worker in session that holds no
-// input from an earlier lease, nor more than mode allows. A reused worker
-// whose release fails is stopped: closing its input makes it release
-// everything on exit.
 func (b *broker) prepareWorkerLocked(session uint32, epoch uint64, mode string) error {
 	if w := b.worker; w != nil && w.session == session {
 		owner, e := reuseWorker(w.owner, epoch, mode, b.releaseWorkerInputLocked)
@@ -331,8 +322,6 @@ func (b *broker) prepareWorkerLocked(session uint32, epoch uint64, mode string) 
 	return b.ensureWorkerLocked(session, inputOwner{epoch: epoch, mode: mode})
 }
 
-// ensureWorkerLocked starts a fresh worker in session for owner, replacing
-// any worker in another session.
 func (b *broker) ensureWorkerLocked(session uint32, owner inputOwner) error {
 	if b.worker != nil {
 		b.stopWorkerLocked()
@@ -369,10 +358,7 @@ func (b *broker) ensureWorkerLocked(session uint32, owner inputOwner) error {
 var sasDLL = windows.NewLazySystemDLL("sas.dll")
 var procSendSAS = sasDLL.NewProc("SendSAS")
 
-// sendSAS asks Winlogon for the secure attention sequence. SendSAS needs
-// LocalSystem and the SoftwareSASGeneration policy to allow services, which
-// the installer sets with the administrator's consent. It returns no status,
-// so callers confirm the effect from the input desktop.
+// SendSAS requires LocalSystem and SoftwareSASGeneration and returns no status, so callers observe the desktop switch separately.
 func (b *broker) sendSAS(pid, session uint32, birth uint64) error {
 	b.workerMu.Lock()
 	defer b.workerMu.Unlock()
@@ -387,12 +373,10 @@ func (b *broker) sendSAS(pid, session uint32, birth uint64) error {
 		return errors.New("secure attention sequence unavailable on this Windows edition")
 	}
 	return sendSASToSession(session, windows.WTSGetActiveConsoleSessionId,
-		// Keys held by the worker would combine with the sequence.
 		func() { _ = b.releaseWorkerInputLocked() },
 		func() { procSendSAS.Call(0) })
 }
 
-// releaseWorkerInputLocked releases everything the worker holds down.
 func (b *broker) releaseWorkerInputLocked() error {
 	if b.worker == nil {
 		return nil
@@ -408,7 +392,6 @@ func (b *broker) workerCall(pid, session uint32, birth uint64, r request) (respo
 	if !ok {
 		return response{}, Frame{}, ErrLease
 	}
-	// The lease may have been downgraded since the caller checked it.
 	if e := leaseAllows(mode, r); e != nil {
 		return response{}, Frame{}, e
 	}
@@ -423,7 +406,6 @@ func (b *broker) workerExchangeLocked(r request) (response, Frame, error) {
 	if w == nil {
 		return response{}, Frame{}, errors.New("secure desktop worker unavailable")
 	}
-	// A wedged desktop/API must not block lease revocation or the SCM indefinitely.
 	type result struct {
 		p response
 		f Frame
@@ -467,7 +449,6 @@ func (b *broker) stopWorkerLocked() {
 		return
 	}
 	b.worker = nil
-	// EOF makes the worker release all held inputs on its input desktop before exiting.
 	w.in.Close()
 	done := make(chan struct{})
 	go func() { w.process.Wait(); close(done) }()
@@ -480,8 +461,7 @@ func (b *broker) stopWorkerLocked() {
 	w.out.Close()
 }
 
-// CreateProcessAsUser receives an explicit interactive window station/desktop.
-// exec.Cmd does not expose lpDesktop and would inherit the Session 0 station.
+// Go's exec.Cmd cannot set StartupInfo.Desktop out of Session 0, and Windows forbids cross-session handle inheritance.
 func startInteractiveWorker(exe string, token windows.Token, session uint32) (*workerProcess, error) {
 	var nonce [32]byte
 	if _, e := rand.Read(nonce[:]); e != nil {
@@ -497,7 +477,6 @@ func startInteractiveWorker(exe string, token windows.Token, session uint32) (*w
 	var info windows.ProcessInformation
 	command := windows.StringToUTF16Ptr(windows.ComposeCommandLine([]string{exe, "--worker", pipe, strconv.Itoa(os.Getpid())}))
 	directory := windows.StringToUTF16Ptr(filepath.Dir(exe))
-	// Cross-session handle inheritance is explicitly unsupported by Windows.
 	if e = windows.CreateProcessAsUser(token, windows.StringToUTF16Ptr(exe), command, nil, nil, false, windows.CREATE_NO_WINDOW, nil, directory, &startup, &info); e != nil {
 		return nil, fmt.Errorf("start interactive worker: %w", e)
 	}

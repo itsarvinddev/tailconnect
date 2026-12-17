@@ -74,7 +74,6 @@ func TestDisableSweepsRoomCreatedByInFlightRequest(t *testing.T) {
 	if err := s.ConfigureDirectNetwork(t.TempDir(), s, "127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
-	// An authenticated creator has entered its short critical section.
 	s.directCreationGate.RLock()
 	locked := true
 	defer func() {

@@ -39,11 +39,6 @@ export interface UseScreenShareOptions {
   setControlRequests: Dispatch<SetStateAction<ControlRequest[]>>;
 }
 
-/**
- * Manages bidirectional local screen sharing for both Host (Native OS Capture
- * with browser getDisplayMedia fallback) and Joined Desktop/Browser Members
- * (/api/local/share/start with browser getDisplayMedia fallback).
- */
 export function useScreenShare({
   isHost,
   hostRoom,
@@ -61,8 +56,6 @@ export function useScreenShare({
   setNotice,
   setControlRequests,
 }: UseScreenShareOptions) {
-  // Host screen share state: supports BOTH Native OS Capture (PipeWire/AVFoundation/DXGI)
-  // AND browser getDisplayMedia fallback.
   const [nativeCapture, setNativeCapture] = useState<CaptureStatusResponse | null>(null);
   const [nativeStarting, setNativeStarting] = useState(false);
   const [shareState, setShareState] = useState<HostScreenShareState>({
@@ -74,7 +67,6 @@ export function useScreenShare({
   const [hostPreviewStream, setHostPreviewStream] = useState<MediaStream | null>(null);
   const sharerRef = useRef<TailAssistHostSharer | null>(null);
 
-  // Joined Desktop App member local daemon bridge (native capture + loopback HID injection)
   const [localDaemonStatus, setLocalDaemonStatus] = useState<LocalShareStatusResponse | null>(null);
   const [peerShareStarting, setPeerShareStarting] = useState(false);
   const [peerBrowserShareState, setPeerBrowserShareState] = useState<HostScreenShareState>({
@@ -86,9 +78,6 @@ export function useScreenShare({
   const [peerPreviewStream, setPeerPreviewStream] = useState<MediaStream | null>(null);
   const peerSharerRef = useRef<TailAssistHostSharer | null>(null);
 
-  // Host sharer lifecycle: prefers Native OS Capture (works inside macOS WKWebView
-  // and Linux standalone app with zero mirror loop), falling back seamlessly to
-  // browser getDisplayMedia if native capture is unavailable or cancelled.
   const startHostBrowserShare = useCallback(async () => {
     if (!hostRoom?.token) return;
     setNotice(null);
@@ -155,7 +144,6 @@ export function useScreenShare({
         }
       }
     } catch (err) {
-      // If native capture fails (or Wayland portal picker wasn't available), fall back to browser picker when supported.
       if (err instanceof ApiError && err.code === 'different_share') {
         setNotice(t('call.shareElsewhere'));
         return;
@@ -209,10 +197,6 @@ export function useScreenShare({
     ],
   );
 
-  // Joined member (B) screen-share lifecycle: uses local Desktop App native
-  // publisher (/api/local/share/start) so macOS WKWebView, Linux, and Windows
-  // share hardware-encoded video + support bidirectional remote control! Falls
-  // back cleanly to browser getDisplayMedia for pure browser guests.
   const startPeerBrowserShare = useCallback(async () => {
     if (!viewerRoomId || !viewerParticipantId || !viewerToken) return;
     setNotice(null);
@@ -319,9 +303,7 @@ export function useScreenShare({
       if (localInputWsRef.current) {
         try {
           localInputWsRef.current.close();
-        } catch {
-          // ignore
-        }
+        } catch {}
         localInputWsRef.current = null;
       }
       if (ownedShare.current) {
@@ -385,8 +367,6 @@ export function useScreenShare({
     [isHost, stopHostScreenShare, stopPeerScreenShare],
   );
 
-  // Probe local Desktop App daemon on mount for joined members so native capture
-  // & bidirectional remote control work seamlessly inside macOS/Linux/Windows apps.
   useEffect(() => {
     if (isHost) return;
     let cancelled = false;
@@ -394,9 +374,7 @@ export function useScreenShare({
       try {
         const st = await api.getLocalShareStatus();
         if (!cancelled) setLocalDaemonStatus(st);
-      } catch {
-        // Pure browser guest without local Desktop App daemon
-      }
+      } catch {}
     };
     void pollLocalDaemon();
     const timer = window.setInterval(() => {
@@ -426,9 +404,7 @@ export function useScreenShare({
       if (localInputWsRef.current) {
         try {
           localInputWsRef.current.close();
-        } catch {
-          // ignore
-        }
+        } catch {}
         localInputWsRef.current = null;
       }
       if (ownedShare.current)

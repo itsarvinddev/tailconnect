@@ -79,7 +79,6 @@ func TestFastStreamSignalingHandshakeInputGuardAndRevocation(t *testing.T) {
 	})
 	defer func() { _ = srv.Close() }()
 
-	// 1. Host creates a room.
 	createRec := doLocalAdmin(srv, http.MethodPost, "/api/rooms", `{"title":"FastStream E2E","mode":"private_tailnet"}`)
 	if createRec.Code != http.StatusCreated {
 		t.Fatalf("create room: %d %s", createRec.Code, createRec.Body.String())
@@ -89,7 +88,6 @@ func TestFastStreamSignalingHandshakeInputGuardAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 2. Guest joins (pending approval).
 	joinBody, _ := json.Marshal(protocol.JoinRoomRequest{
 		Token:       created.Room.Token,
 		PIN:         created.Room.PIN,
@@ -116,12 +114,10 @@ func TestFastStreamSignalingHandshakeInputGuardAndRevocation(t *testing.T) {
 		return rec
 	}
 
-	// 3. Unapproved guest MUST be rejected with 403.
 	if rec := negotiate(); rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for unapproved guest faststream negotiate, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// 4. Approve guest as view-only (grant_input: false).
 	appBody, _ := json.Marshal(protocol.ApproveParticipantRequest{
 		ParticipantID: joined.Participant.ID,
 		GrantInput:    false,
@@ -131,7 +127,6 @@ func TestFastStreamSignalingHandshakeInputGuardAndRevocation(t *testing.T) {
 		t.Fatalf("approve: %d %s", appRec.Code, appRec.Body.String())
 	}
 
-	// 5. Negotiate FastStream encrypted LAN UDP session.
 	negRec := negotiate()
 	if negRec.Code != http.StatusOK {
 		t.Fatalf("negotiate failed: %d %s", negRec.Code, negRec.Body.String())
@@ -148,7 +143,6 @@ func TestFastStreamSignalingHandshakeInputGuardAndRevocation(t *testing.T) {
 		t.Fatalf("expected 32-byte AEADKey, got len=%d err=%v", len(aeadKey), err)
 	}
 
-	// 6. Connect desktop ViewerClient over encrypted UDP into TAWF sink.
 	udpConn, err := net.DialUDP("udp", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: sess.UDPPort})
 	if err != nil {
 		t.Fatalf("DialUDP: %v", err)
@@ -173,7 +167,6 @@ func TestFastStreamSignalingHandshakeInputGuardAndRevocation(t *testing.T) {
 		t.Fatalf("expected 1 FastStream peer attached to hub, got %d", srv.FastStreamHub().PeerCount(created.Room.ID))
 	}
 
-	// 7. Single-encode dual-plane video fan-out arrives bit-exact as TAWF in viewer sink.
 	wantFrame := make([]byte, 12_288)
 	for i := range wantFrame {
 		wantFrame[i] = byte((i*17 + 9) & 0xFF)
@@ -193,7 +186,6 @@ func TestFastStreamSignalingHandshakeInputGuardAndRevocation(t *testing.T) {
 		t.Fatal("TAWF frame payload mismatch")
 	}
 
-	// 8. Binary HID input over UDP MUST be blocked while view-only, then succeed once granted!
 	moveFrame, err := protocol.EncodeInputBinary(protocol.InputEvent{Kind: protocol.InputMouseMove, X: 0.25, Y: 0.75})
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +218,6 @@ func TestFastStreamSignalingHandshakeInputGuardAndRevocation(t *testing.T) {
 		t.Fatal("timed out waiting for granted faststream binary HID event")
 	}
 
-	// 9. Revoking the participant immediately detaches the FastStream UDP peer.
 	revBody, _ := json.Marshal(protocol.RevokeParticipantRequest{
 		ParticipantID: joined.Participant.ID,
 		Reason:        "revoked",
@@ -274,7 +265,6 @@ func TestFastStreamTailcatDirectUDPSignalingEndToEnd(t *testing.T) {
 		t.Fatalf("tailcat Connect: %v", err)
 	}
 
-	// Create room & join through the live Tailcat WireGuard HTTP proxy!
 	postJSON := func(path string, payload any, sessTok string) (*http.Response, []byte) {
 		raw, _ := json.Marshal(payload)
 		req, rErr := http.NewRequestWithContext(ctx, http.MethodPost, cliSt.LocalURL+path, bytes.NewReader(raw))
@@ -295,7 +285,6 @@ func TestFastStreamTailcatDirectUDPSignalingEndToEnd(t *testing.T) {
 		return resp, body
 	}
 
-	// Host creates a room locally; Tailcat viewer joins & gets approved.
 	createRec := doLocalAdmin(srv, http.MethodPost, "/api/rooms", `{"title":"Tailcat UDP E2E","mode":"tailcat"}`)
 	if createRec.Code != http.StatusCreated {
 		t.Fatalf("create room: %d %s", createRec.Code, createRec.Body.String())
@@ -324,7 +313,6 @@ func TestFastStreamTailcatDirectUDPSignalingEndToEnd(t *testing.T) {
 		}
 	}
 
-	// Negotiate FastStream over Tailcat HTTP proxy -> must advertise tailcat_udp (:7446) with NO double AEAD!
 	negPath := fmt.Sprintf("/api/rooms/%s/faststream?participant_id=%s&token=%s", created.Room.ID, joined.Participant.ID, created.Room.Token)
 	negResp, negBytes := postJSON(negPath, map[string]any{}, joined.SessionToken)
 	if negResp.StatusCode != http.StatusOK {
@@ -338,7 +326,6 @@ func TestFastStreamTailcatDirectUDPSignalingEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected Tailcat FastStream response: %+v", sess)
 	}
 
-	// Dial Tailcat Direct UDP (:7446) inside WireGuard and stream TAWF frame end-to-end!
 	udpConn, err := clientMgr.DialMediaUDP(ctx)
 	if err != nil {
 		t.Fatalf("DialMediaUDP: %v", err)

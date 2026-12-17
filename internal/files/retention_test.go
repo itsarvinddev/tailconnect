@@ -161,10 +161,7 @@ func TestStageQuotaConcurrentReservation(t *testing.T) {
 }
 
 func TestImportAndFailedStageShareQuota(t *testing.T) {
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := realTempDir(t)
 	source := filepath.Join(dir, "source")
 	if err := os.WriteFile(source, []byte("data"), 0600); err != nil {
 		t.Fatal(err)
@@ -296,7 +293,6 @@ func TestStagePinProtectsUnlinkedAndRecreatedPath(t *testing.T) {
 			if err := os.WriteFile(tr.StagingPath, []byte("fake"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			// Matching size and modification time cannot establish ownership.
 			if err := os.Chtimes(tr.StagingPath, original.ModTime(), original.ModTime()); err != nil {
 				t.Fatal(err)
 			}

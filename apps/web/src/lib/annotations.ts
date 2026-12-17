@@ -2,12 +2,20 @@ import type { AnnotationEvent } from '@tailassist/protocol';
 
 export type AnnotationTool = 'off' | 'laser' | 'pen';
 
+const ANNOTATION_COLORS = {
+  rose: '#F43F5E',
+  amber: '#F59E0B',
+  emerald: '#10B981',
+  cyan: '#38BDF8',
+  violet: '#A855F7',
+} as const;
+
 export const ANNOTATION_PALETTE = [
-  '#F43F5E', // Rose
-  '#F59E0B', // Amber
-  '#10B981', // Emerald
-  '#38BDF8', // Cyan
-  '#A855F7', // Violet
+  ANNOTATION_COLORS.rose,
+  ANNOTATION_COLORS.amber,
+  ANNOTATION_COLORS.emerald,
+  ANNOTATION_COLORS.cyan,
+  ANNOTATION_COLORS.violet,
 ] as const;
 
 export const LASER_TTL_MS = 1400;
@@ -46,7 +54,6 @@ function clamp01(n: number): number {
   return Math.min(1, Math.max(0, n));
 }
 
-/** Deterministically maps an actor ID onto a crisp high-contrast highlight color. */
 export function defaultActorColor(actorId: string): string {
   let hash = 0;
   for (let i = 0; i < actorId.length; i++) {
@@ -62,13 +69,23 @@ function validColor(color: string | undefined, actorId: string): string {
   return defaultActorColor(actorId);
 }
 
-/**
- * Pure, memory-bounded collaborative state store for live remote-support laser
- * pointers and freehand strokes over normalized [0..1] display coordinates.
- */
 export class AnnotationStore {
   private strokes: StrokeState[] = [];
   private lasers = new Map<string, LaserState>();
+  private listeners = new Set<() => void>();
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
 
   getStrokes(): readonly StrokeState[] {
     return this.strokes;
@@ -87,6 +104,11 @@ export class AnnotationStore {
   }
 
   applyEvent(ev: AnnotationEvent, nowMs = Date.now()): void {
+    this.reduceEvent(ev, nowMs);
+    this.notify();
+  }
+
+  private reduceEvent(ev: AnnotationEvent, nowMs: number): void {
     const actorId = ev.actor_id?.trim() || 'peer';
     const actorName = ev.actor_name?.trim() || actorId;
     const color = validColor(ev.color, actorId);
@@ -191,11 +213,6 @@ export class AnnotationStore {
     }
   }
 
-  /**
-   * Prunes expired laser points older than LASER_TTL_MS. Returns true while
-   * any live laser trails still need frame updates so the render loop sleeps
-   * at 0% CPU when idle.
-   */
   prune(nowMs = Date.now()): boolean {
     const cutoff = nowMs - LASER_TTL_MS;
     for (const [actorId, laser] of this.lasers) {

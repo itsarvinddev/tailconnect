@@ -18,8 +18,7 @@ import (
 
 func nativeSetupTestSocket(t *testing.T, handle func(net.Conn)) (string, <-chan struct{}) {
 	t.Helper()
-	// Avoid macOS's short AF_UNIX path limit and keep temporary native tests in
-	// the caller's build-slot TMPDIR.
+	// macOS AF_UNIX sun_path is limited to 104 bytes, so use a short temp directory instead of t.TempDir.
 	dir, err := os.MkdirTemp("", "ta-setup-")
 	if err != nil {
 		t.Fatal(err)

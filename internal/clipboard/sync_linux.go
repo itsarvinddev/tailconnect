@@ -17,25 +17,13 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/sessionenv"
 )
 
-// SystemSyncer integrates with Linux Wayland (wl-clipboard) or X11 (xclip/xsel)
-// while inspecting password-manager MIME hints (x-kde-passwordManagerHint) so
-// sensitive entries are marked Sensitive=true and skipped by LoopGuard.
-//
-// On Wayland sessions, background watching uses event-driven `wl-paste --watch`
-// (which requires the compositor's data-control protocol, e.g. KDE Plasma or
-// wlroots/Sway/Hyprland) and NEVER falls back to periodic `wl-paste` polling:
-// on GNOME/Mutter, polling `wl-paste` spawns transient XDG toplevel windows
-// every tick, causing the Ubuntu/GNOME Dock to repeatedly expand and shrink.
 type SystemSyncer struct {
-	PollInterval time.Duration
-	getenv       func(string) string
-	lookPath     func(string) (string, error)
-	// waylandSocket reports a compositor socket in the runtime directory.
-	// Tests replace it; nil means look at the real directory.
+	PollInterval  time.Duration
+	getenv        func(string) string
+	lookPath      func(string) (string, error)
 	waylandSocket func() bool
 }
 
-// NewPlatformSyncer returns the Linux OS clipboard syncer.
 func NewPlatformSyncer() Syncer {
 	return &SystemSyncer{PollInterval: 750 * time.Millisecond}
 }
@@ -54,11 +42,9 @@ func (s *SystemSyncer) findBin(name string) (string, error) {
 	return exec.LookPath(name)
 }
 
-// isWayland must not depend on the environment alone. A process started
-// outside the desktop session (a service manager, a remote shell) has no
-// WAYLAND_DISPLAY, yet `wl-paste` still reaches the compositor through its
-// default socket, so a wrong "not Wayland" answer turns on the periodic
-// polling that makes the GNOME dock flicker.
+// wl-paste falls back to the default
+// Wayland socket in XDG_RUNTIME_DIR even when WAYLAND_DISPLAY is unset, so
+// Wayland detection must probe runtime sockets too.
 func (s *SystemSyncer) isWayland() bool {
 	if strings.TrimSpace(s.getEnv("WAYLAND_DISPLAY")) != "" {
 		return true
@@ -75,8 +61,6 @@ func (s *SystemSyncer) isWayland() bool {
 	return hasWaylandSocket(strings.TrimSpace(s.getEnv("XDG_RUNTIME_DIR")))
 }
 
-// hasWaylandSocket reports whether the user's runtime directory holds a
-// compositor socket such as "wayland-0".
 func hasWaylandSocket(runtimeDir string) bool {
 	if runtimeDir == "" {
 		runtimeDir = "/run/user/" + strconv.Itoa(os.Getuid())
@@ -93,9 +77,9 @@ func hasWaylandSocket(runtimeDir string) bool {
 	return false
 }
 
-// CanPollInBackground reports false on Wayland because periodic `wl-paste` /
-// `wl-copy` invocations spawn transient XDG toplevel windows on GNOME/Mutter,
-// causing the Ubuntu/GNOME dock to repeatedly expand and introducing desktop lag.
+// Invoking wl-paste or wl-copy
+// spawns a transient XDG toplevel window to acquire clipboard focus, causing
+// dock flicker and lag if polled periodically.
 func (s *SystemSyncer) CanPollInBackground() bool {
 	return !s.isWayland()
 }
@@ -119,8 +103,6 @@ func (s *SystemSyncer) Read(ctx context.Context) (Item, error) {
 }
 
 func readWaylandClipboard(ctx context.Context, wlPaste string) (Item, error) {
-	// Fail closed if offered MIME types cannot be inspected so password-manager
-	// sensitivity markers are never bypassed.
 	typesOut, tErr := limitedOutput(ctx, wlPaste, "--list-types")
 	if tErr != nil {
 		return Item{}, tErr
@@ -197,8 +179,9 @@ func (s *SystemSyncer) Write(ctx context.Context, item Item) error {
 	if xclip, err := s.findBin("xclip"); err == nil {
 		args := []string{"-i", "-selection", "clipboard"}
 		if m != "text/plain" {
-			// For plain text, omit -target so xclip advertises UTF8_STRING/STRING/TEXT
-			// across terminals, GTK, and Qt apps; specify explicit target for HTML/PNG.
+			// Omitting -target for plain text makes
+			// xclip advertise UTF8_STRING/STRING/TEXT for terminals, GTK, and
+			// Qt apps; explicit -target is only used for non-plain MIME types.
 			args = append(args, "-target", m)
 		}
 		cmd := exec.CommandContext(ctx, xclip, args...)
@@ -291,11 +274,9 @@ func (s *SystemSyncer) Watch(ctx context.Context) (<-chan Item, error) {
 	return ch, nil
 }
 
-// watchWayland uses event-driven `wl-paste --watch` so background clipboard
-// monitoring creates zero Wayland surfaces. On compositors without the
-// wlroots/ext data-control protocol (such as GNOME/Mutter), `wl-paste --watch`
-// exits immediately without creating any window and Watch returns cleanly
-// instead of polling.
+// wl-paste --watch uses the data-control
+// protocol without creating surfaces and exits cleanly on compositors without
+// it (such as GNOME/Mutter), so Watch must not fall back to polling.
 func (s *SystemSyncer) watchWayland(ctx context.Context) (<-chan Item, error) {
 	wlPaste, err := s.findBin("wl-paste")
 	if err != nil {

@@ -11,19 +11,14 @@ import { Button } from '../ui/Button';
 import { type LatencySource, useStreamLatency } from './useStreamLatency';
 
 export interface StatsHudProps {
-  /** Live peer connection, when the caller already has one. May stay null forever. */
   pc?: RTCPeerConnection | null;
-  /** Optional; when provided, resolve the peer connection at poll time. */
   getPc?: () => RTCPeerConnection | null;
   getLog?: () => SessionSample[];
   trackId?: string;
   hostSharing?: boolean;
   nativeShare?: { frames: number; codec?: string; fps?: number; kbps?: number };
-  /** When false, render nothing and stop polling. */
   visible: boolean;
-  /** Optional; measures the incoming screen's latency by stage while the panel is open. */
   latencySource?: LatencySource;
-  /** Optional; show a "request keyframe" action when provided. */
   onRequestKeyframe?: () => void;
   className?: string;
 }
@@ -58,13 +53,17 @@ function formatFixed(value: number | null | undefined, digits: number): string {
   return safe === null ? '—' : safe.toFixed(digits);
 }
 
-/** Danger when RTT >= 260 ms or loss >= 4 %, warn at >= 120 ms / >= 1 %, else good. */
+const BAD_RTT_MS = 260;
+const BAD_LOSS_PCT = 4;
+const WARN_RTT_MS = 120;
+const WARN_LOSS_PCT = 1;
+
 function toneFor(rttMs: number | null, lossPct: number | null): Tone {
   if (rttMs === null && lossPct === null) return 'idle';
   const rtt = rttMs ?? 0;
   const loss = lossPct ?? 0;
-  if (rtt >= 260 || loss >= 4) return 'bad';
-  if (rtt >= 120 || loss >= 1) return 'warn';
+  if (rtt >= BAD_RTT_MS || loss >= BAD_LOSS_PCT) return 'bad';
+  if (rtt >= WARN_RTT_MS || loss >= WARN_LOSS_PCT) return 'warn';
   return 'good';
 }
 
@@ -190,7 +189,6 @@ export function StatsHud({
           iceState: conn.iceConnectionState,
         }));
       } catch {
-        // Transient getStats failure — keep showing the previous sample.
       } finally {
         inFlight = false;
       }

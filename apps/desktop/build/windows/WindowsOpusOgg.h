@@ -1,25 +1,23 @@
-// In-process Opus encoding into an Ogg stream (RFC 7845) on stdout, so system
-// audio needs no ffmpeg. Settings match ffmpegAudioSpec in
-// internal/capture/audio.go: 48 kHz stereo, 20 ms frames, application audio,
-// one packet per page written as soon as it is encoded.
-// Included by TailAssistWinCapture.cpp before WindowsAudioLoopback.h.
 #pragma once
-#include <opus.h> // static libopus, built by scripts/build-windows-opus.ps1
+#include <opus.h>
 
 namespace win_opus {
 
 constexpr int kRate = 48000;
 constexpr int kChannels = 2;
-constexpr int kFrameSamples = kRate / 50; // 20 ms
-constexpr int kDefaultBitrateKbps = 96;    // audioBitrateKbps in Go
+constexpr int kFrameDurationMs = 20;
+constexpr int kFrameSamples = (kRate * kFrameDurationMs) / 1000;
+constexpr int kDefaultBitrateKbps = 96;
+constexpr uint32_t kOggCRCPolynomial = 0x04c11db7u;
+constexpr size_t kMaxSinglePagePacketBytes = 255 * 254;
+constexpr uint8_t kOggFlagBOS = 0x02;
 
-// Ogg CRC-32: polynomial 0x04c11db7, no reflection, zero init and xor.
 static uint32_t OggCRC(const uint8_t* data, size_t size) {
     static const auto table = [] {
         std::array<uint32_t, 256> t{};
         for (uint32_t i = 0; i < 256; ++i) {
             uint32_t r = i << 24;
-            for (int b = 0; b < 8; ++b) r = (r & 0x80000000u) ? (r << 1) ^ 0x04c11db7u : r << 1;
+            for (int b = 0; b < 8; ++b) r = (r & 0x80000000u) ? (r << 1) ^ kOggCRCPolynomial : r << 1;
             t[i] = r;
         }
         return t;
@@ -41,9 +39,8 @@ class OggWriter {
 public:
     explicit OggWriter(HANDLE out) : out_(out), serial_(GetTickCount() ^ GetCurrentProcessId()) {}
 
-    // One packet per page keeps every packet's latency to a single write.
     bool WritePacket(const uint8_t* packet, size_t size, uint64_t granule, uint8_t flags) {
-        if (size > 255 * 254) return false; // fits one page; Opus packets are far smaller
+        if (size > kMaxSinglePagePacketBytes) return false;
         const size_t lacing = size / 255 + 1;
         page_.assign(27 + lacing + size, 0);
         uint8_t* p = page_.data();
@@ -71,7 +68,7 @@ class Encoder {
     OpusEncoder* enc_ = nullptr;
     OggWriter ogg_;
     int16_t pcm_[kFrameSamples * kChannels]{};
-    int filled_ = 0; // samples per channel buffered toward the next frame
+    int filled_ = 0;
     uint64_t granule_ = 0;
     uint8_t packet_[4000];
 public:
@@ -80,7 +77,6 @@ public:
     Encoder& operator=(const Encoder&) = delete;
     ~Encoder() { if (enc_) opus_encoder_destroy(enc_); }
 
-    // Same encoder controls as ffmpeg's libopus wrapper defaults.
     int Init(int bitrateKbps) {
         int err = OPUS_OK;
         enc_ = opus_encoder_create(kRate, kChannels, OPUS_APPLICATION_AUDIO, &err);
@@ -94,25 +90,22 @@ public:
         return OPUS_OK;
     }
 
-    // OpusHead and OpusTags, each on its own page with granule zero.
     bool WriteHeaders() {
         opus_int32 preSkip = 0;
         opus_encoder_ctl(enc_, OPUS_GET_LOOKAHEAD(&preSkip));
         uint8_t head[19] = {'O', 'p', 'u', 's', 'H', 'e', 'a', 'd', 1, kChannels};
         PutLE(head + 10, static_cast<uint16_t>(preSkip), 2);
-        PutLE(head + 12, kRate, 4); // input rate; gain and mapping family stay zero
-        if (!ogg_.WritePacket(head, sizeof(head), 0, 0x02)) return false; // beginning of stream
+        PutLE(head + 12, kRate, 4);
+        if (!ogg_.WritePacket(head, sizeof(head), 0, kOggFlagBOS)) return false;
         const char* vendor = opus_get_version_string();
         const uint32_t vendorLen = static_cast<uint32_t>(std::strlen(vendor));
         std::vector<uint8_t> tags(16 + vendorLen, 0);
         std::memcpy(tags.data(), "OpusTags", 8);
         PutLE(tags.data() + 8, vendorLen, 4);
-        std::memcpy(tags.data() + 12, vendor, vendorLen); // then zero comments
+        std::memcpy(tags.data() + 12, vendor, vendorLen);
         return ogg_.WritePacket(tags.data(), tags.size(), 0, 0);
     }
 
-    // Interleaved s16 stereo. A null pcm means that many frames of silence.
-    // Returns false once stdout is closed.
     bool Push(const int16_t* pcm, size_t frames) {
         while (frames) {
             const size_t n = std::min(frames, static_cast<size_t>(kFrameSamples - filled_));
@@ -129,7 +122,6 @@ public:
             filled_ = 0;
             const opus_int32 size = opus_encode(enc_, pcm_, kFrameSamples, packet_, sizeof(packet_));
             if (size < 0) return false;
-            // Granule counts decoded samples including pre-skip (RFC 7845 4.1).
             granule_ += kFrameSamples;
             if (!ogg_.WritePacket(packet_, static_cast<size_t>(size), granule_, 0)) return false;
         }
@@ -145,8 +137,6 @@ static bool ParseBitrate(const char* text, int& kbps) {
     return true;
 }
 
-// One second of a 440 Hz tone, encoded exactly as live capture would be.
-// Needs no audio endpoint, so CI can check the whole Ogg/Opus path.
 static int RunSelfTest() {
     _setmode(_fileno(stdout), _O_BINARY);
     Encoder encoder(GetStdHandle(STD_OUTPUT_HANDLE));
@@ -157,10 +147,10 @@ static int RunSelfTest() {
         tone[2 * i] = s;
         tone[2 * i + 1] = s;
     }
-    // Feed in uneven 10 ms-ish chunks like the loopback does.
+    constexpr size_t kUnevenChunkSamples = 441;
     size_t at = 0;
     while (at < static_cast<size_t>(kRate)) {
-        const size_t n = std::min<size_t>(441, kRate - at);
+        const size_t n = std::min<size_t>(kUnevenChunkSamples, kRate - at);
         if (!encoder.Push(tone.data() + at * kChannels, n)) return 1;
         at += n;
     }
@@ -174,4 +164,4 @@ static bool Available() {
     return err == OPUS_OK;
 }
 
-} // namespace win_opus
+}

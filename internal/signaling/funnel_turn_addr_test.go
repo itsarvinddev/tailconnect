@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// vanishingAddrConn behaves like a tsnet connection whose endpoint has closed:
-// buffered data can still be read, but RemoteAddr reports nil.
 type vanishingAddrConn struct {
 	net.Conn
 	gone atomic.Bool
@@ -25,7 +23,6 @@ func (c *vanishingAddrConn) LocalAddr() net.Addr {
 	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 10000}
 }
 
-// oneConnListener hands out its connections, then blocks until closed.
 type oneConnListener struct {
 	conns    chan net.Conn
 	accepted chan struct{}
@@ -66,8 +63,6 @@ func (l *oneConnListener) Addr() net.Addr {
 	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 10000}
 }
 
-// A relayed media packet that arrives after the Funnel connection lost its
-// remote address used to panic inside pion/turn and crash the host app.
 func TestFunnelTURNSurvivesConnectionLosingRemoteAddr(t *testing.T) {
 	serverSide, clientSide := net.Pipe()
 	defer func() { _ = clientSide.Close() }()
@@ -86,13 +81,10 @@ func TestFunnelTURNSurvivesConnectionLosingRemoteAddr(t *testing.T) {
 		t.Fatal("relay never accepted the connection")
 	}
 	conn.gone.Store(true)
-	// TURN ChannelData: channel 0x4000, 4 bytes of payload.
-	packet := []byte{0x40, 0x00, 0x00, 0x04, 0xde, 0xad, 0xbe, 0xef}
+	turnChannelDataPacket := []byte{0x40, 0x00, 0x00, 0x04, 0xde, 0xad, 0xbe, 0xef}
 	for i := 0; i < 2; i++ {
-		// net.Pipe writes return only once the relay has read the bytes, so
-		// the second write proves the first packet was handled.
 		_ = clientSide.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		if _, err := clientSide.Write(packet); err != nil {
+		if _, err := clientSide.Write(turnChannelDataPacket); err != nil {
 			t.Fatalf("write ChannelData %d: %v", i, err)
 		}
 	}

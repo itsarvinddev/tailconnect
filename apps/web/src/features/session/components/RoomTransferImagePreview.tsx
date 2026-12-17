@@ -10,8 +10,6 @@ export interface RoomTransferImagePreviewProps {
   alt: string;
 }
 
-// One observer for the feed. Native img lazy loading cannot defer the
-// authenticated fetch that creates its object URL.
 const previews = new WeakMap<Element, (visible: boolean) => void>();
 let observer: IntersectionObserver | undefined;
 
@@ -47,9 +45,7 @@ export function watchRoomTransferImage(
         url = URL.createObjectURL(blob);
         show(url);
       })
-      .catch(() => {
-        // The explicit Save button remains available after a preview failure.
-      });
+      .catch(() => {});
   });
   observer.observe(target);
   return () => {
@@ -78,8 +74,6 @@ export function RoomTransferImagePreview({
   }, [roomId, transferId, token, participantId]);
 
   if (typeof IntersectionObserver !== 'function') return null;
-  // Keep the slot stable during eviction so scrolling cannot oscillate
-  // between fetching a visible image and hiding it again.
   return (
     <div ref={target} className="h-44 overflow-hidden rounded-media bg-inset">
       {blobUrl && (

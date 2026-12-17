@@ -9,9 +9,6 @@ import (
 	"testing"
 )
 
-// loopbackSender returns a Sender whose only permitted destination is the
-// loopback listener opened by the caller, so a test can assert a real datagram
-// without ever putting a packet on the host's LAN.
 func loopbackSender(t *testing.T, port int) *Sender {
 	t.Helper()
 	return &Sender{
@@ -113,8 +110,6 @@ func TestManagerReportsUnreachableWhenNoRelayExists(t *testing.T) {
 	if !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("Wake error = %v, want ErrUnreachable", err)
 	}
-	// The operator needs to know which segments were considered before they
-	// start hunting for a relay peer.
 	for _, want := range []string{"192.168.1.0/24", "127.0.0.0/8"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("error %q must mention subnet %s", err, want)
@@ -154,7 +149,6 @@ func TestManagerRejectsUnresolvableTarget(t *testing.T) {
 		t.Fatalf("unknown peer error = %v, want ErrTargetNotFound", err)
 	}
 
-	// A cached peer with no MAC is not a wake target either.
 	mgr.Cache.Upsert(PeerInfo{ID: "nameless", Name: "nameless"})
 	if _, err := mgr.Wake(context.Background(), WakeRequest{Peer: "nameless"}); !errors.Is(err, ErrTargetNotFound) {
 		t.Fatalf("peer without a MAC error = %v, want ErrTargetNotFound", err)

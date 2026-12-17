@@ -30,11 +30,6 @@ func durationPercentile(samples []time.Duration, pct float64) time.Duration {
 	return cp[idx]
 }
 
-// TestFileTransfer_8WayContentionOutOfOrderAndListLatency drives 8 concurrent
-// multi-megabyte uploads (4 sequential streaming-hash + 4 shuffled out-of-order
-// fallback-hash) alongside 4 concurrent random-offset ReadChunk downloaders
-// while continuously measuring ListTransfers() tail latency to prove zero
-// global mutex starvation across disk I/O and SHA-256 finalization.
 func TestFileTransfer_8WayContentionOutOfOrderAndListLatency(t *testing.T) {
 	mgr, err := NewManager(t.TempDir(), 256*1024*1024)
 	if err != nil {
@@ -45,18 +40,16 @@ func TestFileTransfer_8WayContentionOutOfOrderAndListLatency(t *testing.T) {
 		numUploads   = 8
 		numReaders   = 4
 		chunkSize    = 128 * 1024
-		numChunks    = 32 // 4 MiB per upload = 32 MiB concurrent disk write volume
+		numChunks    = 32
 		payloadBytes = chunkSize * numChunks
 	)
 
-	// Build a non-trivial pseudo-random payload so every chunk has unique bytes.
 	payload := make([]byte, payloadBytes)
 	rng := rand.New(rand.NewSource(42))
 	_, _ = rng.Read(payload)
 	sum := sha256.Sum256(payload)
 	wantHash := hex.EncodeToString(sum[:])
 
-	// Pre-stage one completed transfer for concurrent random-offset downloads.
 	readTarget, err := mgr.CreateOffer(Offer{
 		RoomID:       "rm_stress",
 		SenderPeerID: "p_seed",
@@ -79,7 +72,6 @@ func TestFileTransfer_8WayContentionOutOfOrderAndListLatency(t *testing.T) {
 		t.Fatalf("seed Finalize: %v", err)
 	}
 
-	// Start continuous ListTransfers latency probe while I/O runs.
 	var (
 		probeDone atomic.Bool
 		probeWg   sync.WaitGroup
@@ -103,7 +95,6 @@ func TestFileTransfer_8WayContentionOutOfOrderAndListLatency(t *testing.T) {
 		errCh = make(chan error, numUploads+numReaders)
 	)
 
-	// 8 concurrent uploads: even indices sequential, odd indices out-of-order.
 	for u := 0; u < numUploads; u++ {
 		u := u
 		outOfOrder := u%2 == 1
@@ -128,9 +119,6 @@ func TestFileTransfer_8WayContentionOutOfOrderAndListLatency(t *testing.T) {
 
 			for chunkIdx := 0; chunkIdx < numChunks; chunkIdx++ {
 				off := chunkIdx * chunkSize
-				// For odd workers, inject out-of-order and stale-offset probes mid-stream
-				// to verify ErrOffsetMismatch rejection does not corrupt resumable state
-				// or streaming SHA-256 verification.
 				if outOfOrder && (chunkIdx == 3 || chunkIdx == 17) {
 					badOff := int64((chunkIdx + 2) * chunkSize)
 					if _, err := mgr.WriteChunk(tr.ID, badOff, payload[off:off+chunkSize]); !errors.Is(err, ErrOffsetMismatch) {
@@ -159,7 +147,6 @@ func TestFileTransfer_8WayContentionOutOfOrderAndListLatency(t *testing.T) {
 		}()
 	}
 
-	// 4 concurrent random-offset downloaders verifying ReadChunk integrity.
 	for d := 0; d < numReaders; d++ {
 		d := d
 		wg.Add(1)
@@ -198,15 +185,11 @@ func TestFileTransfer_8WayContentionOutOfOrderAndListLatency(t *testing.T) {
 		len(listLats), p50, p95, p99,
 	)
 
-	// Guard against regression back to holding Manager.mu across disk writes/hashing.
 	if p99 > 25*time.Millisecond {
 		t.Fatalf("ListTransfers p99=%s exceeded 25ms lock-starvation budget", p99)
 	}
 }
 
-// BenchmarkFileTransfer_ConcurrentContention benchmarks 8 parallel chunked
-// uploads with a live ListTransfers latency observer and reports list_p50_us
-// and list_p99_us metrics for benchstat CI gating.
 func BenchmarkFileTransfer_ConcurrentContention(b *testing.B) {
 	mgr, err := NewManager(b.TempDir(), 256*1024*1024)
 	if err != nil {
@@ -216,7 +199,7 @@ func BenchmarkFileTransfer_ConcurrentContention(b *testing.B) {
 	const (
 		workers    = 8
 		chunkSize  = 128 * 1024
-		numChunks  = 16 // 2 MiB per worker = 16 MiB per iter
+		numChunks  = 16
 		workerSize = chunkSize * numChunks
 	)
 	chunk := bytes.Repeat([]byte{0x5a}, chunkSize)

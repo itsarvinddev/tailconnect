@@ -17,7 +17,6 @@ function rect(left: number, top: number, width: number, height: number): DOMRect
   };
 }
 
-/** Minimal TouchEvent stand-in — the controller only reads `touches`. */
 function touchEvent(points: Array<[number, number]>, timeStamp?: number): TouchEvent {
   const touches = points.map(([x, y], identifier) => ({ identifier, clientX: x, clientY: y }));
   return {
@@ -198,7 +197,6 @@ describe('TouchController — two fingers', () => {
     expect(zooms).toHaveLength(0);
     const wheels = sent.filter((ev) => ev.kind === 'mouse_wheel');
     expect(wheels).toHaveLength(1);
-    // Fingers moved up by 100px → content scrolls down.
     expect(wheels[0].delta_y).toBe(160);
     expect(wheels[0].delta_x).toBe(0);
   });
@@ -268,7 +266,6 @@ describe('TouchController — three fingers and teardown', () => {
   });
 
   test('edge auto-pan only runs in trackpad mode while zoomed', () => {
-    // Drag far enough left that the cursor lands inside the 32px edge margin.
     const zoomed = harness('trackpad', 2);
     zoomed.controller.handleTouchStart(touchEvent([[500, 500]]));
     zoomed.controller.handleTouchMove(touchEvent([[30, 500]]));
@@ -302,13 +299,10 @@ describe('TouchController — trackpad acceleration', () => {
   }
 
   test('slow movement stays 1:1', () => {
-    // 2 px per 16 ms is well under the acceleration threshold; the first
-    // 10 px are the tap slop and never move the cursor.
     expect(swipe('trackpad', 2, 16)).toBeCloseTo(0.5 + 10 / 1000, 4);
   });
 
   test('a fast swipe travels further than the finger', () => {
-    // 300 px of finger travel on a 1000 px stage.
     const travelled = swipe('trackpad', 30, 8) - 0.5;
     expect(travelled).toBeGreaterThan(0.45);
   });

@@ -11,7 +11,6 @@ interface DialogProps {
   anchor?: HTMLElement;
 }
 
-/** Native modal focus containment, Escape dismissal and focus restoration. */
 export function Dialog({ title, children, onClose, wide, anchor }: DialogProps) {
   const { t } = useHostI18n();
   const ref = useRef<HTMLDialogElement>(null);

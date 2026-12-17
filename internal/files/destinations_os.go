@@ -7,16 +7,8 @@ import (
 	"strings"
 )
 
-// DestinationEnvVar lists the drop zones a host allows completed transfers to
-// be delivered into. Comma-separated; "none" (or an empty value) keeps every
-// transfer in the staging directory, which is the historical behaviour.
 const DestinationEnvVar = "TAILASSIST_TRANSFER_DESTINATIONS"
 
-// ResolveDestinationDirs maps the enabled drop zones onto concrete directories.
-//
-// A zone is only reported when its directory can actually be resolved, so a
-// headless host with no Desktop simply offers Downloads. Nothing is created
-// here; Deliver creates the leaf directory lazily.
 func ResolveDestinationDirs() DestinationDirs {
 	enabled := parseDestinationAllowList(os.LookupEnv(DestinationEnvVar))
 	if len(enabled) == 0 {
@@ -44,9 +36,6 @@ func ResolveDestinationDirs() DestinationDirs {
 	return dirs
 }
 
-// parseDestinationAllowList returns the set of enabled destinations. An unset
-// variable enables every zone; an explicitly empty value or "none" disables
-// delivery entirely.
 func parseDestinationAllowList(raw string, present bool) map[Destination]bool {
 	out := make(map[Destination]bool, 4)
 	if !present {
@@ -71,8 +60,6 @@ func parseDestinationAllowList(raw string, present bool) map[Destination]bool {
 	return out
 }
 
-// clipboardStagingDir returns a short-lived per-user directory used to hand
-// delivered files to the OS pasteboard.
 func clipboardStagingDir() string {
 	switch runtime.GOOS {
 	case "windows":

@@ -8,10 +8,8 @@ import '@fontsource-variable/inter/wght.css';
 import '@fontsource-variable/montserrat/wght.css';
 import './index.css';
 
-// Resolve theme and locale before first paint so there is zero flash.
 initTheme();
 initLocale();
-// Inside the desktop app's own window, behave like an app rather than a page.
 initShell();
 
 const rootEl = document.getElementById('root');
@@ -20,8 +18,6 @@ if (!rootEl) {
 }
 
 const root = createRoot(rootEl);
-// Only the language in use is downloaded. Wait for it (briefly) so the first
-// paint is already in that language; English needs no wait.
 void localeReady().then(() => {
   root.render(
     <StrictMode>

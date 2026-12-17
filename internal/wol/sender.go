@@ -8,47 +8,26 @@ import (
 	"time"
 )
 
-// DefaultPort is the discard port every WoL implementation sends to. Nothing
-// has to be listening: the NIC wakes on the payload, not on an open socket.
-const DefaultPort = 9
+const (
+	DefaultPort        = 9
+	defaultSendTimeout = 2 * time.Second
+)
 
-// defaultSendTimeout bounds a single datagram write. UDP has no handshake, so
-// this only ever fires when the local stack is wedged.
-const defaultSendTimeout = 2 * time.Second
-
-// Sender emits magic packets onto the local LAN.
-//
-// The zero value is usable and behaves like NewSender; every field exists so
-// tests can run hermetically without touching a real NIC.
 type Sender struct {
-	// Port is the UDP destination port. Zero means DefaultPort.
-	Port int
-	// Timeout bounds each individual write. Zero means defaultSendTimeout.
-	Timeout time.Duration
-	// Enumerate lists the local wake segments. Nil means ListInterfaces.
+	Port      int
+	Timeout   time.Duration
 	Enumerate func() ([]Interface, error)
-	// Allow authorizes every outbound destination. Nil means
-	// IsAllowedLocalBroadcast, the amplification guard. Nothing in the
-	// production wiring overrides it; the loopback round-trip test does,
-	// because 127.0.0.1 is deliberately not an allowed broadcast address.
-	Allow func(ip net.IP, ifaces []Interface) bool
+	Allow     func(ip net.IP, ifaces []Interface) bool
 }
 
-// NewSender returns a Sender with production defaults.
 func NewSender() *Sender { return &Sender{} }
 
-// target is one resolved destination plus the source address to bind.
-//
-// Binding the source is what pins a directed broadcast to the NIC that owns
-// that subnet; without it the kernel may pick a different interface and the
-// packet never reaches the sleeping machine's segment.
 type target struct {
 	ip    net.IP
 	local net.IP
 	name  string
 }
 
-// Interfaces returns the local wake segments this Sender would use.
 func (s *Sender) Interfaces() ([]Interface, error) {
 	if s != nil && s.Enumerate != nil {
 		return s.Enumerate()
@@ -56,18 +35,6 @@ func (s *Sender) Interfaces() ([]Interface, error) {
 	return ListInterfaces()
 }
 
-// Wake sends a magic packet for mac and reports where it went out.
-//
-// With broadcast set, the packet goes only to that address — after the guard
-// has confirmed it is one of this host's own segments. With broadcast nil, the
-// packet goes to every enumerated interface broadcast plus the limited
-// broadcast, because the sender has no way to know which segment the sleeping
-// machine is on.
-//
-// Every target is attempted: a failure on one segment says nothing about the
-// others, and a machine that wakes only needs the packet on the one segment
-// that actually holds it. Only an all-targets failure is an error, and only
-// the first successful segment is reported in via.
 func (s *Sender) Wake(ctx context.Context, mac net.HardwareAddr, broadcast net.IP) (string, error) {
 	packet := MagicPacket(mac)
 	if packet == nil {
@@ -117,8 +84,6 @@ func (s *Sender) resolveTargets(broadcast net.IP, ifaces []Interface) ([]target,
 		return []target{{ip: v4, local: sourceFor(v4, ifaces), name: nameFor(v4, ifaces)}}, nil
 	}
 
-	// The limited broadcast is the last resort: some NICs and some switches
-	// drop directed broadcasts but forward this one, and some do the reverse.
 	candidates := make([]target, 0, len(ifaces)+1)
 	for _, iface := range ifaces {
 		v4 := parseIPv4(iface.Broadcast)
@@ -131,10 +96,9 @@ func (s *Sender) resolveTargets(broadcast net.IP, ifaces []Interface) ([]target,
 			name:  iface.Name,
 		})
 	}
+	// Some LAN switches and NICs drop directed broadcasts while forwarding 255.255.255.255 and vice versa, so include the limited broadcast.
 	candidates = append(candidates, target{ip: net.IPv4bcast.To4()})
 
-	// Every destination — enumerated or not — passes the same guard, so there
-	// is exactly one place that decides what this host is willing to send to.
 	targets := make([]target, 0, len(candidates))
 	seen := make(map[string]struct{}, len(candidates))
 	for _, candidate := range candidates {
@@ -158,6 +122,7 @@ func (s *Sender) resolveTargets(broadcast net.IP, ifaces []Interface) ([]target,
 func (s *Sender) send(ctx context.Context, packet []byte, t target) error {
 	var local *net.UDPAddr
 	if t.local != nil {
+		// Bind the interface IP so OS UDP routing sends directed broadcasts through the NIC that owns the target subnet.
 		local = &net.UDPAddr{IP: t.local}
 	}
 	remote := &net.UDPAddr{IP: t.ip, Port: s.port()}
@@ -180,9 +145,6 @@ func (s *Sender) send(ctx context.Context, packet []byte, t target) error {
 	return nil
 }
 
-// deadline prefers the caller's deadline when it is tighter than the sender's
-// own, so a request that is already nearly out of time does not block for the
-// full per-write timeout.
 func (s *Sender) deadline(ctx context.Context) time.Time {
 	deadline := time.Now().Add(s.timeout())
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {

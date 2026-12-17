@@ -58,8 +58,6 @@ describe('encodeInputBinary', () => {
   });
 
   test('collapses non-finite coordinates to the origin', () => {
-    // Must match internal/protocol/input_binary.go exactly: NaN and ±Inf all map
-    // to 0 so a frame produced on either side decodes identically.
     for (const value of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
       const raw = encodeInputBinary({ kind: 'mouse_move', x: value, y: value }) as ArrayBuffer;
       const dv = view(raw);

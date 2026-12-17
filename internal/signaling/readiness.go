@@ -16,12 +16,9 @@ func (s *Server) handleSystemReadiness(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.BuildSystemReadiness(r.Context()))
 }
 
-// BuildSystemReadiness evaluates live capture, audio, HID input, clipboard, and
-// Tailscale mesh transport readiness on this host.
 func (s *Server) BuildSystemReadiness(ctx context.Context) protocol.SystemReadinessResponse {
 	checks := make([]protocol.ReadinessCheck, 0, 5)
 
-	// 1. Native Screen Capture
 	if s.capturer != nil {
 		caps := s.capturer.Capabilities(ctx)
 		detail := fmt.Sprintf("%s (%s)", caps.Backend, caps.DisplayServer)
@@ -41,7 +38,6 @@ func (s *Server) BuildSystemReadiness(ctx context.Context) protocol.SystemReadin
 			Guidance: guidance,
 		})
 
-		// 2. Desktop Audio Loopback + Echo Exclusion
 		audioDetail := caps.AudioBackend
 		if audioDetail == "" {
 			audioDetail = "unavailable"
@@ -70,7 +66,6 @@ func (s *Server) BuildSystemReadiness(ctx context.Context) protocol.SystemReadin
 		})
 	}
 
-	// 3. Remote HID Input Injection
 	inBackend, inReady, inHint := input.ProbeInjector(s.injector)
 	checks = append(checks, protocol.ReadinessCheck{
 		ID:       "remote_hid",
@@ -81,7 +76,6 @@ func (s *Server) BuildSystemReadiness(ctx context.Context) protocol.SystemReadin
 		Guidance: inHint,
 	})
 
-	// 4. Host OS Clipboard Sync
 	clipReady, clipDetail, clipGuidance := probeClipboardReadiness(s.clipboardSyncer != nil)
 	checks = append(checks, protocol.ReadinessCheck{
 		ID:       "clipboard_sync",
@@ -92,7 +86,6 @@ func (s *Server) BuildSystemReadiness(ctx context.Context) protocol.SystemReadin
 		Guidance: clipGuidance,
 	})
 
-	// 5. Embedded Tailscale Mesh Transport
 	nodeSt := s.currentNodeStatus()
 	tailnetReady := nodeSt.Ready
 	tailnetDetail := nodeSt.Mode

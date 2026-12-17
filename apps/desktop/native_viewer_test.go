@@ -56,7 +56,6 @@ func TestNativeViewerLoopbackSecurityAndTAWFPipeline(t *testing.T) {
 	mux := http.NewServeMux()
 	mgr.registerRoutes(mux)
 
-	// 1. Non-loopback remote caller is rejected with 403.
 	remoteReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7443/api/local/native-viewer/status", nil)
 	remoteReq.RemoteAddr = "203.0.113.10:54321"
 	remoteRec := httptest.NewRecorder()
@@ -65,7 +64,6 @@ func TestNativeViewerLoopbackSecurityAndTAWFPipeline(t *testing.T) {
 		t.Fatalf("expected 403 for non-loopback caller, got %d", remoteRec.Code)
 	}
 
-	// 2. Cross-origin POST is rejected with 403.
 	csrfReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/local/native-viewer/stop", nil)
 	csrfReq.RemoteAddr = "127.0.0.1:54321"
 	csrfReq.Header.Set("Origin", "https://evil.example")
@@ -75,7 +73,6 @@ func TestNativeViewerLoopbackSecurityAndTAWFPipeline(t *testing.T) {
 		t.Fatalf("expected 403 for cross-origin POST, got %d", csrfRec.Code)
 	}
 
-	// 3. End-to-end encrypted LAN UDP FastStream -> nativeViewerManager -> TAWF sink.
 	hub := faststream.NewHub()
 	defer hub.Close()
 	aeadKey := make([]byte, 32)
@@ -128,7 +125,6 @@ func TestNativeViewerLoopbackSecurityAndTAWFPipeline(t *testing.T) {
 		t.Fatalf("start returned %d: %s", startRec.Code, startRec.Body.String())
 	}
 
-	// Wait for ViewerClient's KindHello to authenticate and attach to Hub.
 	select {
 	case <-attached:
 	case <-time.After(5 * time.Second):
@@ -139,7 +135,6 @@ func TestNativeViewerLoopbackSecurityAndTAWFPipeline(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// Host pushes an H.265 HDR 4:4:4 keyframe into the FastStream hub.
 	wantFrame := make([]byte, 10_240)
 	for i := range wantFrame {
 		wantFrame[i] = byte((i*7 + 3) & 0xFF)
@@ -152,7 +147,12 @@ func TestNativeViewerLoopbackSecurityAndTAWFPipeline(t *testing.T) {
 		t.Fatal("timed out waiting for TAWF frame in native viewer sink")
 	}
 
-	// Verify exact 16-byte TAWF header + payload written to the GPU viewer sink.
+	const (
+		tawfCodecHEVC     = 2
+		tawfFlagKeyframe  = 1 << 0
+		tawfFlagHDR       = 1 << 1
+		tawfFlagChroma444 = 1 << 2
+	)
 	raw := sink.Bytes()
 	if len(raw) != 16+len(wantFrame) {
 		t.Fatalf("TAWF sink bytes = %d, want %d", len(raw), 16+len(wantFrame))
@@ -160,11 +160,11 @@ func TestNativeViewerLoopbackSecurityAndTAWFPipeline(t *testing.T) {
 	if string(raw[:4]) != "TAWF" {
 		t.Fatalf("unexpected TAWF magic %q", string(raw[:4]))
 	}
-	if raw[4] != 2 { // HEVC
-		t.Fatalf("TAWF codec byte = %d, want 2 (HEVC)", raw[4])
+	if raw[4] != tawfCodecHEVC {
+		t.Fatalf("TAWF codec byte = %d, want %d (HEVC)", raw[4], tawfCodecHEVC)
 	}
-	if raw[5] != 0x07 { // keyframe(1) | hdr(2) | chroma444(4)
-		t.Fatalf("TAWF flags = 0x%02x, want 0x07", raw[5])
+	if wantFlags := byte(tawfFlagKeyframe | tawfFlagHDR | tawfFlagChroma444); raw[5] != wantFlags {
+		t.Fatalf("TAWF flags = 0x%02x, want 0x%02x", raw[5], wantFlags)
 	}
 	if gotLen := binary.BigEndian.Uint32(raw[12:16]); int(gotLen) != len(wantFrame) {
 		t.Fatalf("TAWF payload len = %d, want %d", gotLen, len(wantFrame))
@@ -173,7 +173,6 @@ func TestNativeViewerLoopbackSecurityAndTAWFPipeline(t *testing.T) {
 		t.Fatal("TAWF payload bytes differ from source frame")
 	}
 
-	// Query status via loopback HTTP and confirm live stats.
 	stReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7443/api/local/native-viewer/status", nil)
 	stReq.RemoteAddr = "127.0.0.1:51000"
 	stRec := httptest.NewRecorder()
@@ -186,7 +185,6 @@ func TestNativeViewerLoopbackSecurityAndTAWFPipeline(t *testing.T) {
 		t.Fatalf("unexpected native viewer status: %+v", st)
 	}
 
-	// Stop cleans up sink and resets active=false.
 	stopReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/local/native-viewer/stop", nil)
 	stopReq.RemoteAddr = "127.0.0.1:51000"
 	stopReq.Header.Set("Origin", "http://127.0.0.1:7443")

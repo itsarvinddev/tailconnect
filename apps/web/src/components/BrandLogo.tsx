@@ -7,7 +7,6 @@ interface BrandLogoProps {
   decorative?: boolean;
 }
 
-/** The app and its palette previews supply the colours. The public site uses the original mark. */
 export function BrandLogo({ size = 32, className, decorative }: BrandLogoProps) {
   const id = useId();
   return (

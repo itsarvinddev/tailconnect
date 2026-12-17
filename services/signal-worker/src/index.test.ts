@@ -53,7 +53,6 @@ describe('signal-worker Browser-to-Browser signaling relay', () => {
   it('creates rooms, validates 6-digit PIN + token, and relays host/guest SDP & ICE', async () => {
     const { ns, rooms } = makeTestNamespace();
 
-    // 1. Create room
     const createRes = await worker.fetch(
       new Request('https://signal.tailassist.dev/api/b2b/rooms', {
         method: 'POST',
@@ -72,14 +71,12 @@ describe('signal-worker Browser-to-Browser signaling relay', () => {
     expect(created.room_id.startsWith('b2b_')).toBe(true);
     expect(created.pin).toMatch(/^\d{6}$/);
 
-    // 2. Attach host mock socket
     const roomObj = rooms.get(created.room_id);
     expect(roomObj).toBeDefined();
     if (!roomObj) return;
     const hostSock = new MockSocket();
     roomObj.attachSocket(hostSock, 'b2b_host', true);
 
-    // 3. Reject wrong PIN
     const badJoin = await worker.fetch(
       new Request(`https://signal.tailassist.dev/api/b2b/rooms/${created.room_id}/join`, {
         method: 'POST',
@@ -94,7 +91,6 @@ describe('signal-worker Browser-to-Browser signaling relay', () => {
     );
     expect(badJoin.status).toBe(403);
 
-    // 4. Join with valid token + PIN -> host receives b2b_knock
     const okJoin = await worker.fetch(
       new Request(`https://signal.tailassist.dev/api/b2b/rooms/${created.room_id}/join`, {
         method: 'POST',
@@ -113,14 +109,12 @@ describe('signal-worker Browser-to-Browser signaling relay', () => {
       true,
     );
 
-    // 5. Attach guest socket, confirm unapproved guest cannot send SDP offer
     const guestSock = new MockSocket();
     roomObj.attachSocket(guestSock, joined.peer_id, false);
     const hostBefore = hostSock.sent.length;
     guestSock.sendFromClient({ type: 'b2b_sdp_offer', payload: { sdp: 'blocked' } });
     expect(hostSock.sent.length).toBe(hostBefore);
 
-    // 6. Host approves guest -> guest receives b2b_approved -> SDP offer & answer relay cleanly
     hostSock.sendFromClient({ type: 'b2b_approved', to: joined.peer_id });
     expect(guestSock.sent.some((m) => m.type === 'b2b_approved')).toBe(true);
 

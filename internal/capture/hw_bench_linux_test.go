@@ -68,10 +68,6 @@ func TestLinuxX11FallbackHonorsStop(t *testing.T) {
 	}
 }
 
-// BenchmarkLinuxVAAPIScale compares software conversion with GPU conversion,
-// keeping the VA-API encoder constant. Each iteration uses 90 synthetic 4K
-// BGR0 frames and a 1080p target. No display or capture source is opened.
-// TAILASSIST_HW_BENCH=1 go test ./internal/capture -run '^$' -bench LinuxVAAPIScale -benchtime=1x -count=3
 func BenchmarkLinuxVAAPIScale(b *testing.B) {
 	if os.Getenv("TAILASSIST_HW_BENCH") != "1" {
 		b.Skip("set TAILASSIST_HW_BENCH=1 on a host with VA-API video processing")
@@ -102,8 +98,6 @@ func BenchmarkLinuxVAAPIScale(b *testing.B) {
 					encoded = out
 					cpuTime += cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()
 				}
-				// Validate the final batch outside timing. A missing or malformed
-				// frame must not make the faster path appear more efficient.
 				kind := "h264"
 				if codec == "hevc_vaapi" {
 					kind = "h265"

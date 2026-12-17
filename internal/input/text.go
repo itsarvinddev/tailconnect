@@ -6,7 +6,10 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
-const hidLeftShift uint16 = 225
+const (
+	winSet1ScanEnter uint16 = 0x1C
+	winSet1ScanTab   uint16 = 0x0F
+)
 
 type hidKeyStroke struct {
 	code  uint16
@@ -54,9 +57,6 @@ var asciiToHID = map[rune]hidKeyStroke{
 	'/': {56, false}, '?': {56, true},
 }
 
-// TextToKeyEvents translates printable US-ASCII text (including newlines and
-// tabs) into deterministic USB HID key_down/key_up sequences so TypeText works
-// identically across Linux /dev/uinput, macOS CGEvent, and Windows SendInput.
 func TextToKeyEvents(text string) []protocol.InputEvent {
 	out := make([]protocol.InputEvent, 0, len(text)*2)
 	for _, r := range text {
@@ -70,7 +70,7 @@ func TextToKeyEvents(text string) []protocol.InputEvent {
 		if stroke.shift {
 			out = append(out, protocol.InputEvent{
 				Kind:    protocol.InputKeyDown,
-				HIDCode: hidLeftShift,
+				HIDCode: hidKeyLeftShift,
 			})
 		}
 		out = append(out,
@@ -80,25 +80,18 @@ func TextToKeyEvents(text string) []protocol.InputEvent {
 		if stroke.shift {
 			out = append(out, protocol.InputEvent{
 				Kind:    protocol.InputKeyUp,
-				HIDCode: hidLeftShift,
+				HIDCode: hidKeyLeftShift,
 			})
 		}
 	}
 	return out
 }
 
-// UnicodeKeyStep represents one atomic Win32 SendInput keyboard step produced
-// when injecting arbitrary UTF-8 text (including international dead keys,
-// accents, CJK, and emoji surrogate pairs).
 type UnicodeKeyStep struct {
 	IsScanCode bool
-	Code       uint16 // Set-1 scan code when IsScanCode, otherwise UTF-16 code unit
+	Code       uint16
 }
 
-// TextToWindowsUnicodeSteps converts arbitrary UTF-8 text into Win32 SendInput
-// steps: CR/LF newlines become hardware Enter (Set-1 0x1C), tabs become
-// hardware Tab (Set-1 0x0F), and all other runes become UTF-16 code units for
-// KEYEVENTF_UNICODE (preserving surrogate pairs for non-BMP characters).
 func TextToWindowsUnicodeSteps(text string) []UnicodeKeyStep {
 	runes := []rune(text)
 	steps := make([]UnicodeKeyStep, 0, len(runes))
@@ -109,11 +102,11 @@ func TextToWindowsUnicodeSteps(text string) []UnicodeKeyStep {
 			if idx+1 < len(runes) && runes[idx+1] == '\n' {
 				idx++
 			}
-			steps = append(steps, UnicodeKeyStep{IsScanCode: true, Code: 0x1C})
+			steps = append(steps, UnicodeKeyStep{IsScanCode: true, Code: winSet1ScanEnter})
 		case '\n':
-			steps = append(steps, UnicodeKeyStep{IsScanCode: true, Code: 0x1C})
+			steps = append(steps, UnicodeKeyStep{IsScanCode: true, Code: winSet1ScanEnter})
 		case '\t':
-			steps = append(steps, UnicodeKeyStep{IsScanCode: true, Code: 0x0F})
+			steps = append(steps, UnicodeKeyStep{IsScanCode: true, Code: winSet1ScanTab})
 		default:
 			if r < 0x20 {
 				continue

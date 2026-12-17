@@ -18,7 +18,6 @@ import (
 )
 
 func TestRemoteProxy_AppToAppHTTPAndWSAndSecurityGuards(t *testing.T) {
-	// Target remote TailConnect host server (simulating Peer B's Desktop App).
 	remoteSrv := NewServer(ServerConfig{Version: "remote-1.0"})
 	defer func() { _ = remoteSrv.Close() }()
 	remoteHTTP := httptest.NewServer(remoteSrv.PeerHandler(remoteSrv))
@@ -29,7 +28,6 @@ func TestRemoteProxy_AppToAppHTTPAndWSAndSecurityGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Local TailConnect Desktop App server (simulating Peer A's Desktop App).
 	localSrv := NewServer(ServerConfig{Version: "local-1.0"})
 	defer func() { _ = localSrv.Close() }()
 	localHTTP := httptest.NewUnstartedServer(localSrv.PeerHandler(localSrv))
@@ -37,7 +35,6 @@ func TestRemoteProxy_AppToAppHTTPAndWSAndSecurityGuards(t *testing.T) {
 	localHTTP.Start()
 	defer localHTTP.Close()
 
-	// 1. /api/remote/probe detects remote health and returns ready-to-use proxy prefix.
 	probeResp, err := http.Get(localHTTP.URL + "/api/remote/probe?target=" + url.QueryEscape(remoteHTTP.URL))
 	if err != nil {
 		t.Fatalf("remote probe failed: %v", err)
@@ -54,7 +51,6 @@ func TestRemoteProxy_AppToAppHTTPAndWSAndSecurityGuards(t *testing.T) {
 		t.Fatalf("unexpected probe response: %+v", probe)
 	}
 
-	// 2. Proxying /api/health returns the REMOTE server's version ("remote-1.0").
 	hResp, err := http.Get(localHTTP.URL + probe.ProxyPrefix + "/api/health")
 	if err != nil {
 		t.Fatalf("proxied health failed: %v", err)
@@ -68,7 +64,6 @@ func TestRemoteProxy_AppToAppHTTPAndWSAndSecurityGuards(t *testing.T) {
 		t.Fatalf("expected remote-1.0 via proxy, got %v", hBody["version"])
 	}
 
-	// 3. Create a room on remote host, then join & open a real WebSocket THROUGH the proxy!
 	room, err := remoteSrv.manager.CreateRoom(protocol.CreateRoomRequest{Title: "App-to-App Room"})
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +104,6 @@ func TestRemoteProxy_AppToAppHTTPAndWSAndSecurityGuards(t *testing.T) {
 	}
 	_ = wsConn.Close(websocket.StatusNormalClosure, "ok")
 
-	// 4. Security guard: non-/api/ path is blocked (403).
 	badPathResp, err := http.Get(localHTTP.URL + probe.ProxyPrefix + "/etc/passwd")
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +113,6 @@ func TestRemoteProxy_AppToAppHTTPAndWSAndSecurityGuards(t *testing.T) {
 		t.Fatalf("non-/api/ proxy path status = %d, want 403", badPathResp.StatusCode)
 	}
 
-	// 5. Security guard: cloud metadata SSRF target is blocked (400).
 	ssrfResp, err := http.Get(localHTTP.URL + "/api/remote/http/169.254.169.254/api/health")
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +122,6 @@ func TestRemoteProxy_AppToAppHTTPAndWSAndSecurityGuards(t *testing.T) {
 		t.Fatalf("metadata SSRF status = %d, want 400", ssrfResp.StatusCode)
 	}
 
-	// 6. Security guard: non-loopback caller cannot invoke /api/remote/ (403).
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/remote/http/"+remoteURL.Host+"/api/health", nil)
 	req.RemoteAddr = "100.64.3.7:54321"
@@ -142,11 +134,9 @@ func TestRemoteProxy_AppToAppHTTPAndWSAndSecurityGuards(t *testing.T) {
 func TestB2BRelay_FullBrowserToBrowserSignalingLifecycle(t *testing.T) {
 	srv := NewServer(ServerConfig{Version: "b2b-test"})
 	defer func() { _ = srv.Close() }()
-	// Mount on GuestHandler to prove B2B works even across public Funnel / non-host browsers!
 	ts := httptest.NewServer(srv.GuestHandler())
 	defer ts.Close()
 
-	// 1. Browser Host creates an ephemeral B2B signaling room.
 	createResp, err := http.Post(ts.URL+"/api/b2b/rooms", "application/json", strings.NewReader(`{"host_name":"Chrome Mac","title":"Mac <-> Linux P2P"}`))
 	if err != nil {
 		t.Fatalf("create b2b room: %v", err)
@@ -172,14 +162,12 @@ func TestB2BRelay_FullBrowserToBrowserSignalingLifecycle(t *testing.T) {
 	defer cancel()
 	wsBase := strings.Replace(ts.URL, "http://", "ws://", 1)
 
-	// 2. Browser Host opens signaling WS.
 	hostWS, _, err := websocket.Dial(ctx, wsBase+"/api/b2b/rooms/"+created.RoomID+"/ws?role=host&token="+created.HostToken, nil)
 	if err != nil {
 		t.Fatalf("host ws dial: %v", err)
 	}
 	defer hostWS.Close(websocket.StatusNormalClosure, "done")
 
-	// 3. Browser Guest with wrong PIN is rejected (403).
 	badJoin, _ := http.Post(ts.URL+"/api/b2b/rooms/"+created.RoomID+"/join", "application/json",
 		strings.NewReader(`{"token":"`+created.GuestToken+`","pin":"999999","display_name":"Bad"}`))
 	_ = badJoin.Body.Close()
@@ -187,7 +175,6 @@ func TestB2BRelay_FullBrowserToBrowserSignalingLifecycle(t *testing.T) {
 		t.Fatalf("bad PIN join status = %d, want 403", badJoin.StatusCode)
 	}
 
-	// 4. Browser Guest joins with valid token + PIN.
 	joinPayload, _ := json.Marshal(map[string]string{
 		"token":        created.GuestToken,
 		"pin":          created.PIN,
@@ -208,7 +195,6 @@ func TestB2BRelay_FullBrowserToBrowserSignalingLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Host receives b2b_knock!
 	var knock b2bSignalMsg
 	if err := wsjson.Read(ctx, hostWS, &knock); err != nil {
 		t.Fatalf("host read knock: %v", err)
@@ -217,14 +203,12 @@ func TestB2BRelay_FullBrowserToBrowserSignalingLifecycle(t *testing.T) {
 		t.Fatalf("unexpected knock: %+v", knock)
 	}
 
-	// 5. Browser Guest opens signaling WS.
 	guestWS, _, err := websocket.Dial(ctx, wsBase+"/api/b2b/rooms/"+created.RoomID+"/ws?role=guest&token="+created.GuestToken+"&peer_id="+guestJoined.PeerID, nil)
 	if err != nil {
 		t.Fatalf("guest ws dial: %v", err)
 	}
 	defer guestWS.Close(websocket.StatusNormalClosure, "done")
 
-	// Drain duplicate knock delivered on guest WS connect if present, then Host approves Guest.
 	if err := wsjson.Write(ctx, hostWS, b2bSignalMsg{
 		Type: "b2b_approved",
 		To:   guestJoined.PeerID,
@@ -239,7 +223,6 @@ func TestB2BRelay_FullBrowserToBrowserSignalingLifecycle(t *testing.T) {
 		t.Fatalf("expected b2b_approved, got %+v", approved)
 	}
 
-	// 6. Exchange SDP offer (Guest -> Host) and SDP answer (Host -> Guest).
 	if err := wsjson.Write(ctx, guestWS, b2bSignalMsg{
 		Type:    "b2b_sdp_offer",
 		Payload: json.RawMessage(`{"sdp":"v=0-offer"}`),

@@ -1,14 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-/**
- * TailConnect Ephemeral Browser-to-Browser WebRTC Signaling Worker
- *
- * Implements the exact same `/api/b2b/*` HTTP + WebSocket signaling contract as
- * Go's `internal/signaling/b2b_relay.go`, backed by RAM-only Cloudflare Durable
- * Objects (`SignalRoom`). Media, chat, files, clipboard, and annotations ride
- * 100% end-to-end encrypted P2P over WebRTC directly between browsers.
- */
-
 export interface RoomSocket {
   accept?: () => void;
   send: (data: string) => void;
@@ -138,9 +129,7 @@ export class SignalRoom {
     if (!sock) return;
     try {
       sock.send(JSON.stringify(msg));
-    } catch {
-      // Ignore closed socket write errors
-    }
+    } catch {}
   }
 
   private checkExpired(): boolean {
@@ -163,7 +152,6 @@ export class SignalRoom {
 
     const url = new URL(request.url);
     const parts = url.pathname.split('/').filter(Boolean);
-    // Expected: /api/b2b/rooms[/{id}[/join|/ws]]
     const action = parts[parts.length - 1] ?? '';
 
     if (request.method === 'POST' && action === 'init') {
@@ -275,7 +263,7 @@ export class SignalRoom {
 
       return new Response(null, {
         status: 101,
-        // Workers runtime expects `webSocket` property on the 101 ResponseInit.
+        // Cloudflare Workers 101 WebSocket upgrades require a non-standard webSocket ResponseInit field.
         ...({ webSocket: client } as Record<string, unknown>),
       } as ResponseInit);
     }
@@ -400,7 +388,6 @@ export default {
       return jsonResponse({ status: 'ok', service: 'tailassist-signal-worker' });
     }
 
-    // POST /api/b2b/rooms -> create new room in its dedicated Durable Object.
     if (request.method === 'POST' && url.pathname === '/api/b2b/rooms') {
       const body = (await request.json().catch(() => ({}))) as {
         host_name?: string;
@@ -417,7 +404,6 @@ export default {
       );
     }
 
-    // /api/b2b/rooms/{id}/join or /api/b2b/rooms/{id}/ws
     const match = url.pathname.match(/^\/api\/b2b\/rooms\/([^/]+)\/(join|ws)$/);
     if (match) {
       const roomId = decodeURIComponent(match[1]);

@@ -57,9 +57,6 @@ func TestWindowsPortableUpdatesServiceAndInstallerPayloadAsOneUnit(t *testing.T)
 	}
 }
 
-// Release smoke tests can opt into checking the real portable artifact. This
-// shares preflight and transactional code with production without executing PE
-// binaries, scripts, an installer, or a protected system service.
 func TestWindowsPackagedPortableUpdateAndRollback(t *testing.T) {
 	archive := os.Getenv("TAILASSIST_TEST_WINDOWS_PACKAGE")
 	if archive == "" {

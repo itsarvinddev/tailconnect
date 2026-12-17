@@ -35,9 +35,6 @@ func explainPlan(t *testing.T, repo *SQLiteRepository, query string, args ...any
 	return strings.Join(lines, " | ")
 }
 
-// TestSQLiteQueryPlanAudit enforces that every production query in sqlite.go
-// and indexed lookup on peers, sessions, and audit_logs executes with proper
-// B-tree index coverage and zero temporary B-tree sort fallbacks.
 func TestSQLiteQueryPlanAudit(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "queryplan.sqlite")
@@ -47,7 +44,6 @@ func TestSQLiteQueryPlanAudit(t *testing.T) {
 	}
 	defer func() { _ = repo.Close() }()
 
-	// Verify WAL journal mode is active on disk.
 	var mode string
 	if err := repo.db.QueryRowContext(ctx, "PRAGMA journal_mode;").Scan(&mode); err != nil {
 		t.Fatalf("PRAGMA journal_mode: %v", err)
@@ -56,7 +52,6 @@ func TestSQLiteQueryPlanAudit(t *testing.T) {
 		t.Fatalf("expected WAL journal_mode, got %q", mode)
 	}
 
-	// Seed realistic cardinality so SQLite's query planner exercises index selectivity.
 	base := time.Now().UTC().Add(-24 * time.Hour)
 	for i := 0; i < 200; i++ {
 		ts := base.Add(time.Duration(i) * time.Minute)
@@ -158,8 +153,7 @@ func TestSQLiteQueryPlanAudit(t *testing.T) {
 			        ORDER BY id DESC
 			        LIMIT ?`,
 			args: []any{50},
-			// SQLite walks the clustered INTEGER PRIMARY KEY (rowid) B-tree in reverse
-			// order directly from the tail in O(LIMIT) without a temporary sort tree.
+			// SQLite EXPLAIN QUERY PLAN reports SCAN for reverse INTEGER PRIMARY KEY (rowid) walks even when bounded by LIMIT with no temporary sort tree.
 			mustContain:    []string{"SCAN audit_logs"},
 			mustNotContain: []string{"TEMP B-TREE"},
 		},
@@ -221,9 +215,6 @@ func percentileDuration(samples []time.Duration, pct float64) time.Duration {
 	return cp[idx]
 }
 
-// TestSQLiteWALConcurrentReadWriteContention hammers the split WAL read/write
-// pools with concurrent writers and readers under -race and verifies zero
-// SQLITE_BUSY errors and bounded read/write tail latency.
 func TestSQLiteWALConcurrentReadWriteContention(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "wal-contention.sqlite")
@@ -233,7 +224,6 @@ func TestSQLiteWALConcurrentReadWriteContention(t *testing.T) {
 	}
 	defer func() { _ = repo.Close() }()
 
-	// Seed baseline rows so readers always scan realistic pages.
 	now := time.Now().UTC()
 	for i := 0; i < 40; i++ {
 		_ = repo.UpsertPeer(ctx, PeerRecord{

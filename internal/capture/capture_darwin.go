@@ -23,33 +23,56 @@ const (
 	darwinMaxSocketFrameLen = 8 * 1024 * 1024
 )
 
-// DarwinCapturer implements macOS display discovery, ScreenCaptureKit per-app
-// audio exclusion metadata (exceptingApplications), and native hardware
-// ScreenCaptureKit + VideoToolbox H.264 capture (with an AVFoundation/ffmpeg
-// fallback when running standalone outside TailConnect.app).
-type DarwinCapturer struct {
-	mu             sync.Mutex
-	starting       bool
-	running        bool
-	gen            uint64
-	cancel         context.CancelFunc
-	streamConn     net.Conn
-	done           chan struct{}
-	usingNative    bool
-	nativeProbeMu  sync.Mutex
-	nativeAt       time.Time
-	nativeSnapshot macDisplaySnapshot
-	displaysAt     time.Time
-	displays       []DisplayInfo
-	audioProbeAt   time.Time
-	audioBackend   string
-	audioReady     bool
-	screenProbeAt  time.Time
-	screenReady    bool
-	screenKnown    bool
+type macDisplayProbeCache struct {
+	mu       sync.Mutex
+	at       time.Time
+	snapshot macDisplaySnapshot
 }
 
-// NewPlatformCapturer returns the macOS ScreenCaptureKit / VideoToolbox capturer.
+func (p *macDisplayProbeCache) get(ctx context.Context, socket string) macDisplaySnapshot {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ttl := time.Second
+	if p.snapshot.State == "ready" && len(p.snapshot.Displays) > 0 {
+		ttl = 5 * time.Second
+	}
+	if time.Since(p.at) >= ttl {
+		snapshot := queryMacDisplays(ctx, socket)
+		if ctx.Err() != nil {
+			return snapshot
+		}
+		p.snapshot = snapshot
+		p.at = time.Now()
+	}
+	return p.snapshot
+}
+
+func (p *macDisplayProbeCache) invalidate() {
+	p.mu.Lock()
+	p.at = time.Time{}
+	p.mu.Unlock()
+}
+
+type DarwinCapturer struct {
+	mu            sync.Mutex
+	starting      bool
+	running       bool
+	gen           uint64
+	cancel        context.CancelFunc
+	streamConn    net.Conn
+	done          chan struct{}
+	usingNative   bool
+	nativeProbe   macDisplayProbeCache
+	displaysAt    time.Time
+	displays      []DisplayInfo
+	audioProbeAt  time.Time
+	audioBackend  string
+	audioReady    bool
+	screenProbeAt time.Time
+	screenReady   bool
+	screenKnown   bool
+}
+
 func NewPlatformCapturer() Capturer {
 	return &DarwinCapturer{}
 }
@@ -69,10 +92,7 @@ func darwinCaptureSockPath() string {
 	return ""
 }
 
-// resolveDarwinBinary finds a macOS binary on PATH first, then checks standard
-// macOS system and Homebrew install locations so GUI .app bundles (whose
-// LaunchServices PATH omits /opt/homebrew/bin and sometimes /usr/sbin) still
-// discover ffmpeg and system_profiler reliably.
+// macOS LaunchServices gives GUI .app bundles a minimal PATH omitting /opt/homebrew/bin and sometimes /usr/sbin, so fall back to standard install paths.
 func resolveDarwinBinary(name string, fallbacks ...string) (string, error) {
 	if p, err := exec.LookPath(name); err == nil {
 		return p, nil
@@ -153,8 +173,6 @@ func (c *DarwinCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	}
 }
 
-// ScreenRecordingReady checks CGPreflightScreenCaptureAccess() in-process via
-// TailConnect.app's capture.sock (1s cache so toggling permission reflects immediately).
 func (c *DarwinCapturer) ScreenRecordingReady(_ context.Context) (bool, bool) {
 	c.mu.Lock()
 	if !c.screenProbeAt.IsZero() && time.Since(c.screenProbeAt) < 1*time.Second {
@@ -190,24 +208,8 @@ func (c *DarwinCapturer) ScreenRecordingReady(_ context.Context) (bool, bool) {
 	return ready, true
 }
 
-// Coalesce concurrent readiness and display-list probes. Keep this lock
-// separate from the hot encoder and Stop path.
 func (c *DarwinCapturer) macDisplays(ctx context.Context, socket string) macDisplaySnapshot {
-	c.nativeProbeMu.Lock()
-	defer c.nativeProbeMu.Unlock()
-	ttl := time.Second
-	if c.nativeSnapshot.State == "ready" && len(c.nativeSnapshot.Displays) > 0 {
-		ttl = 5 * time.Second
-	}
-	if time.Since(c.nativeAt) >= ttl {
-		snapshot := queryMacDisplays(ctx, socket)
-		if ctx.Err() != nil {
-			return snapshot
-		}
-		c.nativeSnapshot = snapshot
-		c.nativeAt = time.Now()
-	}
-	return c.nativeSnapshot
+	return c.nativeProbe.get(ctx, socket)
 }
 
 func (c *DarwinCapturer) ResolveDisplayID(ctx context.Context, id string) (string, error) {
@@ -220,12 +222,8 @@ func (c *DarwinCapturer) ResolveDisplayID(ctx context.Context, id string) (strin
 	return id, nil
 }
 
-// InvalidateDisplayCache clears the cached display list so the next
-// ListDisplays call queries fresh display topology immediately.
 func (c *DarwinCapturer) InvalidateDisplayCache() {
-	c.nativeProbeMu.Lock()
-	c.nativeAt = time.Time{}
-	c.nativeProbeMu.Unlock()
+	c.nativeProbe.invalidate()
 	c.mu.Lock()
 	c.displaysAt = time.Time{}
 	c.displays = nil
@@ -265,8 +263,6 @@ func (c *DarwinCapturer) ListDisplays(ctx context.Context) ([]DisplayInfo, error
 	return nil, fmt.Errorf("no macOS display available")
 }
 
-// BuildAudioExclusion configures ScreenCaptureKit SCContentFilter exceptingApplications
-// to omit TailConnect's own bundle ID and PID from desktop audio capture.
 func (c *DarwinCapturer) BuildAudioExclusion(_ context.Context, cfg AudioCaptureConfig) AudioExclusionPlan {
 	plan := AudioExclusionPlan{
 		Mode:         "screencapturekit-excepting-apps",
@@ -278,8 +274,6 @@ func (c *DarwinCapturer) BuildAudioExclusion(_ context.Context, cfg AudioCapture
 	return plan
 }
 
-// RequestKeyframe asks the native ScreenCaptureKit + VideoToolbox encoder for
-// an immediate hardware IDR keyframe (triggered on viewer join or RTCP PLI).
 func (c *DarwinCapturer) RequestKeyframe() error {
 	c.mu.Lock()
 	active := c.running && c.usingNative
@@ -301,17 +295,12 @@ func (c *DarwinCapturer) RequestKeyframe() error {
 	return err
 }
 
-// SetLockedCapture allows (ttlMS > 0) or blocks again (ttlMS 0) capture of
-// this app's own locked console session through the native GUI bridge. The
-// display snapshot is refreshed because its state depends on this permission.
 func (c *DarwinCapturer) SetLockedCapture(ctx context.Context, ttlMS int) error {
 	err := sendMacLockedCapture(ctx, darwinCaptureSockPath(), ttlMS)
 	c.InvalidateDisplayCache()
 	return err
 }
 
-// SetShowCursor updates SCStreamConfiguration.showsCursor live in-place over
-// capture.sock without interrupting the active VideoToolbox stream.
 func (c *DarwinCapturer) SetShowCursor(show bool) error {
 	c.mu.Lock()
 	active := c.running && c.usingNative
@@ -337,14 +326,10 @@ func (c *DarwinCapturer) SetShowCursor(show bool) error {
 	return err
 }
 
-// Tune adjusts ScreenCaptureKit frame rate and VideoToolbox bitrate live
-// in-place over capture.sock with zero stream teardown or viewer freeze.
 func (c *DarwinCapturer) Tune(fps, bitrateKbps int) error {
 	return c.TuneWithResolution(fps, bitrateKbps, 0, 0)
 }
 
-// TuneWithResolution adjusts ScreenCaptureKit FPS, VideoToolbox bitrate (up to
-// 40 Mbps), and maximum resolution bounds live in-place over capture.sock.
 func (c *DarwinCapturer) TuneWithResolution(fps, bitrateKbps, maxWidth, maxHeight int) error {
 	c.mu.Lock()
 	active := c.running && c.usingNative
@@ -474,7 +459,6 @@ func (c *DarwinCapturer) startNativeScreenKit(
 		_ = conn.Close()
 		return false, fmt.Errorf("native HDR capture requires macOS 15+ and a Main10 hardware encoder")
 	}
-	// Clear handshake deadline for live streaming.
 	_ = conn.SetDeadline(time.Time{})
 
 	runCtx, cancel := context.WithCancel(context.Background())
@@ -502,9 +486,6 @@ func (c *DarwinCapturer) startNativeScreenKit(
 	c.done = done
 	c.mu.Unlock()
 
-	// Only fall back to BlackHole/ffmpeg audio if ScreenCaptureKit did not
-	// enable native in-process Opus system audio. Launch asynchronously tied
-	// to runCtx so Stop() never stalls on audio probing and done always closes.
 	var audioDone <-chan struct{}
 	if !resp.Audio && opts.Audio.Enabled {
 		audioDone = startCaptureAudio(ctx, runCtx, opts)
@@ -586,9 +567,6 @@ func (c *DarwinCapturer) startNativeScreenKit(
 }
 
 func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
-	// Check c.running/c.starting before contacting capture.sock so a duplicate
-	// or re-entrant Start() never sends {"kind":"start"} and destroys the live
-	// native ScreenCaptureKit session.
 	c.mu.Lock()
 	if c.running || c.starting {
 		c.mu.Unlock()
@@ -623,9 +601,6 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	wantHDR := opts.HDR || reqCodec == "h265_hdr"
 	useH264 := reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && !opts.AllowTestPattern)
 
-	// Primary path: native in-process ScreenCaptureKit + Apple Silicon hardware
-	// VideoToolbox inside TailConnect.app (zero ffmpeg overhead, true 8/10-bit GPU
-	// capture, instant PLI IDR keyframes, proper 60/120fps pacing up to 4K Retina HDR).
 	useH265 := reqCodec == "h265" || reqCodec == "h265_hdr" || wantHDR
 	socket := darwinCaptureSockPath()
 	if socket != "" && !opts.AllowTestPattern {
@@ -636,8 +611,6 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		}
 		displayID = selected
 		if useH264 || useH265 {
-			// The native bridge owns permission and display identity. An
-			// AVFoundation index cannot safely replace a failed selection.
 			started, err := c.startNativeScreenKit(ctx, socket, displayID, fps, bitrateKbps, gen, opts)
 			if !started {
 				c.InvalidateDisplayCache()
@@ -665,8 +638,6 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		return ErrNoCaptureTool
 	}
 
-	// Device discovery may start a subprocess. Never block Stop on it or
-	// enumerate real displays for a synthetic source.
 	var screenDevice string
 	if !opts.AllowTestPattern {
 		screenDevice = resolveAVFoundationScreenIndex(ctx, ffmpegPath, displayID)
@@ -751,9 +722,7 @@ func (c *DarwinCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 	c.done = done
 	c.mu.Unlock()
 
-	// The explicit software VP8 path uses AVFoundation, which reports
-	// positional indices. End it if the sole verified output, permission
-	// or GUI session changes. The native encoder has its own session checks.
+	// AVFoundation identifies screens only by positional index, so stop capture if the sole verified primary display or session state changes.
 	if socket != "" && !opts.AllowTestPattern {
 		go func() {
 			ticker := time.NewTicker(time.Second)
@@ -913,10 +882,7 @@ func resolveAVFoundationScreenIndex(ctx context.Context, ffmpegPath, displayID s
 	} else if displayID != "primary" && !strings.HasPrefix(displayID, "cg-") {
 		return ""
 	}
-	cmdCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	out, _ := exec.CommandContext(cmdCtx, ffmpegPath, "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", "").CombinedOutput()
-	screens := parseAVFoundationScreenDevices(string(out))
+	screens := parseAVFoundationScreenDevices(listAVFoundationDevices(ctx, ffmpegPath, 3*time.Second))
 	if strings.HasPrefix(displayID, "cg-") && len(screens) != 1 {
 		return ""
 	}
@@ -929,8 +895,8 @@ func resolveAVFoundationScreenIndex(ctx context.Context, ffmpegPath, displayID s
 var darwinHDRProbeOnce sync.Once
 var darwinHDRProbeOK bool
 
-// HDR output was introduced in ScreenCaptureKit on macOS 15. A socket alone
-// does not establish the OS can produce a genuine HDR source buffer.
+const minMacOSScreenCaptureKitHDRMajor = 15
+
 func darwinHDRSourceSupported() bool {
 	darwinHDRProbeOnce.Do(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -940,7 +906,7 @@ func darwinHDRSourceSupported() bool {
 			return
 		}
 		major, err := strconv.Atoi(strings.SplitN(strings.TrimSpace(string(output)), ".", 2)[0])
-		darwinHDRProbeOK = err == nil && major >= 15
+		darwinHDRProbeOK = err == nil && major >= minMacOSScreenCaptureKitHDRMajor
 	})
 	return darwinHDRProbeOK
 }

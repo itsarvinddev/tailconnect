@@ -14,10 +14,7 @@ import (
 
 func importFixture(t *testing.T, payload []byte, limit int64) (*Manager, string) {
 	t.Helper()
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := realTempDir(t)
 	path := filepath.Join(root, "copied report.txt")
 	if err := os.WriteFile(path, payload, 0600); err != nil {
 		t.Fatal(err)

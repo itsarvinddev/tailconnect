@@ -10,8 +10,6 @@ import (
 	"github.com/pion/rtp"
 )
 
-// The finite latency windows are important here. Retaining every packet or
-// marker until the end of the session would measure growth of the test itself.
 func TestVideoSoakWallClock(t *testing.T) {
 	raw := os.Getenv("TAILASSIST_VIDEO_SOAK")
 	if raw == "" {
@@ -109,8 +107,6 @@ func TestVideoSoakWallClock(t *testing.T) {
 	t.Logf("frames=%d markers=%v worst window p99=%v min_window=%d overflows=0", sent, received, peakP99, minWindow)
 }
 
-// Run every capture tick, including repeated sequence number wraps, with
-// virtual time and bounded counting sinks. No media or timing history is kept.
 func TestVideoSoakVirtualFourHours(t *testing.T) {
 	if os.Getenv("TAILASSIST_RTC_VIRTUAL_SOAK") != "1" {
 		t.Skip("set TAILASSIST_RTC_VIRTUAL_SOAK=1 to run four virtual hours")

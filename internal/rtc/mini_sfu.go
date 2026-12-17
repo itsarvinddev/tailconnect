@@ -16,18 +16,15 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-// DefaultMaxMeetPeers caps the Host-embedded Mini-SFU to 6 simultaneous peers
-// to keep laptop CPU and uplink utilization minimal without transcoding.
 const DefaultMaxMeetPeers = 6
 
 var (
-	// ErrMeetRoomFull is returned when adding a peer would exceed MaxPeers.
-	ErrMeetRoomFull = errors.New("meet mini-sfu room has reached maximum participant capacity")
-	// ErrInvalidPeerSession indicates a PeerSession is not backed by Pion.
+	ErrMeetRoomFull       = errors.New("meet mini-sfu room has reached maximum participant capacity")
 	ErrInvalidPeerSession = errors.New("mini-sfu requires a PionPeerSession")
+
+	sfuSubscriberKeyframeDelays = []time.Duration{220 * time.Millisecond, 750 * time.Millisecond}
 )
 
-// MiniSFUStats summarizes live forwarding activity in a Meet room.
 type MiniSFUStats struct {
 	PeerCount        int      `json:"peer_count"`
 	MaxPeers         int      `json:"max_peers"`
@@ -37,11 +34,10 @@ type MiniSFUStats struct {
 	PeerIDs          []string `json:"peer_ids"`
 }
 
-// Simulcast RID identifiers ordered from lowest to highest spatial resolution.
 const (
-	SimulcastRIDLow  = "q" // quarter resolution (~300 kbps)
-	SimulcastRIDMid  = "h" // half resolution (~1 Mbps)
-	SimulcastRIDHigh = "f" // full resolution (2.5–4+ Mbps)
+	SimulcastRIDLow  = "q"
+	SimulcastRIDMid  = "h"
+	SimulcastRIDHigh = "f"
 
 	simulcastDowngradeToMidBps float32 = 1_400_000
 	simulcastUpgradeToHighBps  float32 = 1_850_000
@@ -49,11 +45,16 @@ const (
 	simulcastUpgradeToMidBps   float32 = 700_000
 	simulcastInitialLowMaxBps  float32 = 600_000
 	simulcastInitialMidMaxBps  float32 = 1_600_000
+
+	simulcastTimestampStep     = 3000
+	sfuPLIMinInterval          = 350 * time.Millisecond
+	subscriberRembTTL          = 5 * time.Second
+	subscriberEstimateInterval = 250 * time.Millisecond
+
+	// Publishers stay clamped to the last low REMB until a higher REMB is sent when subscriber caps lift.
+	sfuReleaseREMBBps float32 = 12_000_000
 )
 
-// simulcastWriter rewrites RTP sequence numbers and timestamps per subscriber
-// when switching spatial layers so the viewer's decoder sees one continuous,
-// monotonic RTP stream without sequence gaps or NACK storms.
 type simulcastWriter struct {
 	queue      *videoQueue
 	mu         sync.Mutex
@@ -73,7 +74,7 @@ func (sw *simulcastWriter) push(layerSSRC uint32, pkt *rtp.Packet) {
 	if sw.activeSSRC != layerSSRC {
 		if sw.hasLast {
 			sw.seqOffset = int32(sw.lastOutSeq+1) - int32(pkt.SequenceNumber)
-			sw.tsOffset = int64(sw.lastOutTS+3000) - int64(pkt.Timestamp)
+			sw.tsOffset = int64(sw.lastOutTS+simulcastTimestampStep) - int64(pkt.Timestamp)
 		}
 		sw.activeSSRC = layerSSRC
 	}
@@ -90,7 +91,6 @@ func (sw *simulcastWriter) push(layerSSRC uint32, pkt *rtp.Packet) {
 		sw.queue.push(videoBatch{packet: pkt, bytes: len(pkt.Payload)})
 		return
 	}
-	// Shallow header copy shares the immutable payload backing slice (zero payload copy).
 	rewritten := *pkt
 	rewritten.Header.SequenceNumber = outSeq
 	rewritten.Header.Timestamp = outTS
@@ -126,7 +126,7 @@ func (l *simulcastLayer) requestKeyframe(pubPeer *PionPeerSession, force bool) {
 		return
 	}
 	l.pliMu.Lock()
-	if !force && time.Since(l.lastPLIAt) < 350*time.Millisecond {
+	if !force && time.Since(l.lastPLIAt) < sfuPLIMinInterval {
 		l.pliMu.Unlock()
 		return
 	}
@@ -141,9 +141,6 @@ type simulcastSubState struct {
 	bitrate   float32
 }
 
-// selectSimulcastRID chooses the optimal available spatial layer for a single
-// subscriber based on its live bandwidth estimate, using hysteresis to avoid
-// flapping near layer boundaries.
 func selectSimulcastRID(layers map[string]*simulcastLayer, currentRID string, bitrateBps float32) string {
 	if len(layers) == 0 {
 		return ""
@@ -200,7 +197,6 @@ func selectSimulcastRID(layers map[string]*simulcastLayer, currentRID string, bi
 			return rid
 		}
 	}
-	// Fallback to deterministic first custom RID if non-standard RIDs are sent.
 	keys := make([]string, 0, len(layers))
 	for k := range layers {
 		keys = append(keys, k)
@@ -209,12 +205,251 @@ func selectSimulcastRID(layers map[string]*simulcastLayer, currentRID string, bi
 	return keys[0]
 }
 
-// MiniSFUConfig configures HostMiniSFU.
 type MiniSFUConfig struct {
 	MaxPeers         int
 	PLIInterval      time.Duration
 	OnTrackPublished func(publisherID string, trackID string, kind string)
 	OnPeerNeedsOffer func(peerID string)
+}
+
+type subscriberEstimate struct {
+	bitrate float32
+	at      time.Time
+}
+
+type trackBWEState struct {
+	mu          sync.Mutex
+	isSimulcast bool
+	remb        map[*webrtc.RTPSender]subscriberEstimate
+	layers      map[string]*simulcastLayer
+	simSubs     map[*webrtc.RTPSender]*simulcastSubState
+}
+
+func (b *trackBWEState) noteEstimate(sender *webrtc.RTPSender, bitrate float32, now time.Time) (float32, *simulcastLayer) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.remb == nil {
+		b.remb = make(map[*webrtc.RTPSender]subscriberEstimate)
+	}
+	b.remb[sender] = subscriberEstimate{bitrate, now}
+	target := bitrate
+	for other, est := range b.remb {
+		if now.Sub(est.at) >= subscriberRembTTL {
+			delete(b.remb, other)
+			continue
+		}
+		if b.isSimulcast {
+			target = max(target, est.bitrate)
+		} else {
+			target = min(target, est.bitrate)
+		}
+	}
+	var switchedLayer *simulcastLayer
+	if b.isSimulcast {
+		if sub, ok := b.simSubs[sender]; ok {
+			sub.bitrate = bitrate
+			nextRID := selectSimulcastRID(b.layers, sub.activeRID, bitrate)
+			if nextRID != "" && nextRID != sub.activeRID {
+				sub.activeRID = nextRID
+				b.rebuildLayerWritersLocked()
+				switchedLayer = b.layers[nextRID]
+			}
+		}
+	}
+	return target, switchedLayer
+}
+
+func (b *trackBWEState) dropEstimate(sender *webrtc.RTPSender, now time.Time) (hadEstimate bool, target float32, hasTarget bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, hadEstimate = b.remb[sender]
+	delete(b.remb, sender)
+	if b.simSubs != nil {
+		delete(b.simSubs, sender)
+		if b.isSimulcast {
+			b.rebuildLayerWritersLocked()
+		}
+	}
+	target, hasTarget = b.effectiveTargetLocked(now)
+	return hadEstimate, target, hasTarget
+}
+
+func (b *trackBWEState) releaseEstimate(sender *webrtc.RTPSender, now time.Time) (target float32, hasTarget bool, switchedLayer *simulcastLayer) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.remb, sender)
+	if b.isSimulcast {
+		if sub, ok := b.simSubs[sender]; ok {
+			sub.bitrate = 0
+			nextRID := selectSimulcastRID(b.layers, sub.activeRID, 0)
+			if nextRID != "" && nextRID != sub.activeRID {
+				sub.activeRID = nextRID
+				b.rebuildLayerWritersLocked()
+				switchedLayer = b.layers[nextRID]
+			}
+		}
+	}
+	target, hasTarget = b.effectiveTargetLocked(now)
+	return target, hasTarget, switchedLayer
+}
+
+func (b *trackBWEState) effectiveTarget(now time.Time) (float32, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.effectiveTargetLocked(now)
+}
+
+func (b *trackBWEState) effectiveTargetLocked(now time.Time) (float32, bool) {
+	var target float32
+	hasTarget := false
+	for other, est := range b.remb {
+		if now.Sub(est.at) >= subscriberRembTTL {
+			delete(b.remb, other)
+			continue
+		}
+		if !hasTarget {
+			target = est.bitrate
+			hasTarget = true
+			continue
+		}
+		if b.isSimulcast {
+			target = max(target, est.bitrate)
+		} else {
+			target = min(target, est.bitrate)
+		}
+	}
+	return target, hasTarget
+}
+
+func (b *trackBWEState) layerSSRCs() []uint32 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ssrcs := make([]uint32, 0, len(b.layers))
+	for _, l := range b.layers {
+		if l.remoteSSRC != 0 {
+			ssrcs = append(ssrcs, l.remoteSSRC)
+		}
+	}
+	return ssrcs
+}
+
+func (b *trackBWEState) snapshotLayers() []*simulcastLayer {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	layers := make([]*simulcastLayer, 0, len(b.layers))
+	for _, l := range b.layers {
+		layers = append(layers, l)
+	}
+	return layers
+}
+
+func (b *trackBWEState) layerCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.layers)
+}
+
+func (b *trackBWEState) stopAndClear() []*simulcastLayer {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	layers := make([]*simulcastLayer, 0, len(b.layers))
+	for _, l := range b.layers {
+		layers = append(layers, l)
+	}
+	clear(b.layers)
+	clear(b.simSubs)
+	return layers
+}
+
+func (b *trackBWEState) addSubscriber(sender *webrtc.RTPSender, sw *simulcastWriter) *simulcastLayer {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.simSubs == nil {
+		b.simSubs = make(map[*webrtc.RTPSender]*simulcastSubState)
+	}
+	rid := selectSimulcastRID(b.layers, "", 0)
+	b.simSubs[sender] = &simulcastSubState{
+		writer:    sw,
+		activeRID: rid,
+	}
+	b.rebuildLayerWritersLocked()
+	return b.layers[rid]
+}
+
+func (b *trackBWEState) removeSubscriber(sender *webrtc.RTPSender) {
+	b.mu.Lock()
+	if b.simSubs != nil {
+		delete(b.simSubs, sender)
+		b.rebuildLayerWritersLocked()
+	}
+	b.mu.Unlock()
+}
+
+func (b *trackBWEState) attachLayer(layer *simulcastLayer) (replaced *simulcastLayer, activated bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.layers == nil {
+		b.layers = make(map[string]*simulcastLayer, 3)
+	}
+	replaced = b.layers[layer.rid]
+	b.layers[layer.rid] = layer
+	for _, sub := range b.simSubs {
+		nextRID := selectSimulcastRID(b.layers, sub.activeRID, sub.bitrate)
+		if nextRID != sub.activeRID {
+			sub.activeRID = nextRID
+			if nextRID == layer.rid {
+				activated = true
+			}
+		}
+	}
+	b.rebuildLayerWritersLocked()
+	return replaced, activated
+}
+
+func (b *trackBWEState) detachLayer(layer *simulcastLayer) (remaining int, needKeyframe []*simulcastLayer) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.layers[layer.rid] != layer {
+		return len(b.layers), nil
+	}
+	delete(b.layers, layer.rid)
+	seen := make(map[*simulcastLayer]struct{})
+	for _, sub := range b.simSubs {
+		if sub.activeRID == layer.rid {
+			nextRID := selectSimulcastRID(b.layers, "", sub.bitrate)
+			sub.activeRID = nextRID
+			if nl := b.layers[nextRID]; nl != nil {
+				if _, dup := seen[nl]; !dup {
+					seen[nl] = struct{}{}
+					needKeyframe = append(needKeyframe, nl)
+				}
+			}
+		}
+	}
+	b.rebuildLayerWritersLocked()
+	return len(b.layers), needKeyframe
+}
+
+func (b *trackBWEState) subscriberLayer(sender *webrtc.RTPSender) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if sub, ok := b.simSubs[sender]; ok {
+		return sub.activeRID
+	}
+	return ""
+}
+
+func (b *trackBWEState) rebuildLayerWritersLocked() {
+	buckets := make(map[string][]*simulcastWriter, len(b.layers))
+	for _, sub := range b.simSubs {
+		if sub.activeRID != "" {
+			buckets[sub.activeRID] = append(buckets[sub.activeRID], sub.writer)
+		}
+	}
+	for rid, layer := range b.layers {
+		list := buckets[rid]
+		layer.writers.Store(&list)
+	}
 }
 
 type publishedTrack struct {
@@ -232,83 +467,22 @@ type publishedTrack struct {
 	stopOnce    sync.Once
 	pliMu       sync.Mutex
 	lastPLIAt   time.Time
-	subscribers map[*sfuPeerEntry]sfuSubscription // protected by HostMiniSFU.mu
+	subscribers map[*sfuPeerEntry]sfuSubscription
 	writers     atomic.Pointer[[]*videoQueue]
-	rembMu      sync.Mutex // leaf lock (always acquired after HostMiniSFU.mu when nested)
-	remb        map[*webrtc.RTPSender]subscriberEstimate
-	layers      map[string]*simulcastLayer
-	simSubs     map[*webrtc.RTPSender]*simulcastSubState
+	bwe         trackBWEState
 }
 
-// subscriberRembTTL is how long one subscriber's bandwidth estimate counts.
-// Browsers repeat REMB about once a second while they receive video.
-const subscriberRembTTL = 5 * time.Second
-
-type subscriberEstimate struct {
-	bitrate float32
-	at      time.Time
-}
-
-// noteSubscriberEstimate records one subscriber's REMB and returns the target
-// publisher bitrate. On single-layer tracks, the slowest subscriber sets the
-// rate; on Simulcast tracks, each subscriber independently switches spatial
-// layers ("q", "h", "f") and the publisher tracks the highest subscriber.
 func (tr *publishedTrack) noteSubscriberEstimate(sender *webrtc.RTPSender, bitrate float32, now time.Time) float32 {
 	target, _ := tr.noteSubscriberEstimateWithSwitch(sender, bitrate, now)
 	return target
 }
 
 func (tr *publishedTrack) noteSubscriberEstimateWithSwitch(sender *webrtc.RTPSender, bitrate float32, now time.Time) (float32, *simulcastLayer) {
-	tr.rembMu.Lock()
-	defer tr.rembMu.Unlock()
-	if tr.remb == nil {
-		tr.remb = make(map[*webrtc.RTPSender]subscriberEstimate)
-	}
-	tr.remb[sender] = subscriberEstimate{bitrate, now}
-	target := bitrate
-	for other, est := range tr.remb {
-		if now.Sub(est.at) >= subscriberRembTTL {
-			delete(tr.remb, other)
-			continue
-		}
-		if tr.isSimulcast {
-			target = max(target, est.bitrate)
-		} else {
-			target = min(target, est.bitrate)
-		}
-	}
-	var switchedLayer *simulcastLayer
-	if tr.isSimulcast {
-		if sub, ok := tr.simSubs[sender]; ok {
-			sub.bitrate = bitrate
-			nextRID := selectSimulcastRID(tr.layers, sub.activeRID, bitrate)
-			if nextRID != "" && nextRID != sub.activeRID {
-				sub.activeRID = nextRID
-				tr.rebuildLayerWritersLocked()
-				switchedLayer = tr.layers[nextRID]
-			}
-		}
-	}
-	return target, switchedLayer
+	return tr.bwe.noteEstimate(sender, bitrate, now)
 }
 
-// sfuReleaseREMBBps is sent when all subscriber BWE caps lift so WebKit/Chrome
-// publishers immediately release any prior low REMB clamp.
-const sfuReleaseREMBBps float32 = 12_000_000
-
 func (tr *publishedTrack) dropSubscriberEstimate(sender *webrtc.RTPSender) {
-	now := time.Now()
-	tr.rembMu.Lock()
-	_, hadEstimate := tr.remb[sender]
-	delete(tr.remb, sender)
-	if tr.simSubs != nil {
-		delete(tr.simSubs, sender)
-		if tr.isSimulcast {
-			tr.rebuildLayerWritersLocked()
-		}
-	}
-	target, hasTarget := tr.effectiveREMBTargetLocked(now)
-	tr.rembMu.Unlock()
+	hadEstimate, target, hasTarget := tr.bwe.dropEstimate(sender, time.Now())
 	if hadEstimate {
 		if !hasTarget {
 			target = sfuReleaseREMBBps
@@ -317,26 +491,8 @@ func (tr *publishedTrack) dropSubscriberEstimate(sender *webrtc.RTPSender) {
 	}
 }
 
-// releaseSubscriberEstimate clears a subscriber's BWE cap after its send-side
-// estimator returns to "no limit" (0 kbps) and notifies the publisher so
-// WebKit/Chrome un-clamps availableOutgoingBitrate immediately.
 func (tr *publishedTrack) releaseSubscriberEstimate(sender *webrtc.RTPSender, now time.Time) {
-	tr.rembMu.Lock()
-	delete(tr.remb, sender)
-	var switchedLayer *simulcastLayer
-	if tr.isSimulcast {
-		if sub, ok := tr.simSubs[sender]; ok {
-			sub.bitrate = 0
-			nextRID := selectSimulcastRID(tr.layers, sub.activeRID, 0)
-			if nextRID != "" && nextRID != sub.activeRID {
-				sub.activeRID = nextRID
-				tr.rebuildLayerWritersLocked()
-				switchedLayer = tr.layers[nextRID]
-			}
-		}
-	}
-	target, hasTarget := tr.effectiveREMBTargetLocked(now)
-	tr.rembMu.Unlock()
+	target, hasTarget, switchedLayer := tr.bwe.releaseEstimate(sender, now)
 	if switchedLayer != nil && tr.pubPeer != nil {
 		switchedLayer.requestKeyframe(tr.pubPeer, true)
 	}
@@ -346,41 +502,12 @@ func (tr *publishedTrack) releaseSubscriberEstimate(sender *webrtc.RTPSender, no
 	tr.writePublisherREMB(0, target)
 }
 
-func (tr *publishedTrack) effectiveREMBTargetLocked(now time.Time) (float32, bool) {
-	var target float32
-	hasTarget := false
-	for other, est := range tr.remb {
-		if now.Sub(est.at) >= subscriberRembTTL {
-			delete(tr.remb, other)
-			continue
-		}
-		if !hasTarget {
-			target = est.bitrate
-			hasTarget = true
-			continue
-		}
-		if tr.isSimulcast {
-			target = max(target, est.bitrate)
-		} else {
-			target = min(target, est.bitrate)
-		}
-	}
-	return target, hasTarget
-}
-
 func (tr *publishedTrack) writePublisherREMB(senderSSRC uint32, target float32) {
 	if tr.pubPeer == nil || target <= 0 {
 		return
 	}
 	if tr.isSimulcast {
-		tr.rembMu.Lock()
-		ssrcs := make([]uint32, 0, len(tr.layers))
-		for _, l := range tr.layers {
-			if l.remoteSSRC != 0 {
-				ssrcs = append(ssrcs, l.remoteSSRC)
-			}
-		}
-		tr.rembMu.Unlock()
+		ssrcs := tr.bwe.layerSSRCs()
 		if len(ssrcs) > 0 {
 			_ = tr.pubPeer.pc.WriteRTCP([]rtcp.Packet{
 				&rtcp.ReceiverEstimatedMaximumBitrate{
@@ -404,105 +531,31 @@ func (tr *publishedTrack) writePublisherREMB(senderSSRC uint32, target float32) 
 }
 
 func (tr *publishedTrack) addSimulcastSubscriber(sender *webrtc.RTPSender, sw *simulcastWriter) *simulcastLayer {
-	tr.rembMu.Lock()
-	defer tr.rembMu.Unlock()
-	if tr.simSubs == nil {
-		tr.simSubs = make(map[*webrtc.RTPSender]*simulcastSubState)
-	}
-	rid := selectSimulcastRID(tr.layers, "", 0)
-	tr.simSubs[sender] = &simulcastSubState{
-		writer:    sw,
-		activeRID: rid,
-	}
-	tr.rebuildLayerWritersLocked()
-	return tr.layers[rid]
+	return tr.bwe.addSubscriber(sender, sw)
 }
 
 func (tr *publishedTrack) removeSimulcastSubscriber(sender *webrtc.RTPSender) {
-	tr.rembMu.Lock()
-	if tr.simSubs != nil {
-		delete(tr.simSubs, sender)
-		tr.rebuildLayerWritersLocked()
-	}
-	tr.rembMu.Unlock()
+	tr.bwe.removeSubscriber(sender)
 }
 
-func (tr *publishedTrack) attachSimulcastLayer(layer *simulcastLayer) (replaced *simulcastLayer, activated bool) {
-	tr.rembMu.Lock()
-	defer tr.rembMu.Unlock()
-	if tr.layers == nil {
-		tr.layers = make(map[string]*simulcastLayer, 3)
-	}
-	replaced = tr.layers[layer.rid]
-	tr.layers[layer.rid] = layer
-	for _, sub := range tr.simSubs {
-		nextRID := selectSimulcastRID(tr.layers, sub.activeRID, sub.bitrate)
-		if nextRID != sub.activeRID {
-			sub.activeRID = nextRID
-			if nextRID == layer.rid {
-				activated = true
-			}
-		}
-	}
-	tr.rebuildLayerWritersLocked()
-	return replaced, activated
+func (tr *publishedTrack) attachSimulcastLayer(layer *simulcastLayer) (*simulcastLayer, bool) {
+	return tr.bwe.attachLayer(layer)
 }
 
-func (tr *publishedTrack) detachSimulcastLayer(layer *simulcastLayer) (remaining int, needKeyframe []*simulcastLayer) {
-	tr.rembMu.Lock()
-	defer tr.rembMu.Unlock()
-	if tr.layers[layer.rid] != layer {
-		return len(tr.layers), nil
-	}
-	delete(tr.layers, layer.rid)
-	seen := make(map[*simulcastLayer]struct{})
-	for _, sub := range tr.simSubs {
-		if sub.activeRID == layer.rid {
-			nextRID := selectSimulcastRID(tr.layers, "", sub.bitrate)
-			sub.activeRID = nextRID
-			if nl := tr.layers[nextRID]; nl != nil {
-				if _, dup := seen[nl]; !dup {
-					seen[nl] = struct{}{}
-					needKeyframe = append(needKeyframe, nl)
-				}
-			}
-		}
-	}
-	tr.rebuildLayerWritersLocked()
-	return len(tr.layers), needKeyframe
+func (tr *publishedTrack) detachSimulcastLayer(layer *simulcastLayer) (int, []*simulcastLayer) {
+	return tr.bwe.detachLayer(layer)
 }
 
-func (tr *publishedTrack) rebuildLayerWritersLocked() {
-	buckets := make(map[string][]*simulcastWriter, len(tr.layers))
-	for _, sub := range tr.simSubs {
-		if sub.activeRID != "" {
-			buckets[sub.activeRID] = append(buckets[sub.activeRID], sub.writer)
-		}
-	}
-	for rid, layer := range tr.layers {
-		list := buckets[rid]
-		layer.writers.Store(&list)
-	}
-}
-
-// SubscriberLayer returns the currently assigned Simulcast RID for sender (or
-// empty string on non-simulcast tracks). Useful for diagnostics and tests.
 func (tr *publishedTrack) SubscriberLayer(sender *webrtc.RTPSender) string {
-	tr.rembMu.Lock()
-	defer tr.rembMu.Unlock()
-	if sub, ok := tr.simSubs[sender]; ok {
-		return sub.activeRID
-	}
-	return ""
+	return tr.bwe.subscriberLayer(sender)
 }
 
 type sfuSubscription struct {
 	sender   *webrtc.RTPSender
-	queue    *videoQueue      // video only
-	rewriter *simulcastWriter // simulcast video only
+	queue    *videoQueue
+	rewriter *simulcastWriter
 }
 
-// Refresh the immutable fan-out snapshot only on membership changes.
 func (tr *publishedTrack) refreshWritersLocked() {
 	if tr.kind != webrtc.RTPCodecTypeVideo.String() {
 		return
@@ -521,15 +574,7 @@ func (tr *publishedTrack) stopLocked() {
 	if tr.remote != nil {
 		_ = tr.remote.SetReadDeadline(time.Now())
 	}
-	tr.rembMu.Lock()
-	layers := make([]*simulcastLayer, 0, len(tr.layers))
-	for _, l := range tr.layers {
-		layers = append(layers, l)
-	}
-	clear(tr.layers)
-	clear(tr.simSubs)
-	tr.rembMu.Unlock()
-	for _, l := range layers {
+	for _, l := range tr.bwe.stopAndClear() {
 		l.stop()
 	}
 	tr.writers.Store(nil)
@@ -543,13 +588,7 @@ func (tr *publishedTrack) requestKeyframe(force bool) {
 		return
 	}
 	if tr.isSimulcast {
-		tr.rembMu.Lock()
-		layers := make([]*simulcastLayer, 0, len(tr.layers))
-		for _, l := range tr.layers {
-			layers = append(layers, l)
-		}
-		tr.rembMu.Unlock()
-		for _, l := range layers {
+		for _, l := range tr.bwe.snapshotLayers() {
 			l.requestKeyframe(tr.pubPeer, force)
 		}
 		return
@@ -558,7 +597,7 @@ func (tr *publishedTrack) requestKeyframe(force bool) {
 		return
 	}
 	tr.pliMu.Lock()
-	if !force && time.Since(tr.lastPLIAt) < 350*time.Millisecond {
+	if !force && time.Since(tr.lastPLIAt) < sfuPLIMinInterval {
 		tr.pliMu.Unlock()
 		return
 	}
@@ -573,7 +612,7 @@ func (tr *publishedTrack) scheduleSubscriberKeyframes() {
 	}
 	tr.requestKeyframe(true)
 	go func() {
-		for _, delay := range []time.Duration{220 * time.Millisecond, 750 * time.Millisecond} {
+		for _, delay := range sfuSubscriberKeyframeDelays {
 			timer := time.NewTimer(delay)
 			select {
 			case <-tr.stopCh:
@@ -591,19 +630,16 @@ type sfuPeerEntry struct {
 	isScreenPub bool
 }
 
-// HostMiniSFU implements zero-transcode RTP packet forwarding for 3–6 Meet
-// participants directly inside the TailConnect host binary.
 type HostMiniSFU struct {
 	cfg       MiniSFUConfig
 	forwarded atomic.Uint64
 
 	mu     sync.RWMutex
 	peers  map[string]*sfuPeerEntry
-	tracks map[string]*publishedTrack // key: publisherID + ":" + trackID
+	tracks map[string]*publishedTrack
 	closed bool
 }
 
-// NewHostMiniSFU creates a Pion-backed HostMiniSFU with a 6-peer default cap.
 func NewHostMiniSFU(cfg MiniSFUConfig) *HostMiniSFU {
 	if cfg.MaxPeers <= 0 {
 		cfg.MaxPeers = DefaultMaxMeetPeers
@@ -618,9 +654,6 @@ func NewHostMiniSFU(cfg MiniSFUConfig) *HostMiniSFU {
 	}
 }
 
-// AddPeer registers a PionPeerSession in the Mini-SFU, attaches all already
-// published tracks from other participants, and starts forwarding any remote
-// audio/video tracks this peer publishes.
 func (s *HostMiniSFU) AddPeer(_ context.Context, peer PeerSession) error {
 	pionPeer, ok := peer.(*PionPeerSession)
 	if !ok || pionPeer == nil {
@@ -634,8 +667,6 @@ func (s *HostMiniSFU) addPeerIfCurrent(pionPeer *PionPeerSession, current func()
 	isScreenPub := IsPeerScreenPublisher(peerID)
 
 	s.mu.Lock()
-	// Check ownership inside the SFU critical section. Otherwise an old
-	// offer can resume after its replacement has already joined the SFU.
 	if current != nil && !current() {
 		s.mu.Unlock()
 		return ErrPeerNotFound
@@ -669,13 +700,10 @@ func (s *HostMiniSFU) addPeerIfCurrent(pionPeer *PionPeerSession, current func()
 			s.mu.Unlock()
 			return nil
 		}
-		// A reconnect may race the old session's final OnTrack callback.
 		s.removePeerLocked(peerID, prev, &removed)
 	}
 	s.peers[peerID] = entry
 
-	// Snapshot existing tracks published by other peers so the new peer subscribes immediately.
-	// Sendonly native screen publishers (p_share_*) never subscribe to other peers' tracks.
 	var existing []*publishedTrack
 	if !isScreenPub {
 		existing = make([]*publishedTrack, 0, len(s.tracks))
@@ -698,7 +726,6 @@ func (s *HostMiniSFU) addPeerIfCurrent(pionPeer *PionPeerSession, current func()
 		s.cfg.OnPeerNeedsOffer(peerID)
 	}
 
-	// Hook OnTrack on the peer's PC so any published mic/cam/screen track forwards to all other peers.
 	pionPeer.pc.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 		s.handlePublishedTrack(peerID, pionPeer, remote)
 	})
@@ -706,13 +733,12 @@ func (s *HostMiniSFU) addPeerIfCurrent(pionPeer *PionPeerSession, current func()
 	return nil
 }
 
-// Video needs a distinct track per viewer. A shared Pion track writes its
-// bindings serially, so one blocked binding would stall every other viewer.
 func (s *HostMiniSFU) subscribe(entry *sfuPeerEntry, tr *publishedTrack) bool {
 	local := tr.local
 	var q *videoQueue
 	var sw *simulcastWriter
 	if tr.kind == webrtc.RTPCodecTypeVideo.String() {
+		// Pion TrackLocalStaticRTP writes bound peers serially, so each video subscriber needs its own track and queue to prevent one slow viewer from stalling others.
 		var err error
 		local, err = webrtc.NewTrackLocalStaticRTP(tr.local.Codec(), tr.trackID, tr.local.StreamID())
 		if err != nil {
@@ -723,11 +749,7 @@ func (s *HostMiniSFU) subscribe(entry *sfuPeerEntry, tr *publishedTrack) bool {
 			sw = &simulcastWriter{queue: q}
 		}
 	}
-	// Always allocate a dedicated sendonly transceiver per forwarded SFU track.
-	// Using pc.AddTrack would reuse an existing recvonly transceiver belonging
-	// to the subscriber's own outbound camera/mic (mid="2"), toggling it to
-	// sendrecv where WebKit/Safari drops inbound camera frames or refuses to
-	// receive on a sendonly uplink transceiver.
+	// AddTrack reuses an existing recvonly transceiver and flips it to sendrecv, which causes Safari/WebKit to drop inbound frames; allocate a dedicated sendonly transceiver.
 	transceiver, err := entry.session.pc.AddTransceiverFromTrack(
 		local,
 		webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionSendonly},
@@ -802,7 +824,6 @@ func (s *HostMiniSFU) removePeerLocked(peerID string, entry *sfuPeerEntry, remov
 	}
 }
 
-// RemovePeer unsubscribes peerID and removes all of its published tracks.
 func (s *HostMiniSFU) RemovePeer(peerID string) error {
 	s.removePeerIfCurrent(peerID, nil)
 	return nil
@@ -818,8 +839,6 @@ func (s *HostMiniSFU) removePeerIfCurrent(peerID string, expected *PionPeerSessi
 	s.detach(removed)
 }
 
-// PeerCount returns the current number of participants attached to the Mini-SFU
-// (excluding auxiliary sendonly screen-share publishers).
 func (s *HostMiniSFU) PeerCount() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -832,8 +851,6 @@ func (s *HostMiniSFU) PeerCount() int {
 	return count
 }
 
-// HasSimulcastPublisher reports whether publisherID currently has an active
-// multi-layer Simulcast video track in the Mini-SFU.
 func (s *HostMiniSFU) HasSimulcastPublisher(publisherID string) bool {
 	if s == nil || publisherID == "" {
 		return false
@@ -848,7 +865,6 @@ func (s *HostMiniSFU) HasSimulcastPublisher(publisherID string) bool {
 	return false
 }
 
-// Stats snapshots Mini-SFU participant count, active tracks, and forwarded RTP count.
 func (s *HostMiniSFU) Stats() MiniSFUStats {
 	s.mu.RLock()
 	peerIDs := make([]string, 0, len(s.peers))
@@ -876,7 +892,6 @@ func (s *HostMiniSFU) Stats() MiniSFUStats {
 	}
 }
 
-// Close stops all RTP forwarding loops and clears all attached peer references.
 func (s *HostMiniSFU) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -969,8 +984,7 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 		s.cfg.OnTrackPublished(publisherID, trackID, pub.kind)
 	}
 
-	// For video tracks, request an initial keyframe and keep a gentle fallback
-	// PLI cadence (subscriber NACK/PLI handles instant loss recovery in 1 RTT).
+	defer s.removePublishedTrack(pub)
 	if video {
 		pub.requestKeyframe(true)
 		go func() {
@@ -985,16 +999,13 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 				}
 			}
 		}()
+		s.forwardVideoTrack(pub, remote)
+		return
 	}
+	s.forwardAudioTrack(pub, remote, local)
+}
 
-	// Zero-transcode RTP packet forwarding loop. Strip publisher-specific RTP
-	// header extensions so Chrome vs Safari/WKWebView extension IDs never
-	// corrupt the subscriber's mid, playout-delay, abs-send-time, or TWCC slots.
-	defer s.removePublishedTrack(pub)
-	var audio *audioRTPReader
-	if !video {
-		audio = &audioRTPReader{}
-	}
+func (s *HostMiniSFU) forwardVideoTrack(pub *publishedTrack, remote *webrtc.TrackRemote) {
 	var forwarded rtpSeqWindow
 	for {
 		select {
@@ -1002,13 +1013,7 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 			return
 		default:
 		}
-		var pkt *rtp.Packet
-		if video {
-			// Asynchronous writers need to own their packet after the next read.
-			pkt, _, err = remote.ReadRTP()
-		} else {
-			pkt, err = audio.read(remote.Read)
-		}
+		pkt, _, err := remote.ReadRTP()
 		if err != nil {
 			return
 		}
@@ -1018,25 +1023,45 @@ func (s *HostMiniSFU) handlePublishedTrack(publisherID string, pubPeer *PionPeer
 		default:
 		}
 		stripForeignRTPExtensions(pkt)
-		if video {
-			if !forwarded.first(pkt.SequenceNumber) {
-				continue
+		if !forwarded.first(pkt.SequenceNumber) {
+			continue
+		}
+		if writers := pub.writers.Load(); writers != nil {
+			for _, q := range *writers {
+				q.push(videoBatch{packet: pkt, bytes: len(pkt.Payload)})
 			}
-			if writers := pub.writers.Load(); writers != nil {
-				for _, q := range *writers {
-					q.push(videoBatch{packet: pkt, bytes: len(pkt.Payload)})
-				}
-			}
-		} else if writeErr := local.WriteRTP(pkt); writeErr != nil && !errors.Is(writeErr, io.ErrClosedPipe) {
-			return
 		}
 		s.forwarded.Add(1)
 	}
 }
 
-// handleSimulcastLayer registers one spatial RID ("q", "h", "f") into a single
-// logical publishedTrack so subscribers receive one video track whose spatial
-// layer adapts independently to each subscriber's bandwidth.
+func (s *HostMiniSFU) forwardAudioTrack(pub *publishedTrack, remote *webrtc.TrackRemote, local *webrtc.TrackLocalStaticRTP) {
+	var audio syncAudioRTPReader
+	for {
+		select {
+		case <-pub.stopCh:
+			return
+		default:
+		}
+		err := audio.read(remote.Read, func(pkt *rtp.Packet) error {
+			select {
+			case <-pub.stopCh:
+				return io.EOF
+			default:
+			}
+			stripForeignRTPExtensions(pkt)
+			if writeErr := local.WriteRTP(pkt); writeErr != nil && !errors.Is(writeErr, io.ErrClosedPipe) {
+				return writeErr
+			}
+			s.forwarded.Add(1)
+			return nil
+		})
+		if err != nil {
+			return
+		}
+	}
+}
+
 func (s *HostMiniSFU) handleSimulcastLayer(
 	publisherID, ownerID, trackID, streamID, rid string,
 	pubPeer *PionPeerSession,
@@ -1088,8 +1113,11 @@ func (s *HostMiniSFU) handleSimulcastLayer(
 			local:       local,
 			stopCh:      make(chan struct{}),
 			subscribers: make(map[*sfuPeerEntry]sfuSubscription),
-			layers:      map[string]*simulcastLayer{rid: layer},
-			simSubs:     make(map[*webrtc.RTPSender]*simulcastSubState),
+			bwe: trackBWEState{
+				isSimulcast: true,
+				layers:      map[string]*simulcastLayer{rid: layer},
+				simSubs:     make(map[*webrtc.RTPSender]*simulcastSubState),
+			},
 		}
 		s.tracks[key] = pub
 		isNewTrack = true
@@ -1180,10 +1208,6 @@ func (s *HostMiniSFU) handleSimulcastLayer(
 	}
 }
 
-// UnpublishKind immediately tears down any active non-screen Meet tracks of
-// the specified kind ("video" or "audio") published by peerID and triggers
-// clean SDP renegotiation on every subscriber so remote camera tiles drop
-// immediately instead of freezing on the last decoded frame.
 func (s *HostMiniSFU) UnpublishKind(peerID, kind string) {
 	if peerID == "" || kind == "" {
 		return
@@ -1224,6 +1248,7 @@ func (s *HostMiniSFU) removePublishedTrack(tr *publishedTrack) {
 	s.detach(removed)
 }
 
+// RTP header extension IDs are negotiated per PeerConnection, so publisher IDs must be stripped before forwarding to avoid colliding with subscriber mid, playout-delay, or TWCC slots.
 func stripForeignRTPExtensions(pkt *rtp.Packet) {
 	if pkt == nil {
 		return
@@ -1233,12 +1258,7 @@ func stripForeignRTPExtensions(pkt *rtp.Packet) {
 	pkt.Header.ExtensionProfile = 0
 }
 
-// subscriberEstimateInterval is how often a subscriber's send-side estimate
-// is passed to the publisher.
-const subscriberEstimateInterval = 250 * time.Millisecond
-
 func drainSFURTCP(sender *webrtc.RTPSender, tr *publishedTrack, subscriber *PionPeerSession) {
-	// A viewer that left no longer limits the publisher.
 	defer tr.dropSubscriberEstimate(sender)
 	var (
 		forwardedAt time.Time
@@ -1259,10 +1279,7 @@ func drainSFURTCP(sender *webrtc.RTPSender, tr *publishedTrack, subscriber *Pion
 				}
 			}
 		}
-		// A subscriber with transport-wide feedback sends no REMB. Its
-		// send-side estimate stands in for it, at REMB's usual pace. When the
-		// cap lifts back to 0 ("no limit"), send a release REMB once so WebKit
-		// and Chrome do not stay pinned at the last low REMB value.
+		// Viewers using transport-cc stop sending REMB, so forward the send-side estimate and send a release REMB once the cap lifts.
 		if now := time.Now(); now.Sub(forwardedAt) >= subscriberEstimateInterval {
 			if kbps := subscriber.SendEstimateKbps(); kbps > 0 {
 				forwardedAt = now
@@ -1277,9 +1294,6 @@ func drainSFURTCP(sender *webrtc.RTPSender, tr *publishedTrack, subscriber *Pion
 	}
 }
 
-// forwardEstimate records one subscriber's bandwidth, updates its Simulcast
-// layer assignment when applicable, and informs the publisher of the target
-// ceiling bitrate.
 func (tr *publishedTrack) forwardEstimate(sender *webrtc.RTPSender, senderSSRC uint32, bitrate float32, now time.Time) {
 	target, switchedLayer := tr.noteSubscriberEstimateWithSwitch(sender, bitrate, now)
 	if switchedLayer != nil && tr.pubPeer != nil {
@@ -1289,7 +1303,7 @@ func (tr *publishedTrack) forwardEstimate(sender *webrtc.RTPSender, senderSSRC u
 }
 
 func drainRTCP(sender *webrtc.RTPSender) {
-	buf := make([]byte, 1500)
+	buf := make([]byte, rtpReceiveMTU)
 	for {
 		if _, _, err := sender.Read(buf); err != nil {
 			return

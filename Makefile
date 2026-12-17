@@ -41,6 +41,7 @@ test-web:
 	bun run test:web
 	bun run test:site
 	node --test scripts/gen-icons.test.mjs
+	node --test scripts/lint-comments.test.mjs
 	bun run test:worker
 
 e2e: build
@@ -51,6 +52,7 @@ lint: lint-go lint-web
 
 lint-go:
 	go vet ./...
+	go run ./internal/commentlint/cmd
 
 lint-web:
 	bun run lint
@@ -62,14 +64,10 @@ fmt:
 check:
 	./scripts/check.sh
 
-# Native Linux PipeWire + VA-API capture helper (C). Built next to the desktop
-# binary, where the Wayland capturer looks for it. Needs a C compiler and
-# libpipewire-0.3-dev libva-dev libavcodec-dev libavfilter-dev libavutil-dev.
 linux-capture-helper:
 	@mkdir -p $(BIN_DIR)
 	$(MAKE) -C apps/desktop/build/linux OUT=$(abspath $(BIN_DIR))/tailassist-linux-capture
 
-# Native Linux VA-API / DMA-BUF zero-copy viewer helper (C11).
 linux-viewer-helper:
 	@mkdir -p $(BIN_DIR)
 	$(MAKE) -C apps/desktop/build/linux viewer VIEWER_OUT=$(abspath $(BIN_DIR))/tailassist-linux-viewer

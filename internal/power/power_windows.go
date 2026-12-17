@@ -23,13 +23,18 @@ const (
 	hwndBroadcast     = 0xFFFF
 	wmSysCommand      = 0x0112
 	scMonitorPower    = 0xF170
-	monitorPowerOn    = ^uintptr(0) // lParam -1
 	smtoAbortIfHung   = 0x0002
 	monitorWakeWaitMs = 500
 
 	inputTypeMouse = 0
 	mouseEventMove = 0x0001
 )
+
+var monitorPowerOn = winSignedLParam(-1)
+
+func winSignedLParam(v int) uintptr {
+	return uintptr(v)
+}
 
 var (
 	procSetThreadExecutionSt = windows.NewLazySystemDLL("kernel32.dll").NewProc("SetThreadExecutionState")
@@ -49,8 +54,6 @@ func setThreadExecutionState(flags uint32) error {
 	return nil
 }
 
-// Execution-state requests belong to a Windows thread. Hold the same OS thread
-// from acquisition through release so Go's scheduler cannot lose the assertion.
 type executionStateInhibitor struct {
 	once sync.Once
 	stop chan struct{}
@@ -71,6 +74,7 @@ func platformInhibit(_ context.Context, _ string) (Inhibitor, error) {
 	e := &executionStateInhibitor{stop: make(chan struct{}), done: make(chan error, 1)}
 	started := make(chan error, 1)
 	go func() {
+		// Win32 SetThreadExecutionState assertions are per-OS-thread, so pin one OS thread from acquisition through release.
 		runtime.LockOSThread()
 		err := setThreadExecutionState(esContinuous | esDisplayRequired | esSystemRequired)
 		started <- err
@@ -81,8 +85,7 @@ func platformInhibit(_ context.Context, _ string) (Inhibitor, error) {
 		<-e.stop
 		clearErr := setThreadExecutionState(esContinuous)
 		e.done <- clearErr
-		// Only unlock if the thread's execution state was cleanly cleared;
-		// otherwise leave it locked so Go discards the tainted OS thread on exit.
+		// Leave the OS thread locked if clearing Win32 SetThreadExecutionState fails so the Go runtime terminates the tainted thread on exit.
 		if clearErr == nil {
 			runtime.UnlockOSThread()
 		}
@@ -93,9 +96,7 @@ func platformInhibit(_ context.Context, _ string) (Inhibitor, error) {
 	return e, nil
 }
 
-// platformWakeDisplay resets the idle timer, then actively powers a monitor
-// that is already off: resetting the timer alone does not turn it back on.
-// Every step runs even if an earlier one fails.
+// SetThreadExecutionState only resets the idle timer and some displays ignore SC_MONITORPOWER, so run all three wake steps.
 func platformWakeDisplay(ctx context.Context) error {
 	return errors.Join(
 		setThreadExecutionState(esDisplayRequired|esSystemRequired),
@@ -104,9 +105,7 @@ func platformWakeDisplay(ctx context.Context) error {
 	)
 }
 
-// requestMonitorPowerOn waits for the broadcast no longer than ctx allows. The
-// timeout applies to each top-level window in turn, so one broadcast can take
-// far longer than monitorWakeWaitMs; it finishes in the background.
+// Win32 SendMessageTimeoutW applies the timeout per top-level window under HWND_BROADCAST rather than total, so bound overall wait with ctx.
 func requestMonitorPowerOn(ctx context.Context) error {
 	if e := ctx.Err(); e != nil {
 		return e
@@ -121,8 +120,6 @@ func requestMonitorPowerOn(ctx context.Context) error {
 	}
 }
 
-// broadcastMonitorPowerOn broadcasts SC_MONITORPOWER(on). SendMessageTimeoutW
-// with SMTO_ABORTIFHUNG keeps a hung top-level window from blocking the wake.
 func broadcastMonitorPowerOn() error {
 	var result uintptr
 	ret, _, e := procSendMessageTimeoutW.Call(
@@ -152,16 +149,12 @@ type mouseInput struct {
 	ExtraInfo uintptr
 }
 
-// winInput mirrors the Win32 INPUT struct: the type tag, then the union,
-// whose largest member is MOUSEINPUT. Go aligns it as C does, so the size is
-// 40 bytes on 64-bit Windows and 28 on 32-bit, as SendInput requires.
+// INPUT is a tagged union whose largest member is MOUSEINPUT (40 bytes on 64-bit, 28 on 32-bit); SendInput rejects wrong cbSize.
 type winInput struct {
 	Type  uint32
 	Mouse mouseInput
 }
 
-// Compile-time check that winInput is sizeof(INPUT): 16 bytes of fixed fields
-// plus three pointer-sized slots (ULONG_PTR and the padding around it).
 const winInputSize = 16 + 3*unsafe.Sizeof(uintptr(0))
 
 var (
@@ -169,8 +162,6 @@ var (
 	_ [winInputSize - unsafe.Sizeof(winInput{})]struct{}
 )
 
-// nudgePointer injects a zero-distance relative mouse move, which counts as
-// user input and wakes displays that ignore SC_MONITORPOWER.
 func nudgePointer() error {
 	in := winInput{Type: inputTypeMouse, Mouse: mouseInput{Flags: mouseEventMove}}
 	n, _, e := procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))

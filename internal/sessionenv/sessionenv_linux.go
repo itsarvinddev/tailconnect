@@ -13,8 +13,6 @@ import (
 	"time"
 )
 
-// sessionKeys are the variables TailConnect reads to pick a Linux backend.
-// The two display variables come first: nothing is adopted without one.
 var sessionKeys = []string{
 	"WAYLAND_DISPLAY",
 	"DISPLAY",
@@ -30,7 +28,6 @@ var sessionKeys = []string{
 
 const maxValueLen = 1024
 
-// host is what the repair needs from the machine, so tests can replace it.
 type host struct {
 	getenv     func(string) string
 	setenv     func(string, string) error
@@ -89,8 +86,7 @@ func repair(h host) []string {
 		}
 	}
 
-	// A session manager can keep a display name after that session ended.
-	// Only a display whose socket still exists is adopted.
+	// systemd user manager activation environments can retain WAYLAND_DISPLAY/DISPLAY after a session exits, so verify the socket still exists.
 	if name := found["WAYLAND_DISPLAY"]; name != "" && !h.exists(waylandSocketPath(runtimeDir, name)) {
 		delete(found, "WAYLAND_DISPLAY")
 	}
@@ -147,8 +143,6 @@ func waylandSocketPath(runtimeDir, name string) string {
 	return filepath.Join(runtimeDir, name)
 }
 
-// x11SocketPath maps a local display such as ":0" or ":1.0" to its socket.
-// Remote displays have no local socket to check.
 func x11SocketPath(display string) (string, bool) {
 	if !strings.HasPrefix(display, ":") {
 		return "", false
@@ -177,8 +171,6 @@ func firstWaylandSocket(names []string) string {
 	return sockets[0]
 }
 
-// IsWaylandSocketName reports whether a runtime-directory entry is named like
-// a compositor socket ("wayland-0"), not its lock file.
 func IsWaylandSocketName(name string) bool {
 	number, ok := strings.CutPrefix(name, "wayland-")
 	if !ok || number == "" {
@@ -188,8 +180,6 @@ func IsWaylandSocketName(name string) bool {
 	return err == nil
 }
 
-// systemdUserEnvironment reads the user manager's environment, which a
-// desktop session fills in at login. It returns nil when there is none.
 func systemdUserEnvironment(runtimeDir string) map[string]string {
 	systemctl, err := exec.LookPath("systemctl")
 	if err != nil {
@@ -209,8 +199,6 @@ func systemdUserEnvironment(runtimeDir string) map[string]string {
 	return parseEnvironment(string(out))
 }
 
-// parseEnvironment keeps the plain KEY=value lines for the keys TailConnect
-// uses. Values the manager printed in shell-quoted form are skipped.
 func parseEnvironment(out string) map[string]string {
 	wanted := make(map[string]bool, len(sessionKeys))
 	for _, key := range sessionKeys {
@@ -222,6 +210,7 @@ func parseEnvironment(out string) map[string]string {
 		if !ok || !wanted[key] {
 			continue
 		}
+		// systemd systemctl show-environment shell-quotes values containing control or special characters; skip quoted values rather than unquoting.
 		if strings.HasPrefix(value, "$'") || strings.HasPrefix(value, "\"") || strings.HasPrefix(value, "'") {
 			continue
 		}

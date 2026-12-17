@@ -2,8 +2,6 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
-// Requests run in the installed app so macOS identifies the correct bundle.
-// A failed preflight may be an intentional denial. Never erase that decision.
 enum HostPermission: String, CaseIterable {
     case screenRecording = "ScreenCapture"
     case accessibility = "Accessibility"
@@ -26,7 +24,6 @@ enum HostPermission: String, CaseIterable {
         }
     }
 
-    // Called only by a menu selection or a host dashboard settings action.
     func requestIfNeeded() {
         guard !granted else { return }
         switch self {
@@ -38,9 +35,6 @@ enum HostPermission: String, CaseIterable {
         }
     }
 
-    // The dashboard opens the matching Settings pane itself. Its socket
-    // deadline is two seconds. If an OS prompt outlives this request, return
-    // the current status and let subsequent probes observe the user's choice.
     func requestFromBridge() -> Bool {
         if granted { return true }
         let done = DispatchSemaphore(value: 0)

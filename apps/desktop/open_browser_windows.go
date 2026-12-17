@@ -24,9 +24,6 @@ const (
 	coInitDisableOLE1DDE  = 0x4
 )
 
-// openDefaultBrowserNative launches url via Win32 ShellExecuteW so Windows
-// directly honors the user's configured default HTTPS browser (UserChoice)
-// with no console window flash or rundll32 wrapper quirks.
 func openDefaultBrowserNative(targetURL string) bool {
 	verb, err := syscall.UTF16PtrFromString("open")
 	if err != nil {
@@ -54,5 +51,5 @@ func openDefaultBrowserNative(targetURL string) bool {
 }
 
 func browserCmdSysProcAttr() *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	return &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 }

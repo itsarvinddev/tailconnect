@@ -1,33 +1,3 @@
-// TailAssist Native Windows DXGI Desktop Duplication + Media Foundation Helper
-//
-// Builds with MSVC, the Windows SDK and a static /MT libopus from
-// scripts/build-windows-opus.ps1 (installed under <opus>):
-//   cl /std:c++17 /O2 /EHsc /W4 /DUNICODE /D_UNICODE TailAssistWinCapture.cpp /I<opus>\include\opus \
-//      /Fe:tailassist-win-capture.exe d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib gdi32.lib \
-//      <opus>\lib\opus.lib
-//
-// Protocol (matches internal/capture/windows_native_bridge.go):
-//   - --self-test: validates DXGI factory + Media Foundation initialization +
-//                  HEVC Main 10 (P010) probe + GDI fallback readiness (headless CI safe).
-//   - --probe-audio: initialize WASAPI process loopback without reading samples.
-//   - --audio-loopback <excluded-pid>: write 48 kHz stereo signed 16-bit PCM.
-//   - --probe-opus: like --probe-audio, and also checks the libopus encoder.
-//   - --audio-opus <excluded-pid> [bitrate-kbps]: encode that loopback with
-//                  libopus (20 ms frames) and write Ogg/Opus, one packet per page.
-//   - --self-test-opus: Ogg/Opus for one second of a generated tone (no device).
-//   - --list-displays: enumerates all DXGI adapters and desktop outputs (including
-//                      secondary GPUs, MttVDD virtual displays, and GDI fallback on GPU-less VMs) as JSON.
-//   - --synthetic or --synthetic-gpu: use a private D3D11 test texture on
-//                  WARP or a hardware device. Never open a desktop source.
-//   - --capture --display <id> --fps <n> --bitrate <kbps> --codec <h264|h265> [--hdr] [--hide-cursor] [--force-gdi]:
-//                  captures via IDXGIOutputDuplication on the exact owning GPU
-//                  adapter (automatically falling back to Win32 GDI BitBlt on
-//                  Microsoft Basic Render Driver / GPU-less VMs), tone-maps FP16
-//                  HDR -> BT.709 SDR (or converts scRGB -> BT.2020 PQ P010 for opt-in
-//                  HEVC Main 10 HDR), encodes via Media Foundation H.264/HEVC MFT,
-//                  accepts newline-delimited JSON control commands on stdin, and
-//                  emits TAWF frames on binary stdout.
-
 #define NOMINMAX
 #include <windows.h>
 #include <d3d10_1.h>
@@ -47,18 +17,22 @@
 #pragma comment(lib, "gdi32.lib")
 #endif
 
-// Standard Media Foundation P010 / AV1 / HEVC Main10 / BT.2020 PQ constants (guarded for older SDK/MinGW headers).
+// Windows Media Foundation P010/AV1 GUIDs and BT.2020/PQ enum values are defined directly for older Windows SDK and MinGW headers.
 static const GUID kTailAssistMFVideoFormatP010 = {
     0x30313050, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 }
 };
 static const GUID kTailAssistMFVideoFormatAV1 = {
     0x31305641, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 }
 };
-static constexpr UINT32 kTailAssistHEVCMain10Profile = 2;      // eAVEncH265VProfile_Main_420_10
-static constexpr UINT32 kTailAssistPrimariesBT2020 = 9;        // MFVideoPrimaries_BT2020
-static constexpr UINT32 kTailAssistTransFunc2084 = 15;         // MFVideoTransFunc_2084
-static constexpr UINT32 kTailAssistMatrixBT2020_10 = 4;        // MFVideoTransferMatrix_BT2020_10
-static constexpr UINT32 kTailAssistNominalRange16_235 = 2;     // MFNominalRange_16_235
+static constexpr UINT32 kTailAssistHEVCMain10Profile = 2;
+static constexpr UINT32 kTailAssistPrimariesBT2020 = 9;
+static constexpr UINT32 kTailAssistTransFunc2084 = 15;
+static constexpr UINT32 kTailAssistMatrixBT2020_10 = 4;
+static constexpr UINT32 kTailAssistNominalRange16_235 = 2;
+static constexpr UINT kD3D11RGBRangeFull = 0;
+static constexpr UINT kD3D11RGBRangeStudio = 1;
+static constexpr UINT kD3D11YCbCrMatrixBT709 = 1;
+static constexpr float kScRGBReferenceWhiteNits = 80.0f;
 static constexpr uint8_t kTAWFCodecH264 = 1;
 static constexpr uint8_t kTAWFCodecH265 = 2;
 static constexpr uint8_t kTAWFCodecAV1  = 3;
@@ -207,9 +181,6 @@ static void PutBE32(uint8_t* dst, uint32_t v) {
     dst[3] = static_cast<uint8_t>(v & 0xFF);
 }
 
-// Remembers when each frame handed to the encoder was captured, keyed by its
-// sample time, so an encoded frame can report capture to encoder output even
-// when the encoder holds frames back or emits them late.
 struct EncodeTimingRing {
     enum { kSlots = 16 };
     LONGLONG pts[kSlots] = {};
@@ -224,8 +195,6 @@ struct EncodeTimingRing {
         next = (next + 1) % kSlots;
     }
 
-    // Header units of 100 microseconds. Zero means unknown, so a measured
-    // time is at least one unit, and a long one saturates instead of wrapping.
     uint16_t Units(LONGLONG samplePts, std::chrono::steady_clock::time_point now) const {
         for (size_t i = 0; i < kSlots; ++i) {
             if (!used[i] || pts[i] != samplePts) continue;
@@ -237,8 +206,6 @@ struct EncodeTimingRing {
     }
 };
 
-// latencyUnits fills header bytes 6-7, which older hosts ignore: capture to
-// encoder output in units of 100 microseconds, zero when it is not known.
 static bool WriteTAWFFrame(uint8_t codecId, bool keyFrame, bool hdr, bool chroma444, uint32_t durUs, uint16_t latencyUnits, const uint8_t* data, size_t len) {
     if (!data || len == 0 || len > 8 * 1024 * 1024) return false;
     uint8_t header[16] = {};
@@ -362,8 +329,7 @@ static std::vector<DisplayTarget> EnumerateGDIDisplays() {
 static std::vector<DisplayTarget> EnumerateAllDisplays() {
     auto list = EnumerateDXGIDisplays();
     if (list.empty()) {
-        // GPU-less VMs (e.g. Microsoft Basic Render Driver) may expose 0 DXGI outputs;
-        // fall back to Win32 EnumDisplayMonitors so GDI capture can still proceed.
+        // Software adapters like Microsoft Basic Render Driver expose zero DXGI outputs, requiring Win32 EnumDisplayMonitors fallback.
         list = EnumerateGDIDisplays();
     }
     return list;
@@ -403,7 +369,6 @@ static bool UnlockAsyncMFT(IMFTransform* enc, bool& isAsync) {
     return true;
 }
 
-// Verify whether an HEVC Media Foundation encoder accepts 10-bit P010 Main 10 input/output.
 static bool HasHEVC10BitEncoder() {
     MFT_REGISTER_TYPE_INFO outInfo{ MFMediaType_Video, MFVideoFormat_HEVC };
     IMFActivate** activates = nullptr;
@@ -546,7 +511,6 @@ static inline float HalfToFloat(uint16_t h) {
     return f;
 }
 
-// Reinhard tone-map scRGB FP16 linear value -> sRGB [0..255]
 static inline uint8_t ToneMapScRGBToSRGB(float linear) {
     if (!(linear > 0.0f)) return 0;
     float mapped = linear / (1.0f + linear);
@@ -554,8 +518,6 @@ static inline uint8_t ToneMapScRGBToSRGB(float linear) {
     return ClampU8(gamma * 255.0f);
 }
 
-// Zero-copy GPU BGRA8/RGBA16F -> NV12/P010 color conversion + scaling via
-// D3D11 VideoProcessor, keeping every pixel in VRAM straight into the MF MFT.
 struct D3D11VideoConverter {
     ComPtr<ID3D11VideoDevice> videoDev;
     ComPtr<ID3D11VideoContext> videoCtx;
@@ -595,22 +557,21 @@ struct D3D11VideoConverter {
             return false;
         }
 
-        // Configure BT.709 RGB full -> BT.709 limited-range NV12 (or BT.2020 PQ P010).
         D3D11_VIDEO_PROCESSOR_COLOR_SPACE inCS{};
         inCS.Usage = 0;
-        inCS.RGB_Range = 0; // Full 0..255
-        inCS.YCbCr_Matrix = 1; // BT.709
+        inCS.RGB_Range = kD3D11RGBRangeFull;
+        inCS.YCbCr_Matrix = kD3D11YCbCrMatrixBT709;
         inCS.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
         videoCtx->VideoProcessorSetStreamColorSpace(vp.Get(), 0, &inCS);
 
         D3D11_VIDEO_PROCESSOR_COLOR_SPACE outCS{};
         outCS.Usage = 0;
-        outCS.RGB_Range = 1; // Studio 16..235
-        outCS.YCbCr_Matrix = 1; // BT.709
+        outCS.RGB_Range = kD3D11RGBRangeStudio;
+        outCS.YCbCr_Matrix = kD3D11YCbCrMatrixBT709;
         outCS.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
         videoCtx->VideoProcessorSetOutputColorSpace(vp.Get(), &outCS);
 
-        // Disable driver auto-processing filters (denoise/sharpen) that add latency.
+        // Disable D3D11 driver auto-processing filters (denoise/sharpen) that add frame latency.
         videoCtx->VideoProcessorSetStreamAutoProcessingMode(vp.Get(), 0, FALSE);
 
         D3D11_TEXTURE2D_DESC td{};
@@ -670,9 +631,6 @@ struct D3D11VideoConverter {
     }
 };
 
-// Fast fixed-point CPU fallback (GDI BitBlt / WARP / GPU-less VMs): converts
-// BGRA8 (or tone-mapped RGBA16F) with optional aspect-preserving scaling into
-// tightly-packed BT.709 limited-range NV12.
 static void ConvertToNV12(
     const uint8_t* src,
     UINT srcPitch,
@@ -699,7 +657,6 @@ static void ConvertToNV12(
             for (int x = 0; x < dstW; ++x) {
                 const uint8_t* px = row + static_cast<size_t>(x) * 4;
                 int b = px[0], g = px[1], r = px[2];
-                // BT.709 limited-range integer approximation: Y = 16 + (47*R + 157*G + 16*B + 128) >> 8
                 yRow[x] = static_cast<uint8_t>(16 + ((47 * r + 157 * g + 16 * b + 128) >> 8));
             }
         }
@@ -765,15 +722,14 @@ static void ConvertToNV12(
     }
 }
 
-// Convert linear sRGB/Rec.709 [0..1] (where 1.0 = 80 nits in scRGB) -> ST.2084 PQ [0..1]
 static inline float LinearNitsToPQ(float nits) {
     float L = std::clamp(nits / 10000.0f, 0.0f, 1.0f);
     if (L <= 0.0f) return 0.0f;
-    constexpr float m1 = 0.1593017578125f;   // 2610 / 16384
-    constexpr float m2 = 78.84375f;          // 2523 / 32
-    constexpr float c1 = 0.8359375f;         // 3424 / 4096
-    constexpr float c2 = 18.8515625f;        // 2413 / 128
-    constexpr float c3 = 18.6875f;           // 2392 / 128
+    constexpr float m1 = 2610.0f / 16384.0f;
+    constexpr float m2 = 2523.0f / 32.0f;
+    constexpr float c1 = 3424.0f / 4096.0f;
+    constexpr float c2 = 2413.0f / 128.0f;
+    constexpr float c3 = 2392.0f / 128.0f;
     float ym1 = std::pow(L, m1);
     return std::pow((c1 + c2 * ym1) / (1.0f + c3 * ym1), m2);
 }
@@ -789,7 +745,6 @@ static inline uint16_t ClampU10ToP010(float v) {
     return static_cast<uint16_t>(static_cast<uint32_t>(v + 0.5f) << 6);
 }
 
-// Convert scRGB RGBA16F (or sRGB BGRA8) desktop surface to tightly-packed 10-bit P010 (BT.2020 NCL PQ limited range)
 static void ConvertToP010BT2020PQ(
     const uint8_t* src,
     UINT srcPitch,
@@ -827,21 +782,18 @@ static void ConvertToP010BT2020PQ(
             gLin = kSRGBLinearLUT[px[1]];
             rLin = kSRGBLinearLUT[px[2]];
         }
-        // Rec.709/scRGB linear -> BT.2020 linear (ITU-R BT.2087)
         float r2020 = 0.6274040f * rLin + 0.3292820f * gLin + 0.0433136f * bLin;
         float g2020 = 0.0690970f * rLin + 0.9195400f * gLin + 0.0113612f * bLin;
         float b2020 = 0.0163916f * rLin + 0.0880132f * gLin + 0.8955950f * bLin;
-        // scRGB 1.0 == 80 nits
-        rPQ = LinearNitsToPQ(r2020 * 80.0f);
-        gPQ = LinearNitsToPQ(g2020 * 80.0f);
-        bPQ = LinearNitsToPQ(b2020 * 80.0f);
+        rPQ = LinearNitsToPQ(r2020 * kScRGBReferenceWhiteNits);
+        gPQ = LinearNitsToPQ(g2020 * kScRGBReferenceWhiteNits);
+        bPQ = LinearNitsToPQ(b2020 * kScRGBReferenceWhiteNits);
     };
 
     for (int y = 0; y < dstH; ++y) {
         for (int x = 0; x < dstW; ++x) {
             float r, g, b;
             readPQ2020(x, y, r, g, b);
-            // BT.2020 NCL luma: Y' = 0.2627*R' + 0.6780*G' + 0.0593*B'
             float yf = 64.0f + 876.0f * (0.2627f * r + 0.6780f * g + 0.0593f * b);
             yPlane[static_cast<size_t>(y) * dstW + x] = ClampU10ToP010(yf);
         }
@@ -866,8 +818,6 @@ static void ConvertToP010BT2020PQ(
     }
 }
 
-// Win32 GDI BitBlt fallback for GPU-less Windows VMs (Microsoft Basic Render Driver)
-// or drivers where DXGI IDXGIOutput1::DuplicateOutput is unsupported.
 struct GDICapture {
     HDC screenDC = nullptr;
     HDC memDC = nullptr;
@@ -898,7 +848,8 @@ struct GDICapture {
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         bmi.bmiHeader.biWidth = w;
-        bmi.bmiHeader.biHeight = -h; // top-down DIB
+        const LONG topDownHeight = -h;
+        bmi.bmiHeader.biHeight = topDownHeight;
         bmi.bmiHeader.biPlanes = 1;
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
@@ -1068,8 +1019,7 @@ static int RunCapture(const CaptureArgs& args) {
         }
         if (FAILED(hr)) return hr;
 
-        // Enable multithread protection so D3D11 VideoProcessor and async MF MFT
-        // can safely share the ID3D11Device without GPU synchronization stalls.
+        // Multithread protection is required when sharing an ID3D11Device with an async Media Foundation MFT.
         ComPtr<ID3D10Multithread> mt;
         if (SUCCEEDED(dev->QueryInterface(__uuidof(ID3D10Multithread), reinterpret_cast<void**>(mt.Put()))) && mt) {
             mt->SetMultithreadProtected(TRUE);
@@ -1114,7 +1064,7 @@ static int RunCapture(const CaptureArgs& args) {
                 "[tailassist-win-capture] DXGI DuplicateOutput failed on adapter %u output %u (hr=0x%08lx); probing alternate adapters\n",
                 target.adapterIndex, target.outputIndex, static_cast<unsigned long>(dxgiHr)
             );
-            // Probe alternate adapters in case of hybrid-GPU / remapped adapter order.
+            // Hybrid-GPU systems can expose the owning output on an alternate adapter index.
             for (const auto& alt : displays) {
                 if (alt.gdiOnly || (alt.adapterIndex == target.adapterIndex && alt.outputIndex == target.outputIndex)) continue;
                 if (_stricmp(alt.name.c_str(), target.name.c_str()) == 0 ||
@@ -1153,8 +1103,7 @@ static int RunCapture(const CaptureArgs& args) {
     const GUID outSubtype = isAV1 ? kTailAssistMFVideoFormatAV1 : (isHEVC ? MFVideoFormat_HEVC : MFVideoFormat_H264);
     const uint8_t codecByte = isAV1 ? kTAWFCodecAV1 : (isHEVC ? kTAWFCodecH265 : kTAWFCodecH264);
 
-    // Prefer hardware async MFTs (NVENC, AMD AMF, Intel QSV) first so we get
-    // real GPU encoding + D3D11 zero-copy instead of falling back to CPU MFT.
+    // Hardware GPU encoders register as async MFTs, so include MFT_ENUM_FLAG_ASYNCMFT to avoid CPU fallback.
     MFT_REGISTER_TYPE_INFO outInfo{ MFMediaType_Video, outSubtype };
     IMFActivate** activates = nullptr;
     UINT32 count = 0;
@@ -1338,8 +1287,6 @@ static int RunCapture(const CaptureArgs& args) {
     encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
 
-    // The stdin reader can still be blocked when the capture loop exits.
-    // Its state must remain alive until the reader returns.
     auto control = std::make_shared<CaptureControl>();
     control->targetFPS.store(std::clamp(args.fps, 1, 120));
     std::thread controlThread([control]() {
@@ -1404,8 +1351,6 @@ static int RunCapture(const CaptureArgs& args) {
         return outHr;
     };
 
-    // Wait for an async MFT to request input, draining any completed output
-    // frames in the meantime so output latency stays minimal.
     auto waitAsyncNeedInput = [&](uint32_t frameDurUs) -> bool {
         if (!encoderIsAsync || !eventGen) return true;
         for (;;) {
@@ -1472,8 +1417,6 @@ static int RunCapture(const CaptureArgs& args) {
                 ComPtr<ID3D11Texture2D> desktopTex;
                 bool ok = SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(desktopTex.Put())));
                 if (ok && gpuZeroCopy) {
-                    // Pure GPU path: VideoProcessorBlts directly from DXGI desktop texture
-                    // into our NV12/P010 GPU texture with hardware scaling (zero CPU copy!).
                     ok = gpuConv.Convert(desktopTex.Get());
                     if (dup) dup->ReleaseFrame();
                     if (!ok) {
@@ -1582,7 +1525,6 @@ static int RunCapture(const CaptureArgs& args) {
         if (FAILED(encoder->ProcessInput(0, inSample.Get(), 0))) continue;
 
         if (encoderIsAsync) {
-            // Drain any immediately ready output events without blocking.
             for (;;) {
                 ComPtr<IMFMediaEvent> ev;
                 HRESULT evHr = eventGen->GetEvent(MF_EVENT_FLAG_NO_WAIT, ev.Put());
@@ -1665,7 +1607,7 @@ int main(int argc, char** argv) {
             if (encoder.Init(bitrateKbps) != OPUS_OK) {
                 hr = E_FAIL;
             } else if (encoder.WriteHeaders()) {
-                // WASAPI buffers are 4-byte frames, so s16 aligned.
+                // WASAPI stereo 16-bit PCM capture buffers are 4-byte frame-aligned, satisfying int16_t alignment.
                 hr = win_audio::Run(false, pid, [&](const BYTE* data, UINT32 frames) {
                     return encoder.Push(reinterpret_cast<const int16_t*>(data), frames);
                 });

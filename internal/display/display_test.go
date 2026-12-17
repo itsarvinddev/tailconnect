@@ -44,7 +44,7 @@ func (b *countingBackend) setMode(context.Context, string, Mode) error { b.calls
 func (b *countingBackend) close() error                                { return nil }
 func TestInvalidRequestsNeverReachPlatformBackend(t *testing.T) {
 	b := &countingBackend{}
-	m := &Manager{backend: b}
+	m := newManager(b)
 	ctx := context.Background()
 	if _, err := m.Create(ctx, Mode{}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("create: %v", err)

@@ -1,4 +1,3 @@
-/* Keep controls readable with long translations and coarse pointers. */
 :where(.ta-home) button:where(:not(.ta-settings *)) {
   max-width: 100%;
   transition-property: color, background-color, transform, opacity;
@@ -24,8 +23,6 @@
   }
 }
 
-/* Measure the directory itself. A desktop window can be as narrow as a phone
-   once the navigation rail and the host's window controls are accounted for. */
 .ta-directory {
   container-type: inline-size;
 }
@@ -94,7 +91,6 @@
   opacity: 0.75;
   filter: saturate(var(--image-saturation));
 }
-/* Only the decorative plates take on the palette. Saved screens keep their original colours. */
 [data-palette="pointer-t"] [data-illustration="monitor"] {
   filter: hue-rotate(49deg) saturate(var(--image-saturation, 1.32));
 }

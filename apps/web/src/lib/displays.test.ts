@@ -33,7 +33,6 @@ describe('Mac display selection', () => {
   test('adopts preparation while the physical panel remains connected', () => {
     expect(nextDisplaySelection(panel.id, panel.id, status)).toBe(prepared.id);
     expect(nextDisplaySelection('display-0', undefined, status)).toBe(prepared.id);
-    // The next manual selection survives ordinary polls until the user shares.
     expect(nextDisplaySelection(panel.id, prepared.id, status)).toBe(panel.id);
     expect(nextDisplaySelection(panel.id, prepared.id, { ...status, streaming: true })).toBe(
       prepared.id,

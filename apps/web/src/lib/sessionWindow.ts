@@ -1,22 +1,6 @@
-/**
- * Session window lifecycle.
- *
- * A call or Remote Access session started from the local dashboard runs in its
- * own desktop window, so the dashboard stays usable. The windows talk over a
- * same-origin BroadcastChannel (with a localStorage mirror for windows that
- * open later): the session window announces itself with a heartbeat, the
- * dashboard shows it as the active call, and either side can ask the other to
- * come to the front.
- *
- * Nothing secret crosses this channel: a room id (which the local dashboard
- * already lists), a display label and three on/off flags. Room tokens, PINs
- * and viewer tickets never do.
- */
-
 export const SESSION_CHANNEL = 'tailassist.session-window.v1';
 export const PRESENCE_STORAGE_KEY = 'tailassist.session-presence.v1';
 export const HEARTBEAT_MS = 2000;
-/** A presence record older than this is treated as a closed window. */
 export const PRESENCE_TTL_MS = 6500;
 
 const ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -29,46 +13,28 @@ export function normalizeTarget(target: string): string {
 
 export type SessionWindowRole = 'host' | 'viewer';
 
-/**
- * What a session window runs: one of this machine's own meeting rooms (host),
- * Remote Access to a tailnet peer, or a meeting joined as a guest. Lookups
- * match the kind, so Remote Access and a meeting join to the same machine, or
- * a host and its own guest join of one room, never stand in for each other.
- */
 export type SessionKind = 'room' | 'remote' | 'join';
 
 export interface SessionPresence {
-  /** Identifies one session window instance. */
   windowId: string;
-  /** Room id; '' while the window is still connecting and has no room yet. */
   roomId: string;
   role: SessionWindowRole;
   kind: SessionKind;
-  /** True while the window connects or waits to be let in. */
   connecting?: boolean;
   label: string;
-  /** Remote Access only: the tailnet peer (DNS name or IP) the window controls. */
   target?: string;
   remote?: boolean;
   micOn: boolean;
   camOn: boolean;
   sharing: boolean;
-  /** Milliseconds since the epoch of the last heartbeat. */
   at: number;
 }
 
 export type SessionMessage =
   | { type: 'presence'; presence: SessionPresence }
   | { type: 'ended'; windowId: string; roomId: string }
-  /** Ask a session window (by window id, else by host room) to come to the front. */
   | { type: 'focus-session'; roomId: string; windowId?: string }
-  /** Ask the dashboard window to come to the front. */
   | { type: 'focus-dashboard' }
-  /**
-   * The dashboard approved someone with control for a room whose host window
-   * is already open. The host window checks the room on the server before it
-   * shares anything; the message alone never starts a share.
-   */
   | { type: 'share-for-control'; roomId: string; participantId: string };
 
 function cleanLabel(raw: unknown): string {
@@ -92,7 +58,6 @@ function parseKind(raw: unknown, role: SessionWindowRole): SessionKind {
   return role === 'host' ? 'room' : 'join';
 }
 
-/** Validates a presence record from another window or from storage. */
 export function parsePresence(raw: unknown): SessionPresence | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -100,7 +65,6 @@ export function parsePresence(raw: unknown): SessionPresence | null {
   if (r.role !== 'host' && r.role !== 'viewer') return null;
   if (typeof r.at !== 'number' || !Number.isFinite(r.at)) return null;
   const connecting = r.connecting === true;
-  // Only a connecting window may not know its room yet.
   if (!isId(r.roomId) && !(connecting && r.roomId === '')) return null;
   const target =
     typeof r.target === 'string' && TARGET_PATTERN.test(r.target)
@@ -122,7 +86,6 @@ export function parsePresence(raw: unknown): SessionPresence | null {
   };
 }
 
-/** Validates a channel message; anything malformed is dropped. */
 export function parseSessionMessage(raw: unknown): SessionMessage | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -132,7 +95,6 @@ export function parseSessionMessage(raw: unknown): SessionMessage | null {
       return presence ? { type: 'presence', presence } : null;
     }
     case 'ended':
-      // A window that closes while still connecting has no room yet.
       return isId(r.windowId) && (r.roomId === '' || isId(r.roomId))
         ? { type: 'ended', windowId: r.windowId, roomId: r.roomId as string }
         : null;
@@ -158,7 +120,6 @@ export function isPresenceLive(p: SessionPresence, now: number): boolean {
   return now - p.at < PRESENCE_TTL_MS && p.at - now < PRESENCE_TTL_MS;
 }
 
-/** Live session windows keyed by window id, newest heartbeat kept. */
 export type PresenceMap = Record<string, SessionPresence>;
 
 export function applySessionMessage(
@@ -189,7 +150,6 @@ export function prunePresence(map: PresenceMap, now: number): PresenceMap {
   return changed ? next : map;
 }
 
-/** The live session window of one kind for a room, if one exists. */
 export function findLiveSession(
   map: PresenceMap,
   roomId: string,
@@ -202,7 +162,6 @@ export function findLiveSession(
     .sort((a, b) => b.at - a.at)[0];
 }
 
-/** The live window of one kind (Remote Access by default) for a tailnet peer. */
 export function findLiveRemoteSession(
   map: PresenceMap,
   target: string,
@@ -216,18 +175,12 @@ export function findLiveRemoteSession(
     .sort((a, b) => b.at - a.at)[0];
 }
 
-/**
- * The Web Lock key a Remote Access window holds for its peer, in the shape
- * claimSessionRoom accepts. Meeting joins use their own `join.` keys, so
- * Remote Access and a meeting on one machine never block each other.
- */
 export function remoteClaimKey(target: string): string | undefined {
   const host = normalizeTarget(target);
   const key = host && TARGET_PATTERN.test(host) ? `direct.host:${host}` : '';
   return key && ID_PATTERN.test(key) ? key : undefined;
 }
 
-/** Live sessions, newest first. */
 export function liveSessions(map: PresenceMap, now: number): SessionPresence[] {
   return Object.values(map)
     .filter((p) => isPresenceLive(p, now))
@@ -235,14 +188,10 @@ export function liveSessions(map: PresenceMap, now: number): SessionPresence[] {
 }
 
 export type SessionLaunch =
-  /** A window for this room is already open: bring it forward, do not open another. */
   | { kind: 'focus-existing'; presence: SessionPresence }
-  /** Ask the desktop shell for a dedicated window. */
   | { kind: 'new-window' }
-  /** Run the session in this window (browser tab, guest, or no desktop shell). */
   | { kind: 'in-window' };
 
-/** Decides how the dashboard starts a session for a room. */
 export function decideSessionLaunch(opts: {
   onLoopbackOrigin: boolean;
   inSessionWindow: boolean;
@@ -252,9 +201,6 @@ export function decideSessionLaunch(opts: {
   if (!opts.onLoopbackOrigin || opts.inSessionWindow) return { kind: 'in-window' };
   return { kind: 'new-window' };
 }
-
-// ---------------------------------------------------------------------------
-// Transport
 
 type ChannelLike = {
   postMessage: (msg: unknown) => void;
@@ -267,10 +213,6 @@ export interface SessionBus {
   close: () => void;
 }
 
-/**
- * Opens the session channel. Falls back to a no-op bus when BroadcastChannel
- * is missing (old embedded WebKit); presence then still flows via storage.
- */
 export function openSessionBus(onMessage: (msg: SessionMessage) => void): SessionBus {
   const Ctor = (globalThis as { BroadcastChannel?: new (name: string) => ChannelLike })
     .BroadcastChannel;
@@ -290,16 +232,12 @@ export function openSessionBus(onMessage: (msg: SessionMessage) => void): Sessio
     post: (msg) => {
       try {
         channel?.postMessage(msg);
-      } catch {
-        // Channel closed while the window unloads.
-      }
+      } catch {}
     },
     close: () => {
       try {
         channel?.close();
-      } catch {
-        // Already closed.
-      }
+      } catch {}
       channel = null;
     },
   };
@@ -315,7 +253,6 @@ function safeStorage(): StorageLike | null {
   }
 }
 
-/** Reads the presence mirror, dropping anything malformed or stale. */
 export function readStoredPresence(now: number, storage = safeStorage()): PresenceMap {
   if (!storage) return {};
   try {
@@ -342,9 +279,7 @@ export function writeStoredPresence(
     const map = readStoredPresence(now, storage);
     map[presence.windowId] = presence;
     storage.setItem(PRESENCE_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // Storage full or blocked: the channel still carries presence.
-  }
+  } catch {}
 }
 
 export function removeStoredPresence(windowId: string, now: number, storage = safeStorage()): void {
@@ -355,13 +290,9 @@ export function removeStoredPresence(windowId: string, now: number, storage = sa
     delete map[windowId];
     if (Object.keys(map).length === 0) storage.removeItem(PRESENCE_STORAGE_KEY);
     else storage.setItem(PRESENCE_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // Ignore.
-  }
+  } catch {}
 }
 
-// Presence ids announced from this window. The dashboard ignores them: a
-// session running in this same window is not "open in another window".
 const localWindowIds = new Set<string>();
 
 export function newWindowId(): string {
@@ -372,7 +303,6 @@ export function newWindowId(): string {
   return id;
 }
 
-/** Drops this window's own sessions from a presence map. */
 export function withoutLocalSessions(map: PresenceMap): PresenceMap {
   let changed = false;
   const next: PresenceMap = {};
@@ -383,51 +313,31 @@ export function withoutLocalSessions(map: PresenceMap): PresenceMap {
   return changed ? next : map;
 }
 
-// ---------------------------------------------------------------------------
-// Bringing a window to the front
-
 type NativeWindowBridge = {
   webkit?: { messageHandlers?: { tailassistWindow?: { postMessage: (m: unknown) => void } } };
   chrome?: { webview?: { postMessage: (m: unknown) => void } };
 };
 
-/**
- * Brings this window to the front. Desktop shells get a native request (a
- * page's own window.focus() is ignored by WKWebView and WebView2); browsers
- * get window.focus(), which they may refuse without a user gesture.
- */
 export function focusThisWindow(win: Window & NativeWindowBridge = window): void {
+  // WKWebView and WebView2 ignore window.focus(), so request activation via the native host bridge first.
   try {
     win.webkit?.messageHandlers?.tailassistWindow?.postMessage({ action: 'focus' });
-  } catch {
-    // Older Mac app without the bridge.
-  }
+  } catch {}
   try {
     win.chrome?.webview?.postMessage({ tailassistWindow: 'focus' });
-  } catch {
-    // Not a WebView2 window.
-  }
+  } catch {}
   try {
     win.focus();
-  } catch {
-    // Ignored.
-  }
+  } catch {}
 }
 
-/**
- * Lets another TailConnect window take the foreground next. Windows refuses
- * SetForegroundWindow to a process that is not in front, so the window the
- * user just clicked in hands it over before asking the other one to come up.
- */
 export function yieldFocus(win: Window & NativeWindowBridge = window): void {
+  // SetForegroundWindow rejects calls from background processes, so the active WebView2 window yields foreground rights first.
   try {
     win.chrome?.webview?.postMessage({ tailassistWindow: 'yield' });
-  } catch {
-    // Not a WebView2 window.
-  }
+  } catch {}
 }
 
-/** Asks a session window to come forward: by window id when known, else by host room. */
 export function requestSessionFocus(
   bus: SessionBus,
   target: string | Pick<SessionPresence, 'roomId' | 'windowId'>,
@@ -437,24 +347,18 @@ export function requestSessionFocus(
   else bus.post({ type: 'focus-session', roomId: target.roomId, windowId: target.windowId });
 }
 
-/** True when a focus request is meant for this window. */
 export function isFocusForWindow(
   msg: Extract<SessionMessage, { type: 'focus-session' }>,
   self: { windowId: string; roomId: string; kind: SessionKind },
 ): boolean {
   if (msg.windowId) return msg.windowId === self.windowId;
-  // A request by room alone comes from the dashboard's host room list.
   return self.kind === 'room' && Boolean(self.roomId) && msg.roomId === self.roomId;
 }
 
-/** Asks the dashboard window to come forward. */
 export function requestDashboardFocus(bus: SessionBus): void {
   yieldFocus();
   bus.post({ type: 'focus-dashboard' });
 }
-
-// ---------------------------------------------------------------------------
-// One window per room
 
 type LockManagerLike = {
   request: (
@@ -464,12 +368,6 @@ type LockManagerLike = {
   ) => Promise<unknown>;
 };
 
-/**
- * Claims the room for this window with a Web Lock, so a second window for the
- * same room can tell it is a duplicate. Resolves true when this window holds
- * the claim (or locks are unsupported), false when another window holds it.
- * The claim is released by `release()` or when the window closes.
- */
 export function claimSessionRoom(
   roomId: string,
   locks: LockManagerLike | undefined = (globalThis.navigator as { locks?: LockManagerLike })?.locks,
@@ -494,20 +392,13 @@ export function claimSessionRoom(
   return { held, release: () => release() };
 }
 
-// ---------------------------------------------------------------------------
-// Liveness that survives timer throttling
-
-/**
- * A session window also holds a Web Lock for its whole life. A minimized or
- * occluded window may have its heartbeat timer throttled past the TTL; the
- * lock stays held until the window closes, so the dashboard keeps it live.
- */
 export const WINDOW_LOCK_PREFIX = 'tailassist-window:';
 
 export function holdWindowLock(
   windowId: string,
   locks: LockManagerLike | undefined = (globalThis.navigator as { locks?: LockManagerLike })?.locks,
 ): () => void {
+  // Occluded or minimized windows can throttle heartbeat timers past PRESENCE_TTL_MS, while navigator.locks stays held until close.
   if (!locks || !isId(windowId)) return () => {};
   let release: () => void = () => {};
   const done = new Promise<void>((resolve) => {
@@ -523,7 +414,6 @@ type LockQueryLike = {
   query?: () => Promise<{ held?: Array<{ name?: string }> }>;
 };
 
-/** Window ids whose window lock is held, or null when locks cannot be queried. */
 export async function queryHeldWindowIds(
   locks: LockQueryLike | undefined = (globalThis.navigator as { locks?: LockQueryLike })?.locks,
 ): Promise<Set<string> | null> {
@@ -541,11 +431,6 @@ export async function queryHeldWindowIds(
   }
 }
 
-/**
- * Keeps windows whose lock is still held live at `now`, whatever their last
- * heartbeat; drops stale windows whose lock is gone. With no lock data the
- * heartbeat alone decides.
- */
 export function withHeldPresence(
   map: PresenceMap,
   held: Set<string> | null,
@@ -563,23 +448,17 @@ export function withHeldPresence(
   return changed ? next : map;
 }
 
-// ---------------------------------------------------------------------------
-// What this window is
-
 export interface SessionWindowContext {
-  /** True when this window was opened by the desktop shell for one session. */
   dedicated: boolean;
   role: SessionWindowRole;
   kind?: SessionKind;
   label: string;
   target?: string;
-  /** A host window's room, known before the session view mounts. */
   roomId?: string;
 }
 
 let context: SessionWindowContext | null = null;
 
-/** Set by the app shell when it knows what this window shows. */
 export function setSessionWindowContext(next: SessionWindowContext | null): void {
   context = next;
 }
@@ -587,9 +466,6 @@ export function setSessionWindowContext(next: SessionWindowContext | null): void
 export function getSessionWindowContext(): SessionWindowContext | null {
   return context;
 }
-
-// ---------------------------------------------------------------------------
-// The session view's state, reported to this window's presence beacon
 
 export interface WindowSessionState {
   roomId: string;
@@ -602,7 +478,6 @@ export interface WindowSessionState {
 let reported: WindowSessionState | null = null;
 const reportListeners = new Set<() => void>();
 
-/** The session view reports its state here; null when it unmounts. */
 export function reportWindowSession(next: WindowSessionState | null): void {
   const same =
     reported === next ||
@@ -629,10 +504,6 @@ export function onWindowSessionReport(fn: () => void): () => void {
   };
 }
 
-/**
- * This window's presence: what the session view reported, or a connecting
- * record (room unknown, nothing live) until it mounts.
- */
 export function buildWindowPresence(
   windowId: string,
   ctx: SessionWindowContext,

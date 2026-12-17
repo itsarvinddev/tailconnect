@@ -23,7 +23,6 @@ func TestParseAVFoundationAudioDevice(t *testing.T) {
 		t.Fatalf("parseAVFoundationAudioDevice = (%q, %q), want (1, BlackHole 2ch)", index, name)
 	}
 
-	// No loopback driver installed → no audio source.
 	noLoopback := `[AVFoundation indev] AVFoundation audio devices:
 [AVFoundation indev] [0] Built-in Microphone
 `
@@ -153,7 +152,7 @@ func TestStartPlatformAudioSkipsWhenDisabled(t *testing.T) {
 
 func TestAudioPipelineStopIsNilSafe(t *testing.T) {
 	var p *audioPipeline
-	p.stop() // must not panic
+	p.stop()
 }
 
 func TestParseAVFoundationScreenDevices(t *testing.T) {

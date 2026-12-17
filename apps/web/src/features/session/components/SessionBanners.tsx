@@ -5,8 +5,6 @@ import { Button } from '../../../components/ui/Button';
 import { type I18n, t } from '../../../lib/i18n';
 import { type ControlRequest, formatSize } from '../sessionHelpers';
 
-// The RTC client emits these existing English messages. Keep its protocol and
-// unrecognized diagnostics untouched, and avoid repeating the pill's status.
 export function controlStatusMessage(message: string): string | null {
   switch (message) {
     case 'View-only mode':
@@ -46,10 +44,6 @@ export interface SessionBannersProps {
   onDismissNotice: () => void;
 }
 
-/**
- * Floating session requests and notices for
- * guest knock approvals, remote control requests, incoming file offers, and notices/errors.
- */
 export function SessionBanners({
   isHost,
   isMeSharing,

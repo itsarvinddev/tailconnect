@@ -16,7 +16,11 @@ import (
 	"time"
 )
 
-const maxArtifactBytes int64 = 512 * 1024 * 1024
+const (
+	maxArtifactBytes     int64 = 512 << 20
+	maxArtifactNameBytes       = 240
+	maxUpdateRedirects         = 10
+)
 
 var (
 	ErrDisabled         = errors.New("update downloads are disabled")
@@ -25,9 +29,6 @@ var (
 	ErrDigestMismatch   = errors.New("update artifact SHA-256 verification failed")
 )
 
-// VerifiedArtifact owns a private temporary file containing only verified
-// release bytes. Close removes it and releases the checker's download slot.
-// The digest comes from the publisher-signed update manifest.
 type VerifiedArtifact struct {
 	File    *os.File
 	Name    string
@@ -47,9 +48,6 @@ func (a *VerifiedArtifact) Close() error {
 	return closeErr
 }
 
-// Download emits no bytes until the entire platform artifact has passed its
-// manifest checksum. Network, size and digest failures therefore leave dst
-// untouched. A destination write failure can still yield a partial local copy.
 func (c *Checker) Download(ctx context.Context, dst io.Writer) (CheckResult, error) {
 	if dst == nil {
 		return CheckResult{}, errors.New("update destination is required")
@@ -63,14 +61,10 @@ func (c *Checker) Download(ctx context.Context, dst io.Writer) (CheckResult, err
 	return artifact.Result, err
 }
 
-// PrepareDownload keeps verification before any HTTP response headers or body
-// are sent. One outstanding file per checker bounds temporary disk usage.
 func (c *Checker) PrepareDownload(ctx context.Context) (_ *VerifiedArtifact, err error) {
 	return c.prepareDownload(ctx, false, "")
 }
 
-// PrepareInstallDownload always refreshes the manifest and selects the portable
-// archive, rather than executing a deb, dmg, or interactive Windows installer.
 func (c *Checker) PrepareInstallDownload(ctx context.Context) (*VerifiedArtifact, error) {
 	return c.prepareDownload(ctx, true, "")
 }
@@ -174,7 +168,7 @@ func (r *contextReader) Read(p []byte) (int, error) {
 }
 
 func validArtifactName(name string) bool {
-	if name == "" || len(name) > 240 || name == "." || name == ".." {
+	if name == "" || len(name) > maxArtifactNameBytes || name == "." || name == ".." {
 		return false
 	}
 	for i, c := range name {
@@ -185,31 +179,33 @@ func validArtifactName(name string) bool {
 	return true
 }
 
-// Plain HTTP is accepted only for a deliberately configured numeric loopback
-// manifest, and redirects must remain on that same local origin. Releases use
-// HTTPS throughout, including GitHub's redirect to its artifact CDN.
-func validateSourceURL(raw, manifest string) error {
+func parseSourceURL(raw, manifest string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.Opaque != "" || u.User != nil || u.Fragment != "" {
-		return errors.New("invalid update source URL")
+		return nil, errors.New("invalid update source URL")
 	}
 	if u.Scheme == "https" {
-		return nil
+		return u, nil
 	}
 	base, err := url.Parse(manifest)
 	if err == nil && u.Scheme == "http" && base.Scheme == "http" && strings.EqualFold(base.Host, u.Host) {
 		if ip := net.ParseIP(base.Hostname()); ip != nil && ip.IsLoopback() {
-			return nil
+			return u, nil
 		}
 	}
-	return errors.New("update sources require HTTPS (HTTP is allowed only on the configured loopback origin)")
+	return nil, errors.New("update sources require HTTPS (HTTP is allowed only on the configured loopback origin)")
+}
+
+func validateSourceURL(raw, manifest string) error {
+	_, err := parseSourceURL(raw, manifest)
+	return err
 }
 
 func (c *Checker) sourceClient(download bool) *http.Client {
 	client := *c.client
 	previousRedirect := client.CheckRedirect
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
+		if len(via) >= maxUpdateRedirects {
 			return errors.New("too many update redirects")
 		}
 		if err := validateSourceURL(req.URL.String(), c.manifestURL); err != nil {

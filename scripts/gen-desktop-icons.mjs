@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-/**
- * Deterministic Pointer T artwork using only Node built-ins.
- * Usage: node scripts/gen-desktop-icons.mjs [outDir]
- */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +20,7 @@ const APPEARANCES = {
 const vertical = [0.25, 0.5];
 const diagonal = [0.12, 0.85];
 
-// The foreground of a maskable icon must stay inside a circle with radius 40.
+// W3C Web Manifest maskable icon foregrounds must stay inside the centered 40%-radius safe zone.
 function artwork({
   logo = false,
   appearance = logo ? 'light' : 'standard',
@@ -43,7 +39,6 @@ function artwork({
     if (fullBleed) {
       layers.push({ name: 'tile', path: 'M0 0H100V100H0V0Z', colors: colors.tile, axis: diagonal });
     } else {
-      // The rounded tile has a half-unit rim on each side of its contour.
       if (!small) {
         layers.push({
           name: 'rim',
@@ -159,8 +154,6 @@ function encodePng(width, height, rgba) {
   ]);
 }
 
-// All artwork consists of closed, absolute paths. Flatten only their straight,
-// quadratic and cubic segments before filling the same outlines as the SVG.
 function contour(path) {
   const points = [];
   for (const [, op, args] of path.matchAll(/([A-Z])([^A-Z]*)/g)) {
@@ -185,8 +178,6 @@ function contour(path) {
   return points;
 }
 
-// Map each scanline to pairs of edge crossings. A sample stores which layer
-// covers it, including the transparent background at index zero.
 function paint(layer, id, buffer, width) {
   const points = contour(layer.path);
   const { x, y, angle, scale } = transform(layer);
@@ -212,7 +203,7 @@ function paint(layer, id, buffer, width) {
       buffer.fill(id, row * width + edges[i], row * width + edges[i + 1]);
   }
 
-  // SVG gradients use the path's pre-rotation bounding box.
+  // W3C SVG objectBoundingBox linearGradient coordinates use the path's pre-rotation bounding box.
   const xs = points.map((p) => p[0]),
     ys = points.map((p) => p[1]);
   const left = Math.min(...xs),
@@ -278,10 +269,6 @@ export function renderPng(size, options = {}) {
   return encodePng(size, size, rgba);
 }
 
-/**
- * Encodes a valid macOS .icns container using PNG-backed icon types
- * (ic07=128px, ic08=256px, ic09=512px) supported since macOS 10.7+.
- */
 function encodeIcns(entries) {
   const blocks = entries.map(([ostype, pngBuf]) => {
     const header = Buffer.alloc(8);
@@ -296,26 +283,29 @@ function encodeIcns(entries) {
   return Buffer.concat([root, ...blocks]);
 }
 
-/**
- * Encodes a valid Windows .ico container wrapping PNG frames (supported by
- * Windows Vista+ and NSIS/Explorer).
- */
+// Windows Vista+ ICO containers accept embedded PNG frames with 0 encoding 256px dimensions.
 function encodeIco(entries) {
-  const header = Buffer.alloc(6);
-  header.writeUInt16LE(0, 0); // reserved
-  header.writeUInt16LE(1, 2); // type: ICO
+  const ICO_HEADER_BYTES = 6;
+  const ICO_DIR_ENTRY_BYTES = 16;
+  const ICO_TYPE_ICON = 1;
+  const ICO_COLOR_PLANES = 1;
+  const ICO_BITS_PER_PIXEL = 32;
+
+  const header = Buffer.alloc(ICO_HEADER_BYTES);
+  header.writeUInt16LE(0, 0);
+  header.writeUInt16LE(ICO_TYPE_ICON, 2);
   header.writeUInt16LE(entries.length, 4);
 
-  const dir = Buffer.alloc(16 * entries.length);
-  let dataOffset = 6 + 16 * entries.length;
+  const dir = Buffer.alloc(ICO_DIR_ENTRY_BYTES * entries.length);
+  let dataOffset = ICO_HEADER_BYTES + ICO_DIR_ENTRY_BYTES * entries.length;
   entries.forEach(([size, pngBuf], i) => {
-    const base = i * 16;
+    const base = i * ICO_DIR_ENTRY_BYTES;
     dir[base] = size >= 256 ? 0 : size;
     dir[base + 1] = size >= 256 ? 0 : size;
-    dir[base + 2] = 0; // palette
-    dir[base + 3] = 0; // reserved
-    dir.writeUInt16LE(1, base + 4); // planes
-    dir.writeUInt16LE(32, base + 6); // bpp
+    dir[base + 2] = 0;
+    dir[base + 3] = 0;
+    dir.writeUInt16LE(ICO_COLOR_PLANES, base + 4);
+    dir.writeUInt16LE(ICO_BITS_PER_PIXEL, base + 6);
     dir.writeUInt32LE(pngBuf.length, base + 8);
     dir.writeUInt32LE(dataOffset, base + 12);
     dataOffset += pngBuf.length;
@@ -324,7 +314,6 @@ function encodeIco(entries) {
   return Buffer.concat([header, dir, ...entries.map(([, buf]) => buf)]);
 }
 
-// Importing from the PWA generator must not produce desktop files as a side effect.
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const OUT_DIR = resolve(process.argv[2] ?? 'apps/desktop/build/icons');
   mkdirSync(OUT_DIR, { recursive: true });

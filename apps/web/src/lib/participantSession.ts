@@ -1,8 +1,5 @@
 import { getApiBasePath } from './remoteTarget';
 
-// Per-participant credentials never appear in room presence or invitation links.
-// Session storage preserves a tab's reconnects without sharing credentials
-// with unrelated browser tabs.
 const STORAGE_PREFIX = 'tailassist.participant.';
 const ROOM_PATH_RE = /^\/api\/rooms\/([^/]+)\//;
 const credentials = new Map<string, string>();
@@ -56,9 +53,7 @@ export function rememberParticipantSession(result: unknown, scope = getApiBasePa
   credentials.set(entry, value.session_token);
   try {
     window.sessionStorage.setItem(entry, value.session_token);
-  } catch {
-    /* Restricted storage. */
-  }
+  } catch {}
 }
 
 export function participantSession(
@@ -84,9 +79,7 @@ export function clearParticipantSession(
   credentials.delete(entry);
   try {
     window.sessionStorage.removeItem(entry);
-  } catch {
-    /* Restricted storage. */
-  }
+  } catch {}
 }
 
 export function clearRoomParticipantSessions(room: string, scope = getApiBasePath()): void {
@@ -106,9 +99,7 @@ export function clearRoomParticipantSessions(room: string, scope = getApiBasePat
     for (const k of toRemove) {
       window.sessionStorage.removeItem(k);
     }
-  } catch {
-    /* Restricted storage. */
-  }
+  } catch {}
 }
 
 export function participantSessionHeaders(
@@ -127,6 +118,5 @@ export function withParticipantSession(path: string, scope = getApiBasePath()): 
   const url = new URL(path, 'http://tailassist.invalid');
   const token = participantSession(parsed.room, parsed.participantId, scope);
   if (token) url.searchParams.set('session_token', token);
-  // Preserve absolute ws/http URLs used by native browser sockets.
   return /^[a-z][a-z\d+.-]*:/i.test(path) ? url.href : url.pathname + url.search + url.hash;
 }

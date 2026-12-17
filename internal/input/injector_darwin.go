@@ -28,21 +28,12 @@ type darwinHIDCmd struct {
 	Pressed   bool    `json:"pressed,omitempty"`
 	DeltaX    float64 `json:"delta_x,omitempty"`
 	DeltaY    float64 `json:"delta_y,omitempty"`
-	// A pointer: virtual key code 0 is the A key and must not be omitted.
+	// macOS HIToolbox kVK_ANSI_A is keycode 0, so a pointer keeps keycode 0 from being dropped by JSON omitempty.
 	Keycode   *uint16  `json:"keycode,omitempty"`
 	Modifiers []string `json:"modifiers,omitempty"`
 	Text      string   `json:"text,omitempty"`
 }
 
-// DarwinInjector delivers live macOS CoreGraphics mouse and keyboard events
-// even when tailassist-desktop is cross-compiled with CGO_ENABLED=0.
-//
-// Primary path: connects over the owner-only Unix domain socket exposed by the
-// host TailConnect.app Swift process (TAILASSIST_DARWIN_HID_SOCK) so both
-// AXIsProcessTrusted() and CGEventPost() run directly under TailConnect.app's
-// own TCC bundle identity (dev.itsarvind.tailassist).
-//
-// Fallback path (CLI/standalone outside TailConnect.app): spawns tailassist-hid.
 type DarwinInjector struct {
 	mu             sync.Mutex
 	sockConn       net.Conn
@@ -58,7 +49,6 @@ type DarwinInjector struct {
 	pressedButtons map[protocol.MouseButton]struct{}
 }
 
-// NewPlatformInjector returns the macOS CoreGraphics HID injector.
 func NewPlatformInjector() Injector {
 	return &DarwinInjector{
 		pressedKeys:    make(map[uint16]struct{}),
@@ -131,8 +121,6 @@ func (i *DarwinInjector) resolveHelperLocked() string {
 	return ""
 }
 
-// Probe checks macOS Accessibility trust via TailConnect.app's in-process
-// AXIsProcessTrusted() bridge (or tailassist-hid fallback).
 func (i *DarwinInjector) Probe() (bool, string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -235,6 +223,16 @@ func (i *DarwinInjector) ensureHelperLocked() error {
 	return nil
 }
 
+func (i *DarwinInjector) writeToOpenSockLocked(raw []byte) bool {
+	if _, err := i.sockWriter.Write(raw); err == nil {
+		if err := i.sockWriter.Flush(); err == nil {
+			return true
+		}
+	}
+	i.closeSockLocked()
+	return false
+}
+
 func (i *DarwinInjector) writeCmdLocked(c darwinHIDCmd) error {
 	raw, err := json.Marshal(c)
 	if err != nil {
@@ -243,27 +241,16 @@ func (i *DarwinInjector) writeCmdLocked(c darwinHIDCmd) error {
 	raw = append(raw, '\n')
 
 	if sockPath := darwinHIDSockPath(); sockPath != "" {
-		if err := i.ensureSockLocked(sockPath); err == nil {
-			if _, wErr := i.sockWriter.Write(raw); wErr == nil {
-				if fErr := i.sockWriter.Flush(); fErr == nil {
-					return nil
-				}
+		if i.ensureSockLocked(sockPath) == nil {
+			if i.writeToOpenSockLocked(raw) {
+				return nil
 			}
-			i.closeSockLocked()
-			// Retry once on fresh connection in case the socket was reset.
-			if err := i.ensureSockLocked(sockPath); err == nil {
-				if _, wErr := i.sockWriter.Write(raw); wErr == nil {
-					if fErr := i.sockWriter.Flush(); fErr == nil {
-						return nil
-					}
-				}
-				i.closeSockLocked()
+			if i.ensureSockLocked(sockPath) == nil && i.writeToOpenSockLocked(raw) {
+				return nil
 			}
 		}
 	}
 
-	// The standalone helper only knows the primary display. Never reroute
-	// a pinned GUI request after the application socket disappears.
 	if c.DisplayID != "" {
 		return ErrPermissionDenied
 	}
@@ -298,8 +285,6 @@ func (i *DarwinInjector) Inject(ctx context.Context, ev protocol.InputEvent) err
 	return i.InjectOnDisplay(ctx, ev, "")
 }
 
-// InjectOnDisplay takes an identity from the host's capture session. The
-// display_id on a network InputEvent never selects the operating system target.
 func (i *DarwinInjector) InjectOnDisplay(ctx context.Context, ev protocol.InputEvent, displayID string) error {
 	if ev.Kind == protocol.InputReleaseAll {
 		return i.ReleaseAll(ctx)
@@ -362,9 +347,6 @@ func (i *DarwinInjector) InjectOnDisplay(ctx context.Context, ev protocol.InputE
 	return nil
 }
 
-// InjectText implements UnicodeTextInjector via the native macOS HID bridge
-// (CGEventKeyboardSetUnicodeString) when connected over the in-app Unix socket,
-// falling back to ASCII HID strokes when running only with the legacy helper.
 func (i *DarwinInjector) InjectText(ctx context.Context, text string) error {
 	if darwinHIDSockPath() != "" {
 		return i.Inject(ctx, protocol.InputEvent{

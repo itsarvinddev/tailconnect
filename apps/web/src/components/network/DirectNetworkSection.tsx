@@ -10,10 +10,6 @@ import { useSettingsData } from '../ui/useSettingsData';
 
 export const DIRECT_PASSPHRASE_MIN_LENGTH = 4;
 
-/**
- * Validates an optional Direct Network LAN passphrase (minimum 4 non-space
- * characters after trimming surrounding whitespace).
- */
 export function validateDirectPassphrase(raw: string): {
   valid: boolean;
   value: string;
@@ -26,7 +22,6 @@ export function validateDirectPassphrase(raw: string): {
 }
 
 export interface DirectNetworkSectionProps {
-  /** Use a flat group inside the network tools dialog. */
   embedded?: boolean;
 }
 

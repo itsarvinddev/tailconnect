@@ -11,16 +11,19 @@ import (
 )
 
 func buildMinimalPE(machine, characteristics uint16) []byte {
-	// Go's debug/pe reads a 96-byte DOS header, so place the PE signature at 0x80
-	// followed by "PE\x00\x00" and the 20-byte COFF FileHeader.
-	const peOffset = 0x80
-	buf := make([]byte, peOffset+4+20)
+	const (
+		dosPEPointerOffset = 0x3c
+		peHeaderOffset     = 0x80
+		peSignatureSize    = 4
+		coffFileHeaderSize = 20
+	)
+	buf := make([]byte, peHeaderOffset+peSignatureSize+coffFileHeaderSize)
 	buf[0] = 'M'
 	buf[1] = 'Z'
-	binary.LittleEndian.PutUint32(buf[0x3c:0x40], peOffset)
-	copy(buf[peOffset:peOffset+4], []byte{'P', 'E', 0, 0})
-	binary.LittleEndian.PutUint16(buf[peOffset+4:peOffset+6], machine)
-	binary.LittleEndian.PutUint16(buf[peOffset+22:peOffset+24], characteristics)
+	binary.LittleEndian.PutUint32(buf[dosPEPointerOffset:dosPEPointerOffset+4], peHeaderOffset)
+	copy(buf[peHeaderOffset:peHeaderOffset+peSignatureSize], []byte{'P', 'E', 0, 0})
+	binary.LittleEndian.PutUint16(buf[peHeaderOffset+peSignatureSize:peHeaderOffset+peSignatureSize+2], machine)
+	binary.LittleEndian.PutUint16(buf[peHeaderOffset+peSignatureSize+18:peHeaderOffset+peSignatureSize+20], characteristics)
 	return buf
 }
 
@@ -154,7 +157,6 @@ func TestWindowsPublisherBatchVerificationAndMainNameFallback(t *testing.T) {
 	installed := t.TempDir()
 	candidate := t.TempDir()
 
-	// Installed folder only has tailassist-desktop.exe (no tailassist-agent.exe yet).
 	if err := os.WriteFile(filepath.Join(installed, "tailassist-desktop.exe"), []byte("old-desktop"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -192,8 +194,7 @@ func TestWindowsPublisherBatchVerificationAndMainNameFallback(t *testing.T) {
 		return []byte(strings.Join(lines, "\n") + "\n")
 	}
 
-	// Matching Subject AND Issuer (with UTF-8 BOM prefix) passes.
-	validOut := append([]byte{0xEF, 0xBB, 0xBF}, encodeBatch(
+	validOut := append(append([]byte(nil), utf8BOM...), encodeBatch(
 		windowsSignatureInfo{Path: pairs[0].installed, Status: "Valid", Subject: "CN=TailAssist", Issuer: "CN=Trusted CA"},
 		windowsSignatureInfo{Path: pairs[0].candidate, Status: "Valid", Subject: "CN=TailAssist", Issuer: "CN=Trusted CA"},
 		windowsSignatureInfo{Path: pairs[1].candidate, Status: "Valid", Subject: "CN=TailAssist", Issuer: "CN=Trusted CA"},
@@ -202,7 +203,6 @@ func TestWindowsPublisherBatchVerificationAndMainNameFallback(t *testing.T) {
 		t.Fatalf("matching Subject+Issuer rejected: %v", err)
 	}
 
-	// Same Subject but DIFFERENT Issuer must be rejected.
 	issuerMismatch := encodeBatch(
 		windowsSignatureInfo{Path: pairs[0].installed, Status: "Valid", Subject: "CN=TailAssist", Issuer: "CN=Trusted CA"},
 		windowsSignatureInfo{Path: pairs[0].candidate, Status: "Valid", Subject: "CN=TailAssist", Issuer: "CN=Rogue CA"},
@@ -212,7 +212,6 @@ func TestWindowsPublisherBatchVerificationAndMainNameFallback(t *testing.T) {
 		t.Fatalf("different Issuer with identical Subject accepted: %v", err)
 	}
 
-	// Unsigned portable install remains allowed.
 	unsignedOut := encodeBatch(
 		windowsSignatureInfo{Path: pairs[0].installed, Status: "NotSigned"},
 		windowsSignatureInfo{Path: pairs[0].candidate, Status: "NotSigned"},
@@ -222,7 +221,6 @@ func TestWindowsPublisherBatchVerificationAndMainNameFallback(t *testing.T) {
 		t.Fatalf("unsigned portable install rejected: %v", err)
 	}
 
-	// Signed install with tampered/unsigned candidate must fail.
 	unsignedCandidate := encodeBatch(
 		windowsSignatureInfo{Path: pairs[0].installed, Status: "Valid", Subject: "CN=TailAssist", Issuer: "CN=Trusted CA"},
 		windowsSignatureInfo{Path: pairs[0].candidate, Status: "NotSigned"},
@@ -232,7 +230,6 @@ func TestWindowsPublisherBatchVerificationAndMainNameFallback(t *testing.T) {
 		t.Fatal("unsigned update accepted for signed installation")
 	}
 
-	// Missing batch entry must fail closed.
 	missingEntry := encodeBatch(
 		windowsSignatureInfo{Path: pairs[0].installed, Status: "Valid", Subject: "CN=TailAssist", Issuer: "CN=Trusted CA"},
 		windowsSignatureInfo{Path: pairs[0].candidate, Status: "Valid", Subject: "CN=TailAssist", Issuer: "CN=Trusted CA"},

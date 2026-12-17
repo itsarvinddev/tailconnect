@@ -122,20 +122,17 @@ func TestDailyThrottlePersistenceAcrossRestarts(t *testing.T) {
 		return c
 	}
 
-	// First startup sends 1 heartbeat.
 	c1 := newTestClient()
 	sent, err := c1.SendHeartbeat(context.Background())
 	if err != nil || !sent {
 		t.Fatalf("first SendHeartbeat = (%v, %v), want (true, nil)", sent, err)
 	}
-	// Second call same process is throttled.
 	sent, err = c1.SendHeartbeat(context.Background())
 	if err != nil || sent {
 		t.Fatalf("second SendHeartbeat = (%v, %v), want (false, nil)", sent, err)
 	}
 	_ = c1.Close()
 
-	// Restart later same UTC day -> still throttled via persisted state.
 	now = now.Add(6 * time.Hour)
 	c2 := newTestClient()
 	sent, err = c2.SendHeartbeat(context.Background())
@@ -144,7 +141,6 @@ func TestDailyThrottlePersistenceAcrossRestarts(t *testing.T) {
 	}
 	_ = c2.Close()
 
-	// Next UTC calendar day -> sends once again.
 	now = time.Date(2026, 12, 10, 0, 1, 0, 0, time.UTC)
 	c3 := newTestClient()
 	sent, err = c3.SendHeartbeat(context.Background())
@@ -187,7 +183,6 @@ func TestOfflineFailureDoesNotSuppressRetry(t *testing.T) {
 		t.Fatalf("expected empty LastHeartbeatDay after failed send, got %q", c.Status().LastHeartbeatDay)
 	}
 
-	// Network returns -> retry succeeds.
 	rep.mu.Lock()
 	rep.failErr = nil
 	rep.mu.Unlock()
@@ -287,7 +282,6 @@ func TestSettingsTogglePersistsAcrossRestarts(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "telemetry.json")
 	rep := &recordingReporter{}
 
-	// Start disabled by default (like --dev-local).
 	c1, err := NewClient(ClientConfig{
 		StatePath:      statePath,
 		DefaultEnabled: false,
@@ -306,7 +300,6 @@ func TestSettingsTogglePersistsAcrossRestarts(t *testing.T) {
 	}
 	_ = c1.Close()
 
-	// Re-open from disk: persisted user preference should stay enabled.
 	c2, err := NewClient(ClientConfig{
 		StatePath:      statePath,
 		DefaultEnabled: false,
@@ -396,7 +389,6 @@ func TestSessionEndBucketingAndValidation(t *testing.T) {
 		t.Fatalf("unexpected metadata: %+v", ev)
 	}
 
-	// Reject invalid event shapes.
 	bad := ev
 	bad.Type = EventHeartbeat
 	if err := bad.Validate(); err == nil {
@@ -490,7 +482,6 @@ func TestWorkerReporterAndPostHogReporterHTTP(t *testing.T) {
 }
 
 func TestAsyncTriggerDoesNotBlockCloseAndConcurrentHeartbeatSingleSends(t *testing.T) {
-	// 1. Stalled server never blocks Close().
 	stalled := make(chan struct{})
 	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -524,7 +515,6 @@ func TestAsyncTriggerDoesNotBlockCloseAndConcurrentHeartbeatSingleSends(t *testi
 		t.Fatalf("Close() took too long (%v) on stalled network", elapsed)
 	}
 
-	// 2. Concurrent SendHeartbeat only transmits once.
 	var calls atomic.Int32
 	rep := &recordingReporter{delay: 20 * time.Millisecond}
 	cConc, err := NewClient(ClientConfig{

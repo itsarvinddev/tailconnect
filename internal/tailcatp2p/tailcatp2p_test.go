@@ -28,8 +28,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// Keep Tailscale netcheck hermetic inside tests so local DERP tests never
-	// probe external UPnP routers or captive portal endpoints.
+	// IN_TS_TEST and HookStartCaptivePortalDetection disable real UPnP and captive-portal probes during hermetic local DERP tests.
 	envknob.Setenv("IN_TS_TEST", "true")
 	netcheck.HookStartCaptivePortalDetection.SetForTest(func(ctx context.Context, c *netcheck.Client, dm *tailcfg.DERPMap, preferredDERP tailcfg.DERPRegionID, setCaptivePortal func(bool)) (done <-chan struct{}, stop func()) {
 		return syncs.ClosedChan(), func() {}
@@ -143,12 +142,11 @@ func TestTailcatHostAndClientEndToEndHTTPWebSocketAndTURN(t *testing.T) {
 		t.Fatalf("unexpected client status: %+v", clientStatus)
 	}
 
-	// 1. HTTP GET over Tailcat WireGuard tunnel + verify spoofed TURN header is overwritten.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, clientStatus.LocalURL+"/echo", nil)
 	if err != nil {
 		t.Fatalf("NewRequest: %v", err)
 	}
-	req.Header.Set(TURNPortHeader, "9999") // Must be overwritten by ClientTunnel!
+	req.Header.Set(TURNPortHeader, "9999")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("GET /echo via Tailcat proxy: %v", err)
@@ -180,7 +178,6 @@ func TestTailcatHostAndClientEndToEndHTTPWebSocketAndTURN(t *testing.T) {
 		t.Fatalf("expected preserved loopback Host header, got %q", echo.HostHeader)
 	}
 
-	// 2. WebSocket upgrade & message exchange over Tailcat WireGuard tunnel.
 	wsURL := "ws" + strings.TrimPrefix(clientStatus.LocalURL, "http") + "/ws"
 	wsConn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
@@ -198,7 +195,6 @@ func TestTailcatHostAndClientEndToEndHTTPWebSocketAndTURN(t *testing.T) {
 	}
 	_ = wsConn.Close(websocket.StatusNormalClosure, "ok")
 
-	// 3. Real TURN-over-TCP allocation through local proxy -> Tailcat :3478 -> host pion/turn/v5.
 	iceSrv, ok := hostMgr.ICEServerForPort(clientStatus.TURNPort)
 	if !ok || len(iceSrv.URLs) == 0 {
 		t.Fatalf("expected active Tailcat TURN ICE server, got ok=%v %+v", ok, iceSrv)
@@ -234,18 +230,15 @@ func TestTailcatHostAndClientEndToEndHTTPWebSocketAndTURN(t *testing.T) {
 	}
 	defer func() { _ = relayConn.Close() }()
 
-	// Verify TURN PermissionHandler blocks relaying to arbitrary external IPs.
 	if err := turnClient.CreatePermission(&net.UDPAddr{IP: net.ParseIP("198.51.100.10"), Port: 9999}); err == nil {
 		t.Fatal("expected TURN PermissionHandler to reject non-local IP 198.51.100.10")
 	}
 
-	// Verify host status reports the connected WireGuard peer.
 	afterStatus := hostMgr.Status()
 	if afterStatus.ConnectedPeers < 1 {
 		t.Fatalf("expected at least 1 connected peer in HostManager.Status(), got %+v", afterStatus)
 	}
 
-	// 4. Rotating the address mints a new tc... address and revokes old peers.
 	rotated, err := hostMgr.RotateAddress(ctx)
 	if err != nil {
 		t.Fatalf("RotateAddress: %v", err)
@@ -256,20 +249,16 @@ func TestTailcatHostAndClientEndToEndHTTPWebSocketAndTURN(t *testing.T) {
 }
 
 func TestResolveDERPSourceAndLoopbackValidation(t *testing.T) {
-	// Empty spec uses default tailcat.dev.
 	if u, r, err := resolveDERPSource(""); err != nil || u != "" || r != nil {
 		t.Fatalf("empty spec: got (%q, %v, %v)", u, r, err)
 	}
-	// Valid HTTPS URL.
 	if u, r, err := resolveDERPSource("https://derp.example.com/map.json"); err != nil || u != "https://derp.example.com/map.json" || r != nil {
 		t.Fatalf("https spec: got (%q, %v, %v)", u, r, err)
 	}
-	// Invalid scheme rejected.
 	if _, _, err := resolveDERPSource("ftp://derp.example.com/map.json"); err == nil {
 		t.Fatal("expected ftp:// scheme to be rejected")
 	}
 
-	// Local DERPMap JSON file loads region cleanly.
 	tmp := filepath.Join(t.TempDir(), "derp.json")
 	dm := tailcfg.DERPMap{
 		Regions: map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{
@@ -295,7 +284,6 @@ func TestResolveDERPSourceAndLoopbackValidation(t *testing.T) {
 		t.Fatalf("local DERPMap file: got (%q, %+v, %v)", u, r, err)
 	}
 
-	// Loopback validation for ClientTunnel proxy listener.
 	if err := validateLoopbackListenAddr("127.0.0.1:0"); err != nil {
 		t.Fatalf("expected 127.0.0.1:0 valid, got %v", err)
 	}

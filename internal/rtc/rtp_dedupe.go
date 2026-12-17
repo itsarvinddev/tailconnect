@@ -1,29 +1,18 @@
 package rtc
 
-// rtpSeqWindowSize is how many recent sequence numbers rtpSeqWindow
-// remembers: well over a second of 4K video.
 const rtpSeqWindowSize = 1024
 
-// rtpSeqWindow tells a packet forwarded for the first time from a copy of
-// one already forwarded.
-//
-// A browser probes for bandwidth by sending recent packets again as padding
-// (over RTX, which pion unwraps). Forwarded, each copy is a duplicate to the
-// subscriber: SRTP replay protection drops it before transport-wide feedback
-// sees it, so feedback reports it missing, and copies waste the link.
-// A retransmission of a packet the host never received still passes.
+// Browsers probe bandwidth by resending recent packets over RTX, which Pion unwraps; forwarding duplicates causes subscriber SRTP replay protection to drop them before TWCC sees them.
 type rtpSeqWindow struct {
 	started bool
 	highest uint16
 	seen    [rtpSeqWindowSize / 64]uint64
 }
 
-// first records seq and reports whether it had not been seen.
 func (w *rtpSeqWindow) first(seq uint16) bool {
-	diff := int16(seq - w.highest) //nolint:gosec // wraps on purpose
+	diff := int16(seq - w.highest)
 	switch {
 	case !w.started || diff <= -rtpSeqWindowSize:
-		// The first packet, or a jump far back: the stream restarted.
 		w.started = true
 		w.highest = seq
 		w.seen = [rtpSeqWindowSize / 64]uint64{}

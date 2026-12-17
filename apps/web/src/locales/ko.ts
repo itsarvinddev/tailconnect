@@ -145,7 +145,6 @@ export const ko: LocaleDict = {
   'call.nativeHint': '브라우저에서 이미 공유 중인 방은 기본 캡처에서 제외됩니다.',
   'call.left': '왼쪽',
   'call.right': '오른쪽',
-  // Also used by invited viewers, before the host tools load.
   'host.ready': '준비됨',
   'host.openSettings': '시스템 설정 열기',
   'host.displayMatched': '디스플레이가 내 화면에 맞춰졌습니다',

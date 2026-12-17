@@ -8,9 +8,6 @@ import (
 	"time"
 )
 
-// Hub manages desktop-to-desktop FastStream UDP+FEC peers per room so a single
-// host hardware encode fans out simultaneously to both Pion WebRTC viewers
-// (browsers / Meetings) and zero-copy native desktop peers.
 type Hub struct {
 	mu     sync.RWMutex
 	rooms  map[string]map[string]*Peer
@@ -24,14 +21,12 @@ type hubTarget struct {
 	peer   *Peer
 }
 
-// NewHub constructs a FastStream room fan-out hub.
 func NewHub() *Hub {
 	return &Hub{
 		rooms: make(map[string]map[string]*Peer),
 	}
 }
 
-// NewSessionToken mints a cryptographically random 64-bit UDP session token.
 func NewSessionToken() (uint64, error) {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -44,7 +39,6 @@ func NewSessionToken() (uint64, error) {
 	return tok, nil
 }
 
-// Attach registers (or replaces) peer for (roomID, peerID).
 func (h *Hub) Attach(roomID, peerID string, peer *Peer) {
 	if h == nil || peer == nil || roomID == "" || peerID == "" || h.closed.Load() {
 		return
@@ -64,7 +58,6 @@ func (h *Hub) Attach(roomID, peerID string, peer *Peer) {
 	}
 }
 
-// Detach removes and closes the FastStream peer for (roomID, peerID).
 func (h *Hub) Detach(roomID, peerID string) {
 	if h == nil {
 		return
@@ -85,7 +78,6 @@ func (h *Hub) Detach(roomID, peerID string) {
 	}
 }
 
-// CloseRoom tears down all FastStream peers in roomID.
 func (h *Hub) CloseRoom(roomID string) {
 	if h == nil {
 		return
@@ -100,7 +92,6 @@ func (h *Hub) CloseRoom(roomID string) {
 	}
 }
 
-// Close stops all FastStream peers across all rooms.
 func (h *Hub) Close() {
 	if h == nil || !h.closed.CompareAndSwap(false, true) {
 		return
@@ -118,8 +109,6 @@ func (h *Hub) Close() {
 	}
 }
 
-// PeerCount returns the number of active FastStream desktop peers in roomID
-// (or across all rooms when roomID == "").
 func (h *Hub) PeerCount(roomID string) int {
 	if h == nil {
 		return 0
@@ -137,8 +126,6 @@ func (h *Hub) PeerCount(roomID string) int {
 	return n
 }
 
-// BroadcastVideoFrame delivers one encoded native frame to every FastStream
-// peer in roomID (or all rooms when roomID == "") without re-encoding.
 func (h *Hub) BroadcastVideoFrame(roomID, codec string, data []byte, keyFrame, chroma444 bool, encodeLatency time.Duration) {
 	if h == nil || len(data) == 0 {
 		return
@@ -157,7 +144,6 @@ func (h *Hub) BroadcastVideoFrame(roomID, codec string, data []byte, keyFrame, c
 	}
 }
 
-// BroadcastAudio delivers one encoded Opus audio packet to every FastStream peer in roomID.
 func (h *Hub) BroadcastAudio(roomID string, opus []byte) {
 	if h == nil || len(opus) == 0 {
 		return

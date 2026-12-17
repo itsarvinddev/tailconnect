@@ -9,9 +9,6 @@ import (
 func TestPeerCacheFindPrecedence(t *testing.T) {
 	cache := NewPeerCache()
 
-	// Each pair below is built so a lower-precedence field of one entry
-	// collides with a higher-precedence field of the other; the assertion is
-	// that the higher-precedence match wins.
 	macVsID := []PeerInfo{
 		{ID: "dup", Name: "one", MAC: "aa:bb:cc:dd:ee:10"},
 		{ID: "aa:bb:cc:dd:ee:10", Name: "two", MAC: "aa:bb:cc:dd:ee:20"},
@@ -98,7 +95,6 @@ func TestPeerCacheUpsertMergesInsteadOfClobbering(t *testing.T) {
 		Broadcast: "192.168.1.255",
 		Subnet:    "192.168.1.0/24",
 	})
-	// A liveness refresh that omits the MAC must not erase the configured one.
 	cache.Upsert(PeerInfo{ID: "nas", DNS: "nas.tailnet.ts.net"})
 
 	got, ok := cache.Get("nas")

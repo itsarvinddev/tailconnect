@@ -9,12 +9,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// enableBroadcast turns on SO_BROADCAST for conn.
-//
-// Go never sets this option itself, and without it the kernel rejects a
-// datagram addressed to a broadcast address with EACCES. Setting it
-// explicitly — rather than hoping a platform happens to permit broadcast by
-// default — is what makes the sender behave identically everywhere.
+// Go does not set SO_BROADCAST on UDP sockets, and Unix kernels reject broadcast writes with EACCES unless it is enabled.
 func enableBroadcast(conn *net.UDPConn) error {
 	raw, err := conn.SyscallConn()
 	if err != nil {

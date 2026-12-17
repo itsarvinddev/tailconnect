@@ -37,9 +37,7 @@
           document.documentElement.setAttribute('data-palette', palette);
           const meta = document.querySelector('meta[name="theme-color"]');
           if (meta) meta.setAttribute('content', palettes[palette][dark ? 0 : 1]);
-        } catch {
-          // Ignore storage access errors in restricted contexts.
-        }
+        } catch {}
       })();
     </script>
   </head>

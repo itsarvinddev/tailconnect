@@ -27,8 +27,6 @@ function dirEntry(name: string, children: unknown[]): unknown {
       let served = false;
       return {
         readEntries: (success: (batch: unknown[]) => void) => {
-          // The real API returns at most 100 entries per call and signals
-          // completion with an empty batch, so emulate that contract.
           if (served) {
             success([]);
             return;
@@ -72,7 +70,6 @@ describe('validateSegment', () => {
       'a:b',
       'bad\x00name',
       'x'.repeat(MAX_SEGMENT_BYTES + 1),
-      // 128 two-byte UTF-8 chars = 256 bytes > 255 byte segment cap
       'é'.repeat(128),
       'CON',
       'CON.txt',
@@ -101,8 +98,6 @@ describe('validateRelativePath', () => {
   });
 
   test('rejects traversal, absolute, over-deep, and overlong UTF-8 paths', () => {
-    // 5 segments of 110 two-byte chars (~1104 UTF-8 bytes > 1024 byte path cap,
-    // while each segment is 220 bytes <= 255).
     const utf8OverlongPath = Array.from({ length: 5 }, () => 'é'.repeat(110)).join('/');
     expect(new TextEncoder().encode(utf8OverlongPath).byteLength).toBeGreaterThan(
       MAX_RELATIVE_PATH_BYTES,

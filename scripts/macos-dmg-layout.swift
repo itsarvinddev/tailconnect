@@ -1,31 +1,9 @@
 #!/usr/bin/env swift
-// Deterministic macOS DMG installer artwork (HiDPI @1x/@2x) & binary .DS_Store
-// layout generator using only built-in macOS frameworks (Cocoa/CoreGraphics/Foundation).
-//
-// Zero AppleScript / Finder GUI automation required — safe on headless CI runners
-// (GitHub Actions macos-15) and modern macOS 13–27+ alike.
-//
-// Usage:
-//   swift scripts/macos-dmg-layout.swift render \
-//     --icon apps/desktop/build/icons/tailassist-256.png \
-//     --out-1x /tmp/bg.png --out-2x /tmp/bg@2x.png \
-//     [--title "TailConnect"] [--subtitle "Universal 2  ·  Apple Silicon & Intel  ·  macOS 13+"] \
-//     [--appearance adaptive|dark]
-//
-//   swift scripts/macos-dmg-layout.swift dsstore \
-//     --mount "/Volumes/TailConnect" \
-//     --volname "TailConnect" \
-//     --app "TailConnect.app" \
-//     --bg "/Volumes/TailConnect/.background/background.tiff"
-//
-//   swift scripts/macos-dmg-layout.swift self-test
 
 import Cocoa
 import CoreGraphics
 import Darwin
 import Foundation
-
-// MARK: - Shared Geometry Constants (660 x 400 pt content canvas)
 
 enum DMGLayout {
     static let canvasWidth: Int = 660
@@ -38,8 +16,6 @@ enum DMGLayout {
     static let appIconPos: (UInt32, UInt32) = (180, 204)
     static let appsIconPos: (UInt32, UInt32) = (480, 204)
 }
-
-// MARK: - Retina Background Artwork Renderer
 
 func srgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1.0) -> NSColor {
     return NSColor(srgbRed: r / 255.0, green: g / 255.0, blue: b / 255.0, alpha: a)
@@ -78,7 +54,7 @@ func renderBackgroundPNG(
         throw NSError(domain: "DMGLayout", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to create NSGraphicsContext"])
     }
     NSGraphicsContext.saveGraphicsState()
-    // Flip to top-left origin matching Finder Iloc coordinates (0..660, 0..400).
+    // Flip CGContext to top-left origin to match macOS Finder Iloc coordinates.
     let cgCtx = nsCtx.cgContext
     cgCtx.translateBy(x: 0, y: hPt)
     cgCtx.scaleBy(x: 1.0, y: -1.0)
@@ -90,13 +66,11 @@ func renderBackgroundPNG(
 
     let opaqueDark = (appearance == "dark")
     if opaqueDark {
-        // Rich Pointer-T Dark canvas for solid-dark builds.
         if let bgGrad = NSGradient(colors: [srgb(8, 22, 46), srgb(5, 16, 36)]) {
             bgGrad.draw(in: fullRect, angle: 90)
         }
     }
 
-    // Helper: draw soft radial glow centered at (cx, cy) with radius r.
     func drawRadialGlow(cx: CGFloat, cy: CGFloat, radius: CGFloat, inner: NSColor, outer: NSColor) {
         let cs = CGColorSpaceCreateDeviceRGB()
         let colors = [inner.cgColor, outer.cgColor] as CFArray
@@ -113,12 +87,10 @@ func renderBackgroundPNG(
         }
     }
 
-    // Subtle atmospheric glows (work on both native Dark #1E1E1E and Light #FFFFFF).
     drawRadialGlow(cx: 330, cy: 10, radius: 340, inner: srgb(43, 139, 255, opaqueDark ? 0.22 : 0.16), outer: srgb(18, 84, 252, 0))
     drawRadialGlow(cx: 180, cy: 210, radius: 155, inner: srgb(43, 139, 255, opaqueDark ? 0.24 : 0.17), outer: srgb(43, 139, 255, 0))
     drawRadialGlow(cx: 480, cy: 210, radius: 155, inner: srgb(32, 224, 186, opaqueDark ? 0.18 : 0.14), outer: srgb(32, 224, 186, 0))
 
-    // MARK: Top Pointer-T Header Pill (auto-centered, symmetrically padded)
     let titleFont = NSFont.systemFont(ofSize: 14.5, weight: .semibold)
     let bodyFont = NSFont.systemFont(ofSize: 13.0, weight: .regular)
     let accentFont = NSFont.systemFont(ofSize: 13.0, weight: .semibold)
@@ -165,7 +137,6 @@ func renderBackgroundPNG(
     pillPath.lineWidth = 1.0
     pillPath.stroke()
 
-    // Draw mini TailConnect icon inside pill
     var cursorX = pillX + padLeft
     if let iconImg = NSImage(contentsOfFile: iconPath) {
         let iconRect = NSRect(x: cursorX, y: pillY + (pillH - iconSizePt) / 2.0, width: iconSizePt, height: iconSizePt)
@@ -176,7 +147,6 @@ func renderBackgroundPNG(
     titleAttr.draw(at: NSPoint(x: cursorX, y: pillY + (pillH - titleSize.height) / 2.0 - 0.5))
     cursorX += titleSize.width + gapDivider
 
-    // Hairline divider
     let divPath = NSBezierPath()
     divPath.move(to: NSPoint(x: cursorX + 0.5, y: pillY + 13))
     divPath.line(to: NSPoint(x: cursorX + 0.5, y: pillY + pillH - 13))
@@ -187,7 +157,6 @@ func renderBackgroundPNG(
 
     instrAttr.draw(at: NSPoint(x: cursorX, y: pillY + (pillH - instrSize.height) / 2.0 - 0.5))
 
-    // MARK: Left Cradle (TailConnect.app) & Right Drop Target (Applications)
     let cardW: CGFloat = 176
     let cardH: CGFloat = 190
     let cardY: CGFloat = 122
@@ -210,11 +179,9 @@ func renderBackgroundPNG(
     rightCard.setLineDash(dashPattern, count: 2, phase: 0)
     rightCard.stroke()
 
-    // MARK: Center Directional Drag Arrow (aligned with icon centers at y = 204)
     let centerX: CGFloat = 330
     let centerY: CGFloat = CGFloat(DMGLayout.appIconPos.1)
 
-    // Subtle flanking guide bars
     let leftGuide = NSBezierPath()
     leftGuide.move(to: NSPoint(x: 280, y: centerY))
     leftGuide.line(to: NSPoint(x: 296, y: centerY))
@@ -231,7 +198,6 @@ func renderBackgroundPNG(
     rightGuide.lineCapStyle = .round
     rightGuide.stroke()
 
-    // Circular glass arrow badge
     let badgeR: CGFloat = 24
     let badgeRect = NSRect(x: centerX - badgeR, y: centerY - badgeR, width: badgeR * 2, height: badgeR * 2)
     let badgePath = NSBezierPath(ovalIn: badgeRect)
@@ -242,7 +208,6 @@ func renderBackgroundPNG(
     badgePath.fill()
     cgCtx.restoreGState()
 
-    // Gradient ring stroke around badge
     cgCtx.saveGState()
     cgCtx.addEllipse(in: badgeRect)
     cgCtx.setLineWidth(1.5)
@@ -263,7 +228,6 @@ func renderBackgroundPNG(
     }
     cgCtx.restoreGState()
 
-    // Crisp right-pointing arrow inside badge with cobalt -> mint gradient
     cgCtx.saveGState()
     let arrowPath = CGMutablePath()
     arrowPath.move(to: CGPoint(x: centerX - 8.5, y: centerY))
@@ -291,7 +255,6 @@ func renderBackgroundPNG(
     }
     cgCtx.restoreGState()
 
-    // MARK: Subtle Bottom Footer Caption (readable on both Light & Dark canvases)
     if !footer.isEmpty {
         let footerFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         let footerColor = opaqueDark ? srgb(138, 160, 192) : srgb(116, 134, 158)
@@ -310,8 +273,6 @@ func renderBackgroundPNG(
     }
     try pngData.write(to: URL(fileURLWithPath: outputPath))
 }
-
-// MARK: - Big-Endian Binary Helpers
 
 extension Data {
     mutating func appendBE16(_ v: UInt16) {
@@ -339,7 +300,23 @@ extension Data {
     }
 }
 
-// MARK: - Carbon Alias v2 Builder (matches macOS Finder icvp["backgroundImageAlias"])
+private enum CarbonAliasV2 {
+    static let hfsEpochOffset: Int64 = 2_082_844_800
+    static let version: UInt16 = 2
+    static let kindFile: UInt16 = 0
+    static let diskTypeEjectableImage: UInt16 = 5
+    static let levelUnknown: UInt16 = 0xFFFF
+    static let volumeAttrs: UInt32 = 0x0000_0D02
+    static let reservedHeaderBytes = 10
+    static let tagParentDirName: Int16 = 0
+    static let tagCNIDPath: Int16 = 1
+    static let tagCarbonColonPath: Int16 = 2
+    static let tagUnicodeFileName: Int16 = 14
+    static let tagUnicodeVolumeName: Int16 = 15
+    static let tagPOSIXRelativePath: Int16 = 18
+    static let tagPOSIXVolumePath: Int16 = 19
+    static let tagEndMarker: UInt16 = 0xFFFF
+}
 
 func buildCarbonAliasV2(
     volumeName: String,
@@ -350,34 +327,33 @@ func buildCarbonAliasV2(
     fileCNID: UInt32,
     fileCreatedUnix: Int64
 ) -> Data {
-    let hfsEpochOffset: Int64 = 2_082_844_800
-    let volHFS = UInt32(truncatingIfNeeded: max(0, volumeCreatedUnix + hfsEpochOffset))
-    let fileHFS = UInt32(truncatingIfNeeded: max(0, fileCreatedUnix + hfsEpochOffset))
+    let volHFS = UInt32(truncatingIfNeeded: max(0, volumeCreatedUnix + CarbonAliasV2.hfsEpochOffset))
+    let fileHFS = UInt32(truncatingIfNeeded: max(0, fileCreatedUnix + CarbonAliasV2.hfsEpochOffset))
 
     var d = Data()
-    d.appendBE32(0)                                          // app info / creator
-    d.appendBE16(0)                                          // recordSize (patched below)
-    d.appendBE16(2)                                          // version = 2
-    d.appendBE16(0)                                          // kind = 0 (file)
+    d.appendBE32(0)
+    d.appendBE16(0)
+    d.appendBE16(CarbonAliasV2.version)
+    d.appendBE16(CarbonAliasV2.kindFile)
     let volShort = String(volumeName.prefix(27))
     d.append(UInt8(volShort.utf8.count))
     d.appendFixedPadded(volShort, length: 27)
-    d.appendBE32(volHFS)                                     // volume creation date
-    d.appendASCII("H+")                                      // HFS+ filesystem signature
-    d.appendBE16(5)                                          // diskType = 5 (ejectable disk image)
-    d.appendBE32(parentCNID)                                 // parent directory CNID
+    d.appendBE32(volHFS)
+    d.appendASCII("H+")
+    d.appendBE16(CarbonAliasV2.diskTypeEjectableImage)
+    d.appendBE32(parentCNID)
     let fileShort = String(fileName.prefix(63))
     d.append(UInt8(fileShort.utf8.count))
     d.appendFixedPadded(fileShort, length: 63)
-    d.appendBE32(fileCNID)                                   // target file CNID
-    d.appendBE32(fileHFS)                                    // target creation date
-    d.appendBE32(0)                                          // target file type
-    d.appendBE32(0)                                          // target file creator
-    d.appendBE16(0xFFFF)                                     // nlvlFrom = -1
-    d.appendBE16(0xFFFF)                                     // nlvlTo = -1
-    d.appendBE32(0x0000_0D02)                                // volAttrs
-    d.appendBE16(0)                                          // volFSID
-    d.append(Data(count: 10))                                // reserved (header = 150 bytes)
+    d.appendBE32(fileCNID)
+    d.appendBE32(fileHFS)
+    d.appendBE32(0)
+    d.appendBE32(0)
+    d.appendBE16(CarbonAliasV2.levelUnknown)
+    d.appendBE16(CarbonAliasV2.levelUnknown)
+    d.appendBE32(CarbonAliasV2.volumeAttrs)
+    d.appendBE16(0)
+    d.append(Data(count: CarbonAliasV2.reservedHeaderBytes))
 
     func appendTag(_ tag: Int16, payload: Data) {
         d.appendBE16(UInt16(bitPattern: tag))
@@ -388,40 +364,29 @@ func buildCarbonAliasV2(
         }
     }
 
-    // Tag 0: Parent directory name
-    appendTag(0, payload: Data(parentDirName.utf8))
-    // Tag 1: CNID path (excluding root CNID 2)
+    appendTag(CarbonAliasV2.tagParentDirName, payload: Data(parentDirName.utf8))
     var cnidPath = Data()
     cnidPath.appendBE32(parentCNID)
-    appendTag(1, payload: cnidPath)
-    // Tag 2: Carbon colon path
-    appendTag(2, payload: Data("\(volumeName):\(parentDirName):\(fileName)".utf8))
-    // Tag 14: Unicode target filename
+    appendTag(CarbonAliasV2.tagCNIDPath, payload: cnidPath)
+    appendTag(CarbonAliasV2.tagCarbonColonPath, payload: Data("\(volumeName):\(parentDirName):\(fileName)".utf8))
     var uniFile = Data()
     uniFile.appendBE16(UInt16(fileName.utf16.count))
     uniFile.appendUTF16BE(fileName)
-    appendTag(14, payload: uniFile)
-    // Tag 15: Unicode volume name
+    appendTag(CarbonAliasV2.tagUnicodeFileName, payload: uniFile)
     var uniVol = Data()
     uniVol.appendBE16(UInt16(volumeName.utf16.count))
     uniVol.appendUTF16BE(volumeName)
-    appendTag(15, payload: uniVol)
-    // Tag 18: POSIX path relative to volume root
-    appendTag(18, payload: Data("/\(parentDirName)/\(fileName)".utf8))
-    // Tag 19: POSIX volume mount path
-    appendTag(19, payload: Data("/Volumes/\(volumeName)".utf8))
-    // End of extra tags marker (-1, length 0)
-    d.appendBE16(0xFFFF)
+    appendTag(CarbonAliasV2.tagUnicodeVolumeName, payload: uniVol)
+    appendTag(CarbonAliasV2.tagPOSIXRelativePath, payload: Data("/\(parentDirName)/\(fileName)".utf8))
+    appendTag(CarbonAliasV2.tagPOSIXVolumePath, payload: Data("/Volumes/\(volumeName)".utf8))
+    d.appendBE16(CarbonAliasV2.tagEndMarker)
     d.appendBE16(0)
 
-    // Back-patch recordSize at bytes 4..5
     let totalLen = UInt16(d.count)
     d[4] = UInt8((totalLen >> 8) & 0xFF)
     d[5] = UInt8(totalLen & 0xFF)
     return d
 }
-
-// MARK: - Deterministic .DS_Store Buddy-Allocator B-Tree Writer
 
 struct DSStoreRecord {
     enum Value {
@@ -430,7 +395,7 @@ struct DSStoreRecord {
         case type4(String)
     }
     let filename: String
-    let code: String // 4-byte ASCII record code (Iloc, bwsp, icvl, icvp, pBBk, vSrn)
+    let code: String
     let value: Value
 
     func encoded() -> Data {
@@ -454,8 +419,8 @@ struct DSStoreRecord {
     }
 }
 
+// macOS .DS_Store Bud1 buddy-allocator B-tree format requires case-insensitive UTF-16 record ordering, 4-byte alignment prefix, DSDB superblock, root TOC, and exact power-of-2 free lists.
 func encodeDSStore(records: [DSStoreRecord]) throws -> Data {
-    // Finder expects records sorted by case-insensitive UTF-16 filename, then 4-byte code.
     let sorted = records.sorted { a, b in
         let la = Array(a.filename.lowercased().utf16)
         let lb = Array(b.filename.lowercased().utf16)
@@ -465,7 +430,6 @@ func encodeDSStore(records: [DSStoreRecord]) throws -> Data {
         return a.code < b.code
     }
 
-    // Build single B-tree leaf node (P = 0, count = N, records...)
     var leaf = Data()
     leaf.appendBE32(0)
     leaf.appendBE32(UInt32(sorted.count))
@@ -473,27 +437,29 @@ func encodeDSStore(records: [DSStoreRecord]) throws -> Data {
         leaf.append(rec.encoded())
     }
 
-    // Pick power-of-2 leaf block size (>= 4096) so the entire leaf fits cleanly.
-    var leafExp: UInt32 = 12 // 4096 bytes
+    let minLeafExp: UInt32 = 12
+    var leafExp = minLeafExp
     while (1 << leafExp) < leaf.count {
         leafExp += 1
     }
     let leafSize = 1 << Int(leafExp)
-    let leafOffset = leafSize // aligned to leafSize! (0x1000 for 4096, 0x2000 for 8192)
+    let leafOffset = leafSize
     let totalAllocSize = leafOffset + leafSize
 
-    // Root TOC block sits at 0x0800 (2048 bytes, 2^11).
     let rootOffset = 0x0800
     let rootSize = 0x0800
     let rootExp: UInt32 = 11
-
-    // DSDB superblock sits at 0x0040 (64 bytes, 2^6).
     let dsdbOffset = 0x0040
     let dsdbExp: UInt32 = 6
+    let dsdbBlockID: UInt32 = 1
+    let leafBlockID: UInt32 = 2
+    let leafOnlyTreeHeight: UInt32 = 0
+    let singleNodeCount: UInt32 = 1
+    let allocatedBlockCount: UInt32 = 3
+    let alignmentMagic: UInt32 = 1
 
     var alloc = Data(count: totalAllocSize)
 
-    // 1. Buddy Allocator Header at alloc[0..31]
     var hdr = Data()
     hdr.appendASCII("Bud1")
     hdr.appendBE32(UInt32(rootOffset))
@@ -502,38 +468,30 @@ func encodeDSStore(records: [DSStoreRecord]) throws -> Data {
     hdr.append(Data(count: 16))
     alloc.replaceSubrange(0..<32, with: hdr)
 
-    // 2. Block 1 (DSDB B-tree superblock) at alloc[0x0040..0x0054]
     var dsdb = Data()
-    dsdb.appendBE32(2)                      // root node block ID = 2
-    dsdb.appendBE32(0)                      // tree height = 0 (leaf only)
-    dsdb.appendBE32(UInt32(sorted.count))   // record count
-    dsdb.appendBE32(1)                      // node count = 1
-    dsdb.appendBE32(UInt32(leafSize))       // page size
+    dsdb.appendBE32(leafBlockID)
+    dsdb.appendBE32(leafOnlyTreeHeight)
+    dsdb.appendBE32(UInt32(sorted.count))
+    dsdb.appendBE32(singleNodeCount)
+    dsdb.appendBE32(UInt32(leafSize))
     alloc.replaceSubrange(dsdbOffset..<(dsdbOffset + dsdb.count), with: dsdb)
 
-    // 3. Block 2 (B-tree leaf) at alloc[leafOffset...]
     alloc.replaceSubrange(leafOffset..<(leafOffset + leaf.count), with: leaf)
 
-    // 4. Block 0 (Root TOC + free lists) at alloc[0x0800...]
     var toc = Data()
-    toc.appendBE32(3) // 3 allocated blocks (IDs 0, 1, 2)
-    toc.appendBE32(0) // reserved
-    toc.appendBE32(UInt32(rootOffset) | rootExp)  // Block 0: Root TOC
-    toc.appendBE32(UInt32(dsdbOffset) | dsdbExp)  // Block 1: DSDB
-    toc.appendBE32(UInt32(leafOffset) | leafExp)  // Block 2: Leaf node
+    toc.appendBE32(allocatedBlockCount)
+    toc.appendBE32(0)
+    toc.appendBE32(UInt32(rootOffset) | rootExp)
+    toc.appendBE32(UInt32(dsdbOffset) | dsdbExp)
+    toc.appendBE32(UInt32(leafOffset) | leafExp)
     for _ in 3..<256 {
         toc.appendBE32(0)
     }
-    // Directory TOC: 1 entry ("DSDB" -> block 1)
     toc.appendBE32(1)
     toc.append(4)
     toc.appendASCII("DSDB")
-    toc.appendBE32(1)
+    toc.appendBE32(dsdbBlockID)
 
-    // Free buddy lists covering exact unallocated gaps in [0..totalAllocSize):
-    // Used: [0x0000..0x0020) header, [0x0040..0x0080) DSDB, [0x0800..0x1000) TOC, [leafOffset..leafOffset+leafSize) leaf.
-    // Free gaps below 0x1000: 0x0020 (2^5), 0x0080 (2^7), 0x0100 (2^8), 0x0200 (2^9), 0x0400 (2^10).
-    // Plus any free power-of-2 blocks between 0x1000 and leafOffset if leafExp > 12.
     var freeMap: [Int: [UInt32]] = [
         5: [0x0020],
         7: [0x0080],
@@ -560,9 +518,8 @@ func encodeDSStore(records: [DSStoreRecord]) throws -> Data {
     }
     alloc.replaceSubrange(rootOffset..<(rootOffset + toc.count), with: toc)
 
-    // Prepend 4-byte alignment magic 0x00000001
     var fileData = Data(capacity: 4 + alloc.count)
-    fileData.appendBE32(1)
+    fileData.appendBE32(alignmentMagic)
     fileData.append(alloc)
     return fileData
 }
@@ -658,8 +615,6 @@ func writeDMGDSStore(mountPath: String, volName: String, appName: String, bgPath
     try dsData.write(to: outURL, options: .atomic)
 }
 
-// MARK: - Self-Test
-
 func runSelfTest() throws {
     let alias = buildCarbonAliasV2(
         volumeName: "TailConnect",
@@ -685,8 +640,6 @@ func runSelfTest() throws {
     precondition(String(decoding: ds[4..<8], as: UTF8.self) == "Bud1", "Missing Bud1 header")
     print("macos-dmg-layout self-test OK (alias=\(alias.count)B, dsstore=\(ds.count)B)")
 }
-
-// MARK: - CLI Entrypoint
 
 func argValue(_ flag: String, in args: [String]) -> String? {
     guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }

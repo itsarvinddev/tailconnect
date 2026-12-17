@@ -6,25 +6,18 @@ import (
 	"errors"
 	"os"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
-const (
-	winErrAccessDenied     syscall.Errno = 5
-	winErrSharingViolation syscall.Errno = 32
-	winErrLockViolation    syscall.Errno = 33
-)
-
-// isRetryableRenameError returns true only for transient Windows file-lock
-// errors while a departing executable releases its image mapping. Permanent
-// errors (missing path, disk full, injected test failure) fail immediately so
-// rollback triggers without stalling.
+// Windows NTFS releases exiting executable image mappings asynchronously, causing transient access, sharing, and lock errors on rename.
 func isRetryableRenameError(err error) bool {
 	if errors.Is(err, os.ErrPermission) {
 		return true
 	}
 	var errno syscall.Errno
 	if errors.As(err, &errno) {
-		return errno == winErrAccessDenied || errno == winErrSharingViolation || errno == winErrLockViolation
+		return errno == windows.ERROR_ACCESS_DENIED || errno == windows.ERROR_SHARING_VIOLATION || errno == windows.ERROR_LOCK_VIOLATION
 	}
 	return false
 }

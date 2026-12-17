@@ -50,12 +50,10 @@ func TestDesktopAppLifecycleBindingsAndPanicCut(t *testing.T) {
 		t.Fatalf("expected 1 active room, got %d", app.Status().ActiveRooms)
 	}
 
-	// Funnel toggle on dev-local node returns ErrFunnelUnsupported cleanly.
 	if _, err := app.ToggleFunnel(context.Background(), true); err != tailnet.ErrFunnelUnsupported {
 		t.Fatalf("expected ErrFunnelUnsupported on dev-local, got %v", err)
 	}
 
-	// Grant remote input and trigger desktop PanicCut -> immediately revokes & logs audit entry.
 	app.Input.Grant("p_guest_1")
 	if !app.Input.CanInject("p_guest_1") {
 		t.Fatal("expected p_guest_1 input grant active before PanicCut")

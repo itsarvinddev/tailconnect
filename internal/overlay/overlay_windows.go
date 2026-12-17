@@ -77,8 +77,6 @@ const (
 	swShowNoActivate  = 4
 	swpNoActivate     = 0x0010
 	swpNoZOrder       = 0x0004
-	hwndTopMost       = ^uintptr(0)  // -1
-	gwlExStyle        = ^uintptr(19) // -20
 	wdaExcludeCapture = 0x00000011
 	ulwAlpha          = 0x00000002
 	acSrcOver         = 0x00
@@ -95,6 +93,21 @@ const (
 	htCaption         = 2
 	smCXScreen        = 0
 	smCYScreen        = 1
+
+	idcArrow       = 32512
+	idcIBeam       = 32513
+	idcWait        = 32514
+	idcCross       = 32515
+	idcUpArrow     = 32516
+	idcSizeNWSE    = 32642
+	idcSizeNESW    = 32643
+	idcSizeWE      = 32644
+	idcSizeNS      = 32645
+	idcSizeAll     = 32646
+	idcNo          = 32648
+	idcHand        = 32649
+	idcAppStarting = 32650
+	idcHelp        = 32651
 
 	wmDestroy     = 0x0002
 	wmMove        = 0x0003
@@ -113,6 +126,15 @@ const (
 	winLaserTTL  = 1400 * time.Millisecond
 	winCursorTTL = 1500 * time.Millisecond
 )
+
+var (
+	hwndTopMost = winSignedArg(-1)
+	gwlExStyle  = winSignedArg(-20)
+)
+
+func winSignedArg(v int) uintptr {
+	return uintptr(v)
+}
 
 type wndClassExW struct {
 	Size       uint32
@@ -228,22 +250,7 @@ type winVirtualCursor struct {
 	At       time.Time
 }
 
-type windowsDriver struct {
-	mu                 sync.Mutex
-	closed             bool
-	started            bool
-	uiReady            chan struct{}
-	uiDone             chan struct{}
-	hudHwnd            uintptr
-	canvasHwnd         uintptr
-	queue              []Command
-	onStopControl      func()
-	onLocalMouseActive func()
-	onAction           func(string)
-	onCursorShape      func(protocol.CursorShapeEvent)
-	onHUDBounds        func(HUDRect)
-
-	// UI-thread-only state:
+type winUIThreadState struct {
 	displayRect     DisplayRect
 	hudActive       bool
 	hudPaused       bool
@@ -267,19 +274,35 @@ type windowsDriver struct {
 	dibW, dibH      int
 }
 
+type windowsDriver struct {
+	mu                 sync.Mutex
+	closed             bool
+	started            bool
+	uiReady            chan struct{}
+	uiDone             chan struct{}
+	hudHwnd            uintptr
+	canvasHwnd         uintptr
+	queue              []Command
+	onStopControl      func()
+	onLocalMouseActive func()
+	onAction           func(string)
+	onCursorShape      func(protocol.CursorShapeEvent)
+	onHUDBounds        func(HUDRect)
+
+	ui winUIThreadState
+}
+
 var (
 	activeWinDriverMu sync.RWMutex
 	activeWinDriver   *windowsDriver
 )
 
-// NewPlatformDriver returns the native pure-Go Win32 overlay driver providing:
-//   - Floating draggable/hideable HUD excluded from capture + remote-click pass-through
-//   - Click-through fullscreen per-pixel alpha canvas for laser, strokes & dual virtual cursor
-//   - Physical local mouse detection + live system cursor shape streaming (GetCursorInfo)
 func NewPlatformDriver() Driver {
 	return &windowsDriver{
-		lasers:  make(map[string]*winLaser),
-		cursors: make(map[string]*winVirtualCursor),
+		ui: winUIThreadState{
+			lasers:  make(map[string]*winLaser),
+			cursors: make(map[string]*winVirtualCursor),
+		},
 	}
 }
 
@@ -315,7 +338,7 @@ func (d *windowsDriver) Send(cmd Command) {
 		return
 	}
 	if !d.started {
-		if cmd.Kind == "clear_all" || cmd.Kind == "clear_cursors" || cmd.Kind == "remote_pointer" || (cmd.Kind == "hud" && !cmd.Active) {
+		if cmd.Kind == cmdClearAll || cmd.Kind == cmdClearCursors || cmd.Kind == cmdRemotePointer || (cmd.Kind == cmdHUD && !cmd.Active) {
 			d.mu.Unlock()
 			return
 		}
@@ -389,7 +412,7 @@ func (d *windowsDriver) runUILoop() {
 	if w == 0 || h == 0 {
 		w, h = 1920, 1080
 	}
-	d.displayRect = DisplayRect{X: 0, Y: 0, Width: int(w), Height: int(h)}
+	d.ui.displayRect = DisplayRect{X: 0, Y: 0, Width: int(w), Height: int(h)}
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	hudClass, _ := syscall.UTF16PtrFromString("TailAssistWinHUDClass")
@@ -417,7 +440,7 @@ func (d *windowsDriver) runUILoop() {
 		uintptr(unsafe.Pointer(hudClass)),
 		uintptr(unsafe.Pointer(hudTitle)),
 		wsPopup,
-		uintptr(max(0, (d.displayRect.Width-470)/2)), 12, 470, 38,
+		uintptr(max(0, (d.ui.displayRect.Width-470)/2)), 12, 470, 38,
 		0, 0, hInst, 0,
 	)
 	canvasTitle, _ := syscall.UTF16PtrFromString("TailConnect Overlay Canvas")
@@ -426,13 +449,12 @@ func (d *windowsDriver) runUILoop() {
 		uintptr(unsafe.Pointer(canvasClass)),
 		uintptr(unsafe.Pointer(canvasTitle)),
 		wsPopup,
-		uintptr(d.displayRect.X), uintptr(d.displayRect.Y),
-		uintptr(d.displayRect.Width), uintptr(d.displayRect.Height),
+		uintptr(d.ui.displayRect.X), uintptr(d.ui.displayRect.Y),
+		uintptr(d.ui.displayRect.Width), uintptr(d.ui.displayRect.Height),
 		0, 0, hInst, 0,
 	)
 
-	// Exclude the Floating HUD from DXGI/GDI screen capture (Windows 10 2004+ / 11)
-	// so it stays cleanly local-only like macOS, paired with remote-click pass-through.
+	// Win32 WDA_EXCLUDEFROMCAPTURE requires Windows 10 2004+; older builds reject 0x11, so ignore failure.
 	if hudHwnd != 0 {
 		procSetWindowDisplayAffin.Call(hudHwnd, wdaExcludeCapture)
 		procSetTimer.Call(hudHwnd, timerPollID, 75, 0)
@@ -469,29 +491,29 @@ func (d *windowsDriver) runUILoop() {
 }
 
 func (d *windowsDriver) initStandardCursors() {
-	d.stdCursors = make(map[uintptr]string, 16)
+	d.ui.stdCursors = make(map[uintptr]string, 16)
 	defs := []struct {
 		idc uintptr
 		css string
 	}{
-		{32512, "default"},     // IDC_ARROW
-		{32513, "text"},        // IDC_IBEAM
-		{32514, "wait"},        // IDC_WAIT
-		{32515, "crosshair"},   // IDC_CROSS
-		{32516, "default"},     // IDC_UPARROW
-		{32642, "nwse-resize"}, // IDC_SIZENWSE
-		{32643, "nesw-resize"}, // IDC_SIZENESW
-		{32644, "ew-resize"},   // IDC_SIZEWE
-		{32645, "ns-resize"},   // IDC_SIZENS
-		{32646, "move"},        // IDC_SIZEALL
-		{32648, "not-allowed"}, // IDC_NO
-		{32649, "pointer"},     // IDC_HAND
-		{32650, "progress"},    // IDC_APPSTARTING
-		{32651, "help"},        // IDC_HELP
+		{idcArrow, "default"},
+		{idcIBeam, "text"},
+		{idcWait, "wait"},
+		{idcCross, "crosshair"},
+		{idcUpArrow, "default"},
+		{idcSizeNWSE, "nwse-resize"},
+		{idcSizeNESW, "nesw-resize"},
+		{idcSizeWE, "ew-resize"},
+		{idcSizeNS, "ns-resize"},
+		{idcSizeAll, "move"},
+		{idcNo, "not-allowed"},
+		{idcHand, "pointer"},
+		{idcAppStarting, "progress"},
+		{idcHelp, "help"},
 	}
 	for _, item := range defs {
 		if h, _, _ := procLoadCursorW.Call(0, item.idc); h != 0 {
-			d.stdCursors[h] = item.css
+			d.ui.stdCursors[h] = item.css
 		}
 	}
 }
@@ -528,7 +550,7 @@ func winHUDWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		case timerPollID:
 			d.onPollTick()
 		case timerClockID:
-			if d.hudActive {
+			if d.ui.hudActive {
 				procInvalidateRect.Call(hwnd, 0, 0)
 			}
 		case timerPassthroughID:
@@ -548,7 +570,7 @@ func winHUDWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		var wr winRect
 		procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr)))
 		lx, ly := x-wr.Left, y-wr.Top
-		for _, btn := range d.hudButtons {
+		for _, btn := range d.ui.hudButtons {
 			if lx >= btn.Rect.Left && lx <= btn.Rect.Right && ly >= btn.Rect.Top && ly <= btn.Rect.Bottom {
 				return htClient
 			}
@@ -557,7 +579,7 @@ func winHUDWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	case wmLButtonUp:
 		lx := int32(int16(lParam & 0xffff))
 		ly := int32(int16((lParam >> 16) & 0xffff))
-		for _, btn := range d.hudButtons {
+		for _, btn := range d.ui.hudButtons {
 			if lx >= btn.Rect.Left && lx <= btn.Rect.Right && ly >= btn.Rect.Top && ly <= btn.Rect.Bottom {
 				d.handleHUDButton(btn.Action)
 				break
@@ -574,7 +596,7 @@ func winHUDWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 
 func (d *windowsDriver) handleHUDButton(action string) {
 	if action == "toggle_hide" {
-		d.hudHidden = !d.hudHidden
+		d.ui.hudHidden = !d.ui.hudHidden
 		d.refreshHUDWindow()
 		return
 	}
@@ -606,61 +628,61 @@ func (d *windowsDriver) drainCommands() {
 
 func (d *windowsDriver) applyCommand(cmd Command) {
 	switch cmd.Kind {
-	case "hud":
-		wasActive := d.hudActive
-		d.hudActive = cmd.Active
-		d.hudPaused = cmd.Paused
-		d.hudControllers = append([]string(nil), cmd.Controllers...)
-		d.hudDirect = cmd.DirectRemote
-		if d.hudActive && !wasActive {
-			d.hudStartedAt = time.Now()
+	case cmdHUD:
+		wasActive := d.ui.hudActive
+		d.ui.hudActive = cmd.Active
+		d.ui.hudPaused = cmd.Paused
+		d.ui.hudControllers = append([]string(nil), cmd.Controllers...)
+		d.ui.hudDirect = cmd.DirectRemote
+		if d.ui.hudActive && !wasActive {
+			d.ui.hudStartedAt = time.Now()
 		}
-		if !d.hudActive {
-			d.hudHidden = false
-			d.hudPaused = false
-			d.lastRemotePx = nil
-			d.prevPtrPx = nil
-			d.lastCursorShape = ""
+		if !d.ui.hudActive {
+			d.ui.hudHidden = false
+			d.ui.hudPaused = false
+			d.ui.lastRemotePx = nil
+			d.ui.prevPtrPx = nil
+			d.ui.lastCursorShape = ""
 		}
 		d.refreshHUDWindow()
 
-	case "hud_passthrough":
-		if d.hudActive && d.hudHwnd != 0 {
+	case cmdHUDPassThrough:
+		if d.ui.hudActive && d.hudHwnd != 0 {
 			d.setHUDPassThrough(true)
 			dur := cmd.DurationMs
 			if dur < 100 {
-				dur = 240
+				dur = defaultHUDPassThroughMs
 			}
 			procSetTimer.Call(d.hudHwnd, timerPassthroughID, uintptr(dur), 0)
 		}
 
-	case "remote_pointer":
-		px := float64(d.displayRect.X) + cmd.RemoteX*float64(d.displayRect.Width)
-		py := float64(d.displayRect.Y) + cmd.RemoteY*float64(d.displayRect.Height)
+	case cmdRemotePointer:
+		px := float64(d.ui.displayRect.X) + cmd.RemoteX*float64(d.ui.displayRect.Width)
+		py := float64(d.ui.displayRect.Y) + cmd.RemoteY*float64(d.ui.displayRect.Height)
 		pt := [2]float64{px, py}
-		d.lastRemotePx = &pt
+		d.ui.lastRemotePx = &pt
 
-	case "display":
+	case cmdDisplay:
 		if cmd.Display != nil && cmd.Display.Width > 0 && cmd.Display.Height > 0 {
-			d.displayRect = *cmd.Display
+			d.ui.displayRect = *cmd.Display
 			if d.canvasHwnd != 0 {
 				procSetWindowPos.Call(
 					d.canvasHwnd, hwndTopMost,
-					uintptr(d.displayRect.X), uintptr(d.displayRect.Y),
-					uintptr(d.displayRect.Width), uintptr(d.displayRect.Height),
+					uintptr(d.ui.displayRect.X), uintptr(d.ui.displayRect.Y),
+					uintptr(d.ui.displayRect.Width), uintptr(d.ui.displayRect.Height),
 					swpNoActivate,
 				)
 			}
 			d.refreshHUDWindow()
 		}
 
-	case "annotation":
+	case cmdAnnotation:
 		if cmd.Annotation != nil {
 			d.applyAnnotation(*cmd.Annotation)
 			d.ensureCanvasRedraw()
 		}
 
-	case "cursor":
+	case cmdCursor:
 		if cmd.Cursor != nil {
 			c := cmd.Cursor
 			aid := c.ActorID
@@ -668,10 +690,10 @@ func (d *windowsDriver) applyCommand(cmd Command) {
 				aid = "remote"
 			}
 			if !c.Visible || !c.DualMode {
-				delete(d.cursors, aid)
+				delete(d.ui.cursors, aid)
 			} else {
 				r, g, b := parseHexRGB(c.Color)
-				d.cursors[aid] = &winVirtualCursor{
+				d.ui.cursors[aid] = &winVirtualCursor{
 					Name:     firstNonEmpty(c.ActorName, aid),
 					R:        r,
 					G:        g,
@@ -685,20 +707,20 @@ func (d *windowsDriver) applyCommand(cmd Command) {
 			d.ensureCanvasRedraw()
 		}
 
-	case "clear_cursors":
-		clear(d.cursors)
-		d.lastRemotePx = nil
+	case cmdClearCursors:
+		clear(d.ui.cursors)
+		d.ui.lastRemotePx = nil
 		d.ensureCanvasRedraw()
 
-	case "clear_all":
-		d.hudActive = false
-		d.hudHidden = false
-		d.hudPaused = false
-		d.strokes = nil
-		clear(d.lasers)
-		clear(d.cursors)
-		d.lastRemotePx = nil
-		d.prevPtrPx = nil
+	case cmdClearAll:
+		d.ui.hudActive = false
+		d.ui.hudHidden = false
+		d.ui.hudPaused = false
+		d.ui.strokes = nil
+		clear(d.ui.lasers)
+		clear(d.ui.cursors)
+		d.ui.lastRemotePx = nil
+		d.ui.prevPtrPx = nil
 		d.refreshHUDWindow()
 		d.ensureCanvasRedraw()
 	}
@@ -721,13 +743,13 @@ func (d *windowsDriver) refreshHUDWindow() {
 	if d.hudHwnd == 0 {
 		return
 	}
-	if !d.hudActive {
+	if !d.ui.hudActive {
 		procShowWindow.Call(d.hudHwnd, swHide)
 		d.emitHUDBounds()
 		return
 	}
 	w, h := int32(470), int32(38)
-	if d.hudHidden {
+	if d.ui.hudHidden {
 		w, h = 132, 34
 	}
 	var wr winRect
@@ -736,8 +758,8 @@ func (d *windowsDriver) refreshHUDWindow() {
 	x := wr.Left
 	y := wr.Top
 	if curW <= 0 {
-		x = int32(d.displayRect.X + max(0, (d.displayRect.Width-int(w))/2))
-		y = int32(d.displayRect.Y + 12)
+		x = int32(d.ui.displayRect.X + max(0, (d.ui.displayRect.Width-int(w))/2))
+		y = int32(d.ui.displayRect.Y + 12)
 	} else {
 		midX := (wr.Left + wr.Right) / 2
 		x = midX - w/2
@@ -759,17 +781,17 @@ func (d *windowsDriver) emitHUDBounds() {
 	if cb == nil {
 		return
 	}
-	if !d.hudActive || d.hudHwnd == 0 || d.displayRect.Width <= 0 || d.displayRect.Height <= 0 {
+	if !d.ui.hudActive || d.hudHwnd == 0 || d.ui.displayRect.Width <= 0 || d.ui.displayRect.Height <= 0 {
 		cb(HUDRect{Visible: false})
 		return
 	}
 	var wr winRect
 	procGetWindowRect.Call(d.hudHwnd, uintptr(unsafe.Pointer(&wr)))
 	cb(HUDRect{
-		X:       float64(int(wr.Left)-d.displayRect.X) / float64(d.displayRect.Width),
-		Y:       float64(int(wr.Top)-d.displayRect.Y) / float64(d.displayRect.Height),
-		Width:   float64(wr.Right-wr.Left) / float64(d.displayRect.Width),
-		Height:  float64(wr.Bottom-wr.Top) / float64(d.displayRect.Height),
+		X:       float64(int(wr.Left)-d.ui.displayRect.X) / float64(d.ui.displayRect.Width),
+		Y:       float64(int(wr.Top)-d.ui.displayRect.Y) / float64(d.ui.displayRect.Height),
+		Width:   float64(wr.Right-wr.Left) / float64(d.ui.displayRect.Width),
+		Height:  float64(wr.Bottom-wr.Top) / float64(d.ui.displayRect.Height),
 		Visible: true,
 	})
 }
@@ -793,7 +815,7 @@ func (d *windowsDriver) paintHUD(hwnd uintptr) {
 
 	bgCol := rgbColorRef(15, 18, 26)
 	borderCol := rgbColorRef(245, 158, 11)
-	if d.hudPaused {
+	if d.ui.hudPaused {
 		bgCol = rgbColorRef(15, 23, 38)
 		borderCol = rgbColorRef(56, 189, 248)
 	}
@@ -816,10 +838,10 @@ func (d *windowsDriver) paintHUD(hwnd uintptr) {
 		procDeleteObject.Call(font)
 	}()
 
-	d.hudButtons = d.hudButtons[:0]
+	d.ui.hudButtons = d.ui.hudButtons[:0]
 	elapsed := "00:00"
-	if !d.hudStartedAt.IsZero() {
-		secs := max(0, int(time.Since(d.hudStartedAt).Seconds()))
+	if !d.ui.hudStartedAt.IsZero() {
+		secs := max(0, int(time.Since(d.ui.hudStartedAt).Seconds()))
 		elapsed = fmt.Sprintf("%02d:%02d", secs/60, secs%60)
 	}
 
@@ -837,10 +859,10 @@ func (d *windowsDriver) paintHUD(hwnd uintptr) {
 		procSetTextColor.Call(hdc, fg)
 		txt, _ := syscall.UTF16PtrFromString(label)
 		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(txt)), ^uintptr(0), uintptr(unsafe.Pointer(&rc)), dtCenter|dtVCenter|dtSingleLine)
-		d.hudButtons = append(d.hudButtons, hudButtonHit{Action: action, Rect: rc})
+		d.ui.hudButtons = append(d.ui.hudButtons, hudButtonHit{Action: action, Rect: rc})
 	}
 
-	if d.hudHidden {
+	if d.ui.hudHidden {
 		procSetTextColor.Call(hdc, borderCol)
 		lbl := "● " + elapsed
 		txt, _ := syscall.UTF16PtrFromString(lbl)
@@ -851,14 +873,14 @@ func (d *windowsDriver) paintHUD(hwnd uintptr) {
 	}
 
 	badge := "REMOTE"
-	if d.hudPaused {
+	if d.ui.hudPaused {
 		badge = "PAUSED"
-	} else if d.hudDirect {
+	} else if d.ui.hudDirect {
 		badge = "DIRECT"
 	}
 	who := "Remote Control"
-	if len(d.hudControllers) > 0 {
-		who = strings.Join(d.hudControllers, ", ")
+	if len(d.ui.hudControllers) > 0 {
+		who = strings.Join(d.ui.hudControllers, ", ")
 	}
 	header := fmt.Sprintf("● %s · %s  %s", badge, who, elapsed)
 	procSetTextColor.Call(hdc, rgbColorRef(248, 250, 252))
@@ -868,7 +890,7 @@ func (d *windowsDriver) paintHUD(hwnd uintptr) {
 
 	pauseLabel := "Pause"
 	pauseFill := rgbColorRef(42, 48, 62)
-	if d.hudPaused {
+	if d.ui.hudPaused {
 		pauseLabel = "Resume"
 		pauseFill = rgbColorRef(14, 116, 144)
 	}
@@ -880,48 +902,58 @@ func (d *windowsDriver) paintHUD(hwnd uintptr) {
 }
 
 func (d *windowsDriver) onPollTick() {
-	if !d.hudActive {
+	if !d.ui.hudActive {
 		return
 	}
-	// 1. Physical local mouse detection for conflict-free dual-cursor mode.
-	if d.lastRemotePx != nil {
-		var pt winPoint
-		if r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); r != 0 {
-			px, py := float64(pt.X), float64(pt.Y)
-			prev := d.prevPtrPx
-			cur := [2]float64{px, py}
-			d.prevPtrPx = &cur
-			if prev != nil &&
-				math.Hypot(px-prev[0], py-prev[1]) > 10.0 &&
-				math.Hypot(px-d.lastRemotePx[0], py-d.lastRemotePx[1]) > 28.0 &&
-				time.Since(d.lastLocalNotify) > 250*time.Millisecond {
-				d.lastLocalNotify = time.Now()
-				d.mu.Lock()
-				cb := d.onLocalMouseActive
-				d.mu.Unlock()
-				if cb != nil {
-					go cb()
-				}
-			}
+	d.pollLocalMouse()
+	d.pollCursorShape()
+}
+
+func (d *windowsDriver) pollLocalMouse() {
+	if d.ui.lastRemotePx == nil {
+		return
+	}
+	var pt winPoint
+	if r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); r == 0 {
+		return
+	}
+	px, py := float64(pt.X), float64(pt.Y)
+	prev := d.ui.prevPtrPx
+	cur := [2]float64{px, py}
+	d.ui.prevPtrPx = &cur
+	if prev != nil &&
+		math.Hypot(px-prev[0], py-prev[1]) > 10.0 &&
+		math.Hypot(px-d.ui.lastRemotePx[0], py-d.ui.lastRemotePx[1]) > 28.0 &&
+		time.Since(d.ui.lastLocalNotify) > 250*time.Millisecond {
+		d.ui.lastLocalNotify = time.Now()
+		d.mu.Lock()
+		cb := d.onLocalMouseActive
+		d.mu.Unlock()
+		if cb != nil {
+			go cb()
 		}
 	}
+}
 
-	// 2. Native Windows cursor shape tracking via GetCursorInfo.
-	if !d.hudPaused {
-		var ci winCursorInfo
-		ci.Size = uint32(unsafe.Sizeof(ci))
-		if r, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); r != 0 {
-			css := windowsCursorShape(d.stdCursors, ci.Flags, ci.HCursor)
-			if css != d.lastCursorShape {
-				d.lastCursorShape = css
-				d.mu.Lock()
-				cb := d.onCursorShape
-				d.mu.Unlock()
-				if cb != nil {
-					go cb(protocol.CursorShapeEvent{Shape: css})
-				}
-			}
-		}
+func (d *windowsDriver) pollCursorShape() {
+	if d.ui.hudPaused {
+		return
+	}
+	var ci winCursorInfo
+	ci.Size = uint32(unsafe.Sizeof(ci))
+	if r, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); r == 0 {
+		return
+	}
+	css := windowsCursorShape(d.ui.stdCursors, ci.Flags, ci.HCursor)
+	if css == d.ui.lastCursorShape {
+		return
+	}
+	d.ui.lastCursorShape = css
+	d.mu.Lock()
+	cb := d.onCursorShape
+	d.mu.Unlock()
+	if cb != nil {
+		go cb(protocol.CursorShapeEvent{Shape: css})
 	}
 }
 
@@ -932,9 +964,9 @@ func (d *windowsDriver) applyAnnotation(ev protocol.AnnotationEvent) {
 	switch ev.Kind {
 	case protocol.AnnotationLaser:
 		pt := winLaserPoint{X: clamp01(ev.X), Y: clamp01(ev.Y), At: now}
-		entry := d.lasers[aid]
+		entry := d.ui.lasers[aid]
 		if entry == nil {
-			d.lasers[aid] = &winLaser{Name: firstNonEmpty(ev.ActorName, aid), R: r, G: g, B: b, Points: []winLaserPoint{pt}}
+			d.ui.lasers[aid] = &winLaser{Name: firstNonEmpty(ev.ActorName, aid), R: r, G: g, B: b, Points: []winLaserPoint{pt}}
 		} else {
 			entry.Name = firstNonEmpty(ev.ActorName, aid)
 			entry.R, entry.G, entry.B = r, g, b
@@ -945,7 +977,7 @@ func (d *windowsDriver) applyAnnotation(ev protocol.AnnotationEvent) {
 		}
 	case protocol.AnnotationStrokeStart:
 		if ev.StrokeID != "" {
-			d.strokes = append(d.strokes, winStroke{
+			d.ui.strokes = append(d.ui.strokes, winStroke{
 				ID:      ev.StrokeID,
 				ActorID: aid,
 				R:       r,
@@ -953,29 +985,29 @@ func (d *windowsDriver) applyAnnotation(ev protocol.AnnotationEvent) {
 				B:       b,
 				Points:  [][2]float64{{clamp01(ev.X), clamp01(ev.Y)}},
 			})
-			if len(d.strokes) > 80 {
-				d.strokes = d.strokes[len(d.strokes)-80:]
+			if len(d.ui.strokes) > 80 {
+				d.ui.strokes = d.ui.strokes[len(d.ui.strokes)-80:]
 			}
 		}
 	case protocol.AnnotationStrokePoint:
-		for i := len(d.strokes) - 1; i >= 0; i-- {
-			if d.strokes[i].ID == ev.StrokeID && d.strokes[i].ActorID == aid {
-				if len(d.strokes[i].Points) < 600 {
-					d.strokes[i].Points = append(d.strokes[i].Points, [2]float64{clamp01(ev.X), clamp01(ev.Y)})
+		for i := len(d.ui.strokes) - 1; i >= 0; i-- {
+			if d.ui.strokes[i].ID == ev.StrokeID && d.ui.strokes[i].ActorID == aid {
+				if len(d.ui.strokes[i].Points) < 600 {
+					d.ui.strokes[i].Points = append(d.ui.strokes[i].Points, [2]float64{clamp01(ev.X), clamp01(ev.Y)})
 				}
 				break
 			}
 		}
 	case protocol.AnnotationUndo:
-		for i := len(d.strokes) - 1; i >= 0; i-- {
-			if d.strokes[i].ActorID == aid {
-				d.strokes = append(d.strokes[:i], d.strokes[i+1:]...)
+		for i := len(d.ui.strokes) - 1; i >= 0; i-- {
+			if d.ui.strokes[i].ActorID == aid {
+				d.ui.strokes = append(d.ui.strokes[:i], d.ui.strokes[i+1:]...)
 				break
 			}
 		}
 	case protocol.AnnotationClear:
-		d.strokes = nil
-		clear(d.lasers)
+		d.ui.strokes = nil
+		clear(d.ui.lasers)
 	}
 }
 
@@ -983,26 +1015,26 @@ func (d *windowsDriver) ensureCanvasRedraw() {
 	if d.canvasHwnd == 0 {
 		return
 	}
-	hasContent := len(d.strokes) > 0 || len(d.lasers) > 0 || len(d.cursors) > 0
+	hasContent := len(d.ui.strokes) > 0 || len(d.ui.lasers) > 0 || len(d.ui.cursors) > 0
 	if !hasContent {
 		procShowWindow.Call(d.canvasHwnd, swHide)
-		if d.animTimerOn && d.hudHwnd != 0 {
+		if d.ui.animTimerOn && d.hudHwnd != 0 {
 			procKillTimer.Call(d.hudHwnd, timerAnimID)
-			d.animTimerOn = false
+			d.ui.animTimerOn = false
 		}
 		return
 	}
 	d.renderLayeredCanvas()
 	procShowWindow.Call(d.canvasHwnd, swShowNoActivate)
-	if (len(d.lasers) > 0 || len(d.cursors) > 0) && !d.animTimerOn && d.hudHwnd != 0 {
+	if (len(d.ui.lasers) > 0 || len(d.ui.cursors) > 0) && !d.ui.animTimerOn && d.hudHwnd != 0 {
 		procSetTimer.Call(d.hudHwnd, timerAnimID, 33, 0)
-		d.animTimerOn = true
+		d.ui.animTimerOn = true
 	}
 }
 
 func (d *windowsDriver) onAnimTick() {
 	now := time.Now()
-	for aid, l := range d.lasers {
+	for aid, l := range d.ui.lasers {
 		kept := l.Points[:0]
 		for _, p := range l.Points {
 			if now.Sub(p.At) < winLaserTTL {
@@ -1010,37 +1042,39 @@ func (d *windowsDriver) onAnimTick() {
 			}
 		}
 		if len(kept) == 0 {
-			delete(d.lasers, aid)
+			delete(d.ui.lasers, aid)
 		} else {
 			l.Points = kept
 		}
 	}
-	for aid, c := range d.cursors {
+	for aid, c := range d.ui.cursors {
 		if now.Sub(c.At) > winCursorTTL {
-			delete(d.cursors, aid)
+			delete(d.ui.cursors, aid)
 		}
 	}
 	d.ensureCanvasRedraw()
 }
 
 func (d *windowsDriver) releaseDIB() {
-	if d.dibBmp != 0 {
-		procDeleteObject.Call(d.dibBmp)
-		d.dibBmp = 0
+	if d.ui.dibBmp != 0 {
+		procDeleteObject.Call(d.ui.dibBmp)
+		d.ui.dibBmp = 0
 	}
-	if d.dibDC != 0 {
-		procDeleteDC.Call(d.dibDC)
-		d.dibDC = 0
+	if d.ui.dibDC != 0 {
+		procDeleteDC.Call(d.ui.dibDC)
+		d.ui.dibDC = 0
 	}
-	d.dibBits = nil
-	d.dibW, d.dibH = 0, 0
+	d.ui.dibBits = nil
+	d.ui.dibW, d.ui.dibH = 0, 0
 }
+
+func topDownDIBHeight(h int) int32 { return -int32(h) }
 
 func (d *windowsDriver) ensureDIB(w, h int) bool {
 	if w <= 0 || h <= 0 {
 		return false
 	}
-	if d.dibDC != 0 && d.dibW == w && d.dibH == h && d.dibBits != nil {
+	if d.ui.dibDC != 0 && d.ui.dibW == w && d.ui.dibH == h && d.ui.dibBits != nil {
 		return true
 	}
 	d.releaseDIB()
@@ -1055,7 +1089,7 @@ func (d *windowsDriver) ensureDIB(w, h int) bool {
 	var bi bitmapInfo
 	bi.Header.Size = uint32(unsafe.Sizeof(bi.Header))
 	bi.Header.Width = int32(w)
-	bi.Header.Height = -int32(h) // top-down DIB
+	bi.Header.Height = topDownDIBHeight(h)
 	bi.Header.Planes = 1
 	bi.Header.BitCount = 32
 	bi.Header.Compression = biRGB
@@ -1066,22 +1100,23 @@ func (d *windowsDriver) ensureDIB(w, h int) bool {
 		return false
 	}
 	procSelectObject.Call(memDC, bmp)
-	d.dibDC = memDC
-	d.dibBmp = bmp
-	d.dibBits = bits
-	d.dibW = w
-	d.dibH = h
+	d.ui.dibDC = memDC
+	d.ui.dibBmp = bmp
+	d.ui.dibBits = bits
+	d.ui.dibW = w
+	d.ui.dibH = h
 	return true
 }
 
 func (d *windowsDriver) renderLayeredCanvas() {
-	w, h := d.displayRect.Width, d.displayRect.Height
+	w, h := d.ui.displayRect.Width, d.ui.displayRect.Height
 	if !d.ensureDIB(w, h) {
 		return
 	}
-	buf := unsafe.Slice((*uint32)(d.dibBits), w*h)
+	buf := unsafe.Slice((*uint32)(d.ui.dibBits), w*h)
 	clear(buf)
 
+	// Win32 UpdateLayeredWindow AC_SRC_ALPHA requires premultiplied BGRA pixels.
 	blendPx := func(x, y int, r, g, b, a uint8) {
 		if x < 0 || y < 0 || x >= w || y >= h || a == 0 {
 			return
@@ -1091,7 +1126,6 @@ func (d *windowsDriver) renderLayeredCanvas() {
 			buf[idx] = uint32(b) | uint32(g)<<8 | uint32(r)<<16 | uint32(255)<<24
 			return
 		}
-		// Premultiplied BGRA alpha-over composite.
 		sa := uint32(a)
 		inv := 255 - sa
 		dst := buf[idx]
@@ -1129,8 +1163,7 @@ func (d *windowsDriver) renderLayeredCanvas() {
 		}
 	}
 
-	// 1. Freehand annotation strokes
-	for _, st := range d.strokes {
+	for _, st := range d.ui.strokes {
 		for i, pt := range st.Points {
 			px, py := pt[0]*float64(w), pt[1]*float64(h)
 			if i == 0 {
@@ -1144,9 +1177,8 @@ func (d *windowsDriver) renderLayeredCanvas() {
 		}
 	}
 
-	// 2. Laser pointers
 	now := time.Now()
-	for _, l := range d.lasers {
+	for _, l := range d.ui.lasers {
 		for i := 1; i < len(l.Points); i++ {
 			age := now.Sub(l.Points[i].At).Seconds()
 			alpha := math.Max(0, 1.0-age/winLaserTTL.Seconds())
@@ -1169,13 +1201,11 @@ func (d *windowsDriver) renderLayeredCanvas() {
 		}
 	}
 
-	// 3. Dual-mode virtual remote cursors
-	for _, c := range d.cursors {
+	for _, c := range d.ui.cursors {
 		cx, cy := c.X*float64(w), c.Y*float64(h)
 		if c.Clicking {
 			drawDisc(cx, cy, 15, c.R, c.G, c.B, 90)
 		}
-		// High-contrast vector pointer arrow
 		drawSegment(cx, cy, cx, cy+18, 2.0, 255, 255, 255, 255)
 		drawSegment(cx, cy, cx+13, cy+12, 2.0, 255, 255, 255, 255)
 		drawSegment(cx, cy+18, cx+6, cy+13, 2.0, 255, 255, 255, 255)
@@ -1185,7 +1215,7 @@ func (d *windowsDriver) renderLayeredCanvas() {
 		drawSegment(cx+5, cy+12, cx+9, cy+20, 1.6, c.R, c.G, c.B, 255)
 	}
 
-	dstPt := winPoint{X: int32(d.displayRect.X), Y: int32(d.displayRect.Y)}
+	dstPt := winPoint{X: int32(d.ui.displayRect.X), Y: int32(d.ui.displayRect.Y)}
 	srcPt := winPoint{X: 0, Y: 0}
 	sz := winSize{CX: int32(w), CY: int32(h)}
 	blend := blendFunction{BlendOp: acSrcOver, SourceConstantAlpha: 255, AlphaFormat: acSrcAlpha}
@@ -1194,7 +1224,7 @@ func (d *windowsDriver) renderLayeredCanvas() {
 		0,
 		uintptr(unsafe.Pointer(&dstPt)),
 		uintptr(unsafe.Pointer(&sz)),
-		d.dibDC,
+		d.ui.dibDC,
 		uintptr(unsafe.Pointer(&srcPt)),
 		0,
 		uintptr(unsafe.Pointer(&blend)),

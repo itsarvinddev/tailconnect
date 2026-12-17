@@ -30,15 +30,11 @@ type fakeBridge struct {
 	rejectRenew bool
 	rejectInput bool
 	handler     func(capture.VideoFrame)
-	// inputErr, when set, is the helper's refusal text for input; onInput
-	// runs with the lock held before the reply (e.g. to model an unlock).
-	inputErr string
-	onInput  func(*fakeBridge)
-	mode     string
-	// granted is the mode of the last lease; renewMode, when set, replaces
-	// it in renew replies.
-	granted   string
-	renewMode *string
+	inputErr    string
+	onInput     func(*fakeBridge)
+	mode        string
+	granted     string
+	renewMode   *string
 }
 
 func (b *fakeBridge) Call(ctx context.Context, r request) (response, error) {
@@ -230,7 +226,6 @@ func TestInjectorPreservesOrdinaryPath(t *testing.T) {
 	if err := wrapped.ReleaseAll(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// base.ReleaseAll runs once on the unlocked->locked transition and once on explicit ReleaseAll.
 	if base.events != 1 || base.releases != 2 {
 		t.Fatalf("ordinary injector incorrectly used: %#v", base)
 	}
@@ -358,7 +353,6 @@ func TestIdlePollCannotAuthorizeLaterGrant(t *testing.T) {
 	}
 }
 
-// The test executable acts as a bounded standalone native bridge substitute.
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == "--bridge" {
 		scanner := bufio.NewScanner(os.Stdin)
@@ -394,32 +388,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 func TestBridgeFramesAndCancellation(t *testing.T) {
-	// The bridge refuses a helper that others could rewrite, which it reads
-	// from Unix permission bits. Windows reports every file as writable by
-	// all, and remote unlock is a macOS feature.
-	if runtime.GOOS == "windows" {
-		t.Skip("the unlock bridge relies on Unix file permissions")
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	source, err := os.Open(exe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer source.Close()
-	testPath := filepath.Join(t.TempDir(), "bridge")
-	target, err := os.OpenFile(testPath, os.O_CREATE|os.O_WRONLY, 0755)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = io.Copy(target, source); err != nil {
-		t.Fatal(err)
-	}
-	if err = target.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testPath := makeTestBridgeBinary(t)
 	p := &processBridge{path: testPath}
 	defer p.Close()
 	frames := make(chan capture.VideoFrame, 1)
@@ -528,11 +497,8 @@ func TestStatusReportsUnknownConsoleLockStateExplicitly(t *testing.T) {
 
 func makeTestBridgeBinary(t *testing.T) string {
 	t.Helper()
-	// The bridge refuses a helper that others could rewrite, which it reads
-	// from Unix permission bits. Windows reports every file as writable by
-	// all, and remote unlock is a macOS feature.
 	if runtime.GOOS == "windows" {
-		t.Skip("the unlock bridge relies on Unix file permissions")
+		t.Skip("Windows does not enforce Unix file permission bits")
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -735,7 +701,6 @@ func TestQueuedAndInFlightCancellationPreservesLeaseOwningBridge(t *testing.T) {
 		t.Fatalf("expected bridge pid hint, got %+v", initial)
 	}
 
-	// Hold the gate with a slow_ping RPC while a queued caller cancels.
 	slowErr := make(chan error, 1)
 	slowResp := make(chan response, 1)
 	go func() {
@@ -757,7 +722,6 @@ func TestQueuedAndInFlightCancellationPreservesLeaseOwningBridge(t *testing.T) {
 		t.Fatalf("queued cancellation restarted bridge: before=%s after=%s", initial.Hint, out.Status.Hint)
 	}
 
-	// In-flight fast RPC cancellation within drain grace must also preserve the bridge.
 	inFlightCtx, inFlightCancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 	defer inFlightCancel()
 	if _, err := p.Call(inFlightCtx, request{Operation: "slow_ping"}); !errors.Is(err, context.DeadlineExceeded) {
@@ -787,7 +751,6 @@ func TestBridgeDisconnectImmediatelyClearsManagerToken(t *testing.T) {
 		t.Fatal("lease not active after acquire")
 	}
 
-	// Force the child bridge process to exit spontaneously (15s TTL would not renew for 5s).
 	_, _ = p.Call(ctx, request{Operation: "exit"})
 
 	deadline := time.Now().Add(time.Second)
@@ -859,7 +822,7 @@ func TestDesktopCursorRequiresKnownSessionAndAvailableDisplay(t *testing.T) {
 	if ops := b.ops(); !reflect.DeepEqual(ops, []string{"status"}) {
 		t.Fatalf("expected one shared read-only probe, got %v", ops)
 	}
-	m.gui = &guiCapturer{running: true, ctx: ctx, base: &fakeCapturer{}}
+	m.gui = &guiCapturer{state: captureState{running: true, ctx: ctx}, base: &fakeCapturer{}}
 	if m.DesktopCursorAllowed(ctx) {
 		t.Fatal("published cursor while waiting for the selected display")
 	}

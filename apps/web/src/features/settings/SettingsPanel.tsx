@@ -60,7 +60,6 @@ export function SettingsPanel({
   const top = useRef<HTMLDivElement>(null);
   const { value, refresh, loading, error } = useSettingsData(readSystem);
 
-  // A trip to System Settings can change permissions while the app is in the background.
   useEffect(() => {
     if (active !== 'computer') return;
     window.addEventListener('focus', refresh);

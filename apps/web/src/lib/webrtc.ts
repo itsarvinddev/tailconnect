@@ -67,7 +67,6 @@ export const DATA_CHANNEL_LABELS = [
 ] as const;
 export type DataChannelName = (typeof DATA_CHANNEL_LABELS)[number];
 
-/** A host's `latency_stats` answer and when it arrived on `performance.now()`. */
 export interface LatencyProbeReply {
   probe: LatencyProbe;
   receivedMs: number;
@@ -80,12 +79,15 @@ const FILE_DATA_READ_BLOCK_BYTES = 1024 * 1024;
 const FILE_DATA_HIGH_WATER_BYTES = 4 * 1024 * 1024;
 const FILE_DATA_LOW_WATER_BYTES = 512 * 1024;
 const FILE_DATA_MAX_DOWNLOADS = 4;
-// A DataChannel does not support pausing incoming messages. Stop the direct
-// attempt if a slow disk falls behind by 64 frames (at most 4 MiB).
+// RTCDataChannel has no receive-side flow control or pause, so cap queued frames and abort to HTTP fallback.
 const FILE_DATA_MAX_QUEUED_FRAMES = 64;
 const FILE_DATA_MIN_CHUNK_BYTES = 16 * 1024;
 const FILE_DATA_UPLOAD_IDLE_MS = 30_000;
 const FILE_DATA_DOWNLOAD_IDLE_MS = 20_000;
+const JSON_OPEN_BRACE_BYTE = '{'.charCodeAt(0);
+const CLIPBOARD_SCTP_MAX_BYTES = 60_000;
+const CLIPBOARD_MAX_BUFFERED_BYTES = 256_000;
+const LOCKED_POINTER_RECEIPT_TTL_MS = 4000;
 
 interface FileDataControlMsg {
   kind?: string;
@@ -126,8 +128,7 @@ interface ActiveFileDownload {
 const fileDataTextEncoder = new TextEncoder();
 const fileDataTextDecoder = new TextDecoder();
 
-// RTCDataChannel.send snapshots the bytes synchronously. Keep one frame per
-// upload and rewrite only the offset and payload for subsequent messages.
+// RTCDataChannel.send() synchronously copies the buffer, so one frame can be reused across chunks.
 function createUploadEncoder(transferIdBytes: Uint8Array, maxPayload: number) {
   const idLen = transferIdBytes.byteLength;
   const headerLen = 2 + idLen + 8;
@@ -176,19 +177,9 @@ export const HOST_SCREEN_PUBLISHER_ID = 'p_host_share';
 export const HOST_MEET_PEER_ID = 'p_host_meet';
 export const PEER_SCREEN_PUBLISHER_PREFIX = 'p_share_';
 
-/**
- * Soft ceiling on a DataChannel's outbound queue before high-frequency pointer
- * motion starts coalescing instead of queueing. Discrete clicks, key presses,
- * and wheel ticks are never dropped, so input ordering stays intact.
- */
 const INPUT_BACKPRESSURE_BYTES = 4096;
 const INPUT_LOW_WATER_BYTES = 1024;
 
-/**
- * Automatic PeerConnection rebuild budget. A host restart, a Tailscale tunnel
- * change, or a NAT rebind can leave ICE permanently failed while signaling is
- * already back, and only a fresh offer/answer cycle recovers from that.
- */
 const PEER_REBUILD_BASE_MS = 750;
 const PEER_REBUILD_MAX_MS = 8000;
 const PEER_REBUILD_WINDOW_MS = 120_000;
@@ -219,12 +210,6 @@ export const INITIAL_MEET_LOCAL: MeetLocalState = {
 
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
 
-/**
- * Resolves the STUN/TURN servers the host is configured with. Guest Browser
- * (Funnel) sessions need these to traverse NAT; a host that has STUN disabled
- * deliberately returns an empty list, which is honoured. The built-in default
- * is only used when the host predates `GET /api/ice` or the request fails.
- */
 async function resolveICEServers(
   roomId: string,
   token: string,
@@ -250,7 +235,6 @@ export interface WebRTCSessionSnapshot {
   iceState: RTCIceConnectionState | 'new';
   openChannels: DataChannelName[];
   inputGranted: boolean;
-  /** A short-lived receipt, never a permission or a live lock-state signal. */
   recentLockedPointerMove: boolean;
   inputSentCount: number;
   inputDeniedCount: number;
@@ -276,7 +260,6 @@ export interface TailAssistWebRTCOptions {
   roomId: string;
   participantId: string;
   token: string;
-  /** When false (used by p_host_meet), skips recvonly host screen tracks and only participates in Mini-SFU Meet. */
   recvScreen?: boolean;
   onSnapshot: (snap: WebRTCSessionSnapshot) => void;
   onRemoteStream?: (stream: MediaStream) => void;
@@ -301,10 +284,6 @@ interface SDPPayload {
   sdp?: string;
 }
 
-/**
- * Browser WebRTC engine negotiating 1-on-1 screen/audio tracks and the 5
- * canonical SCTP DataChannels directly against the TailConnect Go Pion host.
- */
 export class TailAssistWebRTC {
   private readonly opts: TailAssistWebRTCOptions;
   private socket: SignalingSocket | null = null;
@@ -324,7 +303,6 @@ export class TailAssistWebRTC {
   private cameraPlan: CameraSendPlan | null = null;
   private cameraSimulcast: CameraSimulcastEncoding[] | null = null;
   private roomPeerCount: number | null = null;
-  /** Only choices that could not be sent survive until the next open. */
   private pendingQualityOverride: string | null = null;
   private micPipeline: MicNoiseSuppressionPipeline | null = null;
   private meetLocal: MeetLocalState = { ...INITIAL_MEET_LOCAL };
@@ -332,14 +310,11 @@ export class TailAssistWebRTC {
   private roomClosedFired = false;
   private displayMatchWaiter: ((result: DisplayMatchResult | null) => void) | null = null;
   private latencyWaiters = new Map<number, (reply: LatencyProbeReply | null) => void>();
-  /** Latest pointer position held back while the unordered input channel is congested. */
   private pendingMove: InputEvent | null = null;
-  /** True once disconnect() has run; suppresses any late rebuild timers. */
   private disposed = false;
   private rebuildTimer: number | null = null;
   private rebuildAttempts = 0;
   private rebuildEpisodeStartedAt: number | null = null;
-  /** Local Meet tracks to re-publish onto a rebuilt PeerConnection before its first offer. */
   private pendingLocalTracks: {
     mic: MediaStreamTrack | null;
     cam: MediaStreamTrack | null;
@@ -394,16 +369,6 @@ export class TailAssistWebRTC {
     this.socket.connect();
   }
 
-  /**
-   * Encodes `ev` as a compact binary HID frame when the event targets the room
-   * host, falling back to `null` for peer-targeted input and for events with no
-   * binary representation (`type_text`, `release_all`).
-   *
-   * The fixed-size frames carry no routing metadata, and the server treats an
-   * empty `target_id` exactly like `p_host`, so host-targeted events are
-   * re-encoded without `target_id`/`display_id`. `display_id` is unused on the
-   * host injection path, so dropping it changes no behaviour.
-   */
   private encodeBinaryInput(ev: InputEvent): ArrayBuffer | null {
     if (ev.target_id && ev.target_id !== HOST_PEER_ID) return null;
     if (ev.display_id) {
@@ -412,13 +377,10 @@ export class TailAssistWebRTC {
     return encodeInputBinary(ev.target_id ? { ...ev, target_id: undefined } : ev);
   }
 
-  /** Sends a pointer move over the unordered `input` channel, honoring backpressure. */
   private sendPointerMove(ev: InputEvent): boolean {
     const ch = this.channels.get('input');
     if (ch?.readyState !== 'open') return false;
     if (ch.bufferedAmount >= INPUT_BACKPRESSURE_BYTES) {
-      // Latest position wins: hold the newest move until the queue drains so a
-      // congested link never accumulates a backlog of stale cursor positions.
       this.pendingMove = ev;
       return true;
     }
@@ -430,7 +392,6 @@ export class TailAssistWebRTC {
     return true;
   }
 
-  /** Flushes any held pointer move so discrete events never overtake it. */
   private flushPendingMove(): void {
     const pending = this.pendingMove;
     if (!pending) return;
@@ -439,9 +400,6 @@ export class TailAssistWebRTC {
   }
 
   sendInput(ev: InputEvent): boolean {
-    // Route discrete clicks, key presses, wheel scrolls, text typing, and release_all
-    // over the reliable ordered 'control' channel so packet loss can never drop mouse_up
-    // or key_up events. Keep high-frequency mouse_move on unordered 'input' for lowest latency.
     if (ev.kind === 'mouse_move') {
       return this.sendPointerMove(ev);
     }
@@ -480,12 +438,10 @@ export class TailAssistWebRTC {
     return true;
   }
 
-  /** Sends an HID input event targeted at a specific sharing member ("p_host" or "p_xxx"). */
   sendPeerInput(targetId: string, ev: InputEvent): boolean {
     return this.sendInput({ ...ev, target_id: targetId });
   }
 
-  /** Announces this participant's screen-sharing state and remote-control capability. */
   announceScreenShare(sharing: boolean, canRemoteControl: boolean): boolean {
     return this.sendControl({
       kind: 'screen_share_update',
@@ -494,7 +450,6 @@ export class TailAssistWebRTC {
     });
   }
 
-  /** Grants or revokes remote control of THIS participant's shared screen to controllerId. */
   setPeerControlGrant(controllerId: string, granted: boolean): boolean {
     return this.sendControl({
       kind: 'peer_control_grant',
@@ -503,7 +458,6 @@ export class TailAssistWebRTC {
     });
   }
 
-  /** Announces authoritative Meet mic/camera enabled state so remote tiles update immediately. */
   sendMediaState(micOn: boolean, camOn: boolean): boolean {
     return this.sendControl({
       kind: 'media_state',
@@ -512,7 +466,6 @@ export class TailAssistWebRTC {
     });
   }
 
-  /** Asks the active screen sharer (Host or Peer) to grant mouse & keyboard control. */
   requestControl(targetId?: string): boolean {
     return this.sendControl({
       kind: 'control_request',
@@ -520,11 +473,6 @@ export class TailAssistWebRTC {
     });
   }
 
-  /**
-   * Emits a collaborative laser pointer or freehand annotation event. Uses the
-   * open WebRTC `control` DataChannel when available for sub-10ms P2P delivery
-   * and falls back seamlessly to the room signaling WebSocket.
-   */
   sendAnnotation(ev: AnnotationEvent): boolean {
     const stamped: AnnotationEvent = {
       ...ev,
@@ -546,11 +494,6 @@ export class TailAssistWebRTC {
     return false;
   }
 
-  /**
-   * The live peer connection, or null before negotiation starts / after
-   * teardown. Callers that poll `getStats()` (the stream HUD) resolve it at
-   * poll time rather than holding a stale reference.
-   */
   getPeerConnection(): RTCPeerConnection | null {
     return this.pc;
   }
@@ -570,10 +513,6 @@ export class TailAssistWebRTC {
     return true;
   }
 
-  /**
-   * Reports whether this peer has an open, direct P2P WebRTC `filedata`
-   * DataChannel supported by the host (bypassing Tailscale Funnel HTTP relays).
-   */
   async canUseDirectFileData(): Promise<boolean> {
     const dc = this.channels.get('filedata');
     if (dc?.readyState !== 'open' || !this.hostFileDataReady) {
@@ -592,12 +531,6 @@ export class TailAssistWebRTC {
     return !this.snap.relayed;
   }
 
-  /**
-   * Streams an approved file upload directly over the P2P WebRTC SCTP
-   * `filedata` DataChannel. Returns `completed: false` with the last
-   * host-acknowledged offset if the channel drops so the caller can resume
-   * seamlessly over HTTP chunks.
-   */
   async uploadFileDirect(
     transferId: string,
     file: File,
@@ -727,7 +660,6 @@ export class TailAssistWebRTC {
         tracker.error = 'Direct P2P upload interrupted';
       }
 
-      // Wait for host SHA-256 finalization ack (extend while SCTP queue drains).
       if (offset === file.size && !tracker.done && !tracker.error && dc.readyState === 'open') {
         await new Promise<void>((res) => {
           let settled = false;
@@ -792,8 +724,6 @@ export class TailAssistWebRTC {
     }
   }
 
-  // The reader can resume over HTTP from the last byte actually written.
-  // Never retain a whole file here, even for multi-gigabyte transfers.
   openFileDownloadDirect(
     transferId: string,
     expectedSize: number,
@@ -876,16 +806,13 @@ export class TailAssistWebRTC {
               dc.send(
                 JSON.stringify({ kind: 'download_cancel', id: transferId, request_id: requestId }),
               );
-            } catch {
-              // A closed or saturated channel also has a server-side idle timeout.
-            }
+            } catch {}
           }
           resolve(complete);
         },
       };
       const cancel = () => dl.resolve(false);
       signal.addEventListener('abort', cancel, { once: true });
-      // Extend the deadline on receipt without allocating a timer per frame.
       const checkIdle = () => {
         const remaining = dl.expiresAt - performance.now();
         if (remaining <= 0) dl.resolve(false);
@@ -921,8 +848,6 @@ export class TailAssistWebRTC {
       if (buffered < lastBuffered) lastProgress = performance.now();
       if (performance.now() - lastProgress >= FILE_DATA_UPLOAD_IDLE_MS) return false;
       lastBuffered = buffered;
-      // Wakeups are only hints. A timeout or a competing sender can leave
-      // the queue above its high-water mark.
       await new Promise<void>((resolve) => {
         const wake = () => {
           window.clearTimeout(timer);
@@ -978,7 +903,7 @@ export class TailAssistWebRTC {
   private handleFileDataBuffer(buf: ArrayBuffer): void {
     if (buf.byteLength === 0) return;
     const first = new Uint8Array(buf, 0, 1)[0];
-    if (first === 0x7b /* '{' */) {
+    if (first === JSON_OPEN_BRACE_BYTE) {
       this.handleFileDataControlJSON(fileDataTextDecoder.decode(buf));
       return;
     }
@@ -1020,8 +945,6 @@ export class TailAssistWebRTC {
           if (msg.id) {
             const up = this.activeFileUploads.get(msg.id);
             if (!up || up.done || up.error) break;
-            // Go omits zero byte counts. A completion must confirm every
-            // byte, including any previously acknowledged resume prefix.
             const bytes = msg.bytes === undefined ? 0 : msg.bytes;
             const validBytes =
               Number.isSafeInteger(bytes) && bytes >= up.ackedBytes && bytes <= up.sentBytes;
@@ -1070,9 +993,7 @@ export class TailAssistWebRTC {
           }
           break;
       }
-    } catch {
-      // ignore malformed filedata control message
-    }
+    } catch {}
   }
 
   async sendClipboard(content: string | ClipboardPayload): Promise<boolean> {
@@ -1084,10 +1005,14 @@ export class TailAssistWebRTC {
         : content;
     const ev = await createClipboardEvent(payload, this.opts.participantId);
     const raw = JSON.stringify(ev);
-    // SCTP peers have different message limits. Larger payloads use the
-    // authenticated resumable HTTP path through the caller's fallback.
-    const limit = Math.min(60_000, this.pc?.sctp?.maxMessageSize || 60_000);
-    if (new TextEncoder().encode(raw).byteLength > limit || ch.bufferedAmount > 256_000)
+    const limit = Math.min(
+      CLIPBOARD_SCTP_MAX_BYTES,
+      this.pc?.sctp?.maxMessageSize || CLIPBOARD_SCTP_MAX_BYTES,
+    );
+    if (
+      new TextEncoder().encode(raw).byteLength > limit ||
+      ch.bufferedAmount > CLIPBOARD_MAX_BUFFERED_BYTES
+    )
       return false;
     try {
       ch.send(raw);
@@ -1097,12 +1022,6 @@ export class TailAssistWebRTC {
     }
   }
 
-  /**
-   * Asks the host for a quality preset ("auto", "ultra", "high", "fast", "balanced",
-   * "saver", "low", "clarity"). The host answers with the preset in force:
-   * it keeps the current one for a viewer without control, and it may hold a
-   * preset below its rung on a relay (see hostStats.quality_bounded).
-   */
   requestQualityOverride(profile: string): void {
     this.update({ qualityOverride: profile });
     this.pendingQualityOverride = this.sendControl({
@@ -1113,12 +1032,10 @@ export class TailAssistWebRTC {
       : profile;
   }
 
-  /** Asks the host to set its shared display to this mode. Resolves null on timeout or old hosts. */
   requestDisplayMatch(mode: DisplayMatchRequest): Promise<DisplayMatchResult | null> {
     return this.awaitDisplayMatchResult({ kind: 'display_match', display_match: mode });
   }
 
-  /** Asks the host to restore the display mode it had before "Match my screen". */
   requestDisplayRestore(): Promise<DisplayMatchResult | null> {
     return this.awaitDisplayMatchResult({ kind: 'display_restore' });
   }
@@ -1138,11 +1055,6 @@ export class TailAssistWebRTC {
     });
   }
 
-  /**
-   * Asks the host for the timings of the frames it sent this viewer since
-   * `after`. The exchange also measures the offset between the two clocks.
-   * Resolves null on timeout, which is what a host without the measurement does.
-   */
   requestLatencyProbe(after: number): Promise<LatencyProbeReply | null> {
     return new Promise((resolve) => {
       const sentMs = performance.now();
@@ -1162,18 +1074,12 @@ export class TailAssistWebRTC {
     });
   }
 
-  /**
-   * Asks the host for zero playout delay on the shared screen when this
-   * browser renders it safely. A message of its own: an older host rejects
-   * unknown fields, and would drop anything sent with it.
-   */
   private reportPlayoutPreference(): void {
     const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
     if (!prefersZeroPlayoutDelay(ua)) return;
     this.sendControl({ kind: 'stream_prefs', stream_prefs: { low_latency_playout: true } });
   }
 
-  /** Reports this display's refresh bucket to the host, measuring it first if needed. */
   private reportViewerRefresh(): void {
     const send = (hz: number) =>
       this.sendControl({ kind: 'stream_prefs', stream_prefs: { viewer_refresh_hz: hz } });
@@ -1187,12 +1093,6 @@ export class TailAssistWebRTC {
     });
   }
 
-  /**
-   * Resolves once the first negotiation has finished, so a track added now
-   * renegotiates a settled connection. The controls show as soon as the
-   * session opens; a press that lands while the connection is still being
-   * set up waits for it instead of being dropped. False if it never settles.
-   */
   private async waitForPeer(timeoutMs = 15_000): Promise<boolean> {
     const ready = () =>
       this.pc !== null && this.remoteDescSet && this.pc.signalingState === 'stable';
@@ -1204,11 +1104,6 @@ export class TailAssistWebRTC {
     return true;
   }
 
-  /**
-   * Toggles the local Meet microphone on/off. On first enable it captures mic
-   * audio via getUserMedia and performs glare-safe in-place WebRTC renegotiation
-   * so HostMiniSFU forwards audio to all other room participants immediately.
-   */
   async toggleMeetMic(): Promise<void> {
     if (!(await this.waitForPeer()) || !this.pc) {
       this.updateMeetLocal({ error: 'Connect to the room before enabling microphone.' });
@@ -1231,11 +1126,6 @@ export class TailAssistWebRTC {
     await this.enableMeetMicInternal();
   }
 
-  /**
-   * Sets Meet microphone transmission state explicitly for Push-to-Talk (PTT).
-   * Uses instant track.enabled toggling when already captured (0ms wake lag,
-   * zero WebRTC renegotiation, AI noise suppressor stays warm).
-   */
   async setMeetMicTransmitting(transmitting: boolean): Promise<void> {
     if (!this.pc) return;
     const existingTrack = this.localMeetStream?.getAudioTracks()[0] ?? null;
@@ -1307,11 +1197,6 @@ export class TailAssistWebRTC {
     }
   }
 
-  /**
-   * Toggles the local Meet camera on/off. Disabling stops the hardware camera
-   * track immediately (turning off the webcam LED), notifies peers via media_state
-   * so remote tiles drop immediately with zero frozen frame, and renegotiates cleanly.
-   */
   async toggleMeetCam(): Promise<void> {
     if (!(await this.waitForPeer()) || !this.pc) {
       this.updateMeetLocal({ error: 'Connect to the room before enabling camera.' });
@@ -1323,8 +1208,6 @@ export class TailAssistWebRTC {
     }
 
     if (this.meetLocal.camOn) {
-      // Broadcast camOn=false IMMEDIATELY so remote peers unmount the video frame
-      // and tear down the SFU track in <20ms with zero frozen last frame.
       this.sendMediaState(this.meetLocal.micOn, false);
       const vidTracks = this.localMeetStream?.getVideoTracks() ?? [];
       for (const t of vidTracks) {
@@ -1335,9 +1218,7 @@ export class TailAssistWebRTC {
       if (this.localCamSender && this.pc) {
         try {
           this.pc.removeTrack(this.localCamSender);
-        } catch {
-          // ignore if already removed
-        }
+        } catch {}
         this.localCamSender = null;
         await this.renegotiateLocalOffer();
       }
@@ -1413,14 +1294,8 @@ export class TailAssistWebRTC {
     }
   }
 
-  /**
-   * Captures the preferred camera (falling back gracefully to the OS default
-   * if the saved hardware device was unplugged).
-   */
   private async captureCamTrack(explicitDeviceId?: string): Promise<MediaStreamTrack> {
     const deviceId = (explicitDeviceId ?? loadPreferredDevices().camDeviceId).trim();
-    // Ask for the camera's own best mode (up to 1080p30) instead of 360p; a
-    // device that cannot start there steps down on its own.
     let captured: MediaStream;
     try {
       captured = await captureCameraWithFallback(
@@ -1442,12 +1317,6 @@ export class TailAssistWebRTC {
     return track;
   }
 
-  /**
-   * Captures the microphone, routing it through the in-browser AI noise
-   * suppressor when one is enabled and supported. Any pipeline failure falls
-   * back to a plain capture so a WASM/AudioWorklet problem can never stop a
-   * call from starting.
-   */
   private async captureMicTrack(explicitDeviceId?: string): Promise<MediaStreamTrack> {
     const mode = loadNoiseSuppressionMode();
     const deviceId = (explicitDeviceId ?? loadPreferredDevices().micDeviceId).trim();
@@ -1458,7 +1327,6 @@ export class TailAssistWebRTC {
         const created = new MicNoiseSuppressionPipeline({
           onOverload: () => {
             if (this.micPipeline !== created) return;
-            // Auto-fallback to Balanced (RNNoise) on CPU overload without dropping the call.
             saveNoiseSuppressionMode('rnnoise');
             void created.setMode('rnnoise').then(() => {
               if (this.micPipeline !== created) return;
@@ -1507,10 +1375,6 @@ export class TailAssistWebRTC {
     return track;
   }
 
-  /**
-   * Switches the active Meet microphone hardware device live without dropping
-   * the call or triggering WebRTC renegotiation (`replaceTrack`).
-   */
   async setMicDevice(deviceId: string): Promise<void> {
     savePreferredDevice('mic', deviceId);
     if (!this.meetLocal.micOn || !this.localMicSender) {
@@ -1552,10 +1416,6 @@ export class TailAssistWebRTC {
     }
   }
 
-  /**
-   * Switches the active Meet camera hardware device live without renegotiation
-   * and immediately stops the previous camera track so the hardware LED turns off.
-   */
   async setCamDevice(deviceId: string): Promise<void> {
     savePreferredDevice('cam', deviceId);
     if (!this.meetLocal.camOn || !this.localCamSender) {
@@ -1565,7 +1425,6 @@ export class TailAssistWebRTC {
       const oldTracks = this.localMeetStream?.getVideoTracks() ?? [];
       const nextTrack = await this.captureCamTrack(deviceId);
       await this.localCamSender.replaceTrack(nextTrack);
-      // The new camera may capture at a different size.
       await this.applyCameraSendPlan(this.localCamSender, true);
 
       for (const t of oldTracks) {
@@ -1592,20 +1451,14 @@ export class TailAssistWebRTC {
     }
   }
 
-  /** The noise-suppression mode the next mic capture will use. */
   getNoiseSuppressionMode(): NoiseSuppressionMode {
     return this.micPipeline?.getMode() ?? loadNoiseSuppressionMode();
   }
 
-  /** Whether the live mic pipeline can still switch modes in place. */
   isNoiseSuppressionActive(): boolean {
     return this.micPipeline !== null;
   }
 
-  /**
-   * Persists the mode and, when a call is live, rebuilds the audio graph in
-   * place — the outgoing track is unchanged, so no renegotiation is needed.
-   */
   async setNoiseSuppressionMode(mode: NoiseSuppressionMode): Promise<NoiseSuppressionMode> {
     saveNoiseSuppressionMode(mode);
     if (!this.micPipeline) {
@@ -1622,9 +1475,6 @@ export class TailAssistWebRTC {
     }
   }
 
-  /**
-   * Stops local Meet microphone and camera tracks and removes their RTP senders.
-   */
   async leaveMeetMedia(): Promise<void> {
     let removed = false;
     if (this.micPipeline) {
@@ -1643,18 +1493,14 @@ export class TailAssistWebRTC {
         try {
           this.pc.removeTrack(this.localMicSender);
           removed = true;
-        } catch {
-          // ignore
-        }
+        } catch {}
         this.localMicSender = null;
       }
       if (this.localCamSender) {
         try {
           this.pc.removeTrack(this.localCamSender);
           removed = true;
-        } catch {
-          // ignore
-        }
+        } catch {}
         this.localCamSender = null;
       }
     }
@@ -1714,15 +1560,12 @@ export class TailAssistWebRTC {
     });
   }
 
-  /** Closes the PeerConnection and DataChannels without touching signaling or Meet state. */
   private closeTransport(): void {
     this.abortActiveFileDataTransfers();
     for (const ch of this.channels.values()) {
       try {
         ch.close();
-      } catch {
-        // ignore close errors
-      }
+      } catch {}
     }
     this.channels.clear();
 
@@ -1740,11 +1583,6 @@ export class TailAssistWebRTC {
     this.localCamSender = null;
   }
 
-  /**
-   * Schedules a bounded rebuild of the PeerConnection. Only one rebuild is ever
-   * pending, and the whole episode is capped so a host that never comes back
-   * stops costing battery.
-   */
   private schedulePeerRebuild(delayMs: number): void {
     if (this.disposed || this.rebuildTimer !== null) return;
     const now = Date.now();
@@ -1783,8 +1621,6 @@ export class TailAssistWebRTC {
     if (this.disposed) return;
     if (this.pc?.connectionState === 'connected') return;
 
-    // Preserve local Meet tracks so a transport rebuild never silently drops
-    // the user out of an active voice/video call.
     const micTrack = this.localMeetStream?.getAudioTracks()[0] ?? null;
     const camTrack = this.localMeetStream?.getVideoTracks()[0] ?? null;
 
@@ -1804,7 +1640,6 @@ export class TailAssistWebRTC {
     });
 
     if (this.snap.wsState !== 'connected') {
-      // Signaling is still down; its reconnect handler drives a fresh negotiation.
       return;
     }
     this.pendingLocalTracks = { mic: micTrack, cam: camTrack };
@@ -1813,6 +1648,17 @@ export class TailAssistWebRTC {
     } finally {
       this.pendingLocalTracks = null;
     }
+  }
+
+  private applyPlayoutDelayHint(receiver: RTCRtpReceiver, hintSec: number): void {
+    const rx = receiver as RTCRtpReceiver & {
+      playoutDelayHint?: number;
+      jitterBufferTarget?: number;
+    };
+    try {
+      if ('playoutDelayHint' in rx) rx.playoutDelayHint = hintSec;
+      if ('jitterBufferTarget' in rx) rx.jitterBufferTarget = Math.round(hintSec * 1000);
+    } catch {}
   }
 
   private async startPeerNegotiation(): Promise<void> {
@@ -1828,7 +1674,6 @@ export class TailAssistWebRTC {
       this.remoteDescSet = false;
       this.pendingICE = [];
 
-      // Request host screen video + audio tracks (recvonly) unless running Meet-only.
       if (this.opts.recvScreen !== false) {
         const videoTransceiver = pc.addTransceiver('video', { direction: 'recvonly' });
         if (
@@ -1842,15 +1687,11 @@ export class TailAssistWebRTC {
               const prefs = loadRemoteControlPrefs();
               videoTransceiver.setCodecPreferences(rankReceiveVideoCodecs(caps.codecs, prefs));
             }
-          } catch {
-            // Browser rejected custom codec preference list; continue with defaults.
-          }
+          } catch {}
         }
         pc.addTransceiver('audio', { direction: 'recvonly' });
       }
 
-      // A transport rebuild re-publishes the caller's existing Meet tracks so the
-      // rebuild is invisible to everyone already in the call.
       const reattach = this.pendingLocalTracks;
       if (reattach && this.localMeetStream) {
         if (reattach.mic) {
@@ -1875,25 +1716,12 @@ export class TailAssistWebRTC {
       }
 
       pc.ontrack = (event) => {
+        const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
         const streamId = event.streams[0]?.id ?? '';
         const screenPeerId = parseScreenStreamPeerId(streamId);
         if (screenPeerId) {
           if (event.track.kind === 'video' && event.receiver) {
-            // Chromium shows screen frames as soon as they decode. WebKit keeps a
-            // small floor: at 0 ms it discards multi-packet H.264 frames.
-            const rx = event.receiver as RTCRtpReceiver & {
-              playoutDelayHint?: number;
-              jitterBufferTarget?: number;
-            };
-            const hintSec = screenPlayoutDelaySec(
-              typeof navigator !== 'undefined' ? navigator.userAgent : '',
-            );
-            try {
-              if ('playoutDelayHint' in rx) rx.playoutDelayHint = hintSec;
-              if ('jitterBufferTarget' in rx) rx.jitterBufferTarget = Math.round(hintSec * 1000);
-            } catch {
-              // Ignore browser-specific receiver hint restrictions.
-            }
+            this.applyPlayoutDelayHint(event.receiver, screenPlayoutDelaySec(ua));
           }
           const prevStream = this.peerScreenStreams.get(screenPeerId);
           const keptTracks = (prevStream?.getTracks() ?? []).filter(
@@ -1924,27 +1752,13 @@ export class TailAssistWebRTC {
         const meetPeerId = parseMeetStreamPeerId(streamId);
         if (meetPeerId) {
           if (event.track.kind === 'video' && event.receiver) {
-            const rx = event.receiver as RTCRtpReceiver & {
-              playoutDelayHint?: number;
-              jitterBufferTarget?: number;
-            };
-            const hintSec = recommendedPlayoutDelaySec(
-              typeof navigator !== 'undefined' ? navigator.userAgent : '',
-            );
-            try {
-              if ('playoutDelayHint' in rx) rx.playoutDelayHint = hintSec;
-              if ('jitterBufferTarget' in rx) rx.jitterBufferTarget = Math.round(hintSec * 1000);
-            } catch {
-              // Ignore browser-specific receiver hint restrictions.
-            }
+            this.applyPlayoutDelayHint(event.receiver, recommendedPlayoutDelaySec(ua));
           }
           const prevStream = this.meetStreams.get(meetPeerId);
-          // Replace any stale ended/muted track of the same kind on re-enable
-          // and allocate a fresh MediaStream reference so React <audio>/<video>
-          // elements re-bind and resume playback cleanly (critical on WKWebView/Safari).
           const keptTracks = (prevStream?.getTracks() ?? []).filter(
             (existing) => existing.kind !== event.track.kind && existing.readyState === 'live',
           );
+          // Mutating tracks on an attached MediaStream can stall playback on re-enable, so allocate a fresh MediaStream.
           const peerStream = new MediaStream([...keptTracks, event.track]);
           this.meetStreams.set(meetPeerId, peerStream);
           const cleanupTrack = () => {
@@ -1968,21 +1782,7 @@ export class TailAssistWebRTC {
         }
 
         if (event.track.kind === 'video' && event.receiver) {
-          // Chromium shows screen frames as soon as they decode. WebKit keeps a
-          // small floor: at 0 ms it discards multi-packet H.264 frames.
-          const rx = event.receiver as RTCRtpReceiver & {
-            playoutDelayHint?: number;
-            jitterBufferTarget?: number;
-          };
-          const hintSec = screenPlayoutDelaySec(
-            typeof navigator !== 'undefined' ? navigator.userAgent : '',
-          );
-          try {
-            if ('playoutDelayHint' in rx) rx.playoutDelayHint = hintSec;
-            if ('jitterBufferTarget' in rx) rx.jitterBufferTarget = Math.round(hintSec * 1000);
-          } catch {
-            // Ignore browser-specific receiver hint restrictions.
-          }
+          this.applyPlayoutDelayHint(event.receiver, screenPlayoutDelaySec(ua));
         }
         if (!this.remoteStream) {
           this.remoteStream = event.streams[0] ?? new MediaStream();
@@ -2024,8 +1824,6 @@ export class TailAssistWebRTC {
         }
         this.update({ connectionState: pc.connectionState });
         if (pc.connectionState === 'disconnected') {
-          // 'disconnected' is often a transient Wi-Fi/tunnel blip that ICE heals
-          // on its own, so give it a grace period before tearing the transport down.
           this.schedulePeerRebuild(PEER_DISCONNECTED_GRACE_MS);
         }
       };
@@ -2042,7 +1840,6 @@ export class TailAssistWebRTC {
         this.update({ iceState: pc.iceConnectionState });
       };
 
-      // Open the canonical SCTP DataChannels (control, input, clipboard, chat, files, filedata).
       for (const label of DATA_CHANNEL_LABELS) {
         const init: RTCDataChannelInit =
           label === 'input' ? { ordered: false, maxRetransmits: 0 } : { ordered: true };
@@ -2057,8 +1854,6 @@ export class TailAssistWebRTC {
         this.channels.set(label, dc);
 
         if (label === 'input') {
-          // Wake the sender as soon as the unordered queue drains below the low
-          // water mark so a coalesced pointer move is never stranded.
           dc.bufferedAmountLowThreshold = INPUT_LOW_WATER_BYTES;
           dc.onbufferedamountlow = () => {
             if (dc.readyState !== 'open' || dc.bufferedAmount >= INPUT_BACKPRESSURE_BYTES) return;
@@ -2098,34 +1893,26 @@ export class TailAssistWebRTC {
               if (msg.kind === 'peer_input' && msg.sender_id && msg.input) {
                 this.opts.onPeerInput?.(msg.sender_id, msg.input, msg.sender_name);
               }
-            } catch {
-              // ignore malformed peer input payload
-            }
+            } catch {}
           } else if (label === 'control') {
             this.handleControlMessage(text);
           } else if (label === 'chat') {
             try {
               const msg = JSON.parse(text) as ChatMessage;
               this.opts.onChatMessage?.(msg);
-            } catch {
-              // ignore malformed chat payload
-            }
+            } catch {}
           } else if (label === 'clipboard') {
             try {
               const ev = JSON.parse(text) as ClipboardEvent;
               this.opts.onClipboardEvent?.(ev);
-            } catch {
-              // ignore malformed clipboard payload
-            }
+            } catch {}
           } else if (label === 'files') {
             try {
               const tr = JSON.parse(text) as TransferRecord;
               if (tr?.id) {
                 this.opts.onFileTransfer?.(tr);
               }
-            } catch {
-              // ignore malformed transfer payload
-            }
+            } catch {}
           }
         };
       }
@@ -2170,7 +1957,6 @@ export class TailAssistWebRTC {
         this.sigChain = this.sigChain
           .then(async () => {
             if (!this.pc) return;
-            // Polite peer rollback if a local renegotiation collided with host offer.
             if (this.pc.signalingState !== 'stable') {
               await this.pc.setLocalDescription({ type: 'rollback' });
             }
@@ -2225,9 +2011,7 @@ export class TailAssistWebRTC {
             }
             this.pendingICE = [];
           })
-          .catch(() => {
-            // ignore stale answer after rollback
-          });
+          .catch(() => {});
         return;
       }
 
@@ -2389,8 +2173,6 @@ export class TailAssistWebRTC {
       const msg = JSON.parse(raw) as ControlMessage;
       switch (msg.kind) {
         case 'locked_pointer_moved':
-          // Only the host sends this private receipt. It carries no coordinates
-          // and cannot grant control or change which input events are allowed.
           if (
             !this.canShowLockedPointerReceipt() ||
             Object.keys(msg).some((key) => key !== 'kind' && key !== 'sent_at')
@@ -2400,7 +2182,7 @@ export class TailAssistWebRTC {
           this.lockedPointerTimer = window.setTimeout(() => {
             this.lockedPointerTimer = null;
             this.update({ recentLockedPointerMove: false });
-          }, 4000);
+          }, LOCKED_POINTER_RECEIPT_TTL_MS);
           if (!this.snap.recentLockedPointerMove) this.update({ recentLockedPointerMove: true });
           break;
         case 'permission_update':
@@ -2435,7 +2217,6 @@ export class TailAssistWebRTC {
         case 'quality_stats':
           this.update({
             hostStats: msg.stats ?? null,
-            // The host's report is the truth about the preset in force.
             qualityOverride: msg.stats?.quality_override || this.snap.qualityOverride,
             activeCodec: msg.stats?.active_codec || this.snap.activeCodec,
             activeHDR:
@@ -2537,17 +2318,13 @@ export class TailAssistWebRTC {
           this.triggerRoomClosed(msg.reason || 'Host ended the meeting');
           break;
       }
-    } catch {
-      // ignore malformed control message
-    }
+    } catch {}
   }
 
-  /** Requests the sharing host to show or hide its OS main cursor in the video stream. */
   setRemoteCursorVisible(show: boolean): boolean {
     return this.sendControl({ kind: 'cursor_visibility', show_cursor: show });
   }
 
-  /** Sends viewer stream quality, codec, native-4K, and 10-bit HDR preferences to the host. */
   sendStreamPreferences(prefs: RemoteControlPrefs): boolean {
     const caps = detectViewerVideoCapabilities();
     return this.sendControl({
@@ -2648,9 +2425,7 @@ export class TailAssistWebRTC {
         ...(videoFps ? { videoFps } : {}),
         ...(rxCodec ? { activeCodec: rxCodec, activeHDR: rxCodec === 'h265_hdr' } : {}),
       });
-    } catch {
-      // ignore transient getStats errors
-    }
+    } catch {}
   }
 
   private syncOpenChannels(): void {
@@ -2663,10 +2438,6 @@ export class TailAssistWebRTC {
     this.update({ openChannels: open });
   }
 
-  /**
-   * Configures a Meet webcam sender for smooth, low-latency 30fps cross-OS
-   * streaming between macOS WKWebView/Safari and Linux/Windows Chromium.
-   */
   private async configureCameraSender(pc: RTCPeerConnection, sender: RTCRtpSender): Promise<void> {
     try {
       const transceiver = pc.getTransceivers?.().find((tr) => tr.sender === sender);
@@ -2681,15 +2452,11 @@ export class TailAssistWebRTC {
           transceiver.setCodecPreferences(rankMeetCameraCodecs(caps.codecs));
         }
       }
-    } catch {
-      // Browser rejected custom camera codec preference list; continue with defaults.
-    }
+    } catch {}
     await this.applyCameraSendPlan(sender, true);
   }
 
   private receiveRoomState(state: RoomShareControlState) {
-    // Silent viewers receive video too. Their lack of published media must
-    // not make a large meeting look like a one-to-one call.
     this.roomPeerCount = state.members ? Math.max(0, state.members.length - 1) : null;
     this.opts.onRoomState?.(state);
     if (this.localCamSender) void this.applyCameraSendPlan(this.localCamSender, false);
@@ -2699,12 +2466,6 @@ export class TailAssistWebRTC {
     return Math.max(1, this.roomPeerCount ?? this.meetStreams.size);
   }
 
-  /**
-   * Sets the camera sender's ceilings from the captured size and the path to
-   * the host: the captured size on a good direct path, scaled down in the
-   * encoder on a relay or a lossy one. These are ceilings only; the browser's
-   * congestion control still picks the live bitrate under them.
-   */
   private async applyCameraSendPlan(sender: RTCRtpSender, force: boolean): Promise<void> {
     const track = sender.track;
     if (track?.kind !== 'video') return;
@@ -2743,8 +2504,6 @@ export class TailAssistWebRTC {
       await sender.setParameters(params);
       this.cameraPlan = plan;
     } catch {
-      // Ignore browsers that reject pre-negotiation setParameters; the next
-      // host report retries.
       this.cameraPlan = null;
       this.cameraSimulcast = null;
     }
@@ -2794,8 +2553,7 @@ export class TailAssistWebRTC {
       list.push({
         peerId,
         stream,
-        // Rely on track lifecycle + authoritative room_state.cam_on rather than
-        // transient track.muted jitter so brief packet gaps never unmount <video>.
+        // Remote MediaStreamTrack.muted flips transiently on brief RTP packet gaps, so gate on readyState and enabled.
         hasVideo: tracks.some((t) => t.kind === 'video' && t.enabled),
         hasAudio: tracks.some((t) => t.kind === 'audio' && t.enabled),
       });
@@ -2835,18 +2593,11 @@ export interface HostScreenShareState {
 export interface TailAssistHostSharerOptions {
   roomId: string;
   token: string;
-  /** Signaling publisher ID — defaults to p_host_share; pass p_share_<participantId> for joined browser guests. */
   publisherId?: string;
   onStateChange: (state: HostScreenShareState) => void;
   onLocalStream: (stream: MediaStream | null) => void;
 }
 
-/**
- * Publishes the host's real OS display/window via browser getDisplayMedia
- * (native Wayland ScreenCast portal, macOS ScreenCaptureKit, Windows DXGI)
- * straight into the local Go Pion host (p_host_share), which relays VP8/Opus
- * to every approved viewer in the room with zero CPU overhead.
- */
 export class TailAssistHostSharer {
   private readonly opts: TailAssistHostSharerOptions;
   private socket: SignalingSocket | null = null;
@@ -2858,9 +2609,7 @@ export class TailAssistHostSharer {
   private videoSender: RTCRtpSender | null = null;
   private sourceWidth = 0;
   private sourceHeight = 0;
-  /** The rung last asked of the encoder, whether applied or still pending. */
   private wantedRung = '';
-  /** Rung changes run one at a time, in the order the host sent them. */
   private rungQueue: Promise<void> = Promise.resolve();
 
   getPeerConnection(): RTCPeerConnection | null {
@@ -3001,8 +2750,6 @@ export class TailAssistHostSharer {
               }
             }
           }
-          // Start on a moderate rung. The host's ladder raises it (up to the
-          // captured size at 60 fps) once it has measured the viewers' paths.
           this.wantedRung = '';
           await this.applyQualityOverride(SCREEN_SHARE_INITIAL_RUNG, 'maintain-resolution');
         }
@@ -3080,10 +2827,6 @@ export class TailAssistHostSharer {
     }
   }
 
-  /**
-   * Applies an encoder rung chosen by the host's adaptive ladder. Advisory: a
-   * browser that rejects the parameters simply keeps its current encoding.
-   */
   private async applyQualityOverride(
     payload: QualityOverridePayload | undefined,
     degradationPreference?: RTCDegradationPreference,
@@ -3091,23 +2834,17 @@ export class TailAssistHostSharer {
     const sender = this.videoSender;
     if (!sender || !payload || typeof payload.bitrate_kbps !== 'number') return;
 
-    // The capture size can change mid-share (a resized window, a new display mode).
     const settings = sender.track?.getSettings?.();
     if (settings?.width && settings.height) {
       this.sourceWidth = settings.width;
       this.sourceHeight = settings.height;
     }
     const next = screenShareEncoding(payload, this.sourceWidth, this.sourceHeight);
-    // The host repeats the rung in force; only a change touches the encoder.
-    // Compare with the rung last asked for, not the one last applied: two
-    // changes can arrive while the first is still being applied, and the
-    // second must not be dropped as a repeat of the rung before it.
     const key = JSON.stringify(next);
     if (key === this.wantedRung) return;
     this.wantedRung = key;
 
     const apply = this.rungQueue.then(async () => {
-      // A newer rung arrived while this one waited; that one wins.
       if (key !== this.wantedRung) return;
       try {
         const params = sender.getParameters();
@@ -3118,8 +2855,6 @@ export class TailAssistHostSharer {
         if (degradationPreference) params.degradationPreference = degradationPreference;
         await sender.setParameters(params);
       } catch {
-        // Ignore browsers that reject mid-session parameter changes. The
-        // host repeats the rung in force, so its next copy tries again.
         if (key === this.wantedRung) this.wantedRung = '';
       }
     });

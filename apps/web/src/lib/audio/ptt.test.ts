@@ -6,8 +6,7 @@ describe('Meet Push-to-Talk (PTT) key guard & persistence', () => {
 
   afterEach(() => {
     if (origWindow === undefined) {
-      // @ts-expect-error test cleanup
-      delete globalThis.window;
+      Reflect.deleteProperty(globalThis, 'window');
     } else {
       globalThis.window = origWindow;
     }
@@ -50,7 +49,6 @@ describe('Meet Push-to-Talk (PTT) key guard & persistence', () => {
     expect(shouldHandlePttKey({ code: 'Space', key: ' ' }, 'down', activeCtx)).toBe(true);
     expect(shouldHandlePttKey({ code: 'Space', key: ' ' }, 'up', activeCtx)).toBe(true);
 
-    // Blocks auto-repeat, modifier chords, inputs, remote control, and disabled PTT.
     expect(shouldHandlePttKey({ code: 'Space', repeat: true }, 'down', activeCtx)).toBe(false);
     expect(shouldHandlePttKey({ code: 'Space', ctrlKey: true }, 'down', activeCtx)).toBe(false);
     expect(

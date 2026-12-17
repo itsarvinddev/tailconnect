@@ -20,8 +20,6 @@ const (
 	malloryLogin = "mallory@example.com"
 )
 
-// authzNode overrides identity resolution while reusing the LocalDevNode
-// transport methods.
 type authzNode struct {
 	*tailnet.LocalDevNode
 	status  tailnet.NodeStatus
@@ -188,15 +186,12 @@ func TestPeerHandlerAllowsTheNodesOwnTailnetAddress(t *testing.T) {
 	node.status.TailnetIPs = []string{"100.64.0.1", "fd7a:115c:a1e0::1"}
 	srv, _ := newAuthzServer(t, node)
 
-	// The host's own browser reaches the tailnet listener from the node's own
-	// address; WhoIs may not resolve that back to a peer identity.
 	for _, remote := range []string{"100.64.0.1:51234", "[fd7a:115c:a1e0::1]:51234"} {
 		if rec := call(srv, http.MethodGet, "/api/rooms", remote); rec.Code == http.StatusForbidden {
 			t.Fatalf("host access from own tailnet address %s was denied: %s", remote, rec.Body.String())
 		}
 	}
 
-	// A different address on the same tailnet is still just a peer.
 	if rec := call(srv, http.MethodGet, "/api/rooms", "100.64.0.2:51234"); rec.Code != http.StatusForbidden {
 		t.Fatalf("peer address = %d, want 403", rec.Code)
 	}
@@ -215,14 +210,12 @@ func TestPeerHandlerDeniesWhenIdentityCannotBeResolved(t *testing.T) {
 		t.Fatalf("WhoIs failure = %d, want 403", rec.Code)
 	}
 
-	// An empty login name must never be treated as a match.
 	blank := nodeReturning("")
 	blankSrv, _ := newAuthzServer(t, blank)
 	if rec := call(blankSrv, http.MethodGet, "/api/rooms", "100.64.0.9:44321"); rec.Code != http.StatusForbidden {
 		t.Fatalf("empty WhoIs login = %d, want 403", rec.Code)
 	}
 
-	// No node at all (should not happen in production) fails closed for peers.
 	nilSrv, _ := newAuthzServer(t, nil)
 	if rec := call(nilSrv, http.MethodGet, "/api/rooms", "100.64.0.9:44321"); rec.Code != http.StatusForbidden {
 		t.Fatalf("nil node = %d, want 403", rec.Code)
@@ -252,7 +245,6 @@ func TestPeerHandlerKeepsGuestRoutesReachable(t *testing.T) {
 		t.Fatalf("join was blocked as host-only: %s", rec.Body.String())
 	}
 
-	// Room-scoped collaboration routes stay reachable for peers.
 	if rec := call(srv, http.MethodGet, "/api/rooms/"+room.ID+"/chat", "100.64.0.9:44321"); rec.Code == http.StatusForbidden {
 		if code := errorCode(t, rec); code == "host_only" {
 			t.Fatal("room chat was blocked as host-only")

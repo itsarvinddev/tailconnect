@@ -64,8 +64,6 @@ export async function decodeClipboardEvent(event: ClipboardEvent): Promise<Clipb
   return { mimeType, data };
 }
 
-// Read only when the caller has focus or a user gesture; permission errors are
-// intentionally returned so the UI can retain its existing permission flow.
 export async function readBrowserClipboard(
   clipboard: Pick<Clipboard, 'read' | 'readText'> = navigator.clipboard,
 ): Promise<ClipboardPayload | null> {
@@ -107,10 +105,6 @@ const NAMED_HTML_ENTITIES: Record<string, string> = {
   apos: "'",
 };
 
-/**
- * Inert HTML-to-plain-text fallback used alongside `text/html` clipboard writes
- * so pasting into plain-text inputs or terminals works without touching the DOM.
- */
 function htmlToPlainText(html: string): string {
   const withoutHidden = html
     .replace(/<!--[\s\S]*?-->/g, '')
@@ -136,8 +130,6 @@ function htmlToPlainText(html: string): string {
     .trim();
 }
 
-// Rich content is installed as typed clipboard bytes, never inserted into the
-// page DOM. This keeps remote HTML inert inside the viewer.
 export async function writeBrowserClipboard(
   payload: ClipboardPayload,
   clipboard: Pick<Clipboard, 'write' | 'writeText'> = navigator.clipboard,

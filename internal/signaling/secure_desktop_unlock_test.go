@@ -67,11 +67,9 @@ func TestRemoteUnlockSwitchPersistsAuditsAndReports(t *testing.T) {
 	if err != nil || !strings.Contains(string(raw), `"remote_unlock_enabled":true`) {
 		t.Fatalf("not persisted: %s %v", raw, err)
 	}
-	// Windows does not report Unix permission bits.
 	if info, _ := os.Stat(filepath.Join(dir, remoteUnlockFile)); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("setting file mode %v", info.Mode())
 	}
-	// A restart restores the switch.
 	s2 := NewServer(ServerConfig{SettingsDir: dir})
 	defer s2.Close()
 	if !s2.inputGuard.RemoteUnlockEnabled() {
@@ -90,7 +88,6 @@ func TestRemoteUnlockSwitchPersistsAuditsAndReports(t *testing.T) {
 		t.Fatalf("audit records: %v", actions)
 	}
 
-	// Only the local admin may change it, and only on a protected (macOS) host.
 	remote := httptest.NewRequest(http.MethodPost, "http://localhost:7443/api/system/secure-desktop", strings.NewReader(`{"action":"unlock_on"}`))
 	remote.RemoteAddr = "203.0.113.2:3000"
 	remote.Header.Set("Content-Type", "application/json")
@@ -122,7 +119,6 @@ func TestRemoteUnlockLeaseModeAndGrantKinds(t *testing.T) {
 			t.Fatalf("%s: active=%v mode=%q", label, active, mode)
 		}
 	}
-	// Switch off: as today.
 	s.inputGuard.GrantOwnDevice(peer)
 	check("own device, switch off", false, "")
 	s.inputGuard.GrantDesktopOnly(peer)
@@ -130,7 +126,6 @@ func TestRemoteUnlockLeaseModeAndGrantKinds(t *testing.T) {
 	s.inputGuard.Grant(peer)
 	check("explicit, switch off", true, lockModePointer)
 
-	// Switch on: full lease for explicit and own-device peers only.
 	if err := s.setRemoteUnlock(true); err != nil {
 		t.Fatal(err)
 	}
@@ -139,8 +134,6 @@ func TestRemoteUnlockLeaseModeAndGrantKinds(t *testing.T) {
 	check("automatic, switch on", false, "")
 	s.inputGuard.GrantOwnDevice(peer)
 	check("own device, switch on", true, lockModeFull)
-	// An approval that did not come from the owner keeps its pointer lease
-	// with the switch off, but never opens the lock screen with it on.
 	s.inputGuard.GrantRemoteApproved(peer)
 	check("remote approval, switch on", false, "")
 	if s.inputGuard.CanUnlock(peer) || !s.inputGuard.CanInjectLocked(peer) {
@@ -149,7 +142,6 @@ func TestRemoteUnlockLeaseModeAndGrantKinds(t *testing.T) {
 	s.inputGuard.GrantOwnDevice(peer)
 	check("own device again", true, lockModeFull)
 
-	// Turning it off mid-session revokes the full lease at once.
 	revokes := f.revokes
 	if err := s.setRemoteUnlock(false); err != nil {
 		t.Fatal(err)
@@ -160,7 +152,6 @@ func TestRemoteUnlockLeaseModeAndGrantKinds(t *testing.T) {
 	if !s.inputGuard.CanInject(peer) {
 		t.Fatal("switch-off removed ordinary desktop control")
 	}
-	// An explicit peer falls back to a pointer lease right away.
 	s.inputGuard.Grant(peer)
 	if err := s.setRemoteUnlock(true); err != nil {
 		t.Fatal(err)
@@ -201,9 +192,6 @@ func TestTransportHandoffDropsLockedGrant(t *testing.T) {
 	}
 }
 
-// A guest approved with control on the waiting screen swaps sockets when the
-// session view opens. Without explicit locked control (Windows, Linux) that
-// swap must not take away what the owner just approved.
 func TestTransportHandoffKeepsApprovalWithoutExplicitLockedControl(t *testing.T) {
 	for _, replaceFirst := range []bool{true, false} {
 		s := NewServer(ServerConfig{})
@@ -240,7 +228,6 @@ func TestRemoteUnlockReconnectGraceAndPanicCut(t *testing.T) {
 	if active, mode := f.state(); !active || mode != lockModeFull {
 		t.Fatal("own device did not get a full lease")
 	}
-	// Reconnect grace: locked control does not survive; desktop control does.
 	if !s.inputGuard.DropLockedGrant(peer) {
 		t.Fatal("own-device grant not dropped")
 	}
@@ -248,7 +235,6 @@ func TestRemoteUnlockReconnectGraceAndPanicCut(t *testing.T) {
 	if active, _ := f.state(); active || s.inputGuard.CanInjectLocked(peer) || !s.inputGuard.CanInject(peer) {
 		t.Fatal("reconnect grace kept locked control or lost desktop control")
 	}
-	// Only a fresh verified admission restores it.
 	s.inputGuard.GrantOwnDevice(peer)
 	s.refreshSecureDesktopLease()
 	if err := s.PanicCut(context.Background()); err != nil {
@@ -298,8 +284,6 @@ func TestDirectAccessOwnDeviceOnlyFromVerifiedLogin(t *testing.T) {
 			if s.inputGuard.CanInjectLocked(id) != tc.ownDevice {
 				t.Fatalf("locked control = %v", !tc.ownDevice)
 			}
-			// With the switch on, an own device takes the full lease at
-			// admission, before capture readiness is probed.
 			if active, mode := f.state(); active != tc.ownDevice || (active && mode != lockModeFull) {
 				t.Fatalf("lease at admission: active=%v mode=%q", active, mode)
 			}
@@ -309,7 +293,6 @@ func TestDirectAccessOwnDeviceOnlyFromVerifiedLogin(t *testing.T) {
 			}
 		})
 	}
-	// Switch off: an own device is admitted exactly as today.
 	s, _ := newAuthzServer(t, nodeReturning(ownerLogin))
 	f := &protectedDesktopFixture{}
 	s.secureDesktop = f
@@ -327,8 +310,6 @@ func TestDirectAccessOwnDeviceOnlyFromVerifiedLogin(t *testing.T) {
 
 var _ tailnet.Node = (*authzNode)(nil)
 
-// Only the owner's own approval can authorize Remote unlock: at the host or
-// from the owner's login, not an extra configured administrator login.
 func TestExplicitApprovalUnlocksOnlyWhenTheOwnerApproves(t *testing.T) {
 	for _, tc := range []struct {
 		name, remote, login string
@@ -371,7 +352,6 @@ func TestExplicitApprovalUnlocksOnlyWhenTheOwnerApproves(t *testing.T) {
 	}
 }
 
-// The lock screen is shown only while every admitted participant may unlock.
 func TestLockScreenCaptureBlockedForOnlookers(t *testing.T) {
 	s := NewServer(ServerConfig{})
 	f := &protectedDesktopFixture{}
@@ -409,7 +389,6 @@ func TestLockScreenCaptureBlockedForOnlookers(t *testing.T) {
 	}
 }
 
-// orderedDesktopFixture records the order of lease and capture decisions.
 type orderedDesktopFixture struct {
 	protectedDesktopFixture
 	events []string
@@ -433,7 +412,6 @@ func (f *orderedDesktopFixture) blockLockedCapture(ctx context.Context, blocked 
 	f.protectedDesktopFixture.blockLockedCapture(ctx, blocked)
 }
 
-// Capture is decided before a lease opens it, and only after a revocation.
 func TestLeaseAndCaptureDecisionOrder(t *testing.T) {
 	s := NewServer(ServerConfig{})
 	f := &orderedDesktopFixture{}
@@ -460,8 +438,6 @@ func TestLeaseAndCaptureDecisionOrder(t *testing.T) {
 	}
 }
 
-// A host administrator who is not the owner, and the people in another
-// host's room this computer shares into, receive the same capture.
 func TestLockScreenCaptureBlockedForOtherWatchers(t *testing.T) {
 	s := NewServer(ServerConfig{})
 	f := &protectedDesktopFixture{}
@@ -504,9 +480,6 @@ func TestLockScreenCaptureBlockedForOtherWatchers(t *testing.T) {
 	}
 }
 
-// By the time an approval is answered, capture of the lock screen has been
-// decided for the new roster, without waiting for the periodic refresh. (The
-// order against the participant's own notification is not observable here.)
 func TestApprovalBlocksLockScreenCapture(t *testing.T) {
 	s, _ := newAuthzServer(t, nodeReturning(""))
 	f := &protectedDesktopFixture{}
@@ -534,7 +507,6 @@ func TestApprovalBlocksLockScreenCapture(t *testing.T) {
 	}
 }
 
-// A later grant must never elevate an impersonating transport.
 func TestAdministratorCannotStandInForUnlockParticipant(t *testing.T) {
 	for _, tc := range []struct {
 		name, login string
@@ -550,7 +522,6 @@ func TestAdministratorCannotStandInForUnlockParticipant(t *testing.T) {
 			s.secureDesktop = &protectedDesktopFixture{}
 			roomID, peer := approvedController(t, s)
 			if tc.ownDevice {
-				// The switch does not matter: it could be turned on later.
 				s.inputGuard.GrantOwnDevice(peer)
 			} else {
 				s.inputGuard.GrantDesktopOnly(peer)
@@ -565,8 +536,6 @@ func TestAdministratorCannotStandInForUnlockParticipant(t *testing.T) {
 	}
 }
 
-// A direct admission whose viewer never connects is removed, with its
-// control grant; one that connected is left alone.
 func TestAbandonedDirectAdmissionIsRemoved(t *testing.T) {
 	previous := unlockConnectGrace
 	unlockConnectGrace = 30 * time.Millisecond
@@ -585,7 +554,6 @@ func TestAbandonedDirectAdmissionIsRemoved(t *testing.T) {
 		}
 		return res
 	}
-	// The switch is off: the cleanup does not depend on Remote unlock.
 	s, _ := newAuthzServer(t, nodeReturning(ownerLogin))
 	s.secureDesktop = &protectedDesktopFixture{}
 	connected := admit(s)
@@ -612,7 +580,6 @@ func TestAbandonedDirectAdmissionIsRemoved(t *testing.T) {
 	}
 }
 
-// recoveringCapturer has a session whose stream is restarting.
 type recoveringCapturer struct{ keyframeCountingCapturer }
 
 func (*recoveringCapturer) HasSession() bool { return true }
@@ -620,8 +587,6 @@ func (*recoveringCapturer) Capabilities(context.Context) capture.CaptureCapabili
 	return capture.CaptureCapabilities{Backend: "test-recovering"}
 }
 
-// A second admission while the stream is recovering must not report the
-// host's share as stopped: that would revoke every controller in the room.
 func TestDirectAdmissionKeepsRecoveringShare(t *testing.T) {
 	s, _ := newAuthzServer(t, nodeReturning(ownerLogin))
 	s.secureDesktop = &protectedDesktopFixture{}

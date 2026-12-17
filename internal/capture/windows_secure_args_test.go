@@ -67,9 +67,6 @@ func TestNormalizeWindowsSecureDisplayID(t *testing.T) {
 	}
 }
 
-// Exercise the same probe and raw pipe as the Windows service. This test can
-// also run on Linux with FFmpeg for coverage without a Windows host. It never
-// starts the service or reads any desktop, microphone or clipboard data.
 func TestWindowsSecureSyntheticEncoder(t *testing.T) {
 	if os.Getenv("TAILASSIST_WIN_CAPTURE_SMOKE") == "" {
 		t.Skip("set TAILASSIST_WIN_CAPTURE_SMOKE=warp or hardware")
@@ -127,8 +124,6 @@ func TestWindowsSecureSyntheticEncoder(t *testing.T) {
 			if err != nil || len(gray) != frames {
 				t.Fatalf("decoded %d/%d frames: %v", len(gray), frames, err)
 			}
-			// Encoders differ on full versus limited range. The luma ramp
-			// must still advance on every frame without repeats or reordering.
 			for i := 1; i < len(gray); i++ {
 				if int(gray[i])-int(gray[i-1]) < 15 {
 					t.Fatalf("luminance ramp broken at frame %d: %v", i, gray)

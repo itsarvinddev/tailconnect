@@ -8,36 +8,21 @@ import (
 	"time"
 
 	"github.com/itsarvinddev/tailconnect/internal/directnet"
+	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/rtc"
 	"github.com/itsarvinddev/tailconnect/internal/tailcatp2p"
 )
 
-// hostParticipantID is the participant id the room manager assigns to the host
-// inside every room. Connecting to the signaling WebSocket with it grants the
-// ability to emit approval/permission authority events, so it is treated as a
-// host-only credential.
-const hostParticipantID = "p_host"
+const (
+	hostParticipantID = "p_host"
+	whoisTimeout      = 2 * time.Second
+	guestDenyPattern  = "/api/"
+)
 
-// whoisTimeout bounds identity resolution so a stalled WhoIs can never hang an
-// HTTP request or a WebSocket upgrade.
-const whoisTimeout = 2 * time.Second
+func isHostAuthorityPeerID(id string) bool {
+	return id == hostParticipantID || id == rtc.HostScreenPublisherID || id == rtc.HostMeetPeerID
+}
 
-// guestDenyPattern is the catch-all the guest mux registers for every /api/
-// path it does not expose. A request matching it is host-only.
-const guestDenyPattern = "/api/"
-
-// isHostRequest reports whether r may exercise host-only routes, and returns
-// the actor id to record in the audit trail.
-//
-// A caller is the host when either:
-//
-//  1. it connects over loopback — the local Host Dashboard, the desktop shell,
-//     and the host's own browser screen publisher all live on the host machine;
-//  2. it connects from one of the embedded node's own tailnet addresses;
-//  3. its Tailscale identity (resolved with WhoIs) matches the embedded node's
-//     own login or one of the logins configured through HostLogins.
-//
-// Everything else — other tailnet peers, and any public Funnel caller, whose
-// WhoIs lookup fails — is not the host and must stay on guest-safe routes.
 func (s *Server) isHostRequest(r *http.Request) (bool, string) {
 	if directnet.IsDirectRequest(r) {
 		return directnet.Authenticated(r), "host@direct-network"
@@ -61,9 +46,7 @@ func (s *Server) isHostRequest(r *http.Request) (bool, string) {
 		return false, host
 	}
 
-	// The host's own browser reaches the tailnet listener through its own
-	// tailnet address (MagicDNS URL, loopback proxy), which WhoIs may not
-	// resolve back to a peer — accept the node's own addresses directly.
+	// Tailscale WhoIs may not resolve requests arriving from the node's own tailnet IP back to a peer identity, so accept the node's own tailnet addresses directly.
 	if ip != nil && s.isSelfTailnetIP(ip) {
 		return true, "host@self"
 	}
@@ -81,8 +64,6 @@ func (s *Server) isHostRequest(r *http.Request) (bool, string) {
 	return false, identity.LoginName
 }
 
-// isSelfTailnetIP reports whether ip is one of the embedded node's own tailnet
-// addresses.
 func (s *Server) isSelfTailnetIP(ip net.IP) bool {
 	for _, self := range s.node.Status().TailnetIPs {
 		if parsed := net.ParseIP(strings.TrimSpace(self)); parsed != nil && parsed.Equal(ip) {
@@ -92,9 +73,6 @@ func (s *Server) isSelfTailnetIP(ip net.IP) bool {
 	return false
 }
 
-// isSelfLogin reports whether login is the embedded node's own login. The
-// operator-configured allowlist does not count: Remote unlock is for the
-// owner's own account only.
 func (s *Server) isSelfLogin(login string) bool {
 	candidate := strings.ToLower(strings.TrimSpace(login))
 	if candidate == "" || s.node == nil {
@@ -104,10 +82,6 @@ func (s *Server) isSelfLogin(login string) bool {
 	return self != "" && candidate == self
 }
 
-// isOwnerRequest reports whether a host request comes from the owner at the
-// host itself or from a device signed in to the owner's own login. A Direct
-// Network or Tailcat administrator and an extra configured login are hosts,
-// but not the owner.
 func (s *Server) isOwnerRequest(r *http.Request) bool {
 	allowed, actor := s.isHostRequest(r)
 	if !allowed || directnet.IsDirectRequest(r) || tailcatp2p.IsTailcatRequest(r) {
@@ -119,8 +93,6 @@ func (s *Server) isOwnerRequest(r *http.Request) bool {
 	return actor == "host@self" || s.isSelfLogin(actor)
 }
 
-// Local host access alone does not authorize granting control. Remote
-// administrators retain their existing non-unlock approval policy.
 func (s *Server) inputApprover(w http.ResponseWriter, r *http.Request, grant bool) (owner, allowed bool) {
 	if !grant {
 		return false, true
@@ -132,9 +104,7 @@ func (s *Server) inputApprover(w http.ResponseWriter, r *http.Request, grant boo
 	return s.isOwnerRequest(r), true
 }
 
-// Observe any downgrade under the same roster lock as the change.
-// Release held input afterwards, outside the lock.
-func (s *Server) explicitControlChange(grant, owner bool, demoted *bool) func(string) {
+func (s *Server) applyExplicitControlUnderLock(grant, owner bool, demoted *bool) func(string) {
 	return func(id string) {
 		switch {
 		case !grant:
@@ -149,6 +119,45 @@ func (s *Server) explicitControlChange(grant, owner bool, demoted *bool) func(st
 	}
 }
 
+func (s *Server) approveParticipantWithControl(ctx context.Context, roomID string, req protocol.ApproveParticipantRequest, owner bool) (protocol.Participant, error) {
+	var demoted bool
+	participant, err := s.manager.approveParticipant(roomID, req, s.applyExplicitControlUnderLock(req.GrantInput, owner, &demoted))
+	if err != nil {
+		return protocol.Participant{}, err
+	}
+	if demoted {
+		s.releaseInjectorIfIdle(context.WithoutCancel(ctx))
+	}
+	return participant, nil
+}
+
+func (s *Server) setHostInputGrantWithControl(ctx context.Context, roomID, participantID string, grant, owner bool) (protocol.Participant, error) {
+	var demoted bool
+	participant, err := s.manager.setParticipantInputGrant(roomID, participantID, grant, s.applyExplicitControlUnderLock(grant, owner, &demoted))
+	if err != nil {
+		return protocol.Participant{}, err
+	}
+	if demoted {
+		s.releaseInjectorIfIdle(context.WithoutCancel(ctx))
+	}
+	return participant, nil
+}
+
+func (s *Server) revokeParticipantWithControl(ctx context.Context, roomID string, req protocol.RevokeParticipantRequest) (protocol.Participant, bool, error) {
+	var hadControl bool
+	participant, wasApproved, err := s.manager.revokeParticipant(roomID, req, func(id string) {
+		hadControl = s.inputGuard.CanInject(id)
+		s.inputGuard.Revoke(id)
+	})
+	if err != nil {
+		return protocol.Participant{}, false, err
+	}
+	if hadControl {
+		s.releaseInjectorIfIdle(context.WithoutCancel(ctx))
+	}
+	return participant, wasApproved, nil
+}
+
 func (s *Server) automaticControlChange(grant bool) func(string) {
 	if !grant {
 		return s.inputGuard.Revoke
@@ -156,8 +165,6 @@ func (s *Server) automaticControlChange(grant bool) func(string) {
 	return s.inputGuard.GrantDesktopOnly
 }
 
-// isAllowedHostLogin compares a WhoIs login against the node's own login and
-// the operator-configured allowlist, case-insensitively.
 func (s *Server) isAllowedHostLogin(login string) bool {
 	candidate := strings.ToLower(strings.TrimSpace(login))
 	if candidate == "" {
@@ -174,13 +181,11 @@ func (s *Server) isAllowedHostLogin(login string) bool {
 	return false
 }
 
-// PeerHandler wraps the full host mux for listeners that peers can reach
-// (Private Tailnet ListenTLS, the direct-IP :80 fallback, and any non-loopback
-// dashboard bind).
-//
-// Callers that cannot prove host identity get the guest-safe route set — the
-// same surface public Funnel exposes — and a 403 for everything else, so
-// network reachability never implies host control.
+func (s *Server) isGuestSafeRoute(r *http.Request) bool {
+	_, pattern := s.guestMux.Handler(r)
+	return pattern != "" && pattern != guestDenyPattern
+}
+
 func (s *Server) PeerHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -199,14 +204,13 @@ func (s *Server) PeerHandler(next http.Handler) http.Handler {
 			return
 		}
 
-		if _, pattern := s.guestMux.Handler(r); pattern != "" && pattern != guestDenyPattern {
+		if s.isGuestSafeRoute(r) {
 			s.guestMux.ServeHTTP(w, r)
 			return
 		}
 
 		s.recordAudit(r.Context(), "", actor, "host_access_denied", map[string]any{
 			"method": r.Method,
-			// Path only: the query string carries room tokens and PINs.
 			"path":   r.URL.Path,
 			"remote": remoteHost(r.RemoteAddr),
 		})
@@ -215,9 +219,6 @@ func (s *Server) PeerHandler(next http.Handler) http.Handler {
 	})
 }
 
-// requireHostIdentity rejects host-credential WebSocket connections that do not
-// come from the host itself. It writes the 403 response and returns false when
-// the caller is not authorized.
 func (s *Server) requireHostIdentity(w http.ResponseWriter, r *http.Request, participantID string) bool {
 	allowed, actor := s.isHostRequest(r)
 	if allowed {
@@ -240,8 +241,6 @@ func remoteHost(remoteAddr string) string {
 	return host
 }
 
-// isLoopbackHostHeader reports whether an HTTP Host header names a loopback
-// address or localhost (blocking DNS-rebinding domains pointed at 127.0.0.1).
 func isLoopbackHostHeader(hostHeader string) bool {
 	host := strings.TrimSpace(hostHeader)
 	if host == "" {
@@ -259,9 +258,6 @@ func isLoopbackHostHeader(hostHeader string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// rejectCrossOriginStateChange blocks cross-origin browser CSRF on state-changing
-// API requests (e.g., no-cors text/plain POSTs from untrusted webpages).
-// Requests without Origin/Sec-Fetch-Site headers (CLI, Go clients, curl) pass.
 func rejectCrossOriginStateChange(w http.ResponseWriter, r *http.Request) bool {
 	if !isStateChangingMethod(r.Method) {
 		return true

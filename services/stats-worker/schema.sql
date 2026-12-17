@@ -1,13 +1,7 @@
--- TailConnect Proof-of-Work Telemetry & Public Stats D1 Schema
---
--- Privacy invariant: NO column in this database stores IP addresses, emails,
--- Tailscale logins, tailnet names, hostnames, room tokens, geo data, or
--- exact event timestamps.
-
 CREATE TABLE IF NOT EXISTS active_installs (
-  day TEXT NOT NULL,           -- UTC calendar date: YYYY-MM-DD
-  month TEXT NOT NULL,         -- UTC month bucket: YYYY-MM
-  install_hash TEXT NOT NULL,  -- 64-char hex SHA-256(local_seed + ":" + YYYY-MM)
+  day TEXT NOT NULL,
+  month TEXT NOT NULL,
+  install_hash TEXT NOT NULL,
   os TEXT NOT NULL CHECK (os IN ('darwin', 'windows', 'linux')),
   arch TEXT NOT NULL CHECK (arch IN ('amd64', 'arm64', '386', 'arm')),
   app_version TEXT NOT NULL,
@@ -21,8 +15,8 @@ CREATE INDEX IF NOT EXISTS idx_active_installs_day_os
   ON active_installs (day, os);
 
 CREATE TABLE IF NOT EXISTS counters (
-  day TEXT NOT NULL,           -- UTC calendar date: YYYY-MM-DD
-  metric TEXT NOT NULL,        -- closed enum metric key (e.g. session:conn:p2p_direct)
+  day TEXT NOT NULL,
+  metric TEXT NOT NULL,
   count INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (day, metric)
 );

@@ -11,7 +11,9 @@ describe('SharedSpeakingMonitor singleton AudioContext lifecycle', () => {
   test('shares ONE AudioContext across multiple streams and closes it when last unsubscribes', () => {
     let createdCount = 0;
     let closedCount = 0;
-    let currentAmplitude = 128; // silence
+    const SILENCE_PCM = 128;
+    const LOUD_PCM = 200;
+    let currentAmplitude = SILENCE_PCM;
 
     class FakeAudioContext {
       constructor() {
@@ -52,22 +54,18 @@ describe('SharedSpeakingMonitor singleton AudioContext lifecycle', () => {
     const unsub1b = monitor.subscribe(s1, () => {});
     const unsub2 = monitor.subscribe(s2, (v) => events2.push(v));
 
-    // O(1) AudioContext across 3 subscribers / 2 distinct streams!
     expect(createdCount).toBe(1);
     expect(monitor.activeStreamCount).toBe(2);
     expect(monitor.hasAudioContext).toBe(true);
 
-    // Silence -> speaking transition fires once.
-    currentAmplitude = 200; // RMS ≈ 0.56 > 0.035
+    currentAmplitude = LOUD_PCM;
     monitor.sampleOnce();
     expect(events1).toEqual([false, true]);
     expect(events2).toEqual([false, true]);
 
-    // Steady speaking does not spam redundant callbacks.
     monitor.sampleOnce();
     expect(events1).toEqual([false, true]);
 
-    // Unsubscribing keeps AudioContext alive until final listener leaves.
     unsub1a();
     expect(monitor.activeStreamCount).toBe(2);
     unsub1b();

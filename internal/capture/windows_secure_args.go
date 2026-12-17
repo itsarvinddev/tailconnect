@@ -13,9 +13,7 @@ func normalizeWindowsSecureDisplayID(displayID string) string {
 	return displayID
 }
 
-// The service sends complete BGRA frames. FFmpeg's nobuffer input flag
-// discards the first frame while probing rawvideo, even on a one-frame pipe.
-// Share the encoder settings but keep device capture options off this path.
+// FFmpeg -fflags nobuffer discards the first frame while probing a rawvideo pipe, so omit it for complete BGRA frames.
 func buildWindowsSecureArgs(spec windowsCaptureArgSpec, width, height int) []string {
 	if spec.FPS <= 0 || spec.FPS > 30 {
 		spec.FPS = 30

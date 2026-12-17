@@ -23,11 +23,9 @@ export interface UseChatComposerOptions {
   onUploadFiles: (files: File[]) => Promise<void>;
 }
 
-/**
- * Manages the multi-line chat composer state (draft text, pending file/image
- * attachments, clipboard image/long-text auto-conversion, textarea auto-resize,
- * and message+attachment submission). Persists draft state across inspector tab switches.
- */
+const CHAT_INPUT_MIN_HEIGHT_PX = 36;
+const CHAT_INPUT_MAX_HEIGHT_PX = 128;
+
 export function useChatComposer({
   isHost,
   activeRoomId,
@@ -47,7 +45,6 @@ export function useChatComposer({
   const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
-  // Pending attachments for multi-line chat composer (via Attach button, clipboard paste, or drag-and-drop)
   const pendingAttachmentsRef = useRef<PendingChatAttachment[]>([]);
   pendingAttachmentsRef.current = pendingAttachments;
 
@@ -112,7 +109,6 @@ export function useChatComposer({
         return;
       }
 
-      // Auto-convert very long pasted text into a clean .md or .txt attachment (Slack/Discord/WhatsApp style)
       const pastedText = dt.getData('text/plain');
       if (pastedText) {
         const pasteCheck = shouldConvertLongPaste(pastedText);
@@ -140,11 +136,10 @@ export function useChatComposer({
     [addPendingFiles],
   );
 
-  // Auto-resize multi-line chat textarea cleanly up to 128px (5 lines) without overflowing the window.
   const resizeChatInput = useCallback((el: HTMLTextAreaElement | null) => {
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(128, Math.max(36, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(CHAT_INPUT_MAX_HEIGHT_PX, Math.max(CHAT_INPUT_MIN_HEIGHT_PX, el.scrollHeight))}px`;
   }, []);
 
   const keepConvertedPasteAsInlineText = useCallback(
@@ -163,7 +158,6 @@ export function useChatComposer({
     [removePendingAttachment, resizeChatInput],
   );
 
-  // Reliable bidirectional Chat + inline pasted/attached media submit
   const handleSendChat = useCallback(
     async (e?: React.FormEvent) => {
       e?.preventDefault();
@@ -190,7 +184,7 @@ export function useChatComposer({
           }
           setChatDraft('');
           if (chatInputRef.current) {
-            chatInputRef.current.style.height = '36px';
+            chatInputRef.current.style.height = `${CHAT_INPUT_MIN_HEIGHT_PX}px`;
           }
         }
 

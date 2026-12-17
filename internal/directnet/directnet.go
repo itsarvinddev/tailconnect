@@ -1,4 +1,3 @@
-// Package directnet exposes an opt-in TLS listener for LAN and arbitrary VPNs.
 package directnet
 
 import (
@@ -46,7 +45,6 @@ const (
 	maxTrackedRateIPs  = 1024
 )
 
-// ErrInvalidPassphrase is returned when a passphrase fails length or content validation.
 var ErrInvalidPassphrase = errors.New("passphrase must be 4 to 128 characters and not whitespace-only")
 
 type authKey struct{}
@@ -97,8 +95,7 @@ type Manager struct {
 	passSalt        []byte
 	passHash        []byte
 	passIter        int
-	connMu          sync.Mutex
-	connections     map[net.Conn]struct{}
+	conns           connTracker
 	unlockMu        sync.Mutex
 	unlockAttempts  map[string][]time.Time
 }
@@ -108,7 +105,7 @@ func New(dir string, handler http.Handler) *Manager {
 		dir:             dir,
 		handler:         handler,
 		revokeOnDisable: true,
-		connections:     make(map[net.Conn]struct{}),
+		conns:           newConnTracker(),
 		unlockAttempts:  make(map[string][]time.Time),
 	}
 	if secret, err := randomHex(32); err == nil {
@@ -158,7 +155,7 @@ func (m *Manager) Start(addr string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	ln := tls.NewListener(&trackingListener{Listener: raw, manager: m}, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
+	ln := tls.NewListener(m.conns.wrapListener(raw), &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
 	digest := sha256.Sum256(cert.Certificate[0])
 	m.epoch.Add(1)
 	m.token, m.fingerprint = token, hex.EncodeToString(digest[:])
@@ -190,7 +187,7 @@ func (m *Manager) Close() error {
 		return nil
 	}
 	err := srv.Close()
-	m.closeAllConnections()
+	m.conns.closeAll()
 	return err
 }
 
@@ -235,9 +232,18 @@ func (m *Manager) statusLocked() Status {
 	return out
 }
 
-// protect exchanges a share-link secret for an HttpOnly session cookie (or
-// redirects to the passphrase unlock form when a passphrase is set) and removes
-// the secret from the address bar before loading any assets.
+func isDirectLinkTokenExchange(r *http.Request) (string, bool) {
+	if r.Method != http.MethodGet || r.URL.Path != "/" {
+		return "", false
+	}
+	q := r.URL.Query()
+	if q.Get("room") != "" {
+		return "", false
+	}
+	token := q.Get("token")
+	return token, token != ""
+}
+
 func (m *Manager) protect(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Referrer-Policy", "same-origin")
@@ -273,9 +279,7 @@ func (m *Manager) protect(next http.Handler) http.Handler {
 		}
 		expectedPreAuth := preAuthCookieValue(token, sessionSecret)
 
-		// Only treat /?token=... as the Direct Network link token when ?room= is absent;
-		// room invite URLs use /?room=<id>&token=<room_token> over an already-authenticated session.
-		if supplied := r.URL.Query().Get("token"); supplied != "" && r.URL.Query().Get("room") == "" && r.URL.Path == "/" && r.Method == http.MethodGet {
+		if supplied, ok := isDirectLinkTokenExchange(r); ok {
 			w.Header().Set("Referrer-Policy", "no-referrer")
 			if !validToken(supplied) {
 				http.Error(w, "invalid access token", http.StatusUnauthorized)
@@ -709,18 +713,71 @@ func loadCertificate(dir string) (tls.Certificate, error) {
 	return tls.LoadX509KeyPair(certPath, keyPath)
 }
 
-// Track the underlying sockets so disabling the listener also disconnects
-// hijacked WebSockets, which http.Server.Close does not close itself.
+// http.Server.Close does not close hijacked connections such as WebSockets, so accepted sockets are tracked independently.
+type connTracker struct {
+	mu        sync.Mutex
+	conns     map[net.Conn]struct{}
+	listeners map[*trackingListener]struct{}
+}
+
+func newConnTracker() connTracker {
+	return connTracker{
+		conns:     make(map[net.Conn]struct{}),
+		listeners: make(map[*trackingListener]struct{}),
+	}
+}
+
+func (t *connTracker) wrapListener(raw net.Listener) net.Listener {
+	l := &trackingListener{Listener: raw, tracker: t}
+	t.mu.Lock()
+	t.listeners[l] = struct{}{}
+	t.mu.Unlock()
+	return l
+}
+
+func (t *connTracker) closeListener(l *trackingListener) {
+	t.mu.Lock()
+	delete(t.listeners, l)
+	t.mu.Unlock()
+}
+
+func (t *connTracker) acceptConn(l *trackingListener, raw net.Conn) (net.Conn, bool) {
+	tc := &trackingConn{Conn: raw, tracker: t}
+	t.mu.Lock()
+	if _, open := t.listeners[l]; !open {
+		t.mu.Unlock()
+		return nil, false
+	}
+	t.conns[tc] = struct{}{}
+	t.mu.Unlock()
+	return tc, true
+}
+
+func (t *connTracker) untrackConn(c net.Conn) {
+	t.mu.Lock()
+	delete(t.conns, c)
+	t.mu.Unlock()
+}
+
+func (t *connTracker) closeAll() {
+	t.mu.Lock()
+	conns := make([]net.Conn, 0, len(t.conns))
+	for c := range t.conns {
+		conns = append(conns, c)
+	}
+	t.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
 type trackingListener struct {
 	net.Listener
-	manager *Manager
-	closed  bool // protected by manager.connMu
+	tracker *connTracker
 }
 
 func (l *trackingListener) Close() error {
-	l.manager.connMu.Lock()
-	l.closed = true
-	l.manager.connMu.Unlock()
+	l.tracker.closeListener(l)
 	return l.Listener.Close()
 }
 
@@ -729,40 +786,22 @@ func (l *trackingListener) Accept() (net.Conn, error) {
 	if e != nil {
 		return nil, e
 	}
-	t := &trackingConn{Conn: c, manager: l.manager}
-	l.manager.connMu.Lock()
-	if l.closed {
-		l.manager.connMu.Unlock()
+	tc, ok := l.tracker.acceptConn(l, c)
+	if !ok {
 		_ = c.Close()
 		return nil, net.ErrClosed
 	}
-	l.manager.connections[t] = struct{}{}
-	l.manager.connMu.Unlock()
-	return t, nil
+	return tc, nil
 }
 
 type trackingConn struct {
 	net.Conn
-	manager *Manager
+	tracker *connTracker
 }
 
 func (c *trackingConn) Close() error {
-	c.manager.connMu.Lock()
-	delete(c.manager.connections, c)
-	c.manager.connMu.Unlock()
+	c.tracker.untrackConn(c)
 	return c.Conn.Close()
-}
-
-func (m *Manager) closeAllConnections() {
-	m.connMu.Lock()
-	conns := make([]net.Conn, 0, len(m.connections))
-	for c := range m.connections {
-		conns = append(conns, c)
-	}
-	m.connMu.Unlock()
-	for _, c := range conns {
-		_ = c.Close()
-	}
 }
 
 func (m *Manager) revokeSessionsLocked() (Status, error) {
@@ -775,20 +814,16 @@ func (m *Manager) revokeSessionsLocked() (Status, error) {
 	m.epoch.Add(1)
 	st := m.statusLocked()
 	m.mu.Unlock()
-	m.closeAllConnections()
+	m.conns.closeAll()
 	return st, nil
 }
 
-// RevokeSessions invalidates all active browser session cookies and closes all
-// active Direct Network TCP/WebSocket connections without changing the share-link token.
 func (m *Manager) RevokeSessions() (Status, error) {
 	m.lifecycle.Lock()
 	defer m.lifecycle.Unlock()
 	return m.revokeSessionsLocked()
 }
 
-// SetRevokeOnDisable updates whether disabling Direct Network rotates the
-// session secret so browsers must re-authenticate when it is re-enabled.
 func (m *Manager) SetRevokeOnDisable(revoke bool) (Status, error) {
 	m.lifecycle.Lock()
 	defer m.lifecycle.Unlock()
@@ -809,8 +844,6 @@ func (m *Manager) SetRevokeOnDisable(revoke bool) (Status, error) {
 	return st, nil
 }
 
-// SetPassphrase enables or rotates the optional Direct Network passphrase using
-// PBKDF2-HMAC-SHA256, persists it atomically (0600), and revokes active sessions.
 func (m *Manager) SetPassphrase(pass string) (Status, error) {
 	if strings.TrimSpace(pass) == "" {
 		return Status{}, ErrInvalidPassphrase
@@ -847,8 +880,6 @@ func (m *Manager) SetPassphrase(pass string) (Status, error) {
 	return m.revokeSessionsLocked()
 }
 
-// ClearPassphrase removes the optional Direct Network passphrase and revokes
-// active sessions so clients re-authenticate under the updated policy.
 func (m *Manager) ClearPassphrase() (Status, error) {
 	m.lifecycle.Lock()
 	defer m.lifecycle.Unlock()
@@ -869,7 +900,6 @@ func (m *Manager) ClearPassphrase() (Status, error) {
 	return m.revokeSessionsLocked()
 }
 
-// RotateToken revokes shared links, browser cookies and active WebSockets.
 func (m *Manager) RotateToken() (Status, error) {
 	m.lifecycle.Lock()
 	defer m.lifecycle.Unlock()
@@ -920,6 +950,6 @@ func (m *Manager) RotateToken() (Status, error) {
 	}
 	st := m.statusLocked()
 	m.mu.Unlock()
-	m.closeAllConnections()
+	m.conns.closeAll()
 	return st, nil
 }

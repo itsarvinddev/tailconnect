@@ -1,22 +1,4 @@
 #!/usr/bin/env bun
-/**
- * TailConnect Headless Chromium CDP Frame-Budget, Layout-Thrash & AudioContext Profiler
- *
- * Zero-dependency profiler (uses built-in Node/Bun HTTP, child_process, and
- * native WebSocket against Chrome DevTools Protocol). Verifies three live
- * production browser invariants against the built Vite bundle:
- *
- *   1. Initial bundle split budget: landing page loads < 420 KiB JS and does NOT
- *      eagerly fetch lazy SessionWorkspace / SettingsPanel chunks.
- *   2. 120 Hz synthetic pointermove burst over SessionWorkspace's live <video>
- *      stage: asserts CDP Performance.getMetrics() LayoutCount delta <= 5
- *      (proving ResizeObserver-cached DOMRect eliminates per-move forced layout)
- *      and bounded JS heap growth.
- *   3. 10 simultaneous Meet participant MediaStreams subscribed through the real
- *      compiled SharedSpeakingMonitor module across 5 mount/unmount cycles:
- *      asserts peak AudioContext count === 1, post-unmount active count === 0,
- *      and flat JS heap (zero AudioContext hardware-thread exhaustion or leak).
- */
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -132,7 +114,6 @@ function startLocalBenchServer(speakingMonitorJS) {
       res.end(body);
     };
 
-    // Synthetic speaking-monitor test harness page serving real compiled speakingMonitor.ts
     if (pathname === '/__bench/speaking-monitor.mjs') {
       res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
       res.end(speakingMonitorJS);
@@ -146,8 +127,6 @@ function startLocalBenchServer(speakingMonitorJS) {
 <script type="module">
 import { sharedSpeakingMonitor } from '/__bench/speaking-monitor.mjs';
 window.__runSpeakingBench = async (tileCount = 10, cycles = 5) => {
-  // Use one dedicated generator AudioContext (excluded from monitor counter via flag)
-  // to synthesize real MediaStreams for 10 simulated Meet participants.
   window.__ignoreNextAudioCtx = true;
   const genCtx = new AudioContext();
   const makeFakeRemoteStream = (freqHz) => {
@@ -206,7 +185,6 @@ window.__benchReady = true;
       return;
     }
 
-    // Mock TailConnect Agent REST API
     if (pathname === '/api/health') {
       return sendJSON({
         status: 'ok',
@@ -296,7 +274,6 @@ window.__benchReady = true;
       return sendJSON({});
     }
 
-    // Serve built production Vite bundle from internal/webui/dist
     let filePath = join(DIST_DIR, pathname === '/' ? 'index.html' : pathname);
     if (!existsSync(filePath) || statSync(filePath).isDirectory()) {
       filePath = join(DIST_DIR, 'index.html');
@@ -306,8 +283,6 @@ window.__benchReady = true;
     res.end(readFileSync(filePath));
   });
 
-  // Exercise the actual session DOM with a deterministic host-sharing state.
-  // This fixture does not emulate decoded video or measure WebRTC latency.
   server.on('upgrade', (req, socket) => {
     if (!req.url?.startsWith('/api/rooms/rm_cdp_bench/ws?')) {
       socket.destroy();
@@ -509,7 +484,6 @@ async function main() {
       console.error('[browser exception]', desc);
     });
 
-    // Instrument AudioContext constructor before any script executes.
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
       source: `
         (() => {
@@ -542,7 +516,6 @@ async function main() {
       `,
     });
 
-    // Track network JS resources loaded on initial guest landing page.
     const jsRequests = new Map();
     cdp.on('Network.responseReceived', (p) => {
       if (p.type === 'Script' && p.response?.url?.startsWith(baseURL)) {
@@ -554,7 +527,6 @@ async function main() {
       if (rec) rec.bytes = p.encodedDataLength ?? 0;
     });
 
-    // 1. Navigate to Guest Join landing view and verify lazy bundle split.
     await cdp.send('Page.navigate', { url: `${baseURL}/?room=rm_cdp_bench&token=tok_cdp_bench` });
     await waitUntil(
       () => cdp.evalJS(`document.querySelectorAll('input').length >= 7`),
@@ -569,7 +541,6 @@ async function main() {
     const eagerlyLoadedSettings = landingJS.some((r) => r.url.includes('SettingsPanel'));
     const eagerlyLoadedHostTranslations = landingJS.some((r) => /hostFeatures-/.test(r.url));
 
-    // 2. Enter guest display name + 6-digit PIN and submit to mount SessionWorkspace.
     await cdp.evalJS(`
       (() => {
         const inputs = [...document.querySelectorAll('input')];
@@ -593,7 +564,6 @@ async function main() {
     );
     await cdp.evalJS(`document.querySelector('button[type="submit"]').click()`);
 
-    // Wait for lazy SessionWorkspace chunk & live <video> stage to mount.
     const stageRect = await waitUntil(
       () =>
         cdp.evalJS(`
@@ -614,7 +584,6 @@ async function main() {
     });
     await new Promise((r) => setTimeout(r, 300));
 
-    // 3. Dispatch 240 synthetic pointermove events at ~120 Hz over the <video> stage.
     const beforePerf = metricsToMap(await cdp.send('Performance.getMetrics'));
     const burstCount = 240;
     const tBurstStart = performance.now();
@@ -633,7 +602,7 @@ async function main() {
           pointerType: 'mouse',
         }),
       );
-      // Pace at 120 Hz (~8.33ms per move) without serializing on 60 Hz frame ACKs.
+      // Chrome CDP serializes awaited Input.dispatchMouseEvent calls on 60 Hz frame ACKs, so pace concurrently at 120 Hz.
       const targetMs = (i + 1) * (1000 / 120);
       const waitMs = targetMs - (performance.now() - tBurstStart);
       if (waitMs > 1) await new Promise((r) => setTimeout(r, waitMs));
@@ -651,7 +620,6 @@ async function main() {
     );
     const sessionAudioCtx = await cdp.evalJS(`window.__monitorAudioCtx`);
 
-    // 4. Navigate to real compiled SharedSpeakingMonitor 10-tile AudioContext stress page.
     await cdp.send('Page.navigate', { url: `${baseURL}/__bench/speaking-monitor.html` });
     await waitUntil(() => cdp.evalJS(`window.__benchReady === true`), 5000, 'speaking bench page');
     const heapBeforeAudio =
@@ -689,7 +657,6 @@ async function main() {
 
     console.log(JSON.stringify(report, null, 2));
 
-    // Enforce production performance & leak budgets!
     const failures = [];
     if (eagerlyLoadedSession) failures.push('SessionWorkspace chunk was eagerly loaded on landing');
     if (eagerlyLoadedSettings) failures.push('SettingsPanel chunk was eagerly loaded on landing');

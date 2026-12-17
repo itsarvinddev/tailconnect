@@ -117,10 +117,6 @@ function StageTile({
   );
 }
 
-/**
- * Cinema-stage Meet gallery and spotlight view for 1–6 Mini-SFU participants.
- * Supports automatic active-speaker promotion and click-to-pin focus.
- */
 export function MeetStageGrid({
   mode,
   participants,

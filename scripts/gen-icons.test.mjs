@@ -7,8 +7,7 @@ import { renderPng, renderSvg } from './gen-desktop-icons.mjs';
 const desktop = 'desktop/build/icons';
 const asset = (path) => readFileSync(new URL(`../apps/${path}`, import.meta.url));
 
-// The generator writes a single IDAT after IHDR. Compare uncompressed pixels
-// so differences between Node's zlib versions don't fail the artwork check.
+// PNG zlib compressed IDAT bytes vary across zlib versions, so compare inflated pixel data instead.
 function pixels(png) {
   assert.equal(png.toString('ascii', 37, 41), 'IDAT');
   return inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)));

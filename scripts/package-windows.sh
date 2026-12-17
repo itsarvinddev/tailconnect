@@ -1,13 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Packages TailConnect for Windows as a portable .zip bundle (with side-by-side
-# PerMonitorV2 DPI manifest, .ico icon, and zero-UAC PowerShell installer),
-# plus an NSIS Setup.exe installer when makensis is available.
-#
-# Usage: scripts/package-windows.sh <version> <arch: amd64|arm64> [out_dir]
-# Signing: Git Bash on Windows with WINDOWS_SIGN_THUMBPRINT and the Windows SDK.
-# Alternatively, send the intermediate ZIP and trusted SHA-256 to sign-windows.ps1.
 VERSION="${1:-0.1.0}"
 ARCH="${2:-amd64}"
 OUT_DIR="${3:-dist}"
@@ -68,21 +61,15 @@ cp apps/desktop/build/windows/tailassist.manifest "$STAGE/tailassist-desktop.exe
 cp apps/desktop/build/icons/tailassist.ico "$STAGE/tailassist.ico"
 cp apps/desktop/build/windows/Install-TailAssist.ps1 "$STAGE/Install-TailAssist.ps1"
 cp LICENSE README.md "$STAGE/"
-# The helper links libopus statically; BSD-3-Clause asks binaries to carry its
-# notice. The shipped README holds it, so the payload file list stays the same.
 if [ -f "$STAGE/tailassist-win-capture.exe" ]; then
   printf '\n## Third-party notices\n\n```text\n%s\n```\n' "$(cat LICENSES/libopus-BSD-3-Clause.txt)" >> "$STAGE/README.md"
 fi
 
-# Optionally bundle static ffmpeg.exe side-by-side so Windows hosts get zero-setup
-# DXGI Desktop Duplication (ddagrab) + hardware NVENC/QSV/AMF/MediaFoundation capture
-# without requiring any separate ffmpeg installation.
 if [ -n "${WINDOWS_FFMPEG_BIN:-}" ] && [ -f "${WINDOWS_FFMPEG_BIN}" ]; then
   echo "==> Bundling Windows ffmpeg.exe from ${WINDOWS_FFMPEG_BIN}..."
   cp "${WINDOWS_FFMPEG_BIN}" "$STAGE/ffmpeg.exe"
 elif [ "${BUNDLE_FFMPEG:-0}" = "1" ] && [ "$ARCH" = "amd64" ]; then
-  # Gyan's essentials build, pinned through its GitHub mirror: gyan.dev itself
-  # has returned 503 for long stretches, and a pinned file builds reproducibly.
+  # Download the pinned Gyan FFmpeg essentials build from the GitHub mirror because gyan.dev frequently returns 503.
   if [ -n "${WINDOWS_FFMPEG_URL:-}" ]; then
     FFMPEG_URL="$WINDOWS_FFMPEG_URL"
     FFMPEG_SHA256="${WINDOWS_FFMPEG_SHA256:-}"
@@ -123,7 +110,6 @@ fi
 if command -v zip >/dev/null 2>&1; then
   (cd "$STAGE" && zip -q -r "${ABS_OUT}/${ARCHIVE_BASE}.zip" .)
 else
-  # Pure-Python fallback when zip CLI is absent.
   python3 - "$STAGE" "${ABS_OUT}/${ARCHIVE_BASE}.zip" <<'PY'
 import os, sys, zipfile
 src, out = sys.argv[1], sys.argv[2]

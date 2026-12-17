@@ -20,11 +20,6 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Headers': 'Content-Type',
 };
 
-/**
- * Handles incoming HTTP requests.
- * Privacy invariant: Sender IP headers (CF-Connecting-IP, X-Forwarded-For) and
- * request.cf geo metadata are NEVER read, logged, or persisted.
- */
 export async function handleRequest(
   request: Request,
   env: WorkerEnv,

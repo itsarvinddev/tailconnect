@@ -1,6 +1,3 @@
-// Package files implements TailConnect's file transfer offer/approval manager,
-// safe filename sanitization, resumable chunk upload/download helpers, and
-// end-to-end SHA-256 verification.
 package files
 
 import (
@@ -21,7 +18,14 @@ import (
 	"unicode/utf8"
 )
 
-const maxChunkReadBytes = 16 * 1024 * 1024 // 16 MiB per ReadChunk call safety cap
+const (
+	maxChunkReadBytes         = 16 << 20
+	defaultMaxTransferBytes   = 4 << 30
+	maxSanitizedFileNameBytes = 200
+	maxOfferIDBytes           = 256
+	maxOfferTextBytes         = 1024
+	allRoomsKey               = ""
+)
 
 var (
 	ErrTransferNotFound   = errors.New("file transfer not found")
@@ -32,7 +36,6 @@ var (
 	ErrDigestMismatch     = errors.New("file SHA-256 digest mismatch")
 )
 
-// Status tracks a file transfer's approval and I/O lifecycle.
 type Status string
 
 const (
@@ -44,7 +47,6 @@ const (
 	StatusCancelled  Status = "cancelled"
 )
 
-// Offer describes an incoming or outgoing file transfer request.
 type Offer struct {
 	RoomID       string
 	SenderPeerID string
@@ -52,15 +54,11 @@ type Offer struct {
 	FileName     string
 	SizeBytes    int64
 	MIMEType     string
-	ExpectedHash string // Optional lowercase hex SHA-256 digest
-	// Destination selects the drop zone a completed transfer is delivered to.
-	Destination Destination
-	// RelativePath preserves the folder structure of a recursive drag-and-drop.
-	// It must already be validated with ParseSafeRelativePath.
+	ExpectedHash string
+	Destination  Destination
 	RelativePath string
 }
 
-// Transfer tracks metadata and resumable progress for a single transfer.
 type Transfer struct {
 	ClipboardRecipients []string  `json:"-"`
 	ClipboardExport     bool      `json:"-"`
@@ -84,36 +82,51 @@ type Transfer struct {
 	UpdatedAt           time.Time `json:"updated_at"`
 }
 
-// transferEntry pairs a Transfer with a per-transfer I/O mutex and incremental
-// SHA-256 hasher so disk writes and Finalize never block unrelated transfers
-// on the global Manager mutex or re-read multi-gigabyte files from disk.
-type transferEntry struct {
-	ioMu       sync.Mutex
+type transferIO struct {
 	stageFile  *os.File
 	stageLease *time.Timer
-	stageInfo  os.FileInfo // identity of the file we created, read under mu or ioMu
-	tr         Transfer
 	hasher     hash.Hash
 	hashed     int64
-	reserved   bool // protected by Manager.mu
-	readers    int
 }
 
-func (m *Manager) closeStageFileLocked(entry *transferEntry) error {
-	if entry == nil || entry.stageFile == nil {
+type transferEntry struct {
+	ioMu      sync.Mutex
+	io        transferIO
+	stageInfo os.FileInfo
+	tr        Transfer
+	reserved  bool
+	readers   int
+}
+
+func (e *transferEntry) withIO(fn func(*transferIO)) {
+	e.ioMu.Lock()
+	defer e.ioMu.Unlock()
+	fn(&e.io)
+}
+
+func (e *transferEntry) tryWithIO(fn func(*transferIO)) bool {
+	if !e.ioMu.TryLock() {
+		return false
+	}
+	defer e.ioMu.Unlock()
+	fn(&e.io)
+	return true
+}
+
+func (m *Manager) closeStageFile(io *transferIO) error {
+	if io == nil || io.stageFile == nil {
 		return nil
 	}
-	if entry.stageLease != nil {
-		entry.stageLease.Stop()
-		entry.stageLease = nil
+	if io.stageLease != nil {
+		io.stageLease.Stop()
+		io.stageLease = nil
 		<-m.cachedStages
 	}
-	err := entry.stageFile.Close()
-	entry.stageFile = nil
+	err := io.stageFile.Close()
+	io.stageFile = nil
 	return err
 }
 
-// Manager coordinates offer approval and resumable staged file transfers.
 type Manager struct {
 	mu              sync.RWMutex
 	stagingDir      string
@@ -121,7 +134,7 @@ type Manager struct {
 	descriptorPins  map[string]*os.File
 	maxBytes        int64
 	transfers       map[string]*transferEntry
-	byRoom          map[string][]*transferEntry // creation order, empty key covers all rooms
+	byRoom          map[string][]*transferEntry
 	destinationDirs DestinationDirs
 	policy          StagingPolicy
 	reserved        int64
@@ -137,18 +150,16 @@ type Manager struct {
 	root            *os.Root
 }
 
-// NewManager creates a transfer Manager writing staged files inside stagingDir.
 func NewManager(stagingDir string, maxBytes int64) (*Manager, error) {
 	return NewManagerWithPolicy(stagingDir, maxBytes, StagingPolicy{})
 }
 
-// NewManagerWithPolicy acquires exclusive ownership of a staging store.
 func NewManagerWithPolicy(stagingDir string, maxBytes int64, policy StagingPolicy) (*Manager, error) {
 	if strings.TrimSpace(stagingDir) == "" {
 		return nil, errors.New("stagingDir must not be empty")
 	}
 	if maxBytes <= 0 {
-		maxBytes = 4 * 1024 * 1024 * 1024 // 4 GiB
+		maxBytes = defaultMaxTransferBytes
 	}
 	if err := policy.defaults(maxBytes); err != nil {
 		return nil, err
@@ -167,9 +178,7 @@ func NewManagerWithPolicy(stagingDir string, maxBytes int64, policy StagingPolic
 	return m, nil
 }
 
-// SanitizeFileName strips directory components and unsafe control characters.
 func SanitizeFileName(name string) string {
-	// Normalize Windows backslashes so filepath.Base works uniformly on Linux/macOS.
 	clean := strings.ReplaceAll(strings.TrimSpace(name), "\\", "/")
 	base := filepath.Base(clean)
 	base = strings.Trim(base, ".")
@@ -182,7 +191,7 @@ func SanitizeFileName(name string) string {
 		}
 		return r
 	}, base)
-	for len(safe) > 200 {
+	for len(safe) > maxSanitizedFileNameBytes {
 		_, n := utf8.DecodeLastRuneInString(safe)
 		safe = safe[:len(safe)-n]
 	}
@@ -196,18 +205,14 @@ func SanitizeFileName(name string) string {
 	return safe
 }
 
-// CreateOffer registers a new transfer in StatusOffered (explicit approval required).
 func (m *Manager) CreateOffer(offer Offer) (Transfer, error) {
-	// Bound retained metadata independently of the JSON body limit. Clone
-	// trimmed fields so a small substring cannot pin a large request.
-	if len(offer.RoomID) > 256 || len(offer.SenderPeerID) > 256 || len(offer.SenderName) > 1024 || len(offer.MIMEType) > 1024 {
+	if len(offer.RoomID) > maxOfferIDBytes || len(offer.SenderPeerID) > maxOfferIDBytes || len(offer.SenderName) > maxOfferTextBytes || len(offer.MIMEType) > maxOfferTextBytes {
 		return Transfer{}, errors.New("transfer metadata exceeds field limits")
 	}
 	if offer.SizeBytes < 0 || offer.SizeBytes > m.maxBytes {
 		return Transfer{}, ErrSizeExceeded
 	}
 	if offer.SizeBytes > m.policy.MaxBytes {
-		// Unlike temporary contention, this can never fit, even after cleanup.
 		return Transfer{}, ErrStagingQuota
 	}
 	expected := strings.TrimSpace(offer.ExpectedHash)
@@ -260,8 +265,6 @@ func (m *Manager) CreateOffer(offer Offer) (Transfer, error) {
 	return m.registerLocked(entry), nil
 }
 
-// Serialize publication and timestamp assignment so concurrent imports and
-// offers agree on order. Clock adjustments take the uncommon insertion path.
 func (m *Manager) registerLocked(entry *transferEntry) Transfer {
 	m.scheduleCleanupLocked()
 	now := time.Now().UTC()
@@ -276,7 +279,7 @@ func (m *Manager) registerLocked(entry *transferEntry) Transfer {
 		}
 		m.byRoom[roomID] = slices.Insert(list, pos, entry)
 	}
-	add("")
+	add(allRoomsKey)
 	if entry.tr.RoomID != "" {
 		add(entry.tr.RoomID)
 	}
@@ -304,7 +307,6 @@ func cloneTransfer(tr Transfer) Transfer {
 	return tr
 }
 
-// Approve allows chunk I/O for a previously offered transfer.
 func (m *Manager) Approve(id string) (Transfer, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -327,12 +329,10 @@ func (m *Manager) Approve(id string) (Transfer, error) {
 	return cloneTransfer(entry.tr), nil
 }
 
-// Reject denies a transfer offer and removes any staged partial bytes.
 func (m *Manager) Reject(id string) (Transfer, error) {
 	return m.abort(id, StatusRejected)
 }
 
-// Cancel aborts a transfer and removes any staged partial bytes.
 func (m *Manager) Cancel(id string) (Transfer, error) {
 	return m.abort(id, StatusCancelled)
 }
@@ -355,12 +355,13 @@ func (m *Manager) abort(id string, status Status) (Transfer, error) {
 	snap := cloneTransfer(entry.tr)
 	m.mu.Unlock()
 
-	entry.ioMu.Lock()
-	defer entry.ioMu.Unlock()
-	return snap, m.discardLocked(entry)
+	var discardErr error
+	entry.withIO(func(io *transferIO) {
+		discardErr = m.discardStage(entry, io)
+	})
+	return snap, discardErr
 }
 
-// GetTransfer returns a snapshot of a transfer by ID.
 func (m *Manager) GetTransfer(id string) (Transfer, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -374,7 +375,6 @@ func (m *Manager) GetTransfer(id string) (Transfer, error) {
 	return cloneTransfer(entry.tr), nil
 }
 
-// IsCompleted checks a stream's continued availability without cloning its audience.
 func (m *Manager) IsCompleted(id string) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -382,13 +382,10 @@ func (m *Manager) IsCompleted(id string) bool {
 	return !m.closed && entry != nil && entry.tr.Status == StatusCompleted
 }
 
-// ListTransfers returns all transfers ordered newest first.
 func (m *Manager) ListTransfers() []Transfer {
-	return m.ListTransfersForRoom("")
+	return m.ListTransfersForRoom(allRoomsKey)
 }
 
-// ListTransfersForRoom returns transfers belonging to roomID (or all transfers
-// when roomID is empty), ordered newest first.
 func (m *Manager) ListTransfersForRoom(roomID string) []Transfer {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -400,8 +397,6 @@ func (m *Manager) ListTransfersForRoom(roomID string) []Transfer {
 	return out
 }
 
-// WriteChunk appends data at offset for a resumable upload without holding the
-// global Manager mutex across disk I/O, while incrementally feeding SHA-256.
 func (m *Manager) WriteChunk(id string, offset int64, data []byte) (Transfer, error) {
 	m.lifecycle.RLock()
 	defer m.lifecycle.RUnlock()
@@ -410,78 +405,84 @@ func (m *Manager) WriteChunk(id string, offset int64, data []byte) (Transfer, er
 		return Transfer{}, err
 	}
 
-	// Serialize I/O per transfer so unrelated transfers run fully in parallel.
-	entry.ioMu.Lock()
-	defer entry.ioMu.Unlock()
+	var (
+		snap     Transfer
+		writeErr error
+	)
+	entry.withIO(func(stage *transferIO) {
+		m.mu.RLock()
+		status := entry.tr.Status
+		transferred := entry.tr.BytesTransferred
+		sizeBytes := entry.tr.SizeBytes
+		stagingPath := entry.tr.StagingPath
+		m.mu.RUnlock()
 
-	m.mu.RLock()
-	status := entry.tr.Status
-	transferred := entry.tr.BytesTransferred
-	sizeBytes := entry.tr.SizeBytes
-	stagingPath := entry.tr.StagingPath
-	m.mu.RUnlock()
-
-	if status != StatusApproved && status != StatusInProgress {
-		return Transfer{}, ErrTransferNotAllowed
-	}
-	if offset != transferred {
-		return Transfer{}, fmt.Errorf("%w: got %d, want %d", ErrOffsetMismatch, offset, transferred)
-	}
-	if int64(len(data)) > sizeBytes-transferred {
-		return Transfer{}, ErrSizeExceeded
-	}
-	if len(data) == 0 && sizeBytes != 0 {
-		return Transfer{}, ErrOffsetMismatch
-	}
-	if err := m.ensureStage(entry, stagingPath, offset); err != nil {
-		return Transfer{}, err
-	}
-	n, writeErr := entry.stageFile.WriteAt(data, offset)
-	if writeErr != nil || n != len(data) {
-		if writeErr == nil {
-			writeErr = io.ErrShortWrite
+		if status != StatusApproved && status != StatusInProgress {
+			writeErr = ErrTransferNotAllowed
+			return
 		}
-		// Roll back any partial bytes before letting a retry resume.
-		if offset == 0 {
-			_ = m.discardLocked(entry)
-		} else {
-			truncateErr := entry.stageFile.Truncate(offset)
-			if err := m.closeStageFileLocked(entry); err != nil || truncateErr != nil {
-				m.rejectStage(entry)
+		if offset != transferred {
+			writeErr = fmt.Errorf("%w: got %d, want %d", ErrOffsetMismatch, offset, transferred)
+			return
+		}
+		if int64(len(data)) > sizeBytes-transferred {
+			writeErr = ErrSizeExceeded
+			return
+		}
+		if len(data) == 0 && sizeBytes != 0 {
+			writeErr = ErrOffsetMismatch
+			return
+		}
+		if err := m.ensureStage(entry, stage, stagingPath, offset); err != nil {
+			writeErr = err
+			return
+		}
+		n, err := stage.stageFile.WriteAt(data, offset)
+		if err != nil || n != len(data) {
+			if err == nil {
+				err = io.ErrShortWrite
 			}
+			if offset == 0 {
+				_ = m.discardStage(entry, stage)
+			} else {
+				truncateErr := stage.stageFile.Truncate(offset)
+				if closeErr := m.closeStageFile(stage); closeErr != nil || truncateErr != nil {
+					m.rejectStage(entry, stage)
+				}
+			}
+			writeErr = fmt.Errorf("write chunk: %w", err)
+			return
 		}
-		return Transfer{}, fmt.Errorf("write chunk: %w", writeErr)
-	}
-	if err := m.retainStage(entry); err != nil {
-		m.rejectStage(entry)
-		return Transfer{}, fmt.Errorf("close staging file: %w", err)
-	}
+		if err := m.retainStage(entry, stage); err != nil {
+			m.rejectStage(entry, stage)
+			writeErr = fmt.Errorf("close staging file: %w", err)
+			return
+		}
 
-	// Stream bytes into the incremental SHA-256 hasher so Finalize runs in O(1).
-	if entry.hasher == nil {
-		entry.hasher = sha256.New()
-	}
-	if entry.hashed == offset {
-		_, _ = entry.hasher.Write(data[:n])
-		entry.hashed += int64(n)
-	}
+		if stage.hasher == nil {
+			stage.hasher = sha256.New()
+		}
+		if stage.hashed == offset {
+			_, _ = stage.hasher.Write(data[:n])
+			stage.hashed += int64(n)
+		}
 
-	m.mu.Lock()
-	// Re-check cancellation race while disk write was in flight.
-	if entry.tr.Status == StatusCancelled || entry.tr.Status == StatusRejected {
+		m.mu.Lock()
+		if entry.tr.Status == StatusCancelled || entry.tr.Status == StatusRejected {
+			m.mu.Unlock()
+			_ = m.discardStage(entry, stage)
+			writeErr = ErrTransferNotAllowed
+			return
+		}
+		entry.tr.BytesTransferred += int64(n)
+		entry.tr.Status = StatusInProgress
+		entry.tr.UpdatedAt = time.Now().UTC()
+		snap = cloneTransfer(entry.tr)
 		m.mu.Unlock()
-		_ = m.discardLocked(entry)
-		return Transfer{}, ErrTransferNotAllowed
-	}
-	entry.tr.BytesTransferred += int64(n)
-	entry.tr.Status = StatusInProgress
-	entry.tr.UpdatedAt = time.Now().UTC()
-	snap := cloneTransfer(entry.tr)
-	m.mu.Unlock()
-	return snap, nil
+	})
+	return snap, writeErr
 }
 
-// ReadChunk reads up to maxLen bytes starting at offset for resumable downloads.
 func (m *Manager) ReadChunk(id string, offset int64, maxLen int) ([]byte, error) {
 	if offset < 0 || maxLen <= 0 {
 		return nil, ErrOffsetMismatch
@@ -502,7 +503,6 @@ func (m *Manager) ReadChunk(id string, offset int64, maxLen int) ([]byte, error)
 	return buf, nil
 }
 
-// OpenStagedFile opens a verified, completed transfer for streaming downloads.
 func (m *Manager) OpenStagedFile(id string) (*StagedFile, Transfer, error) {
 	return m.openForRead(id, false)
 }
@@ -534,8 +534,6 @@ func (m *Manager) openForRead(id string, allowPartial bool) (*StagedFile, Transf
 	return &StagedFile{File: f, manager: m, entry: entry}, tr, nil
 }
 
-// Finalize checks the staged identity and size, then finishes the incremental
-// SHA-256 without rereading the file or holding the manager lock during I/O.
 func (m *Manager) Finalize(id string) (Transfer, error) {
 	m.lifecycle.RLock()
 	defer m.lifecycle.RUnlock()
@@ -544,65 +542,78 @@ func (m *Manager) Finalize(id string) (Transfer, error) {
 		return Transfer{}, err
 	}
 
-	entry.ioMu.Lock()
-	defer entry.ioMu.Unlock()
+	var (
+		snap        Transfer
+		finalizeErr error
+	)
+	entry.withIO(func(stage *transferIO) {
+		m.mu.RLock()
+		status := entry.tr.Status
+		transferred := entry.tr.BytesTransferred
+		sizeBytes := entry.tr.SizeBytes
+		stagingPath := entry.tr.StagingPath
+		expectedSHA := entry.tr.ExpectedSHA256
+		stageInfo := entry.stageInfo
+		m.mu.RUnlock()
 
-	m.mu.RLock()
-	status := entry.tr.Status
-	transferred := entry.tr.BytesTransferred
-	sizeBytes := entry.tr.SizeBytes
-	stagingPath := entry.tr.StagingPath
-	expectedSHA := entry.tr.ExpectedSHA256
-	m.mu.RUnlock()
-
-	if status != StatusApproved && status != StatusInProgress {
-		return Transfer{}, ErrTransferNotAllowed
-	}
-	if transferred != sizeBytes {
-		return Transfer{}, fmt.Errorf("incomplete transfer: %d of %d bytes received", transferred, sizeBytes)
-	}
-	if sizeBytes == 0 && entry.stageInfo == nil {
-		if err := m.ensureStage(entry, stagingPath, 0); err != nil {
-			return Transfer{}, err
+		if status != StatusApproved && status != StatusInProgress {
+			finalizeErr = ErrTransferNotAllowed
+			return
 		}
-	}
-	if err := m.closeStageFileLocked(entry); err != nil {
-		m.rejectStage(entry)
-		return Transfer{}, fmt.Errorf("close staging file: %w", err)
-	}
-	info, err := m.ownedStageInfo(stagingPath, entry.stageInfo)
-	if err != nil || info.Size() != sizeBytes || entry.hashed != sizeBytes {
-		m.rejectStage(entry)
-		return Transfer{}, ErrStageChanged
-	}
-	if entry.hasher == nil {
-		entry.hasher = sha256.New()
-	}
-	digest := hex.EncodeToString(entry.hasher.Sum(nil))
+		if transferred != sizeBytes {
+			finalizeErr = fmt.Errorf("incomplete transfer: %d of %d bytes received", transferred, sizeBytes)
+			return
+		}
+		if sizeBytes == 0 && stageInfo == nil {
+			if err := m.ensureStage(entry, stage, stagingPath, 0); err != nil {
+				finalizeErr = err
+				return
+			}
+			m.mu.RLock()
+			stageInfo = entry.stageInfo
+			m.mu.RUnlock()
+		}
+		if err := m.closeStageFile(stage); err != nil {
+			m.rejectStage(entry, stage)
+			finalizeErr = fmt.Errorf("close staging file: %w", err)
+			return
+		}
+		info, err := m.ownedStageInfo(stagingPath, stageInfo)
+		if err != nil || info.Size() != sizeBytes || stage.hashed != sizeBytes {
+			m.rejectStage(entry, stage)
+			finalizeErr = ErrStageChanged
+			return
+		}
+		if stage.hasher == nil {
+			stage.hasher = sha256.New()
+		}
+		digest := hex.EncodeToString(stage.hasher.Sum(nil))
 
-	m.mu.Lock()
-	if entry.tr.Status == StatusCancelled || entry.tr.Status == StatusRejected {
-		m.mu.Unlock()
-		return Transfer{}, ErrTransferNotAllowed
-	}
-	entry.hasher = nil
-	entry.stageInfo = info
-	entry.tr.ComputedSHA256 = digest
-	if expectedSHA != "" && expectedSHA != digest {
-		entry.tr.Status = StatusRejected
+		m.mu.Lock()
+		if entry.tr.Status == StatusCancelled || entry.tr.Status == StatusRejected {
+			m.mu.Unlock()
+			finalizeErr = ErrTransferNotAllowed
+			return
+		}
+		stage.hasher = nil
+		entry.stageInfo = info
+		entry.tr.ComputedSHA256 = digest
+		if expectedSHA != "" && expectedSHA != digest {
+			entry.tr.Status = StatusRejected
+			entry.tr.UpdatedAt = time.Now().UTC()
+			m.mu.Unlock()
+			_ = m.discardStage(entry, stage)
+			finalizeErr = fmt.Errorf("%w: expected %s, got %s", ErrDigestMismatch, expectedSHA, digest)
+			return
+		}
+		entry.tr.Status = StatusCompleted
 		entry.tr.UpdatedAt = time.Now().UTC()
+		snap = cloneTransfer(entry.tr)
 		m.mu.Unlock()
-		_ = m.discardLocked(entry)
-		return Transfer{}, fmt.Errorf("%w: expected %s, got %s", ErrDigestMismatch, expectedSHA, digest)
-	}
-	entry.tr.Status = StatusCompleted
-	entry.tr.UpdatedAt = time.Now().UTC()
-	snap := cloneTransfer(entry.tr)
-	m.mu.Unlock()
-	return snap, nil
+	})
+	return snap, finalizeErr
 }
 
-// ComputeFileSHA256 streams a file and returns its lowercase hex SHA-256 digest.
 func ComputeFileSHA256(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -625,7 +636,6 @@ func randomTransferID() (string, error) {
 	return "tr_" + hex.EncodeToString(buf), nil
 }
 
-// SetDeliveryError reports destination failures without losing the verified staged copy.
 func (m *Manager) SetDeliveryError(id, message string) Transfer {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -637,8 +647,6 @@ func (m *Manager) SetDeliveryError(id, message string) Transfer {
 	return Transfer{}
 }
 
-// Close stops cleanup and closes staged writers. Live readers retain their
-// staged file and directory lease until the final reader closes.
 func (m *Manager) Close() error {
 	m.lifecycle.Lock()
 	defer m.lifecycle.Unlock()
@@ -661,11 +669,11 @@ func (m *Manager) Close() error {
 
 	var errs []error
 	for _, entry := range entries {
-		entry.ioMu.Lock()
-		if err := m.closeStageFileLocked(entry); err != nil {
-			errs = append(errs, err)
-		}
-		entry.ioMu.Unlock()
+		entry.withIO(func(stage *transferIO) {
+			if err := m.closeStageFile(stage); err != nil {
+				errs = append(errs, err)
+			}
+		})
 	}
 	m.mu.Lock()
 	m.drained = true

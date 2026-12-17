@@ -13,7 +13,10 @@ import (
 )
 
 func configureDetached(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x00000008 | 0x00000200}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP,
+	}
 }
 func configureHidden(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true} }
 func environ() []string             { return os.Environ() }
@@ -23,9 +26,7 @@ func terminateLaunched(cmd *exec.Cmd) {
 	}
 }
 
-// Suspend the successor until it belongs to our job. This makes rollback able
-// to stop every capture/audio descendant without racing PID reuse or leaving
-// locked ffmpeg children behind. No elevation or system service is involved.
+// CreateProcess cannot join a Job Object atomically, so start suspended, assign the job, and resume threads via Toolhelp32.
 func startSuccessor(cmd *exec.Cmd) (func(), func(), error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {

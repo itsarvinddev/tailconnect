@@ -39,7 +39,6 @@ func TestRoomLifecycleAndApprovalGate(t *testing.T) {
 		t.Fatal("expected non-empty room token")
 	}
 
-	// Wrong token rejected.
 	_, err = mgr.RequestJoin(room.ID, protocol.JoinRoomRequest{
 		Token:       "wrong-token",
 		PIN:         room.PIN,
@@ -49,7 +48,6 @@ func TestRoomLifecycleAndApprovalGate(t *testing.T) {
 		t.Fatalf("expected ErrInvalidToken, got %v", err)
 	}
 
-	// Wrong PIN rejected.
 	wrongPIN := "000000"
 	if room.PIN == wrongPIN {
 		wrongPIN = "999999"
@@ -63,7 +61,6 @@ func TestRoomLifecycleAndApprovalGate(t *testing.T) {
 		t.Fatalf("expected ErrInvalidPIN, got %v", err)
 	}
 
-	// Valid join enters pending_approval with view-only default.
 	guest, err := mgr.RequestJoin(room.ID, protocol.JoinRoomRequest{
 		Token:       room.Token,
 		PIN:         room.PIN,
@@ -80,7 +77,6 @@ func TestRoomLifecycleAndApprovalGate(t *testing.T) {
 		t.Fatal("expected InputGranted=false by default")
 	}
 
-	// Approve participant.
 	approved, err := mgr.ApproveParticipant(room.ID, protocol.ApproveParticipantRequest{
 		ParticipantID: guest.ID,
 		GrantInput:    true,
@@ -92,7 +88,6 @@ func TestRoomLifecycleAndApprovalGate(t *testing.T) {
 		t.Fatalf("unexpected approved participant: %+v", approved)
 	}
 
-	// Revoke participant immediately clears input grant.
 	revoked, err := mgr.RevokeParticipant(room.ID, protocol.RevokeParticipantRequest{
 		ParticipantID: guest.ID,
 		Reason:        "session complete",
@@ -104,7 +99,6 @@ func TestRoomLifecycleAndApprovalGate(t *testing.T) {
 		t.Fatalf("unexpected revoked participant: %+v", revoked)
 	}
 
-	// Advance time past TTL -> room expires.
 	now = now.Add(31 * time.Minute)
 	_, err = mgr.RequestJoin(room.ID, protocol.JoinRoomRequest{
 		Token:       room.Token,
@@ -129,7 +123,6 @@ func TestHTTPHandlersEndToEnd(t *testing.T) {
 		EmbeddedUI: true,
 	})
 
-	// 1. GET /api/health
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
 	if rec.Code != http.StatusOK {
@@ -143,7 +136,6 @@ func TestHTTPHandlersEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected health payload: %+v", health)
 	}
 
-	// 2. POST /api/rooms
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/rooms", bytes.NewBufferString(`{"title":"Support Desk"}`)))
 	if rec.Code != http.StatusCreated {
@@ -154,7 +146,6 @@ func TestHTTPHandlersEndToEnd(t *testing.T) {
 		t.Fatalf("decode create room failed: %v", err)
 	}
 
-	// 3. POST /api/rooms/{id}/join
 	joinBody, _ := json.Marshal(protocol.JoinRoomRequest{
 		Token:       created.Room.Token,
 		PIN:         created.Room.PIN,
@@ -171,7 +162,6 @@ func TestHTTPHandlersEndToEnd(t *testing.T) {
 		t.Fatalf("decode join response failed: %v", err)
 	}
 
-	// 4. POST /api/rooms/{id}/approve
 	approveBody, _ := json.Marshal(protocol.ApproveParticipantRequest{
 		ParticipantID: joined.Participant.ID,
 	})
@@ -181,7 +171,6 @@ func TestHTTPHandlersEndToEnd(t *testing.T) {
 		t.Fatalf("POST approve status = %d, want 200 (%s)", rec.Code, rec.Body.String())
 	}
 
-	// 5. POST /api/rooms/{id}/revoke
 	revokeBody, _ := json.Marshal(protocol.RevokeParticipantRequest{
 		ParticipantID: joined.Participant.ID,
 		Reason:        "done",
@@ -192,7 +181,6 @@ func TestHTTPHandlersEndToEnd(t *testing.T) {
 		t.Fatalf("POST revoke status = %d, want 200 (%s)", rec.Code, rec.Body.String())
 	}
 
-	// 6. DELETE /api/rooms/{id}
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/rooms/"+created.Room.ID, nil))
 	if rec.Code != http.StatusOK {
@@ -231,7 +219,7 @@ func TestManagerConcurrentAccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRoom failed: %v", err)
 	}
-	if snap.ApprovedCount != 17 { // 1 host + 16 peers
+	if snap.ApprovedCount != 17 {
 		t.Fatalf("expected 17 approved participants, got %d", snap.ApprovedCount)
 	}
 }
@@ -269,7 +257,6 @@ func TestTelemetrySettingsEndpointsAndSessionEndHook(t *testing.T) {
 		Telemetry: tc,
 	})
 
-	// GET starts disabled by default.
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/settings/telemetry", nil))
 	if rec.Code != http.StatusOK {
@@ -283,7 +270,6 @@ func TestTelemetrySettingsEndpointsAndSessionEndHook(t *testing.T) {
 		t.Fatal("expected initial telemetry enabled=false")
 	}
 
-	// PATCH enables telemetry.
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/settings/telemetry", bytes.NewBufferString(`{"enabled":true}`)))
 	if rec.Code != http.StatusOK {
@@ -293,7 +279,6 @@ func TestTelemetrySettingsEndpointsAndSessionEndHook(t *testing.T) {
 		t.Fatal("expected telemetry client enabled=true after PATCH")
 	}
 
-	// Create room, join & approve guest, then close room -> emits session_end.
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/rooms", bytes.NewBufferString(`{"title":"Telemetry Test","mode":"guest_funnel"}`)))
 	var created protocol.CreateRoomResponse
@@ -329,7 +314,6 @@ func TestTelemetrySettingsEndpointsAndSessionEndHook(t *testing.T) {
 		t.Fatal("timed out waiting for session_end telemetry event")
 	}
 
-	// Verify DO_NOT_TRACK returns 409 Conflict when trying to enable.
 	lockedClient, err := telemetry.NewClient(telemetry.ClientConfig{
 		DefaultEnabled: false,
 		AppVersion:     "0.1.0-test",
@@ -382,7 +366,6 @@ func TestTailnetEndpointsAndGuestFunnelIsolation(t *testing.T) {
 		Funnel:  fc,
 	})
 
-	// 1. Host endpoints work on ServeHTTP.
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/tailnet/status", nil))
 	if rec.Code != http.StatusOK {
@@ -413,16 +396,13 @@ func TestTailnetEndpointsAndGuestFunnelIsolation(t *testing.T) {
 		t.Fatalf("expected FunnelActive=true with URL, got %+v", funnelResp)
 	}
 
-	// Create room via host mux.
 	room, err := mgr.CreateRoom(protocol.CreateRoomRequest{Title: "Guest Room", Mode: protocol.RoomModeGuestFunnel})
 	if err != nil {
 		t.Fatalf("CreateRoom: %v", err)
 	}
 
-	// 2. GuestHandler strictly isolates host-only routes while permitting guest join & sanitized health.
 	guest := srv.GuestHandler()
 
-	// Blocked host-only routes return 403 Forbidden.
 	for _, tc := range []struct {
 		method string
 		path   string
@@ -453,7 +433,6 @@ func TestTailnetEndpointsAndGuestFunnelIsolation(t *testing.T) {
 		}
 	}
 
-	// Token-authenticated guest room endpoints reject missing/bad tokens with 401.
 	for _, tc := range []struct {
 		method string
 		path   string
@@ -473,7 +452,6 @@ func TestTailnetEndpointsAndGuestFunnelIsolation(t *testing.T) {
 		}
 	}
 
-	// Sanitized guest health omits active_rooms & tailnet_ips.
 	rec = httptest.NewRecorder()
 	guest.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
 	if rec.Code != http.StatusOK {
@@ -485,7 +463,6 @@ func TestTailnetEndpointsAndGuestFunnelIsolation(t *testing.T) {
 		t.Fatalf("guest health leaked host metadata: %+v", gHealth)
 	}
 
-	// Guest join works with valid token + PIN.
 	joinBody, _ := json.Marshal(protocol.JoinRoomRequest{
 		Token:       room.Token,
 		PIN:         room.PIN,

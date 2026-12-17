@@ -34,7 +34,6 @@ export interface HomeViewProps {
   onOpenSession: (roomId: string, autoShare?: boolean) => void;
   onOpenJoinModal: () => void;
   onConnectPeer: (peer: TailnetPeer) => Promise<void>;
-  /** Resolves with a short notice when the session opened somewhere other than this window. */
   onDirectRemotePeer?: (peer: TailnetPeer) => Promise<string | undefined>;
   onConnectTailcat?: (
     address: string,
@@ -95,7 +94,6 @@ export function HomeView(props: HomeViewProps) {
     setPanel('host');
   };
   const updatePublicInvite = async (enabled: boolean) => {
-    // Switching off the future meeting default needs no network change.
     if (enabled || status?.funnel_active) {
       await api.setTailnetFunnel({ enabled, room_id: enabled ? room?.id : undefined });
     }
@@ -111,9 +109,7 @@ export function HomeView(props: HomeViewProps) {
       if (!funnel && funnelReady && publicInvite) {
         try {
           funnel = (await api.setTailnetFunnel({ enabled: true })).funnel_active;
-        } catch {
-          // A private meeting can still start when the public link is unavailable.
-        }
+        } catch {}
       }
       const created = await api.createRoom({
         title: t('home.meetingTitle', { name: hostDisplayName }),

@@ -39,52 +39,36 @@ type localShareStartRequest struct {
 	TargetFPS     int    `json:"target_fps,omitempty"`
 	BitrateKbps   int    `json:"bitrate_kbps,omitempty"`
 	AudioEnabled  *bool  `json:"audio_enabled,omitempty"`
-	// Quality is the sharer's preset ("auto", "ultra", "high", "fast", "balanced",
-	// "saver", "low", "clarity"). Empty means automatic.
-	Quality string `json:"quality,omitempty"`
+	Quality       string `json:"quality,omitempty"`
 }
 
 type localShareStatusResponse struct {
-	DisplayServer string                 `json:"display_server,omitempty"`
-	Active        bool                   `json:"active"`
-	RoomID        string                 `json:"room_id,omitempty"`
-	ParticipantID string                 `json:"participant_id,omitempty"`
-	DisplayID     string                 `json:"display_id,omitempty"`
-	Codec         string                 `json:"codec,omitempty"`
-	FramesSent    uint64                 `json:"frames_sent"`
-	ICEState      string                 `json:"ice_state,omitempty"`
-	Error         string                 `json:"error,omitempty"`
-	InputReady    bool                   `json:"input_ready"`
-	InputBackend  string                 `json:"input_backend,omitempty"`
-	InputHint     string                 `json:"input_hint,omitempty"`
-	CaptureReady  bool                   `json:"capture_ready"`
-	Displays      []protocol.DisplayInfo `json:"displays,omitempty"`
-	// Quality fields describe the rung on the encoder, from the conservative
-	// rung capture starts on. QualityBounded is true while a preset is not
-	// what the encoder runs.
-	QualityProfile  string  `json:"quality_profile,omitempty"`
-	QualityOverride string  `json:"quality_override,omitempty"`
-	QualityBounded  bool    `json:"quality_bounded,omitempty"`
-	TargetFPS       int     `json:"target_fps,omitempty"`
-	BitrateKbps     int     `json:"bitrate_kbps,omitempty"`
-	Relayed         bool    `json:"relayed,omitempty"`
-	RTTMillis       float64 `json:"rtt_ms,omitempty"`
-	// QualityPending is true while a chosen preset waits for the connection
-	// to be measured before capture restarts on it.
-	QualityPending bool `json:"quality_pending,omitempty"`
-	// QualityAdaptive is false on a capture backend that cannot be retuned
-	// while it runs: the encoder then changes rung only when the sharer picks
-	// a preset. It is absent until the first tune was attempted.
-	QualityAdaptive *bool `json:"quality_adaptive,omitempty"`
-	// QualityError is the reason the last quality change was not applied.
-	QualityError string `json:"quality_error,omitempty"`
+	DisplayServer   string                 `json:"display_server,omitempty"`
+	Active          bool                   `json:"active"`
+	RoomID          string                 `json:"room_id,omitempty"`
+	ParticipantID   string                 `json:"participant_id,omitempty"`
+	DisplayID       string                 `json:"display_id,omitempty"`
+	Codec           string                 `json:"codec,omitempty"`
+	FramesSent      uint64                 `json:"frames_sent"`
+	ICEState        string                 `json:"ice_state,omitempty"`
+	Error           string                 `json:"error,omitempty"`
+	InputReady      bool                   `json:"input_ready"`
+	InputBackend    string                 `json:"input_backend,omitempty"`
+	InputHint       string                 `json:"input_hint,omitempty"`
+	CaptureReady    bool                   `json:"capture_ready"`
+	Displays        []protocol.DisplayInfo `json:"displays,omitempty"`
+	QualityProfile  string                 `json:"quality_profile,omitempty"`
+	QualityOverride string                 `json:"quality_override,omitempty"`
+	QualityBounded  bool                   `json:"quality_bounded,omitempty"`
+	TargetFPS       int                    `json:"target_fps,omitempty"`
+	BitrateKbps     int                    `json:"bitrate_kbps,omitempty"`
+	Relayed         bool                   `json:"relayed,omitempty"`
+	RTTMillis       float64                `json:"rtt_ms,omitempty"`
+	QualityPending  bool                   `json:"quality_pending,omitempty"`
+	QualityAdaptive *bool                  `json:"quality_adaptive,omitempty"`
+	QualityError    string                 `json:"quality_error,omitempty"`
 }
 
-// localScreenPublisher runs on a joined member's own local TailConnect Desktop
-// daemon (127.0.0.1:7443). It captures the local OS display using native hardware
-// capture (ScreenCaptureKit/VideoToolbox on macOS, PipeWire/ffmpeg on Linux,
-// DXGI on Windows) and streams it over WebRTC into the remote room's HostMiniSFU
-// under participant_id = "p_share_<participantID>".
 type localScreenPublisher struct {
 	roomID        string
 	participantID string
@@ -108,18 +92,15 @@ type localScreenPublisher struct {
 	lastVideoSampleAt time.Time
 	lastPLIAt         time.Time
 
-	framesSent atomic.Uint64
-	stateMu    sync.RWMutex
-	iceState   string
-	lastErr    string
-	closeOnce  sync.Once
-	onClose    func()
-	quality    *localShareQuality
-	// captureOpts are the options capture runs with, callbacks included, so a
-	// quality restart feeds the same tracks. Guarded by localShareOpMu.
+	framesSent  atomic.Uint64
+	stateMu     sync.RWMutex
+	iceState    string
+	lastErr     string
+	closeOnce   sync.Once
+	onClose     func()
+	quality     *localShareQuality
 	captureOpts capture.CaptureOptions
-	// path samples the uplink. ok is false until a candidate pair is in use.
-	path func() (st rtc.QualityStats, ok bool)
+	path        func() (st rtc.QualityStats, ok bool)
 }
 
 func (p *localScreenPublisher) setICEState(state string) {
@@ -170,8 +151,6 @@ func (p *localScreenPublisher) writeVideoFrame(frame capture.VideoFrame) {
 	packets := pktzr.Packetize(frame.Data, samples)
 	p.sampleMu.Unlock()
 
-	// A large frame written in one burst overruns a relay's queue; the loss
-	// then costs a keyframe, which is a larger burst still.
 	if err := rtc.WritePacedVideoRTP(track, packets, p.quality != nil && p.quality.relayed()); err != nil {
 		return
 	}
@@ -243,12 +222,6 @@ func (s *Server) stopLocalScreenPublisher() {
 	}
 }
 
-// handleLocalInputWS accepts verified remote HID events forwarded from THIS
-// machine's own Desktop App UI over loopback (127.0.0.1) when this member has
-// explicitly granted remote control of their shared screen to another member.
-//
-// Security invariant: Strictly loopback-only and NEVER mounted on guestMux.
-// Always calls ReleaseAll on disconnect to prevent stuck keys or mouse buttons.
 type localInputEnvelope struct {
 	protocol.InputEvent
 	ActorID   string `json:"actor_id,omitempty"`
@@ -301,8 +274,6 @@ func (s *Server) handleLocalInputWS(w http.ResponseWriter, r *http.Request) {
 		if s.overlay != nil && s.overlay.IsPaused() {
 			continue
 		}
-		// Joined members cannot borrow the host's locked control grant, even
-		// for a virtual cursor returned to the browser for retransmission.
 		if (ev.Kind == protocol.InputMouseMove || ev.Kind == protocol.InputMouseButton) && !s.desktopCursorAllowed(ctx) {
 			continue
 		}
@@ -376,8 +347,6 @@ func (s *Server) injectLocalMemberEvent(ctx context.Context, ev protocol.InputEv
 	return s.injector.Inject(ctx, ev)
 }
 
-// handleLocalInputRelease immediately releases all held local virtual keys and
-// mouse buttons (invoked when a sharing member clicks Stop Control or Stop Share).
 func (s *Server) handleLocalInputRelease(w http.ResponseWriter, r *http.Request) {
 	if !requireLoopbackLocal(w, r) {
 		return
@@ -391,11 +360,6 @@ func (s *Server) handleLocalInputRelease(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"released": true})
 }
-
-// Loopback-only local OS clipboard & native overlay endpoints for joined Desktop
-// App members so bidirectional auto-clipboard sync, live desktop laser/drawings,
-// floating control indicator, and named virtual remote cursors work equally in
-// BOTH directions (A <-> B).
 
 func (s *Server) handleLocalClipboardRead(w http.ResponseWriter, r *http.Request) {
 	if !requireLoopbackLocal(w, r) {
@@ -664,8 +628,6 @@ func (s *Server) handleLocalShareStatus(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, s.buildLocalShareStatus(r.Context()))
 }
 
-// Legacy desktop clients omit both fields. Newer session windows scope every
-// operation so a late close or quality change cannot touch a newer share.
 type localShareOwner struct {
 	RoomID        string `json:"room_id,omitempty"`
 	ParticipantID string `json:"participant_id,omitempty"`
@@ -689,24 +651,24 @@ func (s *Server) handleLocalShareStop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.localShareOpMu.Lock()
-	defer s.localShareOpMu.Unlock()
-	s.localShareMu.Lock()
-	matches := owner.matches(s.localShare)
-	s.localShareMu.Unlock()
-	if !matches {
-		writeError(w, http.StatusConflict, "different_share", "this window no longer owns the shared display")
-		return
-	}
-	s.stopLocalScreenPublisher()
-	if s.injector != nil {
-		_ = s.injectLocalMemberEvent(r.Context(), protocol.InputEvent{Kind: protocol.InputReleaseAll})
-		s.closeInjectorIfIdle()
-	}
-	if s.overlay != nil {
-		s.overlay.ClearAll()
-	}
-	writeJSON(w, http.StatusOK, s.buildLocalShareStatus(r.Context()))
+	s.withLocalShareOp(func(_ *localShareOp) {
+		s.localShareMu.Lock()
+		matches := owner.matches(s.localShare)
+		s.localShareMu.Unlock()
+		if !matches {
+			writeError(w, http.StatusConflict, "different_share", "this window no longer owns the shared display")
+			return
+		}
+		s.stopLocalScreenPublisher()
+		if s.injector != nil {
+			_ = s.injectLocalMemberEvent(r.Context(), protocol.InputEvent{Kind: protocol.InputReleaseAll})
+			s.closeInjectorIfIdle()
+		}
+		if s.overlay != nil {
+			s.overlay.ClearAll()
+		}
+		writeJSON(w, http.StatusOK, s.buildLocalShareStatus(r.Context()))
+	})
 }
 
 func parseRemoteProxyPrefix(proxyPrefix, fallbackHost string) (scheme, targetHost, hostOnly string, err error) {
@@ -723,14 +685,10 @@ func parseRemoteProxyPrefix(proxyPrefix, fallbackHost string) (scheme, targetHos
 	if len(parts) < 2 {
 		return "", "", "", errors.New("invalid proxy_prefix format")
 	}
-	// Strip any trailing path segments beyond host[:port].
 	hostPart := strings.SplitN(parts[1], "/", 2)[0]
 	return validateRemoteTarget(parts[0], hostPart)
 }
 
-// handleLocalShareStart starts native OS capture on this machine and publishes
-// the encoded H.264/VP8 + Opus stream directly into a remote TailConnect room's
-// HostMiniSFU under participant_id = "p_share_<participantID>".
 func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 	if !requireLoopbackLocal(w, r) {
 		return
@@ -759,8 +717,6 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Serialize share lifecycle operations so concurrent starts cannot
-	// interleave capturer/PeerConnection creation and orphan resources.
 	if !s.displayDriverMu.TryRLock() {
 		writeError(w, http.StatusConflict, "display_busy", "Display operation in progress. Retry sharing shortly.")
 		return
@@ -770,442 +726,410 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "desktop_busy", "Close the Mac sign-in viewer before sharing.")
 		return
 	}
-	s.localShareOpMu.Lock()
-	defer s.localShareOpMu.Unlock()
-
-	s.localShareMu.Lock()
-	other := (s.localShare == nil && capture.HasSession(s.capturer)) || (s.localShare != nil && !(localShareOwner{req.RoomID, req.ParticipantID}).matches(s.localShare))
-	s.localShareMu.Unlock()
-	if other {
-		writeError(w, http.StatusConflict, "different_share", "the display is already shared in another window")
-		return
-	}
-	displayID := s.selectedCaptureDisplay(strings.TrimSpace(req.DisplayID))
-	displayID, err = capture.ResolveDisplayID(r.Context(), s.capturer, displayID)
-	if err != nil {
-		writeError(w, http.StatusConflict, "display_unavailable", err.Error())
-		return
-	}
-	s.stopLocalScreenPublisher()
-	fps := req.TargetFPS
-	if fps <= 0 {
-		fps = 30
-	}
-	audioEnabled := true
-	if req.AudioEnabled != nil {
-		audioEnabled = *req.AudioEnabled
-	}
-
-	baseTransport, useTsnet := s.remoteProxyTransport(context.Background(), targetHost, hostOnly)
-	var rt http.RoundTripper = baseTransport
-	if useTsnet && scheme == "https" {
-		rt = &tsnetFallbackRoundTripper{
-			server:   s,
-			hostOnly: hostOnly,
-			base:     baseTransport,
-		}
-	}
-	httpClient := &http.Client{Transport: rt, Timeout: 12 * time.Second}
-
-	// Fetch the remote room's ICE servers (STUN/TURN) so NAT traversal matches the room.
-	iceServers := s.fetchRemoteICEServers(r.Context(), httpClient, scheme, targetHost, req.RoomID, req.Token)
-
-	// Start native OS capture first and sniff the first video frame's codec
-	// (e.g. "h264" from macOS ScreenCaptureKit VideoToolbox, "vp8" from Linux/Windows ffmpeg)
-	// so the WebRTC SDP offer negotiates the exact codec on frame 0.
-	pubCtx, pubCancel := context.WithCancel(context.Background())
-	pub := &localScreenPublisher{
-		roomID:        req.RoomID,
-		participantID: req.ParticipantID,
-		displayID:     displayID,
-		ctx:           pubCtx,
-		cancel:        pubCancel,
-		done:          make(chan struct{}),
-		httpClient:    httpClient,
-		transport:     baseTransport,
-		iceState:      "connecting",
-		quality:       newLocalShareQuality(fps),
-	}
-	if req.Quality != "" {
-		pub.quality.setOverride(req.Quality, time.Now())
-	}
-	// Capture starts on a conservative rung: the requested frame rate is the
-	// ceiling the ladder climbs to once the path is measured, not a rate to
-	// hold on a backend that could never be tuned back down.
-	startRung := pub.quality.startProfile()
-	if req.BitrateKbps > 0 {
-		startRung.BitrateKbps = min(startRung.BitrateKbps, req.BitrateKbps)
-	}
-
-	firstCodecCh := make(chan string, 1)
-	var (
-		codecOnce   sync.Once
-		preFramesMu sync.Mutex
-		preFrames   []capture.VideoFrame
-		readyForRTP atomic.Bool
-	)
-
-	caps := s.capturer.Capabilities(r.Context())
-	allowTest := caps.DisplayServer == "headless"
-
-	// The people in that room are not on this host's roster. While this
-	// publication exists the lock screen is not captured for anyone.
-	s.localShareCount.Add(1)
-	pub.onClose = func() { s.localShareCount.Add(-1) }
-	s.refreshSecureDesktopLease()
-
-	pub.captureOpts = capture.CaptureOptions{
-		DisplayID:        displayID,
-		TargetFPS:        startRung.TargetFPS,
-		Codec:            "auto",
-		BitrateKbps:      startRung.BitrateKbps,
-		AllowTestPattern: allowTest,
-		Audio: capture.AudioCaptureConfig{
-			Enabled:          audioEnabled,
-			ExcludeSelfAudio: true,
-		},
-		OnVideoFrame: func(frame capture.VideoFrame) {
-			if !s.signIn.allowFrame("", allowTest, frame.SignInSource) {
-				return
-			}
-			codec := frame.Codec
-			if codec == "" {
-				codec = "vp8"
-			}
-			codecOnce.Do(func() {
-				firstCodecCh <- codec
-			})
-			if !readyForRTP.Load() {
-				preFramesMu.Lock()
-				if len(preFrames) < 4 {
-					cp := append([]byte(nil), frame.Data...)
-					preFrames = append(preFrames, capture.VideoFrame{
-						Codec:    codec,
-						Data:     cp,
-						Duration: frame.Duration,
-					})
-				}
-				preFramesMu.Unlock()
-				return
-			}
-			// The track was negotiated for the first frame's codec. A quality
-			// restart that came back on another one cannot use it.
-			if codec != pub.codec {
-				pub.setError("screen capture changed codec; stop and share again")
-				return
-			}
-			pub.writeVideoFrame(frame)
-		},
-		OnAudioFrame: func(frame capture.AudioFrame) {
-			if readyForRTP.Load() {
-				pub.writeAudioFrame(frame)
-			}
-		},
-	}
-	capErr := s.capturer.Start(context.Background(), pub.captureOpts)
-	if capErr != nil {
-		pub.close(s.capturer)
-		writeError(w, http.StatusBadRequest, "capture_start_failed", capErr.Error())
-		return
-	}
-	pub.quality.markApplied(startRung)
-	// A preset above the starting rung is applied by the first ladder step
-	// with a measured path: tuned in place, or by one restart.
-	pub.quality.setPending(pub.quality.overrideName() != "auto")
-
-	// Wait briefly for the first captured video frame to determine exact codec.
-	detectedCodec := "vp8"
-	select {
-	case detectedCodec = <-firstCodecCh:
-	case <-time.After(1500 * time.Millisecond):
-	case <-r.Context().Done():
-		pub.close(s.capturer)
-		writeError(w, http.StatusRequestTimeout, "capture_timeout", "timed out starting screen capture")
-		return
-	}
-	pub.codec = detectedCodec
-
-	// Create Pion WebRTC PeerConnection using TailConnect's full MediaEngine
-	// (H.264 High/Baseline Level 5.2, H.265/HEVC, VP8, Opus) so native member
-	// screen-share matches host capture codecs across Linux, macOS, and Windows.
-	pionAPI, err := rtc.NewPionAPI(false)
-	if err != nil {
-		pub.close(s.capturer)
-		writeError(w, http.StatusInternalServerError, "rtc_init_failed", err.Error())
-		return
-	}
-	pc, err := pionAPI.NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
-	if err != nil {
-		pub.close(s.capturer)
-		writeError(w, http.StatusInternalServerError, "rtc_init_failed", err.Error())
-		return
-	}
-	pub.pc = pc
-	pub.path = func() (rtc.QualityStats, bool) { return publisherPathStats(pc.GetStats()) }
-
-	streamID := "screen-" + req.ParticipantID
-	videoTrack, videoPktzr, err := rtc.NewScreenTrackForCodec(detectedCodec, "screen-video", streamID)
-	if err != nil {
-		pub.close(s.capturer)
-		writeError(w, http.StatusInternalServerError, "track_init_failed", err.Error())
-		return
-	}
-	videoSender, err := pc.AddTrack(videoTrack)
-	if err != nil {
-		pub.close(s.capturer)
-		writeError(w, http.StatusInternalServerError, "track_add_failed", err.Error())
-		return
-	}
-
-	audioTrack, err := webrtc.NewTrackLocalStaticRTP(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
-		"screen-audio",
-		streamID,
-	)
-	if err != nil {
-		pub.close(s.capturer)
-		writeError(w, http.StatusInternalServerError, "audio_track_failed", err.Error())
-		return
-	}
-	audioSender, err := pc.AddTrack(audioTrack)
-	if err != nil {
-		pub.close(s.capturer)
-		writeError(w, http.StatusInternalServerError, "audio_track_add_failed", err.Error())
-		return
-	}
-
-	pub.sampleMu.Lock()
-	pub.videoTrack = videoTrack
-	pub.videoPacketizer = videoPktzr
-	pub.audioTrack = audioTrack
-	pub.audioPacketizer = rtp.NewPacketizer(1200, 111, 0, &codecs.OpusPayloader{}, rtp.NewRandomSequencer(), 48000)
-	pub.sampleMu.Unlock()
-
-	requestLocalKeyframe := func() {
-		kr, ok := s.capturer.(capture.KeyframeRequester)
-		if !ok {
+	s.withLocalShareOp(func(_ *localShareOp) {
+		s.localShareMu.Lock()
+		other := (s.localShare == nil && capture.HasSession(s.capturer)) || (s.localShare != nil && !(localShareOwner{req.RoomID, req.ParticipantID}).matches(s.localShare))
+		s.localShareMu.Unlock()
+		if other {
+			writeError(w, http.StatusConflict, "different_share", "the display is already shared in another window")
 			return
 		}
+		displayID := s.selectedCaptureDisplay(strings.TrimSpace(req.DisplayID))
+		displayID, err = capture.ResolveDisplayID(r.Context(), s.capturer, displayID)
+		if err != nil {
+			writeError(w, http.StatusConflict, "display_unavailable", err.Error())
+			return
+		}
+		s.stopLocalScreenPublisher()
+		fps := req.TargetFPS
+		if fps <= 0 {
+			fps = 30
+		}
+		audioEnabled := true
+		if req.AudioEnabled != nil {
+			audioEnabled = *req.AudioEnabled
+		}
+
+		baseTransport, useTsnet := s.remoteProxyTransport(context.Background(), targetHost, hostOnly)
+		var rt http.RoundTripper = baseTransport
+		if useTsnet && scheme == "https" {
+			rt = &tsnetFallbackRoundTripper{
+				server:   s,
+				hostOnly: hostOnly,
+				base:     baseTransport,
+			}
+		}
+		httpClient := &http.Client{Transport: rt, Timeout: 12 * time.Second}
+
+		iceServers := s.fetchRemoteICEServers(r.Context(), httpClient, scheme, targetHost, req.RoomID, req.Token)
+
+		pubCtx, pubCancel := context.WithCancel(context.Background())
+		pub := &localScreenPublisher{
+			roomID:        req.RoomID,
+			participantID: req.ParticipantID,
+			displayID:     displayID,
+			ctx:           pubCtx,
+			cancel:        pubCancel,
+			done:          make(chan struct{}),
+			httpClient:    httpClient,
+			transport:     baseTransport,
+			iceState:      "connecting",
+			quality:       newLocalShareQuality(fps),
+		}
+		if req.Quality != "" {
+			pub.quality.setOverride(req.Quality, time.Now())
+		}
+		startRung := pub.quality.startProfile()
+		if req.BitrateKbps > 0 {
+			startRung.BitrateKbps = min(startRung.BitrateKbps, req.BitrateKbps)
+		}
+
+		firstCodecCh := make(chan string, 1)
+		var (
+			codecOnce   sync.Once
+			preFramesMu sync.Mutex
+			preFrames   []capture.VideoFrame
+			readyForRTP atomic.Bool
+		)
+
+		caps := s.capturer.Capabilities(r.Context())
+		allowTest := caps.DisplayServer == "headless"
+
+		s.localShareCount.Add(1)
+		pub.onClose = func() { s.localShareCount.Add(-1) }
+		s.refreshSecureDesktopLease()
+
+		pub.captureOpts = capture.CaptureOptions{
+			DisplayID:        displayID,
+			TargetFPS:        startRung.TargetFPS,
+			Codec:            "auto",
+			BitrateKbps:      startRung.BitrateKbps,
+			AllowTestPattern: allowTest,
+			Audio: capture.AudioCaptureConfig{
+				Enabled:          audioEnabled,
+				ExcludeSelfAudio: true,
+			},
+			OnVideoFrame: func(frame capture.VideoFrame) {
+				if !s.signIn.allowFrame("", allowTest, frame.SignInSource) {
+					return
+				}
+				codec := frame.Codec
+				if codec == "" {
+					codec = "vp8"
+				}
+				codecOnce.Do(func() {
+					firstCodecCh <- codec
+				})
+				if !readyForRTP.Load() {
+					preFramesMu.Lock()
+					if len(preFrames) < 4 {
+						cp := append([]byte(nil), frame.Data...)
+						preFrames = append(preFrames, capture.VideoFrame{
+							Codec:    codec,
+							Data:     cp,
+							Duration: frame.Duration,
+						})
+					}
+					preFramesMu.Unlock()
+					return
+				}
+				if codec != pub.codec {
+					pub.setError("screen capture changed codec; stop and share again")
+					return
+				}
+				pub.writeVideoFrame(frame)
+			},
+			OnAudioFrame: func(frame capture.AudioFrame) {
+				if readyForRTP.Load() {
+					pub.writeAudioFrame(frame)
+				}
+			},
+		}
+		capErr := s.capturer.Start(context.Background(), pub.captureOpts)
+		if capErr != nil {
+			pub.close(s.capturer)
+			writeError(w, http.StatusBadRequest, "capture_start_failed", capErr.Error())
+			return
+		}
+		pub.quality.markApplied(startRung)
+		pub.quality.setPending(pub.quality.overrideName() != "auto")
+
+		detectedCodec := "vp8"
+		select {
+		case detectedCodec = <-firstCodecCh:
+		case <-time.After(1500 * time.Millisecond):
+		case <-r.Context().Done():
+			pub.close(s.capturer)
+			writeError(w, http.StatusRequestTimeout, "capture_timeout", "timed out starting screen capture")
+			return
+		}
+		pub.codec = detectedCodec
+
+		pionAPI, err := rtc.NewPionAPI(false)
+		if err != nil {
+			pub.close(s.capturer)
+			writeError(w, http.StatusInternalServerError, "rtc_init_failed", err.Error())
+			return
+		}
+		pc, err := pionAPI.NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
+		if err != nil {
+			pub.close(s.capturer)
+			writeError(w, http.StatusInternalServerError, "rtc_init_failed", err.Error())
+			return
+		}
+		pub.pc = pc
+		pub.path = func() (rtc.QualityStats, bool) { return publisherPathStats(pc.GetStats()) }
+
+		streamID := "screen-" + req.ParticipantID
+		videoTrack, videoPktzr, err := rtc.NewScreenTrackForCodec(detectedCodec, "screen-video", streamID)
+		if err != nil {
+			pub.close(s.capturer)
+			writeError(w, http.StatusInternalServerError, "track_init_failed", err.Error())
+			return
+		}
+		videoSender, err := pc.AddTrack(videoTrack)
+		if err != nil {
+			pub.close(s.capturer)
+			writeError(w, http.StatusInternalServerError, "track_add_failed", err.Error())
+			return
+		}
+
+		audioTrack, err := webrtc.NewTrackLocalStaticRTP(
+			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
+			"screen-audio",
+			streamID,
+		)
+		if err != nil {
+			pub.close(s.capturer)
+			writeError(w, http.StatusInternalServerError, "audio_track_failed", err.Error())
+			return
+		}
+		audioSender, err := pc.AddTrack(audioTrack)
+		if err != nil {
+			pub.close(s.capturer)
+			writeError(w, http.StatusInternalServerError, "audio_track_add_failed", err.Error())
+			return
+		}
+
 		pub.sampleMu.Lock()
-		if time.Since(pub.lastPLIAt) < 350*time.Millisecond {
-			pub.sampleMu.Unlock()
-			return
-		}
-		pub.lastPLIAt = time.Now()
+		pub.videoTrack = videoTrack
+		pub.videoPacketizer = videoPktzr
+		pub.audioTrack = audioTrack
+		pub.audioPacketizer = rtp.NewPacketizer(1200, 111, 0, &codecs.OpusPayloader{}, rtp.NewRandomSequencer(), 48000)
 		pub.sampleMu.Unlock()
-		_ = kr.RequestKeyframe()
-	}
 
-	// Drain RTCP on video sender and trigger immediate hardware IDR keyframes on PLI.
-	go func() {
-		for {
-			pkts, _, rErr := videoSender.ReadRTCP()
-			if rErr != nil {
+		requestLocalKeyframe := func() {
+			kr, ok := s.capturer.(capture.KeyframeRequester)
+			if !ok {
 				return
 			}
-			for _, pkt := range pkts {
-				switch p := pkt.(type) {
-				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
-					go requestLocalKeyframe()
-				case *rtcp.ReceiverReport:
-					// The host's receiver reports are the only loss signal
-					// this uplink has; they drive the encoder ladder.
-					for _, report := range p.Reports {
-						pub.quality.noteReceiverReport(report.FractionLost, time.Now())
-					}
-				case *rtcp.ReceiverEstimatedMaximumBitrate:
-					// The lowest bandwidth estimate among the viewers, which
-					// the host forwards. It is a measurement of the path, unlike
-					// this publisher's own send rate.
-					pub.quality.noteAvailableBitrate(p.Bitrate, time.Now())
-				}
-			}
-		}
-	}()
-	go func() {
-		buf := make([]byte, 1500)
-		for {
-			if _, _, rErr := audioSender.Read(buf); rErr != nil {
+			pub.sampleMu.Lock()
+			if time.Since(pub.lastPLIAt) < 350*time.Millisecond {
+				pub.sampleMu.Unlock()
 				return
 			}
+			pub.lastPLIAt = time.Now()
+			pub.sampleMu.Unlock()
+			_ = kr.RequestKeyframe()
 		}
-	}()
 
-	// Dial the remote room's signaling WebSocket as p_share_<participantID>.
-	pubPeerID := rtc.PeerScreenPublisherPrefix + req.ParticipantID
-	wsConn, dialErr := s.dialRemoteShareWS(r.Context(), httpClient, scheme, targetHost, hostOnly, useTsnet, req.RoomID, pubPeerID, req.Token, req.SessionToken)
-	if dialErr != nil {
-		pub.close(s.capturer)
-		writeError(w, http.StatusBadGateway, "remote_ws_failed", fmt.Sprintf("unable to connect screen publisher to room: %v", dialErr))
-		return
-	}
-	pub.ws = wsConn
-
-	var wsWriteMu sync.Mutex
-	sendEnvelope := func(env protocol.SignalEnvelope) error {
-		wsWriteMu.Lock()
-		defer wsWriteMu.Unlock()
-		wCtx, cancel := context.WithTimeout(pubCtx, 5*time.Second)
-		defer cancel()
-		return wsjson.Write(wCtx, wsConn, env)
-	}
-
-	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c == nil {
-			return
-		}
-		raw, mErr := json.Marshal(c.ToJSON())
-		if mErr != nil {
-			return
-		}
-		_ = sendEnvelope(protocol.SignalEnvelope{
-			Version:  protocol.Version,
-			Type:     protocol.SignalICECandidate,
-			RoomID:   req.RoomID,
-			SenderID: pubPeerID,
-			TargetID: hostParticipantID,
-			SentAt:   time.Now().UTC(),
-			Payload:  raw,
-		})
-	})
-
-	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		pub.setICEState(state.String())
-		if state == webrtc.PeerConnectionStateConnected {
-			go requestLocalKeyframe()
-			go func() {
-				time.Sleep(450 * time.Millisecond)
-				requestLocalKeyframe()
-			}()
-			// Leave the starting rung as soon as the path can be measured
-			// instead of at the next tick. The nominated pair's statistics
-			// can trail the state change, hence the second attempt.
-			go func() {
-				for _, delay := range []time.Duration{0, time.Second} {
-					select {
-					case <-pubCtx.Done():
-						return
-					case <-time.After(delay):
-						pub.quality.wake()
+		go func() {
+			for {
+				pkts, _, rErr := videoSender.ReadRTCP()
+				if rErr != nil {
+					return
+				}
+				for _, pkt := range pkts {
+					switch p := pkt.(type) {
+					case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+						go requestLocalKeyframe()
+					case *rtcp.ReceiverReport:
+						for _, report := range p.Reports {
+							pub.quality.noteReceiverReport(report.FractionLost, time.Now())
+						}
+					case *rtcp.ReceiverEstimatedMaximumBitrate:
+						pub.quality.noteAvailableBitrate(p.Bitrate, time.Now())
 					}
 				}
-			}()
-		} else if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
-			pub.setError("screen share connection " + state.String())
-		}
-	})
-
-	offer, err := pc.CreateOffer(nil)
-	if err != nil {
-		pub.close(s.capturer)
-		writeError(w, http.StatusInternalServerError, "offer_failed", err.Error())
-		return
-	}
-	if err := pc.SetLocalDescription(offer); err != nil {
-		pub.close(s.capturer)
-		writeError(w, http.StatusInternalServerError, "local_desc_failed", err.Error())
-		return
-	}
-	offerPayload, _ := json.Marshal(sdpPayload{SDP: offer.SDP})
-	if err := sendEnvelope(protocol.SignalEnvelope{
-		Version:  protocol.Version,
-		Type:     protocol.SignalSDPOffer,
-		RoomID:   req.RoomID,
-		SenderID: pubPeerID,
-		TargetID: hostParticipantID,
-		SentAt:   time.Now().UTC(),
-		Payload:  offerPayload,
-	}); err != nil {
-		pub.close(s.capturer)
-		writeError(w, http.StatusBadGateway, "offer_send_failed", err.Error())
-		return
-	}
-
-	// Register active publisher and flush buffered initial frames + enable live RTP writing.
-	s.localShareMu.Lock()
-	s.localShare = pub
-	s.localShareMu.Unlock()
-
-	s.updateInputDisplayMapping(context.Background(), displayID)
-	go s.runLocalShareQuality(pub)
-
-	preFramesMu.Lock()
-	buffered := preFrames
-	preFrames = nil
-	preFramesMu.Unlock()
-	for _, f := range buffered {
-		pub.writeVideoFrame(f)
-	}
-	readyForRTP.Store(true)
-
-	// Background signaling reader for sdp_answer and remote ICE candidates.
-	go func() {
-		defer func() {
-			s.localShareOpMu.Lock()
-			defer s.localShareOpMu.Unlock()
-			s.localShareMu.Lock()
-			current := s.localShare == pub
-			s.localShareMu.Unlock()
-			if current {
-				s.stopLocalScreenPublisher()
-				if s.overlay != nil {
-					s.overlay.ClearAll()
+			}
+		}()
+		go func() {
+			buf := make([]byte, 1500)
+			for {
+				if _, _, rErr := audioSender.Read(buf); rErr != nil {
+					return
 				}
 			}
 		}()
 
-		var (
-			remoteDescSet bool
-			pendingICE    []webrtc.ICECandidateInit
-		)
-		for {
-			var env protocol.SignalEnvelope
-			if err := wsjson.Read(pubCtx, wsConn, &env); err != nil {
+		pubPeerID := rtc.PeerScreenPublisherPrefix + req.ParticipantID
+		wsConn, dialErr := s.dialRemoteShareWS(r.Context(), httpClient, scheme, targetHost, hostOnly, useTsnet, req.RoomID, pubPeerID, req.Token, req.SessionToken)
+		if dialErr != nil {
+			pub.close(s.capturer)
+			writeError(w, http.StatusBadGateway, "remote_ws_failed", fmt.Sprintf("unable to connect screen publisher to room: %v", dialErr))
+			return
+		}
+		pub.ws = wsConn
+
+		var wsWriteMu sync.Mutex
+		sendEnvelope := func(env protocol.SignalEnvelope) error {
+			wsWriteMu.Lock()
+			defer wsWriteMu.Unlock()
+			wCtx, cancel := context.WithTimeout(pubCtx, 5*time.Second)
+			defer cancel()
+			return wsjson.Write(wCtx, wsConn, env)
+		}
+
+		pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+			if c == nil {
 				return
 			}
-			switch env.Type {
-			case protocol.SignalSDPAnswer:
-				var ans sdpPayload
-				if json.Unmarshal(env.Payload, &ans) == nil && strings.TrimSpace(ans.SDP) != "" {
-					if err := pc.SetRemoteDescription(webrtc.SessionDescription{
-						Type: webrtc.SDPTypeAnswer,
-						SDP:  ans.SDP,
-					}); err != nil {
-						pub.setError(err.Error())
-						return
+			raw, mErr := json.Marshal(c.ToJSON())
+			if mErr != nil {
+				return
+			}
+			_ = sendEnvelope(protocol.SignalEnvelope{
+				Version:  protocol.Version,
+				Type:     protocol.SignalICECandidate,
+				RoomID:   req.RoomID,
+				SenderID: pubPeerID,
+				TargetID: hostParticipantID,
+				SentAt:   time.Now().UTC(),
+				Payload:  raw,
+			})
+		})
+
+		pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+			pub.setICEState(state.String())
+			if state == webrtc.PeerConnectionStateConnected {
+				go requestLocalKeyframe()
+				go func() {
+					time.Sleep(450 * time.Millisecond)
+					requestLocalKeyframe()
+				}()
+				go func() {
+					for _, delay := range []time.Duration{0, time.Second} {
+						select {
+						case <-pubCtx.Done():
+							return
+						case <-time.After(delay):
+							pub.quality.wake()
+						}
 					}
-					remoteDescSet = true
-					for _, cand := range pendingICE {
-						_ = pc.AddICECandidate(cand)
+				}()
+			} else if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
+				pub.setError("screen share connection " + state.String())
+			}
+		})
+
+		offer, err := pc.CreateOffer(nil)
+		if err != nil {
+			pub.close(s.capturer)
+			writeError(w, http.StatusInternalServerError, "offer_failed", err.Error())
+			return
+		}
+		if err := pc.SetLocalDescription(offer); err != nil {
+			pub.close(s.capturer)
+			writeError(w, http.StatusInternalServerError, "local_desc_failed", err.Error())
+			return
+		}
+		offerPayload, _ := json.Marshal(sdpPayload{SDP: offer.SDP})
+		if err := sendEnvelope(protocol.SignalEnvelope{
+			Version:  protocol.Version,
+			Type:     protocol.SignalSDPOffer,
+			RoomID:   req.RoomID,
+			SenderID: pubPeerID,
+			TargetID: hostParticipantID,
+			SentAt:   time.Now().UTC(),
+			Payload:  offerPayload,
+		}); err != nil {
+			pub.close(s.capturer)
+			writeError(w, http.StatusBadGateway, "offer_send_failed", err.Error())
+			return
+		}
+
+		s.localShareMu.Lock()
+		s.localShare = pub
+		s.localShareMu.Unlock()
+
+		s.updateInputDisplayMapping(context.Background(), displayID)
+		go s.runLocalShareQuality(pub)
+
+		preFramesMu.Lock()
+		buffered := preFrames
+		preFrames = nil
+		preFramesMu.Unlock()
+		for _, f := range buffered {
+			pub.writeVideoFrame(f)
+		}
+		readyForRTP.Store(true)
+
+		go func() {
+			defer func() {
+				s.withLocalShareOp(func(_ *localShareOp) {
+					s.localShareMu.Lock()
+					current := s.localShare == pub
+					s.localShareMu.Unlock()
+					if current {
+						s.stopLocalScreenPublisher()
+						if s.overlay != nil {
+							s.overlay.ClearAll()
+						}
 					}
-					pendingICE = nil
+				})
+			}()
+
+			var (
+				remoteDescSet bool
+				pendingICE    []webrtc.ICECandidateInit
+			)
+			for {
+				var env protocol.SignalEnvelope
+				if err := wsjson.Read(pubCtx, wsConn, &env); err != nil {
+					return
 				}
-			case protocol.SignalICECandidate:
-				var cand webrtc.ICECandidateInit
-				if json.Unmarshal(env.Payload, &cand) == nil && cand.Candidate != "" {
-					if !remoteDescSet {
-						pendingICE = append(pendingICE, cand)
-					} else {
-						_ = pc.AddICECandidate(cand)
+				switch env.Type {
+				case protocol.SignalSDPAnswer:
+					var ans sdpPayload
+					if json.Unmarshal(env.Payload, &ans) == nil && strings.TrimSpace(ans.SDP) != "" {
+						if err := pc.SetRemoteDescription(webrtc.SessionDescription{
+							Type: webrtc.SDPTypeAnswer,
+							SDP:  ans.SDP,
+						}); err != nil {
+							pub.setError(err.Error())
+							return
+						}
+						remoteDescSet = true
+						for _, cand := range pendingICE {
+							_ = pc.AddICECandidate(cand)
+						}
+						pendingICE = nil
 					}
-				}
-			case protocol.SignalQualityOverride:
-				// The room's rung: what the host's ladder chose for the
-				// viewers' paths. It bounds this encoder and never raises it.
-				var rung publisherRungPayload
-				if json.Unmarshal(env.Payload, &rung) == nil {
-					pub.quality.noteDownstreamRung([]string{rung.NativeProfile, rung.Profile}, time.Now())
-				}
-			case protocol.SignalError:
-				var ep protocol.ErrorResponse
-				if json.Unmarshal(env.Payload, &ep) == nil && ep.Error != "" {
-					pub.setError(ep.Error)
+				case protocol.SignalICECandidate:
+					var cand webrtc.ICECandidateInit
+					if json.Unmarshal(env.Payload, &cand) == nil && cand.Candidate != "" {
+						if !remoteDescSet {
+							pendingICE = append(pendingICE, cand)
+						} else {
+							_ = pc.AddICECandidate(cand)
+						}
+					}
+				case protocol.SignalQualityOverride:
+					var rung publisherRungPayload
+					if json.Unmarshal(env.Payload, &rung) == nil {
+						pub.quality.noteDownstreamRung([]string{rung.NativeProfile, rung.Profile}, time.Now())
+					}
+				case protocol.SignalError:
+					var ep protocol.ErrorResponse
+					if json.Unmarshal(env.Payload, &ep) == nil && ep.Error != "" {
+						pub.setError(ep.Error)
+					}
 				}
 			}
-		}
-	}()
+		}()
 
-	writeJSON(w, http.StatusOK, s.buildLocalShareStatus(r.Context()))
+		writeJSON(w, http.StatusOK, s.buildLocalShareStatus(r.Context()))
+	})
 }
 
 func (s *Server) fetchRemoteICEServers(ctx context.Context, client *http.Client, scheme, targetHost, roomID, token string) []webrtc.ICEServer {

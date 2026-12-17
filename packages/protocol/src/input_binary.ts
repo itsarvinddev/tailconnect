@@ -1,30 +1,5 @@
 import type { InputEvent, MouseButton } from './input';
 
-/**
- * Compact binary HID input frames replace JSON on the high-frequency mouse,
- * wheel, and keyboard DataChannel hot path.
- *
- * Wire format v1 (all multi-byte fields little-endian). The first byte is the
- * frame discriminator: values 0x01..0x06 are binary input frames, while every
- * other leading byte keeps the legacy JSON path. JSON never starts with a byte
- * in 0x01..0x06 (RFC 8259 only allows `{`, `[`, `"`, a digit, a literal, or
- * whitespace first), so a single DataChannel can carry both encodings without
- * negotiation and older peers keep working unchanged.
- *
- * ```
- * 0x01 MOUSE_MOVE   6 bytes  [0]=0x01 [1]=modifiers [2:4]=x u16 [4:6]=y u16
- * 0x02 MOUSE_DOWN   7 bytes  [0]=0x02 [1]=modifiers [2]=button [3:5]=x u16 [5:7]=y u16
- * 0x03 MOUSE_UP     7 bytes  [0]=0x03 [1]=modifiers [2]=button [3:5]=x u16 [5:7]=y u16
- * 0x04 WHEEL       10 bytes  [0]=0x04 [1]=modifiers [2:6]=delta_x f32 [6:10]=delta_y f32
- * 0x05 KEY_DOWN     5 bytes  [0]=0x05 [1]=modifiers [2]=flags [3:5]=hid_code u16
- * 0x06 KEY_UP       5 bytes  [0]=0x06 [1]=modifiers [2]=flags [3:5]=hid_code u16
- * ```
- *
- * Pointer coordinates are quantized to 16 bits over the normalized [0, 1]
- * range, bounding the worst-case error at 1/65535 (about 0.06 px on a 3840 px
- * wide display). This mirrors `internal/protocol/input_binary.go` byte for byte.
- */
-
 export const BIN_MOUSE_MOVE = 0x01;
 export const BIN_MOUSE_DOWN = 0x02;
 export const BIN_MOUSE_UP = 0x03;
@@ -67,7 +42,6 @@ const MODIFIER_ALIASES: Record<string, number> = {
   super: BIN_MOD_META,
 };
 
-/** Folds modifier names into the 4-bit wire bitmask. */
 export function encodeModifiers(modifiers: readonly string[] | undefined): number {
   if (!modifiers || modifiers.length === 0) return 0;
   let bits = 0;
@@ -91,13 +65,6 @@ function clampDelta(value: number | undefined): number {
   return value;
 }
 
-/**
- * Returns true when `ev` can be represented as a fixed-size binary frame.
- *
- * Routing metadata (`target_id`, `display_id`) has no room in the fixed-size
- * frames, so peer-targeted input and display-scoped events stay on the JSON
- * path. `type_text` and `release_all` are low frequency and also stay JSON.
- */
 export function canEncodeInputBinary(ev: InputEvent): boolean {
   if (ev.target_id || ev.display_id) return false;
   switch (ev.kind) {
@@ -120,10 +87,6 @@ export function canEncodeInputBinary(ev: InputEvent): boolean {
   }
 }
 
-/**
- * Encodes `ev` into its compact binary frame, or returns `null` when the event
- * has no binary representation and the caller must fall back to JSON.
- */
 export function encodeInputBinary(ev: InputEvent): ArrayBuffer | null {
   if (!canEncodeInputBinary(ev)) return null;
   const mods = encodeModifiers(ev.modifiers);
@@ -178,7 +141,7 @@ export function encodeInputBinary(ev: InputEvent): ArrayBuffer | null {
   }
 }
 
-/** Reports whether `payload` begins with a binary input frame discriminator. */
+// RFC 8259 valid JSON never starts with 0x01..0x06, so binary input frames share the DataChannel with legacy JSON payloads without negotiation.
 export function isBinaryInputFrame(payload: Uint8Array | ArrayBuffer | null | undefined): boolean {
   if (!payload || payload.byteLength === 0) return false;
   const first = payload instanceof ArrayBuffer ? new Uint8Array(payload, 0, 1)[0] : payload[0];

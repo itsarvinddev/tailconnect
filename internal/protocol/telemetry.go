@@ -1,7 +1,5 @@
 package protocol
 
-// TelemetryEvent mirrors the exact zero-PII JSON event schema emitted by
-// internal/telemetry and accepted by services/stats-worker (POST /v1/event).
 type TelemetryEvent struct {
 	SchemaVersion      int    `json:"schema_version"`
 	Type               string `json:"type"`
@@ -16,7 +14,6 @@ type TelemetryEvent struct {
 	DurationBucket     string `json:"duration_bucket,omitempty"`
 }
 
-// TelemetryStatus is returned by GET/PATCH /api/settings/telemetry.
 type TelemetryStatus struct {
 	Enabled            bool           `json:"enabled"`
 	LockedByEnv        bool           `json:"locked_by_env"`
@@ -30,7 +27,6 @@ type TelemetryStatus struct {
 	SampleSessionEnd   TelemetryEvent `json:"sample_session_end"`
 }
 
-// UpdateTelemetryRequest is sent to PATCH /api/settings/telemetry.
 type UpdateTelemetryRequest struct {
 	Enabled bool `json:"enabled"`
 }

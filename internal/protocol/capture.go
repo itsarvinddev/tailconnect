@@ -1,6 +1,5 @@
 package protocol
 
-// DisplayInfo describes a capturable host display.
 type DisplayInfo struct {
 	ID      string  `json:"id"`
 	Name    string  `json:"name"`
@@ -12,8 +11,6 @@ type DisplayInfo struct {
 	Primary bool    `json:"primary"`
 }
 
-// AudioExclusionPlan describes how TailConnect excludes its own Meet playback
-// from desktop audio capture on the current OS.
 type AudioExclusionPlan struct {
 	Mode            string   `json:"mode"`
 	ExcludedPIDs    []int    `json:"excluded_pids"`
@@ -21,7 +18,6 @@ type AudioExclusionPlan struct {
 	ExcludedBundles []string `json:"excluded_bundles,omitempty"`
 }
 
-// CaptureStatusResponse is returned by GET /api/capture/status and POST /api/capture/start|stop.
 type CaptureStatusResponse struct {
 	TargetFPS          int                `json:"target_fps,omitempty"`
 	BitrateKbps        int                `json:"bitrate_kbps,omitempty"`
@@ -50,7 +46,6 @@ type CaptureStatusResponse struct {
 	AudioExclusion     AudioExclusionPlan `json:"audio_exclusion"`
 }
 
-// StartCaptureRequest is sent to POST /api/capture/start.
 type StartCaptureRequest struct {
 	RoomID           string `json:"room_id,omitempty"`
 	DisplayID        string `json:"display_id,omitempty"`

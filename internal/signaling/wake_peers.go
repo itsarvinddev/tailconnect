@@ -13,9 +13,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/wol"
 )
 
-// localLANInterfaces reports the physical IPv4 segments this host can broadcast
-// a magic packet on. It is deliberately host-only: the sanitized guest health
-// response never includes it.
 func localLANInterfaces() []protocol.LANInterface {
 	ifaces, err := wol.ListInterfaces()
 	if err != nil || len(ifaces) == 0 {
@@ -34,12 +31,7 @@ func localLANInterfaces() []protocol.LANInterface {
 	return out
 }
 
-// refreshWakePeers probes online tailnet peers concurrently for their LAN
-// topology and records it in the Wake-on-LAN cache.
-//
-// Tailscale never reports MAC addresses, so a wake target can only be learned
-// from the machine that owns the NIC. Network probes run outside s.wakeMu so
-// concurrent wake/status requests are never serialized behind slow peers.
+// Netmap peer status never reports physical NIC MAC addresses, so Wake-on-LAN targets must be probed from the peer itself.
 func (s *Server) refreshWakePeers(ctx context.Context) {
 	mgr := s.wakeManager()
 	if mgr == nil || s.node == nil || mgr.Cache == nil {
@@ -140,8 +132,6 @@ func (s *Server) refreshWakePeers(ctx context.Context) {
 	mgr.Relay.Peers = func(context.Context) ([]wol.RelayPeer, error) { return candidates, nil }
 }
 
-// primaryLAN picks the segment most likely to be the machine's real LAN: a
-// private RFC1918 address beats any other range.
 func primaryLAN(lan []protocol.LANInterface) *protocol.LANInterface {
 	if len(lan) == 0 {
 		return nil
@@ -167,8 +157,6 @@ func lanRank(iface protocol.LANInterface) int {
 	}
 }
 
-// peerWakeURL builds the base URL a relay hop should POST to. Only tailnet
-// origins are produced, and the receiving host re-validates the request.
 func peerWakeURL(peer tailnet.PeerInfo) string {
 	for _, ip := range peer.TailnetIPs {
 		if !strings.Contains(ip, ":") {

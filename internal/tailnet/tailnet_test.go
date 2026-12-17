@@ -132,7 +132,6 @@ func TestExtractCapabilitiesPeersAndWhoIs(t *testing.T) {
 		t.Fatalf("expected no warnings, got %v", caps.Warnings)
 	}
 
-	// Missing capabilities produce actionable warnings.
 	limited := &ipnstate.Status{
 		BackendState: "Running",
 		CurrentTailnet: &ipnstate.TailnetStatus{
@@ -148,7 +147,6 @@ func TestExtractCapabilitiesPeersAndWhoIs(t *testing.T) {
 		t.Fatalf("expected 3 capability warnings, got %d: %v", len(limCaps.Warnings), limCaps.Warnings)
 	}
 
-	// Peers sorted online first.
 	peers := ExtractPeers(st)
 	if len(peers) != 2 {
 		t.Fatalf("expected 2 peers, got %d", len(peers))
@@ -163,7 +161,6 @@ func TestExtractCapabilitiesPeersAndWhoIs(t *testing.T) {
 		t.Fatalf("unexpected second peer: %+v", peers[1])
 	}
 
-	// Funnel ingress relays (ShareeNode / funnel-ingress-node) and Mullvad exit relays must be hidden.
 	k3 := key.NewNode().Public()
 	k4 := key.NewNode().Public()
 	k5 := key.NewNode().Public()
@@ -191,7 +188,6 @@ func TestExtractCapabilitiesPeersAndWhoIs(t *testing.T) {
 		t.Fatalf("expected Funnel ingress & Mullvad infrastructure peers filtered out, got %d: %+v", len(filtered), filtered)
 	}
 
-	// WhoIs extraction.
 	who := ExtractWhoIs(&apitype.WhoIsResponse{
 		Node: &tailcfg.Node{
 			StableID:     "nStable123",
@@ -230,7 +226,6 @@ func TestTsnetNodeStateTransitionsAndFunnelURL(t *testing.T) {
 		t.Fatalf("NewTsnetNode failed: %v", err)
 	}
 
-	// Simulate NeedsLogin state with AuthURL.
 	node.applyIPNStatus(&ipnstate.Status{
 		BackendState: "NeedsLogin",
 		AuthURL:      "https://login.tailscale.com/a/test-auth-token",
@@ -240,7 +235,6 @@ func TestTsnetNodeStateTransitionsAndFunnelURL(t *testing.T) {
 		t.Fatalf("unexpected NeedsLogin status: %+v", st)
 	}
 
-	// Simulate transition to Running.
 	node.applyIPNStatus(&ipnstate.Status{
 		BackendState: "Running",
 		TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.10.20")},
@@ -292,8 +286,6 @@ func (m *mockPeerNode) Peers(_ context.Context) ([]PeerInfo, error) {
 }
 
 func TestDialPeerTLSAndLoopbackProxyDNSBypass(t *testing.T) {
-	// Generate a self-signed cert valid strictly for a synthetic MagicDNS FQDN
-	// that cannot be resolved by OS DNS.
 	const fakeFQDN = "remote-peer.tail-nonexistent.ts.net"
 	cert, pool := mustGenerateSelfSignedCert(t, fakeFQDN)
 
@@ -324,14 +316,12 @@ func TestDialPeerTLSAndLoopbackProxyDNSBypass(t *testing.T) {
 		},
 	}
 
-	// 1. Direct IP + explicit ServerName TLS dial succeeds without OS DNS.
 	conn, err := DialPeerTLS(context.Background(), node, "127.0.0.1", fakeFQDN, port, &tls.Config{RootCAs: pool})
 	if err != nil {
 		t.Fatalf("DialPeerTLS failed: %v", err)
 	}
 	_ = conn.Close()
 
-	// 2. LoopbackProxy maps fakeFQDN -> 127.0.0.1 via peer table & verifies TLS ServerName.
 	proxy := NewLoopbackProxy(node, LoopbackProxyConfig{Enabled: true, ListenAddr: "127.0.0.1:0"})
 	proxy.tlsCfg = &tls.Config{RootCAs: pool}
 	proxyAddr, err := proxy.Start()
@@ -350,7 +340,6 @@ func TestDialPeerTLSAndLoopbackProxyDNSBypass(t *testing.T) {
 		t.Fatalf("unexpected proxy response: %d %q", resp.StatusCode, string(body))
 	}
 
-	// 3. SSRF protection: unknown external or cloud-metadata hosts return 403 Forbidden.
 	for _, blocked := range []string{"169.254.169.254", "evil.example:443"} {
 		bResp, err := http.Get("http://" + proxyAddr + "/peer/" + blocked + "/latest/meta-data/")
 		if err != nil {

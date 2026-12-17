@@ -1,8 +1,3 @@
-// Package webui serves the TailConnect frontend bundle using a clean dual-mode
-// build-tag split:
-//   - Default (`!embedui`): serves a lightweight fallback page so fresh clones
-//     build and pass `go test ./...` without committing compiled assets.
-//   - Embedded (`-tags embedui`): embeds `internal/webui/dist` produced by Vite.
 package webui
 
 import (
@@ -14,19 +9,14 @@ import (
 )
 
 func init() {
-	// Minimal Linux containers, macOS, and Windows hosts sometimes lack `.wasm`
-	// in the system MIME database, which causes browsers to reject
-	// WebAssembly.instantiateStreaming(). Register it explicitly once.
+	// Minimal OS MIME databases sometimes omit .wasm, causing browsers to reject WebAssembly.instantiateStreaming.
 	_ = mime.AddExtensionType(".wasm", "application/wasm")
 }
 
-// IsEmbedded reports whether the compiled frontend bundle was embedded at build time.
 func IsEmbedded() bool {
 	return embeddedBuild
 }
 
-// Handler returns an http.Handler serving static web assets with SPA fallback
-// to index.html for client-side routes.
 func Handler() http.Handler {
 	return handlerForFS(distFS())
 }
@@ -51,8 +41,6 @@ func handlerForFS(sub fs.FS) http.Handler {
 					w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 				}
 				if strings.HasPrefix(clean, "assets/") {
-					// Vite content-hashes filenames under assets/, so WASM models
-					// and AudioWorklets can be cached safely across sessions.
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 				}
 				fileServer.ServeHTTP(w, r)
@@ -60,7 +48,6 @@ func handlerForFS(sub fs.FS) http.Handler {
 			}
 		}
 
-		// SPA fallback to index.html
 		indexBytes, err := fs.ReadFile(sub, "index.html")
 		if err != nil {
 			http.Error(w, "TailConnect web UI unavailable", http.StatusServiceUnavailable)

@@ -25,7 +25,6 @@ import (
 func TestInstallLockExcludesConcurrentOwnersAndSurvivesStaleFile(t *testing.T) {
 	install := t.TempDir()
 	name := filepath.Join(install, ".tailassist-update-lock")
-	// A file left by any earlier version does not itself denote ownership.
 	if err := os.WriteFile(name, []byte("stale nonce from a killed process"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -114,9 +113,6 @@ func TestUpdateLockReleasedWhenProcessDiesDuringDownload(t *testing.T) {
 	if err := copyRegular(self, filepath.Join(binaries, "tailassist-updater"+extension), 0755); err != nil {
 		t.Fatal(err)
 	}
-	// Retry deliberately receives a verified but incomplete package. Reaching
-	// extraction/preflight proves the new process reclaimed the crashed lease;
-	// no test ever installs or launches replacement application bytes.
 	archive := testTar(t, testEntry{name: "README.md", body: "update lock recovery fixture"})
 	if runtime.GOOS == "windows" {
 		var data bytes.Buffer

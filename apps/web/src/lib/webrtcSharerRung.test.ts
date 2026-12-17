@@ -1,6 +1,5 @@
 import { describe, expect, mock, test } from 'bun:test';
 
-// Bun has no Vite URL loader or Web Audio runtime. Keep the real sharer code.
 const audioNode = globalThis.AudioWorkletNode;
 globalThis.AudioWorkletNode ??= class {} as typeof AudioWorkletNode;
 for (const asset of [
@@ -20,7 +19,6 @@ globalThis.AudioWorkletNode = audioNode;
 
 type Encoding = { maxFramerate?: number; maxBitrate?: number };
 
-// A sender whose setParameters stays pending until the test releases it.
 function slowSender() {
   let current: Encoding = {};
   const pending: Array<() => void> = [];
@@ -38,8 +36,6 @@ function slowSender() {
   return {
     sender,
     current: () => current,
-    // Applies are queued, so a call may start only after the one before it
-    // settles. Keep releasing until a tick passes with nothing pending.
     releaseAll: async () => {
       for (;;) {
         await new Promise((r) => setTimeout(r, 0));
@@ -86,8 +82,6 @@ describe('screen sharer rungs', () => {
     await first;
     expect(fake.current().maxFramerate).toBe(60);
 
-    // The host lowers the rung, then raises it again before the browser
-    // has finished applying the lower one.
     const down = internal.applyQualityOverride(clarity);
     const up = internal.applyQualityOverride(high);
     await fake.releaseAll();

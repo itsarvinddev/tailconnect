@@ -1,5 +1,3 @@
-// WASAPI process loopback uses a virtual render interface, never a microphone.
-// Included by TailAssistWinCapture.cpp after its ComPtr definition.
 #pragma once
 #include <audioclient.h>
 #include <mmdeviceapi.h>
@@ -18,8 +16,7 @@ public:
     ~Event() { if (handle) CloseHandle(handle); }
 };
 
-// The completion may arrive on a different MTA thread or after our timeout.
-// The activation operation retains its own reference to this object.
+// ActivateAudioInterfaceAsync completes on an MTA thread and retains its own reference past any wait timeout.
 class Activation final : public IActivateAudioInterfaceCompletionHandler {
     std::atomic<ULONG> refs_{1};
 public:
@@ -55,11 +52,9 @@ public:
     }
 };
 
-// Delivers interleaved s16 stereo to sink(data, frames); data is null for a
-// silent buffer. The sink returns false once its consumer has gone away.
 template <typename Sink>
 static HRESULT Run(bool probe, DWORD excludedPid, Sink&& sink) {
-    // A virtual loopback client may activate without a usable playback device.
+    // WASAPI VAD\Process_Loopback can activate even without a playback endpoint, so verify the default render device first.
     ComPtr<IMMDeviceEnumerator> devices;
     HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
                                  __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(devices.Put()));
@@ -68,13 +63,13 @@ static HRESULT Run(bool probe, DWORD excludedPid, Sink&& sink) {
     hr = devices->GetDefaultAudioEndpoint(eRender, eConsole, output.Put());
     if (FAILED(hr)) return hr;
 
-    // AUDIOCLIENT_ACTIVATION_PARAMS ABI for SDKs (including MinGW) that
-    // ship mmdeviceapi.h without audioclientactivationparams.h. Excluding
-    // this helper's silent process when no PID was requested captures all playback.
+    // WASAPI AUDIOCLIENT_ACTIVATION_PARAMS layout is mirrored for MinGW headers lacking audioclientactivationparams.h; excluding our silent PID captures all playback.
+    constexpr DWORD kActivationTypeProcessLoopback = 1;
+    constexpr DWORD kLoopbackModeExcludeTargetTree = 1;
     struct {
-        DWORD activationType = 1; // AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK
+        DWORD activationType = kActivationTypeProcessLoopback;
         DWORD targetPid;
-        DWORD mode = 1; // PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
+        DWORD mode = kLoopbackModeExcludeTargetTree;
     } params;
     params.targetPid = excludedPid ? excludedPid : GetCurrentProcessId();
     PROPVARIANT options{};
@@ -121,7 +116,7 @@ static HRESULT Run(bool probe, DWORD excludedPid, Sink&& sink) {
             if (!sink(silent ? nullptr : data, frames)) {
                 capture->ReleaseBuffer(frames);
                 client->Stop();
-                return S_OK; // encoder or reader closed its pipe
+                return S_OK;
             }
             hr = capture->ReleaseBuffer(frames);
             if (FAILED(hr)) return hr;
@@ -130,7 +125,6 @@ static HRESULT Run(bool probe, DWORD excludedPid, Sink&& sink) {
     return HRESULT_FROM_WIN32(GetLastError());
 }
 
-// Raw PCM for an external encoder (the ffmpeg fallback).
 static HRESULT RunPCM(DWORD excludedPid) {
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     constexpr BYTE silence[4096]{};
@@ -151,4 +145,4 @@ static HRESULT Probe() {
     return Run(true, 0, [](const BYTE*, UINT32) { return false; });
 }
 
-} // namespace win_audio
+}

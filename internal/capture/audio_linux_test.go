@@ -67,8 +67,6 @@ func TestContainsPID(t *testing.T) {
 }
 
 func TestDefaultPulseSinkFallsBackToMonitorSource(t *testing.T) {
-	// The fallback path is exercised through parse-free helpers only; here we
-	// assert the monitor-suffix convention the resolver relies on.
 	const monitor = "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor"
 	if len(monitor) <= len(".monitor") || monitor[len(monitor)-len(".monitor"):] != ".monitor" {
 		t.Fatal("monitor suffix convention changed")
@@ -135,8 +133,11 @@ func TestPipeWireRestoreRejectsReusedIDs(t *testing.T) {
 		{"id":49,"type":"PipeWire:Interface:Port","info":{"props":{"object.serial":53}}}
 	]`))
 	e := pipewireExclusion{
-		sink:    pipewireSinkInfo{ID: 32, Serial: "32"},
-		removed: map[[2]int][2]string{{49, 43}: {"53", "44"}, {50, 43}: {"54", "44"}},
+		sink: pipewireSinkInfo{ID: 32, Serial: "32"},
+		removed: map[pipewirePortPair]pipewirePortSerials{
+			{outputPortID: 49, inputPortID: 43}: {outputSerial: "53", inputSerial: "44"},
+			{outputPortID: 50, inputPortID: 43}: {outputSerial: "54", inputSerial: "44"},
+		},
 	}
 	if !e.validateGraph(graph) || len(e.removed) != 1 {
 		t.Fatalf("expected only the surviving port pair, got %v", e.removed)

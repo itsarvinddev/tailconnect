@@ -1,16 +1,11 @@
 @import "tailwindcss";
 
-/* Colour themes. Each has a dark and a light mode; lib/theme.ts sets
-   data-theme (mode) and data-palette (colour theme) on <html>. Pointer T is
-   the default, so it needs no data-palette attribute. Every text pair here is
-   checked at 4.5:1 or better on canvas, rail, surface and inset. */
 :root {
   --radius-card: 24px;
   --radius-media: 17px;
   --radius-control: 999px;
 }
 
-/* Pointer T. The cobalt T and navy pointer switch to ice white and mint on dark surfaces. */
 :root,
 [data-theme="dark"] {
   --bg-canvas: #081831;
@@ -96,7 +91,6 @@
   --logo-pointer: var(--ink-primary);
 }
 
-/* Resolve each mark within its own palette, including the miniature previews. */
 [data-palette]:not([data-palette="pointer-t"])[data-theme="light"] {
   --logo-letter-start: color-mix(in srgb, var(--accent) 82%, white);
   --logo-pointer-start: color-mix(in srgb, var(--ink-primary), var(--ink-secondary));
@@ -106,7 +100,6 @@
   --logo-letter-end: color-mix(in srgb, var(--ink-primary) 45%, var(--accent));
 }
 
-/* sea-glass */
 [data-palette="sea-glass"],
 [data-palette="sea-glass"][data-theme="dark"] {
   --bg-canvas: #0d2227;
@@ -182,7 +175,6 @@
   --theme-color: #dfeeeb;
 }
 
-/* dusk */
 [data-palette="dusk"],
 [data-palette="dusk"][data-theme="dark"] {
   --bg-canvas: #1a1424;
@@ -258,7 +250,6 @@
   --theme-color: #f1e3e6;
 }
 
-/* paper-crane */
 [data-palette="paper-crane"],
 [data-palette="paper-crane"][data-theme="dark"] {
   --bg-canvas: #0e1a30;
@@ -334,7 +325,6 @@
   --theme-color: #f0ead8;
 }
 
-/* ribbon */
 [data-palette="ribbon"],
 [data-palette="ribbon"][data-theme="dark"] {
   --bg-canvas: #0c1424;
@@ -490,10 +480,6 @@ body,
   outline-offset: 2px;
 }
 
-/* Desktop shell windows (lib/shell.ts sets data-shell): behave like an app,
-   not a page. Labels and chrome are not selectable, nothing rubber-bands, and
-   images and links do not lift off as drag ghosts. Fields and text marked
-   data-selectable keep normal selection. */
 html[data-shell],
 html[data-shell] body {
   overscroll-behavior: none;
@@ -515,7 +501,6 @@ html[data-shell] :is(img, a, svg) {
   -webkit-user-drag: none;
 }
 
-/* Subtle precision scrollbars matching the active theme */
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
@@ -544,9 +529,6 @@ html[data-shell] :is(img, a, svg) {
   box-shadow: var(--control-shadow);
 }
 
-/* Frosted control surface for anything floating over a remote screen or a
-   picture: the session status pill, the dock, chips on tiles. The blur is
-   what keeps text readable over arbitrary video. */
 .ta-glass {
   background: var(--bg-dock);
   -webkit-backdrop-filter: blur(22px) saturate(1.4);

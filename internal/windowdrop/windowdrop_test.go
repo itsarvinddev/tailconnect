@@ -89,7 +89,6 @@ func TestRateLimiter(t *testing.T) {
 	if !l.Allow("a", start.Add(110*time.Millisecond)) {
 		t.Fatal("a token refills after 100 ms")
 	}
-	// Sustained: one probe every 50 ms for two seconds is about 10/s.
 	allowed = 0
 	now := start.Add(time.Second)
 	for i := 0; i < 40; i++ {

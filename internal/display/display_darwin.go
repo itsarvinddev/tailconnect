@@ -70,8 +70,6 @@ func (b *darwinProcess) start() error {
 	b.lines = lines
 	b.closing = closing
 	b.done = done
-	// Dedicated reader goroutine drains StdoutPipe to EOF BEFORE calling cmd.Wait()
-	// to satisfy os/exec's contract that Wait never races with pipe reads.
 	go func() {
 		defer close(done)
 		defer close(lines)
@@ -99,6 +97,36 @@ func (b *darwinProcess) start() error {
 	return nil
 }
 
+func (b *darwinProcess) readReplyLine(ctx context.Context, preserveOnCancel bool) ([]byte, error) {
+	select {
+	case <-ctx.Done():
+		if !preserveOnCancel {
+			_ = b.close()
+		}
+		return nil, ctx.Err()
+	case line, ok := <-b.lines:
+		if !ok {
+			_ = b.close()
+			return nil, fmt.Errorf("native display helper: %w", io.EOF)
+		}
+		if line.err != nil {
+			_ = b.close()
+			return nil, fmt.Errorf("native display helper: %w", line.err)
+		}
+		b.pending--
+		return line.data, nil
+	}
+}
+
+func (b *darwinProcess) drainStaleReplies(ctx context.Context, preserveOnCancel bool) error {
+	for b.pending > 0 {
+		if _, err := b.readReplyLine(ctx, preserveOnCancel); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b *darwinProcess) call(ctx context.Context, action, id string, mode Mode, target any, preserveOnCancel bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -114,26 +142,8 @@ func (b *darwinProcess) call(ctx context.Context, action, id string, mode Mode, 
 	callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
-	// Drain any late replies from previously cancelled calls on a preserved owner
-	// process so request/reply framing remains synchronized.
-	for b.pending > 0 {
-		select {
-		case <-callCtx.Done():
-			if !preserveOnCancel {
-				_ = b.close()
-			}
-			return callCtx.Err()
-		case line, ok := <-b.lines:
-			if !ok {
-				_ = b.close()
-				return fmt.Errorf("native display helper: %w", io.EOF)
-			}
-			if line.err != nil {
-				_ = b.close()
-				return fmt.Errorf("native display helper: %w", line.err)
-			}
-			b.pending--
-		}
+	if err := b.drainStaleReplies(callCtx, preserveOnCancel); err != nil {
+		return err
 	}
 
 	payload, err := json.Marshal(request)
@@ -147,44 +157,29 @@ func (b *darwinProcess) call(ctx context.Context, action, id string, mode Mode, 
 	}
 	b.pending++
 
+	data, err := b.readReplyLine(callCtx, preserveOnCancel)
+	if err != nil {
+		return err
+	}
 	type reply struct {
 		Data  json.RawMessage `json:"data"`
 		Error string          `json:"error,omitempty"`
 	}
-	select {
-	case <-callCtx.Done():
-		if !preserveOnCancel {
-			_ = b.close()
-		}
-		return callCtx.Err()
-	case line, ok := <-b.lines:
-		if !ok {
-			_ = b.close()
-			return fmt.Errorf("native display helper: %w", io.EOF)
-		}
-		if line.err != nil {
-			_ = b.close()
-			return fmt.Errorf("native display helper: %w", line.err)
-		}
-		b.pending--
-		var r reply
-		if err := json.Unmarshal(line.data, &r); err != nil {
-			_ = b.close()
-			return fmt.Errorf("native display helper: %w", err)
-		}
-		if r.Error != "" {
-			return fmt.Errorf("native display helper: %s", r.Error)
-		}
-		if target != nil {
-			return json.Unmarshal(r.Data, target)
-		}
-		return nil
+	var r reply
+	if err := json.Unmarshal(data, &r); err != nil {
+		_ = b.close()
+		return fmt.Errorf("native display helper: %w", err)
 	}
+	if r.Error != "" {
+		return fmt.Errorf("native display helper: %s", r.Error)
+	}
+	if target != nil {
+		return json.Unmarshal(r.Data, target)
+	}
+	return nil
 }
 
-// CoreGraphics snapshots mode information for newly attached virtual displays
-// within a process. Each owner creates its display before asking for modes;
-// separate, short-lived inspectors always see the latest complete topology.
+// macOS CoreGraphics snapshots virtual display mode tables per process, so each virtual display uses its own owner process and topology queries use fresh short-lived inspector processes.
 type darwinBackend struct {
 	path  string
 	owned map[string]*darwinProcess
@@ -224,7 +219,7 @@ func (b *darwinBackend) status(ctx context.Context) (Status, error) {
 }
 func (b *darwinBackend) create(ctx context.Context, m Mode) (Display, error) {
 	b.pruneExited()
-	if len(b.owned) >= 4 {
+	if len(b.owned) >= maxVirtualDisplays {
 		return Display{}, fmt.Errorf("at most four TailConnect virtual displays may be active")
 	}
 	process := &darwinProcess{path: b.path}

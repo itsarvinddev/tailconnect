@@ -47,24 +47,7 @@ func (s *Server) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Unattended own-device / trusted tailnet peer auto-approval.
-	// Security invariant: ONLY applies when Tailscale WhoIs cryptographically
-	// verified a non-empty tailnet_login AND the caller is not a public guest.
-	autoApproved := false
-	var existingStored storage.PeerRecord
-	hasStored := false
-	if who.LoginName != "" {
-		existingStored, hasStored = s.findStoredPeerByLogin(r.Context(), who.LoginName)
-		if hasStored && existingStored.Trusted && participant.Role != protocol.RoleGuest {
-			if approved, appErr := s.manager.approveParticipant(roomID, protocol.ApproveParticipantRequest{
-				ParticipantID: participant.ID,
-				GrantInput:    existingStored.AllowInputDefault,
-			}, s.automaticControlChange(existingStored.AllowInputDefault)); appErr == nil {
-				participant = approved
-				autoApproved = true
-			}
-		}
-	}
+	autoApproved := s.maybeAutoApproveTrustedPeer(r.Context(), roomID, &participant, who)
 
 	s.notifyApprovalChange(roomID, participant, "")
 	if autoApproved {
@@ -91,7 +74,7 @@ func (s *Server) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
 		allowInputDefault := false
 		if who.LoginName != "" {
 			peerID = canonicalTailnetPeerID(who.LoginName)
-			if hasStored {
+			if existingStored, hasStored := s.findStoredPeerByLogin(r.Context(), who.LoginName); hasStored {
 				peerID = existingStored.ID
 				trusted = existingStored.Trusted
 				allowInputDefault = existingStored.AllowInputDefault
@@ -187,8 +170,6 @@ func (s *Server) clearJoinByPINFailures(remoteIP string) {
 	delete(s.pinAttempts, "global")
 }
 
-// handleJoinByPIN allows TeamViewer-style joining using only a 6-digit Session
-// PIN (without needing to copy-paste a full room_id + token invite URL).
 func (s *Server) handleJoinByPIN(w http.ResponseWriter, r *http.Request) {
 	var req protocol.JoinByPINRequest
 	if err := decodeStrictJSON(r.Body, &req); err != nil {
@@ -216,8 +197,6 @@ func (s *Server) handleJoinByPIN(w http.ResponseWriter, r *http.Request) {
 			who = resolved
 		}
 	}
-	// Unauthenticated internet/Funnel callers may only discover guest_funnel rooms
-	// via 6-digit PIN; private_tailnet and DirectRemote rooms are never exposed.
 	isTailnetOrHost, _ := s.isHostRequest(r)
 	if !isTailnetOrHost && who.LoginName != "" {
 		isTailnetOrHost = true
@@ -273,11 +252,6 @@ func (s *Server) handleJoinByPIN(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleDirectConnectRequest enables TeamViewer-style 1-click "Connect" between
-// Desktop Apps on the same Tailscale tailnet. Strictly verifies Tailscale WhoIs
-// (or local loopback in dev-local) — public Funnel guests are always rejected.
-// Reuses the host's active room or automatically opens a private_tailnet room
-// and notifies the host to approve Remote Control or View Only.
 func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Request) {
 	var req protocol.DirectConnectRequest
 	if err := decodeOptionalJSON(r.Body, &req); err != nil {
@@ -326,7 +300,6 @@ func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Reque
 	} else if tailcatp2p.Authenticated(r) {
 		mode = protocol.RoomModeTailcat
 	}
-	// Reuse the newest active non-direct room or automatically open a private_tailnet room.
 	rooms := s.manager.ListRooms()
 	var room protocol.Room
 	for _, candidate := range rooms {
@@ -390,11 +363,6 @@ func (s *Server) handleDirectConnectRequest(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-// handleDirectRemoteAccess allows the SAME Tailscale account owner (verified
-// cryptographically via Tailscale WhoIs, never public Funnel) to take immediate
-// direct remote access of their own device without creating or joining a meeting.
-// Automatically starts screen capture, grants input, and shows the native OS
-// floating & hideable Remote Control indicator on the controlled display.
 func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request) {
 	var req protocol.DirectConnectRequest
 	if err := decodeOptionalJSON(r.Body, &req); err != nil {
@@ -450,7 +418,6 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 	} else if tailcatp2p.Authenticated(r) {
 		mode = protocol.RoomModeTailcat
 	}
-	// Reuse an open DirectRemote room or create a fresh one without requiring a PIN.
 	var room protocol.Room
 	for _, existing := range s.manager.ListRooms() {
 		if existing.DirectRemote && existing.Mode == mode {
@@ -503,9 +470,6 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Only a fresh WhoIs-verified request from the host's own login is an
-	// "own device". Loopback, the node's own address, Direct Network and
-	// Tailcat admissions keep ordinary desktop control only.
 	ownDevice := isOwnLogin && s.isSelfLogin(who.LoginName) && !isLoopback && !isSelfIP &&
 		!directnet.IsDirectRequest(r) && !tailcatp2p.IsTailcatRequest(r)
 	grant := s.inputGuard.GrantDesktopOnly
@@ -525,31 +489,21 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 	unlock()
 	creationLocked = false
 
-	// With Remote unlock on, take the full lease now rather than on the next
-	// tick: it also allows the GUI bridge to capture an already locked
-	// session before the capture readiness check below.
 	unlocking := ownDevice && s.inputGuard.RemoteUnlockEnabled() && s.leaseMode() == lockModeFull
 	if unlocking {
 		s.renewUnlockAuthorization()
 		s.invalidateCapturerDisplayCache()
 	}
-	// An admission whose viewer never connects must not stay on the roster:
-	// it would keep its control grant, and it would count as someone
-	// watching. A connected viewer is removed when its connection ends.
 	abandonedRoom, abandonedPeer := room.ID, participant.ID
 	time.AfterFunc(unlockConnectGrace, func() {
 		s.removeDepartedParticipant(context.Background(), abandonedRoom, abandonedPeer, "disconnected")
 		s.refreshSecureDesktopLease()
 	})
 
-	// Automatically start native screen capture so the controlled display streams immediately.
 	_, inReady, _ := input.ProbeInjector(s.injector)
 	retrying := false
 	if s.capturer != nil && !s.capturer.IsRunning() {
 		started := s.startDirectCapture(r.Context(), room.ID)
-		// A locked Mac usually has a sleeping display. The lease above woke
-		// it; give it a moment to come back before deciding there is
-		// nothing to capture, or the viewer gets a session with no screen.
 		deadline := time.Now().Add(unlockDisplayWait)
 		for unlocking && !started && time.Now().Before(deadline) && r.Context().Err() == nil {
 			time.Sleep(unlockDisplayPoll)
@@ -557,27 +511,26 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 			started = s.startDirectCapture(r.Context(), room.ID)
 		}
 		if unlocking && !started && !capture.HasSession(s.capturer) {
-			// Answer now and keep trying: the display can take longer.
 			retrying = true
 			go s.retryUnlockCapture(room.ID, participant.ID)
 		}
 	}
 
 	if directnet.IsDirectRequest(r) && !directnet.Authenticated(r) {
-		s.localShareOpMu.Lock()
-		if s.hostCaptureFor(room.ID) && s.manager.ActiveRoomCount() == 0 {
-			_ = s.capturer.Stop()
-		}
-		s.localShareOpMu.Unlock()
+		s.withLocalShareOp(func(*localShareOp) {
+			if s.hostCaptureFor(room.ID) && s.manager.ActiveRoomCount() == 0 {
+				_ = s.capturer.Stop()
+			}
+		})
 		writeError(w, 403, "direct_access_revoked", "the Direct Network session was revoked")
 		return
 	}
 	if tailcatp2p.IsTailcatRequest(r) && !tailcatp2p.Authenticated(r) {
-		s.localShareOpMu.Lock()
-		if s.hostCaptureFor(room.ID) && s.manager.ActiveRoomCount() == 0 {
-			_ = s.capturer.Stop()
-		}
-		s.localShareOpMu.Unlock()
+		s.withLocalShareOp(func(*localShareOp) {
+			if s.hostCaptureFor(room.ID) && s.manager.ActiveRoomCount() == 0 {
+				_ = s.capturer.Stop()
+			}
+		})
 		writeError(w, 403, "tailcat_access_revoked", "the Tailcat P2P session was revoked or rotated")
 		return
 	}
@@ -585,9 +538,6 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusGone, "room_closed", "the Direct Remote session was closed")
 		return
 	}
-	// A stream that is recovering (a display waking up, a locked session)
-	// is still this room's share. Reporting it as stopped would take every
-	// controller's grant away.
 	streaming := s.hostCaptureFor(room.ID)
 	if streaming || !retrying {
 		s.setRoomScreenShare(r.Context(), room.ID, hostParticipantID, streaming, streaming && inReady)
@@ -612,9 +562,6 @@ func (s *Server) handleDirectRemoteAccess(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// How long a Remote unlock admission waits for a sleeping display before it
-// answers, how long it keeps trying afterwards, and how long any direct
-// admission may stay unconnected before it is removed.
 var (
 	unlockDisplayWait  = 6 * time.Second
 	unlockDisplayPoll  = 300 * time.Millisecond
@@ -622,8 +569,6 @@ var (
 	unlockConnectGrace = 45 * time.Second
 )
 
-// startDirectCapture starts the automatic share of a direct remote session
-// if the display can be captured now.
 func (s *Server) startDirectCapture(ctx context.Context, roomID string) bool {
 	caps := s.capturer.Capabilities(ctx)
 	if !caps.CaptureReady && caps.DisplayServer != "headless" {
@@ -651,9 +596,6 @@ func (s *Server) startDirectCapture(ctx context.Context, roomID string) bool {
 	}, caps.DisplayServer == "headless") == nil
 }
 
-// retryUnlockCapture keeps trying to start the share for a Remote unlock
-// admission whose display was still asleep when the admission was answered.
-// It stops as soon as the peer may no longer unlock or the room is gone.
 func (s *Server) retryUnlockCapture(roomID, peerID string) {
 	deadline := time.Now().Add(unlockCaptureRetry)
 	for time.Now().Before(deadline) {
@@ -689,10 +631,11 @@ func (s *Server) maybeAutoApproveTrustedPeer(ctx context.Context, roomID string,
 	if !hasStored || !existingStored.Trusted {
 		return false
 	}
+	grantInput := existingStored.Trusted && existingStored.AllowInputDefault
 	approved, err := s.manager.approveParticipant(roomID, protocol.ApproveParticipantRequest{
 		ParticipantID: participant.ID,
-		GrantInput:    existingStored.AllowInputDefault,
-	}, s.automaticControlChange(existingStored.AllowInputDefault))
+		GrantInput:    grantInput,
+	}, s.automaticControlChange(grantInput))
 	if err != nil {
 		return false
 	}

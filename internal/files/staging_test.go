@@ -20,13 +20,17 @@ func stagedOffer(t *testing.T, m *Manager, room string, size int64) Transfer {
 	return tr
 }
 
-func TestRoomIndexIncludesImportsAndReturnsIndependentSnapshots(t *testing.T) {
-	// Imports refuse a path through a symbolic link, and macOS keeps
-	// temporary folders under one (/var).
+func realTempDir(t *testing.T) string {
+	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	return dir
+}
+
+func TestRoomIndexIncludesImportsAndReturnsIndependentSnapshots(t *testing.T) {
+	dir := realTempDir(t)
 	m, err := NewManager(dir, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +212,7 @@ func TestBoundedStageCacheAllowsVerifiedResume(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(m.cachedStages) != 1 || m.transfers[second.ID].stageFile != nil {
+	if len(m.cachedStages) != 1 || m.transfers[second.ID].io.stageFile != nil {
 		t.Fatal("retained too many descriptors")
 	}
 	if _, err := m.Cancel(first.ID); err != nil || len(m.cachedStages) != 0 {

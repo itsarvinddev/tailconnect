@@ -12,10 +12,6 @@ import (
 	"time"
 )
 
-// Set TAILASSIST_WIN_CAPTURE_SMOKE to warp (virtual GPU) or hardware (D3D11
-// hardware required), and TAILASSIST_WIN_CAPTURE_BIN to the built helper.
-// Only the standalone synthetic command is used. An older helper that lacks
-// this command exits without opening a display or capturing any pixels.
 func TestWindowsSyntheticCapture(t *testing.T) {
 	mode := os.Getenv("TAILASSIST_WIN_CAPTURE_SMOKE")
 	arg := "--synthetic"
@@ -57,7 +53,6 @@ func TestWindowsSyntheticCapture(t *testing.T) {
 		if err != nil || f.Codec != "h264" || decoded.KeyFrame != f.KeyFrame {
 			t.Fatalf("TAWF did not match Annex B payload, codec=%q key=%v IDR=%v err=%v", f.Codec, f.KeyFrame, decoded.KeyFrame, err)
 		}
-		// The helper times every frame from capture to encoder output.
 		if f.EncodeLatency <= 0 || f.EncodeLatency > 5*time.Second {
 			t.Fatalf("frame reported capture to encode time %s", f.EncodeLatency)
 		}
@@ -71,7 +66,6 @@ func TestWindowsSyntheticCapture(t *testing.T) {
 	if err := sess.Tune(1500, 10); err != nil {
 		t.Fatal(err)
 	}
-	// Allow for an in-flight frame while the control pipe wakes up.
 	var tuned time.Time
 	for range 12 {
 		if read().Duration == 100*time.Millisecond {

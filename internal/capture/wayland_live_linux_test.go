@@ -18,8 +18,6 @@ import (
 	"github.com/pion/rtp/codecs"
 )
 
-// Only scripts/check-wayland.sh supplies a private D-Bus and a disposable
-// compositor. Verify the actual service process before opening any stream.
 func TestWaylandIsolatedCapture(t *testing.T) {
 	pid := os.Getenv("TAILASSIST_TEST_SCREENCAST_PID")
 	if pid == "" {
@@ -63,8 +61,6 @@ func TestWaylandIsolatedCapture(t *testing.T) {
 	}
 }
 
-// Explicit opt-in only. Capture the primary GNOME desktop in memory, without
-// X11, an audio source, a viewer, a saved portal grant or a recording.
 func TestWaylandLiveDesktop(t *testing.T) {
 	if os.Getenv("TAILASSIST_TEST_LIVE_WAYLAND") != "1" {
 		t.Skip("set TAILASSIST_TEST_LIVE_WAYLAND=1 to capture the current GNOME desktop")
@@ -132,7 +128,7 @@ func captureWaylandStream(t *testing.T, codec string, dynamic, movingPattern boo
 		if f.KeyFrame {
 			keys = append(keys, i)
 			if !dynamic && i > 0 && keyIndex < 0 {
-				keyIndex = i // gst-launch has no control pipe, wait for the next natural keyframe.
+				keyIndex = i
 			} else if !request.IsZero() && recovered == 0 {
 				recovered = time.Since(request)
 				keyIndex = i
@@ -169,13 +165,9 @@ func captureWaylandStream(t *testing.T, codec string, dynamic, movingPattern boo
 		t.Fatalf("failed to stop: %v", err)
 	}
 	checkWaylandDecode(t, codec, encoded[:], movingPattern)
-	// A viewer waiting for recovery has no decoder state from the lost GOP.
-	// The next keyframe must decode without any prefix, including parameter sets.
 	checkWaylandDecode(t, codec, encoded[keyIndex:], movingPattern)
 }
 
-// FFmpeg can ingest H.264 and HEVC access units directly. VP8 packets need
-// an IVF envelope. Disable output resampling when a live tune changes the rate.
 func checkWaylandDecode(t *testing.T, codec string, frames [][]byte, movingPattern bool) {
 	t.Helper()
 	count := len(frames)
@@ -207,8 +199,6 @@ func checkWaylandDecode(t *testing.T, codec string, frames [][]byte, movingPatte
 		stream.Write(data)
 	}
 	if codec == "h264" {
-		// Reparse the raw stdout fallback too. Multiple slices must remain
-		// in one access unit, including after RTP fragmentation and reassembly.
 		reader := NewH264Reader(bytes.NewReader(stream.Bytes()))
 		var pay codecs.H264Payloader
 		var depay codecs.H264Packet

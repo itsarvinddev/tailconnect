@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"net"
@@ -21,9 +20,6 @@ import (
 
 type localTURNKey struct{}
 
-// ServeDashboard supports a browser reaching a dev-local VM through a single
-// forwarded TCP port. Only this loopback listener can advertise the relay.
-// Other listeners can share the same handler without inheriting that ability.
 func (s *Server) ServeDashboard(srv *http.Server, ln net.Listener, mode config.Mode) error {
 	srv.ConnContext = withLoopbackOwner(srv.ConnContext)
 	addr, tcp := ln.Addr().(*net.TCPAddr)
@@ -61,8 +57,6 @@ func (s *Server) ServeDashboard(srv *http.Server, ln net.Listener, mode config.M
 	return srv.Serve(httpLn)
 }
 
-// Recheck approval and expiry on TURN authentication as well as HTTP issuance.
-// A room token alone never authorizes a relay allocation.
 func (s *Server) localTURNSecret(user string) (participantSession, string, bool) {
 	roomID, peerID, ok := strings.Cut(user, ".")
 	if !ok || peerID == "" || len(user) > 256 {
@@ -99,7 +93,6 @@ func (s *Server) localICEServer(r *http.Request, roomID string) (protocol.ICESer
 		!isLoopbackHostHeader(r.Host) || isCrossSiteFetch(r) || !isSameOriginHeader(r) {
 		return protocol.ICEServer{}, false
 	}
-	// Use the browser's end of the forward, which may be a different port.
 	host, port, err := net.SplitHostPort(r.Host)
 	n, parseErr := strconv.ParseUint(port, 10, 16)
 	if err != nil || parseErr != nil || n == 0 {
@@ -107,19 +100,13 @@ func (s *Server) localICEServer(r *http.Request, roomID string) (protocol.ICESer
 	}
 	user := roomID + "." + r.Header.Get("X-Participant-ID")
 	token := r.Header.Get("X-Participant-Session")
-	if len(token) != 43 {
-		return protocol.ICEServer{}, false
-	}
-	digest := sha256.Sum256([]byte(token))
 	entry, password, ok := s.localTURNSecret(user)
-	if !ok || subtle.ConstantTimeCompare(digest[:], entry.digest[:]) != 1 {
+	if !ok || !entry.matches(token, time.Now()) {
 		return protocol.ICEServer{}, false
 	}
 	return protocol.ICEServer{URLs: []string{"turn:" + net.JoinHostPort(host, port) + "?transport=tcp"}, Username: user, Credential: password}, true
 }
 
-// The TCP tunnel carries TURN, but its local destination must always be a
-// currently active UDP ICE socket belonging to the authenticated peer.
 type localRelayGenerator struct {
 	server *Server
 	ip     net.IP

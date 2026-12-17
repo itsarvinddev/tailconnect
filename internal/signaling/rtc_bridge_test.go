@@ -76,7 +76,6 @@ func TestEndToEndWebRTCPermissionGuardAndPanicCut(t *testing.T) {
 	defer httpSrv.Close()
 	wsBase := "ws" + strings.TrimPrefix(httpSrv.URL, "http")
 
-	// 1. Create room, join guest, approve as VIEW-ONLY.
 	createRes, err := http.Post(httpSrv.URL+"/api/rooms", "application/json", bytes.NewBufferString(`{"title":"Live RTC Test","mode":"guest_funnel"}`))
 	if err != nil || createRes.StatusCode != http.StatusCreated {
 		t.Fatalf("create room failed: %v", err)
@@ -103,7 +102,7 @@ func TestEndToEndWebRTCPermissionGuardAndPanicCut(t *testing.T) {
 
 	appBody, _ := json.Marshal(protocol.ApproveParticipantRequest{
 		ParticipantID: guestID,
-		GrantInput:    false, // View-only by default!
+		GrantInput:    false,
 	})
 	appRes, err := http.Post(httpSrv.URL+"/api/rooms/"+room.ID+"/approve", "application/json", bytes.NewReader(appBody))
 	if err != nil || appRes.StatusCode != http.StatusOK {
@@ -111,7 +110,6 @@ func TestEndToEndWebRTCPermissionGuardAndPanicCut(t *testing.T) {
 	}
 	_ = appRes.Body.Close()
 
-	// 2. Guest opens live signaling WebSocket and creates a real Pion WebRTC client.
 	wsURL := wsBase + "/api/rooms/" + room.ID + "/ws?participant_id=" + url.QueryEscape(guestID) + "&token=" + url.QueryEscape(room.Token) + "&session_token=" + url.QueryEscape(joined.SessionToken)
 	wsConn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
@@ -162,7 +160,6 @@ func TestEndToEndWebRTCPermissionGuardAndPanicCut(t *testing.T) {
 	}
 	defer func() { _ = guestPeer.Close() }()
 
-	// Pump incoming signaling WS messages (sdp_answer + ice_candidate from p_host).
 	answerApplied := make(chan struct{})
 	var answerOnce sync.Once
 	go func() {
@@ -212,10 +209,8 @@ func TestEndToEndWebRTCPermissionGuardAndPanicCut(t *testing.T) {
 		t.Fatal("timed out waiting for input DataChannel to open")
 	}
 
-	// Wait for initial permission_update(false) on control channel.
 	waitForControlKind(t, ctx, controlCh, "permission_update")
 
-	// 3. Attempt input while VIEW-ONLY -> blocked by PermissionGuard, host returns input_denied!
 	moveBytes, _ := json.Marshal(protocol.InputEvent{Kind: protocol.InputMouseMove, X: 0.42, Y: 0.58})
 	if err := guestPeer.SendData(ctx, rtc.ChannelInput, moveBytes); err != nil {
 		t.Fatalf("SendData(input) while view-only: %v", err)
@@ -228,7 +223,6 @@ func TestEndToEndWebRTCPermissionGuardAndPanicCut(t *testing.T) {
 		t.Fatalf("expected 0 OS injections while view-only, got %d", injected)
 	}
 
-	// 4. Grant input live via POST /api/rooms/{id}/permissions -> control update arrives & injection succeeds!
 	permBody, _ := json.Marshal(protocol.UpdatePermissionRequest{ParticipantID: guestID, GrantInput: true})
 	permRes, err := http.Post(httpSrv.URL+"/api/rooms/"+room.ID+"/permissions", "application/json", bytes.NewReader(permBody))
 	if err != nil || permRes.StatusCode != http.StatusOK {
@@ -249,7 +243,6 @@ func TestEndToEndWebRTCPermissionGuardAndPanicCut(t *testing.T) {
 		return injected == 1
 	}, "expected mock injector to receive 1 input event")
 
-	// 5. Verify GET /api/rooms/{id}/stats returns connected WebRTC stats.
 	statsRes, err := http.Get(httpSrv.URL + "/api/rooms/" + room.ID + "/stats")
 	if err != nil || statsRes.StatusCode != http.StatusOK {
 		t.Fatalf("GET stats failed: %v", err)
@@ -261,7 +254,6 @@ func TestEndToEndWebRTCPermissionGuardAndPanicCut(t *testing.T) {
 		t.Fatalf("unexpected room stats: %+v", statsBody)
 	}
 
-	// 6. Trigger Panic Cut via POST /api/input/panic -> ReleaseAll fires, panic_cut sent, input blocked!
 	panicRes, err := http.Post(httpSrv.URL+"/api/input/panic", "application/json", nil)
 	if err != nil || panicRes.StatusCode != http.StatusOK {
 		t.Fatalf("POST panic failed: %v", err)
@@ -281,7 +273,6 @@ func TestEndToEndWebRTCPermissionGuardAndPanicCut(t *testing.T) {
 		t.Fatalf("expected ReleaseAll called once, got %d", released)
 	}
 
-	// Subsequent input event must be denied immediately!
 	if err := guestPeer.SendData(ctx, rtc.ChannelInput, moveBytes); err != nil {
 		t.Fatalf("SendData after panic: %v", err)
 	}

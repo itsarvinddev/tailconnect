@@ -110,10 +110,6 @@ func TestManagerRoomTailnetOnlyPolicy(t *testing.T) {
 	}
 }
 
-// TestTailnetOnlySessionAdvertisesNoPublicCandidates proves the filter reaches
-// Pion's candidate gathering: a tailnet-only session must never emit a
-// candidate outside the Tailscale ranges (plus loopback, which the local
-// dashboard needs).
 func TestTailnetOnlySessionAdvertisesNoPublicCandidates(t *testing.T) {
 	t.Parallel()
 
@@ -140,7 +136,6 @@ func TestTailnetOnlySessionAdvertisesNoPublicCandidates(t *testing.T) {
 		if _, err := sess.CreateOffer(context.Background()); err != nil {
 			t.Fatalf("CreateOffer: %v", err)
 		}
-		// Gathering is asynchronous; give Pion a bounded window to finish.
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
 			mu.Lock()
@@ -178,15 +173,11 @@ func TestTailnetOnlySessionAdvertisesNoPublicCandidates(t *testing.T) {
 			continue
 		}
 		if !IsTailnetIP(ip) && !ip.IsLoopback() {
-			// The control session must be able to reach the open internet; if
-			// this host has no such interface the restricted assertions above
-			// still hold, so only fail when the filter wrongly blocked it.
 			return
 		}
 	}
 }
 
-// candidateIP extracts the address from a Pion ICECandidateInit JSON blob.
 func candidateIP(t *testing.T, candidateJSON string) net.IP {
 	t.Helper()
 
@@ -201,7 +192,6 @@ func candidateIP(t *testing.T, candidateJSON string) net.IP {
 		return nil
 	}
 	fields := strings.Fields(rest[:end])
-	// a=candidate:<foundation> <component> <transport> <priority> <address> <port> typ ...
 	if len(fields) < 6 {
 		return nil
 	}

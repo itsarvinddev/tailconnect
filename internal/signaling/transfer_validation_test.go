@@ -245,9 +245,6 @@ func TestClipboardDestinationRequiresCurrentControl(t *testing.T) {
 	}
 }
 
-// An 8 MiB HTTP upload and a competing 64 KiB transfer share the same
-// 2 MiB/s pacer. The large upload must yield without undercharging bytes
-// or committing a partial HTTP request.
 func TestHTTPUploadPacingYieldsToPeer(t *testing.T) {
 	for _, outcome := range []string{"complete", "cancel", "revoke"} {
 		t.Run(outcome, func(t *testing.T) {
@@ -341,8 +338,6 @@ func TestDownloadBuffersScrubbedAndBounded(t *testing.T) {
 	}
 }
 
-// Record the actual byte limit offered to io.ReaderFrom, including the
-// last partial block. A short successful copy must terminate the stream.
 type fileCopyRecorder struct {
 	*deadlineRecorder
 	copies []int64
@@ -373,8 +368,6 @@ func TestRoomDownloadConcurrentRange(t *testing.T) {
 	const start = 23
 	const end = start + 2*httpTransferBlockBytes + 11
 	rangeHeader := fmt.Sprintf("bytes=%d-%d", start, end-1)
-	// Exercise the platform's real net/http ReaderFrom implementation. The
-	// non-zero offset and unaligned tail catch skipped or repeated bytes.
 	t.Run("loopback", func(t *testing.T) {
 		srv := httptest.NewServer(f.s.GuestHandler())
 		defer srv.Close()
@@ -459,7 +452,6 @@ func TestRoomDownloadRevocationDuringPacing(t *testing.T) {
 				f.s.GuestHandler().ServeHTTP(w, r)
 				elapsed := time.Since(start)
 				t.Logf("released after %v, sent %d bytes", elapsed, rec.Body.Len())
-				// At 2 MiB/s, one block costs 62.5 ms minus the initial 20 ms burst.
 				if rec.Code != 200 || rec.Body.Len() != want || elapsed < 42*time.Millisecond || elapsed > 43*time.Millisecond {
 					t.Fatalf("expected only one pacing turn, got %v and %d bytes (HTTP %d)", elapsed, rec.Body.Len(), rec.Code)
 				}

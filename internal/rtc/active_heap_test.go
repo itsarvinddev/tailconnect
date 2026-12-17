@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// Run alone in a fresh process without -race for comparable heap readings.
-// TAILASSIST_RTC_HEAP=1 go test ./internal/rtc -run '^TestVideoActiveHeap$' -count=1 -v
 func TestVideoActiveHeap(t *testing.T) {
 	if os.Getenv("TAILASSIST_RTC_HEAP") != "1" {
 		t.Skip("set TAILASSIST_RTC_HEAP=1 for a four-viewer retained heap sample")
@@ -18,8 +16,6 @@ func TestVideoActiveHeap(t *testing.T) {
 	m, peers, cleanup := setupLoopbackH264Rig(t, viewers, frames, epoch)
 	defer cleanup()
 
-	// Fill video history and exercise eviction. This uses the wall-clock
-	// soak's payload mix at an accelerated cadence, not a latency benchmark.
 	for i := range frames {
 		key := i%60 == 0
 		size := 8 << 10
@@ -41,8 +37,6 @@ func TestVideoActiveHeap(t *testing.T) {
 		}
 	}
 
-	// Drop short-lived objects and sync.Pool victims before sampling. Count
-	// the sender and all receivers together, keeping every connection open.
 	runtime.GC()
 	runtime.GC()
 	var memory runtime.MemStats

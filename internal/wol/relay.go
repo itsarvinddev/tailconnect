@@ -13,18 +13,11 @@ import (
 	"time"
 )
 
-// defaultRelayTimeout bounds a relay hop. It is generous because the peer has
-// to do its own interface enumeration and socket work, but short enough that a
-// sleeping peer cannot hold an HTTP request open.
-const defaultRelayTimeout = 5 * time.Second
+const (
+	defaultRelayTimeout = 5 * time.Second
+	maxRelayErrorBytes  = 4 << 10
+)
 
-// maxRelayErrorBytes caps how much of a failed relay response is read back.
-// A peer that answers with an HTML error page must not be able to push
-// megabytes into this process's memory.
-const maxRelayErrorBytes = 4 << 10
-
-// RelayPeer is an online tailnet peer that can emit magic packets on its own
-// LAN segment.
 type RelayPeer struct {
 	ID      string
 	Name    string
@@ -33,31 +26,17 @@ type RelayPeer struct {
 	Subnets []string
 }
 
-// Relay forwards a wake to a peer that is physically on the target's LAN.
-//
-// Broadcast domains do not cross routers, and a tailnet is a routed overlay:
-// a host in another city cannot reach a sleeping machine's NIC even with a
-// perfect tailnet route. The only way to wake it is to ask a machine that is
-// on that wire to send the packet.
 type Relay struct {
-	// Peers lists the relay candidates. Nil means relaying is not configured.
-	Peers func(ctx context.Context) ([]RelayPeer, error)
-	// Client issues the relay request. Nil means a client with Timeout.
-	Client *http.Client
-	// Timeout bounds one relay hop. Zero means defaultRelayTimeout.
+	Peers   func(ctx context.Context) ([]RelayPeer, error)
+	Client  *http.Client
 	Timeout time.Duration
 }
 
-// relayRequest is the wire body POST /api/wake accepts. The receiving host
-// re-validates the broadcast against its own interfaces, so this process
-// cannot use a peer as an open amplifier.
 type relayRequest struct {
 	MAC       string `json:"mac"`
 	Broadcast string `json:"broadcast"`
 }
 
-// Wake asks an online peer on subnet to send a magic packet for mac, and
-// returns a description of the peer that did it.
 func (r *Relay) Wake(ctx context.Context, mac net.HardwareAddr, broadcast net.IP, subnet string) (string, error) {
 	if r == nil || r.Peers == nil {
 		return "", fmt.Errorf("%w: no relay peers are configured", ErrUnreachable)
@@ -105,7 +84,7 @@ func (r *Relay) Wake(ctx context.Context, mac net.HardwareAddr, broadcast net.IP
 }
 
 func (r *Relay) post(ctx context.Context, peer RelayPeer, mac net.HardwareAddr, broadcast net.IP) error {
-	endpoint, origin, err := relayEndpoint(peer.URL)
+	endpoint, peerOrigin, err := relayEndpoint(peer.URL)
 	if err != nil {
 		return err
 	}
@@ -127,10 +106,7 @@ func (r *Relay) post(ctx context.Context, peer RelayPeer, mac net.HardwareAddr, 
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	// The receiving host may reject cross-origin requests outright; declaring
-	// the peer as its own origin keeps the relay hop inside its host-only
-	// checks instead of looking like a browser drive-by.
-	req.Header.Set("Origin", origin)
+	req.Header.Set("Origin", peerOrigin)
 
 	client := r.Client
 	if client == nil {
@@ -151,10 +127,7 @@ func (r *Relay) post(ctx context.Context, peer RelayPeer, mac net.HardwareAddr, 
 	return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet)))
 }
 
-// relayEndpoint validates a peer URL and returns the wake endpoint plus the
-// Origin value to declare. Only http and https are accepted: a peer record
-// must never be able to make this process open a file:// or gopher:// URL.
-func relayEndpoint(raw string) (endpoint, origin string, err error) {
+func relayEndpoint(raw string) (endpoint, peerOrigin string, err error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", "", fmt.Errorf("relay peer has no URL")

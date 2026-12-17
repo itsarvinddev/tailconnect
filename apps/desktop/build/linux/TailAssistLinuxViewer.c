@@ -1,20 +1,3 @@
-// TailAssistLinuxViewer.c: native Linux zero-copy VA-API / DMA-BUF viewer plane.
-//
-// Reads 16-byte TAWF Annex-B frames on stdin (from TailConnect's Phase 3 direct
-// UDP + FEC fast-path) and decodes directly on the GPU via VA-API (AMD/Intel)
-// with zero jitter buffer and DMA-BUF surface export (ready for zero-copy
-// EGLImage / Wayland dmabuf scanout without Chromium's software-decode fallback
-// or compositor triple-buffering).
-//
-// Modes:
-//   --probe [--device PATH]         Print JSON decoder capabilities for the GPU
-//   --bench-surface [--device PATH] Benchmark real VA-API surface + DMA-BUF export
-//   --codec <h264|h265|av1>         Read TAWF frames from stdin and HW-decode them
-//
-// Builds standalone with just a C11 compiler + -ldl (uses dlopen for libva.so.2
-// and libva-drm.so.2); when libavcodec-dev headers are present at compile time,
-// enables in-process libavcodec VA-API hardware decoding as well.
-
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -37,7 +20,7 @@
 #endif
 #endif
 
-// Minimal ABI-stable VA-API constants & types (frozen since libva 1.0).
+// ABI-frozen libva va/va.h types, flags, and VAProfile enum values are mirrored for dlopen without libva-dev headers.
 typedef void *VADisplay;
 typedef int VAStatus;
 typedef unsigned int VASurfaceID;
@@ -50,7 +33,6 @@ typedef int VAEntrypoint;
 #define VA_EXPORT_SURFACE_SEPARATE_LAYERS 0x0004
 #define VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 0x40000000
 
-// Standard VAProfile numeric values from va/va.h.
 enum {
     TA_VAProfileH264Main = 6,
     TA_VAProfileH264High = 7,
@@ -316,7 +298,8 @@ static int run_tawf_decode(const char *forced_dev, const char *codec_arg) {
     if (!ctx) return 5;
     ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
     ctx->flags2 |= AV_CODEC_FLAG2_FAST;
-    ctx->thread_count = 1; // Frame-level low-latency decode (zero reordering delay).
+    // FFmpeg thread_count=1 disables frame-threaded buffering so libavcodec outputs frames with zero reordering delay.
+    ctx->thread_count = 1;
 
     char path[64] = "";
     int drm_fd = open_drm_node(forced_dev, path, sizeof(path));
@@ -373,7 +356,6 @@ static int run_tawf_decode(const char *forced_dev, const char *codec_arg) {
 #else
     (void)forced_dev;
     (void)codec_arg;
-    // Validate TAWF framing even when built without libavcodec-dev headers.
     uint8_t hdr[16];
     uint8_t *buf = NULL;
     size_t cap = 0;

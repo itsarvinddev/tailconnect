@@ -15,13 +15,10 @@ import (
 	"time"
 )
 
-// SystemSyncer uses AppKit through the system JavaScript bridge, retaining a
-// zero-CGo build while supporting PNG, HTML and concealed pasteboard markers.
 type SystemSyncer struct {
 	PollInterval time.Duration
 }
 
-// NewPlatformSyncer returns the macOS OS clipboard syncer.
 func NewPlatformSyncer() Syncer {
 	return &SystemSyncer{PollInterval: 750 * time.Millisecond}
 }
@@ -105,8 +102,6 @@ func (s *SystemSyncer) Watch(ctx context.Context) (<-chan Item, error) {
 }
 
 func pasteboardWatchScript(interval time.Duration) string {
-	// One persistent system bridge observes changeCount. Launching AppKit via
-	// osascript every poll would add repeated startup cost to idle sessions.
 	snapshot := strings.Replace(readPasteboardScript, "JSON.stringify(result);", "return result;", 1)
 	return "ObjC.import('AppKit'); function snapshot(){" + snapshot + "}\n" +
 		"var pb=$.NSPasteboard.generalPasteboard; var last=-1; var output=$.NSFileHandle.fileHandleWithStandardOutput;\n" +

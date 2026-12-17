@@ -23,10 +23,16 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/signaling"
 )
 
+const (
+	nativeViewerTransportLANUDP     = "lan_udp"
+	nativeViewerTransportTailnetUDP = "tailnet_udp"
+	nativeViewerTransportTailcatUDP = "tailcat_udp"
+)
+
 type nativeViewerStartRequest struct {
 	Host         string `json:"host,omitempty"`
 	UDPPort      int    `json:"udp_port,omitempty"`
-	Transport    string `json:"transport"` // "lan_udp" | "tailnet_udp" | "tailcat_udp"
+	Transport    string `json:"transport"`
 	SessionToken uint64 `json:"session_token"`
 	AEADKey      string `json:"aead_key,omitempty"`
 }
@@ -46,9 +52,6 @@ type nativeViewerStatusResponse struct {
 
 type nativeViewerSinkOpener func(ctx context.Context) (io.WriteCloser, string, error)
 
-// nativeViewerManager owns the desktop app's active Phase 2+3 native GPU viewer
-// bridge, pumping FastStream UDP+RS FEC video frames straight into the platform
-// TAWF zero-copy decoder sink (macOS Metal, Windows D3D11 DXVA, Linux VA-API).
 type nativeViewerManager struct {
 	api        *signaling.Server
 	openSinkFn nativeViewerSinkOpener
@@ -112,7 +115,7 @@ func (m *nativeViewerManager) Start(ctx context.Context, req nativeViewerStartRe
 		err       error
 	)
 	switch strings.ToLower(strings.TrimSpace(req.Transport)) {
-	case "tailcat_udp":
+	case nativeViewerTransportTailcatUDP:
 		if m.api == nil {
 			return nativeViewerStatusResponse{}, errors.New("tailcat client unavailable")
 		}
@@ -121,12 +124,12 @@ func (m *nativeViewerManager) Start(ctx context.Context, req nativeViewerStartRe
 			return nativeViewerStatusResponse{}, fmt.Errorf("dial tailcat direct UDP: %w", err)
 		}
 		transport = "tailcat-udp"
-	case "lan_udp", "tailnet_udp":
+	case nativeViewerTransportLANUDP, nativeViewerTransportTailnetUDP:
 		host := strings.TrimSpace(req.Host)
 		if host == "" || req.UDPPort < 1 || req.UDPPort > 65535 {
 			return nativeViewerStatusResponse{}, errors.New("host and valid udp_port are required")
 		}
-		if len(aeadKey) != 32 && req.Transport == "lan_udp" {
+		if len(aeadKey) != 32 && req.Transport == nativeViewerTransportLANUDP {
 			return nativeViewerStatusResponse{}, errors.New("lan_udp requires a 32-byte aead_key")
 		}
 		dialer := net.Dialer{Timeout: 5 * time.Second}
@@ -134,7 +137,7 @@ func (m *nativeViewerManager) Start(ctx context.Context, req nativeViewerStartRe
 		if err != nil {
 			return nativeViewerStatusResponse{}, fmt.Errorf("dial faststream UDP %s:%d: %w", host, req.UDPPort, err)
 		}
-		if req.Transport == "tailnet_udp" {
+		if req.Transport == nativeViewerTransportTailnetUDP {
 			transport = "tsnet-udp"
 		} else {
 			transport = "udp-fec"

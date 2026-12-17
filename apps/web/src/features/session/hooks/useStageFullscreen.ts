@@ -29,18 +29,11 @@ function macWindow(action: 'state' | 'toggleFullscreen') {
 }
 
 export interface StageFullscreen {
-  /** The stage fills the screen (browser fullscreen) or the window (immersive). */
   active: boolean;
-  /** The stage covers the window through CSS because the browser has no fullscreen. */
   immersive: boolean;
   toggle: () => void;
 }
 
-/**
- * One fullscreen state for the session stage, shared by the dock button and
- * the keyboard shortcut. Follows the browser when the user leaves fullscreen
- * another way (Escape, the system gesture).
- */
 export function useStageFullscreen(stageRef: RefObject<HTMLElement | null>): StageFullscreen {
   const [mode, setMode] = useState<FullscreenMode>('off');
   const modeRef = useRef<FullscreenMode>('off');
@@ -58,9 +51,7 @@ export function useStageFullscreen(stageRef: RefObject<HTMLElement | null>): Sta
     };
     window.addEventListener('tailassist-fullscreen', macState);
     const appKit = macWindow('state');
-    // F11 and window-manager fullscreen do not fire fullscreenchange. Track
-    // their transitions separately so the dock can still turn immersive mode
-    // off without requesting (or undoing) a second layer of fullscreen.
+    // Browser Fullscreen API does not fire fullscreenchange for F11 or window-manager fullscreen, so track window geometry and display-mode transitions separately.
     let windowFullscreen = false;
     const displayMode = window.matchMedia?.('(display-mode: fullscreen)');
     const syncWindow = () => {
@@ -94,9 +85,6 @@ export function useStageFullscreen(stageRef: RefObject<HTMLElement | null>): Sta
     };
   }, [apply]);
 
-  // Escape leaves immersive mode the way it leaves browser fullscreen. While
-  // remote keyboard capture is on, Escape belongs to the remote computer and
-  // never reaches this listener (capture stops it first).
   useEffect(() => {
     if (mode !== 'immersive') return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -108,8 +96,6 @@ export function useStageFullscreen(stageRef: RefObject<HTMLElement | null>): Sta
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mode, apply]);
 
-  // Leaving the session (or closing its window) leaves the stage fullscreen
-  // too, so the dashboard never comes back stuck in browser fullscreen.
   useEffect(
     () => () => {
       if (modeRef.current === 'native') void exitNativeFullscreen(document);

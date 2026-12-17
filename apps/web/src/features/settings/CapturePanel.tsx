@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react';
 import { panelClass, panelTitleClass } from '../../components/ui/SettingRow';
 
-// Keep the shared capture panels flat and legible in their Settings layout.
 export function CapturePanel({ children, title }: { children: ReactNode; title?: string }) {
   return (
     <div

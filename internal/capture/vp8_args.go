@@ -2,9 +2,7 @@ package capture
 
 import "strconv"
 
-// The software VP8 pipe cannot accept PLI requests. Give a late joiner or a
-// viewer recovering from a dropped frame a keyframe at least once per second
-// of encoded video. Limit intra-frame bursts and avoid lookahead latency.
+// FFmpeg libvpx subprocess encoding has no runtime PLI keyframe channel, so force a keyframe at least once per second with zero lookahead.
 func appendVP8Output(args []string, fps, bitrateKbps, cpuUsed int) []string {
 	return append(args,
 		"-c:v", "libvpx",

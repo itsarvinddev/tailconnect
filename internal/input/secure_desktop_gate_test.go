@@ -40,7 +40,6 @@ type fakeService struct {
 func (s *fakeService) Active() bool { return s.active }
 func (s *fakeService) Inject(_ context.Context, ev protocol.InputEvent) error {
 	if ev.Kind == protocol.InputReleaseAll {
-		// Releasing keys carries no authority and is counted apart.
 		s.released++
 		return nil
 	}
@@ -83,7 +82,6 @@ func TestSecureDesktopInputIsDecidedPerPeer(t *testing.T) {
 	if err := gi.InjectForPeer(ctx, "owner-approved", key); !errors.Is(err, ErrPermissionDenied) {
 		t.Fatal("secure service accepted keys after Remote unlock was turned off")
 	}
-	// On the ordinary desktop both controllers work as before.
 	secure = false
 	if err := gi.InjectForPeer(ctx, "automatic", key); err != nil {
 		t.Fatalf("automatic controller refused on the ordinary desktop: %v", err)
@@ -124,7 +122,6 @@ func TestWindowsServiceRechecksEachStroke(t *testing.T) {
 	if err := gi.InjectForPeer(t.Context(), "full", protocol.InputEvent{Kind: protocol.InputTypeText, Text: rand.Text()}); !errors.Is(err, ErrPermissionDenied) || client.injected != 1 {
 		t.Fatal("text continued under a replacement grant")
 	}
-	// The text stopped part-way, so no key may be left held.
 	if client.released != 1 {
 		t.Fatalf("interrupted text released keys %d times, want 1", client.released)
 	}

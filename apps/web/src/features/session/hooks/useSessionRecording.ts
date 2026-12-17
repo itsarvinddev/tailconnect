@@ -32,9 +32,6 @@ export interface UseSessionRecordingOptions {
   t: I18n['t'];
 }
 
-/**
- * Manages zero-upload local WebM session recording and full-resolution PNG screenshots.
- */
 export function useSessionRecording({
   isHost,
   isSomeoneElseSharing,

@@ -78,7 +78,7 @@ import { useAnnotations } from './hooks/useAnnotations';
 import { useChatComposer } from './hooks/useChatComposer';
 import { useClipboardOffer } from './hooks/useClipboardOffer';
 import { useClipboardSync } from './hooks/useClipboardSync';
-import { useFileTransfers } from './hooks/useFileTransfers';
+import { MAX_CONCURRENT_DOWNLOADS, useFileTransfers } from './hooks/useFileTransfers';
 import { useLastSeenFrame } from './hooks/useLastSeenFrame';
 import { useRemoteInput } from './hooks/useRemoteInput';
 import { useScreenShare } from './hooks/useScreenShare';
@@ -122,13 +122,11 @@ export function SessionWorkspace({
   const isHost = Boolean(hostRoom) && !viewerSession;
   const isDirectRemote = Boolean(viewerSession?.directRemote || hostRoom?.direct_remote);
   const activeRoomId = hostRoom?.id ?? viewerSession?.roomId ?? '';
-  // Primitive viewer identifiers so parent re-renders NEVER tear down WebRTC.
   const viewerRoomId = viewerSession?.roomId ?? '';
   const viewerParticipantId = viewerSession?.participantId ?? '';
   const viewerToken = viewerSession?.token ?? '';
   const myActorId = isHost ? 'p_host' : viewerParticipantId;
 
-  // Subscribes the whole session subtree to locale changes.
   const { t } = useI18n();
 
   const [drawer, setDrawer] = useState<DrawerTab>(null);
@@ -155,7 +153,6 @@ export function SessionWorkspace({
   const [roomStats, setRoomStats] = useState<RoomStatsResponse | null>(null);
   const hostVideoRef = useRef<HTMLVideoElement | null>(null);
 
-  // Unified bidirectional room state (single source of truth for Meet + Screen Share + Remote Control)
   const [roomState, setRoomState] = useState<RoomShareControlState | null>(null);
   const [hostMeetSnap, setHostMeetSnap] = useState<WebRTCSessionSnapshot>(INITIAL_RTC);
   const [hostRemoteStream, setHostRemoteStream] = useState<MediaStream | null>(null);
@@ -166,7 +163,6 @@ export function SessionWorkspace({
   const myGrantedControllersRef = useRef<string[]>([]);
   const roomMembersRef = useRef<MeetParticipant[]>([]);
 
-  // Viewer WebRTC + remote control ergonomics state
   const [rtcSnap, setRtcSnap] = useState<WebRTCSessionSnapshot>(INITIAL_RTC);
   const [remoteVideoReady, setRemoteVideoReady] = useState(false);
   const [fitMode, setFitMode] = useState<'fit' | 'native'>('fit');
@@ -180,7 +176,6 @@ export function SessionWorkspace({
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
 
-  // Shared session tools: Meet Voice/Video, Chat, Files (clipboard auto-syncs silently on remote control)
   const [meetLocal, setMeetLocal] = useState<MeetLocalState>(INITIAL_MEET_LOCAL);
   const [meetPeers, setMeetPeers] = useState<MeetPeerStream[]>([]);
   const hostMeetRef = useRef<TailAssistWebRTC | null>(null);
@@ -248,10 +243,9 @@ export function SessionWorkspace({
   const downloadClipboardOffer = useCallback(
     (offer: ClipboardOffer) => {
       dismissOffer();
-      // One click can open one save dialog, and four downloads run at a time.
-      // Past either limit the files are listed for the user to pick from.
-      const savePicker = 'showSaveFilePicker' in window;
-      if (offer.transfers.length > (savePicker ? 1 : 4)) {
+      // showSaveFilePicker() allows only one save dialog per user gesture.
+      const maxDirectDownloads = 'showSaveFilePicker' in window ? 1 : MAX_CONCURRENT_DOWNLOADS;
+      if (offer.transfers.length > maxDirectDownloads) {
         openActivityDrawer();
         return;
       }
@@ -286,7 +280,6 @@ export function SessionWorkspace({
     onUploadFiles: handleFileUpload,
   });
 
-  // Auto-scroll unified Chat & Files feed to newest item whenever drawer is open or items arrive.
   const unifiedFeed = useMemo(() => buildUnifiedFeed(messages, transfers), [messages, transfers]);
 
   useEffect(() => {
@@ -337,7 +330,6 @@ export function SessionWorkspace({
     annotationStoreRef,
     remoteCursorsRef,
     canvasRedrawRef,
-    annotationRevision,
     annotationTool,
     setAnnotationTool,
     annotationColor,
@@ -410,8 +402,6 @@ export function SessionWorkspace({
     [],
   );
 
-  // Host Meet + bidirectional Screen/Control WebRTC peer (p_host_meet) so Host can
-  // hear/see all members, view ANY member's shared screen, and control their computer.
   const hostRoomId = hostRoom?.id ?? '';
   const hostRoomToken = hostRoom?.token ?? '';
   useEffect(() => {
@@ -481,7 +471,6 @@ export function SessionWorkspace({
       const next = !prev;
       savePttEnabled(next);
       if (next) {
-        // Silence open mic immediately when entering Push-to-Talk mode.
         const target = isHost ? hostMeetRef.current : rtcRef.current;
         void target?.setMeetMicTransmitting(false);
         setPttActive(false);
@@ -499,8 +488,6 @@ export function SessionWorkspace({
     [isHost],
   );
 
-  // Stage layout: defaults to Meet Avatar Grid ('grid') for meetings, or straight
-  // to 'screen' for Direct Remote Access of one of your own devices.
   const [stageView, setStageView] = useState<StageViewMode>(() =>
     isDirectRemote ? 'screen' : 'grid',
   );
@@ -519,7 +506,6 @@ export function SessionWorkspace({
     [hostRoom?.participants],
   );
 
-  // Authoritative unified room member list (Host + all approved peers).
   const roomMembers = useMemo<MeetParticipant[]>(() => {
     if (roomState?.members && roomState.members.length > 0) {
       return roomState.members;
@@ -609,15 +595,12 @@ export function SessionWorkspace({
     ? hostMeetSnap.connectionState === 'connected'
     : rtcSnap.connectionState === 'connected';
 
-  // True when ANOTHER member is actively sharing AND has explicitly granted control to us!
   const canControl =
     isSomeoneElseSharing &&
     activeRtcConnected &&
     (activeSharerGrants.includes(myActorId) ||
       (!isHost && activeSharerId === 'p_host' && rtcSnap.inputGranted));
 
-  // Surface actionable UDP firewall / Tailscale ACL Grants diagnostic hint if viewer
-  // WebRTC stays in connecting/checking or failed/disconnected for > 6s without connecting.
   const viewerRtcStalled =
     !isHost &&
     Boolean(viewerRoomId) &&
@@ -686,8 +669,6 @@ export function SessionWorkspace({
     setRemoteVideoReady(Boolean(incomingScreenStream && remoteVideoRef.current?.videoWidth));
   }, [incomingScreenStream]);
 
-  // Auto-switch stage between Meet Avatar Grid <-> Screen Stage whenever anyone starts/stops sharing,
-  // and cleanly stop our own share if another member takes over presenting.
   const prevActiveSharerRef = useRef<string>('');
   useEffect(() => {
     const prev = prevActiveSharerRef.current;
@@ -711,9 +692,6 @@ export function SessionWorkspace({
     }
   }, [activeSharerId, myActorId, isSharingScreen, handleStopMyScreenShare, setAnnotationTool]);
 
-  // Loopback HID injection WebSocket on joined Desktop App member (B):
-  // ONLY opens while B is actively sharing AND has explicitly granted control to >= 1 member.
-  // Automatically closes & calls ReleaseAll the instant control stops, share stops, or member leaves.
   const shouldOpenLocalInputBridge =
     !isHost &&
     ownsNativeShare &&
@@ -725,9 +703,7 @@ export function SessionWorkspace({
       if (localInputWsRef.current) {
         try {
           localInputWsRef.current.close();
-        } catch {
-          // ignore
-        }
+        } catch {}
         localInputWsRef.current = null;
         void api.releaseLocalInput().catch(() => {});
       }
@@ -740,9 +716,7 @@ export function SessionWorkspace({
         if (cursor?.actor_id) {
           rtcRef.current?.sendControl({ kind: 'remote_cursor', cursor });
         }
-      } catch {
-        // ignore non-JSON messages
-      }
+      } catch {}
     };
     localInputWsRef.current = ws;
     return () => {
@@ -751,14 +725,11 @@ export function SessionWorkspace({
       }
       try {
         ws.close();
-      } catch {
-        // ignore
-      }
+      } catch {}
       void api.releaseLocalInput().catch(() => {});
     };
   }, [shouldOpenLocalInputBridge]);
 
-  // Keep joined Desktop App member's native floating Remote Control HUD indicator synced.
   useEffect(() => {
     if (isHost || !ownsNativeShare) return;
     const active = myGrantedControllers.length > 0;
@@ -774,7 +745,6 @@ export function SessionWorkspace({
       .catch(() => {});
   }, [isHost, ownsNativeShare, myGrantedControllers]);
 
-  // Zero-upload local WebM session recorder + full-resolution screenshot capture
   const { isRecording, recordingSec, handleToggleRecording, handleTakeScreenshot } =
     useSessionRecording({
       isHost,
@@ -790,8 +760,6 @@ export function SessionWorkspace({
       t,
     });
 
-  // Always render EVERY active room member as a Meet avatar tile (Discord / Google Meet style),
-  // even when mic & camera are muted, upgrading smoothly to live camera video when enabled.
   const stageParticipants = useMemo<MeetStageParticipant[]>(() => {
     const list: MeetStageParticipant[] = [];
     const seen = new Set<string>();
@@ -980,7 +948,6 @@ export function SessionWorkspace({
     }
   }, [displayMatch.virtualMode, t]);
 
-  // Reset default stage view & room streams when switching rooms.
   useEffect(() => {
     if (!activeRoomId) return;
     setInAppHudHidden(false);
@@ -991,7 +958,6 @@ export function SessionWorkspace({
     setHostRemoteStream(null);
   }, [activeRoomId, isDirectRemote]);
 
-  // Route remote screen <video> audio to selected speaker when setSinkId is supported.
   useEffect(() => {
     void applyAudioSinkId(remoteVideoRef.current, speakerDeviceId);
   }, [speakerDeviceId]);
@@ -1035,13 +1001,11 @@ export function SessionWorkspace({
     void target?.leaveMeetMedia();
   };
 
-  // Probe a direct host even while its display is unavailable. A compositor
-  // may suspend sharing when locked, leaving no active sharer to poll.
+  const isDirectHostTarget = isDirectRemote && (!activeSharerId || activeSharerId === 'p_host');
   const watchHost =
     !isHost &&
     !roomClosedState &&
-    ((canControl && activeSharerId === 'p_host') ||
-      (isDirectRemote && (!activeSharerId || activeSharerId === 'p_host')));
+    ((canControl && activeSharerId === 'p_host') || isDirectHostTarget);
   const {
     limit: viewerHostLimit,
     signIn,
@@ -1071,13 +1035,11 @@ export function SessionWorkspace({
     rtcRef,
   });
 
-  // Viewer WebRTC + initial HTTP history sync (Chat & Files)
   useEffect(() => {
     if (!viewerRoomId || !viewerParticipantId || !viewerToken) return;
     setRemoteVideoReady(false);
     const auth = { participantId: viewerParticipantId, token: viewerToken };
 
-    // Hydrate existing room chat and files immediately via room-scoped REST.
     const syncViewerHistory = () => {
       void Promise.all([
         api
@@ -1092,9 +1054,6 @@ export function SessionWorkspace({
     };
     syncViewerHistory();
 
-    // Resilient fallback while this viewer has pending file offers awaiting host
-    // approval: if a WS/DataChannel approval event is dropped during reconnect,
-    // polling recovers within 2s and starts uploading automatically.
     const pendingPollTimer = window.setInterval(() => {
       if (!hasPendingViewerFiles()) return;
       void api
@@ -1180,7 +1139,6 @@ export function SessionWorkspace({
     offerTransfer,
   ]);
 
-  // Surface native macOS WKWebView download completion/failure notices in the UI.
   useEffect(() => {
     const onSaved = (ev: Event) => {
       const detail = (ev as CustomEvent<{ name?: string }>).detail;
@@ -1204,7 +1162,6 @@ export function SessionWorkspace({
     };
   }, [t]);
 
-  // Animated 3-second countdown & auto-exit when the Host closes the meeting or session.
   useEffect(() => {
     if (!roomClosedState) return;
     if (isPeerSharingLocalRef.current) {
@@ -1229,7 +1186,6 @@ export function SessionWorkspace({
     return () => window.clearTimeout(timer);
   }, [roomClosedState, viewerRoomId, onLeaveViewer, onBackHome, stopPeerScreenShare]);
 
-  // Notify the room server cleanly if a joined member closes the browser tab or Desktop App window.
   useEffect(() => {
     if (isHost || !viewerRoomId || !viewerParticipantId || !viewerToken) return;
     const onPageHide = () => {
@@ -1245,7 +1201,6 @@ export function SessionWorkspace({
     return () => window.removeEventListener('pagehide', onPageHide);
   }, [isHost, viewerRoomId, viewerParticipantId, viewerToken, viewerSession?.directRemote]);
 
-  // Elapsed timer for in-app floating Remote Control Active indicator.
   useEffect(() => {
     if (!isMeSharing || !anyControlGranted) {
       setInAppHudSec(0);
@@ -1255,7 +1210,6 @@ export function SessionWorkspace({
     return () => window.clearInterval(timer);
   }, [isMeSharing, anyControlGranted]);
 
-  // Host instant WebSocket push handler (from App's p_host SignalingSocket).
   useEffect(() => {
     if (!isHost || !hostSignal || !activeRoomId) return;
     const { env } = hostSignal;
@@ -1329,7 +1283,6 @@ export function SessionWorkspace({
     }
   }, [isHost, hostSignal, activeRoomId, applyIncomingAnnotation, onRoomsChanged, setTransfers]);
 
-  // Host initial hydration + live capture & input stats refresh.
   useEffect(() => {
     if (!isHost || !activeRoomId) return;
     let cancelled = false;
@@ -1342,9 +1295,7 @@ export function SessionWorkspace({
           .then((value) => {
             if (!cancelled && tick === generation) apply(value);
           })
-          .catch(() => {
-            /* Keep the last good sample for this source. */
-          });
+          .catch(() => {});
       }
       update(api.getRoomChat(activeRoomId), (res) => setMessages(res.messages ?? []));
       update(api.listTransfers(activeRoomId), (res) => setTransfers(res.transfers ?? []));
@@ -1370,12 +1321,9 @@ export function SessionWorkspace({
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
       window.setTimeout(() => setCopiedKey((c) => (c === key ? null : c)), 1600);
-    } catch {
-      // ignore
-    }
+    } catch {}
   };
 
-  // Host actions
   const handleApprove = async (participantId: string, grantInput: boolean) => {
     if (!hostRoom) return;
     setBusyId(participantId);
@@ -1450,7 +1398,6 @@ export function SessionWorkspace({
     }
   }, [isHost, onRoomsChanged, t]);
 
-  // Safe session keyboard shortcuts, Spacebar Push-to-Talk, and Ctrl+Alt+Shift+Backspace panic cut
   const remoteControlKeyCapture = canControl && stageView === 'screen' && annotationTool === 'off';
   const stageFullscreen = useStageFullscreen(stageRef);
 
@@ -1546,7 +1493,6 @@ export function SessionWorkspace({
     videoRef: remoteVideoRef,
   });
 
-  // Bidirectional remote HID input (pointer, wheel, full keyboard capture, dynamic cursor CSS)
   const {
     sendHID,
     handlePointerMove,
@@ -1575,8 +1521,6 @@ export function SessionWorkspace({
     remoteVideoRef,
   });
 
-  // Files dragged over the host screen can be dropped into the window under
-  // the pointer. The zone pills keep priority: they stop the drop event.
   const windowDropEnabled =
     !isHost &&
     canControl &&
@@ -1644,7 +1588,6 @@ export function SessionWorkspace({
       await api.setTailnetFunnel({ enabled: true, room_id: hostRoom?.id });
       await onRoomsChanged?.();
     } catch {
-      // Errors surface via host status refresh or Home checklist
     } finally {
       setEnablingFunnel(false);
     }
@@ -1712,8 +1655,6 @@ export function SessionWorkspace({
     }
   };
 
-  // Steady-state permissions are already visible in the pill. Keep explicit
-  // revocations, approvals and input errors in the notification area.
   const controlNotice = activeSnap.lastControlNotice;
   const waitingForApproval = controlNotice === 'Waiting for host approval...';
   const permissionNotice = controlNotice ? controlStatusMessage(controlNotice) : null;
@@ -1732,8 +1673,6 @@ export function SessionWorkspace({
   const needsDecision =
     pendingGuests.length > 0 || incomingFileOffers.length > 0 || controlRequests.length > 0;
   const viewingScreen = stageView === 'screen' && isSomeoneElseSharing;
-  // Keep fitted video below a stable row. Fullscreen and native pixels use
-  // the entire surface, including while their top controls fade in and out.
   const overlayControls = stageFullscreen.active || (viewingScreen && fitMode === 'native');
   const pinControls = viewingScreen && !overlayControls;
   const chromeEnabled =
@@ -1923,7 +1862,6 @@ export function SessionWorkspace({
           />
         )}
       </div>
-      {/* Only this surface forwards pointer input. Floating controls are siblings inside fullscreen. */}
       <div
         role="application"
         aria-label={t('call.stage')}
@@ -1953,7 +1891,6 @@ export function SessionWorkspace({
             : 'bg-stage'
         } select-none ${dragOver ? 'ring-2 ring-accent ring-inset' : ''}`}
       >
-        {/* Incoming remote screen video (used whenever ANOTHER member A or B is sharing; yields to native zero-copy GPU plane when attached) */}
         <video
           ref={remoteVideoRef}
           autoPlay
@@ -1985,7 +1922,6 @@ export function SessionWorkspace({
           }`}
         />
 
-        {/* Local browser screen-share preview (only when using browser getDisplayMedia) */}
         <video
           ref={hostVideoRef}
           autoPlay
@@ -2005,7 +1941,6 @@ export function SessionWorkspace({
               videoRef={remoteVideoRef}
               fitMode={fitMode}
               store={annotationStoreRef.current}
-              revision={annotationRevision}
               tool={annotationTool}
               color={annotationColor}
               selfActorId={myActorId || 'member'}
@@ -2024,7 +1959,6 @@ export function SessionWorkspace({
                   videoRef={hostVideoRef}
                   fitMode="fit"
                   store={annotationStoreRef.current}
-                  revision={annotationRevision}
                   tool={annotationTool}
                   color={annotationColor}
                   selfActorId={myActorId || 'member'}
@@ -2450,7 +2384,6 @@ export function SessionWorkspace({
           )}
         </SessionPanel>
       )}
-      {/* Persistent hidden audio playback for remote Meet voice streams even when drawer is closed */}
       <MeetAudioRenderer
         peers={meetPeers}
         cleanIncoming={cleanIncomingVoice}
@@ -2478,14 +2411,12 @@ export function SessionWorkspace({
         </SessionDialog>
       )}
 
-      {/* Keyboard Shortcuts Reference Modal (`?`) */}
       <ShortcutSheetDialog
         open={shortcutsOpen}
         isHost={isHost}
         onClose={() => setShortcutsOpen(false)}
       />
 
-      {/* Host QR Invite Dialog */}
       {isHost && hostRoom && (
         <QrInviteDialog
           open={qrOpen}
@@ -2500,7 +2431,6 @@ export function SessionWorkspace({
         />
       )}
 
-      {/* Animated Countdown Overlay when Host Ends the Meeting or Session */}
       <RoomClosedDialog
         roomClosedState={roomClosedState}
         onReturnNow={() => {

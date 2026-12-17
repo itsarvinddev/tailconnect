@@ -89,7 +89,6 @@ func TestHandleOpenExternalURLRejectsUntrustedHostsAndGuests(t *testing.T) {
 		t.Fatalf("untrusted URL status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
 	}
 
-	// Non-loopback Host header (DNS rebinding) must be rejected with 403.
 	rebindReq := httptest.NewRequest(http.MethodPost, "http://evil.example.com/api/system/open-url", bytes.NewReader(body))
 	rebindReq.Header.Set("Content-Type", "application/json")
 	rebindReq.RemoteAddr = "127.0.0.1:43210"
@@ -99,7 +98,6 @@ func TestHandleOpenExternalURLRejectsUntrustedHostsAndGuests(t *testing.T) {
 		t.Fatalf("non-loopback Host status = %d, want 403", rebindRec.Code)
 	}
 
-	// Non-JSON Content-Type (simple cross-site POST) must be rejected with 415.
 	textReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/system/open-url", bytes.NewReader(body))
 	textReq.Header.Set("Content-Type", "text/plain")
 	textReq.RemoteAddr = "127.0.0.1:43210"
@@ -109,7 +107,6 @@ func TestHandleOpenExternalURLRejectsUntrustedHostsAndGuests(t *testing.T) {
 		t.Fatalf("text/plain Content-Type status = %d, want 415", textRec.Code)
 	}
 
-	// Must never be exposed on guestMux.
 	goodBody, _ := json.Marshal(openExternalURLRequest{URL: "https://login.tailscale.com/a/abc"})
 	gReq := httptest.NewRequest(http.MethodPost, "/api/system/open-url", bytes.NewReader(goodBody))
 	gRec := httptest.NewRecorder()

@@ -54,7 +54,6 @@ func TestTrustedTailnetPeerAutoApproveAndRevoke(t *testing.T) {
 	})
 	defer func() { _ = srv.Close() }()
 
-	// 1. Host pre-trusts arvind@example.com with unattended remote control enabled.
 	createBody, _ := json.Marshal(protocol.UpsertTrustedPeerRequest{
 		DisplayName:       "Arvind MacBook",
 		TailnetLogin:      "arvind@example.com",
@@ -80,7 +79,6 @@ func TestTrustedTailnetPeerAutoApproveAndRevoke(t *testing.T) {
 		t.Fatalf("CreateRoom: %v", err)
 	}
 
-	// 2. Verified WhoIs tailnet peer joins -> auto-approved with remote input granted!
 	joinReq, _ := json.Marshal(protocol.JoinRoomRequest{
 		Token:       room.Token,
 		PIN:         room.PIN,
@@ -101,7 +99,6 @@ func TestTrustedTailnetPeerAutoApproveAndRevoke(t *testing.T) {
 		t.Fatalf("expected auto-granted input for trusted peer, participant=%+v", joinResp.Participant)
 	}
 
-	// 3. Anonymous guest (no WhoIs) claiming the same display name MUST stay pending_approval!
 	whoNode.login = ""
 	guestJoin, _ := json.Marshal(protocol.JoinRoomRequest{
 		Token:       room.Token,
@@ -120,7 +117,6 @@ func TestTrustedTailnetPeerAutoApproveAndRevoke(t *testing.T) {
 		t.Fatalf("anonymous guest MUST NOT be auto-approved: %+v", guestResp.Participant)
 	}
 
-	// 4. Attempting to mark an unauthenticated guest peer trusted via PATCH returns 422.
 	trueVal := true
 	badPatch, _ := json.Marshal(protocol.UpdatePeerTrustRequest{Trusted: &trueVal})
 	rec = httptest.NewRecorder()
@@ -129,8 +125,6 @@ func TestTrustedTailnetPeerAutoApproveAndRevoke(t *testing.T) {
 		t.Fatalf("PATCH guest peer trusted=true = %d, want 422: %s", rec.Code, rec.Body.String())
 	}
 
-	// 5. Revoking trust on the tailnet peer automatically clears AllowInputDefault
-	// and forces subsequent joins back through the Host Approval Gate.
 	falseVal := false
 	revokePatch, _ := json.Marshal(protocol.UpdatePeerTrustRequest{Trusted: &falseVal})
 	rec = httptest.NewRecorder()
@@ -151,10 +145,34 @@ func TestTrustedTailnetPeerAutoApproveAndRevoke(t *testing.T) {
 		t.Fatalf("revoked peer rejoin = %d, want 202 pending", rec.Code)
 	}
 
-	// 6. DELETE /api/peers/{id} removes the stored peer record cleanly.
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/peers/"+saved.ID, nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("DELETE /api/peers = %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestUpsertUntrustedPeerClearsAllowInputDefault(t *testing.T) {
+	store := storage.NewMemoryRepository()
+	srv := NewServer(ServerConfig{Store: store})
+	t.Cleanup(func() { _ = srv.Close() })
+
+	body, _ := json.Marshal(protocol.UpsertTrustedPeerRequest{
+		DisplayName:       "Untrusted Laptop",
+		TailnetLogin:      "untrusted@example.com",
+		Trusted:           false,
+		AllowInputDefault: true,
+	})
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/peers", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/peers = %d: %s", rec.Code, rec.Body.String())
+	}
+	var saved protocol.PeerTrustEntry
+	if err := json.NewDecoder(rec.Body).Decode(&saved); err != nil {
+		t.Fatalf("decode peer: %v", err)
+	}
+	if saved.Trusted || saved.AllowInputDefault {
+		t.Fatalf("expected trusted=false and allow_input_default=false, got %+v", saved)
 	}
 }

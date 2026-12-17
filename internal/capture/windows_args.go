@@ -18,7 +18,7 @@ type windowsCaptureArgSpec struct {
 	UseH265          bool
 	HDR              bool
 	H265Encoder      string
-	H264Encoder      string // h264_nvenc, h264_qsv, h264_amf, h264_mf, libx264
+	H264Encoder      string
 	UseDDAGrab       bool
 	HideCursor       bool
 	AllowTestPattern bool
@@ -56,8 +56,6 @@ func resolveWindowsOutputIndex(displayID string, target *DisplayInfo) int {
 	return parseWindowsDisplayIndex(displayID)
 }
 
-// findWindowsDisplay matches either a canonical "display-N" ID or a Win32
-// device name (e.g. `\\.\DISPLAY2`), falling back to the primary display.
 func findWindowsDisplay(displays []DisplayInfo, displayID string) (DisplayInfo, bool) {
 	if len(displays) == 0 {
 		return DisplayInfo{}, false
@@ -83,9 +81,6 @@ func findWindowsDisplay(displays []DisplayInfo, displayID string) (DisplayInfo, 
 	return displays[0], true
 }
 
-// orderWindowsDisplays places the primary monitor first so "display-0" aligns
-// with DXGI adapter 0 output 0 while preserving each monitor's Win32 device
-// name and virtual desktop coordinates (including negative offsets).
 func orderWindowsDisplays(displays []DisplayInfo) []DisplayInfo {
 	if len(displays) == 0 {
 		return displays
@@ -107,14 +102,11 @@ func orderWindowsDisplays(displays []DisplayInfo) []DisplayInfo {
 	return ordered
 }
 
-// supportsWindowsDDAGrab detects whether the bundled or system ffmpeg supports
-// Direct3D11 DXGI Desktop Duplication (`ddagrab`) for zero-CPU-copy capture.
 func supportsWindowsDDAGrab(filtersOutput string) bool {
 	return strings.Contains(strings.ToLower(filtersOutput), "ddagrab")
 }
 
-// FFmpeg lists every encoder compiled into its binary, including those
-// missing a device or runtime driver. Only select encoders that emit a frame.
+// FFmpeg -encoders lists every compiled-in encoder regardless of host GPU or driver support, so probe each candidate before selecting it.
 func selectWindowsEncoders(output string, verify func(string) bool) (h264, hevc string) {
 	available := make(map[string]bool)
 	for line := range strings.SplitSeq(output, "\n") {
@@ -137,8 +129,7 @@ func selectWindowsEncoders(output string, verify func(string) bool) (h264, hevc 
 
 func windowsEncoderProbeArgs(encoder string) []string {
 	hevc := strings.HasPrefix(encoder, "hevc_")
-	// Use the live profile, low-latency and output options on a synthetic
-	// source. Some drivers initialize but reject the requested profile.
+	// Some Windows GPU drivers initialize FFmpeg encoders but reject live profile or low-latency flags, so probe with the exact live output options.
 	live := buildWindowsCaptureArgs(windowsCaptureArgSpec{
 		FPS: 30, AllowTestPattern: true, UseH264: !hevc, UseH265: hevc,
 		H264Encoder: encoder, H265Encoder: encoder,
@@ -170,7 +161,7 @@ func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 	}
 	maxW, maxH := spec.MaxWidth, spec.MaxHeight
 	if maxW <= 0 || maxH <= 0 {
-		maxW, maxH = 3840, 2160
+		maxW, maxH = defaultMaxCaptureWidth, defaultMaxCaptureHeight
 	}
 
 	args := []string{"-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay"}
@@ -181,14 +172,12 @@ func buildWindowsCaptureArgs(spec windowsCaptureArgSpec) []string {
 		drawMouse = 0
 	}
 
-	// Source color conversion must be verified before exposing HDR.
 	switch {
 	case spec.AllowTestPattern:
 		args = append(args, "-re", "-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=1280x720:rate=%d", fps))
 	case spec.UseDDAGrab:
 		idx := resolveWindowsOutputIndex(spec.DisplayID, spec.Target)
-		// output_fmt=bgra asks Windows DXGI Desktop Duplication to automatically
-		// tone-map HDR desktops into clean SDR BT.709 for SDR viewers.
+		// FFmpeg ddagrab output_fmt=bgra requests DXGI Desktop Duplication tone-mapping of HDR desktops to SDR BT.709.
 		pixFmt := "nv12"
 		if !spec.UseH264 && !spec.UseH265 {
 			pixFmt = "yuv420p"

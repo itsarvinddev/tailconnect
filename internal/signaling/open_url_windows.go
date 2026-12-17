@@ -26,6 +26,10 @@ const (
 	swShowNormal            = 1
 	coinitApartmentThreaded = 0x2
 	coinitDisableOLE1DDE    = 0x4
+	comSOK                  = 0
+	comSFalse               = 1
+	shellExecuteSuccessMin  = 32
+	createNoWindowFlag      = 0x08000000
 )
 
 func windowsRundll32Path() string {
@@ -36,15 +40,13 @@ func windowsRundll32Path() string {
 	return filepath.Join(root, "System32", "rundll32.exe")
 }
 
-// openURLInDefaultBrowser opens targetURL using Windows' native ShellExecuteW
-// API so Windows honors the user's configured default HTTPS browser (Chrome,
-// Firefox, Brave, Edge, Arc, etc.) directly with no cmd/rundll32 quirks.
+// ShellExecuteW requires STA COM initialization on a locked OS thread and returns a value greater than 32 on success.
 func openURLInDefaultBrowser(targetURL string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
 	hr, _, _ := procCoInitializeEx.Call(0, uintptr(coinitApartmentThreaded|coinitDisableOLE1DDE))
-	if hr == 0 || hr == 1 {
+	if hr == comSOK || hr == comSFalse {
 		defer procCoUninitialize.Call()
 	}
 
@@ -64,16 +66,15 @@ func openURLInDefaultBrowser(targetURL string) error {
 		0,
 		uintptr(swShowNormal),
 	)
-	if ret > 32 {
+	if ret > shellExecuteSuccessMin {
 		return nil
 	}
-	// Fallback to System32\rundll32.exe FileProtocolHandler if ShellExecuteW fails.
 	bin := windowsRundll32Path()
 	if _, statErr := os.Stat(bin); statErr != nil {
 		return errors.New("no Windows default browser opener available")
 	}
 	cmd := exec.Command(bin, "url.dll,FileProtocolHandler", targetURL)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindowFlag}
 	if startErr := cmd.Start(); startErr != nil {
 		return startErr
 	}

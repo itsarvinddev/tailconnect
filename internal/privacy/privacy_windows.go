@@ -27,9 +27,9 @@ const (
 	swShowNoActivate = 4
 	swpNoActivate    = 0x0010
 	swpShowWindow    = 0x0040
-	hwndTopMost      = ^uintptr(0) // -1
-	htTransparent    = ^uintptr(0) // -1
 	maNoActivate     = 3
+	fullOpacityAlpha = 255
+	noticeFontPx     = 22
 
 	smCXScreen        = 0
 	smCYScreen        = 1
@@ -99,7 +99,19 @@ var (
 
 	privLayoutMu sync.RWMutex
 	privLayout   curtainLayout
+
+	hwndTopMost      = winSignedArg(-1)
+	htTransparent    = winSignedArg(-1)
+	drawTextNullTerm = winSignedArg(-1)
 )
+
+func winSignedArg(v int) uintptr {
+	return uintptr(v)
+}
+
+func rgbColorRef(r, g, b uint8) uintptr {
+	return uintptr(uint32(r) | uint32(g)<<8 | uint32(b)<<16)
+}
 
 type curtainLayout struct {
 	virtX int32
@@ -362,16 +374,13 @@ func runWindowsCurtainThread(startCh chan<- startResult, done chan struct{}) {
 		return
 	}
 
-	// Set full opacity via layered window attributes before excluding from capture.
-	if ret, _, attrErr := procPrivSetLayeredWindowAttributes.Call(hwnd, 0, 255, lwaAlpha); ret == 0 {
+	if ret, _, attrErr := procPrivSetLayeredWindowAttributes.Call(hwnd, 0, fullOpacityAlpha, lwaAlpha); ret == 0 {
 		procPrivDestroyWindow.Call(hwnd)
 		startCh <- startResult{err: fmt.Errorf("SetLayeredWindowAttributes failed: %w", attrErr)}
 		return
 	}
 
-	// CRITICAL SAFETY: Verify WDA_EXCLUDEFROMCAPTURE BEFORE showing the curtain.
-	// If unsupported (e.g. Windows older than 10 2004), destroy immediately so we
-	// NEVER black out the remote viewer's captured stream too.
+	// Win32 WDA_EXCLUDEFROMCAPTURE requires Windows 10 2004+; verify before showing the curtain so older builds never black out the remote capture stream.
 	if ret, _, _ := procPrivSetWindowDisplayAffinity.Call(hwnd, wdaExcludeCapt); ret == 0 {
 		procPrivDestroyWindow.Call(hwnd)
 		startCh <- startResult{
@@ -428,6 +437,21 @@ func privacyCurtainWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	return ret
 }
 
+func primaryMonitorRectInClient(client winRect) winRect {
+	privLayoutMu.RLock()
+	layout := privLayout
+	privLayoutMu.RUnlock()
+
+	primLeft := -layout.virtX
+	primTop := -layout.virtY
+	primRight := primLeft + layout.primW
+	primBottom := primTop + layout.primH
+	if primLeft >= client.Left && primTop >= client.Top && primRight <= client.Right && primBottom <= client.Bottom && layout.primW > 200 && layout.primH > 100 {
+		return winRect{Left: primLeft, Top: primTop, Right: primRight, Bottom: primBottom}
+	}
+	return client
+}
+
 func paintPrivacyCurtain(hwnd uintptr) {
 	var ps paintStruct
 	hdc, _, _ := procPrivBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
@@ -439,33 +463,19 @@ func paintPrivacyCurtain(hwnd uintptr) {
 	var client winRect
 	procPrivGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&client)))
 
-	blackBrush, _, _ := procPrivCreateSolidBrush.Call(0x000000)
+	blackBrush, _, _ := procPrivCreateSolidBrush.Call(rgbColorRef(0, 0, 0))
 	if blackBrush != 0 {
 		procPrivFillRect.Call(hdc, uintptr(unsafe.Pointer(&client)), blackBrush)
 		procPrivDeleteObject.Call(blackBrush)
 	}
 
-	// Center notice text on the primary monitor within the virtual desktop client area.
-	privLayoutMu.RLock()
-	layout := privLayout
-	privLayoutMu.RUnlock()
-
-	target := client
-	primLeft := -layout.virtX
-	primTop := -layout.virtY
-	primRight := primLeft + layout.primW
-	primBottom := primTop + layout.primH
-	if primLeft >= client.Left && primTop >= client.Top && primRight <= client.Right && primBottom <= client.Bottom && layout.primW > 200 && layout.primH > 100 {
-		target = winRect{Left: primLeft, Top: primTop, Right: primRight, Bottom: primBottom}
-	}
+	target := primaryMonitorRectInClient(client)
 
 	face, err := syscall.UTF16PtrFromString("Segoe UI")
 	var font, oldFont uintptr
 	if err == nil {
-		// -22 px height, semi-bold, ClearType quality.
-		negHeight := -int32(22)
 		font, _, _ = procPrivCreateFontW.Call(
-			uintptr(int(negHeight)), 0, 0, 0, fwSemiBold,
+			winSignedArg(-noticeFontPx), 0, 0, 0, fwSemiBold,
 			0, 0, 0, defaultCharset, outDefaultPrecis, clipDefaultPrecis,
 			cleartypeQuality, defaultPitchAndFamily,
 			uintptr(unsafe.Pointer(face)),
@@ -484,8 +494,7 @@ func paintPrivacyCurtain(hwnd uintptr) {
 	}()
 
 	procPrivSetBkMode.Call(hdc, transparentBk)
-	// Subtle muted white text (RGB 210, 210, 210 -> COLORREF 0x00D2D2D2).
-	procPrivSetTextColor.Call(hdc, 0x00D2D2D2)
+	procPrivSetTextColor.Call(hdc, rgbColorRef(210, 210, 210))
 
 	noticePtr, err := syscall.UTF16PtrFromString(windowsCurtainNotice)
 	if err != nil {
@@ -505,7 +514,7 @@ func paintPrivacyCurtain(hwnd uintptr) {
 	procPrivDrawTextW.Call(
 		hdc,
 		uintptr(unsafe.Pointer(noticePtr)),
-		^uintptr(0), // -1 (null-terminated)
+		drawTextNullTerm,
 		uintptr(unsafe.Pointer(&measure)),
 		dtCenter|dtWordBreak|dtCalcRect|dtNoPrefix,
 	)
@@ -518,7 +527,7 @@ func paintPrivacyCurtain(hwnd uintptr) {
 	procPrivDrawTextW.Call(
 		hdc,
 		uintptr(unsafe.Pointer(noticePtr)),
-		^uintptr(0),
+		drawTextNullTerm,
 		uintptr(unsafe.Pointer(&textRect)),
 		dtCenter|dtWordBreak|dtNoPrefix,
 	)

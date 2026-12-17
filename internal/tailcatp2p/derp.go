@@ -12,11 +12,6 @@ import (
 	"tailscale.com/tailcfg"
 )
 
-// resolveDERPSource interprets a user-supplied custom DERP map specification:
-//   - empty string: use tailcat's default DERP map URL (tailcat.dev)
-//   - http:// or https:// URL: pass through as tailcat DERPMapURL
-//   - local file path: read JSON containing either a tailcfg.DERPMap or a single
-//     tailcfg.DERPRegion and return its primary DERPRegion directly.
 func resolveDERPSource(spec string) (derpMapURL string, region *tailcfg.DERPRegion, err error) {
 	trimmed := strings.TrimSpace(spec)
 	if trimmed == "" {

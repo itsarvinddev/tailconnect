@@ -13,12 +13,6 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-// TestHostMiniSFUSimulcastEndToEndLivePionMultiRID verifies real DTLS/SRTP
-// Simulcast delivery across Pion PeerConnections: one publisher sends two
-// distinct spatial RIDs ("q" and "f") with real SDES rtp-stream-id header
-// extensions, HostMiniSFU groups them into a single logical track (so each
-// subscriber receives exactly 1 video track), and routes "f" packets to the
-// fast subscriber while routing "q" packets to the slow subscriber.
 func TestHostMiniSFUSimulcastEndToEndLivePionMultiRID(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -35,8 +29,6 @@ func TestHostMiniSFUSimulcastEndToEndLivePionMultiRID(t *testing.T) {
 	})
 	defer func() { _ = sfu.Close() }()
 
-	// Build a Simulcast-capable publisher PeerConnection using the same MediaEngine
-	// (which registers SDES mid + rtp-stream-id extensions).
 	pubAPI, err := newPionAPI(false, nil)
 	if err != nil {
 		t.Fatalf("newPionAPI: %v", err)
@@ -64,7 +56,6 @@ func TestHostMiniSFUSimulcastEndToEndLivePionMultiRID(t *testing.T) {
 		t.Fatalf("AddEncoding(f): %v", err)
 	}
 
-	// Host-side peer for the publisher.
 	hostPub, err := NewPionPeerSession(PionPeerConfig{
 		PeerID: "pubA",
 		OnICECandidate: func(_, cand string) {
@@ -102,7 +93,6 @@ func TestHostMiniSFUSimulcastEndToEndLivePionMultiRID(t *testing.T) {
 		t.Fatalf("pubPC.SetRemoteDescription: %v", err)
 	}
 
-	// Connect two subscribers (fastViewer and slowViewer).
 	connectViewer := func(peerID string) (*PionPeerSession, *PionPeerSession, *atomic.Int32, chan byte) {
 		var hostPeer, cliPeer *PionPeerSession
 		var mu sync.Mutex
@@ -174,8 +164,6 @@ func TestHostMiniSFUSimulcastEndToEndLivePionMultiRID(t *testing.T) {
 	hostSlow, cliSlow, slowTracks, slowMarkers := connectViewer("slowViewer")
 	defer func() { _ = hostSlow.Close(); _ = cliSlow.Close() }()
 
-	// Look up the negotiated SDES mid and rtp-stream-id header extension IDs so
-	// our test publisher stamps real RFC 8852 Simulcast RTP extensions just like Chrome/Safari.
 	var midExtID, ridExtID uint8
 	for _, ext := range senderQ.GetParameters().HeaderExtensions {
 		switch ext.URI {
@@ -196,7 +184,6 @@ func TestHostMiniSFUSimulcastEndToEndLivePionMultiRID(t *testing.T) {
 		t.Fatalf("expected negotiated rtp-stream-id header extension in sender params: %+v", senderQ.GetParameters().HeaderExtensions)
 	}
 
-	// Stream distinctive VP8 RTP packets on both Simulcast layers ("q" ends in 0x11, "f" ends in 0xFF).
 	stopPub := make(chan struct{})
 	defer close(stopPub)
 	go func() {
@@ -236,7 +223,6 @@ func TestHostMiniSFUSimulcastEndToEndLivePionMultiRID(t *testing.T) {
 		}
 	}()
 
-	// Wait for HostMiniSFU to receive BOTH Simulcast RIDs ("q" and "f") under ONE track.
 	renegotiated := map[string]bool{}
 	renegotiate := func(peerID string) {
 		if renegotiated[peerID] {
@@ -283,9 +269,7 @@ func TestHostMiniSFUSimulcastEndToEndLivePionMultiRID(t *testing.T) {
 		sfu.mu.RLock()
 		if len(sfu.tracks) == 1 {
 			for _, tr := range sfu.tracks {
-				tr.rembMu.Lock()
-				nLayers := len(tr.layers)
-				tr.rembMu.Unlock()
+				nLayers := tr.bwe.layerCount()
 				if tr.isSimulcast && nLayers == 2 && renegotiated["fastViewer"] && renegotiated["slowViewer"] {
 					bothLayersUp = true
 				}
@@ -304,7 +288,6 @@ func TestHostMiniSFUSimulcastEndToEndLivePionMultiRID(t *testing.T) {
 		t.Fatal("expected HasSimulcastPublisher(pubA) == true")
 	}
 
-	// Simulate fastViewer at 8 Mbps (stays on "f") and slowViewer at 350 kbps (switches to "q").
 	sfu.mu.RLock()
 	var simTrack *publishedTrack
 	for _, tr := range sfu.tracks {
@@ -318,7 +301,6 @@ func TestHostMiniSFUSimulcastEndToEndLivePionMultiRID(t *testing.T) {
 	simTrack.noteSubscriberEstimate(fastSub.sender, 8_000_000, now)
 	simTrack.noteSubscriberEstimate(slowSub.sender, 350_000, now)
 
-	// Drain any pre-switch packets and verify fastViewer receives 0xFF ("f") while slowViewer receives 0x11 ("q").
 	waitForMarker := func(ch <-chan byte, want byte, label string) error {
 		timer := time.NewTimer(6 * time.Second)
 		defer timer.Stop()
@@ -340,7 +322,6 @@ func TestHostMiniSFUSimulcastEndToEndLivePionMultiRID(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Each subscriber MUST have received ONLY 1 video track (not 2 duplicate Simulcast tiles).
 	if got := fastTracks.Load(); got != 1 {
 		t.Fatalf("fastViewer video track count = %d, want 1", got)
 	}

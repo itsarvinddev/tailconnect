@@ -17,7 +17,6 @@ func TestParseMACAcceptsCanonicalForm(t *testing.T) {
 		t.Fatalf("ParseMAC = %v, want %v", mac, want)
 	}
 
-	// Hex case must not matter; the bytes are what the NIC sees.
 	upper, err := ParseMAC("AA:BB:CC:DD:EE:FF")
 	if err != nil {
 		t.Fatalf("ParseMAC(upper): %v", err)

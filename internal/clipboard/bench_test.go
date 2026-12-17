@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// Exercise eviction at capacity. The repeated-item benchmark only measures hits.
 func BenchmarkLoopGuard_UniqueAtCapacity(b *testing.B) {
 	now := time.Now()
 	guard := NewLoopGuard(LoopGuardConfig{Now: func() time.Time { return now }})

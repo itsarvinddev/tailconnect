@@ -203,8 +203,6 @@ describe('screen share encoding', () => {
   });
 
   test('a lower rung yields a divisor of at least 1', () => {
-    // 2560x1440 source on the 720p15 rung. The old code produced 0.5 here,
-    // which browsers reject together with the bitrate and frame-rate change.
     const encoding = screenShareEncoding(
       { profile: '720p_15', bitrate_kbps: 1500, max_width: 1280, max_height: 720, target_fps: 15 },
       2560,

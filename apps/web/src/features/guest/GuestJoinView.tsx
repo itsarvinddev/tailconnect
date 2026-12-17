@@ -52,6 +52,10 @@ function inviteFailure(err: unknown): InviteFailure {
     : 'unreachable';
 }
 
+function isUnsupportedRoomInfoError(err: unknown): boolean {
+  return err instanceof ApiError && !err.code && (err.status === 404 || err.status === 405);
+}
+
 export function GuestJoinView({
   roomId,
   token,
@@ -86,8 +90,6 @@ export function GuestJoinView({
 
   const pin = pinDigits.join('');
 
-  // Query room metadata (require_pin, host_name) + Tailscale WhoIs identity so
-  // known Tailscale users skip the name prompt and code-free meetings skip PIN entry.
   useEffect(() => {
     if (initialParticipantId) {
       setLoadingInfo(false);
@@ -110,8 +112,7 @@ export function GuestJoinView({
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        // Older hosts have no /info route. A typed 404 means the invitation itself is gone.
-        if (err instanceof ApiError && !err.code && [404, 405].includes(err.status)) return;
+        if (isUnsupportedRoomInfoError(err)) return;
         setFailure(inviteFailure(err));
       })
       .finally(() => {
@@ -146,7 +147,6 @@ export function GuestJoinView({
         setApprovalState(resp.participant.approval_state);
       } catch (err) {
         if (err instanceof ApiError && (err.code === 'invalid_pin' || err.code === 'pin_locked')) {
-          // A host can turn the code requirement on while the invitation is open.
           setRoomInfo((info) => info && { ...info, require_pin: true });
           setError(err.code === 'pin_locked' ? 'join.locked' : 'join.error');
         } else {
@@ -159,8 +159,6 @@ export function GuestJoinView({
     [roomId, token, roomInfo?.caller_known, knownIdentity],
   );
 
-  // Auto-join immediately with zero extra clicks when user identity is already
-  // known AND either no code is required OR a 6-digit code was already supplied.
   useEffect(() => {
     if (loadingInfo || failure || participantId || autoSubmittedRef.current) return;
     if (!hasKnownName || !resolvedName) return;
@@ -179,7 +177,6 @@ export function GuestJoinView({
     submitJoin,
   ]);
 
-  // Listen live on WebSocket while waiting for host approval.
   useEffect(() => {
     if (!participantId || approvalState !== 'pending_approval' || failure) return;
     let cancelled = false;
@@ -189,9 +186,8 @@ export function GuestJoinView({
       token,
       onStateChange: (state) => {
         if (cancelled || state !== 'closed') return;
-        // Only a reconnect timeout can be retried. A host closing the room or
-        // revoking this participant is terminal for the current invitation.
-        if (sock.reconnectBudgetRemainingMs() === 0) setFailure('unreachable');
+        const reconnectTimedOut = sock.reconnectBudgetRemainingMs() === 0;
+        if (reconnectTimedOut) setFailure('unreachable');
         else setApprovalState('revoked');
       },
       onMessage: (env) => {

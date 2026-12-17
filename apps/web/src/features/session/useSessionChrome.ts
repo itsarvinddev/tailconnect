@@ -5,8 +5,6 @@ export function nearControls(y: number, height: number, controlling = false) {
   return y <= edge || y >= height - edge;
 }
 
-// Hovering the remote desktop must not keep the controls over the picture.
-// Use edge reveal in fullscreen and at native resolution. Keep pointer motion out of React.
 export function useSessionChrome(
   stage: RefObject<HTMLElement | null>,
   enabled: boolean,

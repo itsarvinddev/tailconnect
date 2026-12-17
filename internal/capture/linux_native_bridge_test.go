@@ -21,9 +21,6 @@ import (
 	"time"
 )
 
-// The test binary doubles as a fake helper: TAILASSIST_FAKE_LINUX_HELPER
-// selects its behaviour, TAILASSIST_FAKE_LINUX_HELPER_LOG receives its
-// arguments and control lines.
 const fakeLinuxHelperEnv = "TAILASSIST_FAKE_LINUX_HELPER"
 
 func TestMain(m *testing.M) {
@@ -118,12 +115,7 @@ func readFakeLog(t *testing.T, path string) string {
 }
 
 func resetLinuxNativeProbe() {
-	linuxNativeMu.Lock()
-	linuxNativeProbed = false
-	linuxNativeProbeFor = ""
-	linuxNativeProbeRes = linuxNativeProbe{}
-	linuxNativeDisabled = false
-	linuxNativeMu.Unlock()
+	linuxNativeCache.reset()
 }
 
 func TestBuildLinuxNativeCaptureArgs(t *testing.T) {
@@ -182,8 +174,6 @@ func TestResolveLinuxNativeHelper(t *testing.T) {
 		t.Fatalf("env helper = %q", got)
 	}
 
-	// A symlinked executable (for example /usr/local/bin -> install dir)
-	// also finds the helper next to its target.
 	linkDir := t.TempDir()
 	link := filepath.Join(linkDir, "tailassist-agent")
 	if err := os.Symlink(exe, link); err != nil {
@@ -259,9 +249,8 @@ func TestLinuxNativeSessionFramesAndControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pr.Close()
-	spec := linuxNativeCaptureSpec{NodeID: 42, PipeWireFD: 3, FPS: 60, BitrateKbps: 6000, Codec: "h264", KeepaliveMs: 16}
+	spec := linuxNativeCaptureSpec{NodeID: 42, FPS: 60, BitrateKbps: 6000, Codec: "h264", KeepaliveMs: 16}
 	sess, first, err := startLinuxNativeSession(t.Context(), os.Args[0], spec, pw, "display-0", 10*time.Second)
-	// The parent keeps its copy until the caller closes it.
 	_ = pw.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -368,10 +357,6 @@ func TestLinuxCapturerNativeControlWithoutSession(t *testing.T) {
 	}
 }
 
-// TestLinuxNativeNodeLive runs the real helper against an existing PipeWire
-// video node, connected through an inherited socket exactly like a portal
-// remote. Opt-in: TAILASSIST_TEST_LINUX_NATIVE_NODE=<node id> and
-// TAILASSIST_LINUX_CAPTURE_BIN.
 func TestLinuxNativeNodeLive(t *testing.T) {
 	nodeEnv := os.Getenv("TAILASSIST_TEST_LINUX_NATIVE_NODE")
 	helper := os.Getenv(linuxNativeHelperEnv)
@@ -454,12 +439,6 @@ func TestLinuxNativeNodeLive(t *testing.T) {
 	}
 }
 
-// TestLinuxNativeLive captures the real desktop through Mutter's ScreenCast
-// API (no picker), so the DMA-BUF path runs. Opt-in: set
-// TAILASSIST_TEST_LINUX_NATIVE_LIVE=1 and TAILASSIST_LINUX_CAPTURE_BIN; set
-// TAILASSIST_TEST_LINUX_NATIVE_OUT to keep the Annex-B stream. With
-// TAILASSIST_LINUX_CAPTURE_BIN=0 and TAILASSIST_TEST_LINUX_NATIVE_EXPECT=fallback
-// it checks the GStreamer/ffmpeg fallback instead.
 func TestLinuxNativeLive(t *testing.T) {
 	if os.Getenv("TAILASSIST_TEST_LINUX_NATIVE_LIVE") != "1" || os.Getenv(linuxNativeHelperEnv) == "" || os.Getenv("WAYLAND_DISPLAY") == "" {
 		t.Skip("set TAILASSIST_TEST_LINUX_NATIVE_LIVE=1, TAILASSIST_LINUX_CAPTURE_BIN and WAYLAND_DISPLAY")
@@ -477,7 +456,6 @@ func TestLinuxNativeLive(t *testing.T) {
 	c := &LinuxCapturer{showCursor: true}
 	fresh := os.Getenv("TAILASSIST_TEST_LINUX_NATIVE_FRESH") == "1"
 	expectFallback := os.Getenv("TAILASSIST_TEST_LINUX_NATIVE_EXPECT") == "fallback"
-	// The fallback does not implement every control; only the helper must.
 	control := func(name string, err error) {
 		if err == nil {
 			return

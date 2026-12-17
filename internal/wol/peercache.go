@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// PeerInfo is the wake-relevant slice of a tailnet peer: everything needed to
-// resolve a name to a MAC and decide whether this host or a relay peer can
-// reach the device's LAN segment.
 type PeerInfo struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
@@ -21,26 +18,16 @@ type PeerInfo struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// PeerCache resolves a tailnet peer name to a wake target.
-//
-// A tailnet peer list never carries MAC addresses — Tailscale has no reason to
-// know them — so the MAC has to come from somewhere the operator controls.
-// NewPeerCache keeps it in memory only; OpenPeerCache additionally persists it
-// so a machine that went to sleep before a restart can still be woken.
 type PeerCache struct {
 	mu    sync.RWMutex
 	peers map[string]PeerInfo
 	store *peerStore
 }
 
-// NewPeerCache returns an empty cache.
 func NewPeerCache() *PeerCache {
 	return &PeerCache{peers: make(map[string]PeerInfo)}
 }
 
-// Upsert inserts or replaces a peer. Entries with no usable identity are
-// dropped rather than stored under an empty key, which would make every
-// subsequent lookup ambiguous.
 func (c *PeerCache) Upsert(p PeerInfo) {
 	if c == nil {
 		return
@@ -57,8 +44,6 @@ func (c *PeerCache) Upsert(p PeerInfo) {
 	if c.peers == nil {
 		c.peers = make(map[string]PeerInfo)
 	}
-	// Merge rather than clobber: an update that only refreshes liveness must
-	// not erase the MAC the operator configured earlier.
 	existing, had := c.peers[key]
 	if had {
 		p = mergePeer(existing, p)
@@ -73,7 +58,6 @@ func (c *PeerCache) Upsert(p PeerInfo) {
 	}
 }
 
-// Get returns the entry stored under an exact peer id, case-insensitively.
 func (c *PeerCache) Get(id string) (PeerInfo, bool) {
 	if c == nil {
 		return PeerInfo{}, false
@@ -89,14 +73,6 @@ func (c *PeerCache) Get(id string) (PeerInfo, bool) {
 	return p, ok
 }
 
-// Find resolves query to a peer, trying the most specific match first: MAC,
-// then peer id, then display name, then MagicDNS name, then the first DNS
-// label, and only then a case-insensitive substring.
-//
-// The ordering matters because several of these can collide — a device named
-// "nas" may also be the first label of its own DNS name and a substring of
-// another device's name — and an exact identifier must never lose to a fuzzy
-// match. Returns ok=false for an empty query.
 func (c *PeerCache) Find(query string) (PeerInfo, bool) {
 	if c == nil {
 		return PeerInfo{}, false
@@ -148,8 +124,6 @@ func (c *PeerCache) Find(query string) (PeerInfo, bool) {
 	return PeerInfo{}, false
 }
 
-// List returns every cached peer ordered by id, so callers that render a table
-// get a stable row order.
 func (c *PeerCache) List() []PeerInfo {
 	if c == nil {
 		return nil
@@ -159,7 +133,6 @@ func (c *PeerCache) List() []PeerInfo {
 	return c.sortedLocked()
 }
 
-// Len reports how many peers are cached.
 func (c *PeerCache) Len() int {
 	if c == nil {
 		return 0
@@ -183,9 +156,6 @@ func (c *PeerCache) sortedLocked() []PeerInfo {
 	return out
 }
 
-// peerKey picks the most stable identity available. A MAC beats an id because
-// a device's tailnet id can change when it is re-registered, while the MAC the
-// operator entered does not.
 func peerKey(p PeerInfo) string {
 	if id := strings.ToLower(strings.TrimSpace(p.ID)); id != "" {
 		return id

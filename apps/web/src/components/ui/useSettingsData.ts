@@ -1,18 +1,22 @@
 import { type SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
 
-/** Keep the last good value during refresh, and ignore stale or unmounted requests. */
 export function useSettingsData<T>(read: () => Promise<T>) {
   const [value, setData] = useState<T>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const generation = useRef(0);
-  // A completed edit takes precedence over a poll that started before it.
-  const setValue = useCallback((next: SetStateAction<T | undefined>) => {
+  const invalidatePendingReads = useCallback(() => {
     generation.current++;
-    setLoading(false);
-    setError(null);
-    setData(next);
   }, []);
+  const setValue = useCallback(
+    (next: SetStateAction<T | undefined>) => {
+      invalidatePendingReads();
+      setLoading(false);
+      setError(null);
+      setData(next);
+    },
+    [invalidatePendingReads],
+  );
   const refresh = useCallback(async () => {
     const request = ++generation.current;
     setLoading(true);
@@ -28,9 +32,7 @@ export function useSettingsData<T>(read: () => Promise<T>) {
   }, [read]);
   useEffect(() => {
     void refresh();
-    return () => {
-      generation.current++;
-    };
-  }, [refresh]);
+    return invalidatePendingReads;
+  }, [refresh, invalidatePendingReads]);
   return { value, setValue, loading, failed: error !== null, error, refresh };
 }

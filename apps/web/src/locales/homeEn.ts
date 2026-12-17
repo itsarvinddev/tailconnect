@@ -1,4 +1,3 @@
-/** Host-only home, shell and meeting strings, included in the English dictionary. */
 export const homeEn = {
   'home.brand': 'TailConnect',
   'home.computer': 'Computer',

@@ -170,7 +170,6 @@ describe('SignalingSocket reconnect policy', () => {
     visibility = 'hidden';
     FakeWebSocket.instances[0].serverClose(1006);
 
-    // No new socket while parked.
     await tick(700);
     expect(FakeWebSocket.instances).toHaveLength(1);
 

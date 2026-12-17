@@ -7,36 +7,24 @@ import (
 	"strings"
 )
 
-// WakeRequest is one wake instruction as the API layer receives it.
-//
-// All three fields are optional on the wire, but at least one of MAC or Peer
-// must resolve to a hardware address.
 type WakeRequest struct {
 	MAC       string
 	Broadcast string
 	Peer      string
 }
 
-// WakeResult describes a magic packet that was successfully put on a wire.
 type WakeResult struct {
 	MAC     string
 	Via     string
 	Relayed bool
 }
 
-// Manager ties the three wake primitives together: a peer cache to resolve
-// names to MACs, a sender for segments this host is on, and a relay for
-// segments it is not.
-//
-// It is the only type the signaling layer needs to hold, which keeps the
-// handler free of routing policy.
 type Manager struct {
 	Sender *Sender
 	Relay  *Relay
 	Cache  *PeerCache
 }
 
-// NewManager returns a Manager with production defaults and an empty cache.
 func NewManager() *Manager {
 	return &Manager{
 		Sender: NewSender(),
@@ -44,7 +32,6 @@ func NewManager() *Manager {
 	}
 }
 
-// LAN returns the local wake segments.
 func (m *Manager) LAN() ([]Interface, error) {
 	if m == nil || m.Sender == nil {
 		return nil, ErrUnavailable
@@ -52,14 +39,6 @@ func (m *Manager) LAN() ([]Interface, error) {
 	return m.Sender.Interfaces()
 }
 
-// Wake resolves the target and sends the magic packet, locally when this host
-// shares the target's LAN and through a relay peer when it does not.
-//
-// A relay is only attempted when the target's subnet is actually known: with
-// no subnet there is nothing to match a peer against, so the packet is
-// broadcast on every local segment instead. That keeps a bare
-// {"mac":"…"} request working on the common case — the device is on the same
-// wire as the host — instead of failing with a confusing relay error.
 func (m *Manager) Wake(ctx context.Context, req WakeRequest) (WakeResult, error) {
 	if m == nil || m.Sender == nil {
 		return WakeResult{}, ErrUnavailable
@@ -90,8 +69,6 @@ func (m *Manager) Wake(ctx context.Context, req WakeRequest) (WakeResult, error)
 		if ip == nil {
 			return WakeResult{}, fmt.Errorf("%w: %q is not an IPv4 address", ErrBroadcastNotAllowed, explicit)
 		}
-		// The sender re-checks this, but rejecting here keeps the error tied to
-		// the caller's input rather than to an internal socket failure.
 		if !m.Sender.allow(ip, ifaces) {
 			return WakeResult{}, fmt.Errorf("%w: %s is not a broadcast address on this host", ErrBroadcastNotAllowed, ip)
 		}

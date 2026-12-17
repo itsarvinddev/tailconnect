@@ -11,8 +11,6 @@ import (
 	"github.com/pion/rtp/codecs"
 )
 
-// Use the same sequence and clock origin to catch gaps when moving between
-// the reusable FU-A path and Pion (including rollover and separate SPS/PPS).
 func TestH264NativeMatchesPion(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		seq := rtp.NewFixedSequencer(65530)
@@ -160,8 +158,6 @@ func TestH264WorkspaceDiscardPaths(t *testing.T) {
 	}
 }
 
-// Exercise Annex B separators, empty NALs, split parameter sets, and Pion
-// fallback on multi-slice input. Flush retained headers in a second call.
 func FuzzH264Payloader(f *testing.F) {
 	f.Add(buildSynthetic4KH264Frame(1, true, 2048))
 	f.Add([]byte{0, 0, 1, 0x67, 0, 0, 0, 1, 0x68})

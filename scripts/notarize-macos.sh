@@ -1,13 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Produce a notarized disk image from a copy of an existing production app.
-# The input app and its installed permissions are left untouched.
-#
-# Usage:
-#   APPLE_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" \
-#   APPLE_NOTARY_PROFILE="tailassist-notary" \
-#   ./scripts/notarize-macos.sh [/Applications/TailConnect.app] [out.dmg]
 APP_PATH="${1:-/Applications/TailConnect.app}"
 if [ -z "${1:-}" ] && [ ! -d "$APP_PATH" ] && [ -d /Applications/TailAssist.app ]; then
   APP_PATH=/Applications/TailAssist.app

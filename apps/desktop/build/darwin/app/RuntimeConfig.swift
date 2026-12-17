@@ -27,8 +27,7 @@ struct NativeRuntimeConfiguration {
         }
         var env = environment
         if isTestApp {
-            // Finder launches without the packaging environment. Derive isolation
-            // from this bundle's identity and keep harness port and data overrides.
+            // LaunchServices launches app bundles without shell env vars, so derive test isolation from the bundle identifier.
             let address = "127.0.0.1:\(dashboard.port ?? 17445)"
             dashboard = URL(string: "http://" + address)!
             env["TAILASSIST_ADDR"] = address

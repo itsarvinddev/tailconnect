@@ -31,9 +31,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
 
-// udpImpairmentProxy is a clean-room deterministic loopback UDP forwarder that
-// applies configurable seeded packet loss and one-way latency/jitter for
-// repeatable network impairment testing without root or tc/netem privileges.
 type udpImpairmentProxy struct {
 	front  *net.UDPConn
 	target *net.UDPAddr
@@ -199,12 +196,6 @@ func TestUDPImpairmentProxyDeterministicLossAndLatency(t *testing.T) {
 	}
 }
 
-// TestBlackBoxZeroCopyLargeKeyframeRelayAndPLIRecovery verifies that:
-//  1. Zero-copy TrackLocalStaticRTP forwarding delivers a 96-packet synthetic
-//     ultrawide (3440x1440-class) VP8 keyframe intact to a black-box Pion
-//     viewer without any 64-packet samplebuilder overflow.
-//  2. A viewer RTCP PictureLossIndication (PLI) is forwarded back to the host
-//     browser screen publisher (p_host_share) for rapid packet-loss recovery.
 func TestBlackBoxZeroCopyLargeKeyframeRelayAndPLIRecovery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -225,17 +216,13 @@ func TestBlackBoxZeroCopyLargeKeyframeRelayAndPLIRecovery(t *testing.T) {
 
 	room, err := mgr.CreateRoom(protocol.CreateRoomRequest{
 		Title: "Ultrawide Relay Stress",
-		// A private-tailnet room only connects over tailnet addresses, which a
-		// machine without Tailscale (a CI runner) does not have. This test is
-		// about relaying large keyframes, so it uses the mode that connects on
-		// any network; the tailnet-only rule has its own tests in internal/rtc.
+
 		Mode: protocol.RoomModeGuestFunnel,
 	})
 	if err != nil {
 		t.Fatalf("CreateRoom: %v", err)
 	}
 
-	// 1. Connect black-box Host Screen Publisher (p_host_share) with a sendonly VP8 RTP track.
 	pubWSURL := "ws" + strings.TrimPrefix(hostSrv.URL, "http") +
 		"/api/rooms/" + room.ID + "/ws?participant_id=" + rtc.HostScreenPublisherID + "&token=" + room.Token
 	pubWS, _, err := websocket.Dial(ctx, pubWSURL, nil)
@@ -345,7 +332,6 @@ func TestBlackBoxZeroCopyLargeKeyframeRelayAndPLIRecovery(t *testing.T) {
 		t.Fatal("timed out waiting for p_host_share PeerConnection to connect")
 	}
 
-	// 2. Connect black-box Viewer PeerConnection and count received VP8 RTP packets.
 	viewer := dialApprovedRTCPeer(t, ctx, hostSrv.URL, guestSrv.URL, room, "BlackBox Viewer")
 	defer viewer.Close()
 
@@ -371,17 +357,16 @@ func TestBlackBoxZeroCopyLargeKeyframeRelayAndPLIRecovery(t *testing.T) {
 		}
 	})
 
-	// 3. Emit a 96-packet synthetic VP8 keyframe (larger than old 64-packet samplebuilder cap).
 	const keyframePackets = 96
 	for seq := range uint16(keyframePackets) {
-		// Minimal valid VP8 RTP descriptor (0x10 on first packet = start of partition, 0x00 continuation)
+
 		desc := byte(0x00)
 		if seq == 0 {
 			desc = 0x10
 		}
 		payload := make([]byte, 1100)
 		payload[0] = desc
-		payload[1] = 0x9d // VP8 keyframe sync bytes
+		payload[1] = 0x9d
 		payload[2] = 0x01
 		payload[3] = 0x2a
 		pkt := &rtp.Packet{
@@ -412,8 +397,6 @@ func TestBlackBoxZeroCopyLargeKeyframeRelayAndPLIRecovery(t *testing.T) {
 		t.Fatalf("black-box viewer received %d/%d VP8 RTP packets from 96-packet keyframe", got, keyframePackets)
 	}
 
-	// 4. Verify viewer RTCP PLI propagates cleanly to p_host_share publisher.
-	// Wait past the initial viewer-connect follow-up PLI (450ms) + rate-limit window (400ms).
 	time.Sleep(950 * time.Millisecond)
 	for len(pliReceived) > 0 {
 		<-pliReceived
@@ -431,11 +414,6 @@ func TestBlackBoxZeroCopyLargeKeyframeRelayAndPLIRecovery(t *testing.T) {
 	}
 }
 
-// TestBlackBoxReliableHIDAndInstantWSPushSession verifies the newly upgraded
-// real-time session guarantees:
-//   - Discrete HID clicks/keys/type_text delivered reliably over the ordered 'control' channel
-//   - Instant WebSocket push to p_host for chat_message, transfer_update, and clipboard_event
-//   - Host OS ClipboardSyncer receives remote clipboard writes
 func TestBlackBoxReliableHIDAndInstantWSPushSession(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -471,7 +449,6 @@ func TestBlackBoxReliableHIDAndInstantWSPushSession(t *testing.T) {
 		t.Fatalf("CreateRoom: %v", err)
 	}
 
-	// Connect p_host WebSocket to verify <100ms instant push (zero polling needed!).
 	hostWSURL := "ws" + strings.TrimPrefix(hostSrv.URL, "http") +
 		"/api/rooms/" + room.ID + "/ws?participant_id=p_host&token=" + room.Token
 	hostWS, _, err := websocket.Dial(ctx, hostWSURL, nil)
@@ -513,7 +490,6 @@ func TestBlackBoxReliableHIDAndInstantWSPushSession(t *testing.T) {
 	defer viewer.Close()
 	qs := "?token=" + room.Token + "&participant_id=" + viewer.participant.ID + "&session_token=" + viewer.sessionToken
 
-	// 1. Grant input -> send reliable click + type_text over ordered 'control' DataChannel.
 	grantBody, _ := json.Marshal(protocol.UpdatePermissionRequest{
 		ParticipantID: viewer.participant.ID,
 		GrantInput:    true,
@@ -549,7 +525,6 @@ func TestBlackBoxReliableHIDAndInstantWSPushSession(t *testing.T) {
 		t.Fatalf("send reliable type_text: %v", err)
 	}
 
-	// Expect 1 mouse_button + 8 keystrokes ('O' = 4, 'K' = 4) = 9 injected events.
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		if n, _ := spyInj.counts(); n >= 9 {
@@ -561,7 +536,6 @@ func TestBlackBoxReliableHIDAndInstantWSPushSession(t *testing.T) {
 		t.Fatalf("expected >=9 reliably injected HID events (click + 'OK'), got %d", n)
 	}
 
-	// Verify /api/rooms/{id}/stats exposes live injected event diagnostics.
 	stResp, err := http.Get(hostSrv.URL + "/api/rooms/" + room.ID + "/stats")
 	if err != nil {
 		t.Fatalf("GET stats: %v", err)
@@ -573,7 +547,6 @@ func TestBlackBoxReliableHIDAndInstantWSPushSession(t *testing.T) {
 		t.Fatalf("unexpected input diagnostics in room stats: %+v", stats)
 	}
 
-	// 2. Viewer posts chat over GuestHandler HTTP -> Host receives instant WS chat_message push!
 	chatBody, _ := json.Marshal(protocol.SendChatRequest{Body: "Fixing your Wi-Fi now!"})
 	cResp, err := http.Post(guestSrv.URL+"/api/rooms/"+room.ID+"/chat"+qs, "application/json", bytes.NewReader(chatBody))
 	if err != nil || cResp.StatusCode != http.StatusCreated {
@@ -590,7 +563,6 @@ func TestBlackBoxReliableHIDAndInstantWSPushSession(t *testing.T) {
 		t.Fatal("timed out waiting for instant WS chat_message on p_host")
 	}
 
-	// 3. Viewer offers file over GuestHandler -> Host receives instant WS transfer_update!
 	payload := []byte("instant-ws-transfer-bytes")
 	sum := sha256.Sum256(payload)
 	trBody, _ := json.Marshal(protocol.CreateTransferRequest{
@@ -613,7 +585,6 @@ func TestBlackBoxReliableHIDAndInstantWSPushSession(t *testing.T) {
 		t.Fatal("timed out waiting for instant WS transfer_update on p_host")
 	}
 
-	// 4. Viewer syncs clipboard over GuestHandler -> Host receives instant WS push AND OS clipboard write!
 	cbBody, _ := json.Marshal(protocol.ClipboardSyncRequest{
 		MIMEType:      "text/plain",
 		ContentBase64: base64.StdEncoding.EncodeToString([]byte("sudo systemctl restart network")),

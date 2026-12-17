@@ -1,14 +1,4 @@
 #!/usr/bin/env bun
-/**
- * TailConnect Live End-to-End Browser <-> Real Go Daemon Verification
- *
- * Zero external dependencies: boots the real compiled `bin/tailassist-agent`
- * daemon in an isolated temp data directory on an ephemeral loopback port,
- * launches headless Chromium over Chrome DevTools Protocol (CDP), and exercises
- * real end-to-end flows across the embedded React UI, signaling WebSockets,
- * Pion WebRTC PeerConnection, clipboard sync, SHA-256 file transfers, Panic
- * Cut, and runtime security boundaries.
- */
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -209,8 +199,6 @@ async function joinViewOnlyGuest(cdp, baseURL, room, signal) {
   return viewer;
 }
 
-// Run against the same disposable view-only guest as the transfer check.
-// A browser fullscreen transition must leave a route back to the dock.
 async function verifyCallControls(cdp) {
   const stage = "document.querySelector('.session-stage')";
   const toolbar = "document.querySelector('.session-stage [role=toolbar]')";
@@ -242,8 +230,6 @@ async function verifyCallControls(cdp) {
     `${enter} && !document.fullscreenElement && !${stage}.hasAttribute('data-idle')`,
     'exit fullscreen restores controls',
   );
-  // F11 is controlled by the window manager. Simulate the media query
-  // transition independently of the element fullscreen API.
   await cdp.evalJS(`(() => {
     const match = window.matchMedia.bind(window);
     window.matchMedia = q => q === '(display-mode: fullscreen)' ? {matches: true} : match(q);
@@ -269,8 +255,6 @@ async function verifyDiagnostics(cdp) {
     `document.querySelector('aside')?.innerText.includes('Copy diagnostics for AI')`,
     'diagnostics button is available',
   );
-  // Simulate a denied clipboard and test the manual copy path. The report
-  // stays in the page and is never copied to a developer's real clipboard.
   await cdp.evalJS(
     `Object.defineProperty(navigator, 'clipboard', {configurable:true,value:{writeText:()=>Promise.reject(new Error('blocked'))}});
    Array.from(document.querySelectorAll('aside button')).find(b=>b.textContent.includes('Copy diagnostics for AI')).click()`,
@@ -284,9 +268,6 @@ async function verifyDiagnostics(cdp) {
   await cdp.evalJS(`document.querySelector('aside button[aria-label="Close"]').click()`, true);
 }
 
-// Opens Stream stats in a viewer of the host's own capture and reads the
-// per-stage latency table: the host's frame timings joined to the frames this
-// browser presented. Returns milliseconds only.
 async function readLatencyStages(cdp, signal) {
   await cdp.evalJS(`document.querySelector('header button[title^="Stream stats"]').click()`, true);
   const read = `(() => {
@@ -313,8 +294,6 @@ async function readLatencyStages(cdp, signal) {
   return { stages, notes: table.notes };
 }
 
-// The presenter can be sharing the TailConnect window itself. Check both
-// rendered toolbars and hit-test where the presenter controls would appear.
 async function verifySharedControls(presenter, viewer) {
   const dock = 'document.querySelector("[role=toolbar]")';
   const stage = 'document.querySelector(".session-stage")';
@@ -480,8 +459,6 @@ async function verifySharedControls(presenter, viewer) {
   await wait(`${dock}.querySelector('button[aria-label="Files"]')`, 'restore desktop actions');
 }
 
-// Use synthetic media only. The ticket response stands in for the native
-// launcher. The dashboard, media connections, signaling, and guest are real.
 async function verifyPresenter(cdpPort, dashboard, viewer, baseURL, room) {
   const newTab = await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: 'PUT' });
   const target = await newTab.json();
@@ -532,7 +509,6 @@ async function verifyPresenter(cdpPort, dashboard, viewer, baseURL, room) {
     await wait(viewer, restore, 'show camera in menu');
     await viewer.evalJS(`${restore}.click()`);
     await wait(viewer, `${camera}?.videoWidth`, 'restore floating camera');
-    // Validate what the encoder accepted, not just the selected menu item.
     await click('More');
     const picker = `document.querySelector('select[aria-label="Stream quality"]:not(:disabled)')`;
     await wait(presenter, picker, 'host quality menu');
@@ -622,21 +598,15 @@ function installSyntheticMedia(roomID) {
 }
 
 async function verifyBrowserFileSave(cdp, baseURL, room, expectedHash, downloadPath) {
-  // The prior peer joined by API. Enter as a second, view-only guest through
-  // the UI so session auth, history sync and the actual Save button are tested.
   await joinViewOnlyGuest(cdp, baseURL, room);
   await verifyCallControls(cdp);
   const save = `document.querySelector('button[aria-label="Save e2e-check.txt"]')`;
   const cancel = `document.querySelector('button[aria-label="Cancel e2e-check.txt"]')`;
-  // The session opens with its side panels closed; files are listed in the
-  // Files panel, opened from the control dock.
   const filesButton = `document.querySelector('button[aria-label="Files"]')`;
   await waitUntil(() => cdp.evalJS(`Boolean(${filesButton})`), 15000, 'Files button in the dock');
   await cdp.evalJS(`${filesButton}.click()`, true);
   await waitUntil(() => cdp.evalJS(`Boolean(${save})`), 15000, 'verified file in activity feed');
 
-  // Substitute the native dialog with a real file in the disposable Chromium
-  // profile. Pause the first write so the Cancel click cannot race a fast LAN.
   await cdp.evalJS(`(async () => {
     const dir = await navigator.storage.getDirectory();
     const handle = await dir.getFileHandle('e2e-stream.txt', { create: true });
@@ -695,8 +665,6 @@ async function verifyBrowserFileSave(cdp, baseURL, room, expectedHash, downloadP
     return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
   })()`);
   assert(hash === expectedHash, 'saved browser file digest mismatch');
-  // Disable the picker and exercise a real attachment navigation. The file
-  // must arrive in the download manager without replacing the guest session.
   await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
   await cdp.evalJS(`window.showSaveFilePicker = undefined`);
   await cdp.evalJS(`${save}.click()`, true);
@@ -708,11 +676,6 @@ async function verifyBrowserFileSave(cdp, baseURL, room, expectedHash, downloadP
   return { cancelledWithoutOverwrite: true, retrySha256Verified: true, nativeSha256Verified: true };
 }
 
-// Opt in only with a dedicated, prestarted --dev-local agent and disposable data directory.
-// TAILASSIST_E2E_EXISTING_PORT=8765 TAILASSIST_E2E_EXPECT_VERSION=dev bun scripts/e2e-live-session.mjs
-// Set CHROME_BIN if needed, and TAILASSIST_E2E_REQUIRE_RELAY=1 to restrict the browser to TURN.
-// TAILASSIST_E2E_REAL_CAPTURE=1 streams the host's screen as H.264 instead of
-// the test pattern, for a native test host such as TailConnect Test on a Mac.
 async function testIsolatedHost() {
   const port = process.env.TAILASSIST_E2E_EXISTING_PORT;
   const version = process.env.TAILASSIST_E2E_EXPECT_VERSION;
@@ -938,9 +901,6 @@ async function testIsolatedHost() {
     result.stage = 'latency by stage';
     result.latency = await readLatencyStages(guest, signal);
     const { stages } = result.latency;
-    // On loopback every stage the two sides can time is present and small.
-    // The synthetic pattern comes from an encoder subprocess, which cannot
-    // report its own time, so the first stage must say so, not show a number.
     for (const name of ['Host send', 'Network', 'Viewer buffer', 'Wait for display', 'Total']) {
       const value = stages[name];
       assert(
@@ -949,11 +909,8 @@ async function testIsolatedHost() {
       );
     }
     assert(stages['Host send'].typical < 50 && stages.Network.typical < 50, 'loopback latency');
-    // Chromium asked for zero playout delay, so it shows frames once decoded
-    // instead of holding them in its smoothing buffer (32 ms here before).
     assert(stages['Viewer buffer'].typical < 10, 'viewer buffer not bypassed');
     if (realCapture) {
-      // The Mac and Windows helpers time capture and encode themselves.
       const encode = stages['Capture and encode'];
       assert(
         encode && encode.typical > 0 && encode.typical <= encode.slow && encode.slow < 500,
@@ -969,7 +926,6 @@ async function testIsolatedHost() {
     result.stage = 'complete';
     result.success = true;
   } catch {
-    // Never forward browser errors, invitation URLs, credentials or raw ICE stats.
     throw new Error(`Isolated check failed at ${result.stage}`);
   } finally {
     cleaning = true;
@@ -1009,7 +965,6 @@ async function testIsolatedHost() {
   }
 }
 
-// Runs in Chromium. Return only aggregate stats and candidate types, never SDP or addresses.
 async function readVideoStats() {
   const peers = window.__taPeers || [];
   const pc = peers.findLast((p) => p.connectionState !== 'closed');
@@ -1085,7 +1040,6 @@ async function main() {
   let guestCDP;
 
   try {
-    // 1. Wait for live daemon health
     const health = await waitUntil(
       async () => {
         if (agent.exitCode !== null) {
@@ -1101,7 +1055,6 @@ async function main() {
     );
     assert(health.status === 'ok', 'health status must be ok');
 
-    // 2. Launch headless Chromium
     chrome = spawn(
       chromeBin,
       [
@@ -1139,7 +1092,6 @@ async function main() {
       hostExceptions.push(params.exceptionDetails?.text || 'unknown host exception');
     });
 
-    // 3. Load Host Dashboard in real Chromium and verify clean render
     await hostCDP.send('Page.navigate', { url: `${baseURL}/` });
     const hostRendered = await waitUntil(
       () =>
@@ -1152,7 +1104,6 @@ async function main() {
     assert(hostRendered.includes('TailConnect'), `unexpected dashboard title: ${hostRendered}`);
     assert(hostExceptions.length === 0, `host page exceptions: ${hostExceptions.join('; ')}`);
 
-    // 4. Create a room on the live daemon
     const createRes = await fetch(`${baseURL}/api/rooms`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1162,7 +1113,6 @@ async function main() {
     const { room } = await createRes.json();
     assert(room?.id && room?.token && room?.pin?.length === 6, 'room metadata incomplete');
 
-    // 5. Open a second browser tab for the Guest Join page
     const guestTargetRes = await fetch(
       `http://127.0.0.1:${cdpPort}/json/new?${encodeURIComponent(`${baseURL}/?room=${room.id}&token=${room.token}`)}`,
       { method: 'PUT' },
@@ -1190,7 +1140,6 @@ async function main() {
     );
     assert(guestExceptions.length === 0, `guest page exceptions: ${guestExceptions.join('; ')}`);
 
-    // 6. Join via API from inside the Guest browser context (verifies CORS/origin + Cache-Control)
     const joinData = await guestCDP.evalJS(`(async () => {
       const res = await fetch(${JSON.stringify(`/api/rooms/${room.id}/join`)}, {
         method: 'POST',
@@ -1216,7 +1165,6 @@ async function main() {
     const guestSessionToken = joinData.body?.session_token;
     assert(guestId && guestSessionToken, 'guest participant id or session_token missing');
 
-    // Approve guest with input permission on Host
     const approveRes = await fetch(`${baseURL}/api/rooms/${room.id}/approve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1246,7 +1194,6 @@ async function main() {
       'unexpected controller status fields',
     );
 
-    // 7. Establish a REAL WebRTC PeerConnection from Chrome -> Go Pion host over live WS signaling
     const rtcResult = await guestCDP.evalJS(`(async () => {
       const wsURL = location.origin.replace(/^http/, 'ws')
         + ${JSON.stringify(`/api/rooms/${room.id}/ws?participant_id=`)}
@@ -1325,7 +1272,6 @@ async function main() {
       }));
 
       const state = await connectedPromise;
-      // Wait up to 3s for input/files/clipboard DataChannels to open, then send a real 6-byte binary input frame.
       const dcStart = Date.now();
       while (inputDC.readyState !== 'open' && Date.now() - dcStart < 3000) {
         await new Promise((r) => setTimeout(r, 50));
@@ -1360,8 +1306,6 @@ async function main() {
       `input DataChannel did not open: ${JSON.stringify(rtcResult)}`,
     );
 
-    // 8. Xvfb on a headless runner has no signed-in user on seat0. An
-    // unverified console must refuse both normal and sensitive writes.
     const consoleRes = await fetch(`${baseURL}/api/system/secure-desktop`);
     assert(consoleRes.ok, 'cannot verify console state');
     const consoleStatus = await consoleRes.json();
@@ -1414,7 +1358,6 @@ async function main() {
       `sensitive clipboard expected ${sensitiveStatus}, got ${clipSensRes.status}`,
     );
 
-    // 9. Live File Transfer round-trip (offer -> upload -> auto-finalize SHA-256 -> download)
     const fileBytes = Buffer.from(
       'TailConnect Live E2E Verified File Content\n'.repeat(32768),
       'utf8',
@@ -1464,7 +1407,6 @@ async function main() {
     const downloaded = Buffer.from(await dlRes.arrayBuffer());
     assert(Buffer.compare(downloaded, fileBytes) === 0, 'downloaded bytes mismatch');
 
-    // 10. Live Panic Cut revokes remote control + clipboard sync immediately
     const panicRes = await fetch(`${baseURL}/api/input/panic`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1493,7 +1435,6 @@ async function main() {
       `post-panic clipboard expected 403, got ${postPanicClip.status}`,
     );
 
-    // 11. Live runtime security checks (cross-origin, DNS-rebinding, non-JSON admin POST)
     const csrfRes = await fetch(`${baseURL}/api/rooms`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
@@ -1514,12 +1455,10 @@ async function main() {
       `text/plain POST /api/system/open-url expected 415, got ${openUrlTextRes.status}`,
     );
 
-    // 12. Cancel an in-flight save, then retry to a real browser file.
     const browserSave = await verifyBrowserFileSave(guestCDP, baseURL, room, fileHash, chromeDir);
 
     await verifyPresenter(cdpPort, hostCDP, guestCDP, baseURL, room);
 
-    // Close room cleanly
     const closeRes = await fetch(`${baseURL}/api/rooms/${room.id}`, { method: 'DELETE' });
     assert(closeRes.status === 200, `close room status = ${closeRes.status}`);
 

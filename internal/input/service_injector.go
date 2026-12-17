@@ -9,8 +9,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
-// Keep Windows routing independent of Win32 so a desktop transition or
-// a failed native call can be exercised without posting real input.
 type nativeBackend interface {
 	Injector
 	UnicodeTextInjector
@@ -30,8 +28,6 @@ const (
 	inputBackendService
 )
 
-// serviceInjector routes only secure/elevated input through the explicitly installed broker.
-// A rejected privileged command is never retried in a different authorization context.
 type serviceInjector struct {
 	native      nativeBackend
 	client      serviceBackend
@@ -69,8 +65,6 @@ func (i *serviceInjector) InjectForAuthorizedPeer(ctx context.Context, guard *Pe
 			return false, ErrPermissionDenied
 		}
 	}
-	// All privileged routes, including native failures on an elevated window,
-	// must authorize the original event under the same continuous grant.
 	allowed := func() bool {
 		return guard != nil && SecureDesktopEventAllowed(guard.CanUnlock(peerID), ev) && guard.GrantDone(peerID) == done
 	}
@@ -124,11 +118,7 @@ func (i *serviceInjector) InjectForAuthorizedPeer(ctx context.Context, guard *Pe
 		for n, stroke := range TextToKeyEvents(ev.Text) {
 			if err := send(stroke); err != nil {
 				if n > 0 {
-					// The text stopped part-way, possibly between a
-					// modifier going down and coming up. Leave no key held.
-					releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-					_ = i.client.Inject(releaseCtx, protocol.InputEvent{Kind: protocol.InputReleaseAll})
-					cancel()
+					i.releaseServiceKeys(ctx)
 				}
 				return false, err
 			}
@@ -136,6 +126,12 @@ func (i *serviceInjector) InjectForAuthorizedPeer(ctx context.Context, guard *Pe
 		return false, nil
 	}
 	return false, send(ev)
+}
+
+func (i *serviceInjector) releaseServiceKeys(ctx context.Context) {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	_ = i.client.Inject(releaseCtx, protocol.InputEvent{Kind: protocol.InputReleaseAll})
 }
 
 func (i *serviceInjector) ReleaseAll(ctx context.Context) error {

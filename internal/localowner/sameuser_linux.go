@@ -32,8 +32,7 @@ func sameUser(client, server netip.AddrPort) bool {
 	return false
 }
 
-// Linux prints each address as native-endian 32-bit words and the port
-// as a number. tcp6 also contains IPv4-mapped dual-stack connections.
+// /proc/net/tcp* encodes addresses as native-endian 32-bit hex words, and tcp6 holds IPv4-mapped dual-stack connections.
 func procEndpoint(ap netip.AddrPort, ipv6 bool) string {
 	addr := ap.Addr().As16()
 	raw := addr[:]

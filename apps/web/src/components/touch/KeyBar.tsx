@@ -15,12 +15,9 @@ import { combosFor, type HostPlatform, type ModifierId, modifierLabel } from './
 export type { HostPlatform, ModifierId } from './keyLabels';
 
 export interface KeyBarProps {
-  /** Currently latched modifiers. */
   modifiers: ModifierId[];
   onToggleModifier: (mod: ModifierId) => void;
-  /** Presses and releases `code`, holding `mods` around it. */
   onKeyTap: (code: string, mods: ModifierId[]) => void;
-  /** Focuses the hidden textarea so the OS soft keyboard appears. */
   onShowKeyboard: () => void;
   onHide: () => void;
   platform?: HostPlatform;

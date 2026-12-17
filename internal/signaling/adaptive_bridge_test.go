@@ -88,7 +88,6 @@ func TestAdaptiveDecideTracksPerRoomState(t *testing.T) {
 		t.Fatal("expected adaptive state for rm_a")
 	}
 
-	// A different room keeps its own ladder.
 	other := srv.decideAdaptive("rm_b", []rtc.QualityStats{{RTTMillis: 10}}, now)
 	if other.Profile.Name != rtc.Profile4K60.Name {
 		t.Fatalf("rm_b should start on the top rung, got %s", other.Profile.Name)
@@ -191,9 +190,8 @@ func TestTuneNativeCaptureIgnoresIdleCapture(t *testing.T) {
 
 func TestEvaluateAdaptiveIsSafeWithoutRooms(t *testing.T) {
 	srv, _ := newAdaptiveServer(t)
-	srv.evaluateAdaptive() // must not panic with no active rooms
+	srv.evaluateAdaptive()
 
-	// A publisher override with no connected publisher is a no-op, not an error.
 	srv.sendPublisherQualityOverride("rm_missing", rtc.Profile720p15, time.Now())
 }
 
@@ -201,7 +199,7 @@ func TestAdaptiveLoopStartStop(t *testing.T) {
 	srv, _ := newAdaptiveServer(t)
 
 	srv.startAdaptiveLoop()
-	srv.startAdaptiveLoop() // idempotent
+	srv.startAdaptiveLoop()
 
 	srv.adaptiveMu.Lock()
 	running := srv.adaptiveStop != nil
@@ -240,7 +238,7 @@ func TestExpiredRoomRejectsMessagesAndReleasesOnlyItsResources(t *testing.T) {
 	capturer := &fakeCapturer{running: true}
 	s := NewServer(ServerConfig{Manager: m, Capturer: capturer, EnableRTC: true, Injector: &recordingLocalInjector{}})
 	t.Cleanup(func() { _ = s.Close() })
-	s.stopAdaptiveLoop() // advance the manager clock deterministically
+	s.stopAdaptiveLoop()
 	a, err := m.CreateRoom(protocol.CreateRoomRequest{TTLMinutes: 5})
 	if err != nil {
 		t.Fatal(err)

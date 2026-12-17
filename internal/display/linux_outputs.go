@@ -12,14 +12,18 @@ import (
 	"time"
 )
 
-// outputInfo is one compositor output in physical pixels.
+const (
+	outputScaleTolerance     = 0.01
+	outputRefreshToleranceHz = 0.5
+)
+
 type outputInfo struct {
-	name        string
-	description string
-	width       int
-	height      int
-	scale       float64
-	refreshHz   float64
+	name           string
+	description    string
+	physicalWidth  int
+	physicalHeight int
+	scale          float64
+	refreshHz      float64
 }
 
 func (o outputInfo) mode() Mode {
@@ -28,18 +32,16 @@ func (o outputInfo) mode() Mode {
 		scale = 1
 	}
 	return Mode{
-		Width:     int(math.Round(float64(o.width) / scale)),
-		Height:    int(math.Round(float64(o.height) / scale)),
+		Width:     int(math.Round(float64(o.physicalWidth) / scale)),
+		Height:    int(math.Round(float64(o.physicalHeight) / scale)),
 		Scale:     scale,
 		RefreshHz: o.refreshHz,
 	}
 }
 
-// matches compares an output against a requested logical mode. Headless
-// outputs report refresh rates rounded to the millihertz, hence the slack.
 func (o outputInfo) matches(m Mode) bool {
-	return o.width == int(float64(m.Width)*m.Scale) && o.height == int(float64(m.Height)*m.Scale) &&
-		math.Abs(o.scale-m.Scale) < 0.01 && math.Abs(o.refreshHz-m.RefreshHz) < 0.5
+	return o.physicalWidth == int(float64(m.Width)*m.Scale) && o.physicalHeight == int(float64(m.Height)*m.Scale) &&
+		math.Abs(o.scale-m.Scale) < outputScaleTolerance && math.Abs(o.refreshHz-m.RefreshHz) < outputRefreshToleranceHz
 }
 
 func findOutput(outputs []outputInfo, name string) (outputInfo, bool) {
@@ -51,19 +53,22 @@ func findOutput(outputs []outputInfo, name string) (outputInfo, bool) {
 	return outputInfo{}, false
 }
 
-// outputTool drives one compositor's command-line IPC client.
+type partialCreateError struct {
+	name string
+	err  error
+}
+
+func (e *partialCreateError) Error() string { return e.err.Error() }
+func (e *partialCreateError) Unwrap() error { return e.err }
+
 type outputTool interface {
 	desktopName() string
 	list(context.Context) ([]outputInfo, error)
-	// create adds a headless output. It may return the intended name
-	// together with an error so the caller can roll back.
 	create(ctx context.Context, before []outputInfo) (string, error)
 	setMode(ctx context.Context, name string, m Mode) error
 	remove(ctx context.Context, name string) error
 }
 
-// outputBackend manages headless outputs on compositors that create them on
-// request. Only outputs it created are treated as virtual.
 type outputBackend struct {
 	tool    outputTool
 	backend string
@@ -115,25 +120,25 @@ func (b *outputBackend) create(ctx context.Context, m Mode) (Display, error) {
 		return Display{}, err
 	}
 	name, err := b.tool.create(ctx, before)
-	if err == nil {
-		err = validOutputName(name)
-	}
-	if err == nil {
-		err = b.apply(ctx, name, m)
-	}
 	if err != nil {
-		if name != "" && validOutputName(name) == nil {
-			b.rollback(ctx, name, before)
+		var partial *partialCreateError
+		if errors.As(err, &partial) && validOutputName(partial.name) == nil {
+			b.rollbackNewOutput(ctx, partial.name, before)
 		}
+		return Display{}, err
+	}
+	if err := validOutputName(name); err != nil {
+		return Display{}, err
+	}
+	if err := b.applyAndVerifyMode(ctx, name, m); err != nil {
+		b.rollbackNewOutput(ctx, name, before)
 		return Display{}, err
 	}
 	b.owned[name] = m
 	return Display{ID: name, Name: "TailConnect virtual display " + name, Virtual: true, Current: m, Modes: []Mode{m}}, nil
 }
 
-// rollback removes a half-created output, but only one that did not exist
-// before this engine asked for it.
-func (b *outputBackend) rollback(ctx context.Context, name string, before []outputInfo) {
+func (b *outputBackend) rollbackNewOutput(ctx context.Context, name string, before []outputInfo) {
 	if _, existed := findOutput(before, name); existed {
 		return
 	}
@@ -146,8 +151,7 @@ func (b *outputBackend) rollback(ctx context.Context, name string, before []outp
 	_ = b.tool.remove(ctx, name)
 }
 
-// apply sets a mode and confirms from the output list that it took effect.
-func (b *outputBackend) apply(ctx context.Context, name string, m Mode) error {
+func (b *outputBackend) applyAndVerifyMode(ctx context.Context, name string, m Mode) error {
 	if err := b.tool.setMode(ctx, name, m); err != nil {
 		return err
 	}
@@ -162,7 +166,7 @@ func (b *outputBackend) apply(ctx context.Context, name string, m Mode) error {
 	if !o.matches(m) {
 		return fmt.Errorf("%s did not apply %dx%d @ %s Hz scale %s to %s (it reports %dx%d @ %s Hz scale %s)",
 			b.tool.desktopName(), int(float64(m.Width)*m.Scale), int(float64(m.Height)*m.Scale), formatHz(m.RefreshHz), formatScale(m.Scale), name,
-			o.width, o.height, formatHz(o.refreshHz), formatScale(o.scale))
+			o.physicalWidth, o.physicalHeight, formatHz(o.refreshHz), formatScale(o.scale))
 	}
 	return nil
 }
@@ -186,7 +190,7 @@ func (b *outputBackend) setMode(ctx context.Context, id string, m Mode) error {
 	if err := m.Validate(); err != nil {
 		return err
 	}
-	if err := b.apply(ctx, id, m); err != nil {
+	if err := b.applyAndVerifyMode(ctx, id, m); err != nil {
 		_ = b.tool.setMode(context.WithoutCancel(ctx), id, previous)
 		return err
 	}
@@ -196,8 +200,6 @@ func (b *outputBackend) setMode(ctx context.Context, id string, m Mode) error {
 
 const outputCloseTimeout = 3 * time.Second
 
-// close removes the outputs this engine created. Best effort: the process is
-// usually shutting down.
 func (b *outputBackend) close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), outputCloseTimeout)
 	defer cancel()
@@ -220,7 +222,6 @@ func (b *outputBackend) ownedVirtualIDs() []string {
 	return ids
 }
 
-// hyprctlTool drives Hyprland through hyprctl.
 type hyprctlTool struct{ run commandRunner }
 
 type hyprMonitor struct {
@@ -239,7 +240,7 @@ func parseHyprMonitors(data []byte) ([]outputInfo, error) {
 	}
 	out := make([]outputInfo, 0, len(monitors))
 	for _, m := range monitors {
-		out = append(out, outputInfo{name: m.Name, description: m.Description, width: m.Width, height: m.Height, scale: m.Scale, refreshHz: m.RefreshRate})
+		out = append(out, outputInfo{name: m.Name, description: m.Description, physicalWidth: m.Width, physicalHeight: m.Height, scale: m.Scale, refreshHz: m.RefreshRate})
 	}
 	return out, nil
 }
@@ -261,7 +262,7 @@ func (t hyprctlTool) create(ctx context.Context, before []outputInfo) (string, e
 			continue
 		}
 		if _, err := t.run.run(ctx, "hyprctl", "output", "create", "headless", name); err != nil {
-			return name, fmt.Errorf("create Hyprland output: %w", err)
+			return "", &partialCreateError{name: name, err: fmt.Errorf("create Hyprland output: %w", err)}
 		}
 		return name, nil
 	}
@@ -292,7 +293,6 @@ func (t hyprctlTool) remove(ctx context.Context, name string) error {
 	return nil
 }
 
-// swaymsgTool drives Sway and other compositors that speak the sway IPC.
 type swaymsgTool struct{ run commandRunner }
 
 type swayOutput struct {
@@ -301,9 +301,9 @@ type swayOutput struct {
 	Model       string  `json:"model"`
 	Scale       float64 `json:"scale"`
 	CurrentMode struct {
-		Width   int `json:"width"`
-		Height  int `json:"height"`
-		Refresh int `json:"refresh"` // millihertz
+		Width             int `json:"width"`
+		Height            int `json:"height"`
+		RefreshMillihertz int `json:"refresh"`
 	} `json:"current_mode"`
 }
 
@@ -320,8 +320,8 @@ func parseSwayOutputs(data []byte) ([]outputInfo, error) {
 		}
 		out = append(out, outputInfo{
 			name: o.Name, description: desc,
-			width: o.CurrentMode.Width, height: o.CurrentMode.Height,
-			scale: o.Scale, refreshHz: float64(o.CurrentMode.Refresh) / 1000,
+			physicalWidth: o.CurrentMode.Width, physicalHeight: o.CurrentMode.Height,
+			scale: o.Scale, refreshHz: float64(o.CurrentMode.RefreshMillihertz) / 1000,
 		})
 	}
 	return out, nil
@@ -337,8 +337,9 @@ func (t swaymsgTool) list(ctx context.Context) ([]outputInfo, error) {
 	return parseSwayOutputs(out)
 }
 
-// create cannot choose the name: Sway picks HEADLESS-<n>, found by
-// comparing the output list before and after.
+// swaymsg create_output accepts no name argument and does
+// not return the created HEADLESS-<n> name, so it must be found by diffing
+// get_outputs before and after creation.
 func (t swaymsgTool) create(ctx context.Context, before []outputInfo) (string, error) {
 	if _, err := t.run.run(ctx, "swaymsg", "create_output"); err != nil {
 		return "", fmt.Errorf("create Sway output: %w", err)

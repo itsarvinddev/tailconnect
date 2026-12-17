@@ -7,15 +7,11 @@ import {
 } from './touchCursorShapes';
 
 export interface TouchCursorProps {
-  /** Cursor position in pixels, relative to the stage's top-left corner. */
   left: number;
   top: number;
-  /** Rendered edge length in pixels; grows with the zoom level. */
   size: number;
-  /** True while a button is held — renders the press ring. */
   pressed: boolean;
   visible: boolean;
-  /** Host cursor shape name; unknown or missing names draw the arrow. */
   shape?: string | null;
 }
 
@@ -23,7 +19,6 @@ const VIEWBOX = TOUCH_CURSOR_VIEWBOX;
 const INK = 'var(--accent-ink)';
 const PAPER = 'var(--accent)';
 
-/** Filled outline: accent body, contrasting edge. */
 function Solid({ d, transform }: { d: string; transform?: string }) {
   return (
     <path
@@ -37,7 +32,6 @@ function Solid({ d, transform }: { d: string; transform?: string }) {
   );
 }
 
-/** Stroked line with a contrasting outline so it reads on any background. */
 function Line({ d }: { d: string }) {
   return (
     <>
@@ -90,13 +84,6 @@ function drawing(id: TouchCursorDrawing): ReactNode {
   }
 }
 
-/**
- * Local cursor drawn over the remote picture for touch input.
- *
- * It is a transform-only element (`translate3d` + `will-change`) so moving it
- * never invalidates layout, and it is `pointer-events-none` so it can never
- * swallow a gesture.
- */
 export function TouchCursor({ left, top, size, pressed, visible, shape }: TouchCursorProps) {
   const ringRef = useRef<HTMLSpanElement | null>(null);
 

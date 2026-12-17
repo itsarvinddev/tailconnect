@@ -13,9 +13,6 @@ import (
 
 const gnomeVirtualPrefix = "gnome-virtual-"
 
-// virtualRegistry holds GNOME virtual displays that exist only as requests
-// until a capture of them starts. The capture package reads it, so it has its
-// own lock.
 type virtualRegistry struct {
 	mu    sync.Mutex
 	modes map[int]Mode
@@ -111,16 +108,13 @@ func (r *virtualRegistry) clear() {
 	clear(r.modes)
 }
 
-// PendingVirtualDisplays lists the GNOME virtual displays that start when
-// captured.
 func PendingVirtualDisplays() []Display { return gnomeVirtuals.displays() }
 
-// LookupPendingVirtualDisplay returns the requested mode of a GNOME virtual
-// display, which the capturer must ask the screen-cast portal for.
 func LookupPendingVirtualDisplay(id string) (Mode, bool) { return gnomeVirtuals.lookup(id) }
 
-// gnomeBackend registers virtual displays without touching Mutter: Mutter
-// creates a virtual monitor only for a running VIRTUAL screen-cast stream.
+// Mutter only creates a virtual monitor while an
+// xdg-desktop-portal VIRTUAL ScreenCast stream is active, so this backend
+// only tracks requested modes until capture starts.
 type gnomeBackend struct{ reg *virtualRegistry }
 
 const gnomeHiDPIRefused = "GNOME cannot create HiDPI virtual displays because its screen-cast portal gives no control over scale; use 1x"
@@ -165,7 +159,6 @@ func (b *gnomeBackend) remove(_ context.Context, id string) error {
 	return nil
 }
 
-// setMode changes the size requested at the next share.
 func (b *gnomeBackend) setMode(_ context.Context, id string, m Mode) error {
 	if _, ok := b.reg.lookup(id); !ok {
 		return ErrNotFound

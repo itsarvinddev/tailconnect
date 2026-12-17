@@ -37,10 +37,7 @@ func TestWebSocketSignalingApprovalRoutingReconnectAndAudit(t *testing.T) {
 		Node:           tailnet.NewLocalDevNode("ws-host", "127.0.0.1:7443"),
 		Store:          store,
 		WSPingInterval: 100 * time.Millisecond,
-		// A Go client answers a ping only while a read is waiting, and this
-		// test leaves the host socket unread while it drives the guest. A
-		// short timeout dropped the host on a slow runner; real browsers
-		// answer pings on their own.
+		// coder/websocket Go clients only answer ping frames during an active Read, so use a long ping timeout while the host socket stays unread.
 		WSPingTimeout: 30 * time.Second,
 	})
 
@@ -51,7 +48,6 @@ func TestWebSocketSignalingApprovalRoutingReconnectAndAudit(t *testing.T) {
 
 	wsBase := "ws" + strings.TrimPrefix(httpSrv.URL, "http")
 
-	// 1. Create room via HTTP (also records session & audit log).
 	res, err := http.Post(httpSrv.URL+"/api/rooms", "application/json", bytes.NewBufferString(`{"title":"WS Live Room","mode":"guest_funnel"}`))
 	if err != nil || res.StatusCode != http.StatusCreated {
 		t.Fatalf("POST /api/rooms failed: err=%v status=%v", err, res)
@@ -61,14 +57,12 @@ func TestWebSocketSignalingApprovalRoutingReconnectAndAudit(t *testing.T) {
 	_ = res.Body.Close()
 	room := created.Room
 
-	// 2. Reject WebSocket upgrade with invalid token (401).
 	badURL := wsBase + "/api/rooms/" + room.ID + "/ws?participant_id=p_host&token=wrong"
 	_, badResp, err := websocket.Dial(ctx, badURL, nil)
 	if err == nil || badResp == nil || badResp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for bad token, got err=%v resp=%v", err, badResp)
 	}
 
-	// 3. Host connects over live WebSocket.
 	hostWSURL := wsBase + "/api/rooms/" + room.ID + "/ws?participant_id=p_host&token=" + url.QueryEscape(room.Token)
 	hostConn, _, err := websocket.Dial(ctx, hostWSURL, nil)
 	if err != nil {
@@ -76,13 +70,11 @@ func TestWebSocketSignalingApprovalRoutingReconnectAndAudit(t *testing.T) {
 	}
 	defer func() { _ = hostConn.CloseNow() }()
 
-	// Initial approval_update delivered immediately to host.
 	initHost := readSignal(t, ctx, hostConn)
 	if initHost.Type != protocol.SignalApprovalUpdate || initHost.TargetID != "p_host" {
 		t.Fatalf("unexpected initial host signal: %+v", initHost)
 	}
 
-	// 4. Guest requests join -> enters pending_approval -> connects WS while waiting.
 	joinPayload, _ := json.Marshal(protocol.JoinRoomRequest{
 		Token:       room.Token,
 		PIN:         room.PIN,
@@ -98,7 +90,6 @@ func TestWebSocketSignalingApprovalRoutingReconnectAndAudit(t *testing.T) {
 	_ = joinRes.Body.Close()
 	guestID := joined.Participant.ID
 
-	// Host receives pending approval notification on live WS.
 	pendingNotif := readSignal(t, ctx, hostConn)
 	if pendingNotif.Type != protocol.SignalApprovalUpdate {
 		t.Fatalf("expected host approval_update on guest join, got %+v", pendingNotif)
@@ -116,7 +107,6 @@ func TestWebSocketSignalingApprovalRoutingReconnectAndAudit(t *testing.T) {
 		t.Fatalf("unexpected initial guest signal: %+v", initGuest)
 	}
 
-	// 5. Pending guest cannot send SDP offer before host approves.
 	if err := wsjson.Write(ctx, guestConn, protocol.SignalEnvelope{
 		Version:  protocol.Version,
 		Type:     protocol.SignalSDPOffer,
@@ -132,7 +122,6 @@ func TestWebSocketSignalingApprovalRoutingReconnectAndAudit(t *testing.T) {
 		t.Fatalf("expected SignalError for unapproved guest SDP offer, got %+v", errEnv)
 	}
 
-	// 6. Host approves guest -> guest immediately receives approval_update + SDP routing works!
 	approvePayload, _ := json.Marshal(protocol.ApproveParticipantRequest{
 		ParticipantID: guestID,
 		GrantInput:    true,
@@ -148,10 +137,8 @@ func TestWebSocketSignalingApprovalRoutingReconnectAndAudit(t *testing.T) {
 		t.Fatalf("expected guest approval_update on approve, got %+v", approvedNotif)
 	}
 
-	// Wait past one heartbeat interval to confirm ping/pong runs smoothly.
 	time.Sleep(150 * time.Millisecond)
 
-	// Approved guest sends targeted SDP offer with spoofed sender -> server stamps real guestID!
 	if err := wsjson.Write(ctx, guestConn, protocol.SignalEnvelope{
 		Version:  protocol.Version,
 		Type:     protocol.SignalSDPOffer,
@@ -163,7 +150,6 @@ func TestWebSocketSignalingApprovalRoutingReconnectAndAudit(t *testing.T) {
 		t.Fatalf("approved guest write failed: %v", err)
 	}
 
-	// Drain host approval/peer_joined notifications until sdp_offer arrives.
 	var offer protocol.SignalEnvelope
 	for i := 0; i < 4; i++ {
 		env := readSignal(t, ctx, hostConn)
@@ -176,13 +162,12 @@ func TestWebSocketSignalingApprovalRoutingReconnectAndAudit(t *testing.T) {
 		t.Fatalf("unexpected routed SDP offer: %+v", offer)
 	}
 
-	// 7. Reconnect test: guest opens a fresh socket with same participant_id -> replaces old socket cleanly.
 	guestConn2, _, err := websocket.Dial(ctx, guestWSURL, nil)
 	if err != nil {
 		t.Fatalf("guest reconnect dial failed: %v", err)
 	}
 	defer func() { _ = guestConn2.CloseNow() }()
-	_ = readSignal(t, ctx, guestConn2) // initial state
+	_ = readSignal(t, ctx, guestConn2)
 
 	if err := wsjson.Write(ctx, hostConn, protocol.SignalEnvelope{
 		Version:  protocol.Version,
@@ -199,7 +184,6 @@ func TestWebSocketSignalingApprovalRoutingReconnectAndAudit(t *testing.T) {
 		t.Fatalf("expected sdp_answer on reconnected guest socket, got %+v", answer)
 	}
 
-	// 8. Host revokes guest -> guest receives final revoked update and socket closes.
 	revokePayload, _ := json.Marshal(protocol.RevokeParticipantRequest{
 		ParticipantID: guestID,
 		Reason:        "session complete",
@@ -214,13 +198,11 @@ func TestWebSocketSignalingApprovalRoutingReconnectAndAudit(t *testing.T) {
 	if revokedEnv.Type != protocol.SignalApprovalUpdate {
 		t.Fatalf("expected final approval_update on revoke, got %+v", revokedEnv)
 	}
-	// Subsequent read fails with close error.
 	var dummy protocol.SignalEnvelope
 	if err := wsjson.Read(ctx, guestConn2, &dummy); err == nil {
 		t.Fatal("expected revoked WebSocket connection to be closed")
 	}
 
-	// 9. Verify SQLite audit logs via GET /api/audit.
 	auditRes, err := http.Get(httpSrv.URL + "/api/audit?limit=10")
 	if err != nil || auditRes.StatusCode != http.StatusOK {
 		t.Fatalf("GET /api/audit failed: err=%v", err)
@@ -358,7 +340,6 @@ func TestDirectRemoteDeparturePreservesOtherDevices(t *testing.T) {
 	a := approvedClipboardPeer(t, s, room, "A", true)
 	b := approvedClipboardPeer(t, s, room, "B", true)
 	alias := captureClipboardClient(t, s, room.ID, rtc.PeerScreenPublisherPrefix+a.ID)
-	// The grace timer for an old socket must not evict a replacement.
 	replacement := captureClipboardClient(t, s, room.ID, a.ID)
 	s.removeDepartedParticipant(t.Context(), room.ID, a.ID, "disconnected")
 	if !s.manager.isApproved(room.ID, a.ID) {
@@ -374,7 +355,6 @@ func TestDirectRemoteDeparturePreservesOtherDevices(t *testing.T) {
 		t.Fatal("other device lost access")
 	}
 
-	// A newly joined device may still be binding its session credential.
 	c, err := s.manager.RequestJoin(room.ID, protocol.JoinRoomRequest{
 		Token: room.Token, PIN: room.PIN, DisplayName: "C",
 	}, "")

@@ -13,7 +13,6 @@ func TestLatencyProbeReply(t *testing.T) {
 	now := time.UnixMicro(1_797_400_000_123_456)
 	req := protocol.LatencyProbe{ClientSentMs: 4242.5, After: 7}
 
-	// No outbound screen track: the clock exchange still completes.
 	reply := latencyProbeReply(req, rtc.FrameLatencyReport{}, false, now)
 	if reply.ClientSentMs != 4242.5 || reply.HostMs != 1_797_400_000_123.456 || reply.Native || len(reply.RTP) != 0 {
 		t.Fatalf("clock-only reply: %+v", reply)
@@ -43,7 +42,6 @@ func TestLatencyProbeReply(t *testing.T) {
 		}
 	}
 
-	// A full reply must stay far below the 64 KiB a data channel message may carry.
 	full := rtc.FrameLatencyReport{Native: true}
 	for i := range 180 {
 		full.Frames = append(full.Frames, rtc.FrameLatency{
@@ -57,9 +55,6 @@ func TestLatencyProbeReply(t *testing.T) {
 	}
 }
 
-// The control channel decoder rejects unknown fields. This is the exact
-// message the web client sends, so a renamed field fails here and not in a
-// live call where the request would vanish without an error.
 func TestLatencyRequestFromWebClientIsAccepted(t *testing.T) {
 	raw := []byte(`{"kind":"latency_request","latency":{"client_sent_ms":81234.5,"after":3},"sent_at":"2026-12-16T10:00:00.000Z"}`)
 	var msg protocol.ControlMessage
@@ -74,7 +69,6 @@ func TestLatencyRequestFromWebClientIsAccepted(t *testing.T) {
 	if err := s.rtc.Router().Route(t.Context(), room.ID, peer.ID, rtc.ChannelControl, raw); err != nil {
 		t.Fatalf("route: %v", err)
 	}
-	// A request without the probe is ignored, not answered with zeroes.
 	if err := s.rtc.Router().Route(t.Context(), room.ID, peer.ID, rtc.ChannelControl, []byte(`{"kind":"latency_request"}`)); err != nil {
 		t.Fatalf("route without probe: %v", err)
 	}

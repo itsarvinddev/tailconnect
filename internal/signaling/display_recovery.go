@@ -17,8 +17,6 @@ const (
 	prepareDisplay
 )
 
-// A host explicitly requests one process-owned output. This operation cannot
-// begin sharing, create an input lease, grant permissions or change lid policy.
 func (s *Server) temporaryDisplayHandler(purpose temporaryDisplayPurpose) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.requireDisplayHost(w, r) {
@@ -91,8 +89,7 @@ func (s *Server) provisionMacDisplay(ctx context.Context, purpose temporaryDispl
 		return none, errors.New("macOS did not confirm a private, unmirrored temporary display.")
 	}
 
-	// WindowServer publication is asynchronous. Only the matching active,
-	// shareable output can complete recovery, even if the lid opens meanwhile.
+	// Virtual display publication is asynchronous and ScreenCaptureKit enumeration may lag behind creation, so poll until the created display identity appears.
 	wait, stop := context.WithTimeout(ctx, 4*time.Second)
 	defer stop()
 	ticker := time.NewTicker(200 * time.Millisecond)
@@ -117,8 +114,6 @@ func (s *Server) provisionMacDisplay(ctx context.Context, purpose temporaryDispl
 				if wait.Err() != nil || s.capturer.IsRunning() || (purpose == prepareDisplay && capture.HasSession(s.capturer)) {
 					return none, errors.New("Display recovery interrupted.")
 				}
-				// Retire retries for the now-unavailable selection. The
-				// host must explicitly start the next share.
 				if capture.HasSession(s.capturer) {
 					s.clearHostShare(ctx)
 					if err := s.capturer.Stop(); err != nil {
@@ -132,14 +127,10 @@ func (s *Server) provisionMacDisplay(ctx context.Context, purpose temporaryDispl
 				keep = true
 				return d, nil
 			}
-			// During preparation ScreenCaptureKit may still list only the
-			// physical panel. Wait for the verified new identity, never
-			// select another existing display.
 			if purpose != prepareDisplay {
 				return none, errors.New("The active display changed. Refresh and select the intended display.")
 			}
 		case capture.MacNoDisplay:
-			// Wait briefly for ScreenCaptureKit to see the new output.
 		default:
 			return none, errors.New("Display recovery interrupted. Check the signed-in session and Screen Recording permission.")
 		}

@@ -61,8 +61,6 @@ func TestMemberCaptureIsNotAHostCapture(t *testing.T) {
 	if err := s.startCapture(protocol.StartCaptureRequest{TargetFPS: 30}, false); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate the running capture belonging to a member with a previous
-	// host capture request still cached by the desktop.
 	s.localShareCount.Add(1)
 	defer s.localShareCount.Add(-1)
 	if s.buildCaptureStatus(context.Background()).Streaming || s.hostCaptureFor("unrelated") {
@@ -126,8 +124,6 @@ func TestCameraAudienceLimitFollowsRemoteViewers(t *testing.T) {
 	}
 }
 
-// A capture backend can accept the display but reject a requested encoder
-// mode. A manual change must keep the working share and its original room.
 type limitedHostCapturer struct {
 	fakeCapturer
 }

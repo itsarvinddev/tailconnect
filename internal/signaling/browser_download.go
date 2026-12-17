@@ -3,7 +3,6 @@ package signaling
 import (
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"mime"
@@ -19,17 +18,13 @@ const (
 	maxBrowserTickets = 256
 )
 
-// A native browser navigation cannot send our custom session headers. Exchange
-// them for a one-use, short-lived POST body scoped to this exact staged file.
-// Neither the room secret nor the participant credential goes into a URL.
+// Native browser HTML form downloads cannot attach custom request headers, so exchange them for a one-use POST form ticket rather than placing secrets in a URL.
 type browserDownloadTicket struct {
 	key     fileDownloadKey
 	session participantSession
 	expires time.Time
 }
 
-// Bound the two small POST bodies even on listeners without a server-wide
-// read timeout. Clear the deadline before a long attachment response.
 func limitDownloadBody(w http.ResponseWriter, r *http.Request, size int64) func() {
 	r.Body = http.MaxBytesReader(w, r.Body, size)
 	c := http.NewResponseController(w)
@@ -76,8 +71,6 @@ func (s *Server) handleBrowserDownloadTicket(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	key := fileDownloadKey{room.ID, actor.ID, tr.ID}
-	// Report a busy server in the page while we can still return a JSON error.
-	// The final reservation is made atomically when the form is redeemed.
 	if _, ok := s.checkHTTPDownload(key, true, false); !ok {
 		writeError(w, 429, "download_busy", "download already active or too many concurrent downloads")
 		return
@@ -97,17 +90,16 @@ func (s *Server) handleBrowserDownloadTicket(w http.ResponseWriter, r *http.Requ
 var errBrowserTicketLimit = errors.New("too many pending browser downloads")
 
 func (s *Server) issueBrowserTicket(key fileDownloadKey, credential string) (string, error) {
-	var random [32]byte
+	var random [participantSessionRandomBytes]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return "", err
 	}
-	digest := sha256.Sum256([]byte(credential))
 	ticket := base64.RawURLEncoding.EncodeToString(random[:])
 	now := time.Now()
 	s.participantSessionMu.Lock()
 	defer s.participantSessionMu.Unlock()
 	session, ok := s.participantSessions[participantSessionKey(key.roomID, key.actorID)]
-	if !ok || len(credential) != 43 || subtle.ConstantTimeCompare(digest[:], session.digest[:]) != 1 || !now.Before(session.expiresAt) {
+	if !ok || !session.matches(credential, now) {
 		return "", ErrParticipantNotFound
 	}
 	if s.browserTickets == nil {
@@ -157,7 +149,7 @@ func (s *Server) handleBrowserDownload(w http.ResponseWriter, r *http.Request) {
 	err = r.ParseForm()
 	clearDeadline()
 	if r.URL.RawQuery != "" || r.Header.Get("Range") != "" || err != nil || len(r.PostForm) != 1 ||
-		len(r.PostForm["ticket"]) != 1 || len(r.PostForm.Get("ticket")) != 43 {
+		len(r.PostForm["ticket"]) != 1 || len(r.PostForm.Get("ticket")) != participantSessionTokenLen {
 		writeError(w, 400, "invalid_request", "expected a single download ticket")
 		return
 	}
@@ -170,8 +162,6 @@ func (s *Server) handleBrowserDownload(w http.ResponseWriter, r *http.Request) {
 	s.downloadChunk(w, r, key, &grant.session)
 }
 
-// Ticket expiry is a deadline to start the transfer. A long download may
-// continue while its participant session remains current.
 func (s *Server) browserSessionCurrent(key fileDownloadKey, session participantSession) bool {
 	s.participantSessionMu.RLock()
 	current := s.participantSessions[participantSessionKey(key.roomID, key.actorID)]

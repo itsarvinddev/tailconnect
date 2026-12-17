@@ -212,7 +212,6 @@ func TestWindowsDisplayMatchingOrderingAndNegativeGDICoords(t *testing.T) {
 		t.Fatalf("secondary monitor coordinates/name must be preserved: %+v", ordered)
 	}
 
-	// Match by Win32 device name (case-insensitive) and by display-N ID.
 	byDevice, ok := findWindowsDisplay(ordered, `\\.\display5`)
 	if !ok || byDevice.ID != "display-1" || byDevice.X != -1920 || byDevice.Y != -200 {
 		t.Fatalf("findWindowsDisplay by Win32 device name = (%+v, %v)", byDevice, ok)
@@ -222,7 +221,6 @@ func TestWindowsDisplayMatchingOrderingAndNegativeGDICoords(t *testing.T) {
 		t.Fatalf("findWindowsDisplay by display-N = (%+v, %v)", byID, ok)
 	}
 
-	// ddagrab output_idx uses the resolved Target.ID index even when DisplayID is a Win32 name.
 	ddaArgs := strings.Join(buildWindowsCaptureArgs(windowsCaptureArgSpec{
 		DisplayID:   `\\.\DISPLAY5`,
 		Target:      &byDevice,
@@ -239,7 +237,6 @@ func TestWindowsDisplayMatchingOrderingAndNegativeGDICoords(t *testing.T) {
 		t.Fatalf("parseWindowsDisplayIndex(\\\\.\\DISPLAY2) = %d, want 1", got)
 	}
 
-	// gdigrab fallback preserves negative virtual-desktop offsets and exact monitor bounds.
 	gdiArgs := strings.Join(buildWindowsCaptureArgs(windowsCaptureArgSpec{
 		DisplayID:   `\\.\DISPLAY5`,
 		Target:      &byDevice,

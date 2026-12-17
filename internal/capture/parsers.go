@@ -16,7 +16,6 @@ var (
 	pwMediaClassRe    = regexp.MustCompile(`media\.class\s*=\s*"([^"]+)"`)
 )
 
-// PipeWireNode describes a parsed PipeWire graph node for audio echo exclusion.
 type PipeWireNode struct {
 	ID         string
 	PID        int
@@ -24,8 +23,6 @@ type PipeWireNode struct {
 	MediaClass string
 }
 
-// ParseXrandrOutput extracts active displays (including virtual desktop X/Y
-// offsets) from `xrandr --query` stdout.
 func ParseXrandrOutput(raw string) []DisplayInfo {
 	var displays []DisplayInfo
 	idx := 0
@@ -56,8 +53,6 @@ func ParseXrandrOutput(raw string) []DisplayInfo {
 	return displays
 }
 
-// FindDisplayByID returns the matching DisplayInfo for displayID, falling back
-// to the primary display or the first available display.
 func FindDisplayByID(displays []DisplayInfo, displayID string) (DisplayInfo, bool) {
 	if len(displays) == 0 {
 		return DisplayInfo{}, false
@@ -78,8 +73,6 @@ func FindDisplayByID(displays []DisplayInfo, displayID string) (DisplayInfo, boo
 	return displays[0], true
 }
 
-// ParsePipeWireNodes parses `pw-cli ls Node` output to locate playback nodes
-// belonging to excluded PIDs (such as TailConnect's own Meet audio output).
 func ParsePipeWireNodes(raw string) []PipeWireNode {
 	var (
 		nodes   []PipeWireNode
@@ -114,7 +107,6 @@ func ParsePipeWireNodes(raw string) []PipeWireNode {
 	return nodes
 }
 
-// FilterExcludedPipeWireNodeIDs returns PipeWire node IDs whose PID is in excludedPIDs.
 func FilterExcludedPipeWireNodeIDs(nodes []PipeWireNode, excludedPIDs []int) []string {
 	pidSet := make(map[int]struct{}, len(excludedPIDs))
 	for _, pid := range excludedPIDs {
@@ -129,7 +121,6 @@ func FilterExcludedPipeWireNodeIDs(nodes []PipeWireNode, excludedPIDs []int) []s
 	return excluded
 }
 
-// ParseDarwinDisplaysJSON parses `system_profiler SPDisplaysDataType -json` output.
 func ParseDarwinDisplaysJSON(raw []byte) []DisplayInfo {
 	var doc struct {
 		SPDisplaysDataType []struct {

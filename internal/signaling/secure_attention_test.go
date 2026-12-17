@@ -10,7 +10,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
-// windowsDesktopFixture models the installed Windows service with an explicit switch.
 type windowsDesktopFixture struct {
 	secureDesktopFixture
 	sas int
@@ -127,7 +126,6 @@ func TestSecureAttentionNeedsUnlockCapableGrantAndFullLease(t *testing.T) {
 	if err := s.handleSecureAttention(t.Context(), roomID, peer, protocol.InputEvent{Kind: protocol.InputSecureAttention, HIDCode: input.DefaultPanicHotkey().HIDCode}); err == nil {
 		t.Fatal("accepted secure attention with key fields")
 	}
-	// It is never relayed to another member.
 	if err := s.handleBidirectionalInput(t.Context(), roomID, peer, protocol.InputEvent{Kind: protocol.InputSecureAttention, TargetID: "p_member"}, true); !errors.Is(err, input.ErrPermissionDenied) {
 		t.Fatalf("relayed secure attention: %v", err)
 	}

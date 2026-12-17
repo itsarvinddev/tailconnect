@@ -1,10 +1,9 @@
-/** Display refresh buckets the host's adaptive ladder understands. */
 export type RefreshBucket = 60 | 90 | 120;
 
-/** Number of frame intervals sampled; the median rejects one-off stalls. */
 export const REFRESH_SAMPLE_INTERVALS = 14;
+const REFRESH_120_THRESHOLD_HZ = 110;
+const REFRESH_90_THRESHOLD_HZ = 82;
 
-/** Median of the positive gaps between successive frame timestamps (ms). */
 export function medianFrameInterval(timestamps: readonly number[]): number | null {
   const gaps: number[] = [];
   for (let i = 1; i < timestamps.length; i++) {
@@ -17,15 +16,13 @@ export function medianFrameInterval(timestamps: readonly number[]): number | nul
   return gaps.length % 2 === 1 ? gaps[mid] : (gaps[mid - 1] + gaps[mid]) / 2;
 }
 
-/** Buckets a refresh rate: >= 110 Hz -> 120, >= 82 Hz -> 90, otherwise 60. */
 export function bucketRefreshHz(hz: number): RefreshBucket {
   if (!Number.isFinite(hz)) return 60;
-  if (hz >= 110) return 120;
-  if (hz >= 82) return 90;
+  if (hz >= REFRESH_120_THRESHOLD_HZ) return 120;
+  if (hz >= REFRESH_90_THRESHOLD_HZ) return 90;
   return 60;
 }
 
-/** Buckets the refresh rate implied by a run of frame timestamps. */
 export function refreshBucketFromTimestamps(timestamps: readonly number[]): RefreshBucket {
   const interval = medianFrameInterval(timestamps);
   return interval ? bucketRefreshHz(1000 / interval) : 60;
@@ -33,7 +30,6 @@ export function refreshBucketFromTimestamps(timestamps: readonly number[]): Refr
 
 type FrameScheduler = (cb: (time: number) => void) => unknown;
 
-/** Samples `intervals` animation-frame gaps and resolves with the bucket. */
 export function measureRefreshBucket(
   schedule: FrameScheduler,
   intervals = REFRESH_SAMPLE_INTERVALS,
@@ -55,12 +51,10 @@ export function measureRefreshBucket(
 let measured: RefreshBucket | null = null;
 let measuring: Promise<RefreshBucket | null> | null = null;
 
-/** The bucket measured earlier in this page session, if any. */
 export function measuredViewerRefresh(): RefreshBucket | null {
   return measured;
 }
 
-/** Measures this display's refresh bucket once per page session. */
 export function measureViewerRefreshOnce(): Promise<RefreshBucket | null> {
   if (measured) return Promise.resolve(measured);
   if (measuring) return measuring;

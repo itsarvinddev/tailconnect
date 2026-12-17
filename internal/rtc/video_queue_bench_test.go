@@ -6,8 +6,6 @@ import (
 	"github.com/pion/rtp"
 )
 
-// Measure the cost of a new relay subscription's initial burst, including
-// dispatch and completed Pion writes. The track is unbound to isolate queues.
 func BenchmarkVideoQueueRelayBurst(b *testing.B) {
 	track, _, err := newScreenVideoTrack("vp8")
 	if err != nil {

@@ -8,8 +8,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/localowner"
 )
 
-// The loopback proxy speaks to peers as the owner's tailnet node. A caller
-// whose connection is not from the account running TailConnect gets nothing.
 func TestLoopbackProxyRefusesOtherLocalAccounts(t *testing.T) {
 	p := &LoopbackProxy{}
 	h := p.handlePeerProxy(&http.Transport{})

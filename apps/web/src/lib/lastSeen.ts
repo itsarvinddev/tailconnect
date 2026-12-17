@@ -1,12 +1,5 @@
 import { useEffect, useState } from 'react';
 
-/**
- * "Last seen" pictures: one small picture of a remote computer's screen, kept
- * on the viewing device only, so the home screen can show what that computer
- * looked like when the last session ended. Nothing here is sent anywhere, and
- * turning the setting off deletes every saved picture.
- */
-
 export const LAST_SEEN_PREF_KEY = 'tailassist.last_seen_pictures';
 export const LAST_SEEN_MAX_WIDTH = 640;
 export const LAST_SEEN_MAX_PICTURES = 60;
@@ -17,7 +10,6 @@ const STORE = 'pictures';
 export interface LastSeenRecord {
   key: string;
   blob: Blob;
-  /** Milliseconds since the epoch, on this device's clock. */
   at: number;
   width: number;
   height: number;
@@ -28,10 +20,6 @@ export interface LastSeenPicture {
   at: number;
 }
 
-/**
- * One key per computer, however it is named: a room's "Studio Mac", a peer's
- * "studio-mac" and its full DNS name all map to "studio-mac".
- */
 export function lastSeenKey(name: string | undefined | null): string {
   const first = (name ?? '').trim().toLowerCase().split('.')[0] ?? '';
   return first
@@ -40,7 +28,6 @@ export function lastSeenKey(name: string | undefined | null): string {
     .slice(0, 80);
 }
 
-/** Scale down to at most maxWidth wide, never up, keeping the aspect. */
 export function fitLastSeenSize(
   width: number,
   height: number,
@@ -58,7 +45,6 @@ export function parseLastSeenPref(raw: string | null): boolean {
   return raw !== 'false';
 }
 
-/** Keys to delete so that at most `max` of the newest pictures remain. */
 export function lastSeenOverflow(records: Array<Pick<LastSeenRecord, 'key' | 'at'>>, max: number) {
   return [...records]
     .sort((a, b) => b.at - a.at)
@@ -80,13 +66,10 @@ export function isLastSeenEnabled(): boolean {
   }
 }
 
-/** Turning the setting off deletes every saved picture before it returns. */
 export async function setLastSeenEnabled(enabled: boolean): Promise<void> {
   try {
     window.localStorage.setItem(LAST_SEEN_PREF_KEY, enabled ? 'true' : 'false');
-  } catch {
-    // Storage can be blocked; with no stored choice pictures stay off.
-  }
+  } catch {}
   if (!enabled) await clearLastSeen();
   notify();
 }
@@ -177,11 +160,6 @@ function sourceSize(source: FrameSource): { width: number; height: number } {
   return { width: source.width, height: source.height };
 }
 
-/**
- * Save the frame currently shown by `source` as the picture for `name`.
- * Returns false, and saves nothing, when the setting is off, when there is no
- * frame yet, or when the browser refuses to read the frame.
- */
 export async function saveLastSeenFrame(name: string, source: FrameSource): Promise<boolean> {
   const key = lastSeenKey(name);
   if (!key || !isLastSeenEnabled() || typeof document === 'undefined') return false;
@@ -203,7 +181,6 @@ export async function saveLastSeenFrame(name: string, source: FrameSource): Prom
     return false;
   }
   if (!blob) return false;
-  // The setting may have been turned off while the frame was encoding.
   if (!isLastSeenEnabled()) return false;
   const record: LastSeenRecord = { key, blob, at: Date.now(), ...size };
   await run('readwrite', (store) => store.put(record));
@@ -219,10 +196,6 @@ export async function saveLastSeenFrame(name: string, source: FrameSource): Prom
   return true;
 }
 
-/**
- * Saved pictures by computer key (see lastSeenKey), as object URLs that are
- * released when the list changes or the component unmounts.
- */
 export function useLastSeenPictures(): Map<string, LastSeenPicture> {
   const [pictures, setPictures] = useState<Map<string, LastSeenPicture>>(() => new Map());
 

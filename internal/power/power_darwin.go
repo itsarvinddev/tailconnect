@@ -11,8 +11,16 @@ import (
 	"time"
 )
 
-// caffeinateInhibitor keeps `caffeinate` alive; terminating it releases the
-// assertion. Using the CLI avoids cgo and the IOKit framework dependency.
+const (
+	caffeinateBin                = "/usr/bin/caffeinate"
+	caffeinatePreventDisplayIdle = "-d"
+	caffeinatePreventSystemIdle  = "-i"
+	caffeinatePreventACSleep     = "-s"
+	caffeinateWatchPID           = "-w"
+	caffeinateDeclareUserActive  = "-u"
+	caffeinateTimeoutFlag        = "-t"
+)
+
 type caffeinateInhibitor struct {
 	cmd  *exec.Cmd
 	once sync.Once
@@ -37,10 +45,13 @@ func (c *caffeinateInhibitor) Release() error {
 func platformSupported() bool { return true }
 
 func platformInhibit(_ context.Context, _ string) (Inhibitor, error) {
-	// -d prevents display sleep, -i prevents idle system sleep, -s prevents
-	// system sleep while on AC power.
-	// Tie the assertion to the engine even if it exits before Release.
-	cmd := exec.Command("/usr/bin/caffeinate", "-d", "-i", "-s", "-w", strconv.Itoa(os.Getpid()))
+	cmd := exec.Command(
+		caffeinateBin,
+		caffeinatePreventDisplayIdle,
+		caffeinatePreventSystemIdle,
+		caffeinatePreventACSleep,
+		caffeinateWatchPID, strconv.Itoa(os.Getpid()),
+	)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -48,8 +59,7 @@ func platformInhibit(_ context.Context, _ string) (Inhibitor, error) {
 }
 
 func platformWakeDisplay(ctx context.Context) error {
-	// -u declares user activity, which wakes the display and resets the idle timer.
 	wakeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return exec.CommandContext(wakeCtx, "/usr/bin/caffeinate", "-u", "-t", "1").Run()
+	return exec.CommandContext(wakeCtx, caffeinateBin, caffeinateDeclareUserActive, caffeinateTimeoutFlag, "1").Run()
 }

@@ -23,13 +23,9 @@ type sdpPayload struct {
 	SDP string `json:"sdp"`
 }
 
-// initRTCBridge wires the host-side Pion WebRTC Manager, DataChannelRouter,
-// PermissionGuard, and clipboard LoopGuard onto Server.
 func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 	router := rtc.NewDataChannelRouter()
 
-	// Host and publisher IDs can be reused in multiple rooms. The connection
-	// supplies both IDs, and a previously opened channel is never a grant.
 	register := func(label rtc.DataChannelLabel, handle rtc.DataChannelHandler) {
 		_ = router.Register(label, func(ctx context.Context, roomID, peerID string, payload []byte) error {
 			if !s.manager.isApproved(roomID, peerID) {
@@ -40,9 +36,6 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 	}
 
 	register(rtc.ChannelInput, func(ctx context.Context, roomID, peerID string, payload []byte) error {
-		// Compact binary frames carry no routing metadata, so they always target
-		// the room host. JSON stays supported for peer-targeted input and for
-		// events without a binary encoding (type_text, release_all).
 		if protocol.IsBinaryInputFrame(payload) {
 			ev, err := protocol.DecodeInputBinary(payload)
 			if err != nil {
@@ -58,9 +51,6 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 	})
 
 	register(rtc.ChannelControl, func(ctx context.Context, roomID, peerID string, payload []byte) error {
-		// Reliable binary HID frames (clicks, wheel, keys) share the ordered
-		// 'control' channel with JSON control messages; the leading byte
-		// discriminates the two without any out-of-band negotiation.
 		if protocol.IsBinaryInputFrame(payload) {
 			ev, err := protocol.DecodeInputBinary(payload)
 			if err != nil {
@@ -85,9 +75,6 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			if st, ok := s.rtc.StatsForPeer(roomID, peerID); ok {
 				ps := s.viewerQualityStats(roomID, st)
 				if peerID == rtc.HostMeetPeerID && !s.rtc.HasSimulcastCamera(roomID, peerID) {
-					// When the host webcam sends a single stream, the slowest
-					// remote viewer sets its ceiling. With Simulcast active,
-					// HostMiniSFU isolates each viewer onto q/h/f independently.
 					ps.CameraAudience = cameraAudienceLimit(s.rtc.ViewerStatsForRoom(roomID))
 				}
 				granted := s.inputGuard.CanInject(peerID)
@@ -112,9 +99,6 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		case "quality_override":
 			granted := peerID == hostParticipantID || s.inputGuard.CanInject(peerID)
 			if !granted && peerID != rtc.HostMeetPeerID {
-				// A view-only peer cannot change the encoder. Answer with the
-				// preset still in force so its picker does not show a choice
-				// that was never applied.
 				_, current, _, _ := s.roomQualityState(roomID)
 				s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
 					Kind:            "quality_override",
@@ -149,8 +133,6 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				cur := *msg.Cursor
 				senderActor := canonicalActorID(peerID)
 				reportedActor := canonicalActorID(strings.TrimSpace(cur.ActorID))
-				// Only the current member sharer may relay its approved
-				// controller's cursor. Host cursors originate on the server.
 				if !s.desktopCursorAllowed(ctx) || !s.canControlPeer(roomID, senderActor, reportedActor) {
 					return input.ErrPermissionDenied
 				}
@@ -178,17 +160,12 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				return nil
 			}
 			prefs := msg.StreamPrefs
-			// Like the refresh bucket, playout is the viewer's own display
-			// behavior, so view-only viewers set it too.
 			if prefs.LowLatencyPlayout != nil {
 				s.rtc.SetLowLatencyPlayout(roomID, peerID, *prefs.LowLatencyPlayout)
 				if prefs.ViewerRefreshHz == 0 && prefs.NativeResolution == nil && prefs.PreferredCodec == "" && prefs.HDR == nil {
 					return nil
 				}
 			}
-			// The refresh bucket is a display capability, like the codec list in
-			// SDP, so view-only viewers report it too. It can only lower the
-			// room's ceiling below what the host and other viewers allow.
 			if prefs.ViewerRefreshHz != 0 {
 				s.noteViewerRefresh(roomID, peerID, prefs.ViewerRefreshHz)
 				if prefs.NativeResolution == nil && prefs.PreferredCodec == "" && prefs.HDR == nil {
@@ -342,7 +319,6 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				})
 				s.sendCursorShapeOnJoin(context.Background(), roomID, peerID)
 				s.sendControlToPeer(context.Background(), roomID, peerID, s.currentStreamPrefsMessage(context.Background()))
-				// A joining or reconnecting viewer shows the preset in force.
 				if _, override, _, ok := s.roomQualityState(roomID); ok && override != "auto" {
 					s.sendControlToPeer(context.Background(), roomID, peerID, protocol.ControlMessage{
 						Kind:            "quality_override",
@@ -353,7 +329,6 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				}
 				s.sendRoomShareStateToPeer(context.Background(), roomID, peerID)
 			case rtc.ChannelChat:
-				// Replay room chat history so late-joining viewers see earlier host messages.
 				s.chatMu.RLock()
 				history := append([]protocol.ChatMessage(nil), s.chatByRoom[roomID]...)
 				s.chatMu.RUnlock()
@@ -363,8 +338,6 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 					}
 				}
 			case rtc.ChannelFiles:
-				// Replay current room-scoped transfers so viewers immediately see shared files,
-				// preserving ClipboardExport recipient authorization boundaries.
 				if s.files != nil {
 					actor := canonicalActorID(peerID)
 					for _, tr := range s.files.ListTransfersForRoom(roomID) {
@@ -379,7 +352,6 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			case rtc.ChannelFileData:
 				s.sendFileDataReady(context.Background(), roomID, peerID)
 			case rtc.ChannelClipboard:
-				// Only auto-replay clipboard when remote control is actively granted.
 				if !s.canSyncClipboard(roomID, peerID) {
 					break
 				}
@@ -401,15 +373,6 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 	s.startAdaptiveLoop()
 }
 
-// handleHostSignalingEnvelope intercepts SDP offers and trickle ICE candidates
-// targeted at p_host when the embedded Pion WebRTC manager is enabled.
-// applyRoomTransportPolicy restricts a room's ICE candidates to Tailscale
-// addresses unless the room can be reached from the public internet.
-//
-// Guest Funnel rooms are deliberately exempt: their browsers connect from
-// outside the tailnet and would have every candidate filtered away. Everything
-// else stays on the WireGuard tunnel, which keeps the host's public IP from
-// reaching peers and prevents media from escaping the encrypted mesh.
 func (s *Server) applyRoomTransportPolicy(roomID string) {
 	if s.rtc == nil || roomID == "" {
 		return
@@ -418,9 +381,6 @@ func (s *Server) applyRoomTransportPolicy(roomID string) {
 	if err != nil {
 		return
 	}
-	// If public Tailscale Funnel is active on this host, external guests may
-	// join even an already-open room via Funnel (:8443), so keep public/TURN
-	// ICE candidates enabled.
 	funnelActive := s.node != nil && s.node.Status().FunnelActive
 	s.rtc.SetRoomTailnetOnly(roomID, room.Mode == protocol.RoomModePrivateTailnet && !funnelActive)
 }
@@ -450,7 +410,6 @@ func (s *Server) handleHostSignalingEnvelope(ctx context.Context, client *wsClie
 			s.sendWSError(client, "rtc_offer_failed", err.Error())
 			return true
 		}
-		// An offer can be in progress while the host revokes access.
 		if !s.manager.isApproved(client.roomID, client.participantID) {
 			s.rtc.RemovePeer(client.roomID, client.participantID)
 			return true
@@ -499,7 +458,7 @@ func (s *Server) handleUpdatePermissions(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if req.ParticipantID == "p_host" || req.ParticipantID == rtc.HostScreenPublisherID || req.ParticipantID == rtc.HostMeetPeerID {
+	if isHostAuthorityPeerID(req.ParticipantID) {
 		writeError(w, http.StatusBadRequest, "host_self_input_blocked", "cannot grant remote HID injection to the local host preview")
 		return
 	}
@@ -508,15 +467,10 @@ func (s *Server) handleUpdatePermissions(w http.ResponseWriter, r *http.Request)
 	if !allowed {
 		return
 	}
-	var demoted bool
-	participant, err := s.manager.setParticipantInputGrant(roomID, req.ParticipantID, req.GrantInput, s.explicitControlChange(req.GrantInput, owner, &demoted))
+	participant, err := s.setHostInputGrantWithControl(r.Context(), roomID, req.ParticipantID, req.GrantInput, owner)
 	if err != nil {
 		writeManagerError(w, err)
 		return
-	}
-
-	if demoted {
-		s.releaseInjectorIfIdle(context.WithoutCancel(r.Context()))
 	}
 
 	granted := req.GrantInput
@@ -583,8 +537,6 @@ func (s *Server) executePanicRevoke(ctx context.Context, source string) (uint64,
 		revokedRoomPeers = grantedBefore
 	}
 
-	// Revoke local input guard and release all held keys FIRST so Panic Cut is
-	// never delayed by native secure-desktop IPC or OS setup prompts.
 	var panicErr error
 	if s.injector != nil {
 		panicErr = s.injector.ReleaseAll(ctx)
@@ -610,7 +562,6 @@ func (s *Server) executePanicRevoke(ctx context.Context, source string) (uint64,
 		}
 	}
 
-	// Notify connected room WS participants so HUD updates immediately.
 	for _, room := range s.manager.ListRooms() {
 		if payload, err := json.Marshal(map[string]any{
 			"panic_cut":     true,
@@ -647,9 +598,6 @@ func (s *Server) executePanicRevoke(ctx context.Context, source string) (uint64,
 	return panicCount, revokedRoomPeers, nil
 }
 
-// updateDesktopPointer handles only validated events on an ordinary desktop.
-// Locked pointer requests go through the guarded injector without publishing
-// coordinates, updating the virtual cursor or making the HUD click-through.
 func (s *Server) updateDesktopPointer(ctx context.Context, roomID, peerID string, ev protocol.InputEvent, dualMode bool) {
 	hasPosition := ev.Kind == protocol.InputMouseMove || ev.X > 0 || ev.Y > 0
 	if dualMode {
@@ -682,8 +630,6 @@ func (s *Server) updateDesktopPointer(ctx context.Context, roomID, peerID string
 	}
 }
 
-// Both unreliable input and ordered control carry HID events. A reset
-// can strand a held button even while signaling and the lease stay up.
 func (s *Server) releaseChannelInput(roomID, peerID string, label rtc.DataChannelLabel) {
 	if (label == rtc.ChannelInput || label == rtc.ChannelControl) && s.injector != nil && s.canDispatchInput(roomID, peerID) {
 		_ = s.injector.ReleaseAll(context.Background())
@@ -702,9 +648,7 @@ func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string
 		}
 		defer s.macViewer.gate.RUnlock()
 	}
-	// Never inject WebRTC HID events from the host's own local browser preview
-	// (prevents cursor warping and click feedback loops when testing on localhost).
-	if peerID == "p_host" || peerID == rtc.HostScreenPublisherID || peerID == rtc.HostMeetPeerID {
+	if isHostAuthorityPeerID(peerID) {
 		granted := false
 		s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
 			Kind:         "input_denied",
@@ -733,7 +677,6 @@ func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string
 
 	if s.overlay != nil && (ev.Kind == protocol.InputMouseMove || ev.Kind == protocol.InputMouseButton) && ev.Validate() == nil {
 		desktop := s.desktopCursorAllowed(ctx)
-		// A status refresh may have overlapped a revocation or a pause.
 		if !s.canDispatchInput(roomID, peerID) {
 			return input.ErrPermissionDenied
 		}
@@ -744,8 +687,6 @@ func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string
 		if desktop {
 			s.updateDesktopPointer(ctx, roomID, peerID, ev, dualMode)
 		}
-		// The local user retains the hardware cursor even when the virtual
-		// cursor is unavailable. Never queue a move for later replay.
 		if dualMode && ev.Kind == protocol.InputMouseMove {
 			return nil
 		}
@@ -785,8 +726,6 @@ func (s *Server) handlePeerInputEvent(ctx context.Context, roomID, peerID string
 	if lockedMove && ctx.Err() == nil {
 		now := time.Now()
 		if s.inputGuard.AllowLockedMoveNotice(peerID, now) {
-			// Only this controller gets a receipt. No coordinates, screen
-			// identity or assertion of physical cursor visibility.
 			s.sendControlToPeer(ctx, roomID, peerID, protocol.ControlMessage{
 				Kind: "locked_pointer_moved", SentAt: now.UTC(),
 			})
@@ -808,9 +747,6 @@ const (
 	defaultStaticRefineCooldown = 1500 * time.Millisecond
 )
 
-// scheduleStaticRefinement debounces a single on-demand keyframe shortly after
-// scrolling, typing, or drag-release settles so compressed motion frames snap
-// immediately back to crisp text without spamming keyframes during continuous input.
 func (s *Server) scheduleStaticRefinement() {
 	if s.capturer == nil {
 		return
@@ -921,10 +857,6 @@ func (s *Server) sendControlToPeer(ctx context.Context, roomID, peerID string, m
 	_ = s.rtc.SendToPeer(ctx, roomID, peerID, rtc.ChannelControl, raw)
 }
 
-// handleAndBroadcastAnnotation validates a collaborative laser/stroke event,
-// stamps the authoritative room participant identity (preventing spoofing),
-// and delivers it once to every other approved participant via low-latency
-// WebRTC control DataChannel with automatic WebSocket fallback.
 func (s *Server) handleAndBroadcastAnnotation(ctx context.Context, roomID, senderPeerID string, ev protocol.AnnotationEvent) error {
 	if err := ev.Validate(); err != nil {
 		return err
@@ -986,11 +918,7 @@ func (s *Server) handleAndBroadcastAnnotation(ctx context.Context, roomID, sende
 	return nil
 }
 
-// releaseInjectorIfIdle releases all held virtual keys/buttons and destroys the
-// virtual HID device (e.g. /dev/uinput) whenever zero remote peers hold input permission.
 func (s *Server) releaseInjectorIfIdle(ctx context.Context) {
-	// Windows must shed the full service lease before a potentially
-	// blocking input release or notification, even with other viewers.
 	if _, windows := s.secureDesktop.(secureAttentionSender); windows {
 		s.refreshSecureDesktopLease()
 	}

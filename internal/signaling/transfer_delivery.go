@@ -11,6 +11,8 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
+const clipboardFileWriteTimeout = 3 * time.Second
+
 func (s *Server) markDeliveredClipboardPath(path string) {
 	clean := filepath.Clean(path)
 	if clean == "" {
@@ -50,8 +52,15 @@ func (s *Server) canDeliverClipboardFile(roomID, actor string) bool {
 	return roomID == "" || actor == hostParticipantID || s.shouldWriteHostClipboard(roomID, actor)
 }
 
-// Once Finalize commits the bytes, losing the transport must not silently skip
-// delivery or its audit. Recheck authority independently of the original ACK.
+func (s *Server) writeDeliveredClipboardFiles(ctx context.Context, writer clipboard.FileSyncer, paths []string) error {
+	for _, p := range paths {
+		s.markDeliveredClipboardPath(p)
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, clipboardFileWriteTimeout)
+	defer cancel()
+	return writer.WriteFiles(writeCtx, paths)
+}
+
 func (s *Server) finishTransfer(ctx context.Context, tr files.Transfer, actor, transport string) files.Transfer {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
@@ -83,7 +92,6 @@ func (s *Server) deliverTransfer(ctx context.Context, tr files.Transfer) files.T
 		return s.files.SetDeliveryError(tr.ID, "Destination delivery failed; the verified file is still available to download.")
 	}
 	if delivered.Destination == string(files.DestinationClipboard) && delivered.DeliveredPath != "" {
-		// The destination copy can outlive the grant that authorized it.
 		if !s.canDeliverClipboardFile(delivered.RoomID, delivered.SenderPeerID) || !s.files.IsCompleted(tr.ID) {
 			return s.files.SetDeliveryError(tr.ID, denied)
 		}
@@ -91,12 +99,7 @@ func (s *Server) deliverTransfer(ctx context.Context, tr files.Transfer) files.T
 		if !ok {
 			return s.files.SetDeliveryError(tr.ID, "File clipboard is unavailable; the verified file is still available to download.")
 		}
-		// Mark BEFORE writing so the OS clipboard watcher never echoes this
-		// delivered file back into this or any other active room.
-		s.markDeliveredClipboardPath(delivered.DeliveredPath)
-		writeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-		if err := writer.WriteFiles(writeCtx, []string{delivered.DeliveredPath}); err != nil {
+		if err := s.writeDeliveredClipboardFiles(ctx, writer, []string{delivered.DeliveredPath}); err != nil {
 			return s.files.SetDeliveryError(tr.ID, "Clipboard delivery failed; the verified file is still available to download.")
 		}
 	}

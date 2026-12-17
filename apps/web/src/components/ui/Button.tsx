@@ -1,13 +1,5 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 
-/**
- * Shared button for all TailConnect themes. Every action in the app is one of
- * four kinds, so a screen never invents its own button colours:
- *   primary  the single main action of a view or card (filled accent)
- *   quiet    a secondary action beside it (tinted surface)
- *   ghost    a low-emphasis action inside dense rows (no fill until hover)
- *   danger   ends or removes something (filled red; one per view)
- */
 export type ButtonVariant = 'primary' | 'quiet' | 'ghost' | 'danger';
 export type ButtonSize = 'sm' | 'md' | 'lg';
 
@@ -36,11 +28,8 @@ const ICON_ONLY: Record<ButtonSize, string> = {
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
   size?: ButtonSize;
-  /** A leading icon element, sized by the caller (16px for sm and md). */
   icon?: ReactNode;
-  /** Square, icon-only button. Give it an aria-label. */
   iconOnly?: boolean;
-  /** Stretch to the width of the container. */
   block?: boolean;
 }
 

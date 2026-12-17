@@ -45,7 +45,6 @@ describe('fullscreen', () => {
   });
 
   test('falls back to immersive when the embedder has no fullscreen', async () => {
-    // An embedded WebKit view without element fullscreen: no method at all.
     expect(await toggleFullscreen('off', {}, {})).toBe('immersive');
     expect(await toggleFullscreen('immersive', {}, {})).toBe('off');
   });
@@ -100,9 +99,7 @@ describe('window already fills the screen', () => {
 
   test('recognises native window full screen but not a maximized window', () => {
     expect(windowFillsScreen({ innerWidth: 1920, innerHeight: 1080, screen })).toBe(true);
-    // A zoomed-out browser can report more CSS pixels than the display.
     expect(windowFillsScreen({ innerWidth: 2400, innerHeight: 1270, screen })).toBe(false);
-    // Windows maximized: the taskbar and title bar keep it shorter.
     expect(windowFillsScreen({ innerWidth: 1920, innerHeight: 1009, screen })).toBe(false);
     expect(
       windowFillsScreen({ innerWidth: 800, innerHeight: 600, screen, displayModeFullscreen: true }),

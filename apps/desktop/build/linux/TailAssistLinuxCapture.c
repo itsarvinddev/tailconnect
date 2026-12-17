@@ -1,44 +1,3 @@
-// TailAssistLinuxCapture.c: native Linux screen capture + VA-API encode helper.
-//
-// Pipeline: PipeWire video stream (DMA-BUF preferred, MemFd/MemPtr fallback)
-// -> VA-API video processing (RGB -> NV12 BT.709 limited range, scaling) on
-// the GPU -> h264_vaapi (constrained baseline) or hevc_vaapi (Main), no
-// B-frames, async depth 1 -> Annex-B access units on stdout framed with the
-// 16-byte TAWF header the Windows helper (TailAssistWinCapture.cpp) uses.
-//
-//   TAWF header: "TAWF" | codec id (1 h264, 2 h265) | flags (1 key, 2 HDR) |
-//   u16 BE capture->encoder output latency in 100 us units (0 unknown) |
-//   u32 BE duration us | u32 BE payload length
-//
-// Control: newline-delimited JSON on stdin, e.g.
-//   {"kind":"keyframe"}
-//   {"kind":"tune","bitrate_kbps":8000,"target_fps":60}
-//   {"kind":"tune","bitrate_kbps":8000,"target_fps":60,"max_width":1280,"max_height":720}
-//   {"kind":"stop"}
-// End of stdin also stops the helper.
-//
-// Modes:
-//   --probe [--device PATH]       print {"h264":bool,"h265":bool,...}; exit 0 when
-//                                 any encoder opens, 3 otherwise
-//   --node ID [--pipewire-fd N]   capture PipeWire node ID; with --pipewire-fd the
-//                                 stream uses that remote (xdg portal fd), else the
-//                                 user's default PipeWire daemon
-//   options: --fps N --bitrate KBPS --max-width W --max-height H
-//            --codec h264|h265 --keepalive-ms N --device PATH --no-dmabuf
-//            --rc vbr|cbr (default vbr, peak 1.35x) --verbose
-//            --source-size WxH --source-max-fps N[/D]   (virtual monitors)
-//
-// Keyframes come on request; the scheduled IDR (GOP = fps * 20) is only a
-// safety net. h264_vaapi/hevc_vaapi cannot change bitrate in place, so a tune
-// reopens the encoder (the next frame is an IDR), at most once every 2 s,
-// applying the latest requested value.
-//
-// The cursor is drawn by the compositor (portal/Mutter cursor mode
-// "embedded"); this helper does not composite SPA_META_Cursor.
-//
-// Exit codes: 0 stopped, 2 usage, 3 no usable VA-API encoder, 4 PipeWire
-// connection failed, 5 stream or encode failure.
-
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -79,8 +38,7 @@
 #define AV_PROFILE_H264_HIGH FF_PROFILE_H264_HIGH
 #endif
 
-// DRM fourcc and modifier constants (from drm_fourcc.h, kept local so the
-// build does not need libdrm headers).
+// Linux DRM fourcc and modifier constants from drm_fourcc.h are mirrored here to avoid a libdrm-dev build dependency.
 #define TA_FOURCC(a, b, c, d) \
     ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
 #define TA_DRM_FORMAT_XRGB8888 TA_FOURCC('X', 'R', '2', '4')
@@ -95,7 +53,11 @@
 #define REINIT_MIN_INTERVAL_NS (2 * NSEC_PER_SEC)
 #define MAX_FRAME_BYTES (8 * 1024 * 1024)
 #define TIMING_SLOTS 32
+#define EXTRA_HW_FRAMES_FOR_REPEATS 4
+#define VAAPI_RETUNE_MIN_PCT 15
 
+enum { EXIT_OK = 0, EXIT_USAGE = 2, EXIT_NO_ENCODER = 3, EXIT_PIPEWIRE_FAILED = 4, EXIT_STREAM_FAILED = 5 };
+enum { H264_NAL_FILLER_DATA = 12, HEVC_NAL_FILLER_DATA = 38 };
 enum { CODEC_H264 = 1, CODEC_H265 = 2, CODEC_AV1 = 3 };
 enum { GRAPH_NONE = 0, GRAPH_DMABUF, GRAPH_SHM_GPU, GRAPH_SHM_CPU, GRAPH_SW_NVENC };
 enum { BACKEND_VAAPI = 0, BACKEND_NVENC = 1 };
@@ -131,8 +93,7 @@ struct options {
     int codec;
     int keepalive_ms;
     const char *device;
-    // Pinned stream size and maximum rate (GNOME sizes virtual monitors
-    // from what the consumer negotiates).
+    // Virtual monitor dimensions and max rate are sized from the PipeWire consumer's negotiated format.
     int src_w, src_h;
     uint32_t src_fps_num, src_fps_den;
 };
@@ -147,7 +108,6 @@ struct app {
     int out_fd;
     int exit_code;
 
-    // PipeWire
     struct pw_main_loop *loop;
     struct pw_context *context;
     struct pw_core *core;
@@ -159,7 +119,6 @@ struct app {
     struct spa_source *stats_timer;
     bool stream_was_streaming;
 
-    // Negotiated format
     bool have_format;
     struct spa_video_info_raw info;
     const struct fmt_map *fmt;
@@ -168,7 +127,6 @@ struct app {
     uint64_t mods[4];
     int n_mods;
 
-    // VA-API / NVENC / libav
     int backend;
     AVBufferRef *va_dev;
     AVBufferRef *drm_dev;
@@ -183,18 +141,16 @@ struct app {
     bool shm_gpu_failed;
     const AVCodec *codec;
     AVCodecContext *enc;
-    void *enc_frames;  // AVHWFramesContext the encoder was opened with
+    void *enc_frames;
     int enc_kbps, enc_fps;
     int64_t last_reinit_ns;
     AVPacket *pkt;
     int encode_failures;
 
-    // Latest converted NV12 frame (our own VA surface).
     AVFrame *latest;
     int64_t latest_capture_ns;
     bool latest_encoded;
 
-    // Control state
     int target_fps;
     int want_kbps;
     int want_max_w, want_max_h;
@@ -202,18 +158,16 @@ struct app {
     char ctl_buf[4096];
     size_t ctl_len;
 
-    // Pacing
     double tokens;
     int64_t tok_ns;
     int64_t last_arrival_ns;
-    int64_t src_interval_ns;  // smoothed interval between source frames
-    int64_t defer_until_ns;   // when a held (too early) frame is encoded
+    int64_t src_interval_ns;
+    int64_t defer_until_ns;
     int64_t last_encode_ns;
     int64_t last_pts;
     struct timing_slot ring[TIMING_SLOTS];
     int ring_next;
 
-    // Stats
     uint64_t st_paced;
     uint64_t st_in, st_conv, st_enc, st_repeat, st_keys, st_bytes, st_reinit, st_pts_meta;
     int64_t st_lat_sum_us, st_lat_max_us, st_conv_sum_us, st_enc_sum_us;
@@ -253,9 +207,6 @@ static void quit(struct app *a, int code) {
 }
 
 
-// ---------------------------------------------------------------------------
-// Output
-
 static void put_be32(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)(v >> 24);
     p[1] = (uint8_t)(v >> 16);
@@ -284,7 +235,7 @@ static bool write_all_iov(int fd, struct iovec *iov, int n) {
 }
 
 static bool write_tawf(struct app *a, bool key, uint16_t latency_units, uint32_t dur_us, const uint8_t *data, size_t len) {
-    if (!data || len == 0 || len > MAX_FRAME_BYTES) return true;  // drop silently
+    if (!data || len == 0 || len > MAX_FRAME_BYTES) return true;
     uint8_t hdr[16] = { 'T', 'A', 'W', 'F' };
     hdr[4] = a->opt.codec == CODEC_AV1 ? 3 : (a->opt.codec == CODEC_H265 ? 2 : 1);
     hdr[5] = (uint8_t)((key ? 1 : 0) | (a->opt.chroma444 ? 4 : 0));
@@ -295,9 +246,6 @@ static bool write_tawf(struct app *a, bool key, uint16_t latency_units, uint32_t
     struct iovec iov[2] = { { hdr, sizeof(hdr) }, { (void *)data, len } };
     return write_all_iov(a->out_fd, iov, 2);
 }
-
-// ---------------------------------------------------------------------------
-// VA-API / NVENC device and encoder
 
 static const char *codec_name(int codec) {
     if (codec == CODEC_AV1) return "av1_vaapi";
@@ -366,9 +314,6 @@ static int open_encoder_ctx(struct app *a, AVCodecContext **out, const AVCodec *
     if (a && a->backend == BACKEND_NVENC) {
         return open_nvenc_ctx(a, out, codec, w, h, fps, kbps, quiet);
     }
-    // Prefer H.264 High profile (CABAC + 8x8 transform, 0 B-frames) for ~15-25%
-    // better visual quality per bit at identical latency; fall back to
-    // Constrained Baseline only if the VA driver rejects High.
     const bool try_high = codec->id == AV_CODEC_ID_H264 && !(a && a->opt.baseline);
     for (int attempt = 0; attempt < (try_high ? 2 : 1); attempt++) {
         AVCodecContext *c = avcodec_alloc_context3(codec);
@@ -388,8 +333,7 @@ static int open_encoder_ctx(struct app *a, AVCodecContext **out, const AVCodec *
         c->colorspace = AVCOL_SPC_BT709;
         c->color_range = AVCOL_RANGE_MPEG;
         bool cbr = a && a->opt.cbr;
-        // Peak-constrained VBR by default: CBR on radeonsi pads static frames with
-        // filler NAL units up to the full bitrate.
+        // Mesa radeonsi CBR pads static frames with filler NAL units up to full bitrate, so default to peak-constrained VBR.
         c->rc_max_rate = cbr ? c->bit_rate : (int64_t)kbps * 1350;
         int buf_kbits = kbps / 2 < 500 ? 500 : kbps / 2;
         c->rc_buffer_size = buf_kbits * 1000;
@@ -446,10 +390,7 @@ static bool device_can_encode(AVBufferRef *dev, const AVCodec *codec) {
     return ok;
 }
 
-// Opens the render node as a DRM device and derives VA-API from it. FFmpeg
-// can derive VA-API from DRM but not the reverse, and DMA-BUF frames need a
-// DRM frames context whose device the VA-API device came from, so that
-// hwmap imports into this same VADisplay.
+// VA-API can be derived from DRM but not vice versa, and DMA-BUF hwmap requires the DRM frames context to share this parent device.
 static AVBufferRef *open_va_device(const char *path) {
     AVBufferRef *drm = NULL, *dev = NULL;
     if (access(path, R_OK | W_OK) != 0) return NULL;
@@ -482,7 +423,6 @@ static void json_escape_print(const char *s) {
     }
 }
 
-// Picks the first render node whose VA driver can open the requested encoder.
 static AVBufferRef *select_device(const char *forced, const AVCodec *codec, char *chosen, size_t chosen_len) {
     if (forced) {
         AVBufferRef *dev = open_va_device(forced);
@@ -529,7 +469,6 @@ static int run_probe(const struct options *opt) {
     if (dev) {
         vendor = va_vendor(dev);
     } else {
-        // Fallback probe for NVIDIA NVENC when VA-API encode is unavailable.
         const AVCodec *nv264 = avcodec_find_encoder_by_name("h264_nvenc");
         const AVCodec *nv265 = avcodec_find_encoder_by_name("hevc_nvenc");
         const AVCodec *nvAV1 = avcodec_find_encoder_by_name("av1_nvenc");
@@ -553,11 +492,8 @@ static int run_probe(const struct options *opt) {
     printf("\"}\n");
     fflush(stdout);
     av_buffer_unref(&dev);
-    return (ok264 || ok265 || okAV1) ? 0 : 3;
+    return (ok264 || ok265 || okAV1) ? EXIT_OK : EXIT_NO_ENCODER;
 }
-
-// ---------------------------------------------------------------------------
-// Filter graphs
 
 static void graph_free(struct app *a) {
     if (a->graph) avfilter_graph_free(&a->graph);
@@ -585,7 +521,6 @@ static int ensure_drm_frames(struct app *a, int w, int h, enum AVPixelFormat sw)
     if (a->drm_frames && a->drm_frames_w == w && a->drm_frames_h == h && a->drm_frames_fmt == sw) return 0;
     av_buffer_unref(&a->drm_frames);
     if (!a->drm_dev) {
-        // Returns the DRM device the VA-API device was derived from.
         int ret = av_hwdevice_ctx_create_derived(&a->drm_dev, AV_HWDEVICE_TYPE_DRM, a->va_dev, 0);
         if (ret < 0) {
             loge("derive DRM device: %s", av_err2str(ret));
@@ -659,7 +594,7 @@ static int graph_build(struct app *a, int kind, int w, int h, enum AVPixelFormat
     p->time_base = (AVRational){ 1, 1000000 };
     p->sample_aspect_ratio = (AVRational){ 1, 1 };
 #if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(10, 4, 100)
-    // FFmpeg 7.1+. Older versions take these from each frame, which sets them too.
+    // AVBufferSrcParameters color_space/color_range were added in libavfilter 10.4.100 (FFmpeg 7.1).
     p->color_space = AVCOL_SPC_RGB;
     p->color_range = AVCOL_RANGE_JPEG;
 #endif
@@ -675,8 +610,7 @@ static int graph_build(struct app *a, int kind, int w, int h, enum AVPixelFormat
     }
 
     AVFilterInOut *inputs = NULL, *outputs = NULL;
-    // hwupload needs its device before initialisation, so create the filters,
-    // attach the VA-API device, then initialise and link them.
+    // FFmpeg hwupload and hwmap filters require hw_device_ctx to be attached between filter creation and initialization.
     AVFilterGraphSegment *seg = NULL;
     ret = avfilter_graph_segment_parse(a->graph, desc, 0, &seg);
     if (ret >= 0) ret = avfilter_graph_segment_create_filters(seg, 0);
@@ -690,16 +624,13 @@ static int graph_build(struct app *a, int kind, int w, int h, enum AVPixelFormat
                     f->hw_device_ctx = av_buffer_ref(a->va_dev);
                 }
                 if (!strcmp(f->filter->name, "scale_vaapi") || !strcmp(f->filter->name, "hwupload")) {
-                    // The latest output frame is held for keepalive and
-                    // keyframe repeats while the encoder holds another.
-                    f->extra_hw_frames = 4;
+                    f->extra_hw_frames = EXTRA_HW_FRAMES_FOR_REPEATS;
                 }
             }
         }
         ret = avfilter_graph_segment_apply(seg, 0, &inputs, &outputs);
     }
     avfilter_graph_segment_free(&seg);
-    // The chain's open pads come back unlinked: wire them to buffer/buffersink.
     if (ret >= 0 && (!inputs || !outputs || inputs->next || outputs->next)) ret = AVERROR(EINVAL);
     if (ret >= 0) ret = avfilter_link(a->src, 0, inputs->filter_ctx, (unsigned)inputs->pad_idx);
     if (ret >= 0) ret = avfilter_link(outputs->filter_ctx, (unsigned)outputs->pad_idx, a->sink, 0);
@@ -735,7 +666,6 @@ static bool graph_matches(struct app *a, int kind, int w, int h, enum AVPixelFor
     return ow == a->graph_out_w && oh == a->graph_out_h;
 }
 
-// Pushes one frame through the graph and returns the converted NV12 frame.
 static int graph_run(struct app *a, AVFrame *in, AVFrame **out) {
     int ret = av_buffersrc_add_frame_flags(a->src, in, AV_BUFFERSRC_FLAG_KEEP_REF);
     if (ret < 0) return ret;
@@ -746,7 +676,6 @@ static int graph_run(struct app *a, AVFrame *in, AVFrame **out) {
         av_frame_free(&f);
         return ret;
     }
-    // Drain anything else (should not happen with 1:1 filters).
     AVFrame *extra = av_frame_alloc();
     while (extra && av_buffersink_get_frame(a->sink, extra) >= 0) {
         av_frame_free(&f);
@@ -757,9 +686,6 @@ static int graph_run(struct app *a, AVFrame *in, AVFrame **out) {
     *out = f;
     return 0;
 }
-
-// ---------------------------------------------------------------------------
-// Encoding
 
 static void ring_put(struct app *a, int64_t pts, int64_t capture_ns) {
     a->ring[a->ring_next].pts = pts;
@@ -789,20 +715,18 @@ static int reopen_encoder(struct app *a, AVBufferRef *frames, int w, int h) {
     return 0;
 }
 
-// Removes filler-data NAL units (H.264 type 12, HEVC type 38) that some
-// drivers insert to hold a constant bitrate. Returns the new length.
+// Some VA-API drivers emit filler-data NAL units to hold CBR; strip them before framing.
 static size_t strip_filler(uint8_t *p, size_t len, bool hevc) {
     size_t r = 0, w = 0;
     bool any = false;
     while (r + 3 <= len) {
-        // Find the start code at r (3 or 4 bytes).
         size_t sc = 0;
         if (p[r] == 0 && p[r + 1] == 0 && p[r + 2] == 1) {
             sc = 3;
         } else if (r + 4 <= len && p[r] == 0 && p[r + 1] == 0 && p[r + 2] == 0 && p[r + 3] == 1) {
             sc = 4;
         } else {
-            return any ? w : len;  // not Annex-B at a NAL boundary; leave untouched
+            return any ? w : len;
         }
         size_t nal = r + sc;
         size_t next = nal;
@@ -811,7 +735,7 @@ static size_t strip_filler(uint8_t *p, size_t len, bool hevc) {
         }
         if (next + 3 > len) next = len;
         int type = nal < len ? (hevc ? (p[nal] >> 1) & 0x3f : p[nal] & 0x1f) : -1;
-        bool filler = hevc ? type == 38 : type == 12;
+        bool filler = hevc ? type == HEVC_NAL_FILLER_DATA : type == H264_NAL_FILLER_DATA;
         if (filler) {
             any = true;
         } else {
@@ -857,7 +781,7 @@ static void drain_packets(struct app *a) {
         if (!write_tawf(a, key, units, dur_us, a->pkt->data, size)) {
             av_packet_unref(a->pkt);
             logv(a, "stdout closed; stopping");
-            quit(a, 0);
+            quit(a, EXIT_OK);
             return;
         }
         a->st_enc++;
@@ -879,8 +803,6 @@ static void encode_latest(struct app *a, int64_t now, bool repeat) {
     bool retune_reopen = false;
     if (want_retune && !mismatch) {
         if (a->backend == BACKEND_NVENC) {
-            // NVENC applies live bitrate updates in-place without reopening or
-            // forcing an IDR keyframe burst.
             a->enc->bit_rate = (int64_t)a->want_kbps * 1000;
             a->enc->rc_max_rate = a->opt.cbr ? a->enc->bit_rate : (int64_t)a->want_kbps * 1350;
             int buf_kbits = a->want_kbps / 2 < 500 ? 500 : a->want_kbps / 2;
@@ -888,10 +810,9 @@ static void encode_latest(struct app *a, int64_t now, bool repeat) {
             a->enc_kbps = a->want_kbps;
             a->enc_fps = a->target_fps;
         } else {
-            // On VA-API, ignore minor bitrate jitter (<15% delta) so BWE micro-
-            // adjustments do not trigger expensive encoder reopens + IDR bursts.
+            // Vaapi encoders cannot update bitrate in place and require reopening the codec context, so ignore small deltas.
             int diff = a->want_kbps > a->enc_kbps ? a->want_kbps - a->enc_kbps : a->enc_kbps - a->want_kbps;
-            bool major_bitrate = a->enc_kbps > 0 && (diff * 100 >= a->enc_kbps * 15);
+            bool major_bitrate = a->enc_kbps > 0 && (diff * 100 >= a->enc_kbps * VAAPI_RETUNE_MIN_PCT);
             if ((major_bitrate || a->target_fps != a->enc_fps) &&
                 (a->last_reinit_ns == 0 || now - a->last_reinit_ns >= REINIT_MIN_INTERVAL_NS)) {
                 retune_reopen = true;
@@ -901,8 +822,7 @@ static void encode_latest(struct app *a, int64_t now, bool repeat) {
     if (mismatch || retune_reopen) {
         if (retune_reopen) a->last_reinit_ns = now;
         if (reopen_encoder(a, frames, a->latest->width, a->latest->height) < 0) {
-            // Not exit 3: the device works, this size or setting does not.
-            quit(a, 5);
+            quit(a, EXIT_STREAM_FAILED);
             return;
         }
     }
@@ -927,8 +847,7 @@ static void encode_latest(struct app *a, int64_t now, bool repeat) {
     av_frame_free(&f);
     if (ret < 0) {
         loge("send frame: %s", av_err2str(ret));
-        if (++a->encode_failures > 30) quit(a, 5);
-        // Reopen on the next frame.
+        if (++a->encode_failures > 30) quit(a, EXIT_STREAM_FAILED);
         avcodec_free_context(&a->enc);
         a->enc_frames = NULL;
         return;
@@ -942,14 +861,6 @@ static void encode_latest(struct app *a, int64_t now, bool repeat) {
 
 static int64_t frame_period_ns(struct app *a) { return NSEC_PER_SEC / (a->target_fps > 0 ? a->target_fps : 60); }
 
-// Token-bucket pacing: tokens accrue at target_fps (plus PACE_HEADROOM) and
-// each encode spends one. Up to PACE_BURST tokens are banked and an encode
-// may borrow PACE_BORROW, so a source at the target rate with jitter never
-// waits. The headroom matters when source and target rates are equal: after
-// any wait (start-up burst, a late frame) the phase offset would otherwise
-// persist forever and every frame would wait the same few milliseconds. The
-// long-run rate stays within PACE_HEADROOM of the target, and an idle period
-// cannot turn into a burst.
 #define PACE_BURST 1.5
 #define PACE_BORROW 0.1
 #define PACE_HEADROOM 1.05
@@ -975,11 +886,6 @@ static int64_t pace_ready_at(struct app *a, int64_t now) {
     return now + (int64_t)((1.0 - PACE_BORROW - t) * (double)frame_period_ns(a) / PACE_HEADROOM) + 1000;
 }
 
-// When the next keepalive repeat is due. A repeat only fills a gap: it waits
-// for keepalive_ms after the last output and also until the source looks
-// idle (no new frame for 1.5 of its smoothed interval). Without the second
-// condition a source slower than the keepalive (say 46 fps against a 16 ms
-// keepalive) would get a repeat in nearly every gap and double the output.
 static int64_t repeat_due_at(struct app *a) {
     int64_t keep = (int64_t)a->opt.keepalive_ms * NSEC_PER_MSEC;
     int64_t due = a->last_encode_ns + keep;
@@ -1018,8 +924,6 @@ static void on_tick(void *data, uint64_t expirations) {
         if (!a->latest_encoded) {
             if (now + 200000 >= a->defer_until_ns && pace_allow(a, now, false)) encode_latest(a, now, false);
         } else if (a->opt.keepalive_ms > 0 && now + NSEC_PER_MSEC >= repeat_due_at(a)) {
-            // A repeat does not spend a token: a real frame arriving right
-            // after it must not wait.
             if (pace_tokens(a, now) >= 1.0 - PACE_BORROW) encode_latest(a, now, true);
         }
     }
@@ -1039,11 +943,6 @@ static void after_new_frame(struct app *a) {
     if (pace_allow(a, now, a->force_key)) {
         encode_latest(a, now, false);
     } else {
-        // Too early. When the source is faster than the target, the next
-        // frame usually arrives in time for the next token and supersedes
-        // this one, so do not hold it for the token: hold it only as long as
-        // a newer frame is expected, then encode it anyway (it may be the
-        // last change before the screen goes idle), at most one period late.
         a->st_paced++;
         int64_t ready = pace_ready_at(a, now);
         int64_t expect = a->src_interval_ns ? now + a->src_interval_ns * 3 / 2 : ready;
@@ -1052,9 +951,6 @@ static void after_new_frame(struct app *a) {
     }
     schedule_tick(a);
 }
-
-// ---------------------------------------------------------------------------
-// PipeWire format negotiation
 
 static int a_opt_src_w, a_opt_src_h;
 static uint32_t a_opt_src_fps_num, a_opt_src_fps_den;
@@ -1099,8 +995,7 @@ static const struct spa_pod *build_format(struct spa_pod_builder *b, const struc
     return spa_pod_builder_pop(b, &fr[0]);
 }
 
-// EnumFormat list: DMA-BUF variants first (modifier property is mandatory, so
-// producers without DMA-BUF skip them), then plain shared memory variants.
+// List DMA-BUF formats with a mandatory modifier before SHM formats so non-DMA-BUF producers skip them.
 static int build_enum_formats(struct app *a, struct spa_pod_builder *b, const struct spa_pod **params, int max,
                               const struct fmt_map *fixed_fmt, uint64_t fixed_mod) {
     int n = 0;
@@ -1151,19 +1046,18 @@ static void on_param_changed(void *data, uint32_t id, const struct spa_pod *para
     spa_zero(info);
     if (spa_format_video_raw_parse(param, &info) < 0) {
         loge("unparseable video format");
-        quit(a, 5);
+        quit(a, EXIT_STREAM_FAILED);
         return;
     }
     const struct fmt_map *fmt = find_format(info.format);
     if (!fmt) {
         loge("unsupported video format %u", info.format);
-        quit(a, 5);
+        quit(a, EXIT_STREAM_FAILED);
         return;
     }
     const struct spa_pod_prop *mod_prop = spa_pod_find_prop(param, NULL, SPA_FORMAT_VIDEO_modifier);
     if (mod_prop && (mod_prop->flags & SPA_POD_PROP_FLAG_DONT_FIXATE)) {
-        // The producer offered several modifiers: choose ours in preference
-        // order and renegotiate with exactly that one.
+        // DONT_FIXATE indicates the producer offered multiple DRM modifiers and expects renegotiation with one.
         uint32_t n_vals = 0, choice = 0;
         const struct spa_pod *vals = spa_pod_get_values(&mod_prop->value, &n_vals, &choice);
         const uint64_t *offered = SPA_POD_BODY_CONST(vals);
@@ -1212,10 +1106,10 @@ static void on_state_changed(void *data, enum pw_stream_state old, enum pw_strea
     if (state == PW_STREAM_STATE_STREAMING) a->stream_was_streaming = true;
     if (state == PW_STREAM_STATE_ERROR) {
         loge("stream error: %s", error ? error : "unknown");
-        quit(a, 5);
+        quit(a, EXIT_STREAM_FAILED);
     } else if (state == PW_STREAM_STATE_UNCONNECTED && a->stream_was_streaming) {
         logv(a, "stream ended");
-        quit(a, 0);
+        quit(a, EXIT_OK);
     }
 }
 
@@ -1302,7 +1196,6 @@ static int ingest_shm(struct app *a, struct spa_buffer *buf, AVFrame **out) {
             f->height = h;
             f->data[0] = (uint8_t *)d->data + offset;
             f->linesize[0] = stride;
-            // The graph copies into a VA surface before we requeue the buffer.
             f->buf[0] = av_buffer_create(f->data[0], (size_t)stride * (size_t)h, noop_free, NULL, AV_BUFFER_FLAG_READONLY);
             f->color_range = AVCOL_RANGE_JPEG;
             f->colorspace = AVCOL_SPC_RGB;
@@ -1335,7 +1228,6 @@ static void on_process(void *data) {
     if (buf->datas[0].chunk->size == 0 || (buf->datas[0].chunk->flags & SPA_CHUNK_FLAG_CORRUPTED)) goto done;
 
     int64_t capture_ns = now;
-    // Mutter stamps buffers on CLOCK_MONOTONIC; use that when plausible.
     if (mh && mh->pts > 0 && now - mh->pts >= 0 && now - mh->pts < 500 * NSEC_PER_MSEC) {
         capture_ns = mh->pts;
         a->st_pts_meta++;
@@ -1356,11 +1248,10 @@ static void on_process(void *data) {
         }
         loge("frame conversion failed: %s", av_err2str(ret));
         pw_stream_queue_buffer(a->stream, b);
-        quit(a, 5);
+        quit(a, EXIT_STREAM_FAILED);
         return;
     }
-    // Make sure the GPU finished reading the compositor's buffer before it
-    // goes back to the compositor.
+    // vaSyncSurface ensures the GPU finished reading the PipeWire buffer before requeuing it to the compositor.
     if (a->backend == BACKEND_VAAPI && a->va_display) {
         VASurfaceID surface = (VASurfaceID)(uintptr_t)out->data[3];
         VADisplay dpy = a->va_display;
@@ -1393,16 +1284,13 @@ static void on_core_error(void *data, uint32_t id, int seq, int res, const char 
     (void)seq;
     struct app *a = data;
     loge("pipewire error id=%u: %s (%s)", id, message ? message : "", spa_strerror(res));
-    if (id == PW_ID_CORE) quit(a, a->stream_was_streaming ? 0 : 4);
+    if (id == PW_ID_CORE) quit(a, a->stream_was_streaming ? EXIT_OK : EXIT_PIPEWIRE_FAILED);
 }
 
 static const struct pw_core_events core_events = {
     PW_VERSION_CORE_EVENTS,
     .error = on_core_error,
 };
-
-// ---------------------------------------------------------------------------
-// Control channel
 
 static bool json_int(const char *line, const char *key, long *out) {
     char pat[64];
@@ -1436,7 +1324,7 @@ static bool json_kind(const char *line, const char *kind) {
 static void handle_control(struct app *a, const char *line) {
     if (json_kind(line, "stop") || !strcmp(line, "stop")) {
         logv(a, "stop requested");
-        quit(a, 0);
+        quit(a, EXIT_OK);
         return;
     }
     if (json_kind(line, "keyframe") || !strcmp(line, "keyframe")) {
@@ -1462,7 +1350,6 @@ static void handle_control(struct app *a, const char *line) {
         logv(a, "tune -> %d kbps %d fps max %dx%d", a->want_kbps, a->target_fps, a->want_max_w, a->want_max_h);
         return;
     }
-    // "cursor" and unknown kinds are ignored: the compositor draws the cursor.
 }
 
 static void on_stdin(void *data, int fd, uint32_t mask) {
@@ -1472,7 +1359,7 @@ static void on_stdin(void *data, int fd, uint32_t mask) {
         if (n < 0 && (errno == EINTR || errno == EAGAIN)) return;
         if (n <= 0) {
             logv(a, "control channel closed");
-            quit(a, 0);
+            quit(a, EXIT_OK);
             return;
         }
         a->ctl_len += (size_t)n;
@@ -1486,21 +1373,21 @@ static void on_stdin(void *data, int fd, uint32_t mask) {
             start = nl + 1;
         }
         size_t rest = a->ctl_len - (size_t)(start - a->ctl_buf);
-        if (rest == sizeof(a->ctl_buf) - 1) rest = 0;  // overlong line: drop
+        if (rest == sizeof(a->ctl_buf) - 1) rest = 0;
         memmove(a->ctl_buf, start, rest);
         a->ctl_len = rest;
         return;
     }
     if (mask & (SPA_IO_HUP | SPA_IO_ERR)) {
         logv(a, "control channel closed");
-        quit(a, 0);
+        quit(a, EXIT_OK);
     }
 }
 
 static void on_signal(void *data, int sig) {
     struct app *a = data;
     logv(a, "signal %d", sig);
-    quit(a, 0);
+    quit(a, EXIT_OK);
 }
 
 static void on_stats(void *data, uint64_t expirations) {
@@ -1519,9 +1406,6 @@ static void on_stats(void *data, uint64_t expirations) {
     a->st_in = a->st_conv = a->st_enc = a->st_repeat = a->st_keys = a->st_bytes = a->st_reinit = a->st_pts_meta = 0;
     a->st_lat_sum_us = a->st_lat_max_us = a->st_conv_sum_us = a->st_enc_sum_us = 0;
 }
-
-// ---------------------------------------------------------------------------
-// Main
 
 static void usage(void) {
     fprintf(stderr,
@@ -1641,13 +1525,13 @@ int main(int argc, char **argv) {
     struct options opt;
     if (!parse_args(argc, argv, &opt)) {
         usage();
-        return 2;
+        return EXIT_USAGE;
     }
     av_log_set_level(opt.verbose ? AV_LOG_WARNING : AV_LOG_ERROR);
     signal(SIGPIPE, SIG_IGN);
 
     if (opt.probe) {
-        // Library chatter must not corrupt the probe line.
+        // PipeWire can write to stdout during pw_init, so redirect stdout to stderr around init to preserve probe JSON.
         int saved = dup(STDOUT_FILENO);
         dup2(STDERR_FILENO, STDOUT_FILENO);
         pw_init(&argc, &argv);
@@ -1659,12 +1543,11 @@ int main(int argc, char **argv) {
         return rc;
     }
 
-    // Claim stdout for TAWF frames only; anything a library prints goes to stderr.
     struct app *a = calloc(1, sizeof(*a));
-    if (!a) return 5;
+    if (!a) return EXIT_STREAM_FAILED;
     a->opt = opt;
     a->out_fd = dup(STDOUT_FILENO);
-    if (a->out_fd < 0) return 5;
+    if (a->out_fd < 0) return EXIT_STREAM_FAILED;
     fcntl(a->out_fd, F_SETFD, FD_CLOEXEC);
     dup2(STDERR_FILENO, STDOUT_FILENO);
     a_opt_src_w = opt.src_w;
@@ -1691,15 +1574,14 @@ int main(int argc, char **argv) {
         a->va_display = ((AVVAAPIDeviceContext *)((AVHWDeviceContext *)a->va_dev->data)->hwctx)->display;
         logv(a, "VA-API %s (%s), %s", dev_path, va_vendor(a->va_dev), a->codec->name);
     } else {
-        // Fallback to NVIDIA NVENC when no VA-API encoder is available.
         const AVCodec *nv = avcodec_find_encoder_by_name(nvenc_codec_name(opt.codec));
         if (!nv || !nvenc_can_encode(nv)) {
             loge("no VA-API or NVENC device can open %s", codec_name(opt.codec));
-            return 3;
+            return EXIT_NO_ENCODER;
         }
         a->codec = nv;
         a->backend = BACKEND_NVENC;
-        a->n_mods = 0; // NVENC path ingests SHM buffers directly without VA-API DMA-BUF.
+        a->n_mods = 0;
         logv(a, "NVIDIA NVENC (%s)", a->codec->name);
     }
     a->pkt = av_packet_alloc();
@@ -1712,7 +1594,7 @@ int main(int argc, char **argv) {
     a->context = pw_context_new(loop, NULL, 0);
     if (!a->context) {
         loge("pw_context_new failed");
-        return 4;
+        return EXIT_PIPEWIRE_FAILED;
     }
     if (opt.pw_fd >= 0) {
         a->core = pw_context_connect_fd(a->context, fcntl(opt.pw_fd, F_DUPFD_CLOEXEC, 3), NULL, 0);
@@ -1722,13 +1604,11 @@ int main(int argc, char **argv) {
     }
     if (!a->core) {
         loge("PipeWire connect failed: %s", strerror(errno));
-        return 4;
+        return EXIT_PIPEWIRE_FAILED;
     }
     pw_core_add_listener(a->core, &a->core_listener, &core_events, a);
 
-    // Control arrives on stdin. Only pollable descriptors can join the loop:
-    // a regular file or /dev/null cannot be added to epoll, so run without
-    // control (until SIGINT/SIGTERM) instead.
+    // Regular files and /dev/null fail epoll registration in pw_loop_add_io, so only watch pollable stdin descriptors.
     struct stat st;
     if (fstat(STDIN_FILENO, &st) == 0 && (S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode) || isatty(STDIN_FILENO))) {
         a->stdin_src = pw_loop_add_io(loop, STDIN_FILENO, SPA_IO_IN | SPA_IO_HUP | SPA_IO_ERR, false, on_stdin, a);
@@ -1747,7 +1627,7 @@ int main(int argc, char **argv) {
                                                 PW_KEY_MEDIA_ROLE, "Screen", NULL));
     if (!a->stream) {
         loge("pw_stream_new failed");
-        return 4;
+        return EXIT_PIPEWIRE_FAILED;
     }
     pw_stream_add_listener(a->stream, &a->stream_listener, &stream_events, a);
     uint8_t buffer[8192];
@@ -1758,7 +1638,7 @@ int main(int argc, char **argv) {
                                 PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS, params, (uint32_t)n);
     if (ret < 0) {
         loge("pw_stream_connect: %s", spa_strerror(ret));
-        return 4;
+        return EXIT_PIPEWIRE_FAILED;
     }
     logv(a, "connecting to node %u (%s)", opt.node_id, opt.pw_fd >= 0 ? "portal remote" : "default daemon");
 

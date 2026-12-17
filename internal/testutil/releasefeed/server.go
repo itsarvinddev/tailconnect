@@ -1,5 +1,3 @@
-// Package releasefeed adds detached signatures to HTTP test fixtures. The key
-// is generated for each server and never trusted by production clients.
 package releasefeed
 
 import (

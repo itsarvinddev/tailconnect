@@ -71,13 +71,11 @@ func TestUpdateProtectsConnectedBrowserToBrowserSession(t *testing.T) {
 		t.Fatal("update interrupted connected B2B host")
 	}
 	delete(s.b2b.rooms, "active")
-	// An abandoned create request with no live browsers must not block updates for four hours.
 	s.b2b.rooms["abandoned"] = &b2bRoom{ExpiresAt: time.Now().Add(time.Hour)}
 	seq1, ok := s.beginUpdateShutdown()
 	if !ok {
 		t.Fatal("abandoned B2B invitation blocked updates")
 	}
-	// Cancel and start a second shutdown generation; stale seq1 must not cancel seq2.
 	if err := s.CancelPendingUpdate(); err != nil {
 		t.Fatal(err)
 	}

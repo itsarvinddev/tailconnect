@@ -1,65 +1,31 @@
-/**
- * Per-stage latency of the shared screen, from capture on the host to the
- * moment the viewer's browser expects the frame on its display.
- *
- * Two sides time the same frame and neither guesses for the other:
- *
- * - The host answers a `latency_request` with, for every frame it sent this
- *   viewer, how long the encoder took (when the capture backend reports it)
- *   and how long the host held the frame before the last packet left.
- * - The browser reports, for every frame it presents, when the last packet
- *   arrived, how long decoding took and when the frame reaches the display.
- *
- * Both name a frame by its RTP timestamp, so the two records are joined
- * exactly. Only the network stage compares the two clocks. Each exchange
- * doubles as a clock measurement, and the exchange with the shortest round
- * trip bounds the error at half that round trip.
- *
- * Not covered: the delay between the host compositor drawing a frame and the
- * capture API delivering it, and the viewer panel's own response time. Those
- * need a camera pointed at both screens.
- */
-
 import type { LatencyProbe } from '@tailassist/protocol';
 
-/** One frame as the host sent it. Times are milliseconds. */
 export interface HostFrame {
   rtp: number;
-  /** When the encoded frame reached the host process, on the host's clock. */
   readHostMs: number;
-  /** From there until the last packet was handed to the transport. */
   sendMs: number;
-  /** Capture to encoder output. null when the capture backend cannot tell. */
   encodeMs: number | null;
   bytes: number;
   key: boolean;
 }
 
-/** One frame as the browser presented it, on the `performance.now()` clock. */
 export interface ViewerFrame {
   rtp: number;
-  /** When the last packet of the frame arrived. */
   receiveMs: number;
-  /** When the frame was handed to the compositor. */
   presentMs: number;
-  /** When the browser expects the frame to be visible. */
   displayMs: number;
-  /** Decoder time. null when the browser does not report it. */
   decodeMs: number | null;
 }
 
-/** The stages of one joined frame, in milliseconds. */
 export interface StageSample {
   atMs: number;
   key: boolean;
   encode: number | null;
   host: number;
   network: number;
-  /** Jitter buffer and render queue. Includes decoding when `decode` is null. */
   buffer: number;
   decode: number | null;
   display: number;
-  /** Every stage above. Starts at encoder output when `encode` is null. */
   total: number;
 }
 
@@ -71,18 +37,13 @@ export interface StageStat {
 export type StageName = 'encode' | 'host' | 'network' | 'buffer' | 'decode' | 'display' | 'total';
 
 export interface LatencySummary {
-  /** Frames timed on both sides within the window. */
   frames: number;
   windowMs: number;
   stages: Record<StageName, StageStat | null>;
-  /** Half the round trip of the best clock exchange: the error bound on `network`. */
   clockUncertaintyMs: number | null;
-  /** `relayed`: another participant's browser is the source, so the host has no timings. */
   source: 'native' | 'relayed' | 'unknown';
-  /** False when this browser does not report per-frame timing. */
   viewerTimings: boolean;
   keyframes: number;
-  /** Median total for keyframes alone, to compare with the overall median. */
   keyframeTotalMs: number | null;
 }
 
@@ -106,11 +67,6 @@ interface ClockSample {
   atMs: number;
 }
 
-/**
- * Estimates `host clock − viewer clock` from request/reply pairs. A reply that
- * waited behind other traffic has a long round trip and a poor midpoint, so
- * the shortest recent round trip wins.
- */
 export class ClockSync {
   private samples: ClockSample[] = [];
 
@@ -136,7 +92,6 @@ export class ClockSync {
   }
 }
 
-/** Reads the host's frames out of a reply. A malformed reply yields none. */
 export function hostFramesFromProbe(probe: LatencyProbe): HostFrame[] {
   const { rtp, age_us: age, send_us: send, encode_us: encode, bytes, key, host_ms: hostMs } = probe;
   if (!finite(hostMs) || !Array.isArray(rtp) || !Array.isArray(age) || !Array.isArray(send)) {
@@ -161,22 +116,20 @@ export function hostFramesFromProbe(probe: LatencyProbe): HostFrame[] {
   return out;
 }
 
-/** The subset of `VideoFrameCallbackMetadata` this measurement reads. */
 export interface FrameMetadata {
   presentationTime?: number;
   expectedDisplayTime?: number;
   receiveTime?: number;
   rtpTimestamp?: number;
-  /** Seconds, unlike every other field. */
   processingDuration?: number;
 }
 
-/** null when the browser left out the fields that identify and time a WebRTC frame. */
 export function viewerFrameFromMetadata(metadata: FrameMetadata): ViewerFrame | null {
   const { rtpTimestamp, receiveTime, presentationTime, expectedDisplayTime } = metadata;
   if (!finite(rtpTimestamp) || !finite(receiveTime) || !finite(presentationTime)) return null;
   if (presentationTime < receiveTime) return null;
-  const decodeS = metadata.processingDuration;
+  // W3C requestVideoFrameCallback reports processingDuration in seconds, while presentationTime and receiveTime are in milliseconds.
+  const decodeSeconds = metadata.processingDuration;
   return {
     rtp: rtpTimestamp >>> 0,
     receiveMs: receiveTime,
@@ -185,17 +138,15 @@ export function viewerFrameFromMetadata(metadata: FrameMetadata): ViewerFrame | 
       finite(expectedDisplayTime) && expectedDisplayTime >= presentationTime
         ? expectedDisplayTime
         : presentationTime,
-    decodeMs: finite(decodeS) && decodeS >= 0 ? decodeS * 1000 : null,
+    decodeMs: finite(decodeSeconds) && decodeSeconds >= 0 ? decodeSeconds * 1000 : null,
   };
 }
 
-/** Splits one frame into stages. `offsetMs` is host clock minus viewer clock. */
 export function joinFrame(host: HostFrame, viewer: ViewerFrame, offsetMs: number): StageSample {
   const sentViewerMs = host.readHostMs + host.sendMs - offsetMs;
   const hostMs = stage(host.sendMs);
   const network = stage(viewer.receiveMs - sentViewerMs);
   const waited = stage(viewer.presentMs - viewer.receiveMs);
-  // A decoder cannot take longer than the frame spent in the browser.
   const decode = viewer.decodeMs === null ? null : Math.min(stage(viewer.decodeMs), waited);
   const buffer = waited - (decode ?? 0);
   const display = stage(viewer.displayMs - viewer.presentMs);
@@ -213,7 +164,6 @@ export function joinFrame(host: HostFrame, viewer: ViewerFrame, offsetMs: number
   };
 }
 
-/** Nearest-rank percentile. `values` need not be sorted. */
 export function percentile(values: number[], p: number): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
@@ -235,19 +185,16 @@ function trimMap<V>(map: Map<number, V>): void {
   }
 }
 
-/** Collects both sides' frames and summarizes the stages over a short window. */
 export class LatencyTracker {
   readonly clock = new ClockSync();
   private readonly host = new Map<number, HostFrame>();
   private readonly viewer = new Map<number, ViewerFrame>();
   private samples: StageSample[] = [];
-  /** Host-only stages of every frame sent, for a browser that cannot time its side. */
   private hostOnly: { atMs: number; encode: number | null; host: number }[] = [];
   private source: LatencySummary['source'] = 'unknown';
   private sawViewerFrame = false;
   private nextSeq = 0;
 
-  /** The sequence to send as `after` on the next request. */
   get next(): number {
     return this.nextSeq;
   }
@@ -311,7 +258,6 @@ export class LatencyTracker {
       frames: joined.length,
       windowMs: WINDOW_MS,
       stages: {
-        // The host stages do not depend on the browser, so every sent frame counts.
         encode: stat(this.hostOnly.map((s) => s.encode).filter(finite)),
         host: stat(this.hostOnly.map((s) => s.host)),
         network: pick('network'),
@@ -335,10 +281,6 @@ interface FrameCallbackSource {
   cancelVideoFrameCallback?: (handle: number) => void;
 }
 
-/**
- * Reports every frame the element presents. Returns a stop function, or null
- * when the browser has no per-frame callback.
- */
 export function startFrameSampler(
   video: FrameCallbackSource,
   onFrame: (frame: ViewerFrame) => void,
@@ -366,7 +308,6 @@ function ms(value: StageStat | null): string {
   return value ? `${value.p50.toFixed(1)}/${value.p95.toFixed(1)}` : 'n/a';
 }
 
-/** Plain-text lines for the diagnostics report. Contains timings only. */
 export function latencyReportLines(summary: LatencySummary | null): string[] {
   if (!summary) return [];
   const s = summary.stages;

@@ -1,6 +1,5 @@
 ; TailConnect NSIS Installer (Per-User, Zero-UAC, GPL-3.0-only)
 !define APP_NAME "TailConnect"
-; Existing installs, the protected service and updater share these paths.
 !define APP_DIR "TailAssist"
 !define APP_ID "dev.itsarvind.tailassist"
 !ifndef APP_VERSION
@@ -26,8 +25,7 @@ RequestExecutionLevel user
 Icon "${STAGE_DIR}\tailassist.ico"
 UninstallIcon "${STAGE_DIR}\tailassist.ico"
 
-; NSIS creates the uninstaller before embedding it in Setup. Require the
-; signing and verification subprocess to succeed before it can be embedded.
+; NSIS !uninstfinalize runs after uninstaller generation so it can be signed and verified before embedding in Setup.
 !ifdef TAILCONNECT_SIGN_SCRIPT
   !uninstfinalize 'powershell.exe -NoProfile -NonInteractive -File "${TAILCONNECT_SIGN_SCRIPT}" -Uninstaller "%1"' = 0
 !endif
@@ -37,8 +35,6 @@ Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
 
-; Start Menu folders can contain user files. Only remove links pointing at our
-; own executable in this installation. Ignore unreadable or repointed links.
 !macro RemoveOwnedShortcut LINK EXE
   ${If} ${FileExists} "${LINK}"
     !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
@@ -101,10 +97,6 @@ Section "Install"
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "NoRepair" 1
 SectionEnd
 
-; Remote unlock is a machine-wide LocalSystem service, set up separately with
-; administrator approval, that can also change the Ctrl+Alt+Del policy
-; (SoftwareSASGeneration). Its own script removes it and puts the policy back;
-; the script asks Windows for that approval. Runs before the script is deleted.
 Function un.RemoveRemoteUnlock
   StrCpy $R0 ""
   ClearErrors
@@ -120,7 +112,6 @@ Function un.RemoveRemoteUnlock
   ${If} $R0 == ""
     Return
   ${EndIf}
-  ; Prefer the administrator-protected copy that set the service up.
   StrCpy $R2 "$PROGRAMFILES64\${APP_DIR}\Install-RemoteUnlock.ps1"
   ${IfNot} ${FileExists} $R2
     StrCpy $R2 "$INSTDIR\Install-RemoteUnlock.ps1"
@@ -129,7 +120,7 @@ Function un.RemoveRemoteUnlock
     StrCpy $R3 "missing script"
   ${Else}
     DetailPrint "Removing remote unlock (needs administrator approval)..."
-    ; 64-bit PowerShell, so the policy is written outside the 32-bit registry view.
+    ; Disable Windows WOW64 32-bit filesystem redirection so 64-bit PowerShell updates the 64-bit registry view.
     ${DisableX64FSRedirection}
     nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$R2" -Uninstall'
     Pop $R3

@@ -11,16 +11,12 @@ import (
 )
 
 const (
-	// VirtualDisplaysFileName holds the virtual displays to re-create when the
-	// engine starts, under the engine data directory.
 	VirtualDisplaysFileName = "virtual-displays.json"
 
 	maxPersistedVirtualDisplays = 4
 	restoreCreateTimeout        = 15 * time.Second
 )
 
-// VirtualSpec is what is needed to bring a virtual display back after the
-// process that owned it exited.
 type VirtualSpec struct {
 	Width     int     `json:"width"`
 	Height    int     `json:"height"`
@@ -41,16 +37,12 @@ func (s VirtualSpec) mode() Mode {
 	return Mode{Width: s.Width, Height: s.Height, Scale: scale, RefreshHz: s.RefreshHz}
 }
 
-// restorableBackend is implemented by backends whose virtual displays vanish
-// when the engine exits, so they must be re-created on the next start.
 type restorableBackend interface {
 	ownedVirtualIDs() []string
 }
 
 type transientKey struct{}
 
-// Transient marks a Create call whose display must not be re-created after a
-// restart, such as a short-lived recovery display.
 func Transient(ctx context.Context) context.Context {
 	return context.WithValue(ctx, transientKey{}, true)
 }
@@ -60,8 +52,6 @@ func isTransient(ctx context.Context) bool {
 	return v
 }
 
-// virtualSpecEntry binds a persisted spec to the live display created from it.
-// An empty displayID means the spec has not been re-created yet.
 type virtualSpecEntry struct {
 	spec      VirtualSpec
 	displayID string
@@ -77,8 +67,6 @@ type virtualSpecFile struct {
 	Displays []VirtualSpec `json:"displays"`
 }
 
-// loadVirtualSpecStore reads the persisted specs. A missing or corrupt file,
-// or a spec that no longer validates, is treated as absent.
 func loadVirtualSpecStore(path string) *virtualSpecStore {
 	store := &virtualSpecStore{path: path}
 	raw, err := os.ReadFile(path)
@@ -122,8 +110,6 @@ func (s *virtualSpecStore) drop(target *virtualSpecEntry) {
 	s.entries = slices.DeleteFunc(s.entries, func(e *virtualSpecEntry) bool { return e == target })
 }
 
-// dropVanished forgets specs whose display disappeared without the user
-// removing it (its helper exited), so they are not resurrected later.
 func (s *virtualSpecStore) dropVanished(live []string) bool {
 	before := len(s.entries)
 	s.entries = slices.DeleteFunc(s.entries, func(e *virtualSpecEntry) bool {
@@ -161,92 +147,88 @@ func (s *virtualSpecStore) save() error {
 	return os.Rename(tmp.Name(), s.path)
 }
 
-// RestoreVirtualDisplays re-creates the virtual displays persisted under
-// dataDir and keeps that list current from then on. It does nothing on
-// platforms whose virtual displays outlive the engine. On GNOME the specs
-// come back as displays that start when shared. Each spec is tried
-// once: one that fails is logged and dropped. Run it off the start-up path.
 func (m *Manager) RestoreVirtualDisplays(ctx context.Context, dataDir string) {
 	if m == nil || dataDir == "" {
 		return
 	}
-	m.mu.Lock()
-	if _, ok := m.backend.(restorableBackend); !ok || m.closed || m.specs != nil {
-		m.mu.Unlock()
+	var (
+		shouldRestore bool
+		pending       []*virtualSpecEntry
+	)
+	m.withState(func(st *managerState) {
+		if _, ok := st.backend.(restorableBackend); !ok || st.closed || st.specs != nil {
+			return
+		}
+		if gate, ok := st.backend.(interface{ canRestoreVirtual() bool }); ok && !gate.canRestoreVirtual() {
+			return
+		}
+		store := loadVirtualSpecStore(filepath.Join(dataDir, VirtualDisplaysFileName))
+		st.specs = store
+		pending = slices.Clone(store.entries)
+		shouldRestore = true
+	})
+	if !shouldRestore {
 		return
 	}
-	// A desktop that cannot create displays keeps the saved list untouched
-	// for a later session on one that can.
-	if gate, ok := m.backend.(interface{ canRestoreVirtual() bool }); ok && !gate.canRestoreVirtual() {
-		m.mu.Unlock()
-		return
-	}
-	store := loadVirtualSpecStore(filepath.Join(dataDir, VirtualDisplaysFileName))
-	m.specs = store
-	pending := slices.Clone(store.entries)
-	m.mu.Unlock()
 
 	for _, entry := range pending {
 		m.restoreOne(ctx, entry)
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	_ = m.specs.save()
+	m.withState(func(st *managerState) {
+		_ = st.specs.save()
+	})
 }
 
 func (m *Manager) restoreOne(ctx context.Context, entry *virtualSpecEntry) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed || ctx.Err() != nil {
-		return
-	}
-	createCtx, cancel := context.WithTimeout(ctx, restoreCreateTimeout)
-	defer cancel()
-	d, err := m.backend.create(createCtx, entry.spec.mode())
-	if err != nil {
-		slog.Warn("virtual display could not be restored and was forgotten",
-			"width", entry.spec.Width, "height", entry.spec.Height,
-			"hidpi", entry.spec.HiDPI, "refresh_hz", entry.spec.RefreshHz, "error", err)
-		m.specs.drop(entry)
-		return
-	}
-	entry.displayID = d.ID
+	m.withState(func(st *managerState) {
+		if st.closed || ctx.Err() != nil {
+			return
+		}
+		createCtx, cancel := context.WithTimeout(ctx, restoreCreateTimeout)
+		defer cancel()
+		d, err := st.backend.create(createCtx, entry.spec.mode())
+		if err != nil {
+			slog.Warn("virtual display could not be restored and was forgotten",
+				"width", entry.spec.Width, "height", entry.spec.Height,
+				"hidpi", entry.spec.HiDPI, "refresh_hz", entry.spec.RefreshHz, "error", err)
+			st.specs.drop(entry)
+			return
+		}
+		entry.displayID = d.ID
+	})
 }
 
-// rememberCreated records a display the user created. Callers hold m.mu.
-func (m *Manager) rememberCreated(ctx context.Context, d Display, mode Mode) {
-	if m.specs == nil || isTransient(ctx) || d.ID == "" {
+func (st *managerState) rememberCreated(ctx context.Context, d Display, mode Mode) {
+	if st.specs == nil || isTransient(ctx) || d.ID == "" {
 		return
 	}
-	if owner, ok := m.backend.(restorableBackend); ok {
-		m.specs.dropVanished(owner.ownedVirtualIDs())
+	if owner, ok := st.backend.(restorableBackend); ok {
+		st.specs.dropVanished(owner.ownedVirtualIDs())
 	}
-	if len(m.specs.entries) >= maxPersistedVirtualDisplays {
+	if len(st.specs.entries) >= maxPersistedVirtualDisplays {
 		return
 	}
-	m.specs.entries = append(m.specs.entries, &virtualSpecEntry{spec: specFromMode(mode, d.Name), displayID: d.ID})
-	_ = m.specs.save()
+	st.specs.entries = append(st.specs.entries, &virtualSpecEntry{spec: specFromMode(mode, d.Name), displayID: d.ID})
+	_ = st.specs.save()
 }
 
-// forgetRemoved drops the spec of a display the user removed. Callers hold m.mu.
-func (m *Manager) forgetRemoved(id string) {
-	if m.specs == nil {
+func (st *managerState) forgetRemoved(id string) {
+	if st.specs == nil {
 		return
 	}
-	if entry := m.specs.find(id); entry != nil {
-		m.specs.drop(entry)
-		_ = m.specs.save()
+	if entry := st.specs.find(id); entry != nil {
+		st.specs.drop(entry)
+		_ = st.specs.save()
 	}
 }
 
-// rememberMode keeps a persisted spec in step with a mode change. Callers hold m.mu.
-func (m *Manager) rememberMode(id string, mode Mode) {
-	if m.specs == nil {
+func (st *managerState) rememberMode(id string, mode Mode) {
+	if st.specs == nil {
 		return
 	}
-	if entry := m.specs.find(id); entry != nil {
+	if entry := st.specs.find(id); entry != nil {
 		entry.spec = specFromMode(mode, entry.spec.Name)
-		_ = m.specs.save()
+		_ = st.specs.save()
 	}
 }

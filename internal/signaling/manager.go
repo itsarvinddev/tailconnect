@@ -1,6 +1,3 @@
-// Package signaling implements TailConnect's room lifecycle, cryptographic room
-// tokens, 6-digit PIN verification, and the Host Approval Gate state machine
-// along with HTTP/WS signaling endpoints.
 package signaling
 
 import (
@@ -33,7 +30,6 @@ const (
 	pinLockoutWindow     = 5 * time.Minute
 )
 
-// ManagerConfig configures the in-memory signaling room manager.
 type ManagerConfig struct {
 	HostName   string
 	DefaultTTL time.Duration
@@ -48,7 +44,6 @@ type roomRecord struct {
 	pinLockedUntil time.Time
 }
 
-// RoomCloseSummary captures anonymized session metrics at room close time.
 type RoomCloseSummary struct {
 	AlreadyClosed bool
 	Mode          protocol.RoomMode
@@ -56,17 +51,17 @@ type RoomCloseSummary struct {
 	Duration      time.Duration
 }
 
-// Manager maintains active rooms and enforces the Host Approval Gate.
+type inputGuardMutation func(participantID string)
+
 type Manager struct {
 	mu         sync.RWMutex
 	hostName   string
 	defaultTTL time.Duration
 	now        func() time.Time
 	rooms      map[string]*roomRecord
-	open       map[string]*roomRecord // omits closed history from periodic scans
+	open       map[string]*roomRecord
 }
 
-// NewManager constructs a ready-to-use signaling Manager.
 func NewManager(cfg ManagerConfig) *Manager {
 	if cfg.HostName == "" {
 		cfg.HostName = "tailassist"
@@ -86,7 +81,6 @@ func NewManager(cfg ManagerConfig) *Manager {
 	}
 }
 
-// CreateRoom provisions a new room with a random 128-bit token and 6-digit PIN.
 func (m *Manager) CreateRoom(req protocol.CreateRoomRequest) (protocol.Room, error) {
 	if err := req.Validate(); err != nil {
 		return protocol.Room{}, err
@@ -169,7 +163,6 @@ func (m *Manager) CreateRoom(req protocol.CreateRoomRequest) (protocol.Room, err
 	return snap, nil
 }
 
-// ListRooms returns all active (non-closed, non-expired) rooms ordered newest first.
 func (m *Manager) ListRooms() []protocol.Room {
 	m.mu.RLock()
 	now := m.now()
@@ -187,7 +180,6 @@ func (m *Manager) ListRooms() []protocol.Room {
 	return out
 }
 
-// ActiveRoomCount returns the count of active rooms.
 func (m *Manager) ActiveRoomCount() int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -201,7 +193,6 @@ func (m *Manager) ActiveRoomCount() int {
 	return n
 }
 
-// activeRoomIDs skips roster construction for background work.
 func (m *Manager) activeRoomIDs() []string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -228,8 +219,6 @@ func (m *Manager) expiredRoomIDs() []string {
 	return expired
 }
 
-// SetRoomRequirePIN toggles whether new participants must enter the 6-digit
-// join code (PIN) when joining roomID.
 func (m *Manager) SetRoomRequirePIN(roomID string, requirePIN bool) (protocol.Room, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -246,7 +235,6 @@ func (m *Manager) SetRoomRequirePIN(roomID string, requirePIN bool) (protocol.Ro
 	return m.snapshotLocked(rec), nil
 }
 
-// GetRoom returns the current snapshot of a room by ID.
 func (m *Manager) GetRoom(roomID string) (protocol.Room, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -258,9 +246,6 @@ func (m *Manager) GetRoom(roomID string) (protocol.Room, error) {
 	return m.snapshotLocked(rec), nil
 }
 
-// lookupRoomMember copies open-room metadata (no roster or counts) and one
-// member under the same lock. A missing member has an empty ID so callers can
-// authenticate the room token before revealing whether the member exists.
 func (m *Manager) lookupRoomMember(roomID, participantID string) (protocol.Room, protocol.Participant, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -285,8 +270,6 @@ func (m *Manager) isApproved(roomID, peerID string) bool {
 	return p != nil && p.ApprovalState == protocol.ApprovalApproved
 }
 
-// approvedGrants returns only approved actor IDs and their host input grants.
-// Absence and a view-only grant are distinct.
 func (m *Manager) approvedGrants(roomID string) map[string]bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -303,10 +286,6 @@ func (m *Manager) approvedGrants(roomID string) map[string]bool {
 	return grants
 }
 
-// FindRoomByPIN finds the newest active (non-closed, non-expired) room matching
-// the provided 6-digit PIN using constant-time comparison. DirectRemote rooms
-// and rooms that do not require a PIN are never discoverable by PIN; when
-// funnelOnly is true, only guest_funnel rooms match.
 func (m *Manager) FindRoomByPIN(pin string, funnelOnly bool) (protocol.Room, error) {
 	cleanPIN := strings.TrimSpace(pin)
 	if len(cleanPIN) != 6 {
@@ -336,8 +315,6 @@ func (m *Manager) FindRoomByPIN(pin string, funnelOnly bool) (protocol.Room, err
 	return m.snapshotLocked(matched), nil
 }
 
-// SetRoomMode updates the room's mode (e.g. upgrading private_tailnet to
-// guest_funnel when the host explicitly enables Public Funnel for that room).
 func (m *Manager) SetRoomMode(roomID string, mode protocol.RoomMode) (protocol.Room, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -352,14 +329,11 @@ func (m *Manager) SetRoomMode(roomID string, mode protocol.RoomMode) (protocol.R
 	return m.snapshotLocked(rec), nil
 }
 
-// CloseRoom terminates a room and revokes all non-host participants.
 func (m *Manager) CloseRoom(roomID string) (protocol.Room, error) {
 	room, _, err := m.CloseRoomWithSummary(roomID)
 	return room, err
 }
 
-// CloseRoomWithSummary terminates a room and returns anonymized session summary
-// metrics captured atomically under the manager lock.
 func (m *Manager) CloseRoomWithSummary(roomID string) (protocol.Room, RoomCloseSummary, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -372,8 +346,6 @@ func (m *Manager) CloseRoomWithSummary(roomID string) (protocol.Room, RoomCloseS
 	return room, summary, nil
 }
 
-// A direct room can be shared by several own-device sessions. Check and
-// close under the RequestJoin lock, counting a join still awaiting approval.
 func (m *Manager) closeDirectRoomIfEmpty(roomID string) (protocol.Room, RoomCloseSummary, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -413,8 +385,6 @@ func (m *Manager) closeRoomLocked(rec *roomRecord) (protocol.Room, RoomCloseSumm
 	return m.snapshotLocked(rec), summary
 }
 
-// RequestJoin validates the room token and 6-digit PIN and enters a participant
-// into the Host Approval Gate (pending_approval).
 func (m *Manager) RequestJoin(roomID string, req protocol.JoinRoomRequest, tailnetLogin string) (protocol.Participant, error) {
 	if err := req.Validate(); err != nil {
 		return protocol.Participant{}, err
@@ -485,7 +455,7 @@ func (m *Manager) RequestJoin(roomID string, req protocol.JoinRoomRequest, tailn
 		Role:          role,
 		ApprovalState: protocol.ApprovalPending,
 		TailnetLogin:  tailnetLogin,
-		InputGranted:  false, // View-only by default
+		InputGranted:  false,
 		JoinedAt:      now,
 		UpdatedAt:     now,
 	}
@@ -493,14 +463,11 @@ func (m *Manager) RequestJoin(roomID string, req protocol.JoinRoomRequest, tailn
 	return *p, nil
 }
 
-// ApproveParticipant transitions a participant to approved in the Host Approval Gate.
 func (m *Manager) ApproveParticipant(roomID string, req protocol.ApproveParticipantRequest) (protocol.Participant, error) {
 	return m.approveParticipant(roomID, req, nil)
 }
 
-// Apply guard mutations under the roster lock. The callback may only
-// update in-memory permissions, never do IPC or reenter the manager.
-func (m *Manager) approveParticipant(roomID string, req protocol.ApproveParticipantRequest, apply func(string)) (protocol.Participant, error) {
+func (m *Manager) approveParticipant(roomID string, req protocol.ApproveParticipantRequest, mutateGuard inputGuardMutation) (protocol.Participant, error) {
 	if err := req.Validate(); err != nil {
 		return protocol.Participant{}, err
 	}
@@ -516,8 +483,8 @@ func (m *Manager) approveParticipant(roomID string, req protocol.ApproveParticip
 	}
 	p.ApprovalState = protocol.ApprovalApproved
 	p.InputGranted = req.GrantInput
-	if apply != nil {
-		apply(p.ID)
+	if mutateGuard != nil {
+		mutateGuard(p.ID)
 	}
 	p.UpdatedAt = m.now()
 	approved := 0
@@ -532,15 +499,12 @@ func (m *Manager) approveParticipant(roomID string, req protocol.ApproveParticip
 	return *p, nil
 }
 
-// RevokeParticipant denies or kicks a participant and immediately revokes input.
 func (m *Manager) RevokeParticipant(roomID string, req protocol.RevokeParticipantRequest) (protocol.Participant, error) {
 	p, _, err := m.revokeParticipant(roomID, req, nil)
 	return p, err
 }
 
-// Observe prior membership atomically so a denied join never generates
-// a room-wide departure notification.
-func (m *Manager) revokeParticipant(roomID string, req protocol.RevokeParticipantRequest, apply func(string)) (protocol.Participant, bool, error) {
+func (m *Manager) revokeParticipant(roomID string, req protocol.RevokeParticipantRequest, mutateGuard inputGuardMutation) (protocol.Participant, bool, error) {
 	if err := req.Validate(); err != nil {
 		return protocol.Participant{}, false, err
 	}
@@ -559,20 +523,18 @@ func (m *Manager) revokeParticipant(roomID string, req protocol.RevokeParticipan
 	wasApproved := p.ApprovalState == protocol.ApprovalApproved
 	p.ApprovalState = protocol.ApprovalRevoked
 	p.InputGranted = false
-	if apply != nil {
-		apply(p.ID)
+	if mutateGuard != nil {
+		mutateGuard(p.ID)
 	}
 	p.UpdatedAt = m.now()
 	return *p, wasApproved, nil
 }
 
-// SetParticipantInputGrant updates an approved participant's remote input control
-// permission live without disconnecting their session.
 func (m *Manager) SetParticipantInputGrant(roomID, participantID string, grant bool) (protocol.Participant, error) {
 	return m.setParticipantInputGrant(roomID, participantID, grant, nil)
 }
 
-func (m *Manager) setParticipantInputGrant(roomID, participantID string, grant bool, apply func(string)) (protocol.Participant, error) {
+func (m *Manager) setParticipantInputGrant(roomID, participantID string, grant bool, mutateGuard inputGuardMutation) (protocol.Participant, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -588,15 +550,13 @@ func (m *Manager) setParticipantInputGrant(roomID, participantID string, grant b
 		return protocol.Participant{}, errors.New("cannot grant input to unapproved participant")
 	}
 	p.InputGranted = grant
-	if apply != nil {
-		apply(p.ID)
+	if mutateGuard != nil {
+		mutateGuard(p.ID)
 	}
 	p.UpdatedAt = m.now()
 	return *p, nil
 }
 
-// LeaveParticipant removes a departed non-host participant from roomID so active
-// member lists, Meet avatar grids, and counts update immediately.
 func (m *Manager) LeaveParticipant(roomID, participantID string) (protocol.Participant, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -614,8 +574,6 @@ func (m *Manager) LeaveParticipant(roomID, participantID string) (protocol.Parti
 	return cp, true
 }
 
-// RevokeAllInputGrants clears remote input control for all non-host participants
-// across every room and returns how many active grants were cleared.
 func (m *Manager) RevokeAllInputGrants() int {
 	return m.revokeAllInputGrants(nil)
 }

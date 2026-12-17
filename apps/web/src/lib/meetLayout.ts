@@ -16,20 +16,12 @@ export interface SpotlightResolution {
   strip: MeetStageParticipant[];
 }
 
-/**
- * Returns optimal column count for a 1–6 participant Mini-SFU Meet gallery.
- */
 export function computeGalleryGridCols(count: number): 1 | 2 | 3 {
   if (count <= 1) return 1;
   if (count <= 4) return 2;
   return 3;
 }
 
-/**
- * Selects the primary Spotlight participant and secondary filmstrip order.
- * Priority: explicit user pin -> active remote speaker -> remote peer with video
- * -> first remote peer -> self.
- */
 export function resolveSpotlight(
   participants: readonly MeetStageParticipant[],
   pinnedId: string | null,

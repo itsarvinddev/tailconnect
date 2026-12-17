@@ -2,7 +2,6 @@ package signaling
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
 	"io"
 	"net/http"
@@ -14,9 +13,6 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
-// privacySafetyInjector wraps the host OS injector so PanicRevoke and idle
-// injector teardown (when the last remote controller disconnects or loses
-// control) ALWAYS restore the local host screen by disabling Privacy Screen.
 type privacySafetyInjector struct {
 	base           input.Injector
 	server         *Server
@@ -93,11 +89,6 @@ func hasPrivacyRoomAuthParams(r *http.Request) bool {
 		strings.TrimSpace(r.Header.Get("X-Participant-Session")) != ""
 }
 
-// authorizePrivacyScreen permits ONLY:
-//  1. Local host administrators (loopback + loopback Host + same-origin + JSON on POST), OR
-//  2. Authenticated room participants who currently hold active host input control.
-//
-// Cross-origin/cross-site POSTs are always rejected regardless of credentials.
 func (s *Server) authorizePrivacyScreen(w http.ResponseWriter, r *http.Request) (roomID, actor string, ok bool) {
 	if isStateChangingMethod(r.Method) {
 		if !rejectCrossOriginStateChange(w, r) {
@@ -155,20 +146,12 @@ func (s *Server) authorizePrivacyScreen(w http.ResponseWriter, r *http.Request) 
 		return room.ID, "host@loopback", true
 	}
 
-	// Enforce participant session credential strictly when issued (never bypass on loopback).
 	s.participantSessionMu.RLock()
 	entry, issued := s.participantSessions[participantSessionKey(room.ID, participant.ID)]
 	s.participantSessionMu.RUnlock()
-	if issued {
-		sessToken := strings.TrimSpace(r.URL.Query().Get("session_token"))
-		if sessToken == "" {
-			sessToken = strings.TrimSpace(r.Header.Get("X-Participant-Session"))
-		}
-		digest := sha256.Sum256([]byte(sessToken))
-		if len(sessToken) != 43 || !time.Now().Before(entry.expiresAt) || subtle.ConstantTimeCompare(digest[:], entry.digest[:]) != 1 {
-			writeError(w, http.StatusForbidden, "invalid_session_token", "the participant session credential is required")
-			return "", "", false
-		}
+	if issued && !entry.matches(extractParticipantSessionToken(r), time.Now()) {
+		writeError(w, http.StatusForbidden, "invalid_session_token", "the participant session credential is required")
+		return "", "", false
 	}
 
 	if !participant.InputGranted || !s.inputGuard.CanInject(participant.ID) {

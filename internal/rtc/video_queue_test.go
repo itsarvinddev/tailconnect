@@ -224,8 +224,6 @@ func TestRelayQueueGrowsInOrderAndRetiresWhenIdle(t *testing.T) {
 		}
 		push(0)
 		synctest.Wait()
-		// The writer owns the first slot. Growing this ring must preserve
-		// the order of a wrapped queue and the in-flight packet.
 		worker := q.idle
 		if worker == nil || len(q.packets) != initialRelayPackets || q.pending != nil {
 			t.Fatal("relay did not start with the small packet ring")
@@ -312,8 +310,8 @@ func TestNativeQueueSkipsGapsAndCancelsKeyRetry(t *testing.T) {
 		q.push(nativeTestFrame(1, true, 1))
 		synctest.Wait()
 		q.push(nativeTestFrame(2, true, maxVideoQueueBytes-1))
-		q.push(nativeTestFrame(3, false, 2)) // Does not fit with the key.
-		q.push(nativeTestFrame(4, false, 1)) // Fits, but depends on frame 3.
+		q.push(nativeTestFrame(3, false, 2))
+		q.push(nativeTestFrame(4, false, 1))
 		synctest.Wait()
 		if !q.needKey || q.size != 1 || q.overflows != 1 || requests.Load() != 1 {
 			t.Fatal("failed to retain the key or suppress dependent frames")

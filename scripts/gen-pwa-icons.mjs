@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-/**
- * Generate the PWA and website icons. A custom output directory writes the
- * entire suite there without touching either application.
- * Usage: node scripts/gen-pwa-icons.mjs [outDir]
- */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { renderPng, renderSvg } from './gen-desktop-icons.mjs';

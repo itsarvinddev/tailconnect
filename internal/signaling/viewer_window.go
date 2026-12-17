@@ -17,8 +17,6 @@ import (
 	"unicode"
 )
 
-// ErrViewerWindowUnsupported is returned by a ServerConfig.OpenViewerWindow
-// hook when this machine has no way to open a separate viewer window.
 var ErrViewerWindowUnsupported = errors.New("viewer window is not supported on this desktop")
 
 const (
@@ -37,27 +35,15 @@ type viewerTicket struct {
 	expires time.Time
 }
 
-// viewerTicketEntry is what a ticket opens: a tailnet peer (Target) for
-// Remote Access, one of this machine's own meeting rooms (RoomID), or a
-// meeting on another machine that the new window joins itself (Join).
-// Exactly one of the three is set.
 type viewerTicketEntry struct {
-	Target string
-	RoomID string
-	Label  string
-	// AutoShare asks a meeting room window to start sharing this screen once.
+	Target    string
+	RoomID    string
+	Label     string
 	AutoShare bool
 	Join      *viewerJoin
 }
 
-// viewerJoin is a meeting join handed to a dedicated window. The window, not
-// the dashboard, performs the join, so exactly one participant is created and
-// the PIN or invite token travels only through this one-time, in-memory,
-// loopback-only ticket (never the window URL, logs or browser storage).
 type viewerJoin struct {
-	// Kind is "target" (a host, with an optional PIN), "tailcat" (a Tailcat
-	// address, with an optional PIN or room invite) or "invite" (a room invite
-	// link already resolved to a local proxy prefix).
 	Kind        string `json:"kind"`
 	Target      string `json:"target,omitempty"`
 	Address     string `json:"address,omitempty"`
@@ -66,11 +52,9 @@ type viewerJoin struct {
 	Token       string `json:"token,omitempty"`
 	PIN         string `json:"pin,omitempty"`
 	DisplayName string `json:"display_name,omitempty"`
-	// HostLabel names the remote machine in the joined session's UI.
-	HostLabel string `json:"host_label,omitempty"`
+	HostLabel   string `json:"host_label,omitempty"`
 }
 
-// viewerTicketStore holds one-time viewer window tickets in memory, oldest first.
 type viewerTicketStore struct {
 	mu      sync.Mutex
 	now     func() time.Time
@@ -113,8 +97,6 @@ func (v *viewerTicketStore) issueEntry(entry viewerTicketEntry) (string, error) 
 	return value, nil
 }
 
-// consume returns and removes the ticket's target and label. Every
-// outstanding ticket is compared in constant time.
 func (v *viewerTicketStore) consume(value string) (target, label string, ok bool) {
 	entry, ok := v.consumeEntry(value)
 	return entry.Target, entry.Label, ok
@@ -138,8 +120,6 @@ func (v *viewerTicketStore) consumeEntry(value string) (viewerTicketEntry, bool)
 	return t.entry, true
 }
 
-// revoke withdraws a ticket and reports whether it was still unused. False
-// means the window already exchanged it, so the window is open and running.
 func (v *viewerTicketStore) revoke(value string) bool {
 	_, ok := v.consumeEntry(value)
 	return ok
@@ -152,9 +132,6 @@ func (v *viewerTicketStore) outstanding() int {
 	return len(v.tickets)
 }
 
-// validateViewerTarget accepts only a bare tailnet DNS name or tailnet IP
-// that the remote-host probe would route to our tailnet AND that is listed
-// among this node's current peers.
 func (s *Server) validateViewerTarget(ctx context.Context, raw string) (string, error) {
 	_, cleanHost, hostOnly, err := validateRemoteTarget("https", raw)
 	if err != nil {
@@ -243,8 +220,6 @@ const viewerTailcatProxyPrefix = "/api/tailcat/proxy"
 
 var errViewerJoin = errors.New("join request is not valid")
 
-// validateViewerJoin checks a join handed to a dedicated window. Errors never
-// echo the request, which may carry a PIN or an invite token.
 func validateViewerJoin(raw *viewerJoin) (*viewerJoin, error) {
 	j := viewerJoin{
 		Kind:        strings.TrimSpace(raw.Kind),
@@ -291,8 +266,6 @@ func validateViewerJoin(raw *viewerJoin) (*viewerJoin, error) {
 	return &j, nil
 }
 
-// validViewerProxyPrefix accepts this origin (""), the Tailcat tunnel or a
-// remote-host prefix of exactly /api/remote/{scheme}/{host[:port]}.
 func validViewerProxyPrefix(prefix string) bool {
 	if prefix == "" || prefix == viewerTailcatProxyPrefix {
 		return true
@@ -309,7 +282,6 @@ func validViewerProxyPrefix(prefix string) bool {
 	return err == nil
 }
 
-// viewerJoinLabel keeps the window title free of the join's secrets.
 func viewerJoinLabel(raw string, j *viewerJoin) string {
 	fallback := "TailConnect"
 	if j.Kind == "target" {
@@ -322,7 +294,6 @@ func viewerJoinLabel(raw string, j *viewerJoin) string {
 	return label
 }
 
-// validateViewerRoom accepts only an open meeting room hosted by this machine.
 func (s *Server) validateViewerRoom(raw string) (string, string, error) {
 	roomID := strings.TrimSpace(raw)
 	if roomID == "" || len(roomID) > 128 || s.manager == nil {
@@ -335,10 +306,6 @@ func (s *Server) validateViewerRoom(raw string) (string, string, error) {
 	return room.ID, room.Title, nil
 }
 
-// handleViewerWindow asks the desktop shell to open a session in a separate
-// window: Remote Access to one of this machine's tailnet peers, one of its own
-// meeting rooms, or a meeting join the window performs itself. The page in
-// that window learns what to open only by exchanging the one-time ticket.
 func (s *Server) handleViewerWindow(w http.ResponseWriter, r *http.Request) {
 	if !s.requireLocalAdmin(w, r, true) {
 		return
@@ -403,9 +370,6 @@ func (s *Server) handleViewerWindow(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	if err := s.openViewerWindow(ctx, viewerURL, label); err != nil {
 		if !s.viewerTickets.revoke(ticket) {
-			// The window already exchanged its ticket, so it is open. Saying
-			// otherwise would make the dashboard run the session (or join the
-			// meeting) a second time.
 			writeJSON(w, http.StatusOK, viewerWindowResponse{Opened: true})
 			return
 		}
@@ -419,7 +383,6 @@ func (s *Server) handleViewerWindow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, viewerWindowResponse{Opened: true})
 }
 
-// handleViewerTicket exchanges a one-time viewer ticket for its target.
 func (s *Server) handleViewerTicket(w http.ResponseWriter, r *http.Request) {
 	if !s.requireLocalAdmin(w, r, true) {
 		return

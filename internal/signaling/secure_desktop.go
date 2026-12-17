@@ -17,28 +17,23 @@ import (
 )
 
 type secureDesktopStatus struct {
-	LockedPointerOnly bool `json:"locked_pointer_only,omitempty"`
-	// RemoteUnlockEnabled is the host's Remote unlock switch.
-	RemoteUnlockSupported bool `json:"remote_unlock_supported"`
-	RemoteUnlockEnabled   bool `json:"remote_unlock_enabled"`
-	// LockedControl is the active locked-session lease mode:
-	// "none", "pointer" or "full".
-	LockedControl    string `json:"locked_control"`
-	ConsoleSession   string `json:"console_session,omitempty"`
-	Platform         string `json:"platform"`
-	Supported        bool   `json:"supported"`
-	Installed        bool   `json:"installed"`
-	Ready            bool   `json:"ready"`
-	Active           bool   `json:"active"`
-	ApprovalRequired bool   `json:"approval_required"`
-	Hint             string `json:"hint,omitempty"`
+	LockedPointerOnly     bool   `json:"locked_pointer_only,omitempty"`
+	RemoteUnlockSupported bool   `json:"remote_unlock_supported"`
+	RemoteUnlockEnabled   bool   `json:"remote_unlock_enabled"`
+	LockedControl         string `json:"locked_control"`
+	ConsoleSession        string `json:"console_session,omitempty"`
+	Platform              string `json:"platform"`
+	Supported             bool   `json:"supported"`
+	Installed             bool   `json:"installed"`
+	Ready                 bool   `json:"ready"`
+	Active                bool   `json:"active"`
+	ApprovalRequired      bool   `json:"approval_required"`
+	Hint                  string `json:"hint,omitempty"`
 }
 
 type secureDesktopController interface {
 	status(context.Context) secureDesktopStatus
 	configure(context.Context, string) error
-	// acquire takes the lease mode the Remote unlock switch dictates:
-	// "pointer" or "full". Platforms without lease modes ignore it.
 	acquire(context.Context, string) error
 	revoke(context.Context) error
 	wrapInjector(input.Injector) input.Injector
@@ -46,14 +41,8 @@ type secureDesktopController interface {
 	close() error
 }
 
-// Only platforms with a separately protected locked-session path opt in.
 type explicitControlController interface{ requiresExplicitControl() }
 
-// dropLockedGrantOnTransportEnd ends locked-screen authority when the
-// participant's signaling socket is replaced or removed. That rule belongs to
-// controllers whose locked control is explicit. Elsewhere
-// the owner's approval survives a reconnect and the waiting-room handoff, as it
-// always has: nobody may be at the computer to approve again.
 func (s *Server) dropLockedGrantOnTransportEnd(participantID string) bool {
 	if _, protected := s.secureDesktop.(explicitControlController); !protected {
 		return false
@@ -61,7 +50,6 @@ func (s *Server) dropLockedGrantOnTransportEnd(participantID string) bool {
 	return s.inputGuard.DropLockedGrant(participantID)
 }
 
-// An explicit locked-session grant never authorizes the desktop overlay.
 func (s *Server) desktopCursorAllowed(ctx context.Context) bool {
 	if _, protected := s.secureDesktop.(explicitControlController); !protected {
 		return true
@@ -105,8 +93,6 @@ func (s *Server) handleSecureDesktop(w http.ResponseWriter, r *http.Request) {
 			}
 			if req.Action == "unlock_on" {
 				if _, native := s.secureDesktop.(nativeSignIn); native {
-					// Serialize enable with service removal. Disabling and
-					// Panic Cut never wait for an installer.
 					if !s.secureConfigMu.TryLock() {
 						writeError(w, http.StatusConflict, "setup_in_progress", "Finish system service setup first.")
 						return
@@ -124,8 +110,6 @@ func (s *Server) handleSecureDesktop(w http.ResponseWriter, r *http.Request) {
 			auditCtx := context.WithoutCancel(r.Context())
 			if err := s.setRemoteUnlock(req.Action == "unlock_on"); err != nil {
 				if req.Action == "unlock_off" {
-					// Off is already in force for this run even though it
-					// could not be saved.
 					s.recordAudit(auditCtx, "", "host@loopback", "secure_desktop.unlock_off", map[string]any{"saved": false})
 				}
 				writeError(w, http.StatusInternalServerError, "persist_failed", "the remote unlock setting could not be saved")
@@ -138,8 +122,6 @@ func (s *Server) handleSecureDesktop(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 		defer cancel()
-		// Use secureConfigMu (not secureLeaseMu) so a 2-minute OS setup/UAC wait
-		// never blocks Panic Cut, permission revocation, or lease refresh.
 		s.secureConfigMu.Lock()
 		var err error
 		if _, windows := s.secureDesktop.(secureAttentionSender); windows && req.Action == "remove" && s.inputGuard.RemoteUnlockEnabled() {
@@ -185,18 +167,16 @@ func (s *Server) writeSecureDesktopStatus(w http.ResponseWriter, r *http.Request
 }
 
 const (
-	lockModePointer = "pointer"
-	lockModeFull    = "full"
-	// remoteUnlockFile holds the persisted Remote unlock switch.
-	remoteUnlockFile = "remote_unlock.json"
+	lockModePointer         = "pointer"
+	lockModeFull            = "full"
+	remoteUnlockFile        = "remote_unlock.json"
+	secureDesktopIPCTimeout = 2 * time.Second
 )
 
 type remoteUnlockSetting struct {
 	RemoteUnlockEnabled bool `json:"remote_unlock_enabled"`
 }
 
-// loadRemoteUnlockSetting restores the persisted switch. Anything other than a
-// valid file that says true leaves it off.
 func (s *Server) loadRemoteUnlockSetting() {
 	if s.settingsDir == "" {
 		return
@@ -239,10 +219,6 @@ func (s *Server) persistRemoteUnlock(enabled bool) error {
 	return os.Rename(tmp.Name(), filepath.Join(s.settingsDir, remoteUnlockFile))
 }
 
-// setRemoteUnlock persists and applies the Remote unlock switch. Turning it
-// off takes effect at once: the guard stops authorizing own-device peers for
-// the next event, and the full lease is revoked before a pointer lease may be
-// acquired again for an explicitly approved peer.
 func (s *Server) setRemoteUnlock(enabled bool) error {
 	s.remoteUnlockMu.Lock()
 	defer s.remoteUnlockMu.Unlock()
@@ -260,12 +236,10 @@ func (s *Server) setRemoteUnlock(enabled bool) error {
 		return err
 	}
 	s.inputGuard.SetRemoteUnlock(true)
-	// A pointer lease cannot change mode; the refresh revokes and acquires.
 	s.refreshSecureDesktopLease()
 	return nil
 }
 
-// leaseMode is the lease mode the Remote unlock switch dictates.
 func (s *Server) leaseMode() string {
 	if _, protected := s.secureDesktop.(explicitControlController); protected && s.inputGuard.RemoteUnlockEnabled() {
 		return lockModeFull
@@ -293,8 +267,25 @@ func (s *Server) startSecureDesktop() {
 	}()
 }
 
-// Lease decisions are made from the same approved host grants that authorize
-// normal input. A desktop service never creates a control permission itself.
+type lockedCaptureBlocker interface {
+	blockLockedCapture(context.Context, bool)
+}
+
+func applyLockedSessionLease(ctx context.Context, ctrl secureDesktopController, acquire bool, mode string, onlookers bool) {
+	blocker, _ := ctrl.(lockedCaptureBlocker)
+	if acquire {
+		if blocker != nil {
+			blocker.blockLockedCapture(ctx, onlookers)
+		}
+		_ = ctrl.acquire(ctx, mode)
+		return
+	}
+	_ = ctrl.revoke(ctx)
+	if blocker != nil {
+		blocker.blockLockedCapture(ctx, onlookers)
+	}
+}
+
 func (s *Server) refreshSecureDesktopLease() {
 	if s.secureDesktop == nil {
 		return
@@ -310,9 +301,7 @@ func (s *Server) refreshSecureDesktopLease() {
 	}
 	_, explicitOnly := s.secureDesktop.(explicitControlController)
 	if _, native := s.secureDesktop.(nativeSignIn); native {
-		// Neither Windows nor Linux has a safe pointer-only capture mode.
-		// A switch, a single authorized viewer and a current lease are all required.
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), secureDesktopIPCTimeout)
 		defer cancel()
 		if s.signIn != nil {
 			s.signIn.invalidateFrame(true)
@@ -332,7 +321,6 @@ func (s *Server) refreshSecureDesktopLease() {
 			continue
 		}
 		for _, p := range room.Participants {
-			// Anyone admitted to a room can receive the shared screen.
 			if p.Role != protocol.RoleHost && p.ApprovalState == protocol.ApprovalApproved && !s.inputGuard.CanUnlock(p.ID) {
 				onlookers = true
 			}
@@ -346,12 +334,9 @@ func (s *Server) refreshSecureDesktopLease() {
 			if p.Role != protocol.RoleHost && p.ApprovalState == protocol.ApprovalApproved && p.InputGranted && s.inputGuard.CanInject(p.ID) {
 				controlling = true
 				if !explicitOnly {
-					// Controllers without a host switch never get full access.
 					allowed = true
 					continue
 				}
-				// A full lease also opens lock-screen capture, so it is
-				// held only for a peer that may actually unlock.
 				eligible := s.inputGuard.CanInjectLocked(p.ID)
 				if mode == lockModeFull {
 					eligible = s.inputGuard.CanUnlock(p.ID)
@@ -366,37 +351,15 @@ func (s *Server) refreshSecureDesktopLease() {
 			break
 		}
 	}
-	// The same capture also reaches host administrators who are not the
-	// owner and, when this computer shares into someone else's room, the
-	// people there.
 	if s.hub != nil && s.hub.nonOwnerHostConnected() {
 		onlookers = true
 	}
 	if s.localShareCount.Load() > 0 {
 		onlookers = true
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), secureDesktopIPCTimeout)
 	defer cancel()
-	blocker, _ := s.secureDesktop.(interface {
-		blockLockedCapture(context.Context, bool)
-	})
-	if allowed {
-		// The lock screen is shown only while everyone who could receive
-		// it may unlock. Decide before acquiring, which opens capture.
-		if blocker != nil {
-			blocker.blockLockedCapture(ctx, onlookers)
-		}
-		_ = s.secureDesktop.acquire(ctx, mode)
-	} else {
-		// Revoke first: it releases the helper's input and closes capture.
-		// Only then record the decision for the next lease; with no lease
-		// this sends nothing and can neither delay nor reopen anything.
-		_ = s.secureDesktop.revoke(ctx)
-		if blocker != nil {
-			blocker.blockLockedCapture(ctx, onlookers)
-		}
-	}
-	// Keep session classification current for desktop-only grants too.
+	applyLockedSessionLease(ctx, s.secureDesktop, allowed, mode, onlookers)
 	if controlling {
 		if provider, ok := s.secureDesktop.(secureDesktopTopologyProvider); ok {
 			fingerprint := provider.topology(ctx)
@@ -415,8 +378,6 @@ func (s *Server) refreshSecureDesktopLease() {
 	}
 }
 
-// Observe expiry before installing a fresh grant. The loss callback
-// withdraws all grants belonging to the old authorization.
 func (s *Server) prepareUnlockAuthorization() {
 	lost, ok := s.secureDesktop.(interface{ leaseLost() bool })
 	if !ok {
@@ -425,7 +386,7 @@ func (s *Server) prepareUnlockAuthorization() {
 	s.secureLeaseMu.Lock()
 	defer s.secureLeaseMu.Unlock()
 	if lost.leaseLost() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), secureDesktopIPCTimeout)
 		defer cancel()
 		_ = s.secureDesktop.revoke(ctx)
 	}
@@ -473,23 +434,17 @@ func (s *Server) closeSecureDesktop() {
 
 var errUnsupportedSecureAction = errors.New("this native setup action is unavailable")
 
-// PanicCut shares the HTTP/native HUD revocation path with desktop shortcuts.
 func (s *Server) PanicCut(ctx context.Context) error {
 	_, _, err := s.executePanicRevoke(ctx, "desktop_panic_cut")
 	return err
 }
 
-// secureAttentionSender is implemented by hosts whose secure-desktop service
-// can send the secure attention sequence (Windows).
 type secureAttentionSender interface {
 	sendSecureAttention(context.Context) error
 }
 
 var errSecureAttentionUnavailable = errors.New("Ctrl+Alt+Del is available only on Windows hosts with the remote unlock service")
 
-// handleSecureAttention sends Ctrl+Alt+Del for a controller. It is gated like
-// secure-desktop keys: the peer must control the host and hold an
-// unlock-capable grant, and the service itself requires a full lease.
 func (s *Server) handleSecureAttention(ctx context.Context, roomID, peerID string, ev protocol.InputEvent) error {
 	if err := ev.Validate(); err != nil {
 		return err
@@ -499,11 +454,8 @@ func (s *Server) handleSecureAttention(ctx context.Context, roomID, peerID strin
 	if ok {
 		err = input.ErrPermissionDenied
 		if grant := s.inputGuard.GrantDone(peerID); grant != nil && s.inputGuard.CanUnlock(peerID) {
-			// A grant made just now has not reached the service lease yet.
 			s.refreshSecureDesktopLease()
 			s.secureLeaseMu.Lock()
-			// A refresh can block on IPC. Recheck both records and reject
-			// even a revoke followed by a new grant for the same peer.
 			visible := true
 			if s.signIn != nil && s.signIn.controller.consoleState(ctx, true) != consoleDesktop {
 				visible = s.signIn.controller.fullLease() && s.signIn.live(grant) &&
@@ -531,8 +483,6 @@ func (s *Server) handleSecureAttention(ctx context.Context, roomID, peerID strin
 	return nil
 }
 
-// secureAttentionCache keeps the service readiness used for room state, which
-// is built often, from dialling the service on every snapshot.
 type secureAttentionCache struct {
 	mu    sync.Mutex
 	at    time.Time

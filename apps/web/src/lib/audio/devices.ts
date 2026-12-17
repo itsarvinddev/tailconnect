@@ -25,7 +25,6 @@ const STORAGE_KEYS: Record<MediaDeviceKindKey, string> = {
   speaker: 'tailassist.media.speakerDeviceId',
 };
 
-/** Checks whether the browser supports HTMLMediaElement.setSinkId() for speaker routing. */
 export function isAudioSinkSupported(): boolean {
   if (typeof HTMLMediaElement === 'undefined') return false;
   return (
@@ -34,7 +33,6 @@ export function isAudioSinkSupported(): boolean {
   );
 }
 
-/** Loads persisted preferred mic/camera/speaker device IDs from localStorage. */
 export function loadPreferredDevices(): PreferredMediaDevices {
   try {
     return {
@@ -47,7 +45,6 @@ export function loadPreferredDevices(): PreferredMediaDevices {
   }
 }
 
-/** Persists a preferred mic, camera, or speaker device ID (empty string resets to OS default). */
 export function savePreferredDevice(kind: MediaDeviceKindKey, deviceId: string): void {
   try {
     const clean = deviceId.trim();
@@ -56,15 +53,9 @@ export function savePreferredDevice(kind: MediaDeviceKindKey, deviceId: string):
     } else {
       window.localStorage.setItem(STORAGE_KEYS[kind], clean);
     }
-  } catch {
-    // ignore storage failures in private browsing
-  }
+  } catch {}
 }
 
-/**
- * Enumerates available microphones, cameras, and output speakers, providing
- * clean human labels even before media permissions reveal hardware names.
- */
 export async function enumerateMediaDevices(): Promise<MediaDeviceSnapshot> {
   const sinkIdSupported = isAudioSinkSupported();
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
@@ -110,10 +101,6 @@ type SinkCapableElement = HTMLMediaElement & {
   setSinkId?: (sinkId: string) => Promise<void>;
 };
 
-/**
- * Routes an HTMLAudioElement or HTMLVideoElement to the chosen output speaker
- * when supported by the browser. Silently no-ops on unsupported browsers.
- */
 export async function applyAudioSinkId(
   el: HTMLMediaElement | null,
   sinkId: string,

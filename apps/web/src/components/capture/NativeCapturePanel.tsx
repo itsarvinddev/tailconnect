@@ -23,11 +23,6 @@ const CODEC_OPTIONS: Array<{ value: 'auto' | 'h264' | 'vp8'; label: string }> = 
   { value: 'vp8', label: 'VP8' },
 ];
 
-/**
- * Host-side control for the native capture pipeline (Wayland ScreenCast Portal
- * + PipeWire, X11, macOS AVFoundation, Windows DXGI/GDI) with proportional
- * multi-monitor selection and desktop audio loopback + echo exclusion controls.
- */
 export function NativeCapturePanel({
   roomId,
   onChange,
@@ -55,9 +50,7 @@ export function NativeCapturePanel({
         status: next,
         displayId: nextDisplaySelection(prev.displayId, prev.status?.active_display_id, next),
       }));
-    } catch {
-      // Transient failure; the next poll retries.
-    }
+    } catch {}
   }, []);
 
   useEffect(() => {
@@ -162,7 +155,6 @@ export function NativeCapturePanel({
 
   return (
     <div className="space-y-4">
-      {/* Proportional Interactive Multi-Monitor Map */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between text-sm">
           <span className="font-semibold text-ink">
@@ -268,7 +260,6 @@ export function NativeCapturePanel({
         </p>
       )}
 
-      {/* {t('hud.fps')} Segmented Control */}
       <div className="space-y-1.5">
         <span className="block text-[13px] text-ink-3">{t('hud.fps')}</span>
         <div className="grid grid-cols-4 gap-1 rounded-full bg-inset p-1">
@@ -292,7 +283,6 @@ export function NativeCapturePanel({
         </div>
       </div>
 
-      {/* Video Codec Segmented Control */}
       <div className="space-y-1.5">
         <div className="flex flex-wrap items-center justify-between text-[13px]">
           <span className="text-ink-3">{t('hud.encoder')}</span>
@@ -323,7 +313,6 @@ export function NativeCapturePanel({
         </div>
       </div>
 
-      {/* Audio Loopback & {t('call.echo')} Hairline Rows */}
       <div className="divide-y divide-line border-y border-line text-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
           <div className="flex items-center gap-2">
@@ -373,7 +362,6 @@ export function NativeCapturePanel({
         )}
       </div>
 
-      {/* Primary Capture Action */}
       <div className="space-y-2">
         <Button
           disabled={busy || (!canStop && (!status?.capture_ready || !selectedAvailable))}
@@ -415,7 +403,6 @@ export function NativeCapturePanel({
         )}
       </div>
 
-      {/* Hairline Telemetry Specs */}
       <div className="divide-y divide-line border-t border-line text-[13px]">
         <div className="flex flex-wrap items-center justify-between py-1.5">
           <span className="text-ink-3">{t('call.videoBackend')}</span>

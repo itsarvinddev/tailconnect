@@ -70,11 +70,9 @@ export interface FloatingControlDockProps {
   qualityOverride: string;
   canSetQuality?: boolean;
   qualityTarget?: string;
-  /** Shows "Match my screen" (the host still authorizes every request). */
   displayMatchAvailable?: boolean;
   displayMatchBusy?: boolean;
   displayMatchRestorable?: boolean;
-  /** Shows Ctrl+Alt+Del (Windows host with its remote unlock service ready). */
   secureAttentionAvailable?: boolean;
   canLeaveViewer: boolean;
   privacyScreenSupported: boolean;
@@ -105,8 +103,6 @@ export interface FloatingControlDockProps {
   onRequestExit: () => void;
 }
 
-// On a phone, move secondary actions into More. Never scroll the call
-// controls out of reach or reduce touch targets to squeeze in another icon.
 const NARROW_DOCK = '(max-width: 579px)';
 
 function useNarrowDock() {

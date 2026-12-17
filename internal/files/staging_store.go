@@ -20,9 +20,6 @@ const (
 	ownerMagic  = "TailAssistStage1"
 )
 
-// Only the process holding the OS lease may create stages or reclaim orphans.
-// The lock file is persistent, but closing its descriptor (including process
-// exit) releases the lease. Older, unmarked flat files are left untouched.
 func (m *Manager) openStore(dir string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -74,8 +71,6 @@ func (m *Manager) openStore(dir string) error {
 
 func (m *Manager) closeStore() error {
 	var err error
-	// The last reader has drained. Filesystems without hard links cannot
-	// safely prove ownership on restart, so retire these stages now.
 	for name, pin := range m.descriptorPins {
 		err = errors.Join(err, m.removeDescriptorStage(name, pin))
 		delete(m.descriptorPins, name)
@@ -89,9 +84,6 @@ func (m *Manager) closeStore() error {
 	return err
 }
 
-// Record the file's volume and index before writing any payload. A matching
-// path alone must never authorize deletion after a restart. Owner records
-// contain no paths, credentials, clipboard data or transfer metadata.
 func (m *Manager) createStage(path string) (*os.File, os.FileInfo, error) {
 	name := filepath.Base(path)
 	f, err := m.root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -103,9 +95,7 @@ func (m *Manager) createStage(path string) (*os.File, os.FileInfo, error) {
 		_ = f.Close()
 		return nil, nil, err
 	}
-	// The extra link prevents the inode from being reused if the stage is
-	// deleted and a different file is created at the same path. It shares
-	// the payload blocks and is held until the primary name is retired.
+	// A second hard link (or open descriptor on filesystems without hard links) prevents OS inode reuse across unlinks.
 	if err := m.root.Link(name, name+pinSuffix); err != nil {
 		if !errors.Is(err, os.ErrExist) {
 			err = m.pinDescriptor(name, info)
@@ -142,8 +132,6 @@ func (m *Manager) createStage(path string) (*os.File, os.FileInfo, error) {
 	return f, info, nil
 }
 
-// On volumes without hard links a live descriptor can pin the identity
-// until cleanup. Never leave an unbounded number of these handles open.
 func (m *Manager) pinDescriptor(name string, identity os.FileInfo) error {
 	pin, err := m.root.Open(name)
 	if err != nil {
@@ -169,7 +157,7 @@ func (m *Manager) pinDescriptor(name string, identity os.FileInfo) error {
 
 func (m *Manager) removeDescriptorStage(name string, pin *os.File) error {
 	info, err := pin.Stat()
-	// Windows requires closing the handle before unlinking its path.
+	// Windows NTFS blocks unlinking a path while a file handle is open, so close the pin before removing.
 	err = errors.Join(err, pin.Close())
 	if err != nil {
 		return err
@@ -177,8 +165,6 @@ func (m *Manager) removeDescriptorStage(name string, pin *os.File) error {
 	return m.removeIfSame(name, info)
 }
 
-// Read exactly one small, recognized marker. Its recorded identity must
-// match the pinned file before we can remove the marker or recover an orphan.
 func (m *Manager) verifiedMarker(name string, pin os.FileInfo) (os.FileInfo, error) {
 	var data [len(ownerMagic) + 16]byte
 	info, err := m.root.Lstat(name + ownerSuffix)
@@ -246,7 +232,6 @@ func (m *Manager) reclaimOrphans() error {
 				continue
 			}
 			path := id + stageSuffix
-			// Verify the pinned object, never a possibly reused primary name.
 			info, err := m.root.Lstat(path + pinSuffix)
 			if errors.Is(err, os.ErrNotExist) {
 				continue

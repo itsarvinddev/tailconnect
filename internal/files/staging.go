@@ -7,75 +7,74 @@ import (
 	"time"
 )
 
-const maxCachedStages = 64
+const (
+	maxCachedStages = 64
+	stageLeaseTTL   = 30 * time.Second
+)
 
-// Reuse descriptors across adjacent chunks, but never pin one indefinitely
-// for an abandoned upload. Under pressure, close immediately and reopen with
-// identity and size checks on the next chunk. All callers hold ioMu.
-func (m *Manager) retainStage(entry *transferEntry) error {
-	if entry.stageLease != nil {
+func (m *Manager) retainStage(entry *transferEntry, stage *transferIO) error {
+	if stage.stageLease != nil {
 		return nil
 	}
 	select {
 	case m.cachedStages <- struct{}{}:
-		f := entry.stageFile
-		entry.stageLease = time.AfterFunc(30*time.Second, func() {
-			entry.ioMu.Lock()
-			defer entry.ioMu.Unlock()
-			if entry.stageFile == f {
-				if err := m.closeStageFileLocked(entry); err != nil {
-					m.rejectStage(entry)
+		f := stage.stageFile
+		stage.stageLease = time.AfterFunc(stageLeaseTTL, func() {
+			entry.withIO(func(s *transferIO) {
+				if s.stageFile == f {
+					if err := m.closeStageFile(s); err != nil {
+						m.rejectStage(entry, s)
+					}
 				}
-			}
+			})
 		})
 		return nil
 	default:
-		return m.closeStageFileLocked(entry)
+		return m.closeStageFile(stage)
 	}
 }
 
-// A failed final write cannot resume at the advertised offset. Preserve a
-// concurrent cancellation and only delete a file we actually created.
-func (m *Manager) rejectStage(entry *transferEntry) {
-	entry.hasher = nil
+func (m *Manager) rejectStage(entry *transferEntry, stage *transferIO) {
+	stage.hasher = nil
 	m.mu.Lock()
 	if entry.tr.Status != StatusCancelled {
 		entry.tr.Status = StatusRejected
 		entry.tr.UpdatedAt = time.Now().UTC()
 	}
 	m.mu.Unlock()
-	_ = m.discardLocked(entry)
+	_ = m.discardStage(entry, stage)
 }
 
-// ensureStage runs under the transfer's I/O lock. Only the first open creates
-// a file, and it must never follow or overwrite an existing directory entry.
-func (m *Manager) ensureStage(entry *transferEntry, path string, offset int64) error {
-	if entry.stageFile != nil {
+func (m *Manager) ensureStage(entry *transferEntry, stage *transferIO, path string, offset int64) error {
+	if stage.stageFile != nil {
 		return nil
 	}
-	if entry.stageInfo != nil {
-		f, err := m.openOwnedStage(path, entry.stageInfo, os.O_WRONLY, offset, false)
+	m.mu.Lock()
+	info := entry.stageInfo
+	if info == nil {
+		if err := m.reserveLocked(entry.tr.SizeBytes); err != nil {
+			m.mu.Unlock()
+			return err
+		}
+		entry.reserved = true
+	}
+	m.mu.Unlock()
+	if info != nil {
+		f, err := m.openOwnedStage(path, info, os.O_WRONLY, offset, false)
 		if err != nil {
 			return err
 		}
-		entry.stageFile = f
+		stage.stageFile = f
 		return nil
 	}
-	m.mu.Lock()
-	if err := m.reserveLocked(entry.tr.SizeBytes); err != nil {
-		m.mu.Unlock()
-		return err
-	}
-	entry.reserved = true
-	m.mu.Unlock()
-	f, info, err := m.createStage(path)
+	f, created, err := m.createStage(path)
 	if err != nil {
-		_ = m.discardLocked(entry)
+		_ = m.discardStage(entry, stage)
 		return err
 	}
-	entry.stageFile = f
+	stage.stageFile = f
 	m.mu.Lock()
-	entry.stageInfo = info
+	entry.stageInfo = created
 	m.mu.Unlock()
 	return nil
 }
@@ -101,8 +100,6 @@ func (m *Manager) ownedStageInfo(path string, identity os.FileInfo) (os.FileInfo
 	return info, nil
 }
 
-// Recheck the opened descriptor as the path can change between Lstat and Open.
-// A partial read can race an append, but must never expose uncommitted bytes.
 func (m *Manager) openOwnedStage(path string, identity os.FileInfo, flags int, size int64, complete bool) (*os.File, error) {
 	if _, err := m.ownedStageInfo(path, identity); err != nil {
 		return nil, err
@@ -151,8 +148,6 @@ func (m *Manager) removeOwnedStage(path string, identity os.FileInfo) error {
 		return err
 	}
 	if err != nil || !pin.Mode().IsRegular() || !os.SameFile(pin, identity) {
-		// A missing pin makes an apparently unchanged primary ambiguous.
-		// Keep its quota until it is removed or the pin is restored.
 		info, err := m.root.Lstat(name)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil

@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# TailConnect Cloudflare stats-worker preflight & deployment helper.
-# Usage:
-#   ./scripts/deploy-stats-worker.sh --dry-run   # Validate tests, types, and config without deploying
-#   ./scripts/deploy-stats-worker.sh             # Run checks, migrate D1 schema, and deploy to Cloudflare
-
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORKER_DIR="${ROOT_DIR}/services/stats-worker"
 WRANGLER_TOML="${WORKER_DIR}/wrangler.toml"

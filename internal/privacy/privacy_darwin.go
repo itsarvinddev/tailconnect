@@ -79,16 +79,8 @@ func (d *darwinDriver) Status() Status {
 	}
 	defer func() { _ = conn.Close() }()
 
-	// Query authoritative state from TailConnect.app when supported so local
-	// panic-cut dismissal on macOS is reflected immediately.
-	if raw, err := json.Marshal(darwinPrivacyCmd{Cmd: "privacy_screen_status"}); err == nil {
-		raw = append(raw, '\n')
-		_ = conn.SetDeadline(time.Now().Add(darwinIOTimeout))
-		if _, err := conn.Write(raw); err == nil {
-			if actual, ok := readDarwinPrivacyReply(conn); ok {
-				d.enabled = actual
-			}
-		}
+	if actual, ok := queryDarwinPrivacyState(conn); ok {
+		d.enabled = actual
 	}
 
 	return Status{
@@ -149,6 +141,19 @@ func (d *darwinDriver) SetEnabled(enabled bool) error {
 
 func (d *darwinDriver) Close() error {
 	return d.SetEnabled(false)
+}
+
+func queryDarwinPrivacyState(conn net.Conn) (bool, bool) {
+	raw, err := json.Marshal(darwinPrivacyCmd{Cmd: "privacy_screen_status"})
+	if err != nil {
+		return false, false
+	}
+	raw = append(raw, '\n')
+	_ = conn.SetDeadline(time.Now().Add(darwinIOTimeout))
+	if _, err := conn.Write(raw); err != nil {
+		return false, false
+	}
+	return readDarwinPrivacyReply(conn)
 }
 
 func readDarwinPrivacyReply(conn net.Conn) (bool, bool) {

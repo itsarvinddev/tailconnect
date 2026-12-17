@@ -11,7 +11,6 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-// Bind real TrackLocalStaticRTP tracks with distinct negotiated headers.
 type videoSink struct {
 	webrtc.TrackLocalContext
 	ssrc            webrtc.SSRC
@@ -75,8 +74,6 @@ func TestNativeFanoutDoesNotBankBurstsDuringStall(t *testing.T) {
 		if err := writePacedVideo(viewer.videoTrack, packets, videoPace, nil); err != nil {
 			t.Fatal(err)
 		}
-		// The second burst may follow the stalled first write immediately,
-		// but the remaining two must still observe their pacing intervals.
 		if elapsed := time.Since(start); elapsed < sink.firstWriteDelay+160*time.Microsecond || len(sink.packets) != len(packets) {
 			t.Fatalf("sent %d packets in %s", len(sink.packets), elapsed)
 		}
@@ -159,8 +156,6 @@ func TestNativeRTPClockUsesCurrentArrivalInterval(t *testing.T) {
 	})
 }
 
-// Include actual writes in benchmark times. Measuring only the queue insertion
-// would report higher throughput by discarding frames when writers fall behind.
 func waitNativeWriters(m *Manager) {
 	for _, peer := range m.nativeSampleTargets() {
 		if q := peer.videoOut.Load(); q != nil {
