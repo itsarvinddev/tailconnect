@@ -270,31 +270,16 @@ if [ "$(uname -s)" = Darwin ] && [ "$MAC_NOTARIZE" = 1 ]; then
 fi
 
 if [ "$(uname -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1; then
-  DMG_STAGE="$STAGE/dmg"
-  mkdir -p "$DMG_STAGE"
   # Dragging the test app from the DMG must not replace a regular install.
   if [ "$TEST_APP" = "1" ]; then
-    cp -R "$APP_DIR" "$DMG_STAGE/TailConnect Test.app"
+    DMG_APP_NAME="TailConnect Test.app"
+    DMG_VOLNAME="TailConnect Test"
   else
-    cp -R "$APP_DIR" "$DMG_STAGE/TailConnect.app"
+    DMG_APP_NAME="TailConnect.app"
+    DMG_VOLNAME="TailConnect ${VERSION}"
   fi
-  ln -s /Applications "$DMG_STAGE/Applications"
   DMG_OUT="${OUT_DIR}/${ARCHIVE_BASE}.dmg"
-  dmg_created=0
-  for attempt in 1 2 3 4 5; do
-    rm -f "$STAGE/TailConnect.dmg"
-    if hdiutil create -volname "TailConnect ${VERSION}" -srcfolder "$DMG_STAGE" \
-      -ov -format UDZO "$STAGE/TailConnect.dmg" >/dev/null; then
-      dmg_created=1
-      break
-    fi
-    echo "hdiutil create attempt ${attempt} failed (retrying in 3s)..." >&2
-    sleep 3
-  done
-  if [ "$dmg_created" != "1" ]; then
-    echo "ERROR: hdiutil create failed after 5 attempts" >&2
-    exit 1
-  fi
+  "$ROOT_DIR/scripts/build-macos-dmg.sh" "$APP_DIR" "$DMG_APP_NAME" "$DMG_VOLNAME" "$STAGE/TailConnect.dmg"
   macos_sign_dmg "$STAGE/TailConnect.dmg"
   mv -f "$STAGE/TailConnect.dmg" "$DMG_OUT"
   echo "==> Wrote ${DMG_OUT}"

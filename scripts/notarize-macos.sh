@@ -30,12 +30,11 @@ fi
 
 STAGE="$(mktemp -d "${TAILASSIST_MAC_TEMP_DIR:-${TMPDIR:-/tmp}}/tailassist-package.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "$(dirname "$DMG_OUT")" "$STAGE/dmg"
-APP_COPY="$STAGE/dmg/TailConnect.app"
+mkdir -p "$(dirname "$DMG_OUT")"
+APP_COPY="$STAGE/TailConnect.app"
 ditto "$APP_PATH" "$APP_COPY"
 macos_sign_app "$APP_COPY" "$BUNDLE_ID" "$STAGE"
-ln -s /Applications "$STAGE/dmg/Applications"
-hdiutil create -volname TailConnect -srcfolder "$STAGE/dmg" -format UDZO "$STAGE/TailConnect.dmg" >/dev/null
+"$ROOT_DIR/scripts/build-macos-dmg.sh" "$APP_COPY" "TailConnect.app" "TailConnect" "$STAGE/TailConnect.dmg"
 macos_sign_dmg "$STAGE/TailConnect.dmg"
 mv -f "$STAGE/TailConnect.dmg" "$DMG_OUT"
 echo "==> Verified signed and notarized disk image: $DMG_OUT"
