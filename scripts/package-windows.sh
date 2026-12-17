@@ -81,10 +81,21 @@ if [ -n "${WINDOWS_FFMPEG_BIN:-}" ] && [ -f "${WINDOWS_FFMPEG_BIN}" ]; then
   echo "==> Bundling Windows ffmpeg.exe from ${WINDOWS_FFMPEG_BIN}..."
   cp "${WINDOWS_FFMPEG_BIN}" "$STAGE/ffmpeg.exe"
 elif [ "${BUNDLE_FFMPEG:-0}" = "1" ] && [ "$ARCH" = "amd64" ]; then
-  FFMPEG_URL="${WINDOWS_FFMPEG_URL:-https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip}"
+  # Gyan's essentials build, pinned through its GitHub mirror: gyan.dev itself
+  # has returned 503 for long stretches, and a pinned file builds reproducibly.
+  if [ -n "${WINDOWS_FFMPEG_URL:-}" ]; then
+    FFMPEG_URL="$WINDOWS_FFMPEG_URL"
+    FFMPEG_SHA256="${WINDOWS_FFMPEG_SHA256:-}"
+  else
+    FFMPEG_URL="https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip"
+    FFMPEG_SHA256="b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd"
+  fi
   echo "==> Downloading Windows static ffmpeg.exe (${FFMPEG_URL}) for zero-setup capture..."
   FFMPEG_ZIP="$STAGE/_ffmpeg.zip"
-  curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -o "$FFMPEG_ZIP" "$FFMPEG_URL"
+  curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors --retry-max-time 300 -o "$FFMPEG_ZIP" "$FFMPEG_URL"
+  if [ -n "$FFMPEG_SHA256" ]; then
+    echo "$FFMPEG_SHA256  $FFMPEG_ZIP" | sha256sum --check --strict --quiet
+  fi
   python3 - "$FFMPEG_ZIP" "$STAGE/ffmpeg.exe" <<'PY'
 import sys, zipfile
 zip_path, dst_path = sys.argv[1], sys.argv[2]
