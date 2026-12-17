@@ -1514,6 +1514,11 @@ func (s *PionPeerSession) Stats() QualityStats {
 		if rrRTT > 0 {
 			st.RTTMillis = rrRTT
 		}
+	} else if rtcpRTT, ok := s.bwe.rtcpRTTMillis(); ok {
+		// Pion v4 does not populate RemoteInboundRTPStreamStats in GetStats();
+		// live RTCP Receiver Report RTT (RFC 3550 §6.4.1) updates every ~1 s
+		// and prevents a stale STUN role-conflict spike from freezing RTT.
+		st.RTTMillis = rtcpRTT
 	}
 	if haveOutbound {
 		if prevBytes > 0 && !prevAt.IsZero() && bytesSent >= prevBytes {
@@ -1528,6 +1533,8 @@ func (s *PionPeerSession) Stats() QualityStats {
 		s.prevBytesSent = bytesSent
 		s.prevStatsAt = sampledAt
 		s.mu.Unlock()
+	} else if kbps := s.bwe.sendBitrateKbps(); kbps > 0 {
+		st.SendBitrateKbps = kbps
 	}
 
 	// The send-side estimate replaces the transport's figure. A viewer that

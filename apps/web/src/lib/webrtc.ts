@@ -46,6 +46,7 @@ import { parseMeetStreamPeerId, parseScreenStreamPeerId } from './meet';
 import { loadRemoteControlPrefs, type RemoteControlPrefs } from './remotePrefs';
 import {
   detectViewerVideoCapabilities,
+  isWebKitBrowser,
   prefersZeroPlayoutDelay,
   rankMeetCameraCodecs,
   rankReceiveVideoCodecs,
@@ -1277,7 +1278,19 @@ export class TailAssistWebRTC {
       if (this.localMicSender) {
         await this.localMicSender.replaceTrack(track);
       } else {
-        this.localMicSender = this.pc.addTrack(track, this.localMeetStream);
+        if (typeof this.pc.addTransceiver === 'function') {
+          try {
+            const tr = this.pc.addTransceiver(track, {
+              direction: 'sendonly',
+              streams: [this.localMeetStream],
+            });
+            this.localMicSender = tr.sender;
+          } catch {
+            this.localMicSender = this.pc.addTrack(track, this.localMeetStream);
+          }
+        } else {
+          this.localMicSender = this.pc.addTrack(track, this.localMeetStream);
+        }
         await this.renegotiateLocalOffer();
       }
       this.updateMeetLocal({
@@ -1351,6 +1364,8 @@ export class TailAssistWebRTC {
         this.sendMediaState(this.meetLocal.micOn, false);
       };
 
+      const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+      const useSimulcast = !isWebKitBrowser(ua);
       const simLayers = cameraSimulcastEncodings(
         track.getSettings?.() ?? {},
         linkCondition(this.snap.hostStats),
@@ -1358,17 +1373,22 @@ export class TailAssistWebRTC {
       );
       if (typeof this.pc.addTransceiver === 'function') {
         try {
-          const transceiver = this.pc.addTransceiver(track, {
+          const init: RTCRtpTransceiverInit = {
             direction: 'sendonly',
             streams: [this.localMeetStream],
-            sendEncodings: simLayers.map((layer) => ({
-              rid: layer.rid,
-              active: layer.active,
-              maxBitrate: layer.maxBitrate,
-              maxFramerate: layer.maxFramerate,
-              scaleResolutionDownBy: layer.scaleResolutionDownBy,
-            })),
-          });
+            ...(useSimulcast
+              ? {
+                  sendEncodings: simLayers.map((layer) => ({
+                    rid: layer.rid,
+                    active: layer.active,
+                    maxBitrate: layer.maxBitrate,
+                    maxFramerate: layer.maxFramerate,
+                    scaleResolutionDownBy: layer.scaleResolutionDownBy,
+                  })),
+                }
+              : {}),
+          };
+          const transceiver = this.pc.addTransceiver(track, init);
           this.localCamSender = transceiver.sender;
         } catch {
           this.localCamSender = this.pc.addTrack(track, this.localMeetStream);
@@ -1833,9 +1853,23 @@ export class TailAssistWebRTC {
       // rebuild is invisible to everyone already in the call.
       const reattach = this.pendingLocalTracks;
       if (reattach && this.localMeetStream) {
-        if (reattach.mic) this.localMicSender = pc.addTrack(reattach.mic, this.localMeetStream);
+        if (reattach.mic) {
+          this.localMicSender =
+            typeof pc.addTransceiver === 'function'
+              ? pc.addTransceiver(reattach.mic, {
+                  direction: 'sendonly',
+                  streams: [this.localMeetStream],
+                }).sender
+              : pc.addTrack(reattach.mic, this.localMeetStream);
+        }
         if (reattach.cam) {
-          this.localCamSender = pc.addTrack(reattach.cam, this.localMeetStream);
+          this.localCamSender =
+            typeof pc.addTransceiver === 'function'
+              ? pc.addTransceiver(reattach.cam, {
+                  direction: 'sendonly',
+                  streams: [this.localMeetStream],
+                }).sender
+              : pc.addTrack(reattach.cam, this.localMeetStream);
           await this.configureCameraSender(pc, this.localCamSender);
         }
       }

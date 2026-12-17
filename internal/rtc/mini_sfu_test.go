@@ -340,6 +340,135 @@ func TestHostMiniSFUSimulcastPerSubscriberIsolation(t *testing.T) {
 	}
 }
 
+func TestHostMiniSFUSubscribeUsesDedicatedSendonlyTransceiver(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	sfu := NewHostMiniSFU(MiniSFUConfig{MaxPeers: 6})
+	defer func() { _ = sfu.Close() }()
+
+	// Simulate p_host_meet: client already has an outbound video transceiver (e.g. local camera).
+	hostPeer, err := NewPionPeerSession(PionPeerConfig{PeerID: HostMeetPeerID, PublisherOnly: true})
+	if err != nil {
+		t.Fatalf("hostPeer: %v", err)
+	}
+	defer func() { _ = hostPeer.Close() }()
+
+	clientPeer, err := NewPionPeerSession(PionPeerConfig{PeerID: "client-meet", PublisherOnly: true})
+	if err != nil {
+		t.Fatalf("clientPeer: %v", err)
+	}
+	defer func() { _ = clientPeer.Close() }()
+
+	localCam, err := webrtc.NewTrackLocalStaticRTP(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e034"},
+		"cam-local", "meet-local",
+	)
+	if err != nil {
+		t.Fatalf("localCam: %v", err)
+	}
+	if _, err := clientPeer.pc.AddTransceiverFromTrack(localCam, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionSendonly}); err != nil {
+		t.Fatalf("AddTransceiverFromTrack localCam: %v", err)
+	}
+	if err := sfu.AddPeer(ctx, hostPeer); err != nil {
+		t.Fatalf("sfu.AddPeer: %v", err)
+	}
+	offer, err := clientPeer.CreateOffer(ctx)
+	if err != nil {
+		t.Fatalf("CreateOffer: %v", err)
+	}
+	answer, err := hostPeer.SetRemoteOffer(ctx, offer)
+	if err != nil {
+		t.Fatalf("SetRemoteOffer: %v", err)
+	}
+	if err := clientPeer.SetRemoteAnswer(ctx, answer); err != nil {
+		t.Fatalf("SetRemoteAnswer: %v", err)
+	}
+
+	// HostPeer now has a recvonly video transceiver for clientPeer's outbound camera.
+	beforeCount := len(hostPeer.pc.GetTransceivers())
+	if beforeCount == 0 {
+		t.Fatal("expected at least 1 transceiver from client camera offer")
+	}
+	uplinkMid := hostPeer.pc.GetTransceivers()[0].Mid()
+
+	// Subscribe hostPeer to a remote peer's camera track.
+	remoteCam, err := webrtc.NewTrackLocalStaticRTP(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e034"},
+		"p_guest-cam", "meet-p_guest",
+	)
+	if err != nil {
+		t.Fatalf("remoteCam: %v", err)
+	}
+	pub := &publishedTrack{
+		publisherID: "p_guest",
+		trackID:     "p_guest-cam",
+		kind:        webrtc.RTPCodecTypeVideo.String(),
+		local:       remoteCam,
+		stopCh:      make(chan struct{}),
+		subscribers: make(map[*sfuPeerEntry]sfuSubscription),
+	}
+	sfu.mu.Lock()
+	sfu.tracks["p_guest:p_guest-cam"] = pub
+	entry := sfu.peers[HostMeetPeerID]
+	sfu.mu.Unlock()
+
+	if !sfu.subscribe(entry, pub) {
+		t.Fatal("subscribe returned false")
+	}
+
+	transceivers := hostPeer.pc.GetTransceivers()
+	if len(transceivers) != beforeCount+1 {
+		t.Fatalf("expected dedicated new sendonly transceiver (count %d), got %d (reused uplink transceiver mid=%q!)",
+			beforeCount+1, len(transceivers), uplinkMid)
+	}
+	added := transceivers[len(transceivers)-1]
+	if added.Direction() != webrtc.RTPTransceiverDirectionSendonly {
+		t.Fatalf("added transceiver direction = %v, want sendonly", added.Direction())
+	}
+	if added.Mid() == uplinkMid && uplinkMid != "" {
+		t.Fatalf("SFU reused uplink camera mid %q instead of allocating a dedicated transceiver", uplinkMid)
+	}
+}
+
+func TestHostMiniSFUReleaseSubscriberEstimateUnclampsREMB(t *testing.T) {
+	now := time.Now()
+	tr := &publishedTrack{
+		publisherID: "p_host_meet",
+		trackID:     "p_host_meet-cam",
+		kind:        webrtc.RTPCodecTypeVideo.String(),
+		remoteSSRC:  4242,
+		stopCh:      make(chan struct{}),
+		subscribers: make(map[*sfuPeerEntry]sfuSubscription),
+	}
+	sub1 := new(webrtc.RTPSender)
+	sub2 := new(webrtc.RTPSender)
+
+	// Sub1 dips to 450 kbps, sub2 is at 4 Mbps -> single-layer target is 450 kbps.
+	if got := tr.noteSubscriberEstimate(sub1, 450_000, now); got != 450_000 {
+		t.Fatalf("target with sub1 cap = %.0f, want 450000", got)
+	}
+	if got := tr.noteSubscriberEstimate(sub2, 4_000_000, now); got != 450_000 {
+		t.Fatalf("target with sub1+sub2 = %.0f, want 450000", got)
+	}
+	// Releasing sub1 removes its stale low cap; sub2's 4 Mbps becomes effective.
+	tr.releaseSubscriberEstimate(sub1, now.Add(500*time.Millisecond))
+	tr.rembMu.Lock()
+	target, hasTarget := tr.effectiveREMBTargetLocked(now.Add(500 * time.Millisecond))
+	tr.rembMu.Unlock()
+	if !hasTarget || target != 4_000_000 {
+		t.Fatalf("after releasing sub1: target=%.0f hasTarget=%v, want 4000000/true", target, hasTarget)
+	}
+	// Releasing sub2 clears all caps so effective target falls back to release REMB.
+	tr.releaseSubscriberEstimate(sub2, now.Add(time.Second))
+	tr.rembMu.Lock()
+	_, hasTarget = tr.effectiveREMBTargetLocked(now.Add(time.Second))
+	tr.rembMu.Unlock()
+	if hasTarget {
+		t.Fatal("expected zero remaining subscriber caps after releasing sub2")
+	}
+}
+
 func BenchmarkHostMiniSFUSimulcastLayerSwitch(b *testing.B) {
 	now := time.Now()
 	layers := map[string]*simulcastLayer{

@@ -179,14 +179,21 @@ export function rankMeetCameraCodecs<T extends { mimeType: string; sdpFmtpLine?:
 }
 
 /**
+ * Reports whether the user agent is Safari / macOS WKWebView (WebKit engine,
+ * excluding Chromium and Firefox).
+ */
+export function isWebKitBrowser(userAgent: string): boolean {
+  const ua = userAgent || '';
+  return /AppleWebKit/i.test(ua) && !/Chrome|Chromium|Edg|Firefox/i.test(ua);
+}
+
+/**
  * Picks a safe low-latency WebRTC receiver jitter-buffer hint (in seconds).
  * Setting 0 on Safari/WKWebView causes libwebrtc to drop multi-packet H.264
  * frames (crashing framerate to ~15-20 fps with macroblock corruption).
  */
 export function recommendedPlayoutDelaySec(userAgent: string): number {
-  const ua = userAgent || '';
-  const isWebKit = /AppleWebKit/i.test(ua) && !/Chrome|Chromium|Edg|Firefox/i.test(ua);
-  return isWebKit ? 0.025 : 0.012;
+  return isWebKitBrowser(userAgent) ? 0.025 : 0.012;
 }
 
 /**

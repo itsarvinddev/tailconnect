@@ -297,3 +297,68 @@ func TestSendSideEstimateLeavesFastLinkUncapped(t *testing.T) {
 		t.Fatalf("loopback capped at %d kbps", est)
 	}
 }
+
+func TestSendEstimatorIgnoresIdleBurstAndRecoversStaticDesktop(t *testing.T) {
+	now := time.Unix(1000, 0)
+	e := simulatedEstimator(&now)
+	link := &bottleneck{capBps: 100_000_000, prop: 20_000}
+
+	// An idle/static desktop sending 120 kbps with a delay spike must NOT collapse BWE.
+	idle := func() float64 { return 120_000 }
+	simulate(e, &now, link, 2*time.Second, idle)
+	link.capBps = 80_000 // brief stall while idle
+	simulate(e, &now, link, 600*time.Millisecond, idle)
+	link.capBps = 100_000_000
+	simulate(e, &now, link, 2*time.Second, idle)
+	if got := e.estimateKbps(); got != 0 {
+		t.Fatalf("idle desktop at 120 kbps was capped at %d kbps", got)
+	}
+
+	// After a genuine congestion dip, a static desktop sending only 80 kbps
+	// must recover once the path stays calm rather than staying stuck at bweMinBps.
+	e.mu.Lock()
+	e.target = bweMinBps
+	e.overuseAt = now
+	e.decreaseAt = now
+	e.feedbackAt = now
+	e.mu.Unlock()
+
+	simulate(e, &now, link, bweCalmProbeAfter+4*time.Second, idle)
+	mid := e.estimateKbps()
+	if mid > 0 && mid <= bweMinBps/1000 {
+		t.Fatalf("static desktop stayed stuck at %d kbps after calm period", mid)
+	}
+	simulate(e, &now, link, bweRelease, idle)
+	if got := e.estimateKbps(); got != 0 {
+		t.Fatalf("static desktop never released cap after calm path: %d kbps", got)
+	}
+}
+
+func TestSendEstimatorComputesLiveRTCPRRRTT(t *testing.T) {
+	now := time.Unix(1700000000, 500_000_000)
+	e := simulatedEstimator(&now)
+
+	// Simulate an SR sent 42 ms ago and a viewer that held it for 12 ms (DLSR) -> true RTT = 30 ms.
+	srTime := now.Add(-42 * time.Millisecond)
+	lsr := ntpCompact32(srTime)
+	dlsr := uint32(12 * 65536 / 1000)
+	e.onReceptionReports([]rtcp.ReceptionReport{{
+		SSRC:             1234,
+		LastSenderReport: lsr,
+		Delay:            dlsr,
+	}}, now)
+
+	got, ok := e.rtcpRTTMillis()
+	if !ok {
+		t.Fatal("expected fresh RTCP RR RTT")
+	}
+	if got < 28 || got > 32 {
+		t.Fatalf("rtcpRTTMillis = %.2f ms, want ~30 ms", got)
+	}
+
+	// Stale report expires after bweStale.
+	now = now.Add(bweStale + time.Millisecond)
+	if _, ok := e.rtcpRTTMillis(); ok {
+		t.Fatal("expected stale RTCP RR RTT to expire")
+	}
+}

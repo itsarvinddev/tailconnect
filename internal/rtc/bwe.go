@@ -28,8 +28,11 @@ import (
 const (
 	transportCCURI = "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"
 
-	bweMinBps = 300_000
-	bweMaxBps = 50_000_000
+	bweMinBps          = 450_000
+	bweMaxBps          = 50_000_000
+	// Delay-based congestion backoff only fires above this send rate so idle
+	// desktops or audio-only bursts never collapse the bandwidth estimate.
+	bweMinDelayLoadBps = 350_000
 
 	// Queueing delay above bweOveruseDelay that grew by bweTrendRise over
 	// the last bweTrendWindow, or loss above bweOveruseLoss, means the path
@@ -48,11 +51,14 @@ const (
 	// the encoder has followed the first cut.
 	bweDecreaseGap = 500 * time.Millisecond
 	// Growth a second: slow near the last decrease, faster away from it.
-	bweGrowNear   = 1.08
-	bweGrowFar    = 1.25
-	bweNearWindow = 10 * time.Second
+	bweGrowNear   = 1.09
+	bweGrowFar    = 1.30
+	bweNearWindow = 8 * time.Second
+	// bweCalmProbeAfter lets a quiet/static desktop gently recover out of a
+	// congestion dip once the path has stayed calm for a few seconds.
+	bweCalmProbeAfter = 3 * time.Second
 	// bweRelease lifts the estimate after this long without congestion.
-	bweRelease = 30 * time.Second
+	bweRelease = 15 * time.Second
 	// bweBaseWindow is how long the lowest one-way delay is remembered. The
 	// delay above it is time spent in queues.
 	bweBaseWindow = 30 * time.Second
@@ -107,6 +113,8 @@ type sendEstimator struct {
 	overuseAt  time.Time
 	decreaseAt time.Time
 	updatedAt  time.Time
+	rrRTTMs    float64
+	rrRTTAt    time.Time
 }
 
 type sentPacket struct {
@@ -191,9 +199,15 @@ func (e *sendEstimator) BindRTCPReader(reader interceptor.RTCPReader) intercepto
 		// A malformed report must not fail the read that also carries
 		// keyframe requests and receiver reports.
 		if pkts, perr := attr.GetRTCPPackets(b[:n]); perr == nil {
+			now := e.now()
 			for _, pkt := range pkts {
-				if fb, ok := pkt.(*rtcp.TransportLayerCC); ok {
-					e.onFeedback(fb)
+				switch p := pkt.(type) {
+				case *rtcp.TransportLayerCC:
+					e.onFeedback(p)
+				case *rtcp.ReceiverReport:
+					e.onReceptionReports(p.Reports, now)
+				case *rtcp.SenderReport:
+					e.onReceptionReports(p.Reports, now)
 				}
 			}
 		}
@@ -351,8 +365,8 @@ func (e *sendEstimator) control(now time.Time) {
 	// then says nothing about what the path could carry.
 	rate := e.delivered.rate()
 	lossy := e.loss > bweOveruseLoss
-	backlog := sent >= bweBacklogRatio*rate ||
-		(sent >= rate && e.queue > float64(bweStandingDelay.Microseconds()))
+	backlog := sent >= bweMinDelayLoadBps && (sent >= bweBacklogRatio*rate ||
+		(sent >= rate && e.queue > float64(bweStandingDelay.Microseconds())))
 	if rate > 0 && (lossy || (backlog && e.queueGrowing(now))) {
 		e.overuseAt = now
 		if now.Sub(e.decreaseAt) < bweDecreaseGap {
@@ -374,12 +388,18 @@ func (e *sendEstimator) control(now time.Time) {
 		e.target = 0
 		return
 	}
-	if calm && sent >= bweAppLimitedShare*e.target {
-		grow := bweGrowFar
-		if now.Sub(e.decreaseAt) < bweNearWindow {
-			grow = bweGrowNear
+	if calm {
+		if sent >= bweAppLimitedShare*e.target {
+			grow := bweGrowFar
+			if now.Sub(e.decreaseAt) < bweNearWindow {
+				grow = bweGrowNear
+			}
+			e.target *= math.Pow(grow, dt)
+		} else if !e.overuseAt.IsZero() && now.Sub(e.overuseAt) >= bweCalmProbeAfter {
+			// A static desktop sends little once clamped; gently lift the
+			// estimate on a calm link so recovery does not stall until release.
+			e.target *= math.Pow(bweGrowNear, dt)
 		}
-		e.target *= math.Pow(grow, dt)
 		if e.target >= bweMaxBps {
 			e.target = 0
 		}
@@ -415,6 +435,79 @@ func (e *sendEstimator) feedbackSeen() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return !e.feedbackAt.IsZero() && e.now().Sub(e.feedbackAt) < bweStale
+}
+
+const ntpUnixEpochOffset = 2208988800
+
+// ntpCompact32 converts t to the middle 32 bits of an NTP 64-bit timestamp
+// (16-bit seconds + 16-bit fractional seconds), matching RTCP SR/RR LSR fields.
+func ntpCompact32(t time.Time) uint32 {
+	sec := uint64(t.Unix()) + ntpUnixEpochOffset //nolint:gosec // post-1970 wall clock
+	frac := (uint64(t.Nanosecond()) << 32) / 1_000_000_000
+	return uint32(((sec & 0xFFFF) << 16) | ((frac >> 16) & 0xFFFF)) //nolint:gosec // 32-bit compact NTP
+}
+
+// onReceptionReports computes live media-path RTT from RTCP Receiver Reports
+// per RFC 3550 §6.4.1 (A - LSR - DLSR). This updates every ~1 s from Pion's SR
+// interceptor even if ICE STUN consent responses experience a role conflict.
+func (e *sendEstimator) onReceptionReports(reports []rtcp.ReceptionReport, now time.Time) {
+	if len(reports) == 0 {
+		return
+	}
+	compactNow := ntpCompact32(now)
+	var (
+		bestRTT float64
+		haveRTT bool
+	)
+	for _, r := range reports {
+		if r.LastSenderReport == 0 {
+			continue
+		}
+		diff := compactNow - r.LastSenderReport - r.Delay
+		// Reject negative wraparound or implausible (>10 s) values.
+		if diff >= 0x80000000 || diff > 10*65536 {
+			continue
+		}
+		ms := float64(diff) * 1000.0 / 65536.0
+		if !haveRTT || ms < bestRTT {
+			bestRTT = ms
+			haveRTT = true
+		}
+	}
+	if !haveRTT {
+		return
+	}
+	e.mu.Lock()
+	if !e.rrRTTAt.IsZero() && now.Sub(e.rrRTTAt) < bweStale {
+		e.rrRTTMs = 0.5*e.rrRTTMs + 0.5*bestRTT
+	} else {
+		e.rrRTTMs = bestRTT
+	}
+	e.rrRTTAt = now
+	e.mu.Unlock()
+}
+
+// rtcpRTTMillis returns the live RTCP Receiver Report RTT in milliseconds when
+// a report arrived within bweStale.
+func (e *sendEstimator) rtcpRTTMillis() (float64, bool) {
+	if e == nil {
+		return 0, false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.rrRTTAt.IsZero() || e.now().Sub(e.rrRTTAt) >= bweStale {
+		return 0, false
+	}
+	return e.rrRTTMs, true
+}
+
+// sendBitrateKbps returns the actual outbound RTP media rate in kbps measured
+// by the sendMeter interceptor.
+func (e *sendEstimator) sendBitrateKbps() int {
+	if e == nil {
+		return 0
+	}
+	return e.meter.rate(e.now()) / 1000
 }
 
 // minWindow keeps the lowest value seen over bweBaseWindow, in buckets.

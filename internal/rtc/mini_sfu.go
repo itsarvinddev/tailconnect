@@ -292,8 +292,14 @@ func (tr *publishedTrack) noteSubscriberEstimateWithSwitch(sender *webrtc.RTPSen
 	return target, switchedLayer
 }
 
+// sfuReleaseREMBBps is sent when all subscriber BWE caps lift so WebKit/Chrome
+// publishers immediately release any prior low REMB clamp.
+const sfuReleaseREMBBps float32 = 12_000_000
+
 func (tr *publishedTrack) dropSubscriberEstimate(sender *webrtc.RTPSender) {
+	now := time.Now()
 	tr.rembMu.Lock()
+	_, hadEstimate := tr.remb[sender]
 	delete(tr.remb, sender)
 	if tr.simSubs != nil {
 		delete(tr.simSubs, sender)
@@ -301,7 +307,100 @@ func (tr *publishedTrack) dropSubscriberEstimate(sender *webrtc.RTPSender) {
 			tr.rebuildLayerWritersLocked()
 		}
 	}
+	target, hasTarget := tr.effectiveREMBTargetLocked(now)
 	tr.rembMu.Unlock()
+	if hadEstimate {
+		if !hasTarget {
+			target = sfuReleaseREMBBps
+		}
+		tr.writePublisherREMB(0, target)
+	}
+}
+
+// releaseSubscriberEstimate clears a subscriber's BWE cap after its send-side
+// estimator returns to "no limit" (0 kbps) and notifies the publisher so
+// WebKit/Chrome un-clamps availableOutgoingBitrate immediately.
+func (tr *publishedTrack) releaseSubscriberEstimate(sender *webrtc.RTPSender, now time.Time) {
+	tr.rembMu.Lock()
+	delete(tr.remb, sender)
+	var switchedLayer *simulcastLayer
+	if tr.isSimulcast {
+		if sub, ok := tr.simSubs[sender]; ok {
+			sub.bitrate = 0
+			nextRID := selectSimulcastRID(tr.layers, sub.activeRID, 0)
+			if nextRID != "" && nextRID != sub.activeRID {
+				sub.activeRID = nextRID
+				tr.rebuildLayerWritersLocked()
+				switchedLayer = tr.layers[nextRID]
+			}
+		}
+	}
+	target, hasTarget := tr.effectiveREMBTargetLocked(now)
+	tr.rembMu.Unlock()
+	if switchedLayer != nil && tr.pubPeer != nil {
+		switchedLayer.requestKeyframe(tr.pubPeer, true)
+	}
+	if !hasTarget {
+		target = sfuReleaseREMBBps
+	}
+	tr.writePublisherREMB(0, target)
+}
+
+func (tr *publishedTrack) effectiveREMBTargetLocked(now time.Time) (float32, bool) {
+	var target float32
+	hasTarget := false
+	for other, est := range tr.remb {
+		if now.Sub(est.at) >= subscriberRembTTL {
+			delete(tr.remb, other)
+			continue
+		}
+		if !hasTarget {
+			target = est.bitrate
+			hasTarget = true
+			continue
+		}
+		if tr.isSimulcast {
+			target = max(target, est.bitrate)
+		} else {
+			target = min(target, est.bitrate)
+		}
+	}
+	return target, hasTarget
+}
+
+func (tr *publishedTrack) writePublisherREMB(senderSSRC uint32, target float32) {
+	if tr.pubPeer == nil || target <= 0 {
+		return
+	}
+	if tr.isSimulcast {
+		tr.rembMu.Lock()
+		ssrcs := make([]uint32, 0, len(tr.layers))
+		for _, l := range tr.layers {
+			if l.remoteSSRC != 0 {
+				ssrcs = append(ssrcs, l.remoteSSRC)
+			}
+		}
+		tr.rembMu.Unlock()
+		if len(ssrcs) > 0 {
+			_ = tr.pubPeer.pc.WriteRTCP([]rtcp.Packet{
+				&rtcp.ReceiverEstimatedMaximumBitrate{
+					SenderSSRC: senderSSRC,
+					Bitrate:    target,
+					SSRCs:      ssrcs,
+				},
+			})
+		}
+		return
+	}
+	if tr.remoteSSRC != 0 {
+		_ = tr.pubPeer.pc.WriteRTCP([]rtcp.Packet{
+			&rtcp.ReceiverEstimatedMaximumBitrate{
+				SenderSSRC: senderSSRC,
+				Bitrate:    target,
+				SSRCs:      []uint32{tr.remoteSSRC},
+			},
+		})
+	}
 }
 
 func (tr *publishedTrack) addSimulcastSubscriber(sender *webrtc.RTPSender, sw *simulcastWriter) *simulcastLayer {
@@ -624,8 +723,20 @@ func (s *HostMiniSFU) subscribe(entry *sfuPeerEntry, tr *publishedTrack) bool {
 			sw = &simulcastWriter{queue: q}
 		}
 	}
-	sender, err := entry.session.pc.AddTrack(local)
+	// Always allocate a dedicated sendonly transceiver per forwarded SFU track.
+	// Using pc.AddTrack would reuse an existing recvonly transceiver belonging
+	// to the subscriber's own outbound camera/mic (mid="2"), toggling it to
+	// sendrecv where WebKit/Safari drops inbound camera frames or refuses to
+	// receive on a sendonly uplink transceiver.
+	transceiver, err := entry.session.pc.AddTransceiverFromTrack(
+		local,
+		webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionSendonly},
+	)
 	if err != nil {
+		return false
+	}
+	sender := transceiver.Sender()
+	if sender == nil {
 		return false
 	}
 	s.mu.Lock()
@@ -1129,7 +1240,10 @@ const subscriberEstimateInterval = 250 * time.Millisecond
 func drainSFURTCP(sender *webrtc.RTPSender, tr *publishedTrack, subscriber *PionPeerSession) {
 	// A viewer that left no longer limits the publisher.
 	defer tr.dropSubscriberEstimate(sender)
-	var forwardedAt time.Time
+	var (
+		forwardedAt time.Time
+		bweCapped   bool
+	)
 	for {
 		pkts, _, err := sender.ReadRTCP()
 		if err != nil {
@@ -1146,11 +1260,18 @@ func drainSFURTCP(sender *webrtc.RTPSender, tr *publishedTrack, subscriber *Pion
 			}
 		}
 		// A subscriber with transport-wide feedback sends no REMB. Its
-		// send-side estimate stands in for it, at REMB's usual pace.
+		// send-side estimate stands in for it, at REMB's usual pace. When the
+		// cap lifts back to 0 ("no limit"), send a release REMB once so WebKit
+		// and Chrome do not stay pinned at the last low REMB value.
 		if now := time.Now(); now.Sub(forwardedAt) >= subscriberEstimateInterval {
 			if kbps := subscriber.SendEstimateKbps(); kbps > 0 {
 				forwardedAt = now
+				bweCapped = true
 				tr.forwardEstimate(sender, 0, float32(kbps)*1000, now)
+			} else if bweCapped {
+				forwardedAt = now
+				bweCapped = false
+				tr.releaseSubscriberEstimate(sender, now)
 			}
 		}
 	}
@@ -1164,38 +1285,7 @@ func (tr *publishedTrack) forwardEstimate(sender *webrtc.RTPSender, senderSSRC u
 	if switchedLayer != nil && tr.pubPeer != nil {
 		switchedLayer.requestKeyframe(tr.pubPeer, true)
 	}
-	if tr.pubPeer == nil {
-		return
-	}
-	if tr.isSimulcast {
-		tr.rembMu.Lock()
-		ssrcs := make([]uint32, 0, len(tr.layers))
-		for _, l := range tr.layers {
-			if l.remoteSSRC != 0 {
-				ssrcs = append(ssrcs, l.remoteSSRC)
-			}
-		}
-		tr.rembMu.Unlock()
-		if len(ssrcs) > 0 {
-			_ = tr.pubPeer.pc.WriteRTCP([]rtcp.Packet{
-				&rtcp.ReceiverEstimatedMaximumBitrate{
-					SenderSSRC: senderSSRC,
-					Bitrate:    target,
-					SSRCs:      ssrcs,
-				},
-			})
-		}
-		return
-	}
-	if tr.remoteSSRC != 0 {
-		_ = tr.pubPeer.pc.WriteRTCP([]rtcp.Packet{
-			&rtcp.ReceiverEstimatedMaximumBitrate{
-				SenderSSRC: senderSSRC,
-				Bitrate:    target,
-				SSRCs:      []uint32{tr.remoteSSRC},
-			},
-		})
-	}
+	tr.writePublisherREMB(senderSSRC, target)
 }
 
 func drainRTCP(sender *webrtc.RTPSender) {

@@ -8,9 +8,12 @@ import type { PeerQualityStats, QualityOverridePayload } from '@tailassist/proto
  * path never forces more data through a weak one.
  */
 
-/** Capture sizes tried in order, from the camera's best common mode down. */
+/**
+ * Capture sizes tried in order, capped at 1080p so Apple Silicon FaceTime /
+ * Continuity cameras never pick their raw square 1920x1920 sensor mode and
+ * blast 10 Mbps over WAN.
+ */
 export const CAMERA_CAPTURE_TIERS = [
-  { width: 3840, height: 2160 },
   { width: 1920, height: 1080 },
   { width: 1280, height: 720 },
   { width: 640, height: 360 },
@@ -26,6 +29,7 @@ export function cameraCaptureConstraints(
   return {
     width: { ideal: tier.width },
     height: { ideal: tier.height },
+    aspectRatio: { ideal: 16 / 9 },
     frameRate: { ideal: CAMERA_FRAME_RATE, max: CAMERA_FRAME_RATE },
     ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
   };
@@ -108,14 +112,13 @@ export interface CameraSendPlan {
   degradationPreference: RTCDegradationPreference;
 }
 
-const CAMERA_HEIGHT_CAP: Record<LinkCondition, number> = { good: 2160, limited: 720, poor: 360 };
+const CAMERA_HEIGHT_CAP: Record<LinkCondition, number> = { good: 1080, limited: 720, poor: 360 };
 
 function cameraBitrateForHeight(height: number): number {
-  if (height > 1080) return 10_000_000;
-  if (height >= 1080) return 4_000_000;
-  if (height >= 720) return 2_500_000;
-  if (height >= 480) return 1_200_000;
-  return 700_000;
+  if (height >= 1080) return 2_500_000;
+  if (height >= 720) return 1_500_000;
+  if (height >= 480) return 900_000;
+  return 550_000;
 }
 
 /**

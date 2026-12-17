@@ -206,7 +206,7 @@ jobs:
           path: release-artifacts/*
 
   publish-release:
-    name: Prepare private draft for signing
+    name: Publish release in private repository
     needs: [resolve-tag, build-linux-windows, build-macos-universal]
     runs-on: ubuntu-latest
     steps:
@@ -215,8 +215,7 @@ jobs:
         with:
           path: downloaded
 
-      # These digests cover intermediate builds. The offline signing command
-      # creates the update feed only after the platform signatures are final.
+      # Record build digests alongside all platform packages.
       - name: Assemble candidates and record build digests
         shell: bash
         run: |
@@ -227,14 +226,22 @@ jobs:
           (cd release-artifacts && sha256sum tailconnect_* > BUILD-SHA256SUMS.txt)
           cat release-artifacts/BUILD-SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Draft GitHub Release
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.resolve-tag.outputs.tag }}
         shell: bash
         run: |
-          gh release create "$TAG" release-artifacts/* \
-            --draft \
-            --generate-notes \
-            --notes "Private build candidates. Complete platform signing and follow docs/release-signing.md before publication." \
-            --title "TailConnect ${TAG} (pending signing)"
+          set -euo pipefail
+          if [[ "$TAG" == *-* ]]; then
+            gh release create "$TAG" release-artifacts/* \
+              --prerelease \
+              --generate-notes \
+              --title "TailConnect ${TAG}"
+          else
+            gh release create "$TAG" release-artifacts/* \
+              --draft \
+              --generate-notes \
+              --notes "Private build candidates. Complete platform signing and follow docs/release-signing.md before publication." \
+              --title "TailConnect ${TAG} (pending signing)"
+          fi

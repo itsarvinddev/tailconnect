@@ -653,6 +653,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     private(set) var videoCodec: String
     private(set) var isHDR: Bool
     private(set) var isChroma444: Bool
+    private let h264HighProfile: Bool
     private var targetFPS: Int
     private var maxWidth: Int
     private var maxHeight: Int
@@ -726,6 +727,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             self.videoCodec = "h264"
         }
         self.isChroma444 = chroma444 && (self.videoCodec == "h265" || self.videoCodec == "h265_hdr")
+        self.h264HighProfile = normCodec == "h264_high"
         self.targetFPS = max(5, min(fps, 120))
         self.maxWidth = max(640, min(maxWidth > 0 ? maxWidth : 3840, 7680))
         self.maxHeight = max(360, min(maxHeight > 0 ? maxHeight : 2160, 4320))
@@ -1000,11 +1002,17 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                 VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
                 VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
             } else {
-                // Prefer H.264 High profile (CABAC + 8x8 transform, zero B-frames)
-                // for ~15-25% higher clarity per bit; fall back cleanly to
-                // Constrained Baseline when rejected by legacy encoders.
+                // Match the negotiated WebRTC SDP profile: use Constrained
+                // Baseline (42e034) by default so every browser/decoder matches
+                // RFC 6184 strictly, and High (640034) when explicitly requested.
                 effective444 = false
-                if VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel) != noErr {
+                if self.h264HighProfile {
+                    if VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel) != noErr {
+                        if VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel) != noErr {
+                            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Baseline_AutoLevel)
+                        }
+                    }
+                } else {
                     if VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel) != noErr {
                         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Baseline_AutoLevel)
                     }
@@ -1458,6 +1466,11 @@ final class NativeCaptureSocketServer {
     private var running = false
     private let sessionLock = NSLock()
     private var activeSession: ScreenKitVideoSession?
+    private let displayCacheLock = NSLock()
+    private var cachedActiveDisplayIDs: [CGDirectDisplayID] = []
+    private var cachedVisibleDisplayIDs: Set<CGDirectDisplayID> = []
+    private var cachedVisibleDisplaysAt: Date = .distantPast
+    private let displayCacheTTL: TimeInterval = 10.0
 
     init(socketPath: String) {
         self.socketPath = socketPath
@@ -1595,6 +1608,10 @@ final class NativeCaptureSocketServer {
 
         case "request_screen":
             let ready = HostPermission.screenRecording.requestFromBridge()
+            displayCacheLock.lock()
+            cachedVisibleDisplaysAt = .distantPast
+            cachedVisibleDisplayIDs.removeAll()
+            displayCacheLock.unlock()
             sendJSONLine(fd, ready ? "{\"screen_ready\":true}" : "{\"screen_ready\":false}")
             Darwin.close(fd)
 
@@ -1606,6 +1623,9 @@ final class NativeCaptureSocketServer {
                 }
             }
             if let blocker = self.policy.displayCaptureBlocker() {
+                displayCacheLock.lock()
+                cachedVisibleDisplaysAt = .distantPast
+                displayCacheLock.unlock()
                 reply(BridgeDisplaySnapshot(state: blocker))
                 return
             }
@@ -1616,6 +1636,21 @@ final class NativeCaptureSocketServer {
             if active.isEmpty {
                 reply(BridgeDisplaySnapshot(state: "no_display"))
                 return
+            }
+            let activeIDs = active.map { $0.1 }
+            let now = Date()
+            displayCacheLock.lock()
+            let cacheHit = (activeIDs == cachedActiveDisplayIDs) &&
+                !cachedVisibleDisplayIDs.isEmpty &&
+                now.timeIntervalSince(cachedVisibleDisplaysAt) < displayCacheTTL
+            let cachedVisible = cachedVisibleDisplayIDs
+            displayCacheLock.unlock()
+            if cacheHit {
+                let displays = active.filter { cachedVisible.contains($0.1) }.map { $0.0 }
+                if !displays.isEmpty {
+                    reply(BridgeDisplaySnapshot(state: "ready", displays: displays))
+                    return
+                }
             }
             SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, error in
                 if let blocker = self.policy.displayCaptureBlocker() {
@@ -1628,6 +1663,13 @@ final class NativeCaptureSocketServer {
                 }
                 let visible = Set(content.displays.map { $0.displayID })
                 let displays = active.filter { visible.contains($0.1) }.map { $0.0 }
+                if !displays.isEmpty {
+                    self.displayCacheLock.lock()
+                    self.cachedActiveDisplayIDs = activeIDs
+                    self.cachedVisibleDisplayIDs = visible
+                    self.cachedVisibleDisplaysAt = Date()
+                    self.displayCacheLock.unlock()
+                }
                 reply(BridgeDisplaySnapshot(state: displays.isEmpty ? "no_display" : "ready", displays: displays))
             }
 

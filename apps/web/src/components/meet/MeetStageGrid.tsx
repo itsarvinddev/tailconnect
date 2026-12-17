@@ -1,5 +1,5 @@
 import { Mic, MicOff, MonitorUp, Pin, PinOff, Users, Video } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSpeakingIndicator } from '../../lib/audio/speakingMonitor';
 import { t } from '../../lib/i18n';
 import { participantInitials } from '../../lib/meet';
@@ -24,16 +24,22 @@ function StageTile({
   pinned,
   large = false,
   onTogglePin,
-  onSpeaking,
+  onActiveSpeaker,
 }: {
   participant: MeetStageParticipant;
   pinned: boolean;
   large?: boolean;
   onTogglePin: () => void;
-  onSpeaking: (active: boolean) => void;
+  onActiveSpeaker: (id: string) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const speaking = useSpeakingIndicator(participant.stream, participant.hasAudio, onSpeaking);
+  const handleSpeaking = useCallback(
+    (active: boolean) => {
+      if (active) onActiveSpeaker(participant.id);
+    },
+    [onActiveSpeaker, participant.id],
+  );
+  const speaking = useSpeakingIndicator(participant.stream, participant.hasAudio, handleSpeaking);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -124,6 +130,9 @@ export function MeetStageGrid({
   onJoinCam,
 }: MeetStageGridProps) {
   const [activeSpeakerId, setActiveSpeakerId] = useState<string | null>(null);
+  const handleActiveSpeaker = useCallback((id: string) => {
+    setActiveSpeakerId(id);
+  }, []);
 
   if (participants.length === 0) {
     return (
@@ -147,12 +156,6 @@ export function MeetStageGrid({
     );
   }
 
-  const handleSpeaking = (id: string) => (active: boolean) => {
-    if (active) {
-      setActiveSpeakerId(id);
-    }
-  };
-
   if (mode === 'spotlight') {
     const { primary, strip } = resolveSpotlight(participants, pinnedId, activeSpeakerId);
     return (
@@ -163,7 +166,7 @@ export function MeetStageGrid({
             pinned={pinnedId === primary.id}
             large
             onTogglePin={() => onTogglePin(primary.id)}
-            onSpeaking={handleSpeaking(primary.id)}
+            onActiveSpeaker={handleActiveSpeaker}
           />
         )}
         {strip.length > 0 && (
@@ -174,7 +177,7 @@ export function MeetStageGrid({
                 participant={peer}
                 pinned={pinnedId === peer.id}
                 onTogglePin={() => onTogglePin(peer.id)}
-                onSpeaking={handleSpeaking(peer.id)}
+                onActiveSpeaker={handleActiveSpeaker}
               />
             ))}
           </div>
@@ -200,7 +203,7 @@ export function MeetStageGrid({
             participant={peer}
             pinned={pinnedId === peer.id}
             onTogglePin={() => onTogglePin(peer.id)}
-            onSpeaking={handleSpeaking(peer.id)}
+            onActiveSpeaker={handleActiveSpeaker}
           />
         ))}
       </div>

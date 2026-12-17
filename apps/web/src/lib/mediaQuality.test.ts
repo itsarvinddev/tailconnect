@@ -37,6 +37,7 @@ describe('camera capture', () => {
     const constraints = cameraCaptureConstraints({ width: 1920, height: 1080 }, 'cam-1');
     expect(constraints.width).toEqual({ ideal: 1920 });
     expect(constraints.height).toEqual({ ideal: 1080 });
+    expect(constraints.aspectRatio).toEqual({ ideal: 16 / 9 });
     expect(constraints.frameRate).toEqual({ ideal: 30, max: 30 });
     expect(constraints.deviceId).toEqual({ exact: 'cam-1' });
   });
@@ -46,11 +47,11 @@ describe('camera capture', () => {
     const result = await captureCameraWithFallback(async (c) => {
       const video = c.video as MediaTrackConstraints;
       heights.push((video.height as ConstrainULongRange).ideal);
-      if (heights.length < 4) throw namedError('NotReadableError');
+      if (heights.length < 3) throw namedError('NotReadableError');
       return stream;
     });
     expect(result).toBe(stream);
-    expect(heights).toEqual([2160, 1080, 720, 360]);
+    expect(heights).toEqual([1080, 720, 360]);
   });
 
   test('falls back to the default camera when the saved one is gone', async () => {
@@ -95,36 +96,43 @@ test('a host webcam follows its viewers, even on a perfect loopback upload', () 
 describe('camera send plan', () => {
   const hd = { width: 1920, height: 1080 };
 
-  test('sends the captured size on a good direct path', () => {
+  test('sends 1080p with a WAN-safe bitrate ceiling on a good direct path', () => {
     expect(cameraSendPlan(hd, 'good')).toEqual({
-      maxBitrate: 4_000_000,
+      maxBitrate: 2_500_000,
       maxFramerate: 30,
       scaleResolutionDownBy: 1,
       degradationPreference: 'balanced',
     });
-    expect(cameraSendPlan({ width: 1280, height: 720 }, 'good').maxBitrate).toBe(2_500_000);
+    expect(cameraSendPlan({ width: 1280, height: 720 }, 'good').maxBitrate).toBe(1_500_000);
   });
 
   test('scales down in the encoder on a relay or a lossy path', () => {
     const limited = cameraSendPlan(hd, 'limited');
     expect(limited.scaleResolutionDownBy).toBe(1.5);
-    expect(limited.maxBitrate).toBe(2_500_000);
+    expect(limited.maxBitrate).toBe(1_500_000);
     const poor = cameraSendPlan(hd, 'poor');
     expect(poor.scaleResolutionDownBy).toBe(3);
-    expect(poor.maxBitrate).toBe(700_000);
+    expect(poor.maxBitrate).toBe(550_000);
   });
 
-  test('preserves a 4K source in a healthy one-to-one call and scales it down in groups', () => {
-    const source = { width: 3840, height: 2160 };
-    expect(cameraSendPlan(source, 'good', 1).scaleResolutionDownBy).toBe(1);
-    expect(cameraSendPlan(source, 'good', 2).scaleResolutionDownBy).toBe(2);
-    expect(cameraSendPlan(source, 'limited', 1).scaleResolutionDownBy).toBe(3);
+  test('bounds oversize 4K or square 1920x1920 FaceTime sensors to 1080p max so WAN never bufferbloats', () => {
+    const squareFaceTime = { width: 1920, height: 1920 };
+    expect(cameraSendPlan(squareFaceTime, 'good', 1)).toEqual({
+      maxBitrate: 2_500_000,
+      maxFramerate: 30,
+      scaleResolutionDownBy: 1.78,
+      degradationPreference: 'balanced',
+    });
+    const source4k = { width: 3840, height: 2160 };
+    expect(cameraSendPlan(source4k, 'good', 1).scaleResolutionDownBy).toBe(2);
+    expect(cameraSendPlan(source4k, 'good', 1).maxBitrate).toBe(2_500_000);
+    expect(cameraSendPlan(source4k, 'limited', 1).scaleResolutionDownBy).toBe(3);
   });
 
   test('never upscales a camera that only does 360p', () => {
     const plan = cameraSendPlan({ width: 640, height: 360 }, 'good');
     expect(plan.scaleResolutionDownBy).toBe(1);
-    expect(plan.maxBitrate).toBe(700_000);
+    expect(plan.maxBitrate).toBe(550_000);
   });
 
   test('caps a large call at 720p and bounds portrait by the short side', () => {
@@ -137,7 +145,7 @@ describe('camera send plan', () => {
   test('unknown track size falls back to a small, safe plan', () => {
     const plan = cameraSendPlan({}, 'good');
     expect(plan.scaleResolutionDownBy).toBe(1);
-    expect(plan.maxBitrate).toBe(700_000);
+    expect(plan.maxBitrate).toBe(550_000);
   });
 
   test('plans compare by value', () => {
@@ -156,7 +164,7 @@ describe('camera simulcast encodings', () => {
     expect(layers[0].active).toBe(false);
     expect(layers[1].active).toBe(false);
     expect(layers[2].active).toBe(true);
-    expect(layers[2].maxBitrate).toBe(4_000_000);
+    expect(layers[2].maxBitrate).toBe(2_500_000);
     expect(layers[2].scaleResolutionDownBy).toBe(1);
   });
 
@@ -167,7 +175,7 @@ describe('camera simulcast encodings', () => {
     expect(layers[1].scaleResolutionDownBy).toBeGreaterThanOrEqual(layers[2].scaleResolutionDownBy);
     expect(layers[0].maxBitrate).toBe(300_000);
     expect(layers[1].maxBitrate).toBe(1_000_000);
-    expect(layers[2].maxBitrate).toBe(4_000_000);
+    expect(layers[2].maxBitrate).toBe(2_500_000);
   });
 
   test('skips redundant mid layer on 360p cameras and compares by value', () => {

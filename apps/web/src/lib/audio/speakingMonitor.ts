@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 const SPEAKING_RMS_THRESHOLD = 0.035;
 const SAMPLE_INTERVAL_MS = 140;
@@ -145,18 +145,22 @@ export function useSpeakingIndicator(
   onSpeakingChange?: (speaking: boolean) => void,
 ): boolean {
   const [speaking, setSpeaking] = useState(false);
+  // Keep callback in a ref so parent re-renders with fresh closures never
+  // unsubscribe and recreate the shared AudioContext / CoreAudio IO unit.
+  const onSpeakingChangeRef = useRef(onSpeakingChange);
+  onSpeakingChangeRef.current = onSpeakingChange;
 
   useEffect(() => {
     if (!stream || !enabled || stream.getAudioTracks().length === 0) {
       setSpeaking(false);
-      onSpeakingChange?.(false);
+      onSpeakingChangeRef.current?.(false);
       return;
     }
     return sharedSpeakingMonitor.subscribe(stream, (active) => {
       setSpeaking(active);
-      onSpeakingChange?.(active);
+      onSpeakingChangeRef.current?.(active);
     });
-  }, [stream, enabled, onSpeakingChange]);
+  }, [stream, enabled]);
 
   return speaking;
 }

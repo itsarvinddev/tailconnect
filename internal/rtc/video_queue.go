@@ -315,8 +315,10 @@ func (q *videoQueue) requestLocked() {
 func (q *videoQueue) run(worker *time.Timer) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	relayBurst := 0
 	for {
 		for q.size == 0 && q.idle == worker {
+			relayBurst = 0
 			q.changed.Wait()
 		}
 		if q.idle != worker {
@@ -336,13 +338,29 @@ func (q *videoQueue) run(worker *time.Timer) {
 		q.size--
 		q.bytes -= b.bytes
 		q.busy = true
+		queuedAfter := q.size
 		interval := max(q.pace, b.minPace)
 		q.mu.Unlock()
 		var err error
 		var sentAt time.Time
 		if b.packet != nil {
 			err = q.track.WriteRTP(b.packet)
+			// Ordinary relayed packets write immediately with zero delay; only
+			// large queued keyframe bursts (>videoPaceThreshold packets) get
+			// bounded burst pacing so a relayed keyframe never bufferbloats WAN.
+			if err == nil && queuedAfter > videoPaceThreshold {
+				relayBurst++
+				if relayBurst >= videoBurst {
+					relayBurst = 0
+					if !q.closed.Load() {
+						time.Sleep(interval)
+					}
+				}
+			} else {
+				relayBurst = 0
+			}
 		} else {
+			relayBurst = 0
 			err = writePacedVideo(q.track, b.frame, interval, &q.closed)
 			b.workspace.release()
 			if err == nil && q.latOn.Load() {

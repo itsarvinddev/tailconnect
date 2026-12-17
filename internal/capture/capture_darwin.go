@@ -195,7 +195,11 @@ func (c *DarwinCapturer) ScreenRecordingReady(_ context.Context) (bool, bool) {
 func (c *DarwinCapturer) macDisplays(ctx context.Context, socket string) macDisplaySnapshot {
 	c.nativeProbeMu.Lock()
 	defer c.nativeProbeMu.Unlock()
-	if time.Since(c.nativeAt) >= time.Second {
+	ttl := time.Second
+	if c.nativeSnapshot.State == "ready" && len(c.nativeSnapshot.Displays) > 0 {
+		ttl = 5 * time.Second
+	}
+	if time.Since(c.nativeAt) >= ttl {
 		snapshot := queryMacDisplays(ctx, socket)
 		if ctx.Err() != nil {
 			return snapshot

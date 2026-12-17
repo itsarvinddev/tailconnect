@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 import Metal
 import QuartzCore
+import simd
 import VideoToolbox
 
 // MARK: - Native Zero-Copy VideoToolbox + Metal Viewer Plane (macOS)

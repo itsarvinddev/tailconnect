@@ -186,6 +186,12 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         healthTimer?.invalidate()
         healthTimer = nil
         stopDaemon()
+        for entry in viewerWindows.values {
+            entry.decoder.invalidate()
+        }
+        viewerWindows.removeAll()
+        viewerServer?.stop()
+        viewerServer = nil
         overlayServer?.stop()
         overlayServer = nil
         captureServer?.stop()
