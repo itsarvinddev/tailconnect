@@ -579,7 +579,7 @@ func makeIlocBlob(x: UInt32, y: UInt32) -> Data {
 func writeDMGDSStore(mountPath: String, volName: String, appName: String, bgPath: String) throws {
     func statInfo(_ path: String) throws -> (ino: UInt32, birthSec: Int64) {
         var st = Darwin.stat()
-        guard Darwin.stat(path, &st) == 0 else {
+        guard stat(path, &st) == 0 else {
             throw NSError(domain: "DMGLayout", code: 5, userInfo: [NSLocalizedDescriptionKey: "stat failed for \(path): \(String(cString: strerror(errno)))"])
         }
         let birth = st.st_birthtimespec.tv_sec != 0 ? Int64(st.st_birthtimespec.tv_sec) : Int64(st.st_mtimespec.tv_sec)
