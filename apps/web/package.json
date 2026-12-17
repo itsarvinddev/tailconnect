@@ -17,7 +17,7 @@
     "@noble/hashes": "2.5.0",
     "@sapphi-red/web-noise-suppressor": "^0.4.2",
     "@tailassist/protocol": "workspace:*",
-    "lucide-react": "^0.511.0",
+    "lucide-react": "^1.91.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
