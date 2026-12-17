@@ -99,6 +99,73 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         healthTimer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { [weak self] _ in
             self?.refreshHealth()
         }
+        scheduleLaunchServicesHandoffIfNeeded()
+    }
+
+    // MARK: - Update relaunch through Launch Services
+
+    // The updater starts the new version by executing it directly. macOS then
+    // holds the exited updater responsible for this process, so Screen Recording
+    // and Accessibility checks fail even though both are granted to TailConnect.
+    // After the updater has confirmed this start and finished, hand over to an
+    // instance opened through Launch Services, which owns its own permissions.
+    static let launchServicesMarker = "TAILASSIST_OPENED_BY_LAUNCH_SERVICES"
+    private var handoffTimer: Timer?
+
+    private func scheduleLaunchServicesHandoffIfNeeded() {
+        let env = ProcessInfo.processInfo.environment
+        guard env[Self.launchServicesMarker] != "1", !runtime.isTestApp else { return }
+        let readyPath = env["TAILASSIST_UPDATE_READY_PATH"] ?? ""
+        let isUpdateStart = !readyPath.isEmpty && (env["TAILASSIST_UPDATE_READY_NONCE"] ?? "").count == 64
+        let isRollbackStart = env["TAILASSIST_UPDATE_WAIT_SIBLINGS"] == "1"
+        guard isUpdateStart || isRollbackStart else { return }
+        let transactionPath = URL(fileURLWithPath: readyPath).deletingLastPathComponent().path
+        let deadline = Date().addingTimeInterval(120)
+        handoffTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
+            guard let self, !self.isQuitting, Date() < deadline else {
+                timer.invalidate()
+                return
+            }
+            // Exiting before the updater finishes would look like a failed start
+            // and roll the update back. It removes the transaction folder only
+            // after a confirmed start; on failure it stops this process itself.
+            if isUpdateStart && FileManager.default.fileExists(atPath: transactionPath) { return }
+            if !isUpdateStart && !self.loadedInitialURL { return }
+            timer.invalidate()
+            self.handoffTimer = nil
+            self.handOffToLaunchServices()
+        }
+    }
+
+    private func handOffToLaunchServices() {
+        guard let bundleID = Bundle.main.bundleIdentifier else { return }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let existing = Set(NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).map(\.processIdentifier))
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        config.activates = NSApp.isActive
+        // The successor waits for this instance to exit before it starts its engine.
+        config.environment = ["TAILASSIST_UPDATE_WAIT_SIBLINGS": "1", Self.launchServicesMarker: "1"]
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, error in
+            if let error {
+                NSLog("TailConnect update relaunch through Launch Services failed: \(error.localizedDescription)")
+            }
+        }
+        // Quit once the successor is running. The completion handler may wait
+        // for its launch to finish, and that launch waits for this instance.
+        let deadline = Date().addingTimeInterval(20)
+        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { timer in
+            let successor = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).contains {
+                $0.processIdentifier != ownPID && !existing.contains($0.processIdentifier) && !$0.isTerminated
+            }
+            if successor {
+                timer.invalidate()
+                NSApp.terminate(nil)
+            } else if Date() >= deadline {
+                timer.invalidate()
+                NSLog("TailConnect update relaunch: no Launch Services instance appeared; staying open")
+            }
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -783,6 +850,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             env.removeValue(forKey: "TAILASSIST_NATIVE_UPDATE_NONCE")
         }
         env.removeValue(forKey: "TAILASSIST_UPDATE_WAIT_SIBLINGS")
+        env.removeValue(forKey: Self.launchServicesMarker)
         proc.environment = env
 
         if let fh = openLogHandle() {
