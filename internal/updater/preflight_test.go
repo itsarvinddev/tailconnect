@@ -60,9 +60,9 @@ func TestMacGatekeeperAssessmentRequiresEnabledAcceptedDeveloperID(t *testing.T)
 		"Authority=Apple Root CA",
 		"TeamIdentifier=ABCDE12345",
 	}, "\n")
-	id, isDevID, err := parseMacCodesignInfo(devIDOutput)
-	if err != nil || !isDevID || id != "ABCDE12345\ndev.itsarvind.tailassist" {
-		t.Fatalf("Developer ID codesign info rejected: id=%q devID=%v err=%v", id, isDevID, err)
+	sig, err := parseMacCodesignInfo(devIDOutput)
+	if err != nil || sig != (macCodeSignature{team: "ABCDE12345", identifier: "dev.itsarvind.tailassist", developerID: true}) {
+		t.Fatalf("Developer ID codesign info rejected: %+v err=%v", sig, err)
 	}
 
 	appleDevOutput := strings.Join([]string{
@@ -71,9 +71,22 @@ func TestMacGatekeeperAssessmentRequiresEnabledAcceptedDeveloperID(t *testing.T)
 		"Authority=Apple Worldwide Developer Relations Certification Authority",
 		"TeamIdentifier=ABCDE12345",
 	}, "\n")
-	id, isDevID, err = parseMacCodesignInfo(appleDevOutput)
-	if err != nil || isDevID || id != "ABCDE12345\ndev.itsarvind.tailassist" {
-		t.Fatalf("Apple Development codesign info parsed incorrectly: id=%q devID=%v err=%v", id, isDevID, err)
+	sig, err = parseMacCodesignInfo(appleDevOutput)
+	if err != nil || sig != (macCodeSignature{team: "ABCDE12345", identifier: "dev.itsarvind.tailassist"}) {
+		t.Fatalf("Apple Development codesign info parsed incorrectly: %+v err=%v", sig, err)
+	}
+
+	adHocOutput := strings.Join([]string{
+		"Identifier=dev.itsarvind.tailassist",
+		"Signature=adhoc",
+		"TeamIdentifier=not set",
+	}, "\n")
+	sig, err = parseMacCodesignInfo(adHocOutput)
+	if err != nil || sig != (macCodeSignature{identifier: "dev.itsarvind.tailassist"}) {
+		t.Fatalf("ad-hoc codesign info parsed incorrectly: %+v err=%v", sig, err)
+	}
+	if _, err := parseMacCodesignInfo("Signature=adhoc\nTeamIdentifier=not set\n"); err == nil {
+		t.Fatal("signature without an identifier accepted")
 	}
 
 	notarizedSpctl := "/tmp/TailAssist.app: accepted\nsource=Notarized Developer ID\norigin=Developer ID Application: Example Corp (ABCDE12345)\n"
@@ -226,5 +239,41 @@ func TestWindowsPublisherBatchVerificationAndMainNameFallback(t *testing.T) {
 	)
 	if err := verifyWindowsSignatureBatch(pairs, missingEntry); err == nil {
 		t.Fatal("incomplete Authenticode batch output accepted")
+	}
+}
+
+func TestMacSignatureContinuity(t *testing.T) {
+	const id = "dev.itsarvind.tailassist"
+	devID := macCodeSignature{team: "ABCDE12345", identifier: id, developerID: true}
+	otherDevID := macCodeSignature{team: "ZZZZZ99999", identifier: id, developerID: true}
+	appleDev := macCodeSignature{team: "ABCDE12345", identifier: id}
+	adHoc := macCodeSignature{identifier: id}
+	for _, tc := range []struct {
+		name              string
+		installed, update macCodeSignature
+		wantGatekeeper    bool
+		wantErr           string
+	}{
+		{name: "developer id to same team", installed: devID, update: devID, wantGatekeeper: true},
+		{name: "developer id to other team", installed: devID, update: otherDevID, wantErr: "signing team"},
+		{name: "developer id to ad-hoc", installed: devID, update: adHoc, wantErr: "signing team"},
+		{name: "developer id to apple development", installed: devID, update: appleDev, wantErr: "Developer ID Application"},
+		{name: "ad-hoc to ad-hoc", installed: adHoc, update: adHoc},
+		{name: "apple development to ad-hoc", installed: appleDev, update: adHoc},
+		{name: "ad-hoc to developer id", installed: adHoc, update: devID, wantGatekeeper: true},
+		{name: "other bundle identifier", installed: adHoc, update: macCodeSignature{identifier: "dev.example.other"}, wantErr: "bundle identifier"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gatekeeper, err := macSignatureContinuity(tc.installed, tc.update)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got err %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || gatekeeper != tc.wantGatekeeper {
+				t.Fatalf("got gatekeeper=%v err=%v, want gatekeeper=%v", gatekeeper, err, tc.wantGatekeeper)
+			}
+		})
 	}
 }

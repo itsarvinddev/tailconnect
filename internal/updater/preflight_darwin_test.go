@@ -15,8 +15,9 @@ import (
 
 // These opt-in tests sign inert, disposable fixtures. They never register an
 // application, run its executable, add trust exceptions, or alter Gatekeeper.
-// Apple Development certificates can prove identity/seal checks but cannot
-// substitute for the positive Developer ID + notarization release test.
+// Apple Development certificates prove the seal and identifier checks. The
+// Developer ID path needs a notarized release and is covered by
+// TestMacSignatureContinuity plus the manual release test.
 func TestMacSignedBundlePreflight(t *testing.T) {
 	identity := os.Getenv("TAILASSIST_TEST_MAC_SIGN_IDENTITY")
 	if os.Getenv("TAILASSIST_TEST_MAC_SIGNATURES") != "1" || identity == "" {
@@ -31,21 +32,24 @@ func TestMacSignedBundlePreflight(t *testing.T) {
 	runMacFixtureCommand(t, "/usr/bin/clang", "-Os", "-mmacosx-version-min=13.0", source, "-o", binary)
 	ctx := context.Background()
 	installed := makeMacPreflightBundle(t, dir, binary, "installed", "dev.itsarvind.tailassist", identity)
-	installedIdentity, err := macSignatureIdentity(ctx, installed)
+	installedSig, err := macSignatureDetails(ctx, installed)
 	if err != nil {
 		t.Fatalf("valid signed fixture rejected: %v", err)
 	}
-	if !strings.HasSuffix(installedIdentity, "\ndev.itsarvind.tailassist") || strings.HasPrefix(installedIdentity, "\n") {
-		t.Fatalf("invalid signed identity %q", installedIdentity)
+	if installedSig.identifier != "dev.itsarvind.tailassist" || installedSig.team == "" || installedSig.developerID {
+		t.Fatalf("invalid development signature %+v", installedSig)
 	}
-	t.Logf("validated publisher and identifier: %q", installedIdentity)
-	t.Run("ad-hoc", func(t *testing.T) {
+	t.Logf("validated development signature: %+v", installedSig)
+	t.Run("development-install-accepts-ad-hoc-update", func(t *testing.T) {
 		candidate := makeMacPreflightBundle(t, dir, binary, "adhoc", "dev.itsarvind.tailassist", "-")
-		if _, err := macSignatureIdentity(ctx, candidate); err == nil || !strings.Contains(err.Error(), "Developer ID") {
-			t.Fatalf("ad-hoc identity accepted: %v", err)
+		if err := validateMacBundle(ctx, installed, candidate); err != nil {
+			t.Fatalf("ad-hoc update for a development install rejected: %v", err)
 		}
-		if err := validateMacBundle(ctx, installed, candidate); err == nil {
-			t.Fatal("ad-hoc replacement accepted")
+	})
+	t.Run("unsigned-update-rejected", func(t *testing.T) {
+		candidate := makeMacPreflightBundle(t, dir, binary, "unsigned", "dev.itsarvind.tailassist", "")
+		if err := validateMacBundle(ctx, installed, candidate); err == nil || !strings.Contains(err.Error(), "signature verification failed") {
+			t.Fatalf("unsigned update accepted: %v", err)
 		}
 	})
 	t.Run("bundle-identifier-continuity", func(t *testing.T) {
@@ -54,29 +58,12 @@ func TestMacSignedBundlePreflight(t *testing.T) {
 			t.Fatalf("changed app identity accepted: %v", err)
 		}
 	})
-	t.Run("signing-team-continuity", func(t *testing.T) {
-		other := os.Getenv("TAILASSIST_TEST_MAC_SIGN_IDENTITY_OTHER")
-		if other == "" {
-			t.Skip("a second signing team is not configured")
-		}
-		candidate := makeMacPreflightBundle(t, dir, binary, "other-team", "dev.itsarvind.tailassist", other)
-		newIdentity, err := macSignatureIdentity(ctx, candidate)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.SplitN(newIdentity, "\n", 2)[0] == strings.SplitN(installedIdentity, "\n", 2)[0] {
-			t.Fatal("secondary certificate must belong to a different signing team")
-		}
-		if err := validateMacBundle(ctx, installed, candidate); err == nil || !strings.Contains(err.Error(), "signing team") {
-			t.Fatalf("changed publisher accepted: %v", err)
-		}
-	})
 	t.Run("resource-seal", func(t *testing.T) {
 		candidate := makeMacPreflightBundle(t, dir, binary, "tampered", "dev.itsarvind.tailassist", identity)
 		if err := os.WriteFile(filepath.Join(candidate, "Contents", "Resources", "fixture.txt"), []byte("modified after signing\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := macSignatureIdentity(ctx, candidate); err == nil || !strings.Contains(err.Error(), "signature verification failed") {
+		if _, err := macSignatureDetails(ctx, candidate); err == nil || !strings.Contains(err.Error(), "signature verification failed") {
 			t.Fatalf("corrupted resource seal accepted: %v", err)
 		}
 	})
@@ -113,20 +100,10 @@ func TestMacSignedBundlePreflight(t *testing.T) {
 			t.Fatalf("tampered executable accepted: %v", err)
 		}
 	})
-	t.Run("development-signature-is-not-release-approval", func(t *testing.T) {
-		if !strings.HasPrefix(identity, "Apple Development:") {
-			t.Skip("rejection fixture requires a development signing identity")
-		}
-		status := runMacFixtureCommand(t, "/usr/sbin/spctl", "--status")
-		if !strings.Contains(status, "assessments enabled") {
-			t.Skip("Gatekeeper assessments are already disabled on the test host; no settings changed")
-		}
+	t.Run("development-install-accepts-development-update", func(t *testing.T) {
 		candidate := makeMacPreflightBundle(t, dir, binary, "development", "dev.itsarvind.tailassist", identity)
-		if _, err := macSignatureIdentity(ctx, candidate); err != nil {
-			t.Fatalf("valid signed development identity rejected before Gatekeeper: %v", err)
-		}
-		if err := validateMacBundle(ctx, installed, candidate); err == nil || !strings.Contains(err.Error(), "Gatekeeper rejected") {
-			t.Fatalf("unnotarized development build passed release preflight: %v", err)
+		if err := validateMacBundle(ctx, installed, candidate); err != nil {
+			t.Fatalf("development update for a development install rejected: %v", err)
 		}
 	})
 }
@@ -184,21 +161,33 @@ func TestMacAdHocBundlePreflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	runMacFixtureCommand(t, "/usr/bin/clang", "-Os", "-mmacosx-version-min=13.0", source, "-o", binary)
-	for _, signer := range []string{"", "-"} {
-		name := "unsigned"
-		if signer != "" {
-			name = "adhoc"
+	t.Run("unsigned", func(t *testing.T) {
+		bundle := makeMacPreflightBundle(t, dir, binary, "unsigned", "dev.itsarvind.tailassist", "")
+		if _, err := macSignatureDetails(context.Background(), bundle); err == nil {
+			t.Fatal("unsigned bundle accepted")
 		}
-		t.Run(name, func(t *testing.T) {
-			bundle := makeMacPreflightBundle(t, dir, binary, name, "dev.itsarvind.tailassist", signer)
-			if _, err := macSignatureIdentity(context.Background(), bundle); err == nil {
-				t.Fatal("untrusted signature accepted")
-			}
-			if err := validateMacBundle(context.Background(), bundle, bundle); err == nil {
-				t.Fatal("untrusted bundle passed update preflight")
-			}
-		})
-	}
+		if err := validateMacBundle(context.Background(), bundle, bundle); err == nil {
+			t.Fatal("unsigned bundle passed update preflight")
+		}
+	})
+	t.Run("ad-hoc-install-accepts-ad-hoc-update", func(t *testing.T) {
+		installed := makeMacPreflightBundle(t, dir, binary, "adhoc-installed", "dev.itsarvind.tailassist", "-")
+		candidate := makeMacPreflightBundle(t, dir, binary, "adhoc-candidate", "dev.itsarvind.tailassist", "-")
+		sig, err := macSignatureDetails(context.Background(), candidate)
+		if err != nil || sig.team != "" || sig.developerID {
+			t.Fatalf("ad-hoc signature parsed incorrectly: %+v err=%v", sig, err)
+		}
+		if err := validateMacBundle(context.Background(), installed, candidate); err != nil {
+			t.Fatalf("ad-hoc update for an ad-hoc install rejected: %v", err)
+		}
+	})
+	t.Run("ad-hoc-bundle-identifier-continuity", func(t *testing.T) {
+		installed := makeMacPreflightBundle(t, dir, binary, "adhoc-id-installed", "dev.itsarvind.tailassist", "-")
+		candidate := makeMacPreflightBundle(t, dir, binary, "adhoc-id-other", "dev.itsarvind.other", "-")
+		if err := validateMacBundle(context.Background(), installed, candidate); err == nil || !strings.Contains(err.Error(), "bundle identifier differs") {
+			t.Fatalf("changed app identity accepted: %v", err)
+		}
+	})
 	t.Run("valid-ad-hoc-resource-seal-rejects-tampering", func(t *testing.T) {
 		bundle := makeMacPreflightBundle(t, dir, binary, "adhoc-resource-seal", "dev.itsarvind.tailassist", "-")
 		if _, err := runPreflight(context.Background(), "/usr/bin/codesign", "--verify", "--deep", "--strict", bundle); err != nil {
@@ -207,7 +196,7 @@ func TestMacAdHocBundlePreflight(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(bundle, "Contents", "Resources", "fixture.txt"), []byte("changed sealed resource"), 0644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := macSignatureIdentity(context.Background(), bundle); err == nil || !strings.Contains(err.Error(), "signature verification failed") {
+		if _, err := macSignatureDetails(context.Background(), bundle); err == nil || !strings.Contains(err.Error(), "signature verification failed") {
 			t.Fatalf("changed resource seal accepted: %v", err)
 		}
 	})

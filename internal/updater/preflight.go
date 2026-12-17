@@ -75,28 +75,65 @@ func validateMacBundle(ctx context.Context, installed, candidate string) error {
 	if err := validateMacNativeAssets(installed, candidate); err != nil {
 		return err
 	}
-	// Neither ad-hoc signatures nor local re-signing are accepted. Validate the
-	// actual distributed bundle and require Gatekeeper approval and publisher
-	// continuity. Moving the verified bundle preserves every signed byte.
-	newIdentity, newDeveloperID, err := macSignatureDetails(ctx, candidate)
+	// Both bundles must carry an intact code seal and the same bundle
+	// identifier. What else is required depends on the installed copy; see
+	// macSignatureContinuity. Moving the verified bundle preserves every
+	// signed byte.
+	newSig, err := macSignatureDetails(ctx, candidate)
 	if err != nil {
 		return err
 	}
-	oldIdentity, _, err := macSignatureDetails(ctx, installed)
+	oldSig, err := macSignatureDetails(ctx, installed)
 	if err != nil {
 		return fmt.Errorf("installed app is not eligible for signed updates: %w", err)
 	}
-	if newIdentity != oldIdentity {
-		return errors.New("update signing team or bundle identifier differs from installed app")
+	needGatekeeper, err := macSignatureContinuity(oldSig, newSig)
+	if err != nil || !needGatekeeper {
+		return err
 	}
 	spctlOut, err := runPreflight(ctx, "/usr/sbin/spctl", "--assess", "--type", "execute", "--verbose=2", candidate)
 	if err != nil {
 		return fmt.Errorf("Gatekeeper rejected the update: %w", err)
 	}
-	if err := verifyMacGatekeeperAssessment(spctlOut, newDeveloperID); err != nil {
+	if err := verifyMacGatekeeperAssessment(spctlOut, newSig.developerID); err != nil {
 		return fmt.Errorf("Gatekeeper rejected the update: %w", err)
 	}
 	return nil
+}
+
+// macCodeSignature is the part of `codesign --display` output the updater
+// compares. team is empty for an ad-hoc signature.
+type macCodeSignature struct {
+	team        string
+	identifier  string
+	developerID bool
+}
+
+// macSignatureContinuity decides whether a candidate bundle may replace the
+// installed one and whether Gatekeeper must also approve it.
+//
+// A Developer ID install keeps its publisher: the update must come from the
+// same team, carry a Developer ID Application signature and pass Gatekeeper.
+//
+// An ad-hoc or development-signed install (a preview or self-built copy) has
+// no publisher to keep. Its updates are authenticated by the OpenPGP-signed
+// manifest and the package's SHA-256 digest, both checked before extraction,
+// so an ad-hoc candidate is accepted. A candidate that is Developer ID signed
+// must still pass Gatekeeper, which moves the install onto the strict path.
+func macSignatureContinuity(installed, candidate macCodeSignature) (bool, error) {
+	if candidate.identifier != installed.identifier {
+		return false, errors.New("update bundle identifier differs from installed app")
+	}
+	if installed.developerID {
+		if candidate.team != installed.team {
+			return false, errors.New("update signing team differs from installed app")
+		}
+		if !candidate.developerID {
+			return false, errors.New("update bundle is not signed with a Developer ID Application authority")
+		}
+		return true, nil
+	}
+	return candidate.developerID, nil
 }
 
 func validateMacNativeAssets(installed, candidate string) error {
@@ -137,41 +174,40 @@ func validateMacNativeAssets(installed, candidate string) error {
 	return nil
 }
 
-func macSignatureIdentity(ctx context.Context, bundle string) (string, error) {
-	identity, _, err := macSignatureDetails(ctx, bundle)
-	return identity, err
-}
-
-func macSignatureDetails(ctx context.Context, bundle string) (string, bool, error) {
+func macSignatureDetails(ctx context.Context, bundle string) (macCodeSignature, error) {
 	if _, err := runPreflight(ctx, "/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", bundle); err != nil {
-		return "", false, fmt.Errorf("app signature verification failed: %w", err)
+		return macCodeSignature{}, fmt.Errorf("app signature verification failed: %w", err)
 	}
 	output, err := runPreflight(ctx, "/usr/bin/codesign", "--display", "--verbose=4", bundle)
 	if err != nil {
-		return "", false, err
+		return macCodeSignature{}, err
 	}
 	return parseMacCodesignInfo(output)
 }
 
-func parseMacCodesignInfo(output string) (string, bool, error) {
-	var team, identifier, leafAuthority string
+func parseMacCodesignInfo(output string) (macCodeSignature, error) {
+	var sig macCodeSignature
+	var leafAuthority string
 	for _, rawLine := range strings.Split(output, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if strings.HasPrefix(line, "TeamIdentifier=") {
-			team = strings.TrimPrefix(line, "TeamIdentifier=")
+			sig.team = strings.TrimPrefix(line, "TeamIdentifier=")
 		}
 		if strings.HasPrefix(line, "Identifier=") {
-			identifier = strings.TrimPrefix(line, "Identifier=")
+			sig.identifier = strings.TrimPrefix(line, "Identifier=")
 		}
 		if leafAuthority == "" && strings.HasPrefix(line, "Authority=") {
 			leafAuthority = strings.TrimPrefix(line, "Authority=")
 		}
 	}
-	if team == "" || team == "not set" || identifier == "" {
-		return "", false, errors.New("a Developer ID signed app bundle is required for automatic updates")
+	if sig.team == "not set" {
+		sig.team = ""
 	}
-	hasDeveloperID := strings.HasPrefix(leafAuthority, "Developer ID Application:")
-	return team + "\n" + identifier, hasDeveloperID, nil
+	if sig.identifier == "" {
+		return macCodeSignature{}, errors.New("app bundle signature has no identifier")
+	}
+	sig.developerID = sig.team != "" && strings.HasPrefix(leafAuthority, "Developer ID Application:")
+	return sig, nil
 }
 
 func verifyMacGatekeeperAssessment(output string, hasDeveloperIDAuthority bool) error {

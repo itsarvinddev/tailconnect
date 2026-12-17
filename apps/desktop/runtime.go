@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/itsarvinddev/tailconnect/internal/config"
+	"github.com/itsarvinddev/tailconnect/internal/notify"
 	"github.com/itsarvinddev/tailconnect/internal/sessionenv"
 	"github.com/itsarvinddev/tailconnect/internal/tailcatp2p"
 	"github.com/itsarvinddev/tailconnect/internal/tailnet"
@@ -172,6 +173,20 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 
 	if app.Telemetry != nil {
 		app.Telemetry.TriggerHeartbeat()
+	}
+	if app.Updater != nil {
+		go app.Updater.Watch(ctx, updater.DefaultWatchDelay, updater.DefaultWatchInterval, func(res updater.CheckResult) {
+			logger.Info("update available", "version", res.LatestVersion, "artifact", res.ArtifactName)
+			if app.Notifier == nil {
+				return
+			}
+			_ = app.Notifier.Notify(ctx, notify.Message{
+				Title:   "TailConnect update available",
+				Body:    "Version " + strings.TrimPrefix(res.LatestVersion, "v") + " is ready to install. Open Settings, then Updates.",
+				Urgency: notify.UrgencyLow,
+				Key:     "update:" + res.LatestVersion,
+			})
+		})
 	}
 	if err := app.Node.Start(ctx); err != nil {
 		return err

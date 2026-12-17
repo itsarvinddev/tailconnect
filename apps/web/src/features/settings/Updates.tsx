@@ -58,11 +58,11 @@ export function Updates({ active, health }: { active: boolean; health: HealthRes
     }
   };
 
-  const handleCheckUpdates = async () => {
+  const checkUpdates = async (force: boolean) => {
     if (checkingUpdate) return;
     setCheckingUpdate(true);
     try {
-      const res = await api.checkForUpdates(true);
+      const res = await api.checkForUpdates(force);
       setUpdateInfo(res);
     } catch (err) {
       setUpdateInfo({
@@ -76,6 +76,14 @@ export function Updates({ active, health }: { active: boolean; health: HealthRes
       setCheckingUpdate(false);
     }
   };
+
+  const handleCheckUpdates = () => checkUpdates(true);
+
+  // Opening the panel shows the host's cached result, or checks if it has none.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: run once per opening.
+  useEffect(() => {
+    if (active && !updateInfo) void checkUpdates(false);
+  }, [active]);
 
   if (!active) return null;
   const progress =

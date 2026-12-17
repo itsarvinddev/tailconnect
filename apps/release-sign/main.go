@@ -32,6 +32,7 @@ func main() {
 	version := flag.String("version", "", "version, with the exact v prefix used in filenames")
 	linux := flag.Bool("linux-only", false, "process just the four Linux artifacts")
 	native := flag.Bool("native-verified", false, "confirm that Windows and macOS signing and notarization were independently verified")
+	unsignedNative := flag.Bool("unsigned-native", false, "sign a preview whose Windows and macOS packages lack Authenticode and Developer ID; only the OpenPGP manifest authenticates them")
 	verify := flag.Bool("verify", false, "verify existing signatures and every package without invoking GnuPG")
 	stdin := flag.Bool("passphrase-stdin", false, "read the signing passphrase from a password manager pipe")
 	flag.Parse()
@@ -39,8 +40,11 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if !*linux && !*verify && !*native {
-		fail(fmt.Errorf("verify Authenticode and Apple notarization before using -native-verified, or use -linux-only"))
+	if *native && *unsignedNative {
+		fail(fmt.Errorf("-native-verified and -unsigned-native contradict each other"))
+	}
+	if !*linux && !*verify && !*native && !*unsignedNative {
+		fail(fmt.Errorf("verify Authenticode and Apple notarization before using -native-verified, use -unsigned-native for a preview without them, or use -linux-only"))
 	}
 	if *verify && *stdin {
 		fail(fmt.Errorf("verification never needs a passphrase"))

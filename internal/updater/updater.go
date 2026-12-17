@@ -23,8 +23,10 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/releasesign"
 )
 
-// DefaultManifestURL points at the latest GitHub Release update manifest.
-const DefaultManifestURL = "https://github.com/itsarvinddev/tailconnect/releases/latest/download/update-manifest.json"
+// DefaultManifestURL points at the update manifest of the latest release in the
+// public releases repository. The source repository is private, so the app
+// cannot download from its releases without credentials.
+const DefaultManifestURL = "https://github.com/itsarvinddev/tailconnect-releases/releases/latest/download/update-manifest.json"
 
 const (
 	maxSignatureBytes = 16 * 1024
