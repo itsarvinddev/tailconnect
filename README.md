@@ -8,7 +8,7 @@ Each host runs a single pure-Go process (`apps/desktop`, or the headless `apps/a
 
 [Try the browser demo](https://tailconnect.com/#how-it-works) · [Read the guide](https://tailconnect.com/docs) · [Architecture](#architecture--logic-flows) · [Tech stack](#tech-stack) · [Run from source](#running-from-source) · [Contribute](CONTRIBUTING.md)
 
-**Private preview.** Public installers are not available yet. The demo uses sample computers and files and cannot connect to a real device. If you have a preview package, follow the [installation guide](https://tailconnect.com/docs/getting-started/installation). You can join a browser meeting directly from a host's invitation.
+**Early preview.** Public installers are not available yet. The demo uses sample computers and files and cannot connect to a real device. If you have a preview package, follow the [installation guide](https://tailconnect.com/docs/getting-started/installation). You can join a browser meeting directly from a host's invitation.
 
 ---
 
@@ -193,25 +193,24 @@ The Windows and Linux helpers use the 16-byte `TAWF` frame protocol on stdout an
 
 ## Monorepo Layout
 
-| Path                                    | What it is                                                                                                                                                                                 |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `apps/desktop`                          | Desktop host and native shell launcher (macOS, Windows, Linux), embedding the dashboard                                                                                                    |
-| `apps/agent`                            | Headless host and `tailassist-agent` CLI (dev port `7443`)                                                                                                                                 |
-| `apps/desktop/build`                    | Native shells and capture helpers: [darwin](apps/desktop/build/darwin), [windows](apps/desktop/build/windows), [linux](apps/desktop/build/linux), icons and manifests                      |
-| `apps/web`                              | React dashboard and meeting client, embedded into the Go binary via `embedui` (dev port `5173`)                                                                                            |
-| `apps/site`                             | Product website and interactive demo (dev port `5174`)                                                                                                                                     |
-| `apps/docs`                             | Fumadocs guides, search and Markdown exports (dev port `3001`)                                                                                                                             |
-| `apps/updater-helper`                   | Transactional self-update helper                                                                                                                                                           |
-| `apps/windows-service`                  | Optional Windows service for lock screen and UAC desktop access                                                                                                                            |
-| `apps/release-sign`                     | Release checksum, manifest signing and verification tool                                                                                                                                   |
-| `apps/server-monitor`, `apps/serverctl` | Optional server monitoring tools, deliberately outside the desktop installers (`make server-tools`)                                                                                        |
-| `internal/*`                            | Host packages: `signaling`, `rtc`, `capture`, `tailnet`, `directnet`, `tailcatp2p`, `input`, `clipboard`, `files`, `storage`, `display`, `remoteunlock`, `updater`, `releasesign` and more |
-| `packages/protocol`                     | TypeScript mirror of the Go wire protocol                                                                                                                                                  |
-| `services/signal-worker`                | Optional Cloudflare signaling worker (AGPL-3.0-only)                                                                                                                                       |
-| `services/stats-worker`                 | Optional Cloudflare usage statistics worker (AGPL-3.0-only)                                                                                                                                |
-| `packaging/homebrew`                    | Homebrew cask template                                                                                                                                                                     |
-| `scripts`                               | Packaging, signing, benchmark, E2E and check scripts                                                                                                                                       |
-| `docs`                                  | Engineering notes, protocol reference, threat model, roadmap and benchmark reports                                                                                                         |
+| Path                     | What it is                                                                                                                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `apps/desktop`           | Desktop host and native shell launcher (macOS, Windows, Linux), embedding the dashboard                                                                                                    |
+| `apps/agent`             | Headless host and `tailassist-agent` CLI (dev port `7443`)                                                                                                                                 |
+| `apps/desktop/build`     | Native shells and capture helpers: [darwin](apps/desktop/build/darwin), [windows](apps/desktop/build/windows), [linux](apps/desktop/build/linux), icons and manifests                      |
+| `apps/web`               | React dashboard and meeting client, embedded into the Go binary via `embedui` (dev port `5173`)                                                                                            |
+| `apps/site`              | Product website and interactive demo (dev port `5174`)                                                                                                                                     |
+| `apps/docs`              | Fumadocs guides, search and Markdown exports (dev port `3001`)                                                                                                                             |
+| `apps/updater-helper`    | Transactional self-update helper                                                                                                                                                           |
+| `apps/windows-service`   | Optional Windows service for lock screen and UAC desktop access                                                                                                                            |
+| `apps/release-sign`      | Release checksum, manifest signing and verification tool                                                                                                                                   |
+| `internal/*`             | Host packages: `signaling`, `rtc`, `capture`, `tailnet`, `directnet`, `tailcatp2p`, `input`, `clipboard`, `files`, `storage`, `display`, `remoteunlock`, `updater`, `releasesign` and more |
+| `packages/protocol`      | TypeScript mirror of the Go wire protocol                                                                                                                                                  |
+| `services/signal-worker` | Optional Cloudflare signaling worker (AGPL-3.0-only)                                                                                                                                       |
+| `services/stats-worker`  | Optional Cloudflare usage statistics worker (AGPL-3.0-only)                                                                                                                                |
+| `packaging/homebrew`     | Homebrew cask template                                                                                                                                                                     |
+| `scripts`                | Packaging, signing, benchmark, E2E and check scripts                                                                                                                                       |
+| `docs`                   | Engineering notes, protocol reference, threat model, roadmap and benchmark reports                                                                                                         |
 
 ### A note on the TailAssist name
 
@@ -301,7 +300,7 @@ Each report records its build, device pair and test conditions; read the results
 - [Viewer queues and transfer load](docs/benchmarks/2026-12-13/scaling.md) · [Recovery and browser saves](docs/benchmarks/2026-12-13/recovery.md) · [Video memory and pacing](docs/benchmarks/2026-12-13/memory.md) · [Two-hour soak](docs/benchmarks/2026-12-13/endurance.md)
 - [Device retest](docs/benchmarks/2026-12-13/device-retest.md) · [Native capture and audio](docs/benchmarks/2026-12-13/native-capture.md) · [Installed 0.2.4 apps](docs/benchmarks/2026-12-13/installed-024.md) · [Server and Mac validation](docs/benchmarks/2026-12-13/server-and-mac.md)
 - Mac retests for [0.2.5](docs/benchmarks/2026-12-13/mac-025.md), [0.2.6](docs/benchmarks/2026-12-13/mac-026.md) and [0.2.9](docs/benchmarks/2026-12-13/mac-029.md) · Build notes for [0.2.10–0.2.11](docs/benchmarks/2026-12-14/release-0211.md), [0.2.12](docs/benchmarks/2026-12-14/release-0212.md) and [0.2.13](docs/benchmarks/2026-12-14/release-0213.md)
-- Platform notes: [closed-display recovery](docs/mac-closed-display.md), [Mac locked sessions](docs/mac-locked-session.md), [native Mac support](docs/macos-remote-unlock.md), [Apple Screen Sharing compatibility](docs/mac-remote-unlock.md), [Linux and Windows session limits](docs/linux-windows-remote-unlock.md) and [optional server monitoring](docs/private-server-monitor.md)
+- Platform notes: [closed-display recovery](docs/mac-closed-display.md), [Mac locked sessions](docs/mac-locked-session.md), [native Mac support](docs/macos-remote-unlock.md), [Apple Screen Sharing compatibility](docs/mac-remote-unlock.md) and [Linux and Windows session limits](docs/linux-windows-remote-unlock.md)
 
 ---
 

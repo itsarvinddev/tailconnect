@@ -6,7 +6,7 @@ description: Autonomously install, configure networking, start, inspect, and tro
 
 # TailConnect Agent Skill
 
-TailConnect is a private-preview remote desktop and meeting app. The host runs the room service and WebRTC media router. Installed binaries and configuration keys retain the original `tailassist` names.
+TailConnect is an open-source, early-preview remote desktop and meeting app. The host runs the room service and WebRTC media router. Installed binaries and configuration keys retain the original `tailassist` names.
 
 Read the [guide index](https://tailconnect.com/llms.txt) and select the matching Markdown page, or use the [complete manual](https://tailconnect.com/llms-full.txt). The [agent guide](https://tailconnect.com/docs/reference/ai-agents) explains how to choose a topic and share diagnostic results. In a source checkout, the same guides live in `apps/docs/content/docs/`.
 

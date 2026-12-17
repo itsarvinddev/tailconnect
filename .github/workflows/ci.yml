@@ -50,13 +50,6 @@ jobs:
           test "$rc" -eq 3
       - name: Go Tests (-race)
         run: go test -count=1 -race ./...
-      - name: Verify standalone private monitor build and dependency boundary
-        run: |
-          set -euo pipefail
-          make server-tools
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go list -tags "$(cat scripts/ts-build-tags.txt)" -deps ./apps/server-monitor |
-            sed -n 's|^github.com/itsarvinddev/tailconnect/||p' | sort > "$RUNNER_TEMP/monitor-imports"
-          printf '%s\n' apps/server-monitor internal/serveraccess internal/serverhealth | diff -u - "$RUNNER_TEMP/monitor-imports"
 
   web-and-worker:
     name: Biome, Typecheck, Web/Worker Tests & Build
@@ -201,7 +194,6 @@ jobs:
       - name: Validate macOS Packaging Scripts Syntax
         run: |
           for script in scripts/{package-macos,notarize-macos,sign-macos-local}.sh; do bash -n "$script"; done
-          plutil -lint packaging/macos/dev.itsarvind.tailassist.monitor.plist
       - name: Compile Modular Swift Shell (Universal 2), ObjC Helpers & Run Native Self-Tests
         run: |
           set -euo pipefail

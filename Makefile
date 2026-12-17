@@ -1,5 +1,5 @@
 SHELL := /usr/bin/env bash
-.PHONY: all dev dev-agent dev-web build build-web build-go server-tools test test-go test-web e2e lint lint-go lint-web fmt clean check gen-icons package-linux package-macos package-windows package-all linux-capture-helper linux-viewer-helper
+.PHONY: all dev dev-agent dev-web build build-web build-go test test-go test-web e2e lint lint-go lint-web fmt clean check gen-icons package-linux package-macos package-windows package-all linux-capture-helper linux-viewer-helper
 
 BIN_DIR := bin
 DIST_DIR := dist
@@ -30,13 +30,6 @@ build-go:
 	go build -tags "embedui,$(TS_BUILD_TAGS)" -o $(AGENT_BIN) ./apps/agent
 	go build -tags "embedui,$(TS_BUILD_TAGS)" -o $(DESKTOP_BIN) ./apps/desktop
 	go build -o $(UPDATER_BIN) ./apps/updater-helper
-
-# Deliberately outside the desktop build and installers. No enrollment or service registration.
-server-tools:
-	@mkdir -p $(BIN_DIR)/server
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -tags "$(TS_BUILD_TAGS)" -ldflags "-s -w" -o $(BIN_DIR)/server/tailassist-server-monitor ./apps/server-monitor
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o $(BIN_DIR)/server/tailassist-serverctl-darwin-arm64 ./apps/serverctl
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o $(BIN_DIR)/server/tailassist-serverctl-linux-amd64 ./apps/serverctl
 
 test: test-go test-web
 

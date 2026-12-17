@@ -1,6 +1,6 @@
 # Contributing to TailConnect
 
-TailConnect is in private preview. Start with a small, reproducible user problem and describe what should change. Use the [security policy](SECURITY.md) for private vulnerability reports. All contributors follow the [code of conduct](CODE_OF_CONDUCT.md).
+TailConnect is open source and in early preview. Start with a small, reproducible user problem and describe what should change. Use the [security policy](SECURITY.md) for private vulnerability reports. All contributors follow the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Set up a checkout
 
