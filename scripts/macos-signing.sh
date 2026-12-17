@@ -4,6 +4,8 @@
 macos_notarytool() {
   if [ -n "${APPLE_NOTARY_PROFILE:-}" ]; then
     xcrun notarytool "$@" --keychain-profile "$APPLE_NOTARY_PROFILE"
+  elif [ -n "${APPLE_API_KEY_PATH:-}" ]; then
+    xcrun notarytool "$@" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER"
   else
     xcrun notarytool "$@" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
   fi
@@ -37,7 +39,9 @@ macos_configure_signing() {
   MAC_SIGN_ID="${APPLE_SIGN_IDENTITY:-}"
   MAC_SIGN_NAME="$MAC_SIGN_ID"
   MAC_NOTARIZE=0
-  if [ -n "${APPLE_NOTARY_PROFILE:-}" ] || { [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; }; then
+  if [ -n "${APPLE_NOTARY_PROFILE:-}" ] \
+    || { [ -n "${APPLE_API_KEY_PATH:-}" ] && [ -n "${APPLE_API_KEY_ID:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; } \
+    || { [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; }; then
     MAC_NOTARIZE=1
   fi
   case "$required" in
@@ -52,7 +56,7 @@ macos_configure_signing() {
         return 1
       fi
       if [ "$MAC_NOTARIZE" != 1 ]; then
-        echo "Set APPLE_NOTARY_PROFILE or APPLE_ID, APPLE_TEAM_ID and APPLE_APP_PASSWORD for release notarization." >&2
+        echo "Set APPLE_NOTARY_PROFILE, APPLE_API_KEY_PATH with APPLE_API_KEY_ID and APPLE_API_ISSUER, or APPLE_ID with APPLE_TEAM_ID and APPLE_APP_PASSWORD for release notarization." >&2
         return 1
       fi
       for tool in security codesign xcrun spctl ditto hdiutil plutil; do

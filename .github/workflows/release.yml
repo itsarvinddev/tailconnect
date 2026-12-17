@@ -177,9 +177,19 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          # Preferred notarization login: an App Store Connect team API key.
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         shell: bash
         run: |
           set -euo pipefail
+          if [ -n "$APPLE_API_KEY_P8_BASE64" ]; then
+            export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+            (umask 077 && printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$APPLE_API_KEY_PATH")
+            trap 'rm -f "$APPLE_API_KEY_PATH"' EXIT
+          fi
+          unset APPLE_API_KEY_P8_BASE64
           mkdir -p release-artifacts
           ./scripts/package-macos.sh "$TAG" universal release-artifacts
           if tar -tzf "release-artifacts/tailconnect_${TAG}_darwin_universal.app.tar.gz" | grep -q '/\._'; then

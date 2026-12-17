@@ -32,7 +32,7 @@ func main() {
 	version := flag.String("version", "", "version, with the exact v prefix used in filenames")
 	linux := flag.Bool("linux-only", false, "process just the four Linux artifacts")
 	native := flag.Bool("native-verified", false, "confirm that Windows and macOS signing and notarization were independently verified")
-	unsignedNative := flag.Bool("unsigned-native", false, "sign a preview whose Windows and macOS packages lack Authenticode and Developer ID; only the OpenPGP manifest authenticates them")
+	unsignedNative := flag.Bool("unsigned-native", false, "sign a preview whose Windows or macOS packages lack Authenticode or Developer ID; only the OpenPGP manifest authenticates them")
 	verify := flag.Bool("verify", false, "verify existing signatures and every package without invoking GnuPG")
 	stdin := flag.Bool("passphrase-stdin", false, "read the signing passphrase from a password manager pipe")
 	flag.Parse()

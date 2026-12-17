@@ -16,8 +16,9 @@ set -euo pipefail
 #
 #   <version>          the release tag, for example v0.2.21. It must match the
 #                      draft's name and the version stamped into the packages.
-#   --unsigned-native  the Windows packages lack Authenticode and the Mac
-#                      packages lack Developer ID and notarization. Without it,
+#   --unsigned-native  the Windows packages lack Authenticode. (CI signs and
+#                      notarizes the Mac packages with Developer ID, and the
+#                      Mac job fails rather than ship them unsigned.) Without it,
 #                      the script asks release-sign for -native-verified, which
 #                      means you checked both yourself.
 #   --prerelease       mark the public release as a prerelease. Installed apps
@@ -89,7 +90,7 @@ DMG_SHA="$(awk -v f="tailconnect_${VERSION}_darwin_universal.dmg" '$2 == f || $2
 echo "==> Publishing $VERSION to $FEED_REPO"
 NOTES="TailConnect ${VERSION}. Installed apps update from Settings, then Updates. To check a download by hand, see SHA256SUMS.txt, its signature SHA256SUMS.txt.asc and the public key tailconnect-release.asc."
 if [ "$NATIVE_FLAG" = "-unsigned-native" ]; then
-  NOTES="${NOTES} The Windows packages are not Authenticode signed and the macOS app is ad-hoc signed, so Windows SmartScreen and macOS Gatekeeper warn on first install."
+  NOTES="${NOTES} The Windows packages are not Authenticode signed yet, so Windows SmartScreen warns on first install. The macOS app is Developer ID signed and notarized."
 fi
 gh release create "$VERSION" -R "$FEED_REPO" "${PRERELEASE[@]}" --title "TailConnect ${VERSION}" --notes "$NOTES" "$OUT"/*
 

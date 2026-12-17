@@ -2,7 +2,7 @@
 # Run on any platform. All Apple commands here are fixtures. No keys or network required.
 set -euo pipefail
 if [ "$#" = 0 ]; then
-  for scenario in cross-build local profile account; do
+  for scenario in cross-build local profile account api-key; do
     bash "$0" "$scenario"
   done
   for scenario in wrong-os ad-hoc test-app bad-setting development ambiguous wrong-team wrong-name \
@@ -18,7 +18,7 @@ fi
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT_DIR/scripts/macos-signing.sh"
-unset APPLE_TEAM_ID APPLE_APP_PASSWORD APPLE_ID APPLE_SIGN_IDENTITY APPLE_NOTARY_PROFILE
+unset APPLE_TEAM_ID APPLE_APP_PASSWORD APPLE_ID APPLE_SIGN_IDENTITY APPLE_NOTARY_PROFILE APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER
 unset TAILASSIST_MAC_ADHOC TAILASSIST_MAC_TEST_APP
 scenario="$1"
 identity='Developer ID Application: Example Inc. (ABCDEFGHIJ)'
@@ -42,6 +42,7 @@ xcrun() {
       if [ "$scenario" = rejected-credentials ]; then return 1; fi
       case "$scenario" in
         account) [[ "$*" = *"--apple-id example --team-id ABCDEFGHIJ --password fixture"* ]] ;;
+        api-key) [[ "$*" = *"--key /keys/AuthKey_FIXTURE.p8 --key-id FIXTURE --issuer issuer-fixture"* ]] ;;
         *) [[ "$*" = *"--keychain-profile fixture"* ]] ;;
       esac
       ;;
@@ -79,11 +80,12 @@ case "$scenario" in
   bad-setting) required=yes ;;
   missing-credentials) unset APPLE_NOTARY_PROFILE; APPLE_ID=example ;;
   account) unset APPLE_NOTARY_PROFILE; APPLE_ID=example; APPLE_TEAM_ID=ABCDEFGHIJ; APPLE_APP_PASSWORD=fixture ;;
+  api-key) unset APPLE_NOTARY_PROFILE; APPLE_API_KEY_PATH=/keys/AuthKey_FIXTURE.p8; APPLE_API_KEY_ID=FIXTURE; APPLE_API_ISSUER=issuer-fixture; APPLE_TEAM_ID=ABCDEFGHIJ ;;
   wrong-name) APPLE_SIGN_IDENTITY='Developer ID Application: Other' ;;
   wrong-team) APPLE_TEAM_ID=1234567890 ;;
 esac
 macos_configure_signing "$required"
-if [ "$scenario" = profile ] || [ "$scenario" = account ]; then
+if [ "$scenario" = profile ] || [ "$scenario" = account ] || [ "$scenario" = api-key ]; then
   [ "$MAC_SIGN_ID" = "$expected_fingerprint" ]
   [ "$MAC_SIGN_NAME" = "$identity" ]
   [ "$MAC_NOTARIZE" = 1 ]

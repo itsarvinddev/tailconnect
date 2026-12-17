@@ -12,7 +12,8 @@ trap 'printf "macOS packaging failed at line %s (exit %s)\n" "$LINENO" "$?" >&2'
 #   TAILCONNECT_REQUIRE_SIGNING=1  Require Developer ID signing and Apple notarization.
 #   APPLE_SIGN_IDENTITY   e.g. "Developer ID Application: Your Name (TEAMID)"
 #   APPLE_NOTARY_PROFILE  Keychain profile created with `xcrun notarytool store-credentials`
-#   (or APPLE_ID + APPLE_TEAM_ID + APPLE_APP_PASSWORD)
+#   (or an App Store Connect API key: APPLE_API_KEY_PATH + APPLE_API_KEY_ID + APPLE_API_ISSUER,
+#    or APPLE_ID + APPLE_TEAM_ID + APPLE_APP_PASSWORD)
 #   TAILASSIST_MAC_PREBUILT_DIR  Optional cross-built Go binaries, grouped by arm64/amd64.
 #   TAILASSIST_MAC_TEST_APP=1   Native, local-only test bundle with isolated state and permissions.
 TEST_APP="${TAILASSIST_MAC_TEST_APP:-0}"
