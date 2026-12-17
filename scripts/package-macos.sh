@@ -280,8 +280,21 @@ if [ "$(uname -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1; then
   fi
   ln -s /Applications "$DMG_STAGE/Applications"
   DMG_OUT="${OUT_DIR}/${ARCHIVE_BASE}.dmg"
-  hdiutil create -volname "TailConnect ${VERSION}" -srcfolder "$DMG_STAGE" \
-    -ov -format UDZO "$STAGE/TailConnect.dmg" >/dev/null
+  dmg_created=0
+  for attempt in 1 2 3 4 5; do
+    rm -f "$STAGE/TailConnect.dmg"
+    if hdiutil create -volname "TailConnect ${VERSION}" -srcfolder "$DMG_STAGE" \
+      -ov -format UDZO "$STAGE/TailConnect.dmg" >/dev/null; then
+      dmg_created=1
+      break
+    fi
+    echo "hdiutil create attempt ${attempt} failed (retrying in 3s)..." >&2
+    sleep 3
+  done
+  if [ "$dmg_created" != "1" ]; then
+    echo "ERROR: hdiutil create failed after 5 attempts" >&2
+    exit 1
+  fi
   macos_sign_dmg "$STAGE/TailConnect.dmg"
   mv -f "$STAGE/TailConnect.dmg" "$DMG_OUT"
   echo "==> Wrote ${DMG_OUT}"

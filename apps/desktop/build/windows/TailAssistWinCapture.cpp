@@ -30,7 +30,7 @@
 
 #define NOMINMAX
 #include <windows.h>
-#include <d3d10.h>
+#include <d3d10_1.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <mfapi.h>
@@ -39,6 +39,7 @@
 #include <strmif.h>
 #include <codecapi.h>
 #include <mferror.h>
+#include <cstdint>
 #include <fcntl.h>
 #include <io.h>
 
@@ -70,7 +71,6 @@ static constexpr uint8_t kTAWFFlagChroma444 = 1 << 2;
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
