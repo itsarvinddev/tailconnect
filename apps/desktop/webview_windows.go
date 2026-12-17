@@ -144,6 +144,28 @@ func (h *hostWindow) configureWebView() bool {
 	if !controller2.call(27, 0xff|uintptr(h.theme.colorRef())<<8) {
 		return false
 	}
+	return h.configureWebViewSettings()
+}
+
+// setTransparentBackground toggles WebView2's alpha channel to 0 so a native
+// D3D11 DXGI FLIP_DISCARD viewer plane can render directly beneath the UI dock.
+func (h *hostWindow) setTransparentBackground(transparent bool) {
+	if h.controller == nil {
+		return
+	}
+	controller2 := h.controller.query("{C979903E-D4CA-4228-92EB-47EE3FA96EAB}")
+	if controller2 == nil {
+		return
+	}
+	defer controller2.unknown().Release()
+	var color uintptr
+	if !transparent {
+		color = 0xff | uintptr(h.theme.colorRef())<<8
+	}
+	controller2.call(27, color)
+}
+
+func (h *hostWindow) configureWebViewSettings() bool {
 
 	var settings *webObject
 	if !h.view.call(3, uintptr(unsafe.Pointer(&settings))) || settings == nil {

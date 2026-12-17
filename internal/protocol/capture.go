@@ -41,6 +41,8 @@ type CaptureStatusResponse struct {
 	ActiveHDR          bool               `json:"active_hdr,omitempty"`
 	HEVCSupported      bool               `json:"hevc_supported,omitempty"`
 	HDRSupported       bool               `json:"hdr_supported,omitempty"`
+	AV1Supported       bool               `json:"av1_supported,omitempty"`
+	Chroma444Supported bool               `json:"chroma_444_supported,omitempty"`
 	FramesSent         uint64             `json:"frames_sent"`
 	PermissionsHint    string             `json:"permissions_hint,omitempty"`
 	CursorShape        string             `json:"cursor_shape"`
@@ -57,6 +59,7 @@ type StartCaptureRequest struct {
 	MaxHeight        int    `json:"max_height,omitempty"`
 	Codec            string `json:"codec,omitempty"`
 	HDR              bool   `json:"hdr,omitempty"`
+	Chroma444        bool   `json:"chroma_444,omitempty"`
 	BitrateKbps      int    `json:"bitrate_kbps,omitempty"`
 	AudioEnabled     *bool  `json:"audio_enabled,omitempty"`
 	ExcludeSelfAudio *bool  `json:"exclude_self_audio,omitempty"`

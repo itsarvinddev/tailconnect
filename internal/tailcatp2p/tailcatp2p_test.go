@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func startLocalTestDERPRegion(t *testing.T) *tailcfg.DERPRegion {
+func startLocalTestDERPRegion(t testing.TB) *tailcfg.DERPRegion {
 	t.Helper()
 	ds := derpserver.New(key.NewNode(), logger.Discard)
 	t.Cleanup(func() { _ = ds.Close() })

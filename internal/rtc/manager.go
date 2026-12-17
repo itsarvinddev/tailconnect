@@ -208,6 +208,7 @@ func (m *Manager) CommonViewerCodecCapsForRoom(owner string) (caps PeerCodecCaps
 				hasViewers = true
 			} else {
 				caps.VP8 = caps.VP8 && c.VP8
+				caps.AV1 = caps.AV1 && c.AV1
 				caps.H265Main10 = caps.H265Main10 && c.H265Main10
 				caps.H265 = caps.H265 && c.H265
 				caps.H264High = caps.H264High && c.H264High
@@ -867,6 +868,22 @@ func (m *Manager) ActiveRoomIDs() []string {
 	m.mu.RUnlock()
 	sort.Strings(out)
 	return out
+}
+
+// HasSimulcastCamera reports whether peerID is actively publishing a multi-RID
+// Simulcast camera track in roomID's HostMiniSFU.
+func (m *Manager) HasSimulcastCamera(roomID, peerID string) bool {
+	if m == nil || roomID == "" || peerID == "" {
+		return false
+	}
+	m.mu.RLock()
+	rs := m.rooms[roomID]
+	var sfu *HostMiniSFU
+	if rs != nil {
+		sfu = rs.sfu
+	}
+	m.mu.RUnlock()
+	return sfu.HasSimulcastPublisher(peerID)
 }
 
 // ViewerStatsForRoom skips publisher-only sessions. The adaptive ladder

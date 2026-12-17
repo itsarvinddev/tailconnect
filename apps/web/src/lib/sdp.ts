@@ -37,16 +37,18 @@ export function upgradeOfferVideoLevels(sdp: string, targetH265Level = 156): str
 export interface ViewerVideoCapabilities {
   supportsHEVC: boolean;
   supportsHEVCMain10: boolean;
+  supportsAV1: boolean;
   supportsDisplayHDR: boolean;
 }
 
 /**
  * Inspects browser WebRTC receiver codecs and display dynamic range so the host
- * can negotiate hardware HEVC and 10-bit HDR (or automatic HDR->SDR tone-mapping).
+ * can negotiate hardware AV1, HEVC, and 10-bit HDR (or automatic HDR->SDR tone-mapping).
  */
 export function detectViewerVideoCapabilities(): ViewerVideoCapabilities {
   let supportsHEVC = false;
   let supportsHEVCMain10 = false;
+  let supportsAV1 = false;
   let supportsDisplayHDR = false;
 
   try {
@@ -62,6 +64,8 @@ export function detectViewerVideoCapabilities(): ViewerVideoCapabilities {
         if (fmtp.includes('profile-id=2')) {
           supportsHEVCMain10 = true;
         }
+      } else if (mime === 'video/av1') {
+        supportsAV1 = true;
       }
     }
   } catch {
@@ -76,7 +80,7 @@ export function detectViewerVideoCapabilities(): ViewerVideoCapabilities {
     // Ignore non-browser test environments.
   }
 
-  return { supportsHEVC, supportsHEVCMain10, supportsDisplayHDR };
+  return { supportsHEVC, supportsHEVCMain10, supportsAV1, supportsDisplayHDR };
 }
 
 /**
@@ -100,6 +104,16 @@ export function rankReceiveVideoCodecs<T extends { mimeType: string; sdpFmtpLine
 
     if (mime === 'video/rtx' || mime === 'video/red' || mime === 'video/ulpfec') {
       return 90;
+    }
+    if (prefs.preferredCodec === 'av1') {
+      if (mime === 'video/av1') return 5;
+      if (isH265 && !isH265Main10) return 15;
+      if (isH265Main10) return 20;
+      if (isH264High) return 25;
+      if (isH264CB) return 35;
+      if (isH264) return 40;
+      if (mime === 'video/vp8') return 50;
+      return 60;
     }
     if (prefs.preferredCodec === 'h264') {
       if (isH264High) return 10;

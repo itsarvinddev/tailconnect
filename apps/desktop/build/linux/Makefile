@@ -11,6 +11,7 @@ CC ?= cc
 PKG_CONFIG ?= pkg-config
 PKGS := libpipewire-0.3 libva libavcodec libavutil libavfilter
 OUT ?= tailassist-linux-capture
+VIEWER_OUT ?= tailassist-linux-viewer
 
 CFLAGS ?= -O2 -g
 WARN := -std=gnu11 -Wall -Wextra
@@ -19,10 +20,14 @@ LDHARDEN := -pie -Wl,-z,relro,-z,now -Wl,--as-needed
 
 PKG_CFLAGS = $(shell $(PKG_CONFIG) --cflags $(PKGS))
 PKG_LIBS = $(shell $(PKG_CONFIG) --libs $(PKGS))
+VIEWER_PKGS := libavcodec libavutil
+VIEWER_HAS_LIBAV := $(shell $(PKG_CONFIG) --exists $(VIEWER_PKGS) && echo 1 || echo 0)
 
-.PHONY: all check-deps clean
+.PHONY: all viewer check-deps clean
 
 all: $(OUT)
+
+viewer: $(VIEWER_OUT)
 
 # Prints the missing pkg-config modules on one line and fails when any is missing.
 check-deps:
@@ -33,5 +38,12 @@ $(OUT): TailAssistLinuxCapture.c Makefile
 	@$(PKG_CONFIG) --exists --print-errors $(PKGS)
 	$(CC) $(CFLAGS) $(WARN) $(HARDEN) $(PKG_CFLAGS) -o $@ TailAssistLinuxCapture.c $(LDFLAGS) $(LDHARDEN) $(PKG_LIBS)
 
+$(VIEWER_OUT): TailAssistLinuxViewer.c Makefile
+	@if [ "$(VIEWER_HAS_LIBAV)" = "1" ]; then \
+		$(CC) $(CFLAGS) $(WARN) $(HARDEN) $$($(PKG_CONFIG) --cflags $(VIEWER_PKGS)) -o $@ TailAssistLinuxViewer.c $(LDFLAGS) $(LDHARDEN) $$($(PKG_CONFIG) --libs $(VIEWER_PKGS)) -ldl; \
+	else \
+		$(CC) $(CFLAGS) $(WARN) $(HARDEN) -o $@ TailAssistLinuxViewer.c $(LDFLAGS) $(LDHARDEN) -ldl; \
+	fi
+
 clean:
-	rm -f $(OUT)
+	rm -f $(OUT) $(VIEWER_OUT)

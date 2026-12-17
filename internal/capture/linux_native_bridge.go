@@ -47,7 +47,8 @@ type linuxNativeCaptureSpec struct {
 	BitrateKbps int
 	MaxWidth    int
 	MaxHeight   int
-	Codec       string // "h264" or "h265"
+	Codec       string // "h264", "h265", or "av1"
+	Chroma444   bool
 	KeepaliveMs int
 	// SourceWidth/SourceHeight/SourceMaxFPS pin the negotiated stream size and
 	// rate; GNOME creates virtual monitors from them.
@@ -68,8 +69,11 @@ func buildLinuxNativeCaptureArgs(spec linuxNativeCaptureSpec) []string {
 		bitrate = 6000
 	}
 	codec := "h264"
-	if normalizeCaptureCodec(spec.Codec) == "h265" {
+	switch normalizeCaptureCodec(spec.Codec) {
+	case "h265":
 		codec = "h265"
+	case "av1":
+		codec = "av1"
 	}
 	args := []string{
 		"--node", strconv.FormatUint(uint64(spec.NodeID), 10),
@@ -92,6 +96,9 @@ func buildLinuxNativeCaptureArgs(spec linuxNativeCaptureSpec) []string {
 	}
 	if spec.Verbose {
 		args = append(args, "--verbose")
+	}
+	if spec.Chroma444 {
+		args = append(args, "--chroma444")
 	}
 	return args
 }
@@ -138,10 +145,13 @@ func isExecutableFile(path string) bool {
 
 // linuxNativeProbe is the helper's --probe answer.
 type linuxNativeProbe struct {
-	H264   bool   `json:"h264"`
-	H265   bool   `json:"h265"`
-	Device string `json:"device"`
-	Driver string `json:"driver"`
+	H264     bool   `json:"h264"`
+	H265     bool   `json:"h265"`
+	AV1      bool   `json:"av1,omitempty"`
+	NVENC    bool   `json:"nvenc,omitempty"`
+	H264High bool   `json:"h264_high,omitempty"`
+	Device   string `json:"device"`
+	Driver   string `json:"driver"`
 }
 
 func (p linuxNativeProbe) supports(codec string) bool {
@@ -150,6 +160,8 @@ func (p linuxNativeProbe) supports(codec string) bool {
 		return p.H264
 	case "h265":
 		return p.H265
+	case "av1":
+		return p.AV1
 	}
 	return false
 }

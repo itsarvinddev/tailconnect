@@ -31,12 +31,15 @@ import { decodeDataChannelText } from './dataChannel';
 import { measuredViewerRefresh, measureViewerRefreshOnce } from './displayRefresh';
 import {
   type CameraSendPlan,
+  type CameraSimulcastEncoding,
   cameraSendPlan,
+  cameraSimulcastEncodings,
   captureCameraWithFallback,
   linkCondition,
   SCREEN_CAPTURE_CONSTRAINTS,
   SCREEN_SHARE_INITIAL_RUNG,
   sameCameraSendPlan,
+  sameCameraSimulcastEncodings,
   screenShareEncoding,
 } from './mediaQuality';
 import { parseMeetStreamPeerId, parseScreenStreamPeerId } from './meet';
@@ -262,6 +265,8 @@ export interface WebRTCSessionSnapshot {
   videoFps?: number;
   hostSupportsHEVC?: boolean;
   hostSupportsHDR?: boolean;
+  hostSupportsAV1?: boolean;
+  hostSupportsChroma444?: boolean;
   lastControlNotice: string | null;
   error: string | null;
 }
@@ -316,6 +321,7 @@ export class TailAssistWebRTC {
   private localMicSender: RTCRtpSender | null = null;
   private localCamSender: RTCRtpSender | null = null;
   private cameraPlan: CameraSendPlan | null = null;
+  private cameraSimulcast: CameraSimulcastEncoding[] | null = null;
   private roomPeerCount: number | null = null;
   /** Only choices that could not be sent survive until the next open. */
   private pendingQualityOverride: string | null = null;
@@ -1345,7 +1351,32 @@ export class TailAssistWebRTC {
         this.sendMediaState(this.meetLocal.micOn, false);
       };
 
-      this.localCamSender = this.pc.addTrack(track, this.localMeetStream);
+      const simLayers = cameraSimulcastEncodings(
+        track.getSettings?.() ?? {},
+        linkCondition(this.snap.hostStats),
+        this.meetRemoteCount(),
+      );
+      if (typeof this.pc.addTransceiver === 'function') {
+        try {
+          const transceiver = this.pc.addTransceiver(track, {
+            direction: 'sendonly',
+            streams: [this.localMeetStream],
+            sendEncodings: simLayers.map((layer) => ({
+              rid: layer.rid,
+              active: layer.active,
+              maxBitrate: layer.maxBitrate,
+              maxFramerate: layer.maxFramerate,
+              scaleResolutionDownBy: layer.scaleResolutionDownBy,
+            })),
+          });
+          this.localCamSender = transceiver.sender;
+        } catch {
+          this.localCamSender = this.pc.addTrack(track, this.localMeetStream);
+        }
+      } else {
+        this.localCamSender = this.pc.addTrack(track, this.localMeetStream);
+      }
+      this.cameraSimulcast = null;
       await this.configureCameraSender(this.pc, this.localCamSender);
       await this.renegotiateLocalOffer();
       this.updateMeetLocal({
@@ -2398,6 +2429,14 @@ export class TailAssistWebRTC {
                 typeof msg.stream_prefs.host_supports_hdr === 'boolean'
                   ? msg.stream_prefs.host_supports_hdr
                   : this.snap.hostSupportsHDR,
+              hostSupportsAV1:
+                typeof msg.stream_prefs.host_supports_av1 === 'boolean'
+                  ? msg.stream_prefs.host_supports_av1
+                  : this.snap.hostSupportsAV1,
+              hostSupportsChroma444:
+                typeof msg.stream_prefs.host_supports_chroma_444 === 'boolean'
+                  ? msg.stream_prefs.host_supports_chroma_444
+                  : this.snap.hostSupportsChroma444,
             });
           }
           break;
@@ -2485,6 +2524,7 @@ export class TailAssistWebRTC {
         hdr: prefs.hdrEnabled && caps.supportsHEVCMain10,
         viewer_supports_hevc: caps.supportsHEVC,
         viewer_supports_hdr: caps.supportsHEVCMain10 && caps.supportsDisplayHDR,
+        viewer_supports_av1: caps.supportsAV1,
       },
     });
   }
@@ -2634,14 +2674,31 @@ export class TailAssistWebRTC {
   private async applyCameraSendPlan(sender: RTCRtpSender, force: boolean): Promise<void> {
     const track = sender.track;
     if (track?.kind !== 'video') return;
-    const plan = cameraSendPlan(
-      track.getSettings?.() ?? {},
-      linkCondition(this.snap.hostStats),
-      this.meetRemoteCount(),
-    );
-    if (!force && sameCameraSendPlan(this.cameraPlan, plan)) return;
+    const settings = track.getSettings?.() ?? {};
+    const link = linkCondition(this.snap.hostStats);
+    const remotes = this.meetRemoteCount();
+    const plan = cameraSendPlan(settings, link, remotes);
+    const simPlan = cameraSimulcastEncodings(settings, link, remotes);
     try {
       const params = sender.getParameters();
+      if (params.encodings && params.encodings.length > 1) {
+        if (!force && sameCameraSimulcastEncodings(this.cameraSimulcast, simPlan)) return;
+        const byRid = new Map(simPlan.map((layer) => [layer.rid, layer]));
+        for (const enc of params.encodings) {
+          const target = enc.rid ? byRid.get(enc.rid as CameraSimulcastEncoding['rid']) : undefined;
+          if (!target) continue;
+          enc.active = target.active;
+          enc.maxBitrate = target.maxBitrate;
+          enc.maxFramerate = target.maxFramerate;
+          enc.scaleResolutionDownBy = target.scaleResolutionDownBy;
+        }
+        params.degradationPreference = plan.degradationPreference;
+        await sender.setParameters(params);
+        this.cameraSimulcast = simPlan;
+        this.cameraPlan = plan;
+        return;
+      }
+      if (!force && sameCameraSendPlan(this.cameraPlan, plan)) return;
       if (!params.encodings || params.encodings.length === 0) {
         params.encodings = [{}];
       }
@@ -2655,6 +2712,7 @@ export class TailAssistWebRTC {
       // Ignore browsers that reject pre-negotiation setParameters; the next
       // host report retries.
       this.cameraPlan = null;
+      this.cameraSimulcast = null;
     }
   }
 

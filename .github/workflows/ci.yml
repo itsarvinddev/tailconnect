@@ -210,7 +210,7 @@ jobs:
             apps/desktop/build/darwin/app/*.swift \
             -framework AppKit -framework WebKit -framework CoreGraphics \
             -framework ScreenCaptureKit -framework VideoToolbox -framework CoreMedia \
-            -framework CoreVideo -framework AudioToolbox -framework ServiceManagement \
+            -framework CoreVideo -framework AudioToolbox -framework Metal -framework QuartzCore -framework ServiceManagement \
             -o dist/mac-native/tailassist-runtime-test
           dist/mac-native/tailassist-runtime-test
 
@@ -219,7 +219,7 @@ jobs:
               apps/desktop/build/darwin/app/*.swift \
               -framework AppKit -framework WebKit -framework CoreGraphics \
               -framework ScreenCaptureKit -framework VideoToolbox -framework CoreMedia \
-              -framework CoreVideo -framework AudioToolbox -framework ServiceManagement \
+              -framework CoreVideo -framework AudioToolbox -framework Metal -framework QuartzCore -framework ServiceManagement \
               -o "dist/mac-native/TailAssist.${arch}"
             swiftc -O -target "${arch}-apple-macos13.0" \
               apps/desktop/build/darwin/TailAssistHID.swift apps/desktop/build/darwin/app/ConsoleSession.swift \

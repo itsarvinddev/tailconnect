@@ -77,7 +77,7 @@ export function loadNativeResolutionPref(): boolean {
 export function loadPreferredCodecPref(): PreferredVideoCodec {
   try {
     const raw = window.localStorage.getItem(PREFERRED_CODEC_KEY);
-    if (raw === 'h265' || raw === 'h264' || raw === 'auto') {
+    if (raw === 'av1' || raw === 'h265' || raw === 'h264' || raw === 'auto') {
       return raw;
     }
     return 'auto';

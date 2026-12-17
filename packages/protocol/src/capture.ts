@@ -35,6 +35,8 @@ export interface CaptureStatusResponse {
   active_hdr?: boolean;
   hevc_supported?: boolean;
   hdr_supported?: boolean;
+  av1_supported?: boolean;
+  chroma_444_supported?: boolean;
   frames_sent: number;
   permissions_hint?: string;
   /** Last host cursor shape reported to viewers; empty when none. */
@@ -49,8 +51,9 @@ export interface StartCaptureRequest {
   target_fps?: number;
   max_width?: number;
   max_height?: number;
-  codec?: 'auto' | 'h265_hdr' | 'h265' | 'h264' | 'vp8';
+  codec?: 'auto' | 'av1' | 'h265_hdr' | 'h265' | 'h264' | 'vp8';
   hdr?: boolean;
+  chroma_444?: boolean;
   bitrate_kbps?: number;
   audio_enabled?: boolean;
   exclude_self_audio?: boolean;

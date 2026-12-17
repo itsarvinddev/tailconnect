@@ -148,6 +148,7 @@ func (c *DarwinCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 		CaptureReady:       ready,
 		HEVCSupported:      ready,
 		HDRSupported:       hdrSupported,
+		Chroma444Supported: ready,
 		PermissionsHint:    hint,
 	}
 }
@@ -399,6 +400,7 @@ func (c *DarwinCapturer) startNativeScreenKit(
 		Kind             string `json:"kind"`
 		Codec            string `json:"codec"`
 		HDR              bool   `json:"hdr"`
+		Chroma444        bool   `json:"chroma_444,omitempty"`
 		DisplayID        string `json:"display_id"`
 		FPS              int    `json:"fps"`
 		MaxWidth         int    `json:"max_width"`
@@ -412,6 +414,7 @@ func (c *DarwinCapturer) startNativeScreenKit(
 		Kind:             "start",
 		Codec:            normCodec,
 		HDR:              wantHDR,
+		Chroma444:        opts.Chroma444,
 		DisplayID:        displayID,
 		FPS:              fps,
 		MaxWidth:         maxW,

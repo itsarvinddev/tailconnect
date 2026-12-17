@@ -45,6 +45,8 @@ type CaptureCapabilities struct {
 	CaptureReady       bool     `json:"capture_ready"`
 	HEVCSupported      bool     `json:"hevc_supported,omitempty"`
 	HDRSupported       bool     `json:"hdr_supported,omitempty"`
+	AV1Supported       bool     `json:"av1_supported,omitempty"`
+	Chroma444Supported bool     `json:"chroma_444_supported,omitempty"`
 	PermissionsHint    string   `json:"permissions_hint,omitempty"`
 }
 
@@ -72,8 +74,9 @@ type CaptureOptions struct {
 	TargetFPS          int
 	MaxWidth           int    // 0 defaults to native display resolution up to 3840x2160
 	MaxHeight          int    // 0 defaults to native display resolution up to 3840x2160
-	Codec              string // e.g. "auto", "h265_hdr", "h265", "h264", "vp8"
+	Codec              string // e.g. "auto", "h265_hdr", "h265", "h264", "av1", "vp8"
 	HDR                bool   // true requests 10-bit BT.2020 PQ HDR (HEVC Main10) when supported
+	Chroma444          bool   // true requests 4:4:4 chroma subsampling for native desktop viewers
 	BitrateKbps        int
 	AllowTestPattern   bool  // Allows synthetic VP8 test stream on headless hosts
 	RequireNative      bool  // macOS: fail if the GUI capture bridge cannot start; never fall back to ffmpeg
@@ -128,6 +131,7 @@ type VideoFrame struct {
 	Timestamp    time.Time
 	Duration     time.Duration
 	KeyFrame     bool
+	Chroma444    bool
 	Codec        string
 	Data         []byte
 	// EncodeLatency is the time from capture to encoder output, measured by a
@@ -216,6 +220,8 @@ func normalizeCaptureCodec(codec string) string {
 		return "h265_hdr"
 	case "hevc", "h265", "video/h265", "video/hevc":
 		return "h265"
+	case "av1", "video/av1":
+		return "av1"
 	default:
 		return strings.ToLower(strings.TrimSpace(codec))
 	}

@@ -26,6 +26,8 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     private var captureSocketPath: String?
     private var overlayServer: NativeOverlaySocketServer?
     private var overlaySocketPath: String?
+    private var viewerServer: NativeViewerSocketServer?
+    private var viewerSocketPath: String?
     private var isQuitting = false
     private let updateShutdownNonce = UUID().uuidString + UUID().uuidString
     private var loadedInitialURL = false
@@ -34,7 +36,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     private var remoteKeyboardActive = false
     // The web view that last enabled remote keyboard capture (main or a viewer window).
     private weak var remoteKeyboardWebView: WKWebView?
-    private var viewerWindows: [ObjectIdentifier: (window: NSWindow, webView: WKWebView)] = [:]
+    private var viewerWindows: [ObjectIdentifier: (window: NSWindow, webView: WKWebView, metalView: NativeMetalVideoView, decoder: NativeVideoToolboxDecoder)] = [:]
     private var localKeyMonitor: Any?
     private var lastMonitoredModifiers: NSEvent.ModifierFlags = []
 
@@ -233,6 +235,30 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         if ovSrv.start() {
             overlayServer = ovSrv
             overlaySocketPath = ovPath
+        }
+
+        let viewerPath = dir.appendingPathComponent("viewer.sock").path
+        let viewerSrv = NativeViewerSocketServer(socketPath: viewerPath)
+        viewerSrv.onPlaneState = { [weak self] active, codec, hdr, chroma444 in
+            self?.broadcastNativeViewerPlaneState(active: active, codec: codec, hdr: hdr, chroma444: chroma444)
+        }
+        if viewerSrv.start() {
+            viewerServer = viewerSrv
+            viewerSocketPath = viewerPath
+        }
+    }
+
+    private func broadcastNativeViewerPlaneState(active: Bool, codec: String, hdr: Bool, chroma444: Bool) {
+        let escapedCodec = codec.replacingOccurrences(of: "'", with: "")
+        let js: String
+        if active {
+            js = "window.__tailassistSetNativeVideo && window.__tailassistSetNativeVideo({active:true,codec:'\(escapedCodec)',hdr:\(hdr ? "true" : "false"),chroma444:\(chroma444 ? "true" : "false"),transport:'udp-fec'});"
+        } else {
+            js = "window.__tailassistSetNativeVideo && window.__tailassistSetNativeVideo({active:false});"
+        }
+        for (_, entry) in viewerWindows {
+            entry.webView.setValue(!active, forKey: "drawsBackground")
+            entry.webView.evaluateJavaScript(js, completionHandler: nil)
         }
     }
 
@@ -451,6 +477,8 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         wv.stopLoading()
         wv.navigationDelegate = nil
         wv.uiDelegate = nil
+        entry.decoder.invalidate()
+        viewerServer?.attach(decoder: nil)
         // Unload the page (pagehide ends the session) before the view is released.
         wv.loadHTMLString("", baseURL: nil)
         window.contentView = nil
@@ -463,7 +491,8 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     private var transitioningWindows = Set<ObjectIdentifier>()
 
     private func reportWindowState(_ window: NSWindow) {
-        guard let view = window.contentView as? WKWebView, isLoopbackHost(view.url?.host) else { return }
+        let view: WKWebView? = (window.contentView as? WKWebView) ?? viewerWindows[ObjectIdentifier(window)]?.webView
+        guard let view, isLoopbackHost(view.url?.host) else { return }
         let full = window.styleMask.contains(.fullScreen)
         view.evaluateJavaScript("window.dispatchEvent(new CustomEvent('tailassist-fullscreen',{detail:\(full)}))", completionHandler: nil)
     }
@@ -533,7 +562,8 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         wv.setValue(false, forKey: "drawsBackground")
 
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900), styleMask: style, backing: .buffered, defer: false)
+        let frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let window = NSWindow(contentRect: frame, styleMask: style, backing: .buffered, defer: false)
         window.title = title.isEmpty ? "TailConnect" : title
         window.isMovable = true
         window.collectionBehavior.insert(.fullScreenPrimary)
@@ -542,10 +572,24 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         window.minSize = NSSize(width: 380, height: 260)
         window.backgroundColor = NSColor(srgbRed: 3.0 / 255, green: 10.0 / 255, blue: 23.0 / 255, alpha: 1.0)
         window.delegate = self
-        window.contentView = wv
+
+        // Mount the zero-copy Metal + VideoToolbox video plane directly beneath
+        // the transparent WKWebView so desktop-to-desktop fast-path sessions
+        // bypass WebKit's forced 25 ms jitter buffer and render at native refresh.
+        let container = NSView(frame: frame)
+        container.autoresizingMask = [.width, .height]
+        let metalView = NativeMetalVideoView(frame: frame)
+        metalView.autoresizingMask = [.width, .height]
+        wv.frame = frame
+        wv.autoresizingMask = [.width, .height]
+        container.addSubview(metalView)
+        container.addSubview(wv)
+        window.contentView = container
         window.center()
 
-        viewerWindows[ObjectIdentifier(window)] = (window, wv)
+        let decoder = NativeVideoToolboxDecoder(view: metalView)
+        viewerServer?.attach(decoder: decoder)
+        viewerWindows[ObjectIdentifier(window)] = (window, wv, metalView, decoder)
         wv.load(URLRequest(url: url))
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -848,6 +892,11 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         } else {
             env.removeValue(forKey: "TAILASSIST_DARWIN_OVERLAY_SOCK")
             env.removeValue(forKey: "TAILASSIST_NATIVE_UPDATE_NONCE")
+        }
+        if viewerServer != nil, let vPath = viewerSocketPath {
+            env["TAILASSIST_DARWIN_VIEWER_SOCK"] = vPath
+        } else {
+            env.removeValue(forKey: "TAILASSIST_DARWIN_VIEWER_SOCK")
         }
         env.removeValue(forKey: "TAILASSIST_UPDATE_WAIT_SIBLINGS")
         env.removeValue(forKey: Self.launchServicesMarker)

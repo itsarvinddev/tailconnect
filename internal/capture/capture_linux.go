@@ -97,6 +97,8 @@ func (c *LinuxCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 
 	captureReady := ffmpegErr == nil
 	hevcReady := hasHEVCVAAPI || hasHEVCNVENC
+	av1Ready := false
+	chroma444Ready := false
 	hint := ""
 	switch {
 	case displayServer == "wayland":
@@ -105,9 +107,15 @@ func (c *LinuxCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 		_, native, nativeOK := linuxNativeHelper(ctx)
 		captureReady = waylandReady || nativeOK
 		hevcReady = (waylandReady && hasHEVCVAAPI && waylandPyGstVideoReady()) || native.H265
+		av1Ready = native.AV1
+		chroma444Ready = native.NVENC
 		hint = "Wayland ScreenCast + PipeWire capture ready."
 		if nativeOK {
-			hint = "Wayland ScreenCast + PipeWire capture ready (native VA-API encoder)."
+			if native.NVENC {
+				hint = "Wayland ScreenCast + PipeWire capture ready (native NVENC encoder)."
+			} else {
+				hint = "Wayland ScreenCast + PipeWire capture ready (native VA-API encoder)."
+			}
 		} else if !waylandReady {
 			hint = waylandCaptureHint
 		} else if hasHEVCVAAPI && !hevcReady {
@@ -132,6 +140,8 @@ func (c *LinuxCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 		CaptureReady:       captureReady,
 		HEVCSupported:      hevcReady,
 		HDRSupported:       false,
+		AV1Supported:       av1Ready,
+		Chroma444Supported: chroma444Ready,
 		PermissionsHint:    hint,
 	}
 }
@@ -789,6 +799,7 @@ func (c *LinuxCapturer) startLinuxNative(ctx context.Context, gen uint64, helper
 		MaxWidth:    maxW,
 		MaxHeight:   maxH,
 		Codec:       codec,
+		Chroma444:   opts.Chroma444,
 	}
 	if !opts.RequireFreshFrames {
 		// Repeat the last frame while the compositor is idle, like the
@@ -1198,8 +1209,8 @@ func buildLinuxH264FFmpegArgs(x11Display string, target *DisplayInfo, fps, bitra
 		args = append(args,
 			"-vf", scaleExpr+",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload",
 			"-c:v", "h264_vaapi",
-			"-profile:v", "constrained_baseline",
-			"-rc_mode", "CBR",
+			"-profile:v", "high",
+			"-rc_mode", "VBR",
 			"-bf", "0",
 			"-idr_interval", "0",
 		)
@@ -1211,7 +1222,7 @@ func buildLinuxH264FFmpegArgs(x11Display string, target *DisplayInfo, fps, bitra
 			"-tune", "ull",
 			"-zerolatency", "1",
 			"-bf", "0",
-			"-profile:v", "baseline",
+			"-profile:v", "high",
 			"-pix_fmt", "nv12",
 		)
 	default:

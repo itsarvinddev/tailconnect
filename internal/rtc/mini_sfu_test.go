@@ -223,3 +223,140 @@ func TestStripForeignRTPExtensionsPreventsCrossBrowserIDCorruption(t *testing.T)
 			pkt.Header.SequenceNumber, pkt.Header.Timestamp, len(pkt.Payload))
 	}
 }
+
+func TestHostMiniSFUSimulcastPerSubscriberIsolation(t *testing.T) {
+	now := time.Now()
+	layerQ := &simulcastLayer{rid: SimulcastRIDLow, remoteSSRC: 1001, stopCh: make(chan struct{})}
+	layerH := &simulcastLayer{rid: SimulcastRIDMid, remoteSSRC: 1002, stopCh: make(chan struct{})}
+	layerF := &simulcastLayer{rid: SimulcastRIDHigh, remoteSSRC: 1003, stopCh: make(chan struct{})}
+
+	tr := &publishedTrack{
+		publisherID: "p_alice",
+		trackID:     "p_alice-cam",
+		kind:        webrtc.RTPCodecTypeVideo.String(),
+		isSimulcast: true,
+		stopCh:      make(chan struct{}),
+		subscribers: make(map[*sfuPeerEntry]sfuSubscription),
+		layers: map[string]*simulcastLayer{
+			SimulcastRIDLow:  layerQ,
+			SimulcastRIDMid:  layerH,
+			SimulcastRIDHigh: layerF,
+		},
+		simSubs: make(map[*webrtc.RTPSender]*simulcastSubState),
+	}
+
+	fastSender := new(webrtc.RTPSender)
+	midSender := new(webrtc.RTPSender)
+	slowSender := new(webrtc.RTPSender)
+
+	fastWriter := &simulcastWriter{}
+	midWriter := &simulcastWriter{}
+	slowWriter := &simulcastWriter{}
+
+	tr.addSimulcastSubscriber(fastSender, fastWriter)
+	tr.addSimulcastSubscriber(midSender, midWriter)
+	tr.addSimulcastSubscriber(slowSender, slowWriter)
+
+	// Fast viewer at 10 Mbps stays on "f"; mid viewer at 1 Mbps selects "h";
+	// slow viewer on 400 kbps 3G drops onto "q".
+	if got, _ := tr.noteSubscriberEstimateWithSwitch(fastSender, 10_000_000, now); got != 10_000_000 {
+		t.Fatalf("fast viewer publisher target = %.0f, want 10000000", got)
+	}
+	if got, switched := tr.noteSubscriberEstimateWithSwitch(midSender, 1_000_000, now.Add(100*time.Millisecond)); got != 10_000_000 || switched != layerH {
+		t.Fatalf("mid viewer target=%.0f switched=%v, want 10000000 & layerH", got, switched)
+	}
+	if got, switched := tr.noteSubscriberEstimateWithSwitch(slowSender, 400_000, now.Add(200*time.Millisecond)); got != 10_000_000 || switched != layerQ {
+		t.Fatalf("slow viewer must NOT drag publisher below fast viewer: target=%.0f switched=%v", got, switched)
+	}
+
+	if tr.SubscriberLayer(fastSender) != SimulcastRIDHigh {
+		t.Fatalf("fastSender layer = %q, want %q", tr.SubscriberLayer(fastSender), SimulcastRIDHigh)
+	}
+	if tr.SubscriberLayer(midSender) != SimulcastRIDMid {
+		t.Fatalf("midSender layer = %q, want %q", tr.SubscriberLayer(midSender), SimulcastRIDMid)
+	}
+	if tr.SubscriberLayer(slowSender) != SimulcastRIDLow {
+		t.Fatalf("slowSender layer = %q, want %q", tr.SubscriberLayer(slowSender), SimulcastRIDLow)
+	}
+
+	// Verify layer writer fan-out isolation: each layer only fans out to its assigned subscribers.
+	if w := layerF.writers.Load(); w == nil || len(*w) != 1 || (*w)[0] != fastWriter {
+		t.Fatalf("layerF writers mismatch: %+v", w)
+	}
+	if w := layerH.writers.Load(); w == nil || len(*w) != 1 || (*w)[0] != midWriter {
+		t.Fatalf("layerH writers mismatch: %+v", w)
+	}
+	if w := layerQ.writers.Load(); w == nil || len(*w) != 1 || (*w)[0] != slowWriter {
+		t.Fatalf("layerQ writers mismatch: %+v", w)
+	}
+
+	// Hysteresis: bouncing slow viewer to 580 kbps stays on "q" (upgrade threshold is 700 kbps).
+	if _, switched := tr.noteSubscriberEstimateWithSwitch(slowSender, 580_000, now.Add(500*time.Millisecond)); switched != nil {
+		t.Fatalf("expected hysteresis to prevent flap at 580 kbps, switched to %q", switched.rid)
+	}
+	// Crossing 800 kbps upgrades slow viewer cleanly to "h".
+	if _, switched := tr.noteSubscriberEstimateWithSwitch(slowSender, 800_000, now.Add(800*time.Millisecond)); switched != layerH {
+		t.Fatalf("expected upgrade to layerH at 800 kbps, got %v", switched)
+	}
+
+	// Detaching layerH rebalances midSender and slowSender without dropping the track.
+	rem, needKey := tr.detachSimulcastLayer(layerH)
+	if rem != 2 || len(needKey) == 0 {
+		t.Fatalf("detachSimulcastLayer: rem=%d needKey=%d", rem, len(needKey))
+	}
+	if tr.SubscriberLayer(fastSender) != SimulcastRIDHigh {
+		t.Fatalf("fastSender should remain on layerF, got %q", tr.SubscriberLayer(fastSender))
+	}
+	if got := tr.SubscriberLayer(slowSender); got != SimulcastRIDLow && got != SimulcastRIDHigh {
+		t.Fatalf("slowSender should fall back to remaining layer, got %q", got)
+	}
+
+	// Verify RTP sequence & timestamp continuity across Simulcast layer switch.
+	local, _, err := newScreenVideoTrack("vp8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := newVideoQueue(local, "vp8", nil)
+	defer q.close()
+	sw := &simulcastWriter{queue: q}
+
+	// Layer F sends seq 100, ts 90000 -> Layer Q starts at arbitrary seq 5000, ts 123456.
+	pktF := &rtp.Packet{
+		Header:  rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: 100, Timestamp: 90000, SSRC: 1003},
+		Payload: []byte{0x10, 0x20, 0x30},
+	}
+	pktQ := &rtp.Packet{
+		Header:  rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: 5000, Timestamp: 123456, SSRC: 1001},
+		Payload: []byte{0x40, 0x50},
+	}
+	sw.push(1003, pktF)
+	sw.push(1001, pktQ)
+	if sw.lastOutSeq != 101 || sw.lastOutTS != 93000 {
+		t.Fatalf("layer switch discontinuity: got seq=%d ts=%d, want seq=101 ts=93000", sw.lastOutSeq, sw.lastOutTS)
+	}
+	// Original pktQ must NEVER be mutated (shared across subscribers).
+	if pktQ.Header.SequenceNumber != 5000 || pktQ.Header.Timestamp != 123456 {
+		t.Fatalf("original RTP packet was mutated: seq=%d ts=%d", pktQ.Header.SequenceNumber, pktQ.Header.Timestamp)
+	}
+}
+
+func BenchmarkHostMiniSFUSimulcastLayerSwitch(b *testing.B) {
+	now := time.Now()
+	layers := map[string]*simulcastLayer{
+		SimulcastRIDLow:  {rid: SimulcastRIDLow, remoteSSRC: 1001},
+		SimulcastRIDMid:  {rid: SimulcastRIDMid, remoteSSRC: 1002},
+		SimulcastRIDHigh: {rid: SimulcastRIDHigh, remoteSSRC: 1003},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	cur := SimulcastRIDHigh
+	for i := 0; i < b.N; i++ {
+		bw := float32(400_000)
+		if i&1 == 0 {
+			bw = 4_000_000
+		}
+		cur = selectSimulcastRID(layers, cur, bw)
+	}
+	_ = now
+	_ = cur
+}

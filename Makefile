@@ -1,5 +1,5 @@
 SHELL := /usr/bin/env bash
-.PHONY: all dev dev-agent dev-web build build-web build-go server-tools test test-go test-web e2e lint lint-go lint-web fmt clean check gen-icons package-linux package-macos package-windows package-all linux-capture-helper
+.PHONY: all dev dev-agent dev-web build build-web build-go server-tools test test-go test-web e2e lint lint-go lint-web fmt clean check gen-icons package-linux package-macos package-windows package-all linux-capture-helper linux-viewer-helper
 
 BIN_DIR := bin
 DIST_DIR := dist
@@ -75,6 +75,11 @@ check:
 linux-capture-helper:
 	@mkdir -p $(BIN_DIR)
 	$(MAKE) -C apps/desktop/build/linux OUT=$(abspath $(BIN_DIR))/tailassist-linux-capture
+
+# Native Linux VA-API / DMA-BUF zero-copy viewer helper (C11).
+linux-viewer-helper:
+	@mkdir -p $(BIN_DIR)
+	$(MAKE) -C apps/desktop/build/linux viewer VIEWER_OUT=$(abspath $(BIN_DIR))/tailassist-linux-viewer
 
 gen-icons:
 	node scripts/gen-desktop-icons.mjs

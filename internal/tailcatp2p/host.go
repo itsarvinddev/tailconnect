@@ -48,8 +48,13 @@ type HostStatus struct {
 	ConnectedPeers  int          `json:"connected_peers"`
 	Peers           []PeerStatus `json:"peers"`
 	TURNActive      bool         `json:"turn_active"`
+	DirectUDPActive bool         `json:"direct_udp_active,omitempty"`
 	CLICommand      string       `json:"cli_command,omitempty"`
 }
+
+// MediaUDPHandler handles an authenticated direct UDP media flow arriving on
+// TailcatMediaUDPPort inside the Tailcat WireGuard tunnel.
+type MediaUDPHandler func(peerKey string, conn tailcat.ConnPacketConn)
 
 // StartOptions configures HostManager.Start.
 type StartOptions struct {
@@ -85,20 +90,30 @@ type HostManager struct {
 	requireApproval atomic.Bool
 	lifecycle       sync.Mutex
 
-	mu          sync.RWMutex
-	dir         string
-	handler     http.Handler
-	tcServer    *tailcat.Server
-	httpServer  *http.Server
-	httpLn      *trackedListener
-	turnRelay   *tailcatTURNRelay
-	privKey     key.NodePrivate
-	psk         tailcat.PresharedKey
-	addr        tailcat.Addr
-	derpSpec    string
-	derpRegion  string
-	persistKey  bool
-	overrideReg *tailcfg.DERPRegion
+	mu              sync.RWMutex
+	dir             string
+	handler         http.Handler
+	mediaUDPHandler MediaUDPHandler
+	udpConns        map[tailcat.ConnPacketConn]struct{}
+	tcServer        *tailcat.Server
+	httpServer      *http.Server
+	httpLn          *trackedListener
+	turnRelay       *tailcatTURNRelay
+	privKey         key.NodePrivate
+	psk             tailcat.PresharedKey
+	addr            tailcat.Addr
+	derpSpec        string
+	derpRegion      string
+	persistKey      bool
+	overrideReg     *tailcfg.DERPRegion
+}
+
+// SetMediaUDPHandler registers the callback invoked for incoming direct UDP
+// media flows on TailcatMediaUDPPort (typically backed by internal/faststream).
+func (m *HostManager) SetMediaUDPHandler(fn MediaUDPHandler) {
+	m.mu.Lock()
+	m.mediaUDPHandler = fn
+	m.mu.Unlock()
 }
 
 // NewHostManager constructs a stopped HostManager wrapping handler. When dir is
@@ -409,12 +424,50 @@ func (m *HostManager) startLocked(
 		}
 	}
 
+	epoch := m.epoch.Add(1)
+
 	tcSrv := &tailcat.Server{
 		Key:          priv,
 		PresharedKey: psk,
 		DERPMapURL:   derpURL,
 		Region:       reg,
 		Logf:         func(string, ...any) {},
+	}
+	tcSrv.OnUDP = func(port uint16) func(tailcat.ConnPacketConn) {
+		if port != TailcatMediaUDPPort {
+			return nil
+		}
+		return func(conn tailcat.ConnPacketConn) {
+			if m.epoch.Load() != epoch {
+				_ = conn.Close()
+				return
+			}
+			m.mu.Lock()
+			cb := m.mediaUDPHandler
+			if cb == nil {
+				m.mu.Unlock()
+				_ = conn.Close()
+				return
+			}
+			if m.udpConns == nil {
+				m.udpConns = make(map[tailcat.ConnPacketConn]struct{})
+			}
+			m.udpConns[conn] = struct{}{}
+			m.mu.Unlock()
+
+			defer func() {
+				m.mu.Lock()
+				delete(m.udpConns, conn)
+				m.mu.Unlock()
+				_ = conn.Close()
+			}()
+
+			peerKey := ""
+			if k, ok := tcSrv.PeerKey(conn.RemoteAddr()); ok {
+				peerKey = k.ShortString()
+			}
+			cb(peerKey, conn)
+		}
 	}
 	if err := tcSrv.StartContext(ctx); err != nil {
 		_ = tcSrv.Close()
@@ -442,7 +495,6 @@ func (m *HostManager) startLocked(
 	}
 
 	trackedLn := newTrackedListener(httpRawLn)
-	epoch := m.epoch.Add(1)
 	tcAddr := tcSrv.TailcatAddr()
 
 	regionLabel := ""
@@ -531,6 +583,11 @@ func (m *HostManager) closeLocked() error {
 	httpLn := m.httpLn
 	turnRelay := m.turnRelay
 	tcSrv := m.tcServer
+	udpConns := make([]tailcat.ConnPacketConn, 0, len(m.udpConns))
+	for c := range m.udpConns {
+		udpConns = append(udpConns, c)
+	}
+	m.udpConns = nil
 	m.httpServer = nil
 	m.httpLn = nil
 	m.turnRelay = nil
@@ -542,6 +599,9 @@ func (m *HostManager) closeLocked() error {
 	m.mu.Unlock()
 
 	var errs []error
+	for _, c := range udpConns {
+		_ = c.Close()
+	}
 	if turnRelay != nil {
 		if err := turnRelay.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			errs = append(errs, err)
@@ -589,6 +649,7 @@ func (m *HostManager) Status() HostStatus {
 	derpRegion := m.derpRegion
 	persistKey := m.persistKey
 	turnActive := m.turnRelay != nil
+	directUDP := tcSrv != nil && m.mediaUDPHandler != nil
 	m.mu.RUnlock()
 
 	st := HostStatus{
@@ -600,6 +661,7 @@ func (m *HostManager) Status() HostStatus {
 		PersistKey:      persistKey,
 		Peers:           []PeerStatus{},
 		TURNActive:      turnActive,
+		DirectUDPActive: directUDP,
 	}
 	if tcSrv == nil {
 		return st

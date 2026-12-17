@@ -76,6 +76,7 @@ type QualityStats struct {
 // PeerCodecCaps records which video codecs a remote peer's SDP offer supports.
 type PeerCodecCaps struct {
 	VP8        bool
+	AV1        bool
 	H265Main10 bool
 	H265       bool
 	H264High   bool

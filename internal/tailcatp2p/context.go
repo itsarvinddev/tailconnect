@@ -18,6 +18,11 @@ const (
 	// tunnel serving the host's loopback-restricted TURN relay for WebRTC NAT
 	// traversal across double-NAT / symmetric CGNAT links.
 	TailcatTURNPort uint16 = 3478
+	// TailcatMediaUDPPort is the virtual UDP port inside the Tailcat WireGuard
+	// tunnel carrying direct datagram video/audio/HID frames (internal/faststream)
+	// with Reed-Solomon FEC for Desktop-to-Desktop sessions, avoiding TCP
+	// head-of-line blocking and TURN-over-TCP framing overhead.
+	TailcatMediaUDPPort uint16 = 7446
 	// TURNPortHeader is set by the local ClientTunnel loopback proxy on every
 	// proxied HTTP request so the host's GET /api/ice can return a browser-usable
 	// turn:127.0.0.1:<port>?transport=tcp entry backed by the WireGuard tunnel.

@@ -109,6 +109,9 @@ type winNativeProbeResult struct {
 	H264        bool `json:"h264"`
 	HEVC        bool `json:"hevc"`
 	HEVC10Bit   bool `json:"hevc_10bit"`
+	AV1         bool `json:"av1,omitempty"`
+	GPUZeroCopy bool `json:"gpu_zero_copy,omitempty"`
+	AsyncMFT    bool `json:"async_mft,omitempty"`
 }
 
 func probeWindowsNativeHelper(ctx context.Context, helperPath string) (winNativeProbeResult, bool) {
@@ -153,6 +156,7 @@ type WindowsCapturer struct {
 	nativeH264    bool
 	nativeHEVC    bool
 	nativeHEVC10  bool
+	nativeAV1     bool
 	audioBackend  string
 	audioReady    bool
 }
@@ -212,6 +216,7 @@ func (c *WindowsCapturer) probeRuntime(ctx context.Context, ffmpegPath string) (
 	c.nativeH264 = nativeOK && nativeProbe.H264
 	c.nativeHEVC = nativeOK && nativeProbe.HEVC
 	c.nativeHEVC10 = nativeOK && nativeProbe.HEVC10Bit
+	c.nativeAV1 = nativeOK && nativeProbe.AV1
 	c.audioBackend = audioBackend
 	c.audioReady = audioReady
 	c.probePath = ffmpegPath
@@ -228,6 +233,7 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 	nativeReady := c.nativeHelper != "" && c.nativeH264
 	nativeHEVC := c.nativeHelper != "" && c.nativeHEVC
 	nativeHEVC10 := c.nativeHelper != "" && c.nativeHEVC10
+	nativeAV1 := c.nativeHelper != "" && c.nativeAV1
 	c.mu.Unlock()
 
 	encoders := []string{}
@@ -239,6 +245,9 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 	}
 	if nativeHEVC10 {
 		encoders = append(encoders, "dxgi_mf_native_hevc_10bit")
+	}
+	if nativeAV1 {
+		encoders = append(encoders, "dxgi_mf_native_av1")
 	}
 	if h264Enc != "" {
 		encoders = append(encoders, h264Enc)
@@ -273,6 +282,7 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 		CaptureReady:       nativeReady || ffmpegErr == nil,
 		HEVCSupported:      nativeHEVC || h265Enc != "",
 		HDRSupported:       nativeHEVC10,
+		AV1Supported:       nativeAV1,
 		PermissionsHint:    hint,
 	}
 }
@@ -480,8 +490,15 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 	)
 	if useNativeHelper {
 		nativeCodec := "h264"
-		if useH265 {
+		switch normalizeCaptureCodec(opts.Codec) {
+		case "av1":
+			nativeCodec = "av1"
+		case "h265", "h265_hdr":
 			nativeCodec = "h265"
+		default:
+			if useH265 {
+				nativeCodec = "h265"
+			}
 		}
 		nativeArgs := buildWinNativeCaptureArgs(winNativeCaptureSpec{
 			DisplayID:   displayID,
@@ -491,6 +508,7 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 			MaxHeight:   maxH,
 			Codec:       nativeCodec,
 			HDR:         wantHDR,
+			Chroma444:   opts.Chroma444,
 			ShowCursor:  showCursor,
 		})
 		nativeSess, err = startWinNativeBridgeSession(runCtx, nativeHelper, nativeArgs, displayID, func(hc *exec.Cmd) {

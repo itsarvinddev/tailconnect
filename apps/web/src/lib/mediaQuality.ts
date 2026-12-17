@@ -157,6 +157,88 @@ export function sameCameraSendPlan(a: CameraSendPlan | null, b: CameraSendPlan):
   );
 }
 
+export interface CameraSimulcastEncoding {
+  rid: 'q' | 'h' | 'f';
+  active: boolean;
+  maxBitrate: number;
+  maxFramerate: number;
+  scaleResolutionDownBy: number;
+}
+
+/**
+ * Builds 3-layer WebRTC Simulcast encodings (`q` quarter, `h` half, `f` full)
+ * matching HostMiniSFU's per-subscriber RID switcher.
+ *
+ * In 1:1 calls (`remoteParticipants <= 1`), `q` and `h` remain `active: false`
+ * so the webcam encodes a single stream with zero extra CPU/uplink cost, yet
+ * can activate Simulcast immediately via `setParameters()` when a 3rd attendee
+ * joins — without renegotiation or camera flicker.
+ */
+export function cameraSimulcastEncodings(
+  captured: { width?: number; height?: number },
+  link: LinkCondition,
+  remoteParticipants = 1,
+): CameraSimulcastEncoding[] {
+  const plan = cameraSendPlan(captured, link, remoteParticipants);
+  const width = captured.width && captured.width > 0 ? captured.width : 640;
+  const height = captured.height && captured.height > 0 ? captured.height : 360;
+  const shortSide = Math.min(width, height);
+  const multiPeer = remoteParticipants > 1;
+
+  const fullScale = plan.scaleResolutionDownBy;
+  const halfScale = Math.max(
+    fullScale,
+    Math.min(4, Math.max(2, Math.round((shortSide / 360) * 100) / 100)),
+  );
+  const quarterScale = Math.max(
+    halfScale,
+    Math.min(4, Math.max(2, Math.round((shortSide / 180) * 100) / 100)),
+  );
+
+  return [
+    {
+      rid: 'q',
+      active: multiPeer && shortSide >= 360,
+      maxBitrate: 300_000,
+      maxFramerate: 15,
+      scaleResolutionDownBy: quarterScale,
+    },
+    {
+      rid: 'h',
+      active: multiPeer && shortSide >= 720,
+      maxBitrate: Math.min(1_000_000, plan.maxBitrate),
+      maxFramerate: CAMERA_FRAME_RATE,
+      scaleResolutionDownBy: halfScale,
+    },
+    {
+      rid: 'f',
+      active: true,
+      maxBitrate: plan.maxBitrate,
+      maxFramerate: plan.maxFramerate,
+      scaleResolutionDownBy: fullScale,
+    },
+  ];
+}
+
+export function sameCameraSimulcastEncodings(
+  a: CameraSimulcastEncoding[] | null,
+  b: CameraSimulcastEncoding[],
+): boolean {
+  if (!a || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      a[i].rid !== b[i].rid ||
+      a[i].active !== b[i].active ||
+      a[i].maxBitrate !== b[i].maxBitrate ||
+      a[i].maxFramerate !== b[i].maxFramerate ||
+      a[i].scaleResolutionDownBy !== b[i].scaleResolutionDownBy
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Screen capture is asked for at the display's own size, up to 4K, at up to 60 fps. */
 export const SCREEN_CAPTURE_CONSTRAINTS: MediaTrackConstraints = {
   width: { ideal: 3840, max: 3840 },

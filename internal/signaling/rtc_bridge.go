@@ -84,9 +84,10 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 		case "quality_request":
 			if st, ok := s.rtc.StatsForPeer(roomID, peerID); ok {
 				ps := s.viewerQualityStats(roomID, st)
-				if peerID == rtc.HostMeetPeerID {
-					// The host's camera uploader connects to its own daemon. The
-					// meaningful bottleneck is on the far side of that daemon.
+				if peerID == rtc.HostMeetPeerID && !s.rtc.HasSimulcastCamera(roomID, peerID) {
+					// When the host webcam sends a single stream, the slowest
+					// remote viewer sets its ceiling. With Simulcast active,
+					// HostMiniSFU isolates each viewer onto q/h/f independently.
 					ps.CameraAudience = cameraAudienceLimit(s.rtc.ViewerStatsForRoom(roomID))
 				}
 				granted := s.inputGuard.CanInject(peerID)

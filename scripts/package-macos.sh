@@ -189,6 +189,7 @@ if [ "$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then
     -framework Cocoa -framework WebKit -framework ApplicationServices
     -framework CoreGraphics -framework CoreMedia -framework CoreVideo
     -framework AudioToolbox -framework ScreenCaptureKit -framework VideoToolbox
+    -framework Metal -framework QuartzCore
     -framework Security -framework ServiceManagement
   )
   HID_FRAMEWORKS=(-framework ApplicationServices -framework CoreGraphics -framework IOKit apps/desktop/build/darwin/app/ConsoleSession.swift)

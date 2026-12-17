@@ -75,6 +75,10 @@
 
 #define HELPER_NAME "tailassist-linux-capture"
 
+#ifndef AV_PROFILE_H264_HIGH
+#define AV_PROFILE_H264_HIGH FF_PROFILE_H264_HIGH
+#endif
+
 // DRM fourcc and modifier constants (from drm_fourcc.h, kept local so the
 // build does not need libdrm headers).
 #define TA_FOURCC(a, b, c, d) \
@@ -92,8 +96,9 @@
 #define MAX_FRAME_BYTES (8 * 1024 * 1024)
 #define TIMING_SLOTS 32
 
-enum { CODEC_H264 = 1, CODEC_H265 = 2 };
-enum { GRAPH_NONE = 0, GRAPH_DMABUF, GRAPH_SHM_GPU, GRAPH_SHM_CPU };
+enum { CODEC_H264 = 1, CODEC_H265 = 2, CODEC_AV1 = 3 };
+enum { GRAPH_NONE = 0, GRAPH_DMABUF, GRAPH_SHM_GPU, GRAPH_SHM_CPU, GRAPH_SW_NVENC };
+enum { BACKEND_VAAPI = 0, BACKEND_NVENC = 1 };
 
 struct fmt_map {
     uint32_t spa;
@@ -114,6 +119,9 @@ struct options {
     bool verbose;
     bool no_dmabuf;
     bool cbr;
+    bool baseline;
+    bool chroma444;
+    bool intra_refresh;
     uint32_t node_id;
     bool have_node;
     int pw_fd;
@@ -160,7 +168,8 @@ struct app {
     uint64_t mods[4];
     int n_mods;
 
-    // VA-API / libav
+    // VA-API / NVENC / libav
+    int backend;
     AVBufferRef *va_dev;
     AVBufferRef *drm_dev;
     VADisplay va_display;
@@ -277,8 +286,8 @@ static bool write_all_iov(int fd, struct iovec *iov, int n) {
 static bool write_tawf(struct app *a, bool key, uint16_t latency_units, uint32_t dur_us, const uint8_t *data, size_t len) {
     if (!data || len == 0 || len > MAX_FRAME_BYTES) return true;  // drop silently
     uint8_t hdr[16] = { 'T', 'A', 'W', 'F' };
-    hdr[4] = a->opt.codec == CODEC_H265 ? 2 : 1;
-    hdr[5] = key ? 1 : 0;
+    hdr[4] = a->opt.codec == CODEC_AV1 ? 3 : (a->opt.codec == CODEC_H265 ? 2 : 1);
+    hdr[5] = (uint8_t)((key ? 1 : 0) | (a->opt.chroma444 ? 4 : 0));
     hdr[6] = (uint8_t)(latency_units >> 8);
     hdr[7] = (uint8_t)latency_units;
     put_be32(hdr + 8, dur_us ? dur_us : 16667);
@@ -288,21 +297,27 @@ static bool write_tawf(struct app *a, bool key, uint16_t latency_units, uint32_t
 }
 
 // ---------------------------------------------------------------------------
-// VA-API device and encoder
+// VA-API / NVENC device and encoder
 
-static const char *codec_name(int codec) { return codec == CODEC_H265 ? "hevc_vaapi" : "h264_vaapi"; }
+static const char *codec_name(int codec) {
+    if (codec == CODEC_AV1) return "av1_vaapi";
+    return codec == CODEC_H265 ? "hevc_vaapi" : "h264_vaapi";
+}
 
-static int open_encoder_ctx(struct app *a, AVCodecContext **out, const AVCodec *codec, AVBufferRef *frames,
-                            int w, int h, int fps, int kbps, bool quiet) {
+static const char *nvenc_codec_name(int codec) {
+    if (codec == CODEC_AV1) return "av1_nvenc";
+    return codec == CODEC_H265 ? "hevc_nvenc" : "h264_nvenc";
+}
+
+static int open_nvenc_ctx(struct app *a, AVCodecContext **out, const AVCodec *codec,
+                          int w, int h, int fps, int kbps, bool quiet) {
     AVCodecContext *c = avcodec_alloc_context3(codec);
     if (!c) return AVERROR(ENOMEM);
     c->width = w;
     c->height = h;
     c->time_base = (AVRational){ 1, 1000000 };
     c->framerate = (AVRational){ fps, 1 };
-    c->pix_fmt = AV_PIX_FMT_VAAPI;
-    c->sw_pix_fmt = AV_PIX_FMT_NV12;
-    c->hw_frames_ctx = av_buffer_ref(frames);
+    c->pix_fmt = (a && a->opt.chroma444) ? AV_PIX_FMT_YUV444P : AV_PIX_FMT_NV12;
     c->gop_size = fps * 20;
     c->max_b_frames = 0;
     c->bit_rate = (int64_t)kbps * 1000;
@@ -311,26 +326,19 @@ static int open_encoder_ctx(struct app *a, AVCodecContext **out, const AVCodec *
     c->colorspace = AVCOL_SPC_BT709;
     c->color_range = AVCOL_RANGE_MPEG;
     bool cbr = a && a->opt.cbr;
-    // Peak-constrained VBR by default: CBR on radeonsi pads static frames with
-    // filler NAL units up to the full bitrate.
     c->rc_max_rate = cbr ? c->bit_rate : (int64_t)kbps * 1350;
-    // Half a second of VBV keeps single frames from bursting far past the
-    // link estimate while leaving room for an IDR.
     int buf_kbits = kbps / 2 < 500 ? 500 : kbps / 2;
     c->rc_buffer_size = buf_kbits * 1000;
-    c->rc_initial_buffer_occupancy = c->rc_buffer_size * 3 / 4;
 
     AVDictionary *opts = NULL;
-    av_dict_set(&opts, "rc_mode", cbr ? "CBR" : "VBR", 0);
-    av_dict_set(&opts, "async_depth", "1", 0);
-    av_dict_set(&opts, "idr_interval", "0", 0);
-    av_dict_set(&opts, "aud", "0", 0);
+    av_dict_set(&opts, "preset", "p1", 0);
+    av_dict_set(&opts, "tune", "ull", 0);
+    av_dict_set(&opts, "zerolatency", "1", 0);
+    av_dict_set(&opts, "rc", cbr ? "cbr" : "vbr", 0);
     if (codec->id == AV_CODEC_ID_H264) {
-        c->profile = AV_PROFILE_H264_CONSTRAINED_BASELINE;
-        av_dict_set(&opts, "sei", "0", 0);
-    } else {
-        c->profile = AV_PROFILE_HEVC_MAIN;
-        av_dict_set(&opts, "sei", "0", 0);
+        av_dict_set(&opts, "profile", (a && a->opt.chroma444) ? "high444p" : ((a && a->opt.baseline) ? "baseline" : "high"), 0);
+    } else if (codec->id == AV_CODEC_ID_HEVC) {
+        av_dict_set(&opts, "profile", (a && a->opt.chroma444) ? "rext" : "main", 0);
     }
     int ret = avcodec_open2(c, codec, &opts);
     av_dict_free(&opts);
@@ -341,6 +349,80 @@ static int open_encoder_ctx(struct app *a, AVCodecContext **out, const AVCodec *
     }
     *out = c;
     return 0;
+}
+
+static bool nvenc_can_encode(const AVCodec *codec) {
+    if (!codec) return false;
+    AVCodecContext *c = NULL;
+    if (open_nvenc_ctx(NULL, &c, codec, 256, 144, 30, 1000, true) == 0) {
+        avcodec_free_context(&c);
+        return true;
+    }
+    return false;
+}
+
+static int open_encoder_ctx(struct app *a, AVCodecContext **out, const AVCodec *codec, AVBufferRef *frames,
+                            int w, int h, int fps, int kbps, bool quiet) {
+    if (a && a->backend == BACKEND_NVENC) {
+        return open_nvenc_ctx(a, out, codec, w, h, fps, kbps, quiet);
+    }
+    // Prefer H.264 High profile (CABAC + 8x8 transform, 0 B-frames) for ~15-25%
+    // better visual quality per bit at identical latency; fall back to
+    // Constrained Baseline only if the VA driver rejects High.
+    const bool try_high = codec->id == AV_CODEC_ID_H264 && !(a && a->opt.baseline);
+    for (int attempt = 0; attempt < (try_high ? 2 : 1); attempt++) {
+        AVCodecContext *c = avcodec_alloc_context3(codec);
+        if (!c) return AVERROR(ENOMEM);
+        c->width = w;
+        c->height = h;
+        c->time_base = (AVRational){ 1, 1000000 };
+        c->framerate = (AVRational){ fps, 1 };
+        c->pix_fmt = AV_PIX_FMT_VAAPI;
+        c->sw_pix_fmt = AV_PIX_FMT_NV12;
+        c->hw_frames_ctx = av_buffer_ref(frames);
+        c->gop_size = fps * 20;
+        c->max_b_frames = 0;
+        c->bit_rate = (int64_t)kbps * 1000;
+        c->color_primaries = AVCOL_PRI_BT709;
+        c->color_trc = AVCOL_TRC_BT709;
+        c->colorspace = AVCOL_SPC_BT709;
+        c->color_range = AVCOL_RANGE_MPEG;
+        bool cbr = a && a->opt.cbr;
+        // Peak-constrained VBR by default: CBR on radeonsi pads static frames with
+        // filler NAL units up to the full bitrate.
+        c->rc_max_rate = cbr ? c->bit_rate : (int64_t)kbps * 1350;
+        int buf_kbits = kbps / 2 < 500 ? 500 : kbps / 2;
+        c->rc_buffer_size = buf_kbits * 1000;
+        c->rc_initial_buffer_occupancy = c->rc_buffer_size * 3 / 4;
+
+        AVDictionary *opts = NULL;
+        av_dict_set(&opts, "rc_mode", cbr ? "CBR" : "VBR", 0);
+        av_dict_set(&opts, "async_depth", "1", 0);
+        av_dict_set(&opts, "idr_interval", "0", 0);
+        av_dict_set(&opts, "aud", "0", 0);
+        if (a && a->opt.intra_refresh) {
+            av_dict_set(&opts, "intra_refresh", "1", 0);
+        }
+        if (codec->id == AV_CODEC_ID_H264) {
+            c->profile = (try_high && attempt == 0) ? AV_PROFILE_H264_HIGH : AV_PROFILE_H264_CONSTRAINED_BASELINE;
+            av_dict_set(&opts, "sei", "0", 0);
+        } else if (codec->id == AV_CODEC_ID_HEVC) {
+            c->profile = AV_PROFILE_HEVC_MAIN;
+            av_dict_set(&opts, "sei", "0", 0);
+        }
+        int ret = avcodec_open2(c, codec, &opts);
+        av_dict_free(&opts);
+        if (ret == 0) {
+            *out = c;
+            return 0;
+        }
+        avcodec_free_context(&c);
+        if (!try_high || attempt > 0) {
+            if (!quiet) loge("open %s %dx%d@%d %dkbps failed: %s", codec->name, w, h, fps, kbps, av_err2str(ret));
+            return ret;
+        }
+    }
+    return AVERROR(EINVAL);
 }
 
 static bool device_can_encode(AVBufferRef *dev, const AVCodec *codec) {
@@ -429,7 +511,8 @@ static AVBufferRef *select_device(const char *forced, const AVCodec *codec, char
 static int run_probe(const struct options *opt) {
     const AVCodec *h264 = avcodec_find_encoder_by_name("h264_vaapi");
     const AVCodec *hevc = avcodec_find_encoder_by_name("hevc_vaapi");
-    bool ok264 = false, ok265 = false;
+    const AVCodec *av1 = avcodec_find_encoder_by_name("av1_vaapi");
+    bool ok264 = false, ok265 = false, okAV1 = false, okNVENC = false;
     char dev_path[64] = "";
     const char *vendor = "";
     AVBufferRef *dev = NULL;
@@ -437,12 +520,31 @@ static int run_probe(const struct options *opt) {
     if (dev) {
         ok264 = true;
         ok265 = hevc && device_can_encode(dev, hevc);
+        okAV1 = av1 && device_can_encode(dev, av1);
     } else if (hevc) {
         dev = select_device(opt->device, hevc, dev_path, sizeof(dev_path));
         ok265 = dev != NULL;
+        if (dev) okAV1 = av1 && device_can_encode(dev, av1);
     }
-    if (dev) vendor = va_vendor(dev);
-    printf("{\"h264\":%s,\"h265\":%s,\"device\":\"", ok264 ? "true" : "false", ok265 ? "true" : "false");
+    if (dev) {
+        vendor = va_vendor(dev);
+    } else {
+        // Fallback probe for NVIDIA NVENC when VA-API encode is unavailable.
+        const AVCodec *nv264 = avcodec_find_encoder_by_name("h264_nvenc");
+        const AVCodec *nv265 = avcodec_find_encoder_by_name("hevc_nvenc");
+        const AVCodec *nvAV1 = avcodec_find_encoder_by_name("av1_nvenc");
+        ok264 = nvenc_can_encode(nv264);
+        ok265 = nvenc_can_encode(nv265);
+        okAV1 = nvenc_can_encode(nvAV1);
+        okNVENC = ok264 || ok265 || okAV1;
+        if (okNVENC) {
+            snprintf(dev_path, sizeof(dev_path), "nvenc");
+            vendor = "NVIDIA NVENC";
+        }
+    }
+    printf("{\"h264\":%s,\"h265\":%s,\"av1\":%s,\"nvenc\":%s,\"h264_high\":true,\"device\":\"",
+           ok264 ? "true" : "false", ok265 ? "true" : "false", okAV1 ? "true" : "false",
+           okNVENC ? "true" : "false");
     json_escape_print(dev_path);
     printf("\",\"driver\":\"");
     json_escape_print(vendor);
@@ -451,7 +553,7 @@ static int run_probe(const struct options *opt) {
     printf("\"}\n");
     fflush(stdout);
     av_buffer_unref(&dev);
-    return (ok264 || ok265) ? 0 : 3;
+    return (ok264 || ok265 || okAV1) ? 0 : 3;
 }
 
 // ---------------------------------------------------------------------------
@@ -522,6 +624,11 @@ static int graph_build(struct app *a, int kind, int w, int h, enum AVPixelFormat
         break;
     case GRAPH_SHM_GPU:
         snprintf(desc, sizeof(desc), "hwupload,scale_vaapi=w=%d:h=%d:format=nv12:%s", ow, oh, color);
+        break;
+    case GRAPH_SW_NVENC:
+        snprintf(desc, sizeof(desc),
+                 "scale=w=%d:h=%d:flags=bilinear:out_color_matrix=bt709:out_range=tv,format=%s",
+                 ow, oh, a->opt.chroma444 ? "yuv444p" : "nv12");
         break;
     default:
         snprintf(desc, sizeof(desc),
@@ -673,7 +780,7 @@ static int reopen_encoder(struct app *a, AVBufferRef *frames, int w, int h) {
     a->enc_frames = NULL;
     int ret = open_encoder_ctx(a, &a->enc, a->codec, frames, w, h, a->target_fps, a->want_kbps, false);
     if (ret < 0) return ret;
-    a->enc_frames = frames->data;
+    a->enc_frames = frames ? (void *)frames->data : NULL;
     a->enc_kbps = a->want_kbps;
     a->enc_fps = a->target_fps;
     a->st_reinit++;
@@ -764,12 +871,35 @@ static void drain_packets(struct app *a) {
 static void encode_latest(struct app *a, int64_t now, bool repeat) {
     if (!a->latest) return;
     AVBufferRef *frames = a->latest->hw_frames_ctx;
-    if (!frames) return;
-    bool mismatch = !a->enc || a->enc_frames != frames->data;
-    bool retune = a->enc && (a->want_kbps != a->enc_kbps || a->target_fps != a->enc_fps) &&
-                  (a->last_reinit_ns == 0 || now - a->last_reinit_ns >= REINIT_MIN_INTERVAL_NS);
-    if (mismatch || retune) {
-        if (retune) a->last_reinit_ns = now;
+    if (a->backend == BACKEND_VAAPI && !frames) return;
+    void *frames_key = frames ? (void *)frames->data : NULL;
+    bool mismatch = !a->enc || a->enc_frames != frames_key ||
+                    a->enc->width != a->latest->width || a->enc->height != a->latest->height;
+    bool want_retune = a->enc && (a->want_kbps != a->enc_kbps || a->target_fps != a->enc_fps);
+    bool retune_reopen = false;
+    if (want_retune && !mismatch) {
+        if (a->backend == BACKEND_NVENC) {
+            // NVENC applies live bitrate updates in-place without reopening or
+            // forcing an IDR keyframe burst.
+            a->enc->bit_rate = (int64_t)a->want_kbps * 1000;
+            a->enc->rc_max_rate = a->opt.cbr ? a->enc->bit_rate : (int64_t)a->want_kbps * 1350;
+            int buf_kbits = a->want_kbps / 2 < 500 ? 500 : a->want_kbps / 2;
+            a->enc->rc_buffer_size = buf_kbits * 1000;
+            a->enc_kbps = a->want_kbps;
+            a->enc_fps = a->target_fps;
+        } else {
+            // On VA-API, ignore minor bitrate jitter (<15% delta) so BWE micro-
+            // adjustments do not trigger expensive encoder reopens + IDR bursts.
+            int diff = a->want_kbps > a->enc_kbps ? a->want_kbps - a->enc_kbps : a->enc_kbps - a->want_kbps;
+            bool major_bitrate = a->enc_kbps > 0 && (diff * 100 >= a->enc_kbps * 15);
+            if ((major_bitrate || a->target_fps != a->enc_fps) &&
+                (a->last_reinit_ns == 0 || now - a->last_reinit_ns >= REINIT_MIN_INTERVAL_NS)) {
+                retune_reopen = true;
+            }
+        }
+    }
+    if (mismatch || retune_reopen) {
+        if (retune_reopen) a->last_reinit_ns = now;
         if (reopen_encoder(a, frames, a->latest->width, a->latest->height) < 0) {
             // Not exit 3: the device works, this size or setting does not.
             quit(a, 5);
@@ -1161,7 +1291,7 @@ static int ingest_shm(struct app *a, struct spa_buffer *buf, AVFrame **out) {
     uint32_t offset = d->chunk->offset % (d->maxsize ? d->maxsize : 1);
     if ((uint64_t)offset + (uint64_t)stride * (uint64_t)h > d->maxsize) return AVERROR(EINVAL);
     for (int attempt = 0; attempt < 2; attempt++) {
-        int kind = a->shm_gpu_failed ? GRAPH_SHM_CPU : GRAPH_SHM_GPU;
+        int kind = a->backend == BACKEND_NVENC ? GRAPH_SW_NVENC : (a->shm_gpu_failed ? GRAPH_SHM_CPU : GRAPH_SHM_GPU);
         int ret = 0;
         if (!graph_matches(a, kind, w, h, a->fmt->av)) ret = graph_build(a, kind, w, h, a->fmt->av);
         if (ret >= 0) {
@@ -1180,7 +1310,7 @@ static int ingest_shm(struct app *a, struct spa_buffer *buf, AVFrame **out) {
             av_frame_free(&f);
             if (ret >= 0) return ret;
         }
-        if (kind == GRAPH_SHM_CPU) return ret;
+        if (kind == GRAPH_SHM_CPU || kind == GRAPH_SW_NVENC) return ret;
         loge("GPU upload/convert failed (%s); using CPU conversion", av_err2str(ret));
         a->shm_gpu_failed = true;
         graph_free(a);
@@ -1231,13 +1361,15 @@ static void on_process(void *data) {
     }
     // Make sure the GPU finished reading the compositor's buffer before it
     // goes back to the compositor.
-    VASurfaceID surface = (VASurfaceID)(uintptr_t)out->data[3];
-    VADisplay dpy = a->va_display;
-    if (out->hw_frames_ctx) {
-        AVHWFramesContext *ofc = (AVHWFramesContext *)out->hw_frames_ctx->data;
-        dpy = ((AVVAAPIDeviceContext *)ofc->device_ctx->hwctx)->display;
+    if (a->backend == BACKEND_VAAPI && a->va_display) {
+        VASurfaceID surface = (VASurfaceID)(uintptr_t)out->data[3];
+        VADisplay dpy = a->va_display;
+        if (out->hw_frames_ctx) {
+            AVHWFramesContext *ofc = (AVHWFramesContext *)out->hw_frames_ctx->data;
+            dpy = ((AVVAAPIDeviceContext *)ofc->device_ctx->hwctx)->display;
+        }
+        vaSyncSurface(dpy, surface);
     }
-    vaSyncSurface(dpy, surface);
     av_frame_free(&a->latest);
     a->latest = out;
     a->latest_capture_ns = capture_ns;
@@ -1455,11 +1587,19 @@ static bool parse_args(int argc, char **argv, struct options *o) {
         } else if (!strcmp(arg, "--keepalive-ms")) {
             NEED_INT(0, 10000);
             o->keepalive_ms = (int)v;
+        } else if (!strcmp(arg, "--baseline")) {
+            o->baseline = true;
+        } else if (!strcmp(arg, "--chroma444")) {
+            o->chroma444 = true;
+        } else if (!strcmp(arg, "--intra-refresh")) {
+            o->intra_refresh = true;
         } else if (!strcmp(arg, "--codec") && val) {
             if (!strcmp(val, "h264")) {
                 o->codec = CODEC_H264;
             } else if (!strcmp(val, "h265") || !strcmp(val, "hevc")) {
                 o->codec = CODEC_H265;
+            } else if (!strcmp(val, "av1")) {
+                o->codec = CODEC_AV1;
             } else {
                 fprintf(stderr, "unsupported codec %s\n", val);
                 return false;
@@ -1541,19 +1681,27 @@ int main(int argc, char **argv) {
         a->mods[a->n_mods++] = TA_DRM_FORMAT_MOD_INVALID;
     }
 
-    a->codec = avcodec_find_encoder_by_name(codec_name(opt.codec));
-    if (!a->codec) {
-        loge("%s is not available in this libavcodec", codec_name(opt.codec));
-        return 3;
-    }
     char dev_path[64] = "";
-    a->va_dev = select_device(opt.device, a->codec, dev_path, sizeof(dev_path));
-    if (!a->va_dev) {
-        loge("no VA-API device can open %s", a->codec->name);
-        return 3;
+    a->codec = avcodec_find_encoder_by_name(codec_name(opt.codec));
+    if (a->codec) {
+        a->va_dev = select_device(opt.device, a->codec, dev_path, sizeof(dev_path));
     }
-    a->va_display = ((AVVAAPIDeviceContext *)((AVHWDeviceContext *)a->va_dev->data)->hwctx)->display;
-    logv(a, "VA-API %s (%s), %s", dev_path, va_vendor(a->va_dev), a->codec->name);
+    if (a->va_dev) {
+        a->backend = BACKEND_VAAPI;
+        a->va_display = ((AVVAAPIDeviceContext *)((AVHWDeviceContext *)a->va_dev->data)->hwctx)->display;
+        logv(a, "VA-API %s (%s), %s", dev_path, va_vendor(a->va_dev), a->codec->name);
+    } else {
+        // Fallback to NVIDIA NVENC when no VA-API encoder is available.
+        const AVCodec *nv = avcodec_find_encoder_by_name(nvenc_codec_name(opt.codec));
+        if (!nv || !nvenc_can_encode(nv)) {
+            loge("no VA-API or NVENC device can open %s", codec_name(opt.codec));
+            return 3;
+        }
+        a->codec = nv;
+        a->backend = BACKEND_NVENC;
+        a->n_mods = 0; // NVENC path ingests SHM buffers directly without VA-API DMA-BUF.
+        logv(a, "NVIDIA NVENC (%s)", a->codec->name);
+    }
     a->pkt = av_packet_alloc();
 
     pw_init(&argc, &argv);

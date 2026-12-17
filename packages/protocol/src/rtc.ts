@@ -132,18 +132,42 @@ export interface RoomShareControlState {
   secure_attention?: boolean;
 }
 
-export type PreferredVideoCodec = 'auto' | 'h265' | 'h264';
+export type PreferredVideoCodec = 'auto' | 'av1' | 'h265' | 'h264';
+
+export interface FastPathOffer {
+  enabled: boolean;
+  transport?: 'tailnet_udp' | 'tailcat_udp' | 'lan_udp';
+  udp_port?: number;
+  session_token?: number;
+  fec_enabled?: boolean;
+}
+
+export interface FastStreamSessionResponse {
+  enabled: boolean;
+  transport: 'tailcat_udp' | 'tailnet_udp' | 'lan_udp';
+  udp_port?: number;
+  tailcat_udp_port?: number;
+  session_token: number;
+  aead_key?: string;
+  fec_enabled: boolean;
+}
 
 export interface StreamPreferences {
   native_resolution?: boolean;
   preferred_codec?: PreferredVideoCodec;
   hdr?: boolean;
+  chroma_444?: boolean;
   viewer_supports_hevc?: boolean;
   viewer_supports_hdr?: boolean;
+  viewer_supports_av1?: boolean;
+  viewer_supports_chroma_444?: boolean;
   active_codec?: string;
   active_hdr?: boolean;
   host_supports_hevc?: boolean;
   host_supports_hdr?: boolean;
+  host_supports_av1?: boolean;
+  host_supports_chroma_444?: boolean;
+  fast_path?: FastPathOffer;
   /** Viewer display refresh bucket: 60, 90 or 120. */
   viewer_refresh_hz?: number;
   /**

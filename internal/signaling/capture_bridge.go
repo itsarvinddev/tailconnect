@@ -228,6 +228,8 @@ func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusR
 		ActiveHDR:          activeHDR,
 		HEVCSupported:      caps.HEVCSupported,
 		HDRSupported:       caps.HDRSupported,
+		AV1Supported:       caps.AV1Supported,
+		Chroma444Supported: caps.Chroma444Supported,
 		FramesSent:         s.captureFrames.Load(),
 		PermissionsHint:    caps.PermissionsHint,
 		CursorShape:        s.currentCursorShapeName(),
@@ -252,11 +254,13 @@ func (s *Server) desiredNativeResolution() bool {
 }
 
 func (s *Server) currentStreamPrefsMessage(ctx context.Context) protocol.ControlMessage {
-	var hostHEVC, hostHDR bool
+	var hostHEVC, hostHDR, hostAV1, hostChroma444 bool
 	if s.capturer != nil {
 		caps := s.capturer.Capabilities(ctx)
 		hostHEVC = caps.HEVCSupported
 		hostHDR = caps.HDRSupported
+		hostAV1 = caps.AV1Supported
+		hostChroma444 = caps.Chroma444Supported
 	}
 	s.captureMu.RLock()
 	activeCodec := s.activeCodec
@@ -270,17 +274,21 @@ func (s *Server) currentStreamPrefsMessage(ctx context.Context) protocol.Control
 		prefCodec = "auto"
 	}
 	wantHDR := s.streamWantHDR
+	wantChroma444 := s.streamWantChroma444
 	s.captureMu.RUnlock()
 	return protocol.ControlMessage{
 		Kind: "stream_prefs",
 		StreamPrefs: &protocol.StreamPreferences{
-			NativeResolution: &nativeRes,
-			PreferredCodec:   prefCodec,
-			HDR:              &wantHDR,
-			ActiveCodec:      activeCodec,
-			ActiveHDR:        &activeHDR,
-			HostSupportsHEVC: &hostHEVC,
-			HostSupportsHDR:  &hostHDR,
+			NativeResolution:      &nativeRes,
+			PreferredCodec:        prefCodec,
+			HDR:                   &wantHDR,
+			Chroma444:             &wantChroma444,
+			ActiveCodec:           activeCodec,
+			ActiveHDR:             &activeHDR,
+			HostSupportsHEVC:      &hostHEVC,
+			HostSupportsHDR:       &hostHDR,
+			HostSupportsAV1:       &hostAV1,
+			HostSupportsChroma444: &hostChroma444,
 		},
 		SentAt: time.Now().UTC(),
 	}
@@ -309,11 +317,14 @@ func (s *Server) reconcileStreamPreferences(roomID string, prefs *protocol.Strea
 			v := *prefs.NativeResolution
 			s.streamNativeRes = &v
 		}
-		if c := strings.ToLower(strings.TrimSpace(prefs.PreferredCodec)); c == "auto" || c == "h265" || c == "h264" {
+		if c := strings.ToLower(strings.TrimSpace(prefs.PreferredCodec)); c == "auto" || c == "av1" || c == "h265" || c == "h264" {
 			s.streamPrefCodec = c
 		}
 		if prefs.HDR != nil {
 			s.streamWantHDR = *prefs.HDR
+		}
+		if prefs.Chroma444 != nil {
+			s.streamWantChroma444 = *prefs.Chroma444
 		}
 		s.captureMu.Unlock()
 	}
@@ -333,6 +344,7 @@ func (s *Server) reconcileStreamPreferences(roomID string, prefs *protocol.Strea
 	}
 	prefCodec := strings.ToLower(strings.TrimSpace(s.streamPrefCodec))
 	wantHDR := s.streamWantHDR
+	wantChroma444 := s.streamWantChroma444
 	s.captureMu.RUnlock()
 
 	if allowTest || (req.DisplayID == "" && req.TargetFPS == 0 && req.BitrateKbps == 0) {
@@ -351,7 +363,10 @@ func (s *Server) reconcileStreamPreferences(roomID string, prefs *protocol.Strea
 
 	targetCodec := "h264"
 	targetHDR := false
+	targetChroma444 := wantChroma444 && caps.Chroma444Supported
 	switch {
+	case prefCodec == "av1" && caps.AV1Supported && hasViewers && commonCaps.AV1:
+		targetCodec = "av1"
 	case wantHDR && prefCodec != "h264" && caps.HDRSupported && hasViewers && commonCaps.H265Main10:
 		targetCodec = "h265_hdr"
 		targetHDR = true
@@ -363,7 +378,7 @@ func (s *Server) reconcileStreamPreferences(roomID string, prefs *protocol.Strea
 		targetCodec = "h264"
 	}
 
-	codecChanged := targetCodec != curCodec || targetHDR != curHDR
+	codecChanged := targetCodec != curCodec || targetHDR != curHDR || targetChroma444 != req.Chroma444
 	resChanged := targetMaxW != req.MaxWidth || targetMaxH != req.MaxHeight
 
 	if !codecChanged && resChanged {
@@ -390,13 +405,15 @@ func (s *Server) reconcileStreamPreferences(roomID string, prefs *protocol.Strea
 		nextReq := req
 		nextReq.Codec = targetCodec
 		nextReq.HDR = targetHDR
+		nextReq.Chroma444 = targetChroma444
 		nextReq.MaxWidth = targetMaxW
 		nextReq.MaxHeight = targetMaxH
 		// Keep the H.264 fallback, then recover the last working mode if
 		// neither codec can start. Never leave an advertised dead share.
-		if targetCodec == "h264" || s.startCaptureLocked(nextReq, allowTest) != nil {
+		if targetCodec == "h264" && !targetChroma444 || s.startCaptureLocked(nextReq, allowTest) != nil {
 			nextReq.Codec = "h264"
 			nextReq.HDR = false
+			nextReq.Chroma444 = false
 			s.restartCaptureAtProfile(req, nextReq, allowTest, "")
 		}
 	}
@@ -517,6 +534,7 @@ func (s *Server) startCaptureLocked(req protocol.StartCaptureRequest, allowTest 
 		MaxHeight:          maxH,
 		Codec:              req.Codec,
 		HDR:                req.HDR,
+		Chroma444:          req.Chroma444,
 		BitrateKbps:        req.BitrateKbps,
 		AllowTestPattern:   allowTest,
 		RequireFreshFrames: s.signIn != nil && s.inputGuard.RemoteUnlockEnabled(),
@@ -549,10 +567,18 @@ func (s *Server) startCaptureLocked(req protocol.StartCaptureRequest, allowTest 
 				s.rtc.BroadcastCapturedFrameForRoom(req.RoomID, frameCodec, frame.Data, frame.Duration, frame.KeyFrame,
 					rtc.FrameTiming{ReadAt: frame.Timestamp, EncodeLatency: frame.EncodeLatency})
 			}
+			// Dual-plane single-encode fan-out: feed any attached desktop
+			// FastStream UDP+FEC peers from the exact same encoded bitstream.
+			if s.fastStream != nil {
+				s.fastStream.BroadcastVideoFrame(req.RoomID, frameCodec, frame.Data, frame.KeyFrame, frame.Chroma444, frame.EncodeLatency)
+			}
 		},
 		OnAudioFrame: func(frame capture.AudioFrame) {
 			if s.rtc != nil {
 				s.rtc.BroadcastAudioSampleForRoom(req.RoomID, frame.Data, frame.Duration)
+			}
+			if s.fastStream != nil {
+				s.fastStream.BroadcastAudio(req.RoomID, frame.Data)
 			}
 		},
 	})
@@ -566,7 +592,7 @@ func (s *Server) startCaptureLocked(req protocol.StartCaptureRequest, allowTest 
 	savedReq.ResetPortalToken = false
 	s.captureMu.Lock()
 	s.activeDisplay = displayID
-	if req.Codec == "h265_hdr" || req.Codec == "h265" || req.Codec == "h264" || req.Codec == "vp8" {
+	if req.Codec == "av1" || req.Codec == "h265_hdr" || req.Codec == "h265" || req.Codec == "h264" || req.Codec == "vp8" {
 		s.activeCodec = req.Codec
 		s.activeHDR = req.Codec == "h265_hdr" || req.HDR
 	}
@@ -577,7 +603,7 @@ func (s *Server) startCaptureLocked(req protocol.StartCaptureRequest, allowTest 
 	if s.rtc != nil {
 		// Ensure native OS capture frames are never blocked by a stale browser publisher.
 		s.rtc.ClearScreenPublisherForRoom(req.RoomID)
-		if req.Codec == "h265_hdr" || req.Codec == "h265" || req.Codec == "h264" || req.Codec == "vp8" {
+		if req.Codec == "av1" || req.Codec == "h265_hdr" || req.Codec == "h265" || req.Codec == "h264" || req.Codec == "vp8" {
 			s.rtc.SetPreferredVideoCodec(req.Codec)
 		}
 	}

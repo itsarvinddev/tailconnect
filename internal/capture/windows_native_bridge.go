@@ -21,9 +21,11 @@ const (
 
 	winNativeCodecH264 byte = 1
 	winNativeCodecH265 byte = 2
+	winNativeCodecAV1  byte = 3
 
-	winNativeFlagKeyframe byte = 1 << 0
-	winNativeFlagHDR      byte = 1 << 1
+	winNativeFlagKeyframe  byte = 1 << 0
+	winNativeFlagHDR       byte = 1 << 1
+	winNativeFlagChroma444 byte = 1 << 2
 )
 
 var winNativeFrameMagic = [4]byte{'T', 'A', 'W', 'F'}
@@ -48,8 +50,9 @@ type winNativeCaptureSpec struct {
 	BitrateKbps int
 	MaxWidth    int
 	MaxHeight   int
-	Codec       string // "h264", "h265", or "h265_hdr"
+	Codec       string // "h264", "h265", "h265_hdr", or "av1"
 	HDR         bool
+	Chroma444   bool
 	ShowCursor  bool
 }
 
@@ -69,7 +72,9 @@ func buildWinNativeCaptureArgs(spec winNativeCaptureSpec) []string {
 	normCodec := normalizeCaptureCodec(spec.Codec)
 	wantHDR := spec.HDR || normCodec == "h265_hdr"
 	codec := "h264"
-	if normCodec == "h265" || normCodec == "h265_hdr" || wantHDR {
+	if normCodec == "av1" {
+		codec = "av1"
+	} else if normCodec == "h265" || normCodec == "h265_hdr" || wantHDR {
 		codec = "h265"
 	}
 	args := []string{
@@ -81,6 +86,9 @@ func buildWinNativeCaptureArgs(spec winNativeCaptureSpec) []string {
 	}
 	if wantHDR {
 		args = append(args, "--hdr")
+	}
+	if spec.Chroma444 {
+		args = append(args, "--chroma444")
 	}
 	if spec.MaxWidth > 0 && spec.MaxHeight > 0 {
 		args = append(args,
@@ -110,11 +118,16 @@ func encodeWinNativeFrame(w io.Writer, frame VideoFrame) error {
 	case "h265_hdr":
 		codecByte = winNativeCodecH265
 		flags |= winNativeFlagHDR
+	case "av1":
+		codecByte = winNativeCodecAV1
 	default:
 		return fmt.Errorf("unsupported native frame codec: %q", frame.Codec)
 	}
 	if frame.KeyFrame {
 		flags |= winNativeFlagKeyframe
+	}
+	if frame.Chroma444 {
+		flags |= winNativeFlagChroma444
 	}
 	durUs := uint32(frame.Duration / time.Microsecond)
 	if durUs == 0 {
@@ -150,6 +163,8 @@ func decodeWinNativeFrame(r io.Reader, displayID string) (VideoFrame, error) {
 		codec = "h264"
 	case winNativeCodecH265:
 		codec = "h265"
+	case winNativeCodecAV1:
+		codec = "av1"
 	default:
 		return VideoFrame{}, fmt.Errorf("unknown native capture codec id %d", hdr[4])
 	}
@@ -175,6 +190,7 @@ func decodeWinNativeFrame(r io.Reader, displayID string) (VideoFrame, error) {
 		Codec:         codec,
 		Data:          data,
 		KeyFrame:      (flags & winNativeFlagKeyframe) != 0,
+		Chroma444:     (flags & winNativeFlagChroma444) != 0,
 		Timestamp:     time.Now().UTC(),
 		Duration:      dur,
 		EncodeLatency: time.Duration(binary.BigEndian.Uint16(hdr[6:8])) * winNativeLatencyUnit,

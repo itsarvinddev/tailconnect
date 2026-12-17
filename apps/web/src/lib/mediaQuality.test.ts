@@ -3,11 +3,13 @@ import type { PeerQualityStats } from '@tailassist/protocol';
 import {
   cameraCaptureConstraints,
   cameraSendPlan,
+  cameraSimulcastEncodings,
   captureCameraWithFallback,
   linkCondition,
   SCREEN_CAPTURE_CONSTRAINTS,
   SCREEN_SHARE_INITIAL_RUNG,
   sameCameraSendPlan,
+  sameCameraSimulcastEncodings,
   screenShareEncoding,
 } from './mediaQuality';
 
@@ -142,6 +144,47 @@ describe('camera send plan', () => {
     expect(sameCameraSendPlan(null, cameraSendPlan(hd, 'good'))).toBe(false);
     expect(sameCameraSendPlan(cameraSendPlan(hd, 'good'), cameraSendPlan(hd, 'good'))).toBe(true);
     expect(sameCameraSendPlan(cameraSendPlan(hd, 'good'), cameraSendPlan(hd, 'poor'))).toBe(false);
+  });
+});
+
+describe('camera simulcast encodings', () => {
+  const hd = { width: 1920, height: 1080 };
+
+  test('keeps low/mid layers inactive in 1:1 calls for zero extra encoder overhead', () => {
+    const layers = cameraSimulcastEncodings(hd, 'good', 1);
+    expect(layers.map((l) => l.rid)).toEqual(['q', 'h', 'f']);
+    expect(layers[0].active).toBe(false);
+    expect(layers[1].active).toBe(false);
+    expect(layers[2].active).toBe(true);
+    expect(layers[2].maxBitrate).toBe(4_000_000);
+    expect(layers[2].scaleResolutionDownBy).toBe(1);
+  });
+
+  test('activates 3 spatial layers in multi-participant meetings with monotonic scaling', () => {
+    const layers = cameraSimulcastEncodings(hd, 'good', 3);
+    expect(layers.every((l) => l.active)).toBe(true);
+    expect(layers[0].scaleResolutionDownBy).toBeGreaterThanOrEqual(layers[1].scaleResolutionDownBy);
+    expect(layers[1].scaleResolutionDownBy).toBeGreaterThanOrEqual(layers[2].scaleResolutionDownBy);
+    expect(layers[0].maxBitrate).toBe(300_000);
+    expect(layers[1].maxBitrate).toBe(1_000_000);
+    expect(layers[2].maxBitrate).toBe(4_000_000);
+  });
+
+  test('skips redundant mid layer on 360p cameras and compares by value', () => {
+    const small = cameraSimulcastEncodings({ width: 640, height: 360 }, 'good', 3);
+    expect(small[0].active).toBe(true);
+    expect(small[1].active).toBe(false);
+    expect(small[2].active).toBe(true);
+    expect(sameCameraSimulcastEncodings(null, small)).toBe(false);
+    expect(
+      sameCameraSimulcastEncodings(
+        small,
+        cameraSimulcastEncodings({ width: 640, height: 360 }, 'good', 3),
+      ),
+    ).toBe(true);
+    expect(sameCameraSimulcastEncodings(small, cameraSimulcastEncodings(hd, 'good', 3))).toBe(
+      false,
+    );
   });
 });
 

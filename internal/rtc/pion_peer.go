@@ -397,6 +397,17 @@ func newPionAPI(tailnetOnly bool, si *sessionInterceptors) (*webrtc.API, error) 
 	); err != nil {
 		return nil, err
 	}
+	for _, uri := range []string{
+		"urn:ietf:params:rtp-hdrext:sdes:mid",
+		"urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id",
+		"urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id",
+	} {
+		if err := m.RegisterHeaderExtension(
+			webrtc.RTPHeaderExtensionCapability{URI: uri}, webrtc.RTPCodecTypeVideo,
+		); err != nil {
+			return nil, err
+		}
+	}
 	if si != nil && si.playout != nil {
 		if err := m.RegisterHeaderExtension(
 			webrtc.RTPHeaderExtensionCapability{URI: playoutDelayURI}, webrtc.RTPCodecTypeVideo,
@@ -1041,6 +1052,8 @@ func packetizeVideo(packetizer rtp.Packetizer, last *time.Time, data []byte, dur
 
 func normalizeVideoCodec(codec string) string {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "av1", "video/av1":
+		return "av1"
 	case "h265_hdr", "hevc_hdr", "hevc_main10", "h265-hdr":
 		return "h265_hdr"
 	case "h265", "hevc", "video/h265", "video/hevc":
@@ -1108,6 +1121,8 @@ func ParseSDPCodecCaps(rawSDP string) PeerCodecCaps {
 			switch encoding {
 			case "vp8/90000":
 				caps.VP8 = true
+			case "av1/90000":
+				caps.AV1 = true
 			case "h265/90000":
 				// Main10 is a separate RTP profile, not evidence that Main was offered.
 				// Match MediaEngine's registered parameters (tier-flag=0, tx-mode=SRST).
@@ -1167,6 +1182,8 @@ func SDPAdvertisesVideoCodec(offerSDP, codec string) bool {
 func sdpSupportsVideoCodec(offerSDP, codec string) bool {
 	caps := ParseSDPCodecCaps(offerSDP)
 	switch normalizeVideoCodec(codec) {
+	case "av1":
+		return caps.AV1
 	case "h265_hdr":
 		return caps.H265Main10
 	case "h265":
@@ -1182,6 +1199,17 @@ func sdpSupportsVideoCodec(offerSDP, codec string) bool {
 
 func effectivePeerCodec(preferred string, caps PeerCodecCaps) string {
 	switch normalizeVideoCodec(preferred) {
+	case "av1":
+		if caps.AV1 {
+			return "av1"
+		}
+		if caps.H265 {
+			return "h265"
+		}
+		if caps.H264 {
+			return "h264"
+		}
+		return "vp8"
 	case "h265_hdr":
 		if caps.H265Main10 {
 			return "h265_hdr"
@@ -1219,6 +1247,7 @@ func (s *PionPeerSession) recordRemoteSDPCodecs(rawSDP string) {
 	caps := ParseSDPCodecCaps(rawSDP)
 	codecsMap := map[string]bool{
 		"vp8":      caps.VP8,
+		"av1":      caps.AV1,
 		"h264":     caps.H264,
 		"h265":     caps.H265,
 		"h265_hdr": caps.H265Main10,
@@ -1231,6 +1260,8 @@ func (s *PionPeerSession) recordRemoteSDPCodecs(rawSDP string) {
 
 func newScreenVideoTrack(codec string) (*webrtc.TrackLocalStaticRTP, rtp.Packetizer, error) {
 	switch normalizeVideoCodec(codec) {
+	case "av1":
+		return NewScreenTrackForCodec("av1", "screen-video-av1", "tailassist-host")
 	case "h265_hdr":
 		return NewScreenTrackForCodec("h265_hdr", "screen-video-h265-hdr", "tailassist-host")
 	case "h265":
@@ -1248,6 +1279,8 @@ func NewScreenTrackForCodec(codec, trackID, streamID string) (*webrtc.TrackLocal
 	codec = normalizeVideoCodec(codec)
 	var capability webrtc.RTPCodecCapability
 	switch codec {
+	case "av1":
+		capability = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeAV1, ClockRate: 90000}
 	case "h265_hdr":
 		capability = webrtc.RTPCodecCapability{
 			MimeType: webrtc.MimeTypeH265, ClockRate: 90000,
@@ -1284,6 +1317,8 @@ func videoPacketizerWithSequencer(codec string, seq rtp.Sequencer) rtp.Packetize
 	var payloadType uint8
 	var payloader rtp.Payloader
 	switch codec {
+	case "av1":
+		payloadType, payloader = 45, &codecs.AV1Payloader{}
 	case "h265_hdr":
 		payloadType, payloader = 118, &codecs.H265Payloader{}
 	case "h265":

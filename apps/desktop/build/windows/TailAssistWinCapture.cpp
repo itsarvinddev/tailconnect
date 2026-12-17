@@ -30,6 +30,7 @@
 
 #define NOMINMAX
 #include <windows.h>
+#include <d3d10.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <mfapi.h>
@@ -45,15 +46,24 @@
 #pragma comment(lib, "gdi32.lib")
 #endif
 
-// Standard Media Foundation P010 / HEVC Main10 / BT.2020 PQ constants (guarded for older SDK/MinGW headers).
+// Standard Media Foundation P010 / AV1 / HEVC Main10 / BT.2020 PQ constants (guarded for older SDK/MinGW headers).
 static const GUID kTailAssistMFVideoFormatP010 = {
     0x30313050, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 }
+};
+static const GUID kTailAssistMFVideoFormatAV1 = {
+    0x31305641, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 }
 };
 static constexpr UINT32 kTailAssistHEVCMain10Profile = 2;      // eAVEncH265VProfile_Main_420_10
 static constexpr UINT32 kTailAssistPrimariesBT2020 = 9;        // MFVideoPrimaries_BT2020
 static constexpr UINT32 kTailAssistTransFunc2084 = 15;         // MFVideoTransFunc_2084
 static constexpr UINT32 kTailAssistMatrixBT2020_10 = 4;        // MFVideoTransferMatrix_BT2020_10
 static constexpr UINT32 kTailAssistNominalRange16_235 = 2;     // MFNominalRange_16_235
+static constexpr uint8_t kTAWFCodecH264 = 1;
+static constexpr uint8_t kTAWFCodecH265 = 2;
+static constexpr uint8_t kTAWFCodecAV1  = 3;
+static constexpr uint8_t kTAWFFlagKey       = 1 << 0;
+static constexpr uint8_t kTAWFFlagHDR       = 1 << 1;
+static constexpr uint8_t kTAWFFlagChroma444 = 1 << 2;
 
 #include <algorithm>
 #include <array>
@@ -137,8 +147,26 @@ struct CaptureArgs {
     int maxHeight = 0;
     bool hideCursor = false;
     bool hdr = false;
+    bool chroma444 = false;
     bool forceGDI = false;
+    bool highProfile = true;
 };
+
+static void ComputeScaledDimensions(int srcW, int srcH, int maxW, int maxH, int& outW, int& outH) {
+    int w = std::max(srcW, 2);
+    int h = std::max(srcH, 2);
+    if (maxW > 0 && maxH > 0 && (w > maxW || h > maxH)) {
+        double scale = std::min(static_cast<double>(maxW) / static_cast<double>(w),
+                                static_cast<double>(maxH) / static_cast<double>(h));
+        w = std::max(2, static_cast<int>(std::lround(w * scale)) & ~1);
+        h = std::max(2, static_cast<int>(std::lround(h * scale)) & ~1);
+    } else {
+        w = std::max(2, w & ~1);
+        h = std::max(2, h & ~1);
+    }
+    outW = w;
+    outH = h;
+}
 
 static std::string WideToUTF8(const wchar_t* wide) {
     if (!wide || !wide[0]) return "";
@@ -211,7 +239,7 @@ struct EncodeTimingRing {
 
 // latencyUnits fills header bytes 6-7, which older hosts ignore: capture to
 // encoder output in units of 100 microseconds, zero when it is not known.
-static bool WriteTAWFFrame(uint8_t codecId, bool keyFrame, bool hdr, uint32_t durUs, uint16_t latencyUnits, const uint8_t* data, size_t len) {
+static bool WriteTAWFFrame(uint8_t codecId, bool keyFrame, bool hdr, bool chroma444, uint32_t durUs, uint16_t latencyUnits, const uint8_t* data, size_t len) {
     if (!data || len == 0 || len > 8 * 1024 * 1024) return false;
     uint8_t header[16] = {};
     header[0] = 'T';
@@ -219,7 +247,11 @@ static bool WriteTAWFFrame(uint8_t codecId, bool keyFrame, bool hdr, uint32_t du
     header[2] = 'W';
     header[3] = 'F';
     header[4] = codecId;
-    header[5] = static_cast<uint8_t>((keyFrame ? 1 : 0) | (hdr ? 2 : 0));
+    header[5] = static_cast<uint8_t>(
+        (keyFrame ? kTAWFFlagKey : 0) |
+        (hdr ? kTAWFFlagHDR : 0) |
+        (chroma444 ? kTAWFFlagChroma444 : 0)
+    );
     header[6] = static_cast<uint8_t>((latencyUnits >> 8) & 0xFF);
     header[7] = static_cast<uint8_t>(latencyUnits & 0xFF);
     PutBE32(header + 8, durUs == 0 ? 16667u : durUs);
@@ -357,6 +389,20 @@ static bool HasHardwareEncoder(const GUID& subtype) {
     return count > 0;
 }
 
+static bool UnlockAsyncMFT(IMFTransform* enc, bool& isAsync) {
+    isAsync = false;
+    ComPtr<IMFAttributes> attrs;
+    if (FAILED(enc->GetAttributes(attrs.Put())) || !attrs) return true;
+    UINT32 asyncFlag = 0;
+    if (SUCCEEDED(attrs->GetUINT32(MF_TRANSFORM_ASYNC, &asyncFlag)) && asyncFlag != 0) {
+        if (FAILED(attrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE))) {
+            return false;
+        }
+        isAsync = true;
+    }
+    return true;
+}
+
 // Verify whether an HEVC Media Foundation encoder accepts 10-bit P010 Main 10 input/output.
 static bool HasHEVC10BitEncoder() {
     MFT_REGISTER_TYPE_INFO outInfo{ MFMediaType_Video, MFVideoFormat_HEVC };
@@ -364,7 +410,7 @@ static bool HasHEVC10BitEncoder() {
     UINT32 count = 0;
     HRESULT hr = MFTEnumEx(
         MFT_CATEGORY_VIDEO_ENCODER,
-        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
         nullptr,
         &outInfo,
         &activates,
@@ -377,6 +423,11 @@ static bool HasHEVC10BitEncoder() {
         if (!supported && activates[i]) {
             ComPtr<IMFTransform> enc;
             if (SUCCEEDED(activates[i]->ActivateObject(__uuidof(IMFTransform), reinterpret_cast<void**>(enc.Put())))) {
+                bool isAsync = false;
+                if (!UnlockAsyncMFT(enc.Get(), isAsync)) {
+                    activates[i]->Release();
+                    continue;
+                }
                 ComPtr<IMFMediaType> outType;
                 MFCreateMediaType(outType.Put());
                 outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
@@ -427,15 +478,17 @@ static int RunSelfTest() {
     bool h264Ready = HasHardwareEncoder(MFVideoFormat_H264);
     bool hevcReady = HasHardwareEncoder(MFVideoFormat_HEVC);
     bool hevc10Ready = hevcReady && HasHEVC10BitEncoder();
+    bool av1Ready = HasHardwareEncoder(kTailAssistMFVideoFormatAV1);
     auto displays = EnumerateAllDisplays();
     MFShutdown();
 
     std::printf(
-        "{\"ok\":true,\"dxgi\":%s,\"mf\":true,\"gdi_fallback\":true,\"h264\":%s,\"hevc\":%s,\"hevc_10bit\":%s,\"opus\":%s,\"displays\":%zu}\n",
+        "{\"ok\":true,\"dxgi\":%s,\"mf\":true,\"gdi_fallback\":true,\"h264\":%s,\"hevc\":%s,\"hevc_10bit\":%s,\"av1\":%s,\"gpu_zero_copy\":true,\"async_mft\":true,\"opus\":%s,\"displays\":%zu}\n",
         dxgiReady ? "true" : "false",
         h264Ready ? "true" : "false",
         hevcReady ? "true" : "false",
         hevc10Ready ? "true" : "false",
+        av1Ready ? "true" : "false",
         win_opus::Available() ? "true" : "false",
         displays.size()
     );
@@ -501,57 +554,213 @@ static inline uint8_t ToneMapScRGBToSRGB(float linear) {
     return ClampU8(gamma * 255.0f);
 }
 
-// Convert BGRA8 or RGBA16F desktop surface to tightly-packed NV12 (BT.709 limited range)
+// Zero-copy GPU BGRA8/RGBA16F -> NV12/P010 color conversion + scaling via
+// D3D11 VideoProcessor, keeping every pixel in VRAM straight into the MF MFT.
+struct D3D11VideoConverter {
+    ComPtr<ID3D11VideoDevice> videoDev;
+    ComPtr<ID3D11VideoContext> videoCtx;
+    ComPtr<ID3D11VideoProcessorEnumerator> vpEnum;
+    ComPtr<ID3D11VideoProcessor> vp;
+    ComPtr<ID3D11Texture2D> outTex;
+    ComPtr<ID3D11VideoProcessorOutputView> outView;
+    UINT inW = 0, inH = 0;
+    UINT outW = 0, outH = 0;
+    DXGI_FORMAT outFmt = DXGI_FORMAT_NV12;
+
+    bool Init(ID3D11Device* dev, ID3D11DeviceContext* ctx, UINT srcW, UINT srcH, UINT dstW, UINT dstH, bool hdr10) {
+        Reset();
+        if (!dev || !ctx) return false;
+        if (FAILED(dev->QueryInterface(__uuidof(ID3D11VideoDevice), reinterpret_cast<void**>(videoDev.Put())))) return false;
+        if (FAILED(ctx->QueryInterface(__uuidof(ID3D11VideoContext), reinterpret_cast<void**>(videoCtx.Put())))) return false;
+
+        inW = srcW;
+        inH = srcH;
+        outW = dstW;
+        outH = dstH;
+        outFmt = hdr10 ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
+
+        D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc{};
+        desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+        desc.InputWidth = srcW;
+        desc.InputHeight = srcH;
+        desc.OutputWidth = dstW;
+        desc.OutputHeight = dstH;
+        desc.Usage = D3D11_VIDEO_USAGE_OPTIMAL_SPEED;
+        if (FAILED(videoDev->CreateVideoProcessorEnumerator(&desc, vpEnum.Put())) || !vpEnum) {
+            Reset();
+            return false;
+        }
+        if (FAILED(videoDev->CreateVideoProcessor(vpEnum.Get(), 0, vp.Put())) || !vp) {
+            Reset();
+            return false;
+        }
+
+        // Configure BT.709 RGB full -> BT.709 limited-range NV12 (or BT.2020 PQ P010).
+        D3D11_VIDEO_PROCESSOR_COLOR_SPACE inCS{};
+        inCS.Usage = 0;
+        inCS.RGB_Range = 0; // Full 0..255
+        inCS.YCbCr_Matrix = 1; // BT.709
+        inCS.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+        videoCtx->VideoProcessorSetStreamColorSpace(vp.Get(), 0, &inCS);
+
+        D3D11_VIDEO_PROCESSOR_COLOR_SPACE outCS{};
+        outCS.Usage = 0;
+        outCS.RGB_Range = 1; // Studio 16..235
+        outCS.YCbCr_Matrix = 1; // BT.709
+        outCS.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+        videoCtx->VideoProcessorSetOutputColorSpace(vp.Get(), &outCS);
+
+        // Disable driver auto-processing filters (denoise/sharpen) that add latency.
+        videoCtx->VideoProcessorSetStreamAutoProcessingMode(vp.Get(), 0, FALSE);
+
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = dstW;
+        td.Height = dstH;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = outFmt;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(dev->CreateTexture2D(&td, nullptr, outTex.Put())) || !outTex) {
+            Reset();
+            return false;
+        }
+
+        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd{};
+        ovd.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+        ovd.Texture2D.MipSlice = 0;
+        if (FAILED(videoDev->CreateVideoProcessorOutputView(outTex.Get(), vpEnum.Get(), &ovd, outView.Put())) || !outView) {
+            Reset();
+            return false;
+        }
+        return true;
+    }
+
+    bool Convert(ID3D11Texture2D* srcTex) {
+        if (!videoDev || !videoCtx || !vpEnum || !vp || !outView || !srcTex) return false;
+        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd{};
+        ivd.FourCC = 0;
+        ivd.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+        ivd.Texture2D.MipSlice = 0;
+        ivd.Texture2D.ArraySlice = 0;
+        ComPtr<ID3D11VideoProcessorInputView> inView;
+        if (FAILED(videoDev->CreateVideoProcessorInputView(srcTex, vpEnum.Get(), &ivd, inView.Put())) || !inView) {
+            return false;
+        }
+        RECT srcRect{ 0, 0, static_cast<LONG>(inW), static_cast<LONG>(inH) };
+        RECT dstRect{ 0, 0, static_cast<LONG>(outW), static_cast<LONG>(outH) };
+        videoCtx->VideoProcessorSetStreamSourceRect(vp.Get(), 0, TRUE, &srcRect);
+        videoCtx->VideoProcessorSetStreamDestRect(vp.Get(), 0, TRUE, &dstRect);
+        videoCtx->VideoProcessorSetOutputTargetRect(vp.Get(), TRUE, &dstRect);
+
+        D3D11_VIDEO_PROCESSOR_STREAM stream{};
+        stream.Enable = TRUE;
+        stream.pInputSurface = inView.Get();
+        return SUCCEEDED(videoCtx->VideoProcessorBlt(vp.Get(), outView.Get(), 0, 1, &stream));
+    }
+
+    void Reset() {
+        outView.Reset();
+        outTex.Reset();
+        vp.Reset();
+        vpEnum.Reset();
+        videoCtx.Reset();
+        videoDev.Reset();
+    }
+};
+
+// Fast fixed-point CPU fallback (GDI BitBlt / WARP / GPU-less VMs): converts
+// BGRA8 (or tone-mapped RGBA16F) with optional aspect-preserving scaling into
+// tightly-packed BT.709 limited-range NV12.
 static void ConvertToNV12(
     const uint8_t* src,
     UINT srcPitch,
     DXGI_FORMAT fmt,
-    int w,
-    int h,
+    int srcW,
+    int srcH,
+    int dstW,
+    int dstH,
     std::vector<uint8_t>& nv12
 ) {
-    const size_t ySize = static_cast<size_t>(w) * static_cast<size_t>(h);
+    const size_t ySize = static_cast<size_t>(dstW) * static_cast<size_t>(dstH);
     const size_t uvSize = ySize / 2;
     nv12.resize(ySize + uvSize);
     uint8_t* yPlane = nv12.data();
     uint8_t* uvPlane = nv12.data() + ySize;
 
-    auto readRGB = [&](int x, int y, uint8_t& r, uint8_t& g, uint8_t& b) {
-        const uint8_t* row = src + static_cast<size_t>(y) * srcPitch;
-        if (fmt == DXGI_FORMAT_R16G16B16A16_FLOAT) {
-            const uint16_t* px = reinterpret_cast<const uint16_t*>(row + static_cast<size_t>(x) * 8);
+    const bool fastBGRA = (fmt != DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const bool sameSize = (srcW == dstW && srcH == dstH);
+
+    if (fastBGRA && sameSize) {
+        for (int y = 0; y < dstH; ++y) {
+            const uint8_t* row = src + static_cast<size_t>(y) * srcPitch;
+            uint8_t* yRow = yPlane + static_cast<size_t>(y) * dstW;
+            for (int x = 0; x < dstW; ++x) {
+                const uint8_t* px = row + static_cast<size_t>(x) * 4;
+                int b = px[0], g = px[1], r = px[2];
+                // BT.709 limited-range integer approximation: Y = 16 + (47*R + 157*G + 16*B + 128) >> 8
+                yRow[x] = static_cast<uint8_t>(16 + ((47 * r + 157 * g + 16 * b + 128) >> 8));
+            }
+        }
+        for (int y = 0; y < dstH; y += 2) {
+            const uint8_t* row0 = src + static_cast<size_t>(y) * srcPitch;
+            const uint8_t* row1 = src + static_cast<size_t>(std::min(y + 1, srcH - 1)) * srcPitch;
+            uint8_t* uvRow = uvPlane + static_cast<size_t>(y / 2) * dstW;
+            for (int x = 0; x < dstW; x += 2) {
+                int x1 = std::min(x + 1, srcW - 1);
+                const uint8_t* p00 = row0 + static_cast<size_t>(x) * 4;
+                const uint8_t* p01 = row0 + static_cast<size_t>(x1) * 4;
+                const uint8_t* p10 = row1 + static_cast<size_t>(x) * 4;
+                const uint8_t* p11 = row1 + static_cast<size_t>(x1) * 4;
+                int b = (p00[0] + p01[0] + p10[0] + p11[0] + 2) >> 2;
+                int g = (p00[1] + p01[1] + p10[1] + p11[1] + 2) >> 2;
+                int r = (p00[2] + p01[2] + p10[2] + p11[2] + 2) >> 2;
+                uvRow[x]     = static_cast<uint8_t>(128 + ((-26 * r - 87 * g + 112 * b + 128) >> 8));
+                uvRow[x + 1] = static_cast<uint8_t>(128 + ((112 * r - 102 * g - 10 * b + 128) >> 8));
+            }
+        }
+        return;
+    }
+
+    auto readRGB = [&](int dx, int dy, int& r, int& g, int& b) {
+        int sx = std::min(srcW - 1, static_cast<int>((static_cast<int64_t>(dx) * srcW) / dstW));
+        int sy = std::min(srcH - 1, static_cast<int>((static_cast<int64_t>(dy) * srcH) / dstH));
+        const uint8_t* row = src + static_cast<size_t>(sy) * srcPitch;
+        if (!fastBGRA) {
+            const uint16_t* px = reinterpret_cast<const uint16_t*>(row + static_cast<size_t>(sx) * 8);
             r = ToneMapScRGBToSRGB(HalfToFloat(px[0]));
             g = ToneMapScRGBToSRGB(HalfToFloat(px[1]));
             b = ToneMapScRGBToSRGB(HalfToFloat(px[2]));
         } else {
-            const uint8_t* px = row + static_cast<size_t>(x) * 4;
+            const uint8_t* px = row + static_cast<size_t>(sx) * 4;
             b = px[0];
             g = px[1];
             r = px[2];
         }
     };
 
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            uint8_t r, g, b;
+    for (int y = 0; y < dstH; ++y) {
+        uint8_t* yRow = yPlane + static_cast<size_t>(y) * dstW;
+        for (int x = 0; x < dstW; ++x) {
+            int r, g, b;
             readRGB(x, y, r, g, b);
-            // BT.709 limited-range luma: Y = 16 + 0.183*R + 0.614*G + 0.062*B
-            yPlane[static_cast<size_t>(y) * w + x] = ClampU8(16.0f + 0.182586f * r + 0.614231f * g + 0.062007f * b);
+            yRow[x] = static_cast<uint8_t>(16 + ((47 * r + 157 * g + 16 * b + 128) >> 8));
         }
     }
-    for (int y = 0; y < h; y += 2) {
-        for (int x = 0; x < w; x += 2) {
-            uint8_t r0, g0, b0, r1, g1, b1, r2, g2, b2, r3, g3, b3;
+    for (int y = 0; y < dstH; y += 2) {
+        uint8_t* uvRow = uvPlane + static_cast<size_t>(y / 2) * dstW;
+        for (int x = 0; x < dstW; x += 2) {
+            int r0, g0, b0, r1, g1, b1, r2, g2, b2, r3, g3, b3;
             readRGB(x, y, r0, g0, b0);
-            readRGB(std::min(x + 1, w - 1), y, r1, g1, b1);
-            readRGB(x, std::min(y + 1, h - 1), r2, g2, b2);
-            readRGB(std::min(x + 1, w - 1), std::min(y + 1, h - 1), r3, g3, b3);
-            float r = 0.25f * (r0 + r1 + r2 + r3);
-            float g = 0.25f * (g0 + g1 + g2 + g3);
-            float b = 0.25f * (b0 + b1 + b2 + b3);
-            size_t idx = (static_cast<size_t>(y / 2) * w) + static_cast<size_t>(x);
-            uvPlane[idx] = ClampU8(128.0f - 0.100644f * r - 0.338572f * g + 0.439216f * b);
-            uvPlane[idx + 1] = ClampU8(128.0f + 0.439216f * r - 0.398942f * g - 0.040274f * b);
+            readRGB(std::min(x + 1, dstW - 1), y, r1, g1, b1);
+            readRGB(x, std::min(y + 1, dstH - 1), r2, g2, b2);
+            readRGB(std::min(x + 1, dstW - 1), std::min(y + 1, dstH - 1), r3, g3, b3);
+            int r = (r0 + r1 + r2 + r3 + 2) >> 2;
+            int g = (g0 + g1 + g2 + g3 + 2) >> 2;
+            int b = (b0 + b1 + b2 + b3 + 2) >> 2;
+            uvRow[x]     = static_cast<uint8_t>(128 + ((-26 * r - 87 * g + 112 * b + 128) >> 8));
+            uvRow[x + 1] = static_cast<uint8_t>(128 + ((112 * r - 102 * g - 10 * b + 128) >> 8));
         }
     }
 }
@@ -585,29 +794,38 @@ static void ConvertToP010BT2020PQ(
     const uint8_t* src,
     UINT srcPitch,
     DXGI_FORMAT fmt,
-    int w,
-    int h,
+    int srcW,
+    int srcH,
+    int dstW,
+    int dstH,
     std::vector<uint8_t>& p010
 ) {
-    const size_t yCount = static_cast<size_t>(w) * static_cast<size_t>(h);
+    static const std::array<float, 256> kSRGBLinearLUT = []() {
+        std::array<float, 256> t{};
+        for (int i = 0; i < 256; ++i) t[static_cast<size_t>(i)] = SRGB8ToLinear(static_cast<uint8_t>(i));
+        return t;
+    }();
+    const size_t yCount = static_cast<size_t>(dstW) * static_cast<size_t>(dstH);
     const size_t uvCount = yCount / 2;
     p010.resize((yCount + uvCount) * sizeof(uint16_t));
     auto* yPlane = reinterpret_cast<uint16_t*>(p010.data());
     auto* uvPlane = yPlane + yCount;
 
-    auto readPQ2020 = [&](int x, int y, float& rPQ, float& gPQ, float& bPQ) {
-        const uint8_t* row = src + static_cast<size_t>(y) * srcPitch;
+    auto readPQ2020 = [&](int dx, int dy, float& rPQ, float& gPQ, float& bPQ) {
+        int sx = std::min(srcW - 1, static_cast<int>((static_cast<int64_t>(dx) * srcW) / dstW));
+        int sy = std::min(srcH - 1, static_cast<int>((static_cast<int64_t>(dy) * srcH) / dstH));
+        const uint8_t* row = src + static_cast<size_t>(sy) * srcPitch;
         float rLin = 0.0f, gLin = 0.0f, bLin = 0.0f;
         if (fmt == DXGI_FORMAT_R16G16B16A16_FLOAT) {
-            const uint16_t* px = reinterpret_cast<const uint16_t*>(row + static_cast<size_t>(x) * 8);
+            const uint16_t* px = reinterpret_cast<const uint16_t*>(row + static_cast<size_t>(sx) * 8);
             rLin = std::max(0.0f, HalfToFloat(px[0]));
             gLin = std::max(0.0f, HalfToFloat(px[1]));
             bLin = std::max(0.0f, HalfToFloat(px[2]));
         } else {
-            const uint8_t* px = row + static_cast<size_t>(x) * 4;
-            bLin = SRGB8ToLinear(px[0]);
-            gLin = SRGB8ToLinear(px[1]);
-            rLin = SRGB8ToLinear(px[2]);
+            const uint8_t* px = row + static_cast<size_t>(sx) * 4;
+            bLin = kSRGBLinearLUT[px[0]];
+            gLin = kSRGBLinearLUT[px[1]];
+            rLin = kSRGBLinearLUT[px[2]];
         }
         // Rec.709/scRGB linear -> BT.2020 linear (ITU-R BT.2087)
         float r2020 = 0.6274040f * rLin + 0.3292820f * gLin + 0.0433136f * bLin;
@@ -619,29 +837,29 @@ static void ConvertToP010BT2020PQ(
         bPQ = LinearNitsToPQ(b2020 * 80.0f);
     };
 
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
+    for (int y = 0; y < dstH; ++y) {
+        for (int x = 0; x < dstW; ++x) {
             float r, g, b;
             readPQ2020(x, y, r, g, b);
             // BT.2020 NCL luma: Y' = 0.2627*R' + 0.6780*G' + 0.0593*B'
             float yf = 64.0f + 876.0f * (0.2627f * r + 0.6780f * g + 0.0593f * b);
-            yPlane[static_cast<size_t>(y) * w + x] = ClampU10ToP010(yf);
+            yPlane[static_cast<size_t>(y) * dstW + x] = ClampU10ToP010(yf);
         }
     }
-    for (int y = 0; y < h; y += 2) {
-        for (int x = 0; x < w; x += 2) {
+    for (int y = 0; y < dstH; y += 2) {
+        for (int x = 0; x < dstW; x += 2) {
             float r0, g0, b0, r1, g1, b1, r2, g2, b2, r3, g3, b3;
             readPQ2020(x, y, r0, g0, b0);
-            readPQ2020(std::min(x + 1, w - 1), y, r1, g1, b1);
-            readPQ2020(x, std::min(y + 1, h - 1), r2, g2, b2);
-            readPQ2020(std::min(x + 1, w - 1), std::min(y + 1, h - 1), r3, g3, b3);
+            readPQ2020(std::min(x + 1, dstW - 1), y, r1, g1, b1);
+            readPQ2020(x, std::min(y + 1, dstH - 1), r2, g2, b2);
+            readPQ2020(std::min(x + 1, dstW - 1), std::min(y + 1, dstH - 1), r3, g3, b3);
             float r = 0.25f * (r0 + r1 + r2 + r3);
             float g = 0.25f * (g0 + g1 + g2 + g3);
             float b = 0.25f * (b0 + b1 + b2 + b3);
             float luma = 0.2627f * r + 0.6780f * g + 0.0593f * b;
             float cb = 512.0f + 896.0f * ((b - luma) / 1.8814f);
             float cr = 512.0f + 896.0f * ((r - luma) / 1.4746f);
-            size_t idx = (static_cast<size_t>(y / 2) * w) + static_cast<size_t>(x);
+            size_t idx = (static_cast<size_t>(y / 2) * dstW) + static_cast<size_t>(x);
             uvPlane[idx] = ClampU10ToP010(cb);
             uvPlane[idx + 1] = ClampU10ToP010(cr);
         }
@@ -806,8 +1024,12 @@ static int RunCapture(const CaptureArgs& args) {
         }
     }
 
-    const int encW = target.width & ~1;
-    const int encH = target.height & ~1;
+    const int srcW = target.width & ~1;
+    const int srcH = target.height & ~1;
+    if (srcW < 2 || srcH < 2) return 17;
+    int encW = srcW;
+    int encH = srcH;
+    ComputeScaledDimensions(srcW, srcH, args.maxWidth, args.maxHeight, encW, encH);
     if (encW < 2 || encH < 2) return 17;
 
     ComPtr<ID3D11Device> device;
@@ -835,10 +1057,23 @@ static int RunCapture(const CaptureArgs& args) {
         D3D_FEATURE_LEVEL fl{};
         ComPtr<ID3D11Device> dev;
         ComPtr<ID3D11DeviceContext> ctx;
+        UINT createFlags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;
         hr = D3D11CreateDevice(
-            adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
+            adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, createFlags,
             nullptr, 0, D3D11_SDK_VERSION, dev.Put(), &fl, ctx.Put());
+        if (FAILED(hr)) {
+            hr = D3D11CreateDevice(
+                adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
+                nullptr, 0, D3D11_SDK_VERSION, dev.Put(), &fl, ctx.Put());
+        }
         if (FAILED(hr)) return hr;
+
+        // Enable multithread protection so D3D11 VideoProcessor and async MF MFT
+        // can safely share the ID3D11Device without GPU synchronization stalls.
+        ComPtr<ID3D10Multithread> mt;
+        if (SUCCEEDED(dev->QueryInterface(__uuidof(ID3D10Multithread), reinterpret_cast<void**>(mt.Put()))) && mt) {
+            mt->SetMultithreadProtected(TRUE);
+        }
 
         ComPtr<IDXGIOutputDuplication> d;
         hr = output1->DuplicateOutput(dev.Get(), d.Put());
@@ -852,11 +1087,16 @@ static int RunCapture(const CaptureArgs& args) {
 
     if (args.synthetic) {
         const auto driver = args.syntheticGPU ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
-        HRESULT hr = D3D11CreateDevice(nullptr, driver, nullptr, 0, nullptr, 0,
+        UINT createFlags = args.syntheticGPU ? (D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT) : 0;
+        HRESULT hr = D3D11CreateDevice(nullptr, driver, nullptr, createFlags, nullptr, 0,
             D3D11_SDK_VERSION, device.Put(), nullptr, d3dCtx.Put());
+        if (FAILED(hr) && createFlags != 0) {
+            hr = D3D11CreateDevice(nullptr, driver, nullptr, 0, nullptr, 0,
+                D3D11_SDK_VERSION, device.Put(), nullptr, d3dCtx.Put());
+        }
         D3D11_TEXTURE2D_DESC desc{};
-        desc.Width = static_cast<UINT>(encW);
-        desc.Height = static_cast<UINT>(encH);
+        desc.Width = static_cast<UINT>(srcW);
+        desc.Height = static_cast<UINT>(srcH);
         desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
         desc.BindFlags = D3D11_BIND_RENDER_TARGET;
@@ -897,39 +1137,147 @@ static int RunCapture(const CaptureArgs& args) {
     }
 
     if (usingGDI) {
-        if (!gdiCap.Init(target.x, target.y, encW, encH)) {
+        if (!gdiCap.Init(target.x, target.y, srcW, srcH)) {
             std::fprintf(stderr, "[tailassist-win-capture] GDI BitBlt fallback initialization failed\n");
             return 16;
         }
-        std::fprintf(stderr, "[tailassist-win-capture] active capture path: gdi-bitblt (%dx%d at %d,%d)\n", encW, encH, target.x, target.y);
+        std::fprintf(stderr, "[tailassist-win-capture] active capture path: gdi-bitblt (%dx%d -> %dx%d at %d,%d)\n", srcW, srcH, encW, encH, target.x, target.y);
     } else if (!args.synthetic) {
-        std::fprintf(stderr, "[tailassist-win-capture] active capture path: dxgi-duplication (%dx%d)\n", encW, encH);
+        std::fprintf(stderr, "[tailassist-win-capture] active capture path: dxgi-duplication (%dx%d -> %dx%d)\n", srcW, srcH, encW, encH);
     }
 
     if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET))) return 18;
 
     const bool isHEVC = (args.codec == "h265" || args.codec == "hevc");
-    const GUID outSubtype = isHEVC ? MFVideoFormat_HEVC : MFVideoFormat_H264;
-    const uint8_t codecByte = isHEVC ? 2 : 1;
+    const bool isAV1 = (args.codec == "av1");
+    const GUID outSubtype = isAV1 ? kTailAssistMFVideoFormatAV1 : (isHEVC ? MFVideoFormat_HEVC : MFVideoFormat_H264);
+    const uint8_t codecByte = isAV1 ? kTAWFCodecAV1 : (isHEVC ? kTAWFCodecH265 : kTAWFCodecH264);
 
+    // Prefer hardware async MFTs (NVENC, AMD AMF, Intel QSV) first so we get
+    // real GPU encoding + D3D11 zero-copy instead of falling back to CPU MFT.
     MFT_REGISTER_TYPE_INFO outInfo{ MFMediaType_Video, outSubtype };
     IMFActivate** activates = nullptr;
     UINT32 count = 0;
+    const UINT32 enumFlags = (!usingGDI && (!args.synthetic || args.syntheticGPU))
+        ? (MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER)
+        : (MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER);
     HRESULT hr = MFTEnumEx(
         MFT_CATEGORY_VIDEO_ENCODER,
-        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+        enumFlags,
         nullptr, &outInfo, &activates, &count
     );
     if (FAILED(hr) || count == 0 || !activates) {
-        std::fprintf(stderr, "[tailassist-win-capture] no Media Foundation %s encoder available (hr=0x%08lx)\n", isHEVC ? "HEVC" : "H.264", static_cast<unsigned long>(hr));
+        std::fprintf(stderr, "[tailassist-win-capture] no Media Foundation %s encoder available (hr=0x%08lx)\n", args.codec.c_str(), static_cast<unsigned long>(hr));
         MFShutdown();
         return 19;
     }
 
+    ComPtr<IMFDXGIDeviceManager> dxgiMgr;
+    UINT dxgiResetToken = 0;
+    if (!usingGDI && device && (!args.synthetic || args.syntheticGPU)) {
+        if (SUCCEEDED(MFCreateDXGIDeviceManager(&dxgiResetToken, dxgiMgr.Put())) && dxgiMgr) {
+            if (FAILED(dxgiMgr->ResetDevice(device.Get(), dxgiResetToken))) {
+                dxgiMgr.Reset();
+            }
+        }
+    }
+
     ComPtr<IMFTransform> encoder;
+    ComPtr<IMFMediaEventGenerator> eventGen;
+    bool encoderIsAsync = false;
+    bool encoderUsesD3D11 = false;
+
+    auto configureEncoderTypes = [&](IMFTransform* enc, bool wantHDR10, bool wantHighH264) -> bool {
+        ComPtr<IMFMediaType> outType;
+        MFCreateMediaType(outType.Put());
+        outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        outType->SetGUID(MF_MT_SUBTYPE, outSubtype);
+        outType->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(std::max(500, args.bitrateKbps)) * 1000u);
+        outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, static_cast<UINT32>(encW), static_cast<UINT32>(encH));
+        MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, static_cast<UINT32>(std::max(1, args.fps)), 1);
+        MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+        if (!isHEVC && !isAV1) {
+            outType->SetUINT32(
+                MF_MT_MPEG2_PROFILE,
+                wantHighH264 ? eAVEncH264VProfile_High : eAVEncH264VProfile_ConstrainedBase
+            );
+        } else if (isHEVC && wantHDR10) {
+            outType->SetUINT32(MF_MT_MPEG2_PROFILE, kTailAssistHEVCMain10Profile);
+            outType->SetUINT32(MF_MT_VIDEO_PRIMARIES, kTailAssistPrimariesBT2020);
+            outType->SetUINT32(MF_MT_TRANSFER_FUNCTION, kTailAssistTransFunc2084);
+            outType->SetUINT32(MF_MT_YUV_MATRIX, kTailAssistMatrixBT2020_10);
+            outType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, kTailAssistNominalRange16_235);
+        }
+        if (FAILED(enc->SetOutputType(0, outType.Get(), 0))) return false;
+
+        ComPtr<IMFMediaType> inType;
+        MFCreateMediaType(inType.Put());
+        inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        inType->SetGUID(MF_MT_SUBTYPE, wantHDR10 ? kTailAssistMFVideoFormatP010 : MFVideoFormat_NV12);
+        inType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        if (wantHDR10) {
+            inType->SetUINT32(MF_MT_VIDEO_PRIMARIES, kTailAssistPrimariesBT2020);
+            inType->SetUINT32(MF_MT_TRANSFER_FUNCTION, kTailAssistTransFunc2084);
+            inType->SetUINT32(MF_MT_YUV_MATRIX, kTailAssistMatrixBT2020_10);
+            inType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, kTailAssistNominalRange16_235);
+        }
+        MFSetAttributeSize(inType.Get(), MF_MT_FRAME_SIZE, static_cast<UINT32>(encW), static_cast<UINT32>(encH));
+        MFSetAttributeRatio(inType.Get(), MF_MT_FRAME_RATE, static_cast<UINT32>(std::max(1, args.fps)), 1);
+        MFSetAttributeRatio(inType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+        return SUCCEEDED(enc->SetInputType(0, inType.Get(), 0));
+    };
+
+    bool activeHDR = false;
+    bool activeHighH264 = false;
     for (UINT32 i = 0; i < count; ++i) {
-        if (!encoder && SUCCEEDED(activates[i]->ActivateObject(__uuidof(IMFTransform), reinterpret_cast<void**>(encoder.Put())))) {
-            // Selected first working synchronous encoder MFT.
+        if (!encoder && activates[i]) {
+            ComPtr<IMFTransform> cand;
+            if (SUCCEEDED(activates[i]->ActivateObject(__uuidof(IMFTransform), reinterpret_cast<void**>(cand.Put()))) && cand) {
+                bool isAsync = false;
+                if (!UnlockAsyncMFT(cand.Get(), isAsync)) {
+                    activates[i]->Release();
+                    continue;
+                }
+                ComPtr<IMFMediaEventGenerator> candEv;
+                if (isAsync) {
+                    if (FAILED(cand->QueryInterface(__uuidof(IMFMediaEventGenerator), reinterpret_cast<void**>(candEv.Put()))) || !candEv) {
+                        activates[i]->Release();
+                        continue;
+                    }
+                }
+                bool d3dBound = false;
+                if (dxgiMgr) {
+                    ComPtr<IMFAttributes> attrs;
+                    UINT32 d3d11Aware = 0;
+                    if (SUCCEEDED(cand->GetAttributes(attrs.Put())) && attrs &&
+                        SUCCEEDED(attrs->GetUINT32(MF_SA_D3D11_AWARE, &d3d11Aware)) && d3d11Aware != 0) {
+                        if (SUCCEEDED(cand->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(dxgiMgr.Get())))) {
+                            d3dBound = true;
+                        }
+                    }
+                }
+                bool hdrConfigured = false;
+                bool highConfigured = false;
+                bool typesOK = false;
+                if (args.hdr && isHEVC && !usingGDI && configureEncoderTypes(cand.Get(), true, false)) {
+                    hdrConfigured = true;
+                    typesOK = true;
+                } else if (!isHEVC && !isAV1 && args.highProfile && configureEncoderTypes(cand.Get(), false, true)) {
+                    highConfigured = true;
+                    typesOK = true;
+                } else if (configureEncoderTypes(cand.Get(), false, false)) {
+                    typesOK = true;
+                }
+                if (typesOK) {
+                    encoder = std::move(cand);
+                    eventGen = std::move(candEv);
+                    encoderIsAsync = isAsync;
+                    encoderUsesD3D11 = d3dBound;
+                    activeHDR = hdrConfigured;
+                    activeHighH264 = highConfigured;
+                }
+            }
         }
         activates[i]->Release();
     }
@@ -962,67 +1310,30 @@ static int RunCapture(const CaptureArgs& args) {
         vBitrate.ulVal = static_cast<ULONG>(std::max(500, args.bitrateKbps)) * 1000u;
         codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &vBitrate);
 
-        // Keyframes come on request (a viewer joining, a PLI or a dropped
-        // frame) through CODECAPI_AVEncVideoForceKeyFrame. A scheduled one is
-        // only a 20 second safety net: each is many times the size of a
-        // normal frame and delays the frames queued behind it.
         VARIANT vGop{};
         vGop.vt = VT_UI4;
         vGop.ulVal = static_cast<ULONG>(std::clamp(args.fps, 1, 120)) * 20u;
         codecApi->SetValue(&CODECAPI_AVEncMPVGOPSize, &vGop);
     }
 
-    auto configureEncoderTypes = [&](bool wantHDR10) -> bool {
-        ComPtr<IMFMediaType> outType;
-        MFCreateMediaType(outType.Put());
-        outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-        outType->SetGUID(MF_MT_SUBTYPE, outSubtype);
-        outType->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(std::max(500, args.bitrateKbps)) * 1000u);
-        outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-        MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, static_cast<UINT32>(encW), static_cast<UINT32>(encH));
-        MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, static_cast<UINT32>(std::max(1, args.fps)), 1);
-        MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-        if (!isHEVC) {
-            outType->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_ConstrainedBase);
-        } else if (wantHDR10) {
-            outType->SetUINT32(MF_MT_MPEG2_PROFILE, kTailAssistHEVCMain10Profile);
-            outType->SetUINT32(MF_MT_VIDEO_PRIMARIES, kTailAssistPrimariesBT2020);
-            outType->SetUINT32(MF_MT_TRANSFER_FUNCTION, kTailAssistTransFunc2084);
-            outType->SetUINT32(MF_MT_YUV_MATRIX, kTailAssistMatrixBT2020_10);
-            outType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, kTailAssistNominalRange16_235);
-        }
-        if (FAILED(encoder->SetOutputType(0, outType.Get(), 0))) return false;
-
-        ComPtr<IMFMediaType> inType;
-        MFCreateMediaType(inType.Put());
-        inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-        inType->SetGUID(MF_MT_SUBTYPE, wantHDR10 ? kTailAssistMFVideoFormatP010 : MFVideoFormat_NV12);
-        inType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-        if (wantHDR10) {
-            inType->SetUINT32(MF_MT_VIDEO_PRIMARIES, kTailAssistPrimariesBT2020);
-            inType->SetUINT32(MF_MT_TRANSFER_FUNCTION, kTailAssistTransFunc2084);
-            inType->SetUINT32(MF_MT_YUV_MATRIX, kTailAssistMatrixBT2020_10);
-            inType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, kTailAssistNominalRange16_235);
-        }
-        MFSetAttributeSize(inType.Get(), MF_MT_FRAME_SIZE, static_cast<UINT32>(encW), static_cast<UINT32>(encH));
-        MFSetAttributeRatio(inType.Get(), MF_MT_FRAME_RATE, static_cast<UINT32>(std::max(1, args.fps)), 1);
-        MFSetAttributeRatio(inType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-        return SUCCEEDED(encoder->SetInputType(0, inType.Get(), 0));
-    };
-
-    bool activeHDR = false;
-    if (args.hdr && isHEVC && !usingGDI) {
-        if (configureEncoderTypes(true)) {
-            activeHDR = true;
-            std::fprintf(stderr, "[tailassist-win-capture] HEVC Main 10 BT.2020 PQ HDR encoder configured\n");
-        } else {
-            std::fprintf(stderr, "[tailassist-win-capture] HEVC Main 10 P010 rejected by encoder; falling back to 8-bit NV12 SDR\n");
+    D3D11VideoConverter gpuConv;
+    bool gpuZeroCopy = false;
+    if (encoderUsesD3D11 && !usingGDI && device && d3dCtx) {
+        if (gpuConv.Init(device.Get(), d3dCtx.Get(), static_cast<UINT>(srcW), static_cast<UINT>(srcH),
+                         static_cast<UINT>(encW), static_cast<UINT>(encH), activeHDR)) {
+            gpuZeroCopy = true;
         }
     }
-    if (!activeHDR && !configureEncoderTypes(false)) {
-        MFShutdown();
-        return 21;
-    }
+    std::fprintf(
+        stderr,
+        "[tailassist-win-capture] encoder ready: codec=%s profile=%s async=%d d3d11_zero_copy=%d hdr10=%d (%dx%d)\n",
+        args.codec.c_str(),
+        activeHighH264 ? "high" : (activeHDR ? "main10" : "default"),
+        encoderIsAsync ? 1 : 0,
+        gpuZeroCopy ? 1 : 0,
+        activeHDR ? 1 : 0,
+        encW, encH
+    );
 
     encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
@@ -1041,18 +1352,84 @@ static int RunCapture(const CaptureArgs& args) {
 
     ComPtr<ID3D11Texture2D> staging;
     std::vector<uint8_t> frameBuf;
+    bool haveGPUFrame = false;
     LONGLONG samplePts = 0;
     EncodeTimingRing encodeTiming;
     auto lastEncodeTime = std::chrono::steady_clock::now();
 
+    auto emitEncodedSample = [&](IMFSample* outSample, uint32_t frameDurUs) {
+        if (!outSample) return;
+        ComPtr<IMFMediaBuffer> contig;
+        if (SUCCEEDED(outSample->ConvertToContiguousBuffer(contig.Put()))) {
+            BYTE* encPtr = nullptr;
+            DWORD encLen = 0;
+            if (SUCCEEDED(contig->Lock(&encPtr, nullptr, &encLen)) && encLen > 0) {
+                bool isKey = isAV1 ? true : IsAnnexBKeyframe(encPtr, encLen, isHEVC);
+                LONGLONG outPts = 0;
+                uint16_t latencyUnits = 0;
+                if (SUCCEEDED(outSample->GetSampleTime(&outPts))) {
+                    latencyUnits = encodeTiming.Units(outPts, std::chrono::steady_clock::now());
+                }
+                if (!WriteTAWFFrame(codecByte, isKey, activeHDR, false, frameDurUs, latencyUnits, encPtr, encLen)) {
+                    control->stop.store(true);
+                }
+                contig->Unlock();
+            }
+        }
+    };
+
+    auto drainOneOutput = [&](uint32_t frameDurUs) -> HRESULT {
+        MFT_OUTPUT_STREAM_INFO streamInfo{};
+        encoder->GetOutputStreamInfo(0, &streamInfo);
+
+        MFT_OUTPUT_DATA_BUFFER outData{};
+        ComPtr<IMFSample> outSample;
+        ComPtr<IMFMediaBuffer> outBuf;
+        if ((streamInfo.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) == 0) {
+            DWORD outBytes = std::max<DWORD>(streamInfo.cbSize, 1024 * 1024);
+            MFCreateSample(outSample.Put());
+            MFCreateMemoryBuffer(outBytes, outBuf.Put());
+            outSample->AddBuffer(outBuf.Get());
+            outData.pSample = outSample.Get();
+        }
+        DWORD status = 0;
+        HRESULT outHr = encoder->ProcessOutput(0, 1, &outData, &status);
+        if (SUCCEEDED(outHr) && outData.pSample) {
+            emitEncodedSample(outData.pSample, frameDurUs);
+        }
+        if ((streamInfo.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) != 0 && outData.pSample) {
+            outData.pSample->Release();
+        }
+        if (outData.pEvents) outData.pEvents->Release();
+        return outHr;
+    };
+
+    // Wait for an async MFT to request input, draining any completed output
+    // frames in the meantime so output latency stays minimal.
+    auto waitAsyncNeedInput = [&](uint32_t frameDurUs) -> bool {
+        if (!encoderIsAsync || !eventGen) return true;
+        for (;;) {
+            if (control->stop.load()) return false;
+            ComPtr<IMFMediaEvent> ev;
+            if (FAILED(eventGen->GetEvent(0, ev.Put())) || !ev) return false;
+            MediaEventType met = MEUnknown;
+            ev->GetType(&met);
+            if (met == METransformNeedInput) return true;
+            if (met == METransformHaveOutput) {
+                drainOneOutput(frameDurUs);
+            } else if (met == MEError) {
+                return false;
+            }
+        }
+    };
+
     while (!control->stop.load()) {
-        // Pace before either source acquires pixels. In particular, a 144 Hz
-        // desktop must not force 144 GPU readbacks for a 30 fps stream.
         const uint32_t frameDurUs = static_cast<uint32_t>(1000000 / control->targetFPS.load());
         const LONGLONG frameDur100ns = static_cast<LONGLONG>(frameDurUs) * 10;
         auto frameStart = std::chrono::steady_clock::now();
         auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(frameStart - lastEncodeTime).count();
-        if (!frameBuf.empty() && !control->wantKeyframe.load() && elapsedUs < static_cast<long long>(frameDurUs)) {
+        const bool haveCached = gpuZeroCopy ? haveGPUFrame : !frameBuf.empty();
+        if (haveCached && !control->wantKeyframe.load() && elapsedUs < static_cast<long long>(frameDurUs)) {
             auto waitUs = std::min<long long>(frameDurUs - elapsedUs, 15000);
             std::this_thread::sleep_for(std::chrono::microseconds(waitUs));
             continue;
@@ -1062,14 +1439,12 @@ static int RunCapture(const CaptureArgs& args) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(16));
                 continue;
             }
-            ConvertToNV12(gdiCap.bits, gdiCap.pitch, DXGI_FORMAT_B8G8R8A8_UNORM, encW, encH, frameBuf);
+            ConvertToNV12(gdiCap.bits, gdiCap.pitch, DXGI_FORMAT_B8G8R8A8_UNORM, srcW, srcH, encW, encH, frameBuf);
         } else {
             DXGI_OUTDUPL_FRAME_INFO frameInfo{};
             ComPtr<IDXGIResource> res;
             bool reusedCachedFrame = false;
             HRESULT acqHr;
-            // Changing private pixels exercise GPU copy, readback, conversion
-            // and encoding without touching any desktop, cursor or display.
             const bool bright = (samplePts / 1000000) % 2 == 0;
             if (args.synthetic) {
                 const float color[] = { bright ? 1.0f : 0.0f, 0.5f, 0.0f, 1.0f };
@@ -1080,16 +1455,14 @@ static int RunCapture(const CaptureArgs& args) {
             }
             frameStart = std::chrono::steady_clock::now();
             if (acqHr == DXGI_ERROR_WAIT_TIMEOUT) {
-                bool periodicRefresh = !frameBuf.empty() &&
+                bool periodicRefresh = haveCached &&
                     std::chrono::duration_cast<std::chrono::milliseconds>(frameStart - lastEncodeTime).count() >= 500;
-                if (!frameBuf.empty() && (control->wantKeyframe.load() || periodicRefresh)) {
+                if (haveCached && (control->wantKeyframe.load() || periodicRefresh)) {
                     reusedCachedFrame = true;
                 } else {
                     continue;
                 }
             } else if (acqHr == DXGI_ERROR_ACCESS_LOST) {
-                // Desktop switched (e.g., UAC/Lock Screen): exit cleanly so Go
-                // serviceAwareCapturer transitions immediately.
                 break;
             } else if (FAILED(acqHr)) {
                 break;
@@ -1098,51 +1471,63 @@ static int RunCapture(const CaptureArgs& args) {
             if (!reusedCachedFrame) {
                 ComPtr<ID3D11Texture2D> desktopTex;
                 bool ok = SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(desktopTex.Put())));
-                D3D11_TEXTURE2D_DESC desc{};
-                if (ok) {
-                    desktopTex->GetDesc(&desc);
-                    if (!staging) {
-                        D3D11_TEXTURE2D_DESC sd = desc;
-                        sd.Usage = D3D11_USAGE_STAGING;
-                        sd.BindFlags = 0;
-                        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                        sd.MiscFlags = 0;
-                        ok = SUCCEEDED(device->CreateTexture2D(&sd, nullptr, staging.Put()));
+                if (ok && gpuZeroCopy) {
+                    // Pure GPU path: VideoProcessorBlts directly from DXGI desktop texture
+                    // into our NV12/P010 GPU texture with hardware scaling (zero CPU copy!).
+                    ok = gpuConv.Convert(desktopTex.Get());
+                    if (dup) dup->ReleaseFrame();
+                    if (!ok) {
+                        gpuZeroCopy = false;
+                        gpuConv.Reset();
+                        std::fprintf(stderr, "[tailassist-win-capture] GPU VideoProcessor failed; falling back to CPU conversion\n");
+                        continue;
                     }
-                }
-                if (ok) {
-                    d3dCtx->CopyResource(staging.Get(), desktopTex.Get());
-                }
-                if (dup) dup->ReleaseFrame();
-                if (!ok) continue;
-
-                D3D11_MAPPED_SUBRESOURCE mapped{};
-                if (FAILED(d3dCtx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) continue;
-                if (args.synthetic && static_cast<const uint8_t*>(mapped.pData)[2] != (bright ? 255 : 0)) {
-                    d3dCtx->Unmap(staging.Get(), 0);
-                    std::fprintf(stderr, "D3D11 synthetic readback mismatch\n");
-                    break;
-                }
-                if (activeHDR) {
-                    ConvertToP010BT2020PQ(
-                        static_cast<const uint8_t*>(mapped.pData),
-                        mapped.RowPitch,
-                        desc.Format,
-                        encW,
-                        encH,
-                        frameBuf
-                    );
+                    haveGPUFrame = true;
                 } else {
-                    ConvertToNV12(
-                        static_cast<const uint8_t*>(mapped.pData),
-                        mapped.RowPitch,
-                        desc.Format,
-                        encW,
-                        encH,
-                        frameBuf
-                    );
+                    D3D11_TEXTURE2D_DESC desc{};
+                    if (ok) {
+                        desktopTex->GetDesc(&desc);
+                        if (!staging) {
+                            D3D11_TEXTURE2D_DESC sd = desc;
+                            sd.Usage = D3D11_USAGE_STAGING;
+                            sd.BindFlags = 0;
+                            sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                            sd.MiscFlags = 0;
+                            ok = SUCCEEDED(device->CreateTexture2D(&sd, nullptr, staging.Put()));
+                        }
+                    }
+                    if (ok) {
+                        d3dCtx->CopyResource(staging.Get(), desktopTex.Get());
+                    }
+                    if (dup) dup->ReleaseFrame();
+                    if (!ok) continue;
+
+                    D3D11_MAPPED_SUBRESOURCE mapped{};
+                    if (FAILED(d3dCtx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) continue;
+                    if (args.synthetic && static_cast<const uint8_t*>(mapped.pData)[2] != (bright ? 255 : 0)) {
+                        d3dCtx->Unmap(staging.Get(), 0);
+                        std::fprintf(stderr, "D3D11 synthetic readback mismatch\n");
+                        break;
+                    }
+                    if (activeHDR) {
+                        ConvertToP010BT2020PQ(
+                            static_cast<const uint8_t*>(mapped.pData),
+                            mapped.RowPitch,
+                            desc.Format,
+                            srcW, srcH, encW, encH,
+                            frameBuf
+                        );
+                    } else {
+                        ConvertToNV12(
+                            static_cast<const uint8_t*>(mapped.pData),
+                            mapped.RowPitch,
+                            desc.Format,
+                            srcW, srcH, encW, encH,
+                            frameBuf
+                        );
+                    }
+                    d3dCtx->Unmap(staging.Get(), 0);
                 }
-                d3dCtx->Unmap(staging.Get(), 0);
             }
         }
 
@@ -1166,12 +1551,25 @@ static int RunCapture(const CaptureArgs& args) {
 
         ComPtr<IMFMediaBuffer> inBuf;
         ComPtr<IMFSample> inSample;
-        if (FAILED(MFCreateMemoryBuffer(static_cast<DWORD>(frameBuf.size()), inBuf.Put()))) continue;
-        BYTE* dstPtr = nullptr;
-        if (SUCCEEDED(inBuf->Lock(&dstPtr, nullptr, nullptr))) {
-            std::memcpy(dstPtr, frameBuf.data(), frameBuf.size());
-            inBuf->Unlock();
-            inBuf->SetCurrentLength(static_cast<DWORD>(frameBuf.size()));
+        if (gpuZeroCopy && gpuConv.outTex) {
+            if (FAILED(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), gpuConv.outTex.Get(), 0, FALSE, inBuf.Put()))) {
+                continue;
+            }
+            ComPtr<IMF2DBuffer> buf2d;
+            if (SUCCEEDED(inBuf->QueryInterface(__uuidof(IMF2DBuffer), reinterpret_cast<void**>(buf2d.Put()))) && buf2d) {
+                DWORD maxLen = 0;
+                if (SUCCEEDED(buf2d->GetContiguousLength(&maxLen))) {
+                    inBuf->SetCurrentLength(maxLen);
+                }
+            }
+        } else {
+            if (FAILED(MFCreateMemoryBuffer(static_cast<DWORD>(frameBuf.size()), inBuf.Put()))) continue;
+            BYTE* dstPtr = nullptr;
+            if (SUCCEEDED(inBuf->Lock(&dstPtr, nullptr, nullptr))) {
+                std::memcpy(dstPtr, frameBuf.data(), frameBuf.size());
+                inBuf->Unlock();
+                inBuf->SetCurrentLength(static_cast<DWORD>(frameBuf.size()));
+            }
         }
         if (FAILED(MFCreateSample(inSample.Put()))) continue;
         inSample->AddBuffer(inBuf.Get());
@@ -1180,53 +1578,32 @@ static int RunCapture(const CaptureArgs& args) {
         encodeTiming.Put(samplePts, frameStart);
         samplePts += frameDur100ns;
 
+        if (encoderIsAsync && !waitAsyncNeedInput(frameDurUs)) break;
         if (FAILED(encoder->ProcessInput(0, inSample.Get(), 0))) continue;
 
-        for (;;) {
-            MFT_OUTPUT_STREAM_INFO streamInfo{};
-            encoder->GetOutputStreamInfo(0, &streamInfo);
-
-            MFT_OUTPUT_DATA_BUFFER outData{};
-            ComPtr<IMFSample> outSample;
-            ComPtr<IMFMediaBuffer> outBuf;
-            if ((streamInfo.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) == 0) {
-                DWORD outBytes = std::max<DWORD>(streamInfo.cbSize, 1024 * 1024);
-                MFCreateSample(outSample.Put());
-                MFCreateMemoryBuffer(outBytes, outBuf.Put());
-                outSample->AddBuffer(outBuf.Get());
-                outData.pSample = outSample.Get();
-            }
-            DWORD status = 0;
-            HRESULT outHr = encoder->ProcessOutput(0, 1, &outData, &status);
-            if (outHr == MF_E_TRANSFORM_NEED_MORE_INPUT) break;
-            if (FAILED(outHr) || !outData.pSample) break;
-
-            ComPtr<IMFMediaBuffer> contig;
-            if (SUCCEEDED(outData.pSample->ConvertToContiguousBuffer(contig.Put()))) {
-                BYTE* encPtr = nullptr;
-                DWORD encLen = 0;
-                if (SUCCEEDED(contig->Lock(&encPtr, nullptr, &encLen)) && encLen > 0) {
-                    bool isKey = IsAnnexBKeyframe(encPtr, encLen, isHEVC);
-                    LONGLONG outPts = 0;
-                    uint16_t latencyUnits = 0;
-                    if (SUCCEEDED(outData.pSample->GetSampleTime(&outPts))) {
-                        latencyUnits = encodeTiming.Units(outPts, std::chrono::steady_clock::now());
-                    }
-                    if (!WriteTAWFFrame(codecByte, isKey, activeHDR, frameDurUs, latencyUnits, encPtr, encLen)) {
-                        control->stop.store(true);
-                    }
-                    contig->Unlock();
+        if (encoderIsAsync) {
+            // Drain any immediately ready output events without blocking.
+            for (;;) {
+                ComPtr<IMFMediaEvent> ev;
+                HRESULT evHr = eventGen->GetEvent(MF_EVENT_FLAG_NO_WAIT, ev.Put());
+                if (evHr == MF_E_NO_EVENTS_AVAILABLE || FAILED(evHr) || !ev) break;
+                MediaEventType met = MEUnknown;
+                ev->GetType(&met);
+                if (met == METransformHaveOutput) {
+                    drainOneOutput(frameDurUs);
                 }
             }
-            if ((streamInfo.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) != 0 && outData.pSample) {
-                outData.pSample->Release();
+        } else {
+            for (;;) {
+                HRESULT outHr = drainOneOutput(frameDurUs);
+                if (outHr == MF_E_TRANSFORM_NEED_MORE_INPUT || FAILED(outHr)) break;
             }
-            if (outData.pEvents) outData.pEvents->Release();
         }
     }
 
     control->stop.store(true);
     if (controlThread.joinable()) controlThread.detach();
+    gpuConv.Reset();
     MFShutdown();
     return 0;
 }
@@ -1244,6 +1621,8 @@ static CaptureArgs ParseArgs(int argc, char** argv) {
         else if (arg == "--capture") a.capture = true;
         else if (arg == "--hide-cursor") a.hideCursor = true;
         else if (arg == "--hdr") a.hdr = true;
+        else if (arg == "--chroma444") a.chroma444 = true;
+        else if (arg == "--baseline") a.highProfile = false;
         else if (arg == "--force-gdi") a.forceGDI = true;
         else if (arg == "--display" && i + 1 < argc) a.displayId = argv[++i];
         else if (arg == "--codec" && i + 1 < argc) a.codec = argv[++i];

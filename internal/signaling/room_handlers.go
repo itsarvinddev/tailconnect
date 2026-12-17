@@ -204,6 +204,7 @@ func (s *Server) finishRoomClose(ctx context.Context, room protocol.Room, summar
 		}
 		s.rtc.CloseRoom(roomID)
 	}
+	s.revokeFastStreamRoom(roomID)
 	s.chatMu.Lock()
 	delete(s.chatByRoom, roomID)
 	s.chatMu.Unlock()
@@ -345,6 +346,7 @@ func (s *Server) removeDepartedParticipant(ctx context.Context, roomID, particip
 		s.rtc.RemovePeer(roomID, participantID)
 		s.rtc.RemovePeer(roomID, rtc.PeerScreenPublisherPrefix+participantID)
 	}
+	s.revokeFastStreamPeer(roomID, participantID)
 	s.hub.DisconnectParticipant(roomID, participantID, nil, reason)
 	s.hub.DisconnectParticipant(roomID, rtc.PeerScreenPublisherPrefix+participantID, nil, reason)
 	s.finishParticipantDeparture(ctx, roomID, left, left.ApprovalState == protocol.ApprovalApproved)
@@ -487,6 +489,7 @@ func (s *Server) handleRevokeParticipant(w http.ResponseWriter, r *http.Request)
 		s.rtc.RemovePeer(roomID, participant.ID)
 		s.rtc.RemovePeer(roomID, rtc.PeerScreenPublisherPrefix+participant.ID)
 	}
+	s.revokeFastStreamPeer(roomID, participant.ID)
 	s.clearSharerIfMatches(r.Context(), roomID, participant.ID)
 	s.notifyApprovalChange(roomID, participant, req.Reason)
 	s.finishParticipantDeparture(r.Context(), roomID, participant, wasApproved)

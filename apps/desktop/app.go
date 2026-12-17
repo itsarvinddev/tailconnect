@@ -80,6 +80,7 @@ type DesktopApp struct {
 	Updater       *updater.Checker
 	UpdateApplier *updater.Applier
 	API           *signaling.Server
+	NativeViewer  *nativeViewerManager
 	RootMux       *http.ServeMux
 	GuestMux      *http.ServeMux
 	// PeerMux wraps RootMux so host-only routes and host WebSocket identities
@@ -257,6 +258,8 @@ func newDesktopAppWithOptions(cfg config.Config, opts desktopAppOptions) *Deskto
 	guestMux.Handle("/", webui.Handler())
 
 	mux := http.NewServeMux()
+	nativeViewer := newNativeViewerManager(api)
+	nativeViewer.registerRoutes(mux)
 	mux.Handle("/api/", api)
 	mux.Handle("/", webui.Handler())
 
@@ -297,6 +300,7 @@ func newDesktopAppWithOptions(cfg config.Config, opts desktopAppOptions) *Deskto
 		Updater:       updateChecker,
 		UpdateApplier: updateApplier,
 		API:           api,
+		NativeViewer:  nativeViewer,
 		RootMux:       mux,
 		GuestMux:      guestMux,
 		PeerMux:       peerMux,
@@ -410,6 +414,11 @@ func (a *DesktopApp) Close(ctx context.Context) error {
 	var errs []error
 	if a.Funnel != nil {
 		if err := a.Funnel.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if a.NativeViewer != nil {
+		if err := a.NativeViewer.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}

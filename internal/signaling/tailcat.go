@@ -2,12 +2,15 @@ package signaling
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"path"
 	"path/filepath"
 	"strings"
 
 	"tailscale.com/tailcfg"
+
+	"github.com/tailscale/tailcat"
 
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 	"github.com/itsarvinddev/tailconnect/internal/tailcatp2p"
@@ -36,6 +39,7 @@ func (s *Server) configureTailcat(dir string, handler http.Handler, autoEnable b
 		return nil
 	}
 	s.tailcatHost = tailcatp2p.NewHostManager(dir, handler)
+	s.tailcatHost.SetMediaUDPHandler(s.handleTailcatMediaUDP)
 	s.tailcatClient = tailcatp2p.NewClientManager()
 	if strings.TrimSpace(opts.DERPMapURL) != "" {
 		s.tailcatDERPURL = strings.TrimSpace(opts.DERPMapURL)
@@ -64,6 +68,20 @@ func (s *Server) TailcatStatus() tailcatp2p.HostStatus {
 	}
 	return host.Status()
 }
+
+// DialTailcatMediaUDP opens a direct UDP media flow (:7446) through the active
+// outbound Tailcat WireGuard tunnel for the local desktop native viewer plane.
+func (s *Server) DialTailcatMediaUDP(ctx context.Context) (tailcat.ConnPacketConn, error) {
+	s.tailcatMu.Lock()
+	clientMgr := s.tailcatClient
+	s.tailcatMu.Unlock()
+	if clientMgr == nil {
+		return nil, errTailcatUnavailable
+	}
+	return clientMgr.DialMediaUDP(ctx)
+}
+
+var errTailcatUnavailable = errors.New("tailcat P2P client is not configured")
 
 // SetTailcatTestRegion injects a local DERP region for hermetic integration tests.
 func (s *Server) SetTailcatTestRegion(reg *tailcfg.DERPRegion) {

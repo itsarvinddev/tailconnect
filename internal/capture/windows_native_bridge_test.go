@@ -118,6 +118,23 @@ func TestBuildWinNativeCaptureArgs(t *testing.T) {
 	if err != nil || gotHDR.Codec != "h265_hdr" || !gotHDR.KeyFrame {
 		t.Fatalf("decoded HDR frame mismatch: got (%+v, %v)", gotHDR, err)
 	}
+
+	// Verify TAWF AV1 + Chroma444 flags round-trip cleanly.
+	var av1Buf bytes.Buffer
+	if err := encodeWinNativeFrame(&av1Buf, VideoFrame{
+		DisplayID: "display-0",
+		Codec:     "av1",
+		Data:      []byte{0x12, 0x00, 0x0A, 0x0B},
+		KeyFrame:  true,
+		Chroma444: true,
+		Duration:  16667 * time.Microsecond,
+	}); err != nil {
+		t.Fatalf("encodeWinNativeFrame(av1): %v", err)
+	}
+	gotAV1, err := decodeWinNativeFrame(&av1Buf, "display-0")
+	if err != nil || gotAV1.Codec != "av1" || !gotAV1.KeyFrame || !gotAV1.Chroma444 {
+		t.Fatalf("decoded AV1 4:4:4 frame mismatch: got (%+v, %v)", gotAV1, err)
+	}
 }
 
 // TestWinNativeBridgeHelperProcess acts as a deterministic mock subprocess for

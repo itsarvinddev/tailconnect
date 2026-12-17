@@ -197,19 +197,48 @@ type RoomShareControlState struct {
 	SecureAttention bool `json:"secure_attention,omitempty"`
 }
 
+// FastPathOffer advertises desktop-to-desktop direct UDP + RS FEC fast-path
+// transport availability over the authenticated control channel.
+type FastPathOffer struct {
+	Enabled      bool   `json:"enabled"`
+	Transport    string `json:"transport,omitempty"` // "tailnet_udp" | "tailcat_udp" | "lan_udp"
+	UDPPort      int    `json:"udp_port,omitempty"`
+	SessionToken uint64 `json:"session_token,omitempty"`
+	FECEnabled   bool   `json:"fec_enabled,omitempty"`
+}
+
+// FastStreamSessionResponse is returned by POST /api/rooms/{id}/faststream to
+// an approved desktop participant so it can dial the host's direct UDP + RS FEC
+// media plane (over LAN/Direct UDP, Tailnet UDP, or Tailcat WireGuard UDP :7446).
+type FastStreamSessionResponse struct {
+	Enabled        bool   `json:"enabled"`
+	Transport      string `json:"transport"` // "tailcat_udp" | "tailnet_udp" | "lan_udp"
+	UDPPort        int    `json:"udp_port,omitempty"`
+	TailcatUDPPort int    `json:"tailcat_udp_port,omitempty"`
+	SessionToken   uint64 `json:"session_token"`
+	AEADKey        string `json:"aead_key,omitempty"` // base64-encoded 32-byte ChaCha20-Poly1305 key (omitted on WireGuard)
+	FECEnabled     bool   `json:"fec_enabled"`
+}
+
 // StreamPreferences communicates viewer display capabilities and stream quality
-// preferences (native resolution up to 4K, preferred codec, and 10-bit HDR)
-// over the reliable "control" WebRTC DataChannel.
+// preferences (native resolution up to 4K, preferred codec, 10-bit HDR, 4:4:4
+// chroma, and desktop fast-path negotiation) over the reliable "control" WebRTC DataChannel.
 type StreamPreferences struct {
-	NativeResolution   *bool  `json:"native_resolution,omitempty"`
-	PreferredCodec     string `json:"preferred_codec,omitempty"` // "auto" | "h265" | "h264"
-	HDR                *bool  `json:"hdr,omitempty"`
-	ViewerSupportsHEVC *bool  `json:"viewer_supports_hevc,omitempty"`
-	ViewerSupportsHDR  *bool  `json:"viewer_supports_hdr,omitempty"`
-	ActiveCodec        string `json:"active_codec,omitempty"`
-	ActiveHDR          *bool  `json:"active_hdr,omitempty"`
-	HostSupportsHEVC   *bool  `json:"host_supports_hevc,omitempty"`
-	HostSupportsHDR    *bool  `json:"host_supports_hdr,omitempty"`
+	NativeResolution        *bool          `json:"native_resolution,omitempty"`
+	PreferredCodec          string         `json:"preferred_codec,omitempty"` // "auto" | "av1" | "h265" | "h264"
+	HDR                     *bool          `json:"hdr,omitempty"`
+	Chroma444               *bool          `json:"chroma_444,omitempty"`
+	ViewerSupportsHEVC      *bool          `json:"viewer_supports_hevc,omitempty"`
+	ViewerSupportsHDR       *bool          `json:"viewer_supports_hdr,omitempty"`
+	ViewerSupportsAV1       *bool          `json:"viewer_supports_av1,omitempty"`
+	ViewerSupportsChroma444 *bool          `json:"viewer_supports_chroma_444,omitempty"`
+	ActiveCodec             string         `json:"active_codec,omitempty"`
+	ActiveHDR               *bool          `json:"active_hdr,omitempty"`
+	HostSupportsHEVC        *bool          `json:"host_supports_hevc,omitempty"`
+	HostSupportsHDR         *bool          `json:"host_supports_hdr,omitempty"`
+	HostSupportsAV1         *bool          `json:"host_supports_av1,omitempty"`
+	HostSupportsChroma444   *bool          `json:"host_supports_chroma_444,omitempty"`
+	FastPath                *FastPathOffer `json:"fast_path,omitempty"`
 	// ViewerRefreshHz is the viewer display's refresh bucket (60, 90 or 120).
 	ViewerRefreshHz int `json:"viewer_refresh_hz,omitempty"`
 	// LowLatencyPlayout asks the host to mark the video for zero playout

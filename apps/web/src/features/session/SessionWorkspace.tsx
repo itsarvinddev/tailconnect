@@ -37,6 +37,11 @@ import { useI18n } from '../../lib/i18n';
 import { resolveParticipantLabel } from '../../lib/meet';
 import type { MeetStageParticipant, StageViewMode } from '../../lib/meetLayout';
 import {
+  attachDesktopNativeViewer,
+  readInitialNativeVideoState,
+  subscribeNativeVideoPlane,
+} from '../../lib/nativeVideo';
+import {
   clearParticipantSession,
   clearRoomParticipantSessions,
 } from '../../lib/participantSession';
@@ -228,6 +233,18 @@ export function SessionWorkspace({
     onOpenActivityDrawer: openActivityDrawer,
   });
   const { clipboardOffer, offerTransfer, dismissOffer } = useClipboardOffer();
+  const [nativeVideoPlane, setNativeVideoPlane] = useState(readInitialNativeVideoState);
+  useEffect(() => subscribeNativeVideoPlane(setNativeVideoPlane), []);
+  useEffect(() => {
+    if (isHost || !viewerRoomId || !viewerParticipantId || !viewerToken) {
+      return;
+    }
+    return attachDesktopNativeViewer({
+      roomId: viewerRoomId,
+      participantId: viewerParticipantId,
+      roomToken: viewerToken,
+    });
+  }, [isHost, viewerRoomId, viewerParticipantId, viewerToken]);
   const downloadClipboardOffer = useCallback(
     (offer: ClipboardOffer) => {
       dismissOffer();
@@ -1930,9 +1947,13 @@ export function SessionWorkspace({
         }}
         onWheel={handleWheel}
         style={activeRemoteCursorCSS ? { cursor: activeRemoteCursorCSS } : undefined}
-        className={`relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden bg-stage select-none ${dragOver ? 'ring-2 ring-accent ring-inset' : ''}`}
+        className={`relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden ${
+          nativeVideoPlane.active && stageView === 'screen' && isSomeoneElseSharing
+            ? 'bg-transparent'
+            : 'bg-stage'
+        } select-none ${dragOver ? 'ring-2 ring-accent ring-inset' : ''}`}
       >
-        {/* Incoming remote screen video (used whenever ANOTHER member A or B is sharing) */}
+        {/* Incoming remote screen video (used whenever ANOTHER member A or B is sharing; yields to native zero-copy GPU plane when attached) */}
         <video
           ref={remoteVideoRef}
           autoPlay
@@ -1956,7 +1977,7 @@ export function SessionWorkspace({
           className={`h-full w-full transition-opacity ${
             fitMode === 'fit' ? 'object-contain' : 'object-none'
           } ${
-            stageView !== 'screen' || !isSomeoneElseSharing
+            stageView !== 'screen' || !isSomeoneElseSharing || nativeVideoPlane.active
               ? 'hidden'
               : remoteVideoReady
                 ? 'opacity-100'

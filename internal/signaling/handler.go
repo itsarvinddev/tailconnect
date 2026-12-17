@@ -17,6 +17,7 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/clipboard"
 	"github.com/itsarvinddev/tailconnect/internal/directnet"
 	"github.com/itsarvinddev/tailconnect/internal/display"
+	"github.com/itsarvinddev/tailconnect/internal/faststream"
 	"github.com/itsarvinddev/tailconnect/internal/files"
 	"github.com/itsarvinddev/tailconnect/internal/input"
 	"github.com/itsarvinddev/tailconnect/internal/macunlock"
@@ -164,8 +165,9 @@ type Server struct {
 	rejectedCaptureProfile string
 	hostCursorOverride     *bool
 	streamNativeRes        *bool
-	streamPrefCodec        string // "" / "auto" / "h265" / "h264"
+	streamPrefCodec        string // "" / "auto" / "av1" / "h265" / "h264"
 	streamWantHDR          bool
+	streamWantChroma444    bool
 	streamReconcileMu      sync.Mutex
 	captureFrames          atomic.Uint64
 	ice                    rtc.ICEConfig
@@ -239,6 +241,10 @@ type Server struct {
 	windowDrop         windowDropState
 	privacy            *privacy.Manager
 	rtc                *rtc.Manager
+	fastStream         *faststream.Hub
+	fastStreamMu       sync.Mutex
+	fastStreamListener *faststream.PacketListener
+	fastStreamGrants   map[uint64]fastStreamGrant
 	hub                *Hub
 	b2b                *b2bRelay
 	disableB2BRelay    bool
@@ -350,6 +356,7 @@ func NewServer(cfg ServerConfig) *Server {
 		audioModels:        cfg.AudioModels,
 		overlay:            overlayMgr,
 		privacy:            privacyMgr,
+		fastStream:         faststream.NewHub(),
 		hub:                NewHub(cfg.Manager, cfg.WSPingInterval, cfg.WSPingTimeout),
 		b2b:                b2b,
 		disableB2BRelay:    cfg.DisableB2BRelay,
@@ -424,6 +431,12 @@ func NewServer(cfg ServerConfig) *Server {
 	return s
 }
 
+// FastStreamHub returns the host's dual-plane UDP+FEC fan-out hub fed directly
+// from the single native hardware encode alongside Pion WebRTC.
+func (s *Server) FastStreamHub() *faststream.Hub {
+	return s.fastStream
+}
+
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/local/mac-unlock/session", s.withLoopbackLocal(s.handleMacViewerSession))
 	s.mux.HandleFunc("POST /api/local/mac-unlock/session", s.withLoopbackLocal(s.handleMacViewerSession))
@@ -480,6 +493,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/rooms/{id}/window-drop/probe", s.handleRoomWindowProbe)
 	s.mux.HandleFunc("POST /api/rooms/{id}/window-drop", s.handleRoomWindowDrop)
 	s.mux.HandleFunc("GET /api/rooms/{id}/ws", s.handleRoomWS)
+	s.mux.HandleFunc("POST /api/rooms/{id}/faststream", s.handleFastStreamNegotiate)
 	s.mux.HandleFunc("POST /api/input/panic", s.handlePanicRevokeWithPrivacy)
 	s.mux.HandleFunc("GET /api/system/privacy-screen", s.handlePrivacyScreen)
 	s.mux.HandleFunc("POST /api/system/privacy-screen", s.handlePrivacyScreen)
@@ -576,6 +590,7 @@ func (s *Server) registerGuestRoutes() {
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/leave", s.handleLeaveRoom)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/join", s.handleJoinRoom)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/ws", s.handleRoomWS)
+	s.guestMux.HandleFunc("POST /api/rooms/{id}/faststream", s.handleFastStreamNegotiate)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/meet", s.handleGuestMeetStatus)
 	s.guestMux.HandleFunc("GET /api/rooms/{id}/chat", s.handleGuestRoomChatGet)
 	s.guestMux.HandleFunc("POST /api/rooms/{id}/chat", s.handleGuestRoomChatPost)
@@ -672,6 +687,7 @@ func (s *Server) Close() error {
 			errs = append(errs, err)
 		}
 	}
+	s.closeFastStream()
 	if s.files != nil {
 		if err := s.files.Close(); err != nil {
 			errs = append(errs, err)

@@ -34,15 +34,16 @@ type ConnectOptions struct {
 
 // ClientStatus describes an outbound Tailcat P2P tunnel to a remote host.
 type ClientStatus struct {
-	Active        bool   `json:"active"`
-	TargetAddress string `json:"target_address,omitempty"`
-	LocalURL      string `json:"local_url,omitempty"`
-	ProxyPrefix   string `json:"proxy_prefix,omitempty"`
-	TURNPort      int    `json:"turn_port,omitempty"`
-	Path          string `json:"path,omitempty"` // "direct" | "relay" | "connecting"
-	DirectAddr    string `json:"direct_addr,omitempty"`
-	Relay         string `json:"relay,omitempty"`
-	LatencyMs     int64  `json:"latency_ms,omitempty"`
+	Active         bool   `json:"active"`
+	TargetAddress  string `json:"target_address,omitempty"`
+	LocalURL       string `json:"local_url,omitempty"`
+	ProxyPrefix    string `json:"proxy_prefix,omitempty"`
+	TURNPort       int    `json:"turn_port,omitempty"`
+	DirectUDPReady bool   `json:"direct_udp_ready,omitempty"`
+	Path           string `json:"path,omitempty"` // "direct" | "relay" | "connecting"
+	DirectAddr     string `json:"direct_addr,omitempty"`
+	Relay          string `json:"relay,omitempty"`
+	LatencyMs      int64  `json:"latency_ms,omitempty"`
 }
 
 // ClientTunnel dials a remote TailConnect host over Tailcat (WireGuard +
@@ -279,6 +280,23 @@ func (t *ClientTunnel) TURNPort() int {
 	return t.turnPort
 }
 
+// DialMediaUDP opens a direct UDP datagram flow inside the Tailcat WireGuard
+// tunnel to TailcatMediaUDPPort for zero-TCP-HOL-blocking desktop fast-path
+// video/audio/HID streaming (internal/faststream).
+func (t *ClientTunnel) DialMediaUDP(ctx context.Context) (tailcat.ConnPacketConn, error) {
+	t.mu.RLock()
+	closed := t.closed
+	tc := t.tcClient
+	t.mu.RUnlock()
+	if closed || tc == nil {
+		return nil, errors.New("tailcat tunnel is closed")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return tc.DialUDPPort(ctx, TailcatMediaUDPPort)
+}
+
 // ServeProxyHTTP proxies an HTTP or WebSocket request straight through this
 // tunnel's Tailcat WireGuard connection to upstreamPath on the remote host
 // (preserving same-origin loopback Host and injecting TURNPortHeader).
@@ -301,15 +319,16 @@ func (t *ClientTunnel) Status() ClientStatus {
 		return ClientStatus{Active: false}
 	}
 	return ClientStatus{
-		Active:        true,
-		TargetAddress: t.targetAddr,
-		LocalURL:      t.localURL,
-		ProxyPrefix:   "/api/tailcat/proxy",
-		TURNPort:      t.turnPort,
-		Path:          t.path,
-		DirectAddr:    t.directAddr,
-		Relay:         t.relay,
-		LatencyMs:     t.latencyMs,
+		Active:         true,
+		TargetAddress:  t.targetAddr,
+		LocalURL:       t.localURL,
+		ProxyPrefix:    "/api/tailcat/proxy",
+		TURNPort:       t.turnPort,
+		DirectUDPReady: true,
+		Path:           t.path,
+		DirectAddr:     t.directAddr,
+		Relay:          t.relay,
+		LatencyMs:      t.latencyMs,
 	}
 }
 
@@ -407,6 +426,18 @@ func (m *ClientManager) ServeProxyHTTP(w http.ResponseWriter, r *http.Request, u
 	}
 	active.ServeProxyHTTP(w, r, upstreamPath)
 	return true
+}
+
+// DialMediaUDP dials the active outbound Tailcat host's direct UDP media port
+// (TailcatMediaUDPPort) inside the WireGuard tunnel.
+func (m *ClientManager) DialMediaUDP(ctx context.Context) (tailcat.ConnPacketConn, error) {
+	m.mu.Lock()
+	active := m.active
+	m.mu.Unlock()
+	if active == nil {
+		return nil, errors.New("no active Tailcat P2P connection")
+	}
+	return active.DialMediaUDP(ctx)
 }
 
 // Status returns the current outbound tunnel status.
