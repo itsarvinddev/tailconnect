@@ -1,9 +1,9 @@
 ---
 title: Install TailConnect
-description: Choose a preview package for macOS, Windows or Linux and check that the desktop app is ready.
+description: Download TailConnect for macOS, Windows or Linux from GitHub Releases and check that the desktop app is ready.
 ---
 
-TailConnect is in private preview. Public installers are not available yet. If you have a preview build, use the package supplied by the project team. If you have source access, see [local development](/docs/developers/local-development).
+TailConnect is free, open-source software in early preview. Download the installers from [GitHub Releases](https://github.com/itsarvinddev/tailconnect/releases). Each release lists its packages, checksums and the matching source code. To build it yourself, see [local development](/docs/developers/local-development).
 
 You can [join a browser meeting](/docs/connections/guest-access) without an installer. The [website demo](https://tailconnect.com/) simulates a session and cannot connect to a real computer.
 
@@ -21,7 +21,7 @@ For remote access between two of your computers, install the app on both. Choose
 
 Look for these endings in the filename. Release files start with `tailconnect_`. Earlier previews used `tailassist_`. TailConnect was previously called TailAssist, so some folders and the executable names still use `tailassist`.
 
-For a signed download, [verify the signature and package hash](/docs/developers/packaging#verify-signed-releases) before installation. If your preview only includes `SHA256SUMS.txt`, compare your package's SHA-256 value with the entry for that exact filename. If they differ or the operating system rejects the package, stop and ask the distributor for a verified copy.
+For a signed release, [verify the signature and package hash](/docs/developers/packaging#verify-signed-releases) before installation. Otherwise compare your package's SHA-256 value with the entry for that exact filename in the release's checksum file. If they differ or the operating system rejects the package, stop and download it again from the release page.
 
 ## macOS
 
@@ -30,7 +30,7 @@ For a signed download, [verify the signature and package hash](/docs/developers/
 3. To share this Mac's screen, open **Settings → This computer** and follow the Screen Recording prompt. To accept keyboard and mouse control, check Accessibility as well.
 4. If macOS asks you to reopen the app, do so and return to **This computer** for a fresh check.
 
-Preview builds can use local signing. A replacement build may need fresh permission grants. Check the installed copy before removing an older app with the previous name.
+Early preview builds can use local signing. A replacement build may need fresh permission grants. Check the installed copy before removing an older app with the previous name.
 
 ## Windows
 

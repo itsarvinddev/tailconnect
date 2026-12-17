@@ -12,7 +12,15 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { Comparison } from './Comparison';
-import { archives, filename, platforms } from './downloads';
+import {
+  archives,
+  filename,
+  platforms,
+  releaseAsset,
+  releasePage,
+  releasesUrl,
+  sourceArchive,
+} from './downloads';
 import { Features, Questions } from './Features';
 import { Brand, type Computer, Header, Hero } from './Hero';
 import { Session } from './Session';
@@ -91,25 +99,26 @@ function Downloads({
   sourceUrl?: string;
   signedChecksums?: boolean;
 }) {
-  const href = (suffix: string) => `/downloads/${filename(version, suffix)}`;
+  const href = (suffix: string) => releaseAsset(version, filename(version, suffix));
   if (sourceUrl) {
     const url = new URL(sourceUrl);
     if (url.protocol !== 'https:' || url.username || url.password)
       throw new Error('VITE_TAILASSIST_SOURCE_URL must be an HTTPS URL without credentials.');
   }
+  const source = sourceUrl || sourceArchive(version);
   return (
     <>
       <h2 id="get-heading">Download TailConnect</h2>
       <p>
         Version {version}
-        {sourceUrl && (
-          <>
-            {' · '}
-            <a href={sourceUrl} className="release-source">
-              Source code
-            </a>
-          </>
-        )}
+        {' · '}
+        <a href={releasePage(version)} className="release-source">
+          Release notes
+        </a>
+        {' · '}
+        <a href={source} className="release-source">
+          Source code
+        </a>
         <br />
         Install on your computer. Guests can join from a browser.
       </p>
@@ -127,7 +136,6 @@ function Downloads({
                 <a
                   key={suffix}
                   className="action"
-                  download
                   href={href(suffix)}
                   aria-label={`Download TailConnect for ${name}, ${arch} ${format}`}
                 >
@@ -146,22 +154,20 @@ function Downloads({
         </summary>
         <div>
           {archives.map(([suffix, label]) => (
-            <a key={suffix} download href={href(suffix)}>
+            <a key={suffix} href={href(suffix)}>
               {label} {suffix.endsWith('.zip') ? '(ZIP)' : '(tar.gz)'}
             </a>
           ))}
-          <a href="/downloads/SHA256SUMS.txt" download>
-            SHA-256 checksums
-          </a>
-          {signedChecksums && (
+          {signedChecksums ? (
             <>
-              <a href="/downloads/SHA256SUMS.txt.asc" download>
-                Checksum signature
-              </a>
-              <a href="/downloads/tailconnect-release.asc" download>
+              <a href={releaseAsset(version, 'SHA256SUMS.txt')}>SHA-256 checksums</a>
+              <a href={releaseAsset(version, 'SHA256SUMS.txt.asc')}>Checksum signature</a>
+              <a href={releaseAsset(version, 'tailconnect-release.asc')}>
                 Yuktiv OpenPGP public key
               </a>
             </>
+          ) : (
+            <a href={releasePage(version)}>All files and checksums</a>
           )}
         </div>
       </details>
@@ -195,24 +201,18 @@ function Closing({
           />
         ) : (
           <>
-            <h2 id="get-heading">
-              {releaseUrl ? 'Get TailConnect' : 'TailConnect is in private preview.'}
-            </h2>
+            <h2 id="get-heading">Get TailConnect</h2>
             <p>
-              {releaseUrl
-                ? 'Run TailConnect on macOS, Windows or Linux. Guests can join in a browser.'
-                : 'Public downloads aren’t available yet. If someone has invited you to a session, open their link in your browser to join.'}
+              Download the latest release for macOS, Windows or Linux from GitHub. TailConnect is
+              free and open source. Guests can join from a browser.
             </p>
-            {releaseUrl ? (
-              <a href={releaseUrl} className="action secondary">
-                Get TailConnect <ArrowUpRight size={20} />
-              </a>
-            ) : (
-              <button type="button" className="action secondary" onClick={onDemo}>
-                <MousePointer2 size={20} />
-                Try interactive demo
-              </button>
-            )}
+            <a href={releaseUrl || releasesUrl} className="action secondary">
+              Get TailConnect <ArrowUpRight size={20} />
+            </a>
+            <button type="button" className="action secondary" onClick={onDemo}>
+              <MousePointer2 size={20} />
+              Try interactive demo
+            </button>
           </>
         )}
       </section>
@@ -242,7 +242,7 @@ export function App({ releaseUrl, downloadVersion, sourceUrl, signedChecksums }:
       <a className="skip" href="#how-it-works">
         Skip to interactive demo
       </a>
-      <Header releaseUrl={releaseUrl} downloads={Boolean(downloadVersion)} />
+      <Header releaseUrl={releaseUrl || releasesUrl} downloads={Boolean(downloadVersion)} />
       <main>
         <Hero launch={launch} />
         <section

@@ -1,5 +1,4 @@
 // Generate the content from the same components used by the interactive page.
-import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { renderToString } from 'react-dom/server';
 import { loadEnv } from 'vite';
@@ -13,12 +12,16 @@ const { VITE_TAILASSIST_URL, VITE_TAILASSIST_SOURCE_URL } = loadEnv('production'
 if (VITE_TAILASSIST_URL && new URL(VITE_TAILASSIST_URL).protocol !== 'https:') {
   throw new Error('VITE_TAILASSIST_URL must be an HTTPS download or signup URL.');
 }
-const { TAILASSIST_DOWNLOAD_VERSION } = loadEnv('production', process.cwd(), 'TAILASSIST_');
+const { TAILASSIST_DOWNLOAD_VERSION, TAILASSIST_SIGNED_CHECKSUMS } = loadEnv(
+  'production',
+  process.cwd(),
+  'TAILASSIST_',
+);
 const markup = renderToString(
   <App
     releaseUrl={VITE_TAILASSIST_URL}
     downloadVersion={TAILASSIST_DOWNLOAD_VERSION}
-    signedChecksums={existsSync('dist/downloads/SHA256SUMS.txt.asc')}
+    signedChecksums={TAILASSIST_SIGNED_CHECKSUMS === 'true'}
     sourceUrl={VITE_TAILASSIST_SOURCE_URL}
   />,
 );

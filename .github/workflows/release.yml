@@ -206,7 +206,7 @@ jobs:
           path: release-artifacts/*
 
   publish-release:
-    name: Publish release in private repository
+    name: Publish GitHub release
     needs: [resolve-tag, build-linux-windows, build-macos-universal]
     runs-on: ubuntu-latest
     steps:

@@ -1,19 +1,22 @@
-import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
 import { defineConfig, loadEnv, type ViteDevServer } from 'vite';
-import { downloadsPlugin, packagesForSite } from './packages';
+import { versionPattern } from './src/downloads';
 
-export default defineConfig(async ({ command, mode }) => {
+// Installers are published on GitHub Releases. The site only links to them.
+export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), 'TAILASSIST_');
-  const packages = await packagesForSite(
-    resolve('../../dist'),
-    env.TAILASSIST_DOWNLOAD_VERSION,
-    command === 'serve',
-  );
+  const version = env.TAILASSIST_DOWNLOAD_VERSION ?? '';
+  if (version && !versionPattern.test(version))
+    throw new Error('Invalid TAILASSIST_DOWNLOAD_VERSION');
   return {
+    define: {
+      'import.meta.env.TAILASSIST_DOWNLOAD_VERSION': JSON.stringify(version),
+      'import.meta.env.TAILASSIST_SIGNED_CHECKSUMS': JSON.stringify(
+        env.TAILASSIST_SIGNED_CHECKSUMS === 'true',
+      ),
+    },
     plugins: [
       react(),
-      downloadsPlugin(packages),
       {
         name: 'local-docs',
         configureServer(server: ViteDevServer) {

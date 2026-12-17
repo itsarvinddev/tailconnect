@@ -8,7 +8,7 @@ export async function GET() {
   return new Response(
     [
       '# TailConnect documentation',
-      'Public guides for the private preview of TailConnect. Check the app version and platform before applying a guide. Omit private session details from support requests.',
+      'Public guides for TailConnect, a free and open-source app in early preview. Check the app version and platform before applying a guide. Omit private session details from support requests.',
       `[Topic index](${siteUrl}/llms.txt) · [Documentation home](${siteUrl}/docs)`,
       text,
     ].join('\n\n'),

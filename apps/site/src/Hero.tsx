@@ -31,7 +31,7 @@ const sections = [
   ['faq', 'FAQ'],
 ];
 
-export function Header({ releaseUrl, downloads }: { releaseUrl?: string; downloads?: boolean }) {
+export function Header({ releaseUrl, downloads }: { releaseUrl: string; downloads?: boolean }) {
   const [scrolled, setScrolled] = useState(false);
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -90,18 +90,14 @@ export function Header({ releaseUrl, downloads }: { releaseUrl?: string; downloa
     >
       <div className="header-inner">
         <Brand />
-        <a className="action get-app" href={downloads ? '#get' : releaseUrl || '#get'}>
+        <a className="action get-app" href={downloads ? '#get' : releaseUrl}>
           {downloads ? (
             <>
               Download <Download size={18} />
             </>
-          ) : releaseUrl ? (
-            <>
-              Get TailConnect <ArrowUpRight size={19} />
-            </>
           ) : (
             <>
-              Availability <ArrowDown size={18} />
+              Get TailConnect <ArrowUpRight size={19} />
             </>
           )}
         </a>

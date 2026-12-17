@@ -113,12 +113,10 @@ The standalone signaling and statistics workers use [AGPL version 3 only](https:
 
 ## Website availability
 
-The production website build leaves installers out by default. Setting `TAILASSIST_DOWNLOAD_VERSION` selects a matching directory under `dist/` at the repository root. The local development server can discover a complete version automatically.
+The website does not host installers. They are published on [GitHub Releases](https://github.com/itsarvinddev/tailconnect/releases). Without further settings, the site's download buttons open the releases page.
 
-A complete distribution set has ten artifacts, including the Universal Mac disk image and archive, and two formats for each Linux and Windows architecture. The production build needs `gpg` and `gpgv`. It verifies the signature on `SHA256SUMS.txt` and checks the expected filenames and hashes before including the selected version.
+To show direct download buttons, set `TAILASSIST_DOWNLOAD_VERSION` to a published release tag such as `v0.2.21`. The buttons link the ten release files for that tag, including the Universal Mac disk image and archive, and two formats for each Linux and Windows architecture. Publish the release with all ten files before building the site, then open each link once.
 
-Set `VITE_TAILASSIST_SOURCE_URL` to a public HTTPS link to the reviewed source for the selected version. The site displays the link alongside the installers. It does not create or upload a source archive.
+Set `TAILASSIST_SIGNED_CHECKSUMS=true` after the release carries `SHA256SUMS.txt`, `SHA256SUMS.txt.asc` and `tailconnect-release.asc`. The site then links those files. Otherwise it links the release page for checksums.
 
-Before release, download the source as a visitor without repository access. Verify that it builds the same version.
-
-A local test build for one architecture is useful on its own. Keep the public site in preview mode until the entire set has been reviewed for distribution.
+The download section links GitHub's source archive for the same tag. Set `VITE_TAILASSIST_SOURCE_URL` to a public HTTPS link to use a different source download. Before release, download the source as a visitor who is not signed in and verify that it builds the same version.

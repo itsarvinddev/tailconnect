@@ -27,7 +27,7 @@ Supported hosts: Linux (Wayland PipeWire + X11), macOS, Windows.
 
 ## 2. Install & configure
 
-- Build from an authorized checkout or use a verified preview package for `tailassist-agent` (headless) or `tailassist-desktop` (desktop shell). Verify the SHA-256 against `update-manifest.json` before running an update artifact.
+- Build from source or download a release package from [GitHub Releases](https://github.com/itsarvinddev/tailconnect/releases) for `tailassist-agent` (headless) or `tailassist-desktop` (desktop shell). Verify the SHA-256 against `update-manifest.json` before running an update artifact.
 - Discover commands with `tailassist-agent help`. Read the plain-text `Key: Value` output directly — there is no JSON mode to parse.
 - Start the host:
 

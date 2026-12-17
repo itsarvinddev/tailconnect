@@ -53,4 +53,4 @@ docker run --rm -p 127.0.0.1:8080:8080 tailconnect-docs-local
 
 Open [the homepage](http://127.0.0.1:8080/), then follow **Docs**. Test [a nested page](http://127.0.0.1:8080/docs/sessions/quality), [its Markdown](http://127.0.0.1:8080/llms.mdx/docs/sessions/quality.md) and [the full text](http://127.0.0.1:8080/llms-full.txt). Stop the container with Control+C.
 
-For a docs-only publication, leave `TAILASSIST_DOWNLOAD_VERSION` unset and verify that the assembled site has no `downloads` directory. Use the website Docker context. Keep application packages, host configuration and repository files outside the public distribution.
+The site never contains installers. Leave `TAILASSIST_DOWNLOAD_VERSION` unset to link the GitHub releases page, or set it to a published tag for direct download buttons. Use the website Docker context. Keep application packages, host configuration and repository files outside the public distribution.

@@ -8,7 +8,7 @@ Each host runs a single pure-Go process (`apps/desktop`, or the headless `apps/a
 
 [Try the browser demo](https://tailconnect.com/#how-it-works) · [Read the guide](https://tailconnect.com/docs) · [Architecture](#architecture--logic-flows) · [Tech stack](#tech-stack) · [Run from source](#running-from-source) · [Contribute](CONTRIBUTING.md)
 
-**Early preview.** Public installers are not available yet. The demo uses sample computers and files and cannot connect to a real device. If you have a preview package, follow the [installation guide](https://tailconnect.com/docs/getting-started/installation). You can join a browser meeting directly from a host's invitation.
+**Early preview.** Download installers for macOS, Windows and Linux from [GitHub Releases](https://github.com/itsarvinddev/tailconnect/releases). The demo uses sample computers and files and cannot connect to a real device. For package choices and permissions, follow the [installation guide](https://tailconnect.com/docs/getting-started/installation). You can join a browser meeting directly from a host's invitation.
 
 ---
 
@@ -246,11 +246,11 @@ make dev-web                                         # terminal 2: React dashboa
 
 The [product site](https://tailconnect.com/) and [TailConnect Docs](https://tailconnect.com/docs) share one static distribution. Run `bun run dev:site` (<http://127.0.0.1:5174>) or `bun run dev:docs` (<http://127.0.0.1:3001/docs>). Edit guides in [apps/docs/content/docs](apps/docs/content/docs) and follow [Writing and publishing guides](https://tailconnect.com/docs/developers/documentation).
 
-`bun run build:site` assembles the home page, documentation, search index, social images, sitemap and Markdown into `apps/site/dist/`. A production build only includes installers when `TAILASSIST_DOWNLOAD_VERSION` selects a complete, signature-verified package set from `dist/<version>/`. For GPL releases, set `VITE_TAILASSIST_SOURCE_URL` to that version's source download. Keep the [server configuration](apps/site/nginx.conf) and generated `.docs-csp.conf` with the tested website. Pushing a commit does not deploy it.
+`bun run build:site` assembles the home page, documentation, search index, social images, sitemap and Markdown into `apps/site/dist/`. Installers are hosted on GitHub Releases, not on the website. Set `TAILASSIST_DOWNLOAD_VERSION` to a published release tag (for example `v0.2.21`) to show direct download buttons for it, and `TAILASSIST_SIGNED_CHECKSUMS=true` once that release carries the signed checksum files. Without a version, the site links to the releases page. Download buttons link the tag's GitHub source archive unless `VITE_TAILASSIST_SOURCE_URL` overrides it. Keep the [server configuration](apps/site/nginx.conf) and generated `.docs-csp.conf` with the tested website. Pushing a commit does not deploy it.
 
 AI assistants can start from the [documentation index](https://tailconnect.com/llms.txt), the [developer bundle](https://tailconnect.com/llms.mdx/docs/developers/llms-full.txt) or the [complete manual](https://tailconnect.com/llms-full.txt). See [Documentation for AI agents](https://tailconnect.com/docs/reference/ai-agents).
 
-### Preview packages
+### Release packages
 
 | Platform                                   | Package formats                                 | What to check                                                      |
 | ------------------------------------------ | ----------------------------------------------- | ------------------------------------------------------------------ |
@@ -324,5 +324,7 @@ Copyright 2026 TailAssist Contributors (now TailConnect).
 | Standalone [signaling](services/signal-worker) and [statistics](services/stats-worker) workers                              | [GNU AGPL version 3 only](services/LICENSE) (`AGPL-3.0-only`)                                                                                     |
 | Original documentation prose and diagrams, including this README, the guides and their Markdown exports                     | [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/) (`CC-BY-4.0`, [full text](LICENSES/CC-BY-4.0.txt)) |
 | TailConnect name, Pointer T logo and official icons                                                                         | [Trademark and artwork policy](TRADEMARKS.md)                                                                                                     |
+
+The website scenes in `apps/site/public` (`alpine`, `call`, `office` and `twilight`) and the device artwork in `apps/web/src/assets/plates` are original images created by the project maintainer with AI image tools. They are covered by the GPLv3 grant for artwork included in the software.
 
 Code examples follow the license of the component they illustrate. Third-party materials keep their own terms and notices. These include statically linked `libopus` in the Windows capture helper ([BSD-3-Clause](LICENSES/libopus-BSD-3-Clause.txt)) and the embedded noVNC in the macOS remote-unlock viewer. A release's own license files describe that version.

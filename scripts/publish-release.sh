@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Publishes a signed release directly in $FEED_REPO (default: our private
+# Publishes a signed release directly in $FEED_REPO (default: the public
 # source repository itsarvinddev/tailconnect) from the draft that
 # .github/workflows/release.yml prepares.
 #

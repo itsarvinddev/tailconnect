@@ -1,3 +1,9 @@
+export const repositoryUrl = 'https://github.com/itsarvinddev/tailconnect';
+export const releasesUrl = `${repositoryUrl}/releases`;
+
+// Release tags look like v0.2.21 or v0.2.21-beta.5.
+export const versionPattern = /^v?\d+\.\d+\.\d+(?:-[\w.-]+)?$/;
+
 export const platforms = [
   {
     name: 'macOS',
@@ -30,6 +36,24 @@ export const archives = [
   ['linux_arm64.tar.gz', 'Linux ARM64'],
 ] as const;
 
+export function releaseTag(version: string) {
+  if (!versionPattern.test(version)) throw new Error(`Invalid release version: ${version}`);
+  return version.startsWith('v') ? version : `v${version}`;
+}
+
+// Release files carry the full tag, e.g. tailconnect_v0.2.21_linux_amd64.deb.
 export function filename(version: string, suffix: string) {
-  return `tailconnect_${version}_${suffix}`;
+  return `tailconnect_${releaseTag(version)}_${suffix}`;
+}
+
+export function releaseAsset(version: string, name: string) {
+  return `${releasesUrl}/download/${releaseTag(version)}/${name}`;
+}
+
+export function releasePage(version: string) {
+  return `${releasesUrl}/tag/${releaseTag(version)}`;
+}
+
+export function sourceArchive(version: string) {
+  return `${repositoryUrl}/archive/refs/tags/${releaseTag(version)}.tar.gz`;
 }
