@@ -115,7 +115,7 @@ jobs:
               git config --global --add safe.directory /src
               ./scripts/package-linux.sh "$TAG" amd64 release-artifacts
               chown -R "$HOST_IDS" release-artifacts'
-          tar -tzf "release-artifacts/tailconnect_${TAG}_linux_amd64.tar.gz" | grep -q '/tailassist-linux-capture$'
+          tar -tzf "release-artifacts/tailconnect_${TAG}_linux_amd64.tar.gz" | grep '/tailassist-linux-capture$' >/dev/null
           ./scripts/package-linux.sh "$TAG" arm64 release-artifacts
           ./scripts/package-windows.sh "$TAG" amd64 release-artifacts
           WINDOWS_NATIVE_CAPTURE_BIN="" BUNDLE_FFMPEG=0 ./scripts/package-windows.sh "$TAG" arm64 release-artifacts
