@@ -84,7 +84,7 @@ elif [ "${BUNDLE_FFMPEG:-0}" = "1" ] && [ "$ARCH" = "amd64" ]; then
   FFMPEG_URL="${WINDOWS_FFMPEG_URL:-https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip}"
   echo "==> Downloading Windows static ffmpeg.exe (${FFMPEG_URL}) for zero-setup capture..."
   FFMPEG_ZIP="$STAGE/_ffmpeg.zip"
-  curl -fsSL -o "$FFMPEG_ZIP" "$FFMPEG_URL"
+  curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -o "$FFMPEG_ZIP" "$FFMPEG_URL"
   python3 - "$FFMPEG_ZIP" "$STAGE/ffmpeg.exe" <<'PY'
 import sys, zipfile
 zip_path, dst_path = sys.argv[1], sys.argv[2]
