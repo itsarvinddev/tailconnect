@@ -2,6 +2,7 @@ package signaling
 
 import (
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -9,12 +10,17 @@ import (
 
 type vanishingAddrConn struct {
 	net.Conn
-	gone atomic.Bool
+	gone     atomic.Bool
+	observed chan struct{}
+	observe  sync.Once
 }
 
 func (c *vanishingAddrConn) RemoteAddr() net.Addr {
 	if c.gone.Load() {
 		return nil
+	}
+	if c.observed != nil {
+		c.observe.Do(func() { close(c.observed) })
 	}
 	return &net.TCPAddr{IP: net.IPv4(203, 0, 113, 7), Port: 40000}
 }
@@ -66,7 +72,7 @@ func (l *oneConnListener) Addr() net.Addr {
 func TestFunnelTURNSurvivesConnectionLosingRemoteAddr(t *testing.T) {
 	serverSide, clientSide := net.Pipe()
 	defer func() { _ = clientSide.Close() }()
-	conn := &vanishingAddrConn{Conn: serverSide}
+	conn := &vanishingAddrConn{Conn: serverSide, observed: make(chan struct{})}
 	ln := newOneConnListener(conn)
 
 	relay, err := startFunnelTURN(ln, "127.0.0.1", 10000, "turn", nil)
@@ -76,9 +82,9 @@ func TestFunnelTURNSurvivesConnectionLosingRemoteAddr(t *testing.T) {
 	defer func() { _ = relay.Close() }()
 
 	select {
-	case <-ln.accepted:
+	case <-conn.observed:
 	case <-time.After(5 * time.Second):
-		t.Fatal("relay never accepted the connection")
+		t.Fatal("relay never read the connection's address")
 	}
 	conn.gone.Store(true)
 	turnChannelDataPacket := []byte{0x40, 0x00, 0x00, 0x04, 0xde, 0xad, 0xbe, 0xef}

@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -277,10 +276,10 @@ const (
 )
 
 func DetectLinuxPackage(executable, appImage, appDir string, readFile func(string) ([]byte, error)) string {
-	if appImage != "" && appDir != "" && pathWithin(appDir, executable) {
+	if appImage != "" && path.IsAbs(appDir) && strings.HasPrefix(path.Clean(executable), path.Clean(appDir)+"/") {
 		return LinuxPackageAppImage
 	}
-	if filepath.Dir(executable) != "/usr/bin" {
+	if path.Dir(executable) != "/usr/bin" {
 		return ""
 	}
 	if marker, err := readFile(LinuxPackageMarker); err == nil && strings.TrimSpace(string(marker)) == LinuxPackageRPM {
