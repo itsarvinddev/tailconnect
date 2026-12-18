@@ -1,0 +1,29 @@
+---
+title: Code signing policy
+description: Who signs TailConnect releases, which certificates are used on each platform, and how a release is approved.
+---
+
+Every TailConnect release is built from the public source code by the [release workflow](https://github.com/itsarvinddev/tailconnect/blob/main/.github/workflows/release.yml) on GitHub-hosted runners. A maintainer approves each release before it is signed and published.
+
+## Certificates
+
+| Platform | Signature |
+| --- | --- |
+| Windows | Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). The project has applied to the programme. Until the application is approved, Windows packages are not Authenticode signed and SmartScreen may ask you to confirm the first launch. |
+| macOS | Signed with the Yuktiv Developer ID certificate and notarized by Apple. |
+| All platforms | `SHA256SUMS.txt` and `update-manifest.json` are signed with Yuktiv's OpenPGP release key, fingerprint `5A30 74A4 E880 12C1 48CE 9AC4 3608 19D7 9500 ADBC`. The built-in updater refuses a release whose manifest signature does not verify. |
+
+## Team roles
+
+- **Committers and reviewers:** [@itsarvinddev](https://github.com/itsarvinddev). Changes from anyone else arrive as pull requests and are reviewed before they are merged.
+- **Approvers:** [@itsarvinddev](https://github.com/itsarvinddev) approves every signing request.
+
+Team members use multi-factor authentication on GitHub and on the signing service.
+
+## Privacy policy
+
+TailConnect will not transfer any information to other networked systems unless you ask it to, with one exception that you can switch off: anonymous usage statistics and crash reports. [Privacy and usage reports](/docs/reference/privacy) lists what a report contains and how to turn reporting off. Sessions, files, clipboard contents and chat travel between the participants' computers and are not sent to a TailConnect server.
+
+## Reporting a problem
+
+If you believe a signed TailConnect file is harmful or was not built from this repository, report it through the [security policy](https://github.com/itsarvinddev/tailconnect/security/policy).

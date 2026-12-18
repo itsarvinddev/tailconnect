@@ -17,11 +17,17 @@ export function Footer({ page }: { page: 'home' | 'stats' }) {
         >
           Stats
         </a>
+        <a className="footer-guide" href="/docs/reference/code-signing-policy">
+          Code signing policy
+        </a>
         <RepoStats className="footer-guide" />
       </nav>
       <a className="back-top" href="#home">
         Back to top <ArrowUp size={17} />
       </a>
+      <p className="footer-note">
+        TailConnect is an independent open-source project. It is not affiliated with Tailscale Inc.
+      </p>
     </footer>
   );
 }

@@ -287,6 +287,10 @@ The [packaging guide](https://tailconnect.com/docs/developers/packaging) covers 
 
 Yuktiv's [OpenPGP release key](internal/releasesign/tailconnect-release.asc) has fingerprint `5A30 74A4 E880 12C1 48CE 9AC4 3608 19D7 9500 ADBC`.
 
+### Code signing policy
+
+Windows: free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). The project has applied to the programme; until it is approved, Windows packages are not Authenticode signed. macOS builds are Developer ID signed and notarized. The full [code signing policy](https://tailconnect.com/docs/reference/code-signing-policy) lists the team roles and the privacy policy.
+
 ## Privacy and Storage
 
 - **Usage statistics:** **Settings → People and privacy → Anonymous usage statistics** lets you inspect sample reports or turn reporting off. It defaults to on in tailnet mode and off in local development mode, and the installation hash rotates monthly. `DO_NOT_TRACK=1`, `TAILASSIST_NO_TELEMETRY=1` or `--no-telemetry` turns it off for the process. [Privacy and usage reports](https://tailconnect.com/docs/reference/privacy). The aggregate numbers are public and live at [tailconnect.com/stats](https://tailconnect.com/stats), served from `https://stats.tailconnect.com/public-stats.json`.

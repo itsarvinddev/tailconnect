@@ -245,6 +245,8 @@ function Downloads({
         <a href={releasePage(version)}>
           GitHub releases page <ArrowUpRight size={15} aria-hidden />
         </a>
+        {' · '}
+        <a href="/docs/reference/code-signing-policy">Code signing policy</a>
       </p>
     </>
   );

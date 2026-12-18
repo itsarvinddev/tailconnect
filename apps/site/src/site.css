@@ -440,6 +440,7 @@ tbody tr:last-child :nth-child(2) {
 }
 footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 20px;
@@ -447,6 +448,12 @@ footer {
 }
 footer .brand {
   font-size: 22px;
+}
+.footer-note {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
 }
 .footer-links {
   display: flex;
