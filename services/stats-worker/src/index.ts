@@ -60,6 +60,10 @@ export async function handleRequest(
     return handleAdminReport(request, env, now, url);
   }
 
+  if (request.method === 'POST' && url.pathname === '/v1/admin/sync') {
+    return handleAdminSync(request, env, now, opts.fetchImpl ?? fetch);
+  }
+
   if (request.method === 'GET' && url.pathname === '/public-stats.json') {
     return handlePublicStats(request, env, now, ctx);
   }
@@ -136,6 +140,23 @@ async function rejectUnlessAdmin(request: Request, env: WorkerEnv): Promise<Resp
     return jsonResponse({ error: 'unauthorized' }, 401);
   }
   return null;
+}
+
+async function handleAdminSync(
+  request: Request,
+  env: WorkerEnv,
+  now: Date,
+  fetchImpl: FetchLike,
+): Promise<Response> {
+  const rejected = await rejectUnlessAdmin(request, env);
+  if (rejected) return rejected;
+  try {
+    await syncGitHubStats(env, fetchImpl, now);
+    return jsonResponse({ ok: true }, 200, { 'Cache-Control': 'no-store' });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return jsonResponse({ ok: false, error: message }, 502, { 'Cache-Control': 'no-store' });
+  }
 }
 
 async function handleAdminReport(

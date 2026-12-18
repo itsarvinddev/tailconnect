@@ -744,3 +744,39 @@ describe('stats-worker POST /v1/event & GET /public-stats.json', () => {
     expect(stats.reliability.crash_free_installs_pct_30d).toBeNull();
   });
 });
+
+describe('POST /v1/admin/sync', () => {
+  test('runs the GitHub sync for the maintainer and reports failures', async () => {
+    const { db, sqlite } = createSQLiteD1();
+    const env: WorkerEnv = { DB: db, GITHUB_REPO: 'itsarvinddev/tailconnect', ADMIN_TOKEN };
+    const sync = (auth: string | null, fetchImpl: FetchLike) =>
+      handleRequest(
+        new Request('https://stats.tailconnect.com/v1/admin/sync', {
+          method: 'POST',
+          headers: auth ? { Authorization: auth } : {},
+        }),
+        env,
+        undefined,
+        { now: () => FIXED_NOW, fetchImpl },
+      );
+    const rateLimited: FetchLike = async () => new Response('limit', { status: 403 });
+    const ok: FetchLike = async (url) =>
+      String(url).includes('/releases')
+        ? new Response('[]', { status: 200 })
+        : new Response(JSON.stringify({ stargazers_count: 3, forks_count: 1 }), { status: 200 });
+
+    expect((await sync(null, ok)).status).toBe(401);
+    const failed = await sync(`Bearer ${ADMIN_TOKEN}`, rateLimited);
+    expect(failed.status).toBe(502);
+    expect(await failed.json()).toEqual({
+      ok: false,
+      error: 'GitHub repo fetch failed: HTTP 403',
+    });
+    const done = await sync(`Bearer ${ADMIN_TOKEN}`, ok);
+    expect(done.status).toBe(200);
+    expect(sqlite.query('SELECT stars, forks FROM github_snapshot').get()).toEqual({
+      stars: 3,
+      forks: 1,
+    });
+  });
+});
