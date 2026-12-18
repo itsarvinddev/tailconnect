@@ -12,7 +12,7 @@ func TestReleasePackageSet(t *testing.T) {
 	for _, tc := range []struct {
 		linux bool
 		count int
-	}{{true, 4}, {false, 10}} {
+	}{{true, 8}, {false, 18}} {
 		names := packageNames("v1.2.3", tc.linux)
 		if len(names) != tc.count {
 			t.Fatal(names)

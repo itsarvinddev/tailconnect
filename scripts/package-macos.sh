@@ -265,3 +265,16 @@ if [ "$(uname -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1; then
 fi
 mv -f "$ARCHIVE" "${OUT_DIR}/${ARCHIVE_BASE}.app.tar.gz"
 echo "==> Wrote ${OUT_DIR}/${ARCHIVE_BASE}.app.tar.gz"
+
+if [ "$(uname -s)" = "Darwin" ] && [ "$TEST_APP" != "1" ] && command -v ditto >/dev/null 2>&1; then
+  mkdir "$STAGE/zip"
+  ditto "$APP_DIR" "$STAGE/zip/TailConnect.app"
+  ditto -c -k --sequesterRsrc --keepParent "$STAGE/zip/TailConnect.app" "${OUT_DIR}/${ARCHIVE_BASE}.zip"
+  if [ "$MAC_NOTARIZE" = 1 ]; then
+    mkdir "$STAGE/zip-check"
+    ditto -x -k "${OUT_DIR}/${ARCHIVE_BASE}.zip" "$STAGE/zip-check"
+    codesign --verify --deep --strict "$STAGE/zip-check/TailConnect.app"
+    xcrun stapler validate "$STAGE/zip-check/TailConnect.app"
+  fi
+  echo "==> Wrote ${OUT_DIR}/${ARCHIVE_BASE}.zip"
+fi

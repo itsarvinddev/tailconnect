@@ -78,8 +78,8 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Install packaging tools (NSIS)
-        run: sudo apt-get update && sudo apt-get install -y nsis
+      - name: Install packaging tools (NSIS, squashfs-tools)
+        run: sudo apt-get update && sudo apt-get install -y nsis squashfs-tools
 
       - name: Verify tests & build embedded web UI
         run: |
@@ -91,7 +91,7 @@ jobs:
           bun run build:web
           go test -count=1 -race ./...
 
-      - name: Package Linux (.deb/.tar.gz) and Windows (.zip + Setup.exe with native DXGI helper + bundled ffmpeg.exe)
+      - name: Package Linux (.deb/.rpm/.AppImage/.tar.gz) and Windows (.zip + Setup.exe with native DXGI helper + bundled ffmpeg.exe)
         env:
           TAG: ${{ needs.resolve-tag.outputs.tag }}
           BUNDLE_FFMPEG: "1"
@@ -117,6 +117,8 @@ jobs:
               chown -R "$HOST_IDS" release-artifacts'
           tar -tzf "release-artifacts/tailconnect_${TAG}_linux_amd64.tar.gz" | grep '/tailassist-linux-capture$' >/dev/null
           ./scripts/package-linux.sh "$TAG" arm64 release-artifacts
+          ./scripts/package-linux-extras.sh "$TAG" amd64 release-artifacts
+          ./scripts/package-linux-extras.sh "$TAG" arm64 release-artifacts
           ./scripts/package-windows.sh "$TAG" amd64 release-artifacts
           WINDOWS_NATIVE_CAPTURE_BIN="" BUNDLE_FFMPEG=0 ./scripts/package-windows.sh "$TAG" arm64 release-artifacts
 
@@ -125,10 +127,14 @@ jobs:
           name: linux-windows-artifacts
           path: release-artifacts/*
 
-  build-macos-universal:
-    name: Build Universal 2 macOS Bundle (ScreenCaptureKit + VideoToolbox + AudioToolbox)
+  build-macos:
+    name: Build macOS ${{ matrix.arch == 'arm64' && 'Apple silicon' || 'Intel' }} Bundle (ScreenCaptureKit + VideoToolbox + AudioToolbox)
     needs: resolve-tag
     runs-on: macos-15
+    strategy:
+      fail-fast: true
+      matrix:
+        arch: [arm64, amd64]
     env:
       # A step condition cannot read secrets, so record here only whether the
       # signing certificate is configured; the secret values stay in the steps
@@ -169,9 +175,10 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
           rm -f "$CERT_PATH"
 
-      - name: Package macOS Universal 2 (require notarization when a certificate is configured)
+      - name: Package macOS ${{ matrix.arch }} (require notarization when a certificate is configured)
         env:
           TAG: ${{ needs.resolve-tag.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
           TAILCONNECT_REQUIRE_SIGNING: ${{ env.HAS_APPLE_CERT == 'true' && '1' || '0' }}
           APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -191,23 +198,23 @@ jobs:
           fi
           unset APPLE_API_KEY_P8_BASE64
           mkdir -p release-artifacts
-          ./scripts/package-macos.sh "$TAG" universal release-artifacts
-          if tar -tzf "release-artifacts/tailconnect_${TAG}_darwin_universal.app.tar.gz" | grep -q '/\._'; then
+          ./scripts/package-macos.sh "$TAG" "$ARCH" release-artifacts
+          if tar -tzf "release-artifacts/tailconnect_${TAG}_darwin_${ARCH}.app.tar.gz" | grep -q '/\._'; then
             echo "ERROR: AppleDouble ._* entries found in macOS archive" >&2
             exit 1
           fi
-          DMG_PATH="release-artifacts/tailconnect_${TAG}_darwin_universal.dmg"
-          DMG_SHA256="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
-          ./scripts/update-homebrew-cask.sh "$TAG" "$DMG_SHA256" "release-artifacts/tailconnect.rb"
+          for suffix in .dmg .zip .app.tar.gz; do
+            test -s "release-artifacts/tailconnect_${TAG}_darwin_${ARCH}${suffix}"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-artifacts
+          name: macos-${{ matrix.arch }}-artifacts
           path: release-artifacts/*
 
   publish-release:
     name: Publish GitHub release
-    needs: [resolve-tag, build-linux-windows, build-macos-universal]
+    needs: [resolve-tag, build-linux-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -222,7 +229,19 @@ jobs:
           set -euo pipefail
           mkdir -p release-artifacts
           cp downloaded/linux-windows-artifacts/* release-artifacts/
-          cp downloaded/macos-artifacts/* release-artifacts/
+          cp downloaded/macos-arm64-artifacts/* release-artifacts/
+          cp downloaded/macos-amd64-artifacts/* release-artifacts/
+          TAG="${{ needs.resolve-tag.outputs.tag }}"
+          for arch in amd64 arm64; do
+            for name in "linux_${arch}.deb" "linux_${arch}.rpm" "linux_${arch}.AppImage" "linux_${arch}.tar.gz" \
+              "windows_${arch}-setup.exe" "windows_${arch}.zip" "darwin_${arch}.dmg" "darwin_${arch}.zip" "darwin_${arch}.app.tar.gz"; do
+              test -s "release-artifacts/tailconnect_${TAG}_${name}" || { echo "Missing tailconnect_${TAG}_${name}" >&2; exit 1; }
+            done
+          done
+          ./scripts/update-homebrew-cask.sh "$TAG" \
+            "$(sha256sum "release-artifacts/tailconnect_${TAG}_darwin_arm64.dmg" | awk '{print $1}')" \
+            "$(sha256sum "release-artifacts/tailconnect_${TAG}_darwin_amd64.dmg" | awk '{print $1}')" \
+            release-artifacts/tailconnect.rb
           (cd release-artifacts && sha256sum tailconnect_* > BUILD-SHA256SUMS.txt)
           cat release-artifacts/BUILD-SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
 

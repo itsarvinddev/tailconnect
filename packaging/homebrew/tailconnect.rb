@@ -1,8 +1,11 @@
 cask "tailconnect" do
-  version "0.1.0"
-  sha256 :no_check
+  arch arm: "arm64", intel: "amd64"
 
-  url "https://github.com/itsarvinddev/tailconnect/releases/download/v#{version}/tailconnect_v#{version}_darwin_universal.dmg"
+  version "0.1.0"
+  sha256 arm:   :no_check,
+         intel: :no_check
+
+  url "https://github.com/itsarvinddev/tailconnect/releases/download/v#{version}/tailconnect_v#{version}_darwin_#{arch}.dmg"
   name "TailConnect"
   desc "Private, zero-config remote desktop and support over Tailscale"
   homepage "https://github.com/itsarvinddev/tailconnect"

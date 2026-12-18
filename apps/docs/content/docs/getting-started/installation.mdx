@@ -13,11 +13,16 @@ For remote access between two of your computers, install the app on both. Choose
 
 | Computer | Installer | Alternative |
 | --- | --- | --- |
-| Apple silicon or Intel Mac, macOS 13 or later | `darwin_universal.dmg` | `darwin_universal.app.tar.gz` for updates |
+| Mac with Apple silicon, macOS 13 or later | `darwin_arm64.dmg` | `darwin_arm64.zip` |
+| Mac with an Intel processor, macOS 13 or later | `darwin_amd64.dmg` | `darwin_amd64.zip` |
 | Windows on Intel or AMD | `windows_amd64-setup.exe` | `windows_amd64.zip` |
 | Windows on Arm | `windows_arm64-setup.exe` | `windows_arm64.zip` |
-| Debian or Ubuntu on Intel or AMD | `linux_amd64.deb` | `linux_amd64.tar.gz` |
-| Debian or Ubuntu on 64-bit Arm | `linux_arm64.deb` | `linux_arm64.tar.gz` |
+| Debian or Ubuntu on Intel or AMD | `linux_amd64.deb` | `linux_amd64.AppImage` or `linux_amd64.tar.gz` |
+| Debian or Ubuntu on 64-bit Arm | `linux_arm64.deb` | `linux_arm64.AppImage` or `linux_arm64.tar.gz` |
+| Fedora, RHEL or openSUSE on Intel or AMD | `linux_amd64.rpm` | `linux_amd64.AppImage` or `linux_amd64.tar.gz` |
+| Fedora, RHEL or openSUSE on 64-bit Arm | `linux_arm64.rpm` | `linux_arm64.AppImage` or `linux_arm64.tar.gz` |
+
+To check which Mac you have, open the Apple menu and choose **About This Mac**. **Chip** means Apple silicon; **Processor** means Intel. The `darwin_*.app.tar.gz` files are used by in-app updates.
 
 Look for these endings in the filename. Release files start with `tailconnect_`. Earlier previews used `tailassist_`. TailConnect was previously called TailAssist, so some folders and the executable names still use `tailassist`.
 
@@ -25,7 +30,7 @@ For a signed release, [verify the signature and package hash](/docs/developers/p
 
 ## macOS
 
-1. Open the disk image and drag **TailConnect** into **Applications**.
+1. Open the disk image and drag **TailConnect** into **Applications**. With the ZIP, double-click it and move **TailConnect** into **Applications**.
 2. Eject the disk image. Open TailConnect from Applications.
 3. To share this Mac's screen, open **Settings → This computer** and follow the Screen Recording prompt. To accept keyboard and mouse control, check Accessibility as well.
 4. If macOS asks you to reopen the app, do so and return to **This computer** for a fresh check.
@@ -40,7 +45,9 @@ For the portable ZIP, extract the whole folder and run `tailassist-desktop.exe`.
 
 ## Linux
 
-Open the DEB in your package manager and install the recommended media packages. Launch **TailConnect** from the applications menu in your graphical session.
+Open the DEB or RPM in your package manager and install the recommended media packages. Launch **TailConnect** from the applications menu in your graphical session.
+
+For the AppImage, make it executable with `chmod +x` and run it. It needs FUSE, which most desktop distributions include. Run it with `agent` as the first argument to start the headless agent instead. An AppImage cannot install itself in place, so download the new AppImage when an update is available.
 
 For the portable archive, extract it to a folder you can keep and run `./tailassist-desktop` from that folder. The archive includes desktop integration files, but extracting it alone does not register a launcher.
 

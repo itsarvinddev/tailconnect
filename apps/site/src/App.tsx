@@ -1,8 +1,8 @@
 import {
   AppWindow,
+  ArrowDown,
   ArrowUp,
   ArrowUpRight,
-  ChevronDown,
   Download,
   Laptop,
   MousePointer2,
@@ -10,16 +10,19 @@ import {
   TerminalSquare,
   Video,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Comparison } from './Comparison';
 import {
-  archives,
+  detectVisitor,
   filename,
   platforms,
+  type Recommendation,
+  recommend,
   releaseAsset,
   releasePage,
   releasesUrl,
   sourceArchive,
+  type Visitor,
 } from './downloads';
 import { Features, Questions } from './Features';
 import { Brand, type Computer, Header, Hero } from './Hero';
@@ -90,6 +93,65 @@ function Demo({ computer }: { computer: Computer }) {
   );
 }
 
+function QuickDownload({ href }: { href: (suffix: string) => string }) {
+  const [visitor, setVisitor] = useState<Visitor | null>(null);
+  const [started, setStarted] = useState<Recommendation | null>(null);
+  useEffect(() => {
+    let active = true;
+    detectVisitor().then(
+      (found) => active && setVisitor(found),
+      () => active && setVisitor({ os: 'unknown', arch: 'amd64', archKnown: false }),
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+  const pick = visitor && recommend(visitor);
+  if (!pick) {
+    return (
+      <div className="quick">
+        <a className="action quick-main" href="#all-downloads">
+          Choose your download <ArrowDown size={20} aria-hidden />
+        </a>
+        <p className="quick-note">
+          {visitor?.os === 'mobile'
+            ? 'TailConnect runs on macOS, Windows and Linux. Open this page on your computer to install it. Guests can join a meeting from this browser.'
+            : 'Installers for macOS, Windows and Linux.'}
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="quick">
+      <a
+        className="action quick-main"
+        href={href(pick.suffix)}
+        onClick={() => setStarted(pick)}
+        aria-label={`Download TailConnect for ${pick.platform}, ${pick.build}`}
+      >
+        <Download size={22} aria-hidden />
+        Download for {pick.platform}
+        <small>{pick.build}</small>
+      </a>
+      <p className="quick-note" aria-live="polite">
+        {started ? (
+          <>
+            Your download is starting from GitHub. <a href={href(started.suffix)}>Try again</a> if
+            it did not begin.
+          </>
+        ) : (
+          pick.alternatives.map(({ prompt, label, suffix }, index) => (
+            <span key={suffix}>
+              {index > 0 && ' · '}
+              {prompt} <a href={href(suffix)}>{label}</a>
+            </span>
+          ))
+        )}
+      </p>
+    </div>
+  );
+}
+
 function Downloads({
   version,
   sourceUrl,
@@ -122,55 +184,56 @@ function Downloads({
         <br />
         Install on your computer. Guests can join from a browser.
       </p>
-      <div className="downloads">
-        {platforms.map(({ name, details, files }) => {
-          const Icon = name === 'macOS' ? Laptop : name === 'Windows' ? AppWindow : TerminalSquare;
+      <QuickDownload href={href} />
+      <div className="downloads" id="all-downloads">
+        {platforms.map(({ os, name, details, installers, others }) => {
+          const Icon = os === 'macos' ? Laptop : os === 'windows' ? AppWindow : TerminalSquare;
           return (
-            <section key={name} aria-label={name}>
+            <section key={os} aria-label={name}>
               <h3>
                 <Icon size={26} aria-hidden />
                 {name}
               </h3>
               <span>{details}</span>
-              {files.map(([suffix, arch, format]) => (
+              {installers.map(({ suffix, label, format }) => (
                 <a
                   key={suffix}
                   className="action"
                   href={href(suffix)}
-                  aria-label={`Download TailConnect for ${name}, ${arch} ${format}`}
+                  aria-label={`Download TailConnect for ${name}, ${label} ${format}`}
                 >
                   <Download size={18} aria-hidden />
-                  {arch}
+                  {label}
                   <small>{format}</small>
                 </a>
               ))}
+              <ul className="other-formats" aria-label={`Other ${name} downloads`}>
+                {others.map(([suffix, label]) => (
+                  <li key={suffix}>
+                    <a href={href(suffix)}>{label}</a>
+                  </li>
+                ))}
+              </ul>
             </section>
           );
         })}
       </div>
-      <details className="portable">
-        <summary>
-          Portable versions and checksums <ChevronDown className="chevron" aria-hidden size={18} />
-        </summary>
-        <div>
-          {archives.map(([suffix, label]) => (
-            <a key={suffix} href={href(suffix)}>
-              {label} {suffix.endsWith('.zip') ? '(ZIP)' : '(tar.gz)'}
-            </a>
-          ))}
-          {signedChecksums ? (
-            <>
-              <a href={releaseAsset(version, 'SHA256SUMS.txt')}>SHA-256 checksums</a>
-              <a href={releaseAsset(version, 'SHA256SUMS.txt.asc')}>Checksum signature</a>
-              <a href={releaseAsset(version, 'tailconnect-release.asc')}>
-                Yuktiv OpenPGP public key
-              </a>
-            </>
-          ) : (
-            <a href={releasePage(version)}>All files and checksums</a>
-          )}
-        </div>
-      </details>
+      <p className="all-builds">
+        {signedChecksums && (
+          <>
+            <a href={releaseAsset(version, 'SHA256SUMS.txt')}>SHA-256 checksums</a>
+            {' · '}
+            <a href={releaseAsset(version, 'SHA256SUMS.txt.asc')}>Checksum signature</a>
+            {' · '}
+            <a href={releaseAsset(version, 'tailconnect-release.asc')}>Yuktiv OpenPGP public key</a>
+            <br />
+          </>
+        )}
+        All builds{signedChecksums ? '' : ' and checksums'} are on the{' '}
+        <a href={releasePage(version)}>
+          GitHub releases page <ArrowUpRight size={15} aria-hidden />
+        </a>
+      </p>
     </>
   );
 }

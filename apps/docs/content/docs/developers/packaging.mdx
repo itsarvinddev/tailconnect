@@ -30,18 +30,20 @@ The packaging scripts accept a version, architecture and optional output directo
 | Target | Architectures accepted by the script | Output |
 | --- | --- | --- |
 | `scripts/package-linux.sh` | `amd64`, `arm64` | Portable tarball and optional Debian package |
+| `scripts/package-linux-extras.sh` | `amd64`, `arm64` | RPM (nfpm) and AppImage, built from the portable tarball; needs Go, `curl` and `mksquashfs` |
 | `scripts/package-windows.sh` | `amd64`, `arm64` | Portable ZIP and an installer when NSIS provides `makensis` |
-| `scripts/package-macos.sh` | `arm64`, `amd64`, `universal` | App archive and a disk image on macOS with `hdiutil` |
+| `scripts/package-macos.sh` | `arm64`, `amd64`, `universal` | App update archive, plus a disk image and ZIP on macOS |
 
 For one default-architecture package build, use `make package-linux VERSION=0.0.1-test.1`, `make package-windows VERSION=0.0.1-test.1` or `make package-macos VERSION=0.0.1-test.1`. The Linux and Windows targets choose AMD64. The Mac target chooses ARM64.
 
 ### macOS
 
-Build the Universal 2 app on a Mac with the Swift toolchain and `lipo`. The script combines Apple silicon and Intel executables. The disk image presents `TailConnect.app`. The updater archive keeps the historical `TailAssist.app` directory name.
+Releases ship a separate app for Apple silicon (`arm64`) and Intel (`amd64`). Build either on a Mac with the Swift toolchain; an Apple silicon Mac can cross-compile the Intel app. `universal` still combines both with `lipo` for local testing. The disk image and ZIP present `TailConnect.app`. The updater archive keeps the historical `TailAssist.app` directory name.
 
 ```bash
 bun run build:web
-bash scripts/package-macos.sh 0.0.1-test.1 universal dist/0.0.1-test.1
+bash scripts/package-macos.sh 0.0.1-test.1 arm64 dist/0.0.1-test.1
+bash scripts/package-macos.sh 0.0.1-test.1 amd64 dist/0.0.1-test.1
 ```
 
 Check the installed bundle on a test Mac before handing it off.
@@ -51,7 +53,7 @@ codesign --verify --deep --strict /Applications/TailConnect.app
 lipo -archs /Applications/TailConnect.app/Contents/MacOS/TailAssist
 ```
 
-A Universal 2 executable includes `arm64` and `x86_64`. Local signature validation checks bundle integrity. Public distribution also requires independent checks of the signing identity and notarization status.
+`lipo -archs` prints `arm64` for the Apple silicon app and `x86_64` for the Intel app. Local signature validation checks bundle integrity. Public distribution also requires independent checks of the signing identity and notarization status.
 
 ### Windows
 
@@ -115,7 +117,7 @@ The standalone signaling and statistics workers use [AGPL version 3 only](https:
 
 The website does not host installers. They are published on [GitHub Releases](https://github.com/itsarvinddev/tailconnect/releases). Without further settings, the site's download buttons open the releases page.
 
-To show direct download buttons, set `TAILASSIST_DOWNLOAD_VERSION` to a published release tag such as `v0.2.21`. The buttons link the ten release files for that tag, including the Universal Mac disk image and archive, and two formats for each Linux and Windows architecture. Publish the release with all ten files before building the site, then open each link once.
+To show direct download buttons, set `TAILASSIST_DOWNLOAD_VERSION` to a published release tag such as `v0.2.22`. The main button detects the visitor's system and processor and downloads the matching installer. The full list links each installer and portable file for that tag: DMG and ZIP for Apple silicon and Intel Macs, the setup EXE and ZIP for each Windows processor, and DEB, RPM, AppImage and tarball for each Linux processor. Publish a release made by the current release workflow before building the site, then open each link once.
 
 Set `TAILASSIST_SIGNED_CHECKSUMS=true` after the release carries `SHA256SUMS.txt`, `SHA256SUMS.txt.asc` and `tailconnect-release.asc`. The site then links those files. Otherwise it links the release page for checksums.
 

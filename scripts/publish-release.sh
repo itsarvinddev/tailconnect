@@ -62,8 +62,10 @@ else
 fi
 (cd "$ROOT_DIR" && go run ./apps/release-sign -dir "$OUT" -version "$VERSION" -verify)
 
-DMG_SHA="$(awk -v f="tailconnect_${VERSION}_darwin_universal.dmg" '$2 == f || $2 == "*"f {print $1}' "$OUT/SHA256SUMS.txt")"
-"$ROOT_DIR/scripts/update-homebrew-cask.sh" "$VERSION" "$DMG_SHA" "$OUT/tailconnect.rb"
+dmg_sha() {
+  awk -v f="tailconnect_${VERSION}_darwin_$1.dmg" '$2 == f || $2 == "*"f {print $1}' "$OUT/SHA256SUMS.txt"
+}
+"$ROOT_DIR/scripts/update-homebrew-cask.sh" "$VERSION" "$(dmg_sha arm64)" "$(dmg_sha amd64)" "$OUT/tailconnect.rb"
 
 echo "==> Publishing $VERSION to $FEED_REPO"
 NOTES="TailConnect ${VERSION}. Installed apps update from Settings, then Updates. To check a download by hand, see SHA256SUMS.txt, its signature SHA256SUMS.txt.asc and the public key tailconnect-release.asc."

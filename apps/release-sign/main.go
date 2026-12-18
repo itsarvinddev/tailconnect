@@ -28,7 +28,7 @@ const (
 func main() {
 	dir := flag.String("dir", "", "directory containing the final reviewed builds")
 	version := flag.String("version", "", "version, with the exact v prefix used in filenames")
-	linux := flag.Bool("linux-only", false, "process just the four Linux artifacts")
+	linux := flag.Bool("linux-only", false, "process just the eight Linux artifacts")
 	native := flag.Bool("native-verified", false, "confirm that Windows and macOS signing and notarization were independently verified")
 	unsignedNative := flag.Bool("unsigned-native", false, "sign a preview whose Windows or macOS packages lack Authenticode or Developer ID; only the OpenPGP manifest authenticates them")
 	verify := flag.Bool("verify", false, "verify existing signatures and every package without invoking GnuPG")
@@ -65,13 +65,15 @@ func packageNames(version string, linuxOnly bool) []string {
 	prefix := "tailconnect_" + version + "_"
 	var names []string
 	for _, arch := range []string{"amd64", "arm64"} {
-		names = append(names, prefix+"linux_"+arch+".deb", prefix+"linux_"+arch+".tar.gz")
+		for _, suffix := range []string{".deb", ".rpm", ".AppImage", ".tar.gz"} {
+			names = append(names, prefix+"linux_"+arch+suffix)
+		}
 		if !linuxOnly {
 			names = append(names, prefix+"windows_"+arch+".zip", prefix+"windows_"+arch+"-setup.exe")
+			for _, suffix := range []string{".app.tar.gz", ".dmg", ".zip"} {
+				names = append(names, prefix+"darwin_"+arch+suffix)
+			}
 		}
-	}
-	if !linuxOnly {
-		names = append(names, prefix+"darwin_universal.app.tar.gz", prefix+"darwin_universal.dmg")
 	}
 	sort.Strings(names)
 	return names

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -60,6 +61,7 @@ type Config struct {
 	CacheTTL          time.Duration
 	GOOS              string
 	GOARCH            string
+	LinuxPackage      string
 	MaxArtifactBytes  int64
 	DownloadTimeout   time.Duration
 }
@@ -73,6 +75,7 @@ type Checker struct {
 	cacheTTL          time.Duration
 	goos              string
 	goarch            string
+	linuxPackage      string
 	maxArtifactBytes  int64
 	downloadTimeout   time.Duration
 	downloadSlot      chan struct{}
@@ -106,6 +109,11 @@ func NewChecker(cfg Config) *Checker {
 	if cfg.GOARCH == "" {
 		cfg.GOARCH = runtime.GOARCH
 	}
+	if cfg.GOOS == "linux" && cfg.LinuxPackage == "" {
+		if executable, err := os.Executable(); err == nil {
+			cfg.LinuxPackage = DetectLinuxPackage(executable, os.Getenv("APPIMAGE"), os.Getenv("APPDIR"), os.ReadFile)
+		}
+	}
 	if cfg.MaxArtifactBytes <= 0 || cfg.MaxArtifactBytes > maxArtifactBytes {
 		cfg.MaxArtifactBytes = maxArtifactBytes
 	}
@@ -122,6 +130,7 @@ func NewChecker(cfg Config) *Checker {
 		cacheTTL:          cfg.CacheTTL,
 		goos:              cfg.GOOS,
 		goarch:            cfg.GOARCH,
+		linuxPackage:      cfg.LinuxPackage,
 		maxArtifactBytes:  cfg.MaxArtifactBytes,
 		downloadTimeout:   cfg.DownloadTimeout,
 		downloadSlot:      make(chan struct{}, 1),
@@ -205,7 +214,7 @@ func (c *Checker) fetchArtifact(ctx context.Context, now time.Time, portable boo
 			}
 		}
 	}
-	if artName, sha := SelectArtifact(artifacts, c.goos, c.goarch); artName != "" {
+	if artName, sha := SelectPackageArtifact(artifacts, c.goos, c.goarch, c.linuxPackage); artName != "" {
 		res.ArtifactName = artName
 		res.ArtifactSHA256 = sha
 		res.DownloadURL = deriveDownloadURL(c.manifestURL, artName)
@@ -260,11 +269,42 @@ func ParseManifest(raw []byte) (Manifest, error) {
 	return m, nil
 }
 
+const (
+	LinuxPackageDeb      = "deb"
+	LinuxPackageRPM      = "rpm"
+	LinuxPackageAppImage = "AppImage"
+	LinuxPackageMarker   = "/usr/lib/tailassist/package-format"
+)
+
+func DetectLinuxPackage(executable, appImage, appDir string, readFile func(string) ([]byte, error)) string {
+	if appImage != "" && appDir != "" && pathWithin(appDir, executable) {
+		return LinuxPackageAppImage
+	}
+	if filepath.Dir(executable) != "/usr/bin" {
+		return ""
+	}
+	if marker, err := readFile(LinuxPackageMarker); err == nil && strings.TrimSpace(string(marker)) == LinuxPackageRPM {
+		return LinuxPackageRPM
+	}
+	return LinuxPackageDeb
+}
+
 func SelectArtifact(artifacts map[string]ArtifactInfo, goos, goarch string) (name, sha256 string) {
+	return SelectPackageArtifact(artifacts, goos, goarch, "")
+}
+
+func SelectPackageArtifact(artifacts map[string]ArtifactInfo, goos, goarch, linuxPackage string) (name, sha256 string) {
 	var suffixes []string
 	switch goos {
 	case "linux":
-		suffixes = []string{".deb", ".tar.gz"}
+		switch linuxPackage {
+		case LinuxPackageRPM:
+			suffixes = []string{".rpm", ".tar.gz"}
+		case LinuxPackageAppImage:
+			suffixes = []string{".AppImage", ".tar.gz"}
+		default:
+			suffixes = []string{".deb", ".tar.gz"}
+		}
 	case "darwin":
 		suffixes = []string{".dmg", ".app.tar.gz", ".tar.gz"}
 	case "windows":

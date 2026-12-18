@@ -171,3 +171,44 @@ func TestSemanticVersionNumericPrereleaseOrdering(t *testing.T) {
 		t.Fatal("large major version overflowed")
 	}
 }
+
+func TestLinuxUpdateOffersTheInstalledPackageFormat(t *testing.T) {
+	markers := map[string]string{}
+	read := func(name string) ([]byte, error) {
+		if v, ok := markers[name]; ok {
+			return []byte(v), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	for _, tc := range []struct {
+		executable, appImage, appDir, marker, want string
+	}{
+		{"/usr/bin/tailassist-desktop", "", "", "", LinuxPackageDeb},
+		{"/usr/bin/tailassist-desktop", "", "", "rpm\n", LinuxPackageRPM},
+		{"/tmp/.mount_TailCoX/usr/bin/tailassist-desktop", "/home/u/TailConnect.AppImage", "/tmp/.mount_TailCoX", "", LinuxPackageAppImage},
+		{"/home/u/tailconnect/tailassist-desktop", "/home/u/Other.AppImage", "/tmp/.mount_Other", "", ""},
+		{"/home/u/tailconnect/tailassist-desktop", "", "", "rpm", ""},
+	} {
+		clear(markers)
+		if tc.marker != "" {
+			markers[LinuxPackageMarker] = tc.marker
+		}
+		if got := DetectLinuxPackage(tc.executable, tc.appImage, tc.appDir, read); got != tc.want {
+			t.Fatalf("DetectLinuxPackage(%q) = %q, want %q", tc.executable, got, tc.want)
+		}
+	}
+
+	artifacts := map[string]ArtifactInfo{}
+	for _, suffix := range []string{".deb", ".rpm", ".AppImage", ".tar.gz"} {
+		artifacts["tailconnect_v2_linux_arm64"+suffix] = ArtifactInfo{SHA256: suffix}
+	}
+	for pkg, want := range map[string]string{"": ".deb", LinuxPackageDeb: ".deb", LinuxPackageRPM: ".rpm", LinuxPackageAppImage: ".AppImage"} {
+		if _, got := SelectPackageArtifact(artifacts, "linux", "arm64", pkg); got != want {
+			t.Fatalf("package %q selected %q, want %q", pkg, got, want)
+		}
+	}
+	delete(artifacts, "tailconnect_v2_linux_arm64.rpm")
+	if _, got := SelectPackageArtifact(artifacts, "linux", "arm64", LinuxPackageRPM); got != ".tar.gz" {
+		t.Fatalf("RPM install without an RPM artifact selected %q", got)
+	}
+}
