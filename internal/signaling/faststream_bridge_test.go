@@ -69,6 +69,23 @@ func (s *syncTAWFSink) Bytes() []byte {
 	return append([]byte(nil), s.buf.Bytes()...)
 }
 
+func (s *syncTAWFSink) waitFor(size int, timeout time.Duration) bool {
+	deadline := time.After(timeout)
+	for {
+		s.mu.Lock()
+		have := s.buf.Len()
+		s.mu.Unlock()
+		if have >= size {
+			return true
+		}
+		select {
+		case <-s.ch:
+		case <-deadline:
+			return false
+		}
+	}
+}
+
 func TestFastStreamSignalingHandshakeInputGuardAndRevocation(t *testing.T) {
 	inj := &spyFastStreamInjector{gotCh: make(chan protocol.InputEvent, 8)}
 	guard := input.NewPermissionGuard()
@@ -173,9 +190,7 @@ func TestFastStreamSignalingHandshakeInputGuardAndRevocation(t *testing.T) {
 	}
 	srv.FastStreamHub().BroadcastVideoFrame(created.Room.ID, "h265_hdr", wantFrame, true, true, 900*time.Microsecond)
 
-	select {
-	case <-sink.ch:
-	case <-time.After(5 * time.Second):
+	if !sink.waitFor(16+len(wantFrame), 5*time.Second) {
 		t.Fatal("timed out waiting for TAWF frame via FastStream signaling bridge")
 	}
 	raw := sink.Bytes()
@@ -355,9 +370,7 @@ func TestFastStreamTailcatDirectUDPSignalingEndToEnd(t *testing.T) {
 	}
 	srv.FastStreamHub().BroadcastVideoFrame(created.Room.ID, "av1", wantFrame, true, false, 700*time.Microsecond)
 
-	select {
-	case <-sink.ch:
-	case <-time.After(10 * time.Second):
+	if !sink.waitFor(16+len(wantFrame), 10*time.Second) {
 		t.Fatal("timed out waiting for AV1 TAWF frame over Tailcat Direct UDP")
 	}
 	raw := sink.Bytes()
