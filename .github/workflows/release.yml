@@ -261,6 +261,6 @@ jobs:
             gh release create "$TAG" release-artifacts/* \
               --draft \
               --generate-notes \
-              --notes "Private build candidates. Complete platform signing and follow docs/release-signing.md before publication." \
+              --notes "Private build candidates. Complete platform signing before publication." \
               --title "TailConnect ${TAG} (pending signing)"
           fi

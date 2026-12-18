@@ -27,7 +27,7 @@ Open [the local guide](http://127.0.0.1:3001/docs). The product website runs sep
 | Search experience                              | [search dialog](components/search.tsx) and [static index](app/api/search/route.ts)                                  |
 | Site assembly and serving                      | [assembly script](../../scripts/assemble-site.mjs) and [Nginx configuration](../site/nginx.conf)                    |
 
-The page tree, local search, [sitemap](https://tailconnect.com/sitemap.xml), [LLM index](https://tailconnect.com/llms.txt), [full manual](https://tailconnect.com/llms-full.txt), section bundles and individual Markdown files all use the same guide collection. Treat every file in that collection as public. Keep internal records and test reports in the repository's [engineering notes](../../docs/README.md).
+The page tree, local search, [sitemap](https://tailconnect.com/sitemap.xml), [LLM index](https://tailconnect.com/llms.txt), [full manual](https://tailconnect.com/llms-full.txt), section bundles and individual Markdown files all use the same guide collection. Treat every file in that collection as public. Keep internal records and test reports out of this collection and out of the public repository.
 
 Read the [writing guide](content/docs/developers/documentation.mdx) before adding a page. For framework conventions see [Fumadocs for Next.js](https://www.fumadocs.dev/docs/next) and its [LLMs integration](https://www.fumadocs.dev/docs/next/integrations/llms).
 

@@ -73,7 +73,7 @@ Check that the new guide appears in navigation, search and the [Markdown index](
 
 - Keep the core Go applications buildable with `CGO_ENABLED=0` for Linux AMD64, macOS ARM64 and Windows AMD64. Native helpers and the race detector have separate toolchain requirements.
 - Keep public browser routes within `Server.GuestHandler()`. Preserve input permission checks, explicit approval where required, filename validation and file integrity checks. Cover refusals and cancellation as well as success.
-- Preserve closed-schema validation and opt-out tests for usage reports. Exclude addresses, hostnames, account names, credentials, invitations, filenames and clipboard contents. Review the [report specification](docs/telemetry.md) for changes to the collector.
+- Preserve closed-schema validation and opt-out tests for usage reports. Exclude addresses, hostnames, account names, credentials, invitations, filenames and clipboard contents. Review [privacy and usage reports](https://tailconnect.com/docs/reference/privacy) and the [collector source](services/stats-worker) for changes to the collector.
 - Keep compatibility with installed profiles and update packages. Check migration behavior before renaming any `tailassist` identifiers.
 
 ## Contribution licenses

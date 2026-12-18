@@ -29,6 +29,6 @@ Please include:
 
 ## Security Design References
 
-- [Security Threat Model & Audit Summary](docs/security-threat-model.md)
-- [Privacy-First Telemetry Specification](docs/telemetry.md)
-- [Wire Protocol Specification](docs/protocol.md)
+- [Architecture](https://tailconnect.com/docs/developers/architecture)
+- [Privacy and usage reports](https://tailconnect.com/docs/reference/privacy) and the [statistics collector source](services/stats-worker)
+- [Protocol](https://tailconnect.com/docs/developers/protocol)

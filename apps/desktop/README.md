@@ -10,7 +10,7 @@
 | Windows  | The [WebView2 host](webview_windows.go) and [window frame](window_frame_windows.go) open separate dashboard and session windows where supported.                                |
 | Linux    | [Browser launch](open_browser.go) and the [session launcher](viewer_window_other.go) use an installed browser. App-window and focus behavior depend on the browser and desktop. |
 
-[main.go](main.go) is the default entry point. The optional [Wails entry point](wails_app.go) selects the same runner with a different shell name. See the [architecture notes](../../docs/architecture.md) for platform interactions and the [package guide](https://tailconnect.com/docs/developers/packaging) for release builds.
+[main.go](main.go) is the default entry point. The optional [Wails entry point](wails_app.go) selects the same runner with a different shell name. See the [architecture notes](https://tailconnect.com/docs/developers/architecture) for platform interactions and the [package guide](https://tailconnect.com/docs/developers/packaging) for release builds.
 
 ## Making a change
 

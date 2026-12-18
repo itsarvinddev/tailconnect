@@ -95,7 +95,7 @@ run setup against the native app's running host; standalone headless agents repo
 that the native app must be opened for Service Management approval. Keep them
 disabled unless the owner wants those capabilities. Report actual readiness and
 approval hints; do not describe compilation as native runtime validation.
-See [Mac helper details](docs/macos-remote-unlock.md) and
+See [Mac installation and permissions](https://tailconnect.com/docs/getting-started/installation) and
 [Windows service details](apps/windows-service/README.md).
 
 ## 5. Troubleshooting

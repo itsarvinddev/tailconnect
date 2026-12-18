@@ -283,7 +283,7 @@ Keep portable builds together. The packaged command-line agent (`slim_agent`) ha
 
 ## Release Signing
 
-The [release signing guide](docs/release-signing.md) covers Linux package verification, Apple notarization and Windows Authenticode. The updater requires a detached signature for `update-manifest.json`, including on custom feeds. Sign the final packages after platform signing. Development builds and draft releases are for testing only.
+The [packaging guide](https://tailconnect.com/docs/developers/packaging) covers release builds, Linux package verification and signature checks. The updater requires a detached signature for `update-manifest.json`, including on custom feeds. Sign the final packages after platform signing. Development builds and draft releases are for testing only.
 
 Yuktiv's [OpenPGP release key](internal/releasesign/tailconnect-release.asc) has fingerprint `5A30 74A4 E880 12C1 48CE 9AC4 3608 19D7 9500 ADBC`.
 
@@ -292,21 +292,11 @@ Yuktiv's [OpenPGP release key](internal/releasesign/tailconnect-release.asc) has
 - **Usage statistics:** **Settings → People and privacy → Anonymous usage statistics** lets you inspect sample reports or turn reporting off. It defaults to on in tailnet mode and off in local development mode, and the installation hash rotates monthly. `DO_NOT_TRACK=1`, `TAILASSIST_NO_TELEMETRY=1` or `--no-telemetry` turns it off for the process. [Privacy and usage reports](https://tailconnect.com/docs/reference/privacy)
 - **File staging:** The host reserves a file's full declared size when an upload starts. The defaults allow 4 GiB per file, 16 GiB across staged payloads and 8,192 records. Idle transfers expire after one hour and completed temporary copies after 24 hours. Files saved to user folders are never cleaned up. [Local storage and retention](https://tailconnect.com/docs/reference/storage)
 
-## Measurements and Validation
-
-Each report records its build, device pair and test conditions; read the results in that context. Earlier reports use the TailAssist name. A report does not establish performance or release readiness for a later package.
-
-- [Feature audit and release checks](docs/feature-audit-2026-12-11.md) · [Hardware measurements](docs/benchmarks/2026-12-11/report.md) · [Critical paths](docs/benchmarks/2026-12-13/report.md)
-- [Viewer queues and transfer load](docs/benchmarks/2026-12-13/scaling.md) · [Recovery and browser saves](docs/benchmarks/2026-12-13/recovery.md) · [Video memory and pacing](docs/benchmarks/2026-12-13/memory.md) · [Two-hour soak](docs/benchmarks/2026-12-13/endurance.md)
-- [Device retest](docs/benchmarks/2026-12-13/device-retest.md) · [Native capture and audio](docs/benchmarks/2026-12-13/native-capture.md) · [Installed 0.2.4 apps](docs/benchmarks/2026-12-13/installed-024.md) · [Server and Mac validation](docs/benchmarks/2026-12-13/server-and-mac.md)
-- Mac retests for [0.2.5](docs/benchmarks/2026-12-13/mac-025.md), [0.2.6](docs/benchmarks/2026-12-13/mac-026.md) and [0.2.9](docs/benchmarks/2026-12-13/mac-029.md) · Build notes for [0.2.10–0.2.11](docs/benchmarks/2026-12-14/release-0211.md), [0.2.12](docs/benchmarks/2026-12-14/release-0212.md) and [0.2.13](docs/benchmarks/2026-12-14/release-0213.md)
-- Platform notes: [closed-display recovery](docs/mac-closed-display.md), [Mac locked sessions](docs/mac-locked-session.md), [native Mac support](docs/macos-remote-unlock.md), [Apple Screen Sharing compatibility](docs/mac-remote-unlock.md) and [Linux and Windows session limits](docs/linux-windows-remote-unlock.md)
-
 ---
 
 ## Conventions
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. It covers checkout setup, which checks to run, engineering requirements and [contribution licenses](CONTRIBUTING.md#contribution-licenses). Design references live in the [application architecture](https://tailconnect.com/docs/developers/architecture), [engineering architecture](docs/architecture.md), [wire protocol reference](docs/protocol.md), [threat model](docs/security-threat-model.md), [usage report specification](docs/telemetry.md) and [roadmap](docs/roadmap.md). Agent skills for the docs site live in [`.agents/skills`](.agents/skills).
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. It covers checkout setup, which checks to run, engineering requirements and [contribution licenses](CONTRIBUTING.md#contribution-licenses). Design references live in the [application architecture](https://tailconnect.com/docs/developers/architecture), [protocol reference](https://tailconnect.com/docs/developers/protocol) and [privacy and usage reports](https://tailconnect.com/docs/reference/privacy). Agent skills for the docs site live in [`.agents/skills`](.agents/skills).
 
 - **Wire protocol:** Change `internal/protocol` and `packages/protocol` together, and keep them mirrored.
 - **Go host:** Go binaries stay `CGO_ENABLED=0`. Native code belongs in the separate helper executables under `apps/desktop/build`.
