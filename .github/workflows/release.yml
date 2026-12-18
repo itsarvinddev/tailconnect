@@ -39,7 +39,7 @@ jobs:
     needs: resolve-tag
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Compile tailassist-win-capture.exe (MSVC amd64)
         shell: cmd
         run: |
@@ -55,7 +55,7 @@ jobs:
             d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib gdi32.lib opus\lib\opus.lib || exit /b 1
           win-helper\tailassist-win-capture.exe --self-test || exit /b 1
           win-helper\tailassist-win-capture.exe --self-test-opus > opus-self-test.ogg || exit /b 1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-native-capture-helper
           path: win-helper/tailassist-win-capture.exe
@@ -65,12 +65,12 @@ jobs:
     needs: [resolve-tag, build-windows-native-helper]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: windows-native-capture-helper
           path: win-helper
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -122,7 +122,7 @@ jobs:
           ./scripts/package-windows.sh "$TAG" amd64 release-artifacts
           WINDOWS_NATIVE_CAPTURE_BIN="" BUNDLE_FFMPEG=0 ./scripts/package-windows.sh "$TAG" arm64 release-artifacts
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-windows-artifacts
           path: release-artifacts/*
@@ -141,8 +141,8 @@ jobs:
       # that use them.
       HAS_APPLE_CERT: ${{ secrets.APPLE_CERT_P12_BASE64 != '' && secrets.APPLE_CERT_PASSWORD != '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -207,7 +207,7 @@ jobs:
             test -s "release-artifacts/tailconnect_${TAG}_darwin_${ARCH}${suffix}"
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-${{ matrix.arch }}-artifacts
           path: release-artifacts/*
@@ -217,8 +217,8 @@ jobs:
     needs: [resolve-tag, build-linux-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: downloaded
 
