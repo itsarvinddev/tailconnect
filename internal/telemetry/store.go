@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
+
+const InstallChoiceFileName = "telemetry-choice"
 
 type persistedState struct {
 	Seed             string   `json:"seed"`
@@ -30,6 +33,42 @@ func newStateStore(path string) *stateStore {
 }
 
 func (s *stateStore) loadOrInit() (persistedState, error) {
+	st, err := s.loadSaved()
+	if err != nil {
+		return persistedState{}, err
+	}
+	return s.applyInstallChoice(st), nil
+}
+
+func (s *stateStore) applyInstallChoice(st persistedState) persistedState {
+	if s.path == "" {
+		return st
+	}
+	choicePath := filepath.Join(filepath.Dir(s.path), InstallChoiceFileName)
+	raw, err := os.ReadFile(choicePath)
+	if err != nil {
+		return st
+	}
+	var enabled bool
+	switch strings.ToLower(strings.TrimSpace(string(raw))) {
+	case "on":
+		enabled = true
+	case "off":
+		enabled = false
+	default:
+		_ = os.Remove(choicePath)
+		return st
+	}
+	next := st
+	next.Enabled = &enabled
+	if err := s.save(next); err != nil {
+		return st
+	}
+	_ = os.Remove(choicePath)
+	return next
+}
+
+func (s *stateStore) loadSaved() (persistedState, error) {
 	if s.path == "" {
 		seed, err := generateSeed()
 		if err != nil {

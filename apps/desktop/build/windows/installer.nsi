@@ -14,6 +14,7 @@
 
 Unicode True
 !include "LogicLib.nsh"
+!include "nsDialogs.nsh"
 !include "Win\COM.nsh"
 !include "x64.nsh"
 
@@ -31,9 +32,96 @@ UninstallIcon "${STAGE_DIR}\tailassist.ico"
 !endif
 
 Page directory
+Page custom UsageStatsPageCreate UsageStatsPageLeave ": Usage statistics"
 Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
+
+!define STATS_DATA_DIR "$APPDATA\tailassist"
+!define STATS_PRIVACY_URL "https://tailconnect.com/docs/reference/privacy"
+
+Var UsageStatsCheckbox
+Var UsageStatsChoice
+Var UsageStatsAsked
+
+Function LoadUsageStatsChoice
+  StrCpy $UsageStatsChoice "on"
+  ClearErrors
+  FileOpen $0 "${STATS_DATA_DIR}\telemetry.json" r
+  ${IfNot} ${Errors}
+    ${Do}
+      ClearErrors
+      FileRead $0 $1
+      ${If} ${Errors}
+        ${ExitDo}
+      ${EndIf}
+      StrCpy $2 $1 18
+      ${If} $2 == '  "enabled": false'
+        StrCpy $UsageStatsChoice "off"
+      ${EndIf}
+    ${Loop}
+    FileClose $0
+  ${EndIf}
+  ClearErrors
+  FileOpen $0 "${STATS_DATA_DIR}\telemetry-choice" r
+  ${IfNot} ${Errors}
+    FileRead $0 $1
+    FileClose $0
+    StrCpy $2 $1 3
+    ${If} $2 == "off"
+      StrCpy $UsageStatsChoice "off"
+    ${Else}
+      StrCpy $2 $1 2
+      ${If} $2 == "on"
+        StrCpy $UsageStatsChoice "on"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+FunctionEnd
+
+Function OpenPrivacyPolicy
+  ExecShell "open" "${STATS_PRIVACY_URL}"
+FunctionEnd
+
+Function UsageStatsPageCreate
+  ${If} $UsageStatsAsked != "1"
+    Call LoadUsageStatsChoice
+  ${EndIf}
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateLabel} 0 0 100% 54u "${APP_NAME} can send anonymous usage statistics so we can see which versions are in use and which crashes to fix: a daily report (app version, operating system, processor type and a random installation ID that changes monthly), a summary when a meeting you host ends (size and length as ranges, connection type) and crash reports (error type and code locations)."
+  Pop $0
+  ${NSD_CreateLabel} 0 56u 100% 27u "Reports contain no names, email addresses, computer names, room details, screen content, audio, chat, clipboard contents or file names. IP addresses are not stored."
+  Pop $0
+  ${NSD_CreateCheckbox} 0 86u 100% 12u "Share anonymous usage statistics"
+  Pop $UsageStatsCheckbox
+  ${If} $UsageStatsChoice == "off"
+    ${NSD_Uncheck} $UsageStatsCheckbox
+  ${Else}
+    ${NSD_Check} $UsageStatsCheckbox
+  ${EndIf}
+  ${NSD_CreateLabel} 0 101u 100% 17u "You can change this later in the app: open Settings, then People and privacy."
+  Pop $0
+  ${NSD_CreateLink} 0 122u 100% 12u "Read the privacy policy"
+  Pop $0
+  ${NSD_OnClick} $0 OpenPrivacyPolicy
+  ${NSD_OnBack} UsageStatsPageLeave
+  nsDialogs::Show
+FunctionEnd
+
+Function UsageStatsPageLeave
+  ${NSD_GetState} $UsageStatsCheckbox $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $UsageStatsChoice "on"
+  ${Else}
+    StrCpy $UsageStatsChoice "off"
+  ${EndIf}
+  StrCpy $UsageStatsAsked "1"
+FunctionEnd
 
 !macro RemoveOwnedShortcut LINK EXE
   ${If} ${FileExists} "${LINK}"
@@ -79,6 +167,16 @@ Section "Install"
   File "${STAGE_DIR}\tailassist.ico"
   File "${STAGE_DIR}\LICENSE"
   File "${STAGE_DIR}\README.md"
+
+  ${If} $UsageStatsAsked == "1"
+    CreateDirectory "${STATS_DATA_DIR}"
+    ClearErrors
+    FileOpen $0 "${STATS_DATA_DIR}\telemetry-choice" w
+    ${IfNot} ${Errors}
+      FileWrite $0 "$UsageStatsChoice"
+      FileClose $0
+    ${EndIf}
+  ${EndIf}
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"

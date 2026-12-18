@@ -545,3 +545,69 @@ func TestAsyncTriggerDoesNotBlockCloseAndConcurrentHeartbeatSingleSends(t *testi
 		t.Fatalf("expected exactly 1 heartbeat under concurrency, calls=%d events=%d", calls.Load(), len(rep.Events()))
 	}
 }
+
+func TestInstallChoiceIsAppliedOnceAndRemoved(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "telemetry.json")
+	choicePath := filepath.Join(dir, InstallChoiceFileName)
+	open := func(defaultEnabled bool) *Client {
+		t.Helper()
+		c, err := NewClient(ClientConfig{
+			StatePath:      statePath,
+			DefaultEnabled: defaultEnabled,
+			AppVersion:     "0.1.0-dev",
+			Reporter:       &recordingReporter{},
+			Getenv:         func(string) string { return "" },
+		})
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+		return c
+	}
+	choose := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(choicePath, []byte(value), 0o600); err != nil {
+			t.Fatalf("write install choice: %v", err)
+		}
+	}
+
+	choose("off\r\n")
+	c1 := open(true)
+	if c1.Enabled() {
+		t.Fatal("expected the installer's off choice to disable reporting on a fresh profile")
+	}
+	hash := c1.Status().InstallHashPreview
+	_ = c1.Close()
+	if _, err := os.Stat(choicePath); !os.IsNotExist(err) {
+		t.Fatalf("expected the install choice file to be removed, stat err=%v", err)
+	}
+
+	c2 := open(true)
+	if c2.Enabled() {
+		t.Fatal("expected the off choice to persist after the choice file is gone")
+	}
+	if _, err := c2.SetEnabled(true); err != nil {
+		t.Fatalf("SetEnabled(true) failed: %v", err)
+	}
+	_ = c2.Close()
+
+	choose("garbage")
+	c3 := open(false)
+	if !c3.Enabled() {
+		t.Fatal("expected an unreadable choice to leave the saved preference alone")
+	}
+	if got := c3.Status().InstallHashPreview; got != hash {
+		t.Fatalf("expected the installation hash to survive an install choice, got %q want %q", got, hash)
+	}
+	_ = c3.Close()
+	if _, err := os.Stat(choicePath); !os.IsNotExist(err) {
+		t.Fatalf("expected the unreadable choice file to be removed, stat err=%v", err)
+	}
+
+	choose("ON")
+	c4 := open(false)
+	defer func() { _ = c4.Close() }()
+	if !c4.Enabled() {
+		t.Fatal("expected the installer's on choice to enable reporting")
+	}
+}

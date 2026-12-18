@@ -1,6 +1,7 @@
 param(
   [switch]$Uninstall,
   [switch]$ConfigureFirewall,
+  [switch]$NoUsageStatistics,
   [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "TailAssist")
 )
 
@@ -110,6 +111,16 @@ if ($IsAdmin -or $ConfigureFirewall) {
     New-NetFirewallRule -DisplayName $FirewallRuleName -Direction Inbound -Action Allow -Program $DesktopExe -Profile Private,Domain | Out-Null
     Write-Host "Configured Windows Defender Firewall allow rule ($FirewallRuleName) for $DesktopExe."
   }
+}
+
+if ($NoUsageStatistics) {
+  $StatsDir = Join-Path $env:APPDATA "tailassist"
+  New-Item -ItemType Directory -Force -Path $StatsDir | Out-Null
+  Set-Content -LiteralPath (Join-Path $StatsDir "telemetry-choice") -Value "off" -Encoding ASCII
+  Write-Host "Anonymous usage statistics are turned off."
+} else {
+  Write-Host "TailConnect sends anonymous usage statistics: a daily report, a summary when a meeting you host ends, and crash reports. They contain no names, addresses, screen content, audio, chat or files."
+  Write-Host "Turn them off in the app under Settings, People and privacy, or run Install-TailAssist.ps1 -NoUsageStatistics. Details: https://tailconnect.com/docs/reference/privacy"
 }
 
 Write-Host "TailConnect installed to $InstallDir. Launch from the Start Menu or Desktop shortcut."

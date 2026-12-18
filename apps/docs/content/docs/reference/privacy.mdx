@@ -19,6 +19,8 @@ Turn off **Share usage statistics**. Reopen settings to confirm the saved choice
 
 The desktop app normally starts in tailnet mode with reporting enabled. Local development mode defaults to reporting off. An existing saved preference takes precedence over the initial preference.
 
+The Windows installer describes the reports and asks before it installs. Clear **Share anonymous usage statistics** on that page and the app starts with reporting off. If you install from the ZIP package, run `Install-TailAssist.ps1 -NoUsageStatistics` for the same result. A silent install (`/S`) skips the question and keeps the saved choice.
+
 If the switch is locked, the app shows the reason. A launch with `--no-telemetry`, `DO_NOT_TRACK=1` or `TAILASSIST_NO_TELEMETRY=1` keeps reporting off for that process, including when the saved choice was on. See [runtime configuration](/docs/developers/configuration).
 
 ## Report contents
