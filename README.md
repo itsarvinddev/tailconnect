@@ -296,7 +296,7 @@ Yuktiv's [OpenPGP release key](internal/releasesign/tailconnect-release.asc) has
 
 ## Conventions
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. It covers checkout setup, which checks to run, engineering requirements and [contribution licenses](CONTRIBUTING.md#contribution-licenses). Design references live in the [application architecture](https://tailconnect.com/docs/developers/architecture), [protocol reference](https://tailconnect.com/docs/developers/protocol) and [privacy and usage reports](https://tailconnect.com/docs/reference/privacy). Agent skills for the docs site live in [`.agents/skills`](.agents/skills).
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. It covers checkout setup, which checks to run, engineering requirements and [contribution licenses](CONTRIBUTING.md#contribution-licenses). Design references live in the [application architecture](https://tailconnect.com/docs/developers/architecture), [protocol reference](https://tailconnect.com/docs/developers/protocol) and [privacy and usage reports](https://tailconnect.com/docs/reference/privacy).
 
 - **Wire protocol:** Change `internal/protocol` and `packages/protocol` together, and keep them mirrored.
 - **Go host:** Go binaries stay `CGO_ENABLED=0`. Native code belongs in the separate helper executables under `apps/desktop/build`.

@@ -68,3 +68,7 @@ __pycache__/
 .tools/
 /docs/
 /PRODUCT.md
+
+# Local AI agent skills
+/.agents/
+/skills-lock.json
