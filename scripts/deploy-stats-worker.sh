@@ -57,7 +57,9 @@ wrangler d1 execute tailassist-stats --remote --file=./schema.sql
 echo "==> Deploying tailassist-stats-worker"
 wrangler deploy
 
-echo "==> Deployment complete! Verify endpoints:"
-echo "    GET /health"
-echo "    GET /public-stats.json"
-echo "    GET /badge/{nodes,sessions,p2p,stars,downloads,version}.json"
+echo "==> Deployment complete. Verify:"
+echo "    curl https://stats.tailconnect.com/health"
+echo "    curl https://stats.tailconnect.com/public-stats.json"
+echo "    curl https://stats.tailconnect.com/badge/{nodes,sessions,p2p,stars,downloads,version}.json"
+echo "Set the maintainer report token once with: wrangler secret put ADMIN_TOKEN"
+echo "Then read crash groups and site counters with: scripts/stats-report.sh 30"

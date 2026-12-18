@@ -113,6 +113,9 @@ export const settingsTranslations = {
     'settings.owner': '0600 (nur Eigentümer)',
     'settings.daily': 'Tagesbericht',
     'settings.sessionEnd': 'Sitzungsende',
+    'settings.crashReport': 'Absturzbericht',
+    'settings.crashes':
+      'Absturzberichte enthalten nur den Fehlertyp und Code-Stellen, nie die Fehlermeldung, eingegebenen Text oder Webadressen. Jeder Absturz wird einmal pro UTC-Tag gesendet, höchstens 20 pro Tag.',
     'settings.excluded':
       'Berichte enthalten keine IP- oder E-Mail-Adressen, Netzwerk- oder Computernamen, Raumtokens, Zwischenablageinhalte oder Dateinamen.',
     'settings.monthly':
@@ -281,6 +284,9 @@ export const settingsTranslations = {
     'settings.owner': '0600 (solo el propietario)',
     'settings.daily': 'Informe diario',
     'settings.sessionEnd': 'Fin de sesión',
+    'settings.crashReport': 'Informe de fallo',
+    'settings.crashes':
+      'Los informes de fallo solo incluyen el tipo de error y las ubicaciones en el código, nunca el mensaje de error, el texto escrito ni direcciones web. Cada fallo se envía una vez por día UTC, como máximo 20 al día.',
     'settings.excluded':
       'Los informes excluyen direcciones IP y de correo, nombres de redes y equipos, tokens de sala, contenido del portapapeles y nombres de archivo.',
     'settings.monthly':
@@ -447,6 +453,9 @@ export const settingsTranslations = {
     'settings.owner': '0600 (propriétaire uniquement)',
     'settings.daily': 'Rapport quotidien',
     'settings.sessionEnd': 'Fin de session',
+    'settings.crashReport': 'Rapport de plantage',
+    'settings.crashes':
+      'Les rapports de plantage ne contiennent que le type d’erreur et les emplacements dans le code, jamais le message d’erreur, le texte saisi ni les adresses web. Chaque plantage est envoyé une fois par jour UTC, 20 au maximum par jour.',
     'settings.excluded':
       'Les rapports excluent les adresses IP et e-mail, les noms de réseau et d’ordinateur, les jetons de salle, le contenu du presse-papiers et les noms de fichiers.',
     'settings.monthly':
@@ -609,6 +618,9 @@ export const settingsTranslations = {
     'settings.owner': '0600（所有者のみ）',
     'settings.daily': '日次レポート',
     'settings.sessionEnd': 'セッション終了時',
+    'settings.crashReport': 'クラッシュ時',
+    'settings.crashes':
+      'クラッシュレポートにはエラーの種類とコードの位置だけが含まれ、エラーメッセージ、入力した文字、Web アドレスは含まれません。同じクラッシュは UTC で1日1回、1日最大20件まで送信されます。',
     'settings.excluded':
       'IP アドレス、メールアドレス、ネットワーク名、パソコン名、ルームトークン、クリップボードの内容、ファイル名は含まれません。',
     'settings.monthly': 'インストール ID は SHA-256(seed + ":" + YYYY-MM) により毎月変わります。',
@@ -769,6 +781,9 @@ export const settingsTranslations = {
     'settings.owner': '0600(소유자만)',
     'settings.daily': '일일 보고서',
     'settings.sessionEnd': '세션 종료',
+    'settings.crashReport': '충돌 보고서',
+    'settings.crashes':
+      '충돌 보고서에는 오류 유형과 코드 위치만 들어 있으며 오류 메시지, 입력한 텍스트, 웹 주소는 절대 포함되지 않습니다. 같은 충돌은 UTC 기준 하루에 한 번, 하루 최대 20건까지 보냅니다.',
     'settings.excluded':
       'IP 및 이메일 주소, 네트워크 및 컴퓨터 이름, 방 토큰, 클립보드 내용, 파일 이름은 보고서에서 제외됩니다.',
     'settings.monthly': '설치 ID는 매월 SHA-256(seed + ":" + YYYY-MM)으로 바뀝니다.',
@@ -933,6 +948,9 @@ export const settingsTranslations = {
     'settings.owner': '0600 (somente proprietário)',
     'settings.daily': 'Relatório diário',
     'settings.sessionEnd': 'Fim da sessão',
+    'settings.crashReport': 'Relatório de falha',
+    'settings.crashes':
+      'Os relatórios de falha contêm apenas o tipo de erro e os locais no código, nunca a mensagem de erro, o texto digitado ou endereços web. Cada falha é enviada uma vez por dia UTC, no máximo 20 por dia.',
     'settings.excluded':
       'Os relatórios excluem endereços IP e de e-mail, nomes de redes e computadores, tokens de sala, conteúdo da área de transferência e nomes de arquivos.',
     'settings.monthly': 'O ID de instalação muda todo mês com SHA-256(seed + ":" + YYYY-MM).',
@@ -1090,6 +1108,9 @@ export const settingsTranslations = {
     'settings.owner': '0600（仅所有者）',
     'settings.daily': '每日报告',
     'settings.sessionEnd': '会话结束',
+    'settings.crashReport': '崩溃报告',
+    'settings.crashes':
+      '崩溃报告只包含错误类型和代码位置，绝不包含错误消息、输入的文字或网址。同一崩溃每个 UTC 日只发送一次，每天最多 20 份。',
     'settings.excluded':
       '报告不含 IP 地址、电子邮箱、网络名、电脑名、房间令牌、剪贴板内容和文件名。',
     'settings.monthly': '安装标识符每月通过 SHA-256(seed + ":" + YYYY-MM) 更新。',
@@ -1237,6 +1258,9 @@ export const settingsTranslations = {
     'settings.owner': '0600（僅擁有者）',
     'settings.daily': '每日報告',
     'settings.sessionEnd': '工作階段結束',
+    'settings.crashReport': '當機報告',
+    'settings.crashes':
+      '當機報告只包含錯誤類型和程式碼位置，絕不包含錯誤訊息、輸入的文字或網址。同一個當機每個 UTC 日只傳送一次，每天最多 20 份。',
     'settings.excluded':
       '報告不含 IP 位址、電子郵件地址、網路名稱、電腦名稱、房間權杖、剪貼簿內容或檔名。',
     'settings.monthly': '安裝識別碼每月透過 SHA-256(seed + ":" + YYYY-MM) 更新。',

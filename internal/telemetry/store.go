@@ -13,9 +13,12 @@ import (
 )
 
 type persistedState struct {
-	Seed             string `json:"seed"`
-	Enabled          *bool  `json:"enabled,omitempty"`
-	LastHeartbeatDay string `json:"last_heartbeat_day,omitempty"`
+	Seed             string   `json:"seed"`
+	Enabled          *bool    `json:"enabled,omitempty"`
+	LastHeartbeatDay string   `json:"last_heartbeat_day,omitempty"`
+	CrashDay         string   `json:"crash_day,omitempty"`
+	CrashCount       int      `json:"crash_count,omitempty"`
+	CrashSent        []string `json:"crash_fingerprints,omitempty"`
 }
 
 type stateStore struct {

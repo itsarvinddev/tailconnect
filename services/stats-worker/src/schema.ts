@@ -5,6 +5,8 @@ import type {
   TelemetryParticipantsBucket,
   TelemetrySessionMode,
 } from '@tailassist/protocol';
+import { INSTALLER_SUFFIX_RE } from './assets';
+import type { CrashComponent, CrashEvent, CrashKind, SiteEvent } from './types';
 
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$/;
@@ -39,7 +41,28 @@ const SESSION_END_KEYS = new Set([
   'duration_bucket',
 ]);
 
-export type ValidationResult = { ok: true; event: TelemetryEvent } | { ok: false; error: string };
+const CRASH_KEYS = new Set([
+  ...HEARTBEAT_KEYS,
+  'component',
+  'kind',
+  'error_class',
+  'fingerprint',
+  'frames',
+]);
+const ALLOWED_COMPONENTS = new Set<CrashComponent>(['agent', 'desktop', 'web']);
+const ALLOWED_KINDS = new Set<CrashKind>(['panic', 'fatal', 'js_error', 'js_rejection']);
+const ERROR_CLASS_RE = /^[A-Za-z0-9 _.:()-]{1,80}$/;
+const FINGERPRINT_RE = /^[0-9a-f]{16}$/;
+const FRAME_RE = /^[A-Za-z0-9_./()*[\]{}<>$:@+?-]{1,160}$/;
+const MAX_FRAMES = 16;
+
+const SITE_PATH_RE = /^\/[a-z0-9/-]{0,63}$/;
+const SITE_REF_RE = /^[a-z0-9.-]{1,100}$/;
+
+export type ValidationResult =
+  { ok: true; event: TelemetryEvent | CrashEvent } | { ok: false; error: string };
+
+export type SiteValidationResult = { ok: true; event: SiteEvent } | { ok: false; error: string };
 
 export function validateTelemetryEvent(raw: unknown, now = new Date()): ValidationResult {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -48,11 +71,12 @@ export function validateTelemetryEvent(raw: unknown, now = new Date()): Validati
 
   const obj = raw as Record<string, unknown>;
   const type = obj.type;
-  if (type !== 'heartbeat' && type !== 'session_end') {
-    return { ok: false, error: 'type must be "heartbeat" or "session_end"' };
+  if (type !== 'heartbeat' && type !== 'session_end' && type !== 'crash') {
+    return { ok: false, error: 'type must be "heartbeat", "session_end" or "crash"' };
   }
 
-  const allowedKeys = type === 'heartbeat' ? HEARTBEAT_KEYS : SESSION_END_KEYS;
+  const allowedKeys =
+    type === 'heartbeat' ? HEARTBEAT_KEYS : type === 'crash' ? CRASH_KEYS : SESSION_END_KEYS;
   for (const key of Object.keys(obj)) {
     if (!allowedKeys.has(key)) {
       return { ok: false, error: `unexpected field "${key}"` };
@@ -84,6 +108,16 @@ export function validateTelemetryEvent(raw: unknown, now = new Date()): Validati
       ok: false,
       error: 'day must be a valid UTC YYYY-MM-DD within +/- 2 days of server time',
     };
+  }
+
+  if (type === 'crash') {
+    return validateCrash(obj, {
+      install_hash: obj.install_hash,
+      os: obj.os as CrashEvent['os'],
+      arch: obj.arch as CrashEvent['arch'],
+      app_version: obj.app_version,
+      day: obj.day,
+    });
   }
 
   const base: TelemetryEvent = {
@@ -132,6 +166,85 @@ export function validateTelemetryEvent(raw: unknown, now = new Date()): Validati
       duration_bucket: obj.duration_bucket as TelemetryDurationBucket,
     },
   };
+}
+
+type CrashBase = Pick<CrashEvent, 'install_hash' | 'os' | 'arch' | 'app_version' | 'day'>;
+
+function validateCrash(obj: Record<string, unknown>, base: CrashBase): ValidationResult {
+  if (
+    typeof obj.component !== 'string' ||
+    !ALLOWED_COMPONENTS.has(obj.component as CrashComponent)
+  ) {
+    return { ok: false, error: 'component must be agent, desktop, or web' };
+  }
+  if (typeof obj.kind !== 'string' || !ALLOWED_KINDS.has(obj.kind as CrashKind)) {
+    return { ok: false, error: 'kind must be panic, fatal, js_error, or js_rejection' };
+  }
+  if (typeof obj.error_class !== 'string' || !ERROR_CLASS_RE.test(obj.error_class)) {
+    return { ok: false, error: 'error_class has unsupported characters or length' };
+  }
+  if (typeof obj.fingerprint !== 'string' || !FINGERPRINT_RE.test(obj.fingerprint)) {
+    return { ok: false, error: 'fingerprint must be 16 lowercase hex characters' };
+  }
+  const frames = obj.frames;
+  if (
+    !Array.isArray(frames) ||
+    frames.length === 0 ||
+    frames.length > MAX_FRAMES ||
+    !frames.every((f) => typeof f === 'string' && FRAME_RE.test(f))
+  ) {
+    return { ok: false, error: 'frames must be 1 to 16 sanitized stack frames' };
+  }
+  return {
+    ok: true,
+    event: {
+      schema_version: 1,
+      type: 'crash',
+      ...base,
+      component: obj.component as CrashComponent,
+      kind: obj.kind as CrashKind,
+      error_class: obj.error_class,
+      fingerprint: obj.fingerprint,
+      frames: frames as string[],
+    },
+  };
+}
+
+export function validateSiteEvent(raw: unknown): SiteValidationResult {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'site event must be a JSON object' };
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.type === 'pageview') {
+    if (Object.keys(obj).some((k) => k !== 'type' && k !== 'path' && k !== 'ref')) {
+      return { ok: false, error: 'unexpected field' };
+    }
+    if (typeof obj.path !== 'string' || !SITE_PATH_RE.test(obj.path)) {
+      return { ok: false, error: 'path is not a site path' };
+    }
+    if (obj.ref !== undefined && (typeof obj.ref !== 'string' || !SITE_REF_RE.test(obj.ref))) {
+      return { ok: false, error: 'ref must be a hostname' };
+    }
+    return {
+      ok: true,
+      event: obj.ref
+        ? { type: 'pageview', path: obj.path, ref: obj.ref as string }
+        : { type: 'pageview', path: obj.path },
+    };
+  }
+  if (obj.type === 'download') {
+    if (Object.keys(obj).some((k) => k !== 'type' && k !== 'asset' && k !== 'source')) {
+      return { ok: false, error: 'unexpected field' };
+    }
+    if (typeof obj.asset !== 'string' || !INSTALLER_SUFFIX_RE.test(obj.asset)) {
+      return { ok: false, error: 'asset is not a release package' };
+    }
+    if (obj.source !== 'quick' && obj.source !== 'list') {
+      return { ok: false, error: 'source must be quick or list' };
+    }
+    return { ok: true, event: { type: 'download', asset: obj.asset, source: obj.source } };
+  }
+  return { ok: false, error: 'type must be pageview or download' };
 }
 
 function isValidRecentDay(day: string, now: Date): boolean {

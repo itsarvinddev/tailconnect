@@ -292,6 +292,7 @@ func TestRoutePolicy_HostOnlyRoutesAndGuestIsolation(t *testing.T) {
 		{http.MethodGet, "/api/settings/telemetry", ""},
 		{http.MethodPatch, "/api/settings/telemetry", `{}`},
 		{http.MethodPut, "/api/settings/telemetry", `{}`},
+		{http.MethodPost, "/api/telemetry/crash", `{}`},
 		{http.MethodGet, "/api/displays/manage", ""},
 		{http.MethodPost, "/api/displays/virtual", `{}`},
 		{http.MethodDelete, "/api/displays/virtual/disp_1", ""},

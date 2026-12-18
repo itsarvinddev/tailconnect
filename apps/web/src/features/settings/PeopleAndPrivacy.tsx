@@ -255,7 +255,7 @@ function Statistics({ active, dev }: { active: boolean; dev: boolean }) {
   } = useSettingsData(api.getTelemetrySettings);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [payloadTab, setPayloadTab] = useState<'heartbeat' | 'session_end'>('heartbeat');
+  const [payloadTab, setPayloadTab] = useState<'heartbeat' | 'session_end' | 'crash'>('heartbeat');
   const handleToggle = async () => {
     if (!status || status.locked_by_env || saving) return;
     setSaving(true);
@@ -272,7 +272,11 @@ function Statistics({ active, dev }: { active: boolean; dev: boolean }) {
 
   if (!active) return null;
   const activePayload =
-    payloadTab === 'heartbeat' ? status?.sample_heartbeat : status?.sample_session_end;
+    payloadTab === 'heartbeat'
+      ? status?.sample_heartbeat
+      : payloadTab === 'crash'
+        ? status?.sample_crash
+        : status?.sample_session_end;
 
   return (
     <SettingsGroup
@@ -354,6 +358,7 @@ function Statistics({ active, dev }: { active: boolean; dev: boolean }) {
               options={[
                 { id: 'heartbeat', label: t('settings.daily') },
                 { id: 'session_end', label: t('settings.sessionEnd') },
+                { id: 'crash', label: t('settings.crashReport') },
               ]}
             />
             <pre
@@ -363,7 +368,7 @@ function Statistics({ active, dev }: { active: boolean; dev: boolean }) {
               {activePayload ? JSON.stringify(activePayload, null, 2) : t('settings.unknown')}
             </pre>
             <ul data-selectable className="list-disc space-y-2 pl-5 text-ink-2">
-              {['excluded', 'monthly', 'throttle', 'optOut', 'timeout'].map((key) => (
+              {['excluded', 'monthly', 'throttle', 'crashes', 'optOut', 'timeout'].map((key) => (
                 <li key={key}>{t(`settings.${key}`)}</li>
               ))}
             </ul>

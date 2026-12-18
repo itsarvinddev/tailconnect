@@ -1,12 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { buildShieldsBadge } from './badges';
-import { queryPublicStats, recordHeartbeat, recordSessionEnd } from './db';
+import {
+  formatUTCDay,
+  purgeExpired,
+  queryAdminReport,
+  queryPublicStats,
+  recordCrash,
+  recordHeartbeat,
+  recordSessionEnd,
+  recordSiteEvent,
+} from './db';
 import { type FetchLike, syncGitHubStats } from './github';
-import { validateTelemetryEvent } from './schema';
+import { validateSiteEvent, validateTelemetryEvent } from './schema';
 import type { ExecutionContext, ScheduledController, WorkerEnv } from './types';
 
-const MAX_EVENT_BODY_BYTES = 2048;
+const MAX_EVENT_BODY_BYTES = 4096;
+const MAX_SITE_BODY_BYTES = 512;
+const MAX_REPORT_DAYS = 90;
 const DEFAULT_CACHE_TTL_SEC = 600;
 
 export interface HandlerOptions {
@@ -17,7 +28,7 @@ export interface HandlerOptions {
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 };
 
 export async function handleRequest(
@@ -41,6 +52,14 @@ export async function handleRequest(
     return handleIngestEvent(request, env, now);
   }
 
+  if (request.method === 'POST' && url.pathname === '/v1/site') {
+    return handleSiteEvent(request, env, now);
+  }
+
+  if (request.method === 'GET' && url.pathname === '/v1/admin/report') {
+    return handleAdminReport(request, env, now, url);
+  }
+
   if (request.method === 'GET' && url.pathname === '/public-stats.json') {
     return handlePublicStats(request, env, now, ctx);
   }
@@ -60,7 +79,7 @@ export async function handleRequest(
 async function handleIngestEvent(request: Request, env: WorkerEnv, now: Date): Promise<Response> {
   const rawBody = await request.text();
   if (new TextEncoder().encode(rawBody).byteLength > MAX_EVENT_BODY_BYTES) {
-    return jsonResponse({ error: 'payload exceeds 2048 byte limit' }, 413);
+    return jsonResponse({ error: 'payload exceeds 4096 byte limit' }, 413);
   }
 
   let parsed: unknown;
@@ -75,13 +94,75 @@ async function handleIngestEvent(request: Request, env: WorkerEnv, now: Date): P
     return jsonResponse({ error: result.error }, 400);
   }
 
-  if (result.event.type === 'heartbeat') {
-    await recordHeartbeat(env.DB, result.event);
+  const event = result.event;
+  if (event.type === 'crash') {
+    await recordCrash(env.DB, event);
+  } else if (event.type === 'heartbeat') {
+    await recordHeartbeat(env.DB, event);
   } else {
-    await recordSessionEnd(env.DB, result.event);
+    await recordSessionEnd(env.DB, event);
   }
 
   return jsonResponse({ ok: true }, 202);
+}
+
+async function handleSiteEvent(request: Request, env: WorkerEnv, now: Date): Promise<Response> {
+  const rawBody = await request.text();
+  if (new TextEncoder().encode(rawBody).byteLength > MAX_SITE_BODY_BYTES) {
+    return jsonResponse({ error: 'payload too large' }, 413);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return jsonResponse({ error: 'invalid JSON body' }, 400);
+  }
+  const result = validateSiteEvent(parsed);
+  if (!result.ok) {
+    return jsonResponse({ error: result.error }, 400);
+  }
+  await recordSiteEvent(env.DB, formatUTCDay(now), result.event);
+  return new Response(null, { status: 204, headers: CORS_HEADERS });
+}
+
+async function rejectUnlessAdmin(request: Request, env: WorkerEnv): Promise<Response | null> {
+  const token = env.ADMIN_TOKEN?.trim();
+  if (!token) {
+    return jsonResponse({ error: 'not found' }, 404);
+  }
+  const header = request.headers.get('Authorization') ?? '';
+  const supplied = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
+  if (!(await sameSecret(supplied, token))) {
+    return jsonResponse({ error: 'unauthorized' }, 401);
+  }
+  return null;
+}
+
+async function handleAdminReport(
+  request: Request,
+  env: WorkerEnv,
+  now: Date,
+  url: URL,
+): Promise<Response> {
+  const rejected = await rejectUnlessAdmin(request, env);
+  if (rejected) return rejected;
+  const requested = Number.parseInt(url.searchParams.get('days') ?? '30', 10);
+  const days = Number.isFinite(requested) ? Math.min(Math.max(requested, 1), MAX_REPORT_DAYS) : 30;
+  const report = await queryAdminReport(env.DB, now, days);
+  return jsonResponse(report, 200, { 'Cache-Control': 'no-store' });
+}
+
+async function sameSecret(a: string, b: string): Promise<boolean> {
+  const enc = new TextEncoder();
+  const [da, db] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(a)),
+    crypto.subtle.digest('SHA-256', enc.encode(b)),
+  ]);
+  const x = new Uint8Array(da);
+  const y = new Uint8Array(db);
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  return diff === 0;
 }
 
 async function handlePublicStats(
@@ -158,6 +239,7 @@ export async function handleScheduled(
   opts: HandlerOptions = {},
 ): Promise<void> {
   const now = opts.now ? opts.now() : new Date();
+  await purgeExpired(env.DB, now);
   await syncGitHubStats(env, opts.fetchImpl ?? fetch, now);
 }
 

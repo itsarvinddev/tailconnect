@@ -7,7 +7,8 @@ export interface ShieldsBadgePayload {
   color: string;
 }
 
-export type BadgeMetric = 'nodes' | 'sessions' | 'p2p' | 'stars' | 'downloads' | 'version';
+export type BadgeMetric =
+  'nodes' | 'sessions' | 'p2p' | 'stars' | 'forks' | 'downloads' | 'version';
 
 export function formatCompactCount(value: number): string {
   const safe = Math.max(0, Math.floor(Number.isFinite(value) ? value : 0));
@@ -57,11 +58,18 @@ export function buildShieldsBadge(
         message: formatCompactCount(stats.github.stars),
         color: 'f59e0b',
       };
+    case 'forks':
+      return {
+        schemaVersion: 1,
+        label: 'forks',
+        message: formatCompactCount(stats.github.forks),
+        color: '64748b',
+      };
     case 'downloads':
       return {
         schemaVersion: 1,
         label: 'downloads',
-        message: formatCompactCount(stats.github.total_downloads),
+        message: formatCompactCount(stats.downloads.total),
         color: '6366f1',
       };
     case 'version':

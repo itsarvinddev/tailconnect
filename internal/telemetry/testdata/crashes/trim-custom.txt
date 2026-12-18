@@ -1,0 +1,7 @@
+panic: user typed: hunter2 secret
+
+goroutine 1 [running]:
+example.com/crashy/worker.Custom(...)
+	example.com/crashy/worker/worker.go:9
+main.main()
+	example.com/crashy/main.go:18 +0x22d

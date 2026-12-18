@@ -82,6 +82,11 @@
 .toggle-menu {
   display: none;
 }
+@media (min-width: 1001px) and (max-width: 1239px) {
+  .site-header nav .repo-stats {
+    display: none;
+  }
+}
 
 .hero {
   --sky: #93d2ff;

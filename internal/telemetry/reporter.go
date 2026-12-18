@@ -153,6 +153,13 @@ func (r *PostHogReporter) Report(ctx context.Context, ev Event) error {
 		props["participants_bucket"] = ev.ParticipantsBucket
 		props["duration_bucket"] = ev.DurationBucket
 	}
+	if ev.Type == EventCrash {
+		props["component"] = ev.Component
+		props["kind"] = ev.Kind
+		props["error_class"] = ev.ErrorClass
+		props["fingerprint"] = ev.Fingerprint
+		props["frames"] = ev.Frames
+	}
 
 	payload := postHogCapturePayload{
 		APIKey:     r.apiKey,

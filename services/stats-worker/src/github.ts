@@ -1,5 +1,6 @@
-import { upsertGitHubSnapshot } from './db';
-import type { GitHubSnapshot, WorkerEnv } from './types';
+import { classifyReleaseAsset } from './assets';
+import { formatUTCDay, upsertGitHubSnapshot, upsertReleaseAssets } from './db';
+import type { GitHubSnapshot, ReleaseAssetCount, WorkerEnv } from './types';
 
 interface GitHubRepoAPIResponse {
   stargazers_count?: number;
@@ -7,6 +8,7 @@ interface GitHubRepoAPIResponse {
 }
 
 interface GitHubReleaseAsset {
+  name?: string;
   download_count?: number;
 }
 
@@ -14,6 +16,8 @@ interface GitHubReleaseAPIResponse {
   tag_name?: string;
   draft?: boolean;
   prerelease?: boolean;
+  published_at?: string | null;
+  created_at?: string;
   assets?: GitHubReleaseAsset[];
 }
 
@@ -45,6 +49,7 @@ export async function syncGitHubStats(
   let latestVersion = '';
   let fallbackVersion = '';
   let totalReleaseDownloads = 0;
+  const assets: ReleaseAssetCount[] = [];
 
   for (let page = 1; page <= MAX_RELEASE_PAGES; page++) {
     const relRes = await fetchImpl(
@@ -67,9 +72,21 @@ export async function syncGitHubStats(
       if (!latestVersion && !rel.prerelease && rel.tag_name) {
         latestVersion = rel.tag_name;
       }
+      const published = rel.published_at || rel.created_at || '';
       for (const asset of rel.assets ?? []) {
-        if (typeof asset.download_count === 'number' && asset.download_count > 0) {
-          totalReleaseDownloads += asset.download_count;
+        if (!rel.tag_name || typeof asset.name !== 'string') continue;
+        const downloads =
+          typeof asset.download_count === 'number' && asset.download_count > 0
+            ? asset.download_count
+            : 0;
+        assets.push({
+          release_tag: rel.tag_name,
+          asset: asset.name,
+          published_at: published,
+          downloads,
+        });
+        if (classifyReleaseAsset(asset.name)) {
+          totalReleaseDownloads += downloads;
         }
       }
     }
@@ -87,8 +104,10 @@ export async function syncGitHubStats(
     total_release_downloads: totalReleaseDownloads,
     package_downloads: {},
     synced_at: now.toISOString(),
+    assets,
   };
 
   await upsertGitHubSnapshot(env.DB, snapshot);
+  await upsertReleaseAssets(env.DB, assets, formatUTCDay(now));
   return snapshot;
 }

@@ -505,6 +505,7 @@ func (s *Server) registerCoreRoutes() {
 	s.mux.HandleFunc("GET /api/settings/telemetry", s.handleGetTelemetrySettings)
 	s.mux.HandleFunc("PATCH /api/settings/telemetry", s.handleUpdateTelemetrySettings)
 	s.mux.HandleFunc("PUT /api/settings/telemetry", s.handleUpdateTelemetrySettings)
+	s.mux.HandleFunc("POST /api/telemetry/crash", s.handleReportCrash)
 }
 
 func (s *Server) registerLoopbackBridgeRoutes() {

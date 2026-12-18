@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { App } from './App';
+import { trackPageview } from './beacon';
 import './site.css';
 import './hero.css';
 import './session.css';
@@ -18,3 +19,4 @@ if (root) {
   if (root.hasChildNodes()) hydrateRoot(root, site);
   else createRoot(root).render(site);
 }
+trackPageview();

@@ -101,6 +101,9 @@ export const settingsEn = {
   'settings.owner': '0600 (owner only)',
   'settings.daily': 'Daily report',
   'settings.sessionEnd': 'Session end',
+  'settings.crashReport': 'Crash report',
+  'settings.crashes':
+    'Crash reports hold only the error type and code locations, never the error message, typed text or web addresses. Each crash is sent once per UTC day, at most 20 a day.',
   'settings.excluded':
     'Reports exclude IP and email addresses, network and computer names, room tokens, clipboard contents and file names.',
   'settings.monthly':

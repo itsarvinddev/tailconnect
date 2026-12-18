@@ -7,6 +7,7 @@ export const dynamic = 'force-static';
 export default function sitemap(): MetadataRoute.Sitemap {
   return [
     { url: `${siteUrl}/` },
+    { url: `${siteUrl}/stats` },
     ...source.getPages().map((page) => ({ url: siteUrl + page.url })),
   ];
 }

@@ -1,6 +1,9 @@
 name = "tailassist-stats-worker"
 main = "src/index.ts"
 compatibility_date = "2026-01-01"
+workers_dev = false
+
+routes = [{ pattern = "stats.tailconnect.com", custom_domain = true }]
 
 [vars]
 GITHUB_REPO = "itsarvinddev/tailconnect"
@@ -13,12 +16,16 @@ PUBLIC_STATS_CACHE_TTL = "600"
 [[d1_databases]]
 binding = "DB"
 database_name = "tailassist-stats"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "7b7aea72-b2b9-4d80-8101-9c6017095fb2"
+
+[observability]
+enabled = true
+head_sampling_rate = 1
 
 # Hourly cron trigger syncing GitHub stars, forks, latest tag, and release downloads.
 [triggers]
 crons = ["0 * * * *"]
 
-# Optional secrets (set via `wrangler secret put <NAME>`, never commit):
-# - GITHUB_TOKEN: Raises GitHub API rate limits (and allows syncing while repo is private)
-# - POSTHOG_PERSONAL_API_KEY / POSTHOG_PROJECT_ID: Only if enabling optional Hybrid PostHog mode
+# Secrets (set via `wrangler secret put <NAME>`, never commit):
+# - ADMIN_TOKEN: Bearer token for GET /v1/admin/report (crash groups, site pageviews, download clicks)
+# - GITHUB_TOKEN: Optional, raises GitHub API rate limits

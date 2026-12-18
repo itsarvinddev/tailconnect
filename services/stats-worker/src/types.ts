@@ -32,7 +32,41 @@ export interface WorkerEnv {
   GITHUB_REPO?: string;
   GITHUB_TOKEN?: string;
   PUBLIC_STATS_CACHE_TTL?: string;
+  ADMIN_TOKEN?: string;
 }
+
+export type CrashComponent = 'agent' | 'desktop' | 'web';
+
+export type CrashKind = 'panic' | 'fatal' | 'js_error' | 'js_rejection';
+
+export interface CrashEvent {
+  schema_version: 1;
+  type: 'crash';
+  install_hash: string;
+  os: 'darwin' | 'windows' | 'linux';
+  arch: 'amd64' | 'arm64' | '386' | 'arm';
+  app_version: string;
+  day: string;
+  component: CrashComponent;
+  kind: CrashKind;
+  error_class: string;
+  fingerprint: string;
+  frames: string[];
+}
+
+export type SiteEvent =
+  | { type: 'pageview'; path: string; ref?: string }
+  | { type: 'download'; asset: string; source: 'quick' | 'list' };
+
+export interface ReleaseAssetCount {
+  release_tag: string;
+  asset: string;
+  published_at: string;
+  downloads: number;
+}
+
+export type DownloadFormat =
+  'dmg' | 'zip' | 'app_tar_gz' | 'setup_exe' | 'deb' | 'rpm' | 'appimage' | 'tar_gz';
 
 export interface GitHubSnapshot {
   repo: string;
@@ -42,6 +76,7 @@ export interface GitHubSnapshot {
   total_release_downloads: number;
   package_downloads: Record<string, number>;
   synced_at: string;
+  assets: ReleaseAssetCount[];
 }
 
 export interface PublicStatsResponse {
@@ -72,6 +107,20 @@ export interface PublicStatsResponse {
       windows: number;
       linux: number;
     };
+    versions_30d: { version: string; installs: number }[];
+  };
+  downloads: {
+    total: number;
+    last_30d: number | null;
+    by_os: { macos: number; windows: number; linux: number };
+    by_format: Record<DownloadFormat, number>;
+    by_release: { tag: string; downloads: number }[];
+    update_checks: number;
+  };
+  reliability: {
+    crash_reports_30d: number;
+    installs_with_crash_30d: number;
+    crash_free_installs_pct_30d: number | null;
   };
   sessions: {
     total: number;

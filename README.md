@@ -289,7 +289,7 @@ Yuktiv's [OpenPGP release key](internal/releasesign/tailconnect-release.asc) has
 
 ## Privacy and Storage
 
-- **Usage statistics:** **Settings → People and privacy → Anonymous usage statistics** lets you inspect sample reports or turn reporting off. It defaults to on in tailnet mode and off in local development mode, and the installation hash rotates monthly. `DO_NOT_TRACK=1`, `TAILASSIST_NO_TELEMETRY=1` or `--no-telemetry` turns it off for the process. [Privacy and usage reports](https://tailconnect.com/docs/reference/privacy)
+- **Usage statistics:** **Settings → People and privacy → Anonymous usage statistics** lets you inspect sample reports or turn reporting off. It defaults to on in tailnet mode and off in local development mode, and the installation hash rotates monthly. `DO_NOT_TRACK=1`, `TAILASSIST_NO_TELEMETRY=1` or `--no-telemetry` turns it off for the process. [Privacy and usage reports](https://tailconnect.com/docs/reference/privacy). The aggregate numbers are public and live at [tailconnect.com/stats](https://tailconnect.com/stats), served from `https://stats.tailconnect.com/public-stats.json`.
 - **File staging:** The host reserves a file's full declared size when an upload starts. The defaults allow 4 GiB per file, 16 GiB across staged payloads and 8,192 records. Idle transfers expire after one hour and completed temporary copies after 24 hours. Files saved to user folders are never cleaned up. [Local storage and retention](https://tailconnect.com/docs/reference/storage)
 
 ---

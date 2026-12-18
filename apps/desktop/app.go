@@ -83,6 +83,7 @@ type desktopAppOptions struct {
 	OnUpdateReady     func()
 	OpenViewerWindow  func(ctx context.Context, url, title string) error
 	DisableTelemetry  bool
+	CaptureCrashes    bool
 	DisableOverlay    bool
 	EnableTailcat     bool
 	TailcatUnattended bool
@@ -163,6 +164,9 @@ func newDesktopAppWithOptions(cfg config.Config, opts desktopAppOptions) *Deskto
 			Reporter:       telemetry.NoopReporter{},
 			Getenv:         getenv,
 		})
+	}
+	if telemetryClient != nil && opts.CaptureCrashes {
+		telemetryClient.CaptureCrashes(telemetry.CrashLogPath(cfg.TelemetryStatePath(), telemetry.ComponentDesktop), telemetry.ComponentDesktop)
 	}
 
 	var store storage.Repository

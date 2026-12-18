@@ -20,6 +20,11 @@ export interface TelemetryEvent {
   connection?: TelemetryConnectionType;
   participants_bucket?: TelemetryParticipantsBucket;
   duration_bucket?: TelemetryDurationBucket;
+  component?: 'agent' | 'desktop' | 'web';
+  kind?: 'panic' | 'fatal' | 'js_error' | 'js_rejection';
+  error_class?: string;
+  fingerprint?: string;
+  frames?: string[];
 }
 
 export interface TelemetryStatus {
@@ -33,6 +38,7 @@ export interface TelemetryStatus {
   last_heartbeat_day?: string;
   sample_heartbeat: TelemetryEvent;
   sample_session_end: TelemetryEvent;
+  sample_crash?: TelemetryEvent;
 }
 
 export interface UpdateTelemetryRequest {

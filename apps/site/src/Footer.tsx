@@ -1,0 +1,27 @@
+import { ArrowUp } from 'lucide-react';
+import { Brand } from './Hero';
+import { RepoStats } from './RepoStats';
+
+export function Footer({ page }: { page: 'home' | 'stats' }) {
+  return (
+    <footer className="wrap">
+      <Brand href={page === 'home' ? '#home' : '/'} />
+      <nav className="footer-links" aria-label="Footer">
+        <a className="footer-guide" href="/docs">
+          Documentation
+        </a>
+        <a
+          className="footer-guide"
+          href="/stats"
+          aria-current={page === 'stats' ? 'page' : undefined}
+        >
+          Stats
+        </a>
+        <RepoStats className="footer-guide" />
+      </nav>
+      <a className="back-top" href="#home">
+        Back to top <ArrowUp size={17} />
+      </a>
+    </footer>
+  );
+}

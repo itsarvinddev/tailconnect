@@ -171,6 +171,7 @@ func run(args []string) error {
 	}
 	if telemetryClient != nil {
 		defer func() { _ = telemetryClient.Close() }()
+		telemetryClient.CaptureCrashes(telemetry.CrashLogPath(cfg.TelemetryStatePath(), telemetry.ComponentAgent), telemetry.ComponentAgent)
 		telemetryClient.TriggerHeartbeat()
 	}
 

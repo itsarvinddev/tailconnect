@@ -17,8 +17,13 @@ const pages = [
   '/docs',
   ...sections.flatMap((s) => metadata(`${s}/`).pages.map((name) => `/docs/${s}/${name}`)),
 ];
+const sitePages = ['/stats'];
 const logicalFile = (path) =>
-  pages.includes(path) ? `${path}.html` : path === '/' ? '/index.html' : path;
+  pages.includes(path) || sitePages.includes(path)
+    ? `${path}.html`
+    : path === '/'
+      ? '/index.html'
+      : path;
 const markdown = (path) => `/llms.mdx${path}.md`;
 function checkLink(href, from) {
   const link = new URL(href, base + from);

@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig, loadEnv, type ViteDevServer } from 'vite';
 import { versionPattern } from './src/downloads';
@@ -27,6 +28,14 @@ export default defineConfig(({ mode }) => {
         },
       },
     ],
+    build: {
+      rollupOptions: {
+        input: {
+          main: fileURLToPath(new URL('index.html', import.meta.url)),
+          stats: fileURLToPath(new URL('stats.html', import.meta.url)),
+        },
+      },
+    },
     server: { host: '127.0.0.1', port: 5174 },
   };
 });

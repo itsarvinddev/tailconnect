@@ -24,7 +24,7 @@
   --pill: 999px;
   --small: 12px;
   --frame: 24px;
-  --nav-height: clamp(76px, 6.5vw, 100px);
+  --nav-height: clamp(64px, 4.7vw, 76px);
   --space: clamp(82px, 8.3vw, 140px);
   --ease: cubic-bezier(0.22, 0.85, 0.28, 1);
   font-family: Inter, system-ui, sans-serif;
@@ -416,6 +416,25 @@ tbody tr:last-child :nth-child(2) {
   margin-bottom: 30px;
   text-wrap: balance;
 }
+.closing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+}
+@media (max-width: 540px) {
+  .closing-actions {
+    flex-direction: column;
+    align-items: stretch;
+    width: min(100%, 300px);
+  }
+}
+.closing .usage-counts {
+  margin-bottom: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
 .release-source {
   text-decoration: underline;
 }
@@ -428,6 +447,31 @@ footer {
 }
 footer .brand {
   font-size: 22px;
+}
+.footer-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+}
+.footer-links a[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 600;
+}
+.repo-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+}
+.repo-stats svg {
+  flex: none;
+}
+.repo-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
 }
 .footer-guide {
   font-size: 14px;
@@ -466,7 +510,7 @@ footer .brand {
 @media (max-width: 900px) {
   :root {
     --space: 72px;
-    --nav-height: 70px;
+    --nav-height: 60px;
   }
   .wrap {
     width: min(89%, 680px);
@@ -674,6 +718,9 @@ footer .brand {
   footer {
     gap: 12px;
     padding-block: 20px;
+  }
+  .footer-links {
+    gap: 8px 18px;
   }
   footer .brand {
     flex-basis: 100%;

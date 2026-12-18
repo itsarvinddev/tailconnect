@@ -1,0 +1,9 @@
+panic: runtime error: index out of range [7] with length 0
+
+goroutine 7 [running]:
+example.com/crashy/worker.(*Manager).Close(...)
+	/home/dev/src/crashy/worker/worker.go:5
+main.main.func1()
+	/home/dev/src/crashy/main.go:25 +0x37
+created by main.main in goroutine 1
+	/home/dev/src/crashy/main.go:25 +0x1e7

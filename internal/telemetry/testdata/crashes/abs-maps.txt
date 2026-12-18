@@ -1,0 +1,9 @@
+fatal error: concurrent map writes
+
+goroutine 19 [running]:
+internal/runtime/maps.fatal({0x486d03?, 0x0?})
+	/usr/local/go/src/runtime/panic.go:1197 +0x18
+example.com/crashy/worker.Maps.func1()
+	/home/dev/src/crashy/worker/worker.go:15 +0x2d
+created by example.com/crashy/worker.Maps in goroutine 1
+	/home/dev/src/crashy/worker/worker.go:15 +0x3c

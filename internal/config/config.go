@@ -31,7 +31,7 @@ const (
 	DefaultMaxClipboardBytes = 2 * mib
 	DefaultMaxFileBytes      = 4 * gib
 	DefaultLogLevel          = "info"
-	DefaultTelemetryEndpoint = "https://stats.tailassist.dev/v1/event"
+	DefaultTelemetryEndpoint = "https://stats.tailconnect.com/v1/event"
 	DefaultPostHogHost       = "https://us.i.posthog.com"
 )
 

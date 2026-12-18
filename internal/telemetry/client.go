@@ -199,6 +199,24 @@ func (c *Client) Status() Status {
 		DurationBucket:     Duration5mTo30m,
 	}
 
+	sampleCrash := Event{
+		SchemaVersion: SchemaVersion,
+		Type:          EventCrash,
+		InstallHash:   hash,
+		OS:            c.osName,
+		Arch:          c.archName,
+		AppVersion:    c.appVersion,
+		Day:           day,
+		Component:     ComponentDesktop,
+		Kind:          CrashKindPanic,
+		ErrorClass:    "runtime error: invalid memory address or nil pointer dereference",
+		Frames: []string{
+			"github.com/itsarvinddev/tailconnect/internal/rtc.(*Manager).Close@github.com/itsarvinddev/tailconnect/internal/rtc/manager.go:123",
+			"github.com/itsarvinddev/tailconnect/internal/signaling.(*Server).Close@github.com/itsarvinddev/tailconnect/internal/signaling/handler.go:88",
+		},
+	}
+	sampleCrash.Fingerprint = CrashFingerprint(sampleCrash.Component, sampleCrash.Kind, sampleCrash.ErrorClass, sampleCrash.Frames)
+
 	return Status{
 		Enabled:            enabled,
 		LockedByEnv:        locked,
@@ -210,6 +228,7 @@ func (c *Client) Status() Status {
 		LastHeartbeatDay:   lastDay,
 		SampleHeartbeat:    sampleHeartbeat,
 		SampleSessionEnd:   sampleSession,
+		SampleCrash:        sampleCrash,
 	}
 }
 

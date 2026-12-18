@@ -9,7 +9,7 @@ TailConnect separates optional usage reports from the information participants e
 
 1. On the desktop dashboard, open **Settings** and choose **People and privacy**.
 2. Find **Anonymous usage statistics** and select **See exactly what is sent**.
-3. Check **Report destination** and **Last daily report**. Switch between **Daily report** and **Session end** to inspect the sample fields.
+3. Check **Report destination** and **Last daily report**. Switch between **Daily report**, **Session end** and **Crash report** to inspect the sample fields.
 
 The preview shows examples generated from the current installation. The session example uses sample values. It does not describe the last person you called. Keep the installation hash out of public screenshots.
 
@@ -23,12 +23,13 @@ If the switch is locked, the app shows the reason. A launch with `--no-telemetry
 
 ## Report contents
 
-The client defines two event types in schema version 1.
+The client defines three event types in schema version 1. Reports go to `https://stats.tailconnect.com/v1/event`, a Cloudflare Worker whose [source is public](https://github.com/itsarvinddev/tailconnect/tree/main/services/stats-worker). It validates every report against a closed list of fields and rejects anything else. It does not store IP addresses.
 
 | Report | Trigger | Fields |
 | --- | --- | --- |
 | Daily report (`heartbeat`) | At most one successful report per UTC day for the same saved profile | Schema version, event type, monthly installation hash, operating system, processor architecture, app version and UTC date |
 | Session end (`session_end`) | A qualifying hosted room closes | The daily fields plus a session category, connection category, participant range and duration range |
+| Crash report (`crash`) | The app restarts after a crash, or the dashboard hits an uncaught error | The daily fields plus the component, crash kind, error class, a short fingerprint and up to 16 code locations |
 
 The room-close handler skips direct remote rooms and meetings where fewer than two participants were ever approved at the same time. A session report can be sent on the same day as a daily report.
 
@@ -41,6 +42,22 @@ The app derives the installation hash from a local random seed and the current U
 Reports using that hash can be linked within the month. The hash changes the next month. The local seed is excluded from the report.
 
 The event fields exclude IP addresses, email addresses, computer names, room identifiers, invitation details, filenames, chat, clipboard contents, screen frames and audio. Network services that carry a request can still see connection metadata such as the source IP.
+
+## Crash reports
+
+When the agent or desktop app crashes, Go writes the crash output to `crash-agent.log` or `crash-desktop.log` in the app's data folder. On the next start the app reduces that output to the report fields, sends one report in the background and deletes the file. The dashboard reports uncaught errors the same way, through the local app.
+
+- **Error class:** for Go runtime errors, the runtime message with numbers replaced by `N`, for example `runtime error: index out of range N with length N`. Any other panic is reported only as `panic`. For dashboard errors, only the error type, such as `TypeError`. Error messages are never sent.
+- **Code locations:** function names with source file and line, such as `internal/rtc.(*Manager).Close@internal/rtc/manager.go:123`. Absolute paths are cut to the last two folders. Dashboard locations keep only the script file name, never the address of your computer.
+- **Limits:** the same crash is sent at most once per UTC day, and at most 20 crash reports per day.
+
+Crash reports follow the same switch and environment variables as the other reports. With reporting off, the app still deletes the local crash file without sending it.
+
+## Public numbers
+
+The [statistics page](https://tailconnect.com/stats) shows the totals built from these reports: active installations in the last 30 days, versions in use, sessions, the share of direct connections and crash-free installations. Download counts come from GitHub's release download counters. Nothing on that page is entered by hand.
+
+The website counts page views and download clicks without cookies. It sends only the page path, the referring site's host name and the chosen package. It sends nothing when your browser has Do Not Track or Global Privacy Control turned on.
 
 ## Information shared during a session
 

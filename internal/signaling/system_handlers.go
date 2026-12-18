@@ -332,6 +332,36 @@ func (s *Server) handleUpdateTelemetrySettings(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, toProtocolTelemetryStatus(st))
 }
 
+const maxCrashReportBytes = 4096
+
+func (s *Server) handleReportCrash(w http.ResponseWriter, r *http.Request) {
+	var req protocol.ReportCrashRequest
+	if err := decodeStrictJSON(http.MaxBytesReader(w, r.Body, maxCrashReportBytes), &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "crash report body is not valid JSON")
+		return
+	}
+	kind := telemetry.CrashKind(req.Kind)
+	if kind != telemetry.CrashKindJSError && kind != telemetry.CrashKindJSRejection {
+		writeError(w, http.StatusBadRequest, "invalid_kind", "kind must be js_error or js_rejection")
+		return
+	}
+	frames := telemetry.SanitizeJSFrames(req.Frames)
+	if len(frames) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_frames", "frames must hold at least one stack frame")
+		return
+	}
+	accepted := false
+	if s.telemetry != nil {
+		accepted = s.telemetry.RecordCrash(telemetry.CrashReport{
+			Component:  telemetry.ComponentWeb,
+			Kind:       kind,
+			ErrorClass: telemetry.JSErrorClass(req.ErrorClass),
+			Frames:     frames,
+		})
+	}
+	writeJSON(w, http.StatusAccepted, protocol.ReportCrashResponse{Accepted: accepted})
+}
+
 func telemetrySummaryFromRoom(summary RoomCloseSummary) telemetry.SessionSummary {
 	mode := telemetry.SessionModeMeetGuest
 	conn := telemetry.ConnectionFunnelFallback
@@ -362,6 +392,7 @@ func toProtocolTelemetryStatus(st telemetry.Status) protocol.TelemetryStatus {
 		LastHeartbeatDay:   st.LastHeartbeatDay,
 		SampleHeartbeat:    toProtocolTelemetryEvent(st.SampleHeartbeat),
 		SampleSessionEnd:   toProtocolTelemetryEvent(st.SampleSessionEnd),
+		SampleCrash:        toProtocolTelemetryEvent(st.SampleCrash),
 	}
 }
 
@@ -378,5 +409,10 @@ func toProtocolTelemetryEvent(ev telemetry.Event) protocol.TelemetryEvent {
 		Connection:         string(ev.Connection),
 		ParticipantsBucket: string(ev.ParticipantsBucket),
 		DurationBucket:     string(ev.DurationBucket),
+		Component:          string(ev.Component),
+		Kind:               string(ev.Kind),
+		ErrorClass:         ev.ErrorClass,
+		Fingerprint:        ev.Fingerprint,
+		Frames:             ev.Frames,
 	}
 }

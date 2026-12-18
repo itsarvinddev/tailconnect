@@ -1,0 +1,7 @@
+panic: assignment to entry in nil map
+
+goroutine 1 [running]:
+example.com/crashy/worker.Deferred()
+	example.com/crashy/worker/worker.go:23 +0x45
+main.main()
+	example.com/crashy/main.go:22 +0x145

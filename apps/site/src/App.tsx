@@ -1,7 +1,6 @@
 import {
   AppWindow,
   ArrowDown,
-  ArrowUp,
   ArrowUpRight,
   Download,
   Laptop,
@@ -11,6 +10,7 @@ import {
   Video,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { trackDownload } from './beacon';
 import { Comparison } from './Comparison';
 import {
   detectVisitor,
@@ -25,7 +25,9 @@ import {
   type Visitor,
 } from './downloads';
 import { Features, Questions } from './Features';
-import { Brand, type Computer, Header, Hero } from './Hero';
+import { Footer } from './Footer';
+import { type Computer, Header, Hero } from './Hero';
+import { UsageCounts } from './RepoStats';
 import { Session } from './Session';
 
 const scenarios = {
@@ -126,7 +128,10 @@ function QuickDownload({ href }: { href: (suffix: string) => string }) {
       <a
         className="action quick-main"
         href={href(pick.suffix)}
-        onClick={() => setStarted(pick)}
+        onClick={() => {
+          setStarted(pick);
+          trackDownload(pick.suffix, 'quick');
+        }}
         aria-label={`Download TailConnect for ${pick.platform}, ${pick.build}`}
       >
         <Download size={22} aria-hidden />
@@ -143,7 +148,10 @@ function QuickDownload({ href }: { href: (suffix: string) => string }) {
           pick.alternatives.map(({ prompt, label, suffix }, index) => (
             <span key={suffix}>
               {index > 0 && ' · '}
-              {prompt} <a href={href(suffix)}>{label}</a>
+              {prompt}{' '}
+              <a href={href(suffix)} onClick={() => trackDownload(suffix, 'list')}>
+                {label}
+              </a>
             </span>
           ))
         )}
@@ -171,6 +179,7 @@ function Downloads({
   return (
     <>
       <h2 id="get-heading">Download TailConnect</h2>
+      <UsageCounts />
       <p>
         Version {version}
         {' · '}
@@ -201,6 +210,7 @@ function Downloads({
                   className="action"
                   href={href(suffix)}
                   aria-label={`Download TailConnect for ${name}, ${label} ${format}`}
+                  onClick={() => trackDownload(suffix, 'list')}
                 >
                   <Download size={18} aria-hidden />
                   {label}
@@ -210,7 +220,9 @@ function Downloads({
               <ul className="other-formats" aria-label={`Other ${name} downloads`}>
                 {others.map(([suffix, label]) => (
                   <li key={suffix}>
-                    <a href={href(suffix)}>{label}</a>
+                    <a href={href(suffix)} onClick={() => trackDownload(suffix, 'list')}>
+                      {label}
+                    </a>
                   </li>
                 ))}
               </ul>
@@ -265,29 +277,24 @@ function Closing({
         ) : (
           <>
             <h2 id="get-heading">Get TailConnect</h2>
+            <UsageCounts />
             <p>
               Download the latest release for macOS, Windows or Linux from GitHub. TailConnect is
               free and open source. Guests can join from a browser.
             </p>
-            <a href={releaseUrl || releasesUrl} className="action secondary">
-              Get TailConnect <ArrowUpRight size={20} />
-            </a>
-            <button type="button" className="action secondary" onClick={onDemo}>
-              <MousePointer2 size={20} />
-              Try interactive demo
-            </button>
+            <div className="closing-actions">
+              <a href={releaseUrl || releasesUrl} className="action secondary">
+                Get TailConnect <ArrowUpRight size={20} />
+              </a>
+              <button type="button" className="action secondary" onClick={onDemo}>
+                <MousePointer2 size={20} />
+                Try interactive demo
+              </button>
+            </div>
           </>
         )}
       </section>
-      <footer className="wrap">
-        <Brand />
-        <a className="footer-guide" href="/docs">
-          Documentation
-        </a>
-        <a className="back-top" href="#home">
-          Back to top <ArrowUp size={17} />
-        </a>
-      </footer>
+      <Footer page="home" />
     </>
   );
 }

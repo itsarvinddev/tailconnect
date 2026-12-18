@@ -1,0 +1,13 @@
+panic: runtime error: index out of range [3] with length 0 [recovered, repanicked]
+
+goroutine 1 [running]:
+example.com/crashy/worker.Repanic.func1()
+	example.com/crashy/worker/re.go:6 +0x25
+panic({0x52f5b8?, 0x2fcc226f8090?})
+	runtime/panic.go:859 +0x125
+example.com/crashy/worker.(*Manager).Close(...)
+	example.com/crashy/worker/worker.go:5
+example.com/crashy/worker.Repanic(0x20?)
+	example.com/crashy/worker/re.go:9 +0x50
+main.main()
+	example.com/crashy/main.go:22 +0x18d

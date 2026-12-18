@@ -197,6 +197,12 @@ export interface ConnectTailcatRequest {
   disconnect?: boolean;
 }
 
+export interface CrashReportRequest {
+  kind: 'js_error' | 'js_rejection';
+  error_class: string;
+  frames: string[];
+}
+
 export class ApiError extends Error {
   status: number;
   code?: string;
@@ -610,6 +616,13 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(req),
     }),
+
+  reportCrash: (req: CrashReportRequest): Promise<{ accepted: boolean }> =>
+    requestJSON<{ accepted: boolean }>(
+      '/api/telemetry/crash',
+      { method: 'POST', keepalive: true, body: JSON.stringify(req) },
+      { localOnly: true },
+    ),
 
   getTailnetStatus: (): Promise<TailnetStatusResponse> =>
     requestJSON<TailnetStatusResponse>('/api/tailnet/status'),

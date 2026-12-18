@@ -11,7 +11,7 @@ import (
 
 const SchemaVersion = 1
 
-const DefaultWorkerEndpoint = "https://stats.tailassist.dev/v1/event"
+const DefaultWorkerEndpoint = "https://stats.tailconnect.com/v1/event"
 
 const DefaultPostHogHost = "https://us.i.posthog.com"
 
@@ -22,6 +22,7 @@ type EventType string
 const (
 	EventHeartbeat  EventType = "heartbeat"
 	EventSessionEnd EventType = "session_end"
+	EventCrash      EventType = "crash"
 )
 
 type SessionMode string
@@ -75,6 +76,11 @@ type Event struct {
 	Connection         ConnectionType     `json:"connection,omitempty"`
 	ParticipantsBucket ParticipantsBucket `json:"participants_bucket,omitempty"`
 	DurationBucket     DurationBucket     `json:"duration_bucket,omitempty"`
+	Component          CrashComponent     `json:"component,omitempty"`
+	Kind               CrashKind          `json:"kind,omitempty"`
+	ErrorClass         string             `json:"error_class,omitempty"`
+	Fingerprint        string             `json:"fingerprint,omitempty"`
+	Frames             []string           `json:"frames,omitempty"`
 }
 
 type SessionSummary struct {
@@ -95,6 +101,7 @@ type Status struct {
 	LastHeartbeatDay   string `json:"last_heartbeat_day,omitempty"`
 	SampleHeartbeat    Event  `json:"sample_heartbeat"`
 	SampleSessionEnd   Event  `json:"sample_session_end"`
+	SampleCrash        Event  `json:"sample_crash"`
 }
 
 type Reporter interface {
@@ -128,13 +135,24 @@ func (e Event) Validate() error {
 		return fmt.Errorf("invalid telemetry day %q: %w", e.Day, err)
 	}
 
+	hasSessionFields := e.Mode != "" || e.Connection != "" || e.ParticipantsBucket != "" || e.DurationBucket != ""
+	hasCrashFields := e.Component != "" || e.Kind != "" || e.ErrorClass != "" || e.Fingerprint != "" || len(e.Frames) > 0
+
 	switch e.Type {
 	case EventHeartbeat:
-		if e.Mode != "" || e.Connection != "" || e.ParticipantsBucket != "" || e.DurationBucket != "" {
-			return errors.New("heartbeat event must not contain session fields")
+		if hasSessionFields || hasCrashFields {
+			return errors.New("heartbeat event must not contain session or crash fields")
 		}
 		return nil
+	case EventCrash:
+		if hasSessionFields {
+			return errors.New("crash event must not contain session fields")
+		}
+		return e.validateCrash()
 	case EventSessionEnd:
+		if hasCrashFields {
+			return errors.New("session_end event must not contain crash fields")
+		}
 		switch e.Mode {
 		case SessionModeOwnDevice, SessionModeMeetGuest, SessionModeGroupMeet:
 		default:

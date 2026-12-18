@@ -143,6 +143,7 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 			stop()
 		},
 		DisableTelemetry:  *noTelemetry,
+		CaptureCrashes:    true,
 		DisableOverlay:    *headless,
 		EnableTailcat:     *enableTailcat,
 		TailcatUnattended: *tailcatUnattended,

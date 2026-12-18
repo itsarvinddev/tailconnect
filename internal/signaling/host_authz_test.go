@@ -128,6 +128,7 @@ func TestPeerHandlerDeniesHostRoutesForTailnetPeers(t *testing.T) {
 		{http.MethodPost, "/api/audio/models/deepfilternet3/install"},
 		{http.MethodDelete, "/api/audio/models/deepfilternet3"},
 		{http.MethodPatch, "/api/settings/telemetry"},
+		{http.MethodPost, "/api/telemetry/crash"},
 		{http.MethodGet, "/api/clipboard"},
 		{http.MethodPost, "/api/tailnet/funnel"},
 	}

@@ -11,13 +11,14 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { BrandLogo } from '../../web/src/components/BrandLogo';
+import { RepoStats } from './RepoStats';
 
 export type Computer = 'Home PC' | 'Work Mac';
 type LaunchDemo = (computer: Computer) => void;
 
-export function Brand() {
+export function Brand({ href = '#home' }: { href?: string }) {
   return (
-    <a href="#home" className="brand" aria-label="TailConnect home">
+    <a href={href} className="brand" aria-label="TailConnect home">
       <BrandLogo size={42} decorative />
       TailConnect
     </a>
@@ -31,7 +32,16 @@ const sections = [
   ['faq', 'FAQ'],
 ];
 
-export function Header({ releaseUrl, downloads }: { releaseUrl: string; downloads?: boolean }) {
+export function Header({
+  releaseUrl,
+  downloads,
+  page = 'home',
+}: {
+  releaseUrl: string;
+  downloads?: boolean;
+  page?: 'home' | 'stats';
+}) {
+  const base = page === 'home' ? '' : '/';
   const [scrolled, setScrolled] = useState(false);
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -89,8 +99,8 @@ export function Header({ releaseUrl, downloads }: { releaseUrl: string; download
       ref={header}
     >
       <div className="header-inner">
-        <Brand />
-        <a className="action get-app" href={downloads ? '#get' : releaseUrl}>
+        <Brand href={page === 'home' ? '#home' : '/'} />
+        <a className="action get-app" href={downloads ? `${base}#get` : releaseUrl}>
           {downloads ? (
             <>
               Download <Download size={18} />
@@ -114,11 +124,19 @@ export function Header({ releaseUrl, downloads }: { releaseUrl: string; download
         </button>
         <nav aria-label="Main" id="nav">
           {sections.map(([id, label]) => (
-            <a href={`#${id}`} key={id} aria-current={active === id ? 'location' : undefined}>
+            <a
+              href={`${base}#${id}`}
+              key={id}
+              aria-current={active === id ? 'location' : undefined}
+            >
               {label}
             </a>
           ))}
           <a href="/docs">Docs</a>
+          <a href="/stats" aria-current={page === 'stats' ? 'page' : undefined}>
+            Stats
+          </a>
+          <RepoStats />
         </nav>
       </div>
     </header>
