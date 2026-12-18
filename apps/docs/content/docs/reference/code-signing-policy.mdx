@@ -9,16 +9,16 @@ Every TailConnect release is built from the public source code by the [release w
 
 | Platform | Signature |
 | --- | --- |
-| Windows | Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). The project has applied to the programme. Until the application is approved, Windows packages are not Authenticode signed and SmartScreen may ask you to confirm the first launch. |
+| Windows | Not Authenticode signed yet. Windows SmartScreen may ask you to confirm the first launch. The packages are covered by the signed `SHA256SUMS.txt` described in the last row. |
 | macOS | Signed with the Yuktiv Developer ID certificate and notarized by Apple. |
 | All platforms | `SHA256SUMS.txt` and `update-manifest.json` are signed with Yuktiv's OpenPGP release key, fingerprint `5A30 74A4 E880 12C1 48CE 9AC4 3608 19D7 9500 ADBC`. The built-in updater refuses a release whose manifest signature does not verify. |
 
 ## Team roles
 
 - **Committers and reviewers:** [@itsarvinddev](https://github.com/itsarvinddev). Changes from anyone else arrive as pull requests and are reviewed before they are merged.
-- **Approvers:** [@itsarvinddev](https://github.com/itsarvinddev) approves every signing request.
+- **Approvers:** [@itsarvinddev](https://github.com/itsarvinddev) approves every release before it is signed and published.
 
-Team members use multi-factor authentication on GitHub and on the signing service.
+Team members use multi-factor authentication on GitHub.
 
 ## Privacy policy
 

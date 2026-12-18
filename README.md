@@ -289,7 +289,7 @@ Yuktiv's [OpenPGP release key](internal/releasesign/tailconnect-release.asc) has
 
 ### Code signing policy
 
-Windows: free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). The project has applied to the programme; until it is approved, Windows packages are not Authenticode signed. macOS builds are Developer ID signed and notarized. The full [code signing policy](https://tailconnect.com/docs/reference/code-signing-policy) lists the team roles and the privacy policy.
+Windows packages are not Authenticode signed yet, so SmartScreen may ask you to confirm the first launch. macOS builds are Developer ID signed and notarized. Every release's `SHA256SUMS.txt` and `update-manifest.json` are signed with the OpenPGP release key above. The full [code signing policy](https://tailconnect.com/docs/reference/code-signing-policy) lists the team roles and the privacy policy.
 
 ## Privacy and Storage
 
