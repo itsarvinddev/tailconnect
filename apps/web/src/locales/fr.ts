@@ -422,4 +422,12 @@ export const fr: LocaleDict = {
   'shortcuts.escape': 'Quitter l’outil ou fermer le dialogue',
   'shortcuts.note':
     'Les raccourcis se mettent en pause pendant la saisie ou le contrôle clavier distant.',
+  'meet.enableAudio': 'Activer le son de la réunion',
+  'meet.rejoin': 'Connexion perdue. Rejoignez la salle pour réessayer.',
+  'meet.deviceDenied':
+    'Autorisez le micro ou la caméra dans le navigateur et les réglages du système, puis réessayez.',
+  'meet.deviceMissing': 'Branchez un micro ou une caméra, puis réessayez.',
+  'meet.deviceBusy':
+    'Fermez les autres applications qui utilisent le micro ou la caméra, puis réessayez.',
+  'meet.deviceSecure': 'Ouvrez le lien sécurisé de la salle pour utiliser le micro ou la caméra.',
 };

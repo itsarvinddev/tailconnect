@@ -71,6 +71,8 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				return nil
 			}
 			return s.handleBidirectionalInput(ctx, roomID, peerID, *msg.Input, true)
+		case protocol.ControlKeyframeRequest:
+			s.rtc.RequestRoomKeyframe(roomID)
 		case "quality_request":
 			if st, ok := s.rtc.StatsForPeer(roomID, peerID); ok {
 				ps := s.viewerQualityStats(roomID, st)
@@ -381,8 +383,7 @@ func (s *Server) applyRoomTransportPolicy(roomID string) {
 	if err != nil {
 		return
 	}
-	funnelActive := s.node != nil && s.node.Status().FunnelActive
-	s.rtc.SetRoomTailnetOnly(roomID, room.Mode == protocol.RoomModePrivateTailnet && !funnelActive)
+	s.rtc.SetRoomTailnetOnly(roomID, room.Mode == protocol.RoomModePrivateTailnet)
 }
 
 func (s *Server) handleHostSignalingEnvelope(ctx context.Context, client *wsClient, env protocol.SignalEnvelope) bool {
@@ -406,6 +407,9 @@ func (s *Server) handleHostSignalingEnvelope(ctx context.Context, client *wsClie
 		}
 		s.applyRoomTransportPolicy(client.roomID)
 		answerSDP, err := s.rtc.HandleOffer(ctx, client.roomID, client.participantID, offer.SDP)
+		if errors.Is(err, rtc.ErrOfferCollision) {
+			return true
+		}
 		if err != nil {
 			s.sendWSError(client, "rtc_offer_failed", err.Error())
 			return true

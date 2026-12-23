@@ -29,6 +29,10 @@ func (s *Server) handleICEServers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
+	if room.Mode == protocol.RoomModePrivateTailnet {
+		writeJSON(w, http.StatusOK, protocol.ICEServersResponse{ICEServers: []protocol.ICEServer{}})
+		return
+	}
 	servers := s.iceServers()
 	if local, ok := s.localICEServer(r, roomID); ok {
 		servers = append(servers, local)

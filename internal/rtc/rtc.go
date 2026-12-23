@@ -30,6 +30,7 @@ var AllDataChannels = []DataChannelLabel{
 var (
 	ErrChannelUnhandled = errors.New("no handler registered for data channel")
 	ErrChannelNotOpen   = errors.New("data channel is not open")
+	ErrOfferCollision   = errors.New("local offer awaiting answer")
 	ErrPeerNotFound     = errors.New("webrtc peer session not found")
 )
 

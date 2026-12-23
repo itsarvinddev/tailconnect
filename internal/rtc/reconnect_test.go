@@ -105,3 +105,28 @@ func TestReconnectIgnoresStaleScreenPublisherCleanup(t *testing.T) {
 		t.Fatal("failed active publisher remained registered")
 	}
 }
+
+func TestOfferCollisionKeepsOutstandingHostOffer(t *testing.T) {
+	host := newTestSession(t, "host", false)
+	client := newTestSession(t, "client", false)
+	offer, err := host.CreateOffer(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host.SetRemoteOffer(t.Context(), offer); !errors.Is(err, ErrOfferCollision) {
+		t.Fatalf("collision returned %v", err)
+	}
+	if err := client.AddICECandidate(t.Context(), "candidate:malformed"); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := client.SetRemoteOffer(t.Context(), offer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := host.SetRemoteAnswer(t.Context(), answer); err != nil {
+		t.Fatal(err)
+	}
+	if host.pc.SignalingState() != webrtc.SignalingStateStable {
+		t.Fatal("host did not return to stable")
+	}
+}

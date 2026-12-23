@@ -111,3 +111,18 @@ func TestICEServersEndpointRejectsClosedRooms(t *testing.T) {
 		t.Fatal("closed room must not return ICE servers")
 	}
 }
+
+func TestPrivateRoomOmitsPublicICEServers(t *testing.T) {
+	srv, room := newICEServer(t, rtc.ICEConfig{
+		STUNURLs: []string{"stun:stun.example:3478"},
+		TURNURLs: []string{"turn:relay.example:3478"},
+	})
+	if _, err := srv.manager.SetRoomMode(room.ID, protocol.RoomModePrivateTailnet); err != nil {
+		t.Fatal(err)
+	}
+	rec := getICE(srv, "?room="+room.ID+"&token="+room.Token)
+	var body protocol.ICEServersResponse
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil || len(body.ICEServers) != 0 {
+		t.Fatalf("private ICE response: %d %s", rec.Code, rec.Body)
+	}
+}

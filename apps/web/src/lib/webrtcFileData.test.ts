@@ -14,7 +14,7 @@ for (const asset of [
     default: `/assets/${asset.split('?')[0]}`,
   }));
 }
-const { TailAssistWebRTC } = await import('./webrtc');
+const { TailAssistWebRTC, resolveICEServers } = await import('./webrtc');
 globalThis.AudioWorkletNode = audioNode;
 
 const originalWindow = (globalThis as { window?: unknown }).window;
@@ -397,4 +397,179 @@ test('silent viewers count toward camera scaling', () => {
     }),
   );
   expect(peer.meetRemoteCount()).toBe(5);
+});
+
+test('a failed room ICE lookup never adds an unrelated public server', async () => {
+  const { api } = await import('./api');
+  const lookup = spyOn(api, 'getICEServers').mockRejectedValue(new Error('offline'));
+  try {
+    expect(await resolveICEServers('private', 'token')).toEqual([]);
+  } finally {
+    lookup.mockRestore();
+  }
+});
+
+describe('meeting negotiation recovery', () => {
+  function setup() {
+    const rtc = new TailAssistWebRTC({
+      roomId: 'room',
+      participantId: 'viewer',
+      token: 'token',
+      onSnapshot: () => {},
+    });
+    const sent: string[] = [];
+    const pc = {
+      signalingState: 'have-local-offer',
+      connectionState: 'connected',
+      setLocalDescription: mock(async () => {}),
+      setRemoteDescription: mock(async () => {}),
+      createAnswer: async () => ({ type: 'answer', sdp: 'answer' }),
+      createOffer: async () => ({ type: 'offer', sdp: 'offer' }),
+      addIceCandidate: mock(async () => {}).mockRejectedValueOnce(new Error('stale')),
+      close: () => {},
+    };
+    const peer = rtc as unknown as {
+      handleSignal(env: { type: string; payload: { sdp: string } }): Promise<void>;
+      sigChain: Promise<void>;
+      pendingICE: RTCIceCandidateInit[];
+      channels: Map<string, unknown>;
+      renegotiateLocalOffer(): Promise<void>;
+      schedulePeerRebuild(ms: number): void;
+      rebuildTimer: number | null;
+    };
+    Object.assign(peer, {
+      pc,
+      socket: { send: ({ type }: { type: string }) => sent.push(type), close: () => {} },
+    });
+    return { rtc, peer, pc, sent };
+  }
+
+  test('a colliding host offer is answered before retrying local media changes', async () => {
+    const { rtc, peer, pc, sent } = setup();
+    try {
+      peer.pendingICE.push({ candidate: 'stale' }, { candidate: 'valid' });
+      await peer.handleSignal({ type: 'sdp_offer', payload: { sdp: 'remote' } });
+      await peer.sigChain;
+      expect(pc.setLocalDescription).toHaveBeenCalledWith({ type: 'rollback' });
+      expect(pc.addIceCandidate).toHaveBeenCalledTimes(2);
+      expect(sent).toEqual(['sdp_answer', 'sdp_offer']);
+    } finally {
+      rtc.disconnect();
+    }
+  });
+
+  test('concurrent local changes wait for the outstanding answer and coalesce', async () => {
+    const { rtc, peer, sent } = setup();
+    try {
+      await Promise.all([peer.renegotiateLocalOffer(), peer.renegotiateLocalOffer()]);
+      expect(sent).toEqual([]);
+      await peer.handleSignal({ type: 'sdp_answer', payload: { sdp: 'answer' } });
+      await peer.sigChain;
+      expect(sent).toEqual(['sdp_offer']);
+    } finally {
+      rtc.disconnect();
+    }
+  });
+
+  test('a rejected answer schedules recovery and disconnect cancels it', async () => {
+    const { rtc, peer, pc } = setup();
+    pc.setRemoteDescription.mockRejectedValueOnce(new Error('bad answer'));
+    await peer.handleSignal({ type: 'sdp_answer', payload: { sdp: 'bad' } });
+    await peer.sigChain;
+    expect(peer.rebuildTimer).not.toBeNull();
+    rtc.disconnect();
+    expect(peer.rebuildTimer).toBeNull();
+  });
+
+  test('key releases are never put on an unreliable channel when control closes', () => {
+    const { rtc, peer } = setup();
+    const send = mock(() => {});
+    peer.channels.set('input', { readyState: 'open', send });
+    expect(rtc.sendInput({ kind: 'key', down: false } as Parameters<typeof rtc.sendInput>[0])).toBe(
+      false,
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+test('permission, missing-device and busy-device failures have distinct recovery messages', async () => {
+  const { mediaDeviceError } = await import('./webrtc');
+  const messages = ['NotAllowedError', 'NotFoundError', 'NotReadableError'].map((name) =>
+    mediaDeviceError(new DOMException('', name), 'unknown'),
+  );
+  expect(new Set(messages).size).toBe(3);
+  expect(messages).not.toContain('unknown');
+});
+
+test('a queued mic change never restarts capture after leaving', async () => {
+  const rtc = new TailAssistWebRTC({
+    roomId: 'room',
+    participantId: 'viewer',
+    token: 'token',
+    onSnapshot: () => {},
+  });
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const change = mock(async () => {
+    await promise;
+  });
+  Object.assign(rtc, { toggleMeetMicNow: change });
+  const first = rtc.toggleMeetMic();
+  const second = rtc.toggleMeetMic();
+  await Promise.resolve();
+  expect(change).toHaveBeenCalledTimes(1);
+  await rtc.leaveMeetMedia();
+  resolve();
+  await Promise.all([first, second]);
+  expect(change).toHaveBeenCalledTimes(1);
+});
+
+test('only foreground screen viewers ask for a fresh frame', () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  try {
+    for (const recvScreen of [false, true]) {
+      const rtc = new TailAssistWebRTC({
+        roomId: 'room',
+        participantId: 'viewer',
+        token: 'token',
+        recvScreen,
+        onSnapshot: () => {},
+      });
+      const control = spyOn(rtc, 'sendControl');
+      const peer = rtc as unknown as { resumeScreen(): void };
+      const doc = { visibilityState: 'hidden' };
+      Object.defineProperty(globalThis, 'document', { value: doc, configurable: true });
+      peer.resumeScreen();
+      expect(control).not.toHaveBeenCalled();
+      doc.visibilityState = 'visible';
+      peer.resumeScreen();
+      expect(control).toHaveBeenCalledTimes(recvScreen ? 1 : 0);
+      if (recvScreen) expect(control).toHaveBeenCalledWith({ kind: 'keyframe_request' });
+    }
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'document', original);
+    else Reflect.deleteProperty(globalThis, 'document');
+  }
+});
+
+test('an unanswered offer times out and retries within a bounded recovery window', () => {
+  const { client } = setup();
+  const peer = client as unknown as {
+    watchNegotiation(): void;
+    rebuildEpisodeStartedAt: number;
+    snap: import('./webrtc').WebRTCSessionSnapshot;
+    rebuildTimer: number | null;
+  };
+  const timers: Array<() => void> = [];
+  window.setTimeout = ((fn: () => void) => timers.push(fn)) as typeof window.setTimeout;
+  window.clearTimeout = () => {};
+  peer.watchNegotiation();
+  timers[0]();
+  expect(peer.rebuildTimer).not.toBeNull();
+  timers[1]();
+  peer.rebuildEpisodeStartedAt = Date.now() - 130_000;
+  peer.watchNegotiation();
+  timers[2]();
+  expect(peer.snap.connectionState).toBe('failed');
+  expect(peer.snap.error).toBeTruthy();
+  client.disconnect();
 });

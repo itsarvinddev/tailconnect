@@ -197,3 +197,18 @@ func candidateIP(t *testing.T, candidateJSON string) net.IP {
 	}
 	return net.ParseIP(fields[4])
 }
+
+func TestTailnetOnlyIgnoresGlobalRelayPolicy(t *testing.T) {
+	sess, err := NewPionPeerSession(PionPeerConfig{
+		PeerID: "private", TailnetOnly: true,
+		ICE: ICEConfig{STUNURLs: []string{"stun:stun.example:3478"}, ForceRelay: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	cfg := sess.pc.GetConfiguration()
+	if len(cfg.ICEServers) != 0 || cfg.ICETransportPolicy.String() == "relay" {
+		t.Fatalf("private room inherited global ICE policy: %+v", cfg)
+	}
+}

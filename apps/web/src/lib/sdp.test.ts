@@ -32,11 +32,22 @@ describe('upgradeOfferH264Level', () => {
 describe('upgradeOfferVideoLevels', () => {
   test('upgrades both H.264 and H.265 level-id to 4K@120fps headroom without downgrading', () => {
     const sdp = [
+      'm=video 9 UDP/TLS/RTP/SAVPF 116 118 112 45',
+      'a=rtpmap:116 H265/90000',
+      'a=rtpmap:118 H265/90000',
+      'a=rtpmap:112 H264/90000',
+      'a=rtpmap:45 AV1/90000',
+      'a=fmtp:45 level-idx=5;profile=0',
       'a=fmtp:116 level-id=93;profile-id=1;tier-flag=0;tx-mode=SRST',
       'a=fmtp:118 level-id=180;profile-id=2;tier-flag=0;tx-mode=SRST',
-      'a=fmtp:112 profile-level-id=64001f',
+      'a=fmtp:112 packetization-mode=1;profile-level-id=64001f',
+      'm=video 9 UDP/TLS/RTP/SAVPF 116',
+      'a=sendonly',
+      'a=rtpmap:116 H265/90000',
+      'a=fmtp:116 level-id=93',
     ].join('\r\n');
     const upgraded = upgradeOfferVideoLevels(sdp);
+    expect(upgraded).toEndWith('a=fmtp:116 level-id=93');
     expect(upgraded).toContain('level-id=156;profile-id=1');
     expect(upgraded).toContain('level-id=180;profile-id=2');
     expect(upgraded).toContain('profile-level-id=640034');

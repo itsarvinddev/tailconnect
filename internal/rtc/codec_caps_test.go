@@ -321,3 +321,35 @@ func TestViewerCodecIntersectionIncludesVP8AndSeparatesMain10(t *testing.T) {
 		t.Fatalf("intersection = %+v, viewers=%v; want VP8 only", got, viewers)
 	}
 }
+
+func TestScreenCapsExcludeMeetingSubscriptions(t *testing.T) {
+	sdp := "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=recvonly\r\na=rtpmap:96 VP8/90000\r\n" +
+		"m=video 9 UDP/TLS/RTP/SAVPF 116\r\na=recvonly\r\na=rtpmap:116 H265/90000\r\n"
+	if got := ParseSDPCodecCaps(sdp); got != (PeerCodecCaps{VP8: true}) {
+		t.Fatalf("screen acquired codecs from camera: %+v", got)
+	}
+	if SDPAdvertisesVideoCodec("m=video 9 UDP/TLS/RTP/SAVPF 45\r\na=rtpmap:45 AV1/90000\r\na=fmtp:45 profile=1\r\n", "av1") {
+		t.Fatal("non-main AV1 profile accepted")
+	}
+}
+
+func TestBrowserScreenPublisherOnlyNegotiatesForwardableMedia(t *testing.T) {
+	pub := newTestSession(t, "browser", false)
+	offer, err := pub.CreateOffer(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := newTestSession(t, HostScreenPublisherID, true)
+	answer, err := relay.SetRemoteOffer(t.Context(), offer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mime := range []string{"H264/", "H265/", "VP9/", "AV1/", "PCMU/", "PCMA/", "G722/"} {
+		if strings.Contains(answer, mime) {
+			t.Fatalf("relay accepted %s", mime)
+		}
+	}
+	if !strings.Contains(answer, "VP8/90000") || !strings.Contains(answer, "opus/48000/2") {
+		t.Fatal(answer)
+	}
+}

@@ -12,6 +12,7 @@ export interface SignalingSocketOptions {
   onStateChange?: (state: SignalingSocketState) => void;
 }
 
+const HANDSHAKE_TIMEOUT_MS = 15_000;
 const INITIAL_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 5000;
 const WS_CLOSE_GOING_AWAY = 1001;
@@ -42,12 +43,20 @@ export class SignalingSocket {
     const url = api.roomWebSocketURL(this.opts.roomId, this.opts.participantId, this.opts.token);
     const socket = new WebSocket(url);
     this.ws = socket;
+    this.reconnectTimer = window.setTimeout(() => {
+      if (this.disposed || this.ws !== socket) return;
+      this.reconnectTimer = null;
+      this.ws = null;
+      socket.close();
+      this.scheduleReconnect();
+    }, HANDSHAKE_TIMEOUT_MS);
 
     socket.onopen = () => {
       if (this.disposed || this.ws !== socket) {
         socket.close();
         return;
       }
+      this.clearTimer();
       this.backoffMs = INITIAL_BACKOFF_MS;
       this.episodeStartedAt = null;
       this.parked = false;
@@ -55,7 +64,7 @@ export class SignalingSocket {
     };
 
     socket.onmessage = (event) => {
-      if (this.disposed || typeof event.data !== 'string') return;
+      if (this.disposed || this.ws !== socket || typeof event.data !== 'string') return;
       try {
         const env = JSON.parse(event.data) as SignalEnvelope;
         this.opts.onMessage(env);
@@ -64,6 +73,7 @@ export class SignalingSocket {
 
     socket.onclose = (event) => {
       if (this.disposed || this.ws !== socket) return;
+      this.clearTimer();
       this.ws = null;
       if (event.code === WS_CLOSE_GOING_AWAY || event.code === WS_CLOSE_POLICY_VIOLATION) {
         this.disposed = true;

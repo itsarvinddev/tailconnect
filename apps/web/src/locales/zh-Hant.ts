@@ -402,4 +402,10 @@ export const zhHant: LocaleDict = {
   'shortcuts.panicCut': '緊急斷開（立即撤銷所有控制）',
   'shortcuts.escape': '結束工具或關閉視窗',
   'shortcuts.note': '在輸入框打字或啟用遠端鍵盤控制時，快捷鍵會自動暫停。',
+  'meet.enableAudio': '開啟會議聲音',
+  'meet.rejoin': '連線已中斷，請重新加入房間。',
+  'meet.deviceDenied': '請在瀏覽器和系統設定中允許存取麥克風或相機，然後再試一次。',
+  'meet.deviceMissing': '請連接麥克風或相機，然後再試一次。',
+  'meet.deviceBusy': '請關閉其他正在使用麥克風或相機的應用程式，然後再試一次。',
+  'meet.deviceSecure': '請開啟安全的房間連結以使用麥克風或相機。',
 };

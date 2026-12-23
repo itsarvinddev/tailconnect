@@ -126,6 +126,10 @@ func (si *sessionInterceptors) estimator() *sendEstimator {
 }
 
 func newPionAPI(tailnetOnly bool, si *sessionInterceptors) (*webrtc.API, error) {
+	return newPeerAPI(tailnetOnly, si, false)
+}
+
+func newPeerAPI(tailnetOnly bool, si *sessionInterceptors, screenRelay bool) (*webrtc.API, error) {
 	m := &webrtc.MediaEngine{}
 	videoRTCPFeedback := []webrtc.RTCPFeedback{
 		{Type: "goog-remb", Parameter: ""},
@@ -156,6 +160,9 @@ func newPionAPI(tailnetOnly bool, si *sessionInterceptors) (*webrtc.API, error) 
 			PayloadType:        rtp.PayloadTypePCMA,
 		},
 	} {
+		if screenRelay && c.MimeType != webrtc.MimeTypeOpus {
+			continue
+		}
 		if err := m.RegisterCodec(c, webrtc.RTPCodecTypeAudio); err != nil {
 			return nil, err
 		}
@@ -360,6 +367,10 @@ func newPionAPI(tailnetOnly bool, si *sessionInterceptors) (*webrtc.API, error) 
 			PayloadType: 46,
 		},
 	} {
+		// relayHostScreenTrack forwards only VP8 and Opus without transcoding.
+		if screenRelay && c.MimeType != webrtc.MimeTypeVP8 && !(c.MimeType == webrtc.MimeTypeRTX && c.SDPFmtpLine == "apt=96") {
+			continue
+		}
 		if err := m.RegisterCodec(c, webrtc.RTPCodecTypeVideo); err != nil {
 			return nil, err
 		}
@@ -420,9 +431,12 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 		return nil, errors.New("peer ID is required")
 	}
 
-	rtcCfg := buildWebRTCConfig(cfg.ICE)
+	rtcCfg := webrtc.Configuration{}
+	if !cfg.TailnetOnly {
+		rtcCfg = buildWebRTCConfig(cfg.ICE)
+	}
 	bwe, playout := newSendEstimator(), &playoutDelay{}
-	api, err := newPionAPI(cfg.TailnetOnly, &sessionInterceptors{bwe: bwe, playout: playout})
+	api, err := newPeerAPI(cfg.TailnetOnly, &sessionInterceptors{bwe: bwe, playout: playout}, cfg.PeerID == HostScreenPublisherID)
 	if err != nil {
 		return nil, fmt.Errorf("init pion WebRTC API: %w", err)
 	}
@@ -604,9 +618,7 @@ func (s *PionPeerSession) ApplyRemoteAnswer(answerSDP string) (needsFollowUp boo
 	}); err != nil {
 		return false, fmt.Errorf("set remote answer: %w", err)
 	}
-	if err := s.flushPendingICE(); err != nil {
-		return false, err
-	}
+	s.flushPendingICE()
 	needsFollowUp = s.pendingRenegotiate
 	s.pendingRenegotiate = false
 	return needsFollowUp, nil
@@ -672,6 +684,10 @@ func (s *PionPeerSession) ApplyRemoteOffer(_ context.Context, offerSDP string) (
 	s.sigMu.Lock()
 	defer s.sigMu.Unlock()
 
+	// The browser rolls back its colliding offer and retries after answering ours.
+	if s.pc.SignalingState() == webrtc.SignalingStateHaveLocalOffer {
+		return "", false, ErrOfferCollision
+	}
 	if err := s.pc.SetRemoteDescription(webrtc.SessionDescription{
 		Type: webrtc.SDPTypeOffer,
 		SDP:  offerSDP,
@@ -682,9 +698,7 @@ func (s *PionPeerSession) ApplyRemoteOffer(_ context.Context, offerSDP string) (
 	if ufrag := extractSDPICEUfrag(offerSDP); ufrag != "" {
 		s.remoteICEUfrag = ufrag
 	}
-	if err := s.flushPendingICE(); err != nil {
-		return "", false, err
-	}
+	s.flushPendingICE()
 
 	answer, err := s.pc.CreateAnswer(nil)
 	if err != nil {
@@ -1035,7 +1049,9 @@ func ParseSDPCodecCaps(rawSDP string) PeerCodecCaps {
 			case "vp8/90000":
 				caps.VP8 = true
 			case "av1/90000":
-				caps.AV1 = true
+				if profile := params["profile"]; profile == "" || profile == "0" {
+					caps.AV1 = true
+				}
 			case "h265/90000":
 				// HEVC Main (profile-id=1) and Main10 (profile-id=2) are distinct RTP profiles; only tier-flag=0 and tx-mode=SRST match registered capabilities.
 				if mode := params["tx-mode"]; mode != "" && mode != "srst" {
@@ -1063,6 +1079,7 @@ func ParseSDPCodecCaps(rawSDP string) PeerCodecCaps {
 				caps.H264High = caps.H264High || strings.HasPrefix(profile, "6400") || strings.HasPrefix(profile, "640c")
 			}
 		}
+		break
 	}
 	return caps
 }
@@ -1574,7 +1591,7 @@ func (s *PionPeerSession) attachDataChannel(dc *webrtc.DataChannel) {
 	})
 }
 
-func (s *PionPeerSession) flushPendingICE() error {
+func (s *PionPeerSession) flushPendingICE() {
 	s.mu.Lock()
 	s.remoteDescOK = true
 	queued := s.pendingICE
@@ -1582,11 +1599,8 @@ func (s *PionPeerSession) flushPendingICE() error {
 	s.mu.Unlock()
 
 	for _, cand := range queued {
-		if err := s.pc.AddICECandidate(cand); err != nil {
-			return fmt.Errorf("flush buffered ICE candidate: %w", err)
-		}
+		_ = s.pc.AddICECandidate(cand)
 	}
-	return nil
 }
 
 func DataChannelOptions(label DataChannelLabel) *webrtc.DataChannelInit {

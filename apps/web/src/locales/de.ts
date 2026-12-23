@@ -422,4 +422,12 @@ export const de: LocaleDict = {
   'shortcuts.escape': 'Werkzeug beenden oder Dialog schließen',
   'shortcuts.note':
     'Tastenkürzel pausieren automatisch beim Tippen oder bei aktiver Fernsteuerung.',
+  'meet.enableAudio': 'Besprechungston aktivieren',
+  'meet.rejoin': 'Verbindung verloren. Tritt dem Raum erneut bei.',
+  'meet.deviceDenied':
+    'Erlaube Mikrofon- oder Kamerazugriff im Browser und in den Systemeinstellungen und versuche es erneut.',
+  'meet.deviceMissing': 'Schließe ein Mikrofon oder eine Kamera an und versuche es erneut.',
+  'meet.deviceBusy':
+    'Schließe andere Apps, die Mikrofon oder Kamera verwenden, und versuche es erneut.',
+  'meet.deviceSecure': 'Öffne den sicheren Raumlink für Mikrofon und Kamera.',
 };

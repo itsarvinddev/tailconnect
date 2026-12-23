@@ -21,6 +21,7 @@ import {
   type MediaDeviceSnapshot,
   savePreferredDevice,
 } from '../../lib/audio/devices';
+import { playMeetingAudio } from '../../lib/audio/meetingPlayback';
 import { MicLoopbackTester } from '../../lib/audio/micTester';
 import {
   IncomingAudioDenoiser,
@@ -67,27 +68,51 @@ export function MeetAudioRenderer({
   cleanIncoming?: boolean;
   speakerDeviceId?: string;
 }) {
+  const [blocked, setBlocked] = useState<HTMLAudioElement[]>([]);
+  const report = useCallback((audio: HTMLAudioElement, denied: boolean) => {
+    setBlocked((current) => {
+      if (current.includes(audio) === denied) return current;
+      return denied ? [...current, audio] : current.filter((el) => el !== audio);
+    });
+  }, []);
   return (
-    <div className="sr-only" aria-hidden="true">
-      {peers
-        .filter((p) => p.hasAudio)
-        .map((peer) => (
-          <HiddenPeerAudio
-            key={peer.peerId}
-            stream={peer.stream}
-            cleanIncoming={cleanIncoming}
-            speakerDeviceId={speakerDeviceId}
-          />
-        ))}
-    </div>
+    <>
+      {blocked.length > 0 && (
+        <div className="fixed inset-x-0 top-4 z-50 flex justify-center pointer-events-none">
+          <Button
+            className="pointer-events-auto"
+            onClick={() => {
+              for (const audio of blocked) void playMeetingAudio(audio, report);
+            }}
+          >
+            <Headphones size={16} /> {t('meet.enableAudio')}
+          </Button>
+        </div>
+      )}
+      <div className="sr-only" aria-hidden="true">
+        {peers
+          .filter((p) => p.hasAudio)
+          .map((peer) => (
+            <HiddenPeerAudio
+              key={peer.peerId}
+              report={report}
+              stream={peer.stream}
+              cleanIncoming={cleanIncoming}
+              speakerDeviceId={speakerDeviceId}
+            />
+          ))}
+      </div>
+    </>
   );
 }
 
 function HiddenPeerAudio({
+  report,
   stream,
   cleanIncoming,
   speakerDeviceId,
 }: {
+  report: (audio: HTMLAudioElement, denied: boolean) => void;
   stream: MediaStream;
   cleanIncoming: boolean;
   speakerDeviceId: string;
@@ -103,12 +128,13 @@ function HiddenPeerAudio({
     const el = playbackRef.current;
     if (!el) return;
 
-    if (!cleanIncoming || !isNoiseSuppressionSupported()) {
-      el.srcObject = stream;
-      void applyAudioSinkId(el, speakerDeviceId);
-      void el.play().catch(() => {});
-      return;
-    }
+    const detach = () => {
+      el.srcObject = null;
+      report(el, false);
+    };
+    el.srcObject = stream;
+    void playMeetingAudio(el, report);
+    if (!cleanIncoming || !isNoiseSuppressionSupported()) return detach;
 
     // Remote streams must also bind to a muted <audio> sink so AudioContext.createMediaStreamSource() receives packets.
     const sink = sinkRef.current;
@@ -120,24 +146,29 @@ function HiddenPeerAudio({
     let cancelled = false;
     const denoiser = new IncomingAudioDenoiser();
 
-    void denoiser.attach(stream).then((cleanedStream) => {
-      if (cancelled) {
-        void denoiser.dispose();
-        return;
-      }
-      el.srcObject = cleanedStream;
-      void applyAudioSinkId(el, speakerDeviceId);
-      void el.play().catch(() => {});
-    });
+    void denoiser
+      .attach(stream)
+      .catch(() => stream)
+      .then((cleanedStream) => {
+        if (cancelled) {
+          void denoiser.dispose();
+          return;
+        }
+        if (cleanedStream === stream) return;
+        el.srcObject = cleanedStream;
+        void applyAudioSinkId(el, speakerDeviceId);
+        void playMeetingAudio(el, report);
+      });
 
     return () => {
       cancelled = true;
+      detach();
       void denoiser.dispose();
       if (sink) {
         sink.srcObject = null;
       }
     };
-  }, [stream, cleanIncoming, speakerDeviceId]);
+  }, [stream, cleanIncoming, speakerDeviceId, report]);
 
   return (
     <>

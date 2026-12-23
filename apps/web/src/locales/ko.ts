@@ -409,4 +409,11 @@ export const ko: LocaleDict = {
   'shortcuts.escape': '도구 종료 또는 대화상자 닫기',
   'shortcuts.note':
     '입력 중이거나 원격 키보드 제어가 활성화된 동안에는 단축키가 자동으로 일시 중지됩니다.',
+  'meet.enableAudio': '회의 오디오 켜기',
+  'meet.rejoin': '연결이 끊겼습니다. 방에 다시 참여하세요.',
+  'meet.deviceDenied':
+    '브라우저와 시스템 설정에서 마이크 또는 카메라 접근을 허용한 후 다시 시도하세요.',
+  'meet.deviceMissing': '마이크 또는 카메라를 연결한 후 다시 시도하세요.',
+  'meet.deviceBusy': '마이크 또는 카메라를 사용하는 다른 앱을 닫고 다시 시도하세요.',
+  'meet.deviceSecure': '마이크 또는 카메라를 사용하려면 보안 방 링크를 여세요.',
 };

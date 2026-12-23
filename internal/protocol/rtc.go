@@ -246,6 +246,8 @@ type LatencyProbe struct {
 	Key      []bool   `json:"key,omitempty"`
 }
 
+const ControlKeyframeRequest = "keyframe_request"
+
 type ControlMessage struct {
 	Kind             string                 `json:"kind"`
 	InputGranted     *bool                  `json:"input_granted,omitempty"`
