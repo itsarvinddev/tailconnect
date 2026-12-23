@@ -22,7 +22,8 @@ make gen-icons
 ## Linux (`.deb` / Portable `.tar.gz` / systemd)
 
 - `linux/tailassist.desktop`: Freedesktop menu launcher entry.
-- `linux/99-tailassist-uinput.rules`: Grants non-root `input` group access to `/dev/uinput` so virtual mouse/keyboard HID injection works without running TailConnect as `root`.
+- `linux/70-tailassist-uinput.rules`: Grants the logged-in local seat user (`uaccess`) and members of the `input` group write access to `/dev/uinput` so virtual mouse/keyboard HID injection works without running TailConnect as `root`.
+- `linux/tailassist-uinput.conf`: `modules-load.d` entry so the kernel loads `uinput` at boot.
 - `linux/tailassist-agent.service`: `systemd --user` unit for always-on headless TailConnect (`systemctl --user enable --now tailassist-agent`).
 - Packaging command: `make package-linux VERSION=v0.5.0` (outputs `.deb` + portable `.tar.gz`).
 

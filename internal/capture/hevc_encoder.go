@@ -14,11 +14,18 @@ func verifyHEVCEncoder(ctx context.Context, ffmpegPath, encoder string) error {
 }
 
 func verifyHEVCEncoderProfile(ctx context.Context, ffmpegPath, encoder string, hdr bool) error {
+	return verifyHEVCEncoderWithDevice(ctx, ffmpegPath, encoder, "/dev/dri/renderD128", hdr)
+}
+
+func verifyHEVCEncoderWithDevice(ctx context.Context, ffmpegPath, encoder, vaapiDevice string, hdr bool) error {
 	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	args := []string{"-hide_banner", "-loglevel", "error"}
 	if encoder == "hevc_vaapi" {
-		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
+		if strings.TrimSpace(vaapiDevice) == "" {
+			vaapiDevice = "/dev/dri/renderD128"
+		}
+		args = append(args, "-vaapi_device", vaapiDevice)
 	}
 	args = append(args, "-f", "lavfi", "-i", "color=size=256x144:rate=1", "-frames:v", "1")
 	if encoder == "hevc_vaapi" {

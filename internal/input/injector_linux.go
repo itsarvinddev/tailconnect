@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -133,21 +134,63 @@ func NewPlatformInjector() Injector {
 	}
 }
 
-func (i *LinuxInjector) BackendName() string { return "linux-uinput" }
+var _ ScopedInjector = (*LinuxInjector)(nil)
+
+func (i *LinuxInjector) BackendName() string {
+	i.mu.Lock()
+	hasUinput := i.pointerFd != nil || i.keyboardFd != nil
+	i.mu.Unlock()
+	if hasUinput || UinputAccessible() {
+		return "linux-uinput"
+	}
+	if activeWaylandPortalSession() != nil || PortalRemoteDesktopAvailable(context.Background()) {
+		return "linux-wayland-portal"
+	}
+	return "linux-uinput"
+}
 
 func (i *LinuxInjector) Probe() (bool, string) {
 	i.mu.Lock()
 	alreadyOpen := i.pointerFd != nil || i.keyboardFd != nil
 	i.mu.Unlock()
-	if alreadyOpen {
+	uinputOK := alreadyOpen || UinputAccessible()
+	if uinputOK {
 		return true, ""
 	}
-	f, err := os.OpenFile(uinputPath, os.O_WRONLY|unix.O_NONBLOCK, 0)
-	if err != nil {
-		return false, "Grant write access to /dev/uinput (e.g. sudo usermod -aG input $USER and re-login)."
+	wayland := strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) != ""
+	portalActive := activeWaylandPortalSession() != nil
+	portalAvail := wayland && !portalActive && PortalRemoteDesktopAvailable(context.Background())
+	return linuxInputProbeStatus(false, wayland, portalActive, portalAvail)
+}
+
+func (i *LinuxInjector) InjectForAuthorizedPeer(
+	ctx context.Context,
+	_ *PermissionGuard,
+	_ string,
+	virtualDesktopEvent, displayEvent protocol.InputEvent,
+) (bool, error) {
+	if displayEvent.Kind == protocol.InputReleaseAll {
+		return false, i.ReleaseAll(ctx)
 	}
-	_ = f.Close()
-	return true, ""
+	if displayEvent.Kind == protocol.InputTypeText {
+		for _, stroke := range TextToKeyEvents(displayEvent.Text) {
+			if _, err := i.InjectForAuthorizedPeer(ctx, nil, "", stroke, stroke); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}
+	i.mu.Lock()
+	hasUinput := i.pointerFd != nil || i.keyboardFd != nil
+	i.mu.Unlock()
+	if !hasUinput && !UinputAccessible() {
+		if target := activeWaylandPortalSession(); target != nil {
+			i.mu.Lock()
+			defer i.mu.Unlock()
+			return false, i.injectViaPortalLocked(ctx, target, displayEvent)
+		}
+	}
+	return false, i.Inject(ctx, virtualDesktopEvent)
 }
 
 func (i *LinuxInjector) Inject(ctx context.Context, ev protocol.InputEvent) error {
@@ -157,6 +200,12 @@ func (i *LinuxInjector) Inject(ctx context.Context, ev protocol.InputEvent) erro
 
 	i.mu.Lock()
 	defer i.mu.Unlock()
+
+	if i.pointerFd == nil && i.keyboardFd == nil && !UinputAccessible() {
+		if target := activeWaylandPortalSession(); target != nil {
+			return i.injectViaPortalLocked(ctx, target, ev)
+		}
+	}
 
 	switch ev.Kind {
 	case protocol.InputMouseMove:
@@ -315,10 +364,12 @@ func (i *LinuxInjector) ReleaseAll(_ context.Context) error {
 
 func (i *LinuxInjector) releaseAllLocked() {
 	if i.keyboardFd != nil {
+		batch := make([]rawInputEvent, 0, len(i.pressedKeys)+1)
 		for code := range i.pressedKeys {
-			_ = writeEvent(i.keyboardFd, evKey, code, evKeyRelease)
+			batch = append(batch, rawInputEvent{evKey, code, evKeyRelease})
 		}
-		_ = writeEvent(i.keyboardFd, evSyn, synReport, 0)
+		batch = append(batch, rawInputEvent{evSyn, synReport, 0})
+		_ = writeEvents(i.keyboardFd, batch...)
 	}
 	if i.pointerFd != nil {
 		_ = writeEvents(i.pointerFd,
@@ -329,6 +380,9 @@ func (i *LinuxInjector) releaseAllLocked() {
 			rawInputEvent{evKey, btnExtra, evKeyRelease},
 			rawInputEvent{evSyn, synReport, 0},
 		)
+	}
+	if target := activeWaylandPortalSession(); target != nil {
+		i.releasePortalLocked(target)
 	}
 	clear(i.pressedKeys)
 	clear(i.syntheticMods)

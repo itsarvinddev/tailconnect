@@ -2,7 +2,10 @@
 
 package main
 
-import "syscall"
+import (
+	"runtime"
+	"syscall"
+)
 
 func openDefaultBrowserNative(string) bool {
 	return false
@@ -13,6 +16,9 @@ func openAppWindowNative(string) bool {
 }
 
 func browserCmdSysProcAttr() *syscall.SysProcAttr {
+	if runtime.GOOS == "linux" {
+		return &syscall.SysProcAttr{Setsid: true}
+	}
 	return nil
 }
 

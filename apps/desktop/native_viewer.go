@@ -352,9 +352,15 @@ func resolveAdjacentViewerBinary(envName, binaryName string) string {
 	if err != nil || exe == "" {
 		return ""
 	}
-	cand := filepath.Join(filepath.Dir(exe), binaryName)
-	if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-		return cand
+	dirs := []string{filepath.Dir(exe)}
+	if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && filepath.Dir(resolved) != dirs[0] {
+		dirs = append(dirs, filepath.Dir(resolved))
+	}
+	for _, dir := range dirs {
+		cand := filepath.Join(dir, binaryName)
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand
+		}
 	}
 	return ""
 }

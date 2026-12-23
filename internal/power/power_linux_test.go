@@ -92,3 +92,32 @@ func TestSystemdInhibitorKillsEntireProcessGroup(t *testing.T) {
 	_ = syscall.Kill(childPID, syscall.SIGKILL)
 	t.Fatalf("child process %d survived systemdInhibitor.Release() as an orphan", childPID)
 }
+
+type fakeLinuxInhibitor struct {
+	name     string
+	released int
+}
+
+func (f *fakeLinuxInhibitor) Backend() string { return f.name }
+func (f *fakeLinuxInhibitor) Release() error {
+	f.released++
+	return nil
+}
+
+func TestMultiInhibitorReleasesAllOnce(t *testing.T) {
+	a := &fakeLinuxInhibitor{name: "logind-inhibit"}
+	b := &fakeLinuxInhibitor{name: "gnome-session-inhibit"}
+	m := &multiInhibitor{items: []Inhibitor{a, b}}
+	if got := m.Backend(); got != "logind-inhibit+gnome-session-inhibit" {
+		t.Fatalf("Backend() = %q", got)
+	}
+	if err := m.Release(); err != nil {
+		t.Fatalf("Release() failed: %v", err)
+	}
+	if err := m.Release(); err != nil {
+		t.Fatalf("second Release() failed: %v", err)
+	}
+	if a.released != 1 || b.released != 1 {
+		t.Fatalf("expected each inhibitor released once, got a=%d b=%d", a.released, b.released)
+	}
+}

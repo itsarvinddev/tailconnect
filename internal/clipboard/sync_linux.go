@@ -95,11 +95,15 @@ func (s *SystemSyncer) Read(ctx context.Context) (Item, error) {
 		return readX11Clipboard(ctx, xclip)
 	}
 
+	if xsel, err := s.findBin("xsel"); err == nil {
+		return readXselClipboard(ctx, xsel)
+	}
+
 	if wlPaste, err := s.findBin("wl-paste"); err == nil {
 		return readWaylandClipboard(ctx, wlPaste)
 	}
 
-	return Item{}, errors.New("no Linux clipboard utility (wl-paste/xclip) found")
+	return Item{}, errors.New("no Linux clipboard utility (wl-paste/xclip/xsel) found")
 }
 
 func readWaylandClipboard(ctx context.Context, wlPaste string) (Item, error) {
@@ -164,6 +168,15 @@ func readX11Clipboard(ctx context.Context, xclip string) (Item, error) {
 	return item, ValidateItem(item)
 }
 
+func readXselClipboard(ctx context.Context, xsel string) (Item, error) {
+	out, err := limitedOutput(ctx, xsel, "--clipboard", "--output")
+	if err != nil {
+		return Item{}, err
+	}
+	item := Item{MIMEType: "text/plain", Data: out}
+	return item, ValidateItem(item)
+}
+
 func (s *SystemSyncer) Write(ctx context.Context, item Item) error {
 	if err := ValidateItem(item); err != nil {
 		return err
@@ -171,7 +184,7 @@ func (s *SystemSyncer) Write(ctx context.Context, item Item) error {
 	m, _ := NormalizeMIME(item.MIMEType)
 	if s.isWayland() {
 		if wlCopy, err := s.findBin("wl-copy"); err == nil {
-			cmd := exec.CommandContext(ctx, wlCopy, "--type", m)
+			cmd := exec.CommandContext(ctx, wlCopy, wlCopyArgsForMIME(m)...)
 			cmd.Stdin = bytes.NewReader(item.Data)
 			return cmd.Run()
 		}
@@ -188,12 +201,19 @@ func (s *SystemSyncer) Write(ctx context.Context, item Item) error {
 		cmd.Stdin = bytes.NewReader(item.Data)
 		return cmd.Run()
 	}
+	if m == "text/plain" {
+		if xsel, err := s.findBin("xsel"); err == nil {
+			cmd := exec.CommandContext(ctx, xsel, "--clipboard", "--input")
+			cmd.Stdin = bytes.NewReader(item.Data)
+			return cmd.Run()
+		}
+	}
 	if wlCopy, err := s.findBin("wl-copy"); err == nil {
-		cmd := exec.CommandContext(ctx, wlCopy, "--type", m)
+		cmd := exec.CommandContext(ctx, wlCopy, wlCopyArgsForMIME(m)...)
 		cmd.Stdin = bytes.NewReader(item.Data)
 		return cmd.Run()
 	}
-	return errors.New("no Linux clipboard utility (wl-copy/xclip) found")
+	return errors.New("no Linux clipboard utility (wl-copy/xclip/xsel) found")
 }
 
 func (s *SystemSyncer) WriteFiles(ctx context.Context, paths []string) error {
@@ -235,7 +255,9 @@ func (s *SystemSyncer) Watch(ctx context.Context) (<-chan Item, error) {
 		return nil, errors.New("no X11 DISPLAY set for clipboard watching")
 	}
 	if _, err := s.findBin("xclip"); err != nil {
-		return nil, errors.New("xclip not found for X11 clipboard watching")
+		if _, xselErr := s.findBin("xsel"); xselErr != nil {
+			return nil, errors.New("xclip or xsel not found for X11 clipboard watching")
+		}
 	}
 
 	interval := s.PollInterval

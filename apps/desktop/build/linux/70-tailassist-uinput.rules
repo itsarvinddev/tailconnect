@@ -1,0 +1,4 @@
+# Grant the active local seat user (uaccess) and members of the "input" group
+# write access to /dev/uinput for TailConnect remote mouse and keyboard control.
+# Numbered 70 so systemd's 73-seat-late.rules applies the uaccess ACL.
+KERNEL=="uinput", SUBSYSTEM=="misc", MODE="0660", GROUP="input", TAG+="uaccess", OPTIONS+="static_node=uinput"
