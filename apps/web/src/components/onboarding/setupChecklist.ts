@@ -5,7 +5,8 @@ import { isMacControlRestricted, macControlLimit } from '../../lib/hostServices'
 const SAFE_EXTERNAL_URL_RE = /^https?:\/\//i;
 
 function isLocalLauncherUnavailable(err: unknown): boolean {
-  return !(err instanceof ApiError) || err.status === 404 || err.status === 501;
+  if (!(err instanceof ApiError)) return true;
+  return err.status === 0 || err.status === 404 || err.status === 501;
 }
 
 export async function openExternalWithFallback(
@@ -85,7 +86,7 @@ export function computeSetupChecklist(
 
   const screenDone =
     hostPlatform === 'darwin'
-      ? health?.screen_recording_ready === true
+      ? (health?.screen_recording_ready ?? health?.capture_ready) === true
       : health?.capture_ready !== false;
 
   const controlLimit = macControlLimit(health?.input_backend, health?.input_ready);

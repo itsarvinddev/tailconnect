@@ -14,6 +14,7 @@ import { SettingsGroup } from '../../components/ui/SettingRow';
 import { api } from '../../lib/api';
 import { isMacControlRestricted, macControlLimit } from '../../lib/hostServices';
 import { useHostI18n } from '../../lib/i18n';
+import { openTailnetLink } from './HostConnection';
 
 interface ReadinessProps {
   health: HealthResponse | null;
@@ -60,12 +61,45 @@ export function ReadinessPanel({
   checks.sort((a, b) => priority(a) - priority(b));
   const blocked = checks.some((check) => check.required && !check.ready);
 
-  async function openSettings(id: string, pane: 'accessibility' | 'screen_recording') {
+  const why = (check: ReadinessCheck, input: boolean) => {
+    if (input) return t(platform === 'windows' ? 'home.controlHelp' : 'setup.whyControl');
+    switch (check.id) {
+      case 'screen_capture':
+        if (platform === 'darwin') return t('home.screenHelp');
+        return t(platform === 'linux' ? 'setup.whyScreenLinux' : 'home.captureHelp');
+      case 'tailnet_transport':
+        return t('setup.whyTailscale');
+      case 'desktop_audio':
+        return t('setup.whyAudio');
+      case 'clipboard_sync':
+        return t('setup.whyClipboard');
+      default:
+        return check.guidance || check.detail;
+    }
+  };
+
+  async function signIn(id: string) {
+    setOpening(id);
+    setFailed(undefined);
+    try {
+      await openTailnetLink(status?.auth_url);
+    } catch (reason) {
+      setFailed({ id, reason });
+    } finally {
+      setOpening('');
+    }
+  }
+
+  async function openSettings(
+    id: string,
+    pane: 'accessibility' | 'screen_recording' | 'input_access',
+  ) {
     setOpening(id);
     setFailed(undefined);
     try {
       const result = await api.openSystemSettings(pane);
       if (!result.opened) setFailed({ id, reason: null });
+      else if (pane === 'input_access') refresh();
     } catch (reason) {
       setFailed({ id, reason });
     } finally {
@@ -138,19 +172,14 @@ export function ReadinessPanel({
                       <p data-selectable className="pb-3 pl-6 text-[13px] text-ink-2">
                         {detail || t('settings.unknown')}
                       </p>
+                      {id === 'screen_capture' && platform === 'linux' && (
+                        <p className="pb-3 pl-6 text-[13px] text-ink-2">{t('setup.portalNote')}</p>
+                      )}
                     </details>
                   </li>
                 );
               }
-              const guidance =
-                transport && !local
-                  ? t('home.offline')
-                  : check.guidance ||
-                    (screen
-                      ? t(platform === 'darwin' ? 'home.screenHelp' : 'home.captureHelp')
-                      : input
-                        ? t('home.controlHelp')
-                        : check.detail);
+              const technical = check.guidance;
               return (
                 <li key={id} className="space-y-2 py-4 last:pb-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -171,19 +200,33 @@ export function ReadinessPanel({
                       {limit ? (
                         <MacControlLimit limit={limit} />
                       ) : (
-                        guidance || t('settings.unknown')
+                        why(check, input) || t('settings.unknown')
                       )}
                     </p>
                     {transport && !local && (
-                      <Button variant="primary" onClick={onNetwork}>
-                        {t('settings.network')}
-                      </Button>
+                      <div className="flex flex-wrap gap-3">
+                        <Button
+                          variant="primary"
+                          disabled={!!opening}
+                          onClick={() => void signIn(id)}
+                        >
+                          {t(opening === id ? 'common.loading' : 'home.signIn')}
+                        </Button>
+                        <Button onClick={onNetwork}>{t('settings.network')}</Button>
+                      </div>
                     )}
                     {canOpen && (
                       <Button
                         variant={required ? 'primary' : 'quiet'}
                         onClick={() =>
-                          void openSettings(id, input ? 'accessibility' : 'screen_recording')
+                          void openSettings(
+                            id,
+                            !input
+                              ? 'screen_recording'
+                              : platform === 'linux'
+                                ? 'input_access'
+                                : 'accessibility',
+                          )
                         }
                         disabled={!!opening}
                       >
@@ -194,12 +237,25 @@ export function ReadinessPanel({
                               ? 'settings.screenRecording'
                               : platform === 'darwin'
                                 ? 'settings.accessibility'
-                                : 'host.openSettings',
+                                : 'setup.allowControl',
                         )}
                       </Button>
                     )}
                     {failed?.id === id && (
-                      <ActionError message={t('settings.openError')} detail={failed.reason} />
+                      <ActionError
+                        message={t(
+                          transport || platform === 'linux' ? 'error.failed' : 'settings.openError',
+                        )}
+                        detail={failed.reason}
+                      />
+                    )}
+                    {technical && !limit && (
+                      <details className="text-[13px] text-ink-2">
+                        <summary className="cursor-pointer">{t('setup.details')}</summary>
+                        <p data-selectable className="mt-1">
+                          {technical}
+                        </p>
+                      </details>
                     )}
                   </div>
                 </li>

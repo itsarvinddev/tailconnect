@@ -1,4 +1,5 @@
 import type { InputEvent } from '@tailassist/protocol';
+import { apiErrorText } from './errorText';
 import { resolveApiPath } from './remoteTarget';
 
 export type MacControlLimit = 'pointer' | 'unlock' | 'unavailable';
@@ -86,6 +87,8 @@ export interface UpdateApplyStatus {
   target_version?: string;
   restart_required: boolean;
   error?: string;
+  error_code?: string;
+  reason_code?: string;
 }
 
 async function request<T>(path: string, body?: unknown): Promise<T> {
@@ -94,10 +97,15 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
     headers: { 'Content-Type': 'application/json' },
     cache: 'no-store',
     body: body === undefined ? undefined : JSON.stringify(body),
+  }).catch(() => {
+    throw new Error(apiErrorText(0, 'unreachable'));
   });
-  const data = (await response.json().catch(() => null)) as { error?: string } | null;
-  if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
-  if (data === null) throw new Error(`Invalid JSON response (HTTP ${response.status})`);
+  const data = (await response.json().catch(() => null)) as {
+    error?: string;
+    code?: string;
+  } | null;
+  if (!response.ok) throw new Error(apiErrorText(response.status, data?.code, data?.error));
+  if (data === null) throw new Error(apiErrorText(502));
   return data as T;
 }
 

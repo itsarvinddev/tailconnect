@@ -1,6 +1,21 @@
 import { useEffect, useState } from 'react';
 import { hostServices, type UpdateApplyStatus } from '../../lib/hostServices';
-import { useHostI18n } from '../../lib/i18n';
+import { type TranslationKey, useHostI18n } from '../../lib/i18n';
+
+export function installReasonKey(code?: string): TranslationKey {
+  if (code === 'restart_required') return 'settings.update.restart';
+  return 'settings.update.managed';
+}
+
+export function installFailureKey(state: string, code?: string): TranslationKey {
+  if (state === 'rolled_back') return 'settings.update.rolledBack';
+  if (code === 'version_changed') return 'settings.update.versionChanged';
+  if (code === 'offline') return 'settings.update.offline';
+  if (code === 'timeout') return 'settings.update.timeout';
+  if (code === 'bad_signature') return 'settings.update.signature';
+  if (code === 'bad_download') return 'settings.update.download';
+  return 'settings.update.installFailed';
+}
 
 export function UpdateInstallerPanel({ version }: { version: string }) {
   const { t } = useHostI18n();
@@ -73,11 +88,11 @@ export function UpdateInstallerPanel({ version }: { version: string }) {
           </button>
         </>
       ) : (
-        status?.reason && <p className="text-ink-3">{status.reason}</p>
+        status?.reason && <p className="text-ink-3">{t(installReasonKey(status.reason_code))}</p>
       )}
-      {status?.error && (
+      {status && (status.state === 'failed' || status.state === 'rolled_back') && (
         <p role="status" className="text-warn-text">
-          {status.error}
+          {t(installFailureKey(status.state, status.error_code))}
         </p>
       )}
       {message && (

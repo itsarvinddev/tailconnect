@@ -135,6 +135,8 @@ export interface UpdateCheckResponse {
   disabled: boolean;
   checked_at: string;
   error?: string;
+  error_code?: string;
+  error_detail?: string;
 }
 
 export interface ReadinessCheck {

@@ -30,9 +30,20 @@ export function useSettingsData<T>(read: () => Promise<T>) {
       if (generation.current === request) setLoading(false);
     }
   }, [read]);
+  const poll = useCallback(async () => {
+    const request = ++generation.current;
+    try {
+      const next = await read();
+      if (generation.current === request) {
+        setData(next);
+        setError(null);
+      }
+    } catch {}
+    if (generation.current === request) setLoading(false);
+  }, [read]);
   useEffect(() => {
     void refresh();
     return invalidatePendingReads;
   }, [refresh, invalidatePendingReads]);
-  return { value, setValue, loading, failed: error !== null, error, refresh };
+  return { value, setValue, loading, failed: error !== null, error, refresh, poll };
 }

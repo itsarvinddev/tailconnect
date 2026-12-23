@@ -55,6 +55,7 @@ import type {
   WindowProbeRequest,
   WindowProbeResponse,
 } from '@tailassist/protocol';
+import { apiErrorText } from './errorText';
 import type { ViewerJoinWire } from './joinWindow';
 import {
   participantSession,
@@ -216,14 +217,23 @@ export class ApiError extends Error {
 }
 
 async function parseApiError(res: Response): Promise<ApiError> {
-  let errMsg = `HTTP ${res.status}`;
+  let errMsg: string | undefined;
   let errCode: string | undefined;
   try {
     const body = (await res.json()) as ErrorResponse;
     if (body.error) errMsg = body.error;
     errCode = body.code;
   } catch {}
-  return new ApiError(errMsg, res.status, errCode);
+  return new ApiError(apiErrorText(res.status, errCode, errMsg), res.status, errCode);
+}
+
+async function send(url: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    if (!(err instanceof TypeError)) throw err;
+    throw new ApiError(apiErrorText(0, 'unreachable'), 0, 'unreachable');
+  }
 }
 
 function isMissingInputStatusRoute(err: unknown): boolean {
@@ -241,7 +251,7 @@ async function requestJSON<T>(
   const scope = options?.localOnly ? '' : getApiBasePath();
   const url = scope ? `${scope}${path}` : path;
   const authHeaders = options?.localOnly ? {} : participantSessionHeaders(path, scope);
-  const res = await fetch(url, {
+  const res = await send(url, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
@@ -690,7 +700,13 @@ export const api = {
     }),
 
   openSystemSettings: (
-    pane: 'accessibility' | 'screen_recording' | 'microphone' | 'camera' | 'privacy',
+    pane:
+      | 'accessibility'
+      | 'screen_recording'
+      | 'microphone'
+      | 'camera'
+      | 'privacy'
+      | 'input_access',
   ): Promise<{ opened: boolean; pane: string; target?: string }> =>
     requestJSON<{ opened: boolean; pane: string; target?: string }>(
       '/api/system/open-settings',
@@ -880,7 +896,7 @@ export const api = {
     offset: number,
     chunk: Blob | ArrayBuffer,
   ): Promise<TransferRecord> => {
-    const res = await fetch(`/api/transfers/${encodeURIComponent(transferId)}/chunks`, {
+    const res = await send(`/api/transfers/${encodeURIComponent(transferId)}/chunks`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',
@@ -944,7 +960,7 @@ export const api = {
     });
     const scope = getApiBasePath();
     const path = `/api/rooms/${encodeURIComponent(roomId)}/transfers/${encodeURIComponent(transferId)}/chunks?${qs.toString()}`;
-    const res = await fetch(scope ? `${scope}${path}` : path, {
+    const res = await send(scope ? `${scope}${path}` : path, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',
@@ -1001,7 +1017,7 @@ export const api = {
       headers['X-Participant-Session'] = sessionToken;
     }
     if (offset > 0) headers.Range = `bytes=${offset}-`;
-    const res = await fetch(url, {
+    const res = await send(url, {
       headers,
       cache: 'no-store',
       redirect: 'error',
