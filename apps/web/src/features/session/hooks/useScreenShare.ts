@@ -269,6 +269,13 @@ export function useScreenShare({
         setNotice(t('call.shareElsewhere'));
         return;
       }
+      if (
+        err instanceof ApiError &&
+        (err.code === 'capture_failed' || err.code === 'capture_timeout')
+      ) {
+        setNotice(err.message);
+        return;
+      }
       if (macDesktop || typeof navigator.mediaDevices?.getDisplayMedia !== 'function') {
         setNotice(err instanceof Error ? err.message : 'Unable to start screen sharing');
         return;

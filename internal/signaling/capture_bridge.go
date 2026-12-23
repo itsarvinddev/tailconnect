@@ -182,6 +182,28 @@ func (s *Server) clearHostShareForRoom(ctx context.Context, owner string) {
 	}
 }
 
+func (s *Server) endFailedHostCapture(run uint64, roomID, reason string) {
+	s.withLocalShareOp(func(_ *localShareOp) {
+		s.captureMu.RLock()
+		current := s.captureRun == run
+		s.captureMu.RUnlock()
+		if !current || s.localShareCount.Load() > 0 {
+			return
+		}
+		_ = s.capturer.Stop()
+		s.clearHostShareForRoom(context.Background(), roomID)
+		payload, _ := json.Marshal(protocol.ErrorResponse{Error: reason, Code: "capture_failed"})
+		for _, room := range s.manager.ListRooms() {
+			if roomID == "" || room.ID == roomID {
+				s.hub.BroadcastRoom(room.ID, "", protocol.SignalEnvelope{
+					Version: protocol.Version, Type: protocol.SignalError, RoomID: room.ID,
+					SenderID: hostParticipantID, SentAt: time.Now().UTC(), Payload: payload,
+				})
+			}
+		}
+	})
+}
+
 func (s *Server) buildCaptureStatus(ctx context.Context) protocol.CaptureStatusResponse {
 	if s.capturer == nil {
 		return protocol.CaptureStatusResponse{
@@ -531,7 +553,12 @@ func (op *localShareOp) startCapture(req protocol.StartCaptureRequest, allowTest
 	}
 	req.MaxWidth = maxW
 	req.MaxHeight = maxH
+	s.captureMu.Lock()
+	s.captureRun++
+	run := s.captureRun
+	s.captureMu.Unlock()
 	err := s.capturer.Start(context.Background(), capture.CaptureOptions{
+		OnCaptureFailed:    func(reason string) { go s.endFailedHostCapture(run, req.RoomID, reason) },
 		DisplayID:          displayID,
 		TargetFPS:          fps,
 		MaxWidth:           maxW,

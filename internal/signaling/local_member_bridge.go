@@ -69,6 +69,8 @@ type localShareStatusResponse struct {
 	QualityError    string                 `json:"quality_error,omitempty"`
 }
 
+var localShareFirstFrameTimeout = 35 * time.Second
+
 type localScreenPublisher struct {
 	roomID        string
 	participantID string
@@ -785,6 +787,7 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 		}
 
 		firstCodecCh := make(chan string, 1)
+		captureFailedCh := make(chan string, 1)
 		var (
 			codecOnce   sync.Once
 			preFramesMu sync.Mutex
@@ -839,6 +842,13 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 				}
 				pub.writeVideoFrame(frame)
 			},
+			OnCaptureFailed: func(reason string) {
+				pub.setError(reason)
+				select {
+				case captureFailedCh <- reason:
+				default:
+				}
+			},
 			OnAudioFrame: func(frame capture.AudioFrame) {
 				if readyForRTP.Load() {
 					pub.writeAudioFrame(frame)
@@ -854,10 +864,19 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 		pub.quality.markApplied(startRung)
 		pub.quality.setPending(pub.quality.overrideName() != "auto")
 
-		detectedCodec := "vp8"
+		var detectedCodec string
+		firstFrameTimer := time.NewTimer(localShareFirstFrameTimeout)
+		defer firstFrameTimer.Stop()
 		select {
 		case detectedCodec = <-firstCodecCh:
-		case <-time.After(1500 * time.Millisecond):
+		case reason := <-captureFailedCh:
+			pub.close(s.capturer)
+			writeError(w, http.StatusBadGateway, "capture_failed", reason)
+			return
+		case <-firstFrameTimer.C:
+			pub.close(s.capturer)
+			writeError(w, http.StatusGatewayTimeout, "capture_timeout", "This computer did not produce a picture of the screen. Check that screen recording is allowed, then share again.")
+			return
 		case <-r.Context().Done():
 			pub.close(s.capturer)
 			writeError(w, http.StatusRequestTimeout, "capture_timeout", "timed out starting screen capture")
