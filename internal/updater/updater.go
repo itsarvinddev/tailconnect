@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -49,6 +50,19 @@ type CheckResult struct {
 	Disabled        bool      `json:"disabled"`
 	CheckedAt       time.Time `json:"checked_at"`
 	Error           string    `json:"error,omitempty"`
+	ErrorCode       string    `json:"error_code,omitempty"`
+	ErrorDetail     string    `json:"error_detail,omitempty"`
+}
+
+func (r *CheckResult) fail(f *Failure) {
+	r.Error, r.ErrorCode, r.ErrorDetail = f.Message(), f.Code, f.Detail
+}
+
+func (r CheckResult) failure() *Failure {
+	if r.Error == "" {
+		return nil
+	}
+	return &Failure{Code: r.ErrorCode, Detail: r.ErrorDetail}
 }
 
 type Config struct {
@@ -63,6 +77,10 @@ type Config struct {
 	LinuxPackage      string
 	MaxArtifactBytes  int64
 	DownloadTimeout   time.Duration
+	CheckTimeout      time.Duration
+	AttemptTimeout    time.Duration
+	StallTimeout      time.Duration
+	RetryDelays       []time.Duration
 }
 
 type Checker struct {
@@ -77,6 +95,10 @@ type Checker struct {
 	linuxPackage      string
 	maxArtifactBytes  int64
 	downloadTimeout   time.Duration
+	checkTimeout      time.Duration
+	attemptTimeout    time.Duration
+	stallTimeout      time.Duration
+	retryDelays       []time.Duration
 	downloadSlot      chan struct{}
 
 	mu     sync.Mutex
@@ -97,7 +119,7 @@ func NewChecker(cfg Config) *Checker {
 		cfg.ManifestPublicKey = releasesign.PublicKey
 	}
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 4 * time.Second}
+		cfg.HTTPClient = newHTTPClient()
 	}
 	if cfg.CacheTTL <= 0 {
 		cfg.CacheTTL = defaultCacheTTL
@@ -117,7 +139,19 @@ func NewChecker(cfg Config) *Checker {
 		cfg.MaxArtifactBytes = maxArtifactBytes
 	}
 	if cfg.DownloadTimeout <= 0 {
-		cfg.DownloadTimeout = 5 * time.Minute
+		cfg.DownloadTimeout = defaultDownloadTimeout
+	}
+	if cfg.CheckTimeout <= 0 {
+		cfg.CheckTimeout = defaultCheckTimeout
+	}
+	if cfg.AttemptTimeout <= 0 {
+		cfg.AttemptTimeout = defaultAttemptTimeout
+	}
+	if cfg.StallTimeout <= 0 {
+		cfg.StallTimeout = defaultStallTimeout
+	}
+	if cfg.RetryDelays == nil {
+		cfg.RetryDelays = defaultRetryDelays
 	}
 	disabled := cfg.Disabled || os.Getenv("TAILASSIST_NO_UPDATE_CHECK") == "1"
 	return &Checker{
@@ -132,6 +166,10 @@ func NewChecker(cfg Config) *Checker {
 		linuxPackage:      cfg.LinuxPackage,
 		maxArtifactBytes:  cfg.MaxArtifactBytes,
 		downloadTimeout:   cfg.DownloadTimeout,
+		checkTimeout:      cfg.CheckTimeout,
+		attemptTimeout:    cfg.AttemptTimeout,
+		stallTimeout:      cfg.StallTimeout,
+		retryDelays:       cfg.RetryDelays,
 		downloadSlot:      make(chan struct{}, 1),
 	}
 }
@@ -147,7 +185,7 @@ func (c *Checker) Check(ctx context.Context, force bool) CheckResult {
 	}
 
 	c.mu.Lock()
-	if !force && c.cached != nil && now.Sub(c.cached.CheckedAt) < c.cacheTTL {
+	if !force && c.cached != nil && now.Sub(c.cached.CheckedAt) < c.ttl(*c.cached) {
 		res := *c.cached
 		c.mu.Unlock()
 		return res
@@ -155,10 +193,19 @@ func (c *Checker) Check(ctx context.Context, force bool) CheckResult {
 	c.mu.Unlock()
 
 	res := c.fetchOnce(ctx, now)
-	c.mu.Lock()
-	c.cached = &res
-	c.mu.Unlock()
+	if res.ErrorCode != FailureCanceled {
+		c.mu.Lock()
+		c.cached = &res
+		c.mu.Unlock()
+	}
 	return res
+}
+
+func (c *Checker) ttl(res CheckResult) time.Duration {
+	if res.Error != "" {
+		return min(c.cacheTTL, failureCacheTTL)
+	}
+	return c.cacheTTL
 }
 
 func (c *Checker) fetchOnce(ctx context.Context, now time.Time) CheckResult {
@@ -171,32 +218,37 @@ func (c *Checker) fetchArtifact(ctx context.Context, now time.Time, portable boo
 		CheckedAt:      now,
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, c.checkTimeout)
+	defer cancel()
 	manifestURL, err := parseSourceURL(c.manifestURL, c.manifestURL)
 	if err != nil {
-		res.Error = err.Error()
+		res.fail(newFailure(FailureSource, "", err))
 		return res
 	}
-	body, err := c.readMetadata(ctx, c.manifestURL, "manifest", "application/json", maxManifestBytes)
-	if err != nil {
-		res.Error = err.Error()
+	body, failure := c.readMetadata(ctx, c.manifestURL, "manifest", "application/json", maxManifestBytes)
+	if failure != nil {
+		res.fail(failure)
 		return res
 	}
 	sigURL := *manifestURL
 	sigURL.Path += ".asc"
 	sigURL.RawPath = ""
-	signature, err := c.readMetadata(ctx, sigURL.String(), "signature", "application/octet-stream", maxSignatureBytes)
-	if err != nil {
-		res.Error = err.Error()
+	signature, failure := c.readMetadata(ctx, sigURL.String(), "signature", "application/octet-stream", maxSignatureBytes)
+	if failure != nil {
+		if failure.Code == FailureNotFound {
+			failure = newFailure(FailureSignature, failure.Detail, nil)
+		}
+		res.fail(failure)
 		return res
 	}
 	if err := releasesign.Verify(c.manifestPublicKey, body, signature); err != nil {
-		res.Error = "update manifest signature verification failed"
+		res.fail(newFailure(FailureSignature, "", err))
 		return res
 	}
 
 	manifest, err := ParseManifest(body)
 	if err != nil {
-		res.Error = err.Error()
+		res.fail(newFailure(FailureManifest, err.Error(), err))
 		return res
 	}
 
@@ -221,27 +273,43 @@ func (c *Checker) fetchArtifact(ctx context.Context, now time.Time, portable boo
 	return res
 }
 
-func (c *Checker) readMetadata(ctx context.Context, source, kind, accept string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", accept)
-	req.Header.Set("User-Agent", "TailConnect/"+c.currentVersion)
-	resp, err := c.sourceClient(false).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("update check offline: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("update %s returned HTTP %d", kind, resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(body)) > limit {
-		return nil, fmt.Errorf("update %s exceeds size limit", kind)
+func (c *Checker) readMetadata(ctx context.Context, source, kind, accept string, limit int64) ([]byte, *Failure) {
+	var body []byte
+	failure := c.retry(ctx, func() (bool, *Failure) {
+		attempt, cancel := context.WithTimeout(ctx, c.attemptTimeout)
+		defer cancel()
+		req, err := http.NewRequestWithContext(attempt, http.MethodGet, source, nil)
+		if err != nil {
+			return false, newFailure(FailureSource, "", err)
+		}
+		req.Header.Set("Accept", accept)
+		req.Header.Set("User-Agent", "TailConnect/"+c.currentVersion)
+		resp, err := c.sourceClient().Do(req)
+		if err != nil {
+			f := classifyTransport(err)
+			return retryableFailure(f), f
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return retryableStatus(resp.StatusCode), httpFailure(kind, resp.StatusCode)
+		}
+		body, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if err != nil {
+			f := classifyTransport(err)
+			return retryableFailure(f), f
+		}
+		if int64(len(body)) > limit {
+			code := FailureManifest
+			if kind == "signature" {
+				code = FailureSignature
+			}
+			return false, newFailure(code, kind+" exceeds size limit", nil)
+		}
+		return false, nil
+	})
+	if failure != nil {
+		log.Printf("[Updater] reading update %s failed: %s %s", kind, failure.Code, failure.Detail)
+		return nil, failure
 	}
 	return body, nil
 }

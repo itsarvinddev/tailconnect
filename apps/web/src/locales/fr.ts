@@ -337,7 +337,7 @@ export const fr: LocaleDict = {
 
   'diag.title': 'Diagnostic de connexion',
   'diag.iceChecking':
-    'ICE négocie encore — vérifiez que l’UDP est autorisé entre cet appareil et l’hôte.',
+    'Connexion en cours. Si cela dure, vérifiez qu’aucun pare-feu ni VPN ne bloque TailConnect sur l’un des appareils.',
   'diag.iceUdpFirewallHint':
     'L’interface web est connectée en TCP (:443 / :7443 / :7444), mais le flux bureau nécessite de l’UDP éphémère pair-à-pair (udp:*) entre le client et l’hôte — vérifiez vos règles ACL Tailscale ou le pare-feu UDP de l’hôte.',
   'diag.waitingFrames': 'En attente du partage d’écran…',
@@ -367,7 +367,8 @@ export const fr: LocaleDict = {
   'meet.noise.ultraInstall': 'Installer le pack Ultra',
   'meet.noise.hint':
     'S’exécute localement dans ce navigateur : aucun audio ne quitte votre appareil.',
-  'meet.noise.unsupported': 'La suppression du bruit par IA nécessite HTTPS ou localhost.',
+  'meet.noise.unsupported':
+    'La suppression du bruit par IA nécessite un lien sécurisé (https) vers cet ordinateur.',
   'meet.cleanIncoming': 'Filtrer les voix entrantes',
   'meet.devices': 'Périphériques audio et vidéo',
   'meet.deviceDefault': 'Par défaut du système',
@@ -430,4 +431,34 @@ export const fr: LocaleDict = {
   'meet.deviceBusy':
     'Fermez les autres applications qui utilisent le micro ou la caméra, puis réessayez.',
   'meet.deviceSecure': 'Ouvrez le lien sécurisé de la salle pour utiliser le micro ou la caméra.',
+  'error.unreachable':
+    'Impossible de joindre TailConnect. Vérifiez qu’il est lancé, puis réessayez.',
+  'error.failed': 'Cela n’a pas fonctionné. Réessayez.',
+  'error.notAllowed': 'Ce n’est pas autorisé d’ici.',
+  'error.gone': 'Ce n’est plus disponible.',
+  'error.tooMany': 'Trop de tentatives. Patientez une minute, puis réessayez.',
+  'error.host': 'Un problème est survenu sur l’ordinateur. Réessayez.',
+  'error.invalidPin': 'Ce code PIN est incorrect. Vérifiez-le et réessayez.',
+  'error.invalidLink': 'Ce lien d’invitation n’est plus valide. Demandez-en un nouveau.',
+  'error.sessionEnded': 'Cette session est terminée.',
+  'error.hostOnly': 'Seul le propriétaire de cet ordinateur peut le faire.',
+  'error.closeRooms': 'Terminez d’abord toutes les sessions, puis réessayez.',
+  'error.controlRequired': 'Vous devez d’abord obtenir l’autorisation de contrôler cet ordinateur.',
+  'error.reload': 'TailConnect n’a pas pu lire la demande. Rechargez la fenêtre et réessayez.',
+  'error.inputCancelled': 'La demande de mot de passe a été fermée, rien n’a changé.',
+  'error.inputUnavailable':
+    'Cet ordinateur ne peut pas demander le mot de passe. Suivez le guide Linux pour autoriser le contrôle.',
+  'error.inputFailed': 'Impossible d’autoriser le contrôle. Suivez plutôt le guide Linux.',
+  'setup.whyTailscale': 'Connectez-vous pour que vos autres appareils trouvent cet ordinateur.',
+  'setup.whyScreenLinux':
+    'TailConnect a besoin de composants de partage d’écran. Le paquet .deb ou .rpm les installe.',
+  'setup.portalNote':
+    'À la première connexion, le bureau peut demander quel écran partager. Choisissez-en un, puis Partager.',
+  'setup.whyControl':
+    'TailConnect en a besoin pour que les personnes autorisées utilisent votre souris et votre clavier.',
+  'setup.allowControl': 'Autoriser le contrôle',
+  'setup.whyAudio':
+    'Permet d’entendre le son de cet ordinateur. Le partage d’écran fonctionne sans.',
+  'setup.whyClipboard': 'Permet de copier sur un ordinateur et de coller sur l’autre.',
+  'setup.details': 'Détails techniques',
 };

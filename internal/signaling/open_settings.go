@@ -3,6 +3,7 @@ package signaling
 import (
 	"bufio"
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -162,9 +163,24 @@ func (s *Server) handleOpenSystemSettings(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	// GNOME and KDE have no settings pane for input devices, so Linux grants the access itself.
+	if runtime.GOOS == "linux" && (pane == "input_access" || pane == "accessibility") && !uinputWritable() {
+		switch err := systemInputAccess.grant(r.Context()); {
+		case errors.Is(err, errInputAccessCancelled):
+			writeError(w, http.StatusConflict, "input_access_cancelled", "The password prompt was closed, so nothing changed.")
+		case errors.Is(err, errInputAccessUnavailable):
+			writeError(w, http.StatusNotImplemented, "input_access_unavailable", "This computer can't show a password prompt. Follow the Linux setup guide to allow input control.")
+		case err != nil:
+			writeError(w, http.StatusInternalServerError, "input_access_failed", "Couldn't allow input control. Follow the Linux setup guide instead.")
+		default:
+			writeJSON(w, http.StatusOK, openSettingsResponse{Opened: true, Pane: "input_access"})
+		}
+		return
+	}
+
 	bin, args, target := resolveSystemSettingsCommand(runtime.GOOS, pane, exec.LookPath)
 	if bin == "" {
-		writeError(w, http.StatusNotImplemented, "settings_open_unsupported", "no OS settings launcher found on this host")
+		writeError(w, http.StatusNotImplemented, "settings_open_unsupported", "Couldn't open system settings on this computer. Open them yourself to allow access.")
 		return
 	}
 

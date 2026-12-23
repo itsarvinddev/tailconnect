@@ -192,3 +192,30 @@ test('every setup progress translation includes both counts', () => {
     expect(table['settings.progress']).toContain('{total}');
   }
 });
+
+describe('first-run setup', () => {
+  test('a Mac host without the native app can still finish the screen step', () => {
+    const step = (capture_ready: boolean, screen_recording_ready?: boolean) =>
+      computeSetupChecklist(
+        { ...health, capture_ready, screen_recording_ready },
+        status,
+      ).steps.find((item) => item.id === 'screen');
+    expect(step(true)?.done).toBe(true);
+    expect(step(false)?.done).toBe(false);
+    expect(step(true, false)?.done).toBe(false);
+  });
+
+  test('a missing permission says why, and keeps the technical text behind details', () => {
+    const html = renderChecks([{ ...input, guidance: 'sudo usermod -aG input' }], 'linux/amd64');
+    expect(html).toContain('can use your mouse and keyboard');
+    expect(html).toContain('Allow control');
+    expect(html).toMatch(/<details[^>]*><summary[^>]*>Technical details<\/summary>/);
+  });
+
+  test('a signed-out host offers sign-in on the check itself', () => {
+    const html = renderChecks([
+      { ...screen, id: 'tailnet_transport', ready: false, title: 'Tailscale Mesh Transport' },
+    ]);
+    expect(html).toContain('Sign in so your other devices');
+  });
+});

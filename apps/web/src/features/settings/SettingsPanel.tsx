@@ -58,13 +58,21 @@ export function SettingsPanel({
   const { t } = useHostI18n();
   const [active, setActive] = useState<Section>('computer');
   const top = useRef<HTMLDivElement>(null);
-  const { value, refresh, loading, error } = useSettingsData(readSystem);
+  const { value, refresh, poll, loading, error } = useSettingsData(readSystem);
+  const unfinished = value?.readiness?.checks?.some((check) => !check.ready) ?? false;
 
   useEffect(() => {
     if (active !== 'computer') return;
-    window.addEventListener('focus', refresh);
-    return () => window.removeEventListener('focus', refresh);
-  }, [active, refresh]);
+    const recheck = () => {
+      if (document.visibilityState !== 'hidden') void poll();
+    };
+    window.addEventListener('focus', recheck);
+    const timer = unfinished ? window.setInterval(recheck, 3000) : undefined;
+    return () => {
+      window.removeEventListener('focus', recheck);
+      window.clearInterval(timer);
+    };
+  }, [active, poll, unfinished]);
 
   function selectSection(section: Section) {
     if (section === 'computer' && active !== section) void refresh();

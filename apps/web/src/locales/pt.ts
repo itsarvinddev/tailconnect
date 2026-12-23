@@ -333,7 +333,7 @@ export const pt: LocaleDict = {
 
   'diag.title': 'Diagnóstico de conexão',
   'diag.iceChecking':
-    'O ICE ainda está negociando — verifique se o UDP é permitido entre este dispositivo e o host.',
+    'Ainda conectando. Se demorar, verifique se um firewall ou VPN está bloqueando o TailConnect em algum dispositivo.',
   'diag.iceUdpFirewallHint':
     'A interface web conectou via TCP (:443 / :7443 / :7444), mas a mídia ao vivo exige UDP efêmero ponto a ponto (udp:*) entre visualizador e host — verifique permissões ACL do Tailscale ou regras UDP do firewall.',
   'diag.waitingFrames': 'Aguardando a tela compartilhada…',
@@ -362,7 +362,8 @@ export const pt: LocaleDict = {
   'meet.noise.ultra': 'Ultra (DeepFilterNet3)',
   'meet.noise.ultraInstall': 'Instalar pacote Ultra',
   'meet.noise.hint': 'Roda localmente neste navegador — nenhum áudio sai do seu dispositivo.',
-  'meet.noise.unsupported': 'A supressão de ruído com IA requer HTTPS ou localhost.',
+  'meet.noise.unsupported':
+    'A supressão de ruído com IA precisa de um link seguro (https) para este computador.',
   'meet.cleanIncoming': 'Limpar voz recebida',
   'meet.devices': 'Dispositivos de áudio e vídeo',
   'meet.deviceDefault': 'Padrão do sistema',
@@ -424,4 +425,35 @@ export const pt: LocaleDict = {
   'meet.deviceMissing': 'Conecte um microfone ou uma câmera e tente novamente.',
   'meet.deviceBusy': 'Feche outros aplicativos que usam o microfone ou a câmera e tente novamente.',
   'meet.deviceSecure': 'Abra o link seguro da sala para usar o microfone ou a câmera.',
+  'error.unreachable':
+    'Não foi possível acessar o TailConnect. Verifique se ele está aberto e tente novamente.',
+  'error.failed': 'Não deu certo. Tente novamente.',
+  'error.notAllowed': 'Isso não é permitido daqui.',
+  'error.gone': 'Isso não está mais disponível.',
+  'error.tooMany': 'Muitas tentativas. Aguarde um minuto e tente novamente.',
+  'error.host': 'Algo deu errado no computador. Tente novamente.',
+  'error.invalidPin': 'Esse PIN está incorreto. Confira e tente novamente.',
+  'error.invalidLink': 'Este link de convite não é mais válido. Peça um novo.',
+  'error.sessionEnded': 'Esta sessão terminou.',
+  'error.hostOnly': 'Somente o dono deste computador pode fazer isso.',
+  'error.closeRooms': 'Encerre todas as sessões primeiro e tente novamente.',
+  'error.controlRequired': 'Primeiro você precisa de permissão para controlar este computador.',
+  'error.reload':
+    'O TailConnect não conseguiu ler a solicitação. Recarregue a janela e tente novamente.',
+  'error.inputCancelled': 'O pedido de senha foi fechado, então nada mudou.',
+  'error.inputUnavailable':
+    'Este computador não consegue pedir a senha. Siga o guia do Linux para permitir o controle.',
+  'error.inputFailed': 'Não foi possível permitir o controle. Siga o guia do Linux.',
+  'setup.whyTailscale': 'Entre para que seus outros dispositivos encontrem este computador.',
+  'setup.whyScreenLinux':
+    'O TailConnect precisa de componentes de compartilhamento de tela. O pacote .deb ou .rpm os instala.',
+  'setup.portalNote':
+    'Na primeira conexão, o sistema pode perguntar qual tela compartilhar. Escolha uma e selecione Compartilhar.',
+  'setup.whyControl':
+    'O TailConnect precisa disso para que quem você autorizar use o mouse e o teclado.',
+  'setup.allowControl': 'Permitir controle',
+  'setup.whyAudio':
+    'Permite ouvir o som deste computador. O compartilhamento de tela funciona sem isso.',
+  'setup.whyClipboard': 'Permite copiar em um computador e colar no outro.',
+  'setup.details': 'Detalhes técnicos',
 };

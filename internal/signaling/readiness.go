@@ -49,7 +49,7 @@ func (s *Server) BuildSystemReadiness(ctx context.Context) protocol.SystemReadin
 		if !caps.AudioReady {
 			switch runtime.GOOS {
 			case "darwin":
-				audioGuidance = "Install BlackHole 2ch (or another loopback audio driver) to share macOS desktop audio."
+				audioGuidance = macAudioGuidance(caps.AudioBackend)
 			case "windows":
 				audioGuidance = "Install VB-Cable (or enable Stereo Mix) to share Windows desktop audio."
 			default:
@@ -98,9 +98,9 @@ func (s *Server) BuildSystemReadiness(ctx context.Context) protocol.SystemReadin
 	tailnetGuidance := ""
 	if !tailnetReady {
 		if nodeSt.AuthURL != "" {
-			tailnetGuidance = "Complete one-click Tailscale SSO sign-in on the Home view to activate private tailnet transport."
+			tailnetGuidance = "Sign in to Tailscale so your other devices can find this computer."
 		} else {
-			tailnetGuidance = "Start TailConnect without --dev-local to connect to your Tailscale tailnet."
+			tailnetGuidance = "Tailscale isn't connected. Check the internet connection, then sign in from the Home screen."
 		}
 	}
 	checks = append(checks, protocol.ReadinessCheck{
@@ -126,6 +126,14 @@ func (s *Server) BuildSystemReadiness(ctx context.Context) protocol.SystemReadin
 		AllReady:    allReady,
 		Checks:      checks,
 	}
+}
+
+func macAudioGuidance(backend string) string {
+	// ScreenCaptureKit records sound itself, so it needs no driver, only Screen Recording.
+	if strings.HasPrefix(backend, "screencapturekit") {
+		return "Computer sound works once Screen & System Audio Recording is allowed."
+	}
+	return "Install BlackHole 2ch (or another loopback audio driver) to share this Mac's sound."
 }
 
 func probeClipboardReadiness(enabled bool) (ready bool, detail, guidance string) {

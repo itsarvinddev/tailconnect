@@ -734,7 +734,7 @@ func writeManagerError(w http.ResponseWriter, err error) {
 
 func writeError(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, protocol.ErrorResponse{
-		Error: msg,
+		Error: plainErrorMessage(code, msg),
 		Code:  code,
 	})
 }

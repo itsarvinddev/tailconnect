@@ -77,7 +77,7 @@ export function ThisComputer({
       case 'open_screen_settings':
         return t('settings.screenRecording');
       case 'open_accessibility_settings':
-        return t(setup.hostPlatform === 'darwin' ? 'settings.accessibility' : 'host.openSettings');
+        return t(setup.hostPlatform === 'darwin' ? 'settings.accessibility' : 'setup.allowControl');
       case 'none':
         return null;
     }
@@ -93,20 +93,22 @@ export function ThisComputer({
     if (step.id === 'tailscale') {
       if (!status) return t('home.unknown');
       if (local) return t('settings.local');
-      if (!connected) return t('home.offline');
+      if (!connected) return t('setup.whyTailscale');
       return (
         [status.self_login || status.self_display_name, status.tailnet_name]
           .filter(Boolean)
           .join(' · ') || t('session.connected')
       );
     }
-    if (step.done) return t('host.ready');
-    if (step.id === 'screen')
-      return (
-        health?.capture_hint ||
-        t(setup.hostPlatform === 'darwin' ? 'home.screenHelp' : 'home.captureHelp')
-      );
-    return health?.input_hint || t('home.controlHelp');
+    const linux = setup.hostPlatform === 'linux';
+    if (step.done) return step.id === 'screen' && linux ? t('setup.portalNote') : t('host.ready');
+    if (step.id === 'screen') {
+      if (setup.hostPlatform === 'darwin') return t('home.screenHelp');
+      return t(linux ? 'setup.whyScreenLinux' : 'home.captureHelp');
+    }
+    if (health?.input_backend?.endsWith('-control-unavailable') && health.input_hint)
+      return health.input_hint;
+    return t(setup.hostPlatform === 'windows' ? 'home.controlHelp' : 'setup.whyControl');
   };
   const run = async (step?: SetupChecklistStep) => {
     if (busy) return;
@@ -128,7 +130,11 @@ export function ThisComputer({
         step.action === 'open_accessibility_settings'
       ) {
         const result = await api.openSystemSettings(
-          step.action === 'open_screen_settings' ? 'screen_recording' : 'accessibility',
+          step.action === 'open_screen_settings'
+            ? 'screen_recording'
+            : setup.hostPlatform === 'linux'
+              ? 'input_access'
+              : 'accessibility',
         );
         if (!result.opened) throw new Error(t('settings.openError'));
       }

@@ -128,7 +128,8 @@ export const homeEn = {
   'home.peer': 'Remote peer',
   'home.screen': 'Screen sharing',
   'home.control': 'Remote keyboard and mouse',
-  'home.screenHelp': 'Allow screen recording for TailConnect in System Settings.',
+  'home.screenHelp':
+    'TailConnect needs this to show your screen. After turning it on, quit TailConnect and open it again if it still shows here.',
   'home.captureHelp': 'Check your screen capture tools or share from a browser.',
   'home.controlHelp': 'Allow TailConnect to control input devices in system settings.',
   'home.enable': 'Enable Funnel',

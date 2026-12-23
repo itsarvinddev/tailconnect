@@ -326,7 +326,7 @@ export const en = {
 
   'diag.title': 'Connection diagnostics',
   'diag.iceChecking':
-    'ICE is still negotiating — check that UDP is allowed between this device and the host.',
+    'Still connecting. If this takes long, check that no firewall or VPN is blocking TailConnect on either device.',
   'diag.iceUdpFirewallHint':
     'Web UI connected over TCP (:443 / :7443 / :7444), while live desktop media requires peer-to-peer ephemeral UDP (udp:*) between viewer and host — check restrictive Tailscale ACL grants or host firewall UDP rules.',
   'diag.waitingFrames': 'Waiting for the shared screen…',
@@ -355,7 +355,7 @@ export const en = {
   'meet.noise.ultra': 'Ultra (DeepFilterNet3)',
   'meet.noise.ultraInstall': 'Install Ultra pack',
   'meet.noise.hint': 'Runs locally in this browser — no audio leaves your device.',
-  'meet.noise.unsupported': 'AI noise suppression needs HTTPS or localhost.',
+  'meet.noise.unsupported': 'AI noise suppression needs a secure (https) link to this computer.',
   'meet.cleanIncoming': 'Clean incoming voice',
   'meet.devices': 'Audio & video devices',
   'meet.deviceDefault': 'System default',
@@ -564,13 +564,13 @@ export const en = {
   'host.tailcatDisable': 'Disable Tailcat P2P',
   'host.tailcatRotate': 'Rotate address',
   'host.tailcatRotated': 'Tailcat address rotated. Previous connections were closed.',
-  'host.tailcatDerpPlaceholder': 'Optional custom DERP map URL',
+  'host.tailcatDerpPlaceholder': 'Optional custom relay map address',
   'host.tailcatCopyCode': 'Copy code',
   'host.tailcatCopyCommand': 'Copy CLI command',
   'host.tailcatCopied': 'Copied to clipboard.',
   'host.tailcatPeersCount': 'Connected peers: {count}',
   'host.tailcatDirectPath': 'Direct P2P',
-  'host.tailcatRelayPath': 'DERP Relay',
+  'host.tailcatRelayPath': 'Relayed',
   'host.tailcatConnectPlaceholder': 'Paste remote tc… address to connect',
   'host.tailcatConnect': 'Connect',
   'host.tailcatInvalidAddress': 'Enter a valid tc… Tailcat address.',
@@ -592,6 +592,35 @@ export const en = {
   'meet.deviceMissing': 'Connect a microphone or camera and try again.',
   'meet.deviceBusy': 'Close other apps using the microphone or camera and try again.',
   'meet.deviceSecure': 'Open the secure room link to use your microphone or camera.',
+  'error.unreachable': 'Couldn’t reach TailConnect. Make sure it is running, then try again.',
+  'error.failed': 'That didn’t work. Try again.',
+  'error.notAllowed': 'This isn’t allowed from here.',
+  'error.gone': 'That is no longer available.',
+  'error.tooMany': 'Too many attempts. Wait a minute, then try again.',
+  'error.host': 'Something went wrong on the computer you are using. Try again.',
+  'error.invalidPin': 'That PIN isn’t right. Check it and try again.',
+  'error.invalidLink': 'This invitation link is no longer valid. Ask for a new one.',
+  'error.sessionEnded': 'This session has ended.',
+  'error.hostOnly': 'Only the owner of this computer can do that.',
+  'error.closeRooms': 'End all sessions first, then try again.',
+  'error.controlRequired': 'You need permission to control this computer first.',
+  'error.reload': 'TailConnect couldn’t read that request. Reload the window and try again.',
+  'error.inputCancelled': 'The password prompt was closed, so nothing changed.',
+  'error.inputUnavailable':
+    'This computer can’t show a password prompt. Follow the Linux setup guide to allow control.',
+  'error.inputFailed': 'Couldn’t allow control. Follow the Linux setup guide instead.',
+  'setup.whyTailscale': 'Sign in so your other devices can find this computer.',
+  'setup.whyScreenLinux':
+    'TailConnect needs screen sharing components to show your screen. Installing the .deb or .rpm package adds them.',
+  'setup.portalNote':
+    'When someone first connects, your desktop may ask which screen to share. Choose one and select Share.',
+  'setup.whyControl':
+    'TailConnect needs this so the people you allow can use your mouse and keyboard.',
+  'setup.allowControl': 'Allow control',
+  'setup.whyAudio':
+    'Lets the other side hear this computer’s sound. You can share your screen without it.',
+  'setup.whyClipboard': 'Lets you copy on one computer and paste on the other.',
+  'setup.details': 'Technical details',
 } as const;
 
 export type TranslationKey = keyof typeof en;

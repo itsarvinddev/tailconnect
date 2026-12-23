@@ -27,7 +27,7 @@ func (s *Server) handleSystemUpdateDownload(w http.ResponseWriter, r *http.Reque
 		if errors.Is(err, updater.ErrNoArtifact) {
 			status, code = http.StatusNotFound, "update_artifact_unavailable"
 		}
-		writeError(w, status, code, err.Error())
+		writeError(w, status, code, updater.Describe(err).Message())
 		return
 	}
 	defer artifact.Close()

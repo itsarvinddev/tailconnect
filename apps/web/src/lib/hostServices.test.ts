@@ -236,8 +236,12 @@ describe('hostServices request error handling', () => {
             }),
           ),
       });
-      await expect(hostServices.secureStatus()).rejects.toThrow('HTTP 502');
-      await expect(hostServices.updateStatus()).rejects.toThrow('HTTP 502');
+      await expect(hostServices.secureStatus()).rejects.toThrow(
+        'Something went wrong on the computer you are using.',
+      );
+      await expect(hostServices.updateStatus()).rejects.toThrow(
+        'Something went wrong on the computer you are using.',
+      );
     } finally {
       globalThis.fetch = originalFetch;
     }

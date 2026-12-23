@@ -103,8 +103,7 @@ export const settingsTranslations = {
       'Sende täglich einen App-Bericht und nach jeder Sitzung eine Zusammenfassung mit Verbindungstyp und ungefährer Dauer.',
     'settings.locked': 'Auf diesem Computer durch {reason} deaktiviert.',
     'settings.preview': 'Genau ansehen, was gesendet wird',
-    'settings.dev':
-      'Im Modus --dev-local wird noop verwendet, solange TAILASSIST_TELEMETRY_ENDPOINT nicht gesetzt ist.',
+    'settings.dev': 'Diese Entwicklungsversion sendet keine Nutzungsberichte.',
     'settings.collector': 'Berichtsziel',
     'settings.hash': 'Monatlicher Installationshash',
     'settings.lastReport': 'Letzter Tagesbericht',
@@ -123,7 +122,7 @@ export const settingsTranslations = {
     'settings.throttle':
       'Auch nach einem Neustart wird pro UTC-Tag höchstens ein Tagesbericht gesendet.',
     'settings.optOut':
-      'DO_NOT_TRACK=1, TAILASSIST_NO_TELEMETRY=1 oder --no-telemetry deaktivieren Berichte immer.',
+      'Wenn du die Berichte hier oder per „Do Not Track“ abschaltest, werden keine mehr gesendet.',
     'settings.timeout':
       'Berichte laufen im Hintergrund mit einem Zeitlimit von drei Sekunden. Starten und Beenden der App warten nicht darauf.',
     'settings.version': 'Installierte Version',
@@ -131,8 +130,33 @@ export const settingsTranslations = {
     'settings.checking': 'Suche läuft…',
     'settings.checkError':
       'Updatesuche fehlgeschlagen. Prüfe die Verbindung und versuche es erneut.',
-    'settings.updateDisabled':
-      'Die Updatesuche ist auf diesem Computer deaktiviert (TAILASSIST_NO_UPDATE_CHECK=1).',
+    'settings.update.offline': 'Update-Server nicht erreichbar. Prüfe die Internetverbindung.',
+    'settings.update.timeout': 'Der Update-Server hat zu lange nicht geantwortet.',
+    'settings.update.secure':
+      'Keine sichere Verbindung möglich. Prüfe Datum und Uhrzeit oder melde dich im Netzwerk an.',
+    'settings.update.notFound':
+      'Keine veröffentlichte Version gefunden. Versuche es später erneut.',
+    'settings.update.rateLimited':
+      'Der Update-Server ist ausgelastet. Versuche es in ein paar Minuten erneut.',
+    'settings.update.server':
+      'Der Update-Server hatte ein Problem. Versuche es in ein paar Minuten erneut.',
+    'settings.update.signature':
+      'Die Update-Informationen haben die Sicherheitsprüfung nicht bestanden und wurden verworfen.',
+    'settings.update.manifest':
+      'Die Update-Informationen konnten nicht gelesen werden. Versuche es später erneut.',
+    'settings.update.download':
+      'Das heruntergeladene Update hat die Sicherheitsprüfung nicht bestanden und wurde gelöscht.',
+    'settings.update.versionChanged':
+      'Es ist eine neuere Version erschienen. Suche erneut nach Updates.',
+    'settings.update.installFailed':
+      'Das Update konnte nicht installiert werden. Versuche es erneut oder nutze das Installationsprogramm von der Download-Seite.',
+    'settings.update.rolledBack':
+      'Die neue Version startete nicht, daher wurde die vorherige wiederhergestellt.',
+    'settings.update.managed':
+      'Aktualisiere diese Kopie mit dem Installationsprogramm von der Download-Seite.',
+    'settings.update.restart':
+      'Beende TailConnect und öffne es erneut, um die automatische Installation zu aktivieren.',
+    'settings.updateDisabled': 'Die Update-Suche ist auf diesem Computer ausgeschaltet.',
     'settings.available': 'Update verfügbar · {version}',
     'settings.current': 'Aktuell · {version}',
     'settings.voice': 'Sprachpaket',
@@ -274,8 +298,7 @@ export const settingsTranslations = {
       'Envía un informe diario de la aplicación y un resumen tras cada sesión con el tipo de conexión y la duración aproximada.',
     'settings.locked': 'Desactivado por {reason} en este equipo.',
     'settings.preview': 'Ver exactamente qué se envía',
-    'settings.dev':
-      'En modo --dev-local se usa noop salvo que se configure TAILASSIST_TELEMETRY_ENDPOINT.',
+    'settings.dev': 'Esta versión de desarrollo no envía informes de uso.',
     'settings.collector': 'Destino de los informes',
     'settings.hash': 'Hash mensual de instalación',
     'settings.lastReport': 'Último informe diario',
@@ -294,7 +317,7 @@ export const settingsTranslations = {
     'settings.throttle':
       'Se envía como máximo un informe diario por día UTC, incluso tras reiniciar.',
     'settings.optOut':
-      'DO_NOT_TRACK=1, TAILASSIST_NO_TELEMETRY=1 o --no-telemetry siempre desactivan los informes.',
+      'Si desactivas los informes aquí o con la opción Do Not Track del sistema, se detienen siempre.',
     'settings.timeout':
       'Los informes se envían en segundo plano con un límite de tres segundos, sin retrasar el inicio ni el cierre de la aplicación.',
     'settings.version': 'Versión instalada',
@@ -302,8 +325,31 @@ export const settingsTranslations = {
     'settings.checking': 'Buscando…',
     'settings.checkError':
       'No se pudieron buscar actualizaciones. Comprueba la conexión e inténtalo de nuevo.',
-    'settings.updateDisabled':
-      'La búsqueda de actualizaciones está desactivada en este equipo (TAILASSIST_NO_UPDATE_CHECK=1).',
+    'settings.update.offline':
+      'No se pudo contactar con el servidor de actualizaciones. Revisa tu conexión.',
+    'settings.update.timeout': 'El servidor de actualizaciones tardó demasiado en responder.',
+    'settings.update.secure':
+      'No se pudo crear una conexión segura. Revisa la fecha y hora o inicia sesión en la red.',
+    'settings.update.notFound': 'No se encontró ninguna versión publicada. Inténtalo más tarde.',
+    'settings.update.rateLimited':
+      'El servidor de actualizaciones está ocupado. Prueba en unos minutos.',
+    'settings.update.server':
+      'El servidor de actualizaciones tuvo un problema. Prueba en unos minutos.',
+    'settings.update.signature':
+      'La información de la actualización no superó la comprobación de seguridad y se ignoró.',
+    'settings.update.manifest':
+      'No se pudo leer la información de la actualización. Inténtalo más tarde.',
+    'settings.update.download':
+      'La actualización descargada no superó la comprobación de seguridad y se eliminó.',
+    'settings.update.versionChanged':
+      'Apareció una versión más reciente. Vuelve a buscar actualizaciones.',
+    'settings.update.installFailed':
+      'No se pudo instalar la actualización. Reinténtalo o usa el instalador de la página de descargas.',
+    'settings.update.rolledBack': 'La nueva versión no arrancó, así que se restauró la anterior.',
+    'settings.update.managed': 'Actualiza esta copia con el instalador de la página de descargas.',
+    'settings.update.restart':
+      'Cierra TailConnect y ábrelo de nuevo para activar la instalación automática.',
+    'settings.updateDisabled': 'La búsqueda de actualizaciones está desactivada en este ordenador.',
     'settings.available': 'Actualización disponible · {version}',
     'settings.current': 'Al día · {version}',
     'settings.voice': 'Paquete de voz',
@@ -443,8 +489,7 @@ export const settingsTranslations = {
       'Envoyez un rapport quotidien sur l’application et un résumé après chaque session avec le type de connexion et la durée approximative.',
     'settings.locked': 'Désactivé par {reason} sur cet ordinateur.',
     'settings.preview': 'Voir exactement ce qui est envoyé',
-    'settings.dev':
-      'En mode --dev-local, le service utilise noop sauf si TAILASSIST_TELEMETRY_ENDPOINT est défini.',
+    'settings.dev': 'Cette version de développement n’envoie pas de rapports d’utilisation.',
     'settings.collector': 'Destination des rapports',
     'settings.hash': 'Empreinte mensuelle d’installation',
     'settings.lastReport': 'Dernier rapport quotidien',
@@ -463,15 +508,37 @@ export const settingsTranslations = {
     'settings.throttle':
       'Un seul rapport quotidien au maximum est envoyé par jour UTC, même après un redémarrage.',
     'settings.optOut':
-      'DO_NOT_TRACK=1, TAILASSIST_NO_TELEMETRY=1 ou --no-telemetry désactivent toujours les rapports.',
+      'Désactiver les rapports ici, ou via le réglage système Do Not Track, les arrête toujours.',
     'settings.timeout':
       'L’envoi se fait en arrière-plan avec un délai maximal de trois secondes, sans retarder le démarrage ni la fermeture de l’application.',
     'settings.version': 'Version installée',
     'settings.check': 'Rechercher des mises à jour',
     'settings.checking': 'Recherche en cours…',
     'settings.checkError': 'Recherche impossible. Vérifiez la connexion et réessayez.',
-    'settings.updateDisabled':
-      'La recherche de mises à jour est désactivée sur cet ordinateur (TAILASSIST_NO_UPDATE_CHECK=1).',
+    'settings.update.offline':
+      'Serveur de mise à jour injoignable. Vérifiez la connexion Internet.',
+    'settings.update.timeout': 'Le serveur de mise à jour a mis trop de temps à répondre.',
+    'settings.update.secure':
+      'Connexion sécurisée impossible. Vérifiez la date et l’heure, ou identifiez-vous sur le réseau.',
+    'settings.update.notFound': 'Aucune version publiée trouvée. Réessayez plus tard.',
+    'settings.update.rateLimited':
+      'Le serveur de mise à jour est saturé. Réessayez dans quelques minutes.',
+    'settings.update.server':
+      'Le serveur de mise à jour a rencontré un problème. Réessayez dans quelques minutes.',
+    'settings.update.signature':
+      'Les informations de mise à jour ont échoué au contrôle de sécurité et ont été ignorées.',
+    'settings.update.manifest': 'Informations de mise à jour illisibles. Réessayez plus tard.',
+    'settings.update.download':
+      'La mise à jour téléchargée a échoué au contrôle de sécurité et a été supprimée.',
+    'settings.update.versionChanged': 'Une version plus récente est apparue. Recherchez à nouveau.',
+    'settings.update.installFailed':
+      'Impossible d’installer la mise à jour. Réessayez ou utilisez l’installateur de la page de téléchargement.',
+    'settings.update.rolledBack':
+      'La nouvelle version n’a pas démarré, l’ancienne a été restaurée.',
+    'settings.update.managed': 'Mettez à jour avec l’installateur de la page de téléchargement.',
+    'settings.update.restart':
+      'Quittez TailConnect puis rouvrez-le pour activer l’installation automatique.',
+    'settings.updateDisabled': 'La recherche de mises à jour est désactivée sur cet ordinateur.',
     'settings.available': 'Mise à jour disponible · {version}',
     'settings.current': 'À jour · {version}',
     'settings.voice': 'Pack vocal',
@@ -608,8 +675,7 @@ export const settingsTranslations = {
       '1日1回のアプリレポートと、接続方式やおおよその時間を含むセッション終了時の概要を送信します。',
     'settings.locked': 'このパソコンでは {reason} により無効になっています。',
     'settings.preview': '送信内容を詳しく見る',
-    'settings.dev':
-      '--dev-local モードでは TAILASSIST_TELEMETRY_ENDPOINT が未設定の場合に noop を使用します。',
+    'settings.dev': 'この開発版は利用状況レポートを送信しません。',
     'settings.collector': 'レポートの送信先',
     'settings.hash': '月ごとのインストールハッシュ',
     'settings.lastReport': '前回の日次レポート',
@@ -626,15 +692,34 @@ export const settingsTranslations = {
     'settings.monthly': 'インストール ID は SHA-256(seed + ":" + YYYY-MM) により毎月変わります。',
     'settings.throttle': '再起動しても、日次レポートは UTC で1日1回までです。',
     'settings.optOut':
-      'DO_NOT_TRACK=1、TAILASSIST_NO_TELEMETRY=1、--no-telemetry のいずれかで送信を常に停止します。',
+      'ここ、またはシステムの Do Not Track 設定でオフにすると、レポートは常に停止します。',
     'settings.timeout':
       '送信はバックグラウンドで行い、3秒でタイムアウトします。アプリの起動や終了を妨げません。',
     'settings.version': 'インストール済みのバージョン',
     'settings.check': 'アップデートを確認',
     'settings.checking': '確認中…',
     'settings.checkError': '更新を確認できませんでした。接続を確認してもう一度お試しください。',
-    'settings.updateDisabled':
-      'このパソコンでは更新の確認が無効です（TAILASSIST_NO_UPDATE_CHECK=1）。',
+    'settings.update.offline':
+      '更新サーバーに接続できません。インターネット接続を確認してください。',
+    'settings.update.timeout': '更新サーバーの応答に時間がかかりすぎました。',
+    'settings.update.secure':
+      '安全な接続を確立できません。日付と時刻を確認するか、ネットワークにサインインしてください。',
+    'settings.update.notFound': '公開されたリリースが見つかりません。後でもう一度お試しください。',
+    'settings.update.rateLimited': '更新サーバーが混み合っています。数分後にお試しください。',
+    'settings.update.server': '更新サーバーで問題が発生しました。数分後にお試しください。',
+    'settings.update.signature': '更新情報が安全性の確認に失敗したため、無視しました。',
+    'settings.update.manifest': '更新情報を読み取れませんでした。後でもう一度お試しください。',
+    'settings.update.download': 'ダウンロードした更新は安全性の確認に失敗したため削除しました。',
+    'settings.update.versionChanged':
+      '新しいバージョンが公開されました。もう一度確認してください。',
+    'settings.update.installFailed':
+      '更新をインストールできませんでした。再試行するか、ダウンロードページのインストーラーを使ってください。',
+    'settings.update.rolledBack':
+      '新しいバージョンが起動しなかったため、以前のバージョンに戻しました。',
+    'settings.update.managed': 'ダウンロードページのインストーラーで更新してください。',
+    'settings.update.restart':
+      '自動インストールを有効にするには、TailConnect を終了して開き直してください。',
+    'settings.updateDisabled': 'このコンピュータでは更新の確認がオフになっています。',
     'settings.available': 'アップデートあり · {version}',
     'settings.current': '最新です · {version}',
     'settings.voice': '音声パック',
@@ -771,8 +856,7 @@ export const settingsTranslations = {
       '일일 앱 보고서와 각 세션 종료 후 연결 유형 및 대략적인 사용 시간을 포함한 요약을 보냅니다.',
     'settings.locked': '이 컴퓨터에서 {reason} 설정으로 비활성화되었습니다.',
     'settings.preview': '전송 내용 자세히 보기',
-    'settings.dev':
-      '--dev-local 모드에서 TAILASSIST_TELEMETRY_ENDPOINT를 설정하지 않으면 noop을 사용합니다.',
+    'settings.dev': '이 개발 빌드는 사용 보고서를 보내지 않습니다.',
     'settings.collector': '보고서 수신처',
     'settings.hash': '월별 설치 해시',
     'settings.lastReport': '마지막 일일 보고서',
@@ -788,16 +872,30 @@ export const settingsTranslations = {
       'IP 및 이메일 주소, 네트워크 및 컴퓨터 이름, 방 토큰, 클립보드 내용, 파일 이름은 보고서에서 제외됩니다.',
     'settings.monthly': '설치 ID는 매월 SHA-256(seed + ":" + YYYY-MM)으로 바뀝니다.',
     'settings.throttle': '재시작해도 UTC 기준 하루에 일일 보고서를 한 번만 보냅니다.',
-    'settings.optOut':
-      'DO_NOT_TRACK=1, TAILASSIST_NO_TELEMETRY=1 또는 --no-telemetry를 지정하면 항상 보고가 중지됩니다.',
+    'settings.optOut': '여기 또는 시스템의 Do Not Track 설정에서 끄면 보고서는 항상 중지됩니다.',
     'settings.timeout':
       '보고서는 백그라운드에서 전송되며 3초 후 시간 초과됩니다. 앱 시작이나 종료를 지연시키지 않습니다.',
     'settings.version': '설치된 버전',
     'settings.check': '업데이트 확인',
     'settings.checking': '확인 중…',
     'settings.checkError': '업데이트를 확인하지 못했습니다. 연결을 확인한 후 다시 시도하세요.',
-    'settings.updateDisabled':
-      '이 컴퓨터에서 업데이트 확인이 꺼져 있습니다(TAILASSIST_NO_UPDATE_CHECK=1).',
+    'settings.update.offline': '업데이트 서버에 연결할 수 없습니다. 인터넷 연결을 확인하세요.',
+    'settings.update.timeout': '업데이트 서버의 응답이 너무 늦습니다.',
+    'settings.update.secure':
+      '보안 연결을 만들 수 없습니다. 날짜와 시간을 확인하거나 네트워크에 로그인하세요.',
+    'settings.update.notFound': '게시된 릴리스를 찾을 수 없습니다. 나중에 다시 시도하세요.',
+    'settings.update.rateLimited': '업데이트 서버가 혼잡합니다. 몇 분 후 다시 시도하세요.',
+    'settings.update.server': '업데이트 서버에 문제가 발생했습니다. 몇 분 후 다시 시도하세요.',
+    'settings.update.signature': '업데이트 정보가 보안 확인에 실패해 무시했습니다.',
+    'settings.update.manifest': '업데이트 정보를 읽을 수 없습니다. 나중에 다시 시도하세요.',
+    'settings.update.download': '다운로드한 업데이트가 보안 확인에 실패해 삭제되었습니다.',
+    'settings.update.versionChanged': '더 새로운 버전이 나왔습니다. 업데이트를 다시 확인하세요.',
+    'settings.update.installFailed':
+      '업데이트를 설치할 수 없습니다. 다시 시도하거나 다운로드 페이지의 설치 프로그램을 사용하세요.',
+    'settings.update.rolledBack': '새 버전이 시작되지 않아 이전 버전을 복원했습니다.',
+    'settings.update.managed': '다운로드 페이지의 설치 프로그램으로 업데이트하세요.',
+    'settings.update.restart': '자동 설치를 켜려면 TailConnect를 종료한 뒤 다시 여세요.',
+    'settings.updateDisabled': '이 컴퓨터에서는 업데이트 확인이 꺼져 있습니다.',
     'settings.available': '업데이트 가능 · {version}',
     'settings.current': '최신 버전 · {version}',
     'settings.voice': '음성 팩',
@@ -938,8 +1036,7 @@ export const settingsTranslations = {
       'Envie um relatório diário do aplicativo e um resumo após cada sessão com o tipo de conexão e a duração aproximada.',
     'settings.locked': 'Desativado por {reason} neste computador.',
     'settings.preview': 'Ver exatamente o que é enviado',
-    'settings.dev':
-      'No modo --dev-local, o serviço usa noop se TAILASSIST_TELEMETRY_ENDPOINT não estiver definido.',
+    'settings.dev': 'Esta versão de desenvolvimento não envia relatórios de uso.',
     'settings.collector': 'Destino dos relatórios',
     'settings.hash': 'Hash mensal da instalação',
     'settings.lastReport': 'Último relatório diário',
@@ -957,7 +1054,7 @@ export const settingsTranslations = {
     'settings.throttle':
       'É enviado no máximo um relatório diário por dia UTC, mesmo após reiniciar.',
     'settings.optOut':
-      'DO_NOT_TRACK=1, TAILASSIST_NO_TELEMETRY=1 ou --no-telemetry sempre desativam os relatórios.',
+      'Desativar aqui, ou pela opção Do Not Track do sistema, sempre interrompe os relatórios.',
     'settings.timeout':
       'Os relatórios são enviados em segundo plano com limite de três segundos, sem atrasar a abertura ou o fechamento do aplicativo.',
     'settings.version': 'Versão instalada',
@@ -965,8 +1062,29 @@ export const settingsTranslations = {
     'settings.checking': 'Verificando…',
     'settings.checkError':
       'Não foi possível verificar as atualizações. Confira a conexão e tente novamente.',
-    'settings.updateDisabled':
-      'A verificação de atualizações está desativada neste computador (TAILASSIST_NO_UPDATE_CHECK=1).',
+    'settings.update.offline':
+      'Não foi possível acessar o servidor de atualizações. Verifique a internet.',
+    'settings.update.timeout': 'O servidor de atualizações demorou demais para responder.',
+    'settings.update.secure':
+      'Não foi possível criar uma conexão segura. Confira a data e hora ou entre na rede.',
+    'settings.update.notFound': 'Nenhuma versão publicada foi encontrada. Tente mais tarde.',
+    'settings.update.rateLimited':
+      'O servidor de atualizações está ocupado. Tente em alguns minutos.',
+    'settings.update.server':
+      'O servidor de atualizações teve um problema. Tente em alguns minutos.',
+    'settings.update.signature':
+      'As informações da atualização falharam na verificação de segurança e foram ignoradas.',
+    'settings.update.manifest':
+      'Não foi possível ler as informações da atualização. Tente mais tarde.',
+    'settings.update.download':
+      'A atualização baixada falhou na verificação de segurança e foi excluída.',
+    'settings.update.versionChanged': 'Surgiu uma versão mais nova. Verifique novamente.',
+    'settings.update.installFailed':
+      'Não foi possível instalar a atualização. Tente de novo ou use o instalador da página de download.',
+    'settings.update.rolledBack': 'A nova versão não iniciou, então a anterior foi restaurada.',
+    'settings.update.managed': 'Atualize esta cópia com o instalador da página de download.',
+    'settings.update.restart': 'Feche e abra o TailConnect para ativar a instalação automática.',
+    'settings.updateDisabled': 'A verificação de atualizações está desativada neste computador.',
     'settings.available': 'Atualização disponível · {version}',
     'settings.current': 'Atualizado · {version}',
     'settings.voice': 'Pacote de voz',
@@ -1099,7 +1217,7 @@ export const settingsTranslations = {
       '每天发送一份应用报告，并在每次会话结束后发送包含连接类型和大致时长的摘要。',
     'settings.locked': '本机已通过 {reason} 禁用此功能。',
     'settings.preview': '查看具体发送内容',
-    'settings.dev': '在 --dev-local 模式下，未设置 TAILASSIST_TELEMETRY_ENDPOINT 时使用 noop。',
+    'settings.dev': '此开发版本不会发送使用情况报告。',
     'settings.collector': '报告接收端',
     'settings.hash': '每月安装哈希值',
     'settings.lastReport': '上次每日报告',
@@ -1115,13 +1233,27 @@ export const settingsTranslations = {
       '报告不含 IP 地址、电子邮箱、网络名、电脑名、房间令牌、剪贴板内容和文件名。',
     'settings.monthly': '安装标识符每月通过 SHA-256(seed + ":" + YYYY-MM) 更新。',
     'settings.throttle': '即使重新启动，每个 UTC 日最多也只发送一份每日报告。',
-    'settings.optOut': 'DO_NOT_TRACK=1、TAILASSIST_NO_TELEMETRY=1 或 --no-telemetry 均会停用报告。',
+    'settings.optOut': '在此处或通过系统的 Do Not Track 设置关闭后，报告将始终停止发送。',
     'settings.timeout': '报告在后台发送，超时时间为三秒，不影响应用启动或退出。',
     'settings.version': '已安装版本',
     'settings.check': '检查更新',
     'settings.checking': '正在检查…',
     'settings.checkError': '无法检查更新。请检查连接后重试。',
-    'settings.updateDisabled': '本机已关闭更新检查（TAILASSIST_NO_UPDATE_CHECK=1）。',
+    'settings.update.offline': '无法连接更新服务器，请检查网络连接。',
+    'settings.update.timeout': '更新服务器响应超时。',
+    'settings.update.secure': '无法建立安全连接。请检查日期和时间，或登录当前网络。',
+    'settings.update.notFound': '未找到已发布的版本，请稍后重试。',
+    'settings.update.rateLimited': '更新服务器繁忙，请几分钟后重试。',
+    'settings.update.server': '更新服务器出现问题，请几分钟后重试。',
+    'settings.update.signature': '更新信息未通过安全检查，已忽略。',
+    'settings.update.manifest': '无法读取更新信息，请稍后重试。',
+    'settings.update.download': '下载的更新未通过安全检查，已删除。',
+    'settings.update.versionChanged': '有更新的版本，请重新检查更新。',
+    'settings.update.installFailed': '无法安装更新。请重试，或使用下载页面的安装程序。',
+    'settings.update.rolledBack': '新版本未能启动，已恢复为之前的版本。',
+    'settings.update.managed': '请使用下载页面的安装程序更新。',
+    'settings.update.restart': '请退出并重新打开 TailConnect 以启用自动安装。',
+    'settings.updateDisabled': '此电脑已关闭更新检查。',
     'settings.available': '有可用更新 · {version}',
     'settings.current': '已是最新版本 · {version}',
     'settings.voice': '语音包',
@@ -1249,7 +1381,7 @@ export const settingsTranslations = {
       '每天傳送一份應用程式報告，並在每次工作階段結束後傳送包含連線類型和大約時長的摘要。',
     'settings.locked': '這部電腦已透過 {reason} 停用此功能。',
     'settings.preview': '查看實際傳送內容',
-    'settings.dev': '在 --dev-local 模式下，未設定 TAILASSIST_TELEMETRY_ENDPOINT 時使用 noop。',
+    'settings.dev': '此開發版本不會傳送使用情況報告。',
     'settings.collector': '報告接收端',
     'settings.hash': '每月安裝雜湊值',
     'settings.lastReport': '上次每日報告',
@@ -1265,14 +1397,27 @@ export const settingsTranslations = {
       '報告不含 IP 位址、電子郵件地址、網路名稱、電腦名稱、房間權杖、剪貼簿內容或檔名。',
     'settings.monthly': '安裝識別碼每月透過 SHA-256(seed + ":" + YYYY-MM) 更新。',
     'settings.throttle': '即使重新啟動，每個 UTC 日也只會傳送一份每日報告。',
-    'settings.optOut':
-      'DO_NOT_TRACK=1、TAILASSIST_NO_TELEMETRY=1 或 --no-telemetry 一律會停用報告。',
+    'settings.optOut': '在此處或透過系統的 Do Not Track 設定關閉後，報告一律停止傳送。',
     'settings.timeout': '報告在背景傳送，逾時時間為三秒，不影響應用程式啟動或結束。',
     'settings.version': '已安裝版本',
     'settings.check': '檢查更新',
     'settings.checking': '正在檢查…',
     'settings.checkError': '無法檢查更新。請檢查連線後再試。',
-    'settings.updateDisabled': '這部電腦已關閉更新檢查（TAILASSIST_NO_UPDATE_CHECK=1）。',
+    'settings.update.offline': '無法連線到更新伺服器，請檢查網路連線。',
+    'settings.update.timeout': '更新伺服器回應逾時。',
+    'settings.update.secure': '無法建立安全連線。請檢查日期和時間，或登入目前網路。',
+    'settings.update.notFound': '找不到已發布的版本，請稍後再試。',
+    'settings.update.rateLimited': '更新伺服器忙碌中，請幾分鐘後再試。',
+    'settings.update.server': '更新伺服器發生問題，請幾分鐘後再試。',
+    'settings.update.signature': '更新資訊未通過安全檢查，已忽略。',
+    'settings.update.manifest': '無法讀取更新資訊，請稍後再試。',
+    'settings.update.download': '下載的更新未通過安全檢查，已刪除。',
+    'settings.update.versionChanged': '有更新的版本，請重新檢查更新。',
+    'settings.update.installFailed': '無法安裝更新。請再試一次，或使用下載頁面的安裝程式。',
+    'settings.update.rolledBack': '新版本未能啟動，已還原為先前版本。',
+    'settings.update.managed': '請使用下載頁面的安裝程式更新。',
+    'settings.update.restart': '請結束並重新開啟 TailConnect 以啟用自動安裝。',
+    'settings.updateDisabled': '此電腦已關閉更新檢查。',
     'settings.available': '有可用更新 · {version}',
     'settings.current': '已是最新版本 · {version}',
     'settings.voice': '語音套件',
