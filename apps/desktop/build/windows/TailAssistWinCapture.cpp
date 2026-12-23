@@ -15,6 +15,7 @@
 
 #ifdef _MSC_VER
 #pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "winmm.lib")
 #endif
 
 // Windows Media Foundation P010/AV1 GUIDs and BT.2020/PQ enum values are defined directly for older Windows SDK and MinGW headers.
@@ -39,6 +40,9 @@ static constexpr uint8_t kTAWFCodecAV1  = 3;
 static constexpr uint8_t kTAWFFlagKey       = 1 << 0;
 static constexpr uint8_t kTAWFFlagHDR       = 1 << 1;
 static constexpr uint8_t kTAWFFlagChroma444 = 1 << 2;
+static constexpr int kExitDesktopUnavailable = 23;
+static constexpr int kExitEncoderFailed = 24;
+static constexpr int kExitCaptureLost = 25;
 
 #include <algorithm>
 #include <array>
@@ -48,6 +52,7 @@ static constexpr uint8_t kTAWFFlagChroma444 = 1 << 2;
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -123,6 +128,7 @@ struct CaptureArgs {
     bool hdr = false;
     bool chroma444 = false;
     bool forceGDI = false;
+    bool softwareEncoder = false;
     bool highProfile = true;
 };
 
@@ -523,8 +529,11 @@ struct D3D11VideoConverter {
     ComPtr<ID3D11VideoContext> videoCtx;
     ComPtr<ID3D11VideoProcessorEnumerator> vpEnum;
     ComPtr<ID3D11VideoProcessor> vp;
-    ComPtr<ID3D11Texture2D> outTex;
-    ComPtr<ID3D11VideoProcessorOutputView> outView;
+    // Windows Media Foundation async hardware encoders read input textures after ProcessInput returns, so consecutive frames need separate surfaces.
+    static constexpr size_t kSurfaces = 4;
+    std::array<ComPtr<ID3D11Texture2D>, kSurfaces> outTex;
+    std::array<ComPtr<ID3D11VideoProcessorOutputView>, kSurfaces> outView;
+    size_t current = 0;
     UINT inW = 0, inH = 0;
     UINT outW = 0, outH = 0;
     DXGI_FORMAT outFmt = DXGI_FORMAT_NV12;
@@ -583,23 +592,22 @@ struct D3D11VideoConverter {
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(dev->CreateTexture2D(&td, nullptr, outTex.Put())) || !outTex) {
-            Reset();
-            return false;
-        }
 
         D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd{};
         ovd.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
         ovd.Texture2D.MipSlice = 0;
-        if (FAILED(videoDev->CreateVideoProcessorOutputView(outTex.Get(), vpEnum.Get(), &ovd, outView.Put())) || !outView) {
-            Reset();
-            return false;
+        for (size_t i = 0; i < kSurfaces; ++i) {
+            if (FAILED(dev->CreateTexture2D(&td, nullptr, outTex[i].Put())) || !outTex[i] ||
+                FAILED(videoDev->CreateVideoProcessorOutputView(outTex[i].Get(), vpEnum.Get(), &ovd, outView[i].Put())) || !outView[i]) {
+                Reset();
+                return false;
+            }
         }
         return true;
     }
 
     bool Convert(ID3D11Texture2D* srcTex) {
-        if (!videoDev || !videoCtx || !vpEnum || !vp || !outView || !srcTex) return false;
+        if (!videoDev || !videoCtx || !vpEnum || !vp || !outView[0] || !srcTex) return false;
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd{};
         ivd.FourCC = 0;
         ivd.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
@@ -618,12 +626,17 @@ struct D3D11VideoConverter {
         D3D11_VIDEO_PROCESSOR_STREAM stream{};
         stream.Enable = TRUE;
         stream.pInputSurface = inView.Get();
-        return SUCCEEDED(videoCtx->VideoProcessorBlt(vp.Get(), outView.Get(), 0, 1, &stream));
+        const size_t next = (current + 1) % kSurfaces;
+        if (FAILED(videoCtx->VideoProcessorBlt(vp.Get(), outView[next].Get(), 0, 1, &stream))) return false;
+        current = next;
+        return true;
     }
 
+    ID3D11Texture2D* Frame() const { return outTex[current].Get(); }
+
     void Reset() {
-        outView.Reset();
-        outTex.Reset();
+        for (auto& view : outView) view.Reset();
+        for (auto& tex : outTex) tex.Reset();
         vp.Reset();
         vpEnum.Reset();
         videoCtx.Reset();
@@ -818,6 +831,61 @@ static void ConvertToP010BT2020PQ(
     }
 }
 
+static void DrawHostCursor(HDC dc, int originX, int originY, int width, int height) {
+    CURSORINFO ci{};
+    ci.cbSize = sizeof(ci);
+    if (!GetCursorInfo(&ci) || !(ci.flags & CURSOR_SHOWING) || !ci.hCursor) return;
+    ICONINFO ii{};
+    int hotX = 0, hotY = 0;
+    if (GetIconInfo(ci.hCursor, &ii)) {
+        hotX = static_cast<int>(ii.xHotspot);
+        hotY = static_cast<int>(ii.yHotspot);
+        if (ii.hbmMask) DeleteObject(ii.hbmMask);
+        if (ii.hbmColor) DeleteObject(ii.hbmColor);
+    }
+    const int cx = ci.ptScreenPos.x - originX - hotX;
+    const int cy = ci.ptScreenPos.y - originY - hotY;
+    if (cx > -256 && cx < width && cy > -256 && cy < height) {
+        DrawIconEx(dc, cx, cy, ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
+    }
+}
+
+// IDXGIOutputDuplication delivers the desktop image without the hardware pointer, so the pointer is drawn onto a GDI-compatible copy.
+struct CursorCompositor {
+    ComPtr<ID3D11Texture2D> copy;
+    ComPtr<IDXGISurface1> surface;
+    bool failed = false;
+
+    ID3D11Texture2D* Compose(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* src, int originX, int originY) {
+        if (failed || !dev || !ctx || !src) return src;
+        D3D11_TEXTURE2D_DESC desc{};
+        src->GetDesc(&desc);
+        if (!copy) {
+            D3D11_TEXTURE2D_DESC cd = desc;
+            cd.MipLevels = cd.ArraySize = 1;
+            cd.Usage = D3D11_USAGE_DEFAULT;
+            cd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            cd.CPUAccessFlags = 0;
+            cd.MiscFlags = D3D11_RESOURCE_MISC_GDI_COMPATIBLE;
+            if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM ||
+                FAILED(dev->CreateTexture2D(&cd, nullptr, copy.Put())) || !copy ||
+                FAILED(copy->QueryInterface(__uuidof(IDXGISurface1), reinterpret_cast<void**>(surface.Put()))) || !surface) {
+                failed = true;
+                return src;
+            }
+        }
+        ctx->CopyResource(copy.Get(), src);
+        HDC dc = nullptr;
+        if (FAILED(surface->GetDC(FALSE, &dc)) || !dc) {
+            failed = true;
+            return src;
+        }
+        DrawHostCursor(dc, originX, originY, static_cast<int>(desc.Width), static_cast<int>(desc.Height));
+        surface->ReleaseDC(nullptr);
+        return copy.Get();
+    }
+};
+
 struct GDICapture {
     HDC screenDC = nullptr;
     HDC memDC = nullptr;
@@ -867,25 +935,7 @@ struct GDICapture {
         if (!BitBlt(memDC, 0, 0, width, height, screenDC, originX, originY, SRCCOPY | CAPTUREBLT)) {
             return false;
         }
-        if (showCursor) {
-            CURSORINFO ci{};
-            ci.cbSize = sizeof(ci);
-            if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor) {
-                ICONINFO ii{};
-                int hotX = 0, hotY = 0;
-                if (GetIconInfo(ci.hCursor, &ii)) {
-                    hotX = static_cast<int>(ii.xHotspot);
-                    hotY = static_cast<int>(ii.yHotspot);
-                    if (ii.hbmMask) DeleteObject(ii.hbmMask);
-                    if (ii.hbmColor) DeleteObject(ii.hbmColor);
-                }
-                int cx = ci.ptScreenPos.x - originX - hotX;
-                int cy = ci.ptScreenPos.y - originY - hotY;
-                if (cx > -64 && cx < width + 64 && cy > -64 && cy < height + 64) {
-                    DrawIconEx(memDC, cx, cy, ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
-                }
-            }
-        }
+        if (showCursor) DrawHostCursor(memDC, originX, originY, width, height);
         return true;
     }
 
@@ -927,6 +977,7 @@ struct CaptureControl {
     std::atomic<bool> wantKeyframe{ true };
     std::atomic<int> pendingBitrateKbps{ 0 };
     std::atomic<int> targetFPS{ 60 };
+    std::atomic<bool> showCursor{ true };
 
     void Apply(const std::string& line) {
         if (line.find("\"stop\"") != std::string::npos) {
@@ -936,6 +987,8 @@ struct CaptureControl {
         if (line.find("\"keyframe\"") != std::string::npos) {
             wantKeyframe.store(true);
         }
+        if (line.find("\"show_cursor\":true") != std::string::npos) showCursor.store(true);
+        if (line.find("\"show_cursor\":false") != std::string::npos) showCursor.store(false);
         auto applyInt = [&](const char* field, int low, int high, std::atomic<int>& target) {
             auto pos = line.find(field);
             if (pos == std::string::npos) return;
@@ -990,6 +1043,7 @@ static int RunCapture(const CaptureArgs& args) {
     ComPtr<ID3D11RenderTargetView> syntheticView;
     GDICapture gdiCap;
     bool usingGDI = false;
+    UINT adapterVendor = 0;
 
     auto tryInitDXGI = [&](UINT adapterIdx, UINT outputIdx) -> HRESULT {
         ComPtr<IDXGIFactory1> factory;
@@ -1029,6 +1083,16 @@ static int RunCapture(const CaptureArgs& args) {
         hr = output1->DuplicateOutput(dev.Get(), d.Put());
         if (FAILED(hr)) return hr;
 
+        // Duplicated surfaces stay in the panel's unrotated scan-out orientation; GDI returns rotated desktops upright.
+        DXGI_OUTDUPL_DESC dd{};
+        d->GetDesc(&dd);
+        if ((dd.Rotation != DXGI_MODE_ROTATION_IDENTITY && dd.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED) ||
+            dd.ModeDesc.Width < static_cast<UINT>(srcW) || dd.ModeDesc.Height < static_cast<UINT>(srcH)) {
+            return DXGI_ERROR_UNSUPPORTED;
+        }
+        DXGI_ADAPTER_DESC1 ad{};
+        if (SUCCEEDED(adapter->GetDesc1(&ad))) adapterVendor = ad.VendorId;
+
         device = std::move(dev);
         d3dCtx = std::move(ctx);
         dup = std::move(d);
@@ -1058,6 +1122,19 @@ static int RunCapture(const CaptureArgs& args) {
         }
     } else if (!args.forceGDI && !target.gdiOnly) {
         HRESULT dxgiHr = tryInitDXGI(target.adapterIndex, target.outputIndex);
+        // Windows UAC prompts, the lock screen and mode changes make DXGI DuplicateOutput fail only while they are on screen.
+        auto isTransient = [](HRESULT hr) {
+            return hr == E_ACCESSDENIED || hr == DXGI_ERROR_ACCESS_LOST ||
+                   hr == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE || hr == DXGI_ERROR_SESSION_DISCONNECTED;
+        };
+        for (int attempt = 0; attempt < 12 && isTransient(dxgiHr); ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            dxgiHr = tryInitDXGI(target.adapterIndex, target.outputIndex);
+        }
+        if (dxgiHr == E_ACCESSDENIED) {
+            std::fprintf(stderr, "[tailassist-win-capture] Windows denied access to the desktop image\n");
+            return kExitDesktopUnavailable;
+        }
         if (FAILED(dxgiHr)) {
             std::fprintf(
                 stderr,
@@ -1107,7 +1184,9 @@ static int RunCapture(const CaptureArgs& args) {
     MFT_REGISTER_TYPE_INFO outInfo{ MFMediaType_Video, outSubtype };
     IMFActivate** activates = nullptr;
     UINT32 count = 0;
-    const UINT32 enumFlags = (!usingGDI && (!args.synthetic || args.syntheticGPU))
+    const UINT32 enumFlags = args.softwareEncoder
+        ? (MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER)
+        : (!usingGDI && (!args.synthetic || args.syntheticGPU))
         ? (MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER)
         : (MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER);
     HRESULT hr = MFTEnumEx(
@@ -1123,7 +1202,7 @@ static int RunCapture(const CaptureArgs& args) {
 
     ComPtr<IMFDXGIDeviceManager> dxgiMgr;
     UINT dxgiResetToken = 0;
-    if (!usingGDI && device && (!args.synthetic || args.syntheticGPU)) {
+    if (!usingGDI && !args.softwareEncoder && device && (!args.synthetic || args.syntheticGPU)) {
         if (SUCCEEDED(MFCreateDXGIDeviceManager(&dxgiResetToken, dxgiMgr.Put())) && dxgiMgr) {
             if (FAILED(dxgiMgr->ResetDevice(device.Get(), dxgiResetToken))) {
                 dxgiMgr.Reset();
@@ -1179,6 +1258,17 @@ static int RunCapture(const CaptureArgs& args) {
 
     bool activeHDR = false;
     bool activeHighH264 = false;
+    // On hybrid GPUs Media Foundation lists encoders for every adapter, and one from another vendor cannot read this device's textures.
+    auto foreignVendor = [&](IMFActivate* activate) {
+        WCHAR id[32] = {};
+        UINT32 len = 0;
+        if (!activate || adapterVendor == 0 ||
+            FAILED(activate->GetString(MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, id, 32, &len)) || wcsncmp(id, L"VEN_", 4) != 0) {
+            return false;
+        }
+        return std::wcstoul(id + 4, nullptr, 16) != adapterVendor;
+    };
+    std::stable_partition(activates, activates + count, [&](IMFActivate* a) { return !foreignVendor(a); });
     for (UINT32 i = 0; i < count; ++i) {
         if (!encoder && activates[i]) {
             ComPtr<IMFTransform> cand;
@@ -1196,7 +1286,7 @@ static int RunCapture(const CaptureArgs& args) {
                     }
                 }
                 bool d3dBound = false;
-                if (dxgiMgr) {
+                if (dxgiMgr && !foreignVendor(activates[i])) {
                     ComPtr<IMFAttributes> attrs;
                     UINT32 d3d11Aware = 0;
                     if (SUCCEEDED(cand->GetAttributes(attrs.Put())) && attrs &&
@@ -1289,6 +1379,7 @@ static int RunCapture(const CaptureArgs& args) {
 
     auto control = std::make_shared<CaptureControl>();
     control->targetFPS.store(std::clamp(args.fps, 1, 120));
+    control->showCursor.store(!args.hideCursor);
     std::thread controlThread([control]() {
         std::string line;
         while (!control->stop.load() && std::getline(std::cin, line)) {
@@ -1298,7 +1389,11 @@ static int RunCapture(const CaptureArgs& args) {
     });
 
     ComPtr<ID3D11Texture2D> staging;
+    CursorCompositor cursor;
     std::vector<uint8_t> frameBuf;
+    int exitCode = 0;
+    int inputCredits = 0;
+    uint64_t outputs = 0;
     bool haveGPUFrame = false;
     LONGLONG samplePts = 0;
     EncodeTimingRing encodeTiming;
@@ -1320,6 +1415,7 @@ static int RunCapture(const CaptureArgs& args) {
                 if (!WriteTAWFFrame(codecByte, isKey, activeHDR, false, frameDurUs, latencyUnits, encPtr, encLen)) {
                     control->stop.store(true);
                 }
+                ++outputs;
                 contig->Unlock();
             }
         }
@@ -1348,29 +1444,64 @@ static int RunCapture(const CaptureArgs& args) {
             outData.pSample->Release();
         }
         if (outData.pEvents) outData.pEvents->Release();
+        if (outHr == MF_E_TRANSFORM_STREAM_CHANGE) {
+            // An MFT that reports a stream change withholds all output until the new type is accepted.
+            ComPtr<IMFMediaType> renegotiated;
+            HRESULT typeHr = encoder->GetOutputAvailableType(0, 0, renegotiated.Put());
+            if (SUCCEEDED(typeHr)) typeHr = encoder->SetOutputType(0, renegotiated.Get(), 0);
+            if (FAILED(typeHr)) return typeHr;
+        }
         return outHr;
     };
 
-    auto waitAsyncNeedInput = [&](uint32_t frameDurUs) -> bool {
-        if (!encoderIsAsync || !eventGen) return true;
+    // Each Windows Media Foundation METransformNeedInput grants exactly one ProcessInput call and is never repeated, so each one must be counted.
+    auto pumpAsyncEvents = [&](uint32_t frameDurUs) -> bool {
         for (;;) {
-            if (control->stop.load()) return false;
             ComPtr<IMFMediaEvent> ev;
-            if (FAILED(eventGen->GetEvent(0, ev.Put())) || !ev) return false;
+            const HRESULT evHr = eventGen->GetEvent(MF_EVENT_FLAG_NO_WAIT, ev.Put());
+            if (evHr == MF_E_NO_EVENTS_AVAILABLE) return true;
+            if (FAILED(evHr) || !ev) return false;
             MediaEventType met = MEUnknown;
             ev->GetType(&met);
-            if (met == METransformNeedInput) return true;
-            if (met == METransformHaveOutput) {
-                drainOneOutput(frameDurUs);
+            if (met == METransformNeedInput) {
+                ++inputCredits;
+            } else if (met == METransformHaveOutput) {
+                const HRESULT outHr = drainOneOutput(frameDurUs);
+                if (FAILED(outHr) && outHr != MF_E_TRANSFORM_STREAM_CHANGE && outHr != MF_E_TRANSFORM_NEED_MORE_INPUT) return false;
             } else if (met == MEError) {
                 return false;
             }
         }
     };
 
+    auto waitForInputCredit = [&](uint32_t frameDurUs) -> bool {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!control->stop.load()) {
+            if (!pumpAsyncEvents(frameDurUs)) return false;
+            if (inputCredits > 0) return true;
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return true;
+    };
+
+    auto drainSync = [&](uint32_t frameDurUs) -> bool {
+        for (int n = 0; n < 32; ++n) {
+            const HRESULT outHr = drainOneOutput(frameDurUs);
+            if (outHr == MF_E_TRANSFORM_NEED_MORE_INPUT) return true;
+            if (FAILED(outHr) && outHr != MF_E_TRANSFORM_STREAM_CHANGE) return false;
+        }
+        return true;
+    };
+
+    timeBeginPeriod(1);
     while (!control->stop.load()) {
         const uint32_t frameDurUs = static_cast<uint32_t>(1000000 / control->targetFPS.load());
         const LONGLONG frameDur100ns = static_cast<LONGLONG>(frameDurUs) * 10;
+        if (encoderIsAsync && !pumpAsyncEvents(frameDurUs)) {
+            exitCode = kExitEncoderFailed;
+            break;
+        }
         auto frameStart = std::chrono::steady_clock::now();
         auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(frameStart - lastEncodeTime).count();
         const bool haveCached = gpuZeroCopy ? haveGPUFrame : !frameBuf.empty();
@@ -1380,7 +1511,7 @@ static int RunCapture(const CaptureArgs& args) {
             continue;
         }
         if (usingGDI) {
-            if (!gdiCap.Grab(!args.hideCursor)) {
+            if (!gdiCap.Grab(control->showCursor.load())) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(16));
                 continue;
             }
@@ -1407,17 +1538,24 @@ static int RunCapture(const CaptureArgs& args) {
                 } else {
                     continue;
                 }
-            } else if (acqHr == DXGI_ERROR_ACCESS_LOST) {
-                break;
             } else if (FAILED(acqHr)) {
+                exitCode = kExitCaptureLost;
                 break;
+            }
+            // The first Windows DXGI duplicated frame can be blank until something is presented, which an idle desktop may never do.
+            if (dup && !haveCached && samplePts == 0 && frameInfo.LastPresentTime.QuadPart == 0) {
+                RedrawWindow(nullptr, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
             }
 
             if (!reusedCachedFrame) {
                 ComPtr<ID3D11Texture2D> desktopTex;
                 bool ok = SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(desktopTex.Put())));
+                ID3D11Texture2D* frameTex = desktopTex.Get();
+                if (ok && dup && control->showCursor.load()) {
+                    frameTex = cursor.Compose(device.Get(), d3dCtx.Get(), frameTex, target.x, target.y);
+                }
                 if (ok && gpuZeroCopy) {
-                    ok = gpuConv.Convert(desktopTex.Get());
+                    ok = gpuConv.Convert(frameTex);
                     if (dup) dup->ReleaseFrame();
                     if (!ok) {
                         gpuZeroCopy = false;
@@ -1440,7 +1578,7 @@ static int RunCapture(const CaptureArgs& args) {
                         }
                     }
                     if (ok) {
-                        d3dCtx->CopyResource(staging.Get(), desktopTex.Get());
+                        d3dCtx->CopyResource(staging.Get(), frameTex);
                     }
                     if (dup) dup->ReleaseFrame();
                     if (!ok) continue;
@@ -1494,8 +1632,8 @@ static int RunCapture(const CaptureArgs& args) {
 
         ComPtr<IMFMediaBuffer> inBuf;
         ComPtr<IMFSample> inSample;
-        if (gpuZeroCopy && gpuConv.outTex) {
-            if (FAILED(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), gpuConv.outTex.Get(), 0, FALSE, inBuf.Put()))) {
+        if (gpuZeroCopy && gpuConv.Frame()) {
+            if (FAILED(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), gpuConv.Frame(), 0, FALSE, inBuf.Put()))) {
                 continue;
             }
             ComPtr<IMF2DBuffer> buf2d;
@@ -1521,33 +1659,49 @@ static int RunCapture(const CaptureArgs& args) {
         encodeTiming.Put(samplePts, frameStart);
         samplePts += frameDur100ns;
 
-        if (encoderIsAsync && !waitAsyncNeedInput(frameDurUs)) break;
-        if (FAILED(encoder->ProcessInput(0, inSample.Get(), 0))) continue;
+        if (encoderIsAsync && !waitForInputCredit(frameDurUs)) {
+            exitCode = kExitEncoderFailed;
+            break;
+        }
+        if (control->stop.load()) break;
+        HRESULT inHr = encoder->ProcessInput(0, inSample.Get(), 0);
+        if (inHr == MF_E_NOTACCEPTING && !encoderIsAsync && drainSync(frameDurUs)) {
+            inHr = encoder->ProcessInput(0, inSample.Get(), 0);
+        }
+        if (FAILED(inHr)) {
+            std::fprintf(stderr, "[tailassist-win-capture] encoder rejected a frame (hr=0x%08lx)\n", static_cast<unsigned long>(inHr));
+            exitCode = kExitEncoderFailed;
+            break;
+        }
 
         if (encoderIsAsync) {
-            for (;;) {
-                ComPtr<IMFMediaEvent> ev;
-                HRESULT evHr = eventGen->GetEvent(MF_EVENT_FLAG_NO_WAIT, ev.Put());
-                if (evHr == MF_E_NO_EVENTS_AVAILABLE || FAILED(evHr) || !ev) break;
-                MediaEventType met = MEUnknown;
-                ev->GetType(&met);
-                if (met == METransformHaveOutput) {
-                    drainOneOutput(frameDurUs);
-                }
+            --inputCredits;
+            const uint64_t before = outputs;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(std::min<uint32_t>(frameDurUs, 33333u));
+            bool healthy = true;
+            while (healthy && outputs == before && !control->stop.load() && std::chrono::steady_clock::now() < deadline) {
+                healthy = pumpAsyncEvents(frameDurUs);
+                if (healthy && outputs == before) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
-        } else {
-            for (;;) {
-                HRESULT outHr = drainOneOutput(frameDurUs);
-                if (outHr == MF_E_TRANSFORM_NEED_MORE_INPUT || FAILED(outHr)) break;
+            if (!healthy) {
+                exitCode = kExitEncoderFailed;
+                break;
             }
+        } else if (!drainSync(frameDurUs)) {
+            exitCode = kExitEncoderFailed;
+            break;
         }
     }
 
+    timeEndPeriod(1);
+    if (exitCode != 0) {
+        std::fprintf(stderr, "[tailassist-win-capture] capture stopped (code %d)\n", exitCode);
+    }
     control->stop.store(true);
     if (controlThread.joinable()) controlThread.detach();
     gpuConv.Reset();
     MFShutdown();
-    return 0;
+    return exitCode;
 }
 
 static CaptureArgs ParseArgs(int argc, char** argv) {
@@ -1566,6 +1720,7 @@ static CaptureArgs ParseArgs(int argc, char** argv) {
         else if (arg == "--chroma444") a.chroma444 = true;
         else if (arg == "--baseline") a.highProfile = false;
         else if (arg == "--force-gdi") a.forceGDI = true;
+        else if (arg == "--software-encoder") a.softwareEncoder = true;
         else if (arg == "--display" && i + 1 < argc) a.displayId = argv[++i];
         else if (arg == "--codec" && i + 1 < argc) a.codec = argv[++i];
         else if (arg == "--fps" && i + 1 < argc) a.fps = std::atoi(argv[++i]);
@@ -1576,7 +1731,18 @@ static CaptureArgs ParseArgs(int argc, char** argv) {
     return a;
 }
 
+// DXGI and GDI report scaled desktop coordinates to processes that are not DPI aware, which crops shares on displays above 100%.
+static void EnableDpiAwareness() {
+    using SetContext = BOOL(WINAPI*)(HANDLE);
+    HMODULE user = GetModuleHandleW(L"user32.dll");
+    auto setContext = user ? reinterpret_cast<SetContext>(reinterpret_cast<void*>(
+        GetProcAddress(user, "SetProcessDpiAwarenessContext"))) : nullptr;
+    const HANDLE perMonitorV2 = reinterpret_cast<HANDLE>(static_cast<INT_PTR>(-4));
+    if (!setContext || !setContext(perMonitorV2)) SetProcessDPIAware();
+}
+
 int main(int argc, char** argv) {
+    EnableDpiAwareness();
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (argc == 2 && std::strcmp(argv[1], "--self-test-opus") == 0) {
         CoUninitialize();
