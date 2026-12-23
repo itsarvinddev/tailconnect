@@ -42,13 +42,19 @@ Use **Settings → People and privacy → Trusted people** for a collaborator wh
 
 To return to manual approval, turn off **Auto-approve** or remove the saved person. Manage any current participant separately in [the session](/docs/sessions/remote-control). Anonymous internet guests still require manual approval.
 
-## Inviting a device from another tailnet
+## Adding a computer
 
-**Computers → Invite a device** creates a Tailscale device invitation. Use it when someone needs private network access to this computer. For a single browser call, a guest meeting link is usually enough.
+**Computers → Add a computer** covers both cases.
 
-Enter an optional guest email and leave **Allow multiple uses** off for one recipient. Select **Create invite** and share the invitation privately. Check **Pending** or **Accepted** in the list and revoke outstanding invitations you no longer need.
+For one of your own computers, install TailConnect there and sign in with the same Tailscale account. Select **Copy download link** to send yourself the installer. The computer appears under **Computers** once it is signed in.
 
-If device invitations are unavailable, the host may lack the optional Tailscale API integration. Ask the host administrator to check it. Ordinary meetings do not need this feature.
+For someone else's computer, select **Share in Tailscale**. Tailscale opens in your browser so you can share this computer with their account. For a single browser call, a guest meeting link is usually enough.
+
+If the host administrator has set up the optional Tailscale API integration, the same window also creates invitation links. Enter an optional guest email and leave **Allow multiple uses** off for one recipient. Select **Create invite** and share the invitation privately. Check **Pending** or **Accepted** in the list and revoke outstanding invitations you no longer need.
+
+## Video and sound without the Tailscale app
+
+TailConnect carries video, sound and control over its own Tailscale connection. Neither computer needs the separate Tailscale app installed. If both computers do run it, TailConnect uses whichever route connects first.
 
 ## If the host is missing
 

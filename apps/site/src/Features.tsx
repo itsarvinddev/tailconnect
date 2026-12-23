@@ -17,7 +17,7 @@ const groups = [
   {
     title: 'Your computers',
     icon: Radio,
-    copy: 'See which computers are online and keep optional screen previews on your viewing device. Save your own devices for unattended access, wake supported machines with Wake-on-LAN, or invite a device from another Tailscale network.',
+    copy: 'See which computers are online and keep optional screen previews on your viewing device. Save your own devices for unattended access, wake supported machines with Wake-on-LAN, or add a computer from another Tailscale network.',
   },
   {
     title: 'Connection options',
