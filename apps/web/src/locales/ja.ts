@@ -333,7 +333,7 @@ export const ja: LocaleDict = {
 
   'diag.title': '接続の診断',
   'diag.iceChecking':
-    'ICE のネゴシエーション中です — このデバイスとホストの間で UDP が許可されているか確認してください。',
+    '接続中です。時間がかかる場合は、どちらかのデバイスでファイアウォールや VPN が TailConnect を遮断していないか確認してください。',
   'diag.iceUdpFirewallHint':
     'Web UI は TCP (:443 / :7443 / :7444) で接続できましたが、リアルタイム映像にはビューアとホスト間の P2P エフェメラル UDP (udp:*) が必要です — Tailscale ACL の grants やホストのファイアウォール UDP ルールを確認してください。',
   'diag.waitingFrames': '画面共有を待っています…',
@@ -363,7 +363,8 @@ export const ja: LocaleDict = {
   'meet.noise.ultra': 'ウルトラ (DeepFilterNet3)',
   'meet.noise.ultraInstall': 'ウルトラパックをインストール',
   'meet.noise.hint': 'このブラウザ内でローカルに処理され、音声が端末の外に出ることはありません。',
-  'meet.noise.unsupported': 'AI ノイズ抑制には HTTPS または localhost が必要です。',
+  'meet.noise.unsupported':
+    'AI ノイズ抑制には、このコンピュータへの安全な（https）リンクが必要です。',
   'meet.cleanIncoming': '受信音声をクリアにする',
   'meet.devices': '音声・ビデオデバイス',
   'meet.deviceDefault': 'システム既定',
@@ -417,4 +418,35 @@ export const ja: LocaleDict = {
   'shortcuts.panicCut': '即時パニックカット（全操作を解除）',
   'shortcuts.escape': 'ツール終了またはダイアログを閉じる',
   'shortcuts.note': '文字入力中やリモート操作中はショートカットが自動的に一時停止されます。',
+  'error.unreachable':
+    'TailConnect に接続できません。起動していることを確認して、もう一度お試しください。',
+  'error.failed': '操作できませんでした。もう一度お試しください。',
+  'error.notAllowed': 'この操作はここからは許可されていません。',
+  'error.gone': '利用できなくなりました。',
+  'error.tooMany': '試行回数が多すぎます。1分ほど待ってからお試しください。',
+  'error.host': 'コンピュータで問題が発生しました。もう一度お試しください。',
+  'error.invalidPin': 'PIN が正しくありません。確認してもう一度お試しください。',
+  'error.invalidLink': 'この招待リンクは無効になりました。新しいリンクを依頼してください。',
+  'error.sessionEnded': 'このセッションは終了しました。',
+  'error.hostOnly': 'この操作はコンピュータの所有者のみが行えます。',
+  'error.closeRooms': '先にすべてのセッションを終了してから、もう一度お試しください。',
+  'error.controlRequired': '先にこのコンピュータの操作許可が必要です。',
+  'error.reload':
+    'リクエストを読み取れませんでした。ウィンドウを再読み込みしてもう一度お試しください。',
+  'error.inputCancelled': 'パスワード入力が閉じられたため、何も変更されていません。',
+  'error.inputUnavailable':
+    'パスワード入力を表示できません。Linux の設定ガイドに従って操作を許可してください。',
+  'error.inputFailed': '操作を許可できませんでした。Linux の設定ガイドに従ってください。',
+  'setup.whyTailscale':
+    'ほかのデバイスからこのコンピュータを見つけられるように、サインインしてください。',
+  'setup.whyScreenLinux':
+    '画面を共有するには画面共有コンポーネントが必要です。.deb または .rpm パッケージで追加されます。',
+  'setup.portalNote':
+    '初回接続時に、共有する画面を尋ねられることがあります。画面を選んで「共有」を押してください。',
+  'setup.whyControl': '許可した人がマウスとキーボードを操作できるようにするために必要です。',
+  'setup.allowControl': '操作を許可',
+  'setup.whyAudio':
+    '相手がこのコンピュータの音を聞けるようになります。なくても画面共有は使えます。',
+  'setup.whyClipboard': '一方のコンピュータでコピーして、もう一方で貼り付けられます。',
+  'setup.details': '技術的な詳細',
 };

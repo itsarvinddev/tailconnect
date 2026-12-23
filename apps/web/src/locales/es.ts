@@ -333,7 +333,7 @@ export const es: LocaleDict = {
 
   'diag.title': 'Diagnóstico de conexión',
   'diag.iceChecking':
-    'ICE sigue negociando — comprueba que se permita UDP entre este dispositivo y el host.',
+    'Aún conectando. Si tarda, comprueba que ningún cortafuegos o VPN bloquee TailConnect en ninguno de los dispositivos.',
   'diag.iceUdpFirewallHint':
     'La interfaz web se conectó por TCP (:443 / :7443 / :7444), pero el vídeo en vivo requiere UDP efímero entre pares (udp:*) entre visor y host — revisa las reglas ACL de Tailscale o el cortafuegos UDP del host.',
   'diag.waitingFrames': 'Esperando la pantalla compartida…',
@@ -363,7 +363,8 @@ export const es: LocaleDict = {
   'meet.noise.ultraInstall': 'Instalar paquete Ultra',
   'meet.noise.hint':
     'Se ejecuta localmente en este navegador: ningún audio sale de tu dispositivo.',
-  'meet.noise.unsupported': 'La supresión de ruido con IA requiere HTTPS o localhost.',
+  'meet.noise.unsupported':
+    'La supresión de ruido con IA necesita un enlace seguro (https) a este ordenador.',
   'meet.cleanIncoming': 'Limpiar voz entrante',
   'meet.devices': 'Dispositivos de audio y video',
   'meet.deviceDefault': 'Predeterminado del sistema',
@@ -418,4 +419,32 @@ export const es: LocaleDict = {
   'shortcuts.escape': 'Salir de herramienta o cerrar diálogo',
   'shortcuts.note':
     'Los atajos se pausan automáticamente al escribir o durante el control remoto activo.',
+  'error.unreachable':
+    'No se pudo contactar con TailConnect. Comprueba que esté abierto e inténtalo de nuevo.',
+  'error.failed': 'No funcionó. Inténtalo de nuevo.',
+  'error.notAllowed': 'Esto no está permitido desde aquí.',
+  'error.gone': 'Ya no está disponible.',
+  'error.tooMany': 'Demasiados intentos. Espera un minuto e inténtalo de nuevo.',
+  'error.host': 'Algo salió mal en el ordenador. Inténtalo de nuevo.',
+  'error.invalidPin': 'Ese PIN no es correcto. Revísalo e inténtalo de nuevo.',
+  'error.invalidLink': 'Este enlace de invitación ya no es válido. Pide uno nuevo.',
+  'error.sessionEnded': 'Esta sesión ha terminado.',
+  'error.hostOnly': 'Solo el propietario de este ordenador puede hacerlo.',
+  'error.closeRooms': 'Primero finaliza todas las sesiones e inténtalo de nuevo.',
+  'error.controlRequired': 'Primero necesitas permiso para controlar este ordenador.',
+  'error.reload': 'TailConnect no pudo leer la solicitud. Recarga la ventana e inténtalo de nuevo.',
+  'error.inputCancelled': 'Se cerró la petición de contraseña, así que no cambió nada.',
+  'error.inputUnavailable':
+    'Este ordenador no puede pedir la contraseña. Sigue la guía de Linux para permitir el control.',
+  'error.inputFailed': 'No se pudo permitir el control. Sigue la guía de Linux.',
+  'setup.whyTailscale': 'Inicia sesión para que tus otros dispositivos encuentren este ordenador.',
+  'setup.whyScreenLinux':
+    'TailConnect necesita componentes para compartir pantalla. El paquete .deb o .rpm los instala.',
+  'setup.portalNote':
+    'La primera vez que alguien se conecte, el escritorio puede preguntar qué pantalla compartir. Elige una y pulsa Compartir.',
+  'setup.whyControl': 'TailConnect lo necesita para que quien tú autorices use tu ratón y teclado.',
+  'setup.allowControl': 'Permitir control',
+  'setup.whyAudio': 'Permite oír el sonido de este ordenador. Puedes compartir pantalla sin él.',
+  'setup.whyClipboard': 'Permite copiar en un ordenador y pegar en el otro.',
+  'setup.details': 'Detalles técnicos',
 };

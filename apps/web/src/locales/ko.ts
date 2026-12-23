@@ -326,7 +326,8 @@ export const ko: LocaleDict = {
   'hud.keyframeRequested': '키프레임 요청됨',
 
   'diag.title': '연결 진단',
-  'diag.iceChecking': 'ICE 협상 중입니다 — 이 기기와 호스트 간에 UDP가 허용되는지 확인하세요.',
+  'diag.iceChecking':
+    '연결 중입니다. 오래 걸리면 두 기기에서 방화벽이나 VPN이 TailConnect를 차단하는지 확인하세요.',
   'diag.iceUdpFirewallHint':
     '웹 UI는 TCP(:443 / :7443 / :7444)로 연결되었지만 실시간 데스크톱 미디어에는 뷰어와 호스트 간 P2P 임시 UDP(udp:*)가 필요합니다 — Tailscale ACL grants 또는 호스트 방화벽 UDP 규칙을 확인하세요.',
   'diag.waitingFrames': '공유 화면을 기다리는 중…',
@@ -354,7 +355,7 @@ export const ko: LocaleDict = {
   'meet.noise.ultra': '울트라 (DeepFilterNet3)',
   'meet.noise.ultraInstall': '울트라 팩 설치',
   'meet.noise.hint': '이 브라우저에서 로컬로 실행되며 오디오가 기기 밖으로 전송되지 않습니다.',
-  'meet.noise.unsupported': 'AI 노이즈 제거에는 HTTPS 또는 localhost가 필요합니다.',
+  'meet.noise.unsupported': 'AI 노이즈 제거에는 이 컴퓨터로의 보안(https) 링크가 필요합니다.',
   'meet.cleanIncoming': '수신 음성 노이즈 제거',
   'meet.devices': '오디오 및 비디오 장치',
   'meet.deviceDefault': '시스템 기본값',
@@ -409,4 +410,31 @@ export const ko: LocaleDict = {
   'shortcuts.escape': '도구 종료 또는 대화상자 닫기',
   'shortcuts.note':
     '입력 중이거나 원격 키보드 제어가 활성화된 동안에는 단축키가 자동으로 일시 중지됩니다.',
+  'error.unreachable': 'TailConnect에 연결할 수 없습니다. 실행 중인지 확인한 뒤 다시 시도하세요.',
+  'error.failed': '작업에 실패했습니다. 다시 시도하세요.',
+  'error.notAllowed': '여기에서는 허용되지 않는 작업입니다.',
+  'error.gone': '더 이상 사용할 수 없습니다.',
+  'error.tooMany': '시도가 너무 많습니다. 1분 후 다시 시도하세요.',
+  'error.host': '컴퓨터에서 문제가 발생했습니다. 다시 시도하세요.',
+  'error.invalidPin': 'PIN이 올바르지 않습니다. 확인 후 다시 시도하세요.',
+  'error.invalidLink': '이 초대 링크는 더 이상 유효하지 않습니다. 새 링크를 요청하세요.',
+  'error.sessionEnded': '이 세션은 종료되었습니다.',
+  'error.hostOnly': '이 작업은 컴퓨터 소유자만 할 수 있습니다.',
+  'error.closeRooms': '먼저 모든 세션을 종료한 뒤 다시 시도하세요.',
+  'error.controlRequired': '먼저 이 컴퓨터를 제어할 권한이 필요합니다.',
+  'error.reload': '요청을 읽을 수 없습니다. 창을 새로고침한 뒤 다시 시도하세요.',
+  'error.inputCancelled': '암호 입력 창이 닫혀 변경된 내용이 없습니다.',
+  'error.inputUnavailable':
+    '암호 입력 창을 표시할 수 없습니다. Linux 설정 안내에 따라 제어를 허용하세요.',
+  'error.inputFailed': '제어를 허용할 수 없습니다. Linux 설정 안내를 따르세요.',
+  'setup.whyTailscale': '다른 기기에서 이 컴퓨터를 찾을 수 있도록 로그인하세요.',
+  'setup.whyScreenLinux':
+    '화면을 보여 주려면 화면 공유 구성 요소가 필요합니다. .deb 또는 .rpm 패키지를 설치하면 추가됩니다.',
+  'setup.portalNote':
+    '처음 연결할 때 데스크톱에서 공유할 화면을 물을 수 있습니다. 화면을 고르고 공유를 누르세요.',
+  'setup.whyControl': '허용한 사람이 마우스와 키보드를 사용하려면 필요합니다.',
+  'setup.allowControl': '제어 허용',
+  'setup.whyAudio': '상대방이 이 컴퓨터의 소리를 들을 수 있습니다. 없어도 화면 공유는 가능합니다.',
+  'setup.whyClipboard': '한 컴퓨터에서 복사해 다른 컴퓨터에 붙여 넣을 수 있습니다.',
+  'setup.details': '기술 정보',
 };

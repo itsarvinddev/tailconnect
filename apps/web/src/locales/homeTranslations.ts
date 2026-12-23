@@ -122,7 +122,8 @@ export const homeTranslations = {
     'home.peer': 'Gegenstelle',
     'home.screen': 'Bildschirmfreigabe',
     'home.control': 'Fernsteuerung von Tastatur und Maus',
-    'home.screenHelp': 'Erlaube TailConnect in den Systemeinstellungen die Bildschirmaufnahme.',
+    'home.screenHelp':
+      'TailConnect braucht das, um deinen Bildschirm zu zeigen. Falls dieser Hinweis nach dem Einschalten bleibt, beende TailConnect und öffne es erneut.',
     'home.captureHelp': 'Prüfe die Bildschirmaufnahme oder teile den Bildschirm im Browser.',
     'home.controlHelp':
       'Erlaube TailConnect in den Systemeinstellungen den Zugriff auf Eingabegeräte.',
@@ -254,7 +255,8 @@ export const homeTranslations = {
     'home.peer': 'Equipo remoto',
     'home.screen': 'Compartir pantalla',
     'home.control': 'Teclado y ratón remotos',
-    'home.screenHelp': 'Permite a TailConnect grabar la pantalla en los ajustes del sistema.',
+    'home.screenHelp':
+      'TailConnect lo necesita para mostrar tu pantalla. Si sigue apareciendo tras activarlo, cierra TailConnect y ábrelo de nuevo.',
     'home.captureHelp':
       'Revisa las herramientas de captura o comparte la pantalla desde el navegador.',
     'home.controlHelp':
@@ -388,7 +390,8 @@ export const homeTranslations = {
     'home.peer': 'Poste distant',
     'home.screen': 'Partage d’écran',
     'home.control': 'Clavier et souris à distance',
-    'home.screenHelp': 'Autorisez TailConnect à enregistrer l’écran dans les réglages système.',
+    'home.screenHelp':
+      'TailConnect en a besoin pour montrer votre écran. Si ce message reste après activation, quittez TailConnect et rouvrez-le.',
     'home.captureHelp':
       'Vérifiez vos outils de capture ou partagez votre écran depuis un navigateur.',
     'home.controlHelp':
@@ -525,7 +528,8 @@ export const homeTranslations = {
     'home.peer': 'リモート端末',
     'home.screen': '画面共有',
     'home.control': 'キーボードとマウスの遠隔操作',
-    'home.screenHelp': 'システム設定で TailConnect に画面収録を許可してください。',
+    'home.screenHelp':
+      '画面を表示するために必要です。オンにしても表示が残る場合は、TailConnect を終了して開き直してください。',
     'home.captureHelp': '画面収録ツールを確認するか、ブラウザから画面を共有してください。',
     'home.controlHelp': 'システム設定で TailConnect に入力デバイスの操作を許可してください。',
     'home.enable': 'Funnel を有効にする',
@@ -652,7 +656,8 @@ export const homeTranslations = {
     'home.peer': '원격 기기',
     'home.screen': '화면 공유',
     'home.control': '원격 키보드 및 마우스',
-    'home.screenHelp': '시스템 설정에서 TailConnect에 화면 기록 권한을 허용하세요.',
+    'home.screenHelp':
+      '화면을 보여 주려면 필요합니다. 켠 뒤에도 이 안내가 남으면 TailConnect를 종료했다가 다시 여세요.',
     'home.captureHelp': '화면 캡처 도구를 확인하거나 브라우저에서 화면을 공유하세요.',
     'home.controlHelp': '시스템 설정에서 TailConnect가 입력 기기를 제어할 수 있도록 허용하세요.',
     'home.enable': 'Funnel 켜기',
@@ -782,7 +787,8 @@ export const homeTranslations = {
     'home.peer': 'Dispositivo remoto',
     'home.screen': 'Compartilhamento de tela',
     'home.control': 'Teclado e mouse remotos',
-    'home.screenHelp': 'Permita a gravação de tela pelo TailConnect nos ajustes do sistema.',
+    'home.screenHelp':
+      'O TailConnect precisa disso para mostrar sua tela. Se continuar aparecendo depois de ativar, feche e abra o TailConnect.',
     'home.captureHelp': 'Verifique as ferramentas de captura ou compartilhe a tela pelo navegador.',
     'home.controlHelp':
       'Permita que o TailConnect controle dispositivos de entrada nas configurações do sistema.',
@@ -906,7 +912,7 @@ export const homeTranslations = {
     'home.peer': '远程设备',
     'home.screen': '屏幕共享',
     'home.control': '远程键盘和鼠标',
-    'home.screenHelp': '在系统设置中允许 TailConnect 录制屏幕。',
+    'home.screenHelp': '显示屏幕需要此权限。开启后若仍提示，请退出并重新打开 TailConnect。',
     'home.captureHelp': '检查屏幕捕获工具，或通过浏览器共享屏幕。',
     'home.controlHelp': '在系统设置中允许 TailConnect 控制输入设备。',
     'home.enable': '启用 Funnel',
@@ -1029,7 +1035,7 @@ export const homeTranslations = {
     'home.peer': '遠端裝置',
     'home.screen': '螢幕共享',
     'home.control': '遠端鍵盤和滑鼠',
-    'home.screenHelp': '請在系統設定中允許 TailConnect 錄製螢幕。',
+    'home.screenHelp': '顯示畫面需要此權限。開啟後若仍提示，請結束並重新開啟 TailConnect。',
     'home.captureHelp': '請檢查螢幕擷取工具，或透過瀏覽器分享螢幕。',
     'home.controlHelp': '請在系統設定中允許 TailConnect 控制輸入裝置。',
     'home.enable': '啟用 Funnel',

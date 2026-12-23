@@ -337,7 +337,7 @@ export const de: LocaleDict = {
 
   'diag.title': 'Verbindungsdiagnose',
   'diag.iceChecking':
-    'ICE verhandelt noch — prüfe, ob UDP zwischen diesem Gerät und dem Host erlaubt ist.',
+    'Verbindung wird noch aufgebaut. Dauert es lange, prüfe, ob eine Firewall oder ein VPN TailConnect auf einem der Geräte blockiert.',
   'diag.iceUdpFirewallHint':
     'Die Web-UI ist über TCP (:443 / :7443 / :7444) verbunden, aber Live-Desktop-Medien benötigen ephemeres Peer-to-Peer-UDP (udp:*) zwischen Viewer und Host — prüfe restriktive Tailscale-ACL-Grants oder Host-Firewall-UDP-Regeln.',
   'diag.waitingFrames': 'Warten auf die Bildschirmfreigabe…',
@@ -367,7 +367,8 @@ export const de: LocaleDict = {
   'meet.noise.ultra': 'Ultra (DeepFilterNet3)',
   'meet.noise.ultraInstall': 'Ultra-Paket installieren',
   'meet.noise.hint': 'Läuft lokal in diesem Browser – kein Audio verlässt dein Gerät.',
-  'meet.noise.unsupported': 'KI-Rauschunterdrückung benötigt HTTPS oder localhost.',
+  'meet.noise.unsupported':
+    'Die KI-Rauschunterdrückung braucht einen sicheren (https) Link zu diesem Computer.',
   'meet.cleanIncoming': 'Eingehende Stimmen filtern',
   'meet.devices': 'Audio- & Videogeräte',
   'meet.deviceDefault': 'Systemstandard',
@@ -422,4 +423,35 @@ export const de: LocaleDict = {
   'shortcuts.escape': 'Werkzeug beenden oder Dialog schließen',
   'shortcuts.note':
     'Tastenkürzel pausieren automatisch beim Tippen oder bei aktiver Fernsteuerung.',
+  'error.unreachable':
+    'TailConnect ist nicht erreichbar. Stelle sicher, dass es läuft, und versuche es erneut.',
+  'error.failed': 'Das hat nicht geklappt. Versuche es erneut.',
+  'error.notAllowed': 'Das ist von hier aus nicht erlaubt.',
+  'error.gone': 'Das ist nicht mehr verfügbar.',
+  'error.tooMany': 'Zu viele Versuche. Warte eine Minute und versuche es erneut.',
+  'error.host': 'Auf dem Computer ist ein Fehler aufgetreten. Versuche es erneut.',
+  'error.invalidPin': 'Diese PIN stimmt nicht. Prüfe sie und versuche es erneut.',
+  'error.invalidLink': 'Dieser Einladungslink ist nicht mehr gültig. Bitte um einen neuen.',
+  'error.sessionEnded': 'Diese Sitzung ist beendet.',
+  'error.hostOnly': 'Das darf nur, wem dieser Computer gehört.',
+  'error.closeRooms': 'Beende zuerst alle Sitzungen und versuche es erneut.',
+  'error.controlRequired': 'Dafür brauchst du zuerst die Erlaubnis zur Steuerung.',
+  'error.reload':
+    'TailConnect konnte die Anfrage nicht lesen. Lade das Fenster neu und versuche es erneut.',
+  'error.inputCancelled': 'Die Passwortabfrage wurde geschlossen, es wurde nichts geändert.',
+  'error.inputUnavailable':
+    'Dieser Computer kann keine Passwortabfrage anzeigen. Folge der Linux-Anleitung, um die Steuerung zu erlauben.',
+  'error.inputFailed':
+    'Die Steuerung konnte nicht erlaubt werden. Folge stattdessen der Linux-Anleitung.',
+  'setup.whyTailscale': 'Melde dich an, damit deine anderen Geräte diesen Computer finden.',
+  'setup.whyScreenLinux':
+    'Zum Anzeigen deines Bildschirms braucht TailConnect Komponenten zur Bildschirmfreigabe. Das .deb- oder .rpm-Paket installiert sie.',
+  'setup.portalNote':
+    'Beim ersten Verbinden fragt dein Desktop eventuell, welcher Bildschirm geteilt werden soll. Wähle einen und klicke auf Teilen.',
+  'setup.whyControl': 'Damit können von dir zugelassene Personen Maus und Tastatur bedienen.',
+  'setup.allowControl': 'Steuerung erlauben',
+  'setup.whyAudio':
+    'Damit die Gegenseite den Ton dieses Computers hört. Bildschirmfreigabe geht auch ohne.',
+  'setup.whyClipboard': 'Damit kannst du auf einem Computer kopieren und auf dem anderen einfügen.',
+  'setup.details': 'Technische Details',
 };

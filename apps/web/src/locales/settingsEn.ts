@@ -91,8 +91,7 @@ export const settingsEn = {
     'Send a daily app report and a summary after each session, including the connection type and approximate duration.',
   'settings.locked': 'Disabled by {reason} on this computer.',
   'settings.preview': 'See exactly what is sent',
-  'settings.dev':
-    'In --dev-local mode the reporter uses noop unless TAILASSIST_TELEMETRY_ENDPOINT is set.',
+  'settings.dev': 'Usage reports are not sent from this development build.',
   'settings.collector': 'Report destination',
   'settings.hash': 'Monthly installation hash',
   'settings.lastReport': 'Last daily report',
@@ -110,15 +109,33 @@ export const settingsEn = {
     'The installation ID changes every month using SHA-256(seed + ":" + YYYY-MM).',
   'settings.throttle': 'At most one daily report is sent per UTC day, even after a restart.',
   'settings.optOut':
-    'DO_NOT_TRACK=1, TAILASSIST_NO_TELEMETRY=1 or --no-telemetry always stop reporting.',
+    'Turning reports off here, or with the Do Not Track system setting, always stops them.',
   'settings.timeout':
     'Reports run in the background with a three-second timeout. Starting and quitting the app do not wait for them.',
   'settings.version': 'Installed version',
   'settings.check': 'Check for updates',
   'settings.checking': 'Checking…',
   'settings.checkError': 'Couldn’t check for updates. Check the connection and try again.',
-  'settings.updateDisabled':
-    'Update checks are off on this computer (TAILASSIST_NO_UPDATE_CHECK=1).',
+  'settings.update.offline': 'Couldn’t reach the update server. Check your internet connection.',
+  'settings.update.timeout': 'The update server took too long to answer.',
+  'settings.update.secure':
+    'Couldn’t make a secure connection. Check this computer’s date and time, or sign in to the network.',
+  'settings.update.notFound': 'No published release was found. Try again later.',
+  'settings.update.rateLimited': 'The update server is busy. Try again in a few minutes.',
+  'settings.update.server': 'The update server had a problem. Try again in a few minutes.',
+  'settings.update.signature':
+    'The update information failed its security check, so it was ignored.',
+  'settings.update.manifest': 'The update information couldn’t be read. Try again later.',
+  'settings.update.download': 'The downloaded update failed its security check and was deleted.',
+  'settings.update.versionChanged': 'A newer version appeared. Check for updates again.',
+  'settings.update.installFailed':
+    'The update couldn’t be installed. Try again, or use the installer from the download page.',
+  'settings.update.rolledBack':
+    'The new version didn’t start, so the previous version was restored.',
+  'settings.update.managed': 'Update this copy with the installer from the download page.',
+  'settings.update.restart':
+    'Quit TailConnect and open it again to turn on automatic installation.',
+  'settings.updateDisabled': 'Update checks are turned off on this computer.',
   'settings.available': 'Update available · {version}',
   'settings.current': 'Up to date · {version}',
   'settings.voice': 'Voice pack',
