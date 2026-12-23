@@ -117,7 +117,7 @@ func (g *signInGate) health(ctx context.Context, backend string, ready bool, hin
 			return prefix + "-locked-full", ready && live, hint
 		}
 	}
-	return prefix + "-control-unavailable", false, "Sign-in requires a verified local console, Remote unlock and a private, owner-approved session."
+	return prefix + "-control-unavailable", false, "Control is paused while this computer is locked or showing its sign-in screen. Unlock it here, or turn on Remote unlock in Settings."
 }
 
 func (g *signInGate) InjectForAuthorizedPeer(ctx context.Context, guard *input.PermissionGuard, peer string, ev, original protocol.InputEvent) (bool, error) {
