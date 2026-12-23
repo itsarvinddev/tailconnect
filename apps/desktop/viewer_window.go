@@ -6,28 +6,22 @@ import (
 )
 
 func resolveViewerWindowCommandForDesktop(url, defaultDesktop string, lookPath func(string) (string, error)) (string, []string) {
-	if lookPath == nil {
-		lookPath = exec.LookPath
+	return resolveViewerWindowCommandWithHost(url, defaultDesktop, lookPathOnlyLinuxBrowserHost(lookPath))
+}
+
+func resolveViewerWindowCommandWithHost(url, defaultDesktop string, host linuxBrowserHost) (string, []string) {
+	if host.lookPath == nil {
+		host.lookPath = exec.LookPath
 	}
-	for _, bin := range preferredLinuxChromiumCandidates(defaultDesktop) {
-		p, err := lookPath(bin)
-		if err != nil {
-			continue
-		}
-		args := []string{
-			"--app=" + withShellParam(url, "linux"),
-			"--class=tailassist-viewer",
-			"--window-size=1440,900",
-			"--new-window",
-			"--no-first-run",
-			"--no-default-browser-check",
-		}
-		if profileDir := appWindowProfileDir(); profileDir != "" {
-			args = append(args, "--user-data-dir="+profileDir)
-		}
-		return p, args
+	baseArgs := []string{
+		"--app=" + withShellParam(url, "linux"),
+		"--class=tailassist-viewer",
+		"--window-size=1440,900",
+		"--new-window",
+		"--no-first-run",
+		"--no-default-browser-check",
 	}
-	return "", nil
+	return resolveLinuxChromiumCommand(defaultDesktop, baseArgs, host)
 }
 
 var windowsViewerBrowsers = []struct {
