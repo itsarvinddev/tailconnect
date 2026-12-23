@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -208,12 +209,12 @@ func isSandboxedLinuxBrowser(binPath string, host linuxBrowserHost) bool {
 	if p == "" {
 		return false
 	}
-	if strings.HasPrefix(p, "/snap/") || strings.Contains(p, "/flatpak/exports/bin/") || filepath.Base(p) == "flatpak" {
+	if strings.HasPrefix(p, "/snap/") || strings.Contains(p, "/flatpak/exports/bin/") || path.Base(p) == "flatpak" {
 		return true
 	}
 	if host.evalSymlinks != nil {
 		if resolved, err := host.evalSymlinks(p); err == nil {
-			if strings.HasPrefix(resolved, "/snap/") || filepath.Base(resolved) == "snap" {
+			if strings.HasPrefix(resolved, "/snap/") || path.Base(resolved) == "snap" {
 				return true
 			}
 		}
@@ -272,14 +273,14 @@ func resolveLinuxChromiumCommand(defaultDesktop string, baseArgs []string, host 
 		var flatpakDirs []string
 		if host.homeDir != nil {
 			if home, err := host.homeDir(); err == nil && home != "" {
-				flatpakDirs = append(flatpakDirs, filepath.Join(home, ".local", "share", "flatpak", "exports", "bin"))
+				flatpakDirs = append(flatpakDirs, path.Join(home, ".local", "share", "flatpak", "exports", "bin"))
 			}
 		}
 		flatpakDirs = append(flatpakDirs, "/var/lib/flatpak/exports/bin")
 		flatpakBin, flatpakErr := host.lookPath("flatpak")
 		for _, appID := range preferredLinuxFlatpakChromiumIDs(defaultDesktop) {
 			for _, dir := range flatpakDirs {
-				exportBin := filepath.Join(dir, appID)
+				exportBin := path.Join(dir, appID)
 				if !host.exists(exportBin) {
 					continue
 				}
@@ -374,8 +375,8 @@ func resolveDesktopWindowCommandWithHost(goos, target, defaultDesktop string, ho
 	return "", nil
 }
 
-func isLinuxFallbackLauncher(path string) bool {
-	switch filepath.Base(path) {
+func isLinuxFallbackLauncher(bin string) bool {
+	switch path.Base(bin) {
 	case "xdg-open", "gio", "firefox", "firefox-esr":
 		return true
 	}
