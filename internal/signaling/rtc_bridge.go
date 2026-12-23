@@ -405,6 +405,9 @@ func (s *Server) handleHostSignalingEnvelope(ctx context.Context, client *wsClie
 		}
 		s.applyRoomTransportPolicy(client.roomID)
 		answerSDP, err := s.rtc.HandleOffer(ctx, client.roomID, client.participantID, offer.SDP)
+		if errors.Is(err, rtc.ErrOfferCollision) {
+			return true
+		}
 		if err != nil {
 			s.sendWSError(client, "rtc_offer_failed", err.Error())
 			return true

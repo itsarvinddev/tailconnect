@@ -29,6 +29,7 @@ import {
 import { type ClipboardPayload, createClipboardEvent } from './clipboard';
 import { decodeDataChannelText } from './dataChannel';
 import { measuredViewerRefresh, measureViewerRefreshOnce } from './displayRefresh';
+import { t } from './i18n';
 import {
   type CameraSendPlan,
   type CameraSimulcastEncoding,
@@ -180,6 +181,7 @@ export const PEER_SCREEN_PUBLISHER_PREFIX = 'p_share_';
 const INPUT_BACKPRESSURE_BYTES = 4096;
 const INPUT_LOW_WATER_BYTES = 1024;
 
+const NEGOTIATION_TIMEOUT_MS = 25_000;
 const PEER_REBUILD_BASE_MS = 750;
 const PEER_REBUILD_MAX_MS = 8000;
 const PEER_REBUILD_WINDOW_MS = 120_000;
@@ -313,10 +315,9 @@ export class TailAssistWebRTC {
   private rebuildTimer: number | null = null;
   private rebuildAttempts = 0;
   private rebuildEpisodeStartedAt: number | null = null;
-  private pendingLocalTracks: {
-    mic: MediaStreamTrack | null;
-    cam: MediaStreamTrack | null;
-  } | null = null;
+  private generation = 0;
+  private negotiationTimer: number | null = null;
+  private localOfferPending = false;
   private hostFileDataReady = false;
   private hostFileDataMaxChunk = FILE_DATA_DEFAULT_CHUNK_BYTES;
   private fileDataLowWaiters = new Set<() => void>();
@@ -356,8 +357,11 @@ export class TailAssistWebRTC {
       token: this.opts.token,
       onStateChange: (wsState) => {
         this.update({ wsState });
-        if (wsState === 'connected' && !this.offerStarted) {
-          void this.startPeerNegotiation();
+        if (wsState === 'connected') {
+          if (this.offerStarted || this.pc) void this.rebuildPeerConnection();
+          else void this.startPeerNegotiation();
+        } else if (wsState === 'closed' && !this.disposed) {
+          this.update({ error: t('meet.rejoin') });
         }
       },
       onMessage: (env) => {
@@ -422,11 +426,7 @@ export class TailAssistWebRTC {
       return true;
     }
 
-    const ch = this.channels.get('input');
-    if (ch?.readyState !== 'open') return false;
-    ch.send(JSON.stringify(ev));
-    this.snap = { ...this.snap, inputSentCount: this.snap.inputSentCount + 1 };
-    return true;
+    return false;
   }
 
   sendControl(msg: ControlMessage): boolean {
@@ -1520,7 +1520,6 @@ export class TailAssistWebRTC {
     this.remoteDescSet = false;
     this.pendingICE = [];
     this.pendingMove = null;
-    this.pendingLocalTracks = null;
 
     if (this.micPipeline) {
       void this.micPipeline.dispose().catch(() => {});
@@ -1558,9 +1557,27 @@ export class TailAssistWebRTC {
     });
   }
 
+  private clearNegotiationTimer(): void {
+    if (this.negotiationTimer !== null) window.clearTimeout(this.negotiationTimer);
+    this.negotiationTimer = null;
+  }
+
+  private watchNegotiation(): void {
+    this.clearNegotiationTimer();
+    this.negotiationTimer = window.setTimeout(() => {
+      this.negotiationTimer = null;
+      this.schedulePeerRebuild(PEER_REBUILD_BASE_MS);
+    }, NEGOTIATION_TIMEOUT_MS);
+  }
+
   private closeTransport(): void {
+    this.generation++;
+    this.clearNegotiationTimer();
+    this.localOfferPending = false;
+    this.sigChain = Promise.resolve();
     this.abortActiveFileDataTransfers();
     for (const ch of this.channels.values()) {
+      ch.onclose = null;
       try {
         ch.close();
       } catch {}
@@ -1588,7 +1605,7 @@ export class TailAssistWebRTC {
       this.rebuildEpisodeStartedAt = now;
     }
     if (now - this.rebuildEpisodeStartedAt >= PEER_REBUILD_WINDOW_MS) {
-      this.update({ error: 'Remote desktop connection was lost.' });
+      this.update({ connectionState: 'failed', error: t('meet.rejoin') });
       return;
     }
     const delay = Math.max(
@@ -1617,11 +1634,8 @@ export class TailAssistWebRTC {
 
   private async rebuildPeerConnection(): Promise<void> {
     if (this.disposed) return;
-    if (this.pc?.connectionState === 'connected') return;
-
-    const micTrack = this.localMeetStream?.getAudioTracks()[0] ?? null;
-    const camTrack = this.localMeetStream?.getVideoTracks()[0] ?? null;
-
+    if (this.rebuildTimer !== null) window.clearTimeout(this.rebuildTimer);
+    this.rebuildTimer = null;
     this.closeTransport();
     this.offerStarted = false;
     this.remoteDescSet = false;
@@ -1640,12 +1654,7 @@ export class TailAssistWebRTC {
     if (this.snap.wsState !== 'connected') {
       return;
     }
-    this.pendingLocalTracks = { mic: micTrack, cam: camTrack };
-    try {
-      await this.startPeerNegotiation();
-    } finally {
-      this.pendingLocalTracks = null;
-    }
+    await this.startPeerNegotiation();
   }
 
   private applyPlayoutDelayHint(receiver: RTCRtpReceiver, hintSec: number): void {
@@ -1660,13 +1669,16 @@ export class TailAssistWebRTC {
   }
 
   private async startPeerNegotiation(): Promise<void> {
+    const generation = ++this.generation;
     this.offerStarted = true;
+    this.watchNegotiation();
     try {
       const iceServers = await resolveICEServers(
         this.opts.roomId,
         this.opts.token,
         this.opts.participantId,
       );
+      if (this.disposed || generation !== this.generation) return;
       const pc = new RTCPeerConnection({ iceServers });
       this.pc = pc;
       this.remoteDescSet = false;
@@ -1690,8 +1702,11 @@ export class TailAssistWebRTC {
         pc.addTransceiver('audio', { direction: 'recvonly' });
       }
 
-      const reattach = this.pendingLocalTracks;
-      if (reattach && this.localMeetStream) {
+      if (this.localMeetStream) {
+        const reattach = {
+          mic: this.localMeetStream.getAudioTracks().find((track) => track.readyState === 'live'),
+          cam: this.localMeetStream.getVideoTracks().find((track) => track.readyState === 'live'),
+        };
         if (reattach.mic) {
           this.localMicSender =
             typeof pc.addTransceiver === 'function'
@@ -1713,6 +1728,7 @@ export class TailAssistWebRTC {
         }
       }
 
+      if (this.pc !== pc) return;
       pc.ontrack = (event) => {
         const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
         const streamId = event.streams[0]?.id ?? '';
@@ -1808,14 +1824,14 @@ export class TailAssistWebRTC {
         if (pc.connectionState === 'connected') {
           this.update({ connectionState: pc.connectionState, error: null });
           this.startStatsPolling();
+          if (pc.signalingState === 'stable') this.clearNegotiationTimer();
           this.resetPeerRebuild();
           return;
         }
         if (pc.connectionState === 'failed') {
           this.update({
             connectionState: pc.connectionState,
-            error:
-              'Voice, camera, and screen-share could not connect directly (NAT/firewall blocked UDP) — retrying. Make sure the host is running the updated TailConnect build with Public Funnel TURN relay active.',
+            error: t('call.reconnecting'),
           });
           this.schedulePeerRebuild(PEER_REBUILD_BASE_MS);
           return;
@@ -1828,10 +1844,10 @@ export class TailAssistWebRTC {
 
       pc.oniceconnectionstatechange = () => {
         if (pc.iceConnectionState === 'failed') {
+          this.schedulePeerRebuild(PEER_REBUILD_BASE_MS);
           this.update({
             iceState: pc.iceConnectionState,
-            error:
-              'Voice, camera, and screen-share could not traverse NAT — retrying. Make sure the host is running the updated TailConnect build with Public Funnel TURN relay active.',
+            error: t('call.reconnecting'),
           });
           return;
         }
@@ -1860,6 +1876,7 @@ export class TailAssistWebRTC {
         }
 
         dc.onopen = () => {
+          if (this.channels.get(label) !== dc) return;
           this.syncOpenChannels();
           if (label === 'control') {
             this.sendControl({ kind: 'quality_request' });
@@ -1872,6 +1889,11 @@ export class TailAssistWebRTC {
           }
         };
         dc.onclose = () => {
+          if (this.channels.get(label) !== dc) return;
+          if (label === 'control' || label === 'input') {
+            this.update({ inputGranted: false });
+            this.schedulePeerRebuild(PEER_REBUILD_BASE_MS);
+          }
           if (label === 'filedata' && this.channels.get(label) === dc) {
             this.abortActiveFileDataTransfers();
           }
@@ -1915,34 +1937,10 @@ export class TailAssistWebRTC {
         };
       }
 
-      const offer = await pc.createOffer();
-      const upgradedSdp =
-        this.opts.recvScreen !== false && offer.sdp
-          ? upgradeOfferVideoLevels(offer.sdp)
-          : offer.sdp;
-      let finalOffer: RTCSessionDescriptionInit = offer;
-      if (upgradedSdp && upgradedSdp !== offer.sdp) {
-        try {
-          await pc.setLocalDescription({ type: offer.type, sdp: upgradedSdp });
-          finalOffer = { type: offer.type, sdp: upgradedSdp };
-        } catch {
-          await pc.setLocalDescription(offer);
-        }
-      } else {
-        await pc.setLocalDescription(offer);
-      }
-
-      this.socket?.send({
-        version: PROTOCOL_VERSION,
-        type: 'sdp_offer',
-        room_id: this.opts.roomId,
-        sender_id: this.opts.participantId,
-        target_id: 'p_host',
-        sent_at: new Date().toISOString(),
-        payload: { sdp: finalOffer.sdp },
-      });
+      await this.sendLocalOffer(pc);
     } catch (err) {
-      this.offerStarted = false;
+      if (generation !== this.generation) return;
+      this.schedulePeerRebuild(PEER_REBUILD_BASE_MS);
       this.update({
         error: err instanceof Error ? err.message : 'WebRTC negotiation failed',
       });
@@ -1951,57 +1949,50 @@ export class TailAssistWebRTC {
 
   private async handleSignal(env: SignalEnvelope): Promise<void> {
     switch (env.type) {
-      case 'sdp_offer': {
-        const payload = env.payload as SDPPayload | undefined;
-        if (!payload?.sdp) return;
-        const sdp = payload.sdp;
-        this.sigChain = this.sigChain
-          .then(async () => {
-            if (!this.pc) return;
-            if (this.pc.signalingState !== 'stable') {
-              await this.pc.setLocalDescription({ type: 'rollback' });
-            }
-            await this.pc.setRemoteDescription({ type: 'offer', sdp });
-            this.remoteDescSet = true;
-            for (const cand of this.pendingICE) {
-              await this.pc.addIceCandidate(cand);
-            }
-            this.pendingICE = [];
-            const answer = await this.pc.createAnswer();
-            await this.pc.setLocalDescription(answer);
-            this.socket?.send({
-              version: PROTOCOL_VERSION,
-              type: 'sdp_answer',
-              room_id: this.opts.roomId,
-              sender_id: this.opts.participantId,
-              target_id: 'p_host',
-              sent_at: new Date().toISOString(),
-              payload: { sdp: answer.sdp },
-            });
-          })
-          .catch((err) => {
-            this.update({
-              error: err instanceof Error ? err.message : 'Meet renegotiation failed',
-            });
-          });
-        return;
-      }
-
+      case 'sdp_offer':
       case 'sdp_answer': {
-        const payload = env.payload as SDPPayload | undefined;
-        if (!payload?.sdp) return;
-        const sdp = payload.sdp;
+        const pc = this.pc;
+        const sdp = (env.payload as SDPPayload | undefined)?.sdp;
+        if (!pc || !sdp) return;
+        const offer = env.type === 'sdp_offer';
         this.sigChain = this.sigChain
           .then(async () => {
-            if (this.pc?.signalingState !== 'have-local-offer') return;
-            await this.pc.setRemoteDescription({ type: 'answer', sdp });
-            this.remoteDescSet = true;
-            for (const cand of this.pendingICE) {
-              await this.pc.addIceCandidate(cand);
+            if (pc !== this.pc) return;
+            if (!offer && pc.signalingState !== 'have-local-offer') return;
+            if (offer && pc.signalingState === 'have-local-offer') {
+              this.localOfferPending = true;
+              await pc.setLocalDescription({ type: 'rollback' });
             }
-            this.pendingICE = [];
+            await pc.setRemoteDescription({ type: offer ? 'offer' : 'answer', sdp });
+            if (pc !== this.pc) return;
+            this.remoteDescSet = true;
+            for (const cand of this.pendingICE.splice(0)) {
+              await pc.addIceCandidate(cand).catch(() => {});
+            }
+            if (pc !== this.pc) return;
+            if (offer) {
+              const answer = await pc.createAnswer();
+              await pc.setLocalDescription(answer);
+              if (pc !== this.pc) return;
+              this.socket?.send({
+                version: PROTOCOL_VERSION,
+                type: 'sdp_answer',
+                room_id: this.opts.roomId,
+                sender_id: this.opts.participantId,
+                target_id: 'p_host',
+                sent_at: new Date().toISOString(),
+                payload: { sdp: answer.sdp },
+              });
+            }
+            if (pc.connectionState === 'connected') this.clearNegotiationTimer();
+            if (this.localOfferPending) {
+              this.localOfferPending = false;
+              await this.sendLocalOffer(pc);
+            }
           })
-          .catch(() => {});
+          .catch(() => {
+            if (pc === this.pc) this.schedulePeerRebuild(PEER_REBUILD_BASE_MS);
+          });
         return;
       }
 
@@ -2012,7 +2003,7 @@ export class TailAssistWebRTC {
           this.pendingICE.push(cand);
           return;
         }
-        await this.pc.addIceCandidate(cand);
+        await this.pc.addIceCandidate(cand).catch(() => {});
         return;
       }
 
@@ -2137,6 +2128,8 @@ export class TailAssistWebRTC {
       case 'error': {
         const errPayload = env.payload as { error?: string; code?: string } | undefined;
         if (errPayload?.code === 'not_approved') {
+          this.clearPeerRebuild();
+          this.closeTransport();
           this.offerStarted = false;
           this.update({ lastControlNotice: 'Waiting for host approval...' });
         } else if (errPayload?.error) {
@@ -2499,40 +2492,48 @@ export class TailAssistWebRTC {
     }
   }
 
+  private async sendLocalOffer(pc: RTCPeerConnection) {
+    this.watchNegotiation();
+    const offer = await pc.createOffer();
+    const upgradedSdp =
+      this.opts.recvScreen !== false && offer.sdp ? upgradeOfferVideoLevels(offer.sdp) : offer.sdp;
+    let finalOffer: RTCSessionDescriptionInit = offer;
+    if (upgradedSdp && upgradedSdp !== offer.sdp) {
+      try {
+        await pc.setLocalDescription({ type: offer.type, sdp: upgradedSdp });
+        finalOffer = { type: offer.type, sdp: upgradedSdp };
+      } catch {
+        await pc.setLocalDescription(offer);
+      }
+    } else {
+      await pc.setLocalDescription(offer);
+    }
+
+    if (this.pc !== pc) return;
+    this.socket?.send({
+      version: PROTOCOL_VERSION,
+      type: 'sdp_offer',
+      room_id: this.opts.roomId,
+      sender_id: this.opts.participantId,
+      target_id: 'p_host',
+      sent_at: new Date().toISOString(),
+      payload: { sdp: finalOffer.sdp },
+    });
+  }
+
   private async renegotiateLocalOffer(): Promise<void> {
+    const pc = this.pc;
     this.sigChain = this.sigChain
       .then(async () => {
-        if (!this.pc || !this.socket) return;
-        const offer = await this.pc.createOffer();
-        const upgradedSdp =
-          this.opts.recvScreen !== false && offer.sdp
-            ? upgradeOfferVideoLevels(offer.sdp)
-            : offer.sdp;
-        let finalOffer: RTCSessionDescriptionInit = offer;
-        if (upgradedSdp && upgradedSdp !== offer.sdp) {
-          try {
-            await this.pc.setLocalDescription({ type: offer.type, sdp: upgradedSdp });
-            finalOffer = { type: offer.type, sdp: upgradedSdp };
-          } catch {
-            await this.pc.setLocalDescription(offer);
-          }
-        } else {
-          await this.pc.setLocalDescription(offer);
+        if (!pc || pc !== this.pc || !this.socket) return;
+        if (pc.signalingState !== 'stable') {
+          this.localOfferPending = true;
+          return;
         }
-        this.socket.send({
-          version: PROTOCOL_VERSION,
-          type: 'sdp_offer',
-          room_id: this.opts.roomId,
-          sender_id: this.opts.participantId,
-          target_id: 'p_host',
-          sent_at: new Date().toISOString(),
-          payload: { sdp: finalOffer.sdp },
-        });
+        await this.sendLocalOffer(pc);
       })
-      .catch((err) => {
-        this.updateMeetLocal({
-          error: err instanceof Error ? err.message : 'Unable to renegotiate Meet media',
-        });
+      .catch(() => {
+        if (this.pc === pc) this.schedulePeerRebuild(PEER_REBUILD_BASE_MS);
       });
     await this.sigChain;
   }
@@ -2598,7 +2599,8 @@ export class TailAssistHostSharer {
   private stream: MediaStream | null = null;
   private pendingICE: RTCIceCandidateInit[] = [];
   private remoteDescSet = false;
-  private offerStarted = false;
+  private generation = 0;
+  private deadline: number | null = null;
   private videoSender: RTCRtpSender | null = null;
   private sourceWidth = 0;
   private sourceHeight = 0;
@@ -2656,9 +2658,9 @@ export class TailAssistHostSharer {
         participantId: pubId,
         token: this.opts.token,
         onStateChange: (wsState) => {
-          if (wsState === 'connected' && !this.offerStarted) {
-            void this.negotiate(stream);
-          }
+          if (stream !== this.stream) return;
+          if (wsState === 'connected') void this.negotiate(stream);
+          if (wsState === 'closed') this.failShare();
         },
         onMessage: (env) => {
           void this.handleSignal(env);
@@ -2680,7 +2682,8 @@ export class TailAssistHostSharer {
   }
 
   stop(): void {
-    this.offerStarted = false;
+    this.generation++;
+    this.clearDeadline();
     this.remoteDescSet = false;
     this.pendingICE = [];
     this.videoSender = null;
@@ -2695,6 +2698,7 @@ export class TailAssistHostSharer {
     this.opts.onLocalStream(null);
 
     if (this.pc) {
+      this.pc.onconnectionstatechange = null;
       this.pc.close();
       this.pc = null;
     }
@@ -2710,14 +2714,38 @@ export class TailAssistHostSharer {
     });
   }
 
+  private clearDeadline() {
+    if (this.deadline !== null) window.clearTimeout(this.deadline);
+    this.deadline = null;
+  }
+
+  private failShare() {
+    this.stop();
+    this.opts.onStateChange({
+      active: false,
+      connecting: false,
+      connectionState: 'failed',
+      error: t('meet.rejoin'),
+    });
+  }
+
   private async negotiate(stream: MediaStream): Promise<void> {
-    this.offerStarted = true;
+    const generation = ++this.generation;
+    this.clearDeadline();
+    this.deadline = window.setTimeout(() => this.failShare(), NEGOTIATION_TIMEOUT_MS);
+    if (this.pc) {
+      this.pc.onconnectionstatechange = null;
+      this.pc.onicecandidate = null;
+      this.pc.close();
+      this.pc = null;
+    }
     try {
       const iceServers = await resolveICEServers(
         this.opts.roomId,
         this.opts.token,
         this.opts.publisherId,
       );
+      if (generation !== this.generation) return;
       const pc = new RTCPeerConnection({ iceServers });
       this.pc = pc;
       this.remoteDescSet = false;
@@ -2746,6 +2774,7 @@ export class TailAssistHostSharer {
         }
       }
 
+      if (pc !== this.pc) return;
       const pubId = this.opts.publisherId ?? HOST_SCREEN_PUBLISHER_ID;
       pc.onicecandidate = (event) => {
         if (!event.candidate || !this.socket) return;
@@ -2761,17 +2790,24 @@ export class TailAssistHostSharer {
       };
 
       pc.onconnectionstatechange = () => {
+        if (this.pc !== pc) return;
         const connected = pc.connectionState === 'connected';
+        if (connected) this.clearDeadline();
+        if (pc.connectionState === 'failed') {
+          this.failShare();
+          return;
+        }
         this.opts.onStateChange({
           active: connected || pc.connectionState === 'connecting',
           connecting: pc.connectionState === 'connecting' || pc.connectionState === 'new',
           connectionState: pc.connectionState,
-          error: pc.connectionState === 'failed' ? 'Screen stream disconnected' : null,
+          error: null,
         });
       };
 
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
+      if (this.pc !== pc) return;
 
       this.socket?.send({
         version: PROTOCOL_VERSION,
@@ -2783,6 +2819,8 @@ export class TailAssistHostSharer {
         payload: { sdp: offer.sdp },
       });
     } catch (err) {
+      if (generation !== this.generation) return;
+      this.stop();
       this.opts.onStateChange({
         active: false,
         connecting: false,
@@ -2801,12 +2839,18 @@ export class TailAssistHostSharer {
     if (env.type === 'sdp_answer') {
       const payload = env.payload as SDPPayload | undefined;
       if (!payload?.sdp) return;
-      await this.pc.setRemoteDescription({ type: 'answer', sdp: payload.sdp });
-      this.remoteDescSet = true;
-      for (const cand of this.pendingICE) {
-        await this.pc.addIceCandidate(cand);
+      const pc = this.pc;
+      try {
+        await pc.setRemoteDescription({ type: 'answer', sdp: payload.sdp });
+      } catch {
+        if (pc === this.pc) this.failShare();
+        return;
       }
-      this.pendingICE = [];
+      if (pc !== this.pc) return;
+      this.remoteDescSet = true;
+      for (const cand of this.pendingICE.splice(0)) {
+        await pc.addIceCandidate(cand).catch(() => {});
+      }
     } else if (env.type === 'ice_candidate') {
       const cand = env.payload as RTCIceCandidateInit | undefined;
       if (!cand?.candidate) return;
@@ -2814,7 +2858,7 @@ export class TailAssistHostSharer {
         this.pendingICE.push(cand);
         return;
       }
-      await this.pc.addIceCandidate(cand);
+      await this.pc.addIceCandidate(cand).catch(() => {});
     }
   }
 

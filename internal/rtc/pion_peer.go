@@ -618,9 +618,7 @@ func (s *PionPeerSession) ApplyRemoteAnswer(answerSDP string) (needsFollowUp boo
 	}); err != nil {
 		return false, fmt.Errorf("set remote answer: %w", err)
 	}
-	if err := s.flushPendingICE(); err != nil {
-		return false, err
-	}
+	s.flushPendingICE()
 	needsFollowUp = s.pendingRenegotiate
 	s.pendingRenegotiate = false
 	return needsFollowUp, nil
@@ -686,6 +684,10 @@ func (s *PionPeerSession) ApplyRemoteOffer(_ context.Context, offerSDP string) (
 	s.sigMu.Lock()
 	defer s.sigMu.Unlock()
 
+	// The browser rolls back its colliding offer and retries after answering ours.
+	if s.pc.SignalingState() == webrtc.SignalingStateHaveLocalOffer {
+		return "", false, ErrOfferCollision
+	}
 	if err := s.pc.SetRemoteDescription(webrtc.SessionDescription{
 		Type: webrtc.SDPTypeOffer,
 		SDP:  offerSDP,
@@ -696,9 +698,7 @@ func (s *PionPeerSession) ApplyRemoteOffer(_ context.Context, offerSDP string) (
 	if ufrag := extractSDPICEUfrag(offerSDP); ufrag != "" {
 		s.remoteICEUfrag = ufrag
 	}
-	if err := s.flushPendingICE(); err != nil {
-		return "", false, err
-	}
+	s.flushPendingICE()
 
 	answer, err := s.pc.CreateAnswer(nil)
 	if err != nil {
@@ -1592,7 +1592,7 @@ func (s *PionPeerSession) attachDataChannel(dc *webrtc.DataChannel) {
 	})
 }
 
-func (s *PionPeerSession) flushPendingICE() error {
+func (s *PionPeerSession) flushPendingICE() {
 	s.mu.Lock()
 	s.remoteDescOK = true
 	queued := s.pendingICE
@@ -1600,11 +1600,9 @@ func (s *PionPeerSession) flushPendingICE() error {
 	s.mu.Unlock()
 
 	for _, cand := range queued {
-		if err := s.pc.AddICECandidate(cand); err != nil {
-			return fmt.Errorf("flush buffered ICE candidate: %w", err)
-		}
+		// Stale or unsupported candidates must not prevent answering the offer.
+		_ = s.pc.AddICECandidate(cand)
 	}
-	return nil
 }
 
 func DataChannelOptions(label DataChannelLabel) *webrtc.DataChannelInit {
