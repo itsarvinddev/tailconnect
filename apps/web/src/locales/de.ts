@@ -422,4 +422,6 @@ export const de: LocaleDict = {
   'shortcuts.escape': 'Werkzeug beenden oder Dialog schließen',
   'shortcuts.note':
     'Tastenkürzel pausieren automatisch beim Tippen oder bei aktiver Fernsteuerung.',
+  'meet.enableAudio': 'Besprechungston aktivieren',
+  'meet.rejoin': 'Verbindung verloren. Tritt dem Raum erneut bei.',
 };

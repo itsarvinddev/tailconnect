@@ -417,4 +417,6 @@ export const pt: LocaleDict = {
   'shortcuts.escape': 'Sair da ferramenta ou fechar janela',
   'shortcuts.note':
     'Os atalhos pausam automaticamente ao digitar ou durante controle remoto ativo.',
+  'meet.enableAudio': 'Ativar áudio da reunião',
+  'meet.rejoin': 'Conexão perdida. Entre novamente na sala.',
 };

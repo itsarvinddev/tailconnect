@@ -417,4 +417,6 @@ export const ja: LocaleDict = {
   'shortcuts.panicCut': '即時パニックカット（全操作を解除）',
   'shortcuts.escape': 'ツール終了またはダイアログを閉じる',
   'shortcuts.note': '文字入力中やリモート操作中はショートカットが自動的に一時停止されます。',
+  'meet.enableAudio': '会議の音声を有効にする',
+  'meet.rejoin': '接続が切れました。ルームに再度参加してください。',
 };

@@ -402,4 +402,6 @@ export const zhHant: LocaleDict = {
   'shortcuts.panicCut': '緊急斷開（立即撤銷所有控制）',
   'shortcuts.escape': '結束工具或關閉視窗',
   'shortcuts.note': '在輸入框打字或啟用遠端鍵盤控制時，快捷鍵會自動暫停。',
+  'meet.enableAudio': '開啟會議聲音',
+  'meet.rejoin': '連線已中斷，請重新加入房間。',
 };

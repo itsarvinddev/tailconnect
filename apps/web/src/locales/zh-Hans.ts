@@ -402,4 +402,6 @@ export const zhHans: LocaleDict = {
   'shortcuts.panicCut': '紧急熔断（立即撤销所有控制）',
   'shortcuts.escape': '退出工具或关闭弹窗',
   'shortcuts.note': '在输入框打字或处于远程键盘控制期间，快捷键会自动暂停。',
+  'meet.enableAudio': '开启会议声音',
+  'meet.rejoin': '连接已断开，请重新加入房间。',
 };

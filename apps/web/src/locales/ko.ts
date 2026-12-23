@@ -409,4 +409,6 @@ export const ko: LocaleDict = {
   'shortcuts.escape': '도구 종료 또는 대화상자 닫기',
   'shortcuts.note':
     '입력 중이거나 원격 키보드 제어가 활성화된 동안에는 단축키가 자동으로 일시 중지됩니다.',
+  'meet.enableAudio': '회의 오디오 켜기',
+  'meet.rejoin': '연결이 끊겼습니다. 방에 다시 참여하세요.',
 };

@@ -585,6 +585,8 @@ export const en = {
   'host.tailcatModeUnattendedHint':
     'For your own machines — instant 1-click remote control without prompts.',
   'host.tailcatPersistKey': 'Keep the same P2P address across restarts (for 1-click reconnect)',
+  'meet.enableAudio': 'Enable meeting audio',
+  'meet.rejoin': 'Connection lost. Rejoin the room to try again.',
 } as const;
 
 export type TranslationKey = keyof typeof en;
