@@ -52,6 +52,8 @@ type winNativeCaptureSpec struct {
 	HDR         bool
 	Chroma444   bool
 	ShowCursor  bool
+	Software    bool
+	GDI         bool
 }
 
 func buildWinNativeCaptureArgs(spec winNativeCaptureSpec) []string {
@@ -96,6 +98,12 @@ func buildWinNativeCaptureArgs(spec winNativeCaptureSpec) []string {
 	}
 	if !spec.ShowCursor {
 		args = append(args, "--hide-cursor")
+	}
+	if spec.Software {
+		args = append(args, "--software-encoder")
+	}
+	if spec.GDI {
+		args = append(args, "--force-gdi")
 	}
 	return args
 }
@@ -205,12 +213,14 @@ type winNativeBridgeSession struct {
 	stdin     io.WriteCloser
 	stdout    *bufio.Reader
 	displayID string
+	log       *winNativeLog
 	closeOnce sync.Once
 }
 
 func startWinNativeBridgeSession(ctx context.Context, helperPath string, args []string, displayID string, configure func(*exec.Cmd)) (*winNativeBridgeSession, error) {
 	cmd := exec.CommandContext(ctx, helperPath, args...)
-	cmd.Stderr = io.Discard
+	log := &winNativeLog{}
+	cmd.Stderr = log
 	if configure != nil {
 		configure(cmd)
 	}
@@ -233,6 +243,7 @@ func startWinNativeBridgeSession(ctx context.Context, helperPath string, args []
 		stdin:     stdin,
 		stdout:    bufio.NewReaderSize(stdout, 256*1024),
 		displayID: displayID,
+		log:       log,
 	}, nil
 }
 

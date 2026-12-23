@@ -132,6 +132,7 @@ type Server struct {
 	captureCapsCached      capture.CaptureCapabilities
 	captureCapsAt          time.Time
 	captureReq             protocol.StartCaptureRequest
+	captureRun             uint64
 	captureAllowTest       bool
 	rejectedCaptureProfile string
 	hostCursorOverride     *bool

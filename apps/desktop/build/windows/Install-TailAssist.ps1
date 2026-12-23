@@ -14,6 +14,7 @@ $DesktopExe = Join-Path $InstallDir "tailassist-desktop.exe"
 $Shell = New-Object -ComObject WScript.Shell
 $FirewallRuleName = "TailConnect Direct Network & WebRTC"
 $LegacyFirewallRuleName = "TailAssist Direct Network & WebRTC"
+$PublicFirewallRuleName = "TailConnect on public networks (local network and Tailscale)"
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
   [Security.Principal.WindowsBuiltInRole]::Administrator
 )
@@ -53,7 +54,7 @@ function Remove-AppShortcuts([string]$Name) {
 
 if ($Uninstall) {
   if ($IsAdmin) {
-    Remove-NetFirewallRule -DisplayName $FirewallRuleName, $LegacyFirewallRuleName -ErrorAction SilentlyContinue
+    Remove-NetFirewallRule -DisplayName $FirewallRuleName, $LegacyFirewallRuleName, $PublicFirewallRuleName -ErrorAction SilentlyContinue
   }
   Remove-AppShortcuts $AppName
   Remove-AppShortcuts "TailAssist"
@@ -107,8 +108,10 @@ if ($IsAdmin -or $ConfigureFirewall) {
         Remove-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue
       }
     }
-    Remove-NetFirewallRule -DisplayName $FirewallRuleName, $LegacyFirewallRuleName -ErrorAction SilentlyContinue
+    Remove-NetFirewallRule -DisplayName $FirewallRuleName, $LegacyFirewallRuleName, $PublicFirewallRuleName -ErrorAction SilentlyContinue
     New-NetFirewallRule -DisplayName $FirewallRuleName -Direction Inbound -Action Allow -Program $DesktopExe -Profile Private,Domain | Out-Null
+    # Windows treats unknown Wi-Fi as Public, so allow only nearby and Tailscale addresses there.
+    New-NetFirewallRule -DisplayName $PublicFirewallRuleName -Direction Inbound -Action Allow -Program $DesktopExe -Profile Public -RemoteAddress LocalSubnet,100.64.0.0/10,fd7a:115c:a1e0::/48 | Out-Null
     Write-Host "Configured Windows Defender Firewall allow rule ($FirewallRuleName) for $DesktopExe."
   }
 }

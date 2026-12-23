@@ -197,6 +197,27 @@ func startPlatformAudio(ctx context.Context, opts CaptureOptions) (*audioPipelin
 	return pipeline, exclusion
 }
 
+const (
+	audioRestartDelay = 2 * time.Second
+	audioRestartLimit = 5
+)
+
+func superviseAudio(ctx context.Context, delay time.Duration, run func() (started bool)) {
+	for failures := 0; failures < audioRestartLimit; failures++ {
+		began := time.Now()
+		if !run() || ctx.Err() != nil {
+			return
+		}
+		if time.Since(began) > time.Minute {
+			failures = 0
+		}
+		sleepContext(ctx, delay)
+		if ctx.Err() != nil {
+			return
+		}
+	}
+}
+
 func startCaptureAudio(ctx, runCtx context.Context, opts CaptureOptions) <-chan struct{} {
 	done := make(chan struct{})
 	if !opts.Audio.Enabled || opts.OnAudioFrame == nil {
@@ -210,10 +231,13 @@ func startCaptureAudio(ctx, runCtx context.Context, opts CaptureOptions) <-chan 
 		stopWatch := context.AfterFunc(ctx, cancel)
 		defer stopWatch()
 
-		p, exclusion := startPlatformAudio(audioCtx, opts)
-		if p != nil {
-			p.runUntilStopped(audioCtx, exclusion)
-		}
+		superviseAudio(audioCtx, audioRestartDelay, func() bool {
+			p, exclusion := startPlatformAudio(audioCtx, opts)
+			if p != nil {
+				p.runUntilStopped(audioCtx, exclusion)
+			}
+			return p != nil
+		})
 	}()
 	return done
 }
