@@ -200,6 +200,7 @@ export type ControlMessageKind =
   | 'locked_pointer_moved'
   | 'input_reliable'
   | 'quality_request'
+  | 'keyframe_request'
   | 'quality_stats'
   | 'quality_override'
   | 'stream_prefs'

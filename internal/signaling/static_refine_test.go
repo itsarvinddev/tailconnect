@@ -9,6 +9,7 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/capture"
 	"github.com/itsarvinddev/tailconnect/internal/input"
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
+	"github.com/itsarvinddev/tailconnect/internal/rtc"
 )
 
 type keyframeCountingCapturer struct {
@@ -122,5 +123,26 @@ func TestPostScrollStaticFrameRefinementDebounceAndCooldown(t *testing.T) {
 	time.Sleep(75 * time.Millisecond)
 	if got := capMock.keyframes.Load(); got != 2 {
 		t.Fatalf("expected no refinement keyframe when capturer stopped, got %d", got)
+	}
+}
+
+func TestViewerResumeRequestsFreshScreenFrame(t *testing.T) {
+	capturer := &keyframeCountingCapturer{}
+	capturer.running.Store(true)
+	s := NewServer(ServerConfig{Manager: NewManager(ManagerConfig{}), Capturer: capturer, EnableRTC: true, InputGuard: input.NewPermissionGuard(), Injector: noopTestInjector{}})
+	defer s.Close()
+	room, peer := approvedController(t, s)
+	addViewer(t, s, room, peer)
+	for range 3 {
+		if err := s.rtc.Router().Route(t.Context(), room, peer, rtc.ChannelControl, []byte(`{"kind":"keyframe_request"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(time.Second)
+	for capturer.keyframes.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := capturer.keyframes.Load(); got != 1 {
+		t.Fatalf("got %d keyframe requests", got)
 	}
 }

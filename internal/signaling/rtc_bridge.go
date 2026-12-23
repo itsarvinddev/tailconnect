@@ -71,6 +71,8 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 				return nil
 			}
 			return s.handleBidirectionalInput(ctx, roomID, peerID, *msg.Input, true)
+		case protocol.ControlKeyframeRequest:
+			s.rtc.RequestRoomKeyframe(roomID)
 		case "quality_request":
 			if st, ok := s.rtc.StatsForPeer(roomID, peerID); ok {
 				ps := s.viewerQualityStats(roomID, st)

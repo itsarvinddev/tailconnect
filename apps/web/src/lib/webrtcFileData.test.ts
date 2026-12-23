@@ -522,3 +522,31 @@ test('a queued mic change never restarts capture after leaving', async () => {
   await Promise.all([first, second]);
   expect(change).toHaveBeenCalledTimes(1);
 });
+
+test('only foreground screen viewers ask for a fresh frame', () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  try {
+    for (const recvScreen of [false, true]) {
+      const rtc = new TailAssistWebRTC({
+        roomId: 'room',
+        participantId: 'viewer',
+        token: 'token',
+        recvScreen,
+        onSnapshot: () => {},
+      });
+      const control = spyOn(rtc, 'sendControl');
+      const peer = rtc as unknown as { resumeScreen(): void };
+      const doc = { visibilityState: 'hidden' };
+      Object.defineProperty(globalThis, 'document', { value: doc, configurable: true });
+      peer.resumeScreen();
+      expect(control).not.toHaveBeenCalled();
+      doc.visibilityState = 'visible';
+      peer.resumeScreen();
+      expect(control).toHaveBeenCalledTimes(recvScreen ? 1 : 0);
+      if (recvScreen) expect(control).toHaveBeenCalledWith({ kind: 'keyframe_request' });
+    }
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'document', original);
+    else Reflect.deleteProperty(globalThis, 'document');
+  }
+});

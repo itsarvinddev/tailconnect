@@ -361,8 +361,16 @@ export class TailAssistWebRTC {
     this.opts = opts;
   }
 
+  private readonly resumeScreen = () => {
+    if (document.visibilityState === 'visible' && this.opts.recvScreen !== false) {
+      this.sendControl({ kind: 'keyframe_request' });
+    }
+  };
+
   connect(): void {
     this.disconnect();
+    if (typeof document !== 'undefined')
+      document.addEventListener('visibilitychange', this.resumeScreen);
     this.disposed = false;
     this.update({ error: null, lastControlNotice: null });
 
@@ -1596,6 +1604,8 @@ export class TailAssistWebRTC {
   }
 
   disconnect(): void {
+    if (typeof document !== 'undefined')
+      document.removeEventListener('visibilitychange', this.resumeScreen);
     this.mediaEpoch++;
     this.disposed = true;
     this.clearPeerRebuild();
