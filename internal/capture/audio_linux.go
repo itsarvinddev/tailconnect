@@ -321,10 +321,10 @@ func parsePwDumpGraph(raw []byte) pwDumpGraph {
 	}
 
 	var (
-		graph             pwDumpGraph
-		defaultSinkName   string
-		configuredSink    string
-		firstSink         pipewireSinkInfo
+		graph           pwDumpGraph
+		defaultSinkName string
+		configuredSink  string
+		firstSink       pipewireSinkInfo
 	)
 
 	// PipeWire native streams often omit application.process.id and clients can appear after their nodes in pw-dump, so index client PIDs first.

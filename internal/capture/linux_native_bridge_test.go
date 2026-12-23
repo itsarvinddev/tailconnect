@@ -132,9 +132,14 @@ func TestBuildLinuxNativeCaptureArgs(t *testing.T) {
 	got = buildLinuxNativeCaptureArgs(linuxNativeCaptureSpec{NodeID: 5, PipeWireFD: -1, Codec: "auto", KeepaliveMs: -1,
 		SourceWidth: 2560, SourceHeight: 1440, SourceMaxFPS: "60/1", Verbose: true})
 	want = []string{"--node", "5", "--fps", "60", "--bitrate", "6000", "--codec", "h264", "--keepalive-ms", "0",
-		"--source-size", "2560x1440", "--source-max-fps", "60/1", "--verbose"}
+		"--source-size", "2560x1440", "--source-max-fps", "60/1", "--verbose", "--baseline"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("args = %q, want %q", got, want)
+	}
+
+	got = buildLinuxNativeCaptureArgs(linuxNativeCaptureSpec{NodeID: 5, PipeWireFD: -1, Codec: "h264", Chroma444: true})
+	if slices.Contains(got, "--baseline") || !slices.Contains(got, "--chroma444") {
+		t.Fatalf("4:4:4 capture cannot use the baseline profile: %q", got)
 	}
 }
 

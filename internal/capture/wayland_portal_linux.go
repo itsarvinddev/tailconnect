@@ -1899,10 +1899,10 @@ func buildWaylandGstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKbps i
 }
 
 var (
-	waylandH264Once   sync.Once
-	waylandH264Enc    string
-	waylandH264HW     bool
-	waylandH264SWEnc  string
+	waylandH264Once  sync.Once
+	waylandH264Enc   string
+	waylandH264HW    bool
+	waylandH264SWEnc string
 )
 
 const linuxGstProbeScript = `

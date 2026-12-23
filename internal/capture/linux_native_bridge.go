@@ -87,6 +87,9 @@ func buildLinuxNativeCaptureArgs(spec linuxNativeCaptureSpec) []string {
 	}
 	if spec.Chroma444 {
 		args = append(args, "--chroma444")
+	} else if codec == "h264" {
+		// The screen track is offered as constrained baseline, and Firefox's OpenH264 decoder cannot decode anything higher.
+		args = append(args, "--baseline")
 	}
 	return args
 }
