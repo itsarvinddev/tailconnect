@@ -381,8 +381,7 @@ func (s *Server) applyRoomTransportPolicy(roomID string) {
 	if err != nil {
 		return
 	}
-	funnelActive := s.node != nil && s.node.Status().FunnelActive
-	s.rtc.SetRoomTailnetOnly(roomID, room.Mode == protocol.RoomModePrivateTailnet && !funnelActive)
+	s.rtc.SetRoomTailnetOnly(roomID, room.Mode == protocol.RoomModePrivateTailnet)
 }
 
 func (s *Server) handleHostSignalingEnvelope(ctx context.Context, client *wsClient, env protocol.SignalEnvelope) bool {

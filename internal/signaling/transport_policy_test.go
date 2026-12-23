@@ -7,7 +7,10 @@ import (
 )
 
 func TestApplyRoomTransportPolicyScopesTailnetEnforcement(t *testing.T) {
+	node := nodeReturning(ownerLogin)
+	node.status.FunnelActive = true
 	srv := NewServer(ServerConfig{
+		Node:      node,
 		Manager:   NewManager(ManagerConfig{HostName: "HostMac"}),
 		EnableRTC: true,
 	})

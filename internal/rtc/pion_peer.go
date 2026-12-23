@@ -420,7 +420,10 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 		return nil, errors.New("peer ID is required")
 	}
 
-	rtcCfg := buildWebRTCConfig(cfg.ICE)
+	rtcCfg := webrtc.Configuration{}
+	if !cfg.TailnetOnly {
+		rtcCfg = buildWebRTCConfig(cfg.ICE)
+	}
 	bwe, playout := newSendEstimator(), &playoutDelay{}
 	api, err := newPionAPI(cfg.TailnetOnly, &sessionInterceptors{bwe: bwe, playout: playout})
 	if err != nil {

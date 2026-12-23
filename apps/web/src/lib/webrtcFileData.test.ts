@@ -14,7 +14,7 @@ for (const asset of [
     default: `/assets/${asset.split('?')[0]}`,
   }));
 }
-const { TailAssistWebRTC } = await import('./webrtc');
+const { TailAssistWebRTC, resolveICEServers } = await import('./webrtc');
 globalThis.AudioWorkletNode = audioNode;
 
 const originalWindow = (globalThis as { window?: unknown }).window;
@@ -397,4 +397,14 @@ test('silent viewers count toward camera scaling', () => {
     }),
   );
   expect(peer.meetRemoteCount()).toBe(5);
+});
+
+test('a failed room ICE lookup never adds an unrelated public server', async () => {
+  const { api } = await import('./api');
+  const lookup = spyOn(api, 'getICEServers').mockRejectedValue(new Error('offline'));
+  try {
+    expect(await resolveICEServers('private', 'token')).toEqual([]);
+  } finally {
+    lookup.mockRestore();
+  }
 });

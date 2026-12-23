@@ -208,9 +208,7 @@ export const INITIAL_MEET_LOCAL: MeetLocalState = {
   error: null,
 };
 
-const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
-
-async function resolveICEServers(
+export async function resolveICEServers(
   roomId: string,
   token: string,
   participantId?: string,
@@ -225,7 +223,7 @@ async function resolveICEServers(
         ...(server.credential ? { credential: server.credential } : {}),
       }));
   } catch {
-    return DEFAULT_ICE_SERVERS;
+    return [];
   }
 }
 
