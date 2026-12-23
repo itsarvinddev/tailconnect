@@ -55,6 +55,8 @@ A Chromium-based browser can open the dashboard in its own app window. If it ope
 
 Screen capture and input support vary between Wayland and X11. On Wayland, a screen picker may appear when sharing starts.
 
+To accept remote keyboard and mouse control, select **Allow control** under **Settings → This computer** and enter your password in the system prompt. TailConnect adds a udev rule that gives the signed-in desktop user access to the virtual input device. You do not need to sign out. To undo it, delete `/etc/udev/rules.d/70-tailassist-uinput.rules` and restart.
+
 ## Installation check
 
 Open **Settings → Updates** and compare **Installed version** with your build. Return to **Settings → This computer** to check the permissions you need.
