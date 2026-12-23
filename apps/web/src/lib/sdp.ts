@@ -24,14 +24,28 @@ export function upgradeOfferH264Level(sdp: string, targetLevelHex = H264_LEVEL_5
 }
 
 export function upgradeOfferVideoLevels(sdp: string, targetH265Level = H265_LEVEL_5_2): string {
-  const withH264 = upgradeOfferH264Level(sdp);
-  if (!Number.isFinite(targetH265Level) || targetH265Level <= 0) return withH264;
-  // Chromium WebRTC defaults to H.265 SDP level-id=93 (Level 3.1), capping 720p30; raise offers to Level 5.2 (156).
-  return withH264.replace(/\blevel-id=(\d+)\b/gi, (full, numStr: string) => {
-    const current = Number.parseInt(numStr, 10);
-    if (!Number.isFinite(current) || current >= targetH265Level) return full;
-    return `level-id=${targetH265Level}`;
+  const sections = sdp.split(/(?=^m=)/m);
+  const index = sections.findIndex(
+    (section) => /^m=video (?!0 )/.test(section) && !/^a=(sendonly|inactive)\s*$/m.test(section),
+  );
+  if (index < 0) return sdp;
+  const screen = sections[index];
+  const codecs = new Map(
+    Array.from(screen.matchAll(/^a=rtpmap:(\d+)\s+(H26[45])\/90000\s*$/gim), (match) => [
+      match[1],
+      match[2].toLowerCase(),
+    ]),
+  );
+  sections[index] = screen.replace(/^a=fmtp:(\d+) .+$/gim, (line, pt: string) => {
+    if (codecs.get(pt) === 'h264') {
+      return /\bpacketization-mode=1\b/i.test(line) ? upgradeOfferH264Level(line) : line;
+    }
+    if (codecs.get(pt) !== 'h265' || !Number.isFinite(targetH265Level)) return line;
+    return line.replace(/\blevel-id=(\d+)\b/gi, (full, level: string) =>
+      Number(level) < targetH265Level ? `level-id=${targetH265Level}` : full,
+    );
   });
+  return sections.join('');
 }
 
 export interface ViewerVideoCapabilities {

@@ -1916,7 +1916,10 @@ export class TailAssistWebRTC {
       }
 
       const offer = await pc.createOffer();
-      const upgradedSdp = offer.sdp ? upgradeOfferVideoLevels(offer.sdp) : offer.sdp;
+      const upgradedSdp =
+        this.opts.recvScreen !== false && offer.sdp
+          ? upgradeOfferVideoLevels(offer.sdp)
+          : offer.sdp;
       let finalOffer: RTCSessionDescriptionInit = offer;
       if (upgradedSdp && upgradedSdp !== offer.sdp) {
         try {
@@ -1965,18 +1968,7 @@ export class TailAssistWebRTC {
             }
             this.pendingICE = [];
             const answer = await this.pc.createAnswer();
-            const upgradedAnswerSdp = answer.sdp ? upgradeOfferVideoLevels(answer.sdp) : answer.sdp;
-            let finalAnswer: RTCSessionDescriptionInit = answer;
-            if (upgradedAnswerSdp && upgradedAnswerSdp !== answer.sdp) {
-              try {
-                await this.pc.setLocalDescription({ type: answer.type, sdp: upgradedAnswerSdp });
-                finalAnswer = { type: answer.type, sdp: upgradedAnswerSdp };
-              } catch {
-                await this.pc.setLocalDescription(answer);
-              }
-            } else {
-              await this.pc.setLocalDescription(answer);
-            }
+            await this.pc.setLocalDescription(answer);
             this.socket?.send({
               version: PROTOCOL_VERSION,
               type: 'sdp_answer',
@@ -1984,7 +1976,7 @@ export class TailAssistWebRTC {
               sender_id: this.opts.participantId,
               target_id: 'p_host',
               sent_at: new Date().toISOString(),
-              payload: { sdp: finalAnswer.sdp },
+              payload: { sdp: answer.sdp },
             });
           })
           .catch((err) => {
@@ -2512,7 +2504,10 @@ export class TailAssistWebRTC {
       .then(async () => {
         if (!this.pc || !this.socket) return;
         const offer = await this.pc.createOffer();
-        const upgradedSdp = offer.sdp ? upgradeOfferVideoLevels(offer.sdp) : offer.sdp;
+        const upgradedSdp =
+          this.opts.recvScreen !== false && offer.sdp
+            ? upgradeOfferVideoLevels(offer.sdp)
+            : offer.sdp;
         let finalOffer: RTCSessionDescriptionInit = offer;
         if (upgradedSdp && upgradedSdp !== offer.sdp) {
           try {
@@ -2738,16 +2733,14 @@ export class TailAssistHostSharer {
           const settings = track.getSettings();
           this.sourceWidth = settings.width ?? 0;
           this.sourceHeight = settings.height ?? 0;
-          if (typeof transceiver.setCodecPreferences === 'function') {
-            const caps = RTCRtpReceiver.getCapabilities?.('video');
-            if (caps?.codecs) {
+          try {
+            const caps = RTCRtpSender.getCapabilities?.('video');
+            if (caps?.codecs && typeof transceiver.setCodecPreferences === 'function') {
               const vp8 = caps.codecs.filter((c) => c.mimeType.toLowerCase() === 'video/vp8');
               const rest = caps.codecs.filter((c) => c.mimeType.toLowerCase() !== 'video/vp8');
-              if (vp8.length > 0) {
-                transceiver.setCodecPreferences([...vp8, ...rest]);
-              }
+              if (vp8.length > 0) transceiver.setCodecPreferences([...vp8, ...rest]);
             }
-          }
+          } catch {}
           this.wantedRung = '';
           await this.applyQualityOverride(SCREEN_SHARE_INITIAL_RUNG, 'maintain-resolution');
         }
