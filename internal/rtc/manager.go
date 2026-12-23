@@ -32,6 +32,7 @@ type ManagerConfig struct {
 	OnRenegotiateOffer      func(roomID, peerID, offerSDP string)
 	OnNativeKeyframeRequest func()
 	OnViewerCodecCaps       func(roomID, peerID string, caps PeerCodecCaps)
+	TailnetListen           TailnetListenFunc
 }
 
 type roomRTCState struct {
@@ -213,6 +214,11 @@ func (m *Manager) Router() *DataChannelRouter {
 }
 
 func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP string) (string, error) {
+	return m.HandleOfferFrom(ctx, roomID, peerID, offerSDP, false)
+}
+
+// A browser on this computer has no tailnet address of its own, so private rooms must reach it another way.
+func (m *Manager) HandleOfferFrom(ctx context.Context, roomID, peerID, offerSDP string, sameMachine bool) (string, error) {
 	isHostPublisher := peerID == HostScreenPublisherID
 	isHostMeet := peerID == HostMeetPeerID
 	isPeerScreenPub := IsPeerScreenPublisher(peerID)
@@ -255,6 +261,8 @@ func (m *Manager) HandleOffer(ctx context.Context, roomID, peerID, offerSDP stri
 		PublisherOnly: isHostPublisher || isHostMeet || isPeerScreenPub,
 		VideoCodec:    videoCodec,
 		TailnetOnly:   m.RoomTailnetOnly(roomID),
+		SameMachine:   sameMachine,
+		TailnetListen: m.cfg.TailnetListen,
 		OnICECandidate: func(pid, candidateJSON string) {
 			if m.cfg.OnICECandidate != nil && current() {
 				m.cfg.OnICECandidate(roomID, pid, candidateJSON)

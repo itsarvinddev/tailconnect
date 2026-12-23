@@ -82,6 +82,7 @@ type localScreenPublisher struct {
 	done   chan struct{}
 
 	pc         *webrtc.PeerConnection
+	releaseICE func()
 	ws         *websocket.Conn
 	httpClient *http.Client
 	transport  *http.Transport
@@ -195,6 +196,9 @@ func (p *localScreenPublisher) close(capturer capture.Capturer) {
 		}
 		if p.pc != nil {
 			_ = p.pc.Close()
+		}
+		if p.releaseICE != nil {
+			p.releaseICE()
 		}
 		if p.ws != nil {
 			_ = p.ws.Close(websocket.StatusNormalClosure, "share stopped")
@@ -884,7 +888,13 @@ func (s *Server) handleLocalShareStart(w http.ResponseWriter, r *http.Request) {
 		}
 		pub.codec = detectedCodec
 
-		pionAPI, err := rtc.NewPionAPI(false)
+		// A private room's host only accepts tailnet addresses and hands out no ICE servers.
+		var pionAPI *webrtc.API
+		if useTsnet && len(iceServers) == 0 {
+			pionAPI, pub.releaseICE, err = rtc.NewTailnetPionAPI(s.tailnetListen())
+		} else {
+			pionAPI, err = rtc.NewPionAPI(false)
+		}
 		if err != nil {
 			pub.close(s.capturer)
 			writeError(w, http.StatusInternalServerError, "rtc_init_failed", err.Error())

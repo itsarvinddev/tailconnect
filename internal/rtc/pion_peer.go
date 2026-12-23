@@ -64,6 +64,8 @@ type PionPeerConfig struct {
 	PublisherOnly      bool
 	VideoCodec         string
 	TailnetOnly        bool
+	SameMachine        bool
+	TailnetListen      TailnetListenFunc
 	OnICECandidate     func(peerID string, candidateJSON string)
 	OnStateChange      func(peerID string, state webrtc.PeerConnectionState, stats QualityStats)
 	OnDataChannelOpen  func(peerID string, label DataChannelLabel)
@@ -76,6 +78,7 @@ type PionPeerSession struct {
 	peerID      string
 	cfg         PionPeerConfig
 	pc          *webrtc.PeerConnection
+	sockets     *tailnetSockets
 	videoCodec  string
 	videoTrack  *webrtc.TrackLocalStaticRTP
 	videoSender *webrtc.RTPSender
@@ -126,10 +129,10 @@ func (si *sessionInterceptors) estimator() *sendEstimator {
 }
 
 func newPionAPI(tailnetOnly bool, si *sessionInterceptors) (*webrtc.API, error) {
-	return newPeerAPI(tailnetOnly, si, false)
+	return newPeerAPI(tailnetOnly, si, false, nil, false)
 }
 
-func newPeerAPI(tailnetOnly bool, si *sessionInterceptors, screenRelay bool) (*webrtc.API, error) {
+func newPeerAPI(tailnetOnly bool, si *sessionInterceptors, screenRelay bool, sockets *tailnetSockets, sameMachine bool) (*webrtc.API, error) {
 	m := &webrtc.MediaEngine{}
 	videoRTCPFeedback := []webrtc.RTCPFeedback{
 		{Type: "goog-remb", Parameter: ""},
@@ -414,9 +417,13 @@ func newPeerAPI(tailnetOnly bool, si *sessionInterceptors, screenRelay bool) (*w
 	se.SetReceiveMTU(rtpReceiveMTU)
 	se.SetSCTPMaxReceiveBufferSize(sctpMaxReceiveBufferSize)
 	se.SetSCTPMaxMessageSize(sctpMaxMessageSize)
-	if tailnetOnly {
+	switch {
+	case sameMachine:
+		se.SetRemoteIPFilter(sameMachineIPFilter())
+	case tailnetOnly:
 		se.SetIPFilter(TailnetIPFilter(true))
 		se.SetRemoteIPFilter(TailnetIPFilter(false))
+		sockets.apply(&se)
 	}
 	opts := []func(*webrtc.API){
 		webrtc.WithMediaEngine(m),
@@ -436,7 +443,18 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 		rtcCfg = buildWebRTCConfig(cfg.ICE)
 	}
 	bwe, playout := newSendEstimator(), &playoutDelay{}
-	api, err := newPeerAPI(cfg.TailnetOnly, &sessionInterceptors{bwe: bwe, playout: playout}, cfg.PeerID == HostScreenPublisherID)
+	var sockets *tailnetSockets
+	sameMachine := cfg.TailnetOnly && cfg.SameMachine
+	if cfg.TailnetOnly && !sameMachine {
+		sockets = openTailnetSockets(cfg.TailnetListen)
+	}
+	created := false
+	defer func() {
+		if !created {
+			_ = sockets.Close()
+		}
+	}()
+	api, err := newPeerAPI(cfg.TailnetOnly, &sessionInterceptors{bwe: bwe, playout: playout}, cfg.PeerID == HostScreenPublisherID, sockets, sameMachine)
 	if err != nil {
 		return nil, fmt.Errorf("init pion WebRTC API: %w", err)
 	}
@@ -494,6 +512,7 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 		peerID:          cfg.PeerID,
 		cfg:             cfg,
 		pc:              pc,
+		sockets:         sockets,
 		videoCodec:      videoCodec,
 		videoTrack:      videoTrack,
 		videoSender:     videoSender,
@@ -554,6 +573,7 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 		}
 	})
 
+	created = true
 	return sess, nil
 }
 
@@ -1518,7 +1538,9 @@ func (s *PionPeerSession) Close() error {
 	for label := range closedChannels {
 		s.channelClosed(label)
 	}
-	return s.pc.Close()
+	err := s.pc.Close()
+	_ = s.sockets.Close()
+	return err
 }
 
 func (s *PionPeerSession) channelClosed(label DataChannelLabel) {

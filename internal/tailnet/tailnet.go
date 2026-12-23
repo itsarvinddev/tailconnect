@@ -117,6 +117,11 @@ type FunnelSetupNode interface {
 	FunnelSetup(ctx context.Context) (FunnelSetup, error)
 }
 
+// Media travels over UDP, which the built-in node can only carry through sockets it opens itself.
+type PacketListener interface {
+	ListenPacket() (net.PacketConn, error)
+}
+
 type ExtraFunnelNode interface {
 	ListenFunnelExtra(cfg FunnelConfig) (net.Listener, error)
 }

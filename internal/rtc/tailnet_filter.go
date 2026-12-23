@@ -25,6 +25,28 @@ func IsTailnetIP(ip net.IP) bool {
 	return tailnetIPv6Prefix.Contains(addr)
 }
 
+// A private room's media must stay on this computer or the tailnet even when the other side is a local browser.
+func sameMachineIPFilter() func(net.IP) bool {
+	return func(ip net.IP) bool {
+		if ip == nil {
+			return false
+		}
+		if ip.IsLoopback() || IsTailnetIP(ip) {
+			return true
+		}
+		addrs, err := net.InterfaceAddrs()
+		if err != nil {
+			return false
+		}
+		for _, addr := range addrs {
+			if ipNet, ok := addr.(*net.IPNet); ok && ipNet.IP.Equal(ip) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
 func TailnetIPFilter(allowLoopback bool) func(net.IP) bool {
 	return func(ip net.IP) bool {
 		if ip == nil {

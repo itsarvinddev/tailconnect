@@ -12,8 +12,10 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"github.com/itsarvinddev/tailconnect/internal/directnet"
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 	"github.com/itsarvinddev/tailconnect/internal/rtc"
+	"github.com/itsarvinddev/tailconnect/internal/tailcatp2p"
 )
 
 const (
@@ -42,6 +44,7 @@ type wsClient struct {
 	closed        chan struct{}
 	cancel        context.CancelFunc
 	nonOwnerHost  bool
+	sameMachine   bool
 }
 
 func newWSClient(roomID, participantID string, conn *websocket.Conn, cancel context.CancelFunc) *wsClient {
@@ -392,6 +395,7 @@ func (s *Server) handleRoomWS(w http.ResponseWriter, r *http.Request) {
 
 	client := newWSClient(roomID, participantID, conn, cancel)
 	client.nonOwnerHost = nonOwnerHost
+	client.sameMachine = isLoopbackCaller(r) && !directnet.IsDirectRequest(r) && !tailcatp2p.IsTailcatRequest(r)
 	if replaced := s.hub.register(client); replaced != nil {
 		replaced.closeNow()
 		if s.injector != nil && s.canDispatchInput(roomID, participantID) {

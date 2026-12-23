@@ -229,6 +229,7 @@ type Server struct {
 	remoteTransports       map[string]*http.Transport
 	peerProbeMu            sync.Mutex
 	peerProbeCache         map[string]cachedPeerProbe
+	tailnetRelay           tailnetRelay
 	peerProbeInflight      map[string]chan struct{}
 	mux                    *http.ServeMux
 	guestMux               *http.ServeMux
@@ -587,6 +588,9 @@ func (s *Server) registerGuestRoutes() {
 
 func (s *Server) Close() error {
 	var errs []error
+	if err := s.tailnetRelay.close(); err != nil {
+		errs = append(errs, err)
+	}
 	if s.macViewer != nil {
 		if err := s.macViewer.close(); err != nil {
 			errs = append(errs, err)

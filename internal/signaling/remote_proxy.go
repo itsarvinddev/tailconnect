@@ -732,12 +732,19 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 			req.Header.Set("Origin", fmt.Sprintf("%s://%s", scheme, targetHost))
 		}
 	}
+	relayICE := useTsnet && r.Method == http.MethodGet && cleanPath == "/api/ice"
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		resp.Header.Del("Set-Cookie")
+		if relayICE {
+			return s.addTailnetRelay(resp)
+		}
 		return nil
 	}
 	proxy.ErrorHandler = func(rw http.ResponseWriter, _ *http.Request, proxyErr error) {
 		writeError(rw, http.StatusBadGateway, "remote_unreachable", formatRemoteDialError(scheme, targetHost, hostOnly, useTsnet, proxyErr))
+	}
+	if relayICE {
+		r.Header.Del("Accept-Encoding")
 	}
 
 	proxy.ServeHTTP(w, r)

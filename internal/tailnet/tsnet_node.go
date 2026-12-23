@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"sort"
 	"strings"
@@ -431,6 +432,20 @@ func (n *TsnetNode) DialContext(ctx context.Context, network, addr string) (net.
 		return nil, ErrNodeNotReady
 	}
 	return srv.Dial(ctx, network, addr)
+}
+
+func (n *TsnetNode) ListenPacket() (net.PacketConn, error) {
+	n.mu.RLock()
+	srv, ready := n.srv, n.backendState == "Running"
+	n.mu.RUnlock()
+	if srv == nil || !ready {
+		return nil, ErrNodeNotReady
+	}
+	ip4, _ := srv.TailscaleIPs()
+	if !ip4.IsValid() {
+		return nil, ErrNodeNotReady
+	}
+	return srv.ListenPacket("udp4", netip.AddrPortFrom(ip4, 0).String())
 }
 
 func (n *TsnetNode) WhoIs(ctx context.Context, remoteAddr string) (WhoIsIdentity, error) {

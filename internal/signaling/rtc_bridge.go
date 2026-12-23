@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 	"github.com/itsarvinddev/tailconnect/internal/rtc"
 	"github.com/itsarvinddev/tailconnect/internal/storage"
+	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
 
 type sdpPayload struct {
@@ -264,6 +266,13 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 	})
 
 	s.rtc = rtc.NewManager(rtc.ManagerConfig{
+		TailnetListen: func() (net.PacketConn, error) {
+			listen := s.tailnetListen()
+			if listen == nil {
+				return nil, tailnet.ErrNodeNotReady
+			}
+			return listen()
+		},
 		ICE:    iceCfg,
 		Router: router,
 		OnICECandidate: func(roomID, peerID, candidateJSON string) {
@@ -406,7 +415,7 @@ func (s *Server) handleHostSignalingEnvelope(ctx context.Context, client *wsClie
 			return true
 		}
 		s.applyRoomTransportPolicy(client.roomID)
-		answerSDP, err := s.rtc.HandleOffer(ctx, client.roomID, client.participantID, offer.SDP)
+		answerSDP, err := s.rtc.HandleOfferFrom(ctx, client.roomID, client.participantID, offer.SDP, client.sameMachine)
 		if errors.Is(err, rtc.ErrOfferCollision) {
 			return true
 		}
