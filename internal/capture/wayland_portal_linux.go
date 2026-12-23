@@ -101,22 +101,27 @@ func buildPortalSelectSourceOpts(selectToken, restoreToken string, showCursor bo
 	return buildPortalSelectSourceOptsFor(selectToken, restoreToken, showCursor, portalSourceMonitor)
 }
 
-func buildPortalSelectSourceOptsFor(selectToken, restoreToken string, showCursor bool, sourceType uint32) map[string]dbus.Variant {
-	cursorMode := portalCursorEmbedded
-	if !showCursor {
-		cursorMode = portalCursorHidden
-	}
+func buildPortalSelectSourceOptsWithCaps(selectToken, restoreToken string, showCursor bool, sourceType, portalVersion, availableCursorModes uint32) map[string]dbus.Variant {
 	selectOpts := map[string]dbus.Variant{
 		"handle_token": dbus.MakeVariant(selectToken),
 		"types":        dbus.MakeVariant(sourceType),
 		"multiple":     dbus.MakeVariant(false),
-		"cursor_mode":  dbus.MakeVariant(cursorMode),
-		"persist_mode": dbus.MakeVariant(portalPersistUntilRevoked),
 	}
-	if tok := strings.TrimSpace(restoreToken); tok != "" {
-		selectOpts["restore_token"] = dbus.MakeVariant(tok)
+	incCursor, cursorMode, incPersist := filterPortalSelectSourceOptions(portalVersion, availableCursorModes, showCursor)
+	if incCursor {
+		selectOpts["cursor_mode"] = dbus.MakeVariant(cursorMode)
+	}
+	if incPersist {
+		selectOpts["persist_mode"] = dbus.MakeVariant(portalPersistUntilRevoked)
+		if tok := strings.TrimSpace(restoreToken); tok != "" {
+			selectOpts["restore_token"] = dbus.MakeVariant(tok)
+		}
 	}
 	return selectOpts
+}
+
+func buildPortalSelectSourceOptsFor(selectToken, restoreToken string, showCursor bool, sourceType uint32) map[string]dbus.Variant {
+	return buildPortalSelectSourceOptsWithCaps(selectToken, restoreToken, showCursor, sourceType, 0, 0)
 }
 
 var (
@@ -133,61 +138,96 @@ var (
 
 	waylandVAAPIOnce   sync.Once
 	waylandVAAPIFFmpeg string
+	waylandVAAPIDevice string
 	waylandVAAPIH264OK bool
 	waylandVAAPIHEVCOK bool
 )
 
+func linuxVAAPIDevice() string {
+	waylandFFmpegVAAPIReady()
+	if waylandVAAPIDevice != "" {
+		return waylandVAAPIDevice
+	}
+	return "/dev/dri/renderD128"
+}
+
 func waylandFFmpegVAAPIReady() (ffmpegPath string, hasH264, hasHEVC bool) {
 	waylandVAAPIOnce.Do(func() {
-		f, err := os.OpenFile("/dev/dri/renderD128", os.O_RDWR, 0)
-		if err != nil {
-			return
-		}
-		_ = f.Close()
 		ff, err := exec.LookPath("ffmpeg")
 		if err != nil {
 			return
 		}
+		nodes := discoverVAAPIRenderNodes(filepath.Glob, func(p string) bool {
+			f, openErr := os.OpenFile(p, os.O_RDWR, 0)
+			if openErr != nil {
+				return false
+			}
+			_ = f.Close()
+			return true
+		})
 		ctx := context.Background()
-		h264OK := verifyVAAPIH264Encoder(ctx, ff) == nil
-		hevcOK := verifyHEVCEncoderProfile(ctx, ff, "hevc_vaapi", false) == nil
-		if h264OK || hevcOK {
-			waylandVAAPIFFmpeg = ff
-			waylandVAAPIH264OK = h264OK
-			waylandVAAPIHEVCOK = hevcOK
+		for _, dev := range nodes {
+			h264OK := verifyVAAPIH264EncoderOnDevice(ctx, ff, dev) == nil
+			hevcOK := verifyHEVCEncoderWithDevice(ctx, ff, "hevc_vaapi", dev, false) == nil
+			if h264OK || hevcOK {
+				waylandVAAPIFFmpeg = ff
+				waylandVAAPIDevice = dev
+				waylandVAAPIH264OK = h264OK
+				waylandVAAPIHEVCOK = hevcOK
+				return
+			}
 		}
 	})
 	return waylandVAAPIFFmpeg, waylandVAAPIH264OK, waylandVAAPIHEVCOK
 }
 
 func verifyVAAPIH264Encoder(ctx context.Context, ffmpegPath string) error {
+	return verifyVAAPIH264EncoderOnDevice(ctx, ffmpegPath, "/dev/dri/renderD128")
+}
+
+func verifyVAAPIH264EncoderOnDevice(ctx context.Context, ffmpegPath, vaapiDevice string) error {
 	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	args := []string{
 		"-hide_banner", "-loglevel", "error",
-		"-vaapi_device", "/dev/dri/renderD128",
+		"-vaapi_device", vaapiDevice,
 		"-f", "lavfi", "-i", "color=size=256x144:rate=1", "-frames:v", "1",
 		"-vf", "format=nv12,hwupload",
 		"-c:v", "h264_vaapi", "-profile:v", "constrained_baseline",
 		"-f", "null", "-",
 	}
 	if out, err := exec.CommandContext(probeCtx, ffmpegPath, args...).CombinedOutput(); err != nil {
-		return fmt.Errorf("h264_vaapi unavailable: %s (%w)", strings.TrimSpace(string(out)), err)
+		return fmt.Errorf("h264_vaapi unavailable on %s: %s (%w)", vaapiDevice, strings.TrimSpace(string(out)), err)
 	}
 	return nil
 }
 
+func waylandGstHasPlugin(plugin string) bool {
+	if gstInspect, err := exec.LookPath("gst-inspect-1.0"); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ok := exec.CommandContext(ctx, gstInspect, plugin).Run() == nil
+		cancel()
+		return ok
+	}
+	if py, ok := waylandPyGstReady(); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		found := exec.CommandContext(
+			ctx,
+			py,
+			"-c",
+			"import sys, gi; gi.require_version('Gst', '1.0'); from gi.repository import Gst; Gst.init(None); sys.exit(0 if Gst.ElementFactory.find(sys.argv[1]) else 1)",
+			plugin,
+		).Run() == nil
+		cancel()
+		return found
+	}
+	return false
+}
+
 func waylandGLReady() bool {
 	waylandGLOnce.Do(func() {
-		gstInspect, err := exec.LookPath("gst-inspect-1.0")
-		if err != nil {
-			return
-		}
 		for _, plugin := range []string{"glupload", "glcolorscale", "glcolorconvert", "gldownload"} {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			ok := exec.CommandContext(ctx, gstInspect, plugin).Run() == nil
-			cancel()
-			if !ok {
+			if !waylandGstHasPlugin(plugin) {
 				return
 			}
 		}
@@ -316,10 +356,9 @@ def request_keyframe():
         enc = pipe.get_by_name("enc")
         pad = enc.get_static_pad("src") if enc else None
     if pad is not None:
-        ev = Gst.Event.new_custom(
-            Gst.EventType.CUSTOM_UPSTREAM,
-            Gst.Structure.new_empty("GstForceKeyUnit"),
-        )
+        s = Gst.Structure.new_empty("GstForceKeyUnit")
+        s.set_value("all-headers", True)
+        ev = Gst.Event.new_custom(Gst.EventType.CUSTOM_UPSTREAM, s)
         pad.push_event(ev)
 
 def apply_tune(fps, kbps):
@@ -350,6 +389,8 @@ def apply_tune(fps, kbps):
         try:
             if fname == "vp8enc":
                 enc.set_property("target-bitrate", kbps * 1000)
+            elif fname == "openh264enc":
+                enc.set_property("bitrate", kbps * 1000)
             elif fname == "x264enc":
                 enc.set_property("bitrate", x264_scaled_kbps(kbps, fps))
             else:
@@ -362,7 +403,7 @@ def apply_tune(fps, kbps):
                 enc.set_property("key-int-max", key_int)
             elif fname == "vaapih264enc":
                 enc.set_property("keyframe-period", key_int)
-            elif fname == "nvh264enc":
+            elif fname in ("nvh264enc", "openh264enc"):
                 enc.set_property("gop-size", key_int)
             elif fname == "vp8enc":
                 enc.set_property("keyframe-max-dist", key_int)
@@ -485,6 +526,7 @@ out_w = int(sys.argv[5])
 out_h = int(sys.argv[6])
 initial_fps = max(5, min(120, int(sys.argv[7])))
 initial_kbps = max(300, min(40000, int(sys.argv[8])))
+vaapi_device = sys.argv[9] if len(sys.argv) > 9 and sys.argv[9].strip() else "/dev/dri/renderD128"
 
 expected_nv12_bytes = out_w * out_h * 3 // 2
 
@@ -506,7 +548,7 @@ def build_ffmpeg_cmd(fps, kbps):
         ffmpeg_bin, "-hide_banner", "-loglevel", "error",
         # FFmpeg -fflags nobuffer discards the first rawvideo frame while probing on each encoder restart.
         "-flags", "low_delay",
-        "-vaapi_device", "/dev/dri/renderD128",
+        "-vaapi_device", globals().get("vaapi_device", "/dev/dri/renderD128"),
         "-f", "rawvideo", "-pix_fmt", "nv12",
         "-s", f"{out_w}x{out_h}", "-r", str(fps), "-i", "pipe:0",
     ]
@@ -830,6 +872,45 @@ func waylandKeepaliveMs(fps int) int {
 	return ms
 }
 
+type waylandGstCaps struct {
+	ready         bool
+	canVP8        bool
+	canH264       bool
+	gstLaunchPath string
+}
+
+var (
+	waylandGstCapsOnce sync.Once
+	waylandGstCapsVal  waylandGstCaps
+)
+
+func waylandGStreamerCapabilities() waylandGstCaps {
+	waylandGstCapsOnce.Do(func() {
+		_, pyOK := waylandPyGstReady()
+		gstLaunch, gstLaunchErr := exec.LookPath("gst-launch-1.0")
+		hasGstLaunch := gstLaunchErr == nil
+		hasPipeWire := waylandGstHasPlugin("pipewiresrc")
+		hasConvertScale := hasPipeWire && waylandGstHasPlugin("videoconvert") && waylandGstHasPlugin("videoscale")
+		hasAppsink := pyOK && hasConvertScale && waylandGstHasPlugin("appsink")
+		hasVP8 := hasConvertScale && waylandGstHasPlugin("vp8enc")
+		hasAvmuxIVF := hasGstLaunch && hasVP8 && waylandGstHasPlugin("avmux_ivf")
+		h264Enc := ""
+		if hasConvertScale {
+			h264Enc, _ = waylandH264GstEncoder()
+		}
+		ready, canVP8 := waylandGStreamerCaptureReady(
+			pyOK, hasPipeWire, hasConvertScale, hasAppsink, hasVP8, hasAvmuxIVF, hasGstLaunch, h264Enc != "",
+		)
+		waylandGstCapsVal = waylandGstCaps{
+			ready:         ready,
+			canVP8:        canVP8,
+			canH264:       h264Enc != "",
+			gstLaunchPath: gstLaunch,
+		}
+	})
+	return waylandGstCapsVal
+}
+
 func waylandPipeWireReady() (string, bool) {
 	waylandToolsOnce.Do(func() {
 		gstLaunch, err := exec.LookPath("gst-launch-1.0")
@@ -863,6 +944,34 @@ type waylandPortalSession struct {
 	isMutter      bool
 	width         int
 	height        int
+}
+
+func (s *waylandPortalSession) reopenPipeWireRemote(ctx context.Context) error {
+	if s == nil || s.isMutter || s.conn == nil || s.sessionHandle == "" {
+		return nil
+	}
+	if s.pwFile != nil {
+		_ = s.pwFile.Close()
+		s.pwFile = nil
+	}
+	pCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var unixFD dbus.UnixFD
+	if err := s.conn.Object(portalDest, portalObjectPath).CallWithContext(
+		pCtx,
+		portalScreenCastIface+".OpenPipeWireRemote",
+		0,
+		s.sessionHandle,
+		map[string]dbus.Variant{},
+	).Store(&unixFD); err != nil {
+		return fmt.Errorf("portal OpenPipeWireRemote: %w", err)
+	}
+	pwFile := os.NewFile(uintptr(unixFD), "tailassist-pipewire-remote")
+	if pwFile == nil {
+		return errors.New("portal OpenPipeWireRemote returned invalid file descriptor")
+	}
+	s.pwFile = pwFile
+	return nil
 }
 
 func (s *waylandPortalSession) Close() {
@@ -920,11 +1029,17 @@ type mutterLogicalMonitor struct {
 }
 
 type mutterDisplayEntry struct {
-	Info      DisplayInfo
-	Connector string
+	Info       DisplayInfo
+	Connector  string
+	PhysWidth  int
+	PhysHeight int
 }
 
 func parseMutterDisplays(monitors []mutterMonitor, logical []mutterLogicalMonitor) []mutterDisplayEntry {
+	return parseMutterDisplaysWithLayout(monitors, logical, mutterLayoutModeLogical)
+}
+
+func parseMutterDisplaysWithLayout(monitors []mutterMonitor, logical []mutterLogicalMonitor, layoutMode uint32) []mutterDisplayEntry {
 	resByConn := make(map[string][2]int, len(monitors))
 	labelByConn := make(map[string]string, len(monitors))
 	for _, mon := range monitors {
@@ -958,7 +1073,7 @@ func parseMutterDisplays(monitors []mutterMonitor, logical []mutterLogicalMonito
 
 	var entries []mutterDisplayEntry
 	seen := make(map[string]struct{})
-	addConnector := func(conn string, x, y int, scale float64, primary bool) {
+	addConnector := func(conn string, x, y int, scale float64, transform uint32, primary bool) {
 		conn = strings.TrimSpace(conn)
 		if conn == "" {
 			return
@@ -968,19 +1083,18 @@ func parseMutterDisplays(monitors []mutterMonitor, logical []mutterLogicalMonito
 		}
 		seen[conn] = struct{}{}
 		res := resByConn[conn]
-		w, h := res[0], res[1]
-		if w <= 0 || h <= 0 {
-			w, h = 1920, 1080
-		}
 		if scale <= 0 {
 			scale = 1.0
 		}
+		w, h, streamW, streamH := mutterMonitorDimensions(res[0], res[1], scale, transform, layoutMode)
 		label := labelByConn[conn]
 		if label == "" {
 			label = conn
 		}
 		entries = append(entries, mutterDisplayEntry{
-			Connector: conn,
+			Connector:  conn,
+			PhysWidth:  streamW,
+			PhysHeight: streamH,
 			Info: DisplayInfo{
 				Name:    label,
 				X:       x,
@@ -995,16 +1109,16 @@ func parseMutterDisplays(monitors []mutterMonitor, logical []mutterLogicalMonito
 
 	for _, lm := range logical {
 		if lm.Primary && len(lm.Monitors) > 0 {
-			addConnector(lm.Monitors[0].Connector, int(lm.X), int(lm.Y), lm.Scale, true)
+			addConnector(lm.Monitors[0].Connector, int(lm.X), int(lm.Y), lm.Scale, lm.Transform, true)
 		}
 	}
 	for _, lm := range logical {
 		for _, spec := range lm.Monitors {
-			addConnector(spec.Connector, int(lm.X), int(lm.Y), lm.Scale, lm.Primary)
+			addConnector(spec.Connector, int(lm.X), int(lm.Y), lm.Scale, lm.Transform, lm.Primary)
 		}
 	}
 	for _, mon := range monitors {
-		addConnector(mon.Spec.Connector, 0, 0, 1.0, len(entries) == 0)
+		addConnector(mon.Spec.Connector, 0, 0, 1.0, 0, len(entries) == 0)
 	}
 	for i := range entries {
 		entries[i].Info.ID = fmt.Sprintf("display-%d", i)
@@ -1029,7 +1143,13 @@ func queryMutterDisplays(ctx context.Context, conn *dbus.Conn) ([]mutterDisplayE
 	if err := obj.CallWithContext(qCtx, mutterDisplayIface+".GetCurrentState", 0).Store(&serial, &monitors, &logical, &props); err != nil {
 		return nil, err
 	}
-	entries := parseMutterDisplays(monitors, logical)
+	layoutMode := mutterLayoutModeLogical
+	if v, ok := props["layout-mode"]; ok {
+		if lm, ok := v.Value().(uint32); ok && (lm == mutterLayoutModeLogical || lm == mutterLayoutModePhysical) {
+			layoutMode = lm
+		}
+	}
+	entries := parseMutterDisplaysWithLayout(monitors, logical, layoutMode)
 	if len(entries) == 0 {
 		return nil, errors.New("Mutter DisplayConfig reported no active monitors")
 	}
@@ -1100,7 +1220,10 @@ func openMutterScreenCast(ctx context.Context, displayID string, showCursor bool
 	var monW, monH int
 	for _, e := range entries {
 		if e.Connector == connector {
-			monW, monH = e.Info.Width, e.Info.Height
+			monW, monH = e.PhysWidth, e.PhysHeight
+			if monW <= 0 || monH <= 0 {
+				monW, monH = e.Info.Width, e.Info.Height
+			}
 			break
 		}
 	}
@@ -1236,6 +1359,13 @@ func openWaylandScreenCastPortal(ctx context.Context, sourceType uint32, restore
 			return nil, err
 		}
 	}
+	var portalVersion, availableCursorModes uint32
+	if prop, pErr := portalObj.GetProperty(portalScreenCastIface + ".version"); pErr == nil {
+		portalVersion, _ = prop.Value().(uint32)
+	}
+	if prop, pErr := portalObj.GetProperty(portalScreenCastIface + ".AvailableCursorModes"); pErr == nil {
+		availableCursorModes, _ = prop.Value().(uint32)
+	}
 
 	createToken := randomPortalToken("cs")
 	sessToken := randomPortalToken("sess")
@@ -1257,7 +1387,7 @@ func openWaylandScreenCastPortal(ctx context.Context, sourceType uint32, restore
 
 	selectToken := randomPortalToken("sel")
 	selectReqPath := portalRequestPath(sender, selectToken)
-	selectOpts := buildPortalSelectSourceOptsFor(selectToken, restoreToken, showCursor, sourceType)
+	selectOpts := buildPortalSelectSourceOptsWithCaps(selectToken, restoreToken, showCursor, sourceType, portalVersion, availableCursorModes)
 	if _, err := callPortalStep(pCtx, conn, selectReqPath, func() error {
 		return portalObj.CallWithContext(pCtx, portalScreenCastIface+".SelectSources", 0, sessionHandle, selectOpts).Err
 	}); err != nil {
@@ -1341,6 +1471,7 @@ func callPortalStep(
 	for {
 		select {
 		case <-ctx.Done():
+			_ = conn.Object(portalDest, reqPath).Call(portalRequestIface+".Close", 0)
 			return nil, ctx.Err()
 		case sig, ok := <-sigCh:
 			if !ok {
@@ -1606,36 +1737,105 @@ func buildWaylandGstArgsWithGL(nodeID uint32, pipewireFD int, fps, bitrateKbps i
 }
 
 var (
-	waylandH264Once sync.Once
-	waylandH264Enc  string
-	waylandH264HW   bool
+	waylandH264Once   sync.Once
+	waylandH264Enc    string
+	waylandH264HW     bool
+	waylandH264SWEnc  string
 )
+
+const linuxGstProbeScript = `
+import os, sys
+import gi
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+
+out_fd = os.dup(1)
+os.dup2(2, 1)
+sys.stdout = sys.stderr
+Gst.init(None)
+pipe = Gst.parse_launch(sys.argv[1])
+sink = pipe.get_by_name("sink")
+bus = pipe.get_bus()
+if pipe.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
+    pipe.set_state(Gst.State.NULL)
+    sys.exit(1)
+try:
+    for _ in range(4):
+        sample = sink.emit("try-pull-sample", 500_000_000)
+        if sample is None:
+            msg = bus.pop_filtered(Gst.MessageType.ERROR | Gst.MessageType.EOS)
+            if msg is not None:
+                break
+            continue
+        buf = sample.get_buffer()
+        if buf is None:
+            continue
+        ok, mi = buf.map(Gst.MapFlags.READ)
+        if not ok:
+            continue
+        try:
+            if mi.data:
+                os.write(out_fd, bytes(mi.data))
+        finally:
+            buf.unmap(mi)
+finally:
+    pipe.set_state(Gst.State.NULL)
+    os.close(out_fd)
+`
+
+func probeWaylandH264GstEncoder(name string) bool {
+	if !waylandGstHasPlugin(name) {
+		return false
+	}
+	baseArgs := []string{"-q", "videotestsrc", "num-buffers=2", "!",
+		"video/x-raw,format=" + waylandH264Format(name) + ",width=320,height=180,framerate=30/1", "!"}
+	fullArgs := appendWaylandH264Encoder(baseArgs, name, 30, 1800)
+
+	var (
+		out []byte
+		err error
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if gst, lookErr := exec.LookPath("gst-launch-1.0"); lookErr == nil {
+		out, err = exec.CommandContext(ctx, gst, fullArgs...).Output()
+	} else if py, pyOK := waylandPyGstReady(); pyOK {
+		desc := buildWaylandAppsinkPipelineString(fullArgs)
+		out, err = exec.CommandContext(ctx, py, "-u", "-c", linuxGstProbeScript, desc).Output()
+	} else {
+		return false
+	}
+	if err != nil || len(out) == 0 {
+		return false
+	}
+	frame, err := NewH264Reader(bytes.NewReader(out)).NextFrame("probe", time.Second/30)
+	return err == nil && frame.KeyFrame
+}
 
 func waylandH264GstEncoder() (encoder string, hardware bool) {
 	waylandH264Once.Do(func() {
-		gst, err := exec.LookPath("gst-launch-1.0")
-		if err != nil {
-			return
-		}
-		for _, name := range []string{"vah264enc", "vaapih264enc", "nvh264enc", "x264enc"} {
+		for _, name := range linuxAllH264GstEncoderPriority() {
 			// Installed GStreamer encoder plugins may still fail at runtime on NV12 or constrained-baseline with the host GPU driver, so probe the live options on synthetic video.
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			args := []string{"-q", "videotestsrc", "num-buffers=2", "!",
-				"video/x-raw,format=" + waylandH264Format(name) + ",width=320,height=180,framerate=30/1", "!"}
-			out, err := exec.CommandContext(ctx, gst, appendWaylandH264Encoder(args, name, 30, 1800)...).Output()
-			cancel()
-			if err != nil {
+			if !probeWaylandH264GstEncoder(name) {
 				continue
 			}
-			frame, err := NewH264Reader(bytes.NewReader(out)).NextFrame("probe", time.Second/30)
-			if err == nil && frame.KeyFrame {
+			isHW := isWaylandHardwareH264GstEncoder(name)
+			if waylandH264Enc == "" {
 				waylandH264Enc = name
-				waylandH264HW = name != "x264enc"
+				waylandH264HW = isHW
+			}
+			if !isHW {
+				waylandH264SWEnc = name
 				return
 			}
 		}
 	})
 	return waylandH264Enc, waylandH264HW
+}
+
+func waylandSoftwareH264GstEncoder() string {
+	waylandH264GstEncoder()
+	return waylandH264SWEnc
 }
 
 func waylandH264Format(name string) string {
@@ -1688,6 +1888,16 @@ func appendWaylandH264Encoder(args []string, encName string, fps, bitrateKbps in
 			"name=enc",
 			"preset=low-latency-hp",
 			fmt.Sprintf("bitrate=%d", bitrateKbps),
+			fmt.Sprintf("gop-size=%d", keyInt),
+		)
+	case "openh264enc":
+		args = append(args,
+			"openh264enc",
+			"name=enc",
+			"usage-type=screen",
+			"rate-control=bitrate",
+			"complexity=low",
+			fmt.Sprintf("bitrate=%d", openh264BitrateBps(bitrateKbps)),
 			fmt.Sprintf("gop-size=%d", keyInt),
 		)
 	default:

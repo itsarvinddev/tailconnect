@@ -198,7 +198,7 @@ func TestParseLinuxNativeProbe(t *testing.T) {
 }
 
 func TestLinuxNativeCodecAndCaps(t *testing.T) {
-	for in, want := range map[string]string{"": "h264", "auto": "h264", "h264": "h264", "h265": "h265", "vp8": "", "h265_hdr": ""} {
+	for in, want := range map[string]string{"": "h264", "auto": "h264", "h264": "h264", "h265": "h265", "av1": "av1", "vp8": "", "h265_hdr": ""} {
 		if got := linuxNativeCodec(in); got != want {
 			t.Fatalf("linuxNativeCodec(%q) = %q, want %q", in, got, want)
 		}

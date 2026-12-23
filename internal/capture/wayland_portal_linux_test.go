@@ -526,6 +526,38 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 		t.Fatalf("selectMutterConnector('display-1') = %q, want HDMI-1", got)
 	}
 
+	hidpi := parseMutterDisplaysWithLayout(
+		[]mutterMonitor{
+			{
+				Spec: mutterMonitorSpec{Connector: "DP-1"},
+				Modes: []mutterMonitorMode{
+					{ID: "3840x2160@60", Width: 3840, Height: 2160, Properties: map[string]dbus.Variant{"is-current": dbus.MakeVariant(true)}},
+				},
+			},
+			{
+				Spec: mutterMonitorSpec{Connector: "HDMI-1"},
+				Modes: []mutterMonitorMode{
+					{ID: "1920x1080@60", Width: 1920, Height: 1080, Properties: map[string]dbus.Variant{"is-current": dbus.MakeVariant(true)}},
+				},
+			},
+		},
+		[]mutterLogicalMonitor{
+			{X: 0, Y: 0, Scale: 1.5, Primary: true, Monitors: []mutterMonitorSpec{{Connector: "DP-1"}}},
+			{X: 2560, Y: 0, Scale: 1.0, Primary: false, Monitors: []mutterMonitorSpec{{Connector: "HDMI-1"}}},
+		},
+		mutterLayoutModeLogical,
+	)
+	if len(hidpi) != 2 || hidpi[0].Info.Width != 2560 || hidpi[0].Info.Height != 1440 || hidpi[0].PhysWidth != 3840 || hidpi[0].PhysHeight != 2160 {
+		t.Fatalf("unexpected HiDPI Mutter logical/physical dims: %+v", hidpi)
+	}
+
+	openh264Args := buildWaylandH264GstArgsWithGL(92, 3, 60, 4000, "openh264enc", waylandPipelineOptions{appsink: true}, 1920, 1080)
+	for _, want := range []string{"openh264enc", "usage-type=screen", "rate-control=bitrate", "bitrate=4000000", "gop-size=60", "video/x-raw,format=I420"} {
+		if !slices.Contains(openh264Args, want) {
+			t.Fatalf("openh264enc args missing %q: %v", want, openh264Args)
+		}
+	}
+
 	gstPath, ok := waylandPipeWireReady()
 	if !ok {
 		t.Skip("GStreamer pipewiresrc/vp8enc/avmux_ivf not installed")

@@ -26,6 +26,7 @@ type PipeWireNode struct {
 func ParseXrandrOutput(raw string) []DisplayInfo {
 	var displays []DisplayInfo
 	idx := 0
+	hasPrimary := false
 	for _, line := range strings.Split(raw, "\n") {
 		m := xrandrConnectedRe.FindStringSubmatch(strings.TrimSpace(line))
 		if len(m) != 7 {
@@ -38,6 +39,10 @@ func ParseXrandrOutput(raw string) []DisplayInfo {
 		if w <= 0 || h <= 0 {
 			continue
 		}
+		isPrimary := strings.TrimSpace(m[2]) == "primary"
+		if isPrimary {
+			hasPrimary = true
+		}
 		displays = append(displays, DisplayInfo{
 			ID:      fmt.Sprintf("display-%d", idx),
 			Name:    m[1],
@@ -46,9 +51,12 @@ func ParseXrandrOutput(raw string) []DisplayInfo {
 			Width:   w,
 			Height:  h,
 			Scale:   1.0,
-			Primary: strings.TrimSpace(m[2]) == "primary" || idx == 0,
+			Primary: isPrimary,
 		})
 		idx++
+	}
+	if !hasPrimary && len(displays) > 0 {
+		displays[0].Primary = true
 	}
 	return displays
 }

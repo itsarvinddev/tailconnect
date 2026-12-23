@@ -35,7 +35,7 @@ func (r waylandCaptureRequest) virtual() bool { return r.sourceType == portalSou
 func resolveWaylandCaptureRequest(displayID string, lookup func(string) (display.Mode, bool)) (waylandCaptureRequest, error) {
 	mode, ok := lookup(displayID)
 	if !ok {
-		return waylandCaptureRequest{sourceType: portalSourceMonitor, tokenKey: waylandTokenMonitor}, nil
+		return waylandCaptureRequest{sourceType: portalSourceMonitor, tokenKey: waylandMonitorTokenKey(displayID)}, nil
 	}
 	if mode.Scale != 1 {
 		return waylandCaptureRequest{}, errors.New("GNOME virtual displays cannot use HiDPI scaling; the screen-cast portal gives no control over scale")

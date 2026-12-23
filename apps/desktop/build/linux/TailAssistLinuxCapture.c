@@ -1023,10 +1023,15 @@ static void renegotiate(struct app *a, const struct fmt_map *fixed_fmt, uint64_t
 
 static void drop_modifier(struct app *a, uint64_t mod) {
     int j = 0;
+    bool removed = false;
     for (int i = 0; i < a->n_mods; i++) {
-        if (a->mods[i] != mod) a->mods[j++] = a->mods[i];
+        if (a->mods[i] != mod) {
+            a->mods[j++] = a->mods[i];
+        } else {
+            removed = true;
+        }
     }
-    a->n_mods = j;
+    a->n_mods = removed ? j : 0;
 }
 
 static const struct fmt_map *find_format(uint32_t spa) {
