@@ -69,6 +69,40 @@ if [ -x "$PORTABLE/tailassist-linux-capture" ]; then
 fi
 
 printf 'rpm\n' > "$STAGE/package-format"
+cat > "$STAGE/rpm-postinst.sh" <<'EOF'
+#!/bin/sh
+if command -v modprobe >/dev/null 2>&1; then
+  modprobe uinput 2>/dev/null || true
+fi
+if command -v udevadm >/dev/null 2>&1; then
+  udevadm control --reload-rules 2>/dev/null || true
+  udevadm trigger --subsystem-match=misc --sysname-match=uinput 2>/dev/null || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q /usr/share/applications 2>/dev/null || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
+fi
+exit 0
+EOF
+chmod 0755 "$STAGE/rpm-postinst.sh"
+
+cat > "$STAGE/rpm-postrm.sh" <<'EOF'
+#!/bin/sh
+if command -v udevadm >/dev/null 2>&1; then
+  udevadm control --reload-rules 2>/dev/null || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q /usr/share/applications 2>/dev/null || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
+fi
+exit 0
+EOF
+chmod 0755 "$STAGE/rpm-postrm.sh"
+
 cat > "$STAGE/nfpm.yaml" <<EOF
 name: tailassist
 arch: ${ARCH}
@@ -87,12 +121,24 @@ description: |-
   private tailnet and guest Funnel remote desktop support, group voice/video
   Meet, chat, clipboard sync, and resumable SHA-256 file transfers.
 recommends:
+  - gstreamer1
+  - gstreamer1-plugins-base
   - gstreamer1-plugins-good
+  - gstreamer1-plugin-openh264
+  - gstreamer1-plugins-bad-free
   - gstreamer1-plugin-libav
   - pipewire-gstreamer
+  - pipewire-utils
+  - pulseaudio-utils
   - python3-gobject
   - wireplumber
   - wl-clipboard
+  - xclip
+  - xdg-utils
+  - /usr/bin/ffmpeg
+scripts:
+  postinstall: ${STAGE}/rpm-postinst.sh
+  postremove: ${STAGE}/rpm-postrm.sh
 contents:
   - src: ${PORTABLE}/tailassist-desktop
     dst: /usr/bin/tailassist-desktop
@@ -113,8 +159,10 @@ ${CAPTURE_CONTENT}
     dst: /usr/share/icons/hicolor/scalable/apps/tailassist.svg
   - src: ${PORTABLE}/share/tailassist.png
     dst: /usr/share/icons/hicolor/256x256/apps/tailassist.png
-  - src: ${PORTABLE}/share/99-tailassist-uinput.rules
-    dst: /usr/lib/udev/rules.d/99-tailassist-uinput.rules
+  - src: ${PORTABLE}/share/70-tailassist-uinput.rules
+    dst: /usr/lib/udev/rules.d/70-tailassist-uinput.rules
+  - src: ${PORTABLE}/share/tailassist-uinput.conf
+    dst: /usr/lib/modules-load.d/tailassist-uinput.conf
   - src: ${PORTABLE}/share/tailassist-agent.service
     dst: /usr/lib/systemd/user/tailassist-agent.service
   - src: ${STAGE}/package-format
@@ -162,7 +210,9 @@ install -m 0644 "$PORTABLE/share/tailassist.svg" "$APPDIR/usr/share/icons/hicolo
 install -m 0644 "$PORTABLE/share/tailassist.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/tailassist.png"
 install -m 0644 "$PORTABLE/share/tailassist.png" "$APPDIR/tailassist.png"
 ln -s tailassist.png "$APPDIR/.DirIcon"
-install -m 0644 "$PORTABLE/LICENSE" "$PORTABLE/noVNC-NOTICE.txt" "$APPDIR/usr/share/doc/tailassist/"
+install -m 0644 "$PORTABLE/LICENSE" "$PORTABLE/noVNC-NOTICE.txt" \
+  "$PORTABLE/share/70-tailassist-uinput.rules" "$PORTABLE/share/tailassist-uinput.conf" \
+  "$APPDIR/usr/share/doc/tailassist/"
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"

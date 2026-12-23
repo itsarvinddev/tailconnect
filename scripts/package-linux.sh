@@ -81,7 +81,8 @@ fi
 cp LICENSE README.md "$PORTABLE/"
 cp internal/macunlock/dist/noVNC-NOTICE.txt "$PORTABLE/"
 cp apps/desktop/build/linux/tailassist.desktop "$PORTABLE/share/"
-cp apps/desktop/build/linux/99-tailassist-uinput.rules "$PORTABLE/share/"
+cp apps/desktop/build/linux/70-tailassist-uinput.rules "$PORTABLE/share/"
+cp apps/desktop/build/linux/tailassist-uinput.conf "$PORTABLE/share/"
 cp apps/desktop/build/linux/tailassist-agent.service "$PORTABLE/share/"
 cp apps/desktop/build/icons/tailassist.svg "$PORTABLE/share/"
 cp apps/desktop/build/icons/tailassist-256.png "$PORTABLE/share/tailassist.png"
@@ -99,6 +100,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps" \
     "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps" \
     "$DEB_ROOT/usr/lib/udev/rules.d" \
+    "$DEB_ROOT/usr/lib/modules-load.d" \
     "$DEB_ROOT/usr/lib/systemd/user" \
     "$DEB_ROOT/usr/share/doc/tailassist"
 
@@ -111,12 +113,13 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   install -m 0644 apps/desktop/build/linux/tailassist.desktop "$DEB_ROOT/usr/share/applications/tailassist.desktop"
   install -m 0644 apps/desktop/build/icons/tailassist.svg "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/tailassist.svg"
   install -m 0644 apps/desktop/build/icons/tailassist-256.png "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/tailassist.png"
-  install -m 0644 apps/desktop/build/linux/99-tailassist-uinput.rules "$DEB_ROOT/usr/lib/udev/rules.d/99-tailassist-uinput.rules"
+  install -m 0644 apps/desktop/build/linux/70-tailassist-uinput.rules "$DEB_ROOT/usr/lib/udev/rules.d/70-tailassist-uinput.rules"
+  install -m 0644 apps/desktop/build/linux/tailassist-uinput.conf "$DEB_ROOT/usr/lib/modules-load.d/tailassist-uinput.conf"
   install -m 0644 apps/desktop/build/linux/tailassist-agent.service "$DEB_ROOT/usr/lib/systemd/user/tailassist-agent.service"
   install -m 0644 LICENSE "$DEB_ROOT/usr/share/doc/tailassist/copyright"
   install -m 0644 internal/macunlock/dist/noVNC-NOTICE.txt "$DEB_ROOT/usr/share/doc/tailassist/noVNC-NOTICE.txt"
 
-  RECOMMENDS="gstreamer1.0-tools, gstreamer1.0-pipewire, gstreamer1.0-plugins-good, gstreamer1.0-libav, python3-gi, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, ffmpeg, wireplumber, wl-clipboard"
+  RECOMMENDS="gstreamer1.0-tools, gstreamer1.0-pipewire, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-gl, gstreamer1.0-plugins-ugly | gstreamer1.0-plugins-bad, gstreamer1.0-libav, python3-gi, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, ffmpeg, wireplumber | pipewire-media-session, pulseaudio-utils, wl-clipboard, xclip | xsel, xdg-utils"
   if [ -n "$CAPTURE_HELPER" ]; then
     RECOMMENDS="${RECOMMENDS}${CAPTURE_HELPER_DEPS:+, ${CAPTURE_HELPER_DEPS}}, mesa-va-drivers | intel-media-va-driver | va-driver-all | va-driver"
   fi
@@ -134,6 +137,46 @@ Description: TailConnect remote desktop and meetings over Tailscale and WebRTC
  private tailnet and guest Funnel remote desktop support, group voice/video
  Meet, chat, clipboard sync, and resumable SHA-256 file transfers.
 EOF
+
+  cat > "$DEB_ROOT/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+  if command -v modprobe >/dev/null 2>&1; then
+    modprobe uinput 2>/dev/null || true
+  fi
+  if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules 2>/dev/null || true
+    udevadm trigger --subsystem-match=misc --sysname-match=uinput 2>/dev/null || true
+  fi
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications 2>/dev/null || true
+  fi
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
+  fi
+fi
+exit 0
+EOF
+  chmod 0755 "$DEB_ROOT/DEBIAN/postinst"
+
+  cat > "$DEB_ROOT/DEBIAN/postrm" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+  if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules 2>/dev/null || true
+  fi
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications 2>/dev/null || true
+  fi
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
+  fi
+fi
+exit 0
+EOF
+  chmod 0755 "$DEB_ROOT/DEBIAN/postrm"
 
   dpkg-deb --root-owner-group --build "$DEB_ROOT" "${OUT_DIR}/${ARCHIVE_BASE}.deb" >/dev/null
   echo "==> Wrote ${OUT_DIR}/${ARCHIVE_BASE}.deb"
