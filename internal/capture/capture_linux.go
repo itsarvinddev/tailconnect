@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/itsarvinddev/tailconnect/internal/display"
+	"github.com/itsarvinddev/tailconnect/internal/input"
 )
 
 const (
@@ -347,8 +348,28 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			ps   *waylandPortalSession
 			pErr error
 		)
+		needPortalInput := !waylandReq.virtual() && !input.UinputAccessible() && input.PortalRemoteDesktopAvailable(ctx)
+		if needPortalInput {
+			rdTokenKey := waylandTokenRemoteDesktop + "-" + waylandReq.tokenKey
+			rdRestore := ""
+			if !opts.ResetPortalToken {
+				rdRestore = loadWaylandRestoreTokenFor(rdTokenKey)
+			} else {
+				saveWaylandRestoreTokenFor(rdTokenKey, "")
+			}
+			ps, pErr = openWaylandRemoteDesktopPortal(ctx, waylandReq.sourceType, rdRestore, showCursor)
+			if pErr != nil && rdRestore != "" && !strings.Contains(strings.ToLower(pErr.Error()), "cancelled") {
+				saveWaylandRestoreTokenFor(rdTokenKey, "")
+				ps, pErr = openWaylandRemoteDesktopPortal(ctx, waylandReq.sourceType, "", showCursor)
+			}
+			if ps != nil {
+				waylandReq.tokenKey = rdTokenKey
+			} else if pErr != nil && strings.Contains(strings.ToLower(pErr.Error()), "cancelled") {
+				return pErr
+			}
+		}
 		// Direct Mutter ScreenCast captures monitors without a chooser dialog, whereas virtual monitors and non-GNOME compositors require xdg-desktop-portal.
-		if !opts.ResetPortalToken && !waylandReq.virtual() {
+		if ps == nil && !opts.ResetPortalToken && !waylandReq.virtual() {
 			ps, pErr = openMutterScreenCast(ctx, displayID, showCursor)
 		}
 		if ps == nil {
@@ -360,6 +381,17 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		}
 		if pErr != nil {
 			return pErr
+		}
+		if ps.inputTarget != nil {
+			if ps.inputTarget.StreamWidth <= 0 || ps.inputTarget.StreamHeight <= 0 {
+				if displays, lErr := c.ListDisplays(ctx); lErr == nil {
+					if matched, found := FindDisplayByID(displays, displayID); found && matched.Width > 0 && matched.Height > 0 {
+						ps.inputTarget.StreamWidth = matched.Width
+						ps.inputTarget.StreamHeight = matched.Height
+					}
+				}
+			}
+			input.SetWaylandPortalSession(ps.inputTarget)
 		}
 		if waylandReq.virtual() {
 			ps.width, ps.height = waylandReq.width, waylandReq.height

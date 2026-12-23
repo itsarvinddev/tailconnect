@@ -18,20 +18,26 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+
+	"github.com/itsarvinddev/tailconnect/internal/input"
 )
 
 const (
 	portalDest                = "org.freedesktop.portal.Desktop"
 	portalObjectPath          = dbus.ObjectPath("/org/freedesktop/portal/desktop")
 	portalScreenCastIface     = "org.freedesktop.portal.ScreenCast"
+	portalRemoteDesktopIface  = "org.freedesktop.portal.RemoteDesktop"
 	portalRequestIface        = "org.freedesktop.portal.Request"
 	portalSessionIface        = "org.freedesktop.portal.Session"
 	portalSourceMonitor       = uint32(1)
 	portalSourceWindow        = uint32(2)
+	portalDeviceKeyboard      = uint32(1)
+	portalDevicePointer       = uint32(2)
 	portalCursorHidden        = uint32(1)
 	portalCursorEmbedded      = uint32(2)
 	portalPersistUntilRevoked = uint32(2)
 	portalStartTimeout        = 60 * time.Second
+	waylandTokenRemoteDesktop = "remotedesktop"
 
 	mutterDisplayDest  = "org.gnome.Mutter.DisplayConfig"
 	mutterDisplayPath  = dbus.ObjectPath("/org/gnome/Mutter/DisplayConfig")
@@ -942,6 +948,8 @@ type waylandPortalSession struct {
 	pwFile        *os.File
 	restoreToken  string
 	isMutter      bool
+	remoteDesktop bool
+	inputTarget   *input.WaylandPortalTarget
 	width         int
 	height        int
 }
@@ -977,6 +985,10 @@ func (s *waylandPortalSession) reopenPipeWireRemote(ctx context.Context) error {
 func (s *waylandPortalSession) Close() {
 	if s == nil {
 		return
+	}
+	if s.inputTarget != nil {
+		input.ClearWaylandPortalSession(s.inputTarget)
+		s.inputTarget = nil
 	}
 	if s.pwFile != nil {
 		_ = s.pwFile.Close()
@@ -1435,6 +1447,156 @@ func openWaylandScreenCastPortal(ctx context.Context, sourceType uint32, restore
 	stream.conn = conn
 	stream.sessionHandle = sessionHandle
 	stream.pwFile = pwFile
+	cleanupConn = false
+	return stream, nil
+}
+
+// A combined RemoteDesktop + ScreenCast portal session shares one consent prompt and supplies the stream node ID required by NotifyPointerMotionAbsolute when /dev/uinput is unavailable.
+func openWaylandRemoteDesktopPortal(ctx context.Context, sourceType uint32, restoreToken string, showCursor bool) (*waylandPortalSession, error) {
+	pCtx, cancel := context.WithTimeout(ctx, portalStartTimeout)
+	defer cancel()
+
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		return nil, fmt.Errorf("connect session dbus: %w", err)
+	}
+	cleanupConn := true
+	defer func() {
+		if cleanupConn {
+			_ = conn.Close()
+		}
+	}()
+
+	names := conn.Names()
+	if len(names) == 0 {
+		return nil, errors.New("dbus session connection has no unique name")
+	}
+	sender := names[0]
+	portalObj := conn.Object(portalDest, portalObjectPath)
+
+	var rdVersion, scVersion, availableCursorModes uint32
+	if prop, pErr := portalObj.GetProperty(portalRemoteDesktopIface + ".version"); pErr == nil {
+		rdVersion, _ = prop.Value().(uint32)
+	}
+	if prop, pErr := portalObj.GetProperty(portalScreenCastIface + ".version"); pErr == nil {
+		scVersion, _ = prop.Value().(uint32)
+	}
+	if prop, pErr := portalObj.GetProperty(portalScreenCastIface + ".AvailableCursorModes"); pErr == nil {
+		availableCursorModes, _ = prop.Value().(uint32)
+	}
+
+	createToken := randomPortalToken("rdcs")
+	sessToken := randomPortalToken("rdsess")
+	createReqPath := portalRequestPath(sender, createToken)
+	createResults, err := callPortalStep(pCtx, conn, createReqPath, func() error {
+		opts := map[string]dbus.Variant{
+			"handle_token":         dbus.MakeVariant(createToken),
+			"session_handle_token": dbus.MakeVariant(sessToken),
+		}
+		return portalObj.CallWithContext(pCtx, portalRemoteDesktopIface+".CreateSession", 0, opts).Err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("portal RemoteDesktop.CreateSession: %w", err)
+	}
+	sessionHandle, err := extractSessionHandle(createResults)
+	if err != nil {
+		return nil, err
+	}
+	closeSession := func() {
+		_ = conn.Object(portalDest, sessionHandle).Call(portalSessionIface+".Close", 0)
+	}
+
+	devToken := randomPortalToken("rddev")
+	devReqPath := portalRequestPath(sender, devToken)
+	devOpts := map[string]dbus.Variant{
+		"handle_token": dbus.MakeVariant(devToken),
+		"types":        dbus.MakeVariant(portalDeviceKeyboard | portalDevicePointer),
+	}
+	if rdVersion == 0 || rdVersion >= 2 {
+		devOpts["persist_mode"] = dbus.MakeVariant(portalPersistUntilRevoked)
+		if tok := strings.TrimSpace(restoreToken); tok != "" {
+			devOpts["restore_token"] = dbus.MakeVariant(tok)
+		}
+	}
+	if _, err := callPortalStep(pCtx, conn, devReqPath, func() error {
+		return portalObj.CallWithContext(pCtx, portalRemoteDesktopIface+".SelectDevices", 0, sessionHandle, devOpts).Err
+	}); err != nil {
+		closeSession()
+		return nil, fmt.Errorf("portal RemoteDesktop.SelectDevices: %w", err)
+	}
+
+	selectToken := randomPortalToken("rdsel")
+	selectReqPath := portalRequestPath(sender, selectToken)
+	// xdg-desktop-portal requires persist_mode and restore_token on RemoteDesktop.SelectDevices rather than ScreenCast.SelectSources in combined sessions.
+	selectOpts := map[string]dbus.Variant{
+		"handle_token": dbus.MakeVariant(selectToken),
+		"types":        dbus.MakeVariant(sourceType),
+		"multiple":     dbus.MakeVariant(false),
+	}
+	if incCursor, cursorMode, _ := filterPortalSelectSourceOptions(scVersion, availableCursorModes, showCursor); incCursor {
+		selectOpts["cursor_mode"] = dbus.MakeVariant(cursorMode)
+	}
+	if _, err := callPortalStep(pCtx, conn, selectReqPath, func() error {
+		return portalObj.CallWithContext(pCtx, portalScreenCastIface+".SelectSources", 0, sessionHandle, selectOpts).Err
+	}); err != nil {
+		closeSession()
+		return nil, fmt.Errorf("portal ScreenCast.SelectSources: %w", err)
+	}
+
+	startToken := randomPortalToken("rdst")
+	startReqPath := portalRequestPath(sender, startToken)
+	startResults, err := callPortalStep(pCtx, conn, startReqPath, func() error {
+		opts := map[string]dbus.Variant{
+			"handle_token": dbus.MakeVariant(startToken),
+		}
+		return portalObj.CallWithContext(pCtx, portalRemoteDesktopIface+".Start", 0, sessionHandle, "", opts).Err
+	})
+	if err != nil {
+		closeSession()
+		return nil, fmt.Errorf("portal RemoteDesktop.Start: %w", err)
+	}
+
+	stream, err := extractPortalStream(startResults)
+	if err != nil {
+		closeSession()
+		return nil, err
+	}
+
+	var unixFD dbus.UnixFD
+	if err := portalObj.CallWithContext(
+		pCtx,
+		portalScreenCastIface+".OpenPipeWireRemote",
+		0,
+		sessionHandle,
+		map[string]dbus.Variant{},
+	).Store(&unixFD); err != nil {
+		closeSession()
+		return nil, fmt.Errorf("portal OpenPipeWireRemote: %w", err)
+	}
+	pwFile := os.NewFile(uintptr(unixFD), "tailassist-pipewire-remote")
+	if pwFile == nil {
+		closeSession()
+		return nil, errors.New("portal OpenPipeWireRemote returned invalid file descriptor")
+	}
+
+	var grantedDevices uint32
+	if v, ok := startResults["devices"]; ok {
+		grantedDevices, _ = v.Value().(uint32)
+	}
+	stream.conn = conn
+	stream.sessionHandle = sessionHandle
+	stream.pwFile = pwFile
+	stream.remoteDesktop = true
+	if grantedDevices != 0 {
+		stream.inputTarget = &input.WaylandPortalTarget{
+			Conn:          conn,
+			SessionHandle: sessionHandle,
+			StreamNodeID:  stream.nodeID,
+			StreamWidth:   stream.width,
+			StreamHeight:  stream.height,
+			Devices:       grantedDevices,
+		}
+	}
 	cleanupConn = false
 	return stream, nil
 }
