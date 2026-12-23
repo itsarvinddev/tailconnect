@@ -55,6 +55,28 @@ func TestWinNativeFrameEncodeDecodeAndBounds(t *testing.T) {
 	}
 }
 
+func TestBuildWinNativeCaptureArgsH264Profile(t *testing.T) {
+	has := func(spec winNativeCaptureSpec) bool {
+		for _, arg := range buildWinNativeCaptureArgs(spec) {
+			if arg == "--baseline" {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(winNativeCaptureSpec{Codec: "h264"}) || !has(winNativeCaptureSpec{}) {
+		t.Fatal("H.264 capture must ask for the baseline profile")
+	}
+	if has(winNativeCaptureSpec{Codec: "h264", Chroma444: true}) {
+		t.Fatal("4:4:4 capture cannot use the baseline profile")
+	}
+	for _, codec := range []string{"h265", "h265_hdr", "av1"} {
+		if has(winNativeCaptureSpec{Codec: codec}) {
+			t.Fatalf("%s capture must not ask for an H.264 profile", codec)
+		}
+	}
+}
+
 func TestBuildWinNativeCaptureArgs(t *testing.T) {
 	args := buildWinNativeCaptureArgs(winNativeCaptureSpec{
 		DisplayID:   "display-2",

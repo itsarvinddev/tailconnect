@@ -89,6 +89,9 @@ func buildWinNativeCaptureArgs(spec winNativeCaptureSpec) []string {
 	}
 	if spec.Chroma444 {
 		args = append(args, "--chroma444")
+	} else if codec == "h264" {
+		// The screen track is offered as constrained baseline, and some browsers cannot decode anything higher.
+		args = append(args, "--baseline")
 	}
 	if spec.MaxWidth > 0 && spec.MaxHeight > 0 {
 		args = append(args,
