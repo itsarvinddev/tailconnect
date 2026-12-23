@@ -256,3 +256,41 @@ func TestLinuxTypedClipboardPNGAndCopiedFiles(t *testing.T) {
 		t.Fatalf("secret-marked file list escaped: %v", err)
 	}
 }
+
+func TestLinuxClipboardXselFallbackAndWlCopyPlainText(t *testing.T) {
+	tmp := t.TempDir()
+	xselLog := filepath.Join(tmp, "xsel.log")
+	xselBin := filepath.Join(tmp, "xsel")
+	xselScript := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + xselLog + "'\nif [ \"$2\" = \"--output\" ]; then printf 'from-xsel'; else cat >/dev/null; fi\n"
+	if err := os.WriteFile(xselBin, []byte(xselScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	syncer := &SystemSyncer{
+		getenv: func(k string) string {
+			if k == "DISPLAY" {
+				return ":0"
+			}
+			return ""
+		},
+		waylandSocket: func() bool { return false },
+		lookPath: func(name string) (string, error) {
+			if name == "xsel" {
+				return xselBin, nil
+			}
+			return "", errors.New("not found")
+		},
+	}
+
+	item, err := syncer.Read(context.Background())
+	if err != nil || item.MIMEType != "text/plain" || string(item.Data) != "from-xsel" {
+		t.Fatalf("xsel Read = (%+v, %v)", item, err)
+	}
+	if err := syncer.Write(context.Background(), Item{MIMEType: "text/plain", Data: []byte("to-xsel")}); err != nil {
+		t.Fatalf("xsel Write: %v", err)
+	}
+	logBytes, err := os.ReadFile(xselLog)
+	if err != nil || !strings.Contains(string(logBytes), "--clipboard --output") || !strings.Contains(string(logBytes), "--clipboard --input") {
+		t.Fatalf("unexpected xsel invocations: %s (%v)", string(logBytes), err)
+	}
+}
