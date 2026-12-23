@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,9 +23,14 @@ const (
 )
 
 var (
-	pwAudioToolsOnce sync.Once
-	pwAudioToolsOK   bool
-	pwAudioGstPath   string
+	pwAudioToolsOnce    sync.Once
+	pwAudioToolsOK      bool
+	pwAudioGstPath      string
+	pwAudioHasTargetObj bool
+
+	pulseAudioToolsOnce sync.Once
+	pulseAudioToolsOK   bool
+	pulseAudioGstPath   string
 )
 
 func pipewireAudioGstReady() (string, bool) {
@@ -38,16 +45,94 @@ func pipewireAudioGstReady() (string, bool) {
 		}
 		for _, plugin := range []string{"pipewiresrc", "audioconvert", "audioresample", "opusenc", "oggmux", "fdsink"} {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			checkErr := exec.CommandContext(ctx, gstInspect, plugin).Run()
+			out, checkErr := exec.CommandContext(ctx, gstInspect, plugin).Output()
 			cancel()
 			if checkErr != nil {
 				return
+			}
+			if plugin == "pipewiresrc" {
+				pwAudioHasTargetObj = strings.Contains(string(out), "target-object")
 			}
 		}
 		pwAudioGstPath = gstLaunch
 		pwAudioToolsOK = true
 	})
 	return pwAudioGstPath, pwAudioToolsOK
+}
+
+func pulseAudioGstReady() (string, bool) {
+	pulseAudioToolsOnce.Do(func() {
+		gstLaunch, err := exec.LookPath("gst-launch-1.0")
+		if err != nil {
+			return
+		}
+		gstInspect, err := exec.LookPath("gst-inspect-1.0")
+		if err != nil {
+			return
+		}
+		for _, plugin := range []string{"pulsesrc", "audioconvert", "audioresample", "opusenc", "oggmux", "fdsink"} {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			checkErr := exec.CommandContext(ctx, gstInspect, plugin).Run()
+			cancel()
+			if checkErr != nil {
+				return
+			}
+		}
+		pulseAudioGstPath = gstLaunch
+		pulseAudioToolsOK = true
+	})
+	return pulseAudioGstPath, pulseAudioToolsOK
+}
+
+func linuxAudioRuntimeDir() string {
+	if dir := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); dir != "" {
+		return dir
+	}
+	return "/run/user/" + strconv.Itoa(os.Getuid())
+}
+
+func isUnixSocket(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode()&os.ModeSocket != 0
+}
+
+func inspectLinuxAudioEnvironment(ctx context.Context) (linuxAudioProbeState, pipewireSinkInfo, string, string, string, string) {
+	pwGstPath, pwGstOK := pipewireAudioGstReady()
+	pulseGstPath, pulseGstOK := pulseAudioGstReady()
+	ffmpegPath, ffErr := exec.LookPath("ffmpeg")
+	pactlPath, pactlErr := exec.LookPath("pactl")
+
+	var pwSink pipewireSinkInfo
+	if pwGstOK {
+		if sink, found := resolvePipeWireDefaultSink(ctx); found && sink.targetObject() != "" {
+			pwSink = sink
+		}
+	}
+	pulseSink := ""
+	if pactlErr == nil {
+		pulseSink = defaultPulseSink(ctx, pactlPath)
+	}
+	runtimeDir := linuxAudioRuntimeDir()
+	pulseSocket := isUnixSocket(filepath.Join(runtimeDir, "pulse", "native"))
+	if !pulseSocket {
+		if ps := strings.TrimSpace(os.Getenv("PULSE_SERVER")); ps != "" {
+			if p, ok := strings.CutPrefix(ps, "unix:"); ok {
+				pulseSocket = isUnixSocket(p)
+			}
+		}
+	}
+	pwSocket := isUnixSocket(filepath.Join(runtimeDir, "pipewire-0"))
+
+	state := linuxAudioProbeState{
+		pwGstOK:          pwGstOK,
+		pwSinkTarget:     pwSink.targetObject(),
+		pulseGstOK:       pulseGstOK,
+		ffmpegOK:         ffErr == nil,
+		pulseSinkName:    pulseSink,
+		pulseSocketOK:    pulseSocket,
+		pipewireSocketOK: pwSocket,
+	}
+	return state, pwSink, pwGstPath, pulseGstPath, ffmpegPath, pactlPath
 }
 
 type pipewireSinkInfo struct {
@@ -64,100 +149,65 @@ func (s pipewireSinkInfo) targetObject() string {
 }
 
 func probePlatformAudio(ctx context.Context) (backend string, ready bool) {
-	if _, ok := pipewireAudioGstReady(); ok {
-		if sink, found := resolvePipeWireDefaultSink(ctx); found && sink.targetObject() != "" {
-			return "pipewire-gstreamer-opus", true
-		}
-	}
-	if pactl, err := exec.LookPath("pactl"); err == nil {
-		if _, ffErr := exec.LookPath("ffmpeg"); ffErr == nil {
-			if sink := defaultPulseSink(ctx, pactl); sink != "" {
-				return "pulseaudio-ffmpeg-opus", true
-			}
-		}
-	}
-	return "pipewire-or-pulseaudio", false
+	state, _, _, _, _, _ := inspectLinuxAudioEnvironment(ctx)
+	plan := selectLinuxAudioPlan(state)
+	return plan.backend, plan.method != linuxAudioNone
 }
 
 func platformAudioSpec(ctx context.Context, cfg AudioCaptureConfig) (audioCommandSpec, audioExclusion, bool) {
-	if gstPath, ok := pipewireAudioGstReady(); ok {
-		if sink, found := resolvePipeWireDefaultSink(ctx); found && sink.targetObject() != "" {
-			var exclusion audioExclusion
-			if cfg.ExcludeSelfAudio || len(cfg.ExcludeProcessIDs) > 0 {
-				pids := NormalizedExcludedPIDs(cfg)
-				if pactl, pErr := exec.LookPath("pactl"); pErr == nil {
-					exclusion = applyPulseSelfExclusion(ctx, pactl, pids)
-				} else if pwDump, dErr := exec.LookPath("pw-dump"); dErr == nil {
-					if pwLink, lErr := exec.LookPath("pw-link"); lErr == nil && sink.ID > 0 {
-						exclusion = applyPipeWireSelfExclusion(ctx, pwDump, pwLink, sink, pids)
-					}
-				}
-			}
-			args := buildPipeWireAudioGstArgs(sink.targetObject(), cfg.SampleRateHz, cfg.Channels)
-			return audioCommandSpec{
-				binPath: gstPath,
-				args:    args,
-				backend: "pipewire-gstreamer-opus",
-				source:  sink.NodeName,
-			}, exclusion, true
-		}
-	}
-
-	pactl, err := exec.LookPath("pactl")
-	if err != nil {
-		return audioCommandSpec{}, nil, false
-	}
-	ffmpegPath, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		return audioCommandSpec{}, nil, false
-	}
-
-	sink := defaultPulseSink(ctx, pactl)
-	if sink == "" {
+	state, pwSink, pwGstPath, pulseGstPath, ffmpegPath, pactlPath := inspectLinuxAudioEnvironment(ctx)
+	plan := selectLinuxAudioPlan(state)
+	if plan.method == linuxAudioNone {
 		return audioCommandSpec{}, nil, false
 	}
 
 	var exclusion audioExclusion
 	if cfg.ExcludeSelfAudio || len(cfg.ExcludeProcessIDs) > 0 {
-		exclusion = applyPulseSelfExclusion(ctx, pactl, NormalizedExcludedPIDs(cfg))
+		pids := NormalizedExcludedPIDs(cfg)
+		if pactlPath != "" {
+			exclusion = applyPulseSelfExclusion(ctx, pactlPath, pids)
+		} else if plan.method == linuxAudioPipeWireGst {
+			if pwDump, dErr := exec.LookPath("pw-dump"); dErr == nil {
+				if pwLink, lErr := exec.LookPath("pw-link"); lErr == nil && pwSink.ID > 0 {
+					exclusion = applyPipeWireSelfExclusion(ctx, pwDump, pwLink, pwSink, pids)
+				}
+			}
+		}
 	}
 
-	monitor := sink + ".monitor"
-	spec := ffmpegAudioSpec(ffmpegPath, []string{"-f", "pulse", "-i", monitor}, cfg, "pulseaudio-ffmpeg-opus", monitor)
-	return spec, exclusion, true
+	switch plan.method {
+	case linuxAudioPipeWireGst:
+		target := plan.target
+		if !pwAudioHasTargetObj && pwSink.ID > 0 {
+			target = strconv.Itoa(pwSink.ID)
+		}
+		args := buildPipeWireAudioGstArgsWithProp(target, pwAudioHasTargetObj, cfg.SampleRateHz, cfg.Channels)
+		return audioCommandSpec{
+			binPath: pwGstPath,
+			args:    args,
+			backend: plan.backend,
+			source:  pwSink.NodeName,
+		}, exclusion, true
+
+	case linuxAudioPulseGst:
+		args := buildPulseAudioGstArgs(plan.target, cfg.SampleRateHz, cfg.Channels)
+		return audioCommandSpec{
+			binPath: pulseGstPath,
+			args:    args,
+			backend: plan.backend,
+			source:  plan.target,
+		}, exclusion, true
+
+	case linuxAudioPulseFFmpeg:
+		spec := ffmpegAudioSpec(ffmpegPath, []string{"-f", "pulse", "-i", plan.target}, cfg, plan.backend, plan.target)
+		return spec, exclusion, true
+	}
+
+	return audioCommandSpec{}, nil, false
 }
 
 func buildPipeWireAudioGstArgs(targetObject string, sampleRate, channels int) []string {
-	if sampleRate <= 0 {
-		sampleRate = defaultAudioSampleRateHz
-	}
-	if channels <= 0 {
-		channels = defaultAudioChannels
-	}
-	args := []string{
-		"-q",
-		"pipewiresrc",
-		"do-timestamp=true",
-		"stream-properties=props,stream.capture.sink=true,node.name=tailassist-audio-capture",
-	}
-	if strings.TrimSpace(targetObject) != "" {
-		args = append(args, "target-object="+strings.TrimSpace(targetObject))
-	}
-	pageDelayNs := opusFrameDuration.Nanoseconds()
-	args = append(args,
-		"!", "audioconvert",
-		"!", "audioresample",
-		"!", fmt.Sprintf("audio/x-raw,rate=%d,channels=%d", sampleRate, channels),
-		"!", "opusenc",
-		fmt.Sprintf("bitrate=%d", audioBitrateKbps*1000),
-		fmt.Sprintf("frame-size=%d", opusFrameDuration.Milliseconds()),
-		"audio-type=generic",
-		"!", "oggmux",
-		fmt.Sprintf("max-delay=%d", pageDelayNs),
-		fmt.Sprintf("max-page-delay=%d", pageDelayNs),
-		"!", "fdsink", "fd=1",
-	)
-	return args
+	return buildPipeWireAudioGstArgsWithProp(targetObject, true, sampleRate, channels)
 }
 
 func resolvePipeWireDefaultSink(ctx context.Context) (pipewireSinkInfo, bool) {
@@ -195,7 +245,7 @@ func parseWpctlSinkInspect(output string) (pipewireSinkInfo, bool) {
 			val = strings.Trim(strings.TrimSpace(val), `"`)
 			switch key {
 			case "media.class":
-				if val != "Audio/Sink" {
+				if val != "Audio/Sink" && val != "Audio/Duplex" {
 					return pipewireSinkInfo{}, false
 				}
 			case "node.name":
@@ -271,9 +321,10 @@ func parsePwDumpGraph(raw []byte) pwDumpGraph {
 	}
 
 	var (
-		graph           pwDumpGraph
-		defaultSinkName string
-		firstSink       pipewireSinkInfo
+		graph             pwDumpGraph
+		defaultSinkName   string
+		configuredSink    string
+		firstSink         pipewireSinkInfo
 	)
 
 	// PipeWire native streams often omit application.process.id and clients can appear after their nodes in pw-dump, so index client PIDs first.
@@ -300,12 +351,16 @@ func parsePwDumpGraph(raw []byte) pwDumpGraph {
 				continue
 			}
 			for _, entry := range obj.Metadata {
-				if entry.Key == "default.audio.sink" {
+				if entry.Key == "default.audio.sink" || entry.Key == "default.configured.audio.sink" {
 					var val struct {
 						Name string `json:"name"`
 					}
 					if err := json.Unmarshal(entry.Value, &val); err == nil && val.Name != "" {
-						defaultSinkName = val.Name
+						if entry.Key == "default.audio.sink" {
+							defaultSinkName = val.Name
+						} else if configuredSink == "" {
+							configuredSink = val.Name
+						}
 					}
 				}
 			}
@@ -346,9 +401,12 @@ func parsePwDumpGraph(raw []byte) pwDumpGraph {
 		}
 	}
 
+	if defaultSinkName == "" {
+		defaultSinkName = configuredSink
+	}
 	if defaultSinkName != "" {
 		for _, n := range graph.nodes {
-			if n.MediaClass == "Audio/Sink" && n.NodeName == defaultSinkName {
+			if (n.MediaClass == "Audio/Sink" || n.MediaClass == "Audio/Duplex") && n.NodeName == defaultSinkName {
 				graph.defaultSink = pipewireSinkInfo{ID: n.ID, NodeName: n.NodeName, Serial: n.Serial}
 				break
 			}
