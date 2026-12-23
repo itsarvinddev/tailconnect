@@ -3,10 +3,12 @@
 package capture
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +17,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/itsarvinddev/tailconnect/internal/windowsservice"
 )
 
 var (
@@ -22,14 +26,19 @@ var (
 	procGetSystemMetric     = winUser32.NewProc("GetSystemMetrics")
 	procEnumDisplayMonitors = winUser32.NewProc("EnumDisplayMonitors")
 	procGetMonitorInfoW     = winUser32.NewProc("GetMonitorInfoW")
+	procSetDPIContext       = winUser32.NewProc("SetProcessDpiAwarenessContext")
+	procSetDPIAware         = winUser32.NewProc("SetProcessDPIAware")
 )
 
 const (
-	smCXScreen        = 0
-	smCYScreen        = 1
-	monitorInfoPrim   = 1
-	cchDeviceNameSize = 32
-	winProbeCacheTTL  = 30 * time.Second
+	smCXScreen         = 0
+	smCYScreen         = 1
+	monitorInfoPrim    = 1
+	cchDeviceNameSize  = 32
+	winProbeCacheTTL   = 30 * time.Second
+	winSelfTestTimeout = 8 * time.Second
+	winFailureBackoff  = 3 * time.Second
+	winCaptureFailed   = "This PC could not capture its screen. Restart TailConnect or update the graphics driver, then share again."
 )
 
 type winRect struct {
@@ -111,7 +120,7 @@ func probeWindowsNativeHelper(ctx context.Context, helperPath string) (winNative
 	if helperPath == "" {
 		return winNativeProbeResult{}, false
 	}
-	pCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	pCtx, cancel := context.WithTimeout(ctx, winSelfTestTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(pCtx, helperPath, "--self-test")
 	cmd.SysProcAttr = hiddenWindowAttr()
@@ -134,6 +143,11 @@ type WindowsCapturer struct {
 	cancel        context.CancelFunc
 	done          chan struct{}
 	nativeSession *winNativeBridgeSession
+	nativeActive  bool
+	tunedKbps     int
+	tunedFPS      int
+	fallbacks     winNativeFallbacks
+	failedAt      time.Time
 	showCursor    bool
 	lastOpts      *CaptureOptions
 	probeAt       time.Time
@@ -150,7 +164,19 @@ type WindowsCapturer struct {
 	audioReady    bool
 }
 
+// Windows GetMonitorInfo reports scaled coordinates to a process that is not DPI aware.
+func enableProcessDPIAwareness() {
+	const perMonitorAwareV2 = ^uintptr(3)
+	if procSetDPIContext.Find() == nil {
+		if ok, _, _ := procSetDPIContext.Call(perMonitorAwareV2); ok != 0 {
+			return
+		}
+	}
+	_, _, _ = procSetDPIAware.Call()
+}
+
 func NewPlatformCapturer() Capturer {
+	enableProcessDPIAwareness()
 	return newServiceAwareCapturer()
 }
 
@@ -222,7 +248,12 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 	nativeHEVC := c.nativeHelper != "" && c.nativeHEVC
 	nativeHEVC10 := c.nativeHelper != "" && c.nativeHEVC10
 	nativeAV1 := c.nativeHelper != "" && c.nativeAV1
+	recentFailure := !c.failedAt.IsZero() && time.Since(c.failedAt) < winNativeFallbackMemory
 	c.mu.Unlock()
+	now := time.Now()
+	nativeHEVC = nativeHEVC && c.fallbacks.usable(winNativeRung{Codec: "h265"}, now)
+	nativeHEVC10 = nativeHEVC10 && c.fallbacks.usable(winNativeRung{Codec: "h265", HDR: true}, now)
+	nativeAV1 = nativeAV1 && c.fallbacks.usable(winNativeRung{Codec: "av1"}, now)
 
 	encoders := []string{}
 	if nativeReady {
@@ -253,6 +284,8 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 	hint := ""
 	if !nativeReady && ffmpegErr != nil {
 		hint = "Install the TailConnect Windows package (includes tailassist-win-capture.exe for DXGI/GDI Media Foundation capture) or place ffmpeg.exe beside tailassist-desktop.exe."
+	} else if recentFailure {
+		hint = winCaptureFailed
 	}
 	var exclusionMode string
 	var excludedPID int
@@ -267,7 +300,7 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 		AudioReady:         audioReady,
 		AudioExclusionMode: exclusionMode,
 		ExcludedPID:        excludedPID,
-		CaptureReady:       nativeReady || ffmpegErr == nil,
+		CaptureReady:       (nativeReady || ffmpegErr == nil) && !recentFailure,
 		HEVCSupported:      nativeHEVC || h265Enc != "",
 		HDRSupported:       nativeHEVC10,
 		AV1Supported:       nativeAV1,
@@ -377,6 +410,7 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 	nativeH264 := c.nativeH264
 	nativeHEVC := c.nativeHEVC
 	nativeHEVC10 := c.nativeHEVC10
+	nativeAV1 := c.nativeAV1
 	c.mu.Unlock()
 
 	reqCodec := normalizeCaptureCodec(opts.Codec)
@@ -385,14 +419,27 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 		return fmt.Errorf("10-bit HDR capture requires a Media Foundation HEVC Main 10 encoder on this Windows host; use SDR or Auto dynamic range")
 	}
 	useH265 := reqCodec == "h265" || wantHDR
-	useNativeHelper := nativeHelper != "" && !opts.AllowTestPattern && reqCodec != "vp8" &&
-		((wantHDR && nativeHEVC10) || (useH265 && !wantHDR && nativeHEVC) || (!useH265 && nativeH264))
+	nativeCodec := "h264"
+	switch {
+	case wantHDR, useH265 && nativeHEVC:
+		nativeCodec = "h265"
+	case reqCodec == "av1" && nativeAV1:
+		nativeCodec = "av1"
+	}
+	var rungs []winNativeRung
+	if nativeHelper != "" && !opts.AllowTestPattern && reqCodec != "vp8" && (!useH265 || nativeHEVC || wantHDR || h265Enc == "") {
+		all := winNativeRungs(nativeCodec, wantHDR, nativeH264)
+		rungs = c.fallbacks.filter(all, time.Now())
+		if len(rungs) == 0 && ffmpegErr != nil {
+			c.fallbacks.forgetH264()
+			rungs = c.fallbacks.filter(all, time.Now())
+		}
+	}
+	useNativeHelper := len(rungs) > 0
 	if !useNativeHelper && ffmpegErr != nil {
 		return ErrNoCaptureTool
 	}
-	if useH265 && !useNativeHelper && h265Enc == "" {
-		return fmt.Errorf("HEVC capture requires a working NVENC, QuickSync, AMF, or MediaFoundation hardware encoder")
-	}
+	useH265 = useH265 && !wantHDR && !useNativeHelper && h265Enc != ""
 
 	fps := opts.TargetFPS
 	if fps <= 0 {
@@ -411,29 +458,32 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 	}
 
 	var target *DisplayInfo
+	singleDisplay := true
 	if !opts.AllowTestPattern {
 		if displays, lErr := c.ListDisplays(ctx); lErr == nil {
+			singleDisplay = len(displays) == 1
 			if matched, found := findWindowsDisplay(displays, displayID); found {
 				target = &matched
 			}
 		}
 	}
-	useH264 := reqCodec == "h264" || ((reqCodec == "" || reqCodec == "auto") && !opts.AllowTestPattern && h264Enc != "")
+	useH264 := !useH265 && reqCodec != "vp8" && h264Enc != "" && (reqCodec == "h264" || !opts.AllowTestPattern)
 	maxW, maxH := opts.EffectiveMaxBounds()
 
 	showCursor := opts.ShowCursorEnabled()
 	spec := windowsCaptureArgSpec{
-		DisplayID:        displayID,
-		Target:           target,
-		FPS:              fps,
-		MaxWidth:         maxW,
-		MaxHeight:        maxH,
-		BitrateKbps:      bitrateKbps,
-		UseH264:          useH264,
-		UseH265:          useH265,
-		H265Encoder:      h265Enc,
-		H264Encoder:      h264Enc,
-		UseDDAGrab:       ddagrab && !opts.AllowTestPattern,
+		DisplayID:   displayID,
+		Target:      target,
+		FPS:         fps,
+		MaxWidth:    maxW,
+		MaxHeight:   maxH,
+		BitrateKbps: bitrateKbps,
+		UseH264:     useH264,
+		UseH265:     useH265,
+		H265Encoder: h265Enc,
+		H264Encoder: h264Enc,
+		// ddagrab numbers outputs differently from EnumDisplayMonitors, so with several monitors it could share the wrong one.
+		UseDDAGrab:       ddagrab && !opts.AllowTestPattern && singleDisplay,
 		HideCursor:       !showCursor,
 		AllowTestPattern: opts.AllowTestPattern,
 	}
@@ -446,15 +496,6 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	startFFmpeg := func(curSpec windowsCaptureArgSpec) (*exec.Cmd, io.ReadCloser, error) {
-		if wantHDR {
-			return nil, nil, fmt.Errorf("HDR capture requires the native Windows capture helper")
-		}
-		if useH265 && h265Enc == "" {
-			return nil, nil, fmt.Errorf("HEVC encoder unavailable")
-		}
-		if useH264 && h264Enc == "" {
-			return nil, nil, fmt.Errorf("H.264 encoder unavailable")
-		}
 		cmd := exec.CommandContext(runCtx, ffmpegPath, buildWindowsCaptureArgs(curSpec)...)
 		cmd.SysProcAttr = hiddenWindowAttr()
 		stdout, pipeErr := cmd.StdoutPipe()
@@ -469,53 +510,41 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 	}
 
 	var (
-		nativeSess *winNativeBridgeSession
-		cmd        *exec.Cmd
-		stdout     io.ReadCloser
-		err        error
+		cmd    *exec.Cmd
+		stdout io.ReadCloser
+		err    error
 	)
-	if useNativeHelper {
-		nativeCodec := "h264"
-		switch normalizeCaptureCodec(opts.Codec) {
-		case "av1":
-			nativeCodec = "av1"
-		case "h265", "h265_hdr":
-			nativeCodec = "h265"
-		default:
-			if useH265 {
-				nativeCodec = "h265"
-			}
-		}
-		nativeArgs := buildWinNativeCaptureArgs(winNativeCaptureSpec{
-			DisplayID:   displayID,
-			FPS:         fps,
-			BitrateKbps: bitrateKbps,
-			MaxWidth:    maxW,
-			MaxHeight:   maxH,
-			Codec:       nativeCodec,
-			HDR:         wantHDR,
-			Chroma444:   opts.Chroma444,
-			ShowCursor:  showCursor,
-		})
-		nativeSess, err = startWinNativeBridgeSession(runCtx, nativeHelper, nativeArgs, displayID, func(hc *exec.Cmd) {
-			hc.SysProcAttr = hiddenWindowAttr()
-		})
-		if err != nil {
-			useNativeHelper = false
-		}
-	}
 	if !useNativeHelper {
-		if ffmpegErr != nil {
-			cancel()
-			c.mu.Unlock()
-			return ErrNoCaptureTool
-		}
 		cmd, stdout, err = startFFmpeg(spec)
 		if err != nil {
 			cancel()
 			c.mu.Unlock()
 			return err
 		}
+	}
+	helperDisplay := displayID
+	if target != nil && target.Name != "" {
+		helperDisplay = target.Name
+	}
+	startNative := func(rung winNativeRung) (*winNativeBridgeSession, error) {
+		c.mu.Lock()
+		rungSpec := winNativeCaptureSpec{
+			DisplayID:   helperDisplay,
+			FPS:         cmp.Or(c.tunedFPS, fps),
+			BitrateKbps: cmp.Or(c.tunedKbps, bitrateKbps),
+			MaxWidth:    maxW,
+			MaxHeight:   maxH,
+			Codec:       rung.Codec,
+			HDR:         rung.HDR,
+			Chroma444:   opts.Chroma444 && rung.Codec != "h264",
+			ShowCursor:  c.showCursor,
+			Software:    rung.Software,
+			GDI:         rung.GDI,
+		}
+		c.mu.Unlock()
+		return startWinNativeBridgeSession(runCtx, nativeHelper, buildWinNativeCaptureArgs(rungSpec), displayID, func(hc *exec.Cmd) {
+			hc.SysProcAttr = hiddenWindowAttr()
+		})
 	}
 
 	optsCopy := opts
@@ -526,7 +555,9 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 	c.running = true
 	c.cancel = cancel
 	c.done = done
-	c.nativeSession = nativeSess
+	c.nativeSession = nil
+	c.nativeActive = useNativeHelper
+	c.tunedKbps, c.tunedFPS = 0, 0
 	c.showCursor = showCursor
 	c.lastOpts = &optsCopy
 	c.mu.Unlock()
@@ -536,6 +567,7 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 	defaultDur := time.Second / time.Duration(fps)
 	go func() {
 		defer close(done)
+		defer context.AfterFunc(ctx, cancel)()
 		defer func() {
 			cancel()
 			<-audioDone
@@ -544,6 +576,7 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 				c.running = false
 				c.cancel = nil
 				c.nativeSession = nil
+				c.nativeActive = false
 			}
 			c.mu.Unlock()
 		}()
@@ -566,14 +599,30 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 			return d
 		}
 
+		delivered := false
+		emit := func(frame VideoFrame) {
+			frame.Duration = nextDur()
+			if !delivered {
+				delivered = true
+				c.mu.Lock()
+				c.failedAt = time.Time{}
+				c.mu.Unlock()
+			}
+			if opts.OnVideoFrame != nil {
+				opts.OnVideoFrame(frame)
+			}
+		}
+
 		runStream := func(curCmd *exec.Cmd, curStdout io.ReadCloser) (framesEmitted int) {
 			defer func() {
 				_ = curCmd.Process.Kill()
 				_ = curCmd.Wait()
 			}()
-			if useH264 || useH265 {
+			watchdog := time.AfterFunc(winNativeFirstFrameTimeout, func() { _ = curCmd.Process.Kill() })
+			defer watchdog.Stop()
+			if spec.UseH264 || spec.UseH265 {
 				codec := "h264"
-				if useH265 {
+				if spec.UseH265 {
 					codec = "h265"
 				}
 				reader := newAnnexBFrameReader(curStdout, codec)
@@ -590,11 +639,9 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 					if fErr != nil {
 						return framesEmitted
 					}
-					frame.Duration = nextDur()
+					watchdog.Stop()
 					framesEmitted++
-					if opts.OnVideoFrame != nil {
-						opts.OnVideoFrame(frame)
-					}
+					emit(frame)
 				}
 			}
 			reader, rErr := NewIVFReader(curStdout)
@@ -614,62 +661,74 @@ func (c *WindowsCapturer) Start(ctx context.Context, opts CaptureOptions) error 
 				if fErr != nil {
 					return framesEmitted
 				}
-				frame.Duration = nextDur()
+				watchdog.Stop()
 				framesEmitted++
-				if opts.OnVideoFrame != nil {
-					opts.OnVideoFrame(frame)
-				}
+				emit(frame)
 			}
 		}
 
-		if nativeSess != nil {
-			nativeFrames := 0
-			for {
-				select {
-				case <-runCtx.Done():
-					_ = nativeSess.Close()
-					return
-				case <-ctx.Done():
-					cancel()
-					_ = nativeSess.Close()
-					return
-				default:
-				}
-				frame, fErr := nativeSess.NextFrame()
-				if fErr != nil {
-					break
-				}
-				frame.Duration = nextDur()
-				nativeFrames++
-				if opts.OnVideoFrame != nil {
-					opts.OnVideoFrame(frame)
-				}
+		if useNativeHelper {
+			var paramSets annexBParameterSets
+			supervisor := winNativeSupervisor{
+				rungs:     rungs,
+				fallbacks: &c.fallbacks,
+				start:     startNative,
+				paused:    windowsservice.NeedsSecureDesktop,
+				onSession: func(sess *winNativeBridgeSession) {
+					paramSets = annexBParameterSets{}
+					c.mu.Lock()
+					if c.done == done {
+						c.nativeSession = sess
+					}
+					c.mu.Unlock()
+				},
+				onFrame: func(frame VideoFrame) {
+					paramSets.ensure(&frame)
+					emit(frame)
+				},
+				firstFrame: winNativeFirstFrameTimeout,
+				stall:      winNativeStallTimeout,
+				healthy:    winNativeHealthyRun,
 			}
-			_ = nativeSess.Close()
+			supervisor.run(runCtx)
+			if runCtx.Err() != nil {
+				return
+			}
+			log.Printf("windows capture: the native helper failed: %s", c.fallbacks.lastReason())
 			c.mu.Lock()
-			if c.nativeSession == nativeSess {
-				c.nativeSession = nil
-			}
+			c.nativeActive = false
 			c.mu.Unlock()
-			if nativeFrames > 0 || runCtx.Err() != nil || ctx.Err() != nil || ffmpegErr != nil {
-				return
-			}
-			if fbCmd, fbStdout, fbErr := startFFmpeg(spec); fbErr == nil {
-				cmd, stdout = fbCmd, fbStdout
-			} else {
-				return
+			delivered = false
+			if ffmpegErr == nil {
+				if cmd, stdout, err = startFFmpeg(spec); err != nil {
+					cmd = nil
+				}
 			}
 		}
 
-		frames := runStream(cmd, stdout)
+		frames := 0
+		if cmd != nil {
+			frames = runStream(cmd, stdout)
+		}
 		// ddagrab exits with zero frames for displays not on DXGI adapter 0 (such as secondary GPUs or virtual adapters), so fall back to gdigrab.
-		if frames == 0 && spec.UseDDAGrab && runCtx.Err() == nil && ctx.Err() == nil {
+		if frames == 0 && cmd != nil && spec.UseDDAGrab && runCtx.Err() == nil {
 			fbSpec := spec
 			fbSpec.UseDDAGrab = false
 			if fbCmd, fbStdout, fbErr := startFFmpeg(fbSpec); fbErr == nil {
-				runStream(fbCmd, fbStdout)
+				frames = runStream(fbCmd, fbStdout)
 			}
 		}
+		if frames > 0 || runCtx.Err() != nil || windowsservice.NeedsSecureDesktop() {
+			return
+		}
+		c.fallbacks.forgetH264()
+		c.mu.Lock()
+		c.failedAt = time.Now()
+		c.mu.Unlock()
+		if opts.OnCaptureFailed != nil {
+			opts.OnCaptureFailed(winCaptureFailed)
+		}
+		sleepContext(runCtx, winFailureBackoff)
 	}()
 	return nil
 }
@@ -716,6 +775,7 @@ func (c *WindowsCapturer) RequestKeyframe() error {
 
 func (c *WindowsCapturer) TuneCapture(bitrateKbps, targetFPS int) error {
 	c.mu.Lock()
+	c.tunedKbps, c.tunedFPS = max(bitrateKbps, 0), max(targetFPS, 0)
 	sess := c.nativeSession
 	c.mu.Unlock()
 	if sess == nil {
@@ -726,24 +786,18 @@ func (c *WindowsCapturer) TuneCapture(bitrateKbps, targetFPS int) error {
 
 func (c *WindowsCapturer) Tune(fps, bitrateKbps int) error {
 	c.mu.Lock()
-	sess := c.nativeSession
+	active := c.nativeActive
 	c.mu.Unlock()
-	if sess == nil {
+	if !active {
 		return ErrNotImplemented
 	}
 	if fps <= 0 {
 		fps = 60
 	}
-	if fps > 120 {
-		fps = 120
-	}
 	if bitrateKbps <= 0 {
 		bitrateKbps = 6000
 	}
-	if bitrateKbps > 40000 {
-		bitrateKbps = 40000
-	}
-	return sess.Tune(bitrateKbps, fps)
+	return c.TuneCapture(min(bitrateKbps, 40000), min(fps, 120))
 }
 
 func (c *WindowsCapturer) SetShowCursor(show bool) error {
@@ -757,10 +811,13 @@ func (c *WindowsCapturer) SetShowCursor(show bool) error {
 		c.mu.Unlock()
 		return nil
 	}
-	if c.nativeSession != nil {
+	if c.nativeActive {
 		sess := c.nativeSession
 		c.showCursor = show
 		c.mu.Unlock()
+		if sess == nil {
+			return nil
+		}
 		return sess.SetShowCursor(show)
 	}
 	nextOpts := *c.lastOpts

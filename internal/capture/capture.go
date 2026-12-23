@@ -80,6 +80,7 @@ type CaptureOptions struct {
 	Audio              AudioCaptureConfig
 	OnVideoFrame       func(VideoFrame)
 	OnAudioFrame       func(AudioFrame)
+	OnCaptureFailed    func(reason string)
 }
 
 func (o CaptureOptions) EffectiveMaxBounds() (int, int) {
