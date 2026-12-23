@@ -150,7 +150,7 @@ export const settingsEn = {
   'settings.invites': 'Device invitations',
   'settings.inviteHint': 'Invite someone on another Tailscale network to connect to this computer.',
   'settings.invitesUnavailable':
-    'Invitations are unavailable. Check TAILASSIST_TS_API_KEY and restart TailConnect.',
+    'Invite links aren’t set up on this computer. Use Add a computer on the Computers page to share it through Tailscale.',
   'settings.multi': 'Allow multiple uses',
   'settings.email': 'Guest email (optional)',
   'settings.create': 'Create invitation',

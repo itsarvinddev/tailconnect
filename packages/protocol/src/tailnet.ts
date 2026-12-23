@@ -61,6 +61,11 @@ export interface TailnetFunnelRequest {
   room_id?: string;
 }
 
+export interface TailnetFunnelSetupResponse {
+  ready: boolean;
+  url?: string;
+}
+
 export interface CreateDeviceInviteRequest {
   multi_use?: boolean;
   allow_exit_node?: boolean;
@@ -77,4 +82,6 @@ export interface DeviceInvite {
 export interface DeviceInvitesResponse {
   device_id?: string;
   invites: DeviceInvite[];
+  available?: boolean;
+  share_url?: string;
 }

@@ -228,6 +228,7 @@ type Server struct {
 	remoteTransports       map[string]*http.Transport
 	peerProbeMu            sync.Mutex
 	peerProbeCache         map[string]cachedPeerProbe
+	peerProbeInflight      map[string]chan struct{}
 	mux                    *http.ServeMux
 	guestMux               *http.ServeMux
 }
@@ -335,6 +336,7 @@ func NewServer(cfg ServerConfig) *Server {
 		funnelIPCache:      make(map[string]cachedFunnelIP),
 		remoteTransports:   make(map[string]*http.Transport),
 		peerProbeCache:     make(map[string]cachedPeerProbe),
+		peerProbeInflight:  make(map[string]chan struct{}),
 		mux:                http.NewServeMux(),
 		guestMux:           http.NewServeMux(),
 	}
@@ -484,6 +486,7 @@ func (s *Server) registerCoreRoutes() {
 	s.mux.HandleFunc("GET /api/tailnet/peers", s.handleTailnetPeers)
 	s.mux.HandleFunc("POST /api/tailnet/login", s.handleTailnetLogin)
 	s.mux.HandleFunc("POST /api/tailnet/funnel", s.handleTailnetFunnel)
+	s.mux.HandleFunc("POST /api/tailnet/funnel/setup", s.handleTailnetFunnelSetup)
 	s.mux.HandleFunc("GET /api/tailnet/invites", s.handleListDeviceInvites)
 	s.mux.HandleFunc("POST /api/tailnet/invites", s.handleCreateDeviceInvite)
 	s.mux.HandleFunc("DELETE /api/tailnet/invites/{id}", s.handleDeleteDeviceInvite)

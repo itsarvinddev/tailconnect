@@ -286,7 +286,7 @@ export function ComputerGallery({
                 onClick={async () => {
                   setRefreshing(true);
                   try {
-                    await onRefresh();
+                    await onRefresh(true);
                   } finally {
                     setRefreshing(false);
                   }

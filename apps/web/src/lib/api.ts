@@ -38,6 +38,7 @@ import type {
   StartCaptureRequest,
   SystemReadinessResponse,
   TailnetFunnelRequest,
+  TailnetFunnelSetupResponse,
   TailnetLoginResponse,
   TailnetPeersResponse,
   TailnetStatusResponse,
@@ -627,8 +628,8 @@ export const api = {
   getTailnetStatus: (): Promise<TailnetStatusResponse> =>
     requestJSON<TailnetStatusResponse>('/api/tailnet/status'),
 
-  getTailnetPeers: (): Promise<TailnetPeersResponse> =>
-    requestJSON<TailnetPeersResponse>('/api/tailnet/peers'),
+  getTailnetPeers: (refresh = false): Promise<TailnetPeersResponse> =>
+    requestJSON<TailnetPeersResponse>(`/api/tailnet/peers${refresh ? '?refresh=1' : ''}`),
 
   startTailnetLogin: (): Promise<TailnetLoginResponse> =>
     requestJSON<TailnetLoginResponse>('/api/tailnet/login', {
@@ -640,6 +641,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(req),
     }),
+
+  setupTailnetFunnel: (): Promise<TailnetFunnelSetupResponse> =>
+    requestJSON<TailnetFunnelSetupResponse>('/api/tailnet/funnel/setup', { method: 'POST' }),
 
   getAuditLogs: (limit = 15): Promise<AuditLogsResponse> =>
     requestJSON<AuditLogsResponse>(`/api/audit?limit=${encodeURIComponent(String(limit))}`),

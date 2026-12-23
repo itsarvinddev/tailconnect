@@ -10,7 +10,9 @@ import { Switch } from '../ui/Switch';
 import { useSettingsData } from '../ui/useSettingsData';
 
 async function readInvites() {
-  return (await api.listDeviceInvites()).invites ?? [];
+  const response = await api.listDeviceInvites();
+  if (response.available === false) throw new Error('invite links are not set up');
+  return response.invites ?? [];
 }
 
 export function DeviceInvitesPanel() {

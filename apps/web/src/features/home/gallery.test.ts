@@ -12,7 +12,8 @@ import { setLocale } from '../../lib/i18n';
 import { homeEn } from '../../locales/homeEn';
 import { homeTranslations } from '../../locales/homeTranslations';
 import { ComputerGallery } from './ComputerGallery';
-import { Invite, inviteScope } from './Invite';
+import { inviteAccess } from './DeviceInvites';
+import { Invite, inviteScope, publicSetupStep } from './Invite';
 import { Meetings } from './Meetings';
 
 const health = { status: 'ok' } as HealthResponse;
@@ -61,7 +62,7 @@ function gallery(...peers: TailnetPeer[]) {
 test('self never appears in the gallery or prevents the invite action', () => {
   const html = gallery({ ...peer, is_current_machine: true });
   expect(html).not.toContain('<article');
-  expect(html).toContain('Invite a device');
+  expect(html).toContain('Add a computer');
 });
 
 test('one-click control is only offered for an online, reachable computer of our own', () => {
@@ -248,4 +249,40 @@ test('a failed refresh suppresses stale availability and meeting actions', () =>
   expect(meetings).not.toContain('>Open<');
   expect(meetings).not.toContain('End meeting');
   expect(meetings).not.toContain('887 103');
+});
+
+test('public invites are set up through one Tailscale approval, with a manual path only as fallback', () => {
+  expect(publicSetupStep({ ready: true })).toEqual({ refresh: true });
+  expect(publicSetupStep({ ready: false, url: 'https://login.tailscale.com/f/funnel' })).toEqual({
+    state: 'waiting',
+    open: 'https://login.tailscale.com/f/funnel',
+  });
+  expect(publicSetupStep({ ready: false })).toEqual({ state: 'manual' });
+  expect(publicSetupStep(null)).toEqual({ state: 'manual' });
+
+  setLocale('en');
+  const sidebar = (publicSetup: boolean) =>
+    renderToStaticMarkup(
+      createElement(Invite, {
+        status,
+        ready: true,
+        actions: null,
+        publicSetup,
+        onOptions() {},
+        onQr() {},
+      }),
+    );
+  expect(sidebar(true)).toContain('Turn on public invites');
+  expect(sidebar(false)).not.toContain('Turn on public invites');
+});
+
+test('adding a computer never asks for configuration variables', () => {
+  expect(inviteAccess({ available: false, share_url: 'https://login.tailscale.com/x' })).toEqual({
+    links: false,
+    shareUrl: 'https://login.tailscale.com/x',
+  });
+  expect(inviteAccess({})).toEqual({ links: true, shareUrl: undefined });
+  for (const dict of [homeEn, ...Object.values(homeTranslations)]) {
+    for (const text of Object.values(dict)) expect(text).not.toContain('TAILASSIST_');
+  }
 });

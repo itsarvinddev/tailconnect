@@ -195,37 +195,45 @@ export function App() {
   const hostSignalSeqRef = useRef(0);
   const tailnetStatusRef = useRef<TailnetStatusResponse | null>(null);
 
-  const loadState = useCallback(async () => {
-    try {
-      if (guestLink) {
-        const h = await api.getHealth();
+  const loadState = useCallback(
+    async (probePeersNow = false) => {
+      try {
+        if (guestLink) {
+          const h = await api.getHealth();
+          setHealth(h);
+          setError(null);
+          return;
+        }
+        const shouldFetchPeersNow =
+          tailnetStatusRef.current === null || isTailnetPeersPollable(tailnetStatusRef.current);
+        const [h, r, ts, p, audit] = await Promise.all([
+          api.getHealth(),
+          api.listRooms(),
+          api.getTailnetStatus(),
+          shouldFetchPeersNow ? api.getTailnetPeers(probePeersNow) : Promise.resolve(null),
+          api.getAuditLogs(20),
+        ]);
+        tailnetStatusRef.current = ts;
+        const pollableNow = isTailnetPeersPollable(ts);
+        const resolvedPeers =
+          pollableNow && p === null ? await api.getTailnetPeers(probePeersNow) : p;
         setHealth(h);
+        setRooms(r.rooms ?? []);
+        setRoomsLoaded(true);
+        setTailnetStatus(ts);
+        setPeers((prev) =>
+          reconcilePeerList(prev, pollableNow ? (resolvedPeers?.peers ?? []) : []),
+        );
+        setAuditLogs(audit.logs ?? []);
         setError(null);
-        return;
+      } catch (err) {
+        setError(
+          [t('home.agentOffline'), err instanceof Error ? err.message : ''].join(' ').trim(),
+        );
       }
-      const shouldFetchPeersNow =
-        tailnetStatusRef.current === null || isTailnetPeersPollable(tailnetStatusRef.current);
-      const [h, r, ts, p, audit] = await Promise.all([
-        api.getHealth(),
-        api.listRooms(),
-        api.getTailnetStatus(),
-        shouldFetchPeersNow ? api.getTailnetPeers() : Promise.resolve(null),
-        api.getAuditLogs(20),
-      ]);
-      tailnetStatusRef.current = ts;
-      const pollableNow = isTailnetPeersPollable(ts);
-      const resolvedPeers = pollableNow && p === null ? await api.getTailnetPeers() : p;
-      setHealth(h);
-      setRooms(r.rooms ?? []);
-      setRoomsLoaded(true);
-      setTailnetStatus(ts);
-      setPeers((prev) => reconcilePeerList(prev, pollableNow ? (resolvedPeers?.peers ?? []) : []));
-      setAuditLogs(audit.logs ?? []);
-      setError(null);
-    } catch (err) {
-      setError([t('home.agentOffline'), err instanceof Error ? err.message : ''].join(' ').trim());
-    }
-  }, [guestLink, t]);
+    },
+    [guestLink, t],
+  );
 
   useEffect(() => {
     void loadState();
@@ -1176,7 +1184,7 @@ export function App() {
               health={error ? null : health}
               tailnetStatus={error ? null : tailnetStatus}
               auditLogs={auditLogs}
-              onRefreshHost={loadState}
+              onRefreshHost={() => loadState()}
             />
           </Suspense>
         }

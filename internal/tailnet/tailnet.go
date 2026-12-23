@@ -108,6 +108,15 @@ type Node interface {
 	Status() NodeStatus
 }
 
+type FunnelSetup struct {
+	Ready bool
+	URL   string
+}
+
+type FunnelSetupNode interface {
+	FunnelSetup(ctx context.Context) (FunnelSetup, error)
+}
+
 type ExtraFunnelNode interface {
 	ListenFunnelExtra(cfg FunnelConfig) (net.Listener, error)
 }

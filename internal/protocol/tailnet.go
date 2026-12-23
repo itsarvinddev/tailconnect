@@ -65,6 +65,11 @@ type TailnetFunnelRequest struct {
 	RoomID  string `json:"room_id,omitempty"`
 }
 
+type TailnetFunnelSetupResponse struct {
+	Ready bool   `json:"ready"`
+	URL   string `json:"url,omitempty"`
+}
+
 type CreateDeviceInviteRequest struct {
 	MultiUse      bool   `json:"multi_use,omitempty"`
 	AllowExitNode bool   `json:"allow_exit_node,omitempty"`
@@ -79,6 +84,8 @@ type DeviceInvite struct {
 }
 
 type DeviceInvitesResponse struct {
-	DeviceID string         `json:"device_id,omitempty"`
-	Invites  []DeviceInvite `json:"invites"`
+	DeviceID  string         `json:"device_id,omitempty"`
+	Invites   []DeviceInvite `json:"invites"`
+	Available bool           `json:"available"`
+	ShareURL  string         `json:"share_url,omitempty"`
 }

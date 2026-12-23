@@ -75,7 +75,7 @@ export const homeTranslations = {
     'home.shareP2P': 'P2P-Code teilen',
     'home.p2pApproval': 'Wer diesen Code nutzt, braucht deine Zustimmung.',
     'home.p2pPrivate': 'Dieser Code erlaubt unbeaufsichtigten Zugriff. Halte ihn geheim.',
-    'home.inviteDevice': 'Gerät einladen',
+    'home.inviteDevice': 'Computer hinzufügen',
     'home.deviceHint':
       'Erstelle eine Tailscale-Einladung, damit ein Gerät aus einem anderen Tailnet diesen Computer erreichen kann.',
     'home.email': 'E-Mail des Gasts (optional)',
@@ -86,7 +86,23 @@ export const homeTranslations = {
     'home.pending': 'Ausstehend',
     'home.revoke': 'Einladung widerrufen',
     'home.invitesUnavailable':
-      'Prüfe TAILASSIST_TS_API_KEY auf dem Host und starte TailConnect für Geräteeinladungen neu.',
+      'Melde dich auf diesem Computer zuerst bei Tailscale an und gib ihn dann hier frei.',
+    'home.addOwnTitle': 'Dein eigener Computer',
+    'home.addOwnHint':
+      'Installiere dort TailConnect und melde dich mit demselben Tailscale-Konto an wie hier. Danach erscheint er unter „Computer“ und ist bereit zum Verbinden.',
+    'home.copyDownload': 'Download-Link kopieren',
+    'home.addOtherTitle': 'Computer einer anderen Person',
+    'home.addOtherHint':
+      'Für eine einzelne Sitzung starte eine Besprechung und sende den Einladungslink. Für dauerhaften Zugriff eines anderen Tailscale-Nutzers gib diesen Computer in Tailscale frei.',
+    'home.openSharing': 'In Tailscale freigeben',
+    'home.inviteLinks': 'Einladungslinks',
+    'home.publicSetup': 'Öffentliche Einladungen aktivieren',
+    'home.publicSetupHint':
+      'Gäste können ohne Tailscale-Konto aus jedem Browser beitreten. Tailscale bittet dich einmalig um Zustimmung.',
+    'home.publicSetupWaiting':
+      'Bestätige die Anfrage im Browser. Öffentliche Einladungen werden danach hier automatisch aktiv.',
+    'home.publicSetupManual':
+      'Tailscale hat keine Bestätigung in einem Schritt angeboten. Bitte den Administrator deines Tailscale-Kontos, öffentliche Links zu erlauben.',
     'home.start': 'Besprechung starten',
     'home.starting': 'Wird gestartet…',
     'home.join': 'Beitreten',
@@ -205,7 +221,7 @@ export const homeTranslations = {
     'home.shareP2P': 'Compartir código P2P',
     'home.p2pApproval': 'Quien use este código necesitará tu aprobación.',
     'home.p2pPrivate': 'Este código permite el acceso desatendido. Mantenlo en privado.',
-    'home.inviteDevice': 'Invitar un dispositivo',
+    'home.inviteDevice': 'Añadir un equipo',
     'home.deviceHint':
       'Crea una invitación de Tailscale para que un dispositivo de otra tailnet pueda acceder a este equipo.',
     'home.email': 'Correo del invitado (opcional)',
@@ -216,7 +232,23 @@ export const homeTranslations = {
     'home.pending': 'Pendiente',
     'home.revoke': 'Revocar invitación',
     'home.invitesUnavailable':
-      'Comprueba TAILASSIST_TS_API_KEY en el anfitrión y reinicia TailConnect para activar las invitaciones.',
+      'Primero inicia sesión en Tailscale en este equipo y luego compártelo desde aquí.',
+    'home.addOwnTitle': 'Tu propio equipo',
+    'home.addOwnHint':
+      'Instala TailConnect en él e inicia sesión en Tailscale con la misma cuenta que usas aquí. Después aparecerá en Equipos, listo para conectar.',
+    'home.copyDownload': 'Copiar enlace de descarga',
+    'home.addOtherTitle': 'El equipo de otra persona',
+    'home.addOtherHint':
+      'Para una sola sesión, inicia una reunión y envía el enlace de invitación. Para dar acceso duradero a otro usuario de Tailscale, comparte este equipo desde Tailscale.',
+    'home.openSharing': 'Compartir en Tailscale',
+    'home.inviteLinks': 'Enlaces de invitación',
+    'home.publicSetup': 'Activar invitaciones públicas',
+    'home.publicSetupHint':
+      'Permite que los invitados entren desde cualquier navegador sin cuenta de Tailscale. Tailscale te pide aprobarlo una sola vez.',
+    'home.publicSetupWaiting':
+      'Aprueba la solicitud en el navegador. Las invitaciones públicas se activarán aquí automáticamente.',
+    'home.publicSetupManual':
+      'Tailscale no ofreció una aprobación en un solo paso. Pide al administrador de tu cuenta de Tailscale que permita los enlaces públicos.',
     'home.start': 'Iniciar reunión',
     'home.starting': 'Iniciando…',
     'home.join': 'Unirse',
@@ -340,7 +372,7 @@ export const homeTranslations = {
     'home.shareP2P': 'Partager le code P2P',
     'home.p2pApproval': 'Toute personne utilisant ce code devra obtenir votre accord.',
     'home.p2pPrivate': 'Ce code donne un accès sans surveillance. Gardez-le secret.',
-    'home.inviteDevice': 'Inviter un appareil',
+    'home.inviteDevice': 'Ajouter un ordinateur',
     'home.deviceHint':
       'Créez une invitation Tailscale pour qu’un appareil d’un autre tailnet puisse joindre cet ordinateur.',
     'home.email': 'E-mail de l’invité (facultatif)',
@@ -351,7 +383,23 @@ export const homeTranslations = {
     'home.pending': 'En attente',
     'home.revoke': 'Révoquer l’invitation',
     'home.invitesUnavailable':
-      'Vérifiez TAILASSIST_TS_API_KEY sur l’hôte et redémarrez TailConnect pour activer les invitations.',
+      'Connectez-vous d’abord à Tailscale sur cet ordinateur, puis partagez-le depuis ici.',
+    'home.addOwnTitle': 'Votre propre ordinateur',
+    'home.addOwnHint':
+      'Installez-y TailConnect et connectez-vous à Tailscale avec le même compte qu’ici. Il apparaît ensuite dans Ordinateurs, prêt à être connecté.',
+    'home.copyDownload': 'Copier le lien de téléchargement',
+    'home.addOtherTitle': 'L’ordinateur de quelqu’un d’autre',
+    'home.addOtherHint':
+      'Pour une seule session, démarrez une réunion et envoyez le lien d’invitation. Pour donner un accès durable à un autre utilisateur Tailscale, partagez cet ordinateur depuis Tailscale.',
+    'home.openSharing': 'Partager dans Tailscale',
+    'home.inviteLinks': 'Liens d’invitation',
+    'home.publicSetup': 'Activer les invitations publiques',
+    'home.publicSetupHint':
+      'Permet aux invités de rejoindre depuis n’importe quel navigateur, sans compte Tailscale. Tailscale vous demande de l’approuver une seule fois.',
+    'home.publicSetupWaiting':
+      'Approuvez la demande dans votre navigateur. Les invitations publiques s’activeront ensuite ici automatiquement.',
+    'home.publicSetupManual':
+      'Tailscale n’a pas proposé d’approbation en une étape. Demandez à l’administrateur de votre compte Tailscale d’autoriser les liens publics.',
     'home.start': 'Démarrer une réunion',
     'home.starting': 'Démarrage…',
     'home.join': 'Rejoindre',
@@ -476,7 +524,7 @@ export const homeTranslations = {
     'home.shareP2P': 'P2P コードを共有',
     'home.p2pApproval': 'このコードで接続するには承認が必要です。',
     'home.p2pPrivate': 'このコードは無人アクセスを許可します。他人に教えないでください。',
-    'home.inviteDevice': 'デバイスを招待',
+    'home.inviteDevice': 'コンピューターを追加',
     'home.deviceHint':
       '別の tailnet のデバイスがこのコンピュータに接続できるように Tailscale の招待を作成します。',
     'home.email': 'ゲストのメールアドレス（任意）',
@@ -487,7 +535,23 @@ export const homeTranslations = {
     'home.pending': '保留中',
     'home.revoke': '招待を取り消す',
     'home.invitesUnavailable':
-      'ホストの TAILASSIST_TS_API_KEY を確認し、TailConnect を再起動して招待を有効にしてください。',
+      'まずこのコンピューターで Tailscale にサインインしてから、ここで共有してください。',
+    'home.addOwnTitle': '自分のコンピューター',
+    'home.addOwnHint':
+      '追加したいコンピューターに TailConnect をインストールし、ここと同じ Tailscale アカウントでサインインします。その後「コンピューター」に表示され、すぐに接続できます。',
+    'home.copyDownload': 'ダウンロードリンクをコピー',
+    'home.addOtherTitle': 'ほかの人のコンピューター',
+    'home.addOtherHint':
+      '1 回だけのセッションなら、ミーティングを開始して招待リンクを送ります。別の Tailscale ユーザーに継続的なアクセスを許可するには、Tailscale からこのコンピューターを共有します。',
+    'home.openSharing': 'Tailscale で共有',
+    'home.inviteLinks': '招待リンク',
+    'home.publicSetup': '公開招待をオンにする',
+    'home.publicSetupHint':
+      'Tailscale アカウントのないゲストも、どのブラウザーからでも参加できます。Tailscale で 1 回だけ承認が必要です。',
+    'home.publicSetupWaiting':
+      'ブラウザーでリクエストを承認してください。承認後、公開招待はここで自動的にオンになります。',
+    'home.publicSetupManual':
+      'Tailscale からワンステップの承認が提示されませんでした。Tailscale アカウントの管理者に公開リンクの許可を依頼してください。',
     'home.start': 'ミーティングを開始',
     'home.starting': '開始中…',
     'home.join': '参加',
@@ -606,7 +670,7 @@ export const homeTranslations = {
     'home.shareP2P': 'P2P 코드 공유',
     'home.p2pApproval': '이 코드로 연결하려면 승인이 필요합니다.',
     'home.p2pPrivate': '이 코드는 무인 액세스를 허용합니다. 다른 사람에게 알리지 마세요.',
-    'home.inviteDevice': '기기 초대',
+    'home.inviteDevice': '컴퓨터 추가',
     'home.deviceHint':
       '다른 tailnet의 기기가 이 컴퓨터에 연결할 수 있도록 Tailscale 초대를 만드세요.',
     'home.email': '게스트 이메일(선택 사항)',
@@ -616,8 +680,23 @@ export const homeTranslations = {
     'home.accepted': '수락됨',
     'home.pending': '대기 중',
     'home.revoke': '초대 취소',
-    'home.invitesUnavailable':
-      '호스트의 TAILASSIST_TS_API_KEY를 확인하고 TailConnect를 다시 시작하여 기기 초대를 켜세요.',
+    'home.invitesUnavailable': '먼저 이 컴퓨터에서 Tailscale에 로그인한 다음 여기에서 공유하세요.',
+    'home.addOwnTitle': '내 컴퓨터',
+    'home.addOwnHint':
+      '추가할 컴퓨터에 TailConnect를 설치하고 여기와 같은 Tailscale 계정으로 로그인하세요. 그러면 컴퓨터 목록에 나타나 바로 연결할 수 있습니다.',
+    'home.copyDownload': '다운로드 링크 복사',
+    'home.addOtherTitle': '다른 사람의 컴퓨터',
+    'home.addOtherHint':
+      '한 번만 연결하려면 회의를 시작하고 초대 링크를 보내세요. 다른 Tailscale 사용자에게 계속 접근 권한을 주려면 Tailscale에서 이 컴퓨터를 공유하세요.',
+    'home.openSharing': 'Tailscale에서 공유',
+    'home.inviteLinks': '초대 링크',
+    'home.publicSetup': '공개 초대 켜기',
+    'home.publicSetupHint':
+      '게스트가 Tailscale 계정 없이 어떤 브라우저에서든 참여할 수 있습니다. Tailscale에서 한 번만 승인하면 됩니다.',
+    'home.publicSetupWaiting':
+      '브라우저에서 요청을 승인하세요. 승인하면 공개 초대가 여기에서 자동으로 켜집니다.',
+    'home.publicSetupManual':
+      'Tailscale에서 한 번에 승인하는 방법을 제공하지 않았습니다. Tailscale 계정 관리자에게 공개 링크 허용을 요청하세요.',
     'home.start': '회의 시작',
     'home.starting': '시작 중…',
     'home.join': '참여',
@@ -735,7 +814,7 @@ export const homeTranslations = {
     'home.shareP2P': 'Compartilhar código P2P',
     'home.p2pApproval': 'Quem usar este código precisará da sua aprovação.',
     'home.p2pPrivate': 'Este código permite acesso não supervisionado. Mantenha-o em segredo.',
-    'home.inviteDevice': 'Convidar dispositivo',
+    'home.inviteDevice': 'Adicionar um computador',
     'home.deviceHint':
       'Crie um convite do Tailscale para que um dispositivo de outra tailnet possa acessar este computador.',
     'home.email': 'E-mail do convidado (opcional)',
@@ -746,7 +825,23 @@ export const homeTranslations = {
     'home.pending': 'Pendente',
     'home.revoke': 'Revogar convite',
     'home.invitesUnavailable':
-      'Verifique TAILASSIST_TS_API_KEY no host e reinicie o TailConnect para ativar os convites.',
+      'Primeiro entre no Tailscale neste computador e depois compartilhe-o por aqui.',
+    'home.addOwnTitle': 'Seu próprio computador',
+    'home.addOwnHint':
+      'Instale o TailConnect nele e entre no Tailscale com a mesma conta usada aqui. Depois ele aparece em Computadores, pronto para conectar.',
+    'home.copyDownload': 'Copiar link de download',
+    'home.addOtherTitle': 'Computador de outra pessoa',
+    'home.addOtherHint':
+      'Para uma única sessão, inicie uma reunião e envie o link de convite. Para dar acesso duradouro a outro usuário do Tailscale, compartilhe este computador pelo Tailscale.',
+    'home.openSharing': 'Compartilhar no Tailscale',
+    'home.inviteLinks': 'Links de convite',
+    'home.publicSetup': 'Ativar convites públicos',
+    'home.publicSetupHint':
+      'Permite que convidados entrem por qualquer navegador, sem conta no Tailscale. O Tailscale pede sua aprovação uma única vez.',
+    'home.publicSetupWaiting':
+      'Aprove o pedido no navegador. Os convites públicos serão ativados aqui automaticamente.',
+    'home.publicSetupManual':
+      'O Tailscale não ofereceu uma aprovação em uma etapa. Peça ao administrador da sua conta Tailscale para permitir links públicos.',
     'home.start': 'Iniciar reunião',
     'home.starting': 'Iniciando…',
     'home.join': 'Entrar',
@@ -863,7 +958,7 @@ export const homeTranslations = {
     'home.shareP2P': '分享 P2P 代码',
     'home.p2pApproval': '使用此代码连接需要你的批准。',
     'home.p2pPrivate': '此代码允许无人值守访问，请勿泄露。',
-    'home.inviteDevice': '邀请设备',
+    'home.inviteDevice': '添加电脑',
     'home.deviceHint': '创建 Tailscale 邀请，让其他 tailnet 中的设备可以访问此电脑。',
     'home.email': '访客邮箱（可选）',
     'home.multi': '允许多次使用',
@@ -872,8 +967,22 @@ export const homeTranslations = {
     'home.accepted': '已接受',
     'home.pending': '待接受',
     'home.revoke': '撤销邀请',
-    'home.invitesUnavailable':
-      '检查主机上的 TAILASSIST_TS_API_KEY，然后重启 TailConnect 以启用设备邀请。',
+    'home.invitesUnavailable': '请先在这台电脑上登录 Tailscale，然后在这里共享它。',
+    'home.addOwnTitle': '你自己的电脑',
+    'home.addOwnHint':
+      '在那台电脑上安装 TailConnect，并用与这里相同的 Tailscale 账号登录。之后它会出现在“电脑”列表中，可以直接连接。',
+    'home.copyDownload': '复制下载链接',
+    'home.addOtherTitle': '其他人的电脑',
+    'home.addOtherHint':
+      '如果只需一次会话，请开始会议并发送邀请链接。若要让其他 Tailscale 用户长期访问这台电脑，请在 Tailscale 中共享它。',
+    'home.openSharing': '在 Tailscale 中共享',
+    'home.inviteLinks': '邀请链接',
+    'home.publicSetup': '开启公开邀请',
+    'home.publicSetupHint':
+      '让访客无需 Tailscale 账号即可通过任意浏览器加入。Tailscale 只需要你确认一次。',
+    'home.publicSetupWaiting': '请在浏览器中批准请求。之后公开邀请会在这里自动开启。',
+    'home.publicSetupManual':
+      'Tailscale 没有提供一步批准。请让你的 Tailscale 账号管理员允许公开链接。',
     'home.start': '发起会议',
     'home.starting': '正在启动…',
     'home.join': '加入',
@@ -986,7 +1095,7 @@ export const homeTranslations = {
     'home.shareP2P': '分享 P2P 代碼',
     'home.p2pApproval': '使用此代碼連線需要你的核准。',
     'home.p2pPrivate': '此代碼允許無人值守存取，請勿外洩。',
-    'home.inviteDevice': '邀請裝置',
+    'home.inviteDevice': '新增電腦',
     'home.deviceHint': '建立 Tailscale 邀請，讓其他 tailnet 的裝置可以存取這部電腦。',
     'home.email': '訪客電子郵件（選填）',
     'home.multi': '允許重複使用',
@@ -995,8 +1104,22 @@ export const homeTranslations = {
     'home.accepted': '已接受',
     'home.pending': '待接受',
     'home.revoke': '撤銷邀請',
-    'home.invitesUnavailable':
-      '請檢查主機的 TAILASSIST_TS_API_KEY，然後重新啟動 TailConnect 以啟用裝置邀請。',
+    'home.invitesUnavailable': '請先在這部電腦登入 Tailscale，再從這裡分享。',
+    'home.addOwnTitle': '你自己的電腦',
+    'home.addOwnHint':
+      '在那部電腦安裝 TailConnect，並用與這裡相同的 Tailscale 帳號登入。之後它會出現在「電腦」清單中，可以直接連線。',
+    'home.copyDownload': '複製下載連結',
+    'home.addOtherTitle': '其他人的電腦',
+    'home.addOtherHint':
+      '如果只需要一次工作階段，請開始會議並傳送邀請連結。若要讓其他 Tailscale 使用者長期存取這部電腦，請在 Tailscale 中分享。',
+    'home.openSharing': '在 Tailscale 中分享',
+    'home.inviteLinks': '邀請連結',
+    'home.publicSetup': '開啟公開邀請',
+    'home.publicSetupHint':
+      '讓訪客不需要 Tailscale 帳號，就能從任何瀏覽器加入。Tailscale 只需要你確認一次。',
+    'home.publicSetupWaiting': '請在瀏覽器中核准要求。之後公開邀請會在這裡自動開啟。',
+    'home.publicSetupManual':
+      'Tailscale 沒有提供一步核准。請你的 Tailscale 帳號管理員允許公開連結。',
     'home.start': '發起會議',
     'home.starting': '正在啟動…',
     'home.join': '加入',

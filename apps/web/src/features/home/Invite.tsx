@@ -46,9 +46,20 @@ interface InviteProps {
   actions: ReactNode;
   ready: boolean;
   publicDefault?: boolean;
+  publicSetup?: boolean;
   requirePin?: boolean;
   onOptions: (anchor: HTMLElement) => void;
   onQr: () => void;
+}
+
+export function publicSetupStep(reply: { ready?: boolean; url?: string } | null): {
+  state?: 'waiting' | 'manual';
+  open?: string;
+  refresh?: boolean;
+} {
+  if (reply?.ready) return { refresh: true };
+  if (reply?.url) return { state: 'waiting', open: reply.url };
+  return { state: 'manual' };
 }
 
 export function inviteScope(room: Room, status: TailnetStatusResponse | null) {
@@ -69,6 +80,7 @@ export function Invite({
   onOptions,
   onQr,
   publicDefault,
+  publicSetup,
   requirePin,
 }: InviteProps) {
   const { t } = useHostI18n();
@@ -119,6 +131,16 @@ export function Invite({
               {t(scope)} · {t(needsPin ? 'home.pinOn' : 'home.noPin')}
             </span>
           </p>
+          {publicSetup && !room && (
+            <Button
+              variant="ghost"
+              aria-haspopup="dialog"
+              className="h-auto! min-h-9 px-0! text-left whitespace-normal! text-accent-text! underline underline-offset-4"
+              onClick={(event) => onOptions(event.currentTarget)}
+            >
+              {t('home.publicSetup')}
+            </Button>
+          )}
           {pin && (
             <div className="flex flex-wrap items-center gap-x-3">
               <span
@@ -192,6 +214,7 @@ export function InviteOptions({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [code, setCode] = useState('');
+  const [setup, setSetup] = useState<'waiting' | 'manual'>();
   const dnsReady = status?.capabilities?.magic_dns_enabled && status.capabilities.https_enabled;
   const funnel = !!status?.funnel_active;
   const automatic = !room && funnelReady && publicInvite && !funnel;
@@ -212,17 +235,24 @@ export function InviteOptions({
     setRequirePin(next);
     if (room) await onRefresh();
   };
+  const openTailscale = (url: string) =>
+    openExternalWithFallback(url, {
+      hostname: window.location.hostname,
+      openViaHost: api.openExternalURL,
+      openWindow: (target) => window.open(target, '_blank', 'noopener,noreferrer'),
+    });
   const openAdmin = () =>
-    openExternalWithFallback(
+    openTailscale(
       dnsReady
         ? 'https://login.tailscale.com/admin/acls/file'
         : 'https://login.tailscale.com/admin/dns',
-      {
-        hostname: window.location.hostname,
-        openViaHost: api.openExternalURL,
-        openWindow: (url) => window.open(url, '_blank', 'noopener,noreferrer'),
-      },
     );
+  const setUpPublic = async () => {
+    const next = publicSetupStep(await api.setupTailnetFunnel().catch(() => null));
+    if (next.open) await openTailscale(next.open);
+    setSetup(next.state);
+    if (next.refresh) await onRefresh();
+  };
   const shareP2P = async () => {
     let host = await api.getTailcatStatus();
     if (!host.enabled || !host.address) host = await api.updateTailcat({ enabled: true });
@@ -294,10 +324,26 @@ export function InviteOptions({
             </>
           ) : (
             <div className="space-y-2">
-              <p className="text-ink-2">{t(dnsReady ? 'home.enableFunnel' : 'home.enableDns')}</p>
-              <Button icon={<ExternalLink size={16} />} onClick={() => void run(openAdmin)}>
-                {t(dnsReady ? 'home.acls' : 'home.dns')}
+              <p className="text-ink-2">{t('home.publicSetupHint')}</p>
+              <Button
+                variant="primary"
+                icon={<Globe size={16} />}
+                onClick={() => void run(setUpPublic)}
+              >
+                {t('home.publicSetup')}
               </Button>
+              {setup === 'waiting' && <p role="status">{t('home.publicSetupWaiting')}</p>}
+              {setup === 'manual' && (
+                <>
+                  <p className="text-warn-text">{t('home.publicSetupManual')}</p>
+                  <p className="text-ink-2">
+                    {t(dnsReady ? 'home.enableFunnel' : 'home.enableDns')}
+                  </p>
+                  <Button icon={<ExternalLink size={16} />} onClick={() => void run(openAdmin)}>
+                    {t(dnsReady ? 'home.acls' : 'home.dns')}
+                  </Button>
+                </>
+              )}
             </div>
           ))}
         {ready && (

@@ -138,8 +138,23 @@ func TestDeviceInviteEndpoints(t *testing.T) {
 
 func TestDeviceInviteEndpointsReportUnavailableAndFailures(t *testing.T) {
 	srv, _ := newInviteServer(t, nil)
-	if rec := hostCall(srv, http.MethodGet, "/api/tailnet/invites", ""); rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("no client = %d, want 503", rec.Code)
+	rec := hostCall(srv, http.MethodGet, "/api/tailnet/invites", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list without invite client = %d, want 200", rec.Code)
+	}
+	var guided protocol.DeviceInvitesResponse
+	if err := json.NewDecoder(rec.Body).Decode(&guided); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if guided.Available || guided.Invites == nil || len(guided.Invites) != 0 {
+		t.Fatalf("list without invite client = %+v", guided)
+	}
+	rec = hostCall(srv, http.MethodPost, "/api/tailnet/invites", "{}")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("create without invite client = %d, want 503", rec.Code)
+	}
+	if body := rec.Body.String(); strings.Contains(body, "TAILASSIST_") {
+		t.Fatalf("error exposes a configuration variable: %s", body)
 	}
 
 	failing := &fakeInviteClient{failWith: errors.New("tailscale rejected the key")}
@@ -181,4 +196,132 @@ func TestDeviceInviteEndpointsAreHostOnly(t *testing.T) {
 
 func containsSecret(detail string) bool {
 	return strings.Contains(detail, "invite/secret") || strings.Contains(detail, "login.tailscale.com")
+}
+
+func TestDeviceInviteListOffersTailscaleSharingLink(t *testing.T) {
+	node := nodeReturning(ownerLogin)
+	node.status.Mode = "tailnet"
+	node.status.Ready = true
+	node.status.TailnetIPs = []string{"fd7a:115c:a1e0::1", "100.64.0.7"}
+	srv := NewServer(ServerConfig{
+		Version: "0.1.0-test",
+		Manager: NewManager(ManagerConfig{HostName: "invite-host"}),
+		Node:    node,
+	})
+	t.Cleanup(func() { _ = srv.Close() })
+
+	rec := hostCall(srv, http.MethodGet, "/api/tailnet/invites", "")
+	var list protocol.DeviceInvitesResponse
+	if err := json.NewDecoder(rec.Body).Decode(&list); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if list.ShareURL != "https://login.tailscale.com/admin/machines/100.64.0.7" {
+		t.Fatalf("share url = %q", list.ShareURL)
+	}
+
+	node.status.Ready = false
+	rec = hostCall(srv, http.MethodGet, "/api/tailnet/invites", "")
+	list = protocol.DeviceInvitesResponse{}
+	_ = json.NewDecoder(rec.Body).Decode(&list)
+	if list.ShareURL != "" {
+		t.Fatalf("signed-out node offered a share url: %q", list.ShareURL)
+	}
+}
+
+type funnelSetupNode struct {
+	*authzNode
+	setup tailnet.FunnelSetup
+	err   error
+}
+
+func (n *funnelSetupNode) FunnelSetup(context.Context) (tailnet.FunnelSetup, error) {
+	return n.setup, n.err
+}
+
+func funnelSetupCall(t *testing.T, node tailnet.Node) (*httptest.ResponseRecorder, protocol.TailnetFunnelSetupResponse) {
+	t.Helper()
+	srv := NewServer(ServerConfig{
+		Version: "0.1.0-test",
+		Manager: NewManager(ManagerConfig{HostName: "invite-host"}),
+		Node:    node,
+	})
+	t.Cleanup(func() { _ = srv.Close() })
+	rec := hostCall(srv, http.MethodPost, "/api/tailnet/funnel/setup", "")
+	var resp protocol.TailnetFunnelSetupResponse
+	if rec.Code == http.StatusOK {
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatalf("decode setup: %v", err)
+		}
+	}
+	return rec, resp
+}
+
+func TestFunnelSetupReturnsOnlyTailscaleLinks(t *testing.T) {
+	rec, resp := funnelSetupCall(t, &funnelSetupNode{
+		authzNode: nodeReturning(ownerLogin),
+		setup:     tailnet.FunnelSetup{URL: "https://login.tailscale.com/f/funnel?node=n1"},
+	})
+	if rec.Code != http.StatusOK || resp.Ready || resp.URL != "https://login.tailscale.com/f/funnel?node=n1" {
+		t.Fatalf("setup link = %d %+v", rec.Code, resp)
+	}
+
+	rec, resp = funnelSetupCall(t, &funnelSetupNode{
+		authzNode: nodeReturning(ownerLogin),
+		setup:     tailnet.FunnelSetup{URL: "https://example.com/f/funnel"},
+	})
+	if rec.Code != http.StatusOK || resp.URL != "" {
+		t.Fatalf("foreign setup link was passed on: %d %+v", rec.Code, resp)
+	}
+
+	rec, resp = funnelSetupCall(t, &funnelSetupNode{
+		authzNode: nodeReturning(ownerLogin),
+		setup:     tailnet.FunnelSetup{Ready: true, URL: "https://login.tailscale.com/f/funnel"},
+	})
+	if rec.Code != http.StatusOK || !resp.Ready || resp.URL != "" {
+		t.Fatalf("ready setup = %d %+v", rec.Code, resp)
+	}
+}
+
+func TestFunnelSetupFailuresStayPlain(t *testing.T) {
+	rec, _ := funnelSetupCall(t, &funnelSetupNode{
+		authzNode: nodeReturning(ownerLogin),
+		err:       errors.New("query funnel setup: Post \"https://unused/machine/feature/query\": secret"),
+	})
+	if rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "unused") {
+		t.Fatalf("lookup failure = %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec, _ = funnelSetupCall(t, &funnelSetupNode{authzNode: nodeReturning(ownerLogin), err: tailnet.ErrNodeNotReady})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("signed-out node = %d, want 409", rec.Code)
+	}
+
+	rec, _ = funnelSetupCall(t, nodeReturning(ownerLogin))
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("node without setup support = %d, want 501", rec.Code)
+	}
+}
+
+func TestFunnelSetupIsHostOnly(t *testing.T) {
+	srv := NewServer(ServerConfig{
+		Version: "0.1.0-test",
+		Manager: NewManager(ManagerConfig{HostName: "invite-host"}),
+		Node: &funnelSetupNode{
+			authzNode: nodeReturning(malloryLogin),
+			setup:     tailnet.FunnelSetup{URL: "https://login.tailscale.com/f/funnel"},
+		},
+	})
+	t.Cleanup(func() { _ = srv.Close() })
+	req := httptest.NewRequest(http.MethodPost, "/api/tailnet/funnel/setup", nil)
+	req.RemoteAddr = "100.64.0.9:44321"
+	rec := httptest.NewRecorder()
+	srv.PeerHandler(srv).ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("peer funnel setup = %d, want 403", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	srv.GuestHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/tailnet/funnel/setup", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("guest funnel setup = %d, want 403", rec.Code)
+	}
 }

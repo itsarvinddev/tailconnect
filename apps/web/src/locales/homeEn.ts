@@ -67,7 +67,7 @@ export const homeEn = {
   'home.shareP2P': 'Share P2P code',
   'home.p2pApproval': 'Anyone using this code needs your approval.',
   'home.p2pPrivate': 'This code allows unattended access. Keep it private.',
-  'home.inviteDevice': 'Invite a device',
+  'home.inviteDevice': 'Add a computer',
   'home.deviceHint':
     'Create a Tailscale invite so a device on another tailnet can reach this computer.',
   'home.email': 'Guest email (optional)',
@@ -78,7 +78,23 @@ export const homeEn = {
   'home.pending': 'Pending',
   'home.revoke': 'Revoke invite',
   'home.invitesUnavailable':
-    'Check TAILASSIST_TS_API_KEY on the host and restart TailConnect to enable device invites.',
+    'Sign in to Tailscale on this computer first, then share it from here.',
+  'home.addOwnTitle': 'Your own computer',
+  'home.addOwnHint':
+    'Install TailConnect on it and sign in to Tailscale with the account you use here. It then appears under Computers, ready to connect.',
+  'home.copyDownload': 'Copy download link',
+  'home.addOtherTitle': 'Someone else’s computer',
+  'home.addOtherHint':
+    'For a single session, start a meeting and send the invite link. To give another Tailscale user lasting access to this computer, share it from Tailscale.',
+  'home.openSharing': 'Share in Tailscale',
+  'home.inviteLinks': 'Invite links',
+  'home.publicSetup': 'Turn on public invites',
+  'home.publicSetupHint':
+    'Let guests join from any browser without a Tailscale account. Tailscale asks you to approve this once.',
+  'home.publicSetupWaiting':
+    'Approve the request in your browser. Public invites then turn on here by themselves.',
+  'home.publicSetupManual':
+    'Tailscale didn’t offer a one-step approval. Ask the administrator of your Tailscale account to allow public links.',
   'home.start': 'Start a meeting',
   'home.starting': 'Starting…',
   'home.join': 'Join',

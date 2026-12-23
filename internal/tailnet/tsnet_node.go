@@ -326,6 +326,38 @@ func (n *TsnetNode) ListenFunnel(cfg FunnelConfig) (net.Listener, error) {
 	return ln, nil
 }
 
+func (n *TsnetNode) FunnelSetup(ctx context.Context) (FunnelSetup, error) {
+	n.mu.RLock()
+	lc := n.lc
+	running := n.backendState == "Running"
+	caps := n.capabilities
+	n.mu.RUnlock()
+
+	if lc == nil || !running {
+		return FunnelSetup{}, ErrNodeNotReady
+	}
+	if caps.HTTPSEnabled && caps.FunnelCapable {
+		return FunnelSetup{Ready: true}, nil
+	}
+	info, err := lc.QueryFeature(ctx, "funnel")
+	if err != nil {
+		return FunnelSetup{}, fmt.Errorf("query funnel setup: %w", err)
+	}
+	if info == nil {
+		return FunnelSetup{}, nil
+	}
+	if !info.Complete {
+		return FunnelSetup{URL: strings.TrimSpace(info.URL)}, nil
+	}
+	if st, statusErr := lc.Status(ctx); statusErr == nil && st != nil {
+		n.applyIPNStatus(st)
+	}
+	n.mu.RLock()
+	caps = n.capabilities
+	n.mu.RUnlock()
+	return FunnelSetup{Ready: caps.HTTPSEnabled && caps.FunnelCapable}, nil
+}
+
 func (n *TsnetNode) ListenFunnelExtra(cfg FunnelConfig) (net.Listener, error) {
 	n.mu.Lock()
 	srv := n.srv

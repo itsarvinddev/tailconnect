@@ -30,7 +30,7 @@ export interface HomeViewProps {
   savedTailcatHosts?: SavedTailcatHost[];
   rooms: Room[];
   error: string | null;
-  onRefresh: () => Promise<void>;
+  onRefresh: (probePeersNow?: boolean) => Promise<void>;
   onOpenSession: (roomId: string, autoShare?: boolean) => void;
   onOpenJoinModal: () => void;
   onConnectPeer: (peer: TailnetPeer) => Promise<void>;
@@ -164,6 +164,9 @@ export function HomeView(props: HomeViewProps) {
       ready={ready}
       actions={page === 'meetings' ? null : actions}
       publicDefault={Boolean(status?.funnel_active || (publicInvite && funnelReady))}
+      publicSetup={Boolean(
+        status?.mode === 'tailnet' && status.ready && !funnelReady && !status.funnel_active,
+      )}
       requirePin={requirePin}
       onOptions={(options) => setPanel({ options })}
       onQr={() => setPanel('qr')}
@@ -269,7 +272,7 @@ export function HomeView(props: HomeViewProps) {
         />
       )}
       {panel === 'qr' && room && <QrInvite room={room} status={status} onClose={close} />}
-      {panel === 'device' && <DeviceInvites onClose={close} />}
+      {panel === 'device' && <DeviceInvites status={status} onClose={close} />}
       {panel === 'network' && (
         <Dialog wide title={t('host.networkTools')} onClose={close}>
           <NetworkToolsPanel showTitle={false} onConnectTailcat={props.onConnectTailcat} />

@@ -2,12 +2,39 @@ package signaling
 
 import (
 	"net/http"
+	"net/netip"
+	"strings"
 
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
 
+const invitesUnavailableMessage = "invite links are not set up on this computer; share it from Tailscale instead"
+
+func (s *Server) tailscaleShareURL() string {
+	if s.node == nil {
+		return ""
+	}
+	st := s.node.Status()
+	if st.Mode != "tailnet" || !st.Ready {
+		return ""
+	}
+	for _, ip := range st.TailnetIPs {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(ip)); err == nil && addr.Is4() {
+			return "https://login.tailscale.com/admin/machines/" + addr.String()
+		}
+	}
+	return ""
+}
+
 func (s *Server) handleListDeviceInvites(w http.ResponseWriter, r *http.Request) {
+	if s.deviceInvites == nil {
+		writeJSON(w, http.StatusOK, protocol.DeviceInvitesResponse{
+			Invites:  []protocol.DeviceInvite{},
+			ShareURL: s.tailscaleShareURL(),
+		})
+		return
+	}
 	client, deviceID, ok := s.deviceInviteTarget(w)
 	if !ok {
 		return
@@ -23,7 +50,12 @@ func (s *Server) handleListDeviceInvites(w http.ResponseWriter, r *http.Request)
 	for _, inv := range invites {
 		out = append(out, toProtocolInvite(inv))
 	}
-	writeJSON(w, http.StatusOK, protocol.DeviceInvitesResponse{DeviceID: deviceID, Invites: out})
+	writeJSON(w, http.StatusOK, protocol.DeviceInvitesResponse{
+		DeviceID:  deviceID,
+		Invites:   out,
+		Available: true,
+		ShareURL:  s.tailscaleShareURL(),
+	})
 }
 
 func (s *Server) handleCreateDeviceInvite(w http.ResponseWriter, r *http.Request) {
@@ -58,8 +90,7 @@ func (s *Server) handleCreateDeviceInvite(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleDeleteDeviceInvite(w http.ResponseWriter, r *http.Request) {
 	if s.deviceInvites == nil {
-		writeError(w, http.StatusServiceUnavailable, "invites_unavailable",
-			"device invites require TAILASSIST_TS_API_KEY")
+		writeError(w, http.StatusServiceUnavailable, "invites_unavailable", invitesUnavailableMessage)
 		return
 	}
 
@@ -78,8 +109,7 @@ func (s *Server) handleDeleteDeviceInvite(w http.ResponseWriter, r *http.Request
 
 func (s *Server) deviceInviteTarget(w http.ResponseWriter) (tailnet.DeviceInviteClient, string, bool) {
 	if s.deviceInvites == nil {
-		writeError(w, http.StatusServiceUnavailable, "invites_unavailable",
-			"device invites require TAILASSIST_TS_API_KEY")
+		writeError(w, http.StatusServiceUnavailable, "invites_unavailable", invitesUnavailableMessage)
 		return nil, "", false
 	}
 	if s.node == nil {

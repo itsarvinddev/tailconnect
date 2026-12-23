@@ -2,28 +2,17 @@ package signaling
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"os"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 	"github.com/itsarvinddev/tailconnect/internal/tailnet"
 )
-
-type cachedPeerProbe struct {
-	checkedAt        time.Time
-	isTailAssist     bool
-	machineName      string
-	canRemoteControl bool
-	lan              []protocol.LANInterface
-}
 
 func (s *Server) handleTailnetStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, toProtocolTailnetStatus(s.currentNodeStatus()))
@@ -123,92 +112,6 @@ func isLikelyTailAssistHostname(hostname, dnsName string) bool {
 	return false
 }
 
-func (s *Server) probePeerTailAssistHealth(ctx context.Context, p tailnet.PeerInfo) cachedPeerProbe {
-	const cacheTTL = 20 * time.Second
-	now := time.Now()
-
-	s.peerProbeMu.Lock()
-	prev, hasPrev := s.peerProbeCache[p.ID]
-	s.peerProbeMu.Unlock()
-
-	if hasPrev && now.Sub(prev.checkedAt) < cacheTTL {
-		return prev
-	}
-
-	if !p.Online || s.node == nil {
-		return cachedPeerProbe{
-			checkedAt:        now,
-			isTailAssist:     prev.isTailAssist || isLikelyTailAssistHostname(p.HostName, p.DNSName),
-			machineName:      prev.machineName,
-			canRemoteControl: prev.canRemoteControl,
-			lan:              prev.lan,
-		}
-	}
-
-	var targetURLs []string
-	for _, ip := range p.TailnetIPs {
-		if !strings.Contains(ip, ":") {
-			targetURLs = append(targetURLs, "http://"+ip+"/api/health")
-			break
-		}
-	}
-	if dns := strings.TrimSuffix(strings.TrimSpace(p.DNSName), "."); dns != "" {
-		targetURLs = append(targetURLs, "https://"+dns+"/api/health")
-	}
-
-	probeCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
-	defer cancel()
-
-	tr := &http.Transport{
-		DialContext: s.node.DialContext,
-	}
-	defer tr.CloseIdleConnections()
-	client := &http.Client{
-		Timeout:   750 * time.Millisecond,
-		Transport: tr,
-	}
-
-	res := cachedPeerProbe{
-		checkedAt:   now,
-		machineName: prev.machineName,
-		lan:         prev.lan,
-	}
-	for _, u := range targetURLs {
-		req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, u, nil)
-		if err != nil {
-			continue
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			continue
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			continue
-		}
-		var health protocol.HealthResponse
-		if json.Unmarshal(body, &health) == nil && health.Status == "ok" && health.Version != "" {
-			res.isTailAssist = true
-			if mn := strings.TrimSpace(health.MachineName); mn != "" {
-				res.machineName = mn
-			}
-			res.canRemoteControl = health.InputReady
-			res.lan = health.LAN
-			break
-		}
-	}
-
-	if !res.isTailAssist && isLikelyTailAssistHostname(p.HostName, p.DNSName) {
-		res.isTailAssist = true
-	}
-
-	s.peerProbeMu.Lock()
-	s.peerProbeCache[p.ID] = res
-	s.peerProbeMu.Unlock()
-	return res
-}
-
 func (s *Server) handleTailnetPeers(w http.ResponseWriter, r *http.Request) {
 	if s.node == nil {
 		writeJSON(w, http.StatusOK, protocol.TailnetPeersResponse{Peers: []protocol.TailnetPeer{}})
@@ -224,33 +127,31 @@ func (s *Server) handleTailnetPeers(w http.ResponseWriter, r *http.Request) {
 	osHost, _ := os.Hostname()
 	osHostNorm := normalizeMachineLabel(osHost)
 
-	type peerResult struct {
-		isSelf bool
-		probe  cachedPeerProbe
-	}
-	results := make([]peerResult, len(peers))
-	var wg sync.WaitGroup
+	s.forgetMissingPeerProbes(peers)
+	force := r.URL.Query().Get("refresh") == "1"
+	isSelf := make([]bool, len(peers))
+	var pending []<-chan struct{}
 	for i, p := range peers {
-		isSelf := isCurrentMachinePeer(p, st, localIPs, osHostNorm)
-		results[i].isSelf = isSelf
-		if isSelf {
+		isSelf[i] = isCurrentMachinePeer(p, st, localIPs, osHostNorm)
+		if isSelf[i] {
 			continue
 		}
-		wg.Add(1)
-		go func(idx int, peer tailnet.PeerInfo) {
-			defer wg.Done()
-			results[idx].probe = s.probePeerTailAssistHealth(r.Context(), peer)
-		}(i, p)
+		if done := s.startPeerProbe(p, force); done != nil {
+			pending = append(pending, done)
+		}
 	}
-	wg.Wait()
+	waitForPeerProbes(r.Context(), pending, peerProbeListWait)
 
 	out := make([]protocol.TailnetPeer, 0, len(peers))
 	for i, p := range peers {
-		pr := results[i]
+		var probe cachedPeerProbe
+		if !isSelf[i] {
+			probe = s.peerProbeSnapshot(p)
+		}
 		out = append(out, protocol.TailnetPeer{
 			ID:               p.ID,
 			HostName:         p.HostName,
-			MachineName:      pr.probe.machineName,
+			MachineName:      probe.machineName,
 			DNSName:          p.DNSName,
 			OS:               p.OS,
 			LoginName:        p.LoginName,
@@ -259,15 +160,32 @@ func (s *Server) handleTailnetPeers(w http.ResponseWriter, r *http.Request) {
 			Tags:             p.Tags,
 			Online:           p.Online,
 			Active:           p.Active,
-			IsCurrentMachine: pr.isSelf,
-			IsTailAssist:     pr.probe.isTailAssist,
-			CanRemoteControl: pr.probe.canRemoteControl,
+			IsCurrentMachine: isSelf[i],
+			IsTailAssist:     probe.isTailAssist,
+			CanRemoteControl: probe.canRemoteControl,
 			DirectAddr:       p.DirectAddr,
 			Relay:            p.Relay,
 			LastSeen:         p.LastSeen,
 		})
 	}
 	writeJSON(w, http.StatusOK, protocol.TailnetPeersResponse{Peers: out})
+}
+
+func waitForPeerProbes(ctx context.Context, pending []<-chan struct{}, limit time.Duration) {
+	if len(pending) == 0 {
+		return
+	}
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for _, done := range pending {
+		select {
+		case <-done:
+		case <-timer.C:
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 func (s *Server) handleTailnetLogin(w http.ResponseWriter, r *http.Request) {
@@ -330,6 +248,32 @@ func (s *Server) handleTailnetFunnel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, toProtocolTailnetStatus(st))
+}
+
+func (s *Server) handleTailnetFunnelSetup(w http.ResponseWriter, r *http.Request) {
+	node, ok := s.node.(tailnet.FunnelSetupNode)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "funnel_setup_unsupported", "public invites cannot be set up from this computer")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	setup, err := node.FunnelSetup(ctx)
+	if err != nil {
+		if errors.Is(err, tailnet.ErrNodeNotReady) {
+			writeError(w, http.StatusConflict, "node_not_ready", "sign in to Tailscale first")
+			return
+		}
+		writeError(w, http.StatusBadGateway, "funnel_setup_failed", "Tailscale did not return a setup link")
+		return
+	}
+	resp := protocol.TailnetFunnelSetupResponse{Ready: setup.Ready}
+	if !setup.Ready && setup.URL != "" {
+		if safe, vErr := validateExternalBrowserURL(setup.URL, ""); vErr == nil {
+			resp.URL = safe
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func toProtocolTailnetStatus(st tailnet.NodeStatus) protocol.TailnetStatusResponse {
