@@ -1079,7 +1079,6 @@ func ParseSDPCodecCaps(rawSDP string) PeerCodecCaps {
 				caps.H264High = caps.H264High || strings.HasPrefix(profile, "6400") || strings.HasPrefix(profile, "640c")
 			}
 		}
-		// The client reserves its first receiving video section for the screen. Later sections belong to SFU subscriptions.
 		break
 	}
 	return caps
@@ -1600,7 +1599,6 @@ func (s *PionPeerSession) flushPendingICE() {
 	s.mu.Unlock()
 
 	for _, cand := range queued {
-		// Stale or unsupported candidates must not prevent answering the offer.
 		_ = s.pc.AddICECandidate(cand)
 	}
 }

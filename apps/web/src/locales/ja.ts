@@ -419,4 +419,9 @@ export const ja: LocaleDict = {
   'shortcuts.note': '文字入力中やリモート操作中はショートカットが自動的に一時停止されます。',
   'meet.enableAudio': '会議の音声を有効にする',
   'meet.rejoin': '接続が切れました。ルームに再度参加してください。',
+  'meet.deviceDenied':
+    'ブラウザとシステム設定でマイクまたはカメラへのアクセスを許可し、もう一度お試しください。',
+  'meet.deviceMissing': 'マイクまたはカメラを接続し、もう一度お試しください。',
+  'meet.deviceBusy': 'マイクまたはカメラを使用中の他のアプリを閉じて、もう一度お試しください。',
+  'meet.deviceSecure': 'マイクまたはカメラを使うには、安全なルームリンクを開いてください。',
 };

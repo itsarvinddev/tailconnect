@@ -420,4 +420,10 @@ export const es: LocaleDict = {
     'Los atajos se pausan automáticamente al escribir o durante el control remoto activo.',
   'meet.enableAudio': 'Activar el audio de la reunión',
   'meet.rejoin': 'Se perdió la conexión. Vuelve a entrar en la sala.',
+  'meet.deviceDenied':
+    'Permite el acceso al micrófono o la cámara en el navegador y el sistema, e inténtalo de nuevo.',
+  'meet.deviceMissing': 'Conecta un micrófono o una cámara e inténtalo de nuevo.',
+  'meet.deviceBusy':
+    'Cierra otras aplicaciones que usen el micrófono o la cámara e inténtalo de nuevo.',
+  'meet.deviceSecure': 'Abre el enlace seguro de la sala para usar el micrófono o la cámara.',
 };

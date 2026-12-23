@@ -587,6 +587,11 @@ export const en = {
   'host.tailcatPersistKey': 'Keep the same P2P address across restarts (for 1-click reconnect)',
   'meet.enableAudio': 'Enable meeting audio',
   'meet.rejoin': 'Connection lost. Rejoin the room to try again.',
+  'meet.deviceDenied':
+    'Allow microphone or camera access in your browser and system settings, then try again.',
+  'meet.deviceMissing': 'Connect a microphone or camera and try again.',
+  'meet.deviceBusy': 'Close other apps using the microphone or camera and try again.',
+  'meet.deviceSecure': 'Open the secure room link to use your microphone or camera.',
 } as const;
 
 export type TranslationKey = keyof typeof en;

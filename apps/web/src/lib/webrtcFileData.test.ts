@@ -491,3 +491,34 @@ describe('meeting negotiation recovery', () => {
     expect(send).not.toHaveBeenCalled();
   });
 });
+
+test('permission, missing-device and busy-device failures have distinct recovery messages', async () => {
+  const { mediaDeviceError } = await import('./webrtc');
+  const messages = ['NotAllowedError', 'NotFoundError', 'NotReadableError'].map((name) =>
+    mediaDeviceError(new DOMException('', name), 'unknown'),
+  );
+  expect(new Set(messages).size).toBe(3);
+  expect(messages).not.toContain('unknown');
+});
+
+test('a queued mic change never restarts capture after leaving', async () => {
+  const rtc = new TailAssistWebRTC({
+    roomId: 'room',
+    participantId: 'viewer',
+    token: 'token',
+    onSnapshot: () => {},
+  });
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const change = mock(async () => {
+    await promise;
+  });
+  Object.assign(rtc, { toggleMeetMicNow: change });
+  const first = rtc.toggleMeetMic();
+  const second = rtc.toggleMeetMic();
+  await Promise.resolve();
+  expect(change).toHaveBeenCalledTimes(1);
+  await rtc.leaveMeetMedia();
+  resolve();
+  await Promise.all([first, second]);
+  expect(change).toHaveBeenCalledTimes(1);
+});

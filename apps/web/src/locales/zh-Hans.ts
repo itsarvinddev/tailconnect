@@ -404,4 +404,8 @@ export const zhHans: LocaleDict = {
   'shortcuts.note': '在输入框打字或处于远程键盘控制期间，快捷键会自动暂停。',
   'meet.enableAudio': '开启会议声音',
   'meet.rejoin': '连接已断开，请重新加入房间。',
+  'meet.deviceDenied': '请在浏览器和系统设置中允许访问麦克风或摄像头，然后重试。',
+  'meet.deviceMissing': '请连接麦克风或摄像头，然后重试。',
+  'meet.deviceBusy': '请关闭其他正在使用麦克风或摄像头的应用，然后重试。',
+  'meet.deviceSecure': '请打开安全的房间链接以使用麦克风或摄像头。',
 };

@@ -179,6 +179,12 @@ export class MicNoiseSuppressionPipeline {
       await this.dispose();
       throw new Error('Audio pipeline produced no output track');
     }
+    const input = this.rawStream.getAudioTracks()[0];
+    if (input)
+      input.onended = () => {
+        track.stop();
+        track.dispatchEvent(new Event('ended'));
+      };
     return track;
   }
 

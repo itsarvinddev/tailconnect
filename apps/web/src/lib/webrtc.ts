@@ -210,6 +210,19 @@ export const INITIAL_MEET_LOCAL: MeetLocalState = {
   error: null,
 };
 
+function permissionDenied(error: unknown) {
+  const name = (error as { name?: string })?.name;
+  return name === 'NotAllowedError' || name === 'SecurityError';
+}
+
+export function mediaDeviceError(error: unknown, fallback: string) {
+  if (permissionDenied(error)) return t('meet.deviceDenied');
+  const name = (error as { name?: string })?.name;
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') return t('meet.deviceMissing');
+  if (name === 'NotReadableError' || name === 'AbortError') return t('meet.deviceBusy');
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
 export async function resolveICEServers(
   roomId: string,
   token: string,
@@ -315,6 +328,8 @@ export class TailAssistWebRTC {
   private rebuildTimer: number | null = null;
   private rebuildAttempts = 0;
   private rebuildEpisodeStartedAt: number | null = null;
+  private mediaEpoch = 0;
+  private deviceChanges = { mic: Promise.resolve(), cam: Promise.resolve() };
   private generation = 0;
   private negotiationTimer: number | null = null;
   private localOfferPending = false;
@@ -1092,23 +1107,63 @@ export class TailAssistWebRTC {
   }
 
   private async waitForPeer(timeoutMs = 15_000): Promise<boolean> {
+    const epoch = this.mediaEpoch;
     const ready = () =>
       this.pc !== null && this.remoteDescSet && this.pc.signalingState === 'stable';
     const deadline = Date.now() + timeoutMs;
     while (!ready()) {
-      if (this.disposed || Date.now() >= deadline) return false;
+      if (epoch !== this.mediaEpoch || this.disposed || Date.now() >= deadline) return false;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    return true;
+    return epoch === this.mediaEpoch;
   }
 
-  async toggleMeetMic(): Promise<void> {
+  private changeDevice(kind: 'mic' | 'cam', change: () => Promise<void>) {
+    const epoch = this.mediaEpoch;
+    const next = this.deviceChanges[kind].then(() => {
+      if (epoch === this.mediaEpoch && !this.disposed) return change();
+    });
+    this.deviceChanges[kind] = next.catch(() => {});
+    return next;
+  }
+
+  private watchLocalTrack(track: MediaStreamTrack) {
+    this.localMeetStream?.addTrack(track);
+    track.onended = () => {
+      if (!this.localMeetStream?.getTracks().includes(track)) return;
+      this.localMeetStream.removeTrack(track);
+      const audio = track.kind === 'audio';
+      if (audio && this.micPipeline) {
+        void this.micPipeline.dispose().catch(() => {});
+        this.micPipeline = null;
+      }
+      if (!audio && this.localCamSender) {
+        this.pc?.removeTrack(this.localCamSender);
+        this.localCamSender = null;
+        void this.renegotiateLocalOffer();
+      }
+      const micOn = audio ? false : this.meetLocal.micOn;
+      const camOn = audio ? this.meetLocal.camOn : false;
+      this.updateMeetLocal({
+        micOn,
+        camOn,
+        localStream: new MediaStream(this.localMeetStream.getTracks()),
+      });
+      this.sendMediaState(micOn, camOn);
+    };
+  }
+
+  toggleMeetMic(): Promise<void> {
+    return this.changeDevice('mic', () => this.toggleMeetMicNow());
+  }
+
+  private async toggleMeetMicNow(): Promise<void> {
     if (!(await this.waitForPeer()) || !this.pc) {
       this.updateMeetLocal({ error: 'Connect to the room before enabling microphone.' });
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
-      this.updateMeetLocal({ error: 'Microphone requires HTTPS or localhost.' });
+      this.updateMeetLocal({ error: t('meet.deviceSecure') });
       return;
     }
 
@@ -1124,7 +1179,11 @@ export class TailAssistWebRTC {
     await this.enableMeetMicInternal();
   }
 
-  async setMeetMicTransmitting(transmitting: boolean): Promise<void> {
+  setMeetMicTransmitting(transmitting: boolean): Promise<void> {
+    return this.changeDevice('mic', () => this.setMeetMicTransmittingNow(transmitting));
+  }
+
+  private async setMeetMicTransmittingNow(transmitting: boolean): Promise<void> {
     if (!this.pc) return;
     const existingTrack = this.localMeetStream?.getAudioTracks()[0] ?? null;
     if (existingTrack && existingTrack.readyState === 'live') {
@@ -1149,19 +1208,23 @@ export class TailAssistWebRTC {
   private async enableMeetMicInternal(): Promise<void> {
     if (!this.pc) return;
     if (!navigator.mediaDevices?.getUserMedia) {
-      this.updateMeetLocal({ error: 'Microphone requires HTTPS or localhost.' });
+      this.updateMeetLocal({ error: t('meet.deviceSecure') });
       return;
     }
     try {
-      const track = await this.captureMicTrack();
+      const epoch = this.mediaEpoch;
+      const pc = this.pc;
+      const { track, pipeline } = await this.captureMicTrack();
+      if (epoch !== this.mediaEpoch || pc !== this.pc) {
+        await pipeline?.dispose().catch(() => {});
+        track.stop();
+        return;
+      }
       if (!this.localMeetStream) {
         this.localMeetStream = new MediaStream();
       }
-      this.localMeetStream.addTrack(track);
-      track.onended = () => {
-        this.updateMeetLocal({ micOn: false });
-        this.sendMediaState(false, this.meetLocal.camOn);
-      };
+      this.micPipeline = pipeline;
+      this.watchLocalTrack(track);
 
       if (this.localMicSender) {
         await this.localMicSender.replaceTrack(track);
@@ -1181,6 +1244,7 @@ export class TailAssistWebRTC {
         }
         await this.renegotiateLocalOffer();
       }
+      if (epoch !== this.mediaEpoch || track.readyState === 'ended') return;
       this.updateMeetLocal({
         joined: true,
         micOn: true,
@@ -1190,18 +1254,22 @@ export class TailAssistWebRTC {
       this.sendMediaState(true, this.meetLocal.camOn);
     } catch (err) {
       this.updateMeetLocal({
-        error: err instanceof Error ? err.message : 'Unable to access microphone',
+        error: mediaDeviceError(err, 'Unable to access microphone'),
       });
     }
   }
 
-  async toggleMeetCam(): Promise<void> {
+  toggleMeetCam(): Promise<void> {
+    return this.changeDevice('cam', () => this.toggleMeetCamNow());
+  }
+
+  private async toggleMeetCamNow(): Promise<void> {
     if (!(await this.waitForPeer()) || !this.pc) {
       this.updateMeetLocal({ error: 'Connect to the room before enabling camera.' });
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
-      this.updateMeetLocal({ error: 'Camera requires HTTPS or localhost.' });
+      this.updateMeetLocal({ error: t('meet.deviceSecure') });
       return;
     }
 
@@ -1233,15 +1301,17 @@ export class TailAssistWebRTC {
     }
 
     try {
+      const epoch = this.mediaEpoch;
+      const pc = this.pc;
       const track = await this.captureCamTrack();
+      if (epoch !== this.mediaEpoch || pc !== this.pc) {
+        track.stop();
+        return;
+      }
       if (!this.localMeetStream) {
         this.localMeetStream = new MediaStream();
       }
-      this.localMeetStream.addTrack(track);
-      track.onended = () => {
-        this.updateMeetLocal({ camOn: false });
-        this.sendMediaState(this.meetLocal.micOn, false);
-      };
+      this.watchLocalTrack(track);
 
       const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
       const useSimulcast = !isWebKitBrowser(ua);
@@ -1278,6 +1348,7 @@ export class TailAssistWebRTC {
       this.cameraSimulcast = null;
       await this.configureCameraSender(this.pc, this.localCamSender);
       await this.renegotiateLocalOffer();
+      if (epoch !== this.mediaEpoch || track.readyState === 'ended') return;
       this.updateMeetLocal({
         joined: true,
         camOn: true,
@@ -1287,24 +1358,17 @@ export class TailAssistWebRTC {
       this.sendMediaState(this.meetLocal.micOn, true);
     } catch (err) {
       this.updateMeetLocal({
-        error: err instanceof Error ? err.message : 'Unable to access camera',
+        error: mediaDeviceError(err, 'Unable to access camera'),
       });
     }
   }
 
   private async captureCamTrack(explicitDeviceId?: string): Promise<MediaStreamTrack> {
     const deviceId = (explicitDeviceId ?? loadPreferredDevices().camDeviceId).trim();
-    let captured: MediaStream;
-    try {
-      captured = await captureCameraWithFallback(
-        (constraints) => navigator.mediaDevices.getUserMedia(constraints),
-        deviceId || undefined,
-      );
-    } catch (err) {
-      const name = (err as { name?: string } | null)?.name;
-      if (name === 'NotAllowedError' || name === 'SecurityError') throw err;
-      throw new Error('Unable to access camera');
-    }
+    const captured = await captureCameraWithFallback(
+      (constraints) => navigator.mediaDevices.getUserMedia(constraints),
+      deviceId || undefined,
+    );
     const track = captured.getVideoTracks()[0];
     if (!track) {
       throw new Error('Camera returned no video track');
@@ -1315,7 +1379,7 @@ export class TailAssistWebRTC {
     return track;
   }
 
-  private async captureMicTrack(explicitDeviceId?: string): Promise<MediaStreamTrack> {
+  private async captureMicTrack(explicitDeviceId?: string) {
     const mode = loadNoiseSuppressionMode();
     const deviceId = (explicitDeviceId ?? loadPreferredDevices().micDeviceId).trim();
 
@@ -1336,15 +1400,14 @@ export class TailAssistWebRTC {
         });
         pipeline = created;
         const track = await created.start({ mode, deviceId: deviceId || undefined });
-        this.micPipeline = created;
         const actual = created.getMode();
         if (actual !== mode) {
           saveNoiseSuppressionMode(actual);
         }
-        return track;
-      } catch {
+        return { track, pipeline: created };
+      } catch (err) {
         await pipeline?.dispose().catch(() => {});
-        this.micPipeline = null;
+        if (permissionDenied(err)) throw err;
       }
     }
 
@@ -1359,8 +1422,8 @@ export class TailAssistWebRTC {
         audio: deviceId ? { ...baseAudio, deviceId: { exact: deviceId } } : baseAudio,
         video: false,
       });
-    } catch {
-      if (!deviceId) throw new Error('Unable to access microphone');
+    } catch (err) {
+      if (!deviceId || permissionDenied(err)) throw err;
       captured = await navigator.mediaDevices.getUserMedia({
         audio: baseAudio,
         video: false,
@@ -1370,60 +1433,84 @@ export class TailAssistWebRTC {
     if (!track) {
       throw new Error('Microphone returned no audio track');
     }
-    return track;
+    return { track, pipeline: null };
   }
 
-  async setMicDevice(deviceId: string): Promise<void> {
+  setMicDevice(deviceId: string): Promise<void> {
+    return this.changeDevice('mic', () => this.setMicDeviceNow(deviceId));
+  }
+
+  private async setMicDeviceNow(deviceId: string): Promise<void> {
     savePreferredDevice('mic', deviceId);
     if (!this.meetLocal.micOn || !this.localMicSender) {
       return;
     }
+    const epoch = this.mediaEpoch;
+    const sender = this.localMicSender;
     const oldPipeline = this.micPipeline;
+    let replacement: Awaited<ReturnType<typeof this.captureMicTrack>> | undefined;
     try {
-      this.micPipeline = null;
       const oldTracks = this.localMeetStream?.getAudioTracks() ?? [];
 
-      const nextTrack = await this.captureMicTrack(deviceId);
-      await this.localMicSender.replaceTrack(nextTrack);
+      replacement = await this.captureMicTrack(deviceId);
+      const nextTrack = replacement.track;
+      if (epoch !== this.mediaEpoch || sender !== this.localMicSender)
+        throw new DOMException('', 'AbortError');
+      await sender.replaceTrack(nextTrack);
+      if (epoch !== this.mediaEpoch || sender !== this.localMicSender)
+        throw new DOMException('', 'AbortError');
+      this.micPipeline = replacement.pipeline;
 
       for (const t of oldTracks) {
         t.onended = null;
         t.stop();
         this.localMeetStream?.removeTrack(t);
       }
-      await oldPipeline?.dispose().catch(() => {});
+      void oldPipeline?.dispose().catch(() => {});
 
       if (!this.localMeetStream) {
         this.localMeetStream = new MediaStream();
       }
-      this.localMeetStream.addTrack(nextTrack);
-      nextTrack.onended = () => {
-        this.updateMeetLocal({ micOn: false });
-      };
+      this.watchLocalTrack(nextTrack);
       this.updateMeetLocal({
         localStream: new MediaStream(this.localMeetStream.getTracks()),
         error: null,
       });
     } catch (err) {
-      if (!this.micPipeline) {
-        this.micPipeline = oldPipeline;
-      }
+      replacement?.track.stop();
+      await replacement?.pipeline?.dispose().catch(() => {});
+      if (epoch !== this.mediaEpoch) return;
       this.updateMeetLocal({
-        error: err instanceof Error ? err.message : 'Unable to switch microphone',
+        error: mediaDeviceError(err, 'Unable to switch microphone'),
       });
     }
   }
 
-  async setCamDevice(deviceId: string): Promise<void> {
+  setCamDevice(deviceId: string): Promise<void> {
+    return this.changeDevice('cam', () => this.setCamDeviceNow(deviceId));
+  }
+
+  private async setCamDeviceNow(deviceId: string): Promise<void> {
     savePreferredDevice('cam', deviceId);
     if (!this.meetLocal.camOn || !this.localCamSender) {
       return;
     }
+    const epoch = this.mediaEpoch;
+    const sender = this.localCamSender;
+    let nextTrack: MediaStreamTrack | undefined;
     try {
       const oldTracks = this.localMeetStream?.getVideoTracks() ?? [];
-      const nextTrack = await this.captureCamTrack(deviceId);
-      await this.localCamSender.replaceTrack(nextTrack);
-      await this.applyCameraSendPlan(this.localCamSender, true);
+      nextTrack = await this.captureCamTrack(deviceId);
+      if (epoch !== this.mediaEpoch || sender !== this.localCamSender) {
+        nextTrack.stop();
+        return;
+      }
+      await sender.replaceTrack(nextTrack);
+      await this.applyCameraSendPlan(sender, true);
+      if (epoch !== this.mediaEpoch || sender !== this.localCamSender) {
+        nextTrack.stop();
+        return;
+      }
 
       for (const t of oldTracks) {
         t.onended = null;
@@ -1434,17 +1521,15 @@ export class TailAssistWebRTC {
       if (!this.localMeetStream) {
         this.localMeetStream = new MediaStream();
       }
-      this.localMeetStream.addTrack(nextTrack);
-      nextTrack.onended = () => {
-        this.updateMeetLocal({ camOn: false });
-      };
+      this.watchLocalTrack(nextTrack);
       this.updateMeetLocal({
         localStream: new MediaStream(this.localMeetStream.getTracks()),
         error: null,
       });
     } catch (err) {
+      nextTrack?.stop();
       this.updateMeetLocal({
-        error: err instanceof Error ? err.message : 'Unable to switch camera',
+        error: mediaDeviceError(err, 'Unable to switch camera'),
       });
     }
   }
@@ -1474,9 +1559,10 @@ export class TailAssistWebRTC {
   }
 
   async leaveMeetMedia(): Promise<void> {
+    this.mediaEpoch++;
     let removed = false;
     if (this.micPipeline) {
-      await this.micPipeline.dispose().catch(() => {});
+      void this.micPipeline.dispose().catch(() => {});
       this.micPipeline = null;
     }
     if (this.localMeetStream) {
@@ -1510,6 +1596,7 @@ export class TailAssistWebRTC {
   }
 
   disconnect(): void {
+    this.mediaEpoch++;
     this.disposed = true;
     this.clearPeerRebuild();
     if (this.statsTimer !== null) {
