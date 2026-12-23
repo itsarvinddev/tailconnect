@@ -112,7 +112,7 @@ func TestUpdateSourcePolicyAndRedirectDowngrade(t *testing.T) {
 		}
 	}
 	checker := NewChecker(Config{ManifestURL: DefaultManifestURL})
-	client := checker.sourceClient(true)
+	client := checker.sourceClient()
 	request, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:123/payload", nil)
 	if err := client.CheckRedirect(request, nil); err == nil {
 		t.Fatal("HTTPS download accepted a cleartext redirect")

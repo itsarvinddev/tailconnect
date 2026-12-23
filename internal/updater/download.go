@@ -5,8 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -91,11 +91,11 @@ func (c *Checker) prepareDownload(ctx context.Context, portable bool, expectedVe
 	var result CheckResult
 	if portable {
 		result = c.fetchArtifact(ctx, time.Now().UTC(), true)
-	} else {
-		result = c.Check(ctx, false)
+	} else if result = c.Check(ctx, false); result.Error != "" {
+		result = c.Check(ctx, true)
 	}
-	if result.Error != "" {
-		return nil, fmt.Errorf("update manifest unavailable: %s", result.Error)
+	if failure := result.failure(); failure != nil {
+		return nil, failure
 	}
 	if expectedVersion != "" && (!result.UpdateAvailable || result.LatestVersion != expectedVersion) {
 		return nil, ErrVersionChanged
@@ -104,24 +104,7 @@ func (c *Checker) prepareDownload(ctx context.Context, portable bool, expectedVe
 		return nil, ErrNoArtifact
 	}
 	if err := validateSourceURL(result.DownloadURL, c.manifestURL); err != nil {
-		return nil, err
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, result.DownloadURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("Accept", "application/octet-stream")
-	request.Header.Set("User-Agent", "TailConnect/"+c.currentVersion)
-	response, err := c.sourceClient(true).Do(request)
-	if err != nil {
-		return nil, fmt.Errorf("update download failed: %w", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("update artifact returned HTTP %d", response.StatusCode)
-	}
-	if response.ContentLength > c.maxArtifactBytes {
-		return nil, ErrArtifactTooLarge
+		return nil, newFailure(FailureSource, "", err)
 	}
 	file, err := os.CreateTemp("", "tailassist-update-*")
 	if err != nil {
@@ -134,16 +117,9 @@ func (c *Checker) prepareDownload(ctx context.Context, portable bool, expectedVe
 			_ = os.Remove(file.Name())
 		}
 	}()
-	digest := sha256.New()
-	size, err := io.Copy(io.MultiWriter(file, digest), io.LimitReader(response.Body, c.maxArtifactBytes+1))
+	size, err := c.fetchPackage(ctx, result, file)
 	if err != nil {
-		return nil, fmt.Errorf("update artifact interrupted: %w", err)
-	}
-	if size > c.maxArtifactBytes {
-		return nil, ErrArtifactTooLarge
-	}
-	if !strings.EqualFold(hex.EncodeToString(digest.Sum(nil)), result.ArtifactSHA256) {
-		return nil, ErrDigestMismatch
+		return nil, err
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
@@ -153,6 +129,82 @@ func (c *Checker) prepareDownload(ctx context.Context, portable bool, expectedVe
 	}
 	keepFile, keepSlot = true, true
 	return &VerifiedArtifact{File: file, Name: result.ArtifactName, Size: size, Result: result, release: func() { <-c.downloadSlot }}, nil
+}
+
+func (c *Checker) fetchPackage(ctx context.Context, result CheckResult, file *os.File) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.downloadTimeout)
+	defer cancel()
+	var size int64
+	var tooLarge, mismatch bool
+	failure := c.retry(ctx, func() (bool, *Failure) {
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return false, newFailure(FailureUnknown, err.Error(), err)
+		}
+		if err := file.Truncate(0); err != nil {
+			return false, newFailure(FailureUnknown, err.Error(), err)
+		}
+		attempt, stop := context.WithCancelCause(ctx)
+		defer stop(nil)
+		stall := time.AfterFunc(c.stallTimeout, func() { stop(context.DeadlineExceeded) })
+		defer stall.Stop()
+		transport := func(err error) (bool, *Failure) {
+			if cause := context.Cause(attempt); cause != nil && ctx.Err() == nil {
+				err = cause
+			}
+			f := classifyTransport(err)
+			return retryableFailure(f), f
+		}
+		request, err := http.NewRequestWithContext(attempt, http.MethodGet, result.DownloadURL, nil)
+		if err != nil {
+			return false, newFailure(FailureSource, "", err)
+		}
+		request.Header.Set("Accept", "application/octet-stream")
+		request.Header.Set("User-Agent", "TailConnect/"+c.currentVersion)
+		response, err := c.sourceClient().Do(request)
+		if err != nil {
+			return transport(err)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			return retryableStatus(response.StatusCode), httpFailure("package", response.StatusCode)
+		}
+		if response.ContentLength > c.maxArtifactBytes {
+			tooLarge = true
+			return false, newFailure(FailureDownload, "package exceeds size limit", ErrArtifactTooLarge)
+		}
+		digest := sha256.New()
+		body := &progressReader{reader: response.Body, progress: func() { stall.Reset(c.stallTimeout) }}
+		size, err = io.Copy(io.MultiWriter(file, digest), io.LimitReader(body, c.maxArtifactBytes+1))
+		if err != nil {
+			return transport(err)
+		}
+		tooLarge = size > c.maxArtifactBytes
+		mismatch = !tooLarge && !strings.EqualFold(hex.EncodeToString(digest.Sum(nil)), result.ArtifactSHA256)
+		return false, nil
+	})
+	switch {
+	case tooLarge:
+		return 0, ErrArtifactTooLarge
+	case mismatch:
+		return 0, ErrDigestMismatch
+	case failure != nil:
+		log.Printf("[Updater] downloading update package failed: %s %s", failure.Code, failure.Detail)
+		return 0, failure
+	}
+	return size, nil
+}
+
+type progressReader struct {
+	reader   io.Reader
+	progress func()
+}
+
+func (r *progressReader) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	if n > 0 {
+		r.progress()
+	}
+	return n, err
 }
 
 type contextReader struct {
@@ -201,7 +253,7 @@ func validateSourceURL(raw, manifest string) error {
 	return err
 }
 
-func (c *Checker) sourceClient(download bool) *http.Client {
+func (c *Checker) sourceClient() *http.Client {
 	client := *c.client
 	previousRedirect := client.CheckRedirect
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -215,9 +267,6 @@ func (c *Checker) sourceClient(download bool) *http.Client {
 			return previousRedirect(req, via)
 		}
 		return nil
-	}
-	if download {
-		client.Timeout = c.downloadTimeout
 	}
 	return &client
 }

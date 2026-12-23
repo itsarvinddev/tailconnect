@@ -71,7 +71,14 @@ func (s *Server) handleSystemUpdateApply(w http.ResponseWriter, r *http.Request)
 		if errors.Is(err, updater.ErrVersionChanged) || errors.Is(err, updater.ErrApplyBusy) {
 			code = http.StatusConflict
 		}
-		writeError(w, code, "update_install_failed", err.Error())
+		message := status.Error
+		if message == "" {
+			message = "The update couldn't be installed."
+		}
+		if errors.Is(err, updater.ErrApplyBusy) {
+			message = "An update is already being prepared."
+		}
+		writeError(w, code, "update_install_failed", message)
 		return
 	}
 	shutdownSeq, ok := s.beginUpdateShutdown()

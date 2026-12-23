@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,6 +47,8 @@ type ApplyStatus struct {
 	TargetVersion   string `json:"target_version,omitempty"`
 	RestartRequired bool   `json:"restart_required"`
 	Error           string `json:"error,omitempty"`
+	ErrorCode       string `json:"error_code,omitempty"`
+	ReasonCode      string `json:"reason_code,omitempty"`
 }
 
 type Applier struct {
@@ -67,6 +70,7 @@ func NewApplier(cfg ApplyConfig) *Applier {
 	a.cfg = cfg
 	if err := a.discover(); err != nil {
 		a.status.Reason = err.Error()
+		a.status.ReasonCode = reasonCode(err)
 		return a
 	}
 	a.status.Available = true
@@ -76,6 +80,49 @@ func NewApplier(cfg ApplyConfig) *Applier {
 		a.lastStatusMod = modTime
 	}
 	return a
+}
+
+const (
+	ReasonManaged     = "managed"
+	ReasonNotWritable = "not_writable"
+	ReasonRestart     = "restart_required"
+	ReasonUnavailable = "unavailable"
+)
+
+var (
+	errManagedInstall = errors.New("this installation is managed or protected; use the package installer to update it")
+	errNotWritable    = errors.New("the application folder is not writable; use the package installer to update it")
+	errStaleShell     = errors.New("restart the updated native shell before enabling automatic installation")
+)
+
+func reasonCode(err error) string {
+	switch {
+	case errors.Is(err, errManagedInstall):
+		return ReasonManaged
+	case errors.Is(err, errNotWritable):
+		return ReasonNotWritable
+	case errors.Is(err, errStaleShell):
+		return ReasonRestart
+	}
+	return ReasonUnavailable
+}
+
+const (
+	ApplyVersionChanged = "version_changed"
+	ApplyInstallFailed  = "install_failed"
+)
+
+func applyFailure(err error) (code, message string) {
+	if errors.Is(err, ErrVersionChanged) {
+		return ApplyVersionChanged, "A different version is now available. Check for updates again."
+	}
+	if err != nil {
+		log.Printf("[Updater] preparing update failed: %s", SanitizeDetail(err.Error()))
+		if f := Describe(err); f.Code != FailureUnknown {
+			return f.Code, f.Message()
+		}
+	}
+	return ApplyInstallFailed, "The update couldn't be installed. Try again, or use the installer from the download page."
 }
 
 func readPersistedApplyStatus(path string) (ApplyStatus, []byte, time.Time, bool) {
@@ -151,7 +198,7 @@ func (a *Applier) discover() error {
 	a.installDir = filepath.Dir(executable)
 	if runtime.GOOS == "darwin" {
 		if os.Getenv("TAILASSIST_DARWIN_OVERLAY_SOCK") != "" && os.Getenv("TAILASSIST_NATIVE_UPDATE_NONCE") == "" {
-			return errors.New("restart the updated native shell before enabling automatic installation")
+			return errStaleShell
 		}
 		if filepath.Base(a.installDir) != "MacOS" || filepath.Base(filepath.Dir(a.installDir)) != "Contents" {
 			return errors.New("automatic macOS updates require the signed TailConnect.app bundle")
@@ -163,7 +210,7 @@ func (a *Applier) discover() error {
 		a.installDir = filepath.Dir(a.bundle)
 	}
 	if isManagedInstall(executable) {
-		return errors.New("this installation is managed or protected; use the package installer to update it")
+		return errManagedInstall
 	}
 	if a.cfg.HelperPath == "" {
 		a.cfg.HelperPath = filepath.Join(filepath.Dir(executable), "tailassist-updater"+ext)
@@ -184,7 +231,7 @@ func (a *Applier) discover() error {
 	}
 	probe, err := os.CreateTemp(a.installDir, ".tailassist-write-test-")
 	if err != nil {
-		return errors.New("the application folder is not writable; use the package installer to update it")
+		return errNotWritable
 	}
 	probe.Close()
 	os.Remove(probe.Name())
@@ -224,11 +271,7 @@ func (a *Applier) StageAndSchedule(ctx context.Context, expectedVersion string) 
 		defer a.mu.Unlock()
 		if !scheduled {
 			a.status.State = "failed"
-			if err != nil {
-				a.status.Error = err.Error()
-			} else {
-				a.status.Error = "update preparation aborted unexpectedly"
-			}
+			a.status.ErrorCode, a.status.Error = applyFailure(err)
 			a.snapshotStatusFileLocked()
 		}
 		result = a.status
@@ -383,6 +426,7 @@ func (a *Applier) CancelScheduled() error {
 	a.parentLifetime = nil
 	a.status.State = "failed"
 	a.status.RestartRequired = false
+	a.status.ErrorCode = FailureCanceled
 	a.status.Error = "update cancelled before application shutdown"
 	if err != nil {
 		return err
