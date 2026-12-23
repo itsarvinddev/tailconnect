@@ -550,3 +550,26 @@ test('only foreground screen viewers ask for a fresh frame', () => {
     else Reflect.deleteProperty(globalThis, 'document');
   }
 });
+
+test('an unanswered offer times out and retries within a bounded recovery window', () => {
+  const { client } = setup();
+  const peer = client as unknown as {
+    watchNegotiation(): void;
+    rebuildEpisodeStartedAt: number;
+    snap: import('./webrtc').WebRTCSessionSnapshot;
+    rebuildTimer: number | null;
+  };
+  const timers: Array<() => void> = [];
+  window.setTimeout = ((fn: () => void) => timers.push(fn)) as typeof window.setTimeout;
+  window.clearTimeout = () => {};
+  peer.watchNegotiation();
+  timers[0]();
+  expect(peer.rebuildTimer).not.toBeNull();
+  timers[1]();
+  peer.rebuildEpisodeStartedAt = Date.now() - 130_000;
+  peer.watchNegotiation();
+  timers[2]();
+  expect(peer.snap.connectionState).toBe('failed');
+  expect(peer.snap.error).toBeTruthy();
+  client.disconnect();
+});

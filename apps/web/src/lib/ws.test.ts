@@ -207,6 +207,36 @@ describe('SignalingSocket reconnect policy', () => {
     expect(states.at(-1)).toBe('closed');
   });
 
+  test('abandons a stalled handshake and ignores late messages from the old connection', () => {
+    const timers: Array<() => void> = [];
+    window.setTimeout = ((fn: () => void) => timers.push(fn)) as typeof window.setTimeout;
+    window.clearTimeout = () => {};
+    const states: SignalingSocketState[] = [];
+    let messages = 0;
+    const socket = new SignalingSocket({
+      roomId: 'room',
+      participantId: 'viewer',
+      token: 'token',
+      onMessage: () => {
+        messages++;
+      },
+      onStateChange: (state) => states.push(state),
+    });
+    socket.connect();
+    const first = FakeWebSocket.instances[0];
+    timers[0]();
+    expect(first.closed).toBe(true);
+    expect(states.at(-1)).toBe('reconnecting');
+    timers[1]();
+    const second = FakeWebSocket.instances[1];
+    second.open();
+    first.onmessage?.({ data: '{}' });
+    expect(messages).toBe(0);
+    second.onmessage?.({ data: '{}' });
+    expect(messages).toBe(1);
+    socket.close();
+  });
+
   test('exposes a two-minute reconnect window', () => {
     expect(RECONNECT_WINDOW_MS).toBe(120_000);
   });
