@@ -153,6 +153,39 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}"
+!define FIREWALL_RULE "TailConnect"
+!define FIREWALL_DELETE '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name=all dir=in program="$INSTDIR\tailassist-desktop.exe"'
+!define FIREWALL_ADD '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="${FIREWALL_RULE}" dir=in action=allow program="$INSTDIR\tailassist-desktop.exe" enable=yes'
+
+; An inbound Block rule, which Windows adds when its own firewall prompt is dismissed, overrides Allow rules, so clear this app's rules first.
+Function AllowThroughFirewall
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "FirewallProgram"
+  ${If} $0 == "$INSTDIR\tailassist-desktop.exe"
+    Return
+  ${EndIf}
+  MessageBox MB_YESNO|MB_ICONQUESTION "Allow ${APP_NAME} through Windows Firewall?$\r$\n$\r$\nOther people need this to see your screen and hear you reliably. Windows will ask you to approve the change. On public networks, only nearby devices and your Tailscale devices are allowed." /SD IDNO IDYES allow_firewall
+  Return
+  allow_firewall:
+  ClearErrors
+  ExecShellWait "runas" "$SYSDIR\cmd.exe" '/d /s /c "${FIREWALL_DELETE} & ${FIREWALL_ADD} profile=private,domain && ${FIREWALL_ADD} profile=public remoteip=localsubnet,100.64.0.0/10,fd7a:115c:a1e0::/48"' SW_HIDE
+  ${If} ${Errors}
+    DetailPrint "The firewall was not changed. Windows may ask about ${APP_NAME} when it first connects."
+    ClearErrors
+    Return
+  ${EndIf}
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "FirewallProgram" "$INSTDIR\tailassist-desktop.exe"
+FunctionEnd
+
+Function un.RemoveFirewallRules
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "FirewallProgram"
+  ${If} $0 == "$INSTDIR\tailassist-desktop.exe"
+  ${AndIfNot} ${Silent}
+    ExecShellWait "runas" "$SYSDIR\cmd.exe" '/d /s /c "${FIREWALL_DELETE}"' SW_HIDE
+    ClearErrors
+  ${EndIf}
+FunctionEnd
+
 Section "Install"
   SetOutPath "$INSTDIR"
   File "${STAGE_DIR}\tailassist-desktop.exe"
@@ -193,6 +226,7 @@ Section "Install"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "NoModify" 1
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "NoRepair" 1
+  Call AllowThroughFirewall
 SectionEnd
 
 Function un.RemoveRemoteUnlock
@@ -232,6 +266,7 @@ FunctionEnd
 
 Section "Uninstall"
   Call un.RemoveRemoteUnlock
+  Call un.RemoveFirewallRules
   !insertmacro RemoveOwnedShortcut "$DESKTOP\${APP_NAME}.lnk" "tailassist-desktop.exe"
   !insertmacro RemoveOwnedShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "tailassist-desktop.exe"
   !insertmacro RemoveOwnedShortcut "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk" "Uninstall.exe"

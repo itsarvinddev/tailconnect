@@ -30,7 +30,7 @@ make gen-icons
 
 - `windows/tailassist.manifest`: Side-by-side `PerMonitorV2` DPI awareness manifest (`tailassist-desktop.exe.manifest`) so normalized pointer coordinates `[0.0, 1.0]` map accurately across mixed-DPI multi-monitor setups, running as `asInvoker` (least privilege).
 - `windows/Install-TailAssist.ps1`: Zero-UAC per-user PowerShell installer/uninstaller included in the portable `.zip`.
-- `windows/installer.nsi`: Per-user NSIS installer script (`makensis`) for producing signed Windows `Setup.exe` installers.
+- `windows/installer.nsi`: Per-user NSIS installer script (`makensis`) for producing signed Windows `Setup.exe` installers. It asks once whether to allow the app through Windows Firewall, which needs administrator approval; a silent install skips the question.
 - Packaging command: `make package-windows VERSION=v0.5.0` (outputs `.zip`, plus `-setup.exe` when `makensis` is installed).
 
 ## Reproducible Releases & Auto-Update Manifest
