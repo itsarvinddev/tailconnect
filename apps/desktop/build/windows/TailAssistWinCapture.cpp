@@ -1531,7 +1531,8 @@ static int RunCapture(const CaptureArgs& args) {
                 d3dCtx->ClearRenderTargetView(syntheticView.Get(), color);
                 acqHr = syntheticTexture->QueryInterface(__uuidof(IDXGIResource), reinterpret_cast<void**>(res.Put()));
             } else {
-                acqHr = dup->AcquireNextFrame(50, &frameInfo, res.Put());
+                const UINT waitMs = outputs < lastFreshInput ? std::max<UINT>(frameDurUs / 1000, 1) : 50;
+                acqHr = dup->AcquireNextFrame(waitMs, &frameInfo, res.Put());
             }
             frameStart = std::chrono::steady_clock::now();
             if (acqHr == DXGI_ERROR_WAIT_TIMEOUT) {
