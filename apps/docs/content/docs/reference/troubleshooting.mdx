@@ -76,3 +76,5 @@ If the browser download failed, use **Save** again in the meeting. If the host h
 Record the exact step that failed, both app versions, operating systems, host and viewer roles, connection type and the result of one controlled comparison.
 
 If a session is still open, use [Stream diagnostics](/docs/sessions/diagnostics) on both sides. Review the report before sending it and omit private links, personal details and sensitive screenshots.
+
+After a session has ended, the app's log still shows what happened. It is in the `logs` folder of the [desktop profile](/docs/reference/storage). Each connection attempt has a `peer connection` line with the room type, the final state and the kinds of network route each side offered. A line ending in `state=failed` with `remote none` means the other side offered no route at all; one with routes on both sides means the two networks could not reach each other.

@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/itsarvinddev/tailconnect/internal/applog"
 	"github.com/itsarvinddev/tailconnect/internal/audiomodels"
 	"github.com/itsarvinddev/tailconnect/internal/clipboard"
 	"github.com/itsarvinddev/tailconnect/internal/config"
@@ -124,7 +125,8 @@ func run(args []string) error {
 		return err
 	}
 
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger, closeLog := applog.Setup(cfg.DataDir, "agent", slog.LevelInfo)
+	defer closeLog()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

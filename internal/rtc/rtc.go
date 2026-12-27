@@ -60,6 +60,7 @@ type QualityStats struct {
 	OpenChannels        int     `json:"open_channels,omitempty"`
 	VideoQueueOverflows uint64  `json:"video_queue_overflows,omitempty"`
 	VideoBackpressured  bool    `json:"video_backpressured,omitempty"`
+	Candidates          string  `json:"-"`
 }
 
 type PeerCodecCaps struct {

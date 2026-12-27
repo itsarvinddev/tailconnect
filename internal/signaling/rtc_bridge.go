@@ -273,8 +273,9 @@ func (s *Server) initRTCBridge(iceCfg rtc.ICEConfig) {
 			}
 			return listen()
 		},
-		ICE:    iceCfg,
-		Router: router,
+		ICE:           iceCfg,
+		Router:        router,
+		OnStateChange: s.logPeerConnection,
 		OnICECandidate: func(roomID, peerID, candidateJSON string) {
 			s.hub.SendTo(roomID, peerID, protocol.SignalEnvelope{
 				Version:  protocol.Version,

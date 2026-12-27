@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/itsarvinddev/tailconnect/internal/applog"
 	"github.com/itsarvinddev/tailconnect/internal/config"
 	"github.com/itsarvinddev/tailconnect/internal/notify"
 	"github.com/itsarvinddev/tailconnect/internal/sessionenv"
@@ -124,7 +125,8 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger, closeLog := applog.Setup(cfg.DataDir, "desktop", slog.LevelInfo)
+	defer closeLog()
 	var viewerWindowHook func(context.Context, string, string) error
 	if !*headless {
 		viewerWindowHook = openViewerWindow

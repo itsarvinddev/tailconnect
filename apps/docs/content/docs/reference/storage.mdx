@@ -30,6 +30,7 @@ Some files and directories appear only after you use a feature.
 | `telemetry-choice` | The usage reporting choice made in the Windows installer. The app applies it to `telemetry.json` on the next start and deletes the file |
 | `tsnet/` | State of the embedded Tailscale node |
 | `transfers/` | Temporary payloads managed by the host |
+| `logs/` | The app's own log: start-up, sign-in and update messages, and for each connection its room type, state and the kind of network route used. It records no network addresses of participants. Each file is replaced after 2 MB, keeping one earlier copy |
 | `models/` | Locally stored models for supported audio processing features |
 
 The database can contain computer and account names, timestamps and details of actions such as room creation. It uses SQLite write-ahead logging, so companion files can exist while the app is running.
