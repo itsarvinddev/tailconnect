@@ -201,8 +201,25 @@ func TestExtractCapabilitiesPeersAndWhoIs(t *testing.T) {
 			DisplayName: "Alice",
 		},
 	})
-	if who.NodeStableID != "nStable123" || who.NodeName != "alpha-mac" || who.LoginName != "alice@example.com" || !who.IsTagged {
+	if who.NodeStableID != "nStable123" || who.NodeName != "alpha-mac" || !who.IsTagged {
 		t.Fatalf("unexpected WhoIs: %+v", who)
+	}
+	if who.LoginName != "" || who.DisplayName != "" {
+		t.Fatalf("a tagged node was given a person's identity: %+v", who)
+	}
+	ingress := ExtractWhoIs(&apitype.WhoIsResponse{
+		Node:        &tailcfg.Node{StableID: "nIngress", ComputedName: "funnel-ingress-node"},
+		UserProfile: &tailcfg.UserProfile{LoginName: "tagged-devices", DisplayName: "Tagged Devices"},
+	})
+	if ingress.LoginName != "" || ingress.DisplayName != "" {
+		t.Fatalf("a public Funnel visitor was given a tailnet identity: %+v", ingress)
+	}
+	owned := ExtractWhoIs(&apitype.WhoIsResponse{
+		Node:        &tailcfg.Node{StableID: "nOwned", ComputedName: "alice-laptop"},
+		UserProfile: &tailcfg.UserProfile{LoginName: "alice@example.com", DisplayName: "Alice"},
+	})
+	if owned.LoginName != "alice@example.com" || owned.DisplayName != "Alice" || owned.IsTagged {
+		t.Fatalf("unexpected WhoIs for a person's own device: %+v", owned)
 	}
 	if len(who.TailnetIPs) != 1 || who.TailnetIPs[0] != "100.64.0.2" {
 		t.Fatalf("unexpected WhoIs IPs: %v", who.TailnetIPs)

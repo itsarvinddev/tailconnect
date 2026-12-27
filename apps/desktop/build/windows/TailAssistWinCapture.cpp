@@ -1394,6 +1394,9 @@ static int RunCapture(const CaptureArgs& args) {
     int exitCode = 0;
     int inputCredits = 0;
     uint64_t outputs = 0;
+    uint64_t inputs = 0;
+    uint64_t lastFreshInput = 0;
+    int idleFlushes = 0;
     bool haveGPUFrame = false;
     LONGLONG samplePts = 0;
     EncodeTimingRing encodeTiming;
@@ -1510,6 +1513,7 @@ static int RunCapture(const CaptureArgs& args) {
             std::this_thread::sleep_for(std::chrono::microseconds(waitUs));
             continue;
         }
+        bool resentFrame = false;
         if (usingGDI) {
             if (!gdiCap.Grab(control->showCursor.load())) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(16));
@@ -1527,14 +1531,19 @@ static int RunCapture(const CaptureArgs& args) {
                 d3dCtx->ClearRenderTargetView(syntheticView.Get(), color);
                 acqHr = syntheticTexture->QueryInterface(__uuidof(IDXGIResource), reinterpret_cast<void**>(res.Put()));
             } else {
-                acqHr = dup->AcquireNextFrame(50, &frameInfo, res.Put());
+                const UINT waitMs = outputs < lastFreshInput ? std::max<UINT>(frameDurUs / 1000, 1) : 50;
+                acqHr = dup->AcquireNextFrame(waitMs, &frameInfo, res.Put());
             }
             frameStart = std::chrono::steady_clock::now();
             if (acqHr == DXGI_ERROR_WAIT_TIMEOUT) {
                 bool periodicRefresh = haveCached &&
                     std::chrono::duration_cast<std::chrono::milliseconds>(frameStart - lastEncodeTime).count() >= 500;
-                if (haveCached && (control->wantKeyframe.load() || periodicRefresh)) {
+                // Windows Media Foundation encoders can hold the newest frames until more input arrives, and an idle desktop sends none.
+                const bool flushHeld = haveCached && outputs < lastFreshInput && idleFlushes < 8;
+                if (haveCached && (control->wantKeyframe.load() || periodicRefresh || flushHeld)) {
                     reusedCachedFrame = true;
+                    resentFrame = true;
+                    if (flushHeld) ++idleFlushes;
                 } else {
                     continue;
                 }
@@ -1656,7 +1665,7 @@ static int RunCapture(const CaptureArgs& args) {
         inSample->AddBuffer(inBuf.Get());
         inSample->SetSampleTime(samplePts);
         inSample->SetSampleDuration(frameDur100ns);
-        encodeTiming.Put(samplePts, frameStart);
+        if (!resentFrame) encodeTiming.Put(samplePts, frameStart);
         samplePts += frameDur100ns;
 
         if (encoderIsAsync && !waitForInputCredit(frameDurUs)) {
@@ -1672,6 +1681,11 @@ static int RunCapture(const CaptureArgs& args) {
             std::fprintf(stderr, "[tailassist-win-capture] encoder rejected a frame (hr=0x%08lx)\n", static_cast<unsigned long>(inHr));
             exitCode = kExitEncoderFailed;
             break;
+        }
+        ++inputs;
+        if (!resentFrame) {
+            lastFreshInput = inputs;
+            idleFlushes = 0;
         }
 
         if (encoderIsAsync) {

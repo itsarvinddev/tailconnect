@@ -100,7 +100,7 @@ func newDesktopApp(cfg config.Config, onUpdateReady func()) *DesktopApp {
 
 func newDesktopAppWithOptions(cfg config.Config, opts desktopAppOptions) *DesktopApp {
 	started := time.Now().UTC()
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger := slog.Default()
 
 	var (
 		node   tailnet.Node

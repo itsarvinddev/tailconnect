@@ -833,6 +833,10 @@ func ExtractPeers(st *ipnstate.Status) []PeerInfo {
 	return out
 }
 
+// Tailscale reports every tagged node, and every Funnel ingress node that
+// forwards a public visitor, under this one shared login, so it identifies no one.
+const taggedDevicesLogin = "tagged-devices"
+
 func ExtractWhoIs(resp *apitype.WhoIsResponse) WhoIsIdentity {
 	if resp == nil {
 		return WhoIsIdentity{}
@@ -852,7 +856,7 @@ func ExtractWhoIs(resp *apitype.WhoIsResponse) WhoIsIdentity {
 			id.IsTagged = true
 		}
 	}
-	if resp.UserProfile != nil {
+	if resp.UserProfile != nil && !id.IsTagged && resp.UserProfile.LoginName != taggedDevicesLogin {
 		id.LoginName = resp.UserProfile.LoginName
 		id.DisplayName = resp.UserProfile.DisplayName
 	}

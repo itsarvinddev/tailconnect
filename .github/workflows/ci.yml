@@ -180,6 +180,48 @@ jobs:
           $env:TAILASSIST_WIN_CAPTURE_SMOKE = 'warp'
           $env:TAILASSIST_WIN_CAPTURE_BIN = (Resolve-Path 'dist/tailassist-win-capture.exe').Path
           go test -v -count=1 -timeout=90s -run '^Test(WindowsSyntheticCapture|WindowsSecureSyntheticEncoder|SecureDesktopSoftwareEncoding|WindowsNativeOpusSelfTest)$' ./internal/capture
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Build the embedded web UI and agent for the live browser checks
+        shell: pwsh
+        run: |
+          bun install --frozen-lockfile
+          bun run build:web
+          $tsTags = (Get-Content -Raw scripts/ts-build-tags.txt).Trim()
+          go build -tags "embedui,$tsTags" -o bin/tailassist-agent.exe ./apps/agent
+      - name: Run Live Headless Chrome <-> Windows Daemon WebRTC/Clipboard/Transfer/Security E2E
+        shell: pwsh
+        run: |
+          $env:CHROME_BIN = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+          $env:TAILASSIST_E2E_BIN = (Resolve-Path 'bin/tailassist-agent.exe').Path
+          bun scripts/e2e-live-session.mjs
+      - name: Capture the Windows desktop with the native helper and decode it in Chrome
+        shell: pwsh
+        run: |
+          $env:CHROME_BIN = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+          $env:TAILASSIST_DATA_DIR = Join-Path $env:RUNNER_TEMP 'tailconnect-live'
+          $env:TAILASSIST_WIN_CAPTURE_BIN = (Resolve-Path 'dist/tailassist-win-capture.exe').Path
+          $env:TAILASSIST_NO_UPDATE_CHECK = '1'
+          $agent = Start-Process -FilePath (Resolve-Path 'bin/tailassist-agent.exe').Path `
+            -ArgumentList '--dev-local', '--addr', '127.0.0.1:17443', '--hostname', 'e2e-host', '--no-telemetry' `
+            -PassThru -NoNewWindow -RedirectStandardOutput agent-live.out -RedirectStandardError agent-live.err
+          try {
+            $version = $null
+            foreach ($attempt in 1..60) {
+              try { $version = (Invoke-RestMethod 'http://127.0.0.1:17443/api/health').version; break } catch { Start-Sleep -Milliseconds 500 }
+            }
+            if (-not $version) { throw 'the host did not start' }
+            $env:TAILASSIST_E2E_EXISTING_PORT = '17443'
+            $env:TAILASSIST_E2E_EXPECT_VERSION = $version
+            $env:TAILASSIST_E2E_REAL_CAPTURE = '1'
+            bun scripts/e2e-live-session.mjs
+            if ($LASTEXITCODE -ne 0) { throw 'Chrome did not decode the Windows screen stream' }
+          } finally {
+            Stop-Process -Id $agent.Id -Force -ErrorAction SilentlyContinue
+            Get-Content agent-live.out, agent-live.err -ErrorAction SilentlyContinue | Select-Object -Last 80
+            Get-Content (Join-Path $env:TAILASSIST_DATA_DIR 'logs/agent.log') -ErrorAction SilentlyContinue | Select-Object -Last 80
+          }
 
   macos-native:
     name: Native macOS Tests, Modular Swift/ObjC Build & Self-Tests
@@ -238,6 +280,17 @@ jobs:
           done
           dist/mac-native/tailassist-unlock-service.arm64 --self-test
           dist/mac-native/tailassist-unlock-client.arm64 --self-test
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Run Live Headless Chrome <-> macOS Daemon WebRTC/Clipboard/Transfer/Security E2E
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun run build:web
+          TS_BUILD_TAGS="$(tr -d '\r\n' < scripts/ts-build-tags.txt)"
+          go build -tags "embedui,${TS_BUILD_TAGS}" -o bin/tailassist-agent ./apps/agent
+          bun scripts/e2e-live-session.mjs
 
   cross-build:
     name: Cross-Platform Build (${{ matrix.goos }}/${{ matrix.goarch }})

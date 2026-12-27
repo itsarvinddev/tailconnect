@@ -102,6 +102,7 @@ type PionPeerSession struct {
 	channelLowCh      map[DataChannelLabel]chan struct{}
 	pendingICE        []webrtc.ICECandidateInit
 	localICEAddresses map[netip.AddrPort]struct{}
+	iceTally          iceTally
 	remoteDescOK      bool
 	remoteVideoCodecs map[string]bool
 	remoteCodecCaps   PeerCodecCaps
@@ -542,6 +543,7 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 			return
 		}
 		sess.rememberGatheredLocalICEAddress(c)
+		sess.countCandidate(true, candidateKind(c.Typ.String(), c.Address))
 		if cfg.OnICECandidate == nil {
 			return
 		}
@@ -553,6 +555,9 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		st := sess.Stats()
+		sess.mu.RLock()
+		st.Candidates = sess.iceTally.String()
+		sess.mu.RUnlock()
 		if st.RelayedViaDERP {
 			sess.mu.Lock()
 			sess.everRelayed = true
@@ -575,6 +580,12 @@ func NewPionPeerSession(cfg PionPeerConfig) (*PionPeerSession, error) {
 
 	created = true
 	return sess, nil
+}
+
+func (s *PionPeerSession) countCandidate(local bool, kind string) {
+	s.mu.Lock()
+	s.iceTally.add(local, kind)
+	s.mu.Unlock()
 }
 
 func (s *PionPeerSession) rememberGatheredLocalICEAddress(c *webrtc.ICECandidate) {
@@ -760,6 +771,7 @@ func (s *PionPeerSession) AddICECandidate(_ context.Context, candidate string) e
 	}
 
 	s.mu.Lock()
+	s.iceTally.add(false, remoteCandidateKind(init.Candidate))
 	if !s.remoteDescOK {
 		s.pendingICE = append(s.pendingICE, init)
 		s.mu.Unlock()
