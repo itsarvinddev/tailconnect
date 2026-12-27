@@ -453,7 +453,7 @@ export const de: LocaleDict = {
     'Die Steuerung konnte nicht erlaubt werden. Folge stattdessen der Linux-Anleitung.',
   'setup.whyTailscale': 'Melde dich an, damit deine anderen Geräte diesen Computer finden.',
   'setup.whyScreenLinux':
-    'Zum Anzeigen deines Bildschirms braucht TailConnect Komponenten zur Bildschirmfreigabe. Das .deb- oder .rpm-Paket installiert sie.',
+    'Zum Anzeigen deines Bildschirms braucht TailConnect Komponenten zur Bildschirmfreigabe. Installiere sie mit der Paketverwaltung deiner Linux-Distribution.',
   'setup.portalNote':
     'Beim ersten Verbinden fragt dein Desktop eventuell, welcher Bildschirm geteilt werden soll. Wähle einen und klicke auf Teilen.',
   'setup.whyControl': 'Damit können von dir zugelassene Personen Maus und Tastatur bedienen.',

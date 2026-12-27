@@ -426,7 +426,7 @@ export const zhHant: LocaleDict = {
   'error.inputUnavailable': '此電腦無法顯示密碼提示。請依照 Linux 設定指南允許控制。',
   'error.inputFailed': '無法允許控制，請改用 Linux 設定指南。',
   'setup.whyTailscale': '請登入，讓你的其他裝置能找到這台電腦。',
-  'setup.whyScreenLinux': '顯示畫面需要螢幕分享元件。安裝 .deb 或 .rpm 套件即可加入。',
+  'setup.whyScreenLinux': '顯示畫面需要螢幕分享元件。請使用 Linux 發行版的套件管理員安裝。',
   'setup.portalNote': '首次有人連線時，系統可能會詢問要分享哪個螢幕。請選擇後按「分享」。',
   'setup.whyControl': '授予此權限後，你允許的人才能使用滑鼠和鍵盤。',
   'setup.allowControl': '允許控制',

@@ -48,7 +48,7 @@ func TestInstallHintNamesTheFamilyPackages(t *testing.T) {
 
 func TestInstallHintListsEachPackageOnce(t *testing.T) {
 	want := "Run: sudo pacman -S --needed gst-plugins-base gst-plugins-good"
-	if got := Arch.InstallHint(BasePlugins, OpusAudio); got != want {
+	if got := Arch.InstallHint(BasePlugins, VideoEncoder, BasePlugins); got != want {
 		t.Errorf("InstallHint = %q, want %q", got, want)
 	}
 	if got := Arch.InstallHint(); got != "" {

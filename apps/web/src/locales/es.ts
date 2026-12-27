@@ -447,7 +447,7 @@ export const es: LocaleDict = {
   'error.inputFailed': 'No se pudo permitir el control. Sigue la guía de Linux.',
   'setup.whyTailscale': 'Inicia sesión para que tus otros dispositivos encuentren este ordenador.',
   'setup.whyScreenLinux':
-    'TailConnect necesita componentes para compartir pantalla. El paquete .deb o .rpm los instala.',
+    'TailConnect necesita componentes para compartir pantalla. Instálalos con el gestor de paquetes de tu distribución Linux.',
   'setup.portalNote':
     'La primera vez que alguien se conecte, el escritorio puede preguntar qué pantalla compartir. Elige una y pulsa Compartir.',
   'setup.whyControl': 'TailConnect lo necesita para que quien tú autorices use tu ratón y teclado.',

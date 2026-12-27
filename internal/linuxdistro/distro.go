@@ -24,7 +24,7 @@ const (
 	BasePlugins
 	VideoEncoder
 	FFmpeg
-	OpusAudio
+	PulseTools
 )
 
 var packages = map[Family]map[Component][]string{
@@ -34,7 +34,7 @@ var packages = map[Family]map[Component][]string{
 		BasePlugins:     {"gst-plugins-base"},
 		VideoEncoder:    {"gst-plugins-good"},
 		FFmpeg:          {"ffmpeg"},
-		OpusAudio:       {"gst-plugins-base", "gst-plugins-good"},
+		PulseTools:      {"libpulse"},
 	},
 	Debian: {
 		PythonGStreamer: {"python3-gi", "gir1.2-gstreamer-1.0"},
@@ -42,7 +42,7 @@ var packages = map[Family]map[Component][]string{
 		BasePlugins:     {"gstreamer1.0-plugins-base", "gir1.2-gst-plugins-base-1.0"},
 		VideoEncoder:    {"gstreamer1.0-plugins-good"},
 		FFmpeg:          {"ffmpeg"},
-		OpusAudio:       {"gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good"},
+		PulseTools:      {"pulseaudio-utils"},
 	},
 	Fedora: {
 		PythonGStreamer: {"python3-gobject", "gstreamer1"},
@@ -50,7 +50,7 @@ var packages = map[Family]map[Component][]string{
 		BasePlugins:     {"gstreamer1-plugins-base"},
 		VideoEncoder:    {"gstreamer1-plugins-good"},
 		FFmpeg:          {"ffmpeg-free"},
-		OpusAudio:       {"gstreamer1-plugins-base", "gstreamer1-plugins-good"},
+		PulseTools:      {"pulseaudio-utils"},
 	},
 	SUSE: {
 		PythonGStreamer: {"python3-gobject", "typelib-1_0-Gst-1_0"},
@@ -58,7 +58,7 @@ var packages = map[Family]map[Component][]string{
 		BasePlugins:     {"gstreamer-plugins-base", "typelib-1_0-GstVideo-1_0"},
 		VideoEncoder:    {"gstreamer-plugins-good"},
 		FFmpeg:          {"ffmpeg"},
-		OpusAudio:       {"gstreamer-plugins-base", "gstreamer-plugins-good"},
+		PulseTools:      {"pulseaudio-utils"},
 	},
 }
 
@@ -75,7 +75,7 @@ var genericNames = map[Component]string{
 	BasePlugins:     "the GStreamer base plugins",
 	VideoEncoder:    "the GStreamer good plugins",
 	FFmpeg:          "ffmpeg",
-	OpusAudio:       "the GStreamer base and good plugins",
+	PulseTools:      "pactl",
 }
 
 func ParseOSRelease(data string) Family {

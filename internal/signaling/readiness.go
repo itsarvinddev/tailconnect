@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/itsarvinddev/tailconnect/internal/input"
+	"github.com/itsarvinddev/tailconnect/internal/linuxdistro"
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
@@ -53,7 +54,7 @@ func (s *Server) BuildSystemReadiness(ctx context.Context) protocol.SystemReadin
 			case "windows":
 				audioGuidance = "Install VB-Cable (or enable Stereo Mix) to share Windows desktop audio."
 			default:
-				audioGuidance = "Install PipeWire + WirePlumber + GStreamer Opus plugins (or pactl + ffmpeg) for desktop audio."
+				audioGuidance = "Desktop audio needs PipeWire with pactl and ffmpeg. " + linuxdistro.Detect().InstallHint(linuxdistro.FFmpeg, linuxdistro.PulseTools)
 			}
 		}
 		checks = append(checks, protocol.ReadinessCheck{

@@ -451,7 +451,7 @@ export const fr: LocaleDict = {
   'error.inputFailed': 'Impossible d’autoriser le contrôle. Suivez plutôt le guide Linux.',
   'setup.whyTailscale': 'Connectez-vous pour que vos autres appareils trouvent cet ordinateur.',
   'setup.whyScreenLinux':
-    'TailConnect a besoin de composants de partage d’écran. Le paquet .deb ou .rpm les installe.',
+    'TailConnect a besoin de composants de partage d’écran. Installez-les avec le gestionnaire de paquets de votre distribution Linux.',
   'setup.portalNote':
     'À la première connexion, le bureau peut demander quel écran partager. Choisissez-en un, puis Partager.',
   'setup.whyControl':

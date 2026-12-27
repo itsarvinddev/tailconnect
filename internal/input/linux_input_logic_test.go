@@ -68,4 +68,10 @@ func TestLinuxInputProbeStatus(t *testing.T) {
 	if ready, hint := linuxInputProbeStatus(false, false, false, true); ready || !strings.Contains(hint, "70-tailassist-uinput.rules") {
 		t.Fatalf("x11 without uinput = (%v, %q)", ready, hint)
 	}
+	for _, wayland := range []bool{true, false} {
+		_, hint := linuxInputProbeStatus(false, wayland, false, false)
+		if !strings.Contains(hint, "Allow control") || strings.Contains(hint, ".deb") || strings.Contains(hint, ".rpm") {
+			t.Fatalf("hint must point at the in-app button on every distribution: %q", hint)
+		}
+	}
 }

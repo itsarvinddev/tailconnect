@@ -426,7 +426,7 @@ export const zhHans: LocaleDict = {
   'error.inputUnavailable': '此电脑无法显示密码提示。请按照 Linux 设置指南允许控制。',
   'error.inputFailed': '无法允许控制，请改用 Linux 设置指南。',
   'setup.whyTailscale': '请登录，让你的其他设备能找到这台电脑。',
-  'setup.whyScreenLinux': '显示屏幕需要屏幕共享组件。安装 .deb 或 .rpm 软件包即可添加。',
+  'setup.whyScreenLinux': '显示屏幕需要屏幕共享组件。请使用 Linux 发行版的软件包管理器安装。',
   'setup.portalNote': '首次有人连接时，系统可能会询问要共享哪个屏幕。请选择后点击“共享”。',
   'setup.whyControl': '授予此权限后，你允许的人才能使用鼠标和键盘。',
   'setup.allowControl': '允许控制',

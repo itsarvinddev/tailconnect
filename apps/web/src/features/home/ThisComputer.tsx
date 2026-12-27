@@ -104,7 +104,8 @@ export function ThisComputer({
     if (step.done) return step.id === 'screen' && linux ? t('setup.portalNote') : t('host.ready');
     if (step.id === 'screen') {
       if (setup.hostPlatform === 'darwin') return t('home.screenHelp');
-      return t(linux ? 'setup.whyScreenLinux' : 'home.captureHelp');
+      if (linux) return health?.capture_hint || t('setup.whyScreenLinux');
+      return t('home.captureHelp');
     }
     if (health?.input_backend?.endsWith('-control-unavailable') && health.input_hint)
       return health.input_hint;

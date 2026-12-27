@@ -66,7 +66,8 @@ export function ReadinessPanel({
     switch (check.id) {
       case 'screen_capture':
         if (platform === 'darwin') return t('home.screenHelp');
-        return t(platform === 'linux' ? 'setup.whyScreenLinux' : 'home.captureHelp');
+        if (platform === 'linux') return check.guidance || t('setup.whyScreenLinux');
+        return t('home.captureHelp');
       case 'tailnet_transport':
         return t('setup.whyTailscale');
       case 'desktop_audio':

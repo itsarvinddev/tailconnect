@@ -42,7 +42,7 @@ func linuxInputProbeStatus(uinputOK, wayland, portalActive, portalAvailable bool
 		return true, ""
 	}
 	if wayland {
-		return false, "Remote control needs /dev/uinput access or the Wayland RemoteDesktop portal. Install the TailConnect .deb or .rpm package to configure /dev/uinput automatically."
+		return false, "Remote control is not set up yet. In TailConnect, choose Allow control and enter your password once. This desktop has no Wayland RemoteDesktop portal, so TailConnect needs access to /dev/uinput instead."
 	}
-	return false, "Remote control needs write access to /dev/uinput. Install the TailConnect .deb or .rpm package to configure it automatically, or install 70-tailassist-uinput.rules with TAG+=\"uaccess\"."
+	return false, "Remote control is not set up yet. In TailConnect, choose Allow control and enter your password once to grant access to /dev/uinput. To do it by hand, install 70-tailassist-uinput.rules with TAG+=\"uaccess\"."
 }

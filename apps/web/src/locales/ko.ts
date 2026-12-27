@@ -436,7 +436,7 @@ export const ko: LocaleDict = {
   'error.inputFailed': '제어를 허용할 수 없습니다. Linux 설정 안내를 따르세요.',
   'setup.whyTailscale': '다른 기기에서 이 컴퓨터를 찾을 수 있도록 로그인하세요.',
   'setup.whyScreenLinux':
-    '화면을 보여 주려면 화면 공유 구성 요소가 필요합니다. .deb 또는 .rpm 패키지를 설치하면 추가됩니다.',
+    '화면을 보여 주려면 화면 공유 구성 요소가 필요합니다. 사용 중인 Linux 배포판의 패키지 관리자로 설치하세요.',
   'setup.portalNote':
     '처음 연결할 때 데스크톱에서 공유할 화면을 물을 수 있습니다. 화면을 고르고 공유를 누르세요.',
   'setup.whyControl': '허용한 사람이 마우스와 키보드를 사용하려면 필요합니다.',

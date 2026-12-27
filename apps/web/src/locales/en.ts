@@ -611,7 +611,7 @@ export const en = {
   'error.inputFailed': 'Couldn’t allow control. Follow the Linux setup guide instead.',
   'setup.whyTailscale': 'Sign in so your other devices can find this computer.',
   'setup.whyScreenLinux':
-    'TailConnect needs screen sharing components to show your screen. Installing the .deb or .rpm package adds them.',
+    'TailConnect needs screen sharing components to show your screen. Install them with your Linux distribution’s package manager.',
   'setup.portalNote':
     'When someone first connects, your desktop may ask which screen to share. Choose one and select Share.',
   'setup.whyControl':
