@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/itsarvinddev/tailconnect/internal/linuxdistro"
 )
 
 const (
@@ -29,6 +31,69 @@ func waylandGStreamerCaptureReady(
 		return canVP8 || hasH264Enc, canVP8
 	}
 	return false, false
+}
+
+type waylandGstParts struct {
+	python       bool
+	pipeWireSrc  bool
+	convertScale bool
+	appsink      bool
+	gstVideo     bool
+	encoder      bool
+}
+
+func (p waylandGstParts) rawFrames() bool {
+	return p.python && p.pipeWireSrc && p.convertScale && p.appsink && p.gstVideo
+}
+
+func selectWaylandFFmpegH264Encoder(hasVAAPI, hasNVENC, hasX264, hasOpenH264 bool) string {
+	switch {
+	case hasVAAPI:
+		return "h264_vaapi"
+	case hasNVENC:
+		return "h264_nvenc"
+	case hasX264:
+		return "libx264"
+	case hasOpenH264:
+		return "libopenh264"
+	}
+	return ""
+}
+
+func waylandCaptureMissing(parts waylandGstParts, hasFFmpeg, hasFFmpegEncoder bool) []linuxdistro.Component {
+	var missing []linuxdistro.Component
+	if !parts.python {
+		missing = append(missing, linuxdistro.PythonGStreamer)
+	}
+	if !parts.pipeWireSrc {
+		missing = append(missing, linuxdistro.PipeWireSource)
+	}
+	if !parts.convertScale || !parts.appsink || !parts.gstVideo {
+		missing = append(missing, linuxdistro.BasePlugins)
+	}
+	if !parts.encoder && !hasFFmpegEncoder {
+		if hasFFmpeg {
+			missing = append(missing, linuxdistro.VideoEncoder)
+		} else {
+			missing = append(missing, linuxdistro.FFmpeg)
+		}
+	}
+	return missing
+}
+
+func waylandCaptureHintText(family linuxdistro.Family, missing []linuxdistro.Component, helperFailure string) string {
+	hint := "Wayland screen sharing needs GStreamer with its PipeWire source and a video encoder."
+	if install := family.InstallHint(missing...); install != "" {
+		hint += " " + install
+	}
+	return hint + nativeHelperFailureNote(helperFailure)
+}
+
+func nativeHelperFailureNote(helperFailure string) string {
+	if helperFailure == "" {
+		return ""
+	}
+	return " The built-in hardware capture helper could not start (" + helperFailure + ")."
 }
 
 func selectLinuxX11VideoPlan(

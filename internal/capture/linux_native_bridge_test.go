@@ -247,6 +247,35 @@ func TestLinuxNativeHelperProbeCachedAndDisabled(t *testing.T) {
 	}
 }
 
+func TestLinuxNativeHelperReportsWhyItCouldNotStart(t *testing.T) {
+	loaderError := "error while loading shared libraries: libavcodec.so.62: cannot open shared object file: No such file or directory"
+	helper := filepath.Join(t.TempDir(), "tailassist-linux-capture")
+	script := "#!/bin/sh\necho noise >&2\necho '" + loaderError + "' >&2\nexit 127\n"
+	if err := os.WriteFile(helper, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(linuxNativeHelperEnv, helper)
+	resetLinuxNativeProbe()
+	t.Cleanup(resetLinuxNativeProbe)
+
+	if got := linuxNativeHelperFailure(); got != "" {
+		t.Fatalf("failure reported before the helper ran: %q", got)
+	}
+	if _, _, ok := linuxNativeHelper(t.Context()); ok {
+		t.Fatal("helper that cannot load was offered")
+	}
+	if got := linuxNativeHelperFailure(); got != loaderError {
+		t.Fatalf("helper failure = %q, want the loader error", got)
+	}
+
+	if got := linuxNativeProbeFailure(errors.New("exit status 3"), ""); got != "exit status 3" {
+		t.Fatalf("silent helper failure = %q", got)
+	}
+	if got := linuxNativeProbeFailure(nil, " \n"); got != "it printed no result" {
+		t.Fatalf("empty helper output = %q", got)
+	}
+}
+
 func TestLinuxNativeSessionFramesAndControl(t *testing.T) {
 	logPath := fakeHelperEnv(t, "frames")
 	pr, pw, err := os.Pipe()

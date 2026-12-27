@@ -22,6 +22,7 @@ import (
 
 	"github.com/itsarvinddev/tailconnect/internal/display"
 	"github.com/itsarvinddev/tailconnect/internal/input"
+	"github.com/itsarvinddev/tailconnect/internal/linuxdistro"
 )
 
 const (
@@ -91,6 +92,7 @@ func (c *LinuxCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 		encoders = append(encoders, "hevc_nvenc")
 	}
 	ffmpegPath, ffmpegErr := exec.LookPath("ffmpeg")
+	family := linuxdistro.Detect()
 	gstCaps := waylandGStreamerCapabilities()
 	if gstCaps.canH264 {
 		if enc, _ := waylandH264GstEncoder(); enc != "" && !slices.Contains(encoders, enc) {
@@ -121,26 +123,36 @@ func (c *LinuxCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	switch {
 	case displayServer == "wayland":
 		_, native, nativeOK := linuxNativeHelper(ctx)
-		captureReady = gstCaps.ready || nativeOK
-		hevcReady = (gstCaps.ready && hasHEVCVAAPI && waylandPyGstVideoReady()) || native.H265
+		ffEncoder := ""
+		if !nativeOK && !gstCaps.ready && gstCaps.parts.rawFrames() {
+			_, ffEncoder = waylandFFmpegH264Encoder()
+		}
+		fallbackReady := gstCaps.ready || ffEncoder != ""
+		captureReady = fallbackReady || nativeOK
+		hevcReady = (fallbackReady && hasHEVCVAAPI && gstCaps.parts.rawFrames()) || native.H265
 		av1Ready = native.AV1
 		chroma444Ready = native.NVENC
 		hint = "Wayland ScreenCast + PipeWire capture ready."
-		if nativeOK {
-			if native.NVENC {
-				hint = "Wayland ScreenCast + PipeWire capture ready (native NVENC encoder)."
-			} else {
-				hint = "Wayland ScreenCast + PipeWire capture ready (native VA-API encoder)."
+		switch {
+		case nativeOK && native.NVENC:
+			hint = "Wayland ScreenCast + PipeWire capture ready (native NVENC encoder)."
+		case nativeOK:
+			hint = "Wayland ScreenCast + PipeWire capture ready (native VA-API encoder)."
+		case !fallbackReady:
+			hint = waylandCaptureHint()
+		default:
+			if ffEncoder != "" {
+				hint = "Wayland ScreenCast + PipeWire capture ready (ffmpeg " + ffEncoder + " encoder)."
 			}
-		} else if !gstCaps.ready {
-			hint = waylandCaptureHint
-		} else if hasHEVCVAAPI && !hevcReady {
-			hint += " " + waylandHEVCBindingsHint
+			hint += nativeHelperFailureNote(linuxNativeHelperFailure())
+			if hasHEVCVAAPI && !hevcReady {
+				hint += " " + waylandHEVCBindingsHint(family)
+			}
 		}
 	case ffmpegErr != nil:
-		hint = "Install ffmpeg (and PipeWire/VAAPI drivers) to enable live Linux screen capture."
+		hint = "Screen sharing on X11 needs ffmpeg. " + family.InstallHint(linuxdistro.FFmpeg)
 	case !captureReady:
-		hint = "Installed ffmpeg lacks VP8 and H.264 video encoders. Install standard ffmpeg with libvpx or libx264/libopenh264."
+		hint = "The installed ffmpeg has no VP8 or H.264 encoder. Install your distribution's full ffmpeg build with libvpx, libx264 or libopenh264."
 	case displayServer == "headless":
 		hint = "No active X11/Wayland session detected; headless VP8 diagnostic stream is available."
 	}
@@ -164,10 +176,10 @@ func (c *LinuxCapturer) Capabilities(ctx context.Context) CaptureCapabilities {
 	}
 }
 
-const (
-	waylandCaptureHint      = "Wayland screen sharing needs GStreamer with pipewiresrc and a VP8 or H.264 encoder. On Ubuntu/Debian install gstreamer1.0-pipewire, gstreamer1.0-plugins-good, gstreamer1.0-plugins-base, python3-gi and gir1.2-gstreamer-1.0. On Fedora install pipewire-gstreamer, gstreamer1-plugins-good, gstreamer1-plugins-base, gstreamer1-plugin-openh264 and python3-gobject."
-	waylandHEVCBindingsHint = "Wayland HEVC needs Python GStreamer and GstVideo bindings. On Debian/Ubuntu install python3-gi, gir1.2-gstreamer-1.0 and gir1.2-gst-plugins-base-1.0. On Fedora install python3-gobject and gstreamer1-plugins-base."
-)
+func waylandHEVCBindingsHint(family linuxdistro.Family) string {
+	return "Wayland HEVC needs Python GStreamer and GstVideo bindings. " +
+		family.InstallHint(linuxdistro.PythonGStreamer, linuxdistro.BasePlugins)
+}
 
 func (c *LinuxCapturer) ListDisplays(ctx context.Context) ([]DisplayInfo, error) {
 	displays, err := c.listHostDisplays(ctx)
@@ -322,10 +334,15 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		}
 		gstCaps := waylandGStreamerCapabilities()
 		pyPath, pyOK := waylandPyGstReady()
-		var ffVAAPI string
+		var ffVAAPI, ffH264Path, ffH264Enc string
 		fallbackReady := func() error {
 			if !gstCaps.ready {
-				return errors.New(waylandCaptureHint)
+				if gstCaps.parts.rawFrames() {
+					ffH264Path, ffH264Enc = waylandFFmpegH264Encoder()
+				}
+				if ffH264Enc == "" {
+					return errors.New(waylandCaptureHint())
+				}
 			}
 			if reqCodec == "h265" {
 				var hasHEVCVAAPI bool
@@ -334,7 +351,7 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 					return errors.New("Wayland HEVC requires ffmpeg and a working VA-API HEVC GPU (/dev/dri/renderD*)")
 				}
 				if !pyOK || !waylandPyGstVideoReady() {
-					return errors.New(waylandHEVCBindingsHint)
+					return errors.New(waylandHEVCBindingsHint(linuxdistro.Detect()))
 				}
 			}
 			return nil
@@ -418,8 +435,12 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			extraFiles = []*os.File{ps.pwFile}
 		}
 
-		if reqCodec == "h265" {
-			activeCodec = reqCodec
+		if reqCodec == "h265" || ffH264Enc != "" {
+			rawFFmpeg, rawEncoder := ffVAAPI, "hevc_vaapi"
+			activeCodec = "h265"
+			if reqCodec != "h265" {
+				rawFFmpeg, rawEncoder, activeCodec = ffH264Path, ffH264Enc, "h264"
+			}
 			srcW, srcH := ps.width, ps.height
 			if srcW <= 0 || srcH <= 0 {
 				if displays, lErr := c.ListDisplays(ctx); lErr == nil {
@@ -440,10 +461,10 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 			args = []string{
 				"-u", "-c", linuxVAAPIRunnerScript,
 				primaryPipe, fallbackPipe,
-				ffVAAPI, activeCodec,
+				rawFFmpeg, activeCodec,
 				strconv.Itoa(outW), strconv.Itoa(outH),
 				strconv.Itoa(fps), strconv.Itoa(bitrateKbps),
-				linuxVAAPIDevice(),
+				linuxVAAPIDevice(), rawEncoder,
 			}
 			useCtrlStdin = true
 			useFramedPackets = false
@@ -591,6 +612,9 @@ func (c *LinuxCapturer) Start(ctx context.Context, opts CaptureOptions) error {
 		return fmt.Errorf("capture stdout pipe: %w", err)
 	}
 	cmd.Stderr = io.Discard
+	if strings.TrimSpace(os.Getenv(linuxNativeLogEnv)) == "1" {
+		cmd.Stderr = os.Stderr
+	}
 
 	if err := cmd.Start(); err != nil {
 		if stdinPipe != nil {

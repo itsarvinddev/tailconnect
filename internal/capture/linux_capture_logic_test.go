@@ -2,7 +2,10 @@ package capture
 
 import (
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/itsarvinddev/tailconnect/internal/linuxdistro"
 )
 
 func TestWaylandGStreamerCaptureReady(t *testing.T) {
@@ -171,5 +174,70 @@ DP-1 connected 2560x1440+1920+0`
 	displays = ParseXrandrOutput(rawNoPrimary)
 	if len(displays) != 2 || !displays[0].Primary || displays[1].Primary {
 		t.Fatalf("expected fallback primary on first monitor, got %+v", displays)
+	}
+}
+
+func TestWaylandFFmpegEncoderPreference(t *testing.T) {
+	cases := []struct {
+		vaapi, nvenc, x264, openh264 bool
+		want                         string
+	}{
+		{true, true, true, true, "h264_vaapi"},
+		{false, true, true, true, "h264_nvenc"},
+		{false, false, true, true, "libx264"},
+		{false, false, false, true, "libopenh264"},
+		{false, false, false, false, ""},
+	}
+	for _, c := range cases {
+		if got := selectWaylandFFmpegH264Encoder(c.vaapi, c.nvenc, c.x264, c.openh264); got != c.want {
+			t.Fatalf("selectWaylandFFmpegH264Encoder(%v,%v,%v,%v) = %q, want %q", c.vaapi, c.nvenc, c.x264, c.openh264, got, c.want)
+		}
+	}
+}
+
+func TestWaylandCaptureHintNamesOnlyMissingPackages(t *testing.T) {
+	rawOnly := waylandGstParts{python: true, pipeWireSrc: true, convertScale: true, appsink: true, gstVideo: true}
+	if !rawOnly.rawFrames() {
+		t.Fatal("capture without a GStreamer encoder must still yield raw frames")
+	}
+	if missing := waylandCaptureMissing(rawOnly, true, true); len(missing) != 0 {
+		t.Fatalf("ffmpeg encoder must satisfy the encoder requirement, got %v", missing)
+	}
+	if got := waylandCaptureMissing(rawOnly, false, false); !slices.Equal(got, []linuxdistro.Component{linuxdistro.FFmpeg}) {
+		t.Fatalf("missing ffmpeg = %v", got)
+	}
+	if got := waylandCaptureMissing(rawOnly, true, false); !slices.Equal(got, []linuxdistro.Component{linuxdistro.VideoEncoder}) {
+		t.Fatalf("ffmpeg without an encoder = %v", got)
+	}
+
+	noPipeWire := rawOnly
+	noPipeWire.pipeWireSrc = false
+	hint := waylandCaptureHintText(linuxdistro.Arch, waylandCaptureMissing(noPipeWire, true, true), "")
+	if !strings.Contains(hint, "sudo pacman -S --needed gst-plugin-pipewire") || strings.Contains(hint, "python-gobject") {
+		t.Fatalf("Arch hint must name only the missing package: %q", hint)
+	}
+	hint = waylandCaptureHintText(linuxdistro.Debian, waylandCaptureMissing(waylandGstParts{}, false, false), "")
+	for _, want := range []string{"sudo apt install", "python3-gi", "gstreamer1.0-pipewire", "gstreamer1.0-plugins-base", "ffmpeg"} {
+		if !strings.Contains(hint, want) {
+			t.Fatalf("Debian hint %q lacks %q", hint, want)
+		}
+	}
+	if strings.Contains(hint, "pacman") || strings.Contains(hint, "dnf") {
+		t.Fatalf("Debian hint names another distribution's tools: %q", hint)
+	}
+	hint = waylandCaptureHintText(linuxdistro.Unknown, waylandCaptureMissing(noPipeWire, true, true), "")
+	if !strings.Contains(hint, "the GStreamer PipeWire plugin") || strings.Contains(hint, "sudo") {
+		t.Fatalf("unknown distribution hint must stay generic: %q", hint)
+	}
+}
+
+func TestWaylandCaptureHintReportsHelperFailure(t *testing.T) {
+	failure := "libavcodec.so.62: cannot open shared object file"
+	hint := waylandCaptureHintText(linuxdistro.Fedora, []linuxdistro.Component{linuxdistro.PipeWireSource}, failure)
+	if !strings.Contains(hint, "sudo dnf install pipewire-gstreamer") || !strings.Contains(hint, "capture helper could not start ("+failure+")") {
+		t.Fatalf("hint must name the package and the helper failure: %q", hint)
+	}
+	if nativeHelperFailureNote("") != "" {
+		t.Fatal("a working helper must add nothing to the hint")
 	}
 }

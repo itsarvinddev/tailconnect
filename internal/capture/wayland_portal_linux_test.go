@@ -19,7 +19,7 @@ func TestWaylandReadinessNeedsGStreamer(t *testing.T) {
 	if os.Getenv("TAILASSIST_TEST_WAYLAND_NO_GST") == "1" {
 		c := NewPlatformCapturer()
 		caps := c.Capabilities(t.Context())
-		if caps.CaptureReady || caps.HEVCSupported || !strings.Contains(caps.PermissionsHint, "pipewiresrc") {
+		if caps.CaptureReady || caps.HEVCSupported || !strings.Contains(caps.PermissionsHint, "PipeWire source") {
 			t.Fatalf("FFmpeg alone cannot capture a Wayland desktop: %+v", caps)
 		}
 		err := c.Start(t.Context(), CaptureOptions{Codec: "h264"})
@@ -318,6 +318,18 @@ assert "nobuffer" not in cmd, "the rawvideo probe must retain the first recovery
 assert cmd[cmd.index("-async_depth") + 1] == "1"
 g_idx = cmd.index("-g")
 assert int(cmd[g_idx + 1]) <= 30, f"expected short GOP <= 30, got {cmd[g_idx + 1]}"
+assert cmd[cmd.index("-c:v") + 1] == "hevc_vaapi" and "-vaapi_device" in cmd
+
+ns["codec_mode"] = "h264"
+for name in ("libx264", "libopenh264", "h264_nvenc"):
+    ns["encoder"] = name
+    cmd = ns["build_ffmpeg_cmd"](30, 6000)
+    assert cmd[cmd.index("-c:v") + 1] == name, cmd
+    assert "-vaapi_device" not in cmd and "hwupload" not in " ".join(cmd), f"{name} must not need a VA-API device"
+    assert cmd[-3:] == ["-f", "h264", "pipe:1"], cmd
+ns["encoder"] = "h264_vaapi"
+cmd = ns["build_ffmpeg_cmd"](30, 6000)
+assert cmd[cmd.index("-profile:v") + 1] == "constrained_baseline" and "-vaapi_device" in cmd
 `
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

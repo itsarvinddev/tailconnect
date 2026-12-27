@@ -681,6 +681,7 @@ async function testIsolatedHost() {
   const version = process.env.TAILASSIST_E2E_EXPECT_VERSION;
   const relay = process.env.TAILASSIST_E2E_REQUIRE_RELAY === '1';
   const realCapture = process.env.TAILASSIST_E2E_REAL_CAPTURE === '1';
+  const timedEncoder = realCapture && process.env.TAILASSIST_E2E_UNTIMED_ENCODER !== '1';
   const codec = realCapture ? 'h264' : 'vp8';
   assert(
     /^[1-9][0-9]{0,4}$/.test(port) && Number(port) <= 65535 && version,
@@ -910,7 +911,7 @@ async function testIsolatedHost() {
     }
     assert(stages['Host send'].typical < 50 && stages.Network.typical < 50, 'loopback latency');
     assert(stages['Viewer buffer'].typical < 10, 'viewer buffer not bypassed');
-    if (realCapture) {
+    if (timedEncoder) {
       const encode = stages['Capture and encode'];
       assert(
         encode && encode.typical > 0 && encode.typical <= encode.slow && encode.slow < 500,

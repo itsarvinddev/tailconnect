@@ -170,6 +170,7 @@ type linuxNativeProbeCache struct {
 	probed              bool
 	probeFor            string
 	probeRes            linuxNativeProbe
+	probeFailure        string
 	permanentlyDisabled bool
 }
 
@@ -186,17 +187,40 @@ func (c *linuxNativeProbeCache) probe(ctx context.Context, path string) (string,
 		c.probeFor = path
 		c.permanentlyDisabled = false
 		c.probeRes = linuxNativeProbe{}
+		c.probeFailure = ""
 		pctx, cancel := context.WithTimeout(ctx, linuxNativeProbeTimeout)
-		out, err := exec.CommandContext(pctx, path, "--probe").Output()
+		cmd := exec.CommandContext(pctx, path, "--probe")
+		stderr := &tailBuffer{max: 2048}
+		cmd.Stderr = stderr
+		out, err := cmd.Output()
 		cancel()
 		if p, pErr := parseLinuxNativeProbe(out); pErr == nil {
 			c.probeRes = p
-		} else if err == nil {
-			c.probeRes = linuxNativeProbe{}
+		} else {
+			c.probeFailure = linuxNativeProbeFailure(err, stderr.String())
 		}
 	}
 	p := c.probeRes
 	return path, p, p.H264 || p.H265
+}
+
+func (c *linuxNativeProbeCache) failure(path string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.probeFor != path {
+		return ""
+	}
+	return c.probeFailure
+}
+
+func linuxNativeProbeFailure(runErr error, stderr string) string {
+	if detail := lastLines(stderr, 1); detail != "" {
+		return detail
+	}
+	if runErr != nil {
+		return runErr.Error()
+	}
+	return "it printed no result"
 }
 
 func (c *linuxNativeProbeCache) disable(path string) {
@@ -212,6 +236,7 @@ func (c *linuxNativeProbeCache) reset() {
 	c.probed = false
 	c.probeFor = ""
 	c.probeRes = linuxNativeProbe{}
+	c.probeFailure = ""
 	c.permanentlyDisabled = false
 	c.mu.Unlock()
 }
@@ -222,6 +247,14 @@ func linuxNativeHelper(ctx context.Context) (string, linuxNativeProbe, bool) {
 		return "", linuxNativeProbe{}, false
 	}
 	return linuxNativeCache.probe(ctx, path)
+}
+
+func linuxNativeHelperFailure() string {
+	path := linuxNativeHelperPath()
+	if path == "" {
+		return ""
+	}
+	return linuxNativeCache.failure(path)
 }
 
 func disableLinuxNativeHelper(path string) {

@@ -20,6 +20,7 @@ import (
 	"github.com/godbus/dbus/v5"
 
 	"github.com/itsarvinddev/tailconnect/internal/input"
+	"github.com/itsarvinddev/tailconnect/internal/linuxdistro"
 )
 
 const (
@@ -533,6 +534,7 @@ out_h = int(sys.argv[6])
 initial_fps = max(5, min(120, int(sys.argv[7])))
 initial_kbps = max(300, min(40000, int(sys.argv[8])))
 vaapi_device = sys.argv[9] if len(sys.argv) > 9 and sys.argv[9].strip() else "/dev/dri/renderD128"
+encoder = sys.argv[10] if len(sys.argv) > 10 and sys.argv[10].strip() else ("hevc_vaapi" if codec_mode == "h265" else "h264_vaapi")
 
 expected_nv12_bytes = out_w * out_h * 3 // 2
 
@@ -554,24 +556,55 @@ def build_ffmpeg_cmd(fps, kbps):
         ffmpeg_bin, "-hide_banner", "-loglevel", "error",
         # FFmpeg -fflags nobuffer discards the first rawvideo frame while probing on each encoder restart.
         "-flags", "low_delay",
-        "-vaapi_device", globals().get("vaapi_device", "/dev/dri/renderD128"),
+    ]
+    encoder = globals().get("encoder") or ("hevc_vaapi" if codec_mode == "h265" else "h264_vaapi")
+    if encoder.endswith("_vaapi"):
+        cmd += ["-vaapi_device", globals().get("vaapi_device", "/dev/dri/renderD128")]
+    cmd += [
         "-f", "rawvideo", "-pix_fmt", "nv12",
         "-s", f"{out_w}x{out_h}", "-r", str(fps), "-i", "pipe:0",
     ]
-    if codec_mode == "h265":
+    color = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
+    rate = ["-b:v", f"{kbps}k", "-maxrate", f"{maxrate}k", "-bufsize", f"{bufsize}k"]
+    if encoder == "hevc_vaapi":
         cmd += [
-            "-vf", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload",
+            "-vf", color + ",format=nv12,hwupload",
             "-c:v", "hevc_vaapi", "-profile:v", "main",
-            "-rc_mode", "CBR", "-b:v", f"{kbps}k", "-maxrate", f"{maxrate}k", "-bufsize", f"{bufsize}k",
+            "-rc_mode", "CBR", *rate,
             "-async_depth", "1", "-g", str(key_int), "-bf", "0", "-idr_interval", "0", "-aud", "1", "-flush_packets", "1",
             "-f", "hevc", "pipe:1",
         ]
+    elif encoder == "h264_vaapi":
+        cmd += [
+            "-vf", color + ",format=nv12,hwupload",
+            "-c:v", "h264_vaapi", "-profile:v", "constrained_baseline",
+            "-rc_mode", "CBR", *rate,
+            "-async_depth", "1", "-g", str(key_int), "-bf", "0", "-idr_interval", "0", "-aud", "1", "-flush_packets", "1",
+            "-f", "h264", "pipe:1",
+        ]
+    elif encoder == "h264_nvenc":
+        cmd += [
+            "-vf", color,
+            "-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull", "-zerolatency", "1",
+            "-profile:v", "baseline", "-pix_fmt", "nv12", *rate,
+            "-g", str(key_int), "-bf", "0", "-aud", "1", "-flush_packets", "1",
+            "-f", "h264", "pipe:1",
+        ]
+    elif encoder == "libopenh264":
+        cmd += [
+            "-vf", color,
+            "-c:v", "libopenh264", "-profile:v", "constrained_baseline", "-allow_skip_frames", "1",
+            "-pix_fmt", "yuv420p", *rate,
+            "-g", str(key_int), "-flush_packets", "1",
+            "-f", "h264", "pipe:1",
+        ]
     else:
         cmd += [
-            "-vf", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload",
-            "-c:v", "h264_vaapi", "-profile:v", "constrained_baseline",
-            "-rc_mode", "CBR", "-b:v", f"{kbps}k", "-maxrate", f"{maxrate}k", "-bufsize", f"{bufsize}k",
-            "-async_depth", "1", "-g", str(key_int), "-bf", "0", "-idr_interval", "0", "-aud", "1", "-flush_packets", "1",
+            "-vf", color,
+            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+            "-profile:v", "baseline", "-pix_fmt", "yuv420p",
+            "-x264-params", "sliced-threads=0:repeat-headers=1:qpmax=28", *rate,
+            "-g", str(key_int), "-bf", "0", "-aud", "1", "-flush_packets", "1",
             "-f", "h264", "pipe:1",
         ]
     return cmd
@@ -883,6 +916,7 @@ type waylandGstCaps struct {
 	canVP8        bool
 	canH264       bool
 	gstLaunchPath string
+	parts         waylandGstParts
 }
 
 var (
@@ -912,9 +946,41 @@ func waylandGStreamerCapabilities() waylandGstCaps {
 			canVP8:        canVP8,
 			canH264:       h264Enc != "",
 			gstLaunchPath: gstLaunch,
+			parts: waylandGstParts{
+				python:       pyOK,
+				pipeWireSrc:  hasPipeWire,
+				convertScale: hasConvertScale,
+				appsink:      hasAppsink,
+				gstVideo:     hasAppsink && waylandPyGstVideoReady(),
+				encoder:      hasVP8 || h264Enc != "",
+			},
 		}
 	})
 	return waylandGstCapsVal
+}
+
+// GStreamer encoder plugins are optional packages on most Linux distributions, while the ffmpeg CLI that is usually installed can encode the raw frames GStreamer captures.
+func waylandFFmpegH264Encoder() (ffmpegPath, encoder string) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return "", ""
+	}
+	_, hasVAAPI, _ := waylandFFmpegVAAPIReady()
+	hasNVENC, _ := linuxFFmpegNVENCReady()
+	hasX264, hasOpenH264, _ := linuxFFmpegSoftwareEncodersReady(ffmpegPath)
+	encoder = selectWaylandFFmpegH264Encoder(hasVAAPI, hasNVENC, hasX264, hasOpenH264)
+	if encoder == "" {
+		return "", ""
+	}
+	return ffmpegPath, encoder
+}
+
+func waylandCaptureHint() string {
+	parts := waylandGStreamerCapabilities().parts
+	_, ffmpegErr := exec.LookPath("ffmpeg")
+	_, ffEncoder := waylandFFmpegH264Encoder()
+	missing := waylandCaptureMissing(parts, ffmpegErr == nil, ffEncoder != "")
+	return waylandCaptureHintText(linuxdistro.Detect(), missing, linuxNativeHelperFailure())
 }
 
 func waylandPipeWireReady() (string, bool) {
