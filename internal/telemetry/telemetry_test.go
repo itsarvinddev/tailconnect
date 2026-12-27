@@ -611,3 +611,67 @@ func TestInstallChoiceIsAppliedOnceAndRemoved(t *testing.T) {
 		t.Fatal("expected the installer's on choice to enable reporting")
 	}
 }
+
+func TestInstallChoiceWrittenToTheLegacySettingsFolderIsApplied(t *testing.T) {
+	base := t.TempDir()
+	profile := filepath.Join(base, "tailconnect")
+	legacy := filepath.Join(base, "tailassist")
+	for _, dir := range []string{profile, legacy} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	choicePath := filepath.Join(legacy, InstallChoiceFileName)
+	if err := os.WriteFile(choicePath, []byte("off\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewClient(ClientConfig{
+		StatePath:      filepath.Join(profile, "telemetry.json"),
+		DefaultEnabled: true,
+		AppVersion:     "0.1.0-dev",
+		Reporter:       &recordingReporter{},
+		Getenv:         func(string) string { return "" },
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	defer c.Close()
+	if c.Enabled() {
+		t.Fatal("an off choice written to the legacy settings folder left reporting on")
+	}
+	if _, err := os.Stat(choicePath); !os.IsNotExist(err) {
+		t.Fatalf("the legacy install choice file was not removed, stat err=%v", err)
+	}
+}
+
+func TestInstallChoiceInAnUnrelatedSiblingFolderIsIgnored(t *testing.T) {
+	base := t.TempDir()
+	profile := filepath.Join(base, "custom-profile")
+	legacy := filepath.Join(base, "tailassist")
+	for _, dir := range []string{profile, legacy} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	choicePath := filepath.Join(legacy, InstallChoiceFileName)
+	if err := os.WriteFile(choicePath, []byte("off"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewClient(ClientConfig{
+		StatePath:      filepath.Join(profile, "telemetry.json"),
+		DefaultEnabled: true,
+		AppVersion:     "0.1.0-dev",
+		Reporter:       &recordingReporter{},
+		Getenv:         func(string) string { return "" },
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	defer c.Close()
+	if !c.Enabled() {
+		t.Fatal("a custom profile picked up a choice file from another folder")
+	}
+	if _, err := os.Stat(choicePath); err != nil {
+		t.Fatalf("the other folder's choice file was touched: %v", err)
+	}
+}

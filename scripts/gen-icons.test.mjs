@@ -30,7 +30,7 @@ test('Pointer T has the same app name on desktop, web and the public site', () =
   for (const app of ['web', 'site']) {
     assert.match(asset(`${app}/index.html`).toString(), /<title>TailConnect\b/);
   }
-  assert.match(asset('desktop/build/linux/tailassist.desktop').toString(), /^Name=TailConnect$/m);
+  assert.match(asset('desktop/build/linux/tailconnect.desktop').toString(), /^Name=TailConnect$/m);
   assert.match(
     asset('desktop/build/darwin/Info.plist').toString(),
     /<key>CFBundleDisplayName<\/key>\s*<string>TailConnect<\/string>/,

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 )
 
 const InstallChoiceFileName = "telemetry-choice"
@@ -44,7 +46,21 @@ func (s *stateStore) applyInstallChoice(st persistedState) persistedState {
 	if s.path == "" {
 		return st
 	}
-	choicePath := filepath.Join(filepath.Dir(s.path), InstallChoiceFileName)
+	for _, choicePath := range installChoicePaths(filepath.Dir(s.path)) {
+		st = s.applyInstallChoiceFile(st, choicePath)
+	}
+	return st
+}
+
+func installChoicePaths(profileDir string) []string {
+	paths := []string{filepath.Join(profileDir, InstallChoiceFileName)}
+	if filepath.Base(profileDir) == appname.Current {
+		paths = append(paths, filepath.Join(filepath.Dir(profileDir), appname.Legacy, InstallChoiceFileName))
+	}
+	return paths
+}
+
+func (s *stateStore) applyInstallChoiceFile(st persistedState, choicePath string) persistedState {
 	raw, err := os.ReadFile(choicePath)
 	if err != nil {
 		return st

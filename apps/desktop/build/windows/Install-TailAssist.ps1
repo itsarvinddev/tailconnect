@@ -117,7 +117,11 @@ if ($IsAdmin -or $ConfigureFirewall) {
 }
 
 if ($NoUsageStatistics) {
-  $StatsDir = Join-Path $env:APPDATA "tailassist"
+  $StatsDir = Join-Path $env:APPDATA "tailconnect"
+  $LegacyStatsDir = Join-Path $env:APPDATA "tailassist"
+  if (-not (Test-Path -LiteralPath (Join-Path $StatsDir "telemetry.json")) -and (Test-Path -LiteralPath $LegacyStatsDir)) {
+    $StatsDir = $LegacyStatsDir
+  }
   New-Item -ItemType Directory -Force -Path $StatsDir | Out-Null
   Set-Content -LiteralPath (Join-Path $StatsDir "telemetry-choice") -Value "off" -Encoding ASCII
   Write-Host "Anonymous usage statistics are turned off."

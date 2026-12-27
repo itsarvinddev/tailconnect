@@ -37,17 +37,26 @@ Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
 
-!define STATS_DATA_DIR "$APPDATA\tailassist"
 !define STATS_PRIVACY_URL "https://tailconnect.com/docs/reference/privacy"
 
 Var UsageStatsCheckbox
 Var UsageStatsChoice
 Var UsageStatsAsked
+Var StatsDataDir
+
+Function ResolveStatsDataDir
+  StrCpy $StatsDataDir "$APPDATA\tailconnect"
+  ${IfNot} ${FileExists} "$StatsDataDir\telemetry.json"
+  ${AndIf} ${FileExists} "$APPDATA\tailassist\*.*"
+    StrCpy $StatsDataDir "$APPDATA\tailassist"
+  ${EndIf}
+FunctionEnd
 
 Function LoadUsageStatsChoice
+  Call ResolveStatsDataDir
   StrCpy $UsageStatsChoice "on"
   ClearErrors
-  FileOpen $0 "${STATS_DATA_DIR}\telemetry.json" r
+  FileOpen $0 "$StatsDataDir\telemetry.json" r
   ${IfNot} ${Errors}
     ${Do}
       ClearErrors
@@ -63,7 +72,7 @@ Function LoadUsageStatsChoice
     FileClose $0
   ${EndIf}
   ClearErrors
-  FileOpen $0 "${STATS_DATA_DIR}\telemetry-choice" r
+  FileOpen $0 "$StatsDataDir\telemetry-choice" r
   ${IfNot} ${Errors}
     FileRead $0 $1
     FileClose $0
@@ -202,9 +211,10 @@ Section "Install"
   File "${STAGE_DIR}\README.md"
 
   ${If} $UsageStatsAsked == "1"
-    CreateDirectory "${STATS_DATA_DIR}"
+    Call ResolveStatsDataDir
+    CreateDirectory "$StatsDataDir"
     ClearErrors
-    FileOpen $0 "${STATS_DATA_DIR}\telemetry-choice" w
+    FileOpen $0 "$StatsDataDir\telemetry-choice" w
     ${IfNot} ${Errors}
       FileWrite $0 "$UsageStatsChoice"
       FileClose $0
