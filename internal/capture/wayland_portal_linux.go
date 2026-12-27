@@ -19,6 +19,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
+	"github.com/itsarvinddev/tailconnect/internal/config"
 	"github.com/itsarvinddev/tailconnect/internal/input"
 	"github.com/itsarvinddev/tailconnect/internal/linuxdistro"
 )
@@ -56,6 +57,9 @@ const (
 func waylandRestoreTokenPath() string {
 	if p := strings.TrimSpace(os.Getenv("TAILASSIST_WAYLAND_TOKEN_PATH")); p != "" {
 		return p
+	}
+	if dataDir := config.DataDirOverride(); dataDir != "" {
+		return filepath.Join(dataDir, "wayland_screencast_token")
 	}
 	cfgDir, err := os.UserConfigDir()
 	if err != nil || strings.TrimSpace(cfgDir) == "" {

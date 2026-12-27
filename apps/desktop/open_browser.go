@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/itsarvinddev/tailconnect/internal/config"
 )
 
 type linuxBrowserHost struct {
@@ -321,14 +323,53 @@ func resolveDesktopWindowCommand(goos, target string, lookPath func(string) (str
 	return resolveDesktopWindowCommandForDesktop(goos, target, defaultDesktop, lookPath)
 }
 
-func appWindowProfileDir() string {
-	cfgDir, err := os.UserConfigDir()
+func appWindowProfilePath(dataDir string, userConfigDir func() (string, error)) string {
+	if dataDir != "" {
+		return filepath.Join(dataDir, "app-window")
+	}
+	cfgDir, err := userConfigDir()
 	if err != nil || cfgDir == "" {
 		return ""
 	}
-	profileDir := filepath.Join(cfgDir, "tailassist", "app-window")
-	_ = os.MkdirAll(profileDir, 0o700)
+	return filepath.Join(cfgDir, "tailassist", "app-window")
+}
+
+func appWindowProfileDir() string {
+	profileDir := appWindowProfilePath(config.DataDirOverride(), os.UserConfigDir)
+	if profileDir != "" {
+		_ = os.MkdirAll(profileDir, 0o700)
+	}
 	return profileDir
+}
+
+func linuxShellName(headless bool, windowCommand string) string {
+	switch {
+	case headless:
+		return "headless"
+	case windowCommand == "":
+		return "no-browser"
+	case isLinuxFallbackLauncher(windowCommand):
+		return "browser-fallback"
+	}
+	return "chromium-app-window"
+}
+
+func isAppWindowBrowserProcess(cmdline, profileDir string) bool {
+	if profileDir == "" {
+		return false
+	}
+	// Chromium rewrites its process title, so its /proc cmdline holds the arguments joined by spaces instead of NUL bytes.
+	line := strings.ReplaceAll(strings.TrimRight(cmdline, "\x00"), "\x00", " ")
+	if strings.Contains(line, " --type=") {
+		return false
+	}
+	flag := " --user-data-dir=" + profileDir
+	at := strings.Index(line, flag)
+	if at < 0 {
+		return false
+	}
+	rest := line[at+len(flag):]
+	return rest == "" || strings.HasPrefix(rest, " ")
 }
 
 func withShellParam(rawURL, kind string) string {

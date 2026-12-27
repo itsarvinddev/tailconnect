@@ -96,8 +96,8 @@ func LoadFromEnv() (Config, error) {
 	if v := strings.TrimSpace(os.Getenv("TAILASSIST_ADDR")); v != "" {
 		cfg.Addr = v
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_DATA_DIR")); v != "" {
-		cfg.DataDir = expandHome(v)
+	if v := DataDirOverride(); v != "" {
+		cfg.DataDir = v
 	}
 	if v := strings.TrimSpace(os.Getenv("TAILASSIST_HOSTNAME")); v != "" {
 		cfg.Hostname = v
@@ -304,6 +304,13 @@ func (c Config) TransfersDir() string {
 
 func (c Config) AudioModelsDir() string {
 	return filepath.Join(c.DataDir, "models")
+}
+
+func DataDirOverride() string {
+	if v := strings.TrimSpace(os.Getenv("TAILASSIST_DATA_DIR")); v != "" {
+		return expandHome(v)
+	}
+	return ""
 }
 
 func defaultDataDir() string {
