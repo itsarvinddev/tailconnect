@@ -60,13 +60,12 @@ if [ ! -x "$NFPM" ]; then
   install -m 0755 "$STAGE/gobin/nfpm" "$NFPM"
 fi
 
-# nfpm leaves the owner name empty in a pacman package unless it is set, which Arch Linux's namcap reports as an error.
 content() {
   printf '  - src: %s\n    dst: %s\n' "$1" "$2"
   if [ -n "${4:-}" ]; then
     printf '    type: %s\n' "$4"
   fi
-  printf '    file_info:\n      mode: %s\n      owner: root\n      group: root\n' "$3"
+  printf '    file_info:\n      mode: %s\n' "$3"
 }
 
 CAPTURE_CONTENT=""
