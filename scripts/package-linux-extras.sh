@@ -60,22 +60,38 @@ if [ ! -x "$NFPM" ]; then
   install -m 0755 "$STAGE/gobin/nfpm" "$NFPM"
 fi
 
+content() {
+  printf '  - src: %s\n    dst: %s\n' "$1" "$2"
+  if [ -n "${4:-}" ]; then
+    printf '    type: %s\n' "$4"
+  fi
+  printf '    file_info:\n      mode: %s\n' "$3"
+}
+
 CAPTURE_CONTENT=""
+HELPER_RECOMMENDS=""
+HELPER_DEPENDS=""
 if [ -x "$PORTABLE/tailassist-linux-capture" ]; then
-  CAPTURE_CONTENT="  - src: ${PORTABLE}/tailassist-linux-capture
-    dst: /usr/bin/tailassist-linux-capture
-    file_info:
-      mode: 0755"
+  CAPTURE_CONTENT="$(content "$PORTABLE/tailassist-linux-capture" /usr/bin/tailassist-linux-capture 0755)"
+  HELPER_RECOMMENDS="  - libva
+  - libdrm
+  - pipewire-libs"
+  HELPER_DEPENDS="  - libva
+  - libdrm
+  - libpipewire"
 fi
 
 NOTICE_CONTENT=""
 if [ -f "$PORTABLE/FFmpeg-NOTICE.txt" ]; then
-  NOTICE_CONTENT="  - src: ${PORTABLE}/FFmpeg-NOTICE.txt
-    dst: /usr/share/doc/tailassist/FFmpeg-NOTICE.txt
-    type: doc"
+  NOTICE_CONTENT="$(content "$PORTABLE/FFmpeg-NOTICE.txt" /usr/share/doc/tailassist/FFmpeg-NOTICE.txt 0644 doc)"
 fi
 
-printf 'rpm\n' > "$STAGE/package-format"
+write_format_marker() {
+  printf '%s\n' "$1" > "$STAGE/package-format"
+  # Arch Linux's pacman -Qkk reports a modified file when nfpm rounds a fractional file time differently in the archive and its mtree.
+  touch -r "$PORTABLE/tailassist-desktop" "$STAGE/package-format"
+}
+write_format_marker rpm
 cat > "$STAGE/rpm-postinst.sh" <<'EOF'
 #!/bin/sh
 if command -v modprobe >/dev/null 2>&1; then
@@ -143,43 +159,24 @@ recommends:
   - xclip
   - xdg-utils
   - /usr/bin/ffmpeg
+${HELPER_RECOMMENDS}
 scripts:
   postinstall: ${STAGE}/rpm-postinst.sh
   postremove: ${STAGE}/rpm-postrm.sh
 contents:
-  - src: ${PORTABLE}/tailassist-desktop
-    dst: /usr/bin/tailassist-desktop
-    file_info:
-      mode: 0755
-  - src: ${PORTABLE}/tailassist-agent
-    dst: /usr/bin/tailassist-agent
-    file_info:
-      mode: 0755
-  - src: ${PORTABLE}/tailassist-updater
-    dst: /usr/bin/tailassist-updater
-    file_info:
-      mode: 0755
+$(content "$PORTABLE/tailassist-desktop" /usr/bin/tailassist-desktop 0755)
+$(content "$PORTABLE/tailassist-agent" /usr/bin/tailassist-agent 0755)
+$(content "$PORTABLE/tailassist-updater" /usr/bin/tailassist-updater 0755)
 ${CAPTURE_CONTENT}
-  - src: ${PORTABLE}/share/tailassist.desktop
-    dst: /usr/share/applications/tailassist.desktop
-  - src: ${PORTABLE}/share/tailassist.svg
-    dst: /usr/share/icons/hicolor/scalable/apps/tailassist.svg
-  - src: ${PORTABLE}/share/tailassist.png
-    dst: /usr/share/icons/hicolor/256x256/apps/tailassist.png
-  - src: ${PORTABLE}/share/70-tailassist-uinput.rules
-    dst: /usr/lib/udev/rules.d/70-tailassist-uinput.rules
-  - src: ${PORTABLE}/share/tailassist-uinput.conf
-    dst: /usr/lib/modules-load.d/tailassist-uinput.conf
-  - src: ${PORTABLE}/share/tailassist-agent.service
-    dst: /usr/lib/systemd/user/tailassist-agent.service
-  - src: ${STAGE}/package-format
-    dst: /usr/lib/tailassist/package-format
-  - src: ${PORTABLE}/LICENSE
-    dst: /usr/share/licenses/tailassist/LICENSE
-    type: license
-  - src: ${PORTABLE}/noVNC-NOTICE.txt
-    dst: /usr/share/doc/tailassist/noVNC-NOTICE.txt
-    type: doc
+$(content "$PORTABLE/share/tailassist.desktop" /usr/share/applications/tailassist.desktop 0644)
+$(content "$PORTABLE/share/tailassist.svg" /usr/share/icons/hicolor/scalable/apps/tailassist.svg 0644)
+$(content "$PORTABLE/share/tailassist.png" /usr/share/icons/hicolor/256x256/apps/tailassist.png 0644)
+$(content "$PORTABLE/share/70-tailassist-uinput.rules" /usr/lib/udev/rules.d/70-tailassist-uinput.rules 0644)
+$(content "$PORTABLE/share/tailassist-uinput.conf" /usr/lib/modules-load.d/tailassist-uinput.conf 0644)
+$(content "$PORTABLE/share/tailassist-agent.service" /usr/lib/systemd/user/tailassist-agent.service 0644)
+$(content "$STAGE/package-format" /usr/lib/tailassist/package-format 0644)
+$(content "$PORTABLE/LICENSE" /usr/share/licenses/tailassist/LICENSE 0644 license)
+$(content "$PORTABLE/noVNC-NOTICE.txt" /usr/share/doc/tailassist/noVNC-NOTICE.txt 0644 doc)
 ${NOTICE_CONTENT}
 EOF
 
@@ -188,7 +185,7 @@ echo "==> Wrote ${OUT_DIR}/${BASE}.rpm"
 
 # Arch Linux's pacman shows optional dependencies as "name: reason" and names
 # packages differently from Fedora, so the rpm recommendations cannot be reused.
-printf 'pacman\n' > "$STAGE/package-format"
+write_format_marker pacman
 # Arch Linux's pacman orders 0.2.22beta.1 before 0.2.22, and its versions cannot hold a hyphen.
 PACMAN_VERSION="${VERSION#v}"
 PACMAN_VERSION="${PACMAN_VERSION/-/}"
@@ -201,6 +198,10 @@ awk -v version="$PACMAN_VERSION" '
   { skip = 0; print }
 ' "$STAGE/nfpm.yaml" > "$STAGE/nfpm-arch.yaml"
 cat >> "$STAGE/nfpm-arch.yaml" <<EOF
+depends:
+  - glibc
+  - hicolor-icon-theme
+${HELPER_DEPENDS}
 recommends:
   - "chromium: opens TailConnect in its own window"
   - "pipewire: screen and audio capture on Wayland"
@@ -247,7 +248,7 @@ fi
 APPDIR="$STAGE/TailConnect.AppDir"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
   "$APPDIR/usr/share/icons/hicolor/scalable/apps" "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
-  "$APPDIR/usr/share/doc/tailassist"
+  "$APPDIR/usr/share/doc/tailassist" "$APPDIR/usr/share/tailassist"
 for bin in tailassist-desktop tailassist-agent tailassist-updater tailassist-linux-capture; do
   if [ -x "$PORTABLE/$bin" ]; then
     install -m 0755 "$PORTABLE/$bin" "$APPDIR/usr/bin/$bin"
@@ -265,15 +266,33 @@ install -m 0644 "$PORTABLE/LICENSE" "$PORTABLE/noVNC-NOTICE.txt" \
 if [ -f "$PORTABLE/FFmpeg-NOTICE.txt" ]; then
   install -m 0644 "$PORTABLE/FFmpeg-NOTICE.txt" "$APPDIR/usr/share/doc/tailassist/"
 fi
+install -m 0755 "$PORTABLE/install.sh" "$APPDIR/usr/share/tailassist/install.sh"
+install -m 0644 "$PORTABLE/share/tailassist.desktop" "$PORTABLE/share/tailassist.svg" "$PORTABLE/share/tailassist.png" \
+  "$APPDIR/usr/share/tailassist/"
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
+LAUNCHER="$HERE/usr/share/tailassist/install.sh"
 case "${1:-}" in
   agent)
     shift
     exec "$HERE/usr/bin/tailassist-agent" "$@"
     ;;
+  --install-launcher)
+    if [ -z "${APPIMAGE:-}" ]; then
+      echo "TailConnect: --install-launcher only works when started from the .AppImage file" >&2
+      exit 1
+    fi
+    exec sh "$LAUNCHER" --launcher-for "$APPIMAGE"
+    ;;
+  --remove-launcher)
+    exec sh "$LAUNCHER" --remove-launcher
+    ;;
 esac
+# An AppImage is a single file with no installer, so its first start adds the app launcher entry that points back at it.
+if [ -n "${APPIMAGE:-}" ] && [ "${TAILCONNECT_NO_LAUNCHER:-0}" != "1" ]; then
+  sh "$LAUNCHER" --launcher-for "$APPIMAGE" --first-run --quiet || true
+fi
 exec "$HERE/usr/bin/tailassist-desktop" "$@"
 EOF
 chmod 0755 "$APPDIR/AppRun"

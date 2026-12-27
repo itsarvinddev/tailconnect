@@ -98,6 +98,7 @@ if [ -n "$CAPTURE_HELPER" ] && [ -n "$FFMPEG_PREFIX" ]; then
     cat "$FFMPEG_PREFIX/COPYING.LGPLv2.1"
   } > "$PORTABLE/FFmpeg-NOTICE.txt"
 fi
+install -m 0755 apps/desktop/build/linux/install.sh "$PORTABLE/install.sh"
 cp apps/desktop/build/linux/tailassist.desktop "$PORTABLE/share/"
 cp apps/desktop/build/linux/70-tailassist-uinput.rules "$PORTABLE/share/"
 cp apps/desktop/build/linux/tailassist-uinput.conf "$PORTABLE/share/"
@@ -120,6 +121,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "$DEB_ROOT/usr/lib/udev/rules.d" \
     "$DEB_ROOT/usr/lib/modules-load.d" \
     "$DEB_ROOT/usr/lib/systemd/user" \
+    "$DEB_ROOT/usr/lib/tailassist" \
     "$DEB_ROOT/usr/share/doc/tailassist"
 
   install -m 0755 "$STAGE/tailassist-desktop" "$DEB_ROOT/usr/bin/tailassist-desktop"
@@ -134,6 +136,8 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   install -m 0644 apps/desktop/build/linux/70-tailassist-uinput.rules "$DEB_ROOT/usr/lib/udev/rules.d/70-tailassist-uinput.rules"
   install -m 0644 apps/desktop/build/linux/tailassist-uinput.conf "$DEB_ROOT/usr/lib/modules-load.d/tailassist-uinput.conf"
   install -m 0644 apps/desktop/build/linux/tailassist-agent.service "$DEB_ROOT/usr/lib/systemd/user/tailassist-agent.service"
+  printf 'deb\n' > "$DEB_ROOT/usr/lib/tailassist/package-format"
+  chmod 0644 "$DEB_ROOT/usr/lib/tailassist/package-format"
   install -m 0644 LICENSE "$DEB_ROOT/usr/share/doc/tailassist/copyright"
   install -m 0644 internal/macunlock/dist/noVNC-NOTICE.txt "$DEB_ROOT/usr/share/doc/tailassist/noVNC-NOTICE.txt"
   if [ -f "$PORTABLE/FFmpeg-NOTICE.txt" ]; then

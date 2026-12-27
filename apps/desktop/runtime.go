@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -253,6 +255,15 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 	if shellName == "" {
 		shellName = "desktop"
 	}
+	autoOpen := opts.AutoOpenBrowser && shouldAutoOpenBrowser(*noOpen, os.Getenv)
+	if runtime.GOOS == "linux" && opts.ShellName == "browser-fallback" {
+		windowCommand, _ := resolveDesktopWindowCommand(runtime.GOOS, dashboardURL, exec.LookPath)
+		shellName = linuxShellName(*headless, windowCommand)
+	}
+	if !*headless {
+		defer closeAppWindows(logger)
+		defer startTray(logger, func() { openBrowserAsync(dashboardURL) }, stop)()
+	}
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -265,7 +276,7 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 			"tray_actions", len(app.TrayActions()),
 			"embedded_ui", webui.IsEmbedded(),
 		)
-		if opts.AutoOpenBrowser && shouldAutoOpenBrowser(*noOpen, os.Getenv) {
+		if autoOpen {
 			go func() {
 				time.Sleep(250 * time.Millisecond)
 				openBrowserAsync(dashboardURL)
