@@ -48,17 +48,23 @@ skip_capture_helper() {
   echo "warning: skipping tailassist-linux-capture: $1" >&2
   echo "warning: Linux Wayland capture will use the GStreamer/ffmpeg encoders instead." >&2
 }
+# The helper links a pinned FFmpeg statically so one build loads on every
+# distribution; LINUX_CAPTURE_SYSTEM_FFMPEG=1 links the build host's FFmpeg
+# instead, which only suits a package built for that one distribution release.
+FFMPEG_PREFIX=""
 if [ "${SKIP_LINUX_CAPTURE_HELPER:-0}" = "1" ]; then
   skip_capture_helper "SKIP_LINUX_CAPTURE_HELPER=1"
 elif [ "$ARCH" != "$(host_deb_arch)" ]; then
   skip_capture_helper "it is built natively and this host is $(host_deb_arch), not ${ARCH}"
 elif ! command -v "${CC:-cc}" >/dev/null 2>&1; then
   skip_capture_helper "no C compiler (${CC:-cc})"
-elif ! missing="$(make -s --no-print-directory -C apps/desktop/build/linux check-deps 2>&1)"; then
+elif [ "${LINUX_CAPTURE_SYSTEM_FFMPEG:-0}" != "1" ] && ! FFMPEG_PREFIX="$(./scripts/build-linux-ffmpeg.sh)"; then
+  skip_capture_helper "could not build the bundled FFmpeg"
+elif ! missing="$(make -s --no-print-directory -C apps/desktop/build/linux check-deps FFMPEG_PREFIX="$FFMPEG_PREFIX" 2>&1)"; then
   skip_capture_helper "$(printf '%s' "$missing" | head -n 1)"
 else
   echo "==> Building tailassist-linux-capture (linux/${ARCH})..."
-  make -s -C apps/desktop/build/linux OUT="$STAGE/tailassist-linux-capture"
+  make -s -C apps/desktop/build/linux OUT="$STAGE/tailassist-linux-capture" FFMPEG_PREFIX="$FFMPEG_PREFIX"
   strip "$STAGE/tailassist-linux-capture" 2>/dev/null || true
   CAPTURE_HELPER="$STAGE/tailassist-linux-capture"
   if command -v dpkg >/dev/null 2>&1; then
@@ -80,6 +86,18 @@ if [ -n "$CAPTURE_HELPER" ]; then
 fi
 cp LICENSE README.md "$PORTABLE/"
 cp internal/macunlock/dist/noVNC-NOTICE.txt "$PORTABLE/"
+if [ -n "$CAPTURE_HELPER" ] && [ -n "$FFMPEG_PREFIX" ]; then
+  {
+    echo "tailassist-linux-capture includes FFmpeg (https://ffmpeg.org), licensed under"
+    echo "the GNU Lesser General Public License version 2.1 or later. It was built"
+    echo "from the unmodified source below by scripts/build-linux-ffmpeg.sh in the"
+    echo "TailConnect source tree (https://github.com/itsarvinddev/tailconnect)."
+    echo
+    cat "$FFMPEG_PREFIX/BUILD-INFO.txt"
+    echo
+    cat "$FFMPEG_PREFIX/COPYING.LGPLv2.1"
+  } > "$PORTABLE/FFmpeg-NOTICE.txt"
+fi
 cp apps/desktop/build/linux/tailassist.desktop "$PORTABLE/share/"
 cp apps/desktop/build/linux/70-tailassist-uinput.rules "$PORTABLE/share/"
 cp apps/desktop/build/linux/tailassist-uinput.conf "$PORTABLE/share/"
@@ -118,6 +136,9 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   install -m 0644 apps/desktop/build/linux/tailassist-agent.service "$DEB_ROOT/usr/lib/systemd/user/tailassist-agent.service"
   install -m 0644 LICENSE "$DEB_ROOT/usr/share/doc/tailassist/copyright"
   install -m 0644 internal/macunlock/dist/noVNC-NOTICE.txt "$DEB_ROOT/usr/share/doc/tailassist/noVNC-NOTICE.txt"
+  if [ -f "$PORTABLE/FFmpeg-NOTICE.txt" ]; then
+    install -m 0644 "$PORTABLE/FFmpeg-NOTICE.txt" "$DEB_ROOT/usr/share/doc/tailassist/FFmpeg-NOTICE.txt"
+  fi
 
   RECOMMENDS="gstreamer1.0-tools, gstreamer1.0-pipewire, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-gl, gstreamer1.0-plugins-ugly | gstreamer1.0-plugins-bad, gstreamer1.0-libav, python3-gi, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, ffmpeg, wireplumber | pipewire-media-session, pulseaudio-utils, wl-clipboard, xclip | xsel, xdg-utils"
   if [ -n "$CAPTURE_HELPER" ]; then

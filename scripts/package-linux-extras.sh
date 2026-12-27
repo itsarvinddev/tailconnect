@@ -68,6 +68,13 @@ if [ -x "$PORTABLE/tailassist-linux-capture" ]; then
       mode: 0755"
 fi
 
+NOTICE_CONTENT=""
+if [ -f "$PORTABLE/FFmpeg-NOTICE.txt" ]; then
+  NOTICE_CONTENT="  - src: ${PORTABLE}/FFmpeg-NOTICE.txt
+    dst: /usr/share/doc/tailassist/FFmpeg-NOTICE.txt
+    type: doc"
+fi
+
 printf 'rpm\n' > "$STAGE/package-format"
 cat > "$STAGE/rpm-postinst.sh" <<'EOF'
 #!/bin/sh
@@ -173,15 +180,16 @@ ${CAPTURE_CONTENT}
   - src: ${PORTABLE}/noVNC-NOTICE.txt
     dst: /usr/share/doc/tailassist/noVNC-NOTICE.txt
     type: doc
+${NOTICE_CONTENT}
 EOF
 
 "$NFPM" package --config "$STAGE/nfpm.yaml" --packager rpm --target "${OUT_DIR}/${BASE}.rpm" >/dev/null
 echo "==> Wrote ${OUT_DIR}/${BASE}.rpm"
 
-# pacman shows optional dependencies as "name: reason", and Arch names the
+# Arch Linux's pacman shows optional dependencies as "name: reason" and names
 # packages differently from Fedora, so the rpm recommendations cannot be reused.
 printf 'pacman\n' > "$STAGE/package-format"
-# pacman orders 0.2.22beta.1 before 0.2.22, and its versions cannot hold a hyphen.
+# Arch Linux's pacman orders 0.2.22beta.1 before 0.2.22, and its versions cannot hold a hyphen.
 PACMAN_VERSION="${VERSION#v}"
 PACMAN_VERSION="${PACMAN_VERSION/-/}"
 PACMAN_VERSION="${PACMAN_VERSION//-/_}"
@@ -254,6 +262,9 @@ ln -s tailassist.png "$APPDIR/.DirIcon"
 install -m 0644 "$PORTABLE/LICENSE" "$PORTABLE/noVNC-NOTICE.txt" \
   "$PORTABLE/share/70-tailassist-uinput.rules" "$PORTABLE/share/tailassist-uinput.conf" \
   "$APPDIR/usr/share/doc/tailassist/"
+if [ -f "$PORTABLE/FFmpeg-NOTICE.txt" ]; then
+  install -m 0644 "$PORTABLE/FFmpeg-NOTICE.txt" "$APPDIR/usr/share/doc/tailassist/"
+fi
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
