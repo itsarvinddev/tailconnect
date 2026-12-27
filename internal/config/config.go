@@ -352,7 +352,7 @@ func hasDatabase(dir string) bool {
 }
 
 func (c *Config) AdoptDataDir() error {
-	if DataDirOverride() != "" {
+	if DataDirOverride() != "" || startedByUpdater() {
 		return nil
 	}
 	base, err := os.UserConfigDir()
@@ -379,6 +379,10 @@ func (c *Config) adoptDataDirIn(base string) error {
 	}
 	c.DataDir = current
 	return nil
+}
+
+func startedByUpdater() bool {
+	return os.Getenv("TAILASSIST_UPDATE_READY_PATH") != ""
 }
 
 func isDir(path string) bool {

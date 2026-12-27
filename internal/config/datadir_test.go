@@ -164,3 +164,25 @@ func writeFile(t *testing.T, path, body string) {
 		t.Fatal(err)
 	}
 }
+
+func TestAdoptDataDirWaitsUntilAnUpdateIsConfirmed(t *testing.T) {
+	t.Setenv("TAILASSIST_DATA_DIR", "")
+	t.Setenv("TAILASSIST_UPDATE_READY_PATH", "")
+	if startedByUpdater() {
+		t.Fatal("a normal start was treated as an update start")
+	}
+	t.Setenv("TAILASSIST_UPDATE_READY_PATH", filepath.Join(t.TempDir(), "ready"))
+	if !startedByUpdater() {
+		t.Fatal("a start made by the updater was not recognised")
+	}
+	base := t.TempDir()
+	legacy := filepath.Join(base, "tailassist")
+	mkdir(t, legacy)
+	cfg := Config{DataDir: legacy, Addr: unusedAddr(t)}
+	if err := cfg.AdoptDataDir(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DataDir != legacy {
+		t.Fatalf("the settings folder changed to %q before the update was confirmed", cfg.DataDir)
+	}
+}
