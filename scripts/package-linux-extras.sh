@@ -92,6 +92,8 @@ write_format_marker() {
   touch -r "$PORTABLE/tailassist-desktop" "$STAGE/package-format"
 }
 write_format_marker rpm
+# Arch Linux's pacman -Qkk reports a modified link when nfpm stamps it with a build time that has a fraction of a second.
+LINK_TIME="$(date -u -r "$PORTABLE/tailassist-desktop" +%Y-%m-%dT%H:%M:%SZ)"
 cat > "$STAGE/rpm-postinst.sh" <<'EOF'
 #!/bin/sh
 if command -v modprobe >/dev/null 2>&1; then
@@ -125,6 +127,13 @@ fi
 exit 0
 EOF
 chmod 0755 "$STAGE/rpm-postrm.sh"
+
+cat > "$STAGE/rpm-posttrans.sh" <<'EOF'
+#!/bin/sh
+rmdir /usr/lib/tailassist /usr/share/licenses/tailassist /usr/share/doc/tailassist 2>/dev/null || true
+exit 0
+EOF
+chmod 0755 "$STAGE/rpm-posttrans.sh"
 
 cat > "$STAGE/nfpm.yaml" <<EOF
 name: tailconnect
@@ -167,6 +176,9 @@ provides:
 scripts:
   postinstall: ${STAGE}/rpm-postinst.sh
   postremove: ${STAGE}/rpm-postrm.sh
+rpm:
+  scripts:
+    posttrans: ${STAGE}/rpm-posttrans.sh
 contents:
 $(content "$PORTABLE/tailassist-desktop" /usr/bin/tailconnect-desktop 0755)
 $(content "$PORTABLE/tailassist-agent" /usr/bin/tailconnect-agent 0755)
@@ -174,6 +186,8 @@ $(content "$PORTABLE/tailassist-updater" /usr/bin/tailconnect-updater 0755)
   - src: tailconnect-desktop
     dst: /usr/bin/tailconnect
     type: symlink
+    file_info:
+      mtime: ${LINK_TIME}
 ${CAPTURE_CONTENT}
 $(content "$PORTABLE/share/tailconnect.desktop" /usr/share/applications/tailconnect.desktop 0644)
 $(content "$PORTABLE/share/tailconnect.svg" /usr/share/icons/hicolor/scalable/apps/tailconnect.svg 0644)
@@ -184,6 +198,8 @@ $(content "$PORTABLE/share/tailconnect-agent.service" /usr/lib/systemd/user/tail
   - src: tailconnect-agent.service
     dst: /usr/lib/systemd/user/tailassist-agent.service
     type: symlink
+    file_info:
+      mtime: ${LINK_TIME}
 $(content "$STAGE/package-format" /usr/lib/tailconnect/package-format 0644)
 $(content "$PORTABLE/LICENSE" /usr/share/licenses/tailconnect/LICENSE 0644 license)
 $(content "$PORTABLE/noVNC-NOTICE.txt" /usr/share/doc/tailconnect/noVNC-NOTICE.txt 0644 doc)
@@ -205,6 +221,7 @@ awk -v version="$PACMAN_VERSION" '
   /^version_schema:/ { print "version_schema: none"; next }
   /^recommends:$/ { skip = 1; next }
   skip && /^  - / { next }
+  /^    type: (doc|license)$/ { next }
   { skip = 0; print }
 ' "$STAGE/nfpm.yaml" > "$STAGE/nfpm-arch.yaml"
 cat >> "$STAGE/nfpm-arch.yaml" <<EOF

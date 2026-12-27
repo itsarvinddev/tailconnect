@@ -40,6 +40,10 @@ func envBoolTrue(name string) bool {
 	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
+func asksForVersion(args []string) bool {
+	return len(args) == 1 && args[0] == "version"
+}
+
 func runDesktopShell(args []string, opts desktopShellOptions) error {
 	if handled, err := runWindowChild(args); handled {
 		return err
@@ -52,6 +56,10 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 		connCtx, connStop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer connStop()
 		return tailcatp2p.RunConnectCLI(connCtx, filteredArgs[1:], os.Stdout, os.Stderr, openBrowserAsync)
+	}
+	if asksForVersion(filteredArgs) {
+		fmt.Println(appVersion)
+		return nil
 	}
 
 	cfg, err := config.LoadFromEnv()

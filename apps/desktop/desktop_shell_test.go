@@ -67,3 +67,14 @@ func TestOnlyTheAppWindowBrowserIsClosed(t *testing.T) {
 		t.Fatal("a browser without a dedicated profile must never be closed")
 	}
 }
+
+func TestVersionWordPrintsTheVersionInsteadOfStartingTheApp(t *testing.T) {
+	if !asksForVersion([]string{"version"}) {
+		t.Fatal("the version word was not recognised")
+	}
+	for _, args := range [][]string{nil, {"--headless"}, {"version", "--headless"}, {"--hostname", "version"}} {
+		if asksForVersion(args) {
+			t.Fatalf("%v was treated as a version request", args)
+		}
+	}
+}
