@@ -32,7 +32,7 @@ func TestDesktopDataDirsFollowTheXDGVariables(t *testing.T) {
 	}
 
 	got = desktopDataDirs(func(string) string { return "" }, func() (string, error) { return "/home/u", nil })
-	if want := []string{"/home/u/.local/share", "/usr/local/share", "/usr/share"}; !reflect.DeepEqual(got, want) {
+	if want := []string{filepath.Join("/home/u", ".local", "share"), "/usr/local/share", "/usr/share"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("defaults: got %v, want %v", got, want)
 	}
 
