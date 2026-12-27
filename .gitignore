@@ -72,3 +72,5 @@ __pycache__/
 # Local AI agent skills
 /.agents/
 /skills-lock.json
+
+/*.exe
