@@ -158,7 +158,7 @@ Version: ${DEB_VERSION}
 Section: net
 Priority: optional
 Architecture: ${ARCH}
-Maintainer: Yuktiv <maintainers@tailassist.dev>
+Maintainer: Yuktiv <maintainers@tailconnect.com>
 Replaces: tailassist
 Conflicts: tailassist
 Provides: tailassist

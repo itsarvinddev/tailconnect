@@ -143,7 +143,7 @@ version: ${VERSION}
 version_schema: semver
 release: "1"
 section: net
-maintainer: Yuktiv <maintainers@tailassist.dev>
+maintainer: Yuktiv <maintainers@tailconnect.com>
 vendor: Yuktiv
 homepage: https://tailconnect.com
 license: GPL-3.0-only
@@ -249,7 +249,7 @@ recommends:
   - "xclip: clipboard sync on X11"
   - "xdg-utils: opens links in the default browser"
 archlinux:
-  packager: Yuktiv <maintainers@tailassist.dev>
+  packager: Yuktiv <maintainers@tailconnect.com>
   scripts:
     postupgrade: ${STAGE}/rpm-postinst.sh
 EOF
