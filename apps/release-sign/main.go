@@ -65,7 +65,7 @@ func packageNames(version string, linuxOnly bool) []string {
 	prefix := "tailconnect_" + version + "_"
 	var names []string
 	for _, arch := range []string{"amd64", "arm64"} {
-		for _, suffix := range []string{".deb", ".rpm", ".AppImage", ".tar.gz"} {
+		for _, suffix := range []string{".deb", ".rpm", ".AppImage", ".pkg.tar.zst", ".tar.gz"} {
 			names = append(names, prefix+"linux_"+arch+suffix)
 		}
 		if !linuxOnly {

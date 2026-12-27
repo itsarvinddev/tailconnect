@@ -340,6 +340,7 @@ const (
 	LinuxPackageDeb      = "deb"
 	LinuxPackageRPM      = "rpm"
 	LinuxPackageAppImage = "AppImage"
+	LinuxPackagePacman   = "pacman"
 	LinuxPackageMarker   = "/usr/lib/tailassist/package-format"
 )
 
@@ -350,8 +351,11 @@ func DetectLinuxPackage(executable, appImage, appDir string, readFile func(strin
 	if path.Dir(executable) != "/usr/bin" {
 		return ""
 	}
-	if marker, err := readFile(LinuxPackageMarker); err == nil && strings.TrimSpace(string(marker)) == LinuxPackageRPM {
-		return LinuxPackageRPM
+	if marker, err := readFile(LinuxPackageMarker); err == nil {
+		switch format := strings.TrimSpace(string(marker)); format {
+		case LinuxPackageRPM, LinuxPackagePacman:
+			return format
+		}
 	}
 	return LinuxPackageDeb
 }
@@ -369,6 +373,8 @@ func SelectPackageArtifact(artifacts map[string]ArtifactInfo, goos, goarch, linu
 			suffixes = []string{".rpm", ".tar.gz"}
 		case LinuxPackageAppImage:
 			suffixes = []string{".AppImage", ".tar.gz"}
+		case LinuxPackagePacman:
+			suffixes = []string{".pkg.tar.zst", ".tar.gz"}
 		default:
 			suffixes = []string{".deb", ".tar.gz"}
 		}

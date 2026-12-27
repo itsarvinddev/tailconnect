@@ -21,6 +21,8 @@ For remote access between two of your computers, install the app on both. Choose
 | Debian or Ubuntu on 64-bit Arm | `linux_arm64.deb` | `linux_arm64.AppImage` or `linux_arm64.tar.gz` |
 | Fedora, RHEL or openSUSE on Intel or AMD | `linux_amd64.rpm` | `linux_amd64.AppImage` or `linux_amd64.tar.gz` |
 | Fedora, RHEL or openSUSE on 64-bit Arm | `linux_arm64.rpm` | `linux_arm64.AppImage` or `linux_arm64.tar.gz` |
+| Arch, Omarchy, Manjaro or EndeavourOS on Intel or AMD | `linux_amd64.pkg.tar.zst` | `linux_amd64.AppImage` or `linux_amd64.tar.gz` |
+| Arch Linux ARM | `linux_arm64.pkg.tar.zst` | `linux_arm64.AppImage` or `linux_arm64.tar.gz` |
 
 To check which Mac you have, open the Apple menu and choose **About This Mac**. **Chip** means Apple silicon; **Processor** means Intel. The `darwin_*.app.tar.gz` files are used by in-app updates.
 
@@ -46,6 +48,14 @@ For the portable ZIP, extract the whole folder and run `tailassist-desktop.exe`.
 ## Linux
 
 Open the DEB or RPM in your package manager and install the recommended media packages. Launch **TailConnect** from the applications menu in your graphical session.
+
+On Arch, Omarchy, Manjaro and EndeavourOS, install the pacman package from a terminal in the folder where you saved it:
+
+```bash
+sudo pacman -U tailconnect_*_linux_amd64.pkg.tar.zst
+```
+
+pacman lists the optional media packages after the install. Add the ones for the features you use, then launch **TailConnect** from your application launcher.
 
 For the AppImage, make it executable with `chmod +x` and run it. It needs FUSE, which most desktop distributions include. Run it with `agent` as the first argument to start the headless agent instead. An AppImage cannot install itself in place, so download the new AppImage when an update is available.
 

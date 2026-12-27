@@ -30,7 +30,7 @@ The packaging scripts accept a version, architecture and optional output directo
 | Target | Architectures accepted by the script | Output |
 | --- | --- | --- |
 | `scripts/package-linux.sh` | `amd64`, `arm64` | Portable tarball and optional Debian package |
-| `scripts/package-linux-extras.sh` | `amd64`, `arm64` | RPM (nfpm) and AppImage, built from the portable tarball; needs Go, `curl` and `mksquashfs` |
+| `scripts/package-linux-extras.sh` | `amd64`, `arm64` | RPM and pacman packages (nfpm) and AppImage, built from the portable tarball; needs Go, `curl` and `mksquashfs` |
 | `scripts/package-windows.sh` | `amd64`, `arm64` | Portable ZIP and an installer when NSIS provides `makensis` |
 | `scripts/package-macos.sh` | `arm64`, `amd64`, `universal` | App update archive, plus a disk image and ZIP on macOS |
 

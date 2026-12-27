@@ -74,7 +74,7 @@ test('every desktop build links its GitHub release installer and other formats',
   expect(html).not.toContain('.asc"');
   expect(html).toContain(`href="${releases}/tag/v0.2.21-beta.5"`);
   expect(html).toContain('GitHub releases page');
-  expect(html.match(/aria-label="Download TailConnect for /g)).toHaveLength(7);
+  expect(html.match(/aria-label="Download TailConnect for /g)).toHaveLength(8);
   const prefix = `${releases}/download/v0.2.21-beta.5/tailconnect_v0.2.21-beta.5_`.replaceAll(
     '.',
     '\\.',
@@ -92,6 +92,7 @@ test('every desktop build links its GitHub release installer and other formats',
         `windows_${arch}.zip`,
         `linux_${arch}.deb`,
         `linux_${arch}.rpm`,
+        `linux_${arch}.pkg.tar.zst`,
         `linux_${arch}.AppImage`,
         `linux_${arch}.tar.gz`,
       ])
@@ -127,6 +128,7 @@ test('the main download button picks the visitor system, processor and Linux pac
   expect(pick(userAgents.ubuntu)?.suffix).toBe('linux_amd64.deb');
   expect(pick(userAgents.ubuntu)?.alternatives.map(({ suffix }) => suffix)).toEqual([
     'linux_amd64.rpm',
+    'linux_amd64.pkg.tar.zst',
     'linux_amd64.AppImage',
   ]);
   expect(pick(userAgents.fedoraArm)?.suffix).toBe('linux_arm64.rpm');

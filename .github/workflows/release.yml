@@ -91,7 +91,7 @@ jobs:
           bun run build:web
           go test -count=1 -race ./...
 
-      - name: Package Linux (.deb/.rpm/.AppImage/.tar.gz) and Windows (.zip + Setup.exe with native DXGI helper + bundled ffmpeg.exe)
+      - name: Package Linux (.deb/.rpm/.pkg.tar.zst/.AppImage/.tar.gz) and Windows (.zip + Setup.exe with native DXGI helper + bundled ffmpeg.exe)
         env:
           TAG: ${{ needs.resolve-tag.outputs.tag }}
           BUNDLE_FFMPEG: "1"
@@ -233,7 +233,7 @@ jobs:
           cp downloaded/macos-amd64-artifacts/* release-artifacts/
           TAG="${{ needs.resolve-tag.outputs.tag }}"
           for arch in amd64 arm64; do
-            for name in "linux_${arch}.deb" "linux_${arch}.rpm" "linux_${arch}.AppImage" "linux_${arch}.tar.gz" \
+            for name in "linux_${arch}.deb" "linux_${arch}.rpm" "linux_${arch}.pkg.tar.zst" "linux_${arch}.AppImage" "linux_${arch}.tar.gz" \
               "windows_${arch}-setup.exe" "windows_${arch}.zip" "darwin_${arch}.dmg" "darwin_${arch}.zip" "darwin_${arch}.app.tar.gz"; do
               test -s "release-artifacts/tailconnect_${TAG}_${name}" || { echo "Missing tailconnect_${TAG}_${name}" >&2; exit 1; }
             done

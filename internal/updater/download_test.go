@@ -185,6 +185,7 @@ func TestLinuxUpdateOffersTheInstalledPackageFormat(t *testing.T) {
 	}{
 		{"/usr/bin/tailassist-desktop", "", "", "", LinuxPackageDeb},
 		{"/usr/bin/tailassist-desktop", "", "", "rpm\n", LinuxPackageRPM},
+		{"/usr/bin/tailassist-desktop", "", "", "pacman\n", LinuxPackagePacman},
 		{"/tmp/.mount_TailCoX/usr/bin/tailassist-desktop", "/home/u/TailConnect.AppImage", "/tmp/.mount_TailCoX", "", LinuxPackageAppImage},
 		{"/home/u/tailconnect/tailassist-desktop", "/home/u/Other.AppImage", "/tmp/.mount_Other", "", ""},
 		{"/home/u/tailconnect/tailassist-desktop", "", "", "rpm", ""},
@@ -199,10 +200,10 @@ func TestLinuxUpdateOffersTheInstalledPackageFormat(t *testing.T) {
 	}
 
 	artifacts := map[string]ArtifactInfo{}
-	for _, suffix := range []string{".deb", ".rpm", ".AppImage", ".tar.gz"} {
+	for _, suffix := range []string{".deb", ".rpm", ".AppImage", ".pkg.tar.zst", ".tar.gz"} {
 		artifacts["tailconnect_v2_linux_arm64"+suffix] = ArtifactInfo{SHA256: suffix}
 	}
-	for pkg, want := range map[string]string{"": ".deb", LinuxPackageDeb: ".deb", LinuxPackageRPM: ".rpm", LinuxPackageAppImage: ".AppImage"} {
+	for pkg, want := range map[string]string{"": ".deb", LinuxPackageDeb: ".deb", LinuxPackageRPM: ".rpm", LinuxPackageAppImage: ".AppImage", LinuxPackagePacman: ".pkg.tar.zst"} {
 		if _, got := SelectPackageArtifact(artifacts, "linux", "arm64", pkg); got != want {
 			t.Fatalf("package %q selected %q, want %q", pkg, got, want)
 		}

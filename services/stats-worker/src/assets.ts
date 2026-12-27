@@ -3,10 +3,10 @@ import type { DownloadFormat } from './types';
 export const UPDATE_MANIFEST_ASSET = 'update-manifest.json';
 
 export const INSTALLER_SUFFIX_RE =
-  /^(darwin|windows|linux)_(amd64|arm64|universal)(-setup\.exe|\.dmg|\.zip|\.app\.tar\.gz|\.deb|\.rpm|\.AppImage|\.tar\.gz)$/;
+  /^(darwin|windows|linux)_(amd64|arm64|universal)(-setup\.exe|\.dmg|\.zip|\.app\.tar\.gz|\.deb|\.rpm|\.pkg\.tar\.zst|\.AppImage|\.tar\.gz)$/;
 
 const ASSET_RE =
-  /^(?:tailconnect|tailassist)_[^_]+_((?:darwin|windows|linux)_(?:amd64|arm64|universal)(?:-setup\.exe|\.dmg|\.zip|\.app\.tar\.gz|\.deb|\.rpm|\.AppImage|\.tar\.gz))$/;
+  /^(?:tailconnect|tailassist)_[^_]+_((?:darwin|windows|linux)_(?:amd64|arm64|universal)(?:-setup\.exe|\.dmg|\.zip|\.app\.tar\.gz|\.deb|\.rpm|\.pkg\.tar\.zst|\.AppImage|\.tar\.gz))$/;
 
 const FORMATS: Record<string, DownloadFormat> = {
   '-setup.exe': 'setup_exe',
@@ -15,6 +15,7 @@ const FORMATS: Record<string, DownloadFormat> = {
   '.app.tar.gz': 'app_tar_gz',
   '.deb': 'deb',
   '.rpm': 'rpm',
+  '.pkg.tar.zst': 'pacman',
   '.AppImage': 'appimage',
   '.tar.gz': 'tar_gz',
 };

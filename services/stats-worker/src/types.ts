@@ -66,7 +66,7 @@ export interface ReleaseAssetCount {
 }
 
 export type DownloadFormat =
-  'dmg' | 'zip' | 'app_tar_gz' | 'setup_exe' | 'deb' | 'rpm' | 'appimage' | 'tar_gz';
+  'dmg' | 'zip' | 'app_tar_gz' | 'setup_exe' | 'deb' | 'rpm' | 'pacman' | 'appimage' | 'tar_gz';
 
 export interface GitHubSnapshot {
   repo: string;

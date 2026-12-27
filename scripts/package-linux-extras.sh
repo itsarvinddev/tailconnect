@@ -178,6 +178,47 @@ EOF
 "$NFPM" package --config "$STAGE/nfpm.yaml" --packager rpm --target "${OUT_DIR}/${BASE}.rpm" >/dev/null
 echo "==> Wrote ${OUT_DIR}/${BASE}.rpm"
 
+# pacman shows optional dependencies as "name: reason", and Arch names the
+# packages differently from Fedora, so the rpm recommendations cannot be reused.
+printf 'pacman\n' > "$STAGE/package-format"
+# pacman orders 0.2.22beta.1 before 0.2.22, and its versions cannot hold a hyphen.
+PACMAN_VERSION="${VERSION#v}"
+PACMAN_VERSION="${PACMAN_VERSION/-/}"
+PACMAN_VERSION="${PACMAN_VERSION//-/_}"
+awk -v version="$PACMAN_VERSION" '
+  /^version:/ { print "version: " version; next }
+  /^version_schema:/ { print "version_schema: none"; next }
+  /^recommends:$/ { skip = 1; next }
+  skip && /^  - / { next }
+  { skip = 0; print }
+' "$STAGE/nfpm.yaml" > "$STAGE/nfpm-arch.yaml"
+cat >> "$STAGE/nfpm-arch.yaml" <<EOF
+recommends:
+  - "chromium: opens TailConnect in its own window"
+  - "pipewire: screen and audio capture on Wayland"
+  - "wireplumber: screen and audio capture on Wayland"
+  - "xdg-desktop-portal: asks which screen to share on Wayland"
+  - "gstreamer: screen capture"
+  - "gst-plugin-pipewire: screen capture on Wayland"
+  - "gst-plugins-base: screen capture"
+  - "gst-plugins-good: screen capture"
+  - "gst-plugins-bad: H.264 screen video"
+  - "gst-libav: H.264 screen video"
+  - "python-gobject: screen sharing on Wayland"
+  - "ffmpeg: screen capture on X11 and video encoding"
+  - "libpulse: system audio sharing"
+  - "wl-clipboard: clipboard sync on Wayland"
+  - "xclip: clipboard sync on X11"
+  - "xdg-utils: opens links in the default browser"
+archlinux:
+  packager: Yuktiv <maintainers@tailassist.dev>
+  scripts:
+    postupgrade: ${STAGE}/rpm-postinst.sh
+EOF
+ARCH_PKG="${OUT_DIR}/${BASE}.pkg.tar.zst"
+"$NFPM" package --config "$STAGE/nfpm-arch.yaml" --packager archlinux --target "$ARCH_PKG" >/dev/null
+echo "==> Wrote ${ARCH_PKG}"
+
 if ! command -v mksquashfs >/dev/null 2>&1; then
   echo "ERROR: AppImage packaging requires mksquashfs (squashfs-tools)" >&2
   exit 1

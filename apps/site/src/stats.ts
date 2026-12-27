@@ -34,6 +34,7 @@ const formatNames: Record<string, string> = {
   setup_exe: 'Windows installer',
   deb: 'DEB',
   rpm: 'RPM',
+  pacman: 'pacman',
   appimage: 'AppImage',
   tar_gz: 'tar.gz',
 };

@@ -256,7 +256,7 @@ AI assistants can start from the [documentation index](https://tailconnect.com/l
 | ------------------------------------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------ |
 | macOS 13 or later, Apple silicon and Intel | Separate DMG and ZIP for each processor, plus app update archives | Screen Recording and Accessibility permissions                     |
 | Windows, AMD64 and ARM64                   | Per-user setup EXE or portable ZIP                                | WebView2 availability and capture support                          |
-| Linux, AMD64 and ARM64                     | DEB, RPM, AppImage or a portable tarball                          | Wayland or X11 session, plus VA-API and PipeWire runtime libraries |
+| Linux, AMD64 and ARM64                     | DEB, RPM, pacman package, AppImage or a portable tarball          | Wayland or X11 session, plus VA-API and PipeWire runtime libraries |
 
 Keep portable builds together. The packaged command-line agent (`slim_agent`) hands startup to its sibling desktop executable. Check **Settings → Updates** for the installed version. See [building packages](https://tailconnect.com/docs/developers/packaging) and [desktop manifests](apps/desktop/build/README.md).
 

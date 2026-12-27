@@ -196,6 +196,7 @@ const EMPTY_FORMATS: Record<DownloadFormat, number> = {
   setup_exe: 0,
   deb: 0,
   rpm: 0,
+  pacman: 0,
   appimage: 0,
   tar_gz: 0,
 };

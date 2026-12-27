@@ -5,7 +5,7 @@ export const versionPattern = /^v?\d+\.\d+\.\d+(?:-[\w.-]+)?$/;
 
 export type Os = 'macos' | 'windows' | 'linux';
 export type Arch = 'arm64' | 'amd64';
-export type LinuxFormat = 'deb' | 'rpm' | 'AppImage';
+export type LinuxFormat = 'deb' | 'rpm' | 'pkg.tar.zst' | 'AppImage';
 
 export interface Installer {
   suffix: string;
@@ -55,11 +55,13 @@ export const platforms: readonly Platform[] = [
     installers: [
       { suffix: 'linux_amd64.deb', label: 'Ubuntu, Debian', format: 'DEB' },
       { suffix: 'linux_amd64.rpm', label: 'Fedora, openSUSE', format: 'RPM' },
+      { suffix: 'linux_amd64.pkg.tar.zst', label: 'Arch, Omarchy, Manjaro', format: 'pacman' },
       { suffix: 'linux_amd64.AppImage', label: 'Other distributions', format: 'AppImage' },
     ],
     others: [
       ['linux_arm64.deb', 'Arm DEB'],
       ['linux_arm64.rpm', 'Arm RPM'],
+      ['linux_arm64.pkg.tar.zst', 'Arm pacman package'],
       ['linux_arm64.AppImage', 'Arm AppImage'],
       ['linux_amd64.tar.gz', 'x64 tar.gz'],
       ['linux_arm64.tar.gz', 'Arm tar.gz'],
@@ -183,17 +185,23 @@ export function recommend(visitor: Visitor): Recommendation | null {
   if (os === 'linux') {
     const format = visitor.linux ?? 'deb';
     const cpu = arch === 'arm64' ? 'Arm' : 'x64';
-    const names: Record<LinuxFormat, string> = { deb: 'DEB', rpm: 'RPM', AppImage: 'AppImage' };
+    const names: Record<LinuxFormat, string> = {
+      deb: 'DEB',
+      rpm: 'RPM',
+      'pkg.tar.zst': 'pacman package',
+      AppImage: 'AppImage',
+    };
     const prompts: Record<LinuxFormat, string> = {
       deb: 'Ubuntu or Debian?',
       rpm: 'Fedora or openSUSE?',
+      'pkg.tar.zst': 'Arch or Omarchy?',
       AppImage: 'Another distribution?',
     };
     return {
       platform: 'Linux',
       suffix: `linux_${arch}.${format}`,
       build: `${names[format]} · ${cpu}`,
-      alternatives: (['deb', 'rpm', 'AppImage'] as const)
+      alternatives: (['deb', 'rpm', 'pkg.tar.zst', 'AppImage'] as const)
         .filter((other) => other !== format)
         .map((other) => ({
           prompt: prompts[other],

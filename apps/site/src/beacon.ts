@@ -9,7 +9,7 @@ export type BeaconPayload =
 const pathPattern = /^\/[a-z0-9/-]{0,63}$/;
 const hostPattern = /^[a-z0-9.-]{1,100}$/;
 const assetPattern =
-  /^(darwin|windows|linux)_(amd64|arm64|universal)(-setup\.exe|\.dmg|\.zip|\.app\.tar\.gz|\.deb|\.rpm|\.AppImage|\.tar\.gz)$/;
+  /^(darwin|windows|linux)_(amd64|arm64|universal)(-setup\.exe|\.dmg|\.zip|\.app\.tar\.gz|\.deb|\.rpm|\.pkg\.tar\.zst|\.AppImage|\.tar\.gz)$/;
 
 export function normalizePath(raw: string): string | null {
   let path = raw.split(/[?#]/, 1)[0]?.toLowerCase() ?? '';
