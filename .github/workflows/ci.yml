@@ -280,6 +280,17 @@ jobs:
           done
           dist/mac-native/tailassist-unlock-service.arm64 --self-test
           dist/mac-native/tailassist-unlock-client.arm64 --self-test
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Run Live Headless Chrome <-> macOS Daemon WebRTC/Clipboard/Transfer/Security E2E
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun run build:web
+          TS_BUILD_TAGS="$(tr -d '\r\n' < scripts/ts-build-tags.txt)"
+          go build -tags "embedui,${TS_BUILD_TAGS}" -o bin/tailassist-agent ./apps/agent
+          bun scripts/e2e-live-session.mjs
 
   cross-build:
     name: Cross-Platform Build (${{ matrix.goos }}/${{ matrix.goarch }})
