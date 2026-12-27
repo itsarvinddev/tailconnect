@@ -115,7 +115,7 @@ func winString(s string) *uint16 {
 // Win32 ReleaseMutex requires the OS thread that acquired the mutex.
 func windowLock(name string, timeout uint32) (func(), bool) {
 	runtime.LockOSThread()
-	lock, err := windows.CreateMutex(nil, false, winString(`Local\TailConnect.`+name))
+	lock, err := windows.CreateMutex(nil, false, winString(`Local\TailAssist.`+name))
 	if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		runtime.UnlockOSThread()
 		return nil, false
@@ -137,7 +137,7 @@ func runHostWindow(req windowRequest) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	h := &hostWindow{request: req, unlockDashboard: func() {}}
-	class := winString("TailConnect." + string(req.Kind))
+	class := winString("TailAssist." + string(req.Kind))
 	if req.Kind == dashboardWindow {
 		unlock, ok := windowLock("DashboardStartup", 5000)
 		if !ok {

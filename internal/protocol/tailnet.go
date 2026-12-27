@@ -43,7 +43,7 @@ type TailnetPeer struct {
 	Online           bool      `json:"online"`
 	Active           bool      `json:"active"`
 	IsCurrentMachine bool      `json:"is_current_machine,omitempty"`
-	IsTailConnect     bool      `json:"is_tailassist,omitempty"`
+	IsTailConnect    bool      `json:"is_tailassist,omitempty"`
 	CanRemoteControl bool      `json:"can_remote_control,omitempty"`
 	DirectAddr       string    `json:"direct_addr,omitempty"`
 	Relay            string    `json:"relay,omitempty"`

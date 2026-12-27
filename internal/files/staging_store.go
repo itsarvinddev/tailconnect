@@ -53,7 +53,9 @@ func (m *Manager) openStore(dir string) error {
 	if err != nil || !current.Mode().IsRegular() || !os.SameFile(lockInfo, current) {
 		return errors.New("staging lock changed")
 	}
-	adoptLegacyStagingArea(parent)
+	if err := adoptLegacyStagingArea(parent); err != nil {
+		return err
+	}
 	if err := parent.Mkdir(stagingArea, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
@@ -73,19 +75,49 @@ func (m *Manager) openStore(dir string) error {
 	return m.reclaimOrphans()
 }
 
-func adoptLegacyStagingArea(parent *os.Root) {
+func adoptLegacyStagingArea(parent *os.Root) error {
+	if info, err := parent.Lstat(legacyStagingLock); err == nil && info.Mode().IsRegular() {
+		held, err := parent.OpenFile(legacyStagingLock, os.O_RDWR, 0600)
+		if err != nil {
+			return err
+		}
+		defer held.Close()
+		if err := lockStaging(held); err != nil {
+			return err
+		}
+		defer parent.Remove(legacyStagingLock)
+	}
 	if _, err := parent.Lstat(stagingArea); !errors.Is(err, os.ErrNotExist) {
-		return
+		return nil
 	}
 	if info, err := parent.Lstat(legacyStagingArea); err != nil || !info.IsDir() {
-		return
+		return nil
 	}
-	if parent.Rename(legacyStagingArea, stagingArea) != nil {
-		return
+	_ = parent.Rename(legacyStagingArea, stagingArea)
+	return nil
+}
+
+func StoreInUse(dir string) bool {
+	parent, err := os.OpenRoot(dir)
+	if err != nil {
+		return false
 	}
-	if info, err := parent.Lstat(legacyStagingLock); err == nil && info.Mode().IsRegular() {
-		_ = parent.Remove(legacyStagingLock)
+	defer parent.Close()
+	for _, name := range []string{stagingLock, legacyStagingLock} {
+		if info, err := parent.Lstat(name); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		held, err := parent.OpenFile(name, os.O_RDWR, 0600)
+		if err != nil {
+			continue
+		}
+		busy := lockStaging(held) != nil
+		_ = held.Close()
+		if busy {
+			return true
+		}
 	}
+	return false
 }
 
 func (m *Manager) closeStore() error {

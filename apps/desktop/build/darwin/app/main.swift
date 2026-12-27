@@ -43,6 +43,10 @@ for (address, expected) in [("127.0.0.1:17543", "http://127.0.0.1:17543"), ("0.0
 for invalid in ["evil.example:7443", "127.0.0.1:0", "user@localhost:7443", "localhost:7443/unsafe"] {
     precondition(NativeRuntimeConfiguration(environment: ["TAILCONNECT_ADDR": invalid]).dashboardURL == defaults.dashboardURL)
 }
+precondition(adoptLegacyEnvironment([
+    "TAILASSIST_ADDR": "old", "TAILCONNECT_ADDR": "new",
+    "TAILASSIST_UPDATE_READY_PATH": "/x/ready", "PATH": "/usr/bin",
+]) == ["TAILCONNECT_ADDR": "new", "TAILCONNECT_UPDATE_READY_PATH": "/x/ready", "PATH": "/usr/bin"])
 precondition(HostPermission.allCases == [.screenRecording, .accessibility])
 precondition(HostPermission.screenRecording.settingsURL.absoluteString == "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
 precondition(HostPermission.accessibility.settingsURL.absoluteString == "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")

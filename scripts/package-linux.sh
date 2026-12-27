@@ -184,19 +184,28 @@ if [ "$1" = "configure" ]; then
   if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
   fi
-  for home in /home/*; do
-    [ -d "$home/.config/systemd/user" ] || continue
-    command -v runuser >/dev/null 2>&1 || break
-    owner="$(stat -c %U "$home" 2>/dev/null || true)"
-    if [ -z "$owner" ] || [ "$owner" = "UNKNOWN" ]; then
-      continue
-    fi
-    runuser -u "$owner" -- sh -c '
-      for old in "$1"/.config/systemd/user/*.wants/tailassist-agent.service; do
-        [ -L "$old" ] || continue
-        ln -sf /usr/lib/systemd/user/tailconnect-agent.service "${old%/*}/tailconnect-agent.service" && rm -f "$old"
-      done' sh "$home" 2>/dev/null || true
+  if command -v runuser >/dev/null 2>&1 && command -v getent >/dev/null 2>&1; then
+    getent passwd | while IFS=: read -r name _ uid _ _ home _; do
+      [ "$uid" -ge 1000 ] 2>/dev/null || continue
+      [ -d "$home/.config/systemd/user" ] || continue
+      runuser -u "$name" -- sh -c '
+        cd "$1/.config/systemd/user" 2>/dev/null || exit 0
+        for old in *.wants/tailassist-agent.service; do
+          [ -L "$old" ] || continue
+          ln -sf /usr/lib/systemd/user/tailconnect-agent.service "${old%/*}/tailconnect-agent.service" && rm -f "$old"
+        done
+        if [ -d tailassist-agent.service.d ] && [ ! -e tailconnect-agent.service.d ]; then
+          mv tailassist-agent.service.d tailconnect-agent.service.d
+        fi' sh "$home" </dev/null 2>/dev/null || true
+    done || true
+  fi
+  for old in /etc/systemd/user/*.wants/tailassist-agent.service; do
+    [ -L "$old" ] || continue
+    ln -sf /usr/lib/systemd/user/tailconnect-agent.service "${old%/*}/tailconnect-agent.service" && rm -f "$old" || true
   done
+  if [ -d /etc/systemd/user/tailassist-agent.service.d ] && [ ! -e /etc/systemd/user/tailconnect-agent.service.d ]; then
+    mv /etc/systemd/user/tailassist-agent.service.d /etc/systemd/user/tailconnect-agent.service.d || true
+  fi
 fi
 exit 0
 EOF

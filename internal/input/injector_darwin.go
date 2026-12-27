@@ -115,9 +115,11 @@ func (i *DarwinInjector) resolveHelperLocked() string {
 			return cand
 		}
 	}
-	if p, err := exec.LookPath("tailconnect-hid"); err == nil {
-		i.helperPath = p
-		return p
+	for _, name := range []string{"tailconnect-hid", "tailassist-hid"} {
+		if p, err := exec.LookPath(name); err == nil {
+			i.helperPath = p
+			return p
+		}
 	}
 	return ""
 }

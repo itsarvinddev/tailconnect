@@ -161,7 +161,7 @@ func (s *Server) handleTailnetPeers(w http.ResponseWriter, r *http.Request) {
 			Online:           p.Online,
 			Active:           p.Active,
 			IsCurrentMachine: isSelf[i],
-			IsTailConnect:     probe.isTailConnect,
+			IsTailConnect:    probe.isTailConnect,
 			CanRemoteControl: probe.canRemoteControl,
 			DirectAddr:       p.DirectAddr,
 			Relay:            p.Relay,

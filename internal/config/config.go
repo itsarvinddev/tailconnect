@@ -357,6 +357,9 @@ func (c *Config) AdoptDataDir() error {
 }
 
 func (c *Config) served() bool {
+	if files.StoreInUse(c.TransfersDir()) {
+		return true
+	}
 	conn, err := net.DialTimeout("tcp", c.Addr, 300*time.Millisecond)
 	if err != nil {
 		return false

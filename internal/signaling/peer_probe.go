@@ -26,7 +26,7 @@ type cachedPeerProbe struct {
 	confirmedAt      time.Time
 	failures         int
 	online           bool
-	isTailConnect     bool
+	isTailConnect    bool
 	machineName      string
 	canRemoteControl bool
 	lan              []protocol.LANInterface

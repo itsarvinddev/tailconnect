@@ -16,7 +16,8 @@
     <script>
       (() => {
         try {
-          const pref = localStorage.getItem('tailconnect.theme');
+          const pref =
+            localStorage.getItem('tailconnect.theme') ?? localStorage.getItem('tailassist.theme');
           const dark =
             pref === 'dark' ||
             (pref !== 'light' &&
@@ -32,7 +33,8 @@
             'paper-crane': ['#0A1425', '#F0EAD8'],
             ribbon: ['#090F1C', '#E4EBF7'],
           };
-          const stored = localStorage.getItem('tailconnect.palette');
+          const stored =
+            localStorage.getItem('tailconnect.palette') ?? localStorage.getItem('tailassist.palette');
           const palette = Object.hasOwn(palettes, stored) ? stored : 'pointer-t';
           document.documentElement.setAttribute('data-palette', palette);
           const meta = document.querySelector('meta[name="theme-color"]');

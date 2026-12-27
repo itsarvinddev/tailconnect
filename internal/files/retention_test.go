@@ -422,3 +422,50 @@ func TestStageStoreIgnoresALegacyStagingAreaThatIsALink(t *testing.T) {
 		t.Fatalf("the linked legacy area was touched: %v", err)
 	}
 }
+
+func TestStageStoreRefusesAStagingAreaAnOlderCopyStillHolds(t *testing.T) {
+	base := t.TempDir()
+	if err := os.Mkdir(filepath.Join(base, legacyStagingArea), 0700); err != nil {
+		t.Fatal(err)
+	}
+	live := filepath.Join(base, legacyStagingArea, "live.stage")
+	if err := os.WriteFile(live, []byte("in progress"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	older, err := os.OpenFile(filepath.Join(base, legacyStagingLock), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer older.Close()
+	if err := lockStaging(older); err != nil {
+		t.Fatal(err)
+	}
+	if !StoreInUse(base) {
+		t.Fatal("a held staging lock was not reported as in use")
+	}
+	if m, err := NewManager(base, 1<<20); !errors.Is(err, ErrStagingBusy) {
+		if m != nil {
+			_ = m.Close()
+		}
+		t.Fatalf("NewManager beside an older running copy = %v, want ErrStagingBusy", err)
+	}
+	if raw, err := os.ReadFile(live); err != nil || string(raw) != "in progress" {
+		t.Fatalf("the older copy's transfer was touched: %q, %v", raw, err)
+	}
+	if _, err := os.Lstat(filepath.Join(base, legacyStagingLock)); err != nil {
+		t.Fatalf("the older copy's lock was removed: %v", err)
+	}
+}
+
+func TestStoreInUseIsFalseForAnIdleFolder(t *testing.T) {
+	base := t.TempDir()
+	if StoreInUse(base) || StoreInUse(filepath.Join(base, "missing")) {
+		t.Fatal("an idle folder was reported as in use")
+	}
+	if err := os.WriteFile(filepath.Join(base, legacyStagingLock), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if StoreInUse(base) {
+		t.Fatal("an unheld lock file was reported as in use")
+	}
+}

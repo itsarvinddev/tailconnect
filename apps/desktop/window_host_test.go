@@ -191,9 +191,9 @@ func TestParseWindowCommand(t *testing.T) {
 		`{"tailconnectWindow":"focus"}`:       windowCommandFocus,
 		`{"tailconnectWindow":"yield"}`:       windowCommandYield,
 		`{"tailconnectWindow":"close"}`:       windowCommandNone,
-		`{"theme":"dark","color":"#000"}`:    windowCommandNone,
+		`{"theme":"dark","color":"#000"}`:     windowCommandNone,
 		`"{\"tailconnectWindow\":\"focus\"}"`: windowCommandNone,
-		`not json`:                           windowCommandNone,
+		`not json`:                            windowCommandNone,
 		`{"tailconnectWindow":"focus","x":"` + strings.Repeat("a", 200) + `"}`: windowCommandNone,
 	} {
 		if got := parseWindowCommand(raw); got != want {

@@ -68,7 +68,7 @@ func resolveDesktopBinary() (string, error) {
 			}
 		}
 	}
-	for _, candidate := range []string{appname.Renamed(name), name} {
+	for _, candidate := range []string{appname.Renamed(name), appname.Original(name)} {
 		if found, err := exec.LookPath(candidate); err == nil {
 			return found, nil
 		}

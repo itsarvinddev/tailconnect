@@ -43,7 +43,7 @@ final class TailConnectAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let bundleID = Bundle.main.bundleIdentifier {
-            let env = ProcessInfo.processInfo.environment
+            let env = processEnvironment
             let isIsolatedInstance =
                 !(env["TAILCONNECT_DATA_DIR"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                 !(env["TAILCONNECT_ADDR"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -103,7 +103,7 @@ final class TailConnectAppDelegate: NSObject, NSApplicationDelegate, NSWindowDel
     private var handoffTimer: Timer?
 
     private func scheduleLaunchServicesHandoffIfNeeded() {
-        let env = ProcessInfo.processInfo.environment
+        let env = processEnvironment
         guard env[Self.launchServicesMarker] != "1", !runtime.isTestApp else { return }
         let readyPath = env["TAILCONNECT_UPDATE_READY_PATH"] ?? ""
         let isUpdateStart = !readyPath.isEmpty && (env["TAILCONNECT_UPDATE_READY_NONCE"] ?? "").count == 64

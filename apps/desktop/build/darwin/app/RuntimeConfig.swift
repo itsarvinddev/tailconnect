@@ -9,7 +9,7 @@ struct NativeRuntimeConfiguration {
     let bridgeDirectory: URL
     let logsDirectory: URL
 
-    init(environment: [String: String] = ProcessInfo.processInfo.environment,
+    init(environment: [String: String] = processEnvironment,
          bundleIdentifier: String? = Bundle.main.bundleIdentifier) {
         isTestApp = bundleIdentifier == Self.testBundleIdentifier
         var dashboard = URL(string: isTestApp ? "http://127.0.0.1:17445" : "http://127.0.0.1:7443")!
@@ -93,3 +93,18 @@ func writeAllFD(_ fd: Int32, _ data: Data) -> Bool {
         return true
     }
 }
+
+func adoptLegacyEnvironment(_ environment: [String: String]) -> [String: String] {
+    let legacyPrefix = "TAILASSIST_"
+    var adopted = environment
+    for (key, value) in environment where key.hasPrefix(legacyPrefix) {
+        let current = "TAILCONNECT_" + key.dropFirst(legacyPrefix.count)
+        if adopted[current] == nil {
+            adopted[current] = value
+        }
+        adopted.removeValue(forKey: key)
+    }
+    return adopted
+}
+
+let processEnvironment = adoptLegacyEnvironment(ProcessInfo.processInfo.environment)

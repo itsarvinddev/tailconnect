@@ -65,7 +65,7 @@ approved host process in the active console session. The event is audited as
 alone, changes a missing value or 0 to 1, and 2 to 3, and says so in its
 output and in the setup consent text. It records the previous value (or its
 absence) and its registry type in the protected
-`ProgramData\TailConnect\RemoteUnlock\sas-policy.json` before writing, always
+`ProgramData\TailAssist\RemoteUnlock\sas-policy.json` before writing, always
 as a new file. A record there counts only if its folder was already owned by
 SYSTEM or Administrators before setup ran, the file is too, and its fields are
 the ones setup writes; anything else is replaced, since any user can create
