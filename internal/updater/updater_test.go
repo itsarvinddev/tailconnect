@@ -54,8 +54,8 @@ func TestCheckerFetchesValidatesCachesAndSelectsArtifact(t *testing.T) {
 		ManifestPublicKey: srv.PublicKey, ManifestURL: srv.URL + "/releases/latest/download/update-manifest.json",
 		HTTPClient: srv.Client(),
 		CacheTTL:   time.Minute,
-		GOOS:       "linux",
-		GOARCH:     "amd64",
+		GOOS:       "linux", LinuxPackage: LinuxPackageDeb,
+		GOARCH: "amd64",
 	})
 
 	res := checker.Check(context.Background(), false)

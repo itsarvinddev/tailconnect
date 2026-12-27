@@ -31,8 +31,8 @@ func TestWatchAnnouncesEachNewVersionOnce(t *testing.T) {
 		ManifestURL:       srv.URL + "/releases/latest/download/update-manifest.json",
 		HTTPClient:        srv.Client(),
 		CacheTTL:          time.Nanosecond,
-		GOOS:              "linux",
-		GOARCH:            "amd64",
+		GOOS:              "linux", LinuxPackage: LinuxPackageDeb,
+		GOARCH: "amd64",
 	})
 
 	var mu sync.Mutex

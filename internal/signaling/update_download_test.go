@@ -33,7 +33,7 @@ func TestUpdateDownloadAuthenticatesAndVerifiesBeforeResponse(t *testing.T) {
 		_, _ = w.Write([]byte(packageData))
 	}))
 	defer upstream.Close()
-	s := &Server{updater: updater.NewChecker(updater.Config{CurrentVersion: "1.0.0", ManifestPublicKey: upstream.PublicKey, ManifestURL: upstream.URL + "/manifest.json", GOOS: "linux", GOARCH: "amd64"})}
+	s := &Server{updater: updater.NewChecker(updater.Config{CurrentVersion: "1.0.0", ManifestPublicKey: upstream.PublicKey, ManifestURL: upstream.URL + "/manifest.json", GOOS: "linux", GOARCH: "amd64", LinuxPackage: updater.LinuxPackageDeb})}
 	request := func(remote string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "/api/system/update/download", nil)
 		r.RemoteAddr = remote

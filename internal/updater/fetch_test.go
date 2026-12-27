@@ -56,7 +56,7 @@ func (f signedFeed) serve(w http.ResponseWriter, r *http.Request) {
 func feedChecker(feed signedFeed, url string, adjust func(*Config)) *Checker {
 	cfg := Config{
 		CurrentVersion: "1.0.0", ManifestPublicKey: feed.publicKey, ManifestURL: url,
-		GOOS: "linux", GOARCH: "amd64",
+		GOOS: "linux", LinuxPackage: LinuxPackageDeb, GOARCH: "amd64",
 		RetryDelays: []time.Duration{time.Millisecond, time.Millisecond},
 	}
 	if adjust != nil {

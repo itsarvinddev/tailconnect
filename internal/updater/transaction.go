@@ -48,6 +48,9 @@ func portableTargets(goos string) []string {
 			"tailassist.ico", "LICENSE", "README.md",
 		}
 	}
+	if goos == "linux" {
+		return []string{"tailassist-desktop", "tailassist-agent", "tailassist-updater", "tailassist-linux-capture", "install.sh"}
+	}
 	return []string{"tailassist-desktop", "tailassist-agent", "tailassist-updater"}
 }
 

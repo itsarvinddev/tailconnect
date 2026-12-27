@@ -58,7 +58,7 @@ func TestUnsignedOrChangedManifestStopsBeforePackageFetch(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			checker := NewChecker(Config{CurrentVersion: "1.0.0", GOOS: "linux", GOARCH: "amd64", ManifestURL: server.URL + "/feed.json?channel=test", ManifestPublicKey: tc.key})
+			checker := NewChecker(Config{CurrentVersion: "1.0.0", GOOS: "linux", LinuxPackage: LinuxPackageDeb, GOARCH: "amd64", ManifestURL: server.URL + "/feed.json?channel=test", ManifestPublicKey: tc.key})
 			ctx := context.Background()
 			result := checker.Check(ctx, true)
 			if !strings.Contains(result.Error, "signature") || result.ArtifactName != "" || result.UpdateAvailable || result.LatestVersion != "" {
@@ -82,7 +82,7 @@ func TestSignedLinuxRelease(t *testing.T) {
 	server := httptest.NewServer(http.FileServer(http.Dir(dir)))
 	defer server.Close()
 	for _, arch := range []string{"amd64", "arm64"} {
-		checker := NewChecker(Config{GOOS: "linux", GOARCH: arch, ManifestURL: server.URL + "/update-manifest.json"})
+		checker := NewChecker(Config{GOOS: "linux", LinuxPackage: LinuxPackageDeb, GOARCH: arch, ManifestURL: server.URL + "/update-manifest.json"})
 		result, err := checker.Download(context.Background(), io.Discard)
 		if err != nil || !strings.HasSuffix(result.ArtifactName, "_linux_"+arch+".deb") {
 			t.Fatalf("installer: %+v %v", result, err)

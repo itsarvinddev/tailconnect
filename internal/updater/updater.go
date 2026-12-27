@@ -341,7 +341,9 @@ const (
 	LinuxPackageRPM      = "rpm"
 	LinuxPackageAppImage = "AppImage"
 	LinuxPackagePacman   = "pacman"
+	LinuxPackagePortable = "portable"
 	LinuxPackageMarker   = "/usr/lib/tailassist/package-format"
+	dpkgStatusFile       = "/var/lib/dpkg/status"
 )
 
 func DetectLinuxPackage(executable, appImage, appDir string, readFile func(string) ([]byte, error)) string {
@@ -349,15 +351,19 @@ func DetectLinuxPackage(executable, appImage, appDir string, readFile func(strin
 		return LinuxPackageAppImage
 	}
 	if path.Dir(executable) != "/usr/bin" {
-		return ""
+		return LinuxPackagePortable
 	}
 	if marker, err := readFile(LinuxPackageMarker); err == nil {
 		switch format := strings.TrimSpace(string(marker)); format {
-		case LinuxPackageRPM, LinuxPackagePacman:
+		case LinuxPackageDeb, LinuxPackageRPM, LinuxPackagePacman:
 			return format
 		}
 	}
-	return LinuxPackageDeb
+	// Debian packages released before the format marker existed are recognised by dpkg's own database.
+	if _, err := readFile(dpkgStatusFile); err == nil {
+		return LinuxPackageDeb
+	}
+	return LinuxPackagePortable
 }
 
 func SelectArtifact(artifacts map[string]ArtifactInfo, goos, goarch string) (name, sha256 string) {
@@ -375,8 +381,10 @@ func SelectPackageArtifact(artifacts map[string]ArtifactInfo, goos, goarch, linu
 			suffixes = []string{".AppImage", ".tar.gz"}
 		case LinuxPackagePacman:
 			suffixes = []string{".pkg.tar.zst", ".tar.gz"}
-		default:
+		case LinuxPackageDeb:
 			suffixes = []string{".deb", ".tar.gz"}
+		default:
+			suffixes = []string{".tar.gz"}
 		}
 	case "darwin":
 		suffixes = []string{".dmg", ".app.tar.gz", ".tar.gz"}

@@ -37,7 +37,7 @@ func downloadTestChecker(t *testing.T, data []byte, digest string, maxBytes int6
 		_, _ = w.Write(data)
 	}))
 	t.Cleanup(server.Close)
-	return NewChecker(Config{CurrentVersion: "1.0.0", ManifestPublicKey: server.PublicKey, ManifestURL: server.URL + "/manifest.json", GOOS: "linux", GOARCH: "amd64", MaxArtifactBytes: maxBytes})
+	return NewChecker(Config{CurrentVersion: "1.0.0", ManifestPublicKey: server.PublicKey, ManifestURL: server.URL + "/manifest.json", GOOS: "linux", LinuxPackage: LinuxPackageDeb, GOARCH: "amd64", MaxArtifactBytes: maxBytes})
 }
 
 func TestVerifiedDownloadNeverReleasesCorruptOrOversizeBytes(t *testing.T) {
@@ -138,9 +138,9 @@ func TestManifestRejectsArtifactPathInjectionAndInvalidVersion(t *testing.T) {
 func TestUniversalArtifactFallbackAndDeterministicSelection(t *testing.T) {
 	artifacts := map[string]ArtifactInfo{
 		"tailconnect_v2_darwin_universal.dmg": {SHA256: "universal"},
-		"tailassist_a_linux_amd64.deb":        {SHA256: "first"},
-		"tailassist_z_linux_amd64.deb":        {SHA256: "last"},
-		"tailconnect_v2_linux_amd64e.deb":     {SHA256: "wrong arch"},
+		"tailassist_a_linux_amd64.tar.gz":     {SHA256: "first"},
+		"tailassist_z_linux_amd64.tar.gz":     {SHA256: "last"},
+		"tailconnect_v2_linux_amd64e.tar.gz":  {SHA256: "wrong arch"},
 	}
 	for i := 0; i < 20; i++ {
 		if _, digest := SelectArtifact(artifacts, "linux", "amd64"); digest != "first" {
@@ -181,21 +181,28 @@ func TestLinuxUpdateOffersTheInstalledPackageFormat(t *testing.T) {
 		return nil, os.ErrNotExist
 	}
 	for _, tc := range []struct {
-		executable, appImage, appDir, marker, want string
+		executable, appImage, appDir, marker, dpkg, want string
 	}{
-		{"/usr/bin/tailassist-desktop", "", "", "", LinuxPackageDeb},
-		{"/usr/bin/tailassist-desktop", "", "", "rpm\n", LinuxPackageRPM},
-		{"/usr/bin/tailassist-desktop", "", "", "pacman\n", LinuxPackagePacman},
-		{"/tmp/.mount_TailCoX/usr/bin/tailassist-desktop", "/home/u/TailConnect.AppImage", "/tmp/.mount_TailCoX", "", LinuxPackageAppImage},
-		{"/home/u/tailconnect/tailassist-desktop", "/home/u/Other.AppImage", "/tmp/.mount_Other", "", ""},
-		{"/home/u/tailconnect/tailassist-desktop", "", "", "rpm", ""},
+		{"/usr/bin/tailassist-desktop", "", "", "deb\n", "", LinuxPackageDeb},
+		{"/usr/bin/tailassist-desktop", "", "", "", "Package: dpkg\n", LinuxPackageDeb},
+		{"/usr/bin/tailassist-desktop", "", "", "", "", LinuxPackagePortable},
+		{"/usr/bin/tailassist-desktop", "", "", "rpm\n", "", LinuxPackageRPM},
+		{"/usr/bin/tailassist-desktop", "", "", "pacman\n", "", LinuxPackagePacman},
+		{"/usr/bin/tailassist-desktop", "", "", "pacman\n", "Package: dpkg\n", LinuxPackagePacman},
+		{"/tmp/.mount_TailCoX/usr/bin/tailassist-desktop", "/home/u/TailConnect.AppImage", "/tmp/.mount_TailCoX", "", "", LinuxPackageAppImage},
+		{"/home/u/tailconnect/tailassist-desktop", "/home/u/Other.AppImage", "/tmp/.mount_Other", "", "", LinuxPackagePortable},
+		{"/home/u/tailconnect/tailassist-desktop", "", "", "rpm", "Package: dpkg\n", LinuxPackagePortable},
+		{"/home/u/.local/lib/tailconnect/tailassist-desktop", "", "", "", "Package: dpkg\n", LinuxPackagePortable},
 	} {
 		clear(markers)
 		if tc.marker != "" {
 			markers[LinuxPackageMarker] = tc.marker
 		}
+		if tc.dpkg != "" {
+			markers[dpkgStatusFile] = tc.dpkg
+		}
 		if got := DetectLinuxPackage(tc.executable, tc.appImage, tc.appDir, read); got != tc.want {
-			t.Fatalf("DetectLinuxPackage(%q) = %q, want %q", tc.executable, got, tc.want)
+			t.Fatalf("DetectLinuxPackage(%q, marker %q, dpkg %v) = %q, want %q", tc.executable, tc.marker, tc.dpkg != "", got, tc.want)
 		}
 	}
 
@@ -203,9 +210,22 @@ func TestLinuxUpdateOffersTheInstalledPackageFormat(t *testing.T) {
 	for _, suffix := range []string{".deb", ".rpm", ".AppImage", ".pkg.tar.zst", ".tar.gz"} {
 		artifacts["tailconnect_v2_linux_arm64"+suffix] = ArtifactInfo{SHA256: suffix}
 	}
-	for pkg, want := range map[string]string{"": ".deb", LinuxPackageDeb: ".deb", LinuxPackageRPM: ".rpm", LinuxPackageAppImage: ".AppImage", LinuxPackagePacman: ".pkg.tar.zst"} {
+	for pkg, want := range map[string]string{
+		"":                   ".tar.gz",
+		LinuxPackagePortable: ".tar.gz",
+		LinuxPackageDeb:      ".deb",
+		LinuxPackageRPM:      ".rpm",
+		LinuxPackageAppImage: ".AppImage",
+		LinuxPackagePacman:   ".pkg.tar.zst",
+	} {
 		if _, got := SelectPackageArtifact(artifacts, "linux", "arm64", pkg); got != want {
 			t.Fatalf("package %q selected %q, want %q", pkg, got, want)
+		}
+	}
+	for _, pkg := range []string{"", LinuxPackagePortable, LinuxPackageRPM, LinuxPackageAppImage, LinuxPackagePacman} {
+		only := map[string]ArtifactInfo{"tailconnect_v2_linux_arm64.deb": {SHA256: ".deb"}}
+		if name, _ := SelectPackageArtifact(only, "linux", "arm64", pkg); name != "" {
+			t.Fatalf("package %q was offered %q, which only dpkg can install", pkg, name)
 		}
 	}
 	delete(artifacts, "tailconnect_v2_linux_arm64.rpm")
