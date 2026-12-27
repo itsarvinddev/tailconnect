@@ -107,7 +107,7 @@ func TestRunCLIDispatchesOnlyKnownSubcommands(t *testing.T) {
 	if !handled || code != 0 {
 		t.Fatalf("help handled=%v code=%d", handled, code)
 	}
-	if !strings.Contains(out.String(), "tailassist-agent status") {
+	if !strings.Contains(out.String(), "tailconnect-agent status") {
 		t.Fatalf("help output missing usage: %q", out.String())
 	}
 }

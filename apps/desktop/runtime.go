@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/itsarvinddev/tailconnect/internal/applog"
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 	"github.com/itsarvinddev/tailconnect/internal/config"
 	"github.com/itsarvinddev/tailconnect/internal/notify"
 	"github.com/itsarvinddev/tailconnect/internal/sessionenv"
@@ -59,7 +60,7 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 	}
 
 	defaultDevLocal := strings.EqualFold(strings.TrimSpace(os.Getenv("TAILASSIST_MODE")), string(config.ModeDevLocal))
-	fs := flag.NewFlagSet("tailassist-desktop", flag.ContinueOnError)
+	fs := flag.NewFlagSet(appname.Local("tailconnect-desktop"), flag.ContinueOnError)
 	devLocal := fs.Bool("dev-local", defaultDevLocal, "run local HTTP server without embedded tsnet")
 	addr := fs.String("addr", cfg.Addr, "local HTTP listen address for Host Dashboard bridge")
 	hostname := fs.String("hostname", cfg.Hostname, "TailConnect host display name")
@@ -70,7 +71,7 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 	noTelemetry := fs.Bool("no-telemetry", false, "disable anonymous proof-of-work telemetry for this run")
 	noOpen := fs.Bool("no-open", false, "do not automatically open the Host Dashboard in the default browser")
 	headless := fs.Bool("headless", false, "run in headless agent daemon mode (no browser auto-open, no desktop overlay)")
-	showVersion := fs.Bool("version", false, "print tailassist-desktop version and exit")
+	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(filteredArgs); err != nil {
 		return err
 	}
@@ -127,8 +128,12 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	adoptErr := cfg.AdoptDataDir()
 	logger, closeLog := applog.Setup(cfg.DataDir, "desktop", slog.LevelInfo)
 	defer closeLog()
+	if adoptErr != nil {
+		logger.Warn("settings folder was not renamed", "error", adoptErr)
+	}
 	var viewerWindowHook func(context.Context, string, string) error
 	if !*headless {
 		viewerWindowHook = openViewerWindow
@@ -267,7 +272,7 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("tailassist-desktop running",
+		logger.Info("tailconnect-desktop running",
 			"shell", shellName,
 			"version", st.Version,
 			"mode", st.Mode,

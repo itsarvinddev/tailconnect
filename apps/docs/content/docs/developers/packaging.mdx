@@ -21,7 +21,7 @@ tailconnect_0.0.1-test.1_linux_amd64.deb
 tailconnect_0.0.1-test.1_linux_amd64.tar.gz
 ```
 
-Without `dpkg-deb`, the portable archive is still produced. The package identifier and filenames retain the original `tailassist` spelling so existing installations and update checks can recognize them.
+Without `dpkg-deb`, the portable archive is still produced. The Debian, RPM and pacman packages are named `tailconnect` and replace an installed `tailassist` package. They and the AppImage install the programs as `tailconnect-desktop`, `tailconnect-agent`, `tailconnect-updater` and `tailconnect-linux-capture`. Inside the portable archive the same programs keep their `tailassist-` names for one more release, because copies installed before 0.2.22 only accept an update that contains them; `install.sh` saves them under the new names.
 
 ## Platform formats
 

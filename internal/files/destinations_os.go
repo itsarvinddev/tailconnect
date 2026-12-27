@@ -72,14 +72,14 @@ func clipboardStagingDir() string {
 		}
 	default:
 		if base := os.Getenv("XDG_RUNTIME_DIR"); base != "" {
-			return filepath.Join(base, "tailassist-clipboard")
+			return filepath.Join(base, "tailconnect-clipboard")
 		}
 	}
 	if base, err := os.UserCacheDir(); err == nil && base != "" {
-		return filepath.Join(base, "tailassist", "clipboard")
+		return filepath.Join(base, "tailconnect", "clipboard")
 	}
 	if base := os.TempDir(); base != "" {
-		return filepath.Join(base, "tailassist-clipboard")
+		return filepath.Join(base, "tailconnect-clipboard")
 	}
 	return ""
 }

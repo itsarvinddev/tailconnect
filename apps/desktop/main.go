@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 )
 
 func main() {
@@ -17,7 +19,7 @@ func main() {
 		ShellName:       shell,
 		AutoOpenBrowser: true,
 	}); err != nil {
-		fmt.Fprintf(os.Stderr, "tailassist-desktop: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s: %v\n", appname.Local("tailconnect-desktop"), err)
 		os.Exit(1)
 	}
 }

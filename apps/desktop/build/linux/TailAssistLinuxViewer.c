@@ -345,7 +345,7 @@ static int run_tawf_decode(const char *forced_dev, const char *codec_arg) {
             }
         }
     }
-    fprintf(stderr, "[tailassist-linux-viewer] decoded=%" PRIu64 " avg_decode_us=%.1f hw=%s\n",
+    fprintf(stderr, "[tailconnect-linux-viewer] decoded=%" PRIu64 " avg_decode_us=%.1f hw=%s\n",
             frames, frames ? (double)total_decode_us / (double)frames : 0.0, hw_dev ? "vaapi" : "cpu");
     free(buf);
     av_frame_free(&frame);
@@ -374,7 +374,7 @@ static int run_tawf_decode(const char *forced_dev, const char *codec_arg) {
         frames++;
     }
     free(buf);
-    fprintf(stderr, "[tailassist-linux-viewer] parsed_tawf=%" PRIu64 " (build with libavcodec-dev for in-process VA-API decode)\n", frames);
+    fprintf(stderr, "[tailconnect-linux-viewer] parsed_tawf=%" PRIu64 " (build with libavcodec-dev for in-process VA-API decode)\n", frames);
     return 0;
 #endif
 }

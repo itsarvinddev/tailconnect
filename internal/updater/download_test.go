@@ -206,6 +206,16 @@ func TestLinuxUpdateOffersTheInstalledPackageFormat(t *testing.T) {
 		}
 	}
 
+	legacyOnly := func(name string) ([]byte, error) {
+		if name == "/usr/lib/tailassist/package-format" {
+			return []byte("rpm\n"), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	if got := DetectLinuxPackage("/usr/bin/tailassist-desktop", "", "", legacyOnly); got != LinuxPackageRPM {
+		t.Fatalf("a package installed under the old name was detected as %q", got)
+	}
+
 	artifacts := map[string]ArtifactInfo{}
 	for _, suffix := range []string{".deb", ".rpm", ".AppImage", ".pkg.tar.zst", ".tar.gz"} {
 		artifacts["tailconnect_v2_linux_arm64"+suffix] = ArtifactInfo{SHA256: suffix}

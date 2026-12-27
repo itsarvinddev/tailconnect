@@ -21,10 +21,10 @@ make gen-icons
 
 ## Linux (`.deb` / Portable `.tar.gz` / systemd)
 
-- `linux/tailassist.desktop`: Freedesktop menu launcher entry.
-- `linux/70-tailassist-uinput.rules`: Grants the logged-in local seat user (`uaccess`) and members of the `input` group write access to `/dev/uinput` so virtual mouse/keyboard HID injection works without running TailConnect as `root`.
-- `linux/tailassist-uinput.conf`: `modules-load.d` entry so the kernel loads `uinput` at boot.
-- `linux/tailassist-agent.service`: `systemd --user` unit for always-on headless TailConnect (`systemctl --user enable --now tailassist-agent`).
+- `linux/tailconnect.desktop`: Freedesktop menu launcher entry.
+- `linux/70-tailconnect-uinput.rules`: Grants the logged-in local seat user (`uaccess`) and members of the `input` group write access to `/dev/uinput` so virtual mouse/keyboard HID injection works without running TailConnect as `root`.
+- `linux/tailconnect-uinput.conf`: `modules-load.d` entry so the kernel loads `uinput` at boot.
+- `linux/tailconnect-agent.service`: `systemd --user` unit for always-on headless TailConnect (`systemctl --user enable --now tailconnect-agent`). The packages also install it under its earlier name `tailassist-agent.service`, so a unit enabled before 0.2.22 keeps starting.
 - Packaging command: `make package-linux VERSION=v0.5.0` (outputs `.deb` + portable `.tar.gz`).
 
 ## Windows (`.zip` / PerMonitorV2 Manifest / NSIS & PowerShell Installer)

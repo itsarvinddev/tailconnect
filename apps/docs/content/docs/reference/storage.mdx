@@ -7,15 +7,15 @@ A meeting, a file transfer and a saved download have different lifetimes. If you
 
 ## Desktop profile
 
-The host uses your operating system's configuration directory. The folder is still named `tailassist` so installs made under the original product name can keep their settings.
+The host uses your operating system's configuration directory. Versions before 0.2.22 named the folder `tailassist`. TailConnect renames that folder to `tailconnect` the first time it starts, with everything in it, unless another copy of TailConnect is running from it.
 
 | System | Default profile directory |
 | --- | --- |
-| Linux | `$XDG_CONFIG_HOME/tailassist` when set, otherwise `~/.config/tailassist` |
-| macOS | `~/Library/Application Support/tailassist` |
-| Windows | `%AppData%\tailassist` |
+| Linux | `$XDG_CONFIG_HOME/tailconnect` when set, otherwise `~/.config/tailconnect` |
+| macOS | `~/Library/Application Support/tailconnect` |
+| Windows | `%AppData%\tailconnect` |
 
-The host can use a different location through `TAILASSIST_DATA_DIR`. If it cannot resolve a system configuration directory, it falls back to `.tailassist` under the working directory.
+The host can use a different location through `TAILCONNECT_DATA_DIR`. If it cannot resolve a system configuration directory, it falls back to `.tailconnect` under the working directory.
 
 The desktop webview or browser also stores its own preferences. Two browsers connected to the same host can have different display settings.
 
@@ -25,7 +25,7 @@ Some files and directories appear only after you use a feature.
 
 | Entry | Contents |
 | --- | --- |
-| `tailassist.sqlite` | Peer and trust records, session summaries and local audit events |
+| `tailconnect.sqlite` | Peer and trust records, session summaries and local audit events. A profile created before 0.2.22 keeps its `tailassist.sqlite` |
 | `telemetry.json` | Usage reporting preference, local seed for the monthly hash and last successful daily report date |
 | `telemetry-choice` | The usage reporting choice made in the Windows installer. The app applies it to `telemetry.json` on the next start and deletes the file |
 | `tsnet/` | State of the embedded Tailscale node |

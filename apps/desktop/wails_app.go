@@ -12,7 +12,7 @@ func main() {
 		ShellName:       "wails-runtime",
 		AutoOpenBrowser: false,
 	}); err != nil {
-		fmt.Fprintf(os.Stderr, "tailassist-desktop (wails): %v\n", err)
+		fmt.Fprintf(os.Stderr, "tailconnect-desktop (wails): %v\n", err)
 		os.Exit(1)
 	}
 }

@@ -18,7 +18,7 @@ func TestResolveViewerWindowCommandLinux(t *testing.T) {
 		t.Fatalf("viewer browser = %q, want the default Chromium browser", bin)
 	}
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"--app=" + withShellParam(u, "linux"), "--class=tailassist-viewer", "--window-size=1440,900"} {
+	for _, want := range []string{"--app=" + withShellParam(u, "linux"), "--class=tailconnect-viewer", "--window-size=1440,900"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("viewer args %v missing %q", args, want)
 		}

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
@@ -108,7 +109,7 @@ func (i *DarwinInjector) resolveHelperLocked() string {
 		i.helperPath = ""
 	}
 	if exe, err := os.Executable(); err == nil {
-		cand := filepath.Join(filepath.Dir(exe), "tailassist-hid")
+		cand := appname.InstalledPath(filepath.Dir(exe), "tailassist-hid")
 		if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
 			i.helperPath = cand
 			return cand

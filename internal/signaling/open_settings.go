@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 )
 
 type openSettingsRequest struct {
@@ -107,7 +109,7 @@ func triggerDarwinAccessibilityPrompt() {
 	if err != nil {
 		return
 	}
-	helper := filepath.Join(filepath.Dir(exe), "tailassist-hid")
+	helper := appname.InstalledPath(filepath.Dir(exe), "tailassist-hid")
 	if info, statErr := os.Stat(helper); statErr != nil || info.IsDir() {
 		return
 	}

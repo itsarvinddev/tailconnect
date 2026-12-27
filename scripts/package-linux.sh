@@ -88,7 +88,7 @@ cp LICENSE README.md "$PORTABLE/"
 cp internal/macunlock/dist/noVNC-NOTICE.txt "$PORTABLE/"
 if [ -n "$CAPTURE_HELPER" ] && [ -n "$FFMPEG_PREFIX" ]; then
   {
-    echo "tailassist-linux-capture includes FFmpeg (https://ffmpeg.org), licensed under"
+    echo "The TailConnect screen capture helper includes FFmpeg (https://ffmpeg.org), licensed under"
     echo "the GNU Lesser General Public License version 2.1 or later. It was built"
     echo "from the unmodified source below by scripts/build-linux-ffmpeg.sh in the"
     echo "TailConnect source tree (https://github.com/itsarvinddev/tailconnect)."
@@ -99,12 +99,12 @@ if [ -n "$CAPTURE_HELPER" ] && [ -n "$FFMPEG_PREFIX" ]; then
   } > "$PORTABLE/FFmpeg-NOTICE.txt"
 fi
 install -m 0755 apps/desktop/build/linux/install.sh "$PORTABLE/install.sh"
-cp apps/desktop/build/linux/tailassist.desktop "$PORTABLE/share/"
-cp apps/desktop/build/linux/70-tailassist-uinput.rules "$PORTABLE/share/"
-cp apps/desktop/build/linux/tailassist-uinput.conf "$PORTABLE/share/"
-cp apps/desktop/build/linux/tailassist-agent.service "$PORTABLE/share/"
-cp apps/desktop/build/icons/tailassist.svg "$PORTABLE/share/"
-cp apps/desktop/build/icons/tailassist-256.png "$PORTABLE/share/tailassist.png"
+cp apps/desktop/build/linux/tailconnect.desktop "$PORTABLE/share/"
+cp apps/desktop/build/linux/70-tailconnect-uinput.rules "$PORTABLE/share/"
+cp apps/desktop/build/linux/tailconnect-uinput.conf "$PORTABLE/share/"
+cp apps/desktop/build/linux/tailconnect-agent.service "$PORTABLE/share/"
+cp apps/desktop/build/icons/tailassist.svg "$PORTABLE/share/tailconnect.svg"
+cp apps/desktop/build/icons/tailassist-256.png "$PORTABLE/share/tailconnect.png"
 
 ARCHIVE_BASE="tailconnect_${VERSION}_linux_${ARCH}"
 tar -C "$PORTABLE" -czf "${OUT_DIR}/${ARCHIVE_BASE}.tar.gz" .
@@ -121,27 +121,30 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "$DEB_ROOT/usr/lib/udev/rules.d" \
     "$DEB_ROOT/usr/lib/modules-load.d" \
     "$DEB_ROOT/usr/lib/systemd/user" \
-    "$DEB_ROOT/usr/lib/tailassist" \
-    "$DEB_ROOT/usr/share/doc/tailassist"
+    "$DEB_ROOT/usr/lib/tailconnect" \
+    "$DEB_ROOT/usr/share/doc/tailconnect"
 
-  install -m 0755 "$STAGE/tailassist-desktop" "$DEB_ROOT/usr/bin/tailassist-desktop"
-  install -m 0755 "$STAGE/tailassist-agent" "$DEB_ROOT/usr/bin/tailassist-agent"
-  install -m 0755 "$STAGE/tailassist-updater" "$DEB_ROOT/usr/bin/tailassist-updater"
+  install -m 0755 "$STAGE/tailassist-desktop" "$DEB_ROOT/usr/bin/tailconnect-desktop"
+  install -m 0755 "$STAGE/tailassist-agent" "$DEB_ROOT/usr/bin/tailconnect-agent"
+  install -m 0755 "$STAGE/tailassist-updater" "$DEB_ROOT/usr/bin/tailconnect-updater"
+  ln -s tailconnect-desktop "$DEB_ROOT/usr/bin/tailconnect"
   if [ -n "$CAPTURE_HELPER" ]; then
-    install -m 0755 "$CAPTURE_HELPER" "$DEB_ROOT/usr/bin/tailassist-linux-capture"
+    install -m 0755 "$CAPTURE_HELPER" "$DEB_ROOT/usr/bin/tailconnect-linux-capture"
   fi
-  install -m 0644 apps/desktop/build/linux/tailassist.desktop "$DEB_ROOT/usr/share/applications/tailassist.desktop"
-  install -m 0644 apps/desktop/build/icons/tailassist.svg "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/tailassist.svg"
-  install -m 0644 apps/desktop/build/icons/tailassist-256.png "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/tailassist.png"
-  install -m 0644 apps/desktop/build/linux/70-tailassist-uinput.rules "$DEB_ROOT/usr/lib/udev/rules.d/70-tailassist-uinput.rules"
-  install -m 0644 apps/desktop/build/linux/tailassist-uinput.conf "$DEB_ROOT/usr/lib/modules-load.d/tailassist-uinput.conf"
-  install -m 0644 apps/desktop/build/linux/tailassist-agent.service "$DEB_ROOT/usr/lib/systemd/user/tailassist-agent.service"
-  printf 'deb\n' > "$DEB_ROOT/usr/lib/tailassist/package-format"
-  chmod 0644 "$DEB_ROOT/usr/lib/tailassist/package-format"
-  install -m 0644 LICENSE "$DEB_ROOT/usr/share/doc/tailassist/copyright"
-  install -m 0644 internal/macunlock/dist/noVNC-NOTICE.txt "$DEB_ROOT/usr/share/doc/tailassist/noVNC-NOTICE.txt"
+  install -m 0644 "$PORTABLE/share/tailconnect.desktop" "$DEB_ROOT/usr/share/applications/tailconnect.desktop"
+  install -m 0644 "$PORTABLE/share/tailconnect.svg" "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/tailconnect.svg"
+  install -m 0644 "$PORTABLE/share/tailconnect.png" "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/tailconnect.png"
+  install -m 0644 "$PORTABLE/share/70-tailconnect-uinput.rules" "$DEB_ROOT/usr/lib/udev/rules.d/70-tailconnect-uinput.rules"
+  install -m 0644 "$PORTABLE/share/tailconnect-uinput.conf" "$DEB_ROOT/usr/lib/modules-load.d/tailconnect-uinput.conf"
+  install -m 0644 "$PORTABLE/share/tailconnect-agent.service" "$DEB_ROOT/usr/lib/systemd/user/tailconnect-agent.service"
+  # systemd treats a symlink to a unit as another name for it, so a unit enabled as tailassist-agent before the rename keeps starting.
+  ln -s tailconnect-agent.service "$DEB_ROOT/usr/lib/systemd/user/tailassist-agent.service"
+  printf 'deb\n' > "$DEB_ROOT/usr/lib/tailconnect/package-format"
+  chmod 0644 "$DEB_ROOT/usr/lib/tailconnect/package-format"
+  install -m 0644 LICENSE "$DEB_ROOT/usr/share/doc/tailconnect/copyright"
+  install -m 0644 internal/macunlock/dist/noVNC-NOTICE.txt "$DEB_ROOT/usr/share/doc/tailconnect/noVNC-NOTICE.txt"
   if [ -f "$PORTABLE/FFmpeg-NOTICE.txt" ]; then
-    install -m 0644 "$PORTABLE/FFmpeg-NOTICE.txt" "$DEB_ROOT/usr/share/doc/tailassist/FFmpeg-NOTICE.txt"
+    install -m 0644 "$PORTABLE/FFmpeg-NOTICE.txt" "$DEB_ROOT/usr/share/doc/tailconnect/FFmpeg-NOTICE.txt"
   fi
 
   RECOMMENDS="gstreamer1.0-tools, gstreamer1.0-pipewire, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-gl, gstreamer1.0-plugins-ugly | gstreamer1.0-plugins-bad, gstreamer1.0-libav, python3-gi, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, ffmpeg, wireplumber | pipewire-media-session, pulseaudio-utils, wl-clipboard, xclip | xsel, xdg-utils"
@@ -150,12 +153,15 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   fi
 
   cat > "$DEB_ROOT/DEBIAN/control" <<EOF
-Package: tailassist
+Package: tailconnect
 Version: ${DEB_VERSION}
 Section: net
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: Yuktiv <maintainers@tailassist.dev>
+Replaces: tailassist
+Conflicts: tailassist
+Provides: tailassist
 Recommends: ${RECOMMENDS}
 Description: TailConnect remote desktop and meetings over Tailscale and WebRTC
  TailConnect embeds Tailscale (tsnet) and Pion WebRTC into a single binary for

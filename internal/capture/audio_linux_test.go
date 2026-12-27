@@ -33,13 +33,13 @@ Sink Input #13
 
 	inputs := parseSinkInputs(output, map[string]string{
 		"0": "alsa_output.pci-0000_00_1f.3.analog-stereo",
-		"1": "tailassist_meet",
+		"1": "tailconnect_meet",
 	})
 
 	if len(inputs) != 2 {
 		t.Fatalf("expected 2 sink inputs, got %d (%+v)", len(inputs), inputs)
 	}
-	if inputs[0].id != "12" || inputs[0].pid != 4242 || inputs[0].sink != "tailassist_meet" {
+	if inputs[0].id != "12" || inputs[0].pid != 4242 || inputs[0].sink != "tailconnect_meet" {
 		t.Fatalf("unexpected first input: %+v", inputs[0])
 	}
 	if inputs[1].id != "13" || inputs[1].pid != 9999 ||

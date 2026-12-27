@@ -11,7 +11,7 @@ import (
 )
 
 func main() {
-	flags := flag.NewFlagSet("tailassist-updater", flag.ContinueOnError)
+	flags := flag.NewFlagSet("tailconnect-updater", flag.ContinueOnError)
 	plan := flags.String("plan", "", "private update plan")
 	digest := flags.String("sha256", "", "expected plan SHA-256")
 	if err := flags.Parse(os.Args[1:]); err != nil || flags.NArg() != 0 {

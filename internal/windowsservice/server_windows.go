@@ -21,6 +21,8 @@ import (
 	"github.com/tailscale/go-winio"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
+
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 )
 
 type serviceHandler struct{}
@@ -222,7 +224,7 @@ func (b *broker) handle(conn net.Conn) {
 		}
 		var clientPath string
 		for p := range b.config.Clients {
-			if strings.HasSuffix(strings.ToLower(p), "tailassist-desktop.exe") {
+			if strings.HasSuffix(appname.Original(strings.ToLower(p)), "tailassist-desktop.exe") {
 				clientPath = p
 			}
 		}

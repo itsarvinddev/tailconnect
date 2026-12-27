@@ -6,7 +6,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/tailassist-agent --dev-local=false --addr 127.0.0.1:7443
+ExecStart=/usr/bin/tailconnect-agent --dev-local=false --addr 127.0.0.1:7443
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true

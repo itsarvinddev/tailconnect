@@ -26,7 +26,7 @@ For remote access between two of your computers, install the app on both. Choose
 
 To check which Mac you have, open the Apple menu and choose **About This Mac**. **Chip** means Apple silicon; **Processor** means Intel. The `darwin_*.app.tar.gz` files are used by in-app updates.
 
-Look for these endings in the filename. Release files start with `tailconnect_`. Earlier previews used `tailassist_`. TailConnect was previously called TailAssist, so some folders and the executable names still use `tailassist`.
+Look for these endings in the filename. Release files start with `tailconnect_`. Earlier previews used `tailassist_`. TailConnect was previously called TailAssist, and the program files inside the Windows, macOS and portable Linux downloads still start with `tailassist-` until the next release.
 
 For a signed release, [verify the signature and package hash](/docs/developers/packaging#verify-signed-releases) before installation. Otherwise compare your package's SHA-256 value with the entry for that exact filename in the release's checksum file. If they differ or the operating system rejects the package, stop and download it again from the release page.
 
@@ -59,7 +59,7 @@ On Arch, Omarchy, Manjaro and EndeavourOS, install the pacman package from a ter
 sudo pacman -U tailconnect_*_linux_amd64.pkg.tar.zst
 ```
 
-pacman lists the optional media packages after the install. Add the ones for the features you use, then launch **TailConnect** from your application launcher.
+If an earlier `tailassist` package is installed, pacman asks to remove it; answer yes. pacman lists the optional media packages after the install. Add the ones for the features you use, then launch **TailConnect** from your application launcher.
 
 ### Portable archive
 
@@ -74,7 +74,7 @@ The installer copies TailConnect to `~/.local/lib/tailconnect`, adds **TailConne
 
 To remove it, run `~/.local/lib/tailconnect/install.sh --uninstall`. Your settings are kept.
 
-You can also run `./tailassist-desktop` straight from the extracted folder without installing. No launcher entry is added in that case.
+You can also run `./tailassist-desktop` straight from the extracted folder without installing. No launcher entry is added in that case. The installer saves the same program as `tailconnect-desktop`.
 
 ### AppImage
 
@@ -108,7 +108,7 @@ If **Settings → This computer** reports that screen sharing is not ready, it n
 
 ### Remote control
 
-To accept remote keyboard and mouse control, select **Allow control** under **Settings → This computer** and enter your password in the system prompt. TailConnect adds a udev rule that gives the signed-in desktop user access to the virtual input device. You do not need to sign out. To undo it, delete `/etc/udev/rules.d/70-tailassist-uinput.rules` and restart.
+To accept remote keyboard and mouse control, select **Allow control** under **Settings → This computer** and enter your password in the system prompt. TailConnect adds a udev rule that gives the signed-in desktop user access to the virtual input device. You do not need to sign out. To undo it, delete `/etc/udev/rules.d/70-tailconnect-uinput.rules` and restart. Versions before 0.2.22 named that file `70-tailassist-uinput.rules`.
 
 The DEB, RPM and pacman packages install this rule themselves. The portable installer prints a terminal command that does the same as **Allow control**.
 

@@ -214,14 +214,24 @@ The Windows and Linux helpers use the 16-byte `TAWF` frame protocol on stdout an
 
 ### A note on the TailAssist name
 
-TailConnect was previously called **TailAssist**. Existing profiles keep their settings and device identities. Release files now start with `tailconnect_`. Some identifiers keep the original spelling on purpose, because renaming them would break installed copies:
+TailConnect was previously called **TailAssist**. Existing profiles keep their settings and device identities. The rename reaches installed copies in two releases, so that every copy can still update itself.
 
-- the `tailassist-agent` command and the other executables, which installed updaters relaunch by name
-- `TAILASSIST_*` variables
-- data and cache folders and the bundle ID, which hold settings, device identity and macOS permissions
-- the Linux package name, so `apt` upgrades keep working
+Already renamed:
 
-Do not rename them without a migration plan.
+- Release files start with `tailconnect_`.
+- The Debian, RPM and pacman packages are named `tailconnect` and replace an installed `tailassist` package. They and the AppImage install `tailconnect-desktop`, `tailconnect-agent` and the other programs under the new name.
+- The settings folder is `tailconnect`. A `tailassist` folder is renamed on the first start.
+- Settings are read from `TAILCONNECT_*` variables. The `TAILASSIST_*` spelling still works.
+- A new device joins its tailnet as `tailconnect`. A device that already joined keeps `tailassist`, because renaming it would change its address and its public links.
+- The updater accepts both program names, and moves an install to the new names once an update contains them.
+
+Still using the original spelling, on purpose:
+
+- The program files inside the Windows, macOS and portable Linux downloads (`tailassist-desktop`, `tailassist-agent` and the rest), and the names of source builds in `bin/`. Copies installed before 0.2.22 only accept an update that contains those names. They change in the release after 0.2.22.
+- The macOS bundle ID `dev.itsarvind.tailassist`. macOS ties the Screen Recording and Accessibility permissions to it.
+- Variables that the programs pass to each other, and identifiers in the source code.
+
+`internal/appname` holds both spellings. Use it for any new lookup of a program file, and do not rename anything in the second list without a migration plan.
 
 ---
 
@@ -233,12 +243,12 @@ Use the Go version in [go.mod](go.mod) (currently 1.27.4), Bun, Node.js 24 to ma
 
 ```bash
 bun install --frozen-lockfile
-TAILASSIST_DATA_DIR="$(mktemp -d)" make dev-agent   # terminal 1: development host
+TAILCONNECT_DATA_DIR="$(mktemp -d)" make dev-agent   # terminal 1: development host
 make dev-web                                         # terminal 2: React dashboard
 ```
 
 - **Dashboard (dev):** <http://127.0.0.1:5173>. Vite proxies the API and WebSocket to `127.0.0.1:7443`, which displays **TailConnect Backend Running**. If an installed copy already owns that port, follow the [alternate port example](https://tailconnect.com/docs/developers/local-development).
-- **Embedded build:** `make build`, then `TAILASSIST_DATA_DIR="$(mktemp -d)" ./bin/tailassist-agent --dev-local` and open <http://127.0.0.1:7443>.
+- **Embedded build:** `make build`, then `TAILCONNECT_DATA_DIR="$(mktemp -d)" ./bin/tailassist-agent --dev-local` and open <http://127.0.0.1:7443>.
 - **Linux GPU capture helper:** `make linux-capture-helper && ./bin/tailassist-linux-capture --probe`. This needs a C11 compiler and `libpipewire-0.3-dev`, `libspa-0.2-dev`, `libva-dev`, `libavcodec-dev`, `libavfilter-dev` and `libavutil-dev`.
 - **Modes:** The source agent defaults to local mode; the desktop launcher defaults to tailnet mode. See the [configuration reference](https://tailconnect.com/docs/developers/configuration) and [.env.example](.env.example).
 
@@ -304,7 +314,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. It covers
 
 - **Wire protocol:** Change `internal/protocol` and `packages/protocol` together, and keep them mirrored.
 - **Go host:** Go binaries stay `CGO_ENABLED=0`. Native code belongs in the separate helper executables under `apps/desktop/build`.
-- **Legacy names:** Keep the compatibility identifiers listed [above](#a-note-on-the-tailassist-name) unchanged.
+- **Legacy names:** Keep the identifiers that [still use the original spelling](#a-note-on-the-tailassist-name) unchanged.
 
 [Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md)
 

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 	"github.com/itsarvinddev/tailconnect/internal/capture"
 	"github.com/itsarvinddev/tailconnect/internal/input"
 	"github.com/itsarvinddev/tailconnect/internal/notify"
@@ -206,7 +207,7 @@ func (s *Server) resolveHostDisplayName() string {
 		return login
 	}
 	host := strings.TrimSpace(s.manager.hostName)
-	if host != "" && !strings.EqualFold(host, "tailassist") {
+	if host != "" && !strings.EqualFold(host, appname.Legacy) && !strings.EqualFold(host, appname.Current) {
 		return host
 	}
 	if u, err := user.Current(); err == nil && u != nil {

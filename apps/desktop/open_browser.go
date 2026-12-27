@@ -331,7 +331,7 @@ func appWindowProfilePath(dataDir string, userConfigDir func() (string, error)) 
 	if err != nil || cfgDir == "" {
 		return ""
 	}
-	return filepath.Join(cfgDir, "tailassist", "app-window")
+	return filepath.Join(config.DataDirIn(cfgDir), "app-window")
 }
 
 func appWindowProfileDir() string {
@@ -446,7 +446,7 @@ func openBrowserAsync(target string) {
 	}
 	path, args := resolveDesktopWindowCommand(runtime.GOOS, target, exec.LookPath)
 	if path == "" {
-		fmt.Fprintf(os.Stderr, "tailassist-desktop: no desktop browser found; open %s in your browser.\n", target)
+		fmt.Fprintf(os.Stderr, "tailconnect-desktop: no desktop browser found; open %s in your browser.\n", target)
 		return
 	}
 	cmd := exec.Command(path, args...)
@@ -458,14 +458,14 @@ func openBrowserAsync(target string) {
 		if runtime.GOOS == "linux" && !isLinuxFallbackLauncher(path) && launchLinuxFallbackBrowser(target) {
 			return
 		}
-		fmt.Fprintf(os.Stderr, "tailassist-desktop: could not launch browser (%v); open %s manually.\n", err, target)
+		fmt.Fprintf(os.Stderr, "tailconnect-desktop: could not launch browser (%v); open %s manually.\n", err, target)
 		return
 	}
 	go func() {
 		waitErr := cmd.Wait()
 		if waitErr != nil && runtime.GOOS == "linux" && !isLinuxFallbackLauncher(path) && time.Since(startedAt) < 1500*time.Millisecond {
 			if !launchLinuxFallbackBrowser(target) {
-				fmt.Fprintf(os.Stderr, "tailassist-desktop: app window exited early (%v); open %s in your browser.\n", waitErr, target)
+				fmt.Fprintf(os.Stderr, "tailconnect-desktop: app window exited early (%v); open %s in your browser.\n", waitErr, target)
 			}
 		}
 	}()
@@ -477,7 +477,7 @@ func openBrowserSync(target string) {
 	}
 	path, args := resolveDesktopWindowCommand(runtime.GOOS, target, exec.LookPath)
 	if path == "" {
-		fmt.Fprintf(os.Stderr, "tailassist-desktop: no desktop browser found; open %s in your browser.\n", target)
+		fmt.Fprintf(os.Stderr, "tailconnect-desktop: no desktop browser found; open %s in your browser.\n", target)
 		return
 	}
 	// Chromium --app stays in the foreground when starting a fresh profile, so launch detached instead of under CommandContext and pause briefly for handoff.
@@ -488,7 +488,7 @@ func openBrowserSync(target string) {
 		}
 		if err := cmd.Start(); err != nil {
 			if !launchLinuxFallbackBrowser(target) {
-				fmt.Fprintf(os.Stderr, "tailassist-desktop: could not launch browser (%v); open %s manually.\n", err, target)
+				fmt.Fprintf(os.Stderr, "tailconnect-desktop: could not launch browser (%v); open %s manually.\n", err, target)
 			}
 			return
 		}
@@ -502,6 +502,6 @@ func openBrowserSync(target string) {
 		cmd.SysProcAttr = attr
 	}
 	if err := cmd.Run(); err != nil && runtime.GOOS == "linux" {
-		fmt.Fprintf(os.Stderr, "tailassist-desktop: could not open browser (%v); open %s manually.\n", err, target)
+		fmt.Fprintf(os.Stderr, "tailconnect-desktop: could not open browser (%v); open %s manually.\n", err, target)
 	}
 }

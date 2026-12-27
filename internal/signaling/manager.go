@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
@@ -64,7 +65,7 @@ type Manager struct {
 
 func NewManager(cfg ManagerConfig) *Manager {
 	if cfg.HostName == "" {
-		cfg.HostName = "tailassist"
+		cfg.HostName = appname.Current
 	}
 	if cfg.DefaultTTL <= 0 {
 		cfg.DefaultTTL = 4 * time.Hour

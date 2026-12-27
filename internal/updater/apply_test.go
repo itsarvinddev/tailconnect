@@ -197,7 +197,215 @@ func TestAutomaticUpdateHelperCancellationAndStartupRollback(t *testing.T) {
 	}
 }
 
+func TestAutomaticUpdateMovesAnInstallToTheNewProgramNames(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("portable Linux user-install integration")
+	}
+	cases := []struct {
+		name, installed, archive string
+	}{
+		{"legacy install, renamed archive", "tailassist", "tailconnect"},
+		{"renamed install, legacy archive", "tailconnect", "tailassist"},
+		{"renamed install, renamed archive", "tailconnect", "tailconnect"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TAILASSIST_UPDATER_TEST_SUCCESSOR", "1")
+			install, checker := prepareNamedTestInstall(t, tc.installed, tc.archive)
+			a := NewApplier(ApplyConfig{Checker: checker, ExecutablePath: filepath.Join(install, tc.installed+"-agent"), RestartArgs: []string{"-test.run=^TestUpdateSuccessorProcess$"}})
+			if !a.Status().Available {
+				t.Fatalf("applier unavailable: %+v", a.Status())
+			}
+			if _, err := a.StageAndSchedule(context.Background(), "2.0.0"); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.parentLifetime.Close(); err != nil {
+				t.Fatal(err)
+			}
+			_ = a.installLock.Close()
+			waitApplyStatus(t, install, "applied")
+			for _, program := range []string{"agent", "desktop", "updater"} {
+				if err := validateExecutable(filepath.Join(install, "tailconnect-"+program), runtime.GOOS, runtime.GOARCH); err != nil {
+					t.Fatalf("tailconnect-%s after the update: %v", program, err)
+				}
+				if _, err := os.Lstat(filepath.Join(install, "tailassist-"+program)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("tailassist-%s is still installed: %v", program, err)
+				}
+			}
+		})
+	}
+}
+
+func TestAutomaticUpdateRestoresTheLegacyProgramNamesWhenTheNewVersionFailsToStart(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("portable Linux user-install integration")
+	}
+	t.Setenv("TAILASSIST_UPDATER_TEST_SUCCESSOR", "1")
+	t.Setenv("TAILASSIST_UPDATER_TEST_FAIL", "1")
+	install, checker := prepareNamedTestInstall(t, "tailassist", "tailconnect")
+	a := NewApplier(ApplyConfig{Checker: checker, ExecutablePath: filepath.Join(install, "tailassist-agent"), RestartArgs: []string{"-test.run=^TestUpdateSuccessorProcess$"}})
+	if _, err := a.StageAndSchedule(context.Background(), "2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	_ = a.parentLifetime.Close()
+	_ = a.installLock.Close()
+	waitApplyStatus(t, install, "rolled_back")
+	for program, want := range map[string]string{"agent": "old-agent", "desktop": "old-desktop"} {
+		if raw, err := os.ReadFile(filepath.Join(install, "tailassist-"+program)); err != nil || string(raw) != want {
+			t.Fatalf("tailassist-%s after rollback: %q %v", program, raw, err)
+		}
+		if _, err := os.Lstat(filepath.Join(install, "tailconnect-"+program)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("tailconnect-%s was left behind by the rollback: %v", program, err)
+		}
+	}
+	if err := validateExecutable(filepath.Join(install, "tailassist-updater"), runtime.GOOS, runtime.GOARCH); err != nil {
+		t.Fatalf("tailassist-updater after rollback: %v", err)
+	}
+}
+
+func TestReplaceFilesRetiresLegacyProgramNamesAndRollbackRestoresThem(t *testing.T) {
+	install := t.TempDir()
+	transaction := filepath.Join(install, "transaction")
+	if err := os.MkdirAll(filepath.Join(transaction, "payload"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	programs := []string{"agent", "desktop", "updater"}
+	var targets []string
+	for _, program := range programs {
+		if err := os.WriteFile(filepath.Join(install, "tailassist-"+program), []byte("old-"+program), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(transaction, "payload", "tailconnect-"+program), []byte("new-"+program), 0755); err != nil {
+			t.Fatal(err)
+		}
+		targets = append(targets, "tailconnect-"+program)
+	}
+	if err := os.WriteFile(filepath.Join(transaction, "payload", "install.sh"), []byte("new-install"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	targets = append(targets, "install.sh")
+	rollback, err := replaceFiles(applyPlan{InstallDir: install, Targets: targets}, transaction, os.Rename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, program := range programs {
+		if raw, err := os.ReadFile(filepath.Join(install, "tailconnect-"+program)); err != nil || string(raw) != "new-"+program {
+			t.Fatalf("tailconnect-%s after replace: %q %v", program, raw, err)
+		}
+		if _, err := os.Lstat(filepath.Join(install, "tailassist-"+program)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("tailassist-%s was not retired: %v", program, err)
+		}
+	}
+	if err := rollback(); err != nil {
+		t.Fatal(err)
+	}
+	for _, program := range programs {
+		if raw, err := os.ReadFile(filepath.Join(install, "tailassist-"+program)); err != nil || string(raw) != "old-"+program {
+			t.Fatalf("tailassist-%s after rollback: %q %v", program, raw, err)
+		}
+		if _, err := os.Lstat(filepath.Join(install, "tailconnect-"+program)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("tailconnect-%s survived the rollback: %v", program, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(install, "install.sh")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("install.sh survived the rollback: %v", err)
+	}
+}
+
+func TestReplaceFilesRestoresRetiredNamesWhenRetiringFailsMidway(t *testing.T) {
+	install := t.TempDir()
+	transaction := filepath.Join(install, "transaction")
+	if err := os.MkdirAll(filepath.Join(transaction, "payload"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, program := range []string{"agent", "desktop"} {
+		_ = os.WriteFile(filepath.Join(install, "tailassist-"+program), []byte("old-"+program), 0755)
+		_ = os.WriteFile(filepath.Join(transaction, "payload", "tailconnect-"+program), []byte("new-"+program), 0755)
+	}
+	rename := func(src, dst string) error {
+		if filepath.Base(src) == "tailassist-desktop" && strings.Contains(dst, "backup") {
+			return errors.New("simulated disk failure")
+		}
+		return os.Rename(src, dst)
+	}
+	if _, err := replaceFiles(applyPlan{InstallDir: install, Targets: []string{"tailconnect-agent", "tailconnect-desktop"}}, transaction, rename); err == nil {
+		t.Fatal("injected failure ignored")
+	}
+	for _, program := range []string{"agent", "desktop"} {
+		if raw, err := os.ReadFile(filepath.Join(install, "tailassist-"+program)); err != nil || string(raw) != "old-"+program {
+			t.Fatalf("tailassist-%s after the failed replace: %q %v", program, raw, err)
+		}
+		if _, err := os.Lstat(filepath.Join(install, "tailconnect-"+program)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("tailconnect-%s was left behind: %v", program, err)
+		}
+	}
+}
+
+func TestStagePortableTargetsKeepsOrAdoptsProgramNames(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	stage := func(t *testing.T, mainName string, archive ...string) ([]string, string, error) {
+		t.Helper()
+		payload := t.TempDir()
+		for _, name := range archive {
+			if err := copyRegular(self, filepath.Join(payload, name+ext), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		plan := applyPlan{Platform: runtime.GOOS, Architecture: runtime.GOARCH, MainName: mainName + ext}
+		err := stagePortableTargets(payload, &plan)
+		return plan.Targets, payload, err
+	}
+	legacy := []string{"tailassist-desktop", "tailassist-agent", "tailassist-updater"}
+	current := []string{"tailconnect-desktop", "tailconnect-agent", "tailconnect-updater"}
+	cases := []struct {
+		name, mainName string
+		archive, want  []string
+	}{
+		{"legacy install keeps a legacy archive as it is", "tailassist-agent", legacy, legacy},
+		{"legacy install adopts the names of a renamed archive", "tailassist-desktop", current, current},
+		{"renamed install renames the files of a legacy archive", "tailconnect-agent", legacy, current},
+		{"renamed install keeps a renamed archive as it is", "tailconnect-desktop", current, current},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			targets, payload, err := stage(t, tc.mainName, tc.archive...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(targets) != len(tc.want) {
+				t.Fatalf("targets = %v, want %v", targets, tc.want)
+			}
+			for i, name := range tc.want {
+				if targets[i] != name+ext {
+					t.Fatalf("targets = %v, want %v", targets, tc.want)
+				}
+				if err := regularFile(filepath.Join(payload, name+ext)); err != nil {
+					t.Fatalf("staged file %s: %v", name, err)
+				}
+			}
+		})
+	}
+	if _, _, err := stage(t, "tailassist-agent", "tailassist-desktop", "tailconnect-desktop", "tailassist-agent", "tailassist-updater"); err == nil {
+		t.Fatal("an archive with both spellings of one program was accepted")
+	}
+	if _, _, err := stage(t, "tailassist-agent", "tailconnect-desktop", "tailconnect-agent"); err == nil {
+		t.Fatal("an archive without the updater was accepted")
+	}
+}
+
 func prepareTestInstall(t *testing.T) (string, *Checker) {
+	t.Helper()
+	return prepareNamedTestInstall(t, "tailassist", "tailassist")
+}
+
+func prepareNamedTestInstall(t *testing.T, installedPrefix, archivePrefix string) (string, *Checker) {
 	t.Helper()
 	install := t.TempDir()
 	self, err := os.Executable()
@@ -208,16 +416,16 @@ func prepareTestInstall(t *testing.T) (string, *Checker) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(install, "tailassist-agent"), []byte("old-agent"), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(install, installedPrefix+"-agent"), []byte("old-agent"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(install, "tailassist-desktop"), []byte("old-desktop"), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(install, installedPrefix+"-desktop"), []byte("old-desktop"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyRegular(self, filepath.Join(install, "tailassist-updater"), 0755); err != nil {
+	if err := copyRegular(self, filepath.Join(install, installedPrefix+"-updater"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	archive := testTar(t, testEntry{name: "tailassist-agent", body: string(binary)}, testEntry{name: "tailassist-desktop", body: string(binary)}, testEntry{name: "tailassist-updater", body: string(binary)})
+	archive := testTar(t, testEntry{name: archivePrefix + "-agent", body: string(binary)}, testEntry{name: archivePrefix + "-desktop", body: string(binary)}, testEntry{name: archivePrefix + "-updater", body: string(binary)})
 	digest := sha256.Sum256(archive)
 	name := "tailconnect_v2.0.0_linux_" + runtime.GOARCH + ".tar.gz"
 	server := releasefeed.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 	"github.com/itsarvinddev/tailconnect/internal/faststream"
 	"github.com/itsarvinddev/tailconnect/internal/signaling"
 )
@@ -318,7 +319,7 @@ func openPlatformNativeViewerSink(ctx context.Context) (io.WriteCloser, string, 
 	case "linux":
 		bin := resolveAdjacentViewerBinary("TAILASSIST_LINUX_VIEWER_BIN", "tailassist-linux-viewer")
 		if bin == "" {
-			return nil, "", errors.New("tailassist-linux-viewer not found beside tailassist-desktop")
+			return nil, "", errors.New("tailconnect-linux-viewer not found beside tailconnect-desktop")
 		}
 		return spawnHelperTAWFSink(bin, "--stdin", "linux-vaapi-dmabuf")
 	default:
@@ -357,7 +358,7 @@ func resolveAdjacentViewerBinary(envName, binaryName string) string {
 		dirs = append(dirs, filepath.Dir(resolved))
 	}
 	for _, dir := range dirs {
-		cand := filepath.Join(dir, binaryName)
+		cand := appname.InstalledPath(dir, binaryName)
 		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
 			return cand
 		}

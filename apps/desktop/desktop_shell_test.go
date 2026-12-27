@@ -11,7 +11,7 @@ func TestAppWindowProfileStaysInsideTheDataDir(t *testing.T) {
 	if got, want := appWindowProfilePath("/data/tc", config), filepath.Join("/data/tc", "app-window"); got != want {
 		t.Fatalf("profile with a data dir override = %q, want %q", got, want)
 	}
-	if got, want := appWindowProfilePath("", config), filepath.Join("/home/u/.config", "tailassist", "app-window"); got != want {
+	if got, want := appWindowProfilePath("", config), filepath.Join("/home/u/.config", "tailconnect", "app-window"); got != want {
 		t.Fatalf("default profile = %q, want %q", got, want)
 	}
 	if got := appWindowProfilePath("", func() (string, error) { return "", errors.New("no home") }); got != "" {

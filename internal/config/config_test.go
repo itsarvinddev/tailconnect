@@ -125,7 +125,7 @@ func TestLoadFromEnvOverrides(t *testing.T) {
 	if cfg.MaxClipboardBytes != 1048576 {
 		t.Fatalf("unexpected MaxClipboardBytes: %d", cfg.MaxClipboardBytes)
 	}
-	if got, want := cfg.DatabasePath(), filepath.Join("/tmp/tailassist-test", "tailassist.sqlite"); got != want {
+	if got, want := cfg.DatabasePath(), filepath.Join("/tmp/tailassist-test", "tailconnect.sqlite"); got != want {
 		t.Fatalf("DatabasePath() = %q, want %q", got, want)
 	}
 }

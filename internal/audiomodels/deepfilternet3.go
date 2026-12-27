@@ -89,7 +89,7 @@ type Manager struct {
 func NewManager(cfg ManagerConfig) *Manager {
 	root := strings.TrimSpace(cfg.RootDir)
 	if root == "" {
-		root = filepath.Join(os.TempDir(), "tailassist-models")
+		root = filepath.Join(os.TempDir(), "tailconnect-models")
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if baseURL == "" {

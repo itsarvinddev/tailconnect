@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"time"
+
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 )
 
 type darwinLine struct {
@@ -34,7 +36,7 @@ func newBackend() backend {
 	if err != nil {
 		return &unsupportedBackend{"coregraphics", "The native display helper is unavailable."}
 	}
-	path := filepath.Join(filepath.Dir(exe), "tailassist-display")
+	path := appname.InstalledPath(filepath.Dir(exe), "tailassist-display")
 	if stat, err := os.Stat(path); err != nil || stat.IsDir() {
 		return &unsupportedBackend{"coregraphics", "Install the macOS app bundle with its native display helper to manage displays."}
 	}

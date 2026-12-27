@@ -12,7 +12,8 @@ import (
 const inputAccessScript = `set -e
 modprobe uinput 2>/dev/null || true
 mkdir -p /etc/udev/rules.d
-printf '%s\n' 'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"' > /etc/udev/rules.d/70-tailassist-uinput.rules
+printf '%s\n' 'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"' > /etc/udev/rules.d/70-tailconnect-uinput.rules
+rm -f /etc/udev/rules.d/70-tailassist-uinput.rules
 udevadm control --reload-rules
 udevadm trigger --name-match=uinput
 udevadm settle --timeout=5`

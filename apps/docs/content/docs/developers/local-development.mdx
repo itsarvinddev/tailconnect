@@ -23,7 +23,7 @@ A frozen install checks the committed dependency versions. If it reports a misma
 Start the backend in the first terminal. Give development its own state directory so a test room or transfer cannot use your regular app profile.
 
 ```bash
-TAILASSIST_DATA_DIR="$(mktemp -d)" make dev-agent
+TAILCONNECT_DATA_DIR="$(mktemp -d)" make dev-agent
 ```
 
 Start the dashboard in a second terminal.
@@ -58,7 +58,7 @@ Stop the development servers with Ctrl+C in their terminals. Each invocation of 
 If the desktop app already owns port 7443, choose another loopback port for development. Match the agent's `ADDR` to the port in the Vite proxy URL. Run these commands in separate terminals.
 
 ```bash
-TAILASSIST_DATA_DIR="$(mktemp -d)" make dev-agent ADDR=127.0.0.1:17443
+TAILCONNECT_DATA_DIR="$(mktemp -d)" make dev-agent ADDR=127.0.0.1:17443
 ```
 
 ```bash
@@ -80,10 +80,10 @@ make build
 Version:  0.1.0-dev
 ```
 
-The default source build uses a development version. Packaging sets the distribution version. The `tailassist-` filenames are kept for compatibility.
+The default source build uses a development version. Packaging sets the distribution version. Source builds and the self-updating downloads keep the `tailassist-` filenames for one more release; the Linux packages already install the programs as `tailconnect-*`.
 
 ```bash
-TAILASSIST_DATA_DIR="$(mktemp -d)" ./bin/tailassist-agent --dev-local
+TAILCONNECT_DATA_DIR="$(mktemp -d)" ./bin/tailassist-agent --dev-local
 ```
 
 Visit `http://127.0.0.1:7443`. The same health check on port 7443 now reports `embedded_ui: true`. Rebuild the binary to include later UI changes.

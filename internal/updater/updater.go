@@ -342,7 +342,8 @@ const (
 	LinuxPackageAppImage = "AppImage"
 	LinuxPackagePacman   = "pacman"
 	LinuxPackagePortable = "portable"
-	LinuxPackageMarker   = "/usr/lib/tailassist/package-format"
+	LinuxPackageMarker   = "/usr/lib/tailconnect/package-format"
+	legacyPackageMarker  = "/usr/lib/tailassist/package-format"
 	dpkgStatusFile       = "/var/lib/dpkg/status"
 )
 
@@ -353,10 +354,12 @@ func DetectLinuxPackage(executable, appImage, appDir string, readFile func(strin
 	if path.Dir(executable) != "/usr/bin" {
 		return LinuxPackagePortable
 	}
-	if marker, err := readFile(LinuxPackageMarker); err == nil {
-		switch format := strings.TrimSpace(string(marker)); format {
-		case LinuxPackageDeb, LinuxPackageRPM, LinuxPackagePacman:
-			return format
+	for _, file := range []string{LinuxPackageMarker, legacyPackageMarker} {
+		if marker, err := readFile(file); err == nil {
+			switch format := strings.TrimSpace(string(marker)); format {
+			case LinuxPackageDeb, LinuxPackageRPM, LinuxPackagePacman:
+				return format
+			}
 		}
 	}
 	// Debian packages released before the format marker existed are recognised by dpkg's own database.

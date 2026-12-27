@@ -10,6 +10,8 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 )
 
 var (
@@ -208,7 +210,7 @@ func (h *hostWindow) createFrame(class *uint16) bool {
 	wc.Cursor, _, _ = user32.NewProc("LoadCursorW").Call(0, idcArrow)
 	wc.Background, _, _ = windows.NewLazySystemDLL("gdi32.dll").NewProc("CreateSolidBrush").Call(uintptr(h.theme.colorRef()))
 	if exe, err := os.Executable(); err == nil {
-		icon := winString(filepath.Join(filepath.Dir(exe), "tailassist.ico"))
+		icon := winString(appname.InstalledPath(filepath.Dir(exe), "tailassist.ico"))
 		loadIcon := func(size uintptr) uintptr {
 			v, _, _ := user32.NewProc("LoadImageW").Call(0, uintptr(unsafe.Pointer(icon)), imageIcon, size, size, lrLoadFromFile)
 			return v

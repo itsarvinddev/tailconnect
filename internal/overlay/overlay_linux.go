@@ -444,7 +444,7 @@ class _MutterPipeWireCursorWatcher:
             ev.process = cb_proc
 
             props = pw.pw_properties_new(b"media.type", b"Video", b"media.category", b"Capture", b"media.role", b"Screen", None)
-            stream = pw.pw_stream_new_simple(loop, b"tailassist-cursor-watch", props, ctypes.byref(ev), None)
+            stream = pw.pw_stream_new_simple(loop, b"tailconnect-cursor-watch", props, ctypes.byref(ev), None)
             stream_ref[0] = stream
             fmt_buf = ctypes.create_string_buffer(fmt_pod)
             fmt_arr = (ctypes.c_void_p * 1)(ctypes.addressof(fmt_buf))

@@ -65,7 +65,7 @@ func TestLinuxInputProbeStatus(t *testing.T) {
 	if ready, hint := linuxInputProbeStatus(false, true, false, false); ready || !strings.Contains(hint, "RemoteDesktop") {
 		t.Fatalf("wayland without uinput or portal = (%v, %q)", ready, hint)
 	}
-	if ready, hint := linuxInputProbeStatus(false, false, false, true); ready || !strings.Contains(hint, "70-tailassist-uinput.rules") {
+	if ready, hint := linuxInputProbeStatus(false, false, false, true); ready || !strings.Contains(hint, "70-tailconnect-uinput.rules") {
 		t.Fatalf("x11 without uinput = (%v, %q)", ready, hint)
 	}
 	for _, wayland := range []bool{true, false} {

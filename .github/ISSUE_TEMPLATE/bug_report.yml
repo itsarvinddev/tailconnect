@@ -20,7 +20,7 @@ body:
     attributes:
       label: Steps to reproduce
       placeholder: |
-        1. Start tailassist-agent with ...
+        1. Start tailconnect-agent with ...
         2. Open ...
         3. Observe ...
     validations:
@@ -50,7 +50,7 @@ body:
     id: version
     attributes:
       label: TailConnect Version
-      placeholder: "Output of tailassist-agent --version"
+      placeholder: "Output of tailconnect-agent --version (tailassist-agent on Windows, macOS and the portable Linux download)"
     validations:
       required: true
   - type: textarea

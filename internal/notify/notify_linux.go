@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 )
 
 const (
@@ -16,7 +18,6 @@ const (
 	dbusNotifyIface = "org.freedesktop.Notifications"
 
 	notifyAppName         = "TailConnect"
-	notifyAppIcon         = "tailassist"
 	notifyReplacesNone    = uint32(0)
 	notifyExpireTimeoutMs = int32(5000)
 
@@ -50,7 +51,7 @@ func (linuxNotifier) Notify(ctx context.Context, msg Message) error {
 	}
 	return exec.CommandContext(cmdCtx, notifySend,
 		"--app-name=TailConnect",
-		"--icon=tailassist",
+		"--icon="+appname.DesktopID(),
 		"--urgency="+urgency,
 		msg.Title,
 		msg.Body,
@@ -77,9 +78,10 @@ func notifyViaDBus(msg Message) error {
 	case UrgencyCritical:
 		urgency = dbusUrgencyCritical
 	}
+	appIcon := appname.DesktopID()
 	hints := map[string]dbus.Variant{
 		"urgency":       dbus.MakeVariant(urgency),
-		"desktop-entry": dbus.MakeVariant(notifyAppIcon),
+		"desktop-entry": dbus.MakeVariant(appIcon),
 	}
 	noActions := []string{}
 	obj := conn.Object(dbusNotifyDest, dbusNotifyPath)
@@ -88,7 +90,7 @@ func notifyViaDBus(msg Message) error {
 		0,
 		notifyAppName,
 		notifyReplacesNone,
-		notifyAppIcon,
+		appIcon,
 		msg.Title,
 		msg.Body,
 		noActions,

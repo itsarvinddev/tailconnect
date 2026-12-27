@@ -8,6 +8,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 )
 
 func splitConnectArgs(args []string) (flagArgs, posArgs []string) {
@@ -43,7 +45,7 @@ func RunConnectCLI(ctx context.Context, args []string, stdout, stderr io.Writer,
 	}
 	posArgs = append(posArgs, fs.Args()...)
 	if len(posArgs) != 1 || strings.TrimSpace(posArgs[0]) == "" {
-		return errors.New("usage: tailassist-agent connect <tc-address> [--addr 127.0.0.1:0] [--derp-map <url>] [--open]")
+		return errors.New("usage: " + appname.Local("tailconnect-agent") + " connect <tc-address> [--addr 127.0.0.1:0] [--derp-map <url>] [--open]")
 	}
 
 	target := strings.TrimSpace(posArgs[0])

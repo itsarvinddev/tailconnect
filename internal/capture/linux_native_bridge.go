@@ -17,6 +17,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 )
 
 const (
@@ -119,7 +121,7 @@ func resolveLinuxNativeHelper(env string, executable func() (string, error)) str
 		dirs = append(dirs, filepath.Dir(resolved))
 	}
 	for _, dir := range dirs {
-		if p := filepath.Join(dir, linuxNativeHelperName); isExecutableFile(p) {
+		if p := appname.InstalledPath(dir, linuxNativeHelperName); isExecutableFile(p) {
 			return p
 		}
 	}

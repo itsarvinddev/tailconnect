@@ -18,6 +18,7 @@ import (
 	"github.com/godbus/dbus/v5/introspect"
 	"github.com/godbus/dbus/v5/prop"
 
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 	"github.com/itsarvinddev/tailconnect/internal/config"
 )
 
@@ -227,7 +228,7 @@ func trayItemProperties(icon []trayPixmap) map[string]*prop.Prop {
 		"Title":               constant("TailConnect"),
 		"Status":              constant("Active"),
 		"WindowId":            constant(uint32(0)),
-		"IconName":            constant("tailassist"),
+		"IconName":            constant(appname.DesktopID()),
 		"IconPixmap":          constant(icon),
 		"IconThemePath":       constant(""),
 		"OverlayIconName":     constant(""),

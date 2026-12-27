@@ -32,7 +32,7 @@
 #include <libavutil/pixdesc.h>
 #include <va/va.h>
 
-#define HELPER_NAME "tailassist-linux-capture"
+#define HELPER_NAME "tailconnect-linux-capture"
 
 #ifndef AV_PROFILE_H264_HIGH
 #define AV_PROFILE_H264_HIGH FF_PROFILE_H264_HIGH
@@ -1627,7 +1627,7 @@ int main(int argc, char **argv) {
         pw_loop_update_timer(loop, a->stats_timer, &v, &iv, false);
     }
 
-    a->stream = pw_stream_new(a->core, "tailassist-capture",
+    a->stream = pw_stream_new(a->core, "tailconnect-capture",
                               pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture",
                                                 PW_KEY_MEDIA_ROLE, "Screen", NULL));
     if (!a->stream) {

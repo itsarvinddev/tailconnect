@@ -257,7 +257,7 @@ func (t hyprctlTool) list(ctx context.Context) ([]outputInfo, error) {
 
 func (t hyprctlTool) create(ctx context.Context, before []outputInfo) (string, error) {
 	for i := 1; i <= maxVirtualDisplays; i++ {
-		name := fmt.Sprintf("TAILASSIST-%d", i)
+		name := fmt.Sprintf("TAILCONNECT-%d", i)
 		if _, taken := findOutput(before, name); taken {
 			continue
 		}

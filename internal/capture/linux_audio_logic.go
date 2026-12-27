@@ -96,7 +96,7 @@ func buildPipeWireAudioGstArgsWithProp(targetObject string, supportsTargetObject
 		"-q",
 		"pipewiresrc",
 		"do-timestamp=true",
-		"stream-properties=props,stream.capture.sink=true,node.name=tailassist-audio-capture",
+		"stream-properties=props,stream.capture.sink=true,node.name=tailconnect-audio-capture",
 	}
 	if target := strings.TrimSpace(targetObject); target != "" {
 		// PipeWire 0.3.4x (Ubuntu 22.04 / Zorin OS 17) exposes path instead of target-object on pipewiresrc.

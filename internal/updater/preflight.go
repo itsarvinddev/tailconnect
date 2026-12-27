@@ -16,6 +16,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 )
 
 func validateExecutable(file, goos, arch string) error {
@@ -120,14 +122,16 @@ func macSignatureContinuity(installed, candidate macCodeSignature) (bool, error)
 }
 
 func validateMacNativeAssets(installed, candidate string) error {
+	installedPrograms := filepath.Join(installed, "Contents", "MacOS")
+	candidatePrograms := filepath.Join(candidate, "Contents", "MacOS")
 	for _, name := range []string{"TailAssist", "tailassist-agent", "tailassist-desktop", "tailassist-updater"} {
-		if err := validateExecutable(filepath.Join(candidate, "Contents", "MacOS", name), "darwin", runtime.GOARCH); err != nil {
+		if err := validateExecutable(appname.InstalledPath(candidatePrograms, name), "darwin", runtime.GOARCH); err != nil {
 			return err
 		}
 	}
 	for _, name := range []string{"tailassist-hid", "tailassist-display", "tailassist-unlock-service", "tailassist-unlock-client"} {
-		old := filepath.Join(installed, "Contents", "MacOS", name)
-		next := filepath.Join(candidate, "Contents", "MacOS", name)
+		old := appname.InstalledPath(installedPrograms, name)
+		next := appname.InstalledPath(candidatePrograms, name)
 		_, oldErr := os.Lstat(old)
 		_, nextErr := os.Lstat(next)
 		if oldErr == nil || nextErr == nil {
@@ -139,8 +143,8 @@ func validateMacNativeAssets(installed, candidate string) error {
 		}
 	}
 	plist := filepath.Join("Contents", "Library", "LaunchDaemons", "dev.itsarvind.tailassist.unlock.plist")
-	if _, err := os.Lstat(filepath.Join(candidate, "Contents", "MacOS", "tailassist-unlock-service")); err == nil {
-		if err := validateExecutable(filepath.Join(candidate, "Contents", "MacOS", "tailassist-unlock-client"), "darwin", runtime.GOARCH); err != nil {
+	if _, err := os.Lstat(appname.InstalledPath(candidatePrograms, "tailassist-unlock-service")); err == nil {
+		if err := validateExecutable(appname.InstalledPath(candidatePrograms, "tailassist-unlock-client"), "darwin", runtime.GOARCH); err != nil {
 			return fmt.Errorf("unlock service requires a matching client: %w", err)
 		}
 		if err := regularFile(filepath.Join(candidate, plist)); err != nil {
@@ -237,7 +241,7 @@ func collectWindowsVerificationTargets(installed, candidate, mainName string, ta
 	if mainName == "" {
 		mainName = "tailassist-agent.exe"
 	}
-	fallbackInstalled := filepath.Join(installed, mainName)
+	fallbackInstalled := appname.InstalledPath(installed, mainName)
 	var pairs []windowsTargetPair
 	seen := map[string]bool{}
 	var paths []string
@@ -248,10 +252,10 @@ func collectWindowsVerificationTargets(installed, candidate, mainName string, ta
 		}
 	}
 	for _, target := range targets {
-		if !strings.HasPrefix(target, "tailassist-") || !strings.HasSuffix(target, ".exe") {
+		if !isProgramFile(target) || !strings.HasSuffix(target, ".exe") {
 			continue
 		}
-		installedTarget := filepath.Join(installed, target)
+		installedTarget := appname.InstalledPath(installed, target)
 		if err := regularFile(installedTarget); errors.Is(err, os.ErrNotExist) {
 			if fallbackErr := regularFile(fallbackInstalled); fallbackErr != nil {
 				return nil, nil, fallbackErr

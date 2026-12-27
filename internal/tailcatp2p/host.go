@@ -19,6 +19,7 @@ import (
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
 
@@ -627,7 +628,7 @@ func (m *HostManager) Status() HostStatus {
 		return st
 	}
 	if addr != "" {
-		cmd := "tailassist-agent connect " + addr
+		cmd := appname.Local("tailconnect-agent") + " connect " + addr
 		if derpSpec != "" && (strings.HasPrefix(derpSpec, "http://") || strings.HasPrefix(derpSpec, "https://")) {
 			cmd += " --derp-map " + derpSpec
 		}

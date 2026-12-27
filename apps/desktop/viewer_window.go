@@ -15,7 +15,7 @@ func resolveViewerWindowCommandWithHost(url, defaultDesktop string, host linuxBr
 	}
 	baseArgs := []string{
 		"--app=" + withShellParam(url, "linux"),
-		"--class=tailassist-viewer",
+		"--class=tailconnect-viewer",
 		"--window-size=1440,900",
 		"--new-window",
 		"--no-first-run",

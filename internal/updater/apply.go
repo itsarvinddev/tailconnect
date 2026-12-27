@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 )
 
 var (
@@ -192,7 +194,7 @@ func (a *Applier) discover() error {
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
-	if a.mainName != "tailassist-agent"+ext && a.mainName != "tailassist-desktop"+ext {
+	if !isMainProgram(a.mainName) {
 		return errors.New("run the packaged TailConnect application to enable automatic installation")
 	}
 	a.installDir = filepath.Dir(executable)
@@ -213,7 +215,7 @@ func (a *Applier) discover() error {
 		return errManagedInstall
 	}
 	if a.cfg.HelperPath == "" {
-		a.cfg.HelperPath = filepath.Join(filepath.Dir(executable), "tailassist-updater"+ext)
+		a.cfg.HelperPath = appname.InstalledPath(filepath.Dir(executable), "tailassist-updater"+ext)
 	}
 	helper, err := filepath.Abs(a.cfg.HelperPath)
 	if err != nil {
@@ -311,7 +313,7 @@ func (a *Applier) StageAndSchedule(ctx context.Context, expectedVersion string) 
 	if plan.Bundle {
 		plan.Targets = []string{filepath.Base(a.bundle)}
 	}
-	plan.NativeShell = plan.Bundle && a.mainName == "tailassist-desktop" && os.Getenv("TAILASSIST_DARWIN_OVERLAY_SOCK") != "" && len(os.Getenv("TAILASSIST_NATIVE_UPDATE_NONCE")) >= 32 && len(os.Getenv("TAILASSIST_NATIVE_UPDATE_NONCE")) <= 128
+	plan.NativeShell = plan.Bundle && appname.Same(a.mainName, "tailassist-desktop") && os.Getenv("TAILASSIST_DARWIN_OVERLAY_SOCK") != "" && len(os.Getenv("TAILASSIST_NATIVE_UPDATE_NONCE")) >= 32 && len(os.Getenv("TAILASSIST_NATIVE_UPDATE_NONCE")) <= 128
 	if err = preparePlan(ctx, payload, &plan); err != nil {
 		return result, fmt.Errorf("update preflight failed: %w", err)
 	}
@@ -455,7 +457,7 @@ func cleanUpdateEnvironment(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, entry := range env {
 		key, _, _ := strings.Cut(entry, "=")
-		upper := strings.ToUpper(key)
+		upper := appname.EnvKey(key)
 		if strings.HasPrefix(upper, "TAILASSIST_UPDATE_READY_") {
 			continue
 		}

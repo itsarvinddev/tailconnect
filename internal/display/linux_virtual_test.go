@@ -42,7 +42,7 @@ func TestDetectDesktop(t *testing.T) {
 }
 
 func TestValidOutputName(t *testing.T) {
-	for _, ok := range []string{"TAILASSIST-1", "HEADLESS-12", "a"} {
+	for _, ok := range []string{"TAILCONNECT-1", "HEADLESS-12", "a"} {
 		if err := validOutputName(ok); err != nil {
 			t.Errorf("%q: %v", ok, err)
 		}
@@ -156,7 +156,7 @@ func (f *fakeCompositor) swayJSON() []byte {
 }
 
 const hyprMonitorsFixture = `[{"id":0,"name":"eDP-1","description":"BOE 0x0BCA","make":"BOE","model":"0x0BCA","width":2256,"height":1504,"refreshRate":59.99900,"x":0,"y":0,"scale":1.50,"disabled":false,"availableModes":["2256x1504@60.00Hz"]},
-{"id":1,"name":"TAILASSIST-1","description":"Headless","width":3840,"height":2160,"refreshRate":59.99600,"x":1504,"y":0,"scale":2.00,"disabled":false,"availableModes":[]}]`
+{"id":1,"name":"TAILCONNECT-1","description":"Headless","width":3840,"height":2160,"refreshRate":59.99600,"x":1504,"y":0,"scale":2.00,"disabled":false,"availableModes":[]}]`
 
 const swayOutputsFixture = `[{"id":3,"type":"output","name":"DP-1","make":"Dell Inc.","model":"U2720Q","active":true,"scale":1.0,"current_mode":{"width":3840,"height":2160,"refresh":59997},"modes":[{"width":3840,"height":2160,"refresh":59997}]},
 {"id":7,"type":"output","name":"HEADLESS-1","make":"headless","model":"headless","active":true,"scale":2.0,"current_mode":{"width":2560,"height":1440,"refresh":120000},"modes":[]}]`
@@ -190,20 +190,20 @@ func swayBackend(f *fakeCompositor) *linuxBackend {
 }
 
 func TestHyprlandCreateSetModeRemoveSequence(t *testing.T) {
-	f := &fakeCompositor{t: t, outputs: []outputInfo{{name: "eDP-1", physicalWidth: 2256, physicalHeight: 1504, scale: 1.5, refreshHz: 60}, {name: "TAILASSIST-1", physicalWidth: 800, physicalHeight: 600, scale: 1, refreshHz: 60}}}
+	f := &fakeCompositor{t: t, outputs: []outputInfo{{name: "eDP-1", physicalWidth: 2256, physicalHeight: 1504, scale: 1.5, refreshHz: 60}, {name: "TAILCONNECT-1", physicalWidth: 800, physicalHeight: 600, scale: 1, refreshHz: 60}}}
 	b := hyprBackend(f)
 	ctx := context.Background()
 	d, err := b.create(ctx, Mode{1920, 1080, 2, 60})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.ID != "TAILASSIST-2" || !d.Virtual {
+	if d.ID != "TAILCONNECT-2" || !d.Virtual {
 		t.Fatalf("display: %+v", d)
 	}
 	want := []string{
 		"hyprctl -j monitors all",
-		"hyprctl output create headless TAILASSIST-2",
-		"hyprctl keyword monitor TAILASSIST-2,3840x2160@60,auto,2",
+		"hyprctl output create headless TAILCONNECT-2",
+		"hyprctl keyword monitor TAILCONNECT-2,3840x2160@60,auto,2",
 		"hyprctl -j monitors all",
 	}
 	if !slices.Equal(f.calls, want) {
@@ -218,7 +218,7 @@ func TestHyprlandCreateSetModeRemoveSequence(t *testing.T) {
 	}
 
 	f.calls = nil
-	for _, id := range []string{"TAILASSIST-1", "eDP-1"} {
+	for _, id := range []string{"TAILCONNECT-1", "eDP-1"} {
 		if err := b.remove(ctx, id); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("remove %s: %v", id, err)
 		}
@@ -230,16 +230,16 @@ func TestHyprlandCreateSetModeRemoveSequence(t *testing.T) {
 		t.Fatalf("foreign output touched: %v", f.calls)
 	}
 
-	if err := b.setMode(ctx, "TAILASSIST-2", Mode{1280, 720, 1, 120}); err != nil {
+	if err := b.setMode(ctx, "TAILCONNECT-2", Mode{1280, 720, 1, 120}); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.remove(ctx, "TAILASSIST-2"); err != nil {
+	if err := b.remove(ctx, "TAILCONNECT-2"); err != nil {
 		t.Fatal(err)
 	}
 	want = []string{
-		"hyprctl keyword monitor TAILASSIST-2,1280x720@120,auto,1",
+		"hyprctl keyword monitor TAILCONNECT-2,1280x720@120,auto,1",
 		"hyprctl -j monitors all",
-		"hyprctl output remove TAILASSIST-2",
+		"hyprctl output remove TAILCONNECT-2",
 	}
 	if !slices.Equal(f.calls, want) {
 		t.Fatalf("calls:\n%s", strings.Join(f.calls, "\n"))
@@ -259,7 +259,7 @@ func TestHyprlandRollsBackWhenModeDoesNotTakeEffect(t *testing.T) {
 	if len(f.outputs) != 0 || len(b.ownedVirtualIDs()) != 0 {
 		t.Fatalf("output left behind: %+v", f.outputs)
 	}
-	if last := f.calls[len(f.calls)-1]; last != "hyprctl output remove TAILASSIST-1" {
+	if last := f.calls[len(f.calls)-1]; last != "hyprctl output remove TAILCONNECT-1" {
 		t.Fatalf("no roll-back: %v", f.calls)
 	}
 }

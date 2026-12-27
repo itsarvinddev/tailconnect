@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 	"github.com/itsarvinddev/tailconnect/internal/config"
 )
 
@@ -17,7 +18,7 @@ var appVersion = "0.1.0-dev"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintf(os.Stderr, "tailassist-agent: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s: %v\n", appname.Local("tailconnect-agent"), err)
 		os.Exit(1)
 	}
 }
@@ -56,21 +57,23 @@ func resolveDesktopBinary() (string, error) {
 	}
 	if exe, err := os.Executable(); err == nil {
 		dir := filepath.Dir(exe)
-		cand := filepath.Join(dir, name)
+		cand := appname.InstalledPath(dir, name)
 		if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
 			return cand, nil
 		}
 		if resolved, evalErr := filepath.EvalSymlinks(exe); evalErr == nil {
-			cand = filepath.Join(filepath.Dir(resolved), name)
+			cand = appname.InstalledPath(filepath.Dir(resolved), name)
 			if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
 				return cand, nil
 			}
 		}
 	}
-	if found, err := exec.LookPath(name); err == nil {
-		return found, nil
+	for _, candidate := range []string{appname.Renamed(name), name} {
+		if found, err := exec.LookPath(candidate); err == nil {
+			return found, nil
+		}
 	}
-	return "", fmt.Errorf("sibling %s binary not found (install the full TailConnect package or build tailassist-agent without -tags slim_agent)", name)
+	return "", fmt.Errorf("sibling %s binary not found (install the full TailConnect package or build the agent without -tags slim_agent)", appname.Renamed(name))
 }
 
 func buildHeadlessDesktopArgs(args []string, envMode string) []string {

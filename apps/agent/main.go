@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/itsarvinddev/tailconnect/internal/applog"
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 	"github.com/itsarvinddev/tailconnect/internal/audiomodels"
 	"github.com/itsarvinddev/tailconnect/internal/clipboard"
 	"github.com/itsarvinddev/tailconnect/internal/config"
@@ -40,7 +41,7 @@ var appVersion = "0.1.0-dev"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintf(os.Stderr, "tailassist-agent: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s: %v\n", appname.Local("tailconnect-agent"), err)
 		os.Exit(1)
 	}
 }
@@ -73,7 +74,7 @@ func run(args []string) error {
 		return tailcatp2p.RunConnectCLI(connCtx, args[1:], os.Stdout, os.Stderr, nil)
 	}
 
-	fs := flag.NewFlagSet("tailassist-agent", flag.ContinueOnError)
+	fs := flag.NewFlagSet(appname.Local("tailconnect-agent"), flag.ContinueOnError)
 	devLocal := fs.Bool("dev-local", cfg.Mode == config.ModeDevLocal, "run local HTTP server without embedded tsnet")
 	addr := fs.String("addr", cfg.Addr, "local host dashboard HTTP listen address")
 	hostname := fs.String("hostname", cfg.Hostname, "TailConnect host display name")
@@ -82,7 +83,7 @@ func run(args []string) error {
 	tailcatUnattended := fs.Bool("tailcat-unattended", envBoolTrue("TAILASSIST_TAILCAT_UNATTENDED"), "allow unattended self-machine control over Tailcat P2P (skip host approval gate)")
 	tailcatDERPMap := fs.String("tailcat-derp-map", strings.TrimSpace(os.Getenv("TAILASSIST_TAILCAT_DERP_MAP")), "custom DERP map URL or JSON file path for Tailcat P2P")
 	noTelemetry := fs.Bool("no-telemetry", false, "disable anonymous proof-of-work telemetry for this run")
-	showVersion := fs.Bool("version", false, "print tailassist-agent version and exit")
+	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -125,8 +126,12 @@ func run(args []string) error {
 		return err
 	}
 
+	adoptErr := cfg.AdoptDataDir()
 	logger, closeLog := applog.Setup(cfg.DataDir, "agent", slog.LevelInfo)
 	defer closeLog()
+	if adoptErr != nil {
+		logger.Warn("settings folder was not renamed", "error", adoptErr)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -432,7 +437,7 @@ func run(args []string) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("tailassist-agent host dashboard listening",
+		logger.Info("tailconnect-agent host dashboard listening",
 			"mode", cfg.Mode,
 			"addr", localLn.Addr().String(),
 			"url", "http://"+localLn.Addr().String(),
@@ -451,7 +456,7 @@ func run(args []string) error {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		logger.Info("shutting down tailassist-agent")
+		logger.Info("shutting down tailconnect-agent")
 
 		var errs []error
 		if funnelSrv != nil {

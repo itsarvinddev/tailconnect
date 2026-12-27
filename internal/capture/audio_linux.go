@@ -17,7 +17,7 @@ import (
 
 const (
 	pactlTimeout    = 2 * time.Second
-	meetSinkName    = "tailassist_meet"
+	meetSinkName    = "tailconnect_meet"
 	meetSinkModule  = "module-null-sink"
 	meetSinkDescKey = "device.description=TailConnect Meet (excluded from capture)"
 )

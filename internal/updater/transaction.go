@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 )
 
 type plannedFile struct {
@@ -52,6 +54,85 @@ func portableTargets(goos string) []string {
 		return []string{"tailassist-desktop", "tailassist-agent", "tailassist-updater", "tailassist-linux-capture", "install.sh"}
 	}
 	return []string{"tailassist-desktop", "tailassist-agent", "tailassist-updater"}
+}
+
+func allowedPortableTargets(goos string) []string {
+	legacy := portableTargets(goos)
+	allowed := append([]string(nil), legacy...)
+	for _, name := range legacy {
+		if current := appname.Renamed(name); current != name {
+			allowed = append(allowed, current)
+		}
+	}
+	return allowed
+}
+
+func isProgramFile(name string) bool {
+	return strings.HasPrefix(appname.Renamed(name), appname.Current+"-") && !strings.HasSuffix(name, ".manifest")
+}
+
+func isMainProgram(name string) bool {
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	return appname.Same(name, "tailassist-agent"+ext) || appname.Same(name, "tailassist-desktop"+ext)
+}
+
+func stagePortableTargets(payload string, plan *applyPlan) error {
+	roles := portableTargets(plan.Platform)
+	staged := make([]string, len(roles))
+	renamed := !appname.IsLegacy(plan.MainName)
+	for i, role := range roles {
+		current := appname.Renamed(role)
+		_, currentErr := os.Lstat(filepath.Join(payload, current))
+		legacyErr := os.ErrNotExist
+		if current != role {
+			_, legacyErr = os.Lstat(filepath.Join(payload, role))
+		}
+		switch {
+		case currentErr == nil && legacyErr == nil:
+			return fmt.Errorf("update package contains both %s and %s", role, current)
+		case currentErr == nil:
+			staged[i] = current
+			renamed = renamed || current != role
+		case legacyErr == nil:
+			staged[i] = role
+		case i < requiredPortableTargetCount:
+			return fmt.Errorf("update package is incomplete: %s is missing", current)
+		}
+	}
+	for i, role := range roles {
+		if staged[i] == "" {
+			continue
+		}
+		name := role
+		if renamed {
+			name = appname.Renamed(role)
+		}
+		full := filepath.Join(payload, name)
+		if staged[i] != name {
+			if err := regularFile(filepath.Join(payload, staged[i])); err != nil {
+				return fmt.Errorf("update package is incomplete: %w", err)
+			}
+			if err := os.Rename(filepath.Join(payload, staged[i]), full); err != nil {
+				return err
+			}
+		}
+		if err := regularFile(full); err != nil {
+			return fmt.Errorf("update package is incomplete: %w", err)
+		}
+		if i < requiredPortableTargetCount || strings.HasSuffix(name, ".exe") {
+			if err := validateExecutable(full, plan.Platform, plan.Architecture); err != nil {
+				return fmt.Errorf("update executable %s: %w", name, err)
+			}
+			if err := os.Chmod(full, 0755); err != nil {
+				return err
+			}
+		}
+		plan.Targets = append(plan.Targets, name)
+	}
+	return nil
 }
 
 const (
@@ -105,23 +186,8 @@ func preparePlan(ctx context.Context, payload string, plan *applyPlan) error {
 			return err
 		}
 	} else {
-		for i, name := range portableTargets(plan.Platform) {
-			full := filepath.Join(payload, name)
-			if _, err := os.Lstat(full); errors.Is(err, os.ErrNotExist) && i >= requiredPortableTargetCount {
-				continue
-			}
-			if err := regularFile(full); err != nil {
-				return fmt.Errorf("update package is incomplete: %w", err)
-			}
-			if i < requiredPortableTargetCount || strings.HasSuffix(name, ".exe") {
-				if err := validateExecutable(full, plan.Platform, plan.Architecture); err != nil {
-					return fmt.Errorf("update executable %s: %w", name, err)
-				}
-				if err := os.Chmod(full, 0755); err != nil {
-					return err
-				}
-			}
-			plan.Targets = append(plan.Targets, name)
+		if err := stagePortableTargets(payload, plan); err != nil {
+			return err
 		}
 		if err := validateWindowsPublisher(ctx, plan.InstallDir, payload, plan.MainName, plan.Targets); err != nil {
 			return err
@@ -311,7 +377,7 @@ func loadPlan(ctx context.Context, planPath, expectedDigest string) (applyPlan, 
 	if !filepath.IsAbs(plan.InstallDir) || filepath.Clean(plan.InstallDir) != plan.InstallDir || filepath.Dir(transaction) != plan.InstallDir || isManagedInstall(filepath.Join(plan.InstallDir, plan.MainName)) {
 		return plan, "", errors.New("invalid updater installation path")
 	}
-	allowed := portableTargets(runtime.GOOS)
+	allowed := allowedPortableTargets(runtime.GOOS)
 	if plan.Bundle {
 		if runtime.GOOS != "darwin" {
 			return plan, "", errors.New("bundle update on non-macOS host")
@@ -325,16 +391,17 @@ func loadPlan(ctx context.Context, planPath, expectedDigest string) (applyPlan, 
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
-	if plan.MainName != "tailassist-agent"+ext && plan.MainName != "tailassist-desktop"+ext {
+	if !isMainProgram(plan.MainName) {
 		return plan, "", errors.New("invalid updater restart target")
 	}
-	if plan.NativeShell && (!plan.Bundle || plan.Platform != "darwin" || plan.MainName != "tailassist-desktop") {
+	if plan.NativeShell && (!plan.Bundle || plan.Platform != "darwin" || !appname.Same(plan.MainName, "tailassist-desktop")) {
 		return plan, "", errors.New("invalid native shell restart identity")
 	}
 	if len(plan.Targets) < 1 || len(plan.Targets) > len(allowed) || len(plan.Files) == 0 || len(plan.Files) > maxArchiveFiles {
 		return plan, "", errors.New("invalid updater target count")
 	}
 	seen := map[string]bool{}
+	legacyNames, currentNames := 0, 0
 	for _, target := range plan.Targets {
 		valid := false
 		for _, name := range allowed {
@@ -342,12 +409,21 @@ func loadPlan(ctx context.Context, planPath, expectedDigest string) (applyPlan, 
 				valid = true
 			}
 		}
-		if !valid || seen[target] {
+		role := appname.Renamed(target)
+		if !valid || seen[role] {
 			return plan, "", errors.New("invalid updater replacement target")
 		}
-		seen[target] = true
+		seen[role] = true
+		if role != target {
+			legacyNames++
+		} else if appname.Original(target) != target {
+			currentNames++
+		}
 	}
-	if !plan.Bundle && (!seen["tailassist-agent"+ext] || !seen["tailassist-desktop"+ext] || !seen["tailassist-updater"+ext]) {
+	if !plan.Bundle && legacyNames > 0 && currentNames > 0 {
+		return plan, "", errors.New("updater plan mixes old and new program names")
+	}
+	if !plan.Bundle && (!seen["tailconnect-agent"+ext] || !seen["tailconnect-desktop"+ext] || !seen["tailconnect-updater"+ext]) {
 		return plan, "", errors.New("updater plan omits required executable")
 	}
 	if err := validatePlanFiles(ctx, plan, transaction); err != nil {
@@ -374,9 +450,11 @@ func validatePlanFiles(ctx context.Context, plan applyPlan, transaction string) 
 		}
 	}
 	for _, target := range plan.Targets {
-		existing := filepath.Join(plan.InstallDir, target)
-		if err := rejectSymlinkPath(existing); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+		for _, name := range []string{target, appname.Original(target)} {
+			existing := filepath.Join(plan.InstallDir, name)
+			if err := rejectSymlinkPath(existing); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 	}
 	if plan.Bundle {
@@ -384,7 +462,7 @@ func validatePlanFiles(ctx context.Context, plan applyPlan, transaction string) 
 		return validateMacBundle(ctx, filepath.Join(plan.InstallDir, name), filepath.Join(payload, name))
 	}
 	for _, name := range plan.Targets {
-		if strings.HasPrefix(name, "tailassist-") && !strings.HasSuffix(name, ".manifest") {
+		if isProgramFile(name) {
 			if err := validateExecutable(filepath.Join(payload, name), plan.Platform, plan.Architecture); err != nil {
 				return err
 			}
@@ -415,8 +493,8 @@ func replaceFiles(plan applyPlan, transaction string, rename renameFunc) (func()
 		return func() error { return atomicExchange(saved, live) }, nil
 	}
 	type moved struct {
-		name     string
-		old, new bool
+		name              string
+		old, new, retired bool
 	}
 	var changes []moved
 	rollback := func() error {
@@ -424,6 +502,12 @@ func replaceFiles(plan applyPlan, transaction string, rename renameFunc) (func()
 		for i := len(changes) - 1; i >= 0; i-- {
 			change := changes[i]
 			live := filepath.Join(plan.InstallDir, change.name)
+			if change.retired {
+				if err := renameWithRetry(filepath.Join(backup, change.name), live, rename); err != nil {
+					failures = append(failures, err)
+				}
+				continue
+			}
 			if !change.new {
 				continue
 			}
@@ -461,6 +545,28 @@ func replaceFiles(plan applyPlan, transaction string, rename renameFunc) (func()
 		}
 		current.new = true
 	}
+	for _, name := range plan.Targets {
+		legacy := appname.Original(name)
+		if legacy == name {
+			continue
+		}
+		live := filepath.Join(plan.InstallDir, legacy)
+		info, err := os.Lstat(live)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err == nil && !info.Mode().IsRegular() {
+			err = errors.New("installed update target is not a regular file")
+		}
+		if err == nil {
+			err = renameWithRetry(live, filepath.Join(backup, legacy), rename)
+		}
+		if err != nil {
+			undo := rollback()
+			return nil, errors.Join(err, undo)
+		}
+		changes = append(changes, moved{name: legacy, retired: true})
+	}
 	return rollback, nil
 }
 
@@ -479,7 +585,7 @@ func renameWithRetry(old, new string, rename renameFunc) error {
 }
 
 func restartCommand(plan applyPlan) *exec.Cmd {
-	target := filepath.Join(plan.InstallDir, plan.MainName)
+	target := appname.InstalledPath(plan.InstallDir, plan.MainName)
 	args := plan.RestartArgs
 	if plan.Bundle {
 		executable := plan.MainName
@@ -487,7 +593,7 @@ func restartCommand(plan applyPlan) *exec.Cmd {
 			executable = macNativeShellExecutable
 			args = nil
 		}
-		target = filepath.Join(plan.InstallDir, plan.Targets[0], "Contents", "MacOS", executable)
+		target = appname.InstalledPath(filepath.Join(plan.InstallDir, plan.Targets[0], "Contents", "MacOS"), executable)
 	}
 	cmd := exec.Command(target, args...)
 	cmd.Dir = plan.InstallDir

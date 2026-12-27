@@ -18,6 +18,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 	"github.com/itsarvinddev/tailconnect/internal/windowsservice"
 )
 
@@ -95,7 +96,7 @@ func resolveWindowsNativeCaptureHelper() string {
 		return ""
 	}
 	if exe, err := os.Executable(); err == nil {
-		cand := filepath.Join(filepath.Dir(exe), "tailassist-win-capture.exe")
+		cand := appname.InstalledPath(filepath.Dir(exe), "tailassist-win-capture.exe")
 		if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
 			return cand
 		}

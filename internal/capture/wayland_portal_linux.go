@@ -65,7 +65,7 @@ func waylandRestoreTokenPath() string {
 	if err != nil || strings.TrimSpace(cfgDir) == "" {
 		return ""
 	}
-	return filepath.Join(cfgDir, "tailassist", "wayland_screencast_token")
+	return filepath.Join(config.DataDirIn(cfgDir), "wayland_screencast_token")
 }
 
 func waylandRestoreTokenPathFor(key string) string {

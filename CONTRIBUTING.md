@@ -20,7 +20,7 @@ The workspace lockfile covers the public website, documentation, desktop dashboa
 Start a local Go host in one terminal. The separate temporary profile keeps test rooms and staged files away from the installed desktop profile.
 
 ```bash
-TAILASSIST_DATA_DIR="$(mktemp -d)" make dev-agent
+TAILCONNECT_DATA_DIR="$(mktemp -d)" make dev-agent
 ```
 
 Start the dashboard in a second terminal.
@@ -31,7 +31,7 @@ make dev-web
 
 Open `http://127.0.0.1:5173`. Vite forwards `/api` requests and WebSockets to the agent at `127.0.0.1:7443`. The host is in local mode, so this loop needs no Tailscale account. Use the [local development guide](https://tailconnect.com/docs/developers/local-development) if that port is already occupied.
 
-For a persistent test profile, set `TAILASSIST_DATA_DIR` to a dedicated directory and reuse it between runs. Give concurrent hosts different profiles and ports. Check [runtime configuration](https://tailconnect.com/docs/developers/configuration) before changing defaults.
+For a persistent test profile, set `TAILCONNECT_DATA_DIR` to a dedicated directory and reuse it between runs. Give concurrent hosts different profiles and ports. Check [runtime configuration](https://tailconnect.com/docs/developers/configuration) before changing defaults.
 
 ## Choose the source and checks
 
@@ -74,7 +74,7 @@ Check that the new guide appears in navigation, search and the [Markdown index](
 - Keep the core Go applications buildable with `CGO_ENABLED=0` for Linux AMD64, macOS ARM64 and Windows AMD64. Native helpers and the race detector have separate toolchain requirements.
 - Keep public browser routes within `Server.GuestHandler()`. Preserve input permission checks, explicit approval where required, filename validation and file integrity checks. Cover refusals and cancellation as well as success.
 - Preserve closed-schema validation and opt-out tests for usage reports. Exclude addresses, hostnames, account names, credentials, invitations, filenames and clipboard contents. Review [privacy and usage reports](https://tailconnect.com/docs/reference/privacy) and the [collector source](services/stats-worker) for changes to the collector.
-- Keep compatibility with installed profiles and update packages. Check migration behavior before renaming any `tailassist` identifiers.
+- Keep compatibility with installed profiles and update packages. Check migration behavior before renaming any `tailassist` identifiers, and look up program files through `internal/appname`, which knows both spellings.
 
 ## Contribution licenses
 

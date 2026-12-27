@@ -72,7 +72,7 @@ CAPTURE_CONTENT=""
 HELPER_RECOMMENDS=""
 HELPER_DEPENDS=""
 if [ -x "$PORTABLE/tailassist-linux-capture" ]; then
-  CAPTURE_CONTENT="$(content "$PORTABLE/tailassist-linux-capture" /usr/bin/tailassist-linux-capture 0755)"
+  CAPTURE_CONTENT="$(content "$PORTABLE/tailassist-linux-capture" /usr/bin/tailconnect-linux-capture 0755)"
   HELPER_RECOMMENDS="  - libva
   - libdrm
   - pipewire-libs"
@@ -83,7 +83,7 @@ fi
 
 NOTICE_CONTENT=""
 if [ -f "$PORTABLE/FFmpeg-NOTICE.txt" ]; then
-  NOTICE_CONTENT="$(content "$PORTABLE/FFmpeg-NOTICE.txt" /usr/share/doc/tailassist/FFmpeg-NOTICE.txt 0644 doc)"
+  NOTICE_CONTENT="$(content "$PORTABLE/FFmpeg-NOTICE.txt" /usr/share/doc/tailconnect/FFmpeg-NOTICE.txt 0644 doc)"
 fi
 
 write_format_marker() {
@@ -127,7 +127,7 @@ EOF
 chmod 0755 "$STAGE/rpm-postrm.sh"
 
 cat > "$STAGE/nfpm.yaml" <<EOF
-name: tailassist
+name: tailconnect
 arch: ${ARCH}
 platform: linux
 version: ${VERSION}
@@ -160,23 +160,33 @@ recommends:
   - xdg-utils
   - /usr/bin/ffmpeg
 ${HELPER_RECOMMENDS}
+replaces:
+  - tailassist
+provides:
+  - tailassist
 scripts:
   postinstall: ${STAGE}/rpm-postinst.sh
   postremove: ${STAGE}/rpm-postrm.sh
 contents:
-$(content "$PORTABLE/tailassist-desktop" /usr/bin/tailassist-desktop 0755)
-$(content "$PORTABLE/tailassist-agent" /usr/bin/tailassist-agent 0755)
-$(content "$PORTABLE/tailassist-updater" /usr/bin/tailassist-updater 0755)
+$(content "$PORTABLE/tailassist-desktop" /usr/bin/tailconnect-desktop 0755)
+$(content "$PORTABLE/tailassist-agent" /usr/bin/tailconnect-agent 0755)
+$(content "$PORTABLE/tailassist-updater" /usr/bin/tailconnect-updater 0755)
+  - src: tailconnect-desktop
+    dst: /usr/bin/tailconnect
+    type: symlink
 ${CAPTURE_CONTENT}
-$(content "$PORTABLE/share/tailassist.desktop" /usr/share/applications/tailassist.desktop 0644)
-$(content "$PORTABLE/share/tailassist.svg" /usr/share/icons/hicolor/scalable/apps/tailassist.svg 0644)
-$(content "$PORTABLE/share/tailassist.png" /usr/share/icons/hicolor/256x256/apps/tailassist.png 0644)
-$(content "$PORTABLE/share/70-tailassist-uinput.rules" /usr/lib/udev/rules.d/70-tailassist-uinput.rules 0644)
-$(content "$PORTABLE/share/tailassist-uinput.conf" /usr/lib/modules-load.d/tailassist-uinput.conf 0644)
-$(content "$PORTABLE/share/tailassist-agent.service" /usr/lib/systemd/user/tailassist-agent.service 0644)
-$(content "$STAGE/package-format" /usr/lib/tailassist/package-format 0644)
-$(content "$PORTABLE/LICENSE" /usr/share/licenses/tailassist/LICENSE 0644 license)
-$(content "$PORTABLE/noVNC-NOTICE.txt" /usr/share/doc/tailassist/noVNC-NOTICE.txt 0644 doc)
+$(content "$PORTABLE/share/tailconnect.desktop" /usr/share/applications/tailconnect.desktop 0644)
+$(content "$PORTABLE/share/tailconnect.svg" /usr/share/icons/hicolor/scalable/apps/tailconnect.svg 0644)
+$(content "$PORTABLE/share/tailconnect.png" /usr/share/icons/hicolor/256x256/apps/tailconnect.png 0644)
+$(content "$PORTABLE/share/70-tailconnect-uinput.rules" /usr/lib/udev/rules.d/70-tailconnect-uinput.rules 0644)
+$(content "$PORTABLE/share/tailconnect-uinput.conf" /usr/lib/modules-load.d/tailconnect-uinput.conf 0644)
+$(content "$PORTABLE/share/tailconnect-agent.service" /usr/lib/systemd/user/tailconnect-agent.service 0644)
+  - src: tailconnect-agent.service
+    dst: /usr/lib/systemd/user/tailassist-agent.service
+    type: symlink
+$(content "$STAGE/package-format" /usr/lib/tailconnect/package-format 0644)
+$(content "$PORTABLE/LICENSE" /usr/share/licenses/tailconnect/LICENSE 0644 license)
+$(content "$PORTABLE/noVNC-NOTICE.txt" /usr/share/doc/tailconnect/noVNC-NOTICE.txt 0644 doc)
 ${NOTICE_CONTENT}
 EOF
 
@@ -202,6 +212,8 @@ depends:
   - glibc
   - hicolor-icon-theme
 ${HELPER_DEPENDS}
+conflicts:
+  - tailassist
 recommends:
   - "chromium: opens TailConnect in its own window"
   - "pipewire: screen and audio capture on Wayland"
@@ -248,35 +260,35 @@ fi
 APPDIR="$STAGE/TailConnect.AppDir"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
   "$APPDIR/usr/share/icons/hicolor/scalable/apps" "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
-  "$APPDIR/usr/share/doc/tailassist" "$APPDIR/usr/share/tailassist"
-for bin in tailassist-desktop tailassist-agent tailassist-updater tailassist-linux-capture; do
-  if [ -x "$PORTABLE/$bin" ]; then
-    install -m 0755 "$PORTABLE/$bin" "$APPDIR/usr/bin/$bin"
+  "$APPDIR/usr/share/doc/tailconnect" "$APPDIR/usr/share/tailconnect"
+for program in desktop agent updater linux-capture; do
+  if [ -x "$PORTABLE/tailassist-$program" ]; then
+    install -m 0755 "$PORTABLE/tailassist-$program" "$APPDIR/usr/bin/tailconnect-$program"
   fi
 done
-install -m 0644 "$PORTABLE/share/tailassist.desktop" "$APPDIR/usr/share/applications/tailassist.desktop"
-install -m 0644 "$PORTABLE/share/tailassist.desktop" "$APPDIR/tailassist.desktop"
-install -m 0644 "$PORTABLE/share/tailassist.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/tailassist.svg"
-install -m 0644 "$PORTABLE/share/tailassist.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/tailassist.png"
-install -m 0644 "$PORTABLE/share/tailassist.png" "$APPDIR/tailassist.png"
-ln -s tailassist.png "$APPDIR/.DirIcon"
+install -m 0644 "$PORTABLE/share/tailconnect.desktop" "$APPDIR/usr/share/applications/tailconnect.desktop"
+install -m 0644 "$PORTABLE/share/tailconnect.desktop" "$APPDIR/tailconnect.desktop"
+install -m 0644 "$PORTABLE/share/tailconnect.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/tailconnect.svg"
+install -m 0644 "$PORTABLE/share/tailconnect.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/tailconnect.png"
+install -m 0644 "$PORTABLE/share/tailconnect.png" "$APPDIR/tailconnect.png"
+ln -s tailconnect.png "$APPDIR/.DirIcon"
 install -m 0644 "$PORTABLE/LICENSE" "$PORTABLE/noVNC-NOTICE.txt" \
-  "$PORTABLE/share/70-tailassist-uinput.rules" "$PORTABLE/share/tailassist-uinput.conf" \
-  "$APPDIR/usr/share/doc/tailassist/"
+  "$PORTABLE/share/70-tailconnect-uinput.rules" "$PORTABLE/share/tailconnect-uinput.conf" \
+  "$APPDIR/usr/share/doc/tailconnect/"
 if [ -f "$PORTABLE/FFmpeg-NOTICE.txt" ]; then
-  install -m 0644 "$PORTABLE/FFmpeg-NOTICE.txt" "$APPDIR/usr/share/doc/tailassist/"
+  install -m 0644 "$PORTABLE/FFmpeg-NOTICE.txt" "$APPDIR/usr/share/doc/tailconnect/"
 fi
-install -m 0755 "$PORTABLE/install.sh" "$APPDIR/usr/share/tailassist/install.sh"
-install -m 0644 "$PORTABLE/share/tailassist.desktop" "$PORTABLE/share/tailassist.svg" "$PORTABLE/share/tailassist.png" \
-  "$APPDIR/usr/share/tailassist/"
+install -m 0755 "$PORTABLE/install.sh" "$APPDIR/usr/share/tailconnect/install.sh"
+install -m 0644 "$PORTABLE/share/tailconnect.desktop" "$PORTABLE/share/tailconnect.svg" "$PORTABLE/share/tailconnect.png" \
+  "$APPDIR/usr/share/tailconnect/"
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
-LAUNCHER="$HERE/usr/share/tailassist/install.sh"
+LAUNCHER="$HERE/usr/share/tailconnect/install.sh"
 case "${1:-}" in
   agent)
     shift
-    exec "$HERE/usr/bin/tailassist-agent" "$@"
+    exec "$HERE/usr/bin/tailconnect-agent" "$@"
     ;;
   --install-launcher)
     if [ -z "${APPIMAGE:-}" ]; then
@@ -293,7 +305,7 @@ esac
 if [ -n "${APPIMAGE:-}" ] && [ "${TAILCONNECT_NO_LAUNCHER:-0}" != "1" ]; then
   sh "$LAUNCHER" --launcher-for "$APPIMAGE" --first-run --quiet || true
 fi
-exec "$HERE/usr/bin/tailassist-desktop" "$@"
+exec "$HERE/usr/bin/tailconnect-desktop" "$@"
 EOF
 chmod 0755 "$APPDIR/AppRun"
 

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 	"github.com/itsarvinddev/tailconnect/internal/display"
 	"github.com/itsarvinddev/tailconnect/internal/protocol"
 )
@@ -22,31 +23,31 @@ import (
 const cliUsage = `TailConnect agent CLI
 
 Usage:
-  tailassist-agent [flags]              Start the host daemon
-  tailassist-agent status               Host, displays, sessions, peers and hints
-  tailassist-agent url                  Print the shareable host URL
-  tailassist-agent sessions             Open rooms, their participants and capture state
-  tailassist-agent peers                Tailnet peers: OS, online, path and wakeability
-  tailassist-agent display list         List host displays and available modes
-  tailassist-agent display add --width 1920 --height 1080 [--hidpi] [--hz 60]
-  tailassist-agent display remove <id>  Remove a TailConnect virtual display
-  tailassist-agent display mode <id> --width 1920 --height 1080 [--hidpi] [--hz 60]
-  tailassist-agent display install-driver  Install the optional Windows virtual display driver
-  tailassist-agent wake <peer|mac>      Send a Wake-on-LAN magic packet
-  tailassist-agent update [--apply]     Check for an update; --apply installs it and restarts
-  tailassist-agent secure-desktop [status|install|remove|settings]
-  tailassist-agent privacy [status|on|off]
-  tailassist-agent direct-network [status|on|off|rotate|revoke-sessions|clear-passphrase]
-  tailassist-agent tailcat [status|on|off|rotate|approval|unattended] [--derp-map <url|file>]
-  tailassist-agent connect <tc-address> [--addr 127.0.0.1:0] [--derp-map <url>] [--open]
-  tailassist-agent version              Print the agent version
-  tailassist-agent help                 Show this help
+  tailconnect-agent [flags]              Start the host daemon
+  tailconnect-agent status               Host, displays, sessions, peers and hints
+  tailconnect-agent url                  Print the shareable host URL
+  tailconnect-agent sessions             Open rooms, their participants and capture state
+  tailconnect-agent peers                Tailnet peers: OS, online, path and wakeability
+  tailconnect-agent display list         List host displays and available modes
+  tailconnect-agent display add --width 1920 --height 1080 [--hidpi] [--hz 60]
+  tailconnect-agent display remove <id>  Remove a TailConnect virtual display
+  tailconnect-agent display mode <id> --width 1920 --height 1080 [--hidpi] [--hz 60]
+  tailconnect-agent display install-driver  Install the optional Windows virtual display driver
+  tailconnect-agent wake <peer|mac>      Send a Wake-on-LAN magic packet
+  tailconnect-agent update [--apply]     Check for an update; --apply installs it and restarts
+  tailconnect-agent secure-desktop [status|install|remove|settings]
+  tailconnect-agent privacy [status|on|off]
+  tailconnect-agent direct-network [status|on|off|rotate|revoke-sessions|clear-passphrase]
+  tailconnect-agent tailcat [status|on|off|rotate|approval|unattended] [--derp-map <url|file>]
+  tailconnect-agent connect <tc-address> [--addr 127.0.0.1:0] [--derp-map <url>] [--open]
+  tailconnect-agent version              Print the agent version
+  tailconnect-agent help                 Show this help
 
 Flags for 'wake':
   --broadcast <ip>   Send to this broadcast address instead of auto-detecting
 
 Environment:
-  TAILASSIST_ADDR    Local control address (default 127.0.0.1:7443)
+  TAILCONNECT_ADDR   Local control address (default 127.0.0.1:7443)
 `
 
 func runCLI(args []string, addr, version string, stdout, stderr io.Writer) (handled bool, exitCode int) {
@@ -81,7 +82,7 @@ func runCLI(args []string, addr, version string, stdout, stderr io.Writer) (hand
 		fmt.Fprintf(stdout, "Version:  %s\n", version)
 		return true, 0
 	case "help", "--help", "-h":
-		fmt.Fprint(stdout, cliUsage)
+		fmt.Fprint(stdout, strings.ReplaceAll(cliUsage, "tailconnect-agent", appname.Local("tailconnect-agent")))
 		return true, 0
 	default:
 		return false, 0
@@ -596,7 +597,7 @@ func cliTailcat(addr string, args []string, stdout, stderr io.Writer) int {
 	case "unattended":
 		err = postJSON(ctx, addr, "/api/network/tailcat", map[string]any{"require_approval": false, "persist_key": true}, &result)
 	default:
-		fmt.Fprintln(stderr, "Error: usage: tailassist-agent tailcat [status|on|off|rotate|approval|unattended] [--derp-map <url|file>]")
+		fmt.Fprintln(stderr, "Error: usage: "+appname.Local("tailconnect-agent")+" tailcat [status|on|off|rotate|approval|unattended] [--derp-map <url|file>]")
 		return 2
 	}
 	if err != nil {
