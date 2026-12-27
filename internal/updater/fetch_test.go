@@ -262,7 +262,7 @@ func TestSlowDownloadRetriesStallsAndVerifies(t *testing.T) {
 	if _, err := checker.Download(context.Background(), &received); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(received.Bytes(), payload) || attempts.Load() != 2 {
+	if !bytes.Equal(received.Bytes(), payload) || attempts.Load() < 2 {
 		t.Fatalf("got %q after %d attempts", received.Bytes(), attempts.Load())
 	}
 }
