@@ -157,7 +157,7 @@ type LocalDevNode struct {
 
 func NewLocalDevNode(hostname, addr string) *LocalDevNode {
 	if hostname == "" {
-		hostname = "tailassist-local"
+		hostname = "tailconnect-local"
 	}
 	if addr == "" {
 		addr = "127.0.0.1:7443"
@@ -230,7 +230,7 @@ func (n *LocalDevNode) WhoIs(_ context.Context, remoteAddr string) (WhoIsIdentit
 	return WhoIsIdentity{
 		NodeStableID: "local-dev-node",
 		NodeName:     n.hostname,
-		LoginName:    "dev@local.tailassist",
+		LoginName:    "dev@local.tailconnect",
 		DisplayName:  "Local Dev User",
 		TailnetIPs:   []string{host},
 	}, nil
@@ -253,7 +253,7 @@ func (n *LocalDevNode) Status() NodeStatus {
 		BackendState:    "LocalDev",
 		Ready:           n.started,
 		TailnetName:     "local.dev",
-		SelfLogin:       "dev@local.tailassist",
+		SelfLogin:       "dev@local.tailconnect",
 		SelfDisplayName: "Local Dev User",
 		SelfDeviceID:    "local-dev-node",
 		FunnelActive:    false,
@@ -265,7 +265,7 @@ func (n *LocalDevNode) Status() NodeStatus {
 			HTTPSEnabled:    false,
 			FunnelCapable:   false,
 			Warnings: []string{
-				"Running in --dev-local offline mode; start without --dev-local (TAILASSIST_MODE=tailnet) to use embedded Tailscale (tsnet).",
+				"Running in --dev-local offline mode; start without --dev-local (TAILCONNECT_MODE=tailnet) to use embedded Tailscale (tsnet).",
 			},
 		},
 	}

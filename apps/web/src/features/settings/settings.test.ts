@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { HealthResponse, ReadinessCheck, TailnetStatusResponse } from '@tailassist/protocol';
+import type { HealthResponse, ReadinessCheck, TailnetStatusResponse } from '@tailconnect/protocol';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { computeSetupChecklist } from '../../components/onboarding/setupChecklist';

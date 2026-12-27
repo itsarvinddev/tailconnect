@@ -1,6 +1,6 @@
 # TailConnect Desktop Packaging & Signing Manifests
 
-This directory contains platform metadata, icons, and installer definitions used by `scripts/package-{macos,linux,windows}.sh` and `.github/workflows/release.yml` to package `tailassist-desktop` and `tailassist-agent`.
+This directory contains platform metadata, icons, and installer definitions used by `scripts/package-{macos,linux,windows}.sh` and `.github/workflows/release.yml` to package `tailconnect-desktop` and `tailconnect-agent`.
 
 ## Desktop App Icons (`icons/`)
 
@@ -24,13 +24,13 @@ make gen-icons
 - `linux/tailconnect.desktop`: Freedesktop menu launcher entry.
 - `linux/70-tailconnect-uinput.rules`: Grants the logged-in local seat user (`uaccess`) and members of the `input` group write access to `/dev/uinput` so virtual mouse/keyboard HID injection works without running TailConnect as `root`.
 - `linux/tailconnect-uinput.conf`: `modules-load.d` entry so the kernel loads `uinput` at boot.
-- `linux/tailconnect-agent.service`: `systemd --user` unit for always-on headless TailConnect (`systemctl --user enable --now tailconnect-agent`). The packages also install it under its earlier name `tailassist-agent.service`, so a unit enabled before 0.2.22 keeps starting.
+- `linux/tailconnect-agent.service`: `systemd --user` unit for always-on headless TailConnect (`systemctl --user enable --now tailconnect-agent`). The packages also install it under its earlier name `tailconnect-agent.service`, so a unit enabled before 0.2.22 keeps starting.
 - Packaging command: `make package-linux VERSION=v0.5.0` (outputs `.deb` + portable `.tar.gz`).
 
 ## Windows (`.zip` / PerMonitorV2 Manifest / NSIS & PowerShell Installer)
 
-- `windows/tailassist.manifest`: Side-by-side `PerMonitorV2` DPI awareness manifest (`tailassist-desktop.exe.manifest`) so normalized pointer coordinates `[0.0, 1.0]` map accurately across mixed-DPI multi-monitor setups, running as `asInvoker` (least privilege).
-- `windows/Install-TailAssist.ps1`: Zero-UAC per-user PowerShell installer/uninstaller included in the portable `.zip`.
+- `windows/tailconnect.manifest`: Side-by-side `PerMonitorV2` DPI awareness manifest (`tailconnect-desktop.exe.manifest`) so normalized pointer coordinates `[0.0, 1.0]` map accurately across mixed-DPI multi-monitor setups, running as `asInvoker` (least privilege).
+- `windows/Install-TailConnect.ps1`: Zero-UAC per-user PowerShell installer/uninstaller included in the portable `.zip`.
 - `windows/installer.nsi`: Per-user NSIS installer script (`makensis`) for producing signed Windows `Setup.exe` installers. It asks once whether to allow the app through Windows Firewall, which needs administrator approval; a silent install skips the question.
 - Packaging command: `make package-windows VERSION=v0.5.0` (outputs `.zip`, plus `-setup.exe` when `makensis` is installed).
 

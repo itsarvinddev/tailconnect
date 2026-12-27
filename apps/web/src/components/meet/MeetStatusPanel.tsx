@@ -1,4 +1,4 @@
-import type { AudioModelPackStatus, MeetStatusResponse } from '@tailassist/protocol';
+import type { AudioModelPackStatus, MeetStatusResponse } from '@tailconnect/protocol';
 import {
   Activity,
   ChevronDown,

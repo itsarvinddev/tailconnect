@@ -4,12 +4,12 @@ import mark from '../components/pointer-t.json';
 export type ThemePreference = 'system' | 'dark' | 'light';
 export type ResolvedTheme = 'dark' | 'light';
 
-export const THEME_STORAGE_KEY = 'tailassist.theme';
+export const THEME_STORAGE_KEY = 'tailconnect.theme';
 
 export const PALETTES = ['pointer-t', 'sea-glass', 'dusk', 'paper-crane', 'ribbon'] as const;
 export type Palette = (typeof PALETTES)[number];
 export const DEFAULT_PALETTE: Palette = 'pointer-t';
-export const PALETTE_STORAGE_KEY = 'tailassist.palette';
+export const PALETTE_STORAGE_KEY = 'tailconnect.palette';
 
 export function parsePalette(raw: unknown): Palette {
   return (PALETTES as readonly unknown[]).includes(raw) ? (raw as Palette) : DEFAULT_PALETTE;

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { CURSOR_SHAPE_NAMES, normalizeCursorShape } from '@tailassist/protocol';
+import { CURSOR_SHAPE_NAMES, normalizeCursorShape } from '@tailconnect/protocol';
 import { TOUCH_CURSOR_VIEWBOX, touchCursorShape } from './touchCursorShapes';
 
 describe('touchCursorShape', () => {

@@ -220,7 +220,7 @@ func (h *hostWindow) configureWebViewSettings() bool {
 	}
 	defer settings6.unknown().Release()
 	var devTools uintptr
-	if os.Getenv("TAILASSIST_DEVTOOLS") == "1" {
+	if os.Getenv("TAILCONNECT_DEVTOOLS") == "1" {
 		devTools = 1
 	}
 	if !settings6.call(slotSettingsPutIsStatusBarEnabled, 0) ||

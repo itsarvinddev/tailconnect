@@ -1,4 +1,4 @@
-import type { TailnetPeer, TailnetStatusResponse } from '@tailassist/protocol';
+import type { TailnetPeer, TailnetStatusResponse } from '@tailconnect/protocol';
 
 export function illustrationFor(name: string): 'laptop' | 'monitor' {
   const normalized = name.trim().toLowerCase();

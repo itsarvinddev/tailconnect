@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/itsarvinddev/tailconnect/internal/appname"
 )
 
 func TestWindowsPortableUpdatesServiceAndInstallerPayloadAsOneUnit(t *testing.T) {
@@ -22,7 +24,7 @@ func TestWindowsPortableUpdatesServiceAndInstallerPayloadAsOneUnit(t *testing.T)
 		data := []byte("new portable bytes: " + name)
 		if strings.HasSuffix(name, ".ps1") {
 			var err error
-			data, err = os.ReadFile(filepath.Join("..", "..", "apps", "desktop", "build", "windows", name))
+			data, err = os.ReadFile(filepath.Join("..", "..", "apps", "desktop", "build", "windows", appname.Renamed(name)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -58,9 +60,9 @@ func TestWindowsPortableUpdatesServiceAndInstallerPayloadAsOneUnit(t *testing.T)
 }
 
 func TestWindowsPackagedPortableUpdateAndRollback(t *testing.T) {
-	archive := os.Getenv("TAILASSIST_TEST_WINDOWS_PACKAGE")
+	archive := os.Getenv("TAILCONNECT_TEST_WINDOWS_PACKAGE")
 	if archive == "" {
-		t.Skip("set TAILASSIST_TEST_WINDOWS_PACKAGE to a packaged Windows zip")
+		t.Skip("set TAILCONNECT_TEST_WINDOWS_PACKAGE to a packaged Windows zip")
 	}
 	if runtime.GOOS == "windows" {
 		t.Skip("artifact smoke test runs on a build host; native Authenticode checks require an installed app")

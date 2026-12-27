@@ -66,22 +66,31 @@ func InstalledPath(dir, name string) string {
 func AdoptEnv() {
 	for _, entry := range os.Environ() {
 		key, value, _ := strings.Cut(entry, "=")
-		if !strings.HasPrefix(strings.ToUpper(key), envPrefix) {
+		if !strings.HasPrefix(strings.ToUpper(key), legacyEnvPrefix) {
 			continue
 		}
-		legacy := legacyEnvPrefix + strings.ToUpper(key)[len(envPrefix):]
-		if _, set := os.LookupEnv(legacy); !set {
-			_ = os.Setenv(legacy, value)
+		current := envPrefix + strings.ToUpper(key)[len(legacyEnvPrefix):]
+		if _, set := os.LookupEnv(current); !set {
+			_ = os.Setenv(current, value)
 		}
 	}
 }
 
 func EnvKey(key string) string {
 	upper := strings.ToUpper(key)
-	if strings.HasPrefix(upper, envPrefix) {
-		return legacyEnvPrefix + upper[len(envPrefix):]
+	if strings.HasPrefix(upper, legacyEnvPrefix) {
+		return envPrefix + upper[len(legacyEnvPrefix):]
 	}
 	return upper
+}
+
+func EnvBoth(name, value string) []string {
+	return []string{envPrefix + name + "=" + value, legacyEnvPrefix + name + "=" + value}
+}
+
+func UnsetEnvBoth(name string) {
+	_ = os.Unsetenv(envPrefix + name)
+	_ = os.Unsetenv(legacyEnvPrefix + name)
 }
 
 func isFile(path string) bool {

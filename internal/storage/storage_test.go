@@ -73,7 +73,7 @@ func TestSchemaEmbeddedAndMemoryRepository(t *testing.T) {
 
 func TestSQLiteRepositoryPersistenceAndConcurrency(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "tailassist.sqlite")
+	dbPath := filepath.Join(t.TempDir(), "tailconnect.sqlite")
 
 	repo, err := OpenSQLite(ctx, dbPath)
 	if err != nil {

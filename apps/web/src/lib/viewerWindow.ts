@@ -1,4 +1,4 @@
-import type { TailnetPeer } from '@tailassist/protocol';
+import type { TailnetPeer } from '@tailconnect/protocol';
 
 export const VIEWER_PARAM = 'viewer';
 

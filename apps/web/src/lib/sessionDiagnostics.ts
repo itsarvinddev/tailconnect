@@ -1,4 +1,4 @@
-import type { PeerQualityStats } from '@tailassist/protocol';
+import type { PeerQualityStats } from '@tailconnect/protocol';
 import type { LocalShareStatusResponse } from './api';
 import type { WebRTCSessionSnapshot } from './webrtc';
 

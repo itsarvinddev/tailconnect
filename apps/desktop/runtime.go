@@ -67,15 +67,15 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 		return err
 	}
 
-	defaultDevLocal := strings.EqualFold(strings.TrimSpace(os.Getenv("TAILASSIST_MODE")), string(config.ModeDevLocal))
+	defaultDevLocal := strings.EqualFold(strings.TrimSpace(os.Getenv("TAILCONNECT_MODE")), string(config.ModeDevLocal))
 	fs := flag.NewFlagSet(appname.Local("tailconnect-desktop"), flag.ContinueOnError)
 	devLocal := fs.Bool("dev-local", defaultDevLocal, "run local HTTP server without embedded tsnet")
 	addr := fs.String("addr", cfg.Addr, "local HTTP listen address for Host Dashboard bridge")
 	hostname := fs.String("hostname", cfg.Hostname, "TailConnect host display name")
 	enableFunnel := fs.Bool("enable-funnel", cfg.EnableFunnel, "enable on-demand Guest Browser Funnel once tailnet is ready")
-	enableTailcat := fs.Bool("tailcat", envBoolTrue("TAILASSIST_TAILCAT"), "enable opt-in zero-account Tailcat P2P sharing at startup")
-	tailcatUnattended := fs.Bool("tailcat-unattended", envBoolTrue("TAILASSIST_TAILCAT_UNATTENDED"), "allow unattended self-machine control over Tailcat P2P (skip host approval gate)")
-	tailcatDERPMap := fs.String("tailcat-derp-map", strings.TrimSpace(os.Getenv("TAILASSIST_TAILCAT_DERP_MAP")), "custom DERP map URL or JSON file path for Tailcat P2P")
+	enableTailcat := fs.Bool("tailcat", envBoolTrue("TAILCONNECT_TAILCAT"), "enable opt-in zero-account Tailcat P2P sharing at startup")
+	tailcatUnattended := fs.Bool("tailcat-unattended", envBoolTrue("TAILCONNECT_TAILCAT_UNATTENDED"), "allow unattended self-machine control over Tailcat P2P (skip host approval gate)")
+	tailcatDERPMap := fs.String("tailcat-derp-map", strings.TrimSpace(os.Getenv("TAILCONNECT_TAILCAT_DERP_MAP")), "custom DERP map URL or JSON file path for Tailcat P2P")
 	noTelemetry := fs.Bool("no-telemetry", false, "disable anonymous proof-of-work telemetry for this run")
 	noOpen := fs.Bool("no-open", false, "do not automatically open the Host Dashboard in the default browser")
 	headless := fs.Bool("headless", false, "run in headless agent daemon mode (no browser auto-open, no desktop overlay)")
@@ -91,9 +91,9 @@ func runDesktopShell(args []string, opts desktopShellOptions) error {
 		*noOpen = true
 	}
 
-	explicitTelemetry := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY")) != ""
-	explicitEndpoint := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY_ENDPOINT")) != ""
-	explicitBackend := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY_BACKEND")) != ""
+	explicitTelemetry := strings.TrimSpace(os.Getenv("TAILCONNECT_TELEMETRY")) != ""
+	explicitEndpoint := strings.TrimSpace(os.Getenv("TAILCONNECT_TELEMETRY_ENDPOINT")) != ""
+	explicitBackend := strings.TrimSpace(os.Getenv("TAILCONNECT_TELEMETRY_BACKEND")) != ""
 
 	if *devLocal {
 		cfg.Mode = config.ModeDevLocal

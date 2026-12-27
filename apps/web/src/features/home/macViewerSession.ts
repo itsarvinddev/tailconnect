@@ -19,8 +19,8 @@ export function macViewerFrame(result: MacViewerLaunch, dashboardOrigin: string)
 
 export function macViewerMessage(event: MessageEvent, origin: string, frame: Window | null) {
   if (!frame || event.source !== frame || event.origin !== origin) return;
-  if (event.data === 'tailassist:connected') return 'connected';
-  if (event.data === 'tailassist:failed') return 'failed';
+  if (event.data === 'tailconnect:connected') return 'connected';
+  if (event.data === 'tailconnect:failed') return 'failed';
 }
 
 export type ViewerStatus =

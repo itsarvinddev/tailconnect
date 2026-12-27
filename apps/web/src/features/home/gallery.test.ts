@@ -4,7 +4,7 @@ import type {
   Room,
   TailnetPeer,
   TailnetStatusResponse,
-} from '@tailassist/protocol';
+} from '@tailconnect/protocol';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AppShell } from '../../components/shell/AppShell';
@@ -283,6 +283,6 @@ test('adding a computer never asks for configuration variables', () => {
   });
   expect(inviteAccess({})).toEqual({ links: true, shareUrl: undefined });
   for (const dict of [homeEn, ...Object.values(homeTranslations)]) {
-    for (const text of Object.values(dict)) expect(text).not.toContain('TAILASSIST_');
+    for (const text of Object.values(dict)) expect(text).not.toContain('TAILCONNECT_');
   }
 });

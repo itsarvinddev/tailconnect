@@ -11,13 +11,13 @@ import (
 )
 
 func TestVideoSoakWallClock(t *testing.T) {
-	raw := os.Getenv("TAILASSIST_VIDEO_SOAK")
+	raw := os.Getenv("TAILCONNECT_VIDEO_SOAK")
 	if raw == "" {
-		t.Skip("set TAILASSIST_VIDEO_SOAK to a Go duration")
+		t.Skip("set TAILCONNECT_VIDEO_SOAK to a Go duration")
 	}
 	duration, err := time.ParseDuration(raw)
 	if err != nil || duration < time.Second || duration > 24*time.Hour {
-		t.Fatal("TAILASSIST_VIDEO_SOAK must be between 1s and 24h")
+		t.Fatal("TAILCONNECT_VIDEO_SOAK must be between 1s and 24h")
 	}
 	const interval = time.Second / 30
 	const viewers = 4
@@ -108,8 +108,8 @@ func TestVideoSoakWallClock(t *testing.T) {
 }
 
 func TestVideoSoakVirtualFourHours(t *testing.T) {
-	if os.Getenv("TAILASSIST_RTC_VIRTUAL_SOAK") != "1" {
-		t.Skip("set TAILASSIST_RTC_VIRTUAL_SOAK=1 to run four virtual hours")
+	if os.Getenv("TAILCONNECT_RTC_VIRTUAL_SOAK") != "1" {
+		t.Skip("set TAILCONNECT_RTC_VIRTUAL_SOAK=1 to run four virtual hours")
 	}
 	synctest.Test(t, func(t *testing.T) {
 		const frames = 4 * 60 * 60 * 30

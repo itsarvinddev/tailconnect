@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import type { TransferRecord } from '@tailassist/protocol';
+import type { TransferRecord } from '@tailconnect/protocol';
 import { ApiError, api } from '../../../lib/api';
 import { uploadRoomFileChunks } from './useFileTransfers';
 

@@ -144,7 +144,7 @@ func newDesktopAppWithOptions(cfg config.Config, opts desktopAppOptions) *Deskto
 	getenv := os.Getenv
 	if opts.DisableTelemetry {
 		getenv = func(key string) string {
-			if key == "TAILASSIST_NO_TELEMETRY" {
+			if key == "TAILCONNECT_NO_TELEMETRY" {
 				return "1"
 			}
 			return os.Getenv(key)
@@ -257,7 +257,7 @@ func newDesktopAppWithOptions(cfg config.Config, opts desktopAppOptions) *Deskto
 
 	peerMux := api.PeerHandler(mux)
 
-	if err := api.ConfigureDirectNetwork(cfg.DataDir, mux, os.Getenv("TAILASSIST_DIRECT_ADDR")); err != nil {
+	if err := api.ConfigureDirectNetwork(cfg.DataDir, mux, os.Getenv("TAILCONNECT_DIRECT_ADDR")); err != nil {
 		logger.Warn("Direct Network unavailable", "error", err)
 	}
 	var tailcatRequireApproval *bool

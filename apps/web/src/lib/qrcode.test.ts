@@ -28,7 +28,7 @@ describe('clean-room ISO/IEC 18004 QR generator', () => {
 
   test('encodes realistic TailConnect MagicDNS and Direct-IP invite URLs cleanly', () => {
     const dnsUrl =
-      'https://tailassist.tailabc123.ts.net/?room=rm_ExampleRoom&token=g_ExampleGuestToken001';
+      'https://tailconnect.tailabc123.ts.net/?room=rm_ExampleRoom&token=g_ExampleGuestToken001';
     const ipUrl = 'http://100.64.2.76/?room=rm_ExampleRoom&token=g_ExampleGuestToken001';
 
     for (const url of [dnsUrl, ipUrl]) {
@@ -47,7 +47,7 @@ describe('clean-room ISO/IEC 18004 QR generator', () => {
   });
 
   test('handles long Version 10 payload and rejects oversize input', () => {
-    const longPayload = `https://tailassist.tailabc123.ts.net/?room=rm_1234&pad=${'a'.repeat(200)}`;
+    const longPayload = `https://tailconnect.tailabc123.ts.net/?room=rm_1234&pad=${'a'.repeat(200)}`;
     const m = generateQRMatrix(longPayload);
     expect(m.length).toBe(57);
     expect(m[49][8]).toBe(true);

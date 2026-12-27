@@ -24,7 +24,7 @@ function start() {
 
   const rfb = new RFB(document.getElementById('screen'), `ws://${location.host}/stream`, {
     shared: true,
-    wsProtocols: [`tailassist.${ticket}`],
+    wsProtocols: [`tailconnect.${ticket}`],
   });
   rfb.scaleViewport = true;
   rfb.resizeSession = false;
@@ -60,14 +60,14 @@ function start() {
     clearSignIn();
     connection.hidden = true;
     rfb.focus();
-    parent.postMessage('tailassist:connected', dashboard);
+    parent.postMessage('tailconnect:connected', dashboard);
   });
   rfb.addEventListener('disconnect', () => {
     clearTimeout(deadline);
     clearSignIn();
     connection.textContent = connected ? 'Session ended.' : 'Could not sign in to this Mac.';
     connection.hidden = false;
-    if (!connected) parent.postMessage('tailassist:failed', dashboard);
+    if (!connected) parent.postMessage('tailconnect:failed', dashboard);
   });
   window.addEventListener('pagehide', () => {
     clearSignIn();
@@ -80,5 +80,5 @@ try {
 } catch {
   document.getElementById('connection').textContent = 'Unable to start the Mac session.';
   const dashboard = document.documentElement.dataset.dashboard;
-  if (dashboard) parent.postMessage('tailassist:failed', dashboard);
+  if (dashboard) parent.postMessage('tailconnect:failed', dashboard);
 }

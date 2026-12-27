@@ -24,7 +24,7 @@ func TestSlimAgentBuildHeadlessDesktopArgs(t *testing.T) {
 	}
 
 	if got := buildHeadlessDesktopArgs([]string{"--addr", "127.0.0.1:8443"}, "tailnet"); !reflect.DeepEqual(got, []string{"--headless", "--addr", "127.0.0.1:8443"}) {
-		t.Fatalf("env TAILASSIST_MODE args = %v", got)
+		t.Fatalf("env TAILCONNECT_MODE args = %v", got)
 	}
 }
 
@@ -63,7 +63,7 @@ func TestSlimAgentPrivacyAndDirectNetworkCLI(t *testing.T) {
 				"persist_key":      false,
 				"connected_peers":  1,
 				"turn_active":      true,
-				"cli_command":      "tailassist-agent connect tcSampleAddr123",
+				"cli_command":      "tailconnect-agent connect tcSampleAddr123",
 				"peers": []map[string]any{
 					{"node_key": "nodekey:1234", "path": "direct", "direct_addr": "192.0.2.1:41641"},
 				},

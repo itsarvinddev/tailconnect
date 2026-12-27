@@ -238,7 +238,7 @@ static NSNumber *sessionLockedFlag(NSString *session) {
     // Objective-C boxing of a C boolean expression produces a numeric NSNumber serialized as 0/1 in JSON; return @NO/@YES literals.
     return [session isEqual:@"desktop"] ? @NO : @YES;
 }
-#if TAILASSIST_UNLOCK_SERVICE
+#if TAILCONNECT_UNLOCK_SERVICE
 static const int64_t TAInjectedEventTag = 0x5441494C;
 static id leaseOwner;
 static uid_t leaseUID;
@@ -957,7 +957,7 @@ static int clientMain(void) {
 }
 #endif
 
-#if TAILASSIST_UNLOCK_SERVICE
+#if TAILCONNECT_UNLOCK_SERVICE
 static NSDictionary *withField(NSDictionary *original, NSString *field, id value) {
     NSMutableDictionary *changed = [original mutableCopy];
     changed[field] = value;
@@ -1018,7 +1018,7 @@ static BOOL testInputShapes(void) {
 }
 #endif
 
-#if TAILASSIST_RUNTIME_TEST && TAILASSIST_UNLOCK_SERVICE
+#if TAILCONNECT_RUNTIME_TEST && TAILCONNECT_UNLOCK_SERVICE
 static int testMoves;
 static CGError testMove(CGDirectDisplayID display, CGPoint local) {
     ++testMoves;
@@ -1221,7 +1221,7 @@ static int selfTest(void) {
     xpc_object_t forged = encodeMessage(@{@"operation" : @"acquire"});
     if (verifyMessage(forged, TAClientID))
         return 4;
-#if !TAILASSIST_UNLOCK_SERVICE
+#if !TAILCONNECT_UNLOCK_SERVICE
     for (NSDictionary *request in @[
         @{@"id":@1, @"operation":@"acquire", @"ttl_ms":@15000, @"mode":@"full"},
         @{@"id":@2, @"operation":@"input", @"token":@"test",
@@ -1250,7 +1250,7 @@ static int selfTest(void) {
         requestValid(@{@"operation":@"input", @"event":motion}) ||
         requestValid(@{@"operation":@"input", @"event":motion, @"display_id":@1}) ||
         requestValid(@{@"operation":@"input", @"event":motion, @"display_id":@"primary"})) return 19;
-#if TAILASSIST_RUNTIME_TEST
+#if TAILCONNECT_RUNTIME_TEST
     if (!pointerTarget(CGRectMake(-1280, 50, 1280, 720), 0.5, 0.25, &target) ||
         movePointer(17, target, testMove) || testMoves != 1 ||
         !movePointer(18, target, testMove) || testMoves != 2) return 20;
@@ -1287,7 +1287,7 @@ static int selfTest(void) {
         [statusText containsString:@"\"primary\":1"])
         return 14;
     if (!testInputShapes()) return 22;
-#if TAILASSIST_RUNTIME_TEST
+#if TAILCONNECT_RUNTIME_TEST
     int result = testLeaseDispatch();
     if (result) return result;
 #endif
@@ -1300,7 +1300,7 @@ int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc == 2 && strcmp(argv[1], "--self-test") == 0)
             return selfTest();
-#if TAILASSIST_UNLOCK_SERVICE
+#if TAILCONNECT_UNLOCK_SERVICE
         return serviceMain();
 #else
         if (argc != 2 || strcmp(argv[1], "--bridge") != 0)

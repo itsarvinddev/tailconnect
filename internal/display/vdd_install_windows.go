@@ -28,7 +28,7 @@ func InstallVirtualDriver(ctx context.Context) error {
 	if _, e = os.Stat(script); e != nil {
 		return fmt.Errorf("driver installer is missing from this package: %w", e)
 	}
-	dir, e := os.MkdirTemp("", "tailassist-vdd-")
+	dir, e := os.MkdirTemp("", "tailconnect-vdd-")
 	if e != nil {
 		return e
 	}

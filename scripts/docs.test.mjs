@@ -45,7 +45,7 @@ test('navigation accounts for every published source exactly once', () => {
   assert.ok(!file('/index.html').includes('NEXT_REDIRECT'));
   assert.deepEqual(
     readFileSync(new URL('favicon.ico', site)),
-    readFileSync(new URL('../apps/desktop/build/icons/tailassist.ico', import.meta.url)),
+    readFileSync(new URL('../apps/desktop/build/icons/tailconnect.ico', import.meta.url)),
   );
 });
 test('guide links, headings, previews, local assets, sitemap and search index resolve', () => {

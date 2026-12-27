@@ -603,7 +603,7 @@ func restartCommand(plan applyPlan) *exec.Cmd {
 func rollbackRestartEnv(plan applyPlan, env []string) []string {
 	cleaned := cleanUpdateEnvironment(env)
 	if plan.NativeShell {
-		cleaned = append(cleaned, "TAILASSIST_UPDATE_WAIT_SIBLINGS=1")
+		cleaned = append(cleaned, appname.EnvBoth("UPDATE_WAIT_SIBLINGS", "1")...)
 	}
 	return cleaned
 }
@@ -614,7 +614,8 @@ func restartAndConfirm(ctx context.Context, plan applyPlan, transaction string) 
 	if err := writePrivate(filepath.Join(transaction, "challenge"), []byte(plan.Nonce)); err != nil {
 		return err
 	}
-	cmd.Env = append(cleanUpdateEnvironment(os.Environ()), "TAILASSIST_UPDATE_READY_PATH="+readyPath, "TAILASSIST_UPDATE_READY_NONCE="+plan.Nonce)
+	cmd.Env = append(cleanUpdateEnvironment(os.Environ()), appname.EnvBoth("UPDATE_READY_PATH", readyPath)...)
+	cmd.Env = append(cmd.Env, appname.EnvBoth("UPDATE_READY_NONCE", plan.Nonce)...)
 	configureDetached(cmd)
 	stopSuccessor, releaseSuccessor, err := startSuccessor(cmd)
 	if err != nil {
@@ -649,7 +650,7 @@ func restartAndConfirm(ctx context.Context, plan applyPlan, transaction string) 
 }
 
 func NotifyReady() error {
-	file, nonce := os.Getenv("TAILASSIST_UPDATE_READY_PATH"), os.Getenv("TAILASSIST_UPDATE_READY_NONCE")
+	file, nonce := os.Getenv("TAILCONNECT_UPDATE_READY_PATH"), os.Getenv("TAILCONNECT_UPDATE_READY_NONCE")
 	if file == "" && nonce == "" {
 		return nil
 	}
@@ -667,8 +668,8 @@ func NotifyReady() error {
 	if err := writePrivate(file, []byte(nonce)); err != nil {
 		return err
 	}
-	_ = os.Unsetenv("TAILASSIST_UPDATE_READY_PATH")
-	_ = os.Unsetenv("TAILASSIST_UPDATE_READY_NONCE")
+	appname.UnsetEnvBoth("UPDATE_READY_PATH")
+	appname.UnsetEnvBoth("UPDATE_READY_NONCE")
 	return nil
 }
 

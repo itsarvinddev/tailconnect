@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { TailnetPeer } from '@tailassist/protocol';
+import type { TailnetPeer } from '@tailconnect/protocol';
 import {
   chooseRemoteAccessMode,
   findViewerPeer,

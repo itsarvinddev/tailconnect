@@ -1,12 +1,12 @@
 import { describe, expect, test } from 'bun:test';
-import type { Room, TailnetStatusResponse } from '@tailassist/protocol';
+import type { Room, TailnetStatusResponse } from '@tailconnect/protocol';
 import { api } from './api';
 
 const BASE_ROOM: Room = {
   id: 'rm_abc123',
   title: 'Host Screen',
   mode: 'private_tailnet',
-  host_name: 'tailassist',
+  host_name: 'tailconnect',
   token: 'g_tok123',
   pin: '123456',
   require_pin: true,
@@ -21,11 +21,11 @@ const BASE_ROOM: Room = {
 
 const READY_TAILNET: TailnetStatusResponse = {
   mode: 'tailnet',
-  hostname: 'tailassist',
+  hostname: 'tailconnect',
   backend_state: 'Running',
   ready: true,
   funnel_active: false,
-  magic_dns_name: 'tailassist.tailabc123.ts.net',
+  magic_dns_name: 'tailconnect.tailabc123.ts.net',
   tailnet_ips: ['100.64.2.76', 'fd7a:115c:a1e0::1'],
   capabilities: {
     magic_dns_enabled: true,
@@ -39,7 +39,7 @@ const READY_TAILNET: TailnetStatusResponse = {
 describe('api share URL builders', () => {
   test('builds HTTPS MagicDNS link when tailnet HTTPS is enabled', () => {
     expect(api.shareURL(BASE_ROOM, READY_TAILNET)).toBe(
-      'https://tailassist.tailabc123.ts.net/?room=rm_abc123&token=g_tok123',
+      'https://tailconnect.tailabc123.ts.net/?room=rm_abc123&token=g_tok123',
     );
   });
 
@@ -54,10 +54,10 @@ describe('api share URL builders', () => {
     const funnelStatus: TailnetStatusResponse = {
       ...READY_TAILNET,
       funnel_active: true,
-      funnel_url: 'https://tailassist.tailabc123.ts.net:8443',
+      funnel_url: 'https://tailconnect.tailabc123.ts.net:8443',
     };
     expect(api.shareURL(funnelRoom, funnelStatus)).toBe(
-      'https://tailassist.tailabc123.ts.net:8443/?room=rm_abc123&token=g_tok123',
+      'https://tailconnect.tailabc123.ts.net:8443/?room=rm_abc123&token=g_tok123',
     );
   });
 
@@ -65,10 +65,10 @@ describe('api share URL builders', () => {
     const funnelStatus: TailnetStatusResponse = {
       ...READY_TAILNET,
       funnel_active: true,
-      funnel_url: 'https://tailassist.tailabc123.ts.net:8443',
+      funnel_url: 'https://tailconnect.tailabc123.ts.net:8443',
     };
     expect(api.shareURL(BASE_ROOM, funnelStatus)).toBe(
-      'https://tailassist.tailabc123.ts.net/?room=rm_abc123&token=g_tok123',
+      'https://tailconnect.tailabc123.ts.net/?room=rm_abc123&token=g_tok123',
     );
   });
 

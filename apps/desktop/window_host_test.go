@@ -188,13 +188,13 @@ func TestWindowStatePersistence(t *testing.T) {
 
 func TestParseWindowCommand(t *testing.T) {
 	for raw, want := range map[string]windowCommand{
-		`{"tailassistWindow":"focus"}`:       windowCommandFocus,
-		`{"tailassistWindow":"yield"}`:       windowCommandYield,
-		`{"tailassistWindow":"close"}`:       windowCommandNone,
+		`{"tailconnectWindow":"focus"}`:       windowCommandFocus,
+		`{"tailconnectWindow":"yield"}`:       windowCommandYield,
+		`{"tailconnectWindow":"close"}`:       windowCommandNone,
 		`{"theme":"dark","color":"#000"}`:    windowCommandNone,
-		`"{\"tailassistWindow\":\"focus\"}"`: windowCommandNone,
+		`"{\"tailconnectWindow\":\"focus\"}"`: windowCommandNone,
 		`not json`:                           windowCommandNone,
-		`{"tailassistWindow":"focus","x":"` + strings.Repeat("a", 200) + `"}`: windowCommandNone,
+		`{"tailconnectWindow":"focus","x":"` + strings.Repeat("a", 200) + `"}`: windowCommandNone,
 	} {
 		if got := parseWindowCommand(raw); got != want {
 			t.Errorf("parseWindowCommand(%s) = %q, want %q", raw, got, want)

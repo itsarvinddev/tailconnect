@@ -1,4 +1,4 @@
-import type { HealthResponse, TailnetStatusResponse } from '@tailassist/protocol';
+import type { HealthResponse, TailnetStatusResponse } from '@tailconnect/protocol';
 import { ChevronRight, Monitor, Network, Radio, Settings, Users } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { macControlLimit } from '../../lib/hostServices';

@@ -1,4 +1,4 @@
-const PTT_STORAGE_KEY = 'tailassist.meet.pttEnabled';
+const PTT_STORAGE_KEY = 'tailconnect.meet.pttEnabled';
 
 export interface PttKeyLike {
   code?: string;

@@ -66,7 +66,7 @@ func TestInstallLockExcludesConcurrentOwnersAndSurvivesStaleFile(t *testing.T) {
 }
 
 func TestUpdateDownloadCrashProcess(t *testing.T) {
-	install, manifest := os.Getenv("TAILASSIST_UPDATER_CRASH_INSTALL"), os.Getenv("TAILASSIST_UPDATER_CRASH_MANIFEST")
+	install, manifest := os.Getenv("TAILCONNECT_UPDATER_CRASH_INSTALL"), os.Getenv("TAILCONNECT_UPDATER_CRASH_MANIFEST")
 	if install == "" || manifest == "" {
 		t.Skip("subprocess only")
 	}
@@ -77,7 +77,7 @@ func TestUpdateDownloadCrashProcess(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		install = filepath.Join(install, "TailAssist.app", "Contents", "MacOS")
 	}
-	a := NewApplier(ApplyConfig{Checker: NewChecker(Config{CurrentVersion: "1.0.0", ManifestPublicKey: os.Getenv("TAILASSIST_TEST_RELEASE_KEY"), ManifestURL: manifest}), ExecutablePath: filepath.Join(install, name)})
+	a := NewApplier(ApplyConfig{Checker: NewChecker(Config{CurrentVersion: "1.0.0", ManifestPublicKey: os.Getenv("TAILCONNECT_TEST_RELEASE_KEY"), ManifestURL: manifest}), ExecutablePath: filepath.Join(install, name)})
 	if !a.Status().Available {
 		t.Fatalf("subprocess applier unavailable: %+v", a.Status())
 	}
@@ -146,7 +146,7 @@ func TestUpdateLockReleasedWhenProcessDiesDuringDownload(t *testing.T) {
 	}))
 	defer upstream.Close()
 	command := exec.Command(self, "-test.run=^TestUpdateDownloadCrashProcess$")
-	command.Env = append(os.Environ(), "TAILASSIST_UPDATER_CRASH_INSTALL="+install, "TAILASSIST_UPDATER_CRASH_MANIFEST="+upstream.URL+"/manifest.json", "TAILASSIST_TEST_RELEASE_KEY="+upstream.PublicKey)
+	command.Env = append(os.Environ(), "TAILCONNECT_UPDATER_CRASH_INSTALL="+install, "TAILCONNECT_UPDATER_CRASH_MANIFEST="+upstream.URL+"/manifest.json", "TAILCONNECT_TEST_RELEASE_KEY="+upstream.PublicKey)
 	var output bytes.Buffer
 	command.Stdout = &output
 	command.Stderr = &output

@@ -8,8 +8,8 @@ import (
 )
 
 func TestVideoActiveHeap(t *testing.T) {
-	if os.Getenv("TAILASSIST_RTC_HEAP") != "1" {
-		t.Skip("set TAILASSIST_RTC_HEAP=1 for a four-viewer retained heap sample")
+	if os.Getenv("TAILCONNECT_RTC_HEAP") != "1" {
+		t.Skip("set TAILCONNECT_RTC_HEAP=1 for a four-viewer retained heap sample")
 	}
 	const viewers, frames = 4, 460
 	epoch := time.Now()

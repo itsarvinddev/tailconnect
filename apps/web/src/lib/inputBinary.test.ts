@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { InputEvent } from '@tailassist/protocol';
+import type { InputEvent } from '@tailconnect/protocol';
 import {
   BIN_BUTTON_BACK,
   BIN_BUTTON_FORWARD,
@@ -20,7 +20,7 @@ import {
   encodeInputBinary,
   encodeModifiers,
   isBinaryInputFrame,
-} from '@tailassist/protocol';
+} from '@tailconnect/protocol';
 
 function bytes(buf: ArrayBuffer): Uint8Array {
   return new Uint8Array(buf);

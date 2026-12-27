@@ -18,7 +18,7 @@ fi
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT_DIR/scripts/macos-signing.sh"
 unset APPLE_TEAM_ID APPLE_APP_PASSWORD APPLE_ID APPLE_SIGN_IDENTITY APPLE_NOTARY_PROFILE APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER
-unset TAILASSIST_MAC_ADHOC TAILASSIST_MAC_TEST_APP
+unset TAILCONNECT_MAC_ADHOC TAILCONNECT_MAC_TEST_APP
 scenario="$1"
 identity='Developer ID Application: Example Inc. (ABCDEFGHIJ)'
 expected_fingerprint=0123456789ABCDEF0123456789ABCDEF01234567
@@ -74,8 +74,8 @@ required=1
 APPLE_NOTARY_PROFILE=fixture
 case "$scenario" in
   cross-build|local) macos_configure_signing 0; exit 0 ;;
-  ad-hoc) TAILASSIST_MAC_ADHOC=1 ;;
-  test-app) TAILASSIST_MAC_TEST_APP=1 ;;
+  ad-hoc) TAILCONNECT_MAC_ADHOC=1 ;;
+  test-app) TAILCONNECT_MAC_TEST_APP=1 ;;
   bad-setting) required=yes ;;
   missing-credentials) unset APPLE_NOTARY_PROFILE; APPLE_ID=example ;;
   account) unset APPLE_NOTARY_PROFILE; APPLE_ID=example; APPLE_TEAM_ID=ABCDEFGHIJ; APPLE_APP_PASSWORD=fixture ;;

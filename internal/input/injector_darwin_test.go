@@ -16,7 +16,7 @@ import (
 )
 
 func TestGuardedDarwinPointerBridge(t *testing.T) {
-	t.Setenv("TAILASSIST_DARWIN_HID_SOCK", filepath.Join(t.TempDir(), "absent"))
+	t.Setenv("TAILCONNECT_DARWIN_HID_SOCK", filepath.Join(t.TempDir(), "absent"))
 	host, bridge := net.Pipe()
 	defer bridge.Close()
 	defer host.Close()

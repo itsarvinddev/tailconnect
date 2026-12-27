@@ -156,12 +156,12 @@ final class PrivacyScreenController {
         }
 
         curtainWindows = newWindows
-        NotificationCenter.default.post(name: .tailAssistOverlayWindowsDidChange, object: nil)
+        NotificationCenter.default.post(name: .tailConnectOverlayWindowsDidChange, object: nil)
     }
 
     private func hideCurtainWindows() {
         guard !curtainWindows.isEmpty else {
-            NotificationCenter.default.post(name: .tailAssistOverlayWindowsDidChange, object: nil)
+            NotificationCenter.default.post(name: .tailConnectOverlayWindowsDidChange, object: nil)
             return
         }
         for win in curtainWindows {
@@ -170,7 +170,7 @@ final class PrivacyScreenController {
             win.close()
         }
         curtainWindows.removeAll()
-        NotificationCenter.default.post(name: .tailAssistOverlayWindowsDidChange, object: nil)
+        NotificationCenter.default.post(name: .tailConnectOverlayWindowsDidChange, object: nil)
     }
 
     private func rebuildCurtainsIfEnabled() {

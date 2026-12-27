@@ -1,4 +1,4 @@
-import type { MeetParticipant } from '@tailassist/protocol';
+import type { MeetParticipant } from '@tailconnect/protocol';
 
 const MEET_STREAM_PREFIX = 'meet-';
 const SCREEN_STREAM_PREFIX = 'screen-';

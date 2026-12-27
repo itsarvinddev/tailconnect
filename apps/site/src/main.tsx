@@ -10,10 +10,10 @@ const root = document.getElementById('root');
 if (root) {
   const site = (
     <App
-      releaseUrl={import.meta.env.VITE_TAILASSIST_URL}
-      downloadVersion={import.meta.env.TAILASSIST_DOWNLOAD_VERSION}
-      signedChecksums={import.meta.env.TAILASSIST_SIGNED_CHECKSUMS}
-      sourceUrl={import.meta.env.VITE_TAILASSIST_SOURCE_URL}
+      releaseUrl={import.meta.env.VITE_TAILCONNECT_URL}
+      downloadVersion={import.meta.env.TAILCONNECT_DOWNLOAD_VERSION}
+      signedChecksums={import.meta.env.TAILCONNECT_SIGNED_CHECKSUMS}
+      sourceUrl={import.meta.env.VITE_TAILCONNECT_SOURCE_URL}
     />
   );
   if (root.hasChildNodes()) hydrateRoot(root, site);

@@ -16,8 +16,8 @@ Each host runs a single pure-Go process (`apps/desktop`, or the headless `apps/a
 
 - **Low-Latency Streaming Pipeline:** A send-side bandwidth estimator of our own reads `transport-cc` feedback, because Pion's GCC stops updating above ~2 Mbit/s on full links. It continuously steers the native encoders below path capacity. Fast WAN links keep the higher presets instead of being capped by round-trip time. Chromium viewers render shared screens with a zero playout buffer (`playout-delay` 0/0). Keyframes come on demand, with a 20 s safety interval.
 - **Per-Stage Latency Telemetry:** **More → Stream stats** (or **H**) shows **Typical** and **Slowest 5%** times for Capture and encode, Host send, Network, Viewer buffer, Decode, Wait for display and Total. It joins host RTP timestamps with viewer frame callbacks, using NTP-style clock sync.
-- **Native Linux Capture Helper:** `tailassist-linux-capture` (C11) reads the ScreenCast PipeWire stream as DMA-BUF and encodes H.264/HEVC on the GPU through VA-API, with no CPU copy. On an RX 6650 XT at 3440×1440 it uses about 1% of a core (about 50% before), with 5–6 ms from capture to encoded frame. It falls back to GStreamer, FFmpeg or X11 automatically.
-- **Windows & macOS Capture Upgrades:** Windows encodes process-excluded WASAPI audio to Opus inside `tailassist-win-capture.exe`, using statically linked `libopus 1.5.2`, so no FFmpeg is required. macOS keeps at most two frames inside VideoToolbox and holds only the newest waiting frame, so encoder queues cannot run away on Retina and 4K displays.
+- **Native Linux Capture Helper:** `tailconnect-linux-capture` (C11) reads the ScreenCast PipeWire stream as DMA-BUF and encodes H.264/HEVC on the GPU through VA-API, with no CPU copy. On an RX 6650 XT at 3440×1440 it uses about 1% of a core (about 50% before), with 5–6 ms from capture to encoded frame. It falls back to GStreamer, FFmpeg or X11 automatically.
+- **Windows & macOS Capture Upgrades:** Windows encodes process-excluded WASAPI audio to Opus inside `tailconnect-win-capture.exe`, using statically linked `libopus 1.5.2`, so no FFmpeg is required. macOS keeps at most two frames inside VideoToolbox and holds only the newest waiting frame, so encoder queues cannot run away on Retina and 4K displays.
 - **Relay & Congestion Fixes:** The screen relay and the meeting relay now forward each video packet once. Duplicate bandwidth probes no longer read as 20% loss. Packets reported missing get a 300 ms grace period before they count as lost. The estimate drops only when sending outpaces delivery.
 - **Fast Preset & Safe Media Toggles:** A **Fast** preset (1440p/60, 12 Mbps) is the lowest-delay choice on 4K and Retina displays. Quality changes are serialized, so none is dropped. Camera and microphone toggles wait for the first negotiation to settle.
 - **Signed Releases & TailConnect File Names:** Release metadata, `update-manifest.json` and downloads are verified against Yuktiv's OpenPGP key. Release files now start with `tailconnect_`; the updater matches files by platform suffix, so installed apps keep updating.
@@ -33,7 +33,7 @@ flowchart TB
     subgraph Clients["Clients"]
         Shell["Desktop shells<br/>macOS AppKit + WKWebView · Windows WebView2 · Linux Chromium app window"]
         Guest["Guest browser<br/>React 19 meeting client"]
-        CLI["tailassist-agent CLI<br/>(slim_agent)"]
+        CLI["tailconnect-agent CLI<br/>(slim_agent)"]
     end
 
     subgraph Reach["Reachability (tailnet by default, others opt-in)"]
@@ -55,8 +55,8 @@ flowchart TB
 
     subgraph Native["Native capture helpers"]
         Mac["macOS Swift<br/>ScreenCaptureKit → VideoToolbox + AudioToolbox"]
-        Win["tailassist-win-capture.exe<br/>DXGI → Media Foundation + WASAPI / libopus"]
-        Lin["tailassist-linux-capture<br/>PipeWire DMA-BUF → VA-API"]
+        Win["tailconnect-win-capture.exe<br/>DXGI → Media Foundation + WASAPI / libopus"]
+        Lin["tailconnect-linux-capture<br/>PipeWire DMA-BUF → VA-API"]
     end
 
     subgraph Optional["Optional hosted services"]
@@ -146,7 +146,7 @@ Check [which network to use](https://tailconnect.com/docs/connections/choosing-a
 | **macOS 13+**       | ScreenCaptureKit (in-process Swift helper)  | VideoToolbox H.264/HEVC, two-frame `EncodeGate`              | AudioToolbox Opus                          | —                                           |
 | **Windows AMD64**   | DXGI Desktop Duplication, GDI fallback      | Media Foundation H.264/HEVC, optional 10-bit P010 HDR        | WASAPI process loopback → static `libopus` | FFmpeg                                      |
 | **Windows ARM64**   | FFmpeg `ddagrab` (`gdigrab` fallback)       | FFmpeg hardware encoders (NVENC, QSV, AMF, Media Foundation) | FFmpeg pipeline                            | No native helper yet; FFmpeg is not bundled |
-| **Linux (Wayland)** | PipeWire ScreenCast, DMA-BUF (SHM fallback) | VA-API H.264/HEVC via `tailassist-linux-capture`             | PipeWire / PulseAudio                      | GStreamer, FFmpeg, X11                      |
+| **Linux (Wayland)** | PipeWire ScreenCast, DMA-BUF (SHM fallback) | VA-API H.264/HEVC via `tailconnect-linux-capture`            | PipeWire / PulseAudio                      | GStreamer, FFmpeg, X11                      |
 
 The Windows and Linux helpers use the 16-byte `TAWF` frame protocol on stdout and take JSON control on stdin (`keyframe`, `tune`, `stop`).
 
@@ -196,7 +196,7 @@ The Windows and Linux helpers use the 16-byte `TAWF` frame protocol on stdout an
 | Path                     | What it is                                                                                                                                                                                 |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `apps/desktop`           | Desktop host and native shell launcher (macOS, Windows, Linux), embedding the dashboard                                                                                                    |
-| `apps/agent`             | Headless host and `tailassist-agent` CLI (dev port `7443`)                                                                                                                                 |
+| `apps/agent`             | Headless host and `tailconnect-agent` CLI (dev port `7443`)                                                                                                                                |
 | `apps/desktop/build`     | Native shells and capture helpers: [darwin](apps/desktop/build/darwin), [windows](apps/desktop/build/windows), [linux](apps/desktop/build/linux), icons and manifests                      |
 | `apps/web`               | React dashboard and meeting client, embedded into the Go binary via `embedui` (dev port `5173`)                                                                                            |
 | `apps/site`              | Product website and interactive demo (dev port `5174`)                                                                                                                                     |
@@ -214,22 +214,23 @@ The Windows and Linux helpers use the 16-byte `TAWF` frame protocol on stdout an
 
 ### A note on the TailAssist name
 
-TailConnect was previously called **TailAssist**. Existing profiles keep their settings and device identities. The rename reaches installed copies in two releases, so that every copy can still update itself.
+TailConnect was previously called **TailAssist**. Existing profiles keep their settings. Code, commands, packages and settings use the new name.
 
-Already renamed:
+Renamed:
 
 - Release files start with `tailconnect_`.
 - The Debian, RPM and pacman packages are named `tailconnect` and replace an installed `tailassist` package. They and the AppImage install `tailconnect-desktop`, `tailconnect-agent` and the other programs under the new name.
-- The settings folder is `tailconnect`. A `tailassist` folder is renamed on the first start.
+- The settings folder and its database are named `tailconnect`. A `tailassist` folder or database is renamed on the first normal start.
 - Settings are read from `TAILCONNECT_*` variables. The `TAILASSIST_*` spelling still works.
-- A new device joins its tailnet as `tailconnect`. A device that already joined keeps `tailassist`, because renaming it would change its address and its public links.
+- Every device joins its tailnet as `tailconnect`. A device that joined as `tailassist` is renamed on its next start, which changes its tailnet address.
+- Source files, identifiers, workspace packages and the programs built into `bin/` use the new name.
 - The updater accepts both program names, and moves an install to the new names once an update contains them.
 
 Still using the original spelling, on purpose:
 
-- The program files inside the Windows, macOS and portable Linux downloads (`tailassist-desktop`, `tailassist-agent` and the rest), and the names of source builds in `bin/`. Copies installed before 0.2.22 only accept an update that contains those names. They change in the release after 0.2.22.
+- The program files inside the Windows, macOS and portable Linux downloads (`tailassist-desktop`, `tailassist-agent` and the rest), and the Windows install folder and service. Copies installed before 0.2.22 only accept an update that contains those names. They change in the release after 0.2.22. `internal/appname` finds a program under either name.
 - The macOS bundle ID `dev.itsarvind.tailassist`. macOS ties the Screen Recording and Accessibility permissions to it.
-- Variables that the programs pass to each other, and identifiers in the source code.
+- Names that two different versions, or the app and a server, must agree on: the `X-TailAssist-*` transfer headers, the direct-link cookie, the update folder prefix `.tailassist-update-`, the Windows unlock service and its pipe, the usage statistics event names and the deployed worker names.
 
 `internal/appname` holds both spellings. Use it for any new lookup of a program file, and do not rename anything in the second list without a migration plan.
 
@@ -248,15 +249,15 @@ make dev-web                                         # terminal 2: React dashboa
 ```
 
 - **Dashboard (dev):** <http://127.0.0.1:5173>. Vite proxies the API and WebSocket to `127.0.0.1:7443`, which displays **TailConnect Backend Running**. If an installed copy already owns that port, follow the [alternate port example](https://tailconnect.com/docs/developers/local-development).
-- **Embedded build:** `make build`, then `TAILCONNECT_DATA_DIR="$(mktemp -d)" ./bin/tailassist-agent --dev-local` and open <http://127.0.0.1:7443>.
-- **Linux GPU capture helper:** `make linux-capture-helper && ./bin/tailassist-linux-capture --probe`. This needs a C11 compiler and `libpipewire-0.3-dev`, `libspa-0.2-dev`, `libva-dev`, `libavcodec-dev`, `libavfilter-dev` and `libavutil-dev`.
+- **Embedded build:** `make build`, then `TAILCONNECT_DATA_DIR="$(mktemp -d)" ./bin/tailconnect-agent --dev-local` and open <http://127.0.0.1:7443>.
+- **Linux GPU capture helper:** `make linux-capture-helper && ./bin/tailconnect-linux-capture --probe`. This needs a C11 compiler and `libpipewire-0.3-dev`, `libspa-0.2-dev`, `libva-dev`, `libavcodec-dev`, `libavfilter-dev` and `libavutil-dev`.
 - **Modes:** The source agent defaults to local mode; the desktop launcher defaults to tailnet mode. See the [configuration reference](https://tailconnect.com/docs/developers/configuration) and [.env.example](.env.example).
 
 ### Website and documentation
 
 The [product site](https://tailconnect.com/) and [TailConnect Docs](https://tailconnect.com/docs) share one static distribution. Run `bun run dev:site` (<http://127.0.0.1:5174>) or `bun run dev:docs` (<http://127.0.0.1:3001/docs>). Edit guides in [apps/docs/content/docs](apps/docs/content/docs) and follow [Writing and publishing guides](https://tailconnect.com/docs/developers/documentation).
 
-`bun run build:site` assembles the home page, documentation, search index, social images, sitemap and Markdown into `apps/site/dist/`. Installers are hosted on GitHub Releases, not on the website. Set `TAILASSIST_DOWNLOAD_VERSION` to a published release tag (for example `v0.2.21`) to show direct download buttons for it, and `TAILASSIST_SIGNED_CHECKSUMS=true` once that release carries the signed checksum files. Without a version, the site links to the releases page. Download buttons link the tag's GitHub source archive unless `VITE_TAILASSIST_SOURCE_URL` overrides it. Keep the [server configuration](apps/site/nginx.conf) and generated `.docs-csp.conf` with the tested website. Pushing a commit does not deploy it.
+`bun run build:site` assembles the home page, documentation, search index, social images, sitemap and Markdown into `apps/site/dist/`. Installers are hosted on GitHub Releases, not on the website. Set `TAILCONNECT_DOWNLOAD_VERSION` to a published release tag (for example `v0.2.21`) to show direct download buttons for it, and `TAILCONNECT_SIGNED_CHECKSUMS=true` once that release carries the signed checksum files. Without a version, the site links to the releases page. Download buttons link the tag's GitHub source archive unless `VITE_TAILCONNECT_SOURCE_URL` overrides it. Keep the [server configuration](apps/site/nginx.conf) and generated `.docs-csp.conf` with the tested website. Pushing a commit does not deploy it.
 
 AI assistants can start from the [documentation index](https://tailconnect.com/llms.txt), the [developer bundle](https://tailconnect.com/llms.mdx/docs/developers/llms-full.txt) or the [complete manual](https://tailconnect.com/llms-full.txt). See [Documentation for AI agents](https://tailconnect.com/docs/reference/ai-agents).
 
@@ -278,11 +279,11 @@ Keep portable builds together. The packaged command-line agent (`slim_agent`) ha
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `make dev-agent`                                           | Run the development host on `127.0.0.1:7443` (`--dev-local`)                                                 |
 | `make dev-web`                                             | Run the dashboard dev server on port `5173`                                                                  |
-| `make build`                                               | Build the web bundle, then `tailassist-agent`, `tailassist-desktop` and `tailassist-updater` into `bin/`     |
+| `make build`                                               | Build the web bundle, then `tailconnect-agent`, `tailconnect-desktop` and `tailconnect-updater` into `bin/`  |
 | `make check`                                               | Full suite ([check.sh](scripts/check.sh)): lint, typecheck, Go `-race`, web/worker/site/docs tests and build |
 | `make test` / `make lint`                                  | Go and web tests; `go vet` and Biome                                                                         |
 | `make e2e`                                                 | Frontend CDP budget gate plus live WebRTC session E2E                                                        |
-| `TAILASSIST_E2E_REAL_CAPTURE=1 bun run test:e2e`           | Stream a native host's screen as H.264 in live browser E2E and check encoder timing                          |
+| `TAILCONNECT_E2E_REAL_CAPTURE=1 bun run test:e2e`          | Stream a native host's screen as H.264 in live browser E2E and check encoder timing                          |
 | `make linux-capture-helper`                                | Build the native PipeWire + VA-API helper next to the binaries                                               |
 | `make package-linux` / `package-macos` / `package-windows` | Build release packages into `dist/` (`VERSION=…`)                                                            |
 | `bun run dev:site` / `bun run dev:docs`                    | Product site (`5174`) and documentation (`3001`) dev servers                                                 |
@@ -303,7 +304,7 @@ Windows packages are not Authenticode signed yet, so SmartScreen may ask you to 
 
 ## Privacy and Storage
 
-- **Usage statistics:** **Settings → People and privacy → Anonymous usage statistics** lets you inspect sample reports or turn reporting off. It defaults to on in tailnet mode and off in local development mode, and the installation hash rotates monthly. `DO_NOT_TRACK=1`, `TAILASSIST_NO_TELEMETRY=1` or `--no-telemetry` turns it off for the process. [Privacy and usage reports](https://tailconnect.com/docs/reference/privacy). The aggregate numbers are public and live at [tailconnect.com/stats](https://tailconnect.com/stats), served from `https://stats.tailconnect.com/public-stats.json`.
+- **Usage statistics:** **Settings → People and privacy → Anonymous usage statistics** lets you inspect sample reports or turn reporting off. It defaults to on in tailnet mode and off in local development mode, and the installation hash rotates monthly. `DO_NOT_TRACK=1`, `TAILCONNECT_NO_TELEMETRY=1` or `--no-telemetry` turns it off for the process. [Privacy and usage reports](https://tailconnect.com/docs/reference/privacy). The aggregate numbers are public and live at [tailconnect.com/stats](https://tailconnect.com/stats), served from `https://stats.tailconnect.com/public-stats.json`.
 - **File staging:** The host reserves a file's full declared size when an upload starts. The defaults allow 4 GiB per file, 16 GiB across staged payloads and 8,192 records. Idle transfers expire after one hour and completed temporary copies after 24 hours. Files saved to user folders are never cleaned up. [Local storage and retention](https://tailconnect.com/docs/reference/storage)
 
 ---

@@ -20,8 +20,8 @@ func EnvOptOut(getenv func(string) string) (bool, string) {
 	if isTruthyEnv(getenv("DO_NOT_TRACK")) {
 		return true, "DO_NOT_TRACK"
 	}
-	if isTruthyEnv(getenv("TAILASSIST_NO_TELEMETRY")) {
-		return true, "TAILASSIST_NO_TELEMETRY"
+	if isTruthyEnv(getenv("TAILCONNECT_NO_TELEMETRY")) {
+		return true, "TAILCONNECT_NO_TELEMETRY"
 	}
 	return false, ""
 }

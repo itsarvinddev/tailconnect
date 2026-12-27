@@ -21,7 +21,7 @@ if [ "$BUNDLE_ID" != dev.itsarvind.tailassist ]; then
   exit 1
 fi
 
-STAGE="$(mktemp -d "${TAILASSIST_MAC_TEMP_DIR:-${TMPDIR:-/tmp}}/tailassist-package.XXXXXX")"
+STAGE="$(mktemp -d "${TAILCONNECT_MAC_TEMP_DIR:-${TMPDIR:-/tmp}}/tailassist-package.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$(dirname "$DMG_OUT")"
 APP_COPY="$STAGE/TailConnect.app"

@@ -1,4 +1,4 @@
-import type { DeviceInvite, TailnetStatusResponse } from '@tailassist/protocol';
+import type { DeviceInvite, TailnetStatusResponse } from '@tailconnect/protocol';
 import { Download, ExternalLink, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { CopyButton } from '../../components/home/CopyButton';

@@ -1,4 +1,4 @@
-import type { InputEvent } from '@tailassist/protocol';
+import type { InputEvent } from '@tailconnect/protocol';
 import { apiErrorText } from './errorText';
 import { resolveApiPath } from './remoteTarget';
 

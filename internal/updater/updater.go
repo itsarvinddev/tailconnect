@@ -110,7 +110,7 @@ func NewChecker(cfg Config) *Checker {
 		cfg.CurrentVersion = "0.1.0-dev"
 	}
 	if cfg.ManifestURL == "" {
-		cfg.ManifestURL = strings.TrimSpace(os.Getenv("TAILASSIST_UPDATE_MANIFEST_URL"))
+		cfg.ManifestURL = strings.TrimSpace(os.Getenv("TAILCONNECT_UPDATE_MANIFEST_URL"))
 		if cfg.ManifestURL == "" {
 			cfg.ManifestURL = DefaultManifestURL
 		}
@@ -153,7 +153,7 @@ func NewChecker(cfg Config) *Checker {
 	if cfg.RetryDelays == nil {
 		cfg.RetryDelays = defaultRetryDelays
 	}
-	disabled := cfg.Disabled || os.Getenv("TAILASSIST_NO_UPDATE_CHECK") == "1"
+	disabled := cfg.Disabled || os.Getenv("TAILCONNECT_NO_UPDATE_CHECK") == "1"
 	return &Checker{
 		currentVersion:    cfg.CurrentVersion,
 		manifestURL:       cfg.ManifestURL,

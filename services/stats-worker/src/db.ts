@@ -1,4 +1,4 @@
-import type { TelemetryEvent } from '@tailassist/protocol';
+import type { TelemetryEvent } from '@tailconnect/protocol';
 import { classifyReleaseAsset, UPDATE_MANIFEST_ASSET } from './assets';
 import type {
   CrashEvent,

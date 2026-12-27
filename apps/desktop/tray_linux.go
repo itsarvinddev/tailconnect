@@ -22,7 +22,7 @@ import (
 	"github.com/itsarvinddev/tailconnect/internal/config"
 )
 
-//go:embed build/icons/tailassist-256.png
+//go:embed build/icons/tailconnect-256.png
 var trayIconPNG []byte
 
 const (
@@ -243,7 +243,7 @@ func trayItemProperties(icon []trayPixmap) map[string]*prop.Prop {
 }
 
 func startTray(logger *slog.Logger, open, quit func()) func() {
-	if strings.TrimSpace(os.Getenv("TAILASSIST_NO_TRAY")) == "1" {
+	if strings.TrimSpace(os.Getenv("TAILCONNECT_NO_TRAY")) == "1" {
 		return func() {}
 	}
 	conn, err := dbus.ConnectSessionBus()

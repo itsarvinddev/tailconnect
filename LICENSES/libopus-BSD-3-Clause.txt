@@ -1,5 +1,5 @@
 libopus 1.5.2 (https://opus-codec.org), statically linked into
-tailassist-win-capture.exe. Source: https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+tailconnect-win-capture.exe. Source: https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
 SPDX-License-Identifier: BSD-3-Clause
 
 Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,

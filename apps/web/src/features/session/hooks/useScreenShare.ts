@@ -1,4 +1,4 @@
-import type { CaptureStatusResponse, Room } from '@tailassist/protocol';
+import type { CaptureStatusResponse, Room } from '@tailconnect/protocol';
 import {
   type Dispatch,
   type MutableRefObject,
@@ -16,8 +16,8 @@ import { getApiBasePath } from '../../../lib/remoteTarget';
 import {
   type HostScreenShareState,
   PEER_SCREEN_PUBLISHER_PREFIX,
-  TailAssistHostSharer,
-  type TailAssistWebRTC,
+  TailConnectHostSharer,
+  type TailConnectWebRTC,
 } from '../../../lib/webrtc';
 import type { ControlRequest } from '../sessionHelpers';
 
@@ -30,8 +30,8 @@ export interface UseScreenShareOptions {
   inputReady: boolean;
   autoStartShare: boolean;
   onAutoShareHandled?: () => void;
-  hostMeetRef: RefObject<TailAssistWebRTC | null>;
-  rtcRef: RefObject<TailAssistWebRTC | null>;
+  hostMeetRef: RefObject<TailConnectWebRTC | null>;
+  rtcRef: RefObject<TailConnectWebRTC | null>;
   hostVideoRef: RefObject<HTMLVideoElement | null>;
   localInputWsRef: MutableRefObject<WebSocket | null>;
   isPeerSharingLocalRef: MutableRefObject<boolean>;
@@ -65,7 +65,7 @@ export function useScreenShare({
     error: null,
   });
   const [hostPreviewStream, setHostPreviewStream] = useState<MediaStream | null>(null);
-  const sharerRef = useRef<TailAssistHostSharer | null>(null);
+  const sharerRef = useRef<TailConnectHostSharer | null>(null);
 
   const [localDaemonStatus, setLocalDaemonStatus] = useState<LocalShareStatusResponse | null>(null);
   const [peerShareStarting, setPeerShareStarting] = useState(false);
@@ -76,13 +76,13 @@ export function useScreenShare({
     error: null,
   });
   const [peerPreviewStream, setPeerPreviewStream] = useState<MediaStream | null>(null);
-  const peerSharerRef = useRef<TailAssistHostSharer | null>(null);
+  const peerSharerRef = useRef<TailConnectHostSharer | null>(null);
 
   const startHostBrowserShare = useCallback(async () => {
     if (!hostRoom?.token) return;
     setNotice(null);
     sharerRef.current?.stop();
-    const sharer = new TailAssistHostSharer({
+    const sharer = new TailConnectHostSharer({
       roomId: hostRoom.id,
       token: hostRoom.token,
       onStateChange: (next) => {
@@ -201,7 +201,7 @@ export function useScreenShare({
     if (!viewerRoomId || !viewerParticipantId || !viewerToken) return;
     setNotice(null);
     peerSharerRef.current?.stop();
-    const sharer = new TailAssistHostSharer({
+    const sharer = new TailConnectHostSharer({
       roomId: viewerRoomId,
       token: viewerToken,
       publisherId: `${PEER_SCREEN_PUBLISHER_PREFIX}${viewerParticipantId}`,

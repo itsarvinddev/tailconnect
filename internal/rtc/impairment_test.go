@@ -248,7 +248,7 @@ func impairedH264Loopback(t *testing.T, link, feedback *impairedMediaConn) (*Man
 
 func TestPionLoopbackWAN(t *testing.T) {
 	count, delay := 12, 35*time.Millisecond
-	if os.Getenv("TAILASSIST_RTC_WAN_STRESS") == "1" {
+	if os.Getenv("TAILCONNECT_RTC_WAN_STRESS") == "1" {
 		count, delay = 300, 85*time.Millisecond
 	}
 	checkLoopbackRecovery(t, recoveryProfile{
@@ -265,8 +265,8 @@ func TestPionLoopbackHighBitrateRecovery(t *testing.T) {
 }
 
 func TestPionLoopbackRecoveryMatrix(t *testing.T) {
-	if os.Getenv("TAILASSIST_RTC_RECOVERY_MATRIX") != "1" {
-		t.Skip("set TAILASSIST_RTC_RECOVERY_MATRIX=1 to sweep loss bursts and RTCP delays")
+	if os.Getenv("TAILCONNECT_RTC_RECOVERY_MATRIX") != "1" {
+		t.Skip("set TAILCONNECT_RTC_RECOVERY_MATRIX=1 to sweep loss bursts and RTCP delays")
 	}
 	for _, delay := range []time.Duration{15 * time.Millisecond, 65 * time.Millisecond, 115 * time.Millisecond} {
 		for _, burst := range []int{1, 8, 24} {

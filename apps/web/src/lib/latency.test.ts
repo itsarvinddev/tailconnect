@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { LatencyProbe } from '@tailassist/protocol';
+import type { LatencyProbe } from '@tailconnect/protocol';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { LatencyStages } from '../components/hud/StatsHud';

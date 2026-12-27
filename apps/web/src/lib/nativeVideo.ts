@@ -1,4 +1,4 @@
-import type { FastStreamSessionResponse } from '@tailassist/protocol';
+import type { FastStreamSessionResponse } from '@tailconnect/protocol';
 import { participantSessionHeaders } from './participantSession';
 import { getApiBasePath, resolveApiPath } from './remoteTarget';
 
@@ -17,12 +17,12 @@ export const INITIAL_NATIVE_VIDEO_STATE: NativeVideoPlaneState = {
   active: false,
 };
 
-export const NATIVE_VIDEO_EVENT = 'tailassist:native-video';
+export const NATIVE_VIDEO_EVENT = 'tailconnect:native-video';
 
 declare global {
   interface Window {
-    __tailassistNativeVideo?: Partial<NativeVideoPlaneState>;
-    __tailassistSetNativeVideo?: (state: Partial<NativeVideoPlaneState> | null) => void;
+    __tailconnectNativeVideo?: Partial<NativeVideoPlaneState>;
+    __tailconnectSetNativeVideo?: (state: Partial<NativeVideoPlaneState> | null) => void;
   }
 }
 
@@ -59,13 +59,13 @@ export function normalizeNativeVideoState(input: unknown): NativeVideoPlaneState
 
 export function readInitialNativeVideoState(): NativeVideoPlaneState {
   if (typeof window === 'undefined') return INITIAL_NATIVE_VIDEO_STATE;
-  return normalizeNativeVideoState(window.__tailassistNativeVideo);
+  return normalizeNativeVideoState(window.__tailconnectNativeVideo);
 }
 
 export function dispatchNativeVideoState(input: unknown): NativeVideoPlaneState {
   const next = normalizeNativeVideoState(input);
   if (typeof window !== 'undefined') {
-    window.__tailassistNativeVideo = next;
+    window.__tailconnectNativeVideo = next;
     try {
       window.dispatchEvent(new CustomEvent(NATIVE_VIDEO_EVENT, { detail: next }));
     } catch {}
@@ -77,7 +77,7 @@ export function subscribeNativeVideoPlane(
   onChange: (state: NativeVideoPlaneState) => void,
 ): () => void {
   if (typeof window === 'undefined') return () => {};
-  window.__tailassistSetNativeVideo = (raw) => {
+  window.__tailconnectSetNativeVideo = (raw) => {
     dispatchNativeVideoState(raw);
   };
   const handler = (event: Event) => {

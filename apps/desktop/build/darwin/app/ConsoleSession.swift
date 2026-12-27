@@ -44,7 +44,7 @@ func ordinarySessionAvailable() -> Bool {
     currentConsoleSessionState() == .desktop
 }
 
-#if TAILASSIST_RUNTIME_TEST
+#if TAILCONNECT_RUNTIME_TEST
 func testOrdinarySessionPolicy() {
     var session: [String: Any] = [
         kCGSessionUserIDKey as String: 501,

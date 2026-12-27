@@ -415,8 +415,8 @@ func (d *windowsDriver) runUILoop() {
 	d.ui.displayRect = DisplayRect{X: 0, Y: 0, Width: int(w), Height: int(h)}
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
-	hudClass, _ := syscall.UTF16PtrFromString("TailAssistWinHUDClass")
-	canvasClass, _ := syscall.UTF16PtrFromString("TailAssistWinCanvasClass")
+	hudClass, _ := syscall.UTF16PtrFromString("TailConnectWinHUDClass")
+	canvasClass, _ := syscall.UTF16PtrFromString("TailConnectWinCanvasClass")
 
 	hudWC := wndClassExW{
 		Size:      uint32(unsafe.Sizeof(wndClassExW{})),

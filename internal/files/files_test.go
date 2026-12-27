@@ -28,7 +28,7 @@ func TestResumableTransferAndSHA256Verification(t *testing.T) {
 		t.Fatalf("NewManager failed: %v", err)
 	}
 
-	payload := []byte("tailassist-resumable-transfer-payload-1234567890")
+	payload := []byte("tailconnect-resumable-transfer-payload-1234567890")
 	sum := sha256.Sum256(payload)
 	expectedHash := hex.EncodeToString(sum[:])
 

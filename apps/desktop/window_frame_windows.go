@@ -115,7 +115,7 @@ func winString(s string) *uint16 {
 // Win32 ReleaseMutex requires the OS thread that acquired the mutex.
 func windowLock(name string, timeout uint32) (func(), bool) {
 	runtime.LockOSThread()
-	lock, err := windows.CreateMutex(nil, false, winString(`Local\TailAssist.`+name))
+	lock, err := windows.CreateMutex(nil, false, winString(`Local\TailConnect.`+name))
 	if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		runtime.UnlockOSThread()
 		return nil, false
@@ -137,7 +137,7 @@ func runHostWindow(req windowRequest) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	h := &hostWindow{request: req, unlockDashboard: func() {}}
-	class := winString("TailAssist." + string(req.Kind))
+	class := winString("TailConnect." + string(req.Kind))
 	if req.Kind == dashboardWindow {
 		unlock, ok := windowLock("DashboardStartup", 5000)
 		if !ok {
@@ -210,7 +210,7 @@ func (h *hostWindow) createFrame(class *uint16) bool {
 	wc.Cursor, _, _ = user32.NewProc("LoadCursorW").Call(0, idcArrow)
 	wc.Background, _, _ = windows.NewLazySystemDLL("gdi32.dll").NewProc("CreateSolidBrush").Call(uintptr(h.theme.colorRef()))
 	if exe, err := os.Executable(); err == nil {
-		icon := winString(appname.InstalledPath(filepath.Dir(exe), "tailassist.ico"))
+		icon := winString(appname.InstalledPath(filepath.Dir(exe), "tailconnect.ico"))
 		loadIcon := func(size uintptr) uintptr {
 			v, _, _ := user32.NewProc("LoadImageW").Call(0, uintptr(unsafe.Pointer(icon)), imageIcon, size, size, lrLoadFromFile)
 			return v

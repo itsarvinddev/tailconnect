@@ -19,7 +19,7 @@ func TestMacLid(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer server.Close()
-	t.Setenv("TAILASSIST_DARWIN_CAPTURE_SOCK", path)
+	t.Setenv("TAILCONNECT_DARWIN_CAPTURE_SOCK", path)
 	c := NewPlatformCapturer().(*DarwinCapturer)
 	defer c.Stop()
 	ready := `{"state":"ready","displays":[{"id":"cg-15-892","width":1280,"height":720,"primary":true,"scale":1}]}`

@@ -1,4 +1,4 @@
-import type { HealthResponse, UpdateCheckResponse } from '@tailassist/protocol';
+import type { HealthResponse, UpdateCheckResponse } from '@tailconnect/protocol';
 import { Download, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { UpdateInstallerPanel } from '../../components/capture/UpdateInstallerPanel';

@@ -41,7 +41,7 @@ func pointerPoint(_ x: Double, _ y: Double, in bounds: CGRect) -> CGPoint? {
     )
 }
 
-#if TAILASSIST_RUNTIME_TEST
+#if TAILCONNECT_RUNTIME_TEST
 func testNativePointerMapping() {
     let extended = CGRect(x: -1280, y: -200, width: 1280, height: 720)
     precondition(pointerPoint(0, 0, in: extended) == CGPoint(x: -1280, y: -200))

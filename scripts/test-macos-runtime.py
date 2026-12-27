@@ -55,7 +55,7 @@ def environ_for_own_child(pid):
     fields = data[pos:].split(b'\x00')
     found = {}
     for field in fields:
-        if field.startswith(b'TAILASSIST_NATIVE_UPDATE_NONCE='):
+        if field.startswith(b'TAILCONNECT_NATIVE_UPDATE_NONCE='):
             found['nonce'] = field.split(b'=', 1)[1].decode()
     return found
 with socket.socket() as port_socket:
@@ -71,7 +71,7 @@ def get(path):
         return None
 if processes():
     raise RuntimeError('fixture already running; refusing to replace any instance')
-env = {'TAILASSIST_DATA_DIR': str(work / 'state'), 'TAILASSIST_ADDR': f'127.0.0.1:{port}', 'TAILASSIST_MODE': 'dev-local', 'TAILASSIST_NO_TELEMETRY': '1', 'TAILASSIST_NO_UPDATE_CHECK': '1'}
+env = {'TAILCONNECT_DATA_DIR': str(work / 'state'), 'TAILCONNECT_ADDR': f'127.0.0.1:{port}', 'TAILCONNECT_MODE': 'dev-local', 'TAILCONNECT_NO_TELEMETRY': '1', 'TAILCONNECT_NO_UPDATE_CHECK': '1'}
 command = ['open', '-n', '-g', '-j', '--stdout', str(work / 'native.log'), '--stderr', str(work / 'native.err')]
 for key, value in env.items():
     command += ['--env', key + '=' + value]
@@ -117,7 +117,7 @@ try:
                 raise RuntimeError('helper is not ready; OS approval or permissions remain outstanding')
         if args.test_helper:
             test_host = app / 'Contents/MacOS/tailassist-test-host'
-            test_env = dict(os.environ, TAILASSIST_TEST_SIGNED_APP_BUNDLE=str(app), TAILASSIST_TEST_LIVE_HELPER='1', TAILASSIST_DARWIN_CAPTURE_SOCK=str(work / 'state/native/capture.sock'))
+            test_env = dict(os.environ, TAILCONNECT_TEST_SIGNED_APP_BUNDLE=str(app), TAILCONNECT_TEST_LIVE_HELPER='1', TAILCONNECT_DARWIN_CAPTURE_SOCK=str(work / 'state/native/capture.sock'))
             with (work / 'helper-test.log').open('w') as log:
                 result = subprocess.run([str(test_host), '-test.run', '^TestLiveSignedHelperIntegration$', '-test.v', '-test.timeout', '120s'], env=test_env, stdout=log, stderr=subprocess.STDOUT, timeout=130)
             test_output = (work / 'helper-test.log').read_text()

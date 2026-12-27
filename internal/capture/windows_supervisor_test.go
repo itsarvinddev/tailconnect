@@ -15,7 +15,7 @@ import (
 )
 
 func TestWinSupervisorHelperProcess(t *testing.T) {
-	mode := os.Getenv("TAILASSIST_WIN_SUPERVISOR_HELPER")
+	mode := os.Getenv("TAILCONNECT_WIN_SUPERVISOR_HELPER")
 	if mode == "" {
 		return
 	}
@@ -44,7 +44,7 @@ func TestWinSupervisorHelperProcess(t *testing.T) {
 
 func startSupervisorHelper(ctx context.Context, mode string) (*winNativeBridgeSession, error) {
 	return startWinNativeBridgeSession(ctx, os.Args[0], []string{"-test.run=^TestWinSupervisorHelperProcess$"}, "display-0", func(cmd *exec.Cmd) {
-		cmd.Env = append(os.Environ(), "TAILASSIST_WIN_SUPERVISOR_HELPER="+mode)
+		cmd.Env = append(os.Environ(), "TAILCONNECT_WIN_SUPERVISOR_HELPER="+mode)
 	})
 }
 

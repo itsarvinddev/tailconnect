@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const DestinationEnvVar = "TAILASSIST_TRANSFER_DESTINATIONS"
+const DestinationEnvVar = "TAILCONNECT_TRANSFER_DESTINATIONS"
 
 func ResolveDestinationDirs() DestinationDirs {
 	enabled := parseDestinationAllowList(os.LookupEnv(DestinationEnvVar))
@@ -64,11 +64,11 @@ func clipboardStagingDir() string {
 	switch runtime.GOOS {
 	case "windows":
 		if base := os.Getenv("LOCALAPPDATA"); base != "" {
-			return filepath.Join(base, "Temp", "TailAssistClipboard")
+			return filepath.Join(base, "Temp", "TailConnectClipboard")
 		}
 	case "darwin":
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			return filepath.Join(home, "Library", "Caches", "TailAssist", "Clipboard")
+			return filepath.Join(home, "Library", "Caches", "TailConnect", "Clipboard")
 		}
 	default:
 		if base := os.Getenv("XDG_RUNTIME_DIR"); base != "" {

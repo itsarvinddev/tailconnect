@@ -1,4 +1,4 @@
-import type { InputEvent } from '@tailassist/protocol';
+import type { InputEvent } from '@tailconnect/protocol';
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../../../lib/api';
 import { type MacControlLimit, macControlLimit } from '../../../lib/hostServices';

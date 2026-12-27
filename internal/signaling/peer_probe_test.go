@@ -117,13 +117,13 @@ func TestPeerListIdentifiesSlowPeerWithoutBlockingTheList(t *testing.T) {
 	if took := time.Since(started); took > 200*time.Millisecond {
 		t.Fatalf("list waited %v for a slow peer", took)
 	}
-	if len(first) != 1 || first[0].IsTailAssist {
+	if len(first) != 1 || first[0].IsTailConnect {
 		t.Fatalf("slow peer must be listed but not yet identified: %+v", first)
 	}
 
 	waitForProbe(t, func() bool {
 		peers := listProbePeers(t, srv, "")
-		return peers[0].IsTailAssist && peers[0].MachineName == "Studio Mac" && peers[0].CanRemoteControl
+		return peers[0].IsTailConnect && peers[0].MachineName == "Studio Mac" && peers[0].CanRemoteControl
 	})
 }
 
@@ -134,7 +134,7 @@ func TestPeerListKeepsIdentifiedPeerThroughFailedProbe(t *testing.T) {
 	peerProbeFresh = 10 * time.Millisecond
 	t.Cleanup(func() { peerProbeFresh = prevFresh })
 
-	if peers := listProbePeers(t, srv, ""); !peers[0].IsTailAssist {
+	if peers := listProbePeers(t, srv, ""); !peers[0].IsTailConnect {
 		t.Fatalf("reachable peer not identified: %+v", peers)
 	}
 
@@ -145,7 +145,7 @@ func TestPeerListKeepsIdentifiedPeerThroughFailedProbe(t *testing.T) {
 	if node.dials.Load() == dialsBefore {
 		t.Fatal("stale result was not probed again")
 	}
-	if !peers[0].IsTailAssist || peers[0].MachineName != "Studio Mac" {
+	if !peers[0].IsTailConnect || peers[0].MachineName != "Studio Mac" {
 		t.Fatalf("one failed probe dropped a known computer: %+v", peers)
 	}
 }
@@ -156,7 +156,7 @@ func TestPeerListBacksOffUnknownPeersAndRefreshForcesProbe(t *testing.T) {
 	node.target.Store("")
 	peerProbeRetryMin = time.Hour
 
-	if peers := listProbePeers(t, srv, ""); peers[0].IsTailAssist {
+	if peers := listProbePeers(t, srv, ""); peers[0].IsTailConnect {
 		t.Fatalf("unreachable peer identified: %+v", peers)
 	}
 	dials := node.dials.Load()
@@ -166,7 +166,7 @@ func TestPeerListBacksOffUnknownPeersAndRefreshForcesProbe(t *testing.T) {
 	}
 
 	node.target.Store(remote.Listener.Addr().String())
-	if peers := listProbePeers(t, srv, "?refresh=1"); !peers[0].IsTailAssist {
+	if peers := listProbePeers(t, srv, "?refresh=1"); !peers[0].IsTailConnect {
 		t.Fatalf("refresh did not probe the peer again: %+v", peers)
 	}
 }
@@ -178,11 +178,11 @@ func TestPeerListProbesPeerThatComesBackOnline(t *testing.T) {
 	setProbeTimings(t, 150*time.Millisecond, 400*time.Millisecond)
 	peerProbeRetryMin = time.Hour
 
-	if peers := listProbePeers(t, srv, ""); peers[0].IsTailAssist || node.dials.Load() != 0 {
+	if peers := listProbePeers(t, srv, ""); peers[0].IsTailConnect || node.dials.Load() != 0 {
 		t.Fatalf("offline peer must not be probed: %+v", peers)
 	}
 	node.peers[0].Online = true
-	if peers := listProbePeers(t, srv, ""); !peers[0].IsTailAssist {
+	if peers := listProbePeers(t, srv, ""); !peers[0].IsTailConnect {
 		t.Fatalf("peer that came online was not probed: %+v", peers)
 	}
 }

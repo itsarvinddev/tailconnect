@@ -55,7 +55,7 @@ const (
 )
 
 func waylandRestoreTokenPath() string {
-	if p := strings.TrimSpace(os.Getenv("TAILASSIST_WAYLAND_TOKEN_PATH")); p != "" {
+	if p := strings.TrimSpace(os.Getenv("TAILCONNECT_WAYLAND_TOKEN_PATH")); p != "" {
 		return p
 	}
 	if dataDir := config.DataDirOverride(); dataDir != "" {
@@ -1044,7 +1044,7 @@ func (s *waylandPortalSession) reopenPipeWireRemote(ctx context.Context) error {
 	).Store(&unixFD); err != nil {
 		return fmt.Errorf("portal OpenPipeWireRemote: %w", err)
 	}
-	pwFile := os.NewFile(uintptr(unixFD), "tailassist-pipewire-remote")
+	pwFile := os.NewFile(uintptr(unixFD), "tailconnect-pipewire-remote")
 	if pwFile == nil {
 		return errors.New("portal OpenPipeWireRemote returned invalid file descriptor")
 	}
@@ -1508,7 +1508,7 @@ func openWaylandScreenCastPortal(ctx context.Context, sourceType uint32, restore
 		return nil, fmt.Errorf("portal OpenPipeWireRemote: %w", err)
 	}
 
-	pwFile := os.NewFile(uintptr(unixFD), "tailassist-pipewire-remote")
+	pwFile := os.NewFile(uintptr(unixFD), "tailconnect-pipewire-remote")
 	if pwFile == nil {
 		_ = conn.Object(portalDest, sessionHandle).Call(portalSessionIface+".Close", 0)
 		return nil, errors.New("portal OpenPipeWireRemote returned invalid file descriptor")
@@ -1643,7 +1643,7 @@ func openWaylandRemoteDesktopPortal(ctx context.Context, sourceType uint32, rest
 		closeSession()
 		return nil, fmt.Errorf("portal OpenPipeWireRemote: %w", err)
 	}
-	pwFile := os.NewFile(uintptr(unixFD), "tailassist-pipewire-remote")
+	pwFile := os.NewFile(uintptr(unixFD), "tailconnect-pipewire-remote")
 	if pwFile == nil {
 		closeSession()
 		return nil, errors.New("portal OpenPipeWireRemote returned invalid file descriptor")

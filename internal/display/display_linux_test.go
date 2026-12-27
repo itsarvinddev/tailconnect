@@ -43,8 +43,8 @@ func TestXrandrUnknownOutputAndModesNeverChangeDisplay(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "xrandr")
 	logPath := filepath.Join(dir, "mutations")
-	t.Setenv("TAILASSIST_TEST_DISPLAY_LOG", logPath)
-	script := "#!/bin/sh\nif [ \"$1\" = \"--query\" ]; then\ncat <<'DISPLAY_FIXTURE'\n" + xrandrFixture + "DISPLAY_FIXTURE\nelse\nprintf '%s\\n' \"$@\" >> \"$TAILASSIST_TEST_DISPLAY_LOG\"\nfi\n"
+	t.Setenv("TAILCONNECT_TEST_DISPLAY_LOG", logPath)
+	script := "#!/bin/sh\nif [ \"$1\" = \"--query\" ]; then\ncat <<'DISPLAY_FIXTURE'\n" + xrandrFixture + "DISPLAY_FIXTURE\nelse\nprintf '%s\\n' \"$@\" >> \"$TAILCONNECT_TEST_DISPLAY_LOG\"\nfi\n"
 	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}

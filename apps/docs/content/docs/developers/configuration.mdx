@@ -12,13 +12,13 @@ After [building the app](/docs/developers/local-development), start a local host
 ```bash
 TAILCONNECT_DATA_DIR="$(mktemp -d)" \
 TAILCONNECT_ROOM_TTL=30m \
-./bin/tailassist-agent --dev-local --addr 127.0.0.1:17443
+./bin/tailconnect-agent --dev-local --addr 127.0.0.1:17443
 ```
 
 From another terminal, set the address for the CLI too. Otherwise it checks its default port, which may belong to your installed desktop app.
 
 ```bash
-TAILCONNECT_ADDR=127.0.0.1:17443 ./bin/tailassist-agent sessions
+TAILCONNECT_ADDR=127.0.0.1:17443 ./bin/tailconnect-agent sessions
 ```
 
 ```text title="Output"
@@ -38,7 +38,7 @@ An invalid environment value can stop startup even when you pass a flag for that
 | `TAILCONNECT_MODE` | `dev-local` in the agent, `tailnet` in the desktop launcher | Select the local host or embedded Tailscale mode. `--dev-local` chooses the local host explicitly. |
 | `TAILCONNECT_ADDR` | `127.0.0.1:7443` | Dashboard listener and default CLI target. Keep the local dashboard on loopback. |
 | `TAILCONNECT_DATA_DIR` | User configuration directory plus `tailconnect` | Base directory for [local data](/docs/reference/storage). The loader expands a leading `~/`. |
-| `TAILCONNECT_HOSTNAME` | `tailconnect`; a profile that joined a tailnet before 0.2.22 keeps `tailassist` | Host name passed to the node and room manager. |
+| `TAILCONNECT_HOSTNAME` | `tailconnect` | Host name passed to the node and room manager. |
 | `TAILCONNECT_ROOM_TTL` | `4h` | Positive Go duration used when a room has no explicit lifetime. |
 | `TAILCONNECT_MAX_CLIPBOARD_BYTES` | `2097152` | Maximum clipboard payload size in bytes, 2 MiB by default. |
 | `TAILCONNECT_MAX_FILE_BYTES` | `4294967296` | Maximum size of one file, 4 GiB by default. |
@@ -78,4 +78,4 @@ The recognized values for `TAILCONNECT_TELEMETRY_BACKEND` are `noop`, `worker`, 
 
 ## Frontend development
 
-`TAILASSIST_DEV_API` belongs to the dashboard's Vite server. It accepts a URL such as `http://127.0.0.1:17443`. The host's `TAILCONNECT_ADDR` takes just the address and port. Restart the corresponding process after changing either setting.
+`TAILCONNECT_DEV_API` belongs to the dashboard's Vite server. It accepts a URL such as `http://127.0.0.1:17443`. The host's `TAILCONNECT_ADDR` takes just the address and port. Restart the corresponding process after changing either setting.

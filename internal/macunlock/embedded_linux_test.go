@@ -89,7 +89,7 @@ func dialFrame(t *testing.T, s *embeddedSession, origin, ticket string, allowed 
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	ws, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(s.origin, "http")+"/stream", &websocket.DialOptions{
-		HTTPHeader: http.Header{"Origin": {origin}}, Subprotocols: []string{"tailassist." + ticket},
+		HTTPHeader: http.Header{"Origin": {origin}}, Subprotocols: []string{"tailconnect." + ticket},
 	})
 	if !allowed {
 		if err == nil || resp == nil || resp.StatusCode != http.StatusNotFound {

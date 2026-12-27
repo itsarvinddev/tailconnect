@@ -328,7 +328,7 @@ describe('stats-worker POST /v1/event & GET /public-stats.json', () => {
               draft: false,
               prerelease: false,
               published_at: '2026-11-01T00:00:00Z',
-              assets: [{ name: 'tailassist_v1.0.0_linux_amd64.tar.gz', download_count: 1200 }],
+              assets: [{ name: 'tailconnect_v1.0.0_linux_amd64.tar.gz', download_count: 1200 }],
             },
           ]),
           { status: 200 },

@@ -1,4 +1,4 @@
-import type { Room, TransferDestination, TransferRecord } from '@tailassist/protocol';
+import type { Room, TransferDestination, TransferRecord } from '@tailconnect/protocol';
 import type React from 'react';
 import {
   type Dispatch,
@@ -13,7 +13,7 @@ import {
 import { ApiError, api } from '../../../lib/api';
 import { collectDroppedFiles, type DroppedFile } from '../../../lib/dropEntries';
 import { downloadRoomTransfer } from '../../../lib/transferDownload';
-import type { TailAssistWebRTC } from '../../../lib/webrtc';
+import type { TailConnectWebRTC } from '../../../lib/webrtc';
 import type { WindowDropChoice } from '../../../lib/windowDrop';
 import {
   CHUNK_SIZE,
@@ -43,7 +43,7 @@ export interface UseFileTransfersOptions {
   viewerRoomId: string;
   viewerParticipantId: string;
   viewerToken: string;
-  rtcRef: RefObject<TailAssistWebRTC | null>;
+  rtcRef: RefObject<TailConnectWebRTC | null>;
   setNotice: Dispatch<SetStateAction<string | null>>;
   onOpenActivityDrawer: () => void;
 }

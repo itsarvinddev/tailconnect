@@ -58,7 +58,7 @@ type winMonitorInfoEx struct {
 }
 
 func resolveWindowsFFmpeg() (string, error) {
-	if envPath := strings.TrimSpace(os.Getenv("TAILASSIST_FFMPEG_PATH")); envPath != "" {
+	if envPath := strings.TrimSpace(os.Getenv("TAILCONNECT_FFMPEG_PATH")); envPath != "" {
 		if info, err := os.Stat(envPath); err == nil && !info.IsDir() {
 			return envPath, nil
 		}
@@ -74,6 +74,8 @@ func resolveWindowsFFmpeg() (string, error) {
 	}
 	if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
 		for _, rel := range []string{
+			filepath.Join("TailConnect", "ffmpeg.exe"),
+			filepath.Join("TailConnect", "bin", "ffmpeg.exe"),
 			filepath.Join("TailAssist", "ffmpeg.exe"),
 			filepath.Join("TailAssist", "bin", "ffmpeg.exe"),
 		} {
@@ -87,16 +89,16 @@ func resolveWindowsFFmpeg() (string, error) {
 }
 
 func resolveWindowsNativeCaptureHelper() string {
-	if envPath := strings.TrimSpace(os.Getenv("TAILASSIST_WIN_CAPTURE_BIN")); envPath != "" {
+	if envPath := strings.TrimSpace(os.Getenv("TAILCONNECT_WIN_CAPTURE_BIN")); envPath != "" {
 		if info, err := os.Stat(envPath); err == nil && !info.IsDir() {
 			return envPath
 		}
 	}
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("TAILASSIST_WIN_NATIVE_CAPTURE")), "0") {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("TAILCONNECT_WIN_NATIVE_CAPTURE")), "0") {
 		return ""
 	}
 	if exe, err := os.Executable(); err == nil {
-		cand := appname.InstalledPath(filepath.Dir(exe), "tailassist-win-capture.exe")
+		cand := appname.InstalledPath(filepath.Dir(exe), "tailconnect-win-capture.exe")
 		if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
 			return cand
 		}
@@ -284,7 +286,7 @@ func (c *WindowsCapturer) Capabilities(ctx context.Context) CaptureCapabilities 
 	}
 	hint := ""
 	if !nativeReady && ffmpegErr != nil {
-		hint = "Install the TailConnect Windows package (includes tailassist-win-capture.exe for DXGI/GDI Media Foundation capture) or place ffmpeg.exe beside tailassist-desktop.exe."
+		hint = "Install the TailConnect Windows package (includes the native DXGI/GDI Media Foundation capture helper) or place ffmpeg.exe beside the TailConnect program."
 	} else if recentFailure {
 		hint = winCaptureFailed
 	}

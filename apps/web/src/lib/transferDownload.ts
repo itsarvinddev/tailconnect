@@ -1,9 +1,9 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import type { TransferRecord } from '@tailassist/protocol';
+import type { TransferRecord } from '@tailconnect/protocol';
 import { api } from './api';
 import { getApiBasePath } from './remoteTarget';
-import type { TailAssistWebRTC } from './webrtc';
+import type { TailConnectWebRTC } from './webrtc';
 
 interface SaveWindow extends Window {
   showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle>;
@@ -15,7 +15,7 @@ interface DownloadOptions {
   participantId: string;
   token: string;
   signal: AbortSignal;
-  rtc: Pick<TailAssistWebRTC, 'openFileDownloadDirect'> | null;
+  rtc: Pick<TailConnectWebRTC, 'openFileDownloadDirect'> | null;
   onProgress?: (bytes: number, direct: boolean) => void;
 }
 

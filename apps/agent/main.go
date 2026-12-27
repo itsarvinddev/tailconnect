@@ -79,9 +79,9 @@ func run(args []string) error {
 	addr := fs.String("addr", cfg.Addr, "local host dashboard HTTP listen address")
 	hostname := fs.String("hostname", cfg.Hostname, "TailConnect host display name")
 	enableFunnel := fs.Bool("enable-funnel", cfg.EnableFunnel, "enable on-demand Guest Browser Funnel once tailnet is ready")
-	enableTailcat := fs.Bool("tailcat", envBoolTrue("TAILASSIST_TAILCAT"), "enable opt-in zero-account Tailcat P2P sharing at startup")
-	tailcatUnattended := fs.Bool("tailcat-unattended", envBoolTrue("TAILASSIST_TAILCAT_UNATTENDED"), "allow unattended self-machine control over Tailcat P2P (skip host approval gate)")
-	tailcatDERPMap := fs.String("tailcat-derp-map", strings.TrimSpace(os.Getenv("TAILASSIST_TAILCAT_DERP_MAP")), "custom DERP map URL or JSON file path for Tailcat P2P")
+	enableTailcat := fs.Bool("tailcat", envBoolTrue("TAILCONNECT_TAILCAT"), "enable opt-in zero-account Tailcat P2P sharing at startup")
+	tailcatUnattended := fs.Bool("tailcat-unattended", envBoolTrue("TAILCONNECT_TAILCAT_UNATTENDED"), "allow unattended self-machine control over Tailcat P2P (skip host approval gate)")
+	tailcatDERPMap := fs.String("tailcat-derp-map", strings.TrimSpace(os.Getenv("TAILCONNECT_TAILCAT_DERP_MAP")), "custom DERP map URL or JSON file path for Tailcat P2P")
 	noTelemetry := fs.Bool("no-telemetry", false, "disable anonymous proof-of-work telemetry for this run")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
@@ -92,9 +92,9 @@ func run(args []string) error {
 		return nil
 	}
 
-	explicitTelemetry := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY")) != ""
-	explicitEndpoint := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY_ENDPOINT")) != ""
-	explicitBackend := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY_BACKEND")) != ""
+	explicitTelemetry := strings.TrimSpace(os.Getenv("TAILCONNECT_TELEMETRY")) != ""
+	explicitEndpoint := strings.TrimSpace(os.Getenv("TAILCONNECT_TELEMETRY_ENDPOINT")) != ""
+	explicitBackend := strings.TrimSpace(os.Getenv("TAILCONNECT_TELEMETRY_BACKEND")) != ""
 
 	if *devLocal {
 		cfg.Mode = config.ModeDevLocal
@@ -151,7 +151,7 @@ func run(args []string) error {
 	getenv := os.Getenv
 	if *noTelemetry {
 		getenv = func(key string) string {
-			if key == "TAILASSIST_NO_TELEMETRY" {
+			if key == "TAILCONNECT_NO_TELEMETRY" {
 				return "1"
 			}
 			return os.Getenv(key)
@@ -318,7 +318,7 @@ func run(args []string) error {
 	rootMux.Handle("/api/", apiSrv)
 	rootMux.Handle("/", webui.Handler())
 
-	if err := apiSrv.ConfigureDirectNetwork(cfg.DataDir, rootMux, os.Getenv("TAILASSIST_DIRECT_ADDR")); err != nil {
+	if err := apiSrv.ConfigureDirectNetwork(cfg.DataDir, rootMux, os.Getenv("TAILCONNECT_DIRECT_ADDR")); err != nil {
 		return fmt.Errorf("Direct Network: %w", err)
 	}
 

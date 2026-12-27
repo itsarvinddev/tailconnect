@@ -2,7 +2,7 @@ import type {
   CaptureStatusResponse,
   PreferredVideoCodec,
   SystemReadinessResponse,
-} from '@tailassist/protocol';
+} from '@tailconnect/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import { Segmented } from '../../components/ui/Segmented';
 import { fieldClass, SettingRow, SettingsGroup } from '../../components/ui/SettingRow';

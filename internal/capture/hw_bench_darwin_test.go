@@ -33,11 +33,11 @@ type darwinBenchRow struct {
 }
 
 func TestDarwinHardwareCaptureBenchmark(t *testing.T) {
-	if os.Getenv("TAILASSIST_HW_BENCH") != "1" {
-		t.Skip("set TAILASSIST_HW_BENCH=1 to run Apple Silicon VideoToolbox benchmark")
+	if os.Getenv("TAILCONNECT_HW_BENCH") != "1" {
+		t.Skip("set TAILCONNECT_HW_BENCH=1 to run Apple Silicon VideoToolbox benchmark")
 	}
-	if strings.TrimSpace(os.Getenv("TAILASSIST_DARWIN_CAPTURE_SOCK")) == "" {
-		t.Skip("TAILASSIST_DARWIN_CAPTURE_SOCK must point to an isolated capture bridge")
+	if strings.TrimSpace(os.Getenv("TAILCONNECT_DARWIN_CAPTURE_SOCK")) == "" {
+		t.Skip("TAILCONNECT_DARWIN_CAPTURE_SOCK must point to an isolated capture bridge")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)

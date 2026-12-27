@@ -14,7 +14,7 @@ for (const asset of [
     default: `/assets/${asset.split('?')[0]}`,
   }));
 }
-const { TailAssistWebRTC, resolveICEServers } = await import('./webrtc');
+const { TailConnectWebRTC, resolveICEServers } = await import('./webrtc');
 globalThis.AudioWorkletNode = audioNode;
 
 const originalWindow = (globalThis as { window?: unknown }).window;
@@ -33,7 +33,7 @@ afterEach(() => {
 describe('private locked-pointer receipts', () => {
   function controller() {
     const onSnapshot = mock(() => {});
-    const rtc = new TailAssistWebRTC({
+    const rtc = new TailConnectWebRTC({
       roomId: 'room',
       participantId: 'viewer',
       token: 'token',
@@ -116,7 +116,7 @@ describe('private locked-pointer receipts', () => {
 });
 
 function directPeer() {
-  const rtc = new TailAssistWebRTC({
+  const rtc = new TailConnectWebRTC({
     roomId: 'room',
     participantId: 'peer',
     token: 'token',
@@ -364,7 +364,7 @@ describe('direct WebRTC file uploads', () => {
 });
 
 function setup() {
-  const client = new TailAssistWebRTC({
+  const client = new TailConnectWebRTC({
     roomId: 'meeting',
     participantId: 'viewer',
     token: 'token',
@@ -411,7 +411,7 @@ test('a failed room ICE lookup never adds an unrelated public server', async () 
 
 describe('meeting negotiation recovery', () => {
   function setup() {
-    const rtc = new TailAssistWebRTC({
+    const rtc = new TailConnectWebRTC({
       roomId: 'room',
       participantId: 'viewer',
       token: 'token',
@@ -502,7 +502,7 @@ test('permission, missing-device and busy-device failures have distinct recovery
 });
 
 test('a queued mic change never restarts capture after leaving', async () => {
-  const rtc = new TailAssistWebRTC({
+  const rtc = new TailConnectWebRTC({
     roomId: 'room',
     participantId: 'viewer',
     token: 'token',
@@ -527,7 +527,7 @@ test('only foreground screen viewers ask for a fresh frame', () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
   try {
     for (const recvScreen of [false, true]) {
-      const rtc = new TailAssistWebRTC({
+      const rtc = new TailConnectWebRTC({
         roomId: 'room',
         participantId: 'viewer',
         token: 'token',

@@ -11,7 +11,7 @@ DEB_VERSION="${DEB_VERSION/-/\~}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-if [ ! -f "apps/desktop/build/icons/tailassist.svg" ]; then
+if [ ! -f "apps/desktop/build/icons/tailconnect.svg" ]; then
   node scripts/gen-desktop-icons.mjs
 fi
 
@@ -103,8 +103,8 @@ cp apps/desktop/build/linux/tailconnect.desktop "$PORTABLE/share/"
 cp apps/desktop/build/linux/70-tailconnect-uinput.rules "$PORTABLE/share/"
 cp apps/desktop/build/linux/tailconnect-uinput.conf "$PORTABLE/share/"
 cp apps/desktop/build/linux/tailconnect-agent.service "$PORTABLE/share/"
-cp apps/desktop/build/icons/tailassist.svg "$PORTABLE/share/tailconnect.svg"
-cp apps/desktop/build/icons/tailassist-256.png "$PORTABLE/share/tailconnect.png"
+cp apps/desktop/build/icons/tailconnect.svg "$PORTABLE/share/tailconnect.svg"
+cp apps/desktop/build/icons/tailconnect-256.png "$PORTABLE/share/tailconnect.png"
 
 ARCHIVE_BASE="tailconnect_${VERSION}_linux_${ARCH}"
 tar -C "$PORTABLE" -czf "${OUT_DIR}/${ARCHIVE_BASE}.tar.gz" .
@@ -137,8 +137,6 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   install -m 0644 "$PORTABLE/share/70-tailconnect-uinput.rules" "$DEB_ROOT/usr/lib/udev/rules.d/70-tailconnect-uinput.rules"
   install -m 0644 "$PORTABLE/share/tailconnect-uinput.conf" "$DEB_ROOT/usr/lib/modules-load.d/tailconnect-uinput.conf"
   install -m 0644 "$PORTABLE/share/tailconnect-agent.service" "$DEB_ROOT/usr/lib/systemd/user/tailconnect-agent.service"
-  # systemd treats a symlink to a unit as another name for it, so a unit enabled as tailassist-agent before the rename keeps starting.
-  ln -s tailconnect-agent.service "$DEB_ROOT/usr/lib/systemd/user/tailassist-agent.service"
   printf 'deb\n' > "$DEB_ROOT/usr/lib/tailconnect/package-format"
   chmod 0644 "$DEB_ROOT/usr/lib/tailconnect/package-format"
   install -m 0644 LICENSE "$DEB_ROOT/usr/share/doc/tailconnect/copyright"
@@ -186,6 +184,19 @@ if [ "$1" = "configure" ]; then
   if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
   fi
+  for home in /home/*; do
+    [ -d "$home/.config/systemd/user" ] || continue
+    command -v runuser >/dev/null 2>&1 || break
+    owner="$(stat -c %U "$home" 2>/dev/null || true)"
+    if [ -z "$owner" ] || [ "$owner" = "UNKNOWN" ]; then
+      continue
+    fi
+    runuser -u "$owner" -- sh -c '
+      for old in "$1"/.config/systemd/user/*.wants/tailassist-agent.service; do
+        [ -L "$old" ] || continue
+        ln -sf /usr/lib/systemd/user/tailconnect-agent.service "${old%/*}/tailconnect-agent.service" && rm -f "$old"
+      done' sh "$home" 2>/dev/null || true
+  done
 fi
 exit 0
 EOF

@@ -202,7 +202,7 @@ const (
 
 func parseWindowCommand(raw string) windowCommand {
 	var msg struct {
-		Command string `json:"tailassistWindow"`
+		Command string `json:"tailconnectWindow"`
 	}
 	if len(raw) > 128 || json.Unmarshal([]byte(raw), &msg) != nil {
 		return windowCommandNone

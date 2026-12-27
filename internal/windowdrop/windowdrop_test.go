@@ -54,7 +54,7 @@ func TestClassifyWindows(t *testing.T) {
 		{"taskbar", WindowsWindow{Found: true, Class: "Shell_TrayWnd", ExePath: `C:\Windows\explorer.exe`}, None()},
 		{"secondary taskbar", WindowsWindow{Found: true, Class: "Shell_SecondaryTrayWnd"}, None()},
 		{"own process", WindowsWindow{Found: true, Own: true, Class: "Chrome_WidgetWin_1"}, None()},
-		{"own helper", WindowsWindow{Found: true, Class: "X", ExePath: `C:\Program Files\TailAssist\TailAssistWinCapture.exe`}, None()},
+		{"own helper", WindowsWindow{Found: true, Class: "X", ExePath: `C:\Program Files\TailConnect\TailConnectWinCapture.exe`}, None()},
 		{"zero size", WindowsWindow{Found: true, Empty: true, Class: "Notepad", ExePath: `C:\Windows\notepad.exe`}, None()},
 		{"ordinary app", WindowsWindow{Found: true, Class: "Notepad", ExePath: `C:\Windows\System32\notepad.exe`}, Result{Kind: KindApp, Label: "notepad"}},
 		{"upper-case extension", WindowsWindow{Found: true, Class: "X", ExePath: `D:\Apps\Slack.EXE`}, Result{Kind: KindApp, Label: "Slack"}},

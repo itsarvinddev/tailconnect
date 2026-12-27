@@ -2,11 +2,11 @@
 set -Eeuo pipefail
 trap 'printf "macOS packaging failed at line %s (exit %s)\n" "$LINENO" "$?" >&2' ERR
 
-TEST_APP="${TAILASSIST_MAC_TEST_APP:-0}"
+TEST_APP="${TAILCONNECT_MAC_TEST_APP:-0}"
 BUNDLE_ID="dev.itsarvind.tailassist"
 if [ "$TEST_APP" = "1" ]; then
   if [ "$(uname -s)" != "Darwin" ] || ! command -v swiftc >/dev/null 2>&1; then
-    echo "TAILASSIST_MAC_TEST_APP=1 requires macOS and swiftc for the native test shell" >&2
+    echo "TAILCONNECT_MAC_TEST_APP=1 requires macOS and swiftc for the native test shell" >&2
     exit 1
   fi
   BUNDLE_ID="dev.itsarvind.tailassist.test"
@@ -26,12 +26,12 @@ if [ "${TAILCONNECT_REQUIRE_SIGNING:-0}" = 1 ] && ! command -v swiftc >/dev/null
   exit 1
 fi
 
-if [ ! -f "apps/desktop/build/icons/tailassist.icns" ]; then
+if [ ! -f "apps/desktop/build/icons/tailconnect.icns" ]; then
   node scripts/gen-desktop-icons.mjs
 fi
 
 mkdir -p "$OUT_DIR"
-STAGE="$(mktemp -d "${TAILASSIST_MAC_TEMP_DIR:-${TMPDIR:-/tmp}}/tailassist-package.XXXXXX")"
+STAGE="$(mktemp -d "${TAILCONNECT_MAC_TEMP_DIR:-${TMPDIR:-/tmp}}/tailassist-package.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 
 APP_DIR="$STAGE/TailAssist.app"
@@ -45,14 +45,14 @@ build_go_bin() {
   if [ -n "$tags" ]; then
     tag_args=(-tags "$tags")
   fi
-  if [ -n "${TAILASSIST_MAC_PREBUILT_DIR:-}" ]; then
+  if [ -n "${TAILCONNECT_MAC_PREBUILT_DIR:-}" ]; then
     local name="${out##*/}"
     local go_arch native_arch source
     for go_arch in arm64 amd64; do
       if [ "$ARCH" != "universal" ] && [ "$ARCH" != "$go_arch" ]; then continue; fi
       native_arch=arm64
       if [ "$go_arch" = "amd64" ]; then native_arch=x86_64; fi
-      source="${TAILASSIST_MAC_PREBUILT_DIR}/${go_arch}/${name}"
+      source="${TAILCONNECT_MAC_PREBUILT_DIR}/${go_arch}/${name}"
       if [ ! -f "$source" ] || [ "$(lipo -archs "$source")" != "$native_arch" ]; then
         echo "ERROR: missing or incorrect ${go_arch} prebuilt Go binary: $source" >&2
         exit 1
@@ -103,10 +103,10 @@ if [ "$TEST_APP" = "1" ]; then
   plutil -replace CFBundleDisplayName -string "TailConnect Test" "$APP_DIR/Contents/Info.plist"
   plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP_DIR/Contents/Info.plist"
 fi
-cp apps/desktop/build/icons/tailassist.icns "$APP_DIR/Contents/Resources/tailassist.icns"
+cp apps/desktop/build/icons/tailconnect.icns "$APP_DIR/Contents/Resources/tailassist.icns"
 cp LICENSE "$APP_DIR/Contents/Resources/LICENSE"
-if [ -f "apps/desktop/build/icons/tailassist-mark-1024.png" ]; then
-  cp apps/desktop/build/icons/tailassist-mark-1024.png "$APP_DIR/Contents/Resources/tailassist-mark.png"
+if [ -f "apps/desktop/build/icons/tailconnect-mark-1024.png" ]; then
+  cp apps/desktop/build/icons/tailconnect-mark-1024.png "$APP_DIR/Contents/Resources/tailassist-mark.png"
 fi
 if [ "$TEST_APP" != "1" ] && [ -f "scripts/sign-macos-local.sh" ]; then
   cp scripts/sign-macos-local.sh "$APP_DIR/Contents/Resources/sign-macos-local.sh"
@@ -118,7 +118,7 @@ compile_display_target() {
   local out="$2"
   clang -O2 -fobjc-arc -mmacosx-version-min=13.0 -arch "$native_arch" \
     -framework Foundation -framework CoreGraphics \
-    apps/desktop/build/darwin/TailAssistDisplay.m -o "$out"
+    apps/desktop/build/darwin/TailConnectDisplay.m -o "$out"
 }
 
 compile_swift_target() {
@@ -158,11 +158,11 @@ compile_unlock_target() {
   local service_flag=0
   if [ "$role" = "service" ]; then service_flag=1; fi
   clang -O2 -fobjc-arc -fblocks -mmacosx-version-min=13.0 -arch "$native_arch" \
-    -DTAILASSIST_UNLOCK_SERVICE="$service_flag" \
+    -DTAILCONNECT_UNLOCK_SERVICE="$service_flag" \
     -framework Foundation -framework ApplicationServices -framework CoreGraphics \
     -framework IOKit -framework Security -framework ServiceManagement \
     -framework SystemConfiguration \
-    apps/desktop/build/darwin/TailAssistUnlock.m -o "$out"
+    apps/desktop/build/darwin/TailConnectUnlock.m -o "$out"
 }
 
 if [ "$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then
@@ -205,8 +205,8 @@ if [ "$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then
     lipo -create -output "$APP_DIR/Contents/MacOS/TailAssist" "$STAGE/TailAssist.arm64" "$STAGE/TailAssist.x86_64"
     rm -f "$STAGE/TailAssist.arm64" "$STAGE/TailAssist.x86_64"
 
-    compile_swift_target arm64 apps/desktop/build/darwin/TailAssistHID.swift "$STAGE/tailassist-hid.arm64" "${HID_FRAMEWORKS[@]}"
-    compile_swift_target x86_64 apps/desktop/build/darwin/TailAssistHID.swift "$STAGE/tailassist-hid.x86_64" "${HID_FRAMEWORKS[@]}"
+    compile_swift_target arm64 apps/desktop/build/darwin/TailConnectHID.swift "$STAGE/tailassist-hid.arm64" "${HID_FRAMEWORKS[@]}"
+    compile_swift_target x86_64 apps/desktop/build/darwin/TailConnectHID.swift "$STAGE/tailassist-hid.x86_64" "${HID_FRAMEWORKS[@]}"
     lipo -create -output "$APP_DIR/Contents/MacOS/tailassist-hid" "$STAGE/tailassist-hid.arm64" "$STAGE/tailassist-hid.x86_64"
     rm -f "$STAGE/tailassist-hid.arm64" "$STAGE/tailassist-hid.x86_64"
   else
@@ -218,13 +218,13 @@ if [ "$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then
     echo "==> Compiling native macOS AppKit + WKWebView + ScreenCaptureKit + AudioToolbox shell (${SWIFT_ARCH})..."
     compile_swift_target "$SWIFT_ARCH" apps/desktop/build/darwin/app "$APP_DIR/Contents/MacOS/TailAssist" "${SHELL_FRAMEWORKS[@]}"
     echo "==> Compiling native macOS CoreGraphics HID injector helper (${SWIFT_ARCH})..."
-    compile_swift_target "$SWIFT_ARCH" apps/desktop/build/darwin/TailAssistHID.swift "$APP_DIR/Contents/MacOS/tailassist-hid" "${HID_FRAMEWORKS[@]}"
+    compile_swift_target "$SWIFT_ARCH" apps/desktop/build/darwin/TailConnectHID.swift "$APP_DIR/Contents/MacOS/tailassist-hid" "${HID_FRAMEWORKS[@]}"
   fi
 else
   cat > "$APP_DIR/Contents/MacOS/TailAssist" <<'EOF'
 #!/bin/sh
 DIR="$(cd "$(dirname "$0")" && pwd)"
-LOG_DIR="$HOME/Library/Logs/TailAssist"
+LOG_DIR="$HOME/Library/Logs/TailConnect"
 mkdir -p "$LOG_DIR"
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 nohup "$DIR/tailassist-desktop" >>"$LOG_DIR/desktop.log" 2>&1 </dev/null &

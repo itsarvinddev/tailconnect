@@ -12,8 +12,8 @@ import (
 )
 
 func TestMacNativeSuccessorHandshakeAndArguments(t *testing.T) {
-	if os.Getenv("TAILASSIST_TEST_MAC_SIGNATURES") != "1" {
-		t.Skip("set TAILASSIST_TEST_MAC_SIGNATURES=1 for native inert process fixtures")
+	if os.Getenv("TAILCONNECT_TEST_MAC_SIGNATURES") != "1" {
+		t.Skip("set TAILCONNECT_TEST_MAC_SIGNATURES=1 for native inert process fixtures")
 	}
 	for _, mode := range []struct {
 		name  string
@@ -37,10 +37,10 @@ func TestMacNativeSuccessorHandshakeAndArguments(t *testing.T) {
 #include <string.h>
 #include <unistd.h>
 int main(int argc, char **argv) {
- const char *shell=getenv("TAILASSIST_TEST_EXPECT_SHELL");
+ const char *shell=getenv("TAILCONNECT_TEST_EXPECT_SHELL");
  if (shell && strcmp(shell,"1")==0) { if(argc!=1)return 21; }
  else { if(argc!=3 || strcmp(argv[1],"--serve-test") || strcmp(argv[2],"--addr=127.0.0.1:0")) return 22; }
- const char *ready=getenv("TAILASSIST_UPDATE_READY_PATH"),*nonce=getenv("TAILASSIST_UPDATE_READY_NONCE");
+ const char *ready=getenv("TAILCONNECT_UPDATE_READY_PATH"),*nonce=getenv("TAILCONNECT_UPDATE_READY_NONCE");
  if(!ready||!nonce||strlen(nonce)!=64)return 23;
  FILE *file=fopen(ready,"wx");if(!file)return 24;
  if(fputs(nonce,file)<0||fclose(file))return 25;
@@ -55,9 +55,9 @@ int main(int argc, char **argv) {
 			}
 			runMacFixtureCommand(t, "/usr/bin/clang", "-Os", source, "-o", binary)
 			if mode.shell {
-				t.Setenv("TAILASSIST_TEST_EXPECT_SHELL", "1")
+				t.Setenv("TAILCONNECT_TEST_EXPECT_SHELL", "1")
 			} else {
-				t.Setenv("TAILASSIST_TEST_EXPECT_SHELL", "0")
+				t.Setenv("TAILCONNECT_TEST_EXPECT_SHELL", "0")
 			}
 			transaction, err := os.MkdirTemp(install, ".tailassist-update-")
 			if err != nil {
@@ -74,8 +74,8 @@ int main(int argc, char **argv) {
 }
 
 func TestMacNativeFailedSuccessorRestoresBundle(t *testing.T) {
-	if os.Getenv("TAILASSIST_TEST_MAC_SIGNATURES") != "1" {
-		t.Skip("set TAILASSIST_TEST_MAC_SIGNATURES=1 for native inert process fixtures")
+	if os.Getenv("TAILCONNECT_TEST_MAC_SIGNATURES") != "1" {
+		t.Skip("set TAILCONNECT_TEST_MAC_SIGNATURES=1 for native inert process fixtures")
 	}
 	install := t.TempDir()
 	transaction, err := os.MkdirTemp(install, ".tailassist-update-")

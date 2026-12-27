@@ -73,38 +73,55 @@ func TestInstalledIgnoresADirectoryWithTheProgramName(t *testing.T) {
 	}
 }
 
-func TestAdoptEnvCopiesNewVariablesToTheirLegacyNames(t *testing.T) {
-	t.Setenv("TAILCONNECT_ADOPT_TEST_ONLY_NEW", "from-new")
-	t.Setenv("TAILCONNECT_ADOPT_TEST_BOTH", "from-new")
+func TestAdoptEnvCopiesLegacyVariablesToTheirNewNames(t *testing.T) {
+	t.Setenv("TAILASSIST_ADOPT_TEST_ONLY_OLD", "from-legacy")
 	t.Setenv("TAILASSIST_ADOPT_TEST_BOTH", "from-legacy")
-	t.Setenv("TAILCONNECT_ADOPT_TEST_EMPTY_LEGACY", "from-new")
-	t.Setenv("TAILASSIST_ADOPT_TEST_EMPTY_LEGACY", "")
-	t.Cleanup(func() { _ = os.Unsetenv("TAILASSIST_ADOPT_TEST_ONLY_NEW") })
+	t.Setenv("TAILCONNECT_ADOPT_TEST_BOTH", "from-new")
+	t.Setenv("TAILASSIST_ADOPT_TEST_EMPTY_NEW", "from-legacy")
+	t.Setenv("TAILCONNECT_ADOPT_TEST_EMPTY_NEW", "")
+	t.Cleanup(func() { _ = os.Unsetenv("TAILCONNECT_ADOPT_TEST_ONLY_OLD") })
 
 	AdoptEnv()
 
-	if got := os.Getenv("TAILASSIST_ADOPT_TEST_ONLY_NEW"); got != "from-new" {
-		t.Errorf("new-only variable was not copied: %q", got)
+	if got := os.Getenv("TAILCONNECT_ADOPT_TEST_ONLY_OLD"); got != "from-legacy" {
+		t.Errorf("legacy-only variable was not copied: %q", got)
 	}
-	if got := os.Getenv("TAILASSIST_ADOPT_TEST_BOTH"); got != "from-legacy" {
-		t.Errorf("an explicit legacy value was overwritten: %q", got)
+	if got := os.Getenv("TAILCONNECT_ADOPT_TEST_BOTH"); got != "from-new" {
+		t.Errorf("an explicit new value was overwritten: %q", got)
 	}
-	if got, set := os.LookupEnv("TAILASSIST_ADOPT_TEST_EMPTY_LEGACY"); !set || got != "" {
-		t.Errorf("an explicitly empty legacy value was overwritten: %q", got)
+	if got, set := os.LookupEnv("TAILCONNECT_ADOPT_TEST_EMPTY_NEW"); !set || got != "" {
+		t.Errorf("an explicitly empty new value was overwritten: %q", got)
 	}
 }
 
 func TestEnvKeyFoldsBothSpellingsToOne(t *testing.T) {
 	cases := map[string]string{
-		"TAILCONNECT_UPDATE_READY_PATH": "TAILASSIST_UPDATE_READY_PATH",
-		"tailconnect_update_ready_path": "TAILASSIST_UPDATE_READY_PATH",
-		"TAILASSIST_UPDATE_READY_PATH":  "TAILASSIST_UPDATE_READY_PATH",
+		"TAILASSIST_UPDATE_READY_PATH":  "TAILCONNECT_UPDATE_READY_PATH",
+		"tailassist_update_ready_path":  "TAILCONNECT_UPDATE_READY_PATH",
+		"TAILCONNECT_UPDATE_READY_PATH": "TAILCONNECT_UPDATE_READY_PATH",
 		"Path":                          "PATH",
 	}
 	for key, want := range cases {
 		if got := EnvKey(key); got != want {
 			t.Errorf("EnvKey(%q) = %q, want %q", key, got, want)
 		}
+	}
+}
+
+func TestEnvBothNamesAVariableInBothSpellings(t *testing.T) {
+	got := EnvBoth("UPDATE_READY_PATH", "/x/ready")
+	want := []string{"TAILCONNECT_UPDATE_READY_PATH=/x/ready", "TAILASSIST_UPDATE_READY_PATH=/x/ready"}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("EnvBoth = %v, want %v", got, want)
+	}
+	t.Setenv("TAILCONNECT_ADOPT_TEST_UNSET", "a")
+	t.Setenv("TAILASSIST_ADOPT_TEST_UNSET", "b")
+	UnsetEnvBoth("ADOPT_TEST_UNSET")
+	if _, set := os.LookupEnv("TAILCONNECT_ADOPT_TEST_UNSET"); set {
+		t.Error("the new spelling is still set")
+	}
+	if _, set := os.LookupEnv("TAILASSIST_ADOPT_TEST_UNSET"); set {
+		t.Error("the legacy spelling is still set")
 	}
 }
 

@@ -1,4 +1,4 @@
-import type { CaptureStatusResponse, MeetParticipant } from '@tailassist/protocol';
+import type { CaptureStatusResponse, MeetParticipant } from '@tailconnect/protocol';
 import {
   Eye,
   EyeOff,

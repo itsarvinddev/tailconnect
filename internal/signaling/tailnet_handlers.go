@@ -101,7 +101,7 @@ func isCurrentMachinePeer(p tailnet.PeerInfo, st tailnet.NodeStatus, localIPs ma
 	return false
 }
 
-func isLikelyTailAssistHostname(hostname, dnsName string) bool {
+func isLikelyTailConnectHostname(hostname, dnsName string) bool {
 	h := strings.ToLower(strings.TrimSpace(hostname))
 	d := strings.ToLower(strings.TrimSpace(dnsName))
 	for _, name := range []string{"tailassist", "tailconnect"} {
@@ -161,7 +161,7 @@ func (s *Server) handleTailnetPeers(w http.ResponseWriter, r *http.Request) {
 			Online:           p.Online,
 			Active:           p.Active,
 			IsCurrentMachine: isSelf[i],
-			IsTailAssist:     probe.isTailAssist,
+			IsTailConnect:     probe.isTailConnect,
 			CanRemoteControl: probe.canRemoteControl,
 			DirectAddr:       p.DirectAddr,
 			Relay:            p.Relay,

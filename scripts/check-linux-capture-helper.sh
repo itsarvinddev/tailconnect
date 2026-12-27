@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Fails when tailassist-linux-capture would not load on the oldest
+# Fails when tailconnect-linux-capture would not load on the oldest
 # distributions the Linux packages support (Ubuntu 22.04, Debian 12, Fedora 40).
 if [ "$#" -ne 1 ]; then
-  echo "Usage: $0 <tailassist-linux-capture>" >&2
+  echo "Usage: $0 <tailconnect-linux-capture>" >&2
   exit 2
 fi
 HELPER="$1"

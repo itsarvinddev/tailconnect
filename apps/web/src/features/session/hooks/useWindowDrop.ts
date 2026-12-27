@@ -1,4 +1,4 @@
-import type { InputEvent, WindowProbeResponse } from '@tailassist/protocol';
+import type { InputEvent, WindowProbeResponse } from '@tailconnect/protocol';
 import type React from 'react';
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../../lib/api';

@@ -93,7 +93,7 @@ func ClassifyWindows(w WindowsWindow) Result {
 	if len(base) >= 4 && strings.EqualFold(base[len(base)-4:], ".exe") {
 		base = base[:len(base)-4]
 	}
-	if strings.HasPrefix(strings.ToLower(base), "tailassist") {
+	if lower := strings.ToLower(base); strings.HasPrefix(lower, "tailconnect") || strings.HasPrefix(lower, "tailassist") {
 		return None()
 	}
 	label := SanitizeLabel(base)

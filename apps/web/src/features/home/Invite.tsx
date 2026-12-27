@@ -1,4 +1,4 @@
-import type { Room, TailnetStatusResponse } from '@tailassist/protocol';
+import type { Room, TailnetStatusResponse } from '@tailconnect/protocol';
 import {
   ExternalLink,
   Globe,

@@ -1,4 +1,4 @@
-import type { DeviceInvite } from '@tailassist/protocol';
+import type { DeviceInvite } from '@tailconnect/protocol';
 import { Check, Copy, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../../lib/api';

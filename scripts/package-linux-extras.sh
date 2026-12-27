@@ -109,6 +109,19 @@ fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
 fi
+for home in /home/*; do
+  [ -d "$home/.config/systemd/user" ] || continue
+  command -v runuser >/dev/null 2>&1 || break
+  owner="$(stat -c %U "$home" 2>/dev/null || true)"
+  if [ -z "$owner" ] || [ "$owner" = "UNKNOWN" ]; then
+    continue
+  fi
+  runuser -u "$owner" -- sh -c '
+    for old in "$1"/.config/systemd/user/*.wants/tailassist-agent.service; do
+      [ -L "$old" ] || continue
+      ln -sf /usr/lib/systemd/user/tailconnect-agent.service "${old%/*}/tailconnect-agent.service" && rm -f "$old"
+    done' sh "$home" 2>/dev/null || true
+done
 exit 0
 EOF
 chmod 0755 "$STAGE/rpm-postinst.sh"
@@ -195,11 +208,6 @@ $(content "$PORTABLE/share/tailconnect.png" /usr/share/icons/hicolor/256x256/app
 $(content "$PORTABLE/share/70-tailconnect-uinput.rules" /usr/lib/udev/rules.d/70-tailconnect-uinput.rules 0644)
 $(content "$PORTABLE/share/tailconnect-uinput.conf" /usr/lib/modules-load.d/tailconnect-uinput.conf 0644)
 $(content "$PORTABLE/share/tailconnect-agent.service" /usr/lib/systemd/user/tailconnect-agent.service 0644)
-  - src: tailconnect-agent.service
-    dst: /usr/lib/systemd/user/tailassist-agent.service
-    type: symlink
-    file_info:
-      mtime: ${LINK_TIME}
 $(content "$STAGE/package-format" /usr/lib/tailconnect/package-format 0644)
 $(content "$PORTABLE/LICENSE" /usr/share/licenses/tailconnect/LICENSE 0644 license)
 $(content "$PORTABLE/noVNC-NOTICE.txt" /usr/share/doc/tailconnect/noVNC-NOTICE.txt 0644 doc)

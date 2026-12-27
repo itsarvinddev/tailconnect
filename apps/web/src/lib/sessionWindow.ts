@@ -1,5 +1,5 @@
-export const SESSION_CHANNEL = 'tailassist.session-window.v1';
-export const PRESENCE_STORAGE_KEY = 'tailassist.session-presence.v1';
+export const SESSION_CHANNEL = 'tailconnect.session-window.v1';
+export const PRESENCE_STORAGE_KEY = 'tailconnect.session-presence.v1';
 export const HEARTBEAT_MS = 2000;
 export const PRESENCE_TTL_MS = 6500;
 
@@ -314,17 +314,17 @@ export function withoutLocalSessions(map: PresenceMap): PresenceMap {
 }
 
 type NativeWindowBridge = {
-  webkit?: { messageHandlers?: { tailassistWindow?: { postMessage: (m: unknown) => void } } };
+  webkit?: { messageHandlers?: { tailconnectWindow?: { postMessage: (m: unknown) => void } } };
   chrome?: { webview?: { postMessage: (m: unknown) => void } };
 };
 
 export function focusThisWindow(win: Window & NativeWindowBridge = window): void {
   // WKWebView and WebView2 ignore window.focus(), so request activation via the native host bridge first.
   try {
-    win.webkit?.messageHandlers?.tailassistWindow?.postMessage({ action: 'focus' });
+    win.webkit?.messageHandlers?.tailconnectWindow?.postMessage({ action: 'focus' });
   } catch {}
   try {
-    win.chrome?.webview?.postMessage({ tailassistWindow: 'focus' });
+    win.chrome?.webview?.postMessage({ tailconnectWindow: 'focus' });
   } catch {}
   try {
     win.focus();
@@ -334,7 +334,7 @@ export function focusThisWindow(win: Window & NativeWindowBridge = window): void
 export function yieldFocus(win: Window & NativeWindowBridge = window): void {
   // SetForegroundWindow rejects calls from background processes, so the active WebView2 window yields foreground rights first.
   try {
-    win.chrome?.webview?.postMessage({ tailassistWindow: 'yield' });
+    win.chrome?.webview?.postMessage({ tailconnectWindow: 'yield' });
   } catch {}
 }
 
@@ -379,7 +379,7 @@ export function claimSessionRoom(
   });
   const held = new Promise<boolean>((resolve) => {
     locks
-      .request(`tailassist-session:${roomId}`, { ifAvailable: true }, (lock) => {
+      .request(`tailconnect-session:${roomId}`, { ifAvailable: true }, (lock) => {
         if (!lock) {
           resolve(false);
           return;
@@ -392,7 +392,7 @@ export function claimSessionRoom(
   return { held, release: () => release() };
 }
 
-export const WINDOW_LOCK_PREFIX = 'tailassist-window:';
+export const WINDOW_LOCK_PREFIX = 'tailconnect-window:';
 
 export function holdWindowLock(
   windowId: string,

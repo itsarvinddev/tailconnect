@@ -596,7 +596,7 @@ func TestDualCursorAndHostOverlayAnnotationsAndMediaState(t *testing.T) {
 
 func TestIsCurrentMachinePeerDetection(t *testing.T) {
 	st := tailnet.NodeStatus{
-		MagicDNSName: "tailassist-1.tailabc123.ts.net",
+		MagicDNSName: "tailconnect-1.tailabc123.ts.net",
 		TailnetIPs:   []string{"100.64.1.53"},
 	}
 	localIPs := map[string]struct{}{
@@ -616,8 +616,8 @@ func TestIsCurrentMachinePeerDetection(t *testing.T) {
 	}
 
 	remoteMac := tailnet.PeerInfo{
-		HostName:   "tailassist",
-		DNSName:    "tailassist-2.tailabc123.ts.net",
+		HostName:   "tailconnect",
+		DNSName:    "tailconnect-2.tailabc123.ts.net",
 		OS:         "macos",
 		TailnetIPs: []string{"100.64.4.51"},
 	}

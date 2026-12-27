@@ -14,15 +14,15 @@ APPEARANCE="${5:-adaptive}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LAYOUT_SWIFT="${ROOT_DIR}/scripts/macos-dmg-layout.swift"
-ICON_PNG="${ROOT_DIR}/apps/desktop/build/icons/tailassist-256.png"
-ICON_ICNS="${ROOT_DIR}/apps/desktop/build/icons/tailassist.icns"
+ICON_PNG="${ROOT_DIR}/apps/desktop/build/icons/tailconnect-256.png"
+ICON_ICNS="${ROOT_DIR}/apps/desktop/build/icons/tailconnect.icns"
 
 if [ ! -d "$APP_SRC" ]; then
   echo "ERROR: app bundle not found: $APP_SRC" >&2
   exit 1
 fi
 
-WORK="$(mktemp -d "${TAILASSIST_MAC_TEMP_DIR:-${TMPDIR:-/tmp}}/tailassist-dmg.XXXXXX")"
+WORK="$(mktemp -d "${TAILCONNECT_MAC_TEMP_DIR:-${TMPDIR:-/tmp}}/tailconnect-dmg.XXXXXX")"
 MOUNT_DIR=""
 
 cleanup() {

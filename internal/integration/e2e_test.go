@@ -307,7 +307,7 @@ func TestEndToEndMultiPeerMeetAndSecurityControls(t *testing.T) {
 	defer cancel()
 
 	tmp := t.TempDir()
-	store, err := storage.OpenSQLite(ctx, filepath.Join(tmp, "tailassist.sqlite"))
+	store, err := storage.OpenSQLite(ctx, filepath.Join(tmp, "tailconnect.sqlite"))
 	if err != nil {
 		t.Fatalf("OpenSQLite failed: %v", err)
 	}

@@ -85,12 +85,12 @@ func TestDesktopBrowserAutoOpenDecisionAndCommands(t *testing.T) {
 		t.Fatal("expected --no-open to suppress browser auto-open")
 	}
 	if shouldAutoOpenBrowser(false, func(k string) string {
-		if k == "TAILASSIST_NO_OPEN" {
+		if k == "TAILCONNECT_NO_OPEN" {
 			return "1"
 		}
 		return guiEnv(k)
 	}) {
-		t.Fatal("expected TAILASSIST_NO_OPEN=1 to suppress browser auto-open")
+		t.Fatal("expected TAILCONNECT_NO_OPEN=1 to suppress browser auto-open")
 	}
 	if shouldAutoOpenBrowser(false, func(k string) string {
 		if k == "CI" {
@@ -128,7 +128,7 @@ func TestDesktopBrowserAutoOpenDecisionAndCommands(t *testing.T) {
 	if bin != "/usr/bin/brave-browser" {
 		t.Fatalf("expected default Chromium browser /usr/bin/brave-browser, got %q", bin)
 	}
-	if !slices.Contains(args, "--name=TailConnect") || !slices.Contains(args, "--class=tailassist") {
+	if !slices.Contains(args, "--name=TailConnect") || !slices.Contains(args, "--class=tailconnect") {
 		t.Fatalf("expected TailConnect with the existing launcher class, got %q", args)
 	}
 }

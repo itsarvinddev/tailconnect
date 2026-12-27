@@ -1,4 +1,4 @@
-import type { SignalEnvelope } from '@tailassist/protocol';
+import type { SignalEnvelope } from '@tailconnect/protocol';
 import { api } from './api';
 import { clearParticipantSession, clearRoomParticipantSessions } from './participantSession';
 

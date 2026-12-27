@@ -1,4 +1,4 @@
-import type { PeerQualityStats, QualityOverridePayload } from '@tailassist/protocol';
+import type { PeerQualityStats, QualityOverridePayload } from '@tailconnect/protocol';
 
 // Cap capture at 1080p 16:9 so FaceTime and Apple Continuity Camera sensors do not pick their raw 1920x1920 square mode.
 export const CAMERA_CAPTURE_TIERS = [

@@ -12,9 +12,9 @@ import (
 )
 
 func TestNativeVirtualDisplayLifecycle(t *testing.T) {
-	path := os.Getenv("TAILASSIST_TEST_NATIVE_DISPLAY")
+	path := os.Getenv("TAILCONNECT_TEST_NATIVE_DISPLAY")
 	if path == "" {
-		t.Skip("set TAILASSIST_TEST_NATIVE_DISPLAY to the built helper for a native smoke test")
+		t.Skip("set TAILCONNECT_TEST_NATIVE_DISPLAY to the built helper for a native smoke test")
 	}
 	b := &darwinBackend{path: path}
 	defer b.close()

@@ -46,12 +46,12 @@ func run(args []string) error {
 		return execDesktopDaemon(desktopBin, connectArgs)
 	}
 
-	execArgs := buildHeadlessDesktopArgs(args, os.Getenv("TAILASSIST_MODE"))
+	execArgs := buildHeadlessDesktopArgs(args, os.Getenv("TAILCONNECT_MODE"))
 	return execDesktopDaemon(desktopBin, execArgs)
 }
 
 func resolveDesktopBinary() (string, error) {
-	name := "tailassist-desktop"
+	name := "tailconnect-desktop"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}

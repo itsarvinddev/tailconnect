@@ -106,7 +106,7 @@ export const LOCALE_LABELS: Record<LocaleCode, string> = {
 
 export const LOCALE_CODES = Object.keys(DICTS) as LocaleCode[];
 
-const STORAGE_KEY = 'tailassist.locale';
+const STORAGE_KEY = 'tailconnect.locale';
 
 let current: LocaleCode = 'en';
 let initialized = false;

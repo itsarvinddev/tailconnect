@@ -13,7 +13,7 @@ struct NativeRuntimeConfiguration {
          bundleIdentifier: String? = Bundle.main.bundleIdentifier) {
         isTestApp = bundleIdentifier == Self.testBundleIdentifier
         var dashboard = URL(string: isTestApp ? "http://127.0.0.1:17445" : "http://127.0.0.1:7443")!
-        if let address = environment["TAILASSIST_ADDR"],
+        if let address = environment["TAILCONNECT_ADDR"],
            var components = URLComponents(string: "http://" + address),
            let port = components.port, (1...65535).contains(port),
            components.user == nil, components.password == nil,
@@ -30,32 +30,32 @@ struct NativeRuntimeConfiguration {
             // LaunchServices launches app bundles without shell env vars, so derive test isolation from the bundle identifier.
             let address = "127.0.0.1:\(dashboard.port ?? 17445)"
             dashboard = URL(string: "http://" + address)!
-            env["TAILASSIST_ADDR"] = address
-            let dataDir = (env["TAILASSIST_DATA_DIR"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            env["TAILASSIST_DATA_DIR"] = dataDir.isEmpty
-                ? (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/TailAssist Test")
+            env["TAILCONNECT_ADDR"] = address
+            let dataDir = (env["TAILCONNECT_DATA_DIR"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            env["TAILCONNECT_DATA_DIR"] = dataDir.isEmpty
+                ? (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/TailConnect Test")
                 : (dataDir as NSString).expandingTildeInPath
-            env["TAILASSIST_MODE"] = "dev-local"
-            env["TAILASSIST_NO_UPDATE_CHECK"] = "1"
-            env["TAILASSIST_NO_TELEMETRY"] = "1"
-            env["TAILASSIST_ENABLE_FUNNEL"] = "0"
-            env["TAILASSIST_TAILCAT"] = "0"
-            env["TAILASSIST_TAILCAT_UNATTENDED"] = "0"
-            env.removeValue(forKey: "TAILASSIST_DIRECT_ADDR")
+            env["TAILCONNECT_MODE"] = "dev-local"
+            env["TAILCONNECT_NO_UPDATE_CHECK"] = "1"
+            env["TAILCONNECT_NO_TELEMETRY"] = "1"
+            env["TAILCONNECT_ENABLE_FUNNEL"] = "0"
+            env["TAILCONNECT_TAILCAT"] = "0"
+            env["TAILCONNECT_TAILCAT_UNATTENDED"] = "0"
+            env.removeValue(forKey: "TAILCONNECT_DIRECT_ADDR")
         }
         daemonEnvironment = env
         dashboardURL = dashboard
-        if let dataDir = env["TAILASSIST_DATA_DIR"], !dataDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let dataDir = env["TAILCONNECT_DATA_DIR"], !dataDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let root = URL(fileURLWithPath: (dataDir as NSString).expandingTildeInPath, isDirectory: true)
             bridgeDirectory = root.appendingPathComponent("native", isDirectory: true)
             logsDirectory = root.appendingPathComponent("logs", isDirectory: true)
         } else {
             let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
                 ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches")
-            bridgeDirectory = caches.appendingPathComponent("TailAssist", isDirectory: true)
+            bridgeDirectory = caches.appendingPathComponent("TailConnect", isDirectory: true)
             let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
                 ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library")
-            logsDirectory = library.appendingPathComponent("Logs/TailAssist", isDirectory: true)
+            logsDirectory = library.appendingPathComponent("Logs/TailConnect", isDirectory: true)
         }
     }
 }

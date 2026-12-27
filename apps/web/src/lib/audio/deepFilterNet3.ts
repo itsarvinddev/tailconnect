@@ -1,6 +1,6 @@
 import type { UltraNodeFactory } from './noiseSuppression';
 
-export const AUDIO_MODEL_CACHE_NAME = 'tailassist-audio-models-v1';
+export const AUDIO_MODEL_CACHE_NAME = 'tailconnect-audio-models-v1';
 export const DEEPFILTERNET3_WORKLET_NAME = 'workadventure-deepfilternet';
 export const DEEPFILTERNET3_SAMPLE_RATE = 48_000;
 const GZIP_MAGIC_BYTE_0 = 0x1f;

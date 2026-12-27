@@ -11,7 +11,7 @@ import (
 )
 
 func TestSignedApplicationBridgeIntegration(t *testing.T) {
-	bundle := os.Getenv("TAILASSIST_TEST_SIGNED_APP_BUNDLE")
+	bundle := os.Getenv("TAILCONNECT_TEST_SIGNED_APP_BUNDLE")
 	if bundle == "" {
 		t.Skip("requires an isolated signed application fixture")
 	}

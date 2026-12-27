@@ -23,10 +23,10 @@ import (
 )
 
 func TestLiveSignedHelperIntegration(t *testing.T) {
-	if os.Getenv("TAILASSIST_TEST_LIVE_HELPER") != "1" {
+	if os.Getenv("TAILCONNECT_TEST_LIVE_HELPER") != "1" {
 		t.Skip("requires explicit live-helper opt-in and an approved signed fixture")
 	}
-	bundle, err := filepath.EvalSymlinks(os.Getenv("TAILASSIST_TEST_SIGNED_APP_BUNDLE"))
+	bundle, err := filepath.EvalSymlinks(os.Getenv("TAILCONNECT_TEST_SIGNED_APP_BUNDLE"))
 	if err != nil || !filepath.IsAbs(bundle) || filepath.Ext(bundle) != ".app" {
 		t.Fatal("live helper requires an absolute signed fixture application path")
 	}
@@ -35,7 +35,7 @@ func TestLiveSignedHelperIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	executable, err = filepath.EvalSymlinks(executable)
-	if err != nil || executable != filepath.Join(bundle, "Contents", "MacOS", "tailassist-test-host") {
+	if err != nil || executable != filepath.Join(bundle, "Contents", "MacOS", "tailconnect-test-host") {
 		t.Fatal("live test host must execute inside the specified signed fixture")
 	}
 	captureSocket := liveHelperCaptureSocket(t, bundle)
@@ -283,7 +283,7 @@ func liveHelperCaptureSocket(t *testing.T, bundle string) string {
 	if slot == filepath.Dir(slot) {
 		t.Fatal("signed fixture is outside a managed TailConnect build slot")
 	}
-	socket := os.Getenv("TAILASSIST_DARWIN_CAPTURE_SOCK")
+	socket := os.Getenv("TAILCONNECT_DARWIN_CAPTURE_SOCK")
 	if !filepath.IsAbs(socket) || filepath.Base(socket) != "capture.sock" || filepath.Base(filepath.Dir(socket)) != "native" {
 		t.Fatal("an explicit owned fixture native capture socket is required")
 	}

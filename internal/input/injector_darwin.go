@@ -60,11 +60,11 @@ func NewPlatformInjector() Injector {
 func (i *DarwinInjector) BackendName() string { return "darwin-cgevent" }
 
 func darwinHIDSockPath() string {
-	if p := strings.TrimSpace(os.Getenv("TAILASSIST_DARWIN_HID_SOCK")); p != "" {
+	if p := strings.TrimSpace(os.Getenv("TAILCONNECT_DARWIN_HID_SOCK")); p != "" {
 		return p
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		cand := filepath.Join(home, "Library", "Caches", "TailAssist", "hid.sock")
+		cand := filepath.Join(home, "Library", "Caches", "TailConnect", "hid.sock")
 		if _, statErr := os.Stat(cand); statErr == nil {
 			return cand
 		}
@@ -109,13 +109,13 @@ func (i *DarwinInjector) resolveHelperLocked() string {
 		i.helperPath = ""
 	}
 	if exe, err := os.Executable(); err == nil {
-		cand := appname.InstalledPath(filepath.Dir(exe), "tailassist-hid")
+		cand := appname.InstalledPath(filepath.Dir(exe), "tailconnect-hid")
 		if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
 			i.helperPath = cand
 			return cand
 		}
 	}
-	if p, err := exec.LookPath("tailassist-hid"); err == nil {
+	if p, err := exec.LookPath("tailconnect-hid"); err == nil {
 		i.helperPath = p
 		return p
 	}
@@ -205,18 +205,18 @@ func (i *DarwinInjector) ensureHelperLocked() error {
 	}
 	helper := i.resolveHelperLocked()
 	if helper == "" {
-		return fmt.Errorf("%w: tailassist-hid helper not found in TailConnect.app bundle", ErrNotImplemented)
+		return fmt.Errorf("%w: tailconnect-hid helper not found in TailConnect.app bundle", ErrNotImplemented)
 	}
 	cmd := exec.Command(helper)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return fmt.Errorf("open tailassist-hid stdin: %w", err)
+		return fmt.Errorf("open tailconnect-hid stdin: %w", err)
 	}
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
-		return fmt.Errorf("start tailassist-hid: %w", err)
+		return fmt.Errorf("start tailconnect-hid: %w", err)
 	}
 	i.cmd = cmd
 	i.stdin = stdin

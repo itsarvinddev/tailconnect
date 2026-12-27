@@ -19,7 +19,7 @@ func TestAppWindowProfileStaysInsideTheDataDir(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	t.Setenv("TAILASSIST_DATA_DIR", dir)
+	t.Setenv("TAILCONNECT_DATA_DIR", dir)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "must-stay-empty"))
 	if got, want := appWindowProfileDir(), filepath.Join(dir, "app-window"); got != want {
 		t.Fatalf("appWindowProfileDir = %q, want %q", got, want)

@@ -1,4 +1,4 @@
-import type { TransferRecord } from '@tailassist/protocol';
+import type { TransferRecord } from '@tailconnect/protocol';
 import { useCallback, useEffect, useReducer } from 'react';
 import { clipboardOfferReducer, initialClipboardOfferState } from '../clipboardOffer';
 

@@ -48,7 +48,7 @@ jobs:
             libpipewire-0.3-dev libspa-0.2-dev libva-dev libavcodec-dev libavfilter-dev libavutil-dev
           make linux-capture-helper CFLAGS="-O2 -g -Werror"
           rc=0
-          bin/tailassist-linux-capture --probe || rc=$?
+          bin/tailconnect-linux-capture --probe || rc=$?
           test "$rc" -eq 3
       - name: Go Tests (-race)
         run: go test -count=1 -race ./...
@@ -105,7 +105,7 @@ jobs:
           bun install --frozen-lockfile
           bun run build:web
           TS_BUILD_TAGS="$(tr -d '\r\n' < scripts/ts-build-tags.txt)"
-          go build -tags "embedui,${TS_BUILD_TAGS}" -o bin/tailassist-agent ./apps/agent
+          go build -tags "embedui,${TS_BUILD_TAGS}" -o bin/tailconnect-agent ./apps/agent
       - name: Enforce CDP frontend bundle (<420 KiB), layout-thrash & AudioContext budgets
         run: bun scripts/bench-frontend-cdp.mjs
       - name: Install a clipboard tool and a virtual display for the clipboard check
@@ -135,18 +135,18 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $tsTags = (Get-Content -Raw scripts/ts-build-tags.txt).Trim()
-          go build -tags $tsTags -o dist/tailassist-agent.exe ./apps/agent
-          go build -tags slim_agent -o dist/tailassist-agent-slim.exe ./apps/agent
-          go build -tags $tsTags -o dist/tailassist-desktop.exe ./apps/desktop
-          go build -o dist/tailassist-updater.exe ./apps/updater-helper
-          go build -o dist/tailassist-windows-service.exe ./apps/windows-service
+          go build -tags $tsTags -o dist/tailconnect-agent.exe ./apps/agent
+          go build -tags slim_agent -o dist/tailconnect-agent-slim.exe ./apps/agent
+          go build -tags $tsTags -o dist/tailconnect-desktop.exe ./apps/desktop
+          go build -o dist/tailconnect-updater.exe ./apps/updater-helper
+          go build -o dist/tailconnect-windows-service.exe ./apps/windows-service
       - name: Validate PowerShell Installer Scripts (AST Parse)
         shell: pwsh
         run: |
           $scripts = @(
             'apps/desktop/build/windows/Install-RemoteUnlock.ps1',
             'apps/desktop/build/windows/Install-VirtualDisplay.ps1',
-            'apps/desktop/build/windows/Install-TailAssist.ps1'
+            'apps/desktop/build/windows/Install-TailConnect.ps1'
           )
           foreach ($path in $scripts) {
             $tokens = $null
@@ -167,18 +167,18 @@ jobs:
           rem Static /MT libopus from the pinned, hash-checked Xiph release.
           pwsh -NoProfile -File scripts\build-windows-opus.ps1 -Prefix dist\opus || exit /b 1
           cl /nologo /std:c++17 /O2 /EHsc /W4 /WX- /DUNICODE /D_UNICODE ^
-            apps\desktop\build\windows\TailAssistWinCapture.cpp /I dist\opus\include\opus ^
-            /Fe:dist\tailassist-win-capture.exe ^
+            apps\desktop\build\windows\TailConnectWinCapture.cpp /I dist\opus\include\opus ^
+            /Fe:dist\tailconnect-win-capture.exe ^
             d3d11.lib dxgi.lib mfplat.lib mfuuid.lib strmiids.lib ole32.lib user32.lib gdi32.lib dist\opus\lib\opus.lib || exit /b 1
-          dist\tailassist-win-capture.exe --self-test || exit /b 1
-          dist\tailassist-win-capture.exe --list-displays || exit /b 1
+          dist\tailconnect-win-capture.exe --self-test || exit /b 1
+          dist\tailconnect-win-capture.exe --list-displays || exit /b 1
           rem No audio endpoint on runners: encode a generated tone instead.
-          dist\tailassist-win-capture.exe --self-test-opus > dist\opus-self-test.ogg || exit /b 1
+          dist\tailconnect-win-capture.exe --self-test-opus > dist\opus-self-test.ogg || exit /b 1
       - name: Exercise synthetic D3D11 readback, Media Foundation recovery and secure encoder input
         shell: pwsh
         run: |
-          $env:TAILASSIST_WIN_CAPTURE_SMOKE = 'warp'
-          $env:TAILASSIST_WIN_CAPTURE_BIN = (Resolve-Path 'dist/tailassist-win-capture.exe').Path
+          $env:TAILCONNECT_WIN_CAPTURE_SMOKE = 'warp'
+          $env:TAILCONNECT_WIN_CAPTURE_BIN = (Resolve-Path 'dist/tailconnect-win-capture.exe').Path
           go test -v -count=1 -timeout=90s -run '^Test(WindowsSyntheticCapture|WindowsSecureSyntheticEncoder|SecureDesktopSoftwareEncoding|WindowsNativeOpusSelfTest)$' ./internal/capture
       - uses: oven-sh/setup-bun@v2
         with:
@@ -189,21 +189,21 @@ jobs:
           bun install --frozen-lockfile
           bun run build:web
           $tsTags = (Get-Content -Raw scripts/ts-build-tags.txt).Trim()
-          go build -tags "embedui,$tsTags" -o bin/tailassist-agent.exe ./apps/agent
+          go build -tags "embedui,$tsTags" -o bin/tailconnect-agent.exe ./apps/agent
       - name: Run Live Headless Chrome <-> Windows Daemon WebRTC/Clipboard/Transfer/Security E2E
         shell: pwsh
         run: |
           $env:CHROME_BIN = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
-          $env:TAILASSIST_E2E_BIN = (Resolve-Path 'bin/tailassist-agent.exe').Path
+          $env:TAILCONNECT_E2E_BIN = (Resolve-Path 'bin/tailconnect-agent.exe').Path
           bun scripts/e2e-live-session.mjs
       - name: Capture the Windows desktop with the native helper and decode it in Chrome
         shell: pwsh
         run: |
           $env:CHROME_BIN = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
-          $env:TAILASSIST_DATA_DIR = Join-Path $env:RUNNER_TEMP 'tailconnect-live'
-          $env:TAILASSIST_WIN_CAPTURE_BIN = (Resolve-Path 'dist/tailassist-win-capture.exe').Path
-          $env:TAILASSIST_NO_UPDATE_CHECK = '1'
-          $agent = Start-Process -FilePath (Resolve-Path 'bin/tailassist-agent.exe').Path `
+          $env:TAILCONNECT_DATA_DIR = Join-Path $env:RUNNER_TEMP 'tailconnect-live'
+          $env:TAILCONNECT_WIN_CAPTURE_BIN = (Resolve-Path 'dist/tailconnect-win-capture.exe').Path
+          $env:TAILCONNECT_NO_UPDATE_CHECK = '1'
+          $agent = Start-Process -FilePath (Resolve-Path 'bin/tailconnect-agent.exe').Path `
             -ArgumentList '--dev-local', '--addr', '127.0.0.1:17443', '--hostname', 'e2e-host', '--no-telemetry' `
             -PassThru -NoNewWindow -RedirectStandardOutput agent-live.out -RedirectStandardError agent-live.err
           try {
@@ -212,15 +212,15 @@ jobs:
               try { $version = (Invoke-RestMethod 'http://127.0.0.1:17443/api/health').version; break } catch { Start-Sleep -Milliseconds 500 }
             }
             if (-not $version) { throw 'the host did not start' }
-            $env:TAILASSIST_E2E_EXISTING_PORT = '17443'
-            $env:TAILASSIST_E2E_EXPECT_VERSION = $version
-            $env:TAILASSIST_E2E_REAL_CAPTURE = '1'
+            $env:TAILCONNECT_E2E_EXISTING_PORT = '17443'
+            $env:TAILCONNECT_E2E_EXPECT_VERSION = $version
+            $env:TAILCONNECT_E2E_REAL_CAPTURE = '1'
             bun scripts/e2e-live-session.mjs
             if ($LASTEXITCODE -ne 0) { throw 'Chrome did not decode the Windows screen stream' }
           } finally {
             Stop-Process -Id $agent.Id -Force -ErrorAction SilentlyContinue
             Get-Content agent-live.out, agent-live.err -ErrorAction SilentlyContinue | Select-Object -Last 80
-            Get-Content (Join-Path $env:TAILASSIST_DATA_DIR 'logs/agent.log') -ErrorAction SilentlyContinue | Select-Object -Last 80
+            Get-Content (Join-Path $env:TAILCONNECT_DATA_DIR 'logs/agent.log') -ErrorAction SilentlyContinue | Select-Object -Last 80
           }
 
   macos-native:
@@ -244,13 +244,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/mac-native
-          swiftc -O -DTAILASSIST_RUNTIME_TEST -target arm64-apple-macos13.0 \
+          swiftc -O -DTAILCONNECT_RUNTIME_TEST -target arm64-apple-macos13.0 \
             apps/desktop/build/darwin/app/*.swift \
             -framework AppKit -framework WebKit -framework CoreGraphics \
             -framework ScreenCaptureKit -framework VideoToolbox -framework CoreMedia \
             -framework CoreVideo -framework AudioToolbox -framework Metal -framework QuartzCore -framework ServiceManagement \
-            -o dist/mac-native/tailassist-runtime-test
-          dist/mac-native/tailassist-runtime-test
+            -o dist/mac-native/tailconnect-runtime-test
+          dist/mac-native/tailconnect-runtime-test
 
           for arch in arm64 x86_64; do
             swiftc -O -target "${arch}-apple-macos13.0" \
@@ -258,28 +258,28 @@ jobs:
               -framework AppKit -framework WebKit -framework CoreGraphics \
               -framework ScreenCaptureKit -framework VideoToolbox -framework CoreMedia \
               -framework CoreVideo -framework AudioToolbox -framework Metal -framework QuartzCore -framework ServiceManagement \
-              -o "dist/mac-native/TailAssist.${arch}"
+              -o "dist/mac-native/TailConnect.${arch}"
             swiftc -O -target "${arch}-apple-macos13.0" \
-              apps/desktop/build/darwin/TailAssistHID.swift apps/desktop/build/darwin/app/ConsoleSession.swift \
+              apps/desktop/build/darwin/TailConnectHID.swift apps/desktop/build/darwin/app/ConsoleSession.swift \
               -framework ApplicationServices -framework CoreGraphics -framework IOKit \
-              -o "dist/mac-native/tailassist-hid.${arch}"
+              -o "dist/mac-native/tailconnect-hid.${arch}"
             clang -O2 -fobjc-arc -arch "$arch" -mmacosx-version-min=13.0 \
-              apps/desktop/build/darwin/TailAssistDisplay.m \
+              apps/desktop/build/darwin/TailConnectDisplay.m \
               -framework Foundation -framework CoreGraphics \
-              -o "dist/mac-native/tailassist-display.${arch}"
-            clang -O2 -fobjc-arc -arch "$arch" -mmacosx-version-min=13.0 -DTAILASSIST_UNLOCK_SERVICE=1 -DTAILASSIST_RUNTIME_TEST=1 \
-              apps/desktop/build/darwin/TailAssistUnlock.m \
+              -o "dist/mac-native/tailconnect-display.${arch}"
+            clang -O2 -fobjc-arc -arch "$arch" -mmacosx-version-min=13.0 -DTAILCONNECT_UNLOCK_SERVICE=1 -DTAILCONNECT_RUNTIME_TEST=1 \
+              apps/desktop/build/darwin/TailConnectUnlock.m \
               -framework Foundation -framework CoreGraphics -framework IOKit -framework Security \
               -framework ApplicationServices -framework SystemConfiguration -framework ServiceManagement \
-              -o "dist/mac-native/tailassist-unlock-service.${arch}"
-            clang -O2 -fobjc-arc -arch "$arch" -mmacosx-version-min=13.0 -DTAILASSIST_UNLOCK_SERVICE=0 \
-              apps/desktop/build/darwin/TailAssistUnlock.m \
+              -o "dist/mac-native/tailconnect-unlock-service.${arch}"
+            clang -O2 -fobjc-arc -arch "$arch" -mmacosx-version-min=13.0 -DTAILCONNECT_UNLOCK_SERVICE=0 \
+              apps/desktop/build/darwin/TailConnectUnlock.m \
               -framework Foundation -framework CoreGraphics -framework IOKit -framework Security \
               -framework ApplicationServices -framework SystemConfiguration -framework ServiceManagement \
-              -o "dist/mac-native/tailassist-unlock-client.${arch}"
+              -o "dist/mac-native/tailconnect-unlock-client.${arch}"
           done
-          dist/mac-native/tailassist-unlock-service.arm64 --self-test
-          dist/mac-native/tailassist-unlock-client.arm64 --self-test
+          dist/mac-native/tailconnect-unlock-service.arm64 --self-test
+          dist/mac-native/tailconnect-unlock-client.arm64 --self-test
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
@@ -289,7 +289,7 @@ jobs:
           bun install --frozen-lockfile
           bun run build:web
           TS_BUILD_TAGS="$(tr -d '\r\n' < scripts/ts-build-tags.txt)"
-          go build -tags "embedui,${TS_BUILD_TAGS}" -o bin/tailassist-agent ./apps/agent
+          go build -tags "embedui,${TS_BUILD_TAGS}" -o bin/tailconnect-agent ./apps/agent
           bun scripts/e2e-live-session.mjs
 
   cross-build:
@@ -339,10 +339,10 @@ jobs:
         run: |
           mkdir -p dist
           TS_BUILD_TAGS="$(tr -d '\r\n' < scripts/ts-build-tags.txt)"
-          go build -trimpath -tags "embedui,${TS_BUILD_TAGS}" -ldflags="-s -w -X main.appVersion=ci-${GITHUB_SHA::7}" -o "dist/tailassist-agent${{ matrix.ext }}" ./apps/agent
-          go build -trimpath -tags slim_agent -ldflags="-s -w -X main.appVersion=ci-${GITHUB_SHA::7}" -o "dist/tailassist-agent-slim${{ matrix.ext }}" ./apps/agent
-          go build -trimpath -tags "embedui,${TS_BUILD_TAGS}" -ldflags="-s -w -X main.appVersion=ci-${GITHUB_SHA::7}" -o "dist/tailassist-desktop${{ matrix.ext }}" ./apps/desktop
-          go build -trimpath -ldflags="-s -w" -o "dist/tailassist-updater${{ matrix.ext }}" ./apps/updater-helper
+          go build -trimpath -tags "embedui,${TS_BUILD_TAGS}" -ldflags="-s -w -X main.appVersion=ci-${GITHUB_SHA::7}" -o "dist/tailconnect-agent${{ matrix.ext }}" ./apps/agent
+          go build -trimpath -tags slim_agent -ldflags="-s -w -X main.appVersion=ci-${GITHUB_SHA::7}" -o "dist/tailconnect-agent-slim${{ matrix.ext }}" ./apps/agent
+          go build -trimpath -tags "embedui,${TS_BUILD_TAGS}" -ldflags="-s -w -X main.appVersion=ci-${GITHUB_SHA::7}" -o "dist/tailconnect-desktop${{ matrix.ext }}" ./apps/desktop
+          go build -trimpath -ldflags="-s -w" -o "dist/tailconnect-updater${{ matrix.ext }}" ./apps/updater-helper
           if [ "${{ matrix.goos }}" = "windows" ]; then
-            go build -trimpath -ldflags="-s -w" -o "dist/tailassist-windows-service.exe" ./apps/windows-service
+            go build -trimpath -ldflags="-s -w" -o "dist/tailconnect-windows-service.exe" ./apps/windows-service
           fi

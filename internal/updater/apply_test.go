@@ -24,7 +24,7 @@ import (
 
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "--plan" {
-		if os.Getenv("TAILASSIST_UPDATER_TEST_HANG_HELPER") == "1" {
+		if os.Getenv("TAILCONNECT_UPDATER_TEST_HANG_HELPER") == "1" {
 			time.Sleep(time.Hour)
 			os.Exit(0)
 		}
@@ -44,10 +44,10 @@ func TestMain(m *testing.M) {
 }
 
 func TestUpdateSuccessorProcess(t *testing.T) {
-	if os.Getenv("TAILASSIST_UPDATER_TEST_SUCCESSOR") != "1" {
+	if os.Getenv("TAILCONNECT_UPDATER_TEST_SUCCESSOR") != "1" {
 		t.Skip("subprocess only")
 	}
-	if os.Getenv("TAILASSIST_UPDATER_TEST_FAIL") == "1" {
+	if os.Getenv("TAILCONNECT_UPDATER_TEST_FAIL") == "1" {
 		os.Exit(7)
 	}
 	if err := NotifyReady(); err != nil {
@@ -121,7 +121,7 @@ func TestAutomaticUpdateHelperWaitsAndInstallsVerifiedArchive(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("portable Linux user-install integration")
 	}
-	t.Setenv("TAILASSIST_UPDATER_TEST_SUCCESSOR", "1")
+	t.Setenv("TAILCONNECT_UPDATER_TEST_SUCCESSOR", "1")
 	install, checker := prepareTestInstall(t)
 	a := NewApplier(ApplyConfig{Checker: checker, ExecutablePath: filepath.Join(install, "tailassist-agent"), RestartArgs: []string{"-test.run=^TestUpdateSuccessorProcess$"}})
 	if !a.Status().Available {
@@ -159,9 +159,9 @@ func TestAutomaticUpdateHelperCancellationAndStartupRollback(t *testing.T) {
 	}
 	for _, mode := range []string{"cancel", "startup failure", "staged corruption"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("TAILASSIST_UPDATER_TEST_SUCCESSOR", "1")
+			t.Setenv("TAILCONNECT_UPDATER_TEST_SUCCESSOR", "1")
 			if mode == "startup failure" {
-				t.Setenv("TAILASSIST_UPDATER_TEST_FAIL", "1")
+				t.Setenv("TAILCONNECT_UPDATER_TEST_FAIL", "1")
 			}
 			install, checker := prepareTestInstall(t)
 			a := NewApplier(ApplyConfig{Checker: checker, ExecutablePath: filepath.Join(install, "tailassist-agent"), RestartArgs: []string{"-test.run=^TestUpdateSuccessorProcess$"}})
@@ -210,7 +210,7 @@ func TestAutomaticUpdateMovesAnInstallToTheNewProgramNames(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("TAILASSIST_UPDATER_TEST_SUCCESSOR", "1")
+			t.Setenv("TAILCONNECT_UPDATER_TEST_SUCCESSOR", "1")
 			install, checker := prepareNamedTestInstall(t, tc.installed, tc.archive)
 			a := NewApplier(ApplyConfig{Checker: checker, ExecutablePath: filepath.Join(install, tc.installed+"-agent"), RestartArgs: []string{"-test.run=^TestUpdateSuccessorProcess$"}})
 			if !a.Status().Available {
@@ -240,8 +240,8 @@ func TestAutomaticUpdateRestoresTheLegacyProgramNamesWhenTheNewVersionFailsToSta
 	if runtime.GOOS != "linux" {
 		t.Skip("portable Linux user-install integration")
 	}
-	t.Setenv("TAILASSIST_UPDATER_TEST_SUCCESSOR", "1")
-	t.Setenv("TAILASSIST_UPDATER_TEST_FAIL", "1")
+	t.Setenv("TAILCONNECT_UPDATER_TEST_SUCCESSOR", "1")
+	t.Setenv("TAILCONNECT_UPDATER_TEST_FAIL", "1")
 	install, checker := prepareNamedTestInstall(t, "tailassist", "tailconnect")
 	a := NewApplier(ApplyConfig{Checker: checker, ExecutablePath: filepath.Join(install, "tailassist-agent"), RestartArgs: []string{"-test.run=^TestUpdateSuccessorProcess$"}})
 	if _, err := a.StageAndSchedule(context.Background(), "2.0.0"); err != nil {
@@ -473,8 +473,8 @@ func waitApplyStatus(t *testing.T, install, state string) ApplyStatus {
 
 func TestNotifyReadyRejectsUnboundOutputPaths(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "arbitrary-output")
-	t.Setenv("TAILASSIST_UPDATE_READY_PATH", file)
-	t.Setenv("TAILASSIST_UPDATE_READY_NONCE", strings.Repeat("a", 64))
+	t.Setenv("TAILCONNECT_UPDATE_READY_PATH", file)
+	t.Setenv("TAILCONNECT_UPDATE_READY_NONCE", strings.Repeat("a", 64))
 	if err := NotifyReady(); err == nil {
 		t.Fatal("arbitrary handshake output accepted")
 	}
@@ -722,7 +722,7 @@ func TestStageAndScheduleHelperReadinessCancellation(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("portable Linux user-install fixture")
 	}
-	t.Setenv("TAILASSIST_UPDATER_TEST_HANG_HELPER", "1")
+	t.Setenv("TAILCONNECT_UPDATER_TEST_HANG_HELPER", "1")
 	install, checker := prepareTestInstall(t)
 	a := NewApplier(ApplyConfig{Checker: checker, ExecutablePath: filepath.Join(install, "tailassist-agent")})
 
@@ -740,24 +740,26 @@ func TestStageAndScheduleHelperReadinessCancellation(t *testing.T) {
 func TestCleanUpdateEnvironmentAndNativeShellRollbackEnv(t *testing.T) {
 	base := []string{
 		"PATH=/usr/bin",
-		"TAILASSIST_ADDR=127.0.0.1:7443",
-		"TAILASSIST_UPDATE_READY_PATH=/tmp/ready",
-		"TAILASSIST_UPDATE_READY_NONCE=abc",
-		"TAILASSIST_NATIVE_UPDATE_NONCE=secret",
-		"TAILASSIST_DARWIN_HID_SOCK=/tmp/hid.sock",
-		"TAILASSIST_DARWIN_CAPTURE_SOCK=/tmp/cap.sock",
-		"TAILASSIST_DARWIN_OVERLAY_SOCK=/tmp/ov.sock",
-		"TAILASSIST_UPDATE_WAIT_SIBLINGS=1",
-		"TAILASSIST_VERIFY_PATHS=/tmp/a.exe",
+		"TAILCONNECT_ADDR=127.0.0.1:7443",
+		"TAILCONNECT_UPDATE_READY_PATH=/tmp/ready",
+		"TAILCONNECT_UPDATE_READY_NONCE=abc",
+		"TAILCONNECT_NATIVE_UPDATE_NONCE=secret",
+		"TAILCONNECT_DARWIN_HID_SOCK=/tmp/hid.sock",
+		"TAILCONNECT_DARWIN_CAPTURE_SOCK=/tmp/cap.sock",
+		"TAILCONNECT_DARWIN_OVERLAY_SOCK=/tmp/ov.sock",
+		"TAILCONNECT_UPDATE_WAIT_SIBLINGS=1",
+		"TAILCONNECT_VERIFY_PATHS=/tmp/a.exe",
+		"TAILASSIST_UPDATE_READY_PATH=/tmp/legacy-ready",
+		"TAILASSIST_NATIVE_UPDATE_NONCE=legacy",
 	}
 	cleaned := cleanUpdateEnvironment(base)
-	wantCleaned := []string{"PATH=/usr/bin", "TAILASSIST_ADDR=127.0.0.1:7443"}
+	wantCleaned := []string{"PATH=/usr/bin", "TAILCONNECT_ADDR=127.0.0.1:7443"}
 	if !reflect.DeepEqual(cleaned, wantCleaned) {
 		t.Fatalf("cleanUpdateEnvironment=%v want=%v", cleaned, wantCleaned)
 	}
 
 	nativeEnv := rollbackRestartEnv(applyPlan{NativeShell: true}, base)
-	wantNative := []string{"PATH=/usr/bin", "TAILASSIST_ADDR=127.0.0.1:7443", "TAILASSIST_UPDATE_WAIT_SIBLINGS=1"}
+	wantNative := []string{"PATH=/usr/bin", "TAILCONNECT_ADDR=127.0.0.1:7443", "TAILCONNECT_UPDATE_WAIT_SIBLINGS=1", "TAILASSIST_UPDATE_WAIT_SIBLINGS=1"}
 	if !reflect.DeepEqual(nativeEnv, wantNative) {
 		t.Fatalf("native rollback env=%v want=%v", nativeEnv, wantNative)
 	}

@@ -1,12 +1,12 @@
 ---
 
-name: tailassist
+name: tailconnect
 description: Autonomously install, configure networking, start, inspect, and troubleshoot the TailConnect remote desktop + Meet host via its plain-text CLI.
 ---
 
 # TailConnect Agent Skill
 
-TailConnect is an open-source, early-preview remote desktop and meeting app. The host runs the room service and WebRTC media router. Installed binaries and configuration keys retain the original `tailassist` names.
+TailConnect is an open-source, early-preview remote desktop and meeting app. The host runs the room service and WebRTC media router. The program files inside the Windows, macOS and portable Linux downloads still use the earlier `tailassist-` names; Linux packages, source builds and configuration keys use `tailconnect`.
 
 Read the [guide index](https://tailconnect.com/llms.txt) and select the matching Markdown page, or use the [complete manual](https://tailconnect.com/llms-full.txt). The [agent guide](https://tailconnect.com/docs/reference/ai-agents) explains how to choose a topic and share diagnostic results. In a source checkout, the same guides live in `apps/docs/content/docs/`.
 
@@ -27,35 +27,35 @@ Supported hosts: Linux (Wayland PipeWire + X11), macOS, Windows.
 
 ## 2. Install & configure
 
-- Build from source or download a release package from [GitHub Releases](https://github.com/itsarvinddev/tailconnect/releases) for `tailassist-agent` (headless) or `tailassist-desktop` (desktop shell). Verify the SHA-256 against `update-manifest.json` before running an update artifact.
-- Discover commands with `tailassist-agent help`. Read the plain-text `Key: Value` output directly — there is no JSON mode to parse.
+- Build from source or download a release package from [GitHub Releases](https://github.com/itsarvinddev/tailconnect/releases) for `tailconnect-agent` (headless) or `tailconnect-desktop` (desktop shell). Verify the SHA-256 against `update-manifest.json` before running an update artifact.
+- Discover commands with `tailconnect-agent help`. Read the plain-text `Key: Value` output directly — there is no JSON mode to parse.
 - Start the host:
 
   ```sh
-  tailassist-agent --hostname my-workstation
+  tailconnect-agent --hostname my-workstation
   ```
 
   For a fast offline check with no Tailscale login, add `--dev-local`.
-- Verify with `tailassist-agent status`. It reports Device, Version, Platform, Mode, Status, URL, Tailnet addresses, active rooms, wakeable peers, and an `Action required:` list.
+- Verify with `tailconnect-agent status`. It reports Device, Version, Platform, Mode, Status, URL, Tailnet addresses, active rooms, wakeable peers, and an `Action required:` list.
 
 ### Key environment variables
 
-| Variable                                             | Purpose                                                           |
-| ---------------------------------------------------- | ----------------------------------------------------------------- |
-| `TAILASSIST_MODE`                                    | `dev-local` (no tsnet) or `tailnet` (default for packaged builds) |
-| `TAILASSIST_ADDR`                                    | Local dashboard address, default `127.0.0.1:7443`                 |
-| `TAILASSIST_HOSTNAME`                                | Host display name                                                 |
-| `TAILASSIST_ENABLE_FUNNEL`                           | Allow on-demand public Guest Funnel                               |
-| `TAILASSIST_STUN_URLS`                               | STUN servers; set empty to disable                                |
-| `TAILASSIST_TURN_URLS` / `_USERNAME` / `_CREDENTIAL` | TURN relay for hard NAT                                           |
-| `TAILASSIST_FORCE_RELAY`                             | Force TURN relay                                                  |
-| `TAILASSIST_HOST_LOGINS`                             | Extra tailnet logins allowed to use host-only routes              |
-| `TAILASSIST_TRANSFER_DESTINATIONS`                   | `downloads,desktop,clipboard,window` (default) or `none`          |
-| `TAILASSIST_NO_TELEMETRY` / `DO_NOT_TRACK`           | Unconditionally disable telemetry                                 |
+| Variable                                              | Purpose                                                           |
+| ----------------------------------------------------- | ----------------------------------------------------------------- |
+| `TAILCONNECT_MODE`                                    | `dev-local` (no tsnet) or `tailnet` (default for packaged builds) |
+| `TAILCONNECT_ADDR`                                    | Local dashboard address, default `127.0.0.1:7443`                 |
+| `TAILCONNECT_HOSTNAME`                                | Host display name                                                 |
+| `TAILCONNECT_ENABLE_FUNNEL`                           | Allow on-demand public Guest Funnel                               |
+| `TAILCONNECT_STUN_URLS`                               | STUN servers; set empty to disable                                |
+| `TAILCONNECT_TURN_URLS` / `_USERNAME` / `_CREDENTIAL` | TURN relay for hard NAT                                           |
+| `TAILCONNECT_FORCE_RELAY`                             | Force TURN relay                                                  |
+| `TAILCONNECT_HOST_LOGINS`                             | Extra tailnet logins allowed to use host-only routes              |
+| `TAILCONNECT_TRANSFER_DESTINATIONS`                   | `downloads,desktop,clipboard,window` (default) or `none`          |
+| `TAILCONNECT_NO_TELEMETRY` / `DO_NOT_TRACK`           | Unconditionally disable telemetry                                 |
 
 ## 3. Handoff (never stop at "installed")
 
-- Share the ready URL from `tailassist-agent url`, or open the local dashboard at `http://127.0.0.1:7443` for the QR code, room PINs, and the Host Approval Gate.
+- Share the ready URL from `tailconnect-agent url`, or open the local dashboard at `http://127.0.0.1:7443` for the QR code, room PINs, and the Host Approval Gate.
 - Explain the viewer's network requirement:
   - **Tailnet:** the viewing device needs Tailscale on the same account, then open the URL in any browser.
   - **LAN:** same Wi-Fi/intranet only; it will not load over cellular.
@@ -65,10 +65,10 @@ Supported hosts: Linux (Wayland PipeWire + X11), macOS, Windows.
 ## 4. Inspecting and operating
 
 ```sh
-tailassist-agent status                      # everything at once
-tailassist-agent url                         # shareable URL only
-tailassist-agent wake <peer|mac> [--broadcast <ip>]
-tailassist-agent update                      # report an available release
+tailconnect-agent status                      # everything at once
+tailconnect-agent url                         # shareable URL only
+tailconnect-agent wake <peer|mac> [--broadcast <ip>]
+tailconnect-agent update                      # report an available release
 ```
 
 `wake` accepts a tailnet peer name or a `XX:XX:XX:XX:XX:XX` MAC. When the target is not on a LAN this host can reach, the packet is relayed through an online TailConnect peer that is on that segment.
@@ -76,12 +76,12 @@ tailassist-agent update                      # report an available release
 ### Optional services, displays and updates
 
 ```sh
-tailassist-agent display list
-tailassist-agent display add --width 1920 --height 1080 --hz 60
-tailassist-agent display mode <id> --width 1920 --height 1080 --hz 60
-tailassist-agent display remove <id>
-tailassist-agent secure-desktop status
-tailassist-agent update --apply
+tailconnect-agent display list
+tailconnect-agent display add --width 1920 --height 1080 --hz 60
+tailconnect-agent display mode <id> --width 1920 --height 1080 --hz 60
+tailconnect-agent display remove <id>
+tailconnect-agent secure-desktop status
+tailconnect-agent update --apply
 ```
 
 `update --apply` binds installation to the checked version, refuses active rooms,
@@ -100,7 +100,7 @@ See [Mac installation and permissions](https://tailconnect.com/docs/getting-star
 
 ## 5. Troubleshooting
 
-- **Lag or a relay path.** `tailassist-agent status` plus `tailscale status` and `tailscale netcheck`. A `DERP (<region>)` path means media is relayed; the session still works but with added latency.
+- **Lag or a relay path.** `tailconnect-agent status` plus `tailscale status` and `tailscale netcheck`. A `DERP (<region>)` path means media is relayed; the session still works but with added latency.
 - **Page loads but ICE stalls at `checking`.** The web UI and signaling use TCP, while WebRTC media uses ephemeral peer-to-peer UDP. Allow both from viewer to host.
 - **Private tailnet rooms stay on the tunnel.** In `private_tailnet` mode the host only advertises Tailscale addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) and refuses non-tailnet remote candidates. `guest_funnel` rooms deliberately keep public candidates so internet viewers can connect.
 - **Fix order:** proxy/TUN/VPN conflicts (bypass `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, UDP `41641`) → IPv6 → router UPnP/NAT-PMP.
@@ -109,6 +109,6 @@ See [Mac installation and permissions](https://tailconnect.com/docs/getting-star
 
 ## 6. Escalating suspected code bugs
 
-1. Prepare a **redacted** report: reproduction steps, a minimal test case, exact error text, OS/arch, TailConnect version, viewer device/browser, `tailassist-agent status` output, and the desired behaviour. Never include code patches.
+1. Prepare a **redacted** report: reproduction steps, a minimal test case, exact error text, OS/arch, TailConnect version, viewer device/browser, `tailconnect-agent status` output, and the desired behaviour. Never include code patches.
 2. **Always redact** private/LAN/public IPs, tailnet DNS names, emails, room tokens, and 6-digit PINs as `<redacted>`.
 3. Check `https://github.com/itsarvinddev/tailconnect/issues` for an existing report before opening a new one.

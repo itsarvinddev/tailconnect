@@ -2,7 +2,7 @@ import Cocoa
 import Foundation
 import VideoToolbox
 
-#if TAILASSIST_RUNTIME_TEST
+#if TAILCONNECT_RUNTIME_TEST
 testOrdinarySessionPolicy()
 testLockedCapturePolicy()
 testNativePointerMapping()
@@ -15,33 +15,33 @@ precondition(!defaults.isTestApp && defaults.daemonEnvironment.isEmpty)
 private let testID = "dev.itsarvind.tailassist.test"
 private let manual = NativeRuntimeConfiguration(environment: [:], bundleIdentifier: testID)
 precondition(manual.isTestApp && manual.dashboardURL.absoluteString == "http://127.0.0.1:17445")
-precondition(manual.daemonEnvironment["TAILASSIST_ADDR"] == "127.0.0.1:17445")
-precondition(manual.daemonEnvironment["TAILASSIST_DATA_DIR"] == NSHomeDirectory() + "/Library/Application Support/TailAssist Test")
+precondition(manual.daemonEnvironment["TAILCONNECT_ADDR"] == "127.0.0.1:17445")
+precondition(manual.daemonEnvironment["TAILCONNECT_DATA_DIR"] == NSHomeDirectory() + "/Library/Application Support/TailConnect Test")
 precondition(manual.bridgeDirectory != defaults.bridgeDirectory && manual.logsDirectory != defaults.logsDirectory)
 private let isolated = NativeRuntimeConfiguration(environment: [
-    "TAILASSIST_ADDR": "0.0.0.0:17543", "TAILASSIST_DATA_DIR": "/tmp/tailassist-config-test",
-    "TAILASSIST_MODE": "tailnet", "TAILASSIST_ENABLE_FUNNEL": "1", "TAILASSIST_TAILCAT": "1",
-    "TAILASSIST_TAILCAT_UNATTENDED": "1", "TAILASSIST_DIRECT_ADDR": "0.0.0.0:7444"
+    "TAILCONNECT_ADDR": "0.0.0.0:17543", "TAILCONNECT_DATA_DIR": "/tmp/tailconnect-config-test",
+    "TAILCONNECT_MODE": "tailnet", "TAILCONNECT_ENABLE_FUNNEL": "1", "TAILCONNECT_TAILCAT": "1",
+    "TAILCONNECT_TAILCAT_UNATTENDED": "1", "TAILCONNECT_DIRECT_ADDR": "0.0.0.0:7444"
 ], bundleIdentifier: testID)
 precondition(isolated.dashboardURL.absoluteString == "http://127.0.0.1:17543")
-precondition(isolated.daemonEnvironment["TAILASSIST_ADDR"] == "127.0.0.1:17543")
-precondition(isolated.bridgeDirectory.path == "/tmp/tailassist-config-test/native")
-precondition(isolated.logsDirectory.path == "/tmp/tailassist-config-test/logs")
+precondition(isolated.daemonEnvironment["TAILCONNECT_ADDR"] == "127.0.0.1:17543")
+precondition(isolated.bridgeDirectory.path == "/tmp/tailconnect-config-test/native")
+precondition(isolated.logsDirectory.path == "/tmp/tailconnect-config-test/logs")
 for config in [manual, isolated] {
     let env = config.daemonEnvironment
-    precondition(env["TAILASSIST_MODE"] == "dev-local")
-    precondition(env["TAILASSIST_NO_UPDATE_CHECK"] == "1" && env["TAILASSIST_NO_TELEMETRY"] == "1")
-    precondition(env["TAILASSIST_ENABLE_FUNNEL"] == "0" && env["TAILASSIST_DIRECT_ADDR"] == nil)
-    precondition(env["TAILASSIST_TAILCAT"] == "0" && env["TAILASSIST_TAILCAT_UNATTENDED"] == "0")
+    precondition(env["TAILCONNECT_MODE"] == "dev-local")
+    precondition(env["TAILCONNECT_NO_UPDATE_CHECK"] == "1" && env["TAILCONNECT_NO_TELEMETRY"] == "1")
+    precondition(env["TAILCONNECT_ENABLE_FUNNEL"] == "0" && env["TAILCONNECT_DIRECT_ADDR"] == nil)
+    precondition(env["TAILCONNECT_TAILCAT"] == "0" && env["TAILCONNECT_TAILCAT_UNATTENDED"] == "0")
 }
 for (address, expected) in [("127.0.0.1:17543", "http://127.0.0.1:17543"), ("0.0.0.0:17543", "http://127.0.0.1:17543"), ("[::1]:17543", "http://[::1]:17543"), ("[::]:17543", "http://[::1]:17543")] {
-    let value = NativeRuntimeConfiguration(environment: ["TAILASSIST_ADDR": address, "TAILASSIST_DATA_DIR": "/tmp/tailassist-config-test"])
+    let value = NativeRuntimeConfiguration(environment: ["TAILCONNECT_ADDR": address, "TAILCONNECT_DATA_DIR": "/tmp/tailconnect-config-test"])
     precondition(value.dashboardURL.absoluteString == expected)
-    precondition(value.bridgeDirectory.path == "/tmp/tailassist-config-test/native")
-    precondition(value.logsDirectory.path == "/tmp/tailassist-config-test/logs")
+    precondition(value.bridgeDirectory.path == "/tmp/tailconnect-config-test/native")
+    precondition(value.logsDirectory.path == "/tmp/tailconnect-config-test/logs")
 }
 for invalid in ["evil.example:7443", "127.0.0.1:0", "user@localhost:7443", "localhost:7443/unsafe"] {
-    precondition(NativeRuntimeConfiguration(environment: ["TAILASSIST_ADDR": invalid]).dashboardURL == defaults.dashboardURL)
+    precondition(NativeRuntimeConfiguration(environment: ["TAILCONNECT_ADDR": invalid]).dashboardURL == defaults.dashboardURL)
 }
 precondition(HostPermission.allCases == [.screenRecording, .accessibility])
 precondition(HostPermission.screenRecording.settingsURL.absoluteString == "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
@@ -96,7 +96,7 @@ if let hudCmd = try? testDecoder.decode(OverlayBridgeCommand.self, from: Data("{
 print("native runtime configuration tests passed")
 #else
 let app = NSApplication.shared
-let delegate = TailAssistAppDelegate()
+let delegate = TailConnectAppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.regular)
 app.run()

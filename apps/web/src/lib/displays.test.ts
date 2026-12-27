@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { DisplayInfo } from '@tailassist/protocol';
+import type { DisplayInfo } from '@tailconnect/protocol';
 import {
   computeMonitorLayout,
   formatDisplaySummary,

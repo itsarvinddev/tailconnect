@@ -4,9 +4,9 @@ SHELL := /usr/bin/env bash
 BIN_DIR := bin
 DIST_DIR := dist
 VERSION ?= 0.1.0
-AGENT_BIN := $(BIN_DIR)/tailassist-agent
-DESKTOP_BIN := $(BIN_DIR)/tailassist-desktop
-UPDATER_BIN := $(BIN_DIR)/tailassist-updater
+AGENT_BIN := $(BIN_DIR)/tailconnect-agent
+DESKTOP_BIN := $(BIN_DIR)/tailconnect-desktop
+UPDATER_BIN := $(BIN_DIR)/tailconnect-updater
 ADDR ?= 127.0.0.1:7443
 TS_BUILD_TAGS := $(shell tr -d '\r\n' < scripts/ts-build-tags.txt)
 
@@ -66,11 +66,11 @@ check:
 
 linux-capture-helper:
 	@mkdir -p $(BIN_DIR)
-	$(MAKE) -C apps/desktop/build/linux OUT=$(abspath $(BIN_DIR))/tailassist-linux-capture
+	$(MAKE) -C apps/desktop/build/linux OUT=$(abspath $(BIN_DIR))/tailconnect-linux-capture
 
 linux-viewer-helper:
 	@mkdir -p $(BIN_DIR)
-	$(MAKE) -C apps/desktop/build/linux viewer VIEWER_OUT=$(abspath $(BIN_DIR))/tailassist-linux-viewer
+	$(MAKE) -C apps/desktop/build/linux viewer VIEWER_OUT=$(abspath $(BIN_DIR))/tailconnect-linux-viewer
 
 gen-icons:
 	node scripts/gen-desktop-icons.mjs

@@ -55,10 +55,10 @@ jobs:
 
       - name: Verify delayed media recovery and four virtual hours of transfers and video
         env:
-          TAILASSIST_RTC_WAN_STRESS: "1"
-          TAILASSIST_RTC_RECOVERY_MATRIX: "1"
-          TAILASSIST_LINK_LOOPBACK: "1"
-          TAILASSIST_RTC_VIRTUAL_SOAK: "1"
+          TAILCONNECT_RTC_WAN_STRESS: "1"
+          TAILCONNECT_RTC_RECOVERY_MATRIX: "1"
+          TAILCONNECT_LINK_LOOPBACK: "1"
+          TAILCONNECT_RTC_VIRTUAL_SOAK: "1"
         run: |
           go test -v -count=1 -race -timeout=3m \
             -run='^Test(AsymmetricLinkLoopback|PionLoopbackWAN|PionLoopbackHighBitrateRecovery|PionLoopbackRecoveryMatrix|StagingSoakVirtualFourHours|VideoSoakVirtualFourHours|StalledViewerIsolatedAndRecoversOnKeyframe)$' \
@@ -105,7 +105,7 @@ jobs:
       - name: Stream minute samples from both soak workloads
         shell: bash
         env:
-          TAILASSIST_SOAK_JSON: "1"
+          TAILCONNECT_SOAK_JSON: "1"
         run: |
           set -o pipefail
           mkdir -p .bench-results

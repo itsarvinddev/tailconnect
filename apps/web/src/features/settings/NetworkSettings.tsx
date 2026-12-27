@@ -1,4 +1,4 @@
-import type { TailnetStatusResponse } from '@tailassist/protocol';
+import type { TailnetStatusResponse } from '@tailconnect/protocol';
 import { CircleCheck, Network, RefreshCw, Unplug } from 'lucide-react';
 import { useState } from 'react';
 import { DirectNetworkSection } from '../../components/network/DirectNetworkSection';

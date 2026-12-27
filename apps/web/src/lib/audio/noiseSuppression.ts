@@ -30,8 +30,8 @@ export interface UltraNodeFactory {
   }>;
 }
 
-const MODE_STORAGE_KEY = 'tailassist.noiseSuppression';
-const INCOMING_STORAGE_KEY = 'tailassist.incomingNoiseSuppression';
+const MODE_STORAGE_KEY = 'tailconnect.noiseSuppression';
+const INCOMING_STORAGE_KEY = 'tailconnect.incomingNoiseSuppression';
 const DEFAULT_MODE: NoiseSuppressionMode = 'rnnoise';
 const SAMPLE_RATE = 48_000;
 const FRAME_CHANNELS = 1;

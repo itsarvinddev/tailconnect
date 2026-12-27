@@ -6,12 +6,12 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "tailassist-desktop-test")
+	dir, err := os.MkdirTemp("", "tailconnect-desktop-test")
 	if err != nil {
 		panic(err)
 	}
 	// Resolving the Chromium app window command creates its browser profile directory, which must not land in the real home.
-	if err := os.Setenv("TAILASSIST_DATA_DIR", dir); err != nil {
+	if err := os.Setenv("TAILCONNECT_DATA_DIR", dir); err != nil {
 		panic(err)
 	}
 	code := m.Run()

@@ -153,7 +153,7 @@ func TestDeviceInviteEndpointsReportUnavailableAndFailures(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("create without invite client = %d, want 503", rec.Code)
 	}
-	if body := rec.Body.String(); strings.Contains(body, "TAILASSIST_") {
+	if body := rec.Body.String(); strings.Contains(body, "TAILCONNECT_") {
 		t.Fatalf("error exposes a configuration variable: %s", body)
 	}
 

@@ -118,7 +118,7 @@ test('the pre-rendered page has its structure and copy but no figures', () => {
   expect(html).not.toContain('Downloads, last 30 days');
   expect(html).not.toContain('Crash-free installs');
   expect(html).toContain('DO_NOT_TRACK=1');
-  expect(html).toContain('TAILASSIST_NO_TELEMETRY=1');
+  expect(html).toContain('TAILCONNECT_NO_TELEMETRY=1');
   expect(html).toContain(
     'href="https://github.com/itsarvinddev/tailconnect/tree/main/services/stats-worker"',
   );

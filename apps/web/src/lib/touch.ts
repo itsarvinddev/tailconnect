@@ -1,4 +1,4 @@
-import type { InputEvent, MouseButton } from '@tailassist/protocol';
+import type { InputEvent, MouseButton } from '@tailconnect/protocol';
 import { ACCEL_DRAG_MAX_GAIN, fingerSpeed, trackpadGain } from './pointerAccel';
 import { type Point, toNormalizedPoint } from './zoom';
 

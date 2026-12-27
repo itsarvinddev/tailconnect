@@ -20,13 +20,13 @@ func TestStagingSoakVirtualFourHours(t *testing.T) {
 }
 
 func TestStagingSoakWallClock(t *testing.T) {
-	raw := os.Getenv("TAILASSIST_FILE_SOAK")
+	raw := os.Getenv("TAILCONNECT_FILE_SOAK")
 	if raw == "" {
-		t.Skip("set TAILASSIST_FILE_SOAK to a Go duration for a real-time run")
+		t.Skip("set TAILCONNECT_FILE_SOAK to a Go duration for a real-time run")
 	}
 	duration, err := time.ParseDuration(raw)
 	if err != nil || duration < time.Second || duration > 24*time.Hour {
-		t.Fatal("TAILASSIST_FILE_SOAK must be between 1s and 24h")
+		t.Fatal("TAILCONNECT_FILE_SOAK must be between 1s and 24h")
 	}
 	interval := max(duration/1800, min(5*time.Second, duration/10))
 	runStagingSoak(t, duration, interval, false)

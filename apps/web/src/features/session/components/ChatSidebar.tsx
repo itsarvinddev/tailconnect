@@ -1,4 +1,4 @@
-import type { TransferRecord } from '@tailassist/protocol';
+import type { TransferRecord } from '@tailconnect/protocol';
 import { FileText, FileUp, Plus, Send, X } from 'lucide-react';
 import type React from 'react';
 import type { RefObject } from 'react';

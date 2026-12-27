@@ -41,11 +41,11 @@ func newPlatformDriver() Driver {
 }
 
 func darwinOverlaySockPath() string {
-	if p := strings.TrimSpace(os.Getenv("TAILASSIST_DARWIN_OVERLAY_SOCK")); p != "" {
+	if p := strings.TrimSpace(os.Getenv("TAILCONNECT_DARWIN_OVERLAY_SOCK")); p != "" {
 		return p
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		cand := filepath.Join(home, "Library", "Caches", "TailAssist", "overlay.sock")
+		cand := filepath.Join(home, "Library", "Caches", "TailConnect", "overlay.sock")
 		if _, err := os.Stat(cand); err == nil {
 			return cand
 		}

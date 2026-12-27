@@ -1,19 +1,20 @@
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
-import { defineConfig, loadEnv, type ViteDevServer } from 'vite';
+import { defineConfig, type ViteDevServer } from 'vite';
+import { siteEnv } from './buildEnv';
 import { versionPattern } from './src/downloads';
 
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, process.cwd(), 'TAILASSIST_');
-  const version = env.TAILASSIST_DOWNLOAD_VERSION ?? '';
+  const env = siteEnv(mode);
+  const version = env.downloadVersion;
   if (version && !versionPattern.test(version))
-    throw new Error('Invalid TAILASSIST_DOWNLOAD_VERSION');
+    throw new Error('Invalid TAILCONNECT_DOWNLOAD_VERSION');
   return {
     define: {
-      'import.meta.env.TAILASSIST_DOWNLOAD_VERSION': JSON.stringify(version),
-      'import.meta.env.TAILASSIST_SIGNED_CHECKSUMS': JSON.stringify(
-        env.TAILASSIST_SIGNED_CHECKSUMS === 'true',
-      ),
+      'import.meta.env.TAILCONNECT_DOWNLOAD_VERSION': JSON.stringify(version),
+      'import.meta.env.TAILCONNECT_SIGNED_CHECKSUMS': JSON.stringify(env.signedChecksums),
+      'import.meta.env.VITE_TAILCONNECT_URL': JSON.stringify(env.releaseUrl),
+      'import.meta.env.VITE_TAILCONNECT_SOURCE_URL': JSON.stringify(env.sourceUrl),
     },
     plugins: [
       react(),

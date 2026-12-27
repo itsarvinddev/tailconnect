@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { InputEvent } from '@tailassist/protocol';
+import type { InputEvent } from '@tailconnect/protocol';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { HostServiceControls } from '../components/capture/HostServicesPanel';

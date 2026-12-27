@@ -1,4 +1,4 @@
-import type { CaptureStatusResponse, DisplayInfo } from '@tailassist/protocol';
+import type { CaptureStatusResponse, DisplayInfo } from '@tailconnect/protocol';
 
 export function nextDisplaySelection(
   selected: string,

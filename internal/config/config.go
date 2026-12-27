@@ -29,7 +29,6 @@ const (
 const (
 	DefaultAddr              = "127.0.0.1:7443"
 	DefaultHostname          = appname.Current
-	LegacyHostname           = appname.Legacy
 	DefaultRoomTTL           = 4 * time.Hour
 	DefaultMaxClipboardBytes = 2 * mib
 	DefaultMaxFileBytes      = 4 * gib
@@ -93,49 +92,47 @@ func Default() Config {
 func LoadFromEnv() (Config, error) {
 	cfg := Default()
 
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_MODE")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_MODE")); v != "" {
 		cfg.Mode = Mode(v)
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_ADDR")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_ADDR")); v != "" {
 		cfg.Addr = v
 	}
 	if v := DataDirOverride(); v != "" {
 		cfg.DataDir = v
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_HOSTNAME")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_HOSTNAME")); v != "" {
 		cfg.Hostname = v
-	} else if cfg.hasTailnetIdentity() {
-		cfg.Hostname = LegacyHostname
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_ENABLE_FUNNEL")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_ENABLE_FUNNEL")); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
 			return Config{}, fmt.Errorf("invalid TAILCONNECT_ENABLE_FUNNEL: %w", err)
 		}
 		cfg.EnableFunnel = b
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_LOOPBACK_PROXY")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_LOOPBACK_PROXY")); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
 			return Config{}, fmt.Errorf("invalid TAILCONNECT_LOOPBACK_PROXY: %w", err)
 		}
 		cfg.LoopbackProxy = b
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_ROOM_TTL")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_ROOM_TTL")); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return Config{}, fmt.Errorf("invalid TAILCONNECT_ROOM_TTL: %w", err)
 		}
 		cfg.RoomTTL = d
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_MAX_CLIPBOARD_BYTES")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_MAX_CLIPBOARD_BYTES")); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
 			return Config{}, fmt.Errorf("invalid TAILCONNECT_MAX_CLIPBOARD_BYTES: %w", err)
 		}
 		cfg.MaxClipboardBytes = n
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_MAX_FILE_BYTES")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_MAX_FILE_BYTES")); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
 			return Config{}, fmt.Errorf("invalid TAILCONNECT_MAX_FILE_BYTES: %w", err)
@@ -145,31 +142,31 @@ func LoadFromEnv() (Config, error) {
 	if err := loadStagingPolicy(&cfg.Staging); err != nil {
 		return Config{}, err
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TS_API_KEY")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_TS_API_KEY")); v != "" {
 		cfg.TailscaleAPIKey = v
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TS_TAILNET")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_TS_TAILNET")); v != "" {
 		cfg.TailscaleTailnet = v
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TS_AUTH_KEY")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_TS_AUTH_KEY")); v != "" {
 		cfg.TailscaleAuthKey = v
 	} else if v := strings.TrimSpace(os.Getenv("TS_AUTHKEY")); v != "" {
 		cfg.TailscaleAuthKey = v
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TS_CONTROL_URL")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_TS_CONTROL_URL")); v != "" {
 		cfg.TailscaleControlURL = v
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TS_EPHEMERAL")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_TS_EPHEMERAL")); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
 			return Config{}, fmt.Errorf("invalid TAILCONNECT_TS_EPHEMERAL: %w", err)
 		}
 		cfg.TailscaleEphemeral = b
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_LOG_LEVEL")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_LOG_LEVEL")); v != "" {
 		cfg.LogLevel = strings.ToLower(v)
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_HOST_LOGINS")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_HOST_LOGINS")); v != "" {
 		for _, login := range strings.Split(v, ",") {
 			if trimmed := strings.TrimSpace(login); trimmed != "" {
 				cfg.HostLogins = append(cfg.HostLogins, trimmed)
@@ -177,19 +174,19 @@ func LoadFromEnv() (Config, error) {
 		}
 	}
 
-	if raw, ok := os.LookupEnv("TAILASSIST_STUN_URLS"); ok {
+	if raw, ok := os.LookupEnv("TAILCONNECT_STUN_URLS"); ok {
 		cfg.STUNURLs = splitList(raw)
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TURN_URLS")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_TURN_URLS")); v != "" {
 		cfg.TURNURLs = splitList(v)
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TURN_USERNAME")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_TURN_USERNAME")); v != "" {
 		cfg.TURNUsername = v
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TURN_CREDENTIAL")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_TURN_CREDENTIAL")); v != "" {
 		cfg.TURNCredential = v
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_FORCE_RELAY")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_FORCE_RELAY")); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
 			return Config{}, fmt.Errorf("invalid TAILCONNECT_FORCE_RELAY: %w", err)
@@ -207,29 +204,29 @@ func LoadFromEnv() (Config, error) {
 		cfg.TelemetryEndpoint = ""
 	}
 
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY_ENDPOINT")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_TELEMETRY_ENDPOINT")); v != "" {
 		cfg.TelemetryEndpoint = v
 		if cfg.TelemetryBackend == "noop" {
 			cfg.TelemetryBackend = "worker"
 		}
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_POSTHOG_KEY")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_POSTHOG_KEY")); v != "" {
 		cfg.PostHogAPIKey = v
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_POSTHOG_HOST")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_POSTHOG_HOST")); v != "" {
 		cfg.PostHogHost = v
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY_BACKEND")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_TELEMETRY_BACKEND")); v != "" {
 		cfg.TelemetryBackend = strings.ToLower(v)
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_TELEMETRY")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_TELEMETRY")); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
 			return Config{}, fmt.Errorf("invalid TAILCONNECT_TELEMETRY: %w", err)
 		}
 		cfg.TelemetryEnabled = b
 	}
-	if isTruthyOptOut(os.Getenv("DO_NOT_TRACK")) || isTruthyOptOut(os.Getenv("TAILASSIST_NO_TELEMETRY")) {
+	if isTruthyOptOut(os.Getenv("DO_NOT_TRACK")) || isTruthyOptOut(os.Getenv("TAILCONNECT_NO_TELEMETRY")) {
 		cfg.TelemetryEnabled = false
 	}
 
@@ -299,11 +296,6 @@ func (c Config) DatabasePath() string {
 	return appname.InstalledPath(c.DataDir, appname.Current+".sqlite")
 }
 
-func (c Config) hasTailnetIdentity() bool {
-	info, err := os.Stat(filepath.Join(c.TsnetStateDir(), "tailscaled.state"))
-	return err == nil && info.Mode().IsRegular()
-}
-
 func (c Config) TsnetStateDir() string {
 	return filepath.Join(c.DataDir, "tsnet")
 }
@@ -317,7 +309,7 @@ func (c Config) AudioModelsDir() string {
 }
 
 func DataDirOverride() string {
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_DATA_DIR")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_DATA_DIR")); v != "" {
 		return expandHome(v)
 	}
 	return ""
@@ -352,14 +344,48 @@ func hasDatabase(dir string) bool {
 }
 
 func (c *Config) AdoptDataDir() error {
-	if DataDirOverride() != "" || startedByUpdater() {
+	if startedByUpdater() || c.served() {
 		return nil
 	}
-	base, err := os.UserConfigDir()
-	if err != nil || base == "" {
+	var moved error
+	if DataDirOverride() == "" {
+		if base, err := os.UserConfigDir(); err == nil && base != "" {
+			moved = c.adoptDataDirIn(base)
+		}
+	}
+	return errors.Join(moved, c.adoptDatabaseName())
+}
+
+func (c *Config) served() bool {
+	conn, err := net.DialTimeout("tcp", c.Addr, 300*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+func (c *Config) adoptDatabaseName() error {
+	legacy := filepath.Join(c.DataDir, appname.Legacy+".sqlite")
+	current := filepath.Join(c.DataDir, appname.Current+".sqlite")
+	if info, err := os.Lstat(legacy); err != nil || !info.Mode().IsRegular() {
 		return nil
 	}
-	return c.adoptDataDirIn(base)
+	if _, err := os.Lstat(current); err == nil {
+		return nil
+	}
+	for _, pending := range []string{"-wal", "-journal"} {
+		if info, err := os.Stat(legacy + pending); err == nil && info.Size() > 0 {
+			return nil
+		}
+	}
+	if err := os.Rename(legacy, current); err != nil {
+		return fmt.Errorf("keeping the database at %s: %w", legacy, err)
+	}
+	for _, leftover := range []string{"-wal", "-shm", "-journal"} {
+		_ = os.Remove(legacy + leftover)
+	}
+	return nil
 }
 
 func (c *Config) adoptDataDirIn(base string) error {
@@ -368,8 +394,7 @@ func (c *Config) adoptDataDirIn(base string) error {
 	if filepath.Clean(c.DataDir) != legacy || isDir(current) || !isDir(legacy) {
 		return nil
 	}
-	if conn, err := net.DialTimeout("tcp", c.Addr, 300*time.Millisecond); err == nil {
-		_ = conn.Close()
+	if c.served() {
 		return nil
 	}
 	if err := os.Rename(legacy, current); err != nil {
@@ -382,7 +407,7 @@ func (c *Config) adoptDataDirIn(base string) error {
 }
 
 func startedByUpdater() bool {
-	return os.Getenv("TAILASSIST_UPDATE_READY_PATH") != ""
+	return os.Getenv("TAILCONNECT_UPDATE_READY_PATH") != ""
 }
 
 func isDir(path string) bool {
@@ -424,14 +449,14 @@ func validateICEURLs(name string, urls []string) error {
 }
 
 func loadStagingPolicy(p *files.StagingPolicy) error {
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_STAGING_MAX_BYTES")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_STAGING_MAX_BYTES")); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || n < 1 {
 			return errors.New("TAILCONNECT_STAGING_MAX_BYTES must be a positive integer")
 		}
 		p.MaxBytes = n
 	}
-	if v := strings.TrimSpace(os.Getenv("TAILASSIST_STAGING_MAX_TRANSFERS")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TAILCONNECT_STAGING_MAX_TRANSFERS")); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 {
 			return errors.New("TAILCONNECT_STAGING_MAX_TRANSFERS must be a positive integer")
@@ -439,14 +464,14 @@ func loadStagingPolicy(p *files.StagingPolicy) error {
 		p.MaxTransfers = n
 	}
 	for key, target := range map[string]*time.Duration{
-		"TAILASSIST_STAGING_IDLE_TTL":         &p.IdleTTL,
-		"TAILASSIST_STAGING_COMPLETED_TTL":    &p.CompletedTTL,
-		"TAILASSIST_STAGING_CLEANUP_INTERVAL": &p.CleanupInterval,
+		"TAILCONNECT_STAGING_IDLE_TTL":         &p.IdleTTL,
+		"TAILCONNECT_STAGING_COMPLETED_TTL":    &p.CompletedTTL,
+		"TAILCONNECT_STAGING_CLEANUP_INTERVAL": &p.CleanupInterval,
 	} {
 		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 			d, err := time.ParseDuration(v)
 			if err != nil || d < time.Second {
-				return fmt.Errorf("%s must be a duration of at least one second", strings.Replace(key, "TAILASSIST_", "TAILCONNECT_", 1))
+				return fmt.Errorf("%s must be a duration of at least one second", key)
 			}
 			*target = d
 		}

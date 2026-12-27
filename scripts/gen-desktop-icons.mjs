@@ -325,10 +325,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const png256 = renderPng(256);
   const png512 = renderPng(512);
 
-  writeFileSync(resolve(OUT_DIR, 'tailassist-256.png'), png256);
-  writeFileSync(resolve(OUT_DIR, 'tailassist-512.png'), png512);
+  writeFileSync(resolve(OUT_DIR, 'tailconnect-256.png'), png256);
+  writeFileSync(resolve(OUT_DIR, 'tailconnect-512.png'), png512);
   writeFileSync(
-    resolve(OUT_DIR, 'tailassist.icns'),
+    resolve(OUT_DIR, 'tailconnect.icns'),
     encodeIcns([
       ['icp4', png16],
       ['icp5', png32],
@@ -339,7 +339,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     ]),
   );
   writeFileSync(
-    resolve(OUT_DIR, 'tailassist.ico'),
+    resolve(OUT_DIR, 'tailconnect.ico'),
     encodeIco([
       [16, png16],
       [32, png32],
@@ -349,12 +349,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     ]),
   );
 
-  writeFileSync(resolve(OUT_DIR, 'tailassist.svg'), renderSvg());
-  writeFileSync(resolve(OUT_DIR, 'tailassist-mark.svg'), renderSvg({ logo: true }));
-  writeFileSync(resolve(OUT_DIR, 'tailassist-mark-1024.png'), renderPng(1024, { logo: true }));
+  writeFileSync(resolve(OUT_DIR, 'tailconnect.svg'), renderSvg());
+  writeFileSync(resolve(OUT_DIR, 'tailconnect-mark.svg'), renderSvg({ logo: true }));
+  writeFileSync(resolve(OUT_DIR, 'tailconnect-mark-1024.png'), renderPng(1024, { logo: true }));
   for (const appearance of Object.keys(APPEARANCES)) {
     writeFileSync(
-      resolve(OUT_DIR, `tailassist-${appearance}-1024.png`),
+      resolve(OUT_DIR, `tailconnect-${appearance}-1024.png`),
       renderPng(1024, { appearance, fullBleed: true }),
     );
   }

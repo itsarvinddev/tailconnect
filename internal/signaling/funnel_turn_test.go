@@ -281,9 +281,9 @@ func (n *fakeExtraFunnelNode) Status() tailnet.NodeStatus {
 	return tailnet.NodeStatus{
 		Mode:         "tailnet",
 		Ready:        true,
-		MagicDNSName: "tailassist-test.tail0000.ts.net",
+		MagicDNSName: "tailconnect-test.tail0000.ts.net",
 		FunnelActive: n.mainLn != nil,
-		FunnelURL:    "https://tailassist-test.tail0000.ts.net:8443",
+		FunnelURL:    "https://tailconnect-test.tail0000.ts.net:8443",
 		Capabilities: tailnet.Capabilities{HTTPSEnabled: true, FunnelCapable: true},
 	}
 }

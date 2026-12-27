@@ -10,8 +10,8 @@ const root = document.getElementById('root');
 if (root) {
   const page = (
     <StatsPage
-      releaseUrl={import.meta.env.VITE_TAILASSIST_URL}
-      downloadVersion={import.meta.env.TAILASSIST_DOWNLOAD_VERSION}
+      releaseUrl={import.meta.env.VITE_TAILCONNECT_URL}
+      downloadVersion={import.meta.env.TAILCONNECT_DOWNLOAD_VERSION}
     />
   );
   if (root.hasChildNodes()) hydrateRoot(root, page);

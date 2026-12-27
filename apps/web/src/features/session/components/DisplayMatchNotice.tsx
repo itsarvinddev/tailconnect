@@ -1,4 +1,4 @@
-import type { DisplayMatchResult } from '@tailassist/protocol';
+import type { DisplayMatchResult } from '@tailconnect/protocol';
 import { X } from 'lucide-react';
 import { Button } from '../../../components/ui/Button';
 import type { I18n, TranslationKey } from '../../../lib/i18n';

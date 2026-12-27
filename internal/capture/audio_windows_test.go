@@ -60,12 +60,12 @@ func TestWindowsLoopbackSpec(t *testing.T) {
 }
 
 func TestWindowsNativeOpusSelfTest(t *testing.T) {
-	if os.Getenv("TAILASSIST_WIN_CAPTURE_SMOKE") == "" {
-		t.Skip("set TAILASSIST_WIN_CAPTURE_SMOKE and TAILASSIST_WIN_CAPTURE_BIN")
+	if os.Getenv("TAILCONNECT_WIN_CAPTURE_SMOKE") == "" {
+		t.Skip("set TAILCONNECT_WIN_CAPTURE_SMOKE and TAILCONNECT_WIN_CAPTURE_BIN")
 	}
-	helper := os.Getenv("TAILASSIST_WIN_CAPTURE_BIN")
+	helper := os.Getenv("TAILCONNECT_WIN_CAPTURE_BIN")
 	if !filepath.IsAbs(helper) {
-		t.Fatal("set TAILASSIST_WIN_CAPTURE_BIN to the absolute helper path")
+		t.Fatal("set TAILCONNECT_WIN_CAPTURE_BIN to the absolute helper path")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()

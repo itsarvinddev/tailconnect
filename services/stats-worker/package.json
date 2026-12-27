@@ -1,5 +1,5 @@
 {
-  "name": "@tailassist/stats-worker",
+  "name": "@tailconnect/stats-worker",
   "version": "0.1.0",
   "private": true,
   "license": "AGPL-3.0-only",
@@ -13,6 +13,6 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@tailassist/protocol": "workspace:*"
+    "@tailconnect/protocol": "workspace:*"
   }
 }

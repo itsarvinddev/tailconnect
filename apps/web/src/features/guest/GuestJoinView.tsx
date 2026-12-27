@@ -1,4 +1,4 @@
-import type { ApprovalState, RoomInfoResponse } from '@tailassist/protocol';
+import type { ApprovalState, RoomInfoResponse } from '@tailconnect/protocol';
 import {
   ArrowLeft,
   Clock,

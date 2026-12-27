@@ -1,4 +1,4 @@
-import type { TransferRecord } from '@tailassist/protocol';
+import type { TransferRecord } from '@tailconnect/protocol';
 import { Download, FileUp, Image as ImageIcon, X } from 'lucide-react';
 import { Button, buttonClass } from '../../../components/ui/Button';
 import { api } from '../../../lib/api';

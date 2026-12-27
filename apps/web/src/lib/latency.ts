@@ -1,4 +1,4 @@
-import type { LatencyProbe } from '@tailassist/protocol';
+import type { LatencyProbe } from '@tailconnect/protocol';
 
 export interface HostFrame {
   rtp: number;

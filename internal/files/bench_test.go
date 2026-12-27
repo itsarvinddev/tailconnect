@@ -42,7 +42,7 @@ func TestConcurrentTransfersDoNotBlockEachOtherAndVerifyIncrementalSHA256(t *tes
 	const numTransfers = 4
 	const chunkSize = 64 * 1024
 	const chunks = 8
-	payload := bytes.Repeat([]byte("tailassist-chunk-data-0123456789"), (chunkSize*chunks)/32)
+	payload := bytes.Repeat([]byte("tailconnect-chunk-data-0123456789"), (chunkSize*chunks)/32)
 	sum := sha256.Sum256(payload)
 	wantHash := hex.EncodeToString(sum[:])
 

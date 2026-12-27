@@ -93,7 +93,7 @@ struct EncodeGate<Frame> {
     }
 }
 
-#if TAILASSIST_RUNTIME_TEST
+#if TAILCONNECT_RUNTIME_TEST
 func testCaptureFrameTiming() {
     precondition(keyframeSafetyFrames(fps: 60) == 1200 && keyframeSafetyFrames(fps: 0) == 20)
     let frame: UInt64 = 16_666_667
@@ -210,7 +210,7 @@ private final class CaptureSessionPolicy {
     }
 }
 
-#if TAILASSIST_RUNTIME_TEST
+#if TAILCONNECT_RUNTIME_TEST
 func testLockedCapturePolicy() {
     var time: UInt64 = 1_000_000
     let policy = CaptureSessionPolicy(now: { time })
@@ -504,7 +504,7 @@ private final class NativeOpusAudioEncoder {
     }
 }
 
-#if TAILASSIST_RUNTIME_TEST
+#if TAILCONNECT_RUNTIME_TEST
 func testNativeOpusAudioEncoder() {
     for (channels, planar) in [(1, false), (2, false), (2, true)] {
         guard let encoder = NativeOpusAudioEncoder() else { preconditionFailure("Opus unavailable") }
@@ -717,13 +717,13 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             return
         }
         guard let content else {
-            completion(.failure(NSError(domain: "TailAssistCapture", code: 1, userInfo: [NSLocalizedDescriptionKey: "ScreenCaptureKit returned empty shareable content"])))
+            completion(.failure(NSError(domain: "TailConnectCapture", code: 1, userInfo: [NSLocalizedDescriptionKey: "ScreenCaptureKit returned empty shareable content"])))
             return
         }
         guard self.policy.displayCaptureBlocker() == nil, captureDisplayID(targetDisplayID) == targetIdentity,
               displayUsable(targetDisplayID),
               let chosen = content.displays.first(where: { $0.displayID == self.targetDisplayID }) else {
-            completion(.failure(NSError(domain: "TailAssistCapture", code: 2, userInfo: [NSLocalizedDescriptionKey: "Selected display is unavailable for ScreenCaptureKit"])))
+            completion(.failure(NSError(domain: "TailConnectCapture", code: 2, userInfo: [NSLocalizedDescriptionKey: "Selected display is unavailable for ScreenCaptureKit"])))
             return
         }
 
@@ -802,7 +802,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                         return
                     }
                     if let blocker = self.policy.displayCaptureBlocker() {
-                        completion(.failure(NSError(domain: "TailAssistCapture", code: 2,
+                        completion(.failure(NSError(domain: "TailConnectCapture", code: 2,
                             userInfo: [NSLocalizedDescriptionKey: blocker])))
                         self.stopLocked()
                         return
@@ -825,7 +825,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
     private func installOverlayWindowsObserverLocked() {
         guard overlayWindowsObserver == nil else { return }
         overlayWindowsObserver = NotificationCenter.default.addObserver(
-            forName: .tailAssistOverlayWindowsDidChange,
+            forName: .tailConnectOverlayWindowsDidChange,
             object: nil,
             queue: nil
         ) { [weak self] _ in
@@ -854,7 +854,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
                 let newFilter = SCContentFilter(display: chosen, excludingWindows: excludedWins)
                 activeStream.updateContentFilter(newFilter) { updateErr in
                     if let updateErr {
-                        let msg = "[tailassist-capture] SCStream updateContentFilter failed: \(updateErr.localizedDescription)\n"
+                        let msg = "[tailconnect-capture] SCStream updateContentFilter failed: \(updateErr.localizedDescription)\n"
                         try? FileHandle.standardError.write(contentsOf: Data(msg.utf8))
                     }
                 }
@@ -978,7 +978,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             }
 
             if tier.isSoftwareFallback {
-                let msg = "[tailassist-capture] VideoToolbox using software encoder fallback (codec=\(self.videoCodec), \(width)x\(height))\n"
+                let msg = "[tailconnect-capture] VideoToolbox using software encoder fallback (codec=\(self.videoCodec), \(width)x\(height))\n"
                 try? FileHandle.standardError.write(contentsOf: Data(msg.utf8))
             }
 
@@ -990,7 +990,7 @@ private final class ScreenKitVideoSession: NSObject, SCStreamOutput, SCStreamDel
             return
         }
 
-        throw NSError(domain: "TailAssistCapture", code: Int(lastStatus), userInfo: [NSLocalizedDescriptionKey: lastFailureReason])
+        throw NSError(domain: "TailConnectCapture", code: Int(lastStatus), userInfo: [NSLocalizedDescriptionKey: lastFailureReason])
     }
 
     func requestKeyframe() {
@@ -1496,7 +1496,7 @@ final class NativeCaptureSocketServer {
         _ = writeAllFD(fd, Data((text + "\n").utf8))
     }
 
-    #if TAILASSIST_RUNTIME_TEST
+    #if TAILCONNECT_RUNTIME_TEST
     fileprivate func testLockedCaptureCommand() {
         for (ttl, ok) in [("15000", true), ("15001", false), ("true", false), ("0", true)] {
             var pair = [Int32](repeating: -1, count: 2)

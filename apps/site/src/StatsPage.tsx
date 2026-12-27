@@ -278,7 +278,7 @@ export function StatsPage({
           <p>
             In the app, switch off <strong>Anonymous usage statistics</strong> under Settings →
             People and privacy. To switch it off for a single run, set <code>DO_NOT_TRACK=1</code>{' '}
-            or <code>TAILASSIST_NO_TELEMETRY=1</code>, or start with <code>--no-telemetry</code>.
+            or <code>TAILCONNECT_NO_TELEMETRY=1</code>, or start with <code>--no-telemetry</code>.
           </p>
           <p className="read-more">
             <a href={collectorSourceUrl}>Collector source code</a>

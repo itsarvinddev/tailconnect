@@ -290,9 +290,9 @@ func validateWindowsPublisher(ctx context.Context, installed, candidate, mainNam
 func windowsSignersBatch(ctx context.Context, paths []string) ([]byte, error) {
 	timeout, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	const script = `$ErrorActionPreference = 'Stop'; try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; foreach ($p in $env:TAILASSIST_VERIFY_PATHS.Split([char]10)) { if ($p.Length -eq 0) { continue }; $s = Get-AuthenticodeSignature -LiteralPath $p; $subj = ''; $iss = ''; if ($null -ne $s.SignerCertificate) { $subj = [string]$s.SignerCertificate.Subject; $iss = [string]$s.SignerCertificate.Issuer }; [Console]::Out.WriteLine(([PSCustomObject]@{path=$p;status=[string]$s.Status;subject=$subj;issuer=$iss} | ConvertTo-Json -Compress)) }`
+	const script = `$ErrorActionPreference = 'Stop'; try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; foreach ($p in $env:TAILCONNECT_VERIFY_PATHS.Split([char]10)) { if ($p.Length -eq 0) { continue }; $s = Get-AuthenticodeSignature -LiteralPath $p; $subj = ''; $iss = ''; if ($null -ne $s.SignerCertificate) { $subj = [string]$s.SignerCertificate.Subject; $iss = [string]$s.SignerCertificate.Issuer }; [Console]::Out.WriteLine(([PSCustomObject]@{path=$p;status=[string]$s.Status;subject=$subj;issuer=$iss} | ConvertTo-Json -Compress)) }`
 	command := exec.CommandContext(timeout, windowsPowerShellPath(), "-NoProfile", "-NonInteractive", "-Command", script)
-	command.Env = append(cleanUpdateEnvironment(environ()), "TAILASSIST_VERIFY_PATHS="+strings.Join(paths, "\n"))
+	command.Env = append(cleanUpdateEnvironment(environ()), "TAILCONNECT_VERIFY_PATHS="+strings.Join(paths, "\n"))
 	configureHidden(command)
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout

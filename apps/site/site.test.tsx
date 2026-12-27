@@ -48,7 +48,7 @@ test('a release page links the matching source code, or a configured source link
   expect(custom).toContain('Source code');
   for (const invalid of ['http://example.com/files', 'https://user:pass@example.com/files']) {
     expect(() => renderToStaticMarkup(<App downloadVersion="1.0.0" sourceUrl={invalid} />)).toThrow(
-      'VITE_TAILASSIST_SOURCE_URL',
+      'VITE_TAILCONNECT_SOURCE_URL',
     );
   }
 });

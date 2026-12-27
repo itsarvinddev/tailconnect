@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import type { HealthResponse, TailnetStatusResponse } from '@tailassist/protocol';
+import type { HealthResponse, TailnetStatusResponse } from '@tailconnect/protocol';
 import { ApiError } from '../../lib/api';
 import {
   computeSetupChecklist,
@@ -120,7 +120,7 @@ describe('First-run setup checklist state', () => {
       }),
       baseTailnet({
         ready: true,
-        magic_dns_name: 'tailassist-2.tailabc123.ts.net',
+        magic_dns_name: 'tailconnect-2.tailabc123.ts.net',
         capabilities: {
           funnel_capable: true,
           magic_dns_enabled: true,

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# tailassist-linux-capture links these libraries statically: every FFmpeg
+# tailconnect-linux-capture links these libraries statically: every FFmpeg
 # release renames libavcodec/libavfilter/libavutil, so a helper linked against
 # one distribution's FFmpeg fails to load on all the others.
 FFMPEG_VERSION="8.0.4"
@@ -25,7 +25,7 @@ say() { echo "$@" >&2; }
 die() { say "error: $*"; exit 1; }
 
 for tool in "$CC_BIN" "$PKG_CONFIG_BIN" make curl tar xz sha256sum; do
-  command -v "$tool" >/dev/null 2>&1 || die "building FFmpeg for tailassist-linux-capture needs $tool"
+  command -v "$tool" >/dev/null 2>&1 || die "building FFmpeg for tailconnect-linux-capture needs $tool"
 done
 for module in libva libva-drm libdrm; do
   "$PKG_CONFIG_BIN" --exists "$module" || die "missing pkg-config module $module (install libva-dev libdrm-dev)"

@@ -283,12 +283,12 @@ func probePlatformNativeViewer() (backend string, available bool) {
 		}
 		return "darwin-metal-videotoolbox", false
 	case "windows":
-		if p := resolveAdjacentViewerBinary("TAILASSIST_WIN_VIEWER_BIN", "tailassist-win-viewer.exe"); p != "" {
+		if p := resolveAdjacentViewerBinary("TAILCONNECT_WIN_VIEWER_BIN", "tailconnect-win-viewer.exe"); p != "" {
 			return "windows-d3d11-dxva", true
 		}
 		return "windows-d3d11-dxva", false
 	case "linux":
-		if p := resolveAdjacentViewerBinary("TAILASSIST_LINUX_VIEWER_BIN", "tailassist-linux-viewer"); p != "" {
+		if p := resolveAdjacentViewerBinary("TAILCONNECT_LINUX_VIEWER_BIN", "tailconnect-linux-viewer"); p != "" {
 			return "linux-vaapi-dmabuf", true
 		}
 		return "linux-vaapi-dmabuf", false
@@ -311,13 +311,13 @@ func openPlatformNativeViewerSink(ctx context.Context) (io.WriteCloser, string, 
 		}
 		return conn, "darwin-metal-videotoolbox", nil
 	case "windows":
-		bin := resolveAdjacentViewerBinary("TAILASSIST_WIN_VIEWER_BIN", "tailassist-win-viewer.exe")
+		bin := resolveAdjacentViewerBinary("TAILCONNECT_WIN_VIEWER_BIN", "tailconnect-win-viewer.exe")
 		if bin == "" {
-			return nil, "", errors.New("tailassist-win-viewer.exe not found beside tailassist-desktop.exe")
+			return nil, "", errors.New("tailconnect-win-viewer.exe not found beside tailconnect-desktop.exe")
 		}
 		return spawnHelperTAWFSink(bin, "--stdin", "windows-d3d11-dxva")
 	case "linux":
-		bin := resolveAdjacentViewerBinary("TAILASSIST_LINUX_VIEWER_BIN", "tailassist-linux-viewer")
+		bin := resolveAdjacentViewerBinary("TAILCONNECT_LINUX_VIEWER_BIN", "tailconnect-linux-viewer")
 		if bin == "" {
 			return nil, "", errors.New("tailconnect-linux-viewer not found beside tailconnect-desktop")
 		}
@@ -328,13 +328,13 @@ func openPlatformNativeViewerSink(ctx context.Context) (io.WriteCloser, string, 
 }
 
 func resolveDarwinViewerSock() string {
-	if p := strings.TrimSpace(os.Getenv("TAILASSIST_DARWIN_VIEWER_SOCK")); p != "" {
+	if p := strings.TrimSpace(os.Getenv("TAILCONNECT_DARWIN_VIEWER_SOCK")); p != "" {
 		if _, err := os.Stat(p); err == nil {
 			return p
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		cand := filepath.Join(home, "Library", "Caches", "TailAssist", "viewer.sock")
+		cand := filepath.Join(home, "Library", "Caches", "TailConnect", "viewer.sock")
 		if _, err := os.Stat(cand); err == nil {
 			return cand
 		}

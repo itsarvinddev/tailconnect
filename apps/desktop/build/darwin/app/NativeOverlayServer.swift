@@ -24,7 +24,7 @@ private final class RemoteSafeHUDPanel: NSPanel {
 }
 
 extension Notification.Name {
-    static let tailAssistOverlayWindowsDidChange = Notification.Name("dev.itsarvind.tailassist.overlayWindowsDidChange")
+    static let tailConnectOverlayWindowsDidChange = Notification.Name("dev.itsarvind.tailassist.overlayWindowsDidChange")
 }
 
 final class OverlayWindowRegistry {
@@ -514,7 +514,7 @@ private final class NativeOverlayUIController {
                 removedOverlayWindow = true
             }
             if removedOverlayWindow {
-                NotificationCenter.default.post(name: .tailAssistOverlayWindowsDidChange, object: nil)
+                NotificationCenter.default.post(name: .tailConnectOverlayWindowsDidChange, object: nil)
             }
         }
     }
@@ -542,7 +542,7 @@ private final class NativeOverlayUIController {
         view.autoresizingMask = [.width, .height]
         win.contentView = view
         OverlayWindowRegistry.shared.register(win.windowNumber)
-        NotificationCenter.default.post(name: .tailAssistOverlayWindowsDidChange, object: nil)
+        NotificationCenter.default.post(name: .tailConnectOverlayWindowsDidChange, object: nil)
         canvasWindow = win
         canvasView = view
         return (win, view)
@@ -700,7 +700,7 @@ private final class NativeOverlayUIController {
 
         panel.contentView = glass
         OverlayWindowRegistry.shared.register(panel.windowNumber)
-        NotificationCenter.default.post(name: .tailAssistOverlayWindowsDidChange, object: nil)
+        NotificationCenter.default.post(name: .tailConnectOverlayWindowsDidChange, object: nil)
         hudPanel = panel
         hudContainer = glass
         hudDot = dot

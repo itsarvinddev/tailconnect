@@ -14,7 +14,7 @@ for (const asset of [
     default: `/assets/${asset.split('?')[0]}`,
   }));
 }
-const { TailAssistHostSharer } = await import('./webrtc');
+const { TailConnectHostSharer } = await import('./webrtc');
 globalThis.AudioWorkletNode = audioNode;
 
 type Encoding = { maxFramerate?: number; maxBitrate?: number };
@@ -64,7 +64,7 @@ const high = {
 
 describe('screen sharer rungs', () => {
   test('a rung that arrives while the previous one is applied is not lost', async () => {
-    const sharer = new TailAssistHostSharer({
+    const sharer = new TailConnectHostSharer({
       roomId: 'room',
       token: 'token',
       onStateChange: () => {},

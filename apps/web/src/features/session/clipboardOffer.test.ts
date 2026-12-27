@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { TransferRecord } from '@tailassist/protocol';
+import type { TransferRecord } from '@tailconnect/protocol';
 import {
   CLIPBOARD_OFFER_BATCH_MS,
   CLIPBOARD_OFFER_TTL_MS,

@@ -105,7 +105,7 @@ func TestConsoleRejectsMismatchedAndVanishedSessions(t *testing.T) {
 }
 
 func TestConsoleLive(t *testing.T) {
-	if os.Getenv("TAILASSIST_TEST_LIVE_CONSOLE") != "1" {
+	if os.Getenv("TAILCONNECT_TEST_LIVE_CONSOLE") != "1" {
 		t.Skip("requires a local graphical console")
 	}
 	t.Setenv("XDG_SESSION_ID", "invalid")

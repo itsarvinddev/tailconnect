@@ -80,11 +80,11 @@ func NewPlatformCapturer() Capturer {
 func (c *DarwinCapturer) BackendName() string { return "darwin-screencapturekit-videotoolbox" }
 
 func darwinCaptureSockPath() string {
-	if p := strings.TrimSpace(os.Getenv("TAILASSIST_DARWIN_CAPTURE_SOCK")); p != "" {
+	if p := strings.TrimSpace(os.Getenv("TAILCONNECT_DARWIN_CAPTURE_SOCK")); p != "" {
 		return p
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		cand := filepath.Join(home, "Library", "Caches", "TailAssist", "capture.sock")
+		cand := filepath.Join(home, "Library", "Caches", "TailConnect", "capture.sock")
 		if _, statErr := os.Stat(cand); statErr == nil {
 			return cand
 		}

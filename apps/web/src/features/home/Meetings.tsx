@@ -1,4 +1,4 @@
-import type { Room } from '@tailassist/protocol';
+import type { Room } from '@tailconnect/protocol';
 import { QrCode, SlidersHorizontal, Users, Video } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { CopyButton } from '../../components/home/CopyButton';

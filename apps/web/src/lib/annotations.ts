@@ -1,4 +1,4 @@
-import type { AnnotationEvent } from '@tailassist/protocol';
+import type { AnnotationEvent } from '@tailconnect/protocol';
 
 export type AnnotationTool = 'off' | 'laser' | 'pen';
 

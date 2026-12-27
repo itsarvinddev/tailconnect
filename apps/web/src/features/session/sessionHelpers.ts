@@ -6,7 +6,7 @@ import type {
   SignalEnvelope,
   TailnetStatusResponse,
   TransferRecord,
-} from '@tailassist/protocol';
+} from '@tailconnect/protocol';
 import type { DroppedFile } from '../../lib/dropEntries';
 import { isPreviewImage } from '../../lib/transferPreview';
 import type { WebRTCSessionSnapshot } from '../../lib/webrtc';

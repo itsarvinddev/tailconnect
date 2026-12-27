@@ -1,9 +1,9 @@
-import type { AnnotationEvent, RemoteCursorEvent } from '@tailassist/protocol';
+import type { AnnotationEvent, RemoteCursorEvent } from '@tailconnect/protocol';
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import type { LiveRemoteCursor } from '../../../components/session/AnnotationCanvas';
 import { ANNOTATION_PALETTE, AnnotationStore, type AnnotationTool } from '../../../lib/annotations';
 import { api } from '../../../lib/api';
-import type { TailAssistWebRTC } from '../../../lib/webrtc';
+import type { TailConnectWebRTC } from '../../../lib/webrtc';
 
 export interface UseAnnotationsOptions {
   isHost: boolean;
@@ -11,8 +11,8 @@ export interface UseAnnotationsOptions {
   myActorId: string;
   viewerParticipantId: string;
   viewerDisplayName?: string;
-  hostMeetRef: RefObject<TailAssistWebRTC | null>;
-  rtcRef: RefObject<TailAssistWebRTC | null>;
+  hostMeetRef: RefObject<TailConnectWebRTC | null>;
+  rtcRef: RefObject<TailConnectWebRTC | null>;
   isPeerSharingLocalRef: RefObject<boolean>;
 }
 

@@ -28,7 +28,7 @@ if [ "$SIGN_WINDOWS" = 1 ]; then
   done
 fi
 
-if [ ! -f "apps/desktop/build/icons/tailassist.ico" ]; then
+if [ ! -f "apps/desktop/build/icons/tailconnect.ico" ]; then
   node scripts/gen-desktop-icons.mjs
 fi
 
@@ -57,9 +57,9 @@ fi
 cp apps/desktop/build/windows/Install-RemoteUnlock.ps1 "$STAGE/Install-RemoteUnlock.ps1"
 cp apps/desktop/build/windows/Install-VirtualDisplay.ps1 "$STAGE/Install-VirtualDisplay.ps1"
 
-cp apps/desktop/build/windows/tailassist.manifest "$STAGE/tailassist-desktop.exe.manifest"
-cp apps/desktop/build/icons/tailassist.ico "$STAGE/tailassist.ico"
-cp apps/desktop/build/windows/Install-TailAssist.ps1 "$STAGE/Install-TailAssist.ps1"
+cp apps/desktop/build/windows/tailconnect.manifest "$STAGE/tailassist-desktop.exe.manifest"
+cp apps/desktop/build/icons/tailconnect.ico "$STAGE/tailassist.ico"
+cp apps/desktop/build/windows/Install-TailConnect.ps1 "$STAGE/Install-TailAssist.ps1"
 cp LICENSE README.md "$STAGE/"
 if [ -f "$STAGE/tailassist-win-capture.exe" ]; then
   printf '\n## Third-party notices\n\n```text\n%s\n```\n' "$(cat LICENSES/libopus-BSD-3-Clause.txt)" >> "$STAGE/README.md"

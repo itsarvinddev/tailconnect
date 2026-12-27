@@ -1,4 +1,4 @@
-import type { Room } from '@tailassist/protocol';
+import type { Room } from '@tailconnect/protocol';
 import {
   Activity,
   ArrowLeft,

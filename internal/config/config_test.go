@@ -28,9 +28,9 @@ func TestDefaultValid(t *testing.T) {
 
 func TestTelemetryEnvDefaultsAndOptOut(t *testing.T) {
 	t.Run("tailnet enables worker telemetry by default", func(t *testing.T) {
-		t.Setenv("TAILASSIST_MODE", "tailnet")
+		t.Setenv("TAILCONNECT_MODE", "tailnet")
 		t.Setenv("DO_NOT_TRACK", "")
-		t.Setenv("TAILASSIST_NO_TELEMETRY", "")
+		t.Setenv("TAILCONNECT_NO_TELEMETRY", "")
 
 		cfg, err := LoadFromEnv()
 		if err != nil {
@@ -44,9 +44,9 @@ func TestTelemetryEnvDefaultsAndOptOut(t *testing.T) {
 		}
 	})
 
-	t.Run("DO_NOT_TRACK overrides TAILASSIST_TELEMETRY=true", func(t *testing.T) {
-		t.Setenv("TAILASSIST_MODE", "tailnet")
-		t.Setenv("TAILASSIST_TELEMETRY", "true")
+	t.Run("DO_NOT_TRACK overrides TAILCONNECT_TELEMETRY=true", func(t *testing.T) {
+		t.Setenv("TAILCONNECT_MODE", "tailnet")
+		t.Setenv("TAILCONNECT_TELEMETRY", "true")
 		t.Setenv("DO_NOT_TRACK", "1")
 
 		cfg, err := LoadFromEnv()
@@ -58,25 +58,25 @@ func TestTelemetryEnvDefaultsAndOptOut(t *testing.T) {
 		}
 	})
 
-	t.Run("TAILASSIST_NO_TELEMETRY overrides enabled", func(t *testing.T) {
-		t.Setenv("TAILASSIST_MODE", "tailnet")
-		t.Setenv("TAILASSIST_NO_TELEMETRY", "1")
+	t.Run("TAILCONNECT_NO_TELEMETRY overrides enabled", func(t *testing.T) {
+		t.Setenv("TAILCONNECT_MODE", "tailnet")
+		t.Setenv("TAILCONNECT_NO_TELEMETRY", "1")
 
 		cfg, err := LoadFromEnv()
 		if err != nil {
 			t.Fatalf("LoadFromEnv() error: %v", err)
 		}
 		if cfg.TelemetryEnabled {
-			t.Fatal("expected TAILASSIST_NO_TELEMETRY=1 to force TelemetryEnabled=false")
+			t.Fatal("expected TAILCONNECT_NO_TELEMETRY=1 to force TelemetryEnabled=false")
 		}
 	})
 
 	t.Run("dev-local can opt in with custom worker endpoint", func(t *testing.T) {
-		t.Setenv("TAILASSIST_MODE", "dev-local")
-		t.Setenv("TAILASSIST_TELEMETRY", "true")
-		t.Setenv("TAILASSIST_TELEMETRY_ENDPOINT", "http://127.0.0.1:8787/v1/event")
+		t.Setenv("TAILCONNECT_MODE", "dev-local")
+		t.Setenv("TAILCONNECT_TELEMETRY", "true")
+		t.Setenv("TAILCONNECT_TELEMETRY_ENDPOINT", "http://127.0.0.1:8787/v1/event")
 		t.Setenv("DO_NOT_TRACK", "")
-		t.Setenv("TAILASSIST_NO_TELEMETRY", "")
+		t.Setenv("TAILCONNECT_NO_TELEMETRY", "")
 
 		cfg, err := LoadFromEnv()
 		if err != nil {
@@ -89,15 +89,15 @@ func TestTelemetryEnvDefaultsAndOptOut(t *testing.T) {
 }
 
 func TestLoadFromEnvOverrides(t *testing.T) {
-	t.Setenv("TAILASSIST_MODE", "tailnet")
-	t.Setenv("TAILASSIST_ADDR", "127.0.0.1:9443")
-	t.Setenv("TAILASSIST_DATA_DIR", "/tmp/tailassist-test")
-	t.Setenv("TAILASSIST_HOSTNAME", "workstation")
-	t.Setenv("TAILASSIST_ENABLE_FUNNEL", "true")
-	t.Setenv("TAILASSIST_LOOPBACK_PROXY", "false")
-	t.Setenv("TAILASSIST_ROOM_TTL", "45m")
-	t.Setenv("TAILASSIST_MAX_CLIPBOARD_BYTES", "1048576")
-	t.Setenv("TAILASSIST_LOG_LEVEL", "debug")
+	t.Setenv("TAILCONNECT_MODE", "tailnet")
+	t.Setenv("TAILCONNECT_ADDR", "127.0.0.1:9443")
+	t.Setenv("TAILCONNECT_DATA_DIR", "/tmp/tailassist-test")
+	t.Setenv("TAILCONNECT_HOSTNAME", "workstation")
+	t.Setenv("TAILCONNECT_ENABLE_FUNNEL", "true")
+	t.Setenv("TAILCONNECT_LOOPBACK_PROXY", "false")
+	t.Setenv("TAILCONNECT_ROOM_TTL", "45m")
+	t.Setenv("TAILCONNECT_MAX_CLIPBOARD_BYTES", "1048576")
+	t.Setenv("TAILCONNECT_LOG_LEVEL", "debug")
 
 	cfg, err := LoadFromEnv()
 	if err != nil {
@@ -131,13 +131,13 @@ func TestLoadFromEnvOverrides(t *testing.T) {
 }
 
 func TestLoadFromEnvInvalidValues(t *testing.T) {
-	t.Setenv("TAILASSIST_MODE", "invalid-mode")
+	t.Setenv("TAILCONNECT_MODE", "invalid-mode")
 	if _, err := LoadFromEnv(); err == nil {
 		t.Fatal("expected error for invalid mode, got nil")
 	}
 
-	t.Setenv("TAILASSIST_MODE", "dev-local")
-	t.Setenv("TAILASSIST_ENABLE_FUNNEL", "not-a-bool")
+	t.Setenv("TAILCONNECT_MODE", "dev-local")
+	t.Setenv("TAILCONNECT_ENABLE_FUNNEL", "not-a-bool")
 	if _, err := LoadFromEnv(); err == nil {
 		t.Fatal("expected error for invalid bool, got nil")
 	}
@@ -159,7 +159,7 @@ func TestICEDefaultsAndOverrides(t *testing.T) {
 			t.Fatal("expected ForceRelay=false by default")
 		}
 
-		unsetEnv(t, "TAILASSIST_STUN_URLS")
+		unsetEnv(t, "TAILCONNECT_STUN_URLS")
 		fromEnv, err := LoadFromEnv()
 		if err != nil {
 			t.Fatalf("LoadFromEnv() error: %v", err)
@@ -170,7 +170,7 @@ func TestICEDefaultsAndOverrides(t *testing.T) {
 	})
 
 	t.Run("explicitly empty STUN list disables STUN", func(t *testing.T) {
-		t.Setenv("TAILASSIST_STUN_URLS", "")
+		t.Setenv("TAILCONNECT_STUN_URLS", "")
 
 		cfg := Default()
 		if err := applyICEEnvForTest(&cfg); err != nil {
@@ -182,11 +182,11 @@ func TestICEDefaultsAndOverrides(t *testing.T) {
 	})
 
 	t.Run("custom STUN and TURN are parsed", func(t *testing.T) {
-		t.Setenv("TAILASSIST_STUN_URLS", "stun:one.example:3478, stun:two.example:3478")
-		t.Setenv("TAILASSIST_TURN_URLS", "turn:relay.example:3478?transport=udp,turns:relay.example:5349")
-		t.Setenv("TAILASSIST_TURN_USERNAME", "tailassist")
-		t.Setenv("TAILASSIST_TURN_CREDENTIAL", "s3cret")
-		t.Setenv("TAILASSIST_FORCE_RELAY", "true")
+		t.Setenv("TAILCONNECT_STUN_URLS", "stun:one.example:3478, stun:two.example:3478")
+		t.Setenv("TAILCONNECT_TURN_URLS", "turn:relay.example:3478?transport=udp,turns:relay.example:5349")
+		t.Setenv("TAILCONNECT_TURN_USERNAME", "tailassist")
+		t.Setenv("TAILCONNECT_TURN_CREDENTIAL", "s3cret")
+		t.Setenv("TAILCONNECT_FORCE_RELAY", "true")
 
 		cfg, err := LoadFromEnv()
 		if err != nil {
@@ -222,7 +222,7 @@ func TestICEDefaultsAndOverrides(t *testing.T) {
 }
 
 func applyICEEnvForTest(cfg *Config) error {
-	t := os.Getenv("TAILASSIST_STUN_URLS")
+	t := os.Getenv("TAILCONNECT_STUN_URLS")
 	cfg.STUNURLs = splitList(t)
 	return cfg.Validate()
 }
@@ -244,11 +244,11 @@ func unsetEnv(t *testing.T, key string) {
 
 func TestStagingEnvironment(t *testing.T) {
 	values := map[string]string{
-		"TAILASSIST_STAGING_MAX_BYTES":        "8388608",
-		"TAILASSIST_STAGING_MAX_TRANSFERS":    "50",
-		"TAILASSIST_STAGING_IDLE_TTL":         "20m",
-		"TAILASSIST_STAGING_COMPLETED_TTL":    "2h",
-		"TAILASSIST_STAGING_CLEANUP_INTERVAL": "30s",
+		"TAILCONNECT_STAGING_MAX_BYTES":        "8388608",
+		"TAILCONNECT_STAGING_MAX_TRANSFERS":    "50",
+		"TAILCONNECT_STAGING_IDLE_TTL":         "20m",
+		"TAILCONNECT_STAGING_COMPLETED_TTL":    "2h",
+		"TAILCONNECT_STAGING_CLEANUP_INTERVAL": "30s",
 	}
 	for k, v := range values {
 		t.Setenv(k, v)

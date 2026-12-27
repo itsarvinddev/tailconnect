@@ -36,7 +36,7 @@ test('Pointer T has the same app name on desktop, web and the public site', () =
     /<key>CFBundleDisplayName<\/key>\s*<string>TailConnect<\/string>/,
   );
   assert.match(
-    asset('desktop/build/windows/tailassist.manifest').toString(),
+    asset('desktop/build/windows/tailconnect.manifest').toString(),
     /<description>TailConnect\b/,
   );
 });
@@ -45,8 +45,8 @@ test('desktop, web and site ship the canonical Pointer T vectors', () => {
   const icon = renderSvg();
   const favicon = renderSvg({ compact: true });
   assert.notEqual(favicon, icon);
-  assert.equal(asset(`${desktop}/tailassist.svg`).toString(), icon);
-  assert.equal(asset(`${desktop}/tailassist-mark.svg`).toString(), renderSvg({ logo: true }));
+  assert.equal(asset(`${desktop}/tailconnect.svg`).toString(), icon);
+  assert.equal(asset(`${desktop}/tailconnect-mark.svg`).toString(), renderSvg({ logo: true }));
   for (const app of ['web', 'site']) {
     assert.equal(asset(`${app}/public/icon.svg`).toString(), icon);
     assert.equal(asset(`${app}/public/favicon.svg`).toString(), favicon);
@@ -54,10 +54,10 @@ test('desktop, web and site ship the canonical Pointer T vectors', () => {
 });
 
 test('standalone PNGs match the current artwork, appearance and dimensions', () => {
-  for (const size of [256, 512]) assertPng(asset(`${desktop}/tailassist-${size}.png`), size);
-  assertPng(asset(`${desktop}/tailassist-mark-1024.png`), 1024, { logo: true });
+  for (const size of [256, 512]) assertPng(asset(`${desktop}/tailconnect-${size}.png`), size);
+  assertPng(asset(`${desktop}/tailconnect-mark-1024.png`), 1024, { logo: true });
   for (const appearance of ['standard', 'light', 'dark', 'tinted']) {
-    assertPng(asset(`${desktop}/tailassist-${appearance}-1024.png`), 1024, {
+    assertPng(asset(`${desktop}/tailconnect-${appearance}-1024.png`), 1024, {
       appearance,
       fullBleed: true,
     });
@@ -71,7 +71,7 @@ test('standalone PNGs match the current artwork, appearance and dimensions', () 
 });
 
 test('Windows ICO directory entries point to matching PNG frames', () => {
-  const ico = asset(`${desktop}/tailassist.ico`);
+  const ico = asset(`${desktop}/tailconnect.ico`);
   assert.equal(ico.readUInt16LE(2), 1);
   const sizes = [];
   for (let i = 0; i < ico.readUInt16LE(4); i++) {
@@ -91,7 +91,7 @@ test('Windows ICO directory entries point to matching PNG frames', () => {
 });
 
 test('macOS ICNS contains every PNG representation at its declared size', () => {
-  const icns = asset(`${desktop}/tailassist.icns`);
+  const icns = asset(`${desktop}/tailconnect.icns`);
   assert.equal(icns.toString('ascii', 0, 4), 'icns');
   assert.equal(icns.readUInt32BE(4), icns.length);
   const sizes = { icp4: 16, icp5: 32, ic07: 128, ic08: 256, ic09: 512, ic10: 1024 };

@@ -61,9 +61,9 @@ func (s *Server) refreshWakePeers(ctx context.Context) {
 				return
 			}
 			probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			probe := s.probePeerTailAssistHealth(probeCtx, p)
+			probe := s.probePeerTailConnectHealth(probeCtx, p)
 			cancel()
-			if !probe.isTailAssist {
+			if !probe.isTailConnect {
 				return
 			}
 			primary := primaryLAN(probe.lan)

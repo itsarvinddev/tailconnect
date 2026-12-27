@@ -380,3 +380,45 @@ func TestStageCleanupRetriesMissingPinAndPreservesForeignMarker(t *testing.T) {
 		t.Fatalf("foreign marker removed: %q, %v", got, err)
 	}
 }
+
+func TestStageStoreAdoptsAStagingAreaFromBeforeTheRename(t *testing.T) {
+	base := t.TempDir()
+	legacy := filepath.Join(base, legacyStagingArea)
+	if err := os.Mkdir(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, legacyStagingLock), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewManager(base, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if info, err := os.Lstat(filepath.Join(base, stagingArea)); err != nil || !info.IsDir() {
+		t.Fatalf("staging area after adoption: %v", err)
+	}
+	for _, gone := range []string{legacyStagingArea, legacyStagingLock} {
+		if _, err := os.Lstat(filepath.Join(base, gone)); !os.IsNotExist(err) {
+			t.Fatalf("%s is still there: %v", gone, err)
+		}
+	}
+}
+
+func TestStageStoreIgnoresALegacyStagingAreaThatIsALink(t *testing.T) {
+	base, other := t.TempDir(), t.TempDir()
+	if err := os.Symlink(other, filepath.Join(base, legacyStagingArea)); err != nil {
+		t.Skip("symlinks are not available")
+	}
+	m, err := NewManager(base, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if info, err := os.Lstat(filepath.Join(base, stagingArea)); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("staging area must be a new real folder: %v", err)
+	}
+	if info, err := os.Lstat(filepath.Join(base, legacyStagingArea)); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the linked legacy area was touched: %v", err)
+	}
+}

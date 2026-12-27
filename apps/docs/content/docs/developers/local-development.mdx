@@ -62,7 +62,7 @@ TAILCONNECT_DATA_DIR="$(mktemp -d)" make dev-agent ADDR=127.0.0.1:17443
 ```
 
 ```bash
-TAILASSIST_DEV_API=http://127.0.0.1:17443 make dev-web
+TAILCONNECT_DEV_API=http://127.0.0.1:17443 make dev-web
 ```
 
 If a change appears to affect the wrong host, compare `/api/health` through Vite and through the selected backend port. Restart Vite after changing its proxy target.
@@ -73,17 +73,17 @@ Stop the development agent before reusing its port. Build the web assets first a
 
 ```bash
 make build
-./bin/tailassist-agent version
+./bin/tailconnect-agent version
 ```
 
 ```text title="Output"
 Version:  0.1.0-dev
 ```
 
-The default source build uses a development version. Packaging sets the distribution version. Source builds and the self-updating downloads keep the `tailassist-` filenames for one more release; the Linux packages already install the programs as `tailconnect-*`.
+The default source build uses a development version. Packaging sets the distribution version. Source builds and the Linux packages name the programs `tailconnect-*`. The self-updating Windows, macOS and portable Linux downloads keep the `tailassist-` filenames for one more release.
 
 ```bash
-TAILCONNECT_DATA_DIR="$(mktemp -d)" ./bin/tailassist-agent --dev-local
+TAILCONNECT_DATA_DIR="$(mktemp -d)" ./bin/tailconnect-agent --dev-local
 ```
 
 Visit `http://127.0.0.1:7443`. The same health check on port 7443 now reports `embedded_ui: true`. Rebuild the binary to include later UI changes.

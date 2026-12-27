@@ -17,7 +17,7 @@ func newPlatformBridge() bridge {
 	if err != nil {
 		return &darwinBridge{process: &processBridge{path: ""}}
 	}
-	return &darwinBridge{process: &processBridge{path: appname.InstalledPath(filepath.Dir(exe), "tailassist-unlock-client")}}
+	return &darwinBridge{process: &processBridge{path: appname.InstalledPath(filepath.Dir(exe), "tailconnect-unlock-client")}}
 }
 
 // macOS SMAppService daemon registration and System Settings routing require running inside the signed GUI bundle process.

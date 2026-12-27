@@ -16,7 +16,7 @@ import (
 )
 
 func TestWaylandReadinessNeedsGStreamer(t *testing.T) {
-	if os.Getenv("TAILASSIST_TEST_WAYLAND_NO_GST") == "1" {
+	if os.Getenv("TAILCONNECT_TEST_WAYLAND_NO_GST") == "1" {
 		c := NewPlatformCapturer()
 		caps := c.Capabilities(t.Context())
 		if caps.CaptureReady || caps.HEVCSupported || !strings.Contains(caps.PermissionsHint, "PipeWire source") {
@@ -33,7 +33,7 @@ func TestWaylandReadinessNeedsGStreamer(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWaylandReadinessNeedsGStreamer$")
-	cmd.Env = append(os.Environ(), "PATH="+dir, "WAYLAND_DISPLAY=wayland-0", "TAILASSIST_TEST_WAYLAND_NO_GST=1")
+	cmd.Env = append(os.Environ(), "PATH="+dir, "WAYLAND_DISPLAY=wayland-0", "TAILCONNECT_TEST_WAYLAND_NO_GST=1")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("readiness check: %v\n%s", err, out)
 	}
@@ -100,7 +100,7 @@ func TestWaylandPortalPathAndVariantParsers(t *testing.T) {
 	}
 
 	tokPath := filepath.Join(t.TempDir(), "wayland_screencast_token")
-	t.Setenv("TAILASSIST_WAYLAND_TOKEN_PATH", tokPath)
+	t.Setenv("TAILCONNECT_WAYLAND_TOKEN_PATH", tokPath)
 	if got := loadWaylandRestoreToken(); got != "" {
 		t.Fatalf("expected empty initial token, got %q", got)
 	}
@@ -616,8 +616,8 @@ func TestBuildWaylandGstArgsAndIVFPipelineSmoke(t *testing.T) {
 }
 
 func TestMutterScreenCastLiveSmoke(t *testing.T) {
-	if os.Getenv("TAILASSIST_TEST_MUTTER_LIVE") != "1" {
-		t.Skip("set TAILASSIST_TEST_MUTTER_LIVE=1 to run live GNOME Mutter ScreenCast test")
+	if os.Getenv("TAILCONNECT_TEST_MUTTER_LIVE") != "1" {
+		t.Skip("set TAILCONNECT_TEST_MUTTER_LIVE=1 to run live GNOME Mutter ScreenCast test")
 	}
 	c := NewPlatformCapturer()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

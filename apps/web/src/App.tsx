@@ -6,7 +6,7 @@ import type {
   SignalEnvelope,
   TailnetPeer,
   TailnetStatusResponse,
-} from '@tailassist/protocol';
+} from '@tailconnect/protocol';
 import { UserCheck, UserX } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { Page } from './components/shell/AppShell';
@@ -88,7 +88,7 @@ function ViewLoadingFallback() {
 
 type ViewKey = Page | 'session';
 
-const SAVED_TAILCAT_STORAGE_KEY = 'tailassist.saved_tailcat_hosts';
+const SAVED_TAILCAT_STORAGE_KEY = 'tailconnect.saved_tailcat_hosts';
 const LAUNCH_INFLIGHT_TIMEOUT_MS = 60_000;
 const WINDOW_CLOSE_FALLBACK_MS = 300;
 
@@ -130,7 +130,7 @@ function localNameFromStatus(
     return login;
   }
   const host = status.hostname?.trim() || healthHostname?.trim() || '';
-  if (host && host.toLowerCase() !== 'tailassist') return host;
+  if (host && !['tailconnect', 'tailassist'].includes(host.toLowerCase())) return host;
   return translate('home.peer');
 }
 

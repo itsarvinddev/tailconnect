@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { ApprovalState } from '@tailassist/protocol';
+import type { ApprovalState } from '@tailconnect/protocol';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { t } from '../../lib/i18n';

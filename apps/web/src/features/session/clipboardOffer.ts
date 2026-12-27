@@ -1,4 +1,4 @@
-import type { TransferRecord } from '@tailassist/protocol';
+import type { TransferRecord } from '@tailconnect/protocol';
 
 export const CLIPBOARD_OFFER_TTL_MS = 12_000;
 export const CLIPBOARD_OFFER_BATCH_MS = 1_500;

@@ -182,7 +182,7 @@ describe('native focus bridge', () => {
     const win = {
       webkit: {
         messageHandlers: {
-          tailassistWindow: { postMessage: (m: unknown) => calls.push(['mac', m]) },
+          tailconnectWindow: { postMessage: (m: unknown) => calls.push(['mac', m]) },
         },
       },
       chrome: { webview: { postMessage: (m: unknown) => calls.push(['win', m]) } },
@@ -192,9 +192,9 @@ describe('native focus bridge', () => {
     yieldFocus(win);
     expect(calls).toEqual([
       ['mac', { action: 'focus' }],
-      ['win', { tailassistWindow: 'focus' }],
+      ['win', { tailconnectWindow: 'focus' }],
       'focus',
-      ['win', { tailassistWindow: 'yield' }],
+      ['win', { tailconnectWindow: 'yield' }],
     ]);
   });
 

@@ -1,4 +1,4 @@
-import type { TailnetPeer, TailnetStatusResponse } from '@tailassist/protocol';
+import type { TailnetPeer, TailnetStatusResponse } from '@tailconnect/protocol';
 
 export function isTailnetPeersPollable(status: TailnetStatusResponse | null): boolean {
   if (!status) return false;

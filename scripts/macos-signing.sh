@@ -49,7 +49,7 @@ macos_configure_signing() {
         echo "Signed macOS releases require macOS." >&2
         return 1
       fi
-      if [ "${TAILASSIST_MAC_ADHOC:-0}" != 0 ] || [ "${TAILASSIST_MAC_TEST_APP:-0}" != 0 ]; then
+      if [ "${TAILCONNECT_MAC_ADHOC:-0}" != 0 ] || [ "${TAILCONNECT_MAC_TEST_APP:-0}" != 0 ]; then
         echo "Release signing cannot use ad hoc or test builds." >&2
         return 1
       fi
@@ -68,7 +68,7 @@ macos_configure_signing() {
     *) echo "TAILCONNECT_REQUIRE_SIGNING must be 0 or 1." >&2; return 1 ;;
   esac
 
-  if [ -z "$MAC_SIGN_ID" ] && [ "${TAILASSIST_MAC_ADHOC:-0}" != 1 ] && [ "$(uname -s)" = Darwin ]; then
+  if [ -z "$MAC_SIGN_ID" ] && [ "${TAILCONNECT_MAC_ADHOC:-0}" != 1 ] && [ "$(uname -s)" = Darwin ]; then
     # macOS TCC preserves Accessibility and Screen Recording grants across rebuilds when signed with a stable local certificate.
     if security show-keychain-info "$HOME/Library/Keychains/login.keychain-db" >/dev/null 2>&1; then
       MAC_SIGN_ID="$(security find-identity -v -p codesigning | awk -F'"' '

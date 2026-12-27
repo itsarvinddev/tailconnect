@@ -1,4 +1,4 @@
-import { type CursorShapeName, normalizeCursorShape } from '@tailassist/protocol';
+import { type CursorShapeName, normalizeCursorShape } from '@tailconnect/protocol';
 
 export type TouchCursorDrawing =
   | 'arrow'

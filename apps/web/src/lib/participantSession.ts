@@ -1,6 +1,6 @@
 import { getApiBasePath } from './remoteTarget';
 
-const STORAGE_PREFIX = 'tailassist.participant.';
+const STORAGE_PREFIX = 'tailconnect.participant.';
 const ROOM_PATH_RE = /^\/api\/rooms\/([^/]+)\//;
 const credentials = new Map<string, string>();
 const canonical = (id: string) => (id.startsWith('p_share_') ? id.slice('p_share_'.length) : id);
@@ -25,7 +25,7 @@ function matchesRoomScope(storageKey: string, scope: string, room: string): bool
 
 function extractRoomParticipant(path: string): { room: string; participantId: string } | null {
   try {
-    const url = new URL(path, 'http://tailassist.invalid');
+    const url = new URL(path, 'http://tailconnect.invalid');
     const match = url.pathname.match(ROOM_PATH_RE);
     const id = url.searchParams.get('participant_id');
     if (!match || !id) return null;
@@ -115,7 +115,7 @@ export function participantSessionHeaders(
 export function withParticipantSession(path: string, scope = getApiBasePath()): string {
   const parsed = extractRoomParticipant(path);
   if (!parsed) return path;
-  const url = new URL(path, 'http://tailassist.invalid');
+  const url = new URL(path, 'http://tailconnect.invalid');
   const token = participantSession(parsed.room, parsed.participantId, scope);
   if (token) url.searchParams.set('session_token', token);
   return /^[a-z][a-z\d+.-]*:/i.test(path) ? url.href : url.pathname + url.search + url.hash;

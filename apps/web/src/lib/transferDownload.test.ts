@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import type { TransferRecord } from '@tailassist/protocol';
+import type { TransferRecord } from '@tailconnect/protocol';
 import { clearRoomParticipantSessions, rememberParticipantSession } from './participantSession';
 import { getApiBasePath, setApiBasePath } from './remoteTarget';
 import { downloadRoomTransfer } from './transferDownload';

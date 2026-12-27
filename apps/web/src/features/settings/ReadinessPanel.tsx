@@ -3,7 +3,7 @@ import type {
   ReadinessCheck,
   SystemReadinessResponse,
   TailnetStatusResponse,
-} from '@tailassist/protocol';
+} from '@tailconnect/protocol';
 import { ChevronDown, CircleAlert, CircleCheck, CircleMinus, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import { MacControlLimit } from '../../components/capture/MacControlLimit';

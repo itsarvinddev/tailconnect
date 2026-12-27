@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const REPO_ROOT = resolve(import.meta.dir ?? import.meta.dirname, '..');
-const AGENT_BIN = process.env.TAILASSIST_E2E_BIN || join(REPO_ROOT, 'bin', 'tailassist-agent');
+const AGENT_BIN = process.env.TAILCONNECT_E2E_BIN || join(REPO_ROOT, 'bin', 'tailconnect-agent');
 
 function findChromeBinary() {
   const candidates = [
@@ -677,15 +677,15 @@ async function verifyBrowserFileSave(cdp, baseURL, room, expectedHash, downloadP
 }
 
 async function testIsolatedHost() {
-  const port = process.env.TAILASSIST_E2E_EXISTING_PORT;
-  const version = process.env.TAILASSIST_E2E_EXPECT_VERSION;
-  const relay = process.env.TAILASSIST_E2E_REQUIRE_RELAY === '1';
-  const realCapture = process.env.TAILASSIST_E2E_REAL_CAPTURE === '1';
-  const timedEncoder = realCapture && process.env.TAILASSIST_E2E_UNTIMED_ENCODER !== '1';
+  const port = process.env.TAILCONNECT_E2E_EXISTING_PORT;
+  const version = process.env.TAILCONNECT_E2E_EXPECT_VERSION;
+  const relay = process.env.TAILCONNECT_E2E_REQUIRE_RELAY === '1';
+  const realCapture = process.env.TAILCONNECT_E2E_REAL_CAPTURE === '1';
+  const timedEncoder = realCapture && process.env.TAILCONNECT_E2E_UNTIMED_ENCODER !== '1';
   const codec = realCapture ? 'h264' : 'vp8';
   assert(
     /^[1-9][0-9]{0,4}$/.test(port) && Number(port) <= 65535 && version,
-    'expected TAILASSIST_E2E_EXISTING_PORT and TAILASSIST_E2E_EXPECT_VERSION',
+    'expected TAILCONNECT_E2E_EXISTING_PORT and TAILCONNECT_E2E_EXPECT_VERSION',
   );
   const base = `http://127.0.0.1:${port}`;
   const controller = new AbortController();
@@ -728,7 +728,7 @@ async function testIsolatedHost() {
     assert(initial.streaming === false, 'capture already active');
 
     result.stage = 'Chromium startup';
-    profile = mkdtempSync(join(tmpdir(), 'tailassist-viewer-'));
+    profile = mkdtempSync(join(tmpdir(), 'tailconnect-viewer-'));
     chrome = spawn(
       findChromeBinary(),
       [
@@ -833,7 +833,7 @@ async function testIsolatedHost() {
     result.lostAtPlayback = ready.lost;
 
     result.stage = 'authenticated transfer';
-    const key = `tailassist.participant.${JSON.stringify(['', room.id, viewer.id])}`;
+    const key = `tailconnect.participant.${JSON.stringify(['', room.id, viewer.id])}`;
     const session = await waitUntil(
       () => guest.evalJS(`sessionStorage.getItem(${JSON.stringify(key)})`),
       5000,
@@ -1003,9 +1003,9 @@ async function readVideoStats() {
 
 async function main() {
   if (
-    process.env.TAILASSIST_E2E_EXISTING_PORT !== undefined ||
-    process.env.TAILASSIST_E2E_EXPECT_VERSION !== undefined ||
-    process.env.TAILASSIST_E2E_REQUIRE_RELAY !== undefined
+    process.env.TAILCONNECT_E2E_EXISTING_PORT !== undefined ||
+    process.env.TAILCONNECT_E2E_EXPECT_VERSION !== undefined ||
+    process.env.TAILCONNECT_E2E_REQUIRE_RELAY !== undefined
   ) {
     return testIsolatedHost();
   }
@@ -1016,8 +1016,8 @@ async function main() {
   const chromeBin = findChromeBinary();
   const port = await reservePort();
   const baseURL = `http://127.0.0.1:${port}`;
-  const dataDir = mkdtempSync(join(tmpdir(), 'tailassist-e2e-data-'));
-  const chromeDir = mkdtempSync(join(tmpdir(), 'tailassist-e2e-chrome-'));
+  const dataDir = mkdtempSync(join(tmpdir(), 'tailconnect-e2e-data-'));
+  const chromeDir = mkdtempSync(join(tmpdir(), 'tailconnect-e2e-chrome-'));
 
   const agentLogs = [];
   const agent = spawn(
@@ -1026,8 +1026,8 @@ async function main() {
     {
       env: {
         ...process.env,
-        TAILASSIST_DATA_DIR: dataDir,
-        TAILASSIST_NO_UPDATE_CHECK: '1',
+        TAILCONNECT_DATA_DIR: dataDir,
+        TAILCONNECT_NO_UPDATE_CHECK: '1',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
@@ -1044,7 +1044,7 @@ async function main() {
     const health = await waitUntil(
       async () => {
         if (agent.exitCode !== null) {
-          throw new Error(`tailassist-agent exited (${agent.exitCode}):\n${agentLogs.join('')}`);
+          throw new Error(`tailconnect-agent exited (${agent.exitCode}):\n${agentLogs.join('')}`);
         }
         const res = await fetch(`${baseURL}/api/health`);
         if (!res.ok) return null;

@@ -1,4 +1,4 @@
-import type { TailnetPeer } from '@tailassist/protocol';
+import type { TailnetPeer } from '@tailconnect/protocol';
 import {
   ChevronRight,
   LayoutGrid,
@@ -151,7 +151,7 @@ function ComputerStatus({ peer }: { peer: TailnetPeer }) {
   );
 }
 
-const layoutKey = 'tailassist.computerView';
+const layoutKey = 'tailconnect.computerView';
 function initialGrid() {
   try {
     return localStorage.getItem(layoutKey) === 'grid';

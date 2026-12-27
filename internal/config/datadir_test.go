@@ -106,37 +106,91 @@ func TestDatabasePathUsesTheNewNameForAFreshProfile(t *testing.T) {
 	}
 }
 
-func TestHostnameStaysLegacyForAProfileThatAlreadyJoinedATailnet(t *testing.T) {
+func TestHostnameUsesTheNewNameEvenForAProfileThatAlreadyJoinedATailnet(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("TAILASSIST_DATA_DIR", dir)
-	t.Setenv("TAILASSIST_HOSTNAME", "")
+	t.Setenv("TAILCONNECT_DATA_DIR", dir)
 	t.Setenv("TAILCONNECT_HOSTNAME", "")
+	t.Setenv("TAILASSIST_HOSTNAME", "")
 
+	mkdir(t, filepath.Join(dir, "tsnet"))
+	writeFile(t, filepath.Join(dir, "tsnet", "tailscaled.state"), "{}")
 	cfg, err := LoadFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Hostname != "tailconnect" {
-		t.Fatalf("fresh profile hostname = %q, want tailconnect", cfg.Hostname)
+		t.Fatalf("joined profile hostname = %q, want tailconnect", cfg.Hostname)
 	}
 
-	mkdir(t, filepath.Join(dir, "tsnet"))
-	writeFile(t, filepath.Join(dir, "tsnet", "tailscaled.state"), "{}")
-	cfg, err = LoadFromEnv()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Hostname != "tailassist" {
-		t.Fatalf("joined profile hostname = %q, want tailassist", cfg.Hostname)
-	}
-
-	t.Setenv("TAILASSIST_HOSTNAME", "workstation")
+	t.Setenv("TAILCONNECT_HOSTNAME", "workstation")
 	cfg, err = LoadFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Hostname != "workstation" {
 		t.Fatalf("explicit hostname = %q, want workstation", cfg.Hostname)
+	}
+}
+
+func TestAdoptDataDirRenamesACleanlyClosedLegacyDatabase(t *testing.T) {
+	t.Setenv("TAILCONNECT_UPDATE_READY_PATH", "")
+	dir := t.TempDir()
+	t.Setenv("TAILCONNECT_DATA_DIR", dir)
+	writeFile(t, filepath.Join(dir, "tailassist.sqlite"), "db")
+	writeFile(t, filepath.Join(dir, "tailassist.sqlite-shm"), "index")
+	cfg := Config{DataDir: dir, Addr: unusedAddr(t)}
+	if err := cfg.AdoptDataDir(); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "tailconnect.sqlite")); err != nil || string(raw) != "db" {
+		t.Fatalf("database after the rename = %q, %v", raw, err)
+	}
+	for _, gone := range []string{"tailassist.sqlite", "tailassist.sqlite-shm"} {
+		if _, err := os.Stat(filepath.Join(dir, gone)); !os.IsNotExist(err) {
+			t.Fatalf("%s is still there: %v", gone, err)
+		}
+	}
+	if got, want := cfg.DatabasePath(), filepath.Join(dir, "tailconnect.sqlite"); got != want {
+		t.Fatalf("DatabasePath = %q, want %q", got, want)
+	}
+}
+
+func TestAdoptDataDirKeepsALegacyDatabaseWithUnsavedChanges(t *testing.T) {
+	t.Setenv("TAILCONNECT_UPDATE_READY_PATH", "")
+	for _, pending := range []string{"-wal", "-journal"} {
+		dir := t.TempDir()
+		t.Setenv("TAILCONNECT_DATA_DIR", dir)
+		writeFile(t, filepath.Join(dir, "tailassist.sqlite"), "db")
+		writeFile(t, filepath.Join(dir, "tailassist.sqlite"+pending), "changes")
+		cfg := Config{DataDir: dir, Addr: unusedAddr(t)}
+		if err := cfg.AdoptDataDir(); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := cfg.DatabasePath(), filepath.Join(dir, "tailassist.sqlite"); got != want {
+			t.Fatalf("with %s pending DatabasePath = %q, want %q", pending, got, want)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "tailassist.sqlite"+pending)); err != nil {
+			t.Fatalf("%s was removed: %v", pending, err)
+		}
+	}
+}
+
+func TestAdoptDataDirKeepsADatabaseThatAnotherCopyIsServing(t *testing.T) {
+	t.Setenv("TAILCONNECT_UPDATE_READY_PATH", "")
+	dir := t.TempDir()
+	t.Setenv("TAILCONNECT_DATA_DIR", dir)
+	writeFile(t, filepath.Join(dir, "tailassist.sqlite"), "db")
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	cfg := Config{DataDir: dir, Addr: listener.Addr().String()}
+	if err := cfg.AdoptDataDir(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tailassist.sqlite")); err != nil {
+		t.Fatalf("the database in use was renamed: %v", err)
 	}
 }
 
@@ -166,12 +220,12 @@ func writeFile(t *testing.T, path, body string) {
 }
 
 func TestAdoptDataDirWaitsUntilAnUpdateIsConfirmed(t *testing.T) {
-	t.Setenv("TAILASSIST_DATA_DIR", "")
-	t.Setenv("TAILASSIST_UPDATE_READY_PATH", "")
+	t.Setenv("TAILCONNECT_DATA_DIR", "")
+	t.Setenv("TAILCONNECT_UPDATE_READY_PATH", "")
 	if startedByUpdater() {
 		t.Fatal("a normal start was treated as an update start")
 	}
-	t.Setenv("TAILASSIST_UPDATE_READY_PATH", filepath.Join(t.TempDir(), "ready"))
+	t.Setenv("TAILCONNECT_UPDATE_READY_PATH", filepath.Join(t.TempDir(), "ready"))
 	if !startedByUpdater() {
 		t.Fatal("a start made by the updater was not recognised")
 	}

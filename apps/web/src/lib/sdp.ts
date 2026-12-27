@@ -1,4 +1,4 @@
-import type { PreferredVideoCodec } from '@tailassist/protocol';
+import type { PreferredVideoCodec } from '@tailconnect/protocol';
 
 const H264_LEVEL_5_2_HEX = '34';
 const H265_LEVEL_5_2 = 156;

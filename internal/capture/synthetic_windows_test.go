@@ -13,20 +13,20 @@ import (
 )
 
 func TestWindowsSyntheticCapture(t *testing.T) {
-	mode := os.Getenv("TAILASSIST_WIN_CAPTURE_SMOKE")
+	mode := os.Getenv("TAILCONNECT_WIN_CAPTURE_SMOKE")
 	arg := "--synthetic"
 	switch mode {
 	case "":
-		t.Skip("set TAILASSIST_WIN_CAPTURE_SMOKE=warp or hardware and TAILASSIST_WIN_CAPTURE_BIN")
+		t.Skip("set TAILCONNECT_WIN_CAPTURE_SMOKE=warp or hardware and TAILCONNECT_WIN_CAPTURE_BIN")
 	case "warp":
 	case "hardware":
 		arg = "--synthetic-gpu"
 	default:
-		t.Fatalf("invalid TAILASSIST_WIN_CAPTURE_SMOKE %q", mode)
+		t.Fatalf("invalid TAILCONNECT_WIN_CAPTURE_SMOKE %q", mode)
 	}
-	helper := os.Getenv("TAILASSIST_WIN_CAPTURE_BIN")
+	helper := os.Getenv("TAILCONNECT_WIN_CAPTURE_BIN")
 	if !filepath.IsAbs(helper) {
-		t.Fatal("set TAILASSIST_WIN_CAPTURE_BIN to the absolute helper path")
+		t.Fatal("set TAILCONNECT_WIN_CAPTURE_BIN to the absolute helper path")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()

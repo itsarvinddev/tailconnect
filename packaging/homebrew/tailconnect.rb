@@ -21,8 +21,12 @@ cask "tailconnect" do
   binary "#{appdir}/TailConnect.app/Contents/MacOS/tailassist-agent"
 
   zap trash: [
+    "~/Library/Application Support/tailconnect",
+    "~/Library/Application Support/tailassist",
     "~/Library/Application Support/TailAssist",
+    "~/Library/Caches/TailConnect",
     "~/Library/Caches/TailAssist",
+    "~/Library/Logs/TailConnect",
     "~/Library/Logs/TailAssist",
     "~/Library/Preferences/com.tailassist.app.plist",
     "~/Library/Preferences/dev.itsarvind.tailassist.plist",

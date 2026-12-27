@@ -1,4 +1,4 @@
-import type { Participant, TransferRecord } from '@tailassist/protocol';
+import type { Participant, TransferRecord } from '@tailconnect/protocol';
 import { ShieldAlert, X } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '../../../components/ui/Button';

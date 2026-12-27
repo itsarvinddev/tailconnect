@@ -68,12 +68,12 @@ func TestNormalizeWindowsSecureDisplayID(t *testing.T) {
 }
 
 func TestWindowsSecureSyntheticEncoder(t *testing.T) {
-	if os.Getenv("TAILASSIST_WIN_CAPTURE_SMOKE") == "" {
-		t.Skip("set TAILASSIST_WIN_CAPTURE_SMOKE=warp or hardware")
+	if os.Getenv("TAILCONNECT_WIN_CAPTURE_SMOKE") == "" {
+		t.Skip("set TAILCONNECT_WIN_CAPTURE_SMOKE=warp or hardware")
 	}
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		if os.Getenv("TAILASSIST_WIN_CAPTURE_SMOKE") == "hardware" {
+		if os.Getenv("TAILCONNECT_WIN_CAPTURE_SMOKE") == "hardware" {
 			t.Fatal("hardware smoke test requires FFmpeg on PATH")
 		}
 		t.Skip("no FFmpeg on PATH")

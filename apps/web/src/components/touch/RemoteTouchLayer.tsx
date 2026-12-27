@@ -1,4 +1,4 @@
-import type { InputEvent } from '@tailassist/protocol';
+import type { InputEvent } from '@tailconnect/protocol';
 import { Keyboard } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { browserKeyToHID } from '../../lib/hid';
@@ -29,8 +29,8 @@ export interface RemoteTouchLayerProps {
   cursorShape?: string | null;
 }
 
-const TOUCH_PREF_KEY = 'tailassist.touch';
-const MODE_PREF_KEY = 'tailassist.touchMode';
+const TOUCH_PREF_KEY = 'tailconnect.touch';
+const MODE_PREF_KEY = 'tailconnect.touchMode';
 const TEXT_CHUNK = 1024;
 
 function readPref(key: string): string | null {

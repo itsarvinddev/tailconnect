@@ -5,7 +5,7 @@ import Darwin
 import Foundation
 import WebKit
 
-final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
+final class TailConnectAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     private let runtime = NativeRuntimeConfiguration()
     private var dashboardURL: URL { runtime.dashboardURL }
     private var healthURL: URL { dashboardURL.appendingPathComponent("api/health") }
@@ -45,8 +45,8 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         if let bundleID = Bundle.main.bundleIdentifier {
             let env = ProcessInfo.processInfo.environment
             let isIsolatedInstance =
-                !(env["TAILASSIST_DATA_DIR"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                !(env["TAILASSIST_ADDR"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                !(env["TAILCONNECT_DATA_DIR"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                !(env["TAILCONNECT_ADDR"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let ownBundleURL = Bundle.main.bundleURL.standardizedFileURL
             let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
                 .filter { app in
@@ -56,10 +56,10 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
                     }
                     return true
                 }
-            let waitForSiblings = env["TAILASSIST_UPDATE_WAIT_SIBLINGS"] == "1"
+            let waitForSiblings = env["TAILCONNECT_UPDATE_WAIT_SIBLINGS"] == "1"
             let updateStart = waitForSiblings ||
-                (!(env["TAILASSIST_UPDATE_READY_PATH"] ?? "").isEmpty &&
-                    (env["TAILASSIST_UPDATE_READY_NONCE"] ?? "").count == 64)
+                (!(env["TAILCONNECT_UPDATE_READY_PATH"] ?? "").isEmpty &&
+                    (env["TAILCONNECT_UPDATE_READY_NONCE"] ?? "").count == 64)
             if updateStart && !others.isEmpty {
                 let deadline = Date().addingTimeInterval(25)
                 while others.contains(where: { !$0.isTerminated }) && Date() < deadline {
@@ -99,15 +99,15 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     }
 
     // macOS TCC makes directly exec'd updates inherit the exited updater as responsible process, breaking Screen Recording and Accessibility grants until relaunched via LaunchServices.
-    static let launchServicesMarker = "TAILASSIST_OPENED_BY_LAUNCH_SERVICES"
+    static let launchServicesMarker = "TAILCONNECT_OPENED_BY_LAUNCH_SERVICES"
     private var handoffTimer: Timer?
 
     private func scheduleLaunchServicesHandoffIfNeeded() {
         let env = ProcessInfo.processInfo.environment
         guard env[Self.launchServicesMarker] != "1", !runtime.isTestApp else { return }
-        let readyPath = env["TAILASSIST_UPDATE_READY_PATH"] ?? ""
-        let isUpdateStart = !readyPath.isEmpty && (env["TAILASSIST_UPDATE_READY_NONCE"] ?? "").count == 64
-        let isRollbackStart = env["TAILASSIST_UPDATE_WAIT_SIBLINGS"] == "1"
+        let readyPath = env["TAILCONNECT_UPDATE_READY_PATH"] ?? ""
+        let isUpdateStart = !readyPath.isEmpty && (env["TAILCONNECT_UPDATE_READY_NONCE"] ?? "").count == 64
+        let isRollbackStart = env["TAILCONNECT_UPDATE_WAIT_SIBLINGS"] == "1"
         guard isUpdateStart || isRollbackStart else { return }
         let transactionPath = URL(fileURLWithPath: readyPath).deletingLastPathComponent().path
         let deadline = Date().addingTimeInterval(120)
@@ -131,7 +131,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
         config.activates = NSApp.isActive
-        config.environment = ["TAILASSIST_UPDATE_WAIT_SIBLINGS": "1", Self.launchServicesMarker: "1"]
+        config.environment = ["TAILCONNECT_UPDATE_WAIT_SIBLINGS": "1", Self.launchServicesMarker: "1"]
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, error in
             if let error {
                 NSLog("TailConnect update relaunch through Launch Services failed: \(error.localizedDescription)")
@@ -239,9 +239,9 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         let escapedCodec = codec.replacingOccurrences(of: "'", with: "")
         let js: String
         if active {
-            js = "window.__tailassistSetNativeVideo && window.__tailassistSetNativeVideo({active:true,codec:'\(escapedCodec)',hdr:\(hdr ? "true" : "false"),chroma444:\(chroma444 ? "true" : "false"),transport:'udp-fec'});"
+            js = "window.__tailconnectSetNativeVideo && window.__tailconnectSetNativeVideo({active:true,codec:'\(escapedCodec)',hdr:\(hdr ? "true" : "false"),chroma444:\(chroma444 ? "true" : "false"),transport:'udp-fec'});"
         } else {
-            js = "window.__tailassistSetNativeVideo && window.__tailassistSetNativeVideo({active:false});"
+            js = "window.__tailconnectSetNativeVideo && window.__tailconnectSetNativeVideo({active:false});"
         }
         for (_, entry) in viewerWindows {
             entry.webView.setValue(!active, forKey: "drawsBackground")
@@ -302,7 +302,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(self, name: "remoteKeyboard")
-        config.userContentController.add(self, name: "tailassistWindow")
+        config.userContentController.add(self, name: "tailconnectWindow")
         return config
     }
 
@@ -358,7 +358,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        if message.name == "tailassistWindow" {
+        if message.name == "tailconnectWindow" {
             handleWindowRequest(message)
             return
         }
@@ -381,7 +381,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         guard let target = remoteKeyboardTarget, (notification.object as? NSWindow) === target.window else { return }
         if remoteKeyboardActive {
             lastMonitoredModifiers = []
-            target.evaluateJavaScript("window.__tailassistNativeBlur&&window.__tailassistNativeBlur()", completionHandler: nil)
+            target.evaluateJavaScript("window.__tailconnectNativeBlur&&window.__tailconnectNativeBlur()", completionHandler: nil)
         }
     }
 
@@ -424,7 +424,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             if flags.contains(.option) { mods.append("\"alt\"") }
             if flags.contains(.command) { mods.append("\"meta\"") }
             let modsJSON = "[" + mods.joined(separator: ",") + "]"
-            let js = "window.__tailassistNativeKey&&window.__tailassistNativeKey(\(hid),\(pressed ? "true" : "false"),\(modsJSON))"
+            let js = "window.__tailconnectNativeKey&&window.__tailconnectNativeKey(\(hid),\(pressed ? "true" : "false"),\(modsJSON))"
             target.evaluateJavaScript(js, completionHandler: nil)
             return nil
         }
@@ -449,7 +449,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             lastMonitoredModifiers = []
         }
         wv.configuration.userContentController.removeScriptMessageHandler(forName: "remoteKeyboard")
-        wv.configuration.userContentController.removeScriptMessageHandler(forName: "tailassistWindow")
+        wv.configuration.userContentController.removeScriptMessageHandler(forName: "tailconnectWindow")
         wv.stopLoading()
         wv.navigationDelegate = nil
         wv.uiDelegate = nil
@@ -467,7 +467,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         let view: WKWebView? = (window.contentView as? WKWebView) ?? viewerWindows[ObjectIdentifier(window)]?.webView
         guard let view, isLoopbackHost(view.url?.host) else { return }
         let full = window.styleMask.contains(.fullScreen)
-        view.evaluateJavaScript("window.dispatchEvent(new CustomEvent('tailassist-fullscreen',{detail:\(full)}))", completionHandler: nil)
+        view.evaluateJavaScript("window.dispatchEvent(new CustomEvent('tailconnect-fullscreen',{detail:\(full)}))", completionHandler: nil)
     }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
@@ -608,7 +608,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
         let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads")
-        let safeName = suggestedFilename.isEmpty ? "tailassist-file" : suggestedFilename
+        let safeName = suggestedFilename.isEmpty ? "tailconnect-file" : suggestedFilename
         var dest = downloadsDir.appendingPathComponent(safeName)
         var counter = 1
         while FileManager.default.fileExists(atPath: dest.path) {
@@ -628,7 +628,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         if let name = dest?.lastPathComponent,
            let encoded = try? JSONSerialization.data(withJSONObject: ["name": name, "path": dest?.path ?? ""]),
            let json = String(data: encoded, encoding: .utf8) {
-            let js = "window.dispatchEvent(new CustomEvent('tailassist:download-saved',{detail:\(json)}));"
+            let js = "window.dispatchEvent(new CustomEvent('tailconnect:download-saved',{detail:\(json)}));"
             webView?.evaluateJavaScript(js, completionHandler: nil)
         }
     }
@@ -642,7 +642,7 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         ]
         if let encoded = try? JSONSerialization.data(withJSONObject: payload),
            let json = String(data: encoded, encoding: .utf8) {
-            let js = "window.dispatchEvent(new CustomEvent('tailassist:download-failed',{detail:\(json)}));"
+            let js = "window.dispatchEvent(new CustomEvent('tailconnect:download-failed',{detail:\(json)}));"
             webView?.evaluateJavaScript(js, completionHandler: nil)
         }
     }
@@ -827,28 +827,28 @@ final class TailAssistAppDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             env["PATH"] = extraPath
         }
         if hidServer != nil, let sockPath = hidSocketPath {
-            env["TAILASSIST_DARWIN_HID_SOCK"] = sockPath
+            env["TAILCONNECT_DARWIN_HID_SOCK"] = sockPath
         } else {
-            env.removeValue(forKey: "TAILASSIST_DARWIN_HID_SOCK")
+            env.removeValue(forKey: "TAILCONNECT_DARWIN_HID_SOCK")
         }
         if captureServer != nil, let capPath = captureSocketPath {
-            env["TAILASSIST_DARWIN_CAPTURE_SOCK"] = capPath
+            env["TAILCONNECT_DARWIN_CAPTURE_SOCK"] = capPath
         } else {
-            env.removeValue(forKey: "TAILASSIST_DARWIN_CAPTURE_SOCK")
+            env.removeValue(forKey: "TAILCONNECT_DARWIN_CAPTURE_SOCK")
         }
         if overlayServer != nil, let ovPath = overlaySocketPath {
-            env["TAILASSIST_DARWIN_OVERLAY_SOCK"] = ovPath
-            env["TAILASSIST_NATIVE_UPDATE_NONCE"] = updateShutdownNonce
+            env["TAILCONNECT_DARWIN_OVERLAY_SOCK"] = ovPath
+            env["TAILCONNECT_NATIVE_UPDATE_NONCE"] = updateShutdownNonce
         } else {
-            env.removeValue(forKey: "TAILASSIST_DARWIN_OVERLAY_SOCK")
-            env.removeValue(forKey: "TAILASSIST_NATIVE_UPDATE_NONCE")
+            env.removeValue(forKey: "TAILCONNECT_DARWIN_OVERLAY_SOCK")
+            env.removeValue(forKey: "TAILCONNECT_NATIVE_UPDATE_NONCE")
         }
         if viewerServer != nil, let vPath = viewerSocketPath {
-            env["TAILASSIST_DARWIN_VIEWER_SOCK"] = vPath
+            env["TAILCONNECT_DARWIN_VIEWER_SOCK"] = vPath
         } else {
-            env.removeValue(forKey: "TAILASSIST_DARWIN_VIEWER_SOCK")
+            env.removeValue(forKey: "TAILCONNECT_DARWIN_VIEWER_SOCK")
         }
-        env.removeValue(forKey: "TAILASSIST_UPDATE_WAIT_SIBLINGS")
+        env.removeValue(forKey: "TAILCONNECT_UPDATE_WAIT_SIBLINGS")
         env.removeValue(forKey: Self.launchServicesMarker)
         proc.environment = env
 

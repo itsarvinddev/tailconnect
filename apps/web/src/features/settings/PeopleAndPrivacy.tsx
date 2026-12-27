@@ -1,4 +1,4 @@
-import type { AuditLogEntry, HealthResponse, PeerTrustEntry } from '@tailassist/protocol';
+import type { AuditLogEntry, HealthResponse, PeerTrustEntry } from '@tailconnect/protocol';
 import { Lock, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { ActionError } from '../../components/ui/ActionError';

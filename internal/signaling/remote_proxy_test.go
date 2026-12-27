@@ -38,8 +38,8 @@ func (n *fakeTailnetProxyNode) WhoIs(context.Context, string) (tailnet.WhoIsIden
 func (n *fakeTailnetProxyNode) Peers(context.Context) ([]tailnet.PeerInfo, error) {
 	return []tailnet.PeerInfo{
 		{
-			HostName:   "tailassist-1",
-			DNSName:    "tailassist-1.tailabc123.ts.net",
+			HostName:   "tailconnect-1",
+			DNSName:    "tailconnect-1.tailabc123.ts.net",
 			TailnetIPs: []string{"100.64.1.53"},
 			Online:     true,
 		},
@@ -50,7 +50,7 @@ func (n *fakeTailnetProxyNode) Status() tailnet.NodeStatus {
 		Mode:         "tailnet",
 		Ready:        true,
 		BackendState: "Running",
-		MagicDNSName: "tailassist-2.tailabc123.ts.net",
+		MagicDNSName: "tailconnect-2.tailabc123.ts.net",
 		TailnetIPs:   []string{"100.64.4.51"},
 	}
 }
@@ -114,7 +114,7 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 	defer func() { _ = srv.Close() }()
 
 	payload := `{"pin":"015581","display_name":"Arvind"}`
-	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/remote/https/tailassist-1.tailabc123.ts.net:443/api/rooms/rm_1/join", bytes.NewBufferString(payload))
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7443/api/remote/https/tailconnect-1.tailabc123.ts.net:443/api/rooms/rm_1/join", bytes.NewBufferString(payload))
 	req.RemoteAddr = "127.0.0.1:51234"
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "http://127.0.0.1:7443")
@@ -132,7 +132,7 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 		t.Fatalf("expected 1 tls dial + 1 http fallback dial, got tls=%d http=%d", node.tlsDials.Load(), node.httpDials.Load())
 	}
 
-	req2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7443/api/remote/https/tailassist-1.tailabc123.ts.net/api/health", nil)
+	req2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7443/api/remote/https/tailconnect-1.tailabc123.ts.net/api/health", nil)
 	req2.RemoteAddr = "127.0.0.1:51235"
 	req2 = ownerFixture(req2)
 	rec2 := httptest.NewRecorder()
@@ -144,7 +144,7 @@ func TestRemoteProxyFallsBackToWireGuardHTTPOnTLSEOF(t *testing.T) {
 		t.Fatalf("expected cached fallback to skip :443 dial, got tlsDials=%d", node.tlsDials.Load())
 	}
 
-	probeReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7443/api/remote/probe?target=https://tailassist-1.tailabc123.ts.net", nil)
+	probeReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7443/api/remote/probe?target=https://tailconnect-1.tailabc123.ts.net", nil)
 	probeReq.RemoteAddr = "127.0.0.1:51236"
 	probeReq = ownerFixture(probeReq)
 	probeRec := httptest.NewRecorder()
@@ -253,7 +253,7 @@ func TestShouldDialViaTsnetDistinguishesOwnTailnetSharedPeersAndCrossAccountFunn
 
 	ctx := t.Context()
 
-	if useTsnet, dialIP, _ := srv.shouldDialViaTsnet(ctx, "tailassist-1.tailabc123.ts.net", "tailassist-1.tailabc123.ts.net"); !useTsnet || dialIP != "100.64.1.53" {
+	if useTsnet, dialIP, _ := srv.shouldDialViaTsnet(ctx, "tailconnect-1.tailabc123.ts.net", "tailconnect-1.tailabc123.ts.net"); !useTsnet || dialIP != "100.64.1.53" {
 		t.Fatalf("expected known peer to dial via tsnet IP 100.64.1.53, got useTsnet=%v dialIP=%q", useTsnet, dialIP)
 	}
 
@@ -261,13 +261,13 @@ func TestShouldDialViaTsnetDistinguishesOwnTailnetSharedPeersAndCrossAccountFunn
 		t.Fatal("expected machine on own tailnet suffix to dial via tsnet")
 	}
 
-	if useTsnet, dialIP, _ := srv.shouldDialViaTsnet(ctx, "tailassist-1.tailabc123.ts.net:8443", "tailassist-1.tailabc123.ts.net"); !useTsnet || dialIP != "100.64.1.53" {
+	if useTsnet, dialIP, _ := srv.shouldDialViaTsnet(ctx, "tailconnect-1.tailabc123.ts.net:8443", "tailconnect-1.tailabc123.ts.net"); !useTsnet || dialIP != "100.64.1.53" {
 		t.Fatalf("expected own-tailnet :8443 peer to stay on direct tsnet IP 100.64.1.53, got useTsnet=%v dialIP=%q", useTsnet, dialIP)
 	}
 	if useTsnet, _, _ := srv.shouldDialViaTsnet(ctx, "friend.tail999abc.ts.net:8443", "friend.tail999abc.ts.net"); useTsnet {
 		t.Fatal("expected foreign :8443 Funnel target to bypass private tsnet and use public HTTPS")
 	}
-	if useTsnet, _, _ := srv.shouldDialViaTsnet(ctx, "tailassist-1.tailabc123.ts.net:10000", "tailassist-1.tailabc123.ts.net"); useTsnet {
+	if useTsnet, _, _ := srv.shouldDialViaTsnet(ctx, "tailconnect-1.tailabc123.ts.net:10000", "tailconnect-1.tailabc123.ts.net"); useTsnet {
 		t.Fatal("expected :10000 TURN target to bypass private tsnet HTTP proxy")
 	}
 	if useTsnet, _, _ := srv.shouldDialViaTsnet(ctx, "friend.tail999abc.ts.net:10000", "friend.tail999abc.ts.net"); useTsnet {
@@ -284,13 +284,13 @@ func TestShouldDialViaTsnetDistinguishesOwnTailnetSharedPeersAndCrossAccountFunn
 }
 
 func TestFormatRemoteDialErrorAndPublicIPFilter(t *testing.T) {
-	dnsNotFound := &net.DNSError{Err: "no such host", Name: "tailassist.taildef456.ts.net", IsNotFound: true}
-	msg := formatRemoteDialError("https", "tailassist.taildef456.ts.net", "tailassist.taildef456.ts.net", false, dnsNotFound)
+	dnsNotFound := &net.DNSError{Err: "no such host", Name: "tailconnect.taildef456.ts.net", IsNotFound: true}
+	msg := formatRemoteDialError("https", "tailconnect.taildef456.ts.net", "tailconnect.taildef456.ts.net", false, dnsNotFound)
 	if !bytes.Contains([]byte(msg), []byte("Public Guest Funnel")) {
 		t.Fatalf("expected actionable Funnel guidance for foreign ts.net NXDOMAIN, got %q", msg)
 	}
 
-	ownMsg := formatRemoteDialError("https", "tailassist-1.tailabc123.ts.net", "tailassist-1.tailabc123.ts.net", true, dnsNotFound)
+	ownMsg := formatRemoteDialError("https", "tailconnect-1.tailabc123.ts.net", "tailconnect-1.tailabc123.ts.net", true, dnsNotFound)
 	if bytes.Contains([]byte(ownMsg), []byte("different Tailscale account")) {
 		t.Fatalf("same-tailnet error should not claim foreign account, got %q", ownMsg)
 	}
@@ -315,12 +315,12 @@ func TestFormatRemoteDialErrorAndPublicIPFilter(t *testing.T) {
 
 	srv := NewServer(ServerConfig{})
 	defer func() { _ = srv.Close() }()
-	srv.setCachedFunnelIP("tailassist.taildef456.ts.net.", "176.58.90.46", 60e9)
-	if ip := srv.getCachedFunnelIP("tailassist.taildef456.ts.net"); ip != "176.58.90.46" {
+	srv.setCachedFunnelIP("tailconnect.taildef456.ts.net.", "176.58.90.46", 60e9)
+	if ip := srv.getCachedFunnelIP("tailconnect.taildef456.ts.net"); ip != "176.58.90.46" {
 		t.Fatalf("expected cached Funnel IP 176.58.90.46, got %q", ip)
 	}
-	srv.evictCachedFunnelIP("tailassist.taildef456.ts.net")
-	if ip := srv.getCachedFunnelIP("tailassist.taildef456.ts.net"); ip != "" {
+	srv.evictCachedFunnelIP("tailconnect.taildef456.ts.net")
+	if ip := srv.getCachedFunnelIP("tailconnect.taildef456.ts.net"); ip != "" {
 		t.Fatalf("expected evicted Funnel IP empty, got %q", ip)
 	}
 }

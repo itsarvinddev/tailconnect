@@ -10,7 +10,7 @@ for arg in "$@"; do
     esac
 done
 cd "$(dirname "$0")/.."
-work=$(mktemp -d /tmp/tailassist-wayland.XXXXXXXX)
+work=$(mktemp -d /tmp/tailconnect-wayland.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 mkdir -m 700 "$work/run"
 go test -race -c -o "$work/capture.test" ./internal/capture
@@ -32,8 +32,8 @@ EOF
 
 extras=(TEST_BACKEND="$backend" TEST_NO_PYTHON="$fallback")
 path=/usr/bin:/bin:/usr/libexec
-if [[ -n ${TAILASSIST_WAYLAND_SYSROOT:-} ]]; then
-    root=$(realpath -e "$TAILASSIST_WAYLAND_SYSROOT")
+if [[ -n ${TAILCONNECT_WAYLAND_SYSROOT:-} ]]; then
+    root=$(realpath -e "$TAILCONNECT_WAYLAND_SYSROOT")
     path="$root/usr/bin:$root/usr/libexec:$path"
     lib="$root/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)"
     extras+=(LD_LIBRARY_PATH="$lib" GI_TYPELIB_PATH="$lib/girepository-1.0")
@@ -92,13 +92,13 @@ if [[ "$TEST_BACKEND" == portal ]]; then
     gdbus wait --session --timeout 5 org.freedesktop.impl.portal.desktop.wlr
     gdbus wait --session --timeout 5 org.freedesktop.impl.portal.PermissionStore
     xdg-desktop-portal >portal.log 2>&1 & pids+=("$!")
-    export TAILASSIST_TEST_SCREENCAST_PID=$!
+    export TAILCONNECT_TEST_SCREENCAST_PID=$!
     gdbus wait --session --timeout 5 org.freedesktop.portal.Desktop
 else
-    args=(--wayland --no-x11 --headless --virtual-monitor 1280x720@60 --wayland-display wayland-tailassist)
+    args=(--wayland --no-x11 --headless --virtual-monitor 1280x720@60 --wayland-display wayland-tailconnect)
     if [[ -n ${TEST_MUTTER_PLUGIN:-} ]]; then args+=(--mutter-plugin "$TEST_MUTTER_PLUGIN"); fi
     mutter "${args[@]}" >mutter.log 2>&1 & pids+=("$!")
-    export TAILASSIST_TEST_SCREENCAST_PID=$! WAYLAND_DISPLAY=wayland-tailassist
+    export TAILCONNECT_TEST_SCREENCAST_PID=$! WAYLAND_DISPLAY=wayland-tailconnect
     wait_socket "$WAYLAND_DISPLAY"
 fi
 gst-launch-1.0 -q videotestsrc is-live=true pattern=ball ! \

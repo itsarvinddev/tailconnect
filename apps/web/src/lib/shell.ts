@@ -2,7 +2,7 @@ export type ShellKind = 'mac' | 'linux' | 'windows';
 
 export const SHELL_PARAM = 'shell';
 
-const STORAGE_KEY = 'tailassist.shell';
+const STORAGE_KEY = 'tailconnect.shell';
 const KINDS: readonly ShellKind[] = ['mac', 'linux', 'windows'];
 
 function asKind(value: string | null | undefined): ShellKind | null {

@@ -221,10 +221,10 @@ func TestDoNotTrackAndNoTelemetryEnvOptOut(t *testing.T) {
 			wantReason: "",
 		},
 		{
-			name:       "TAILASSIST_NO_TELEMETRY=1 locks off",
-			env:        map[string]string{"TAILASSIST_NO_TELEMETRY": "1"},
+			name:       "TAILCONNECT_NO_TELEMETRY=1 locks off",
+			env:        map[string]string{"TAILCONNECT_NO_TELEMETRY": "1"},
 			wantLocked: true,
-			wantReason: "TAILASSIST_NO_TELEMETRY",
+			wantReason: "TAILCONNECT_NO_TELEMETRY",
 		},
 	}
 

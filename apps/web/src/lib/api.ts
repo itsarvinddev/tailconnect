@@ -55,7 +55,7 @@ import type {
   WindowDropResponse,
   WindowProbeRequest,
   WindowProbeResponse,
-} from '@tailassist/protocol';
+} from '@tailconnect/protocol';
 import { apiErrorText } from './errorText';
 import type { ViewerJoinWire } from './joinWindow';
 import {

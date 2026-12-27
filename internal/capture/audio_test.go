@@ -75,7 +75,7 @@ func TestFFmpegAudioPageDuration(t *testing.T) {
 }
 
 func TestAudioPCMProducerCleanup(t *testing.T) {
-	if os.Getenv("TAILASSIST_AUDIO_PIPE_HELPER") == "1" {
+	if os.Getenv("TAILCONNECT_AUDIO_PIPE_HELPER") == "1" {
 		time.Sleep(20 * time.Second)
 		return
 	}
@@ -91,7 +91,7 @@ func TestAudioPCMProducerCleanup(t *testing.T) {
 						exe = t.TempDir() + "/missing"
 					}
 					producer = exec.CommandContext(ctx, exe, "-test.run=^TestAudioPCMProducerCleanup$")
-					producer.Env = append(os.Environ(), "TAILASSIST_AUDIO_PIPE_HELPER=1")
+					producer.Env = append(os.Environ(), "TAILCONNECT_AUDIO_PIPE_HELPER=1")
 					return producer
 				},
 			}

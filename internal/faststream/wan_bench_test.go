@@ -324,8 +324,8 @@ doneLabel:
 }
 
 func TestWANLossLatencyComparison(t *testing.T) {
-	if os.Getenv("TAILASSIST_WAN_BENCH") != "1" {
-		t.Skip("set TAILASSIST_WAN_BENCH=1 to run 30ms RTT WAN packet-loss comparison")
+	if os.Getenv("TAILCONNECT_WAN_BENCH") != "1" {
+		t.Skip("set TAILCONNECT_WAN_BENCH=1 to run 30ms RTT WAN packet-loss comparison")
 	}
 	const testFPS = 60
 	const testDurationSec = 2

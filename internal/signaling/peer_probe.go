@@ -26,7 +26,7 @@ type cachedPeerProbe struct {
 	confirmedAt      time.Time
 	failures         int
 	online           bool
-	isTailAssist     bool
+	isTailConnect     bool
 	machineName      string
 	canRemoteControl bool
 	lan              []protocol.LANInterface
@@ -133,7 +133,7 @@ func (s *Server) runPeerProbe(ctx context.Context, p tailnet.PeerInfo) {
 	if ok {
 		next.confirmedAt = now
 		next.failures = 0
-		next.isTailAssist = true
+		next.isTailConnect = true
 		if name := strings.TrimSpace(health.MachineName); name != "" {
 			next.machineName = name
 		}
@@ -142,7 +142,7 @@ func (s *Server) runPeerProbe(ctx context.Context, p tailnet.PeerInfo) {
 	} else {
 		next.failures = prev.failures + 1
 		if prev.confirmedAt.IsZero() || now.Sub(prev.confirmedAt) > peerProbeRemember {
-			next.isTailAssist = false
+			next.isTailConnect = false
 			next.canRemoteControl = false
 		}
 	}
@@ -184,13 +184,13 @@ func (s *Server) peerProbeSnapshot(p tailnet.PeerInfo) cachedPeerProbe {
 	s.peerProbeMu.Lock()
 	cached := s.peerProbeCache[p.ID]
 	s.peerProbeMu.Unlock()
-	if !cached.isTailAssist && isLikelyTailAssistHostname(p.HostName, p.DNSName) {
-		cached.isTailAssist = true
+	if !cached.isTailConnect && isLikelyTailConnectHostname(p.HostName, p.DNSName) {
+		cached.isTailConnect = true
 	}
 	return cached
 }
 
-func (s *Server) probePeerTailAssistHealth(ctx context.Context, p tailnet.PeerInfo) cachedPeerProbe {
+func (s *Server) probePeerTailConnectHealth(ctx context.Context, p tailnet.PeerInfo) cachedPeerProbe {
 	if done := s.startPeerProbe(p, false); done != nil {
 		select {
 		case <-done:

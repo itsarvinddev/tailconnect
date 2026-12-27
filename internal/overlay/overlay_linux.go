@@ -549,7 +549,7 @@ def emit_event(name):
     except Exception:
         pass
 
-class TailAssistOverlayApp:
+class TailConnectOverlayApp:
     def __init__(self):
         self.hud_active = False
         self.hud_paused = False
@@ -1289,7 +1289,7 @@ class TailAssistOverlayApp:
             self.strokes.clear()
             self.lasers.clear()
 
-app = TailAssistOverlayApp()
+app = TailConnectOverlayApp()
 
 def stdin_reader():
     for raw in sys.stdin:
@@ -1529,7 +1529,7 @@ const (
 )
 
 func isPhysicalPointerDevice(sysPath, lowerName string) bool {
-	if strings.Contains(lowerName, "tailassist") || strings.Contains(lowerName, "xwaykeyz") || strings.Contains(lowerName, "virtual") {
+	if strings.Contains(lowerName, "tailconnect") || strings.Contains(lowerName, "tailassist") || strings.Contains(lowerName, "xwaykeyz") || strings.Contains(lowerName, "virtual") {
 		return false
 	}
 	relCaps, _ := os.ReadFile(filepath.Join(sysPath, "device", "capabilities", "rel"))

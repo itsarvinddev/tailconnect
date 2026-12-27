@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { UpdateCheckResponse } from '@tailassist/protocol';
+import type { UpdateCheckResponse } from '@tailconnect/protocol';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { installFailureKey, installReasonKey } from '../../components/capture/UpdateInstallerPanel';

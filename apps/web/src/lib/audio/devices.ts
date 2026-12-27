@@ -20,9 +20,9 @@ export interface PreferredMediaDevices {
 }
 
 const STORAGE_KEYS: Record<MediaDeviceKindKey, string> = {
-  mic: 'tailassist.media.micDeviceId',
-  cam: 'tailassist.media.camDeviceId',
-  speaker: 'tailassist.media.speakerDeviceId',
+  mic: 'tailconnect.media.micDeviceId',
+  cam: 'tailconnect.media.camDeviceId',
+  speaker: 'tailconnect.media.speakerDeviceId',
 };
 
 export function isAudioSinkSupported(): boolean {

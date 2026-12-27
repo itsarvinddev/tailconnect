@@ -16,7 +16,7 @@ import {
   type RoomShareControlState,
   type SignalEnvelope,
   type TransferRecord,
-} from '@tailassist/protocol';
+} from '@tailconnect/protocol';
 import { api } from './api';
 import { loadPreferredDevices, savePreferredDevice } from './audio/devices';
 import {
@@ -269,7 +269,7 @@ export interface WebRTCSessionSnapshot {
   error: string | null;
 }
 
-export interface TailAssistWebRTCOptions {
+export interface TailConnectWebRTCOptions {
   roomId: string;
   participantId: string;
   token: string;
@@ -297,8 +297,8 @@ interface SDPPayload {
   sdp?: string;
 }
 
-export class TailAssistWebRTC {
-  private readonly opts: TailAssistWebRTCOptions;
+export class TailConnectWebRTC {
+  private readonly opts: TailConnectWebRTCOptions;
   private socket: SignalingSocket | null = null;
   private pc: RTCPeerConnection | null = null;
   private channels = new Map<DataChannelName, RTCDataChannel>();
@@ -357,7 +357,7 @@ export class TailAssistWebRTC {
     error: null,
   };
 
-  constructor(opts: TailAssistWebRTCOptions) {
+  constructor(opts: TailConnectWebRTCOptions) {
     this.opts = opts;
   }
 
@@ -2681,7 +2681,7 @@ export interface HostScreenShareState {
   error: string | null;
 }
 
-export interface TailAssistHostSharerOptions {
+export interface TailConnectHostSharerOptions {
   roomId: string;
   token: string;
   publisherId?: string;
@@ -2689,8 +2689,8 @@ export interface TailAssistHostSharerOptions {
   onLocalStream: (stream: MediaStream | null) => void;
 }
 
-export class TailAssistHostSharer {
-  private readonly opts: TailAssistHostSharerOptions;
+export class TailConnectHostSharer {
+  private readonly opts: TailConnectHostSharerOptions;
   private socket: SignalingSocket | null = null;
   private pc: RTCPeerConnection | null = null;
   private stream: MediaStream | null = null;
@@ -2708,7 +2708,7 @@ export class TailAssistHostSharer {
     return this.pc;
   }
 
-  constructor(opts: TailAssistHostSharerOptions) {
+  constructor(opts: TailConnectHostSharerOptions) {
     this.opts = opts;
   }
 

@@ -1,4 +1,4 @@
-import type { ChatMessage, Room } from '@tailassist/protocol';
+import type { ChatMessage, Room } from '@tailconnect/protocol';
 import type React from 'react';
 import {
   type Dispatch,

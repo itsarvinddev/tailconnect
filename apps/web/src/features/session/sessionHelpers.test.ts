@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { ChatMessage, CursorShapeEvent, TransferRecord } from '@tailassist/protocol';
+import type { ChatMessage, CursorShapeEvent, TransferRecord } from '@tailconnect/protocol';
 import { ApiError } from '../../lib/api';
 import { formatDropDestinationLabel } from './components/StageDragOverlay';
 import {

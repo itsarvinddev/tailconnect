@@ -4,7 +4,7 @@ import type {
   TelemetryEvent,
   TelemetryParticipantsBucket,
   TelemetrySessionMode,
-} from '@tailassist/protocol';
+} from '@tailconnect/protocol';
 import { INSTALLER_SUFFIX_RE } from './assets';
 import type { CrashComponent, CrashEvent, CrashKind, SiteEvent } from './types';
 

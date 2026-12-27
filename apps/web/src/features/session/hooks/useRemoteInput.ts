@@ -1,4 +1,4 @@
-import type { CursorShapeEvent, InputEvent } from '@tailassist/protocol';
+import type { CursorShapeEvent, InputEvent } from '@tailconnect/protocol';
 import type React from 'react';
 import {
   type Dispatch,
@@ -30,7 +30,7 @@ import {
   type RemoteControlPrefs,
   subscribeRemoteControlPrefs,
 } from '../../../lib/remotePrefs';
-import type { TailAssistWebRTC } from '../../../lib/webrtc';
+import type { TailConnectWebRTC } from '../../../lib/webrtc';
 import {
   isEditableKeyboardTarget,
   isPanicCutShortcut,
@@ -45,7 +45,7 @@ export interface UseRemoteInputOptions {
   canControl: boolean;
   isSomeoneElseSharing: boolean;
   activeSharerId: string;
-  activeRtcClient: TailAssistWebRTC | null;
+  activeRtcClient: TailConnectWebRTC | null;
   activeRtcConnected: boolean;
   stageView: StageViewMode;
   annotationTool: AnnotationTool;
@@ -198,8 +198,8 @@ export function useRemoteInput({
           remoteKeyboard?: { postMessage: (msg: { active: boolean }) => void };
         };
       };
-      __tailassistNativeKey?: (hid: number, pressed: boolean, mods: string[]) => void;
-      __tailassistNativeBlur?: () => void;
+      __tailconnectNativeKey?: (hid: number, pressed: boolean, mods: string[]) => void;
+      __tailconnectNativeBlur?: () => void;
     };
 
     const postNativeKeyboardActive = (active: boolean) => {
@@ -219,11 +219,11 @@ export function useRemoteInput({
     };
     syncNativeActive();
 
-    win.__tailassistNativeKey = (hid: number, pressed: boolean, mods: string[]) => {
+    win.__tailconnectNativeKey = (hid: number, pressed: boolean, mods: string[]) => {
       if (isEditableKeyboardTarget(document.activeElement)) return;
       dispatchRemoteKey(hid, pressed, Array.isArray(mods) ? mods : []);
     };
-    win.__tailassistNativeBlur = () => {
+    win.__tailconnectNativeBlur = () => {
       releaseAllRemoteKeys();
     };
 
@@ -293,8 +293,8 @@ export function useRemoteInput({
 
     return () => {
       postNativeKeyboardActive(false);
-      delete win.__tailassistNativeKey;
-      delete win.__tailassistNativeBlur;
+      delete win.__tailconnectNativeKey;
+      delete win.__tailconnectNativeBlur;
       releaseAllRemoteKeys();
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp, true);

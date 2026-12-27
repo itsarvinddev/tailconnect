@@ -1,4 +1,4 @@
-import type { ClipboardEvent } from '@tailassist/protocol';
+import type { ClipboardEvent } from '@tailconnect/protocol';
 
 export const MAX_CLIPBOARD_BYTES = 2 * 1024 * 1024;
 export type ClipboardMIME = 'text/plain' | 'text/html' | 'image/png';

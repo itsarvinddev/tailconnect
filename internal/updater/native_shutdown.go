@@ -11,11 +11,11 @@ import (
 )
 
 func RequestNativeShutdown(ctx context.Context) error {
-	path := os.Getenv("TAILASSIST_DARWIN_OVERLAY_SOCK")
+	path := os.Getenv("TAILCONNECT_DARWIN_OVERLAY_SOCK")
 	if path == "" {
 		return nil
 	}
-	nonce := os.Getenv("TAILASSIST_NATIVE_UPDATE_NONCE")
+	nonce := os.Getenv("TAILCONNECT_NATIVE_UPDATE_NONCE")
 	if len(nonce) < 32 || len(nonce) > 128 {
 		return errors.New("native application does not support update shutdown; restart the current app")
 	}

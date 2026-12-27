@@ -117,8 +117,8 @@ The standalone signaling and statistics workers use [AGPL version 3 only](https:
 
 The website does not host installers. They are published on [GitHub Releases](https://github.com/itsarvinddev/tailconnect/releases). Without further settings, the site's download buttons open the releases page.
 
-To show direct download buttons, set `TAILASSIST_DOWNLOAD_VERSION` to a published release tag such as `v0.2.22`. The main button detects the visitor's system and processor and downloads the matching installer. The full list links each installer and portable file for that tag: DMG and ZIP for Apple silicon and Intel Macs, the setup EXE and ZIP for each Windows processor, and DEB, RPM, AppImage and tarball for each Linux processor. Publish a release made by the current release workflow before building the site, then open each link once.
+To show direct download buttons, set `TAILCONNECT_DOWNLOAD_VERSION` to a published release tag such as `v0.2.22`. The main button detects the visitor's system and processor and downloads the matching installer. The full list links each installer and portable file for that tag: DMG and ZIP for Apple silicon and Intel Macs, the setup EXE and ZIP for each Windows processor, and DEB, RPM, AppImage and tarball for each Linux processor. Publish a release made by the current release workflow before building the site, then open each link once.
 
-Set `TAILASSIST_SIGNED_CHECKSUMS=true` after the release carries `SHA256SUMS.txt`, `SHA256SUMS.txt.asc` and `tailconnect-release.asc`. The site then links those files. Otherwise it links the release page for checksums.
+Set `TAILCONNECT_SIGNED_CHECKSUMS=true` after the release carries `SHA256SUMS.txt`, `SHA256SUMS.txt.asc` and `tailconnect-release.asc`. The site then links those files. Otherwise it links the release page for checksums.
 
-The download section links GitHub's source archive for the same tag. Set `VITE_TAILASSIST_SOURCE_URL` to a public HTTPS link to use a different source download. Before release, download the source as a visitor who is not signed in and verify that it builds the same version.
+The download section links GitHub's source archive for the same tag. Set `VITE_TAILCONNECT_SOURCE_URL` to a public HTTPS link to use a different source download. Before release, download the source as a visitor who is not signed in and verify that it builds the same version.

@@ -21,7 +21,7 @@ const routes = [
 await readFile(join(to, 'index.html'));
 // Plain-text and Markdown pages lack HTML icon links, so browsers fetch /favicon.ico at the root.
 await cp(
-  new URL('../apps/desktop/build/icons/tailassist.ico', import.meta.url),
+  new URL('../apps/desktop/build/icons/tailconnect.ico', import.meta.url),
   join(to, 'favicon.ico'),
 );
 for (const path of routes) {

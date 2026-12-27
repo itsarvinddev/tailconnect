@@ -28,7 +28,7 @@ func NewPlatformProber() Prober { return darwinProber{} }
 func ConsoleUnlocked() bool { return true }
 
 func (darwinProber) Probe(ctx context.Context, p Point) (Result, error) {
-	path, nonce := os.Getenv("TAILASSIST_DARWIN_OVERLAY_SOCK"), os.Getenv("TAILASSIST_NATIVE_UPDATE_NONCE")
+	path, nonce := os.Getenv("TAILCONNECT_DARWIN_OVERLAY_SOCK"), os.Getenv("TAILCONNECT_NATIVE_UPDATE_NONCE")
 	if !filepath.IsAbs(path) || len(nonce) < 32 || len(nonce) > 128 {
 		return None(), errBridgeUnavailable
 	}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { PeerQualityStats } from '@tailassist/protocol';
+import type { PeerQualityStats } from '@tailconnect/protocol';
 import {
   cameraCaptureConstraints,
   cameraSendPlan,

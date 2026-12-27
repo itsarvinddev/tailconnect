@@ -1,4 +1,4 @@
-import type { ApprovalState } from '@tailassist/protocol';
+import type { ApprovalState } from '@tailconnect/protocol';
 import { ArrowRight } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Dialog } from '../../components/home/Dialog';

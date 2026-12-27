@@ -116,7 +116,7 @@ describe('remotePrefs', () => {
     expect(resolveHDREnabled('auto', false)).toBe(false);
 
     const sdrStore = installMockWindow({ hdrDisplay: false });
-    sdrStore.set('tailassist.stream.hdrEnabled', 'true');
+    sdrStore.set('tailconnect.stream.hdrEnabled', 'true');
     expect(loadRemoteControlPrefs().dynamicRange).toBe('hdr');
     expect(loadRemoteControlPrefs().hdrEnabled).toBe(true);
 
@@ -125,7 +125,7 @@ describe('remotePrefs', () => {
     expect(loadRemoteControlPrefs().hdrEnabled).toBe(false);
 
     const hdrStore = installMockWindow({ hdrDisplay: true });
-    hdrStore.set('tailassist.stream.dynamicRange', 'auto');
+    hdrStore.set('tailconnect.stream.dynamicRange', 'auto');
     expect(loadRemoteControlPrefs().dynamicRange).toBe('auto');
     expect(loadRemoteControlPrefs().hdrEnabled).toBe(true);
 

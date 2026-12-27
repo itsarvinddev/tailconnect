@@ -63,7 +63,7 @@ func shouldAutoOpenBrowser(noOpenFlag bool, getenv func(string) string) bool {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	if strings.TrimSpace(getenv("TAILASSIST_NO_OPEN")) == "1" || strings.TrimSpace(getenv("CI")) != "" {
+	if strings.TrimSpace(getenv("TAILCONNECT_NO_OPEN")) == "1" || strings.TrimSpace(getenv("CI")) != "" {
 		return false
 	}
 	if runtime.GOOS == "linux" {
@@ -397,7 +397,7 @@ func resolveDesktopWindowCommandWithHost(goos, target, defaultDesktop string, ho
 	if goos == "linux" {
 		baseArgs := []string{
 			"--app=" + withShellParam(target, "linux"),
-			"--class=tailassist",
+			"--class=tailconnect",
 			"--name=TailConnect",
 			"--window-size=1280,820",
 			"--new-window",

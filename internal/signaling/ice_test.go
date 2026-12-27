@@ -42,7 +42,7 @@ func TestICEServersEndpointReturnsConfiguredServers(t *testing.T) {
 	srv, room := newICEServer(t, rtc.ICEConfig{
 		STUNURLs:     []string{"stun:stun.example:3478"},
 		TURNURLs:     []string{"turn:relay.example:3478"},
-		TURNUsername: "tailassist",
+		TURNUsername: "tailconnect",
 		TURNCred:     "s3cret",
 	})
 
@@ -62,7 +62,7 @@ func TestICEServersEndpointReturnsConfiguredServers(t *testing.T) {
 		t.Fatalf("unexpected STUN entry: %+v", body.ICEServers[0])
 	}
 	turn := body.ICEServers[1]
-	if turn.URLs[0] != "turn:relay.example:3478" || turn.Username != "tailassist" || turn.Credential != "s3cret" {
+	if turn.URLs[0] != "turn:relay.example:3478" || turn.Username != "tailconnect" || turn.Credential != "s3cret" {
 		t.Fatalf("unexpected TURN entry: %+v", turn)
 	}
 }

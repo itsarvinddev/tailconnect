@@ -154,7 +154,7 @@ func TestBuildWinNativeCaptureArgs(t *testing.T) {
 }
 
 func TestWinNativeBridgeHelperProcess(t *testing.T) {
-	if os.Getenv("TAILASSIST_WIN_BRIDGE_HELPER") != "1" {
+	if os.Getenv("TAILCONNECT_WIN_BRIDGE_HELPER") != "1" {
 		return
 	}
 	_ = encodeWinNativeFrame(os.Stdout, VideoFrame{
@@ -205,7 +205,7 @@ func TestWinNativeBridgeSessionLifecycleAndControl(t *testing.T) {
 		[]string{"-test.run=^TestWinNativeBridgeHelperProcess$"},
 		"display-0",
 		func(cmd *exec.Cmd) {
-			cmd.Env = append(os.Environ(), "TAILASSIST_WIN_BRIDGE_HELPER=1")
+			cmd.Env = append(os.Environ(), "TAILCONNECT_WIN_BRIDGE_HELPER=1")
 		},
 	)
 	if err != nil {

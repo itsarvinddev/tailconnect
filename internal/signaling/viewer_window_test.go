@@ -34,7 +34,7 @@ func (c *viewerClock) Advance(d time.Duration) {
 
 func TestViewerTicketSingleUse(t *testing.T) {
 	store := newViewerTicketStore(nil)
-	ticket, err := store.issue("tailassist-1.tailabc123.ts.net", "Laptop")
+	ticket, err := store.issue("tailconnect-1.tailabc123.ts.net", "Laptop")
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestViewerTicketSingleUse(t *testing.T) {
 		t.Fatalf("ticket length = %d, want 64 hex characters", len(ticket))
 	}
 	target, label, ok := store.consume(ticket)
-	if !ok || target != "tailassist-1.tailabc123.ts.net" || label != "Laptop" {
+	if !ok || target != "tailconnect-1.tailabc123.ts.net" || label != "Laptop" {
 		t.Fatalf("consume = (%q, %q, %v)", target, label, ok)
 	}
 	if _, _, ok := store.consume(ticket); ok {
@@ -140,9 +140,9 @@ func TestViewerWindowRefusesNonPeerTargets(t *testing.T) {
 		"",
 		"evil.example.com",
 		"100.100.100.100",
-		"tailassist-9.tailabc123.ts.net",
-		"tailassist-1.tailabc123.ts.net:443",
-		"http://tailassist-1.tailabc123.ts.net",
+		"tailconnect-9.tailabc123.ts.net",
+		"tailconnect-1.tailabc123.ts.net:443",
+		"http://tailconnect-1.tailabc123.ts.net",
 		"127.0.0.1",
 	} {
 		body, _ := json.Marshal(viewerWindowRequest{Target: target, Label: "x"})
@@ -159,7 +159,7 @@ func TestViewerWindowRefusesNonPeerTargets(t *testing.T) {
 
 func TestViewerWindowWithoutHookIsUnsupported(t *testing.T) {
 	srv := newViewerServer(t, nil)
-	rec := postLocalJSON(t, srv, "/api/system/viewer-window", `{"target":"tailassist-1.tailabc123.ts.net","label":"Laptop"}`)
+	rec := postLocalJSON(t, srv, "/api/system/viewer-window", `{"target":"tailconnect-1.tailabc123.ts.net","label":"Laptop"}`)
 	if resp := decodeViewerWindow(t, rec); resp.Opened || resp.Reason != "unsupported" {
 		t.Fatalf("response = %+v, want opened=false reason=unsupported", resp)
 	}
@@ -193,7 +193,7 @@ func TestViewerWindowOpensAndTicketExchangesOnce(t *testing.T) {
 		calls = append(calls, viewerHookCall{url: u, title: title})
 		return nil
 	})
-	rec := postLocalJSON(t, srv, "/api/system/viewer-window", `{"target":"TailAssist-1.tailabc123.ts.net.","label":"  Studio\u0007 Mac "}`)
+	rec := postLocalJSON(t, srv, "/api/system/viewer-window", `{"target":"TailConnect-1.tailabc123.ts.net.","label":"  Studio\u0007 Mac "}`)
 	if resp := decodeViewerWindow(t, rec); !resp.Opened || resp.Reason != "" {
 		t.Fatalf("response = %+v, want opened", resp)
 	}
@@ -224,7 +224,7 @@ func TestViewerWindowOpensAndTicketExchangesOnce(t *testing.T) {
 	if err := json.Unmarshal(first.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if resp.Target != "TailAssist-1.tailabc123.ts.net" || resp.Label != "Studio Mac" {
+	if resp.Target != "TailConnect-1.tailabc123.ts.net" || resp.Label != "Studio Mac" {
 		t.Fatalf("exchange = %+v", resp)
 	}
 	assertJSONError(t, "second exchange", exchange(), http.StatusNotFound, "viewer_ticket_not_found")

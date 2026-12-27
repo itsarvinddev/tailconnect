@@ -1,4 +1,4 @@
-import type { ClipboardEvent } from '@tailassist/protocol';
+import type { ClipboardEvent } from '@tailconnect/protocol';
 import { type RefObject, useCallback, useEffect, useRef } from 'react';
 import { ApiError, api } from '../../../lib/api';
 import {
@@ -13,7 +13,7 @@ import {
   readBrowserClipboard,
   writeBrowserClipboard,
 } from '../../../lib/clipboard';
-import type { TailAssistWebRTC } from '../../../lib/webrtc';
+import type { TailConnectWebRTC } from '../../../lib/webrtc';
 
 export const CLIPBOARD_ECHO_WINDOW_MS = 2500;
 export const CLIPBOARD_4XX_BACKOFF_MS = 30_000;
@@ -85,7 +85,7 @@ export interface UseClipboardSyncOptions {
   viewerRoomId: string;
   viewerParticipantId: string;
   viewerToken: string;
-  rtcRef: RefObject<TailAssistWebRTC | null>;
+  rtcRef: RefObject<TailConnectWebRTC | null>;
 }
 
 export function useClipboardSync({

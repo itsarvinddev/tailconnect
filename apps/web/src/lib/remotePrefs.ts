@@ -1,12 +1,12 @@
-import type { PreferredVideoCodec } from '@tailassist/protocol';
+import type { PreferredVideoCodec } from '@tailconnect/protocol';
 
-const SHOW_HOST_CURSOR_KEY = 'tailassist.remote.showHostCursor';
-const MAP_CROSS_OS_MODS_KEY = 'tailassist.remote.mapCrossOSModifiers';
-const NATIVE_RESOLUTION_KEY = 'tailassist.stream.nativeResolution';
-const PREFERRED_CODEC_KEY = 'tailassist.stream.preferredCodec';
-const DYNAMIC_RANGE_KEY = 'tailassist.stream.dynamicRange';
-const HDR_ENABLED_KEY = 'tailassist.stream.hdrEnabled';
-const REMOTE_PREFS_EVENT = 'tailassist:remote-prefs';
+const SHOW_HOST_CURSOR_KEY = 'tailconnect.remote.showHostCursor';
+const MAP_CROSS_OS_MODS_KEY = 'tailconnect.remote.mapCrossOSModifiers';
+const NATIVE_RESOLUTION_KEY = 'tailconnect.stream.nativeResolution';
+const PREFERRED_CODEC_KEY = 'tailconnect.stream.preferredCodec';
+const DYNAMIC_RANGE_KEY = 'tailconnect.stream.dynamicRange';
+const HDR_ENABLED_KEY = 'tailconnect.stream.hdrEnabled';
+const REMOTE_PREFS_EVENT = 'tailconnect:remote-prefs';
 
 export type DynamicRangeMode = 'sdr' | 'auto' | 'hdr';
 

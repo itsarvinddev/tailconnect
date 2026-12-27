@@ -1,4 +1,4 @@
-import type { WindowProbeResponse } from '@tailassist/protocol';
+import type { WindowProbeResponse } from '@tailconnect/protocol';
 
 export const DRAG_MOVE_INTERVAL_MS = 16;
 export const PROBE_INTERVAL_MS = 130;

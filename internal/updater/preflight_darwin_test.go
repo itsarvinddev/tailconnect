@@ -14,9 +14,9 @@ import (
 )
 
 func TestMacSignedBundlePreflight(t *testing.T) {
-	identity := os.Getenv("TAILASSIST_TEST_MAC_SIGN_IDENTITY")
-	if os.Getenv("TAILASSIST_TEST_MAC_SIGNATURES") != "1" || identity == "" {
-		t.Skip("set TAILASSIST_TEST_MAC_SIGNATURES=1 and TAILASSIST_TEST_MAC_SIGN_IDENTITY for disposable native signing tests")
+	identity := os.Getenv("TAILCONNECT_TEST_MAC_SIGN_IDENTITY")
+	if os.Getenv("TAILCONNECT_TEST_MAC_SIGNATURES") != "1" || identity == "" {
+		t.Skip("set TAILCONNECT_TEST_MAC_SIGNATURES=1 and TAILCONNECT_TEST_MAC_SIGN_IDENTITY for disposable native signing tests")
 	}
 	dir := t.TempDir()
 	source := filepath.Join(dir, "fixture.c")
@@ -147,8 +147,8 @@ func makeMacPreflightBundle(t *testing.T, dir, binary, name, identifier, signer 
 }
 
 func TestMacAdHocBundlePreflight(t *testing.T) {
-	if os.Getenv("TAILASSIST_TEST_MAC_SIGNATURES") != "1" {
-		t.Skip("set TAILASSIST_TEST_MAC_SIGNATURES=1 for native inert bundle fixtures")
+	if os.Getenv("TAILCONNECT_TEST_MAC_SIGNATURES") != "1" {
+		t.Skip("set TAILCONNECT_TEST_MAC_SIGNATURES=1 for native inert bundle fixtures")
 	}
 	dir := t.TempDir()
 	source, binary := filepath.Join(dir, "fixture.c"), filepath.Join(dir, "fixture")

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import type { TailnetPeer, TailnetStatusResponse } from '@tailassist/protocol';
+import type { TailnetPeer, TailnetStatusResponse } from '@tailconnect/protocol';
 import { findWakeTarget, illustrationFor, isSelf, lastSeenTime, offlineSince } from './computers';
 
 test('laptop hints win over the stable name hash', () => {

@@ -600,7 +600,7 @@ final class NativeViewerSocketServer {
     }
 }
 
-#if TAILASSIST_RUNTIME_TEST
+#if TAILCONNECT_RUNTIME_TEST
 func testNativeMetalViewerProtocol() {
     var hdr = Data([0x54, 0x41, 0x57, 0x46, 0x02, 0x07, 0x00, 0x37, 0x00, 0x00, 0x41, 0x1B, 0x00, 0x00, 0x00, 0x0C])
     guard let parsed = TAWFViewerFrameHeader.parse(hdr) else { preconditionFailure("TAWF header parse failed") }

@@ -24,7 +24,7 @@ func callNativeSetup(ctx context.Context, r request) (response, error) {
 	if r.Operation != "register" && r.Operation != "unregister" && r.Operation != "open_settings" {
 		return out, errors.New("invalid native setup operation")
 	}
-	path, nonce := os.Getenv("TAILASSIST_DARWIN_OVERLAY_SOCK"), os.Getenv("TAILASSIST_NATIVE_UPDATE_NONCE")
+	path, nonce := os.Getenv("TAILCONNECT_DARWIN_OVERLAY_SOCK"), os.Getenv("TAILCONNECT_NATIVE_UPDATE_NONCE")
 	if !filepath.IsAbs(path) || len(nonce) < 32 || len(nonce) > 128 {
 		return out, errNativeSetupRequired
 	}

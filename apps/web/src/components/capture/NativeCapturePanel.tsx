@@ -1,4 +1,4 @@
-import type { CaptureStatusResponse } from '@tailassist/protocol';
+import type { CaptureStatusResponse } from '@tailconnect/protocol';
 import { Monitor, Play, RefreshCw, Square, Volume2, VolumeX } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../../lib/api';

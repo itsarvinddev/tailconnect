@@ -245,7 +245,7 @@ func TestBlackBoxZeroCopyLargeKeyframeRelayAndPLIRecovery(t *testing.T) {
 	pubTrack, err := webrtc.NewTrackLocalStaticRTP(
 		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
 		"host-screen-video",
-		"tailassist-pub",
+		"tailconnect-pub",
 	)
 	if err != nil {
 		t.Fatalf("NewTrackLocalStaticRTP: %v", err)

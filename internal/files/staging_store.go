@@ -12,12 +12,15 @@ import (
 )
 
 const (
-	stagingArea = ".tailassist-stages-v1"
-	stagingLock = ".tailassist-stage.lock"
-	stageSuffix = ".stage"
-	ownerSuffix = ".owner"
-	pinSuffix   = ".pin"
-	ownerMagic  = "TailAssistStage1"
+	stagingArea = ".tailconnect-stages-v1"
+	stagingLock = ".tailconnect-stage.lock"
+
+	legacyStagingArea = ".tailassist-stages-v1"
+	legacyStagingLock = ".tailassist-stage.lock"
+	stageSuffix       = ".stage"
+	ownerSuffix       = ".owner"
+	pinSuffix         = ".pin"
+	ownerMagic        = "TailAssistStage1"
 )
 
 func (m *Manager) openStore(dir string) error {
@@ -50,6 +53,7 @@ func (m *Manager) openStore(dir string) error {
 	if err != nil || !current.Mode().IsRegular() || !os.SameFile(lockInfo, current) {
 		return errors.New("staging lock changed")
 	}
+	adoptLegacyStagingArea(parent)
 	if err := parent.Mkdir(stagingArea, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
@@ -67,6 +71,21 @@ func (m *Manager) openStore(dir string) error {
 	}
 	m.stagingDir = filepath.Join(dir, stagingArea)
 	return m.reclaimOrphans()
+}
+
+func adoptLegacyStagingArea(parent *os.Root) {
+	if _, err := parent.Lstat(stagingArea); !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if info, err := parent.Lstat(legacyStagingArea); err != nil || !info.IsDir() {
+		return
+	}
+	if parent.Rename(legacyStagingArea, stagingArea) != nil {
+		return
+	}
+	if info, err := parent.Lstat(legacyStagingLock); err == nil && info.Mode().IsRegular() {
+		_ = parent.Remove(legacyStagingLock)
+	}
 }
 
 func (m *Manager) closeStore() error {

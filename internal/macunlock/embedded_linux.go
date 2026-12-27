@@ -120,7 +120,7 @@ func (s *embeddedSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *embeddedSession) openStream(w http.ResponseWriter, r *http.Request) {
-	protocol := "tailassist." + s.ticket
+	protocol := "tailconnect." + s.ticket
 	if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != s.origin ||
 		len(r.Header.Values("Sec-WebSocket-Protocol")) != 1 ||
 		subtle.ConstantTimeCompare([]byte(r.Header.Get("Sec-WebSocket-Protocol")), []byte(protocol)) != 1 ||

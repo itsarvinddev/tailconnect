@@ -199,7 +199,7 @@ func (a *Applier) discover() error {
 	}
 	a.installDir = filepath.Dir(executable)
 	if runtime.GOOS == "darwin" {
-		if os.Getenv("TAILASSIST_DARWIN_OVERLAY_SOCK") != "" && os.Getenv("TAILASSIST_NATIVE_UPDATE_NONCE") == "" {
+		if os.Getenv("TAILCONNECT_DARWIN_OVERLAY_SOCK") != "" && os.Getenv("TAILCONNECT_NATIVE_UPDATE_NONCE") == "" {
 			return errStaleShell
 		}
 		if filepath.Base(a.installDir) != "MacOS" || filepath.Base(filepath.Dir(a.installDir)) != "Contents" {
@@ -313,7 +313,7 @@ func (a *Applier) StageAndSchedule(ctx context.Context, expectedVersion string) 
 	if plan.Bundle {
 		plan.Targets = []string{filepath.Base(a.bundle)}
 	}
-	plan.NativeShell = plan.Bundle && appname.Same(a.mainName, "tailassist-desktop") && os.Getenv("TAILASSIST_DARWIN_OVERLAY_SOCK") != "" && len(os.Getenv("TAILASSIST_NATIVE_UPDATE_NONCE")) >= 32 && len(os.Getenv("TAILASSIST_NATIVE_UPDATE_NONCE")) <= 128
+	plan.NativeShell = plan.Bundle && appname.Same(a.mainName, "tailassist-desktop") && os.Getenv("TAILCONNECT_DARWIN_OVERLAY_SOCK") != "" && len(os.Getenv("TAILCONNECT_NATIVE_UPDATE_NONCE")) >= 32 && len(os.Getenv("TAILCONNECT_NATIVE_UPDATE_NONCE")) <= 128
 	if err = preparePlan(ctx, payload, &plan); err != nil {
 		return result, fmt.Errorf("update preflight failed: %w", err)
 	}
@@ -458,17 +458,17 @@ func cleanUpdateEnvironment(env []string) []string {
 	for _, entry := range env {
 		key, _, _ := strings.Cut(entry, "=")
 		upper := appname.EnvKey(key)
-		if strings.HasPrefix(upper, "TAILASSIST_UPDATE_READY_") {
+		if strings.HasPrefix(upper, "TAILCONNECT_UPDATE_READY_") {
 			continue
 		}
 		switch upper {
-		case "TAILASSIST_NATIVE_UPDATE_NONCE",
-			"TAILASSIST_DARWIN_HID_SOCK",
-			"TAILASSIST_DARWIN_CAPTURE_SOCK",
-			"TAILASSIST_DARWIN_OVERLAY_SOCK",
-			"TAILASSIST_UPDATE_WAIT_SIBLINGS",
-			"TAILASSIST_OPENED_BY_LAUNCH_SERVICES",
-			"TAILASSIST_VERIFY_PATHS":
+		case "TAILCONNECT_NATIVE_UPDATE_NONCE",
+			"TAILCONNECT_DARWIN_HID_SOCK",
+			"TAILCONNECT_DARWIN_CAPTURE_SOCK",
+			"TAILCONNECT_DARWIN_OVERLAY_SOCK",
+			"TAILCONNECT_UPDATE_WAIT_SIBLINGS",
+			"TAILCONNECT_OPENED_BY_LAUNCH_SERVICES",
+			"TAILCONNECT_VERIFY_PATHS":
 			continue
 		}
 		out = append(out, entry)

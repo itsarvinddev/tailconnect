@@ -15,12 +15,12 @@ import (
 )
 
 func TestNativeUpdateShutdownRequiresParentNonceAndAcknowledgement(t *testing.T) {
-	t.Setenv("TAILASSIST_DARWIN_OVERLAY_SOCK", "")
+	t.Setenv("TAILCONNECT_DARWIN_OVERLAY_SOCK", "")
 	if err := RequestNativeShutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("TAILASSIST_DARWIN_OVERLAY_SOCK", "missing.sock")
-	t.Setenv("TAILASSIST_NATIVE_UPDATE_NONCE", "")
+	t.Setenv("TAILCONNECT_DARWIN_OVERLAY_SOCK", "missing.sock")
+	t.Setenv("TAILCONNECT_NATIVE_UPDATE_NONCE", "")
 	if err := RequestNativeShutdown(context.Background()); err == nil {
 		t.Fatal("old native shell accepted")
 	}
@@ -35,9 +35,9 @@ func TestNativeUpdateShutdownRequiresParentNonceAndAcknowledgement(t *testing.T)
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	t.Setenv("TAILASSIST_DARWIN_OVERLAY_SOCK", path)
+	t.Setenv("TAILCONNECT_DARWIN_OVERLAY_SOCK", path)
 	nonce := strings.Repeat("a", 64)
-	t.Setenv("TAILASSIST_NATIVE_UPDATE_NONCE", nonce)
+	t.Setenv("TAILCONNECT_NATIVE_UPDATE_NONCE", nonce)
 	for _, ack := range []string{"update-shutdown-ready", "rejected"} {
 		done := make(chan error, 1)
 		go func() {

@@ -14,11 +14,11 @@ function macWindow(action: 'state' | 'toggleFullscreen') {
     window as Window & {
       webkit?: {
         messageHandlers?: {
-          tailassistWindow?: { postMessage: (message: { action: string }) => void };
+          tailconnectWindow?: { postMessage: (message: { action: string }) => void };
         };
       };
     }
-  ).webkit?.messageHandlers?.tailassistWindow;
+  ).webkit?.messageHandlers?.tailconnectWindow;
   if (!handler) return false;
   try {
     handler.postMessage({ action });
@@ -49,7 +49,7 @@ export function useStageFullscreen(stageRef: RefObject<HTMLElement | null>): Sta
       if (event instanceof CustomEvent && typeof event.detail === 'boolean')
         apply(event.detail ? 'immersive' : 'off');
     };
-    window.addEventListener('tailassist-fullscreen', macState);
+    window.addEventListener('tailconnect-fullscreen', macState);
     const appKit = macWindow('state');
     // Browser Fullscreen API does not fire fullscreenchange for F11 or window-manager fullscreen, so track window geometry and display-mode transitions separately.
     let windowFullscreen = false;
@@ -80,7 +80,7 @@ export function useStageFullscreen(stageRef: RefObject<HTMLElement | null>): Sta
     return () => {
       window.removeEventListener('resize', syncWindow);
       displayMode?.removeEventListener?.('change', syncWindow);
-      window.removeEventListener('tailassist-fullscreen', macState);
+      window.removeEventListener('tailconnect-fullscreen', macState);
       for (const name of FULLSCREEN_EVENTS) document.removeEventListener(name, sync);
     };
   }, [apply]);

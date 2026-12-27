@@ -68,7 +68,7 @@ func TestPortalVirtualSourceTypeMustBeAvailable(t *testing.T) {
 }
 
 func TestVirtualRestoreTokenIsSeparate(t *testing.T) {
-	t.Setenv("TAILASSIST_WAYLAND_TOKEN_PATH", filepath.Join(t.TempDir(), "token"))
+	t.Setenv("TAILCONNECT_WAYLAND_TOKEN_PATH", filepath.Join(t.TempDir(), "token"))
 	saveWaylandRestoreToken("monitor-token")
 	saveWaylandRestoreTokenFor(waylandTokenVirtual, "virtual-token")
 	if got := loadWaylandRestoreToken(); got != "monitor-token" {

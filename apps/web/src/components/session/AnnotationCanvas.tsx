@@ -1,4 +1,4 @@
-import type { AnnotationEvent, RemoteCursorEvent } from '@tailassist/protocol';
+import type { AnnotationEvent, RemoteCursorEvent } from '@tailconnect/protocol';
 import { type PointerEvent, type RefObject, useCallback, useEffect, useRef } from 'react';
 import {
   type AnnotationStore,

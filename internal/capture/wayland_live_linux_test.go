@@ -19,16 +19,16 @@ import (
 )
 
 func TestWaylandIsolatedCapture(t *testing.T) {
-	pid := os.Getenv("TAILASSIST_TEST_SCREENCAST_PID")
+	pid := os.Getenv("TAILCONNECT_TEST_SCREENCAST_PID")
 	if pid == "" {
 		t.Skip("run scripts/check-wayland.sh for isolated Wayland capture")
 	}
-	dest, display := mutterScreenDest, "wayland-tailassist"
+	dest, display := mutterScreenDest, "wayland-tailconnect"
 	if os.Getenv("TEST_BACKEND") == "portal" {
 		dest, display = portalDest, "wayland-1"
 	}
 	if os.Getenv("WAYLAND_DISPLAY") != display || os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" || os.Getenv("DISPLAY") != "" ||
-		!strings.HasPrefix(os.Getenv("HOME"), "/tmp/tailassist-wayland.") || os.Getenv("XDG_RUNTIME_DIR") != os.Getenv("HOME")+"/run" {
+		!strings.HasPrefix(os.Getenv("HOME"), "/tmp/tailconnect-wayland.") || os.Getenv("XDG_RUNTIME_DIR") != os.Getenv("HOME")+"/run" {
 		t.Fatal("isolated display required")
 	}
 	conn, err := dbus.ConnectSessionBus()
@@ -62,8 +62,8 @@ func TestWaylandIsolatedCapture(t *testing.T) {
 }
 
 func TestWaylandLiveDesktop(t *testing.T) {
-	if os.Getenv("TAILASSIST_TEST_LIVE_WAYLAND") != "1" {
-		t.Skip("set TAILASSIST_TEST_LIVE_WAYLAND=1 to capture the current GNOME desktop")
+	if os.Getenv("TAILCONNECT_TEST_LIVE_WAYLAND") != "1" {
+		t.Skip("set TAILCONNECT_TEST_LIVE_WAYLAND=1 to capture the current GNOME desktop")
 	}
 	if os.Getenv("XDG_SESSION_TYPE") != "wayland" || os.Getenv("WAYLAND_DISPLAY") == "" || os.Getenv("DISPLAY") != "" {
 		t.Fatal("run inside the Wayland session with DISPLAY unset")
@@ -71,7 +71,7 @@ func TestWaylandLiveDesktop(t *testing.T) {
 	if displays, err := listMutterDisplays(t.Context()); err != nil || len(displays) == 0 {
 		t.Fatalf("no active GNOME output: %v", err)
 	}
-	t.Setenv("TAILASSIST_WAYLAND_TOKEN_PATH", t.TempDir()+"/token")
+	t.Setenv("TAILCONNECT_WAYLAND_TOKEN_PATH", t.TempDir()+"/token")
 	_, dynamic := waylandPyGstReady()
 	for _, codec := range []string{"vp8", "h264", "h265"} {
 		t.Run(codec, func(t *testing.T) { captureWaylandStream(t, codec, dynamic, false) })

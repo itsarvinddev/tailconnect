@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const fakeLinuxHelperEnv = "TAILASSIST_FAKE_LINUX_HELPER"
+const fakeLinuxHelperEnv = "TAILCONNECT_FAKE_LINUX_HELPER"
 
 func TestMain(m *testing.M) {
 	if mode := os.Getenv(fakeLinuxHelperEnv); mode != "" {
@@ -31,7 +31,7 @@ func TestMain(m *testing.M) {
 }
 
 func runFakeLinuxHelper(mode string) int {
-	logPath := os.Getenv("TAILASSIST_FAKE_LINUX_HELPER_LOG")
+	logPath := os.Getenv("TAILCONNECT_FAKE_LINUX_HELPER_LOG")
 	logf := func(format string, args ...any) {
 		if logPath == "" {
 			return
@@ -104,7 +104,7 @@ func fakeHelperEnv(t *testing.T, mode string) string {
 	t.Helper()
 	logPath := filepath.Join(t.TempDir(), "helper.log")
 	t.Setenv(fakeLinuxHelperEnv, mode)
-	t.Setenv("TAILASSIST_FAKE_LINUX_HELPER_LOG", logPath)
+	t.Setenv("TAILCONNECT_FAKE_LINUX_HELPER_LOG", logPath)
 	return logPath
 }
 
@@ -145,7 +145,7 @@ func TestBuildLinuxNativeCaptureArgs(t *testing.T) {
 
 func TestResolveLinuxNativeHelper(t *testing.T) {
 	dir := t.TempDir()
-	exe := filepath.Join(dir, "tailassist-agent")
+	exe := filepath.Join(dir, "tailconnect-agent")
 	helper := filepath.Join(dir, linuxNativeHelperName)
 	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -180,7 +180,7 @@ func TestResolveLinuxNativeHelper(t *testing.T) {
 	}
 
 	linkDir := t.TempDir()
-	link := filepath.Join(linkDir, "tailassist-agent")
+	link := filepath.Join(linkDir, "tailconnect-agent")
 	if err := os.Symlink(exe, link); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestLinuxNativeHelperProbeCachedAndDisabled(t *testing.T) {
 
 func TestLinuxNativeHelperReportsWhyItCouldNotStart(t *testing.T) {
 	loaderError := "error while loading shared libraries: libavcodec.so.62: cannot open shared object file: No such file or directory"
-	helper := filepath.Join(t.TempDir(), "tailassist-linux-capture")
+	helper := filepath.Join(t.TempDir(), "tailconnect-linux-capture")
 	script := "#!/bin/sh\necho noise >&2\necho '" + loaderError + "' >&2\nexit 127\n"
 	if err := os.WriteFile(helper, []byte(script), 0700); err != nil {
 		t.Fatal(err)
@@ -392,10 +392,10 @@ func TestLinuxCapturerNativeControlWithoutSession(t *testing.T) {
 }
 
 func TestLinuxNativeNodeLive(t *testing.T) {
-	nodeEnv := os.Getenv("TAILASSIST_TEST_LINUX_NATIVE_NODE")
+	nodeEnv := os.Getenv("TAILCONNECT_TEST_LINUX_NATIVE_NODE")
 	helper := os.Getenv(linuxNativeHelperEnv)
 	if nodeEnv == "" || helper == "" {
-		t.Skip("set TAILASSIST_TEST_LINUX_NATIVE_NODE and TAILASSIST_LINUX_CAPTURE_BIN")
+		t.Skip("set TAILCONNECT_TEST_LINUX_NATIVE_NODE and TAILCONNECT_LINUX_CAPTURE_BIN")
 	}
 	var node uint32
 	if _, err := fmt.Sscan(nodeEnv, &node); err != nil {
@@ -474,12 +474,12 @@ func TestLinuxNativeNodeLive(t *testing.T) {
 }
 
 func TestLinuxNativeLive(t *testing.T) {
-	if os.Getenv("TAILASSIST_TEST_LINUX_NATIVE_LIVE") != "1" || os.Getenv(linuxNativeHelperEnv) == "" || os.Getenv("WAYLAND_DISPLAY") == "" {
-		t.Skip("set TAILASSIST_TEST_LINUX_NATIVE_LIVE=1, TAILASSIST_LINUX_CAPTURE_BIN and WAYLAND_DISPLAY")
+	if os.Getenv("TAILCONNECT_TEST_LINUX_NATIVE_LIVE") != "1" || os.Getenv(linuxNativeHelperEnv) == "" || os.Getenv("WAYLAND_DISPLAY") == "" {
+		t.Skip("set TAILCONNECT_TEST_LINUX_NATIVE_LIVE=1, TAILCONNECT_LINUX_CAPTURE_BIN and WAYLAND_DISPLAY")
 	}
 	resetLinuxNativeProbe()
 	t.Cleanup(resetLinuxNativeProbe)
-	codec := os.Getenv("TAILASSIST_TEST_LINUX_NATIVE_CODEC")
+	codec := os.Getenv("TAILCONNECT_TEST_LINUX_NATIVE_CODEC")
 	if codec == "" {
 		codec = "h264"
 	}
@@ -488,8 +488,8 @@ func TestLinuxNativeLive(t *testing.T) {
 		frames []VideoFrame
 	)
 	c := &LinuxCapturer{showCursor: true}
-	fresh := os.Getenv("TAILASSIST_TEST_LINUX_NATIVE_FRESH") == "1"
-	expectFallback := os.Getenv("TAILASSIST_TEST_LINUX_NATIVE_EXPECT") == "fallback"
+	fresh := os.Getenv("TAILCONNECT_TEST_LINUX_NATIVE_FRESH") == "1"
+	expectFallback := os.Getenv("TAILCONNECT_TEST_LINUX_NATIVE_EXPECT") == "fallback"
 	control := func(name string, err error) {
 		if err == nil {
 			return
@@ -560,7 +560,7 @@ func TestLinuxNativeLive(t *testing.T) {
 		t.Fatalf("frames=%d keys=%d with latency=%d first key=%v", len(frames), keys, latN, len(frames) > 0 && frames[0].KeyFrame)
 	}
 	t.Logf("frames=%d keys=%d bytes=%d latency avg=%s max=%s", len(frames), keys, payload.Len(), latSum/time.Duration(max(latN, 1)), latMax)
-	if out := os.Getenv("TAILASSIST_TEST_LINUX_NATIVE_OUT"); out != "" {
+	if out := os.Getenv("TAILCONNECT_TEST_LINUX_NATIVE_OUT"); out != "" {
 		if err := os.WriteFile(out, payload.Bytes(), 0o600); err != nil {
 			t.Fatal(err)
 		}

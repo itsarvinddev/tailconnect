@@ -22,9 +22,9 @@ import (
 )
 
 const (
-	linuxNativeHelperName = "tailassist-linux-capture"
-	linuxNativeHelperEnv  = "TAILASSIST_LINUX_CAPTURE_BIN"
-	linuxNativeLogEnv     = "TAILASSIST_LINUX_CAPTURE_LOG"
+	linuxNativeHelperName = "tailconnect-linux-capture"
+	linuxNativeHelperEnv  = "TAILCONNECT_LINUX_CAPTURE_BIN"
+	linuxNativeLogEnv     = "TAILCONNECT_LINUX_CAPTURE_LOG"
 
 	linuxNativeFirstFrameTimeout = 5 * time.Second
 	linuxNativeProbeTimeout      = 8 * time.Second

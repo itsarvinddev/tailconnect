@@ -93,7 +93,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if baseURL == "" {
-		if env := strings.TrimRight(strings.TrimSpace(os.Getenv("TAILASSIST_DF3_BASE_URL")), "/"); env != "" {
+		if env := strings.TrimRight(strings.TrimSpace(os.Getenv("TAILCONNECT_DF3_BASE_URL")), "/"); env != "" {
 			baseURL = env
 		} else {
 			baseURL = DefaultDeepFilterNet3BaseURL

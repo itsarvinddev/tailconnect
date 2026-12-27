@@ -1,4 +1,4 @@
-import type { AuditLogEntry, HealthResponse, TailnetStatusResponse } from '@tailassist/protocol';
+import type { AuditLogEntry, HealthResponse, TailnetStatusResponse } from '@tailconnect/protocol';
 import {
   ChevronDown,
   Download,

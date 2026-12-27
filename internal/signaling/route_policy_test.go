@@ -135,7 +135,7 @@ func TestRoutePolicy_LocalAdminRoutes(t *testing.T) {
 		{http.MethodGet, "/api/system/secure-desktop", ""},
 		{http.MethodPost, "/api/system/secure-desktop", `{"action":"install"}`},
 		{http.MethodPost, "/api/system/open-url", `{"url":"https://login.tailscale.com/a/test"}`},
-		{http.MethodPost, "/api/system/viewer-window", `{"target":"tailassist-1.tailabc123.ts.net","label":"Laptop"}`},
+		{http.MethodPost, "/api/system/viewer-window", `{"target":"tailconnect-1.tailabc123.ts.net","label":"Laptop"}`},
 		{http.MethodPost, "/api/system/viewer-ticket", `{"ticket":"00"}`},
 		{http.MethodGet, "/api/network/direct", ""},
 		{http.MethodPost, "/api/network/direct", `{"enabled":false}`},

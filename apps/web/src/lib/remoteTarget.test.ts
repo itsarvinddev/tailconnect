@@ -16,20 +16,20 @@ describe('remoteTarget cross-topology routing & invite parser', () => {
     expect(getApiBasePath()).toBe('');
     expect(resolveApiPath('/api/health')).toBe('/api/health');
 
-    const prefix = buildRemoteProxyPrefix('https', 'tailassist.tailabc123.ts.net');
+    const prefix = buildRemoteProxyPrefix('https', 'tailconnect.tailabc123.ts.net');
     setApiBasePath(prefix);
     expect(resolveApiPath('/api/rooms/rm_1/join')).toBe(
-      '/api/remote/https/tailassist.tailabc123.ts.net/api/rooms/rm_1/join',
+      '/api/remote/https/tailconnect.tailabc123.ts.net/api/rooms/rm_1/join',
     );
   });
 
   it('parses Desktop App HTTPS & Direct-IP invite links', () => {
     expect(
-      parseJoinTarget('https://tailassist.tailabc123.ts.net/?room=rm_abc&token=tok_123'),
+      parseJoinTarget('https://tailconnect.tailabc123.ts.net/?room=rm_abc&token=tok_123'),
     ).toEqual({
       kind: 'desktop_room',
       scheme: 'https',
-      host: 'tailassist.tailabc123.ts.net',
+      host: 'tailconnect.tailabc123.ts.net',
       roomId: 'rm_abc',
       token: 'tok_123',
       pin: undefined,
@@ -86,7 +86,7 @@ describe('remoteTarget cross-topology routing & invite parser', () => {
       kind: 'tailcat',
       address: tcAddr,
     });
-    expect(parseJoinTarget(`tailassist-agent connect ${tcAddr} --open`)).toEqual({
+    expect(parseJoinTarget(`tailconnect-agent connect ${tcAddr} --open`)).toEqual({
       kind: 'tailcat',
       address: tcAddr,
     });

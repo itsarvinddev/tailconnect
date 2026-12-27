@@ -16,7 +16,7 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-var benchSEIMagic = []byte("TAILASSIST-BENCH")
+var benchSEIMagic = []byte("TAILCONNECT-BENCH")
 
 func buildSynthetic4KH264Frame(sendOffsetNs int64, keyframe bool, sliceSize int) []byte {
 	const (
@@ -251,7 +251,7 @@ func setupLoopbackH264Rig(tb testing.TB, viewerCount int, targetFramesPerViewer 
 	warmupStop := make(chan struct{})
 	go func() {
 		warmupFrame := buildSynthetic4KH264Frame(0, true, 1024)
-		warmupFrame = bytes.ReplaceAll(warmupFrame, benchSEIMagic, []byte("TAILASSIST-WARM!"))
+		warmupFrame = bytes.ReplaceAll(warmupFrame, benchSEIMagic, []byte("TAILCONNECT-WARM!"))
 		ticker := time.NewTicker(15 * time.Millisecond)
 		defer ticker.Stop()
 		for {

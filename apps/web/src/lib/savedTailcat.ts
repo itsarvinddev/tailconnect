@@ -1,4 +1,4 @@
-const STORAGE_KEY = 'tailassist.saved_tailcat_hosts';
+const STORAGE_KEY = 'tailconnect.saved_tailcat_hosts';
 const MAX_SAVED_HOSTS = 24;
 
 export interface SavedTailcatHost {

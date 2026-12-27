@@ -87,10 +87,10 @@ func triggerDarwinAccessibilityPrompt() {
 	if runtime.GOOS != "darwin" {
 		return
 	}
-	sockPath := strings.TrimSpace(os.Getenv("TAILASSIST_DARWIN_HID_SOCK"))
+	sockPath := strings.TrimSpace(os.Getenv("TAILCONNECT_DARWIN_HID_SOCK"))
 	if sockPath == "" {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			cand := filepath.Join(home, "Library", "Caches", "TailAssist", "hid.sock")
+			cand := filepath.Join(home, "Library", "Caches", "TailConnect", "hid.sock")
 			if _, statErr := os.Stat(cand); statErr == nil {
 				sockPath = cand
 			}
@@ -109,7 +109,7 @@ func triggerDarwinAccessibilityPrompt() {
 	if err != nil {
 		return
 	}
-	helper := appname.InstalledPath(filepath.Dir(exe), "tailassist-hid")
+	helper := appname.InstalledPath(filepath.Dir(exe), "tailconnect-hid")
 	if info, statErr := os.Stat(helper); statErr != nil || info.IsDir() {
 		return
 	}
@@ -122,10 +122,10 @@ func triggerDarwinScreenRecordingPrompt() {
 	if runtime.GOOS != "darwin" {
 		return
 	}
-	sockPath := strings.TrimSpace(os.Getenv("TAILASSIST_DARWIN_CAPTURE_SOCK"))
+	sockPath := strings.TrimSpace(os.Getenv("TAILCONNECT_DARWIN_CAPTURE_SOCK"))
 	if sockPath == "" {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			cand := filepath.Join(home, "Library", "Caches", "TailAssist", "capture.sock")
+			cand := filepath.Join(home, "Library", "Caches", "TailConnect", "capture.sock")
 			if _, statErr := os.Stat(cand); statErr == nil {
 				sockPath = cand
 			}

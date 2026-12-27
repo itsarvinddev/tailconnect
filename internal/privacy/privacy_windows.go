@@ -328,7 +328,7 @@ func runWindowsCurtainThread(startCh chan<- startResult, done chan struct{}) {
 	privLayoutMu.Unlock()
 
 	hInst, _, _ := procPrivGetModuleHandleW.Call(0)
-	className, err := syscall.UTF16PtrFromString("TailAssistPrivacyCurtainClass")
+	className, err := syscall.UTF16PtrFromString("TailConnectPrivacyCurtainClass")
 	if err != nil {
 		startCh <- startResult{err: err}
 		return

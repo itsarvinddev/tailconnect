@@ -1,4 +1,4 @@
-import type { HealthResponse, TailnetStatusResponse } from '@tailassist/protocol';
+import type { HealthResponse, TailnetStatusResponse } from '@tailconnect/protocol';
 import { ApiError } from '../../lib/api';
 import { isMacControlRestricted, macControlLimit } from '../../lib/hostServices';
 

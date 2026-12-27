@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 
-export const LAST_SEEN_PREF_KEY = 'tailassist.last_seen_pictures';
+export const LAST_SEEN_PREF_KEY = 'tailconnect.last_seen_pictures';
 export const LAST_SEEN_MAX_WIDTH = 640;
 export const LAST_SEEN_MAX_PICTURES = 60;
 
-const DB_NAME = 'tailassist-last-seen';
+const DB_NAME = 'tailconnect-last-seen';
 const STORE = 'pictures';
 
 export interface LastSeenRecord {

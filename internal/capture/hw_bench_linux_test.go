@@ -69,8 +69,8 @@ func TestLinuxX11FallbackHonorsStop(t *testing.T) {
 }
 
 func BenchmarkLinuxVAAPIScale(b *testing.B) {
-	if os.Getenv("TAILASSIST_HW_BENCH") != "1" {
-		b.Skip("set TAILASSIST_HW_BENCH=1 on a host with VA-API video processing")
+	if os.Getenv("TAILCONNECT_HW_BENCH") != "1" {
+		b.Skip("set TAILCONNECT_HW_BENCH=1 on a host with VA-API video processing")
 	}
 	for _, args := range [][]string{
 		buildLinuxH264FFmpegArgs(":0", nil, 60, 6000, 1920, 1080, "h264_vaapi", false, true),

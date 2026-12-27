@@ -11,8 +11,8 @@ import (
 )
 
 func TestPhysicalNICWakeOnLAN(t *testing.T) {
-	if os.Getenv("TAILASSIST_HW_BENCH") != "1" {
-		t.Skip("set TAILASSIST_HW_BENCH=1 to run physical NIC Wake-on-LAN verification")
+	if os.Getenv("TAILCONNECT_HW_BENCH") != "1" {
+		t.Skip("set TAILCONNECT_HW_BENCH=1 to run physical NIC Wake-on-LAN verification")
 	}
 	ifaces, err := ListInterfaces()
 	if err != nil {

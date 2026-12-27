@@ -10,7 +10,7 @@ import (
 )
 
 func TestRequiredNativeCaptureDoesNotFallBackWhenBridgeUnavailable(t *testing.T) {
-	t.Setenv("TAILASSIST_DARWIN_CAPTURE_SOCK", filepath.Join(t.TempDir(), "missing.sock"))
+	t.Setenv("TAILCONNECT_DARWIN_CAPTURE_SOCK", filepath.Join(t.TempDir(), "missing.sock"))
 	c := NewPlatformCapturer()
 	defer c.Stop()
 	err := c.Start(context.Background(), CaptureOptions{DisplayID: "display-999", Codec: "h264", RequireNative: true})

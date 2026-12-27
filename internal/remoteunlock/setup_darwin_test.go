@@ -35,8 +35,8 @@ func nativeSetupTestSocket(t *testing.T, handle func(net.Conn)) (string, <-chan 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close(); os.RemoveAll(dir) })
-	t.Setenv("TAILASSIST_DARWIN_OVERLAY_SOCK", path)
-	t.Setenv("TAILASSIST_NATIVE_UPDATE_NONCE", strings.Repeat("a", 64))
+	t.Setenv("TAILCONNECT_DARWIN_OVERLAY_SOCK", path)
+	t.Setenv("TAILCONNECT_NATIVE_UPDATE_NONCE", strings.Repeat("a", 64))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -80,18 +80,18 @@ func TestNativeSetupUsesAuthenticatedApplicationAndExactActions(t *testing.T) {
 }
 
 func TestNativeSetupRequiresNativeAppEnvironmentAndPrivateSocket(t *testing.T) {
-	t.Setenv("TAILASSIST_DARWIN_OVERLAY_SOCK", "")
-	t.Setenv("TAILASSIST_NATIVE_UPDATE_NONCE", "")
+	t.Setenv("TAILCONNECT_DARWIN_OVERLAY_SOCK", "")
+	t.Setenv("TAILCONNECT_NATIVE_UPDATE_NONCE", "")
 	if _, err := callNativeSetup(context.Background(), request{Operation: "register"}); !errors.Is(err, errNativeSetupRequired) {
 		t.Fatalf("bare CLI did not guide owner to native app: %v", err)
 	}
 	var called atomic.Bool
 	path, _ := nativeSetupTestSocket(t, func(net.Conn) { called.Store(true) })
-	t.Setenv("TAILASSIST_NATIVE_UPDATE_NONCE", "short")
+	t.Setenv("TAILCONNECT_NATIVE_UPDATE_NONCE", "short")
 	if _, err := callNativeSetup(context.Background(), request{Operation: "register"}); !errors.Is(err, errNativeSetupRequired) {
 		t.Fatal("unbound setup accepted")
 	}
-	t.Setenv("TAILASSIST_NATIVE_UPDATE_NONCE", strings.Repeat("a", 64))
+	t.Setenv("TAILCONNECT_NATIVE_UPDATE_NONCE", strings.Repeat("a", 64))
 	if err := os.Chmod(path, 0666); err != nil {
 		t.Fatal(err)
 	}

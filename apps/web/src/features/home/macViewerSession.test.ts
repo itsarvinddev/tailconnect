@@ -149,15 +149,15 @@ test('only a fresh ticket and a separate canonical loopback origin can open a se
 test('session messages require the exact frame and origin and a known status string', () => {
   const origin = 'http://127.0.0.1:39877';
   const frame = {} as Window;
-  const event = { origin, source: frame, data: 'tailassist:connected' };
+  const event = { origin, source: frame, data: 'tailconnect:connected' };
   const read = (overrides: Partial<MessageEvent> = {}) =>
     macViewerMessage({ ...event, ...overrides } as MessageEvent, origin, frame);
   expect(read()).toBe('connected');
-  expect(read({ data: 'tailassist:failed' })).toBe('failed');
+  expect(read({ data: 'tailconnect:failed' })).toBe('failed');
   expect(read({ origin: 'http://127.0.0.1:39878' })).toBeUndefined();
   expect(read({ source: {} as Window })).toBeUndefined();
-  expect(read({ data: 'tailassist:disconnect' })).toBeUndefined();
-  expect(read({ data: { status: 'tailassist:connected' } })).toBeUndefined();
+  expect(read({ data: 'tailconnect:disconnect' })).toBeUndefined();
+  expect(read({ data: { status: 'tailconnect:connected' } })).toBeUndefined();
   expect(
     macViewerMessage({ ...event, source: null } as MessageEvent, origin, null),
   ).toBeUndefined();

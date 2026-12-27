@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { TailnetPeer, TailnetStatusResponse } from '@tailassist/protocol';
+import type { TailnetPeer, TailnetStatusResponse } from '@tailconnect/protocol';
 import { isTailnetPeersPollable, reconcilePeerList } from './tailnetPolling';
 
 const BASE_STATUS: TailnetStatusResponse = {

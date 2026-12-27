@@ -8,7 +8,7 @@ import type {
   RoomShareControlState,
   RoomStatsResponse,
   TransferRecord,
-} from '@tailassist/protocol';
+} from '@tailconnect/protocol';
 import './session.css';
 import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DisplayManagerPanel } from '../../components/capture/DisplayManagerPanel';
@@ -50,7 +50,7 @@ import {
   INITIAL_MEET_LOCAL,
   type MeetLocalState,
   type MeetPeerStream,
-  TailAssistWebRTC,
+  TailConnectWebRTC,
   type WebRTCSessionSnapshot,
 } from '../../lib/webrtc';
 import type { ClipboardOffer } from './clipboardOffer';
@@ -172,13 +172,13 @@ export function SessionWorkspace({
       return visible ? 'stats' : current === 'stats' ? null : current;
     });
   }, []);
-  const rtcRef = useRef<TailAssistWebRTC | null>(null);
+  const rtcRef = useRef<TailConnectWebRTC | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
 
   const [meetLocal, setMeetLocal] = useState<MeetLocalState>(INITIAL_MEET_LOCAL);
   const [meetPeers, setMeetPeers] = useState<MeetPeerStream[]>([]);
-  const hostMeetRef = useRef<TailAssistWebRTC | null>(null);
+  const hostMeetRef = useRef<TailConnectWebRTC | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
 
   const openDrawer = useCallback((tab: DrawerTab) => {
@@ -406,7 +406,7 @@ export function SessionWorkspace({
   const hostRoomToken = hostRoom?.token ?? '';
   useEffect(() => {
     if (!isHost || !hostRoomId || !hostRoomToken) return;
-    const meetClient = new TailAssistWebRTC({
+    const meetClient = new TailConnectWebRTC({
       roomId: hostRoomId,
       participantId: HOST_MEET_PEER_ID,
       token: hostRoomToken,
@@ -1063,7 +1063,7 @@ export function SessionWorkspace({
     }, 2000);
 
     let lastWsState = '';
-    const client = new TailAssistWebRTC({
+    const client = new TailConnectWebRTC({
       roomId: viewerRoomId,
       participantId: viewerParticipantId,
       token: viewerToken,
@@ -1154,11 +1154,11 @@ export function SessionWorkspace({
         );
       }
     };
-    window.addEventListener('tailassist:download-saved', onSaved);
-    window.addEventListener('tailassist:download-failed', onFailed);
+    window.addEventListener('tailconnect:download-saved', onSaved);
+    window.addEventListener('tailconnect:download-failed', onFailed);
     return () => {
-      window.removeEventListener('tailassist:download-saved', onSaved);
-      window.removeEventListener('tailassist:download-failed', onFailed);
+      window.removeEventListener('tailconnect:download-saved', onSaved);
+      window.removeEventListener('tailconnect:download-failed', onFailed);
     };
   }, [t]);
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { InputEvent } from '@tailassist/protocol';
+import type { InputEvent } from '@tailconnect/protocol';
 import { TouchController } from './touch';
 import type { Point } from './zoom';
 

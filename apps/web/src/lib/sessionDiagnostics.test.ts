@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import type { PeerQualityStats } from '@tailassist/protocol';
+import type { PeerQualityStats } from '@tailconnect/protocol';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { StatsHud } from '../components/hud/StatsHud';

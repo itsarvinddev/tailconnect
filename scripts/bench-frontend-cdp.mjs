@@ -442,7 +442,7 @@ async function main() {
   const chromeBin = findChromeBinary();
   const speakingMonitorJS = await bundleSpeakingMonitorESM();
   const { server, baseURL } = await startLocalBenchServer(speakingMonitorJS);
-  const userDataDir = mkdtempSync(join(tmpdir(), 'tailassist-cdp-'));
+  const userDataDir = mkdtempSync(join(tmpdir(), 'tailconnect-cdp-'));
 
   const stderrChunks = [];
   const chrome = spawn(

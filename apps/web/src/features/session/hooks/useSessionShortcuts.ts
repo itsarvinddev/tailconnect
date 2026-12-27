@@ -3,7 +3,7 @@ import type { AnnotationTool } from '../../../lib/annotations';
 import { shouldHandlePttKey } from '../../../lib/audio/ptt';
 import type { StageViewMode } from '../../../lib/meetLayout';
 import { resolveSessionShortcut } from '../../../lib/shortcuts';
-import type { TailAssistWebRTC } from '../../../lib/webrtc';
+import type { TailConnectWebRTC } from '../../../lib/webrtc';
 import { isPanicCutShortcut } from '../sessionHelpers';
 
 export interface UseSessionShortcutsOptions {
@@ -14,8 +14,8 @@ export interface UseSessionShortcutsOptions {
   shortcutsOpen: boolean;
   qrOpen: boolean;
   annotationTool: AnnotationTool;
-  hostMeetRef: RefObject<TailAssistWebRTC | null>;
-  rtcRef: RefObject<TailAssistWebRTC | null>;
+  hostMeetRef: RefObject<TailConnectWebRTC | null>;
+  rtcRef: RefObject<TailConnectWebRTC | null>;
   toggleFullscreen: () => void;
   setStageView: Dispatch<SetStateAction<StageViewMode>>;
   setAnnotationTool: Dispatch<SetStateAction<AnnotationTool>>;

@@ -1,4 +1,4 @@
-import type { MeetParticipant, Room, RoomStatsResponse } from '@tailassist/protocol';
+import type { MeetParticipant, Room, RoomStatsResponse } from '@tailconnect/protocol';
 import { Lock, LockOpen, Mic, MicOff, MousePointer2, UserX, Video, VideoOff } from 'lucide-react';
 import { MacControlLimit } from '../../../components/capture/MacControlLimit';
 import { Button } from '../../../components/ui/Button';

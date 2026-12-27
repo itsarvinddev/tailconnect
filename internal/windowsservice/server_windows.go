@@ -224,7 +224,7 @@ func (b *broker) handle(conn net.Conn) {
 		}
 		var clientPath string
 		for p := range b.config.Clients {
-			if strings.HasSuffix(appname.Original(strings.ToLower(p)), "tailassist-desktop.exe") {
+			if strings.HasSuffix(appname.Renamed(strings.ToLower(p)), "tailconnect-desktop.exe") {
 				clientPath = p
 			}
 		}

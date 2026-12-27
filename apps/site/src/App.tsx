@@ -173,7 +173,7 @@ function Downloads({
   if (sourceUrl) {
     const url = new URL(sourceUrl);
     if (url.protocol !== 'https:' || url.username || url.password)
-      throw new Error('VITE_TAILASSIST_SOURCE_URL must be an HTTPS URL without credentials.');
+      throw new Error('VITE_TAILCONNECT_SOURCE_URL must be an HTTPS URL without credentials.');
   }
   const source = sourceUrl || sourceArchive(version);
   return (

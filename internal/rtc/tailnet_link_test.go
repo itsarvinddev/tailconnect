@@ -66,7 +66,7 @@ func linkGather(t *testing.T, pc *webrtc.PeerConnection, out io.Writer) {
 }
 
 func TestTailnetLinkViewer(t *testing.T) {
-	role := os.Getenv("TAILASSIST_LINK_VIEWER")
+	role := os.Getenv("TAILCONNECT_LINK_VIEWER")
 	if role != "1" && role != "loopback" {
 		t.Skip("remote half of TestTailnetVideoLink")
 	}
@@ -170,15 +170,15 @@ func TestTailnetLinkViewer(t *testing.T) {
 }
 
 func TestTailnetVideoLink(t *testing.T) {
-	helper := os.Getenv("TAILASSIST_LINK_COMMAND")
+	helper := os.Getenv("TAILCONNECT_LINK_COMMAND")
 	if helper == "" {
-		t.Skip("set TAILASSIST_LINK_COMMAND to an executable that runs TestTailnetLinkViewer on a second machine")
+		t.Skip("set TAILCONNECT_LINK_COMMAND to an executable that runs TestTailnetLinkViewer on a second machine")
 	}
-	runVideoLink(t, helper, os.Getenv("TAILASSIST_LINK_WAN") == "1")
+	runVideoLink(t, helper, os.Getenv("TAILCONNECT_LINK_WAN") == "1")
 }
 
 func TestAsymmetricLinkLoopback(t *testing.T) {
-	if os.Getenv("TAILASSIST_LINK_LOOPBACK") != "1" {
+	if os.Getenv("TAILCONNECT_LINK_LOOPBACK") != "1" {
 		t.Skip("opt-in two-process test")
 	}
 	runVideoLink(t, "", true)
@@ -198,7 +198,7 @@ func runVideoLink(t *testing.T, helper string, impaired bool) {
 			t.Fatal(err)
 		}
 		cmd = exec.CommandContext(ctx, exe, "-test.run=^TestTailnetLinkViewer$", "-test.timeout=45s")
-		cmd.Env = append(os.Environ(), "TAILASSIST_LINK_VIEWER=loopback")
+		cmd.Env = append(os.Environ(), "TAILCONNECT_LINK_VIEWER=loopback")
 	} else {
 		cmd = exec.CommandContext(ctx, helper)
 	}

@@ -1,4 +1,4 @@
-import type { MouseButton } from '@tailassist/protocol';
+import type { MouseButton } from '@tailconnect/protocol';
 
 const KEY_CODE_TO_HID: Record<string, number> = {
   KeyA: 4,

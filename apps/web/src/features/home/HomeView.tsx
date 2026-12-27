@@ -3,7 +3,7 @@ import type {
   Room,
   TailnetPeer,
   TailnetStatusResponse,
-} from '@tailassist/protocol';
+} from '@tailconnect/protocol';
 import { LogIn, Video, Wrench, X } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { Dialog } from '../../components/home/Dialog';
@@ -67,8 +67,8 @@ export function HomeView(props: HomeViewProps) {
   const [panel, setPanel] = useState<Panel>();
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState('');
-  const [requirePin, setRequirePin] = usePreference('tailassist.require_pin');
-  const [publicInvite, setPublicInvite] = usePreference('tailassist.public_invite');
+  const [requirePin, setRequirePin] = usePreference('tailconnect.require_pin');
+  const [publicInvite, setPublicInvite] = usePreference('tailconnect.public_invite');
   const ready = !error && health?.status === 'ok';
   const hostName = status?.hostname || health?.hostname || '';
   const address = status?.magic_dns_name || status?.tailnet_ips?.[0] || hostName;
