@@ -9,6 +9,8 @@ import (
 
 const (
 	LocalMouseHoldWindow = 1200 * time.Millisecond
+	localMouseGuessGrace = 250 * time.Millisecond
+	localMouseGuessSlack = 50 * time.Millisecond
 
 	hudHitMargin             = 0.008
 	defaultHUDPassThroughMs  = 240
@@ -96,6 +98,11 @@ type CursorShapeDriver interface {
 	SetCursorShapeCallback(onShape func(protocol.CursorShapeEvent))
 }
 
+// Windows GetCursorPos and GDK pointer queries report where the pointer is, not which device moved it, so these drivers can only guess.
+type LocalMouseGuessDriver interface {
+	SetLocalMouseGuessCallback(onGuess func(since time.Time))
+}
+
 type HUDBoundsDriver interface {
 	SetHUDBoundsCallback(onBounds func(HUDRect))
 }
@@ -115,6 +122,7 @@ type Manager struct {
 	activeCursors         map[string]bool
 	localMouseActiveUntil time.Time
 	lastRemotePtrSentAt   time.Time
+	lastRemoteMoveAt      time.Time
 	onStopControl         func()
 	onAction              func(action string)
 	onCursorShape         func(protocol.CursorShapeEvent)
@@ -144,6 +152,9 @@ func NewManager(driver Driver) *Manager {
 			m.NotifyLocalMouseActivity()
 		},
 	)
+	if gd, ok := driver.(LocalMouseGuessDriver); ok {
+		gd.SetLocalMouseGuessCallback(m.NotifyLocalMouseGuess)
+	}
 	if ad, ok := driver.(ActionDriver); ok {
 		ad.SetActionCallback(func(action string) {
 			m.mu.RLock()
@@ -221,6 +232,7 @@ func (m *Manager) PrepareRemoteClick(normX, normY float64) bool {
 func (m *Manager) RecordRemotePointer(normX, normY float64) {
 	now := m.now()
 	m.mu.Lock()
+	m.lastRemoteMoveAt = now
 	if !m.lastRemotePtrSentAt.IsZero() && now.Sub(m.lastRemotePtrSentAt) < remotePointerMinInterval {
 		m.mu.Unlock()
 		return
@@ -417,6 +429,19 @@ func (m *Manager) ClearAll() {
 func (m *Manager) NotifyLocalMouseActivity() {
 	m.mu.Lock()
 	m.localMouseActiveUntil = m.now().Add(LocalMouseHoldWindow)
+	m.mu.Unlock()
+}
+
+func (m *Manager) NotifyLocalMouseGuess(since time.Time) {
+	now := m.now()
+	windowStart := now.Add(-localMouseGuessGrace)
+	if !since.IsZero() && since.Add(-localMouseGuessSlack).Before(windowStart) {
+		windowStart = since.Add(-localMouseGuessSlack)
+	}
+	m.mu.Lock()
+	if m.lastRemoteMoveAt.Before(windowStart) {
+		m.localMouseActiveUntil = now.Add(LocalMouseHoldWindow)
+	}
 	m.mu.Unlock()
 }
 

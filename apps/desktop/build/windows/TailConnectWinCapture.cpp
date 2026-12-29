@@ -1389,6 +1389,9 @@ static int RunCapture(const CaptureArgs& args) {
     });
 
     ComPtr<ID3D11Texture2D> staging;
+    ComPtr<ID3D11Texture2D> desktopBase;
+    bool desktopBaseFresh = false;
+    bool haveDesktop = false;
     CursorCompositor cursor;
     std::vector<uint8_t> frameBuf;
     int exitCode = 0;
@@ -1535,7 +1538,23 @@ static int RunCapture(const CaptureArgs& args) {
                 acqHr = dup->AcquireNextFrame(waitMs, &frameInfo, res.Put());
             }
             frameStart = std::chrono::steady_clock::now();
-            if (acqHr == DXGI_ERROR_WAIT_TIMEOUT) {
+            bool noNewImage = acqHr == DXGI_ERROR_WAIT_TIMEOUT;
+            ID3D11Texture2D* retainedDesktop = nullptr;
+            const bool imageUpdated = frameInfo.LastPresentTime.QuadPart != 0 && frameInfo.AccumulatedFrames != 0;
+            // Windows DXGI Desktop Duplication reports a pointer-only update with a zero LastPresentTime, and the surface returned with it is not a new desktop image and can hold an older or darkened one.
+            if (dup && SUCCEEDED(acqHr) && haveDesktop && !imageUpdated) {
+                res.Reset();
+                dup->ReleaseFrame();
+                if (frameInfo.LastMouseUpdateTime.QuadPart != 0 && control->showCursor.load() &&
+                    desktopBase && desktopBaseFresh && !cursor.failed) {
+                    retainedDesktop = desktopBase.Get();
+                } else {
+                    noNewImage = true;
+                    // Windows wakes DXGI AcquireNextFrame for every pointer report, which high-rate mice send thousands of times a second.
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
+            if (noNewImage) {
                 bool periodicRefresh = haveCached &&
                     std::chrono::duration_cast<std::chrono::milliseconds>(frameStart - lastEncodeTime).count() >= 500;
                 // Windows Media Foundation encoders can hold the newest frames until more input arrives, and an idle desktop sends none.
@@ -1558,14 +1577,38 @@ static int RunCapture(const CaptureArgs& args) {
 
             if (!reusedCachedFrame) {
                 ComPtr<ID3D11Texture2D> desktopTex;
-                bool ok = SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(desktopTex.Put())));
-                ID3D11Texture2D* frameTex = desktopTex.Get();
-                if (ok && dup && control->showCursor.load()) {
+                const bool frameHeld = dup && !retainedDesktop;
+                bool ok = retainedDesktop != nullptr ||
+                    SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(desktopTex.Put())));
+                ID3D11Texture2D* desktopRaw = retainedDesktop ? retainedDesktop : desktopTex.Get();
+                ID3D11Texture2D* frameTex = desktopRaw;
+                const bool drawCursor = ok && dup && control->showCursor.load();
+                if (ok && frameHeld) {
+                    if (imageUpdated) haveDesktop = true;
+                    desktopBaseFresh = false;
+                    if (drawCursor) {
+                        if (!desktopBase) {
+                            D3D11_TEXTURE2D_DESC bd{};
+                            desktopRaw->GetDesc(&bd);
+                            bd.MipLevels = bd.ArraySize = 1;
+                            bd.Usage = D3D11_USAGE_DEFAULT;
+                            bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                            bd.CPUAccessFlags = 0;
+                            bd.MiscFlags = 0;
+                            if (FAILED(device->CreateTexture2D(&bd, nullptr, desktopBase.Put()))) desktopBase.Reset();
+                        }
+                        if (desktopBase) {
+                            d3dCtx->CopyResource(desktopBase.Get(), desktopRaw);
+                            desktopBaseFresh = true;
+                        }
+                    }
+                }
+                if (drawCursor) {
                     frameTex = cursor.Compose(device.Get(), d3dCtx.Get(), frameTex, target.x, target.y);
                 }
                 if (ok && gpuZeroCopy) {
                     ok = gpuConv.Convert(frameTex);
-                    if (dup) dup->ReleaseFrame();
+                    if (frameHeld) dup->ReleaseFrame();
                     if (!ok) {
                         gpuZeroCopy = false;
                         gpuConv.Reset();
@@ -1576,7 +1619,7 @@ static int RunCapture(const CaptureArgs& args) {
                 } else {
                     D3D11_TEXTURE2D_DESC desc{};
                     if (ok) {
-                        desktopTex->GetDesc(&desc);
+                        desktopRaw->GetDesc(&desc);
                         if (!staging) {
                             D3D11_TEXTURE2D_DESC sd = desc;
                             sd.Usage = D3D11_USAGE_STAGING;
@@ -1589,7 +1632,7 @@ static int RunCapture(const CaptureArgs& args) {
                     if (ok) {
                         d3dCtx->CopyResource(staging.Get(), frameTex);
                     }
-                    if (dup) dup->ReleaseFrame();
+                    if (frameHeld) dup->ReleaseFrame();
                     if (!ok) continue;
 
                     D3D11_MAPPED_SUBRESOURCE mapped{};

@@ -1332,6 +1332,7 @@ type linuxDriver struct {
 	mouseWatchStop     chan struct{}
 	onStopControl      func()
 	onLocalMouseActive func()
+	onLocalMouseGuess  func(since time.Time)
 	onAction           func(action string)
 	onCursorShape      func(protocol.CursorShapeEvent)
 	onHUDBounds        func(HUDRect)
@@ -1345,6 +1346,12 @@ func (d *linuxDriver) SetCallbacks(onStopControl func(), onLocalMouseActive func
 	d.mu.Lock()
 	d.onStopControl = onStopControl
 	d.onLocalMouseActive = onLocalMouseActive
+	d.mu.Unlock()
+}
+
+func (d *linuxDriver) SetLocalMouseGuessCallback(onGuess func(since time.Time)) {
+	d.mu.Lock()
+	d.onLocalMouseGuess = onGuess
 	d.mu.Unlock()
 }
 
@@ -1444,6 +1451,9 @@ func (d *linuxDriver) readEvents(cmd *exec.Cmd, stdout io.ReadCloser) {
 		d.mu.Lock()
 		stopCb := d.onStopControl
 		mouseCb := d.onLocalMouseActive
+		if guess := d.onLocalMouseGuess; guess != nil {
+			mouseCb = func() { guess(time.Time{}) }
+		}
 		actionCb := d.onAction
 		shapeCb := d.onCursorShape
 		boundsCb := d.onHUDBounds

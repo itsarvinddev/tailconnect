@@ -265,6 +265,7 @@ type winUIThreadState struct {
 	animTimerOn     bool
 	lastRemotePx    *[2]float64
 	prevPtrPx       *[2]float64
+	prevPtrAt       time.Time
 	lastLocalNotify time.Time
 	stdCursors      map[uintptr]string
 	lastCursorShape string
@@ -285,6 +286,7 @@ type windowsDriver struct {
 	queue              []Command
 	onStopControl      func()
 	onLocalMouseActive func()
+	onLocalMouseGuess  func(since time.Time)
 	onAction           func(string)
 	onCursorShape      func(protocol.CursorShapeEvent)
 	onHUDBounds        func(HUDRect)
@@ -310,6 +312,12 @@ func (d *windowsDriver) SetCallbacks(onStopControl func(), onLocalMouseActive fu
 	d.mu.Lock()
 	d.onStopControl = onStopControl
 	d.onLocalMouseActive = onLocalMouseActive
+	d.mu.Unlock()
+}
+
+func (d *windowsDriver) SetLocalMouseGuessCallback(onGuess func(since time.Time)) {
+	d.mu.Lock()
+	d.onLocalMouseGuess = onGuess
 	d.mu.Unlock()
 }
 
@@ -919,17 +927,22 @@ func (d *windowsDriver) pollLocalMouse() {
 	}
 	px, py := float64(pt.X), float64(pt.Y)
 	prev := d.ui.prevPtrPx
+	prevAt := d.ui.prevPtrAt
 	cur := [2]float64{px, py}
 	d.ui.prevPtrPx = &cur
+	d.ui.prevPtrAt = time.Now()
 	if prev != nil &&
 		math.Hypot(px-prev[0], py-prev[1]) > 10.0 &&
 		math.Hypot(px-d.ui.lastRemotePx[0], py-d.ui.lastRemotePx[1]) > 28.0 &&
 		time.Since(d.ui.lastLocalNotify) > 250*time.Millisecond {
 		d.ui.lastLocalNotify = time.Now()
 		d.mu.Lock()
+		guess := d.onLocalMouseGuess
 		cb := d.onLocalMouseActive
 		d.mu.Unlock()
-		if cb != nil {
+		if guess != nil {
+			go guess(prevAt)
+		} else if cb != nil {
 			go cb()
 		}
 	}

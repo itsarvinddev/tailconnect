@@ -13,6 +13,7 @@ type spyDriver struct {
 	cmds     []Command
 	onStop   func()
 	onMouse  func()
+	onGuess  func(time.Time)
 	onShape  func(protocol.CursorShapeEvent)
 	onBounds func(HUDRect)
 }
@@ -27,6 +28,12 @@ func (s *spyDriver) SetCallbacks(onStopControl func(), onLocalMouseActive func()
 	s.mu.Lock()
 	s.onStop = onStopControl
 	s.onMouse = onLocalMouseActive
+	s.mu.Unlock()
+}
+
+func (s *spyDriver) SetLocalMouseGuessCallback(onGuess func(since time.Time)) {
+	s.mu.Lock()
+	s.onGuess = onGuess
 	s.mu.Unlock()
 }
 
@@ -138,5 +145,46 @@ func TestOverlayManagerRemoteClickHUDPassThroughAndCursorShape(t *testing.T) {
 	}
 	if got := mgr.LastCursorShape(); got.Shape != "text" {
 		t.Fatalf("LastCursorShape = %+v, want text", got)
+	}
+}
+
+func TestRemotePointerMovementIsNotMistakenForTheLocalMouse(t *testing.T) {
+	spy := &spyDriver{}
+	mgr := NewManager(spy)
+	defer func() { _ = mgr.Close() }()
+
+	base := time.Date(2026, 12, 29, 14, 0, 0, 0, time.UTC)
+	now := base
+	mgr.now = func() time.Time { return now }
+
+	for step := 0; step < 40; step++ {
+		now = base.Add(time.Duration(step) * 16 * time.Millisecond)
+		mgr.RecordRemotePointer(float64(step)/40, 0.5)
+		if step%5 == 4 {
+			spy.onGuess(now.Add(-75 * time.Millisecond))
+		}
+		if mgr.IsLocalMouseActive() {
+			t.Fatalf("remote movement at step %d was taken for the local mouse", step)
+		}
+	}
+	lastRemote := now
+
+	now = lastRemote.Add(400 * time.Millisecond)
+	spy.onGuess(lastRemote.Add(-20 * time.Millisecond))
+	if mgr.IsLocalMouseActive() {
+		t.Fatal("a late poll that still covers the remote movement was taken for the local mouse")
+	}
+
+	now = lastRemote.Add(600 * time.Millisecond)
+	spy.onGuess(now.Add(-75 * time.Millisecond))
+	if !mgr.IsLocalMouseActive() {
+		t.Fatal("pointer movement with no remote input behind it was not taken for the local mouse")
+	}
+
+	now = now.Add(LocalMouseHoldWindow + time.Millisecond)
+	mgr.RecordRemotePointer(0.2, 0.2)
+	spy.onMouse()
+	if !mgr.IsLocalMouseActive() {
+		t.Fatal("a device-level report of local mouse movement was ignored")
 	}
 }
