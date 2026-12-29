@@ -35,7 +35,7 @@
     "test:docs": "node --test scripts/docs.test.mjs"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.11",
+    "@biomejs/biome": "^2.6.12",
     "typescript": "^7.0.2"
   }
 }
